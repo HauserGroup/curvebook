@@ -2,9 +2,9 @@
 
 use curvebook_palette::{ColorRamp, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8};
 
-use super::annotations::default_true;
 use super::spec::SurvivalDisplayMetric;
 use crate::archetypes::{ColumnDesignHint, LevelOrderSpec, TableArchetype};
+use crate::default_true;
 use crate::ids::SheetId;
 
 /// Connecting-line behavior for multi-replicate XY series.
@@ -324,16 +324,16 @@ pub struct RegressionOverlaySpec {
     pub shaded_ribbon: bool,
 }
 
-/// Single plotted data series inside a [`GraphSpec`].
+/// Single plotted data series inside a [`super::GraphSpec`].
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SeriesSpec {
-    /// Upstream [`DataSheet`] (or analyzable transform [`crate::ResultSheet`]) supplying observations for this series.
+    /// Upstream [`crate::DataSheet`] (or analyzable transform [`crate::ResultSheet`]) supplying observations for this series.
     pub source_sheet_id: SheetId,
     /// Zero-based data-set, cohort, or group column index on `source_sheet_id`.
     pub data_set_index: usize,
     /// Optional custom legend label; `None` inherits the upstream column title dynamically.
     pub legend_label: Option<String>,
-    /// When `true`, maps *Y* values against [`GraphSpec::y2_axis`] instead of [`GraphSpec::y_axis`].
+    /// When `true`, maps *Y* values against [`super::GraphSpec::y2_axis`] instead of [`super::GraphSpec::y_axis`].
     pub bind_to_right_y2: bool,
     /// Visual mark/bar/box/violin/step geometry for this series.
     pub gdo: GraphicalDataObject,
@@ -374,7 +374,7 @@ pub enum GroupedArrangement {
 /// Per-point visual style override (`graph.formatSelectedPoints`).
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct PointStyleOverride {
-    /// Zero-based index into [`GraphSpec::series`].
+    /// Zero-based index into [`super::GraphSpec::series`].
     pub series_index: usize,
     /// Zero-based row or observation index within the series.
     pub point_index: usize,

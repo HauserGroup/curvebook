@@ -447,7 +447,8 @@ pub(super) fn eval_scalar_const_arg(expr: &Expr, ctx: &dyn FormulaContext, rt: &
 
 fn eval_nonneg_int_arg(expr: &Expr, ctx: &dyn FormulaContext, fn_name: &str, rt: &mut EvalRuntime<'_>) -> Result<usize, TransformError> {
     let v = eval_scalar_const_arg(expr, ctx, rt)?;
-    if v < 0.0 || v.fract() != 0.0 || v > (usize::MAX as f64) {
+    #[allow(clippy::cast_precision_loss)]
+    if v < 0.0 || v.fract() != 0.0 || v >= (usize::MAX as f64) {
         return Err(TransformError::InvalidSpec { message: format!("`{fn_name}` requires a non-negative integer argument, got {v}") });
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]

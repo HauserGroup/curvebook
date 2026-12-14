@@ -697,13 +697,13 @@ pub fn adjust_p_values(raw_p: &[f64], procedure: MultiplicityProcedure, threshol
     }
 }
 
-/// Fallibly adjust a family of raw *p*-values, rejecting ANOVA-only comparison procedures.
+/// Validate that `procedure` is a raw *p*-value adjustment procedure (rejecting ANOVA-only
+/// pairwise/post-hoc procedures that require group means, variance estimates, or rank sums).
 ///
-/// Rejects `TukeyKramer`, `NewmanKeuls`, `Duncan`, `Scheffe`, `Dunnett`, `DunnettT3`, `GamesHowell`,
-/// `DunnRankSum`, `LinearTrend`, and `TamhaneT2` with [`StatsError::IncompatibleAnalysisSpec`]
-/// because those procedures depend on group means, sample sizes, variance estimates, or rank sums
-/// rather than a standalone family of *p*-values (Hsu 1996; Benjamini, Krieger & Yekutieli 2006).
-pub fn try_adjust_p_values(raw_p: &[f64], procedure: MultiplicityProcedure, threshold: f64) -> Result<(Vec<f64>, bool), StatsError> {
+/// # Errors
+/// Returns [`StatsError::IncompatibleAnalysisSpec`] for `TukeyKramer`, `NewmanKeuls`, `Duncan`,
+/// `Scheffe`, `Dunnett`, `DunnettT3`, `GamesHowell`, `DunnRankSum`, `LinearTrend`, and `TamhaneT2`.
+pub fn validate_raw_p_procedure(procedure: MultiplicityProcedure) -> Result<(), StatsError> {
     match procedure {
         MultiplicityProcedure::TukeyKramer
         | MultiplicityProcedure::NewmanKeuls
@@ -717,8 +717,29 @@ pub fn try_adjust_p_values(raw_p: &[f64], procedure: MultiplicityProcedure, thre
         | MultiplicityProcedure::TamhaneT2 => Err(StatsError::IncompatibleAnalysisSpec {
             expected: "raw p-value multiplicity procedure (None, Bonferroni, Sidak, HolmBonferroni, Hochberg, Hommel, HolmSidak, BenjaminiHochbergFdr, BenjaminiYekutieliFdr, or TwoStageBkyFdr)",
         }),
-        _ => Ok(adjust_p_values(raw_p, procedure, threshold)),
+        MultiplicityProcedure::None
+        | MultiplicityProcedure::FisherLsd
+        | MultiplicityProcedure::Sidak
+        | MultiplicityProcedure::Bonferroni
+        | MultiplicityProcedure::HolmSidak
+        | MultiplicityProcedure::HolmBonferroni
+        | MultiplicityProcedure::Hochberg
+        | MultiplicityProcedure::Hommel
+        | MultiplicityProcedure::BenjaminiHochbergFdr
+        | MultiplicityProcedure::BenjaminiYekutieliFdr
+        | MultiplicityProcedure::TwoStageBkyFdr => Ok(()),
     }
+}
+
+/// Fallibly adjust a family of raw *p*-values, rejecting ANOVA-only comparison procedures.
+///
+/// Rejects `TukeyKramer`, `NewmanKeuls`, `Duncan`, `Scheffe`, `Dunnett`, `DunnettT3`, `GamesHowell`,
+/// `DunnRankSum`, `LinearTrend`, and `TamhaneT2` with [`StatsError::IncompatibleAnalysisSpec`]
+/// because those procedures depend on group means, sample sizes, variance estimates, or rank sums
+/// rather than a standalone family of *p*-values (Hsu 1996; Benjamini, Krieger & Yekutieli 2006).
+pub fn try_adjust_p_values(raw_p: &[f64], procedure: MultiplicityProcedure, threshold: f64) -> Result<(Vec<f64>, bool), StatsError> {
+    validate_raw_p_procedure(procedure)?;
+    Ok(adjust_p_values(raw_p, procedure, threshold))
 }
 
 // ============================================================================

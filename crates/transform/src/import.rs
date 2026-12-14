@@ -132,64 +132,10 @@ pub fn detect_link_cycles(sheets: &[DataSheet]) -> Result<Vec<SheetId>, Transfor
 }
 
 fn find_sheet_cycle(sheets: &[DataSheet], adj: &[Vec<usize>], remaining: &[usize]) -> Vec<String> {
-    let mut state = vec![0_u8; sheets.len()];
-    let mut path = Vec::new();
-    let mut frames: Vec<(usize, usize)> = Vec::new();
-    for &start in remaining {
-        if state.get(start).copied() == Some(0)
-            && let Some(idxs) = dfs_sheet_cycle_iterative(start, adj, &mut state, &mut path, &mut frames)
-        {
-            return idxs.into_iter().filter_map(|i| sheets.get(i).map(|s| s.id.to_string())).collect();
-        }
+    if let Some(idxs) = crate::sheet_helpers::find_directed_cycle(sheets.len(), adj, remaining) {
+        return idxs.into_iter().filter_map(|i| sheets.get(i).map(|s| s.id.to_string())).collect();
     }
     remaining.iter().filter_map(|&i| sheets.get(i).map(|s| s.id.to_string())).collect()
-}
-
-fn dfs_sheet_cycle_iterative(
-    start: usize,
-    adj: &[Vec<usize>],
-    state: &mut [u8],
-    path: &mut Vec<usize>,
-    frames: &mut Vec<(usize, usize)>,
-) -> Option<Vec<usize>> {
-    path.clear();
-    frames.clear();
-    if let Some(slot) = state.get_mut(start) {
-        *slot = 1;
-    }
-    path.push(start);
-    frames.push((start, 0));
-
-    while let Some((node, edge_idx)) = frames.last_mut() {
-        let cur_node = *node;
-        let next_idx = *edge_idx;
-        if let Some(&next) = adj.get(cur_node).and_then(|edges| edges.get(next_idx)) {
-            *edge_idx += 1;
-            match state.get(next).copied() {
-                Some(1) => {
-                    let pos = path.iter().position(|&x| x == next).unwrap_or(0);
-                    let mut cycle = path.get(pos..).unwrap_or_default().to_vec();
-                    cycle.push(next);
-                    return Some(cycle);
-                }
-                Some(0) => {
-                    if let Some(slot) = state.get_mut(next) {
-                        *slot = 1;
-                    }
-                    path.push(next);
-                    frames.push((next, 0));
-                }
-                _ => {}
-            }
-        } else {
-            let _ = frames.pop();
-            let _ = path.pop();
-            if let Some(slot) = state.get_mut(cur_node) {
-                *slot = 2;
-            }
-        }
-    }
-    None
 }
 
 /// Execute the 4-stage [`ImportLinkSpec`] pipeline into `target` (respecting `target.frozen`),
@@ -644,15 +590,15 @@ fn parse_delimited_text_and_raw_with_blanks(
     Ok((cell_rows, raw_text_rows))
 }
 
-fn slice_rows_window<T: Clone>(rows: &mut Vec<T>, r0: usize, r1: usize) {
-    if rows.is_empty() {
+fn slice_window_in_place<T: Clone>(items: &mut Vec<T>, start: usize, end: usize) {
+    if items.is_empty() {
         return;
     }
-    if r0 >= rows.len() {
-        rows.clear();
+    if start >= items.len() {
+        items.clear();
     } else {
-        let end = r1.min(rows.len() - 1);
-        *rows = rows.get(r0..=end).unwrap_or(&[]).to_vec();
+        let clamped_end = end.min(items.len() - 1);
+        *items = items.get(start..=clamped_end).unwrap_or(&[]).to_vec();
     }
 }
 
@@ -671,9 +617,9 @@ fn apply_stage2_filter(
         if r0 > r1 {
             return Err(TransformError::InvalidSpec { message: format!("row_window start {r0} > end {r1}") });
         }
-        slice_rows_window(&mut grid, r0, r1);
-        slice_rows_window(&mut raw_text, r0, r1);
-        slice_rows_window(row_headers, r0, r1);
+        slice_window_in_place(&mut grid, r0, r1);
+        slice_window_in_place(&mut raw_text, r0, r1);
+        slice_window_in_place(row_headers, r0, r1);
     }
 
     if let Some((c0, c1)) = filter.col_window {
@@ -681,32 +627,12 @@ fn apply_stage2_filter(
             return Err(TransformError::InvalidSpec { message: format!("col_window start {c0} > end {c1}") });
         }
         for row in &mut grid {
-            if let Some(end) = row.len().checked_sub(1).map(|last| c1.min(last))
-                && let Some(slice) = row.get(c0..=end)
-            {
-                *row = slice.to_vec();
-            } else {
-                row.clear();
-            }
+            slice_window_in_place(row, c0, c1);
         }
         for row in &mut raw_text {
-            if let Some(end) = row.len().checked_sub(1).map(|last| c1.min(last))
-                && let Some(slice) = row.get(c0..=end)
-            {
-                *row = slice.to_vec();
-            } else {
-                row.clear();
-            }
+            slice_window_in_place(row, c0, c1);
         }
-        if !header_row.is_empty() {
-            if let Some(end) = header_row.len().checked_sub(1).map(|last| c1.min(last))
-                && let Some(slice) = header_row.get(c0..=end)
-            {
-                *header_row = slice.to_vec();
-            } else {
-                header_row.clear();
-            }
-        }
+        slice_window_in_place(header_row, c0, c1);
     }
 
     if promote_first_row_header && header_row.is_empty() && !grid.is_empty() {

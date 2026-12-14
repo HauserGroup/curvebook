@@ -202,7 +202,7 @@ pub fn execute_area_under_curve(source: &DataSheet, analysis: &AnalysisSpec, spe
     let window_opts = AucWindowOptions::from(spec);
     validate_window_options(&window_opts)?;
 
-    let active_cols = resolve_auc_columns(xy.data_sets.len(), &analysis.selected_data_sets)?;
+    let active_cols = crate::ops::resolve_selected_columns(xy.data_sets.len(), &analysis.selected_data_sets, &[])?;
     if active_cols.is_empty() {
         return Err(TransformError::InvalidInput { message: String::from("XY table has no datasets for Area Under the Curve") });
     }
@@ -770,10 +770,6 @@ struct SeriesAucOutcome {
     ds_idx: usize,
     title: String,
     outcome: Result<EvaluatedSeriesAuc, String>,
-}
-
-pub(super) fn resolve_auc_columns(total_cols: usize, selected: &[usize]) -> Result<Vec<usize>, TransformError> {
-    crate::ops::resolve_selected_columns(total_cols, selected, &[])
 }
 
 fn count_non_numeric_x_rows(xy: &XyTable) -> usize {

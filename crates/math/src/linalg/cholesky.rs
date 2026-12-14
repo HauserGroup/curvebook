@@ -18,7 +18,8 @@
 //!   University Press (Cholesky factorization; symmetric Jacobi methods).
 
 use crate::error::MathError;
-use crate::linalg::matrix::{DenseMatrix, pow2_exp_for_max_abs, scale_pow2};
+use crate::linalg::matrix::{DenseMatrix, pow2_exp_for_max_abs};
+use crate::scale_pow2;
 use crate::sum::NeumaierSum;
 
 const MAX_SYM_JACOBI_SWEEPS: usize = 64;

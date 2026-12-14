@@ -353,7 +353,21 @@ fn blend_pm_over_u8(dst: &mut [u8; 4], src: [u8; 4]) {
 }
 
 #[inline]
-fn rasterize_axis_aligned_white_tex_span(span: &mut [[u8; 4]], tex: &TextureSurface, mut u: f32, du_dx: f32, v: f32) {
+fn blend_sampled_texel<const TINTED: bool>(dst: &mut [u8; 4], px: [u8; 4], tint: [u8; 4]) {
+    if TINTED {
+        if px[3] > 0 {
+            blend_pm_over_u8(
+                dst,
+                [mul_div_255(tint[0], px[0]), mul_div_255(tint[1], px[1]), mul_div_255(tint[2], px[2]), mul_div_255(tint[3], px[3])],
+            );
+        }
+    } else {
+        blend_pm_over_u8(dst, px);
+    }
+}
+
+#[inline]
+fn rasterize_axis_aligned_tex_span<const TINTED: bool>(span: &mut [[u8; 4]], tex: &TextureSurface, u: f32, du_dx: f32, v: f32, tint: [u8; 4]) {
     let w = tex.width;
     let max_x = w - 1;
     let max_y = tex.height - 1;
@@ -364,6 +378,7 @@ fn rasterize_axis_aligned_white_tex_span(span: &mut [[u8; 4]], tex: &TextureSurf
     let max_x_f = max_x as f32;
     #[allow(clippy::cast_precision_loss)]
     let fy = vw * tex.height as f32;
+    let dfx = if du_dx.is_finite() { du_dx * w_f } else { 0.0 };
 
     if matches!(tex.options.magnification, egui::TextureFilter::Nearest) {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -372,12 +387,11 @@ fn rasterize_axis_aligned_white_tex_span(span: &mut [[u8; 4]], tex: &TextureSurf
             return;
         };
         let mut fx = (if u.is_finite() { u } else { 0.0 }) * w_f;
-        let dfx = if du_dx.is_finite() { du_dx * w_f } else { 0.0 };
         for dst in span {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let ix = (fx.clamp_or_lo(0.0, max_x_f) as usize).min(max_x);
             let px = row.get(ix).copied().unwrap_or([255, 255, 255, 255]);
-            blend_pm_over_u8(dst, px);
+            blend_sampled_texel::<TINTED>(dst, px, tint);
             fx += dfx;
         }
         return;
@@ -386,7 +400,7 @@ fn rasterize_axis_aligned_white_tex_span(span: &mut [[u8; 4]], tex: &TextureSurf
     #[allow(clippy::cast_precision_loss)]
     let y_shifted = (fy - 0.5).clamp_or_lo(0.0, max_y as f32);
     let y_round = y_shifted.round();
-    let y_aligned = (y_shifted - y_round).abs() <= 1e-2;
+    let y_aligned = !TINTED && (y_shifted - y_round).abs() <= 1e-2;
     let y0_f = if y_aligned { y_round } else { y_shifted.floor() };
     let ty = if y_aligned { 0.0 } else { y_shifted - y0_f };
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -397,10 +411,9 @@ fn rasterize_axis_aligned_white_tex_span(span: &mut [[u8; 4]], tex: &TextureSurf
     };
 
     let mut fx = (if u.is_finite() { u } else { 0.0 }) * w_f - 0.5;
-    let dfx = if du_dx.is_finite() { du_dx * w_f } else { 0.0 };
 
-    // Fast path for 1:1 pixel-aligned blits (canvas viewport textures, crisp icons).
-    if y_aligned && (dfx - 1.0).abs() <= 1e-3 && fx >= -1e-2 && (fx - fx.round()).abs() <= 1e-2 {
+    // Fast path for 1:1 pixel-aligned untinted blits (canvas viewport textures, crisp icons).
+    if !TINTED && y_aligned && (dfx - 1.0).abs() <= 1e-3 && fx >= -1e-2 && (fx - fx.round()).abs() <= 1e-2 {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let start_x = fx.round().max(0.0) as usize;
         if let Some(src_slice) = row0.get(start_x..start_x.saturating_add(span.len())) {
@@ -415,7 +428,7 @@ fn rasterize_axis_aligned_white_tex_span(span: &mut [[u8; 4]], tex: &TextureSurf
         }
     }
 
-    if ty <= 1e-4 {
+    if !TINTED && ty <= 1e-4 {
         for dst in span {
             let fx_c = fx.clamp_or_lo(0.0, max_x_f);
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -457,95 +470,11 @@ fn rasterize_axis_aligned_white_tex_span(span: &mut [[u8; 4]], tex: &TextureSurf
         let c10 = row0.get(x1).copied().unwrap_or([255, 255, 255, 255]);
         let c01 = row1.get(x0).copied().unwrap_or([255, 255, 255, 255]);
         let c11 = row1.get(x1).copied().unwrap_or([255, 255, 255, 255]);
-        let t0 = u32::from(c00[0]) * iwx + u32::from(c10[0]) * wx;
-        let b0 = u32::from(c01[0]) * iwx + u32::from(c11[0]) * wx;
-        let t1 = u32::from(c00[1]) * iwx + u32::from(c10[1]) * wx;
-        let b1 = u32::from(c01[1]) * iwx + u32::from(c11[1]) * wx;
-        let t2 = u32::from(c00[2]) * iwx + u32::from(c10[2]) * wx;
-        let b2 = u32::from(c01[2]) * iwx + u32::from(c11[2]) * wx;
-        let t3 = u32::from(c00[3]) * iwx + u32::from(c10[3]) * wx;
-        let b3 = u32::from(c01[3]) * iwx + u32::from(c11[3]) * wx;
-        #[allow(clippy::cast_possible_truncation)]
-        let src = [
-            ((t0 * iwy + b0 * wy + 32768) >> 16).min(255) as u8,
-            ((t1 * iwy + b1 * wy + 32768) >> 16).min(255) as u8,
-            ((t2 * iwy + b2 * wy + 32768) >> 16).min(255) as u8,
-            ((t3 * iwy + b3 * wy + 32768) >> 16).min(255) as u8,
-        ];
-        blend_pm_over_u8(dst, src);
-        fx += dfx;
-        let _ = &mut u;
-    }
-}
-
-#[inline]
-fn rasterize_axis_aligned_tinted_tex_span(span: &mut [[u8; 4]], tex: &TextureSurface, u: f32, du_dx: f32, v: f32, tint: [u8; 4]) {
-    let w = tex.width;
-    let max_x = w - 1;
-    let max_y = tex.height - 1;
-    let vw = (if v.is_finite() { v } else { 0.0 }).clamp_or_lo(0.0, 1.0);
-    #[allow(clippy::cast_precision_loss)]
-    let w_f = w as f32;
-    #[allow(clippy::cast_precision_loss)]
-    let max_x_f = max_x as f32;
-    #[allow(clippy::cast_precision_loss)]
-    let fy = vw * tex.height as f32;
-    #[allow(clippy::cast_precision_loss)]
-    let y_shifted = (fy - 0.5).clamp_or_lo(0.0, max_y as f32);
-    let y0_f = y_shifted.floor();
-    let ty = y_shifted - y0_f;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let y0 = (y0_f as usize).min(max_y);
-    let y1 = (y0 + 1).min(max_y);
-    let (Some(row0), Some(row1)) = (tex.pixels.get(y0 * w..(y0 + 1) * w), tex.pixels.get(y1 * w..(y1 + 1) * w)) else {
-        return;
-    };
-
-    let mut fx = (if u.is_finite() { u } else { 0.0 }) * w_f - 0.5;
-    let dfx = if du_dx.is_finite() { du_dx * w_f } else { 0.0 };
-    let nearest = matches!(tex.options.magnification, egui::TextureFilter::Nearest);
-    if nearest {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let iy = (fy.floor().max(0.0) as usize).min(max_y);
-        let Some(row) = tex.pixels.get(iy * w..(iy + 1) * w) else {
-            return;
-        };
-        let mut nfx = (if u.is_finite() { u } else { 0.0 }) * w_f;
-        for dst in span {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let ix = (nfx.clamp_or_lo(0.0, max_x_f) as usize).min(max_x);
-            let px = row.get(ix).copied().unwrap_or([255, 255, 255, 255]);
-            if px[3] > 0 {
-                blend_pm_over_u8(
-                    dst,
-                    [mul_div_255(tint[0], px[0]), mul_div_255(tint[1], px[1]), mul_div_255(tint[2], px[2]), mul_div_255(tint[3], px[3])],
-                );
-            }
-            nfx += dfx;
-        }
-        return;
-    }
-
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let wy = (ty * 256.0 + 0.5).clamp_or_lo(0.0, 256.0) as u32;
-    let iwy = 256 - wy;
-    for dst in span {
-        let fx_c = fx.clamp_or_lo(0.0, max_x_f);
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let x0 = (fx_c as usize).min(max_x);
-        let x1 = (x0 + 1).min(max_x);
-        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let wx = ((fx_c - x0 as f32) * 256.0 + 0.5).clamp_or_lo(0.0, 256.0) as u32;
-        let iwx = 256 - wx;
-        let c00 = row0.get(x0).copied().unwrap_or([255, 255, 255, 255]);
-        let c10 = row0.get(x1).copied().unwrap_or([255, 255, 255, 255]);
-        let c01 = row1.get(x0).copied().unwrap_or([255, 255, 255, 255]);
-        let c11 = row1.get(x1).copied().unwrap_or([255, 255, 255, 255]);
         let t3 = u32::from(c00[3]) * iwx + u32::from(c10[3]) * wx;
         let b3 = u32::from(c01[3]) * iwx + u32::from(c11[3]) * wx;
         #[allow(clippy::cast_possible_truncation)]
         let ta = ((t3 * iwy + b3 * wy + 32768) >> 16).min(255) as u8;
-        if ta > 0 {
+        if !TINTED || ta > 0 {
             let t0 = u32::from(c00[0]) * iwx + u32::from(c10[0]) * wx;
             let b0 = u32::from(c01[0]) * iwx + u32::from(c11[0]) * wx;
             let t1 = u32::from(c00[1]) * iwx + u32::from(c10[1]) * wx;
@@ -553,12 +482,13 @@ fn rasterize_axis_aligned_tinted_tex_span(span: &mut [[u8; 4]], tex: &TextureSur
             let t2 = u32::from(c00[2]) * iwx + u32::from(c10[2]) * wx;
             let b2 = u32::from(c01[2]) * iwx + u32::from(c11[2]) * wx;
             #[allow(clippy::cast_possible_truncation)]
-            let tr = ((t0 * iwy + b0 * wy + 32768) >> 16).min(255) as u8;
-            #[allow(clippy::cast_possible_truncation)]
-            let tg = ((t1 * iwy + b1 * wy + 32768) >> 16).min(255) as u8;
-            #[allow(clippy::cast_possible_truncation)]
-            let tb = ((t2 * iwy + b2 * wy + 32768) >> 16).min(255) as u8;
-            blend_pm_over_u8(dst, [mul_div_255(tint[0], tr), mul_div_255(tint[1], tg), mul_div_255(tint[2], tb), mul_div_255(tint[3], ta)]);
+            let px = [
+                ((t0 * iwy + b0 * wy + 32768) >> 16).min(255) as u8,
+                ((t1 * iwy + b1 * wy + 32768) >> 16).min(255) as u8,
+                ((t2 * iwy + b2 * wy + 32768) >> 16).min(255) as u8,
+                ta,
+            ];
+            blend_sampled_texel::<TINTED>(dst, px, tint);
         }
         fx += dfx;
     }
@@ -681,9 +611,9 @@ fn rasterize_triangle(buf: &mut [[u8; 4]], ctx: EdgeRasterContext<'_>, tri: [Tri
                 let row_offset = uy * ctx.fb_w;
                 if let Some(span) = buf.get_mut(row_offset + ux0..row_offset + ux1) {
                     if axis_aligned_clamp && white_tint {
-                        rasterize_axis_aligned_white_tex_span(span, tex, u, du_dx, v);
+                        rasterize_axis_aligned_tex_span::<false>(span, tex, u, du_dx, v, [255, 255, 255, 255]);
                     } else if axis_aligned_clamp {
-                        rasterize_axis_aligned_tinted_tex_span(span, tex, u, du_dx, v, tint_u8);
+                        rasterize_axis_aligned_tex_span::<true>(span, tex, u, du_dx, v, tint_u8);
                     } else if white_tint {
                         for dst in span {
                             let tex_pm = tex.sample(u, v);

@@ -799,9 +799,9 @@ impl JournalBackend for DirectoryJournalBackend {
         let max_bytes_u64 = u64::try_from(max_bytes).unwrap_or(u64::MAX);
         let pre_len = pre_meta.len();
         if pre_len > max_bytes_u64 {
-            return Err(FormatError::Io(format!(
-                "journal `{JOURNAL_FILE_NAME}` size ({pre_len} bytes) exceeds maximum replay limit ({max_bytes} bytes)"
-            )));
+            return Err(FormatError::JournalLimitExceeded {
+                reason: format!("journal `{JOURNAL_FILE_NAME}` size ({pre_len} bytes) exceeds maximum replay limit ({max_bytes} bytes)"),
+            });
         }
         let mut opts = OpenOptions::new();
         opts.read(true);
@@ -824,9 +824,9 @@ impl JournalBackend for DirectoryJournalBackend {
         verify_same_file_identity(&journal_path, &pre_meta, &fd_meta)?;
         let file_len = fd_meta.len();
         if file_len > max_bytes_u64 {
-            return Err(FormatError::Io(format!(
-                "journal `{JOURNAL_FILE_NAME}` size ({file_len} bytes) exceeds maximum replay limit ({max_bytes} bytes)"
-            )));
+            return Err(FormatError::JournalLimitExceeded {
+                reason: format!("journal `{JOURNAL_FILE_NAME}` size ({file_len} bytes) exceeds maximum replay limit ({max_bytes} bytes)"),
+            });
         }
         let limited = std::io::Read::take(file, max_bytes_u64.saturating_add(1));
         Ok(Some(Box::new(std::io::BufReader::new(limited))))

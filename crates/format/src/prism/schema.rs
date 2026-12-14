@@ -718,7 +718,7 @@ impl ExternalDataSetJson {
 /// Convert an elapsed-time unit label (`"Milliseconds"`, `"Seconds"`, `"Minutes"`, `"Hours"`,
 /// `"Days"`, `"Weeks"`, plus common abbreviations) into seconds per unit.
 #[must_use]
-pub(crate) fn elapsed_unit_seconds_factor(unit_label: &str) -> f64 {
+pub fn elapsed_unit_seconds_factor(unit_label: &str) -> f64 {
     match unit_label.trim().to_ascii_lowercase().as_str() {
         "ms" | "msec" | "millisecond" | "milliseconds" => 0.001,
         "s" | "sec" | "secs" | "second" | "seconds" => 1.0,
@@ -733,7 +733,7 @@ pub(crate) fn elapsed_unit_seconds_factor(unit_label: &str) -> f64 {
 /// Parse an external `.prism` `timeSpan` `hh:mm:ss(.fff)` string into a finite elapsed quantity
 /// expressed in `unit_label`.
 #[must_use]
-pub(crate) fn parse_elapsed_hms_to_unit(raw: &str, unit_label: &str) -> Option<f64> {
+pub fn parse_elapsed_hms_to_unit(raw: &str, unit_label: &str) -> Option<f64> {
     let trimmed = raw.trim();
     let (neg, body) = match trimmed.strip_prefix('-') {
         Some(rest) => (true, rest),

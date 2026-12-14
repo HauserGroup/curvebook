@@ -225,7 +225,17 @@ fn curve_calculus_savitzky_golay_lineweaver_burk_and_anova_holm_duncan_ui_work()
     driver.click_widget_id("edit.transform.mode.pharmacology").unwrap();
     driver.run_settled();
     assert!(driver.frame_meta().find_by_widget_id("edit.transform.pharmacology.lineweaver_burk").is_some());
-    driver.click_widget_id("edit.transform.pharmacology.lineweaver_burk").unwrap();
+    for (slug, expected_sub) in
+        [("eadie_hofstee", "Display only"), ("hanes_woolf", "Display only"), ("scatchard", "Display only"), ("lineweaver_burk", "Reciprocal")]
+    {
+        driver.click_widget_id(&format!("edit.transform.pharmacology.{slug}")).unwrap();
+        driver.run_settled();
+        let warn = driver
+            .frame_meta()
+            .find_by_widget_id("edit.transform.pharmacology.linearize_warn")
+            .unwrap_or_else(|| panic!("expected linearising transform caution for {slug}"));
+        assert!(warn.label.contains(expected_sub), "expected caution for {slug} to contain {expected_sub:?}, got {:?}", warn.label);
+    }
     driver.click_widget_id("modal.ok").unwrap();
     driver.run_settled();
     let lb_rs = driver.state().app.document().result_sheet(&lb_id).expect("lb rs");

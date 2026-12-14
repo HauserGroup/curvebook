@@ -21,8 +21,8 @@ use curvebook_doc::{
 use curvebook_engine::Session;
 use curvebook_render::{RasterImage, encode_png};
 use curvebook_tools::GridCellCoord;
+use curvebook_ui_egui::dialogs_canvas::InsertModelEquationDialogState;
 use curvebook_ui_egui::dialogs_canvas::{ActiveDialog, copy_result_table_to_clipboard};
-use curvebook_ui_egui::dialogs_r9::InsertModelEquationDialogState;
 use curvebook_ui_egui::egui_shell::canvas_view::{
     CanvasPerSheetViewportState, CanvasViewContext, CanvasViewEguiState, compute_ruler_ticks, render_canvas_view, resolve_live_equation_tex,
 };

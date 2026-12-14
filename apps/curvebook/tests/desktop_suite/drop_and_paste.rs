@@ -18,7 +18,7 @@ use curvebook_format::{save_project_file, save_project_unpacked_dir, save_templa
 use curvebook_platform::sync::RwLock;
 use curvebook_testkit::wf_datasets::{ColumnFixture, column_three_group};
 use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
-use curvebook_ui_egui::import_preview_state::{SpreadsheetImportDestination, SpreadsheetImportRequest, SpreadsheetImportTrigger};
+use curvebook_ui_egui::import_state::{SpreadsheetImportDestination, SpreadsheetImportRequest, SpreadsheetImportTrigger};
 use curvebook_ui_egui::interaction::ViewportMetrics;
 use curvebook_ui_egui::{ClipboardBundle, OsAdapterAvailability, OsAdapterStatus, StubPlatformClipboardAdapter, UiApp};
 use eframe::egui;

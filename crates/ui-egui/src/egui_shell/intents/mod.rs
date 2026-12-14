@@ -759,7 +759,7 @@ impl PendingUiIntents {
             app.canvas_dialogs.publish_notice(crate::dialogs_canvas::NoticeSeverity::Error, summary.message, summary.remediation, None);
         }
         app.sync_views();
-        app.egui_views.sync_history_with_document(app.session.document());
+        app.shell.egui_views.sync_history_with_document(app.session.document());
         batch
     }
 
@@ -900,7 +900,7 @@ impl PendingUiIntents {
             app.canvas_dialogs.publish_notice(crate::dialogs_canvas::NoticeSeverity::Error, summary.message, summary.remediation, None);
         }
         app.sync_views();
-        app.egui_views.sync_history_with_document(app.session.document());
+        app.shell.egui_views.sync_history_with_document(app.session.document());
         Ok(IncrementalIntentBatchCommit { batch, mutated_command_id })
     }
 }
@@ -1130,10 +1130,11 @@ fn fill_default_sheet_id_for_exec(cmd: &mut EngineCommand, active_id: Option<&Sh
 }
 
 fn fill_default_sheet_id_for_wire(command_id: &str, params: &mut serde_json::Value, active_id: Option<&SheetId>) {
+    let missing_or_empty = params.get("sheet_id").is_none_or(|v| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()));
     if matches!(
         command_id,
         "sheet.duplicate" | "sheet.duplicateFamily" | "sheet.delete" | "sheet.freeze" | "sheet.unfreeze" | "sheet.addFloatingNote"
-    ) && params.get("sheet_id").is_none()
+    ) && missing_or_empty
         && let Some(active_id) = active_id
         && let Some(obj) = params.as_object_mut()
     {
@@ -1150,10 +1151,10 @@ fn finish_incremental_engine_side_effects(app: &mut UiApp, command_id: &str, pre
     {
         app.sync_split_after_sheet_select(prev_active_id);
         let doc = app.session.document();
-        app.canvas_dialogs.on_sheet_selected_with_auto_modal(doc, &active_id, false);
+        app.shell.canvas_dialogs.on_sheet_selected_with_auto_modal(doc, &active_id, false);
     } else if command_id == "sheet.delete" {
         let doc = app.session.document();
-        app.split.sync_pin_invariants(doc);
+        app.shell.split.sync_pin_invariants(doc);
     }
 }
 

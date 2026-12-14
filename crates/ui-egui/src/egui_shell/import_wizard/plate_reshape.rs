@@ -18,7 +18,7 @@ fn update_import_reshape(ir: &ImportReshapeState, intents: &mut PendingUiIntents
     intents.push(UiIntent::UpdateImportReshapeState(Box::new(next)));
 }
 
-pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w: f32, body_h: f32) {
+pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, avail_w: f32, body_h: f32) {
     let app = cx.app;
     let tokens = cx.tokens;
     let state = &mut *cx.state;

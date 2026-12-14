@@ -28,8 +28,6 @@ pub use smooth::{
     MAX_SAVITZKY_GOLAY_WINDOW, SmoothMethod, savitzky_golay_derivative, savitzky_golay_derivative_cancellable, smooth_xy, smooth_xy_cancellable,
 };
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use crate::error::TransformError;
 
 #[derive(Debug, Clone, Copy)]
@@ -54,13 +52,6 @@ pub(super) fn prepare_sorted_points(raw: &[(f64, f64, Option<f64>)]) -> Result<V
     }
     pts.sort_by(|a, b| a.x.total_cmp(&b.x));
     Ok(pts)
-}
-
-pub(super) fn check_cancelled(cancelled: Option<&AtomicBool>) -> Result<(), TransformError> {
-    if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-        return Err(TransformError::Cancelled);
-    }
-    Ok(())
 }
 
 #[cfg(test)]

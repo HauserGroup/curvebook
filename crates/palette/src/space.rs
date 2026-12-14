@@ -35,10 +35,14 @@ impl Rgba8 {
         Self { a, ..self }
     }
 
-    /// Parse `#RRGGBB`, `RRGGBB`, `#RRGGBBAA`, or `RRGGBBAA` hex notation.
+    /// Parse `#RRGGBB`, `RRGGBB`, `#RRGGBBAA`, or `RRGGBBAA` hex notation. Every digit must be an ASCII
+    /// hex digit: `u8::from_str_radix` alone would accept a leading `+` in a byte pair (`CB-1104`).
     #[must_use]
     pub fn from_hex(hex: &str) -> Option<Self> {
         let raw = hex.trim().strip_prefix('#').unwrap_or(hex.trim());
+        if !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
         match raw.len() {
             6 => {
                 let r = u8::from_str_radix(raw.get(0..2)?, 16).ok()?;

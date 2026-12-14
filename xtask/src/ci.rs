@@ -693,7 +693,9 @@ mod tests {
         let busy_lock = busy_wt.join("target/.cargo-lock");
         std::fs::write(&busy_lock, "").expect("create busy lock");
         let mut holder = Command::new("bash")
-            .args(["-c", "exec 3<\"$1\"; sleep 30", "_", busy_lock.to_str().expect("utf8")])
+            // Hold the lock until killed below (`exec` keeps the holder's PID); macOS `lsof +D`
+            // scans are slow enough to outlast a short fixed sleep.
+            .args(["-c", "exec 3<\"$1\"; exec sleep 900", "_", busy_lock.to_str().expect("utf8")])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

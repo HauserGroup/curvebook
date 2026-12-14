@@ -68,8 +68,7 @@ pub(super) fn parse_fit_number(raw: &str, preset: &LocalePreset) -> Option<f64> 
 }
 
 pub(super) fn resolve_fit_source_sheet<'a>(doc: &'a ProjectDocument, spec: &curvebook_doc::AnalysisSpec) -> Option<&'a curvebook_doc::DataSheet> {
-    let src = spec.source_sheet_id.as_ref()?;
-    doc.data_sheet(src).or_else(|| doc.result_sheet(src).and_then(|rs| rs.analyzable_data.as_ref()))
+    spec.source_sheet_id.as_ref().and_then(|src| super::super::stats_modals::resolve_source_data_sheet(doc, src))
 }
 
 pub(super) fn extract_fit_data_points(doc: &ProjectDocument, spec: &curvebook_doc::AnalysisSpec, nl: &NonlinearFitSpec) -> Vec<DataPoint> {

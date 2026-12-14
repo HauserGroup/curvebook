@@ -14,8 +14,9 @@ use std::sync::atomic::AtomicBool;
 use curvebook_doc::SplineLowessSpec;
 use curvebook_math::{DenseMatrix, PivotedQr, PivotedQrWorkspace, SafeClamp, qr_col_pivoted, qr_col_pivoted_into, sum};
 
-use super::{check_cancelled, prepare_sorted_points};
+use super::prepare_sorted_points;
 use crate::error::TransformError;
+use crate::sheet_helpers::check_cancelled;
 use crate::spline::fit_lowess_sorted_values;
 
 /// Smoothing algorithm selection.

@@ -11,9 +11,9 @@ use curvebook_math::sum;
 
 use crate::error::TransformError;
 use crate::ops::{
-    TransformContext, TransformOutput, build_summary_tab, remap_swapped_error_notes_batch, snapshot_calculated_variables, swap_error_bound_cells,
-    validate_parts_of_whole_non_negative,
+    TransformContext, TransformOutput, build_summary_tab, snapshot_calculated_variables, swap_error_bound_cells, validate_parts_of_whole_non_negative,
 };
+use crate::sheet_helpers::remap_swapped_error_coords_batch;
 
 /// Normalize a [`DataSheet`] between `zero_anchor` and `hundred_anchor`.
 pub fn execute_normalize(
@@ -67,8 +67,8 @@ pub fn execute_normalize(
         scalars.push(ResultScalarEntry { key: String::from("ZeroAnchor"), data_set_index: None, value: z, units: None });
         scalars.push(ResultScalarEntry { key: String::from("HundredAnchor"), data_set_index: None, value: h, units: None });
     }
-    crate::randomize::remap_swapped_error_origins_batch(&mut out.plate_well_origins, &all_swapped);
-    remap_swapped_error_notes_batch(&mut out.exclusion_notes, &all_swapped);
+    remap_swapped_error_coords_batch(&mut out.plate_well_origins, &all_swapped);
+    remap_swapped_error_coords_batch(&mut out.exclusion_notes, &all_swapped);
     snapshot_calculated_variables(&mut out.archetype);
 
     out.prune_stale_plate_well_origins();
@@ -169,8 +169,8 @@ pub fn execute_remove_baseline_with_options(
         let swapped = apply_baseline_to_column(&mut out.archetype, col, base_rows, operation, &mut warnings);
         all_swapped.extend(swapped.iter().copied().map(|r| (r, col)));
     }
-    crate::randomize::remap_swapped_error_origins_batch(&mut out.plate_well_origins, &all_swapped);
-    remap_swapped_error_notes_batch(&mut out.exclusion_notes, &all_swapped);
+    remap_swapped_error_coords_batch(&mut out.plate_well_origins, &all_swapped);
+    remap_swapped_error_coords_batch(&mut out.exclusion_notes, &all_swapped);
     snapshot_calculated_variables(&mut out.archetype);
 
     if !retain_unselected_columns {

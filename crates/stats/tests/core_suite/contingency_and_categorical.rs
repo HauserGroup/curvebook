@@ -11,7 +11,7 @@ use curvebook_doc::{
 };
 use curvebook_math::dist::norm_sf;
 use curvebook_math::rng::DeterministicRng;
-use curvebook_math::{ConfidenceLevel, MathError, SafeClamp};
+use curvebook_math::{ConfidenceLevel, SafeClamp};
 use curvebook_stats::StatsError;
 use curvebook_stats::categorical::{
     BarnardOrdering, NntKind, agresti_coull_ci, altman_nnt_from_rd, analyze_2x2_ratios, analyze_contingency, baptista_pike_or_ci,
@@ -88,7 +88,7 @@ fn audit_security_categorical_overflow_hang_and_dos_guards() {
     ] {
         assert!(matches!(fisher_exact_rxc(&over), Err(StatsError::InvalidParameter { name: "fisher_exact_max_total", .. })));
     }
-    assert!(matches!(fisher_exact_rxc(&[vec![1, 2], vec![3]]), Err(StatsError::Math(MathError::DimensionMismatch { expected: 2, actual: 1 }))));
+    assert!(matches!(fisher_exact_rxc(&[vec![1, 2], vec![3]]), Err(StatsError::DimensionMismatch { expected: 2, actual: 1 })));
     assert!((0.0..=0.01).contains(&fisher_exact_rxc(&[vec![10, 2, 1], vec![2, 10, 2], vec![1, 2, 10]]).unwrap()));
 }
 #[test]
@@ -166,10 +166,7 @@ fn audit_security_contingency_ratios_kappa_and_binomial_overflow_guards() {
     assert!(matches!(cohens_kappa(&[vec![0, 0], vec![0, 0]], KappaWeighting::Unweighted, conf), Err(StatsError::EmptyInput)));
     assert!(fleiss_kappa(&[vec![1_u64 << 63, 1_u64 << 63], vec![1_u64 << 63, 1_u64 << 63]], conf).is_err());
     assert!(fleiss_kappa(&[vec![0, 0, 2], vec![1_u64 << 63, 1_u64 << 63, 2]], conf).is_err());
-    assert!(matches!(
-        cochran_armitage_trend(&[vec![1, 2], vec![3], vec![4, 5]]),
-        Err(StatsError::Math(MathError::DimensionMismatch { expected: 2, actual: 1 }))
-    ));
+    assert!(matches!(cochran_armitage_trend(&[vec![1, 2], vec![3], vec![4, 5]]), Err(StatsError::DimensionMismatch { expected: 2, actual: 1 })));
 }
 #[test]
 fn audit_17_18_22_88_89_contingency_parts_boschloo_csm_and_baptista_pike() {

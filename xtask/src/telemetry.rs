@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::rust_lex::{
-    CfgTestSubmoduleCache, StrippedRust, find_fn_body_braces, find_matching_delim, is_ident_byte, strip_non_prod_rust_both as strip_non_prod_rust,
+    CfgTestSubmoduleCache, StrippedRust, find_fn_body_braces, find_matching_delim, is_ident_byte, skip_ws, split_top_level_delim,
+    strip_non_prod_rust_both as strip_non_prod_rust, strip_trailing_as_cast, unwrap_outer_parens,
 };
 use crate::scan_util::{
     TomlEntry, TomlVal, WordBoundary, contains_bounded_span, decode_scannable_text, extract_rust_string_literals, has_common_binary_magic,
@@ -397,7 +398,7 @@ fn push_non_loopback_numeric_ips(rel: &str, base_line: usize, fn_prod: &str, ctx
         let mut search = 0usize;
         while let Some(r) = compact.get(search..).and_then(|s| s.find(ctor)) {
             let pos = search + r;
-            let open = skip_ws_ascii(bytes, pos + ctor.len());
+            let open = skip_ws(bytes, pos + ctor.len());
             if bytes.get(open) == Some(&b'(')
                 && let Some(close) = find_matching_delim(bytes, open, b'(', b')')
             {
@@ -415,7 +416,7 @@ fn push_non_loopback_numeric_ips(rel: &str, base_line: usize, fn_prod: &str, ctx
         let mut search = 0usize;
         while let Some(r) = compact.get(search..).and_then(|s| s.find(ctor)) {
             let pos = search + r;
-            let open = skip_ws_ascii(bytes, pos + ctor.len());
+            let open = skip_ws(bytes, pos + ctor.len());
             if bytes.get(open) == Some(&b'(')
                 && let Some(close) = find_matching_delim(bytes, open, b'(', b')')
             {
@@ -450,21 +451,6 @@ fn push_non_loopback_numeric_ips(rel: &str, base_line: usize, fn_prod: &str, ctx
     }
 }
 
-fn skip_ws_ascii(bytes: &[u8], mut i: usize) -> usize {
-    while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
-        i += 1;
-    }
-    i
-}
-
-fn unwrap_outer_parens(raw: &str) -> &str {
-    let mut cur = raw.trim();
-    while cur.starts_with('(') && find_matching_delim(cur.as_bytes(), 0, b'(', b')') == Some(cur.len() - 1) {
-        cur = cur.get(1..cur.len() - 1).unwrap_or(cur).trim();
-    }
-    cur
-}
-
 fn is_socket_ip_array_ctx(compact: &str, mut left: usize, mut right: usize) -> bool {
     loop {
         let before = compact.get(..left).unwrap_or("").trim_end();
@@ -486,39 +472,11 @@ fn is_socket_ip_array_ctx(compact: &str, mut left: usize, mut right: usize) -> b
     }
 }
 
-fn split_top_level_delim(s: &str, sep: u8) -> Vec<&str> {
-    let (mut out, mut start, mut paren, mut bracket) = (Vec::new(), 0usize, 0usize, 0usize);
-    for (i, b) in s.bytes().enumerate() {
-        match b {
-            b'(' => paren += 1,
-            b')' => paren = paren.saturating_sub(1),
-            b'[' => bracket += 1,
-            b']' => bracket = bracket.saturating_sub(1),
-            _ if b == sep && paren == 0 && bracket == 0 => {
-                out.push(s.get(start..i).unwrap_or("").trim());
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    out.push(s.get(start..).unwrap_or("").trim());
-    out
-}
-
 fn parse_rust_int_u128(raw: &str) -> Option<u128> {
     let mut cur = raw.trim();
     loop {
         let u = unwrap_outer_parens(cur);
-        let stripped = ["u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize"].iter().find_map(|ty| {
-            let b4 = u.strip_suffix(ty)?;
-            let bw = b4.trim_end();
-            (bw.len() < b4.len())
-                .then_some(bw)?
-                .strip_suffix("as")
-                .filter(|a| !a.is_empty() && !a.as_bytes().last().is_some_and(|b| is_ident_byte(*b)))
-                .map(str::trim_end)
-        });
-        let next = stripped.unwrap_or(u);
+        let next = strip_trailing_as_cast(u).unwrap_or(u);
         if next == cur {
             break;
         }

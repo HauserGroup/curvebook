@@ -7,7 +7,6 @@ use super::axis::AxisSpec;
 use super::series::{ColorChannelMapping, ErrorBarSpec, GraphicalDataObject, MultivariateGraphEncoding, MultivariatePlotMode, SizeChannelMapping};
 use super::spec::{GraphSpec, MAX_VOLCANO_AUTO_LABELS, MAX_VOLCANO_PINNED_LABEL_BYTES, MAX_VOLCANO_PINNED_LABELS};
 use crate::error::{DocError, validate_title};
-use crate::ids::RectPt;
 
 impl GraphSpec {
     /// Return the first non-finite float field path in this graph specification, if any.
@@ -248,7 +247,7 @@ impl GraphSpec {
                             reason: "spec.annotations.bounds_pt dimensions must be >= 0",
                         });
                     }
-                    style.validate(crate::TableKind::Xy)?;
+                    style.validate()?;
                 }
                 GraphAnnotation::Shape { bounds_pt, stroke_width_pt, .. } => {
                     if bounds_pt.width < 0.0 || bounds_pt.height < 0.0 {
@@ -279,9 +278,9 @@ impl GraphSpec {
                             reason: "spec.annotations.embedded_image bounds_pt width and height must be > 0",
                         });
                     }
-                    crop.validate(crate::TableKind::Xy)?;
+                    crop.validate()?;
                     if let Some(b) = border {
-                        b.validate(crate::TableKind::Xy)?;
+                        b.validate()?;
                     }
                 }
             }
@@ -344,10 +343,6 @@ impl GraphSpec {
         }
         self.validate_geometry_and_bounds()
     }
-}
-
-pub(super) fn rect_is_finite(rect: RectPt) -> bool {
-    rect.x.is_finite() && rect.y.is_finite() && rect.width.is_finite() && rect.height.is_finite()
 }
 
 fn marker_non_finite(marker: &MarkerStyle) -> Option<&'static str> {
@@ -482,9 +477,9 @@ fn multivariate_non_finite(mv: &MultivariateGraphEncoding) -> Option<&'static st
 
 fn annotation_non_finite(ann: &GraphAnnotation) -> Option<&'static str> {
     match ann {
-        GraphAnnotation::TextBox { bounds_pt, .. } => (!rect_is_finite(*bounds_pt)).then_some("spec.annotations.bounds_pt"),
+        GraphAnnotation::TextBox { bounds_pt, .. } => (!bounds_pt.is_finite()).then_some("spec.annotations.bounds_pt"),
         GraphAnnotation::EmbeddedResultTable { bounds_pt, style, .. } => {
-            if !rect_is_finite(*bounds_pt) {
+            if !bounds_pt.is_finite() {
                 return Some("spec.annotations.bounds_pt");
             }
             style.first_non_finite_float("spec.annotations.embedded_table.style")
@@ -499,19 +494,19 @@ fn annotation_non_finite(ann: &GraphAnnotation) -> Option<&'static str> {
             None
         }
         GraphAnnotation::Shape { bounds_pt, stroke_width_pt, .. } => {
-            if !rect_is_finite(*bounds_pt) || !stroke_width_pt.is_finite() {
+            if !bounds_pt.is_finite() || !stroke_width_pt.is_finite() {
                 return Some("spec.annotations.shape");
             }
             None
         }
         GraphAnnotation::ModelEquation { bounds_pt, font_size_pt, .. } => {
-            if !rect_is_finite(*bounds_pt) || !font_size_pt.is_finite() {
+            if !bounds_pt.is_finite() || !font_size_pt.is_finite() {
                 return Some("spec.annotations.model_equation");
             }
             None
         }
         GraphAnnotation::EmbeddedImage { bounds_pt, rotation_deg, crop, border, .. } => {
-            if !rect_is_finite(*bounds_pt) || !rotation_deg.is_finite() {
+            if !bounds_pt.is_finite() || !rotation_deg.is_finite() {
                 return Some("spec.annotations.embedded_image");
             }
             if let Some(field) = crop.first_non_finite_float("spec.annotations.embedded_image.crop") {

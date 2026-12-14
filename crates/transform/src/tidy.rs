@@ -420,7 +420,7 @@ fn pivot_tidy_to_column(title: &str, mapping: &TidyColumnMapping, records: &[Tid
 
     let mut sheet = DataSheet::new(make_sheet_id("tidy", title), title, TableArchetype::Column(col))?;
     sheet.exclusion_notes = notes;
-    append_tidy_collision_note(&mut sheet, collisions);
+    append_tidy_collision_note(&mut sheet, collisions, "overflow rows");
     Ok(sheet)
 }
 
@@ -433,12 +433,12 @@ fn parse_finite_with_decimal_sep(s: &str, decimal_sep: char) -> Option<f64> {
     parsed.filter(|v| v.is_finite()).map(normalize_zero)
 }
 
-fn append_tidy_collision_note(sheet: &mut DataSheet, collisions: usize) {
+fn append_tidy_collision_note(sheet: &mut DataSheet, collisions: usize, shift_target: &str) {
     if collisions > 0 {
         sheet.floating_notes.push(FloatingNote::new(
             format!("{}-tidy-qc", sheet.id.as_str()),
             RectPt::new(12.0, 12.0, 260.0, 64.0),
-            format!("Warning: {collisions} replicate slot collision(s) shifted to adjacent subcolumns"),
+            format!("Warning: {collisions} replicate slot collision(s) shifted to {shift_target}"),
         ));
     }
 }
@@ -557,7 +557,7 @@ fn pivot_tidy_to_xy(
     let notes = fill_y_cells_and_notes(&mut xy.data_sets, placed);
     let mut sheet = DataSheet::new(make_sheet_id("tidy", title), title, TableArchetype::Xy(xy))?;
     sheet.exclusion_notes = notes;
-    append_tidy_collision_note(&mut sheet, collisions);
+    append_tidy_collision_note(&mut sheet, collisions, "adjacent subcolumns");
     Ok(sheet)
 }
 
@@ -680,7 +680,7 @@ fn pivot_tidy_to_grouped(
     let notes = fill_y_cells_and_notes(&mut grouped.data_sets, placed);
     let mut sheet = DataSheet::new(make_sheet_id("tidy", title), title, TableArchetype::Grouped(grouped))?;
     sheet.exclusion_notes = notes;
-    append_tidy_collision_note(&mut sheet, collisions);
+    append_tidy_collision_note(&mut sheet, collisions, "adjacent subcolumns");
     Ok(sheet)
 }
 

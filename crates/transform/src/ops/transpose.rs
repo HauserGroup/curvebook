@@ -1,23 +1,24 @@
 //! Data-table transposition across CurveBook archetypes.
 
 use curvebook_doc::{
-    Cell, CellCoord, CellExclusionNote, CellValue, ColumnDesignHint, ColumnTable, ContingencyTable, DataSetColumn, DataSheet, GroupedTable,
-    MultipleVariablesTable, PartsOfWholeTable, PlateCellOrigin, ReplicateStacking, ResultCell, SubcolumnMode, SummaryModeRefusalReason,
-    TableArchetype, TableKind, VariableColumn, XyTable, default_column_label, transpose_cell_grid, validate_data_sets, validate_rows,
+    Cell, CellValue, ColumnDesignHint, ColumnTable, ContingencyTable, DataSetColumn, DataSheet, GroupedTable, MultipleVariablesTable,
+    PartsOfWholeTable, ReplicateStacking, ResultCell, SubcolumnMode, SummaryModeRefusalReason, TableArchetype, TableKind, VariableColumn, XyTable,
+    default_column_label, transpose_cell_grid, validate_data_sets, validate_rows,
 };
 
 use super::{TransformContext, TransformOutput, build_summary_tab};
 use crate::error::TransformError;
 use crate::import::validate_cell_budget;
+use crate::sheet_helpers::remap_transposed_coords;
 
 /// Transpose rows and data-set columns using [`curvebook_doc::transpose_cell_grid`].
 pub fn execute_transpose(source: &DataSheet, swap_titles: bool, ctx: &TransformContext<'_>) -> Result<TransformOutput, TransformError> {
     let (id, title) = ctx.derived_ids(source, "transpose", "Transposed");
     let (archetype, warnings) = transpose_archetype(&source.archetype, swap_titles)?;
     let mut out = DataSheet::new(id, title, archetype)?;
-    out.exclusion_notes = remap_transposed_exclusion_notes(source);
+    out.exclusion_notes = remap_transposed_coords(&source.exclusion_notes, &source.archetype);
     out.prune_stale_exclusion_notes();
-    out.plate_well_origins = remap_transposed_plate_well_origins(source);
+    out.plate_well_origins = remap_transposed_coords(&source.plate_well_origins, &source.archetype);
     out.prune_stale_plate_well_origins();
     out.archetype.validate()?;
 
@@ -31,85 +32,6 @@ pub fn execute_transpose(source: &DataSheet, swap_titles: bool, ctx: &TransformC
         warnings.clone(),
     );
     Ok(TransformOutput { data_sheet: out, summary_tab, scalars: Vec::new(), warnings })
-}
-
-fn remap_transposed_exclusion_notes(source: &DataSheet) -> Vec<CellExclusionNote> {
-    if source.exclusion_notes.is_empty() {
-        return Vec::new();
-    }
-    let src_rows = source.archetype.row_count();
-    let src_cols = source.archetype.column_count();
-    let xy_rep_stride = match &source.archetype {
-        TableArchetype::Xy(t) => match t.y_subcolumn_mode {
-            SubcolumnMode::RawReplicates(n) if n >= 2 => Some(n),
-            _ => None,
-        },
-        _ => None,
-    };
-    let mut out: Vec<CellExclusionNote> = source
-        .exclusion_notes
-        .iter()
-        .filter_map(|note| {
-            if note.coord.col >= src_cols || note.coord.row >= src_rows {
-                return None;
-            }
-            let new_coord = if let Some(stride) = xy_rep_stride {
-                if note.coord.subcol >= stride {
-                    return None;
-                }
-                let new_row = note.coord.col.checked_mul(stride)?.checked_add(note.coord.subcol)?;
-                CellCoord::new(new_row, note.coord.row, 0)
-            } else {
-                CellCoord::new(note.coord.col, note.coord.row, note.coord.subcol)
-            };
-            Some(CellExclusionNote {
-                coord: new_coord,
-                reason_tag: note.reason_tag.clone(),
-                note: note.note.clone(),
-                timestamp_utc: note.timestamp_utc.clone(),
-            })
-        })
-        .collect();
-    out.sort_by_key(|n| n.coord);
-    out
-}
-
-fn remap_transposed_plate_well_origins(source: &DataSheet) -> Vec<PlateCellOrigin> {
-    if source.plate_well_origins.is_empty() {
-        return Vec::new();
-    }
-    let src_rows = source.archetype.row_count();
-    let src_cols = source.archetype.column_count();
-    let xy_rep_stride = match &source.archetype {
-        TableArchetype::Xy(t) => match t.y_subcolumn_mode {
-            SubcolumnMode::RawReplicates(n) if n >= 2 => Some(n),
-            _ => None,
-        },
-        _ => None,
-    };
-
-    let mut out: Vec<PlateCellOrigin> = source
-        .plate_well_origins
-        .iter()
-        .filter_map(|origin| {
-            if origin.coord.col >= src_cols || origin.coord.row >= src_rows {
-                return None;
-            }
-            let new_coord = if let Some(stride) = xy_rep_stride {
-                if origin.coord.subcol >= stride {
-                    return None;
-                }
-                let new_row = origin.coord.col.checked_mul(stride)?.checked_add(origin.coord.subcol)?;
-                CellCoord::new(new_row, origin.coord.row, 0)
-            } else {
-                CellCoord::new(origin.coord.col, origin.coord.row, origin.coord.subcol)
-            };
-            Some(PlateCellOrigin { coord: new_coord, well: origin.well.clone() })
-        })
-        .collect();
-    out.sort_by_key(|o| o.coord);
-    out.dedup_by_key(|o| o.coord);
-    out
 }
 
 fn transpose_archetype(arch: &TableArchetype, swap_titles: bool) -> Result<(TableArchetype, Vec<String>), TransformError> {

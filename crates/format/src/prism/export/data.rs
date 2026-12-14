@@ -648,11 +648,8 @@ fn write_xy_x_dataset(ctx: &mut ExportCtx<'_>, xy: &XyTable, sheet_id: &str, csv
             let x_subs = xy.x_mode.subcolumn_count();
             let (fmt, emit_subs) = if x_subs >= 2 { ("y_errorBar", 2) } else { ("y_single", 1) };
             let title = if let XColumnMode::DateOrElapsedTime { unit_label } = &xy.x_mode {
-                ctx.warnings.push(ImportWarning::new(
-                    ImportWarningKind::CoercedValue,
-                    sheet_id,
-                    "elapsed X column exported as numeric values because its coordinates cannot be represented at millisecond precision",
-                ));
+                // Elapsed-X numeric fallback is already reported via `preflight_archive_export`
+                // -> `push_preflight_warnings` (`CB-811`).
                 let unit = unit_label.trim();
                 if unit.is_empty() { encode_rich_text_value(&xy.x_title) } else { encode_rich_text_value(&format!("{} ({unit})", xy.x_title)) }
             } else {

@@ -45,7 +45,7 @@ use state::ResultTabTarget;
 pub(in crate::egui_shell) use state::ResultsViewOptions;
 #[cfg(test)]
 use table_layout::collect_bounded_sample_rows;
-use table_paint::{ensure_solid_scrollbar_style, render_focused_cell_full_value_readout, render_result_tab_table};
+use table_paint::{render_focused_cell_full_value_readout, render_result_tab_table};
 
 pub(super) fn ghost_action_button(
     ui: &mut egui::Ui,
@@ -380,7 +380,7 @@ pub(super) fn render_results_view_for_sheet_with_options(
         return report;
     };
 
-    ensure_solid_scrollbar_style(ui, tokens);
+    super::ui_kit::apply_platform_scroll_style(ui, tokens);
 
     let tab_count = rs.tabs.len();
     let is_primary_sheet = doc.active_sheet_id.as_ref() == Some(&rs.id);

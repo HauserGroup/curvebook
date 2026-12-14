@@ -3,7 +3,7 @@
 pub use curvebook_math::{AxisScale, LogitDomain};
 use curvebook_palette::{LineDashStyle, Rgba8};
 
-use super::annotations::default_true;
+use crate::default_true;
 use crate::error::{DocError, validate_title};
 
 /// Axis frame geometry preset (`docs/implementation/graphing-and-layouts.md` §3.3).

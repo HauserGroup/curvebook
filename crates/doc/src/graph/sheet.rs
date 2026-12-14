@@ -3,7 +3,6 @@
 use curvebook_palette::Rgba8;
 
 use super::spec::GraphSpec;
-use super::validation::rect_is_finite;
 use crate::error::{DocError, validate_title};
 use crate::ids::{FloatingNote, SheetId};
 use crate::links::DataSheet;
@@ -36,7 +35,7 @@ impl GraphSheet {
         if let Some(field) = self.spec.first_non_finite_float() {
             return Some(field);
         }
-        if self.floating_notes.iter().any(|note| !rect_is_finite(note.bounds_pt)) {
+        if self.floating_notes.iter().any(|note| !note.bounds_pt.is_finite()) {
             return Some("floating_notes.bounds_pt");
         }
         None

@@ -2,13 +2,10 @@
 
 use curvebook_palette::{LineDashStyle, Rgba8};
 
+use crate::default_true;
 use crate::error::DocError;
 use crate::ids::{RectPt, SheetId};
 use crate::image::{CropInsetsPt, ImageBorderSpec};
-
-pub(super) const fn default_true() -> bool {
-    true
-}
 
 const fn default_embedded_table_font_pt() -> f64 {
     7.5
@@ -89,7 +86,7 @@ impl EmbeddedTableStyle {
     }
 
     /// Validate positive font size and non-negative border/gridline widths.
-    pub fn validate(&self, _archetype: crate::TableKind) -> Result<(), DocError> {
+    pub fn validate(&self) -> Result<(), DocError> {
         if !self.font_size_pt.is_finite() || self.font_size_pt <= 0.0 {
             return Err(DocError::InvalidGraphSpec {
                 field: "embedded_table.style.font_size_pt",
@@ -198,7 +195,7 @@ const fn default_model_equation_font_size() -> f64 {
     10.0
 }
 
-/// Canvas annotation primitive placed on a [`GraphSpec`].
+/// Canvas annotation primitive placed on a [`super::GraphSpec`].
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum GraphAnnotation {
     /// Free-placed Markdown text callout (supports inline `{{info:...}}` and `{{result:...}}` hooks).
@@ -315,7 +312,7 @@ impl LegendMode {
     }
 }
 
-/// Legend visibility, placement, and frame configuration on a [`GraphSpec`].
+/// Legend visibility, placement, and frame configuration on a [`super::GraphSpec`].
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LegendSpec {
     /// When `true`, renders the series/channel legend on the figure canvas.
@@ -374,10 +371,6 @@ fn default_cld_color() -> Rgba8 {
     Rgba8::BLACK
 }
 
-pub(super) fn is_default_pairwise_display_mode(mode: &PairwiseDisplayMode) -> bool {
-    *mode == PairwiseDisplayMode::BracketsOnly
-}
-
 /// Compact Letter Display (CLD) overlay binding a graph to an all-pairwise [`crate::ResultSheet`].
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CompactLetterDisplaySpec {
@@ -419,7 +412,7 @@ impl CompactLetterDisplaySpec {
     }
 }
 
-/// Maximum number of annotations allowed on a single [`GraphSpec`].
+/// Maximum number of annotations allowed on a single [`super::GraphSpec`].
 pub const MAX_GRAPH_ANNOTATIONS: usize = 64;
 
 pub(super) fn deserialize_bounded_annotations<'de, D>(deserializer: D) -> Result<Vec<GraphAnnotation>, D::Error>

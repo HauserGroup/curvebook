@@ -155,6 +155,12 @@ impl From<DocError> for EngineError {
                 (ErrorCode::BadInput, Some(json!({ "archetype": format!("{archetype:?}"), "row": row, "col": col, "reason": reason })), None)
             }
             DocError::InvalidGraphSpec { field, reason } => (ErrorCode::BadInput, Some(json!({ "field": field, "reason": reason })), None),
+            DocError::InvalidLayoutSpec { reason }
+            | DocError::InvalidResultSheet { reason }
+            | DocError::InvalidImageAsset { reason }
+            | DocError::InvalidInfoSheet { reason }
+            | DocError::InvalidFloatingNote { reason }
+            | DocError::InvalidAnalysisSpec { reason } => (ErrorCode::BadInput, Some(json!({ "reason": reason })), None),
             DocError::SheetNotFound { sheet_id } => {
                 (ErrorCode::NotFound, Some(json!({ "sheet_id": sheet_id.as_str() })), Some("Inspect project sheets to locate a valid sheet ID."))
             }

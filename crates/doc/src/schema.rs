@@ -545,14 +545,18 @@ impl JsonSchema for ErrorCode {
     }
 }
 
+fn enum_schema_from_names<T>(variants: &[T], name_fn: impl Fn(&T) -> &'static str) -> SchemaNode {
+    let names: Vec<&'static str> = variants.iter().map(name_fn).collect();
+    enum_schema(&names)
+}
+
 impl JsonSchema for RemediationKind {
     fn schema_name() -> &'static str {
         "RemediationKind"
     }
 
     fn json_schema() -> SchemaNode {
-        enum_schema(&["WelchT", "MannWhitneyU", "WilcoxonSignedRank", "OneSampleWilcoxon", "WelchAnova", "KruskalWallis", "Friedman"])
-            .with_title("RemediationKind")
+        enum_schema_from_names(&Self::ALL, |v| v.serde_name()).with_title("RemediationKind")
     }
 }
 
@@ -572,7 +576,7 @@ impl JsonSchema for TableKind {
     }
 
     fn json_schema() -> SchemaNode {
-        enum_schema(&["Xy", "Column", "Grouped", "Contingency", "Survival", "PartsOfWhole", "MultipleVariables", "Nested"]).with_title("TableKind")
+        enum_schema_from_names(&Self::ALL, |v| v.serde_name()).with_title("TableKind")
     }
 }
 
@@ -792,9 +796,12 @@ fn linked_data_region_schema() -> SchemaNode {
 
 fn table_archetype_schema() -> SchemaNode {
     let table_body = SchemaNode { schema_type: Some(SchemaTypeSpec::Single(SchemaType::Object)), ..SchemaNode::default() };
-    let variants = ["Xy", "Column", "Grouped", "Contingency", "Survival", "PartsOfWhole", "MultipleVariables", "Nested"]
-        .into_iter()
-        .map(|tag| object_schema(vec![(tag, table_body.clone())], &[tag], false))
+    let variants = TableKind::ALL
+        .iter()
+        .map(|k| {
+            let tag = k.serde_name();
+            object_schema(vec![(tag, table_body.clone())], &[tag], false)
+        })
         .collect();
     one_of_schema(variants).with_title("TableArchetype")
 }

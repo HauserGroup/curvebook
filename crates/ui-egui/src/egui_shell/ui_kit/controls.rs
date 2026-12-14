@@ -70,16 +70,34 @@ pub(in crate::egui_shell) fn switch_row(ui: &mut Ui, tokens: &Tokens, meta: &mut
             let stroke = if high_contrast { Stroke::new(m.stroke_thin_pt, tokens.divider) } else { Stroke::NONE };
             (tokens.divider, stroke, tokens.surface_card, Stroke::NONE)
         } else if spec.checked {
-            let fill = if hovered || pressed { tokens.accent_hover } else { tokens.accent_strong };
+            let fill = if pressed {
+                tokens.accent_pressed
+            } else if hovered {
+                tokens.accent_hover
+            } else {
+                tokens.accent_strong
+            };
             let stroke = if high_contrast { Stroke::new(m.stroke_thin_pt, tokens.accent) } else { Stroke::NONE };
             let rim = if high_contrast { Stroke::NONE } else { Stroke::new(0.5, Color32::from_black_alpha(32)) };
             (fill, stroke, tokens.on_accent, rim)
         } else if high_contrast {
             let border_col = if hovered || pressed { tokens.text_primary } else { tokens.button_border };
-            let fill = if hovered { tokens.hover_bg } else { tokens.surface_recessed };
+            let fill = if pressed {
+                tokens.pressed_bg
+            } else if hovered {
+                tokens.hover_bg
+            } else {
+                tokens.surface_recessed
+            };
             (fill, Stroke::new(m.stroke_thin_pt, border_col), tokens.text_primary, Stroke::NONE)
         } else {
-            let fill = if hovered || pressed { tokens.input_border } else { tokens.button_border };
+            let fill = if pressed {
+                tokens.input_border.lerp_to_gamma(tokens.text_primary, 0.22)
+            } else if hovered {
+                tokens.input_border
+            } else {
+                tokens.button_border
+            };
             (fill, Stroke::NONE, tokens.on_accent, Stroke::new(0.5, Color32::from_black_alpha(40)))
         };
         paint_rect_snapped(ui.painter(), track_rect, pill_r, track_fill, track_stroke, StrokeKind::Inside);
@@ -367,13 +385,31 @@ fn render_tick_slider_stops(
     }
     let mut jumped = None;
     let (ticks_rect, _) = ui.allocate_exact_size(Vec2::new(track_hit_w, tick_h), Sense::hover());
-    let slot_w = (track_hit_w / (count as f32)).max(m.min_hit_target_pt);
+    let span = (hi - lo).max(1e-9);
+    let thumb_r = 6.0_f32;
+    let rail_left = ticks_rect.left() + thumb_r;
+    let rail_right = (ticks_rect.right() - thumb_r).max(rail_left + 1.0);
+    let rail_w = rail_right - rail_left;
+
+    // Compute proportional tick x-coordinates matching the tick marks painted beneath the rail.
+    let stop_xs: Vec<(f64, f32, f32)> = spec
+        .ticks
+        .iter()
+        .map(|stop| {
+            let stop_val = stop.value.clamp_or_lo(lo, hi);
+            let frac = ((stop_val - lo) / span).clamp_or_lo(0.0, 1.0) as f32;
+            (stop_val, frac, rail_left + frac * rail_w)
+        })
+        .collect();
+
+    let mut prev_right = ticks_rect.left();
     for (idx, stop) in spec.ticks.iter().enumerate() {
-        let stop_val = stop.value.clamp_or_lo(lo, hi);
+        let (stop_val, frac, tx) = stop_xs[idx];
         let is_active = (display_val - stop_val).abs() <= (step * 0.25).max(1e-4);
-        let cell_rect = Rect::from_min_size(Pos2::new(ticks_rect.left() + slot_w * (idx as f32), ticks_rect.top()), Vec2::new(slot_w, tick_h));
-        let tick_id = ui.make_persistent_id(("egui_shell.tick_slider.stop", spec.widget_id, idx));
-        let tick_resp = ui.interact(cell_rect, tick_id, if spec.enabled { Sense::click() } else { Sense::hover() });
+        let right_bound = if idx + 1 == count { ticks_rect.right() } else { (tx + stop_xs[idx + 1].2) * 0.5 };
+        let left_bound = if idx == 0 { ticks_rect.left() } else { prev_right.max(ticks_rect.left()) };
+        let avail_slot = (right_bound - left_bound).max(m.min_hit_target_pt.min(track_hit_w));
+
         let tick_fg = if !spec.enabled {
             tokens.text_disabled
         } else if is_active {
@@ -381,6 +417,27 @@ fn render_tick_slider_stops(
         } else {
             tokens.text_muted
         };
+        let (galley, ellipsized) =
+            elided_galley(ui.painter(), stop.label, FontId::proportional(m.font_ui_small_pt), tick_fg, avail_slot.max(8.0), false);
+        let target_w = (galley.size().x + 4.0).max(m.min_hit_target_pt).min(avail_slot);
+
+        let (cell_left, cell_right) = if frac <= 0.02 {
+            (left_bound, (left_bound + target_w).min(right_bound))
+        } else if frac >= 0.98 {
+            ((right_bound - target_w).max(left_bound), right_bound)
+        } else {
+            let half = (target_w * 0.5).min(tx - left_bound).min(right_bound - tx);
+            if half * 2.0 >= m.min_hit_target_pt.min(avail_slot) {
+                (tx - half, tx + half)
+            } else {
+                let l = (tx - target_w * 0.5).clamp_or_lo(left_bound, (right_bound - target_w).max(left_bound));
+                (l, (l + target_w).min(right_bound))
+            }
+        };
+        prev_right = cell_right;
+        let cell_rect = Rect::from_min_max(Pos2::new(cell_left, ticks_rect.top()), Pos2::new(cell_right, ticks_rect.bottom()));
+        let tick_id = ui.make_persistent_id(("egui_shell.tick_slider.stop", spec.widget_id, idx));
+        let tick_resp = ui.interact(cell_rect, tick_id, if spec.enabled { Sense::click() } else { Sense::hover() });
         if ui.is_rect_visible(cell_rect) {
             if spec.enabled && tick_resp.hovered() && !is_active {
                 paint_rect_snapped(
@@ -392,11 +449,9 @@ fn render_tick_slider_stops(
                     StrokeKind::Inside,
                 );
             }
-            let (galley, _) =
-                elided_galley(ui.painter(), stop.label, FontId::proportional(m.font_ui_small_pt), tick_fg, (slot_w - 4.0).max(8.0), false);
-            let tx = cell_rect.center().x - galley.size().x * 0.5;
-            let ty = centered_singleline_text_y(cell_rect, &galley);
-            ui.painter().with_clip_rect(cell_rect).galley(Pos2::new(tx, ty), galley, tick_fg);
+            let text_x = cell_rect.center().x - galley.size().x * 0.5;
+            let text_y = centered_singleline_text_y(cell_rect, &galley);
+            ui.painter().with_clip_rect(cell_rect).galley(Pos2::new(text_x, text_y), galley, tick_fg);
         }
         let stop_lbl = stop.label.to_owned();
         let en = spec.enabled;
@@ -415,8 +470,8 @@ fn render_tick_slider_stops(
                     enabled: spec.enabled,
                     disabled_reason: spec.disabled_reason,
                     z_layer: spec.z_layer,
-                    ellipsized: false,
-                    full_label: None,
+                    ellipsized,
+                    full_label: ellipsized.then_some(stop.label),
                 },
             );
         }

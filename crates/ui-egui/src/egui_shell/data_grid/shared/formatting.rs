@@ -360,14 +360,6 @@ pub(in crate::egui_shell::data_grid) fn paint_dashed_segment(painter: &egui::Pai
     }
 }
 
-pub(in crate::egui_shell::data_grid) fn paint_dashed_rect_stroke(painter: &egui::Painter, rect: Rect, stroke: Stroke) {
-    let r = rect.shrink(stroke.width * 0.5);
-    paint_dashed_segment(painter, r.left_top(), r.right_top(), stroke);
-    paint_dashed_segment(painter, r.right_top(), r.right_bottom(), stroke);
-    paint_dashed_segment(painter, r.right_bottom(), r.left_bottom(), stroke);
-    paint_dashed_segment(painter, r.left_bottom(), r.left_top(), stroke);
-}
-
 pub(in crate::egui_shell::data_grid) fn paint_linked_perimeter_edges(ui: &Ui, cell_rect: Rect, clipped: Rect, spec: &LinkedEdgePaint<'_>) {
     let LinkedEdgePaint { reg, coord, subs_per_col, color, broken } = *spec;
     let r = &reg.target_range;

@@ -10,6 +10,7 @@ use curvebook_math::sum;
 
 use super::{TransformContext, TransformOutput, build_summary_tab, snapshot_calculated_variables};
 use crate::error::TransformError;
+use crate::sheet_helpers::remap_rows;
 
 /// Decimation strategy for [`execute_prune`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -47,9 +48,9 @@ pub fn execute_prune(source: &DataSheet, method: PruneMethod, ctx: &TransformCon
             let idxs: Vec<usize> = (0..row_count).step_by(k).collect();
             try_retain_rows(&mut out.archetype, &idxs)?;
             snapshot_calculated_variables(&mut out.archetype);
-            out.exclusion_notes = crate::randomize::remap_exclusion_notes(&out.exclusion_notes, &idxs);
+            out.exclusion_notes = remap_rows(&out.exclusion_notes, &idxs);
             out.prune_stale_exclusion_notes();
-            out.plate_well_origins = crate::randomize::remap_plate_well_origins(&out.plate_well_origins, &idxs);
+            out.plate_well_origins = remap_rows(&out.plate_well_origins, &idxs);
             out.prune_stale_plate_well_origins();
             (idxs.len(), Vec::new())
         }
@@ -60,9 +61,9 @@ pub fn execute_prune(source: &DataSheet, method: PruneMethod, ctx: &TransformCon
             let idxs = select_log_spaced_indices(&source.archetype, target_points);
             try_retain_rows(&mut out.archetype, &idxs)?;
             snapshot_calculated_variables(&mut out.archetype);
-            out.exclusion_notes = crate::randomize::remap_exclusion_notes(&out.exclusion_notes, &idxs);
+            out.exclusion_notes = remap_rows(&out.exclusion_notes, &idxs);
             out.prune_stale_exclusion_notes();
-            out.plate_well_origins = crate::randomize::remap_plate_well_origins(&out.plate_well_origins, &idxs);
+            out.plate_well_origins = remap_rows(&out.plate_well_origins, &idxs);
             out.prune_stale_plate_well_origins();
             (idxs.len(), Vec::new())
         }
@@ -82,9 +83,9 @@ pub fn execute_prune(source: &DataSheet, method: PruneMethod, ctx: &TransformCon
             let idxs = select_minmax_bin_indices(&source.archetype, k);
             try_retain_rows(&mut out.archetype, &idxs)?;
             snapshot_calculated_variables(&mut out.archetype);
-            out.exclusion_notes = crate::randomize::remap_exclusion_notes(&out.exclusion_notes, &idxs);
+            out.exclusion_notes = remap_rows(&out.exclusion_notes, &idxs);
             out.prune_stale_exclusion_notes();
-            out.plate_well_origins = crate::randomize::remap_plate_well_origins(&out.plate_well_origins, &idxs);
+            out.plate_well_origins = remap_rows(&out.plate_well_origins, &idxs);
             out.prune_stale_plate_well_origins();
             (idxs.len(), Vec::new())
         }

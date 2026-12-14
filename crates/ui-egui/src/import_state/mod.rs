@@ -33,8 +33,8 @@ use crate::i18n::LocalePreset;
 
 pub use commit::{ImportCommitMode, commit_import, commit_import_paste_dialog, commit_spreadsheet_import_preview};
 pub use reshape::{
-    ImportReshapeMode, ImportReshapeState, PlateLayoutSourceMode, PlateMatchWellsKind, PlateSourceReducerKind, PlateValuesSourceMode,
-    open_plate_map_editor_from_import_preview,
+    ImportReshapeMode, ImportReshapeState, PlateLayoutSourceMode, PlateMatchWellsKind, PlateSourceReducerKind, PlateStatusKind,
+    PlateValuesSourceMode, open_plate_map_editor_from_import_preview,
 };
 
 pub use delimited::{

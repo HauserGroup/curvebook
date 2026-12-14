@@ -32,22 +32,14 @@ use std::os::windows::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 #[cfg(any(unix, windows, test))]
 use std::sync::OnceLock;
-#[cfg(not(feature = "confined-fs"))]
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::PlatformError;
 
-pub use sddl::{parse_whoami_user_sid_csv, validate_windows_private_sddl};
+pub use sddl::{WindowsAclError, parse_whoami_user_sid_csv, validate_windows_private_sddl};
 #[cfg(unix)]
-pub(crate) use unix::{current_unix_uid, ensure_unix_strict_private_dir, verify_unix_dir};
+pub use unix::{current_unix_uid, ensure_unix_strict_private_dir, resolve_unix_private_fallback_root, verify_unix_dir};
 #[cfg(windows)]
-pub(crate) use windows::{current_windows_user_sid, verify_windows_sddl};
-
-#[cfg(not(feature = "confined-fs"))]
-const MAX_TEMP_CREATE_ATTEMPTS: usize = 64;
-
-#[cfg(not(feature = "confined-fs"))]
-static NEXT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+pub(crate) use windows::{apply_windows_private_acl, current_windows_user_sid, verify_windows_sddl};
 
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
@@ -283,22 +275,26 @@ fn reject_unsafe_confined_target(
     Ok(())
 }
 
+#[cfg(all(unix, feature = "confined-fs"))]
+pub(crate) fn open_verified_unix_confined_dir(
+    dir: &Path,
+    forbidden_mode_bits: u32,
+    label: &str,
+) -> Result<crate::confined_fs::ConfinedDir, PlatformError> {
+    let uid = current_unix_uid()?;
+    let lmeta = std::fs::symlink_metadata(dir).map_err(|err| io_err(&format!("inspect {label} `{}`", dir.display()), &err))?;
+    if lmeta.file_type().is_symlink() || !lmeta.is_dir() {
+        return Err(PlatformError::InvalidPath { reason: format!("refusing unsafe symlink or non-directory {label} `{}`", dir.display()) });
+    }
+    let confined = crate::confined_fs::ConfinedDir::open_ambient(dir)?;
+    confined.verify_unix_dir_handle(uid, forbidden_mode_bits, Some((lmeta.dev(), lmeta.ino())), label)?;
+    Ok(confined)
+}
+
 #[cfg(feature = "confined-fs")]
 fn write_private_secret_file_confined(parent: &Path, raw_name: &std::ffi::OsStr, path: &Path, secret: &[u8]) -> Result<(), PlatformError> {
     #[cfg(unix)]
-    let parent_dir = {
-        let uid = current_unix_uid()?;
-        let lmeta =
-            std::fs::symlink_metadata(parent).map_err(|err| io_err(&format!("inspect control token directory `{}`", parent.display()), &err))?;
-        if lmeta.file_type().is_symlink() || !lmeta.is_dir() {
-            return Err(PlatformError::InvalidPath {
-                reason: format!("refusing unsafe non-directory or symlink control token directory `{}`", parent.display()),
-            });
-        }
-        let dir = crate::confined_fs::ConfinedDir::open_ambient(parent)?;
-        dir.verify_unix_dir_handle(uid, 0o022, Some((lmeta.dev(), lmeta.ino())), "control token directory")?;
-        dir
-    };
+    let parent_dir = open_verified_unix_confined_dir(parent, 0o022, "control token directory")?;
     #[cfg(not(unix))]
     let parent_dir = crate::confined_fs::ConfinedDir::open_ambient(parent)?;
 
@@ -309,7 +305,7 @@ fn write_private_secret_file_confined(parent: &Path, raw_name: &std::ffi::OsStr,
     {
         let sid = current_windows_user_sid()?;
         let tmp_path = staged.display_path();
-        windows::apply_windows_private_file_acl(&tmp_path, &sid)?;
+        apply_windows_private_acl(&tmp_path, &sid, false)?;
         verify_windows_sddl(&tmp_path, &sid, WindowsPrivateObjectKind::TokenFileCreated, "staging control token file")?;
     }
 
@@ -324,45 +320,33 @@ fn write_private_secret_file_confined(parent: &Path, raw_name: &std::ffi::OsStr,
 }
 
 #[cfg(not(feature = "confined-fs"))]
-fn write_private_secret_file_unconfined(parent: &Path, raw_name: &std::ffi::OsStr, path: &Path, secret: &[u8]) -> Result<(), PlatformError> {
+fn write_private_secret_file_unconfined(parent: &Path, _raw_name: &std::ffi::OsStr, path: &Path, secret: &[u8]) -> Result<(), PlatformError> {
     reject_unsafe_target_file(path, "inspect control token file")?;
 
-    let file_name = raw_name.to_str().unwrap_or("control.token");
-    let pid = std::process::id();
-    let (mut file, tmp_path) = {
-        let mut created = None;
-        for _ in 0..MAX_TEMP_CREATE_ATTEMPTS {
-            let seq = NEXT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-            let candidate = parent.join(format!(".{file_name}.{pid}.{seq}.tmp"));
-            let mut opts = OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                // Create the staging file with `0600` atomically BEFORE writing any secret byte.
-                opts.mode(0o600);
-            }
-            match opts.open(&candidate) {
-                Ok(f) => {
-                    created = Some((f, candidate));
-                    break;
-                }
-                Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
-                Err(err) => return Err(io_err(&format!("create staging control token file `{}`", candidate.display()), &err)),
-            }
+    let stem = crate::fs::sanitize_sibling_stem(path);
+    let (mut file, tmp_name) = crate::fs::create_unique_sibling_temp_with(parent, &stem, "tmp", |tmp_name| {
+        let candidate = parent.join(tmp_name);
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            // Create the staging file with `0600` atomically BEFORE writing any secret byte.
+            opts.mode(0o600);
         }
-        created.ok_or_else(|| PlatformError::Io {
-            context: format!("allocate staging control token file beside `{}`", path.display()),
-            message: String::from("exhausted unique sibling temp-file attempts"),
-        })?
-    };
-
-    let mut cleanup = TempSecretCleanupGuard { path: tmp_path.clone(), armed: true };
+        match opts.open(&candidate) {
+            Ok(f) => Ok(Some(f)),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => Ok(None),
+            Err(err) => Err(io_err(&format!("create staging control token file `{}`", candidate.display()), &err)),
+        }
+    })?;
+    let staged = crate::fs::StagedSibling::new(parent.join(tmp_name));
 
     #[cfg(windows)]
     {
         let sid = current_windows_user_sid()?;
-        windows::apply_windows_private_file_acl(&tmp_path, &sid)?;
-        verify_windows_sddl(&tmp_path, &sid, WindowsPrivateObjectKind::TokenFileCreated, "staging control token file")?;
+        let tmp_path = staged.path();
+        apply_windows_private_acl(tmp_path, &sid, false)?;
+        verify_windows_sddl(tmp_path, &sid, WindowsPrivateObjectKind::TokenFileCreated, "staging control token file")?;
     }
 
     file.write_all(secret).map_err(|err| io_err(&format!("write control token file `{}`", path.display()), &err))?;
@@ -371,8 +355,7 @@ fn write_private_secret_file_unconfined(parent: &Path, raw_name: &std::ffi::OsSt
 
     reject_unsafe_target_file(path, "re-inspect control token file")?;
 
-    std::fs::rename(&tmp_path, path).map_err(|err| io_err(&format!("atomically install control token file `{}`", path.display()), &err))?;
-    cleanup.armed = false;
+    staged.persist_to(path)?;
     let _ = crate::fs::sync_dir(parent);
     Ok(())
 }
@@ -412,6 +395,46 @@ pub fn read_private_secret_file(path: &Path, max_bytes: usize) -> Result<Option<
 /// `control-<port>.token` file (`4 KiB`).
 pub const MAX_CONTROL_TOKEN_FILE_BYTES: usize = 4 * 1024;
 
+/// Structured error returned by [`read_control_token_file`].
+#[cfg(feature = "control-auth")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ControlTokenFileError {
+    /// Parent directory failed private-secret ownership or permission verification.
+    UnsafeDirectory { path: PathBuf, source: PlatformError },
+    /// Reading the token file failed due to an I/O, permission, or size-cap error.
+    ReadFailed { path: PathBuf, source: PlatformError },
+    /// Token file does not exist.
+    NotFound { path: PathBuf },
+    /// Token file contents are not valid UTF-8.
+    InvalidUtf8 { path: PathBuf },
+    /// Token file contents failed control-token syntax validation.
+    InvalidToken { path: PathBuf, source: crate::ControlAuthError },
+}
+
+#[cfg(feature = "control-auth")]
+impl std::fmt::Display for ControlTokenFileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnsafeDirectory { path, source } => write!(f, "unsafe --control-token-file `{}`: {source}", path.display()),
+            Self::ReadFailed { path, source } => write!(f, "failed to read --control-token-file `{}`: {source}", path.display()),
+            Self::NotFound { path } => write!(f, "--control-token-file `{}` does not exist", path.display()),
+            Self::InvalidUtf8 { path } => write!(f, "--control-token-file `{}` is not valid UTF-8", path.display()),
+            Self::InvalidToken { path, source } => write!(f, "invalid --control-token-file `{}`: {source}", path.display()),
+        }
+    }
+}
+
+#[cfg(feature = "control-auth")]
+impl std::error::Error for ControlTokenFileError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::UnsafeDirectory { source, .. } | Self::ReadFailed { source, .. } => Some(source),
+            Self::InvalidToken { source, .. } => Some(source),
+            Self::NotFound { .. } | Self::InvalidUtf8 { .. } => None,
+        }
+    }
+}
+
 #[cfg(any(feature = "control-auth", test))]
 fn control_token_parent_dir(path: &Path) -> &Path {
     path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."))
@@ -421,36 +444,21 @@ fn control_token_parent_dir(path: &Path) -> &Path {
 /// validate UTF-8 and control-token syntax, and return a [`crate::ControlAuth`].
 ///
 /// # Errors
-/// Returns a descriptive error string when the parent directory or file fails private-secret
+/// Returns [`ControlTokenFileError`] when the parent directory or file fails private-secret
 /// verification, the file does not exist or exceeds [`MAX_CONTROL_TOKEN_FILE_BYTES`], or the
 /// contents are invalid UTF-8 / invalid control-token syntax.
 #[cfg(feature = "control-auth")]
-pub fn read_control_token_file(path: &Path) -> Result<crate::ControlAuth, String> {
+pub fn read_control_token_file(path: &Path) -> Result<crate::ControlAuth, ControlTokenFileError> {
     let parent = control_token_parent_dir(path);
     verify_private_secret_dir(parent, "--control-token-file directory", true)
-        .map_err(|err| format!("unsafe --control-token-file `{}`: {err}", path.display()))?;
+        .map_err(|source| ControlTokenFileError::UnsafeDirectory { path: path.to_path_buf(), source })?;
     let Some(buf) = read_private_secret_file(path, MAX_CONTROL_TOKEN_FILE_BYTES)
-        .map_err(|err| format!("failed to read --control-token-file `{}`: {err}", path.display()))?
+        .map_err(|source| ControlTokenFileError::ReadFailed { path: path.to_path_buf(), source })?
     else {
-        return Err(format!("--control-token-file `{}` does not exist", path.display()));
+        return Err(ControlTokenFileError::NotFound { path: path.to_path_buf() });
     };
-    let text = std::str::from_utf8(&buf).map_err(|_| format!("--control-token-file `{}` is not valid UTF-8", path.display()))?;
-    crate::ControlAuth::from_token(text.trim()).map_err(|err| format!("invalid --control-token-file `{}`: {err}", path.display()))
-}
-
-#[cfg(not(feature = "confined-fs"))]
-struct TempSecretCleanupGuard {
-    path: PathBuf,
-    armed: bool,
-}
-
-#[cfg(not(feature = "confined-fs"))]
-impl Drop for TempSecretCleanupGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
+    let text = std::str::from_utf8(&buf).map_err(|_| ControlTokenFileError::InvalidUtf8 { path: path.to_path_buf() })?;
+    crate::ControlAuth::from_token(text.trim()).map_err(|source| ControlTokenFileError::InvalidToken { path: path.to_path_buf(), source })
 }
 
 pub(super) fn io_err(context: &str, err: &std::io::Error) -> PlatformError {

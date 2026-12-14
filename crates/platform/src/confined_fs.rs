@@ -5,7 +5,7 @@
 
 use std::ffi::OsStr;
 use std::fs::{File, Metadata};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, Write};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
@@ -18,13 +18,13 @@ use cap_std::fs::{MetadataExt as CapMetadataExt, OpenOptionsExt as CapOpenOption
 
 use crate::PlatformError;
 use crate::fs::{
-    AtomicWriteGuard, DEFAULT_STALE_TEMP_MAX_AGE, FINGERPRINT_CHUNK_BYTES, FileFingerprint, FileIdentity, MAX_AUTO_SWEEP_DIR_ENTRIES,
-    acquire_path_write_lock, check_dir_sync_result, create_unique_sibling_temp_with, file_identity_from_meta, is_pid_alive, sanitize_sibling_stem,
+    AtomicWriteGuard, DEFAULT_STALE_TEMP_MAX_AGE, FileFingerprint, FileIdentity, MAX_AUTO_SWEEP_DIR_ENTRIES, acquire_path_write_lock,
+    check_dir_sync_result, create_unique_sibling_temp_with, fingerprint_open_file, is_pid_alive, read_bounded_to_end, sanitize_sibling_stem,
     sanitize_temp_tag, should_remove_stale_temp, should_run_auto_sweep, stale_temp_candidate_pid, validate_regular_file_meta,
 };
 #[cfg(unix)]
 use crate::fs::{unix_o_nofollow, unix_o_nonblock};
-use crate::sha256::{Sha256, sha256_bytes};
+use crate::sha256::sha256_bytes;
 
 /// Opaque file permissions captured from a [`ConfinedDir`] entry so callers outside
 /// `curvebook-platform` can preserve permissions across staged writes without depending on `cap-std`.
@@ -337,31 +337,10 @@ impl ConfinedDir {
         if !pre_meta.file_type().is_file() {
             return Err(PlatformError::InvalidPath { reason: format!("path `{}` must be a regular file", display_path.display()) });
         }
-        let Some((mut file, fd_meta)) = self.open_nonblocking_regular_file(&clean, usize::MAX, true)? else {
+        let Some((file, fd_meta)) = self.open_nonblocking_regular_file(&clean, usize::MAX, true)? else {
             return Ok(None);
         };
-        let mut hasher = Sha256::new();
-        let mut buf = [0_u8; FINGERPRINT_CHUNK_BYTES];
-        let mut total_len = 0_u64;
-        loop {
-            let n = file.read(&mut buf).map_err(|err| PlatformError::Io {
-                context: format!("read file `{}` for fingerprint", display_path.display()),
-                message: err.to_string(),
-            })?;
-            if n == 0 {
-                break;
-            }
-            if let Some(chunk) = buf.get(..n) {
-                hasher.update(chunk);
-                total_len = total_len.saturating_add(u64::try_from(chunk.len()).unwrap_or(0));
-            }
-        }
-        Ok(Some(FileFingerprint {
-            len: total_len,
-            modified: fd_meta.modified().ok(),
-            identity: file_identity_from_meta(&fd_meta),
-            sha256: hasher.finalize(),
-        }))
+        Ok(Some(fingerprint_open_file(file, &fd_meta, &display_path)?))
     }
 
     /// Verify the open Unix directory file descriptor matches `expected_uid`, `forbidden_mode_bits`,
@@ -900,15 +879,7 @@ impl ConfinedDir {
             return Ok(None);
         };
 
-        let reserve = usize::try_from(fd_meta.len()).unwrap_or(0).min(max_bytes);
-        let mut bytes = Vec::with_capacity(reserve);
-        let read_cap = u64::try_from(max_bytes).unwrap_or(u64::MAX).saturating_add(1);
-        file.take(read_cap)
-            .read_to_end(&mut bytes)
-            .map_err(|err| PlatformError::Io { context: format!("read file `{}`", display_path.display()), message: err.to_string() })?;
-        if bytes.len() > max_bytes {
-            return Err(PlatformError::FileTooLarge { path: display_path.display().to_string(), actual_bytes: None, limit_bytes: max_bytes });
-        }
+        let bytes = read_bounded_to_end(file, &display_path, Some(fd_meta.len()), max_bytes, "file")?;
         Ok(Some((bytes, fd_meta)))
     }
 

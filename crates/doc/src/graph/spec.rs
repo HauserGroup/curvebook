@@ -4,7 +4,7 @@ use curvebook_palette::{MarkerStyle, PaletteId, Rgba8};
 
 use super::annotations::{
     BracketLabelMode, CompactLetterDisplaySpec, GraphAnnotation, LegendSpec, PairwiseBracketSpec, PairwiseDisplayMode,
-    deserialize_bounded_annotations, is_default_pairwise_display_mode,
+    deserialize_bounded_annotations,
 };
 use super::axis::{AxisSpec, CartesianOrientation, CategoricalTickSource, FramePreset, TickLabelFormat};
 use super::series::{
@@ -14,6 +14,7 @@ use super::series::{
 use crate::archetypes::{TableArchetype, VariableRole};
 use crate::ids::{HookSource, SheetId, SizePt, extract_template_hooks};
 use crate::links::DataSheet;
+use crate::{default_true, is_default};
 
 /// Specialized diagnostic plot subtypes (`docs/implementation/graphing-and-layouts.md` §2.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -304,10 +305,6 @@ pub enum EstimationComparisonMode {
     AdjacentPairs,
 }
 
-const fn default_estimation_show_bootstrap_curve() -> bool {
-    true
-}
-
 /// Persisted configuration for [`DiagnosticPlotKind::EstimationPlot`] (Gardner–Altman and Cumming estimation plots).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -317,7 +314,7 @@ pub struct EstimationPlotSpec {
     /// Multi-group comparison topology (`Auto`, `SharedControl`, `PairedRepeated`, or `AdjacentPairs`).
     pub comparison_mode: EstimationComparisonMode,
     /// When `true` (default), renders each bootstrap effect's sampling distribution as a shaded half-violin.
-    #[serde(default = "default_estimation_show_bootstrap_curve")]
+    #[serde(default = "default_true")]
     pub show_bootstrap_curve: bool,
     /// When `true`, connects matched paired observations with slope lines.
     pub paired_lines: bool,
@@ -330,15 +327,11 @@ impl Default for EstimationPlotSpec {
         Self {
             effect_size: EstimationEffectSize::MeanDifference,
             comparison_mode: EstimationComparisonMode::Auto,
-            show_bootstrap_curve: default_estimation_show_bootstrap_curve(),
+            show_bootstrap_curve: true,
             paired_lines: false,
             bootstrap: crate::analysis::BootstrapCiSpec::default(),
         }
     }
-}
-
-fn is_default_estimation_plot_spec(spec: &EstimationPlotSpec) -> bool {
-    *spec == EstimationPlotSpec::default()
 }
 
 /// Automatic feature-labeling strategy for [`DiagnosticPlotKind::Volcano`].
@@ -401,10 +394,6 @@ const fn default_volcano_ns_alpha() -> f32 {
     0.45
 }
 
-const fn default_volcano_show_hit_counts() -> bool {
-    true
-}
-
 /// Persisted configuration for [`DiagnosticPlotKind::Volcano`] at screening and omics scale.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -434,7 +423,7 @@ pub struct VolcanoSpec {
     #[serde(default = "default_volcano_ns_alpha")]
     pub ns_alpha: f32,
     /// When `true` (default), appends `(n)` hit counts to `Up`, `Down`, and `NS` legend/corner summaries.
-    #[serde(default = "default_volcano_show_hit_counts")]
+    #[serde(default = "default_true")]
     pub show_hit_counts: bool,
     /// Rendering strategy for dense non-significant point clouds (`Auto`, `Vector`, or `Raster`).
     pub ns_render_mode: VolcanoNsRenderMode,
@@ -454,14 +443,10 @@ impl Default for VolcanoSpec {
             down_color: None,
             ns_color: None,
             ns_alpha: default_volcano_ns_alpha(),
-            show_hit_counts: default_volcano_show_hit_counts(),
+            show_hit_counts: true,
             ns_render_mode: VolcanoNsRenderMode::Auto,
         }
     }
-}
-
-fn is_default_volcano_spec(spec: &VolcanoSpec) -> bool {
-    *spec == VolcanoSpec::default()
 }
 
 /// Resolution-independent figure specification compiled by `curvebook-chart`.
@@ -505,7 +490,7 @@ pub struct GraphSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact_letter_display: Option<CompactLetterDisplaySpec>,
     /// Controls whether pairwise significance renders as brackets, CLD letters, or both.
-    #[serde(default, skip_serializing_if = "is_default_pairwise_display_mode")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub pairwise_display_mode: PairwiseDisplayMode,
     /// Free-placed text boxes, lines/arrows, geometric shapes, embedded result tables, and model equations.
     pub annotations: Vec<GraphAnnotation>,
@@ -533,10 +518,10 @@ pub struct GraphSpec {
     #[serde(default)]
     pub histogram: HistogramSpec,
     /// Configuration for [`DiagnosticPlotKind::EstimationPlot`] (effect size, comparison mode, bootstrap curve, and paired lines).
-    #[serde(default, skip_serializing_if = "is_default_estimation_plot_spec")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub estimation: EstimationPlotSpec,
     /// Configuration for [`DiagnosticPlotKind::Volcano`] (natural cutoffs, non-overlapping hit labels, colors, and omics-scale NS rendering).
-    #[serde(default, skip_serializing_if = "is_default_volcano_spec")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub volcano: VolcanoSpec,
     /// Figure-style profile and graph-level role overrides (`F2.1`, `F2.7`, `F2.11`, `R24.4a`).
     #[serde(default)]
@@ -886,43 +871,77 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
 }
 
 impl GraphSpec {
-    /// Collect all inline template hooks (`{{info:...}}`, `{{result:...}}`) referenced in titles and text annotations.
-    #[must_use]
-    pub fn inline_hooks(&self) -> Vec<HookSource> {
-        let mut hooks = extract_template_hooks(&self.title);
-        let collect_axis_hooks = |axis: &AxisSpec, out: &mut Vec<HookSource>| {
-            out.extend(extract_template_hooks(&axis.title));
+    /// Visit every hookable text field on this [`GraphSpec`].
+    pub fn visit_text_fields(&self, mut f: impl FnMut(&str)) {
+        f(&self.title);
+        for axis in [&self.x_axis, &self.y_axis].into_iter().chain(self.y2_axis.as_ref()) {
+            f(&axis.title);
             for tick in &axis.additional_ticks {
                 if let Some(label) = &tick.label {
-                    out.extend(extract_template_hooks(label));
+                    f(label);
                 }
             }
             for thr in &axis.thresholds {
                 if let Some(label) = &thr.label {
-                    out.extend(extract_template_hooks(label));
+                    f(label);
                 }
             }
-        };
-        collect_axis_hooks(&self.x_axis, &mut hooks);
-        collect_axis_hooks(&self.y_axis, &mut hooks);
-        if let Some(y2) = &self.y2_axis {
-            collect_axis_hooks(y2, &mut hooks);
         }
         for series in &self.series {
             if let Some(label) = &series.legend_label {
-                hooks.extend(extract_template_hooks(label));
+                f(label);
             }
         }
         for cmp in &self.comparisons {
             if let BracketLabelMode::Custom(label) = &cmp.label_mode {
-                hooks.extend(extract_template_hooks(label));
+                f(label);
             }
         }
         for ann in &self.annotations {
             if let GraphAnnotation::TextBox { markdown, .. } = ann {
-                hooks.extend(extract_template_hooks(markdown));
+                f(markdown);
             }
         }
+    }
+
+    /// Visit every hookable text field on this [`GraphSpec`] mutably.
+    pub fn visit_text_fields_mut(&mut self, mut f: impl FnMut(&mut String)) {
+        f(&mut self.title);
+        for axis in [&mut self.x_axis, &mut self.y_axis].into_iter().chain(self.y2_axis.as_mut()) {
+            f(&mut axis.title);
+            for tick in &mut axis.additional_ticks {
+                if let Some(ref mut label) = tick.label {
+                    f(label);
+                }
+            }
+            for thr in &mut axis.thresholds {
+                if let Some(ref mut label) = thr.label {
+                    f(label);
+                }
+            }
+        }
+        for series in &mut self.series {
+            if let Some(ref mut label) = series.legend_label {
+                f(label);
+            }
+        }
+        for cmp in &mut self.comparisons {
+            if let BracketLabelMode::Custom(ref mut label) = cmp.label_mode {
+                f(label);
+            }
+        }
+        for ann in &mut self.annotations {
+            if let GraphAnnotation::TextBox { markdown, .. } = ann {
+                f(markdown);
+            }
+        }
+    }
+
+    /// Collect all inline template hooks (`{{info:...}}`, `{{result:...}}`) referenced in titles and text annotations.
+    #[must_use]
+    pub fn inline_hooks(&self) -> Vec<HookSource> {
+        let mut hooks = Vec::new();
+        self.visit_text_fields(|text| hooks.extend(extract_template_hooks(text)));
         hooks
     }
 

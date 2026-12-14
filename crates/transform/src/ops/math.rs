@@ -36,9 +36,10 @@ use curvebook_math::{dist, sum};
 use crate::error::TransformError;
 use crate::formula::{Expr, ScalarEnv, eval_scalar_expr, parse_formula};
 use crate::ops::{
-    TransformContext, TransformOutput, build_summary_tab, format_cell_warning, remap_swapped_error_notes_batch, snapshot_calculated_variables,
-    swap_error_bound_cells, validate_parts_of_whole_non_negative,
+    TransformContext, TransformOutput, build_summary_tab, format_cell_warning, snapshot_calculated_variables, swap_error_bound_cells,
+    validate_parts_of_whole_non_negative,
 };
+use crate::sheet_helpers::remap_swapped_error_coords_batch;
 
 /// Extended mathematical transform operation supporting presets, constant arithmetic, arbitrary
 /// antilogs, and custom user expressions.
@@ -470,8 +471,8 @@ pub(crate) fn execute_math_transform_with_options_alpha(
         let col_count = out.archetype.column_count();
         let selected = active_ctx.active_columns(col_count)?;
         let swapped = state.transform_archetype_y(&mut out.archetype, &selected, cy, &x_values_before)?;
-        remap_swapped_error_notes_batch(&mut out.exclusion_notes, &swapped);
-        crate::randomize::remap_swapped_error_origins_batch(&mut out.plate_well_origins, &swapped);
+        remap_swapped_error_coords_batch(&mut out.exclusion_notes, &swapped);
+        remap_swapped_error_coords_batch(&mut out.plate_well_origins, &swapped);
     }
 
     if options.interchange_xy {
@@ -638,15 +639,15 @@ impl MathTransformState<'_> {
                 let recip_x = if orig_x.is_empty() { String::from("1 / X") } else { format!("1 / {orig_x}") };
                 xy.x_title = crate::ops::bounded_suffixed_str("", &recip_x, curvebook_doc::MAX_TITLE_BYTES);
                 let swapped = self.transform_archetype_y(&mut out.archetype, selected, &recip, &x_before)?;
-                remap_swapped_error_notes_batch(&mut out.exclusion_notes, &swapped);
-                crate::randomize::remap_swapped_error_origins_batch(&mut out.plate_well_origins, &swapped);
+                remap_swapped_error_coords_batch(&mut out.exclusion_notes, &swapped);
+                remap_swapped_error_coords_batch(&mut out.plate_well_origins, &swapped);
                 Ok(false)
             }
             PharmacologyTransformPreset::HanesWoolf => {
                 let op = CompiledOp::HanesWoolfY;
                 let swapped = self.transform_archetype_y(&mut out.archetype, selected, &op, &x_before)?;
-                remap_swapped_error_notes_batch(&mut out.exclusion_notes, &swapped);
-                crate::randomize::remap_swapped_error_origins_batch(&mut out.plate_well_origins, &swapped);
+                remap_swapped_error_coords_batch(&mut out.exclusion_notes, &swapped);
+                remap_swapped_error_coords_batch(&mut out.plate_well_origins, &swapped);
                 Ok(false)
             }
             PharmacologyTransformPreset::Hill { y_max } => {
@@ -666,8 +667,8 @@ impl MathTransformState<'_> {
                 let log10 = CompiledOp::Preset(MathTransformPreset::Log10);
                 self.transform_xy_x_axis(xy, &log10);
                 let swapped = self.transform_datasets_with_ci_ops(&mut xy.data_sets, &mut xy.y_subcolumn_mode, &col_ops, &x_before);
-                remap_swapped_error_notes_batch(&mut out.exclusion_notes, &swapped);
-                crate::randomize::remap_swapped_error_origins_batch(&mut out.plate_well_origins, &swapped);
+                remap_swapped_error_coords_batch(&mut out.exclusion_notes, &swapped);
+                remap_swapped_error_coords_batch(&mut out.plate_well_origins, &swapped);
                 Ok(false)
             }
             PharmacologyTransformPreset::EadieHofstee => {
@@ -720,8 +721,8 @@ impl MathTransformState<'_> {
                     .collect();
                 let div_x = CompiledOp::DivideByX;
                 let swapped = self.transform_archetype_y(&mut out.archetype, &[c], &div_x, &x_before)?;
-                remap_swapped_error_notes_batch(&mut out.exclusion_notes, &swapped);
-                crate::randomize::remap_swapped_error_origins_batch(&mut out.plate_well_origins, &swapped);
+                remap_swapped_error_coords_batch(&mut out.exclusion_notes, &swapped);
+                remap_swapped_error_coords_batch(&mut out.plate_well_origins, &swapped);
                 retain_single_xy_dataset(out, c);
                 Ok(true)
             }

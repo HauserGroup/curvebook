@@ -320,7 +320,7 @@ fn metamorphic_two_group_all_14_methods_tame_and_stress() {
     }
 
     let refs: Vec<(&str, XfailOutcome)> = outcomes.iter().map(|(k, o)| (k.as_str(), o.clone())).collect();
-    ledger.assert_outcomes(&refs, "metamorphic_two_group_all_14_methods");
+    ledger.assert_outcomes(&refs, "two_group/", "metamorphic_two_group_all_14_methods");
 }
 
 // ---------------------------------------------------------------------------
@@ -505,7 +505,7 @@ fn metamorphic_one_way_all_8_methods_and_ar1_interior_gap_split() {
     outcomes.push((case_ar1_gap.clone(), ledger.evaluate(&case_ar1_gap, res_gap)));
 
     let refs: Vec<(&str, XfailOutcome)> = outcomes.iter().map(|(k, o)| (k.as_str(), o.clone())).collect();
-    ledger.assert_outcomes(&refs, "metamorphic_one_way_all_8_methods_and_ar1");
+    ledger.assert_outcomes(&refs, "one_way/", "metamorphic_one_way_all_8_methods_and_ar1");
 }
 
 // ---------------------------------------------------------------------------
@@ -571,7 +571,7 @@ fn metamorphic_contingency_all_9_methods() {
     }
 
     let refs: Vec<(&str, XfailOutcome)> = outcomes.iter().map(|(k, o)| (k.as_str(), o.clone())).collect();
-    ledger.assert_outcomes(&refs, "metamorphic_contingency_all_9_methods");
+    ledger.assert_outcomes(&refs, "contingency/", "metamorphic_contingency_all_9_methods");
 }
 
 // ---------------------------------------------------------------------------
@@ -686,7 +686,7 @@ fn metamorphic_correlation_all_3_methods_and_cb171_cb172() {
     assert!(p_perf > 0.0, "CB-171: finite-sample Spearman P must be strictly > 0, got {p_perf}");
 
     let refs: Vec<(&str, XfailOutcome)> = outcomes.iter().map(|(k, o)| (k.as_str(), o.clone())).collect();
-    ledger.assert_outcomes(&refs, "metamorphic_correlation_all_3_methods");
+    ledger.assert_outcomes(&refs, "corr/", "metamorphic_correlation_all_3_methods");
 }
 
 // ---------------------------------------------------------------------------
@@ -799,7 +799,7 @@ fn metamorphic_nonlinear_equations_shift_x_and_raw_vs_mean_sd_n_cb070_cb071() {
     outcomes.push((case_cb071.clone(), ledger.evaluate(&case_cb071, res_cb071)));
 
     let refs: Vec<(&str, XfailOutcome)> = outcomes.iter().map(|(k, o)| (k.as_str(), o.clone())).collect();
-    ledger.assert_outcomes(&refs, "metamorphic_nonlinear_equations");
+    ledger.assert_outcomes(&refs, "nl/", "metamorphic_nonlinear_equations");
 }
 
 // ---------------------------------------------------------------------------

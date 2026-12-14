@@ -35,7 +35,7 @@ use curvebook_math::sum::NeumaierSum;
 use crate::distribution_plot::{evaluate_theoretical_distribution, populate_distribution_plot_result};
 use crate::dsl::CompiledDslModel;
 use crate::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
-use crate::library::{ParametricModel, get_builtin_model};
+use crate::library::{ParametricModel, canonical_builtin_equation_id, get_builtin_model};
 use crate::linear::{
     DemingOptions, InverseIntervalSet, SimpleLinearOptions, SimpleLinearResult, compare_linear_lines_at_alpha, deming_regression, fit_linear_points,
     linear_grid, prepare_linear_points, resolve_linear_grid_bounds,
@@ -1979,65 +1979,44 @@ pub struct RawXScaleWarning {
     pub reason: String,
 }
 
+/// Canonical `(log10(concentration), linear concentration)` built-in equation ID pairs.
+const LOG_CONC_EQUATION_PAIRS: &[(&str, &str)] = &[
+    ("log_agonist_vs_response_3pl", "agonist_vs_response_3pl"),
+    ("log_agonist_vs_response_4pl", "agonist_vs_response_4pl"),
+    ("log_agonist_vs_response_normalized", "agonist_vs_response_normalized"),
+    ("log_agonist_vs_response_normalized_var", "agonist_vs_response_normalized_var"),
+    ("log_agonist_vs_response_5pl", "agonist_vs_response_5pl"),
+    ("log_agonist_vs_response_ecf", "agonist_vs_response_ecf"),
+    ("log_inhibitor_vs_response_3pl", "inhibitor_vs_response_3pl"),
+    ("log_inhibitor_vs_response_4pl", "inhibitor_vs_response_4pl"),
+    ("log_inhibitor_vs_response_normalized", "inhibitor_vs_response_normalized"),
+    ("log_inhibitor_vs_response_normalized_var", "inhibitor_vs_response_normalized_var"),
+    ("absolute_ic50_4pl", "absolute_ic50_4pl_conc"),
+    ("bell_shaped_dose_response", "bell_shaped_dose_response_conc"),
+    ("biphasic_dose_response", "biphasic_dose_response_conc"),
+    ("ec50_shift_gaddum_schild", "ec50_shift_gaddum_schild_conc"),
+    ("ec50_shift_gaddum_schild_unity_log", "ec50_shift_gaddum_schild_unity_conc"),
+    ("ec50_shift_ratio_log", "ec50_shift_ratio_conc"),
+    ("allosteric_ec50_shift", "allosteric_ec50_shift_conc"),
+    ("operational_model_agonist", "operational_model_agonist_conc"),
+    ("operational_model_depletion_log", "operational_model_depletion_conc"),
+];
+
 /// Return the non-log concentration counterpart for any paired built-in equation that expects
 /// `X = log10(concentration)` (resolving common aliases such as `"4pl"`, `"5pl"`, `"ec50_3pl"`,
 /// `"ic50_3pl"`, `"ecf"`, `"gaddum_schild"`).
 #[must_use]
 pub fn non_log_counterpart_equation_id(equation_id: &str) -> Option<&'static str> {
-    let resolved = get_builtin_model(equation_id);
-    let canonical = resolved.as_deref().map_or(equation_id, ParametricModel::id);
-    match canonical {
-        "log_agonist_vs_response_3pl" => Some("agonist_vs_response_3pl"),
-        "log_agonist_vs_response_4pl" => Some("agonist_vs_response_4pl"),
-        "log_agonist_vs_response_normalized" => Some("agonist_vs_response_normalized"),
-        "log_agonist_vs_response_normalized_var" => Some("agonist_vs_response_normalized_var"),
-        "log_agonist_vs_response_5pl" => Some("agonist_vs_response_5pl"),
-        "log_agonist_vs_response_ecf" => Some("agonist_vs_response_ecf"),
-        "log_inhibitor_vs_response_3pl" => Some("inhibitor_vs_response_3pl"),
-        "log_inhibitor_vs_response_4pl" => Some("inhibitor_vs_response_4pl"),
-        "log_inhibitor_vs_response_normalized" => Some("inhibitor_vs_response_normalized"),
-        "log_inhibitor_vs_response_normalized_var" => Some("inhibitor_vs_response_normalized_var"),
-        "absolute_ic50_4pl" => Some("absolute_ic50_4pl_conc"),
-        "bell_shaped_dose_response" => Some("bell_shaped_dose_response_conc"),
-        "biphasic_dose_response" => Some("biphasic_dose_response_conc"),
-        "ec50_shift_gaddum_schild" => Some("ec50_shift_gaddum_schild_conc"),
-        "ec50_shift_gaddum_schild_unity_log" => Some("ec50_shift_gaddum_schild_unity_conc"),
-        "ec50_shift_ratio_log" => Some("ec50_shift_ratio_conc"),
-        "allosteric_ec50_shift" => Some("allosteric_ec50_shift_conc"),
-        "operational_model_agonist" => Some("operational_model_agonist_conc"),
-        "operational_model_depletion_log" => Some("operational_model_depletion_conc"),
-        _ => None,
-    }
+    let canonical = canonical_builtin_equation_id(equation_id).unwrap_or(equation_id);
+    LOG_CONC_EQUATION_PAIRS.iter().find_map(|&(log_id, conc_id)| (log_id == canonical).then_some(conc_id))
 }
 
 /// Return the `log10(concentration)` counterpart for any paired built-in non-log concentration
 /// equation (the exact inverse of [`non_log_counterpart_equation_id`]).
 #[must_use]
 pub fn log_x_counterpart_equation_id(equation_id: &str) -> Option<&'static str> {
-    let resolved = get_builtin_model(equation_id);
-    let canonical = resolved.as_deref().map_or(equation_id, ParametricModel::id);
-    match canonical {
-        "agonist_vs_response_3pl" => Some("log_agonist_vs_response_3pl"),
-        "agonist_vs_response_4pl" => Some("log_agonist_vs_response_4pl"),
-        "agonist_vs_response_normalized" => Some("log_agonist_vs_response_normalized"),
-        "agonist_vs_response_normalized_var" => Some("log_agonist_vs_response_normalized_var"),
-        "agonist_vs_response_5pl" => Some("log_agonist_vs_response_5pl"),
-        "agonist_vs_response_ecf" => Some("log_agonist_vs_response_ecf"),
-        "inhibitor_vs_response_3pl" => Some("log_inhibitor_vs_response_3pl"),
-        "inhibitor_vs_response_4pl" => Some("log_inhibitor_vs_response_4pl"),
-        "inhibitor_vs_response_normalized" => Some("log_inhibitor_vs_response_normalized"),
-        "inhibitor_vs_response_normalized_var" => Some("log_inhibitor_vs_response_normalized_var"),
-        "absolute_ic50_4pl_conc" => Some("absolute_ic50_4pl"),
-        "bell_shaped_dose_response_conc" => Some("bell_shaped_dose_response"),
-        "biphasic_dose_response_conc" => Some("biphasic_dose_response"),
-        "ec50_shift_gaddum_schild_conc" => Some("ec50_shift_gaddum_schild"),
-        "ec50_shift_gaddum_schild_unity_conc" => Some("ec50_shift_gaddum_schild_unity_log"),
-        "ec50_shift_ratio_conc" => Some("ec50_shift_ratio_log"),
-        "allosteric_ec50_shift_conc" => Some("allosteric_ec50_shift"),
-        "operational_model_agonist_conc" => Some("operational_model_agonist"),
-        "operational_model_depletion_conc" => Some("operational_model_depletion_log"),
-        _ => None,
-    }
+    let canonical = canonical_builtin_equation_id(equation_id).unwrap_or(equation_id);
+    LOG_CONC_EQUATION_PAIRS.iter().find_map(|&(log_id, conc_id)| (conc_id == canonical).then_some(log_id))
 }
 
 /// Return `true` when `equation_id` (or its alias) resolves to any of the built-in equations
@@ -2045,25 +2024,22 @@ pub fn log_x_counterpart_equation_id(equation_id: &str) -> Option<&'static str> 
 /// 11 competitive/allosteric binding models).
 #[must_use]
 pub fn is_log_x_equation_id(equation_id: &str) -> bool {
-    if non_log_counterpart_equation_id(equation_id).is_some() {
-        return true;
-    }
-    let resolved = get_builtin_model(equation_id);
-    let canonical = resolved.as_deref().map_or(equation_id, ParametricModel::id);
-    matches!(
-        canonical,
-        "one_site_fit_ki"
-            | "one_site_fit_logic50"
-            | "two_sites_fit_logic50"
-            | "two_sites_fit_ki"
-            | "homologous_one_site_competition"
-            | "one_site_competition_ligand_depletion"
-            | "allosteric_modulator_competition"
-            | "classic_sigmoidal_dose_response"
-            | "classic_sigmoidal_dose_response_variable_slope"
-            | "classic_one_site_competition"
-            | "classic_two_site_competition"
-    )
+    let canonical = canonical_builtin_equation_id(equation_id).unwrap_or(equation_id);
+    LOG_CONC_EQUATION_PAIRS.iter().any(|&(log_id, _)| log_id == canonical)
+        || matches!(
+            canonical,
+            "one_site_fit_ki"
+                | "one_site_fit_logic50"
+                | "two_sites_fit_logic50"
+                | "two_sites_fit_ki"
+                | "homologous_one_site_competition"
+                | "one_site_competition_ligand_depletion"
+                | "allosteric_modulator_competition"
+                | "classic_sigmoidal_dose_response"
+                | "classic_sigmoidal_dose_response_variable_slope"
+                | "classic_one_site_competition"
+                | "classic_two_site_competition"
+        )
 }
 
 /// Inspect a slice of predictor `X` values and return `(min_x, max_x, reason)` when they appear

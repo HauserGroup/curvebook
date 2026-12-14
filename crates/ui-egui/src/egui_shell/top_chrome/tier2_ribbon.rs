@@ -760,7 +760,7 @@ fn render_trailing_utilities_section(
             let hovered = enabled && pill_resp.hovered();
             let pressed = enabled && pill_resp.is_pointer_button_down_on();
             let bg = if pressed {
-                tokens.active_bg
+                tokens.pressed_bg
             } else if hovered {
                 tokens.hover_bg
             } else {

@@ -2,25 +2,46 @@
 
 use super::WindowsPrivateObjectKind;
 
+/// Structured error returned by [`parse_whoami_user_sid_csv`] and [`validate_windows_private_sddl`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WindowsAclError {
+    /// Input string (`whoami` CSV or SDDL) was empty or syntactically malformed.
+    InvalidSyntax { detail: String },
+    /// User SID did not match the expected `S-1-...` format.
+    InvalidSid { detail: String },
+    /// SDDL security descriptor grants access to an untrusted owner or trustee or lacks protection.
+    UntrustedAcl { detail: String },
+}
+
+impl std::fmt::Display for WindowsAclError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidSyntax { detail } | Self::InvalidSid { detail } | Self::UntrustedAcl { detail } => f.write_str(detail),
+        }
+    }
+}
+
+impl std::error::Error for WindowsAclError {}
+
 /// Parse the current user's Windows SID from `whoami /user /fo csv /nh` stdout.
 ///
 /// Compiled on all platforms so it can be unit-tested on non-Windows hosts.
 ///
 /// # Errors
-/// Returns a descriptive error string when `stdout` is empty, malformed CSV, or does not contain
+/// Returns [`WindowsAclError`] when `stdout` is empty, malformed CSV, or does not contain
 /// a valid Windows SID (`S-1-...`).
-pub fn parse_whoami_user_sid_csv(stdout: &str) -> Result<String, String> {
+pub fn parse_whoami_user_sid_csv(stdout: &str) -> Result<String, WindowsAclError> {
     let trimmed_bom = stdout.strip_prefix('\u{feff}').unwrap_or(stdout);
     let Some(first_line) = trimmed_bom.lines().map(str::trim).find(|line| !line.is_empty()) else {
-        return Err(String::from("whoami output was empty"));
+        return Err(WindowsAclError::InvalidSyntax { detail: String::from("whoami output was empty") });
     };
-    let fields = parse_csv_row(first_line)?;
+    let fields = parse_csv_row(first_line).map_err(|detail| WindowsAclError::InvalidSyntax { detail })?;
     let Some(raw_sid) = fields.get(1) else {
-        return Err(format!("whoami CSV row expected 2 columns, found {}", fields.len()));
+        return Err(WindowsAclError::InvalidSyntax { detail: format!("whoami CSV row expected 2 columns, found {}", fields.len()) });
     };
     let sid = raw_sid.trim();
     if !is_valid_windows_sid(sid) {
-        return Err(format!("invalid Windows SID `{sid}` in whoami output"));
+        return Err(WindowsAclError::InvalidSid { detail: format!("invalid Windows SID `{sid}` in whoami output") });
     }
     Ok(sid.to_ascii_uppercase())
 }
@@ -39,33 +60,35 @@ pub fn parse_whoami_user_sid_csv(stdout: &str) -> Result<String, String> {
 /// Compiled on all platforms so it can be unit-tested on non-Windows hosts.
 ///
 /// # Errors
-/// Returns a descriptive error string if the SDDL is malformed or grants access to an untrusted
+/// Returns [`WindowsAclError`] if the SDDL is malformed or grants access to an untrusted
 /// owner or trustee.
-pub fn validate_windows_private_sddl(sddl: &str, current_user_sid: &str, kind: WindowsPrivateObjectKind) -> Result<(), String> {
+pub fn validate_windows_private_sddl(sddl: &str, current_user_sid: &str, kind: WindowsPrivateObjectKind) -> Result<(), WindowsAclError> {
     let sid = current_user_sid.trim();
     if !is_valid_windows_sid(sid) {
-        return Err(format!("invalid current user SID `{current_user_sid}`"));
+        return Err(WindowsAclError::InvalidSid { detail: format!("invalid current user SID `{current_user_sid}`") });
     }
     let trimmed = sddl.trim();
     if trimmed.is_empty() {
-        return Err(String::from("SDDL string is empty"));
+        return Err(WindowsAclError::InvalidSyntax { detail: String::from("SDDL string is empty") });
     }
 
-    let sections = parse_sddl_sections(trimmed)?;
-    let owner = sections.owner.ok_or_else(|| String::from("SDDL is missing required owner `O:` section"))?.trim();
+    let sections = parse_sddl_sections(trimmed).map_err(|detail| WindowsAclError::InvalidSyntax { detail })?;
+    let owner =
+        sections.owner.ok_or_else(|| WindowsAclError::InvalidSyntax { detail: String::from("SDDL is missing required owner `O:` section") })?.trim();
     if owner.is_empty() {
-        return Err(String::from("SDDL owner `O:` section is empty"));
+        return Err(WindowsAclError::InvalidSyntax { detail: String::from("SDDL owner `O:` section is empty") });
     }
     if !is_allowed_sddl_owner(owner, sid) {
-        return Err(format!("SDDL owner `{owner}` is not trusted for current user `{sid}`"));
+        return Err(WindowsAclError::UntrustedAcl { detail: format!("SDDL owner `{owner}` is not trusted for current user `{sid}`") });
     }
 
-    let dacl = sections.dacl.ok_or_else(|| String::from("SDDL is missing required DACL `D:` section"))?.trim();
+    let dacl =
+        sections.dacl.ok_or_else(|| WindowsAclError::InvalidSyntax { detail: String::from("SDDL is missing required DACL `D:` section") })?.trim();
     if dacl.is_empty() {
-        return Err(String::from("SDDL DACL `D:` section is empty"));
+        return Err(WindowsAclError::InvalidSyntax { detail: String::from("SDDL DACL `D:` section is empty") });
     }
     if dacl.eq_ignore_ascii_case("NO_ACCESS_CONTROL") {
-        return Err(String::from("SDDL DACL is `D:NO_ACCESS_CONTROL` (unrestricted access)"));
+        return Err(WindowsAclError::UntrustedAcl { detail: String::from("SDDL DACL is `D:NO_ACCESS_CONTROL` (unrestricted access)") });
     }
 
     let (flags_str, aces_str) = match dacl.find('(') {
@@ -78,33 +101,35 @@ pub fn validate_windows_private_sddl(sddl: &str, current_user_sid: &str, kind: W
     };
 
     if flags_str.eq_ignore_ascii_case("NO_ACCESS_CONTROL") {
-        return Err(String::from("SDDL DACL is `D:NO_ACCESS_CONTROL` (unrestricted access)"));
+        return Err(WindowsAclError::UntrustedAcl { detail: String::from("SDDL DACL is `D:NO_ACCESS_CONTROL` (unrestricted access)") });
     }
-    let has_protected = parse_dacl_flags_is_protected(flags_str)?;
+    let has_protected = parse_dacl_flags_is_protected(flags_str).map_err(|detail| WindowsAclError::InvalidSyntax { detail })?;
     if kind == WindowsPrivateObjectKind::TokenFileCreated && !has_protected {
-        return Err(String::from("created token file DACL must be protected (missing `P` flag)"));
+        return Err(WindowsAclError::UntrustedAcl { detail: String::from("created token file DACL must be protected (missing `P` flag)") });
     }
 
-    let aces = parse_sddl_aces(aces_str)?;
+    let aces = parse_sddl_aces(aces_str).map_err(|detail| WindowsAclError::InvalidSyntax { detail })?;
     let mut allow_ace_count = 0usize;
     for ace in aces {
         if !is_allow_ace_type(ace.ace_type) {
             continue;
         }
         allow_ace_count = allow_ace_count.saturating_add(1);
-        let (has_io, has_id) = parse_ace_flags(ace.ace_flags)?;
+        let (has_io, has_id) = parse_ace_flags(ace.ace_flags).map_err(|detail| WindowsAclError::InvalidSyntax { detail })?;
         if kind == WindowsPrivateObjectKind::TokenFileCreated && has_id {
-            return Err(format!("created token file has inherited (`ID`) Allow ACE for trustee `{}`", ace.trustee));
+            return Err(WindowsAclError::UntrustedAcl {
+                detail: format!("created token file has inherited (`ID`) Allow ACE for trustee `{}`", ace.trustee),
+            });
         }
         let allowed = is_allowed_sddl_trustee(ace.trustee, sid)
             || (kind == WindowsPrivateObjectKind::Directory && has_io && is_creator_owner_trustee(ace.trustee));
         if !allowed {
-            return Err(format!("SDDL Allow ACE grants access to untrusted trustee `{}`", ace.trustee));
+            return Err(WindowsAclError::UntrustedAcl { detail: format!("SDDL Allow ACE grants access to untrusted trustee `{}`", ace.trustee) });
         }
     }
 
     if kind == WindowsPrivateObjectKind::TokenFileCreated && allow_ace_count == 0 {
-        return Err(String::from("created token file DACL contains no Allow ACEs"));
+        return Err(WindowsAclError::UntrustedAcl { detail: String::from("created token file DACL contains no Allow ACEs") });
     }
     Ok(())
 }

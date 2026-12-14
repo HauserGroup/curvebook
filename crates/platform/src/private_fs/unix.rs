@@ -5,7 +5,7 @@ use std::ffi::OsString;
 #[cfg(unix)]
 use std::fs::OpenOptions;
 #[cfg(unix)]
-use std::io::{ErrorKind, Read};
+use std::io::ErrorKind;
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
 #[cfg(unix)]
@@ -41,8 +41,12 @@ fn resolve_current_unix_uid() -> Result<u32, PlatformError> {
     })
 }
 
+/// Return the current Unix effective/real UID (cached once resolved).
+///
+/// # Errors
+/// Returns [`PlatformError::Io`] if neither `/proc/self` nor `id -u` yields a valid UID.
 #[cfg(unix)]
-pub(crate) fn current_unix_uid() -> Result<u32, PlatformError> {
+pub fn current_unix_uid() -> Result<u32, PlatformError> {
     static CACHED_UID: OnceLock<u32> = OnceLock::new();
     cache_ok_only(&CACHED_UID, resolve_current_unix_uid)
 }
@@ -90,13 +94,25 @@ pub(super) fn verify_unix_dir_checked(
     Ok(())
 }
 
+/// Verify that `path` is a non-symlink Unix directory owned by `expected_uid` with none of
+/// `forbidden_mode_bits` set.
+///
+/// When `must_exist` is `false`, a missing directory (`NotFound`) returns `Ok(())`.
+///
+/// # Errors
+/// Returns [`PlatformError::InvalidPath`] or [`PlatformError::Io`] if `path` fails inspection,
+/// ownership, symlink, or mode checks.
 #[cfg(unix)]
-pub(crate) fn verify_unix_dir(path: &Path, expected_uid: u32, label: &str, must_exist: bool, forbidden_mode_bits: u32) -> Result<(), PlatformError> {
+pub fn verify_unix_dir(path: &Path, expected_uid: u32, label: &str, must_exist: bool, forbidden_mode_bits: u32) -> Result<(), PlatformError> {
     verify_unix_dir_checked(path, expected_uid, label, must_exist, forbidden_mode_bits).map_err(|(_, err)| err)
 }
 
+/// Ensure that `dir` exists as a strict `0o700` non-symlink Unix directory owned by `uid`.
+///
+/// # Errors
+/// Returns [`PlatformError::InvalidPath`] or [`PlatformError::Io`] if creation or verification fails.
 #[cfg(unix)]
-pub(crate) fn ensure_unix_strict_private_dir(dir: &Path, uid: u32, label: &str) -> Result<(), PlatformError> {
+pub fn ensure_unix_strict_private_dir(dir: &Path, uid: u32, label: &str) -> Result<(), PlatformError> {
     match std::fs::symlink_metadata(dir) {
         Ok(_) => return verify_unix_dir(dir, uid, label, true, 0o077),
         Err(err) if err.kind() == ErrorKind::NotFound => {}
@@ -177,7 +193,7 @@ pub(super) fn is_single_user_private_group_in_tables(uid: u32, gid: u32, passwd:
 }
 
 #[cfg(unix)]
-fn is_unix_single_user_private_group(uid: u32, gid: u32) -> bool {
+pub(super) fn is_unix_single_user_private_group(uid: u32, gid: u32) -> bool {
     const MAX_SYSTEM_TABLE_BYTES: usize = 4 * 1024 * 1024;
     let Ok(passwd) = crate::fs::read_regular_file_utf8(Path::new("/etc/passwd"), MAX_SYSTEM_TABLE_BYTES) else {
         return false;
@@ -220,8 +236,14 @@ fn is_unix_system_ancestor(path: &Path) -> bool {
     false
 }
 
+/// Resolve a per-user private fallback root directory on Unix (`$XDG_RUNTIME_DIR/curvebook` or
+/// `$TMPDIR/curvebook-uid-<uid>`), verifying ownership and `0o700` permissions.
+///
+/// # Errors
+/// Returns [`PlatformError::InvalidPath`] or [`PlatformError::Io`] if the UID cannot be resolved
+/// or an existing candidate directory fails safety checks.
 #[cfg(unix)]
-pub(super) fn resolve_unix_private_fallback_root(env_get: &impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, PlatformError> {
+pub fn resolve_unix_private_fallback_root(env_get: &impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, PlatformError> {
     let uid = current_unix_uid()?;
     if let Some(raw_xdg_rt) = env_get("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
         let rt_dir = PathBuf::from(raw_xdg_rt);
@@ -380,11 +402,6 @@ pub(super) fn read_private_secret_file_unix(path: &Path, max_bytes: usize) -> Re
         return Err(PlatformError::InvalidPath { reason: format!("control token file `{}` failed safety checks after open", path.display()) });
     }
 
-    let mut buf = Vec::new();
-    let cap = max_bytes_u64.saturating_add(1);
-    file.take(cap).read_to_end(&mut buf).map_err(|err| io_err(&format!("read control token file `{}`", path.display()), &err))?;
-    if buf.len() > max_bytes {
-        return Err(PlatformError::FileTooLarge { path: path.display().to_string(), actual_bytes: None, limit_bytes: max_bytes });
-    }
+    let buf = crate::fs::read_bounded_to_end(file, path, Some(fmeta.len()), max_bytes, "control token file")?;
     Ok(Some(buf))
 }

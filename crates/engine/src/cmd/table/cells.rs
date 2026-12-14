@@ -200,6 +200,8 @@ pub(crate) fn fast_set_cell_outcome(id: &SheetId, coord: CellCoord) -> CommandOu
             "subcol": coord.subcol,
             "recalculated_sheets": 0_usize,
             "refreshed_links": 0_usize,
+            "failed_count": 0_usize,
+            "failed_result_sheets": [],
         }),
     )
 }

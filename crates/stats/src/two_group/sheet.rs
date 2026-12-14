@@ -55,7 +55,7 @@ use super::bayes::{
     two_group_method_supports_jzs_bayes_factor,
 };
 use super::bland_altman::bland_altman;
-use super::multiple_row::{MultipleRowTestEntry, validate_raw_p_multiplicity_procedure};
+use super::multiple_row::MultipleRowTestEntry;
 use super::nonparametric::{
     BRUNNER_MUNZEL_DEFAULT_PERMUTATIONS, BRUNNER_MUNZEL_DEFAULT_SEED, BrunnerMunzelPMethod, BrunnerMunzelResult, MannWhitneyPMethod,
     MannWhitneyResult, PairedSignTestResult, TwoSampleKsResult, WilcoxonMatchedResult, brunner_munzel_with_options, ks_two_sample,
@@ -64,8 +64,8 @@ use super::nonparametric::{
 };
 use super::parametric::{
     PairedTResult, TostDecision, TostResult, UnpairedTResult, lognormal_unpaired_t_test, lognormal_unpaired_t_test_with_alternative,
-    one_sample_t_test_from_summary_with_alternative, paired_t_test, paired_t_test_with_alternative, ratio_paired_t_test,
-    ratio_paired_t_test_with_alternative, tost_from_one_sample_result, tost_from_paired_result, tost_from_unpaired_result,
+    one_sample_t_test_from_summary_with_alternative, paired_t_test, paired_t_test_with_alternative, ratio_paired_t_test_with_alternative,
+    ratio_paired_t_test_with_arm_means, tost_from_one_sample_result, tost_from_paired_result, tost_from_unpaired_result,
     two_group_method_supports_bootstrap_ci, two_group_method_supports_tost, unpaired_t_test, unpaired_t_test_from_summary_with_alternative,
     unpaired_t_test_with_alternative, welch_t_test, welch_t_test_from_summary_with_alternative, welch_t_test_with_alternative,
 };
@@ -878,7 +878,7 @@ fn append_two_group_bootstrap_tab(
         label: &str,
         scalar_prefix: &str,
         metric_key: &str,
-        outcome: &Result<crate::bootstrap::BootstrapDistributionResult, String>,
+        outcome: &Result<crate::bootstrap::BootstrapDistributionResult, StatsError>,
     ) {
         match outcome {
             Ok(dist) => {
@@ -1156,7 +1156,7 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
         return Err(StatsError::InvalidParameter { name: "multiplicity_threshold", value: threshold });
     }
     let proc_eff = MultiplicityProcedure::from(mr.multiplicity.method);
-    validate_raw_p_multiplicity_procedure(proc_eff)?;
+    crate::multiplicity::validate_raw_p_procedure(proc_eff)?;
 
     let effective_paired = mr.paired || mr.lognormal_mode == LognormalRowTestMode::RatioPaired;
     let is_lognormal_mode = mr.lognormal_mode != LognormalRowTestMode::None;
@@ -2052,11 +2052,7 @@ fn run_single_row_comparison(ra: &[f64], rb: &[f64], mr: &MultipleRowTestsSpec, 
     if mr.lognormal_mode != LognormalRowTestMode::None {
         let effective_paired = mr.paired || mr.lognormal_mode == LognormalRowTestMode::RatioPaired;
         if effective_paired {
-            let out = ratio_paired_t_test(ra, rb, true, conf)?;
-            let la = validate_and_ln_transform(ra, "lognormal_x")?;
-            let lb = validate_and_ln_transform(rb, "lognormal_x")?;
-            let gm_a = SummaryMoments::from_slice(&la)?.mean.exp();
-            let gm_b = SummaryMoments::from_slice(&lb)?.mean.exp();
+            let (out, gm_a, gm_b) = ratio_paired_t_test_with_arm_means(ra, rb, AlternativeHypothesis::TwoSided, conf)?;
             return Ok(SingleRowOutcome {
                 loc_a: gm_a,
                 loc_b: gm_b,

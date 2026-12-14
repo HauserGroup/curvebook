@@ -438,7 +438,7 @@ pub fn rm_one_way_anova(blocks: &[Vec<f64>]) -> Result<RmOneWayAnovaResult, Stat
     }
     for row in blocks {
         if row.len() != k {
-            return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: k, actual: row.len() }));
+            return Err(StatsError::DimensionMismatch { expected: k, actual: row.len() });
         }
         validate_finite_slice(row)?;
     }
@@ -594,7 +594,7 @@ pub(in crate::anova) fn pooled_within_group_cov(groups: &[Vec<Vec<f64>>]) -> Res
         let mut means = vec![0.0_f64; k];
         for row in grp {
             if row.len() != k {
-                return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: k, actual: row.len() }));
+                return Err(StatsError::DimensionMismatch { expected: k, actual: row.len() });
             }
             for (c, &v) in row.iter().enumerate() {
                 means[c] += v / ng_f;

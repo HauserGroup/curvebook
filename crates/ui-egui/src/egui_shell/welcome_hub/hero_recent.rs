@@ -571,7 +571,7 @@ pub(super) fn render_card_footer(ui: &mut egui::Ui, cx: &mut WelcomeFooterCtx<'_
             }
         };
 
-        let btn_w = ui.available_width().clamp_or_lo(72.0_f32.min(ui.available_width().max(48.0)), 196.0);
+        let btn_w = ui.available_width().clamp_or_lo(72.0_f32.min(ui.available_width().max(48.0)), 240.0);
         if ui.available_width() > btn_w {
             ui.add_space(ui.available_width() - btn_w);
         }

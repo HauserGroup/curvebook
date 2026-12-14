@@ -201,7 +201,7 @@ pub struct MudaMenuSectionSpec {
 #[cfg(target_os = "macos")]
 #[must_use]
 pub fn parse_muda_accelerator(shortcut: &str) -> Option<muda::accelerator::Accelerator> {
-    use muda::accelerator::{Accelerator, Code, Modifiers};
+    use muda::accelerator::{Accelerator, Modifiers};
 
     let trimmed = shortcut.trim();
     if trimmed.is_empty() {
@@ -250,7 +250,6 @@ pub fn parse_muda_accelerator(shortcut: &str) -> Option<muda::accelerator::Accel
     }
 
     let key = parse_muda_key_code(key_token)?;
-    let _ = Code::KeyA;
     Some(Accelerator::new(mods, key))
 }
 
@@ -367,6 +366,9 @@ impl std::fmt::Debug for MacNativeMenuHost {
 }
 
 #[cfg(target_os = "macos")]
+const MAX_PENDING_MAC_MENU_EVENTS: usize = 256;
+
+#[cfg(target_os = "macos")]
 static MAC_MENU_EVENT_QUEUE: std::sync::OnceLock<curvebook_platform::sync::Mutex<std::collections::VecDeque<String>>> = std::sync::OnceLock::new();
 
 #[cfg(target_os = "macos")]
@@ -389,6 +391,7 @@ pub fn install_egui_repaint_event_handler(ctx: eframe::egui::Context) {
         muda::MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |evt: muda::MenuEvent| {
             if let Some(queue) = MAC_MENU_EVENT_QUEUE.get()
                 && let Ok(mut guard) = queue.lock()
+                && guard.len() < MAX_PENDING_MAC_MENU_EVENTS
             {
                 guard.push_back(evt.id.0);
             }
@@ -399,6 +402,16 @@ pub fn install_egui_repaint_event_handler(ctx: eframe::egui::Context) {
                 egui_ctx.request_repaint();
             }
         })));
+    }
+}
+
+/// Clear the registered live `egui::Context` held by the macOS menu event handler on shutdown.
+#[cfg(target_os = "macos")]
+pub fn clear_egui_repaint_event_handler() {
+    if let Some(slot) = MAC_MENU_REPAINT_CTX.get()
+        && let Ok(mut guard) = slot.lock()
+    {
+        *guard = None;
     }
 }
 
@@ -789,237 +802,6 @@ fn compute_enablement_signature(specs: &[MudaMenuSectionSpec]) -> Vec<bool> {
     specs.iter().flat_map(|s| s.items.iter().map(|it| it.enabled)).collect()
 }
 
-/// Upper bound on queued OS open-file requests buffered before the desktop host drains them.
-pub const MAX_PENDING_OS_OPEN_FILES: usize = 128;
-
-fn decode_hex_nibble(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
-}
-
-fn strip_file_url_scheme(raw: &str) -> Option<&str> {
-    let prefix = raw.get(..7)?;
-    if prefix.eq_ignore_ascii_case("file://") { raw.get(7..) } else { None }
-}
-
-fn percent_decode_file_url_path(encoded: &str) -> Option<String> {
-    let src = encoded.as_bytes();
-    let mut out = Vec::with_capacity(src.len());
-    let mut i = 0usize;
-    while let Some(&b) = src.get(i) {
-        if b == b'%' {
-            let hi = decode_hex_nibble(*src.get(i + 1)?)?;
-            let lo = decode_hex_nibble(*src.get(i + 2)?)?;
-            let decoded = (hi << 4) | lo;
-            if decoded == 0 {
-                return None;
-            }
-            out.push(decoded);
-            i += 3;
-        } else {
-            if b == 0 {
-                return None;
-            }
-            out.push(b);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
-}
-
-/// Parse an OS open-file payload (either a `file://` URL from macOS `application:openURLs:` or a
-/// direct filesystem path from `application:openFile:`) into a validated [`std::path::PathBuf`].
-///
-/// Rejects empty strings, embedded NUL bytes (literal or `%00`), non-`file://` URL schemes,
-/// non-`localhost` remote `file://` authorities, and malformed percent-encodings.
-#[must_use]
-pub fn parse_os_open_file_url(raw: &str) -> Option<std::path::PathBuf> {
-    if raw.is_empty() || raw.contains('\0') {
-        return None;
-    }
-    if let Some(after_scheme) = strip_file_url_scheme(raw) {
-        let without_fragment = after_scheme.split_once('#').map_or(after_scheme, |(head, _)| head);
-        let without_query = without_fragment.split_once('?').map_or(without_fragment, |(head, _)| head);
-        let encoded_path = if without_query.starts_with('/') {
-            without_query.to_owned()
-        } else {
-            let (authority, path_tail) = without_query.split_once('/')?;
-            if !authority.is_empty() && !authority.eq_ignore_ascii_case("localhost") {
-                return None;
-            }
-            format!("/{path_tail}")
-        };
-        let decoded = percent_decode_file_url_path(&encoded_path)?;
-        if decoded.is_empty() || decoded.contains('\0') {
-            return None;
-        }
-        return Some(std::path::PathBuf::from(decoded));
-    }
-    if raw.contains("://") {
-        return None;
-    }
-    Some(std::path::PathBuf::from(raw))
-}
-
-/// Bounded FIFO queue of OS open-file paths (Finder double-click, macOS Open With, Dock drop)
-/// shared between cold-launch startup buffering and warm-launch active-window routing (`R30.4`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct OsOpenFileQueue {
-    pending: std::collections::VecDeque<std::path::PathBuf>,
-}
-
-impl OsOpenFileQueue {
-    /// Construct an empty open-file queue.
-    #[must_use]
-    pub const fn new() -> Self {
-        Self { pending: std::collections::VecDeque::new() }
-    }
-
-    /// Number of queued paths awaiting host consumption.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.pending.len()
-    }
-
-    /// Whether no open-file paths are queued.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.pending.is_empty()
-    }
-
-    /// Enqueue one filesystem path if non-empty and within [`MAX_PENDING_OS_OPEN_FILES`].
-    pub fn enqueue_path(&mut self, path: std::path::PathBuf) -> bool {
-        if path.as_os_str().is_empty() || self.pending.len() >= MAX_PENDING_OS_OPEN_FILES {
-            return false;
-        }
-        self.pending.push_back(path);
-        true
-    }
-
-    /// Enqueue a batch of filesystem paths, returning how many were accepted.
-    pub fn enqueue_paths<I: IntoIterator<Item = std::path::PathBuf>>(&mut self, paths: I) -> usize {
-        let mut accepted = 0usize;
-        for path in paths {
-            if self.enqueue_path(path) {
-                accepted += 1;
-            }
-        }
-        accepted
-    }
-
-    /// Parse and enqueue one `file://` URL or filesystem path string.
-    pub fn enqueue_file_url(&mut self, raw: &str) -> bool {
-        let Some(path) = parse_os_open_file_url(raw) else {
-            return false;
-        };
-        self.enqueue_path(path)
-    }
-
-    /// Parse and enqueue a batch of `file://` URLs or filesystem path strings.
-    pub fn enqueue_file_urls<'a, I: IntoIterator<Item = &'a str>>(&mut self, urls: I) -> usize {
-        let mut accepted = 0usize;
-        for raw in urls {
-            if self.enqueue_file_url(raw) {
-                accepted += 1;
-            }
-        }
-        accepted
-    }
-
-    /// Pop the oldest queued path.
-    pub fn pop_front(&mut self) -> Option<std::path::PathBuf> {
-        self.pending.pop_front()
-    }
-
-    /// Drain all queued paths in FIFO order.
-    pub fn drain_all(&mut self) -> Vec<std::path::PathBuf> {
-        self.pending.drain(..).collect()
-    }
-}
-
-static OS_OPEN_FILE_QUEUE: std::sync::OnceLock<curvebook_platform::sync::Mutex<OsOpenFileQueue>> = std::sync::OnceLock::new();
-static OS_OPEN_FILE_REPAINT_CTX: std::sync::OnceLock<curvebook_platform::sync::Mutex<Option<eframe::egui::Context>>> = std::sync::OnceLock::new();
-
-fn wake_os_open_file_repaint_ctx() {
-    if let Some(slot) = OS_OPEN_FILE_REPAINT_CTX.get()
-        && let Ok(guard) = slot.lock()
-        && let Some(ref ctx) = *guard
-    {
-        ctx.request_repaint();
-    }
-}
-
-/// Queue filesystem paths received from OS open-document events (cold or warm launch) and wake
-/// any live `egui` window loop so the desktop host drains them immediately (`R30.4`).
-pub fn enqueue_os_open_files<I: IntoIterator<Item = std::path::PathBuf>>(paths: I) -> usize {
-    let queue = OS_OPEN_FILE_QUEUE.get_or_init(|| curvebook_platform::sync::Mutex::named("os_open_file.queue", OsOpenFileQueue::new()));
-    let accepted = queue.lock().map(|mut guard| guard.enqueue_paths(paths)).unwrap_or(0);
-    if accepted > 0 {
-        wake_os_open_file_repaint_ctx();
-    }
-    accepted
-}
-
-/// Parse and queue `file://` URLs or direct paths received from OS open-document events and wake
-/// any live `egui` window loop (`R30.4`).
-pub fn enqueue_os_open_file_urls<'a, I: IntoIterator<Item = &'a str>>(urls: I) -> usize {
-    let queue = OS_OPEN_FILE_QUEUE.get_or_init(|| curvebook_platform::sync::Mutex::named("os_open_file.queue", OsOpenFileQueue::new()));
-    let accepted = queue.lock().map(|mut guard| guard.enqueue_file_urls(urls)).unwrap_or(0);
-    if accepted > 0 {
-        wake_os_open_file_repaint_ctx();
-    }
-    accepted
-}
-
-/// Drain all pending process-wide OS open-file paths in FIFO order (`R30.4`).
-#[must_use]
-pub fn drain_pending_os_open_files() -> Vec<std::path::PathBuf> {
-    let Some(queue) = OS_OPEN_FILE_QUEUE.get() else {
-        return Vec::new();
-    };
-    queue.lock().map(|mut guard| guard.drain_all()).unwrap_or_default()
-}
-
-/// Register the live `egui::Context` used to wake an idle desktop window when warm-launch OS
-/// open-file events arrive, and immediately request a repaint if cold-launch paths are already queued.
-pub fn install_os_open_file_repaint_ctx(ctx: eframe::egui::Context) {
-    let slot = OS_OPEN_FILE_REPAINT_CTX.get_or_init(|| curvebook_platform::sync::Mutex::named("os_open_file.repaint_ctx", None));
-    if let Ok(mut guard) = slot.lock() {
-        *guard = Some(ctx.clone());
-    }
-    let has_pending = OS_OPEN_FILE_QUEUE.get().and_then(|q| q.lock().ok().map(|g| !g.is_empty())).unwrap_or(false);
-    if has_pending {
-        ctx.request_repaint();
-    }
-}
-
-/// Clear the registered live `egui::Context` on desktop window shutdown.
-pub fn clear_os_open_file_repaint_ctx() {
-    if let Some(slot) = OS_OPEN_FILE_REPAINT_CTX.get()
-        && let Ok(mut guard) = slot.lock()
-    {
-        *guard = None;
-    }
-}
-
-/// Canonical entry point for macOS `NSApplicationDelegate` open-document callbacks
-/// (`application:openURLs:`, `application:openFile:`, `application:openFiles:`) (`R30.4` / `CB-183`).
-///
-/// # Native macOS Delegate Binding Note (`#![forbid(unsafe_code)]`)
-/// `winit 0.30.13` and `eframe 0.37` do not install an `NSApplicationDelegate` for open-document
-/// AppleEvents, and registering an `objc2` `NSApplicationDelegate` subclass (`define_class!` +
-/// `unsafe impl NSApplicationDelegate`) requires `unsafe`, which is forbidden workspace-wide by
-/// `AGENTS.md` (`#![forbid(unsafe_code)]`). Until an upstream safe crate/winit hook is available
-/// or an explicit maintainer FFI exception is approved for macOS, this function provides the
-/// complete, tested intake seam into the cold-launch startup queue and warm-launch window router.
-pub fn handle_macos_delegate_open_urls<'a, I: IntoIterator<Item = &'a str>>(urls: I) -> usize {
-    enqueue_os_open_file_urls(urls)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1144,10 +926,31 @@ mod tests {
                 in_win_entries
                     .iter()
                     .find(|s| s.menu_key == "menu.edit")
-                    .is_some_and(|s| s.items.iter().any(|i| i.command_id == "app.preferences" && i.label == "Settings" && i.shortcut == "Cmd+,"))
+                    .is_some_and(|s| s.items.iter().any(|i| i.command_id == "app.preferences" && i.label == "Settings…" && i.shortcut == "Cmd+,"))
             );
             assert!(in_win_entries.iter().find(|s| s.menu_key == "menu.help").is_some_and(|s| s.items.iter().any(|i| i.command_id == "app.about")));
         }
+        Ok(())
+    }
+
+    /// macOS native (`muda`) half of `r10_37_single_gallery_data_menu_and_unified_export_figure_menus`.
+    #[cfg(target_os = "macos")]
+    fn assert_mac_native_export_figure_and_change_menus(chrome: &DesktopMenuChromeState) -> Result<(), String> {
+        let mut mac_host = MacNativeMenuHost::new();
+        mac_host.sync_from_chrome(chrome)?;
+        let mac_file = mac_host.muda_section_specs().iter().find(|s| s.menu_key == "menu.file").ok_or("missing macOS menu.file")?;
+        assert!(mac_file.items.iter().any(|i| i.command_id == "ui.export.figure.open" && i.label == "Figure…"));
+        for removed in ["export.pdf", "export.png", "export.svg", "export.tiff"] {
+            assert!(!mac_file.items.iter().any(|i| i.command_id == removed), "macOS File menu still exposes `{removed}`");
+        }
+        let mac_view = mac_host.muda_section_specs().iter().find(|s| s.menu_key == "menu.view").ok_or("missing macOS menu.view")?;
+        assert!(mac_view.items.iter().any(|i| i.command_id == "ui.gallery.toggle" && i.label == "Gallery"));
+        let mac_change = mac_host.muda_section_specs().iter().find(|s| s.menu_key == "menu.change").ok_or("missing macOS menu.change")?;
+        assert!(mac_change.items.iter().any(|i| i.command_id == "ui.table.randomizeGroups" && i.label == "Randomize Groups…" && i.enabled));
+        assert!(mac_change.items.iter().any(|i| i.command_id == "ui.table.randomSampleRows" && i.label == "Sample Rows…" && i.enabled));
+        let mac_window = mac_host.muda_section_specs().iter().find(|s| s.menu_key == "menu.window").ok_or("missing macOS menu.window")?;
+        assert!(mac_window.items.iter().any(|i| i.command_id == "ui.workspace.preset" && i.variants.len() == 5));
+        assert!(mac_window.items.iter().any(|i| i.command_id == "ui.split.toggle" && i.variants.len() == 4));
         Ok(())
     }
 
@@ -1227,23 +1030,7 @@ mod tests {
         ));
 
         #[cfg(target_os = "macos")]
-        {
-            let mut mac_host = MacNativeMenuHost::new();
-            mac_host.sync_from_chrome(&chrome)?;
-            let mac_file = mac_host.muda_section_specs().iter().find(|s| s.menu_key == "menu.file").ok_or("missing macOS menu.file")?;
-            assert!(mac_file.items.iter().any(|i| i.command_id == "ui.export.figure.open" && i.label == "Figure…"));
-            for removed in ["export.pdf", "export.png", "export.svg", "export.tiff"] {
-                assert!(!mac_file.items.iter().any(|i| i.command_id == removed), "macOS File menu still exposes `{removed}`");
-            }
-            let mac_view = mac_host.muda_section_specs().iter().find(|s| s.menu_key == "menu.view").ok_or("missing macOS menu.view")?;
-            assert!(mac_view.items.iter().any(|i| i.command_id == "ui.gallery.toggle" && i.label == "Gallery"));
-            let mac_change = mac_host.muda_section_specs().iter().find(|s| s.menu_key == "menu.change").ok_or("missing macOS menu.change")?;
-            assert!(mac_change.items.iter().any(|i| i.command_id == "ui.table.randomizeGroups" && i.label == "Randomize Groups…" && i.enabled));
-            assert!(mac_change.items.iter().any(|i| i.command_id == "ui.table.randomSampleRows" && i.label == "Sample Rows…" && i.enabled));
-            let mac_window = mac_host.muda_section_specs().iter().find(|s| s.menu_key == "menu.window").ok_or("missing macOS menu.window")?;
-            assert!(mac_window.items.iter().any(|i| i.command_id == "ui.workspace.preset" && i.variants.len() == 5));
-            assert!(mac_window.items.iter().any(|i| i.command_id == "ui.split.toggle" && i.variants.len() == 4));
-        }
+        assert_mac_native_export_figure_and_change_menus(&chrome)?;
 
         Ok(())
     }
@@ -1281,52 +1068,5 @@ mod tests {
             }
         }
         Ok(())
-    }
-
-    #[test]
-    fn os_open_file_url_parser_decodes_valid_urls_and_rejects_hostile_inputs() {
-        assert_eq!(
-            parse_os_open_file_url("file:///lab/projects/My%20Project.curvebook"),
-            Some(std::path::PathBuf::from("/lab/projects/My Project.curvebook"))
-        );
-        assert_eq!(
-            parse_os_open_file_url("file://localhost/lab/projects/caf%C3%A9.curvebook?ignored=1#frag"),
-            Some(std::path::PathBuf::from("/lab/projects/café.curvebook"))
-        );
-        assert_eq!(parse_os_open_file_url("FILE:///lab/projects/upper.curvebook"), Some(std::path::PathBuf::from("/lab/projects/upper.curvebook")));
-        assert_eq!(
-            parse_os_open_file_url("/lab/projects/direct-open-file.curvebook"),
-            Some(std::path::PathBuf::from("/lab/projects/direct-open-file.curvebook"))
-        );
-
-        // Security & malformed URL rejections.
-        assert_eq!(parse_os_open_file_url(""), None);
-        assert_eq!(parse_os_open_file_url("https://example.com/project.curvebook"), None);
-        assert_eq!(parse_os_open_file_url("file://remote.example/share/project.curvebook"), None);
-        assert_eq!(parse_os_open_file_url("file:///lab/projects/a%00b.curvebook"), None);
-        assert_eq!(parse_os_open_file_url("/lab/projects/a\0b.curvebook"), None);
-        assert_eq!(parse_os_open_file_url("file:///lab/projects/bad%ZZ.curvebook"), None);
-        assert_eq!(parse_os_open_file_url("file:///lab/projects/truncated%2"), None);
-    }
-
-    #[test]
-    fn os_open_file_queue_preserves_fifo_order_and_enforces_capacity_cap() {
-        let mut queue = OsOpenFileQueue::new();
-        assert!(queue.is_empty());
-        assert!(!queue.enqueue_path(std::path::PathBuf::new()));
-        assert_eq!(
-            queue.enqueue_file_urls(["file:///tmp/first%20proj.curvebook", "https://evil.example/ignored.curvebook", "/tmp/second.curvebook",]),
-            2
-        );
-        assert_eq!(queue.len(), 2);
-        assert_eq!(queue.pop_front(), Some(std::path::PathBuf::from("/tmp/first proj.curvebook")));
-        assert_eq!(queue.drain_all(), vec![std::path::PathBuf::from("/tmp/second.curvebook")]);
-        assert!(queue.is_empty());
-
-        for idx in 0..(MAX_PENDING_OS_OPEN_FILES + 10) {
-            let accepted = queue.enqueue_path(std::path::PathBuf::from(format!("/tmp/p_{idx}.curvebook")));
-            assert_eq!(accepted, idx < MAX_PENDING_OS_OPEN_FILES);
-        }
-        assert_eq!(queue.len(), MAX_PENDING_OS_OPEN_FILES);
     }
 }

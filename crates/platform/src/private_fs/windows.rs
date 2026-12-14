@@ -1,6 +1,6 @@
 //! Windows private secret directory/file verification, SID/SDDL/`icacls` handling, and bounded reads.
 
-use std::io::{ErrorKind, Read};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -33,7 +33,8 @@ fn resolve_current_windows_user_sid() -> Result<String, PlatformError> {
         });
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    parse_whoami_user_sid_csv(&stdout).map_err(|message| PlatformError::Io { context: String::from("resolve current Windows user SID"), message })
+    parse_whoami_user_sid_csv(&stdout)
+        .map_err(|err| PlatformError::Io { context: String::from("resolve current Windows user SID"), message: err.to_string() })
 }
 
 pub(crate) fn current_windows_user_sid() -> Result<String, PlatformError> {
@@ -70,46 +71,21 @@ pub(crate) fn verify_windows_sddl(path: &Path, sid: &str, kind: WindowsPrivateOb
         .map_err(|reason| PlatformError::InvalidPath { reason: format!("refusing unsafe {label} `{}`: {reason}", path.display()) })
 }
 
-fn apply_windows_private_dir_acl(dir: &Path, sid: &str) -> Result<(), PlatformError> {
-    let dir_str = path_to_utf8(dir, "control token directory")?;
-    let grant_arg = format!("*{sid}:(OI)(CI)(F)");
-    let output = ProcessCommand::new(windows_system32_program("icacls.exe"))
-        .args([dir_str, "/inheritance:r", "/grant:r", &grant_arg])
-        .wall_timeout(Duration::from_secs(10))
-        .idle_timeout(Duration::from_secs(10))
-        .max_output_bytes(16 * 1024)
-        .run()
-        .map_err(|err| PlatformError::Io {
-            context: format!("set private ACL on control token directory `{}`", dir.display()),
-            message: err.to_string(),
-        })?;
-    if !output.success {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(PlatformError::Io {
-            context: format!("set private ACL on control token directory `{}`", dir.display()),
-            message: format!("icacls failed (status {:?}): {}", output.status_code, stderr.trim()),
-        });
-    }
-    Ok(())
-}
-
-pub(super) fn apply_windows_private_file_acl(path: &Path, sid: &str) -> Result<(), PlatformError> {
-    let path_str = path_to_utf8(path, "control token file")?;
-    let grant_arg = format!("*{sid}:(F)");
+pub(crate) fn apply_windows_private_acl(path: &Path, sid: &str, is_dir: bool) -> Result<(), PlatformError> {
+    let label = if is_dir { "control token directory" } else { "control token file" };
+    let path_str = path_to_utf8(path, label)?;
+    let grant_arg = if is_dir { format!("*{sid}:(OI)(CI)(F)") } else { format!("*{sid}:(F)") };
     let output = ProcessCommand::new(windows_system32_program("icacls.exe"))
         .args([path_str, "/inheritance:r", "/grant:r", &grant_arg])
         .wall_timeout(Duration::from_secs(10))
         .idle_timeout(Duration::from_secs(10))
         .max_output_bytes(16 * 1024)
         .run()
-        .map_err(|err| PlatformError::Io {
-            context: format!("set private ACL on control token file `{}`", path.display()),
-            message: err.to_string(),
-        })?;
+        .map_err(|err| PlatformError::Io { context: format!("set private ACL on {label} `{}`", path.display()), message: err.to_string() })?;
     if !output.success {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(PlatformError::Io {
-            context: format!("set private ACL on control token file `{}`", path.display()),
+            context: format!("set private ACL on {label} `{}`", path.display()),
             message: format!("icacls failed (status {:?}): {}", output.status_code, stderr.trim()),
         });
     }
@@ -178,7 +154,7 @@ pub(super) fn ensure_private_secret_dir_windows(dir: &Path) -> Result<(), Platfo
         match std::fs::create_dir(&missing) {
             Ok(()) => {
                 created_dirs.push(missing.clone());
-                if let Err(err) = apply_windows_private_dir_acl(&missing, &sid)
+                if let Err(err) = apply_windows_private_acl(&missing, &sid, true)
                     .and_then(|()| verify_windows_sddl(&missing, &sid, WindowsPrivateObjectKind::Directory, "control token directory"))
                 {
                     cleanup_created(&created_dirs);
@@ -250,11 +226,6 @@ pub(super) fn read_private_secret_file_windows(path: &Path, max_bytes: usize) ->
         return Err(PlatformError::FileTooLarge { path: path.display().to_string(), actual_bytes: Some(fmeta.len()), limit_bytes: max_bytes });
     }
 
-    let mut buf = Vec::new();
-    let cap = max_bytes_u64.saturating_add(1);
-    file.take(cap).read_to_end(&mut buf).map_err(|err| io_err(&format!("read control token file `{}`", path.display()), &err))?;
-    if buf.len() > max_bytes {
-        return Err(PlatformError::FileTooLarge { path: path.display().to_string(), actual_bytes: None, limit_bytes: max_bytes });
-    }
+    let buf = crate::fs::read_bounded_to_end(file, path, Some(fmeta.len()), max_bytes, "control token file")?;
     Ok(Some(buf))
 }
