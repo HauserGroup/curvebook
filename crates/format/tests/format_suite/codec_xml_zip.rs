@@ -787,30 +787,31 @@ fn zip64_reading_supports_all_sentinel_combinations_and_validates_limits_before_
         &[RawEntrySpec::stored(b"x.txt", b"x")],
         &Zip64EocdSpec { cd_size_override: Some(u64::MAX), ..Zip64EocdSpec::default() },
     );
-    assert!(matches!(ZipArchive::from_bytes(&forged_cd_size), Err(FormatError::InvalidZip { .. } | FormatError::UnsupportedZip64 { .. })));
+    assert!(matches!(ZipArchive::from_bytes(&forged_cd_size), Err(FormatError::InvalidZip { .. })));
 
     // Missing or truncated 0x0001 extra field -> InvalidZip
     let missing_extra = build_zip_with_zip64(
         &[RawEntrySpec { zip64_uncomp_sentinel: true, omit_zip64_extra: true, ..RawEntrySpec::stored(b"m.txt", b"m") }],
         &Zip64EocdSpec::default(),
     );
-    assert!(matches!(ZipArchive::from_bytes(&missing_extra), Err(FormatError::InvalidZip { .. } | FormatError::UnsupportedZip64 { .. })));
+    assert!(matches!(ZipArchive::from_bytes(&missing_extra), Err(FormatError::InvalidZip { .. })));
 
     let trunc_extra = build_zip_with_zip64(
         &[RawEntrySpec { zip64_uncomp_sentinel: true, truncate_zip64_extra: true, ..RawEntrySpec::stored(b"t.txt", b"t") }],
         &Zip64EocdSpec::default(),
     );
-    assert!(matches!(ZipArchive::from_bytes(&trunc_extra), Err(FormatError::InvalidZip { .. } | FormatError::UnsupportedZip64 { .. })));
+    assert!(matches!(ZipArchive::from_bytes(&trunc_extra), Err(FormatError::InvalidZip { .. })));
 
-    // Multi-disk ZIP64 and inconsistent standard/ZIP64 EOCD -> InvalidZip
+    // Multi-disk ZIP64 and inconsistent standard/ZIP64 EOCD -> InvalidZip (corrupt data, `CB-1122`): CurveBook
+    // never writes multi-disk archives, so "upgrade CurveBook" could not help.
     let multi_disk = build_zip_with_zip64(&[RawEntrySpec::stored(b"x.txt", b"x")], &Zip64EocdSpec { total_disks: 2, ..Zip64EocdSpec::default() });
-    assert!(matches!(ZipArchive::from_bytes(&multi_disk), Err(FormatError::InvalidZip { .. } | FormatError::UnsupportedZip64 { .. })));
+    assert!(matches!(ZipArchive::from_bytes(&multi_disk), Err(FormatError::InvalidZip { .. })));
 
     let inconsistent_eocd = build_zip_with_zip64(
         &[RawEntrySpec::stored(b"x.txt", b"x")],
         &Zip64EocdSpec { use_eocd_sentinels: false, std_eocd_total_override: Some(9), ..Zip64EocdSpec::default() },
     );
-    assert!(matches!(ZipArchive::from_bytes(&inconsistent_eocd), Err(FormatError::InvalidZip { .. } | FormatError::UnsupportedZip64 { .. })));
+    assert!(matches!(ZipArchive::from_bytes(&inconsistent_eocd), Err(FormatError::InvalidZip { .. })));
 }
 
 #[test]

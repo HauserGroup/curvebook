@@ -731,6 +731,15 @@ fn is_single_user_private_group_in_tables(uid: u32, gid: u32, passwd: &str, grou
     matched_group
 }
 
+/// Test hook: the exact single-user-private-group predicate `ensure_private_secret_dir` uses to allow a
+/// group-writable ancestor, so integration tests branch on it rather than on the target OS (`CB-1124`).
+#[cfg(unix)]
+#[doc(hidden)]
+#[must_use]
+pub fn allows_group_writable_ancestor(uid: u32, gid: u32) -> bool {
+    is_unix_single_user_private_group(uid, gid)
+}
+
 #[cfg(unix)]
 fn is_unix_single_user_private_group(uid: u32, gid: u32) -> bool {
     const MAX_SYSTEM_TABLE_BYTES: usize = 4 * 1024 * 1024;

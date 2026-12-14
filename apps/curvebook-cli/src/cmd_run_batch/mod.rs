@@ -119,6 +119,22 @@ impl RunBudget {
         Self { deadline, cancelled, max_result_bytes }
     }
 
+    /// Start a watchdog thread that sets [`Self::cancelled`] when the deadline passes, so a long command or
+    /// the final recalculation stops mid-way instead of only being noticed between steps (`CB-1117`). The
+    /// thread exits as soon as the returned guard is dropped.
+    pub(super) fn start_deadline_watchdog(&self) -> DeadlineWatchdog {
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        let cancelled = Arc::clone(&self.cancelled);
+        let wait = self.deadline.saturating_duration_since(Instant::now());
+        let spawned = std::thread::Builder::new().name(String::from("cli-batch-deadline")).spawn(move || {
+            if matches!(stop_rx.recv_timeout(wait), Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+                cancelled.store(true, Ordering::Relaxed);
+            }
+        });
+        // If the thread cannot be spawned, the between-step `check` still enforces the deadline.
+        DeadlineWatchdog { _stop: stop_tx, _thread: spawned.ok() }
+    }
+
     pub(super) fn check(&self) -> Result<(), CliError> {
         if self.cancelled.load(Ordering::Relaxed) {
             return Err(CliError::Engine(EngineError::with_code(ErrorCode::Cancelled, "CLI run/batch execution was cancelled").with_retryable(true)));
@@ -131,6 +147,13 @@ impl RunBudget {
         }
         Ok(())
     }
+}
+
+/// Guard returned by [`RunBudget::start_deadline_watchdog`]; dropping it disconnects the channel and ends
+/// the watchdog thread without tripping cancellation.
+pub(super) struct DeadlineWatchdog {
+    _stop: std::sync::mpsc::Sender<()>,
+    _thread: Option<std::thread::JoinHandle<()>>,
 }
 
 #[derive(Default)]
@@ -198,6 +221,7 @@ pub fn run_script(args: &[String]) -> Result<(), CliError> {
         let commands = parse_script_commands(&raw_text, &resolver)?;
 
         let budget = RunBudget::default_budget();
+        let _watchdog = budget.start_deadline_watchdog();
         let mut session = Session::new();
         session.set_path_policy(resolver.to_engine_policy());
         let executed = execute_commands_with_budget(&mut session, commands, parsed.json, &budget)?;
@@ -239,6 +263,7 @@ pub fn run_batch(args: &[String]) -> Result<(), CliError> {
         let raw_text = read_text_source(&parsed.source_path, &resolver)?;
         let manifest = parse_batch_manifest(&raw_text, &resolver)?;
         let budget = RunBudget::default_budget();
+        let _watchdog = budget.start_deadline_watchdog();
         let mut all_warnings = BoundedWarnings::default();
         for w in &manifest.warnings {
             eprintln!("warning: {w}");
@@ -261,7 +286,9 @@ pub fn run_batch(args: &[String]) -> Result<(), CliError> {
             all_warnings.push_unique(w);
         }
         budget.check()?;
-        session.recalculate_all()?;
+        // Full pass so a base project's stored results are recomputed by this binary before export, but
+        // cancellable: the deadline watchdog stops it mid-way (`CB-1117`).
+        let _report = session.recalculate_all_with_report_cancellable(Some(&budget.cancelled))?;
         budget.check()?;
         ensure_no_failed_result_sheets(session.document())?;
 
@@ -317,7 +344,7 @@ fn read_text_source(source: &str, resolver: &PathResolver) -> Result<String, Cli
     if source == "-" {
         let mut bytes = Vec::new();
         let cap = (MAX_SCRIPT_FILE_BYTES as u64).saturating_add(1);
-        std::io::stdin().take(cap).read_to_end(&mut bytes).map_err(|err| CliError::Runtime(format!("failed to read stdin: {err}")))?;
+        std::io::stdin().take(cap).read_to_end(&mut bytes).map_err(|err| CliError::io(format!("failed to read stdin: {err}")))?;
         if bytes.len() > MAX_SCRIPT_FILE_BYTES {
             return Err(CliError::from(PlatformError::FileTooLarge {
                 path: String::from("<stdin>"),
@@ -325,18 +352,19 @@ fn read_text_source(source: &str, resolver: &PathResolver) -> Result<String, Cli
                 limit_bytes: MAX_SCRIPT_FILE_BYTES,
             }));
         }
-        return String::from_utf8(bytes).map_err(|err| CliError::Runtime(format!("failed to read stdin as UTF-8: {err}")));
+        return String::from_utf8(bytes)
+            .map_err(|err| CliError::from(EngineError::with_code(ErrorCode::BadInput, format!("stdin is not valid UTF-8: {err}"))));
     }
     match resolver {
         PathResolver::Sandboxed(guard) => guard.inner().read_regular_file_utf8(source, MAX_SCRIPT_FILE_BYTES).map_err(|err| match err {
             PlatformError::PathEscape { .. } | PlatformError::InvalidPath { .. } => CliError::PathEscape(err.to_string()),
             PlatformError::FileTooLarge { .. } => CliError::from(err),
-            other => CliError::Runtime(format!("failed to read `{source}`: {other}")),
+            other => CliError::with_context(other, &format!("failed to read `{source}`")),
         }),
         PathResolver::Unconstrained { .. } => {
             curvebook_platform::fs::read_regular_file_utf8(Path::new(source), MAX_SCRIPT_FILE_BYTES).map_err(|err| match err {
                 PlatformError::FileTooLarge { .. } => CliError::from(err),
-                other => CliError::Runtime(format!("failed to read `{source}`: {other}")),
+                other => CliError::with_context(other, &format!("failed to read `{source}`")),
             })
         }
     }

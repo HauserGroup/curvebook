@@ -774,39 +774,6 @@ impl ConfinedDir {
         Ok(())
     }
 
-    /// Compute total regular-file byte size recursively beneath this directory handle without
-    /// following symlinks.
-    ///
-    /// # Errors
-    /// Returns [`PlatformError::Io`] on directory traversal failures.
-    pub fn dir_size_bytes(&self) -> Result<usize, PlatformError> {
-        let mut total = 0_u64;
-        let mut stack = vec![self.try_clone()?];
-        while let Some(cur) = stack.pop() {
-            let entries = cur
-                .dir
-                .entries()
-                .map_err(|err| PlatformError::Io { context: format!("read directory `{}`", cur.display_root.display()), message: err.to_string() })?;
-            for entry in entries {
-                let entry = entry.map_err(|err| PlatformError::Io {
-                    context: format!("inspect directory entry in `{}`", cur.display_root.display()),
-                    message: err.to_string(),
-                })?;
-                let file_name = entry.file_name();
-                let meta = cur.dir.symlink_metadata(&file_name).map_err(|err| cur.map_err(&err, "stat entry", Path::new(&file_name)))?;
-                if meta.file_type().is_symlink() {
-                    continue;
-                }
-                if meta.is_dir() {
-                    stack.push(cur.open_dir(Path::new(&file_name))?);
-                } else if meta.is_file() {
-                    total = total.saturating_add(meta.len());
-                }
-            }
-        }
-        Ok(usize::try_from(total).unwrap_or(usize::MAX))
-    }
-
     fn resolve_anchored_write_parent(
         &self,
         clean: &Path,
