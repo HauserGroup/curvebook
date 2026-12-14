@@ -46,7 +46,9 @@ use async_raster::{AsyncRasterWorkerOwner, RasterWorkerResults};
 #[cfg(test)]
 use graph_overlays::build_km_risk_rows;
 use graph_overlays::{GraphHudInput, render_graph_hud_overlays};
-use layout_hud::{CanvasRulersSpec, LayoutHudInput, paint_and_interact_user_guides, render_canvas_rulers, render_layout_hud_overlays};
+use layout_hud::{
+    CanvasRulersSpec, LayoutHudInput, UserGuidesInput, paint_and_interact_user_guides, render_canvas_rulers, render_layout_hud_overlays,
+};
 #[cfg(test)]
 use spatial_hover::{PlottedPointSpatialIndex, hit_test_point_indexed};
 use state::paint_canvas_grid_overlay;
@@ -505,13 +507,16 @@ pub fn render_canvas_view_for_sheet(
 
     paint_and_interact_user_guides(
         ui,
-        &clipped_painter,
-        target_id,
-        mat_rect,
-        paper_rect,
-        (scene_w_pt, scene_h_pt),
-        (ctx_in.enabled, ctx_in.is_secondary_split),
-        tokens,
+        &UserGuidesInput {
+            painter: &clipped_painter,
+            sheet_id: target_id,
+            mat_rect,
+            paper_rect,
+            scene_size_pt: (scene_w_pt, scene_h_pt),
+            enabled: ctx_in.enabled,
+            is_secondary_split: ctx_in.is_secondary_split,
+            tokens,
+        },
         state,
     );
 
@@ -566,7 +571,19 @@ pub fn render_canvas_view_for_sheet(
 
     // Canvas image drag-and-drop: embed PNG/JPEG/TIFF at drop scene coordinates via Session::execute.
     if ctx_in.enabled {
-        handle_canvas_image_drop(ui, &clipped_painter, target_id, ls_opt.is_some(), mat_rect, paper_rect, (scene_w_pt, scene_h_pt), tokens, intents);
+        handle_canvas_image_drop(
+            ui,
+            &ImageDropCtx {
+                painter: &clipped_painter,
+                sheet_id: target_id,
+                is_layout: ls_opt.is_some(),
+                mat_rect,
+                paper_rect,
+                scene_size_pt: (scene_w_pt, scene_h_pt),
+                tokens,
+            },
+            intents,
+        );
     }
 
     // Pan gesture when dragging empty canvas with middle-mouse or Pan tool
@@ -626,18 +643,18 @@ fn is_supported_image_extension(path: &std::path::Path) -> bool {
         .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "tif" | "tiff"))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn handle_canvas_image_drop(
-    ui: &egui::Ui,
-    painter: &egui::Painter,
-    sheet_id: &SheetId,
+struct ImageDropCtx<'a> {
+    painter: &'a egui::Painter,
+    sheet_id: &'a SheetId,
     is_layout: bool,
     mat_rect: Rect,
     paper_rect: Rect,
     scene_size_pt: (f32, f32),
-    tokens: &Tokens,
-    intents: &mut PendingUiIntents,
-) {
+    tokens: &'a Tokens,
+}
+
+fn handle_canvas_image_drop(ui: &egui::Ui, drop: &ImageDropCtx<'_>, intents: &mut PendingUiIntents) {
+    let ImageDropCtx { painter, sheet_id, is_layout, mat_rect, paper_rect, scene_size_pt, tokens } = *drop;
     let pointer_pos = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()));
     let over_canvas = pointer_pos.is_some_and(|p| mat_rect.contains(p));
     let hovering_image = over_canvas

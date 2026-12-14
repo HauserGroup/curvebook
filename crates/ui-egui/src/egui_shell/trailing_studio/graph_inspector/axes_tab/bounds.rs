@@ -1,0 +1,270 @@
+//! Axis range parsing, auto-bounds scanning, segment-seed helpers, and `Min`/`Max`/`Auto` controls.
+
+use curvebook_doc::{AxisSegment, AxisSpec, CellValue, GraphAxisScale, GraphSheet, LogitDomain, ProjectDocument, TableArchetype};
+use egui::Id;
+
+use crate::UiApp;
+use crate::egui_shell::{FrameInspectMeta, widgets};
+use crate::grid_view::parse_localized_number_input;
+use crate::i18n::{LocalePreset, format_localized_draft_f64, tr};
+
+use super::super::super::helpers::{StudioChipSpec, StudioCtx, StudioRangeFieldSpec, StudioRangePairSpec, studio_chip, studio_range_pair_inputs};
+use super::super::super::{TrailingStudioContext, TrailingStudioEguiState};
+use super::{AxisEditBatch, AxisTarget};
+
+fn parse_optional_bound(raw: &str, label: &str, preset: &LocalePreset) -> Result<Option<f64>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    parse_localized_number_input(trimmed, preset).filter(|v| v.is_finite()).map(Some).ok_or_else(|| format!("Invalid {label} `{trimmed}`"))
+}
+
+fn validate_segment_bounds(seg: &AxisSegment, min: Option<f64>, max: Option<f64>) -> Result<(), String> {
+    if min.is_some_and(|v| !v.is_finite()) || max.is_some_and(|v| !v.is_finite()) {
+        return Err(String::from("Axis bounds must be finite numbers"));
+    }
+    if let (Some(lo), Some(hi)) = (min, max)
+        && lo >= hi
+    {
+        return Err(format!("Axis minimum ({lo}) must be strictly less than maximum ({hi})"));
+    }
+    let mut trial = seg.clone();
+    trial.min = min;
+    trial.max = max;
+    let trial_axis = AxisSpec { segments: vec![trial], ..AxisSpec::linear("") };
+    trial_axis.validate().map_err(|e| e.to_string())
+}
+
+pub(super) fn seeded_next_segment_min(prev: &AxisSegment) -> Option<f64> {
+    let hi = prev.max.filter(|&hi| hi.is_finite() && prev.min.is_none_or(|lo| lo < hi))?;
+    let cand = match prev.scale {
+        GraphAxisScale::Log10 | GraphAxisScale::Log2 | GraphAxisScale::Ln => hi * 2.0,
+        GraphAxisScale::Logit(LogitDomain::Proportion) => (hi + 1.0) * 0.5,
+        GraphAxisScale::Logit(LogitDomain::Percent) | GraphAxisScale::Probit => (hi + 100.0) * 0.5,
+        GraphAxisScale::Linear | GraphAxisScale::Reciprocal => hi + prev.min.map_or(1.0, |lo| (hi - lo).abs().max(1.0) * 0.25),
+    };
+    (cand > hi && is_valid_seeded_min_for_scale(cand, prev.scale)).then_some(cand)
+}
+
+pub(super) fn is_valid_seeded_min_for_scale(val: f64, scale: GraphAxisScale) -> bool {
+    if !val.is_finite() {
+        return false;
+    }
+    match scale {
+        GraphAxisScale::Linear => true,
+        GraphAxisScale::Log10 | GraphAxisScale::Log2 | GraphAxisScale::Ln => val > 0.0,
+        GraphAxisScale::Reciprocal => val != 0.0,
+        GraphAxisScale::Logit(LogitDomain::Percent) | GraphAxisScale::Probit => val > 0.0 && val < 100.0,
+        GraphAxisScale::Logit(LogitDomain::Proportion) => val > 0.0 && val < 1.0,
+    }
+}
+
+fn default_manual_bounds_for_scale(scale: GraphAxisScale) -> (f64, f64) {
+    match scale {
+        GraphAxisScale::Linear => (0.0, 10.0),
+        GraphAxisScale::Log10 | GraphAxisScale::Log2 | GraphAxisScale::Ln => (1.0, 100.0),
+        GraphAxisScale::Reciprocal => (1.0, 10.0),
+        GraphAxisScale::Logit(LogitDomain::Percent) | GraphAxisScale::Probit => (1.0, 99.0),
+        GraphAxisScale::Logit(LogitDomain::Proportion) => (0.01, 0.99),
+    }
+}
+
+fn scan_cell_rows(rows: &[Vec<curvebook_doc::Cell>], scale: GraphAxisScale, lo: &mut f64, hi: &mut f64) {
+    for row in rows {
+        for cell in row {
+            if !cell.excluded
+                && let CellValue::Number(v) = cell.value
+                && is_valid_seeded_min_for_scale(v, scale)
+            {
+                *lo = lo.min(v);
+                *hi = hi.max(v);
+            }
+        }
+    }
+}
+
+fn scan_datasets_for_axis(
+    datasets: &[curvebook_doc::DataSetColumn],
+    gs: &GraphSheet,
+    want_y2: bool,
+    scale: GraphAxisScale,
+    lo: &mut f64,
+    hi: &mut f64,
+) {
+    for series in &gs.spec.series {
+        if series.bind_to_right_y2 == want_y2
+            && let Some(col) = datasets.get(series.data_set_index)
+        {
+            scan_cell_rows(&col.cells, scale, lo, hi);
+        }
+    }
+}
+
+fn compute_auto_axis_bounds(doc: &ProjectDocument, gs: &GraphSheet, target: u8, seg: &AxisSegment) -> (f64, f64) {
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    let ds_opt = doc
+        .data_sheet(&gs.spec.primary_source_sheet_id)
+        .or_else(|| doc.result_sheet(&gs.spec.primary_source_sheet_id).and_then(|r| r.analyzable_data.as_ref()));
+
+    if let Some(ds) = ds_opt {
+        let want_y2 = target == 2;
+        match &ds.archetype {
+            TableArchetype::Xy(xy) if target == 0 => scan_cell_rows(&xy.x_cells, seg.scale, &mut lo, &mut hi),
+            TableArchetype::Xy(xy) => scan_datasets_for_axis(&xy.data_sets, gs, want_y2, seg.scale, &mut lo, &mut hi),
+            TableArchetype::Column(col_tbl) if target == 0 && !col_tbl.data_sets.is_empty() => {
+                lo = 0.0;
+                hi = col_tbl.data_sets.len() as f64;
+            }
+            TableArchetype::Column(col_tbl) => scan_datasets_for_axis(&col_tbl.data_sets, gs, want_y2, seg.scale, &mut lo, &mut hi),
+            TableArchetype::Grouped(grp) if target == 0 => {
+                lo = 0.0;
+                hi = grp.row_titles.len().max(1) as f64;
+            }
+            TableArchetype::Grouped(grp) => scan_datasets_for_axis(&grp.data_sets, gs, want_y2, seg.scale, &mut lo, &mut hi),
+            TableArchetype::MultipleVariables(mv) => {
+                if let Some(enc) = &gs.spec.multivariate
+                    && let Some(var) = mv.variables.get(if target == 0 { enc.x_column } else { enc.y_column })
+                {
+                    for cell in &var.cells {
+                        if !cell.excluded
+                            && let CellValue::Number(v) = cell.value
+                            && is_valid_seeded_min_for_scale(v, seg.scale)
+                        {
+                            lo = lo.min(v);
+                            hi = hi.max(v);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if lo.is_finite() && hi.is_finite() {
+        let candidate = if lo < hi {
+            (lo, hi)
+        } else {
+            match seg.scale {
+                GraphAxisScale::Linear => (lo - 1.0, hi + 1.0),
+                GraphAxisScale::Reciprocal if lo < 0.0 => ((lo * 2.0).min(lo - 1.0), (hi * 0.5).min(-1e-6)),
+                GraphAxisScale::Log10 | GraphAxisScale::Log2 | GraphAxisScale::Ln | GraphAxisScale::Reciprocal => {
+                    ((lo * 0.5).max(1e-6), (hi * 2.0).max(lo + 1.0))
+                }
+                GraphAxisScale::Logit(LogitDomain::Percent) | GraphAxisScale::Probit => ((lo * 0.5).max(0.1), (hi + (100.0 - hi) * 0.5).min(99.9)),
+                GraphAxisScale::Logit(LogitDomain::Proportion) => ((lo * 0.5).max(0.001), (hi + (1.0 - hi) * 0.5).min(0.999)),
+            }
+        };
+        if validate_segment_bounds(seg, Some(candidate.0), Some(candidate.1)).is_ok() {
+            return candidate;
+        }
+    }
+    default_manual_bounds_for_scale(seg.scale)
+}
+
+pub(super) fn render_axes_bounds_controls(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    axis_target: AxisTarget<'_>,
+    seg: &AxisSegment,
+    ids: (Id, Id),
+    axis_batch: &mut AxisEditBatch,
+    ctx: (&mut TrailingStudioEguiState, TrailingStudioContext<'_>, &mut FrameInspectMeta),
+) {
+    let AxisTarget { gs, target, seg_idx } = axis_target;
+    let (min_id, max_id) = ids;
+    let (state, ctx_in, meta) = ctx;
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
+    let gap = tokens.metrics.space_xs;
+    let auto_lbl = tr(locale, "axes.auto");
+    // #41a: Group Range label + Auto toggle cleanly on a compact row and show explicit Min / Max labels.
+    ui.add_space(gap);
+    let is_auto = state.graph_inspector.axis_min_draft.trim().is_empty()
+        && state.graph_inspector.axis_max_draft.trim().is_empty()
+        && seg.min.is_none()
+        && seg.max.is_none();
+    let mut auto_toggled = false;
+    ui.horizontal(|row| {
+        row.spacing_mut().item_spacing.x = tokens.metrics.space_sm;
+        widgets::dim_name(row, tr(locale, "inspector.axes.range"));
+        if studio_chip(
+            row,
+            tokens,
+            meta,
+            &StudioChipSpec::new("inspector.graph.axes.auto", auto_lbl, tr(locale, "studio.tip.axis_auto_range"), 64.0, ctx_in.enabled)
+                .with_selected(is_auto)
+                .with_border((!is_auto).then_some(tokens.divider))
+                .with_command_id(Some("graph.setAxes")),
+        ) {
+            auto_toggled = true;
+        }
+    });
+    if auto_toggled {
+        if is_auto {
+            let (lo, hi) = compute_auto_axis_bounds(app.document(), gs, target, seg);
+            state.graph_inspector.axis_min_draft = format_localized_draft_f64(lo, &app.locale_preset);
+            state.graph_inspector.axis_max_draft = format_localized_draft_f64(hi, &app.locale_preset);
+            state.graph_inspector.axis_bounds_error = None;
+            axis_batch.update_validated(|next_axis| {
+                if let Some(s) = next_axis.segments.get_mut(seg_idx) {
+                    s.min = Some(lo);
+                    s.max = Some(hi);
+                }
+            });
+        } else {
+            state.graph_inspector.axis_min_draft.clear();
+            state.graph_inspector.axis_max_draft.clear();
+            state.graph_inspector.axis_bounds_error = None;
+            axis_batch.update_segment(seg_idx, |s| {
+                s.min = None;
+                s.max = None;
+            });
+        }
+    }
+    ui.add_space(gap);
+    studio_range_pair_inputs(
+        ui,
+        &mut StudioCtx::new(tokens, meta),
+        &mut state.graph_inspector.axis_min_draft,
+        &mut state.graph_inspector.axis_max_draft,
+        &mut state.graph_inspector.axis_bounds_error,
+        &StudioRangePairSpec {
+            min: StudioRangeFieldSpec {
+                id: min_id,
+                widget_id: "inspector.graph.axes.min",
+                label: tr(locale, "axes.min"),
+                hint: auto_lbl,
+                inline_prefix: Some(tr(locale, "axes.min")),
+            },
+            max: StudioRangeFieldSpec {
+                id: max_id,
+                widget_id: "inspector.graph.axes.max",
+                label: tr(locale, "axes.max"),
+                hint: auto_lbl,
+                inline_prefix: Some(tr(locale, "axes.max")),
+            },
+            width: 58.0,
+            enabled: ctx_in.enabled,
+            track_events: !auto_toggled,
+            error_widget_id: "inspector.graph.axes.bounds_error",
+        },
+        |min_s, max_s, commit| {
+            let lo_opt = parse_optional_bound(min_s, "axis minimum", &app.locale_preset)?;
+            let hi_opt = parse_optional_bound(max_s, "axis maximum", &app.locale_preset)?;
+            validate_segment_bounds(seg, lo_opt, hi_opt)?;
+            if commit && (seg.min != lo_opt || seg.max != hi_opt) {
+                let mut next_axis = axis_batch.axis.clone();
+                if let Some(s) = next_axis.segments.get_mut(seg_idx) {
+                    s.min = lo_opt;
+                    s.max = hi_opt;
+                }
+                if next_axis.validate().is_ok() {
+                    axis_batch.stage(next_axis);
+                }
+            }
+            Ok(())
+        },
+    );
+}

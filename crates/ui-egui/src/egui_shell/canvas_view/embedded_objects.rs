@@ -1005,7 +1005,14 @@ pub(super) fn render_selected_image_handles(
         {
             if let Some(pos) = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos())) {
                 let user_guides = state.user_guides.get(sheet_id).map_or(&[][..], Vec::as_slice);
-                let guides = update_bbox_resize_gesture(ui, ov, g, pos, handle, snap_page_bounds, &snap_siblings, user_guides);
+                let guides = update_bbox_resize_gesture(
+                    ui,
+                    ov,
+                    g,
+                    pos,
+                    handle,
+                    &BboxResizeSnapContext { page_bounds: snap_page_bounds, siblings: &snap_siblings, user_guides },
+                );
                 if is_layout {
                     state.active_snap_guides = guides;
                 } else {
@@ -1232,17 +1239,21 @@ pub(super) fn render_selected_line_handles(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+struct BboxResizeSnapContext<'a> {
+    page_bounds: Option<RectPt>,
+    siblings: &'a [RectPt],
+    user_guides: &'a [curvebook_tools::guides::UserGuide],
+}
+
 fn update_bbox_resize_gesture(
     ui: &egui::Ui,
     ov: &CanvasOverlayCtx<'_>,
     g: &mut ImageTransformGestureState,
     pos: Pos2,
     handle: BboxHandle,
-    page_bounds: Option<RectPt>,
-    siblings: &[RectPt],
-    user_guides: &[curvebook_tools::guides::UserGuide],
+    snap: &BboxResizeSnapContext<'_>,
 ) -> Vec<SnapGuide> {
+    let BboxResizeSnapContext { page_bounds, siblings, user_guides } = *snap;
     let sc = ov.screen_to_scene(pos);
     let init_rect: RectPt = g.initial_bounds_pt.into();
     let dx = sc.x - g.start_scene_pt[0];

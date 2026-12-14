@@ -59,19 +59,6 @@ fn placement_mode_wire_name(mode: PlacementMode) -> &'static str {
     }
 }
 
-fn table_kind_wire_name(kind: TableKind) -> &'static str {
-    match kind {
-        TableKind::Column => "Column",
-        TableKind::Grouped => "Grouped",
-        TableKind::Xy => "XY",
-        TableKind::MultipleVariables => "MultipleVariables",
-        TableKind::Contingency => "Contingency",
-        TableKind::Survival => "Survival",
-        TableKind::PartsOfWhole => "PartsOfWhole",
-        TableKind::Nested => "Nested",
-    }
-}
-
 fn execute_reshape_or_paste_commit(app: &mut UiApp, state: &ImportState) -> Result<Value, String> {
     if matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ImportReshape) || state.origin_kind == ImportOriginKind::Reshape {
         if matches!(app.grid.import_reshape.mode, ImportReshapeMode::Plate96 | ImportReshapeMode::Plate384) {
@@ -261,7 +248,7 @@ fn execute_reshape_or_paste_commit(app: &mut UiApp, state: &ImportState) -> Resu
                 "table.importCsv",
                 json!({
                     "title": title,
-                    "archetype": table_kind_wire_name(target_kind),
+                    "archetype": target_kind.as_wire_name(),
                     "subcolumn_mode": subcol_wire,
                     "replicates": 1,
                     "csv": csv_text,
@@ -338,7 +325,7 @@ fn commit_external_csv_non_live(app: &mut UiApp, state: &ImportState, path: &str
         let target_kind = app.grid.import_reshape.target_kind;
         let subcol_wire = if matches!(target_kind, TableKind::Grouped | TableKind::Nested) { "raw_replicates" } else { "single" };
         params.insert(String::from("title"), json!(title));
-        params.insert(String::from("archetype"), json!(table_kind_wire_name(target_kind)));
+        params.insert(String::from("archetype"), json!(target_kind.as_wire_name()));
         params.insert(String::from("subcolumn_mode"), json!(subcol_wire));
         params.insert(String::from("replicates"), json!(1));
         None

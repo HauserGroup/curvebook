@@ -218,7 +218,7 @@ fn rv78_assumption_and_matching_toggles_preserve_compatible_submethods_and_reml(
         (TwoGroupMethod::OneSampleT { hypothetical: 42.5 }, false, false, TwoGroupMethod::OneSampleWilcoxon { hypothetical: 42.5 }),
     ] {
         let mut kind = AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: init, ..Default::default() });
-        apply_r2_gaussian_toggle(&mut kind, gauss, paired, 0);
+        apply_r2_gaussian_toggle(&mut kind, gauss, paired);
         assert_eq!(kind, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: expected, ..Default::default() }));
     }
 

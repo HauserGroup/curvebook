@@ -23,7 +23,7 @@ use super::StatsModalsEguiState;
 use super::contingency::{ContingencyDesignCtx, render_contingency_design};
 use super::factorial_mv::{MultivariateDesignCtx, render_factorial_anova_design, render_multivariate_design_controls};
 use super::helpers::{
-    contingency_method_label, df_method_label, dispatch_analysis_param_footer, method_reference_text, multiplicity_short_label,
+    AnalysisModalHost, contingency_method_label, df_method_label, dispatch_analysis_param_footer, method_reference_text, multiplicity_short_label,
     render_cov_structure_picker, render_df_method_picker, render_formula_bar, render_pvalue_format_controls, resolve_source_data_sheet,
     show_analysis_modal,
 };
@@ -690,11 +690,7 @@ pub fn render_stat_params_modal(
     let compact_footer = (ctx.content_rect().width() - 48.0).min(756.0) < 640.0;
 
     let mut report = show_analysis_modal(
-        ctx,
-        tokens,
-        meta,
-        intents,
-        state,
+        AnalysisModalHost { ctx, tokens, meta, intents, state },
         ModalShellSpec::analysis_dialog(ctx, "dialog.edit_analysis_parameters", &header_title, 780.0, 680.0)
             .with_banner(Some(&banner), "edit.resolved_test_banner")
             .with_footer_reserve(if compact_footer { 78.0 } else { 42.0 }),

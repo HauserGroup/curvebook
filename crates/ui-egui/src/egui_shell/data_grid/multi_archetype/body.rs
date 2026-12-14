@@ -475,7 +475,7 @@ fn render_single_multi_data_cell(
     let acc_enabled = flags.editable || flags.mv_is_calc;
     resp.widget_info(move || WidgetInfo::labeled(egui::Role::Cell, acc_enabled, acc_owned.clone()));
 
-    handle_multi_data_cell_interactions(body_ui, mctx, fstate, coord, dbuf, &flags, &resp, drag_outcome)
+    handle_multi_data_cell_interactions(body_ui, mctx, fstate, MultiCellHit { coord, resp: &resp }, dbuf, &flags, drag_outcome)
 }
 
 fn paint_single_multi_data_cell(
@@ -564,17 +564,21 @@ fn paint_single_multi_data_cell(
     elided
 }
 
-#[allow(clippy::too_many_arguments)]
+struct MultiCellHit<'a> {
+    coord: GridCellCoord,
+    resp: &'a Response,
+}
+
 fn handle_multi_data_cell_interactions(
     body_ui: &Ui,
     mctx: &MultiGridCtx<'_>,
     fstate: &mut MultiGridFrameState<'_>,
-    coord: GridCellCoord,
+    hit: MultiCellHit<'_>,
     dbuf: &MultiBodyDrawBuffers<'_>,
     flags: &MultiCellFlags<'_>,
-    resp: &Response,
     drag_outcome: &GridDragOutcome,
 ) -> bool {
+    let MultiCellHit { coord, resp } = hit;
     let app = mctx.app;
     let ds = mctx.ds;
     if !dbuf.blocked && resp.hovered() {
