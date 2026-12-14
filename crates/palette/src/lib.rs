@@ -60,6 +60,10 @@ mod tests {
         assert_eq!(with_alpha, Rgba8::rgba(0xD5, 0x5E, 0x00, 0x80));
         assert_eq!(with_alpha.to_hex_rgba(), "#D55E0080");
         assert!(Rgba8::from_hex("#XYZ").is_none());
+        // A leading `+` in a byte pair is not a hex digit, even though `u8::from_str_radix` accepts it.
+        for bad in ["#+F+F+F", "+0+0+0+0", "#0072+2", "00 72B2"] {
+            assert!(Rgba8::from_hex(bad).is_none(), "{bad:?} must be rejected");
+        }
     }
 
     #[test]

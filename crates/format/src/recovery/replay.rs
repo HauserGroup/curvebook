@@ -127,12 +127,18 @@ fn read_line_bytes_bounded(
             Some(idx) => (idx.saturating_add(1), true),
             None => (available.len(), false),
         };
-        *total_bytes = total_bytes.checked_add(consume_len).ok_or_else(|| FormatError::Io(String::from("journal replay byte count overflow")))?;
+        *total_bytes = total_bytes
+            .checked_add(consume_len)
+            .ok_or_else(|| FormatError::JournalLimitExceeded { reason: String::from("journal replay byte count overflow") })?;
         if *total_bytes > max_total_bytes {
-            return Err(FormatError::Io(format!("journal `{JOURNAL_FILE_NAME}` exceeds maximum replay limit ({max_total_bytes} bytes)")));
+            return Err(FormatError::JournalLimitExceeded {
+                reason: format!("journal `{JOURNAL_FILE_NAME}` exceeds maximum replay limit ({max_total_bytes} bytes)"),
+            });
         }
         if line_buf.len().saturating_add(consume_len) > raw_line_cap {
-            return Err(FormatError::Io(format!("journal `{JOURNAL_FILE_NAME}` line exceeds maximum line limit ({max_line_bytes} bytes)")));
+            return Err(FormatError::JournalLimitExceeded {
+                reason: format!("journal `{JOURNAL_FILE_NAME}` line exceeds maximum line limit ({max_line_bytes} bytes)"),
+            });
         }
         let chunk = available.get(..consume_len).ok_or_else(|| FormatError::Io(String::from("journal replay read exceeded buffer")))?;
         line_buf.extend_from_slice(chunk);
@@ -148,7 +154,9 @@ fn read_line_bytes_bounded(
         line_buf.pop();
     }
     if line_buf.len() > max_line_bytes {
-        return Err(FormatError::Io(format!("journal `{JOURNAL_FILE_NAME}` line exceeds maximum line limit ({max_line_bytes} bytes)")));
+        return Err(FormatError::JournalLimitExceeded {
+            reason: format!("journal `{JOURNAL_FILE_NAME}` line exceeds maximum line limit ({max_line_bytes} bytes)"),
+        });
     }
     Ok(true)
 }
@@ -177,19 +185,18 @@ fn stream_and_parse_journal(
     while read_line_bytes_bounded(reader, &mut line_buf, limits.max_line_bytes, &mut state.total_bytes, limits.max_bytes)? {
         physical_line_no = physical_line_no.saturating_add(1);
         if physical_line_no > max_physical_lines {
-            return Err(FormatError::Io(format!(
-                "journal `{JOURNAL_FILE_NAME}` line count exceeds maximum replay limit ({max_physical_lines} lines)"
-            )));
+            return Err(FormatError::JournalLimitExceeded {
+                reason: format!("journal `{JOURNAL_FILE_NAME}` line count exceeds maximum replay limit ({max_physical_lines} lines)"),
+            });
         }
         if line_buf.is_empty() || line_buf.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
         non_empty_lines = non_empty_lines.saturating_add(1);
         if non_empty_lines > limits.max_records {
-            return Err(FormatError::Io(format!(
-                "journal `{JOURNAL_FILE_NAME}` record count exceeds maximum replay limit ({} records)",
-                limits.max_records
-            )));
+            return Err(FormatError::JournalLimitExceeded {
+                reason: format!("journal `{JOURNAL_FILE_NAME}` record count exceeds maximum replay limit ({} records)", limits.max_records),
+            });
         }
         flush_pending_bad_line(&mut pending_bad, false, &mut state);
 
@@ -235,11 +242,13 @@ pub(super) fn recover_journal_contents<B: JournalBackend>(backend: &mut B, limit
         None => {
             let raw_journal = backend.read_journal_bytes()?;
             if raw_journal.len() > limits.max_bytes {
-                return Err(FormatError::Io(format!(
-                    "journal `{JOURNAL_FILE_NAME}` size ({} bytes) exceeds maximum replay limit ({} bytes)",
-                    raw_journal.len(),
-                    limits.max_bytes
-                )));
+                return Err(FormatError::JournalLimitExceeded {
+                    reason: format!(
+                        "journal `{JOURNAL_FILE_NAME}` size ({} bytes) exceeds maximum replay limit ({} bytes)",
+                        raw_journal.len(),
+                        limits.max_bytes
+                    ),
+                });
             }
             Box::new(std::io::Cursor::new(raw_journal))
         }

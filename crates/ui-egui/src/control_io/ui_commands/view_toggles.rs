@@ -442,9 +442,9 @@ const UI_TOGGLE_AND_SETTER_SPECS: &[(&str, UiToggleFn)] = &[
                     }
                     other => return Err(format!("ui.gallery.toggle 'folder' must be a string, got {other}")),
                 };
-            a.nav.set_gallery_filter(folder, a.session.document());
+            a.shell.nav.set_gallery_filter(folder, a.session.document());
         } else {
-            a.nav.sync_gallery(a.session.document());
+            a.shell.nav.sync_gallery(a.session.document());
         }
         match opt_bool_param(p, &["open"])? {
             None => {
@@ -498,17 +498,17 @@ const UI_TOGGLE_AND_SETTER_SPECS: &[(&str, UiToggleFn)] = &[
             .ok_or_else(|| String::from("ui.shortcut.set requires non-empty string 'command_id'"))?;
         let shortcut = opt_str_param(p, &["shortcut", "combo"])?.ok_or_else(|| String::from("ui.shortcut.set requires string 'shortcut'"))?;
         a.shortcuts.set_shortcut(cmd_id, shortcut)?;
-        a.canvas_dialogs.command_palette.sync_shortcuts(&a.shortcuts);
+        a.shell.canvas_dialogs.command_palette.sync_shortcuts(&a.shell.shortcuts);
         Ok(json!({ "command_id": cmd_id, "shortcut": a.shortcuts.active_combo(cmd_id).unwrap_or("") }))
     }),
     ("ui.shortcut.reset", |a, p| {
         if let Some(cmd_id) = opt_non_empty_str_param(p, &["command_id", "id"])? {
             a.shortcuts.reset_shortcut(cmd_id)?;
-            a.canvas_dialogs.command_palette.sync_shortcuts(&a.shortcuts);
+            a.shell.canvas_dialogs.command_palette.sync_shortcuts(&a.shell.shortcuts);
             Ok(json!({ "command_id": cmd_id, "shortcut": a.shortcuts.active_combo(cmd_id).unwrap_or(""), "reset_all": false }))
         } else {
             a.shortcuts.reset_all();
-            a.canvas_dialogs.command_palette.sync_shortcuts(&a.shortcuts);
+            a.shell.canvas_dialogs.command_palette.sync_shortcuts(&a.shell.shortcuts);
             Ok(json!({ "reset_all": true }))
         }
     }),

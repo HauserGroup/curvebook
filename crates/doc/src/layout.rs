@@ -507,9 +507,9 @@ impl LayoutSpec {
     pub fn validate(&self) -> Result<(), DocError> {
         self.validate_item_count()?;
         if let Some(reason) = self.first_non_finite_float() {
-            return Err(DocError::InvalidCellValue { archetype: crate::TableKind::Column, row: 0, col: 0, reason });
+            return Err(DocError::InvalidLayoutSpec { reason });
         }
-        let geom_err = |reason: &'static str| DocError::InvalidCellValue { archetype: crate::TableKind::Column, row: 0, col: 0, reason };
+        let geom_err = |reason: &'static str| DocError::InvalidLayoutSpec { reason };
         if self.width <= 0.0 || self.height <= 0.0 {
             return Err(geom_err("layout width and height must be finite and > 0"));
         }
@@ -553,7 +553,7 @@ impl LayoutSpec {
                     {
                         return Err(DocError::TooManyDataSets { count: cols.len(), max: max_selected_cols });
                     }
-                    style.validate(crate::TableKind::Column)?;
+                    style.validate()?;
                 }
                 LayoutItem::TextCallout { markdown, font_size_pt, .. } => {
                     if markdown.len() > crate::ids::MAX_FLOATING_NOTE_BODY_BYTES {
@@ -568,9 +568,9 @@ impl LayoutSpec {
                     if let Some(badge) = badge_override {
                         validate_title(badge)?;
                     }
-                    crop.validate(crate::TableKind::Column)?;
+                    crop.validate()?;
                     if let Some(b) = border {
-                        b.validate(crate::TableKind::Column)?;
+                        b.validate()?;
                     }
                 }
             }
@@ -579,12 +579,7 @@ impl LayoutSpec {
             || self.col_labels.len() > MAX_LAYOUT_ITEMS
             || self.keep_own_axis_label_panel_ids.len() > MAX_LAYOUT_ITEMS
         {
-            return Err(DocError::InvalidCellValue {
-                archetype: crate::TableKind::Column,
-                row: 0,
-                col: 0,
-                reason: "layout grid label or opt-out count exceeds MAX_LAYOUT_ITEMS",
-            });
+            return Err(DocError::InvalidLayoutSpec { reason: "layout grid label or opt-out count exceeds MAX_LAYOUT_ITEMS" });
         }
         for label in self.row_labels.iter().chain(&self.col_labels).chain(&self.keep_own_axis_label_panel_ids) {
             validate_title(label)?;

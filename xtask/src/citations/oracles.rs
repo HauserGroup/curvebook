@@ -5,7 +5,9 @@ use std::path::Path;
 
 use super::doc_parse::cites_published_reference;
 use super::{CitationViolation, CitationWorkspaceCache, ORACLE_CRATE_DIRS, push_cit};
-use crate::rust_lex::{RustLexer, count_newlines, find_matching_delim, is_cfg_test_only, is_ident_byte, is_word_at, parse_string_literal, skip_ws};
+use crate::rust_lex::{
+    RustLexer, count_newlines, find_matching_delim, is_cfg_test_only, is_ident_byte, is_word_at, parse_string_literal, skip_ws, split_top_level_delim,
+};
 use crate::scan_util::{WordBoundary, contains_bounded_span, is_real_dir, is_regular_file, line_of, read_dir_paths_sorted, rel_slash};
 
 const GENERIC_METHOD_NAMES: &str = "new default from into len is_empty get set clear push pop iter fmt clone eq cmp hash as_slice as_str name id kind value values count size dim rows cols width height with_capacity builder build";
@@ -340,7 +342,7 @@ fn find_unannotated_d1_oracle_assertions(raw: &str, blanked: &str, ranges: &[(us
             };
             let inner = blanked.get(p + 1..close_pos).unwrap_or("");
             let stmt_line = line_of(&line_starts, ident_start);
-            let args = split_top_level_comma_args(inner);
+            let args = split_top_level_delim(inner, b',');
             let mut candidates = Vec::new();
             match ident {
                 "assert_eq" | "assert_ne" if args.len() >= 2 => {
@@ -372,30 +374,6 @@ fn find_unannotated_d1_oracle_assertions(raw: &str, blanked: &str, ranges: &[(us
                 i = p + 1;
             }
         }
-    }
-    out
-}
-
-fn split_top_level_comma_args(s: &str) -> Vec<&str> {
-    let (mut out, mut start, mut paren, mut bracket, mut brace) = (Vec::new(), 0usize, 0usize, 0usize, 0usize);
-    for (i, b) in s.bytes().enumerate() {
-        match b {
-            b'(' => paren += 1,
-            b')' => paren = paren.saturating_sub(1),
-            b'[' => bracket += 1,
-            b']' => bracket = bracket.saturating_sub(1),
-            b'{' => brace += 1,
-            b'}' => brace = brace.saturating_sub(1),
-            b',' if paren == 0 && bracket == 0 && brace == 0 => {
-                out.push(s.get(start..i).unwrap_or("").trim());
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    let tail = s.get(start..).unwrap_or("").trim();
-    if !tail.is_empty() {
-        out.push(tail);
     }
     out
 }

@@ -8,12 +8,12 @@
 //!   Computation and Simulation*, 46(1-2), 101-110. `doi:10.1080/00949659308811496`.
 
 use curvebook_math::SafeClamp;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 use curvebook_doc::error::MAX_SHEET_ID_BYTES;
 use curvebook_doc::{
-    Cell, CellCoord, CellExclusionNote, CellValue, ColumnDesignHint, ColumnTable, DataSheet, DocError, MAX_TITLE_BYTES, MultipleVariablesTable,
-    PlateCellOrigin, SheetId, TableArchetype, VariableRole, validate_data_sets, validate_rows, validate_title,
+    Cell, CellCoord, CellValue, ColumnDesignHint, ColumnTable, DataSheet, DocError, MAX_TITLE_BYTES, MultipleVariablesTable, SheetId, TableArchetype,
+    VariableRole, validate_data_sets, validate_rows, validate_title,
 };
 use curvebook_math::{
     DeterministicRng,
@@ -24,6 +24,7 @@ use crate::error::TransformError;
 use crate::import::validate_cell_budget;
 use crate::ops::reshape_select::try_retain_rows;
 use crate::ops::{bounded_suffixed_str, snapshot_calculated_variables};
+use crate::sheet_helpers::{remap_rows, set_mv_cell};
 
 /// Largest exact-integer `f64` trial count (`2^53`) permitted for [`SimulatedDistribution::Binomial`].
 const MAX_BINOMIAL_TRIALS: u64 = 1_u64 << 53;
@@ -318,8 +319,8 @@ pub fn random_sample_rows_with_population(source: &DataSheet, config: &RowSample
     out.linked_regions.clear();
     try_retain_rows(&mut out.archetype, &selected)?;
     snapshot_calculated_variables(&mut out.archetype);
-    out.exclusion_notes = remap_exclusion_notes(&source.exclusion_notes, &selected);
-    out.plate_well_origins = remap_plate_well_origins(&source.plate_well_origins, &selected);
+    out.exclusion_notes = remap_rows(&source.exclusion_notes, &selected);
+    out.plate_well_origins = remap_rows(&source.plate_well_origins, &selected);
     out.prune_stale_plate_well_origins();
     out.validate()?;
     Ok((out, population_size))
@@ -464,12 +465,6 @@ pub fn simulate_distribution_columns(config: &DistributionSimulationConfig) -> R
     };
 
     Ok(DataSheet::new(config.sheet_id.as_str(), config.title.as_str(), archetype)?)
-}
-
-fn set_mv_cell(mv: &mut MultipleVariablesTable, col: usize, row: usize, cell: Cell) {
-    if let Some(slot) = mv.variables.get_mut(col).and_then(|v| v.cells.get_mut(row)) {
-        *slot = cell;
-    }
 }
 
 fn validate_randomization_config(config: &SubjectRandomizationConfig) -> Result<usize, TransformError> {
@@ -867,67 +862,6 @@ fn partial_fisher_yates(pool: &mut [usize], k: usize, rng: &mut DeterministicRng
         if let Some(offset) = rng.gen_index(n - i) {
             pool.swap(i, i + offset);
         }
-    }
-}
-
-pub(crate) fn remap_exclusion_notes(notes: &[CellExclusionNote], selected_rows: &[usize]) -> Vec<CellExclusionNote> {
-    if notes.is_empty() {
-        return Vec::new();
-    }
-    let mut old_to_new: HashMap<usize, usize> = HashMap::with_capacity(selected_rows.len());
-    for (new_row, &old_row) in selected_rows.iter().enumerate() {
-        old_to_new.insert(old_row, new_row);
-    }
-    let mut remapped: Vec<CellExclusionNote> = notes
-        .iter()
-        .filter_map(|note| {
-            old_to_new.get(&note.coord.row).map(|&new_row| CellExclusionNote {
-                coord: CellCoord::new(new_row, note.coord.col, note.coord.subcol),
-                reason_tag: note.reason_tag.clone(),
-                note: note.note.clone(),
-                timestamp_utc: note.timestamp_utc.clone(),
-            })
-        })
-        .collect();
-    remapped.sort_by_key(|n| n.coord);
-    remapped
-}
-
-pub(crate) fn remap_plate_well_origins(origins: &[PlateCellOrigin], kept_rows: &[usize]) -> Vec<PlateCellOrigin> {
-    if origins.is_empty() {
-        return Vec::new();
-    }
-    let mut old_to_new: HashMap<usize, usize> = HashMap::with_capacity(kept_rows.len());
-    for (new_row, &old_row) in kept_rows.iter().enumerate() {
-        old_to_new.insert(old_row, new_row);
-    }
-    let mut remapped: Vec<PlateCellOrigin> = origins
-        .iter()
-        .filter_map(|origin| {
-            old_to_new
-                .get(&origin.coord.row)
-                .map(|&new_row| PlateCellOrigin { coord: CellCoord::new(new_row, origin.coord.col, origin.coord.subcol), well: origin.well.clone() })
-        })
-        .collect();
-    remapped.sort_by_key(|o| o.coord);
-    remapped.dedup_by_key(|o| o.coord);
-    remapped
-}
-
-pub(crate) fn remap_swapped_error_origins_batch(origins: &mut [PlateCellOrigin], swapped: &[(usize, usize)]) {
-    if origins.is_empty() || swapped.is_empty() {
-        return;
-    }
-    let swapped_set: HashSet<(usize, usize)> = swapped.iter().copied().collect();
-    let mut changed = false;
-    for origin in origins.iter_mut() {
-        if (origin.coord.subcol == 1 || origin.coord.subcol == 2) && swapped_set.contains(&(origin.coord.row, origin.coord.col)) {
-            origin.coord.subcol = if origin.coord.subcol == 1 { 2 } else { 1 };
-            changed = true;
-        }
-    }
-    if changed {
-        origins.sort_by_key(|o| o.coord);
     }
 }
 

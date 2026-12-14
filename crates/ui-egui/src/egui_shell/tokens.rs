@@ -125,6 +125,8 @@ pub struct Tokens {
     pub hover_bg: Color32,
     pub hover_border: Color32,
     pub active_bg: Color32,
+    /// Held-down fill for ghost/secondary controls, one step past `hover_bg` (`V7.2`).
+    pub pressed_bg: Color32,
     pub selection_unemphasized_bg: Color32,
     pub focus_ring: Color32,
     pub input_bg: Color32,
@@ -139,6 +141,8 @@ pub struct Tokens {
     pub accent: Color32,
     pub accent_strong: Color32,
     pub accent_hover: Color32,
+    /// Held-down primary CTA fill, one step past `accent_hover` (`V7.2`).
+    pub accent_pressed: Color32,
     pub on_accent: Color32,
     pub paper_white: Color32,
     pub scrim: Color32,
@@ -147,6 +151,8 @@ pub struct Tokens {
     pub stale: Color32,
     /// Low-chroma OKLCH tint fills for status/provenance badges in Light/Dark (`surface_bg` + outline in HighContrast).
     pub error_bg: Color32,
+    /// Held-down destructive-button fill, one step past `error_bg` (`V7.2`).
+    pub error_pressed_bg: Color32,
     pub warning_bg: Color32,
     pub stale_bg: Color32,
     pub provenance_bg: Color32,
@@ -261,6 +267,7 @@ impl Tokens {
             hover_bg: rgba8_to_color32(p.hover_bg),
             hover_border: rgba8_to_color32(p.hover_border),
             active_bg: rgba8_to_color32(p.active_bg),
+            pressed_bg: rgba8_to_color32(p.pressed_bg),
             selection_unemphasized_bg: rgba8_to_color32(p.selection_unemphasized_bg),
             focus_ring: rgba8_to_color32(p.focus_ring),
             input_bg: rgba8_to_color32(p.input_bg),
@@ -275,6 +282,7 @@ impl Tokens {
             accent: rgba8_to_color32(spec.accent),
             accent_strong: rgba8_to_color32(p.accent_strong),
             accent_hover: rgba8_to_color32(p.accent_hover),
+            accent_pressed: rgba8_to_color32(p.accent_pressed),
             on_accent: rgba8_to_color32(p.on_accent),
             paper_white: rgba8_to_color32(spec.paper_white),
             scrim: rgba8_to_color32(p.scrim),
@@ -282,6 +290,7 @@ impl Tokens {
             warning: rgba8_to_color32(spec.warning),
             stale: rgba8_to_color32(spec.stale),
             error_bg: rgba8_to_color32(p.error_bg),
+            error_pressed_bg: rgba8_to_color32(p.error_pressed_bg),
             warning_bg: rgba8_to_color32(p.warning_bg),
             stale_bg: rgba8_to_color32(p.stale_bg),
             provenance_bg: rgba8_to_color32(p.provenance_bg),
@@ -321,7 +330,22 @@ impl Tokens {
         self.app_bar.lerp_to_gamma(self.hover_bg, strength)
     }
 
-    /// Toggled / pressed fill for ghost buttons in the captioned toolbar band; the glyph itself stays
+    /// Held-down fill for ghost buttons in the captioned toolbar band: the shared `pressed_bg`
+    /// blended toward `app_bar` one step past [`Self::toolbar_hover_bg`], keeping every group ink at
+    /// `>= 3:1` (SC 1.4.11) and staying distinct from the toggled [`Self::toolbar_active_bg`] (`V7.2`).
+    #[must_use]
+    pub fn toolbar_pressed_bg(&self) -> Color32 {
+        let strength = match self.mode {
+            // Little room in Light and Dark: hover already sits near the 3:1 floor for the cyan (Light)
+            // and red (Dark) inks, so the band pairs this small step with a 1 pt `border` inset edge.
+            UiThemeMode::Light => 0.62,
+            UiThemeMode::Dark => 0.26,
+            UiThemeMode::HighContrast => 1.0,
+        };
+        self.app_bar.lerp_to_gamma(self.pressed_bg, strength)
+    }
+
+    /// Toggled fill for ghost buttons in the captioned toolbar band; the glyph itself stays
     /// unchanged (`docs/design-language.md` V8.7), so this fill must keep every ink at `>= 3:1`.
     #[must_use]
     pub fn toolbar_active_bg(&self) -> Color32 {
@@ -387,8 +411,8 @@ impl Tokens {
         visuals.widgets.hovered.bg_stroke = if high_contrast { Stroke::new(thin, self.hover_border) } else { Stroke::NONE };
         visuals.widgets.hovered.fg_stroke = Stroke::new(thin, self.text_strong);
         visuals.widgets.active.corner_radius = md_radius;
-        visuals.widgets.active.bg_fill = self.active_bg;
-        visuals.widgets.active.weak_bg_fill = self.active_bg;
+        visuals.widgets.active.bg_fill = self.pressed_bg;
+        visuals.widgets.active.weak_bg_fill = self.pressed_bg;
         visuals.widgets.active.bg_stroke = if high_contrast { Stroke::new(thin, self.accent) } else { Stroke::NONE };
         visuals.widgets.active.fg_stroke = Stroke::new(thin, self.text_strong);
         visuals.widgets.open.corner_radius = md_radius;
@@ -419,6 +443,20 @@ impl Tokens {
     #[must_use]
     pub const fn effective_motion_sec(&self) -> f32 {
         if self.reduced_motion { 0.0 } else { self.metrics.max_motion_sec }
+    }
+
+    /// Cap programmatic scroll animation (scroll-to-cell, scroll-to-selection, find jumps) at
+    /// `metrics.max_motion_sec` (`V9.1`), or scroll instantly under OS reduced motion (`V9.2`).
+    ///
+    /// egui's default runs `0.1–0.3 s`. Capping keeps an existing `ScrollAnimation::none()` (set by
+    /// headless harnesses) unchanged, so re-applying the style each frame is idempotent.
+    #[must_use]
+    pub fn capped_scroll_animation(&self, current: egui::style::ScrollAnimation) -> egui::style::ScrollAnimation {
+        if self.reduced_motion {
+            return egui::style::ScrollAnimation::none();
+        }
+        let cap = self.metrics.max_motion_sec;
+        egui::style::ScrollAnimation::new(current.points_per_second, egui::Rangef::new(current.duration.min.min(cap), current.duration.max.min(cap)))
     }
 
     /// Platform-native thin scrollbar specification (`V4.9`).
@@ -472,11 +510,18 @@ impl Tokens {
         style.text_styles.insert(TextStyle::Monospace, FontId::monospace(self.metrics.font_grid_numeral_pt));
         style.text_styles.insert(TextStyle::Heading, FontId::proportional(self.metrics.font_ui_title_pt));
         style.animation_time = if self.reduced_motion { 0.0 } else { style.animation_time.min(self.metrics.max_motion_sec) };
+        style.scroll_animation = self.capped_scroll_animation(style.scroll_animation);
 
         style.spacing.scroll = self.platform_scroll_style();
         style.spacing.interact_size.y = self.metrics.min_hit_target_pt;
         style.spacing.tooltip_width = 280.0;
+        // Tooltip rhythm (`interface-design.md` I8.5): the first tooltip waits until the pointer rests for
+        // `tooltip_delay`; once one is showing, moving to a neighbour (for example along the toolbar,
+        // across the gap between groups) shows the next one at once for `tooltip_grace_time`. Pinned
+        // here so an egui upgrade cannot silently change it.
         style.interaction.tooltip_delay = 0.28;
+        style.interaction.tooltip_grace_time = 0.3;
+        style.interaction.show_tooltips_only_when_still = true;
     }
 
     /// Synchronize the currently executing [`egui::Ui`] style immediately (including pass-0 frames).
@@ -557,12 +602,14 @@ impl Tokens {
             ("text_primary on button_bg", self.text_primary, self.button_bg),
             ("text_primary on hover_bg", self.text_primary, self.hover_bg),
             ("text_primary on active_bg", self.text_primary, self.active_bg),
+            ("text_primary on pressed_bg", self.text_primary, self.pressed_bg),
             ("text_primary on selection_unemphasized_bg", self.text_primary, self.selection_unemphasized_bg),
             ("text_strong on surface_bg", self.text_strong, self.surface_bg),
             ("text_strong on surface_recessed", self.text_strong, self.surface_recessed),
             ("text_strong on panel_bg", self.text_strong, self.panel_bg),
             ("text_strong on hover_bg", self.text_strong, self.hover_bg),
             ("text_strong on active_bg", self.text_strong, self.active_bg),
+            ("text_strong on pressed_bg", self.text_strong, self.pressed_bg),
             ("text_strong on selection_unemphasized_bg", self.text_strong, self.selection_unemphasized_bg),
             ("selected_accent_text on active_bg", self.selected_accent_text(), self.active_bg),
             ("text_muted on surface_bg", self.text_muted, self.surface_bg),
@@ -574,9 +621,11 @@ impl Tokens {
             ("text_muted on button_bg", self.text_muted, self.button_bg),
             ("text_muted on hover_bg", self.text_muted, self.hover_bg),
             ("text_muted on active_bg", self.text_muted, self.active_bg),
+            ("text_muted on pressed_bg", self.text_muted, self.pressed_bg),
             ("text_muted on selection_unemphasized_bg", self.text_muted, self.selection_unemphasized_bg),
             ("on_accent on accent_strong", self.on_accent, self.accent_strong),
             ("on_accent on accent_hover", self.on_accent, self.accent_hover),
+            ("on_accent on accent_pressed", self.on_accent, self.accent_pressed),
             ("accent on surface_bg", self.accent, self.surface_bg),
             ("accent on surface_recessed", self.accent, self.surface_recessed),
             ("accent on panel_bg", self.accent, self.panel_bg),
@@ -585,6 +634,7 @@ impl Tokens {
             ("error on surface_bg", self.error, self.surface_bg),
             ("error on panel_bg", self.error, self.panel_bg),
             ("error on error_bg", self.error, self.error_bg),
+            ("error on error_pressed_bg", self.error, self.error_pressed_bg),
             ("text_primary on error_bg", self.text_primary, self.error_bg),
             ("warning on surface_bg", self.warning, self.surface_bg),
             ("warning on panel_bg", self.warning, self.panel_bg),
@@ -680,6 +730,7 @@ mod tests {
     use super::super::layout::LayoutMetrics;
     use super::{ScientificPaletteTokens, Tokens, color32_to_rgba8};
     use crate::theme::UiThemeMode;
+    use egui::Color32;
 
     #[test]
     fn canonical_tokens_meet_wcag_aa_and_preserve_scientific_palettes() {
@@ -690,7 +741,7 @@ mod tests {
             let expected_inactive_fill = if matches!(mode, UiThemeMode::HighContrast) { tokens.button_bg } else { egui::Color32::TRANSPARENT };
             assert_eq!(visuals.widgets.inactive.weak_bg_fill, expected_inactive_fill, "weak_bg_fill mismatch for {mode:?}");
             assert_eq!(visuals.widgets.hovered.weak_bg_fill, tokens.hover_bg);
-            assert_eq!(visuals.widgets.active.weak_bg_fill, tokens.active_bg);
+            assert_eq!(visuals.widgets.active.weak_bg_fill, tokens.pressed_bg, "V7.2: egui's pressed visuals use pressed_bg, not the selected fill");
             assert_eq!(visuals.widgets.open.weak_bg_fill, tokens.hover_bg);
         }
         assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height(), 142.0);
@@ -755,7 +806,7 @@ mod tests {
             }
 
             // Solid toolbar-band glyphs carry their landmark or neutral ink at full strength (`docs/design-language.md` §2, §8),
-            // so every ink must clear SC 1.4.11 on each surface a toolbar button can show: resting, hover, and toggled.
+            // so every ink must clear SC 1.4.11 on each surface a toolbar button can show: resting, hover, toggled, and pressed.
             use super::super::icons::ToolbarIconInk as Ink;
             let inks = [Ink::Neutral, Ink::Blue, Ink::Cyan, Ink::Purple, Ink::Orange, Ink::Red];
             let surfaces = [
@@ -764,6 +815,7 @@ mod tests {
                 ("app_bar", t.app_bar),
                 ("toolbar_hover_bg", t.toolbar_hover_bg()),
                 ("toolbar_active_bg", t.toolbar_active_bg()),
+                ("toolbar_pressed_bg", t.toolbar_pressed_bg()),
             ];
             for ink in inks {
                 for (surface, bg) in surfaces {
@@ -775,11 +827,57 @@ mod tests {
     }
 
     #[test]
-    fn r20_21_configure_style_sets_450ms_tooltip_delay_and_popup_shadow() {
+    fn v7_2_pressed_state_steps_past_hover_and_never_reuses_selected() {
+        use crate::egui_shell::ui_kit::{ButtonRole, role_colors};
+        let cr = |a: Color32, b: Color32| color32_to_rgba8(a).contrast_ratio(color32_to_rgba8(b));
+        for mode in [UiThemeMode::Light, UiThemeMode::Dark, UiThemeMode::HighContrast] {
+            let t = Tokens::for_mode(mode);
+
+            // Each step moves further from the surface it sits on: rest -> hover -> pressed.
+            for (surface, bg) in [("surface_backdrop", t.surface_backdrop), ("surface_card", t.surface_card)] {
+                assert!(cr(t.pressed_bg, bg) > cr(t.hover_bg, bg), "{mode:?}: pressed_bg must step past hover_bg on {surface}");
+            }
+            assert!(cr(t.toolbar_pressed_bg(), t.app_bar) > cr(t.toolbar_hover_bg(), t.app_bar), "{mode:?}: toolbar press must step past hover");
+            assert!(
+                cr(t.on_accent, t.accent_pressed) > cr(t.on_accent, t.accent_hover)
+                    && cr(t.on_accent, t.accent_hover) > cr(t.on_accent, t.accent_strong),
+                "{mode:?}: primary rest -> hover -> pressed must darken behind on_accent"
+            );
+            assert_ne!(t.toolbar_pressed_bg(), t.toolbar_active_bg(), "{mode:?}: toolbar press must not look toggled");
+
+            // Every role shows distinct rest, hover, and pressed fills, and pressed never borrows the selected fill.
+            let roles = [
+                ButtonRole::Primary,
+                ButtonRole::Secondary,
+                ButtonRole::DestructiveSecondary,
+                ButtonRole::Ghost,
+                ButtonRole::Toggle,
+                ButtonRole::Picker,
+            ];
+            for role in roles {
+                for selected in [false, true] {
+                    let fill = |hovered: bool, pressed: bool| role_colors(&t, role, selected, true, hovered, pressed, None).0;
+                    let (rest, hover, pressed) = (fill(false, false), fill(true, false), fill(true, true));
+                    assert!(
+                        rest != hover && hover != pressed && rest != pressed,
+                        "{mode:?} {role:?} selected={selected}: rest/hover/pressed must differ"
+                    );
+                    if selected && matches!(role, ButtonRole::Toggle | ButtonRole::Picker | ButtonRole::Ghost) {
+                        assert_ne!(pressed, t.active_bg, "{mode:?} {role:?}: pressed must not reuse the selected fill");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn configure_style_sets_tooltip_timing_and_popup_shadow() {
         let t = Tokens::for_mode(UiThemeMode::Light);
         let mut style = egui::Style::default();
         t.configure_style(&mut style);
         assert!((style.interaction.tooltip_delay - 0.28).abs() <= f32::EPSILON);
+        assert!(style.interaction.tooltip_grace_time > style.interaction.tooltip_delay, "neighbouring tooltips must follow without a fresh delay");
+        assert!(style.interaction.show_tooltips_only_when_still);
         assert!((style.spacing.tooltip_width - 280.0).abs() <= f32::EPSILON);
         assert!(style.visuals.popup_shadow.color.a() > 0);
     }
@@ -800,6 +898,18 @@ mod tests {
             "V9.1: non-reduced motion must cap animation_time at max_motion_sec"
         );
         assert!((normal.effective_motion_sec() - normal.metrics.max_motion_sec).abs() <= f32::EPSILON);
+
+        // Programmatic scroll animation (scroll-to-cell, find jumps) obeys the same cap and reduce-motion.
+        let egui_default = egui::style::ScrollAnimation::default();
+        assert!(egui_default.duration.max > normal.metrics.max_motion_sec, "egui's default must exceed the cap for this test to mean anything");
+        assert_eq!(style_reduced.scroll_animation, egui::style::ScrollAnimation::none(), "V9.2: reduced motion must scroll instantly");
+        assert!(style_normal.scroll_animation.duration.max <= normal.metrics.max_motion_sec, "V9.1: scroll animation must not exceed max_motion_sec");
+        assert!(style_normal.scroll_animation.duration.min <= style_normal.scroll_animation.duration.max);
+        assert_eq!(
+            normal.capped_scroll_animation(egui::style::ScrollAnimation::none()),
+            egui::style::ScrollAnimation::none(),
+            "capping must keep a harness's instant scrolling instant"
+        );
     }
 
     #[test]

@@ -15,10 +15,9 @@
 //!   sample multiple correlation coefficient. *CSDA*, 43(2), 249-267.
 
 use crate::SafeClamp;
-use std::sync::OnceLock;
-
 use crate::dist::core::{chi2_cdf, chi2_sf, f_cdf, f_sf, mul_div3, norm_cdf, norm_isf, norm_ln_sf, norm_sf, student_t_cdf, student_t_sf};
 use crate::error::MathError;
+use crate::quad::gl32_nodes_weights;
 use crate::roots::{RootOptions, brent_root};
 use crate::special::gamma::{deviance_bd0, ln_factorial, ln_gamma, stirling_err};
 use crate::special::inc_beta::{ln_beta_kernel, ln_reg_beta_xy, reg_beta_xy};
@@ -28,51 +27,6 @@ use crate::special::work_budget::WORK_BUDGET_ALGORITHM;
 const MAX_POISSON_TERMS: usize = 4096;
 const POISSON_SUM_MAX_LAM_HALF: f64 = 1_000_000.0;
 const HALF_LN_2PI: f64 = 0.918_938_533_204_672_7;
-const GL_ORDER: usize = 24;
-
-static GL_24: OnceLock<([f64; GL_ORDER], [f64; GL_ORDER])> = OnceLock::new();
-
-fn gauss_legendre_24() -> &'static ([f64; GL_ORDER], [f64; GL_ORDER]) {
-    GL_24.get_or_init(|| {
-        let mut nodes = [0.0_f64; GL_ORDER];
-        let mut weights = [0.0_f64; GL_ORDER];
-        let n_f = GL_ORDER as f64;
-        for i in 0..(GL_ORDER / 2) {
-            let mut x = (std::f64::consts::PI * ((i as f64) + 0.75) / (n_f + 0.5)).cos();
-            let mut dp = 0.0_f64;
-            for _ in 0..16 {
-                let mut p0 = 1.0_f64;
-                let mut p1 = x;
-                for k in 2..=GL_ORDER {
-                    let kf = k as f64;
-                    let pk = ((2.0 * kf - 1.0) * x * p1 - (kf - 1.0) * p0) / kf;
-                    p0 = p1;
-                    p1 = pk;
-                }
-                dp = n_f * (x * p1 - p0) / (x * x - 1.0);
-                let dx = p1 / dp;
-                x -= dx;
-                if dx.abs() <= 4.0 * f64::EPSILON {
-                    break;
-                }
-            }
-            let w = 2.0 / ((1.0 - x * x) * dp * dp);
-            if let Some(slot) = nodes.get_mut(i) {
-                *slot = -x;
-            }
-            if let Some(slot) = nodes.get_mut(GL_ORDER - 1 - i) {
-                *slot = x;
-            }
-            if let Some(slot) = weights.get_mut(i) {
-                *slot = w;
-            }
-            if let Some(slot) = weights.get_mut(GL_ORDER - 1 - i) {
-                *slot = w;
-            }
-        }
-        (nodes, weights)
-    })
-}
 
 fn poisson_pmf_at(k: usize, lam_half: f64) -> f64 {
     if k == 0 {
@@ -272,18 +226,20 @@ fn sum_poisson_mixture_log_space<F: FnMut(usize) -> Result<f64, MathError>>(
 
 fn poisson_gl_expectation<F: FnMut(f64) -> Result<f64, MathError>>(lam_half: f64, mut f: F) -> Result<f64, MathError> {
     const SUBINTERVALS: [(f64, f64); 4] = [(-11.0, -5.5), (-5.5, 0.0), (0.0, 5.5), (5.5, 11.0)];
-    let (nodes, weights) = gauss_legendre_24();
+    let (nodes, weights) = gl32_nodes_weights();
     let sigma = lam_half.sqrt();
     let mut total = 0.0_f64;
     for &(lo, hi) in &SUBINTERVALS {
         let mid = 0.5 * (lo + hi);
         let half = 0.5 * (hi - lo);
         for (&t, &w) in nodes.iter().zip(weights.iter()) {
-            let u = mid + half * t;
-            let k = lam_half + sigma * u;
-            let weight = half * w * sigma * poisson_pdf_cont(k, lam_half);
-            if weight > 0.0 {
-                total += weight * f(k)?;
+            for sign in [-1.0_f64, 1.0_f64] {
+                let u = mid + half * sign * t;
+                let k = lam_half + sigma * u;
+                let weight = half * w * sigma * poisson_pdf_cont(k, lam_half);
+                if weight > 0.0 {
+                    total += weight * f(k)?;
+                }
             }
         }
     }

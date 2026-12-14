@@ -59,6 +59,10 @@ pub struct StagedSibling {
 }
 
 impl StagedSibling {
+    pub(crate) const fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
     /// Borrow the filesystem path of the staged sibling file.
     #[must_use]
     pub fn path(&self) -> &Path {
@@ -120,7 +124,7 @@ pub fn write_staged_sibling(
     let stem = sanitize_sibling_stem(target);
     let safe_tag = sanitize_temp_tag(tag);
     let (mut file, staged_path) = create_unique_sibling_temp(parent, &stem, &safe_tag, existing_perms.is_some())?;
-    let staged = StagedSibling { path: staged_path, armed: true };
+    let staged = StagedSibling::new(staged_path);
 
     file.write_all(bytes).map_err(|err| io_err(&format!("write temp file `{}`", staged.path.display()), &err))?;
     if let Some(perms) = existing_perms {

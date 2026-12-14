@@ -224,7 +224,8 @@ where
         return Ok(LiveControlFrameOutput { response_bytes: Vec::new(), quit: false, close_connection: false, auth_succeeded: None });
     }
 
-    let prepended_reauth = conn_authenticated && kind == ControlFrameKind::Command;
+    let valid_inline_token = !conn_authenticated && kind == ControlFrameKind::Command && frame_has_valid_per_request_token(raw_bytes, auth);
+    let prepended_reauth = kind == ControlFrameKind::Command && (conn_authenticated || valid_inline_token);
     let reauth_line = if prepended_reauth { Some(build_control_reauth_line(auth).map_err(DesktopHostError::InvalidInput)?) } else { None };
     let mut out_bytes = Vec::new();
     let mut last_saved_path: Option<PathBuf> = None;
@@ -681,7 +682,7 @@ impl DesktopWindowSession {
         Ok(())
     }
 
-    fn with_rollback_checkpoint<T, E>(
+    pub(super) fn with_rollback_checkpoint<T, E>(
         &mut self,
         run: impl FnOnce(&mut UiApp) -> Result<(T, Option<String>), E>,
         map_journal_err: impl FnOnce(DesktopHostError) -> E,

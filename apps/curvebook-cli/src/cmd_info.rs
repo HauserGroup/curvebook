@@ -45,27 +45,25 @@ pub fn run_info(args: &[String]) -> Result<(), CliError> {
     let (loaded, _bytes) = load_project_from_path(path, false)?;
 
     if parsed.json {
-        let report = build_info_json(&parsed.file, &loaded);
+        let report = build_info_json(&parsed.file, &loaded)?;
         print_json_pretty(&report)?;
     } else {
-        print_info_human(&parsed.file, &loaded);
+        print_info_human(&parsed.file, &loaded)?;
     }
     Ok(())
 }
 
 /// Build the structured JSON summary for a [`ProjectDocument`].
-pub fn build_info_json(file_label: &str, loaded: &LoadedProject) -> Value {
+pub fn build_info_json(file_label: &str, loaded: &LoadedProject) -> Result<Value, CliError> {
     let doc = &loaded.doc;
-    let Ok(summary) = inspect_project_summary(doc, false, None, None) else {
-        return json!({});
-    };
+    let summary = inspect_project_summary(doc, false, None, None)?;
     let tables: Vec<Value> = summary.data_sheets.iter().zip(&doc.data_sheets).map(|(s, ds)| summarize_table_json(s, ds)).collect();
     let info_sheets: Vec<Value> = summary.info_sheets.iter().map(summarize_info_sheet_json).collect();
     let analyses: Vec<Value> = doc.result_sheets.iter().map(summarize_result_sheet_json).collect();
     let graphs: Vec<Value> = summary.graph_sheets.iter().zip(&doc.graph_sheets).map(|(s, g)| summarize_graph_sheet_json(s, g)).collect();
     let layouts: Vec<Value> = summary.layout_sheets.iter().map(summarize_layout_sheet_json).collect();
 
-    json!({
+    Ok(json!({
         "file": file_label,
         "format": loaded.format_tag,
         "schema_version": summary.schema_version,
@@ -84,7 +82,7 @@ pub fn build_info_json(file_label: &str, loaded: &LoadedProject) -> Value {
         "graphs": graphs,
         "layouts": layouts,
         "warnings": loaded.warnings,
-    })
+    }))
 }
 
 fn summarize_table_json(summary: &DataSheetSummary, ds: &curvebook_doc::DataSheet) -> Value {
@@ -284,11 +282,9 @@ fn sanitize_terminal_text(text: &str) -> String {
     out
 }
 
-fn print_info_human(file_label: &str, loaded: &LoadedProject) {
+fn print_info_human(file_label: &str, loaded: &LoadedProject) -> Result<(), CliError> {
     let doc = &loaded.doc;
-    let Ok(summary) = inspect_project_summary(doc, false, None, None) else {
-        return;
-    };
+    let summary = inspect_project_summary(doc, false, None, None)?;
     println!("File: {} ({}, schema v{})", sanitize_terminal_text(file_label), loaded.format_tag, summary.schema_version);
     println!("Title: {}", sanitize_terminal_text(&summary.title));
     println!(
@@ -307,6 +303,7 @@ fn print_info_human(file_label: &str, loaded: &LoadedProject) {
             println!("  - {}", sanitize_terminal_text(w));
         }
     }
+    Ok(())
 }
 
 fn print_human_sections(summary: &ProjectInspectSummary, doc: &ProjectDocument) {

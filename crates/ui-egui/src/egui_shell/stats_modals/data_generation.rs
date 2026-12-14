@@ -12,8 +12,9 @@ use crate::egui_shell::form_ctx::{FormCtx, RadioItem, SegmentItem, StepperRowSpe
 use crate::egui_shell::stat_anova_modal::column_titles_for_draft;
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
-use super::helpers::{Wave4ModalShell, render_modal_action_button, show_wave4_modal};
+use super::helpers::{render_modal_action_button, show_analysis_modal};
 use super::{StatsModalFrameReport, StatsModalsEguiState};
+use crate::egui_shell::ui_kit::ModalShellSpec;
 
 // ============================================================================
 // 3. R9 Simulation/Sampling/Randomize & ResultViewer Modals
@@ -87,26 +88,22 @@ fn render_randomize_groups_modal(
     let rg = &app.canvas_dialogs.randomize_groups;
     let ok_en = evaluate_dialog_button_for_app(app, "ok").unwrap_or_else(ControlEnablement::enabled);
     let mut dummy = ();
-    let capture = show_wave4_modal(
+    let capture = show_analysis_modal(
         ctx,
         tokens,
         meta,
         intents,
         &mut dummy,
-        Wave4ModalShell {
-            widget_id: "dialog.randomize_groups",
-            title: tr(locale, "w6.view.modal.randomize_groups"),
-            subtitle_or_banner: Some("Generate balanced or permuted-block treatment group assignments."),
-            banner_widget_id: "rand_groups.banner",
-            max_width_pt: 580.0,
-            max_height_pt: 460.0,
-            use_body_scroll: true,
-            footer_reserve_pt: 40.0,
-        },
+        ModalShellSpec::analysis_dialog(ctx, "dialog.randomize_groups", tr(locale, "w6.view.modal.randomize_groups"), 580.0, 460.0)
+            .with_banner(Some("Generate balanced or permuted-block treatment group assignments."), "rand_groups.banner")
+            .with_footer_reserve(40.0),
         |_, _, _, _| {},
         |ui, _, _w, _h, meta, intents| {
             let mut form = FormCtx::modal(ui, tokens, meta);
-            form.section_title("Treatment Arms Presets");
+            form.section_title_with_tooltip(
+                "Treatment Arms Presets",
+                "Quickly populate common treatment-arm labels and allocation ratios for study randomization.",
+            );
             if let Some(raw) = form.segmented_row([
                 SegmentItem::new("rand_groups.p2", "2 Arms (Ctrl / Tx)", "Control, Treatment", false),
                 SegmentItem::new("rand_groups.p3", "3 Arms (Ctrl / Low / High)", "Control, Low Dose, High Dose", false),
@@ -126,7 +123,10 @@ fn render_randomize_groups_modal(
                 intents.push(UiIntent::UpdateRandomizeGroupsState(Box::new(next)));
             }
             form.ui.add_space(4.0);
-            form.section_title("Randomization Scheme");
+            form.section_title_with_tooltip(
+                "Randomization Scheme",
+                "Choose simple, permuted-block, or stratified randomization to balance treatment assignments.",
+            );
             if let Some(scheme) = form.radio_grid(
                 [
                     RadioItem::new("rand_groups.sch.balanced", "Complete balanced allocation", RandomizationSchemeKind::CompleteBalanced),
@@ -202,28 +202,21 @@ fn render_random_sample_modal(
     };
 
     let mut dummy = ();
-    let capture = show_wave4_modal(
+    let capture = show_analysis_modal(
         ctx,
         tokens,
         meta,
         intents,
         &mut dummy,
-        Wave4ModalShell {
-            widget_id: "dialog.random_sample_rows",
-            title: tr(locale, "cmd.table.randomSampleRows"),
-            subtitle_or_banner: Some("Draw a reproducible simple or stratified random sample of rows."),
-            banner_widget_id: "rand_sample.banner",
-            max_width_pt: 660.0,
-            max_height_pt: 480.0,
-            use_body_scroll: true,
-            footer_reserve_pt: 40.0,
-        },
+        ModalShellSpec::analysis_dialog(ctx, "dialog.random_sample_rows", tr(locale, "cmd.table.randomSampleRows"), 660.0, 480.0)
+            .with_banner(Some("Draw a reproducible simple or stratified random sample of rows."), "rand_sample.banner")
+            .with_footer_reserve(40.0),
         |_, _, _, _| {},
         |ui, _, avail_w, _h, meta, intents| {
             let titles = column_titles_for_draft(doc, rs.source_sheet_id.as_ref());
             let render_left = |ui: &mut Ui, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents| {
                 let mut form = FormCtx::modal(ui, tokens, meta);
-                form.section_title("Source DataSheet");
+                form.section_title_with_tooltip("Source DataSheet", "Select the data table from which rows will be randomly sampled.");
                 for (idx, ds) in doc.data_sheets.iter().enumerate() {
                     let selected = rs.source_sheet_id.as_ref() == Some(&ds.id);
                     if form.modal_radio(&format!("rand_sample.src.{idx}"), &ds.title, selected, &ControlEnablement::enabled()) {
@@ -258,7 +251,10 @@ fn render_random_sample_modal(
             };
             let render_right = |ui: &mut Ui, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents| {
                 let mut form = FormCtx::modal(ui, tokens, meta);
-                form.section_title("Stratification");
+                form.section_title_with_tooltip(
+                    "Stratification",
+                    "Optionally sample proportionally or equally within strata defined by a categorical column.",
+                );
                 if form.modal_checkbox(
                     "sample.proportional_allocation",
                     "Proportional allocation across strata",
@@ -332,22 +328,15 @@ fn render_simulate_dist_modal(
     let col_idx = sd.selected_col_idx.min(sd.columns.len().saturating_sub(1));
 
     let mut dummy = ();
-    let capture = show_wave4_modal(
+    let capture = show_analysis_modal(
         ctx,
         tokens,
         meta,
         intents,
         &mut dummy,
-        Wave4ModalShell {
-            widget_id: "dialog.simulate_distributions",
-            title: tr(locale, "cmd.table.simulateDistributions"),
-            subtitle_or_banner: Some("Simulate synthetic probability columns for power/Monte Carlo benchmarks."),
-            banner_widget_id: "sim_dist.banner",
-            max_width_pt: 600.0,
-            max_height_pt: 480.0,
-            use_body_scroll: true,
-            footer_reserve_pt: 40.0,
-        },
+        ModalShellSpec::analysis_dialog(ctx, "dialog.simulate_distributions", tr(locale, "cmd.table.simulateDistributions"), 600.0, 480.0)
+            .with_banner(Some("Simulate synthetic probability columns for power/Monte Carlo benchmarks."), "sim_dist.banner")
+            .with_footer_reserve(40.0),
         |_, _, _, _| {},
         |ui, _, _w, _h, meta, intents| {
             let mut form = FormCtx::modal(ui, tokens, meta);
@@ -376,7 +365,7 @@ fn render_simulate_dist_modal(
                 intents.push(UiIntent::UpdateSimulateDistributionsState(Box::new(next)));
             }
             form.ui.add_space(4.0);
-            form.section_title("Simulated Columns");
+            form.section_title_with_tooltip("Simulated Columns", "Configure the synthetic columns to generate with independent random draws.");
             let col_items = sd
                 .columns
                 .iter()
@@ -399,7 +388,10 @@ fn render_simulate_dist_modal(
             }
             if let Some(col) = sd.columns.get(col_idx) {
                 form.ui.add_space(4.0);
-                form.section_title("Distribution Family");
+                form.section_title_with_tooltip(
+                    "Distribution Family",
+                    "Choose the probability distribution (Normal, Lognormal, Uniform, Poisson, Binomial, Exponential) for simulated values.",
+                );
                 if let Some(kind) = form.segmented_row([
                     SegmentItem::new("sim_dist.d.uni", "Uniform", SimDistKind::Uniform, col.distribution == SimDistKind::Uniform),
                     SegmentItem::new("sim_dist.d.gauss", "Gaussian", SimDistKind::Gaussian, col.distribution == SimDistKind::Gaussian),

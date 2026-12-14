@@ -155,7 +155,7 @@ fn build_document_xml(input: &DocxDocumentInput, state: &mut DocxBuildState<'_>)
     write_section_properties(&mut w)?;
     w.end("w:body")?;
     w.end("w:document")?;
-    Ok(w.into_bytes())
+    w.into_bytes()
 }
 
 fn write_docx_item(w: &mut OoxmlXmlWriter, item: &DocxItem, state: &mut DocxBuildState<'_>) -> Result<(), FormatError> {
@@ -762,7 +762,7 @@ fn build_styles_xml() -> Result<Vec<u8>, FormatError> {
     )?;
 
     w.end("w:styles")?;
-    Ok(w.into_bytes())
+    w.into_bytes()
 }
 
 struct ParagraphStyleSpec<'a> {

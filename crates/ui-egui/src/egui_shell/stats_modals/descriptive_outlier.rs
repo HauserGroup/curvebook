@@ -36,7 +36,10 @@ pub(super) fn render_descriptive_design(
     let sub_en = r8_subcolumn_aggregation(max_sub);
     let mut form = FormCtx::modal(ui, tokens, meta);
 
-    form.section_title("Replicate Aggregation & Distribution Tests");
+    form.section_title_with_tooltip(
+        "Replicate Aggregation & Distribution Tests",
+        "Control how subcolumn replicates are pooled and which normality/lognormality tests are run.",
+    );
     if let Some(agg) = form.radio_grid(
         [
             RadioItem::new("edit.desc.row_means", tr(locale, "desc.agg.row_means"), SubcolumnAggregation::RowMeans).with_enablement(sub_en.clone()),
@@ -153,7 +156,10 @@ pub(super) fn render_descriptive_design(
 
     if !d.normality_only {
         form.ui.add_space(6.0);
-        form.section_title(tr(locale, "desc.displayed_stats"));
+        form.section_title_with_tooltip(
+            tr(locale, "desc.displayed_stats"),
+            "Select which summary statistics (center, spread, quantiles, and confidence intervals) appear in the results table.",
+        );
         let vm = d.visible_metrics;
         type MetricFn = fn(&mut DescriptiveMetricVisibility);
         let metric_toggles: [CheckItem<'_, MetricFn>; 12] = [
@@ -221,7 +227,10 @@ pub(super) fn render_outlier_design(
     intents: &mut PendingUiIntents,
 ) {
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title("Outlier Algorithm");
+    form.section_title_with_tooltip(
+        "Outlier Algorithm",
+        "Choose ROUT (false discovery rate Q for multiple outliers) or Grubbs (alpha for a single extreme value).",
+    );
     let is_rout = matches!(out, OutlierSpec::Rout { .. });
     if let Some(pick_rout) = form.radio_grid(
         [
@@ -289,7 +298,10 @@ pub(super) fn render_frequency_distribution_design(
     let sid = spec.source_sheet_id.as_ref().map_or("", SheetId::as_str);
     let mut form = FormCtx::modal(ui, tokens, meta);
 
-    form.section_title(tr(locale, "freq.section.binning"));
+    form.section_title_with_tooltip(
+        tr(locale, "freq.section.binning"),
+        "Configure histogram bin width, bin centers, and automatic vs. custom range bounds.",
+    );
     if let Some(rule) = form.radio_grid(
         [
             RadioItem::new("edit.freq.binning.fd", tr(locale, "freq.binning.fd"), FrequencyBinningRule::AutoFreedmanDiaconis),
@@ -318,7 +330,7 @@ pub(super) fn render_frequency_distribution_design(
                     widget_id: "edit.freq.bin_width",
                     label: tr(locale, "freq.bin_width"),
                     current: width,
-                    bounds: NumericBounds::Positive,
+                    bounds: NumericBounds::StrictlyPositive,
                 },
             ) {
                 edit_analysis_draft(spec, intents, |kind| {
@@ -369,7 +381,10 @@ pub(super) fn render_frequency_distribution_design(
     render_numeric_field_errors(&mut form, state, &["edit.freq.first_bin_center", "edit.freq.last_bin_center"]);
 
     form.ui.add_space(6.0);
-    form.section_title(tr(locale, "freq.section.output"));
+    form.section_title_with_tooltip(
+        tr(locale, "freq.section.output"),
+        "Report raw counts, relative frequencies (fractions/percentages), or cumulative distributions.",
+    );
     if let Some(mode) = form.segmented_row([
         SegmentItem::new(
             "edit.freq.output.counts",
@@ -422,7 +437,10 @@ pub(super) fn render_frequency_distribution_design(
     }
 
     form.ui.add_space(6.0);
-    form.section_title(tr(locale, "freq.section.options"));
+    form.section_title_with_tooltip(
+        tr(locale, "freq.section.options"),
+        "Control boundary inclusion rules and handling of values outside the specified bin range.",
+    );
     form.check_list(
         [
             CheckItem::new("edit.freq.overlay_gaussian", tr(locale, "freq.overlay_gaussian"), fd.overlay_gaussian, true),
@@ -444,7 +462,10 @@ pub(super) fn render_frequency_distribution_design(
     let (_, _, subcols) = source_table_shape(doc, spec.source_sheet_id.as_ref());
     let agg_en = r8_subcolumn_aggregation(subcols);
     form.ui.add_space(4.0);
-    form.section_title(tr(locale, "freq.section.aggregation"));
+    form.section_title_with_tooltip(
+        tr(locale, "freq.section.aggregation"),
+        "Choose whether to pool subcolumn replicates or bin each replicate series separately.",
+    );
     if let Some(agg) = form.radio_grid(
         [
             RadioItem::new("edit.freq.agg.pooled", "Pool all replicate subcolumns into one sample", SubcolumnAggregation::PooledGrandSample)
@@ -478,7 +499,10 @@ pub(super) fn render_row_statistics_design(
 ) {
     let locale = tokens.locale;
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title(tr(locale, "row_stats.section.summary"));
+    form.section_title_with_tooltip(
+        tr(locale, "row_stats.section.summary"),
+        "Choose the center and dispersion metric computed across replicates for each row.",
+    );
     if let Some(kind) = form.radio_grid(
         [
             RadioItem::new("edit.row_stats.summary.mean_sd", tr(locale, "row_stats.summary.mean_sd"), RowSummaryKind::MeanSd),

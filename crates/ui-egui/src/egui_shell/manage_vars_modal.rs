@@ -78,7 +78,6 @@ pub struct ManageVarsModalEguiState {
     pub synced_sheet_col: Option<(SheetId, usize)>,
     pub synced_var_title: Option<String>,
     pub synced_level_key: Option<String>,
-    pub level_merge_target_draft: String,
     pub compact_detail_tab: usize,
     pub session_undo_depth: Option<usize>,
     pub session_mutation_seq: Option<u64>,
@@ -651,7 +650,17 @@ fn render_detail_metadata_and_role_section(
             let next_title = combine_title_and_unit(&state.title_draft, &state.unit_draft);
             state.staged_title_unit_drafts.remove(&(ds.id.clone(), col));
             if !next_title.is_empty() {
-                intents.push_engine("table.setTitles", json!({ "sheet_id": ds.id.as_str(), "col": col, "title": next_title }));
+                intents.push_exec(curvebook_engine::EngineCommand::TableSetTitles(curvebook_engine::cmd::table::SetTitlesParams {
+                    sheet_id: ds.id.as_str().to_owned(),
+                    x_title: None,
+                    row_factor_title: None,
+                    column_factor_title: None,
+                    titles: None,
+                    start_col: None,
+                    title: Some(next_title),
+                    col: Some(col),
+                    row_titles: None,
+                }));
             }
         }
     });
@@ -678,7 +687,12 @@ fn render_detail_metadata_and_role_section(
                     VariableRole::Continuous | VariableRole::Calculated => "continuous",
                 }
             };
-            intents.push_engine("table.setVariableRole", json!({ "sheet_id": ds.id.as_str(), "col": col, "role": target_role }));
+            intents.push_exec(curvebook_engine::EngineCommand::TableSetVariableRole(curvebook_engine::cmd::table::SetVariableRoleParams {
+                sheet_id: ds.id.as_str().to_owned(),
+                col: Some(curvebook_engine::cmd::table::ColRef::Index(col)),
+                title: None,
+                role: target_role.to_owned(),
+            }));
         }
         for (role_kind, slug, label) in [
             (VariableRole::Continuous, "continuous", "Continuous (NUM)"),
@@ -690,7 +704,12 @@ fn render_detail_metadata_and_role_section(
             let wid = format!("mv_formula.vars.role.{slug}");
             FormCtx::modal(row, tokens, meta).record_modal_button(&rr, &wid, label, !ds.frozen && !is_calc);
             if rr.clicked() {
-                intents.push_engine("table.setVariableRole", json!({ "sheet_id": ds.id.as_str(), "col": col, "role": slug }));
+                intents.push_exec(curvebook_engine::EngineCommand::TableSetVariableRole(curvebook_engine::cmd::table::SetVariableRoleParams {
+                    sheet_id: ds.id.as_str().to_owned(),
+                    col: Some(curvebook_engine::cmd::table::ColRef::Index(col)),
+                    title: None,
+                    role: slug.to_owned(),
+                }));
             }
         }
     });
@@ -923,7 +942,6 @@ fn render_levels_inspector(
             if is_selected && state.synced_level_key.as_deref() != Some(item.level.as_str()) {
                 state.synced_level_key = Some(item.level.clone());
                 state.rename_draft = item.level.clone();
-                state.level_merge_target_draft.clear();
             }
             let frame_fill = if is_selected { tokens.accent.linear_multiply(0.14) } else { tokens.panel_bg };
             let resp_frame = egui::Frame::new()
@@ -1018,7 +1036,6 @@ fn render_levels_inspector(
         if state.synced_level_key.as_deref() != Some(item.level.as_str()) {
             state.synced_level_key = Some(item.level.clone());
             state.rename_draft = item.level.clone();
-            state.level_merge_target_draft.clear();
         }
         ui.add_space(4.0);
         ui.horizontal_wrapped(|edit_row| {
@@ -1046,10 +1063,15 @@ fn render_levels_inspector(
             );
             FormCtx::modal(edit_row, tokens, meta).record_modal_button(&mr, &format!("mv_formula.vars.level_merge.{idx}"), mr_lbl, can_recode);
             if mr.clicked() || (er.lost_focus() && er.ctx.input(|i| i.key_pressed(egui::Key::Enter)) && can_recode) {
-                intents.push_engine(
-                    "table.recodeLevels",
-                    json!({ "sheet_id": ds.id.as_str(), "col": col, "mappings": [{ "from": item.level, "to": trimmed }] }),
-                );
+                intents.push_exec(curvebook_engine::EngineCommand::TableRecodeLevels(curvebook_engine::cmd::table::RecodeLevelsParams {
+                    sheet_id: ds.id.as_str().to_owned(),
+                    col: Some(curvebook_engine::cmd::table::ColRef::Index(col)),
+                    title: None,
+                    mappings: curvebook_engine::cmd::table::RecodeMappingsInput::Pairs(vec![curvebook_engine::cmd::table::RecodeEntryInput {
+                        from: item.level.clone(),
+                        to: trimmed.to_owned(),
+                    }]),
+                }));
                 state.selected_level = Some(trimmed.to_owned());
                 state.synced_level_key = None;
             }

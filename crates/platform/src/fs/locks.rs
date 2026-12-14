@@ -2,10 +2,8 @@ use std::fs::File;
 #[cfg(not(feature = "confined-fs"))]
 use std::fs::OpenOptions;
 use std::io::ErrorKind;
-#[cfg(unix)]
-use std::os::unix::fs::MetadataExt as _;
 #[cfg(all(unix, not(feature = "confined-fs")))]
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -75,16 +73,6 @@ pub(super) fn target_write_lock_key(resolved_target: &Path) -> [u8; 32] {
     sha256_bytes(path_for_key.as_os_str().as_encoded_bytes())
 }
 
-fn hex_digest_lower(digest: &[u8; 32]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(64);
-    for &b in digest {
-        out.push(char::from(HEX.get(usize::from(b >> 4)).copied().unwrap_or(b'0')));
-        out.push(char::from(HEX.get(usize::from(b & 0x0f)).copied().unwrap_or(b'0')));
-    }
-    out
-}
-
 #[cfg(unix)]
 pub(super) fn resolve_unix_write_lock_dir_with_env(
     env_get: &impl Fn(&str) -> Option<std::ffi::OsString>,
@@ -138,19 +126,7 @@ pub(super) fn open_verified_lock_file_in(lock_dir: &Path, file_name: &str) -> Re
     #[cfg(feature = "confined-fs")]
     {
         #[cfg(unix)]
-        let confined = {
-            let uid = crate::private_fs::current_unix_uid()?;
-            let lmeta =
-                std::fs::symlink_metadata(lock_dir).map_err(|err| io_err(&format!("inspect write-lock directory `{}`", lock_dir.display()), &err))?;
-            if lmeta.file_type().is_symlink() || !lmeta.is_dir() {
-                return Err(PlatformError::InvalidPath {
-                    reason: format!("refusing unsafe symlink or non-directory write-lock directory `{}`", lock_dir.display()),
-                });
-            }
-            let dir = crate::confined_fs::ConfinedDir::open_ambient(lock_dir)?;
-            dir.verify_unix_dir_handle(uid, 0o077, Some((lmeta.dev(), lmeta.ino())), "per-user write-lock directory")?;
-            dir
-        };
+        let confined = crate::private_fs::open_verified_unix_confined_dir(lock_dir, 0o077, "per-user write-lock directory")?;
         #[cfg(windows)]
         let confined = {
             crate::private_fs::verify_private_secret_dir(lock_dir, "per-user write-lock directory", true)?;
@@ -295,7 +271,7 @@ pub fn acquire_path_write_lock(path: &Path) -> Result<PathWriteLockGuard, Platfo
         .map_err(|err| PlatformError::Io { context: format!("acquire write lock for `{}`", path.display()), message: err.to_string() })?;
 
     let lock_dir = resolve_write_lock_dir()?;
-    let lock_file_name = format!("{}.lock", hex_digest_lower(&key));
+    let lock_file_name = format!("{}.lock", crate::sha256::digest_to_hex(&key));
     let lock_path = lock_dir.join(&lock_file_name);
     let file = open_verified_lock_file_in(&lock_dir, &lock_file_name)?;
     let os_lock = if acquire_os_flock_with_timeout(&file, &lock_path, DEFAULT_WRITE_LOCK_TIMEOUT)? { Some(file) } else { None };

@@ -16,7 +16,7 @@ use crate::cmd::helpers::{
     bad_input, link_data_sheet_to_info, parse_sheet_id, remap_analysis_hooks, remap_graph_spec_references, remap_layout_spec_references,
     sheet_id_exists,
 };
-use crate::cmd::project::recalculate_dirty_with_links;
+use crate::cmd::project::recalculate_dirty_with_links_and_warnings;
 use crate::{CommandOutcome, EngineError};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -63,6 +63,7 @@ pub(crate) fn exec_sheet_duplicate(ctx: &mut Ctx<'_>, parsed: DuplicateSheetPara
         validate_title(title)?;
     }
 
+    let mut recalc_result = None;
     match section {
         SheetSection::Data => {
             let existing_cells = ctx.session.doc.total_allocated_cells()?;
@@ -85,7 +86,8 @@ pub(crate) fn exec_sheet_duplicate(ctx: &mut Ctx<'_>, parsed: DuplicateSheetPara
             if let Some(ref iid) = linked_info {
                 link_data_sheet_to_info(&mut ctx.session.doc, iid, &new_id);
             }
-            let _ = recalculate_dirty_with_links(&mut ctx.session.doc, std::slice::from_ref(&new_id), None, Some(ctx.cancelled))?;
+            recalc_result =
+                Some(recalculate_dirty_with_links_and_warnings(&mut ctx.session.doc, std::slice::from_ref(&new_id), None, Some(ctx.cancelled))?);
         }
         SheetSection::Info => {
             let mut copy = ctx
@@ -147,7 +149,7 @@ pub(crate) fn exec_sheet_duplicate(ctx: &mut Ctx<'_>, parsed: DuplicateSheetPara
     }
 
     ctx.session.doc.select_in_navigator(&new_id)?;
-    Ok(CommandOutcome::mutated(
+    let mut outcome = CommandOutcome::mutated(
         "sheet.duplicate",
         "duplicated sheet",
         json!({
@@ -155,7 +157,11 @@ pub(crate) fn exec_sheet_duplicate(ctx: &mut Ctx<'_>, parsed: DuplicateSheetPara
             "sheet_id": new_id.as_str(),
             "section": format!("{section:?}"),
         }),
-    ))
+    );
+    if let Some((recalc, link_warnings)) = recalc_result {
+        recalc.attach_to_outcome(&mut outcome, link_warnings);
+    }
+    Ok(outcome)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -414,13 +420,15 @@ fn clone_family_into_doc(
         if req.clone_graphs { clone_downstream_graphs(doc, &mut id_map, &mut reserved, id_prefix, req.suffix_label)? } else { Vec::new() };
     let layout_ids = if req.clone_layouts { clone_downstream_layouts(doc, &id_map, &mut reserved, id_prefix, req.suffix_label)? } else { Vec::new() };
 
-    if !req.clear_results {
+    let recalc_result = if !req.clear_results {
         let dirty_seeds: Vec<SheetId> = id_map.values().cloned().collect();
-        let _ = recalculate_dirty_with_links(doc, &dirty_seeds, None, Some(cancelled))?;
-    }
+        Some(recalculate_dirty_with_links_and_warnings(doc, &dirty_seeds, None, Some(cancelled))?)
+    } else {
+        None
+    };
     doc.select_in_navigator(&new_data_id)?;
 
-    Ok(CommandOutcome::mutated(
+    let mut outcome = CommandOutcome::mutated(
         req.command_id,
         "cloned sheet pipeline",
         json!({
@@ -432,7 +440,11 @@ fn clone_family_into_doc(
             "graph_sheet_ids": graph_ids,
             "layout_sheet_ids": layout_ids,
         }),
-    ))
+    );
+    if let Some((recalc, link_warnings)) = recalc_result {
+        recalc.attach_to_outcome(&mut outcome, link_warnings);
+    }
+    Ok(outcome)
 }
 
 fn clone_paired_info(

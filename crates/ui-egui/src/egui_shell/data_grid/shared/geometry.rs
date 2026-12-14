@@ -93,10 +93,6 @@ impl MultiGridGeom {
     }
 }
 
-pub(in crate::egui_shell::data_grid) fn ensure_solid_scrollbar_style(ui: &mut Ui, tokens: &Tokens) {
-    super::super::super::ui_kit::apply_platform_scroll_style(ui, tokens);
-}
-
 pub(in crate::egui_shell::data_grid) fn has_subcolumn_tier2(arch: &TableArchetype) -> bool {
     match arch {
         TableArchetype::Xy(xy) => xy.x_mode.subcolumn_count() > 1 || xy.y_subcolumn_mode.subcolumn_count() > 1,

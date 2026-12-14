@@ -281,7 +281,7 @@ fn r1_s06_14_bounded_replay_and_append_enforce_bytes_line_and_record_limits() ->
     // 1. Default 32 MiB limit rejects sparse >32 MiB ops.journal and cleans up acquired lock.
     let sparse_dir = TempDirGuard::new("sparse_huge_wal")?;
     create_sparse_file(&sparse_dir.child(JOURNAL_FILE_NAME), (MAX_JOURNAL_BYTES as u64).saturating_add(1))?;
-    assert!(matches!(open_dir_journal(sparse_dir.path(), "reader", 60_000, 1_000), Err(FormatError::Io(_))));
+    assert!(matches!(open_dir_journal(sparse_dir.path(), "reader", 60_000, 1_000), Err(FormatError::JournalLimitExceeded { .. })));
     assert!(!sparse_dir.child(LOCKFILE_NAME).exists(), "failed replay must clean up newly acquired lock");
 
     // 2-5. Bounded replay rejections across line size, valid count, corrupt flood, and blank-line flood.
@@ -304,8 +304,11 @@ fn r1_s06_14_bounded_replay_and_append_enforce_bytes_line_and_record_limits() ->
         drop(f);
         let backend = DirectoryJournalBackend::open_dir(dir.path())?;
         assert!(
-            matches!(CrashRecoveryJournal::open_or_recover_with_limits(backend, "reader", 60_000, 1_000, limits), Err(FormatError::Io(_))),
-            "{label}: expected FormatError::Io"
+            matches!(
+                CrashRecoveryJournal::open_or_recover_with_limits(backend, "reader", 60_000, 1_000, limits),
+                Err(FormatError::JournalLimitExceeded { .. })
+            ),
+            "{label}: expected FormatError::JournalLimitExceeded"
         );
         assert!(!dir.child(LOCKFILE_NAME).exists(), "{label}: lock should be released on failure");
     }
@@ -331,7 +334,17 @@ fn r1_s06_14_bounded_replay_and_append_enforce_bytes_line_and_record_limits() ->
         format!("{}\n{}\n", JournalOpRecord::new(1, json!({"k": 1}))?.to_ndjson_line()?, JournalOpRecord::new(2, json!({"k": 2}))?.to_ndjson_line()?);
     mem.replace_journal_bytes_atomic(lines.as_bytes())?;
     let tight = JournalLimits { max_bytes: 1024 * 1024, max_line_bytes: 4096, max_records: 1 };
-    assert!(matches!(CrashRecoveryJournal::open_or_recover_with_limits(mem, "mem-reader", 60_000, 1_000, tight), Err(FormatError::Io(_))));
+    assert!(matches!(
+        CrashRecoveryJournal::open_or_recover_with_limits(mem, "mem-reader", 60_000, 1_000, tight),
+        Err(FormatError::JournalLimitExceeded { .. })
+    ));
+    let mut mem_bytes = MemoryJournalBackend::new();
+    mem_bytes.replace_journal_bytes_atomic(lines.as_bytes())?;
+    let tight_bytes = JournalLimits { max_bytes: 8, max_line_bytes: 4096, max_records: 10 };
+    assert!(matches!(
+        CrashRecoveryJournal::open_or_recover_with_limits(mem_bytes, "mem-reader", 60_000, 1_000, tight_bytes),
+        Err(FormatError::JournalLimitExceeded { .. })
+    ));
     Ok(())
 }
 

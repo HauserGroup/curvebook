@@ -62,7 +62,7 @@ impl ControlAuth {
     /// Returns an I/O error if OS entropy cannot be read.
     pub fn generate() -> io::Result<Self> {
         let bytes = generate_entropy_bytes()?;
-        Ok(Self { token: encode_lower_hex(&bytes) })
+        Ok(Self { token: crate::sha256::digest_to_hex(&bytes) })
     }
 
     /// Validate and wrap a caller-supplied control authentication token.
@@ -95,18 +95,6 @@ impl ControlAuth {
     pub fn verify(&self, candidate: &str) -> bool {
         bool::from(self.token.as_bytes().ct_eq(candidate.as_bytes()))
     }
-}
-
-fn encode_lower_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &byte in bytes {
-        for nibble in [byte >> 4, byte & 0x0f] {
-            let ch = HEX.get(usize::from(nibble)).copied().unwrap_or(b'0');
-            out.push(char::from(ch));
-        }
-    }
-    out
 }
 
 fn generate_entropy_bytes() -> io::Result<[u8; CONTROL_AUTH_TOKEN_BYTES]> {

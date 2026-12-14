@@ -859,8 +859,8 @@ main {
 /* Shared-hairline instrument grid for downloads & capabilities */
 .platform-grid.is-instrument {
   gap: 1px;
-  background: var(--border-strong);
-  border: 1.5px solid var(--title);
+  background: var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: 2px;
 }
 .platform-grid.is-instrument .platform-card {
@@ -1214,19 +1214,27 @@ main {
   min-width: 0;
 }
 .platform-card h3 { margin: 0 0 .35rem; font-size: 1rem; line-height: 1.3; color: var(--title); }
-.platform-downloads { display: flex; flex-direction: column; align-items: stretch; gap: .5rem; margin: .5rem 0 .75rem; }
-.platform-downloads .button { min-height: 40px; padding: .45rem .9rem; font-size: .88rem; }
+.platform-card > .button { display: flex; width: 100%; margin: .15rem 0 .55rem; }
 .platform-card p {
   margin: 0;
   max-width: none;
   font-size: .9rem;
   color: var(--ink);
 }
-.platform-card .platform-note {
-  margin-top: .5rem;
-  font-size: .82rem;
-  color: var(--muted);
+.platform-card .platform-meta { font-size: .86rem; color: var(--muted); }
+.platform-card .platform-alt { margin-top: .35rem; font-size: .86rem; color: var(--muted); }
+.link-button {
+  display: inline;
+  padding: 0;
+  font: inherit;
+  color: var(--link);
+  background: transparent;
+  border: 0;
+  text-decoration: underline;
+  text-underline-offset: .18em;
+  cursor: pointer;
 }
+.link-button:hover { color: var(--link-hover); text-decoration-thickness: 2px; }
 .download-footnote,
 .overview section .download-footnote {
   margin: .95rem 0 0;
@@ -1850,6 +1858,9 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
   .home-section { padding: 1.65rem 0 1.85rem; }
   .platform-grid { grid-column: auto; }
   .download-actions { gap: .65rem 1rem; }
+  .platform-alt a,
+  .platform-alt .link-button,
+  .download-footnote a,
   .download-actions .download-links a {
     min-height: 44px;
     display: inline-flex;

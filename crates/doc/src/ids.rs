@@ -236,7 +236,7 @@ impl FloatingNote {
     pub fn validate(&self) -> Result<(), DocError> {
         self.validate_id()?;
         if self.body_markdown.len() > MAX_FLOATING_NOTE_BODY_BYTES {
-            return Err(DocError::InvalidIdentifier { reason: "floating note body_markdown must be at most 65536 UTF-8 bytes" });
+            return Err(DocError::InvalidFloatingNote { reason: "floating note body_markdown must be at most 65536 UTF-8 bytes" });
         }
         if !self.bounds_pt.x.is_finite()
             || !self.bounds_pt.y.is_finite()
@@ -245,7 +245,7 @@ impl FloatingNote {
             || self.bounds_pt.width < 0.0
             || self.bounds_pt.height < 0.0
         {
-            return Err(DocError::InvalidIdentifier { reason: "floating note bounds_pt must be finite with width >= 0 and height >= 0" });
+            return Err(DocError::InvalidFloatingNote { reason: "floating note bounds_pt must be finite with width >= 0 and height >= 0" });
         }
         Ok(())
     }
@@ -290,7 +290,7 @@ impl FloatingNote {
         } else {
             self.validate_id()?;
             if self.body_markdown.len() > MAX_FLOATING_NOTE_BODY_BYTES {
-                return Err(DocError::InvalidIdentifier { reason: "floating note body_markdown must be at most 65536 UTF-8 bytes" });
+                return Err(DocError::InvalidFloatingNote { reason: "floating note body_markdown must be at most 65536 UTF-8 bytes" });
             }
             Ok(())
         }
@@ -316,16 +316,16 @@ impl FloatingNote {
 /// Validate per-sheet [`FloatingNote`] count, unique IDs, and body byte limits without enforcing float finiteness.
 pub fn validate_floating_notes_metadata(notes: &[FloatingNote]) -> Result<(), DocError> {
     if notes.len() > MAX_FLOATING_NOTES_PER_SHEET {
-        return Err(DocError::InvalidIdentifier { reason: "floating_notes count exceeds maximum 64 per sheet" });
+        return Err(DocError::InvalidFloatingNote { reason: "floating_notes count exceeds maximum 64 per sheet" });
     }
     let mut seen = std::collections::HashSet::with_capacity(notes.len());
     for note in notes {
         note.validate_id()?;
         if note.body_markdown.len() > MAX_FLOATING_NOTE_BODY_BYTES {
-            return Err(DocError::InvalidIdentifier { reason: "floating note body_markdown must be at most 65536 UTF-8 bytes" });
+            return Err(DocError::InvalidFloatingNote { reason: "floating note body_markdown must be at most 65536 UTF-8 bytes" });
         }
         if !seen.insert(note.id.as_str()) {
-            return Err(DocError::InvalidIdentifier { reason: "duplicate floating note identifier on sheet" });
+            return Err(DocError::InvalidFloatingNote { reason: "duplicate floating note identifier on sheet" });
         }
     }
     Ok(())

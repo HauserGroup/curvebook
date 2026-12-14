@@ -304,7 +304,7 @@ pub(super) fn validate_asset_rel_path(raw: &str) -> Result<(), FormatError> {
     let Some((stem, ext)) = file_name.rsplit_once('.') else {
         return Err(FormatError::UnsafePath { path: raw.to_owned() });
     };
-    if !is_valid_asset_id(stem) || !matches!(ext, "png" | "jpg" | "tif") {
+    if !is_valid_asset_id(stem) || ImageMimeKind::from_extension(ext).is_none() {
         return Err(FormatError::UnsafePath { path: raw.to_owned() });
     }
     Ok(())

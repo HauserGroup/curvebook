@@ -17,14 +17,15 @@
 
 use curvebook_doc::error::MAX_SHEET_ID_BYTES;
 use curvebook_doc::{
-    AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, DataSetColumn, DataSheet, FractionDenominator, FractionOfTotalSpec, GroupedTable,
-    MAX_TITLE_BYTES, MultipleVariablesTable, PartsOfWholeTable, ProportionCiMethod, ReplicateStacking, ResultCell, ResultScalarEntry, ResultSheet,
-    ResultStatus, ResultTab, ResultTabKind, SubcolumnMode, TableArchetype, VariableColumn, VariableRole, XyTable,
+    AnalysisSpec, Cell, ColumnDesignHint, DataSetColumn, DataSheet, FractionDenominator, FractionOfTotalSpec, MAX_TITLE_BYTES,
+    MultipleVariablesTable, PartsOfWholeTable, ProportionCiMethod, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab,
+    ResultTabKind, SubcolumnMode, TableArchetype, VariableColumn, VariableRole,
 };
 use curvebook_math::{dist, sum};
 
 use crate::error::TransformError;
 use crate::ops::{TransformContext, bounded_suffixed_str, fallback_row_labels, resolve_selected_columns};
+use crate::sheet_helpers::{AnalyzableShellSpec, clone_analyzable_shell};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Basis {
@@ -411,43 +412,40 @@ fn build_analyzable_sheet(
     let n_rows = grid.len();
     let n_cols = col_titles.len();
 
-    let archetype = match &source.archetype {
-        TableArchetype::Xy(xy) => {
-            let sub_mode = if with_ci { SubcolumnMode::UpperLowerLimits } else { SubcolumnMode::Single };
-            let mut out_xy = XyTable::new_with_x_mode(xy.x_mode.clone(), sub_mode, n_cols, n_rows)?;
-            out_xy.x_title = xy.x_title.clone();
-            out_xy.x_cells = xy.x_cells.clone();
-            out_xy.row_titles = xy.row_titles.clone();
-            out_xy.row_titles_expanded = xy.row_titles_expanded;
-            populate_fraction_datasets(&mut out_xy.data_sets, col_titles, grid, with_ci);
-            TableArchetype::Xy(out_xy)
-        }
-        TableArchetype::Grouped(g) => {
-            let sub_mode = if with_ci { SubcolumnMode::UpperLowerLimits } else { SubcolumnMode::RawReplicates(1) };
-            let mut out_g = GroupedTable::new(sub_mode, n_cols, n_rows)?;
-            out_g.row_factor_title = g.row_factor_title.clone();
-            out_g.column_factor_title = g.column_factor_title.clone();
-            out_g.row_titles = g.row_titles.clone();
-            out_g.row_numeric_spacing = g.row_numeric_spacing.clone();
-            out_g.replicate_stacking = ReplicateStacking::SideBySide;
-            populate_fraction_datasets(&mut out_g.data_sets, col_titles, grid, with_ci);
-            TableArchetype::Grouped(out_g)
-        }
+    let column_target = match &source.archetype {
         TableArchetype::Column(c) if !with_ci => {
             let design_hint = if c.design_hint == ColumnDesignHint::PrecomputedError { ColumnDesignHint::UnpairedReplicates } else { c.design_hint };
-            let mut out_c = ColumnTable::new_with_subcolumns(design_hint, SubcolumnMode::Single, n_cols, n_rows)?;
-            out_c.row_titles = c.row_titles.clone();
-            out_c.row_titles_expanded = c.row_titles_expanded;
-            populate_fraction_datasets(&mut out_c.data_sets, col_titles, grid, false);
-            TableArchetype::Column(out_c)
+            Some((design_hint, SubcolumnMode::Single, n_cols))
         }
-        TableArchetype::PartsOfWhole(p) if !with_ci && grid.iter().flatten().all(|fc| fc.value.is_none_or(|v| v >= 0.0)) => {
-            let mut out_p = PartsOfWholeTable::new(n_cols, n_rows)?;
-            out_p.slice_labels = p.slice_labels.clone();
-            populate_fraction_datasets(&mut out_p.data_sets, col_titles, grid, false);
-            TableArchetype::PartsOfWhole(out_p)
+        _ => None,
+    };
+    let archetype = if let Some(mut shell) = clone_analyzable_shell(
+        &source.archetype,
+        AnalyzableShellSpec {
+            n_cols,
+            n_rows,
+            xy_sub_mode: if with_ci { SubcolumnMode::UpperLowerLimits } else { SubcolumnMode::Single },
+            grouped_sub_mode: if with_ci { SubcolumnMode::UpperLowerLimits } else { SubcolumnMode::RawReplicates(1) },
+            column_target,
+        },
+    )? {
+        match &mut shell {
+            TableArchetype::Xy(t) => populate_fraction_datasets(&mut t.data_sets, col_titles, grid, with_ci),
+            TableArchetype::Grouped(t) => populate_fraction_datasets(&mut t.data_sets, col_titles, grid, with_ci),
+            TableArchetype::Column(t) => populate_fraction_datasets(&mut t.data_sets, col_titles, grid, false),
+            _ => {}
         }
-        _ => build_mv_fraction_archetype(col_titles, row_labels, grid, with_ci)?,
+        shell
+    } else if let TableArchetype::PartsOfWhole(p) = &source.archetype
+        && !with_ci
+        && grid.iter().flatten().all(|fc| fc.value.is_none_or(|v| v >= 0.0))
+    {
+        let mut out_p = PartsOfWholeTable::new(n_cols, n_rows)?;
+        out_p.slice_labels = p.slice_labels.clone();
+        populate_fraction_datasets(&mut out_p.data_sets, col_titles, grid, false);
+        TableArchetype::PartsOfWhole(out_p)
+    } else {
+        build_mv_fraction_archetype(col_titles, row_labels, grid, with_ci)?
     };
 
     let sheet = DataSheet::new(data_id, data_title, archetype)?;

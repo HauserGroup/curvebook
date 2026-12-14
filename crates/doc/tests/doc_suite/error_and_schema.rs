@@ -388,7 +388,7 @@ fn non_finite_linear_regression_and_result_pvalue_rejected() {
         rs
     };
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        assert!(matches!(make_p_sheet(bad).validate(), Err(DocError::InvalidCellValue { reason: "result.tabs.rows.p_value", .. })), "{bad:?}");
+        assert!(matches!(make_p_sheet(bad).validate(), Err(DocError::InvalidResultSheet { reason: "result.tabs.rows.p_value" })), "{bad:?}");
     }
     make_p_sheet(0.0123).validate().unwrap();
 

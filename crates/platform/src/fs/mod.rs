@@ -9,16 +9,18 @@ mod tests;
 
 #[cfg(test)]
 use self::atomic::resolve_parent_dir;
+#[cfg(any(test, feature = "confined-fs"))]
+pub(crate) use self::atomic::sanitize_temp_tag;
 pub use self::atomic::{
     AtomicWriteGuard, StagedSibling, write_atomic, write_atomic_guarded, write_atomic_guarded_with_hook, write_atomic_with_hook, write_staged_sibling,
 };
-#[cfg(any(test, feature = "confined-fs"))]
-pub(crate) use self::atomic::{create_unique_sibling_temp_with, sanitize_sibling_stem, sanitize_temp_tag};
+pub(crate) use self::atomic::{create_unique_sibling_temp_with, sanitize_sibling_stem};
 pub use self::locks::{PathWriteLockGuard, acquire_path_write_lock};
 #[cfg(all(test, unix))]
 use self::locks::{acquire_os_flock_with_timeout, open_verified_lock_file_in, resolve_unix_write_lock_dir_with_env, target_write_lock_key};
 pub use self::read::is_unix_eloop;
 use self::read::open_nonblocking_regular_file;
+pub(crate) use self::read::read_bounded_to_end;
 #[cfg(any(test, feature = "confined-fs"))]
 pub(crate) use self::read::validate_regular_file_meta;
 pub use self::read::{
@@ -123,23 +125,10 @@ impl FileFingerprint {
         if !pre_meta.file_type().is_file() {
             return Err(PlatformError::InvalidPath { reason: format!("path `{}` must be a regular file", path.display()) });
         }
-        let Some((mut file, fd_meta)) = open_nonblocking_regular_file(path, usize::MAX, true)? else {
+        let Some((file, fd_meta)) = open_nonblocking_regular_file(path, usize::MAX, true)? else {
             return Ok(None);
         };
-        let mut hasher = Sha256::new();
-        let mut buf = [0_u8; FINGERPRINT_CHUNK_BYTES];
-        let mut total_len = 0_u64;
-        loop {
-            let n = file.read(&mut buf).map_err(|err| io_err(&format!("read file `{}` for fingerprint", path.display()), &err))?;
-            if n == 0 {
-                break;
-            }
-            if let Some(chunk) = buf.get(..n) {
-                hasher.update(chunk);
-                total_len = total_len.saturating_add(u64::try_from(chunk.len()).unwrap_or(0));
-            }
-        }
-        Ok(Some(Self { len: total_len, modified: fd_meta.modified().ok(), identity: file_identity_from_meta(&fd_meta), sha256: hasher.finalize() }))
+        Ok(Some(fingerprint_open_file(file, &fd_meta, path)?))
     }
 
     /// Return `true` when `actual` on disk still matches this expected fingerprint without
@@ -148,6 +137,23 @@ impl FileFingerprint {
     pub fn matches_on_disk(&self, actual: &Self) -> bool {
         self.len == actual.len && self.sha256 == actual.sha256
     }
+}
+
+pub(crate) fn fingerprint_open_file(mut file: File, fd_meta: &Metadata, display_path: &Path) -> Result<FileFingerprint, PlatformError> {
+    let mut hasher = Sha256::new();
+    let mut buf = [0_u8; FINGERPRINT_CHUNK_BYTES];
+    let mut total_len = 0_u64;
+    loop {
+        let n = file.read(&mut buf).map_err(|err| io_err(&format!("read file `{}` for fingerprint", display_path.display()), &err))?;
+        if n == 0 {
+            break;
+        }
+        if let Some(chunk) = buf.get(..n) {
+            hasher.update(chunk);
+            total_len = total_len.saturating_add(u64::try_from(chunk.len()).unwrap_or(0));
+        }
+    }
+    Ok(FileFingerprint { len: total_len, modified: fd_meta.modified().ok(), identity: file_identity_from_meta(fd_meta), sha256: hasher.finalize() })
 }
 
 #[cfg(unix)]
@@ -171,6 +177,27 @@ fn normalized_path_for_compare(path: &Path) -> Option<PathBuf> {
         }
     }
     std::path::absolute(path).ok()
+}
+
+/// Canonical path a missing file at `path` would have: its canonicalized parent directory joined
+/// with its file name. Lets callers match a deleted file against canonical paths recorded while it
+/// existed, even when an ancestor is a symlink (for example macOS `/var` -> `/private/var`).
+///
+/// Returns `None` when the leaf exists in any form, including as a dangling symlink (also when
+/// spelled with a trailing `/` or `/.`), so a substituted leaf never inherits a canonical name;
+/// when `path` has no file name; or when the parent cannot be canonicalized.
+#[must_use]
+pub fn canonical_path_of_missing_leaf(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?;
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let leaf = parent.join(name);
+    for candidate in [path, leaf.as_path()] {
+        match std::fs::symlink_metadata(candidate) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return None,
+        }
+    }
+    std::fs::canonicalize(parent).ok().map(|canon_parent| canon_parent.join(name))
 }
 
 /// Return `true` when two paths refer to the same filesystem entry (resolving symlinks, relative

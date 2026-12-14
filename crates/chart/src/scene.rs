@@ -398,6 +398,15 @@ pub struct PlottedPointMeta {
     pub value_summary: String,
 }
 
+/// Contiguous [`ChartScene::primitives`] range emitted for one `GraphAnnotation`, by its index in
+/// `GraphSpec::annotations`. Lets interactive canvases move a dragged annotation's pixels without
+/// recompiling or re-rasterizing the rest of the figure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnnotationPrimitiveSpan {
+    pub annotation_index: usize,
+    pub primitives: std::ops::Range<usize>,
+}
+
 /// Interactive metadata for a placed direct line-end series label inside [`ChartScene`] (`F5.8`, `FD7`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DirectLabelMeta {
@@ -504,6 +513,10 @@ pub struct ChartScene {
     pub custom_bracket_labels: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub direct_labels: Vec<DirectLabelMeta>,
+    /// In-memory primitive ranges per rendered graph annotation (never serialized; primitives are
+    /// append-only after annotation rendering, so ranges stay valid for the compiled scene).
+    #[serde(skip)]
+    pub annotation_spans: Vec<AnnotationPrimitiveSpan>,
 }
 
 impl ChartScene {
@@ -537,6 +550,7 @@ impl ChartScene {
             resolved_y_domain: None,
             custom_bracket_labels: Vec::new(),
             direct_labels: Vec::new(),
+            annotation_spans: Vec::new(),
         }
     }
 

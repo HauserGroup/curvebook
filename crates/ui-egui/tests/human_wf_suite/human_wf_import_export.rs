@@ -2454,7 +2454,7 @@ fn desktop_workflow_export_pptx_and_docx_end_to_end() -> TestRes {
     run.click("export_pptx.vector.svg")?;
     run.commit_modal_ok()?;
     {
-        let pptx_out = dialog_ok_export_payload(run.state(), "export.pptx").ok_or("Export PowerPoint modal did not emit export.pptx")?;
+        let pptx_out = host_routed_export_payload(&run, "export.pptx")?;
         ensure(
             pptx_out["slide_count"].as_u64() == Some(1)
                 && pptx_out["slide_size"].as_str() == Some("4:3")
@@ -2472,7 +2472,7 @@ fn desktop_workflow_export_pptx_and_docx_end_to_end() -> TestRes {
     run.click("export_docx.vector.png")?;
     run.commit_modal_ok()?;
     {
-        let docx_out = dialog_ok_export_payload(run.state(), "export.docx").ok_or("Export Word modal did not emit export.docx")?;
+        let docx_out = host_routed_export_payload(&run, "export.docx")?;
         ensure(
             docx_out["include_methods"].as_bool() == Some(true)
                 && docx_out["methods_scope"].as_str() == Some("full")
@@ -2486,12 +2486,17 @@ fn desktop_workflow_export_pptx_and_docx_end_to_end() -> TestRes {
     run.finish()
 }
 
-/// Payload of the latest export committed through the modal's `DialogButtonAction("ok")` path.
-fn dialog_ok_export_payload(state: &crate::human_wf_common::WfShellState, command_id: &str) -> Option<serde_json::Value> {
-    state.recorded_outcomes.iter().rev().find_map(|item| match item {
-        curvebook_ui_egui::egui_shell::UiIntentOutcome::Ui { result: Some(res), .. } if res["command_id"] == command_id => {
-            Some(res["payload"].clone())
-        }
-        _ => None,
-    })
+/// Payload of the latest `command_id` export the modal committed as an engine intent.
+///
+/// The desktop shell opens the native Save dialog only for host-routed engine commands without a
+/// `path`; an in-app `DialogButtonAction("ok")` commit would write no file (`CB-1151`). The returned
+/// bytes show the command ran without a `path`, which is the request the desktop routes to the picker.
+fn host_routed_export_payload(run: &WorkflowRun, command_id: &str) -> Result<serde_json::Value, String> {
+    ensure(
+        curvebook_ui_egui::menus::is_desktop_host_routed_command(command_id),
+        format!("{command_id} is not routed through the desktop Save dialog"),
+    )?;
+    let outcome =
+        run.last_engine_outcome(command_id).ok_or_else(|| format!("export modal did not emit a host-routed {command_id} engine command"))?;
+    Ok(outcome.payload.clone())
 }

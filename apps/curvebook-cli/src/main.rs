@@ -139,10 +139,6 @@ struct McpCliConfig {
 
 fn run_mcp(args: &[String]) -> Result<(), CliError> {
     let cfg = parse_mcp_args_with_env(args, &|key| std::env::var_os(key))?;
-    let _ = curvebook_mcp::SERVER_NAME;
-    if let Some(ref workdir) = cfg.workdir {
-        let _ = sandbox::WorkdirGuard::new(workdir)?;
-    }
     let mut state = match cfg.control_port {
         Some(port) => {
             curvebook_mcp::McpServerState::with_control_port(port).map_err(|err| CliError::Runtime(format!("MCP stdio server failed: {err}")))?
@@ -153,7 +149,11 @@ fn run_mcp(args: &[String]) -> Result<(), CliError> {
         state.set_control_token(Some(token)).map_err(|err| CliError::Usage(format!("invalid --control-token-file: {err}")))?;
     }
     if let Some(ref workdir) = cfg.workdir {
-        state.set_workdir(Some(workdir)).map_err(|err| CliError::Runtime(format!("MCP workdir setup failed: {err}")))?;
+        state.set_workdir(Some(workdir)).map_err(|err| match err {
+            curvebook_platform::PlatformError::InvalidPath { reason } => CliError::Usage(format!("--{reason}")),
+            curvebook_platform::PlatformError::Io { context, message } => CliError::Usage(format!("{context}: {message}")),
+            other => CliError::Runtime(format!("MCP workdir setup failed: {other}")),
+        })?;
     }
     curvebook_mcp::run_stdio_with_state(&mut state).map_err(|err| CliError::Runtime(format!("MCP stdio server failed: {err}")))
 }

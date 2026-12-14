@@ -370,23 +370,6 @@ pub(crate) fn pow2_exp_for_max_abs(max_abs: f64) -> i32 {
     (max_abs.log2().floor() as i32).clamp_or_lo(-1020, 1020)
 }
 
-/// Multiply finite `v` by `2^{exp}` without intermediate `2^{exp}` overflow/underflow for `|exp| <= 2048`.
-#[inline]
-pub(crate) fn scale_pow2(mut v: f64, mut exp: i32) -> f64 {
-    if v == 0.0 || !v.is_finite() || exp == 0 {
-        return v;
-    }
-    while exp > 1000 {
-        v *= 2.0_f64.powi(1000);
-        exp -= 1000;
-    }
-    while exp < -1000 {
-        v *= 2.0_f64.powi(-1000);
-        exp += 1000;
-    }
-    v * 2.0_f64.powi(exp)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{DenseMatrix, MAX_MATRIX_ELEMENTS};
