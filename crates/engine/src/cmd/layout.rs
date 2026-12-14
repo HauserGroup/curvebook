@@ -679,12 +679,7 @@ fn collect_layout_out_of_bounds_warnings(spec: &LayoutSpec) -> Vec<String> {
     let page = spec.page_size_pt();
     let mut warnings = Vec::new();
     for item in &spec.items {
-        let b = match item {
-            LayoutItem::LiveGraph { bounds_pt, .. }
-            | LayoutItem::LiveTable { bounds_pt, .. }
-            | LayoutItem::TextCallout { bounds_pt, .. }
-            | LayoutItem::EmbeddedImage { bounds_pt, .. } => *bounds_pt,
-        };
+        let b = layout_item_bounds_ref(item);
         if b.x < -0.5 || b.y < -0.5 || b.x + b.width > page.width + 0.5 || b.y + b.height > page.height + 0.5 {
             warnings.push(format!(
                 "layout_item_out_of_bounds: layout item '{}' ({:.1},{:.1} {:.1}x{:.1} pt) extends outside page bounds ({:.1}x{:.1} pt)",
@@ -699,10 +694,6 @@ fn collect_layout_out_of_bounds_warnings(spec: &LayoutSpec) -> Vec<String> {
         }
     }
     warnings
-}
-
-fn layout_item_id(item: &LayoutItem) -> &str {
-    item.id()
 }
 
 pub(crate) fn exec_layout_equalize_scaling(ctx: &mut Ctx<'_>, params: LayoutEqualizeScalingParams) -> Result<CommandOutcome, EngineError> {
@@ -728,7 +719,7 @@ pub(crate) fn exec_layout_equalize_scaling(ctx: &mut Ctx<'_>, params: LayoutEqua
     }
     if let Some(ref ids) = params.panel_ids {
         for pid in ids {
-            let Some(idx) = candidate_spec.items.iter().position(|it| layout_item_id(it) == pid) else {
+            let Some(idx) = candidate_spec.items.iter().position(|it| it.id() == pid) else {
                 return Err(EngineError::with_code(ErrorCode::NotFound, format!("panel `{pid}` not found on layout `{id}`")));
             };
             if !matches!(candidate_spec.items.get(idx), Some(LayoutItem::LiveGraph { .. })) {
@@ -846,7 +837,7 @@ pub(crate) fn exec_layout_reorder_panel(ctx: &mut Ctx<'_>, params: LayoutReorder
         None
     };
     let idx_from_id = if let Some(ref pid) = params.panel_id {
-        let pos = candidate_spec.items.iter().position(|it| layout_item_id(it) == pid).ok_or_else(|| {
+        let pos = candidate_spec.items.iter().position(|it| it.id() == pid).ok_or_else(|| {
             EngineError::with_code(ErrorCode::NotFound, format!("panel `{pid}` not found on layout `{id}`"))
                 .with_details(json!({ "pointer": "/panel_id" }))
         })?;
@@ -880,7 +871,7 @@ pub(crate) fn exec_layout_reorder_panel(ctx: &mut Ctx<'_>, params: LayoutReorder
     };
 
     let moved_item = candidate_spec.items.get(old_idx).ok_or_else(|| bad_input(format!("panel index {old_idx} out of bounds")))?;
-    let moved_id = layout_item_id(moved_item).to_owned();
+    let moved_id = moved_item.id().to_owned();
     let mutated = old_idx != new_idx;
     if mutated {
         let item = candidate_spec.items.remove(old_idx);
@@ -923,7 +914,7 @@ pub(crate) fn exec_layout_remove_panel(ctx: &mut Ctx<'_>, params: LayoutRemovePa
         None
     };
     let idx_from_id = if let Some(ref pid) = params.panel_id {
-        let pos = candidate_spec.items.iter().position(|it| layout_item_id(it) == pid).ok_or_else(|| {
+        let pos = candidate_spec.items.iter().position(|it| it.id() == pid).ok_or_else(|| {
             EngineError::with_code(ErrorCode::NotFound, format!("panel `{pid}` not found on layout `{id}`"))
                 .with_details(json!({ "pointer": "/panel_id" }))
         })?;
@@ -943,7 +934,7 @@ pub(crate) fn exec_layout_remove_panel(ctx: &mut Ctx<'_>, params: LayoutRemovePa
     };
 
     let removed_item = candidate_spec.items.remove(target_idx);
-    let removed_id = layout_item_id(&removed_item).to_owned();
+    let removed_id = removed_item.id().to_owned();
     let remaining = candidate_spec.items.len();
     validate_layout_spec_in_doc(doc, &id, &candidate_spec)?;
     require_layout_sheet_mut(&mut ctx.session.doc, &id)?.spec = candidate_spec;

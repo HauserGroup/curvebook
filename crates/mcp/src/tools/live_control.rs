@@ -8,14 +8,15 @@ use curvebook_engine::{EngineError, Session};
 use serde_json::{Map, Value, json};
 
 use super::batch::{
-    MAX_MCP_BATCH_RESULT_BYTES, build_atomic_failure_result, build_atomic_failure_result_from_payload, build_non_atomic_failure_result,
+    AtomicFailureReport, MAX_MCP_BATCH_RESULT_BYTES, build_atomic_failure_result, build_atomic_failure_result_from_payload,
+    build_non_atomic_failure_result,
 };
 use super::{MAX_TOOL_RESULT_WIRE_BYTES, McpServerState, ToolCallError, ToolCallResult};
 use crate::errors::{self, StructuredErrorPayload};
 use crate::formats;
 use crate::ui_catalog::UI_COMMANDS;
 
-pub(crate) use live_control::MAX_CONTROL_RESPONSE_BYTES;
+pub(crate) use control_client::MAX_CONTROL_RESPONSE_BYTES;
 
 /// Host-supplied in-process GUI bridge implemented outside `crates/mcp` (`L6`/`L7`) so the 8
 /// `gui` MCP tools can inspect and drive a live UI without `crates/mcp` depending on `ui-egui`.
@@ -217,16 +218,16 @@ pub(super) fn execute_live_command_batch(
 
             if atomic {
                 let session_rolled_back = reported_rolled_back.unwrap_or(default_atomic_rolled_back);
-                return Ok(build_atomic_failure_result_from_payload(
-                    failed_index,
-                    failed_command_id,
-                    &err_payload,
+                return Ok(build_atomic_failure_result_from_payload(AtomicFailureReport {
+                    idx: failed_index,
+                    command_id: failed_command_id,
+                    err_payload: &err_payload,
                     session_rolled_back,
-                    Vec::new(),
+                    completed_before_failure: Vec::new(),
                     persisted_fs_steps,
-                    detail_fs_persisted.unwrap_or(false),
-                    detail_dirty,
-                ));
+                    reported_fs_persisted: detail_fs_persisted.unwrap_or(false),
+                    session_dirty: detail_dirty,
+                }));
             }
 
             let fs_persisted = detail_fs_persisted.unwrap_or(false) || !persisted_fs_steps.is_empty();
@@ -300,7 +301,9 @@ pub(super) const fn is_attached(state: &McpServerState) -> bool {
     state.control_port.is_some()
 }
 
-pub(super) mod live_control {
+pub(super) use self::control_client::*;
+
+pub(super) mod control_client {
     use std::ffi::OsString;
     #[cfg(test)]
     use std::io::Read;
@@ -991,7 +994,7 @@ mod tests {
 
     use serde_json::{Value, json};
 
-    use super::live_control::POOL_IDLE_RECYCLE;
+    use super::control_client::POOL_IDLE_RECYCLE;
     use crate::tools::McpServerState;
 
     #[test]

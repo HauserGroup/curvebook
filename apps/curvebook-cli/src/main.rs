@@ -130,6 +130,53 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
     })
 }
 
+pub(crate) struct FlagCursor<'a> {
+    args: &'a [String],
+    idx: usize,
+}
+
+impl<'a> FlagCursor<'a> {
+    pub(crate) const fn new(args: &'a [String]) -> Self {
+        Self { args, idx: 0 }
+    }
+
+    pub(crate) fn peek(&self) -> Option<&'a str> {
+        self.args.get(self.idx).map(String::as_str)
+    }
+
+    pub(crate) fn next_arg(&mut self) -> Option<&'a str> {
+        let arg = self.peek()?;
+        self.idx += 1;
+        Some(arg)
+    }
+
+    pub(crate) fn take_bool(&mut self, flag: &str) -> bool {
+        if self.peek() == Some(flag) {
+            self.idx += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn take_value(&mut self, flag: &str, missing_msg: &str) -> Result<Option<&'a str>, CliError> {
+        let Some(arg) = self.peek() else {
+            return Ok(None);
+        };
+        if arg == flag {
+            self.idx += 1;
+            let val = self.args.get(self.idx).map(String::as_str).ok_or_else(|| CliError::Usage(String::from(missing_msg)))?;
+            self.idx += 1;
+            return Ok(Some(val));
+        }
+        if let Some(rest) = arg.strip_prefix(flag).and_then(|s| s.strip_prefix('=')) {
+            self.idx += 1;
+            return Ok(Some(rest));
+        }
+        Ok(None)
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct McpCliConfig {
     control_port: Option<u16>,
@@ -171,39 +218,18 @@ fn parse_mcp_args_with_env(args: &[String], env_lookup: &dyn Fn(&str) -> Option<
     const MCP_USAGE: &str = "usage: curvebook-cli mcp [--control-port <1..=65535>] [--workdir <dir>] [--control-token-file <path>]";
     const FORBIDDEN_CLI_TOKEN_MSG: &str = "--control-token is not supported because CLI arguments expose bearer secrets in process listings; use --control-token-file <path>, CURVEBOOK_CONTROL_TOKEN, or control-<port>.token";
     let mut cfg = McpCliConfig::default();
-    let mut idx = 0usize;
-    while idx < args.len() {
-        let Some(arg) = args.get(idx).map(String::as_str) else {
-            break;
-        };
-        if let Some(raw) = arg.strip_prefix("--control-port=") {
-            cfg.control_port = Some(parse_control_port_value(raw)?);
-        } else if arg == "--control-port" {
-            idx += 1;
-            let raw = args.get(idx).ok_or_else(|| CliError::Usage(String::from(MCP_USAGE)))?;
+    let mut cursor = FlagCursor::new(args);
+    while let Some(arg) = cursor.peek() {
+        if let Some(raw) = cursor.take_value("--control-port", MCP_USAGE)? {
             cfg.control_port = Some(parse_control_port_value(raw)?);
         } else if arg == "--control-token" || arg.starts_with("--control-token=") {
             return Err(CliError::Usage(String::from(FORBIDDEN_CLI_TOKEN_MSG)));
-        } else if let Some(raw) = arg.strip_prefix("--control-token-file=") {
-            if raw.trim().is_empty() {
-                return Err(CliError::Usage(String::from("--control-token-file= requires a non-empty file path")));
-            }
-            cfg.control_token = Some(read_control_token_file(Path::new(raw))?);
-        } else if arg == "--control-token-file" {
-            idx += 1;
-            let raw = args.get(idx).ok_or_else(|| CliError::Usage(String::from("--control-token-file requires a file path")))?;
+        } else if let Some(raw) = cursor.take_value("--control-token-file", "--control-token-file requires a file path")? {
             if raw.trim().is_empty() {
                 return Err(CliError::Usage(String::from("--control-token-file requires a non-empty file path")));
             }
             cfg.control_token = Some(read_control_token_file(Path::new(raw))?);
-        } else if let Some(raw) = arg.strip_prefix("--workdir=") {
-            if raw.trim().is_empty() {
-                return Err(CliError::Usage(String::from("--workdir= requires a non-empty directory path")));
-            }
-            cfg.workdir = Some(PathBuf::from(raw));
-        } else if arg == "--workdir" {
-            idx += 1;
-            let raw = args.get(idx).ok_or_else(|| CliError::Usage(String::from("--workdir requires a directory path")))?;
+        } else if let Some(raw) = cursor.take_value("--workdir", "--workdir requires a directory path")? {
             if raw.trim().is_empty() {
                 return Err(CliError::Usage(String::from("--workdir requires a directory path")));
             }
@@ -211,7 +237,6 @@ fn parse_mcp_args_with_env(args: &[String], env_lookup: &dyn Fn(&str) -> Option<
         } else {
             return Err(CliError::Usage(String::from(MCP_USAGE)));
         }
-        idx += 1;
     }
     if cfg.control_port.is_none()
         && let Some(raw_os) = env_lookup("CURVEBOOK_CONTROL_PORT")

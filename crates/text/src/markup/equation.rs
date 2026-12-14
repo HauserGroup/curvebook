@@ -98,17 +98,18 @@ fn parse_equation_segments_inner(input: &str, out: &mut Vec<EquationSegment>, de
             let preceded_by_script = input.get(inline_start..idx).is_some_and(ends_with_unescaped_script_marker);
             if brace_depth == 0
                 && !preceded_by_script
-                && let Some((frac_seg, consumed)) = {
-                    if let Some(inline_slice) = input.get(inline_start..idx)
-                        && is_frac_prefix(rest)
-                    {
-                        push_inline_segment(out, parse_inline_with_state(inline_slice, state, depth));
-                        inline_start = idx;
-                    }
-                    try_parse_frac_segment(rest, depth, state)
-                }
+                && let Some((num, den, consumed)) = parse_frac_prefix(rest)
             {
-                out.push(frac_seg);
+                if let Some(inline_slice) = input.get(inline_start..idx) {
+                    push_inline_segment(out, parse_inline_with_state(inline_slice, state, depth));
+                }
+                let mut num_state = state.with_math();
+                let mut numerator = Vec::new();
+                parse_equation_segments_inner(trim_horiz_ws_nonempty(num), &mut numerator, depth + 1, &mut num_state);
+                let mut den_state = state.with_math();
+                let mut denominator = Vec::new();
+                parse_equation_segments_inner(trim_horiz_ws_nonempty(den), &mut denominator, depth + 1, &mut den_state);
+                out.push(EquationSegment::Fraction { numerator, denominator });
                 idx += consumed;
                 inline_start = idx;
                 continue;
@@ -135,18 +136,7 @@ fn parse_equation_segments_inner(input: &str, out: &mut Vec<EquationSegment>, de
     }
 }
 
-fn is_frac_prefix(rest: &str) -> bool {
-    let Some(after) = rest.get(1..) else {
-        return false;
-    };
-    let name_len = after.bytes().take_while(u8::is_ascii_alphabetic).count();
-    let Some((name, tail)) = after.split_at_checked(name_len) else {
-        return false;
-    };
-    matches!(name, "frac" | "dfrac" | "tfrac") && extract_frac_args(tail).is_some()
-}
-
-fn try_parse_frac_segment(rest: &str, depth: usize, state: &StyleState) -> Option<(EquationSegment, usize)> {
+fn parse_frac_prefix(rest: &str) -> Option<(&str, &str, usize)> {
     let after = rest.get(1..)?;
     let name_len = after.bytes().take_while(u8::is_ascii_alphabetic).count();
     let (name, tail) = after.split_at_checked(name_len)?;
@@ -154,13 +144,7 @@ fn try_parse_frac_segment(rest: &str, depth: usize, state: &StyleState) -> Optio
         return None;
     }
     let (num, den, args_consumed) = extract_frac_args(tail)?;
-    let mut num_state = state.with_math();
-    let mut numerator = Vec::new();
-    parse_equation_segments_inner(trim_horiz_ws_nonempty(num), &mut numerator, depth + 1, &mut num_state);
-    let mut den_state = state.with_math();
-    let mut denominator = Vec::new();
-    parse_equation_segments_inner(trim_horiz_ws_nonempty(den), &mut denominator, depth + 1, &mut den_state);
-    Some((EquationSegment::Fraction { numerator, denominator }, 1 + name_len + args_consumed))
+    Some((num, den, 1 + name_len + args_consumed))
 }
 
 fn step_backslash_in_segment(rest: &str) -> usize {

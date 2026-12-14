@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-use curvebook_doc::{HookSource, LayoutItem, LinkSource, ProjectDocument, SheetId, SheetIndex};
+use curvebook_doc::{HookSource, LinkSource, ProjectDocument, SheetId, SheetIndex};
 use curvebook_transform::detect_link_cycles;
 
 use crate::EngineError;
@@ -100,76 +100,22 @@ fn check_explicit_self_cycles(doc: &ProjectDocument) -> Result<(), EngineError> 
     }
 
     for graph in &doc.graph_sheets {
-        if graph.spec.primary_source_sheet_id == graph.id {
-            return Err(EngineError::with_code(
-                crate::ErrorCode::CycleDetected,
-                format!("self-referential primary source detected on graph sheet `{}`", graph.id),
-            ));
-        }
-        for series in &graph.spec.series {
-            if series.source_sheet_id == graph.id {
+        for dep in collect_graph_spec_deps(&graph.spec, None) {
+            if dep == graph.id {
                 return Err(EngineError::with_code(
                     crate::ErrorCode::CycleDetected,
-                    format!("self-referential series source detected on graph sheet `{}`", graph.id),
-                ));
-            }
-            if let Some(ov) = &series.regression_overlay
-                && ov.result_sheet_id == graph.id
-            {
-                return Err(EngineError::with_code(
-                    crate::ErrorCode::CycleDetected,
-                    format!("self-referential regression overlay detected on graph sheet `{}`", graph.id),
-                ));
-            }
-        }
-        for cmp in &graph.spec.comparisons {
-            if cmp.result_sheet_id == graph.id {
-                return Err(EngineError::with_code(
-                    crate::ErrorCode::CycleDetected,
-                    format!("self-referential comparison bracket detected on graph sheet `{}`", graph.id),
-                ));
-            }
-        }
-        if let Some(cld) = &graph.spec.compact_letter_display
-            && cld.result_sheet_id == graph.id
-        {
-            return Err(EngineError::with_code(
-                crate::ErrorCode::CycleDetected,
-                format!("self-referential compact letter display detected on graph sheet `{}`", graph.id),
-            ));
-        }
-        for ann in &graph.spec.annotations {
-            if let curvebook_doc::GraphAnnotation::EmbeddedResultTable { result_sheet_id, .. }
-            | curvebook_doc::GraphAnnotation::ModelEquation { result_sheet_id, .. } = ann
-                && result_sheet_id == &graph.id
-            {
-                return Err(EngineError::with_code(
-                    crate::ErrorCode::CycleDetected,
-                    format!("self-referential annotation detected on graph sheet `{}`", graph.id),
-                ));
-            }
-        }
-        for hook in graph.spec.inline_hooks() {
-            if hook.upstream_sheet_id() == Some(&graph.id) {
-                return Err(EngineError::with_code(
-                    crate::ErrorCode::CycleDetected,
-                    format!("self-referential inline hook detected on graph sheet `{}`", graph.id),
+                    format!("self-referential dependency detected on graph sheet `{}`", graph.id),
                 ));
             }
         }
     }
 
     for layout in &doc.layout_sheets {
-        for item in &layout.spec.items {
-            let self_ref = match item {
-                LayoutItem::LiveGraph { graph_sheet_id, .. } => graph_sheet_id == &layout.id,
-                LayoutItem::LiveTable { source_sheet_id, .. } => source_sheet_id == &layout.id,
-                _ => false,
-            };
-            if self_ref {
+        for dep in collect_layout_spec_deps(&layout.spec, None) {
+            if dep == layout.id {
                 return Err(EngineError::with_code(
                     crate::ErrorCode::CycleDetected,
-                    format!("self-referential item detected on layout sheet `{}`", layout.id),
+                    format!("self-referential dependency detected on layout sheet `{}`", layout.id),
                 ));
             }
         }
@@ -341,11 +287,7 @@ pub(crate) fn validate_inline_hook_refs(doc: &ProjectDocument, sheet_id: &SheetI
     Ok(())
 }
 
-/// Validate that candidate `spec` on `graph_id` introduces no self-reference or dependency cycle.
-pub(crate) fn validate_graph_spec_acyclic(doc: &ProjectDocument, graph_id: &SheetId, spec: &curvebook_doc::GraphSpec) -> Result<(), EngineError> {
-    let index = doc.sheet_index();
-    let default_info = index.default_info_sheet_id();
-    let paired_info = index.paired_info_sheet_id(&spec.primary_source_sheet_id).or(default_info);
+fn collect_graph_spec_deps(spec: &curvebook_doc::GraphSpec, paired_info: Option<&SheetId>) -> Vec<SheetId> {
     let mut deps = Vec::new();
     deps.push(spec.primary_source_sheet_id.clone());
     for series in &spec.series {
@@ -370,13 +312,10 @@ pub(crate) fn validate_graph_spec_acyclic(doc: &ProjectDocument, graph_id: &Shee
     for hook in spec.inline_hooks() {
         push_spec_hook_dep(&mut deps, &hook, paired_info);
     }
-    validate_spec_deps_acyclic(&index, graph_id, deps, "graph")
+    deps
 }
 
-/// Validate that candidate `spec` on `layout_id` introduces no self-reference or dependency cycle.
-pub(crate) fn validate_layout_spec_acyclic(doc: &ProjectDocument, layout_id: &SheetId, spec: &curvebook_doc::LayoutSpec) -> Result<(), EngineError> {
-    let index = doc.sheet_index();
-    let default_info = index.default_info_sheet_id();
+fn collect_layout_spec_deps(spec: &curvebook_doc::LayoutSpec, default_info: Option<&SheetId>) -> Vec<SheetId> {
     let mut deps = Vec::new();
     for item in &spec.items {
         match item {
@@ -388,5 +327,22 @@ pub(crate) fn validate_layout_spec_acyclic(doc: &ProjectDocument, layout_id: &Sh
     for hook in spec.inline_hooks() {
         push_spec_hook_dep(&mut deps, &hook, default_info);
     }
+    deps
+}
+
+/// Validate that candidate `spec` on `graph_id` introduces no self-reference or dependency cycle.
+pub(crate) fn validate_graph_spec_acyclic(doc: &ProjectDocument, graph_id: &SheetId, spec: &curvebook_doc::GraphSpec) -> Result<(), EngineError> {
+    let index = doc.sheet_index();
+    let default_info = index.default_info_sheet_id();
+    let paired_info = index.paired_info_sheet_id(&spec.primary_source_sheet_id).or(default_info);
+    let deps = collect_graph_spec_deps(spec, paired_info);
+    validate_spec_deps_acyclic(&index, graph_id, deps, "graph")
+}
+
+/// Validate that candidate `spec` on `layout_id` introduces no self-reference or dependency cycle.
+pub(crate) fn validate_layout_spec_acyclic(doc: &ProjectDocument, layout_id: &SheetId, spec: &curvebook_doc::LayoutSpec) -> Result<(), EngineError> {
+    let index = doc.sheet_index();
+    let default_info = index.default_info_sheet_id();
+    let deps = collect_layout_spec_deps(spec, default_info);
     validate_spec_deps_acyclic(&index, layout_id, deps, "layout")
 }

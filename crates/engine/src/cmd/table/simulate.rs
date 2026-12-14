@@ -215,7 +215,7 @@ fn resolve_new_data_sheet_id(doc: &ProjectDocument, raw_id: Option<&str>, prefix
     if let Some(raw) = raw_id {
         let id = parse_sheet_id(raw)?;
         if sheet_id_exists(doc, &id) {
-            return Err(EngineError::with_code(ErrorCode::Conflict, format!("sheet `{id}` already exists")));
+            return Err(EngineError::with_code(ErrorCode::AlreadyExists, format!("sheet `{id}` already exists")));
         }
         Ok(id)
     } else {

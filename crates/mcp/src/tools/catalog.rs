@@ -6,7 +6,7 @@ use curvebook_engine::cmd::{Effects, registry};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::{McpServerState, ToolCallError, ToolCallResult, ToolDefinition, deserialize_args, gui_tools, trim_opt_non_empty};
+use super::{McpServerState, ToolCallError, ToolCallResult, ToolDefinition, deserialize_args, live_control, trim_opt_non_empty};
 use crate::toolsets::{self, ToolAnnotations, command_id_to_mcp_tool_name, group_enum_json, parse_command_group};
 use crate::ui_catalog::UI_COMMANDS;
 
@@ -552,7 +552,7 @@ pub(super) fn handle_command_list(state: &McpServerState, args: &Map<String, Val
     let include_schemas = parsed.include_schemas.unwrap_or(full_detail || exact_cmd.is_some());
     let include_ui = parsed.include_ui.unwrap_or(true);
     let ui_only = parsed.ui_only.unwrap_or(false);
-    let attached = gui_tools::is_attached(state);
+    let attached = live_control::is_attached(state);
 
     let matches_exact = |id: &str, mcp_tool: Option<&str>| -> bool {
         let Some(target) = exact_cmd.as_deref() else {

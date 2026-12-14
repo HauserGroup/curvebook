@@ -680,9 +680,7 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
         )
         .with_remediation("Choose an analysis kind compatible with the source table archetype."));
     }
-    let source_sheet_id = updated.source_sheet_id.clone().ok_or_else(|| bad_input(format!("result sheet `{id}` has no upstream source_sheet_id")))?;
-    let source_ds = require_analyzable_data_sheet(doc, &source_sheet_id)?;
-    validate_and_resolve_spec_for_sheet(source_ds, &mut updated, kind_replaced.then_some(explicit_empty_selection))?;
+    validate_and_resolve_spec_for_sheet(source_ds_initial, &mut updated, kind_replaced.then_some(explicit_empty_selection))?;
 
     if let Some(res) = doc.result_sheet_mut(&id) {
         res.analysis = updated;
@@ -900,12 +898,7 @@ fn result_summary_payload(res: &ResultSheet, recalculated: usize) -> Value {
 // AnalysisSpec Builder & Shorthand Resolution
 // ---------------------------------------------------------------------------
 
-fn try_raw_analysis_spec(
-    doc: &ProjectDocument,
-    parsed: &RunAnalysisParams,
-    _combined: &Value,
-    domain: AnalysisDomain,
-) -> Result<Option<AnalysisSpec>, EngineError> {
+fn try_raw_analysis_spec(doc: &ProjectDocument, parsed: &RunAnalysisParams, domain: AnalysisDomain) -> Result<Option<AnalysisSpec>, EngineError> {
     if let Some(ref spec_val) = parsed.spec {
         if parsed.kind.is_some() {
             return Err(bad_input("cannot specify both `spec` and `kind`"));
@@ -990,7 +983,7 @@ fn build_analysis_spec(
     combined: &Value,
     domain: AnalysisDomain,
 ) -> Result<AnalysisSpec, EngineError> {
-    let mut spec = if let Some(spec) = try_raw_analysis_spec(doc, parsed, combined, domain)? {
+    let mut spec = if let Some(spec) = try_raw_analysis_spec(doc, parsed, domain)? {
         spec
     } else {
         let raw_source = parsed.source_sheet_id.as_deref().ok_or_else(|| {
@@ -1549,7 +1542,6 @@ const NON_DIRECT_STRUCT_KEYS: &[&str] = &[
     "q_percent",
     "fdr_q_percent",
     "alternative_equation_id",
-    "band_log_spacing",
     "two_tailed",
     "effect_size",
     "binning",

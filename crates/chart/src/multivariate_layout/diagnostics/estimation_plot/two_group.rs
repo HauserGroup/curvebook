@@ -23,8 +23,7 @@ use crate::column_grouped::{HalfViolinSpec, emit_half_violin_polygon};
 use crate::markers::emit_marker;
 use crate::scales::{compute_segment_tick_values, format_tick_series_rich};
 use crate::scene::{
-    ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PlottedPointMeta, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint,
-    TextAnchor,
+    ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint, TextAnchor,
 };
 use crate::survival_cat::{PlotMarginConfig, SegmentedFrameSpec, layout_and_render_segmented_chrome, solid_stroke, text_metrics};
 use crate::xy::{SegmentedAxis, format_point_value, is_log_like};
@@ -180,19 +179,44 @@ pub(super) fn compile_gardner_altman(
         }
     }
 
-    emit_group_observations(
+    let override_idx = crate::PointOverrideIndex::new(&graph.spec);
+    super::shared::emit_estimation_obs_strip(
         scene,
-        graph,
-        &data.group_a,
-        &y_axis,
-        GroupStripStyle { cx: xa_pt, max_half_w: slot_half_w, clip: left_r, color: col_a, paired: data.draw_paired_lines },
+        &super::shared::EstimationObsStrip {
+            graph,
+            override_idx: &override_idx,
+            obs: &data.group_a.obs,
+            group_label: &data.group_a.label,
+            val_axis: &y_axis,
+            center_coord: xa_pt,
+            max_half_span: slot_half_w,
+            clip: left_r,
+            color: col_a,
+            dot_r: 2.4,
+            stroke_width_pt: 0.45,
+            legacy_spacing_mult: 2.15,
+            paired: data.draw_paired_lines,
+            is_horizontal: false,
+        },
     );
-    emit_group_observations(
+    super::shared::emit_estimation_obs_strip(
         scene,
-        graph,
-        &data.group_b,
-        &y_axis,
-        GroupStripStyle { cx: xb_pt, max_half_w: slot_half_w, clip: left_r, color: col_b, paired: data.draw_paired_lines },
+        &super::shared::EstimationObsStrip {
+            graph,
+            override_idx: &override_idx,
+            obs: &data.group_b.obs,
+            group_label: &data.group_b.label,
+            val_axis: &y_axis,
+            center_coord: xb_pt,
+            max_half_span: slot_half_w,
+            clip: left_r,
+            color: col_b,
+            dot_r: 2.4,
+            stroke_width_pt: 0.45,
+            legacy_spacing_mult: 2.15,
+            paired: data.draw_paired_lines,
+            is_horizontal: false,
+        },
     );
 
     let bar_offset = if data.draw_paired_lines {
@@ -246,57 +270,11 @@ pub(super) fn compile_gardner_altman(
     Ok(())
 }
 
-struct GroupStripStyle {
-    cx: f64,
-    max_half_w: f64,
-    clip: RectPt,
-    color: Rgba8,
-    paired: bool,
-}
-
 struct FloatingAxisLayout {
     left_r: RectPt,
     effect_x: f64,
     right_spine_x: f64,
     right_avail_x1: f64,
-}
-
-fn emit_group_observations(scene: &mut ChartScene, graph: &GraphSheet, group: &EstimationGroup, y_axis: &SegmentedAxis, style: GroupStripStyle) {
-    let mut mapped: Vec<(usize, f64, &ObsPoint)> = Vec::with_capacity(group.obs.len());
-    for (idx, obs) in group.obs.iter().enumerate() {
-        if let Some((_, py)) = y_axis.map_value(obs.value) {
-            mapped.push((idx, py, obs));
-        }
-    }
-    let dot_r = 2.4_f64;
-    let offsets = if style.paired {
-        vec![0.0_f64; mapped.len()]
-    } else {
-        let ys: Vec<f64> = mapped.iter().map(|&(_, py, _)| py).collect();
-        if graph.spec.figure_style.profile == curvebook_doc::FigureStyleProfile::LegacyV1 {
-            crate::scales::position::legacy_estimation_beeswarm_offsets(&ys, dot_r * 2.15, style.max_half_w)
-        } else {
-            crate::scales::position::deterministic_beeswarm_offsets(&ys, style.max_half_w, dot_r)
-        }
-    };
-    let base_marker = diag_circle_marker(&graph.spec, style.color.with_alpha(205), dot_r * 2.0, 0.45);
-    let override_idx = crate::PointOverrideIndex::new(&graph.spec);
-    for ((_, py, obs), dx) in mapped.into_iter().zip(offsets) {
-        let Some(marker) =
-            override_idx.resolve_marker_for_col(&obs.source.sheet_id, obs.source.col, obs.source.row, Some(obs.source.subcol), base_marker)
-        else {
-            continue;
-        };
-        let center_pt = PointPt::new(style.cx + dx, py);
-        emit_marker(&mut scene.primitives, center_pt, &marker, Some(style.clip));
-        scene.plotted_points.push(PlottedPointMeta {
-            center_pt,
-            radius_pt: (marker.size_pt * 0.5).max(3.0),
-            source_cell: obs.source.clone(),
-            series_label: group.label.clone(),
-            value_summary: format!("{} = {}", group.label, format_point_value(obs.value)),
-        });
-    }
 }
 
 fn emit_group_mean_ci(scene: &mut ChartScene, group: &EstimationGroup, cx: f64, y_axis: &SegmentedAxis, clip: RectPt, color: Rgba8, paired: bool) {

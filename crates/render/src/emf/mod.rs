@@ -187,15 +187,10 @@ pub fn encode_emf_with_raster_and_typography(
     writer.emit_setup_records()?;
     if let Some(bg) = scene.background
         && bg.a > 0
+        && !scene.has_matching_full_bg_rect(bg)
     {
         let bg_rect = Path2D::rect(RectPt::new(0.0, 0.0, scene.width_pt, scene.height_pt));
-        let already_present = matches!(
-            scene.primitives.first(),
-            Some(ScenePrimitive::Path { path, fill: Some(_), stroke: None, clip: None }) if *path == bg_rect
-        );
-        if !already_present {
-            writer.emit_path(&bg_rect, Some(FillPaint::solid(bg)), None, None)?;
-        }
+        writer.emit_path(&bg_rect, Some(FillPaint::solid(bg)), None, None)?;
     }
     if let Some((image, dest_rect)) = raster {
         writer.emit_stretch_dibits(image, dest_rect)?;
@@ -344,7 +339,7 @@ impl EmfWriter {
             clip_depth: 0,
             max_output_bytes: MAX_EMF_OUTPUT_BYTES,
         };
-        writer.patch_header(0, EMR_HEADER_BASE_BYTES as u32, 1, 1)?;
+        writer.patch_header(EMR_HEADER_BASE_BYTES as u32, 1, 1)?;
         Ok(writer)
     }
 
@@ -420,11 +415,11 @@ impl EmfWriter {
     fn finalize(mut self) -> Result<Vec<u8>, RenderError> {
         let n_bytes =
             u32::try_from(self.buf.len()).map_err(|_| RenderError::EncodingFailed { message: String::from("EMF stream exceeds 4 GiB limit") })?;
-        self.patch_header(0, n_bytes, self.n_records, self.handles.n_handles())?;
+        self.patch_header(n_bytes, self.n_records, self.handles.n_handles())?;
         Ok(self.buf)
     }
 
-    fn patch_header(&mut self, _reserved: usize, n_bytes: u32, n_records: u32, n_handles: u16) -> Result<(), RenderError> {
+    fn patch_header(&mut self, n_bytes: u32, n_records: u32, n_handles: u16) -> Result<(), RenderError> {
         let rcl_bounds = self.bounds.as_ltrb(self.metrics.vp_w, self.metrics.vp_h);
         let rcl_frame = [0, 0, self.metrics.frame_w_hmm, self.metrics.frame_h_hmm];
         let mut hdr = Vec::with_capacity(EMR_HEADER_BASE_BYTES);

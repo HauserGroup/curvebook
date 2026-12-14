@@ -190,26 +190,18 @@ fn parse_list_commands_args(args: &[String]) -> Result<ListCommandsArgs, CliErro
     let mut group = None;
     let mut json = false;
     let mut help = false;
-    let mut idx = 0usize;
+    let mut cursor = crate::FlagCursor::new(args);
 
-    while idx < args.len() {
-        let Some(arg) = args.get(idx).map(String::as_str) else {
-            break;
-        };
-        if arg == "--json" {
+    while let Some(arg) = cursor.peek() {
+        if cursor.take_bool("--json") {
             json = true;
-        } else if arg == "--help" || arg == "-h" {
+        } else if cursor.take_bool("--help") || cursor.take_bool("-h") {
             help = true;
-        } else if let Some(val) = arg.strip_prefix("--group=") {
-            group = Some(parse_command_group(val)?);
-        } else if arg == "--group" {
-            idx += 1;
-            let val = args.get(idx).ok_or_else(|| CliError::Usage(String::from("--group requires a group name")))?;
+        } else if let Some(val) = cursor.take_value("--group", "--group requires a group name")? {
             group = Some(parse_command_group(val)?);
         } else {
             return Err(CliError::Usage(format!("unexpected argument `{arg}` for `commands`")));
         }
-        idx += 1;
     }
 
     Ok(ListCommandsArgs { group, json, help })

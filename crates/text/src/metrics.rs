@@ -69,32 +69,6 @@ pub const fn script_baseline_offset_pt(script: SpanScript, base_size_pt: f64) ->
     }
 }
 
-/// Single-switch seam (`R32.1` -> `R32.2`): when `true`, characters covered by the
-/// Core-14 Symbol table (Greek and mathematical operators) read their advance widths from
-/// the active export font's `hmtx` table so scene compilation and every writer (including
-/// R32.2 Unicode `Type0` PDF fonts) share a single Greek/math width source.
-pub const USE_EXPORT_FONT_FOR_SYMBOL_WIDTHS: bool = true;
-
-/// Returns whether Symbol-range (Greek/math) advance widths should be read from the active
-/// export font rather than the Core-14 Symbol table (`R32.1` -> `R32.2` seam).
-#[must_use]
-pub const fn use_export_font_for_symbol_widths() -> bool {
-    USE_EXPORT_FONT_FOR_SYMBOL_WIDTHS
-}
-
-pub(crate) fn symbol_override_advance_em(ch: char) -> Option<f64> {
-    if use_export_font_for_symbol_widths() {
-        return None;
-    }
-    if core14_ascii_width_1000(ch, SpanWeight::Regular).is_some()
-        || core14_accented_latin_width_1000(ch, SpanWeight::Regular).is_some()
-        || core14_cyrillic_width_1000(ch, SpanWeight::Regular).is_some()
-    {
-        return None;
-    }
-    core14_symbol_width_1000(ch).map(|w| f64::from(w) / 1000.0)
-}
-
 /// Measure deterministic typographic bounds in PostScript points for `rich` at `font_size_pt`
 /// using [`ExportTypography::global_default`].
 ///
@@ -218,9 +192,6 @@ fn char_advance_em_with_typography(
     }
     if ch == '\t' {
         return 4.0 * char_advance_em_with_typography(' ', weight, slope, family, typography, fallbacks);
-    }
-    if let Some(sym_adv) = symbol_override_advance_em(ch) {
-        return sym_adv;
     }
     let (adv, source) = typography.resolve_advance_em(family, weight, slope, ch);
     if let Some(source) = source
@@ -437,34 +408,6 @@ pub fn core14_advance_em(ch: char, weight: SpanWeight, _slope: SpanSlope) -> f64
         '\u{00A0}' => 0.278,
         _ => 0.556,
     }
-}
-
-pub(crate) fn char_advance_em_with_font(ch: char, weight: SpanWeight, slope: SpanSlope, bundled: Option<&TrueTypeFont<'_>>) -> f64 {
-    if matches!(ch, '\n' | '\r') || is_invisible_ignorable_char(ch) {
-        return 0.0;
-    }
-    if ch == '\t' {
-        return 4.0 * char_advance_em_with_font(' ', weight, slope, bundled);
-    }
-    if let Some(ttf) = bundled
-        && let Some(adv) = ttf.advance_em(ch)
-    {
-        return adv;
-    }
-    core14_advance_em(ch, weight, slope)
-}
-
-#[cfg(test)]
-fn font_vertical_em(bundled: Option<&TrueTypeFont<'_>>) -> (f64, f64) {
-    if let Some(ttf) = bundled {
-        let upem = f64::from(ttf.units_per_em());
-        if upem > 0.0 {
-            let asc = (f64::from(ttf.ascent()) / upem).clamp_or_lo(0.5, 1.2);
-            let desc = (-f64::from(ttf.descent()) / upem).clamp_or_lo(0.1, 0.6);
-            return (asc, desc);
-        }
-    }
-    (0.80, 0.20)
 }
 
 fn core14_ascii_width_1000(ch: char, weight: SpanWeight) -> Option<u16> {
@@ -1457,7 +1400,8 @@ pub fn sfnt_vertical_metrics_em(sfnt_bytes: &[u8], face_index: u32, coords: &[([
 /// [`BUNDLED_FONTS`].
 #[must_use]
 pub fn has_bundled_or_ttf_font() -> bool {
-    BUNDLED_FONTS.iter().any(|&(_, bytes)| TrueTypeFont::parse(bytes).is_some())
+    static HAS_FONT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HAS_FONT.get_or_init(|| BUNDLED_FONTS.iter().any(|&(_, bytes)| TrueTypeFont::parse(bytes).is_some()))
 }
 
 /// Standard macOS, Windows, and Linux CJK fallback font family names ordered by `locale`.
@@ -2382,7 +2326,8 @@ mod symbol_fallback_tests {
         bytes[off + 6..off + 8].copy_from_slice(&i16::MIN.to_be_bytes());
         let parsed = TrueTypeFont::parse_checked(&bytes).expect("parse patched i16::MIN hhea font");
         assert_eq!(parsed.descent(), i16::MIN);
-        let (_asc, desc) = super::font_vertical_em(Some(&parsed));
+        let typo = crate::ExportTypography::with_custom_ttf(&bytes).expect("build ExportTypography from patched font");
+        let (_asc, desc) = typo.primary_vertical_em(crate::SpanWeight::Regular, crate::SpanSlope::Upright);
         assert!((desc - 0.6).abs() < 1e-9, "expected clamped 0.6 descent_em for i16::MIN descender, got {desc}");
     }
 }

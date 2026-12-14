@@ -841,3 +841,22 @@ fn preflight_check_scene_scaled(scene: &ChartScene, typography: &ExportTypograph
     }
     issues
 }
+
+/// FNV-1a 64-bit offset basis (`0xcbf2_9ce4_8422_2325`).
+pub const FNV1A_64_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// Update an FNV-1a 64-bit hash state with `bytes`.
+#[must_use]
+pub fn fnv1a_64_step(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+/// Compute the deterministic FNV-1a 64-bit hash of `bytes`.
+#[must_use]
+pub fn fnv1a_64(bytes: &[u8]) -> u64 {
+    fnv1a_64_step(FNV1A_64_OFFSET_BASIS, bytes)
+}

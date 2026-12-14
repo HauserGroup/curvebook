@@ -2,7 +2,7 @@
 
 //! Command-line argument parsing, environment overrides, and startup mode classification.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use curvebook_ui_egui::{ControlAuth, parse_control_port};
@@ -268,14 +268,8 @@ pub(crate) fn should_launch_window(cfg: &LaunchConfig) -> bool {
     !cfg.headless_once && (cfg.window || (cfg.event_script.is_none() && cfg.control_port.is_none()))
 }
 
-pub(crate) fn parse_env_truthy(val: Option<&OsStr>) -> bool {
-    val.and_then(|s| s.to_str()).map(str::trim).is_some_and(|s| {
-        s.eq_ignore_ascii_case("1") || s.eq_ignore_ascii_case("true") || s.eq_ignore_ascii_case("yes") || s.eq_ignore_ascii_case("on")
-    })
-}
-
 pub(crate) fn is_no_prefs_enabled(env_get: &impl Fn(&str) -> Option<OsString>) -> bool {
-    parse_env_truthy(env_get("CURVEBOOK_NO_PREFS").as_deref())
+    curvebook::parse_env_truthy(env_get("CURVEBOOK_NO_PREFS").as_deref())
 }
 
 pub(crate) fn parse_port(raw: &str) -> Result<u16, String> {
