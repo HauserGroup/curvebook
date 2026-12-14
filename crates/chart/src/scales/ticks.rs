@@ -176,16 +176,14 @@ fn compute_segment_ticks_for_orientation(
         return compute_categorical_ticks(seg, cat_ticks);
     }
 
-    let (majors, minors) = compute_segment_major_ticks_with_labels(
-        seg,
+    let label_spec = SegmentTickLabelSpec {
         is_horizontal,
-        0.0,
-        config.tick_format,
-        config.policy,
-        config.auto_log_minor_ticks,
-        warnings,
-        typography,
-    );
+        tick_angle_deg: 0.0,
+        tick_format: config.tick_format,
+        policy: config.policy,
+        auto_log_minor_ticks: config.auto_log_minor_ticks,
+    };
+    let (majors, minors) = compute_segment_major_ticks_with_labels(seg, &label_spec, warnings, typography);
 
     let mut ticks = Vec::with_capacity(majors.len() + minors.len());
     for (val, coord_pt, label) in majors {
@@ -199,17 +197,22 @@ fn compute_segment_ticks_for_orientation(
     ticks
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+pub(crate) struct SegmentTickLabelSpec<'a> {
+    pub is_horizontal: bool,
+    pub tick_angle_deg: f64,
+    pub tick_format: TickLabelFormat,
+    pub policy: &'a LocaleNumberPolicy,
+    pub auto_log_minor_ticks: bool,
+}
+
 pub(crate) fn compute_segment_major_ticks_with_labels(
     seg: &ResolvedSegment,
-    is_horizontal: bool,
-    tick_angle_deg: f64,
-    tick_format: TickLabelFormat,
-    policy: &LocaleNumberPolicy,
-    auto_log_minor_ticks: bool,
+    spec: &SegmentTickLabelSpec<'_>,
     warnings: &mut Vec<ChartWarning>,
     typography: &ExportTypography,
 ) -> (Vec<(f64, f64, RichText)>, Vec<f64>) {
+    let SegmentTickLabelSpec { is_horizontal, tick_angle_deg, tick_format, policy, auto_log_minor_ticks } = *spec;
     let (majors, minors, step) = compute_segment_tick_values_with_step(seg, None, auto_log_minor_ticks, warnings);
     let labels = format_segment_major_ticks(&majors, seg.scale, step, tick_format, policy);
     let mut mapped: Vec<(f64, f64, RichText)> = majors

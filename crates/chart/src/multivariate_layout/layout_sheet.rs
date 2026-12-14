@@ -290,6 +290,82 @@ pub fn compile_layout_scene(layout: &LayoutSheet, doc: &ProjectDocument) -> Resu
     compile_layout_scene_with_typography(layout, doc, ExportTypography::bundled_only())
 }
 
+fn compile_or_fetch_layout_graph<'a>(
+    graph_sheet_id: &'a SheetId,
+    suppression: crate::scene::AxisLabelSuppression,
+    doc: &ProjectDocument,
+    visual_vocab: &HashMap<String, (Rgba8, MarkerShape)>,
+    typography: &ExportTypography,
+    compiled_graphs: &mut Vec<CompiledGraphEntry>,
+    graph_cache: &mut BTreeMap<(&'a SheetId, u8), usize>,
+) -> usize {
+    let cache_key = (graph_sheet_id, suppression_key(suppression));
+    if let Some(&existing) = graph_cache.get(&cache_key) {
+        return existing;
+    }
+    let entry = match doc.graph_sheet(graph_sheet_id) {
+        Some(gs) => {
+            let effective = if visual_vocab.is_empty() {
+                std::borrow::Cow::Borrowed(gs)
+            } else {
+                std::borrow::Cow::Owned(apply_layout_visual_vocabulary(gs, doc, visual_vocab))
+            };
+            match crate::compile_graph_internal(effective.as_ref(), doc, &crate::CompileOptions::default(), typography, suppression, true) {
+                Ok(compiled) => CompiledGraphEntry { scene: Some(compiled), warning: None },
+                Err(e) => CompiledGraphEntry { scene: None, warning: Some(("panel_compile_error", e.to_string())) },
+            }
+        }
+        None => CompiledGraphEntry {
+            scene: None,
+            warning: Some(("missing_layout_graph", format!("referenced graph sheet '{graph_sheet_id}' not found"))),
+        },
+    };
+    let idx = compiled_graphs.len();
+    compiled_graphs.push(entry);
+    graph_cache.insert(cache_key, idx);
+    idx
+}
+
+fn emit_layout_text_callout(
+    scene: &mut ChartScene,
+    doc: &ProjectDocument,
+    markdown: &str,
+    bounds_pt: curvebook_doc::RectPt,
+    font_size_pt: f64,
+    extra_table_work: usize,
+) -> Result<(), ChartError> {
+    let expanded = resolve_graph_text(markdown, doc, None);
+    let (align, explicit_size, body) = curvebook_text::parse_text_box_directives(&expanded);
+    let bounds = RectPt::from(bounds_pt);
+    let base_fs = if font_size_pt.is_finite() && font_size_pt > 0.0 { font_size_pt } else { 10.0 };
+    let fs = explicit_size.unwrap_or(base_fs);
+    let line_h = fs * 1.3;
+    let rich_lines = parse_multiline_markup(body);
+    check_layout_primitive_budget(
+        scene.primitives.len().saturating_add(extra_table_work),
+        rich_lines.len().saturating_add(2),
+        "layout text callout",
+    )?;
+    let (anchor_x, anchor) = match align {
+        curvebook_text::TextBoxAlign::Left => (bounds.x, TextAnchor::Start),
+        curvebook_text::TextBoxAlign::Center => (bounds.x + bounds.width * 0.5, TextAnchor::Middle),
+        curvebook_text::TextBoxAlign::Right => (bounds.x + bounds.width, TextAnchor::End),
+    };
+    scene.primitives.push(ScenePrimitive::PushClip { rect: bounds });
+    for (line_idx, rich) in rich_lines.into_iter().enumerate() {
+        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich,
+            anchor_pt: PointPt::new(anchor_x, bounds.y + fs + (line_idx as f64) * line_h),
+            anchor,
+            font_size_pt: fs,
+            rotation_deg: 0.0,
+            color: Rgba8::BLACK,
+        }));
+    }
+    scene.primitives.push(ScenePrimitive::PopClip);
+    Ok(())
+}
+
 /// Compile a multi-panel [`LayoutSheet`] into a unified physical-page [`ChartScene`] using `typography`.
 pub(crate) fn compile_layout_scene_with_typography(
     layout: &LayoutSheet,
@@ -363,39 +439,15 @@ pub(crate) fn compile_layout_scene_with_typography(
                 let badge_index = reading_rank_of.get(panel_counter).copied().unwrap_or(panel_counter);
                 let badge = badge_override.clone().or_else(|| layout.spec.panel_badges.badge_for(badge_index));
                 let suppression = suppressions.get(panel_counter).copied().unwrap_or_default();
-                let cache_key = (graph_sheet_id, suppression_key(suppression));
-                let cache_idx = if let Some(&existing) = graph_cache.get(&cache_key) {
-                    existing
-                } else {
-                    let entry = match doc.graph_sheet(graph_sheet_id) {
-                        Some(gs) => {
-                            let effective = if visual_vocab.is_empty() {
-                                std::borrow::Cow::Borrowed(gs)
-                            } else {
-                                std::borrow::Cow::Owned(apply_layout_visual_vocabulary(gs, doc, &visual_vocab))
-                            };
-                            match crate::compile_graph_internal(
-                                effective.as_ref(),
-                                doc,
-                                &crate::CompileOptions::default(),
-                                typography,
-                                suppression,
-                                true,
-                            ) {
-                                Ok(compiled) => CompiledGraphEntry { scene: Some(compiled), warning: None },
-                                Err(e) => CompiledGraphEntry { scene: None, warning: Some(("panel_compile_error", e.to_string())) },
-                            }
-                        }
-                        None => CompiledGraphEntry {
-                            scene: None,
-                            warning: Some(("missing_layout_graph", format!("referenced graph sheet '{graph_sheet_id}' not found"))),
-                        },
-                    };
-                    let idx = compiled_graphs.len();
-                    compiled_graphs.push(entry);
-                    graph_cache.insert(cache_key, idx);
-                    idx
-                };
+                let cache_idx = compile_or_fetch_layout_graph(
+                    graph_sheet_id,
+                    suppression,
+                    doc,
+                    &visual_vocab,
+                    typography,
+                    &mut compiled_graphs,
+                    &mut graph_cache,
+                );
                 if let Some(entry) = compiled_graphs.get(cache_idx)
                     && let Some((code, message)) = &entry.warning
                 {
@@ -462,35 +514,7 @@ pub(crate) fn compile_layout_scene_with_typography(
                 )?;
             }
             LayoutPaintOrder::Other(LayoutItem::TextCallout { markdown, bounds_pt, font_size_pt, .. }) => {
-                let expanded = resolve_graph_text(markdown, doc, None);
-                let (align, explicit_size, body) = curvebook_text::parse_text_box_directives(&expanded);
-                let bounds = RectPt::from(*bounds_pt);
-                let base_fs = if font_size_pt.is_finite() && *font_size_pt > 0.0 { *font_size_pt } else { 10.0 };
-                let fs = explicit_size.unwrap_or(base_fs);
-                let line_h = fs * 1.3;
-                let rich_lines = parse_multiline_markup(body);
-                check_layout_primitive_budget(
-                    scene.primitives.len().saturating_add(extra_table_work),
-                    rich_lines.len().saturating_add(2),
-                    "layout text callout",
-                )?;
-                let (anchor_x, anchor) = match align {
-                    curvebook_text::TextBoxAlign::Left => (bounds.x, TextAnchor::Start),
-                    curvebook_text::TextBoxAlign::Center => (bounds.x + bounds.width * 0.5, TextAnchor::Middle),
-                    curvebook_text::TextBoxAlign::Right => (bounds.x + bounds.width, TextAnchor::End),
-                };
-                scene.primitives.push(ScenePrimitive::PushClip { rect: bounds });
-                for (line_idx, rich) in rich_lines.into_iter().enumerate() {
-                    scene.primitives.push(ScenePrimitive::Text(PositionedText {
-                        rich,
-                        anchor_pt: PointPt::new(anchor_x, bounds.y + fs + (line_idx as f64) * line_h),
-                        anchor,
-                        font_size_pt: fs,
-                        rotation_deg: 0.0,
-                        color: Rgba8::BLACK,
-                    }));
-                }
-                scene.primitives.push(ScenePrimitive::PopClip);
+                emit_layout_text_callout(&mut scene, doc, markdown, *bounds_pt, *font_size_pt, extra_table_work)?;
             }
             LayoutPaintOrder::Other(LayoutItem::EmbeddedImage { asset_id, bounds_pt, rotation_deg, crop, border, badge_override, .. }) => {
                 check_layout_primitive_budget(scene.primitives.len().saturating_add(extra_table_work), 3, "layout embedded image")?;

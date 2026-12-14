@@ -402,17 +402,23 @@ fn fit_right_gutter_legend(
 }
 
 /// Decide whether an automatic legend fits in the right gutter or should reserve a bottom band.
-#[allow(clippy::too_many_arguments)]
+/// Canvas geometry passed to [`auto_legend_reserve`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LegendReserveCanvas {
+    pub canvas_w_pt: f64,
+    pub canvas_h_pt: f64,
+    pub has_y2: bool,
+}
+
 pub(crate) fn auto_legend_reserve<'a>(
     legend: &LegendSpec,
     labels: impl IntoIterator<Item = &'a str>,
     doc: &ProjectDocument,
     info_id: Option<&SheetId>,
-    canvas_w_pt: f64,
-    canvas_h_pt: f64,
-    has_y2: bool,
+    canvas: LegendReserveCanvas,
     typography: &ExportTypography,
 ) -> Option<AutoLegendReserve> {
+    let LegendReserveCanvas { canvas_w_pt, canvas_h_pt, has_y2 } = canvas;
     if !legend.visible || legend.position_pt.is_some() {
         return None;
     }
@@ -819,7 +825,11 @@ fn render_one_annotation(
             render_textbox_annotation(RectPt::from(*bounds_pt), markdown, *bordered, doc, info_id, style, scene);
         }
         GraphAnnotation::LineOrArrow { start_pt, end_pt, arrowhead, dash, color, width_pt } => {
-            render_line_or_arrow_annotation(*start_pt, *end_pt, *arrowhead, *dash, *color, *width_pt, style, scene);
+            render_line_or_arrow_annotation(
+                &LineOrArrowParams { start_pt: *start_pt, end_pt: *end_pt, arrowhead: *arrowhead, dash: *dash, color: *color, width_pt: *width_pt },
+                style,
+                scene,
+            );
         }
         GraphAnnotation::Shape { kind, bounds_pt, stroke_color, stroke_width_pt, dash, fill_color } => {
             render_shape_annotation(*kind, RectPt::from(*bounds_pt), *stroke_color, *stroke_width_pt, *dash, *fill_color, scene);
@@ -1005,17 +1015,17 @@ pub fn draw_arrow(
     primitives.push(ScenePrimitive::Path { path: head, fill: Some(FillPaint::solid(color)), stroke: None, clip });
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_line_or_arrow_annotation(
+struct LineOrArrowParams {
     start_pt: (f64, f64),
     end_pt: (f64, f64),
     arrowhead: bool,
     dash: LineDashStyle,
     color: Rgba8,
     width_pt: Option<f64>,
-    style: &crate::ResolvedFigureStyle,
-    scene: &mut ChartScene,
-) {
+}
+
+fn render_line_or_arrow_annotation(params: &LineOrArrowParams, style: &crate::ResolvedFigureStyle, scene: &mut ChartScene) {
+    let LineOrArrowParams { start_pt, end_pt, arrowhead, dash, color, width_pt } = *params;
     if !start_pt.0.is_finite() || !start_pt.1.is_finite() || !end_pt.0.is_finite() || !end_pt.1.is_finite() {
         scene.warnings.push(ChartWarning::new("non_finite_annotation", "skipped LineOrArrow annotation with non-finite coordinates"));
         return;

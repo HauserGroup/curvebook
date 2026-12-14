@@ -2,6 +2,14 @@
 //! pinned row-title geometry, block-edge navigation, rectangular quick statistics, and
 //! TSV clipboard / command-intent emitters.
 
+mod clipboard;
+mod quick_stats;
+
+use crate::{finite_non_neg, finite_or_zero};
+use clipboard::{build_exclude_box_intent, format_cell_display, validate_tsv_clipboard};
+pub use clipboard::{format_cell_tsv_token, format_grid_tsv, format_selection_tsv, parse_tsv_clipboard};
+pub use quick_stats::SelectionQuickStats;
+
 use curvebook_math::SafeClamp;
 #[cfg(test)]
 use std::cmp::Ordering;
@@ -13,7 +21,6 @@ use curvebook_doc::{
 };
 #[cfg(test)]
 use curvebook_doc::{MAX_DATA_SETS, MAX_ROWS};
-use curvebook_math::sum::SummaryMoments;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -265,156 +272,7 @@ impl fmt::Display for GridToolError {
 impl std::error::Error for GridToolError {}
 
 /// Live summary statistics displayed in the status bar for the active cell selection.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
-pub struct SelectionQuickStats {
-    pub selected_cells: usize,
-    pub numeric_count: usize,
-    pub excluded_count: usize,
-    pub sum: Option<f64>,
-    pub mean: Option<f64>,
-    pub sd: Option<f64>,
-    #[serde(default)]
-    pub sem: Option<f64>,
-    #[serde(default)]
-    pub median: Option<f64>,
-    pub min: Option<f64>,
-    pub max: Option<f64>,
-}
 
-impl SelectionQuickStats {
-    /// Compute non-destructive summary statistics across inclusive rectangular range `[a, b]` on `sheet`,
-    /// skipping excluded, empty, non-numeric, and non-finite cells without sorting `NaN`s.
-    #[must_use]
-    pub fn from_data_sheet(sheet: &DataSheet, a: GridCellCoord, b: GridCellCoord) -> Self {
-        let Some((start_row, end_row, start_flat, end_flat)) = normalized_flat_rect(sheet, a, b) else {
-            return Self::default();
-        };
-
-        let mut selected_cells = 0usize;
-        let mut excluded_count = 0usize;
-        let flat_cols: Vec<(usize, usize)> = (start_flat..=end_flat).filter_map(|fc| GridToolState::flat_col_to_coord(sheet, fc)).collect();
-        let estimated_cells = (end_row - start_row + 1).saturating_mul(flat_cols.len()).min(65_536);
-        let mut values = Vec::with_capacity(estimated_cells);
-        let mut min: Option<f64> = None;
-        let mut max: Option<f64> = None;
-
-        for row in start_row..=end_row {
-            for &(col, subcol) in &flat_cols {
-                selected_cells += 1;
-                let Some(cell) = sheet.cell(CellCoord::new(row, col, subcol)) else {
-                    continue;
-                };
-                if cell.excluded {
-                    excluded_count += 1;
-                    continue;
-                }
-                if let CellValue::Number(v) = cell.value
-                    && v.is_finite()
-                {
-                    min = Some(match min {
-                        Some(cur) if cur.total_cmp(&v).is_le() => cur,
-                        _ => v,
-                    });
-                    max = Some(match max {
-                        Some(cur) if cur.total_cmp(&v).is_ge() => cur,
-                        _ => v,
-                    });
-                    values.push(v);
-                }
-            }
-        }
-
-        Self::from_finite_values(selected_cells, excluded_count, &mut values, min, max)
-    }
-
-    /// Compute non-destructive summary statistics across an arbitrary (possibly discontiguous)
-    /// slice of `coords` on `sheet` in a single pass, skipping excluded, empty, non-numeric, and
-    /// non-finite cells.
-    #[must_use]
-    pub fn from_coords(sheet: &DataSheet, coords: &[GridCellCoord]) -> Self {
-        let mut selected_cells = 0usize;
-        let mut excluded_count = 0usize;
-        let mut values = Vec::with_capacity(coords.len().min(65_536));
-        let mut min: Option<f64> = None;
-        let mut max: Option<f64> = None;
-
-        for &coord in coords {
-            selected_cells += 1;
-            let Some(cell) = sheet.cell(CellCoord::from(coord)) else {
-                continue;
-            };
-            if cell.excluded {
-                excluded_count += 1;
-                continue;
-            }
-            if let CellValue::Number(v) = cell.value
-                && v.is_finite()
-            {
-                min = Some(match min {
-                    Some(cur) if cur.total_cmp(&v).is_le() => cur,
-                    _ => v,
-                });
-                max = Some(match max {
-                    Some(cur) if cur.total_cmp(&v).is_ge() => cur,
-                    _ => v,
-                });
-                values.push(v);
-            }
-        }
-
-        Self::from_finite_values(selected_cells, excluded_count, &mut values, min, max)
-    }
-
-    fn from_finite_values(selected_cells: usize, excluded_count: usize, values: &mut [f64], min: Option<f64>, max: Option<f64>) -> Self {
-        if values.is_empty() {
-            return Self {
-                selected_cells,
-                numeric_count: 0,
-                excluded_count,
-                sum: None,
-                mean: None,
-                sd: None,
-                sem: None,
-                median: None,
-                min: None,
-                max: None,
-            };
-        }
-
-        let numeric_count = values.len();
-        let (sum, mean, sd, sem) = match SummaryMoments::from_slice(values) {
-            Ok(moments) => {
-                let sd = moments.sample_sd().ok().filter(|v| v.is_finite());
-                let sem = moments.sem().ok().filter(|v| v.is_finite());
-                (Some(moments.sum), Some(moments.mean), sd, sem)
-            }
-            Err(_) => (None, None, None, None),
-        };
-
-        let median = compute_median_in_place(values);
-
-        Self { selected_cells, numeric_count, excluded_count, sum, mean, sd, sem, median, min, max }
-    }
-}
-
-fn compute_median_in_place(values: &mut [f64]) -> Option<f64> {
-    let n = values.len();
-    if n == 0 {
-        return None;
-    }
-    let half = n / 2;
-    let (left, mid_ref, _) = values.select_nth_unstable_by(half, f64::total_cmp);
-    let hi = *mid_ref;
-    if n % 2 == 1 {
-        return Some(hi);
-    }
-    let lo = left.iter().copied().max_by(f64::total_cmp)?;
-    let diff = hi - lo;
-    let mid = if diff.is_finite() { lo + 0.5 * diff } else { 0.5 * lo + 0.5 * hi };
-    mid.is_finite().then_some(mid)
-}
-
-/// Interactive state machine for spreadsheet selection, inline cell editing, and viewport scrolling.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GridToolState {
     pub anchor: Option<GridCellCoord>,
@@ -1024,239 +882,7 @@ impl GridToolState {
     }
 }
 
-fn build_exclude_box_intent(sheet_id: &SheetId, start: GridCellCoord, end: GridCellCoord, excluded: bool) -> ToolCommandIntent {
-    ToolCommandIntent::new(
-        "table.excludeCells",
-        json!({
-            "sheet_id": sheet_id.as_str(),
-            "row": start.row,
-            "col": start.col,
-            "subcol": start.subcol,
-            "range": {
-                "start": { "row": start.row, "col": start.col, "subcol": start.subcol },
-                "end": { "row": end.row, "col": end.col, "subcol": end.subcol },
-            },
-            "excluded": excluded,
-        }),
-    )
-}
-
-/// Format a single [`Cell`] into its TSV token string, normalizing `-0.0` and marking exclusions with `*`.
-#[must_use]
-pub fn format_cell_tsv_token(cell: &Cell, decimal_separator: char) -> String {
-    let base = format_cell_display(cell, decimal_separator);
-    let with_excl = if cell.excluded && !base.is_empty() { format!("{base}*") } else { base };
-    if with_excl.contains(['\t', '\n', '\r', '"']) {
-        let escaped = with_excl.replace('"', "\"\"");
-        format!("\"{escaped}\"")
-    } else {
-        with_excl
-    }
-}
-
-/// Format an arbitrary 2D cell grid into deterministic TSV clipboard text.
-#[must_use]
-pub fn format_grid_tsv(grid: &[Vec<Cell>], decimal_separator: char) -> String {
-    let mut out = String::new();
-    for (r_idx, row) in grid.iter().enumerate() {
-        if r_idx > 0 {
-            out.push('\n');
-        }
-        for (c_idx, cell) in row.iter().enumerate() {
-            if c_idx > 0 {
-                out.push('\t');
-            }
-            out.push_str(&format_cell_tsv_token(cell, decimal_separator));
-        }
-    }
-    out
-}
-
-/// Format rectangular selection `[a, b]` on `sheet` into TSV clipboard text.
-#[must_use]
-pub fn format_selection_tsv(sheet: &DataSheet, a: GridCellCoord, b: GridCellCoord, decimal_separator: char) -> String {
-    let Some((start_row, end_row, start_flat, end_flat)) = normalized_flat_rect(sheet, a, b) else {
-        return String::new();
-    };
-    let coords: Vec<(usize, usize)> = (start_flat..=end_flat).filter_map(|fc| GridToolState::flat_col_to_coord(sheet, fc)).collect();
-    let mut out = String::new();
-    for (r_idx, row) in (start_row..=end_row).enumerate() {
-        if r_idx > 0 {
-            out.push('\n');
-        }
-        for (c_idx, &(col, subcol)) in coords.iter().enumerate() {
-            if c_idx > 0 {
-                out.push('\t');
-            }
-            if let Some(cell) = sheet.cell(CellCoord::new(row, col, subcol)) {
-                out.push_str(&format_cell_tsv_token(cell, decimal_separator));
-            }
-        }
-    }
-    out
-}
-
-fn strip_clipboard_bom_and_trailing_newline(raw: &str) -> &str {
-    let cleaned = raw.strip_prefix('\u{feff}').unwrap_or(raw);
-    cleaned.strip_suffix("\r\n").or_else(|| cleaned.strip_suffix('\n')).or_else(|| cleaned.strip_suffix('\r')).unwrap_or(cleaned)
-}
-
-fn validate_tsv_clipboard(raw: &str) -> Result<(), GridToolError> {
-    if raw.len() > MAX_CLIPBOARD_BYTES {
-        return Err(GridToolError::ClipboardBytesTooLarge { byte_len: raw.len(), max_bytes: MAX_CLIPBOARD_BYTES });
-    }
-    let trimmed_end = strip_clipboard_bom_and_trailing_newline(raw);
-    if trimmed_end.is_empty() {
-        return Err(GridToolError::EmptyClipboard);
-    }
-    let mut cell_count = 0usize;
-    let mut at_field_start = true;
-    let mut in_quotes = false;
-    let mut chars = trimmed_end.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if in_quotes {
-            if ch == '"' {
-                if chars.peek() == Some(&'"') {
-                    let _ = chars.next();
-                } else {
-                    in_quotes = false;
-                }
-            }
-            continue;
-        }
-        match ch {
-            '"' if at_field_start => {
-                in_quotes = true;
-                at_field_start = false;
-            }
-            '\t' | '\n' => {
-                cell_count = cell_count.saturating_add(1);
-                if cell_count > MAX_CLIPBOARD_CELLS {
-                    return Err(GridToolError::ClipboardTooLarge { cell_count, max: MAX_CLIPBOARD_CELLS });
-                }
-                at_field_start = true;
-            }
-            '\r' => {
-                if chars.peek() == Some(&'\n') {
-                    let _ = chars.next();
-                }
-                cell_count = cell_count.saturating_add(1);
-                if cell_count > MAX_CLIPBOARD_CELLS {
-                    return Err(GridToolError::ClipboardTooLarge { cell_count, max: MAX_CLIPBOARD_CELLS });
-                }
-                at_field_start = true;
-            }
-            _ => {
-                at_field_start = false;
-            }
-        }
-    }
-    cell_count = cell_count.saturating_add(1);
-    if cell_count > MAX_CLIPBOARD_CELLS {
-        return Err(GridToolError::ClipboardTooLarge { cell_count, max: MAX_CLIPBOARD_CELLS });
-    }
-    Ok(())
-}
-
-/// Parse TSV clipboard text (supporting RFC-4180 quotes, CRLF/CR/LF, regional decimals,
-/// thousands grouping, ragged rows, and `*` exclusions).
-pub fn parse_tsv_clipboard(raw: &str, decimal_separator: char, parse_asterisk_exclusions: bool) -> Result<Vec<Vec<Cell>>, GridToolError> {
-    if raw.len() > MAX_CLIPBOARD_BYTES {
-        return Err(GridToolError::ClipboardBytesTooLarge { byte_len: raw.len(), max_bytes: MAX_CLIPBOARD_BYTES });
-    }
-    let trimmed_end = strip_clipboard_bom_and_trailing_newline(raw);
-    if trimmed_end.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let raw_rows = split_tsv_records(trimmed_end, MAX_CLIPBOARD_CELLS)?;
-    let (inferred_dec, inferred_thousands) =
-        curvebook_doc::infer_number_separators(raw_rows.iter().take(32).flat_map(|row| row.iter().map(String::as_str)), '\t');
-    let thousands = if inferred_dec == decimal_separator { inferred_thousands } else { None };
-    let rows = raw_rows
-        .into_iter()
-        .map(|raw_row| {
-            raw_row
-                .into_iter()
-                .map(|tok| Cell::parse_import_token_with_thousands(&tok, decimal_separator, thousands, parse_asterisk_exclusions))
-                .collect()
-        })
-        .collect();
-    Ok(rows)
-}
-
-fn push_bounded_cell(current_row: &mut Vec<String>, field: &mut String, cell_count: &mut usize, max_cells: usize) -> Result<(), GridToolError> {
-    let next_count = cell_count.saturating_add(1);
-    if next_count > max_cells {
-        return Err(GridToolError::ClipboardTooLarge { cell_count: next_count, max: max_cells });
-    }
-    *cell_count = next_count;
-    current_row.push(std::mem::take(field));
-    Ok(())
-}
-
-fn split_tsv_records(input: &str, max_cells: usize) -> Result<Vec<Vec<String>>, GridToolError> {
-    let mut rows = Vec::new();
-    let mut current_row = Vec::new();
-    let mut field = String::new();
-    let mut cell_count = 0usize;
-    let mut in_quotes = false;
-    let mut chars = input.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        if in_quotes {
-            if ch == '"' {
-                if chars.peek() == Some(&'"') {
-                    let _ = chars.next();
-                    field.push('"');
-                } else {
-                    in_quotes = false;
-                }
-            } else {
-                field.push(ch);
-            }
-            continue;
-        }
-
-        match ch {
-            '"' if field.is_empty() => in_quotes = true,
-            '\t' => {
-                push_bounded_cell(&mut current_row, &mut field, &mut cell_count, max_cells)?;
-            }
-            '\r' => {
-                if chars.peek() == Some(&'\n') {
-                    let _ = chars.next();
-                }
-                push_bounded_cell(&mut current_row, &mut field, &mut cell_count, max_cells)?;
-                rows.push(std::mem::take(&mut current_row));
-            }
-            '\n' => {
-                push_bounded_cell(&mut current_row, &mut field, &mut cell_count, max_cells)?;
-                rows.push(std::mem::take(&mut current_row));
-            }
-            other => field.push(other),
-        }
-    }
-
-    push_bounded_cell(&mut current_row, &mut field, &mut cell_count, max_cells)?;
-    rows.push(current_row);
-    Ok(rows)
-}
-
-fn format_cell_display(cell: &Cell, decimal_separator: char) -> String {
-    match &cell.value {
-        CellValue::Empty => String::new(),
-        CellValue::Number(v) if v.is_finite() => {
-            let clean = if *v == 0.0 { 0.0 } else { *v };
-            let s = format!("{clean}");
-            if decimal_separator == ',' { s.replace('.', ",") } else { s }
-        }
-        CellValue::Number(_) => String::new(),
-        CellValue::Text(s) => s.clone(),
-    }
-}
-
-fn normalized_flat_rect(sheet: &DataSheet, a: GridCellCoord, b: GridCellCoord) -> Option<(usize, usize, usize, usize)> {
+pub(super) fn normalized_flat_rect(sheet: &DataSheet, a: GridCellCoord, b: GridCellCoord) -> Option<(usize, usize, usize, usize)> {
     let row_count = sheet.archetype.row_count();
     let flat_count = GridToolState::sheet_total_flat_cols(sheet);
     if row_count == 0 || flat_count == 0 {
@@ -1590,14 +1216,6 @@ fn is_flat_cell_populated(sheet: &DataSheet, row: usize, flat_col: usize) -> boo
         return false;
     };
     sheet.cell(CellCoord::new(row, col, subcol)).is_some_and(|c| !c.is_empty())
-}
-
-fn finite_non_neg(v: f64) -> f64 {
-    if v.is_finite() && v > 0.0 { v } else { 0.0 }
-}
-
-fn finite_or_zero(v: f64) -> f64 {
-    if v.is_finite() { v } else { 0.0 }
 }
 
 #[cfg(test)]

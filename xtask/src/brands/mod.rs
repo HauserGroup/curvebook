@@ -288,7 +288,7 @@ pub(crate) fn mask_attributed_upstream_url<'a>(path: &str, text: &'a str, allow_
 
 fn strip_prism_format_module_leaf(path: &str) -> Option<&str> {
     let leaf = path.strip_prefix("crates/format/src/prism/")?;
-    let leaf = leaf.strip_prefix("export/").unwrap_or(leaf);
+    let leaf = leaf.strip_prefix("export/").or_else(|| leaf.strip_prefix("analyses/")).unwrap_or(leaf);
     (!leaf.is_empty() && !leaf.contains('/') && leaf.ends_with(".rs") && leaf != ".rs").then_some(leaf)
 }
 

@@ -1,11 +1,20 @@
 //! Graph and layout canvas interaction state machines emitting declarative engine command intents.
 
-use curvebook_chart::equation_box::resolve_model_equation_hit_bounds;
-use curvebook_chart::scales::{AxisOrientation, ResolvedAxis};
-use curvebook_chart::{ChartScene, ChartWarning, PointPt, RectPt};
+mod hit_test;
+mod viewport;
+
+pub use hit_test::{
+    CategorySlotBound, axis_break_positions_pt, hit_test_category_slot, hit_test_graph, hit_test_layout, hit_test_scene, resolve_category_slots,
+};
+use hit_test::{layout_item_bounds, set_layout_item_bounds};
+pub use viewport::{
+    JournalWidthPreset, NavigatorDragState, PanZoomInertiaState, PhysicalUnit, RulerTick, build_ruler_ticks, compute_edge_scroll_delta,
+};
+use viewport::{compute_fit_zoom_and_pan, sanitized_zoom};
+
+use curvebook_chart::{ChartScene, PointPt, RectPt};
 use curvebook_doc::{
-    AxisSpec, BracketLabelMode, BracketStyle, DataSheet, GraphAnnotation, GraphKind, GraphSheet, GraphSpec, GroupedArrangement, GroupedTable,
-    LayoutItem, LayoutSpec, PairwiseBracketSpec, ProjectDocument, RectPt as DocRectPt, SheetFolderKind, SheetId, TableArchetype,
+    AxisSpec, BracketLabelMode, BracketStyle, GraphAnnotation, GraphSheet, GraphSpec, LayoutSpec, PairwiseBracketSpec, ProjectDocument, SheetId,
 };
 use curvebook_math::SafeClamp;
 use curvebook_palette::{LineDashStyle, Rgba8};
@@ -258,25 +267,9 @@ impl CanvasToolState {
 
     /// Fit a scene of `scene_size_pt` centered inside `viewport_size_px` with uniform padding.
     pub fn fit_scene(&mut self, scene_size_pt: PointPt, viewport_size_px: PointPt, padding_px: f64) {
-        if !scene_size_pt.x.is_finite()
-            || !scene_size_pt.y.is_finite()
-            || !viewport_size_px.x.is_finite()
-            || !viewport_size_px.y.is_finite()
-            || scene_size_pt.x <= 0.0
-            || scene_size_pt.y <= 0.0
-            || viewport_size_px.x <= 0.0
-            || viewport_size_px.y <= 0.0
-            || !padding_px.is_finite()
+        if let Some((fit_zoom, pan_x, pan_y)) =
+            compute_fit_zoom_and_pan([scene_size_pt.x, scene_size_pt.y], [viewport_size_px.x, viewport_size_px.y], padding_px)
         {
-            return;
-        }
-        let pad = padding_px.max(0.0);
-        let avail_w = (viewport_size_px.x - pad * 2.0).max(1.0);
-        let avail_h = (viewport_size_px.y - pad * 2.0).max(1.0);
-        let fit_zoom = (avail_w / scene_size_pt.x).min(avail_h / scene_size_pt.y).clamp_or_lo(MIN_ZOOM, MAX_ZOOM);
-        let pan_x = (viewport_size_px.x - scene_size_pt.x * fit_zoom) * 0.5;
-        let pan_y = (viewport_size_px.y - scene_size_pt.y * fit_zoom) * 0.5;
-        if fit_zoom.is_finite() && pan_x.is_finite() && pan_y.is_finite() {
             self.zoom = fit_zoom;
             self.pan_pt = PointPt::new(pan_x, pan_y);
         }
@@ -401,7 +394,7 @@ impl CanvasToolState {
             }
             CanvasToolMode::Bracket => None,
             CanvasToolMode::TextCallout | CanvasToolMode::Callout => {
-                let bounds = normalized_rect_from_drag(start, end_pt, DEFAULT_CALLOUT_WIDTH_PT, DEFAULT_CALLOUT_HEIGHT_PT);
+                let bounds = normalized_rect_from_drag(start, end_pt, DEFAULT_CALLOUT_WIDTH_PT, DEFAULT_CALLOUT_HEIGHT_PT)?;
                 Some(build_add_text_callout_intent(sheet_id, bounds, "Callout", true))
             }
             CanvasToolMode::ArrowCallout => {
@@ -571,290 +564,6 @@ pub fn build_set_layout_spec_intent(sheet_id: &SheetId, spec: &LayoutSpec) -> To
     ToolCommandIntent::new("layout.setSpec", json!({ "sheet_id": sheet_id.as_str(), "spec": spec_val }))
 }
 
-/// Hit-test basic plot geometry (`PlotArea`, X/Y axes, and endpoints) in a `ChartScene`.
-#[must_use]
-pub fn hit_test_scene(scene: &ChartScene, pt: PointPt, tolerance_pt: f64) -> Option<CanvasHitTarget> {
-    hit_test_plot_axes(scene.plot_rect_pt, false, pt, tolerance_pt.max(1.0))
-        .or_else(|| rect_contains_with_margin(scene.plot_rect_pt, pt, 0.0).then_some(CanvasHitTarget::PlotArea))
-}
-
-/// Hit-test annotations, axis breaks, axes/endpoints, and plot interior on a graph scene + spec.
-#[must_use]
-pub fn hit_test_graph(scene: &ChartScene, spec: &GraphSpec, pt: PointPt, tolerance_pt: f64) -> Option<CanvasHitTarget> {
-    let tol = tolerance_pt.max(1.0);
-    for (idx, ann) in spec.annotations.iter().enumerate().rev() {
-        if hit_test_annotation(scene, ann, pt, tol) {
-            return Some(match ann {
-                GraphAnnotation::EmbeddedResultTable { .. } => CanvasHitTarget::EmbeddedTable { index: idx },
-                _ => CanvasHitTarget::Annotation { index: idx },
-            });
-        }
-    }
-    if let Some(hit) = hit_test_axis_breaks(scene.plot_rect_pt, &spec.x_axis, &spec.y_axis, spec.y2_axis.as_ref(), pt, tol) {
-        return Some(hit);
-    }
-    if let Some(hit) = hit_test_plot_axes(scene.plot_rect_pt, spec.y2_axis.is_some(), pt, tol) {
-        return Some(hit);
-    }
-    rect_contains_with_margin(scene.plot_rect_pt, pt, 0.0).then_some(CanvasHitTarget::PlotArea)
-}
-
-/// Hit-test panel boxes, resize handles, and live tables on a `LayoutSpec`.
-#[must_use]
-pub fn hit_test_layout(layout: &LayoutSpec, pt: PointPt, tolerance_pt: f64) -> Option<CanvasHitTarget> {
-    let tol = tolerance_pt.max(1.0);
-    for (idx, item) in layout.items.iter().enumerate().rev() {
-        let bounds: RectPt = layout_item_bounds(item).into();
-        if let Some(corner) = hit_test_resize_handles(bounds, pt, tol) {
-            return Some(CanvasHitTarget::PanelResizeHandle { index: idx, corner });
-        }
-        if rect_contains_with_margin(bounds, pt, 0.0) {
-            return Some(match item {
-                LayoutItem::LiveTable { .. } => CanvasHitTarget::EmbeddedTable { index: idx },
-                LayoutItem::LiveGraph { .. } | LayoutItem::TextCallout { .. } | LayoutItem::EmbeddedImage { .. } => {
-                    CanvasHitTarget::LayoutPanel { index: idx }
-                }
-            });
-        }
-    }
-    None
-}
-
-/// Compute screen-space axis break boundary X or Y coordinates inside `plot_rect`.
-#[must_use]
-pub fn axis_break_positions_pt(plot_rect: RectPt, kind: AxisKind, axis: &AxisSpec) -> Vec<f64> {
-    if axis.segments.len() <= 1 {
-        return Vec::new();
-    }
-    let span = match kind {
-        AxisKind::X => plot_rect.width,
-        AxisKind::Y | AxisKind::Y2 => plot_rect.height,
-    };
-    let origin = match kind {
-        AxisKind::X => plot_rect.x,
-        AxisKind::Y | AxisKind::Y2 => plot_rect.bottom(),
-    };
-    let dir = match kind {
-        AxisKind::X => 1.0,
-        AxisKind::Y | AxisKind::Y2 => -1.0,
-    };
-
-    let gap = axis.gap_width_pt.max(0.0);
-    let break_count = axis.segments.len().saturating_sub(1);
-    let total_gap = gap * (break_count as f64);
-    let usable_span = (span - total_gap).max(0.0);
-    let total_share: f64 = axis.segments.iter().map(|seg| seg.length_share.max(0.0)).sum();
-    if total_share <= 0.0 {
-        return Vec::new();
-    }
-
-    let mut boundaries = Vec::with_capacity(break_count);
-    let mut cursor = 0.0;
-    for (idx, seg) in axis.segments.iter().enumerate() {
-        if idx > 0 {
-            boundaries.push(origin + dir * (cursor + gap * 0.5));
-            cursor += gap;
-        }
-        cursor += usable_span * (seg.length_share.max(0.0) / total_share);
-    }
-    boundaries
-}
-
-fn sanitized_zoom(zoom: f64) -> f64 {
-    if zoom.is_finite() && zoom > 0.0 { zoom.clamp_or_lo(MIN_ZOOM, MAX_ZOOM) } else { 1.0 }
-}
-
-/// Resolved horizontal category slot bounds in scene coordinates (`pt`) for bracket placement.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CategorySlotBound {
-    pub group_index: usize,
-    pub x_min_pt: f64,
-    pub x_max_pt: f64,
-    pub center_pt: f64,
-}
-
-/// Resolve compiled horizontal category slot bounds for `graph` within `scene`.
-#[must_use]
-pub fn resolve_category_slots(scene: &ChartScene, graph: &GraphSheet, doc: &ProjectDocument) -> Vec<CategorySlotBound> {
-    if scene.plot_rect_pt.width <= 0.0 || scene.plot_rect_pt.height <= 0.0 {
-        return Vec::new();
-    }
-    let Some(data_sheet) = curvebook_chart::resolve_data_sheet_or_upstream(doc, &graph.spec.primary_source_sheet_id) else {
-        return Vec::new();
-    };
-    let Some(CategoryDataSlots { domain_bounds, slots: data_slots }) = category_data_slots(&graph.spec, data_sheet) else {
-        return Vec::new();
-    };
-    let mut warnings: Vec<ChartWarning> = Vec::new();
-    let x_axis = ResolvedAxis::resolve(&graph.spec.x_axis, AxisOrientation::Horizontal, scene.plot_rect_pt, Some(domain_bounds), &mut warnings);
-    let mut out = Vec::with_capacity(data_slots.len());
-    for (group_index, left_val, right_val) in data_slots {
-        let Some(left_m) = x_axis.map_value(left_val) else {
-            continue;
-        };
-        let Some(right_m) = x_axis.map_value(right_val) else {
-            continue;
-        };
-        if left_m.segment_index != right_m.segment_index {
-            let mid_val = 0.5 * (left_val + right_val);
-            if let Some(mid_m) = x_axis.map_value(mid_val) {
-                out.push(CategorySlotBound { group_index, x_min_pt: mid_m.coord_pt, x_max_pt: mid_m.coord_pt, center_pt: mid_m.coord_pt });
-            }
-            continue;
-        }
-        let x_min_pt = left_m.coord_pt.min(right_m.coord_pt);
-        let x_max_pt = left_m.coord_pt.max(right_m.coord_pt);
-        out.push(CategorySlotBound { group_index, x_min_pt, x_max_pt, center_pt: 0.5 * (x_min_pt + x_max_pt) });
-    }
-    out
-}
-
-/// Hit-test a scene point `pt` against resolved category slots (`resolve_category_slots`).
-#[must_use]
-pub fn hit_test_category_slot(slots: &[CategorySlotBound], scene: &ChartScene, pt: PointPt) -> Option<usize> {
-    if slots.is_empty() || !pt.x.is_finite() || !pt.y.is_finite() {
-        return None;
-    }
-    if pt.y < scene.plot_rect_pt.y || pt.y > scene.plot_rect_pt.bottom() + 24.0 {
-        return None;
-    }
-    if pt.x < scene.plot_rect_pt.x || pt.x > scene.plot_rect_pt.right() {
-        return None;
-    }
-    slots
-        .iter()
-        .filter(|slot| pt.x >= slot.x_min_pt - 1e-6 && pt.x <= slot.x_max_pt + 1e-6)
-        .min_by(|a, b| (pt.x - a.center_pt).abs().total_cmp(&(pt.x - b.center_pt).abs()))
-        .map(|slot| slot.group_index)
-}
-
-struct CategoryDataSlots {
-    domain_bounds: (f64, f64),
-    slots: Vec<(usize, f64, f64)>,
-}
-
-/// Safe upper bound on materialized category hit-test slots so large grouped/column tables
-/// cannot trigger integer overflow or multi-gigabyte allocations during canvas hit-testing.
-const MAX_CATEGORY_HIT_TEST_SLOTS: usize = 65_536;
-
-fn checked_slot_count(nrows: usize, ncols: usize) -> Option<usize> {
-    let total = nrows.checked_mul(ncols)?;
-    (total <= MAX_CATEGORY_HIT_TEST_SLOTS).then_some(total)
-}
-
-fn category_data_slots(spec: &GraphSpec, sheet: &DataSheet) -> Option<CategoryDataSlots> {
-    match (spec.kind, &sheet.archetype) {
-        (GraphKind::Column, TableArchetype::Column(col)) => {
-            let slots = linear_column_slots(spec, col.data_sets.len())?;
-            let count = slots.len().max(1) as f64;
-            Some(CategoryDataSlots { domain_bounds: (0.0, count), slots })
-        }
-        (GraphKind::Column, TableArchetype::Nested(nested)) => {
-            let slots = linear_column_slots(spec, nested.groups.len())?;
-            let count = slots.len().max(1) as f64;
-            Some(CategoryDataSlots { domain_bounds: (0.0, count), slots })
-        }
-        (GraphKind::Grouped, TableArchetype::Grouped(grouped)) => grouped_category_slots(spec.grouped_arrangement, grouped),
-        _ => None,
-    }
-}
-
-fn linear_column_slots(spec: &GraphSpec, fallback_count: usize) -> Option<Vec<(usize, f64, f64)>> {
-    if spec.series.is_empty() {
-        if fallback_count > MAX_CATEGORY_HIT_TEST_SLOTS {
-            return None;
-        }
-        Some((0..fallback_count).map(|idx| (idx, idx as f64, idx as f64 + 1.0)).collect())
-    } else {
-        if spec.series.len() > MAX_CATEGORY_HIT_TEST_SLOTS {
-            return None;
-        }
-        Some(spec.series.iter().enumerate().map(|(pos, s)| (s.data_set_index, pos as f64, pos as f64 + 1.0)).collect())
-    }
-}
-
-fn grouped_category_slots(arrangement: GroupedArrangement, grouped: &GroupedTable) -> Option<CategoryDataSlots> {
-    let nrows = grouped.row_count();
-    let ncols = grouped.data_sets.len();
-    if nrows == 0 || ncols == 0 {
-        return None;
-    }
-    if arrangement == GroupedArrangement::Separated {
-        let cap = checked_slot_count(nrows, ncols)?;
-        let total_span = (ncols as f64) * (nrows as f64) + (ncols.saturating_sub(1) as f64) * 0.9;
-        let mut slots = Vec::with_capacity(cap);
-        for c in 0..ncols {
-            for r in 0..nrows {
-                let cx = (c as f64) * (nrows as f64 + 0.9) + (r as f64) + 0.5;
-                let idx = c.checked_mul(nrows)?.checked_add(r)?;
-                slots.push((idx, cx - 0.5, cx + 0.5));
-            }
-        }
-        return Some(CategoryDataSlots { domain_bounds: (0.0, total_span.max(1.0)), slots });
-    }
-
-    let (centers, step, dmin, dmax) = match arrangement {
-        GroupedArrangement::Interleaved => {
-            let _ = checked_slot_count(nrows, ncols)?;
-            grouped_row_centers(grouped, nrows)
-        }
-        GroupedArrangement::Stacked | GroupedArrangement::Superimposed => {
-            if nrows > MAX_CATEGORY_HIT_TEST_SLOTS {
-                return None;
-            }
-            grouped_row_centers(grouped, nrows)
-        }
-        GroupedArrangement::Separated => return None,
-    };
-    let mut slots = Vec::new();
-    match arrangement {
-        GroupedArrangement::Interleaved => {
-            let cap = checked_slot_count(nrows, ncols)?;
-            let cluster_w = step * 0.76;
-            let slot_w = cluster_w / ncols as f64;
-            slots.reserve(cap);
-            for (r, &cx) in centers.iter().enumerate() {
-                for c in 0..ncols {
-                    let slot_cx = cx - 0.5 * cluster_w + (c as f64 + 0.5) * slot_w;
-                    let idx = r.checked_mul(ncols)?.checked_add(c)?;
-                    slots.push((idx, slot_cx - 0.5 * slot_w, slot_cx + 0.5 * slot_w));
-                }
-            }
-        }
-        GroupedArrangement::Stacked | GroupedArrangement::Superimposed => {
-            slots.reserve(nrows);
-            for (r, &cx) in centers.iter().enumerate() {
-                slots.push((r, cx - 0.5 * step, cx + 0.5 * step));
-            }
-        }
-        GroupedArrangement::Separated => {}
-    }
-    Some(CategoryDataSlots { domain_bounds: (dmin, dmax), slots })
-}
-
-fn grouped_row_centers(grouped: &GroupedTable, nrows: usize) -> (Vec<f64>, f64, f64, f64) {
-    if let Some(spacing) = &grouped.row_numeric_spacing
-        && let Some(prefix) = spacing.get(..nrows)
-        && let Some(vals) = prefix.iter().map(|opt| opt.filter(|v| v.is_finite())).collect::<Option<Vec<f64>>>()
-    {
-        let mut min_step = f64::INFINITY;
-        for pair in vals.windows(2) {
-            if let [a, b] = pair {
-                let diff = (b - a).abs();
-                if diff > 1e-9 && diff < min_step {
-                    min_step = diff;
-                }
-            }
-        }
-        let step = if min_step.is_finite() { min_step } else { 1.0 };
-        let min_v = vals.iter().copied().fold(f64::INFINITY, f64::min);
-        let max_v = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        return (vals, step, min_v - 0.5 * step, max_v + 0.5 * step);
-    }
-    let centers: Vec<f64> = (0..nrows).map(|r| r as f64 + 0.5).collect();
-    (centers, 1.0, 0.0, nrows as f64)
-}
-
 fn resolve_bracket_group_pair(first: &BracketAnchor, second: &BracketAnchor) -> Option<(usize, usize)> {
     match (first.group_index, second.group_index) {
         (Some(a), Some(b)) if a != b => Some((a.min(b), a.max(b))),
@@ -862,14 +571,18 @@ fn resolve_bracket_group_pair(first: &BracketAnchor, second: &BracketAnchor) -> 
     }
 }
 
-fn normalized_rect_from_drag(start: PointPt, end: PointPt, fallback_w: f64, fallback_h: f64) -> RectPt {
+fn normalized_rect_from_drag(start: PointPt, end: PointPt, fallback_w: f64, fallback_h: f64) -> Option<RectPt> {
+    if !start.x.is_finite() || !start.y.is_finite() || !end.x.is_finite() || !end.y.is_finite() || !fallback_w.is_finite() || !fallback_h.is_finite()
+    {
+        return None;
+    }
     let x = start.x.min(end.x);
     let y = start.y.min(end.y);
     let raw_w = (end.x - start.x).abs();
     let raw_h = (end.y - start.y).abs();
     let width = if raw_w < 8.0 { fallback_w } else { raw_w };
     let height = if raw_h < 8.0 { fallback_h } else { raw_h };
-    RectPt::new(x, y, width, height)
+    (x.is_finite() && y.is_finite() && width.is_finite() && height.is_finite()).then_some(RectPt::new(x, y, width, height))
 }
 
 fn adjust_axis_segment_share(axis: &mut AxisSpec, segment_index: usize, new_share: f64, new_gap_pt: Option<f64>) -> bool {
@@ -900,646 +613,29 @@ fn adjust_axis_segment_share(axis: &mut AxisSpec, segment_index: usize, new_shar
     true
 }
 
-fn hit_test_axis_breaks(
-    plot_rect: RectPt,
-    x_axis: &AxisSpec,
-    y_axis: &AxisSpec,
-    y2_axis: Option<&AxisSpec>,
-    pt: PointPt,
-    tol: f64,
-) -> Option<CanvasHitTarget> {
-    for (idx, pos_x) in axis_break_positions_pt(plot_rect, AxisKind::X, x_axis).into_iter().enumerate() {
-        if (pt.x - pos_x).abs() <= tol && (pt.y - plot_rect.bottom()).abs() <= tol * 1.5 {
-            return Some(CanvasHitTarget::AxisBreak { kind: AxisKind::X, segment_index: idx + 1 });
-        }
-    }
-    for (idx, pos_y) in axis_break_positions_pt(plot_rect, AxisKind::Y, y_axis).into_iter().enumerate() {
-        if (pt.y - pos_y).abs() <= tol && (pt.x - plot_rect.x).abs() <= tol * 1.5 {
-            return Some(CanvasHitTarget::AxisBreak { kind: AxisKind::Y, segment_index: idx + 1 });
-        }
-    }
-    if let Some(y2) = y2_axis {
-        for (idx, pos_y) in axis_break_positions_pt(plot_rect, AxisKind::Y2, y2).into_iter().enumerate() {
-            if (pt.y - pos_y).abs() <= tol && (pt.x - plot_rect.right()).abs() <= tol * 1.5 {
-                return Some(CanvasHitTarget::AxisBreak { kind: AxisKind::Y2, segment_index: idx + 1 });
-            }
-        }
-    }
-    None
-}
-
-fn hit_test_plot_axes(plot_rect: RectPt, has_y2: bool, pt: PointPt, tol: f64) -> Option<CanvasHitTarget> {
-    let endpoints = [
-        (PointPt::new(plot_rect.x, plot_rect.bottom()), AxisKind::X, AxisEndpointKind::Min),
-        (PointPt::new(plot_rect.x, plot_rect.y), AxisKind::Y, AxisEndpointKind::Max),
-    ];
-    for (anchor, kind, end) in endpoints {
-        if distance(pt, anchor) <= tol * 1.5 {
-            return Some(CanvasHitTarget::AxisEndpoint { kind, end });
-        }
-    }
-    let bottom_right = PointPt::new(plot_rect.right(), plot_rect.bottom());
-    if distance(pt, bottom_right) <= tol * 1.5 {
-        if has_y2 && (plot_rect.bottom() - pt.y) > (plot_rect.right() - pt.x).max(0.0) {
-            return Some(CanvasHitTarget::AxisEndpoint { kind: AxisKind::Y2, end: AxisEndpointKind::Min });
-        }
-        return Some(CanvasHitTarget::AxisEndpoint { kind: AxisKind::X, end: AxisEndpointKind::Max });
-    }
-    if has_y2 && distance(pt, PointPt::new(plot_rect.right(), plot_rect.y)) <= tol * 1.5 {
-        return Some(CanvasHitTarget::AxisEndpoint { kind: AxisKind::Y2, end: AxisEndpointKind::Max });
-    }
-
-    if point_to_segment_distance(pt, PointPt::new(plot_rect.x, plot_rect.bottom()), PointPt::new(plot_rect.right(), plot_rect.bottom())) <= tol {
-        return Some(CanvasHitTarget::Axis { kind: AxisKind::X });
-    }
-    if point_to_segment_distance(pt, PointPt::new(plot_rect.x, plot_rect.y), PointPt::new(plot_rect.x, plot_rect.bottom())) <= tol {
-        return Some(CanvasHitTarget::Axis { kind: AxisKind::Y });
-    }
-    if has_y2
-        && point_to_segment_distance(pt, PointPt::new(plot_rect.right(), plot_rect.y), PointPt::new(plot_rect.right(), plot_rect.bottom())) <= tol
-    {
-        return Some(CanvasHitTarget::Axis { kind: AxisKind::Y2 });
-    }
-    None
-}
-
-fn hit_test_annotation(scene: &ChartScene, annotation: &GraphAnnotation, pt: PointPt, tol: f64) -> bool {
-    match annotation {
-        GraphAnnotation::TextBox { bounds_pt, .. }
-        | GraphAnnotation::EmbeddedResultTable { bounds_pt, .. }
-        | GraphAnnotation::Shape { bounds_pt, .. }
-        | GraphAnnotation::EmbeddedImage { bounds_pt, .. } => rect_contains_with_margin((*bounds_pt).into(), pt, tol),
-        GraphAnnotation::ModelEquation { bounds_pt, font_size_pt, bordered, .. } => {
-            resolve_model_equation_hit_bounds(scene, *bounds_pt, *font_size_pt, *bordered)
-                .is_some_and(|rect| rect_contains_with_margin(rect, pt, tol))
-        }
-        GraphAnnotation::LineOrArrow { start_pt, end_pt, .. } => {
-            point_to_segment_distance(pt, PointPt::new(start_pt.0, start_pt.1), PointPt::new(end_pt.0, end_pt.1)) <= tol
-        }
-    }
-}
-
-fn hit_test_resize_handles(bounds: RectPt, pt: PointPt, tol: f64) -> Option<ResizeHandleCorner> {
-    crate::bbox::hit_handle(bounds, pt, tol)
-}
-
-fn layout_item_bounds(item: &LayoutItem) -> DocRectPt {
-    match item {
-        LayoutItem::LiveGraph { bounds_pt, .. }
-        | LayoutItem::LiveTable { bounds_pt, .. }
-        | LayoutItem::TextCallout { bounds_pt, .. }
-        | LayoutItem::EmbeddedImage { bounds_pt, .. } => *bounds_pt,
-    }
-}
-
-fn set_layout_item_bounds(item: &mut LayoutItem, next: DocRectPt) {
-    match item {
-        LayoutItem::LiveGraph { bounds_pt, .. }
-        | LayoutItem::LiveTable { bounds_pt, .. }
-        | LayoutItem::TextCallout { bounds_pt, .. }
-        | LayoutItem::EmbeddedImage { bounds_pt, .. } => *bounds_pt = next,
-    }
-}
-
-fn rect_contains_with_margin(rect: RectPt, pt: PointPt, margin: f64) -> bool {
-    pt.x >= rect.x - margin && pt.x <= rect.right() + margin && pt.y >= rect.y - margin && pt.y <= rect.bottom() + margin
-}
-
-fn distance(a: PointPt, b: PointPt) -> f64 {
-    (a.x - b.x).hypot(a.y - b.y)
-}
-
-fn point_to_segment_distance(pt: PointPt, a: PointPt, b: PointPt) -> f64 {
-    let abx = b.x - a.x;
-    let aby = b.y - a.y;
-    let len_sq = abx * abx + aby * aby;
-    if len_sq <= f64::EPSILON {
-        return distance(pt, a);
-    }
-    let t = (((pt.x - a.x) * abx + (pt.y - a.y) * aby) / len_sq).clamp_or_lo(0.0, 1.0);
-    let proj = PointPt::new(a.x + t * abx, a.y + t * aby);
-    distance(pt, proj)
-}
-
-/// Compute a clamped viewport pan delta `(dx_px, dy_px)` when dragging near the edge of `viewport`.
-///
-/// Dragging near the right/bottom edge yields negative pan deltas (shifting content left/up to reveal
-/// more right/bottom canvas); dragging near the left/top edge yields positive pan deltas. Velocity
-/// ramps linearly across `edge_zone_px` up to `max_step_px` and is clamped so `current_pan_px + delta`
-/// stays within `[-max_pan_abs_px, max_pan_abs_px]`.
-#[must_use]
-pub fn compute_edge_scroll_delta(
-    viewport: RectPt,
-    pointer_px: PointPt,
-    current_pan_px: [f64; 2],
-    edge_zone_px: f64,
-    max_step_px: f64,
-    max_pan_abs_px: f64,
-) -> [f64; 2] {
-    if !viewport.x.is_finite()
-        || !viewport.y.is_finite()
-        || !viewport.width.is_finite()
-        || !viewport.height.is_finite()
-        || viewport.width <= 0.0
-        || viewport.height <= 0.0
-        || !pointer_px.x.is_finite()
-        || !pointer_px.y.is_finite()
-        || !current_pan_px[0].is_finite()
-        || !current_pan_px[1].is_finite()
-        || !edge_zone_px.is_finite()
-        || edge_zone_px <= 0.0
-        || !max_step_px.is_finite()
-        || max_step_px <= 0.0
-        || !max_pan_abs_px.is_finite()
-        || max_pan_abs_px <= 0.0
-    {
-        return [0.0, 0.0];
-    }
-
-    let axis_step = |pos: f64, min_edge: f64, max_edge: f64, cur_pan: f64| -> f64 {
-        let raw = if pos < min_edge + edge_zone_px {
-            let depth = ((min_edge + edge_zone_px) - pos).clamp_or_lo(0.0, edge_zone_px);
-            max_step_px * (depth / edge_zone_px)
-        } else if pos > max_edge - edge_zone_px {
-            let depth = (pos - (max_edge - edge_zone_px)).clamp_or_lo(0.0, edge_zone_px);
-            -max_step_px * (depth / edge_zone_px)
-        } else {
-            0.0
-        };
-        let clamped_pan = (cur_pan + raw).clamp_or_lo(-max_pan_abs_px, max_pan_abs_px);
-        let delta = (clamped_pan - cur_pan).clamp_or_lo(-max_step_px, max_step_px);
-        if delta.abs() < 1e-9 { 0.0 } else { delta }
-    };
-
-    [
-        axis_step(pointer_px.x, viewport.x, viewport.right(), current_pan_px[0]),
-        axis_step(pointer_px.y, viewport.y, viewport.bottom(), current_pan_px[1]),
-    ]
-}
-
-const fn default_inertia_zoom() -> f64 {
-    1.0
-}
-
-const fn default_pan_friction() -> f64 {
-    DEFAULT_PAN_FRICTION_PER_SEC
-}
-
-fn finite_or_zero(value: f64) -> f64 {
-    if value.is_finite() { value } else { 0.0 }
-}
-
-fn finite_non_neg(value: f64) -> f64 {
-    if value.is_finite() && value > 0.0 { value } else { 0.0 }
-}
-
-fn sanitized_inertia_zoom(zoom: f64) -> f64 {
-    if zoom.is_finite() && zoom > 0.0 { zoom.clamp_or_lo(MIN_ZOOM, MAX_ZOOM) } else { 1.0 }
-}
-
-/// Smooth trackpad pinch-to-zoom and exponential inertial pan state (`L4`).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct PanZoomInertiaState {
-    #[serde(default = "default_inertia_zoom")]
-    pub zoom: f64,
-    #[serde(default)]
-    pub pan_pt: [f64; 2],
-    #[serde(default)]
-    pub vel_pt_per_sec: [f64; 2],
-    #[serde(default = "default_pan_friction")]
-    pub friction_per_sec: f64,
-}
-
-impl Default for PanZoomInertiaState {
-    fn default() -> Self {
-        Self { zoom: 1.0, pan_pt: [0.0, 0.0], vel_pt_per_sec: [0.0, 0.0], friction_per_sec: DEFAULT_PAN_FRICTION_PER_SEC }
-    }
-}
-
-impl PanZoomInertiaState {
-    /// Scale `zoom` multiplicatively within `[MIN_ZOOM, MAX_ZOOM]` while keeping `anchor_view_pt` stationary.
-    pub fn apply_pinch_zoom(&mut self, factor: f64, anchor_view_pt: [f64; 2]) {
-        if !factor.is_finite() || factor <= 0.0 || !anchor_view_pt[0].is_finite() || !anchor_view_pt[1].is_finite() {
-            return;
-        }
-        let old_zoom = sanitized_inertia_zoom(self.zoom);
-        let next_zoom = (old_zoom * factor).clamp_or_lo(MIN_ZOOM, MAX_ZOOM);
-        let pan_x = finite_or_zero(self.pan_pt[0]);
-        let pan_y = finite_or_zero(self.pan_pt[1]);
-        if (next_zoom - old_zoom) == 0.0 {
-            self.zoom = next_zoom;
-            self.pan_pt = [pan_x, pan_y];
-            return;
-        }
-        let content_x = (anchor_view_pt[0] - pan_x) / old_zoom;
-        let content_y = (anchor_view_pt[1] - pan_y) / old_zoom;
-        let next_pan_x = anchor_view_pt[0] - content_x * next_zoom;
-        let next_pan_y = anchor_view_pt[1] - content_y * next_zoom;
-        if next_pan_x.is_finite() && next_pan_y.is_finite() {
-            self.zoom = next_zoom;
-            self.pan_pt = [next_pan_x, next_pan_y];
-        }
-    }
-
-    /// Apply a trackpad pan delta `(dx_pt, dy_pt)` over `dt_sec`, updating pan and smoothing velocity.
-    pub fn apply_pan_delta(&mut self, delta_pt: [f64; 2], dt_sec: f64) {
-        if !delta_pt[0].is_finite() || !delta_pt[1].is_finite() || !dt_sec.is_finite() || dt_sec < 0.0 {
-            return;
-        }
-        let next_pan_x = finite_or_zero(self.pan_pt[0]) + delta_pt[0];
-        let next_pan_y = finite_or_zero(self.pan_pt[1]) + delta_pt[1];
-        if next_pan_x.is_finite() && next_pan_y.is_finite() {
-            self.pan_pt = [next_pan_x, next_pan_y];
-        }
-        if dt_sec == 0.0 {
-            return;
-        }
-        let effective_dt = dt_sec.max(MIN_PAN_DT_SEC);
-        let inst_vx = delta_pt[0] / effective_dt;
-        let inst_vy = delta_pt[1] / effective_dt;
-        if !inst_vx.is_finite() || !inst_vy.is_finite() {
-            return;
-        }
-        let alpha = (1.0 - (-dt_sec * PAN_VELOCITY_SMOOTHING_RATE).exp()).clamp_or_lo(0.25, 1.0);
-        let prev_vx = finite_or_zero(self.vel_pt_per_sec[0]);
-        let prev_vy = finite_or_zero(self.vel_pt_per_sec[1]);
-        let next_vx = prev_vx + (inst_vx - prev_vx) * alpha;
-        let next_vy = prev_vy + (inst_vy - prev_vy) * alpha;
-        if next_vx.is_finite() && next_vy.is_finite() {
-            self.vel_pt_per_sec = [next_vx, next_vy];
-        }
-    }
-
-    /// Advance inertial coasting by `dt_sec`, decaying exponentially until speed drops below `0.5 pt/s`.
-    /// Returns `true` while still moving and `false` once snapped cleanly to zero velocity.
-    pub fn step_inertia(&mut self, dt_sec: f64) -> bool {
-        let vx = finite_or_zero(self.vel_pt_per_sec[0]);
-        let vy = finite_or_zero(self.vel_pt_per_sec[1]);
-        let pan_x = finite_or_zero(self.pan_pt[0]);
-        let pan_y = finite_or_zero(self.pan_pt[1]);
-        self.pan_pt = [pan_x, pan_y];
-
-        if !dt_sec.is_finite() || dt_sec <= 0.0 {
-            let speed = vx.hypot(vy);
-            if !speed.is_finite() || speed < INERTIA_STOP_SPEED_PT_PER_SEC {
-                self.vel_pt_per_sec = [0.0, 0.0];
-            } else {
-                self.vel_pt_per_sec = [vx, vy];
-            }
-            return false;
-        }
-
-        let start_speed = vx.hypot(vy);
-        if !start_speed.is_finite() || start_speed < INERTIA_STOP_SPEED_PT_PER_SEC {
-            self.vel_pt_per_sec = [0.0, 0.0];
-            return false;
-        }
-
-        let friction = if self.friction_per_sec.is_finite() && self.friction_per_sec > 0.0 {
-            self.friction_per_sec.max(1e-3)
-        } else {
-            DEFAULT_PAN_FRICTION_PER_SEC
-        };
-        let decay = (-friction * dt_sec).exp();
-        let disp_scale = -((-friction * dt_sec).exp_m1()) / friction;
-        let next_pan_x = pan_x + vx * disp_scale;
-        let next_pan_y = pan_y + vy * disp_scale;
-        if next_pan_x.is_finite() && next_pan_y.is_finite() {
-            self.pan_pt = [next_pan_x, next_pan_y];
-        }
-
-        let next_vx = vx * decay;
-        let next_vy = vy * decay;
-        let next_speed = next_vx.hypot(next_vy);
-        if !next_speed.is_finite() || next_speed < INERTIA_STOP_SPEED_PT_PER_SEC {
-            self.vel_pt_per_sec = [0.0, 0.0];
-            false
-        } else {
-            self.vel_pt_per_sec = [next_vx, next_vy];
-            true
-        }
-    }
-
-    /// Fit `content_size_pt` centered inside `viewport_size_pt`, clearing residual velocity.
-    pub fn zoom_to_fit(&mut self, content_size_pt: [f64; 2], viewport_size_pt: [f64; 2]) {
-        let [cw, ch] = content_size_pt;
-        let [vw, vh] = viewport_size_pt;
-        if !cw.is_finite() || !ch.is_finite() || !vw.is_finite() || !vh.is_finite() || cw <= 0.0 || ch <= 0.0 || vw <= 0.0 || vh <= 0.0 {
-            return;
-        }
-        let fit_zoom = (vw / cw).min(vh / ch).clamp_or_lo(MIN_ZOOM, MAX_ZOOM);
-        if !fit_zoom.is_finite() || fit_zoom <= 0.0 {
-            return;
-        }
-        let pan_x = (vw - cw * fit_zoom) * 0.5;
-        let pan_y = (vh - ch * fit_zoom) * 0.5;
-        if pan_x.is_finite() && pan_y.is_finite() {
-            self.zoom = fit_zoom;
-            self.pan_pt = [pan_x, pan_y];
-            self.vel_pt_per_sec = [0.0, 0.0];
-        }
-    }
-
-    /// Update zoom from a percentage (`100.0` = `1.0x`), clamped to `[MIN_ZOOM, MAX_ZOOM]`.
-    pub fn set_zoom_percent(&mut self, pct: f64) {
-        if !pct.is_finite() || pct <= 0.0 {
-            return;
-        }
-        self.zoom = (pct / 100.0).clamp_or_lo(MIN_ZOOM, MAX_ZOOM);
-    }
-
-    /// Transform a view-space point into content-space points.
-    #[must_use]
-    pub fn view_to_content(&self, view_pt: [f64; 2]) -> [f64; 2] {
-        let zoom = sanitized_inertia_zoom(self.zoom);
-        [(view_pt[0] - finite_or_zero(self.pan_pt[0])) / zoom, (view_pt[1] - finite_or_zero(self.pan_pt[1])) / zoom]
-    }
-
-    /// Transform a content-space point into view-space points.
-    #[must_use]
-    pub fn content_to_view(&self, content_pt: [f64; 2]) -> [f64; 2] {
-        let zoom = sanitized_inertia_zoom(self.zoom);
-        [content_pt[0] * zoom + finite_or_zero(self.pan_pt[0]), content_pt[1] * zoom + finite_or_zero(self.pan_pt[1])]
-    }
-}
-
-/// Physical measurement unit used by page layout rulers (`L4`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-pub enum PhysicalUnit {
-    #[default]
-    Millimeters,
-    Inches,
-    Points,
-}
-
-impl PhysicalUnit {
-    /// Exact typographic points per physical unit (`1 in = 72 pt`, `1 mm = 72.0 / 25.4 pt`).
-    #[must_use]
-    pub const fn pt_per_unit(self) -> f64 {
-        match self {
-            Self::Millimeters => PT_PER_MM,
-            Self::Inches => PT_PER_INCH,
-            Self::Points => 1.0,
-        }
-    }
-
-    /// Convert `value` in this physical unit into typographic points (`0.0` on non-finite input).
-    #[must_use]
-    pub fn to_points(self, value: f64) -> f64 {
-        if value.is_finite() { value * self.pt_per_unit() } else { 0.0 }
-    }
-
-    /// Convert typographic `points` into this physical unit (`0.0` on non-finite input).
-    #[must_use]
-    pub fn from_points(self, points: f64) -> f64 {
-        if points.is_finite() { points / self.pt_per_unit() } else { 0.0 }
-    }
-}
-
-/// Standard journal figure-width and page presets in points (`L4`).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub enum JournalWidthPreset {
-    SingleColumn85Mm,
-    OneHalfColumn114Mm,
-    DoubleColumn174Mm,
-    LetterHalf,
-    CustomPt(f64, f64),
-}
-
-impl JournalWidthPreset {
-    /// Return `(width_pt, height_pt)` in exact typographic points (`1 in = 72 pt`, `1 mm = 72.0 / 25.4 pt`).
-    #[must_use]
-    pub fn size_pt(self) -> (f64, f64) {
-        match self {
-            Self::SingleColumn85Mm => (85.0 * PT_PER_MM, 85.0 * PT_PER_MM),
-            Self::OneHalfColumn114Mm => (114.0 * PT_PER_MM, 90.0 * PT_PER_MM),
-            Self::DoubleColumn174Mm => (174.0 * PT_PER_MM, 120.0 * PT_PER_MM),
-            Self::LetterHalf => (5.5 * PT_PER_INCH, 8.5 * PT_PER_INCH),
-            Self::CustomPt(w, h) => (finite_non_neg(w), finite_non_neg(h)),
-        }
-    }
-}
-
-/// Single tick entry produced by [`build_ruler_ticks`] for a horizontal or vertical page ruler.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct RulerTick {
-    pub pos_pt: f64,
-    pub view_px: f64,
-    pub major: bool,
-    pub label: Option<String>,
-}
-
-/// Build zoom-adaptive ruler ticks across `[0, doc_span_pt]` in `unit`, preventing overlapping labels
-/// and capping against zero, non-finite, or oversized inputs.
-#[must_use]
-pub fn build_ruler_ticks(unit: PhysicalUnit, doc_span_pt: f64, zoom: f64, pan_pt: f64, px_per_pt: f64) -> Vec<RulerTick> {
-    if !doc_span_pt.is_finite()
-        || doc_span_pt <= 0.0
-        || !zoom.is_finite()
-        || zoom <= 0.0
-        || !pan_pt.is_finite()
-        || !px_per_pt.is_finite()
-        || px_per_pt <= 0.0
-    {
-        return Vec::new();
-    }
-
-    let span_pt = doc_span_pt.min(MAX_RULER_SPAN_PT);
-    let pt_per_unit = unit.pt_per_unit();
-    let px_per_unit = pt_per_unit * zoom * px_per_pt;
-    if !px_per_unit.is_finite() || px_per_unit <= 0.0 {
-        return Vec::new();
-    }
-
-    let span_units = span_pt / pt_per_unit;
-    let min_major_for_zoom = MIN_MAJOR_TICK_PX / px_per_unit;
-    #[allow(clippy::cast_precision_loss)]
-    let min_major_for_cap = span_units / (MAX_RULER_MAJOR_TICKS as f64);
-    let min_major_units = min_major_for_zoom.max(min_major_for_cap);
-    if !min_major_units.is_finite() || min_major_units <= 0.0 {
-        return Vec::new();
-    }
-
-    let (major_step_units, subdivisions) = select_ruler_step(unit, min_major_units, px_per_unit);
-    let minor_step_units = major_step_units / f64::from(subdivisions);
-    let decimals = step_decimal_places(major_step_units);
-
-    let max_steps_f = (span_units / minor_step_units).floor();
-    if !max_steps_f.is_finite() || max_steps_f < 0.0 {
-        return Vec::new();
-    }
-    #[allow(clippy::cast_possible_truncation)]
-    let cap_u32 = MAX_RULER_TICKS.saturating_sub(1) as u32;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let max_steps = if max_steps_f >= f64::from(cap_u32) { cap_u32 } else { max_steps_f as u32 };
-
-    let mut ticks = Vec::with_capacity((max_steps as usize).saturating_add(1).min(MAX_RULER_TICKS));
-    for step_idx in 0..=max_steps {
-        let is_major = step_idx % subdivisions == 0;
-        let value_units = f64::from(step_idx) * minor_step_units;
-        let pos_pt = value_units * pt_per_unit;
-        if pos_pt > span_pt * (1.0 + 1e-9) {
-            break;
-        }
-        let view_px = (pos_pt * zoom + pan_pt) * px_per_pt;
-        if !view_px.is_finite() {
-            break;
-        }
-        let label = is_major.then(|| format_tick_label(value_units, decimals));
-        ticks.push(RulerTick { pos_pt: pos_pt.min(span_pt), view_px, major: is_major, label });
-    }
-    ticks
-}
-
-fn select_ruler_step(unit: PhysicalUnit, min_major_units: f64, px_per_unit: f64) -> (f64, u32) {
-    let (major_step, mut subdivisions) = match unit {
-        PhysicalUnit::Inches if min_major_units < 1.0 - 1e-9 => select_binary_inch_step(min_major_units),
-        PhysicalUnit::Inches => select_decimal_step(min_major_units, true),
-        PhysicalUnit::Millimeters | PhysicalUnit::Points => select_decimal_step(min_major_units, false),
-    };
-    while subdivisions > 1 && (major_step / f64::from(subdivisions)) * px_per_unit < MIN_MINOR_TICK_PX {
-        subdivisions = match subdivisions {
-            5 | 4 => 2,
-            _ => 1,
-        };
-    }
-    (major_step, subdivisions)
-}
-
-fn select_binary_inch_step(min_major_units: f64) -> (f64, u32) {
-    const INCH_STEPS: &[(f64, u32)] = &[(0.015_625, 2), (0.031_25, 2), (0.062_5, 4), (0.125, 4), (0.25, 4), (0.5, 4), (1.0, 4)];
-    for &(step, subs) in INCH_STEPS {
-        if step >= min_major_units * (1.0 - 1e-9) {
-            return (step, subs);
-        }
-    }
-    (1.0, 4)
-}
-
-fn select_decimal_step(min_major_units: f64, quarter_ones: bool) -> (f64, u32) {
-    if min_major_units > 1e30 {
-        return (min_major_units, 1);
-    }
-    let clamped = min_major_units.clamp_or_lo(1e-6, 1e30);
-    #[allow(clippy::cast_possible_truncation)]
-    let exp = clamped.log10().floor() as i32;
-    let base = 10.0_f64.powi(exp);
-    let ones_subs = if quarter_ones && exp == 0 { 4 } else { 5 };
-    let tens_subs = if quarter_ones && exp == -1 { 4 } else { 5 };
-    let candidates = [(1.0, ones_subs), (2.0, 4), (5.0, 5), (10.0, tens_subs), (20.0, 4), (50.0, 5)];
-    for (mult, subs) in candidates {
-        let step = mult * base;
-        if step >= clamped * (1.0 - 1e-9) {
-            return (step, subs);
-        }
-    }
-    (10.0 * base, 5)
-}
-
-fn step_decimal_places(step: f64) -> usize {
-    if !step.is_finite() || step <= 0.0 || step >= 1.0 - 1e-9 {
-        return 0;
-    }
-    let mut scaled = step;
-    for d in 1..=6 {
-        scaled *= 10.0;
-        if (scaled - scaled.round()).abs() < 1e-6 {
-            return d;
-        }
-    }
-    4
-}
-
-fn format_tick_label(value: f64, decimals: usize) -> String {
-    let clean = if value.abs() < 1e-12 { 0.0 } else { value };
-    if decimals == 0 {
-        return format!("{clean:.0}");
-    }
-    let mut s = format!("{clean:.decimals$}");
-    if s.contains('.') {
-        while s.ends_with('0') {
-            s.pop();
-        }
-        if s.ends_with('.') {
-            s.pop();
-        }
-    }
-    if s == "-0" { String::from("0") } else { s }
-}
-
-/// Drag-and-drop sheet reorder state within a Project Navigator folder (`L4`).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct NavigatorDragState {
-    pub active_drag: Option<(SheetFolderKind, String, usize)>,
-    pub hover_target_index: Option<usize>,
-}
-
-impl NavigatorDragState {
-    /// Start dragging `sheet_id` from `from_index` inside `folder`.
-    pub fn begin_drag(&mut self, folder: SheetFolderKind, sheet_id: impl Into<String>, from_index: usize) {
-        self.active_drag = Some((folder, sheet_id.into(), from_index));
-        self.hover_target_index = None;
-    }
-
-    /// Folder currently being reordered, if any.
-    #[must_use]
-    pub fn active_folder(&self) -> Option<SheetFolderKind> {
-        self.active_drag.as_ref().map(|(folder, _, _)| *folder)
-    }
-
-    /// Sheet identifier currently being dragged, if any.
-    #[must_use]
-    pub fn active_sheet_id(&self) -> Option<&str> {
-        self.active_drag.as_ref().map(|(_, sheet_id, _)| sheet_id.as_str())
-    }
-
-    /// Update the hovered insertion index while a drag is active.
-    pub fn update_hover(&mut self, to_index: usize) {
-        if self.active_drag.is_some() {
-            self.hover_target_index = Some(to_index);
-        }
-    }
-
-    /// Update the hovered insertion index only when `folder` matches the dragged sheet's folder.
-    pub fn update_hover_in_folder(&mut self, folder: SheetFolderKind, to_index: usize) {
-        if let Some((active_folder, _, _)) = &self.active_drag
-            && *active_folder == folder
-        {
-            self.hover_target_index = Some(to_index);
-        }
-    }
-
-    /// Commit an active drag-reorder drop, returning `(folder, sheet_id, from_index, to_index)`
-    /// regardless of whether the captured start index equals `to_index` (so callers can reconcile
-    /// `sheet_id` against the live document).
-    pub fn commit_drop_with_sheet(&mut self) -> Option<(SheetFolderKind, String, usize, usize)> {
-        let (folder, sheet_id, from_index) = self.active_drag.take()?;
-        let to_index = self.hover_target_index.take()?;
-        Some((folder, sheet_id, from_index, to_index))
-    }
-
-    /// Commit an active drag-reorder drop, returning `(folder, from_index, to_index)` when moved.
-    pub fn commit_drop(&mut self) -> Option<(SheetFolderKind, usize, usize)> {
-        let (folder, _sheet_id, from_index) = self.active_drag.take()?;
-        let to_index = self.hover_target_index.take()?;
-        if from_index == to_index {
-            return None;
-        }
-        Some((folder, from_index, to_index))
-    }
-
-    /// Cancel any active drag operation and clear hover state.
-    pub fn cancel(&mut self) {
-        self.active_drag = None;
-        self.hover_target_index = None;
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use curvebook_doc::{AxisSegment, BreakOrnament, ColumnDesignHint, ColumnTable, DataSheet, GraphAxisScale, PageOrientation, TableArchetype};
+    use curvebook_doc::{
+        AxisSegment, BreakOrnament, ColumnDesignHint, ColumnTable, DataSheet, GraphAxisScale, LayoutItem, PageOrientation, RectPt as DocRectPt,
+        TableArchetype,
+    };
 
+    use super::hit_test::{checked_slot_count, grouped_category_slots};
     use super::*;
+
+    #[test]
+    fn end_drag_text_callout_rejects_non_finite_coordinates() {
+        let mut tool = CanvasToolState { mode: CanvasToolMode::TextCallout, ..CanvasToolState::default() };
+        let sheet_id = SheetId::new("g-1");
+        tool.begin_drag(PointPt::new(f64::NAN, 10.0));
+        assert!(tool.end_drag(&sheet_id, PointPt::new(50.0, 40.0)).is_none());
+
+        tool.begin_drag(PointPt::new(10.0, 20.0));
+        assert!(tool.end_drag(&sheet_id, PointPt::new(f64::INFINITY, 40.0)).is_none());
+
+        tool.begin_drag(PointPt::new(10.0, 20.0));
+        assert!(tool.end_drag(&sheet_id, PointPt::new(50.0, 40.0)).is_some());
+    }
 
     fn sample_scene() -> ChartScene {
         ChartScene {
@@ -1889,18 +985,18 @@ mod tests {
     fn gap_04_06_grouped_category_slots_caps_large_and_overflowing_products() {
         use curvebook_doc::{GroupedArrangement, GroupedTable, SubcolumnMode};
 
-        assert_eq!(super::checked_slot_count(usize::MAX, 2), None);
-        assert_eq!(super::checked_slot_count(1_000, 100), None);
-        assert_eq!(super::checked_slot_count(10, 4), Some(40));
+        assert_eq!(checked_slot_count(usize::MAX, 2), None);
+        assert_eq!(checked_slot_count(1_000, 100), None);
+        assert_eq!(checked_slot_count(10, 4), Some(40));
 
         // Construct a valid GroupedTable whose `nrows * ncols` exceeds `MAX_CATEGORY_HIT_TEST_SLOTS`
         // (e.g. 2000 rows x 40 datasets = 80_000 > 65_536) without allocating 80_000 slots.
         let grouped = GroupedTable::new(SubcolumnMode::RawReplicates(1), 40, 2_000).expect("grouped table");
 
-        assert!(super::grouped_category_slots(GroupedArrangement::Separated, &grouped).is_none());
-        assert!(super::grouped_category_slots(GroupedArrangement::Interleaved, &grouped).is_none());
+        assert!(grouped_category_slots(GroupedArrangement::Separated, &grouped).is_none());
+        assert!(grouped_category_slots(GroupedArrangement::Interleaved, &grouped).is_none());
         // Stacked/Superimposed only allocates `nrows = 2000 <= 65_536`, so it succeeds cleanly.
-        let stacked = super::grouped_category_slots(GroupedArrangement::Stacked, &grouped).expect("stacked slots fit cap");
+        let stacked = grouped_category_slots(GroupedArrangement::Stacked, &grouped).expect("stacked slots fit cap");
         assert_eq!(stacked.slots.len(), 2_000);
     }
 }

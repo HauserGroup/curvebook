@@ -2,7 +2,7 @@ use curvebook_doc::TableArchetype;
 
 use super::merge::{collect_overlapping_merge_anchors, expand_merged_cells_with_sparse_limit, find_fast_merge_cells_slice};
 use super::styles::XlsxStyles;
-use super::worksheet::{excel_col_label, parse_worksheet_xml_with_sparse_limit};
+use super::worksheet::{WorksheetParseConfig, WorksheetParser, excel_col_label, parse_worksheet_xml};
 use super::*;
 use crate::zip::ZipWriter;
 
@@ -353,8 +353,20 @@ fn sparse_map_budget_rejects_before_exceeding_cap_and_allows_boundary_overwrites
     xml_ok.push_str(r#"<row r="2"><c r="A2" s="1"><v>43</v></c></row>"#);
     xml_ok.push_str("</sheetData></worksheet>");
     let mut text_bytes = 0_usize;
-    let parsed_ok = parse_worksheet_xml_with_sparse_limit(&xml_ok, "Boundary", &[], &styles, false, None, None, max_bytes, &mut text_bytes)
-        .expect("exact boundary with duplicates must succeed");
+    let parsed_ok = parse_worksheet_xml(
+        &xml_ok,
+        &WorksheetParseConfig {
+            sheet_name: "Boundary",
+            shared_strings: &[],
+            styles: &styles,
+            date_1904: false,
+            parsed_range: None,
+            anchor_range: None,
+            max_sparse_bytes: max_bytes,
+        },
+        &mut text_bytes,
+    )
+    .expect("exact boundary with duplicates must succeed");
     assert_eq!(parsed_ok.cells.len(), cap);
     assert_eq!(parsed_ok.sparse_map_bytes, max_bytes);
     assert_eq!(parsed_ok.cells.get(&(0, 0)), Some(&Cell::number(42.0)));
@@ -367,8 +379,20 @@ fn sparse_map_budget_rejects_before_exceeding_cap_and_allows_boundary_overwrites
     }
     xml_over.push_str("</sheetData></worksheet>");
     let mut text_bytes_over = 0_usize;
-    let err_xml = parse_worksheet_xml_with_sparse_limit(&xml_over, "Hostile", &[], &styles, false, None, None, max_bytes, &mut text_bytes_over)
-        .expect_err("hostile worksheet exceeding sparse cap must fail");
+    let err_xml = parse_worksheet_xml(
+        &xml_over,
+        &WorksheetParseConfig {
+            sheet_name: "Hostile",
+            shared_strings: &[],
+            styles: &styles,
+            date_1904: false,
+            parsed_range: None,
+            anchor_range: None,
+            max_sparse_bytes: max_bytes,
+        },
+        &mut text_bytes_over,
+    )
+    .expect_err("hostile worksheet exceeding sparse cap must fail");
     assert!(
         matches!(err_xml, FormatError::Doc(DocError::TooManyCells { count, max }) if count == cap + 1 && max == cap),
         "unexpected XML error: {err_xml:?}"
@@ -377,9 +401,21 @@ fn sparse_map_budget_rejects_before_exceeding_cap_and_allows_boundary_overwrites
     // Merge expansion must also respect the sparse-map budget before inserting.
     let merge_xml = r#"<?xml version="1.0"?><worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData><mergeCells count="1"><mergeCell ref="A1:A20"/></mergeCells></worksheet>"#;
     let mut merge_text = 0_usize;
-    let mut parsed_merge =
-        parse_worksheet_xml_with_sparse_limit(merge_xml, "Merge", &[], &XlsxStyles::default(), false, None, None, max_bytes, &mut merge_text)
-            .expect("anchor parses within budget");
+    let empty_styles = XlsxStyles::default();
+    let mut parsed_merge = parse_worksheet_xml(
+        merge_xml,
+        &WorksheetParseConfig {
+            sheet_name: "Merge",
+            shared_strings: &[],
+            styles: &empty_styles,
+            date_1904: false,
+            parsed_range: None,
+            anchor_range: None,
+            max_sparse_bytes: max_bytes,
+        },
+        &mut merge_text,
+    )
+    .expect("anchor parses within budget");
     let merge_err = expand_merged_cells_with_sparse_limit(&mut parsed_merge, None, max_bytes, &mut merge_text)
         .expect_err("merge expansion exceeding sparse budget must fail");
     assert!(
@@ -409,16 +445,19 @@ fn small_cell_range_drops_out_of_range_cells_and_preserves_overlapping_merge_anc
     ws_xml.push_str(r#"</sheetData><mergeCells count="2"><mergeCell ref="A6:B6"/><mergeCell ref="C20:D21"/></mergeCells></worksheet>"#);
 
     let mr_a1_b2 = parse_a1_cell_range("A1:B2").expect("A1:B2");
+    let empty_styles = XlsxStyles::default();
     let mut text_bytes = 0_usize;
-    let parsed_small = parse_worksheet_xml_with_sparse_limit(
+    let parsed_small = parse_worksheet_xml(
         &ws_xml,
-        "Big",
-        &[],
-        &XlsxStyles::default(),
-        false,
-        Some(mr_a1_b2),
-        None,
-        4 * ESTIMATED_SPARSE_CELL_BYTES,
+        &WorksheetParseConfig {
+            sheet_name: "Big",
+            shared_strings: &[],
+            styles: &empty_styles,
+            date_1904: false,
+            parsed_range: Some(mr_a1_b2),
+            anchor_range: None,
+            max_sparse_bytes: 4 * ESTIMATED_SPARSE_CELL_BYTES,
+        },
         &mut text_bytes,
     )
     .expect("20k out-of-range cells must not be materialized");
@@ -427,30 +466,34 @@ fn small_cell_range_drops_out_of_range_cells_and_preserves_overlapping_merge_anc
     // Range B6:C7 overlaps merge A6:B6 whose anchor A6 is outside the range.
     let mr_b6_c7 = parse_a1_cell_range("B6:C7").expect("B6:C7");
     let mut tb_no_fill = 0_usize;
-    let parsed_no_fill = parse_worksheet_xml_with_sparse_limit(
+    let parsed_no_fill = parse_worksheet_xml(
         &ws_xml,
-        "Big",
-        &[],
-        &XlsxStyles::default(),
-        false,
-        Some(mr_b6_c7),
-        None,
-        4 * ESTIMATED_SPARSE_CELL_BYTES,
+        &WorksheetParseConfig {
+            sheet_name: "Big",
+            shared_strings: &[],
+            styles: &empty_styles,
+            date_1904: false,
+            parsed_range: Some(mr_b6_c7),
+            anchor_range: None,
+            max_sparse_bytes: 4 * ESTIMATED_SPARSE_CELL_BYTES,
+        },
         &mut tb_no_fill,
     )
     .expect("no-fill range");
     assert_eq!(parsed_no_fill.cells.len(), 0, "anchor A6 must not be materialized when fill_merged_cells is false");
 
     let mut tb_fill = 0_usize;
-    let mut parsed_fill = parse_worksheet_xml_with_sparse_limit(
+    let mut parsed_fill = parse_worksheet_xml(
         &ws_xml,
-        "Big",
-        &[],
-        &XlsxStyles::default(),
-        false,
-        Some(mr_b6_c7),
-        Some(mr_b6_c7),
-        4 * ESTIMATED_SPARSE_CELL_BYTES,
+        &WorksheetParseConfig {
+            sheet_name: "Big",
+            shared_strings: &[],
+            styles: &empty_styles,
+            date_1904: false,
+            parsed_range: Some(mr_b6_c7),
+            anchor_range: Some(mr_b6_c7),
+            max_sparse_bytes: 4 * ESTIMATED_SPARSE_CELL_BYTES,
+        },
         &mut tb_fill,
     )
     .expect("fill range");
@@ -513,26 +556,41 @@ fn xlsx_worksheet_ignores_out_of_range_payload_and_enforces_incremental_text_bud
         r#"<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>ok</t></is></c><c r="B1" t="inlineStr"><is><t>{big}</t></is></c></row></sheetData></worksheet>"#
     );
     let mut used = MAX_IMPORT_TEXT_BYTES - 16;
-    let ws =
-        parse_worksheet_xml_with_sparse_limit(&xml_oor, "S1", &[], &styles, false, mr, None, 64 * 1024, &mut used).expect("out-of-range ignored");
+    let cfg = WorksheetParseConfig {
+        sheet_name: "S1",
+        shared_strings: &[],
+        styles: &styles,
+        date_1904: false,
+        parsed_range: mr,
+        anchor_range: None,
+        max_sparse_bytes: 64 * 1024,
+    };
+    let ws = WorksheetParser::parse(&xml_oor, &cfg, &mut used).expect("out-of-range ignored");
     assert_eq!(ws.cells.len(), 1);
 
     // In-range cell A1 exceeding remaining MAX_IMPORT_TEXT_BYTES must fail immediately during streaming capture.
     let xml_in = format!(r#"<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>{big}</t></is></c></row></sheetData></worksheet>"#);
     let mut used2 = MAX_IMPORT_TEXT_BYTES - 16;
-    assert!(matches!(
-        parse_worksheet_xml_with_sparse_limit(&xml_in, "S1", &[], &styles, false, mr, None, 64 * 1024, &mut used2),
-        Err(FormatError::ZipBomb { .. })
-    ));
+    assert!(matches!(WorksheetParser::parse(&xml_in, &cfg, &mut used2), Err(FormatError::ZipBomb { .. })));
 }
 
 #[test]
 fn xlsx_nested_colon_grouping_and_subcolumn_suffix_stripping_match_csv() {
     let headers = vec![String::from("Control:Rep1"), String::from("Control:Rep2"), String::from("Drug:Rep1"), String::from("Drug:Rep2")];
     let rows = vec![vec![Cell::number(1.0), Cell::number(2.0), Cell::number(3.0), Cell::number(4.0)]];
-    let nested_ds =
-        assemble_datasheet(SheetId::new("n1"), String::from("Nested"), TableKind::Nested, SubcolumnMode::RawReplicates(2), false, &headers, &rows, 4)
-            .expect("assemble nested");
+    let nested_ds = assemble_datasheet(
+        SheetId::new("n1"),
+        String::from("Nested"),
+        AssembleDatasheetSpec {
+            target_kind: TableKind::Nested,
+            subcolumn_mode: SubcolumnMode::RawReplicates(2),
+            has_row_titles: false,
+            raw_col_count: 4,
+        },
+        &headers,
+        &rows,
+    )
+    .expect("assemble nested");
     let TableArchetype::Nested(nested) = &nested_ds.archetype else { panic!("expected Nested") };
     assert_eq!(nested.groups.len(), 2);
     assert_eq!(nested.groups[0].title, "Control");
@@ -541,12 +599,14 @@ fn xlsx_nested_colon_grouping_and_subcolumn_suffix_stripping_match_csv() {
     let grp_ds = assemble_datasheet(
         SheetId::new("g1"),
         String::from("Grouped"),
-        TableKind::Grouped,
-        SubcolumnMode::RawReplicates(2),
-        false,
+        AssembleDatasheetSpec {
+            target_kind: TableKind::Grouped,
+            subcolumn_mode: SubcolumnMode::RawReplicates(2),
+            has_row_titles: false,
+            raw_col_count: 4,
+        },
         &headers,
         &rows,
-        4,
     )
     .expect("assemble grouped");
     let TableArchetype::Grouped(grp) = &grp_ds.archetype else { panic!("expected Grouped") };
