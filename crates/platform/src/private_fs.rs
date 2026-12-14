@@ -385,11 +385,72 @@ pub fn read_private_secret_file(path: &Path, max_bytes: usize) -> Result<Option<
 /// `control-<port>.token` file (`4 KiB`).
 pub const MAX_CONTROL_TOKEN_FILE_BYTES: usize = 4 * 1024;
 
+/// Structured error returned by [`read_control_token_file`].
+#[cfg(feature = "control-auth")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ControlTokenFileError {
+    /// Parent directory failed private-secret ownership or permission verification.
+    UnsafeDirectory { path: PathBuf, source: PlatformError },
+    /// Reading the token file failed due to an I/O, permission, or size-cap error.
+    ReadFailed { path: PathBuf, source: PlatformError },
+    /// Token file does not exist.
+    NotFound { path: PathBuf },
+    /// Token file contents are not valid UTF-8.
+    InvalidUtf8 { path: PathBuf },
+    /// Token file contents failed control-token syntax validation.
+    InvalidToken { path: PathBuf, source: crate::ControlAuthError },
+}
+
+#[cfg(feature = "control-auth")]
+impl std::fmt::Display for ControlTokenFileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnsafeDirectory { path, source } => write!(f, "unsafe --control-token-file `{}`: {source}", path.display()),
+            Self::ReadFailed { path, source } => write!(f, "failed to read --control-token-file `{}`: {source}", path.display()),
+            Self::NotFound { path } => write!(f, "--control-token-file `{}` does not exist", path.display()),
+            Self::InvalidUtf8 { path } => write!(f, "--control-token-file `{}` is not valid UTF-8", path.display()),
+            Self::InvalidToken { path, source } => write!(f, "invalid --control-token-file `{}`: {source}", path.display()),
+        }
+    }
+}
+
+#[cfg(feature = "control-auth")]
+impl std::error::Error for ControlTokenFileError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::UnsafeDirectory { source, .. } | Self::ReadFailed { source, .. } => Some(source),
+            Self::InvalidToken { source, .. } => Some(source),
+            Self::NotFound { .. } | Self::InvalidUtf8 { .. } => None,
+        }
+    }
+}
+
+/// Structured error returned by [`parse_whoami_user_sid_csv`] and [`validate_windows_private_sddl`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WindowsAclError {
+    /// Input string (`whoami` CSV or SDDL) was empty or syntactically malformed.
+    InvalidSyntax { detail: String },
+    /// User SID did not match the expected `S-1-...` format.
+    InvalidSid { detail: String },
+    /// SDDL security descriptor grants access to an untrusted owner or trustee or lacks protection.
+    UntrustedAcl { detail: String },
+}
+
+impl std::fmt::Display for WindowsAclError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidSyntax { detail } | Self::InvalidSid { detail } | Self::UntrustedAcl { detail } => f.write_str(detail),
+        }
+    }
+}
+
+impl std::error::Error for WindowsAclError {}
+
 /// Verify parent directory safety, read a bounded private control token file at `path`,
 /// validate UTF-8 and control-token syntax, and return a [`crate::ControlAuth`].
 ///
 /// # Errors
-/// Returns a descriptive error string when the parent directory or file fails private-secret
+/// Returns [`ControlTokenFileError`] when the parent directory or file fails private-secret
 /// verification, the file does not exist or exceeds [`MAX_CONTROL_TOKEN_FILE_BYTES`], or the
 /// contents are invalid UTF-8 / invalid control-token syntax.
 #[cfg(any(feature = "control-auth", test))]
@@ -398,17 +459,17 @@ fn control_token_parent_dir(path: &Path) -> &Path {
 }
 
 #[cfg(feature = "control-auth")]
-pub fn read_control_token_file(path: &Path) -> Result<crate::ControlAuth, String> {
+pub fn read_control_token_file(path: &Path) -> Result<crate::ControlAuth, ControlTokenFileError> {
     let parent = control_token_parent_dir(path);
     verify_private_secret_dir(parent, "--control-token-file directory", true)
-        .map_err(|err| format!("unsafe --control-token-file `{}`: {err}", path.display()))?;
+        .map_err(|source| ControlTokenFileError::UnsafeDirectory { path: path.to_path_buf(), source })?;
     let Some(buf) = read_private_secret_file(path, MAX_CONTROL_TOKEN_FILE_BYTES)
-        .map_err(|err| format!("failed to read --control-token-file `{}`: {err}", path.display()))?
+        .map_err(|source| ControlTokenFileError::ReadFailed { path: path.to_path_buf(), source })?
     else {
-        return Err(format!("--control-token-file `{}` does not exist", path.display()));
+        return Err(ControlTokenFileError::NotFound { path: path.to_path_buf() });
     };
-    let text = std::str::from_utf8(&buf).map_err(|_| format!("--control-token-file `{}` is not valid UTF-8", path.display()))?;
-    crate::ControlAuth::from_token(text.trim()).map_err(|err| format!("invalid --control-token-file `{}`: {err}", path.display()))
+    let text = std::str::from_utf8(&buf).map_err(|_| ControlTokenFileError::InvalidUtf8 { path: path.to_path_buf() })?;
+    crate::ControlAuth::from_token(text.trim()).map_err(|source| ControlTokenFileError::InvalidToken { path: path.to_path_buf(), source })
 }
 
 /// Parse the current user's Windows SID from `whoami /user /fo csv /nh` stdout.
@@ -416,20 +477,20 @@ pub fn read_control_token_file(path: &Path) -> Result<crate::ControlAuth, String
 /// Compiled on all platforms so it can be unit-tested on non-Windows hosts.
 ///
 /// # Errors
-/// Returns a descriptive error string when `stdout` is empty, malformed CSV, or does not contain
+/// Returns [`WindowsAclError`] when `stdout` is empty, malformed CSV, or does not contain
 /// a valid Windows SID (`S-1-...`).
-pub fn parse_whoami_user_sid_csv(stdout: &str) -> Result<String, String> {
+pub fn parse_whoami_user_sid_csv(stdout: &str) -> Result<String, WindowsAclError> {
     let trimmed_bom = stdout.strip_prefix('\u{feff}').unwrap_or(stdout);
     let Some(first_line) = trimmed_bom.lines().map(str::trim).find(|line| !line.is_empty()) else {
-        return Err(String::from("whoami output was empty"));
+        return Err(WindowsAclError::InvalidSyntax { detail: String::from("whoami output was empty") });
     };
-    let fields = parse_csv_row(first_line)?;
+    let fields = parse_csv_row(first_line).map_err(|detail| WindowsAclError::InvalidSyntax { detail })?;
     let Some(raw_sid) = fields.get(1) else {
-        return Err(format!("whoami CSV row expected 2 columns, found {}", fields.len()));
+        return Err(WindowsAclError::InvalidSyntax { detail: format!("whoami CSV row expected 2 columns, found {}", fields.len()) });
     };
     let sid = raw_sid.trim();
     if !is_valid_windows_sid(sid) {
-        return Err(format!("invalid Windows SID `{sid}` in whoami output"));
+        return Err(WindowsAclError::InvalidSid { detail: format!("invalid Windows SID `{sid}` in whoami output") });
     }
     Ok(sid.to_ascii_uppercase())
 }
@@ -448,33 +509,35 @@ pub fn parse_whoami_user_sid_csv(stdout: &str) -> Result<String, String> {
 /// Compiled on all platforms so it can be unit-tested on non-Windows hosts.
 ///
 /// # Errors
-/// Returns a descriptive error string if the SDDL is malformed or grants access to an untrusted
+/// Returns [`WindowsAclError`] if the SDDL is malformed or grants access to an untrusted
 /// owner or trustee.
-pub fn validate_windows_private_sddl(sddl: &str, current_user_sid: &str, kind: WindowsPrivateObjectKind) -> Result<(), String> {
+pub fn validate_windows_private_sddl(sddl: &str, current_user_sid: &str, kind: WindowsPrivateObjectKind) -> Result<(), WindowsAclError> {
     let sid = current_user_sid.trim();
     if !is_valid_windows_sid(sid) {
-        return Err(format!("invalid current user SID `{current_user_sid}`"));
+        return Err(WindowsAclError::InvalidSid { detail: format!("invalid current user SID `{current_user_sid}`") });
     }
     let trimmed = sddl.trim();
     if trimmed.is_empty() {
-        return Err(String::from("SDDL string is empty"));
+        return Err(WindowsAclError::InvalidSyntax { detail: String::from("SDDL string is empty") });
     }
 
-    let sections = parse_sddl_sections(trimmed)?;
-    let owner = sections.owner.ok_or_else(|| String::from("SDDL is missing required owner `O:` section"))?.trim();
+    let sections = parse_sddl_sections(trimmed).map_err(|detail| WindowsAclError::InvalidSyntax { detail })?;
+    let owner =
+        sections.owner.ok_or_else(|| WindowsAclError::InvalidSyntax { detail: String::from("SDDL is missing required owner `O:` section") })?.trim();
     if owner.is_empty() {
-        return Err(String::from("SDDL owner `O:` section is empty"));
+        return Err(WindowsAclError::InvalidSyntax { detail: String::from("SDDL owner `O:` section is empty") });
     }
     if !is_allowed_sddl_owner(owner, sid) {
-        return Err(format!("SDDL owner `{owner}` is not trusted for current user `{sid}`"));
+        return Err(WindowsAclError::UntrustedAcl { detail: format!("SDDL owner `{owner}` is not trusted for current user `{sid}`") });
     }
 
-    let dacl = sections.dacl.ok_or_else(|| String::from("SDDL is missing required DACL `D:` section"))?.trim();
+    let dacl =
+        sections.dacl.ok_or_else(|| WindowsAclError::InvalidSyntax { detail: String::from("SDDL is missing required DACL `D:` section") })?.trim();
     if dacl.is_empty() {
-        return Err(String::from("SDDL DACL `D:` section is empty"));
+        return Err(WindowsAclError::InvalidSyntax { detail: String::from("SDDL DACL `D:` section is empty") });
     }
     if dacl.eq_ignore_ascii_case("NO_ACCESS_CONTROL") {
-        return Err(String::from("SDDL DACL is `D:NO_ACCESS_CONTROL` (unrestricted access)"));
+        return Err(WindowsAclError::UntrustedAcl { detail: String::from("SDDL DACL is `D:NO_ACCESS_CONTROL` (unrestricted access)") });
     }
 
     let (flags_str, aces_str) = match dacl.find('(') {
@@ -487,33 +550,35 @@ pub fn validate_windows_private_sddl(sddl: &str, current_user_sid: &str, kind: W
     };
 
     if flags_str.eq_ignore_ascii_case("NO_ACCESS_CONTROL") {
-        return Err(String::from("SDDL DACL is `D:NO_ACCESS_CONTROL` (unrestricted access)"));
+        return Err(WindowsAclError::UntrustedAcl { detail: String::from("SDDL DACL is `D:NO_ACCESS_CONTROL` (unrestricted access)") });
     }
-    let has_protected = parse_dacl_flags_is_protected(flags_str)?;
+    let has_protected = parse_dacl_flags_is_protected(flags_str).map_err(|detail| WindowsAclError::InvalidSyntax { detail })?;
     if kind == WindowsPrivateObjectKind::TokenFileCreated && !has_protected {
-        return Err(String::from("created token file DACL must be protected (missing `P` flag)"));
+        return Err(WindowsAclError::UntrustedAcl { detail: String::from("created token file DACL must be protected (missing `P` flag)") });
     }
 
-    let aces = parse_sddl_aces(aces_str)?;
+    let aces = parse_sddl_aces(aces_str).map_err(|detail| WindowsAclError::InvalidSyntax { detail })?;
     let mut allow_ace_count = 0usize;
     for ace in aces {
         if !is_allow_ace_type(ace.ace_type) {
             continue;
         }
         allow_ace_count = allow_ace_count.saturating_add(1);
-        let (has_io, has_id) = parse_ace_flags(ace.ace_flags)?;
+        let (has_io, has_id) = parse_ace_flags(ace.ace_flags).map_err(|detail| WindowsAclError::InvalidSyntax { detail })?;
         if kind == WindowsPrivateObjectKind::TokenFileCreated && has_id {
-            return Err(format!("created token file has inherited (`ID`) Allow ACE for trustee `{}`", ace.trustee));
+            return Err(WindowsAclError::UntrustedAcl {
+                detail: format!("created token file has inherited (`ID`) Allow ACE for trustee `{}`", ace.trustee),
+            });
         }
         let allowed = is_allowed_sddl_trustee(ace.trustee, sid)
             || (kind == WindowsPrivateObjectKind::Directory && has_io && is_creator_owner_trustee(ace.trustee));
         if !allowed {
-            return Err(format!("SDDL Allow ACE grants access to untrusted trustee `{}`", ace.trustee));
+            return Err(WindowsAclError::UntrustedAcl { detail: format!("SDDL Allow ACE grants access to untrusted trustee `{}`", ace.trustee) });
         }
     }
 
     if kind == WindowsPrivateObjectKind::TokenFileCreated && allow_ace_count == 0 {
-        return Err(String::from("created token file DACL contains no Allow ACEs"));
+        return Err(WindowsAclError::UntrustedAcl { detail: String::from("created token file DACL contains no Allow ACEs") });
     }
     Ok(())
 }
@@ -729,6 +794,15 @@ fn is_single_user_private_group_in_tables(uid: u32, gid: u32, passwd: &str, grou
         }
     }
     matched_group
+}
+
+/// Test hook: the exact single-user-private-group predicate `ensure_private_secret_dir` uses to allow a
+/// group-writable ancestor, so integration tests branch on it rather than on the target OS (`CB-1124`).
+#[cfg(unix)]
+#[doc(hidden)]
+#[must_use]
+pub fn allows_group_writable_ancestor(uid: u32, gid: u32) -> bool {
+    is_unix_single_user_private_group(uid, gid)
 }
 
 #[cfg(unix)]
@@ -985,7 +1059,8 @@ fn resolve_current_windows_user_sid() -> Result<String, PlatformError> {
         });
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    parse_whoami_user_sid_csv(&stdout).map_err(|message| PlatformError::Io { context: String::from("resolve current Windows user SID"), message })
+    parse_whoami_user_sid_csv(&stdout)
+        .map_err(|err| PlatformError::Io { context: String::from("resolve current Windows user SID"), message: err.to_string() })
 }
 
 #[cfg(windows)]
@@ -1530,7 +1605,7 @@ mod tests {
         for trustee in ["BU", "S-1-5-32-545", "WD", "S-1-1-0", "AU", "IU", "AN", "BG", "AC", OTHER_USER_SID, "DU"] {
             let sddl = format!("O:{USER_SID}D:PAI(A;OICI;FA;;;{USER_SID})(A;OICI;FR;;;{trustee})");
             let err = validate_windows_private_sddl(&sddl, USER_SID, WindowsPrivateObjectKind::Directory).unwrap_err();
-            assert!(err.contains(trustee), "expected error mentioning `{trustee}`, got `{err}`");
+            assert!(err.to_string().contains(trustee), "expected error mentioning `{trustee}`, got `{err}`");
         }
     }
 

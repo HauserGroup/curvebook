@@ -164,7 +164,7 @@ fn parse_mcp_args(args: &[String]) -> Result<McpCliConfig, CliError> {
 }
 
 fn read_control_token_file(path: &Path) -> Result<String, CliError> {
-    curvebook_platform::private_fs::read_control_token_file(path).map(|auth| auth.as_str().to_owned()).map_err(CliError::Usage)
+    curvebook_platform::private_fs::read_control_token_file(path).map(|auth| auth.as_str().to_owned()).map_err(|err| CliError::Usage(err.to_string()))
 }
 
 fn parse_mcp_args_with_env(args: &[String], env_lookup: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<McpCliConfig, CliError> {
@@ -263,7 +263,8 @@ mod tests {
     #[test]
     fn cli_runtime_error_uses_exit_1() {
         let err = dispatch(&[String::from("info"), String::from("/definitely-missing-curvebook-archive-9f8e.curvebook")]).err();
-        assert!(matches!(err, Some(CliError::Runtime(_))));
+        // A missing input is a typed, retryable I/O error (`CB-1130`), still exiting with the runtime code.
+        assert!(matches!(&err, Some(CliError::Engine(e)) if e.code == curvebook_doc::ErrorCode::IoError && e.retryable), "{err:?}");
         assert_eq!(err.map(|e| e.exit_code()), Some(EXIT_RUNTIME));
     }
 

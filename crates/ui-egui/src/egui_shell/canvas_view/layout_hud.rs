@@ -106,6 +106,7 @@ pub(super) fn render_layout_hud_overlays(
         tokens,
         enabled: ctx_in.enabled,
         is_secondary_split: ctx_in.is_secondary_split,
+        preserve_inline_text_session: ctx_in.preserve_inline_text_session,
     };
 
     // Validate active inline TextCallout edit state and auto-open newly inserted callouts (#20).

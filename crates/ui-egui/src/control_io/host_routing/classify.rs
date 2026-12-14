@@ -201,26 +201,13 @@ pub fn is_read_only_control_method(command_id: &str) -> bool {
     matches!(command_id, "ping" | "command.list" | "doc.inspect" | "render.svg" | "render.preview" | "ui.state" | "state.snapshot")
 }
 
-const EXTRA_PATH_PARAM_KEYS: &[&str] = &[
-    "dir",
-    "directory",
-    "destination_path",
-    "destinationPath",
-    "unpacked_dir",
-    "unpackedDir",
-    "output_path",
-    "outputPath",
-    "target_path",
-    "targetPath",
-];
-
 fn value_has_non_null_path_param(val: &Value, depth: usize) -> bool {
     if depth > MAX_READ_ONLY_NESTING_DEPTH {
         return true;
     }
     match val {
         Value::Object(map) => map.iter().any(|(key, v)| {
-            let is_path_key = curvebook_platform::PATH_PARAM_KEYS.contains(&key.as_str()) || EXTRA_PATH_PARAM_KEYS.contains(&key.as_str());
+            let is_path_key = curvebook_platform::PATH_PARAM_KEYS.contains(&key.as_str());
             if is_path_key && !v.is_null() { true } else { value_has_non_null_path_param(v, depth + 1) }
         }),
         Value::Array(arr) => arr.iter().any(|v| value_has_non_null_path_param(v, depth + 1)),

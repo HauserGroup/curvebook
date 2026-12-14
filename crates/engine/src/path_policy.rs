@@ -141,43 +141,9 @@ pub(crate) fn capture_unpacked_project_fingerprint_in(dir: &ConfinedDir) -> Resu
 }
 
 /// Canonical JSON parameter keys interpreted as host filesystem paths across engine commands (`AUD-13-23`).
-pub const PATH_PARAM_KEYS: &[&str] = &[
-    "path",
-    "file",
-    "file_path",
-    "filePath",
-    "out",
-    "output",
-    "output_path",
-    "outputPath",
-    "in",
-    "input",
-    "input_path",
-    "inputPath",
-    "source_path",
-    "sourcePath",
-    "target_path",
-    "targetPath",
-    "destination_path",
-    "destinationPath",
-    "template_path",
-    "templatePath",
-    "project",
-    "project_path",
-    "projectPath",
-    "csv_path",
-    "csvPath",
-    "ttf_font",
-    "ttfFont",
-    "font_path",
-    "fontPath",
-    "dir",
-    "directory",
-    "unpacked_dir",
-    "unpackedDir",
-];
-
-const ENGINE_PATH_PARAM_KEYS: &[&str] = PATH_PARAM_KEYS;
+/// Re-exported from `curvebook-platform` so the engine, CLI sandbox, and control-plane routing share one
+/// list instead of drifting copies (`CB-1119`).
+pub use curvebook_platform::path_guard::PATH_PARAM_KEYS;
 
 /// Policy governing external filesystem reads, writes, and stored `ExternalDelimitedFile` links
 /// on an engine [`crate::Session`].
@@ -271,7 +237,7 @@ impl ExternalPathPolicy {
             return Ok(());
         }
         for (key, child) in map.iter_mut() {
-            if ENGINE_PATH_PARAM_KEYS.contains(&key.as_str()) {
+            if PATH_PARAM_KEYS.contains(&key.as_str()) {
                 sanitize_path_field(self, key, child)?;
             } else {
                 sanitize_param_value(self, child)?;
@@ -1141,7 +1107,7 @@ fn sanitize_param_value(policy: &ExternalPathPolicy, val: &mut Value) -> Result<
     match val {
         Value::Object(map) => {
             for (key, child) in map.iter_mut() {
-                if ENGINE_PATH_PARAM_KEYS.contains(&key.as_str()) {
+                if PATH_PARAM_KEYS.contains(&key.as_str()) {
                     sanitize_path_field(policy, key, child)?;
                 } else {
                     sanitize_param_value(policy, child)?;

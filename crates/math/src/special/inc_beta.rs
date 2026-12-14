@@ -246,6 +246,27 @@ pub fn ibeta(x: f64, a: f64, b: f64) -> Result<f64, MathError> {
     reg_beta(x, a, b)
 }
 
+fn inc_beta_not_converged_fallback(err: MathError, xn: f64, yn: f64, a: f64, b: f64, log_space: bool) -> Result<f64, MathError> {
+    if let MathError::NotConverged { algorithm, .. } = &err
+        && *algorithm != WORK_BUDGET_ALGORITHM
+    {
+        if a >= 1e6 && b >= 1e6 {
+            return Ok(if log_space { temme_ln_beta_lower(xn, yn, a, b) } else { temme_beta_lower(xn, yn, a, b) });
+        }
+        if b >= 1e12 && a <= 1e-6 * b {
+            let ln_y = if xn < 0.5 { (-xn).ln_1p() } else { yn.ln() };
+            let arg = (-b * ln_y).max(0.0);
+            return if log_space { ln_reg_gamma_p(a, arg) } else { reg_gamma_p(a, arg) };
+        }
+        if a >= 1e12 && b <= 1e-6 * a {
+            let ln_x = if yn < 0.5 { (-yn).ln_1p() } else { xn.ln() };
+            let arg = (-a * ln_x).max(0.0);
+            return if log_space { ln_reg_gamma_q(b, arg) } else { reg_gamma_q(b, arg) };
+        }
+    }
+    Err(err)
+}
+
 /// Two-component regularized incomplete beta `I_x(a, b)` accepting both `x >= 0` and `y = 1 - x >= 0`
 /// directly so distributions (`t`, `F`) never suffer `1.0 - x` rounding when `x` is close to `1.0`.
 ///
@@ -288,35 +309,13 @@ pub fn reg_beta_xy(x: f64, y: f64, a: f64, b: f64) -> Result<f64, MathError> {
         let kern = ln_beta_kernel(xn, yn, a, b)?;
         match ln_beta_continued_fraction(xn, yn, a, b) {
             Ok(ln_cf) => Ok((kern - a.ln() + ln_cf).exp().clamp_or_lo(0.0, 1.0)),
-            Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM && a >= 1e6 && b >= 1e6 => {
-                Ok(temme_beta_lower(xn, yn, a, b))
-            }
-            Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM && b >= 1e12 && a <= 1e-6 * b => {
-                let ln_y = if xn < 0.5 { (-xn).ln_1p() } else { yn.ln() };
-                reg_gamma_p(a, (-b * ln_y).max(0.0))
-            }
-            Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM && a >= 1e12 && b <= 1e-6 * a => {
-                let ln_x = if yn < 0.5 { (-yn).ln_1p() } else { xn.ln() };
-                reg_gamma_q(b, (-a * ln_x).max(0.0))
-            }
-            Err(e) => Err(e),
+            Err(e) => inc_beta_not_converged_fallback(e, xn, yn, a, b, false),
         }
     } else {
         let kern = ln_beta_kernel(yn, xn, b, a)?;
         match ln_beta_continued_fraction(yn, xn, b, a) {
             Ok(ln_cf) => Ok((-(kern - b.ln() + ln_cf).min(0.0).exp_m1()).clamp_or_lo(0.0, 1.0)),
-            Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM && a >= 1e6 && b >= 1e6 => {
-                Ok(temme_beta_lower(xn, yn, a, b))
-            }
-            Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM && b >= 1e12 && a <= 1e-6 * b => {
-                let ln_y = if xn < 0.5 { (-xn).ln_1p() } else { yn.ln() };
-                reg_gamma_p(a, (-b * ln_y).max(0.0))
-            }
-            Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM && a >= 1e12 && b <= 1e-6 * a => {
-                let ln_x = if yn < 0.5 { (-yn).ln_1p() } else { xn.ln() };
-                reg_gamma_q(b, (-a * ln_x).max(0.0))
-            }
-            Err(e) => Err(e),
+            Err(e) => inc_beta_not_converged_fallback(e, xn, yn, a, b, false),
         }
     }
 }
@@ -363,35 +362,13 @@ pub fn ln_reg_beta_xy(x: f64, y: f64, a: f64, b: f64) -> Result<f64, MathError> 
         let kern = ln_beta_kernel(xn, yn, a, b)?;
         match ln_beta_continued_fraction(xn, yn, a, b) {
             Ok(ln_cf) => Ok((kern - a.ln() + ln_cf).min(0.0)),
-            Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM && a >= 1e6 && b >= 1e6 => {
-                Ok(temme_ln_beta_lower(xn, yn, a, b))
-            }
-            Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM && b >= 1e12 && a <= 1e-6 * b => {
-                let ln_y = if xn < 0.5 { (-xn).ln_1p() } else { yn.ln() };
-                ln_reg_gamma_p(a, (-b * ln_y).max(0.0))
-            }
-            Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM && a >= 1e12 && b <= 1e-6 * a => {
-                let ln_x = if yn < 0.5 { (-yn).ln_1p() } else { xn.ln() };
-                ln_reg_gamma_q(b, (-a * ln_x).max(0.0))
-            }
-            Err(e) => Err(e),
+            Err(e) => inc_beta_not_converged_fallback(e, xn, yn, a, b, true),
         }
     } else {
         let kern = ln_beta_kernel(yn, xn, b, a)?;
         match ln_beta_continued_fraction(yn, xn, b, a) {
             Ok(ln_cf) => Ok(ln_one_minus_exp(kern - b.ln() + ln_cf)),
-            Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM && a >= 1e6 && b >= 1e6 => {
-                Ok(temme_ln_beta_lower(xn, yn, a, b))
-            }
-            Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM && b >= 1e12 && a <= 1e-6 * b => {
-                let ln_y = if xn < 0.5 { (-xn).ln_1p() } else { yn.ln() };
-                ln_reg_gamma_p(a, (-b * ln_y).max(0.0))
-            }
-            Err(MathError::NotConverged { algorithm, .. }) if algorithm != WORK_BUDGET_ALGORITHM && a >= 1e12 && b <= 1e-6 * a => {
-                let ln_x = if yn < 0.5 { (-yn).ln_1p() } else { xn.ln() };
-                ln_reg_gamma_q(b, (-a * ln_x).max(0.0))
-            }
-            Err(e) => Err(e),
+            Err(e) => inc_beta_not_converged_fallback(e, xn, yn, a, b, true),
         }
     }
 }

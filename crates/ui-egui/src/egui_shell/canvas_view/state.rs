@@ -257,6 +257,7 @@ pub(super) struct CanvasOverlayCtx<'a> {
     pub(super) tokens: &'a Tokens,
     pub(super) enabled: bool,
     pub(super) is_secondary_split: bool,
+    pub(super) preserve_inline_text_session: bool,
 }
 
 impl CanvasOverlayCtx<'_> {

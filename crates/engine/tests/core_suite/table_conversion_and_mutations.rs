@@ -3474,3 +3474,26 @@ fn engine_audit_regressions_remapping_clone_mv_and_checkpoints() {
     let cp = ok_cmd(&mut mv_s, "project.createCheckpoint", json!({ "name": "CP1" }));
     assert_eq!(cp.payload["checkpoint_count"], json!(1));
 }
+
+/// `CB-1120`: a numeric level stored as `-0.0` is the canonical level `"0"`, so recoding `"0"` renames both
+/// the cell and the formula literal `"0"` (the old private tokenizer saw `"-0"` and left the literal stale).
+#[test]
+fn recode_levels_treats_negative_zero_as_level_zero_in_formula_literals() {
+    let arms = [Cell::number(-0.0), Cell::number(1.0), Cell::number(-0.0), Cell::number(1.0)];
+    let resp = [Cell::number(10.0), Cell::number(12.0), Cell::number(20.0), Cell::number(24.0)];
+    let mv =
+        mv_sheet("mv-nz", "Cohort", &[], &[("Arm", Some(VariableRole::Categorical), &arms), ("Response", Some(VariableRole::Continuous), &resp)]);
+    let mut doc = ProjectDocument::new("Recode Negative Zero").unwrap();
+    doc.add_data_sheet(mv).unwrap();
+    let mut session = Session::from_document(doc);
+    ok_cmd(&mut session, "table.setCalculatedVariable", json!({ "sheet_id": "mv-nz", "title": "IsZero", "formula": "IF([Arm] = \"0\", 1, 0)" }));
+
+    let recode = ok_cmd(&mut session, "table.recodeLevels", json!({ "sheet_id": "mv-nz", "col": 0, "mappings": [{ "from": "0", "to": "ctrl" }] }));
+    assert_eq!(recode.payload["updated_formula_literals"], json!(1));
+    let mv = mv_table(&session, "mv-nz");
+    assert_eq!(mv.variables[0].cells[0].categorical_token().as_deref(), Some("ctrl"));
+    let VariableSource::Calculated { formula, .. } = &mv.variables[2].source else {
+        panic!("expected calculated variable");
+    };
+    assert_eq!(formula, "IF([Arm] = \"ctrl\", 1, 0)");
+}

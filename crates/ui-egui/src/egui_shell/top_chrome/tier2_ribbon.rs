@@ -505,7 +505,7 @@ pub(super) fn render_captioned_toolbar(
     };
 
     let groups: Vec<CaptionedGroupDef> =
-        collect_captioned_groups(app, enabled, ctx_in.has_pending_edit, ctx_in.host_draws_menu_bar, ctx_in.layout_dpi)
+        collect_captioned_groups(app, enabled, ctx_in.has_pending_edit, ctx_in.host_draws_menu_bar, ctx_in.layout_dpi, ctx_in.live)
             .into_iter()
             .filter(|g| !(include_trailing_utility && !compact_mode && g.id == CaptionedGroupId::Help))
             .collect();
@@ -534,15 +534,17 @@ pub(super) fn render_captioned_toolbar(
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         if compact_mode {
-            let home_resp = render_brand_home_button(ui, app, tokens, ctx_in.launcher_open, enabled, cell, meta);
+            let home_resp = render_brand_home_button(ui, app, tokens, ctx_in.launcher_open, enabled, cell, ctx_in.live.active_easter_egg, meta);
             if home_resp.clicked() && enabled {
                 state.close_all_popups();
                 intents.push(UiIntent::SetLauncherOpen { open: !ctx_in.launcher_open });
             }
             paint_toolbar_divider(ui, tokens, band_h);
         } else {
-            if matches!(render_brand_home_grid_column(ui, app, tokens, ctx_in.launcher_open, enabled, meta), BrandHomeGridAction::ToggleLauncher)
-                && enabled
+            if matches!(
+                render_brand_home_grid_column(ui, app, tokens, ctx_in.launcher_open, enabled, ctx_in.live.active_easter_egg, meta),
+                BrandHomeGridAction::ToggleLauncher
+            ) && enabled
             {
                 state.close_all_popups();
                 intents.push(UiIntent::SetLauncherOpen { open: !ctx_in.launcher_open });
