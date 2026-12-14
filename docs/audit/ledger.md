@@ -2,6 +2,8 @@
 
 Append-only ledger for verified code-audit findings. Once findings are remediated, distill recurring classes into [docs/pitfalls.md](../pitfalls.md) and [docs/pitfalls-engineering.md](../pitfalls-engineering.md) and reset this ledger.
 
+> **Status:** `CB-831`–`CB-1155` were remediated in PRs #384–#420 and recurring classes were distilled into [docs/pitfalls.md](../pitfalls.md) (#25–#27). This ledger is intentionally retained for now pending reset (next sequential ID: `CB-1156`).
+
 ## Rules
 
 - **Audit Passes:**
