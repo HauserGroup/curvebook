@@ -4466,3 +4466,72 @@ fn import_state_unified_encoding_and_unstack_preserve_caller_semantics() -> Test
     assert!(wiz_out.omitted_columns_warning.as_deref().is_some_and(|w| w.contains("Value C3")));
     Ok(())
 }
+
+/// `CB-1152`: once a generated X cell is excluded its stored slots are frozen copies; after a row
+/// insert the grid, copy and find must still show the generator's values (what analyses use).
+#[test]
+fn generated_x_display_copy_and_find_follow_the_sequence_after_an_exclusion_and_row_insert() -> TestRes {
+    let mut tbl = XyTable::new_with_x_mode(
+        XColumnMode::GeneratedSequence { start: 0.0, step: 10.0, progression: curvebook_doc::SequenceProgression::Arithmetic },
+        SubcolumnMode::Single,
+        1,
+        4,
+    )
+    .map_err(err_s)?;
+    for (r, y) in [5.0, 6.0, 7.0, 8.0].into_iter().enumerate() {
+        tbl.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let sheet_id = SheetId::new("xy-gen");
+    let mut doc = ProjectDocument::new("Generated X").map_err(err_s)?;
+    doc.data_sheets.push(DataSheet::new(sheet_id.clone(), "Generated", TableArchetype::Xy(tbl)).map_err(err_s)?);
+    doc.active_sheet_id = Some(sheet_id.clone());
+    let mut app = app_from(doc);
+    app.sync_views();
+    let stub = Arc::new(StubPlatformClipboardAdapter::new());
+    app.set_clipboard_adapter(stub.clone());
+    let sid = sheet_id.as_str();
+    exec(&mut app, "table.excludeCells", json!({ "sheet_id": sid, "target": "x", "row": 1, "subcol": 0, "excluded": true }))?;
+    exec(&mut app, "table.insertRows", json!({ "sheet_id": sid, "at_row": 0, "count": 1 }))?;
+
+    let ds = app.document().data_sheet(&sheet_id).ok_or("sheet")?;
+    let TableArchetype::Xy(xy) = &ds.archetype else { return Err(String::from("expected XY")) };
+    let analysed: Vec<Option<f64>> = (0..5).map(|r| xy.raw_x_value_at(r)).collect();
+    assert_eq!(analysed, vec![Some(0.0), Some(10.0), Some(20.0), Some(30.0), Some(40.0)]);
+    let shown: Vec<(Option<f64>, bool)> = (0..5)
+        .map(|r| {
+            curvebook_ui_egui::grid_view::effective_x_or_time_cell(&ds.archetype, r, 0).map_or((None, false), |c| (c.value.finite_f64(), c.excluded))
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        vec![(Some(0.0), false), (Some(10.0), false), (Some(20.0), true), (Some(30.0), false), (Some(40.0), false)],
+        "grid X must equal the analysed X, with the exclusion following its row"
+    );
+    let hits = curvebook_ui_egui::egui_shell::sheet_find_bar::find_matches_in_data_sheet(ds, "40", false, true);
+    assert!(
+        hits.iter().any(|m| matches!(
+            m,
+            curvebook_ui_egui::egui_shell::sheet_find_bar::DataSheetFindMatch::Cell(c)
+                if *c == GridCellCoord::new(4, curvebook_ui_egui::egui_shell::sheet_find_bar::X_OR_TIME_COL_SENTINEL, 0)
+        )),
+        "Find must locate the generated X value 40, got {hits:?}"
+    );
+
+    // Single-cell copy (Edit > Copy intent path).
+    app.grid.select_x_cell_for_sheet(&sheet_id, 0, 0);
+    commit_single(&mut app, UiIntent::GridCopySelection);
+    assert_eq!(stub.last_text().as_deref(), Some("0"), "copying generated X row 0");
+
+    // Rendered cells, then Cmd+C on the excluded generated X cell through the real grid
+    // (generated X cells are read-only, so the selection is seeded rather than clicked).
+    app.grid.select_x_cell_for_sheet(&sheet_id, 2, 0);
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+    for (r, want) in ["0", "10", "20", "30", "40"].iter().enumerate() {
+        let text = crate::helpers::widget_value(&driver, &format!("grid.xcell.{r}.0"))?;
+        let text = text.as_ref().and_then(|v| v["text"].as_str()).unwrap_or_default().to_owned();
+        assert!(text.trim_end_matches('*') == *want, "displayed X row {r}: `{text}` != `{want}`");
+    }
+    driver.press_egui_key(Key::C, Modifiers::COMMAND);
+    assert_eq!(stub.last_text().as_deref(), Some("20*"), "Cmd+C on the excluded generated X cell");
+    Ok(())
+}

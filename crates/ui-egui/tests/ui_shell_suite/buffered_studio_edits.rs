@@ -2,14 +2,14 @@
 //! spinner flush boundaries, whole-struct overlays on axes & multivariate controls, and layout
 //! margin stepper + stable-`item_id` panel-size flush on selection switch.
 
-use curvebook_doc::{Cell, DataSheet, MultipleVariablesTable, ProjectDocument, SheetId, TableArchetype};
+use curvebook_doc::{Cell, DataSheet, InfoSheet, MultipleVariablesTable, ProjectDocument, SheetId, TableArchetype};
 use curvebook_engine::Session;
 use curvebook_ui_egui::egui_shell::Tokens;
 use curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver;
 use curvebook_ui_egui::{UiApp, ViewportMetrics};
 use serde_json::json;
 
-use crate::common::{ShellTestState, make_shell_driver_with_state};
+use crate::common::{ShellTestState, call_control, make_shell_driver_with_state, temp_dir, text_input};
 use crate::studio_and_footer::{click_studio_inspector, scroll_inspector_for_studio_test, seed_r10_40_inspector_app};
 
 type BoxRes = Result<(), Box<dyn std::error::Error>>;
@@ -480,5 +480,43 @@ fn two_same_axis_buffered_edits_survive_journal_failure_and_timed_retry() -> Box
     assert!(driver.state().views.trailing_studio.buffered.queued_pending_edits.is_empty());
     assert!(driver.state().views.trailing_studio.buffered.pending_edit.is_none());
     assert!(driver.state().views.trailing_studio.buffered.flushing_pending_edits.is_empty());
+    Ok(())
+}
+
+/// `CB-1154`: info-notes typing is buffered while the editor keeps focus, so every engine entry
+/// point (here the control protocol and the typed path) must commit it before running.
+#[test]
+fn buffered_info_notes_are_committed_before_control_and_typed_commands_run() -> BoxRes {
+    let notes = |app: &UiApp| app.document().info_sheet(&SheetId::new("info-1")).map(|s| s.notes_markdown.clone());
+    let seed = || -> Result<UiApp, Box<dyn std::error::Error>> {
+        let mut doc = ProjectDocument::new("Notes Flush")?;
+        let mut info = InfoSheet::new_preseeded("info-1", "Study Info")?;
+        info.notes_markdown = String::from("Initial");
+        doc.add_info_sheet(info)?;
+        doc.active_sheet_id = Some(SheetId::new("info-1"));
+        let mut app = UiApp::from_session(Session::from_document(doc));
+        app.sync_views();
+        app.focus_widget_id = Some(String::from("info.notes"));
+        text_input(&mut app, " Lot 42 thawed 2x")?;
+        assert_eq!(notes(&app).as_deref(), Some("Initial"), "typing stays buffered while the notes editor has focus");
+        Ok(app)
+    };
+
+    // Control protocol: save with the editor still focused, then reopen the saved file.
+    let dir = temp_dir("cb-1154-notes")?;
+    let path = dir.path().join("notes.curvebook");
+    let mut app = seed()?;
+    let resp = call_control(&mut app, &json!({ "id": "s1", "method": "project.save", "params": { "path": path.to_string_lossy() } }))?;
+    assert_eq!(resp["ok"], json!(true), "control save failed: {resp}");
+    assert_eq!(app.focus_widget_id.as_deref(), Some("info.notes"));
+    let mut reopened = UiApp::new();
+    reopened.execute_command("project.open", json!({ "path": path.to_string_lossy() }))?;
+    assert_eq!(notes(&reopened).as_deref(), Some("Initial Lot 42 thawed 2x"), "saved file must hold the typed notes");
+
+    // Typed engine path: any command commits the buffered text first.
+    let mut typed = seed()?;
+    let cmd = curvebook_engine::EngineCommand::decode_wire("sheet.select", json!({ "sheet_id": "info-1" }))?;
+    typed.execute_typed(cmd)?;
+    assert_eq!(notes(&typed).as_deref(), Some("Initial Lot 42 thawed 2x"));
     Ok(())
 }

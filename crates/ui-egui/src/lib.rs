@@ -583,6 +583,14 @@ impl UiApp {
         self.sync_views();
     }
 
+    /// Pre-execute hook shared by every `UiApp` engine entry point: commit buffered info-notes
+    /// text first, so saves, exports, undo and reads see what the user typed (`CB-1004`, `CB-1154`).
+    fn flush_info_notes_before(&mut self, command_id: &str) {
+        if command_id != "info.setNotes" {
+            interaction::flush_pending_info_notes(self, false);
+        }
+    }
+
     fn record_session_cmd_on(
         session: &mut Session,
         mut tracker: Option<&mut BatchUndoTracker>,
@@ -663,6 +671,7 @@ impl UiApp {
     }
 
     pub(crate) fn execute_session_ui_cmd(&mut self, command_id: &str, params: serde_json::Value) -> Result<CommandOutcome, EngineError> {
+        self.flush_info_notes_before(command_id);
         let prev_active = self.session.document().active_sheet_id.clone();
         let outcome =
             Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.shell.mutation_seq, command_id, |session| {
@@ -673,6 +682,7 @@ impl UiApp {
 
     pub(crate) fn execute_session_typed_cmd(&mut self, cmd: curvebook_engine::EngineCommand) -> Result<CommandOutcome, EngineError> {
         let command_id = cmd.command_id();
+        self.flush_info_notes_before(command_id);
         let prev_active = self.session.document().active_sheet_id.clone();
         let outcome =
             Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.shell.mutation_seq, command_id, |session| {
@@ -682,6 +692,7 @@ impl UiApp {
     }
 
     pub(crate) fn execute_power_wizard_create(&mut self) -> Result<power_wizard::PowerWizardCreatedSheets, EngineError> {
+        interaction::flush_pending_info_notes(self, false);
         let res = self.execute_atomic_group(|app| {
             let wizard = &mut app.shell.canvas_dialogs.power_wizard;
             let session = &mut app.session;
@@ -1315,9 +1326,7 @@ impl UiApp {
         command_id: &str,
         params: serde_json::Value,
     ) -> Result<CommandOutcome, EngineError> {
-        if command_id != "info.setNotes" {
-            interaction::flush_pending_info_notes(self, false);
-        }
+        self.flush_info_notes_before(command_id);
         let recorded_path = matches!(command_id, "project.open" | "project.save" | "project.instantiateTemplate")
             .then(|| params.get("path").and_then(serde_json::Value::as_str).map(str::to_owned))
             .flatten();
@@ -1349,6 +1358,7 @@ impl UiApp {
         cmd: curvebook_engine::EngineCommand,
     ) -> Result<CommandOutcome, EngineError> {
         let command_id = cmd.command_id();
+        self.flush_info_notes_before(command_id);
         let recorded_path = match &cmd {
             curvebook_engine::EngineCommand::ProjectOpen(p) => p.path.clone(),
             curvebook_engine::EngineCommand::ProjectSave(p) => p.path.clone(),
@@ -1478,6 +1488,7 @@ impl UiApp {
 
     /// Execute an external control-protocol command (`Caller::Control`).
     pub fn execute_control_command(&mut self, command_id: &str, params: serde_json::Value) -> Result<CommandOutcome, EngineError> {
+        self.flush_info_notes_before(command_id);
         let cancelled = std::sync::atomic::AtomicBool::new(false);
         let prev_active = self.session.document().active_sheet_id.clone();
         let outcome =
@@ -1841,6 +1852,7 @@ impl UiApp {
         command_id: &str,
         params: serde_json::Value,
     ) -> Result<CommandOutcome, EngineError> {
+        self.flush_info_notes_before(command_id);
         let prev_active = self.session.document().active_sheet_id.clone();
         let outcome =
             Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.shell.mutation_seq, command_id, |session| {
@@ -1855,6 +1867,7 @@ impl UiApp {
         cmd: curvebook_engine::EngineCommand,
     ) -> Result<CommandOutcome, EngineError> {
         let command_id = cmd.command_id();
+        self.flush_info_notes_before(command_id);
         let prev_active = self.session.document().active_sheet_id.clone();
         let outcome =
             Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.shell.mutation_seq, command_id, |session| {

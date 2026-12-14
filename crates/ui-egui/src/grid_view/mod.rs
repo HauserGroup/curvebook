@@ -25,7 +25,7 @@ pub(crate) use crate::i18n::{format_localized_draft_f64, localize_decimal_str};
 pub use formatting::biological_unit_label;
 pub use formatting::{
     CellVisualStyle, FormattedGridCell, GridVisibleFrame, LeadingRowData, Tier1GroupHeader, Tier2SubcolumnHeader, VisibleGridRow,
-    format_cell_display, grid_tr, parse_localized_number_input, provenance_border_rgba, subcolumn_header_labels,
+    effective_x_or_time_cell, format_cell_display, grid_tr, parse_localized_number_input, provenance_border_rgba, subcolumn_header_labels,
 };
 pub(crate) use formatting::{build_grid_paste_params, parse_grid_cell_widget_id, parse_grid_scalar_value, parse_x_cell_widget_id};
 #[cfg(test)]

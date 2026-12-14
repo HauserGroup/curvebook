@@ -4682,3 +4682,44 @@ fn export_figure_disclosure_and_tiff_compression_preserve_state() -> TestRes {
     );
     Ok(())
 }
+
+/// `CB-1153`: two pending-create fit sessions share the draft id and `mutation_seq`, so the
+/// Initial tab's auto guesses must be keyed on the analysed data selection and dropped on Cancel.
+#[test]
+fn fit_initial_auto_guesses_follow_the_selected_data_set_across_pending_create_sessions() -> TestRes {
+    let (doc, xy_id) = seed_xy_doc(
+        "Two Data Sets",
+        "xy-two",
+        "Two Responses",
+        "Log[Agonist] (M)",
+        &[-9.0, -8.0, -7.0, -6.0, -5.0, -4.0],
+        &[("High", &[12.0, 22.0, 51.0, 82.0, 96.0, 99.0]), ("Low", &[0.5, 1.0, 2.0, 3.5, 4.6, 5.0])],
+    )?;
+    let mut driver = make_doc_driver(doc, 1280.0, 800.0);
+    let top_auto = |driver: &EguiHumanPathDriver<'_, ShellTestState>| -> Result<f64, String> {
+        let label = driver.frame_meta().find_by_widget_id("fit.init.auto.Top").ok_or("missing Top auto")?.label.clone();
+        let inner = label.split_once('(').and_then(|(_, rest)| rest.strip_suffix(')')).ok_or_else(|| format!("unexpected label `{label}`"))?;
+        inner.trim().parse::<f64>().map_err(|e| format!("`{label}`: {e}"))
+    };
+    let mut session_top = Vec::new();
+    for data_set in [0usize, 1] {
+        let seq_before = driver.state().app.mutation_seq();
+        let mut spec = AnalysisSpec::new(
+            "pending-analysis",
+            xy_id.clone(),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))),
+        )
+        .map_err(|e| e.to_string())?;
+        spec.selected_data_sets = vec![data_set];
+        let snap = driver.state().app.document().clone();
+        let _ = driver.state_mut().app.canvas_dialogs.open_edit_parameters_for_create(&snap, spec, None);
+        driver.run_settled();
+        driver.click_widget_id("fit.tab.initial_values")?;
+        session_top.push(top_auto(&driver)?);
+        driver.click_widget_id("modal.cancel")?;
+        assert_eq!(driver.state().app.mutation_seq(), seq_before, "staging and cancelling a fit must not mutate the document");
+    }
+    assert!(session_top[0] > 50.0, "High data set Top guess: {}", session_top[0]);
+    assert!(session_top[1] < 10.0, "Low data set Top guess must be recomputed, got {} (stale {})", session_top[1], session_top[0]);
+    Ok(())
+}

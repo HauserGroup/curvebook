@@ -252,14 +252,21 @@ pub(super) fn render_fit_initial_tab(
         "Initial Parameter Guesses",
         "Starting values for the nonlinear optimizer; override automatic guesses if a complex model converges to a local minimum.",
     );
-    let fresh =
-        state.initial_guess_cache.as_ref().is_some_and(|c| c.mutation_seq == mutation_seq && c.result_sheet_id == *result_sheet_id && c.nl == *nl);
+    let fresh = state.initial_guess_cache.as_ref().is_some_and(|c| {
+        c.mutation_seq == mutation_seq
+            && c.result_sheet_id == *result_sheet_id
+            && c.source_sheet_id == spec.source_sheet_id
+            && c.selected_data_sets == spec.selected_data_sets
+            && c.nl == *nl
+    });
     if !fresh {
         let data_points = extract_fit_data_points(doc, spec, nl);
         let heuristic_vals = resolve_model_from_spec(nl).ok().map(|m| m.initial_guess(&data_points)).unwrap_or_default();
         state.initial_guess_cache = Some(InitialGuessCache {
             mutation_seq,
             result_sheet_id: result_sheet_id.clone(),
+            source_sheet_id: spec.source_sheet_id.clone(),
+            selected_data_sets: spec.selected_data_sets.clone(),
             nl: nl.clone(),
             has_data: !data_points.is_empty(),
             heuristic_vals,

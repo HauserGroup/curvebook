@@ -43,8 +43,6 @@ pub use task_bar::{KeyedPlace, TaskBarPlace};
 use async_raster::{AsyncRasterWorkerHandle, CompositeSceneSpec, composite_async_scene_texture, resolve_cached_scene_entry};
 #[cfg(test)]
 use async_raster::{AsyncRasterWorkerOwner, RasterWorkerResults};
-#[cfg(test)]
-use graph_overlays::build_km_risk_rows;
 use graph_overlays::{GraphHudInput, render_graph_hud_overlays};
 use layout_hud::{
     CanvasRulersSpec, LayoutHudInput, UserGuidesInput, paint_and_interact_user_guides, render_canvas_rulers, render_layout_hud_overlays,
