@@ -3,7 +3,7 @@
 use curvebook_doc::{ErrorCode, ProjectDocument, ResultStatus};
 use curvebook_engine::cmd::Caller;
 use curvebook_engine::{EngineError, ExternalPathPolicy, Session};
-use curvebook_format::{MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, instantiate_template_bytes};
+use curvebook_format::{MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, instantiate_template_bytes_with_warnings};
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -58,8 +58,11 @@ pub(super) fn ensure_no_failed_result_sheets(doc: &ProjectDocument) -> Result<()
 pub(super) fn open_manifest_base_session(manifest: &ParsedManifest, resolver: &PathResolver) -> Result<(Session, Vec<String>), CliError> {
     if let Some(tpl_path) = &manifest.template_path {
         let bytes = resolver.read_regular_file_bytes(tpl_path, MAX_ARCHIVE_FILE_BYTES, "template")?;
-        let doc = instantiate_template_bytes(&bytes, None)?;
-        return Ok((Session::from_document(doc), Vec::new()));
+        // Same path as `project.instantiateTemplate` and the desktop template open: keep the archive's load
+        // warnings and normalize legacy specs, so one template behaves the same on every surface (`CB-1118`).
+        let (mut doc, mut warnings) = instantiate_template_bytes_with_warnings(&bytes, None)?;
+        warnings.extend(curvebook_engine::normalize_loaded_document(&mut doc));
+        return Ok((Session::from_document(doc), warnings));
     }
     if let Some(proj_path) = &manifest.project_path {
         let policy = resolver.to_engine_policy();

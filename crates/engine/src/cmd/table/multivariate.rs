@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 
 use curvebook_doc::{
-    AnalysisKind, CellCoord, CellValue, DataSheet, LevelOrderKind, LevelOrderSpec, MultipleVariablesTable, ProjectDocument, ResultSheet,
-    SheetCellRange, SheetId, SurvivalAnalysisSpec, TableArchetype, TransformAnalysisSpec, VariableColumn, VariableRole, VariableSource,
-    validate_project_cells, validate_title,
+    AnalysisKind, CellCoord, DataSheet, LevelOrderKind, LevelOrderSpec, MultipleVariablesTable, ProjectDocument, ResultSheet, SheetCellRange,
+    SheetId, SurvivalAnalysisSpec, TableArchetype, TransformAnalysisSpec, VariableColumn, VariableRole, VariableSource, validate_project_cells,
+    validate_title,
 };
 use curvebook_transform::{evaluate_data_sheet_calculated_variables_cancellable, unlink_calculated_variable, validate_no_formula_cycle};
 use schemars::JsonSchema;
@@ -186,14 +186,9 @@ pub(crate) fn exec_recode_levels(ctx: &mut Ctx<'_>, p: RecodeLevelsParams) -> Re
                 let var = mv.variables.get_mut(col_idx).ok_or_else(|| bad_input(format!("variable column {col_idx} out of range")))?;
                 let mut observed: Vec<String> = Vec::new();
                 for cell in &var.cells {
-                    let token = match &cell.value {
-                        CellValue::Text(s) => {
-                            let t = s.trim();
-                            (!t.is_empty()).then(|| t.to_string())
-                        }
-                        CellValue::Number(v) if v.is_finite() => Some(v.to_string()),
-                        _ => None,
-                    };
+                    // The canonical tokenizer `recode_levels` uses, so `-0.0` and `0.0` are the same level
+                    // for cells and formula literals alike (`CB-1120`).
+                    let token = cell.value.categorical_token().map(std::borrow::Cow::into_owned);
                     if let Some(tok) = token
                         && !observed.iter().any(|existing| existing == &tok)
                     {

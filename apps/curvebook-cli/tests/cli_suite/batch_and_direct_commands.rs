@@ -663,3 +663,57 @@ fn cli_run_script_exits_nonzero_when_result_sheet_fails() -> Result<(), String> 
     }])?;
     Ok(())
 }
+
+/// `CB-1118`: a batch `template` goes through the same load path as `project.instantiateTemplate`, so a
+/// legacy `MultipleRowTTests` spec with `Dunnett` multiplicity is normalized to Holm–Šidák with a warning
+/// instead of reaching recalculation unchanged.
+#[test]
+fn cli_batch_template_normalizes_legacy_specs_and_reports_load_warnings() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, DataSheet, GroupedTable, MultipleRowTestsSpec, MultiplicityMethod, MultiplicitySpec, ProjectDocument,
+        ResultSheet, SubcolumnMode, TableArchetype,
+    };
+    use curvebook_format::save_template_file;
+
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 2)?;
+    grp.row_titles = vec![String::from("Row1"), String::from("Row2")];
+    grp.data_sets[0].title = String::from("Ctrl");
+    grp.data_sets[1].title = String::from("Drug");
+    let mut doc = ProjectDocument::new("Legacy Template")?;
+    doc.add_data_sheet(DataSheet::new("grp", "Plate", TableArchetype::Grouped(grp))?)?;
+    let spec = AnalysisSpec::new(
+        "res-mrow",
+        "grp",
+        AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec {
+            multiplicity: MultiplicitySpec {
+                method: MultiplicityMethod::Dunnett { control_column: 0 },
+                control_column: Some(0),
+                ..MultiplicitySpec::default()
+            },
+            ..MultipleRowTestsSpec::default()
+        }),
+    )?;
+    doc.add_result_sheet(ResultSheet::new(spec)?)?;
+
+    let dir = TempDir::new("cb1118-template")?;
+    save_template_file(&dir.child("legacy.cbtemplate"), &doc)?;
+    let manifest = dir.child("manifest.json");
+    fs::write(
+        &manifest,
+        serde_json::to_vec_pretty(&json!({
+            "schema": "curvebook.batch.v1",
+            "template": "legacy.cbtemplate",
+            "exports": [{ "format": "curvebook", "out": "out/project.curvebook" }]
+        }))?,
+    )?;
+    let out = CliHarness::run(&["batch", manifest.to_str().ok_or("path")?, "--workdir", &dir.path_str(), "--json"])?;
+    // The template carries no data (templates strip it), so the batch then fails on the empty table; the
+    // normalization warning must still reach stderr before that.
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.lines().any(|l| l.starts_with("warning: normalized legacy `MultipleRowTTests` result sheet `res-mrow`") && l.contains("Dunnett")),
+        "stderr {stderr}\nstdout {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    Ok(())
+}
