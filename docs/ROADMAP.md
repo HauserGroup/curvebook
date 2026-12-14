@@ -27,6 +27,7 @@ Active tracks grouped by horizon.
 | **Post-Beta polish & analysis UX** | [`R30.9`](#r309-macos-finder-open-file-delegate-binding-blocked-upstream), [`R31.9`](#r319-contextual-text-toolbar-scientific-text-formatting--toolbarspec-sync), [`R31.10`](#r3110-hover-tooltips-for-grayed-out-items-modal-section-titles--parameter-options), [`R26.12`](#r2612-one-click-sensitivity-comparison-does-the-conclusion-hold) | Independent (`R30.9` blocked on safe `winit`/`eframe` hook) | Post-Beta (non-blocking) |
 | **R26.13–R26.16 desktop GUI wiring** | [`R26.19`](#r2619-desktop-gui-controls-and-companion-graph-for-r2613r2616) (**unwired in desktop GUI — must wire before user-facing release**) | Headless `R26.13`–`R26.16` (done) | Post-Beta (non-blocking) |
 | **Statistical Philosophy implementation** | [`R33.1`](#r331-report-non-rejecting-assumption-checks-as-information-everywhere)–[`R33.8`](#r338-result-note-quietness-pass) (Wave 1) → [`R33.9`](#r339-guard-saved-results-before-defaults-change)–[`R33.14`](#r3314-rounding-that-follows-each-estimates-uncertainty) (Wave 2) → [`R33.15`](#r3315-optional-study-fields-unit-estimand-and-intent)–[`R33.19`](#r3319-stated-nulls-assumptions-and-reasons-for-defaults) (Wave 3) | `R33.9` before any default change; [scope](statistical-philosophy-scope.md) | Post-Beta (non-blocking) |
+| **Spec-vs-code gap closure** | [`R34.1`](#r341-fix-broken-modal-presets-stubbed-controls-dead-checkboxes-and-picker-aliases)–[`R34.12`](#r3412-reconcile-specification-status-and-roadmap-drift) | Independent (`R34.2` before `R34.5` style editors) | Post-Beta (non-blocking) |
 | **Curve comparison & independent-run pooling** | [`R26.17`](#r2617-two-stage-comparison-of-independent-experiment-curves) | Builds on `crates/fit` global fitting | Post-Beta (non-blocking) |
 | **GPCR pharmacology** | [`R26.18`](#r2618-gpcr-ligand-bias-workflow-iuphar-review-32) | Builds on `crates/fit` operational models; pairs with `R26.17` | Post-Beta (non-blocking) |
 | **MCP & headless automation** | [`R7.5`](#r75-mcp-20-2026-07-28-protocol-readiness) | `R7.3` (done) | Post-Beta (non-blocking) |
@@ -220,6 +221,130 @@ Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-1
 
 - [ ] **Per test:** the null hypothesis and supporting assumptions in the details drawer and methods report, sourced from [`reference/analyses.md`](reference/analyses.md); Wilcoxon signed-rank's symmetry assumption on its Hodges–Lehmann interval.
 - [ ] **Defaults:** a documented reason for every statistical default, surfaced through "Why this default?".
+
+---
+
+## Spec-vs-code gap closure (R34)
+
+Closes concrete bugs, style-cloning and pipeline-cloning gaps, headless-only desktop GUI gaps, accessibility/localization defects, `.pzfx`/`.prism` import drops, and specification drift identified during the 2026-12-14 specification-vs-implementation audit across `docs/` and `crates/*` / `apps/*`. Items are scoped to one pull request each; any change that alters persisted schema follows [`file-formats.md`](file-formats.md#3-adding-a-versionstep-migration--updating-schemas), any new statistical calculation adds `D1` oracles, and new user-facing strings go through `crates/ui-egui/locales/catalog.tsv`.
+
+### R34.1 Fix broken modal presets, stubbed controls, dead checkboxes and picker aliases
+Owner: open · Status: todo · Was: spec-vs-code gap audit 2026-12-14 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Eliminates active UI traps, broken examples, no-op controls, and stale counts found in shipped modals.
+
+- [ ] **ODE DSL preset (`fit_modal/model_data.rs`):** Replace the invalid `"d[A]/dt = -k_el * [A]\nY = [A]"` snippet with a valid ODE syntax accepted by `classify_ode_derivative_lhs` (`crates/fit/src/dsl/statements/filters.rs`) and add a regression test proving all three custom DSL preset buttons compile and fit.
+- [ ] **Contingency 2×2 CI selector (`stats_modals/contingency.rs`, `dialogs_canvas/edit_params.rs`):** Either wire real selectable CI methods (`Woolf`, `Katz`, `Wald`, `Clopper-Pearson`) into `ContingencySpec` and `crates/stats/src/categorical/` with `D1` oracles, or make the CI-method indicator read-only until backed by the engine so clicking it cannot block `OK`/`Apply`.
+- [ ] **Diagnostic checkboxes on ANOVA & Two-Group modals (`stat_anova_modal.rs`, `stats_modals/stat_params.rs`):** Wire `diag_*` checkboxes into committed `AnalysisSpec` options (or remove dead no-op toggles that `commit_intent` discards).
+- [ ] **`Analyze Data…` search aliases & stale UI copy (`analyze_picker.rs`, `fit_modal/model_data.rs`, `analysis_catalog.rs`):** Update dead `"stats.survival"` / `"stats.t_test"` aliases and legacy category-ranking IDs to current `ANALYSIS_CATALOG` IDs (`stats.survival_km`, `stats.two_group`, `fit.linear`, `stats.glm`, `stats.corr_matrix`, `stats.pvalue_stack`, `transform.auc`, `stats.frequency_distribution`); update stale copy (`"117+ equations"` → `170`, `"7 FWER/FDR procedures"` → `9`).
+- [ ] **Minor modal hygiene:** Remove the unselectable `Single` radio on `Grouped` Welcome Hub (`welcome_hub/gallery/mod.rs`), and fix `parse_math_slug` / `math_preset_to_slug` (`transform_modals/transform_values.rs`) for `"arcsin_sqrt"` and distinct molar concentration factors.
+
+### R34.2 Complete Apply Style From and wire unread `FigureStyle` chart roles
+Owner: open · Status: todo · Was: spec-vs-code gap audit 2026-12-14 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Makes four-group graph style cloning visually complete, consistent with [`figure-design.md`](figure-design.md) `F6.1`, and directly discoverable on graph toolbars.
+
+- [ ] **Wire unread `ResolvedFigureStyle` roles in `crates/chart`:** Connect `error_bar_pt`, `error_cap_width_pt`, `marker_outline_pt`, `spacing_{xs,md,lg,xl}_pt`, and regular-series `marker_diameter_pt` across chart compilers so copying Group 3 and Group 4 roles produces real rendered changes (while preserving `LegacyV1` equivalence within `1e-9 pt`).
+- [ ] **Fix `F6.1` target-override preservation & missed fields (`crates/doc/src/graph.rs`):** Stop `apply_style_from_selective` from unconditionally overwriting target series `y_error_bars` overrides from `donor.series.first()`, and copy `y2_axis` styling, `axis.{gap_width_pt, tick_format, tick_angle_deg}`, `legend.{mode, position_pt}`, `x_error_bars`, `ColorChannelMapping::Continuous` ramp, and a configurable marker-shape cycle on `FigureMarkerRole`.
+- [ ] **Toolbar discoverability & dialog UX (`tier2_groups.rs`, `graph_modals/apply_style.rs`):** Promote `Apply Style From` out of the `toolbar.graph_options` overflow menu with a distinct icon (ending `IconId::Palette` duplication per [`design-language.md`](design-language.md) §8), wire `ApplyStyleFromState::preview_applied_spec` into the dialog, add a **Reset target overrides** control (`F6.1`), and localize the remaining hardcoded English labels in `apply_style.rs`.
+- [ ] **Upgrade figure style command reachability & layouts (`menu_bar.rs`, `cmd/graph/runners.rs`):** Surface `ui.graph.updateFigureStyle` in the `Change` menu (matching `menus/tooltips.rs`) and extend `graph.updateFigureStyle` to upgrade migrated `LayoutSpec::style_profile` from `LegacyV1` to `UnifiedV1` (`F6.5`/`F6.6`) as well as multivariate error bars and `Shape`/`LineOrArrow` annotations.
+
+### R34.3 Apply analysis pipelines to populated tables and cross-file donors
+Owner: open · Status: todo · Was: spec-vs-code gap audit 2026-12-14 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Extends `sheet.clonePipeline` and `graph.applyStyleFrom` beyond single-project cloning into a new empty table.
+
+- [ ] **Apply pipeline onto an already-populated table (`crates/engine`, `crates/ui-egui`):** Add an undoable engine command and desktop dialog to attach a donor data table's downstream analyses and graphs (and optional layout) onto an existing populated `DataSheet`, validating archetype and column compatibility cleanly without overwriting existing cells.
+- [ ] **Cross-file and recent-project donors:** Allow selecting donor pipelines in Welcome Hub / Clone Pipeline and donor graph styles in `Apply Style From` (coordinating with [`R24.1`](#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)) from another `.curvebook` / `.cbtemplate` file on disk or recent projects.
+- [ ] **Clone Options UI completeness (`welcome_hub/gallery/clone_pipeline.rs`):** Expose checkboxes for the already-implemented `clone_clear_column_titles` and `clone_clear_row_titles` fields, and extend subcolumn override beyond raw replicate count `N` to compatible `SubcolumnMode` conversions.
+
+### R34.4 Close figure integrity rules (`F4.5`, `F4.7`, `FD4`, `FD12` desktop preflight) and categorical bubble sizing
+Owner: open · Status: todo · Was: spec-vs-code gap audit 2026-12-14 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Closes remaining `figure-design.md` integrity and honesty gaps across legends, monochrome print, preflight, and multivariate bubble plots.
+
+- [ ] **Dispersion & whisker labelling (`F4.5` `MUST`):** Emit the active error-bar metric (`SD`, `SEM`, `95% CI`, `IQR`, `Range`) and box-plot `WhiskerMethod` in figure legends or subtitles and in `crates/engine/src/methods_report/`.
+- [ ] **Monochrome line differentiation (`F4.7`):** Differentiate line dash patterns across multiple line series automatically when `PaletteId::MonochromePrint` is active.
+- [ ] **Eliminate auto-title leak on figure paper (`figure-design.md` §2.1):** Stop `exec_graph_create` (`crates/engine/src/cmd/graph/runners.rs`) from populating `spec.title` with sheet names when `params.title` is omitted for `one_per_data_set` or result-sourced graphs.
+- [ ] **Desktop Export raster preflight (`FD12`):** Call `preflight_check_scene_for_raster` with the user's chosen `width_px`/`height_px`/`dpi` in `crates/ui-egui/src/dialogs_canvas/mod.rs` instead of `preflight_check_scene` at scale `1.0`.
+- [ ] **Categorical bubble sizing (`crates/chart/src/multivariate_layout/bubble.rs`):** Map string `Categorical` variables to discrete bubble sizes when bound to `SizeChannelMapping::Variable` instead of dropping every non-numeric cell.
+- [ ] **Complete `FD4` single-column reference-render harness:** Cover the remaining 12 diagnostic plot kinds in `crates/chart/tests/chart_suite/reference_renders.rs` and wire an existing command to write reviewable reference renders on demand.
+
+### R34.5 Wire headless graphing, layout and export controls into the desktop GUI
+Owner: open · Status: todo · Was: spec-vs-code gap audit 2026-12-14 · Depends on: [`R34.2`](#r342-complete-apply-style-from-and-wire-unread-figurestyle-chart-roles) · Gate: post-Beta (non-blocking)
+
+Surfaces already-implemented `crates/chart` and `crates/engine` visual controls in the Graph Inspector, Layout Composer, and Export dialog.
+
+- [ ] **Figure style, axis linking & advisory controls:** Add UI controls for graph/project `FigureStyle` overrides and reset (`F2.7`), `graph.linkAxes` / `graph.unlinkAxes` (`F5.3`), `LegendSpec::mode` (`DirectIfFits` / `LegendOnly`, `F5.8`), `graph.restoreAdvisories` (`F5.10`), `GraphSpec::hide_excluded_points` (`F4.3`), `LayoutSpec::{share_linked_grid_labels, row_labels, col_labels, keep_own_axis_label_panel_ids}` (`F6.6`), and `BracketLabelMode::Custom` text entry (`F4.6`).
+- [ ] **Series & diagnostic inspector options:** Expose `ScatterAndLine::area_fill` (and `graph.setSeries` patch support), `SeriesSpec::x_error_bars`, `KaplanMeierStep::{show_censored_ticks, ci_dashed}`, `PartsOfWhole::show_center_total`, `HistogramSpec::{bin_alignment, show_gaussian_overlay, multi_series_mode, bar_alpha}`, `VolcanoSpec::{pinned_labels, up_color, down_color, ns_color, ns_render_mode}`, `GraphSpec::{forest_include_intercept, forest_ratio_scale}`, and `graph.reorderSeries` for dataset ordering on a graph.
+- [ ] **Layout annotations, error-bar ergonomics & export UX:** Add `LayoutSheet` `Draw` shape/line annotations (`tier2_groups.rs`), `ErrorBarMetric::GeometricSd` plus error-bar z-order (`On top / Underneath`), manual capped-line-with-text significance brackets, and EPS vector export plus **Open folder after exporting** / **Restore original defaults** in `export_figure.rs`.
+
+### R34.6 Wire headless transform, simulation and Welcome Hub controls into the desktop GUI
+Owner: open · Status: todo · Was: spec-vs-code gap audit 2026-12-14 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Bridges the gap between `crates/transform` / `crates/engine` capabilities and desktop transform/Welcome dialogs.
+
+- [ ] **Simulation modals:** Register `AnalysisKind::MonteCarloSimulation` in `ANALYSIS_CATALOG` with a desktop configuration modal, and expose `Column` and `Contingency2x2` modes in `transform_modals/simulate.rs` (currently hardcoded to `XyCurve`).
+- [ ] **`TransformValues` & `Transpose` parity (`transform_modals/`):** Expose `interchange_xy` ("Interchange X and Y"), `PharmacologyTransformPreset::Hill`, `"Create a new graph of the results"` checkbox (on both `TransformValues` and `Transpose`), remaining `MathTransformPreset` variants (`Log2`, `Exp`, `Reciprocal`, `Sqrt`, `Square`, `Logit`, `Probit`, `ArcsinSqrt`, `LinearScale`, full molar factors), `zero_x_substitute`, `asymmetric_ci_policy`, and live `HookSource` constant linking.
+- [ ] **`Normalize` & `RemoveBaseline` parity:** Expose all 8 `NormalizeAnchor` variants in `normalize.rs` (including `LastRow`, arbitrary `FixedValue`, `ControlColumnMean`, `Hooked`), and expose all 7 `BaselineKind` × 6 `BaselineOperation` variants plus `retain_unselected_columns` in `remove_baseline.rs`.
+- [ ] **Import reshape, Extract & Welcome Hub drafts:** Expose `ImportReshapeMode::ByColumns` in the Import Wizard, wire `ExtractRearrangeDraft::row_title_column`, and wire Welcome Hub inputs for `x_title`, factor titles, sequence `start`/`step`/`Geometric`, elapsed-time unit, `MeanSd`/`MeanSem`, and full Column pre-summarized subcolumn modes.
+
+### R34.7 Wire missing core statistics and curve-fitting modal controls and engine completions
+Owner: open · Status: todo · Was: spec-vs-code gap audit 2026-12-14 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Completes desktop modal access for core statistics/fitting parameters and closes verified numerical specification omissions (`D1`).
+
+- [ ] **Nonlinear Fit modal completeness (`fit_modal/`):** Add parameter picker for `ParameterInvarianceAcrossDatasets` and parameter + constant `c` inputs for `ParameterEqualsTheoretical` in `fit_modal/compare.rs` (replacing hardcoded `first_param` and `1.0`); add ROUT `fdr_q_percent` control in `range_weight.rs`; add per-rule threshold inputs for `FitFlagRules`; expose `WeightingScheme::{GeneralPowerY, InverseX}`, `ParameterScope::PerDatasetConstant`, `y_range_filter`, `plot_x_min`/`plot_x_max`, `replicates_lack_of_fit_test`, and `homoscedasticity_test`.
+- [ ] **Statistics & Power modal completeness (`stats_modals/`, `stat_anova_modal.rs`, `power_studio.rs`):** Allow arbitrary confidence levels (including `99.9%`, removing fixed `90/95/99%` and ANOVA `<= 99.5%` limits); expose `DescriptiveSpec::hypothetical_value`; expose missing multiplicity methods (`DunnettT3`, `TamhaneT2`, `NewmanKeuls`, `LinearTrend` in One-Way ANOVA and 8 methods incl. `BenjaminiYekutieliFdr` in Factorial/ANCOVA/KM/Row-*t*); expose `Contingency` (`compute_phi_and_cramers_v`, `expected_proportions`, `null_proportion`, NNT orientation), `CmhSpec` and `CompetingRisksSpec` MV column/status-code pickers, `BlandAltmanSpec` column pickers, `SplineLowessSpec` custom `lowess_fraction` and plot range, `PowerStudio` unequal `allocation_ratio`/`sd_group2`/`target_events`/per-group event probabilities and the remaining 2 correlation power methods, `ChangeDataAnalyzed` retargeting onto analyzable `ResultSheet`s, and persistent `Save as Default` across restarts for ANOVA/Fit modals.
+- [ ] **Core engine numerical completions (`D1` oracles):** Add optional Working–Hotelling simultaneous confidence bands on simple linear regression, Clopper–Pearson exact CIs for 2×2 diagnostic metrics, wire `duplicate_pair_repeatability_sd` for Deming regression, allow `HuynhFeldt` primary correction selection on `OneWayMethod::RepeatedMeasures`, and allow optional X-column inclusion in XY Descriptive Statistics.
+
+### R34.8 Complete data table structure, Info sheet creation and live-link UX
+Owner: open · Status: todo · Was: spec-vs-code gap audit 2026-12-14 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Closes data-table, Info-sheet, and external live-link workflow gaps across `crates/doc`, `crates/engine`, and `crates/ui-egui`.
+
+- [ ] **Info sheets & file constants:** Add `info.create` engine command + `Insert > New Info…` + Navigator creator, and add `FileConstant` variants to `HookSource` (`crates/doc/src/ids.rs`: filename, version, saved date, sheet counts).
+- [ ] **Table structure & grid state:** Honor and persist per-sheet `row_titles_expanded` in `data_grid/` (`ColumnTable`), add retroactive `ColumnDesignHint` (`Unpaired` ↔ `Paired`) and `XyTable::x_mode` change commands, add engine/UI setters for `GroupedTable::{three_way_grouping, row_numeric_spacing}`, and either wire or retire the unused `GroupedTable::replicate_stacking` field.
+- [ ] **Table editing & menu commands:** Add `Reverse Row Order`, `Create/Fill Series`, `Delete Rows/Columns`, `Edit > Select ▸`, `Edit > Linked Data ▸` submenu (`menu_bar.rs`), header-title propagation on `Edit > Paste Transpose`, and a `(blank)` row + unique-level count footer in `Manage Variables`.
+- [ ] **External live-link re-authorization & wizard fidelity:** Add a desktop UI action to re-authorize persisted external CSV/TSV links after reopening a `.curvebook` file (`UnauthorizedExternal` in `cmd/project.rs`), pass `missing_tokens_draft`, `filter_predicate_draft`, and `block_reshape` into live-link specs in `import_wizard/wizard_stages/steps.rs`, support arbitrary 2-column live-link unstacking (`unstack_value_column`), expose thousands-separator parsing in GUI, and persist Import Wizard presets across restarts.
+
+### R34.9 Fix CLI, batch schema, control protocol, `FormatRegistry` and MCP parity gaps
+Owner: open · Status: todo · Was: spec-vs-code gap audit 2026-12-14 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Resolves verified automation, registry, and wire-protocol defects across `apps/curvebook-cli`, `crates/format`, `crates/ui-egui`, and `crates/mcp`.
+
+- [ ] **Batch & control export bugs:** Fix `info.setNotes` → `info.setNote` typo in `apps/curvebook-cli/src/cmd_run_batch/exec.rs`; allow `.jpeg` extension for `format: "jpg"` in `crates/ui-egui/src/control_io/export_clipboard.rs`.
+- [ ] **Schema & `FormatRegistry` sync:** Add `jpg`, `jpeg`, and `cbtemplate` to `BATCH_EXPORT_FORMATS` (`crates/format/src/schemas.rs`, regenerating `docs/schemas/batch-v1.schema.json`), expose advanced figure/CSV export options in `BatchExport` and `curvebook-cli convert`/`export`, and register `.cbplate` (`DESC_PLATE_MAP`) and `.jpg` in `FormatRegistry::default_registry()`.
+- [ ] **Command catalog completeness:** Add `project.openExample` engine command (closing the sole `EngineGap` in `UI_COMMANDS`) and register `app.preferences`, `app.quit`, `file.open`, `file.saveAs`, and `file.openUnpackedDir` in `UI_COMMANDS` using `camelCase` (`docs/command-ids.md`, regenerating `crates/mcp/src/ui_catalog.rs`).
+- [ ] **MCP 2.0 capability accuracy (`crates/mcp/src/protocol/`):** Omit `io.modelcontextprotocol/tasks` from `server_capabilities_json` when running in `--control-port` / live-attach mode where tasks execute synchronously, add `tasks/list` and `tasks/result`, and add `analyze.run`, `project.new`, and `project.restoreCheckpoint` to `command_id_may_change_sheet_inventory`.
+
+### R34.10 Close `.pzfx` and `.prism` import fidelity drops
+Owner: open · Status: todo · Was: spec-vs-code gap audit 2026-12-14 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Preserves high-volume metadata currently dropped during `.prism` and `.pzfx` clean-room import in `crates/format`.
+
+- [ ] **`.prism` analysis notes & layouts:** Import `analyses/<uid>/floating_notes/*.json` into `ResultSheet::floating_notes`, and rebuild multi-panel `LayoutSheet`s from `layouts/<uid>/sheet.json` `linkedGraphSheets` when `preview.png` is absent.
+- [ ] **`.prism` cell & info metadata:** Preserve `xDataSetFormat == "date_se"` secondary error column, `cellAttributes` (`SCI_NOTATION`, `SECTION_TITLE`), `cellAlignments`, `subColumnTitleType`, `dateTimeConversion.zeroDate`, `pairwiseComparisonsDataUid`, and Info `alertText`.
+- [ ] **`.pzfx` formatting metadata:** Preserve `YColumn@Scientific="1"`, rich-text `<U>` (underline) and `<Font Color="#RRGGBB">` in `pzfx/richtext.rs`, and `<XAdvancedColumn>` time display formatting alongside numeric `<XColumn>`.
+
+### R34.11 Close accessibility (`I9.5`, `I3.2`), design-token hygiene and localization sweep gaps
+Owner: open · Status: todo · Was: spec-vs-code gap audit 2026-12-14 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Fixes verified accessibility, visual-token, and hardcoded-English regressions in `crates/ui-egui` and `apps/curvebook`.
+
+- [ ] **AccessKit tables & modal focus (`interface-design.md` `I9.5`, `I3.2`):** Emit `set_row_index` and `set_column_index` on `data_grid/` cells and headers, add `Role::Grid` / `Role::Row` containers to `data_grid/` and `results_view/`, and restore opener widget focus (`egui::Id`) whenever modals, popovers, or menus close.
+- [ ] **UI hygiene & design-token fixes (`I6.8`, `V4.6`, `V4.9`, `V5.1`, `V8.5`, `SP1.2`):** Remove leaked internal command ID `"(ui.zoom.fitSheet)"` from `status_footer.rs`; replace off-scale `12.0 pt` font in `top_chrome/right_group.rs`; replace `" *"` dirty mark and `ui.small_button("×")` in `apps/curvebook/src/gui_window.rs` with `•` and `>= 24×24 pt` close targets; unify scrollbar thickness tokens (`5`/`6`/`7`/`10 pt` drift); replace bare `±` labels (`"±X Error"` in `data_grid/headers.rs`, `"X±Err"` in `welcome_hub/gallery/preview.rs`) per `SP1.2`.
+- [ ] **Hardcoded English localization sweep (`localization.md`):** Move remaining hardcoded English UI labels and tooltips into `crates/ui-egui/locales/catalog.tsv` across `top_chrome/tier2_groups.rs`, `status_footer.rs`, `app_modals/preferences.rs` (removing ad-hoc `zh` branch), `leading_dock/`, `top_chrome/right_group.rs`, `app_modals/print.rs`, and `apps/curvebook/src/{mac_menu.rs,gui_window.rs}`, verified by `cargo xtask i18n-report`.
+- [ ] **Linux clipboard multi-flavor investigation (`os_integration/clipboard/linux.rs`):** Add multi-flavor vector + bitmap clipboard support on Wayland/X11 where supported, or document the platform limitation explicitly.
+
+### R34.12 Reconcile specification, status and roadmap drift
+Owner: open · Status: todo · Was: spec-vs-code gap audit 2026-12-14 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Brings tracked specifications, `STATUS.md`, and `ROADMAP.md` back into exact agreement with shipped code.
+
+- [ ] **`ROADMAP.md` & `figure-design.md`:** Reconcile `R24.4` and `R24.5` status against landed PRs `#320`/`#349` (leaving remaining gaps tracked under `R34.2`/`R34.4`/`R34.5`); remove obsolete `KaplanMeierStep::show_all_points` from `R24.1`; remove already-shipped PR `#389` AICc/linearization items from Wave 4 Parked; note `R33.1`'s full 46-site `ChecklistStatus::Pass` scope and `R33.2`'s 3 computed-but-dropped effect-size CIs (`glass_delta_ci`, `OneSampleTResult.hedges_g_ci`, `AnovaEffectSizes.cohens_f_ci`) plus factorial ANOVA CIs; update `figure-design.md` §10 and body `*planned*` markers for landed `FD3`, `FD5`–`FD18`, `FD20`, `FD21`, and `FD23`.
+- [ ] **Format, batch, control & MCP specs:** Update `docs/file-formats.md` and `docs/evidence/interop-format-notes.md` (`CURRENT_SCHEMA_VERSION = 12`, `15` live `.prism` designs, `128 MiB` `.pzfx` disk cap, `LayoutSpec::style_profile` v11→v12 migration, `.jpg`, and updated `xlsx/` and `.prism` exporter directory paths); fix `docs/reference/automation/control-and-batch.md` (remove false inline `csv`/`tsv` claim); fix `docs/control-protocol.md` (`render.pdf` with `path` omits `data_base64`, document 5 additional `doc.export` options); update `docs/mcp.md` (`gui_tools.rs`, `-32602` disabled-toolset error, 7 `gui` tools, `protocol/` path).
+- [ ] **GUI, workflow & architecture specs:** Update `egui 0.37` → `0.38` across `docs/{architecture,mcp,gui-workflows,implementation/gui-layout-spec,implementation/scripting-and-automation}.md`; remove contradictory WASM determinism claim in `scripting-and-automation.md`; update `docs/gui-workflows.md` for `WF-66`; update `docs/evidence/user-interface.md` (`15` Beta locales, current shortcuts `Cmd+Alt+P`/`Cmd+B`/`Cmd+Shift+L`, current Inspector/Preferences/footer layout, and `280 ms` tooltip delay); remove `Normalize` clamping/stretching claim in `data-tables-and-transforms.md` §5.2 unless implemented; remove non-existent `View/Inspect Project` menu annotation on `project.inspect`.
 
 ---
 
