@@ -1040,6 +1040,10 @@ fn render_progress_modal_if_open(ui: &mut egui::Ui, app: &UiApp, views: &mut Egu
                     body.painter().rect_filled(fill_rect, bar_r, tokens.accent);
                     body.add_space(4.0);
                     body.label(RichText::new(format!("{:.0}%", clamped * 100.0)).small().monospace().color(tokens.text_muted));
+                } else if tokens.reduced_motion {
+                    // V9.4 / D19: under OS reduce-motion the indeterminate bar holds still. A dimmed
+                    // full-width fill reads as "working, amount unknown" without implying a percentage.
+                    body.painter().rect_filled(bar_rect, bar_r, tokens.accent.gamma_multiply(0.35));
                 } else {
                     // chrono-free monotonic pulse driven exclusively by egui input time.
                     let t = body.ctx().input(|i| i.time);

@@ -150,6 +150,7 @@ Response-time limits follow Card, Robertson & Mackinlay (1991) and Nielsen (1993
 - **I8.2 Progress.** Work that may take longer than about 1 s SHOULD show a busy indicator where the result will appear. Work that may take longer than about 10 s SHOULD show measurable progress when possible and MUST offer **Cancel**. *Check: review.*
 - **I8.3 Derived results stay current.** Results, graphs, and layouts recompute when their inputs change, and a result that cannot recompute shows its stale state (U1, U5). This automatic recomputation is not a change "without an explicit action" under U11: it carries out the user's own edit. *Check: five-stage `WorkflowRun` tests (`LiveEdit` stage).*
 - **I8.4 Readouts tell the truth.** Zoom readouts show the real scale (`Fit` on a small pane reads, for example, `63%`, not `100%`), and the **Fit** control reflects the focused pane. *Check: human-path test (`R29.1`).*
+- **I8.5 Tooltip rhythm.** The first tooltip appears once the pointer has rested on a control for `0.28 s`. While a tooltip is showing, and for `0.3 s` after it closes, moving to another control shows that control's tooltip at once, so a user can sweep along the icon-only toolbar and read each button without waiting again. *Check: unit test `configure_style_sets_tooltip_timing_and_popup_shadow` (`tokens.rs`).*
 
 ---
 

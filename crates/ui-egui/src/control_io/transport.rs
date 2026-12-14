@@ -240,35 +240,65 @@ impl ControlClientPool {
     pub fn live_pre_auth_thread_count(&self) -> usize {
         self.inner.live_pre_auth_threads.load(Ordering::Acquire)
     }
+}
 
-    /// Admit a newly accepted connection into the pre-auth pool.
+/// Failure reason when admitting a new pre-auth control-plane client slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlAdmissionError {
+    /// Authenticated client pool is already at `max_authenticated`.
+    AuthenticatedPoolFull,
+    /// Pre-auth admission is disabled (`max_pre_auth == 0`).
+    PreAuthDisabled,
+    /// Live pre-auth handler threads (including draining evicted handlers) reached `max_live_pre_auth_threads`.
+    LiveThreadCeilingReached,
+    /// Internal pre-auth queue lock was poisoned.
+    QueueLockPoisoned,
+}
+
+impl std::fmt::Display for ControlAdmissionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AuthenticatedPoolFull => f.write_str("authenticated control client pool is full"),
+            Self::PreAuthDisabled => f.write_str("pre-auth control client admission is disabled"),
+            Self::LiveThreadCeilingReached => f.write_str("live pre-auth control client thread ceiling reached"),
+            Self::QueueLockPoisoned => f.write_str("control client pre-auth queue lock poisoned"),
+        }
+    }
+}
+
+impl std::error::Error for ControlAdmissionError {}
+
+impl ControlClientPool {
+    /// Admit a new pre-auth client slot.
     ///
-    /// Returns `Err(())` when the authenticated pool is already at capacity or when live
-    /// pre-auth client threads (including draining evicted handlers) have reached the ceiling.
-    /// When the pre-auth pool is full and below the live thread ceiling, the oldest
-    /// unauthenticated connection is evicted (its `evicted` flag is set and its `evict_hook` is
-    /// invoked outside the lock) before admitting the new connection.
+    /// Returns [`ControlAdmissionError`] when the authenticated pool is already at capacity,
+    /// pre-auth admission is disabled, or live pre-auth client threads (including draining evicted
+    /// handlers) have reached the ceiling. When the pre-auth pool is full and below the live thread
+    /// ceiling, the oldest unauthenticated connection is evicted (its `evicted` flag is set and its
+    /// `evict_hook` is invoked outside the lock) before admitting the new connection.
     ///
     /// # Errors
-    /// Returns `Err(())` when `authenticated_count >= max_authenticated`,
-    /// `live_pre_auth_threads >= max_live_pre_auth_threads`, or the pool cannot admit.
-    #[allow(clippy::result_unit_err)]
-    pub fn admit_pre_auth(&self, evict_hook: Option<Box<dyn FnOnce() + Send>>) -> Result<ControlClientSlotGuard, ()> {
-        if self.inner.authenticated_count.load(Ordering::Acquire) >= self.inner.max_authenticated
-            || self.inner.max_pre_auth == 0
-            || self.inner.live_pre_auth_threads.load(Ordering::Acquire) >= self.inner.max_live_pre_auth_threads
-        {
-            return Err(());
+    /// Returns [`ControlAdmissionError`] when the pool cannot admit a new pre-auth slot.
+    pub fn admit_pre_auth(&self, evict_hook: Option<Box<dyn FnOnce() + Send>>) -> Result<ControlClientSlotGuard, ControlAdmissionError> {
+        if self.inner.authenticated_count.load(Ordering::Acquire) >= self.inner.max_authenticated {
+            return Err(ControlAdmissionError::AuthenticatedPoolFull);
+        }
+        if self.inner.max_pre_auth == 0 {
+            return Err(ControlAdmissionError::PreAuthDisabled);
+        }
+        if self.inner.live_pre_auth_threads.load(Ordering::Acquire) >= self.inner.max_live_pre_auth_threads {
+            return Err(ControlAdmissionError::LiveThreadCeilingReached);
         }
         let mut evicted_hooks: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
         let (id, evicted) = {
             let Ok(mut queue) = self.inner.pre_auth_queue.lock() else {
-                return Err(());
+                return Err(ControlAdmissionError::QueueLockPoisoned);
             };
-            if self.inner.authenticated_count.load(Ordering::Acquire) >= self.inner.max_authenticated
-                || self.inner.live_pre_auth_threads.load(Ordering::Acquire) >= self.inner.max_live_pre_auth_threads
-            {
-                return Err(());
+            if self.inner.authenticated_count.load(Ordering::Acquire) >= self.inner.max_authenticated {
+                return Err(ControlAdmissionError::AuthenticatedPoolFull);
+            }
+            if self.inner.live_pre_auth_threads.load(Ordering::Acquire) >= self.inner.max_live_pre_auth_threads {
+                return Err(ControlAdmissionError::LiveThreadCeilingReached);
             }
             while queue.len() >= self.inner.max_pre_auth {
                 if let Some(mut oldest) = queue.pop_front() {
@@ -456,11 +486,7 @@ fn run_headless_accept_loop<'scope>(
     while !shutdown.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _)) => {
-                let evict_hook: Option<Box<dyn FnOnce() + Send>> = stream.try_clone().ok().map(|clone| {
-                    Box::new(move || {
-                        let _ = clone.shutdown(std::net::Shutdown::Both);
-                    }) as Box<dyn FnOnce() + Send>
-                });
+                let evict_hook = build_control_stream_evict_hook(&stream);
                 if let Ok(slot) = pool.admit_pre_auth(evict_hook) {
                     let client_tx = req_tx.clone();
                     let client_shutdown = Arc::clone(&shutdown);
@@ -845,19 +871,37 @@ pub fn read_bounded_control_line_with_eviction<R: BufRead>(
     shutdown: &AtomicBool,
     evicted: Option<&AtomicBool>,
 ) -> io::Result<ControlLineReadStatus> {
+    read_bounded_control_line_core(reader, max_bytes, Some(BoundedLineTimeout { idle_timeout, line_deadline, hard_deadline, shutdown, evicted }))
+}
+
+struct BoundedLineTimeout<'a> {
+    idle_timeout: std::time::Duration,
+    line_deadline: std::time::Duration,
+    hard_deadline: Option<std::time::Instant>,
+    shutdown: &'a AtomicBool,
+    evicted: Option<&'a AtomicBool>,
+}
+
+fn read_bounded_control_line_core<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+    timeout: Option<BoundedLineTimeout<'_>>,
+) -> io::Result<ControlLineReadStatus> {
     use std::time::Instant;
 
     let mut line = Vec::new();
     let idle_start = Instant::now();
     let mut line_start: Option<Instant> = None;
     loop {
-        if shutdown.load(Ordering::Acquire) || evicted.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-            return Ok(ControlLineReadStatus::Shutdown);
-        }
-        if hard_deadline.is_some_and(|d| Instant::now() >= d)
-            || has_control_line_deadline_expired(idle_start, line_start, idle_timeout, line_deadline)
-        {
-            return Ok(ControlLineReadStatus::IdleTimeout);
+        if let Some(ref t) = timeout {
+            if t.shutdown.load(Ordering::Acquire) || t.evicted.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                return Ok(ControlLineReadStatus::Shutdown);
+            }
+            if t.hard_deadline.is_some_and(|d| Instant::now() >= d)
+                || has_control_line_deadline_expired(idle_start, line_start, t.idle_timeout, t.line_deadline)
+            {
+                return Ok(ControlLineReadStatus::IdleTimeout);
+            }
         }
         match reader.fill_buf() {
             Ok([]) => {
@@ -883,16 +927,21 @@ pub fn read_bounded_control_line_with_eviction<R: BufRead>(
                 line.extend_from_slice(avail);
                 let consumed = avail.len();
                 reader.consume(consumed);
-                if started.elapsed() >= line_deadline || hard_deadline.is_some_and(|d| Instant::now() >= d) {
+                if let Some(ref t) = timeout
+                    && (started.elapsed() >= t.line_deadline || t.hard_deadline.is_some_and(|d| Instant::now() >= d))
+                {
                     return Ok(ControlLineReadStatus::IdleTimeout);
                 }
             }
             Err(err) if matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
-                if shutdown.load(Ordering::Acquire) || evicted.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                let Some(ref t) = timeout else {
+                    return Err(err);
+                };
+                if t.shutdown.load(Ordering::Acquire) || t.evicted.is_some_and(|flag| flag.load(Ordering::Acquire)) {
                     return Ok(ControlLineReadStatus::Shutdown);
                 }
-                if hard_deadline.is_some_and(|d| Instant::now() >= d)
-                    || has_control_line_deadline_expired(idle_start, line_start, idle_timeout, line_deadline)
+                if t.hard_deadline.is_some_and(|d| Instant::now() >= d)
+                    || has_control_line_deadline_expired(idle_start, line_start, t.idle_timeout, t.line_deadline)
                 {
                     return Ok(ControlLineReadStatus::IdleTimeout);
                 }
@@ -1023,7 +1072,8 @@ where
 {
     let mut connection_authenticated = false;
     loop {
-        let raw_bytes = match read_bounded_control_line(reader, MAX_CONTROL_LINE_BYTES) {
+        let max_line_bytes = if connection_authenticated { MAX_CONTROL_LINE_BYTES } else { MAX_PRE_AUTH_CONTROL_LINE_BYTES };
+        let raw_bytes = match read_bounded_control_line(reader, max_line_bytes) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => return Ok(false),
             Err(err) => {
@@ -1287,27 +1337,10 @@ pub(super) fn serialize_response(resp: &ControlResponse) -> String {
 }
 
 fn read_bounded_control_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Result<Option<Vec<u8>>> {
-    let mut line = Vec::new();
-    loop {
-        let avail = reader.fill_buf()?;
-        if avail.is_empty() {
-            return Ok(if line.is_empty() { None } else { Some(line) });
-        }
-        if let Some(newline_pos) = avail.iter().position(|&b| b == b'\n') {
-            let take = newline_pos + 1;
-            if line.len().saturating_add(take) > max_bytes {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, format!("control line exceeds {max_bytes} bytes")));
-            }
-            line.extend_from_slice(&avail[..take]);
-            reader.consume(take);
-            return Ok(Some(line));
-        }
-        if line.len().saturating_add(avail.len()) > max_bytes {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("control line exceeds {max_bytes} bytes")));
-        }
-        line.extend_from_slice(avail);
-        let consumed = avail.len();
-        reader.consume(consumed);
+    match read_bounded_control_line_core(reader, max_bytes, None)? {
+        ControlLineReadStatus::Line(bytes) => Ok(Some(bytes)),
+        ControlLineReadStatus::Eof | ControlLineReadStatus::Shutdown | ControlLineReadStatus::IdleTimeout => Ok(None),
+        ControlLineReadStatus::Oversized => Err(io::Error::new(io::ErrorKind::InvalidData, format!("control line exceeds {max_bytes} bytes"))),
     }
 }
 

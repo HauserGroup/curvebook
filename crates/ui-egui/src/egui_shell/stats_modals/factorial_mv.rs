@@ -35,7 +35,10 @@ pub(super) fn render_factorial_anova_design(
         intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.paired_or_matched") });
     }
     form.ui.add_space(4.0);
-    form.section_title("Factorial & Sum of Squares Structure");
+    form.section_title_with_tooltip(
+        "Factorial & Sum of Squares Structure",
+        "Choose main-effects vs. interaction terms and Type I/II/III sum-of-squares decomposition for unbalanced designs.",
+    );
     if let Some(ss_type) = form.segmented_row([
         SegmentItem::new("edit.fac.ss_type_iii", "Type III SS (Marginal)", SumOfSquaresType::TypeIII, f.ss_type == SumOfSquaresType::TypeIII),
         SegmentItem::new("edit.fac.ss_type_i", "Type I SS (Sequential)", SumOfSquaresType::TypeI, f.ss_type == SumOfSquaresType::TypeI),
@@ -74,7 +77,10 @@ pub(super) fn render_factorial_anova_design(
         && let TableArchetype::MultipleVariables(mv) = &ds.archetype
     {
         form.ui.add_space(4.0);
-        form.section_title("Outcome (Y) & Categorical Factors");
+        form.section_title_with_tooltip(
+            "Outcome (Y) & Categorical Factors",
+            "Assign the continuous outcome column and the categorical grouping factors for the factorial model.",
+        );
         let tokens = form.tokens;
         let meta = &mut *form.meta;
         egui::Grid::new("edit_fac_mv_grid").num_columns(3).spacing([8.0, 4.0]).show(form.ui, |grid_ui| {
@@ -126,7 +132,10 @@ fn render_pca_design_controls(form: &mut FormCtx<'_>, mvx: MultivariateDesignCtx
     let MultivariateSpec::Pca { standardize, parallel_analysis_seed, pcr_outcome_column, .. } = *mv else {
         return;
     };
-    form.section_title("PCA Matrix & Component Retention");
+    form.section_title_with_tooltip(
+        "PCA Matrix & Component Retention",
+        "Choose correlation (standardized) vs. covariance matrix and how many principal components to retain.",
+    );
     if let Some(std_flag) = form.radio_grid(
         [
             RadioItem::new("edit.pca.corr", "Standardize variables (Correlation matrix)", true),
@@ -162,7 +171,10 @@ fn render_pca_design_controls(form: &mut FormCtx<'_>, mvx: MultivariateDesignCtx
     {
         let selected_outcome = pcr_outcome_column.or(ep.mv_corr.pcr_outcome_column);
         form.ui.add_space(4.0);
-        form.section_title("Optional PCR Outcome Variable (Supervised Mode)");
+        form.section_title_with_tooltip(
+            "Optional PCR Outcome Variable (Supervised Mode)",
+            "Assign a numeric response (Y) to regress on the retained principal components (Principal Component Regression).",
+        );
         let items = mv_tbl.variables.iter().enumerate().filter_map(|(idx, var)| {
             if matches!(var.role, VariableRole::Label | VariableRole::Categorical) {
                 return None;
@@ -199,7 +211,10 @@ pub(super) fn render_multivariate_design_controls(
         }
         MultivariateSpec::CorrelationMatrix { spearman_rank, method } => {
             let resolved = CorrelationMethod::resolve(*spearman_rank, *method);
-            form.section_title("Correlation Coefficient");
+            form.section_title_with_tooltip(
+                "Correlation Coefficient",
+                "Choose Pearson (linear), Spearman (monotonic rank), or Kendall tau-b (concordance with ties).",
+            );
             if let Some(chosen) = form.radio_grid(
                 [
                     RadioItem::new("edit.corr.pearson", "Pearson r (linear correlation)", CorrelationMethod::Pearson),
@@ -236,7 +251,10 @@ pub(super) fn render_multivariate_design_controls(
             }
         }
         MultivariateSpec::Clustering { k_means_k, distance, linkage, k_sweep_max, .. } => {
-            form.section_title("Distance Metric & Linkage");
+            form.section_title_with_tooltip(
+                "Distance Metric & Linkage",
+                "Select how pairwise sample dissimilarity and inter-cluster merging distances are computed.",
+            );
             if let Some(d) = form.segmented_row([
                 SegmentItem::new("edit.cluster.dist.euclidean", "Euclidean", ClusterDistance::Euclidean, *distance == ClusterDistance::Euclidean),
                 SegmentItem::new("edit.cluster.dist.manhattan", "Manhattan", ClusterDistance::Manhattan, *distance == ClusterDistance::Manhattan),
@@ -311,7 +329,10 @@ pub(super) fn render_multivariate_design_controls(
             }
         }
         MultivariateSpec::MultipleImputation { imputations_m, max_iters, seed, .. } => {
-            form.section_title("Chained Equations (MICE) Settings");
+            form.section_title_with_tooltip(
+                "Chained Equations (MICE) Settings",
+                "Configure number of imputations, iterations, and seed for Multivariate Imputation by Chained Equations.",
+            );
             let m_text = imputations_m.to_string();
             let step_m = form.stepper_row(StepperRowSpec::new("edit.mi.m", "Imputed Datasets (m)", &m_text));
             if step_m != 0 {

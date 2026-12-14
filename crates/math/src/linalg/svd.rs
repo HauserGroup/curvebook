@@ -13,9 +13,10 @@
 //! - Golub, G. H., & Van Loan, C. F. (2013). *Matrix Computations* (4th ed., §8.6).
 
 use crate::error::MathError;
-use crate::linalg::matrix::{DenseMatrix, pow2_exp_for_max_abs, scale_pow2};
+use crate::linalg::matrix::{DenseMatrix, pow2_exp_for_max_abs, slice_norm2};
 use crate::linalg::qr::qr_col_pivoted;
-use crate::sum::{NeumaierSum, dot};
+use crate::scale_pow2;
+use crate::sum::NeumaierSum;
 
 const MAX_JACOBI_SWEEPS: usize = 64;
 
@@ -107,22 +108,25 @@ fn one_sided_jacobi_svd(a: &DenseMatrix) -> Result<Svd, MathError> {
     let frob_a = a.frobenius_norm();
     let col_noise_tol = (f64::EPSILON * f64::EPSILON) * frob_a;
 
-    let mut norms: Vec<f64> = wt.as_slice().chunks_exact(m).map(vec_norm2).collect();
+    let mut norms: Vec<f64> = wt.as_slice().chunks_exact(m).map(slice_norm2).collect();
 
     let mut converged = n <= 1 || frob_a == 0.0;
-    for _ in 0..MAX_JACOBI_SWEEPS {
-        if converged {
-            break;
-        }
-        let mut max_cosine = 0.0_f64;
-        for p in 0..n {
-            for q in (p + 1)..n {
-                let cos_pq = orthogonalize_transposed_pair(wt.as_mut_slice(), vt.as_mut_slice(), m, n, p, q, &mut norms, col_noise_tol);
-                max_cosine = max_cosine.max(cos_pq);
+    {
+        let mut jacobi = JacobiState { wt: wt.as_mut_slice(), vt: vt.as_mut_slice(), m, n, norms: &mut norms, col_noise_tol };
+        for _ in 0..MAX_JACOBI_SWEEPS {
+            if converged {
+                break;
             }
-        }
-        if max_cosine <= 4.0 * f64::EPSILON {
-            converged = true;
+            let mut max_cosine = 0.0_f64;
+            for p in 0..n {
+                for q in (p + 1)..n {
+                    let cos_pq = jacobi.orthogonalize_transposed_pair(p, q);
+                    max_cosine = max_cosine.max(cos_pq);
+                }
+            }
+            if max_cosine <= 4.0 * f64::EPSILON {
+                converged = true;
+            }
         }
     }
     if !converged {
@@ -162,86 +166,89 @@ fn one_sided_jacobi_svd(a: &DenseMatrix) -> Result<Svd, MathError> {
     Ok(Svd { nrows: m, ncols: n, u, singular_values: sigmas, v: v_sorted })
 }
 
-/// Apply one symmetric Jacobi rotation `(c, s)` to contiguous transposed column rows `(p, q)` of
-/// `wt` (`n x m`) and `vt` (`n x n`), updating cached `norms` only when a rotation is applied.
-#[allow(clippy::too_many_arguments)]
-fn orthogonalize_transposed_pair(
-    wt: &mut [f64],
-    vt: &mut [f64],
+struct JacobiState<'a> {
+    wt: &'a mut [f64],
+    vt: &'a mut [f64],
     m: usize,
     n: usize,
-    p: usize,
-    q: usize,
-    norms: &mut [f64],
+    norms: &'a mut [f64],
     col_noise_tol: f64,
-) -> f64 {
-    let norm_p = norms.get(p).copied().unwrap_or(0.0);
-    let norm_q = norms.get(q).copied().unwrap_or(0.0);
-    if norm_p <= col_noise_tol || norm_q <= col_noise_tol {
-        return 0.0;
-    }
-    let inv_p = 1.0 / norm_p;
-    let inv_q = 1.0 / norm_q;
-    let use_inv_p = inv_p.is_finite();
-    let use_inv_q = inv_q.is_finite();
+}
 
-    let (wt_head, wt_tail) = wt.split_at_mut(q * m);
-    let Some(wp_row) = wt_head.get_mut(p * m..(p + 1) * m) else { return 0.0 };
-    let Some(wq_row) = wt_tail.get_mut(..m) else { return 0.0 };
-
-    // Normalized inner product cos_theta = (w_p / ||w_p||) . (w_q / ||w_q||) avoids overflow/underflow!
-    let mut prod_acc = NeumaierSum::new();
-    let mut err_acc = NeumaierSum::new();
-    for (&wp, &wq) in wp_row.iter().zip(wq_row.iter()) {
-        let up = if use_inv_p { wp * inv_p } else { wp / norm_p };
-        let uq = if use_inv_q { wq * inv_q } else { wq / norm_q };
-        let prod = up * uq;
-        prod_acc.add(prod);
-        err_acc.add(up.mul_add(uq, -prod));
-    }
-    let cos_pq = prod_acc.total() + err_acc.total();
-    let abs_cos = cos_pq.abs();
-    if abs_cos <= f64::EPSILON {
-        return abs_cos;
-    }
-
-    // Exact 2x2 Gram matrix scaled by max(norm_p, norm_q)^2:
-    let scale = norm_p.max(norm_q);
-    let ap = (norm_p / scale) * (norm_p / scale);
-    let bq = (norm_q / scale) * (norm_q / scale);
-    let g = (norm_p / scale) * (norm_q / scale) * cos_pq;
-    if g == 0.0 || !g.is_finite() {
-        return 0.0;
-    }
-
-    let zeta = (bq - ap) / (2.0 * g);
-    let t = if zeta >= 0.0 { 1.0 / (zeta + zeta.hypot(1.0)) } else { -1.0 / (-zeta + zeta.hypot(1.0)) };
-    let c = 1.0 / t.hypot(1.0);
-    let s = c * t;
-
-    for (wp_slot, wq_slot) in wp_row.iter_mut().zip(wq_row.iter_mut()) {
-        let wp = *wp_slot;
-        let wq = *wq_slot;
-        *wp_slot = c * wp - s * wq;
-        *wq_slot = s * wp + c * wq;
-    }
-    if let Some(slot) = norms.get_mut(p) {
-        *slot = vec_norm2(wp_row);
-    }
-    if let Some(slot) = norms.get_mut(q) {
-        *slot = vec_norm2(wq_row);
-    }
-
-    let (vt_head, vt_tail) = vt.split_at_mut(q * n);
-    if let (Some(vp_row), Some(vq_row)) = (vt_head.get_mut(p * n..(p + 1) * n), vt_tail.get_mut(..n)) {
-        for (vp_slot, vq_slot) in vp_row.iter_mut().zip(vq_row.iter_mut()) {
-            let vp = *vp_slot;
-            let vq = *vq_slot;
-            *vp_slot = c * vp - s * vq;
-            *vq_slot = s * vp + c * vq;
+impl JacobiState<'_> {
+    /// Apply one symmetric Jacobi rotation `(c, s)` to contiguous transposed column rows `(p, q)` of
+    /// `wt` (`n x m`) and `vt` (`n x n`), updating cached `norms` only when a rotation is applied.
+    fn orthogonalize_transposed_pair(&mut self, p: usize, q: usize) -> f64 {
+        let m = self.m;
+        let n = self.n;
+        let norm_p = self.norms.get(p).copied().unwrap_or(0.0);
+        let norm_q = self.norms.get(q).copied().unwrap_or(0.0);
+        if norm_p <= self.col_noise_tol || norm_q <= self.col_noise_tol {
+            return 0.0;
         }
+        let inv_p = 1.0 / norm_p;
+        let inv_q = 1.0 / norm_q;
+        let use_inv_p = inv_p.is_finite();
+        let use_inv_q = inv_q.is_finite();
+
+        let (wt_head, wt_tail) = self.wt.split_at_mut(q * m);
+        let Some(wp_row) = wt_head.get_mut(p * m..(p + 1) * m) else { return 0.0 };
+        let Some(wq_row) = wt_tail.get_mut(..m) else { return 0.0 };
+
+        // Normalized inner product cos_theta = (w_p / ||w_p||) . (w_q / ||w_q||) avoids overflow/underflow!
+        let mut prod_acc = NeumaierSum::new();
+        let mut err_acc = NeumaierSum::new();
+        for (&wp, &wq) in wp_row.iter().zip(wq_row.iter()) {
+            let up = if use_inv_p { wp * inv_p } else { wp / norm_p };
+            let uq = if use_inv_q { wq * inv_q } else { wq / norm_q };
+            let prod = up * uq;
+            prod_acc.add(prod);
+            err_acc.add(up.mul_add(uq, -prod));
+        }
+        let cos_pq = prod_acc.total() + err_acc.total();
+        let abs_cos = cos_pq.abs();
+        if abs_cos <= f64::EPSILON {
+            return abs_cos;
+        }
+
+        // Exact 2x2 Gram matrix scaled by max(norm_p, norm_q)^2:
+        let scale = norm_p.max(norm_q);
+        let ap = (norm_p / scale) * (norm_p / scale);
+        let bq = (norm_q / scale) * (norm_q / scale);
+        let g = (norm_p / scale) * (norm_q / scale) * cos_pq;
+        if g == 0.0 || !g.is_finite() {
+            return 0.0;
+        }
+
+        let zeta = (bq - ap) / (2.0 * g);
+        let t = if zeta >= 0.0 { 1.0 / (zeta + zeta.hypot(1.0)) } else { -1.0 / (-zeta + zeta.hypot(1.0)) };
+        let c = 1.0 / t.hypot(1.0);
+        let s = c * t;
+
+        for (wp_slot, wq_slot) in wp_row.iter_mut().zip(wq_row.iter_mut()) {
+            let wp = *wp_slot;
+            let wq = *wq_slot;
+            *wp_slot = c * wp - s * wq;
+            *wq_slot = s * wp + c * wq;
+        }
+        if let Some(slot) = self.norms.get_mut(p) {
+            *slot = slice_norm2(wp_row);
+        }
+        if let Some(slot) = self.norms.get_mut(q) {
+            *slot = slice_norm2(wq_row);
+        }
+
+        let (vt_head, vt_tail) = self.vt.split_at_mut(q * n);
+        if let (Some(vp_row), Some(vq_row)) = (vt_head.get_mut(p * n..(p + 1) * n), vt_tail.get_mut(..n)) {
+            for (vp_slot, vq_slot) in vp_row.iter_mut().zip(vq_row.iter_mut()) {
+                let vp = *vp_slot;
+                let vq = *vq_slot;
+                *vp_slot = c * vp - s * vq;
+                *vq_slot = s * vp + c * vq;
+            }
+        }
+        abs_cos
     }
-    abs_cos
 }
 
 fn max_abs_dot_prefix(u: &DenseMatrix, col: usize) -> f64 {
@@ -277,7 +284,7 @@ fn complete_orthonormal_columns(u: &mut DenseMatrix) {
                 *slot = 1.0;
             }
             orthogonalize_vec_against_prefix(u, col, &mut vec_c);
-            let nrm = vec_norm2(&vec_c);
+            let nrm = slice_norm2(&vec_c);
             if nrm > best_rem_norm {
                 best_rem_norm = nrm;
                 best_basis = cand;
@@ -292,7 +299,7 @@ fn complete_orthonormal_columns(u: &mut DenseMatrix) {
         }
         orthogonalize_vec_against_prefix(u, col, &mut vec_c);
         orthogonalize_vec_against_prefix(u, col, &mut vec_c);
-        let nrm = vec_norm2(&vec_c);
+        let nrm = slice_norm2(&vec_c);
         if nrm > 0.0 {
             let inv = 1.0 / nrm;
             if inv.is_finite() {
@@ -320,30 +327,6 @@ fn orthogonalize_vec_against_prefix(u: &DenseMatrix, prefix_cols: usize, vec_c: 
             *vc -= proj * u.entry(r, prev);
         }
     }
-}
-
-fn vec_norm2(v: &[f64]) -> f64 {
-    let mut scale = 0.0_f64;
-    for &x in v {
-        scale = scale.max(x.abs());
-    }
-    if scale == 0.0 {
-        return 0.0;
-    }
-    let inv = 1.0 / scale;
-    let mut acc = NeumaierSum::new();
-    if inv.is_finite() {
-        for &x in v {
-            let u = x * inv;
-            acc.add(u * u);
-        }
-    } else {
-        for &x in v {
-            let u = x / scale;
-            acc.add(u * u);
-        }
-    }
-    scale * acc.total().max(0.0).sqrt()
 }
 
 impl Svd {
@@ -378,11 +361,7 @@ impl Svd {
         if s_min <= 0.0 { f64::INFINITY } else { s_max / s_min }
     }
 
-    /// Moore-Penrose pseudoinverse `A^+ = V * Sigma^+ * U^T` (`ncols x nrows`).
-    ///
-    /// # Errors
-    /// Propagates allocation errors.
-    pub fn pseudoinverse(&self, tol: Option<f64>) -> Result<DenseMatrix, MathError> {
+    fn v_scaled(&self, tol: Option<f64>) -> Result<DenseMatrix, MathError> {
         let thresh = tol.unwrap_or_else(|| self.default_tol());
         let k = self.singular_values.len();
         let mut v_scaled = DenseMatrix::zeros(self.ncols, k)?;
@@ -394,6 +373,15 @@ impl Svd {
                 }
             }
         }
+        Ok(v_scaled)
+    }
+
+    /// Moore-Penrose pseudoinverse `A^+ = V * Sigma^+ * U^T` (`ncols x nrows`).
+    ///
+    /// # Errors
+    /// Propagates allocation errors.
+    pub fn pseudoinverse(&self, tol: Option<f64>) -> Result<DenseMatrix, MathError> {
+        let v_scaled = self.v_scaled(tol)?;
         v_scaled.matmul(&self.u.transpose())
     }
 
@@ -413,12 +401,7 @@ impl Svd {
                 *slot = ub / s;
             }
         }
-        let mut x = Vec::with_capacity(self.ncols);
-        for r in 0..self.ncols {
-            let row_v = self.v.row(r).unwrap_or(&[]);
-            x.push(dot(row_v, &coeff)?);
-        }
-        Ok(x)
+        self.v.matvec(&coeff)
     }
 
     /// Unscaled covariance pseudoinverse `(A^T A)^+ = V * (Sigma^+)^2 * V^T` (`ncols x ncols`).
@@ -426,17 +409,7 @@ impl Svd {
     /// # Errors
     /// Propagates allocation errors.
     pub fn ata_pseudoinverse(&self, tol: Option<f64>) -> Result<DenseMatrix, MathError> {
-        let thresh = tol.unwrap_or_else(|| self.default_tol());
-        let k = self.singular_values.len();
-        let mut v_scaled = DenseMatrix::zeros(self.ncols, k)?;
-        for (j, &s) in self.singular_values.iter().enumerate() {
-            if s > thresh {
-                let inv_s = 1.0 / s;
-                for r in 0..self.ncols {
-                    v_scaled.set_in_bounds(r, j, self.v.entry(r, j) * inv_s);
-                }
-            }
-        }
+        let v_scaled = self.v_scaled(tol)?;
         v_scaled.matmul(&v_scaled.transpose())
     }
 }

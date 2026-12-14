@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cmd::helpers::{
-    bad_input, bad_input_ptr, check_mcp_inline_return_budget, current_utc_timestamp, decode_base64_capped, encode_base64, parse_sheet_id,
+    bad_input, bad_input_ptr, check_mcp_inline_return_budget, decode_base64_capped, encode_base64, parse_sheet_id, resolve_optional_utc_timestamp,
     sync_info_linked_data_sheets,
 };
 use crate::cmd::{CommandSpec, Ctx};
@@ -49,6 +49,25 @@ impl RecalcSummary {
         }
         let ids: Vec<&str> = self.failed_result_sheets.iter().map(|f| f.sheet_id.as_str()).collect();
         Some(format!(" with {} failed result sheet(s): {}", self.failed_result_sheets.len(), ids.join(", ")))
+    }
+
+    /// Attach recalculation counts, failed result sheets, failure note, and link warnings
+    /// onto a `CommandOutcome` (preserving any existing warnings).
+    pub fn attach_to_outcome(&self, outcome: &mut CommandOutcome, link_warnings: Vec<String>) {
+        if let Some(first) = self.failed_result_sheets.first() {
+            let ids: Vec<&str> = self.failed_result_sheets.iter().map(|f| f.sheet_id.as_str()).collect();
+            outcome.warnings.push(format!("dependent result sheet(s) failed ({}): {}: {}", ids.join(", "), first.code, first.message));
+            if let Some(note) = self.failure_note() {
+                outcome.message.push_str(&note);
+            }
+        }
+        outcome.warnings.extend(link_warnings);
+        if let Some(obj) = outcome.payload.as_object_mut() {
+            obj.entry(String::from("recalculated_sheets")).or_insert_with(|| json!(self.recalculated_sheets));
+            obj.entry(String::from("refreshed_links")).or_insert_with(|| json!(self.refreshed_links));
+            obj.insert(String::from("failed_count"), json!(self.failed_result_sheets.len()));
+            obj.insert(String::from("failed_result_sheets"), json!(self.failed_json()));
+        }
     }
 }
 
@@ -86,40 +105,10 @@ pub(super) fn recalculate_dirty_with_links_and_warnings(
     Ok((RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets }, link_warnings))
 }
 
-/// Incrementally recalculate the dirty transitive closure of `dirty_seeds` (plus any pending
-/// `ResultStatus::Dirty` sheets) and refresh internal links without recomputing unrelated branches.
-///
-/// External links are refreshed only when an explicit [`dag::ExternalLinkRefreshContext`] is provided (`AUD-02-18`).
-pub(super) fn recalculate_dirty_with_links(
-    doc: &mut ProjectDocument,
-    dirty_seeds: &[SheetId],
-    external_links: Option<dag::ExternalLinkRefreshContext<'_>>,
-    cancelled: Option<&AtomicBool>,
-) -> Result<RecalcSummary, EngineError> {
-    let (summary, _) = recalculate_dirty_with_links_and_warnings(doc, dirty_seeds, external_links, cancelled)?;
-    Ok(summary)
-}
-
 /// Validate an optional caller-supplied merge timestamp (`unix:<seconds>` or ISO-8601 UTC),
-/// defaulting to [`current_utc_timestamp`] when omitted.
+/// defaulting to current UTC wall-clock time when omitted.
 pub(super) fn resolve_optional_merged_at(raw: Option<&str>) -> Result<String, EngineError> {
-    match raw {
-        Some(value) => {
-            let trimmed = value.trim();
-            if trimmed.is_empty() {
-                return Err(bad_input_ptr("/merged_at", "`merged_at` cannot be empty"));
-            }
-            validate_title(trimmed)?;
-            if !is_valid_iso8601_utc_timestamp(trimmed) {
-                return Err(bad_input_ptr(
-                    "/merged_at",
-                    format!("invalid `merged_at` `{trimmed}`; expected ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) or `unix:<seconds>`"),
-                ));
-            }
-            Ok(trimmed.to_owned())
-        }
-        None => Ok(current_utc_timestamp()),
-    }
+    resolve_optional_utc_timestamp(raw, "merged_at")
 }
 
 /// Extract a sanitized basename-only `source_label` from an optional path (stripping both `/` and `\`
@@ -915,7 +904,6 @@ pub struct ExportPrismParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub return_bytes: Option<bool>,
     /// Optional legacy boolean kept for backwards compatibility (no longer required; `.prism` data-only export is enabled by default).
-    #[allow(dead_code)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub experimental: Option<bool>,
 }
@@ -1084,75 +1072,6 @@ fn next_checkpoint_id(doc: &ProjectDocument) -> String {
     }
 }
 
-fn is_valid_iso8601_utc_timestamp(raw: &str) -> bool {
-    if let Some(secs) = raw.strip_prefix("unix:") {
-        return !secs.is_empty() && secs.bytes().all(|b| b.is_ascii_digit());
-    }
-    let bytes = raw.as_bytes();
-    if bytes.len() < 20 {
-        return false;
-    }
-    // Core calendar + time prefix: YYYY-MM-DDTHH:MM:SS (or 't')
-    let [_, _, _, _, b'-', _, _, b'-', _, _, b'T' | b't', _, _, b':', _, _, b':', ..] = bytes else {
-        return false;
-    };
-    let parse_2 = |i: usize| -> Option<u32> {
-        let s = raw.get(i..i + 2)?;
-        if s.bytes().all(|b| b.is_ascii_digit()) { s.parse().ok() } else { None }
-    };
-    let Some(year_str) = raw.get(0..4).filter(|s| s.bytes().all(|b| b.is_ascii_digit())) else {
-        return false;
-    };
-    let Ok(year) = year_str.parse::<u32>() else {
-        return false;
-    };
-    let (Some(month), Some(day), Some(hour), Some(min), Some(sec)) = (parse_2(5), parse_2(8), parse_2(11), parse_2(14), parse_2(17)) else {
-        return false;
-    };
-    let is_leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
-    let max_day = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if is_leap {
-                29
-            } else {
-                28
-            }
-        }
-        _ => return false,
-    };
-    if !(1..=max_day).contains(&day) || hour > 23 || min > 59 || sec > 60 {
-        return false;
-    }
-    let Some(mut rest) = raw.get(19..) else {
-        return false;
-    };
-    if let Some(after_dot) = rest.strip_prefix('.') {
-        let frac_len = after_dot.bytes().take_while(u8::is_ascii_digit).count();
-        if frac_len == 0 || frac_len > 9 {
-            return false;
-        }
-        let Some(after_frac) = after_dot.get(frac_len..) else {
-            return false;
-        };
-        rest = after_frac;
-    }
-    if matches!(rest, "Z" | "z") {
-        return true;
-    }
-    if let Some(off) = rest.strip_prefix('+').or_else(|| rest.strip_prefix('-'))
-        && let Some((hh_str, mm_str)) = off.split_once(':')
-        && hh_str.len() == 2
-        && mm_str.len() == 2
-    {
-        let oh = hh_str.bytes().all(|b| b.is_ascii_digit()).then(|| hh_str.parse::<u32>().ok()).flatten();
-        let om = mm_str.bytes().all(|b| b.is_ascii_digit()).then(|| mm_str.parse::<u32>().ok()).flatten();
-        return matches!((oh, om), (Some(h), Some(m)) if h <= 23 && m <= 59);
-    }
-    false
-}
-
 const MAX_CHECKPOINTS_PER_PROJECT: usize = 32;
 const MAX_TOTAL_CHECKPOINT_BYTES: usize = MAX_ARCHIVE_FILE_BYTES;
 
@@ -1195,23 +1114,7 @@ pub(crate) fn exec_project_create_checkpoint(ctx: &mut Ctx<'_>, parsed: CreateCh
 
     let note = parsed.note.unwrap_or_default();
     validate_title(&note)?;
-    let created_utc = match parsed.timestamp_utc {
-        Some(raw) => {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                return Err(bad_input("`timestamp_utc` cannot be empty"));
-            }
-            validate_title(trimmed)?;
-            if !is_valid_iso8601_utc_timestamp(trimmed) {
-                return Err(bad_input_ptr(
-                    "/timestamp_utc",
-                    format!("invalid `timestamp_utc` `{trimmed}`; expected ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) or `unix:<seconds>`"),
-                ));
-            }
-            trimmed.to_owned()
-        }
-        None => current_utc_timestamp(),
-    };
+    let created_utc = resolve_optional_utc_timestamp(parsed.timestamp_utc.as_deref(), "timestamp_utc")?;
 
     let retained_bytes: usize = ctx.session.doc.checkpoints.iter().fold(0usize, |acc, cp| acc.saturating_add(cp.snapshot_json.len()));
     let budget_exceeded_err = || {

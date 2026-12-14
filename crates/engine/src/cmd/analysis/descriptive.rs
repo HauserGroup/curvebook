@@ -2,8 +2,8 @@
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, BlandAltmanSpec, DataSheet, DescriptiveSpec, ErrorCode, FrequencyBinningRule, FrequencyDistributionSpec, GraphKind,
-    HistogramSpec, MAX_SHEETS_PER_PROJECT, MonteCarloHitOp, MonteCarloSpec, OutlierSpec, PValueStackSpec, PassingBablokSpec, PowerAnalysisSpec,
-    PowerEffectSpec, PowerOneSidedDirection, PowerTailMode, ProjectDocument, SheetId, TableArchetype, XyTable,
+    MAX_SHEETS_PER_PROJECT, MonteCarloHitOp, MonteCarloSpec, OutlierSpec, PValueStackSpec, PassingBablokSpec, PowerAnalysisSpec, PowerEffectSpec,
+    PowerOneSidedDirection, PowerTailMode, ProjectDocument, SheetId, TableArchetype, XyTable,
 };
 use curvebook_format::{
     CsvOptions, export_result_sheet_json, try_export_result_sheet_tidy_csv_with_warnings_and_neutralization,
@@ -296,15 +296,7 @@ fn create_histogram_graph_for_result(
 ) -> Result<SheetId, EngineError> {
     create_linked_graph_for_result(doc, result_id, None, format!("{eff_title} — Histogram"), |graph| {
         graph.spec.kind = GraphKind::Histogram;
-        graph.spec.x_axis.title = String::from("Bin center");
-        graph.spec.y_axis.title = fd.output_mode.label().to_owned();
-        graph.spec.histogram = HistogramSpec {
-            cumulative: fd.output_mode.is_cumulative(),
-            show_gaussian_overlay: fd.overlay_gaussian,
-            binning_rule: fd.binning_rule,
-            output_mode: fd.output_mode,
-            ..HistogramSpec::default()
-        };
+        crate::cmd::graph::configure_histogram_from_frequency_spec(&mut graph.spec, fd, false, false);
     })
 }
 
@@ -330,19 +322,6 @@ pub(super) fn sync_and_maybe_create_histogram_graph(
     Ok(())
 }
 
-fn is_default_frequency_y_title(title: &str) -> bool {
-    matches!(
-        title.trim(),
-        "Number of values"
-            | "Relative frequency"
-            | "Percentage (%)"
-            | "Density"
-            | "Cumulative count"
-            | "Cumulative frequency"
-            | "Cumulative percentage (%)"
-    )
-}
-
 fn sync_histogram_graphs_for_result(
     doc: &mut ProjectDocument,
     result_id: &SheetId,
@@ -361,7 +340,10 @@ fn sync_histogram_graphs_for_result(
             graph.spec.histogram.output_mode = new_fd.output_mode;
             graph.spec.histogram.cumulative = new_fd.output_mode.is_cumulative();
             let cur_y = graph.spec.y_axis.title.trim();
-            if cur_y.is_empty() || prev_default_title.is_some_and(|prev_lbl| cur_y == prev_lbl) || is_default_frequency_y_title(cur_y) {
+            if cur_y.is_empty()
+                || prev_default_title.is_some_and(|prev_lbl| cur_y == prev_lbl)
+                || crate::cmd::graph::is_default_frequency_y_title(cur_y)
+            {
                 graph.spec.y_axis.title = new_fd.output_mode.label().to_owned();
             }
         }

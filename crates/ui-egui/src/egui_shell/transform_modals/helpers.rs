@@ -1,13 +1,13 @@
 //! Shared widget helpers, inspection wrappers, and column-title utilities for transform modals.
 
 use curvebook_doc::{AnalysisKind, AnalysisSpec, DataSheet, ExtractRoleBindings, TableArchetype, TableKind, TransformAnalysisSpec};
-use egui::{RichText, Ui};
+use egui::RichText;
 
 use crate::UiApp;
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::FormCtx;
-use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+use super::super::{PendingUiIntents, UiIntent};
 use super::state::{GroupedSubcolRoleMode, TransformModalsEguiState};
 
 pub(super) struct TransformModalCtx<'a> {
@@ -15,46 +15,27 @@ pub(super) struct TransformModalCtx<'a> {
     pub(super) ds: Option<&'a DataSheet>,
     pub(super) state: &'a mut TransformModalsEguiState,
     pub(super) from_edit: bool,
-    pub(super) tokens: &'a Tokens,
-    pub(super) meta: &'a mut FrameInspectMeta,
     pub(super) intents: &'a mut PendingUiIntents,
 }
 
-pub(super) fn modal_pill_with_val(
-    ui: &mut Ui,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    wid: &str,
-    role: &str,
-    lbl: &str,
-    (active, record_val): (bool, bool),
-) -> bool {
-    let r = choice_pill(ui, tokens, lbl, active, true);
+pub(super) fn modal_pill_with_val(form: &mut FormCtx<'_>, wid: &str, role: &str, lbl: &str, (active, record_val): (bool, bool)) -> bool {
+    let r = choice_pill(form.ui, form.tokens, lbl, active, true);
     let val = record_val.then(|| active.to_string());
-    FormCtx::modal(ui, tokens, meta).record_modal(&r, wid, role, lbl, val, true);
+    form.record_modal(&r, wid, role, lbl, val, true);
     r.clicked()
 }
 
-pub(super) fn modal_radio_pill(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, wid: &str, lbl: &str, active: bool) -> bool {
-    modal_pill_with_val(ui, tokens, meta, wid, "radio", lbl, (active, true))
+pub(super) fn modal_radio_pill(form: &mut FormCtx<'_>, wid: &str, lbl: &str, active: bool) -> bool {
+    modal_pill_with_val(form, wid, "radio", lbl, (active, true))
 }
 
-pub(super) fn modal_text_field(
-    ui: &mut Ui,
-    meta: &mut FrameInspectMeta,
-    wid: &str,
-    lbl: &str,
-    text: &mut String,
-    hint: Option<&str>,
-    width: f32,
-) -> egui::Response {
-    let tokens = Tokens::get(ui.ctx());
+pub(super) fn modal_text_field(form: &mut FormCtx<'_>, wid: &str, lbl: &str, text: &mut String, hint: Option<&str>, width: f32) -> egui::Response {
     let mut te = crate::egui_shell::ui_kit::singleline_text_edit(text).desired_width(width);
     if let Some(h) = hint {
         te = te.hint_text(h);
     }
-    let r = crate::egui_shell::ui_kit::input_border_scope(ui, &tokens, |ui| ui.add(te));
-    FormCtx::modal(ui, &tokens, meta).record_modal(&r, wid, "textbox", lbl, Some(text.clone()), true);
+    let r = crate::egui_shell::ui_kit::input_border_scope(form.ui, form.tokens, |ui| ui.add(te));
+    form.record_modal(&r, wid, "textbox", lbl, Some(text.clone()), true);
     r
 }
 
@@ -68,26 +49,23 @@ impl CheckboxResponse {
 }
 
 pub(super) fn modal_checkbox(
-    ui: &mut Ui,
-    meta: &mut FrameInspectMeta,
+    form: &mut FormCtx<'_>,
     wid: &str,
     box_lbl: &str,
     checked: &mut bool,
     enablement: &ControlEnablement,
 ) -> CheckboxResponse {
-    let tokens = Tokens::get(ui.ctx());
-    let changed = FormCtx::modal(ui, &tokens, meta).modal_checkbox(wid, box_lbl, *checked, enablement);
+    let changed = form.modal_checkbox(wid, box_lbl, *checked, enablement);
     if changed {
         *checked = !*checked;
     }
     CheckboxResponse(changed)
 }
 
-pub(super) fn modal_secondary_btn(ui: &mut Ui, meta: &mut FrameInspectMeta, wid: &str, btn_lbl: &str, inspect_lbl: &str) -> bool {
-    let tokens = Tokens::get(ui.ctx());
-    let (resp, clicked) = super::super::ui_kit::secondary_button(ui, &tokens, None, super::super::ui_kit::ButtonSpec::new(btn_lbl));
+pub(super) fn modal_secondary_btn(form: &mut FormCtx<'_>, wid: &str, btn_lbl: &str, inspect_lbl: &str) -> bool {
+    let (resp, clicked) = super::super::ui_kit::secondary_button(form.ui, form.tokens, None, super::super::ui_kit::ButtonSpec::new(btn_lbl));
     if let Some(r) = resp.as_ref() {
-        FormCtx::modal(ui, &tokens, meta).record_modal(r, wid, "button", inspect_lbl, None, true);
+        form.record_modal(r, wid, "button", inspect_lbl, None, true);
     }
     clicked
 }
@@ -103,12 +81,6 @@ pub(super) fn toggle_col_nonempty(cols: &mut Vec<usize>, col: usize) {
         cols.push(col);
         cols.sort_unstable();
     }
-}
-
-pub(super) fn format_draft_f64(value: f64, preset: &crate::i18n::LocalePreset) -> String {
-    let norm = if value == 0.0 { 0.0 } else { value };
-    let text = format!("{norm}");
-    if preset.decimal_separator != '.' { text.replace('.', &preset.decimal_separator.to_string()) } else { text }
 }
 
 pub(super) trait TitleAtExt {
@@ -131,8 +103,6 @@ impl TitleAtExt for DataSheet {
 }
 
 pub(super) struct TargetArchetypePickerCtx<'a> {
-    pub(super) tokens: &'a Tokens,
-    pub(super) meta: &'a mut FrameInspectMeta,
     pub(super) state: &'a mut TransformModalsEguiState,
     pub(super) from_edit: bool,
     pub(super) draft_spec: &'a mut Option<AnalysisSpec>,
@@ -182,8 +152,8 @@ pub(super) fn prune_roles_for_target(roles: &mut ExtractRoleBindings, subcol_mod
     }
 }
 
-pub(super) fn render_target_archetype_selector(ui: &mut Ui, pcx: TargetArchetypePickerCtx<'_>, target_kind: TableKind) {
-    let TargetArchetypePickerCtx { tokens, meta, state, from_edit, draft_spec, intents } = pcx;
+pub(super) fn render_target_archetype_selector(form: &mut FormCtx<'_>, pcx: TargetArchetypePickerCtx<'_>, target_kind: TableKind) {
+    let TargetArchetypePickerCtx { state, from_edit, draft_spec, intents } = pcx;
     let apply_target =
         |tk: TableKind, state: &mut TransformModalsEguiState, draft_spec: &mut Option<AnalysisSpec>, intents: &mut PendingUiIntents| {
             if state.extract.target_kind != Some(tk) {
@@ -201,8 +171,8 @@ pub(super) fn render_target_archetype_selector(ui: &mut Ui, pcx: TargetArchetype
                 intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });
             }
         };
-    ui.label(RichText::new("Target Table Format:").strong().color(tokens.text_primary));
-    ui.horizontal_wrapped(|row| {
+    form.ui.label(RichText::new("Target Table Format:").strong().color(form.tokens.text_primary));
+    form.horizontal_wrapped(|row| {
         for (tk, slug, lbl) in [
             (TableKind::Xy, "xy", "Coordinate (XY)"),
             (TableKind::Column, "column", "Column"),
@@ -213,12 +183,12 @@ pub(super) fn render_target_archetype_selector(ui: &mut Ui, pcx: TargetArchetype
             (TableKind::MultipleVariables, "multiple_variables", "Multiple Variables"),
             (TableKind::Nested, "nested", "Nested"),
         ] {
-            if modal_radio_pill(row, tokens, meta, &format!("edit.transform.target_archetype.{slug}"), lbl, target_kind == tk) {
+            if modal_radio_pill(row, &format!("edit.transform.target_archetype.{slug}"), lbl, target_kind == tk) {
                 apply_target(tk, state, draft_spec, intents);
             }
         }
     });
-    if modal_secondary_btn(ui, meta, "edit.transform.target_archetype", "Cycle Target Format", "Target Table Format") {
+    if modal_secondary_btn(form, "edit.transform.target_archetype", "Cycle Target Format", "Target Table Format") {
         let next_tk = if target_kind == TableKind::Xy { TableKind::Column } else { TableKind::Xy };
         apply_target(next_tk, state, draft_spec, intents);
     }

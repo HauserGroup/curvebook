@@ -3121,7 +3121,9 @@ fn prism_auc_outliers_blocking_and_writer_fidelity_regression_checks() {
     let exp = export_prism_bytes(&doc).unwrap();
     assert!(exp.warnings.iter().any(|w| w.message.contains("Custom Export Title")));
     assert!(exp.warnings.iter().any(|w| w.message.contains("dropped units `uM`")));
-    assert!(exp.warnings.iter().any(|w| w.message.contains("preserves only the first")));
+    let unrep = exp.preflight.group(curvebook_format::ExportDroppedKind::UnrepresentableTableFeatures).expect("expected preflight unrep group");
+    assert!(unrep.items.iter().any(|item| item.contains("Meta") && item.contains("Grp")));
+    assert!(exp.warnings.iter().any(|w| w.source == "table_features" && w.kind == ImportWarningKind::UnsupportedChunk));
 
     let re = import_prism_bytes(&exp.bytes).unwrap();
     let TableArchetype::Xy(re_xy) = &re.document.data_sheets[0].archetype else { panic!() };
@@ -3318,7 +3320,9 @@ fn archive_writer_preserves_elapsed_values_that_exceed_timespan_precision() {
     assert_eq!(exported.preflight, preflight);
     assert_eq!(preflight.total_dropped_count(), 1);
     assert!(preflight.dropped[0].items[0].contains("Fast trace"));
-    assert!(exported.warnings.iter().any(|w| w.kind == ImportWarningKind::CoercedValue && w.message.contains("millisecond precision")));
+    assert!(preflight.dropped[0].items[0].contains("millisecond precision"));
+    assert_eq!(exported.warnings.len(), 1);
+    assert_eq!(exported.warnings[0].kind, ImportWarningKind::UnsupportedChunk);
 
     let imported = import_prism_bytes(&exported.bytes).unwrap();
     let TableArchetype::Xy(original) = &doc.data_sheets[0].archetype else { panic!() };

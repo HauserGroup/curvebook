@@ -400,9 +400,7 @@ pub struct SeriesOffsetSpec {
     pub y_pt: f64,
 }
 
-const fn default_true() -> bool {
-    true
-}
+use crate::{default_true, is_default};
 
 const fn default_embedded_table_font_pt() -> f64 {
     7.5
@@ -483,7 +481,7 @@ impl EmbeddedTableStyle {
     }
 
     /// Validate positive font size and non-negative border/gridline widths.
-    pub fn validate(&self, _archetype: crate::TableKind) -> Result<(), DocError> {
+    pub fn validate(&self) -> Result<(), DocError> {
         if !self.font_size_pt.is_finite() || self.font_size_pt <= 0.0 {
             return Err(DocError::InvalidGraphSpec {
                 field: "embedded_table.style.font_size_pt",
@@ -1478,10 +1476,6 @@ fn default_cld_color() -> Rgba8 {
     Rgba8::BLACK
 }
 
-fn is_default_pairwise_display_mode(mode: &PairwiseDisplayMode) -> bool {
-    *mode == PairwiseDisplayMode::BracketsOnly
-}
-
 /// Compact Letter Display (CLD) overlay binding a graph to an all-pairwise [`crate::ResultSheet`].
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CompactLetterDisplaySpec {
@@ -1560,10 +1554,6 @@ pub enum EstimationComparisonMode {
     AdjacentPairs,
 }
 
-const fn default_estimation_show_bootstrap_curve() -> bool {
-    true
-}
-
 /// Persisted configuration for [`DiagnosticPlotKind::EstimationPlot`] (Gardner–Altman and Cumming estimation plots).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -1573,7 +1563,7 @@ pub struct EstimationPlotSpec {
     /// Multi-group comparison topology (`Auto`, `SharedControl`, `PairedRepeated`, or `AdjacentPairs`).
     pub comparison_mode: EstimationComparisonMode,
     /// When `true` (default), renders each bootstrap effect's sampling distribution as a shaded half-violin.
-    #[serde(default = "default_estimation_show_bootstrap_curve")]
+    #[serde(default = "default_true")]
     pub show_bootstrap_curve: bool,
     /// When `true`, connects matched paired observations with slope lines.
     pub paired_lines: bool,
@@ -1586,15 +1576,11 @@ impl Default for EstimationPlotSpec {
         Self {
             effect_size: EstimationEffectSize::MeanDifference,
             comparison_mode: EstimationComparisonMode::Auto,
-            show_bootstrap_curve: default_estimation_show_bootstrap_curve(),
+            show_bootstrap_curve: true,
             paired_lines: false,
             bootstrap: crate::analysis::BootstrapCiSpec::default(),
         }
     }
-}
-
-fn is_default_estimation_plot_spec(spec: &EstimationPlotSpec) -> bool {
-    *spec == EstimationPlotSpec::default()
 }
 
 /// Automatic feature-labeling strategy for [`DiagnosticPlotKind::Volcano`].
@@ -1657,10 +1643,6 @@ const fn default_volcano_ns_alpha() -> f32 {
     0.45
 }
 
-const fn default_volcano_show_hit_counts() -> bool {
-    true
-}
-
 /// Persisted configuration for [`DiagnosticPlotKind::Volcano`] at screening and omics scale.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -1690,7 +1672,7 @@ pub struct VolcanoSpec {
     #[serde(default = "default_volcano_ns_alpha")]
     pub ns_alpha: f32,
     /// When `true` (default), appends `(n)` hit counts to `Up`, `Down`, and `NS` legend/corner summaries.
-    #[serde(default = "default_volcano_show_hit_counts")]
+    #[serde(default = "default_true")]
     pub show_hit_counts: bool,
     /// Rendering strategy for dense non-significant point clouds (`Auto`, `Vector`, or `Raster`).
     pub ns_render_mode: VolcanoNsRenderMode,
@@ -1710,14 +1692,10 @@ impl Default for VolcanoSpec {
             down_color: None,
             ns_color: None,
             ns_alpha: default_volcano_ns_alpha(),
-            show_hit_counts: default_volcano_show_hit_counts(),
+            show_hit_counts: true,
             ns_render_mode: VolcanoNsRenderMode::Auto,
         }
     }
-}
-
-fn is_default_volcano_spec(spec: &VolcanoSpec) -> bool {
-    *spec == VolcanoSpec::default()
 }
 
 /// Maximum number of annotations allowed on a single [`GraphSpec`].
@@ -1764,7 +1742,7 @@ pub struct GraphSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact_letter_display: Option<CompactLetterDisplaySpec>,
     /// Controls whether pairwise significance renders as brackets, CLD letters, or both.
-    #[serde(default, skip_serializing_if = "is_default_pairwise_display_mode")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub pairwise_display_mode: PairwiseDisplayMode,
     /// Free-placed text boxes, lines/arrows, geometric shapes, embedded result tables, and model equations.
     pub annotations: Vec<GraphAnnotation>,
@@ -1792,10 +1770,10 @@ pub struct GraphSpec {
     #[serde(default)]
     pub histogram: HistogramSpec,
     /// Configuration for [`DiagnosticPlotKind::EstimationPlot`] (effect size, comparison mode, bootstrap curve, and paired lines).
-    #[serde(default, skip_serializing_if = "is_default_estimation_plot_spec")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub estimation: EstimationPlotSpec,
     /// Configuration for [`DiagnosticPlotKind::Volcano`] (natural cutoffs, non-overlapping hit labels, colors, and omics-scale NS rendering).
-    #[serde(default, skip_serializing_if = "is_default_volcano_spec")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub volcano: VolcanoSpec,
     /// Figure-style profile and graph-level role overrides (`F2.1`, `F2.7`, `F2.11`, `R24.4a`).
     #[serde(default)]
@@ -2600,7 +2578,7 @@ impl GraphSpec {
                             reason: "spec.annotations.bounds_pt dimensions must be >= 0",
                         });
                     }
-                    style.validate(crate::TableKind::Xy)?;
+                    style.validate()?;
                 }
                 GraphAnnotation::Shape { bounds_pt, stroke_width_pt, .. } => {
                     if bounds_pt.width < 0.0 || bounds_pt.height < 0.0 {
@@ -2631,9 +2609,9 @@ impl GraphSpec {
                             reason: "spec.annotations.embedded_image bounds_pt width and height must be > 0",
                         });
                     }
-                    crop.validate(crate::TableKind::Xy)?;
+                    crop.validate()?;
                     if let Some(b) = border {
-                        b.validate(crate::TableKind::Xy)?;
+                        b.validate()?;
                     }
                 }
             }
@@ -2845,43 +2823,77 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
 }
 
 impl GraphSpec {
-    /// Collect all inline template hooks (`{{info:...}}`, `{{result:...}}`) referenced in titles and text annotations.
-    #[must_use]
-    pub fn inline_hooks(&self) -> Vec<HookSource> {
-        let mut hooks = extract_template_hooks(&self.title);
-        let collect_axis_hooks = |axis: &AxisSpec, out: &mut Vec<HookSource>| {
-            out.extend(extract_template_hooks(&axis.title));
+    /// Visit every hookable text field on this [`GraphSpec`].
+    pub fn visit_text_fields(&self, mut f: impl FnMut(&str)) {
+        f(&self.title);
+        for axis in [&self.x_axis, &self.y_axis].into_iter().chain(self.y2_axis.as_ref()) {
+            f(&axis.title);
             for tick in &axis.additional_ticks {
                 if let Some(label) = &tick.label {
-                    out.extend(extract_template_hooks(label));
+                    f(label);
                 }
             }
             for thr in &axis.thresholds {
                 if let Some(label) = &thr.label {
-                    out.extend(extract_template_hooks(label));
+                    f(label);
                 }
             }
-        };
-        collect_axis_hooks(&self.x_axis, &mut hooks);
-        collect_axis_hooks(&self.y_axis, &mut hooks);
-        if let Some(y2) = &self.y2_axis {
-            collect_axis_hooks(y2, &mut hooks);
         }
         for series in &self.series {
             if let Some(label) = &series.legend_label {
-                hooks.extend(extract_template_hooks(label));
+                f(label);
             }
         }
         for cmp in &self.comparisons {
             if let BracketLabelMode::Custom(label) = &cmp.label_mode {
-                hooks.extend(extract_template_hooks(label));
+                f(label);
             }
         }
         for ann in &self.annotations {
             if let GraphAnnotation::TextBox { markdown, .. } = ann {
-                hooks.extend(extract_template_hooks(markdown));
+                f(markdown);
             }
         }
+    }
+
+    /// Visit every hookable text field on this [`GraphSpec`] mutably.
+    pub fn visit_text_fields_mut(&mut self, mut f: impl FnMut(&mut String)) {
+        f(&mut self.title);
+        for axis in [&mut self.x_axis, &mut self.y_axis].into_iter().chain(self.y2_axis.as_mut()) {
+            f(&mut axis.title);
+            for tick in &mut axis.additional_ticks {
+                if let Some(ref mut label) = tick.label {
+                    f(label);
+                }
+            }
+            for thr in &mut axis.thresholds {
+                if let Some(ref mut label) = thr.label {
+                    f(label);
+                }
+            }
+        }
+        for series in &mut self.series {
+            if let Some(ref mut label) = series.legend_label {
+                f(label);
+            }
+        }
+        for cmp in &mut self.comparisons {
+            if let BracketLabelMode::Custom(ref mut label) = cmp.label_mode {
+                f(label);
+            }
+        }
+        for ann in &mut self.annotations {
+            if let GraphAnnotation::TextBox { markdown, .. } = ann {
+                f(markdown);
+            }
+        }
+    }
+
+    /// Collect all inline template hooks (`{{info:...}}`, `{{result:...}}`) referenced in titles and text annotations.
+    #[must_use]
+    pub fn inline_hooks(&self) -> Vec<HookSource> {
+        let mut hooks = Vec::new();
+        self.visit_text_fields(|text| hooks.extend(extract_template_hooks(text)));
         hooks
     }
 
@@ -2982,10 +2994,6 @@ fn recolor_gdo(gdo: &mut GraphicalDataObject, swatch: Rgba8) {
         }
         GraphicalDataObject::PartsOfWhole { .. } => {}
     }
-}
-
-fn rect_is_finite(rect: RectPt) -> bool {
-    rect.x.is_finite() && rect.y.is_finite() && rect.width.is_finite() && rect.height.is_finite()
 }
 
 fn marker_non_finite(marker: &MarkerStyle) -> Option<&'static str> {
@@ -3120,9 +3128,9 @@ fn multivariate_non_finite(mv: &MultivariateGraphEncoding) -> Option<&'static st
 
 fn annotation_non_finite(ann: &GraphAnnotation) -> Option<&'static str> {
     match ann {
-        GraphAnnotation::TextBox { bounds_pt, .. } => (!rect_is_finite(*bounds_pt)).then_some("spec.annotations.bounds_pt"),
+        GraphAnnotation::TextBox { bounds_pt, .. } => (!bounds_pt.is_finite()).then_some("spec.annotations.bounds_pt"),
         GraphAnnotation::EmbeddedResultTable { bounds_pt, style, .. } => {
-            if !rect_is_finite(*bounds_pt) {
+            if !bounds_pt.is_finite() {
                 return Some("spec.annotations.bounds_pt");
             }
             style.first_non_finite_float("spec.annotations.embedded_table.style")
@@ -3137,19 +3145,19 @@ fn annotation_non_finite(ann: &GraphAnnotation) -> Option<&'static str> {
             None
         }
         GraphAnnotation::Shape { bounds_pt, stroke_width_pt, .. } => {
-            if !rect_is_finite(*bounds_pt) || !stroke_width_pt.is_finite() {
+            if !bounds_pt.is_finite() || !stroke_width_pt.is_finite() {
                 return Some("spec.annotations.shape");
             }
             None
         }
         GraphAnnotation::ModelEquation { bounds_pt, font_size_pt, .. } => {
-            if !rect_is_finite(*bounds_pt) || !font_size_pt.is_finite() {
+            if !bounds_pt.is_finite() || !font_size_pt.is_finite() {
                 return Some("spec.annotations.model_equation");
             }
             None
         }
         GraphAnnotation::EmbeddedImage { bounds_pt, rotation_deg, crop, border, .. } => {
-            if !rect_is_finite(*bounds_pt) || !rotation_deg.is_finite() {
+            if !bounds_pt.is_finite() || !rotation_deg.is_finite() {
                 return Some("spec.annotations.embedded_image");
             }
             if let Some(field) = crop.first_non_finite_float("spec.annotations.embedded_image.crop") {
@@ -3191,7 +3199,7 @@ impl GraphSheet {
         if let Some(field) = self.spec.first_non_finite_float() {
             return Some(field);
         }
-        if self.floating_notes.iter().any(|note| !rect_is_finite(note.bounds_pt)) {
+        if self.floating_notes.iter().any(|note| !note.bounds_pt.is_finite()) {
             return Some("floating_notes.bounds_pt");
         }
         None

@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::analysis::{de_present_opt, merge_json_struct};
+use super::analysis::{de_present_opt, merge_json_struct, norm_alnum_lower, parse_u64_json_value};
 use super::export::{compile_scene_for_sheet, de_opt_usize};
 use super::graph::{parse_canvas_resize_mode, parse_figure_canvas_preset, parse_rect_pt, parse_rgba8, safe_scale_ratio, scale_finite, scale_rect_pt};
 use super::helpers::{
@@ -400,45 +400,81 @@ pub(super) fn validate_layout_spec_in_doc(
     crate::dag::validate_layout_spec_acyclic(doc, layout_id, spec)
 }
 
+fn mutate_layout_sheet<T>(
+    doc: &mut curvebook_doc::ProjectDocument,
+    id: &curvebook_doc::SheetId,
+    mutate: impl FnOnce(&curvebook_doc::ProjectDocument, &mut LayoutSpec) -> Result<T, EngineError>,
+) -> Result<T, EngineError> {
+    let mut candidate_spec = require_layout_sheet(doc, id)?.spec.clone();
+    let out = mutate(doc, &mut candidate_spec)?;
+    validate_layout_spec_in_doc(doc, id, &candidate_spec)?;
+    require_layout_sheet_mut(doc, id)?.spec = candidate_spec;
+    Ok(out)
+}
+
+fn resolve_layout_panel_index(
+    items: &[LayoutItem],
+    layout_id: &curvebook_doc::SheetId,
+    index_opt: Option<usize>,
+    panel_id_opt: Option<&str>,
+    index_field: &str,
+) -> Result<usize, EngineError> {
+    let len = items.len();
+    let idx_from_num = match index_opt {
+        Some(idx) if idx >= len => {
+            return Err(bad_input_ptr(&format!("/{index_field}"), format!("`{index_field}` {idx} out of bounds ({len} panels)")));
+        }
+        opt => opt,
+    };
+    let idx_from_id = match panel_id_opt {
+        Some(pid) => {
+            let pos = items.iter().position(|it| it.id() == pid).ok_or_else(|| {
+                EngineError::with_code(ErrorCode::NotFound, format!("panel `{pid}` not found on layout `{layout_id}`"))
+                    .with_details(json!({ "pointer": "/panel_id" }))
+            })?;
+            Some(pos)
+        }
+        None => None,
+    };
+    match (idx_from_num, idx_from_id) {
+        (Some(a), Some(b)) if a != b => Err(bad_input(format!("`{index_field}` and `panel_id` refer to different panels"))),
+        (Some(a), _) | (None, Some(a)) => Ok(a),
+        (None, None) => Err(bad_input(format!("provide either `{index_field}` or `panel_id`"))),
+    }
+}
+
 pub(crate) fn exec_layout_set_spec(ctx: &mut Ctx<'_>, params: LayoutSetSpecParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let doc = &mut ctx.session.doc;
-
-    let current = require_layout_sheet(doc, &id)?;
-    let mut spec = current.spec.clone();
-
-    if let Some(ref spec_val) = params.spec {
-        if params.fields.has_any() {
-            return Err(bad_input_ptr("/spec", "cannot combine `spec` with shorthand layout spec fields in `layout.setSpec`")
-                .with_remediation("Supply either `spec` or top-level shorthand fields (`preset`, `width`, `height`, `unit`, `orientation`, `grid_template`, `align_plot_origins`, `panel_badges`, `background_fill`), not both."));
-        }
-        if let Some(items_arr) = spec_val.get("items").and_then(Value::as_array)
-            && items_arr.len() > MAX_LAYOUT_ITEMS
-        {
-            return Err(DocError::TooManyLayoutItems { count: items_arr.len(), max: MAX_LAYOUT_ITEMS }.into());
-        }
-        let merged = merge_json_struct(&spec, spec_val)?;
-        spec = deserialize_strict::<LayoutSpec>(&merged, "/spec").map_err(|mut err| {
-            let mut mapped = bad_input(format!("invalid layout `spec`: {err}"))
-                .with_remediation("Supply fields matching LayoutSpec or use shorthand fields without `spec`.");
-            mapped.details = err.details.take().or_else(|| Some(json!({ "pointer": "/spec" })));
-            mapped
-        })?;
-    } else {
-        apply_layout_spec_fields(&mut spec, &params.fields)?;
-    }
     if let Some(ref title) = params.title {
         curvebook_doc::validate_title(title)?;
     }
-    validate_layout_spec_in_doc(doc, &id, &spec)?;
 
-    let page_pt = spec.page_size_pt();
-    let items_len = spec.items.len();
-    let oob_warnings = collect_layout_out_of_bounds_warnings(&spec);
-    let layout_mut = require_layout_sheet_mut(doc, &id)?;
-    layout_mut.spec = spec;
+    let (page_pt, items_len, oob_warnings) = mutate_layout_sheet(doc, &id, |_doc, spec| {
+        if let Some(ref spec_val) = params.spec {
+            if params.fields.has_any() {
+                return Err(bad_input_ptr("/spec", "cannot combine `spec` with shorthand layout spec fields in `layout.setSpec`")
+                    .with_remediation("Supply either `spec` or top-level shorthand fields (`preset`, `width`, `height`, `unit`, `orientation`, `grid_template`, `align_plot_origins`, `panel_badges`, `background_fill`), not both."));
+            }
+            if let Some(items_arr) = spec_val.get("items").and_then(Value::as_array)
+                && items_arr.len() > MAX_LAYOUT_ITEMS
+            {
+                return Err(DocError::TooManyLayoutItems { count: items_arr.len(), max: MAX_LAYOUT_ITEMS }.into());
+            }
+            let merged = merge_json_struct(spec, spec_val)?;
+            *spec = deserialize_strict::<LayoutSpec>(&merged, "/spec").map_err(|mut err| {
+                let mut mapped = bad_input(format!("invalid layout `spec`: {err}"))
+                    .with_remediation("Supply fields matching LayoutSpec or use shorthand fields without `spec`.");
+                mapped.details = err.details.take().or_else(|| Some(json!({ "pointer": "/spec" })));
+                mapped
+            })?;
+        } else {
+            apply_layout_spec_fields(spec, &params.fields)?;
+        }
+        Ok((spec.page_size_pt(), spec.items.len(), collect_layout_out_of_bounds_warnings(spec)))
+    })?;
     if let Some(title) = params.title {
-        layout_mut.title = title;
+        require_layout_sheet_mut(doc, &id)?.title = title;
     }
 
     Ok(CommandOutcome::mutated(
@@ -550,17 +586,14 @@ pub(crate) fn exec_layout_add_panel(ctx: &mut Ctx<'_>, params: LayoutAddPanelPar
         }
     };
 
-    let mut candidate_spec = require_layout_sheet(doc, &id)?.spec.clone();
-    let added_panel_id = item.id().to_owned();
-    candidate_spec.add_item(item).map_err(DocError::from)?;
-    if params.keep_own_axis_labels == Some(true) && !candidate_spec.keep_own_axis_label_panel_ids.contains(&added_panel_id) {
-        candidate_spec.keep_own_axis_label_panel_ids.push(added_panel_id);
-    }
-    validate_layout_spec_in_doc(doc, &id, &candidate_spec)?;
-    let oob_warnings = collect_layout_out_of_bounds_warnings(&candidate_spec);
-    let layout_mut = require_layout_sheet_mut(doc, &id)?;
-    layout_mut.spec = candidate_spec;
-    let panel_count = layout_mut.spec.items.len();
+    let (panel_count, oob_warnings) = mutate_layout_sheet(doc, &id, |_doc, candidate_spec| {
+        let added_panel_id = item.id().to_owned();
+        candidate_spec.add_item(item).map_err(DocError::from)?;
+        if params.keep_own_axis_labels == Some(true) && !candidate_spec.keep_own_axis_label_panel_ids.contains(&added_panel_id) {
+            candidate_spec.keep_own_axis_label_panel_ids.push(added_panel_id);
+        }
+        Ok((candidate_spec.items.len(), collect_layout_out_of_bounds_warnings(candidate_spec)))
+    })?;
 
     Ok(CommandOutcome::mutated(
         "layout.addPanel",
@@ -617,11 +650,7 @@ pub(crate) fn exec_layout_apply_canvas_preset(ctx: &mut Ctx<'_>, params: LayoutA
     let mode = parse_canvas_resize_mode(params.resize_mode.as_deref())?;
 
     let doc = &mut ctx.session.doc;
-    let mut updated_spec = require_layout_sheet(doc, &id)?.spec.clone();
-    resize_layout_spec(&mut updated_spec, preset, mode)?;
-    validate_layout_spec_in_doc(doc, &id, &updated_spec)?;
-
-    require_layout_sheet_mut(doc, &id)?.spec = updated_spec;
+    mutate_layout_sheet(doc, &id, |_doc, updated_spec| resize_layout_spec(updated_spec, preset, mode))?;
 
     let scene = compile_scene_for_sheet(doc, &id)?;
     let issues = preflight_check_scene(&scene);
@@ -647,7 +676,7 @@ enum EqualizeScaleMode {
 }
 
 fn parse_equalize_scale_mode(mode: Option<&str>, percent: Option<f64>) -> Result<EqualizeScaleMode, EngineError> {
-    let norm = mode.map(|m| m.trim().chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect::<String>());
+    let norm = mode.map(norm_alnum_lower);
     match norm.as_deref() {
         None => {
             if let Some(p) = percent {
@@ -821,64 +850,37 @@ pub(crate) fn exec_layout_equalize_scaling(ctx: &mut Ctx<'_>, params: LayoutEqua
 
 pub(crate) fn exec_layout_reorder_panel(ctx: &mut Ctx<'_>, params: LayoutReorderPanelParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
-    let doc = &ctx.session.doc;
-    let mut candidate_spec = require_layout_sheet(doc, &id)?.spec.clone();
-    let len = candidate_spec.items.len();
-    if len == 0 {
-        return Err(EngineError::with_code(ErrorCode::Conflict, format!("layout `{id}` has no panels to reorder")));
-    }
-
-    let idx_from_opt = if let Some(idx) = params.panel_index {
-        if idx >= len {
-            return Err(bad_input_ptr("/panel_index", format!("`panel_index` {idx} out of bounds ({len} panels)")));
+    let (moved_id, old_idx, new_idx, canonical_action, len, mutated) = mutate_layout_sheet(&mut ctx.session.doc, &id, |_doc, candidate_spec| {
+        let len = candidate_spec.items.len();
+        if len == 0 {
+            return Err(EngineError::with_code(ErrorCode::Conflict, format!("layout `{id}` has no panels to reorder")));
         }
-        Some(idx)
-    } else {
-        None
-    };
-    let idx_from_id = if let Some(ref pid) = params.panel_id {
-        let pos = candidate_spec.items.iter().position(|it| it.id() == pid).ok_or_else(|| {
-            EngineError::with_code(ErrorCode::NotFound, format!("panel `{pid}` not found on layout `{id}`"))
-                .with_details(json!({ "pointer": "/panel_id" }))
-        })?;
-        Some(pos)
-    } else {
-        None
-    };
-
-    let old_idx = match (idx_from_opt, idx_from_id) {
-        (Some(a), Some(b)) if a != b => {
-            return Err(bad_input("`panel_index` and `panel_id` refer to different panels"));
+        let old_idx = resolve_layout_panel_index(&candidate_spec.items, &id, params.panel_index, params.panel_id.as_deref(), "panel_index")?;
+        let norm_action = norm_alnum_lower(&params.action);
+        let (canonical_action, new_idx) = match norm_action.as_str() {
+            "bringtofront" | "front" | "top" => ("bring_to_front", len - 1),
+            "bringforward" | "forward" | "up" => ("bring_forward", (old_idx + 1).min(len - 1)),
+            "sendbackward" | "backward" | "down" => ("send_backward", old_idx.saturating_sub(1)),
+            "sendtoback" | "back" | "bottom" => ("send_to_back", 0),
+            _ => {
+                return Err(bad_input_ptr(
+                    "/action",
+                    format!(
+                        "unknown reorder action `{}`; expected `bring_to_front`, `bring_forward`, `send_backward`, or `send_to_back`",
+                        params.action
+                    ),
+                ));
+            }
+        };
+        let moved_item = candidate_spec.items.get(old_idx).ok_or_else(|| bad_input(format!("panel index {old_idx} out of bounds")))?;
+        let moved_id = moved_item.id().to_owned();
+        let mutated = old_idx != new_idx;
+        if mutated {
+            let item = candidate_spec.items.remove(old_idx);
+            candidate_spec.items.insert(new_idx, item);
         }
-        (Some(a), _) | (None, Some(a)) => a,
-        (None, None) => {
-            return Err(bad_input("provide either `panel_index` or `panel_id`"));
-        }
-    };
-
-    let norm_action: String = params.action.trim().chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
-    let (canonical_action, new_idx) = match norm_action.as_str() {
-        "bringtofront" | "front" | "top" => ("bring_to_front", len - 1),
-        "bringforward" | "forward" | "up" => ("bring_forward", (old_idx + 1).min(len - 1)),
-        "sendbackward" | "backward" | "down" => ("send_backward", old_idx.saturating_sub(1)),
-        "sendtoback" | "back" | "bottom" => ("send_to_back", 0),
-        _ => {
-            return Err(bad_input_ptr(
-                "/action",
-                format!("unknown reorder action `{}`; expected `bring_to_front`, `bring_forward`, `send_backward`, or `send_to_back`", params.action),
-            ));
-        }
-    };
-
-    let moved_item = candidate_spec.items.get(old_idx).ok_or_else(|| bad_input(format!("panel index {old_idx} out of bounds")))?;
-    let moved_id = moved_item.id().to_owned();
-    let mutated = old_idx != new_idx;
-    if mutated {
-        let item = candidate_spec.items.remove(old_idx);
-        candidate_spec.items.insert(new_idx, item);
-        validate_layout_spec_in_doc(doc, &id, &candidate_spec)?;
-        require_layout_sheet_mut(&mut ctx.session.doc, &id)?.spec = candidate_spec;
-    }
+        Ok((moved_id, old_idx, new_idx, canonical_action, len, mutated))
+    })?;
 
     Ok(CommandOutcome {
         command_id: String::from("layout.reorderPanel"),
@@ -898,46 +900,17 @@ pub(crate) fn exec_layout_reorder_panel(ctx: &mut Ctx<'_>, params: LayoutReorder
 
 pub(crate) fn exec_layout_remove_panel(ctx: &mut Ctx<'_>, params: LayoutRemovePanelParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
-    let doc = &ctx.session.doc;
-    let mut candidate_spec = require_layout_sheet(doc, &id)?.spec.clone();
-    let len = candidate_spec.items.len();
-    if len == 0 {
-        return Err(EngineError::with_code(ErrorCode::Conflict, format!("layout `{id}` has no panels to remove")));
-    }
-
-    let idx_from_opt = if let Some(idx) = params.panel_index {
-        if idx >= len {
-            return Err(bad_input_ptr("/panel_index", format!("`panel_index` {idx} out of bounds ({len} panels)")));
+    let (removed_id, target_idx, remaining) = mutate_layout_sheet(&mut ctx.session.doc, &id, |_doc, candidate_spec| {
+        if candidate_spec.items.is_empty() {
+            return Err(EngineError::with_code(ErrorCode::Conflict, format!("layout `{id}` has no panels to remove")));
         }
-        Some(idx)
-    } else {
-        None
-    };
-    let idx_from_id = if let Some(ref pid) = params.panel_id {
-        let pos = candidate_spec.items.iter().position(|it| it.id() == pid).ok_or_else(|| {
-            EngineError::with_code(ErrorCode::NotFound, format!("panel `{pid}` not found on layout `{id}`"))
-                .with_details(json!({ "pointer": "/panel_id" }))
-        })?;
-        Some(pos)
-    } else {
-        None
-    };
-
-    let target_idx = match (idx_from_opt, idx_from_id) {
-        (Some(a), Some(b)) if a != b => {
-            return Err(bad_input("`panel_index` and `panel_id` refer to different panels"));
-        }
-        (Some(a), _) | (None, Some(a)) => a,
-        (None, None) => {
-            return Err(bad_input("provide either `panel_index` or `panel_id`"));
-        }
-    };
-
-    let removed_item = candidate_spec.items.remove(target_idx);
-    let removed_id = removed_item.id().to_owned();
-    let remaining = candidate_spec.items.len();
-    validate_layout_spec_in_doc(doc, &id, &candidate_spec)?;
-    require_layout_sheet_mut(&mut ctx.session.doc, &id)?.spec = candidate_spec;
+        let target_idx = resolve_layout_panel_index(&candidate_spec.items, &id, params.panel_index, params.panel_id.as_deref(), "panel_index")?;
+        let removed_item = candidate_spec.items.remove(target_idx);
+        let removed_id = removed_item.id().to_owned();
+        candidate_spec.keep_own_axis_label_panel_ids.retain(|pid| pid != &removed_id);
+        let remaining = candidate_spec.items.len();
+        Ok((removed_id, target_idx, remaining))
+    })?;
 
     Ok(CommandOutcome::mutated(
         "layout.removePanel",
@@ -1171,7 +1144,13 @@ fn resolve_panel_bounds(
     }
     let page = spec.page_size_pt();
     let margin = params.margin_pt.unwrap_or(18.0);
+    if !margin.is_finite() || margin < 0.0 {
+        return Err(bad_input_ptr("/margin_pt", "`margin_pt` must be a finite non-negative number"));
+    }
     let gutter = params.gutter_pt.unwrap_or(12.0);
+    if !gutter.is_finite() || gutter < 0.0 {
+        return Err(bad_input_ptr("/gutter_pt", "`gutter_pt` must be a finite non-negative number"));
+    }
 
     // Freeform text callouts without explicit row/col go near page center with a sensible natural size & cascade.
     if kind == PanelPlaceKind::Text && params.row.is_none() && params.col.is_none() {
@@ -1245,19 +1224,7 @@ fn parse_grid_template(val: &Value) -> Result<(u8, u8), EngineError> {
 }
 
 fn parse_u8_count(val: &Value, label: &str, pointer: &str) -> Result<u8, EngineError> {
-    if let Some(u) = val.as_u64().and_then(|v| u8::try_from(v).ok()) {
-        return Ok(u);
-    }
-    if let Some(f) = val.as_f64()
-        && f.is_finite()
-        && f >= 0.0
-        && f <= f64::from(u8::MAX)
-        && f.fract() == 0.0
-    {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        return Ok(f as u8);
-    }
-    Err(bad_input_ptr(pointer, format!("{label} must be u8")))
+    parse_u64_json_value(val, label).ok().and_then(|u| u8::try_from(u).ok()).ok_or_else(|| bad_input_ptr(pointer, format!("{label} must be u8")))
 }
 
 fn parse_journal_preset(val: &Value) -> Result<JournalWidthPreset, EngineError> {
@@ -1457,23 +1424,23 @@ pub(super) fn insert_image_on_layout(
     let crop = super::image::apply_crop_patch(args.crop, bounds_pt, curvebook_doc::CropInsetsPt::default())?;
     let border = super::image::apply_border_patch(args.border, None)?;
 
-    let mut candidate_spec = require_layout_sheet(doc, layout_id)?.spec.clone();
-    let panel_id = unique_layout_panel_id(&candidate_spec.items, args.panel_id);
-    candidate_spec
-        .add_item(LayoutItem::EmbeddedImage {
-            id: panel_id.clone(),
-            asset_id: resolved.asset_id.clone(),
-            bounds_pt,
-            rotation_deg,
-            lock_aspect_ratio,
-            crop,
-            border,
-            badge_override: args.badge_override.map(str::to_owned),
-        })
-        .map_err(DocError::from)?;
-    validate_layout_spec_in_doc(doc, layout_id, &candidate_spec)?;
-    let item_index = candidate_spec.items.len() - 1;
-    require_layout_sheet_mut(doc, layout_id)?.spec = candidate_spec;
+    let (panel_id, item_index) = mutate_layout_sheet(doc, layout_id, |_doc, candidate_spec| {
+        let panel_id = unique_layout_panel_id(&candidate_spec.items, args.panel_id);
+        candidate_spec
+            .add_item(LayoutItem::EmbeddedImage {
+                id: panel_id.clone(),
+                asset_id: resolved.asset_id.clone(),
+                bounds_pt,
+                rotation_deg,
+                lock_aspect_ratio,
+                crop,
+                border,
+                badge_override: args.badge_override.map(str::to_owned),
+            })
+            .map_err(DocError::from)?;
+        let item_index = candidate_spec.items.len() - 1;
+        Ok((panel_id, item_index))
+    })?;
 
     Ok(CommandOutcome::mutated(
         args.command_id,
@@ -1514,76 +1481,49 @@ pub(crate) fn exec_layout_insert_image(ctx: &mut Ctx<'_>, params: LayoutInsertIm
 
 pub(crate) fn exec_layout_update_image(ctx: &mut Ctx<'_>, params: LayoutUpdateImageParams) -> Result<CommandOutcome, EngineError> {
     let layout_id = parse_sheet_id(&params.sheet_id)?;
-    let doc = &ctx.session.doc;
-    let mut candidate_spec = require_layout_sheet(doc, &layout_id)?.spec.clone();
-    let len = candidate_spec.items.len();
-
-    let idx_from_num = match params.item_index {
-        Some(idx) if idx >= len => {
-            return Err(EngineError::with_code(ErrorCode::NotFound, format!("item_index {idx} out of bounds ({len} items) on `{layout_id}`"))
-                .with_details(json!({ "pointer": "/item_index" })));
+    let summary = mutate_layout_sheet(&mut ctx.session.doc, &layout_id, |doc, candidate_spec| {
+        let target_idx = resolve_layout_panel_index(&candidate_spec.items, &layout_id, params.item_index, params.panel_id.as_deref(), "item_index")?;
+        let item = candidate_spec
+            .items
+            .get_mut(target_idx)
+            .ok_or_else(|| bad_input(format!("layout item `{target_idx}` out of bounds on `{layout_id}`")))?;
+        let LayoutItem::EmbeddedImage { id: item_id, asset_id, bounds_pt, rotation_deg, lock_aspect_ratio, crop, border, badge_override } = item
+        else {
+            return Err(bad_input(format!("layout item `{target_idx}` on `{layout_id}` is not an embedded image")));
+        };
+        let panel_id_str = item_id.clone();
+        let asset_id_str = asset_id.clone();
+        let intrinsic_px = doc.image_asset(&asset_id_str).map(|a| a.pixel_size);
+        if let Some(lock) = params.lock_aspect_ratio {
+            *lock_aspect_ratio = lock;
         }
-        opt => opt,
-    };
-    let idx_from_id = match params.panel_id.as_deref() {
-        Some(pid) => {
-            let pos = candidate_spec.items.iter().position(|it| it.id() == pid).ok_or_else(|| {
-                EngineError::with_code(ErrorCode::NotFound, format!("panel `{pid}` not found on layout `{layout_id}`"))
-                    .with_details(json!({ "pointer": "/panel_id" }))
-            })?;
-            Some(pos)
+        super::image::apply_image_bounds_update(
+            bounds_pt,
+            params.bounds_pt.as_ref(),
+            params.width_pt,
+            params.height_pt,
+            *lock_aspect_ratio,
+            intrinsic_px,
+        )?;
+        *rotation_deg = super::image::parse_rotation_deg(params.rotation_deg, *rotation_deg)?;
+        *crop = super::image::apply_crop_patch(params.crop.as_ref(), *bounds_pt, *crop)?;
+        *border = super::image::apply_border_patch(params.border.as_ref(), *border)?;
+        if let Some(next_badge) = params.badge_override {
+            *badge_override = next_badge;
         }
-        None => None,
-    };
-    let target_idx = match (idx_from_num, idx_from_id) {
-        (Some(a), Some(b)) if a != b => {
-            return Err(bad_input("`item_index` and `panel_id` refer to different layout items"));
-        }
-        (Some(a), _) | (None, Some(a)) => a,
-        (None, None) => {
-            return Err(bad_input("provide either `panel_id` or `item_index`"));
-        }
-    };
-
-    let item =
-        candidate_spec.items.get_mut(target_idx).ok_or_else(|| bad_input(format!("layout item `{target_idx}` out of bounds on `{layout_id}`")))?;
-    let LayoutItem::EmbeddedImage { id: item_id, asset_id, bounds_pt, rotation_deg, lock_aspect_ratio, crop, border, badge_override } = item else {
-        return Err(bad_input(format!("layout item `{target_idx}` on `{layout_id}` is not an embedded image")));
-    };
-    let panel_id_str = item_id.clone();
-    let asset_id_str = asset_id.clone();
-    let intrinsic_px = doc.image_asset(&asset_id_str).map(|a| a.pixel_size);
-    if let Some(lock) = params.lock_aspect_ratio {
-        *lock_aspect_ratio = lock;
-    }
-    super::image::apply_image_bounds_update(
-        bounds_pt,
-        params.bounds_pt.as_ref(),
-        params.width_pt,
-        params.height_pt,
-        *lock_aspect_ratio,
-        intrinsic_px,
-    )?;
-    *rotation_deg = super::image::parse_rotation_deg(params.rotation_deg, *rotation_deg)?;
-    *crop = super::image::apply_crop_patch(params.crop.as_ref(), *bounds_pt, *crop)?;
-    *border = super::image::apply_border_patch(params.border.as_ref(), *border)?;
-    if let Some(next_badge) = params.badge_override {
-        *badge_override = next_badge;
-    }
-    let summary = json!({
-        "sheet_id": layout_id.as_str(),
-        "panel_id": panel_id_str,
-        "item_index": target_idx,
-        "asset_id": asset_id_str,
-        "bounds_pt": *bounds_pt,
-        "rotation_deg": *rotation_deg,
-        "lock_aspect_ratio": *lock_aspect_ratio,
-        "crop": *crop,
-        "border": *border,
-        "badge_override": *badge_override,
-    });
-    validate_layout_spec_in_doc(doc, &layout_id, &candidate_spec)?;
-    require_layout_sheet_mut(&mut ctx.session.doc, &layout_id)?.spec = candidate_spec;
+        Ok(json!({
+            "sheet_id": layout_id.as_str(),
+            "panel_id": panel_id_str,
+            "item_index": target_idx,
+            "asset_id": asset_id_str,
+            "bounds_pt": *bounds_pt,
+            "rotation_deg": *rotation_deg,
+            "lock_aspect_ratio": *lock_aspect_ratio,
+            "crop": *crop,
+            "border": *border,
+            "badge_override": *badge_override,
+        }))
+    })?;
     Ok(CommandOutcome::mutated("layout.updateImage", format!("updated embedded image on layout `{layout_id}`"), summary))
 }
 

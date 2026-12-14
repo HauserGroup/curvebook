@@ -116,7 +116,7 @@ pub fn legend_entries_from_graph_spec(graph: &GraphSpec, doc: &ProjectDocument) 
     entries
 }
 
-fn data_set_title(archetype: &TableArchetype, idx: usize) -> Option<&str> {
+pub(crate) fn data_set_title(archetype: &TableArchetype, idx: usize) -> Option<&str> {
     match archetype {
         TableArchetype::Xy(t) => t.data_sets.get(idx).map(|c| c.title.as_str()),
         TableArchetype::Column(t) => t.data_sets.get(idx).map(|c| c.title.as_str()),
@@ -129,7 +129,7 @@ fn data_set_title(archetype: &TableArchetype, idx: usize) -> Option<&str> {
     }
 }
 
-fn entry_from_gdo(label: String, gdo: &curvebook_doc::GraphicalDataObject, fallback: Rgba8) -> LegendEntry {
+pub(crate) fn entry_from_gdo(label: String, gdo: &curvebook_doc::GraphicalDataObject, fallback: Rgba8) -> LegendEntry {
     use curvebook_doc::GraphicalDataObject as Gdo;
     match gdo {
         Gdo::ScatterAndLine { marker, line, .. } => LegendEntry {
@@ -794,81 +794,99 @@ pub(crate) fn render_annotations_with_budget(
     scene: &mut ChartScene,
     typography: &ExportTypography,
 ) -> Result<(), ChartError> {
-    for ann in annotations {
-        match ann {
-            GraphAnnotation::TextBox { bounds_pt, markdown, bordered } => {
-                render_textbox_annotation(RectPt::from(*bounds_pt), markdown, *bordered, doc, info_id, style, scene);
+    for (annotation_index, ann) in annotations.iter().enumerate() {
+        let start = scene.primitives.len();
+        render_one_annotation(ann, doc, info_id, style, budget, scene, typography)?;
+        let end = scene.primitives.len();
+        if end > start {
+            scene.annotation_spans.push(crate::AnnotationPrimitiveSpan { annotation_index, primitives: start..end });
+        }
+    }
+    Ok(())
+}
+
+fn render_one_annotation(
+    ann: &GraphAnnotation,
+    doc: &ProjectDocument,
+    info_id: Option<&SheetId>,
+    style: &crate::ResolvedFigureStyle,
+    budget: &mut AnnotationBudget,
+    scene: &mut ChartScene,
+    typography: &ExportTypography,
+) -> Result<(), ChartError> {
+    match ann {
+        GraphAnnotation::TextBox { bounds_pt, markdown, bordered } => {
+            render_textbox_annotation(RectPt::from(*bounds_pt), markdown, *bordered, doc, info_id, style, scene);
+        }
+        GraphAnnotation::LineOrArrow { start_pt, end_pt, arrowhead, dash, color, width_pt } => {
+            render_line_or_arrow_annotation(*start_pt, *end_pt, *arrowhead, *dash, *color, *width_pt, style, scene);
+        }
+        GraphAnnotation::Shape { kind, bounds_pt, stroke_color, stroke_width_pt, dash, fill_color } => {
+            render_shape_annotation(*kind, RectPt::from(*bounds_pt), *stroke_color, *stroke_width_pt, *dash, *fill_color, scene);
+        }
+        GraphAnnotation::EmbeddedResultTable { result_sheet_id, tab_id, bounds_pt, selected_rows, selected_cols, style } => {
+            let bounds = RectPt::from(*bounds_pt);
+            if !rect_is_finite_nonneg(bounds) {
+                scene.warnings.push(ChartWarning::new("non_finite_annotation", "skipped EmbeddedResultTable annotation with invalid bounds"));
+                return Ok(());
             }
-            GraphAnnotation::LineOrArrow { start_pt, end_pt, arrowhead, dash, color, width_pt } => {
-                render_line_or_arrow_annotation(*start_pt, *end_pt, *arrowhead, *dash, *color, *width_pt, style, scene);
+            crate::xy::render_styled_embedded_table_with_typography(
+                scene,
+                doc,
+                &crate::xy::EmbeddedTableDrawSpec {
+                    sheet_id: result_sheet_id,
+                    tab_id: tab_id.as_deref(),
+                    bounds,
+                    selected_rows: selected_rows.as_deref(),
+                    selected_cols: selected_cols.as_deref(),
+                    style,
+                    missing_warning_code: "missing_embedded_result_table",
+                },
+                Some(&mut budget.table_work),
+                typography,
+            )?;
+        }
+        GraphAnnotation::ModelEquation { result_sheet_id, data_set_index, mode, bounds_pt, font_size_pt, bordered } => {
+            let bounds = RectPt::from(*bounds_pt);
+            if !rect_is_finite_nonneg(bounds) || !font_size_pt.is_finite() || *font_size_pt <= 0.0 {
+                scene.warnings.push(ChartWarning::new("non_finite_annotation", "skipped ModelEquation annotation with non-finite geometry"));
+                return Ok(());
             }
-            GraphAnnotation::Shape { kind, bounds_pt, stroke_color, stroke_width_pt, dash, fill_color } => {
-                render_shape_annotation(*kind, RectPt::from(*bounds_pt), *stroke_color, *stroke_width_pt, *dash, *fill_color, scene);
+            crate::equation_box::render_model_equation_annotation_with_typography(
+                scene,
+                doc,
+                &crate::equation_box::ModelEquationParams {
+                    result_sheet_id,
+                    data_set_index: *data_set_index,
+                    mode: *mode,
+                    bounds_pt: *bounds_pt,
+                    font_size_pt: *font_size_pt,
+                    bordered: *bordered,
+                },
+                typography,
+            );
+        }
+        GraphAnnotation::EmbeddedImage { asset_id, bounds_pt, rotation_deg, crop, border, .. } => {
+            let bounds = RectPt::from(*bounds_pt);
+            if !rect_is_finite_nonneg(bounds) || !rotation_deg.is_finite() {
+                scene.warnings.push(ChartWarning::new("non_finite_annotation", "skipped EmbeddedImage annotation with non-finite geometry"));
+                return Ok(());
             }
-            GraphAnnotation::EmbeddedResultTable { result_sheet_id, tab_id, bounds_pt, selected_rows, selected_cols, style } => {
-                let bounds = RectPt::from(*bounds_pt);
-                if !rect_is_finite_nonneg(bounds) {
-                    scene.warnings.push(ChartWarning::new("non_finite_annotation", "skipped EmbeddedResultTable annotation with invalid bounds"));
-                    continue;
-                }
-                crate::xy::render_styled_embedded_table_with_typography(
-                    scene,
-                    doc,
-                    &crate::xy::EmbeddedTableDrawSpec {
-                        sheet_id: result_sheet_id,
-                        tab_id: tab_id.as_deref(),
-                        bounds,
-                        selected_rows: selected_rows.as_deref(),
-                        selected_cols: selected_cols.as_deref(),
-                        style,
-                        missing_warning_code: "missing_embedded_result_table",
-                    },
-                    Some(&mut budget.table_work),
-                    typography,
-                )?;
-            }
-            GraphAnnotation::ModelEquation { result_sheet_id, data_set_index, mode, bounds_pt, font_size_pt, bordered } => {
-                let bounds = RectPt::from(*bounds_pt);
-                if !rect_is_finite_nonneg(bounds) || !font_size_pt.is_finite() || *font_size_pt <= 0.0 {
-                    scene.warnings.push(ChartWarning::new("non_finite_annotation", "skipped ModelEquation annotation with non-finite geometry"));
-                    continue;
-                }
-                crate::equation_box::render_model_equation_annotation_with_typography(
-                    scene,
-                    doc,
-                    &crate::equation_box::ModelEquationParams {
-                        result_sheet_id,
-                        data_set_index: *data_set_index,
-                        mode: *mode,
-                        bounds_pt: *bounds_pt,
-                        font_size_pt: *font_size_pt,
-                        bordered: *bordered,
-                    },
-                    typography,
-                );
-            }
-            GraphAnnotation::EmbeddedImage { asset_id, bounds_pt, rotation_deg, crop, border, .. } => {
-                let bounds = RectPt::from(*bounds_pt);
-                if !rect_is_finite_nonneg(bounds) || !rotation_deg.is_finite() {
-                    scene.warnings.push(ChartWarning::new("non_finite_annotation", "skipped EmbeddedImage annotation with non-finite geometry"));
-                    continue;
-                }
-                crate::image_decode::emit_embedded_image_primitive_cached(
-                    scene,
-                    doc,
-                    &crate::image_decode::EmbeddedImageDrawSpec {
-                        asset_id,
-                        bounds_pt: *bounds_pt,
-                        rotation_deg: *rotation_deg,
-                        crop: *crop,
-                        border: *border,
-                        clip: None,
-                        badge_override: None,
-                    },
-                    Some(&mut budget.image_pixels),
-                    Some(&mut budget.image_cache),
-                );
-            }
+            crate::image_decode::emit_embedded_image_primitive_cached(
+                scene,
+                doc,
+                &crate::image_decode::EmbeddedImageDrawSpec {
+                    asset_id,
+                    bounds_pt: *bounds_pt,
+                    rotation_deg: *rotation_deg,
+                    crop: *crop,
+                    border: *border,
+                    clip: None,
+                    badge_override: None,
+                },
+                Some(&mut budget.image_pixels),
+                Some(&mut budget.image_cache),
+            );
         }
     }
     Ok(())

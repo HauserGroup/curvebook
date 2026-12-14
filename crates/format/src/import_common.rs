@@ -1,13 +1,18 @@
-//! Shared table-archetype and info-sheet builders for clean-room `.pzfx` and `.prism` importers.
+//! Shared table-archetype, info-sheet, and tabular import pipelines for `.pzfx`, `.prism`,
+//! CSV/TSV, and `.xlsx` importers.
+
+use std::collections::HashMap;
 
 use curvebook_doc::{
-    Cell, ColumnDesignHint, ColumnTable, ConstantValue, ContingencyTable, DataSetColumn, DataSheet, FloatingNote, GroupedTable, InfoConstant,
-    InfoSheet, MultipleVariablesTable, NestedGroupColumn, NestedTable, PartsOfWholeTable, SheetId, SubcolumnMode, SurvivalTable, TableArchetype,
-    TableKind, VariableRole, XColumnMode, XyTable, validate_subcolumns,
+    Cell, ColumnDesignHint, ColumnEqualsFilter, ColumnTable, ConstantValue, ContingencyTable, DataSetColumn, DataSheet, FloatingNote, GroupedTable,
+    InfoConstant, InfoSheet, MultipleVariablesTable, NestedGroupColumn, NestedTable, PartsOfWholeTable, SheetId, SubcolumnMode, SurvivalTable,
+    TableArchetype, TableKind, VariableRole, XColumnMode, XyTable, default_column_label, validate_data_sets, validate_rows, validate_subcolumns,
 };
 use curvebook_palette::Rgba8;
 
-use crate::error::FormatError;
+use crate::csv::detect_xy_x_subcolumn_header;
+use crate::error::{FormatError, ImportWarning, ImportWarningKind};
+use crate::preamble::{build_preamble_info_sheet, extract_preamble_info};
 
 /// Format-agnostic normalized data-set column fed into [`build_table_archetype_from_normalized`].
 #[derive(Debug, Default)]
@@ -252,4 +257,489 @@ pub(crate) fn link_info_to_data_sheet(info_sheet: &mut InfoSheet, data_sheet: &m
     if overwrite_existing_data_link || data_sheet.info_sheet_id.is_none() {
         data_sheet.info_sheet_id = Some(info_sheet.id.clone());
     }
+}
+
+// ---------------------------------------------------------------------------
+// Shared tabular (CSV/TSV + XLSX) preamble, split/filter, and 8-archetype
+// grid assembly pipeline (`CB-798`).
+// ---------------------------------------------------------------------------
+
+/// Extract key/value preamble metadata from skipped rows and build an [`InfoSheet`] when non-empty.
+pub(crate) fn build_preamble_info_if_present(
+    skipped_rows: &[Vec<String>],
+    decimal_separator: char,
+    make_id: impl FnOnce() -> SheetId,
+    make_title: impl FnOnce() -> String,
+) -> Result<Option<InfoSheet>, FormatError> {
+    let preamble = extract_preamble_info(skipped_rows, decimal_separator);
+    if preamble.is_empty() {
+        return Ok(None);
+    }
+    build_preamble_info_sheet(make_id(), make_title(), &preamble, Vec::new())
+}
+
+/// One labeled block produced by [`split_tabular_rows_by_column`].
+pub(crate) struct TabularSplitBlock<R> {
+    pub label: String,
+    pub rows: Vec<R>,
+}
+
+/// Partition `rows` into ordered blocks keyed by `disc_col`, removing `disc_col` from both
+/// `headers` and each kept row, skipping all-empty rows, warning on unlabeled non-empty rows,
+/// and decimating each block by `step`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn split_tabular_rows_by_column<H, R>(
+    mut headers: Vec<H>,
+    rows: Vec<R>,
+    disc_col: usize,
+    raw_disc_col: usize,
+    total_cols: usize,
+    step: usize,
+    source_label: &str,
+    context_desc: &str,
+    warnings: &mut Vec<ImportWarning>,
+    mut cell_label: impl FnMut(&R, usize) -> String,
+    mut row_is_empty: impl FnMut(&R) -> bool,
+    mut remove_col: impl FnMut(&mut R, usize),
+) -> Result<(Vec<H>, Vec<TabularSplitBlock<R>>), FormatError> {
+    if disc_col >= total_cols {
+        return Err(FormatError::InvalidPipeline {
+            reason: format!("`split_by_column` index {raw_disc_col} is out of bounds for {total_cols}-column {context_desc}"),
+        });
+    }
+    let mut block_order: Vec<String> = Vec::new();
+    let mut block_map: HashMap<String, Vec<R>> = HashMap::new();
+    let mut unlabeled = 0_usize;
+    for mut row in rows {
+        if row_is_empty(&row) {
+            continue;
+        }
+        let key = cell_label(&row, disc_col);
+        if key.is_empty() {
+            unlabeled = unlabeled.saturating_add(1);
+            continue;
+        }
+        remove_col(&mut row, disc_col);
+        if !block_map.contains_key(&key) {
+            block_order.push(key.clone());
+        }
+        block_map.entry(key).or_default().push(row);
+    }
+    if unlabeled > 0 {
+        warnings.push(ImportWarning::new(
+            ImportWarningKind::IgnoredSection,
+            source_label,
+            format!("skipped {unlabeled} non-empty row(s) with an empty value in `split_by_column` {raw_disc_col}"),
+        ));
+    }
+    if block_order.is_empty() {
+        return Err(FormatError::InvalidPipeline {
+            reason: format!("`split_by_column` {raw_disc_col} produced no non-empty blocks in {context_desc}"),
+        });
+    }
+    if disc_col < headers.len() {
+        headers.remove(disc_col);
+    }
+    let blocks = block_order
+        .into_iter()
+        .map(|label| {
+            let block_rows = block_map.remove(&label).unwrap_or_default().into_iter().step_by(step).collect();
+            TabularSplitBlock { label, rows: block_rows }
+        })
+        .collect();
+    Ok((headers, blocks))
+}
+
+/// Filter `rows` to those whose `rel_col` label equals `rm.equals.trim()`, optionally dropping
+/// `rel_col` from both `headers` and each kept row, and decimating the result by `step`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn filter_tabular_rows_by_match<H, R>(
+    mut headers: Vec<H>,
+    rows: Vec<R>,
+    rm: &ColumnEqualsFilter,
+    rel_col: usize,
+    total_cols: usize,
+    step: usize,
+    context_desc: &str,
+    mut cell_label: impl FnMut(&R, usize) -> String,
+    mut remove_col: impl FnMut(&mut R, usize),
+) -> Result<(Vec<H>, Vec<R>, usize), FormatError> {
+    if rel_col >= total_cols {
+        return Err(FormatError::InvalidPipeline {
+            reason: format!("`row_match.column` index {} is out of bounds for {total_cols}-column {context_desc}", rm.column),
+        });
+    }
+    let needle = rm.equals.trim();
+    let mut kept = Vec::new();
+    for mut row in rows {
+        if cell_label(&row, rel_col) != needle {
+            continue;
+        }
+        if rm.drop_column {
+            remove_col(&mut row, rel_col);
+        }
+        kept.push(row);
+    }
+    let decimated: Vec<R> = kept.into_iter().step_by(step).collect();
+    let cols_out = if rm.drop_column {
+        if rel_col < headers.len() {
+            headers.remove(rel_col);
+        }
+        total_cols.saturating_sub(1)
+    } else {
+        total_cols
+    };
+    Ok((headers, decimated, cols_out))
+}
+
+/// Format-neutral adapter over a rectangular tabular grid (CSV/TSV parsed fields or XLSX cells)
+/// consumed by [`assemble_tabular_datasheet`].
+pub(crate) trait TabularGridSource {
+    fn row_count(&self) -> usize;
+    fn raw_col_count(&self) -> usize;
+    fn header_raw(&self, col: usize) -> Option<&str>;
+    fn format_header_title(&self, col: usize, strip_subcol_suffix: bool) -> Result<Option<String>, FormatError>;
+    fn format_title_text(&self, raw: &str) -> Result<String, FormatError>;
+    fn cell_at(&self, row: usize, col: usize) -> Option<Cell>;
+    fn label_at(&self, row: usize, col: usize) -> Option<String>;
+    fn check_cell_budget(&self, total_cells: usize) -> Result<(), FormatError>;
+    fn overflow_error(&self) -> FormatError;
+}
+
+/// Assemble any of the 8 [`TableKind`] archetypes into a [`DataSheet`] from a [`TabularGridSource`].
+///
+/// Shared by both `csv.rs` and `xlsx/mod.rs` so header handling (`:suffix` stripping, `Group:Sub`
+/// nested grouping, XY X-subcolumn detection) and archetype population never drift (`CB-798`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn assemble_tabular_datasheet<S: TabularGridSource>(
+    id: SheetId,
+    title: String,
+    target_kind: TableKind,
+    subcolumn_mode: SubcolumnMode,
+    explicit_x_subcolumn_mode: Option<SubcolumnMode>,
+    has_row_titles_flag: bool,
+    src: &S,
+) -> Result<DataSheet, FormatError> {
+    let row_count = src.row_count();
+    validate_rows(row_count)?;
+    let raw_col_count = src.raw_col_count();
+    let has_row_titles = has_row_titles_flag && raw_col_count > 0;
+    let mut col_offset = usize::from(has_row_titles);
+
+    let arch = match target_kind {
+        TableKind::Xy => {
+            let header_strs: Vec<&str> = (0..raw_col_count).map(|c| src.header_raw(c).unwrap_or("")).collect();
+            let detected_x = detect_xy_x_subcolumn_header(&header_strs, col_offset);
+            let x_sub_mode = explicit_x_subcolumn_mode.or_else(|| detected_x.as_ref().map(|(_, m)| *m)).unwrap_or(SubcolumnMode::Single);
+            let x_subs = x_sub_mode.subcolumn_count();
+            let x_col_idx = col_offset;
+            let available_x_cols = raw_col_count.saturating_sub(col_offset).min(x_subs);
+            col_offset = col_offset.saturating_add(available_x_cols);
+            let subs = subcolumn_mode.subcolumn_count();
+            let ds_count = raw_col_count.saturating_sub(col_offset).div_ceil(subs);
+            validate_data_sets(ds_count)?;
+            validate_tabular_cell_budget(src, row_count, ds_count, subs, x_subs)?;
+            let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: x_sub_mode }, subcolumn_mode, ds_count, row_count)?;
+            xy.x_title = match detected_x {
+                Some((base, _)) => src.format_title_text(&base)?,
+                None => src.format_header_title(x_col_idx, false)?.unwrap_or_else(|| String::from("X")),
+            };
+            assign_tabular_row_titles(&mut xy.row_titles, src, has_row_titles);
+            xy.row_titles_expanded = has_row_titles_flag;
+            for r in 0..row_count {
+                for s in 0..available_x_cols {
+                    if let Some(cell) = src.cell_at(r, x_col_idx + s) {
+                        xy.set_x_subcell(r, s, cell)?;
+                    }
+                }
+            }
+            populate_tabular_datasets(&mut xy.data_sets, src, col_offset, subs)?;
+            TableArchetype::Xy(xy)
+        }
+        TableKind::Column => {
+            let subs = subcolumn_mode.subcolumn_count();
+            let ds_count = raw_col_count.saturating_sub(col_offset).div_ceil(subs);
+            validate_data_sets(ds_count)?;
+            validate_tabular_cell_budget(src, row_count, ds_count, subs, 0)?;
+            let hint = if subcolumn_mode.is_pre_summarized() { ColumnDesignHint::PrecomputedError } else { ColumnDesignHint::UnpairedReplicates };
+            let mut col = ColumnTable::new_with_subcolumns(hint, subcolumn_mode, ds_count, row_count)?;
+            assign_tabular_row_titles(&mut col.row_titles, src, has_row_titles);
+            col.row_titles_expanded = has_row_titles_flag;
+            populate_tabular_datasets(&mut col.data_sets, src, col_offset, subs)?;
+            TableArchetype::Column(col)
+        }
+        TableKind::Grouped => {
+            let subs = subcolumn_mode.subcolumn_count();
+            let ds_count = raw_col_count.saturating_sub(col_offset).div_ceil(subs);
+            validate_data_sets(ds_count)?;
+            validate_tabular_cell_budget(src, row_count, ds_count, subs, 0)?;
+            let mut grp = GroupedTable::new(subcolumn_mode, ds_count, row_count)?;
+            assign_tabular_row_titles(&mut grp.row_titles, src, has_row_titles);
+            populate_tabular_datasets(&mut grp.data_sets, src, col_offset, subs)?;
+            TableArchetype::Grouped(grp)
+        }
+        TableKind::Contingency => {
+            let ds_count = raw_col_count.saturating_sub(col_offset);
+            validate_data_sets(ds_count)?;
+            validate_tabular_cell_budget(src, row_count, ds_count, 1, 0)?;
+            let mut cont = ContingencyTable::new(ds_count, row_count)?;
+            assign_tabular_row_titles(&mut cont.row_titles, src, has_row_titles);
+            populate_tabular_datasets(&mut cont.data_sets, src, col_offset, 1)?;
+            TableArchetype::Contingency(cont)
+        }
+        TableKind::Survival => {
+            let time_col = col_offset;
+            if raw_col_count > col_offset {
+                col_offset += 1;
+            }
+            let ds_count = raw_col_count.saturating_sub(col_offset);
+            validate_data_sets(ds_count)?;
+            validate_tabular_cell_budget(src, row_count, ds_count, 1, 1)?;
+            let mut surv = SurvivalTable::new(ds_count, row_count)?;
+            surv.time_title = src.format_header_title(time_col, false)?.unwrap_or_else(|| String::from("Elapsed Time"));
+            assign_tabular_row_titles(&mut surv.row_titles, src, has_row_titles);
+            surv.row_titles_expanded = has_row_titles_flag;
+            for r in 0..row_count {
+                if let Some(cell) = src.cell_at(r, time_col)
+                    && let Some(slot) = surv.times.get_mut(r)
+                {
+                    *slot = cell;
+                }
+            }
+            populate_tabular_datasets(&mut surv.cohorts, src, col_offset, 1)?;
+            TableArchetype::Survival(surv)
+        }
+        TableKind::PartsOfWhole => {
+            let label_col = col_offset;
+            if raw_col_count > col_offset && !has_row_titles_flag {
+                col_offset += 1;
+            }
+            let ds_count = raw_col_count.saturating_sub(col_offset);
+            validate_data_sets(ds_count)?;
+            validate_tabular_cell_budget(src, row_count, ds_count, 1, 0)?;
+            let mut pow = PartsOfWholeTable::new(ds_count, row_count)?;
+            if has_row_titles {
+                assign_tabular_row_titles(&mut pow.slice_labels, src, true);
+            } else if !has_row_titles_flag && raw_col_count > label_col {
+                for (r, slot) in pow.slice_labels.iter_mut().enumerate() {
+                    if let Some(lbl) = src.label_at(r, label_col) {
+                        *slot = lbl;
+                    }
+                }
+            }
+            populate_tabular_datasets(&mut pow.data_sets, src, col_offset, 1)?;
+            TableArchetype::PartsOfWhole(pow)
+        }
+        TableKind::MultipleVariables => {
+            let var_count = raw_col_count.saturating_sub(col_offset);
+            validate_data_sets(var_count)?;
+            validate_tabular_cell_budget(src, row_count, var_count, 1, 0)?;
+            let mut mv = MultipleVariablesTable::new(var_count, row_count)?;
+            assign_tabular_row_titles(&mut mv.row_titles, src, has_row_titles);
+            mv.row_titles_expanded = has_row_titles_flag;
+            for (idx, var) in mv.variables.iter_mut().enumerate() {
+                let c = col_offset + idx;
+                if let Some(h) = src.format_header_title(c, false)? {
+                    var.title = h;
+                }
+                for r in 0..row_count {
+                    if let Some(cell) = src.cell_at(r, c)
+                        && let Some(slot) = var.cells.get_mut(r)
+                    {
+                        *slot = cell;
+                    }
+                }
+                var.refresh_inferred_role();
+            }
+            TableArchetype::MultipleVariables(mv)
+        }
+        TableKind::Nested => assemble_tabular_nested(src, col_offset, raw_col_count, row_count, has_row_titles, has_row_titles_flag, subcolumn_mode)?,
+    };
+
+    Ok(DataSheet::new(id, title, arch)?)
+}
+
+fn validate_tabular_cell_budget<S: TabularGridSource>(
+    src: &S,
+    row_count: usize,
+    ds_count: usize,
+    subs: usize,
+    extra_cols: usize,
+) -> Result<(), FormatError> {
+    let data_cols = ds_count.checked_mul(subs).and_then(|n| n.checked_add(extra_cols)).ok_or_else(|| src.overflow_error())?;
+    let total_cells = row_count.checked_mul(data_cols).ok_or_else(|| src.overflow_error())?;
+    src.check_cell_budget(total_cells)
+}
+
+fn assign_tabular_row_titles<S: TabularGridSource>(dst: &mut [String], src: &S, has_row_titles: bool) {
+    if !has_row_titles {
+        return;
+    }
+    for (r, slot) in dst.iter_mut().enumerate() {
+        if let Some(lbl) = src.label_at(r, 0) {
+            *slot = lbl;
+        }
+    }
+}
+
+fn populate_tabular_datasets<S: TabularGridSource>(
+    data_sets: &mut [DataSetColumn],
+    src: &S,
+    col_offset: usize,
+    subs: usize,
+) -> Result<(), FormatError> {
+    let row_count = src.row_count();
+    for (ds_idx, ds) in data_sets.iter_mut().enumerate() {
+        let base_col = col_offset + ds_idx * subs;
+        if let Some(title) = src.format_header_title(base_col, subs > 1)? {
+            ds.title = title;
+        }
+        for r in 0..row_count {
+            for s in 0..subs {
+                if let Some(cell) = src.cell_at(r, base_col + s)
+                    && let Some(slot) = ds.cell_mut(r, s)
+                {
+                    *slot = cell;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+struct NestedColumnGroupSpec {
+    group_title: String,
+    col_indices: Vec<usize>,
+    sub_titles: Vec<Option<String>>,
+}
+
+fn assemble_tabular_nested<S: TabularGridSource>(
+    src: &S,
+    col_offset: usize,
+    raw_col_count: usize,
+    row_count: usize,
+    has_row_titles: bool,
+    has_row_titles_flag: bool,
+    subcolumn_mode: SubcolumnMode,
+) -> Result<TableArchetype, FormatError> {
+    let expected_value_cols = raw_col_count.saturating_sub(col_offset);
+    let value_headers: Vec<String> = (0..expected_value_cols).map(|i| src.header_raw(col_offset + i).unwrap_or("").to_owned()).collect();
+    let groups_spec = parse_nested_column_groups(&value_headers, col_offset, subcolumn_mode);
+    let group_count = groups_spec.len();
+    validate_data_sets(group_count)?;
+    let mut total_units: usize = 0;
+    for spec in &groups_spec {
+        let units = spec.col_indices.len().max(1);
+        validate_subcolumns(units)?;
+        total_units = total_units.checked_add(units).ok_or_else(|| src.overflow_error())?;
+    }
+    let total_cells = row_count.checked_mul(total_units).ok_or_else(|| src.overflow_error())?;
+    src.check_cell_budget(total_cells)?;
+
+    let mut nested = NestedTable::new(group_count, 1, row_count)?;
+    assign_tabular_row_titles(&mut nested.row_titles, src, has_row_titles);
+    nested.row_titles_expanded = has_row_titles_flag;
+    for (g_idx, spec) in groups_spec.iter().enumerate() {
+        let title_str = if spec.group_title.trim().is_empty() {
+            default_column_label(g_idx)
+        } else {
+            let formatted = src.format_title_text(&spec.group_title)?;
+            if formatted.trim().is_empty() { default_column_label(g_idx) } else { formatted }
+        };
+        let units = spec.col_indices.len().max(1);
+        let mut grp = NestedGroupColumn::new(title_str, units, row_count)?;
+        for (u_idx, raw_sub) in spec.sub_titles.iter().enumerate() {
+            if let Some(sub_raw) = raw_sub.as_deref() {
+                let formatted = src.format_title_text(sub_raw)?;
+                if !formatted.trim().is_empty()
+                    && let Some(slot) = grp.subcolumn_titles.get_mut(u_idx)
+                {
+                    *slot = formatted;
+                }
+            }
+        }
+        for r in 0..row_count {
+            for (u_idx, &col_idx) in spec.col_indices.iter().enumerate() {
+                if let Some(cell) = src.cell_at(r, col_idx)
+                    && let Some(row_cells) = grp.cells.get_mut(r)
+                    && let Some(slot) = row_cells.get_mut(u_idx)
+                {
+                    *slot = cell;
+                }
+            }
+        }
+        if let Some(slot) = nested.groups.get_mut(g_idx) {
+            *slot = grp;
+        }
+    }
+    Ok(TableArchetype::Nested(nested))
+}
+
+fn parse_nested_column_groups(value_headers: &[String], col_offset: usize, subcolumn_mode: SubcolumnMode) -> Vec<NestedColumnGroupSpec> {
+    if value_headers.is_empty() {
+        return Vec::new();
+    }
+
+    let split_pairs: Vec<Option<(&str, &str)>> =
+        value_headers.iter().map(|h| h.rsplit_once(':').filter(|(p, s)| !p.trim().is_empty() && !s.trim().is_empty())).collect();
+
+    let all_colon = split_pairs.iter().all(Option::is_some);
+    let any_adjacent_colon_match = split_pairs.windows(2).any(|w| matches!(*w, [Some((p1, _)), Some((p2, _))] if p1.trim() == p2.trim()));
+
+    if all_colon || any_adjacent_colon_match {
+        return group_nested_by_colon(value_headers, &split_pairs, col_offset);
+    }
+
+    let chunk = match subcolumn_mode {
+        SubcolumnMode::RawReplicates(k) if k > 1 => k,
+        _ => 1,
+    };
+    if chunk > 1 && value_headers.len() >= chunk && value_headers.len().is_multiple_of(chunk) {
+        return value_headers
+            .chunks(chunk)
+            .enumerate()
+            .map(|(chunk_idx, cols)| {
+                let start = col_offset + chunk_idx * chunk;
+                let group_title = cols.first().map(|s| s.trim().to_owned()).unwrap_or_default();
+                let col_indices = (start..start + cols.len()).collect();
+                let sub_titles = cols.iter().map(|s| (!s.trim().is_empty()).then(|| s.trim().to_owned())).collect();
+                NestedColumnGroupSpec { group_title, col_indices, sub_titles }
+            })
+            .collect();
+    }
+
+    value_headers
+        .iter()
+        .enumerate()
+        .map(|(i, h)| {
+            let trimmed = h.trim().to_owned();
+            NestedColumnGroupSpec { group_title: trimmed, col_indices: vec![col_offset + i], sub_titles: vec![None] }
+        })
+        .collect()
+}
+
+fn group_nested_by_colon(value_headers: &[String], split_pairs: &[Option<(&str, &str)>], col_offset: usize) -> Vec<NestedColumnGroupSpec> {
+    let mut groups: Vec<NestedColumnGroupSpec> = Vec::new();
+    for (i, h) in value_headers.iter().enumerate() {
+        let col_idx = col_offset + i;
+        if let Some((prefix, _)) = split_pairs.get(i).copied().flatten() {
+            let prefix_trimmed = prefix.trim();
+            if let Some(last) = groups.last_mut()
+                && last.group_title == prefix_trimmed
+                && !last.sub_titles.first().is_some_and(Option::is_none)
+            {
+                last.col_indices.push(col_idx);
+                last.sub_titles.push(Some(h.trim().to_owned()));
+                continue;
+            }
+            groups.push(NestedColumnGroupSpec {
+                group_title: prefix_trimmed.to_owned(),
+                col_indices: vec![col_idx],
+                sub_titles: vec![Some(h.trim().to_owned())],
+            });
+        } else {
+            groups.push(NestedColumnGroupSpec { group_title: h.trim().to_owned(), col_indices: vec![col_idx], sub_titles: vec![None] });
+        }
+    }
+    groups
 }

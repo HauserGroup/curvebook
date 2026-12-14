@@ -411,80 +411,14 @@ pub fn lookup_pzfx_feature_coverage(feature: &str) -> Option<&'static PzfxFeatur
 // §4.2 Shared Preflight & Export Report Types
 // ---------------------------------------------------------------------------
 
-/// Category of non-tabular content or metadata dropped or flattened during `.pzfx` export.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
-pub enum PzfxDroppedKind {
-    /// Analysis and result sheets (`ProjectDocument::result_sheets`).
-    AnalysesAndResults,
-    /// Graph sheets (`ProjectDocument::graph_sheets`).
-    Graphs,
-    /// Multi-panel layout sheets (`ProjectDocument::layout_sheets`).
-    Layouts,
-    /// Live linked regions inside data sheets (`DataSheet::linked_regions`).
-    LiveLinks,
-    /// Embedded raster image assets (`ProjectDocument::image_assets`).
-    Images,
-    /// Named project milestone checkpoints (`ProjectDocument::checkpoints`).
-    Checkpoints,
-    /// Calculated-variable formulas written as their current evaluated values.
-    FormulasWrittenAsValues,
-    /// Table or sheet features with no exact `.pzfx` equivalent (losslessly materialized or omitted).
-    UnrepresentableTableFeatures,
-}
+/// Compatibility alias for [`crate::export_preflight::ExportDroppedKind`].
+pub type PzfxDroppedKind = crate::export_preflight::ExportDroppedKind;
 
-impl PzfxDroppedKind {
-    /// Neutral human-readable label for dialogs and reports.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::AnalysesAndResults => "Analyses and results",
-            Self::Graphs => "Graphs",
-            Self::Layouts => "Layouts",
-            Self::LiveLinks => "Live linked regions",
-            Self::Images => "Embedded images",
-            Self::Checkpoints => "Project checkpoints",
-            Self::FormulasWrittenAsValues => "Formulas (written as current values)",
-            Self::UnrepresentableTableFeatures => "Unrepresentable table features",
-        }
-    }
-}
+/// Compatibility alias for [`crate::export_preflight::ExportDroppedGroup`].
+pub type PzfxDroppedGroup = crate::export_preflight::ExportDroppedGroup;
 
-/// Summary of items dropped or flattened under one [`PzfxDroppedKind`].
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct PzfxDroppedGroup {
-    pub kind: PzfxDroppedKind,
-    pub count: usize,
-    pub items: Vec<String>,
-    pub summary: String,
-}
-
-/// Pure preflight report shared between GUI confirmation prompts and [`export_pzfx_bytes`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct PzfxExportPreflight {
-    pub dropped: Vec<PzfxDroppedGroup>,
-    pub data_sheet_count: usize,
-    pub info_sheet_count: usize,
-}
-
-impl PzfxExportPreflight {
-    /// `true` when at least one non-tabular item or table feature will be dropped or flattened.
-    #[must_use]
-    pub fn has_dropped_items(&self) -> bool {
-        !self.dropped.is_empty()
-    }
-
-    /// Total count of dropped or flattened items summed across all groups.
-    #[must_use]
-    pub fn total_dropped_count(&self) -> usize {
-        self.dropped.iter().map(|g| g.count).fold(0_usize, usize::saturating_add)
-    }
-
-    /// Look up the dropped-item group for `kind`, if present.
-    #[must_use]
-    pub fn group(&self, kind: PzfxDroppedKind) -> Option<&PzfxDroppedGroup> {
-        self.dropped.iter().find(|g| g.kind == kind)
-    }
-}
+/// Compatibility alias for [`crate::export_preflight::ExportPreflight`].
+pub type PzfxExportPreflight = crate::export_preflight::ExportPreflight;
 
 /// Classification of a warning emitted by [`export_pzfx_bytes`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -521,47 +455,19 @@ pub struct PzfxExportReport {
     pub warnings: Vec<PzfxExportWarning>,
 }
 
+const PZFX_PREFLIGHT_MESSAGES: crate::export_preflight::ExportPreflightMessages = crate::export_preflight::ExportPreflightMessages {
+    analyses_detail: "`.pzfx` stores data tables and info sheets only",
+    graphs_detail: "`.pzfx` export is data-only",
+    layouts_detail: "`.pzfx` export is data-only",
+    unrepresentable_detail: "have no exact `.pzfx` equivalent and were materialized or omitted",
+};
+
 /// Pure preflight audit computing every item dropped or flattened when exporting `doc` to `.pzfx`.
 ///
 /// Shared verbatim by GUI confirmation modals and [`export_pzfx_bytes`] so preview counts and
 /// sheet names never diverge from the final [`PzfxExportReport`].
 #[must_use]
 pub fn preflight_pzfx_export(doc: &ProjectDocument) -> PzfxExportPreflight {
-    let mut dropped = Vec::new();
-
-    if !doc.result_sheets.is_empty() {
-        let items: Vec<String> = doc.result_sheets.iter().map(|s| s.title().to_owned()).collect();
-        let count = items.len();
-        dropped.push(PzfxDroppedGroup {
-            kind: PzfxDroppedKind::AnalysesAndResults,
-            count,
-            items,
-            summary: format!("dropped {count} analysis/result sheet(s) (`.pzfx` stores data tables and info sheets only)"),
-        });
-    }
-    if !doc.graph_sheets.is_empty() {
-        let items: Vec<String> = doc.graph_sheets.iter().map(|s| s.title.clone()).collect();
-        let count = items.len();
-        dropped.push(PzfxDroppedGroup {
-            kind: PzfxDroppedKind::Graphs,
-            count,
-            items,
-            summary: format!("dropped {count} graph sheet(s) (`.pzfx` export is data-only)"),
-        });
-    }
-    if !doc.layout_sheets.is_empty() {
-        let items: Vec<String> = doc.layout_sheets.iter().map(|s| s.title.clone()).collect();
-        let count = items.len();
-        dropped.push(PzfxDroppedGroup {
-            kind: PzfxDroppedKind::Layouts,
-            count,
-            items,
-            summary: format!("dropped {count} layout sheet(s) (`.pzfx` export is data-only)"),
-        });
-    }
-
-    let mut link_count = 0_usize;
-    let mut link_sheets = Vec::new();
     let mut formula_count = 0_usize;
     let mut formula_items = Vec::new();
     let mut unrep_items = Vec::new();
@@ -569,58 +475,13 @@ pub fn preflight_pzfx_export(doc: &ProjectDocument) -> PzfxExportPreflight {
     let (embedded_by_table, _) = plan_per_table_embedded_infos(doc);
     let primary_info_id = doc.info_sheets.first().map(|s| &s.id);
     for ds in &doc.data_sheets {
-        if !ds.linked_regions.is_empty() {
-            link_count = link_count.saturating_add(ds.linked_regions.len());
-            link_sheets.push(ds.title.clone());
-        }
         collect_data_sheet_preflight_notes(ds, doc, primary_info_id, &embedded_by_table, &mut formula_count, &mut formula_items, &mut unrep_items);
     }
     for info in &doc.info_sheets {
         collect_info_sheet_preflight_notes(info, &mut unrep_items);
     }
 
-    if link_count > 0 {
-        dropped.push(PzfxDroppedGroup {
-            kind: PzfxDroppedKind::LiveLinks,
-            count: link_count,
-            items: link_sheets,
-            summary: format!("dropped {link_count} live linked region(s) (current cell values exported statically)"),
-        });
-    }
-    if !doc.image_assets.is_empty() {
-        let items: Vec<String> = doc.image_assets.iter().map(|a| a.asset_id.clone()).collect();
-        let count = items.len();
-        dropped.push(PzfxDroppedGroup { kind: PzfxDroppedKind::Images, count, items, summary: format!("dropped {count} embedded image asset(s)") });
-    }
-    if !doc.checkpoints.is_empty() {
-        let items: Vec<String> = doc.checkpoints.iter().map(|cp| cp.name.clone()).collect();
-        let count = items.len();
-        dropped.push(PzfxDroppedGroup {
-            kind: PzfxDroppedKind::Checkpoints,
-            count,
-            items,
-            summary: format!("dropped {count} project checkpoint(s)"),
-        });
-    }
-    if formula_count > 0 {
-        dropped.push(PzfxDroppedGroup {
-            kind: PzfxDroppedKind::FormulasWrittenAsValues,
-            count: formula_count,
-            items: formula_items,
-            summary: format!("exported {formula_count} calculated-variable formula column(s) as their current evaluated values"),
-        });
-    }
-    if !unrep_items.is_empty() {
-        let count = unrep_items.len();
-        dropped.push(PzfxDroppedGroup {
-            kind: PzfxDroppedKind::UnrepresentableTableFeatures,
-            count,
-            items: unrep_items,
-            summary: format!("{count} table/sheet feature(s) have no exact `.pzfx` equivalent and were materialized or omitted"),
-        });
-    }
-
-    PzfxExportPreflight { dropped, data_sheet_count: doc.data_sheets.len(), info_sheet_count: doc.info_sheets.len() }
+    crate::export_preflight::build_data_only_export_preflight(doc, &PZFX_PREFLIGHT_MESSAGES, formula_count, formula_items, unrep_items)
 }
 
 fn collect_data_sheet_preflight_notes(
@@ -767,67 +628,8 @@ fn is_pzfx_numeric_looking_text(s: &str) -> bool {
     )
 }
 
-fn record_numeric_looking_text(cell: &Cell, count: &mut usize, samples: &mut Vec<String>) {
-    if let CellValue::Text(s) = &cell.value
-        && is_pzfx_numeric_looking_text(s)
-    {
-        *count = count.saturating_add(1);
-        if samples.len() < 3 && !samples.iter().any(|existing| existing == s) {
-            samples.push(s.clone());
-        }
-    }
-}
-
-fn record_numeric_looking_text_cols(cols: &[DataSetColumn], count: &mut usize, samples: &mut Vec<String>) {
-    for col in cols {
-        for row in &col.cells {
-            for cell in row {
-                record_numeric_looking_text(cell, count, samples);
-            }
-        }
-    }
-}
-
 fn collect_numeric_looking_text_cells(arch: &TableArchetype) -> (usize, Vec<String>) {
-    let mut count = 0_usize;
-    let mut samples: Vec<String> = Vec::new();
-    match arch {
-        TableArchetype::Xy(xy) => {
-            for row in &xy.x_cells {
-                for cell in row {
-                    record_numeric_looking_text(cell, &mut count, &mut samples);
-                }
-            }
-            record_numeric_looking_text_cols(&xy.data_sets, &mut count, &mut samples);
-        }
-        TableArchetype::Column(c) => record_numeric_looking_text_cols(&c.data_sets, &mut count, &mut samples),
-        TableArchetype::Grouped(g) => record_numeric_looking_text_cols(&g.data_sets, &mut count, &mut samples),
-        TableArchetype::Contingency(c) => record_numeric_looking_text_cols(&c.data_sets, &mut count, &mut samples),
-        TableArchetype::PartsOfWhole(p) => record_numeric_looking_text_cols(&p.data_sets, &mut count, &mut samples),
-        TableArchetype::Survival(s) => {
-            for cell in &s.times {
-                record_numeric_looking_text(cell, &mut count, &mut samples);
-            }
-            record_numeric_looking_text_cols(&s.cohorts, &mut count, &mut samples);
-        }
-        TableArchetype::MultipleVariables(mv) => {
-            for var in &mv.variables {
-                for cell in &var.cells {
-                    record_numeric_looking_text(cell, &mut count, &mut samples);
-                }
-            }
-        }
-        TableArchetype::Nested(n) => {
-            for g in &n.groups {
-                for row in &g.cells {
-                    for cell in row {
-                        record_numeric_looking_text(cell, &mut count, &mut samples);
-                    }
-                }
-            }
-        }
-    }
-    (count, samples)
+    crate::export_preflight::collect_numeric_looking_text_cells(arch, true, is_pzfx_numeric_looking_text)
 }
 
 fn collect_info_sheet_preflight_notes(info: &InfoSheet, unrep_items: &mut Vec<String>) {

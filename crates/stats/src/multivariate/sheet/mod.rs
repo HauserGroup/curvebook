@@ -43,7 +43,7 @@ use super::kmeans_consensus::{kmeans_feature_anova, kmeans_with_algorithm};
 use super::types::{KMeansResult, MultipleImputationConfig, MultipleImputationResult};
 use crate::CancellableStatsError;
 use crate::common::{
-    append_ignored_text_checklist_and_footnote, build_tab, checklist_item, ci_cell, count_cell, enforce_summary_mode_matrix, finite_ci_cell,
+    append_ignored_text_checklist_and_footnote, build_tab, checklist_item, count_cell, enforce_summary_mode_matrix, finite_ci_cell,
     init_result_sheet, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats, unpaired_observation_accounting,
 };
 use crate::error::StatsError;
@@ -714,13 +714,4 @@ fn populate_mi_result_sheet(out: &mut ResultSheet, res: &MultipleImputationResul
         Some(format!("m = {}, {} missing cell(s), max FMI = {:.3}", res.m, res.total_missing, max_fmi)),
         "Chained equations use Type-1 predictive mean matching with posterior parameter draws and Barnard–Rubin small-sample df; higher FMI indicates greater between-imputation missingness uncertainty.",
     ));
-}
-
-/// Expose Pearson `r` helper directly for pairwise convenience.
-#[must_use]
-pub fn ci_cell_from_option(ci: Option<(f64, f64)>) -> ResultCell {
-    match ci {
-        Some((lo, hi)) => ci_cell(lo, hi),
-        None => ResultCell::Empty,
-    }
 }

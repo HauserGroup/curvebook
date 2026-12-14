@@ -453,54 +453,10 @@ fn topo_sort_columns(
 }
 
 fn find_cycle_names(table: &MultipleVariablesTable, dependents: &[Vec<usize>], remaining: &[usize]) -> Vec<String> {
-    let mut state = vec![0_u8; table.variables.len()];
-    for &start in remaining {
-        if state.get(start).copied() == Some(0)
-            && let Some(cycle_idxs) = dfs_cycle(start, dependents, &mut state)
-        {
-            return cycle_idxs.into_iter().map(|i| col_display_name(table, i)).collect();
-        }
+    if let Some(cycle_idxs) = crate::sheet_helpers::find_directed_cycle(table.variables.len(), dependents, remaining) {
+        return cycle_idxs.into_iter().map(|i| col_display_name(table, i)).collect();
     }
     remaining.iter().map(|&i| col_display_name(table, i)).collect()
-}
-
-/// Iterative three-color DFS cycle finder using an explicit `(node, next_edge_idx)` stack.
-fn dfs_cycle(start: usize, adj: &[Vec<usize>], state: &mut [u8]) -> Option<Vec<usize>> {
-    let mut frames: Vec<(usize, usize)> = vec![(start, 0)];
-    let mut path: Vec<usize> = vec![start];
-    if let Some(slot) = state.get_mut(start) {
-        *slot = 1;
-    }
-
-    while let Some((node, edge_idx)) = frames.last_mut() {
-        let cur = *node;
-        if let Some(&next) = adj.get(cur).and_then(|edges| edges.get(*edge_idx)) {
-            *edge_idx += 1;
-            match state.get(next).copied() {
-                Some(1) => {
-                    let pos = path.iter().position(|&x| x == next).unwrap_or(0);
-                    let mut cycle = path.get(pos..).unwrap_or_default().to_vec();
-                    cycle.push(next);
-                    return Some(cycle);
-                }
-                Some(0) => {
-                    if let Some(slot) = state.get_mut(next) {
-                        *slot = 1;
-                    }
-                    path.push(next);
-                    frames.push((next, 0));
-                }
-                _ => {}
-            }
-        } else {
-            let _ = frames.pop();
-            let _ = path.pop();
-            if let Some(slot) = state.get_mut(cur) {
-                *slot = 2;
-            }
-        }
-    }
-    None
 }
 
 #[cfg(test)]

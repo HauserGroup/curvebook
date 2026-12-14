@@ -262,7 +262,8 @@ fn wf26_human_bubble_volcano_heatmap_and_r7_to_r10() -> TestRes {
     run.select_sheet(&corr_hm_id)?;
     run.open_menu_and_click("menu.change", &[], "menu.ui.inspector.open")?;
     run.ensure_graph_inspector_advanced("data")?;
-    run.inspector_click("inspector.graph.heatmap.cmap.Plasma")?;
+    run.inspector_click("inspector.graph.heatmap.cmap")?;
+    run.click("inspector.graph.heatmap.cmap.Plasma")?;
     run.inspector_click("inspector.graph.heatmap.annotate_cells")?;
 
     // 2. R10 PCR leakage guard: selecting predictor 0 disables it in outcome selector while column 2 remains selectable.
@@ -394,7 +395,8 @@ fn wf27_human_multi_panel_layout_drag_snap_and_style() -> TestRes {
     run.select_sheet(&donor_g)?;
     run.open_menu_and_click("menu.change", &[], "menu.ui.inspector.open")?;
     run.ensure_graph_inspector_advanced("data")?;
-    run.inspector_click("inspector.graph.adv_palette.PaulTolVibrant")?;
+    run.inspector_click("inspector.graph.adv_palette")?;
+    run.click("inspector.graph.adv_palette.PaulTolVibrant")?;
     run.click("inspector.graph.tab.legends")?;
     run.inspector_click("inspector.graph.legend_border")?;
     run.click("inspector.graph.tab.axes")?;

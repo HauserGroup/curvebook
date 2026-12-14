@@ -25,6 +25,7 @@ use crate::error::CliError;
 pub enum ExportFormat {
     CurveBook,
     CurveBookDir,
+    Cbtemplate,
     Pzfx,
     ExternalArchive,
     Document(DocumentExportFormat),
@@ -37,6 +38,7 @@ impl ExportFormat {
         match self {
             Self::CurveBook => "curvebook",
             Self::CurveBookDir => "curvebook.d",
+            Self::Cbtemplate => "cbtemplate",
             Self::Pzfx => "pzfx",
             Self::ExternalArchive => DESC_PRISM.id,
             Self::Document(doc_fmt) => doc_fmt.as_str(),
@@ -166,7 +168,7 @@ fn run_convert_or_export(args: &[String], command_name: &str, verb: &str) -> Res
         let dirty_ids: Vec<SheetId> =
             loaded.doc.result_sheets.iter().filter(|res| matches!(res.status, ResultStatus::Dirty)).map(|res| res.id.clone()).collect();
         if !dirty_ids.is_empty() {
-            if matches!(format, ExportFormat::CurveBook | ExportFormat::CurveBookDir) {
+            if matches!(format, ExportFormat::CurveBook | ExportFormat::CurveBookDir | ExportFormat::Cbtemplate) {
                 let ids = dirty_ids.iter().map(SheetId::as_str).collect::<Vec<_>>().join(", ");
                 loaded.warnings.push(format!("pending_result_sheet: {} analysis sheet(s) pending recalculation ({ids})", dirty_ids.len()));
             } else if matches!(format, ExportFormat::Pzfx | ExportFormat::ExternalArchive) {
@@ -282,6 +284,7 @@ fn export_format_from_descriptor_id(id: &str) -> Option<ExportFormat> {
     match id {
         "curvebook" => Some(ExportFormat::CurveBook),
         "curvebook.d" => Some(ExportFormat::CurveBookDir),
+        "cbtemplate" => Some(ExportFormat::Cbtemplate),
         "pzfx" => Some(ExportFormat::Pzfx),
         other if other == DESC_PRISM.id => Some(ExportFormat::ExternalArchive),
         other => DocumentExportFormat::parse(other).ok().map(ExportFormat::Document),
@@ -305,7 +308,7 @@ pub fn parse_export_format(raw: &str) -> Result<ExportFormat, CliError> {
         return Ok(fmt);
     }
     Err(CliError::Usage(format!(
-        "unsupported export format `{raw}` (expected curvebook, curvebook.d, pzfx, .prism, svg, pdf, emf, png, tiff, jpg, csv, tsv, json, pptx, docx)"
+        "unsupported export format `{raw}` (expected curvebook, curvebook.d, cbtemplate, pzfx, .prism, svg, pdf, emf, png, tiff, jpg, csv, tsv, json, pptx, docx)"
     )))
 }
 
@@ -409,10 +412,10 @@ pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &Extern
             let _ = services::validate_dpi(dpi).map_err(|err| CliError::Usage(err.message().to_owned()))?;
         }
 
-        if matches!(req.format, ExportFormat::CurveBook | ExportFormat::CurveBookDir) {
+        if matches!(req.format, ExportFormat::CurveBook | ExportFormat::CurveBookDir | ExportFormat::Cbtemplate) {
             let out_str = req.out_path.to_string_lossy();
-            let bytes_written = if req.format == ExportFormat::CurveBookDir {
-                match policy {
+            let bytes_written = match req.format {
+                ExportFormat::CurveBookDir => match policy {
                     ExternalPathPolicy::Workdir(guard) => {
                         let dir = guard.create_dir_all_and_open(&out_str).map_err(CliError::from)?;
                         policy.guard_unpacked_project_write_in(&dir, &out_str, &WriteGuardContext::default())?;
@@ -430,11 +433,20 @@ pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &Extern
                         exporter.export_path(ExportSource::Document(req.doc), req.out_path, &ExportOptions::default())?;
                         dir_size_bytes(req.out_path)?
                     }
+                },
+                ExportFormat::CurveBook => {
+                    let bytes = curvebook_format::save_project_bytes(req.doc)?;
+                    let _ = policy.write_guarded_bytes(&out_str, &bytes, WriteTargetKind::ProjectArchive, &WriteGuardContext::default())?;
+                    bytes.len()
                 }
-            } else {
-                let bytes = curvebook_format::save_project_bytes(req.doc)?;
-                let _ = policy.write_guarded_bytes(&out_str, &bytes, WriteTargetKind::ProjectArchive, &WriteGuardContext::default())?;
-                bytes.len()
+                ExportFormat::Cbtemplate => {
+                    let bytes = curvebook_format::save_template_bytes(req.doc)?;
+                    let _ = policy.write_guarded_bytes(&out_str, &bytes, WriteTargetKind::TemplateArchive, &WriteGuardContext::default())?;
+                    bytes.len()
+                }
+                _ => {
+                    return Err(CliError::Runtime(format!("unexpected archive format `{}`", req.format.as_str())));
+                }
             };
             return Ok(ExportOutcomeSummary {
                 out_path: req.out_path.to_string_lossy().into_owned(),

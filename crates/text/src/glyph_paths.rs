@@ -210,7 +210,7 @@ fn outline_visual_rich_text_rotated_inner(
         let span_scale = effective_span_scale(span);
         let glyph_size = base_size * span_scale;
         let y_offset = script_baseline_offset_pt(span.script, base_size);
-        let family = font_family_for_span(span);
+        let family = span.font_family.as_deref().map_or(FontFamilyKind::UiSans, FontFamilyKind::from_family_name);
 
         for ch in span.text.chars() {
             if ch == '\n' {
@@ -608,22 +608,6 @@ fn outline_ttf_glyph_by_gid(
         return None;
     }
     Some(cmds)
-}
-
-fn font_family_for_span(span: &RichSpan) -> FontFamilyKind {
-    let Some(raw) = span.font_family.as_deref() else {
-        return FontFamilyKind::UiSans;
-    };
-    let lower = raw.to_ascii_lowercase();
-    if lower.contains("mono") || lower.contains("courier") || lower.contains("consola") || lower.contains("menlo") || lower.contains("monaco") {
-        FontFamilyKind::UiMono
-    } else if lower.contains("sans") {
-        FontFamilyKind::UiSans
-    } else if lower.contains("serif") || lower.contains("times") || lower.contains("georgia") || lower.contains("cambria") {
-        FontFamilyKind::ScientificSerif
-    } else {
-        FontFamilyKind::UiSans
-    }
 }
 
 fn rotate_point(x: f64, y: f64, cx: f64, cy: f64, cos_a: f64, sin_a: f64, active: bool) -> (f64, f64) {

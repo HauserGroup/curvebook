@@ -83,6 +83,8 @@ pub(super) fn parse_worksheet_xml_with_sparse_limit(
                     &start,
                     depth,
                     offset,
+                    parsed_range,
+                    &merge_anchors,
                     &mut current_row_idx,
                     &mut next_row_guess,
                     &mut next_col_in_row,
@@ -100,6 +102,8 @@ pub(super) fn parse_worksheet_xml_with_sparse_limit(
                 handle_ws_empty(
                     &start,
                     offset,
+                    parsed_range,
+                    &merge_anchors,
                     current_row_idx,
                     &mut next_row_guess,
                     &mut next_col_in_row,
@@ -149,17 +153,17 @@ pub(super) fn parse_worksheet_xml_with_sparse_limit(
             }
             Event::Text(text) => {
                 if let Some(ref mut cell) = active_cell {
-                    append_captured_text(cell, capture_tag, phonetic_depth, text.as_ref());
+                    append_captured_text(cell, capture_tag, phonetic_depth, text.as_ref(), *cumulative_text_bytes)?;
                 }
             }
             Event::CData(cdata) => {
                 if let Some(ref mut cell) = active_cell {
-                    append_captured_text(cell, capture_tag, phonetic_depth, cdata.as_ref());
+                    append_captured_text(cell, capture_tag, phonetic_depth, cdata.as_ref(), *cumulative_text_bytes)?;
                 }
             }
             Event::GeneralRef(entity) => {
                 if let Some(ref mut cell) = active_cell {
-                    append_captured_entity(cell, capture_tag, phonetic_depth, entity.as_ref(), offset)?;
+                    append_captured_entity(cell, capture_tag, phonetic_depth, entity.as_ref(), offset, *cumulative_text_bytes)?;
                 }
             }
             Event::DocType(_) => {
@@ -199,6 +203,7 @@ struct ActiveCellState {
     cell_type: XlsxCellType,
     style_idx: Option<usize>,
     has_formula: bool,
+    ignore_payload: bool,
     value_buf: String,
     inline_buf: String,
     saw_value: bool,
@@ -210,6 +215,8 @@ fn handle_ws_start(
     start: &BytesStart<'_>,
     depth: usize,
     offset: usize,
+    parsed_range: Option<MergeRange>,
+    merge_anchors: &HashSet<(usize, usize)>,
     current_row_idx: &mut Option<usize>,
     next_row_guess: &mut usize,
     next_col_in_row: &mut usize,
@@ -227,7 +234,7 @@ fn handle_ws_start(
         }
         "c" => {
             let row_fallback = current_row_idx.unwrap_or(*next_row_guess);
-            let cell = begin_cell(start, row_fallback, next_col_in_row, offset)?;
+            let cell = begin_cell(start, row_fallback, next_col_in_row, parsed_range, merge_anchors, offset)?;
             *active_cell = Some(cell);
             *capture_tag = CaptureTag::None;
             *phonetic_depth = 0;
@@ -264,6 +271,8 @@ fn handle_ws_start(
 fn handle_ws_empty(
     start: &BytesStart<'_>,
     offset: usize,
+    parsed_range: Option<MergeRange>,
+    merge_anchors: &HashSet<(usize, usize)>,
     current_row_idx: Option<usize>,
     next_row_guess: &mut usize,
     next_col_in_row: &mut usize,
@@ -278,7 +287,7 @@ fn handle_ws_empty(
         }
         "c" => {
             let row_fallback = current_row_idx.unwrap_or(*next_row_guess);
-            let _ = begin_cell(start, row_fallback, next_col_in_row, offset)?;
+            let _ = begin_cell(start, row_fallback, next_col_in_row, parsed_range, merge_anchors, offset)?;
         }
         "f" if active_cell.is_some() => {
             if let Some(cell) = active_cell.as_mut() {
@@ -331,7 +340,14 @@ impl ActiveCellState {
     }
 }
 
-fn begin_cell(start: &BytesStart<'_>, row_fallback: usize, next_col_in_row: &mut usize, offset: usize) -> Result<ActiveCellState, FormatError> {
+fn begin_cell(
+    start: &BytesStart<'_>,
+    row_fallback: usize,
+    next_col_in_row: &mut usize,
+    parsed_range: Option<MergeRange>,
+    merge_anchors: &HashSet<(usize, usize)>,
+    offset: usize,
+) -> Result<ActiveCellState, FormatError> {
     let raw_ref = find_attr(start, "r", offset)?;
     let raw_type = find_attr(start, "t", offset)?;
     let raw_style = find_attr(start, "s", offset)?;
@@ -359,6 +375,9 @@ fn begin_cell(start: &BytesStart<'_>, row_fallback: usize, next_col_in_row: &mut
         }
     };
 
+    let in_range = parsed_range.is_none_or(|mr| mr.contains(row, col));
+    let ignore_payload = !in_range && !merge_anchors.contains(&(row, col));
+
     Ok(ActiveCellState {
         row,
         col,
@@ -366,6 +385,7 @@ fn begin_cell(start: &BytesStart<'_>, row_fallback: usize, next_col_in_row: &mut
         cell_type: XlsxCellType::from_attr(raw_type.as_deref()),
         style_idx,
         has_formula: false,
+        ignore_payload,
         value_buf: String::new(),
         inline_buf: String::new(),
         saw_value: false,
@@ -651,12 +671,51 @@ pub(super) fn parse_cell_ref(raw: &str, offset: usize) -> Result<(usize, Option<
     Ok((col - 1, row))
 }
 
-fn append_captured_text(cell: &mut ActiveCellState, capture_tag: CaptureTag, phonetic_depth: usize, text: &str) {
+fn check_cell_capture_budget(
+    cell: &ActiveCellState,
+    capture_tag: CaptureTag,
+    current_buf_len: usize,
+    added: usize,
+    cumulative_text_bytes: usize,
+) -> Result<(), FormatError> {
+    let next_buf_len =
+        current_buf_len.checked_add(added).ok_or_else(|| FormatError::ZipBomb { reason: String::from("workbook decoded text size overflow") })?;
+    // Allow short scalar `<v>` payloads (numbers, shared-string indices, booleans) even when
+    // `cumulative_text_bytes` is already at `MAX_IMPORT_TEXT_BYTES`, while enforcing the full
+    // remaining workbook text budget incrementally on all inline strings and larger payloads.
+    let allow_scalar_headroom = matches!(capture_tag, CaptureTag::Value)
+        && matches!(cell.cell_type, XlsxCellType::Numeric | XlsxCellType::SharedString | XlsxCellType::Boolean)
+        && next_buf_len <= 64;
+    if allow_scalar_headroom {
+        return Ok(());
+    }
+    let mut projected = cumulative_text_bytes;
+    reserve_text_bytes(&mut projected, next_buf_len, "workbook")
+}
+
+fn append_captured_text(
+    cell: &mut ActiveCellState,
+    capture_tag: CaptureTag,
+    phonetic_depth: usize,
+    text: &str,
+    cumulative_text_bytes: usize,
+) -> Result<(), FormatError> {
+    if cell.ignore_payload {
+        return Ok(());
+    }
     match capture_tag {
-        CaptureTag::None => {}
-        CaptureTag::Value => cell.value_buf.push_str(text),
-        CaptureTag::InlineText if phonetic_depth == 0 => cell.inline_buf.push_str(text),
-        CaptureTag::InlineText => {}
+        CaptureTag::None => Ok(()),
+        CaptureTag::Value => {
+            check_cell_capture_budget(cell, capture_tag, cell.value_buf.len(), text.len(), cumulative_text_bytes)?;
+            cell.value_buf.push_str(text);
+            Ok(())
+        }
+        CaptureTag::InlineText if phonetic_depth == 0 => {
+            check_cell_capture_budget(cell, capture_tag, cell.inline_buf.len(), text.len(), cumulative_text_bytes)?;
+            cell.inline_buf.push_str(text);
+            Ok(())
+        }
+        CaptureTag::InlineText => Ok(()),
     }
 }
 
@@ -666,11 +725,27 @@ fn append_captured_entity(
     phonetic_depth: usize,
     entity_name: &str,
     offset: usize,
+    cumulative_text_bytes: usize,
 ) -> Result<(), FormatError> {
+    if cell.ignore_payload {
+        return Ok(());
+    }
     match capture_tag {
         CaptureTag::None => Ok(()),
-        CaptureTag::Value => append_entity(&mut cell.value_buf, entity_name, offset),
-        CaptureTag::InlineText if phonetic_depth == 0 => append_entity(&mut cell.inline_buf, entity_name, offset),
+        CaptureTag::Value => {
+            let wrapped = format!("&{entity_name};");
+            let decoded = decode_xml_entities(&wrapped, offset)?;
+            check_cell_capture_budget(cell, capture_tag, cell.value_buf.len(), decoded.len(), cumulative_text_bytes)?;
+            cell.value_buf.push_str(&decoded);
+            Ok(())
+        }
+        CaptureTag::InlineText if phonetic_depth == 0 => {
+            let wrapped = format!("&{entity_name};");
+            let decoded = decode_xml_entities(&wrapped, offset)?;
+            check_cell_capture_budget(cell, capture_tag, cell.inline_buf.len(), decoded.len(), cumulative_text_bytes)?;
+            cell.inline_buf.push_str(&decoded);
+            Ok(())
+        }
         CaptureTag::InlineText => Ok(()),
     }
 }

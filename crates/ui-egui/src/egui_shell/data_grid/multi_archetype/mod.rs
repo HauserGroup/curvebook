@@ -21,8 +21,8 @@ use super::mv_roles::{active_mv_formula_operands, render_mv_role_menu_popup};
 use super::shared::{
     CellTextStyle, ContextMenuState, GridContextMenuKind, GridDragOutcome, MultiGridAuxState, MultiGridCtx, MultiGridFrameState, SelectionFastLookup,
     any_pointer_click_in, apply_pending_scroll_target, clamp_multi_scroll, compute_multi_geom, compute_multi_scrollbar_rects, compute_visible_range,
-    ensure_solid_scrollbar_style, forward_frozen_wheel, multi_text_style, paint_find_highlight, paint_scrollbar_corner_cap,
-    prepare_grid_drag_and_autoscroll, record_meta_if_enabled, record_meta_with_unclipped_if_enabled, render_ellipsized_text, set_grid_focus_active,
+    forward_frozen_wheel, multi_text_style, paint_find_highlight, paint_scrollbar_corner_cap, prepare_grid_drag_and_autoscroll,
+    record_meta_if_enabled, record_meta_with_unclipped_if_enabled, render_ellipsized_text, set_grid_focus_active,
 };
 use super::shortcuts::handle_multi_keyboard_shortcuts;
 use super::{DataGridEguiState, DataGridFrameReport, DataGridRenderContext, GridInlineEditTarget};
@@ -54,7 +54,7 @@ pub(super) fn render_multi_archetype_grid(
         };
     };
 
-    ensure_solid_scrollbar_style(ui, render_ctx.tokens);
+    super::super::ui_kit::apply_platform_scroll_style(ui, render_ctx.tokens);
     if let Some(collapsed_override) = app.grid.row_titles_collapsed_override {
         state.row_titles_collapsed = collapsed_override;
     }

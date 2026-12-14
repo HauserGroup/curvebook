@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use curvebook_doc::ErrorCode;
 use curvebook_engine::services::{BoundedVecWriter, serialized_json_len_bounded};
-use curvebook_engine::{EngineError, ExternalPathPolicy, Session};
+use curvebook_engine::{EngineError, Session};
 use curvebook_format::BATCH_SCHEMA_V1;
 use curvebook_pdf::PdfVersion;
 use curvebook_platform::PlatformError;
@@ -199,9 +199,7 @@ pub fn run_script(args: &[String]) -> Result<(), CliError> {
 
         let budget = RunBudget::default_budget();
         let mut session = Session::new();
-        if let Some(dir) = parsed.workdir.as_deref() {
-            session.set_path_policy(ExternalPathPolicy::workdir(Path::new(dir))?);
-        }
+        session.set_path_policy(resolver.to_engine_policy());
         let executed = execute_commands_with_budget(&mut session, commands, parsed.json, &budget)?;
         budget.check()?;
         ensure_no_failed_result_sheets(session.document())?;

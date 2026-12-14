@@ -107,7 +107,9 @@ pub(crate) fn role_colors(
     }
     let bg = match role {
         ButtonRole::Primary => {
-            if hovered || pressed {
+            if pressed {
+                tokens.accent_pressed
+            } else if hovered {
                 tokens.accent_hover
             } else {
                 tokens.accent_strong
@@ -115,7 +117,7 @@ pub(crate) fn role_colors(
         }
         ButtonRole::Ghost | ButtonRole::Toggle | ButtonRole::Picker => {
             if pressed {
-                tokens.active_bg
+                tokens.pressed_bg
             } else if selected && hovered {
                 tokens.hover_bg
             } else if selected {
@@ -130,7 +132,7 @@ pub(crate) fn role_colors(
         }
         ButtonRole::Secondary => {
             if pressed {
-                tokens.active_bg
+                tokens.pressed_bg
             } else if hovered {
                 tokens.hover_bg
             } else {
@@ -138,7 +140,9 @@ pub(crate) fn role_colors(
             }
         }
         ButtonRole::DestructiveSecondary => {
-            if pressed || hovered {
+            if pressed {
+                tokens.error_pressed_bg
+            } else if hovered {
                 tokens.error_bg
             } else {
                 tokens.button_bg
@@ -198,7 +202,7 @@ pub fn paint_interactive_chrome_with_focus(ui: &Ui, rect: Rect, tokens: &Tokens,
     let bg = if !spec.enabled {
         spec.base_bg
     } else if spec.pressed {
-        tokens.active_bg
+        tokens.pressed_bg
     } else if spec.selected && spec.hovered {
         tokens.hover_bg
     } else if spec.selected {

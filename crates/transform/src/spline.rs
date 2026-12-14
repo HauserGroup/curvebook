@@ -16,7 +16,7 @@
 //!   `doi:10.1080/01621459.1979.10481038`.
 //! - Brent, R. P. (1973). *Algorithms for Minimization without Derivatives*. Prentice-Hall.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::{
     AnalysisSpec, Cell, ChecklistItem, ChecklistStatus, CurveSamplePoint, DataSheet, FittedCurveOverlay, ResultCell, ResultScalarEntry, ResultSheet,
@@ -27,13 +27,9 @@ use curvebook_math::roots::{RootOptions, brent_root};
 use curvebook_math::sum;
 
 use crate::error::TransformError;
+use crate::sheet_helpers::check_cancelled;
 
 const CANCEL_POLL_STRIDE: usize = 64;
-
-#[inline]
-fn check_cancelled(cancelled: Option<&AtomicBool>) -> Result<(), TransformError> {
-    if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) { Err(TransformError::Cancelled) } else { Ok(()) }
-}
 
 /// Exact-evaluation threshold for LOWESS: series with `n <= LOWESS_EXACT_MAX_N` or
 /// `n * q <= LOWESS_EXACT_WORK_LIMIT` evaluate every distinct knot directly (`delta = 0`);
@@ -538,7 +534,7 @@ pub fn execute_spline_lowess_cancellable(
     };
     validate_spline_spec(spec)?;
 
-    let active_cols = resolve_active_columns(xy.data_sets.len(), &analysis.selected_data_sets)?;
+    let active_cols = crate::ops::resolve_selected_columns(xy.data_sets.len(), &analysis.selected_data_sets, &[])?;
     if active_cols.is_empty() {
         return Err(TransformError::InvalidInput { message: String::from("XY table has no datasets to fit") });
     }
@@ -790,10 +786,6 @@ fn validate_spline_spec(spec: &SplineLowessSpec) -> Result<(), TransformError> {
         return Err(TransformError::InvalidSpec { message: format!("plot_x_min ({lo}) must be strictly less than plot_x_max ({hi})") });
     }
     Ok(())
-}
-
-fn resolve_active_columns(total_cols: usize, selected: &[usize]) -> Result<Vec<usize>, TransformError> {
-    crate::ops::resolve_selected_columns(total_cols, selected, &[])
 }
 
 struct ExtractedXySeries {

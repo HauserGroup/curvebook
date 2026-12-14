@@ -1,0 +1,366 @@
+//! Confluent (`hyp1f1`, `confluent_u`) and Gauss (`hyp2f1`) hypergeometric functions in pure
+//! IEEE-754 `f64`.
+//!
+//! References:
+//! - NIST Digital Library of Mathematical Functions (DLMF), Ch. 13 (Confluent Hypergeometric
+//!   Functions) and Ch. 15 (Hypergeometric Function), `https://dlmf.nist.gov/13`,
+//!   `https://dlmf.nist.gov/15`.
+//! - Pearson, J. W., Olver, S., & Porter, M. A. (2017). Numerical methods for the computation of
+//!   the confluent and Gauss hypergeometric functions. *Numerical Algorithms*, 74(3), 821-866.
+//!   `doi:10.1007/s11075-016-0173-0`.
+//! - Trefethen, L. N., & Weideman, J. A. C. (2014). The exponentially convergent trapezoidal rule.
+//!   *SIAM Review*, 56(3), 385-458. `doi:10.1137/130932132`.
+
+mod confluent;
+mod dd;
+mod gauss;
+
+pub use confluent::{confluent_u, hyp1f1};
+pub use gauss::hyp2f1;
+
+use crate::SafeClamp;
+use crate::error::MathError;
+use crate::special::gamma::ln_gamma;
+use crate::special::work_budget::charge_math_work_step;
+
+pub(super) const MAX_HYPER_ITERS: usize = 16_384;
+pub(super) const MAX_POLY_DEG: usize = 10_000;
+pub(super) const MAX_CONTIGUOUS_STEPS: usize = 10_000;
+pub(super) const MAX_INT_D_DIRECT: i64 = 2_000;
+
+/// Exact power-of-two rescaling factors (`2^512` and `2^-512`) so mantissa bits incur zero rounding.
+pub(super) const SCALE_UP: f64 = f64::from_bits(0x5ff0_0000_0000_0000);
+pub(super) const SCALE_DN: f64 = f64::from_bits(0x1ff0_0000_0000_0000);
+pub(super) const LN_SCALE: f64 = 512.0 * std::f64::consts::LN_2;
+pub(super) const EXP_OVERFLOW_LN: f64 = 709.782_712_893_384;
+/// Cancellation threshold in binary64 series before switching to an extended-precision or
+/// recurrence/Bessel method (~11+ digits retained below this ratio).
+pub(super) const CANC_F64_SWITCH: f64 = 1e5;
+/// Hard cancellation ceiling in binary64 when no fallback succeeds (refuse to return garbage).
+pub(super) const CANC_F64_REJECT: f64 = 1e7;
+/// Hard cancellation ceiling in double-double (~31 decimal digits -> >= 13 digits retained).
+pub(super) const CANC_DD_REJECT: f64 = 1e18;
+
+pub(super) fn rescale_triple(a: &mut f64, b: &mut f64, c: &mut f64, ln_scale: &mut f64) {
+    let peak = a.abs().max(b.abs());
+    if peak > 1e150 {
+        *a *= SCALE_DN;
+        *b *= SCALE_DN;
+        *c *= SCALE_DN;
+        *ln_scale += LN_SCALE;
+    } else if peak > 0.0 && peak < 1e-150 {
+        *a *= SCALE_UP;
+        *b *= SCALE_UP;
+        *c *= SCALE_UP;
+        *ln_scale -= LN_SCALE;
+    }
+}
+
+pub(super) fn is_nonpos_int(v: f64) -> bool {
+    v.is_finite() && v <= 0.0 && v.fract() == 0.0
+}
+
+pub(super) fn try_nonpos_int_deg(v: f64, algorithm: &'static str) -> Result<Option<usize>, MathError> {
+    if !v.is_finite() || v > 0.0 || v.fract() != 0.0 {
+        return Ok(None);
+    }
+    let mag = -v;
+    if mag > MAX_POLY_DEG as f64 {
+        return Err(MathError::NotConverged { algorithm, iterations: MAX_POLY_DEG });
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Ok(Some(mag as usize))
+}
+
+/// Compute `(ln |Gamma(x)|, sign(Gamma(x)))` for any finite `x` that is not a non-positive integer,
+/// avoiding intermediate `Gamma(x)` overflow for large positive or negative arguments (DLMF §5.5.3).
+pub(super) fn ln_gamma_sign(x: f64) -> Result<(f64, f64), MathError> {
+    if !x.is_finite() || is_nonpos_int(x) {
+        return Err(MathError::InvalidParameter { name: "x", value: x });
+    }
+    if x > 0.0 {
+        return Ok((ln_gamma(x)?, 1.0));
+    }
+    let n = x.floor();
+    let f = x - n;
+    let sign = if (n * 0.5).fract() == 0.0 { 1.0 } else { -1.0 };
+    let sin_abs = (std::f64::consts::PI * f.min(1.0 - f)).sin();
+    let lg = std::f64::consts::PI.ln() - sin_abs.ln() - ln_gamma(1.0 - x)?;
+    Ok((lg, sign))
+}
+
+pub(super) fn signed_exp(ln_abs: f64, sign: f64) -> f64 {
+    if sign == 0.0 || ln_abs == f64::NEG_INFINITY {
+        return 0.0;
+    }
+    if ln_abs > EXP_OVERFLOW_LN {
+        return f64::INFINITY.copysign(sign);
+    }
+    sign * ln_abs.exp()
+}
+
+pub(super) fn rescale_pair(a: &mut f64, b: &mut f64, ln_scale: &mut f64) {
+    let peak = a.abs().max(b.abs());
+    if peak > 1e150 {
+        *a *= SCALE_DN;
+        *b *= SCALE_DN;
+        *ln_scale += LN_SCALE;
+    } else if peak > 0.0 && peak < 1e-150 {
+        *a *= SCALE_UP;
+        *b *= SCALE_UP;
+        *ln_scale -= LN_SCALE;
+    }
+}
+
+pub(super) struct LogTrapConfig {
+    pub(super) s_lo_start: f64,
+    pub(super) s_hi_start: f64,
+    pub(super) left_scan_step: f64,
+    pub(super) right_scan_step: f64,
+    pub(super) peak_est: f64,
+    pub(super) h0: f64,
+    pub(super) algorithm: &'static str,
+}
+
+/// Adaptive bracket-scan + log-sum-exp trapezoidal rule on a smooth log-integrand `phi(s)`,
+/// reusing even nodes on each grid doubling (Trefethen & Weideman 2014).
+pub(super) fn integrate_log_sum_exp_trap<F>(cfg: LogTrapConfig, mut phi: F) -> Result<f64, MathError>
+where
+    F: FnMut(f64) -> f64,
+{
+    let mut peak_est = cfg.peak_est;
+    let mut s_lo = cfg.s_lo_start;
+    while s_lo > -700.0 {
+        charge_math_work_step()?;
+        let v = phi(s_lo);
+        if v > peak_est {
+            peak_est = v;
+        }
+        if !v.is_finite() || v < peak_est - 50.0 {
+            break;
+        }
+        s_lo -= cfg.left_scan_step;
+    }
+
+    let mut s_hi = cfg.s_hi_start;
+    while s_hi < 700.0 {
+        charge_math_work_step()?;
+        let v = phi(s_hi);
+        if v > peak_est {
+            peak_est = v;
+        }
+        if !v.is_finite() || v < peak_est - 50.0 {
+            break;
+        }
+        s_hi += cfg.right_scan_step;
+    }
+
+    let span = s_hi - s_lo;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let mut n_steps = ((span / cfg.h0).ceil() as usize).clamp_or_lo(32, 4_096);
+
+    let mut max_p = f64::NEG_INFINITY;
+    let mut total = 0.0_f64;
+    let accum_log_point = |p: f64, max_p: &mut f64, total: &mut f64| {
+        if !p.is_finite() {
+            return;
+        }
+        if p > *max_p {
+            if max_p.is_finite() {
+                *total *= (*max_p - p).exp();
+            }
+            *max_p = p;
+            *total += 1.0;
+        } else if p - *max_p > -45.0 {
+            *total += (p - *max_p).exp();
+        }
+    };
+
+    let mut step = span / (n_steps as f64);
+    for k in 0..=n_steps {
+        charge_math_work_step()?;
+        accum_log_point(phi(s_lo + (k as f64) * step), &mut max_p, &mut total);
+    }
+    let mut prev_ln = if max_p.is_finite() && total > 0.0 { max_p + (step * total).ln() } else { f64::NEG_INFINITY };
+
+    for _ in 0..7 {
+        n_steps *= 2;
+        step = span / (n_steps as f64);
+        for k in (1..n_steps).step_by(2) {
+            charge_math_work_step()?;
+            accum_log_point(phi(s_lo + (k as f64) * step), &mut max_p, &mut total);
+        }
+        let curr_ln = if max_p.is_finite() && total > 0.0 { max_p + (step * total).ln() } else { f64::NEG_INFINITY };
+        if curr_ln.is_finite() && prev_ln.is_finite() && (curr_ln - prev_ln).abs() <= 1e-13 {
+            return Ok(curr_ln);
+        }
+        prev_ln = curr_ln;
+    }
+    if !prev_ln.is_finite() {
+        return Err(MathError::NotConverged { algorithm: cfg.algorithm, iterations: n_steps });
+    }
+    Ok(prev_ln)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{confluent_u, hyp1f1, hyp2f1};
+
+    #[test]
+    fn hyp1f1_matches_exact_analytical_identities() {
+        // M(a, a, x) = exp(x)
+        for &x in &[-5.0_f64, -0.5, 0.0, 1.5, 4.0] {
+            assert!((hyp1f1(2.5, 2.5, x).unwrap() - x.exp()).abs() <= 1e-13 * x.exp());
+        }
+        // M(1, 2, x) = (exp(x) - 1) / x
+        for &x in &[-4.0_f64, -0.25, 0.5, 3.0] {
+            let expected = x.exp_m1() / x;
+            assert!((hyp1f1(1.0, 2.0, x).unwrap() - expected).abs() <= 1e-13 * expected.abs());
+        }
+        // Laguerre polynomial L_2^{(0)}(x) = M(-2, 1, x) = 1 - 2x + x^2 / 2
+        assert!((hyp1f1(-2.0, 1.0, 3.0).unwrap() - (1.0 - 6.0 + 4.5)).abs() < 1e-14);
+        // Regression: x > 0, a < 0, b > 0 must NOT apply Kummer's transform (avoids catastrophic cancellation).
+        // Cross-check M(-0.5, 1.5, x) via DLMF §13.2.34 Wronskian with U(a, b, x):
+        //   M(a, b, x) * U(a + 1, b + 1, x) + (1 / b) * M(a + 1, b + 1, x) * U(a, b, x)
+        //     = Gamma(b) / Gamma(a + 1) * x^{-b} * exp(x)
+        // Plus exact contiguous check: M(-0.5, 1.5, x) = 0.5 * (exp(x) + (1 - 2x) * M(0.5, 1.5, x)) ->
+        // verified directly against exact Wronskian (free of subtraction cancellation!).
+        for &x in &[5.0_f64, 20.0, 30.0, 40.0] {
+            let m_val = hyp1f1(-0.5, 1.5, x).unwrap();
+            assert!(m_val < 0.0, "M(-0.5, 1.5, {x}) must be negative, got {m_val}");
+            let m_next = hyp1f1(0.5, 2.5, x).unwrap();
+            let u_val = confluent_u(-0.5, 1.5, x).unwrap();
+            let u_next = confluent_u(0.5, 2.5, x).unwrap();
+            let lhs = m_val * u_next + (1.0 / 1.5) * m_next * u_val;
+            let rhs = 0.5 * x.powf(-1.5) * x.exp();
+            assert!((lhs - rhs).abs() <= 1e-12 * rhs.abs(), "Wronskian mismatch at x={x}: lhs={lhs} vs rhs={rhs}");
+        }
+        let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
+            "crates/math/tests/oracles/math_src_mpmath.json",
+            include_str!("../../../tests/oracles/math_src_mpmath.json"),
+        )
+        .unwrap();
+        for case_id in ["hyp1f1_neg0_5_1_5_x20", "hyp1f1_neg0_5_1_5_x30", "hyp1f1_neg0_5_1_5_x40"] {
+            let case = cf.case(case_id).unwrap();
+            let a = case.input_f64(&cf.file, "a").unwrap();
+            let b = case.input_f64(&cf.file, "b").unwrap();
+            let x = case.input_f64(&cf.file, "x").unwrap();
+            cf.assert_single(case_id, hyp1f1(a, b, x).unwrap());
+        }
+        // Negative x with b < a (Kummer avoids alternating cancellation):
+        // M(5, 1.5, -20) = exp(-20) * M(-3.5, 1.5, 20)
+        let m_neg = hyp1f1(5.0, 1.5, -20.0).unwrap();
+        let m_kummer = (-20.0_f64).exp() * hyp1f1(-3.5, 1.5, 20.0).unwrap();
+        assert!((m_neg - m_kummer).abs() <= 1e-13 * m_kummer.abs());
+        assert!(hyp1f1(1.0, 0.0, 1.0).is_err());
+        assert!(hyp1f1(1.0, -2.0, 1.0).is_err());
+    }
+
+    #[test]
+    fn confluent_u_matches_exact_identities_including_integer_b() {
+        // U(a, a + 1, x) = x^{-a} (DLMF §13.6.4), including small positive a (regression for left-tail truncation)
+        for &(a, x) in
+            &[(1e-6_f64, 2.0_f64), (1e-4, 2.0), (0.01, 2.0), (0.05, 2.0), (0.5, 2.0), (1.5, 0.5), (2.0, 3.0), (3.0, 10.0), (-0.99, 2.0), (-1.5, 2.5)]
+        {
+            let expected = x.powf(-a);
+            let actual = confluent_u(a, a + 1.0, x).unwrap();
+            assert!((actual - expected).abs() <= 1e-12 * expected.abs(), "a={a}, x={x}: {actual} vs {expected}");
+        }
+        // Small a with non-trivial b != a + 1: verify DLMF §13.3.7 recurrence U(a - 1, b, x) = (x + 2a - b) U(a, b, x) - a(1 + a - b) U(a + 1, b, x)
+        // via Kummer's U(a, b, x) = x^{1 - b} U(a - b + 1, 2 - b, x) (DLMF §13.2.40):
+        for &(a, b, x) in &[(0.01_f64, 0.5_f64, 2.0_f64), (0.05, 3.0, 1.5), (0.01, -2.5, 2.0)] {
+            let lhs = confluent_u(a, b, x).unwrap();
+            let rhs = x.powf(1.0 - b) * confluent_u(a - b + 1.0, 2.0 - b, x).unwrap();
+            assert!((lhs - rhs).abs() <= 1e-11 * lhs.abs(), "Kummer U reflection a={a}, b={b}, x={x}: {lhs} vs {rhs}");
+        }
+        // U(1, 1, x) = e^x * E_1(x); at x = 1, e * E_1(1) = 0.5963473623231941 (DLMF §6.2 / §13.6.6)
+        let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
+            "crates/math/tests/oracles/published_tables.json",
+            include_str!("../../../tests/oracles/published_tables.json"),
+        )
+        .unwrap();
+        let case = cf.case("confluent_u_1_1_1").unwrap();
+        let a = case.input_f64(&cf.file, "a").unwrap();
+        let b = case.input_f64(&cf.file, "b").unwrap();
+        let x = case.input_f64(&cf.file, "x").unwrap();
+        cf.assert_single("confluent_u_1_1_1", confluent_u(a, b, x).unwrap());
+        // Polynomial U(-2, 1, x) = 2 - 4x + x^2 = 2! L_2(x)
+        assert!((confluent_u(-2.0, 1.0, 3.0).unwrap() - (2.0 - 12.0 + 9.0)).abs() < 1e-14);
+        // x == 0 with b < 1 and a - b + 1 non-positive integer -> 0
+        assert_eq!(confluent_u(-1.5, 0.5, 0.0).unwrap(), 0.0);
+        assert!(confluent_u(0.5, 1.0, 0.0).is_err());
+        assert!(confluent_u(0.5, 1.0, -1.0).is_err());
+    }
+
+    #[test]
+    fn hyp2f1_matches_exact_identities_across_full_real_domain() {
+        // 2F1(1, 1; 2; x) = -ln(1 - x) / x (integer c - a - b = 0!)
+        for &x in &[-5.0_f64, -1.5, -0.75, -0.25, 0.25, 0.75, 0.95] {
+            let expected = -((-x).ln_1p()) / x;
+            let actual = hyp2f1(1.0, 1.0, 2.0, x).unwrap();
+            assert!((actual - expected).abs() <= 1e-12 * expected.abs(), "x={x}: {actual} vs {expected}");
+        }
+        // 2F1(0.5, 1; 1.5; -x^2) = atan(x) / x
+        for &u in &[0.3_f64, 0.8, 1.5, 3.0] {
+            let expected = u.atan() / u;
+            let actual = hyp2f1(0.5, 1.0, 1.5, -(u * u)).unwrap();
+            assert!((actual - expected).abs() <= 1e-12 * expected.abs(), "u={u}: {actual} vs {expected}");
+        }
+        // Regression: c - a or c - b being a non-positive integer (0, -1, -2, ...) across x == 1, 0.5 < x < 1, and x < -1.
+        assert!((hyp2f1(2.0, 0.5, 2.0, 0.75).unwrap() - 2.0).abs() < 1e-14);
+        assert!((hyp2f1(0.5, 2.0, 2.0, 0.75).unwrap() - 2.0).abs() < 1e-14);
+        assert!((hyp2f1(2.0, 1.5, 2.0, -2.0).unwrap() - 3.0_f64.powf(-1.5)).abs() < 1e-14);
+        assert!((hyp2f1(1.5, 2.0, 2.0, -2.0).unwrap() - 3.0_f64.powf(-1.5)).abs() < 1e-14);
+        assert_eq!(hyp2f1(1.5, -0.5, 1.5, 1.0).unwrap(), 0.0);
+        assert_eq!(hyp2f1(-0.5, 1.5, 1.5, 1.0).unwrap(), 0.0);
+        // Non-zero negative integer c - a = -1: 2F1(3, b; 2; x) = (1 - x)^{-b - 1} * (1 + (b/2 - 1) * x)
+        for &(b, x) in &[(0.5_f64, 0.75_f64), (1.5, -2.0), (1.0, 0.75), (2.5, 0.8)] {
+            let expected = (1.0 - x).powf(-b - 1.0) * (1.0 + (0.5 * b - 1.0) * x);
+            let actual_ab = hyp2f1(3.0, b, 2.0, x).unwrap();
+            let actual_ba = hyp2f1(b, 3.0, 2.0, x).unwrap();
+            assert!((actual_ab - expected).abs() <= 1e-12 * expected.abs(), "2F1(3,{b};2;{x}): {actual_ab} vs {expected}");
+            assert!((actual_ba - expected).abs() <= 1e-12 * expected.abs(), "2F1({b},3;2;{x}): {actual_ba} vs {expected}");
+        }
+        assert_eq!(hyp2f1(3.0, -1.5, 2.0, 1.0).unwrap(), 0.0);
+        // Gauss summation at x = 1: 2F1(0.5, 0.5; 2.0; 1) = Gamma(2) * Gamma(1) / Gamma(1.5)^2 = 4 / pi
+        assert!((hyp2f1(0.5, 0.5, 2.0, 1.0).unwrap() - 4.0 / std::f64::consts::PI).abs() < 1e-13);
+        // Polynomial at x = 5: 2F1(-2, 3; 1; 5) = 1 - 6*5 + 6*25 = 121
+        assert!((hyp2f1(-2.0, 3.0, 1.0, 5.0).unwrap() - 121.0).abs() < 1e-12);
+        assert!(hyp2f1(1.0, 1.0, 2.0, 1.0).is_err());
+        assert!(hyp2f1(0.5, 0.5, 2.0, 1.5).is_err());
+        assert!(hyp2f1(1.0, 1.0, 0.0, 0.2).is_err());
+    }
+
+    #[test]
+    fn hyp1f1_and_hyp2f1_guard_subnormal_underflow_and_exact_polynomial_cancellation() {
+        // oracle: analytical (DLMF §13.2.2, §15.2.1, §15.4.6)
+        // Subnormal term underflow before the growth peak must return Err rather than silently 1.0.
+        assert!(
+            matches!(hyp1f1(1e-321, 1000.0, 3000.0), Err(crate::error::MathError::NotConverged { .. })),
+            "hyp1f1(1e-321, 1000, 3000) must reject premature subnormal underflow"
+        );
+        assert!(
+            matches!(hyp2f1(1e-170, 1e-170, 1e-300, 0.5), Err(crate::error::MathError::NotConverged { .. })),
+            "hyp2f1(1e-170, 1e-170, 1e-300, 0.5) must reject premature subnormal underflow"
+        );
+        // Subnormal underflow strictly past growth peak (future_bound < 0.9 / 1.0) legitimately converges to 1.0.
+        assert_eq!(hyp1f1(1e-322, 10.0, 1.0).unwrap(), 1.0);
+        assert_eq!(hyp2f1(1e-322, 1.0, 10.0, 0.5).unwrap(), 1.0);
+
+        // Exact terminating polynomial zeros must return 0.0 rather than failing cancellation checks.
+        assert_eq!(hyp1f1(-1.0, 2.0, 2.0).unwrap(), 0.0);
+        assert_eq!(hyp2f1(-1.0, 2.0, 1.0, 0.5).unwrap(), 0.0);
+
+        // Exact binomial reduction 2F1(-20, 1; 1; 0.99) = (1 - 0.99)^20 (DLMF §15.4.6).
+        let expected_binom = (1.0 - 0.99_f64).powi(20);
+        let got_binom = hyp2f1(-20.0, 1.0, 1.0, 0.99).unwrap();
+        assert!((got_binom - expected_binom).abs() <= 1e-13 * expected_binom, "hyp2f1(-20, 1, 1, 0.99): got {got_binom:e} vs {expected_binom:e}");
+
+        // Near-root Laguerre polynomial M(-2, 1, x) = 1 - 2x + x^2/2 evaluated at IEEE-754 x = 2 - sqrt(2).
+        // Exact rational value at x_f64 = 0.5857864376269049 is 1.3671617315323846e-16.
+        let x_root = 2.0 - 2.0_f64.sqrt();
+        let expected_lag = 1.367_161_731_532_384_6e-16;
+        let got_lag = hyp1f1(-2.0, 1.0, x_root).unwrap();
+        assert!((got_lag - expected_lag).abs() <= 1e-13 * expected_lag, "hyp1f1(-2, 1, 2-sqrt(2)): got {got_lag:e} vs {expected_lag:e}");
+    }
+}

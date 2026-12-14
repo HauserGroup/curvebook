@@ -18,6 +18,10 @@ use crate::egui_shell::{Tokens, rgba8_to_color32};
 use super::CanvasViewEguiState;
 use super::spatial_hover::PlottedPointSpatialIndex;
 
+pub(super) mod drag_preview;
+
+use drag_preview::DragPreviewMode;
+
 /// Maximum primitive count eligible for the synchronous fast-path during edits/drag overlays.
 pub(super) const SYNC_FAST_PATH_MAX_PRIMITIVES: usize = 256;
 
@@ -739,6 +743,7 @@ fn commit_rendered_slot(
     state: &mut CanvasViewEguiState,
 ) {
     state.slot.rendering_in_flight = false;
+    drag_preview::retire_drag_preview_if_superseded(ui.ctx(), req_key.mutation_seq, state);
     state.slot.last_sheet_id = Some(spec.sheet_id.clone());
     state.slot.last_mutation_seq = req_key.mutation_seq;
     state.slot.last_width_px = geom.width_px;
@@ -780,6 +785,11 @@ pub(super) fn composite_async_scene_texture(ui: &egui::Ui, app: &UiApp, spec: Co
         view_affine_bits,
     };
 
+    let preview_mode = drag_preview::update_drag_preview(ui.ctx(), req_key.mutation_seq, &spec, state);
+    if preview_mode == DragPreviewMode::Dragging && drag_preview::paint_drag_preview(ui, app, &spec, &geom, &req_key, state) {
+        return;
+    }
+
     let slot_matches = state.slot.last_sheet_id.as_ref() == Some(spec.sheet_id)
         && state.slot.last_mutation_seq == req_key.mutation_seq
         && state.slot.last_width_px == geom.width_px
@@ -791,6 +801,7 @@ pub(super) fn composite_async_scene_texture(ui: &egui::Ui, app: &UiApp, spec: Co
 
     if slot_matches {
         state.slot.rendering_in_flight = false;
+        drag_preview::retire_drag_preview_if_superseded(ui.ctx(), req_key.mutation_seq, state);
         if let Some(tex_id) = state.slot.cached_texture {
             spec.painter.image(tex_id, geom.visible_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         } else {
@@ -848,6 +859,12 @@ pub(super) fn composite_async_scene_texture(ui: &egui::Ui, app: &UiApp, spec: Co
         }
     }
 
+    // A committed annotation move keeps its drag preview until the new figure raster lands, so
+    // the annotation does not jump back to its old place while the worker renders.
+    if preview_mode == DragPreviewMode::AwaitingCommit && drag_preview::paint_drag_preview(ui, app, &spec, &geom, &req_key, state) {
+        return;
+    }
+
     // While the background worker renders a heavy scene during pan/zoom, reproject the previous
     // frame into the current paper transform so there is zero blank flash or flicker.
     if let Some(prev_tex) = state.slot.cached_texture
@@ -864,8 +881,12 @@ pub(super) fn composite_async_scene_texture(ui: &egui::Ui, app: &UiApp, spec: Co
     }
 }
 
+fn canvas_texture_slot_id(slot_tag: &str) -> Id {
+    Id::unique(("egui_shell.canvas_tex", slot_tag))
+}
+
 fn upload_canvas_texture(ctx: &egui::Context, slot_tag: &str, color_img: egui::ColorImage) -> egui::TextureId {
-    let tex_slot_id = Id::unique(("egui_shell.canvas_tex", slot_tag));
+    let tex_slot_id = canvas_texture_slot_id(slot_tag);
     let mut handle: Option<egui::TextureHandle> = ctx.data(|d| d.get_temp(tex_slot_id));
     match handle.as_mut() {
         Some(tex) => {

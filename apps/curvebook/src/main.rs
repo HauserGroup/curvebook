@@ -16,8 +16,8 @@ use std::process::ExitCode;
 
 use curvebook::desktop_host::{
     DesktopHostConfig, DesktopHostEvent, DesktopHostRuntime, DesktopWindowId, StartupImportWarnings, allocate_fresh_isolated_journal_dir,
-    dir_has_active_lease, dir_has_unrecovered_crash, format_recovery_failure_warning, open_dir_with_policy_safe_recovery,
-    open_document_from_files_with_warnings, open_fresh_journal_for_seeded_session,
+    current_epoch_ms, dir_has_active_lease, dir_has_unrecovered_crash, format_recovery_failure_warning, open_document_from_files_with_warnings,
+    open_fresh_journal_for_seeded_session, open_or_isolate_recovery_dir,
 };
 use curvebook::gui_window::{NativeDesktopLaunchError, run_native_desktop_with_control};
 use curvebook_engine::{ExternalPathPolicy, Session};
@@ -321,9 +321,9 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
         });
     }
 
-    let (startup_files, deferred_os_files) = merge_startup_files(&cfg.files, curvebook::mac_menu::drain_pending_os_open_files());
+    let (startup_files, deferred_os_files) = merge_startup_files(&cfg.files, curvebook::os_open_file::drain_pending_os_open_files());
     if !deferred_os_files.is_empty() {
-        let _ = curvebook::mac_menu::enqueue_os_open_files(deferred_os_files);
+        let _ = curvebook::os_open_file::enqueue_os_open_files(deferred_os_files);
     }
 
     let (initial_win_id, startup_warnings, failed_primary_dir) = if cfg.new_instance {
@@ -332,7 +332,7 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
         let win_id = runtime_guard.get_mut()?.open_window_with_session(session, initial_viewport, attach_recovery)?;
         (win_id, warnings, None)
     } else {
-        let startup = open_startup_session_with_recovery(&startup_files, &app_paths, enable_recovery, now_epoch_ms())?;
+        let startup = open_startup_session_with_recovery(&startup_files, &app_paths, enable_recovery, current_epoch_ms())?;
         let recovery_dir = startup.recovery_dir.unwrap_or_else(|| app_paths.recovery_dir.clone());
         let win_id = if let Some(journal) = startup.journal {
             runtime_guard.get_mut()?.open_window_with_recovery(startup.session, initial_viewport, recovery_dir, journal, startup.report)?
@@ -347,7 +347,7 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
     if enable_recovery && !cfg.headless_once {
         let skip_dirs: Vec<PathBuf> = failed_primary_dir.into_iter().collect();
         let (_, recovery_failures) =
-            runtime_guard.get_mut()?.recover_stale_journals_with_failures_excluding(initial_viewport, now_epoch_ms(), &skip_dirs);
+            runtime_guard.get_mut()?.recover_stale_journals_with_failures_excluding(initial_viewport, current_epoch_ms(), &skip_dirs);
         let remaining_failures: Vec<String> = recovery_failures
             .into_iter()
             .filter(|failure| {
@@ -450,10 +450,6 @@ struct StartupRecoveryState {
     startup_warnings: Option<StartupImportWarnings>,
 }
 
-fn now_epoch_ms() -> u64 {
-    u64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis())).unwrap_or(u64::MAX)
-}
-
 fn recovery_owner_id() -> String {
     format!("curvebook-pid-{}", std::process::id())
 }
@@ -487,64 +483,37 @@ fn open_startup_session_with_recovery(
 
     if files.is_empty() {
         let primary_dir = app_paths.recovery_dir.clone();
-        let (target_dir, recovered_session, journal, report, failed_primary_dir, recovery_warning) = if dir_has_active_lease(&primary_dir, now_ms) {
-            let isolated_dir = allocate_fresh_isolated_journal_dir(&primary_dir, DesktopWindowId(1), now_ms)?;
-            let (fresh_session, fresh_journal, fresh_report) =
-                open_dir_with_policy_safe_recovery(&isolated_dir, recovery_owner_id(), RECOVERY_LOCK_TTL_MS, now_ms, &ExternalPathPolicy::default())?;
-            (isolated_dir, fresh_session, fresh_journal, fresh_report, None, None)
-        } else {
-            match open_dir_with_policy_safe_recovery(&primary_dir, recovery_owner_id(), RECOVERY_LOCK_TTL_MS, now_ms, &ExternalPathPolicy::default())
-            {
-                Ok((recovered_session, journal, report)) => (primary_dir, recovered_session, journal, report, None, None),
-                Err(err)
-                    if {
-                        let msg = err.to_string();
-                        msg.contains("is actively held by")
-                            || msg.contains("claimed concurrently by another writer")
-                            || msg.contains("concurrent journal lock contention")
-                    } =>
-                {
-                    let isolated_dir = allocate_fresh_isolated_journal_dir(&primary_dir, DesktopWindowId(1), now_ms)?;
-                    let (fresh_session, fresh_journal, fresh_report) = open_dir_with_policy_safe_recovery(
-                        &isolated_dir,
-                        recovery_owner_id(),
-                        RECOVERY_LOCK_TTL_MS,
-                        now_ms,
-                        &ExternalPathPolicy::default(),
-                    )?;
-                    (isolated_dir, fresh_session, fresh_journal, fresh_report, None, None)
-                }
-                Err(err) => {
-                    // Preserve an unreadable or newer-schema primary recovery directory untouched
-                    // and isolate this launch into a fresh journal so CurveBook still opens.
-                    eprintln!("curvebook recovery warning: {err}");
-                    let isolated_dir = allocate_fresh_isolated_journal_dir(&primary_dir, DesktopWindowId(1), now_ms)?;
-                    let (fresh_session, fresh_journal, fresh_report) = open_dir_with_policy_safe_recovery(
-                        &isolated_dir,
-                        recovery_owner_id(),
-                        RECOVERY_LOCK_TTL_MS,
-                        now_ms,
-                        &ExternalPathPolicy::default(),
-                    )?;
-                    let warning = StartupImportWarnings {
-                        path: primary_dir.clone(),
-                        command_id: Some("recovery.scan"),
-                        warnings: vec![curvebook_format::ImportWarning::new(
-                            curvebook_format::ImportWarningKind::MissingMetadata,
-                            "recovery",
-                            format_recovery_failure_warning(&err.to_string()),
-                        )],
-                    };
-                    (isolated_dir, fresh_session, fresh_journal, fresh_report, Some(primary_dir), Some(warning))
-                }
+        let owner_id = recovery_owner_id();
+        let opened = open_or_isolate_recovery_dir(
+            &primary_dir,
+            &primary_dir,
+            DesktopWindowId(1),
+            &owner_id,
+            RECOVERY_LOCK_TTL_MS,
+            now_ms,
+            &ExternalPathPolicy::default(),
+        )?;
+        let (failed_primary_dir, recovery_warning) = match opened.failed_primary_error {
+            Some(err) => {
+                let warning = StartupImportWarnings {
+                    path: primary_dir.clone(),
+                    command_id: Some("recovery.scan"),
+                    warnings: vec![curvebook_format::ImportWarning::new(
+                        curvebook_format::ImportWarningKind::MissingMetadata,
+                        "recovery",
+                        format_recovery_failure_warning(&err),
+                    )],
+                };
+                (Some(primary_dir), Some(warning))
             }
+            None => (None, None),
         };
-        log_recovery_warnings(&target_dir, &report);
+        log_recovery_warnings(&opened.dir, &opened.report);
         return Ok(StartupRecoveryState {
-            session: recovered_session,
-            journal: Some(journal),
-            report: Some(report),
-            recovery_dir: Some(target_dir),
+            session: opened.session,
+            journal: Some(opened.journal),
+            report: Some(opened.report),
+            recovery_dir: Some(opened.dir),
             failed_primary_dir,
             startup_warnings: recovery_warning,
         });

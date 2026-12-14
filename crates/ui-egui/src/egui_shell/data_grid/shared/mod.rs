@@ -27,14 +27,13 @@ pub(super) use drag_selection::{
 };
 pub(super) use formatting::{
     CellTextStyle, LinkedEdgePaint, ParsedInlineCell, build_data_cell_tooltip, format_calc_cell_auto_into, format_cell_into,
-    initial_edit_text_for_cell, multi_text_style, paint_broken_link_glyph, paint_dashed_rect_stroke, paint_exclusion_corner_marker,
-    paint_linked_perimeter_edges, parse_inline_cell_with_exclusion, record_meta_if_enabled, record_meta_with_unclipped_if_enabled,
-    render_ellipsized_text, table_display_decimals,
+    initial_edit_text_for_cell, multi_text_style, paint_broken_link_glyph, paint_exclusion_corner_marker, paint_linked_perimeter_edges,
+    parse_inline_cell_with_exclusion, record_meta_if_enabled, record_meta_with_unclipped_if_enabled, render_ellipsized_text, table_display_decimals,
 };
 pub(super) use geometry::{
     MultiGridGeom, alt_row_fill, any_pointer_click_in, apply_pending_scroll_target, clamp_multi_scroll, compute_multi_geom,
-    compute_multi_scrollbar_rects, compute_visible_range, ensure_solid_scrollbar_style, forward_frozen_wheel, link_border_color32,
-    paint_find_highlight, paint_scrollbar_corner_cap,
+    compute_multi_scrollbar_rects, compute_visible_range, forward_frozen_wheel, link_border_color32, paint_find_highlight,
+    paint_scrollbar_corner_cap,
 };
 
 pub(super) const ROW_NUM_WIDTH_PT: f32 = 48.0;

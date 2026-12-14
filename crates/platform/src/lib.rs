@@ -26,7 +26,7 @@ pub use base64::Base64Error;
 #[cfg(feature = "confined-fs")]
 pub use confined_fs::{ConfinedDir, ConfinedEntryMeta, ConfinedPermissions, StagedConfinedSibling};
 #[cfg(feature = "control-auth")]
-pub use control_auth::{CONTROL_AUTH_TOKEN_BYTES, ControlAuth, MAX_CONTROL_TOKEN_BYTES};
+pub use control_auth::{CONTROL_AUTH_TOKEN_BYTES, ControlAuth, ControlAuthError, MAX_CONTROL_TOKEN_BYTES};
 pub use fs::{
     AtomicWriteGuard, DEFAULT_STALE_TEMP_MAX_AGE, FileFingerprint, FileIdentity, PathWriteLockGuard, acquire_path_write_lock,
     open_regular_file_readonly, paths_refer_to_same_file, read_regular_file_bytes, read_regular_file_bytes_if_exists, read_regular_file_utf8,
@@ -36,8 +36,10 @@ pub use fs::{
 pub use path_guard::PATH_PARAM_KEYS;
 #[cfg(feature = "confined-fs")]
 pub use path_guard::{PathResolver, WorkdirGuard, ensure_regular_file};
+#[cfg(feature = "control-auth")]
+pub use private_fs::ControlTokenFileError;
 pub use private_fs::{
-    ControlTokenDir, WindowsPrivateObjectKind, control_token_file_path, ensure_private_secret_dir, parse_whoami_user_sid_csv,
+    ControlTokenDir, WindowsAclError, WindowsPrivateObjectKind, control_token_file_path, ensure_private_secret_dir, parse_whoami_user_sid_csv,
     read_private_secret_file, resolve_control_token_dir_with_env, validate_windows_private_sddl, verify_private_secret_dir,
     verify_private_secret_dir_checked, write_private_secret_file,
 };

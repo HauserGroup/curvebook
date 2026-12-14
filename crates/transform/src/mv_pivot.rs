@@ -760,6 +760,184 @@ struct PreparedXyPivot {
     warnings: Vec<String>,
 }
 
+fn mv_var<'a>(mv: &'a MultipleVariablesTable, idx: usize, label: &str) -> Result<&'a VariableColumn, TransformError> {
+    mv.variables
+        .get(idx)
+        .ok_or_else(|| TransformError::InvalidSpec { message: format!("{label} index {idx} exceeds variable count {}", mv.variables.len()) })
+}
+
+fn mv_opt_var<'a>(mv: &'a MultipleVariablesTable, idx: Option<usize>, label: &str) -> Result<Option<&'a VariableColumn>, TransformError> {
+    idx.map(|i| mv_var(mv, i, label)).transpose()
+}
+
+#[derive(Default)]
+struct PivotAccounting {
+    dropped_cells: usize,
+    preserved_header_cells: usize,
+    schema_lossy: bool,
+    warnings: Vec<String>,
+    skipped_bad_response: usize,
+}
+
+impl PivotAccounting {
+    fn drop_row_occupied(&mut self, mv: &MultipleVariablesTable, bound_cols: &[usize], r: usize, min_drop: usize) -> usize {
+        let skipped = count_mv_row_occupied(mv, bound_cols.iter().copied(), r);
+        let dropped = skipped.max(min_drop);
+        if dropped > 0 {
+            self.dropped_cells += dropped;
+            self.schema_lossy = true;
+        }
+        skipped
+    }
+
+    fn parse_response_cell(&mut self, mv: &MultipleVariablesTable, response_col: usize, bound_cols: &[usize], r: usize) -> Option<Cell> {
+        match parse_numeric_response_cell(&mv_cell_at(mv, response_col, r)) {
+            ParsedNumericResponse::Valid(c) => Some(c),
+            ParsedNumericResponse::Empty => Some(Cell::empty()),
+            ParsedNumericResponse::InvalidNonNumericOrNonFinite => {
+                let _ = self.drop_row_occupied(mv, bound_cols, r, 1);
+                self.skipped_bad_response += 1;
+                None
+            }
+        }
+    }
+
+    fn parse_subject_response(
+        &mut self,
+        mv: &MultipleVariablesTable,
+        response_col: usize,
+        bound_cols: &[usize],
+        r: usize,
+        legacy_subjects: bool,
+    ) -> Option<(f64, bool)> {
+        let raw_val = mv_cell_at(mv, response_col, r);
+        if legacy_subjects && raw_val.active_number().is_none() {
+            return None;
+        }
+        match parse_numeric_response_cell(&raw_val) {
+            ParsedNumericResponse::Valid(c) => match c.value {
+                CellValue::Number(v) => Some((v, c.excluded)),
+                _ => None,
+            },
+            ParsedNumericResponse::Empty => None,
+            ParsedNumericResponse::InvalidNonNumericOrNonFinite => {
+                let _ = self.drop_row_occupied(mv, bound_cols, r, 1);
+                self.skipped_bad_response += 1;
+                None
+            }
+        }
+    }
+
+    fn push_bad_response_warning(&mut self, resp_title: &str) {
+        if self.skipped_bad_response > 0 {
+            self.warnings.push(format!(
+                "Skipped {} row(s) with non-numeric or non-finite (NaN/Inf) response values in `{resp_title}`",
+                self.skipped_bad_response
+            ));
+        }
+    }
+}
+
+enum ExtractedReplicate {
+    None,
+    Categorical(String),
+    Numeric(f64),
+}
+
+struct ReplicateExtractor<'a> {
+    rep_var: Option<&'a VariableColumn>,
+    rep_is_cat: bool,
+    active_cat_reps: BTreeSet<String>,
+    skipped_bad_cat_rep: usize,
+    bad_num_rep: usize,
+}
+
+impl<'a> ReplicateExtractor<'a> {
+    fn new(rep_var: Option<&'a VariableColumn>) -> Self {
+        let rep_is_cat = rep_var.is_some_and(is_categorical_or_text_replicate);
+        Self { rep_var, rep_is_cat, active_cat_reps: BTreeSet::new(), skipped_bad_cat_rep: 0, bad_num_rep: 0 }
+    }
+
+    /// Extract replicate key for row `r`. Returns `None` if the row must be skipped
+    /// (missing or excluded categorical replicate label).
+    fn extract(&mut self, mv: &MultipleVariablesTable, bound_cols: &[usize], r: usize, acct: &mut PivotAccounting) -> Option<ExtractedReplicate> {
+        let Some(rv) = self.rep_var else {
+            return Some(ExtractedReplicate::None);
+        };
+        let rep_cell = rv.cells.get(r);
+        if self.rep_is_cat {
+            let Some(rt) = mv_cell_level_token(rep_cell) else {
+                let skipped = acct.drop_row_occupied(mv, bound_cols, r, 0);
+                if skipped > 0 {
+                    self.skipped_bad_cat_rep += 1;
+                }
+                return None;
+            };
+            self.active_cat_reps.insert(rt.clone());
+            acct.preserved_header_cells += 1;
+            Some(ExtractedReplicate::Categorical(rt))
+        } else if let Some(num_rep) = rep_cell.and_then(Cell::active_number) {
+            acct.preserved_header_cells += 1;
+            Some(ExtractedReplicate::Numeric(normalize_zero(num_rep)))
+        } else {
+            if rep_cell.is_some_and(is_occupied) {
+                acct.dropped_cells += 1;
+                acct.schema_lossy = true;
+                self.bad_num_rep += 1;
+            }
+            Some(ExtractedReplicate::None)
+        }
+    }
+
+    fn push_extract_warnings(&self, warnings: &mut Vec<String>) {
+        if self.skipped_bad_cat_rep > 0 {
+            warnings.push(format!("Skipped {} row(s) with missing or excluded replicate labels", self.skipped_bad_cat_rep));
+        }
+        if self.bad_num_rep > 0 {
+            warnings.push(String::from("Non-numeric or excluded replicate values cannot be mapped to explicit replicate slots and were ignored"));
+        }
+    }
+
+    fn slot_observations<T>(
+        self,
+        obs_iter: impl IntoIterator<Item = (usize, usize, usize, ExtractedReplicate, T)>,
+        cell_kind_label: &str,
+        warnings: &mut Vec<String>,
+    ) -> Result<(SlottedBucketMap<T>, usize, Vec<String>), TransformError> {
+        let ordered_cat_reps = match self.rep_var {
+            Some(rv) if self.rep_is_cat => ordered_active_levels(rv, &self.active_cat_reps),
+            _ => Vec::new(),
+        };
+        let cat_rep_idx_by_tok: BTreeMap<&str, usize> = ordered_cat_reps.iter().enumerate().map(|(i, s)| (s.as_str(), i)).collect();
+
+        let mut buckets: RepBucketMap<T> = BTreeMap::new();
+        for (ri, ci, old_r, rep, payload) in obs_iter {
+            let key_opt = match rep {
+                ExtractedReplicate::None => None,
+                ExtractedReplicate::Categorical(rt) => cat_rep_idx_by_tok.get(rt.as_str()).copied().map(ReplicateSlotKey::Categorical),
+                ExtractedReplicate::Numeric(v) => Some(ReplicateSlotKey::Numeric(v)),
+            };
+            buckets.entry((ri, ci)).or_default().push((key_opt, old_r, payload));
+        }
+
+        let use_num_mapper = self.rep_var.is_some() && !self.rep_is_cat;
+        let (assigned_buckets, mut max_reps, rep_collisions, unbalanced_cells) = slot_buckets(buckets, use_num_mapper)?;
+        if self.rep_is_cat {
+            max_reps = max_reps.max(ordered_cat_reps.len());
+        }
+        if rep_collisions > 0 {
+            warnings.push(format!("{rep_collisions} duplicate replicate slot collision(s) moved to separate overflow subcolumns"));
+        }
+        if unbalanced_cells > 0 {
+            warnings
+                .push(format!("Unbalanced replicate counts across {unbalanced_cells} {cell_kind_label} cell(s); missing replicate slots left empty"));
+        }
+        validate_subcolumns(max_reps)?;
+        let subcolumn_titles = if self.rep_is_cat { build_padded_subcolumn_titles(&ordered_cat_reps, max_reps) } else { Vec::new() };
+        Ok((assigned_buckets, max_reps, subcolumn_titles))
+    }
+}
+
 fn prepare_xy_pivot(
     mv: &MultipleVariablesTable,
     x_col: usize,
@@ -770,36 +948,16 @@ fn prepare_xy_pivot(
 ) -> Result<PreparedXyPivot, TransformError> {
     let rows = mv_row_count(mv);
     let bound_cols: Vec<usize> = [Some(x_col), Some(response_col), group_col, replicate_col].into_iter().flatten().collect();
-    let x_var = mv
-        .variables
-        .get(x_col)
-        .ok_or_else(|| TransformError::InvalidSpec { message: format!("x_col index {x_col} exceeds variable count {}", mv.variables.len()) })?;
-    let resp_var = mv.variables.get(response_col).ok_or_else(|| TransformError::InvalidSpec {
-        message: format!("response_col index {response_col} exceeds variable count {}", mv.variables.len()),
-    })?;
-    let group_var = group_col
-        .map(|gc| {
-            mv.variables
-                .get(gc)
-                .ok_or_else(|| TransformError::InvalidSpec { message: format!("group_col index {gc} exceeds variable count {}", mv.variables.len()) })
-        })
-        .transpose()?;
-    let rep_var = replicate_col
-        .map(|rc| {
-            mv.variables.get(rc).ok_or_else(|| TransformError::InvalidSpec {
-                message: format!("replicate_col index {rc} exceeds variable count {}", mv.variables.len()),
-            })
-        })
-        .transpose()?;
-
-    let rep_is_cat = rep_var.is_some_and(is_categorical_or_text_replicate);
+    let x_var = mv_var(mv, x_col, "x_col")?;
+    let resp_var = mv_var(mv, response_col, "response_col")?;
+    let group_var = mv_opt_var(mv, group_col, "group_col")?;
+    let rep_var = mv_opt_var(mv, replicate_col, "replicate_col")?;
 
     struct RawXyObs {
         old_r: usize,
         xi: usize,
         group_tok: String,
-        rep_tok: Option<String>,
-        rep_num: Option<f64>,
+        rep: ExtractedReplicate,
         y_cell: Cell,
         x_excluded: bool,
     }
@@ -809,18 +967,11 @@ fn prepare_xy_pivot(
     let mut x_any_active: BTreeSet<usize> = BTreeSet::new();
     let mut x_any_excluded: BTreeSet<usize> = BTreeSet::new();
     let mut active_groups: BTreeSet<String> = BTreeSet::new();
-    let mut active_cat_reps: BTreeSet<String> = BTreeSet::new();
     let mut raw_obs: Vec<RawXyObs> = Vec::new();
 
-    let mut dropped_cells = 0_usize;
-    let mut preserved_header_cells = 0_usize;
-    let mut schema_lossy = false;
-    let mut warnings = Vec::new();
-
+    let mut acct = PivotAccounting::default();
+    let mut rep_ext = ReplicateExtractor::new(rep_var);
     let mut skipped_x_or_group = 0_usize;
-    let mut skipped_bad_response = 0_usize;
-    let mut skipped_bad_cat_rep = 0_usize;
-    let mut bad_num_rep = 0_usize;
 
     let single_group_title = non_empty_or(&resp_var.title, "Y");
 
@@ -833,57 +984,16 @@ fn prepare_xy_pivot(
         };
 
         let (Some(xv), Some(g_tok)) = (xv_opt, g_tok_opt) else {
-            let skipped = count_mv_row_occupied(mv, bound_cols.iter().copied(), r);
-            if skipped > 0 {
-                dropped_cells += skipped;
-                schema_lossy = true;
-                skipped_x_or_group += skipped;
-            }
+            skipped_x_or_group += acct.drop_row_occupied(mv, &bound_cols, r, 0);
             continue;
         };
 
-        let y_raw = mv_cell_at(mv, response_col, r);
-        let y_cell = match parse_numeric_response_cell(&y_raw) {
-            ParsedNumericResponse::Valid(c) => c,
-            ParsedNumericResponse::Empty => Cell::empty(),
-            ParsedNumericResponse::InvalidNonNumericOrNonFinite => {
-                let skipped = count_mv_row_occupied(mv, bound_cols.iter().copied(), r);
-                dropped_cells += skipped.max(1);
-                schema_lossy = true;
-                skipped_bad_response += 1;
-                continue;
-            }
+        let Some(y_cell) = acct.parse_response_cell(mv, response_col, &bound_cols, r) else {
+            continue;
         };
-
-        let mut rep_tok = None;
-        let mut rep_num = None;
-        if let Some(rv) = rep_var {
-            let rep_cell = rv.cells.get(r);
-            if rep_is_cat {
-                let Some(rt) = mv_cell_level_token(rep_cell) else {
-                    let skipped = count_mv_row_occupied(mv, bound_cols.iter().copied(), r);
-                    if skipped > 0 {
-                        dropped_cells += skipped;
-                        schema_lossy = true;
-                        skipped_bad_cat_rep += 1;
-                    }
-                    continue;
-                };
-                active_cat_reps.insert(rt.clone());
-                rep_tok = Some(rt);
-                preserved_header_cells += 1;
-            } else {
-                let num_rep = rep_cell.and_then(Cell::active_number);
-                if let Some(rv) = num_rep {
-                    rep_num = Some(normalize_zero(rv));
-                    preserved_header_cells += 1;
-                } else if rep_cell.is_some_and(is_occupied) {
-                    dropped_cells += 1;
-                    schema_lossy = true;
-                    bad_num_rep += 1;
-                }
-            }
-        }
+        let Some(rep) = rep_ext.extract(mv, &bound_cols, r, &mut acct) else {
+            continue;
+        };
 
         let norm_x = normalize_zero(xv);
         let xi = *x_index.entry(norm_x.to_bits()).or_insert_with(|| {
@@ -899,23 +1009,15 @@ fn prepare_xy_pivot(
         }
 
         active_groups.insert(g_tok.clone());
-        preserved_header_cells += if group_col.is_some() { 2 } else { 1 };
-        raw_obs.push(RawXyObs { old_r: r, xi, group_tok: g_tok, rep_tok, rep_num, y_cell, x_excluded });
+        acct.preserved_header_cells += if group_col.is_some() { 2 } else { 1 };
+        raw_obs.push(RawXyObs { old_r: r, xi, group_tok: g_tok, rep, y_cell, x_excluded });
     }
 
     if skipped_x_or_group > 0 {
-        warnings.push(format!("Dropped {skipped_x_or_group} cell(s) from rows with missing/non-numeric X or excluded group labels"));
+        acct.warnings.push(format!("Dropped {skipped_x_or_group} cell(s) from rows with missing/non-numeric X or excluded group labels"));
     }
-    if skipped_bad_response > 0 {
-        warnings
-            .push(format!("Skipped {skipped_bad_response} row(s) with non-numeric or non-finite (NaN/Inf) response values in `{}`", resp_var.title));
-    }
-    if skipped_bad_cat_rep > 0 {
-        warnings.push(format!("Skipped {skipped_bad_cat_rep} row(s) with missing or excluded replicate labels"));
-    }
-    if bad_num_rep > 0 {
-        warnings.push(String::from("Non-numeric or excluded replicate values cannot be mapped to explicit replicate slots and were ignored"));
-    }
+    acct.push_bad_response_warning(&resp_var.title);
+    rep_ext.push_extract_warnings(&mut acct.warnings);
 
     if active_groups.is_empty() || x_keys.is_empty() {
         return Err(TransformError::InvalidInput { message: String::from("no valid (X, Response) rows available to pivot into XY") });
@@ -926,25 +1028,6 @@ fn prepare_xy_pivot(
         None => vec![single_group_title.clone()],
     };
     let group_idx_by_tok: BTreeMap<&str, usize> = ordered_groups.iter().enumerate().map(|(i, s)| (s.as_str(), i)).collect();
-
-    let ordered_cat_reps = match rep_var {
-        Some(rv) if rep_is_cat => ordered_active_levels(rv, &active_cat_reps),
-        _ => Vec::new(),
-    };
-    let cat_rep_idx_by_tok: BTreeMap<&str, usize> = ordered_cat_reps.iter().enumerate().map(|(i, s)| (s.as_str(), i)).collect();
-
-    let mut buckets: RepBucketMap<(Cell, bool)> = BTreeMap::new();
-    for obs in raw_obs {
-        let Some(&gi) = group_idx_by_tok.get(obs.group_tok.as_str()) else {
-            continue;
-        };
-        let key_opt = if let Some(rt) = obs.rep_tok {
-            cat_rep_idx_by_tok.get(rt.as_str()).copied().map(ReplicateSlotKey::Categorical)
-        } else {
-            obs.rep_num.map(ReplicateSlotKey::Numeric)
-        };
-        buckets.entry((obs.xi, gi)).or_default().push((key_opt, obs.old_r, (obs.y_cell, obs.x_excluded)));
-    }
 
     let mut order: Vec<usize> = (0..x_keys.len()).collect();
     order.sort_by(|&a, &b| x_keys.get(a).copied().unwrap_or(f64::NAN).total_cmp(&x_keys.get(b).copied().unwrap_or(f64::NAN)));
@@ -960,25 +1043,20 @@ fn prepare_xy_pivot(
     validate_data_sets(n_cols)?;
     validate_rows(n_rows)?;
 
-    let use_num_mapper = replicate_col.is_some() && !rep_is_cat;
-    let (assigned_buckets, mut max_reps, rep_collisions, unbalanced_cells) = slot_buckets(buckets, use_num_mapper)?;
-    if rep_is_cat {
-        max_reps = max_reps.max(ordered_cat_reps.len());
-    }
-    if rep_collisions > 0 {
-        warnings.push(format!("{rep_collisions} duplicate replicate slot collision(s) moved to separate overflow subcolumns"));
-    }
-    if unbalanced_cells > 0 {
-        warnings.push(format!("Unbalanced replicate counts across {unbalanced_cells} X x group cell(s); missing replicate slots left empty"));
-    }
-    validate_subcolumns(max_reps)?;
+    let (assigned_buckets, max_reps, subcolumn_titles) = rep_ext.slot_observations(
+        raw_obs.into_iter().filter_map(|obs| {
+            let &gi = group_idx_by_tok.get(obs.group_tok.as_str())?;
+            Some((obs.xi, gi, obs.old_r, obs.rep, (obs.y_cell, obs.x_excluded)))
+        }),
+        "X x group",
+        &mut acct.warnings,
+    )?;
 
     let dataset_titles: Vec<String> = match group_var {
         Some(gv) => ordered_groups.iter().map(|g| format_level_label(&gv.title, g, options.include_variable_name_prefixes)).collect(),
         None => ordered_groups,
     };
     validate_title_slice(&dataset_titles)?;
-    let subcolumn_titles = if rep_is_cat { build_padded_subcolumn_titles(&ordered_cat_reps, max_reps) } else { Vec::new() };
     validate_title_slice(&subcolumn_titles)?;
     validate_cell_budget(n_rows, n_cols, max_reps, 1, "MultipleVariables XY pivot")?;
 
@@ -995,10 +1073,10 @@ fn prepare_xy_pivot(
         sorted_x_excluded,
         remap_x,
         assigned_buckets,
-        preserved_header_cells,
-        dropped_cells,
-        schema_lossy,
-        warnings,
+        preserved_header_cells: acct.preserved_header_cells,
+        dropped_cells: acct.dropped_cells,
+        schema_lossy: acct.schema_lossy,
+        warnings: acct.warnings,
     })
 }
 
@@ -1100,68 +1178,36 @@ fn prepare_column_pivot(
     legacy_subjects: bool,
 ) -> Result<PreparedColumnPivot, TransformError> {
     let rows = mv_row_count(mv);
-    let mut dropped_cells = 0_usize;
-    let mut preserved_header_cells = 0_usize;
-    let mut schema_lossy = false;
-    let mut warnings = Vec::new();
-    let mut skipped_bad_response = 0_usize;
+    let mut acct = PivotAccounting::default();
 
-    let group_var = mv.variables.get(group_col).ok_or_else(|| TransformError::InvalidSpec {
-        message: format!("group_col index {group_col} exceeds variable count {}", mv.variables.len()),
-    })?;
-    let resp_var = mv.variables.get(response_col).ok_or_else(|| TransformError::InvalidSpec {
-        message: format!("response_col index {response_col} exceeds variable count {}", mv.variables.len()),
-    })?;
-    let row_title_var = row_title_col
-        .map(|rtc| {
-            mv.variables.get(rtc).ok_or_else(|| TransformError::InvalidSpec {
-                message: format!("row_title_col index {rtc} exceeds variable count {}", mv.variables.len()),
-            })
-        })
-        .transpose()?;
+    let group_var = mv_var(mv, group_col, "group_col")?;
+    let resp_var = mv_var(mv, response_col, "response_col")?;
+    let row_title_var = mv_opt_var(mv, row_title_col, "row_title_col")?;
 
     let Some(sc) = subject_col else {
+        let bound_cols = [group_col, response_col];
         let mut active_groups = BTreeSet::new();
         let mut raw_by_group: BTreeMap<String, Vec<(usize, Cell, Option<String>)>> = BTreeMap::new();
         let mut skipped_unstack_cells = 0_usize;
 
         for r in 0..rows {
             let Some(gk) = mv_cell_level_token(group_var.cells.get(r)) else {
-                let skipped = count_mv_row_occupied(mv, [group_col, response_col], r);
-                if skipped > 0 {
-                    dropped_cells += skipped;
-                    schema_lossy = true;
-                    skipped_unstack_cells += skipped;
-                }
+                skipped_unstack_cells += acct.drop_row_occupied(mv, &bound_cols, r, 0);
                 continue;
             };
-            let raw_val = mv_cell_at(mv, response_col, r);
-            let cell = match parse_numeric_response_cell(&raw_val) {
-                ParsedNumericResponse::Valid(c) => c,
-                ParsedNumericResponse::Empty => Cell::empty(),
-                ParsedNumericResponse::InvalidNonNumericOrNonFinite => {
-                    let skipped = count_mv_row_occupied(mv, [group_col, response_col], r);
-                    dropped_cells += skipped.max(1);
-                    schema_lossy = true;
-                    skipped_bad_response += 1;
-                    continue;
-                }
+            let Some(cell) = acct.parse_response_cell(mv, response_col, &bound_cols, r) else {
+                continue;
             };
             let rt = row_title_var.and_then(|rtv| mv_cell_level_token(rtv.cells.get(r)));
             active_groups.insert(gk.clone());
-            preserved_header_cells += 1;
+            acct.preserved_header_cells += 1;
             raw_by_group.entry(gk).or_default().push((r, cell, rt));
         }
 
         if skipped_unstack_cells > 0 {
-            warnings.push(format!("Dropped {skipped_unstack_cells} cell(s) from rows with missing or excluded group labels"));
+            acct.warnings.push(format!("Dropped {skipped_unstack_cells} cell(s) from rows with missing or excluded group labels"));
         }
-        if skipped_bad_response > 0 {
-            warnings.push(format!(
-                "Skipped {skipped_bad_response} row(s) with non-numeric or non-finite (NaN/Inf) response values in `{}`",
-                resp_var.title
-            ));
-        }
+        acct.push_bad_response_warning(&resp_var.title);
         if active_groups.is_empty() {
             return Err(TransformError::InvalidInput { message: String::from("no group levels found to unstack into Column table") });
         }
@@ -1182,18 +1228,15 @@ fn prepare_column_pivot(
         return Ok(PreparedColumnPivot {
             group_titles,
             body: PreparedColumnBody::Unstacked { buckets, max_rows },
-            preserved_header_cells,
-            dropped_cells,
-            schema_lossy,
-            warnings,
+            preserved_header_cells: acct.preserved_header_cells,
+            dropped_cells: acct.dropped_cells,
+            schema_lossy: acct.schema_lossy,
+            warnings: acct.warnings,
         });
     };
 
     // Subject-matched Column pivot
-    let subj_var = mv
-        .variables
-        .get(sc)
-        .ok_or_else(|| TransformError::InvalidSpec { message: format!("subject_col index {sc} exceeds variable count {}", mv.variables.len()) })?;
+    let subj_var = mv_var(mv, sc, "subject_col")?;
     let bound_cols = [group_col, response_col, sc];
     let mut active_subjects = BTreeMap::new();
     let mut active_groups = BTreeMap::new();
@@ -1203,31 +1246,11 @@ fn prepare_column_pivot(
 
     for r in 0..rows {
         let (Some(sid), Some(gl)) = (mv_cell_level_token(subj_var.cells.get(r)), mv_cell_level_token(group_var.cells.get(r))) else {
-            let skipped = count_mv_row_occupied(mv, bound_cols, r);
-            if skipped > 0 {
-                dropped_cells += skipped;
-                schema_lossy = true;
-                skipped_missing_levels += skipped;
-            }
+            skipped_missing_levels += acct.drop_row_occupied(mv, &bound_cols, r, 0);
             continue;
         };
-        let raw_val = mv_cell_at(mv, response_col, r);
-        if legacy_subjects && raw_val.active_number().is_none() {
+        let Some((val, val_excl)) = acct.parse_subject_response(mv, response_col, &bound_cols, r, legacy_subjects) else {
             continue;
-        }
-        let (val, val_excl) = match parse_numeric_response_cell(&raw_val) {
-            ParsedNumericResponse::Valid(c) => match c.value {
-                CellValue::Number(v) => (v, c.excluded),
-                _ => continue,
-            },
-            ParsedNumericResponse::Empty => continue,
-            ParsedNumericResponse::InvalidNonNumericOrNonFinite => {
-                let skipped = count_mv_row_occupied(mv, bound_cols, r);
-                dropped_cells += skipped.max(1);
-                schema_lossy = true;
-                skipped_bad_response += 1;
-                continue;
-            }
         };
 
         if let Some(rtv) = row_title_var
@@ -1237,16 +1260,15 @@ fn prepare_column_pivot(
         }
         active_subjects.entry(sid.clone()).or_insert(r);
         active_groups.entry(gl.clone()).or_insert(r);
-        preserved_header_cells += 2;
+        acct.preserved_header_cells += 2;
         raw_buckets.entry((sid, gl)).or_default().push((r, val, val_excl));
     }
 
     if !legacy_subjects && skipped_missing_levels > 0 {
-        warnings.push(format!("Dropped {skipped_missing_levels} cell(s) from rows with missing or excluded subject/group labels"));
+        acct.warnings.push(format!("Dropped {skipped_missing_levels} cell(s) from rows with missing or excluded subject/group labels"));
     }
-    if !legacy_subjects && skipped_bad_response > 0 {
-        warnings
-            .push(format!("Skipped {skipped_bad_response} row(s) with non-numeric or non-finite (NaN/Inf) response values in `{}`", resp_var.title));
+    if !legacy_subjects {
+        acct.push_bad_response_warning(&resp_var.title);
     }
     if active_subjects.is_empty() || active_groups.is_empty() {
         return Err(TransformError::InvalidInput { message: String::from("no valid subject-group observations available for rearrangement") });
@@ -1302,19 +1324,19 @@ fn prepare_column_pivot(
     }
 
     if dup_cells > 0 {
-        warnings.push(format!("averaged duplicate observations in {dup_cells} subject x group cell(s) during rearrangement"));
+        acct.warnings.push(format!("averaged duplicate observations in {dup_cells} subject x group cell(s) during rearrangement"));
     }
     if !legacy_subjects && incomplete_subjects > 0 {
-        warnings.push(format!("{incomplete_subjects} subject(s) have incomplete blocks across groups; missing cells left empty"));
+        acct.warnings.push(format!("{incomplete_subjects} subject(s) have incomplete blocks across groups; missing cells left empty"));
     }
 
     Ok(PreparedColumnPivot {
         group_titles,
         body: PreparedColumnBody::Matched { subject_titles, averaged_cells },
-        preserved_header_cells,
-        dropped_cells,
-        schema_lossy,
-        warnings,
+        preserved_header_cells: acct.preserved_header_cells,
+        dropped_cells: acct.dropped_cells,
+        schema_lossy: acct.schema_lossy,
+        warnings: acct.warnings,
     })
 }
 
@@ -1454,75 +1476,41 @@ fn prepare_grouped_subject_pivot(
     let rows = mv_row_count(mv);
     let bound_cols = [row_factor_col, col_factor_col, response_col, subj_col];
 
-    let mut dropped_cells = 0_usize;
-    let mut preserved_header_cells = 0_usize;
-    let mut schema_lossy = false;
-    let mut warnings = Vec::new();
+    let mut acct = PivotAccounting::default();
     let mut skipped_missing_factors = 0_usize;
-    let mut skipped_bad_response = 0_usize;
 
     let mut active_rows = BTreeMap::new();
     let mut active_cols = BTreeMap::new();
     let mut active_subjects = BTreeMap::new();
     let mut raw_buckets: SubjectObsMap<(String, String, String)> = BTreeMap::new();
 
-    let subj_var = mv
-        .variables
-        .get(subj_col)
-        .ok_or_else(|| TransformError::InvalidSpec { message: format!("subj_col index {subj_col} exceeds variable count {}", mv.variables.len()) })?;
-    let row_var = mv.variables.get(row_factor_col).ok_or_else(|| TransformError::InvalidSpec {
-        message: format!("row_factor_col index {row_factor_col} exceeds variable count {}", mv.variables.len()),
-    })?;
-    let col_var = mv.variables.get(col_factor_col).ok_or_else(|| TransformError::InvalidSpec {
-        message: format!("col_factor_col index {col_factor_col} exceeds variable count {}", mv.variables.len()),
-    })?;
-    let resp_var = mv.variables.get(response_col).ok_or_else(|| TransformError::InvalidSpec {
-        message: format!("response_col index {response_col} exceeds variable count {}", mv.variables.len()),
-    })?;
+    let subj_var = mv_var(mv, subj_col, "subj_col")?;
+    let row_var = mv_var(mv, row_factor_col, "row_factor_col")?;
+    let col_var = mv_var(mv, col_factor_col, "col_factor_col")?;
+    let resp_var = mv_var(mv, response_col, "response_col")?;
 
     for r in 0..rows {
         let (Some(sid), Some(rl), Some(cl)) =
             (mv_cell_level_token(subj_var.cells.get(r)), mv_cell_level_token(row_var.cells.get(r)), mv_cell_level_token(col_var.cells.get(r)))
         else {
-            let skipped = count_mv_row_occupied(mv, bound_cols, r);
-            if skipped > 0 {
-                dropped_cells += skipped;
-                schema_lossy = true;
-                skipped_missing_factors += skipped;
-            }
+            skipped_missing_factors += acct.drop_row_occupied(mv, &bound_cols, r, 0);
             continue;
         };
-        let raw_val = mv_cell_at(mv, response_col, r);
-        if legacy_subjects && raw_val.active_number().is_none() {
+        let Some((val, val_excl)) = acct.parse_subject_response(mv, response_col, &bound_cols, r, legacy_subjects) else {
             continue;
-        }
-        let (val, val_excl) = match parse_numeric_response_cell(&raw_val) {
-            ParsedNumericResponse::Valid(c) => match c.value {
-                CellValue::Number(v) => (v, c.excluded),
-                _ => continue,
-            },
-            ParsedNumericResponse::Empty => continue,
-            ParsedNumericResponse::InvalidNonNumericOrNonFinite => {
-                let skipped = count_mv_row_occupied(mv, bound_cols, r);
-                dropped_cells += skipped.max(1);
-                schema_lossy = true;
-                skipped_bad_response += 1;
-                continue;
-            }
         };
         active_rows.entry(rl.clone()).or_insert(r);
         active_cols.entry(cl.clone()).or_insert(r);
         active_subjects.entry(sid.clone()).or_insert(r);
-        preserved_header_cells += 3;
+        acct.preserved_header_cells += 3;
         raw_buckets.entry((rl, cl, sid)).or_default().push((r, val, val_excl));
     }
 
     if !legacy_subjects && skipped_missing_factors > 0 {
-        warnings.push(format!("Dropped {skipped_missing_factors} cell(s) from rows with missing or excluded factor/subject labels"));
+        acct.warnings.push(format!("Dropped {skipped_missing_factors} cell(s) from rows with missing or excluded factor/subject labels"));
     }
-    if !legacy_subjects && skipped_bad_response > 0 {
-        warnings
-            .push(format!("Skipped {skipped_bad_response} row(s) with non-numeric or non-finite (NaN/Inf) response values in `{}`", resp_var.title));
+    if !legacy_subjects {
+        acct.push_bad_response_warning(&resp_var.title);
     }
     if active_rows.is_empty() || active_cols.is_empty() || active_subjects.is_empty() {
         return Err(TransformError::InvalidInput { message: String::from("no valid grouped subject observations available for rearrangement") });
@@ -1576,10 +1564,10 @@ fn prepare_grouped_subject_pivot(
         }
     }
     if dup_cells > 0 {
-        warnings.push(format!("averaged duplicate observations in {dup_cells} row x column x subject cell(s) during rearrangement"));
+        acct.warnings.push(format!("averaged duplicate observations in {dup_cells} row x column x subject cell(s) during rearrangement"));
     }
     if !legacy_subjects && missing_slots > 0 {
-        warnings.push(format!("Incomplete subject blocks across {missing_slots} row x column x subject cell(s); missing slots left empty"));
+        acct.warnings.push(format!("Incomplete subject blocks across {missing_slots} row x column x subject cell(s); missing slots left empty"));
     }
 
     Ok(PreparedGroupedPivot {
@@ -1591,10 +1579,10 @@ fn prepare_grouped_subject_pivot(
         subcolumn_titles,
         max_reps,
         cells: PreparedGroupedCells::SubjectMatched(averaged),
-        preserved_header_cells,
-        dropped_cells,
-        schema_lossy,
-        warnings,
+        preserved_header_cells: acct.preserved_header_cells,
+        dropped_cells: acct.dropped_cells,
+        schema_lossy: acct.schema_lossy,
+        warnings: acct.warnings,
     })
 }
 
@@ -1607,123 +1595,51 @@ fn prepare_grouped_replicate_pivot(
     options: &MvPivotOptions,
 ) -> Result<PreparedGroupedPivot, TransformError> {
     let rows = mv_row_count(mv);
-    let mut bound_cols = vec![row_factor_col, col_factor_col, response_col];
-    if let Some(rc) = rep_col {
-        bound_cols.push(rc);
-    }
-    let mut dropped_cells = 0_usize;
-    let mut preserved_header_cells = 0_usize;
-    let mut schema_lossy = false;
-    let mut warnings = Vec::new();
-    let mut skipped_missing_factors = 0_usize;
-    let mut skipped_bad_response = 0_usize;
-    let row_var = mv.variables.get(row_factor_col).ok_or_else(|| TransformError::InvalidSpec {
-        message: format!("row_factor_col index {row_factor_col} exceeds variable count {}", mv.variables.len()),
-    })?;
-    let col_var = mv.variables.get(col_factor_col).ok_or_else(|| TransformError::InvalidSpec {
-        message: format!("col_factor_col index {col_factor_col} exceeds variable count {}", mv.variables.len()),
-    })?;
-    let resp_var = mv.variables.get(response_col).ok_or_else(|| TransformError::InvalidSpec {
-        message: format!("response_col index {response_col} exceeds variable count {}", mv.variables.len()),
-    })?;
-    let rep_var = rep_col
-        .map(|rc| {
-            mv.variables
-                .get(rc)
-                .ok_or_else(|| TransformError::InvalidSpec { message: format!("rep_col index {rc} exceeds variable count {}", mv.variables.len()) })
-        })
-        .transpose()?;
-    let rep_is_cat = rep_var.is_some_and(is_categorical_or_text_replicate);
+    let bound_cols: Vec<usize> = [Some(row_factor_col), Some(col_factor_col), Some(response_col), rep_col].into_iter().flatten().collect();
+    let row_var = mv_var(mv, row_factor_col, "row_factor_col")?;
+    let col_var = mv_var(mv, col_factor_col, "col_factor_col")?;
+    let resp_var = mv_var(mv, response_col, "response_col")?;
+    let rep_var = mv_opt_var(mv, rep_col, "rep_col")?;
 
     struct RawGroupedObs {
         old_r: usize,
         row_tok: String,
         col_tok: String,
-        rep_tok: Option<String>,
-        rep_num: Option<f64>,
+        rep: ExtractedReplicate,
         cell: Cell,
     }
 
     let mut active_rows = BTreeSet::new();
     let mut active_cols = BTreeSet::new();
-    let mut active_cat_reps = BTreeSet::new();
     let mut raw_obs = Vec::new();
-    let mut skipped_bad_cat_rep = 0_usize;
-    let mut bad_num_rep = 0_usize;
+    let mut acct = PivotAccounting::default();
+    let mut rep_ext = ReplicateExtractor::new(rep_var);
+    let mut skipped_missing_factors = 0_usize;
 
     for r in 0..rows {
         let (Some(rl), Some(cl)) = (mv_cell_level_token(row_var.cells.get(r)), mv_cell_level_token(col_var.cells.get(r))) else {
-            let skipped = count_mv_row_occupied(mv, bound_cols.iter().copied(), r);
-            if skipped > 0 {
-                dropped_cells += skipped;
-                schema_lossy = true;
-                skipped_missing_factors += skipped;
-            }
+            skipped_missing_factors += acct.drop_row_occupied(mv, &bound_cols, r, 0);
             continue;
         };
 
-        let raw_val = mv_cell_at(mv, response_col, r);
-        let cell = match parse_numeric_response_cell(&raw_val) {
-            ParsedNumericResponse::Valid(c) => c,
-            ParsedNumericResponse::Empty => Cell::empty(),
-            ParsedNumericResponse::InvalidNonNumericOrNonFinite => {
-                let skipped = count_mv_row_occupied(mv, bound_cols.iter().copied(), r);
-                dropped_cells += skipped.max(1);
-                schema_lossy = true;
-                skipped_bad_response += 1;
-                continue;
-            }
+        let Some(cell) = acct.parse_response_cell(mv, response_col, &bound_cols, r) else {
+            continue;
         };
-
-        let mut rep_tok = None;
-        let mut rep_num = None;
-        if let Some(rv) = rep_var {
-            let rep_cell = rv.cells.get(r);
-            if rep_is_cat {
-                let Some(rt) = mv_cell_level_token(rep_cell) else {
-                    let skipped = count_mv_row_occupied(mv, bound_cols.iter().copied(), r);
-                    if skipped > 0 {
-                        dropped_cells += skipped;
-                        schema_lossy = true;
-                        skipped_bad_cat_rep += 1;
-                    }
-                    continue;
-                };
-                active_cat_reps.insert(rt.clone());
-                rep_tok = Some(rt);
-                preserved_header_cells += 1;
-            } else {
-                let num_rep = rep_cell.and_then(Cell::active_number);
-                if let Some(rv) = num_rep {
-                    rep_num = Some(normalize_zero(rv));
-                    preserved_header_cells += 1;
-                } else if rep_cell.is_some_and(is_occupied) {
-                    dropped_cells += 1;
-                    schema_lossy = true;
-                    bad_num_rep += 1;
-                }
-            }
-        }
+        let Some(rep) = rep_ext.extract(mv, &bound_cols, r, &mut acct) else {
+            continue;
+        };
 
         active_rows.insert(rl.clone());
         active_cols.insert(cl.clone());
-        preserved_header_cells += 2;
-        raw_obs.push(RawGroupedObs { old_r: r, row_tok: rl, col_tok: cl, rep_tok, rep_num, cell });
+        acct.preserved_header_cells += 2;
+        raw_obs.push(RawGroupedObs { old_r: r, row_tok: rl, col_tok: cl, rep, cell });
     }
 
     if skipped_missing_factors > 0 {
-        warnings.push(format!("Dropped {skipped_missing_factors} cell(s) from rows with missing or excluded factor levels"));
+        acct.warnings.push(format!("Dropped {skipped_missing_factors} cell(s) from rows with missing or excluded factor levels"));
     }
-    if skipped_bad_response > 0 {
-        warnings
-            .push(format!("Skipped {skipped_bad_response} row(s) with non-numeric or non-finite (NaN/Inf) response values in `{}`", resp_var.title));
-    }
-    if skipped_bad_cat_rep > 0 {
-        warnings.push(format!("Skipped {skipped_bad_cat_rep} row(s) with missing or excluded replicate labels"));
-    }
-    if bad_num_rep > 0 {
-        warnings.push(String::from("Non-numeric or excluded replicate values cannot be mapped to explicit replicate slots and were ignored"));
-    }
+    acct.push_bad_response_warning(&resp_var.title);
+    rep_ext.push_extract_warnings(&mut acct.warnings);
 
     if active_rows.is_empty() || active_cols.is_empty() {
         return Err(TransformError::InvalidInput { message: String::from("no factor levels found to build Grouped table") });
@@ -1734,47 +1650,24 @@ fn prepare_grouped_replicate_pivot(
     let row_idx_by_tok: BTreeMap<&str, usize> = ordered_rows.iter().enumerate().map(|(i, s)| (s.as_str(), i)).collect();
     let col_idx_by_tok: BTreeMap<&str, usize> = ordered_cols.iter().enumerate().map(|(i, s)| (s.as_str(), i)).collect();
 
-    let ordered_cat_reps = match rep_var {
-        Some(rv) if rep_is_cat => ordered_active_levels(rv, &active_cat_reps),
-        _ => Vec::new(),
-    };
-    let cat_rep_idx_by_tok: BTreeMap<&str, usize> = ordered_cat_reps.iter().enumerate().map(|(i, s)| (s.as_str(), i)).collect();
-
-    let mut buckets: RepBucketMap<Cell> = BTreeMap::new();
-    for obs in raw_obs {
-        let (Some(&ri), Some(&ci)) = (row_idx_by_tok.get(obs.row_tok.as_str()), col_idx_by_tok.get(obs.col_tok.as_str())) else {
-            continue;
-        };
-        let key_opt = if let Some(rt) = obs.rep_tok {
-            cat_rep_idx_by_tok.get(rt.as_str()).copied().map(ReplicateSlotKey::Categorical)
-        } else {
-            obs.rep_num.map(ReplicateSlotKey::Numeric)
-        };
-        buckets.entry((ri, ci)).or_default().push((key_opt, obs.old_r, obs.cell));
-    }
-
-    let use_num_mapper = rep_col.is_some() && !rep_is_cat;
-    let (assigned_buckets, mut max_reps, rep_collisions, unbalanced_cells) = slot_buckets(buckets, use_num_mapper)?;
-    if rep_is_cat {
-        max_reps = max_reps.max(ordered_cat_reps.len());
-    }
-    if rep_collisions > 0 {
-        warnings.push(format!("{rep_collisions} duplicate replicate slot collision(s) moved to separate overflow subcolumns"));
-    }
-    if unbalanced_cells > 0 {
-        warnings.push(format!("Unbalanced replicate counts across {unbalanced_cells} row x column cell(s); missing replicate slots left empty"));
-    }
-
     validate_rows(ordered_rows.len())?;
     validate_data_sets(ordered_cols.len())?;
-    validate_subcolumns(max_reps)?;
+
+    let (assigned_buckets, max_reps, subcolumn_titles) = rep_ext.slot_observations(
+        raw_obs.into_iter().filter_map(|obs| {
+            let &ri = row_idx_by_tok.get(obs.row_tok.as_str())?;
+            let &ci = col_idx_by_tok.get(obs.col_tok.as_str())?;
+            Some((ri, ci, obs.old_r, obs.rep, obs.cell))
+        }),
+        "row x column",
+        &mut acct.warnings,
+    )?;
 
     let row_numeric_spacing = parse_numeric_row_spacing(&ordered_rows);
     let row_titles: Vec<String> =
         ordered_rows.iter().map(|lvl| format_level_label(&row_var.title, lvl, options.include_variable_name_prefixes)).collect();
     let col_titles: Vec<String> =
         ordered_cols.iter().map(|lvl| format_level_label(&col_var.title, lvl, options.include_variable_name_prefixes)).collect();
-    let subcolumn_titles = if rep_is_cat { build_padded_subcolumn_titles(&ordered_cat_reps, max_reps) } else { Vec::new() };
     validate_title_slice(&row_titles)?;
     validate_title_slice(&col_titles)?;
     validate_title_slice(&subcolumn_titles)?;
@@ -1789,10 +1682,10 @@ fn prepare_grouped_replicate_pivot(
         subcolumn_titles,
         max_reps,
         cells: PreparedGroupedCells::Slotted(assigned_buckets),
-        preserved_header_cells,
-        dropped_cells,
-        schema_lossy,
-        warnings,
+        preserved_header_cells: acct.preserved_header_cells,
+        dropped_cells: acct.dropped_cells,
+        schema_lossy: acct.schema_lossy,
+        warnings: acct.warnings,
     })
 }
 
@@ -1929,18 +1822,12 @@ fn prepare_contingency_pivot(
     let mut active_rows = BTreeSet::new();
     let mut active_cols = BTreeSet::new();
     let mut raw_obs = Vec::new();
-    let mut dropped_cells = 0_usize;
-    let mut schema_lossy = false;
-    let mut warnings = Vec::new();
+    let mut acct = PivotAccounting::default();
     let mut skipped_missing = 0_usize;
     let mut skipped_non_numeric = 0_usize;
 
-    let row_var = mv.variables.get(row_factor_col).ok_or_else(|| TransformError::InvalidSpec {
-        message: format!("row_factor_col index {row_factor_col} exceeds variable count {}", mv.variables.len()),
-    })?;
-    let col_var = mv.variables.get(col_factor_col).ok_or_else(|| TransformError::InvalidSpec {
-        message: format!("col_factor_col index {col_factor_col} exceeds variable count {}", mv.variables.len()),
-    })?;
+    let row_var = mv_var(mv, row_factor_col, "row_factor_col")?;
+    let col_var = mv_var(mv, col_factor_col, "col_factor_col")?;
 
     for r in 0..rows {
         let row_active = mv_cell_level_token(row_var.cells.get(r));
@@ -1956,27 +1843,20 @@ fn prepare_contingency_pivot(
                 raw_obs.push(RawContObs { old_r: r, row_tok: rk, col_tok: ck, count: cnt });
             }
             (_, _, ParsedCountCell::NonNumericOrNonFinite) => {
-                let skipped = count_mv_row_occupied(mv, bound_cols.iter().copied(), r);
-                dropped_cells += skipped.max(1);
-                schema_lossy = true;
+                let _ = acct.drop_row_occupied(mv, &bound_cols, r, 1);
                 skipped_non_numeric += 1;
             }
             _ => {
-                let skipped = count_mv_row_occupied(mv, bound_cols.iter().copied(), r);
-                if skipped > 0 {
-                    dropped_cells += skipped;
-                    schema_lossy = true;
-                    skipped_missing += skipped;
-                }
+                skipped_missing += acct.drop_row_occupied(mv, &bound_cols, r, 0);
             }
         }
     }
 
     if skipped_missing > 0 {
-        warnings.push(format!("Dropped {skipped_missing} cell(s) from rows with missing or excluded factor/count values"));
+        acct.warnings.push(format!("Dropped {skipped_missing} cell(s) from rows with missing or excluded factor/count values"));
     }
     if skipped_non_numeric > 0 {
-        warnings.push(format!("Skipped {skipped_non_numeric} row(s) with non-numeric or non-finite (NaN/Inf) count values"));
+        acct.warnings.push(format!("Skipped {skipped_non_numeric} row(s) with non-numeric or non-finite (NaN/Inf) count values"));
     }
     if active_rows.is_empty() || active_cols.is_empty() {
         return Err(TransformError::InvalidInput {
@@ -2015,7 +1895,7 @@ fn prepare_contingency_pivot(
     validate_cell_budget(row_titles.len(), col_titles.len(), 1, 0, "MultipleVariables Contingency crosstab")?;
 
     let preserved_cells = row_titles.len().saturating_mul(col_titles.len());
-    warnings.push(String::from("Cross-tabulated categorical MultipleVariables factors into Contingency counts"));
+    acct.warnings.push(String::from("Cross-tabulated categorical MultipleVariables factors into Contingency counts"));
 
     Ok(PreparedContingencyPivot {
         row_factor_title: non_empty_or(&row_var.title, "Outcome / Exposure"),
@@ -2025,9 +1905,9 @@ fn prepare_contingency_pivot(
         counts,
         source_coords,
         preserved_cells,
-        dropped_cells,
-        schema_lossy,
-        warnings,
+        dropped_cells: acct.dropped_cells,
+        schema_lossy: acct.schema_lossy,
+        warnings: acct.warnings,
     })
 }
 
