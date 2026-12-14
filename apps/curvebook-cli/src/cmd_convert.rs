@@ -12,7 +12,7 @@ use curvebook_engine::services::{
 pub use curvebook_engine::services::{LoadedProject, is_unpacked_project_path, pdf_version_str};
 pub(crate) use curvebook_engine::services::{MAX_RASTER_DPI, MIN_RASTER_DPI};
 use curvebook_engine::{ExternalPathPolicy, WriteGuardContext, WriteTargetKind};
-use curvebook_format::registry::{DESC_PRISM, ExportOptions, ExportSource, FormatRegistry};
+use curvebook_format::registry::{DESC_PRISM, FormatRegistry};
 use curvebook_format::{XlsxImportOptions, export_prism_bytes, export_pzfx_bytes};
 use curvebook_pdf::PdfVersion;
 use curvebook_render::TiffCompression;
@@ -268,16 +268,7 @@ pub fn parse_pdf_version(raw: &str) -> Result<PdfVersion, CliError> {
 
 /// Read and validate TrueType SFNT bytes from `path`.
 pub fn load_validated_ttf_font(path: &Path) -> Result<Vec<u8>, CliError> {
-    services::load_validated_ttf_font_bytes(path).map_err(|err| match err.code {
-        ErrorCode::ResourceLimit => CliError::from(err),
-        ErrorCode::IoError => CliError::Runtime(format!("failed to read TrueType font `{}`: {}", path.display(), err.message())),
-        _ => CliError::Runtime(err.message().to_owned()),
-    })
-}
-
-/// Compute total file byte size inside an unpacked directory tree.
-pub fn dir_size_bytes(root: &Path) -> Result<usize, CliError> {
-    services::dir_size_bytes(root).map_err(|err| CliError::Runtime(err.message().to_owned()))
+    services::load_validated_ttf_font_bytes(path).map_err(|err| CliError::with_context(err, &format!("TrueType font `{}`", path.display())))
 }
 
 fn export_format_from_descriptor_id(id: &str) -> Option<ExportFormat> {
@@ -358,7 +349,8 @@ fn map_project_load_error(path: &Path, err: EngineError) -> CliError {
         return CliError::Usage(err.message().to_owned());
     }
     if err.code == ErrorCode::IoError || (err.code == ErrorCode::BadInput && err.message().starts_with("invalid file ")) {
-        return CliError::Runtime(format!("failed to read `{}`: {}", path.display(), err.message()));
+        // Keep the code: a directory or FIFO named like an archive is `bad_input`, not a retryable I/O error.
+        return CliError::with_context(err, &format!("failed to read `{}`", path.display()));
     }
     CliError::from(err)
 }
@@ -414,25 +406,28 @@ pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &Extern
 
         if matches!(req.format, ExportFormat::CurveBook | ExportFormat::CurveBookDir | ExportFormat::Cbtemplate) {
             let out_str = req.out_path.to_string_lossy();
+            // An explicit `--format curvebook.d` gets the same target rule as path detection: a `.curvebook.d`
+            // suffix or an existing unpacked project, never an arbitrary directory whose own `manifest.json`
+            // would be replaced (`CB-1129`).
+            if req.format == ExportFormat::CurveBookDir && !has_unpacked_dir_suffix(req.out_path) && !policy.is_unpacked_project_dir(&out_str)? {
+                return Err(CliError::Usage(format!(
+                    "unpacked project output `{}` must end in `.curvebook.d` or be an existing unpacked CurveBook project",
+                    req.out_path.display()
+                )));
+            }
             let bytes_written = match req.format {
                 ExportFormat::CurveBookDir => match policy {
                     ExternalPathPolicy::Workdir(guard) => {
                         let dir = guard.create_dir_all_and_open(&out_str).map_err(CliError::from)?;
                         policy.guard_unpacked_project_write_in(&dir, &out_str, &WriteGuardContext::default())?;
-                        curvebook_format::save_project_unpacked_dir_in(req.doc, &dir)?;
-                        dir.dir_size_bytes().map_err(CliError::from)?
+                        // The writer reports its own entries' bytes: re-walking a directory that may hold `.git`
+                        // or user files could fail an export that already committed (`CB-1116`).
+                        curvebook_format::save_project_unpacked_dir_in(req.doc, &dir)?
                     }
                     ExternalPathPolicy::RejectExternal => {
                         return Err(CliError::PathEscape(format!("external filesystem path `{out_str}` is disabled by path policy")));
                     }
-                    ExternalPathPolicy::Unconstrained => {
-                        let registry = FormatRegistry::default_registry();
-                        let exporter = registry
-                            .exporter_by_format(req.format.as_str())
-                            .ok_or_else(|| CliError::Runtime(format!("missing `{}` exporter in FormatRegistry", req.format.as_str())))?;
-                        exporter.export_path(ExportSource::Document(req.doc), req.out_path, &ExportOptions::default())?;
-                        dir_size_bytes(req.out_path)?
-                    }
+                    ExternalPathPolicy::Unconstrained => curvebook_format::save_project_unpacked_dir(req.doc, req.out_path)?,
                 },
                 ExportFormat::CurveBook => {
                     let bytes = curvebook_format::save_project_bytes(req.doc)?;
@@ -612,62 +607,52 @@ fn parse_export_or_convert_args(args: &[String], cmd_name: &str) -> Result<Conve
     let mut ttf_font = None;
     let mut experimental = false;
     let mut json = false;
-    let mut idx = 0;
+    let mut cursor = crate::FlagCursor::new(args);
 
-    while idx < args.len() {
-        let Some(arg) = args.get(idx) else {
-            break;
-        };
-        if arg == "--json" {
+    while let Some(arg) = cursor.peek() {
+        if cursor.take_bool("--json") {
             json = true;
-            idx += 1;
-        } else if arg == "--experimental" {
+        } else if cursor.take_bool("--experimental") {
             experimental = true;
-            idx += 1;
-        } else if arg == "--xlsx-fill-merged" {
+        } else if cursor.take_bool("--xlsx-fill-merged") {
             xlsx_fill_merged = true;
-            idx += 1;
-        } else if arg == "--xlsx-extract-preamble" {
+        } else if cursor.take_bool("--xlsx-extract-preamble") {
             xlsx_extract_preamble = true;
-            idx += 1;
-        } else if arg == "--xlsx-no-header" {
+        } else if cursor.take_bool("--xlsx-no-header") {
             xlsx_no_header = true;
-            idx += 1;
-        } else if let Some(val) = consume_flag_opt(args, &mut idx, "--out", "--out requires an output file path")? {
-            explicit_out = Some(val);
-        } else if let Some(val) = consume_flag_opt(args, &mut idx, "-o", "-o requires an output file path")? {
-            explicit_out = Some(val);
-        } else if let Some(val) = consume_flag_opt(args, &mut idx, "--format", "--format requires an export format name")? {
-            format = Some(parse_export_format(&val)?);
-        } else if let Some(val) = consume_flag_opt(args, &mut idx, "--sheet", "--sheet requires a sheet ID or title")? {
-            sheet = Some(val);
-        } else if let Some(val) = consume_flag_opt(args, &mut idx, "--xlsx-sheets", "--xlsx-sheets requires comma-separated worksheet names")? {
+        } else if let Some(val) = cursor.take_value("--out", "--out requires an output file path")? {
+            explicit_out = Some(val.to_owned());
+        } else if let Some(val) = cursor.take_value("-o", "-o requires an output file path")? {
+            explicit_out = Some(val.to_owned());
+        } else if let Some(val) = cursor.take_value("--format", "--format requires an export format name")? {
+            format = Some(parse_export_format(val)?);
+        } else if let Some(val) = cursor.take_value("--sheet", "--sheet requires a sheet ID or title")? {
+            sheet = Some(val.to_owned());
+        } else if let Some(val) = cursor.take_value("--xlsx-sheets", "--xlsx-sheets requires comma-separated worksheet names")? {
             let parsed_names: Vec<String> = val.split(',').map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect();
             if parsed_names.is_empty() {
                 return Err(CliError::Usage(String::from("--xlsx-sheets requires at least one non-empty sheet name")));
             }
             xlsx_sheets = Some(parsed_names);
-        } else if let Some(val) = consume_flag_opt(args, &mut idx, "--xlsx-range", "--xlsx-range requires an A1 range such as B4:M11")? {
+        } else if let Some(val) = cursor.take_value("--xlsx-range", "--xlsx-range requires an A1 range such as B4:M11")? {
             let trimmed = val.trim();
             if trimmed.is_empty() {
                 return Err(CliError::Usage(String::from("--xlsx-range requires a non-empty A1 range")));
             }
             xlsx_range = Some(trimmed.to_owned());
-        } else if let Some(val) = consume_flag_opt(args, &mut idx, "--xlsx-skip-rows", "--xlsx-skip-rows requires a non-negative integer")? {
+        } else if let Some(val) = cursor.take_value("--xlsx-skip-rows", "--xlsx-skip-rows requires a non-negative integer")? {
             let n = val
                 .trim()
                 .parse::<usize>()
                 .map_err(|_| CliError::Usage(format!("invalid --xlsx-skip-rows `{val}` (expected a non-negative integer)")))?;
             xlsx_skip_rows = Some(n);
-        } else if let Some(val) =
-            consume_flag_opt(args, &mut idx, "--xlsx-split-by-column", "--xlsx-split-by-column requires a zero-based column index")?
-        {
+        } else if let Some(val) = cursor.take_value("--xlsx-split-by-column", "--xlsx-split-by-column requires a zero-based column index")? {
             let col = val
                 .trim()
                 .parse::<usize>()
                 .map_err(|_| CliError::Usage(format!("invalid --xlsx-split-by-column `{val}` (expected a non-negative integer)")))?;
             xlsx_split_by_column = Some(col);
-        } else if let Some(val) = consume_flag_opt(args, &mut idx, "--xlsx-row-match", "--xlsx-row-match requires `<col>=<value>`")? {
+        } else if let Some(val) = cursor.take_value("--xlsx-row-match", "--xlsx-row-match requires `<col>=<value>`")? {
             let Some((col_raw, eq_raw)) = val.split_once('=') else {
                 return Err(CliError::Usage(format!("invalid --xlsx-row-match `{val}` (expected `<col>=<value>`)")));
             };
@@ -676,20 +661,19 @@ fn parse_export_or_convert_args(args: &[String], cmd_name: &str) -> Result<Conve
                 .parse::<usize>()
                 .map_err(|_| CliError::Usage(format!("invalid --xlsx-row-match column `{col_raw}` (expected a non-negative integer)")))?;
             xlsx_row_match = Some(ColumnEqualsFilter::new(column, eq_raw.trim()));
-        } else if let Some(val) = consume_flag_opt(args, &mut idx, "--dpi", "--dpi requires an integer in 18..=2400")? {
-            dpi = Some(parse_dpi_value(&val)?);
-        } else if let Some(val) = consume_flag_opt(args, &mut idx, "--pdf-version", "--pdf-version requires `1.4` or `1.7`")? {
-            pdf_version = parse_pdf_version(&val)?;
-        } else if let Some(val) = consume_flag_opt(args, &mut idx, "--ttf-font", "--ttf-font requires a TrueType font file path")? {
+        } else if let Some(val) = cursor.take_value("--dpi", "--dpi requires an integer in 18..=2400")? {
+            dpi = Some(parse_dpi_value(val)?);
+        } else if let Some(val) = cursor.take_value("--pdf-version", "--pdf-version requires `1.4` or `1.7`")? {
+            pdf_version = parse_pdf_version(val)?;
+        } else if let Some(val) = cursor.take_value("--ttf-font", "--ttf-font requires a TrueType font file path")? {
             if val.trim().is_empty() {
                 return Err(CliError::Usage(String::from("--ttf-font requires a non-empty font file path")));
             }
-            ttf_font = Some(val);
+            ttf_font = Some(val.to_owned());
         } else if arg.starts_with('-') {
             return Err(CliError::Usage(format!("unknown flag `{arg}` for `{cmd_name}`")));
-        } else {
-            positionals.push(arg.clone());
-            idx += 1;
+        } else if let Some(pos) = cursor.next_arg() {
+            positionals.push(pos.to_owned());
         }
     }
 
@@ -740,23 +724,6 @@ fn resolve_io_positionals(positionals: &mut Vec<String>, explicit_out: Option<St
         return Err(CliError::Usage(String::from("missing <in> argument")));
     };
     Ok((input_path, output_path))
-}
-
-fn consume_flag_opt(args: &[String], idx: &mut usize, flag: &str, missing_msg: &str) -> Result<Option<String>, CliError> {
-    let Some(arg) = args.get(*idx) else {
-        return Ok(None);
-    };
-    if arg == flag {
-        *idx += 1;
-        let val = args.get(*idx).ok_or_else(|| CliError::Usage(String::from(missing_msg)))?;
-        *idx += 1;
-        return Ok(Some(val.clone()));
-    }
-    if let Some(rest) = arg.strip_prefix(flag).and_then(|s| s.strip_prefix('=')) {
-        *idx += 1;
-        return Ok(Some(rest.to_owned()));
-    }
-    Ok(None)
 }
 
 fn parse_dpi_value(raw: &str) -> Result<u16, CliError> {

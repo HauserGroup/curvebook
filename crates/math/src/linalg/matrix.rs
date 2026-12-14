@@ -330,21 +330,7 @@ impl DenseMatrix {
     /// Frobenius norm `sqrt(sum_{r, c} A[r, c]^2)`.
     #[must_use]
     pub fn frobenius_norm(&self) -> f64 {
-        let mut scale = 0.0_f64;
-        for &v in &self.data {
-            scale = scale.max(v.abs());
-        }
-        if scale == 0.0 || !scale.is_finite() {
-            return scale;
-        }
-        let subnormal_scale = scale < f64::MIN_POSITIVE;
-        let inv = if subnormal_scale { 0.0 } else { 1.0 / scale };
-        let mut acc = NeumaierSum::new();
-        for &v in &self.data {
-            let u = if subnormal_scale { v / scale } else { v * inv };
-            acc.add(u * u);
-        }
-        scale * acc.total().max(0.0).sqrt()
+        slice_norm2(&self.data)
     }
 
     /// Maximum element magnitude `max_{r, c} |A[r, c]|` (`0.0` if empty).
@@ -352,6 +338,26 @@ impl DenseMatrix {
     pub(crate) fn max_abs(&self) -> f64 {
         self.data.iter().fold(0.0_f64, |acc, &v| acc.max(v.abs()))
     }
+}
+
+/// Overflow- and subnormal-safe Euclidean 2-norm `sqrt(sum_i v[i]^2)` of a slice.
+#[must_use]
+pub(crate) fn slice_norm2(v: &[f64]) -> f64 {
+    let mut scale = 0.0_f64;
+    for &x in v {
+        scale = scale.max(x.abs());
+    }
+    if scale == 0.0 || !scale.is_finite() {
+        return scale;
+    }
+    let subnormal_scale = scale < f64::MIN_POSITIVE;
+    let inv = if subnormal_scale { 0.0 } else { 1.0 / scale };
+    let mut acc = NeumaierSum::new();
+    for &x in v {
+        let u = if subnormal_scale { x / scale } else { x * inv };
+        acc.add(u * u);
+    }
+    scale * acc.total().max(0.0).sqrt()
 }
 
 /// Power-of-two exponent `exp` for exact matrix scaling (`A * 2^{-exp}`) when entries sit outside

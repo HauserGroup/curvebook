@@ -4,19 +4,22 @@ use curvebook_math::SafeClamp;
 pub mod fraction_of_total;
 pub mod math;
 pub mod normalize_baseline;
-pub mod reshape_select;
+pub mod prune;
 pub mod row_stats;
+pub mod select;
+pub mod transpose;
 
 pub use fraction_of_total::{clopper_pearson_ci, execute_fraction_of_total, wilson_score_ci};
 pub use math::{MathTransformOp, MathTransformOptions, execute_math_op, execute_math_transform, execute_math_transform_with_options};
 pub use normalize_baseline::{
     BaselineKind, execute_normalize, execute_remove_baseline, execute_remove_baseline_kind, execute_remove_baseline_with_options,
 };
-pub use reshape_select::{
-    PruneMethod, SelectRearrangeOptions, SelectRule, execute_prune, execute_select, execute_select_and_rearrange, execute_select_with_derived,
-    execute_transpose, preview_select_and_rearrange,
-};
+pub use prune::{PruneMethod, execute_prune};
 pub use row_stats::{execute_row_statistics, quantile_type6_sorted};
+pub use select::{
+    SelectRearrangeOptions, SelectRule, execute_select, execute_select_and_rearrange, execute_select_with_derived, preview_select_and_rearrange,
+};
+pub use transpose::execute_transpose;
 
 pub use curvebook_doc::enforce_summary_mode_matrix;
 use curvebook_doc::error::MAX_SHEET_ID_BYTES;
@@ -28,7 +31,7 @@ use curvebook_doc::{
 
 use crate::error::TransformError;
 use crate::randomize::{RowSampleConfig, random_sample_rows};
-use crate::simulate::{simulate_column_sheet, simulate_contingency_2x2, simulate_xy_sheet_with_report};
+use crate::simulate::{XySimulationSpec, simulate_column_sheet, simulate_contingency_2x2, simulate_xy_sheet_with_report};
 
 /// External context (linked `InfoSheet`, upstream `ResultSheet`s, `DataSheet`s, and column slice)
 /// supplied when executing a derived data transformation.
@@ -276,8 +279,20 @@ fn execute_transform_with_alpha(
             let (id, title) = ctx.derived_ids(source, "simulate", "Simulated");
             match simulation_mode.as_ref().unwrap_or(&SimulationMode::XyCurve) {
                 SimulationMode::XyCurve => {
-                    let report =
-                        simulate_xy_sheet_with_report(&id, &title, *seed, *row_count, *replicates, *x_min, *x_max, equation_id, parameters, *noise)?;
+                    let report = simulate_xy_sheet_with_report(
+                        &id,
+                        &title,
+                        *seed,
+                        &XySimulationSpec {
+                            row_count: *row_count,
+                            replicates: *replicates,
+                            x_min: *x_min,
+                            x_max: *x_max,
+                            equation_id,
+                            parameters,
+                            noise: *noise,
+                        },
+                    )?;
                     let mut rows = vec![
                         ("Equation", ResultCell::Text(equation_id.clone())),
                         ("Rows", ResultCell::Number { value: *row_count as f64, prefix: None, units: None }),

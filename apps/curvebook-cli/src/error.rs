@@ -131,20 +131,16 @@ impl CliError {
                 remediation: Some(String::from("Keep all file paths relative to and inside `--workdir`.")),
                 details: None,
             },
-            Self::Runtime(msg) | Self::ReportedRuntime(msg) => {
-                let is_io = msg.starts_with("I/O error:")
-                    || msg.starts_with("failed to read ")
-                    || msg.starts_with("failed to write ")
-                    || msg.starts_with("failed to create ");
-                StructuredCliError {
-                    code: if is_io { ErrorCode::IoError } else { ErrorCode::InternalError },
-                    category: if is_io { ErrorCategory::Io } else { ErrorCategory::Internal },
-                    message: msg.clone(),
-                    retryable: is_io,
-                    remediation: None,
-                    details: None,
-                }
-            }
+            // Untyped runtime failures are internal errors; I/O, bad-input, and limit failures travel as
+            // typed `Engine` errors so `--json` never guesses a code from message text (`CB-1130`).
+            Self::Runtime(msg) | Self::ReportedRuntime(msg) => StructuredCliError {
+                code: ErrorCode::InternalError,
+                category: ErrorCategory::Internal,
+                message: msg.clone(),
+                retryable: false,
+                remediation: None,
+                details: None,
+            },
             Self::Interrupted(msg) => StructuredCliError {
                 code: ErrorCode::Cancelled,
                 category: ErrorCategory::Compute,
@@ -207,7 +203,28 @@ impl std::error::Error for CliError {
 
 impl From<std::io::Error> for CliError {
     fn from(err: std::io::Error) -> Self {
-        Self::Runtime(format!("I/O error: {err}"))
+        Self::io(format!("I/O error: {err}"))
+    }
+}
+
+impl CliError {
+    /// Retryable typed [`ErrorCode::IoError`] for a host I/O failure (`CB-1130`).
+    #[must_use]
+    pub fn io(message: impl Into<String>) -> Self {
+        Self::Engine(EngineError::with_code(ErrorCode::IoError, message).with_retryable(true))
+    }
+
+    /// Typed error with `context` (for example the file path) prefixed to its message, keeping the code,
+    /// category, retryability, remediation, and details instead of flattening them into `Runtime` (`CB-1130`).
+    #[must_use]
+    pub fn with_context(err: impl Into<EngineError>, context: &str) -> Self {
+        let err = err.into();
+        let mut out = EngineError::with_code(err.code, format!("{context}: {}", err.message()));
+        out.category = err.category;
+        out.retryable = err.retryable;
+        out.remediation = err.remediation;
+        out.details = err.details;
+        Self::from(out)
     }
 }
 

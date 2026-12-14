@@ -486,7 +486,16 @@ pub fn fit_general_ancova(
 
     // Optional homogeneity-of-slopes interaction test (`Y ~ Group + Covs + Group:Covs`).
     let (homogeneity_of_slopes, homogeneity_unavailable_reason) = if test_homogeneity_of_slopes {
-        compute_homogeneity_of_slopes(obs, &cov_means, &cov_scales, &y_vec, k, q, p_add, ss_error)?
+        compute_homogeneity_of_slopes(&HomogeneityOfSlopesCtx {
+            obs,
+            cov_means: &cov_means,
+            cov_scales: &cov_scales,
+            y_vec: &y_vec,
+            k,
+            q,
+            p_add,
+            ss_error,
+        })?
     } else {
         (None, None)
     };
@@ -560,17 +569,19 @@ pub fn fit_general_ancova(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn compute_homogeneity_of_slopes(
-    obs: &AncovaObservations,
-    cov_means: &[f64],
-    cov_scales: &[f64],
-    y_vec: &[f64],
+struct HomogeneityOfSlopesCtx<'a> {
+    obs: &'a AncovaObservations,
+    cov_means: &'a [f64],
+    cov_scales: &'a [f64],
+    y_vec: &'a [f64],
     k: usize,
     q: usize,
     p_add: usize,
     ss_error: f64,
-) -> Result<(Option<AncovaHomogeneityTest>, Option<String>), StatsError> {
+}
+
+fn compute_homogeneity_of_slopes(ctx: &HomogeneityOfSlopesCtx<'_>) -> Result<(Option<AncovaHomogeneityTest>, Option<String>), StatsError> {
+    let HomogeneityOfSlopesCtx { obs, cov_means, cov_scales, y_vec, k, q, p_add, ss_error } = *ctx;
     let n = obs.rows.len();
     let p_full = k * (1 + q);
     if n <= p_full {

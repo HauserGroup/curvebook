@@ -351,16 +351,11 @@ fn render_graph_type_card(
         resp.clone().on_hover_text(format!("{}\n{}", opt.label, opt.subtitle));
     }
     if rect.intersect(vis_clip).is_positive() {
-        gctx.form(ui).record_modal_ellipsized(
+        gctx.form(ui).record_modal_entry(
             &resp,
-            &format!("graph_type.card.{}", opt.id),
-            "option",
-            opt.label,
-            None,
-            Some(json!({ "selected": selected, "compatible": compatible })),
-            true,
-            None,
-            elided,
+            crate::egui_shell::FrameInspectEntryInput::new(&format!("graph_type.card.{}", opt.id), "option", opt.label)
+                .value(Some(json!({ "selected": selected, "compatible": compatible })))
+                .ellipsized(elided),
         );
     }
     resp
@@ -538,15 +533,10 @@ fn render_live_dataset_preview(ui: &mut Ui, state: &mut GraphModalEguiState, gct
         let preview_lbl = tr(gctx.locale, "w5.graph_type.preview").to_owned();
         resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Image, true, preview_lbl.clone()));
         let preview_text = tr(gctx.locale, "w5.graph_type.preview");
-        gctx.form(ui).record_modal_full(
+        gctx.form(ui).record_modal_entry(
             &resp,
-            "graph_type.preview_pane",
-            "img",
-            preview_text,
-            None,
-            Some(json!({ "selected_option": draft.selected_option_id })),
-            true,
-            None,
+            crate::egui_shell::FrameInspectEntryInput::new("graph_type.preview_pane", "img", preview_text)
+                .value(Some(json!({ "selected_option": draft.selected_option_id }))),
         );
     }
 }

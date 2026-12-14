@@ -95,6 +95,22 @@ fn isolated_clipboard_status() -> Result<OsAdapterStatus, UiError> {
     Ok(OsAdapterStatus::unavailable("os-pasteboard", "OS clipboard access is isolated in human-path-only mode"))
 }
 
+fn clipboard_bundle_meta_json(sheet_id: &SheetId, bundle: &ClipboardBundle) -> serde_json::Map<String, Value> {
+    let mut meta = serde_json::Map::new();
+    meta.insert(String::from("sheet_id"), json!(sheet_id.as_str()));
+    meta.insert(String::from("dpi"), json!(bundle.dpi));
+    meta.insert(String::from("width_px"), json!(bundle.width_px));
+    meta.insert(String::from("height_px"), json!(bundle.height_px));
+    meta.insert(String::from("flavors"), json!(bundle.available_flavors()));
+    meta.insert(String::from("pdf_bytes"), json!(bundle.pdf_bytes.len()));
+    meta.insert(String::from("svg_bytes"), json!(bundle.svg.len()));
+    meta.insert(String::from("png_bytes"), json!(bundle.png_bytes.len()));
+    meta.insert(String::from("tiff_bytes"), json!(bundle.tiff_bytes.as_ref().map_or(0, Vec::len)));
+    meta.insert(String::from("emf_bytes"), json!(bundle.emf_bytes.as_ref().map_or(0, Vec::len)));
+    meta.insert(String::from("omits_plain_text_svg"), json!(true));
+    meta
+}
+
 impl DesktopHostRuntime {
     /// Open a new desktop window wrapping a pre-constructed [`Session`].
     ///
@@ -1280,19 +1296,7 @@ impl DesktopHostRuntime {
                 (Some(tsv), None, "clipboard.copied_tsv", res)
             }
             CopyTarget::Bundle { sheet_id, bundle } => {
-                let mut meta = serde_json::Map::new();
-                meta.insert(String::from("sheet_id"), json!(sheet_id.as_str()));
-                meta.insert(String::from("dpi"), json!(bundle.dpi));
-                meta.insert(String::from("width_px"), json!(bundle.width_px));
-                meta.insert(String::from("height_px"), json!(bundle.height_px));
-                meta.insert(String::from("flavors"), json!(bundle.available_flavors()));
-                meta.insert(String::from("pdf_bytes"), json!(bundle.pdf_bytes.len()));
-                meta.insert(String::from("svg_bytes"), json!(bundle.svg.len()));
-                meta.insert(String::from("png_bytes"), json!(bundle.png_bytes.len()));
-                meta.insert(String::from("tiff_bytes"), json!(bundle.tiff_bytes.as_ref().map_or(0, Vec::len)));
-                meta.insert(String::from("emf_bytes"), json!(bundle.emf_bytes.as_ref().map_or(0, Vec::len)));
-                meta.insert(String::from("omits_plain_text_svg"), json!(true));
-                bundle_meta = Some(meta);
+                bundle_meta = Some(clipboard_bundle_meta_json(&sheet_id, &bundle));
                 let res = if isolated { isolated_clipboard_status() } else { self.clipboard_adapter.write_bundle(&bundle) };
                 (None, Some(*bundle), "clipboard.copied_bundle", res)
             }
@@ -1333,18 +1337,7 @@ impl DesktopHostRuntime {
             .map_err(DesktopHostError::InvalidInput)?;
         let write_res =
             if self.is_os_clipboard_isolated(window_id) { isolated_clipboard_status() } else { self.clipboard_adapter.write_bundle(&bundle) };
-        let mut meta = serde_json::Map::new();
-        meta.insert(String::from("sheet_id"), json!(sheet_id.as_str()));
-        meta.insert(String::from("dpi"), json!(bundle.dpi));
-        meta.insert(String::from("width_px"), json!(bundle.width_px));
-        meta.insert(String::from("height_px"), json!(bundle.height_px));
-        meta.insert(String::from("flavors"), json!(bundle.available_flavors()));
-        meta.insert(String::from("pdf_bytes"), json!(bundle.pdf_bytes.len()));
-        meta.insert(String::from("svg_bytes"), json!(bundle.svg.len()));
-        meta.insert(String::from("png_bytes"), json!(bundle.png_bytes.len()));
-        meta.insert(String::from("tiff_bytes"), json!(bundle.tiff_bytes.as_ref().map_or(0, Vec::len)));
-        meta.insert(String::from("emf_bytes"), json!(bundle.emf_bytes.as_ref().map_or(0, Vec::len)));
-        meta.insert(String::from("omits_plain_text_svg"), json!(true));
+        let mut meta = clipboard_bundle_meta_json(&sheet_id, &bundle);
         meta.insert(String::from("deprecated_alias_for"), json!("edit.copy"));
         self.clipboard_text = None;
         self.clipboard_bundle = Some(bundle);

@@ -136,6 +136,12 @@ pub(super) fn validate_project_document_inner(
         }
     }
 
+    // Document-level fields `ProjectDocument::validate` also checks (`CB-855`).
+    if let Some(style) = &doc.figure_style {
+        style.validate()?;
+    }
+    doc.validate_axis_link_groups()?;
+
     if validate_checkpoint_entries {
         validate_checkpoints(doc)?;
     }

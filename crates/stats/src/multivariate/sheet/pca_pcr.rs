@@ -65,17 +65,22 @@ fn append_pca_extra_matrix_tabs(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+pub(super) struct PcaBranchOpts<'a> {
+    pub(super) standardize: bool,
+    pub(super) parallel_analysis_seed: Option<u64>,
+    pub(super) retention_rule: PcaRetentionRule,
+    pub(super) emit_extra_matrices: bool,
+    pub(super) cancelled: Option<&'a std::sync::atomic::AtomicBool>,
+}
+
 pub(super) fn run_unsupervised_pca_branch(
     out: &mut ResultSheet,
     sheet: &DataSheet,
     spec: &AnalysisSpec,
-    standardize: bool,
-    parallel_analysis_seed: Option<u64>,
-    retention_rule: PcaRetentionRule,
-    emit_extra_matrices: bool,
-    cancelled: Option<&std::sync::atomic::AtomicBool>,
+    opts: PcaBranchOpts<'_>,
 ) -> Result<(), crate::CancellableStatsError> {
+    let PcaBranchOpts { standardize, parallel_analysis_seed, retention_rule, emit_extra_matrices, cancelled } = opts;
     let extracted = extract_complete_matrix_rows_with_accounting(sheet, &spec.selected_data_sets)?;
     let (labels, obs_labels, rows) = (extracted.labels, extracted.obs_labels, extracted.rows);
     let n = rows.len();
@@ -189,17 +194,13 @@ fn validate_pcr_column_indices(sheet: &DataSheet, selected: &[usize], outcome_co
     Ok(pred_indices)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn run_pcr_branch(
     sheet: &DataSheet,
     spec: &AnalysisSpec,
-    standardize: bool,
-    parallel_analysis_seed: Option<u64>,
     outcome_col: usize,
-    retention_rule: PcaRetentionRule,
-    emit_extra_matrices: bool,
-    cancelled: Option<&std::sync::atomic::AtomicBool>,
+    opts: PcaBranchOpts<'_>,
 ) -> Result<ResultSheet, crate::CancellableStatsError> {
+    let PcaBranchOpts { standardize, parallel_analysis_seed, retention_rule, emit_extra_matrices, cancelled } = opts;
     let pred_indices = validate_pcr_column_indices(sheet, &spec.selected_data_sets, outcome_col)?;
     let p = pred_indices.len();
     let mut combined_cols = pred_indices;

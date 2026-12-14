@@ -260,7 +260,12 @@ pub fn save_template_file(path: &Path, doc: &ProjectDocument) -> Result<(), Form
 
 /// Read a `.cbtemplate` archive from disk.
 pub fn open_template_file(path: &Path) -> Result<ProjectDocument, FormatError> {
-    open_archive_file_with_options(path, ArchiveOpenOptions::archive().expecting(ArchiveKind::Template)).map(|(_, doc, _)| doc)
+    open_template_file_with_warnings(path).map(|(doc, _)| doc)
+}
+
+/// Read a `.cbtemplate` archive from disk, returning non-fatal load and migration warnings.
+pub fn open_template_file_with_warnings(path: &Path) -> Result<(ProjectDocument, Vec<String>), FormatError> {
+    open_archive_file_with_options(path, ArchiveOpenOptions::archive().expecting(ArchiveKind::Template)).map(|(_, doc, warnings)| (doc, warnings))
 }
 
 pub(super) fn validate_sheet_csv_path(raw: &str) -> Result<(), FormatError> {

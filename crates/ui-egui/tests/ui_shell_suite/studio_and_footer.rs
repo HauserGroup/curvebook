@@ -1804,7 +1804,7 @@ fn fa_sec17_03_page_margins_snap_toggle_and_table_decimals() -> TestRes {
                 ap,
                 Some(&SheetId::new("lay-1")),
                 vw,
-                CanvasViewContext { tokens: &t, enabled: true, pane_focused: true, is_secondary_split: false },
+                CanvasViewContext { tokens: &t, enabled: true, pane_focused: true, is_secondary_split: false, preserve_inline_text_session: false },
                 meta,
                 &mut intents,
             );
@@ -3630,8 +3630,8 @@ fn cb120_cb068_grid_per_column_decimals_and_unbiased_randomization_option() -> T
     assert_eq!(widget_value(&driver, "grid.cell.0.1.0")?.as_ref().and_then(|v| v["text"].as_str()), Some("1.23456"));
 
     // CB-068: RandomizeGroupsDialogState emits `complete_balanced_unbiased`.
-    let rg = curvebook_ui_egui::dialogs_r9::RandomizeGroupsDialogState {
-        scheme: curvebook_ui_egui::dialogs_r9::RandomizationSchemeKind::CompleteBalancedUnbiased,
+    let rg = curvebook_ui_egui::dialogs_canvas::RandomizeGroupsDialogState {
+        scheme: curvebook_ui_egui::dialogs_canvas::RandomizationSchemeKind::CompleteBalancedUnbiased,
         ..Default::default()
     };
     let intent = rg.commit_intent().ok_or("missing randomize intent")?;

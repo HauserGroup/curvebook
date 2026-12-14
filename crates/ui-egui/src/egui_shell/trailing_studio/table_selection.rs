@@ -211,13 +211,8 @@ fn render_table_summary_and_excluded_pill(
         );
         FormCtx::workspace(ui, tokens, meta).record_response(
             &pill_resp,
-            "inspector.table.excluded_count_indicator",
-            "status",
-            &pill_label,
-            None,
-            Some(json!(excluded_count)),
-            true,
-            None,
+            crate::egui_shell::FrameInspectEntryInput::new("inspector.table.excluded_count_indicator", "status", &pill_label)
+                .value(Some(json!(excluded_count))),
         );
     }
 }

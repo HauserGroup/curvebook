@@ -169,13 +169,10 @@ fn render_info_constant_editor_section(
         );
         FormCtx::workspace(ui, tokens, meta).record_response(
             &name_resp,
-            "inspector.info.name_input",
-            "textbox",
-            const_name_lbl,
-            None,
-            Some(json!(state.info.name_draft)),
-            ctx_in.enabled,
-            disabled_reason,
+            crate::egui_shell::FrameInspectEntryInput::new("inspector.info.name_input", "textbox", const_name_lbl)
+                .value(Some(json!(state.info.name_draft)))
+                .enabled(ctx_in.enabled)
+                .disabled_reason(disabled_reason),
         );
         let val_resp = ui.add_enabled(
             ctx_in.enabled,
@@ -186,13 +183,10 @@ fn render_info_constant_editor_section(
         );
         FormCtx::workspace(ui, tokens, meta).record_response(
             &val_resp,
-            "inspector.info.value_input",
-            "textbox",
-            tr(locale, "inspector.info.constant_value"),
-            None,
-            Some(json!(state.info.value_draft)),
-            ctx_in.enabled,
-            disabled_reason,
+            crate::egui_shell::FrameInspectEntryInput::new("inspector.info.value_input", "textbox", tr(locale, "inspector.info.constant_value"))
+                .value(Some(json!(state.info.value_draft)))
+                .enabled(ctx_in.enabled)
+                .disabled_reason(disabled_reason),
         );
         let units_resp = ui.add_enabled(
             ctx_in.enabled,
@@ -203,13 +197,10 @@ fn render_info_constant_editor_section(
         );
         FormCtx::workspace(ui, tokens, meta).record_response(
             &units_resp,
-            "inspector.info.units_input",
-            "textbox",
-            tr(locale, "inspector.info.units"),
-            None,
-            Some(json!(state.info.units_draft)),
-            ctx_in.enabled,
-            disabled_reason,
+            crate::egui_shell::FrameInspectEntryInput::new("inspector.info.units_input", "textbox", tr(locale, "inspector.info.units"))
+                .value(Some(json!(state.info.units_draft)))
+                .enabled(ctx_in.enabled)
+                .disabled_reason(disabled_reason),
         );
     });
 
@@ -251,7 +242,8 @@ fn render_info_constant_editor_section(
     if !value_ok {
         let err_lbl = if !date_ok { "Expected ISO date YYYY-MM-DD" } else { "Expected finite number" };
         let err_resp = ui.colored_label(tokens.link_red, err_lbl);
-        FormCtx::workspace(ui, tokens, meta).record_response(&err_resp, "inspector.info.value_error", "text", err_lbl, None, None, true, None);
+        FormCtx::workspace(ui, tokens, meta)
+            .record_response(&err_resp, crate::egui_shell::FrameInspectEntryInput::new("inspector.info.value_error", "text", err_lbl));
     }
     let save_disabled_reason = if !name_ok {
         Some(tr(locale, "studio.disabled.const_name_empty"))
@@ -410,16 +402,13 @@ fn render_info_references_and_hook_browser_section(
                 ellipsized,
                 crate::egui_shell::ui_kit::TooltipSpec::new(&lbl).with_summary(tr(locale, "studio.tip.hook_jump")),
             );
-            FormCtx::workspace(ui, tokens, meta).record_visible_ellipsized(
+            FormCtx::workspace(ui, tokens, meta).record_visible(
                 &resp,
-                &wid,
-                "button",
-                &lbl,
-                Some("sheet.select"),
-                Some(json!(false)),
-                ctx_in.enabled,
-                None,
-                ellipsized,
+                crate::egui_shell::FrameInspectEntryInput::new(&wid, "button", &lbl)
+                    .command_id(Some("sheet.select"))
+                    .value(Some(json!(false)))
+                    .enabled(ctx_in.enabled)
+                    .ellipsized(ellipsized),
             );
             if ctx_in.enabled && resp.clicked() {
                 intents.push_engine("sheet.select", json!({ "sheet_id": item.target_sheet_id.as_str() }));

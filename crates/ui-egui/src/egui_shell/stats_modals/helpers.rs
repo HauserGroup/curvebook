@@ -6,7 +6,7 @@ use curvebook_doc::{
 };
 use curvebook_math::SafeClamp;
 use curvebook_text::{EquationSegment, SpanScript, SpanSlope, SpanWeight, parse_equation_segments};
-use egui::{Color32, Context, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{Color32, Context, CornerRadius, FontId, Pos2, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::json;
 
 use crate::inspect::ZLayer;
@@ -21,16 +21,20 @@ use crate::egui_shell::ui_kit::{
 };
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, StatParamsIntent, Tokens, UiIntent};
 
+/// Host context passed to [`show_analysis_modal`].
+pub(in crate::egui_shell) struct AnalysisModalHost<'a, S> {
+    pub(in crate::egui_shell) ctx: &'a Context,
+    pub(in crate::egui_shell) tokens: &'a Tokens,
+    pub(in crate::egui_shell) meta: &'a mut FrameInspectMeta,
+    pub(in crate::egui_shell) intents: &'a mut PendingUiIntents,
+    pub(in crate::egui_shell) state: &'a mut S,
+}
+
 /// Render a centered, responsive analysis dialog using a [`ModalShellSpec`] preset with pinned
 /// header/footer, `ZLayer::ModalBackdrop` capture, `FrameInspectMeta` registration, and cancel
 /// dispatch on close-X click (`CB-913`).
-#[allow(clippy::too_many_arguments)]
 pub(in crate::egui_shell) fn show_analysis_modal<S, H, B, F>(
-    ctx: &Context,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-    state: &mut S,
+    host: AnalysisModalHost<'_, S>,
     spec: ModalShellSpec<'_>,
     header_extra: H,
     body_fn: B,
@@ -41,6 +45,7 @@ where
     B: FnOnce(&mut Ui, &mut S, f32, f32, &mut FrameInspectMeta, &mut PendingUiIntents),
     F: FnOnce(&mut Ui, &mut S, &mut FrameInspectMeta, &mut PendingUiIntents),
 {
+    let AnalysisModalHost { ctx, tokens, meta, intents, state } = host;
     let inner_w = spec.min_size.x.max(240.0);
     let footer_h = spec.footer_reserve_pt.max(36.0);
     let mut shared = (state, intents);
@@ -188,11 +193,13 @@ pub(in crate::egui_shell) fn render_x_scale_warning_banner(
                         frame_form.ui,
                         tokens,
                         frame_form.meta,
-                        switch_wid,
-                        &btn_label,
-                        false,
-                        false,
-                        &ControlEnablement::enabled(),
+                        ModalActionButtonSpec {
+                            widget_id: switch_wid,
+                            label: &btn_label,
+                            primary: false,
+                            selected: false,
+                            enablement: &ControlEnablement::enabled(),
+                        },
                     )
                 };
                 if clicked {
@@ -203,23 +210,27 @@ pub(in crate::egui_shell) fn render_x_scale_warning_banner(
     switched
 }
 
+/// Configuration for [`render_modal_action_button`].
+pub(in crate::egui_shell) struct ModalActionButtonSpec<'a> {
+    pub(in crate::egui_shell) widget_id: &'a str,
+    pub(in crate::egui_shell) label: &'a str,
+    pub(in crate::egui_shell) primary: bool,
+    pub(in crate::egui_shell) selected: bool,
+    pub(in crate::egui_shell) enablement: &'a ControlEnablement,
+}
+
 /// Shared modal button renderer supporting primary styling, truncation tooltips, and disabled reasons.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::egui_shell) fn render_modal_action_button(
     ui: &mut Ui,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
-    widget_id: &str,
-    label: &str,
-    primary: bool,
-    selected: bool,
-    enablement: &ControlEnablement,
+    spec: ModalActionButtonSpec<'_>,
 ) -> bool {
-    let min_w: f32 = if primary { 92.0 } else { 66.0 };
+    let min_w: f32 = if spec.primary { 92.0 } else { 66.0 };
     let max_w = (ui.available_width() - 4.0).max(48.0);
-    let role = if primary {
+    let role = if spec.primary {
         ButtonRole::Primary
-    } else if selected {
+    } else if spec.selected {
         ButtonRole::Toggle
     } else {
         ButtonRole::Secondary
@@ -230,16 +241,16 @@ pub(in crate::egui_shell) fn render_modal_action_button(
         Some(meta),
         role,
         ButtonSpec {
-            widget_id,
+            widget_id: spec.widget_id,
             width: ButtonWidth::FitText { min_w, max_w, pad_x: 18.0 },
             height: 25.0,
             font_size: 11.5,
-            selected,
-            enabled: enablement.enabled,
-            disabled_reason: enablement.disabled_reason.as_deref(),
+            selected: spec.selected,
+            enabled: spec.enablement.enabled,
+            disabled_reason: spec.enablement.disabled_reason.as_deref(),
             z_layer: ZLayer::ModalDialog,
             skip_offscreen: true,
-            ..ButtonSpec::new(label)
+            ..ButtonSpec::new(spec.label)
         },
     );
     clicked
@@ -293,14 +304,20 @@ pub(in crate::egui_shell) fn render_tex_equation_preview(
 ) {
     let segments = parse_equation_segments(tex);
     let avail_w = ui.available_width().max(120.0);
-    let (eq_w, eq_h) = measure_equation_segments(ui, &segments, font_size);
+    let measured = if segments.is_empty() { None } else { Some(build_measured_equation_tree(ui, &segments, font_size, tokens.text_strong)) };
+    let eq_h = measured.as_ref().map_or(font_size * 1.15, |t| t.height);
     let card_h = (eq_h + 16.0).clamp_or_lo(36.0, 92.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(avail_w, card_h), Sense::hover());
     let r_md = CornerRadius::same(tokens.metrics.radius_md);
     ui.painter().rect_filled(rect, r_md, tokens.panel_bg);
     ui.painter().rect_stroke(rect, r_md, Stroke::new(1.0, tokens.border), StrokeKind::Inside);
 
-    if segments.is_empty() {
+    if let Some(tree) = measured {
+        let origin =
+            Pos2::new(rect.left() + ((rect.width() - tree.width.min(rect.width() - 16.0)) * 0.5).max(8.0), rect.center().y - tree.height * 0.5);
+        let painter = ui.painter().with_clip_rect(rect.shrink(4.0));
+        paint_measured_equation_tree(&painter, origin, &tree, tokens.text_strong);
+    } else {
         let mut job =
             egui::text::LayoutJob::single_section(tex.to_owned(), egui::TextFormat::simple(FontId::proportional(font_size), tokens.text_strong));
         job.wrap = egui::text::TextWrapping {
@@ -311,10 +328,6 @@ pub(in crate::egui_shell) fn render_tex_equation_preview(
         };
         let g = ui.painter().layout_job(job);
         ui.painter().with_clip_rect(rect.shrink(6.0)).galley(Pos2::new(rect.left() + 8.0, rect.center().y - g.size().y * 0.5), g, tokens.text_strong);
-    } else {
-        let origin = Pos2::new(rect.left() + ((rect.width() - eq_w.min(rect.width() - 16.0)) * 0.5).max(8.0), rect.center().y - eq_h * 0.5);
-        let painter = ui.painter().with_clip_rect(rect.shrink(4.0));
-        paint_equation_segments(ui, &painter, origin, &segments, font_size, tokens.text_strong);
     }
 
     let a11y = tex.to_owned();
@@ -331,39 +344,21 @@ pub(in crate::egui_shell) fn render_tex_equation_preview(
     );
 }
 
-fn measure_equation_segments(ui: &Ui, segments: &[EquationSegment], font_size: f32) -> (f32, f32) {
-    let mut total_w = 0.0_f32;
-    let mut max_h = font_size * 1.15;
-    for seg in segments {
-        match seg {
-            EquationSegment::Inline(rich) => {
-                for span in &rich.spans {
-                    let scale = match span.script {
-                        SpanScript::Baseline => 1.0,
-                        SpanScript::Superscript | SpanScript::Subscript => 0.72,
-                    };
-                    let font = FontId::proportional((font_size * scale).max(7.0));
-                    let galley = ui.fonts_mut(|f| f.layout_no_wrap(span.text.clone(), font, Color32::BLACK));
-                    total_w += galley.size().x;
-                    max_h = max_h.max(galley.size().y);
-                }
-            }
-            EquationSegment::Fraction { numerator, denominator } => {
-                let (nw, nh) = measure_equation_segments(ui, numerator, font_size * 0.85);
-                let (dw, dh) = measure_equation_segments(ui, denominator, font_size * 0.85);
-                total_w += nw.max(dw) + 8.0;
-                max_h = max_h.max(nh + dh + 6.0);
-            }
-        }
-    }
-    (total_w, max_h)
+enum MeasuredEqItem {
+    Span { galley: std::sync::Arc<egui::Galley>, dy: f32 },
+    Fraction { num: MeasuredEqTree, den: MeasuredEqTree, frac_w: f32 },
 }
 
-fn paint_equation_segments(ui: &Ui, painter: &egui::Painter, origin: Pos2, segments: &[EquationSegment], font_size: f32, color: Color32) -> Rect {
-    let (total_w, total_h) = measure_equation_segments(ui, segments, font_size);
-    let cy = origin.y + total_h * 0.5;
-    let mut cx = origin.x;
+struct MeasuredEqTree {
+    items: Vec<MeasuredEqItem>,
+    width: f32,
+    height: f32,
+}
 
+fn build_measured_equation_tree(ui: &Ui, segments: &[EquationSegment], font_size: f32, color: Color32) -> MeasuredEqTree {
+    let mut items = Vec::new();
+    let mut total_w = 0.0_f32;
+    let mut max_h = font_size * 1.15;
     for seg in segments {
         match seg {
             EquationSegment::Inline(rich) => {
@@ -385,25 +380,45 @@ fn paint_equation_segments(ui: &Ui, painter: &egui::Painter, origin: Pos2, segme
                     );
                     job.wrap = egui::text::TextWrapping::no_max_width();
                     let galley = ui.fonts_mut(|f| f.layout_job(job));
-                    let w = galley.size().x;
-                    let h = galley.size().y;
-                    painter.galley(Pos2::new(cx, cy - h * 0.5 + dy), galley, color);
-                    cx += w;
+                    total_w += galley.size().x;
+                    max_h = max_h.max(galley.size().y);
+                    items.push(MeasuredEqItem::Span { galley, dy });
                 }
             }
             EquationSegment::Fraction { numerator, denominator } => {
                 let sub_size = (font_size * 0.85).max(7.0);
-                let (nw, nh) = measure_equation_segments(ui, numerator, sub_size);
-                let (dw, _dh) = measure_equation_segments(ui, denominator, sub_size);
-                let frac_w = nw.max(dw) + 6.0;
-                paint_equation_segments(ui, painter, Pos2::new(cx + (frac_w - nw) * 0.5, cy - nh - 2.0), numerator, sub_size, color);
-                painter.line_segment([Pos2::new(cx + 1.0, cy), Pos2::new(cx + frac_w - 1.0, cy)], Stroke::new(1.0, color));
-                paint_equation_segments(ui, painter, Pos2::new(cx + (frac_w - dw) * 0.5, cy + 2.0), denominator, sub_size, color);
-                cx += frac_w + 2.0;
+                let num = build_measured_equation_tree(ui, numerator, sub_size, color);
+                let den = build_measured_equation_tree(ui, denominator, sub_size, color);
+                let frac_w = num.width.max(den.width) + 6.0;
+                total_w += frac_w + 2.0;
+                max_h = max_h.max(num.height + den.height + 6.0);
+                items.push(MeasuredEqItem::Fraction { num, den, frac_w });
             }
         }
     }
-    Rect::from_min_size(origin, Vec2::new(total_w.max(1.0), total_h.max(1.0)))
+    MeasuredEqTree { items, width: total_w, height: max_h }
+}
+
+fn paint_measured_equation_tree(painter: &egui::Painter, origin: Pos2, tree: &MeasuredEqTree, color: Color32) {
+    let cy = origin.y + tree.height * 0.5;
+    let mut cx = origin.x;
+
+    for item in &tree.items {
+        match item {
+            MeasuredEqItem::Span { galley, dy } => {
+                let w = galley.size().x;
+                let h = galley.size().y;
+                painter.galley(Pos2::new(cx, cy - h * 0.5 + *dy), std::sync::Arc::clone(galley), color);
+                cx += w;
+            }
+            MeasuredEqItem::Fraction { num, den, frac_w } => {
+                paint_measured_equation_tree(painter, Pos2::new(cx + (*frac_w - num.width) * 0.5, cy - num.height - 2.0), num, color);
+                painter.line_segment([Pos2::new(cx + 1.0, cy), Pos2::new(cx + *frac_w - 1.0, cy)], Stroke::new(1.0, color));
+                paint_measured_equation_tree(painter, Pos2::new(cx + (*frac_w - den.width) * 0.5, cy + 2.0), den, color);
+                cx += *frac_w + 2.0;
+            }
+        }
+    }
 }
 
 /// Render an Okabe-Ito-derived variable role tag (`NUM`, `CAT`, `LBL`, `FX=`).

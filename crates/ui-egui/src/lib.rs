@@ -10,23 +10,20 @@
 use curvebook_math::SafeClamp;
 pub mod control_io;
 pub mod dialogs_canvas;
-pub use dialogs_canvas as dialogs_r9;
 pub mod egui_shell;
 pub mod error;
+pub mod font_book;
 pub(crate) mod font_discovery;
 pub mod grid_view;
 mod headless_render;
 pub mod i18n;
 pub mod import_state;
-pub use import_state as import_paste;
-pub use import_state as import_preview_state;
 pub mod inspect;
 pub mod interaction;
 pub mod menus;
 pub mod modal_predicates;
 pub mod os_integration;
 pub mod power_wizard;
-pub mod preferences;
 pub mod search_engine;
 pub mod search_match;
 pub mod text_bridge;
@@ -99,7 +96,6 @@ pub use os_integration::{
     write_os_clipboard_bundle, write_os_pasteboard,
 };
 pub use power_wizard::{PowerWizardStage, PowerWizardState};
-pub use preferences::{extract_compact_toolbar_from_preferences_extra, write_compact_toolbar_to_preferences_extra};
 #[cfg(any(test, feature = "test-support"))]
 pub use text_bridge::DesktopTextMeasurer;
 pub use text_bridge::{FontFamilyKind, MeasuredTextMetrics, ShapedGlyphRun, ShapedTextLine, TextMeasurer, UiTextStyle};
@@ -109,10 +105,11 @@ pub use workspace_prefs::{
     CURRENT_UI_PREFERENCES_VERSION, DEFAULT_INSPECTOR_WIDTH_PT, DEFAULT_NAVIGATOR_WIDTH_PT, DEFAULT_UI_SCALE, MAX_INSPECTOR_WIDTH_PT,
     MAX_NAVIGATOR_WIDTH_PT, MAX_RECENT_FILES, MAX_RECENT_FOLDERS, MAX_UI_SCALE, MIN_INSPECTOR_WIDTH_PT, MIN_NAVIGATOR_WIDTH_PT, MIN_UI_SCALE,
     RecentItemsPreferences, UI_SCALE_STEP, WorkspaceLayoutFingerprint, WorkspaceLayoutPreferences, WorkspacePreset, clamp_ui_scale,
-    extract_descriptive_default_from_preferences_extra, extract_export_figure_default_from_preferences_extra,
-    extract_recent_items_from_preferences_extra, extract_ui_scale_from_preferences_extra, extract_workspace_layout_from_preferences_extra,
-    migrate_preferences_value_with_ui_scale, write_descriptive_default_to_preferences_extra, write_export_figure_default_to_preferences_extra,
-    write_recent_items_to_preferences_extra, write_ui_scale_to_preferences_extra, write_workspace_layout_to_preferences_extra,
+    extract_compact_toolbar_from_preferences_extra, extract_descriptive_default_from_preferences_extra,
+    extract_export_figure_default_from_preferences_extra, extract_recent_items_from_preferences_extra, extract_ui_scale_from_preferences_extra,
+    extract_workspace_layout_from_preferences_extra, migrate_preferences_value_with_ui_scale, write_compact_toolbar_to_preferences_extra,
+    write_descriptive_default_to_preferences_extra, write_export_figure_default_to_preferences_extra, write_recent_items_to_preferences_extra,
+    write_ui_scale_to_preferences_extra, write_workspace_layout_to_preferences_extra,
 };
 
 /// Prefix used when surfacing non-fatal figure export warnings in the UI status banner (`GAP-06-02`).
@@ -308,58 +305,69 @@ impl Default for UiShellState {
             compact_toolbar: false,
             egui_views: egui_shell::EguiShellViewState::default(),
             clipboard_adapter: ClipboardAdapterSlot::default(),
-            mutation_seq: MutationCounter(0),
+            mutation_seq: EqIgnore(0),
         }
     }
 }
 
-/// Equality-transparent monotonic mutation counter tracking UI/session mutations even across undo eviction.
+/// Generic equality-transparent wrapper (`PartialEq` always returns `true`).
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct MutationCounter(pub u64);
+pub(crate) struct EqIgnore<T>(pub T);
 
-impl PartialEq for MutationCounter {
+impl<T> PartialEq for EqIgnore<T> {
     fn eq(&self, _other: &Self) -> bool {
         true
     }
 }
 
-/// Equality-transparent holder for [`UiApp`]'s active [`PlatformClipboardAdapter`].
+impl<T> std::ops::Deref for EqIgnore<T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for EqIgnore<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+/// Equality-transparent monotonic mutation counter tracking UI/session mutations even across undo eviction.
+pub(crate) type MutationCounter = EqIgnore<u64>;
+
+/// Inner payload for [`UiApp`]'s active [`PlatformClipboardAdapter`].
 #[derive(Debug, Clone)]
-pub(crate) struct ClipboardAdapterSlot {
+pub(crate) struct ClipboardAdapterInner {
     pub adapter: std::sync::Arc<dyn PlatformClipboardAdapter>,
     pub is_custom: bool,
 }
 
-impl Default for ClipboardAdapterSlot {
+impl Default for ClipboardAdapterInner {
     fn default() -> Self {
         Self { adapter: std::sync::Arc::new(os_integration::SystemPlatformClipboardAdapter), is_custom: false }
     }
 }
 
-impl PartialEq for ClipboardAdapterSlot {
-    fn eq(&self, _other: &Self) -> bool {
-        true
-    }
-}
+/// Equality-transparent holder for [`UiApp`]'s active [`PlatformClipboardAdapter`].
+pub(crate) type ClipboardAdapterSlot = EqIgnore<ClipboardAdapterInner>;
 
-/// Equality-transparent holder for [`UiApp`]'s active [`PlatformUrlOpener`].
+/// Inner payload for [`UiApp`]'s active [`PlatformUrlOpener`].
 #[derive(Debug, Clone)]
-pub(crate) struct UrlOpenerSlot {
+pub(crate) struct UrlOpenerInner {
     pub opener: std::sync::Arc<dyn PlatformUrlOpener>,
     pub is_custom: bool,
 }
 
-impl Default for UrlOpenerSlot {
+impl Default for UrlOpenerInner {
     fn default() -> Self {
         Self { opener: std::sync::Arc::new(os_integration::SystemPlatformUrlOpener::guarded()), is_custom: false }
     }
 }
 
-impl PartialEq for UrlOpenerSlot {
-    fn eq(&self, _other: &Self) -> bool {
-        true
-    }
-}
+/// Equality-transparent holder for [`UiApp`]'s active [`PlatformUrlOpener`].
+pub(crate) type UrlOpenerSlot = EqIgnore<UrlOpenerInner>;
 
 /// Incremental session rollback log captured for atomic `command.batch` execution.
 #[derive(Debug, Clone, PartialEq)]
@@ -776,7 +784,7 @@ impl UiApp {
     /// Install a custom [`PlatformClipboardAdapter`] (such as `StubPlatformClipboardAdapter`)
     /// for deterministic clipboard capture without touching the host OS pasteboard.
     pub fn set_clipboard_adapter(&mut self, adapter: std::sync::Arc<dyn PlatformClipboardAdapter>) {
-        self.clipboard_adapter = ClipboardAdapterSlot { adapter, is_custom: true };
+        self.clipboard_adapter = EqIgnore(ClipboardAdapterInner { adapter, is_custom: true });
     }
 
     /// Borrow the currently configured [`PlatformClipboardAdapter`].
@@ -788,13 +796,13 @@ impl UiApp {
     /// Return whether a caller explicitly installed a custom [`PlatformClipboardAdapter`].
     #[must_use]
     pub const fn has_custom_clipboard_adapter(&self) -> bool {
-        self.shell.clipboard_adapter.is_custom
+        self.shell.clipboard_adapter.0.is_custom
     }
 
     /// Install a custom [`PlatformUrlOpener`] (such as [`SystemPlatformUrlOpener::live`] for
     /// interactive desktop windows or `StubPlatformUrlOpener` for deterministic tests).
     pub fn set_url_opener(&mut self, opener: std::sync::Arc<dyn PlatformUrlOpener>) {
-        self.url_opener = UrlOpenerSlot { opener, is_custom: true };
+        self.url_opener = EqIgnore(UrlOpenerInner { opener, is_custom: true });
     }
 
     /// Borrow the currently configured [`PlatformUrlOpener`].
@@ -806,7 +814,7 @@ impl UiApp {
     /// Return whether a caller explicitly installed a custom [`PlatformUrlOpener`].
     #[must_use]
     pub const fn has_custom_url_opener(&self) -> bool {
-        self.url_opener.is_custom
+        self.url_opener.0.is_custom
     }
 
     /// Open CurveBook's GitHub issue template chooser ([`GITHUB_FEEDBACK_URL`]) in the configured
@@ -1919,7 +1927,7 @@ mod tests {
 
     #[test]
     fn ui_commands_table_covers_parity_surface() {
-        assert_eq!(UI_COMMANDS.len(), 103);
+        assert_eq!(UI_COMMANDS.len(), 104);
         for required in [
             "ui.project.openExample",
             "ui.import.data.open",
@@ -1938,6 +1946,7 @@ mod tests {
             "ui.changeGraphType.open",
             "ui.clonePipeline.open",
             "ui.applyStyleFrom.open",
+            "ui.applyPipeline.open",
             "ui.graph.updateFigureStyle",
             "ui.graph.create.open",
             "ui.layout.equalizeScaling.open",

@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::dispatch::{CommandRunArgs, execute_single_command};
-use super::gui_tools::{execute_live_command_batch, is_ui_catalog_command, ui_command_requires_attach_error};
+use super::live_control::{execute_live_command_batch, is_ui_catalog_command, ui_command_requires_attach_error};
 use super::{
     MAX_BATCH_COMMANDS, MAX_TOOL_RESULT_WIRE_BYTES, McpServerState, ToolCallError, ToolCallResult, build_progress_notification, deserialize_args,
     trim_required_non_empty, validate_command_params_value,
@@ -257,6 +257,17 @@ fn execute_headless_atomic_batch(state: &mut McpServerState, items: Vec<(String,
     }
 }
 
+pub(super) struct AtomicFailureReport<'a> {
+    pub idx: usize,
+    pub command_id: String,
+    pub err_payload: &'a StructuredErrorPayload,
+    pub session_rolled_back: bool,
+    pub completed_before_failure: Vec<Value>,
+    pub persisted_fs_steps: Vec<Value>,
+    pub reported_fs_persisted: bool,
+    pub session_dirty: Option<bool>,
+}
+
 pub(super) fn build_atomic_failure_result(
     idx: usize,
     command_id: String,
@@ -267,29 +278,29 @@ pub(super) fn build_atomic_failure_result(
     session_dirty: Option<bool>,
 ) -> ToolCallResult {
     let err_payload = StructuredErrorPayload::from_engine_error(err);
-    build_atomic_failure_result_from_payload(
+    build_atomic_failure_result_from_payload(AtomicFailureReport {
         idx,
         command_id,
-        &err_payload,
+        err_payload: &err_payload,
         session_rolled_back,
         completed_before_failure,
         persisted_fs_steps,
-        false,
+        reported_fs_persisted: false,
         session_dirty,
-    )
+    })
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn build_atomic_failure_result_from_payload(
-    idx: usize,
-    command_id: String,
-    err_payload: &StructuredErrorPayload,
-    session_rolled_back: bool,
-    completed_before_failure: Vec<Value>,
-    persisted_fs_steps: Vec<Value>,
-    reported_fs_persisted: bool,
-    session_dirty: Option<bool>,
-) -> ToolCallResult {
+pub(super) fn build_atomic_failure_result_from_payload(report: AtomicFailureReport<'_>) -> ToolCallResult {
+    let AtomicFailureReport {
+        idx,
+        command_id,
+        err_payload,
+        session_rolled_back,
+        completed_before_failure,
+        persisted_fs_steps,
+        reported_fs_persisted,
+        session_dirty,
+    } = report;
     let mut extra = Map::new();
     extra.insert(String::from("failed_index"), json!(idx));
     extra.insert(String::from("failed_command_id"), json!(command_id));

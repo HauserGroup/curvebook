@@ -759,10 +759,10 @@ fn cb804_cb814_cb822_cb823_locale_hooks_two_group_predicates_rtl_and_dunnett_t3(
     // CB-814: PairedYuenT is paired (enables Graph differences), ShiftFunction is non-Gaussian.
     assert!(curvebook_ui_egui::modal_predicates::r4_two_group_graph_differences(TwoGroupMethod::PairedYuenT).enabled);
     let mut shift_kind = AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::ShiftFunction, ..TwoGroupSpec::default() });
-    curvebook_ui_egui::modal_predicates::apply_r2_gaussian_toggle(&mut shift_kind, false, false, 0);
+    curvebook_ui_egui::modal_predicates::apply_r2_gaussian_toggle(&mut shift_kind, false, false);
     assert!(matches!(shift_kind, AnalysisKind::TwoGroupComparison(s) if s.method == TwoGroupMethod::ShiftFunction));
     let mut paired_yuen = AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::PairedYuenT, ..TwoGroupSpec::default() });
-    curvebook_ui_egui::modal_predicates::apply_r2_gaussian_toggle(&mut paired_yuen, true, true, 0);
+    curvebook_ui_egui::modal_predicates::apply_r2_gaussian_toggle(&mut paired_yuen, true, true);
     assert!(matches!(paired_yuen, AnalysisKind::TwoGroupComparison(s) if s.method == TwoGroupMethod::PairedYuenT));
 
     // CB-822: is_rtl_locale excludes -Latn while preserving iw/ar/he/fa/ur.

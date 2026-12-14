@@ -1,7 +1,7 @@
 //! Apply an existing data table's downstream analysis, graph, and optional layout pipeline
 //! onto one or more already-populated data tables (`sheet.applyPipeline`, `R24.9`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use curvebook_doc::{
     AnalysisKind, AxisSpec, DataSheet, ErrorCode, GraphSheet, HookSource, LayoutItem, LayoutSheet, LinkSource, MAX_SHEETS_PER_PROJECT,
@@ -82,12 +82,12 @@ fn collect_donor_live_results(doc: &ProjectDocument, donor_root_id: &SheetId) ->
 }
 
 /// Collect initialized downstream [`GraphSheet`]s referencing `donor_family_ids`.
-fn collect_donor_graphs(doc: &ProjectDocument, donor_family_ids: &HashMap<SheetId, SheetId>) -> Vec<GraphSheet> {
+fn collect_donor_graphs(doc: &ProjectDocument, donor_family_ids: &BTreeMap<SheetId, SheetId>) -> Vec<GraphSheet> {
     doc.graph_sheets.iter().filter(|gs| gs.initialized && graph_references_family(gs, donor_family_ids)).cloned().collect()
 }
 
 /// Collect downstream [`LayoutSheet`]s referencing `donor_family_ids` (including cloned donor graphs).
-fn collect_donor_layouts(doc: &ProjectDocument, donor_family_ids: &HashMap<SheetId, SheetId>) -> Vec<LayoutSheet> {
+fn collect_donor_layouts(doc: &ProjectDocument, donor_family_ids: &BTreeMap<SheetId, SheetId>) -> Vec<LayoutSheet> {
     doc.layout_sheets
         .iter()
         .filter(|ls| {
@@ -286,7 +286,7 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
 
     // Snapshot donor pipeline sheets once so multi-target batches never observe each other's output.
     let donor_results = if apply_analyses { collect_donor_live_results(doc, &donor_data_id) } else { Vec::new() };
-    let mut donor_family_map: HashMap<SheetId, SheetId> = HashMap::from([(donor_data_id.clone(), donor_data_id.clone())]);
+    let mut donor_family_map: BTreeMap<SheetId, SheetId> = BTreeMap::from([(donor_data_id.clone(), donor_data_id.clone())]);
     if let Some(ref d_info) = donor_ds.info_sheet_id {
         donor_family_map.insert(d_info.clone(), d_info.clone());
     }
@@ -353,7 +353,7 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
             None => TitleNaming::Suffix(&target_ds.title),
         };
 
-        let mut id_map: HashMap<SheetId, SheetId> = HashMap::from([(donor_data_id.clone(), target_data_id.clone())]);
+        let mut id_map: BTreeMap<SheetId, SheetId> = BTreeMap::from([(donor_data_id.clone(), target_data_id.clone())]);
         if let (Some(d_info), Some(t_info)) = (&donor_ds.info_sheet_id, &target_ds.info_sheet_id) {
             id_map.insert(d_info.clone(), t_info.clone());
         }

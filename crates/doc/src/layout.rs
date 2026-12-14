@@ -4,20 +4,12 @@
 
 use curvebook_palette::Rgba8;
 
+use crate::default_true;
 use crate::error::{DocError, validate_title};
 use crate::figure_style::FigureStyleProfile;
 use crate::graph::EmbeddedTableStyle;
 use crate::ids::{FloatingNote, HookSource, RectPt, SheetId, SizePt, extract_template_hooks};
 use crate::image::{CropInsetsPt, ImageBorderSpec};
-
-const fn default_true() -> bool {
-    true
-}
-
-#[allow(clippy::trivially_copy_pass_by_ref)]
-const fn is_false(v: &bool) -> bool {
-    !*v
-}
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
 const fn is_legacy_profile(profile: &FigureStyleProfile) -> bool {
@@ -397,7 +389,7 @@ pub struct LayoutSpec {
     pub style_profile: FigureStyleProfile,
     /// When `true` (default on new `UnifiedV1` layouts), inner panels on linked grid axes drop repeated
     /// axis titles and tick labels (`F6.6`).
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub share_linked_grid_labels: bool,
     /// Optional user-set row labels placed once at the grid's row edge (`F6.6`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -471,7 +463,7 @@ impl LayoutSpec {
             return Some("spec.height");
         }
         for item in &self.items {
-            if !rect_is_finite(item.bounds_pt()) {
+            if !item.bounds_pt().is_finite() {
                 return Some(match item {
                     LayoutItem::LiveGraph { .. } => "spec.items.live_graph.bounds_pt",
                     LayoutItem::LiveTable { .. } => "spec.items.live_table.bounds_pt",
@@ -692,10 +684,6 @@ pub struct LayoutSheet {
     pub origin: Option<crate::ids::SheetOrigin>,
 }
 
-fn rect_is_finite(rect: RectPt) -> bool {
-    rect.x.is_finite() && rect.y.is_finite() && rect.width.is_finite() && rect.height.is_finite()
-}
-
 impl LayoutSheet {
     /// Construct a validated `LayoutSheet`, rejecting empty IDs, oversized titles, or invalid [`LayoutSpec`] geometry.
     pub fn new(id: impl Into<SheetId>, title: impl Into<String>, spec: LayoutSpec) -> Result<Self, DocError> {
@@ -713,7 +701,7 @@ impl LayoutSheet {
         if let Some(field) = self.spec.first_non_finite_float() {
             return Some(field);
         }
-        if self.floating_notes.iter().any(|note| !rect_is_finite(note.bounds_pt)) {
+        if self.floating_notes.iter().any(|note| !note.bounds_pt.is_finite()) {
             return Some("floating_notes.bounds_pt");
         }
         None

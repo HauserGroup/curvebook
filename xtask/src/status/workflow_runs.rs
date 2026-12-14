@@ -8,7 +8,7 @@ use super::{EvidenceViolation, TOTAL_WORKFLOWS_U8, push_ev};
 use crate::rust_lex::{
     blank_comments_and_literals_both, count_newlines, find_fn_body_braces, find_matching_delim, is_ident_byte, is_word_at, skip_ws,
 };
-use crate::scan_util::{has_ext_ci, is_real_dir, read_dir_paths_sorted, rel_slash_lossy, walk_file_paths};
+use crate::scan_util::{has_ext_ci, is_real_dir, rel_slash_lossy, walk_file_paths};
 
 #[derive(Debug, Default, Clone)]
 pub struct WorkspaceTests {
@@ -59,11 +59,6 @@ pub(super) fn collect_workspace_tests_and_wf(root: &Path) -> Result<(WorkspaceTe
         }
     }
     Ok((tests, complete, wf_violations))
-}
-
-#[allow(dead_code)]
-pub fn collect_workspace_tests(root: &Path) -> Result<WorkspaceTests, String> {
-    Ok(collect_workspace_tests_and_wf(root)?.0)
 }
 
 #[cfg(test)]
@@ -145,33 +140,7 @@ fn can_start_item_before(prefix: &str) -> bool {
         || matches!(t.rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_').next().unwrap_or(""), "pub" | "async" | "const" | "unsafe")
 }
 
-#[allow(dead_code)]
-pub fn scan_human_wf_completion(root: &Path) -> Result<(BTreeSet<u8>, Vec<EvidenceViolation>), String> {
-    let tests_dir = root.join("crates/ui-egui/tests");
-    if !is_real_dir(&tests_dir) {
-        return Ok((BTreeSet::new(), Vec::new()));
-    }
-    let mut paths = Vec::new();
-    for path in read_dir_paths_sorted(&tests_dir)? {
-        let (Ok(meta), Some(name)) = (fs::symlink_metadata(&path), path.file_name().and_then(|s| s.to_str())) else { continue };
-        if meta.file_type().is_symlink() || !name.starts_with("human_wf_") || name == "human_wf_common" {
-            continue;
-        }
-        if meta.is_file() && name.ends_with(".rs") {
-            paths.push(path);
-        } else if meta.is_dir() {
-            walk_file_paths(&path, &|_| false, &|p| has_ext_ci(p, &["rs"]), &mut paths)?;
-        }
-    }
-    paths.sort();
-    let mut files = Vec::with_capacity(paths.len());
-    for path in &paths {
-        let rel = rel_slash_lossy(root, path);
-        files.push((rel.clone(), fs::read_to_string(path).map_err(|e| format!("{rel}: {e}"))?));
-    }
-    Ok(analyze_human_wf_sources(&files.iter().map(|(p, s)| (p.as_str(), s.as_str())).collect::<Vec<_>>()))
-}
-
+#[cfg(test)]
 #[must_use]
 pub fn analyze_human_wf_sources(sources: &[(&str, &str)]) -> (BTreeSet<u8>, Vec<EvidenceViolation>) {
     let (mut complete, mut violations) = (BTreeSet::new(), Vec::new());

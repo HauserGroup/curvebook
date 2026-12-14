@@ -21,9 +21,9 @@ use super::formatting::{
     FormattedCellDisplay, diagnostic_metric_summary, format_full_precision_scalar, format_result_cell_accessible_label,
     format_result_cell_semantic_localized, full_precision_detail_for_cell, hougaard_band_note, is_fdr_or_bky_result_cell, pvalue_s_value_note,
 };
-use super::keyboard_nav::handle_result_table_keyboard_nav;
+use super::keyboard_nav::{ResultKeyboardNavCtx, handle_result_table_keyboard_nav};
 use super::state::{CachedResultVisibleRows, ResultTabTarget, ResultVisibleRows, ResultsViewEguiState, collapsed_sections_fingerprint};
-use super::table_layout::{ResultPointerInput, ResultTableLayout, compute_or_reuse_table_layout, is_numeric_or_ci_cell};
+use super::table_layout::{ResultPointerInput, ResultTableLayout, TableLayoutInput, compute_or_reuse_table_layout, is_numeric_or_ci_cell};
 
 fn render_result_table_header(
     ui: &mut egui::Ui,
@@ -769,19 +769,21 @@ pub(super) fn render_result_tab_table(
     let manual_row_stub_width = state.manual_row_stub_widths.get(&(rs.id.clone(), active_tab_idx)).copied();
     let (row_stub_w, col_widths, col_x_offsets, total_w, natural_table_width_pt) = compute_or_reuse_table_layout(
         ui,
-        app,
-        rs,
-        active_tab_idx,
-        tab,
-        is_survival_summary,
-        num_cols,
-        avail_w,
-        vis_row_start,
-        tokens,
+        &TableLayoutInput {
+            app,
+            rs,
+            active_tab_idx,
+            tab,
+            is_survival_summary,
+            num_cols,
+            avail_w,
+            vis_row_start,
+            tokens,
+            manual_col_widths: &state.manual_col_widths,
+            manual_row_stub_width,
+            manual_col_widths_rev: state.manual_col_widths_rev,
+        },
         &mut state.observed_numeric_widths,
-        &state.manual_col_widths,
-        manual_row_stub_width,
-        state.manual_col_widths_rev,
     );
     state.last_natural_table_width_pt = natural_table_width_pt;
     state.natural_table_widths.insert((rs.id.clone(), active_tab_idx), natural_table_width_pt);
@@ -824,16 +826,18 @@ pub(super) fn render_result_tab_table(
         let viewport_body_h = (viewport.height() - row_stride).max(row_stride);
         handle_result_table_keyboard_nav(
             ui,
-            &rs.id,
-            active_tab_idx,
-            &visible_rows,
-            num_cols,
-            table_origin,
-            row_h,
-            row_stride,
-            viewport_body_h,
-            &col_x_offsets,
-            &col_widths,
+            &ResultKeyboardNavCtx {
+                rs_id: &rs.id,
+                active_tab_idx,
+                visible_rows: &visible_rows,
+                num_cols,
+                table_origin,
+                row_h,
+                row_stride,
+                viewport_body_h,
+                col_x_offsets: &col_x_offsets,
+                col_widths: &col_widths,
+            },
             state,
         );
     }
@@ -1099,10 +1103,6 @@ fn paint_table_cell_text(
     let y = rect.center().y - size.y * 0.5;
     ui.painter().with_clip_rect(clipped).galley(pos2(x, y), galley, color);
     elided
-}
-
-pub(super) fn ensure_solid_scrollbar_style(ui: &mut egui::Ui, tokens: &Tokens) {
-    crate::egui_shell::ui_kit::apply_platform_scroll_style(ui, tokens);
 }
 
 fn cached_result_visible_rows(

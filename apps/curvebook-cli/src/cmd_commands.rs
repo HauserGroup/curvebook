@@ -130,19 +130,21 @@ pub fn run_direct_command_with_cancel(spec: &CommandSpec, args: &[String], cance
 
     resolver.sanitize_params(&mut parsed.params)?;
 
-    let mut session = match resolved_in {
+    // Keep the input file's import warnings (dropped columns, coerced cells): the command runs on the data
+    // as imported, so the user must see what the import changed (pitfall #10, `CB-1115`).
+    let (mut session, input_warnings) = match resolved_in {
         Some(ref path) => {
             let raw_in = path.to_string_lossy();
             let (loaded, _) = load_project_from_path_with_policy(&policy, &raw_in, true, None)?;
-            Session::from_document(loaded.doc)
+            (Session::from_document(loaded.doc), loaded.warnings)
         }
-        None => Session::new(),
+        None => (Session::new(), Vec::new()),
     };
 
     session.set_path_policy(policy);
 
     let outcome = session.execute_with_caller(spec.id, parsed.params, Caller::Cli, cancelled)?;
-    let warnings = outcome.warnings;
+    let warnings: Vec<String> = input_warnings.into_iter().map(|w| format!("input: {w}")).chain(outcome.warnings).collect();
     for w in &warnings {
         eprintln!("warning: {w}");
     }
@@ -188,26 +190,18 @@ fn parse_list_commands_args(args: &[String]) -> Result<ListCommandsArgs, CliErro
     let mut group = None;
     let mut json = false;
     let mut help = false;
-    let mut idx = 0usize;
+    let mut cursor = crate::FlagCursor::new(args);
 
-    while idx < args.len() {
-        let Some(arg) = args.get(idx).map(String::as_str) else {
-            break;
-        };
-        if arg == "--json" {
+    while let Some(arg) = cursor.peek() {
+        if cursor.take_bool("--json") {
             json = true;
-        } else if arg == "--help" || arg == "-h" {
+        } else if cursor.take_bool("--help") || cursor.take_bool("-h") {
             help = true;
-        } else if let Some(val) = arg.strip_prefix("--group=") {
-            group = Some(parse_command_group(val)?);
-        } else if arg == "--group" {
-            idx += 1;
-            let val = args.get(idx).ok_or_else(|| CliError::Usage(String::from("--group requires a group name")))?;
+        } else if let Some(val) = cursor.take_value("--group", "--group requires a group name")? {
             group = Some(parse_command_group(val)?);
         } else {
             return Err(CliError::Usage(format!("unexpected argument `{arg}` for `commands`")));
         }
-        idx += 1;
     }
 
     Ok(ListCommandsArgs { group, json, help })

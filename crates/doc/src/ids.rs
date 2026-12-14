@@ -186,6 +186,12 @@ impl RectPt {
             height: if height.is_finite() { height.max(0.0) } else { 0.0 },
         }
     }
+
+    /// Return `true` when all four coordinates (`x`, `y`, `width`, `height`) are finite.
+    #[must_use]
+    pub const fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite() && self.width.is_finite() && self.height.is_finite()
+    }
 }
 
 /// Maximum number of [`FloatingNote`] callouts permitted on a single sheet.

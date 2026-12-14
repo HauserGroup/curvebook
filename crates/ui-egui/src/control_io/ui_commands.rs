@@ -18,7 +18,7 @@ use super::{ControlCallError, map_ui_err};
 #[cfg(test)]
 pub(super) use sheet_dialogs::dispatch_ui_edit_params_open;
 pub(super) use sheet_dialogs::{active_dialog_name, lookup_sheet_dialog};
-pub(crate) use text_and_analyze::has_selected_text_annotation;
+pub(crate) use text_and_analyze::{SelectedTextToolbarState, selected_text_toolbar_state, selected_text_toolbar_state_with_views};
 pub(super) use view_toggles::{active_pane_name, physical_unit_name, theme_mode_name};
 pub(crate) use view_toggles::{collect_downstream_sheets_in_nav_order, open_graph_inspector_direct, resolve_source_sheet_for};
 

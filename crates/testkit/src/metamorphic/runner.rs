@@ -578,7 +578,9 @@ pub fn check_scalar_relation(base: &ResultSheet, transformed: &ResultSheet, chec
         }
         ScalarExpectation::ScaledBy(factor) => {
             let expected = base_val * factor;
-            if !approx_eq(actual, expected, check.abs_tol, check.rel_tol) {
+            // The absolute tolerance is stated in base units, so it scales with the quantity: an unscaled
+            // `abs_tol` would accept any value near zero once `|factor|` is tiny (`CB-1105`).
+            if !approx_eq(actual, expected, check.abs_tol * factor.abs(), check.rel_tol) {
                 return Err(format!("{label}: scalar {:?} expected base*({factor:.3e})={expected:.12e}, got {actual:.12e}", check.key));
             }
         }
@@ -691,7 +693,7 @@ fn check_tab_cells(sheet: &ResultSheet, violations: &mut Vec<CoherenceViolation>
                         ));
                     }
                     ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Finite(lo), upper: curvebook_doc::CiBound::Finite(hi) }
-                        if !lo.is_finite() || !hi.is_finite() || *lo > *hi + 1e-12 =>
+                        if !lo.is_finite() || !hi.is_finite() || *lo > *hi + 1e-12 * lo.abs().max(hi.abs()) =>
                     {
                         violations
                             .push(CoherenceViolation::new("ci_inverted", format!("tab `{}`[{r_idx},{c_idx}] has invalid CI [{lo}, {hi}]", tab.id)));
@@ -878,14 +880,17 @@ fn check_finite_sample_rank_p_positive(sheet: &ResultSheet, violations: &mut Vec
 fn check_correlation_diagonal_sanity(sheet: &ResultSheet, violations: &mut Vec<CoherenceViolation>) {
     if let Some(tab_r) = sheet.tabs.iter().find(|t| t.id == "corr-matrix-r") {
         let n = tab_r.rows.len();
-        for i in 0..n {
-            if tab_r.rows[i].len() != n {
-                violations.push(CoherenceViolation::new(
-                    "corr_matrix_not_square",
-                    format!("corr-matrix-r row {i} has len {}, expected {n}", tab_r.rows[i].len()),
-                ));
-                continue;
+        // Check every row's length first: the symmetry pass reads `rows[j][i]` for later rows, so a ragged
+        // matrix is reported as a violation instead of indexing out of bounds (`CB-1107`).
+        let mut ragged = false;
+        for (i, row) in tab_r.rows.iter().enumerate() {
+            if row.len() != n {
+                ragged = true;
+                violations
+                    .push(CoherenceViolation::new("corr_matrix_not_square", format!("corr-matrix-r row {i} has len {}, expected {n}", row.len())));
             }
+        }
+        for i in 0..if ragged { 0 } else { n } {
             if let Some(diag) = tab_r.rows[i][i].as_f64()
                 && (diag - 1.0).abs() > 1e-12
             {

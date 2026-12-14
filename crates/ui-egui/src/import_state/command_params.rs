@@ -1,0 +1,187 @@
+//! Engine command parameter builders and live-link specification synthesis for [`ImportState`].
+
+use curvebook_doc::{ColumnEqualsFilter, ImportLinkSpec, InternalLinkKind, LinkBorderColor, LinkSource, ProjectDocument, SheetId};
+use curvebook_tools::ToolCommandIntent;
+use serde_json::{Value, json};
+
+use super::{ImportOriginKind, ImportState, SpreadsheetImportDestination};
+
+impl ImportState {
+    /// Build the [`LinkSource`] corresponding to Stage 1 settings.
+    #[must_use]
+    pub fn build_link_source(&self, doc: Option<&ProjectDocument>) -> LinkSource {
+        match self.origin_kind {
+            ImportOriginKind::Clipboard | ImportOriginKind::XlsxWorkbook | ImportOriginKind::Reshape => LinkSource::Clipboard,
+            ImportOriginKind::InternalDataSheet => LinkSource::InternalSheet {
+                sheet_id: self.source_sheet_id.clone().unwrap_or_else(|| SheetId::new("data-1")),
+                kind: InternalLinkKind::DataSheet,
+                tab_id: None,
+                range: self.source_range,
+            },
+            ImportOriginKind::InternalResultSheet => {
+                let sheet_id = self.source_sheet_id.clone().unwrap_or_else(|| SheetId::new("res-1"));
+                let kind = doc.and_then(|d| d.result_sheet(&sheet_id)).map_or(InternalLinkKind::TerminalResultSheet, |rs| {
+                    if rs.analyzable_data.is_some() { InternalLinkKind::AnalyzableResultSheet } else { InternalLinkKind::TerminalResultSheet }
+                });
+                LinkSource::InternalSheet { sheet_id, kind, tab_id: self.source_tab_id.clone(), range: self.source_range }
+            }
+            ImportOriginKind::ExternalDelimitedFile => LinkSource::ExternalDelimitedFile {
+                path: self.file_path.clone(),
+                delimiter: self.delimiter,
+                decimal_separator: self.decimal_separator,
+            },
+        }
+    }
+
+    /// Assemble the full [`ImportLinkSpec`] across Stages 1–3.
+    #[must_use]
+    pub fn to_link_spec(&self, doc: Option<&ProjectDocument>) -> ImportLinkSpec {
+        ImportLinkSpec { source: self.build_link_source(doc), filter: self.filter.clone(), placement: self.placement.clone() }
+    }
+
+    /// Determine the provenance border badge color that will surround the placed region.
+    #[must_use]
+    pub fn preview_border_color(&self, doc: Option<&ProjectDocument>) -> Option<LinkBorderColor> {
+        if !self.is_live_link {
+            return None;
+        }
+        self.build_link_source(doc).border_color()
+    }
+
+    /// Effective discriminator column for split-by-column across both wizard and preview modes.
+    #[must_use]
+    pub fn effective_split_by_column(&self) -> Option<usize> {
+        self.split_by_column.or_else(|| self.row_filter.split_by_column())
+    }
+
+    /// Effective column-equals row match filter across both wizard and preview modes.
+    #[must_use]
+    pub fn effective_row_match(&self) -> Option<ColumnEqualsFilter> {
+        self.filter.row_match.clone().or_else(|| self.row_filter.row_match())
+    }
+
+    /// Build exact JSON parameters for `table.importXlsx`.
+    #[must_use]
+    pub fn build_xlsx_import_params(&self) -> Option<Value> {
+        let mut obj = serde_json::Map::new();
+        let trimmed_path = self.file_path.trim();
+        if self.xlsx_loaded_from_path && !trimmed_path.is_empty() {
+            obj.insert(String::from("path"), json!(trimmed_path));
+        } else if !self.raw_bytes_cache.is_empty() {
+            obj.insert(String::from("bytes_base64"), json!(curvebook_platform::base64::encode(&self.raw_bytes_cache)));
+        } else if !trimmed_path.is_empty() {
+            obj.insert(String::from("path"), json!(trimmed_path));
+        } else {
+            return None;
+        }
+
+        let selected = self.selected_xlsx_sheet_names();
+        if self.open {
+            if !self.xlsx_sheets.is_empty() {
+                obj.insert(String::from("sheets"), json!(selected));
+            }
+        } else {
+            let use_explicit_sheets = !self.xlsx_sheets.is_empty() && !self.all_eligible_xlsx_sheets_selected();
+            if use_explicit_sheets && !selected.is_empty() {
+                obj.insert(String::from("sheets"), json!(selected));
+            }
+        }
+
+        let merge = self.destination == SpreadsheetImportDestination::AddToCurrentProject;
+        obj.insert(String::from("merge"), json!(merge));
+        obj.insert(String::from("has_header"), json!(self.header_rows > 0 || self.placement.propagate_title_header));
+        obj.insert(String::from("header_rows"), json!(self.header_rows));
+        obj.insert(String::from("has_row_titles"), json!(self.has_row_titles));
+        obj.insert(String::from("include_hidden"), json!(if self.open { true } else { self.include_hidden_sheets }));
+        if let Some(kind) = self.target_kind {
+            obj.insert(String::from("archetype"), json!(kind.as_wire_name()));
+        }
+        let range_trim = self.cell_range.trim();
+        if !range_trim.is_empty() && (self.open || selected.len() <= 1) {
+            obj.insert(String::from("cell_range"), json!(range_trim));
+        }
+        if self.skip_rows > 0 {
+            obj.insert(String::from("skip_rows"), json!(self.skip_rows));
+        }
+        if self.reshape.fill_merged_cells {
+            obj.insert(String::from("fill_merged_cells"), json!(true));
+        }
+        if let Some(col) = self.effective_split_by_column() {
+            obj.insert(String::from("split_by_column"), json!(col));
+        } else if let Some(rm) = self.effective_row_match() {
+            obj.insert(String::from("row_match"), json!({ "column": rm.column, "equals": rm.equals, "drop_column": rm.drop_column }));
+        }
+        if self.extract_preamble_info {
+            obj.insert(String::from("extract_preamble_info"), json!(true));
+        }
+        Some(Value::Object(obj))
+    }
+
+    /// Build `table.importCsv` engine parameters for multi-block `split_by_column` or new-sheet delimited imports.
+    #[must_use]
+    pub fn build_csv_import_params(&self, default_title: &str) -> Option<Value> {
+        let mut map = serde_json::Map::new();
+        if !self.raw_text.trim().is_empty() {
+            map.insert(String::from("csv"), json!(self.raw_text));
+        } else {
+            let path = self.file_path.trim();
+            if path.is_empty() {
+                return None;
+            }
+            map.insert(String::from("path"), json!(path));
+        }
+        let delim = if self.delimiter == '\0' { String::from("\t") } else { self.delimiter.to_string() };
+        let dec = if self.decimal_separator == ',' { "," } else { "." };
+        let header_rows = self.header_rows;
+        map.insert(String::from("title"), json!(default_title));
+        map.insert(String::from("delimiter"), json!(delim));
+        map.insert(String::from("decimal_separator"), json!(dec));
+        map.insert(String::from("has_header"), json!(header_rows > 0 || self.placement.propagate_title_header));
+        map.insert(String::from("header_rows"), json!(header_rows));
+        map.insert(String::from("filter"), json!(self.filter));
+        if let Some(col) = self.effective_split_by_column() {
+            map.insert(String::from("split_by_column"), json!(col));
+        }
+        if self.extract_preamble_info {
+            map.insert(String::from("extract_preamble_info"), json!(true));
+        }
+        Some(Value::Object(map))
+    }
+
+    /// Emit `"table.pasteLink"` (for live links) or `"table.paste"` (for static pastes).
+    #[must_use]
+    pub fn build_command_intent(&self, target_sheet_id: &SheetId, doc: Option<&ProjectDocument>) -> ToolCommandIntent {
+        let spec = self.to_link_spec(doc);
+        if self.is_live_link && !matches!(spec.source, LinkSource::Clipboard) {
+            let link_id = (!self.link_id.trim().is_empty()).then_some(self.link_id.as_str());
+            let provenance = (!self.provenance_note.trim().is_empty()).then_some(self.provenance_note.as_str());
+            return ToolCommandIntent {
+                command_id: String::from("table.pasteLink"),
+                params: json!({
+                    "target_sheet_id": target_sheet_id.as_str(),
+                    "link_id": link_id,
+                    "link_spec": spec,
+                    "provenance": provenance,
+                }),
+            };
+        }
+
+        let delimiter = if self.delimiter == '\0' { String::from("\t") } else { self.delimiter.to_string() };
+        let decimal_separator = if self.decimal_separator == ',' { "," } else { "." };
+        ToolCommandIntent {
+            command_id: String::from("table.paste"),
+            params: json!({
+                "sheet_id": target_sheet_id.as_str(),
+                "text": self.raw_text,
+                "delimiter": delimiter,
+                "decimal_separator": decimal_separator,
+                "anchor": self.placement.anchor,
+                "mode": self.placement.mode,
+                "transpose": self.placement.transpose,
+                "propagate_title_header": self.placement.propagate_title_header,
+                "skip_contiguous_blanks": self.placement.skip_contiguous_blanks,
+                "filter": self.filter,
+            }),
+        }
+    }
+}

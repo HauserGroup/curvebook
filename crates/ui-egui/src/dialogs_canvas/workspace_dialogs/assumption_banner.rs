@@ -1,0 +1,512 @@
+//! Diagnostic assumption banner synthesis and non-linear convergence/ambiguity summaries.
+
+use curvebook_doc::{ChecklistItem, ChecklistStatus, ResultSheet, ResultTabKind, SheetId};
+use serde::{Deserialize, Serialize};
+
+/// Whether a [`ChecklistStatus::Info`] item reports an inconclusive check or small-sample/asymptotic limitation.
+#[must_use]
+pub(crate) fn is_inconclusive_info_item(item: &ChecklistItem) -> bool {
+    if item.status != ChecklistStatus::Info {
+        return false;
+    }
+    let combined = format!("{} {}", item.assumption, item.explanation).to_ascii_lowercase();
+    [
+        "small",
+        "n <",
+        "n=",
+        "inconclusive",
+        "underpowered",
+        "low power",
+        "asymptotic",
+        "expected <",
+        "sparse",
+        "ties",
+        "unbalanced",
+        "too few",
+        "insufficient",
+        "cannot test",
+        "not enough",
+        "normality test",
+    ]
+    .iter()
+    .any(|kw| combined.contains(kw))
+}
+
+/// Format statistical limitations strictly as neutral diagnostics without recommending alternative
+/// tests, data transforms, or outlier exclusion (`QOL-7` policy).
+#[must_use]
+pub(crate) fn sanitize_diagnostics_only_text(item: &ChecklistItem) -> String {
+    let default_combo = crate::menus::ui_commands::UI_COMMANDS.iter().find(|s| s.id == "ui.editParams.open").map_or("", |s| s.shortcut);
+    sanitize_diagnostics_only_text_for_shortcut(item, default_combo)
+}
+
+/// Format statistical limitations strictly as neutral diagnostics using the caller's platform-formatted
+/// shortcut for `ui.editParams.open` (`R20.13`).
+#[must_use]
+pub(crate) fn sanitize_diagnostics_only_text_for_shortcut(item: &ChecklistItem, edit_params_combo: &str) -> String {
+    let raw = item.explanation.trim();
+    if raw.is_empty() {
+        let status_label = match item.status {
+            curvebook_doc::ChecklistStatus::Pass => "Pass",
+            curvebook_doc::ChecklistStatus::Warn => "Warning",
+            curvebook_doc::ChecklistStatus::Violated => "Violated",
+            curvebook_doc::ChecklistStatus::Info => "Info",
+        };
+        return format!("Diagnostic status for {} ({status_label}); inspect the Diagnostics tab on this result sheet.", item.assumption);
+    }
+    let lower = raw.to_ascii_lowercase();
+    let prescriptive = [
+        "recommend",
+        "consider ",
+        "consider running",
+        "consider switching",
+        "switch to",
+        "re-run with",
+        "use welch",
+        "use mann",
+        "use kruskal",
+        "use wilcoxon",
+        "use friedman",
+        "apply ",
+        "transform ",
+        "exclude ",
+        "remove outlier",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw));
+    if prescriptive {
+        let metric_part = item.diagnostic_metric.as_deref().map(|m| format!(" ({m})")).unwrap_or_default();
+        let plat_sc = crate::menus::format_shortcut_for_platform(edit_params_combo);
+        let shortcut_suffix = if plat_sc.is_empty() { String::from("explicitly") } else { format!("explicitly via {plat_sc}") };
+        return format!(
+            "{} flagged {}{}: statistical assumptions may not hold as tested; review Residuals / Normal Q-Q / Diagnostics tabs or adjust parameters {shortcut_suffix}.",
+            item.assumption,
+            match item.status {
+                ChecklistStatus::Violated => "violation",
+                ChecklistStatus::Warn => "caution",
+                ChecklistStatus::Info => "an inconclusive or small-sample limitation",
+                ChecklistStatus::Pass => "pass",
+            },
+            metric_part
+        );
+    }
+    raw.to_owned()
+}
+
+// ============================================================================
+// QOL-1 / QOL-3 / QOL-4 / QOL-7 / QOL-8 Dialog & Workspace Models
+// ============================================================================
+
+/// Non-prescriptive assumption diagnostic strip displayed above a [`ResultSheet`] (`QOL-7`).
+///
+/// Surfaces checked assumptions, numeric diagnostic metrics, statistical/sample-size limitations,
+/// and detail-tab navigation links on the *same* [`ResultSheet`] without prescribing alternative
+/// tests, data transforms, or outlier exclusion, and never creates sibling sheets automatically.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssumptionDiagnosticBanner {
+    pub source_result_id: SheetId,
+    pub severity: ChecklistStatus,
+    pub summary: String,
+    pub diagnostic_metric: Option<String>,
+    pub limitation_note: String,
+    pub detail_tab_ids: Vec<String>,
+}
+
+const fn checklist_severity_rank(status: ChecklistStatus) -> u8 {
+    match status {
+        ChecklistStatus::Violated => 3,
+        ChecklistStatus::Warn => 2,
+        ChecklistStatus::Info => 1,
+        ChecklistStatus::Pass => 0,
+    }
+}
+
+fn is_flagged_checklist_item(item: &curvebook_doc::ChecklistItem) -> bool {
+    matches!(item.status, ChecklistStatus::Violated | ChecklistStatus::Warn) || is_inconclusive_info_item(item)
+}
+
+struct NlBannerInput<'a> {
+    headline: String,
+    primary: Option<&'a curvebook_doc::ChecklistItem>,
+    fallback_note: Option<String>,
+    extras: &'a [&'a curvebook_doc::ChecklistItem],
+    default_severity: ChecklistStatus,
+}
+
+impl AssumptionDiagnosticBanner {
+    /// Derive a strictly diagnostics-only banner from `rs` (`Violated`, `Warn`,
+    /// inconclusive/small-sample `Info`, or ambiguous/unbounded nonlinear-fit cells).
+    #[must_use]
+    pub fn from_result(rs: &ResultSheet) -> Option<Self> {
+        Self::from_result_localized(rs, "en")
+    }
+
+    /// Derive a strictly diagnostics-only banner from `rs` with localized nonlinear-fit dataset copy.
+    #[must_use]
+    pub fn from_result_localized(rs: &ResultSheet, locale: &str) -> Option<Self> {
+        let mut detail_tab_ids: Vec<String> = rs
+            .tabs
+            .iter()
+            .filter(|tab| {
+                matches!(
+                    tab.kind,
+                    ResultTabKind::Diagnostics
+                        | ResultTabKind::NormalQq
+                        | ResultTabKind::Residuals
+                        | ResultTabKind::CovarianceMatrix
+                        | ResultTabKind::LogMinusLog
+                )
+            })
+            .map(|tab| tab.id.clone())
+            .collect();
+        if detail_tab_ids.is_empty() {
+            detail_tab_ids = rs.tabs.iter().map(|tab| tab.id.clone()).collect();
+        }
+
+        let flagged_items: Vec<&curvebook_doc::ChecklistItem> = rs.checklist.iter().filter(|c| is_flagged_checklist_item(c)).collect();
+        if matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::NonlinearRegression(_)) {
+            return Self::from_nonlinear_result_localized(rs, locale, &flagged_items, detail_tab_ids);
+        }
+        Self::build_standard(rs, &flagged_items, detail_tab_ids)
+    }
+
+    fn build_standard(rs: &ResultSheet, flagged_items: &[&curvebook_doc::ChecklistItem], detail_tab_ids: Vec<String>) -> Option<Self> {
+        let flagged = flagged_items.iter().copied().max_by_key(|c| checklist_severity_rank(c.status))?;
+        let status_label = match flagged.status {
+            ChecklistStatus::Violated => "assumption violated",
+            ChecklistStatus::Warn => "assumption warning",
+            ChecklistStatus::Info => "inconclusive / sample-size limitation",
+            ChecklistStatus::Pass => "checked",
+        };
+        let summary = if flagged_items.len() > 1 {
+            format!("{} ({status_label}; {} checks flagged)", flagged.assumption, flagged_items.len())
+        } else {
+            format!("{} ({status_label})", flagged.assumption)
+        };
+        Some(Self {
+            source_result_id: rs.id.clone(),
+            severity: flagged.status,
+            summary,
+            diagnostic_metric: flagged.diagnostic_metric.clone(),
+            limitation_note: sanitize_diagnostics_only_text(flagged),
+            detail_tab_ids,
+        })
+    }
+
+    fn build_nl_banner(
+        rs: &ResultSheet,
+        locale: &str,
+        flagged_items: &[&curvebook_doc::ChecklistItem],
+        detail_tab_ids: Vec<String>,
+        input: NlBannerInput<'_>,
+    ) -> Self {
+        let summary = if input.extras.is_empty() {
+            input.headline
+        } else {
+            let extra_names: Vec<&str> = input.extras.iter().map(|c| c.assumption.as_str()).collect();
+            let also_lbl = crate::i18n::tr_or_fallback(locale, "results.banner.also_warning", "Also");
+            format!("{} {also_lbl}: {}.", input.headline, extra_names.join("; "))
+        };
+        let severity = flagged_items
+            .iter()
+            .map(|c| c.status)
+            .max_by_key(|&s| checklist_severity_rank(s))
+            .filter(|s| matches!(s, ChecklistStatus::Violated | ChecklistStatus::Warn))
+            .unwrap_or(input.default_severity);
+        let diagnostic_metric =
+            input.primary.and_then(|c| c.diagnostic_metric.clone()).or_else(|| input.extras.iter().find_map(|c| c.diagnostic_metric.clone()));
+        let mut notes = Vec::new();
+        if let Some(item) = input.primary {
+            let note = sanitize_diagnostics_only_text(item);
+            if !note.is_empty() {
+                notes.push(note);
+            }
+        } else if let Some(note) = input.fallback_note {
+            notes.push(note);
+        }
+        for item in input.extras {
+            let note = sanitize_diagnostics_only_text(item);
+            if !note.is_empty() {
+                notes.push(format!("{}: {note}", item.assumption));
+            }
+        }
+        Self { source_result_id: rs.id.clone(), severity, summary, diagnostic_metric, limitation_note: notes.join(" "), detail_tab_ids }
+    }
+
+    fn from_nonlinear_result_localized(
+        rs: &ResultSheet,
+        locale: &str,
+        flagged_items: &[&curvebook_doc::ChecklistItem],
+        detail_tab_ids: Vec<String>,
+    ) -> Option<Self> {
+        let conv_item = flagged_items.iter().copied().find(|c| c.assumption == "Solver convergence");
+        let ident_item = flagged_items.iter().copied().find(|c| c.assumption.starts_with("Parameter identifiability"));
+        let other_items: Vec<&curvebook_doc::ChecklistItem> = flagged_items
+            .iter()
+            .copied()
+            .filter(|c| c.assumption != "Solver convergence" && !c.assumption.starts_with("Parameter identifiability"))
+            .collect();
+
+        if conv_item.is_some() || rs.fitted_curves.iter().any(|c| !c.converged) {
+            let mut extras = Vec::new();
+            if let Some(id_item) = ident_item {
+                extras.push(id_item);
+            }
+            extras.extend(other_items.iter().copied());
+            return Some(Self::build_nl_banner(
+                rs,
+                locale,
+                flagged_items,
+                detail_tab_ids,
+                NlBannerInput {
+                    headline: format_nl_convergence_headline(rs, conv_item),
+                    primary: conv_item,
+                    fallback_note: None,
+                    extras: &extras,
+                    default_severity: ChecklistStatus::Violated,
+                },
+            ));
+        }
+
+        let ident_is_ambiguous = ident_item.is_some_and(|item| {
+            item.assumption.contains("Ambiguous")
+                || ["ambiguous", "unbounded", "redundant", "unstable"].iter().any(|kw| contains_ascii_ci(&item.explanation, kw))
+        });
+
+        if ident_is_ambiguous || result_sheet_has_ambiguous_nl_cells(rs) {
+            let fallback_note = crate::i18n::tr_or_fallback(
+                locale,
+                "results.banner.ambiguous_summary",
+                "Ambiguous / unbounded fit: profile-likelihood bounds did not close or parameters are unstable.",
+            )
+            .to_owned();
+            return Some(Self::build_nl_banner(
+                rs,
+                locale,
+                flagged_items,
+                detail_tab_ids,
+                NlBannerInput {
+                    headline: format_nl_ambiguity_headline(rs, ident_item, locale),
+                    primary: ident_item,
+                    fallback_note: Some(fallback_note),
+                    extras: &other_items,
+                    default_severity: ChecklistStatus::Warn,
+                },
+            ));
+        }
+
+        Self::build_standard(rs, flagged_items, detail_tab_ids)
+    }
+
+    /// Preferred same-sheet diagnostic detail tab ID (`Diagnostics`, `NormalQq`, `Residuals`, ...).
+    #[must_use]
+    pub fn preferred_diagnostic_tab_id(&self) -> Option<&str> {
+        self.detail_tab_ids.first().map(String::as_str)
+    }
+
+    /// Single-line diagnostics-only banner text rendered above the result sheet grid.
+    #[must_use]
+    pub fn format_banner_line(&self) -> String {
+        match &self.diagnostic_metric {
+            Some(metric) => format!("! {} [{}]: {} — Inspect Diagnostics", self.summary, metric, self.limitation_note),
+            None => format!("! {}: {} — Inspect Diagnostics", self.summary, self.limitation_note),
+        }
+    }
+}
+
+fn contains_ascii_ci(haystack: &str, needle_lower: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle_lower.as_bytes();
+    if n.is_empty() || h.len() < n.len() {
+        return false;
+    }
+    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
+fn is_ambiguous_nl_cell(cell: &curvebook_doc::ResultCell) -> bool {
+    match cell {
+        curvebook_doc::ResultCell::ConfidenceInterval { lower, upper } => {
+            matches!(lower, curvebook_doc::CiBound::Open) || matches!(upper, curvebook_doc::CiBound::Open)
+        }
+        curvebook_doc::ResultCell::Text(s) => {
+            s.contains("???") || contains_ascii_ci(s, "ambiguous") || contains_ascii_ci(s, "unstable") || contains_ascii_ci(s, "very wide")
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn result_sheet_has_ambiguous_nl_cells(rs: &ResultSheet) -> bool {
+    rs.tabs.iter().any(|tab| tab.rows.iter().any(|row| row.iter().any(is_ambiguous_nl_cell)))
+}
+
+fn is_generic_metric_col_header(hdr: &str) -> bool {
+    let lower = hdr.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return true;
+    }
+    const EXACT_OR_PREFIX_METRICS: &[&str] = &[
+        "se",
+        "df",
+        "r2",
+        "r²",
+        "value",
+        "values",
+        "status",
+        "note",
+        "notes",
+        "term",
+        "estimate",
+        "comparison",
+        "comparisons",
+        "metric",
+        "group",
+        "summary",
+    ];
+    if EXACT_OR_PREFIX_METRICS.iter().any(|&exact| lower == exact) {
+        return true;
+    }
+    const MULTIWORD_METRICS: &[&str] = &[
+        "best-fit",
+        "std. error",
+        "std error",
+        "95% ci",
+        "90% ci",
+        "99% ci",
+        "ci (",
+        "profile",
+        "p value",
+        "p-value",
+        "r squared",
+        "aicc",
+        "sum of squares",
+        "sy.x",
+        "dataset",
+        "parameter",
+        "metric",
+        "ambiguous",
+    ];
+    if MULTIWORD_METRICS.iter().any(|term| lower.contains(term)) {
+        return true;
+    }
+    // Check whole alphanumeric tokens for short abbreviations (`se`, `df`, `r2`) so
+    // `"Mean (SE)"` or `"Est. Value"` matches while `"Dose"`, `"Response"`, `"Baseline"` do not.
+    lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|tok| matches!(tok, "se" | "df" | "r2" | "ci" | "sd" | "sem"))
+}
+
+fn format_nl_convergence_headline(rs: &ResultSheet, conv_item: Option<&curvebook_doc::ChecklistItem>) -> String {
+    if let Some(item) = conv_item {
+        let trimmed = item.explanation.trim();
+        if let Some(rest) = trimmed.strip_prefix("Did not converge in ")
+            && let Some((prefix, _)) = rest.split_once(").")
+        {
+            return format!("Did not converge in {prefix}).");
+        }
+        if let Some(metric) = item.diagnostic_metric.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return format!("Did not converge: {metric}.");
+        }
+    }
+    let total = rs.fitted_curves.len();
+    let failed_count = rs.fitted_curves.iter().filter(|c| !c.converged).count();
+    if failed_count > 0 && total > 1 {
+        let gof_headers = rs.tabs.iter().find(|t| t.id == "nonlinear_gof").map(|t| t.column_headers.as_slice());
+        let names: Vec<String> = rs
+            .fitted_curves
+            .iter()
+            .enumerate()
+            .filter(|(_, fc)| !fc.converged)
+            .map(|(i, fc)| {
+                gof_headers
+                    .filter(|h| h.len() == total)
+                    .and_then(|h| h.get(i))
+                    .cloned()
+                    .unwrap_or_else(|| format!("DS{}", fc.data_set_index.saturating_add(1)))
+            })
+            .collect();
+        let shown = if names.len() > 4 { format!("{}, …", names[..4].join(", ")) } else { names.join(", ") };
+        return format!("Did not converge in {failed_count} of {total} datasets ({shown}).");
+    }
+    String::from("Nonlinear fit did not converge.")
+}
+
+fn format_nl_ambiguity_headline(rs: &ResultSheet, ident_item: Option<&curvebook_doc::ChecklistItem>, locale: &str) -> String {
+    if let Some(item) = ident_item {
+        let trimmed = item.explanation.trim();
+        if let Some(rest) = trimmed.strip_prefix("Ambiguous / unbounded fits in ")
+            && let Some((counts_part, names_and_more)) = rest.split_once(" datasets (")
+            && let Some((k_str, n_str)) = counts_part.split_once(" of ")
+        {
+            let names = names_and_more.split(')').next().unwrap_or(names_and_more).trim();
+            if locale == "en" {
+                return format!("Ambiguous / unbounded fits in {} of {} datasets ({names}).", k_str.trim(), n_str.trim());
+            }
+            let tpl = crate::i18n::tr_or_fallback(
+                locale,
+                "results.banner.ambiguous_datasets",
+                "Ambiguous / unbounded fits in {k} of {n} datasets ({names}).",
+            );
+            return tpl.replace("{k}", k_str.trim()).replace("{n}", n_str.trim()).replace("{names}", names);
+        }
+    }
+
+    let mut failing_datasets: Vec<String> = Vec::new();
+    let mut total_dataset_cols = 0usize;
+    for tab in &rs.tabs {
+        if matches!(tab.kind, ResultTabKind::Diagnostics | ResultTabKind::CovarianceMatrix | ResultTabKind::Residuals | ResultTabKind::NormalQq) {
+            continue;
+        }
+        let col_count = tab.column_headers.len();
+        if col_count == 0 {
+            continue;
+        }
+        let non_metric_cols: Vec<(usize, &str)> =
+            tab.column_headers.iter().enumerate().filter_map(|(c, hdr)| (!is_generic_metric_col_header(hdr)).then_some((c, hdr.trim()))).collect();
+        let tab_ds_count = non_metric_cols.len();
+        for (c, hdr) in non_metric_cols {
+            let col_has_ambig = tab.rows.iter().any(|row| row.get(c).is_some_and(is_ambiguous_nl_cell));
+            if col_has_ambig && !failing_datasets.iter().any(|d| d == hdr) {
+                failing_datasets.push(hdr.to_owned());
+            }
+        }
+        if !failing_datasets.is_empty() {
+            total_dataset_cols = tab_ds_count;
+            break;
+        }
+        if tab_ds_count > total_dataset_cols {
+            total_dataset_cols = tab_ds_count;
+        }
+    }
+
+    let curve_total = rs.fitted_curves.iter().map(|c| c.data_set_index).collect::<std::collections::BTreeSet<_>>().len();
+    let total_ds = total_dataset_cols.max(curve_total).max(failing_datasets.len());
+    if !failing_datasets.is_empty() {
+        if total_ds > 1 {
+            let shown = if failing_datasets.len() > 3 { format!("{}, …", failing_datasets[..3].join(", ")) } else { failing_datasets.join(", ") };
+            let tpl = crate::i18n::tr_or_fallback(
+                locale,
+                "results.banner.ambiguous_datasets",
+                "Ambiguous / unbounded fits in {k} of {n} datasets ({names}).",
+            );
+            return tpl.replace("{k}", &failing_datasets.len().to_string()).replace("{n}", &total_ds.to_string()).replace("{names}", &shown);
+        }
+        let tpl = crate::i18n::tr_or_fallback(locale, "results.banner.ambiguous_dataset_one", "Ambiguous / unbounded fit in {name}.");
+        return tpl.replace("{name}", &failing_datasets[0]);
+    }
+
+    if let Some(item) = ident_item {
+        let trimmed = item.explanation.trim();
+        if locale == "en" && !trimmed.is_empty() && (contains_ascii_ci(trimmed, "ambiguous") || contains_ascii_ci(trimmed, "unbounded")) {
+            return trimmed.to_owned();
+        }
+    }
+
+    crate::i18n::tr_or_fallback(
+        locale,
+        "results.banner.ambiguous_summary",
+        "Ambiguous / unbounded fit: profile-likelihood bounds did not close or parameters are unstable.",
+    )
+    .to_owned()
+}
+
+// ============================================================================
+// Unified CanvasDialogState
+// ============================================================================

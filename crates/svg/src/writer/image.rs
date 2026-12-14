@@ -88,9 +88,9 @@ pub(super) fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Ve
         let mut encoder = PngEncoder::new(&mut out, width, height);
         encoder.set_color(ColorType::Rgba);
         encoder.set_depth(BitDepth::Eight);
-        let mut writer = encoder.write_header().map_err(|err| SvgError::InvalidScene { message: format!("PNG header encoding failed: {err}") })?;
-        writer.write_image_data(rgba).map_err(|err| SvgError::InvalidScene { message: format!("PNG scanline encoding failed: {err}") })?;
-        writer.finish().map_err(|err| SvgError::InvalidScene { message: format!("PNG stream finish failed: {err}") })?;
+        let mut writer = encoder.write_header().map_err(|err| SvgError::EncodingFailed { message: format!("PNG header encoding failed: {err}") })?;
+        writer.write_image_data(rgba).map_err(|err| SvgError::EncodingFailed { message: format!("PNG scanline encoding failed: {err}") })?;
+        writer.finish().map_err(|err| SvgError::EncodingFailed { message: format!("PNG stream finish failed: {err}") })?;
     }
     Ok(out)
 }

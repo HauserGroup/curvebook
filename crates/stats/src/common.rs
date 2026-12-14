@@ -912,14 +912,26 @@ pub(crate) fn validate_selected_data_sets(selected: &[usize], total: usize) -> R
 /// maximum before squaring so the `df` ratio neither overflows nor underflows across the finite `f64` range.
 ///
 /// Returns `(se, df)` with `se = sqrt(sum v_i)` and `df = (sum v_i)^2 / sum (v_i^2 / df_i)` (`df_i` and
-/// the result clamped to `>= 1`). Negative or non-finite terms count as zero; when every term is zero the
-/// result is `(0.0, max df_i)`.
+/// the result clamped to `>= 1`). Negative terms count as zero; when every term is zero the result is
+/// `(0.0, max df_i)`. Non-finite terms are never masked as zero (pitfall #22): a `+Inf` term (an overflowed
+/// variance) gives `se = +Inf` with `df` the smallest `df_i` among the infinite terms, and a `NaN` or
+/// `-Inf` term gives `(NaN, NaN)`.
 pub(crate) fn welch_satterthwaite_terms(terms: &[(f64, f64)]) -> (f64, f64) {
     scaled_satterthwaite(terms).unwrap_or_else(|| (0.0, terms.iter().map(|&(_, df)| df).fold(0.0_f64, f64::max).max(1.0)))
 }
 
+/// Shared core of [`welch_satterthwaite_terms`] and [`welch_se_and_df_from_sds`]; `None` only when every
+/// term is zero (or negative).
 fn scaled_satterthwaite(terms: &[(f64, f64)]) -> Option<(f64, f64)> {
-    let clean = |v: f64| if v.is_finite() && v > 0.0 { v } else { 0.0 };
+    if terms.iter().any(|&(v, df)| v.is_nan() || v == f64::NEG_INFINITY || df.is_nan()) {
+        return Some((f64::NAN, f64::NAN));
+    }
+    // An infinite variance dominates the sum: the Satterthwaite df tends to that term's df as it grows.
+    let inf_df = terms.iter().filter(|&&(v, _)| v == f64::INFINITY).map(|&(_, df)| df.max(1.0)).reduce(f64::min);
+    if let Some(df) = inf_df {
+        return Some((f64::INFINITY, df));
+    }
+    let clean = |v: f64| if v > 0.0 { v } else { 0.0 };
     let v_max = terms.iter().map(|&(v, _)| clean(v)).fold(0.0_f64, f64::max);
     if v_max <= 0.0 {
         return None;
@@ -937,10 +949,19 @@ fn scaled_satterthwaite(terms: &[(f64, f64)]) -> Option<(f64, f64)> {
 }
 
 /// Overflow- and underflow-safe Welch standard error and Welch–Satterthwaite `df` for two groups from
-/// sample SDs and sizes; scales by `max(sd_a, sd_b)` before squaring. `None` when both SDs are zero.
+/// sample SDs and sizes; scales by `max(sd_a, sd_b)` before squaring. `None` only when both SDs are zero.
+/// An overflowed (`+Inf`) SD gives `se = +Inf` (df of the infinite group) and a `NaN` SD gives
+/// `(NaN, NaN)`, so a non-finite spread never reads as zero variance (pitfall #22).
 pub(crate) fn welch_se_and_df_from_sds(sd_a: f64, na: f64, sd_b: f64, nb: f64) -> Option<(f64, f64)> {
+    if sd_a.is_nan() || sd_b.is_nan() {
+        return Some((f64::NAN, f64::NAN));
+    }
     let s_max = sd_a.max(sd_b);
-    if s_max <= 0.0 || !s_max.is_finite() {
+    if s_max == f64::INFINITY {
+        let inf_term = |sd: f64| if sd.is_infinite() { f64::INFINITY } else { 0.0 };
+        return scaled_satterthwaite(&[(inf_term(sd_a), na - 1.0), (inf_term(sd_b), nb - 1.0)]);
+    }
+    if s_max <= 0.0 {
         return None;
     }
     let (sa, sb) = (sd_a / s_max, sd_b / s_max);
@@ -986,7 +1007,7 @@ pub(crate) fn next_combination(idx: &mut [usize], n: usize) -> bool {
 mod tests {
     use curvebook_doc::{CiBound, ResultCell};
 
-    use super::{ci_cell, finite_ci_cell};
+    use super::{ci_cell, finite_ci_cell, welch_satterthwaite_terms, welch_se_and_df_from_sds};
 
     #[test]
     fn finite_ci_cell_distinguishes_missing_nan_from_open_infinity() {
@@ -997,5 +1018,32 @@ mod tests {
         assert_eq!(finite_ci_cell(1.0, f64::NAN), ResultCell::Empty);
         // Existing `ci_cell` keeps mapping non-finite (including NaN) to `CiBound::Open`.
         assert_eq!(ci_cell(f64::NAN, 2.0), ResultCell::ConfidenceInterval { lower: CiBound::Open, upper: CiBound::Finite(2.0) });
+    }
+
+    /// `CB-1102`: an overflowed (`+Inf`) variance or SD must give `se = +Inf`, never `se = 0`, and a `NaN`
+    /// one must propagate; negative terms still count as zero and finite inputs are unchanged.
+    #[test]
+    fn welch_helpers_propagate_non_finite_variances_instead_of_zeroing_them() {
+        let (se, df) = welch_satterthwaite_terms(&[(f64::INFINITY, 4.0), (1.0, 9.0)]);
+        assert!(se == f64::INFINITY && df == 4.0, "Inf term: se={se}, df={df}");
+        let (se, df) = welch_satterthwaite_terms(&[(f64::INFINITY, 4.0), (f64::INFINITY, 2.0)]);
+        assert!(se == f64::INFINITY && df == 2.0, "two Inf terms: se={se}, df={df}");
+        for bad in [f64::NAN, f64::NEG_INFINITY] {
+            let (se, df) = welch_satterthwaite_terms(&[(bad, 4.0), (1.0, 9.0)]);
+            assert!(se.is_nan() && df.is_nan(), "{bad} term: se={se}, df={df}");
+        }
+        assert_eq!(welch_satterthwaite_terms(&[(-1.0, 4.0), (0.0, 9.0)]), (0.0, 9.0));
+        // Two equal terms (v, df): se = sqrt(2v), df = (2v)^2 / (2 v^2 / df) = 2 df.
+        let (se, df) = welch_satterthwaite_terms(&[(2.0, 5.0), (2.0, 5.0)]);
+        assert!((se - 2.0).abs() < 1e-12 && (df - 10.0).abs() < 1e-12, "equal terms: se={se}, df={df}");
+
+        let (se, df) = welch_se_and_df_from_sds(f64::INFINITY, 3.0, 1.0, 5.0).expect("Inf SD is not zero variance");
+        assert!(se == f64::INFINITY && df == 2.0, "Inf SD: se={se}, df={df}");
+        let (se, df) = welch_se_and_df_from_sds(f64::NAN, 3.0, 1.0, 5.0).expect("NaN SD is not zero variance");
+        assert!(se.is_nan() && df.is_nan(), "NaN SD: se={se}, df={df}");
+        assert_eq!(welch_se_and_df_from_sds(0.0, 3.0, 0.0, 5.0), None);
+        // Near-overflow but finite SDs still scale without overflow: se = 1e308 * sqrt(1/2 + 1/2).
+        let (se, df) = welch_se_and_df_from_sds(1e308, 2.0, 1e308, 2.0).expect("finite SDs");
+        assert!((se - 1e308).abs() <= 1e293 && (df - 2.0).abs() < 1e-12, "1e308 SDs: se={se}, df={df}");
     }
 }

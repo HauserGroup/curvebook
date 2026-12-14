@@ -92,13 +92,8 @@ pub(super) fn render_fit_constrain_tab(
                     });
                     row.record_response(
                         &ed,
-                        &format!("fit.con.const.{p}"),
-                        "textbox",
-                        &format!("{p} Constant Value"),
-                        None,
-                        Some(serde_json::json!(text)),
-                        true,
-                        None,
+                        crate::egui_shell::FrameInspectEntryInput::new(&format!("fit.con.const.{p}"), "textbox", &format!("{p} Constant Value"))
+                            .value(Some(serde_json::json!(text))),
                     );
                     if ed.changed() {
                         state.constant_drafts.insert(p.clone(), text.clone());
@@ -206,13 +201,8 @@ fn render_param_bound_inputs(
         });
         row.record_response(
             &lo_resp,
-            &format!("fit.con.lower.{param}"),
-            "textbox",
-            &format!("{lower_label} ({param})"),
-            None,
-            Some(serde_json::json!(lo_text)),
-            true,
-            None,
+            crate::egui_shell::FrameInspectEntryInput::new(&format!("fit.con.lower.{param}"), "textbox", &format!("{lower_label} ({param})"))
+                .value(Some(serde_json::json!(lo_text))),
         );
         if lo_resp.changed() {
             if lo_text.trim().is_empty() {
@@ -232,13 +222,8 @@ fn render_param_bound_inputs(
         });
         row.record_response(
             &hi_resp,
-            &format!("fit.con.upper.{param}"),
-            "textbox",
-            &format!("{upper_label} ({param})"),
-            None,
-            Some(serde_json::json!(hi_text)),
-            true,
-            None,
+            crate::egui_shell::FrameInspectEntryInput::new(&format!("fit.con.upper.{param}"), "textbox", &format!("{upper_label} ({param})"))
+                .value(Some(serde_json::json!(hi_text))),
         );
         if hi_resp.changed() {
             if hi_text.trim().is_empty() {
@@ -313,13 +298,8 @@ pub(super) fn render_fit_initial_tab(
             });
             row.record_response(
                 &input_resp,
-                &format!("fit.init.input.{p}"),
-                "textbox",
-                &format!("{p} Initial Value"),
-                None,
-                Some(serde_json::json!(init_text)),
-                true,
-                None,
+                crate::egui_shell::FrameInspectEntryInput::new(&format!("fit.init.input.{p}"), "textbox", &format!("{p} Initial Value"))
+                    .value(Some(serde_json::json!(init_text))),
             );
             if input_resp.changed() {
                 if init_text.trim().is_empty() {

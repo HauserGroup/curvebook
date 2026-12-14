@@ -36,7 +36,6 @@ use curvebook_ui_egui::egui_shell::inspect_bridge::{
     HybridCoexistenceArbiter, HybridModalSurface, ShellAboutFrameReport, inspect_live_egui_snapshot, render_egui_shell_frame,
 };
 use curvebook_ui_egui::egui_shell::stat_anova_modal::resolve_one_way_anova_banner;
-use curvebook_ui_egui::egui_shell::top_bar_fit::{RightWidths, SearchVisibility, fit_right_group};
 use curvebook_ui_egui::egui_shell::trailing_studio::GraphStudioTab;
 use curvebook_ui_egui::egui_shell::unit_spinners::{ScrubUnitFieldConfig, ScrubUnitFieldState, ScrubUnitKind, render_scrub_unit_field};
 use curvebook_ui_egui::egui_shell::welcome_hub::WelcomeLeftMode;
@@ -596,9 +595,6 @@ fn aud_07_23_08_14_18_and_09_26_44_history_top_bar_fit_search_recents_and_palett
     views.sync_history_with_document(&doc_h);
     let exp_hist = vec![SheetId::new("s2"), SheetId::new("s3"), SheetId::new("s4")];
     assert_eq!((&views.active_sheet_history, views.history_cursor, views.can_go_forward()), (&exp_hist, 1, true));
-    let rw = RightWidths { room: 180.0, has_pinned_badge: false, switcher: 0.0, field: 176.0, icon: 48.0, gap: 6.0, trailing_extra: 56.0 };
-    let tight = fit_right_group(&rw);
-    assert!(!tight.switcher && tight.switcher_w == 0.0 && tight.search == SearchVisibility::Field);
     let mut recents = SearchRecents::default();
     recents.record(&UnifiedSearchItem {
         kind: UnifiedSearchKind::Command,
@@ -2220,7 +2216,13 @@ fn a5_async_canvas_raster_reuses_single_worker_and_converges_on_resize_drag() ->
         |ui, meta, (app, canvas)| {
             let (tokens, mut intents) = (Tokens::get(ui.ctx()), PendingUiIntents::new());
             egui::CentralPanel::default().show(ui, |ui| {
-                let ctx = CanvasViewContext { tokens: &tokens, enabled: true, pane_focused: true, is_secondary_split: false };
+                let ctx = CanvasViewContext {
+                    tokens: &tokens,
+                    enabled: true,
+                    pane_focused: true,
+                    is_secondary_split: false,
+                    preserve_inline_text_session: false,
+                };
                 let _ = render_canvas_view(ui, app, canvas, ctx, meta, &mut intents);
             });
         },
@@ -2787,7 +2789,8 @@ fn collect_cmd_v_intents(app: &UiApp) -> Vec<UiIntent> {
 fn click_secondary_canvas_ctx(app: &UiApp, sheet_id: SheetId, view: CanvasViewEguiState, wid: &str) -> Result<Vec<UiIntent>, String> {
     let mut drv = run_panel_driver((app.clone(), view, PendingUiIntents::new()), 800.0, 600.0, move |ui, meta, (ap, vw, ints)| {
         let tokens = Tokens::for_mode(ap.theme.mode);
-        let ctx = CanvasViewContext { tokens: &tokens, enabled: true, pane_focused: true, is_secondary_split: true };
+        let ctx =
+            CanvasViewContext { tokens: &tokens, enabled: true, pane_focused: true, is_secondary_split: true, preserve_inline_text_session: false };
         let _ = render_canvas_view_for_sheet(ui, ap, Some(&sheet_id), vw, ctx, meta, ints);
     });
     drv.click_widget_id(wid)?;
@@ -3097,7 +3100,7 @@ fn fa_sec16_10_insert_image_targets_pane_sheet_zero_drag_no_dirty_and_per_sheet_
             ui,
             ap,
             vw,
-            CanvasViewContext { tokens: &tokens, enabled: true, pane_focused: true, is_secondary_split: false },
+            CanvasViewContext { tokens: &tokens, enabled: true, pane_focused: true, is_secondary_split: false, preserve_inline_text_session: false },
             meta,
             ints,
         );

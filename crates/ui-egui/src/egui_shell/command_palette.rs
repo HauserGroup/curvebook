@@ -203,7 +203,7 @@ pub fn render_command_palette(
 ) -> CommandPaletteFrameReport {
     let mut report = CommandPaletteFrameReport::default();
     let screen_rect = ctx.content_rect();
-    let scrim = if tokens.dark { Color32::from_black_alpha(150) } else { tokens.scrim };
+    let scrim = tokens.scrim;
 
     let backdrop_resp = egui::Area::new(Id::unique("egui_shell.palette.backdrop"))
         .fixed_pos(screen_rect.min)
@@ -317,7 +317,7 @@ pub fn render_command_palette(
                 },
             );
 
-            ui.add_space(4.0);
+            ui.add_space(tokens.metrics.space_xs);
             if render_palette_scope_pills(ui, &mut query, tokens, meta) {
                 push_palette_query_patch(&query, intents);
                 items = cached_query_unified(state, app, &query, recents);
@@ -327,9 +327,9 @@ pub fn render_command_palette(
             }
 
             ui.separator();
-            let footer_h = 34.0;
-            let list_h = (ui.available_height() - footer_h).max(54.0);
-            const PALETTE_ROW_H: f32 = 32.0;
+            let footer_h = tokens.metrics.panel_header_h + tokens.metrics.space_xxs;
+            let list_h = (ui.available_height() - footer_h).max(tokens.metrics.panel_header_h + tokens.metrics.space_xl + tokens.metrics.space_sm);
+            let palette_row_h = tokens.metrics.panel_header_h;
             ui.allocate_ui(Vec2::new(ui.available_width(), list_h), |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if items.is_empty() {
@@ -338,16 +338,16 @@ pub fn render_command_palette(
                     let saved_scroll = super::ui_kit::apply_muted_scroll_visuals(ui, tokens);
                     egui::ScrollArea::vertical().id_salt("egui_shell.palette.scroll").auto_shrink([false, false]).show_rows(
                         ui,
-                        PALETTE_ROW_H,
+                        palette_row_h,
                         items.len(),
                         |ui, row_range| {
                             saved_scroll.restore(ui);
                             if key_nav.moved {
                                 #[allow(clippy::cast_precision_loss)]
-                                let y = ui.min_rect().top() + selected_index as f32 * PALETTE_ROW_H;
+                                let y = ui.min_rect().top() + selected_index as f32 * palette_row_h;
                                 let target = egui::Rect::from_min_size(
                                     egui::pos2(ui.min_rect().left(), y),
-                                    Vec2::new(ui.available_width().max(1.0), PALETTE_ROW_H),
+                                    Vec2::new(ui.available_width().max(1.0), palette_row_h),
                                 );
                                 ui.scroll_to_rect(target, Some(egui::Align::Center));
                             }

@@ -279,59 +279,6 @@ pub fn find_xml_tag_end(s: &str) -> Option<usize> {
     None
 }
 
-/// Parse an XML start-tag interior (`Name k1="v1" k2='v2'`, without surrounding `<` / `>` / `/>`)
-/// into its raw tag name and ordered `(key, raw_value)` attribute pairs.
-#[must_use]
-pub fn parse_xml_tag_header(header: &str) -> (String, Vec<(String, String)>) {
-    let bytes = header.as_bytes();
-    let skip_ws = |idx: &mut usize| {
-        while bytes.get(*idx).is_some_and(u8::is_ascii_whitespace) {
-            *idx += 1;
-        }
-    };
-    let mut i = 0_usize;
-    skip_ws(&mut i);
-    let name_start = i;
-    while bytes.get(i).is_some_and(|&b| !b.is_ascii_whitespace() && b != b'/') {
-        i += 1;
-    }
-    let name = header.get(name_start..i).unwrap_or("").to_owned();
-    let mut attrs = Vec::new();
-    while i < bytes.len() {
-        skip_ws(&mut i);
-        if i >= bytes.len() {
-            break;
-        }
-        let k_start = i;
-        while bytes.get(i).is_some_and(|&b| !b.is_ascii_whitespace() && b != b'=') {
-            i += 1;
-        }
-        let key = header.get(k_start..i).unwrap_or("");
-        skip_ws(&mut i);
-        if bytes.get(i) != Some(&b'=') {
-            break;
-        }
-        i += 1;
-        skip_ws(&mut i);
-        let Some(&q) = bytes.get(i).filter(|&&b| b == b'"' || b == b'\'') else {
-            break;
-        };
-        i += 1;
-        let v_start = i;
-        while bytes.get(i).is_some_and(|&b| b != q) {
-            i += 1;
-        }
-        let val = header.get(v_start..i).unwrap_or("");
-        if i < bytes.len() {
-            i += 1;
-        }
-        if !key.is_empty() {
-            attrs.push((key.to_owned(), val.to_owned()));
-        }
-    }
-    (name, attrs)
-}
-
 fn local_name_of(name: &str) -> &str {
     local_name(name)
 }

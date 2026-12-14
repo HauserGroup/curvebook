@@ -733,26 +733,29 @@ pub fn compute_profile_likelihood_cis<F>(
 where
     F: FnMut(usize, f64, &[f64]) -> Option<(f64, Vec<f64>)>,
 {
-    compute_profile_likelihood_cis_checked(theta_hat, ss_min, None, df, cov_diag, bounds, confidence, None, |k, val, seed| {
+    let inputs = ProfileCiInputs { theta_hat, ss_min, ss_scale: None, df, cov_diag, bounds, confidence, cancelled: None };
+    compute_profile_likelihood_cis_checked(&inputs, |k, val, seed| {
         profile_solve(k, val, seed).map(|(objective, theta)| ProfileStep { objective, theta, converged: true })
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn compute_profile_likelihood_cis_checked<F>(
-    theta_hat: &[f64],
-    ss_min: f64,
-    ss_scale: Option<f64>,
-    df: usize,
-    cov_diag: &CovarianceDiagnostics,
-    bounds: &[(Option<f64>, Option<f64>)],
-    confidence: ConfidenceLevel,
-    cancelled: Option<&std::sync::atomic::AtomicBool>,
-    profile_solve: F,
-) -> Vec<(CiBound, CiBound)>
+/// Inputs for profile-likelihood confidence interval tracing.
+pub(crate) struct ProfileCiInputs<'a> {
+    pub theta_hat: &'a [f64],
+    pub ss_min: f64,
+    pub ss_scale: Option<f64>,
+    pub df: usize,
+    pub cov_diag: &'a CovarianceDiagnostics,
+    pub bounds: &'a [(Option<f64>, Option<f64>)],
+    pub confidence: ConfidenceLevel,
+    pub cancelled: Option<&'a std::sync::atomic::AtomicBool>,
+}
+
+pub(crate) fn compute_profile_likelihood_cis_checked<F>(inputs: &ProfileCiInputs<'_>, profile_solve: F) -> Vec<(CiBound, CiBound)>
 where
     F: FnMut(usize, f64, &[f64]) -> Option<ProfileStep>,
 {
+    let ProfileCiInputs { theta_hat, ss_min, ss_scale, df, cov_diag, bounds, confidence, cancelled } = *inputs;
     let p = theta_hat.len();
     if p == 0 || df == 0 || !ss_min.is_finite() || cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
         return vec![(CiBound::Open, CiBound::Open); p];
@@ -775,7 +778,7 @@ where
     };
     let f_crit = t_crit * t_crit;
     let ss_crit = ss_min * (1.0 + f_crit / (df as f64));
-    trace_all_profile_bounds(theta_hat, ss_min, ss_crit, t_crit, cov_diag, bounds, cancelled, profile_solve)
+    trace_all_profile_bounds(&ProfileTraceSpec { theta_hat, ss_min, ss_crit, step_crit: t_crit, cov_diag, bounds, cancelled }, profile_solve)
 }
 
 /// Trace Venzon–Moolgavkar asymmetrical profile-deviance confidence intervals for Poisson
@@ -818,23 +821,27 @@ where
     };
     let z_crit = chi2_crit.sqrt();
     let dev_crit = dev_min + chi2_crit;
-    trace_all_profile_bounds(theta_hat, dev_min, dev_crit, z_crit, cov_diag, bounds, cancelled, profile_solve)
+    trace_all_profile_bounds(
+        &ProfileTraceSpec { theta_hat, ss_min: dev_min, ss_crit: dev_crit, step_crit: z_crit, cov_diag, bounds, cancelled },
+        profile_solve,
+    )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn trace_all_profile_bounds<F>(
-    theta_hat: &[f64],
+struct ProfileTraceSpec<'a> {
+    theta_hat: &'a [f64],
     ss_min: f64,
     ss_crit: f64,
     step_crit: f64,
-    cov_diag: &CovarianceDiagnostics,
-    bounds: &[(Option<f64>, Option<f64>)],
-    cancelled: Option<&std::sync::atomic::AtomicBool>,
-    mut profile_solve: F,
-) -> Vec<(CiBound, CiBound)>
+    cov_diag: &'a CovarianceDiagnostics,
+    bounds: &'a [(Option<f64>, Option<f64>)],
+    cancelled: Option<&'a std::sync::atomic::AtomicBool>,
+}
+
+fn trace_all_profile_bounds<F>(spec: &ProfileTraceSpec<'_>, mut profile_solve: F) -> Vec<(CiBound, CiBound)>
 where
     F: FnMut(usize, f64, &[f64]) -> Option<ProfileStep>,
 {
+    let ProfileTraceSpec { theta_hat, ss_min, ss_crit, step_crit, cov_diag, bounds, cancelled } = *spec;
     let p = theta_hat.len();
     let mut out = Vec::with_capacity(p);
 

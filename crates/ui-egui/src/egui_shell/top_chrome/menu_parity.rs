@@ -76,14 +76,14 @@ pub(super) fn localized_submenu_variant_label<'a>(locale: &str, command_id: &str
     fallback
 }
 
-fn is_menu_action_checked(app: &UiApp, command_id: &str) -> Option<bool> {
+fn is_menu_action_checked(app: &UiApp, live: super::TopChromeLiveViews, command_id: &str) -> Option<bool> {
     match command_id {
-        "ui.navigator.toggle" => Some(app.nav.navigator_open && !app.egui_views.leading_collapsed_rail),
-        "ui.inspector.toggle" => Some(app.nav.inspector_open && !app.egui_views.trailing_collapsed_rail),
+        "ui.navigator.toggle" => Some(app.nav.navigator_open && !live.leading_collapsed_rail),
+        "ui.inspector.toggle" => Some(app.nav.inspector_open && !live.trailing_collapsed_rail),
         "ui.gallery.toggle" => Some(app.nav.gallery.open),
         "ui.rulers.toggle" => Some(app.canvas_dialogs.rulers_visible),
         "ui.gridOverlay.toggle" => Some(app.canvas_dialogs.grid_overlay_visible),
-        "ui.view.rowTitles.toggle" => Some(!app.grid.row_titles_collapsed_override.unwrap_or(app.egui_views.column_grid.row_titles_collapsed)),
+        "ui.view.rowTitles.toggle" => Some(!app.grid.row_titles_collapsed_override.unwrap_or(live.row_titles_collapsed)),
         "ui.family.toggle" => Some(app.family_open),
         _ => None,
     }
@@ -251,31 +251,45 @@ pub(super) fn render_tier1_menu_bar(
         ui.spacing_mut().item_spacing.x = 6.0;
         state.active_in_window_menu = None;
         let mut sections = collect_in_window_menu_sections(app);
-        if ctx_in.has_pending_edit {
-            fn override_pending_undo_redo(nodes: &mut [InWindowMenuNode]) {
+        {
+            fn apply_live_menu_overrides(app: &UiApp, has_pending_edit: bool, live: super::TopChromeLiveViews, nodes: &mut [InWindowMenuNode]) {
                 for node in nodes {
                     match node {
                         InWindowMenuNode::Action(item) => {
-                            if item.command_id == "edit.undo" {
+                            if has_pending_edit && item.command_id == "edit.undo" {
                                 item.enabled = true;
-                            } else if item.command_id == "edit.redo" {
+                            } else if has_pending_edit && item.command_id == "edit.redo" {
                                 item.enabled = false;
+                            } else if item.command_id.starts_with("ui.text.")
+                                || matches!(
+                                    item.command_id.as_str(),
+                                    "ui.layout.bringToFront" | "ui.layout.bringForward" | "ui.layout.sendBackward" | "ui.layout.sendToBack"
+                                )
+                            {
+                                item.enabled = effective_menu_item_enabled(&item.command_id, live.ui_command_enabled(app, &item.command_id));
                             }
                         }
-                        InWindowMenuNode::Submenu { children, .. } => override_pending_undo_redo(children),
+                        InWindowMenuNode::Submenu { children, .. } => apply_live_menu_overrides(app, has_pending_edit, live, children),
                         InWindowMenuNode::Separator => {}
                     }
                 }
             }
             for sec in &mut sections {
                 for item in &mut sec.items {
-                    if item.command_id == "edit.undo" {
+                    if ctx_in.has_pending_edit && item.command_id == "edit.undo" {
                         item.enabled = true;
-                    } else if item.command_id == "edit.redo" {
+                    } else if ctx_in.has_pending_edit && item.command_id == "edit.redo" {
                         item.enabled = false;
+                    } else if item.command_id.starts_with("ui.text.")
+                        || matches!(
+                            item.command_id.as_str(),
+                            "ui.layout.bringToFront" | "ui.layout.bringForward" | "ui.layout.sendBackward" | "ui.layout.sendToBack"
+                        )
+                    {
+                        item.enabled = effective_menu_item_enabled(&item.command_id, ctx_in.live.ui_command_enabled(app, &item.command_id));
                     }
                 }
-                override_pending_undo_redo(&mut sec.nodes);
+                apply_live_menu_overrides(app, ctx_in.has_pending_edit, ctx_in.live, &mut sec.nodes);
             }
         }
         let dirty_slot_title = format!("{} •", ctx_in.project_title);
@@ -345,7 +359,7 @@ pub(super) fn render_inline_menu_bar(
         egui::MenuBar::new().ui(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             for (sec, &sec_w) in sections.iter().take(visible_count).zip(measured_widths.iter()) {
-                render_top_menu_button(ui, TopMenuButtonSpec { app, tokens, sec, sec_w, enabled }, state, meta, intents);
+                render_top_menu_button(ui, TopMenuButtonSpec { app, tokens, sec, sec_w, enabled, live: ctx_in.live }, state, meta, intents);
             }
             if visible_count < sections.len() {
                 let ov_btn = crate::egui_shell::ui_kit::egui_button(ui, overflow_lbl, crate::egui_shell::ui_kit::ButtonRole::Ghost, false)
@@ -370,7 +384,7 @@ pub(super) fn render_inline_menu_bar(
                     },
                 );
                 if enabled {
-                    let mctx = MenuRenderCtx { app, tokens, locale: tokens.locale };
+                    let mctx = MenuRenderCtx { app, tokens, locale: tokens.locale, live: ctx_in.live };
                     egui::Popup::menu(&ov_resp).show(|ui| {
                         apply_menu_popup_style(ui, mctx.tokens);
                         state.active_in_window_menu = Some(String::from("menu.bar.overflow"));
@@ -394,7 +408,7 @@ fn render_top_menu_button(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let TopMenuButtonSpec { app, tokens, sec, sec_w, enabled } = spec;
+    let TopMenuButtonSpec { app, tokens, sec, sec_w, enabled, live } = spec;
     let (galley, ellipsized) = layout_single_line_job(ui.painter(), &sec.title, (sec_w - 10.0).max(16.0), tokens.text_primary, 12.0);
     let resp = ui.add_enabled_ui(enabled, |ui| ui.allocate_response(Vec2::new(sec_w, 22.0), Sense::click())).inner;
     let is_open = enabled && egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
@@ -438,7 +452,7 @@ fn render_top_menu_button(
     }
 
     if enabled {
-        let mctx = MenuRenderCtx { app, tokens, locale: tokens.locale };
+        let mctx = MenuRenderCtx { app, tokens, locale: tokens.locale, live };
         egui::Popup::menu(&resp).show(|ui| {
             apply_menu_popup_style(ui, mctx.tokens);
             state.active_in_window_menu = Some(sec.menu_key.clone());
@@ -497,8 +511,8 @@ fn record_menu_popup_response(ui: &egui::Ui, resp: &egui::Response, meta: &mut F
     );
 }
 
-fn nodes_have_checkable_action(app: &UiApp, nodes: &[InWindowMenuNode]) -> bool {
-    nodes.iter().any(|node| matches!(node, InWindowMenuNode::Action(item) if is_menu_action_checked(app, &item.command_id).is_some()))
+fn nodes_have_checkable_action(app: &UiApp, live: super::TopChromeLiveViews, nodes: &[InWindowMenuNode]) -> bool {
+    nodes.iter().any(|node| matches!(node, InWindowMenuNode::Action(item) if is_menu_action_checked(app, live, &item.command_id).is_some()))
 }
 
 fn render_section_menu_nodes(
@@ -508,7 +522,7 @@ fn render_section_menu_nodes(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let reserve_check_gutter = nodes_have_checkable_action(mctx.app, nodes);
+    let reserve_check_gutter = nodes_have_checkable_action(mctx.app, mctx.live, nodes);
     for node in nodes {
         match node {
             InWindowMenuNode::Action(item) => render_menu_leaf_item(ui, mctx, item, reserve_check_gutter, meta, intents),
@@ -726,7 +740,7 @@ fn render_menu_leaf_item(
         return;
     }
 
-    let is_checked = is_menu_action_checked(mctx.app, &item.command_id);
+    let is_checked = is_menu_action_checked(mctx.app, mctx.live, &item.command_id);
     let display_label = if is_checked == Some(true) {
         format!("✓ {}", item.label)
     } else if reserve_check_gutter {

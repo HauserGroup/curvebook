@@ -34,16 +34,10 @@ pub use power::*;
 pub use regression::*;
 pub use transforms::*;
 
+use crate::{default_true, is_default};
+
 const fn default_col_b() -> usize {
     1
-}
-
-const fn default_true() -> bool {
-    true
-}
-
-fn is_default<T: Default + PartialEq>(value: &T) -> bool {
-    *value == T::default()
 }
 
 /// Specification payload for an imported read-only result snapshot that CurveBook preserves

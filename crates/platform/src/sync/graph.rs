@@ -126,28 +126,30 @@ impl LockGraph {
     }
 
     fn find_wait_cycle(&self, lock_id: LockId, lock_name: &str, tid: ThreadId, thread_label: &str, mode: LockMode) -> Option<Vec<String>> {
-        let mut steps: Vec<(Option<usize>, String)> = vec![(None, format!("{thread_label} wants `{lock_name}` ({})", mode.as_str()))];
-        let mut queue = VecDeque::new();
+        let mut bfs = BfsState {
+            steps: vec![(None, format!("{thread_label} wants `{lock_name}` ({})", mode.as_str()))],
+            queue: VecDeque::new(),
+            visited_threads: HashSet::new(),
+        };
         let mut visited_locks = HashSet::new();
-        let mut visited_threads = HashSet::new();
 
         visited_locks.insert((lock_id, mode));
-        queue.push_back(BfsNode::Lock(lock_id, mode, 0));
+        bfs.queue.push_back(BfsNode::Lock(lock_id, mode, 0));
 
-        while let Some(node) = queue.pop_front() {
+        while let Some(node) = bfs.queue.pop_front() {
             match node {
                 BfsNode::Lock(lid, req_mode, parent_idx) => {
-                    if let Some(cycle) = self.expand_lock_neighbors(lid, req_mode, parent_idx, tid, &mut steps, &mut queue, &mut visited_threads) {
+                    if let Some(cycle) = self.expand_lock_neighbors(lid, req_mode, parent_idx, tid, &mut bfs) {
                         return Some(cycle);
                     }
                 }
                 BfsNode::Thread(cur_tid, parent_idx) => {
                     if let Some(wait_stack) = self.waiting_on.get(&cur_tid) {
                         for wt in wait_stack {
-                            let step_idx = steps.len();
-                            steps.push((Some(parent_idx), format!("{} waits for `{}` ({})", wt.thread_label, wt.lock_name, wt.mode.as_str())));
+                            let step_idx = bfs.steps.len();
+                            bfs.steps.push((Some(parent_idx), format!("{} waits for `{}` ({})", wt.thread_label, wt.lock_name, wt.mode.as_str())));
                             if visited_locks.insert((wt.lock_id, wt.mode)) {
-                                queue.push_back(BfsNode::Lock(wt.lock_id, wt.mode, step_idx));
+                                bfs.queue.push_back(BfsNode::Lock(wt.lock_id, wt.mode, step_idx));
                             }
                         }
                     }
@@ -157,40 +159,37 @@ impl LockGraph {
         None
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn expand_lock_neighbors(
         &self,
         lid: LockId,
         req_mode: LockMode,
         parent_idx: usize,
         requester_tid: ThreadId,
-        steps: &mut Vec<(Option<usize>, String)>,
-        queue: &mut VecDeque<BfsNode>,
-        visited_threads: &mut HashSet<ThreadId>,
+        bfs: &mut BfsState,
     ) -> Option<Vec<String>> {
         let entry = self.locks.get(&lid)?;
         for holder in &entry.holders {
             if req_mode == LockMode::Shared && holder.mode == LockMode::Shared {
                 continue;
             }
-            let step_idx = steps.len();
-            steps.push((Some(parent_idx), format!("`{}` held by {}", entry.name, holder.thread_label)));
+            let step_idx = bfs.steps.len();
+            bfs.steps.push((Some(parent_idx), format!("`{}` held by {}", entry.name, holder.thread_label)));
             if holder.thread_id == requester_tid {
-                return Some(reconstruct_cycle(steps, step_idx));
+                return Some(reconstruct_cycle(&bfs.steps, step_idx));
             }
-            if visited_threads.insert(holder.thread_id) {
-                queue.push_back(BfsNode::Thread(holder.thread_id, step_idx));
+            if bfs.visited_threads.insert(holder.thread_id) {
+                bfs.queue.push_back(BfsNode::Thread(holder.thread_id, step_idx));
             }
         }
         if req_mode == LockMode::Shared {
             for (wtid, wlabel) in &entry.waiting_writers {
-                let step_idx = steps.len();
-                steps.push((Some(parent_idx), format!("`{}` has waiting writer {wlabel}", entry.name)));
+                let step_idx = bfs.steps.len();
+                bfs.steps.push((Some(parent_idx), format!("`{}` has waiting writer {wlabel}", entry.name)));
                 if *wtid == requester_tid {
-                    return Some(reconstruct_cycle(steps, step_idx));
+                    return Some(reconstruct_cycle(&bfs.steps, step_idx));
                 }
-                if visited_threads.insert(*wtid) {
-                    queue.push_back(BfsNode::Thread(*wtid, step_idx));
+                if bfs.visited_threads.insert(*wtid) {
+                    bfs.queue.push_back(BfsNode::Thread(*wtid, step_idx));
                 }
             }
         }
@@ -418,7 +417,8 @@ pub(super) fn acquire<G>(core: &SyncCore, opts: AcquireOptions, mut try_raw: imp
             core.emit_contention_report(elapsed, &thread_label, snapshot.holder_labels);
         }
         if elapsed >= core.limits.wait_timeout {
-            let res = handle_timeout(core, opts, tid, &thread_label, snapshot.writer_blocking_shared, wait_started, now, &mut try_raw);
+            let waiter = WaiterCtx { core, opts, tid, thread_label: &thread_label };
+            let res = handle_timeout(&waiter, snapshot.writer_blocking_shared, wait_started, now, &mut try_raw);
             wait_guard.active = false;
             return res;
         }
@@ -514,27 +514,36 @@ fn try_acquire_from_wait<G>(
     attempt
 }
 
-#[allow(clippy::too_many_arguments)]
-fn handle_timeout<G>(
-    core: &SyncCore,
+struct BfsState {
+    steps: Vec<(Option<usize>, String)>,
+    queue: VecDeque<BfsNode>,
+    visited_threads: HashSet<ThreadId>,
+}
+
+struct WaiterCtx<'a> {
+    core: &'a SyncCore,
     opts: AcquireOptions,
     tid: ThreadId,
-    thread_label: &Arc<str>,
+    thread_label: &'a Arc<str>,
+}
+
+fn handle_timeout<G>(
+    waiter: &WaiterCtx<'_>,
     writer_blocking_shared: bool,
     wait_started: Instant,
     now: Instant,
     try_raw: &mut impl FnMut() -> RawTryResult<G>,
 ) -> Result<G, LockError> {
     if !writer_blocking_shared {
-        match try_acquire_from_wait(core, opts, tid, thread_label, try_raw) {
+        match try_acquire_from_wait(waiter.core, waiter.opts, waiter.tid, waiter.thread_label, try_raw) {
             FastAttempt::Acquired(guard) => return Ok(guard),
             FastAttempt::Err(err) => return Err(err),
             FastAttempt::WouldBlock => {}
         }
     }
-    let notify_readers = with_graph(|g| g.cancel_wait(tid, core.slot.id, opts.mode));
+    let notify_readers = with_graph(|g| g.cancel_wait(waiter.tid, waiter.core.slot.id, waiter.opts.mode));
     if notify_readers {
-        core.bump_seq_and_notify_all();
+        waiter.core.bump_seq_and_notify_all();
     }
-    Err(LockError::TimedOut { lock_name: core.name.clone(), wait_ms: duration_to_ms_u64(now.saturating_duration_since(wait_started)) })
+    Err(LockError::TimedOut { lock_name: waiter.core.name.clone(), wait_ms: duration_to_ms_u64(now.saturating_duration_since(wait_started)) })
 }

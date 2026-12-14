@@ -1076,6 +1076,44 @@ fn cb_877_cmh_count_rejects_two_pow_64() {
     assert!(matches!(res, Err(StatsError::InvalidParameter { name: "cmh_count", .. })), "{res:?}");
 }
 
+/// `CB-1103`: a "Count" column holding a near-integer (`3.0000000000000004`, the next `f64` above 3) is not a valid
+/// frequency weight, so CMH must not auto-select it (and then reject it); rows are weighted 1 instead.
+#[test]
+fn cb_1103_cmh_auto_count_skips_column_the_strict_validator_rejects() {
+    use curvebook_doc::CmhSpec;
+    let t = |s: &str| Cell::text(s);
+    let (exp, out, strata) = (
+        [t("a"), t("a"), t("b"), t("b"), t("a"), t("a"), t("b"), t("b"), t("a"), t("b")],
+        [t("y"), t("n"), t("y"), t("n"), t("y"), t("n"), t("y"), t("n"), t("y"), t("n")],
+        [t("s1"), t("s1"), t("s1"), t("s1"), t("s2"), t("s2"), t("s2"), t("s2"), t("s1"), t("s2")],
+    );
+    let near_integer = f64::from_bits(3.0_f64.to_bits() + 1);
+    assert!(near_integer.fract() != 0.0, "fixture must hold a non-integer count");
+    let counts: Vec<Cell> = (0..10).map(|i| Cell::number(if i == 0 { near_integer } else { 2.0 })).collect();
+    let with_count = mv_cells_sheet(
+        "cmh-near-int",
+        &[
+            ("exp", Some(VariableRole::Categorical), &exp),
+            ("out", Some(VariableRole::Categorical), &out),
+            ("str", Some(VariableRole::Categorical), &strata),
+            ("Count", None, &counts),
+        ],
+    );
+    let without_count = mv_cells_sheet(
+        "cmh-no-count",
+        &[
+            ("exp", Some(VariableRole::Categorical), &exp),
+            ("out", Some(VariableRole::Categorical), &out),
+            ("str", Some(VariableRole::Categorical), &strata),
+        ],
+    );
+    let spec = CmhSpec { exposure_column: Some(0), outcome_column: Some(1), stratum_column: Some(2), count_column: None, ..CmhSpec::default() };
+    let res = run_kind(&with_count, AnalysisKind::CochranMantelHaenszel(spec.clone())).expect("near-integer Count column must not be auto-selected");
+    let unweighted = run_kind(&without_count, AnalysisKind::CochranMantelHaenszel(spec)).expect("unweighted CMH");
+    let pairs = |r: &curvebook_doc::ResultSheet| r.scalars.iter().map(|s| (s.key.clone(), s.value.to_bits())).collect::<Vec<_>>();
+    assert_eq!(pairs(&res), pairs(&unweighted));
+}
+
 #[test]
 fn cb_879_duplicate_or_missing_selected_data_sets_are_rejected_by_ancova() {
     use curvebook_doc::AncovaSpec;

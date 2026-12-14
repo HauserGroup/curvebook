@@ -321,16 +321,8 @@ fn preserve_macos_metadata_best_effort(src: &Path, dst: &Path) {
             if entry.is_empty() {
                 continue;
             }
-            // Convert `group:everyone deny delete` / `user:alice allow ...` to `chmod +a` syntax.
-            let chmod_entry = if let Some(after) = entry.strip_prefix("group:") {
-                format!("group:{after}")
-            } else if let Some(after) = entry.strip_prefix("user:") {
-                format!("user:{after}")
-            } else {
-                entry.to_owned()
-            };
             let _ = crate::process::ProcessCommand::new(chmod_bin)
-                .args(["+a", &chmod_entry, dst_str.as_ref()])
+                .args(["+a", entry, dst_str.as_ref()])
                 .env("LC_ALL", "C")
                 .env("LANG", "C")
                 .wall_timeout(Duration::from_secs(5))

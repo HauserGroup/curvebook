@@ -9,8 +9,8 @@ use crate::modal_predicates::r9_pvalue_precision_spinner;
 
 use super::super::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, StepperRowSpec};
 use super::super::{FrameInspectMeta, PendingUiIntents, StatParamsIntent, Tokens, UiIntent};
-use super::FitModalEguiState;
 use super::helpers::{edit_fit_draft, resolve_parameter_names, sync_summary_parameter_for_fit};
+use super::{FitModalEguiState, FitTabCtx};
 
 /// Confidence-interval and curve-band choices on the Output tab of the Nonlinear Curve Fitting modal (`R10.49`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -116,17 +116,17 @@ pub(super) fn count_output_advanced_modifications(spec: &curvebook_doc::Analysis
     count
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_fit_output_tab(
     ui: &mut Ui,
-    spec: &curvebook_doc::AnalysisSpec,
-    nl: &NonlinearFitSpec,
+    tab_ctx: &FitTabCtx<'_>,
     locale: &str,
     state: &mut FitModalEguiState,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let spec = tab_ctx.spec;
+    let nl = tab_ctx.nl;
     let m = tokens.metrics;
     super::super::ui_kit::settings_card(ui, tokens, Some("Confidence Intervals & Curve Bands"), |ui| {
         let mut form = FormCtx::modal(ui, tokens, meta);
@@ -157,13 +157,17 @@ pub(super) fn render_fit_output_tab(
     });
 
     ui.add_space(m.space_md);
+    let ci_pct = spec.confidence_level.percent();
+    let ci_pct_label = if (ci_pct - ci_pct.round()).abs() < 1e-6 { format!("{ci_pct:.0}") } else { format!("{ci_pct:.1}") };
+    let conf_bands_label = format!("Plot {ci_pct_label}% confidence bands");
+    let pred_bands_label = format!("Plot {ci_pct_label}% prediction bands");
     super::super::ui_kit::settings_card(ui, tokens, Some("Diagnostics, Interpolation & Output Tabs"), |ui| {
         let mut form = FormCtx::modal(ui, tokens, meta);
         form.check_list(
             [
-                CheckItem::new("fit.out.conf_bands", "Plot 95% confidence bands", nl.confidence_bands, OutputToggle::ConfBands)
+                CheckItem::new("fit.out.conf_bands", &conf_bands_label, nl.confidence_bands, OutputToggle::ConfBands)
                     .with_tooltip(fit_ci_hover_help(locale, FitCiChoice::ConfidenceBands)),
-                CheckItem::new("fit.out.pred_bands", "Plot 95% prediction bands", nl.prediction_bands, OutputToggle::PredBands)
+                CheckItem::new("fit.out.pred_bands", &pred_bands_label, nl.prediction_bands, OutputToggle::PredBands)
                     .with_tooltip(fit_ci_hover_help(locale, FitCiChoice::PredictionBands)),
                 CheckItem::new("fit.out.interp", "Interpolate unknowns from standard curve", nl.interpolate_unknowns, OutputToggle::Interp),
                 CheckItem::new("fit.out.normality", "Test normality of residuals + Runs test", nl.normality_of_residuals, OutputToggle::Normality),
@@ -249,7 +253,16 @@ fn render_fit_identifiability_and_flags_controls(
     state: &mut FitModalEguiState,
     intents: &mut PendingUiIntents,
 ) {
-    form.modal_textbox_row(intents, "fit.diagnostics.r2.input", "Flag R² Below Threshold (0..1)", "e.g. 0.90", &mut state.r2_threshold_draft, 96.0);
+    form.modal_textbox_row(
+        intents,
+        crate::egui_shell::form_ctx::ModalTextboxSpec {
+            widget_id: "fit.diagnostics.r2.input",
+            label: "Flag R² Below Threshold (0..1)",
+            hint: "e.g. 0.90",
+            width: 96.0,
+        },
+        &mut state.r2_threshold_draft,
+    );
     form.ui.add_space(4.0);
     form.section_title_with_tooltip(
         tr(locale, "fit.ident.heading"),

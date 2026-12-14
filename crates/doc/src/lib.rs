@@ -180,6 +180,14 @@ pub use schema::{
     null_schema, nullable_schema, number_schema, object_schema, one_of_schema, project_document_schema, ref_schema, string_schema,
 };
 
+pub(crate) const fn default_true() -> bool {
+    true
+}
+
+pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
 /// The eight typed scientific data-table families in a CurveBook project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum TableKind {
@@ -206,6 +214,21 @@ impl TableKind {
     pub const ALL: [Self; 8] =
         [Self::Xy, Self::Column, Self::Grouped, Self::Contingency, Self::Survival, Self::PartsOfWhole, Self::MultipleVariables, Self::Nested];
 
+    /// Canonical serde variant name for JSON schema generation.
+    #[must_use]
+    pub const fn serde_name(self) -> &'static str {
+        match self {
+            Self::Xy => "Xy",
+            Self::Column => "Column",
+            Self::Grouped => "Grouped",
+            Self::Contingency => "Contingency",
+            Self::Survival => "Survival",
+            Self::PartsOfWhole => "PartsOfWhole",
+            Self::MultipleVariables => "MultipleVariables",
+            Self::Nested => "Nested",
+        }
+    }
+
     /// Neutral human-readable label for dialogs and inspectors.
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -217,6 +240,21 @@ impl TableKind {
             Self::Survival => "Survival",
             Self::PartsOfWhole => "Parts of Whole",
             Self::MultipleVariables => "Multiple Variables",
+            Self::Nested => "Nested",
+        }
+    }
+
+    /// Canonical wire name accepted by engine table and import commands.
+    #[must_use]
+    pub const fn as_wire_name(self) -> &'static str {
+        match self {
+            Self::Xy => "XY",
+            Self::Column => "Column",
+            Self::Grouped => "Grouped",
+            Self::Contingency => "Contingency",
+            Self::Survival => "Survival",
+            Self::PartsOfWhole => "PartsOfWhole",
+            Self::MultipleVariables => "MultipleVariables",
             Self::Nested => "Nested",
         }
     }
@@ -296,6 +334,7 @@ mod tests {
 
         for (expected, arch) in TableKind::ALL.iter().zip(archetypes.iter()) {
             assert_eq!(arch.kind(), *expected);
+            assert!(!expected.as_wire_name().is_empty());
             assert!(arch.row_count() >= 2);
             assert!(arch.column_count() >= 1);
         }

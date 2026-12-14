@@ -1,0 +1,285 @@
+//! Shared helpers, localization lookups, clipped/selectable text, and multiplicity dropdown for `stat_anova_modal`.
+
+use curvebook_doc::{MultiplicityMethod, ProjectDocument, SheetId, TableArchetype};
+use curvebook_math::SafeClamp;
+use egui::{Color32, FontId, Response, Sense, Ui, Vec2};
+use serde_json::json;
+
+use crate::egui_shell::ui_kit::record_widget;
+use crate::i18n::tr;
+use crate::inspect::ZLayer;
+use crate::modal_predicates::r1b_post_hoc_option_enabled;
+
+use super::super::form_ctx::{FormCtx, StepperRowSpec};
+use super::super::widgets::dropdown;
+use super::super::{FrameInspectMeta, FrameInspectNodeMeta, PendingUiIntents, StatParamsIntent, UiIntent};
+use super::{AnovaModalTab, TabRenderCtx};
+
+fn post_hoc_method_key(method: MultiplicityMethod) -> &'static str {
+    match method {
+        MultiplicityMethod::None => "stat_params.post_hoc.none",
+        MultiplicityMethod::TukeyHsd => "stat_params.post_hoc.tukey",
+        MultiplicityMethod::Dunnett { .. } => "stat_params.post_hoc.dunnett",
+        MultiplicityMethod::Sidak => "stat_params.post_hoc.sidak",
+        MultiplicityMethod::Bonferroni => "stat_params.post_hoc.bonferroni",
+        MultiplicityMethod::HolmBonferroni => "stat_params.post_hoc.holm_bonferroni",
+        MultiplicityMethod::Hochberg => "stat_params.post_hoc.hochberg",
+        MultiplicityMethod::Hommel => "stat_params.post_hoc.hommel",
+        MultiplicityMethod::HolmSidak => "stat_params.post_hoc.holm_sidak",
+        MultiplicityMethod::DunnettT3 => "stat_params.post_hoc.dunnett_t3",
+        MultiplicityMethod::GamesHowell => "stat_params.post_hoc.games_howell",
+        MultiplicityMethod::TamhaneT2 => "stat_params.post_hoc.tamhane_t2",
+        MultiplicityMethod::DunnRankSum => "stat_params.post_hoc.dunn",
+        MultiplicityMethod::LinearTrend => "stat_params.post_hoc.linear_trend",
+        MultiplicityMethod::BenjaminiHochbergFdr => "stat_params.post_hoc.bh",
+        MultiplicityMethod::BenjaminiYekutieliFdr => "stat_params.post_hoc.by",
+        MultiplicityMethod::TwoStageBkyFdr => "stat_params.post_hoc.bky",
+        MultiplicityMethod::NewmanKeuls => "stat_params.post_hoc.newman_keuls",
+        MultiplicityMethod::Duncan => "stat_params.post_hoc.duncan",
+        MultiplicityMethod::FisherLsd => "stat_params.post_hoc.fisher_lsd",
+        MultiplicityMethod::Scheffe => "stat_params.post_hoc.scheffe",
+    }
+}
+
+pub(super) fn post_hoc_banner_name(locale: &str, method: MultiplicityMethod) -> &'static str {
+    tr(locale, post_hoc_method_key(method))
+}
+
+/// Concise, localized one-line hover help explaining each multiple-comparison choice (`R10.49`).
+#[must_use]
+pub fn multiplicity_hover_help(locale: &str, method: MultiplicityMethod) -> &'static str {
+    match method {
+        MultiplicityMethod::None => tr(locale, "stat_params.post_hoc.help.none"),
+        MultiplicityMethod::TukeyHsd => tr(locale, "stat_params.post_hoc.help.tukey"),
+        MultiplicityMethod::Dunnett { .. } => tr(locale, "stat_params.post_hoc.help.dunnett"),
+        MultiplicityMethod::DunnRankSum => tr(locale, "stat_params.post_hoc.help.dunn"),
+        MultiplicityMethod::Bonferroni => tr(locale, "stat_params.post_hoc.help.bonferroni"),
+        MultiplicityMethod::HolmBonferroni => tr(locale, "stat_params.post_hoc.help.holm_bonferroni"),
+        MultiplicityMethod::Hochberg => tr(locale, "stat_params.post_hoc.help.hochberg"),
+        MultiplicityMethod::Hommel => tr(locale, "stat_params.post_hoc.help.hommel"),
+        MultiplicityMethod::Sidak => tr(locale, "stat_params.post_hoc.help.sidak"),
+        MultiplicityMethod::HolmSidak => tr(locale, "stat_params.post_hoc.help.holm_sidak"),
+        MultiplicityMethod::Duncan => tr(locale, "stat_params.post_hoc.help.duncan"),
+        MultiplicityMethod::Scheffe => tr(locale, "stat_params.post_hoc.help.scheffe"),
+        MultiplicityMethod::FisherLsd => tr(locale, "stat_params.post_hoc.help.fisher_lsd"),
+        MultiplicityMethod::GamesHowell => tr(locale, "stat_params.post_hoc.help.games_howell"),
+        MultiplicityMethod::DunnettT3 => tr(locale, "stat_params.post_hoc.help.dunnett_t3"),
+        MultiplicityMethod::TamhaneT2 => tr(locale, "stat_params.post_hoc.help.tamhane_t2"),
+        MultiplicityMethod::BenjaminiHochbergFdr => tr(locale, "stat_params.post_hoc.help.bh"),
+        MultiplicityMethod::TwoStageBkyFdr => tr(locale, "stat_params.post_hoc.help.bky"),
+        MultiplicityMethod::BenjaminiYekutieliFdr => tr(locale, "stat_params.post_hoc.help.by"),
+        MultiplicityMethod::NewmanKeuls => tr(locale, "stat_params.post_hoc.help.newman_keuls"),
+        MultiplicityMethod::LinearTrend => tr(locale, "stat_params.post_hoc.help.linear_trend"),
+    }
+}
+
+pub(super) fn render_multiplicity_dropdown(
+    form: &mut FormCtx<'_>,
+    rc: &TabRenderCtx<'_>,
+    reml_active: bool,
+    salt: &str,
+    intents: &mut PendingUiIntents,
+) {
+    let selected_text = post_hoc_banner_name(rc.locale, rc.anova.multiplicity.method);
+    let options: [(&str, MultiplicityMethod); 17] = [
+        ("tukey", MultiplicityMethod::TukeyHsd),
+        ("dunnett", MultiplicityMethod::Dunnett { control_column: rc.ep.control_column }),
+        ("dunn", MultiplicityMethod::DunnRankSum),
+        ("bonferroni", MultiplicityMethod::Bonferroni),
+        ("holm_bonferroni", MultiplicityMethod::HolmBonferroni),
+        ("hochberg", MultiplicityMethod::Hochberg),
+        ("hommel", MultiplicityMethod::Hommel),
+        ("sidak", MultiplicityMethod::Sidak),
+        ("holm_sidak", MultiplicityMethod::HolmSidak),
+        ("duncan", MultiplicityMethod::Duncan),
+        ("scheffe", MultiplicityMethod::Scheffe),
+        ("fisher_lsd", MultiplicityMethod::FisherLsd),
+        ("games_howell", MultiplicityMethod::GamesHowell),
+        ("bh", MultiplicityMethod::BenjaminiHochbergFdr),
+        ("bky", MultiplicityMethod::TwoStageBkyFdr),
+        ("by", MultiplicityMethod::BenjaminiYekutieliFdr),
+        ("none", MultiplicityMethod::None),
+    ];
+
+    let cb = dropdown(salt, selected_text).width((form.ui.available_width() - 8.0).clamp_or_lo(120.0, 260.0)).emphasized_border(true).show_ui(
+        form.ui,
+        |ui| {
+            for (slug, method) in options {
+                let lbl = post_hoc_banner_name(rc.locale, method);
+                let en = r1b_post_hoc_option_enabled(rc.ep.assume_gaussian, reml_active, method);
+                let resp = ui.add_enabled(en.enabled, egui::Button::selectable(rc.anova.multiplicity.method == method, lbl));
+                if !ui.clip_rect().intersects(resp.rect) {
+                    ui.ctx().accesskit_node_builder(resp.id, |node| node.set_hidden());
+                }
+                let tip = multiplicity_hover_help(rc.locale, method);
+                let resp = if let Some(reason) = en.disabled_reason.as_deref() {
+                    resp.on_disabled_hover_text(format!("{tip}\n{reason}"))
+                } else {
+                    resp.on_hover_text(tip)
+                };
+                if en.enabled && resp.clicked() {
+                    intents.push(UiIntent::StatParams(StatParamsIntent::SetMultiplicityMethod { slug: slug.to_owned() }));
+                }
+            }
+        },
+    );
+    if let Some(popup_resp) = &cb.popup_response {
+        let popup_rect = popup_resp.rect;
+        let clipped = if form.meta.viewport_rect.is_positive() { form.meta.viewport_rect.intersect(popup_rect) } else { popup_rect };
+        if clipped.is_positive() {
+            popup_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Menu, true, "Multiplicity Method"));
+            form.meta.record(FrameInspectNodeMeta {
+                egui_id: popup_resp.id,
+                accesskit_id: popup_resp.id.accesskit_id(),
+                widget_id: format!("popup.{salt}"),
+                role: String::from("listbox"),
+                label: String::from("Multiplicity Method"),
+                command_id: None,
+                value: Some(json!(true)),
+                enabled: true,
+                disabled_reason: None,
+                unclipped_rect: popup_rect,
+                clipped_rect: clipped,
+                z_layer: ZLayer::DropdownMenu,
+                ellipsized: false,
+                full_label: None,
+                action_rank: None,
+            });
+        }
+    }
+    record_widget(
+        form.ui,
+        form.meta,
+        &cb.response,
+        crate::egui_shell::ui_kit::WidgetMetaSpec {
+            value: Some(json!(selected_text)),
+            ellipsized: cb.ellipsized,
+            full_label: cb.ellipsized.then_some(selected_text),
+            ..crate::egui_shell::ui_kit::WidgetMetaSpec::new("edit.multiplicity_method", "combobox", selected_text, form.z_layer)
+        },
+    );
+}
+
+pub(super) fn render_alpha_stepper(form: &mut FormCtx<'_>, rc: &TabRenderCtx<'_>, intents: &mut PendingUiIntents) {
+    let alpha = (1.0 - rc.conf_pct / 100.0).clamp_or_lo(0.001, 0.50);
+    let alpha_label = tr(rc.locale, "stat_params.label.alpha");
+    let alpha_txt = format!("{alpha:.3}");
+    let step = form.stepper_row(StepperRowSpec::new("edit.alpha", alpha_label, &alpha_txt));
+    if step != 0 {
+        let next_alpha = (alpha + 0.01 * f64::from(step)).clamp_or_lo(0.005, 0.50);
+        let next_conf = ((1.0 - next_alpha) * 100.0).clamp_or_lo(50.0, 99.5);
+        if let Ok(level) = curvebook_doc::ConfidenceLevel::from_percent(next_conf) {
+            intents.push(UiIntent::SetEditParamsConfidence { level });
+        }
+    }
+}
+
+pub(super) fn modal_clipped_text(form: &mut FormCtx<'_>, widget_id: &str, role: &str, text: &str, font_size: f32, color: Color32, record_meta: bool) {
+    let max_w = form.ui.available_width().max(24.0);
+    let _ = form.clipped_label(super::super::ui_kit::ClippedLabelSpec {
+        widget_id,
+        role,
+        text,
+        max_w,
+        fixed_width: false,
+        min_h: 18.0,
+        font: FontId::proportional(font_size),
+        color,
+        z_layer: form.z_layer,
+        tooltip: None,
+        record_meta,
+        record_value: true,
+        skip_offscreen: false,
+    });
+}
+
+pub(in crate::egui_shell) struct ClippedTextSpec<'a> {
+    pub(in crate::egui_shell) widget_id: &'a str,
+    pub(in crate::egui_shell) role: &'a str,
+    pub(in crate::egui_shell) text: &'a str,
+    pub(in crate::egui_shell) font_size: f32,
+    pub(in crate::egui_shell) color: Color32,
+    pub(in crate::egui_shell) z_layer: ZLayer,
+    pub(in crate::egui_shell) tooltip: Option<&'a str>,
+    pub(in crate::egui_shell) record_meta: bool,
+}
+
+pub(in crate::egui_shell) fn render_clipped_text(ui: &mut Ui, meta: &mut FrameInspectMeta, spec: ClippedTextSpec<'_>) -> Response {
+    crate::egui_shell::ui_kit::clipped_label(
+        ui,
+        meta,
+        crate::egui_shell::ui_kit::ClippedLabelSpec {
+            widget_id: spec.widget_id,
+            role: spec.role,
+            text: spec.text,
+            max_w: ui.available_width().max(24.0),
+            fixed_width: false,
+            min_h: 18.0,
+            font: FontId::proportional(spec.font_size),
+            color: spec.color,
+            z_layer: spec.z_layer,
+            tooltip: spec.tooltip,
+            record_meta: spec.record_meta,
+            record_value: true,
+            skip_offscreen: false,
+        },
+    )
+    .unwrap_or_else(|| ui.allocate_exact_size(Vec2::ZERO, Sense::hover()).1)
+}
+
+/// Render a wrapping, selectable status/warning/error label with `FrameInspectMeta` registration
+/// so users can highlight and copy modal diagnostics (`Cmd/Ctrl+C`).
+pub(in crate::egui_shell) fn render_selectable_status_text(ui: &mut Ui, meta: &mut FrameInspectMeta, spec: ClippedTextSpec<'_>) -> Response {
+    let mut resp = ui.add(egui::Label::new(egui::RichText::new(spec.text).size(spec.font_size).color(spec.color)).wrap().selectable(true));
+    if let Some(tip) = spec.tooltip {
+        resp = resp.on_hover_text(tip);
+    }
+    if spec.record_meta {
+        record_widget(
+            ui,
+            meta,
+            &resp,
+            crate::egui_shell::ui_kit::WidgetMetaSpec {
+                value: Some(json!(spec.text)),
+                enabled: ui.is_enabled(),
+                ..crate::egui_shell::ui_kit::WidgetMetaSpec::new(spec.widget_id, spec.role, spec.text, spec.z_layer)
+            },
+        );
+    }
+    resp
+}
+
+pub(in crate::egui_shell) fn column_titles_for_draft(doc: &ProjectDocument, src_id: Option<&SheetId>) -> Vec<String> {
+    let Some(id) = src_id else {
+        return Vec::new();
+    };
+    let Some(ds) = doc.data_sheet(id).or_else(|| doc.result_sheet(id).and_then(|rs| rs.analyzable_data.as_ref())) else {
+        return Vec::new();
+    };
+    match &ds.archetype {
+        TableArchetype::Column(t) => t.data_sets.iter().map(|d| d.title.clone()).collect(),
+        TableArchetype::Grouped(t) => t.data_sets.iter().map(|d| d.title.clone()).collect(),
+        TableArchetype::Xy(t) => t.data_sets.iter().map(|d| d.title.clone()).collect(),
+        TableArchetype::Contingency(t) => t.data_sets.iter().map(|d| d.title.clone()).collect(),
+        TableArchetype::Survival(t) => t.cohorts.iter().map(|c| c.title.clone()).collect(),
+        TableArchetype::PartsOfWhole(t) => t.data_sets.iter().map(|d| d.title.clone()).collect(),
+        TableArchetype::MultipleVariables(t) => t.variables.iter().map(|v| v.title.clone()).collect(),
+        TableArchetype::Nested(t) => t.groups.iter().map(|g| g.title.clone()).collect(),
+    }
+}
+
+pub(super) fn tab_label(locale: &str, tab: AnovaModalTab) -> &str {
+    match tab {
+        AnovaModalTab::ExperimentalDesign => tr(locale, "stat_params.tab.experimental_design"),
+        AnovaModalTab::AssumptionsAndTest => tr(locale, "stat_params.tab.repeated_measures"),
+        AnovaModalTab::MultipleComparisons => tr(locale, "stat_params.tab.multiple_comparisons"),
+        AnovaModalTab::Options => tr(locale, "stat_params.tab.options"),
+        AnovaModalTab::ResidualsAndPlots => tr(locale, "stat_params.tab.diagnostics"),
+    }
+}
+
+pub(super) fn localized_modal_title(locale: &str) -> String {
+    let params = tr(locale, "anova.parameters_prefix");
+    let family = tr(locale, "analysis.one_way_anova");
+    format!("{params}: {family}")
+}

@@ -1,8 +1,8 @@
-use super::{GridQuickStats, GridViewState, ImportOriginKind, MoveDirection};
+use super::{GridViewState, ImportOriginKind, MoveDirection};
 use curvebook_doc::{
     Cell, CellCoord, DataSheet, LinkBorderColor, MultipleVariablesTable, ProjectDocument, SubcolumnMode, TableArchetype, VariableRole, XyTable,
 };
-use curvebook_tools::GridCellCoord;
+use curvebook_tools::{GridCellCoord, SelectionQuickStats};
 
 #[test]
 fn quick_stats_computes_n_excluded_mean_sd_sem_median_sum() {
@@ -13,17 +13,16 @@ fn quick_stats_computes_n_excluded_mean_sd_sem_median_sum() {
     }
     sheet.set_excluded(CellCoord::new(4, 0, 0), true).unwrap();
 
-    let stats = GridQuickStats::from_data_sheet(&sheet, GridCellCoord::new(0, 0, 0), GridCellCoord::new(5, 0, 0));
+    let stats = SelectionQuickStats::from_data_sheet(&sheet, GridCellCoord::new(0, 0, 0), GridCellCoord::new(5, 0, 0));
     assert_eq!(stats.selected_cells, 6);
-    assert_eq!(stats.n, 4);
-    assert_eq!(stats.excluded, 1);
+    assert_eq!(stats.numeric_count, 4);
+    assert_eq!(stats.excluded_count, 1);
     assert!((stats.sum.unwrap() - 52.0).abs() < 1e-12);
     assert!((stats.mean.unwrap() - 13.0).abs() < 1e-12);
     assert!((stats.median.unwrap() - 13.0).abs() < 1e-12);
     let expected_sd = (20.0_f64 / 3.0).sqrt();
     assert!((stats.sd.unwrap() - expected_sd).abs() < 1e-12);
     assert!((stats.sem.unwrap() - expected_sd / 2.0).abs() < 1e-12);
-    assert!(stats.format_footer().contains("SEM="));
 }
 
 #[test]
@@ -129,7 +128,7 @@ fn rv50_one_million_row_range_selection_and_brushing_completes_under_5ms_without
     assert!(grid.selected_coords.is_empty(), "rectangular range must not materialize millions of selected_coords");
     assert!(grid.is_cell_selected(ds, GridCellCoord::new(0, 0, 0)));
     assert!(grid.is_cell_selected(ds, GridCellCoord::new(MAX_ROWS - 1, 1, 0)));
-    assert_eq!(grid.extended_stats.map(|s| s.selected_cells), Some(MAX_ROWS * 2));
+    assert!(grid.quick_stats.is_none());
     // Materialized brushing / coordinates intersect `0..populated_rows` (`25 * 2 = 50` cells, not 2,000,000).
     assert_eq!(coords.len(), 50);
     assert_eq!(targets.len(), 50);
@@ -286,7 +285,7 @@ fn localized_draft_formatting_and_x_append_preserve_comma_decimal_values() {
         assert!((parsed - v).abs() < 1e-12, "round-trip mismatch for {v}: draft={draft}, parsed={parsed}");
     }
     // CB-394: appending digits to an existing X cell under de-DE must not scale by 1000x
-    let existing = crate::grid_view::cell_existing_text(Some(&Cell::number(1.1)), &de);
+    let existing = crate::grid_view::formatting::cell_existing_text(Some(&Cell::number(1.1)), &de);
     assert_eq!(existing, "1,1");
     let appended = format!("{existing}23");
     let parsed = crate::grid_view::parse_grid_scalar_value(&appended, &de);

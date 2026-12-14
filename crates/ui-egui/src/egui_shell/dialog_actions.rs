@@ -588,13 +588,16 @@ pub(crate) fn spawn_post_create_auto_graphs(
         && matches!(kind, AnalysisKind::Transform(TransformAnalysisSpec::Normalize { .. }))
         && !app.document().graph_sheets.iter().any(|g| g.spec.primary_source_sheet_id == *res_id)
     {
-        let _ = app.execute_command(
-            "graph.create",
-            json!({
-                "data_sheet_id": res_id.as_str(),
-                "initialized": true,
-            }),
-        )?;
+        let _ = app.execute_typed(curvebook_engine::EngineCommand::GraphCreate(curvebook_engine::cmd::graph::GraphCreateParams {
+            data_sheet_id: res_id.as_str().to_owned(),
+            sheet_id: None,
+            title: None,
+            kind: None,
+            option_id: None,
+            initialized: Some(true),
+            one_per_data_set: None,
+            y_axis_title: None,
+        }))?;
     }
     Ok(())
 }
@@ -670,28 +673,36 @@ fn auto_attach_fit_overlay_if_linked_xy_unattached(app: &mut UiApp, res_id: &She
 
     let (graph_id, all_series, matching_indices, show_confidence_band, show_prediction_band) = plan;
     if all_series {
-        let _ = app.execute_command(
-            "graph.setRegressionOverlay",
-            json!({
-                "sheet_id": graph_id.as_str(),
-                "result_sheet_id": res_id.as_str(),
-                "show_confidence_band": show_confidence_band,
-                "show_prediction_band": show_prediction_band,
-                "all_series": true,
-            }),
-        )?;
+        let _ = app.execute_typed(curvebook_engine::EngineCommand::GraphSetRegressionOverlay(
+            curvebook_engine::cmd::graph::GraphSetRegressionOverlayParams {
+                sheet_id: graph_id.as_str().to_owned(),
+                clear: None,
+                result_sheet_id: Some(res_id.as_str().to_owned()),
+                series_index: None,
+                data_set_index: None,
+                all_series: Some(true),
+                sample_segments: None,
+                show_confidence_band: Some(show_confidence_band),
+                show_prediction_band: Some(show_prediction_band),
+                shaded_ribbon: None,
+            },
+        ))?;
     } else {
         for series_index in matching_indices {
-            let _ = app.execute_command(
-                "graph.setRegressionOverlay",
-                json!({
-                    "sheet_id": graph_id.as_str(),
-                    "result_sheet_id": res_id.as_str(),
-                    "show_confidence_band": show_confidence_band,
-                    "show_prediction_band": show_prediction_band,
-                    "series_index": series_index,
-                }),
-            )?;
+            let _ = app.execute_typed(curvebook_engine::EngineCommand::GraphSetRegressionOverlay(
+                curvebook_engine::cmd::graph::GraphSetRegressionOverlayParams {
+                    sheet_id: graph_id.as_str().to_owned(),
+                    clear: None,
+                    result_sheet_id: Some(res_id.as_str().to_owned()),
+                    series_index: Some(series_index),
+                    data_set_index: None,
+                    all_series: None,
+                    sample_segments: None,
+                    show_confidence_band: Some(show_confidence_band),
+                    show_prediction_band: Some(show_prediction_band),
+                    shaded_ribbon: None,
+                },
+            ))?;
         }
     }
     Ok(())

@@ -1,0 +1,271 @@
+//! Edit-parameters session lifecycle, sub-method synchronization, and analyzed-column resolution.
+
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, MultiplicityMethod, MultivariateSpec, OneWayMethod, OutlierSpec, ProjectDocument, RepeatedMeasuresDesign,
+    ResultSheet, SheetId, SurvivalAnalysisSpec, TwoGroupMethod,
+};
+
+use crate::error::UiError;
+
+use super::EditAnalysisParametersState;
+use super::submethod_memory::{two_group_is_gaussian, two_group_is_paired};
+
+impl EditAnalysisParametersState {
+    pub(super) fn mutate_kind_remembering_submethods(&mut self, mutate: impl FnOnce(&mut Self, &mut AnalysisKind)) {
+        let Some(mut spec) = self.draft.take() else {
+            return;
+        };
+        self.remember_submethods_from_kind(&spec.kind);
+        let mut updated = spec.kind.clone();
+        mutate(self, &mut updated);
+        spec.update_kind(updated);
+        self.draft = Some(spec);
+        self.sync_rule_flags_from_kind();
+    }
+    pub(in crate::dialogs_canvas) fn try_update_draft_kind(
+        &mut self,
+        mutate: impl FnOnce(&mut AnalysisKind) -> Result<bool, UiError>,
+    ) -> Result<bool, UiError> {
+        let Some(spec) = &mut self.draft else {
+            return Ok(false);
+        };
+        let mut updated = spec.kind.clone();
+        let changed = mutate(&mut updated)?;
+        if changed {
+            spec.update_kind(updated);
+        }
+        Ok(changed)
+    }
+
+    pub(in crate::dialogs_canvas) fn update_draft_kind(&mut self, mutate: impl FnOnce(&mut AnalysisKind) -> bool) {
+        if let Some(spec) = &mut self.draft {
+            let mut updated = spec.kind.clone();
+            if mutate(&mut updated) {
+                spec.update_kind(updated);
+            }
+        }
+    }
+
+    /// Toggle a MV predictor column for PCA/PCR while maintaining disjoint PCR outcome selection.
+    pub fn toggle_pca_predictor(&mut self, col: usize) {
+        self.mv_corr.toggle_pca_predictor(col);
+        if let Some(spec) = &mut self.draft {
+            spec.selected_data_sets.clone_from(&self.mv_corr.pca_predictors);
+            if let AnalysisKind::Multivariate(MultivariateSpec::Pca { pcr_outcome_column, .. }) = &mut spec.kind {
+                *pcr_outcome_column = self.mv_corr.pcr_outcome_column;
+            }
+        }
+    }
+
+    /// Select (or toggle off) the disjoint PCR outcome column with R10 predictor leakage guard.
+    pub fn select_pcr_outcome(&mut self, col: usize) -> Result<(), UiError> {
+        let next = self.mv_corr.select_pcr_outcome(col, false)?;
+        self.set_draft_pcr_outcome(next);
+        Ok(())
+    }
+
+    /// Reset dialog state and open Change Analysis Parameters for an existing `ResultSheet` (`RV-79`).
+    pub fn open_for_result(&mut self, result: &ResultSheet) {
+        self.open_from_spec(result.id.clone(), result.analysis.clone(), false, None);
+    }
+
+    /// Reset dialog state and stage an uncommitted first-run `AnalysisSpec` (`R20.20`).
+    ///
+    /// On `OK`, `commit_intent` emits `analysis.run` rather than `analysis.updateParams`; on `Cancel`,
+    /// closing discards this draft without mutating the project document.
+    pub fn open_for_pending_create(&mut self, spec: AnalysisSpec, pending_extract: Option<(SheetId, String)>) {
+        let id = spec.id.clone();
+        self.open_from_spec(id, spec, true, pending_extract);
+    }
+
+    /// Clear transient draft and pending-create state when dismissing the modal.
+    pub fn clear_session(&mut self) {
+        *self = Self::default();
+    }
+
+    fn open_from_spec(&mut self, sheet_id: SheetId, spec: AnalysisSpec, pending_create: bool, pending_extract: Option<(SheetId, String)>) {
+        *self = Self::default();
+        self.result_sheet_id = Some(sheet_id);
+        self.title_was_custom = spec.custom_title.is_some();
+        self.pending_create = pending_create;
+        self.pending_extract = pending_extract;
+        self.control_column = spec.selected_data_sets.first().copied().unwrap_or(0);
+        if let AnalysisKind::Multivariate(MultivariateSpec::Pca { pcr_outcome_column, .. }) = &spec.kind {
+            self.mv_corr.sync_from_pca(&spec.selected_data_sets, *pcr_outcome_column);
+        }
+        self.draft = Some(spec);
+        self.sync_rule_flags_from_kind();
+        if let Some(spec_ref) = &self.draft {
+            match &spec_ref.kind {
+                AnalysisKind::Contingency(cg) => {
+                    self.contingency_odds_ratio_checked = cg.compute_odds_and_risk_ratios;
+                    self.contingency_relative_risk_checked = cg.compute_odds_and_risk_ratios;
+                }
+                AnalysisKind::TwoGroupComparison(_) => {}
+                AnalysisKind::NonlinearRegression(nl) => {
+                    self.diag_qq_plot = nl.normality_of_residuals;
+                    self.diag_residuals_plot = nl.emit_residuals_tab;
+                    self.diag_homoscedasticity = nl.homoscedasticity_test;
+                    self.synced_diag_qq = Some(nl.normality_of_residuals);
+                    self.synced_diag_residuals = Some(nl.emit_residuals_tab);
+                    self.synced_diag_homoscedasticity = Some(nl.homoscedasticity_test);
+                }
+                AnalysisKind::GeneralizedLinearModel(glm) => {
+                    self.diag_influence_leverage = glm.compute_vif;
+                    self.synced_diag_influence = Some(glm.compute_vif);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Capture compatible sub-method selections before a design/Gaussian toggle (`RV-76`, `RV-78`).
+    pub fn remember_submethods_from_kind(&mut self, kind: &AnalysisKind) {
+        match kind {
+            AnalysisKind::OneWayAnova(spec) => {
+                match spec.method {
+                    OneWayMethod::OrdinaryAnova
+                    | OneWayMethod::BrownForsytheAndWelch
+                    | OneWayMethod::LognormalOrdinary
+                    | OneWayMethod::LognormalWelchBf => {
+                        self.saved_one_way_param_unpaired = spec.method;
+                    }
+                    OneWayMethod::RepeatedMeasures { geisser_greenhouse } => {
+                        self.saved_rm_geisser_greenhouse = geisser_greenhouse;
+                        self.saved_one_way_rm_lognormal = false;
+                    }
+                    OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse } => {
+                        self.saved_rm_geisser_greenhouse = geisser_greenhouse;
+                        self.saved_one_way_rm_lognormal = true;
+                    }
+                    OneWayMethod::KruskalWallis | OneWayMethod::Friedman | OneWayMethod::TrimmedMeansAnova => {}
+                }
+                if spec.multiplicity.method != MultiplicityMethod::DunnRankSum && spec.multiplicity.selected_pairs.is_none() {
+                    self.saved_one_way_param_posthoc = spec.multiplicity.method;
+                }
+            }
+            AnalysisKind::TwoGroupComparison(spec) => self.two_group_memory.remember(spec.method),
+            AnalysisKind::OutlierDetection(spec) => match spec {
+                OutlierSpec::Rout { fdr_q_percent } => self.saved_outlier_rout_q = *fdr_q_percent,
+                OutlierSpec::Grubbs { alpha, iterative } => {
+                    self.saved_outlier_grubbs_alpha = *alpha;
+                    self.saved_outlier_grubbs_iterative = *iterative;
+                }
+            },
+            _ => {}
+        }
+    }
+
+    /// Synchronize predicate flags (`assume_gaussian`, `paired_or_matched`, etc.) from `draft.kind`.
+    pub fn sync_rule_flags_from_kind(&mut self) {
+        let Some(kind) = self.draft.as_ref().map(|s| s.kind.clone()) else {
+            return;
+        };
+        self.remember_submethods_from_kind(&kind);
+        match &kind {
+            AnalysisKind::OneWayAnova(spec) => {
+                self.assume_gaussian = !matches!(spec.method, OneWayMethod::KruskalWallis | OneWayMethod::Friedman);
+                self.paired_or_matched = matches!(
+                    spec.method,
+                    OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } | OneWayMethod::Friedman
+                );
+                self.sync_dunnett_control(spec.multiplicity.method);
+            }
+            AnalysisKind::FactorialAnova(spec) => {
+                self.assume_gaussian = true;
+                self.paired_or_matched = spec.repeated_measures != RepeatedMeasuresDesign::None;
+                self.sync_dunnett_control(spec.multiplicity.method);
+            }
+            AnalysisKind::Ancova(spec) => {
+                self.assume_gaussian = true;
+                self.paired_or_matched = false;
+                self.sync_dunnett_control(spec.multiplicity.method);
+            }
+            AnalysisKind::TwoGroupComparison(spec) => {
+                self.assume_gaussian = two_group_is_gaussian(spec.method);
+                self.paired_or_matched = two_group_is_paired(spec.method);
+                self.welch_correction = matches!(spec.method, TwoGroupMethod::WelchT | TwoGroupMethod::LognormalWelchT);
+                if !crate::modal_predicates::r4_two_group_graph_differences(spec.method).enabled {
+                    self.graph_differences = false;
+                }
+                if !crate::modal_predicates::r4_two_group_nonparametric_options(spec.method).enabled {
+                    self.graph_ranks = false;
+                }
+            }
+            AnalysisKind::Contingency(cg) => {
+                self.contingency_odds_ratio_checked = cg.compute_odds_and_risk_ratios;
+                self.contingency_relative_risk_checked = cg.compute_odds_and_risk_ratios;
+            }
+            AnalysisKind::Multivariate(MultivariateSpec::Pca { pcr_outcome_column, .. }) => {
+                let preds = self.draft.as_ref().map(|d| d.selected_data_sets.as_slice()).unwrap_or(&[]);
+                self.mv_corr.sync_from_pca(preds, *pcr_outcome_column);
+            }
+            _ => {}
+        }
+    }
+
+    fn sync_dunnett_control(&mut self, method: MultiplicityMethod) {
+        if let MultiplicityMethod::Dunnett { control_column } = method {
+            self.compare_against_control = true;
+            self.control_column = control_column;
+        } else {
+            self.compare_against_control = false;
+            if let Some(spec) = &self.draft
+                && !spec.selected_data_sets.is_empty()
+                && !spec.selected_data_sets.contains(&self.control_column)
+                && let Some(&first) = spec.selected_data_sets.first()
+            {
+                self.control_column = first;
+            }
+        }
+    }
+
+    /// Return the zero-based column indices eligible for group-column control selection (`CB-099`).
+    #[must_use]
+    pub fn effective_analyzed_columns(&self, doc: &ProjectDocument) -> Vec<usize> {
+        let Some(spec) = self.draft.as_ref() else {
+            return Vec::new();
+        };
+        let (_, total_cols, _) = crate::modal_predicates::source_table_shape(doc, spec.source_sheet_id.as_ref());
+        let restrict_by_selected = matches!(
+            spec.kind,
+            AnalysisKind::OneWayAnova(_) | AnalysisKind::NestedComparison(_) | AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { .. })
+        );
+        if restrict_by_selected && !spec.selected_data_sets.is_empty() {
+            let mut cols: Vec<usize> = spec.selected_data_sets.iter().copied().filter(|&c| total_cols == 0 || c < total_cols).collect();
+            cols.sort_unstable();
+            cols.dedup();
+            return cols;
+        }
+        (0..total_cols).collect()
+    }
+
+    /// Validate that any active Dunnett / control-column multiplicity setting points to an analyzed
+    /// column on the source table (`CB-099`).
+    #[must_use]
+    pub fn dunnett_control_error(&self, doc: &ProjectDocument) -> Option<String> {
+        let spec = self.draft.as_ref()?;
+        let mult = match &spec.kind {
+            AnalysisKind::OneWayAnova(a) => &a.multiplicity,
+            AnalysisKind::FactorialAnova(f) => &f.multiplicity,
+            AnalysisKind::Ancova(a) => &a.multiplicity,
+            AnalysisKind::NestedComparison(n) => &n.multiplicity,
+            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => multiplicity,
+            _ => return None,
+        };
+        let ctrl = mult.effective_control_column()?;
+        if matches!(
+            spec.kind,
+            AnalysisKind::OneWayAnova(_) | AnalysisKind::NestedComparison(_) | AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { .. })
+        ) {
+            let (_, total_cols, _) = crate::modal_predicates::source_table_shape(doc, spec.source_sheet_id.as_ref());
+            if !spec.selected_data_sets.is_empty() && !spec.selected_data_sets.contains(&ctrl) {
+                return Some(format!("Control column {} is not among the analyzed columns.", ctrl + 1));
+            }
+            if total_cols > 0 && ctrl >= total_cols {
+                return Some(format!("Control column {} is out of range for the source table.", ctrl + 1));
+            }
+        }
+        None
+    }
+}

@@ -12,7 +12,7 @@ use crate::egui_shell::form_ctx::{FormCtx, RadioItem, SegmentItem, StepperRowSpe
 use crate::egui_shell::stat_anova_modal::column_titles_for_draft;
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
-use super::helpers::{render_modal_action_button, show_analysis_modal};
+use super::helpers::{AnalysisModalHost, ModalActionButtonSpec, render_modal_action_button, show_analysis_modal};
 use super::{StatsModalFrameReport, StatsModalsEguiState};
 use crate::egui_shell::ui_kit::ModalShellSpec;
 
@@ -59,10 +59,26 @@ fn render_r9_footer(
     intents: &mut PendingUiIntents,
 ) {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if render_modal_action_button(ui, tokens, meta, "modal.ok", tr(locale, "btn.ok"), true, false, ok_en) {
+        if render_modal_action_button(
+            ui,
+            tokens,
+            meta,
+            ModalActionButtonSpec { widget_id: "modal.ok", label: tr(locale, "btn.ok"), primary: true, selected: false, enablement: ok_en },
+        ) {
             intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
         }
-        if render_modal_action_button(ui, tokens, meta, "modal.cancel", tr(locale, "btn.cancel"), false, false, &ControlEnablement::enabled()) {
+        if render_modal_action_button(
+            ui,
+            tokens,
+            meta,
+            ModalActionButtonSpec {
+                widget_id: "modal.cancel",
+                label: tr(locale, "btn.cancel"),
+                primary: false,
+                selected: false,
+                enablement: &ControlEnablement::enabled(),
+            },
+        ) {
             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
         }
     });
@@ -89,11 +105,7 @@ fn render_randomize_groups_modal(
     let ok_en = evaluate_dialog_button_for_app(app, "ok").unwrap_or_else(ControlEnablement::enabled);
     let mut dummy = ();
     let capture = show_analysis_modal(
-        ctx,
-        tokens,
-        meta,
-        intents,
-        &mut dummy,
+        AnalysisModalHost { ctx, tokens, meta, intents, state: &mut dummy },
         ModalShellSpec::analysis_dialog(ctx, "dialog.randomize_groups", tr(locale, "w6.view.modal.randomize_groups"), 580.0, 460.0)
             .with_banner(Some("Generate balanced or permuted-block treatment group assignments."), "rand_groups.banner")
             .with_footer_reserve(40.0),
@@ -203,11 +215,7 @@ fn render_random_sample_modal(
 
     let mut dummy = ();
     let capture = show_analysis_modal(
-        ctx,
-        tokens,
-        meta,
-        intents,
-        &mut dummy,
+        AnalysisModalHost { ctx, tokens, meta, intents, state: &mut dummy },
         ModalShellSpec::analysis_dialog(ctx, "dialog.random_sample_rows", tr(locale, "cmd.table.randomSampleRows"), 660.0, 480.0)
             .with_banner(Some("Draw a reproducible simple or stratified random sample of rows."), "rand_sample.banner")
             .with_footer_reserve(40.0),
@@ -329,11 +337,7 @@ fn render_simulate_dist_modal(
 
     let mut dummy = ();
     let capture = show_analysis_modal(
-        ctx,
-        tokens,
-        meta,
-        intents,
-        &mut dummy,
+        AnalysisModalHost { ctx, tokens, meta, intents, state: &mut dummy },
         ModalShellSpec::analysis_dialog(ctx, "dialog.simulate_distributions", tr(locale, "cmd.table.simulateDistributions"), 600.0, 480.0)
             .with_banner(Some("Simulate synthetic probability columns for power/Monte Carlo benchmarks."), "sim_dist.banner")
             .with_footer_reserve(40.0),

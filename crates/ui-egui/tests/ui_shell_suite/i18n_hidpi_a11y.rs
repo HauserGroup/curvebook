@@ -34,7 +34,6 @@ use curvebook_ui_egui::egui_shell::inspect_bridge::{
     physical_px_to_logical_pt, render_egui_shell_frame, render_minimal_shell_and_about,
 };
 use curvebook_ui_egui::egui_shell::rasterizer::EguiSoftwareRasterizer;
-use curvebook_ui_egui::egui_shell::top_bar_fit::{BAR_ICON_PT, RightWidths, SearchVisibility, fit_right_group};
 use curvebook_ui_egui::egui_shell::ui_kit::{
     self, ButtonSpec, ButtonWidth, UnderlineTabSpec, icon_button, primary_button, secondary_button, underline_tab_bar,
 };
@@ -42,7 +41,7 @@ use curvebook_ui_egui::egui_shell::widgets::{check, section_toggle};
 use curvebook_ui_egui::egui_shell::{
     EguiShellViewState, FrameInspectEntryInput, FrameInspectMeta, GeometryStamp, LayoutMetrics, PendingUiIntents, Tokens, UiIntent, UiIntentOutcome,
 };
-use curvebook_ui_egui::i18n::{EXTRA_SHARD_CATALOGS, LOCALES, all_keys, is_rtl_locale, missing_translations, normalize_locale, tr, try_tr};
+use curvebook_ui_egui::i18n::{LOCALES, all_keys, is_rtl_locale, missing_translations, normalize_locale, tr, try_tr};
 use curvebook_ui_egui::inspect::{ScreenshotRegionTarget, ZLayer};
 use curvebook_ui_egui::interaction::{KeyModifiers, ViewportMetrics};
 use curvebook_ui_egui::text_bridge::{DesktopTextMeasurer, TextMeasurer, UiTextStyle};
@@ -135,19 +134,11 @@ fn render_test_shell(ui: &mut egui::Ui, meta: &mut FrameInspectMeta, state: &mut
                 curvebook_ui_egui::egui_shell::icons::IconId::MagnifyingGlass,
                 tr(&locale, "cmd.ui.palette.open"),
                 false,
-                BAR_ICON_PT,
+                m.min_toolbar_target_pt,
             );
             record_meta(ui, meta, &home, "appbar.palette", "Button", tr(&locale, "cmd.ui.palette.open"), Some("ui.palette.open"));
-            let fit = fit_right_group(&RightWidths {
-                room: (ui.available_width() - 8.0).max(0.0),
-                has_pinned_badge: false,
-                switcher: 120.0,
-                field: 160.0,
-                icon: BAR_ICON_PT,
-                gap: 6.0,
-                trailing_extra: 0.0,
-            });
-            if matches!(fit.search, SearchVisibility::Field) {
+            let room = (ui.available_width() - 8.0).max(0.0);
+            if room >= 120.0 + 8.0 + 6.0 + 160.0 {
                 let edit = ui.add_sized(
                     egui::vec2(160.0, 22.0),
                     curvebook_ui_egui::egui_shell::ui_kit::singleline_text_edit(&mut state.search_query)
@@ -155,7 +146,7 @@ fn render_test_shell(ui: &mut egui::Ui, meta: &mut FrameInspectMeta, state: &mut
                 );
                 record_meta(ui, meta, &edit, "appbar.search_input", "TextBox", tr(&locale, "cmd.ui.palette.open"), None);
             }
-            if fit.switcher {
+            {
                 let new_lbl = tr(&locale, "menu.file.new_project");
                 let tokens = Tokens::get(ui.ctx());
                 let (r, _) = ui_kit::ghost_button(
@@ -1276,8 +1267,7 @@ fn typed_ui_intents_and_i18n_catalog_smoke() -> TestRes {
     assert!(batch.results.len() == 1 && batch.results[0].is_ok() && app.grid.row_titles_collapsed_override == Some(true));
 
     assert!(
-        EXTRA_SHARD_CATALOGS.is_empty()
-            && all_keys().count() == curvebook_ui_egui::i18n::catalog_len()
+        all_keys().count() == curvebook_ui_egui::i18n::catalog_len()
             && curvebook_ui_egui::i18n::catalog_len() > 0
             && missing_translations().is_empty()
     );
@@ -1498,7 +1488,13 @@ fn r10_15_aspect_ratio_viewport_and_hover_selected_only_chrome() {
         |ui, meta, st| {
             st.vp = Some(ui.max_rect());
             let tokens = Tokens::for_mode(st.app.theme.mode);
-            let ctx = CanvasViewContext { tokens: &tokens, enabled: true, pane_focused: true, is_secondary_split: false };
+            let ctx = CanvasViewContext {
+                tokens: &tokens,
+                enabled: true,
+                pane_focused: true,
+                is_secondary_split: false,
+                preserve_inline_text_session: false,
+            };
             st.paper = render_canvas_view(ui, &st.app, &mut st.view, ctx, meta, &mut st.intents).paper_rect_pt;
         },
     );

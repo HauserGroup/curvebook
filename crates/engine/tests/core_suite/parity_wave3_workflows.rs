@@ -300,7 +300,7 @@ fn nonlinear_fit_overrides_parameter_scopes_and_lrt_parity() {
             "parameter_rules": [{ "name": "Top", "scope": "per_dataset_constant", "values": [[0, 100.0], [1, 100.0]] }, { "name": "Bottom", "scope": "column_title_constant" }],
             "comparison": { "method": "likelihood_ratio_test", "alternative_equation_id": "log_agonist_vs_response_3pl" },
             "x_range_filter": [-9.5, -4.0], "y_range_filter": [0.0, 120.0], "plot_x_min": -10.0, "plot_x_max": -3.5,
-            "emit_residuals_tab": true, "emit_covariance_tab": true, "homoscedasticity_test": true, "normality_of_residuals": true, "band_log_spacing": false
+            "emit_residuals_tab": true, "emit_covariance_tab": true, "homoscedasticity_test": true, "normality_of_residuals": true
         }),
     );
 

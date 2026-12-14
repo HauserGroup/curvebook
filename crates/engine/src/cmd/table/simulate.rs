@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use curvebook_doc::{ConstantValue, GraphSheet, InfoSheet, ProjectDocument, SheetId, SimulationNoise, validate_rows};
 use curvebook_transform::{
     AllocationScheme, DistributionSimulationConfig, GroupAllocationWeight, RowSampleConfig, SimulatedColumnSpec, SimulatedDistribution,
-    SubjectRandomizationConfig, random_sample_rows_with_population, randomize_subjects_to_groups, simulate_distribution_columns,
+    SubjectRandomizationConfig, XySimulationSpec, random_sample_rows_with_population, randomize_subjects_to_groups, simulate_distribution_columns,
     simulate_xy_sheet_with_report,
 };
 use schemars::JsonSchema;
@@ -159,7 +159,12 @@ pub(crate) fn exec_simulate_xy(ctx: &mut Ctx<'_>, p: SimulateXyParams) -> Result
         .ok_or_else(|| EngineError::from(curvebook_doc::DocError::TooManyCells { count: usize::MAX, max: curvebook_doc::MAX_PROJECT_CELLS }))?;
     validate_project_cell_budget_after_change(doc, overwriting.then_some(&id), projected_slots)?;
 
-    let report = simulate_xy_sheet_with_report(id.as_str(), title, seed, row_count, replicates, x_min, x_max, equation_id, &sim_params, noise)?;
+    let report = simulate_xy_sheet_with_report(
+        id.as_str(),
+        title,
+        seed,
+        &XySimulationSpec { row_count, replicates, x_min, x_max, equation_id, parameters: &sim_params, noise },
+    )?;
     let mut simulated = report.sheet;
 
     if overwriting {
@@ -217,7 +222,7 @@ fn resolve_new_data_sheet_id(doc: &ProjectDocument, raw_id: Option<&str>, prefix
     if let Some(raw) = raw_id {
         let id = parse_sheet_id(raw)?;
         if sheet_id_exists(doc, &id) {
-            return Err(EngineError::with_code(ErrorCode::Conflict, format!("sheet `{id}` already exists")));
+            return Err(EngineError::with_code(ErrorCode::AlreadyExists, format!("sheet `{id}` already exists")));
         }
         Ok(id)
     } else {

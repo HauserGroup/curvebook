@@ -102,7 +102,11 @@ pub(super) fn render_apply_pipeline_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'
     let prefix_lbl = tr(gctx.locale, "apply_pipeline.prefix_label");
     let prefix_hint = tr(gctx.locale, "apply_pipeline.prefix_hint");
     let mut form = crate::egui_shell::form_ctx::FormCtx::new(ui, gctx.tokens, gctx.meta, crate::inspect::ZLayer::ModalDialog);
-    form.modal_textbox_row(gctx.intents, "apply_pipeline.prefix", prefix_lbl, prefix_hint, &mut prefix_draft, prefix_w);
+    form.modal_textbox_row(
+        gctx.intents,
+        crate::egui_shell::form_ctx::ModalTextboxSpec { widget_id: "apply_pipeline.prefix", label: prefix_lbl, hint: prefix_hint, width: prefix_w },
+        &mut prefix_draft,
+    );
     if prefix_draft != ap.prefix {
         let mut next = ap.clone();
         next.prefix = prefix_draft;
