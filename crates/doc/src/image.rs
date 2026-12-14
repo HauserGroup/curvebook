@@ -57,6 +57,17 @@ impl ImageMimeKind {
         }
     }
 
+    /// Parse a canonical lowercase archive file extension (`png`, `jpg`, or `tif`).
+    #[must_use]
+    pub fn from_extension(ext: &str) -> Option<Self> {
+        match ext {
+            "png" => Some(Self::Png),
+            "jpg" => Some(Self::Jpeg),
+            "tif" => Some(Self::Tiff),
+            _ => None,
+        }
+    }
+
     /// Standard IANA MIME media type string.
     #[must_use]
     pub const fn mime_type(self) -> &'static str {
