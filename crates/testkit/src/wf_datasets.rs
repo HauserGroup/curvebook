@@ -651,9 +651,13 @@ pub fn dose_response_4pl() -> XyReplicateFixture {
 }
 
 /// Asymmetric 5-parameter log-logistic dose-response fixture.
+///
+/// The rows are hand-tuned illustrative values (plateaus near 4 and 104, steep asymmetric rise between
+/// `log10 x = -7` and `-5`) with small deterministic replicate spreads. They were not generated from a
+/// known parameter set, so tests must compare fits against a headless `Session` oracle rather than
+/// assert recovery of particular 5PL parameters (`CB-1109`).
 #[must_use]
 pub fn dose_response_5pl() -> XyReplicateFixture {
-    // Generated with Bottom=4, Top=104, LogXb=-5.4, Hill=1.35, Symmetry=1.8 plus small deterministic replicate spreads.
     let data: &[(f64, [f64; 3])] = &[
         (-9.0, [4.2, 4.0, 4.4]),
         (-8.0, [5.1, 4.8, 5.3]),

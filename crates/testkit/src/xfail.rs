@@ -161,12 +161,23 @@ impl XfailLedger {
         }
     }
 
-    /// Assert that all evaluated outcomes are either `Passed` or `ExpectedFailure`, and fail loudly
-    /// on any `UnexpectedFailure` or `UnexpectedPass` (strict xfail).
-    #[track_caller]
-    #[allow(clippy::panic)]
-    pub fn assert_outcomes(&self, outcomes: &[(&str, XfailOutcome)], suite_label: &str) {
+    /// Collect strict-xfail errors for one suite: every `UnexpectedFailure` or `UnexpectedPass`, every
+    /// ledger entry under `case_prefix` that no evaluated outcome matched (a renamed or retired case would
+    /// otherwise leave its entry unchecked forever, `CB-1108`), and every duplicated ledger `case_key`.
+    #[must_use]
+    pub fn outcome_errors(&self, outcomes: &[(&str, XfailOutcome)], case_prefix: &str) -> Vec<String> {
         let mut errors = Vec::new();
+        for (idx, entry) in self.entries.iter().enumerate() {
+            if self.entries.iter().take(idx).any(|e| e.case_key == entry.case_key) {
+                errors.push(format!("DUPLICATE XFAIL [{}] ({}): each case_key may appear in the ledger once", entry.case_key, entry.id));
+            }
+            if entry.case_key.starts_with(case_prefix) && !outcomes.iter().any(|(key, _)| *key == entry.case_key) {
+                errors.push(format!(
+                    "STALE XFAIL [{}] ({}): no case with this key was evaluated; update the key or remove the entry",
+                    entry.case_key, entry.id
+                ));
+            }
+        }
         for (case_key, outcome) in outcomes {
             match outcome {
                 XfailOutcome::Passed | XfailOutcome::ExpectedFailure { .. } => {}
@@ -178,6 +189,15 @@ impl XfailLedger {
                 }
             }
         }
+        errors
+    }
+
+    /// Assert that the suite whose case keys start with `case_prefix` has no [`Self::outcome_errors`]:
+    /// every outcome is `Passed` or `ExpectedFailure` and every ledger entry under the prefix was evaluated.
+    #[track_caller]
+    #[allow(clippy::panic)]
+    pub fn assert_outcomes(&self, outcomes: &[(&str, XfailOutcome)], case_prefix: &str, suite_label: &str) {
+        let errors = self.outcome_errors(outcomes, case_prefix);
         if !errors.is_empty() {
             panic!("{suite_label}: {} failure(s):\n{}", errors.len(), errors.join("\n"));
         }
