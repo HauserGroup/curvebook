@@ -637,6 +637,8 @@ impl McpServerState {
                     ErrorCode::NotFound
                 } else if lower.contains("cancelled") {
                     ErrorCode::Cancelled
+                } else if lower.contains("exceeds maximum control line size") || (lower.contains("control response") && lower.contains("exceeds")) {
+                    ErrorCode::ResourceLimit
                 } else {
                     ErrorCode::BadInput
                 };

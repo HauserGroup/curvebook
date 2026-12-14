@@ -43,181 +43,226 @@ pub struct PromptGetResult {
     pub messages: Vec<PromptMessage>,
 }
 
+/// Completion source for an MCP prompt argument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PromptArgCompletion {
+    SheetIdAll,
+    SheetIdGraphsAndLayouts,
+    Static(&'static [&'static str]),
+    None,
+}
+
+/// Declarative specification for one prompt argument.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PromptArgSpec {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub required: bool,
+    pub completion: PromptArgCompletion,
+}
+
+/// Single declarative specification for an MCP workflow prompt.
+pub(crate) struct PromptSpec {
+    pub name: &'static str,
+    pub title: &'static str,
+    pub description: &'static str,
+    pub arguments: &'static [PromptArgSpec],
+    pub builder: fn(&Map<String, Value>) -> Result<PromptGetResult, String>,
+}
+
+const RESPONSE_TYPE_VALUES: &[&str] = &["agonist", "antagonist"];
+const BOOL_STR_VALUES: &[&str] = &["true", "false"];
+const PARAMETRIC_VALUES: &[&str] = &["true", "false", "unknown"];
+const TARGET_FORMAT_VALUES: &[&str] = &["pdf", "svg", "tiff", "png", "jpg", "emf"];
+const ANOVA_DESIGN_VALUES: &[&str] = &["one_way", "welch", "kruskal_wallis", "two_way"];
+const SURVIVAL_COMPARE_VALUES: &[&str] = &["log_rank", "gehan_breslow_wilcoxon"];
+
+const PROMPTS: &[PromptSpec] = &[
+    PromptSpec {
+        name: "dose_response_curve_fit",
+        title: "Dose-Response 4PL Curve Fit",
+        description: "Step-by-step workflow to fit a 4-parameter agonist/antagonist dose-response curve, overlay it on a graph, and inspect EC50/IC50 scalars.",
+        arguments: &[
+            PromptArgSpec {
+                name: "sheet_id",
+                description: "Target XY data sheet ID (defaults to xy-1).",
+                required: false,
+                completion: PromptArgCompletion::SheetIdAll,
+            },
+            PromptArgSpec {
+                name: "response_type",
+                description: "Response direction: agonist or antagonist (defaults to agonist).",
+                required: false,
+                completion: PromptArgCompletion::Static(RESPONSE_TYPE_VALUES),
+            },
+        ],
+        builder: build_dose_response_prompt,
+    },
+    PromptSpec {
+        name: "choose_two_group_test",
+        title: "Choose Two-Group Statistical Test",
+        description: "Decision checklist and CurveBook command sequence for choosing between parametric and non-parametric two-group comparisons.",
+        arguments: &[
+            PromptArgSpec {
+                name: "sheet_id",
+                description: "Column or grouped data sheet ID.",
+                required: false,
+                completion: PromptArgCompletion::SheetIdAll,
+            },
+            PromptArgSpec {
+                name: "paired",
+                description: "String `'true'` or `'false'` indicating whether observations are matched/paired (MCP prompt arguments must be strings).",
+                required: false,
+                completion: PromptArgCompletion::Static(BOOL_STR_VALUES),
+            },
+            PromptArgSpec {
+                name: "parametric",
+                description: "String `'true'`, `'false'`, or `'unknown'` indicating whether normality and variance assumptions hold (MCP prompt arguments must be strings).",
+                required: false,
+                completion: PromptArgCompletion::Static(PARAMETRIC_VALUES),
+            },
+        ],
+        builder: build_two_group_prompt,
+    },
+    PromptSpec {
+        name: "publication_figure_checklist",
+        title: "Publication Figure Preflight & Export",
+        description: "Preflight and export workflow for producing vector (SVG/PDF/EMF) or high-DPI raster (TIFF/PNG/JPG) publication figures.",
+        arguments: &[
+            PromptArgSpec {
+                name: "graph_sheet_id",
+                description: "GraphSheet or LayoutSheet ID.",
+                required: false,
+                completion: PromptArgCompletion::SheetIdGraphsAndLayouts,
+            },
+            PromptArgSpec {
+                name: "target_format",
+                description: "Desired export format (pdf, svg, emf, tiff, png, jpg).",
+                required: false,
+                completion: PromptArgCompletion::Static(TARGET_FORMAT_VALUES),
+            },
+        ],
+        builder: build_publication_figure_prompt,
+    },
+    PromptSpec {
+        name: "anova_multiple_comparisons",
+        title: "ANOVA & Multiple Comparisons",
+        description: "Multi-group comparison workflow covering one-way, Welch, Kruskal-Wallis, and two-way ANOVA with exact multiplicity-adjusted P values and optional compact letter display.",
+        arguments: &[
+            PromptArgSpec {
+                name: "sheet_id",
+                description: "Column or grouped data sheet ID (defaults to col-1, or grp-1 for two_way).",
+                required: false,
+                completion: PromptArgCompletion::SheetIdAll,
+            },
+            PromptArgSpec {
+                name: "design",
+                description: "ANOVA design: one_way, welch, kruskal_wallis, or two_way (defaults to one_way).",
+                required: false,
+                completion: PromptArgCompletion::Static(ANOVA_DESIGN_VALUES),
+            },
+            PromptArgSpec {
+                name: "show_cld",
+                description: "String `'true'` or `'false'` to annotate the graph with Compact Letter Display (defaults to `'false'`; MCP prompt arguments must be strings).",
+                required: false,
+                completion: PromptArgCompletion::Static(BOOL_STR_VALUES),
+            },
+        ],
+        builder: build_anova_prompt,
+    },
+    PromptSpec {
+        name: "survival_kaplan_meier",
+        title: "Kaplan-Meier Survival Analysis",
+        description: "Kaplan-Meier survival curve estimation, log-rank or Gehan-Breslow-Wilcoxon curve comparison, exact P-value reporting, and survival plot verification.",
+        arguments: &[
+            PromptArgSpec {
+                name: "sheet_id",
+                description: "Survival or multiple-variables data sheet ID (defaults to surv-1).",
+                required: false,
+                completion: PromptArgCompletion::SheetIdAll,
+            },
+            PromptArgSpec {
+                name: "compare_test",
+                description: "Curve comparison test: log_rank or gehan_breslow_wilcoxon (defaults to log_rank).",
+                required: false,
+                completion: PromptArgCompletion::Static(SURVIVAL_COMPARE_VALUES),
+            },
+        ],
+        builder: build_survival_prompt,
+    },
+    PromptSpec {
+        name: "microplate_dose_response",
+        title: "Microplate Assay to Dose-Response",
+        description: "End-to-end 96/384-well microplate workflow from importing plate readings and mapping well roles to blank subtraction, 4PL dose-response fitting, and figure preview.",
+        arguments: &[
+            PromptArgSpec {
+                name: "plate_path",
+                description: "Filesystem path to the microplate readings CSV/TSV/XLSX file (defaults to plate.csv).",
+                required: false,
+                completion: PromptArgCompletion::None,
+            },
+            PromptArgSpec {
+                name: "response_type",
+                description: "Response direction: agonist or antagonist (defaults to agonist).",
+                required: false,
+                completion: PromptArgCompletion::Static(RESPONSE_TYPE_VALUES),
+            },
+        ],
+        builder: build_microplate_dose_response_prompt,
+    },
+    PromptSpec {
+        name: "import_and_audit_legacy_file",
+        title: "Import and Audit .pzfx / .prism File",
+        description: "Import a .pzfx or .prism file, inspect import warnings and sheet parity, recalculate analyses, preflight figures, and save as a native .curvebook archive.",
+        arguments: &[PromptArgSpec {
+            name: "path",
+            description: "Filesystem path to the .pzfx or .prism file to import (defaults to study.pzfx).",
+            required: false,
+            completion: PromptArgCompletion::None,
+        }],
+        builder: build_import_audit_prompt,
+    },
+];
+
+/// Return the declarative specification for a registered prompt by name.
+#[must_use]
+pub(crate) fn find_prompt(name: &str) -> Option<&'static PromptSpec> {
+    PROMPTS.iter().find(|spec| spec.name == name)
+}
+
 /// Return all registered guided workflow prompts.
 #[must_use]
 pub fn list_prompts() -> Vec<PromptDescriptor> {
-    vec![
-        PromptDescriptor {
-            name: String::from("dose_response_curve_fit"),
-            title: Some(String::from("Dose-Response 4PL Curve Fit")),
-            description: String::from(
-                "Step-by-step workflow to fit a 4-parameter agonist/antagonist dose-response curve, overlay it on a graph, and inspect EC50/IC50 scalars.",
-            ),
-            arguments: vec![
-                PromptArgument {
-                    name: String::from("sheet_id"),
-                    description: String::from("Target XY data sheet ID (defaults to xy-1)."),
-                    required: false,
-                },
-                PromptArgument {
-                    name: String::from("response_type"),
-                    description: String::from("Response direction: agonist or antagonist (defaults to agonist)."),
-                    required: false,
-                },
-            ],
-        },
-        PromptDescriptor {
-            name: String::from("choose_two_group_test"),
-            title: Some(String::from("Choose Two-Group Statistical Test")),
-            description: String::from(
-                "Decision checklist and CurveBook command sequence for choosing between parametric and non-parametric two-group comparisons.",
-            ),
-            arguments: vec![
-                PromptArgument { name: String::from("sheet_id"), description: String::from("Column or grouped data sheet ID."), required: false },
-                PromptArgument {
-                    name: String::from("paired"),
-                    description: String::from(
-                        "String `'true'` or `'false'` indicating whether observations are matched/paired (MCP prompt arguments must be strings).",
-                    ),
-                    required: false,
-                },
-                PromptArgument {
-                    name: String::from("parametric"),
-                    description: String::from(
-                        "String `'true'`, `'false'`, or `'unknown'` indicating whether normality and variance assumptions hold (MCP prompt arguments must be strings).",
-                    ),
-                    required: false,
-                },
-            ],
-        },
-        PromptDescriptor {
-            name: String::from("publication_figure_checklist"),
-            title: Some(String::from("Publication Figure Preflight & Export")),
-            description: String::from(
-                "Preflight and export workflow for producing vector (SVG/PDF/EMF) or high-DPI raster (TIFF/PNG/JPG) publication figures.",
-            ),
-            arguments: vec![
-                PromptArgument { name: String::from("graph_sheet_id"), description: String::from("GraphSheet or LayoutSheet ID."), required: false },
-                PromptArgument {
-                    name: String::from("target_format"),
-                    description: String::from("Desired export format (pdf, svg, emf, tiff, png, jpg)."),
-                    required: false,
-                },
-            ],
-        },
-        PromptDescriptor {
-            name: String::from("anova_multiple_comparisons"),
-            title: Some(String::from("ANOVA & Multiple Comparisons")),
-            description: String::from(
-                "Multi-group comparison workflow covering one-way, Welch, Kruskal-Wallis, and two-way ANOVA with exact multiplicity-adjusted P values and optional compact letter display.",
-            ),
-            arguments: vec![
-                PromptArgument {
-                    name: String::from("sheet_id"),
-                    description: String::from("Column or grouped data sheet ID (defaults to col-1, or grp-1 for two_way)."),
-                    required: false,
-                },
-                PromptArgument {
-                    name: String::from("design"),
-                    description: String::from("ANOVA design: one_way, welch, kruskal_wallis, or two_way (defaults to one_way)."),
-                    required: false,
-                },
-                PromptArgument {
-                    name: String::from("show_cld"),
-                    description: String::from(
-                        "String `'true'` or `'false'` to annotate the graph with Compact Letter Display (defaults to `'false'`; MCP prompt arguments must be strings).",
-                    ),
-                    required: false,
-                },
-            ],
-        },
-        PromptDescriptor {
-            name: String::from("survival_kaplan_meier"),
-            title: Some(String::from("Kaplan-Meier Survival Analysis")),
-            description: String::from(
-                "Kaplan-Meier survival curve estimation, log-rank or Gehan-Breslow-Wilcoxon curve comparison, exact P-value reporting, and survival plot verification.",
-            ),
-            arguments: vec![
-                PromptArgument {
-                    name: String::from("sheet_id"),
-                    description: String::from("Survival or multiple-variables data sheet ID (defaults to surv-1)."),
-                    required: false,
-                },
-                PromptArgument {
-                    name: String::from("compare_test"),
-                    description: String::from("Curve comparison test: log_rank or gehan_breslow_wilcoxon (defaults to log_rank)."),
-                    required: false,
-                },
-            ],
-        },
-        PromptDescriptor {
-            name: String::from("microplate_dose_response"),
-            title: Some(String::from("Microplate Assay to Dose-Response")),
-            description: String::from(
-                "End-to-end 96/384-well microplate workflow from importing plate readings and mapping well roles to blank subtraction, 4PL dose-response fitting, and figure preview.",
-            ),
-            arguments: vec![
-                PromptArgument {
-                    name: String::from("plate_path"),
-                    description: String::from("Filesystem path to the microplate readings CSV/TSV/XLSX file (defaults to plate.csv)."),
-                    required: false,
-                },
-                PromptArgument {
-                    name: String::from("response_type"),
-                    description: String::from("Response direction: agonist or antagonist (defaults to agonist)."),
-                    required: false,
-                },
-            ],
-        },
-        PromptDescriptor {
-            name: String::from("import_and_audit_legacy_file"),
-            title: Some(String::from("Import and Audit .pzfx / .prism File")),
-            description: String::from(
-                "Import a .pzfx or .prism file, inspect import warnings and sheet parity, recalculate analyses, preflight figures, and save as a native .curvebook archive.",
-            ),
-            arguments: vec![PromptArgument {
-                name: String::from("path"),
-                description: String::from("Filesystem path to the .pzfx or .prism file to import (defaults to study.pzfx)."),
-                required: false,
-            }],
-        },
-    ]
-}
-
-/// Return the declared argument names for a registered prompt, or `None` when `name` is unknown.
-#[must_use]
-pub(crate) fn prompt_argument_names(name: &str) -> Option<&'static [&'static str]> {
-    match name {
-        "dose_response_curve_fit" => Some(&["sheet_id", "response_type"]),
-        "choose_two_group_test" => Some(&["sheet_id", "paired", "parametric"]),
-        "publication_figure_checklist" => Some(&["graph_sheet_id", "target_format"]),
-        "anova_multiple_comparisons" => Some(&["sheet_id", "design", "show_cld"]),
-        "survival_kaplan_meier" => Some(&["sheet_id", "compare_test"]),
-        "microplate_dose_response" => Some(&["plate_path", "response_type"]),
-        "import_and_audit_legacy_file" => Some(&["path"]),
-        _ => None,
-    }
+    PROMPTS
+        .iter()
+        .map(|spec| PromptDescriptor {
+            name: String::from(spec.name),
+            title: Some(String::from(spec.title)),
+            description: String::from(spec.description),
+            arguments: spec
+                .arguments
+                .iter()
+                .map(|arg| PromptArgument { name: String::from(arg.name), description: String::from(arg.description), required: arg.required })
+                .collect(),
+        })
+        .collect()
 }
 
 /// Render a prompt by name and argument map, returning `Err(msg)` for unknown names or invalid
 /// argument types.
 pub fn get_prompt(name: &str, args: &Map<String, Value>) -> Result<PromptGetResult, String> {
-    match name {
-        "dose_response_curve_fit" => build_dose_response_prompt(args),
-        "choose_two_group_test" => build_two_group_prompt(args),
-        "publication_figure_checklist" => build_publication_figure_prompt(args),
-        "anova_multiple_comparisons" => build_anova_prompt(args),
-        "survival_kaplan_meier" => build_survival_prompt(args),
-        "microplate_dose_response" => build_microplate_dose_response_prompt(args),
-        "import_and_audit_legacy_file" => build_import_audit_prompt(args),
-        _ => Err(format!("unknown prompt: {name}")),
-    }
+    let Some(spec) = find_prompt(name) else {
+        return Err(format!("unknown prompt: {name}"));
+    };
+    reject_unknown_prompt_args(spec.name, args, spec.arguments)?;
+    (spec.builder)(args)
 }
 
-fn reject_unknown_prompt_args(prompt: &str, args: &Map<String, Value>, allowed: &[&str]) -> Result<(), String> {
+fn reject_unknown_prompt_args(prompt: &str, args: &Map<String, Value>, allowed: &[PromptArgSpec]) -> Result<(), String> {
     for key in args.keys() {
-        if !allowed.contains(&key.as_str()) {
-            return Err(format!("unknown argument \"{key}\" for prompt \"{prompt}\"; allowed arguments: {}", allowed.join(", ")));
+        if !allowed.iter().any(|arg| arg.name == key.as_str()) {
+            let names: Vec<&str> = allowed.iter().map(|arg| arg.name).collect();
+            return Err(format!("unknown argument \"{key}\" for prompt \"{prompt}\"; allowed arguments: {}", names.join(", ")));
         }
     }
     Ok(())
@@ -243,10 +288,9 @@ fn validate_enum_arg<'a>(key: &str, raw: &str, allowed: &[&'a str]) -> Result<&'
 }
 
 fn build_dose_response_prompt(args: &Map<String, Value>) -> Result<PromptGetResult, String> {
-    reject_unknown_prompt_args("dose_response_curve_fit", args, &["sheet_id", "response_type"])?;
     let sheet_id = read_opt_str_arg(args, "sheet_id", "xy-1")?;
     let response_raw = read_opt_str_arg(args, "response_type", "agonist")?;
-    let response_type = validate_enum_arg("response_type", &response_raw, &["agonist", "antagonist"])?;
+    let response_type = validate_enum_arg("response_type", &response_raw, RESPONSE_TYPE_VALUES)?;
     let equation = if response_type == "antagonist" { "log_inhibitor_vs_response_4pl" } else { "log_agonist_vs_response_4pl" };
 
     let text = format!(
@@ -265,12 +309,11 @@ fn build_dose_response_prompt(args: &Map<String, Value>) -> Result<PromptGetResu
 }
 
 fn build_two_group_prompt(args: &Map<String, Value>) -> Result<PromptGetResult, String> {
-    reject_unknown_prompt_args("choose_two_group_test", args, &["sheet_id", "paired", "parametric"])?;
     let sheet_id = read_opt_str_arg(args, "sheet_id", "col-1")?;
     let paired_raw = read_opt_str_arg(args, "paired", "false")?;
-    let paired = validate_enum_arg("paired", &paired_raw, &["true", "false"])?;
+    let paired = validate_enum_arg("paired", &paired_raw, BOOL_STR_VALUES)?;
     let parametric_raw = read_opt_str_arg(args, "parametric", "unknown")?;
-    let parametric = validate_enum_arg("parametric", &parametric_raw, &["true", "false", "unknown"])?;
+    let parametric = validate_enum_arg("parametric", &parametric_raw, PARAMETRIC_VALUES)?;
 
     let recommendation: String = match (paired == "true", parametric) {
         (true, "true") => String::from("Paired Student's t-test (assume Gaussian distribution of differences)."),
@@ -301,10 +344,9 @@ fn build_two_group_prompt(args: &Map<String, Value>) -> Result<PromptGetResult, 
 }
 
 fn build_publication_figure_prompt(args: &Map<String, Value>) -> Result<PromptGetResult, String> {
-    reject_unknown_prompt_args("publication_figure_checklist", args, &["graph_sheet_id", "target_format"])?;
     let graph_id = read_opt_str_arg(args, "graph_sheet_id", "graph-1")?;
     let target_raw = read_opt_str_arg(args, "target_format", "pdf")?;
-    let target_format = validate_enum_arg("target_format", &target_raw, &["pdf", "svg", "emf", "tiff", "png", "jpg"])?;
+    let target_format = validate_enum_arg("target_format", &target_raw, TARGET_FORMAT_VALUES)?;
 
     let format_guidance = match target_format {
         "emf" => "vector EMF for Windows Office/PowerPoint placement",
@@ -327,13 +369,12 @@ fn build_publication_figure_prompt(args: &Map<String, Value>) -> Result<PromptGe
 }
 
 fn build_anova_prompt(args: &Map<String, Value>) -> Result<PromptGetResult, String> {
-    reject_unknown_prompt_args("anova_multiple_comparisons", args, &["sheet_id", "design", "show_cld"])?;
     let design_raw = read_opt_str_arg(args, "design", "one_way")?;
-    let design = validate_enum_arg("design", &design_raw, &["one_way", "welch", "kruskal_wallis", "two_way"])?;
+    let design = validate_enum_arg("design", &design_raw, ANOVA_DESIGN_VALUES)?;
     let default_sheet = if design == "two_way" { "grp-1" } else { "col-1" };
     let sheet_id = read_opt_str_arg(args, "sheet_id", default_sheet)?;
     let show_cld_raw = read_opt_str_arg(args, "show_cld", "false")?;
-    let show_cld = validate_enum_arg("show_cld", &show_cld_raw, &["true", "false"])?;
+    let show_cld = validate_enum_arg("show_cld", &show_cld_raw, BOOL_STR_VALUES)?;
 
     let (stats_kind, method_notes) = match design {
         "welch" => {
@@ -375,10 +416,9 @@ fn build_anova_prompt(args: &Map<String, Value>) -> Result<PromptGetResult, Stri
 }
 
 fn build_survival_prompt(args: &Map<String, Value>) -> Result<PromptGetResult, String> {
-    reject_unknown_prompt_args("survival_kaplan_meier", args, &["sheet_id", "compare_test"])?;
     let sheet_id = read_opt_str_arg(args, "sheet_id", "surv-1")?;
     let compare_raw = read_opt_str_arg(args, "compare_test", "log_rank")?;
-    let compare_test = validate_enum_arg("compare_test", &compare_raw, &["log_rank", "gehan_breslow_wilcoxon"])?;
+    let compare_test = validate_enum_arg("compare_test", &compare_raw, SURVIVAL_COMPARE_VALUES)?;
 
     let (test_params, test_guidance) = if compare_test == "gehan_breslow_wilcoxon" {
         (
@@ -408,10 +448,9 @@ fn build_survival_prompt(args: &Map<String, Value>) -> Result<PromptGetResult, S
 }
 
 fn build_microplate_dose_response_prompt(args: &Map<String, Value>) -> Result<PromptGetResult, String> {
-    reject_unknown_prompt_args("microplate_dose_response", args, &["plate_path", "response_type"])?;
     let plate_path = read_opt_str_arg(args, "plate_path", "plate.csv")?;
     let response_raw = read_opt_str_arg(args, "response_type", "agonist")?;
-    let response_type = validate_enum_arg("response_type", &response_raw, &["agonist", "antagonist"])?;
+    let response_type = validate_enum_arg("response_type", &response_raw, RESPONSE_TYPE_VALUES)?;
     let equation = if response_type == "antagonist" { "log_inhibitor_vs_response_4pl" } else { "log_agonist_vs_response_4pl" };
 
     let text = format!(
@@ -431,7 +470,6 @@ fn build_microplate_dose_response_prompt(args: &Map<String, Value>) -> Result<Pr
 }
 
 fn build_import_audit_prompt(args: &Map<String, Value>) -> Result<PromptGetResult, String> {
-    reject_unknown_prompt_args("import_and_audit_legacy_file", args, &["path"])?;
     let path = read_opt_str_arg(args, "path", "study.pzfx")?;
 
     let text = format!(
@@ -451,15 +489,16 @@ fn build_import_audit_prompt(args: &Map<String, Value>) -> Result<PromptGetResul
 
 #[cfg(test)]
 mod tests {
-    use super::{list_prompts, prompt_argument_names};
+    use super::{find_prompt, list_prompts};
 
     #[test]
-    fn prompt_argument_names_matches_list_prompts_exact_inventory() {
+    fn find_prompt_matches_list_prompts_exact_inventory() {
         for prompt in list_prompts() {
-            let declared = prompt_argument_names(&prompt.name).unwrap_or_else(|| panic!("missing prompt_argument_names entry for {}", prompt.name));
+            let spec = find_prompt(&prompt.name).unwrap_or_else(|| panic!("missing PromptSpec entry for {}", prompt.name));
             let expected: Vec<&str> = prompt.arguments.iter().map(|a| a.name.as_str()).collect();
-            assert_eq!(declared, expected.as_slice(), "argument mismatch for prompt {}", prompt.name);
+            let declared: Vec<&str> = spec.arguments.iter().map(|a| a.name).collect();
+            assert_eq!(declared, expected, "argument mismatch for prompt {}", prompt.name);
         }
-        assert!(prompt_argument_names("nonexistent_prompt").is_none());
+        assert!(find_prompt("nonexistent_prompt").is_none());
     }
 }
