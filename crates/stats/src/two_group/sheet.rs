@@ -878,7 +878,7 @@ fn append_two_group_bootstrap_tab(
         label: &str,
         scalar_prefix: &str,
         metric_key: &str,
-        outcome: &Result<crate::bootstrap::BootstrapDistributionResult, String>,
+        outcome: &Result<crate::bootstrap::BootstrapDistributionResult, StatsError>,
     ) {
         match outcome {
             Ok(dist) => {

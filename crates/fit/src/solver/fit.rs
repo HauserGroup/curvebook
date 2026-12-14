@@ -56,6 +56,26 @@ pub fn fit_nonlinear(
     fit_nonlinear_cancellable(model, datasets, hooks, config, None)
 }
 
+/// Apply row-mean collapsing (`ReplicateFitMode::RowMeansOnly`) and optional X/Y range filtering
+/// to `datasets`, returning `None` when no preprocessing is configured.
+pub(in crate::solver) fn preprocess_datasets(datasets: &[DatasetSeries], config: &SolverConfig) -> Option<Vec<DatasetSeries>> {
+    if config.replicate_fit_mode != ReplicateFitMode::RowMeansOnly && config.x_range_filter.is_none() && config.y_range_filter.is_none() {
+        return None;
+    }
+    let mut copy = datasets.to_vec();
+    if config.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
+        if config.method == FitMethod::PoissonDeviance {
+            collapse_datasets_to_row_means_preserving_n(&mut copy);
+        } else {
+            collapse_datasets_to_row_means(&mut copy);
+        }
+    }
+    if config.x_range_filter.is_some() || config.y_range_filter.is_some() {
+        filter_datasets_by_range(&mut copy, config.x_range_filter, config.y_range_filter);
+    }
+    Some(copy)
+}
+
 /// Execute nonlinear regression with cooperative cancellation and fit-wide DSL VM/ODE resource budgets.
 pub fn fit_nonlinear_cancellable(
     model: &dyn ParametricModel,
@@ -93,23 +113,9 @@ pub fn fit_nonlinear_cancellable(
         return Err(FitError::RequiresRawReplicates);
     }
 
-    let mut transformed_storage: Option<Vec<DatasetSeries>> = None;
-    if config.replicate_fit_mode == ReplicateFitMode::RowMeansOnly || config.x_range_filter.is_some() || config.y_range_filter.is_some() {
-        let mut copy = datasets.to_vec();
-        if config.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
-            if config.method == FitMethod::PoissonDeviance {
-                collapse_datasets_to_row_means_preserving_n(&mut copy);
-            } else {
-                collapse_datasets_to_row_means(&mut copy);
-            }
-        }
-        if config.x_range_filter.is_some() || config.y_range_filter.is_some() {
-            filter_datasets_by_range(&mut copy, config.x_range_filter, config.y_range_filter);
-        }
-        if copy.is_empty() {
-            return Err(FitError::EmptyInput);
-        }
-        transformed_storage = Some(copy);
+    let transformed_storage = preprocess_datasets(datasets, config);
+    if transformed_storage.as_ref().is_some_and(Vec::is_empty) {
+        return Err(FitError::EmptyInput);
     }
     let active_datasets = transformed_storage.as_deref().unwrap_or(datasets);
     if config.method == FitMethod::PoissonDeviance {

@@ -497,15 +497,15 @@ pub fn sanitize_result_sheet_floats(sheet: &mut ResultSheet) -> Result<(), Stats
     Ok(())
 }
 
-fn weighted_median_pivot(candidates: &mut [(f64, usize)], total_weight: u64) -> Option<f64> {
+fn weighted_median_pivot(candidates: &mut [(f64, usize)], total_weight: u128) -> Option<f64> {
     if candidates.is_empty() || total_weight == 0 {
         return None;
     }
     candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
     let target = total_weight.div_ceil(2);
-    let mut acc = 0_u64;
+    let mut acc = 0_u128;
     for &(val, w) in candidates.iter() {
-        acc += w as u64;
+        acc += w as u128;
         if acc >= target {
             return Some(val);
         }
@@ -579,7 +579,12 @@ impl MonotoneMatrixState {
     }
 }
 
-fn select_kth_monotone_matrix<F: Fn(usize, usize) -> f64>(init_left: &[usize], n_cols: usize, k_target: u64, eval: F) -> Result<f64, StatsError> {
+pub(crate) fn select_kth_monotone_matrix<F: Fn(usize, usize) -> f64>(
+    init_left: &[usize],
+    n_cols: usize,
+    k_target: u64,
+    eval: F,
+) -> Result<f64, StatsError> {
     let mut state = MonotoneMatrixState::new(init_left, n_cols);
     if k_target >= state.rem {
         return Err(StatsError::InvalidParameter { name: "k_target", value: k_target as f64 });
@@ -589,7 +594,7 @@ fn select_kth_monotone_matrix<F: Fn(usize, usize) -> f64>(init_left: &[usize], n
     while state.rem > 256 {
         let prev_rem = state.rem;
         state.collect_pivots(&eval, &mut pivots);
-        let pivot = weighted_median_pivot(&mut pivots, state.rem).ok_or(StatsError::EmptyInput)?;
+        let pivot = weighted_median_pivot(&mut pivots, state.rem as u128).ok_or(StatsError::EmptyInput)?;
         let (count_lt, count_le) = state.partition_counts(pivot, &eval);
         if k_rem < count_lt {
             state.right.copy_from_slice(&state.cut_lt);

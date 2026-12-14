@@ -270,6 +270,49 @@ pub(super) fn repair_empty_clusters(rows: &[Vec<f64>], assignments: &mut [usize]
     repaired
 }
 
+pub(super) fn run_lloyd_with_distance(
+    rows: &[Vec<f64>],
+    mut centroids: Vec<Vec<f64>>,
+    distance: ClusterDistance,
+    max_iters: usize,
+) -> (Vec<usize>, Vec<Vec<f64>>) {
+    let n = rows.len();
+    let d = rows.first().map_or(0, Vec::len);
+    let k = centroids.len();
+    let mut assignments = vec![0_usize; n];
+    let mut scratch = CentroidUpdateScratch::new(rows, k, distance);
+    for _iter in 0..max_iters.max(1) {
+        let mut changed = false;
+        for (i, r) in rows.iter().enumerate() {
+            let mut best_c = 0_usize;
+            let mut best_d = f64::INFINITY;
+            for (c_idx, cent) in centroids.iter().enumerate() {
+                let dv = if distance == ClusterDistance::Euclidean {
+                    r.iter().zip(cent.iter()).map(|(x, y)| (x - y).powi(2)).sum()
+                } else {
+                    pairwise_distance_unchecked(r, cent, distance)
+                };
+                if dv < best_d {
+                    best_d = dv;
+                    best_c = c_idx;
+                }
+            }
+            if assignments[i] != best_c {
+                assignments[i] = best_c;
+                changed = true;
+            }
+        }
+        if repair_empty_clusters(rows, &mut assignments, &mut centroids, distance) {
+            changed = true;
+        }
+        scratch.recompute_all_centroids(rows, &assignments, &mut centroids, d, distance);
+        if !changed {
+            break;
+        }
+    }
+    (assignments, centroids)
+}
+
 /// *k*-means++ clustering (`DeterministicRng::from_seed`) returning cluster assignments,
 /// centroids, total within-cluster sum of squares (WCSS), and mean silhouette score.
 ///
@@ -288,7 +331,7 @@ pub fn kmeans_pp(rows: &[Vec<f64>], k: usize, seed: u64) -> Result<KMeansResult,
     }
     for r in rows {
         if r.len() != d {
-            return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: d, actual: r.len() }));
+            return Err(StatsError::DimensionMismatch { expected: d, actual: r.len() });
         }
         validate_finite_slice(r)?;
     }
@@ -298,34 +341,8 @@ pub fn kmeans_pp(rows: &[Vec<f64>], k: usize, seed: u64) -> Result<KMeansResult,
     }
 
     let sq_dist = |a: &[f64], b: &[f64]| -> f64 { a.iter().zip(b.iter()).map(|(x, y)| (x - y).powi(2)).sum() };
-    let mut centroids = seed_kmeans_pp_centroids(rows, k, ClusterDistance::Euclidean, seed);
-    let mut assignments = vec![0_usize; n];
-    let mut scratch = CentroidUpdateScratch::new(rows, k, ClusterDistance::Euclidean);
-    for _iter in 0..100 {
-        let mut changed = false;
-        for (i, r) in rows.iter().enumerate() {
-            let mut best_c = 0;
-            let mut best_d = f64::INFINITY;
-            for (c_idx, cent) in centroids.iter().enumerate() {
-                let d2 = sq_dist(r, cent);
-                if d2 < best_d {
-                    best_d = d2;
-                    best_c = c_idx;
-                }
-            }
-            if assignments[i] != best_c {
-                assignments[i] = best_c;
-                changed = true;
-            }
-        }
-        if repair_empty_clusters(rows, &mut assignments, &mut centroids, ClusterDistance::Euclidean) {
-            changed = true;
-        }
-        scratch.recompute_all_centroids(rows, &assignments, &mut centroids, d, ClusterDistance::Euclidean);
-        if !changed {
-            break;
-        }
-    }
+    let init_centroids = seed_kmeans_pp_centroids(rows, k, ClusterDistance::Euclidean, seed);
+    let (assignments, centroids) = run_lloyd_with_distance(rows, init_centroids, ClusterDistance::Euclidean, 100);
 
     let mut wcss = 0.0_f64;
     for (r, &c_idx) in rows.iter().zip(assignments.iter()) {
@@ -339,7 +356,7 @@ pub fn kmeans_pp(rows: &[Vec<f64>], k: usize, seed: u64) -> Result<KMeansResult,
 /// Pairwise dissimilarity between two equal-length finite feature vectors under [`ClusterDistance`].
 pub fn pairwise_distance_value(a: &[f64], b: &[f64], metric: ClusterDistance) -> Result<f64, StatsError> {
     if a.len() != b.len() {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: a.len(), actual: b.len() }));
+        return Err(StatsError::DimensionMismatch { expected: a.len(), actual: b.len() });
     }
     if a.is_empty() {
         return Err(StatsError::EmptyInput);
@@ -439,7 +456,7 @@ pub fn pairwise_distance_matrix(rows: &[Vec<f64>], metric: ClusterDistance) -> R
     }
     for r in rows {
         if r.len() != d {
-            return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: d, actual: r.len() }));
+            return Err(StatsError::DimensionMismatch { expected: d, actual: r.len() });
         }
         validate_finite_slice(r)?;
     }
@@ -496,41 +513,13 @@ pub fn kmeans_pp_with_distance(rows: &[Vec<f64>], k: usize, distance: ClusterDis
 }
 
 pub(super) fn kmeans_pp_lloyd_unchecked(rows: &[Vec<f64>], k: usize, distance: ClusterDistance, seed: u64) -> KMeansResult {
-    let n = rows.len();
-    let d = rows.first().map_or(0, Vec::len);
     let sq_dist = |a: &[f64], b: &[f64]| -> f64 {
         let v = pairwise_distance_unchecked(a, b, distance);
         v * v
     };
 
-    let mut centroids = seed_kmeans_pp_centroids(rows, k, distance, seed);
-    let mut assignments = vec![0_usize; n];
-    let mut scratch = CentroidUpdateScratch::new(rows, k, distance);
-    for _iter in 0..100 {
-        let mut changed = false;
-        for (i, r) in rows.iter().enumerate() {
-            let mut best_c = 0;
-            let mut best_d = f64::INFINITY;
-            for (c_idx, cent) in centroids.iter().enumerate() {
-                let dv = pairwise_distance_unchecked(r, cent, distance);
-                if dv < best_d {
-                    best_d = dv;
-                    best_c = c_idx;
-                }
-            }
-            if assignments[i] != best_c {
-                assignments[i] = best_c;
-                changed = true;
-            }
-        }
-        if repair_empty_clusters(rows, &mut assignments, &mut centroids, distance) {
-            changed = true;
-        }
-        scratch.recompute_all_centroids(rows, &assignments, &mut centroids, d, distance);
-        if !changed {
-            break;
-        }
-    }
+    let init_centroids = seed_kmeans_pp_centroids(rows, k, distance, seed);
+    let (assignments, centroids) = run_lloyd_with_distance(rows, init_centroids, distance, 100);
 
     let mut wcss = 0.0_f64;
     for (r, &c_idx) in rows.iter().zip(assignments.iter()) {
@@ -556,7 +545,7 @@ pub(super) fn kmeans_pp_from_dist(
         return Err(StatsError::InvalidParameter { name: "k_means_k", value: k as f64 });
     }
     if dist_mat.len() != n {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n, actual: dist_mat.len() }));
+        return Err(StatsError::DimensionMismatch { expected: n, actual: dist_mat.len() });
     }
     let n_distinct = count_distinct_rows(rows).min(count_distinct_by_dist(dist_mat));
     if k > n_distinct {
@@ -931,7 +920,7 @@ pub(super) fn hierarchical_clustering_from_dist(dist_mat: &[Vec<f64>], linkage: 
         return Err(StatsError::InvalidParameter { name: "clustering_n", value: n as f64 });
     }
     if let Some(bad) = dist_mat.iter().find(|r| r.len() != n) {
-        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n, actual: bad.len() }));
+        return Err(StatsError::DimensionMismatch { expected: n, actual: bad.len() });
     }
     Ok(match linkage {
         ClusterLinkage::Single | ClusterLinkage::Complete | ClusterLinkage::Upgma | ClusterLinkage::Wpgma | ClusterLinkage::Ward => {
