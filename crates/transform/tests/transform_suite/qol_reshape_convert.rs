@@ -483,6 +483,37 @@ fn qol1_mv_summary_to_grouped_ignores_blank_trailing_rows_without_marking_lossy(
 }
 
 #[test]
+fn mv_to_grouped_factor_mixing_numbers_and_text_is_lossy() {
+    let mixed = mv_sheet_inferred(
+        "mv-mixed-row-factor",
+        &[("Dose", &[txt("label_txt"), num(102.0), num(104.0)]), ("Response", &[num(1.0), num(2.0), num(3.0)])],
+    );
+    let (forced, preview) = assert_lossy_convert(&mixed, TargetArchetypeKind::Grouped);
+    assert!(preview.warnings.iter().any(|w| w.contains("Dose")), "expected warning naming Dose, got {:?}", preview.warnings);
+    let grp = as_grouped(&forced);
+    assert_eq!(grp.row_titles, str_vec(&["label_txt", "102", "104"]));
+    assert!(grp.row_numeric_spacing.is_none());
+
+    // Control 1: an all-numeric categorical factor preserves row_numeric_spacing losslessly.
+    let all_numeric = mv_sheet_roles(
+        "mv-numeric-row-factor",
+        &[("Dose", VariableRole::Categorical, &[num(1.0), num(10.0)]), ("Response", VariableRole::Continuous, &[num(5.0), num(6.0)])],
+    );
+    let (num_converted, num_prev) = convert_datasheet_archetype(&all_numeric, TargetArchetypeKind::Grouped, false).unwrap();
+    assert!(!num_prev.lossy && num_prev.dropped_cells == 0);
+    let num_grp = as_grouped(&num_converted);
+    assert_eq!(num_grp.row_numeric_spacing, Some(vec![Some(1.0), Some(10.0)]));
+
+    // Control 2: an all-text categorical factor converts to text row titles losslessly.
+    let all_text = mv_sheet_inferred("mv-text-row-factor", &[("Dose", &[txt("Low"), txt("High")]), ("Response", &[num(5.0), num(6.0)])]);
+    let (txt_converted, txt_prev) = convert_datasheet_archetype(&all_text, TargetArchetypeKind::Grouped, false).unwrap();
+    assert!(!txt_prev.lossy && txt_prev.dropped_cells == 0);
+    let txt_grp = as_grouped(&txt_converted);
+    assert_eq!(txt_grp.row_titles, str_vec(&["Low", "High"]));
+    assert!(txt_grp.row_numeric_spacing.is_none());
+}
+
+#[test]
 fn transpose_xy_replicates_drops_oob_and_overflowing_plate_well_origins_without_panicking() {
     // FT-8 regression: `remap_transposed_plate_well_origins` must enforce `col < src_cols`,
     // `row < src_rows`, and checked arithmetic instead of overflowing `origin.coord.col * stride + subcol`.
