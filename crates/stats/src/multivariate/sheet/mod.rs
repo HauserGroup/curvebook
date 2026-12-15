@@ -47,6 +47,10 @@ use crate::common::{
     init_result_sheet, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats, unpaired_observation_accounting,
 };
 use crate::error::StatsError;
+use crate::exact_min_p::{
+    build_family_unreachable_alpha_note, build_unreachable_alpha_note, exact_min_p_family_after_multiplicity, exact_min_p_spearman,
+};
+use crate::multiplicity::MultiplicityProcedure;
 
 use clustering::{
     HierarchicalTabMeta, append_column_hierarchical_tabs, append_consensus_clustering_tabs, append_row_hierarchical_tabs, cluster_distance_label,
@@ -132,6 +136,33 @@ fn run_correlation_matrix_branch(
         tab_r.footnotes.push(msg.clone());
         tab_p.footnotes.push(msg.clone());
         tab_q.footnotes.push(msg);
+    }
+    if method == CorrelationMethod::Spearman {
+        let mut defined_raw_mins = Vec::new();
+        let mut defined_is_exact = Vec::new();
+        for i in 0..p_vars {
+            for j in (i + 1)..p_vars {
+                if res.r_matrix[i][j].is_finite() {
+                    let n_ij = res.n_matrix[i][j];
+                    let is_exact = n_ij <= 9;
+                    let raw_min = if is_exact { exact_min_p_spearman(n_ij).unwrap_or(1.0) } else { 0.0 };
+                    defined_raw_mins.push(raw_min);
+                    defined_is_exact.push(is_exact);
+                }
+            }
+        }
+        let adj_mins = exact_min_p_family_after_multiplicity(&defined_raw_mins, MultiplicityProcedure::BenjaminiHochbergFdr, alpha);
+        let exact_adj_mins: Vec<f64> = adj_mins.iter().zip(defined_is_exact.iter()).filter_map(|(&p, &ex)| ex.then_some(p)).collect();
+        let unreachable_note = if defined_raw_mins.len() == 1 && exact_adj_mins.len() == 1 {
+            build_unreachable_alpha_note(exact_adj_mins[0], alpha)
+        } else {
+            build_family_unreachable_alpha_note(&exact_adj_mins, alpha, "Benjamini-Hochberg FDR adjustment")
+        };
+        if let Some((footnote, item)) = unreachable_note {
+            tab_p.footnotes.push(footnote.clone());
+            tab_q.footnotes.push(footnote);
+            out.checklist.push(item);
+        }
     }
     out.tabs.extend([tab_r, tab_p, tab_q, tab_n]);
     out.p_value_method = res.p_value_method;

@@ -102,7 +102,7 @@ Closes `SPD2` (`SP8.3`) and the small-sample half of `SP7.5`.
 - [x] **Shared *n* ≤ 5 note:** one helper replacing the scattered small-sample strings, shown in the details drawer only (`SP10.1`).
 
 ### R33.5 Note when an exact test cannot reach significance
-Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: agent · Status: in progress — claimed: agent, 2026-12-15, branch feature/R33.5-exact-unreachable-alpha · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
 
 The unreachable-α half of `SP7.5`.
 

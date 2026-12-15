@@ -40,6 +40,7 @@ pub mod common;
 pub mod competing_risks;
 pub mod cox_ext;
 pub mod error;
+pub mod exact_min_p;
 pub mod formula_design;
 pub mod frequency;
 pub mod glm_ext;

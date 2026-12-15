@@ -19,6 +19,7 @@ use crate::common::{
     sanitize_result_sheet_floats, unpaired_observation_accounting,
 };
 use crate::error::StatsError;
+use crate::exact_min_p::{build_unreachable_alpha_note, exact_min_p_kruskal_wallis};
 use crate::multiplicity::{MultiplicityProcedure, compare_dunn_ranks_with_confidence};
 
 mod multiplicity;
@@ -141,24 +142,30 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
             } else {
                 "Omnibus P value was computed from the tie-corrected asymptotic chi-square(k - 1) approximation (sample size or permutation splits exceeded the exact enumeration budget)."
             };
-            out.tabs.push(
-                TabBuilder::new("kruskal-wallis", "Kruskal-Wallis test", ResultTabKind::AnovaTable)
-                    .headers(["Statistic H", "df", "P value", "Tie correction", "Epsilon squared (descriptive)", "Exact P used"])
-                    .row(
-                        "Kruskal-Wallis",
-                        [
-                            num_cell(kw.h_statistic),
-                            num_cell(kw.df),
-                            p_cell_at_alpha(kw.p_value, p_fmt, confidence.alpha()),
-                            num_cell(kw.tie_correction),
-                            num_cell(kw.epsilon_squared),
-                            ResultCell::Boolean(kw.exact_p_used),
-                        ],
-                    )
-                    .footnote(p_method_footnote)
-                    .footnote("Rank-based epsilon squared = H / (N - 1) is reported as a descriptive omnibus supplement without a closed-form distribution-free confidence interval.")
-                    .build(),
-            );
+            let ns: Vec<usize> = raw_slices_owned.iter().map(Vec::len).collect();
+            let mut kw_tab = TabBuilder::new("kruskal-wallis", "Kruskal-Wallis test", ResultTabKind::AnovaTable)
+                .headers(["Statistic H", "df", "P value", "Tie correction", "Epsilon squared (descriptive)", "Exact P used"])
+                .row(
+                    "Kruskal-Wallis",
+                    [
+                        num_cell(kw.h_statistic),
+                        num_cell(kw.df),
+                        p_cell_at_alpha(kw.p_value, p_fmt, confidence.alpha()),
+                        num_cell(kw.tie_correction),
+                        num_cell(kw.epsilon_squared),
+                        ResultCell::Boolean(kw.exact_p_used),
+                    ],
+                )
+                .footnote(p_method_footnote)
+                .footnote("Rank-based epsilon squared = H / (N - 1) is reported as a descriptive omnibus supplement without a closed-form distribution-free confidence interval.");
+            if kw.exact_p_used
+                && let Some(p_min) = exact_min_p_kruskal_wallis(&ns)
+                && let Some((footnote, item)) = build_unreachable_alpha_note(p_min, confidence.alpha())
+            {
+                kw_tab.push_footnote(footnote);
+                out.checklist.push(item);
+            }
+            out.tabs.push(kw_tab.build());
 
             // Compute global ties for Dunn's post-hoc test.
             let mut flat = Vec::new();
@@ -167,7 +174,6 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
             }
             let ranked = rank_with_ties(&flat)?;
             let labels: Vec<(usize, String)> = group_inputs.iter().map(|g| (g.index, g.label.clone())).collect();
-            let ns: Vec<usize> = raw_slices_owned.iter().map(Vec::len).collect();
             let details = compare_dunn_ranks_with_confidence(
                 &labels,
                 &ns,

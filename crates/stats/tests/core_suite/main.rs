@@ -20,6 +20,7 @@ mod d1_reference_oracles;
 mod descriptive_and_outliers;
 mod effect_size_cis;
 mod engine_smoke;
+mod exact_min_p;
 mod frequency_distribution;
 mod glm_cox_r23_5_oracles;
 mod lognormal_anova_kmeans_oracles;
