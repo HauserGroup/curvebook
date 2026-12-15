@@ -25,13 +25,13 @@ pub struct ThemeSeeds {
     pub accent: Oklch,
     /// Flexoki Red (`#AF3029`, `red-600`) seed for validation errors and broken external/internal data links.
     pub error: Oklch,
-    /// Flexoki Orange seed for assumption and clipping warnings.
+    /// Warm amber/ochre seed for assumption and clipping warnings (`>= 30°` OKLCH hue from `error`, `V2.2`, `V2.5`).
     pub warning: Oklch,
     /// Flexoki Yellow-ochre seed for out-of-date/stale downstream results.
     pub stale: Oklch,
     /// Flexoki Cyan hue (`deg`) for live-linked provenance borders and `FX=` formula badges.
     pub provenance_green_hue_deg: f64,
-    /// Flexoki Orange hue (`deg`) for categorical (`CAT`) variable-role badges.
+    /// Flexoki Purple hue (`deg`) for categorical (`CAT`) variable-role badges (off `warning` hue per `V1.3`, `V2.2`, `V2.5`).
     pub role_cat_hue_deg: f64,
 }
 
@@ -43,10 +43,10 @@ impl ThemeSeeds {
         neutral: Oklch { l: 0.50, c: 0.002, h_deg: 97.0, alpha: 1.0 },
         accent: Oklch { l: 0.4818, c: 0.1315, h_deg: 254.8, alpha: 1.0 },
         error: Oklch { l: 0.5042, c: 0.1648, h_deg: 27.8, alpha: 1.0 },
-        warning: Oklch { l: 0.50, c: 0.140, h_deg: 45.0, alpha: 1.0 },
+        warning: Oklch { l: 0.51, c: 0.140, h_deg: 62.0, alpha: 1.0 },
         stale: Oklch { l: 0.51, c: 0.115, h_deg: 86.0, alpha: 1.0 },
         provenance_green_hue_deg: 187.0,
-        role_cat_hue_deg: 45.0,
+        role_cat_hue_deg: 300.0,
     };
 }
 
@@ -190,10 +190,10 @@ impl DerivedUiPalette {
                 let link_green = Oklch::new(0.483, 0.075, seeds.provenance_green_hue_deg).to_rgba8_gamut_mapped();
                 let error_bg = Oklch::new(0.945, 0.024, seeds.error.h_deg).to_rgba8_gamut_mapped();
                 let error_pressed_bg = Oklch::new(0.905, 0.040, seeds.error.h_deg).to_rgba8_gamut_mapped();
-                let warning_bg = Oklch::new(0.935, 0.036, seeds.warning.h_deg).to_rgba8_gamut_mapped();
+                let warning_bg = Oklch::new(0.942, 0.034, seeds.warning.h_deg).to_rgba8_gamut_mapped();
                 let stale_bg = Oklch::new(0.945, 0.026, seeds.stale.h_deg).to_rgba8_gamut_mapped();
                 let provenance_bg = Oklch::new(0.945, 0.022, seeds.provenance_green_hue_deg).to_rgba8_gamut_mapped();
-                let role_cat_bg = Oklch::new(0.945, 0.026, seeds.role_cat_hue_deg).to_rgba8_gamut_mapped();
+                let role_cat_bg = Oklch::new(0.945, 0.022, seeds.role_cat_hue_deg).to_rgba8_gamut_mapped();
 
                 Self {
                     mode,
@@ -240,7 +240,7 @@ impl DerivedUiPalette {
                     provenance_bg,
                     role_cat_bg,
                     role_num: n[0],
-                    role_cat: Oklch::new(0.48, 0.135, seeds.role_cat_hue_deg).to_rgba8_gamut_mapped(),
+                    role_cat: Oklch::new(0.465, 0.115, seeds.role_cat_hue_deg).to_rgba8_gamut_mapped(),
                     role_lbl: n[4],
                     role_fx: link_green,
                     link_blue: accent,
@@ -287,7 +287,7 @@ impl DerivedUiPalette {
                 let pressed_bg = lerp_oklab(n[6], hover_tint, 0.35);
                 let selection_unemphasized_bg = n[4];
                 let error = Oklch::new(0.74, seeds.error.c * 0.85, seeds.error.h_deg).to_rgba8_gamut_mapped();
-                let warning = Oklch::new(0.76, seeds.warning.c * 1.05, seeds.warning.h_deg + 4.0).to_rgba8_gamut_mapped();
+                let warning = Oklch::new(0.76, seeds.warning.c * 1.05, seeds.warning.h_deg + 1.0).to_rgba8_gamut_mapped();
                 let stale = Oklch::new(0.78, seeds.stale.c * 1.15, seeds.stale.h_deg).to_rgba8_gamut_mapped();
                 let link_green = Oklch::new(0.76, 0.100, seeds.provenance_green_hue_deg).to_rgba8_gamut_mapped();
                 let error_bg = Oklch::new(0.26, 0.036, seeds.error.h_deg).to_rgba8_gamut_mapped();
@@ -295,7 +295,7 @@ impl DerivedUiPalette {
                 let warning_bg = Oklch::new(0.26, 0.032, seeds.warning.h_deg).to_rgba8_gamut_mapped();
                 let stale_bg = Oklch::new(0.26, 0.028, seeds.stale.h_deg).to_rgba8_gamut_mapped();
                 let provenance_bg = Oklch::new(0.26, 0.030, seeds.provenance_green_hue_deg).to_rgba8_gamut_mapped();
-                let role_cat_bg = Oklch::new(0.26, 0.032, seeds.role_cat_hue_deg).to_rgba8_gamut_mapped();
+                let role_cat_bg = Oklch::new(0.26, 0.028, seeds.role_cat_hue_deg).to_rgba8_gamut_mapped();
 
                 Self {
                     mode,
@@ -342,7 +342,7 @@ impl DerivedUiPalette {
                     provenance_bg,
                     role_cat_bg,
                     role_num: n[16],
-                    role_cat: Oklch::new(0.77, 0.135, seeds.role_cat_hue_deg + 4.0).to_rgba8_gamut_mapped(),
+                    role_cat: Oklch::new(0.76, 0.108, seeds.role_cat_hue_deg).to_rgba8_gamut_mapped(),
                     role_lbl: n[12],
                     role_fx: link_green,
                     link_blue: accent,
@@ -380,7 +380,7 @@ impl DerivedUiPalette {
                 let pressed_bg = lerp_oklab(n[6], hover_tint, 0.40);
                 let selection_unemphasized_bg = n[4];
                 let error = Oklch::new(0.82, seeds.error.c * 0.80, seeds.error.h_deg + 2.0).to_rgba8_gamut_mapped();
-                let warning = Oklch::new(0.84, seeds.warning.c * 0.95, seeds.warning.h_deg + 8.0).to_rgba8_gamut_mapped();
+                let warning = Oklch::new(0.84, seeds.warning.c * 0.95, seeds.warning.h_deg + 2.0).to_rgba8_gamut_mapped();
                 let stale = Oklch::new(0.86, seeds.stale.c * 1.15, seeds.stale.h_deg + 3.0).to_rgba8_gamut_mapped();
                 let link_green = Oklch::new(0.84, 0.100, seeds.provenance_green_hue_deg - 6.0).to_rgba8_gamut_mapped();
                 // HighContrast badges are outline-based on `surface_bg` for maximum legibility (V2.10).
@@ -437,7 +437,7 @@ impl DerivedUiPalette {
                     provenance_bg,
                     role_cat_bg,
                     role_num: Rgba8::WHITE,
-                    role_cat: Oklch::new(0.84, 0.130, seeds.role_cat_hue_deg + 8.0).to_rgba8_gamut_mapped(),
+                    role_cat: Oklch::new(0.84, 0.095, seeds.role_cat_hue_deg).to_rgba8_gamut_mapped(),
                     role_lbl: n[14],
                     role_fx: link_green,
                     link_blue: accent,
@@ -718,7 +718,80 @@ pub use crate::font_book::FontBook;
 mod tests {
     use curvebook_palette::Rgba8;
 
-    use super::{UiThemeMode, UiThemeSpec, WCAG_AA_TEXT_MIN_RATIO, font_diagnostics, install_fonts, wcag_contrast_ratio};
+    use super::{
+        ThemeSeeds, UiThemeMode, UiThemeSpec, WCAG_AA_TEXT_MIN_RATIO, WCAG_AA_UI_MIN_RATIO, WCAG_AAA_TEXT_MIN_RATIO, font_diagnostics, install_fonts,
+        wcag_contrast_ratio,
+    };
+
+    fn circular_hue_distance_deg(a: f64, b: f64) -> f64 {
+        let delta = (a - b).rem_euclid(360.0);
+        delta.min(360.0 - delta)
+    }
+
+    #[test]
+    fn semantic_status_and_role_cat_hues_stay_perceptually_separated() {
+        let seeds = ThemeSeeds::CANONICAL;
+        assert!(
+            circular_hue_distance_deg(seeds.error.h_deg, seeds.warning.h_deg) >= 30.0,
+            "ThemeSeeds::CANONICAL error/warning hue gap must be >= 30.0° (got {:.1}°)",
+            circular_hue_distance_deg(seeds.error.h_deg, seeds.warning.h_deg)
+        );
+        assert!(
+            circular_hue_distance_deg(seeds.role_cat_hue_deg, seeds.warning.h_deg) >= 30.0,
+            "ThemeSeeds::CANONICAL role_cat must not reuse warning hue (gap {:.1}°)",
+            circular_hue_distance_deg(seeds.role_cat_hue_deg, seeds.warning.h_deg)
+        );
+
+        for mode in UiThemeMode::ALL {
+            let p = super::DerivedUiPalette::for_mode(mode);
+            let err = p.error.to_oklch();
+            let warn = p.warning.to_oklch();
+            let stale = p.stale.to_oklch();
+            let acc = p.accent.to_oklch();
+            let role_cat = p.role_cat.to_oklch();
+
+            let err_warn_gap = circular_hue_distance_deg(err.h_deg, warn.h_deg);
+            assert!(
+                err_warn_gap >= 30.0,
+                "{mode:?} error ({:.1}°) and warning ({:.1}°) OKLCH hue gap {err_warn_gap:.1}° < 30.0° (V2.2, V2.5)",
+                err.h_deg,
+                warn.h_deg
+            );
+            let warn_stale_gap = circular_hue_distance_deg(warn.h_deg, stale.h_deg);
+            assert!(
+                warn_stale_gap >= 20.0,
+                "{mode:?} warning ({:.1}°) and stale ({:.1}°) OKLCH hue gap {warn_stale_gap:.1}° < 20.0°",
+                warn.h_deg,
+                stale.h_deg
+            );
+
+            let role_cat_is_neutral = role_cat.c <= 0.015;
+            let role_cat_warn_gap = circular_hue_distance_deg(role_cat.h_deg, warn.h_deg);
+            let role_cat_err_gap = circular_hue_distance_deg(role_cat.h_deg, err.h_deg);
+            let role_cat_acc_gap = circular_hue_distance_deg(role_cat.h_deg, acc.h_deg);
+            assert!(
+                role_cat_is_neutral || (role_cat_warn_gap >= 30.0 && role_cat_err_gap >= 30.0 && role_cat_acc_gap >= 30.0),
+                "{mode:?} role_cat ({:.1}°, c={:.3}) must be low-chroma neutral (<= 0.015) or >= 30.0° from warning ({role_cat_warn_gap:.1}°), error ({role_cat_err_gap:.1}°), and accent ({role_cat_acc_gap:.1}°)",
+                role_cat.h_deg,
+                role_cat.c
+            );
+
+            let min_text = if matches!(mode, UiThemeMode::HighContrast) { WCAG_AAA_TEXT_MIN_RATIO } else { WCAG_AA_TEXT_MIN_RATIO };
+            for (label, fg, bg, min_ratio) in [
+                ("warning on warning_bg", p.warning, p.warning_bg, min_text),
+                ("text_primary on warning_bg", p.text_primary, p.warning_bg, min_text),
+                ("warning on surface_bg", p.warning, p.surface_bg, min_text),
+                ("warning on panel_bg", p.warning, p.panel_bg, min_text),
+                ("role_cat on role_cat_bg", p.role_cat, p.role_cat_bg, min_text),
+                ("text_primary on role_cat_bg", p.text_primary, p.role_cat_bg, min_text),
+                ("role_cat on surface_bg", p.role_cat, p.surface_bg, WCAG_AA_UI_MIN_RATIO.max(min_text)),
+                ("role_cat on panel_bg", p.role_cat, p.panel_bg, min_text),
+            ] {
+                let ratio = wcag_contrast_ratio(fg, bg);
+                assert!(ratio >= min_ratio, "{mode:?} {label}: contrast {ratio:.2}:1 < {min_ratio:.1}:1");
+            }
+        }
+    }
 
     #[test]
     fn all_theme_presets_meet_wcag_aa_and_keep_paper_white() {

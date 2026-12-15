@@ -446,7 +446,7 @@ pub(in crate::egui_shell::data_grid) fn paint_exclusion_corner_marker(
         return;
     }
     let has_note = !ds.exclusion_notes.is_empty() && ds.exclusion_note(CellCoord::from(coord)).is_some();
-    let tag_color = if has_note { tokens.role_cat } else { tokens.excluded_cell_text };
+    let tag_color = if has_note { tokens.warning } else { tokens.excluded_cell_text };
     let rt = cell_rect.right_top();
     let tri = vec![rt, rt - vec2(7.0, 0.0), rt + vec2(0.0, 7.0)];
     ui.painter().with_clip_rect(clipped).add(egui::Shape::convex_polygon(tri, tag_color, Stroke::NONE));
@@ -502,4 +502,44 @@ pub(in crate::egui_shell::data_grid) fn build_data_cell_tooltip(
         });
     }
     well_line.map(|well| StructuredCellTooltip { title: well, summary: None })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::paint_exclusion_corner_marker;
+    use crate::egui_shell::Tokens;
+    use crate::theme::UiThemeMode;
+    use curvebook_doc::{CellCoord, DataSheet, SubcolumnMode, TableArchetype, XyTable};
+    use curvebook_tools::GridCellCoord;
+    use egui::{Color32, Pos2, Rect, Shape, vec2};
+
+    fn has_path_fill(shapes: &[Shape], target: Color32) -> bool {
+        shapes.iter().any(|s| match s {
+            Shape::Path(p) => p.fill == target,
+            Shape::Vec(v) => has_path_fill(v, target),
+            _ => false,
+        })
+    }
+
+    #[test]
+    fn exclusion_note_corner_marker_uses_warning_token_not_role_cat() -> Result<(), Box<dyn std::error::Error>> {
+        let mut ds = DataSheet::new("ds-excl", "Excl", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, 2)?))?;
+        let coord = GridCellCoord { row: 0, col: 0, subcol: 0 };
+        ds.set_excluded_with_reason(CellCoord::from(coord), "Outlier", "Hemolyzed sample", "2026-12-15T00:00:00Z")?;
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(80.0, 24.0));
+
+        for mode in UiThemeMode::ALL {
+            let tokens = Tokens::for_mode(mode);
+            let ctx = egui::Context::default();
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(120.0, 60.0))), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| {
+                paint_exclusion_corner_marker(ui, rect, rect, &ds, coord, &tokens);
+            });
+            out.textures_delta.clear();
+            let shapes: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+            assert!(has_path_fill(&shapes, tokens.warning), "{mode:?} noted exclusion corner marker must paint tokens.warning");
+            assert!(!has_path_fill(&shapes, tokens.role_cat), "{mode:?} noted exclusion corner marker must not reuse tokens.role_cat");
+        }
+        Ok(())
+    }
 }
