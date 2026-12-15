@@ -257,7 +257,8 @@ fn rasterize_svg_icon_inner(parsed: &ParsedSvgIcon, palette: Option<IconPalette>
     }
 
     let target = RenderTargetSpec { width_px: u32::from(phys_w), height_px: u32::from(phys_h), dpi: 72 };
-    let raster = render_scene_with_options(&scene, target, RenderOptions { transparent_bg: true }).map_err(|_| SvgIconError::NonFiniteGeometry)?;
+    let raster = render_scene_with_options(&scene, target, RenderOptions { transparent_bg: true, ..RenderOptions::default() })
+        .map_err(|_| SvgIconError::NonFiniteGeometry)?;
 
     Ok(ColorImage::from_rgba_unmultiplied([usize::from(phys_w), usize::from(phys_h)], &raster.rgba))
 }

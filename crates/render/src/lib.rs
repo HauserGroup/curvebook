@@ -120,11 +120,13 @@ mod tests {
         let target = RenderTargetSpec { width_px: 100, height_px: 80, dpi: 72 };
 
         // Opaque default: corner (0,0) is opaque white.
-        let opaque = render_scene_with_options(&scene, target, RenderOptions { transparent_bg: false }).expect("opaque render");
+        let opaque =
+            render_scene_with_options(&scene, target, RenderOptions { transparent_bg: false, ..RenderOptions::default() }).expect("opaque render");
         assert_eq!(opaque.rgba.get(0..4), Some(&[255, 255, 255, 255][..]));
 
         // Transparent mode: corner (0,0) has alpha=0, foreground center (50,40) is opaque blue.
-        let trans = render_scene_with_options(&scene, target, RenderOptions { transparent_bg: true }).expect("transparent render");
+        let trans = render_scene_with_options(&scene, target, RenderOptions { transparent_bg: true, ..RenderOptions::default() })
+            .expect("transparent render");
         assert_eq!(trans.rgba.get(0..4), Some(&[0, 0, 0, 0][..]), "top-left corner must be fully transparent");
         let center_idx = (40 * 100 + 50) * 4;
         assert_eq!(trans.rgba.get(center_idx..center_idx + 4), Some(&[20, 40, 200, 255][..]), "foreground rect must remain opaque");
