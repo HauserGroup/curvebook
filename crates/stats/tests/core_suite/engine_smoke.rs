@@ -330,10 +330,13 @@ fn categorical_survival_roc_glm_and_multivariate() {
     assert!((0.0..=1.0).contains(&compare_roc_delong_paired(&roc_res, &roc_b).unwrap().p_value));
     assert!((0.0..=1.0).contains(&compare_roc_unpaired(&roc_res, &roc_b).p_value));
     assert!(
-        !run_kind(&col_sheet("s-roc", &[("Ctrl", &ctrl), ("Cases", &cases)]), AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong }))
-            .unwrap()
-            .fitted_curves
-            .is_empty()
+        !run_kind(
+            &col_sheet("s-roc", &[("Ctrl", &ctrl), ("Cases", &cases)]),
+            AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None })
+        )
+        .unwrap()
+        .fitted_curves
+        .is_empty()
     );
 
     let x_glm = DenseMatrix::from_row_major(8, 2, vec![1.0, -2.0, 1.0, -1.5, 1.0, -1.0, 1.0, -0.2, 1.0, 0.4, 1.0, 1.0, 1.0, 1.6, 1.0, 2.2]).unwrap();

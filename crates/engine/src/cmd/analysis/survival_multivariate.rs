@@ -3,7 +3,7 @@
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, CellValue, ClusterDirection, ClusterDistance, ClusterLinkage, CompetingRisksSpec, CorrelationMethod, CoxTieMethod,
     ErrorCode, GlmFamily, GlmSpec, KMeansAlgorithm, ManovaSpec, MultipleVariablesTable, MultiplicitySpec, MultivariateSpec, PcaRetentionRule,
-    RegressionCiMethod, RocCiMethod, RocSpec, SimpleLogisticSpec, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, VariableRole, XyTable,
+    RegressionCiMethod, RocSpec, SimpleLogisticSpec, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, VariableRole, XyTable,
 };
 use serde_json::Value;
 
@@ -344,7 +344,7 @@ pub(super) fn resolve_survival_multivariate_shorthand(name: &str) -> Option<Anal
             censored_code: None,
             treat_other_as: SurvivalOtherValuePolicy::default(),
         }),
-        "roc" => AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong }),
+        "roc" => AnalysisKind::RocCurve(RocSpec::default()),
         "glm" | "linear_glm" | "multiple_linear" => AnalysisKind::GeneralizedLinearModel(default_glm(GlmFamily::Linear)),
         "logistic_glm" | "multiple_logistic" => AnalysisKind::GeneralizedLinearModel(default_glm(GlmFamily::Logistic)),
         "poisson_glm" | "multiple_poisson" => AnalysisKind::GeneralizedLinearModel(default_glm(GlmFamily::Poisson)),
@@ -398,6 +398,18 @@ pub(super) fn apply_survival_multivariate_overrides(kind: &mut AnalysisKind, nor
         },
         AnalysisKind::RocCurve(spec) => {
             apply_enum_field(norm, "ci_method", &mut spec.ci_method, "ROC `ci_method`")?;
+            if let Some(raw) = norm.get("prespecified_cutpoint") {
+                if raw.is_null() {
+                    spec.prespecified_cutpoint = None;
+                } else if let Some(v) = raw.as_f64() {
+                    if !v.is_finite() {
+                        return Err(bad_input("ROC `prespecified_cutpoint` must be finite"));
+                    }
+                    spec.prespecified_cutpoint = Some(v);
+                } else {
+                    return Err(bad_input("ROC `prespecified_cutpoint` must be a finite number or null"));
+                }
+            }
         }
         AnalysisKind::GeneralizedLinearModel(spec) => {
             apply_enum_field(norm, "family", &mut spec.family, "GLM `family`")?;

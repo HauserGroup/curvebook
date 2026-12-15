@@ -452,7 +452,8 @@ fn resolve_stat_params_banner_inner(
                 curvebook_doc::RocCiMethod::HanleyMcNeil => "Hanley-McNeil",
                 curvebook_doc::RocCiMethod::Newcombe => "Newcombe (2006) score",
             };
-            (String::from("Parameters: ROC Curve Analysis"), format!("AUC + {ci} CI ({conf:.0}%)"))
+            let cut = r.prespecified_cutpoint.map_or(String::new(), |c| format!(", cutpoint {c}"));
+            (String::from("Parameters: ROC Curve Analysis"), format!("AUC + {ci} CI ({conf:.0}%){cut}"))
         }
         AnalysisKind::Survival(surv) => resolve_survival_banner(surv),
         AnalysisKind::GeneralizedLinearModel(glm) => {

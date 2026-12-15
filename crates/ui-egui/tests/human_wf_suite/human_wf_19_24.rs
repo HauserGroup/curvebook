@@ -244,7 +244,8 @@ fn wf20_human_roc_curve_and_cochran_armitage_trend() -> TestRes {
     let mut ref_roc_doc = ProjectDocument::new("WF-20 ROC Oracle").map_err(|e| e.to_string())?;
     let ref_roc_ds = DataSheet::new("ref-roc-col", "ROC Controls Cases", TableArchetype::Column(ref_roc_tbl.clone())).map_err(|e| e.to_string())?;
     ref_roc_doc.add_data_sheet(ref_roc_ds).map_err(|e| e.to_string())?;
-    let roc_kind = serde_json::to_value(AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil })).map_err(|e| e.to_string())?;
+    let roc_kind = serde_json::to_value(AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil, prespecified_cutpoint: None }))
+        .map_err(|e| e.to_string())?;
     run.verify_reference(
         ReferenceSpec::for_result(roc_rs_id.clone(), move |sess| {
             sess.execute("analysis.run", json!({ "source_sheet_id": "ref-roc-col", "kind": roc_kind })).map_err(|e| e.to_string())?;
@@ -281,7 +282,8 @@ fn wf20_human_roc_curve_and_cochran_armitage_trend() -> TestRes {
     let mut ref_roc_nc_doc = ProjectDocument::new("WF-20 ROC Newcombe Oracle").map_err(|e| e.to_string())?;
     let ref_roc_nc_ds = DataSheet::new("ref-roc-nc", "ROC Controls Cases", TableArchetype::Column(ref_roc_tbl)).map_err(|e| e.to_string())?;
     ref_roc_nc_doc.add_data_sheet(ref_roc_nc_ds).map_err(|e| e.to_string())?;
-    let roc_nc_kind = serde_json::to_value(AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::Newcombe })).map_err(|e| e.to_string())?;
+    let roc_nc_kind = serde_json::to_value(AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::Newcombe, prespecified_cutpoint: None }))
+        .map_err(|e| e.to_string())?;
     run.verify_reference(
         ReferenceSpec::for_result(roc_rs_id.clone(), move |sess| {
             sess.execute("analysis.run", json!({ "source_sheet_id": "ref-roc-nc", "kind": roc_nc_kind })).map(|_| ()).map_err(|e| e.to_string())

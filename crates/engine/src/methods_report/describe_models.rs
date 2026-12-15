@@ -441,8 +441,22 @@ pub(super) fn describe_roc(s: &RocSpec, res: &ResultSheet) -> Vec<ReportBlock> {
         }
         _ => String::new(),
     };
+    let prespec_clause = match s.prespecified_cutpoint {
+        Some(c) => format!(
+            " Sensitivity and specificity with Wilson (1927) score confidence intervals were evaluated at the pre-specified cutpoint >= {}.",
+            format_exact_float(c)
+        ),
+        None => String::new(),
+    };
+    let optimism_clause = if res.is_computed_up_to_date()
+        && res.checklist.iter().any(|c| c.assumption == "Youden J cutpoint (exploratory)" && c.explanation.contains("Ewald 2006"))
+    {
+        " Because min(n_cases, n_controls) <= 50, in-sample sensitivity and specificity at the data-driven Youden's J cutpoint carry optimism bias (Ewald 2006)."
+    } else {
+        ""
+    };
     vec![ReportBlock::Paragraph(vec![plain(format!(
-        "Diagnostic discrimination was quantified via Receiver Operating Characteristic (ROC) curve analysis, computing sensitivity, specificity, Youden's J optimal cutpoint, and area under the curve (AUC) with confidence intervals via {ci_method}{p_clause}."
+        "Diagnostic discrimination was quantified via Receiver Operating Characteristic (ROC) curve analysis, computing sensitivity, specificity, an exploratory (post-selection) Youden's J cutpoint, and area under the curve (AUC) with confidence intervals via {ci_method}{p_clause}.{prespec_clause}{optimism_clause}"
     ))])]
 }
 

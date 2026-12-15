@@ -359,3 +359,47 @@ fn optional_study_fields_are_unobtrusive_editable_and_never_required() -> TestRe
     assert_eq!(intent.params["study_intent"], "PreSpecified");
     Ok(())
 }
+
+#[test]
+fn roc_prespecified_cutpoint_input_updates_draft_in_dot_and_comma_locales() -> TestRes {
+    use curvebook_doc::{ColumnTable, RocCiMethod};
+    use curvebook_ui_egui::LocalePreset;
+
+    let mut tbl = ColumnTable::new(ColumnDesignHint::default(), 2, 5).map_err(|e| e.to_string())?;
+    tbl.data_sets[0].title = String::from("Controls");
+    tbl.data_sets[1].title = String::from("Cases");
+    for r in 0..5 {
+        tbl.data_sets[0].cells[r][0] = Cell::number(1.0 + r as f64);
+        tbl.data_sets[1].cells[r][0] = Cell::number(4.0 + r as f64);
+    }
+    let mut doc = ProjectDocument::new("ROC Cutpoint Modal").map_err(|e| e.to_string())?;
+    let ds_id = SheetId::new("ds-roc");
+    doc.add_data_sheet(DataSheet::new(ds_id.clone(), "Assay", TableArchetype::Column(tbl)).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    doc.active_sheet_id = Some(ds_id);
+
+    let mut session = Session::from_document(doc);
+    session.execute("stats.run", json!({ "sheet_id": "res-roc", "source_sheet_id": "ds-roc", "kind": "roc" })).map_err(|e| e.to_string())?;
+
+    for (locale, text_in) in [("en", "4.5"), ("de", "4,5")] {
+        let mut app = UiApp::from_session(session.clone());
+        app.locale = String::from(locale);
+        app.locale_preset = LocalePreset::for_locale(locale);
+        app.sync_views();
+        let mut driver = make_sync_driver(app, 1280.0, 900.0);
+        open_edit_params_driver(&mut driver, &SheetId::new("res-roc"))?;
+        assert!(
+            driver.frame_meta().find_by_widget_id("edit.roc.prespecified_cutpoint").is_some(),
+            "missing ROC pre-specified cutpoint input in locale {locale}"
+        );
+        driver.click_widget_id("edit.roc.prespecified_cutpoint")?;
+        driver.type_text(text_in)?;
+        driver.run_settled();
+        let draft = driver.state().app.canvas_dialogs.edit_params.draft.as_ref().expect("ROC draft spec");
+        assert_eq!(
+            draft.kind,
+            AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: Some(4.5) }),
+            "locale {locale} failed to parse `{text_in}` into RocSpec.prespecified_cutpoint"
+        );
+    }
+    Ok(())
+}

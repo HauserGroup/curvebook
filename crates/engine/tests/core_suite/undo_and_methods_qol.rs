@@ -836,3 +836,29 @@ fn optional_study_fields_commands_and_methods_report_honesty() {
     assert_eq!(spec_cleared.target_estimand, None);
     assert_eq!(spec_cleared.study_intent, None);
 }
+
+#[test]
+fn roc_prespecified_cutpoint_command_and_methods_report() {
+    use curvebook_engine::methods_report::{ReportFormat, ReportScope, generate_methods_report_with_scope};
+
+    let ds = col_sheet("col-roc", "Biomarker", &[("Controls", &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]), ("Cases", &[4.0, 5.5, 7.0, 8.0, 9.0, 10.0])]);
+    let mut session = session_with("ROC Pre-specified Cutpoint", vec![ds]);
+
+    ok_cmd(&mut session, "stats.run", json!({ "sheet_id": "res-roc", "source_sheet_id": "col-roc", "kind": "roc", "prespecified_cutpoint": 5.5 }));
+    let res = rs(&session, "res-roc");
+    assert_eq!(res.status, ResultStatus::UpToDate);
+    assert!(res.tabs.iter().any(|t| t.id == "roc-prespecified-cutpoint"));
+
+    for scope in [ReportScope::Methods, ReportScope::FullReport] {
+        let rep = generate_methods_report_with_scope(session.document(), &SheetId::new("res-roc"), ReportFormat::PlainText, scope).unwrap();
+        assert!(
+            rep.contains("exploratory (post-selection) Youden's J cutpoint")
+                && rep.contains("pre-specified cutpoint >= 5.5")
+                && rep.contains("Wilson (1927) score confidence intervals")
+                && rep.contains("Ewald 2006"),
+            "unexpected ROC methods report ({scope:?}):\n{rep}"
+        );
+    }
+
+    let _ = err_cmd(&mut session, "analysis.updateParams", json!({ "sheet_id": "res-roc", "params": { "prespecified_cutpoint": "not-a-number" } }));
+}

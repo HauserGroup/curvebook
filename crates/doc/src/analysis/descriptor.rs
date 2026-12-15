@@ -1009,7 +1009,7 @@ pub const ALL_ANALYSIS_DESCRIPTORS: [AnalysisKindDescriptor; AnalysisKindId::COU
         canonical_shorthand: "roc",
         shorthands: &["roc"],
         accepts_equation_id_shorthand: false,
-        canonical_param_keys: &["ci_method"],
+        canonical_param_keys: &["ci_method", "prespecified_cutpoint"],
         supports_multiplicity: false,
         supports_info_hooks: false,
         auto_selects_mv_numeric_columns: true,

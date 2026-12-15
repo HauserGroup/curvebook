@@ -1178,7 +1178,7 @@ fn gap_06_03_dirty_results_omitted_with_pending_warning() -> TestResult {
 
     // 3. Dirty ROC ResultSheet & 4. Dirty Bland-Altman ResultSheet
     let ds_roc = col_sheet("roc-d", "ROC", &[("A", &[1.0, 2.0, 2.5, 3.0]), ("B", &[4.0, 5.0, 6.0, 7.0])])?;
-    let roc_spec = RocSpec { ci_method: RocCiMethod::DeLong };
+    let roc_spec = RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None };
     let an_roc = AnalysisSpec::new(SheetId::new("res-roc-dirty"), ds_roc.id.clone(), AnalysisKind::RocCurve(roc_spec))?;
     let mut res_roc = run_roc_analysis(&ds_roc, &an_roc, &roc_spec)?;
     res_roc.status = ResultStatus::Dirty;
