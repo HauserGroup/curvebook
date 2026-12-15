@@ -17,6 +17,9 @@ pub struct AnovaEffectSizes {
     pub partial_eta_squared_ci: Option<(f64, f64)>,
     /// Hays bias-adjusted population variance-explained estimator $\omega^2 = (\mathrm{SS}_{\text{effect}} - \mathrm{df}_{\text{effect}} \mathrm{MS}_{\text{error}}) / (\mathrm{SS}_{\text{total}} + \mathrm{MS}_{\text{error}})$ (clamped to `[0, 1]`; Hays 1963; Olejnik & Algina 2003).
     pub omega_squared: f64,
+    /// Noncentral-*F* two-sided confidence interval for fixed-effects one-way population $\omega^2 = \lambda / (\lambda + N)$ at configured `ConfidenceLevel` (Steiger 2004, eq. 16; Kelley 2007; `None` for multi-way designs or when noncentral inversion is unavailable).
+    #[serde(default)]
+    pub omega_squared_ci: Option<(f64, f64)>,
     /// Cohen's *f* standardized effect size $\sqrt{\eta_p^2 / (1 - \eta_p^2)}$ (`f64::INFINITY` if $\eta_p^2 = 1$).
     pub cohens_f: f64,
     /// Two-sided noncentral-*F* CI for Cohen's *f* converted from `partial_eta_squared_ci` (`None` when unavailable).
@@ -319,6 +322,9 @@ pub struct FactorialAnovaTerm {
     pub den_df: Option<f64>,
     /// Partial eta-squared $\eta_p^2 = \mathrm{SS}_{\text{term}} / (\mathrm{SS}_{\text{term}} + \mathrm{SS}_{\text{error}})$ (`None` if unestimable).
     pub partial_eta_squared: Option<f64>,
+    /// Exact Steiger (2004) noncentral-*F* confidence interval for `partial_eta_squared` (`None` if unestimable or not computed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial_eta_squared_ci: Option<(f64, f64)>,
     /// Unadjusted classical eta-squared $\eta^2 = \mathrm{SS}_{\text{term}} / \mathrm{SS}_{\text{total}}$ (`None` if unestimable).
     pub eta_squared: Option<f64>,
 }

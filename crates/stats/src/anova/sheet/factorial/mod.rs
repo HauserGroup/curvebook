@@ -15,12 +15,15 @@ use curvebook_doc::{
     ObservationAccountingKind, RepeatedMeasuresDesign, ResultCell, ResultSheet, ResultTab, ResultTabKind, SumOfSquaresType, TableArchetype,
 };
 
+use curvebook_math::ConfidenceLevel;
+
+use crate::anova::effect_sizes::populate_factorial_partial_eta_cis;
 use crate::anova::factorial::finalize_term_p_values;
 use crate::anova::posthoc::{FactorialMultiplicityOpts, FactorialPostHocContext, run_factorial_multiplicity_with_options};
 use crate::anova::results::FactorialAnovaResult;
 use crate::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item,
-    enforce_summary_mode_matrix, init_result_sheet, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats,
+    enforce_summary_mode_matrix, init_result_sheet, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats,
     try_resolve_selected_indices,
 };
 use crate::error::StatsError;
@@ -40,8 +43,10 @@ fn build_factorial_main_tab(
     is_reml_table: bool,
     estimator_note: Option<String>,
     p_fmt: curvebook_doc::PValueFormat,
-    alpha: f64,
+    confidence: ConfidenceLevel,
 ) -> ResultTab {
+    let alpha = confidence.alpha();
+    let pct = confidence.percent();
     let tab_title = if fac_spec.three_way { "Three-way ANOVA" } else { "Factorial ANOVA" };
     let mut main_tab = if is_reml_table {
         let mut tab = TabBuilder::new("factorial-anova", tab_title, ResultTabKind::AnovaTable).headers(["Num df", "Den df", "F", "P value"]);
@@ -63,7 +68,11 @@ fn build_factorial_main_tab(
     } else {
         let mut headers = vec![String::from("SS"), String::from("df"), String::from("MS"), String::from("F"), String::from("P value")];
         if fac_spec.compute_effect_sizes {
-            headers.extend([String::from("Partial eta squared"), String::from("Eta squared")]);
+            headers.extend([
+                String::from("Partial eta squared"),
+                format!("{pct}% CI (partial eta^2)"),
+                String::from("Eta squared (total SS, descriptive)"),
+            ]);
         }
         let mut tab = TabBuilder::new("factorial-anova", tab_title, ResultTabKind::AnovaTable).headers(headers);
         for t in &result.terms {
@@ -76,6 +85,7 @@ fn build_factorial_main_tab(
             ];
             if fac_spec.compute_effect_sizes {
                 r.push(opt_num_cell(t.partial_eta_squared));
+                r.push(opt_ci_cell(t.partial_eta_squared_ci));
                 r.push(opt_num_cell(t.eta_squared));
             }
             tab.push_row(t.name.clone(), r);
@@ -84,23 +94,28 @@ fn build_factorial_main_tab(
             let mut r_res =
                 vec![num_cell(result.ss_residual), num_cell(result.df_residual), num_cell(result.ms_residual), ResultCell::Empty, ResultCell::Empty];
             if fac_spec.compute_effect_sizes {
-                r_res.extend([ResultCell::Empty, ResultCell::Empty]);
+                r_res.extend([ResultCell::Empty, ResultCell::Empty, ResultCell::Empty]);
             }
             tab.push_row("Residual", r_res);
         } else {
             for stratum in &result.error_strata {
                 let mut r_s = vec![num_cell(stratum.ss), num_cell(stratum.df), num_cell(stratum.ms), ResultCell::Empty, ResultCell::Empty];
                 if fac_spec.compute_effect_sizes {
-                    r_s.extend([ResultCell::Empty, ResultCell::Empty]);
+                    r_s.extend([ResultCell::Empty, ResultCell::Empty, ResultCell::Empty]);
                 }
                 tab.push_row(stratum.name.clone(), r_s);
             }
         }
         let mut r_tot = vec![num_cell(result.ss_total), num_cell(result.df_total), ResultCell::Empty, ResultCell::Empty, ResultCell::Empty];
         if fac_spec.compute_effect_sizes {
-            r_tot.extend([ResultCell::Empty, ResultCell::Empty]);
+            r_tot.extend([ResultCell::Empty, ResultCell::Empty, ResultCell::Empty]);
         }
         tab.push_row("Total", r_tot);
+        if fac_spec.compute_effect_sizes {
+            tab.push_footnote(
+                "Partial eta squared = SS_effect / (SS_effect + SS_error) carries exact noncentral-F confidence intervals (Steiger 2004); classical eta squared = SS_effect / SS_total is a descriptive supplement.",
+            );
+        }
         tab
     };
     if let Some(note) = estimator_note {
@@ -154,7 +169,10 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
     push_scalar(&mut out, "MS residual", None, result.ms_residual);
 
     let is_reml_table = matches!(post_hoc, FactorialPostHocContext::Reml(_));
-    out.tabs.push(build_factorial_main_tab(&result, fac_spec, is_reml_table, estimator_note, p_fmt, confidence.alpha()));
+    if !is_reml_table && fac_spec.compute_effect_sizes {
+        populate_factorial_partial_eta_cis(&mut result, confidence);
+    }
+    out.tabs.push(build_factorial_main_tab(&result, fac_spec, is_reml_table, estimator_note, p_fmt, confidence));
     out.tabs.extend(aux_tabs);
 
     if fac_spec.emit_consolidated_data_tab {

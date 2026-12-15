@@ -41,6 +41,7 @@
 mod bland_altman;
 mod extract;
 mod populate;
+mod tost;
 
 pub use bland_altman::{run_bland_altman_analysis, run_multiple_row_t_tests_analysis};
 
@@ -86,10 +87,10 @@ use extract::{MvTwoGroupExtraction, extract_two_group_wide_columns, resolve_mv_o
 use populate::{
     append_paired_normality_checklist, append_unpaired_normality_checklist, append_yuen_bootstrap_tab, populate_brunner_munzel_sheet,
     populate_ks_sheet, populate_mann_whitney_sheet, populate_one_sample_ratio_t_sheet, populate_one_sample_t_sheet_impl, populate_one_sample_w_sheet,
-    populate_paired_sign_sheet, populate_paired_t_sheet, populate_paired_yuen_sheet, populate_shift_function_sheet, populate_tost_sheet,
-    populate_unpaired_t_sheet, populate_unpaired_t_sheet_impl, populate_unpaired_yuen_sheet, populate_wilcoxon_paired_sheet,
-    resolve_brunner_munzel_p_method,
+    populate_paired_sign_sheet, populate_paired_t_sheet, populate_paired_yuen_sheet, populate_shift_function_sheet, populate_unpaired_t_sheet,
+    populate_unpaired_t_sheet_impl, populate_unpaired_yuen_sheet, populate_wilcoxon_paired_sheet, resolve_brunner_munzel_p_method,
 };
+use tost::populate_tost_sheet;
 
 #[derive(Clone, Copy)]
 pub(super) struct GroupPairMeta<'a> {

@@ -654,6 +654,9 @@ pub struct PairedTResult {
     pub pairing_p: Option<f64>,
     /// Standardized paired effect size `d_z = mean_of_differences / sd_of_differences` (Cohen 1988).
     pub cohens_dz: f64,
+    /// Exact noncentral-*t* two-sided CI for `cohens_dz` on `df = n_pairs - 1` (Steiger & Fouladi 1997; Cumming & Finch 2001); `None` if inversion fails.
+    #[serde(default)]
+    pub cohens_dz_ci: Option<(f64, f64)>,
     /// Bias-corrected Hedges' `g_z = J(df) * d_z` (Hedges 1981); `None` when `df <= 1.0` (`n_pairs = 2`, gamma pole).
     pub hedges_gz: Option<f64>,
     /// Exact noncentral-*t* two-sided CI for `hedges_gz` (Steiger & Fouladi 1997); `None` when `hedges_gz` is `None` or inversion fails.
@@ -772,7 +775,13 @@ fn paired_t_test_from_diffs(
 
     let dz = core.mean_of_differences / core.sd_of_differences;
     let inv_sqrt_n = 1.0 / (n as f64).sqrt();
-    let (gz, gz_ci) = hedges_g_with_ci(dz, core.t_statistic, core.df, inv_sqrt_n, confidence.percent())?;
+    let dz_ci = noncentral_t_ci(core.t_statistic, core.df, confidence.percent()).ok().map(|(lo, hi)| (lo * inv_sqrt_n, hi * inv_sqrt_n));
+    let (gz, gz_ci) = if core.df > 1.0 {
+        let j = hedges_j_factor(core.df)?;
+        (Some(j * dz), dz_ci.map(|(lo, hi)| (j * lo, j * hi)))
+    } else {
+        (None, None)
+    };
 
     Ok(PairedTResult {
         method_label,
@@ -789,6 +798,7 @@ fn paired_t_test_from_diffs(
         pairing_r,
         pairing_p,
         cohens_dz: dz,
+        cohens_dz_ci: dz_ci,
         hedges_gz: gz,
         hedges_gz_ci: gz_ci,
         geometric_mean_ratio: None,

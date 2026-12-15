@@ -348,7 +348,7 @@ fn d1_oracle_student_welch_and_one_sample_t_tests_from_parametric_summaries() {
                 &format!("Student t {mode:?} {key}"),
             );
         }
-        for row_key in ["df", "Difference between means (A - B)", "SE of difference", "R squared"] {
+        for row_key in ["df", "Difference between means (A - B)", "SE of difference", "R squared (descriptive)"] {
             assert_close(tab_num(&sum_student, row_key), tab_num(&raw_student, row_key), 1e-12, &format!("Student t {mode:?} {row_key}"));
         }
         oracles.assert_case(
@@ -380,7 +380,7 @@ fn d1_oracle_student_welch_and_one_sample_t_tests_from_parametric_summaries() {
                 &format!("Welch t {mode:?} {key}"),
             );
         }
-        for row_key in ["df", "Difference between means (A - B)", "SE of difference", "R squared"] {
+        for row_key in ["df", "Difference between means (A - B)", "SE of difference", "R squared (descriptive)"] {
             assert_close(tab_num(&sum_welch, row_key), tab_num(&raw_welch, row_key), 1e-12, &format!("Welch t {mode:?} {row_key}"));
         }
 

@@ -1,15 +1,15 @@
 use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_doc::{
-    BootstrapCiSpec, ChecklistItem, ChecklistStatus, EquivalenceBoundsUnit, PairedTrimmedEstimand, PairwiseComparisonRecord, ResultCell, ResultSheet,
-    ResultTabKind, TwoGroupSpec,
+    BootstrapCiSpec, ChecklistItem, ChecklistStatus, PairedTrimmedEstimand, PairwiseComparisonRecord, ResultCell, ResultSheet, ResultTabKind,
+    TwoGroupSpec,
 };
-use curvebook_math::ConfidenceLevel;
+use curvebook_math::{ConfidenceLevel, SafeClamp};
 
 use super::super::nonparametric::{
     BRUNNER_MUNZEL_DEFAULT_PERMUTATIONS, BRUNNER_MUNZEL_DEFAULT_SEED, BrunnerMunzelPMethod, BrunnerMunzelResult, MannWhitneyResult,
-    PairedSignTestResult, TwoSampleKsResult, WilcoxonMatchedResult, mann_whitney_max_achievable_coverage_percent,
+    PairedSignTestResult, TwoSampleKsResult, WilcoxonMatchedResult,
 };
-use super::super::parametric::{PairedTResult, TostDecision, TostResult, UnpairedTResult};
+use super::super::parametric::{PairedTResult, UnpairedTResult};
 use super::super::shift_function::ShiftFunctionResult;
 use super::super::yuen::{PairedYuenResult, UnpairedYuenResult};
 use super::{BootstrapRunCtx, GroupPairMeta, SheetFormatCtx};
@@ -119,13 +119,14 @@ pub(super) fn populate_unpaired_t_sheet_impl(
     }
     if include_es {
         let std_grp = if is_lognormal { format!("ln({lbl_a})") } else { lbl_a.to_owned() };
-        tab.push_num(format!("Cohen's d{suffix}"), out.effect_sizes.cohens_d)
-            .push_opt_ci(format!("{pct}% CI of Cohen's d{suffix}"), out.effect_sizes.cohens_d_ci)
-            .push_num(format!("Hedges' g{suffix}"), out.effect_sizes.hedges_g)
-            .push_opt_ci(format!("{pct}% CI of Hedges' g{suffix}"), out.effect_sizes.hedges_g_ci)
-            .push_opt_num(format!("Glass's Delta{suffix}"), out.effect_sizes.glass_delta)
+        tab.push_num(format!("Cohen's d_s (pooled SD){suffix}"), out.effect_sizes.cohens_d)
+            .push_opt_ci(format!("{pct}% CI of Cohen's d_s (pooled SD){suffix}"), out.effect_sizes.cohens_d_ci)
+            .push_num(format!("Hedges' g_s (pooled SD){suffix}"), out.effect_sizes.hedges_g)
+            .push_opt_ci(format!("{pct}% CI of Hedges' g_s (pooled SD){suffix}"), out.effect_sizes.hedges_g_ci)
+            .push_opt_num(format!("Glass's Delta (group A SD){suffix}"), out.effect_sizes.glass_delta)
+            .push_opt_ci(format!("{pct}% CI of Glass's Delta (group A SD){suffix}"), out.effect_sizes.glass_delta_ci)
             .push_text("Glass's Delta standardizing group", std_grp)
-            .push_num(format!("R squared{suffix}"), out.effect_sizes.r_squared);
+            .push_num(format!("R squared (descriptive){suffix}"), out.effect_sizes.r_squared);
     }
     if out.alternative != AlternativeHypothesis::TwoSided {
         tab.push_footnote(alternative_footnote(alt_label, if is_lognormal { "0 (and geometric ratio 1)" } else { "0" }));
@@ -311,9 +312,10 @@ pub(super) fn populate_paired_t_sheet(res: &mut ResultSheet, pair: GroupPairMeta
     }
     if include_es {
         let suffix = if is_ratio { " (ln scale)" } else { "" };
-        tab.push_num(format!("Cohen's dz{suffix}"), out.cohens_dz)
-            .push_opt_num(format!("Hedges' gz{suffix}"), out.hedges_gz)
-            .push_opt_ci(format!("{pct}% CI of Hedges' gz{suffix}"), out.hedges_gz_ci);
+        tab.push_num(format!("Cohen's d_z (SD of differences){suffix}"), out.cohens_dz)
+            .push_opt_ci(format!("{pct}% CI of Cohen's d_z (SD of differences){suffix}"), out.cohens_dz_ci)
+            .push_opt_num(format!("Hedges' g_z (SD of differences){suffix}"), out.hedges_gz)
+            .push_opt_ci(format!("{pct}% CI of Hedges' g_z (SD of differences){suffix}"), out.hedges_gz_ci);
     }
     if out.alternative != AlternativeHypothesis::TwoSided {
         tab.push_footnote(alternative_footnote(alt_label, if is_ratio { "0 (and ratio 1)" } else { "0" }));
@@ -403,6 +405,19 @@ fn one_sample_wilcoxon_alt_label(alternative: AlternativeHypothesis) -> &'static
     }
 }
 
+fn mann_whitney_max_achievable_coverage_percent(na: usize, nb: usize) -> Option<f64> {
+    if na >= 1 && nb >= 1 && na <= 30 && nb <= 30 {
+        let (n1, n2) = if na <= nb { (na, nb) } else { (nb, na) };
+        let mut total_ways = 1_u128;
+        for k in 1..=n1 {
+            total_ways = total_ways * ((n2 + k) as u128) / (k as u128);
+        }
+        Some(100.0 * (1.0 - 2.0 / (total_ways as f64)).clamp_or_lo(0.0, 1.0))
+    } else {
+        None
+    }
+}
+
 pub(super) fn populate_mann_whitney_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>, out: &MannWhitneyResult, fmt: SheetFormatCtx) {
     let GroupPairMeta { idx_a, idx_b, lbl_a, lbl_b } = pair;
     let SheetFormatCtx { conf, p_fmt } = fmt;
@@ -423,7 +438,15 @@ pub(super) fn populate_mann_whitney_sheet(res: &mut ResultSheet, pair: GroupPair
         mann_whitney_max_achievable_coverage_percent(out.n_a, out.n_b),
         conf,
     );
-    tab.push_num("Cliff's delta", out.cliffs_delta).push_num("Rank-biserial r", out.rank_biserial_r);
+    let pct = conf.percent();
+    tab.push_num("Cliff's delta (dominance)", out.cliffs_delta)
+        .push_opt_ci(format!("{pct}% CI of Cliff's delta"), out.cliffs_delta_ci)
+        .push_num("Rank-biserial r (= Cliff's delta)", out.rank_biserial_r);
+    if out.cliffs_delta_ci.is_none() {
+        tab.push_footnote(
+            "Asymptotic Cliff's delta CI (Cliff 1996) is omitted because group sizes are < 2, groups are completely separated (|delta| = 1), or all observations are tied.",
+        );
+    }
     if out.alternative != AlternativeHypothesis::TwoSided {
         tab.push_footnote(format!("Evaluated for the pre-specified directional alternative: {alt_label}."));
     }
@@ -599,7 +622,10 @@ pub(super) fn populate_wilcoxon_paired_sheet(res: &mut ResultSheet, pair: GroupP
         wilcoxon_max_achievable_coverage_percent(out.n_pairs),
         conf,
     );
-    tab.push_num("Rank-biserial r", out.rank_biserial_r);
+    tab.push_num("Rank-biserial r (descriptive)", out.rank_biserial_r);
+    tab.push_footnote(
+        "Paired rank-biserial r = (W+ - W-) / (W+ + W-) is reported as a descriptive rank-sum supplement; inferential uncertainty is provided by the Hodges-Lehmann pseudomedian CI.",
+    );
     if out.alternative != AlternativeHypothesis::TwoSided {
         tab.push_footnote(format!("Evaluated for the pre-specified directional alternative: {alt_label}."));
     }
@@ -750,7 +776,8 @@ pub(super) fn populate_one_sample_t_sheet_impl(
         .p("P value", out.p_value, p_fmt, conf.alpha())
         .text("Hypothesis alternative", alt_label)
         .ci(format!("{ci_lbl} CI of discrepancy"), out.ci.0, out.ci.1)
-        .opt_num("Hedges' g", out.hedges_g);
+        .opt_num("Hedges' g (sample SD)", out.hedges_g)
+        .opt_ci(format!("{}% CI of Hedges' g (sample SD)", conf.percent()), out.hedges_g_ci);
     if out.alternative != AlternativeHypothesis::TwoSided {
         tab.push_footnote(alternative_footnote(alt_label, "0"));
     }
@@ -817,7 +844,8 @@ pub(super) fn populate_one_sample_ratio_t_sheet(
         .num("df", out.df)
         .p("P value", out.p_value, p_fmt, conf.alpha())
         .text("Hypothesis alternative", alt_label)
-        .opt_num("Hedges' g (ln scale)", out.hedges_g)
+        .opt_num("Hedges' g (sample SD, ln scale)", out.hedges_g)
+        .opt_ci(format!("{pct}% CI of Hedges' g (sample SD, ln scale)"), out.hedges_g_ci)
         .footnote("One-sample ratio t-test evaluates Student's t on ln(Y) against ln(hypothetical geometric mean) and back-transforms the geometric mean, ratio, and asymmetric confidence intervals.");
     if alternative != AlternativeHypothesis::TwoSided {
         tab.push_footnote(alternative_footnote(alt_label, "0 (and ratio 1)"));
@@ -946,86 +974,6 @@ pub(super) fn populate_one_sample_w_sheet(res: &mut ResultSheet, label: &str, ou
         ChecklistStatus::Info,
         Some(format!("n_nonzero = {}", out.n_nonzero)),
         "One-sample Wilcoxon test assumes observations are symmetrically distributed around the population median.",
-    ));
-}
-
-pub(super) fn populate_tost_sheet(res: &mut ResultSheet, header: &str, tost: &TostResult, fmt: SheetFormatCtx) {
-    let SheetFormatCtx { p_fmt, .. } = fmt;
-    let unit_label = match tost.bounds_unit {
-        EquivalenceBoundsUnit::Raw => "Raw data units",
-        EquivalenceBoundsUnit::Standardized => "Standardized (Cohen's d)",
-    };
-    let mut tab = KvTabBuilder::new("tost-equivalence", "TOST Equivalence Test", ResultTabKind::MainSummary, header)
-        .text("TOST method", tost.method_label)
-        .text("Equivalence decision", tost.decision.label())
-        .p("TOST P value (max)", tost.p_tost, p_fmt, tost.alpha)
-        .num("Lower bound t (t_lower)", tost.t_lower)
-        .p("Lower bound P (p_lower)", tost.p_lower, p_fmt, tost.alpha)
-        .num("Upper bound t (t_upper)", tost.t_upper)
-        .p("Upper bound P (p_upper)", tost.p_upper, p_fmt, tost.alpha)
-        .num("df", tost.df)
-        .ci(format!("{:.4}% TOST CI", tost.ci_percent).replace(".0000%", "%"), tost.ci_tost.0, tost.ci_tost.1)
-        .num("Lower equivalence bound (raw)", tost.raw_bounds.0)
-        .num("Upper equivalence bound (raw)", tost.raw_bounds.1)
-        .text("Bounds unit", unit_label);
-    if let (Some(sd), Some(sd_label)) = (tost.standardizing_sd, tost.standardizing_sd_label) {
-        let ci_label = format!("{:.4}% TOST CI (Cohen's d)", tost.ci_percent).replace(".0000%", "%");
-        tab.push_num("Specified lower bound (d)", tost.specified_bounds.0)
-            .push_num("Specified upper bound (d)", tost.specified_bounds.1)
-            .push_ci(ci_label, tost.ci_tost.0 / sd, tost.ci_tost.1 / sd)
-            .push_num("Standardizing SD", sd)
-            .push_text("Standardizing SD basis", sd_label);
-        tab.push_footnote(format!(
-            "Standardized equivalence bounds [{}, {}] ({sd_label} = {:.6}, raw-unit display bounds [{:.6}, {:.6}]) were evaluated via noncentral-t tails and noncentral-t (1 - 2*alpha) confidence limits accounting for sampling variability in {sd_label} (Steiger & Fouladi 1997; Lakens 2017; Goulet-Pelletier & Cousineau 2018).",
-            tost.specified_bounds.0, tost.specified_bounds.1, sd, tost.raw_bounds.0, tost.raw_bounds.1
-        ));
-    } else {
-        tab.push_footnote(format!(
-            "Two One-Sided Tests (TOST) evaluated equivalence within raw bounds [{}, {}] at one-sided alpha = {:.4} (Schuirmann 1987; Lakens 2017).",
-            tost.raw_bounds.0, tost.raw_bounds.1, tost.alpha
-        ));
-    }
-    res.tabs.push(tab.build());
-
-    push_scalar(res, "TostPValue", None, tost.p_tost);
-    push_scalar(res, "TostTLower", None, tost.t_lower);
-    push_scalar(res, "TostPLower", None, tost.p_lower);
-    push_scalar(res, "TostTUpper", None, tost.t_upper);
-    push_scalar(res, "TostPUpper", None, tost.p_upper);
-    push_scalar(res, "TostDf", None, tost.df);
-    push_scalar(res, "TostCiLower", None, tost.ci_tost.0);
-    push_scalar(res, "TostCiUpper", None, tost.ci_tost.1);
-    push_scalar(res, "TostBoundLowerRaw", None, tost.raw_bounds.0);
-    push_scalar(res, "TostBoundUpperRaw", None, tost.raw_bounds.1);
-
-    let (status, explanation) = match tost.decision {
-        TostDecision::Equivalent => (
-            ChecklistStatus::Info,
-            format!(
-                "Equivalent: both one-sided tests rejected non-equivalence (p_TOST < {:.4}) and the {:.1}% CI lies strictly inside [{:.4}, {:.4}].",
-                tost.alpha, tost.ci_percent, tost.raw_bounds.0, tost.raw_bounds.1
-            ),
-        ),
-        TostDecision::NotEquivalent => (
-            ChecklistStatus::Info,
-            format!(
-                "Not equivalent: the {:.1}% TOST CI lies completely outside [{:.4}, {:.4}] (p_TOST = {:.4}).",
-                tost.ci_percent, tost.raw_bounds.0, tost.raw_bounds.1, tost.p_tost
-            ),
-        ),
-        TostDecision::Inconclusive => (
-            ChecklistStatus::Warn,
-            format!(
-                "Inconclusive: equivalence was not established (p_TOST = {:.4}); the {:.1}% TOST CI overlaps [{:.4}, {:.4}] (two-sided NHST p = {:.4}).",
-                tost.p_tost, tost.ci_percent, tost.raw_bounds.0, tost.raw_bounds.1, tost.nhst_p_two_sided
-            ),
-        ),
-    };
-    res.checklist.push(checklist_item(
-        "TOST equivalence conclusion",
-        status,
-        Some(format!("{} (p_TOST = {:.4})", tost.decision.label(), tost.p_tost)),
-        explanation,
     ));
 }
 

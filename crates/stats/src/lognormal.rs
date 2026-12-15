@@ -94,6 +94,9 @@ pub struct OneSampleRatioTResult {
     pub two_tailed: bool,
     /// Bias-corrected Hedges' *g* on natural-log scale (`None` when `n = 2`).
     pub hedges_g: Option<f64>,
+    /// Exact noncentral-*t* two-sided CI for `hedges_g` on natural-log scale scaled by $J(\mathrm{df})$ (Steiger & Fouladi 1997; `None` when `hedges_g` is `None` or inversion fails).
+    #[serde(default)]
+    pub hedges_g_ci: Option<(f64, f64)>,
 }
 
 /// One-sample lognormal / ratio *t*-test comparing `ln(x_i)` against `ln(hypothetical_geo_mean)`
@@ -147,6 +150,7 @@ pub fn one_sample_ratio_t_test_with_alternative(
         p_value: res.p_value,
         two_tailed: res.two_tailed,
         hedges_g: res.hedges_g,
+        hedges_g_ci: res.hedges_g_ci,
     })
 }
 

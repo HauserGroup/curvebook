@@ -5,6 +5,11 @@
 //! - Steiger, J. H. (2004). Beyond the F test: effect size confidence intervals and tests of close
 //!   fit in the analysis of variance and contrast analysis. *Psychological Methods* 9(2):164–182.
 //!   doi:10.1037/1082-989X.9.2.164
+//! - Smithson, M. (2001). Correct confidence intervals for various regression effect sizes and
+//!   parameters: the importance of noncentral distributions in computing intervals.
+//!   *Educational and Psychological Measurement* 61(4):605–632. doi:10.1177/00131640121971392
+//! - Kelley, K. (2007). Confidence intervals for standardized effect sizes: theory, application,
+//!   and implementation. *Journal of Statistical Software* 20(8):1–24. doi:10.18637/jss.v020.i08
 //! - Olejnik, S., & Algina, J. (2003). Generalized eta and omega squared statistics: measures of
 //!   effect size for some common research designs. *Psychological Methods* 8(4):434–447.
 //!   doi:10.1037/1082-989X.8.4.434
@@ -20,7 +25,7 @@ use curvebook_math::SafeClamp;
 use curvebook_math::dist::{chi2_sf, f_sf, noncentral_f_ci};
 use curvebook_math::sum::{NeumaierSum, SummaryMoments};
 
-use crate::anova::results::{AnovaEffectSizes, VarianceHomogeneityResult};
+use crate::anova::results::{AnovaEffectSizes, FactorialAnovaResult, VarianceHomogeneityResult};
 use crate::common::validate_finite_slice;
 use crate::error::StatsError;
 use crate::two_group::levene_variance_core;
@@ -92,6 +97,7 @@ pub fn compute_anova_effect_sizes(
         partial_eta_squared: partial_eta2,
         partial_eta_squared_ci: None,
         omega_squared: omega2,
+        omega_squared_ci: None,
         cohens_f,
         cohens_f_ci: None,
     }
@@ -162,8 +168,37 @@ pub fn compute_anova_effect_sizes_for_n(
         partial_eta_squared: partial_eta2,
         partial_eta_squared_ci: partial_eta_ci,
         omega_squared: omega2,
+        omega_squared_ci: if is_one_way { partial_eta_ci } else { None },
         cohens_f,
         cohens_f_ci,
+    }
+}
+
+/// Populate exact Steiger (2004, eq. 16) noncentral-*F* confidence intervals for
+/// `partial_eta_squared` on every estimable term in a [`FactorialAnovaResult`].
+///
+/// For ordinary fixed-effects factorial ANOVA (`error_strata.is_empty()`), uses `lambda / (lambda + N)`
+/// with `N = df_total + 1` matching [`compute_anova_effect_sizes_for_n`]. For repeated-measures
+/// error-stratum ANOVA (`!error_strata.is_empty()`), uses the stratum-specific denominator
+/// `df_effect + df_error + 1` (Smithson 2001; Steiger 2004).
+pub(in crate::anova) fn populate_factorial_partial_eta_cis(result: &mut FactorialAnovaResult, confidence: ConfidenceLevel) {
+    let has_strata = !result.error_strata.is_empty();
+    let fixed_total_n = (result.df_total + 1.0).round().max(1.0);
+    for term in &mut result.terms {
+        let df_err = term.den_df.unwrap_or(result.df_residual);
+        if term.partial_eta_squared.is_some()
+            && let Some(f_obs) = term.f_statistic
+            && f_obs.is_finite()
+            && term.df >= 1.0
+            && df_err >= 1.0
+        {
+            let denom_n = if has_strata { term.df + df_err + 1.0 } else { fixed_total_n };
+            term.partial_eta_squared_ci = noncentral_f_ci(f_obs.max(0.0), term.df, df_err, confidence.percent())
+                .ok()
+                .map(|(lo, hi)| ((lo / (lo + denom_n)).clamp_or_lo(0.0, 1.0), (hi / (hi + denom_n)).clamp_or_lo(0.0, 1.0)));
+        } else {
+            term.partial_eta_squared_ci = None;
+        }
     }
 }
 

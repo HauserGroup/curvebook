@@ -245,11 +245,14 @@ pub(in crate::anova) fn build_one_way_tab(
     p_fmt: PValueFormat,
 ) -> ResultTab {
     let mut headers = vec![String::from("SS"), String::from("df"), String::from("MS"), String::from("F"), String::from("P value")];
+    let pct = confidence.percent();
     if include_effect {
-        headers.push(String::from("Eta squared"));
-        headers.push(format!("{}% CI (partial eta2)", confidence.percent()));
-        headers.push(String::from("Omega squared"));
+        headers.push(String::from("Eta squared (eta^2)"));
+        headers.push(format!("{pct}% CI (eta^2)"));
+        headers.push(String::from("Omega squared (omega^2)"));
+        headers.push(format!("{pct}% CI (omega^2)"));
         headers.push(String::from("Cohen's f"));
+        headers.push(format!("{pct}% CI (Cohen's f)"));
     }
     let mut row_treat = vec![
         num_cell(res.ss_between),
@@ -263,12 +266,14 @@ pub(in crate::anova) fn build_one_way_tab(
     if include_effect {
         row_treat.extend([
             num_cell(res.effect_sizes.eta_squared),
-            opt_ci_cell(res.effect_sizes.partial_eta_squared_ci),
+            opt_ci_cell(res.effect_sizes.eta_squared_ci),
             num_cell(res.effect_sizes.omega_squared),
+            opt_ci_cell(res.effect_sizes.omega_squared_ci),
             num_cell(res.effect_sizes.cohens_f),
+            opt_ci_cell(res.effect_sizes.cohens_f_ci),
         ]);
-        row_resid.extend(vec![ResultCell::Empty; 4]);
-        row_total.extend(vec![ResultCell::Empty; 4]);
+        row_resid.extend(vec![ResultCell::Empty; 6]);
+        row_total.extend(vec![ResultCell::Empty; 6]);
     }
     TabBuilder::new("anova-table", "ANOVA summary", ResultTabKind::AnovaTable)
         .headers(headers)

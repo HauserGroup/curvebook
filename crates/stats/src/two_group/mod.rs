@@ -98,6 +98,7 @@
 
 mod bayes;
 mod bland_altman;
+mod cliff;
 mod multiple_row;
 mod nonparametric;
 mod parametric;
