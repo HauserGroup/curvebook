@@ -54,6 +54,7 @@ use scale_and_app::{
 };
 pub use scale_and_app::{
     NativeDesktopLaunchError, build_egui_font_definitions, install_desktop_font_definitions, run_native_desktop, run_native_desktop_with_control,
+    run_native_desktop_with_control_and_presentation,
 };
 
 type CleanupHook = Box<dyn FnOnce(&mut DesktopHostRuntime) -> Result<(), String>>;
@@ -308,6 +309,14 @@ impl CurveBookNativeApp {
             self.set_window_notice(win_id, NoticeSeverity::Warning, msg, None, Some(NoticeKey::Operation(String::from("hang_watch.prior_hang"))));
         }
         self
+    }
+
+    /// Surface any unread crash log from a prior session as a quiet window notice and advance the
+    /// persisted cursor.
+    pub(crate) fn queue_unread_crash_notice(&mut self, data_dir: &std::path::Path) {
+        if let Some(notice) = crate::crash_notice::check_and_consume_unread_notice(data_dir) {
+            self.set_window_notice(self.primary_window_id, notice.severity, notice.message, notice.remediation, notice.key);
+        }
     }
 
     fn poll_pending_device_lost(&mut self) {

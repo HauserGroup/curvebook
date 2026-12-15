@@ -21,6 +21,8 @@ options:
   --portable-dir <dir>  store config, shortcuts, and crash-recovery journal under <dir>/curvebook-data
   --ttf-font <path>     load and validate an external TrueType/SFNT (.ttf) font file
   --rulers              show physical canvas rulers on startup
+  --present-mode <mode> override swap-chain present mode (`fifo`, `autovsync`, or `novsync`; overrides CURVEBOOK_PRESENT_MODE; implies --new-instance)
+  --frame-latency <1..=3> override max queued swap-chain frames (`1`, `2`, or `3`; overrides CURVEBOOK_FRAME_LATENCY; implies --new-instance)
   --event-script <path> replay newline-delimited DesktopHostEvent JSONL commands
   --                    stop parsing options; treat remaining arguments as file paths
   -V, --version         print version and exit
@@ -46,6 +48,7 @@ pub(crate) struct LaunchConfig {
     pub(crate) portable_dir: Option<PathBuf>,
     pub(crate) ttf_font: Option<PathBuf>,
     pub(crate) rulers: bool,
+    pub(crate) presentation: curvebook::presentation::PresentationConfig,
     pub(crate) event_script: Option<PathBuf>,
     pub(crate) files: Vec<PathBuf>,
 }
@@ -93,8 +96,21 @@ pub(crate) fn parse_args_with_env_and_backend(
     env_token: Option<&str>,
     env_ui_backend: Option<&str>,
 ) -> Result<CliAction, String> {
+    parse_args_with_all_env(args, env_port, env_token, env_ui_backend, None, None)
+}
+
+pub(crate) fn parse_args_with_all_env(
+    args: &[String],
+    env_port: Option<&str>,
+    env_token: Option<&str>,
+    env_ui_backend: Option<&str>,
+    env_present_mode: Option<&str>,
+    env_frame_latency: Option<&str>,
+) -> Result<CliAction, String> {
     let mut cfg = LaunchConfig::default();
     let mut cli_ui_backend: Option<String> = None;
+    let mut cli_present_mode: Option<String> = None;
+    let mut cli_frame_latency: Option<String> = None;
     let mut i = 0usize;
     while let Some(arg) = args.get(i) {
         match arg.as_str() {
@@ -177,6 +193,26 @@ pub(crate) fn parse_args_with_env_and_backend(
                 cfg.rulers = true;
                 i += 1;
             }
+            "--present-mode" => {
+                let raw = args.get(i + 1).ok_or_else(|| String::from("--present-mode requires `fifo`, `autovsync`, or `novsync`"))?;
+                cli_present_mode = Some(raw.clone());
+                i += 2;
+            }
+            flag if flag.starts_with("--present-mode=") => {
+                let raw = flag.trim_start_matches("--present-mode=");
+                cli_present_mode = Some(raw.to_owned());
+                i += 1;
+            }
+            "--frame-latency" => {
+                let raw = args.get(i + 1).ok_or_else(|| String::from("--frame-latency requires an integer in 1..=3"))?;
+                cli_frame_latency = Some(raw.clone());
+                i += 2;
+            }
+            flag if flag.starts_with("--frame-latency=") => {
+                let raw = flag.trim_start_matches("--frame-latency=");
+                cli_frame_latency = Some(raw.to_owned());
+                i += 1;
+            }
             "--event-script" => {
                 let raw = args.get(i + 1).ok_or_else(|| String::from("--event-script requires a JSONL file path"))?;
                 if raw.trim().is_empty() {
@@ -202,6 +238,15 @@ pub(crate) fn parse_args_with_env_and_backend(
     }
 
     validate_retired_ui_backend_flag(env_ui_backend, cli_ui_backend.as_deref())?;
+    cfg.presentation = curvebook::presentation::resolve_presentation(
+        cli_present_mode.as_deref(),
+        env_present_mode,
+        cli_frame_latency.as_deref(),
+        env_frame_latency,
+    )?;
+    if cfg.presentation.has_override() {
+        cfg.new_instance = true;
+    }
     apply_env_control_overrides(&mut cfg, env_port, env_token)?;
     validate_launch_config(&cfg)?;
 
@@ -274,4 +319,78 @@ pub(crate) fn is_no_prefs_enabled(env_get: &impl Fn(&str) -> Option<OsString>) -
 
 pub(crate) fn parse_port(raw: &str) -> Result<u16, String> {
     parse_control_port(raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook::presentation::{PresentModeChoice, PresentationConfig};
+
+    use super::*;
+
+    fn sv(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn presentation_cli_flags_and_env_precedence_imply_new_instance() -> Result<(), String> {
+        assert!(USAGE.contains("--present-mode") && USAGE.contains("--frame-latency"));
+
+        // Default launch without presentation overrides leaves new_instance = false.
+        let CliAction::Launch(def) = parse_args_with_all_env(&sv(&[]), None, None, None, None, None)? else {
+            return Err(String::from("expected Launch"));
+        };
+        assert_eq!(def.presentation, PresentationConfig::default());
+        assert!(!def.new_instance);
+
+        // Space-separated CLI flags override env and imply new_instance = true.
+        let CliAction::Launch(cli_space) =
+            parse_args_with_all_env(&sv(&["--present-mode", "fifo", "--frame-latency", "2"]), None, None, None, Some("novsync"), Some("3"))?
+        else {
+            return Err(String::from("expected Launch"));
+        };
+        assert_eq!(cli_space.presentation, PresentationConfig { mode: Some(PresentModeChoice::Fifo), frame_latency: Some(2), source: "cli" });
+        assert!(cli_space.new_instance);
+
+        // Equals-separated CLI flags work and imply new_instance = true.
+        let CliAction::Launch(cli_eq) = parse_args_with_all_env(&sv(&["--present-mode=NoVsync", "--frame-latency=3"]), None, None, None, None, None)?
+        else {
+            return Err(String::from("expected Launch"));
+        };
+        assert_eq!(cli_eq.presentation, PresentationConfig { mode: Some(PresentModeChoice::NoVsync), frame_latency: Some(3), source: "cli" });
+        assert!(cli_eq.new_instance);
+
+        // Env-only override also implies new_instance = true.
+        let CliAction::Launch(env_only) = parse_args_with_all_env(&sv(&[]), None, None, None, Some("autovsync"), None)? else {
+            return Err(String::from("expected Launch"));
+        };
+        assert_eq!(env_only.presentation, PresentationConfig { mode: Some(PresentModeChoice::AutoVsync), frame_latency: None, source: "env" });
+        assert!(env_only.new_instance);
+
+        // Latency-only override implies new_instance = true.
+        let CliAction::Launch(latency_only) = parse_args_with_all_env(&sv(&["--frame-latency=1"]), None, None, None, None, None)? else {
+            return Err(String::from("expected Launch"));
+        };
+        assert_eq!(latency_only.presentation, PresentationConfig { mode: None, frame_latency: Some(1), source: "cli" });
+        assert!(latency_only.new_instance);
+
+        Ok(())
+    }
+
+    #[test]
+    fn presentation_cli_and_env_reject_invalid_values() {
+        for (args, env_mode, env_lat) in [
+            (sv(&["--present-mode"]), None, None),
+            (sv(&["--present-mode="]), None, None),
+            (sv(&["--present-mode", "mailbox"]), None, None),
+            (sv(&["--frame-latency"]), None, None),
+            (sv(&["--frame-latency="]), None, None),
+            (sv(&["--frame-latency", "0"]), None, None),
+            (sv(&["--frame-latency", "4"]), None, None),
+            (sv(&[]), Some("invalid"), None),
+            (sv(&[]), None, Some("9")),
+        ] {
+            let res = parse_args_with_all_env(&args, None, None, None, env_mode, env_lat);
+            assert!(res.is_err(), "expected error for args={args:?} env_mode={env_mode:?} env_lat={env_lat:?}");
+        }
+    }
 }

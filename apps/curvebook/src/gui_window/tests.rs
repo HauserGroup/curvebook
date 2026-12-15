@@ -802,7 +802,7 @@ fn classify_wgpu_surface_status_maps_recovery_actions_and_diagnostics() {
 #[test]
 fn build_wgpu_configuration_preserves_low_latency_surface_config() {
     let repaint_ctx = Arc::new(curvebook_platform::sync::Mutex::new(None));
-    let config = super::build_wgpu_configuration(repaint_ctx, super::GpuFallbackRung::PlatformDefault, None);
+    let config = super::build_wgpu_configuration(repaint_ctx, super::GpuFallbackRung::PlatformDefault, None, Default::default());
     assert_eq!(config.surface, eframe::egui_wgpu::SurfaceConfig::LOW_LATENCY);
 }
 

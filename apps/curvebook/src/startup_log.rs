@@ -247,6 +247,9 @@ pub fn install_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
         let msg = format_panic_message(info);
         log_line("panic", &msg);
+        if let Some(data_dir) = log_dir() {
+            crate::crash_notice::append_crash_entry(&data_dir, env!("CARGO_PKG_VERSION"), crate::crash_notice::unix_secs_now(), &msg);
+        }
         eprintln!("curvebook panic: {msg}");
         LAST_THREAD_PANIC.with(|slot| {
             if let Ok(mut guard) = slot.try_borrow_mut() {
@@ -596,6 +599,10 @@ mod tests {
         assert!(contents.contains("guarded inner panic"), "caught panic should still be logged");
         assert!(contents.contains("background worker panic"), "background panic should still be logged");
         assert!(contents.contains("uncaught main boom"), "uncaught main panic should be logged");
+
+        let unread = crate::crash_notice::find_unread(dir.path()).ok_or("expected unread crash log from panic hook")?;
+        assert!(unread.text.contains("=== CurveBook "), "crash log should include structured header");
+        assert!(unread.text.contains("uncaught main boom"), "crash log should include panic payload");
 
         clear_startup_log();
         Ok(())

@@ -29,6 +29,9 @@ finish-args:
   - --socket=wayland
   - --socket=fallback-x11
   - --device=dri
+  # Allow libwayland-cursor / xcursor to locate host cursor themes on Wayland
+  # compositors without wp_cursor_shape_manager_v1 (e.g., GNOME 46).
+  - --env=XCURSOR_PATH=/run/host/user-share/icons:/run/host/share/icons:/usr/share/icons
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin
   env:

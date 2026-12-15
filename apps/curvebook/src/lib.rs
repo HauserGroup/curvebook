@@ -4,12 +4,14 @@
 
 //! CurveBook desktop application library and native host event-loop integration.
 
+pub mod crash_notice;
 pub mod desktop_host;
 pub mod gui_window;
 pub mod hang_watch;
 pub mod live_control;
 pub mod mac_menu;
 pub mod os_open_file;
+pub mod presentation;
 pub mod single_instance;
 pub mod startup_log;
 
