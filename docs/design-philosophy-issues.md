@@ -6,6 +6,8 @@
 
 Purpose: capture real, observed interface defects as we encounter them so they stay out of `docs/design-philosophy.md` (which stays architectural) and can later be triaged into `docs/design-language.md`, `docs/interface-design.md`, `docs/ROADMAP.md`, or GitHub issues.
 
+**Tracking (2026-12-15):** every item below is now an open `R10.65` finding in `docs/gui-polish-inbox.md` (PR #463), under *Design Philosophy pass findings*, with the same `#` numbers. Fix and tick items there; this log only keeps the mapping to draft `DP` principles.
+
 ---
 
 ## 1. Graph Inspector (`Data` tab)
