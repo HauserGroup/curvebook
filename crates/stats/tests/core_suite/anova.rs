@@ -194,7 +194,7 @@ fn audit_30_31_unobserved_levels_and_one_way_ci_confidence() {
 fn audit_33_34_35_n1_group_welch_rm_and_friedman_posthoc() {
     // 3. n == 1 group keeps F = 27 and marks variance homogeneity unavailable; all-n1 KW H = 2 (#33).
     let n1_sh = col_sheet("n1", &[("S", &[5.0]), ("G2", &[1.0, 2.0, 3.0]), ("G3", &[7.0, 8.0, 9.0])]);
-    let r_n1 = run_kind(&n1_sh, AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::OrdinaryAnova, ..Default::default() })).unwrap();
+    let r_n1 = run_kind(&n1_sh, AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::OrdinaryAnova))).unwrap();
     assert_close(scalar(&r_n1, "F"), 27.0, 1e-12, "n==1 F");
     assert!(matches!(&tab_by_id(&r_n1, "variance-homogeneity").rows[0][4], ResultCell::Text(s) if s.contains("n < 2")));
     let kw_s = run_kind(
@@ -2337,10 +2337,9 @@ fn cb003_ar1_spacing_rejects_unordered_and_duplicate_numeric_labels() {
     use curvebook_doc::{RepeatedMeasuresDesign, ResidualCovariance};
 
     let one_way_ar1 = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-        method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
         mixed_effects_reml: true,
         residual_covariance: ResidualCovariance::Ar1,
-        ..OneWayAnovaSpec::default()
+        ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
     });
     for bad_labels in [&["0", "3", "1", "4"][..], &["0", "1", "1", "4"][..]] {
         let sh = col_sheet(
@@ -2452,10 +2451,9 @@ fn cb026_ar1_flags_sign_and_odd_lag_unidentifiability_on_even_lag_design() {
     }
     let even_sheet = DataSheet::new("cb026-even", "CB-026 Even Lags", TableArchetype::Column(col_even)).unwrap();
     let one_way_ar1 = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-        method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
         mixed_effects_reml: true,
         residual_covariance: ResidualCovariance::Ar1,
-        ..OneWayAnovaSpec::default()
+        ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
     });
     let rs_even = run_kind(&even_sheet, one_way_ar1).unwrap();
     let sheet_rho = scalar(&rs_even, "REML rho (AR1)");
@@ -2507,10 +2505,9 @@ fn cb047_two_timepoint_ar1_only_claims_cs_equivalence_for_non_negative_rho() {
 
     let pos_sheet = DataSheet::new("cb047-pos", "CB-047 Pos", TableArchetype::Column(col_pos)).unwrap();
     let ar1_spec = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-        method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
         mixed_effects_reml: true,
         residual_covariance: ResidualCovariance::Ar1,
-        ..OneWayAnovaSpec::default()
+        ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
     });
     let rs_pos = run_kind(&pos_sheet, ar1_spec.clone()).unwrap();
     let pos_tab = tab_by_id(&rs_pos, "ar1-reml");

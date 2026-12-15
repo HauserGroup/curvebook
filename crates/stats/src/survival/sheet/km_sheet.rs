@@ -634,12 +634,13 @@ pub(super) fn append_km_endpoint_comparisons(
         .headers([String::from("Ratio"), format!("{}% CI", confidence.percent())]);
     let mut mr_rows = 0_usize;
 
+    let pw_adj_hdr = crate::multiplicity::adjusted_p_column_header(Some(multiplicity.method), multiplicity.method.is_fdr());
     let mut pw_headers = vec![
         String::from("Chi-square"),
         String::from("Raw P"),
-        String::from("Adjusted P / q"),
+        String::from(pw_adj_hdr),
         String::from("Hazard Ratio"),
-        format!("{}% CI (HR)", confidence.percent()),
+        format!("{}% Marginal CI (HR)", confidence.percent()),
     ];
     if out.analysis.show_significance_stars {
         pw_headers.push(String::from("Significant"));
@@ -792,6 +793,13 @@ pub(super) fn append_km_endpoint_comparisons(
         out.tabs.push(mr_tab.build());
     }
     if pw_rows > 0 {
+        pw_tab.push_footnote(crate::multiplicity::format_sp8_6_family_footnote(
+            multiplicity,
+            pw_rows,
+            confidence,
+            true,
+            Some(curvebook_doc::IntervalCoverage::Marginal),
+        ));
         if !pw_non_estimable.is_empty() {
             pw_tab.push_footnote(format!(
                 "Pairwise log-rank comparisons unavailable and excluded from multiplicity adjustment for {} due to zero observed events.",

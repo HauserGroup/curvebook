@@ -1419,8 +1419,9 @@ fn r10_2_and_r10_16_parity_across_views_plus_textbox_ime_clipboard_dropdown_and_
     // EditAnalysisParameters -> Multiple Comparisons -> Bonferroni.
     h.open_cmd_t().expect("open edit params");
     h.click("edit.tab.multiple_comparisons").expect("mc tab");
-    // The analysis uses no correction ("None"), which lives under More methods, so the list opens by itself.
-    assert!(h.driver.frame_meta().find_by_widget_id("edit.post_hoc.bonferroni").is_some(), "More methods must auto-open for a hidden active method");
+    // Default Welch ANOVA uses Games-Howell (primary), so expand More methods to pick Bonferroni.
+    h.click("edit.post_hoc.more_toggle").expect("open more post-hoc methods");
+    assert!(h.driver.frame_meta().find_by_widget_id("edit.post_hoc.bonferroni").is_some(), "More methods must reveal Bonferroni");
     h.assert_parity_and_layout("multiple comparisons tab").expect("mc parity");
     h.click("edit.post_hoc.bonferroni").expect("Bonferroni");
     h.click("modal.ok").expect("confirm");

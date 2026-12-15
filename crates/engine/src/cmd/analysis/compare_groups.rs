@@ -480,6 +480,28 @@ pub(super) fn apply_compare_groups_overrides(kind: &mut AnalysisKind, norm: &Val
             }
             apply_enum_field(norm, "df_method", &mut spec.df_method, "`df_method`")?;
             apply_enum_field(norm, "residual_covariance", &mut spec.residual_covariance, "`residual_covariance`")?;
+            let is_new_kind = norm.get("kind").is_some();
+            let has_explicit_mult = norm.get("multiplicity").is_some_and(|v| !v.is_null());
+            if is_new_kind && !has_explicit_mult {
+                if let Some(ctrl_val) = norm.get("control_column")
+                    && !ctrl_val.is_null()
+                    && !norm.get("selected_pairs").is_some_and(|v| !v.is_null())
+                {
+                    let ctrl = parse_usize_json_value(ctrl_val, "control_column")?;
+                    let mut vs_ctrl = spec.method.default_vs_control_multiplicity(ctrl);
+                    vs_ctrl.threshold = spec.multiplicity.threshold;
+                    vs_ctrl.report_confidence_intervals = spec.multiplicity.report_confidence_intervals;
+                    spec.multiplicity = vs_ctrl;
+                } else if norm.get("selected_pairs").is_some_and(|v| !v.is_null())
+                    && !MultiplicitySpec::supports_selected_pairs(spec.multiplicity.method)
+                {
+                    spec.multiplicity.method = if matches!(spec.method, OneWayMethod::KruskalWallis | OneWayMethod::Friedman) {
+                        MultiplicityMethod::DunnRankSum
+                    } else {
+                        MultiplicityMethod::HolmBonferroni
+                    };
+                }
+            }
             apply_multiplicity_override(&mut spec.multiplicity, norm, true, true)?;
         }
         AnalysisKind::Ancova(spec) => {
@@ -664,7 +686,7 @@ fn two_group_kind(method: TwoGroupMethod) -> AnalysisKind {
 }
 
 pub(super) fn default_one_way_anova(method: OneWayMethod) -> OneWayAnovaSpec {
-    OneWayAnovaSpec { method, ..OneWayAnovaSpec::default() }
+    OneWayAnovaSpec::for_method(method)
 }
 
 pub(super) fn default_factorial_anova(three_way: bool) -> FactorialAnovaSpec {

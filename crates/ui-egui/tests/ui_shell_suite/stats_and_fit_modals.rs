@@ -4002,7 +4002,7 @@ fn gwf_20_stats_modal_r7_correlation_sphericity_and_two_group_diagnostics() -> T
         "stats.run",
         json!({
             "source_sheet_id": col_id.as_str(),
-            "kind": AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true }, ..OneWayAnovaSpec::default() }),
+            "kind": AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true })),
         }),
     )?;
     let mut rm_app = driver.state().app.clone();

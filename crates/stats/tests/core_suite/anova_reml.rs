@@ -622,10 +622,9 @@ fn r34_aud05_unstructured_caps_and_mcar_indefinite_scatter() {
         run_kind(
             &DataSheet::new("col40", "Col40", TableArchetype::Column(tab40)).unwrap(),
             AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-                method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
                 mixed_effects_reml: true,
                 residual_covariance: ResidualCovariance::Unstructured,
-                ..Default::default()
+                ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
             })
         ),
         Err(StatsError::InvalidParameter { name: "unstructured_covariance_params" | "unstructured_fisher_work", .. })
@@ -2241,10 +2240,9 @@ fn cb135_reml_full_and_constant_omitted_ll_consistent_with_aic() {
         let rs = run_kind(
             &sheet,
             AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-                method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
                 mixed_effects_reml: true,
                 residual_covariance: cov,
-                ..OneWayAnovaSpec::default()
+                ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
             }),
         )
         .unwrap();

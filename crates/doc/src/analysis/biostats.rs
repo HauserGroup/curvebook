@@ -633,7 +633,7 @@ pub struct MultipleRowTestsSpec {
     #[serde(default = "default_true")]
     pub assume_equal_sd: bool,
     /// Multiplicity or FDR procedure applied across the family of tested rows (commonly `BenjaminiHochbergFdr`, `TwoStageBkyFdr`, or `HolmSidak` for Volcano plots).
-    #[serde(default)]
+    #[serde(default = "MultiplicitySpec::fdr_default")]
     pub multiplicity: MultiplicitySpec,
     /// Optional lognormal or ratio-paired log-space transformation mode (defaults to `LognormalRowTestMode::None`).
     #[serde(default, skip_serializing_if = "LognormalRowTestMode::is_none")]
@@ -646,7 +646,7 @@ impl Default for MultipleRowTestsSpec {
             paired: false,
             nonparametric: false,
             assume_equal_sd: true,
-            multiplicity: MultiplicitySpec::default(),
+            multiplicity: MultiplicitySpec::fdr_default(),
             lognormal_mode: LognormalRowTestMode::None,
         }
     }

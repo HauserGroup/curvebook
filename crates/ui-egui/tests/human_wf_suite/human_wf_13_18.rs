@@ -122,11 +122,9 @@ fn wf13_human_rm_anova_sphericity_gg_and_hf() -> TestRes {
     let ref_sheet = DataSheet::new("ref-rm", "RM Timecourse", TableArchetype::Column(col_tbl)).map_err(|e| e.to_string())?;
     ref_doc.add_data_sheet(ref_sheet).map_err(|e| e.to_string())?;
 
-    let gg_kind = serde_json::to_value(AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-        method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
-        ..OneWayAnovaSpec::default()
-    }))
-    .map_err(|e| e.to_string())?;
+    let gg_kind =
+        serde_json::to_value(AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true })))
+            .map_err(|e| e.to_string())?;
     run.verify_reference(
         ReferenceSpec::for_result(rs_id.clone(), move |sess| {
             sess.execute("analysis.run", json!({ "source_sheet_id": "ref-rm", "kind": gg_kind })).map(|_| ()).map_err(|e| e.to_string())

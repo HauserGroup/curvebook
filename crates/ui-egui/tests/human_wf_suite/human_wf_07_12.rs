@@ -667,12 +667,13 @@ fn wf10_human_one_way_anova_welch_dunnett_tukey_and_brackets() -> TestRes {
     run.click("edit.control_column")?;
     run.commit_modal_ok()?;
 
-    let rs_dun = run.document().result_sheet(&res_id).ok_or_else(|| String::from("missing Dunnett ResultSheet"))?;
+    let rs_dun = run.document().result_sheet(&res_id).ok_or_else(|| String::from("missing vs-control ResultSheet"))?;
     if !matches!(
         rs_dun.analysis.kind,
-        AnalysisKind::OneWayAnova(ref s) if matches!(s.multiplicity.method, MultiplicityMethod::Dunnett { control_column: 1 })
+        AnalysisKind::OneWayAnova(ref s)
+            if s.multiplicity.method == MultiplicityMethod::HolmBonferroni && s.multiplicity.control_column == Some(1)
     ) {
-        return Err(format!("expected Dunnett(control_column=1), got {:?}", rs_dun.analysis.kind));
+        return Err(format!("expected HolmBonferroni(control_column=1) under Welch ANOVA, got {:?}", rs_dun.analysis.kind));
     }
 
     let ref_data: [&[Option<f64>]; 4] = [
@@ -684,7 +685,7 @@ fn wf10_human_one_way_anova_welch_dunnett_tukey_and_brackets() -> TestRes {
     let ref_sheet_dun =
         build_column_sheet("ref-wf10-dun", "Four Dose Cohort", ColumnDesignHint::UnpairedReplicates, &["Vehicle", "Low", "Mid", "High"], &ref_data)?;
     let dun_kind = serde_json::to_value(AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-        multiplicity: MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 1 }, ..MultiplicitySpec::default() },
+        multiplicity: MultiplicitySpec { method: MultiplicityMethod::HolmBonferroni, control_column: Some(1), ..MultiplicitySpec::default() },
         ..OneWayAnovaSpec::default()
     }))
     .map_err(|e| e.to_string())?;
@@ -1076,10 +1077,10 @@ fn issue_76_one_way_anova_selected_pairs_human_workflow() -> TestRes {
     let res_id = run.run_analyze_entry("One-way", "analyze.entry.stats.one_way_anova")?;
     run.select_sheet(&res_id)?;
 
-    // Open Cmd+T -> Multiple Comparisons -> choose Sidak + enable selected-pairs -> toggle pairs (0,1) + (0,3).
-    // The new analysis uses no correction ("None"), which lives under More methods, so that list is already open.
+    // Open Cmd+T -> Multiple Comparisons -> expand More methods -> choose Sidak + enable selected-pairs -> toggle pairs (0,1) + (0,3).
     run.open_cmd_t()?;
     run.click("edit.tab.multiple_comparisons")?;
+    run.click("edit.post_hoc.more_toggle")?;
     run.click("edit.post_hoc.sidak")?;
     run.click("edit.compare_selected_pairs")?;
     // Default seeded pair is (0, 1); add pair (0, 3) ("Ctrl vs. High") for a 2-pair planned family.

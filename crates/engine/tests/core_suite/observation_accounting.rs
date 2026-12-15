@@ -189,9 +189,8 @@ fn listwise_anova_and_multifactor_report_exact_observation_accounting() {
         "res-rm-reml",
         "rm1",
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
             mixed_effects_reml: false,
-            ..OneWayAnovaSpec::default()
+            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true })
         }),
     );
     let reml_acc = rs(&session, "res-rm-reml").observation_accounting().unwrap();
@@ -219,9 +218,8 @@ fn listwise_anova_and_multifactor_report_exact_observation_accounting() {
         "res-rm-complete",
         "rm1-complete",
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
             mixed_effects_reml: false,
-            ..OneWayAnovaSpec::default()
+            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true })
         }),
     );
     let comp_acc = rs(&complete_rm_session, "res-rm-complete").observation_accounting().unwrap();
