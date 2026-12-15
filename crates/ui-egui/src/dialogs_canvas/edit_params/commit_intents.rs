@@ -218,6 +218,15 @@ impl EditAnalysisParametersState {
             if let Some(title) = &spec.custom_title {
                 map.insert(String::from("title"), json!(title));
             }
+            if let Some(unit) = &spec.experimental_unit {
+                map.insert(String::from("experimental_unit"), json!(unit));
+            }
+            if let Some(est) = &spec.target_estimand {
+                map.insert(String::from("target_estimand"), json!(est));
+            }
+            if let Some(intent) = spec.study_intent {
+                map.insert(String::from("study_intent"), json!(intent));
+            }
             if matches!(spec.kind, AnalysisKind::Multivariate(MultivariateSpec::Pca { .. })) {
                 map.insert(String::from("pcr_outcome_column"), json!(self.mv_corr.pcr_outcome_column));
             }
@@ -225,6 +234,9 @@ impl EditAnalysisParametersState {
         }
         map.insert(String::from("sheet_id"), json!(self.result_sheet_id.as_ref()?.as_str()));
         map.insert(String::from("title"), json!(spec.custom_title));
+        map.insert(String::from("experimental_unit"), json!(spec.experimental_unit));
+        map.insert(String::from("target_estimand"), json!(spec.target_estimand));
+        map.insert(String::from("study_intent"), json!(spec.study_intent));
         if matches!(spec.kind, AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { .. })) {
             map.insert(String::from("correlation_all_pairs"), json!(self.mv_corr.correlation_all_pairs));
             map.insert(String::from("correlation_heatmap"), json!(self.mv_corr.correlation_heatmap));

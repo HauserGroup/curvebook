@@ -834,25 +834,19 @@ fn analysis_spec_schema() -> SchemaNode {
         false,
     );
     let kind_schema = any_of_schema(vec![power_variant, other_kind]);
+    let custom_pf = object_schema(
+        vec![
+            ("decimals", integer_schema().with_minimum_i64(1).with_maximum_i64(15)),
+            ("scientific_below", nullable_schema(number_schema().with_minimum_f64(0.0))),
+        ],
+        &["decimals", "scientific_below"],
+        false,
+    );
     let p_value_format = one_of_schema(vec![
         const_string_schema("FourDecimal"),
         const_string_schema("Apa"),
         const_string_schema("Nejm"),
-        object_schema(
-            vec![(
-                "Custom",
-                object_schema(
-                    vec![
-                        ("decimals", integer_schema().with_minimum_i64(1).with_maximum_i64(15)),
-                        ("scientific_below", nullable_schema(number_schema().with_minimum_f64(0.0))),
-                    ],
-                    &["decimals", "scientific_below"],
-                    false,
-                ),
-            )],
-            &["Custom"],
-            false,
-        ),
+        object_schema(vec![("Custom", custom_pf)], &["Custom"], false),
     ]);
     object_schema(
         vec![
@@ -864,6 +858,9 @@ fn analysis_spec_schema() -> SchemaNode {
             ("confidence_level", number_schema().with_minimum_f64(0.01).with_maximum_f64(99.99)),
             ("p_value_format", p_value_format),
             ("show_significance_stars", bool_schema()),
+            ("experimental_unit", nullable_schema(title_string_schema())),
+            ("target_estimand", nullable_schema(title_string_schema())),
+            ("study_intent", nullable_schema(enum_schema(&["PreSpecified", "Exploratory"]))),
             ("kind", kind_schema),
         ],
         &["id", "source_sheet_id", "selected_data_sets", "auto_title", "custom_title", "confidence_level", "p_value_format", "kind"],

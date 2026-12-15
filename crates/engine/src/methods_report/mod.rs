@@ -17,7 +17,8 @@ mod tests;
 use std::fmt::Write as _;
 
 use curvebook_doc::{
-    AnalysisKind, CURVEBOOK_CITATION, DataSheet, FitMethod, PValueFormat, ProjectDocument, ResultSheet, ResultStatus, SheetId, TableArchetype,
+    AnalysisKind, CURVEBOOK_CITATION, DataSheet, FitMethod, PValueFormat, ProjectDocument, ResultSheet, ResultStatus, SheetId, StudyIntent,
+    TableArchetype,
 };
 use curvebook_math::{SafeClamp, format_exact_float};
 
@@ -377,6 +378,7 @@ fn build_manuscript_methods_blocks(
     if let Some(cld_block) = build_cld_explanation_paragraph(doc, res) {
         blocks.push(cld_block);
     }
+    blocks.push(build_manuscript_study_fields_paragraph(spec));
     if let Some(custom_block) = build_custom_bracket_provenance_paragraph(doc, res) {
         blocks.push(custom_block);
     }
@@ -408,6 +410,9 @@ fn append_study_context_section(blocks: &mut Vec<ReportBlock>, doc: &ProjectDocu
         bullet_kv("Project", [plain(&doc.title)]),
         bullet_kv("Analysis sheet", [plain(res.title()), plain(" ("), code(res.id.as_str()), plain(")")]),
         bullet_kv("Procedure", [plain(res.analysis.kind.derive_auto_title())]),
+        bullet_kv("Experimental unit", [plain(optional_study_label(res.analysis.experimental_unit.as_deref(), "Unspecified"))]),
+        bullet_kv("Target estimand", [plain(optional_study_label(res.analysis.target_estimand.as_deref(), "Unspecified"))]),
+        bullet_kv("Study intent", [plain(res.analysis.study_intent.map_or("Unspecified", study_intent_declaration_text))]),
         bullet_kv("Recalculation status", [status_run(&res.status)]),
     ];
 
@@ -537,6 +542,31 @@ fn build_custom_bracket_provenance_paragraph(doc: &ProjectDocument, res: &Result
         "Custom significance bracket label(s) are user-typed text rather than live statistical result output: {}.",
         items.join("; ")
     ))]))
+}
+
+fn optional_study_label<'a>(raw: Option<&'a str>, fallback: &'a str) -> &'a str {
+    raw.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(fallback)
+}
+
+const fn study_intent_declaration_text(intent: StudyIntent) -> &'static str {
+    match intent {
+        StudyIntent::PreSpecified => {
+            "Pre-specified (scientist's declaration; CurveBook does not verify when analytical choices were made, and post-selection or exploratory labels remain unchanged)"
+        }
+        StudyIntent::Exploratory => {
+            "Exploratory (scientist's declaration; numeric P values are exploratory, and CurveBook does not verify when analytical choices were made)"
+        }
+    }
+}
+
+fn build_manuscript_study_fields_paragraph(spec: &curvebook_doc::AnalysisSpec) -> ReportBlock {
+    let unit = optional_study_label(spec.experimental_unit.as_deref(), "unspecified");
+    let estimand = optional_study_label(spec.target_estimand.as_deref(), "unspecified");
+    let mut text = format!("Experimental unit: {unit}; target estimand: {estimand}.");
+    if let Some(intent) = spec.study_intent {
+        let _ = write!(text, " Study intent: {}.", study_intent_declaration_text(intent));
+    }
+    ReportBlock::Paragraph(vec![plain(text)])
 }
 
 fn status_run(status: &ResultStatus) -> TextRun {

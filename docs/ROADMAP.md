@@ -183,12 +183,12 @@ Closes `SPD1` (`SP1.6`).
 - [x] **Display rounding:** two significant digits on the SE, CI matching the estimate's decimals, three significant digits when no SE exists, applied in result and report formatters; storage, copy, and export keep full precision.
 
 ### R33.15 Optional study fields: unit, estimand, and intent
-Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
+Owner: agent · Status: in progress — claimed: agent, 2026-12-15, branch feature/R33.15-study-unit-estimand-intent · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
 
 Closes `SPD11` (`SP8.1`, `SP8.5`).
 
-- [ ] **Fields:** `experimental_unit`, `target_estimand`, and `study_intent` (pre-specified / exploratory, unset by default) on `AnalysisSpec` (schema v13), editable in analysis setup and never required (`SP10.4`).
-- [ ] **Report:** the methods report states what counted toward *n* even when the labels are blank, marks blank labels as unspecified, and keeps post-selection labels regardless of declared intent.
+- [x] **Fields:** `experimental_unit`, `target_estimand`, and `study_intent` (pre-specified / exploratory, unset by default) on `AnalysisSpec` (schema v13), editable in analysis setup and never required (`SP10.4`).
+- [x] **Report:** the methods report states what counted toward *n* even when the labels are blank, marks blank labels as unspecified, and keeps post-selection labels regardless of declared intent.
 
 ### R33.16 Pre-specified ROC cutpoint
 Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)

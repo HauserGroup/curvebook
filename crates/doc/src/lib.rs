@@ -92,6 +92,7 @@ pub use analysis::{
     RegressionCiMethod, RelationalConstraint, RelationalConstraintOp, RemlZeroVariancePolicy, RepeatedMeasuresDesign, ReplicateFitMode,
     ResidualCovariance, RmSphericityCorrection, RocCiMethod, RocSpec, RowStatisticsSpec, RowSummaryKind, SUMMARY_CAPABLE_TABLE_KINDS,
     SUMMARY_MODE_MATRIX, SUMMARY_SUBCOLUMN_MODES, SimpleLogisticSpec, SimulationMode, SimulationNoise, SplineLowessMethod, SplineLowessSpec,
+    StudyIntent,
     SubcolumnAggregation, SumOfSquaresType, SummaryModeMatrixRow, SummaryModeProcedure, SummaryModeRefusalReason, SummaryModeRowCells,
     SummaryModeSemantics, SummaryModeSupport, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, SurvivalPowerMethod, TheoreticalDistributionFamily,
     TheoreticalDistributionSpec, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, TwoProportionsMethod, WeightingScheme, WeightingSource,

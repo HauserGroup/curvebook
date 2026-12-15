@@ -50,6 +50,12 @@ pub(crate) struct AnalysisBaseSchema {
     p_value_format: Option<Value>,
     /// Opt-in significance stars (`*`/`ns`) on P-value cells and methods-report alpha/star legend (default `false`).
     show_significance_stars: Option<bool>,
+    /// Optional scientist-supplied experimental unit label (e.g. `"mouse"`, `"dish"`).
+    experimental_unit: Option<String>,
+    /// Optional scientist-supplied target estimand label (e.g. `"mean difference vs. control"`).
+    target_estimand: Option<String>,
+    /// Optional scientist-declared study intent (`pre_specified` or `exploratory`; unset by default).
+    study_intent: Option<String>,
     /// When true, commit the ResultSheet in ResultStatus::Failed instead of rolling back on solver/compute failure and surface the failure notice as a non-blocking warning.
     allow_failed: Option<bool>,
 }
@@ -280,6 +286,9 @@ pub(crate) fn exec_stats_pvalue_stack(ctx: &mut Ctx<'_>, parsed: StatsPvalueStac
         selected_data_sets: parsed.selected_data_sets,
         p_value_format: parsed.p_value_format,
         show_significance_stars: parsed.show_significance_stars,
+        experimental_unit: None,
+        target_estimand: None,
+        study_intent: None,
         create_graph: None,
         graph_sheet_id: None,
         allow_failed: extra.remove("allow_failed").and_then(|v| v.as_bool()),

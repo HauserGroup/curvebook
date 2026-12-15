@@ -459,6 +459,8 @@ pub struct StatsModalsEguiState {
     pub lin_plot_max_draft: String,
     pub lin_segments_draft: String,
     pub custom_title_draft: String,
+    pub experimental_unit_draft: String,
+    pub target_estimand_draft: String,
     pub desc_prev_normality_flags: Option<(bool, bool)>,
     pub numeric_field_errors: std::collections::BTreeMap<String, String>,
     pub(crate) dose_response_x_scale_cache: crate::egui_shell::fit_modal::DoseResponseXScaleCache,

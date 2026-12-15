@@ -1,6 +1,6 @@
 //! Shared Options and Diagnostics tabs for the statistical parameter modal.
 
-use curvebook_doc::AnalysisKind;
+use curvebook_doc::{AnalysisKind, StudyIntent};
 use curvebook_math::SafeClamp;
 use egui::Ui;
 
@@ -14,6 +14,7 @@ use super::super::helpers::render_pvalue_format_controls;
 
 pub(super) fn render_stat_options_tab(
     ui: &mut Ui,
+    state: &mut super::super::StatsModalsEguiState,
     spec: &curvebook_doc::AnalysisSpec,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
@@ -43,6 +44,9 @@ pub(super) fn render_stat_options_tab(
         "Control how p-values are rounded and formatted in result tables (e.g., 4 decimals, APA, NEJM).",
     );
     render_pvalue_format_controls(&mut form, spec.p_value_format, spec.show_significance_stars, intents);
+
+    form.ui.add_space(6.0);
+    render_optional_study_fields_section(&mut form, state, spec, intents);
 
     if let AnalysisKind::DescriptiveStats(d) = &spec.kind {
         let locale = form.tokens.locale;
@@ -79,6 +83,68 @@ pub(super) fn render_stat_options_tab(
             });
         }
     }
+}
+
+fn render_optional_study_fields_section(
+    form: &mut FormCtx<'_>,
+    state: &mut super::super::StatsModalsEguiState,
+    spec: &curvebook_doc::AnalysisSpec,
+    intents: &mut PendingUiIntents,
+) {
+    let locale = form.tokens.locale;
+    let section_label = tr(locale, "study_fields.section");
+    let has_any = spec.experimental_unit.is_some() || spec.target_estimand.is_some() || spec.study_intent.is_some();
+    let tokens = form.tokens;
+    let resp =
+        egui::CollapsingHeader::new(section_label).id_salt(("study_fields", state.open_generation)).default_open(has_any).show(form.ui, |ui| {
+            let mut inner = FormCtx::modal(ui, tokens, form.meta);
+            let before_unit = state.experimental_unit_draft.clone();
+            inner.modal_textbox_row(
+                intents,
+                crate::egui_shell::form_ctx::ModalTextboxSpec {
+                    widget_id: "edit.study.experimental_unit",
+                    label: tr(locale, "study_fields.experimental_unit.label"),
+                    hint: tr(locale, "study_fields.experimental_unit.hint"),
+                    width: 220.0,
+                },
+                &mut state.experimental_unit_draft,
+            );
+            if state.experimental_unit_draft != before_unit {
+                let next = if state.experimental_unit_draft.trim().is_empty() { None } else { Some(state.experimental_unit_draft.clone()) };
+                intents.push(UiIntent::StatParams(StatParamsIntent::SetExperimentalUnit { unit: next }));
+            }
+
+            let before_est = state.target_estimand_draft.clone();
+            inner.modal_textbox_row(
+                intents,
+                crate::egui_shell::form_ctx::ModalTextboxSpec {
+                    widget_id: "edit.study.target_estimand",
+                    label: tr(locale, "study_fields.target_estimand.label"),
+                    hint: tr(locale, "study_fields.target_estimand.hint"),
+                    width: 220.0,
+                },
+                &mut state.target_estimand_draft,
+            );
+            if state.target_estimand_draft != before_est {
+                let next = if state.target_estimand_draft.trim().is_empty() { None } else { Some(state.target_estimand_draft.clone()) };
+                intents.push(UiIntent::StatParams(StatParamsIntent::SetTargetEstimand { estimand: next }));
+            }
+
+            inner.ui.add_space(4.0);
+            inner.section_title_with_tooltip(tr(locale, "study_fields.intent.label"), tr(locale, "study_fields.intent.tooltip"));
+            if let Some(intent) = inner.radio_grid(
+                [
+                    RadioItem::new("edit.study.intent.unset", tr(locale, "study_fields.intent.unset"), None),
+                    RadioItem::new("edit.study.intent.prespecified", tr(locale, "study_fields.intent.prespecified"), Some(StudyIntent::PreSpecified)),
+                    RadioItem::new("edit.study.intent.exploratory", tr(locale, "study_fields.intent.exploratory"), Some(StudyIntent::Exploratory)),
+                ],
+                |&choice| spec.study_intent == choice,
+            ) {
+                intents.push(UiIntent::StatParams(StatParamsIntent::SetStudyIntent { intent }));
+            }
+            inner.ui.label(egui::RichText::new(tr(locale, "study_fields.intent.note")).small().color(tokens.text_muted));
+        });
+    form.record_modal(&resp.header_response, "edit.study.section", "disclosure", section_label, None, true);
 }
 
 pub(super) fn render_stat_diagnostics_tab(
