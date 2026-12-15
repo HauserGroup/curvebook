@@ -486,7 +486,7 @@ fn stdio_workflows_1_through_4_end_to_end_compact_and_accurate() -> Result<(), S
         json!({ "command_id": "stats.run", "params": { "sheet_id": "anova-1", "source_sheet_id": "col-1", "kind": "one_way_anova" } }),
     )?;
     assert_eq!(
-        mcp.call_ok("doc_inspect", json!({ "sheet_id": "anova-1", "include_cells": true, "tab_id": "anova-table" }))?.1["tabs"]
+        mcp.call_ok("doc_inspect", json!({ "sheet_id": "anova-1", "include_cells": true, "tab_id": "welch-anova" }))?.1["tabs"]
             .as_array()
             .map(Vec::len),
         Some(1)
