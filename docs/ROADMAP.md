@@ -176,12 +176,12 @@ Closes `SPD9` (`SP3.5`); `SP1.7`, `SP3.2`.
 - [ ] **Survival summaries:** median survival with its CI beside the hazard ratio.
 
 ### R33.14 Rounding that follows each estimate's uncertainty
-Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
+Owner: claimed: r33-2-effect-ci, 2026-12-15, branch feature/R33.14-se-driven-rounding · Status: in progress · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
 
 Closes `SPD1` (`SP1.6`).
 
-- [ ] **Spec first:** rewrite [`interface-design.md`](interface-design.md#6-micro-copy-and-labels) `I6.10` with the adaptive *P* schedule.
-- [ ] **Display rounding:** two significant digits on the SE, CI matching the estimate's decimals, three significant digits when no SE exists, applied in result and report formatters; storage, copy, and export keep full precision.
+- [x] **Spec first:** rewrite [`interface-design.md`](interface-design.md#6-micro-copy-and-labels) `I6.10` with the adaptive *P* schedule.
+- [x] **Display rounding:** two significant digits on the SE, CI matching the estimate's decimals, three significant digits when no SE exists, applied in result and report formatters; storage, copy, and export keep full precision.
 
 ### R33.15 Optional study fields: unit, estimand, and intent
 Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)

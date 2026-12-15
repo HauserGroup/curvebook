@@ -10,7 +10,7 @@ use crate::UiApp;
 use crate::egui_shell::Tokens;
 use crate::i18n::tr_or_fallback;
 
-use super::formatting::format_result_cell_semantic_localized;
+use super::formatting::format_result_cell_semantic_with_se;
 use super::state::{CachedResultTableLayout, ObservedNumericColWidths};
 
 #[derive(Clone, Copy)]
@@ -296,6 +296,7 @@ pub(super) fn compute_or_reuse_table_layout(
     max_ws.push(stub_max);
     natural_ws.push(natural_stub_w);
 
+    let se_ctx = curvebook_doc::ResultTabSeContext::from_tab(tab);
     for c_idx in 0..num_cols {
         let h_txt = tab.column_headers.get(c_idx).map_or("", String::as_str);
         let fallback_col = format!("Col {}", c_idx + 1);
@@ -306,7 +307,8 @@ pub(super) fn compute_or_reuse_table_layout(
         let mut max_numeric_w = observed_numeric_widths.as_ref().and_then(|o| o.col_floors.get(c_idx).copied()).unwrap_or(0.0);
         for &r_idx in &sample_rows {
             if let Some(cell) = tab.rows.get(r_idx).and_then(|row| row.get(c_idx)) {
-                let fmt = format_result_cell_semantic_localized(cell, p_fmt, is_survival_summary, sig_figs, locale);
+                let fmt =
+                    format_result_cell_semantic_with_se(cell, p_fmt, is_survival_summary, sig_figs, se_ctx.decimals_for_cell(r_idx, c_idx), locale);
                 if !fmt.text.is_empty() {
                     let f = if fmt.is_significant { &bold_num_font } else { &num_font };
                     let cell_w = measure_w(&fmt.text, f) + pad_chrome;

@@ -985,8 +985,13 @@ impl ResultSheet {
 
 impl_validated_sheet_deserialize!(ResultSheet, RawResultSheet);
 
-/// Re-exported canonical significant-digits formatter from [`curvebook_math`].
+mod rounding;
+
+/// Re-exported canonical significant-digits and SE-driven display formatters from [`curvebook_math`] and [`rounding`].
 pub use curvebook_math::format_significant_digits;
+pub use rounding::{
+    ResultTabSeContext, format_adaptive_p_value, format_ci_bounds_with_se, format_estimate_with_se, format_with_decimal_places, se_decimal_places,
+};
 
 #[cfg(test)]
 mod tests {
