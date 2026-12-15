@@ -15,11 +15,8 @@ use super::shared::{
     resolve_fresh_data_sheet_or_upstream, solid_stroke,
 };
 use crate::markers::MarkerSizingMode;
-use crate::scales::compute_segment_tick_values;
 use crate::scales::{LegendEntry, LegendPlacement, render_legend_with_placement};
-use crate::scene::{
-    ChartError, ChartScene, ChartWarning, Path2D, PlottedPointMeta, PointPt, PositionedText, RectPt, ScenePrimitive, SourceCellId, TextAnchor,
-};
+use crate::scene::{ChartError, ChartScene, ChartWarning, Path2D, PlottedPointMeta, PointPt, RectPt, ScenePrimitive, SourceCellId};
 use crate::xy::{SegmentedAxis, format_point_value};
 
 // ============================================================================
@@ -96,19 +93,18 @@ pub(super) fn compile_survival(
     let extra_bottom = if show_nar { 20.0 + (cohorts.len() as f64) * 13.0 } else { 0.0 };
     let (extra_left_pt, min_left_pt) = if show_nar {
         if legacy_v1 {
-            let max_cohort_lbl_w = cohorts
+            let max_w = cohorts
                 .iter()
                 .map(|c| measure_text_pt_with_typography(&RichText::plain(c.label.as_str()), 8.0, typography, None).width_pt + 10.0)
                 .fold(0.0_f64, f64::max);
-            ((max_cohort_lbl_w - 36.0).max(0.0), 0.0)
+            ((max_w - 36.0).max(0.0), 0.0)
         } else {
             let heading_w = measure_text_pt_with_typography(&parse_markup("<b>Number at risk</b>"), style.survival_nar_pt, typography, None).width_pt;
-            let max_cohort_w = cohorts
+            let max_w = cohorts
                 .iter()
                 .map(|c| measure_text_pt_with_typography(&RichText::plain(c.label.as_str()), style.survival_nar_pt, typography, None).width_pt)
-                .fold(0.0_f64, f64::max);
-            // Right-aligned at `r.x - 12.0`; reserve +24.0 pt total (12 pt gap + 12 pt left paper margin aligned with Y-axis title).
-            (0.0, heading_w.max(max_cohort_w) + 24.0)
+                .fold(heading_w, f64::max);
+            (0.0, max_w + 24.0)
         }
     } else {
         (0.0, 0.0)
@@ -171,7 +167,7 @@ pub(super) fn compile_survival(
     }
 
     if show_nar {
-        draw_number_at_risk_table(scene, r, &cohorts, &x_axis, &style);
+        draw_number_at_risk_table(scene, r, &cohorts, &x_axis, &style, typography);
     }
     let direct_placed = direct_candidates.len() == cohorts.len()
         && crate::scales::direct_labels::try_place_and_render_direct_labels(scene, &graph.spec, doc, info_id, &style, &direct_candidates, typography);
@@ -1165,72 +1161,7 @@ fn eval_km_at(steps: &[KmPointStep], t: f64, staircase: bool) -> f64 {
     current
 }
 
-fn draw_number_at_risk_table(scene: &mut ChartScene, r: RectPt, cohorts: &[KmCurveData], x_axis: &SegmentedAxis, style: &crate::ResolvedFigureStyle) {
-    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    let label_right_x = if legacy_v1 { r.x - 6.0 } else { r.x - 12.0 };
-    let top_y = r.bottom() + 40.0;
-    scene.primitives.push(ScenePrimitive::Text(PositionedText {
-        rich: parse_markup("<b>Number at risk</b>"),
-        anchor_pt: PointPt::new(label_right_x, top_y),
-        anchor: TextAnchor::End,
-        font_size_pt: style.survival_nar_pt,
-        rotation_deg: 0.0,
-        color: Rgba8::BLACK,
-    }));
+#[path = "survival_nar.rs"]
+mod survival_nar;
 
-    let mut dummy_warnings = Vec::new();
-    let mut tick_points = Vec::new();
-    for seg in &x_axis.segments {
-        let (majors, _) = compute_segment_tick_values(seg, None, false, &mut dummy_warnings);
-        for t_val in majors {
-            if let Some(x_pt) = seg.map_strict(t_val)
-                && x_pt >= r.x - 2.0
-                && x_pt <= r.right() + 2.0
-            {
-                tick_points.push((t_val, x_pt));
-            }
-        }
-    }
-
-    if !legacy_v1 {
-        for &(t_val, x_pt) in &tick_points {
-            scene.primitives.push(ScenePrimitive::Text(PositionedText {
-                rich: RichText::plain(format_point_value(t_val)),
-                anchor_pt: PointPt::new(x_pt, top_y),
-                anchor: TextAnchor::Middle,
-                font_size_pt: style.survival_nar_pt,
-                rotation_deg: 0.0,
-                color: Rgba8::rgb(70, 76, 84),
-            }));
-        }
-    }
-
-    for (idx, cohort) in cohorts.iter().enumerate() {
-        let row_y = top_y + 13.0 + (idx as f64) * 12.5;
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: RichText::plain(cohort.label.clone()),
-            anchor_pt: PointPt::new(label_right_x, row_y),
-            anchor: TextAnchor::End,
-            font_size_pt: style.survival_nar_pt,
-            rotation_deg: 0.0,
-            color: cohort.color,
-        }));
-        for &(t_val, x_pt) in &tick_points {
-            let n_risk = if !cohort.observations.is_empty() {
-                cohort.observations.iter().filter(|o| o.time >= t_val - 1e-9).count()
-            } else if t_val <= 1e-9 {
-                cohort.n_total
-            } else {
-                cohort.steps.iter().find(|s| s.time >= t_val - 1e-9).map_or(0, |s| s.n_at_risk_before)
-            };
-            scene.primitives.push(ScenePrimitive::Text(PositionedText {
-                rich: RichText::plain(format!("{n_risk}")),
-                anchor_pt: PointPt::new(x_pt, row_y),
-                anchor: TextAnchor::Middle,
-                font_size_pt: style.survival_nar_pt,
-                rotation_deg: 0.0,
-                color: Rgba8::rgb(25, 25, 25),
-            }));
-        }
-    }
-}
+use survival_nar::draw_number_at_risk_table;

@@ -141,13 +141,14 @@ pub(in crate::multivariate_layout) fn compile_parameter_correlation_heatmap(
         },
         typography,
     );
+    let extra_left_raw = label_metrics.max_row_lbl_w.max(label_metrics.col0_left_overhang_pt) + 8.0;
     let _ = update_plot_rect_for_labels(
         scene,
         &graph.spec,
         &[],
         PlotMarginConfig {
             extra_bottom_pt: (label_metrics.col_lbl_proj_h - 6.0).max(16.0).min(scene.height_pt * 0.35),
-            extra_left_pt: crate::clamp_f64_safe(label_metrics.max_row_lbl_w + 8.0, 14.0, 110.0),
+            extra_left_pt: crate::clamp_f64_safe(extra_left_raw, 14.0, 110.0),
             has_colorbar: true,
             suppress_y_axis_labels: true,
             ..PlotMarginConfig::default()
@@ -182,6 +183,7 @@ pub(in crate::multivariate_layout) fn compile_parameter_correlation_heatmap(
                 format_val: format_corr_tile_value,
             },
         },
+        typography,
     );
 
     let style = crate::resolve_figure_style(doc, &graph.spec);

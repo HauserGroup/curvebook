@@ -348,9 +348,21 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
 
     let x_bounds = forest_x_bounds(&entries, graph, ref_x, is_log);
 
+    let style = crate::resolve_figure_style(doc, &graph.spec);
     let ci_labels: Vec<String> = entries.iter().map(|e| format!("{:.2} [{:.2}, {:.2}]", e.estimate, e.lower, e.upper)).collect();
-    let max_ci_w = ci_labels.iter().map(|s| text_metrics(s, 7.5, typography).width_pt).fold(0.0_f64, f64::max);
-    let max_lbl_w = entries.iter().map(|e| text_metrics(&e.label, 8.0, typography).width_pt).fold(0.0_f64, f64::max);
+    let max_ci_w = ci_labels.iter().map(|s| text_metrics(s, style.dense_pt, typography).width_pt).fold(0.0_f64, f64::max);
+    let max_lbl_w = entries
+        .iter()
+        .map(|e| {
+            let mut rich = RichText::plain(&e.label);
+            if e.is_pooled {
+                for sp in &mut rich.spans {
+                    sp.weight = curvebook_text::SpanWeight::Bold;
+                }
+            }
+            curvebook_text::measure_text_pt_with_typography(&rich, style.forest_label_pt, typography, None).width_pt
+        })
+        .fold(0.0_f64, f64::max);
     let empty_cat_y: [(f64, String); 0] = [];
     let (x_axis, _, _) = layout_and_render_segmented_chrome(
         scene,
@@ -363,8 +375,12 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
             cat_x: None,
             cat_y: Some(&empty_cat_y),
             margins: PlotMarginConfig {
-                extra_left_pt: crate::clamp_f64_safe(max_lbl_w + 10.0, 32.0, 96.0),
-                extra_right_pt: if max_ci_w > 0.0 { crate::clamp_f64_safe(max_ci_w + 14.0, 56.0, 150.0) } else { 0.0 },
+                extra_left_pt: crate::clamp_f64_safe(max_lbl_w + 10.0, 32.0, crate::clamp_f64_safe(scene.width_pt * 0.38, 80.0, 160.0)),
+                extra_right_pt: if max_ci_w > 0.0 {
+                    crate::clamp_f64_safe(max_ci_w + 14.0, 56.0, crate::clamp_f64_safe(scene.width_pt * 0.36, 56.0, 150.0))
+                } else {
+                    0.0
+                },
                 has_legend: false,
                 suppress_y_axis_labels: true,
                 ..PlotMarginConfig::default()
@@ -380,13 +396,27 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
         emit_vertical_ref_line(scene, &x_axis, ref_x, solid_stroke(Rgba8::rgb(120, 126, 134), 1.0, LineDashStyle::Dashed));
     }
 
-    let style = crate::resolve_figure_style(doc, &graph.spec);
     let row_h = r.height / (entries.len() as f64);
     let primary_col = graph.spec.palette.color_at(0);
     let pooled_col = graph.spec.palette.color_at(1);
+    let avail_left_w = (r.x - 6.0 - 2.0).max(8.0);
+    let avail_right_w = (scene.width_pt - 2.0 - (r.right() + 6.0)).max(8.0);
     for (idx, (entry, ci_text)) in entries.iter().zip(ci_labels.iter()).enumerate() {
         let cy = r.y + ((idx as f64) + 0.5) * row_h;
-        let mut label_rich = RichText::plain(&entry.label);
+        let mut raw_rich = RichText::plain(&entry.label);
+        if entry.is_pooled {
+            for sp in &mut raw_rich.spans {
+                sp.weight = curvebook_text::SpanWeight::Bold;
+            }
+        }
+        let raw_lbl_w = curvebook_text::measure_text_pt_with_typography(&raw_rich, style.forest_label_pt, typography, None).width_pt;
+        let lbl_font_pt = if raw_lbl_w > avail_left_w && raw_lbl_w > 0.0 {
+            crate::clamp_f64_safe(style.forest_label_pt * (avail_left_w / raw_lbl_w), 5.0, style.forest_label_pt)
+        } else {
+            style.forest_label_pt
+        };
+        let fitted_label = fit_forest_text(&entry.label, entry.is_pooled, avail_left_w, lbl_font_pt, typography);
+        let mut label_rich = RichText::plain(&fitted_label);
         if entry.is_pooled {
             for sp in &mut label_rich.spans {
                 sp.weight = curvebook_text::SpanWeight::Bold;
@@ -396,16 +426,23 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
             rich: label_rich,
             anchor_pt: PointPt::new(r.x - 6.0, cy + 3.0),
             anchor: TextAnchor::End,
-            font_size_pt: style.forest_label_pt,
+            font_size_pt: lbl_font_pt,
             rotation_deg: 0.0,
             color: Rgba8::BLACK,
         }));
 
+        let ci_raw_w = text_metrics(ci_text, style.dense_pt, typography).width_pt;
+        let ci_font_pt = if ci_raw_w > avail_right_w && ci_raw_w > 0.0 {
+            crate::clamp_f64_safe(style.dense_pt * (avail_right_w / ci_raw_w), 4.5, style.dense_pt)
+        } else {
+            style.dense_pt
+        };
+        let fitted_ci = fit_forest_text(ci_text, false, avail_right_w, ci_font_pt, typography);
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: RichText::plain(ci_text.clone()),
+            rich: RichText::plain(fitted_ci),
             anchor_pt: PointPt::new(r.right() + 6.0, cy + 3.0),
             anchor: TextAnchor::Start,
-            font_size_pt: style.dense_pt,
+            font_size_pt: ci_font_pt,
             rotation_deg: 0.0,
             color: Rgba8::rgb(35, 35, 35),
         }));
@@ -842,6 +879,33 @@ fn compute_pooled_forest_entry(
     Some(ForestEntry { label: String::from("Pooled (FE)"), estimate: est, lower: lo, upper: hi, is_pooled: true })
 }
 
+fn fit_forest_text(label: &str, bold: bool, max_w: f64, font_pt: f64, typography: &curvebook_text::ExportTypography) -> String {
+    let measure = |s: &str| {
+        let mut rich = RichText::plain(s);
+        if bold {
+            for sp in &mut rich.spans {
+                sp.weight = curvebook_text::SpanWeight::Bold;
+            }
+        }
+        curvebook_text::measure_text_pt_with_typography(&rich, font_pt, typography, None).width_pt
+    };
+    if measure(label) <= max_w {
+        return label.to_owned();
+    }
+    let chars: Vec<char> = label.chars().collect();
+    let (mut lo, mut hi) = (0_usize, chars.len());
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        let cand: String = chars.iter().take(mid).copied().chain(std::iter::once('…')).collect();
+        if measure(&cand) <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    if lo == 0 { String::from("…") } else { chars.into_iter().take(lo).chain(std::iter::once('…')).collect() }
+}
+
 #[cfg(test)]
 mod tests {
     use curvebook_math::ConfidenceLevel;
@@ -889,5 +953,43 @@ mod tests {
             "forest_pooled_fixed_effect_ratio",
             &[("estimate", pooled_or.estimate.into()), ("lower", pooled_or.lower.into()), ("upper", pooled_or.upper.into())],
         );
+    }
+
+    #[test]
+    fn forest_plot_narrow_canvas_fits_study_labels_and_ci_text() {
+        use curvebook_doc::{
+            Cell, DataSheet, DiagnosticPlotKind, GraphKind, GraphSheet, GroupedTable, ProjectDocument, SheetId, SizePt, SubcolumnMode, TableArchetype,
+        };
+        use curvebook_text::{ExportTypography, measure_text_pt_with_typography};
+
+        use crate::{ScenePrimitive, TextAnchor, compile_graph};
+
+        let mut grp = GroupedTable::new(SubcolumnMode::UpperLowerLimits, 1, 2).expect("grp");
+        grp.row_titles = vec!["Very Long Multicenter Randomized Trial Study 1".into(), "Very Long Multicenter Randomized Trial Study 2".into()];
+        grp.data_sets[0].cells[0] = vec![Cell::number(1.45), Cell::number(1.12), Cell::number(1.88)];
+        grp.data_sets[0].cells[1] = vec![Cell::number(1.62), Cell::number(1.20), Cell::number(2.19)];
+        let ds = DataSheet::new(SheetId::new("fe-narrow"), "FeNarrow", TableArchetype::Grouped(grp)).expect("ds");
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds.clone()).expect("add ds");
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-fe-narrow"), &ds).expect("gs");
+        gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot);
+        gs.spec.forest_show_pooled_diamond = true;
+        gs.spec.canvas_size_pt = SizePt { width: 220.0, height: 180.0 };
+        let scene = compile_graph(&gs, &doc).expect("compile");
+        let typo = ExportTypography::default();
+        for p in &scene.primitives {
+            if let ScenePrimitive::Text(t) = p
+                && t.rotation_deg == 0.0
+                && t.anchor_pt.y >= scene.plot_rect_pt.y
+                && t.anchor_pt.y <= scene.plot_rect_pt.bottom()
+            {
+                let w = measure_text_pt_with_typography(&t.rich, t.font_size_pt, &typo, None).width_pt;
+                match t.anchor {
+                    TextAnchor::End => assert!(t.anchor_pt.x - w >= -0.5, "forest label '{}' clipped left", t.rich.plain_text()),
+                    TextAnchor::Start => assert!(t.anchor_pt.x + w <= scene.width_pt + 0.5, "forest CI '{}' clipped right", t.rich.plain_text()),
+                    TextAnchor::Middle => {}
+                }
+            }
+        }
     }
 }

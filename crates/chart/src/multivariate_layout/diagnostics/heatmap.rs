@@ -147,13 +147,14 @@ pub(in crate::multivariate_layout) fn compile_heatmap(
     let cue_extra = if has_dendro && hm.clustering_cue.is_some() { 13.0 } else { 0.0 };
     let desired_bottom_extra =
         (label_metrics.col_lbl_proj_h + cue_extra - 10.0).max(if has_dendro && hm.clustering_cue.is_some() { 26.0 } else { 18.0 });
+    let extra_left_raw = label_metrics.max_row_lbl_w.max(label_metrics.col0_left_overhang_pt) + if has_dendro { 34.0 } else { 8.0 };
     let _ = update_plot_rect_for_labels(
         scene,
         &graph.spec,
         &[],
         PlotMarginConfig {
             extra_bottom_pt: desired_bottom_extra.min(scene.height_pt * 0.35),
-            extra_left_pt: crate::clamp_f64_safe(label_metrics.max_row_lbl_w + if has_dendro { 34.0 } else { 8.0 }, 12.0, 90.0),
+            extra_left_pt: crate::clamp_f64_safe(extra_left_raw, 12.0, 90.0),
             has_colorbar: true,
             suppress_y_axis_labels: true,
             ..PlotMarginConfig::default()
@@ -188,6 +189,7 @@ pub(in crate::multivariate_layout) fn compile_heatmap(
                 format_val: crate::scales::format_scalar_clean,
             },
         },
+        typography,
     );
 
     let style = crate::resolve_figure_style(doc, &graph.spec);

@@ -292,10 +292,21 @@ fn emit_bubble_markers_and_labels(scene: &mut ChartScene, mapped_points: &[(f64,
         });
         if let Some(lbl) = &pt.label {
             if ctx.style.profile == curvebook_doc::FigureStyleProfile::LegacyV1 {
+                let lbl_w =
+                    curvebook_text::measure_text_pt_with_typography(&curvebook_text::RichText::plain(lbl), ctx.style.dense_pt, ctx.typography, None)
+                        .width_pt;
+                let (min_x, max_x) = (2.0_f64, (scene.width_pt - 2.0).max(2.0));
+                let (ax, anchor) = if px + radius + 2.5 + lbl_w <= max_x {
+                    ((px + radius + 2.5).max(min_x), TextAnchor::Start)
+                } else if px - radius - 2.5 - lbl_w >= min_x {
+                    ((px - radius - 2.5).min(max_x), TextAnchor::End)
+                } else {
+                    (crate::clamp_f64_safe(px + radius + 2.5, min_x, (max_x - lbl_w).max(min_x)), TextAnchor::Start)
+                };
                 scene.primitives.push(ScenePrimitive::Text(PositionedText {
                     rich: curvebook_text::RichText::plain(lbl),
-                    anchor_pt: PointPt::new((px + radius + 2.5).min(r.right() - 4.0), py - radius * 0.2),
-                    anchor: TextAnchor::Start,
+                    anchor_pt: PointPt::new(ax, py - radius * 0.2),
+                    anchor,
                     font_size_pt: ctx.style.dense_pt,
                     rotation_deg: 0.0,
                     color: Rgba8::rgb(30, 30, 30),
@@ -367,9 +378,16 @@ fn emit_bubble_guides(scene: &mut ChartScene, ctx: &BubbleGuidesCtx<'_>) {
         } else {
             r.y + 4.0
         };
-        let guide_w = (scene.width_pt - guide_x - 4.0).max(40.0);
-        let guide_h = (r.bottom() - guide_y).max(24.0);
-        draw_bubble_size_guide(scene, scale, title, RectPt::new(guide_x, guide_y, guide_w, guide_h), ctx.style);
+        let guide_y = guide_y.min((scene.height_pt - 26.0).max(2.0));
+        let avail_w = (scene.width_pt - guide_x - 4.0).max(0.0);
+        let (gx, gw) = if avail_w >= 24.0 {
+            (guide_x, avail_w)
+        } else {
+            let w = 40.0_f64.min((scene.width_pt - 8.0).max(8.0));
+            ((scene.width_pt - 4.0 - w).max(2.0), w)
+        };
+        let guide_h = (r.bottom().min(scene.height_pt - 2.0) - guide_y).max(16.0).min((scene.height_pt - 2.0 - guide_y).max(4.0));
+        draw_bubble_size_guide(scene, scale, title, RectPt::new(gx, guide_y, gw, guide_h), ctx.style);
     }
 }
 
@@ -417,7 +435,7 @@ fn compile_bubble_scatter(
     let has_cat_legend = !legend_labels.is_empty();
     let legend_box_width_pt = crate::scales::auto_legend_box_width_pt(&graph.spec.legend, legend_labels, doc, info_id, typography);
     let size_guide_extra_right = match &bubble_scale {
-        Some((scale, title)) if !has_cat_legend && !has_colorbar => bubble_size_guide_width_pt(scale, title),
+        Some((scale, title)) if !has_cat_legend || has_colorbar => bubble_size_guide_width_pt(scale, title),
         Some((scale, title)) => bubble_size_guide_width_pt(scale, title).max(0.0) * 0.4,
         None => 0.0,
     };

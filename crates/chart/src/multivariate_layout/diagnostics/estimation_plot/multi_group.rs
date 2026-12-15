@@ -265,9 +265,12 @@ fn compile_cumming_horizontal(
     frame_cfg.spec.x_axis.title = raw_y_title.to_owned();
     let _ = update_plot_rect_for_labels(scene, &frame_cfg.spec, &data.cat_coords, PlotMarginConfig::default(), typography);
     let union_r = scene.plot_rect_pt;
-    let gap_pt = 16.0_f64;
-    let raw_w = ((union_r.width - gap_pt) * 0.57).max(40.0);
-    let eff_w = (union_r.width - gap_pt - raw_w).max(36.0);
+    let gap_pt = 16.0_f64.min((union_r.width * 0.16).max(2.0));
+    let usable_w = (union_r.width - gap_pt).max(2.0);
+    let min_raw = 40.0_f64.min(usable_w * 0.57);
+    let min_eff = 36.0_f64.min(usable_w * 0.43);
+    let raw_w = (usable_w * 0.57).clamp_or_lo(min_raw, (usable_w - min_eff).max(min_raw));
+    let eff_w = (usable_w - raw_w).max(1.0);
     let raw_rect = RectPt::new(union_r.x, union_r.y, raw_w, union_r.height);
     let eff_rect = RectPt::new(raw_rect.right() + gap_pt, union_r.y, eff_w, union_r.height);
 
@@ -384,9 +387,12 @@ pub(super) fn compile_cumming_estimation(
     let _ = update_plot_rect_for_labels(scene, &preview_spec, &y_preview_ticks, PlotMarginConfig::default(), typography);
     let union_r = scene.plot_rect_pt;
 
-    let panel_gap = 16.0_f64;
-    let raw_h = ((union_r.height - panel_gap) * 0.56).max(36.0);
-    let eff_h = (union_r.height - panel_gap - raw_h).max(32.0);
+    let panel_gap = 16.0_f64.min((union_r.height * 0.16).max(2.0));
+    let usable_h = (union_r.height - panel_gap).max(2.0);
+    let min_raw = 36.0_f64.min(usable_h * 0.56);
+    let min_eff = 32.0_f64.min(usable_h * 0.44);
+    let raw_h = (usable_h * 0.56).clamp_or_lo(min_raw, (usable_h - min_eff).max(min_raw));
+    let eff_h = (usable_h - raw_h).max(1.0);
     let raw_rect = RectPt::new(union_r.x, union_r.y, union_r.width, raw_h);
     let eff_rect = RectPt::new(union_r.x, raw_rect.bottom() + panel_gap, union_r.width, eff_h);
 
@@ -967,4 +973,41 @@ fn extract_cumming_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mu
         x_bounds,
         cat_coords,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{
+        CartesianOrientation, Cell, ColumnDesignHint, ColumnTable, DataSheet, DiagnosticPlotKind, GraphKind, GraphSheet, ProjectDocument, SheetId,
+        SizePt, TableArchetype,
+    };
+
+    use crate::compile_graph;
+
+    #[test]
+    fn multi_group_estimation_scales_panels_on_narrow_and_short_canvases() {
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).expect("col");
+        for (c, vals) in [[1.0, 2.0, 1.5, 2.5], [3.0, 4.0, 3.5, 4.5], [5.0, 6.0, 5.5, 6.5]].into_iter().enumerate() {
+            col.data_sets[c].title = format!("G{c}");
+            for (r, v) in vals.into_iter().enumerate() {
+                col.data_sets[c].cells[r][0] = Cell::number(v);
+            }
+        }
+        let ds = DataSheet::new(SheetId::new("est-mg"), "EstMg", TableArchetype::Column(col)).expect("ds");
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds.clone()).expect("add ds");
+
+        for (orientation, size) in [
+            (CartesianOrientation::Horizontal, SizePt { width: 140.0, height: 150.0 }),
+            (CartesianOrientation::Vertical, SizePt { width: 220.0, height: 120.0 }),
+        ] {
+            let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-est-mg"), &ds).expect("gs");
+            gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+            gs.spec.orientation = orientation;
+            gs.spec.canvas_size_pt = size;
+            let scene = compile_graph(&gs, &doc).expect("compile");
+            assert!(scene.plot_rect_pt.right() <= scene.width_pt + 0.5, "eff_rect right overflow for {orientation:?}");
+            assert!(scene.plot_rect_pt.bottom() <= scene.height_pt + 0.5, "eff_rect bottom overflow for {orientation:?}");
+        }
+    }
 }

@@ -460,6 +460,10 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
     emit_horizontal_ref_line(scene, &y_axis, 0.0, origin_stroke);
 
     // 2. Observation score scatter markers.
+    let style = crate::resolve_figure_style(doc, &graph.spec);
+    let min_x = 2.0_f64;
+    let max_x = (scene.width_pt - 2.0).max(min_x);
+    let max_y = (scene.height_pt - 2.0).max(2.0);
     let ungrouped_color = Rgba8::rgb(125, 132, 144);
     let show_obs_labels = data.scores.len() <= 28;
     for sc in &data.scores {
@@ -474,12 +478,23 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
         let marker = diag_circle_marker(&graph.spec, col, 5.2, 0.6);
         let center = PointPt::new(px, py);
         emit_marker(&mut scene.primitives, center, &marker, Some(r));
-        let style = crate::resolve_figure_style(doc, &graph.spec);
         if show_obs_labels {
+            let lbl_w =
+                curvebook_text::measure_text_pt_with_typography(&RichText::plain(&sc.label), style.pca_obs_label_pt, typography, None).width_pt;
+            let (lbl_x, anchor) = if px + 4.0 + lbl_w <= max_x {
+                ((px + 4.0).max(min_x), TextAnchor::Start)
+            } else if px - 4.0 - lbl_w >= min_x {
+                ((px - 4.0).min(max_x), TextAnchor::End)
+            } else {
+                (crate::clamp_f64_safe(px + 4.0, min_x, (max_x - lbl_w).max(min_x)), TextAnchor::Start)
+            };
+            let y_lo = (r.y + style.pca_obs_label_pt).min(max_y);
+            let y_hi = (r.bottom() - 2.0).min(max_y).max(y_lo);
+            let lbl_y = crate::clamp_f64_safe(py - 3.5, y_lo, y_hi);
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
                 rich: RichText::plain(sc.label.clone()),
-                anchor_pt: PointPt::new((px + 4.0).min(r.right() - 4.0), (py - 3.5).max(r.y + 8.0)),
-                anchor: TextAnchor::Start,
+                anchor_pt: PointPt::new(lbl_x, lbl_y),
+                anchor,
                 font_size_pt: style.pca_obs_label_pt,
                 rotation_deg: 0.0,
                 color: Rgba8::rgb(70, 76, 86),
@@ -495,7 +510,6 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
     }
 
     // 3. Scaled variable loading vectors (shared F2.12 arrow routine + variable labels).
-    let style = crate::resolve_figure_style(doc, &graph.spec);
     let arrow_color = Rgba8::rgb(204, 51, 51);
     if let (Some((_, ox)), Some((_, oy))) = (x_axis.map_value(0.0), y_axis.map_value(0.0)) {
         let origin = PointPt::new(ox, oy);
@@ -513,15 +527,35 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
                 crate::scales::draw_arrow(&mut scene.primitives, origin, tip, arrow_color, style.arrow_pt, LineDashStyle::Solid, Some(r));
                 let ux = dx / len;
                 let uy = dy / len;
-                let lbl_x = crate::clamp_f64_safe(tx + ux * 5.0, r.x + 12.0, r.right() - 12.0);
-                let lbl_y = crate::clamp_f64_safe(ty + uy * 5.0, r.y + 10.0, r.bottom() - 4.0);
-                let anchor = if ux > 0.25 {
-                    TextAnchor::Start
+                let lbl_w =
+                    curvebook_text::measure_text_pt_with_typography(&RichText::plain(&load.label), style.pca_loading_label_pt, typography, None)
+                        .width_pt;
+                let raw_x = tx + ux * 5.0;
+                let (lbl_x, anchor) = if ux > 0.25 {
+                    if raw_x + lbl_w <= max_x {
+                        (raw_x.max(min_x), TextAnchor::Start)
+                    } else if tx - 5.0 - lbl_w >= min_x {
+                        ((tx - 5.0).min(max_x), TextAnchor::End)
+                    } else {
+                        (crate::clamp_f64_safe(raw_x, min_x, (max_x - lbl_w).max(min_x)), TextAnchor::Start)
+                    }
                 } else if ux < -0.25 {
-                    TextAnchor::End
+                    if raw_x - lbl_w >= min_x {
+                        (raw_x.min(max_x), TextAnchor::End)
+                    } else if tx + 5.0 + lbl_w <= max_x {
+                        ((tx + 5.0).max(min_x), TextAnchor::Start)
+                    } else {
+                        (crate::clamp_f64_safe(raw_x, (min_x + lbl_w).min(max_x), max_x), TextAnchor::End)
+                    }
                 } else {
-                    TextAnchor::Middle
+                    let half = 0.5 * lbl_w;
+                    let lo = (min_x + half).min(max_x);
+                    let hi = (max_x - half).max(lo);
+                    (crate::clamp_f64_safe(raw_x, lo, hi), TextAnchor::Middle)
                 };
+                let y_lo = (r.y + style.pca_loading_label_pt).min(max_y);
+                let y_hi = (r.bottom() - 4.0).min(max_y).max(y_lo);
+                let lbl_y = crate::clamp_f64_safe(ty + uy * 5.0, y_lo, y_hi);
                 scene.primitives.push(ScenePrimitive::Text(PositionedText {
                     rich: RichText::plain(load.label.clone()),
                     anchor_pt: PointPt::new(lbl_x, lbl_y),
@@ -551,22 +585,102 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
         if has_ungrouped {
             legend_entries.push((ungrouped_color, String::from("Ungrouped")));
         }
-        let mut ly = r.y + 10.0;
-        let lx = r.right() - 6.0;
+        let lx = (r.right() - 6.0).min(max_x - 2.0);
+        let text_right_x = lx - 10.0;
+        let max_lbl_w = (text_right_x - (r.x + 2.0).max(min_x)).max(12.0);
+        let avail_h = (r.bottom().min(max_y) - (r.y + 8.0)).max(6.0);
+        let step_y =
+            if legend_entries.len() > 1 { crate::clamp_f64_safe((avail_h - 4.0) / ((legend_entries.len() - 1) as f64), 6.5, 11.0) } else { 11.0 };
+        let leg_font_pt = crate::clamp_f64_safe(style.legend_pt * (step_y / 11.0), 5.0, style.legend_pt);
+        let mut ly = (r.y + 10.0).min(r.bottom().min(max_y) - 2.0);
         for (col, gname) in legend_entries {
+            if ly > r.bottom().min(max_y) - 1.5 {
+                break;
+            }
+            let fitted = truncate_biplot_label(&gname, max_lbl_w, leg_font_pt, typography);
             let m = diag_circle_marker(&graph.spec, col, 4.6, 0.5);
             emit_marker(&mut scene.primitives, PointPt::new(lx - 4.0, ly - 2.5), &m, Some(r));
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
-                rich: RichText::plain(gname),
-                anchor_pt: PointPt::new(lx - 10.0, ly),
+                rich: RichText::plain(fitted),
+                anchor_pt: PointPt::new(text_right_x, ly),
                 anchor: TextAnchor::End,
-                font_size_pt: style.legend_pt,
+                font_size_pt: leg_font_pt,
                 rotation_deg: 0.0,
                 color: Rgba8::rgb(45, 50, 60),
             }));
-            ly += 11.0;
+            ly += step_y;
         }
     }
 
     Ok(())
+}
+
+fn truncate_biplot_label(label: &str, max_w: f64, font_pt: f64, typography: &curvebook_text::ExportTypography) -> String {
+    if curvebook_text::measure_text_pt_with_typography(&RichText::plain(label), font_pt, typography, None).width_pt <= max_w {
+        return label.to_owned();
+    }
+    let chars: Vec<char> = label.chars().collect();
+    let (mut lo, mut hi) = (0_usize, chars.len());
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        let cand: String = chars.iter().take(mid).copied().chain(std::iter::once('…')).collect();
+        if curvebook_text::measure_text_pt_with_typography(&RichText::plain(&cand), font_pt, typography, None).width_pt <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    if lo == 0 { String::from("…") } else { chars.into_iter().take(lo).chain(std::iter::once('…')).collect() }
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{
+        Cell, DataSheet, DiagnosticPlotKind, GraphKind, GraphSheet, MultipleVariablesTable, ProjectDocument, SheetId, SizePt, TableArchetype,
+        VariableRole,
+    };
+    use curvebook_text::{ExportTypography, measure_text_pt_with_typography};
+
+    use crate::{ScenePrimitive, TextAnchor, compile_graph};
+
+    #[test]
+    fn pca_biplot_labels_and_legend_stay_within_canvas() {
+        let mut mv = MultipleVariablesTable::new(4, 9).expect("mv");
+        mv.variables[0].title = "Very Long Biomarker Expression Feature One".into();
+        mv.variables[1].title = "Very Long Biomarker Expression Feature Two".into();
+        mv.variables[2].title = "Very Long Biomarker Expression Feature Three".into();
+        mv.variables[3].title = "Group".into();
+        mv.variables[3].role = VariableRole::Categorical;
+        for r in 0..9 {
+            mv.row_titles[r] = format!("LongObservationSampleName_{r:02}");
+            mv.variables[0].cells[r] = Cell::number((r as f64) * 1.3 - 4.0);
+            mv.variables[1].cells[r] = Cell::number(((r * 3) % 7) as f64 - 2.5);
+            mv.variables[2].cells[r] = Cell::number(10.0 - (r as f64) * 0.9);
+            mv.variables[3].cells[r] = Cell::text(format!("LongCohortGroup_{r}"));
+        }
+        let ds = DataSheet::new(SheetId::new("mv-pca"), "MvPca", TableArchetype::MultipleVariables(mv)).expect("ds");
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds.clone()).expect("add ds");
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-pca"), &ds).expect("gs");
+        gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::PcaBiplot);
+        gs.spec.canvas_size_pt = SizePt { width: 220.0, height: 150.0 };
+        let scene = compile_graph(&gs, &doc).expect("compile");
+        let typo = ExportTypography::default();
+        for p in &scene.primitives {
+            if let ScenePrimitive::Text(t) = p
+                && t.rotation_deg == 0.0
+                && t.anchor_pt.y >= scene.plot_rect_pt.y
+                && t.anchor_pt.y <= scene.plot_rect_pt.bottom()
+            {
+                let w = measure_text_pt_with_typography(&t.rich, t.font_size_pt, &typo, None).width_pt;
+                let (x0, x1) = match t.anchor {
+                    TextAnchor::Start => (t.anchor_pt.x, t.anchor_pt.x + w),
+                    TextAnchor::Middle => (t.anchor_pt.x - 0.5 * w, t.anchor_pt.x + 0.5 * w),
+                    TextAnchor::End => (t.anchor_pt.x - w, t.anchor_pt.x),
+                };
+                assert!(x0 >= -0.5, "biplot label '{}' clipped left: x0={x0}", t.rich.plain_text());
+                assert!(x1 <= scene.width_pt + 0.5, "biplot label '{}' clipped right: x1={x1} > {}", t.rich.plain_text(), scene.width_pt);
+            }
+        }
+    }
 }
