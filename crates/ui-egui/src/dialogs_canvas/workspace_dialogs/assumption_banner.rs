@@ -47,10 +47,9 @@ pub(crate) fn sanitize_diagnostics_only_text_for_shortcut(item: &ChecklistItem, 
     let raw = item.explanation.trim();
     if raw.is_empty() {
         let status_label = match item.status {
-            curvebook_doc::ChecklistStatus::Pass => "Pass",
+            curvebook_doc::ChecklistStatus::Pass | curvebook_doc::ChecklistStatus::Info => "Info",
             curvebook_doc::ChecklistStatus::Warn => "Warning",
             curvebook_doc::ChecklistStatus::Violated => "Violated",
-            curvebook_doc::ChecklistStatus::Info => "Info",
         };
         return format!("Diagnostic status for {} ({status_label}); inspect the Diagnostics tab on this result sheet.", item.assumption);
     }
@@ -84,8 +83,7 @@ pub(crate) fn sanitize_diagnostics_only_text_for_shortcut(item: &ChecklistItem, 
             match item.status {
                 ChecklistStatus::Violated => "violation",
                 ChecklistStatus::Warn => "caution",
-                ChecklistStatus::Info => "an inconclusive or small-sample limitation",
-                ChecklistStatus::Pass => "pass",
+                ChecklistStatus::Info | ChecklistStatus::Pass => "an inconclusive or small-sample limitation",
             },
             metric_part
         );
@@ -176,7 +174,7 @@ impl AssumptionDiagnosticBanner {
             ChecklistStatus::Violated => "assumption violated",
             ChecklistStatus::Warn => "assumption warning",
             ChecklistStatus::Info => "inconclusive / sample-size limitation",
-            ChecklistStatus::Pass => "checked",
+            ChecklistStatus::Pass => "informational",
         };
         let summary = if flagged_items.len() > 1 {
             format!("{} ({status_label}; {} checks flagged)", flagged.assumption, flagged_items.len())

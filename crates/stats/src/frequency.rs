@@ -855,7 +855,7 @@ pub fn run_frequency_distribution_analysis(
     } else {
         res.checklist.push(checklist_item(
             "Binning rule",
-            ChecklistStatus::Pass,
+            ChecklistStatus::Info,
             Some(format!("{rule_desc}: {k} bins, width = {:.4}", dist.bin_width)),
             format!("Partitioned {} series into {k} uniform bins ({}).", dist.series.len(), fd.output_mode.label()),
         ));

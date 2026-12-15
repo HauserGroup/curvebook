@@ -139,7 +139,7 @@ fn run_correlation_matrix_branch(
     let min_n = res.n_matrix.iter().flat_map(|r| r.iter()).copied().min().unwrap_or(0);
     out.checklist.push(checklist_item(
         "Pairwise sample sizes & multiplicity",
-        if min_n >= 10 && undefined_pairs == 0 { ChecklistStatus::Pass } else { ChecklistStatus::Warn },
+        if min_n >= 10 && undefined_pairs == 0 { ChecklistStatus::Info } else { ChecklistStatus::Warn },
         Some(format!("min pairwise n = {min_n}, {} variables, {undefined_pairs} undefined pair(s)", res.labels.len())),
         if undefined_pairs > 0 {
             "Defined upper-triangle P values are adjusted via Benjamini-Hochberg; undefined pairs (< 3 complete pairs or zero variance) were excluded from the FDR family."
@@ -466,7 +466,7 @@ fn run_multivariate_analysis_inner(
 
             out.checklist.push(checklist_item(
                 "Cluster separation quality & cophenetic fit",
-                if km.mean_silhouette >= 0.25 { ChecklistStatus::Pass } else { ChecklistStatus::Info },
+                ChecklistStatus::Info,
                 Some(format!(
                     "k = {}, silhouette = {:.3}, WCSS = {:.2}, cophenetic r = {}",
                     km.k,
@@ -698,10 +698,8 @@ fn populate_mi_result_sheet(out: &mut ResultSheet, res: &MultipleImputationResul
         .chain(res.pooled_regression.iter().flatten().map(|e| e.fmi))
         .filter(|v| v.is_finite())
         .fold(0.0_f64, f64::max);
-    let adequacy_status = if res.total_missing == 0 {
+    let adequacy_status = if res.total_missing == 0 || (res.m as f64) + 1.0e-9 >= (100.0 * max_fmi).ceil().min(50.0) || max_fmi <= 0.25 {
         ChecklistStatus::Info
-    } else if (res.m as f64) + 1.0e-9 >= (100.0 * max_fmi).ceil().min(50.0) || max_fmi <= 0.25 {
-        ChecklistStatus::Pass
     } else {
         ChecklistStatus::Warn
     };

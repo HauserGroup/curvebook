@@ -211,7 +211,7 @@ pub fn run_nested_analysis(sheet: &DataSheet, spec: &AnalysisSpec, nested_spec: 
     };
     out.checklist.push(checklist_item(
         "Biological vs. technical nesting",
-        if res.icc_subclusters > 0.05 { ChecklistStatus::Pass } else { ChecklistStatus::Info },
+        ChecklistStatus::Info,
         Some(format!("ICC = {:.3}, {df_lbl} df = {:.2}", res.icc_subclusters, active_df2)),
         "Nested REML prevents pseudoreplication by separating biological-unit variance from technical replicate variance.",
     ));

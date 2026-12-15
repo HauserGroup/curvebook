@@ -715,7 +715,7 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
 
     out.checklist.push(checklist_item(
         "ROC discrimination direction",
-        if res.auc >= 0.5 { ChecklistStatus::Pass } else { ChecklistStatus::Warn },
+        if res.auc >= 0.5 { ChecklistStatus::Info } else { ChecklistStatus::Warn },
         Some(format!("AUC = {:.4} ({} controls, {} cases)", res.auc, res.n_controls, res.n_cases)),
         if res.auc >= 0.5 {
             match roc_spec.ci_method {

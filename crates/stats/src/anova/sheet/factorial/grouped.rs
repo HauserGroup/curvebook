@@ -191,7 +191,7 @@ pub(in crate::anova) fn push_rm_sphericity_outputs(
     if !summary_parts.is_empty() {
         out.checklist.push(checklist_item(
             "Sphericity (RM two-way)",
-            if worst_gg < 0.75 { ChecklistStatus::Warn } else { ChecklistStatus::Pass },
+            if worst_gg < 0.75 { ChecklistStatus::Warn } else { ChecklistStatus::Info },
             Some(summary_parts.join("; ")),
             "Greenhouse-Geisser and Huynh-Feldt epsilons summarize covariance sphericity across within-subject factors.",
         ));
@@ -346,7 +346,7 @@ pub(super) fn push_rm_three_way_sphericity_outputs(
     if !summary_parts.is_empty() {
         out.checklist.push(checklist_item(
             "Sphericity (RM three-way)",
-            if worst_gg < 0.75 { ChecklistStatus::Warn } else { ChecklistStatus::Pass },
+            if worst_gg < 0.75 { ChecklistStatus::Warn } else { ChecklistStatus::Info },
             Some(summary_parts.join("; ")),
             "Greenhouse-Geisser and Huynh-Feldt (Lecoutre 1991) epsilons summarize covariance sphericity across within-subject strata.",
         ));

@@ -139,7 +139,7 @@ fn append_pca_outputs(out: &mut ResultSheet, pca: &PcaResult, labels: Vec<String
     };
     out.checklist.push(checklist_item(
         "Component retention (Kaiser & Parallel Analysis)",
-        ChecklistStatus::Pass,
+        ChecklistStatus::Info,
         Some(format!(
             "Retained = {retained_pcs} PCs ({rule_desc}); Kaiser = {} PCs{}",
             pca.kaiser_components,
@@ -425,7 +425,7 @@ pub(super) fn run_pcr_branch(
     );
     out.checklist.push(checklist_item(
         "Supervised PCR outcome exclusion (target leakage guard)",
-        ChecklistStatus::Pass,
+        ChecklistStatus::Info,
         Some(format!("Outcome = `{outcome_label}` (col {outcome_col}), retained PCs = {k_ret}/{k_avail}")),
         "Outcome column was strictly excluded from PCA decomposition and regressed on retained orthogonal component scores.",
     ));

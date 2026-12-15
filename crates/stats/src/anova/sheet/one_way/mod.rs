@@ -223,7 +223,7 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
             }
             out.checklist.push(checklist_item(
                 "Rank-based omnibus test",
-                ChecklistStatus::Pass,
+                ChecklistStatus::Info,
                 Some(format!("H = {:.4}, N = {}, exact P = {}", kw.h_statistic, kw.total_n, kw.exact_p_used)),
                 if kw.exact_p_used {
                     "Kruskal-Wallis compares group rank distributions without assuming Gaussian residuals; exact conditional permutation P value used."

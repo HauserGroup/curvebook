@@ -244,7 +244,7 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
 
     out.checklist.push(checklist_item(
         "Cell balance & sums of squares",
-        if result.unbalanced { ChecklistStatus::Info } else { ChecklistStatus::Pass },
+        ChecklistStatus::Info,
         Some(if is_reml_table {
             format!("Total N = {}", result.total_n)
         } else {

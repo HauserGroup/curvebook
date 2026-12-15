@@ -315,7 +315,7 @@ pub(super) fn append_cox_ph_diagnostics(out: &mut ResultSheet, cox: &CoxPhResult
     let has_non_estimable = cox.covariates.iter().any(|c| !c.se.is_finite());
     out.checklist.push(checklist_item(
         "Cox PH convergence & estimability",
-        if cox.converged && !has_non_estimable { ChecklistStatus::Pass } else { ChecklistStatus::Warn },
+        if cox.converged && !has_non_estimable { ChecklistStatus::Info } else { ChecklistStatus::Warn },
         Some(format!("Converged = {}, iterations = {}", cox.converged, cox.iterations)),
         if cox.converged && !has_non_estimable {
             "Partial-likelihood Newton-Raphson converged with a positive-definite covariate information matrix."
