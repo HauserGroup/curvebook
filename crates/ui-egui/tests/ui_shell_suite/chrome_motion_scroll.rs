@@ -412,6 +412,60 @@ fn unified_muted_scrollbars_hover_grab_geometry_and_overflow_cue() -> Result<(),
         assert_eq!(paint_cue_lines(true, vec2(400.0, 300.0), Vec2::ZERO), 2, "{mode:?}: macOS clipped bottom+right must emit 2 cues");
         assert_eq!(paint_cue_lines(true, vec2(400.0, 300.0), vec2(200.0, 180.0)), 0, "{mode:?}: scrolled to end emits 0 cues");
         assert_eq!(paint_cue_lines(false, vec2(400.0, 300.0), Vec2::ZERO), 0, "{mode:?}: desktop visible bars need 0 extra overlay cues");
+
+        // Unwrapped `ScrollArea`s under `V3.6` (`TRANSPARENT` in Light/Dark; dark `button_bg` in
+        // HighContrast) MUST still paint a visible resting thumb when configured via `Tokens`.
+        let scroll_ctx = egui::Context::default();
+        scroll_ctx.set_fonts(build_driver_font_definitions());
+        tokens.apply_theme_to_ctx(&scroll_ctx);
+        let expected_inactive_bg = if matches!(mode, UiThemeMode::HighContrast) { tokens.button_bg } else { egui::Color32::TRANSPARENT };
+        assert_eq!(
+            scroll_ctx.global_style().visuals.widgets.inactive.bg_fill,
+            expected_inactive_bg,
+            "{mode:?}: apply_theme_to_ctx preserves V3.6/V2.10 inactive.bg_fill"
+        );
+        assert!(
+            scroll_ctx.global_style().spacing.scroll.foreground_color,
+            "{mode:?}: unwrapped ScrollAreas fall back to foreground_color for visible resting thumbs"
+        );
+        if !cfg!(target_os = "macos") {
+            let mut last_shapes = Vec::new();
+            for step in 0..3 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(240.0, 140.0))),
+                    time: Some(f64::from(step) * 0.05),
+                    ..Default::default()
+                };
+                let mut out = scroll_ctx.run_ui(raw, |ui| {
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt(("unwrapped_scroll_resting_thumb_probe", mode as u8))
+                            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.allocate_exact_size(vec2(180.0, 600.0), egui::Sense::hover());
+                            });
+                    });
+                });
+                out.textures_delta.clear();
+                last_shapes = out.shapes.into_iter().map(|c| c.shape).collect();
+            }
+            let mut flat = Vec::new();
+            collect_flat_shapes(&last_shapes, &mut flat);
+            let visible_thumb = flat.into_iter().any(|s| {
+                matches!(
+                    s,
+                    Shape::Rect(r)
+                        if r.fill.a() > 0
+                            && r.rect.left() >= 220.0
+                            && r.rect.width() >= 3.0
+                            && r.rect.width() <= tokens.metrics.scroll_bar_hover_thickness + 1.0
+                            && r.rect.height() >= 12.0
+                            && r.rect.height() < 120.0
+                )
+            });
+            assert!(visible_thumb, "{mode:?}: unwrapped ScrollArea must paint a visible non-transparent resting thumb");
+        }
     }
 
     // Verify Trailing Studio inner widgets are NOT polluted with `tokens.border` resting bg_fill (`DPD2`).
@@ -437,6 +491,10 @@ fn unified_muted_scrollbars_hover_grab_geometry_and_overflow_cue() -> Result<(),
             ctx.global_style().spacing.scroll.bar_width,
             tokens.metrics.scroll_bar_hover_thickness,
             "{mode:?}: global scroll.bar_width must use scroll_bar_hover_thickness"
+        );
+        assert!(
+            ctx.global_style().spacing.scroll.foreground_color,
+            "{mode:?}: global scroll.foreground_color must remain true for unwrapped ScrollAreas"
         );
     }
     Ok(())

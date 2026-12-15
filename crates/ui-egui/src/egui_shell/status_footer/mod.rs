@@ -1129,7 +1129,7 @@ fn render_status_chip_context_menu(
     };
     let dismiss_idx = entries.len();
     entries.push(ActionMenuEntry::Item(ActionMenuItem::menu_item(&dismiss_wid, dismiss_lbl)));
-    let out = action_menu_popup(ui.ctx(), tokens, Some(meta), ActionMenuSpec::context(state_id, widget_id, copy_lbl, pointer), &entries);
+    let out = action_menu_popup(ui.ctx(), tokens, Some(meta), ActionMenuSpec::context(state_id, widget_id, "Status Actions", pointer), &entries);
     match out.clicked_entry {
         Some(0) => {
             ui.ctx().copy_text(payloads.message.to_owned());

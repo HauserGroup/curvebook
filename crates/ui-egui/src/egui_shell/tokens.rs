@@ -461,7 +461,7 @@ impl Tokens {
 
     /// Platform-native slim muted scrollbar specification (`V4.9`, `DPD2`, `R10.65` #5.1–#5.2).
     ///
-    /// Uses `floating = true` and `foreground_color = false` so [`super::ui_kit::apply_muted_scroll_visuals`]
+    /// Uses `floating = true` and `foreground_color = false` so `super::ui_kit::apply_muted_scroll_visuals`
     /// drives the neutral muted handle progression (`border` at rest -> `text_muted` on hover ->
     /// `text_primary` while dragging) while preserving `V3.6` transparent `inactive.bg_fill` on
     /// inner widgets. Resting bars stay slim (`5–6 pt` via `floating_width`) and expand into a
@@ -510,6 +510,34 @@ impl Tokens {
         self.platform_scroll_style_for(cfg!(target_os = "macos"))
     }
 
+    /// Resolve a scrollbar style compatible with `visuals` (`V4.9`, `V3.6`).
+    ///
+    /// When `foreground_color == false`, `egui::ScrollArea` paints resting handles using
+    /// `visuals.widgets.inactive.bg_fill`. Under `V3.6` (`Light`/`Dark`) that fill is
+    /// `Color32::TRANSPARENT`, and under `HighContrast` it is `button_bg` (near-black on black),
+    /// so any `ScrollArea` not wrapped in `apply_muted_scroll_visuals` would otherwise paint an
+    /// invisible or near-invisible dormant thumb. Falling back to `foreground_color = true` with
+    /// muted opacities keeps unwrapped scroll areas clearly visible at rest while preserving
+    /// `bar_width`, `floating_width`, gutter allocation, and `fade`.
+    #[must_use]
+    pub(in crate::egui_shell) fn scroll_style_for_visuals(&self, visuals: &egui::Visuals, is_macos: bool) -> egui::style::ScrollStyle {
+        let mut scroll = self.platform_scroll_style_for(is_macos);
+        let uses_resting_widget_bg = visuals.widgets.inactive.bg_fill == Color32::TRANSPARENT || visuals.widgets.inactive.bg_fill == self.button_bg;
+        if uses_resting_widget_bg {
+            scroll.foreground_color = true;
+            if matches!(self.mode, UiThemeMode::HighContrast) {
+                scroll.dormant_handle_opacity = if is_macos { 0.0 } else { 0.72 };
+                scroll.active_handle_opacity = 0.88;
+                scroll.interact_handle_opacity = 1.0;
+            } else {
+                scroll.dormant_handle_opacity = if is_macos { 0.0 } else { 0.25 };
+                scroll.active_handle_opacity = 0.42;
+                scroll.interact_handle_opacity = 0.62;
+            }
+        }
+        scroll
+    }
+
     /// Apply theme visuals, canonical typography sizes, motion cap (`<= 150 ms`, or `0.0` under OS reduced motion `V9.2`), and platform scrollbar metrics (`V4.9`) to `style`.
     pub fn configure_style(&self, style: &mut egui::Style) {
         style.visuals = self.to_visuals();
@@ -521,7 +549,7 @@ impl Tokens {
         style.animation_time = if self.reduced_motion { 0.0 } else { style.animation_time.min(self.metrics.max_motion_sec) };
         style.scroll_animation = self.capped_scroll_animation(style.scroll_animation);
 
-        style.spacing.scroll = self.platform_scroll_style();
+        style.spacing.scroll = self.scroll_style_for_visuals(&style.visuals, cfg!(target_os = "macos"));
         style.spacing.interact_size.y = self.metrics.min_hit_target_pt;
         style.spacing.tooltip_width = 280.0;
         // Tooltip rhythm (`interface-design.md` I8.5): the first tooltip waits until the pointer rests for
@@ -989,6 +1017,25 @@ mod tests {
         assert!(!hc_desktop.foreground_color);
         assert!(hc_desktop.dormant_handle_opacity >= 0.8);
         assert_eq!(hc_desktop.fade.strength, 0.0, "HighContrast disables gradient edge fade for crisp text contrast");
+
+        // Unwrapped ScrollAreas under `V3.6` transparent `inactive.bg_fill` fall back to
+        // `foreground_color = true` with muted opacities so dormant thumbs remain visible at rest.
+        let transparent_visuals = t.to_visuals();
+        assert_eq!(transparent_visuals.widgets.inactive.bg_fill, Color32::TRANSPARENT);
+        let fallback_desktop = t.scroll_style_for_visuals(&transparent_visuals, false);
+        assert!(fallback_desktop.foreground_color, "transparent inactive.bg_fill must fall back to foreground_color");
+        assert!((fallback_desktop.dormant_handle_opacity - 0.25).abs() <= f32::EPSILON);
+        assert!((fallback_desktop.active_handle_opacity - 0.42).abs() <= f32::EPSILON);
+        assert!((fallback_desktop.interact_handle_opacity - 0.62).abs() <= f32::EPSILON);
+        assert_eq!(fallback_desktop.bar_width, desktop.bar_width);
+        assert_eq!(fallback_desktop.floating_width, desktop.floating_width);
+        assert_eq!(fallback_desktop.fade.strength, desktop.fade.strength);
+
+        let mut opaque_visuals = transparent_visuals;
+        opaque_visuals.widgets.inactive.bg_fill = t.border;
+        let opaque_desktop = t.scroll_style_for_visuals(&opaque_visuals, false);
+        assert!(!opaque_desktop.foreground_color, "opaque inactive.bg_fill keeps foreground_color = false");
+        assert_eq!(opaque_desktop.dormant_handle_opacity, desktop.dormant_handle_opacity);
     }
 
     #[test]

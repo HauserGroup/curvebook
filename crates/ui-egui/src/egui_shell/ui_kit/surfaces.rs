@@ -296,23 +296,25 @@ pub(in crate::egui_shell) struct SavedScrollVisuals {
     inactive_bg: Color32,
     hovered_bg: Color32,
     active_bg: Color32,
-    foreground_color: bool,
+    scroll: egui::style::ScrollStyle,
 }
 
 impl SavedScrollVisuals {
-    /// Restore `ui`'s resting widget fills and scroll color mode inside and after a `ScrollArea`.
+    /// Restore `ui`'s resting widget fills and scroll style inside and after a `ScrollArea`.
     pub(in crate::egui_shell) fn restore(self, ui: &mut Ui) {
         let style = ui.style_mut();
         style.visuals.widgets.inactive.bg_fill = self.inactive_bg;
         style.visuals.widgets.hovered.bg_fill = self.hovered_bg;
         style.visuals.widgets.active.bg_fill = self.active_bg;
-        style.spacing.scroll.foreground_color = self.foreground_color;
+        style.spacing.scroll = self.scroll;
     }
 }
 
-/// Apply platform-native thin scrollbar styling to `ui` (`V4.9`).
+/// Apply platform-native thin scrollbar styling to `ui` (`V4.9`), preserving visible resting
+/// thumbs when `widgets.inactive.bg_fill` is transparent (`V3.6`).
 pub(in crate::egui_shell) fn apply_platform_scroll_style(ui: &mut Ui, tokens: &Tokens) {
-    ui.style_mut().spacing.scroll = tokens.platform_scroll_style();
+    let scroll = tokens.scroll_style_for_visuals(&ui.style().visuals, cfg!(target_os = "macos"));
+    ui.style_mut().spacing.scroll = scroll;
 }
 
 /// Apply slim muted neutral scrollbar visuals (`V4.9`: `border` at rest -> `text_muted` on hover ->
@@ -320,14 +322,15 @@ pub(in crate::egui_shell) fn apply_platform_scroll_style(ui: &mut Ui, tokens: &T
 /// constructing a `ScrollArea`.
 ///
 /// Call [`SavedScrollVisuals::restore`] at the top of the `ScrollArea`'s inner closure and again
-/// after the `ScrollArea` returns so inner widgets retain transparent resting visuals (`V3.6`).
+/// after the `ScrollArea` returns so inner widgets retain transparent resting visuals (`V3.6`) and
+/// any nested unwrapped `ScrollArea` keeps visible fallback thumbs.
 #[must_use]
 pub(in crate::egui_shell) fn apply_muted_scroll_visuals(ui: &mut Ui, tokens: &Tokens) -> SavedScrollVisuals {
     let saved = SavedScrollVisuals {
         inactive_bg: ui.style().visuals.widgets.inactive.bg_fill,
         hovered_bg: ui.style().visuals.widgets.hovered.bg_fill,
         active_bg: ui.style().visuals.widgets.active.bg_fill,
-        foreground_color: ui.style().spacing.scroll.foreground_color,
+        scroll: ui.style().spacing.scroll,
     };
     let style = ui.style_mut();
     style.spacing.scroll = tokens.platform_scroll_style();
