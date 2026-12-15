@@ -11,7 +11,8 @@ use curvebook_math::sum;
 
 use crate::error::TransformError;
 use crate::ops::{
-    TransformContext, TransformOutput, build_summary_tab, snapshot_calculated_variables, swap_error_bound_cells, validate_parts_of_whole_non_negative,
+    TransformContext, TransformOutput, WarningAggregator, build_summary_tab, snapshot_calculated_variables, swap_error_bound_cells,
+    validate_parts_of_whole_non_negative,
 };
 use crate::sheet_helpers::remap_swapped_error_coords_batch;
 
@@ -43,7 +44,7 @@ pub fn execute_normalize(
     out.linked_regions.clear();
 
     let mut scalars = Vec::new();
-    let mut warnings = Vec::new();
+    let mut warnings = WarningAggregator::default();
     let mut all_swapped = Vec::new();
 
     if per_data_set {
@@ -80,6 +81,7 @@ pub fn execute_normalize(
     }
     out.validate()?;
 
+    let warnings = warnings.into_warnings();
     let summary_tab = build_summary_tab(
         "Normalization summary",
         vec![
@@ -144,7 +146,7 @@ pub fn execute_remove_baseline_with_options(
     let row_count = source.archetype.row_count();
     let selected = ctx.active_columns(col_count)?;
 
-    let per_col_baselines = compute_baselines(source, baseline, &selected, col_count, row_count)?;
+    let baselines = compute_baselines(source, baseline, &selected, col_count, row_count)?;
 
     let mut out = source.clone();
     let (id, title) = ctx.derived_ids(source, "baseline", "Baseline Removed");
@@ -153,7 +155,7 @@ pub fn execute_remove_baseline_with_options(
     out.frozen = false;
     out.linked_regions.clear();
 
-    let mut warnings = Vec::new();
+    let mut warnings = WarningAggregator::default();
     let mut all_swapped = Vec::new();
     let is_paired = matches!(baseline, BaselineKind::PairedEveryOtherColumn);
     let explicit_baseline_cols: &[usize] = match baseline {
@@ -161,12 +163,13 @@ pub fn execute_remove_baseline_with_options(
         _ => &[],
     };
     let mut processed_cols = Vec::with_capacity(selected.len());
-    for (&col, base_rows) in selected.iter().zip(per_col_baselines.iter()) {
+    for (sel_idx, &col) in selected.iter().enumerate() {
         if (is_paired && col.is_multiple_of(2)) || explicit_baseline_cols.contains(&col) {
             continue;
         }
         processed_cols.push(col);
-        let swapped = apply_baseline_to_column(&mut out.archetype, col, base_rows, operation, &mut warnings);
+        let col_base = baselines.for_selected(sel_idx);
+        let swapped = apply_baseline_to_column(&mut out.archetype, col, col_base, operation, &mut warnings);
         all_swapped.extend(swapped.iter().copied().map(|r| (r, col)));
     }
     remap_swapped_error_coords_batch(&mut out.plate_well_origins, &all_swapped);
@@ -197,6 +200,7 @@ pub fn execute_remove_baseline_with_options(
     }
     out.validate()?;
 
+    let warnings = warnings.into_warnings();
     let summary_tab = build_summary_tab(
         "Baseline removal summary",
         vec![
@@ -325,18 +329,27 @@ fn collect_subcells(data_sets: &[DataSetColumn], col: usize, row: usize, mode: S
     }
 }
 
-fn assign_norm_cell(cell: &mut Cell, out: f64, row: usize, col_title: &str, label: &str, warnings: &mut Vec<String>) {
+fn assign_norm_cell(cell: &mut Cell, out: f64, row: usize, col_title: &str, label: &str, warnings: &mut WarningAggregator) {
     if out.is_finite() {
         cell.value = CellValue::Number(out);
     } else {
         cell.value = CellValue::Empty;
         if !cell.excluded {
-            warnings.push(crate::ops::format_cell_warning(row, col_title, &format!("normalized {label} overflowed finite f64 range; cell blanked")));
+            warnings.push_cell(row, col_title, "normalized value overflowed finite f64 range; blanked", || {
+                format!("normalized {label} overflowed finite f64 range; cell blanked")
+            });
         }
     }
 }
 
-fn apply_linear_norm_column(arch: &mut TableArchetype, col: usize, zero: f64, hundred: f64, scale: f64, warnings: &mut Vec<String>) -> Vec<usize> {
+fn apply_linear_norm_column(
+    arch: &mut TableArchetype,
+    col: usize,
+    zero: f64,
+    hundred: f64,
+    scale: f64,
+    warnings: &mut WarningAggregator,
+) -> Vec<usize> {
     let col_title = crate::ops::column_display_title(arch, col);
     let span = hundred - zero;
     let factor_opt = span.is_finite().then(|| scale / span).filter(|f| f.is_finite());
@@ -413,7 +426,7 @@ fn normalize_mean_cv_row(
     col_title: &str,
     map_val: &impl Fn(f64) -> f64,
     map_spread: &impl Fn(f64) -> f64,
-    warnings: &mut Vec<String>,
+    warnings: &mut WarningAggregator,
 ) {
     let Some((first, rest)) = row_cells.split_first_mut() else {
         return;
@@ -432,7 +445,9 @@ fn normalize_mean_cv_row(
     if m == 0.0 {
         cv_cell.value = CellValue::Empty;
         if !cv_cell.excluded {
-            warnings.push(crate::ops::format_cell_warning(r, col_title, "input mean is zero; CV% spread is undefined and blanked"));
+            warnings.push_cell(r, col_title, "input mean is zero; CV% spread is undefined and blanked", || {
+                String::from("input mean is zero; CV% spread is undefined and blanked")
+            });
         }
         return;
     }
@@ -445,14 +460,16 @@ fn normalize_mean_cv_row(
         } else {
             cv_cell.value = CellValue::Empty;
             if !cv_cell.excluded {
-                warnings.push(crate::ops::format_cell_warning(r, col_title, "normalized CV% overflowed; spread blanked"));
+                warnings.push_cell(r, col_title, "normalized CV% overflowed; spread blanked", || {
+                    String::from("normalized CV% overflowed; spread blanked")
+                });
             }
         }
     } else {
         cv_cell.value = CellValue::Empty;
         if !cv_cell.excluded {
-            let reason = if m_out == 0.0 { "normalized mean is zero" } else { "normalized mean overflowed" };
-            warnings.push(crate::ops::format_cell_warning(r, col_title, &format!("{reason}; CV% spread blanked")));
+            let reason = if m_out == 0.0 { "normalized mean is zero; CV% spread blanked" } else { "normalized mean overflowed; CV% spread blanked" };
+            warnings.push_cell(r, col_title, reason, || String::from(reason));
         }
     }
 }
@@ -464,7 +481,7 @@ fn normalize_dataset_col(
     reverses: bool,
     map_val: impl Fn(f64) -> f64,
     map_spread: impl Fn(f64) -> f64,
-    warnings: &mut Vec<String>,
+    warnings: &mut WarningAggregator,
 ) -> Vec<usize> {
     let Some(ds) = ds else {
         return Vec::new();
@@ -540,38 +557,75 @@ fn normalize_dataset_col(
     swapped_rows
 }
 
+/// Compact representation of per-column / shared / constant baselines (`CB-1230`),
+/// avoiding `selected.len() * row_count` replication when a baseline is constant or shared.
+enum Baselines {
+    Constant(Option<f64>),
+    PerColumnConstant(Vec<Option<f64>>),
+    Shared(Vec<Option<f64>>),
+    PerColumn(Vec<Vec<Option<f64>>>),
+}
+
+#[derive(Clone, Copy)]
+enum ColumnBaseline<'a> {
+    Constant(Option<f64>),
+    Rows(&'a [Option<f64>]),
+}
+
+impl ColumnBaseline<'_> {
+    #[inline]
+    fn at(self, row: usize) -> Option<f64> {
+        match self {
+            Self::Constant(v) => v,
+            Self::Rows(rows) => rows.get(row).copied().flatten(),
+        }
+    }
+}
+
+impl Baselines {
+    fn for_selected(&self, sel_idx: usize) -> ColumnBaseline<'_> {
+        match self {
+            Self::Constant(v) => ColumnBaseline::Constant(*v),
+            Self::PerColumnConstant(vals) => ColumnBaseline::Constant(vals.get(sel_idx).copied().flatten()),
+            Self::Shared(rows) => ColumnBaseline::Rows(rows.as_slice()),
+            Self::PerColumn(cols) => ColumnBaseline::Rows(cols.get(sel_idx).map_or(&[][..], Vec::as_slice)),
+        }
+    }
+}
+
 fn compute_baselines(
     source: &DataSheet,
     baseline: &BaselineKind,
     selected: &[usize],
     col_count: usize,
     row_count: usize,
-) -> Result<Vec<Vec<Option<f64>>>, TransformError> {
+) -> Result<Baselines, TransformError> {
     match baseline {
         BaselineKind::ColumnsRowWise(cols) => {
             validate_baseline_cols(cols, col_count)?;
             let mut row_bases = Vec::with_capacity(row_count);
+            let mut vals = Vec::new();
             for r in 0..row_count {
-                let mut vals = Vec::new();
+                vals.clear();
                 for &c in cols {
                     collect_row_active_numbers(&source.archetype, c, r, &mut vals);
                 }
                 row_bases.push(sum::mean(&vals).ok());
             }
-            Ok(vec![row_bases; selected.len()])
+            Ok(Baselines::Shared(row_bases))
         }
         BaselineKind::ColumnsMean(cols) => {
             validate_baseline_cols(cols, col_count)?;
             let vals = collect_active_primary_values(&source.archetype, cols);
             let grand = sum::mean(&vals)
                 .map_err(|_| TransformError::InvalidInput { message: String::from("baseline columns contain no active numeric values") })?;
-            Ok(vec![vec![Some(grand); row_count]; selected.len()])
+            Ok(Baselines::Constant(Some(grand)))
         }
         BaselineKind::Constant(v) => {
             if !v.is_finite() {
                 return Err(TransformError::InvalidSpec { message: format!("baseline constant must be finite, got {v}") });
             }
-            Ok(vec![vec![Some(*v); row_count]; selected.len()])
+            Ok(Baselines::Constant(Some(*v)))
         }
         BaselineKind::RowRangeMean { start_row, end_row } => {
             if row_count == 0 || *start_row > *end_row || *end_row >= row_count {
@@ -580,15 +634,15 @@ fn compute_baselines(
                 });
             }
             let mut out = Vec::with_capacity(selected.len());
+            let mut vals = Vec::new();
             for &c in selected {
-                let mut vals = Vec::new();
+                vals.clear();
                 for r in *start_row..=*end_row {
                     collect_row_active_numbers(&source.archetype, c, r, &mut vals);
                 }
-                let m = sum::mean(&vals).ok();
-                out.push(vec![m; row_count]);
+                out.push(sum::mean(&vals).ok());
             }
-            Ok(out)
+            Ok(Baselines::PerColumnConstant(out))
         }
         BaselineKind::FirstAndLastLinear { first_k, last_k } => {
             if *first_k == 0 || *last_k == 0 || *first_k > row_count || *last_k > row_count {
@@ -600,7 +654,7 @@ fn compute_baselines(
             for &c in selected {
                 out.push(linear_baseline_for_col(&source.archetype, c, row_count, *first_k, *last_k));
             }
-            Ok(out)
+            Ok(Baselines::PerColumn(out))
         }
         BaselineKind::PairedEveryOtherColumn => {
             if col_count < 2 {
@@ -614,13 +668,13 @@ fn compute_baselines(
                 });
             }
             let mut out = Vec::with_capacity(selected.len());
+            let mut vals = Vec::new();
             for &c in selected {
                 if c.is_multiple_of(2) {
-                    out.push(vec![None; row_count]);
+                    out.push(Vec::new());
                 } else {
                     let base_col = c - 1;
                     let mut row_bases = Vec::with_capacity(row_count);
-                    let mut vals = Vec::new();
                     for r in 0..row_count {
                         vals.clear();
                         collect_row_active_numbers(&source.archetype, base_col, r, &mut vals);
@@ -629,7 +683,7 @@ fn compute_baselines(
                     out.push(row_bases);
                 }
             }
-            Ok(out)
+            Ok(Baselines::PerColumn(out))
         }
         BaselineKind::OlsLinearWithX { first_k, last_k } => {
             if *first_k == 0 || *last_k == 0 || *first_k > row_count || *last_k > row_count {
@@ -641,7 +695,7 @@ fn compute_baselines(
             for &c in selected {
                 out.push(ols_linear_baseline_for_col(&source.archetype, c, row_count, *first_k, *last_k));
             }
-            Ok(out)
+            Ok(Baselines::PerColumn(out))
         }
     }
 }
@@ -761,9 +815,9 @@ fn ols_linear_baseline_for_col(arch: &TableArchetype, col: usize, row_count: usi
 fn apply_baseline_to_column(
     arch: &mut TableArchetype,
     col: usize,
-    baselines: &[Option<f64>],
+    baselines: ColumnBaseline<'_>,
     operation: BaselineOperation,
-    warnings: &mut Vec<String>,
+    warnings: &mut WarningAggregator,
 ) -> Vec<usize> {
     let col_title = crate::ops::column_display_title(arch, col);
     match arch {
@@ -782,7 +836,7 @@ fn apply_baseline_to_column(
         TableArchetype::MultipleVariables(mv) => {
             if let Some(var) = mv.variables.get_mut(col) {
                 for (r, cell) in var.cells.iter_mut().enumerate() {
-                    apply_baseline_cell(cell, baselines.get(r).copied().flatten(), operation, r, &col_title, warnings);
+                    apply_baseline_cell(cell, baselines.at(r), operation, r, &col_title, warnings);
                 }
             }
             Vec::new()
@@ -790,7 +844,7 @@ fn apply_baseline_to_column(
         TableArchetype::Nested(t) => {
             if let Some(grp) = t.groups.get_mut(col) {
                 for (r, row_cells) in grp.cells.iter_mut().enumerate() {
-                    let b = baselines.get(r).copied().flatten();
+                    let b = baselines.at(r);
                     for cell in row_cells {
                         apply_baseline_cell(cell, b, operation, r, &col_title, warnings);
                     }
@@ -806,16 +860,16 @@ fn apply_baseline_datasets(
     col: usize,
     col_title: &str,
     mode: SubcolumnMode,
-    baselines: &[Option<f64>],
+    baselines: ColumnBaseline<'_>,
     operation: BaselineOperation,
-    warnings: &mut Vec<String>,
+    warnings: &mut WarningAggregator,
 ) -> Vec<usize> {
     let Some(ds) = data_sets.get_mut(col) else {
         return Vec::new();
     };
     let mut swapped_rows = Vec::new();
     for (r, row_cells) in ds.cells.iter_mut().enumerate() {
-        let b_opt = baselines.get(r).copied().flatten();
+        let b_opt = baselines.at(r);
         match mode {
             SubcolumnMode::Single | SubcolumnMode::RawReplicates(_) => {
                 for cell in row_cells {
@@ -886,7 +940,7 @@ fn apply_baseline_mean_cv_row(
     operation: BaselineOperation,
     row: usize,
     col_title: &str,
-    warnings: &mut Vec<String>,
+    warnings: &mut WarningAggregator,
 ) {
     let m_opt = row_cells.first().and_then(|c| c.value.finite_f64());
     let Some(b) = b_opt else {
@@ -924,16 +978,18 @@ fn apply_baseline_mean_cv_row(
             cv_cell.value = CellValue::Empty;
             if !cv_cell.excluded {
                 if m_opt == Some(0.0) {
-                    warnings.push(crate::ops::format_cell_warning(row, col_title, "input mean is zero; baseline %CV is undefined and blanked"));
+                    warnings.push_cell(row, col_title, "input mean is zero; baseline %CV is undefined and blanked", || {
+                        String::from("input mean is zero; baseline %CV is undefined and blanked")
+                    });
                 } else {
-                    warnings.push(crate::ops::format_cell_warning(row, col_title, &format!("baseline %CV undefined for baseline={b}")));
+                    warnings.push_cell(row, col_title, "baseline %CV undefined; blanked", || format!("baseline %CV undefined for baseline={b}"));
                 }
             }
         }
     }
 }
 
-fn apply_baseline_transform<F>(cell: &mut Cell, b_opt: Option<f64>, row: usize, col_title: &str, label: &str, warnings: &mut Vec<String>, op: F)
+fn apply_baseline_transform<F>(cell: &mut Cell, b_opt: Option<f64>, row: usize, col_title: &str, label: &str, warnings: &mut WarningAggregator, op: F)
 where
     F: FnOnce(f64, f64) -> Option<f64>,
 {
@@ -943,7 +999,7 @@ where
     let Some(b) = b_opt else {
         cell.value = CellValue::Empty;
         if !cell.excluded {
-            warnings.push(crate::ops::format_cell_warning(row, col_title, &format!("missing baseline; {label} blanked")));
+            warnings.push_cell(row, col_title, "missing baseline; blanked", || format!("missing baseline; {label} blanked"));
         }
         return;
     };
@@ -952,12 +1008,19 @@ where
     } else {
         cell.value = CellValue::Empty;
         if !cell.excluded {
-            warnings.push(crate::ops::format_cell_warning(row, col_title, &format!("baseline {label} undefined for baseline={b}")));
+            warnings.push_cell(row, col_title, "baseline operation undefined; blanked", || format!("baseline {label} undefined for baseline={b}"));
         }
     }
 }
 
-fn apply_baseline_cell(cell: &mut Cell, b_opt: Option<f64>, operation: BaselineOperation, row: usize, col_title: &str, warnings: &mut Vec<String>) {
+fn apply_baseline_cell(
+    cell: &mut Cell,
+    b_opt: Option<f64>,
+    operation: BaselineOperation,
+    row: usize,
+    col_title: &str,
+    warnings: &mut WarningAggregator,
+) {
     apply_baseline_transform(cell, b_opt, row, col_title, "cell", warnings, |v, b| apply_baseline_op(v, b, operation));
 }
 
@@ -967,7 +1030,7 @@ fn apply_baseline_spread_cell(
     operation: BaselineOperation,
     row: usize,
     col_title: &str,
-    warnings: &mut Vec<String>,
+    warnings: &mut WarningAggregator,
 ) {
     apply_baseline_transform(cell, b_opt, row, col_title, "spread", warnings, |s, b| baseline_spread_scale(b, operation).map(|sc| s * sc));
 }
@@ -1014,149 +1077,5 @@ fn baseline_spread_scale(b: f64, op: BaselineOperation) -> Option<f64> {
 }
 
 #[cfg(test)]
-mod tests {
-    use curvebook_doc::{
-        BaselineOperation as Bo, Cell, CellCoord, CellValue, ColumnDesignHint, ColumnTable, DataSheet, DocError, MAX_TITLE_BYTES,
-        MultipleVariablesTable, NormalizeAnchor as Na, PartsOfWholeTable, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, VariableRole,
-        VariableSource,
-    };
-
-    use super::{BaselineKind as Bk, execute_normalize, execute_remove_baseline_kind};
-    use crate::error::TransformError;
-    use crate::formula::evaluate_calculated_variables;
-    use crate::ops::{TransformContext, TransformOutput};
-    use crate::test_helpers as th;
-
-    fn norm(s: &DataSheet, lo: Na, hi: Na, pct: bool, per_ds: bool) -> Result<TransformOutput, TransformError> {
-        execute_normalize(s, &lo, &hi, pct, per_ds, &TransformContext::default())
-    }
-
-    fn base(s: &DataSheet, kind: Bk, op: Bo) -> Result<TransformOutput, TransformError> {
-        execute_remove_baseline_kind(s, &kind, op, &TransformContext::default())
-    }
-
-    #[test]
-    fn aud04_08_normalize_mean_cv_row_normalizes_mean_when_cv_empty() {
-        let rows = vec![th::nums(&[10.0, 5.0, 3.0]), vec![Cell::number(50.0), Cell::empty(), Cell::number(1.0)], th::nums(&[90.0, 10.0, 3.0])];
-        let sheet = th::xy_sheet("cv-empty", SubcolumnMode::MeanCvN, &[1.0, 2.0, 3.0], &[rows]);
-        let out_xy = th::into_xy(norm(&sheet, Na::ColumnMin, Na::ColumnMax, false, true).unwrap().data_sheet);
-        for (r, exp) in [(0, 0.0), (1, 0.5), (2, 1.0)] {
-            th::assert_close(th::num(&out_xy.data_sets[0].cells[r][0]), exp, 1e-12);
-        }
-        assert_eq!(out_xy.data_sets[0].cells[1][1].value, CellValue::Empty);
-    }
-
-    #[test]
-    fn aud04_09_normalize_and_baseline_reject_survival_and_negative_parts_of_whole() {
-        let mut srv = SurvivalTable::new(1, 2).unwrap();
-        (srv.times, srv.cohorts[0].cells) = (th::nums(&[5.0, 10.0]), vec![vec![Cell::number(1.0)], vec![Cell::number(0.0)]]);
-        let srv_s = DataSheet::new("srv", "Survival", TableArchetype::Survival(srv)).unwrap();
-        assert!(matches!(
-            norm(&srv_s, Na::ColumnMin, Na::ColumnMax, false, true),
-            Err(TransformError::IncompatibleTable { operation: "Normalize", kind: TableKind::Survival })
-        ));
-        assert!(matches!(
-            base(&srv_s, Bk::Constant(1.0), Bo::Difference),
-            Err(TransformError::IncompatibleTable { operation: "RemoveBaseline", kind: TableKind::Survival })
-        ));
-
-        let mut pow = PartsOfWholeTable::new(1, 2).unwrap();
-        pow.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(30.0)]];
-        let pow_s = DataSheet::new("pow", "Slices", TableArchetype::PartsOfWhole(pow)).unwrap();
-        assert!(matches!(
-            norm(&pow_s, Na::FixedValue(20.0), Na::FixedValue(30.0), true, true),
-            Err(TransformError::Doc(DocError::InvalidCellValue { archetype: TableKind::PartsOfWhole, row: 0, .. }))
-        ));
-        assert!(matches!(
-            base(&pow_s, Bk::Constant(20.0), Bo::Difference),
-            Err(TransformError::Doc(DocError::InvalidCellValue { archetype: TableKind::PartsOfWhole, row: 0, .. }))
-        ));
-    }
-
-    #[test]
-    fn aud04_10_normalize_and_baseline_mean_cv_zero_input_mean_blanks_cv_with_warning() {
-        let sheet = th::xy_sheet("cv-z", SubcolumnMode::MeanCvN, &[1.0], &[vec![th::nums(&[0.0, 25.0, 5.0])]]);
-        for (out, exp_mean) in [
-            (norm(&sheet, Na::FixedValue(-10.0), Na::FixedValue(10.0), true, true).unwrap(), 50.0),
-            (base(&sheet, Bk::Constant(-5.0), Bo::Difference).unwrap(), 5.0),
-        ] {
-            let row0 = &th::as_xy(&out.data_sheet).data_sets[0].cells[0];
-            th::assert_close(th::num(&row0[0]), exp_mean, 1e-12);
-            assert_eq!(row0[1].value, CellValue::Empty);
-            assert!(out.warnings.iter().any(|w| w.contains("input mean is zero")), "{:?}", out.warnings);
-        }
-    }
-
-    #[test]
-    fn aud04_14_normalize_and_baseline_snapshot_all_calculated_mv_variables() {
-        let mut mv = MultipleVariablesTable::new(2, 2).unwrap();
-        (mv.variables[0].title, mv.variables[1].title) = (String::from("X"), String::from("Double"));
-        mv.variables[0].cells = th::nums(&[10.0, 20.0]);
-        mv.variables[1].set_calculated_formula("=X * 2");
-        evaluate_calculated_variables(&mut mv, None).unwrap();
-        let sheet = DataSheet::new("mv-nb", "MV NB", TableArchetype::MultipleVariables(mv)).unwrap();
-        let ctx = TransformContext { selected_data_sets: vec![0], ..TransformContext::default() };
-        for out in [
-            execute_normalize(&sheet, &Na::ColumnMin, &Na::ColumnMax, true, true, &ctx).unwrap(),
-            execute_remove_baseline_kind(&sheet, &Bk::Constant(5.0), Bo::Difference, &ctx).unwrap(),
-        ] {
-            let v1 = &th::as_mv(&out.data_sheet).variables[1];
-            assert_eq!((v1.source.clone(), v1.role), (VariableSource::Entered, VariableRole::Continuous));
-        }
-    }
-
-    #[test]
-    fn aud04_31_linear_baseline_overflow_safe_and_non_finite_baseline_guards() {
-        let kind = Bk::FirstAndLastLinear { first_k: 1, last_k: 1 };
-        let out = th::into_col(base(&th::col_sheet("lin-big", &[th::nums(&[-1e308, 5e307, 1e308])]), kind.clone(), Bo::Ratio).unwrap().data_sheet);
-        th::assert_close(th::num(&out.data_sets[0].cells[0][0]), 1.0, 1e-12);
-        assert_eq!(out.data_sets[0].cells[1][0].value, CellValue::Empty);
-        th::assert_close(th::num(&out.data_sets[0].cells[2][0]), 1.0, 1e-12);
-
-        let one = th::into_col(base(&th::col_sheet("lin-one", &[th::nums(&[1e308])]), kind, Bo::Ratio).unwrap().data_sheet);
-        th::assert_close(th::num(&one.data_sets[0].cells[0][0]), 1.0, 1e-12);
-    }
-
-    #[test]
-    fn aud04_36_normalize_first_and_last_row_anchors_scan_non_empty_rows() {
-        let c0 = vec![Cell::empty(), Cell::number(10.0), Cell::number(20.0), Cell::number(30.0), Cell::empty(), Cell::empty()];
-        let c1 = vec![Cell::excluded_number(999.0), Cell::number(100.0), Cell::number(200.0), Cell::empty(), Cell::empty(), Cell::empty()];
-        let out_col = th::into_col(norm(&th::col_sheet("first-last", &[c0, c1]), Na::FirstRow, Na::LastRow, true, true).unwrap().data_sheet);
-        for (c, r, exp) in [(0, 1, 0.0), (0, 2, 50.0), (0, 3, 100.0), (1, 1, 0.0), (1, 2, 100.0)] {
-            th::assert_close(th::num(&out_col.data_sets[c].cells[r][0]), exp, 1e-12);
-        }
-    }
-
-    #[test]
-    fn aud04_38_normalize_and_baseline_batched_swapped_notes() {
-        let row = vec![Cell::number(10.0), Cell::excluded_number(1.0), Cell::number(2.0)];
-        let mut sheet = th::xy_sheet("nb-swap", SubcolumnMode::MeanLowHigh, &[1.0, 2.0], &[vec![row.clone(); 2], vec![row; 2]]);
-        sheet.exclusion_notes.extend([th::excl_note(0, 0, 1, "qc", "c0"), th::excl_note(1, 1, 1, "qc", "c1")]);
-        let out = norm(&sheet, Na::FixedValue(20.0), Na::FixedValue(0.0), true, false).unwrap();
-        let coords: Vec<_> = out.data_sheet.exclusion_notes.iter().map(|n| n.coord).collect();
-        assert_eq!(coords, vec![CellCoord::new(0, 0, 2), CellCoord::new(1, 1, 2)]);
-    }
-
-    #[test]
-    fn aud04_45_normalize_and_baseline_validate_output_sheet_and_bound_long_titles() {
-        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap();
-        col.data_sets[0].cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]];
-        let sheet = DataSheet::new("nb-long", "T".repeat(MAX_TITLE_BYTES), TableArchetype::Column(col)).unwrap();
-        let out = norm(&sheet, Na::ColumnMin, Na::ColumnMax, true, true).unwrap();
-        assert!(out.data_sheet.validate().is_ok() && out.data_sheet.title.len() <= MAX_TITLE_BYTES);
-        let bad_ctx = TransformContext { output_id: Some(String::from("bad\0id")), ..TransformContext::default() };
-        assert!(matches!(
-            execute_remove_baseline_kind(&sheet, &Bk::Constant(1.0), Bo::Difference, &bad_ctx),
-            Err(TransformError::Doc(DocError::InvalidIdentifier { .. }))
-        ));
-    }
-
-    #[test]
-    fn aud04_48_baseline_percent_change_and_cv_avoid_premature_overflow() {
-        let out = base(&th::col_sheet("pct-big", &[th::nums(&[1e308])]), Bk::Constant(1e307), Bo::PercentChange).unwrap();
-        th::assert_close(th::num(&th::as_col(&out.data_sheet).data_sets[0].cells[0][0]), 900.0, 1e-10);
-        let cv_sheet = th::xy_sheet("cv-norm-big", SubcolumnMode::MeanCvN, &[1.0], &[vec![th::nums(&[1e308, 5.0, 4.0])]]);
-        let out_cv = norm(&cv_sheet, Na::FixedValue(0.0), Na::FixedValue(1e308), false, true).unwrap();
-        th::assert_close(th::num(&th::as_xy(&out_cv.data_sheet).data_sets[0].cells[0][1]), 5.0, 1e-12);
-    }
-}
+#[path = "normalize_baseline_tests.rs"]
+mod tests;

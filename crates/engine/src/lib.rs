@@ -23,6 +23,7 @@ pub mod methods_report;
 pub mod monte_carlo;
 pub mod path_policy;
 pub use path_policy::{ExternalPathPolicy, PATH_PARAM_KEYS, WriteGuardContext, WriteTargetKind, capture_project_fingerprint};
+mod recovery;
 pub mod services;
 pub use services::{BatchCommandStep, BatchStepFailure, UserEquationEntry, UserEquationLibrary, normalize_loaded_document};
 mod undo;
@@ -30,14 +31,12 @@ pub use undo::{CommandOutcome, MAX_UNDO_CELL_BUDGET, MAX_UNDO_CHECKPOINT_BYTES_B
 
 use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use curvebook_chart::ChartScene;
 pub use curvebook_doc::{ErrorCategory, ErrorCode, RemediationKind};
-use curvebook_doc::{ProjectDocument, SheetId, TableArchetype};
-use curvebook_format::DirectoryJournalBackend;
-use curvebook_format::recovery::{CrashRecoveryJournal, JournalBackend, JournalRecoveryWarning, RecoveryReport};
-use curvebook_format::{FormatError, normalize_command_params_in_place};
+use curvebook_doc::{MAX_SHEETS_PER_PROJECT, ProjectDocument, SheetId, TableArchetype, validate_title};
+use curvebook_format::FormatError;
 use curvebook_platform::FileFingerprint;
 use serde_json::{Value, json};
 use undo::{SingleCellDelta, UndoEntry, document_allocated_cell_slots, document_checkpoint_bytes};
@@ -113,6 +112,31 @@ mod dispatch_tests {
     }
 }
 
+static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug)]
+struct CloneableAtomicUsize(AtomicUsize);
+
+impl CloneableAtomicUsize {
+    const fn new(val: usize) -> Self {
+        Self(AtomicUsize::new(val))
+    }
+
+    fn load(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn store(&self, val: usize) {
+        self.0.store(val, Ordering::Relaxed);
+    }
+}
+
+impl Clone for CloneableAtomicUsize {
+    fn clone(&self) -> Self {
+        Self::new(self.load())
+    }
+}
+
 /// Stateful project session owning undo/redo history, dirty tracking, and guarded command execution.
 #[derive(Debug, Clone)]
 pub struct Session {
@@ -124,12 +148,15 @@ pub struct Session {
     authorized_external_link_paths: BTreeSet<PathBuf>,
     undo_stack: VecDeque<UndoEntry>,
     redo_stack: Vec<UndoEntry>,
+    session_id: u64,
     mutation_epoch: u64,
     history_epoch: u64,
     clean_epoch: u64,
     baseline_verified: bool,
     cached_cell_text_bytes: Option<usize>,
     record_undo: bool,
+    wal_undo_depth: CloneableAtomicUsize,
+    wal_redo_depth: CloneableAtomicUsize,
 }
 
 impl PartialEq for Session {
@@ -191,354 +218,90 @@ pub(crate) fn docs_equal_ignoring_selection(a: &ProjectDocument, b: &ProjectDocu
         && alg_a == alg_b
 }
 
-/// Optional crash-recovery WAL journal hooks backed by `curvebook_format::recovery`.
-impl Session {
-    /// Open or crash-recover a [`Session`] from `backend`, sanitizing any circular hooks and
-    /// replaying committed journal commands strictly on top of the latest snapshot.
-    ///
-    /// If opening the baseline snapshot or replaying any recovered command fails, the acquired
-    /// journal lock lease is released before returning [`EngineError`].
-    pub fn open_with_recovery<B: JournalBackend>(
-        backend: B,
-        owner_id: impl Into<String>,
-        ttl_ms: u64,
-        now_epoch_ms: u64,
-    ) -> Result<(Self, CrashRecoveryJournal<B>, RecoveryReport), EngineError> {
-        Self::open_with_recovery_and_policy(backend, owner_id, ttl_ms, now_epoch_ms, ExternalPathPolicy::Unconstrained, false)
-    }
-
-    /// Open or crash-recover a [`Session`] from `backend` in opt-in salvage mode, skipping
-    /// individual journal records that cannot be replayed while recording structured
-    /// [`JournalRecoveryWarning`] entries in [`RecoveryReport::warnings`] and checkpointing the
-    /// salvaged document state.
-    pub fn open_with_best_effort_recovery<B: JournalBackend>(
-        backend: B,
-        owner_id: impl Into<String>,
-        ttl_ms: u64,
-        now_epoch_ms: u64,
-    ) -> Result<(Self, CrashRecoveryJournal<B>, RecoveryReport), EngineError> {
-        Self::open_with_recovery_and_policy(backend, owner_id, ttl_ms, now_epoch_ms, ExternalPathPolicy::Unconstrained, true)
-    }
-
-    /// Open or crash-recover a [`Session`] from `backend` with an explicit [`ExternalPathPolicy`]
-    /// installed *before* WAL replay begins (`AUD-13-01`).
-    ///
-    /// Regardless of `path_policy`, WAL replay strictly restricts recovered commands to in-memory
-    /// document mutations and refuses any command declaring `READS_FILESYSTEM`, `WRITES_FILESYSTEM`,
-    /// or `LAUNCHES_PROCESS`.
-    pub fn open_with_recovery_and_policy<B: JournalBackend>(
-        backend: B,
-        owner_id: impl Into<String>,
-        ttl_ms: u64,
-        now_epoch_ms: u64,
-        path_policy: ExternalPathPolicy,
-        skip_unreplayable: bool,
-    ) -> Result<(Self, CrashRecoveryJournal<B>, RecoveryReport), EngineError> {
-        let (mut journal, mut report) = CrashRecoveryJournal::open_or_recover(backend, owner_id, ttl_ms, now_epoch_ms)?;
-        let doc = match &report.snapshot {
-            Some(bytes) => match curvebook_format::open_project_bytes(bytes) {
-                Ok(mut doc) => {
-                    for msg in normalize_loaded_document(&mut doc) {
-                        report.warnings.push(JournalRecoveryWarning { line: 0, kind: String::from("normalized_legacy_analysis"), message: msg });
-                    }
-                    doc
-                }
-                Err(err) => {
-                    let _ = journal.release_lease();
-                    return Err(err.into());
-                }
-            },
-            None => ProjectDocument::default(),
-        };
-        let mut session = Self::from_document(doc).with_path_policy(path_policy);
-        let skipped = match replay_recovered_commands(&mut session, &report, skip_unreplayable) {
-            Ok(warnings) => warnings,
-            Err(err) => {
-                let _ = journal.release_lease();
-                return Err(err);
-            }
-        };
-        if !skipped.is_empty() {
-            report.warnings.extend(skipped);
-            if let Err(err) = session.checkpoint_journal(&mut journal) {
-                let _ = journal.release_lease();
-                return Err(err);
-            }
-        }
-        Ok((session, journal, report))
-    }
-
-    /// Acquire a recovery journal lease on `backend` without loading a snapshot or replaying WAL
-    /// commands (`AUD-13-01`). Useful when a host is only probing a lock or attaching an
-    /// already-loaded document and intends to overwrite the journal with a fresh checkpoint.
-    pub fn open_journal_lease_only<B: JournalBackend>(
-        backend: B,
-        owner_id: impl Into<String>,
-        ttl_ms: u64,
-        now_epoch_ms: u64,
-    ) -> Result<(CrashRecoveryJournal<B>, RecoveryReport), EngineError> {
-        Ok(CrashRecoveryJournal::open_or_recover(backend, owner_id, ttl_ms, now_epoch_ms)?)
-    }
-
-    /// Native-only helper opening a [`Session`] backed by [`DirectoryJournalBackend`] in `dir`.
-    pub fn open_dir_with_recovery(
-        dir: impl AsRef<Path>,
-        owner_id: impl Into<String>,
-        ttl_ms: u64,
-        now_epoch_ms: u64,
-    ) -> Result<(Self, CrashRecoveryJournal<DirectoryJournalBackend>, RecoveryReport), EngineError> {
-        let backend = DirectoryJournalBackend::open_dir(dir)?;
-        Self::open_with_recovery(backend, owner_id, ttl_ms, now_epoch_ms)
-    }
-
-    /// Native-only opt-in helper opening a [`Session`] backed by [`DirectoryJournalBackend`] in
-    /// `dir`, skipping unreplayable WAL records with [`RecoveryReport::warnings`] diagnostics.
-    pub fn open_dir_with_best_effort_recovery(
-        dir: impl AsRef<Path>,
-        owner_id: impl Into<String>,
-        ttl_ms: u64,
-        now_epoch_ms: u64,
-    ) -> Result<(Self, CrashRecoveryJournal<DirectoryJournalBackend>, RecoveryReport), EngineError> {
-        let backend = DirectoryJournalBackend::open_dir(dir)?;
-        Self::open_with_best_effort_recovery(backend, owner_id, ttl_ms, now_epoch_ms)
-    }
-
-    /// Native-only helper opening a [`Session`] backed by [`DirectoryJournalBackend`] in `dir`
-    /// with an explicit [`ExternalPathPolicy`] applied before WAL replay (`AUD-13-01`).
-    pub fn open_dir_with_recovery_and_policy(
-        dir: impl AsRef<Path>,
-        owner_id: impl Into<String>,
-        ttl_ms: u64,
-        now_epoch_ms: u64,
-        path_policy: ExternalPathPolicy,
-        skip_unreplayable: bool,
-    ) -> Result<(Self, CrashRecoveryJournal<DirectoryJournalBackend>, RecoveryReport), EngineError> {
-        let backend = DirectoryJournalBackend::open_dir(dir)?;
-        Self::open_with_recovery_and_policy(backend, owner_id, ttl_ms, now_epoch_ms, path_policy, skip_unreplayable)
-    }
-
-    /// Native-only lease-only helper claiming [`DirectoryJournalBackend`] in `dir` without
-    /// replaying any `ops.journal` commands (`AUD-13-01`).
-    pub fn open_dir_journal_lease_only(
-        dir: impl AsRef<Path>,
-        owner_id: impl Into<String>,
-        ttl_ms: u64,
-        now_epoch_ms: u64,
-    ) -> Result<(CrashRecoveryJournal<DirectoryJournalBackend>, RecoveryReport), EngineError> {
-        let backend = DirectoryJournalBackend::open_dir(dir)?;
-        Self::open_journal_lease_only(backend, owner_id, ttl_ms, now_epoch_ms)
-    }
-
-    /// Record a command invocation `{ command_id, params }` into the WAL `journal`, returning its sequence number.
-    pub fn record_to_journal<B: JournalBackend>(
-        &self,
-        journal: &mut CrashRecoveryJournal<B>,
-        command_id: &str,
-        params: &serde_json::Value,
-    ) -> Result<u64, EngineError> {
-        let entry = json!({
-            "command_id": command_id,
-            "params": params,
-        });
-        Ok(journal.record_command(entry)?)
-    }
-
-    /// Whether replaying `command_id` from `{ command_id, params }` alone is unsafe across crash
-    /// recovery (undo/redo depend on ephemeral stacks; wall-clock-defaulting checkpoint/exclusion
-    /// commands mint non-deterministic timestamps when omitted; `READS_FILESYSTEM` commands depend on
-    /// external files that may change or disappear before recovery) and must instead checkpoint an
-    /// atomic document snapshot.
-    #[must_use]
-    pub fn command_requires_wal_checkpoint(command_id: &str) -> bool {
-        cmd::registry()
-            .get(command_id)
-            .is_some_and(|spec| spec.effects.intersects(cmd::Effects::REQUIRES_WAL_CHECKPOINT.with(cmd::Effects::READS_FILESYSTEM)))
-    }
-
-    /// Record an already-executed command's effect to `journal` cleanly when `mutated` is true:
-    /// checkpoints a full snapshot for undo/redo or external-file-reading commands, or appends a
-    /// checksummed WAL record for deterministic mutations.
-    pub fn record_outcome_to_journal<B: JournalBackend>(
-        &self,
-        journal: &mut CrashRecoveryJournal<B>,
-        command_id: &str,
-        params: &serde_json::Value,
-        mutated: bool,
-    ) -> Result<(), EngineError> {
-        if !mutated {
-            return Ok(());
-        }
-        if Self::command_requires_wal_checkpoint(command_id) {
-            return self.checkpoint_journal(journal);
-        }
-        let mut journal_params = params.clone();
-        let _ = normalize_command_params_in_place(command_id, &mut journal_params);
-        match journal.record_command(json!({
-            "command_id": command_id,
-            "params": journal_params,
-        })) {
-            Ok(_) => Ok(()),
-            Err(FormatError::JournalLimitExceeded { .. }) => self.checkpoint_journal(journal),
-            Err(err) => Err(err.into()),
-        }
-    }
-
-    /// Execute `command_id` transactionally and persist its effect to `journal` only when the
-    /// command succeeds and mutates state (atomically checkpointing undo/redo and external-file
-    /// readers, or appending deterministic commands to `ops.journal`).
-    ///
-    /// If persisting to `journal` fails, the in-memory document, undo/redo history, `file_path`,
-    /// and `dirty` state are rolled back atomically.
-    pub fn execute_and_record<B: JournalBackend>(
-        &mut self,
-        journal: &mut CrashRecoveryJournal<B>,
-        command_id: &str,
-        params: serde_json::Value,
-    ) -> Result<CommandOutcome, EngineError> {
-        let cancelled = AtomicBool::new(false);
-        self.execute_with_caller_and_record(journal, command_id, params, Caller::Ui, &cancelled)
-    }
-
-    /// Execute `command_id` on behalf of `caller` and persist its effect to `journal` when it
-    /// mutates state, rolling back all session mutations atomically if journaling fails.
-    pub fn execute_with_caller_and_record<B: JournalBackend>(
-        &mut self,
-        journal: &mut CrashRecoveryJournal<B>,
-        command_id: &str,
-        params: serde_json::Value,
-        caller: Caller,
-        cancelled: &AtomicBool,
-    ) -> Result<CommandOutcome, EngineError> {
-        let mut journal_params = params.clone();
-        let _ = normalize_command_params_in_place(command_id, &mut journal_params);
-        self.execute_with_caller_and_hook(command_id, params, caller, cancelled, |session, outcome| {
-            session.record_outcome_to_journal(journal, command_id, &journal_params, outcome.mutated)
-        })
-    }
-
-    /// Execute a typed [`EngineCommand`] and persist its canonical wire form to `journal` when it
-    /// mutates state, rolling back all session mutations atomically if journaling fails.
-    pub fn execute_typed_and_record<B: JournalBackend>(
-        &mut self,
-        journal: &mut CrashRecoveryJournal<B>,
-        command: EngineCommand,
-    ) -> Result<CommandOutcome, EngineError> {
-        let cancelled = AtomicBool::new(false);
-        self.execute_typed_with_caller_and_record(journal, command, Caller::Ui, &cancelled)
-    }
-
-    /// Execute a typed [`EngineCommand`] on behalf of `caller` and persist its canonical wire form
-    /// to `journal` when it mutates state, rolling back all session mutations atomically if
-    /// journaling fails.
-    pub fn execute_typed_with_caller_and_record<B: JournalBackend>(
-        &mut self,
-        journal: &mut CrashRecoveryJournal<B>,
-        command: EngineCommand,
-        caller: Caller,
-        cancelled: &AtomicBool,
-    ) -> Result<CommandOutcome, EngineError> {
-        let command_id = command.command_id();
-        let journal_params = command.to_wire_json()?;
-        self.execute_typed_with_caller_and_hook(command, caller, cancelled, |session, outcome| {
-            session.record_outcome_to_journal(journal, command_id, &journal_params, outcome.mutated)
-        })
-    }
-
-    /// Persist a full `.curvebook` snapshot of the current document into `journal` and prune replayed WAL entries.
-    pub fn checkpoint_journal<B: JournalBackend>(&self, journal: &mut CrashRecoveryJournal<B>) -> Result<(), EngineError> {
-        let snapshot_bytes = curvebook_format::save_project_bytes(&self.doc)?;
-        journal.checkpoint(&snapshot_bytes)?;
-        Ok(())
-    }
-
-    /// Flush a clean final snapshot, remove the WAL log and lease lockfile, and return the underlying backend.
-    pub fn close_journal_cleanly<B: JournalBackend>(&mut self, journal: CrashRecoveryJournal<B>) -> Result<B, EngineError> {
-        let final_snapshot_bytes = curvebook_format::save_project_bytes(&self.doc)?;
-        let backend = journal.close_cleanly(&final_snapshot_bytes)?;
-        self.dirty = false;
-        Ok(backend)
-    }
+/// Commands that only mutate graph/layout specs, sheet metadata, or project-level styling/title
+/// and cannot introduce invalid data cells, non-finite cell values, or dependency cycles.
+fn is_non_data_mutating_command(command_id: &str) -> bool {
+    command_id.starts_with("graph.")
+        || command_id.starts_with("layout.")
+        || matches!(
+            command_id,
+            "sheet.rename"
+                | "sheet.setTabColor"
+                | "sheet.setFrozen"
+                | "sheet.reorder"
+                | "sheet.setActive"
+                | "project.setTitle"
+                | "project.setFigureStyle"
+                | "project.setTheme"
+        )
 }
 
-fn attach_replay_failure_context(mut err: EngineError, seq: u64, replay_index: usize, command_id: &str) -> EngineError {
-    if err.remediation.is_none() {
-        err = err.with_remediation("Use Session::open_with_best_effort_recovery to skip unreplayable journal entries while preserving intact edits.");
+/// Scoped post-command validation for non-data-mutating commands on an already-verified baseline.
+///
+/// Validates project title, sheet counts and unique IDs, selection IDs, sheet titles, info/graph/
+/// layout specs, figure style, axis link groups, and non-finite floats in graph/layout/style
+/// metadata in O(sheets) without rescanning every data/result cell.
+fn validate_non_data_mutation(doc: &ProjectDocument) -> Result<(), FormatError> {
+    validate_title(&doc.title)?;
+    let total_sheets = doc.total_sheet_count();
+    if total_sheets > MAX_SHEETS_PER_PROJECT {
+        return Err(curvebook_doc::DocError::TooManySheets { count: total_sheets, max: MAX_SHEETS_PER_PROJECT }.into());
     }
-    let mut details_map = match err.details.take() {
-        Some(Value::Object(map)) => map,
-        Some(other) => {
-            let mut map = serde_json::Map::new();
-            map.insert(String::from("cause"), other);
-            map
+    let mut seen = BTreeSet::new();
+    for id in doc
+        .data_sheets
+        .iter()
+        .map(|s| &s.id)
+        .chain(doc.info_sheets.iter().map(|s| &s.id))
+        .chain(doc.result_sheets.iter().map(|s| &s.id))
+        .chain(doc.graph_sheets.iter().map(|s| &s.id))
+        .chain(doc.layout_sheets.iter().map(|s| &s.id))
+    {
+        id.validate_non_empty_bounded()?;
+        if !seen.insert(id.as_str()) {
+            return Err(curvebook_doc::DocError::DuplicateSheetId { sheet_id: id.clone() }.into());
         }
-        None => serde_json::Map::new(),
-    };
-    details_map.entry(String::from("seq")).or_insert_with(|| json!(seq));
-    details_map.entry(String::from("replay_index")).or_insert_with(|| json!(replay_index));
-    details_map.entry(String::from("command_id")).or_insert_with(|| json!(command_id));
-    err.details = Some(Value::Object(details_map));
-    err
-}
-
-fn replay_recovered_commands(
-    session: &mut Session,
-    report: &RecoveryReport,
-    skip_unreplayable: bool,
-) -> Result<Vec<JournalRecoveryWarning>, EngineError> {
-    let mut skipped = Vec::new();
-    for (idx, cmd) in report.recovered_commands.iter().enumerate() {
-        let seq = report.recovered_seqs.get(idx).copied().unwrap_or(0);
-        let Some(command_id) = cmd.get("command_id").or_else(|| cmd.get("id")).or_else(|| cmd.get("command")).and_then(serde_json::Value::as_str)
-        else {
-            if skip_unreplayable {
-                skipped.push(JournalRecoveryWarning {
-                    line: 0,
-                    kind: String::from("skipped_unreplayable_command"),
-                    message: format!("skipped recovered journal entry at seq {seq} (index {idx}): missing `command_id` string"),
-                });
-                continue;
-            }
-            return Err(EngineError::new("recovered journal entry missing `command_id` string")
-                .with_details(json!({ "seq": seq, "replay_index": idx }))
-                .with_remediation(
-                    "Use Session::open_with_best_effort_recovery to skip unreplayable journal entries while preserving intact edits.",
-                ));
-        };
-        let fs_effects = cmd::Effects::READS_FILESYSTEM.with(cmd::Effects::WRITES_FILESYSTEM).with(cmd::Effects::LAUNCHES_PROCESS);
-        if let Some(spec) = cmd::registry().get(command_id)
-            && spec.effects.intersects(fs_effects)
+    }
+    doc.validate_selection_ids()?;
+    for ds in &doc.data_sheets {
+        validate_title(&ds.title)?;
+    }
+    for res in &doc.result_sheets {
+        validate_title(res.title())?;
+    }
+    for info in &doc.info_sheets {
+        info.validate()?;
+    }
+    for graph in &doc.graph_sheets {
+        if let Some(field) = graph.first_non_finite_float() {
+            return Err(FormatError::NonFiniteFloat { location: format!("{}.{field}", graph.id) });
+        }
+        graph.validate()?;
+    }
+    for layout in &doc.layout_sheets {
+        if let Some(field) = layout.first_non_finite_float() {
+            return Err(FormatError::NonFiniteFloat { location: format!("{}.{field}", layout.id) });
+        }
+        layout.validate()?;
+    }
+    if let Some(style) = &doc.figure_style {
+        if let Some(field) = style.first_non_finite_float() {
+            return Err(FormatError::NonFiniteFloat { location: field.to_string() });
+        }
+        style.validate()?;
+    }
+    for group in &doc.axis_link_groups {
+        if let Some((lo, hi)) = group.manual_limits
+            && (!lo.is_finite() || !hi.is_finite())
         {
-            let err = EngineError::with_code(
-                ErrorCode::PathEscape,
-                format!("WAL replay refuses filesystem/process-accessing command `{command_id}`; only in-memory document mutations may be replayed"),
-            );
-            if skip_unreplayable {
-                skipped.push(JournalRecoveryWarning {
-                    line: 0,
-                    kind: String::from("skipped_unreplayable_command"),
-                    message: format!("skipped recovered journal command `{command_id}` at seq {seq} (index {idx}): {err}"),
-                });
-                continue;
-            }
-            return Err(attach_replay_failure_context(err, seq, idx, command_id));
-        }
-        let params = cmd.get("params").cloned().unwrap_or_else(|| json!({}));
-        let cancel = AtomicBool::new(false);
-        if let Err(err) = session.execute_with_caller(command_id, params, Caller::Replay, &cancel) {
-            if skip_unreplayable {
-                skipped.push(JournalRecoveryWarning {
-                    line: 0,
-                    kind: String::from("skipped_unreplayable_command"),
-                    message: format!("skipped recovered journal command `{command_id}` at seq {seq} (index {idx}): {err}"),
-                });
-                continue;
-            }
-            return Err(attach_replay_failure_context(err, seq, idx, command_id));
+            return Err(FormatError::NonFiniteFloat { location: format!("axis_link_groups.{}.manual_limits", group.id) });
         }
     }
-    Ok(skipped)
+    doc.validate_axis_link_groups()?;
+    Ok(())
 }
 
+/// Optional crash-recovery WAL journal hooks backed by `curvebook_format::recovery`.
 fn invoke_typed_command(
     session: &mut Session,
     command: EngineCommand,
@@ -599,21 +362,32 @@ impl Session {
             authorized_external_link_paths: BTreeSet::new(),
             undo_stack: VecDeque::new(),
             redo_stack: Vec::new(),
+            session_id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             mutation_epoch: 0,
             history_epoch: 0,
             clean_epoch: 0,
             baseline_verified: empty_baseline,
             cached_cell_text_bytes: empty_baseline.then_some(0),
             record_undo: true,
+            wal_undo_depth: CloneableAtomicUsize::new(0),
+            wal_redo_depth: CloneableAtomicUsize::new(0),
         }
     }
 
-    /// Create an internal empty session that skips undo snapshot cloning during bulk construction.
+    /// Create an empty session that skips undo snapshot cloning during one-shot or bulk construction.
     #[must_use]
-    pub(crate) fn new_without_undo() -> Self {
+    pub fn new_without_undo() -> Self {
         let mut session = Self::new();
         session.record_undo = false;
         session
+    }
+
+    /// Enable or disable undo snapshot recording on this session.
+    ///
+    /// One-shot headless workflows (such as CLI `run`/`batch`/`commands`) that never invoke undo
+    /// can disable undo recording to avoid retaining undo snapshots.
+    pub const fn set_record_undo(&mut self, enabled: bool) {
+        self.record_undo = enabled;
     }
 
     /// Consume this session and return its owned [`ProjectDocument`] without cloning.
@@ -865,8 +639,6 @@ impl Session {
     /// `project.open` transitions preserve `dirty == false`; and batches containing `edit.undo` /
     /// `edit.redo` retain their exact undo/redo stack state instead of inverting history.
     pub fn collapse_atomic_group(&mut self, mut baseline: Self) -> bool {
-        let content_changed = !docs_equal_ignoring_selection(&self.doc, &baseline.doc)
-            || (self.mutation_epoch > baseline.mutation_epoch && self.file_path != baseline.file_path);
         let history_changed = self.history_epoch > baseline.history_epoch;
         let saved_or_opened_clean = self.clean_epoch > baseline.clean_epoch;
 
@@ -874,12 +646,22 @@ impl Session {
             return true;
         }
 
+        let content_changed = if self.session_id == baseline.session_id && self.mutation_epoch == baseline.mutation_epoch {
+            false
+        } else if self.mutation_epoch > baseline.mutation_epoch && self.file_path != baseline.file_path {
+            true
+        } else {
+            !docs_equal_ignoring_selection(&self.doc, &baseline.doc)
+        };
+
         if content_changed {
             let pre_doc = std::mem::take(&mut baseline.doc);
             let pre_path = baseline.file_path.take();
             let pre_fp = baseline.file_fingerprint.take();
             self.undo_stack = baseline.undo_stack;
-            self.push_undo_snapshot(pre_doc, pre_path, pre_fp, baseline.baseline_verified);
+            if self.record_undo {
+                self.push_undo_snapshot(pre_doc, pre_path, pre_fp, baseline.baseline_verified);
+            }
             self.redo_stack.clear();
             if !saved_or_opened_clean {
                 self.dirty = true;
@@ -902,7 +684,11 @@ impl Session {
     /// a single undo step.
     pub fn execute_atomic_group<T, E>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, E>) -> Result<T, E> {
         let baseline = self.clone();
-        match f(self) {
+        let prev_record_undo = self.record_undo;
+        self.record_undo = false;
+        let result = f(self);
+        self.record_undo = prev_record_undo;
+        match result {
             Ok(val) => {
                 let _ = self.collapse_atomic_group(baseline);
                 Ok(val)
@@ -1177,6 +963,187 @@ impl Session {
         }
     }
 
+    fn execute_fast_set_cell_with_hook<F>(
+        &mut self,
+        spec: &cmd::CommandSpec,
+        fast: cmd::table::FastSetCellPrep,
+        cancelled: &AtomicBool,
+        after_commit: F,
+    ) -> Result<CommandOutcome, EngineError>
+    where
+        F: FnOnce(&Self, &CommandOutcome) -> Result<(), EngineError>,
+    {
+        let before_cached_text_bytes = self.cached_cell_text_bytes;
+        let next_cached_text_bytes = self.check_fast_cell_text_budget(fast.old_text_bytes, fast.new_text_bytes)?;
+        let checkpoint_bytes = document_checkpoint_bytes(&self.doc);
+        let before_dirty = self.dirty;
+        let affected_result_indices =
+            if fast.has_dependents { dag::affected_result_sheet_indices(&self.doc, std::slice::from_ref(&fast.sheet_id))? } else { Vec::new() };
+        let prev_result_sheets: Option<Vec<(usize, curvebook_doc::ResultSheet)>> = if affected_result_indices.is_empty() {
+            None
+        } else {
+            Some(affected_result_indices.iter().filter_map(|&idx| self.doc.result_sheets.get(idx).map(|rs| (idx, rs.clone()))).collect())
+        };
+        let ds = self
+            .doc
+            .data_sheet_mut(&fast.sheet_id)
+            .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("data sheet `{}` not found", fast.sheet_id)))?;
+        let prev_cell = ds.archetype.data_cell(fast.coord).cloned().ok_or_else(|| {
+            EngineError::with_code(ErrorCode::BadInput, format!("cell ({},{},{}) out of bounds", fast.coord.row, fast.coord.col, fast.coord.subcol))
+        })?;
+        let prev_mv_role = match &ds.archetype {
+            TableArchetype::MultipleVariables(mv) => mv.variables.get(fast.coord.col).map(|v| v.role),
+            _ => None,
+        };
+        let prev_exclusion_notes = if !fast.cell.excluded && ds.exclusion_notes.iter().any(|entry| entry.coord == fast.coord) {
+            Some(ds.exclusion_notes.clone())
+        } else {
+            None
+        };
+        let prev_plate_well_origins = if prev_cell.value != fast.cell.value && ds.plate_well_origins.iter().any(|entry| entry.coord == fast.coord) {
+            Some(ds.plate_well_origins.clone())
+        } else {
+            None
+        };
+        if let Err(err) = ds.set_cell(fast.coord, fast.cell) {
+            return Err(err.into());
+        }
+
+        let restore_fast = |session: &mut Self,
+                            sheet_id: &SheetId,
+                            coord: curvebook_doc::CellCoord,
+                            cell: curvebook_doc::Cell,
+                            mv_role: Option<curvebook_doc::VariableRole>,
+                            exclusion_notes: Option<Vec<curvebook_doc::CellExclusionNote>>,
+                            plate_well_origins: Option<Vec<curvebook_doc::PlateCellOrigin>>,
+                            saved_results: Option<Vec<(usize, curvebook_doc::ResultSheet)>>| {
+            if let Some(ds_mut) = session.doc.data_sheet_mut(sheet_id) {
+                if let Some(slot) = ds_mut.archetype.data_cell_mut(coord) {
+                    *slot = cell;
+                }
+                if let TableArchetype::MultipleVariables(mv) = &mut ds_mut.archetype
+                    && let Some(var) = mv.variables.get_mut(coord.col)
+                    && let Some(prev_role) = mv_role
+                {
+                    var.role = prev_role;
+                }
+                if let Some(notes) = exclusion_notes {
+                    ds_mut.exclusion_notes = notes;
+                }
+                if let Some(origins) = plate_well_origins {
+                    ds_mut.plate_well_origins = origins;
+                }
+            }
+            if let Some(results) = saved_results {
+                for (idx, prev_rs) in results {
+                    if let Some(slot) = session.doc.result_sheets.get_mut(idx) {
+                        *slot = prev_rs;
+                    }
+                }
+            }
+            session.cached_cell_text_bytes = before_cached_text_bytes;
+            session.dirty = before_dirty;
+        };
+
+        let outcome = if fast.has_dependents {
+            match guard::run_guarded(spec.id, || {
+                dag::recalculate_dirty_with_links_report(&mut self.doc, std::slice::from_ref(&fast.sheet_id), None, Some(cancelled), true)
+            }) {
+                Ok((report, refreshed_links)) => {
+                    if cancelled.load(Ordering::Relaxed) {
+                        restore_fast(
+                            self,
+                            &fast.sheet_id,
+                            fast.coord,
+                            prev_cell,
+                            prev_mv_role,
+                            prev_exclusion_notes,
+                            prev_plate_well_origins,
+                            prev_result_sheets,
+                        );
+                        return Err(EngineError::with_code(ErrorCode::Cancelled, format!("command `{}` cancelled", spec.id))
+                            .with_retryable(true)
+                            .with_details(json!({ "command_id": spec.id })));
+                    }
+                    let mut rs_val_err: Option<EngineError> = None;
+                    for &idx in &affected_result_indices {
+                        if let Some(rs) = self.doc.result_sheets.get(idx) {
+                            if let Err(err) = rs.validate() {
+                                rs_val_err = Some(err.into());
+                                break;
+                            }
+                            if let Some(data) = &rs.analyzable_data
+                                && let Err(err) = data.validate()
+                            {
+                                rs_val_err = Some(err.into());
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(err) = rs_val_err {
+                        restore_fast(
+                            self,
+                            &fast.sheet_id,
+                            fast.coord,
+                            prev_cell,
+                            prev_mv_role,
+                            prev_exclusion_notes,
+                            prev_plate_well_origins,
+                            prev_result_sheets,
+                        );
+                        return Err(err);
+                    }
+                    cmd::table::fast_set_cell_outcome_with_recalc(&self.doc, &fast.sheet_id, fast.coord, report, refreshed_links)
+                }
+                Err(err) => {
+                    restore_fast(
+                        self,
+                        &fast.sheet_id,
+                        fast.coord,
+                        prev_cell,
+                        prev_mv_role,
+                        prev_exclusion_notes,
+                        prev_plate_well_origins,
+                        prev_result_sheets,
+                    );
+                    return Err(err);
+                }
+            }
+        } else {
+            cmd::table::fast_set_cell_outcome(&fast.sheet_id, fast.coord)
+        };
+        self.cached_cell_text_bytes = if fast.has_dependents { None } else { next_cached_text_bytes };
+        self.dirty = true;
+        if let Err(hook_err) = after_commit(self, &outcome) {
+            restore_fast(
+                self,
+                &fast.sheet_id,
+                fast.coord,
+                prev_cell,
+                prev_mv_role,
+                prev_exclusion_notes,
+                prev_plate_well_origins,
+                prev_result_sheets,
+            );
+            return Err(hook_err);
+        }
+        if self.record_undo {
+            let delta = SingleCellDelta {
+                sheet_id: fast.sheet_id,
+                coord: fast.coord,
+                cell: prev_cell,
+                mv_role: prev_mv_role,
+                exclusion_notes: prev_exclusion_notes,
+                plate_well_origins: prev_plate_well_origins,
+                result_sheets: prev_result_sheets,
+            };
+            self.push_undo_entry(UndoEntry::from_cell_delta(delta, self.file_path.clone(), self.file_fingerprint.clone(), checkpoint_bytes, true));
+        }
+        self.redo_stack.clear();
+        self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+        Ok(outcome)
+    }
+
     fn execute_mutating_typed_with_hook<F>(
         &mut self,
         spec: &cmd::CommandSpec,
@@ -1190,85 +1157,9 @@ impl Session {
     {
         if let EngineCommand::TableSetCell(ref set_cell_params) = command
             && self.baseline_verified
+            && let Some(fast) = guard::run_guarded(spec.id, || cmd::table::prepare_fast_set_cell_typed(&self.doc, set_cell_params))?
         {
-            let prep = guard::run_guarded(spec.id, || cmd::table::prepare_fast_set_cell_typed(&self.doc, set_cell_params))?;
-            if let Some(fast) = prep {
-                let before_cached_text_bytes = self.cached_cell_text_bytes;
-                let next_cached_text_bytes = self.check_fast_cell_text_budget(fast.old_text_bytes, fast.new_text_bytes)?;
-                let outcome = cmd::table::fast_set_cell_outcome(&fast.sheet_id, fast.coord);
-                let checkpoint_bytes = document_checkpoint_bytes(&self.doc);
-                let before_dirty = self.dirty;
-                let ds = self
-                    .doc
-                    .data_sheet_mut(&fast.sheet_id)
-                    .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("data sheet `{}` not found", fast.sheet_id)))?;
-                let prev_cell = ds.archetype.data_cell(fast.coord).cloned().ok_or_else(|| {
-                    EngineError::with_code(
-                        ErrorCode::BadInput,
-                        format!("cell ({},{},{}) out of bounds", fast.coord.row, fast.coord.col, fast.coord.subcol),
-                    )
-                })?;
-                let prev_mv_role = match &ds.archetype {
-                    TableArchetype::MultipleVariables(mv) => mv.variables.get(fast.coord.col).map(|v| v.role),
-                    _ => None,
-                };
-                let prev_exclusion_notes = if !fast.cell.excluded && ds.exclusion_notes.iter().any(|entry| entry.coord == fast.coord) {
-                    Some(ds.exclusion_notes.clone())
-                } else {
-                    None
-                };
-                let prev_plate_well_origins =
-                    if prev_cell.value != fast.cell.value && ds.plate_well_origins.iter().any(|entry| entry.coord == fast.coord) {
-                        Some(ds.plate_well_origins.clone())
-                    } else {
-                        None
-                    };
-                if let Err(err) = ds.set_cell(fast.coord, fast.cell) {
-                    return Err(err.into());
-                }
-                self.cached_cell_text_bytes = next_cached_text_bytes;
-                self.dirty = true;
-                if let Err(hook_err) = after_commit(self, &outcome) {
-                    if let Some(ds_mut) = self.doc.data_sheet_mut(&fast.sheet_id) {
-                        if let Some(slot) = ds_mut.archetype.data_cell_mut(fast.coord) {
-                            *slot = prev_cell;
-                        }
-                        if let TableArchetype::MultipleVariables(mv) = &mut ds_mut.archetype
-                            && let Some(var) = mv.variables.get_mut(fast.coord.col)
-                            && let Some(prev_role) = prev_mv_role
-                        {
-                            var.role = prev_role;
-                        }
-                        if let Some(notes) = prev_exclusion_notes {
-                            ds_mut.exclusion_notes = notes;
-                        }
-                        if let Some(origins) = prev_plate_well_origins {
-                            ds_mut.plate_well_origins = origins;
-                        }
-                    }
-                    self.cached_cell_text_bytes = before_cached_text_bytes;
-                    self.dirty = before_dirty;
-                    return Err(hook_err);
-                }
-                let delta = SingleCellDelta {
-                    sheet_id: fast.sheet_id,
-                    coord: fast.coord,
-                    cell: prev_cell,
-                    mv_role: prev_mv_role,
-                    exclusion_notes: prev_exclusion_notes,
-                    plate_well_origins: prev_plate_well_origins,
-                };
-                self.push_undo_entry(UndoEntry::from_cell_delta(
-                    delta,
-                    self.file_path.clone(),
-                    self.file_fingerprint.clone(),
-                    checkpoint_bytes,
-                    true,
-                ));
-                self.redo_stack.clear();
-                self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
-                return Ok(outcome);
-            }
+            return self.execute_fast_set_cell_with_hook(spec, fast, cancelled, after_commit);
         }
 
         let opens_project_path = matches!(&command, EngineCommand::ProjectOpen(p) if p.path.as_deref().is_some_and(|s| !s.trim().is_empty()));
@@ -1330,7 +1221,12 @@ impl Session {
                     let assets_len_changed = self.doc.image_assets.len() != before_assets_len;
                     let validate_checkpoints = may_modify_checkpoints || cp_len_changed;
                     let validate_image_assets = !self.baseline_verified || !omit_image_assets || assets_len_changed;
-                    let val_res = curvebook_format::validate_project_document_with_flags(&self.doc, validate_checkpoints, validate_image_assets);
+                    let val_res =
+                        if self.baseline_verified && !validate_checkpoints && !validate_image_assets && is_non_data_mutating_command(spec.id) {
+                            validate_non_data_mutation(&self.doc)
+                        } else {
+                            curvebook_format::validate_project_document_with_flags(&self.doc, validate_checkpoints, validate_image_assets)
+                        };
                     if let Err(err) = val_res {
                         restore_before(self, before, before_path, before_fingerprint);
                         return Err(err.into());

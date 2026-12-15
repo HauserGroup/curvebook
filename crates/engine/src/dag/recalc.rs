@@ -19,12 +19,36 @@ use super::topo::{DependentsMap, topological_order_with_dependents};
 use super::{ExternalLinkRefreshContext, RecalcReport, check_recalc_cancelled, data_sheet_has_calculated_variables};
 use crate::EngineError;
 
+/// Return indices into `doc.result_sheets` that fall inside the dirty closure of `seeds`.
+pub(crate) fn affected_result_sheet_indices(doc: &ProjectDocument, seeds: &[SheetId]) -> Result<Vec<usize>, EngineError> {
+    let (order, dependents) = topological_order_with_dependents(doc)?;
+    let dirty = compute_dirty_closure(doc, &order, &dependents, seeds, None);
+    Ok(doc.result_sheets.iter().enumerate().filter(|(_, rs)| dirty.contains(&rs.id)).map(|(idx, _)| idx).collect())
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct RecalcSeedHints<'a> {
+    pub(super) already_evaluated_formula_seed: Option<&'a SheetId>,
+    pub(super) force_refresh_links_seed: Option<&'a SheetId>,
+}
+
 pub(super) fn recalculate_project_scoped(
     doc: &mut ProjectDocument,
     external_links: Option<ExternalLinkRefreshContext<'_>>,
     dirty_seeds: Option<&[SheetId]>,
     cancelled: Option<&AtomicBool>,
     caller_handles_rollback: bool,
+) -> Result<(RecalcReport, usize), EngineError> {
+    recalculate_project_scoped_with_hints(doc, external_links, dirty_seeds, cancelled, caller_handles_rollback, RecalcSeedHints::default())
+}
+
+pub(super) fn recalculate_project_scoped_with_hints(
+    doc: &mut ProjectDocument,
+    external_links: Option<ExternalLinkRefreshContext<'_>>,
+    dirty_seeds: Option<&[SheetId]>,
+    cancelled: Option<&AtomicBool>,
+    caller_handles_rollback: bool,
+    hints: RecalcSeedHints<'_>,
 ) -> Result<(RecalcReport, usize), EngineError> {
     check_recalc_cancelled(cancelled)?;
     let (order, dependents) = topological_order_with_dependents(doc)?;
@@ -73,8 +97,19 @@ pub(super) fn recalculate_project_scoped(
                 if allow_fallible_ds {
                     let before_archetype =
                         imported_direct_sources.contains(sheet_id).then(|| working.data_sheets.get(ds_idx).map(|ds| ds.archetype.clone())).flatten();
-                    let refreshed =
-                        evaluate_data_sheet_node(working, ds_idx, &mut report, &mut stale_upstream, external_links, cancelled, &mut formula_budget)?;
+                    let skip_formulas = hints.already_evaluated_formula_seed.is_some_and(|s| s == sheet_id);
+                    let node_dirty_closure =
+                        if hints.force_refresh_links_seed.is_some_and(|s| s == sheet_id) { None } else { dirty_closure.as_ref() };
+                    let mut eval_ctx = EvalDataSheetCtx {
+                        report: &mut report,
+                        dirty_closure: node_dirty_closure,
+                        stale_upstream: &mut stale_upstream,
+                        external_links,
+                        cancelled,
+                        formula_budget: &mut formula_budget,
+                        skip_formulas_if_unlinked: skip_formulas,
+                    };
+                    let refreshed = evaluate_data_sheet_node(working, ds_idx, &mut eval_ctx)?;
                     refreshed_links = refreshed_links.saturating_add(refreshed);
                     let changed = working.data_sheets.get(ds_idx).zip(before_archetype.as_ref()).is_some_and(|(ds, prev)| ds.archetype != *prev);
                     if changed {
@@ -230,25 +265,27 @@ pub(super) fn compute_dirty_closure(
     dirty
 }
 
-fn evaluate_data_sheet_node(
-    working: &mut ProjectDocument,
-    ds_idx: usize,
-    report: &mut RecalcReport,
-    stale_upstream: &mut HashSet<SheetId>,
-    external_links: Option<ExternalLinkRefreshContext<'_>>,
-    cancelled: Option<&AtomicBool>,
-    formula_budget: &mut FormulaEvalBudget,
-) -> Result<usize, EngineError> {
-    check_recalc_cancelled(cancelled)?;
+struct EvalDataSheetCtx<'a> {
+    report: &'a mut RecalcReport,
+    dirty_closure: Option<&'a HashSet<SheetId>>,
+    stale_upstream: &'a mut HashSet<SheetId>,
+    external_links: Option<ExternalLinkRefreshContext<'a>>,
+    cancelled: Option<&'a AtomicBool>,
+    formula_budget: &'a mut FormulaEvalBudget,
+    skip_formulas_if_unlinked: bool,
+}
+
+fn evaluate_data_sheet_node(working: &mut ProjectDocument, ds_idx: usize, ctx: &mut EvalDataSheetCtx<'_>) -> Result<usize, EngineError> {
+    check_recalc_cancelled(ctx.cancelled)?;
     let Some(ds) = working.data_sheets.get(ds_idx) else {
         return Ok(0);
     };
     let sheet_id = ds.id.clone();
     if ds.frozen {
         if data_sheet_has_stale_cached_links(ds) {
-            stale_upstream.insert(sheet_id.clone());
+            ctx.stale_upstream.insert(sheet_id.clone());
         }
-        report.skipped_frozen_sheets.push(sheet_id);
+        ctx.report.skipped_frozen_sheets.push(sheet_id);
         return Ok(0);
     }
     if ds.linked_regions.is_empty() && !data_sheet_has_calculated_variables(ds) {
@@ -257,11 +294,16 @@ fn evaluate_data_sheet_node(
 
     let before_active = crate::cmd::helpers::snapshot_active_series_lengths(working, &sheet_id);
     let info_sheet_id = ds.info_sheet_id.clone();
-    let (refreshed, retained_stale) = refresh_data_sheet_links(working, ds_idx, report, stale_upstream, external_links, cancelled)?;
+    let (refreshed, retained_stale) =
+        refresh_data_sheet_links(working, ds_idx, ctx.report, ctx.dirty_closure, ctx.stale_upstream, ctx.external_links, ctx.cancelled)?;
     if retained_stale {
-        stale_upstream.insert(sheet_id.clone());
+        ctx.stale_upstream.insert(sheet_id.clone());
     }
-    check_recalc_cancelled(cancelled)?;
+    check_recalc_cancelled(ctx.cancelled)?;
+
+    if ctx.skip_formulas_if_unlinked && refreshed == 0 {
+        return Ok(0);
+    }
 
     // Resolve Info constants strictly from this sheet's bound `info_sheet_id` (never fall back to `info_sheets.first()`).
     let info_opt = info_sheet_id.as_ref().and_then(|id| working.info_sheet(id)).cloned();
@@ -269,17 +311,18 @@ fn evaluate_data_sheet_node(
     let Some(ds_mut) = working.data_sheets.get_mut(ds_idx) else {
         return Ok(refreshed);
     };
-    let eval_cols = evaluate_data_sheet_calculated_variables_with_budget(ds_mut, info_opt.as_ref(), cancelled, formula_budget).map_err(|err| {
-        let mut engine_err = EngineError::from(err);
-        if engine_err.code != ErrorCode::Cancelled {
-            engine_err.message = format!("calculated variables on sheet `{sheet_id}` failed: {}", engine_err.message);
-        }
-        engine_err
-    })?;
+    let eval_cols =
+        evaluate_data_sheet_calculated_variables_with_budget(ds_mut, info_opt.as_ref(), ctx.cancelled, ctx.formula_budget).map_err(|err| {
+            let mut engine_err = EngineError::from(err);
+            if engine_err.code != ErrorCode::Cancelled {
+                engine_err.message = format!("calculated variables on sheet `{sheet_id}` failed: {}", engine_err.message);
+            }
+            engine_err
+        })?;
 
     if refreshed > 0 || !eval_cols.is_empty() {
         crate::cmd::helpers::prune_shortened_series_overrides(working, &sheet_id, &before_active);
-        report.updated_data_sheets.push(sheet_id);
+        ctx.report.updated_data_sheets.push(sheet_id);
     }
     Ok(refreshed)
 }

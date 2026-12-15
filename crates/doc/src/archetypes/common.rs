@@ -53,7 +53,7 @@ pub struct DataSetColumn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_decimals: Option<u8>,
     /// Rectangular 2D grid indexed as `cells[row][subcol]`.
-    pub cells: Vec<Vec<Cell>>,
+    pub cells: crate::SharedVec<Vec<Cell>>,
 }
 
 impl DataSetColumn {
@@ -64,7 +64,12 @@ impl DataSetColumn {
         validate_rows(row_count)?;
         validate_subcolumns(subcolumn_count)?;
         validate_cell_grid(row_count, 1, subcolumn_count, 0)?;
-        Ok(Self { title, subcolumn_titles: Vec::new(), display_decimals: None, cells: vec![vec![Cell::empty(); subcolumn_count]; row_count] })
+        Ok(Self {
+            title,
+            subcolumn_titles: Vec::new(),
+            display_decimals: None,
+            cells: crate::SharedVec::from_vec(vec![vec![Cell::empty(); subcolumn_count]; row_count]),
+        })
     }
 
     /// Number of allocated rows in this data-set column.

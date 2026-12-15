@@ -339,7 +339,19 @@ pub fn anderson_darling(values: &[f64]) -> Result<NormalityResult, MathError> {
     }
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
-    let moments = SummaryMoments::from_slice(&sorted)?;
+    anderson_darling_sorted(&sorted)
+}
+
+/// Anderson–Darling normality test (`n >= 8`) on an already-sorted finite ascending slice.
+///
+/// Produces bit-identical results to [`anderson_darling`] without re-sorting.
+pub fn anderson_darling_sorted(sorted: &[f64]) -> Result<NormalityResult, MathError> {
+    validate_finite_slice(sorted)?;
+    let n = sorted.len();
+    if n < 8 {
+        return Err(MathError::InvalidParameter { name: "n", value: n as f64 });
+    }
+    let moments = SummaryMoments::from_slice(sorted)?;
     let sd = moments.sample_sd()?;
     if !sd.is_finite() || sd <= 0.0 {
         return Err(MathError::DomainError { name: "sd", value: sd });

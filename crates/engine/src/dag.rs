@@ -13,10 +13,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use curvebook_doc::{DataSheet, ErrorCode, ProjectDocument, ResultStatus, SheetId, TableArchetype};
 
 pub(crate) use links::{ResolvedInternalLinkSource, find_linked_mv_header_conflict, resolve_internal_link_source};
-use recalc::recalculate_project_scoped;
 pub use recalc::resolve_origin_info_sheet_id;
+use recalc::{RecalcSeedHints, recalculate_project_scoped, recalculate_project_scoped_with_hints};
 pub(crate) use recalc::{
-    check_upstream_result_status, clear_failed_result_sheet, recompute_result_sheet_by_id, resolve_source_table, validate_info_constant_hooks,
+    affected_result_sheet_indices, check_upstream_result_status, clear_failed_result_sheet, recompute_result_sheet_by_id, resolve_source_table,
+    validate_info_constant_hooks,
 };
 pub use topo::topological_order;
 pub(crate) use topo::{validate_graph_spec_acyclic, validate_inline_hook_refs, validate_layout_spec_acyclic};
@@ -293,6 +294,42 @@ pub(crate) fn recalculate_dirty_with_links_report(
     caller_handles_rollback: bool,
 ) -> Result<(RecalcReport, usize), EngineError> {
     recalculate_project_scoped(doc, external_links, Some(dirty_seeds), cancelled, caller_handles_rollback)
+}
+
+pub(crate) fn recalculate_dirty_with_links_report_evaluated_seed(
+    doc: &mut ProjectDocument,
+    dirty_seeds: &[SheetId],
+    already_evaluated_formula_seed: &SheetId,
+    external_links: Option<ExternalLinkRefreshContext<'_>>,
+    cancelled: Option<&AtomicBool>,
+    caller_handles_rollback: bool,
+) -> Result<(RecalcReport, usize), EngineError> {
+    recalculate_project_scoped_with_hints(
+        doc,
+        external_links,
+        Some(dirty_seeds),
+        cancelled,
+        caller_handles_rollback,
+        RecalcSeedHints { already_evaluated_formula_seed: Some(already_evaluated_formula_seed), force_refresh_links_seed: None },
+    )
+}
+
+pub(crate) fn recalculate_dirty_with_links_report_force_seed_links(
+    doc: &mut ProjectDocument,
+    dirty_seeds: &[SheetId],
+    force_refresh_links_seed: &SheetId,
+    external_links: Option<ExternalLinkRefreshContext<'_>>,
+    cancelled: Option<&AtomicBool>,
+    caller_handles_rollback: bool,
+) -> Result<(RecalcReport, usize), EngineError> {
+    recalculate_project_scoped_with_hints(
+        doc,
+        external_links,
+        Some(dirty_seeds),
+        cancelled,
+        caller_handles_rollback,
+        RecalcSeedHints { already_evaluated_formula_seed: None, force_refresh_links_seed: Some(force_refresh_links_seed) },
+    )
 }
 
 pub(crate) fn data_sheet_has_calculated_variables(ds: &DataSheet) -> bool {

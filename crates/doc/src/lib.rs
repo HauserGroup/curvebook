@@ -70,6 +70,7 @@ pub mod remap;
 pub mod result;
 pub mod result_builder;
 pub mod schema;
+pub mod shared;
 
 pub use analysis::{
     ALL_ANALYSIS_DESCRIPTORS, AnalysisDomainKind, AnalysisKind, AnalysisKindDescriptor, AnalysisKindId, AnalysisRecomputeStrategy, AnalysisSpec,
@@ -179,6 +180,7 @@ pub use schema::{
     SchemaTypeSpec, any_of_schema, array_schema, bool_schema, const_integer_schema, const_string_schema, enum_schema, integer_schema, map_schema,
     null_schema, nullable_schema, number_schema, object_schema, one_of_schema, project_document_schema, ref_schema, string_schema,
 };
+pub use shared::SharedVec;
 
 pub(crate) const fn default_true() -> bool {
     true
@@ -403,8 +405,8 @@ mod tests {
         assert!(matches!(cont.count_at(1, 0), Err(DocError::InvalidCellValue { archetype: TableKind::Contingency, .. })));
 
         let mut surv = SurvivalTable::new(1, 3).unwrap();
-        surv.times = vec![Cell::number(5.0), Cell::number(12.0), Cell::excluded_number(18.0)];
-        surv.cohorts[0].cells = vec![vec![Cell::number(1.0)], vec![Cell::number(0.0)], vec![Cell::number(1.0)]];
+        surv.times = vec![Cell::number(5.0), Cell::number(12.0), Cell::excluded_number(18.0)].into();
+        surv.cohorts[0].cells = vec![vec![Cell::number(1.0)], vec![Cell::number(0.0)], vec![Cell::number(1.0)]].into();
         let obs = surv.cohort_observations(0).unwrap();
         assert_eq!(obs.len(), 2);
         assert_eq!(obs[0].status, SurvivalStatus::Event);
@@ -412,7 +414,7 @@ mod tests {
 
         let mut pow = PartsOfWholeTable::new(1, 2).unwrap();
         pow.slice_labels = vec![String::from("Alpha"), String::from("Beta")];
-        pow.data_sets[0].cells = vec![vec![Cell::number(25.0)], vec![Cell::number(75.0)]];
+        pow.data_sets[0].cells = vec![vec![Cell::number(25.0)], vec![Cell::number(75.0)]].into();
         let fracs = pow.fractions_for_series(0).unwrap();
         assert!((fracs[0].fraction - 0.25).abs() < 1e-12);
         assert!((fracs[1].fraction - 0.75).abs() < 1e-12);

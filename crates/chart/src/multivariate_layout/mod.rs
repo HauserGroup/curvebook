@@ -1,6 +1,7 @@
 //! Multivariate bubble/categorical figures, all seven diagnostic plot subtypes, and
 //! multi-panel publication layout scene compilation.
 
+mod categorical_summary;
 mod diagnostics;
 mod layout_sheet;
 mod multivariate;

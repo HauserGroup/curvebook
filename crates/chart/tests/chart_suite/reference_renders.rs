@@ -56,8 +56,8 @@ fn fd4_single_column_reference_renders_pass_preflight_across_all_families() -> T
     grp.row_titles = vec![String::from("D1"), String::from("D7")];
     grp.data_sets[0].title = String::from("Ctrl");
     grp.data_sets[1].title = String::from("Tx");
-    grp.data_sets[0].cells = vec![vec![Cell::number(3.0), Cell::number(3.4)], vec![Cell::number(4.0), Cell::number(4.5)]];
-    grp.data_sets[1].cells = vec![vec![Cell::number(3.2), Cell::number(3.6)], vec![Cell::number(7.1), Cell::number(7.6)]];
+    grp.data_sets[0].cells = vec![vec![Cell::number(3.0), Cell::number(3.4)], vec![Cell::number(4.0), Cell::number(4.5)]].into();
+    grp.data_sets[1].cells = vec![vec![Cell::number(3.2), Cell::number(3.6)], vec![Cell::number(7.1), Cell::number(7.6)]].into();
     let grp_ds = DataSheet::new(SheetId::new("ref-grp"), "Grouped", TableArchetype::Grouped(grp))?;
     let grp_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("ref-g-grp"), &grp_ds)?;
     doc.add_data_sheet(grp_ds)?;
@@ -67,8 +67,8 @@ fn fd4_single_column_reference_renders_pass_preflight_across_all_families() -> T
     cont.row_titles = vec![String::from("Pos"), String::from("Neg")];
     cont.data_sets[0].title = String::from("A");
     cont.data_sets[1].title = String::from("B");
-    cont.data_sets[0].cells = vec![vec![Cell::number(14.0)], vec![Cell::number(26.0)]];
-    cont.data_sets[1].cells = vec![vec![Cell::number(31.0)], vec![Cell::number(9.0)]];
+    cont.data_sets[0].cells = vec![vec![Cell::number(14.0)], vec![Cell::number(26.0)]].into();
+    cont.data_sets[1].cells = vec![vec![Cell::number(31.0)], vec![Cell::number(9.0)]].into();
     let cont_ds = DataSheet::new(SheetId::new("ref-cont"), "Contingency", TableArchetype::Contingency(cont))?;
     let cont_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("ref-g-cont"), &cont_ds)?;
     doc.add_data_sheet(cont_ds)?;
@@ -76,7 +76,7 @@ fn fd4_single_column_reference_renders_pass_preflight_across_all_families() -> T
     // 5. Parts of whole
     let mut pow = PartsOfWholeTable::new(1, 3)?;
     pow.slice_labels = vec![String::from("A"), String::from("B"), String::from("C")];
-    pow.data_sets[0].cells = vec![vec![Cell::number(50.0)], vec![Cell::number(30.0)], vec![Cell::number(20.0)]];
+    pow.data_sets[0].cells = vec![vec![Cell::number(50.0)], vec![Cell::number(30.0)], vec![Cell::number(20.0)]].into();
     let pow_ds = DataSheet::new(SheetId::new("ref-pow"), "Shares", TableArchetype::PartsOfWhole(pow))?;
     let pow_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("ref-g-pow"), &pow_ds)?;
     doc.add_data_sheet(pow_ds)?;
@@ -113,19 +113,19 @@ fn fd4_single_column_reference_renders_pass_preflight_across_all_families() -> T
     let mut mv = MultipleVariablesTable::new(5, 4)?;
     mv.variables[0].title = String::from("X");
     mv.variables[0].role = VariableRole::Continuous;
-    mv.variables[0].cells = vec![Cell::number(1.0), Cell::number(2.0), Cell::number(3.0), Cell::number(4.0)];
+    mv.variables[0].cells = vec![Cell::number(1.0), Cell::number(2.0), Cell::number(3.0), Cell::number(4.0)].into();
     mv.variables[1].title = String::from("Y");
     mv.variables[1].role = VariableRole::Continuous;
-    mv.variables[1].cells = vec![Cell::number(2.5), Cell::number(5.0), Cell::number(7.2), Cell::number(9.1)];
+    mv.variables[1].cells = vec![Cell::number(2.5), Cell::number(5.0), Cell::number(7.2), Cell::number(9.1)].into();
     mv.variables[2].title = String::from("S");
     mv.variables[2].role = VariableRole::Continuous;
-    mv.variables[2].cells = vec![Cell::number(10.0), Cell::number(25.0), Cell::number(40.0), Cell::number(60.0)];
+    mv.variables[2].cells = vec![Cell::number(10.0), Cell::number(25.0), Cell::number(40.0), Cell::number(60.0)].into();
     mv.variables[3].title = String::from("C");
     mv.variables[3].role = VariableRole::Continuous;
-    mv.variables[3].cells = vec![Cell::number(0.1), Cell::number(0.4), Cell::number(0.7), Cell::number(0.95)];
+    mv.variables[3].cells = vec![Cell::number(0.1), Cell::number(0.4), Cell::number(0.7), Cell::number(0.95)].into();
     mv.variables[4].title = String::from("Grp");
     mv.variables[4].role = VariableRole::Categorical;
-    mv.variables[4].cells = vec![Cell::text("WT"), Cell::text("WT"), Cell::text("KO"), Cell::text("KO")];
+    mv.variables[4].cells = vec![Cell::text("WT"), Cell::text("WT"), Cell::text("KO"), Cell::text("KO")].into();
     let mv_ds = DataSheet::new(SheetId::new("ref-mv"), "MV", TableArchetype::MultipleVariables(mv))?;
     let mut mv_bubble_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("ref-g-mv-bubble"), &mv_ds)?;
     mv_bubble_gs.spec.multivariate = Some(MultivariateGraphEncoding {

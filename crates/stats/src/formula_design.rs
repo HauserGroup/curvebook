@@ -708,7 +708,7 @@ pub fn encode_binary_outcome_column(var: &VariableColumn, row_count: usize) -> R
             role_inferred: false,
             source: var.source.clone(),
             level_order: var.level_order.clone(),
-            cells: active_cells,
+            cells: active_cells.into(),
             display_decimals: None,
         };
         let levels: Vec<String> = temp_col.ordered_levels_with(&var.level_order).into_iter().map(|s| s.level).collect();
@@ -854,7 +854,7 @@ pub(crate) fn resolve_mv_categorical_levels<R>(
             role_inferred: var.role_inferred,
             source: var.source.clone(),
             level_order: var.level_order.clone(),
-            cells,
+            cells: cells.into(),
             display_decimals: var.display_decimals,
         };
         let mut lvls: Vec<String> =

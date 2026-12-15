@@ -20,7 +20,7 @@ use curvebook_math::sum::NeumaierSum;
 use crate::dsl::explicit_fit_budget_exceeded;
 use crate::error::{FitError, FitStatus};
 use crate::library::ParametricModel;
-use crate::solver::inference::obs_y_ss;
+use crate::solver::inference::{obs_y_centered_ss, obs_y_ss};
 use crate::solver::layout::{
     ObsRecord, ParamBinding, ParameterLayout, SolverEvalCtx, check_fit_abort, dsl_budget_error, is_cancelled, is_hard_fit_abort,
     obs_is_sweep_ordered, project_theta,
@@ -459,6 +459,7 @@ pub(in crate::solver) struct LmRunOutput {
     pub(in crate::solver) j_mat: DenseMatrix,
     pub(in crate::solver) status: FitStatus,
     pub(in crate::solver) iterations: usize,
+    pub(in crate::solver) final_max_g_cos: f64,
 }
 
 /// Core Moré (1978) trust-region Levenberg–Marquardt solver using QR decomposition on the
@@ -541,6 +542,7 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
             j_mat: DenseMatrix::zeros(n, 0)?,
             status: FitStatus::Converged,
             iterations: 0,
+            final_max_g_cos: 0.0,
         });
     }
 
@@ -583,6 +585,7 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
                 j_mat,
                 status: FitStatus::Converged,
                 iterations: iter,
+                final_max_g_cos: 0.0,
             });
         }
         let max_g_cos = update_lm_diag_and_projected_grad_with_layout(layout, &j_mat, &w_res, &theta, &bounds, ss_curr, &mut diag);
@@ -600,6 +603,7 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
                 j_mat,
                 status: FitStatus::Converged,
                 iterations: iter,
+                final_max_g_cos: max_g_cos,
             });
         }
 
@@ -681,20 +685,29 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
                             j_mat
                         }
                     };
+                    let mut diag_final = diag.clone();
+                    let g_cos_final =
+                        update_lm_diag_and_projected_grad_with_layout(layout, &j_final, &w_res, &theta, &bounds, ss_curr, &mut diag_final);
                     let status = if preset_converged {
                         FitStatus::Converged
                     } else if xtol_hit && !ftol_hit {
                         // A tiny accepted step caused by trust-region collapse at an implicit
                         // domain wall must verify projected-gradient stationarity before declaring
                         // `Converged`.
-                        let mut diag_final = diag.clone();
-                        let g_cos_final =
-                            update_lm_diag_and_projected_grad_with_layout(layout, &j_final, &w_res, &theta, &bounds, ss_curr, &mut diag_final);
                         stalled_lm_status(g_cos_final, ss_curr, y_norm, stall_gtol)
                     } else {
                         FitStatus::Converged
                     };
-                    return Ok(LmRunOutput { theta, weighted_res: w_res, y_hat, weighted_ss: ss_curr, j_mat: j_final, status, iterations: iter });
+                    return Ok(LmRunOutput {
+                        theta,
+                        weighted_res: w_res,
+                        y_hat,
+                        weighted_ss: ss_curr,
+                        j_mat: j_final,
+                        status,
+                        iterations: iter,
+                        final_max_g_cos: g_cos_final,
+                    });
                 }
                 break;
             }
@@ -703,7 +716,16 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
             let x_norm = if raw_xnorm > 0.0 { raw_xnorm } else { 1.0 };
             if p_norm <= xtol * x_norm || delta <= 1e-15 * x_norm {
                 let status = stalled_lm_status(max_g_cos, ss_curr, y_norm, stall_gtol);
-                return Ok(LmRunOutput { theta, weighted_res: w_res, y_hat, weighted_ss: ss_curr, j_mat, status, iterations: iter });
+                return Ok(LmRunOutput {
+                    theta,
+                    weighted_res: w_res,
+                    y_hat,
+                    weighted_ss: ss_curr,
+                    j_mat,
+                    status,
+                    iterations: iter,
+                    final_max_g_cos: max_g_cos,
+                });
             }
         }
 
@@ -720,7 +742,16 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
         }
     };
     let status = if iter >= max_iters { FitStatus::HitMaxIters } else { stalled_lm_status(last_max_g_cos, ss_curr, y_norm, stall_gtol) };
-    Ok(LmRunOutput { theta, weighted_res: w_res, y_hat, weighted_ss: ss_curr, j_mat: j_final, status, iterations: iter })
+    Ok(LmRunOutput {
+        theta,
+        weighted_res: w_res,
+        y_hat,
+        weighted_ss: ss_curr,
+        j_mat: j_final,
+        status,
+        iterations: iter,
+        final_max_g_cos: last_max_g_cos,
+    })
 }
 
 pub(in crate::solver) fn update_lm_diag_and_projected_grad(
@@ -1237,209 +1268,10 @@ pub(in crate::solver) fn run_trust_region_lm(
     run_trust_region_lm_with_domain(SolverEvalCtx::new(model, layout, obs, cancelled), theta_init, max_iters, init_factor, false)
 }
 
-/// Nelder–Mead simplex warm-start / local rescue for difficult starts or non-finite initial points.
-///
-/// Nelder & Mead (1965) with standard coefficients (reflection 1, expansion 2, contraction 0.5,
-/// shrink 0.5) and the ordering, greedy-expansion, and outside/inside contraction rules of
-/// Lagarias et al. (1998). Box constraints are enforced by projecting vertices before
-/// evaluation (a pragmatic extension, not part of either reference). Termination is on the
-/// relative spread of objective values or the evaluation budget only.
-pub(in crate::solver) fn nelder_mead_optimize<F>(
-    layout: &ParameterLayout,
-    seed: &[f64],
-    max_evals: usize,
-    zero_step: f64,
-    cancelled: Option<&AtomicBool>,
-    mut eval_obj: F,
-) -> Option<Vec<f64>>
-where
-    F: FnMut(&[f64]) -> f64,
-{
-    if is_cancelled(cancelled) || dsl_budget_error().is_some() {
-        return None;
-    }
-    let k = layout.k_free();
-    if k == 0 {
-        return Some(Vec::new());
-    }
-    let bounds = layout.u_bounds();
+#[path = "lm_nelder_mead.rs"]
+mod lm_nelder_mead;
 
-    let mut simplex: Vec<(Vec<f64>, f64)> = Vec::with_capacity(k + 1);
-    let mut v0 = seed.to_vec();
-    project_theta(&mut v0, &bounds);
-    let f0 = eval_obj(&v0);
-    if is_cancelled(cancelled) || dsl_budget_error().is_some() {
-        return None;
-    }
-    simplex.push((v0.clone(), f0));
-
-    for j in 0..k {
-        let mut vj = v0.clone();
-        let step = if vj[j].abs() > 1e-8 { 0.1 * vj[j] } else { zero_step };
-        vj[j] = v0[j] + step;
-        project_theta(&mut vj, &bounds);
-        if (vj[j] - v0[j]).abs() <= 1e-15 * v0[j].abs().max(1.0) {
-            vj[j] = v0[j] - step;
-            project_theta(&mut vj, &bounds);
-        }
-        if (vj[j] - v0[j]).abs() <= 1e-15 * v0[j].abs().max(1.0)
-            && let (Some(l), Some(u)) = bounds[j]
-            && u > l
-        {
-            vj[j] = 0.5 * (l + u);
-        }
-        let fj = eval_obj(&vj);
-        if is_cancelled(cancelled) || dsl_budget_error().is_some() {
-            return None;
-        }
-        simplex.push((vj, fj));
-    }
-
-    let mut evals = k + 1;
-    while evals < max_evals {
-        if is_cancelled(cancelled) || dsl_budget_error().is_some() {
-            return None;
-        }
-        simplex.sort_by(|a, b| a.1.total_cmp(&b.1));
-        if simplex[0].1.is_finite() && simplex[k].1.is_finite() {
-            let spread = (simplex[k].1 - simplex[0].1).abs();
-            if spread <= 1e-12 * simplex[0].1.abs().max(1.0) {
-                break;
-            }
-        }
-
-        let mut centroid = vec![0.0_f64; k];
-        for (v, _) in &simplex[..k] {
-            for (c, &x) in centroid.iter_mut().zip(v.iter()) {
-                *c += x;
-            }
-        }
-        for c in &mut centroid {
-            *c /= k as f64;
-        }
-
-        let worst = &simplex[k].0;
-        let mut xr: Vec<f64> = centroid.iter().zip(worst.iter()).map(|(c, w)| c + (c - w)).collect();
-        project_theta(&mut xr, &bounds);
-        let fr = eval_obj(&xr);
-        evals += 1;
-
-        if fr < simplex[0].1 {
-            let mut xe: Vec<f64> = centroid.iter().zip(xr.iter()).map(|(c, r)| c + 2.0 * (r - c)).collect();
-            project_theta(&mut xe, &bounds);
-            let fe = eval_obj(&xe);
-            evals += 1;
-            simplex[k] = if fe < fr { (xe, fe) } else { (xr, fr) };
-        } else if fr < simplex[k - 1].1 {
-            simplex[k] = (xr, fr);
-        } else {
-            let use_outside = fr < simplex[k].1;
-            let base = if use_outside { &xr } else { &simplex[k].0 };
-            let f_base = if use_outside { fr } else { simplex[k].1 };
-            let mut xc: Vec<f64> = centroid.iter().zip(base.iter()).map(|(c, b)| c + 0.5 * (b - c)).collect();
-            project_theta(&mut xc, &bounds);
-            let fc = eval_obj(&xc);
-            evals += 1;
-            if fc <= f_base {
-                simplex[k] = (xc, fc);
-            } else {
-                let best = simplex[0].0.clone();
-                for vert in simplex.iter_mut().take(k + 1).skip(1) {
-                    if is_cancelled(cancelled) || dsl_budget_error().is_some() {
-                        return None;
-                    }
-                    for (vj, &b) in vert.0.iter_mut().zip(best.iter()) {
-                        *vj = b + 0.5 * (*vj - b);
-                    }
-                    project_theta(&mut vert.0, &bounds);
-                    vert.1 = eval_obj(&vert.0);
-                    evals += 1;
-                }
-            }
-        }
-    }
-
-    if is_cancelled(cancelled) || dsl_budget_error().is_some() {
-        return None;
-    }
-    simplex.sort_by(|a, b| a.1.total_cmp(&b.1));
-    if simplex[0].1.is_finite() {
-        let mut best = simplex[0].0.clone();
-        project_theta(&mut best, &bounds);
-        Some(best)
-    } else {
-        None
-    }
-}
-
-/// Nelder–Mead simplex warm-start / local rescue for difficult starts or non-finite initial points.
-///
-/// Nelder & Mead (1965) with standard coefficients (reflection 1, expansion 2, contraction 0.5,
-/// shrink 0.5) and the ordering, greedy-expansion, and outside/inside contraction rules of
-/// Lagarias et al. (1998). Box constraints are enforced by projecting vertices before
-/// evaluation (a pragmatic extension, not part of either reference). Termination is on the
-/// relative spread of objective values or the evaluation budget only.
-pub(in crate::solver) fn nelder_mead_rescue_with_domain(
-    model: &dyn ParametricModel,
-    layout: &ParameterLayout,
-    obs: &[ObsRecord],
-    seed: &[f64],
-    max_evals: usize,
-    require_positive_mean: bool,
-    cancelled: Option<&AtomicBool>,
-) -> Option<Vec<f64>> {
-    let bounds = layout.u_bounds();
-    let sweep_order = compute_sweep_order(obs);
-    let sweep_ref = sweep_order.as_deref();
-    nelder_mead_optimize(layout, seed, max_evals, 0.05, cancelled, |th| {
-        if is_cancelled(cancelled) || dsl_budget_error().is_some() {
-            return f64::INFINITY;
-        }
-        let mut clamped = th.to_vec();
-        project_theta(&mut clamped, &bounds);
-        eval_residuals_with_domain_ordered(model, layout, obs, &clamped, require_positive_mean, sweep_ref, cancelled)
-            .map_or(f64::INFINITY, |(_, _, ss)| ss)
-    })
-}
-
-pub(in crate::solver) fn nelder_mead_poisson_feasibility_rescue(
-    model: &dyn ParametricModel,
-    layout: &ParameterLayout,
-    obs: &[ObsRecord],
-    seed: &[f64],
-    cancelled: Option<&AtomicBool>,
-) -> Option<Vec<f64>> {
-    let bounds = layout.u_bounds();
-    let sweep_order = compute_sweep_order(obs);
-    let sweep_ref = sweep_order.as_deref();
-    let y_scale = obs.iter().map(|o| o.point.y.abs()).fold(0.0_f64, f64::max).max(1e-6);
-    let eps_pos = 1e-4 * y_scale;
-    let cand = nelder_mead_optimize(layout, seed, 400, 1.0, cancelled, |th| {
-        if is_cancelled(cancelled) || dsl_budget_error().is_some() {
-            return f64::INFINITY;
-        }
-        let mut clamped = th.to_vec();
-        project_theta(&mut clamped, &bounds);
-        match eval_residuals_with_domain_ordered(model, layout, obs, &clamped, false, sweep_ref, cancelled) {
-            Some((_, y_hat, ss)) => {
-                let mut penalty = 0.0_f64;
-                let mut all_pos = true;
-                for &mu in &y_hat {
-                    if mu <= 0.0 {
-                        all_pos = false;
-                    }
-                    if mu < eps_pos {
-                        let d = eps_pos - mu;
-                        penalty += d * d;
-                    }
-                }
-                if all_pos { ss } else { 1e50 + 1e30 * penalty + ss.min(1e20) }
-            }
-            None => f64::INFINITY,
-        }
-    })?;
-    eval_residuals_with_domain_ordered(model, layout, obs, &cand, true, sweep_ref, cancelled).map(|_| cand)
-}
+pub(in crate::solver) use lm_nelder_mead::{nelder_mead_optimize, nelder_mead_poisson_feasibility_rescue, nelder_mead_rescue_with_domain};
 
 /// Multi-factor trust-region LM driver with optional simplex rescue for hard starts.
 pub(in crate::solver) fn solve_with_warm_start(
@@ -1495,9 +1327,18 @@ pub(in crate::solver) fn solve_with_warm_start_with_domain(
         cancelled,
     };
     let mut best = run_trust_region_lm_with_options(model, layout, obs, &start, make_opts(100.0))?;
-    // If primary run hit max iters or suspiciously poor gradient / flat plateau, try smaller step
-    // trust-region factor `1.0` and optional Nelder-Mead restart purely from `start` or `best.theta`.
-    if config.use_simplex_warm_start && (best.status != FitStatus::Converged || best.weighted_ss > 1e-3 * obs_y_ss(obs)) {
+    // Multi-start rescue (`CB-1237`): skip redundant retries when the primary LM run already
+    // converged to a strongly stationary point (`final_max_g_cos <= 1e-8`) with a reasonable
+    // centred fit (`weighted_ss <= 0.25 * centred_tss`). Still trigger rescue if LM did not
+    // converge, stalled away from stationarity, or landed on a poor local minimum.
+    let centered_tss = obs_y_centered_ss(obs);
+    let needs_rescue = |out: &LmRunOutput, ss_frac: f64, g_tol: f64| -> bool {
+        out.status != FitStatus::Converged
+            || !out.final_max_g_cos.is_finite()
+            || out.final_max_g_cos > g_tol
+            || out.weighted_ss > ss_frac * centered_tss
+    };
+    if config.use_simplex_warm_start && needs_rescue(&best, 0.25, 1e-8) {
         match run_trust_region_lm_with_options(model, layout, obs, &start, make_opts(1.0)) {
             Ok(alt1)
                 if alt1.weighted_ss < best.weighted_ss
@@ -1522,7 +1363,7 @@ pub(in crate::solver) fn solve_with_warm_start_with_domain(
         } else {
             check_fit_abort(cancelled)?;
         }
-        if best.weighted_ss > 1e-2 * obs_y_ss(obs) || best.status != FitStatus::Converged {
+        if needs_rescue(&best, 0.5, 1e-6) {
             if let Some(nm_start) = nelder_mead_rescue_with_domain(model, layout, obs, &start, 600, require_positive_mean, cancelled) {
                 match run_trust_region_lm_with_options(model, layout, obs, &nm_start, make_opts(0.5)) {
                     Ok(alt3)

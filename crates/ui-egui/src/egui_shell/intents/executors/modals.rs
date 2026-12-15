@@ -461,7 +461,7 @@ fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiInten
         }
         UiIntent::UpdatePowerWizardState(state) => {
             app.canvas_dialogs.power_wizard = *state;
-            let _ = app.canvas_dialogs.power_wizard.recalculate();
+            let _ = app.canvas_dialogs.power_wizard.recalculate_if_needed();
             sync_edit_params_from_power_wizard(app);
         }
         UiIntent::CommitPowerWizard { action } => {

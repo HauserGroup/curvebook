@@ -1,5 +1,6 @@
 //! Native `egui` multi-tab reactive `ResultSheet` viewer (`docs/planning/gui-layout-spec.md` §8.10, `R15.3`).
 
+mod banners;
 mod formatting;
 mod header_links;
 mod keyboard_nav;
@@ -25,7 +26,7 @@ use crate::i18n::tr_or_fallback;
 use crate::inspect::ZLayer;
 use crate::tr;
 
-pub use formatting::{format_result_cell_accessible_label, format_result_cell_display_text};
+pub use formatting::{format_result_cell_accessible_label, format_result_cell_display_text, format_result_cell_display_text_into};
 pub(crate) use header_links::disambiguated_sheet_choice_labels;
 pub(super) use header_links::{render_horizontal_line_comparison_popup, trigger_horizontal_line_comparison};
 pub use header_links::{resolve_linked_graphs, resolve_linked_source_sheets, resolve_result_excluded_counts};
@@ -34,6 +35,7 @@ pub use state::{
     ResultsViewEguiState, ResultsViewFrameReport, VisibleResultRow,
 };
 
+use banners::{render_empty_or_failed_result_body, render_failed_result_banner};
 use formatting::tab_contains_ambiguity;
 #[cfg(test)]
 use formatting::{
@@ -671,6 +673,7 @@ pub(super) fn render_results_view_for_sheet_with_options(
             let natural_w = render_result_tab_table(ui, rcx, tab_target, (pane_focused, high_contrast), viewport, state);
             report.natural_table_width_pt = natural_w;
             if !tab.footnotes.is_empty() {
+                const MAX_COLLAPSED_FOOTNOTES: usize = 16;
                 ui.add_space(6.0);
                 let fn_max_w = (body_rect.width() - 24.0).max(80.0);
                 let clip_r = ui.clip_rect();
@@ -694,8 +697,32 @@ pub(super) fn render_results_view_for_sheet_with_options(
                 };
                 let fn_lbl = tr_or_fallback(&app.locale, "results.footnotes", "Footnotes");
                 paint_clipped_note(ui, 0, fn_lbl, tokens.text_strong, true);
-                for (idx, note) in tab.footnotes.iter().enumerate() {
+                let total_footnotes = tab.footnotes.len();
+                let fn_key = (rs.id.clone(), tab.id.clone());
+                let is_expanded = total_footnotes <= MAX_COLLAPSED_FOOTNOTES || state.expanded_footnotes.contains(&fn_key);
+                let visible_count = if is_expanded { total_footnotes } else { MAX_COLLAPSED_FOOTNOTES };
+                for (idx, note) in tab.footnotes.iter().take(visible_count).enumerate() {
                     paint_clipped_note(ui, idx + 1, note, tokens.text_muted, false);
+                }
+                if total_footnotes > MAX_COLLAPSED_FOOTNOTES {
+                    let toggle_lbl = if is_expanded {
+                        String::from("Show fewer footnotes")
+                    } else {
+                        format!("Show all {total_footnotes} footnotes ({} more)", total_footnotes - MAX_COLLAPSED_FOOTNOTES)
+                    };
+                    if ui
+                        .add(
+                            super::ui_kit::egui_button(ui, RichText::new(&toggle_lbl).small(), super::ui_kit::ButtonRole::Ghost, false)
+                                .corner_radius(CornerRadius::same(tokens.metrics.radius_sm)),
+                        )
+                        .clicked()
+                    {
+                        if is_expanded {
+                            state.expanded_footnotes.remove(&fn_key);
+                        } else {
+                            state.expanded_footnotes.insert(fn_key);
+                        }
+                    }
                 }
             }
         });
@@ -994,213 +1021,5 @@ fn render_ambiguity_callout(ui: &mut egui::Ui, rcx: &mut super::ShellRenderCtx<'
                 }
             });
         });
-    });
-}
-
-fn render_failed_result_banner(
-    ui: &mut egui::Ui,
-    rs: &ResultSheet,
-    tokens: &Tokens,
-    enabled: bool,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
-    let ResultStatus::Failed { code, message } = &rs.status else {
-        return;
-    };
-    let failed_prefix = tr(tokens.locale, "results.analysis_failed");
-    let fail_msg = format!("{failed_prefix} ({}): {message}", code.as_str());
-    let banner_h = 30.0_f32;
-    let banner_rect = ui.allocate_space(vec2(ui.available_width().max(1.0), banner_h)).1;
-    let fill = tokens.error_bg;
-    ui.painter().rect_filled(banner_rect, CornerRadius::ZERO, fill);
-    ui.painter().rect_stroke(banner_rect, CornerRadius::ZERO, Stroke::new(tokens.metrics.stroke_thin_pt, tokens.error), StrokeKind::Inside);
-
-    let inner = banner_rect.shrink2(vec2(tokens.metrics.space_md, tokens.metrics.space_xxs));
-    let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
-    bar_ui.set_clip_rect(banner_rect);
-
-    let _ = status_badge(
-        &mut bar_ui,
-        tokens,
-        StatusBadgeSpec::new("Error", StatusBadgeTone::Error).with_cue(StatusBadgeCue::Icon(crate::egui_shell::icons::IconId::XCircle)),
-    );
-    let text_budget = (inner.width() - 248.0).max(80.0);
-    let lbl = bar_ui
-        .allocate_ui_with_layout(vec2(text_budget, inner.height()), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.add(egui::Label::new(RichText::new(&fail_msg).size(tokens.metrics.font_ui_body_pt).color(tokens.error)).truncate().selectable(true))
-        })
-        .inner;
-    let lbl = show_tooltip(&lbl, tokens, TooltipSpec::new(&fail_msg));
-    meta.record_response(
-        &bar_ui,
-        &lbl,
-        FrameInspectEntryInput {
-            widget_id: "result.failed_banner",
-            role: "status",
-            label: &fail_msg,
-            command_id: None,
-            value: Some(json!(&fail_msg)),
-            enabled: true,
-            disabled_reason: None,
-            z_layer: ZLayer::Workspace,
-            ellipsized: false,
-            full_label: None,
-        },
-    );
-
-    bar_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |btns| {
-        let edit_lbl = tr(tokens.locale, "results.edit_params");
-        let edit_btn = btns.add_enabled(
-            enabled,
-            egui_button(btns, RichText::new(edit_lbl).size(tokens.metrics.font_ui_body_pt), super::ui_kit::ButtonRole::Ghost, false),
-        );
-        meta.record_response(
-            btns,
-            &edit_btn,
-            FrameInspectEntryInput {
-                widget_id: "result.failed.edit_params",
-                role: "button",
-                label: edit_lbl,
-                command_id: Some("ui.editParams.open"),
-                value: None,
-                enabled,
-                disabled_reason: (!enabled).then_some("modal dialog is active"),
-                z_layer: ZLayer::Workspace,
-                ellipsized: false,
-                full_label: None,
-            },
-        );
-        if edit_btn.clicked() && enabled {
-            intents.push_ui("ui.editParams.open", json!({ "sheet_id": rs.id.as_str() }));
-        }
-        let copy_lbl = tr(tokens.locale, "results.methods_copy");
-        let copy_btn = btns.add_enabled(
-            enabled,
-            egui_button(btns, RichText::new(copy_lbl).size(tokens.metrics.font_ui_body_pt), super::ui_kit::ButtonRole::Ghost, false),
-        );
-        meta.record_response(
-            btns,
-            &copy_btn,
-            FrameInspectEntryInput {
-                widget_id: "result.failed.copy",
-                role: "button",
-                label: copy_lbl,
-                command_id: None,
-                value: None,
-                enabled,
-                disabled_reason: (!enabled).then_some("modal dialog is active"),
-                z_layer: ZLayer::Workspace,
-                ellipsized: false,
-                full_label: None,
-            },
-        );
-        if copy_btn.clicked() && enabled {
-            btns.ctx().copy_text(fail_msg.clone());
-        }
-    });
-}
-
-fn render_empty_or_failed_result_body(
-    ui: &mut egui::Ui,
-    rs: &ResultSheet,
-    tokens: &Tokens,
-    enabled: bool,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
-    ui.add_space(12.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.add_space(12.0);
-        match &rs.status {
-            ResultStatus::Failed { code, message } => {
-                let failed_prefix = tr(tokens.locale, "results.analysis_failed");
-                let fail_msg = format!("{failed_prefix} ({}): {message}", code.as_str());
-                let lbl = ui.add(egui::Label::new(RichText::new(&fail_msg).color(tokens.link_red)).wrap().selectable(true));
-                meta.record_response(
-                    ui,
-                    &lbl,
-                    FrameInspectEntryInput {
-                        widget_id: "result.failed.message",
-                        role: "status",
-                        label: &fail_msg,
-                        command_id: None,
-                        value: Some(json!(&fail_msg)),
-                        enabled: true,
-                        disabled_reason: None,
-                        z_layer: ZLayer::Workspace,
-                        ellipsized: false,
-                        full_label: None,
-                    },
-                );
-                let copy_lbl = tr(tokens.locale, "results.methods_copy");
-                let copy_btn = ui.add_enabled(enabled, egui_button(ui, copy_lbl, super::ui_kit::ButtonRole::Ghost, false));
-                meta.record_response(
-                    ui,
-                    &copy_btn,
-                    FrameInspectEntryInput {
-                        widget_id: "result.failed.copy",
-                        role: "button",
-                        label: copy_lbl,
-                        command_id: None,
-                        value: None,
-                        enabled,
-                        disabled_reason: (!enabled).then_some("modal dialog is active"),
-                        z_layer: ZLayer::Workspace,
-                        ellipsized: false,
-                        full_label: None,
-                    },
-                );
-                if copy_btn.clicked() && enabled {
-                    ui.ctx().copy_text(fail_msg);
-                }
-                let edit_lbl = tr(tokens.locale, "results.edit_params");
-                let btn = ui.add_enabled(enabled, egui_button(ui, edit_lbl, super::ui_kit::ButtonRole::Ghost, false));
-                meta.record_response(
-                    ui,
-                    &btn,
-                    FrameInspectEntryInput {
-                        widget_id: "result.failed.edit_params",
-                        role: "button",
-                        label: edit_lbl,
-                        command_id: Some("ui.editParams.open"),
-                        value: None,
-                        enabled,
-                        disabled_reason: (!enabled).then_some("modal dialog is active"),
-                        z_layer: ZLayer::Workspace,
-                        ellipsized: false,
-                        full_label: None,
-                    },
-                );
-                if btn.clicked() && enabled {
-                    intents.push_ui("ui.editParams.open", json!({ "sheet_id": rs.id.as_str() }));
-                }
-            }
-            ResultStatus::Dirty => {
-                ui.colored_label(tokens.text_muted, tr_or_fallback(tokens.locale, "w6.view.results.status_pending", "Status: Recalculation pending"));
-            }
-            ResultStatus::UpToDate => {
-                ui.colored_label(tokens.text_muted, tr(tokens.locale, "results.no_tabular_output"));
-            }
-            ResultStatus::Imported => {
-                ui.colored_label(
-                    tokens.text_muted,
-                    tr_or_fallback(tokens.locale, "results.imported.empty_body", "Imported result snapshot (no tabular output stored)."),
-                );
-            }
-            ResultStatus::ImportedStale => {
-                ui.horizontal_wrapped(|ui| {
-                    let _ = status_badge(ui, tokens, StatusBadgeSpec::new("Stale", StatusBadgeTone::Stale).with_cue(StatusBadgeCue::Dot));
-                    ui.colored_label(
-                        tokens.stale,
-                        tr_or_fallback(
-                            tokens.locale,
-                            "results.imported.empty_stale_body",
-                            "Imported result snapshot is stale (upstream data changed; no tabular output stored).",
-                        ),
-                    );
-                });
-            }
-        }
     });
 }

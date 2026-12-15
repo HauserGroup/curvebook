@@ -148,6 +148,28 @@ fn spearman_two_sided_p(rx: &[f64], ry: &[f64], rho: f64) -> Result<(f64, bool),
     Ok((student_t_two_sided_p(t, df)?, false))
 }
 
+fn spearman_from_ranks(rx: &[f64], ry: &[f64]) -> Result<CorrelationPairResult, StatsError> {
+    let n = rx.len();
+    let rho = pearson_r(rx, ry)?;
+    let df = (n - 2) as f64;
+    let t_stat = if (1.0 - rho * rho).abs() <= 1e-15 {
+        if rho >= 0.0 { f64::INFINITY } else { f64::NEG_INFINITY }
+    } else {
+        rho * (df / (1.0 - rho * rho)).sqrt()
+    };
+    let (p_val, exact_p_used) = spearman_two_sided_p(rx, ry, rho)?;
+    Ok(CorrelationPairResult {
+        r: rho,
+        r_squared: rho * rho,
+        ci: None,
+        statistic: t_stat,
+        df: Some(df),
+        p_value: p_val,
+        n,
+        exact_p_used: Some(exact_p_used),
+    })
+}
+
 /// Spearman rank-order correlation (`O(n log n)` with exact average tie handling).
 ///
 /// Spearman (1904) *rho* computed as the Pearson correlation of mid-ranks. Exact two-sided
@@ -163,24 +185,7 @@ pub fn spearman_correlation(x: &[f64], y: &[f64]) -> Result<CorrelationPairResul
     }
     let rx = rank_with_ties(x)?.ranks;
     let ry = rank_with_ties(y)?.ranks;
-    let rho = pearson_r(&rx, &ry)?;
-    let df = (n - 2) as f64;
-    let t_stat = if (1.0 - rho * rho).abs() <= 1e-15 {
-        if rho >= 0.0 { f64::INFINITY } else { f64::NEG_INFINITY }
-    } else {
-        rho * (df / (1.0 - rho * rho)).sqrt()
-    };
-    let (p_val, exact_p_used) = spearman_two_sided_p(&rx, &ry, rho)?;
-    Ok(CorrelationPairResult {
-        r: rho,
-        r_squared: rho * rho,
-        ci: None,
-        statistic: t_stat,
-        df: Some(df),
-        p_value: p_val,
-        n,
-        exact_p_used: Some(exact_p_used),
-    })
+    spearman_from_ranks(&rx, &ry)
 }
 
 fn merge_count_inversions(vals: &mut [f64], buf: &mut [f64]) -> u128 {
@@ -329,14 +334,42 @@ pub(crate) fn correlation_matrix_with_method_cancellable(
     let mut spearman_exact_count = 0_usize;
     let mut spearman_asymp_count = 0_usize;
 
+    let mut xs = Vec::new();
+    let mut ys = Vec::new();
+    let mut col_finite_counts = vec![0_usize; p];
+    let mut col_ranks: Vec<Option<Vec<f64>>> = vec![None; p];
     for i in 0..p {
-        n_mat[i][i] = columns[i].1.iter().filter(|v| v.is_some_and(f64::is_finite)).count();
+        if cancelled.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err(CancellableStatsError::Cancelled);
+        }
+        if method == CorrelationMethod::Spearman {
+            xs.clear();
+            for &v in columns[i].1 {
+                if let Some(fv) = v
+                    && fv.is_finite()
+                {
+                    xs.push(fv);
+                }
+            }
+            col_finite_counts[i] = xs.len();
+            n_mat[i][i] = xs.len();
+            if xs.len() >= 3 {
+                col_ranks[i] = rank_with_ties(&xs).ok().map(|r| r.ranks);
+            }
+        } else {
+            let cnt = columns[i].1.iter().filter(|v| v.is_some_and(f64::is_finite)).count();
+            col_finite_counts[i] = cnt;
+            n_mat[i][i] = cnt;
+        }
+    }
+
+    for i in 0..p {
         for j in (i + 1)..p {
             if cancelled.is_some_and(|c| c.load(Ordering::Relaxed)) {
                 return Err(CancellableStatsError::Cancelled);
             }
-            let mut xs = Vec::new();
-            let mut ys = Vec::new();
+            xs.clear();
+            ys.clear();
             for (&a, &b) in columns[i].1.iter().zip(columns[j].1.iter()) {
                 if let (Some(av), Some(bv)) = (a, b)
                     && av.is_finite()
@@ -351,7 +384,16 @@ pub(crate) fn correlation_matrix_with_method_cancellable(
             let res = if xs.len() >= 3 {
                 match method {
                     CorrelationMethod::Pearson => pearson_correlation(&xs, &ys, ConfidenceLevel::DEFAULT_95),
-                    CorrelationMethod::Spearman => spearman_correlation(&xs, &ys),
+                    CorrelationMethod::Spearman => {
+                        if xs.len() == col_finite_counts[i]
+                            && xs.len() == col_finite_counts[j]
+                            && let (Some(rx), Some(ry)) = (&col_ranks[i], &col_ranks[j])
+                        {
+                            spearman_from_ranks(rx, ry)
+                        } else {
+                            spearman_correlation(&xs, &ys)
+                        }
+                    }
                     CorrelationMethod::KendallTauB => kendall_tau_b(&xs, &ys),
                 }
             } else {

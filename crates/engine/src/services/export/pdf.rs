@@ -16,7 +16,7 @@ use serde_json::json;
 use crate::EngineError;
 
 use super::{
-    ExportTarget, ExportedArtifact, append_fallback_warnings, check_cancelled, compile_visual_scene_for_sheet_with_typography, resolve_visual_scene,
+    ExportTarget, ExportedArtifact, append_fallback_warnings, check_cancelled, compile_visual_scene_for_export_with_typography, resolve_visual_scene,
 };
 
 pub(super) struct PdfExportParams<'a> {
@@ -44,7 +44,7 @@ pub(super) fn export_pdf_artifact(
         for sid in ids {
             check_cancelled(cancelled, context)?;
             if !compiled_by_id.contains_key(sid) {
-                compiled_by_id.insert(sid.clone(), compile_visual_scene_for_sheet_with_typography(doc, sid, typography)?);
+                compiled_by_id.insert(sid.clone(), compile_visual_scene_for_export_with_typography(doc, sid, typography)?);
             }
         }
         let mut page_refs: Vec<&ChartScene> = Vec::with_capacity(ids.len());
@@ -101,7 +101,7 @@ pub(super) fn export_pdf_artifact(
         let all_ids = doc.graph_sheets.iter().map(|gs| &gs.id).chain(doc.layout_sheets.iter().map(|ls| &ls.id));
         for sid in all_ids {
             check_cancelled(cancelled, context)?;
-            let scene = compile_visual_scene_for_sheet_with_typography(doc, sid, typography)?;
+            let scene = compile_visual_scene_for_export_with_typography(doc, sid, typography)?;
             total_primitives = total_primitives.saturating_add(scene.primitives.len());
             if total_primitives > MAX_PDF_TOTAL_PRIMITIVES {
                 return Err(EngineError::with_code(

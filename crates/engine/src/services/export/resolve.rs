@@ -3,7 +3,10 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_chart::scene::preflight_check_scene_with_typography;
-use curvebook_chart::{ChartScene, ChartWarning, CompileOptions, compile_graph_with_typography, compile_layout_with_typography};
+use curvebook_chart::{
+    ChartScene, ChartWarning, CompileOptions, compile_graph_for_export, compile_graph_with_typography, compile_layout_for_export,
+    compile_layout_with_typography,
+};
 use curvebook_doc::{ErrorCode, ProjectDocument, SheetId};
 use curvebook_render::{MAX_RASTER_DIM_PX, MAX_RASTER_PIXELS, RenderTargetSpec};
 use curvebook_text::{ExportFallbackEvent, ExportTypography, FontFallbackSource};
@@ -309,25 +312,48 @@ pub fn compile_visual_scene_for_sheet_with_typography(
         .with_details(json!({ "sheet_id": id.as_str() })))
 }
 
+/// Compile a graph or layout sheet for headless export, omitting hover metadata (`CB-1157`).
+pub(super) fn compile_visual_scene_for_export_with_typography(
+    doc: &ProjectDocument,
+    id: &SheetId,
+    typography: &ExportTypography,
+) -> Result<ChartScene, EngineError> {
+    if let Some(graph) = doc.graph_sheet(id) {
+        return Ok(compile_graph_for_export(graph, doc, &CompileOptions::default(), typography)?);
+    }
+    if let Some(layout) = doc.layout_sheet(id) {
+        let mut scene = compile_layout_for_export(layout, doc, typography)?;
+        for issue in preflight_check_scene_with_typography(&scene, typography) {
+            if !scene.warnings.iter().any(|w| w.code == issue.code) {
+                scene.warnings.push(ChartWarning::new(issue.code, issue.message));
+            }
+        }
+        return Ok(scene);
+    }
+    Err(EngineError::with_code(ErrorCode::NotFound, format!("sheet `{id}` is not a graph or layout sheet"))
+        .with_remediation("Supply an existing graph or layout `sheet_id`.")
+        .with_details(json!({ "sheet_id": id.as_str() })))
+}
+
 pub(super) fn resolve_visual_scene(
     doc: &ProjectDocument,
     target: &ExportTarget,
     typography: &ExportTypography,
 ) -> Result<(SheetId, ChartScene), EngineError> {
     match target {
-        ExportTarget::Explicit(id) => Ok((id.clone(), compile_visual_scene_for_sheet_with_typography(doc, id, typography)?)),
-        ExportTarget::AutoOrExplicit(Some(id)) => Ok((id.clone(), compile_visual_scene_for_sheet_with_typography(doc, id, typography)?)),
+        ExportTarget::Explicit(id) => Ok((id.clone(), compile_visual_scene_for_export_with_typography(doc, id, typography)?)),
+        ExportTarget::AutoOrExplicit(Some(id)) => Ok((id.clone(), compile_visual_scene_for_export_with_typography(doc, id, typography)?)),
         ExportTarget::AutoOrExplicit(None) => {
             if let Some(active) = &doc.active_sheet_id
                 && (doc.graph_sheet(active).is_some() || doc.layout_sheet(active).is_some())
             {
-                return Ok((active.clone(), compile_visual_scene_for_sheet_with_typography(doc, active, typography)?));
+                return Ok((active.clone(), compile_visual_scene_for_export_with_typography(doc, active, typography)?));
             }
             if let Some(gs) = doc.graph_sheets.first() {
-                return Ok((gs.id.clone(), compile_visual_scene_for_sheet_with_typography(doc, &gs.id, typography)?));
+                return Ok((gs.id.clone(), compile_visual_scene_for_export_with_typography(doc, &gs.id, typography)?));
             }
             if let Some(ls) = doc.layout_sheets.first() {
-                return Ok((ls.id.clone(), compile_visual_scene_for_sheet_with_typography(doc, &ls.id, typography)?));
+                return Ok((ls.id.clone(), compile_visual_scene_for_export_with_typography(doc, &ls.id, typography)?));
             }
             Err(EngineError::with_code(ErrorCode::NotFound, "no GraphSheet or LayoutSheet exists in the current document")
                 .with_remediation("Create a graph or layout sheet before exporting a figure."))

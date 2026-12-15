@@ -3,7 +3,7 @@
 use std::sync::atomic::AtomicBool;
 
 use curvebook_chart::scene::{preflight_check_scene_for_raster, preflight_check_scene_with_typography};
-use curvebook_chart::{ChartWarning, CompileOptions, ScenePrimitive, compile_graph_with_typography, compile_layout_with_typography};
+use curvebook_chart::{ChartWarning, CompileOptions, ScenePrimitive, compile_graph_for_export, compile_layout_for_export};
 use curvebook_doc::{ErrorCode, ProjectDocument};
 use curvebook_render::{
     RenderOptions, RenderTargetSpec, TiffCompression, convert_raster_to_grayscale, encode_emf_with_typography, encode_jpeg, encode_png, encode_tiff,
@@ -112,7 +112,7 @@ pub(super) fn export_emf_artifact(
                     .with_remediation("Inspect available graph sheet IDs before retrying.")
                     .with_details(json!({ "sheet_id": id.as_str() }))
             })?;
-            (id.clone(), compile_graph_with_typography(graph, doc, &CompileOptions::default(), typography)?)
+            (id.clone(), compile_graph_for_export(graph, doc, &CompileOptions::default(), typography)?)
         }
         Some(EmfSheetKind::Layout) => {
             let (ExportTarget::Explicit(id) | ExportTarget::AutoOrExplicit(Some(id))) = target else {
@@ -123,7 +123,7 @@ pub(super) fn export_emf_artifact(
                     .with_remediation("Inspect available layout sheet IDs before retrying.")
                     .with_details(json!({ "sheet_id": id.as_str() }))
             })?;
-            let mut scene = compile_layout_with_typography(layout, doc, typography)?;
+            let mut scene = compile_layout_for_export(layout, doc, typography)?;
             for issue in preflight_check_scene_with_typography(&scene, typography) {
                 if !scene.warnings.iter().any(|w| w.code == issue.code) {
                     scene.warnings.push(ChartWarning::new(issue.code, issue.message));

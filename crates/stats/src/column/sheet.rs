@@ -22,7 +22,7 @@ use curvebook_math::dist::student_t_two_sided_p;
 use curvebook_math::sum::{NeumaierSum, SummaryMoments};
 use curvebook_math::{ConfidenceLevel, normalize_zero};
 
-use crate::bootstrap::{bootstrap_one_sample_harrell_davis_quantile, bootstrap_one_sample_median, validate_bootstrap_spec};
+use crate::bootstrap::{bootstrap_one_sample_harrell_davis_quantiles_sorted, bootstrap_one_sample_median, validate_bootstrap_spec};
 use crate::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, checklist_item, count_cell, enforce_summary_mode_matrix, init_result_sheet,
     is_ignored_non_numeric_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha, push_opt_scalar, push_scalar, quartiles_hinge,
@@ -31,8 +31,8 @@ use crate::common::{
 use crate::error::StatsError;
 
 use super::moments::{
-    DescriptiveSummary, NormalityBatteryResult, NormalityTestOutcome, normality_battery, qq_expected_quantiles, summarize_column_with_options,
-    summarize_pre_summarized_points, summarize_trimmed_mean, validate_trim_proportion,
+    DescriptiveSummary, NormalityBatteryResult, NormalityTestOutcome, normality_battery_with_sorted, summarize_column_with_sorted,
+    summarize_pre_summarized_points, summarize_trimmed_mean_sorted, validate_trim_proportion,
 };
 use super::outliers::{grubbs_outliers, rout_outliers};
 use super::wilcoxon::{one_sample_t_test, one_sample_wilcoxon};
@@ -498,18 +498,25 @@ pub fn run_descriptive_analysis(sheet: &DataSheet, spec: &AnalysisSpec, desc: &D
 
     validate_trim_proportion(desc.trim_proportion)?;
 
-    let mut summaries = Vec::with_capacity(raw_series.len());
+    let mut sorted_series = Vec::with_capacity(raw_series.len());
     for series in &raw_series {
-        let mut s = summarize_column_with_options(
+        validate_finite_slice(&series.values)?;
+        sorted_series.push(sorted_finite(&series.values));
+    }
+
+    let mut summaries = Vec::with_capacity(raw_series.len());
+    for (series, sorted) in raw_series.iter().zip(&sorted_series) {
+        let mut s = summarize_column_with_sorted(
             &series.label,
             &series.values,
+            sorted,
             series.excluded_count,
             conf,
             desc.custom_upper_percentile,
             desc.quantile_estimator,
         )?;
         if !desc.normality_only && desc.visible_metrics.trimmed_mean {
-            s.trimmed_mean_summary = Some(summarize_trimmed_mean(&series.values, desc.trim_proportion, conf)?);
+            s.trimmed_mean_summary = Some(summarize_trimmed_mean_sorted(sorted, desc.trim_proportion, conf)?);
         }
         if !desc.normality_only
             && let Some(boot_spec) = desc.bootstrap_ci
@@ -520,12 +527,20 @@ pub fn run_descriptive_analysis(sheet: &DataSheet, spec: &AnalysisSpec, desc: &D
                     Err(err) => s.median_bootstrap_ci_error = Some(err.to_string()),
                 },
                 QuantileEstimator::HarrellDavis => {
-                    match bootstrap_one_sample_harrell_davis_quantile(&series.values, 0.5, conf, boot_spec) {
-                        Ok(ci) => s.median_bootstrap_ci = Some(ci),
+                    match bootstrap_one_sample_harrell_davis_quantiles_sorted(&series.values, sorted, &[0.5, 0.25, 0.75], conf, boot_spec) {
+                        Ok(mut results) => {
+                            let mut iter = results.drain(..);
+                            if let Some(med_res) = iter.next() {
+                                match med_res {
+                                    Ok(ci) => s.median_bootstrap_ci = Some(ci),
+                                    Err(err) => s.median_bootstrap_ci_error = Some(err.to_string()),
+                                }
+                            }
+                            s.q1_bootstrap_ci = iter.next().and_then(Result::ok);
+                            s.q3_bootstrap_ci = iter.next().and_then(Result::ok);
+                        }
                         Err(err) => s.median_bootstrap_ci_error = Some(err.to_string()),
                     }
-                    s.q1_bootstrap_ci = bootstrap_one_sample_harrell_davis_quantile(&series.values, 0.25, conf, boot_spec).ok();
-                    s.q3_bootstrap_ci = bootstrap_one_sample_harrell_davis_quantile(&series.values, 0.75, conf, boot_spec).ok();
                 }
             }
         }
@@ -594,8 +609,8 @@ pub fn run_descriptive_analysis(sheet: &DataSheet, spec: &AnalysisSpec, desc: &D
 
     if desc.run_normality_battery || desc.normality_only {
         let mut batteries = Vec::with_capacity(raw_series.len());
-        for series in &raw_series {
-            batteries.push(normality_battery(&series.values, conf.alpha())?);
+        for (series, sorted) in raw_series.iter().zip(&sorted_series) {
+            batteries.push(normality_battery_with_sorted(&series.values, sorted, conf.alpha())?);
         }
         for (series, bat) in raw_series.iter().zip(&batteries) {
             push_normality_battery_scalars(&mut res, Some(series.data_set_index), bat);
@@ -610,15 +625,16 @@ pub fn run_descriptive_analysis(sheet: &DataSheet, spec: &AnalysisSpec, desc: &D
         append_one_sample_tab(&mut res, &raw_series, mu0, conf, p_fmt)?;
     }
 
-    if (desc.run_normality_battery || desc.normality_only || desc.emit_qq_tabs)
-        && let Some(qq_tab) = build_normal_qq_tab(&raw_series)?
-    {
-        res.tabs.push(qq_tab);
-    }
-    if (desc.emit_qq_tabs || desc.normality_only)
-        && let Some(ln_qq_tab) = build_lognormal_qq_tab(&raw_series)?
-    {
-        res.tabs.push(ln_qq_tab);
+    let want_normal_qq = desc.run_normality_battery || desc.normality_only || desc.emit_qq_tabs;
+    let want_lognormal_qq = desc.emit_qq_tabs || desc.normality_only;
+    if want_normal_qq || want_lognormal_qq {
+        let qq_series = compute_shared_qq_series(&raw_series, &sorted_series, want_normal_qq)?;
+        if want_normal_qq && let Some(qq_tab) = build_normal_qq_tab(&qq_series) {
+            res.tabs.push(qq_tab);
+        }
+        if want_lognormal_qq && let Some(ln_qq_tab) = build_lognormal_qq_tab(&qq_series) {
+            res.tabs.push(ln_qq_tab);
+        }
     }
 
     if !desc.normality_only {
@@ -824,91 +840,10 @@ fn collect_dataset_rows_for_desc(
     Ok(out)
 }
 
-fn build_normal_qq_tab(raw_series: &[IndexedRawSeries]) -> Result<Option<ResultTab>, StatsError> {
-    if raw_series.is_empty() {
-        return Ok(None);
-    }
-    let mut tab = TabBuilder::new("normal-qq", "Normal & Lognormal Q-Q Quantiles", ResultTabKind::NormalQq).headers([
-        "Data Set",
-        "Order Index",
-        "Normal Expected",
-        "Normal Observed",
-        "Lognormal Expected (ln)",
-        "Lognormal Observed ln(Y)",
-    ]);
-    let mut row_count = 0_usize;
+#[path = "sheet_qq.rs"]
+mod sheet_qq;
 
-    for series in raw_series {
-        let label = &series.label;
-        let vals = &series.values;
-        if vals.is_empty() {
-            continue;
-        }
-        let normal_pairs = qq_expected_quantiles(vals, false)?;
-        let lognormal_pairs = qq_expected_quantiles(vals, true).ok();
-        if lognormal_pairs.is_none() {
-            tab.push_footnote(format!("{label}: lognormal Q-Q coordinates omitted because one or more values are <= 0."));
-        }
-        for (idx, &(exp_n, obs_n)) in normal_pairs.iter().enumerate() {
-            let (exp_ln, obs_ln) = match lognormal_pairs.as_ref().and_then(|v| v.get(idx)) {
-                Some(&(e, o)) => (Some(e), Some(o)),
-                None => (None, None),
-            };
-            tab.push_row(
-                format!("{label} #{}", idx + 1),
-                [text_cell(label.clone()), count_cell(idx + 1), num_cell(exp_n), num_cell(obs_n), opt_num_cell(exp_ln), opt_num_cell(obs_ln)],
-            );
-            row_count += 1;
-        }
-    }
-
-    Ok((row_count > 0).then(|| tab.build()))
-}
-
-fn build_lognormal_qq_tab(raw_series: &[IndexedRawSeries]) -> Result<Option<ResultTab>, StatsError> {
-    if raw_series.is_empty() {
-        return Ok(None);
-    }
-    let mut tab = TabBuilder::new("lognormal-qq", "Lognormal Q-Q Quantiles", ResultTabKind::NormalQq).headers([
-        "Data Set",
-        "Order Index",
-        "Lognormal Expected (ln)",
-        "Lognormal Observed ln(Y)",
-        "Lognormal Expected (original scale)",
-        "Observed Y",
-    ]);
-    let mut row_count = 0_usize;
-
-    for series in raw_series {
-        let label = &series.label;
-        let vals = &series.values;
-        if vals.is_empty() {
-            continue;
-        }
-        let Ok(lognormal_pairs) = qq_expected_quantiles(vals, true) else {
-            tab.push_footnote(format!("{label}: lognormal Q-Q coordinates omitted because one or more values are <= 0."));
-            continue;
-        };
-        for (idx, &(exp_ln, obs_ln)) in lognormal_pairs.iter().enumerate() {
-            let exp_orig = exp_ln.exp();
-            let obs_orig = obs_ln.exp();
-            tab.push_row(
-                format!("{label} #{}", idx + 1),
-                [
-                    text_cell(label.clone()),
-                    count_cell(idx + 1),
-                    num_cell(exp_ln),
-                    num_cell(obs_ln),
-                    if exp_orig.is_finite() { num_cell(exp_orig) } else { ResultCell::Empty },
-                    if obs_orig.is_finite() { num_cell(obs_orig) } else { ResultCell::Empty },
-                ],
-            );
-            row_count += 1;
-        }
-    }
-
-    Ok((row_count > 0).then(|| tab.build()))
-}
+use sheet_qq::{build_lognormal_qq_tab, build_normal_qq_tab, compute_shared_qq_series};
 
 fn append_summary_mode_omitted_options_warnings(res: &mut ResultSheet, desc: &DescriptiveSpec, allow_one_sample_t: bool) {
     if desc.run_normality_battery || desc.emit_qq_tabs {

@@ -121,7 +121,7 @@ validated_serde_struct! {
         /// Display header for the elapsed-time column (default `"Elapsed Time"`).
         pub time_title: String,
         /// Per-row non-negative elapsed follow-up time cells (`len() == row_count()`).
-        pub times: Vec<Cell>,
+        pub times: crate::SharedVec<Cell>,
         /// Integer indicator code denoting [`SurvivalStatus::Event`] (default `1`).
         pub event_code: i64,
         /// Integer indicator code denoting [`SurvivalStatus::Censored`] (default `0`).
@@ -148,7 +148,7 @@ impl SurvivalTable {
         }
         Ok(Self {
             time_title: String::from("Elapsed Time"),
-            times: vec![Cell::empty(); row_count],
+            times: crate::SharedVec::from_vec(vec![Cell::empty(); row_count]),
             event_code: 1,
             censored_code: 0,
             row_titles: vec![String::new(); row_count],

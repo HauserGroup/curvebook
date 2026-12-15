@@ -916,7 +916,7 @@ fn fa_x2_05_column_presummarized_pooling_and_validation_parity_across_doc_stats_
     let mut col_pre_1 = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::MeanSdN, 1, 2).unwrap();
     col_pre_1.data_sets[0].title = "A".into();
     col_pre_1.data_sets[0].cells =
-        vec![vec![Cell::number(10.0), Cell::number(0.0), Cell::number(1.0)], vec![Cell::number(14.0), Cell::number(0.0), Cell::number(1.0)]];
+        vec![vec![Cell::number(10.0), Cell::number(0.0), Cell::number(1.0)], vec![Cell::number(14.0), Cell::number(0.0), Cell::number(1.0)]].into();
     let ds_p1 = DataSheet::new("c-p1", "SameTitle", TableArchetype::Column(col_pre_1)).unwrap();
     let ds_r1 = col_sheet("c-r1", "SameTitle", &[("A", &[10.0, 14.0])]);
 

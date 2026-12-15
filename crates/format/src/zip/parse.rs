@@ -460,7 +460,10 @@ pub(super) fn read_and_verify_entry_from_reader<R: Read>(
         METHOD_DEFLATE => {
             let cap_plus_one = entry_cap.saturating_add(1);
             let mut decoder = DeflateDecoder::new(compressed).take(cap_plus_one);
-            let initial_cap = usize::try_from(cd.uncompressed_size.min(entry_cap).min(1_048_576)).unwrap_or(0);
+            // Pre-size from validated `cd.uncompressed_size` while bounding against tiny-input
+            // zip-bomb headers claiming a huge uncompressed size (`CB-1199`).
+            let ratio_cap = compressed_len.saturating_mul(16).max(1_048_576);
+            let initial_cap = usize::try_from(cd.uncompressed_size.min(entry_cap).min(ratio_cap)).unwrap_or(0);
             let mut buf = Vec::with_capacity(initial_cap);
             decoder.read_to_end(&mut buf).map_err(|err| FormatError::InvalidZip { reason: format!("deflate error in `{}`: {err}", cd.path) })?;
             if (buf.len() as u64) > entry_cap {

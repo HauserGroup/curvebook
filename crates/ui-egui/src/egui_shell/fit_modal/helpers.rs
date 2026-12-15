@@ -4,7 +4,7 @@ use curvebook_doc::{
     AnalysisKind, AnalysisSpec, FitMethod, NonlinearFitSpec, ParameterRule, ParameterScope, ProjectDocument, SheetId, TableArchetype,
     WeightingScheme, WeightingSource,
 };
-use curvebook_fit::{CompiledDslModel, DataPoint, ParametricModel, extract_datasets_from_sheet_multi};
+use curvebook_fit::{DataPoint, extract_datasets_from_sheet_multi};
 
 use crate::dialogs_canvas::EditAnalysisParametersState;
 use crate::grid_view::{format_localized_draft_f64, localize_decimal_str, parse_localized_number_input};
@@ -184,11 +184,11 @@ pub(super) fn sync_fit_modal_state(sync_ctx: FitSyncCtx<'_>, state: &mut FitModa
     }
 }
 
-pub(super) fn resolve_parameter_names(nl: &NonlinearFitSpec) -> Vec<String> {
+pub(super) fn resolve_parameter_names(nl: &NonlinearFitSpec, cache: &std::cell::RefCell<super::DslCompileCache>) -> Vec<String> {
     if let Some(dsl) = &nl.custom_dsl
-        && let Ok(compiled) = CompiledDslModel::compile("custom", dsl)
+        && let Ok(summary) = super::cached_dsl_compile(cache, dsl)
     {
-        return compiled.param_names().to_vec();
+        return summary.param_names;
     }
     if let Some(model) = curvebook_fit::get_builtin_model(&nl.equation_id) {
         return model.param_names().to_vec();
@@ -389,8 +389,8 @@ pub(super) fn clear_fit_parameter_drafts(state: &mut FitModalEguiState) {
     state.inline_hook_param = None;
 }
 
-pub(super) fn sync_summary_parameter_for_fit(fit: &mut NonlinearFitSpec) {
-    let params = resolve_parameter_names(fit);
+pub(super) fn sync_summary_parameter_for_fit(fit: &mut NonlinearFitSpec, cache: &std::cell::RefCell<super::DslCompileCache>) {
+    let params = resolve_parameter_names(fit, cache);
     if let Some(cur) = &fit.summary_parameter
         && !params.iter().any(|p| p == cur)
     {

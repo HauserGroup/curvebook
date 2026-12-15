@@ -129,7 +129,7 @@ pub(crate) fn handle_open_file(state: &mut McpServerState, args: &Map<String, Va
 /// `set_file_path` re-read the file afterwards, so a concurrent external save during the parse was
 /// fingerprinted as "ours" and later overwritten by `save_file` without a conflict (`CB-1111`).
 fn apply_native_project_open_headless(state: &mut McpServerState, resolved_path: &Path, format_id: &str) -> Result<ToolCallResult, ToolCallError> {
-    let mut scratch = Session::new();
+    let mut scratch = Session::new_without_undo();
     scratch.set_path_policy(state.effective_path_policy());
     let params = json!({
         "path": resolved_path.display().to_string(),
@@ -142,10 +142,10 @@ fn apply_native_project_open_headless(state: &mut McpServerState, resolved_path:
     };
     let opened_path = scratch.file_path().map(Path::to_path_buf);
     let opened_fingerprint = scratch.file_fingerprint().cloned();
-    // Rewrap the opened document so the new session starts with empty undo/redo history, matching
-    // a freshly loaded project, then install the fingerprint captured with the parsed bytes.
-    let mut next_session = Session::from_document(scratch.document().clone());
-    drop(scratch);
+    // Move the opened document out without deep-cloning (`CB-1187`) so the new session starts
+    // with empty undo/redo history, then install the fingerprint captured with the parsed bytes.
+    let doc = scratch.into_document();
+    let mut next_session = Session::from_document(doc);
     next_session.set_path_policy(state.effective_path_policy());
     next_session.set_file_path_with_fingerprint(opened_path, opened_fingerprint, true);
     let sheets = next_session.document().total_sheet_count();

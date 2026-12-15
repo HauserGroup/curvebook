@@ -505,8 +505,43 @@ pub(super) fn clone_downstream_results(
     clear_results: bool,
     title_naming: TitleNaming<'_>,
 ) -> Result<Vec<String>, EngineError> {
-    let original_results = doc.result_sheets.clone();
-    clone_downstream_results_from_slice(doc, &original_results, id_map, reserved, id_prefix, clear_results, title_naming)
+    let orig_len = doc.result_sheets.len();
+    let mut created = Vec::new();
+    loop {
+        let mut progress = false;
+        for idx in 0..orig_len {
+            let matches_family = doc.result_sheets.get(idx).is_some_and(|rs| {
+                !rs.is_imported() && !id_map.contains_key(&rs.id) && rs.analysis.source_sheet_id.as_ref().is_some_and(|src| id_map.contains_key(src))
+            });
+            if !matches_family {
+                continue;
+            }
+            let new_res_id = next_unique_id_with_reserved(doc, &format!("{id_prefix}-res"), reserved)?;
+            reserved.insert(new_res_id.as_str().to_owned());
+            let Some(rs) = doc.result_sheets.get(idx).cloned() else {
+                continue;
+            };
+            let orig_id = rs.id.clone();
+            let new_rs = remap_result_sheet(rs, new_res_id.clone(), id_map, clear_results, title_naming)?;
+            id_map.insert(orig_id, new_res_id.clone());
+            created.push(new_res_id.as_str().to_owned());
+            doc.add_result_sheet(new_rs)?;
+            progress = true;
+        }
+        if !progress {
+            break;
+        }
+    }
+    for created_id_str in &created {
+        let created_id = SheetId::new(created_id_str.as_str());
+        if let Some(rs) = doc.result_sheets.iter_mut().find(|r| r.id == created_id) {
+            curvebook_doc::remap_analysis_kind_references(&mut rs.analysis.kind, id_map);
+            for note in &mut rs.floating_notes {
+                curvebook_doc::remap_inline_hook_tokens(&mut note.body_markdown, id_map);
+            }
+        }
+    }
+    Ok(created)
 }
 
 pub(super) fn clone_downstream_results_from_slice(
@@ -636,8 +671,32 @@ pub(super) fn clone_downstream_graphs(
     id_prefix: &str,
     title_naming: TitleNaming<'_>,
 ) -> Result<Vec<String>, EngineError> {
-    let original_graphs = doc.graph_sheets.clone();
-    clone_downstream_graphs_from_slice(doc, &original_graphs, id_map, reserved, id_prefix, title_naming)
+    let orig_len = doc.graph_sheets.len();
+    let mut created = Vec::new();
+    for idx in 0..orig_len {
+        let matches_family = doc.graph_sheets.get(idx).is_some_and(|gs| graph_references_family(gs, id_map));
+        if !matches_family {
+            continue;
+        }
+        let new_graph_id = next_unique_id_with_reserved(doc, &format!("{id_prefix}-graph"), reserved)?;
+        reserved.insert(new_graph_id.as_str().to_owned());
+        let Some(mut cloned) = doc.graph_sheets.get(idx).cloned() else {
+            continue;
+        };
+        let orig_id = cloned.id.clone();
+        let orig_title = cloned.title.clone();
+        cloned.id = new_graph_id.clone();
+        cloned.origin = None;
+        cloned.title = title_naming.format_title(&orig_title)?;
+        curvebook_doc::remap_graph_spec_references(&mut cloned.spec, id_map);
+        for note in &mut cloned.floating_notes {
+            curvebook_doc::remap_inline_hook_tokens(&mut note.body_markdown, id_map);
+        }
+        id_map.insert(orig_id, new_graph_id.clone());
+        doc.add_graph_sheet(cloned)?;
+        created.push(new_graph_id.as_str().to_owned());
+    }
+    Ok(created)
 }
 
 pub(super) fn clone_downstream_graphs_from_slice(

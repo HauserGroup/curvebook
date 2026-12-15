@@ -517,13 +517,13 @@ pub struct ResultSheet {
     /// `Simulate`) that can feed downstream statistical analyses, curve fits, and graphs; `None` for terminal statistical/regression result sheets.
     pub analyzable_data: Option<DataSheet>,
     /// Ordered tabular output views (`MainSummary`, `AnovaTable`, `MultipleComparisons`, `Residuals`, etc.).
-    pub tabs: Vec<ResultTab>,
+    pub tabs: crate::SharedVec<ResultTab>,
     /// Machine-readable scalar outputs addressable via [`Self::lookup_scalar`] and `{{result:...}}` hooks.
     pub scalars: Vec<ResultScalarEntry>,
     /// Pairwise comparison records consumed by live significance brackets and compact letter displays on graphs.
     pub pairwise_comparisons: Vec<PairwiseComparisonRecord>,
     /// Sampled regression, survival, or ROC curves with optional confidence/prediction bands for graph overlays.
-    pub fitted_curves: Vec<FittedCurveOverlay>,
+    pub fitted_curves: crate::SharedVec<FittedCurveOverlay>,
     /// Source observations excluded by ROUT when fitting the curves in this result.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub eliminated_outliers: Vec<crate::SourceCellId>,
@@ -541,8 +541,8 @@ pub struct ResultSheet {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p_value_method: Option<RuntimePValueMethod>,
     /// Pre-evaluated bootstrap sampling distributions cached for instant estimation-plot rendering (`R26.7`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub bootstrap_distributions: Vec<ResultBootstrapDistribution>,
+    #[serde(default, skip_serializing_if = "crate::SharedVec::is_empty")]
+    pub bootstrap_distributions: crate::SharedVec<ResultBootstrapDistribution>,
     /// Sticky-note callouts attached to this result sheet.
     pub floating_notes: Vec<FloatingNote>,
     /// Optional navigator color swatch; `None` uses no color badge.
@@ -560,16 +560,16 @@ impl ResultSheet {
             status,
             provenance,
             analyzable_data: None,
-            tabs: Vec::new(),
+            tabs: crate::SharedVec::new(),
             scalars: Vec::new(),
             pairwise_comparisons: Vec::new(),
-            fitted_curves: Vec::new(),
+            fitted_curves: crate::SharedVec::new(),
             eliminated_outliers: Vec::new(),
             checklist: Vec::new(),
             cell_details: Vec::new(),
             observation_accounting: None,
             p_value_method: None,
-            bootstrap_distributions: Vec::new(),
+            bootstrap_distributions: crate::SharedVec::new(),
             floating_notes: Vec::new(),
             color_tag: None,
             origin: None,
@@ -964,16 +964,16 @@ impl ResultSheet {
             status: raw.status,
             provenance: raw.provenance,
             analyzable_data: raw.analyzable_data.map(crate::DataSheet::from_raw),
-            tabs: raw.tabs,
+            tabs: raw.tabs.into(),
             scalars: raw.scalars,
             pairwise_comparisons: raw.pairwise_comparisons,
-            fitted_curves: raw.fitted_curves,
+            fitted_curves: raw.fitted_curves.into(),
             eliminated_outliers: raw.eliminated_outliers,
             checklist: raw.checklist,
             cell_details: raw.cell_details,
             observation_accounting: raw.observation_accounting,
             p_value_method: raw.p_value_method,
-            bootstrap_distributions: raw.bootstrap_distributions,
+            bootstrap_distributions: raw.bootstrap_distributions.into(),
             floating_notes: raw.floating_notes,
             color_tag: raw.color_tag,
             origin: raw.origin,

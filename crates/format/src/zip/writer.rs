@@ -18,17 +18,30 @@ struct ZipEntryPayload<'a> {
 
 /// Internal zero-copy deterministic ZIP archive builder accepting borrowed payloads and optional
 /// precomputed CRC-32 checksums, writing entries sorted lexicographically by path.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct BorrowedZipWriter<'a> {
     entries: BTreeMap<String, ZipEntryPayload<'a>>,
     total_uncompressed: u64,
     limits: ZipLimits,
+    compression: Compression,
+}
+
+impl Default for BorrowedZipWriter<'_> {
+    fn default() -> Self {
+        Self::with_limits(ZipLimits::default())
+    }
 }
 
 impl<'a> BorrowedZipWriter<'a> {
     #[must_use]
     pub(crate) fn with_limits(limits: ZipLimits) -> Self {
-        Self { entries: BTreeMap::new(), total_uncompressed: 0, limits }
+        Self { entries: BTreeMap::new(), total_uncompressed: 0, limits, compression: Compression::default() }
+    }
+
+    #[must_use]
+    pub(crate) fn with_compression(mut self, compression: Compression) -> Self {
+        self.compression = compression;
+        self
     }
 
     pub(crate) fn add_dir(&mut self, path: &str) -> Result<(), FormatError> {
@@ -80,7 +93,8 @@ impl<'a> BorrowedZipWriter<'a> {
         if self.entries.len() > usize::from(u16::MAX) {
             return Err(FormatError::ZipBomb { reason: String::from("entry count exceeds u16 ZIP limit") });
         }
-        let mut out = Vec::new();
+        let est_out_cap = usize::try_from(self.total_uncompressed / 2).unwrap_or(0).min(16 * 1024 * 1024);
+        let mut out = Vec::with_capacity(est_out_cap);
         let mut archive = ZipArchiveWriter::new(&mut out);
 
         for (name, payload) in &self.entries {
@@ -96,7 +110,7 @@ impl<'a> BorrowedZipWriter<'a> {
                 continue;
             }
             let raw = payload.data.as_ref();
-            let deflated = prepare_entry_payload(name, raw)?;
+            let deflated = prepare_entry_payload(name, raw, self.compression)?;
             let method = if deflated.is_some() { CompressionMethod::DEFLATE } else { CompressionMethod::STORE };
             let crc_option = payload.precomputed_crc32.map_or(Crc32Option::Calculate, Crc32Option::Custom);
             let (mut entry, config) = archive
@@ -168,13 +182,16 @@ pub(super) fn is_precompressed_asset_name(name: &str) -> bool {
         || ext.eq_ignore_ascii_case("jpeg")
         || ext.eq_ignore_ascii_case("webp")
         || ext.eq_ignore_ascii_case("gif")
+        || ext.eq_ignore_ascii_case("tif")
+        || ext.eq_ignore_ascii_case("tiff")
 }
 
-fn prepare_entry_payload(name: &str, raw: &[u8]) -> Result<Option<Vec<u8>>, FormatError> {
+fn prepare_entry_payload(name: &str, raw: &[u8], compression: Compression) -> Result<Option<Vec<u8>>, FormatError> {
     if is_precompressed_asset_name(name) {
         return Ok(None);
     }
-    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+    let est_cap = (raw.len() / 2).min(8 * 1024 * 1024);
+    let mut encoder = DeflateEncoder::new(Vec::with_capacity(est_cap), compression);
     encoder.write_all(raw)?;
     let deflated = encoder.finish()?;
     Ok((deflated.len() < raw.len()).then_some(deflated))

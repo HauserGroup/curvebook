@@ -7,6 +7,7 @@ pub mod import;
 mod multivariate;
 mod schema;
 pub mod simulate;
+mod sort_rows;
 mod structure;
 pub mod subcolumn_mode;
 #[cfg(test)]
@@ -19,8 +20,8 @@ pub use cells::{
     SetXCellsParams, XCellEditItem, XClearRangeParams,
 };
 pub(crate) use cells::{
-    exec_export_csv, exec_paste, exec_paste_transpose, exec_set_cell, exec_set_cells, exec_set_x_cells, fast_set_cell_outcome,
-    prepare_fast_set_cell_typed,
+    FastSetCellPrep, exec_export_csv, exec_paste, exec_paste_transpose, exec_set_cell, exec_set_cells, exec_set_x_cells, fast_set_cell_outcome,
+    fast_set_cell_outcome_with_recalc, prepare_fast_set_cell_typed,
 };
 pub use convert::ConvertArchetypeParams;
 pub use exclude_clear::{
@@ -48,8 +49,10 @@ use schema::{
 pub use simulate::{
     GroupSpecInput, RandomSampleRowsParams, RandomizeGroupsParams, SimParametersInput, SimulateDistributionsParams, SimulateXyParams,
 };
-pub use structure::{DuplicateColumnParams, InsertColumnParams, InsertRowsParams, SortRowsParams};
-pub(crate) use structure::{exec_duplicate_column, exec_insert_column, exec_insert_rows, exec_sort_rows};
+pub use sort_rows::SortRowsParams;
+pub(crate) use sort_rows::exec_sort_rows;
+pub use structure::{DuplicateColumnParams, InsertColumnParams, InsertRowsParams};
+pub(crate) use structure::{exec_duplicate_column, exec_insert_column, exec_insert_rows};
 use structure::{remap_after_insert_rows, validate_outbound_live_links_on_insert_rows};
 pub use subcolumn_mode::SetSubcolumnModeParams;
 pub use titles::{SetDisplayDecimalsParams, SetRowTitlesParams, SetSubcolumnTitlesParams, SetTitlesParams};

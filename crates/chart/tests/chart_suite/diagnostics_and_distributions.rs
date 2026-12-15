@@ -2028,9 +2028,9 @@ fn forest_plot_log_scale_coordinate_oracle_warnings_and_ref_dedup() {
     // 2. Column table (3 columns: [Est, Lower, Upper]) + Grouped (MeanLowHigh) + pooled diamond enabled
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 2).expect("col forest");
     col.row_titles = vec![String::from("Cohort X"), String::from("Cohort Y")];
-    col.data_sets[0].cells = vec![vec![Cell::number(1.5)], vec![Cell::number(2.5)]];
-    col.data_sets[1].cells = vec![vec![Cell::number(1.1)], vec![Cell::number(1.8)]];
-    col.data_sets[2].cells = vec![vec![Cell::number(2.1)], vec![Cell::number(3.4)]];
+    col.data_sets[0].cells = vec![vec![Cell::number(1.5)], vec![Cell::number(2.5)]].into();
+    col.data_sets[1].cells = vec![vec![Cell::number(1.1)], vec![Cell::number(1.8)]].into();
+    col.data_sets[2].cells = vec![vec![Cell::number(2.1)], vec![Cell::number(3.4)]].into();
     let ds_col = DataSheet::new(SheetId::new("f-col"), "Col Forest", TableArchetype::Column(col)).expect("ds");
     let mut gs_col = GraphSheet::new_uninitialized_for_data(SheetId::new("g-fcol"), &ds_col).expect("gs");
     gs_col.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot);
@@ -2044,7 +2044,7 @@ fn forest_plot_log_scale_coordinate_oracle_warnings_and_ref_dedup() {
     let mut g_mlh = GroupedTable::new(SubcolumnMode::MeanLowHigh, 1, 2).expect("mlh");
     g_mlh.row_titles = vec![String::from("Arm 1"), String::from("Arm 2")];
     g_mlh.data_sets[0].cells =
-        vec![vec![Cell::number(2.0), Cell::number(0.5), Cell::number(1.0)], vec![Cell::number(3.0), Cell::number(0.6), Cell::number(1.2)]];
+        vec![vec![Cell::number(2.0), Cell::number(0.5), Cell::number(1.0)], vec![Cell::number(3.0), Cell::number(0.6), Cell::number(1.2)]].into();
     let ds_mlh = DataSheet::new(SheetId::new("f-mlh"), "MLH Forest", TableArchetype::Grouped(g_mlh)).expect("ds mlh");
     let gs_mlh = {
         let mut g = GraphSheet::new_uninitialized_for_data(SheetId::new("g-mlh"), &ds_mlh).expect("gs");

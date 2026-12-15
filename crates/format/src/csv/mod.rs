@@ -5,6 +5,7 @@ use std::borrow::Cow;
 mod export;
 mod import;
 
+pub(crate) use export::measure_datasheet_csv_bytes;
 pub use export::{export_datasheet_to_csv, export_datasheet_to_csv_with_neutralization};
 pub use import::{
     CsvMultiImportResult, collapse_merged_header_rows, import_csv_sheets_with_filter, import_csv_to_datasheet, import_csv_to_datasheet_with_x_mode,
@@ -468,15 +469,70 @@ fn needs_csv_quotes(field: &str, opts: &CsvOptions) -> bool {
     field.contains(opts.delimiter) || field.contains(opts.quote_char) || field.contains('\n') || field.contains('\r')
 }
 
-fn push_quoted_csv_field(out: &mut String, field: &str, quote_char: char) {
-    out.push(quote_char);
+pub(crate) trait CsvSink {
+    fn push_char(&mut self, ch: char);
+    fn push_str(&mut self, s: &str);
+}
+
+impl CsvSink for String {
+    #[inline]
+    fn push_char(&mut self, ch: char) {
+        self.push(ch);
+    }
+
+    #[inline]
+    fn push_str(&mut self, s: &str) {
+        self.push_str(s);
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct CountingCsvSink {
+    bytes: u64,
+}
+
+impl CountingCsvSink {
+    #[inline]
+    pub(crate) const fn bytes(&self) -> u64 {
+        self.bytes
+    }
+}
+
+impl std::fmt::Write for CountingCsvSink {
+    #[inline]
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.bytes = self.bytes.saturating_add(s.len() as u64);
+        Ok(())
+    }
+
+    #[inline]
+    fn write_char(&mut self, c: char) -> std::fmt::Result {
+        self.bytes = self.bytes.saturating_add(c.len_utf8() as u64);
+        Ok(())
+    }
+}
+
+impl CsvSink for CountingCsvSink {
+    #[inline]
+    fn push_char(&mut self, ch: char) {
+        self.bytes = self.bytes.saturating_add(ch.len_utf8() as u64);
+    }
+
+    #[inline]
+    fn push_str(&mut self, s: &str) {
+        self.bytes = self.bytes.saturating_add(s.len() as u64);
+    }
+}
+
+fn push_quoted_csv_field<W: CsvSink>(out: &mut W, field: &str, quote_char: char) {
+    out.push_char(quote_char);
     for ch in field.chars() {
         if ch == quote_char {
-            out.push(quote_char);
+            out.push_char(quote_char);
         }
-        out.push(ch);
+        out.push_char(ch);
     }
-    out.push(quote_char);
+    out.push_char(quote_char);
 }
 
 fn push_csv_field(out: &mut String, field: &str, opts: &CsvOptions) {
@@ -504,8 +560,8 @@ pub fn format_csv_field(field: &str, opts: &CsvOptions) -> String {
 
 const MAX_PREALLOC_CSV_BYTES: usize = 16 * 1024 * 1024;
 
-pub(crate) struct CsvStreamWriter<'a> {
-    out: String,
+pub(crate) struct CsvStreamWriter<'a, W = String> {
+    out: W,
     scratch: String,
     opts: &'a CsvOptions,
     neutralize_formulas: bool,
@@ -513,15 +569,21 @@ pub(crate) struct CsvStreamWriter<'a> {
     col_idx: usize,
 }
 
-impl<'a> CsvStreamWriter<'a> {
+impl<'a> CsvStreamWriter<'a, String> {
     pub(crate) fn with_estimated_cells(row_count: usize, col_count: usize, opts: &'a CsvOptions, neutralize_formulas: bool) -> Self {
         let est_bytes = row_count.saturating_add(1).saturating_mul(col_count.max(1)).saturating_mul(12).min(MAX_PREALLOC_CSV_BYTES);
         Self { out: String::with_capacity(est_bytes), scratch: String::with_capacity(32), opts, neutralize_formulas, row_idx: 0, col_idx: 0 }
     }
+}
+
+impl<'a, W: CsvSink> CsvStreamWriter<'a, W> {
+    pub(crate) fn with_sink(out: W, opts: &'a CsvOptions, neutralize_formulas: bool) -> Self {
+        Self { out, scratch: String::with_capacity(32), opts, neutralize_formulas, row_idx: 0, col_idx: 0 }
+    }
 
     pub(crate) fn start_row(&mut self) {
         if self.row_idx > 0 {
-            self.out.push('\n');
+            self.out.push_char('\n');
         }
         self.row_idx += 1;
         self.col_idx = 0;
@@ -529,7 +591,7 @@ impl<'a> CsvStreamWriter<'a> {
 
     fn write_sep(&mut self) {
         if self.col_idx > 0 {
-            self.out.push(self.opts.delimiter);
+            self.out.push_char(self.opts.delimiter);
         }
         self.col_idx += 1;
     }
@@ -599,27 +661,27 @@ impl<'a> CsvStreamWriter<'a> {
             || self.opts.quote_char == ':'
         {
             let q = self.opts.quote_char;
-            self.out.push(q);
+            self.out.push_char(q);
             for ch in safe_base.chars() {
                 if ch == q {
-                    self.out.push(q);
+                    self.out.push_char(q);
                 }
-                self.out.push(ch);
+                self.out.push_char(ch);
             }
             if ':' == q {
-                self.out.push(q);
+                self.out.push_char(q);
             }
-            self.out.push(':');
+            self.out.push_char(':');
             for ch in suffix.chars() {
                 if ch == q {
-                    self.out.push(q);
+                    self.out.push_char(q);
                 }
-                self.out.push(ch);
+                self.out.push_char(ch);
             }
-            self.out.push(q);
+            self.out.push_char(q);
         } else {
             self.out.push_str(&safe_base);
-            self.out.push(':');
+            self.out.push_char(':');
             self.out.push_str(suffix);
         }
     }
@@ -657,7 +719,7 @@ impl<'a> CsvStreamWriter<'a> {
             if needs_csv_quotes("*", self.opts) {
                 push_quoted_csv_field(&mut self.out, "*", self.opts.quote_char);
             } else {
-                self.out.push('*');
+                self.out.push_char('*');
             }
         }
     }
@@ -670,7 +732,7 @@ impl<'a> CsvStreamWriter<'a> {
                     if needs_csv_quotes("*", self.opts) {
                         push_quoted_csv_field(&mut self.out, "*", self.opts.quote_char);
                     } else {
-                        self.out.push('*');
+                        self.out.push_char('*');
                     }
                 }
             }
@@ -687,7 +749,7 @@ impl<'a> CsvStreamWriter<'a> {
                             push_quoted_csv_field(&mut self.out, &self.scratch, self.opts.quote_char);
                         } else {
                             self.out.push_str(&safe);
-                            self.out.push('*');
+                            self.out.push_char('*');
                         }
                     } else {
                         let encoded = encode_quoted_excluded_text(&safe);
@@ -705,7 +767,7 @@ impl<'a> CsvStreamWriter<'a> {
         }
     }
 
-    pub(crate) fn finish(self) -> String {
+    pub(crate) fn finish(self) -> W {
         self.out
     }
 }

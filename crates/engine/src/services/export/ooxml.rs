@@ -21,7 +21,7 @@ use crate::EngineError;
 
 use super::{
     DocxExportRequest, ExportedArtifact, MAX_DOCX_FIGURES, MAX_DOCX_RESULT_TABLES, MAX_OOXML_TOTAL_PRIMITIVES, MAX_PPTX_SLIDES, PptxExportRequest,
-    append_fallback_warnings, check_cancelled, compile_visual_scene_for_sheet_with_typography, resolve_strict_raster_target, validate_dpi,
+    append_fallback_warnings, check_cancelled, compile_visual_scene_for_export_with_typography, resolve_strict_raster_target, validate_dpi,
 };
 
 fn sheet_exists_in_document(doc: &ProjectDocument, id: &SheetId) -> bool {
@@ -39,10 +39,10 @@ fn compile_ooxml_visual_sheet(
     typography: &ExportTypography,
 ) -> Result<(String, ChartScene), EngineError> {
     if let Some(graph) = doc.graph_sheet(id) {
-        return Ok((graph.title.clone(), compile_visual_scene_for_sheet_with_typography(doc, id, typography)?));
+        return Ok((graph.title.clone(), compile_visual_scene_for_export_with_typography(doc, id, typography)?));
     }
     if let Some(layout) = doc.layout_sheet(id) {
-        return Ok((layout.title.clone(), compile_visual_scene_for_sheet_with_typography(doc, id, typography)?));
+        return Ok((layout.title.clone(), compile_visual_scene_for_export_with_typography(doc, id, typography)?));
     }
     if sheet_exists_in_document(doc, id) {
         return Err(EngineError::with_code(ErrorCode::BadInput, format!("sheet `{id}` is not a graph or layout sheet"))

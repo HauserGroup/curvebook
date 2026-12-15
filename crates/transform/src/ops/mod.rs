@@ -1,5 +1,7 @@
 //! Execution engine for all eight [`TransformAnalysisSpec`] operations (`docs/implementation/data-tables-and-transforms.md` §5, `docs/planning/calculators-and-quick-stats.md` §4).
 
+use std::collections::HashMap;
+
 use curvebook_math::SafeClamp;
 pub mod fraction_of_total;
 pub mod math;
@@ -473,13 +475,14 @@ pub(crate) fn fallback_row_labels(row_titles: &[String], row_count: usize) -> Ve
         .collect()
 }
 
-pub(crate) fn build_summary_tab(title: &str, entries: Vec<(&str, ResultCell)>, footnotes: Vec<String>) -> ResultTab {
+pub(crate) fn build_summary_tab(title: &str, entries: Vec<(&str, ResultCell)>, mut footnotes: Vec<String>) -> ResultTab {
     let mut row_labels = Vec::with_capacity(entries.len());
     let mut rows = Vec::with_capacity(entries.len());
     for (label, cell) in entries {
         row_labels.push(label.to_owned());
         rows.push(vec![cell]);
     }
+    cap_warning_lines(&mut footnotes);
     ResultTab {
         id: String::from("summary"),
         title: title.to_owned(),
@@ -712,6 +715,110 @@ pub(crate) fn column_display_title(arch: &TableArchetype, col: usize) -> String 
 
 pub(crate) fn format_cell_warning(row: usize, col_title: &str, detail: &str) -> String {
     format!("row {} of \"{col_title}\": {detail}", row + 1)
+}
+
+const MAX_VERBATIM_WARNINGS_PER_GROUP: usize = 8;
+const MAX_SAMPLE_ROWS_PER_GROUP: usize = 5;
+pub(crate) const MAX_SUMMARY_FOOTNOTES: usize = 64;
+
+fn cap_warning_lines(lines: &mut Vec<String>) {
+    if lines.len() > MAX_SUMMARY_FOOTNOTES {
+        let keep = MAX_SUMMARY_FOOTNOTES.saturating_sub(1);
+        let omitted = lines.len().saturating_sub(keep);
+        lines.truncate(keep);
+        lines.push(format!("... and {omitted} more warning(s) omitted"));
+    }
+}
+
+struct CellWarningGroup {
+    col_title: String,
+    reason: &'static str,
+    count: usize,
+    first_rows: Vec<usize>,
+}
+
+/// Bounded, order-preserving accumulator for transform cell warnings (`CB-1228`).
+///
+/// Small warning bursts (`<= 8` per `(column, reason)` and `<= 64` total) are emitted verbatim
+/// with exact per-row messages. Larger bursts collapse per `(column, reason)` into one summary
+/// line listing the count and first 5 row numbers, avoiding `O(cells)` formatting and layout cost.
+#[derive(Default)]
+pub(crate) struct WarningAggregator {
+    groups: Vec<CellWarningGroup>,
+    group_index: HashMap<(String, &'static str), usize>,
+    last_group: Option<usize>,
+    verbatim_in_order: Vec<String>,
+    total_cell_warnings: usize,
+    aggregated: bool,
+}
+
+impl WarningAggregator {
+    pub(crate) fn push_cell(&mut self, row: usize, col_title: &str, reason: &'static str, detail_fn: impl FnOnce() -> String) {
+        let group_idx = if let Some(idx) = self.last_group
+            && let Some(g) = self.groups.get(idx)
+            && g.reason == reason
+            && g.col_title == col_title
+        {
+            idx
+        } else if let Some(&idx) = self.group_index.get(&(col_title.to_owned(), reason)) {
+            self.last_group = Some(idx);
+            idx
+        } else {
+            let idx = self.groups.len();
+            self.groups.push(CellWarningGroup {
+                col_title: col_title.to_owned(),
+                reason,
+                count: 0,
+                first_rows: Vec::with_capacity(MAX_SAMPLE_ROWS_PER_GROUP),
+            });
+            self.group_index.insert((col_title.to_owned(), reason), idx);
+            self.last_group = Some(idx);
+            idx
+        };
+
+        self.total_cell_warnings = self.total_cell_warnings.saturating_add(1);
+        let mut group_count = 0_usize;
+        if let Some(group) = self.groups.get_mut(group_idx) {
+            group.count = group.count.saturating_add(1);
+            group_count = group.count;
+            let row_one_based = row.saturating_add(1);
+            if group.first_rows.len() < MAX_SAMPLE_ROWS_PER_GROUP && group.first_rows.last().copied() != Some(row_one_based) {
+                group.first_rows.push(row_one_based);
+            }
+        }
+
+        if !self.aggregated {
+            if group_count > MAX_VERBATIM_WARNINGS_PER_GROUP || self.total_cell_warnings > MAX_SUMMARY_FOOTNOTES {
+                self.aggregated = true;
+                self.verbatim_in_order.clear();
+            } else {
+                let detail = detail_fn();
+                self.verbatim_in_order.push(format_cell_warning(row, col_title, &detail));
+            }
+        }
+    }
+
+    pub(crate) fn into_warnings(self) -> Vec<String> {
+        let mut out = if !self.aggregated {
+            self.verbatim_in_order
+        } else {
+            let mut lines = Vec::with_capacity(self.groups.len().min(MAX_SUMMARY_FOOTNOTES));
+            for group in self.groups {
+                if group.count == 1
+                    && let Some(&r) = group.first_rows.first()
+                {
+                    lines.push(format!("row {r} of \"{}\": {}", group.col_title, group.reason));
+                } else {
+                    let rows_str = group.first_rows.iter().map(usize::to_string).collect::<Vec<_>>().join(", ");
+                    let ellipsis = if group.count > group.first_rows.len() { ", ..." } else { "" };
+                    lines.push(format!("\"{}\": {} cells {} (rows {rows_str}{ellipsis})", group.col_title, group.count, group.reason));
+                }
+            }
+            lines
+        };
+        cap_warning_lines(&mut out);
+        out
+    }
 }
 
 #[cfg(test)]

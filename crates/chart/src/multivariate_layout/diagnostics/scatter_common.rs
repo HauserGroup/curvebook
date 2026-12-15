@@ -6,11 +6,9 @@ use curvebook_text::RichText;
 
 use super::DiagPoint;
 use crate::markers::emit_marker;
-use crate::scene::{
-    ChartError, ChartScene, ChartWarning, Path2D, PlottedPointMeta, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint, TextAnchor,
-};
+use crate::scene::{ChartError, ChartScene, ChartWarning, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint, TextAnchor};
 use crate::survival_cat::{PlotMarginConfig, SegmentedFrameSpec, draw_empty_open_frame, layout_and_render_segmented_chrome, path_line, path_move};
-use crate::xy::{SegmentedAxis, format_point_value};
+use crate::xy::SegmentedAxis;
 
 pub(super) fn emit_empty_diagnostic(scene: &mut ChartScene, code: &'static str, message: &'static str) -> Result<(), ChartError> {
     scene.warnings.push(ChartWarning::new(code, message));
@@ -77,26 +75,20 @@ pub(super) struct DiagScatterStyle<'a> {
     pub(super) y_summary_label: &'a str,
 }
 
-pub(super) fn emit_overridden_diag_point(
+pub(super) fn emit_overridden_diag_point_lazy(
     scene: &mut ChartScene,
     override_idx: &crate::PointOverrideIndex<'_>,
     pt: &DiagPoint,
     center_pt: PointPt,
     base_marker: MarkerStyle,
-    value_summary: String,
+    build_summary: impl FnOnce() -> String,
 ) -> bool {
     let Some(marker) = override_idx.resolve_marker_for_col(&pt.source.sheet_id, pt.source.col, pt.source.row, Some(pt.source.subcol), base_marker)
     else {
         return false;
     };
     emit_marker(&mut scene.primitives, center_pt, &marker, Some(scene.plot_rect_pt));
-    scene.plotted_points.push(PlottedPointMeta {
-        center_pt,
-        radius_pt: (marker.size_pt * 0.5).max(3.0),
-        source_cell: pt.source.clone(),
-        series_label: pt.series_label.clone(),
-        value_summary,
-    });
+    scene.push_plotted_point(center_pt, (marker.size_pt * 0.5).max(3.0), || (pt.source.clone(), pt.series_label.clone(), build_summary()));
     true
 }
 
@@ -111,8 +103,9 @@ pub(super) fn emit_diag_scatter_points(
     let override_idx = crate::PointOverrideIndex::new(spec);
     for pt in pts {
         if let (Some((_, px)), Some((_, py))) = (x_axis.map_value(pt.x), y_axis.map_value(pt.y)) {
-            let summary = format!("{}={}, {}={}", style.x_summary_label, format_point_value(pt.x), style.y_summary_label, format_point_value(pt.y));
-            emit_overridden_diag_point(scene, &override_idx, pt, PointPt::new(px, py), style.base_marker, summary);
+            emit_overridden_diag_point_lazy(scene, &override_idx, pt, PointPt::new(px, py), style.base_marker, || {
+                crate::xy::format_labeled_xy_summary(style.x_summary_label, pt.x, style.y_summary_label, pt.y)
+            });
         }
     }
 }

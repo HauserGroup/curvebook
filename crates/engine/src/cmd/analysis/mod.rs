@@ -255,7 +255,8 @@ pub struct RetargetDataParams {
 // ---------------------------------------------------------------------------
 
 pub(crate) fn exec_analyze_run(ctx: &mut Ctx<'_>, _parsed: AnalyzeRunParams) -> Result<CommandOutcome, EngineError> {
-    let recalculated = dag::recalculate_project_with_report_cancellable(&mut ctx.session.doc, Some(ctx.cancelled))?.total_updated();
+    let (report, _) = dag::recalculate_project_with_links_report(&mut ctx.session.doc, None, Some(ctx.cancelled), true)?;
+    let recalculated = report.total_updated();
     Ok(CommandOutcome::mutated("analyze.run", "ran analysis pipeline", json!({ "recalculated_sheets": recalculated })))
 }
 
@@ -375,7 +376,7 @@ pub(super) fn create_linked_graph_for_result(
         None => next_unique_sheet_id(doc, "graph")?,
     };
     let (ds, _) = super::graph::resolve_graph_create_source_sheet(doc, result_id)?;
-    let mut graph = GraphSheet::new_uninitialized_for_data(graph_id.clone(), &ds)?;
+    let mut graph = GraphSheet::new_uninitialized_for_data(graph_id.clone(), ds)?;
     graph.title.clone_from(&title);
     graph.spec.title = title;
     graph.initialized = true;
@@ -404,7 +405,7 @@ fn recalculate_and_summarize_result(
     allow_failed: bool,
     cancelled: &std::sync::atomic::AtomicBool,
 ) -> Result<RecalcSummary, EngineError> {
-    let report = dag::recalculate_dirty_with_report_cancellable(doc, std::slice::from_ref(sheet_id), Some(cancelled))?;
+    let (report, _) = dag::recalculate_dirty_with_links_report(doc, std::slice::from_ref(sheet_id), None, Some(cancelled), true)?;
     let recalculated = report.total_updated();
     let link_warnings = report.warning_messages();
     let res = require_result_sheet(doc, sheet_id)?;
@@ -545,7 +546,7 @@ fn run_existing_or_project_analysis(
         outcome.warnings = summary.warnings;
         return Ok(outcome);
     }
-    let report = dag::recalculate_project_with_report_cancellable(doc, Some(cancelled))?;
+    let (report, _) = dag::recalculate_project_with_links_report(doc, None, Some(cancelled), true)?;
     let recalculated = report.total_updated();
     let failed_sheets = dag::collect_failed_result_sheets_for_ids(doc, &report.failed_result_sheets);
     let failed_json: Vec<Value> = failed_sheets.iter().map(dag::FailedResultSheet::to_json).collect();

@@ -423,7 +423,7 @@ fn r1_s04_04_builtin_constants_not_shadowed_by_column_letters() {
     let mut mv = MultipleVariablesTable::new(5, 2).unwrap();
     for i in 0..5 {
         mv.variables[i].title = if i == 4 { String::from("E") } else { format!("V{i}") };
-        mv.variables[i].cells = vec![num(99.0), num(99.0)];
+        mv.variables[i].cells = vec![num(99.0), num(99.0)].into();
     }
     validate_no_formula_cycle(&mv, 4, "=exp(1) * e").unwrap();
     assert!(matches!(validate_no_formula_cycle(&mv, 4, "=[E] + 1"), Err(TransformError::CircularDependency { .. })));
@@ -521,7 +521,7 @@ fn rv_55_column_e_and_named_constants_resolve_and_recalculate_in_dag() {
     }
 
     // Mutate column E and verify recalculation updates column A.
-    as_mv_mut(&mut s).variables[4].cells = vec![num(7.5), num(12.5), num(25.0)];
+    as_mv_mut(&mut s).variables[4].cells = vec![num(7.5), num(12.5), num(25.0)].into();
     evaluate_data_sheet_calculated_variables(&mut s, None).unwrap();
     for (r, exp) in [15.0, 25.0, 50.0].into_iter().enumerate() {
         assert_approx(as_mv(&s).variables[0].cells[r].active_number().unwrap(), exp, 1e-12);

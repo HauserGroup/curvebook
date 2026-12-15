@@ -40,8 +40,9 @@ use curvebook_ui_egui::egui_shell::results_view::{
     resolve_linked_graphs, resolve_linked_source_sheets,
 };
 use curvebook_ui_egui::egui_shell::sheet_find_bar::{
-    DataSheetFindMatch, ResultFindMatchKind, ResultSheetFindMatch, SheetFindBarState, X_OR_TIME_COL_SENTINEL, find_matches_in_data_sheet_cached,
-    find_matches_in_data_sheet_with_locale, find_matches_in_result_sheet, find_matches_in_result_sheet_cached, render_sheet_find_bar,
+    DataSheetFindMatch, ResultFindMatchKind, ResultSheetFindMatch, SheetFindBarContext, SheetFindBarState, X_OR_TIME_COL_SENTINEL,
+    find_matches_in_data_sheet_cached, find_matches_in_data_sheet_with_locale, find_matches_in_result_sheet, find_matches_in_result_sheet_cached,
+    render_sheet_find_bar,
 };
 use curvebook_ui_egui::egui_shell::{EguiShellViewState, FrameInspectMeta, LayoutMetrics, PendingUiIntents, ShellLayoutInput, Tokens, UiIntent};
 use curvebook_ui_egui::i18n::LocalePreset;
@@ -179,7 +180,8 @@ fn make_full_project_app() -> Result<UiApp, Box<dyn std::error::Error>> {
                     vec![vec![num_cell(0.0), num_cell(10.0)], vec![num_cell(1.0), num_cell(25.0)]],
                     &[],
                 ),
-            ];
+            ]
+            .into();
         })
         .with_graph_custom("g-1", "Dose Response Plot", "col-1", |gs| {
             gs.initialized = true;
@@ -285,7 +287,6 @@ fn center_stage_five_modes_and_split_15_to_85_clamping_with_brushing() -> BoxRes
 
     app.execute_command("sheet.select", json!({ "sheet_id": "col-1" }))?;
     configure_split(&mut app, "col-1", "g-1");
-
     let mut driver = make_stage_driver(StageHarness::new(app), ViewportMetrics::new(1280.0, 720.0, 1.0), Tokens::default());
     assert!(driver.state().report.handled_natively);
     assert!(driver.state().report.primary_rect_pt.expect("prim").right() < driver.state().report.secondary_rect_pt.expect("sec").left());
@@ -339,7 +340,6 @@ fn r20_3_three_way_split_targeting_shared_headers_and_compact_flip() -> BoxRes {
     let (col_id, g_id) = (SheetId::new("col-1"), SheetId::new("g-1"));
     app.execute_command("sheet.select", json!({ "sheet_id": "col-1" }))?;
     let initial_family_anchor = app.document().family_anchor_sheet_id.clone();
-
     let mut driver =
         make_shell_driver_with_state(ShellTestState::new(app).with_commit_all(), ViewportMetrics::new(1440.0, 800.0, 1.0), Tokens::default());
     driver.click_widget_id("toolbar.split")?;
@@ -384,7 +384,6 @@ fn center_stage_portfolio_gallery_search_filter_and_open() -> BoxRes {
     let doc_clone = app.document().clone();
     app.nav.sync_gallery(&doc_clone);
     app.sync_views();
-
     let mut driver = make_stage_driver(StageHarness::new(app), ViewportMetrics::new(1120.0, 700.0, 1.0), Tokens::default());
     assert_eq!(driver.state().views.center_stage.last_active_mode, CenterStageMode::Gallery);
     assert!(driver.frame_meta().find_by_widget_id("gallery.card.g-1").is_some());
@@ -415,7 +414,6 @@ fn center_stage_f6_cycles_split_panes_and_floating_notes() -> BoxRes {
     let mut app = make_full_project_app()?;
     app.execute_command("sheet.select", json!({ "sheet_id": "g-1" }))?;
     configure_split(&mut app, "col-1", "g-1");
-
     let mut driver = make_shell_driver(app, ViewportMetrics::new(1360.0, 820.0, 1.0));
     let focus = |d: &EguiHumanPathDriver<'_, ShellTestState>| (d.state().app.nav.active_pane, d.state().views.center_stage.focused_split_pane);
     assert_eq!(focus(&driver), (ActiveWorkspacePane::MainCanvasOrGrid, SplitPaneSlot::Primary));
@@ -425,7 +423,6 @@ fn center_stage_f6_cycles_split_panes_and_floating_notes() -> BoxRes {
 
     driver.press_egui_key(Key::F6, Modifiers::NONE);
     assert_ne!(driver.state().app.nav.active_pane, ActiveWorkspacePane::MainCanvasOrGrid);
-
     let mut seen_notes = driver.state().app.nav.active_pane == ActiveWorkspacePane::FloatingNotes;
     for _ in 0..4 {
         driver.press_egui_key(Key::F6, Modifiers::NONE);
@@ -452,7 +449,6 @@ fn center_stage_f6_cycles_split_panes_and_floating_notes() -> BoxRes {
 fn center_stage_floating_note_clamped_reposition_resize_pin_collapse() -> BoxRes {
     let mut driver = select_and_stage_driver(make_full_project_app()?, "g-1", 960.0, 620.0)?;
     let stage = driver.state().report.primary_rect_pt.expect("stage rect");
-
     let drag_pt = widget_center(&driver, "floating_note.g-1.n1.drag_handle")?;
     driver.drag(drag_pt, pos2(stage.right() + 400.0, stage.bottom() + 400.0))?;
     let card = driver.frame_meta().find_by_widget_id("floating_note.g-1.n1.card").expect("card").clipped_rect;
@@ -462,7 +458,6 @@ fn center_stage_floating_note_clamped_reposition_resize_pin_collapse() -> BoxRes
             && card.left() >= stage.left() - 1.0
             && card.top() >= stage.top() - 1.0
     );
-
     let resize_pt = widget_center(&driver, "floating_note.g-1.n1.resize_handle")?;
     driver.drag(resize_pt, pos2(stage.right() + 200.0, stage.bottom() + 200.0))?;
     let resized = driver.frame_meta().find_by_widget_id("floating_note.g-1.n1.card").expect("resized").clipped_rect;
@@ -561,7 +556,6 @@ fn center_stage_qol7_bottom_banners_diagnostic_clipping_and_linked() -> BoxRes {
     assert!(driver.frame_meta().find_by_widget_id("result.diagnostic_banner.inspect").is_some());
     driver.click_widget_id("result.diagnostic_banner.dismiss")?;
     assert!(driver.state().report.diagnostic_banner_rect_pt.is_none());
-
     let app2 = ShellFixture::from_doc(make_full_project_app()?.document().clone())
         .with_doc_mut(|doc| {
             doc.graph_sheets[0].spec.x_axis.segments[0].min = Some(50.0);
@@ -574,7 +568,6 @@ fn center_stage_qol7_bottom_banners_diagnostic_clipping_and_linked() -> BoxRes {
     d2.click_widget_id("canvas.clipping_banner.fit_range")?;
     let seg = &d2.state().app.document().graph_sheet(&SheetId::new("g-1")).unwrap().spec.x_axis.segments[0];
     assert_eq!((seg.min, seg.max), (None, None));
-
     let range = SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(2, 1, 0));
     let app3 = ShellFixture::from_doc(make_full_project_app()?.document().clone())
         .with_column_grid("col-src", "Source Cohort", 2, 4)
@@ -796,7 +789,7 @@ fn r10_41_result_sheet_source_and_graph_navigation_single_multi_and_hidden() -> 
         .with_doc_mut(|doc| {
             let orphan_spec = AnalysisSpec::new_imported_snapshot("res-orphan", None, "Imported Summary").unwrap();
             let mut res_orphan = ResultSheet::new_imported(orphan_spec, "pzfx", "Imported Summary", "Read-only snapshot").unwrap();
-            res_orphan.tabs = base_tabs[..1].to_vec();
+            res_orphan.tabs = base_tabs[..1].to_vec().into();
             doc.result_sheets.push(res_orphan);
         })
         .with_result("res-linked-one", "res-linked-one", "col-1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default()), |rs| {
@@ -940,7 +933,8 @@ fn canvas_view_async_raster_hover_pairwise_cld_km_tex_layout_drilldown() -> BoxR
                     ambiguous: false,
                     data_set_index: 0,
                     points: vec![CurveSamplePoint { x: 0.0, y: 95.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None }],
-                }];
+                }]
+                .into();
             },
         )
         .with_doc_mut(|doc| {
@@ -1160,7 +1154,7 @@ fn result_sheet_wide_tabs_many_sections_and_clipped_columns_pass_parity() -> Box
     let app = ShellFixture::from_doc(make_full_project_app()?.document().clone())
         .with_doc_mut(|doc| {
             if let Some(rs) = doc.result_sheet_mut(&SheetId::new("res-1")) {
-                rs.tabs = wide_tabs;
+                rs.tabs = wide_tabs.into();
             }
         })
         .with_active_sheet("res-1")
@@ -1218,7 +1212,7 @@ fn da_05_06_result_tabs_overflow_escape_disabled_reset_and_scroll() -> BoxRes {
     let app = ShellFixture::from_doc(make_full_project_app()?.document().clone())
         .with_doc_mut(|doc| {
             if let Some(rs) = doc.result_sheet_mut(&SheetId::new("res-1")) {
-                rs.tabs = many_tabs;
+                rs.tabs = many_tabs.into();
             }
         })
         .with_active_sheet("res-1")
@@ -1449,7 +1443,8 @@ fn aud_08_09_13_canvas_rulers_equation_tex_find_bar_and_split_results() -> BoxRe
             ],
             &[],
         ),
-    ];
+    ]
+    .into();
     assert!(
         find_matches_in_result_sheet(&rs, 0, false, "Est", false, false).is_empty()
             && find_matches_in_result_sheet(&rs, 1, false, "NaN", false, false).is_empty()
@@ -1491,7 +1486,8 @@ fn aud_08_09_13_canvas_rulers_equation_tex_find_bar_and_split_results() -> BoxRe
             r.tabs = vec![
                 make_tab("t0", "T0", ResultTabKind::MainSummary, &["V"], &["R0"], vec![vec![ResultCell::Text("STALE_0".into())]], &[]),
                 make_tab("t1", "T1", ResultTabKind::Diagnostics, &["V"], &["R0"], vec![vec![ResultCell::Text("FRESH_1".into())]], &[]),
-            ];
+            ]
+            .into();
         })
         .with_active_sheet("ds-sw")
         .into_app();
@@ -1549,17 +1545,13 @@ fn aud_08_09_13_canvas_rulers_equation_tex_find_bar_and_split_results() -> BoxRe
     fs_bar.open_for_sheet(Some(SheetId::new("ds-sw")));
     let run_find_bar = |bar: &mut SheetFindBarState| -> Result<bool, Box<dyn std::error::Error>> {
         let out = run_egui_pass_with_ctx(&egui::Context::default(), egui::vec2(900.0, 500.0), Default::default(), true, |c, _| {
-            render_sheet_find_bar(
-                c,
-                Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 400.0)),
-                true,
-                false,
-                2,
-                bar,
-                &tok,
-                &mut FrameInspectMeta::default(),
-                &mut PendingUiIntents::new(),
-            )
+            let sheet = SheetFindBarContext {
+                anchor_rect: Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 400.0)),
+                is_data_sheet: true,
+                is_result_sheet: false,
+                match_count: 2,
+            };
+            render_sheet_find_bar(c, sheet, bar, &tok, &mut FrameInspectMeta::default(), &mut PendingUiIntents::new())
         })?;
         Ok(out)
     };
@@ -2033,7 +2025,8 @@ fn r20_13_data_results_content_aware_initial_split_ratio_and_manual_drag_preserv
                     vec![vec![num_cell(1.0); 5]],
                     &[],
                 ),
-            ];
+            ]
+            .into();
         })
         .with_result("res-wide", "res-wide", "col-wide", AnalysisKind::DescriptiveStats(DescriptiveSpec::default()), |rs| {
             rs.analysis.set_custom_title(Some(String::from("Wide Summary Results"))).unwrap();
@@ -2046,7 +2039,8 @@ fn r20_13_data_results_content_aware_initial_split_ratio_and_manual_drag_preserv
                 &["Parameter Estimate"],
                 vec![vec![ResultCell::ConfidenceInterval { lower: CiBound::Finite(1.23), upper: CiBound::Finite(4.56) }; 5]],
                 &[],
-            )];
+            )]
+            .into();
         })
         .select_in_navigator("col-wide")
         .into_app();
@@ -2867,7 +2861,8 @@ fn results_table_keyboard_nav_scroll_range_copy_matches_headless() -> BoxRes {
                     vec![num_cell(30.0)],
                 ],
                 &[],
-            )];
+            )]
+            .into();
         })
         .with_active_sheet("res-c")
         .into_app();
@@ -2968,7 +2963,8 @@ fn results_table_accesskit_headers_cells_indices_and_selection() -> BoxRes {
                 &["Group Stats", "Control", "Treated"],
                 vec![vec![ResultCell::Empty, ResultCell::Empty], vec![num_cell(12.5), num_cell(1.25)], vec![num_cell(18.0), ResultCell::Empty]],
                 &[],
-            )];
+            )]
+            .into();
         })
         .with_active_sheet("res-ak")
         .into_app();
@@ -3113,7 +3109,8 @@ fn n11_diagnostic_banner_excludes_summary_headers_and_deleted_upstream_links() -
             num_cell(4.2),
         ]],
         &[],
-    )];
+    )]
+    .into();
     let banner = AssumptionDiagnosticBanner::from_result_localized(&rs, "en").ok_or("expected ambiguity banner")?;
     assert!(
         banner.summary.contains("1 of 2 datasets") && banner.summary.contains("Vehicle"),

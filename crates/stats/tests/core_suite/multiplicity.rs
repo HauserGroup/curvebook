@@ -834,10 +834,10 @@ fn multi_column_selection_missing_column_and_incompatible_tables() {
     let mut mv = MultipleVariablesTable::new(2, 3).unwrap();
     mv.variables[0].title = String::from("Target");
     mv.variables[0].role = VariableRole::Label;
-    mv.variables[0].cells = vec![Cell::text("G1"), Cell::text("G2"), Cell::text("G3")];
+    mv.variables[0].cells = vec![Cell::text("G1"), Cell::text("G2"), Cell::text("G3")].into();
     mv.variables[1].title = String::from("P_raw");
     mv.variables[1].role = VariableRole::Continuous;
-    mv.variables[1].cells = vec![Cell::number(0.005), Cell::number(0.03), Cell::number(0.4)];
+    mv.variables[1].cells = vec![Cell::number(0.005), Cell::number(0.03), Cell::number(0.4)].into();
     let mv_sheet = DataSheet::new("ds-mv", "MV Pvals", TableArchetype::MultipleVariables(mv)).unwrap();
     let mut mv_spec = AnalysisSpec::new("res-mv", "ds-mv", AnalysisKind::PValueStack(PValueStackSpec::default())).unwrap();
     mv_spec.p_value_format = PValueFormat::FourDecimal;

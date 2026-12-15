@@ -200,7 +200,7 @@ fn d1_oracles_column_transforms_auc_bailer_spline_and_lossless_conversions() {
     // 1. Ku (1966) first-order error propagation & decreasing-map bound swap on Column tables across all 8 modes.
     for mode in SUMMARY_SUBCOLUMN_MODES {
         let mut col = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, mode, 1, 2).unwrap();
-        col.data_sets[0].cells = vec![summary_cells_for_mode(mode, 10.0, 2.0, 5.0), summary_cells_for_mode(mode, 16.0, 3.0, 7.0)];
+        col.data_sets[0].cells = vec![summary_cells_for_mode(mode, 10.0, 2.0, 5.0), summary_cells_for_mode(mode, 16.0, 3.0, 7.0)].into();
         let sheet = DataSheet::new("col-math", "Col Math", TableArchetype::Column(col)).unwrap();
 
         let dec_spec = AnalysisSpec::new(

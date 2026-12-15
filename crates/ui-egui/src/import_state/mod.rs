@@ -81,7 +81,7 @@ pub struct ImportState {
     pub file_name: String,
     pub raw_text: String,
     #[serde(skip)]
-    pub raw_bytes_cache: Vec<u8>,
+    pub raw_bytes_cache: std::sync::Arc<[u8]>,
     #[serde(skip)]
     pub xlsx_loaded_from_path: bool,
     #[serde(skip)]
@@ -155,7 +155,7 @@ impl Default for ImportState {
             file_path: String::new(),
             file_name: String::new(),
             raw_text: String::new(),
-            raw_bytes_cache: Vec::new(),
+            raw_bytes_cache: std::sync::Arc::from([]),
             xlsx_loaded_from_path: false,
             path_policy: ExternalPathPolicy::Unconstrained,
             load_error: None,

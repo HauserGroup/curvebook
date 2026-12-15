@@ -293,11 +293,21 @@ impl LinkedDataRegion {
         self.owns_coord(coord)
     }
 
+    /// Sort and deduplicate sparse [`Self::owned_cells`] coordinates so lookups use binary search (`CB-1185`).
+    pub fn sort_owned_cells(&mut self) {
+        if let Some(coords) = &mut self.owned_cells {
+            if !coords.is_sorted() {
+                coords.sort_unstable();
+            }
+            coords.dedup();
+        }
+    }
+
     /// Whether `coord` is owned by this linked region (respecting empty and sparse/ragged footprints).
     #[must_use]
     pub fn owns_coord(&self, coord: CellCoord) -> bool {
         if let Some(coords) = &self.owned_cells {
-            return coords.contains(&coord);
+            return coords.binary_search(&coord).is_ok();
         }
         let min_r = self.target_range.start.row.min(self.target_range.end.row);
         let max_r = self.target_range.start.row.max(self.target_range.end.row);
@@ -319,9 +329,18 @@ impl LinkedDataRegion {
         let s0 = range.start.subcol.min(range.end.subcol);
         let s1 = range.start.subcol.max(range.end.subcol);
         if let Some(coords) = &self.owned_cells {
-            return coords
-                .iter()
-                .any(|&coord| coord.row >= r0 && coord.row <= r1 && coord.col >= c0 && coord.col <= c1 && coord.subcol >= s0 && coord.subcol <= s1);
+            let start = coords.partition_point(|c| c.row < r0);
+            if let Some(tail) = coords.get(start..) {
+                for &coord in tail {
+                    if coord.row > r1 {
+                        break;
+                    }
+                    if coord.col >= c0 && coord.col <= c1 && coord.subcol >= s0 && coord.subcol <= s1 {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
         let min_r = self.target_range.start.row.min(self.target_range.end.row);
         let max_r = self.target_range.start.row.max(self.target_range.end.row);
@@ -421,7 +440,16 @@ pub(crate) struct RawDataSheet {
 }
 
 impl DataSheet {
-    pub(crate) fn from_raw(raw: RawDataSheet) -> Self {
+    pub(crate) fn from_raw(mut raw: RawDataSheet) -> Self {
+        for region in &mut raw.linked_regions {
+            region.sort_owned_cells();
+        }
+        if !raw.exclusion_notes.is_sorted_by_key(|n| n.coord) {
+            raw.exclusion_notes.sort_by_key(|n| n.coord);
+        }
+        if !raw.plate_well_origins.is_sorted_by_key(|e| e.coord) {
+            raw.plate_well_origins.sort_by_key(|e| e.coord);
+        }
         Self {
             id: raw.id,
             title: raw.title,
@@ -745,19 +773,27 @@ impl DataSheet {
         validate_title(&timestamp_utc)?;
         self.set_excluded(coord, true)?;
         let entry = CellExclusionNote { coord, reason_tag, note, timestamp_utc };
-        if let Some(existing) = self.exclusion_notes.iter_mut().find(|n| n.coord == coord) {
-            *existing = entry;
-        } else {
-            self.exclusion_notes.push(entry);
+        if !self.exclusion_notes.is_sorted_by_key(|n| n.coord) {
             self.exclusion_notes.sort_by_key(|n| n.coord);
+        }
+        match self.exclusion_notes.binary_search_by_key(&coord, |n| n.coord) {
+            Ok(idx) => {
+                if let Some(existing) = self.exclusion_notes.get_mut(idx) {
+                    *existing = entry;
+                }
+            }
+            Err(idx) => self.exclusion_notes.insert(idx, entry),
         }
         Ok(())
     }
 
-    /// Look up the exclusion reason note attached to `coord`, if any (`QOL-3`).
+    /// Look up the exclusion reason note attached to `coord`, if any (`QOL-3`, `CB-1190`).
     #[must_use]
     pub fn exclusion_note(&self, coord: CellCoord) -> Option<&CellExclusionNote> {
-        self.exclusion_notes.iter().find(|n| n.coord == coord)
+        if self.exclusion_notes.len() <= 16 {
+            return self.exclusion_notes.iter().find(|n| n.coord == coord);
+        }
+        self.exclusion_notes.binary_search_by_key(&coord, |n| n.coord).ok().and_then(|idx| self.exclusion_notes.get(idx))
     }
 
     /// Remove any `exclusion_notes` entry whose target cell is missing or no longer excluded.
@@ -765,10 +801,17 @@ impl DataSheet {
         self.exclusion_notes.retain(|entry| self.archetype.data_cell(entry.coord).is_some_and(|c| c.excluded));
     }
 
-    /// Look up the source microplate well ID mapped to `coord`, if any (`R17.7`).
+    /// Look up the source microplate well ID mapped to `coord`, if any (`R17.7`, `CB-1190`).
     #[must_use]
     pub fn plate_well_origin(&self, coord: CellCoord) -> Option<&str> {
-        self.plate_well_origins.iter().find(|entry| entry.coord == coord).map(|entry| entry.well.as_str())
+        if self.plate_well_origins.len() <= 16 {
+            return self.plate_well_origins.iter().find(|entry| entry.coord == coord).map(|entry| entry.well.as_str());
+        }
+        self.plate_well_origins
+            .binary_search_by_key(&coord, |entry| entry.coord)
+            .ok()
+            .and_then(|idx| self.plate_well_origins.get(idx))
+            .map(|entry| entry.well.as_str())
     }
 
     /// Remove any `plate_well_origins` entry whose target cell is out of bounds or empty, preserving
@@ -838,7 +881,7 @@ impl DataSheet {
                         materialized.push(vec![xy.materialized_x_cell_at(r)]);
                     }
                 }
-                xy.x_cells = materialized;
+                xy.x_cells = materialized.into();
             }
             if let Some(slot) = xy.x_cells.get_mut(row).and_then(|v| v.get_mut(0)) {
                 slot.excluded = excluded;
@@ -1181,7 +1224,7 @@ fn reset_nested_groups(t: &mut crate::archetypes::NestedTable, opts: &CloneDataS
             g.subcolumn_titles = (1..=units).map(|i| crate::archetypes::format_nested_subcolumn_title(&g.title, i)).collect();
         }
         if opts.clear_y_values {
-            g.cells = vec![vec![Cell::empty(); units]; g.cells.len()];
+            g.cells = vec![vec![Cell::empty(); units]; g.cells.len()].into();
         } else {
             for row in &mut g.cells {
                 if row.len() != units {
@@ -1222,7 +1265,7 @@ fn reset_data_sets(
             ds.subcolumn_titles.clear();
         }
         if clear_values {
-            ds.cells = vec![vec![Cell::empty(); subcolumn_count]; ds.row_count()];
+            ds.cells = vec![vec![Cell::empty(); subcolumn_count]; ds.row_count()].into();
         } else if ds.subcolumn_count() != subcolumn_count {
             for row in &mut ds.cells {
                 row.resize(subcolumn_count, Cell::empty());
@@ -1233,86 +1276,5 @@ fn reset_data_sets(
 }
 
 #[cfg(test)]
-mod batch_and_metadata_tests {
-    use super::*;
-    use crate::archetypes::{MultipleVariablesTable, VariableRole};
-
-    #[test]
-    fn set_cells_batch_and_binary_search_metadata_match_single_cell_semantics() {
-        let mut mv = MultipleVariablesTable::new(2, 4).expect("mv table");
-        for var in &mut mv.variables {
-            var.role = VariableRole::Continuous;
-            var.role_inferred = true;
-            for (r, slot) in var.cells.iter_mut().enumerate() {
-                *slot = Cell::number((r + 1) as f64);
-            }
-        }
-        let mut ds = DataSheet::new("mv-batch", "MV Batch", TableArchetype::MultipleVariables(mv)).expect("ds");
-        ds.set_excluded_with_reason(CellCoord::new(2, 0, 0), "outlier", "r2", "unix:2").expect("note r2");
-        ds.set_excluded_with_reason(CellCoord::new(0, 0, 0), "outlier", "r0", "unix:1").expect("note r0");
-        ds.set_excluded_with_reason(CellCoord::new(2, 0, 0), "outlier", "r2-updated", "unix:3").expect("update r2");
-        assert_eq!(ds.exclusion_notes.len(), 2);
-        assert_eq!(ds.exclusion_note(CellCoord::new(0, 0, 0)).map(|n| n.note.as_str()), Some("r0"));
-        assert_eq!(ds.exclusion_note(CellCoord::new(2, 0, 0)).map(|n| n.note.as_str()), Some("r2-updated"));
-        assert_eq!(ds.exclusion_note(CellCoord::new(1, 0, 0)), None);
-
-        ds.plate_well_origins = vec![
-            PlateCellOrigin { coord: CellCoord::new(0, 0, 0), well: String::from("A01") },
-            PlateCellOrigin { coord: CellCoord::new(1, 0, 0), well: String::from("B01") },
-            PlateCellOrigin { coord: CellCoord::new(3, 1, 0), well: String::from("D02") },
-        ];
-        assert_eq!(ds.plate_well_origin(CellCoord::new(0, 0, 0)), Some("A01"));
-        assert_eq!(ds.plate_well_origin(CellCoord::new(1, 0, 0)), Some("B01"));
-        assert_eq!(ds.plate_well_origin(CellCoord::new(2, 0, 0)), None);
-
-        let count = ds
-            .set_cells_batch(vec![
-                // Unexclude (0,0,0) with changed text value -> clears exclusion note, clears plate origin, flips col 0 role to Categorical
-                (CellCoord::new(0, 0, 0), Cell::text("GroupA")),
-                // Write same value to (1,0,0) -> preserves plate origin B01
-                (CellCoord::new(1, 0, 0), Cell::number(2.0)),
-                // Write new numeric value to (3,1,0) -> clears plate origin D02, keeps col 1 Continuous
-                (CellCoord::new(3, 1, 0), Cell::number(99.0)),
-            ])
-            .expect("batch");
-        assert_eq!(count, 3);
-        assert_eq!(ds.exclusion_note(CellCoord::new(0, 0, 0)), None);
-        assert_eq!(ds.exclusion_note(CellCoord::new(2, 0, 0)).map(|n| n.note.as_str()), Some("r2-updated"));
-        assert_eq!(ds.plate_well_origin(CellCoord::new(0, 0, 0)), None);
-        assert_eq!(ds.plate_well_origin(CellCoord::new(1, 0, 0)), Some("B01"));
-        assert_eq!(ds.plate_well_origin(CellCoord::new(3, 1, 0)), None);
-        if let TableArchetype::MultipleVariables(t) = &ds.archetype {
-            assert_eq!(t.variables[0].role, VariableRole::Categorical);
-            assert_eq!(t.variables[1].role, VariableRole::Continuous);
-        }
-
-        // Unsorted pub Vec metadata (e.g. direct caller mutation or JSON deserialization) must still resolve.
-        ds.plate_well_origins = vec![
-            PlateCellOrigin { coord: CellCoord::new(3, 1, 0), well: String::from("D02") },
-            PlateCellOrigin { coord: CellCoord::new(0, 0, 0), well: String::from("A01") },
-            PlateCellOrigin { coord: CellCoord::new(2, 0, 0), well: String::from("H12") },
-        ];
-        assert_eq!(ds.plate_well_origin(CellCoord::new(2, 0, 0)), Some("H12"));
-        assert_eq!(ds.plate_well_origin(CellCoord::new(0, 0, 0)), Some("A01"));
-        assert_eq!(ds.plate_well_origin(CellCoord::new(3, 1, 0)), Some("D02"));
-
-        ds.exclusion_notes = vec![
-            CellExclusionNote {
-                coord: CellCoord::new(3, 0, 0),
-                reason_tag: String::from("outlier"),
-                note: String::from("r3"),
-                timestamp_utc: String::from("unix:4"),
-            },
-            CellExclusionNote {
-                coord: CellCoord::new(1, 0, 0),
-                reason_tag: String::from("outlier"),
-                note: String::from("r1"),
-                timestamp_utc: String::from("unix:5"),
-            },
-        ];
-        assert_eq!(ds.exclusion_note(CellCoord::new(1, 0, 0)).map(|n| n.note.as_str()), Some("r1"));
-        assert_eq!(ds.exclusion_note(CellCoord::new(3, 0, 0)).map(|n| n.note.as_str()), Some("r3"));
-        ds.set_excluded_with_reason(CellCoord::new(1, 0, 0), "outlier", "r1-updated", "unix:6").expect("update unsorted");
-        assert_eq!(ds.exclusion_note(CellCoord::new(1, 0, 0)).map(|n| n.note.as_str()), Some("r1-updated"));
-    }
-}
+#[path = "links_tests.rs"]
+mod batch_and_metadata_tests;

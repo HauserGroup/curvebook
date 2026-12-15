@@ -3,37 +3,37 @@
 //! Enforces strict ZIP/XML size/depth bounds, path-traversal sanitization, cell-allocation caps,
 //! and XXE (`<!DOCTYPE>`) rejection without any third-party XLSX or calendar dependencies.
 
+mod builder;
 mod merge;
 mod styles;
 #[cfg(test)]
 mod tests;
 mod worksheet;
 
-use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use curvebook_doc::error::MAX_SHEET_ID_BYTES;
+#[cfg(test)]
+use curvebook_doc::SheetId;
 use curvebook_doc::{
-    Cell, CellValue, ColumnEqualsFilter, DataSheet, DocError, MAX_PROJECT_CELLS, MAX_SHEETS_PER_PROJECT, MAX_TITLE_BYTES, ProjectDocument, SheetId,
-    SubcolumnMode, TableKind, truncate_utf8_to_bytes, validate_rows, validate_title,
+    Cell, ColumnEqualsFilter, DocError, MAX_PROJECT_CELLS, MAX_SHEETS_PER_PROJECT, ProjectDocument, SubcolumnMode, TableKind, truncate_utf8_to_bytes,
 };
 use quick_xml::Reader;
 use quick_xml::events::Event;
 
 use crate::archive::{MAX_ARCHIVE_FILE_BYTES, validate_archive_save_limits, validate_project_document_with_mode};
-use crate::csv::{MAX_IMPORT_CELLS, collapse_merged_header_rows, make_deterministic_split_id};
+use crate::csv::MAX_IMPORT_CELLS;
 use crate::error::{FormatError, ImportReport, ImportWarning, ImportWarningKind};
-use crate::import_common::{
-    TabularGridSource, assemble_tabular_datasheet, build_preamble_info_if_present, filter_tabular_rows_by_match, split_tabular_rows_by_column,
-};
 use crate::xml::{MAX_XML_BYTES, XmlLimits, parse_xml_with_limits};
-use crate::zip::{ZipArchive, ZipLimits, sanitize_zip_path};
+use crate::zip::{ZipIndex, ZipLimits, sanitize_zip_path};
 
+#[cfg(test)]
+use self::builder::{AssembleDatasheetSpec, assemble_datasheet};
+use self::builder::{WorksheetBuildContext, build_datasheets_from_worksheet, clamp_title, effective_subcolumn_mode};
 use self::merge::{expand_merged_cells, merge_anchor_range_for_import, parse_a1_cell_range};
 use self::styles::{XlsxDateFormatKind, load_xlsx_styles};
 use self::worksheet::{
-    DateTimeWarningWindow, WorksheetParseConfig, append_entity, decode_ooxml_escapes, emit_date_time_column_warning, emit_stray_far_cell_warning,
-    emit_worksheet_warnings, enter_depth, parse_worksheet_xml, reader_offset, reserve_text_bytes,
+    WorksheetParseConfig, append_entity, decode_ooxml_escapes, emit_worksheet_warnings, enter_depth, parse_worksheet_xml, reader_offset,
+    reserve_text_bytes,
 };
 
 const DEFAULT_WORKBOOK_PATH: &str = "xl/workbook.xml";
@@ -57,7 +57,6 @@ pub(super) const MAX_XLSX_SPARSE_CELLS: usize = MAX_XLSX_SPARSE_MAP_BYTES / ESTI
 pub(super) const MAX_XLSX_SPARSE_ROW: usize = 16_777_216;
 /// Generous upper bound for sparse OOXML column indices (> `MAX_DATA_SETS * MAX_SUBCOLUMNS + 4`; << `u32::MAX`).
 pub(super) const MAX_XLSX_SPARSE_COL: usize = 1_048_576;
-const MAX_SHEET_ID_SUFFIX_HEADROOM: usize = 16;
 /// Example coordinates listed in the warning for formula cells without a stored result.
 pub(super) const MAX_UNCACHED_FORMULA_EXAMPLES: usize = 5;
 /// Maximum UTF-8 byte length retained per diagnostic sample stored on [`ParsedWorksheet`].
@@ -228,9 +227,142 @@ impl XlsxCellType {
     }
 }
 
+/// Row-major sorted sparse worksheet storage (`CB-1200`): O(1) push in ascending XML row/col
+/// order without per-cell SipHash or HashMap bucket overhead, plus O(log R + log C) random access.
+#[derive(Debug, Default)]
+pub(super) struct SparseWorksheetCells {
+    rows: Vec<(usize, Vec<(usize, Cell)>)>,
+    count: usize,
+}
+
+impl SparseWorksheetCells {
+    pub(super) const fn len(&self) -> usize {
+        self.count
+    }
+
+    pub(super) fn get(&self, &(row, col): &(usize, usize)) -> Option<&Cell> {
+        let r_idx = self.rows.binary_search_by_key(&row, |&(r, _)| r).ok()?;
+        let cols = &self.rows.get(r_idx)?.1;
+        let c_idx = cols.binary_search_by_key(&col, |&(c, _)| c).ok()?;
+        cols.get(c_idx).map(|(_, cell)| cell)
+    }
+
+    pub(super) fn contains_key(&self, coord: &(usize, usize)) -> bool {
+        self.get(coord).is_some()
+    }
+
+    pub(super) fn row_indices(&self) -> impl Iterator<Item = usize> + '_ {
+        self.rows.iter().map(|&(r, _)| r)
+    }
+
+    pub(super) fn keys(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.rows.iter().flat_map(|(r, cols)| cols.iter().map(move |&(c, _)| (*r, c)))
+    }
+
+    /// Insert or replace `(row, col)`. Returns `true` if a new coordinate was inserted.
+    fn insert_or_replace(&mut self, row: usize, col: usize, cell: Cell) -> bool {
+        if let Some((last_r, last_cols)) = self.rows.last_mut() {
+            if *last_r == row {
+                if let Some((last_c, last_cell)) = last_cols.last_mut() {
+                    if col > *last_c {
+                        last_cols.push((col, cell));
+                        self.count += 1;
+                        return true;
+                    }
+                    if col == *last_c {
+                        *last_cell = cell;
+                        return false;
+                    }
+                } else {
+                    last_cols.push((col, cell));
+                    self.count += 1;
+                    return true;
+                }
+                return match last_cols.binary_search_by_key(&col, |&(c, _)| c) {
+                    Ok(idx) => {
+                        if let Some((_, slot)) = last_cols.get_mut(idx) {
+                            *slot = cell;
+                        }
+                        false
+                    }
+                    Err(idx) => {
+                        last_cols.insert(idx, (col, cell));
+                        self.count += 1;
+                        true
+                    }
+                };
+            }
+            if row > *last_r {
+                self.rows.push((row, vec![(col, cell)]));
+                self.count += 1;
+                return true;
+            }
+        } else {
+            self.rows.push((row, vec![(col, cell)]));
+            self.count += 1;
+            return true;
+        }
+
+        match self.rows.binary_search_by_key(&row, |&(r, _)| r) {
+            Ok(r_idx) => {
+                if let Some((_, cols)) = self.rows.get_mut(r_idx) {
+                    match cols.binary_search_by_key(&col, |&(c, _)| c) {
+                        Ok(c_idx) => {
+                            if let Some((_, slot)) = cols.get_mut(c_idx) {
+                                *slot = cell;
+                            }
+                            false
+                        }
+                        Err(c_idx) => {
+                            cols.insert(c_idx, (col, cell));
+                            self.count += 1;
+                            true
+                        }
+                    }
+                } else {
+                    false
+                }
+            }
+            Err(r_idx) => {
+                self.rows.insert(r_idx, (row, vec![(col, cell)]));
+                self.count += 1;
+                true
+            }
+        }
+    }
+
+    /// Densify rows `[row_start..row_start + row_count]` and columns `[col_lo..col_lo + total_cols]`
+    /// by moving cells out of the row-major sparse storage in a single linear pass (`CB-1200`).
+    fn take_dense_window(&mut self, row_start: usize, row_count: usize, col_lo: usize, total_cols: usize) -> Vec<Vec<Cell>> {
+        let mut out: Vec<Vec<Cell>> = Vec::with_capacity(row_count);
+        let row_end = row_start.saturating_add(row_count);
+        let col_end = col_lo.saturating_add(total_cols);
+        let mut cursor = self.rows.partition_point(|&(r, _)| r < row_start);
+        for r_abs in row_start..row_end {
+            let mut row_cells = vec![Cell::empty(); total_cols];
+            if let Some((stored_r, cols)) = self.rows.get_mut(cursor)
+                && *stored_r == r_abs
+            {
+                for (c_abs, cell) in cols.drain(..) {
+                    self.count = self.count.saturating_sub(1);
+                    if c_abs >= col_lo
+                        && c_abs < col_end
+                        && let Some(slot) = row_cells.get_mut(c_abs - col_lo)
+                    {
+                        *slot = cell;
+                    }
+                }
+                cursor += 1;
+            }
+            out.push(row_cells);
+        }
+        out
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct ParsedWorksheet {
-    pub(super) cells: HashMap<(usize, usize), Cell>,
+    pub(super) cells: SparseWorksheetCells,
     sparse_map_bytes: usize,
     max_row: Option<usize>,
     max_col: Option<usize>,
@@ -249,22 +381,18 @@ pub(super) struct ParsedWorksheet {
 impl ParsedWorksheet {
     fn insert_sparse_cell(&mut self, coord: (usize, usize), cell: Cell, max_sparse_bytes: usize) -> Result<bool, FormatError> {
         let max_cells = (max_sparse_bytes / ESTIMATED_SPARSE_CELL_BYTES).min(MAX_XLSX_SPARSE_CELLS).min(MAX_IMPORT_CELLS);
-        let current_len = self.cells.len();
-        match self.cells.entry(coord) {
-            Entry::Occupied(mut occupied) => {
-                occupied.insert(cell);
-                Ok(false)
-            }
-            Entry::Vacant(vacant) => {
-                let next_bytes = self.sparse_map_bytes.saturating_add(ESTIMATED_SPARSE_CELL_BYTES);
-                if next_bytes > max_sparse_bytes || current_len >= MAX_IMPORT_CELLS {
-                    return Err(FormatError::Doc(DocError::TooManyCells { count: current_len.saturating_add(1), max: max_cells }));
-                }
-                self.sparse_map_bytes = next_bytes;
-                vacant.insert(cell);
-                Ok(true)
-            }
+        if self.cells.contains_key(&coord) {
+            self.cells.insert_or_replace(coord.0, coord.1, cell);
+            return Ok(false);
         }
+        let current_len = self.cells.len();
+        let next_bytes = self.sparse_map_bytes.saturating_add(ESTIMATED_SPARSE_CELL_BYTES);
+        if next_bytes > max_sparse_bytes || current_len >= MAX_IMPORT_CELLS {
+            return Err(FormatError::Doc(DocError::TooManyCells { count: current_len.saturating_add(1), max: max_cells }));
+        }
+        self.sparse_map_bytes = next_bytes;
+        self.cells.insert_or_replace(coord.0, coord.1, cell);
+        Ok(true)
     }
 }
 
@@ -277,8 +405,8 @@ pub fn list_xlsx_sheets(bytes: &[u8]) -> Result<Vec<XlsxSheetInfo>, FormatError>
             limit_bytes: MAX_ARCHIVE_FILE_BYTES,
         });
     }
-    let archive = ZipArchive::from_bytes_with_limits(bytes, ZipLimits::default())?;
-    let manifest = parse_workbook_manifest(&archive)?;
+    let mut index = ZipIndex::from_bytes_strict_budget(bytes, ZipLimits::default())?;
+    let manifest = parse_workbook_manifest(&mut index)?;
     Ok(manifest.sheets)
 }
 
@@ -289,6 +417,16 @@ pub fn import_xlsx_bytes(bytes: &[u8]) -> Result<ImportReport, FormatError> {
 
 /// Import selected or default worksheets from raw `.xlsx` bytes with explicit [`XlsxImportOptions`].
 pub fn import_xlsx_bytes_with_options(bytes: &[u8], opts: &XlsxImportOptions) -> Result<ImportReport, FormatError> {
+    import_xlsx_bytes_inner(bytes, opts, false)
+}
+
+/// Import selected or default worksheets from raw `.xlsx` bytes for preview-only callers,
+/// skipping the post-import native archive save-limit serialization check (`CB-1198`).
+pub fn import_xlsx_bytes_preview_with_options(bytes: &[u8], opts: &XlsxImportOptions) -> Result<ImportReport, FormatError> {
+    import_xlsx_bytes_inner(bytes, opts, true)
+}
+
+fn import_xlsx_bytes_inner(bytes: &[u8], opts: &XlsxImportOptions, skip_archive_limit_check: bool) -> Result<ImportReport, FormatError> {
     if bytes.len() > MAX_ARCHIVE_FILE_BYTES {
         return Err(FormatError::FileTooLarge {
             path: String::from(".xlsx"),
@@ -312,8 +450,10 @@ pub fn import_xlsx_bytes_with_options(bytes: &[u8], opts: &XlsxImportOptions) ->
     }
     let parsed_range = opts.cell_range.as_deref().map(parse_a1_cell_range).transpose()?;
 
-    let archive = ZipArchive::from_bytes_with_limits(bytes, ZipLimits::default())?;
-    let mut manifest = parse_workbook_manifest(&archive)?;
+    // Lazy central-directory index (`CB-1194`): inflate only workbook/rels/sharedStrings/styles
+    // and the selected worksheet XML parts, leaving unselected sheets and media uninflated.
+    let mut index = ZipIndex::from_bytes_strict_budget(bytes, ZipLimits::default())?;
+    let mut manifest = parse_workbook_manifest(&mut index)?;
     let mut warnings = std::mem::take(&mut manifest.warnings);
 
     if manifest.sheets.is_empty() {
@@ -333,8 +473,8 @@ pub fn import_xlsx_bytes_with_options(bytes: &[u8], opts: &XlsxImportOptions) ->
         return Err(FormatError::Doc(DocError::TooManySheets { count: selected.len(), max: MAX_SHEETS_PER_PROJECT }));
     }
 
-    let shared_strings = load_shared_strings(&archive, manifest.shared_strings_path.as_deref())?;
-    let styles = load_xlsx_styles(&archive, manifest.styles_path.as_deref())?;
+    let shared_strings = load_shared_strings(&mut index, manifest.shared_strings_path.as_deref())?;
+    let styles = load_xlsx_styles(&mut index, manifest.styles_path.as_deref())?;
     let project_title = opts
         .title
         .as_deref()
@@ -350,10 +490,11 @@ pub fn import_xlsx_bytes_with_options(bytes: &[u8], opts: &XlsxImportOptions) ->
     let effective_header_rows = if opts.has_header { opts.header_rows.max(1) } else { 0 };
     let merge_anchor_range = merge_anchor_range_for_import(parsed_range, opts.fill_merged_cells, opts.skip_rows, effective_header_rows);
     for sheet_info in selected {
-        let Some(ws_bytes) = find_zip_entry(&archive, &sheet_info.path) else {
+        let Some(ws_bytes) = read_zip_entry(&mut index, &sheet_info.path)? else {
             return Err(FormatError::MissingArchiveEntry { path: sheet_info.path.clone() });
         };
-        let ws_xml = decode_xml_entry(ws_bytes, &sheet_info.path)?;
+        let ws_xml = decode_xml_entry(&ws_bytes, &sheet_info.path)?;
+        drop(ws_bytes);
         let parse_cfg = WorksheetParseConfig {
             sheet_name: &sheet_info.name,
             shared_strings: &shared_strings,
@@ -413,12 +554,25 @@ pub fn import_xlsx_bytes_with_options(bytes: &[u8], opts: &XlsxImportOptions) ->
     for msg in doc_warnings {
         warnings.push(ImportWarning::new(ImportWarningKind::TruncatedMetadata, "xlsx", msg));
     }
-    validate_archive_save_limits(&doc)?;
+    if !skip_archive_limit_check {
+        validate_archive_save_limits(&doc)?;
+    }
     Ok(ImportReport::new(doc, warnings))
 }
 
-pub(super) fn find_zip_entry<'a>(archive: &'a ZipArchive, target: &str) -> Option<&'a [u8]> {
-    archive.get(target).or_else(|| archive.iter().find(|(path, _)| path.eq_ignore_ascii_case(target)).map(|(_, data)| data))
+fn has_zip_entry(index: &ZipIndex<'_>, target: &str) -> bool {
+    index.contains(target) || index.entry_names().any(|path| path.eq_ignore_ascii_case(target))
+}
+
+pub(super) fn read_zip_entry(index: &mut ZipIndex<'_>, target: &str) -> Result<Option<Vec<u8>>, FormatError> {
+    if index.contains(target) {
+        return index.read_entry(target);
+    }
+    let matched = index.entry_names().find(|path| path.eq_ignore_ascii_case(target)).map(str::to_owned);
+    match matched {
+        Some(path) => index.read_entry(&path),
+        None => Ok(None),
+    }
 }
 
 pub(super) fn decode_xml_entry(bytes: &[u8], path: &str) -> Result<String, FormatError> {
@@ -430,13 +584,13 @@ pub(super) fn decode_xml_entry(bytes: &[u8], path: &str) -> Result<String, Forma
     Ok(text.strip_prefix('\u{FEFF}').unwrap_or(text).to_owned())
 }
 
-fn parse_workbook_manifest(archive: &ZipArchive) -> Result<WorkbookManifest, FormatError> {
+fn parse_workbook_manifest(index: &mut ZipIndex<'_>) -> Result<WorkbookManifest, FormatError> {
     let mut warnings = Vec::new();
-    let workbook_path = resolve_root_workbook_path(archive)?;
-    let Some(wb_bytes) = find_zip_entry(archive, &workbook_path) else {
+    let workbook_path = resolve_root_workbook_path(index)?;
+    let Some(wb_bytes) = read_zip_entry(index, &workbook_path)? else {
         return Err(FormatError::MissingArchiveEntry { path: workbook_path });
     };
-    let wb_xml = decode_xml_entry(wb_bytes, &workbook_path)?;
+    let wb_xml = decode_xml_entry(&wb_bytes, &workbook_path)?;
     let wb_root = parse_xml_with_limits(&wb_xml, XmlLimits::default())?;
     if wb_root.local_name() != "workbook" {
         return Err(FormatError::XmlParse {
@@ -447,18 +601,18 @@ fn parse_workbook_manifest(archive: &ZipArchive) -> Result<WorkbookManifest, For
 
     let wb_dir = workbook_dir(&workbook_path);
     let rels_path = workbook_rels_path(&workbook_path);
-    let rels = parse_relationships(archive, &rels_path, wb_dir)?;
+    let rels = parse_relationships(index, &rels_path, wb_dir)?;
 
     let shared_strings_path = rels
         .values()
         .find(|r| !r.external && r.rel_type.ends_with("/sharedStrings"))
         .map(|r| r.target.clone())
-        .or_else(|| find_zip_entry(archive, DEFAULT_SHARED_STRINGS_PATH).map(|_| String::from(DEFAULT_SHARED_STRINGS_PATH)));
+        .or_else(|| has_zip_entry(index, DEFAULT_SHARED_STRINGS_PATH).then(|| String::from(DEFAULT_SHARED_STRINGS_PATH)));
     let styles_path = rels
         .values()
         .find(|r| !r.external && r.rel_type.ends_with("/styles"))
         .map(|r| r.target.clone())
-        .or_else(|| find_zip_entry(archive, DEFAULT_STYLES_PATH).map(|_| String::from(DEFAULT_STYLES_PATH)));
+        .or_else(|| has_zip_entry(index, DEFAULT_STYLES_PATH).then(|| String::from(DEFAULT_STYLES_PATH)));
     let date_1904 = wb_root.first_child("workbookPr").and_then(|el| el.attr("date1904")).is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE"));
 
     let mut sheets = Vec::new();
@@ -505,9 +659,9 @@ fn parse_workbook_manifest(archive: &ZipArchive) -> Result<WorkbookManifest, For
     Ok(WorkbookManifest { sheets, shared_strings_path, styles_path, date_1904, warnings })
 }
 
-fn resolve_root_workbook_path(archive: &ZipArchive) -> Result<String, FormatError> {
-    if let Some(root_rels_bytes) = find_zip_entry(archive, "_rels/.rels") {
-        let root_rels_xml = decode_xml_entry(root_rels_bytes, "_rels/.rels")?;
+fn resolve_root_workbook_path(index: &mut ZipIndex<'_>) -> Result<String, FormatError> {
+    if let Some(root_rels_bytes) = read_zip_entry(index, "_rels/.rels")? {
+        let root_rels_xml = decode_xml_entry(&root_rels_bytes, "_rels/.rels")?;
         let rels = parse_rels_xml(&root_rels_xml, "")?;
         if let Some(doc_rel) = rels.values().find(|r| !r.external && r.rel_type.ends_with("/officeDocument")) {
             return Ok(doc_rel.target.clone());
@@ -527,11 +681,11 @@ fn workbook_rels_path(workbook_path: &str) -> String {
     }
 }
 
-fn parse_relationships(archive: &ZipArchive, rels_path: &str, base_dir: &str) -> Result<HashMap<String, RelationshipTarget>, FormatError> {
-    let Some(bytes) = find_zip_entry(archive, rels_path) else {
+fn parse_relationships(index: &mut ZipIndex<'_>, rels_path: &str, base_dir: &str) -> Result<HashMap<String, RelationshipTarget>, FormatError> {
+    let Some(bytes) = read_zip_entry(index, rels_path)? else {
         return Err(FormatError::MissingArchiveEntry { path: rels_path.to_owned() });
     };
-    let xml = decode_xml_entry(bytes, rels_path)?;
+    let xml = decode_xml_entry(&bytes, rels_path)?;
     parse_rels_xml(&xml, base_dir)
 }
 
@@ -645,14 +799,14 @@ fn select_target_sheets<'a>(
     Ok(out)
 }
 
-fn load_shared_strings(archive: &ZipArchive, shared_strings_path: Option<&str>) -> Result<Vec<String>, FormatError> {
+fn load_shared_strings(index: &mut ZipIndex<'_>, shared_strings_path: Option<&str>) -> Result<Vec<String>, FormatError> {
     let Some(path) = shared_strings_path else {
         return Ok(Vec::new());
     };
-    let Some(bytes) = find_zip_entry(archive, path) else {
+    let Some(bytes) = read_zip_entry(index, path)? else {
         return Ok(Vec::new());
     };
-    let xml = decode_xml_entry(bytes, path)?;
+    let xml = decode_xml_entry(&bytes, path)?;
     parse_shared_strings_xml(&xml)
 }
 
@@ -762,469 +916,4 @@ fn parse_shared_strings_xml(xml: &str) -> Result<Vec<String>, FormatError> {
     }
 
     Ok(strings)
-}
-
-struct WorksheetBuildOutput {
-    sheets: Vec<DataSheet>,
-    info_sheet: Option<curvebook_doc::InfoSheet>,
-}
-
-struct WorksheetBuildContext<'a> {
-    sheet_info: &'a XlsxSheetInfo,
-    sheet_title: &'a str,
-    date_1904: bool,
-    opts: &'a XlsxImportOptions,
-    parsed_range: Option<MergeRange>,
-    effective_header_rows: usize,
-}
-
-fn build_datasheets_from_worksheet(
-    ctx: &WorksheetBuildContext<'_>,
-    ws: &mut ParsedWorksheet,
-    used_ids: &mut HashSet<String>,
-    cumulative_text_bytes: &mut usize,
-    warnings: &mut Vec<ImportWarning>,
-) -> Result<WorksheetBuildOutput, FormatError> {
-    let WorksheetBuildContext { sheet_info, sheet_title, date_1904, opts, parsed_range, effective_header_rows } = *ctx;
-    let (row_lo, col_lo, total_rows, total_cols) = if let Some(mr) = parsed_range {
-        (mr.r1, mr.c1, mr.r2 - mr.r1 + 1, mr.c2 - mr.c1 + 1)
-    } else {
-        let Some(max_row) = ws.max_row else {
-            let sheet_id = make_unique_sheet_id(&sheet_info.name, sheet_info.index, used_ids);
-            let kind = opts.table_kind.unwrap_or(TableKind::Column);
-            let sub_mode = effective_subcolumn_mode(kind, opts.subcolumn_mode);
-            let ds_count = usize::from(!matches!(kind, TableKind::Xy | TableKind::Survival));
-            return Ok(WorksheetBuildOutput {
-                sheets: vec![create_empty_datasheet(sheet_id, sheet_title.to_owned(), kind, sub_mode, ds_count)?],
-                info_sheet: None,
-            });
-        };
-        let Some(max_col) = ws.max_col else {
-            let sheet_id = make_unique_sheet_id(&sheet_info.name, sheet_info.index, used_ids);
-            let kind = opts.table_kind.unwrap_or(TableKind::Column);
-            let sub_mode = effective_subcolumn_mode(kind, opts.subcolumn_mode);
-            return Ok(WorksheetBuildOutput {
-                sheets: vec![create_empty_datasheet(sheet_id, sheet_title.to_owned(), kind, sub_mode, 1)?],
-                info_sheet: None,
-            });
-        };
-        let rows = max_row.checked_add(1).ok_or_else(|| FormatError::InvalidPipeline { reason: String::from("worksheet row dimension overflow") })?;
-        let cols =
-            max_col.checked_add(1).ok_or_else(|| FormatError::InvalidPipeline { reason: String::from("worksheet column dimension overflow") })?;
-        (0_usize, 0_usize, rows, cols)
-    };
-
-    let total_grid_cells =
-        total_rows.checked_mul(total_cols).ok_or_else(|| FormatError::InvalidPipeline { reason: String::from("worksheet dimensions overflow") })?;
-    if total_grid_cells > MAX_IMPORT_CELLS {
-        return Err(FormatError::Doc(DocError::TooManyCells { count: total_grid_cells, max: MAX_IMPORT_CELLS }));
-    }
-
-    let skipped = opts.skip_rows.min(total_rows);
-    let info_sheet = if opts.extract_preamble_info && skipped > 0 {
-        let mut raw_skipped = Vec::with_capacity(skipped);
-        for r_rel in 0..skipped {
-            let r_abs = row_lo + r_rel;
-            let mut row_strs = Vec::with_capacity(total_cols);
-            for c_rel in 0..total_cols {
-                let c_abs = col_lo + c_rel;
-                row_strs.push(ws.cells.get(&(r_abs, c_abs)).map(bounded_header_text).unwrap_or_default());
-            }
-            raw_skipped.push(row_strs);
-        }
-        build_preamble_info_if_present(
-            &raw_skipped,
-            '.',
-            || make_unique_sheet_id(&format!("{}-info", sheet_info.name), sheet_info.index, used_ids),
-            || clamp_title(&format!("{sheet_title} — Info"), "info sheet", warnings),
-        )?
-    } else {
-        None
-    };
-
-    let remaining_rows = total_rows.saturating_sub(skipped);
-    let header_count = effective_header_rows.min(remaining_rows);
-    let headers = extract_xlsx_headers_window(ws, row_lo + skipped, col_lo, header_count, total_cols, cumulative_text_bytes)?;
-    emit_date_time_column_warning(
-        sheet_info,
-        ws,
-        DateTimeWarningWindow { date_1904, data_row_lo: row_lo + skipped + header_count, col_lo, total_cols },
-        &headers,
-        warnings,
-    );
-    if parsed_range.is_none() {
-        emit_stray_far_cell_warning(&sheet_info.name, ws, total_rows, total_cols, warnings);
-    }
-    let data_start_rel = skipped + header_count;
-    let data_row_count = total_rows.saturating_sub(data_start_rel);
-    validate_rows(data_row_count)?;
-
-    let mut data_rows: Vec<Vec<Cell>> = Vec::with_capacity(data_row_count);
-    for r_rel in data_start_rel..total_rows {
-        let r_abs = row_lo + r_rel;
-        let mut row_cells = Vec::with_capacity(total_cols);
-        for c_rel in 0..total_cols {
-            let c_abs = col_lo + c_rel;
-            row_cells.push(ws.cells.remove(&(r_abs, c_abs)).unwrap_or_else(Cell::empty));
-        }
-        data_rows.push(row_cells);
-    }
-
-    let ws_context = format!("worksheet `{}`", sheet_info.name);
-    if let Some(disc_col) = opts.split_by_column {
-        let (split_headers, blocks) = split_tabular_rows_by_column(
-            headers,
-            data_rows,
-            disc_col,
-            disc_col,
-            total_cols,
-            1,
-            &sheet_info.name,
-            &ws_context,
-            warnings,
-            |row, col| row.get(col).map(cell_as_label).unwrap_or_default(),
-            |row| row.iter().all(|c| cell_as_label(c).is_empty()),
-            |row, col| {
-                if col < row.len() {
-                    row.remove(col);
-                }
-            },
-        )?;
-        let eff_cols = total_cols.saturating_sub(1);
-        let base_slug = sheet_base_slug(&sheet_info.name, sheet_info.index);
-        let mut sheets = Vec::with_capacity(blocks.len());
-        for block in blocks {
-            let block_id = make_deterministic_split_id(&base_slug, &block.label, used_ids);
-            let block_title = clamp_title(&format!("{sheet_title} — {}", block.label), "worksheet", warnings);
-            let ds = finalize_xlsx_datasheet(block_id, block_title, &split_headers, &block.rows, eff_cols, opts)?;
-            sheets.push(ds);
-        }
-        return Ok(WorksheetBuildOutput { sheets, info_sheet });
-    }
-
-    let (eff_headers, eff_rows, eff_cols) = if let Some(ref rm) = opts.row_match {
-        filter_tabular_rows_by_match(
-            headers,
-            data_rows,
-            rm,
-            rm.column,
-            total_cols,
-            1,
-            &ws_context,
-            |row, col| row.get(col).map(cell_as_label).unwrap_or_default(),
-            |row, col| {
-                if col < row.len() {
-                    row.remove(col);
-                }
-            },
-        )?
-    } else {
-        (headers, data_rows, total_cols)
-    };
-
-    let sheet_id = make_unique_sheet_id(&sheet_info.name, sheet_info.index, used_ids);
-    let ds = finalize_xlsx_datasheet(sheet_id, sheet_title.to_owned(), &eff_headers, &eff_rows, eff_cols, opts)?;
-    Ok(WorksheetBuildOutput { sheets: vec![ds], info_sheet })
-}
-
-fn finalize_xlsx_datasheet(
-    sheet_id: SheetId,
-    title: String,
-    headers: &[String],
-    data_rows: &[Vec<Cell>],
-    total_cols: usize,
-    opts: &XlsxImportOptions,
-) -> Result<DataSheet, FormatError> {
-    let target_kind = opts.table_kind.unwrap_or_else(|| infer_xlsx_table_kind(data_rows, total_cols, opts));
-    let subcolumn_mode = effective_subcolumn_mode(target_kind, opts.subcolumn_mode);
-    subcolumn_mode.validate()?;
-    if !target_kind.allows_subcolumn_mode(subcolumn_mode) {
-        return Err(FormatError::Doc(DocError::IncompatibleSubcolumnMode { archetype: target_kind, mode: subcolumn_mode }));
-    }
-    assemble_datasheet(
-        sheet_id,
-        title,
-        AssembleDatasheetSpec { target_kind, subcolumn_mode, has_row_titles: opts.has_row_titles, raw_col_count: total_cols },
-        headers,
-        data_rows,
-    )
-}
-
-fn create_empty_datasheet(
-    sheet_id: SheetId,
-    title: String,
-    kind: TableKind,
-    sub_mode: SubcolumnMode,
-    ds_count: usize,
-) -> Result<DataSheet, FormatError> {
-    assemble_datasheet(
-        sheet_id,
-        title,
-        AssembleDatasheetSpec { target_kind: kind, subcolumn_mode: sub_mode, has_row_titles: false, raw_col_count: ds_count },
-        &[],
-        &[],
-    )
-}
-
-fn extract_xlsx_headers_window(
-    ws: &ParsedWorksheet,
-    row_lo: usize,
-    col_lo: usize,
-    header_count: usize,
-    total_cols: usize,
-    cumulative_text_bytes: &mut usize,
-) -> Result<Vec<String>, FormatError> {
-    if header_count == 0 {
-        return Ok(Vec::new());
-    }
-    let row_hi = row_lo.saturating_add(header_count);
-    let col_hi = col_lo.saturating_add(total_cols);
-    let mut raw_rows = vec![vec![String::new(); total_cols]; header_count];
-    for r_rel in 0..header_count {
-        let r_abs = row_lo + r_rel;
-        for c_rel in 0..total_cols {
-            let c_abs = col_lo + c_rel;
-            if let Some(cell) = ws.cells.get(&(r_abs, c_abs))
-                && let Some(row_vec) = raw_rows.get_mut(r_rel)
-                && let Some(slot) = row_vec.get_mut(c_rel)
-            {
-                let text = bounded_header_text(cell);
-                reserve_text_bytes(cumulative_text_bytes, text.len(), "workbook headers")?;
-                *slot = text;
-            }
-        }
-    }
-    let max_header_merge_cells = header_count.saturating_mul(total_cols).min(MAX_IMPORT_CELLS);
-    let mut merge_cells_visited = 0_usize;
-    for merge in &ws.merges {
-        if merge.r2 < row_lo || merge.r1 >= row_hi || merge.c2 < col_lo || merge.c1 >= col_hi {
-            continue;
-        }
-        let r_start = merge.r1.max(row_lo);
-        let r_end = merge.r2.min(row_hi.saturating_sub(1));
-        let c_start = merge.c1.max(col_lo);
-        let c_end = merge.c2.min(col_hi.saturating_sub(1));
-        let span = (r_end - r_start + 1).saturating_mul(c_end - c_start + 1);
-        merge_cells_visited = merge_cells_visited.saturating_add(span);
-        if merge_cells_visited > max_header_merge_cells {
-            return Err(FormatError::ZipBomb { reason: String::from("overlapping worksheet header mergeCell ranges exceed grid area") });
-        }
-        let anchor_val = ws.cells.get(&(merge.r1, merge.c1)).map(bounded_header_text).unwrap_or_default();
-        if anchor_val.trim().is_empty() {
-            continue;
-        }
-        for r_abs in r_start..=r_end {
-            for c_abs in c_start..=c_end {
-                let r_rel = r_abs - row_lo;
-                let c_rel = c_abs - col_lo;
-                if let Some(row_vec) = raw_rows.get_mut(r_rel)
-                    && let Some(slot) = row_vec.get_mut(c_rel)
-                    && slot.trim().is_empty()
-                {
-                    reserve_text_bytes(cumulative_text_bytes, anchor_val.len(), "workbook headers")?;
-                    *slot = anchor_val.clone();
-                }
-            }
-        }
-    }
-    Ok(collapse_merged_header_rows(&raw_rows))
-}
-
-fn bounded_header_text(cell: &Cell) -> String {
-    match &cell.value {
-        CellValue::Empty => String::new(),
-        CellValue::Text(s) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                String::new()
-            } else if s.len() <= MAX_TITLE_BYTES {
-                s.clone()
-            } else {
-                truncate_utf8_to_bytes(trimmed, MAX_TITLE_BYTES).to_owned()
-            }
-        }
-        CellValue::Number(v) => v.to_string(),
-    }
-}
-
-fn cell_as_label(cell: &Cell) -> String {
-    match &cell.value {
-        CellValue::Empty => String::new(),
-        CellValue::Text(s) => s.trim().to_owned(),
-        CellValue::Number(v) => v.to_string(),
-    }
-}
-
-fn infer_xlsx_table_kind(data_rows: &[Vec<Cell>], total_cols: usize, opts: &XlsxImportOptions) -> TableKind {
-    let col_offset = usize::from(opts.has_row_titles && total_cols > 0);
-    let active_cols = total_cols.saturating_sub(col_offset);
-    if active_cols <= 1 || opts.subcolumn_mode != SubcolumnMode::Single {
-        return TableKind::Column;
-    }
-
-    let has_text_col0 = data_rows.iter().any(|row| row.get(col_offset).is_some_and(|cell| cell.active_text().is_some()));
-    let has_text_later =
-        data_rows.iter().any(|row| (col_offset + 1..total_cols).any(|c| row.get(c).is_some_and(|cell| cell.active_text().is_some())));
-
-    if has_text_col0 || has_text_later {
-        return TableKind::MultipleVariables;
-    }
-    TableKind::Xy
-}
-
-fn effective_subcolumn_mode(kind: TableKind, requested: SubcolumnMode) -> SubcolumnMode {
-    if matches!(kind, TableKind::Grouped | TableKind::Nested) && requested == SubcolumnMode::Single {
-        SubcolumnMode::RawReplicates(1)
-    } else {
-        requested
-    }
-}
-
-#[derive(Clone, Copy)]
-struct AssembleDatasheetSpec {
-    target_kind: TableKind,
-    subcolumn_mode: SubcolumnMode,
-    has_row_titles: bool,
-    raw_col_count: usize,
-}
-
-struct XlsxGridSource<'a> {
-    headers: &'a [String],
-    data_rows: &'a [Vec<Cell>],
-    raw_col_count: usize,
-}
-
-impl TabularGridSource for XlsxGridSource<'_> {
-    fn row_count(&self) -> usize {
-        self.data_rows.len()
-    }
-
-    fn raw_col_count(&self) -> usize {
-        self.raw_col_count
-    }
-
-    fn header_raw(&self, col: usize) -> Option<&str> {
-        self.headers.get(col).map(String::as_str)
-    }
-
-    fn format_header_title(&self, col: usize, strip_subcol_suffix: bool) -> Result<Option<String>, FormatError> {
-        let Some(raw) = self.headers.get(col).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
-            return Ok(None);
-        };
-        let base = if strip_subcol_suffix { raw.rsplit_once(':').map_or(raw, |(lhs, _)| lhs) } else { raw };
-        clamp_header_title(base).map(Some)
-    }
-
-    fn format_title_text(&self, raw: &str) -> Result<String, FormatError> {
-        if raw.trim().is_empty() { Ok(String::new()) } else { clamp_header_title(raw) }
-    }
-
-    fn cell_at(&self, row: usize, col: usize) -> Option<Cell> {
-        self.data_rows.get(row).and_then(|rec| rec.get(col)).cloned()
-    }
-
-    fn label_at(&self, row: usize, col: usize) -> Option<String> {
-        self.data_rows.get(row).and_then(|rec| rec.get(col)).map(cell_as_label)
-    }
-
-    fn check_cell_budget(&self, total_cells: usize) -> Result<(), FormatError> {
-        if total_cells > MAX_IMPORT_CELLS {
-            return Err(FormatError::Doc(DocError::TooManyCells { count: total_cells, max: MAX_IMPORT_CELLS }));
-        }
-        Ok(())
-    }
-
-    fn overflow_error(&self) -> FormatError {
-        FormatError::InvalidPipeline { reason: String::from("worksheet dimensions overflow") }
-    }
-}
-
-fn assemble_datasheet(
-    sheet_id: SheetId,
-    title: String,
-    spec: AssembleDatasheetSpec,
-    headers: &[String],
-    data_rows: &[Vec<Cell>],
-) -> Result<DataSheet, FormatError> {
-    let AssembleDatasheetSpec { target_kind, subcolumn_mode, has_row_titles: has_row_titles_flag, raw_col_count } = spec;
-    let src = XlsxGridSource { headers, data_rows, raw_col_count };
-    assemble_tabular_datasheet(sheet_id, title, target_kind, subcolumn_mode, None, has_row_titles_flag, &src)
-}
-
-fn clamp_header_title(raw: &str) -> Result<String, FormatError> {
-    let trimmed = raw.trim();
-    if trimmed.len() <= MAX_TITLE_BYTES {
-        validate_title(trimmed)?;
-        return Ok(trimmed.to_owned());
-    }
-    let clipped = truncate_utf8_to_bytes(trimmed, MAX_TITLE_BYTES).trim().to_owned();
-    validate_title(&clipped)?;
-    Ok(clipped)
-}
-
-fn sanitize_title_control_chars(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for ch in raw.trim().chars() {
-        if ch.is_control() {
-            out.push(' ');
-        } else {
-            out.push(ch);
-        }
-    }
-    out.trim().to_owned()
-}
-
-fn clamp_title(raw: &str, kind: &str, warnings: &mut Vec<ImportWarning>) -> String {
-    let sanitized = sanitize_title_control_chars(raw);
-    if sanitized.len() <= MAX_TITLE_BYTES {
-        return sanitized;
-    }
-    let clipped = truncate_utf8_to_bytes(&sanitized, MAX_TITLE_BYTES.saturating_sub(3));
-    warnings.push(ImportWarning::new(
-        ImportWarningKind::TruncatedTitle,
-        sanitized.chars().take(64).collect::<String>(),
-        format!("truncated oversized {kind} title to {MAX_TITLE_BYTES} bytes"),
-    ));
-    format!("{clipped}...")
-}
-
-fn sheet_base_slug(raw_name: &str, index: usize) -> String {
-    let fallback = format!("xlsx-{}", index + 1);
-    let mut slug = String::with_capacity(raw_name.len());
-    let mut prev_dash = false;
-    for ch in raw_name.trim().chars() {
-        if ch.is_ascii_alphanumeric() {
-            slug.push(ch.to_ascii_lowercase());
-            prev_dash = false;
-        } else if matches!(ch, '_' | '-') {
-            slug.push(ch);
-            prev_dash = ch == '-';
-        } else if !prev_dash && !slug.is_empty() {
-            slug.push('-');
-            prev_dash = true;
-        }
-    }
-    let trimmed = slug.trim_matches('-');
-    let max_len = MAX_SHEET_ID_BYTES.saturating_sub(MAX_SHEET_ID_SUFFIX_HEADROOM);
-    let base_raw = truncate_utf8_to_bytes(trimmed, max_len).trim_end_matches('-');
-    if base_raw.is_empty() || SheetId::try_new(base_raw).is_err() { fallback } else { base_raw.to_owned() }
-}
-
-fn make_unique_sheet_id(raw_name: &str, index: usize, used: &mut HashSet<String>) -> SheetId {
-    let base = sheet_base_slug(raw_name, index);
-    if used.insert(base.clone())
-        && let Ok(id) = SheetId::try_new(&base)
-    {
-        return id;
-    }
-    let mut n = 2_usize;
-    loop {
-        let candidate = format!("{base}-{n}");
-        if used.insert(candidate.clone())
-            && let Ok(id) = SheetId::try_new(&candidate)
-        {
-            return id;
-        }
-        n = n.saturating_add(1);
-    }
 }

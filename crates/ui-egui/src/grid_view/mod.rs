@@ -72,6 +72,9 @@ pub struct GridViewState {
     pub(super) selected_rows: Vec<usize>,
     #[serde(default)]
     pub(super) selected_coords: Vec<GridCellCoord>,
+    /// Sorted, deduplicated `(col, subcol)` pairs present in `selected_coords` (`CB-1182`).
+    #[serde(default)]
+    pub(super) selected_col_subcols: Vec<(usize, usize)>,
     /// Sheet that owns `tool` / `selected_rows` / `selected_coords` / `active_x_cell` (`GAP-07-02`, `W3`).
     ///
     /// Selection queries against any sheet other than `Some(id)` (including unbound `None`) return

@@ -486,7 +486,7 @@ mod tests {
         let mut sheet = ResultSheet::new(spec).expect("ResultSheet::new");
         sheet.status = ResultStatus::UpToDate;
         sheet.scalars = scalars;
-        sheet.fitted_curves = overlays;
+        sheet.fitted_curves = overlays.into();
         sheet
     }
 

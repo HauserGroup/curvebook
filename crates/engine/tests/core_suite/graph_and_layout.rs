@@ -2448,7 +2448,7 @@ fn cb_158_retargeting_analysis_omits_live_brackets_and_cld_with_warning_preservi
         let mut t = curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap();
         t.data_sets[0].title = String::from("Control");
         t.data_sets[1].title = String::from("Treatment");
-        t.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(11.0)], vec![Cell::number(12.0)]];
+        t.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(11.0)], vec![Cell::number(12.0)]].into();
         t.data_sets[1].cells = treat_vals.into_iter().map(|v| vec![Cell::number(v)]).collect();
         DataSheet::new(SheetId::new(id), id, TableArchetype::Column(t)).unwrap()
     };
@@ -2538,8 +2538,8 @@ fn cb_062_cb_123_layout_orientation_swap_and_missing_tab_omission() {
     let mut t = curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::UnpairedReplicates, 2, 4).unwrap();
     t.data_sets[0].title = String::from("Ctrl");
     t.data_sets[1].title = String::from("Trt");
-    t.data_sets[0].cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)], vec![Cell::number(4.0)]];
-    t.data_sets[1].cells = vec![vec![Cell::number(3.0)], vec![Cell::number(4.0)], vec![Cell::number(6.0)], vec![Cell::number(7.0)]];
+    t.data_sets[0].cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)], vec![Cell::number(4.0)]].into();
+    t.data_sets[1].cells = vec![vec![Cell::number(3.0)], vec![Cell::number(4.0)], vec![Cell::number(6.0)], vec![Cell::number(7.0)]].into();
     let ds = DataSheet::new(SheetId::new("col-boot"), "col-boot", TableArchetype::Column(t)).unwrap();
     let mut session = session_with("CB-062 & CB-123", vec![ds]);
 

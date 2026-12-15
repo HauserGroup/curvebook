@@ -757,7 +757,8 @@ pub(super) fn render_result_tab_table(
                 .unwrap_or(i.modifiers.command || i.modifiers.ctrl)
         }),
     };
-    let num_cols = tab.column_headers.len().max(tab.rows.iter().map(Vec::len).max().unwrap_or(0));
+    let visible_rows = cached_result_visible_rows(ui.ctx(), ui.scope_id(), &rs.id, active_tab_idx, app.mutation_seq(), tab, state);
+    let num_cols = visible_rows.num_cols();
     let row_h = 24.0_f32;
     let spacing_y = ui.spacing().item_spacing.y;
     let row_stride = row_h + spacing_y;
@@ -821,7 +822,6 @@ pub(super) fn render_result_tab_table(
         high_contrast,
     };
 
-    let visible_rows = cached_result_visible_rows(ui.ctx(), ui.scope_id(), &rs.id, active_tab_idx, app.mutation_seq(), tab, state);
     if target.enabled && pane_focused && state.context_menu.is_none() && !ui.ctx().egui_wants_keyboard_input() {
         let viewport_body_h = (viewport.height() - row_stride).max(row_stride);
         handle_result_table_keyboard_nav(

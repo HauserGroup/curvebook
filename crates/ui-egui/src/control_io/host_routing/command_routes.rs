@@ -456,7 +456,6 @@ fn resolve_analysis_export_graph_layout_info_route(doc: &ProjectDocument, base_c
 }
 
 pub fn open_host_dialog(app: &mut UiApp, opener: HostDialogOpener, target_sheet_id: Option<&str>, query: Option<&str>) -> Result<Value, String> {
-    let doc = app.document().clone();
     let parsed_target = target_sheet_id.and_then(|raw| SheetId::try_new(raw).ok());
     let open_welcome = |app: &mut UiApp, mode: WelcomeMode, label: &str| {
         app.nav.welcome.open = true;
@@ -468,16 +467,18 @@ pub fn open_host_dialog(app: &mut UiApp, opener: HostDialogOpener, target_sheet_
         HostDialogOpener::WelcomeOpenProject => open_welcome(app, WelcomeMode::TutorialSample, "TutorialSample"),
         HostDialogOpener::WelcomeFromTemplate => open_welcome(app, WelcomeMode::FromTemplate, "FromTemplate"),
         HostDialogOpener::ImportWizardPaste => {
-            app.grid.import.open = true;
-            app.grid.import.is_live_link = false;
-            app.grid.import.origin_kind = ImportOriginKind::Clipboard;
-            app.grid.import.target_sheet_id = parsed_target.or_else(|| active_data_sheet_id(&doc));
+            let target = parsed_target.or_else(|| active_data_sheet_id(app.session.document()));
+            app.shell.grid.import.open = true;
+            app.shell.grid.import.is_live_link = false;
+            app.shell.grid.import.origin_kind = ImportOriginKind::Clipboard;
+            app.shell.grid.import.target_sheet_id = target;
             Ok(json!({ "dialog": "ImportPasteWizard", "is_live_link": false }))
         }
         HostDialogOpener::ImportWizardPasteLink => {
-            app.grid.import.open = true;
-            app.grid.import.is_live_link = true;
-            app.grid.import.target_sheet_id = parsed_target.or_else(|| active_data_sheet_id(&doc));
+            let target = parsed_target.or_else(|| active_data_sheet_id(app.session.document()));
+            app.shell.grid.import.open = true;
+            app.shell.grid.import.is_live_link = true;
+            app.shell.grid.import.target_sheet_id = target;
             Ok(json!({ "dialog": "ImportPasteWizard", "is_live_link": true }))
         }
         HostDialogOpener::ImportDataPreview => {
@@ -485,69 +486,77 @@ pub fn open_host_dialog(app: &mut UiApp, opener: HostDialogOpener, target_sheet_
             Ok(json!({ "dialog": "ImportDataPreview" }))
         }
         HostDialogOpener::VariablesDialog => {
+            let doc = app.session.document();
             let sid = parsed_target
-                .or_else(|| resolve_mv_sheet_id(&doc))
+                .or_else(|| resolve_mv_sheet_id(doc))
                 .ok_or_else(|| String::from("Variables dialog requires a MultipleVariables table"))?;
             let ds = doc.data_sheet(&sid).ok_or_else(|| format!("data sheet `{sid}` not found"))?;
             let TableArchetype::MultipleVariables(mv) = &ds.archetype else {
                 return Err(format!("sheet `{sid}` is not a MultipleVariables table"));
             };
-            let col = app.grid.active_cell_for_sheet(&sid).map_or(0, |c| c.col).min(mv.variables.len().saturating_sub(1));
-            app.grid.variables_dialog.open_for_column(ds, col);
+            let col = app.shell.grid.active_cell_for_sheet(&sid).map_or(0, |c| c.col).min(mv.variables.len().saturating_sub(1));
+            app.shell.grid.variables_dialog.open_for_column(ds, col);
             Ok(json!({ "dialog": "VariablesDialog", "sheet_id": sid.as_str(), "column": col }))
         }
         HostDialogOpener::EditAnalysisParameters => {
+            let doc = app.session.document();
             let sid = parsed_target
-                .or_else(|| resolve_result_sheet_id(&doc))
+                .or_else(|| resolve_result_sheet_id(doc))
                 .ok_or_else(|| String::from("no result sheet available to edit analysis parameters"))?;
-            if !app.canvas_dialogs.open_edit_parameters(&doc, &sid) {
+            if !app.shell.canvas_dialogs.open_edit_parameters(doc, &sid) {
                 return Err(format!("result sheet `{sid}` not found"));
             }
             Ok(json!({ "dialog": "EditAnalysisParameters", "result_sheet_id": sid.as_str() }))
         }
         HostDialogOpener::ChangeDataAnalyzed => {
+            let doc = app.session.document();
             let sid = parsed_target
-                .or_else(|| resolve_result_sheet_id(&doc))
+                .or_else(|| resolve_result_sheet_id(doc))
                 .ok_or_else(|| String::from("no result sheet available to retarget analyzed data"))?;
-            if !app.canvas_dialogs.open_change_data_analyzed(&doc, &sid) {
+            if !app.shell.canvas_dialogs.open_change_data_analyzed(doc, &sid) {
                 return Err(format!("result sheet `{sid}` not found"));
             }
             Ok(json!({ "dialog": "ChangeDataAnalyzed", "result_sheet_id": sid.as_str() }))
         }
         HostDialogOpener::ApplyStyleFrom => {
+            let doc = app.session.document();
             let gid =
-                parsed_target.or_else(|| resolve_graph_sheet_id(&doc)).ok_or_else(|| String::from("no graph sheet available to copy style onto"))?;
-            if !app.canvas_dialogs.open_apply_style_from(&doc, &gid) {
+                parsed_target.or_else(|| resolve_graph_sheet_id(doc)).ok_or_else(|| String::from("no graph sheet available to copy style onto"))?;
+            if !app.shell.canvas_dialogs.open_apply_style_from(doc, &gid) {
                 return Err(format!("graph sheet `{gid}` not found"));
             }
             Ok(json!({ "dialog": "ApplyStyleFrom", "target_graph_id": gid.as_str() }))
         }
         HostDialogOpener::ApplyPipeline => {
-            let targets: Vec<SheetId> = parsed_target.or_else(|| resolve_data_sheet_id(&doc)).into_iter().collect();
-            if !app.canvas_dialogs.open_apply_pipeline_targets(&doc, &targets) {
+            let doc = app.session.document();
+            let targets: Vec<SheetId> = parsed_target.or_else(|| resolve_data_sheet_id(doc)).into_iter().collect();
+            if !app.shell.canvas_dialogs.open_apply_pipeline_targets(doc, &targets) {
                 return Err(String::from("no data sheet available to apply a pipeline onto"));
             }
             Ok(json!({
                 "dialog": "ApplyPipeline",
-                "target_sheet_ids": app.canvas_dialogs.apply_pipeline.target_sheet_ids.iter().map(SheetId::as_str).collect::<Vec<_>>()
+                "target_sheet_ids": app.shell.canvas_dialogs.apply_pipeline.target_sheet_ids.iter().map(SheetId::as_str).collect::<Vec<_>>()
             }))
         }
         HostDialogOpener::InfoNotesEditor => {
-            let iid = parsed_target.or_else(|| resolve_info_sheet_id(&doc)).ok_or_else(|| String::from("no info sheet available to edit notes"))?;
+            let doc = app.session.document();
+            let iid = parsed_target.or_else(|| resolve_info_sheet_id(doc)).ok_or_else(|| String::from("no info sheet available to edit notes"))?;
             let notes = doc.info_sheet(&iid).map_or_else(String::new, |i| i.notes_markdown.clone());
-            app.inline_editor.begin(InlineEditorTarget::InfoNotes { sheet_id: iid.clone() }, notes);
+            app.shell.inline_editor.begin(InlineEditorTarget::InfoNotes { sheet_id: iid.clone() }, notes);
             Ok(json!({ "editor": "InfoNotes", "sheet_id": iid.as_str() }))
         }
         HostDialogOpener::InfoConstantHookPicker => {
+            let doc = app.session.document();
             let iid = parsed_target
-                .or_else(|| resolve_info_sheet_id(&doc))
-                .or_else(|| resolve_any_sheet_id(&doc))
+                .or_else(|| resolve_info_sheet_id(doc))
+                .or_else(|| resolve_any_sheet_id(doc))
                 .ok_or_else(|| String::from("no info or target sheet available for constant picker"))?;
-            app.shell.canvas_dialogs.open_hook_picker_with_locale(&doc, &iid, None, &app.shell.locale_preset);
+            app.shell.canvas_dialogs.open_hook_picker_with_locale(doc, &iid, None, &app.shell.locale_preset);
             Ok(json!({ "dialog": "ConstantHookPicker", "target_sheet_id": iid.as_str() }))
         }
         HostDialogOpener::Checkpoints => {
-            app.canvas_dialogs.open_checkpoints(&doc);
+            let doc = app.session.document();
+            app.shell.canvas_dialogs.open_checkpoints(doc);
             Ok(json!({ "dialog": "Checkpoints", "count": doc.checkpoints.len() }))
         }
         HostDialogOpener::CommandPalette => {
@@ -563,8 +572,9 @@ pub fn open_host_dialog(app: &mut UiApp, opener: HostDialogOpener, target_sheet_
             Ok(json!({ "dialog": "Preferences" }))
         }
         HostDialogOpener::DeleteSheetConfirm => {
-            let sid =
-                parsed_target.or_else(|| doc.active_sheet_id.clone()).ok_or_else(|| String::from("no active sheet available for `sheet.delete`"))?;
+            let sid = parsed_target
+                .or_else(|| app.session.document().active_sheet_id.clone())
+                .ok_or_else(|| String::from("no active sheet available for `sheet.delete`"))?;
             let mut intents = crate::egui_shell::PendingUiIntents::default();
             intents.push(crate::egui_shell::UiIntent::RequestDeleteSheet { sheet_id: sid.clone() });
             intents.commit_if_settled(app, false).map_err(|err| err.to_string())?;

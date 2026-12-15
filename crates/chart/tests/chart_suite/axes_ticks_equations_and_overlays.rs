@@ -928,11 +928,11 @@ fn analyzable_data_chaining_across_mv_survival_contingency_pow_and_diagnostics()
     cont.row_titles = vec![String::from("FilteredPos"), String::from("FilteredNeg")];
     cont.data_sets[0].title = String::from("Placebo");
     cont.data_sets[1].title = String::from("Active");
-    cont.data_sets[0].cells = vec![vec![Cell::number(12.0)], vec![Cell::number(28.0)]];
-    cont.data_sets[1].cells = vec![vec![Cell::number(30.0)], vec![Cell::number(10.0)]];
+    cont.data_sets[0].cells = vec![vec![Cell::number(12.0)], vec![Cell::number(28.0)]].into();
+    cont.data_sets[1].cells = vec![vec![Cell::number(30.0)], vec![Cell::number(10.0)]].into();
     let mut pow = PartsOfWholeTable::new(1, 3).expect("pow");
     pow.slice_labels = vec![String::from("AlphaPart"), String::from("BetaPart"), String::from("GammaPart")];
-    pow.data_sets[0].cells = vec![vec![Cell::number(50.0)], vec![Cell::number(30.0)], vec![Cell::number(20.0)]];
+    pow.data_sets[0].cells = vec![vec![Cell::number(50.0)], vec![Cell::number(30.0)], vec![Cell::number(20.0)]].into();
 
     for (res_id, ds, needle) in [
         ("res-surv-tx", DataSheet::new("surv-tx-data", "Filtered OS", TableArchetype::Survival(surv)).expect("surv ds"), "FiltDrug"),

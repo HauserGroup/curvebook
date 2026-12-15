@@ -3,7 +3,6 @@ use crate::common::{all_points_finite, col_sheet, scene_texts, scene_texts as fi
 use crate::diagnostics_and_distributions::mv_encoding;
 use crate::scales_axes::{extract_y_tick_numbers, log10_axis};
 use curvebook_chart::{ChartScene, PathCmd, PointPt, ScenePrimitive, compile_graph};
-use curvebook_doc::result::ErrorCode;
 use curvebook_doc::{
     AdditionalTick, AnalysisKind, AnalysisSpec, AnnotationShapeKind, AreaFillSpec, AxisSegment, AxisThreshold, BracketLabelMode, BracketStyle,
     BreakOrnament, CartesianOrientation, CategoricalTickSource, Cell, ColumnDesignHint, ColumnTable, CompactLetterDisplaySpec, ConnectingLineStyle,
@@ -13,13 +12,12 @@ use curvebook_doc::{
     MultivariatePlotMode, NestedTable, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, PairwiseBracketSpec, PairwiseComparisonRecord,
     PairwiseDisplayMode, PointStyleOverride, ProjectDocument, RectPt, RectPt as DocRectPt, RegressionOverlaySpec, ReplicateLineMode,
     ReplicateOverlayStyle, ResultScalarEntry, ResultSheet, ResultStatus, SeriesOffsetSpec, SheetId, SubcolumnMode, SummaryMeasure, TableArchetype,
-    TickLabelFormat, VariableRole, WhiskerMethod, XColumnMode, XyTable,
+    TickLabelFormat, VariableRole, WhiskerMethod, XColumnMode, XyTable, result::ErrorCode,
 };
 use curvebook_fit::{HookContext, execute_analysis};
 use curvebook_math::{AxisScale, ConfidenceLevel, PValueFormat};
 use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8};
-use std::error::Error;
-use std::time::Instant;
+use std::{error::Error, time::Instant};
 
 fn legend_white_box_x_bounds(scene: &ChartScene) -> Option<(f64, f64)> {
     scene.primitives.iter().find_map(|p| match p {
@@ -50,16 +48,13 @@ fn assert_legend_outside_plot(scene: &ChartScene, min_gap_pt: f64, label: &str) 
 #[test]
 fn slice_0_xy_dose_response_replicates_and_4pl_overlay() {
     let mut doc = ProjectDocument::new("Slice 0 Assay").unwrap();
-
     // Paired InfoSheet with constant for template hook resolution
     let mut info = InfoSheet::new_preseeded("info-1", "Assay Info").unwrap();
     info.constants.push(InfoConstant::new("Compound", ConstantValue::Text(String::from("LC-401")), None).unwrap());
     doc.add_info_sheet(info).unwrap();
-
     // XY Table with RawReplicates(3), agonist concentration & 4PL Hill curve
     let concs = [1e-9, 1e-8, 1e-7, 1e-6, 1e-5, 1e-4];
     let true_y = |x: f64| -> f64 { 10.0 + (100.0 - 10.0) / (1.0 + (1e-6 / x).powf(1.0)) };
-
     let mut xy = XyTable::new(SubcolumnMode::RawReplicates(3), 1, concs.len()).unwrap();
     xy.x_title = String::from("Agonist (M)");
     xy.data_sets[0].title = String::from("Response (%)");
@@ -864,7 +859,7 @@ fn auto_legend_respects_parts_of_whole_horizontal_overlays_grouped_and_y2() {
     // 1. Parts-of-Whole: formatted "Name (XX.X%)" legend must fit outside-right at full font size.
     let mut pow = PartsOfWholeTable::new(1, 2).unwrap();
     pow.slice_labels = vec![String::from("Responder"), String::from("Non-responder")];
-    pow.data_sets[0].cells = vec![vec![Cell::number(65.0)], vec![Cell::number(35.0)]];
+    pow.data_sets[0].cells = vec![vec![Cell::number(65.0)], vec![Cell::number(35.0)]].into();
     let ds_pow = DataSheet::new("ds-pow", "Response", TableArchetype::PartsOfWhole(pow)).unwrap();
     doc.add_data_sheet(ds_pow.clone()).unwrap();
     let mut g_pow = GraphSheet::new_uninitialized_for_data("g-pow", &ds_pow).unwrap();
@@ -2006,7 +2001,8 @@ fn xy_offsets_bars_hide_raw_and_spaghetti_trajectories() {
         vec![Cell::number(18.0), Cell::empty()],
         vec![Cell::number(22.0), Cell::number(28.0)],
         vec![Cell::number(26.0), Cell::number(31.0)],
-    ];
+    ]
+    .into();
     let ds_sp = DataSheet::new(SheetId::new("xy-sp"), "Spaghetti", TableArchetype::Xy(sp2)).expect("ds sp");
     let mut doc_sp = ProjectDocument::default();
     doc_sp.add_data_sheet(ds_sp.clone()).expect("add");
@@ -2350,12 +2346,13 @@ fn sec09_02_categorical_summary_geom_mean_capless_log_clamp_before_after_and_ove
 fn xy_hidden_point_override_omits_marker_error_bars_and_line_vertex() -> TestResult {
     // 1. Pre-summarized XY series with markers, connecting line, Y error bars + caps, and upstream regression.
     let mut xy = XyTable::new(SubcolumnMode::MeanSdN, 1, 3)?;
-    xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)]];
+    xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)]].into();
     xy.data_sets[0].cells = vec![
         vec![Cell::number(10.0), Cell::number(2.0), Cell::number(3.0)],
         vec![Cell::number(30.0), Cell::number(4.0), Cell::number(3.0)],
         vec![Cell::number(50.0), Cell::number(3.0), Cell::number(3.0)],
-    ];
+    ]
+    .into();
     let ds = DataSheet::new("xy-hide-ds", "XY Hide", TableArchetype::Xy(xy))?;
 
     let mut reg_spec = AnalysisSpec::new("res-hide-reg", "xy-hide-ds", AnalysisKind::LinearRegression(LinearRegressionSpec::default()))?;
@@ -2492,12 +2489,13 @@ fn xy_hidden_point_override_omits_marker_error_bars_and_line_vertex() -> TestRes
 
     // 2. Spaghetti replicate trajectory: hiding (row=1, subcol=0) omits vertex & breaks only subcol=0's trajectory.
     let mut xy_rep = XyTable::new(SubcolumnMode::RawReplicates(2), 1, 3)?;
-    xy_rep.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)]];
+    xy_rep.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)]].into();
     xy_rep.data_sets[0].cells = vec![
         vec![Cell::number(10.0), Cell::number(20.0)],
         vec![Cell::number(25.0), Cell::number(35.0)],
         vec![Cell::number(40.0), Cell::number(50.0)],
-    ];
+    ]
+    .into();
     let ds_rep = DataSheet::new("xy-spag-ds", "XY Spag", TableArchetype::Xy(xy_rep))?;
     let spag_line_color = Rgba8::rgb(130, 50, 170);
     let mut gs_spag = GraphSheet::new_uninitialized_for_data("g-xy-spag", &ds_rep)?;

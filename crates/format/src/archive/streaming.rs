@@ -1,6 +1,9 @@
 //! Bounded JSON DOM parsing and streaming `ProjectDocument` deserialization
 //! for large archives and legacy schema migrations.
 
+#[path = "streaming_dom.rs"]
+mod dom_budget;
+
 use std::collections::{HashMap, HashSet};
 
 use curvebook_doc::{
@@ -11,18 +14,16 @@ use curvebook_doc::{
     ResultSheet, ResultStatus, ResultTab, SheetId, SheetOrigin, SourceCellId, TableArchetype, ValidationMode, validate_project_cells,
     validate_title_with_mode,
 };
-use curvebook_math::SafeClamp;
 
 use crate::error::FormatError;
 
+pub(crate) use self::dom_budget::{BoundedJsonOutcome, parse_bounded_json_outcome};
+use self::dom_budget::{BoundedValueSeed, BoundedValueVisitor, JsonDomBudget};
 use super::io::clamp_peek_schema_version;
 use super::migration::{migrate_document_json, migrate_v8_streamed_data_sheets};
-use super::validation::{MAX_CHECKPOINTS_PER_PROJECT, validate_project_document_inner, validate_project_document_inner_with_mode};
+use super::validation::{MAX_CHECKPOINTS_PER_PROJECT, validate_post_parse_document};
 use super::{ASSETS_DIR, AssetManifestEntry};
 
-const MAX_MIGRATION_JSON_NODES: usize = 1_000_000;
-const MIN_MIGRATION_JSON_BYTES: usize = 1_048_576;
-const MAX_MIGRATION_JSON_BYTES: usize = 64 * 1024 * 1024;
 /// Cumulative JSON sequence elements permitted across an entire streamed `ProjectDocument`.
 ///
 /// Paired with the per-tab cell ceiling ([`MAX_RESULT_TAB_CELLS`], 4M cells per `ResultTab`),
@@ -38,135 +39,59 @@ pub(super) struct DocumentSchemaPeek {
     pub(super) schema_version: Option<u64>,
 }
 
-struct JsonDomBudget {
-    remaining_nodes: usize,
-    remaining_bytes: usize,
-    budget_exceeded: bool,
-}
-
-impl JsonDomBudget {
-    fn charge(&mut self, nodes: usize, bytes: usize) -> Result<(), String> {
-        if nodes > self.remaining_nodes {
-            self.budget_exceeded = true;
-            return Err(format!("JSON DOM node count exceeds migration limit {MAX_MIGRATION_JSON_NODES}"));
+/// Fast bounded prefix scan for `"schema_version": <uint>` as the first key of a JSON object
+/// (`CB-1195`). Returns `None` if not found within the leading 512 bytes so callers fall back to
+/// full `DocumentSchemaPeek` parsing.
+pub(super) fn peek_schema_version_prefix(bytes: &[u8]) -> Option<u32> {
+    let slice = bytes.get(..bytes.len().min(512))?;
+    let mut i = 0_usize;
+    if slice.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        i = 3;
+    }
+    let skip_ws = |idx: &mut usize| {
+        while let Some(&b) = slice.get(*idx) {
+            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+                *idx += 1;
+            } else {
+                break;
+            }
         }
-        if bytes > self.remaining_bytes {
-            self.budget_exceeded = true;
-            return Err(String::from("JSON DOM allocation exceeds migration memory budget"));
-        }
-        self.remaining_nodes -= nodes;
-        self.remaining_bytes -= bytes;
-        Ok(())
+    };
+    skip_ws(&mut i);
+    if slice.get(i).copied() != Some(b'{') {
+        return None;
     }
-}
-
-pub(crate) enum BoundedJsonOutcome {
-    Value(serde_json::Value),
-    BudgetExceeded(FormatError),
-    SyntaxOrType(FormatError),
-}
-
-struct BoundedValueSeed<'a>(&'a mut JsonDomBudget);
-
-impl<'de> serde::de::DeserializeSeed<'de> for BoundedValueSeed<'_> {
-    type Value = serde_json::Value;
-
-    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        deserializer.deserialize_any(BoundedValueVisitor(self.0))
+    i += 1;
+    skip_ws(&mut i);
+    const KEY: &[u8] = b"\"schema_version\"";
+    if !slice.get(i..)?.starts_with(KEY) {
+        return None;
     }
-}
-
-struct BoundedValueVisitor<'a>(&'a mut JsonDomBudget);
-
-impl<'de> serde::de::Visitor<'de> for BoundedValueVisitor<'_> {
-    type Value = serde_json::Value;
-
-    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("any valid bounded JSON value")
+    i += KEY.len();
+    skip_ws(&mut i);
+    if slice.get(i).copied() != Some(b':') {
+        return None;
     }
-
-    fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
-        self.0.charge(1, std::mem::size_of::<serde_json::Value>()).map_err(serde::de::Error::custom)?;
-        Ok(serde_json::Value::Bool(v))
-    }
-
-    fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
-        self.0.charge(1, std::mem::size_of::<serde_json::Value>()).map_err(serde::de::Error::custom)?;
-        Ok(serde_json::Value::from(v))
-    }
-
-    fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
-        self.0.charge(1, std::mem::size_of::<serde_json::Value>()).map_err(serde::de::Error::custom)?;
-        Ok(serde_json::Value::from(v))
-    }
-
-    fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Self::Value, E> {
-        self.0.charge(1, std::mem::size_of::<serde_json::Value>()).map_err(serde::de::Error::custom)?;
-        serde_json::Number::from_f64(v).map(serde_json::Value::Number).ok_or_else(|| serde::de::Error::custom("non-finite JSON number"))
-    }
-
-    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
-        self.0.charge(1, std::mem::size_of::<serde_json::Value>().saturating_add(v.len())).map_err(serde::de::Error::custom)?;
-        Ok(serde_json::Value::String(v.to_owned()))
-    }
-
-    fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
-        self.0.charge(1, std::mem::size_of::<serde_json::Value>().saturating_add(v.len())).map_err(serde::de::Error::custom)?;
-        Ok(serde_json::Value::String(v))
-    }
-
-    fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-        self.0.charge(1, std::mem::size_of::<serde_json::Value>()).map_err(serde::de::Error::custom)?;
-        Ok(serde_json::Value::Null)
-    }
-
-    fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-        self.0.charge(1, std::mem::size_of::<serde_json::Value>()).map_err(serde::de::Error::custom)?;
-        Ok(serde_json::Value::Null)
-    }
-
-    fn visit_some<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        serde::de::DeserializeSeed::deserialize(BoundedValueSeed(self.0), deserializer)
-    }
-
-    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        self.0.charge(1, std::mem::size_of::<serde_json::Value>()).map_err(serde::de::Error::custom)?;
-        let mut vec = Vec::new();
-        while let Some(elem) = seq.next_element_seed(BoundedValueSeed(self.0))? {
-            vec.push(elem);
-        }
-        Ok(serde_json::Value::Array(vec))
-    }
-
-    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        self.0.charge(1, std::mem::size_of::<serde_json::Value>()).map_err(serde::de::Error::custom)?;
-        let mut obj = serde_json::Map::new();
-        while let Some(key) = map.next_key::<String>()? {
-            self.0.charge(0, key.len().saturating_add(64)).map_err(serde::de::Error::custom)?;
-            let val = map.next_value_seed(BoundedValueSeed(self.0))?;
-            obj.insert(key, val);
-        }
-        Ok(serde_json::Value::Object(obj))
-    }
-}
-
-pub(crate) fn parse_bounded_json_outcome(doc_bytes: &[u8]) -> BoundedJsonOutcome {
-    let max_bytes = doc_bytes.len().saturating_mul(6).clamp_or_lo(MIN_MIGRATION_JSON_BYTES, MAX_MIGRATION_JSON_BYTES);
-    let mut budget = JsonDomBudget { remaining_nodes: MAX_MIGRATION_JSON_NODES, remaining_bytes: max_bytes, budget_exceeded: false };
-    let mut de = serde_json::Deserializer::from_slice(doc_bytes);
-    match serde::de::DeserializeSeed::deserialize(BoundedValueSeed(&mut budget), &mut de) {
-        Ok(val) => match de.end() {
-            Ok(()) => BoundedJsonOutcome::Value(val),
-            Err(err) => BoundedJsonOutcome::SyntaxOrType(FormatError::from(err)),
-        },
-        Err(err) => {
-            let formatted = FormatError::from(err);
-            if budget.budget_exceeded { BoundedJsonOutcome::BudgetExceeded(formatted) } else { BoundedJsonOutcome::SyntaxOrType(formatted) }
+    i += 1;
+    skip_ws(&mut i);
+    let num_start = i;
+    while let Some(&b) = slice.get(i) {
+        if b.is_ascii_digit() {
+            i += 1;
+        } else {
+            break;
         }
     }
+    if i == num_start {
+        return None;
+    }
+    let digits = std::str::from_utf8(slice.get(num_start..i)?).ok()?;
+    let next = slice.get(i).copied()?;
+    if !matches!(next, b',' | b'}' | b' ' | b'\t' | b'\r' | b'\n') {
+        return None;
+    }
+    let raw = digits.parse::<u64>().ok().unwrap_or(u64::MAX);
+    Some(clamp_peek_schema_version(raw))
 }
 
 #[derive(Default)]
@@ -215,9 +140,8 @@ struct StreamedDocContext {
 
 impl StreamedDocContext {
     fn new(doc_bytes_len: usize, mode: ValidationMode) -> Self {
-        let max_bytes = doc_bytes_len.saturating_mul(6).clamp_or_lo(MIN_MIGRATION_JSON_BYTES, MAX_MIGRATION_JSON_BYTES);
         Self {
-            dom_budget: JsonDomBudget { remaining_nodes: MAX_MIGRATION_JSON_NODES, remaining_bytes: max_bytes, budget_exceeded: false },
+            dom_budget: JsonDomBudget::for_doc_len(doc_bytes_len),
             seq_budget_exceeded: false,
             saw_data_sheets_key: false,
             used_project_cells: 0,
@@ -1355,16 +1279,16 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentResultSheetSeed<'_> {
                     status: status.ok_or_else(|| serde::de::Error::missing_field("status"))?,
                     provenance: provenance.unwrap_or_default(),
                     analyzable_data: analyzable_data.unwrap_or(None),
-                    tabs: tabs.ok_or_else(|| serde::de::Error::missing_field("tabs"))?,
+                    tabs: tabs.ok_or_else(|| serde::de::Error::missing_field("tabs"))?.into(),
                     scalars: scalars.ok_or_else(|| serde::de::Error::missing_field("scalars"))?,
                     pairwise_comparisons: pairwise_comparisons.ok_or_else(|| serde::de::Error::missing_field("pairwise_comparisons"))?,
-                    fitted_curves: fitted_curves.ok_or_else(|| serde::de::Error::missing_field("fitted_curves"))?,
+                    fitted_curves: fitted_curves.ok_or_else(|| serde::de::Error::missing_field("fitted_curves"))?.into(),
                     eliminated_outliers: eliminated_outliers.unwrap_or_default(),
                     checklist: checklist.ok_or_else(|| serde::de::Error::missing_field("checklist"))?,
                     cell_details: cell_details.unwrap_or_default(),
                     observation_accounting: observation_accounting.unwrap_or(None),
                     p_value_method: p_value_method.unwrap_or(None),
-                    bootstrap_distributions: bootstrap_distributions.unwrap_or_default(),
+                    bootstrap_distributions: bootstrap_distributions.unwrap_or_default().into(),
                     floating_notes: floating_notes.ok_or_else(|| serde::de::Error::missing_field("floating_notes"))?,
                     color_tag: color_tag.unwrap_or(None),
                     origin: origin.unwrap_or(None),
@@ -1465,7 +1389,16 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentDocumentSeed<'_> {
 
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
-                        "schema_version" => schema_version = Some(map.next_value()?),
+                        "schema_version" => {
+                            let raw: u64 = map.next_value()?;
+                            let v = clamp_peek_schema_version(raw);
+                            if v > CURRENT_SCHEMA_VERSION {
+                                return Err(serde::de::Error::custom(format!(
+                                    "unsupported schema_version {v} (max supported {CURRENT_SCHEMA_VERSION})"
+                                )));
+                            }
+                            schema_version = Some(v);
+                        }
                         "title" => title = Some(map.next_value()?),
                         "data_sheets" => {
                             self.0.saw_data_sheets_key = true;
@@ -1654,16 +1587,16 @@ fn finalize_migrated_document_with_mode(
     for (rs, parts) in doc.result_sheets.iter_mut().zip(heavy.result_heavy_parts) {
         rs.analyzable_data = parts.analyzable_data;
         if parts.has_tabs {
-            rs.tabs = parts.tabs;
+            rs.tabs = parts.tabs.into();
         }
         if parts.has_fitted_curves {
-            rs.fitted_curves = parts.fitted_curves;
+            rs.fitted_curves = parts.fitted_curves.into();
         }
         if parts.has_eliminated_outliers {
             rs.eliminated_outliers = parts.eliminated_outliers;
         }
         if parts.has_bootstrap_distributions {
-            rs.bootstrap_distributions = parts.bootstrap_distributions;
+            rs.bootstrap_distributions = parts.bootstrap_distributions.into();
         }
         rs.validate_with_mode(mode, warnings)?;
     }
@@ -1709,16 +1642,21 @@ pub(super) fn parse_and_migrate_document_with_mode(
     doc_bytes: &[u8],
     manifest_schema_version: u32,
     mode: ValidationMode,
-) -> Result<(ProjectDocument, Vec<String>), FormatError> {
+) -> Result<(ProjectDocument, Vec<String>, bool), FormatError> {
     let mut warnings = Vec::new();
-    let peek: DocumentSchemaPeek = serde_json::from_slice(doc_bytes).map_err(|err| FormatError::json_context(super::DOCUMENT_PATH, &err))?;
-    let doc_version = peek.schema_version.map(clamp_peek_schema_version).unwrap_or(manifest_schema_version);
+    let prefix_version = peek_schema_version_prefix(doc_bytes);
+    let (doc_version, has_explicit_version) = if let Some(v) = prefix_version {
+        (v, true)
+    } else {
+        let peek: DocumentSchemaPeek = serde_json::from_slice(doc_bytes).map_err(|err| FormatError::json_context(super::DOCUMENT_PATH, &err))?;
+        (peek.schema_version.map(clamp_peek_schema_version).unwrap_or(manifest_schema_version), peek.schema_version.is_some())
+    };
     if doc_version > CURRENT_SCHEMA_VERSION {
         return Err(FormatError::UnsupportedSchemaVersion { version: doc_version, max_supported: CURRENT_SCHEMA_VERSION });
     }
-    if doc_version == CURRENT_SCHEMA_VERSION && peek.schema_version.is_some() {
+    if doc_version == CURRENT_SCHEMA_VERSION && has_explicit_version {
         let doc = parse_current_document(doc_bytes, mode, &mut warnings)?;
-        Ok((doc, warnings))
+        Ok((doc, warnings, true))
     } else {
         let streamed = match parse_streamed_document_outcome_with_mode(doc_bytes, mode) {
             StreamedDocumentOutcome::Parsed(doc) => *doc,
@@ -1736,7 +1674,7 @@ pub(super) fn parse_and_migrate_document_with_mode(
         }
         let migrated_value = migrate_document_json(streamed.meta_doc, doc_version)?;
         let doc = finalize_and_migrate_streamed_document(migrated_value, streamed.heavy, doc_version, mode, &mut warnings)?;
-        Ok((doc, warnings))
+        Ok((doc, warnings, false))
     }
 }
 
@@ -1791,12 +1729,7 @@ pub(super) fn decode_and_validate_document_inner(
     validate_checkpoint_entries: bool,
     mode: ValidationMode,
 ) -> Result<(ProjectDocument, Vec<String>), FormatError> {
-    let (mut doc, mut warnings) = parse_and_migrate_document_with_mode(doc_bytes, manifest_schema_version, mode)?;
-    if mode == ValidationMode::Normalize {
-        validate_project_document_inner_with_mode(&mut doc, validate_checkpoint_entries, mode, &mut warnings)?;
-    } else {
-        warnings.extend(doc.clear_dangling_selection_ids());
-        validate_project_document_inner(&doc, validate_checkpoint_entries, true)?;
-    }
+    let (mut doc, mut warnings, sheets_already_validated) = parse_and_migrate_document_with_mode(doc_bytes, manifest_schema_version, mode)?;
+    validate_post_parse_document(&mut doc, validate_checkpoint_entries, sheets_already_validated, mode, &mut warnings)?;
     Ok((doc, warnings))
 }

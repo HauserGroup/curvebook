@@ -1456,7 +1456,7 @@ mod tests {
     #[test]
     fn column_point_overrides_restyle_and_hide_individual_points() {
         let mut table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 3).expect("column table");
-        table.data_sets[0].cells = vec![vec![Cell::number(4.0)], vec![Cell::number(7.0)], vec![Cell::number(11.0)]];
+        table.data_sets[0].cells = vec![vec![Cell::number(4.0)], vec![Cell::number(7.0)], vec![Cell::number(11.0)]].into();
         let ds = DataSheet::new(SheetId::new("col_1"), "Samples", TableArchetype::Column(table)).expect("data sheet");
         let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g_1"), &ds).expect("graph sheet");
         gs.spec.series[0].gdo = GraphicalDataObject::AlignedDotPlot {
@@ -1494,9 +1494,9 @@ mod tests {
         let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(1), 2, 2).expect("grouped");
         g.row_titles = vec![String::from("Day 1"), String::from("Day 2")];
         g.data_sets[0].title = String::from("Drug A");
-        g.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)]];
+        g.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)]].into();
         g.data_sets[1].title = String::from("Drug B");
-        g.data_sets[1].cells = vec![vec![Cell::number(15.0)], vec![Cell::number(25.0)]];
+        g.data_sets[1].cells = vec![vec![Cell::number(15.0)], vec![Cell::number(25.0)]].into();
         let ds = DataSheet::new(SheetId::new("grp_1"), "Grouped", TableArchetype::Grouped(g)).expect("sheet");
         let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g_1"), &ds).expect("graph");
         gs.spec.grouped_arrangement = GroupedArrangement::Stacked;
@@ -1551,9 +1551,9 @@ mod tests {
         g.row_titles = vec![String::from("Baseline")];
         // Series 0 is shorter (10.0) than Series 1 (30.0); in Superimposed order Series 1 renders BEFORE Series 0 so Series 0 is in front.
         g.data_sets[0].title = String::from("Short");
-        g.data_sets[0].cells = vec![vec![Cell::number(10.0)]];
+        g.data_sets[0].cells = vec![vec![Cell::number(10.0)]].into();
         g.data_sets[1].title = String::from("Tall");
-        g.data_sets[1].cells = vec![vec![Cell::number(30.0)]];
+        g.data_sets[1].cells = vec![vec![Cell::number(30.0)]].into();
         let ds = DataSheet::new(SheetId::new("grp_sup"), "Superimposed", TableArchetype::Grouped(g)).expect("sheet");
         let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g_sup"), &ds).expect("graph");
         gs.spec.grouped_arrangement = GroupedArrangement::Superimposed;
@@ -1606,7 +1606,7 @@ mod tests {
         table.data_sets[2].title = String::from("High");
         for (c, base) in [(0, 10.0), (1, 14.0), (2, 22.0)] {
             table.data_sets[c].cells =
-                vec![vec![Cell::number(base - 1.0)], vec![Cell::number(base)], vec![Cell::number(base + 1.0)], vec![Cell::number(base)]];
+                vec![vec![Cell::number(base - 1.0)], vec![Cell::number(base)], vec![Cell::number(base + 1.0)], vec![Cell::number(base)]].into();
         }
         let ds = DataSheet::new(SheetId::new("col_cld"), "Treatment", TableArchetype::Column(table)).expect("ds");
 
@@ -1734,9 +1734,9 @@ mod tests {
         let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(1), 2, 1).expect("grouped");
         g.row_titles = vec![String::from("Day 1")];
         g.data_sets[0].title = String::from("Drug A");
-        g.data_sets[0].cells = vec![vec![Cell::number(10.0)]];
+        g.data_sets[0].cells = vec![vec![Cell::number(10.0)]].into();
         g.data_sets[1].title = String::from("Drug B");
-        g.data_sets[1].cells = vec![vec![Cell::number(20.0)]];
+        g.data_sets[1].cells = vec![vec![Cell::number(20.0)]].into();
         let ds = DataSheet::new(SheetId::new("grp_cld"), "Grouped", TableArchetype::Grouped(g)).expect("ds");
         let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g_grp"), &ds).expect("gs");
         gs.spec.grouped_arrangement = GroupedArrangement::Stacked;
@@ -1820,11 +1820,11 @@ mod tests {
         // while explicit legend_label overrides and out-of-bounds indices fall back to "Group N".
         let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 2).expect("column table");
         col.data_sets[0].title = String::from("Vehicle");
-        col.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(12.0)]];
+        col.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(12.0)]].into();
         col.data_sets[1].title = String::from("Drug X");
-        col.data_sets[1].cells = vec![vec![Cell::number(18.0)], vec![Cell::number(20.0)]];
+        col.data_sets[1].cells = vec![vec![Cell::number(18.0)], vec![Cell::number(20.0)]].into();
         col.data_sets[2].title = String::from("Drug Y");
-        col.data_sets[2].cells = vec![vec![Cell::number(25.0)], vec![Cell::number(27.0)]];
+        col.data_sets[2].cells = vec![vec![Cell::number(25.0)], vec![Cell::number(27.0)]].into();
         let col_ds = DataSheet::new(SheetId::new("col_leg"), "Column", TableArchetype::Column(col)).expect("col ds");
         let mut col_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g_col_leg"), &col_ds).expect("col gs");
         col_gs.spec.legend.visible = true;
@@ -1924,9 +1924,9 @@ mod tests {
         // 1. Column BarWithReplicates (vertical & horizontal) with replicate beeswarm dots.
         let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).expect("column table");
         col.data_sets[0].title = String::from("Ctrl");
-        col.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(10.0)], vec![Cell::number(10.5)], vec![Cell::number(11.0)]];
+        col.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(10.0)], vec![Cell::number(10.5)], vec![Cell::number(11.0)]].into();
         col.data_sets[1].title = String::from("Drug");
-        col.data_sets[1].cells = vec![vec![Cell::number(20.0)], vec![Cell::number(21.0)], vec![Cell::number(19.0)], vec![Cell::number(22.0)]];
+        col.data_sets[1].cells = vec![vec![Cell::number(20.0)], vec![Cell::number(21.0)], vec![Cell::number(19.0)], vec![Cell::number(22.0)]].into();
         let col_ds = DataSheet::new(SheetId::new("col_bw"), "Column BW", TableArchetype::Column(col)).expect("col ds");
         let mut col_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g_col_bw"), &col_ds).expect("col gs");
         for (idx, fill_color) in [(0, c0), (1, c1)] {
@@ -1972,9 +1972,9 @@ mod tests {
         let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(1), 2, 2).expect("grouped");
         grp.row_titles = vec![String::from("R1"), String::from("R2")];
         grp.data_sets[0].title = String::from("A");
-        grp.data_sets[0].cells = vec![vec![Cell::number(12.0)], vec![Cell::number(18.0)]];
+        grp.data_sets[0].cells = vec![vec![Cell::number(12.0)], vec![Cell::number(18.0)]].into();
         grp.data_sets[1].title = String::from("B");
-        grp.data_sets[1].cells = vec![vec![Cell::number(15.0)], vec![Cell::number(22.0)]];
+        grp.data_sets[1].cells = vec![vec![Cell::number(15.0)], vec![Cell::number(22.0)]].into();
         let grp_ds = DataSheet::new(SheetId::new("grp_bw"), "Grouped BW", TableArchetype::Grouped(grp)).expect("grp ds");
         let mut grp_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g_grp_bw"), &grp_ds).expect("grp gs");
         grp_gs.spec.grouped_arrangement = GroupedArrangement::Interleaved;

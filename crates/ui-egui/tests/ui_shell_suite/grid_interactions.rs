@@ -1544,7 +1544,8 @@ fn aud_07_08_10_import_paste_wizard_hardening_and_transform_modals() -> TestRes 
     rs.tabs = vec![
         make_result_tab("t0", "T0", ResultTabKind::MainSummary, &["A"], &["R"], vec![vec![c0]]),
         make_result_tab("t1", "T1", ResultTabKind::MainSummary, &["CI"], &["P"], vec![vec![c1]]),
-    ];
+    ]
+    .into();
     doc.result_sheets.push(rs);
     doc.active_sheet_id = Some(SheetId::new("big-col"));
     let mut app = app_from(doc);
@@ -2966,7 +2967,6 @@ fn cutting_and_pasting_an_x_cell_preserves_its_exclusion() -> TestRes {
     commit_single(&mut app, UiIntent::GridCutSelection);
     assert_eq!(app.interaction.last_clipboard_text.as_deref(), Some("12,5*"));
     assert!(app.document().data_sheet(&sheet_id).and_then(|sheet| sheet.x_or_time_cell(0, 0)).is_some_and(Cell::is_empty));
-
     app.grid.select_x_cell_for_sheet(&sheet_id, 1, 0);
     commit_single(&mut app, UiIntent::GridPasteFromClipboard { start_coord: None });
     let moved = app.document().data_sheet(&sheet_id).and_then(|sheet| sheet.x_or_time_cell(1, 0)).ok_or("pasted X cell")?;
@@ -3153,7 +3153,8 @@ fn fa_sec15_13_results_copy_bound_tab() -> TestRes {
                 vec![ResultCell::Text("beta".into()), ResultCell::Text("42".into())],
             ],
         ),
-    ];
+    ]
+    .into();
     doc.add_result_sheet(rs).map_err(err_s)?;
     let mut app = app_from(doc);
     app.canvas_dialogs.result_view.active_tab_index = 0;
@@ -3647,7 +3648,6 @@ fn cb125_cb126_period_no_tab_paste_delimiter_and_typed_vs_pasted_locale_parity()
         let preset = app.locale_preset.clone();
         let is_comma = preset.decimal_separator == ',';
         assert_eq!(preset.thousands_separator, is_comma.then_some('.'), "locale {loc} thousands_separator");
-
         let expected_cells: Vec<(&str, Cell)> = if is_comma {
             vec![
                 ("100.000", Cell::number(100_000.0)),

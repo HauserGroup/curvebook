@@ -807,7 +807,6 @@ fn quick_stats_50k_cells_under_half_ms_and_cached_steady_frames() -> TestRes {
 
     let mut cache = QuickStatsCache::default();
     let stats = compute_cached_quick_stats(&app, &mut cache).clone();
-
     assert_eq!((stats.n, stats.truncated_at_cap, cache.recompute_count), (QUICK_STATS_CELL_CAP, false, 1));
     let (mean, median, range, sd, sem) =
         (stats.mean.ok_or("mean")?, stats.median.ok_or("median")?, stats.range.ok_or("range")?, stats.sd.ok_or("sd")?, stats.sem.ok_or("sem")?);
@@ -1223,8 +1222,8 @@ fn mv_formula_studio_function_reference_unlink_and_undo_human_path() -> TestRes 
     let mut app = open_app(
         ShellFixture::new("Formula Studio R23.1 Human Path")
             .with_multiple_variables("mv-r23", "Formula Studio", &[("Dose", VariableRole::Continuous), ("Tag", VariableRole::Categorical)], 3, |mv| {
-                mv.variables[0].cells = vec![Cell::number(3.0), Cell::number(4.0), Cell::number(5.0)];
-                mv.variables[1].cells = vec![Cell::text("Alpha"), Cell::empty(), Cell::text("Beta")];
+                mv.variables[0].cells = vec![Cell::number(3.0), Cell::number(4.0), Cell::number(5.0)].into();
+                mv.variables[1].cells = vec![Cell::text("Alpha"), Cell::empty(), Cell::text("Beta")].into();
             })
             .with_active_sheet("mv-r23"),
         true,
@@ -4290,7 +4289,8 @@ fn sparse_results_copy_keeps_tsv_holes_and_blocks_live_paste() -> TestRes {
                     &["A", "B"],
                     &["First", "Second"],
                     vec![vec![cell("A1"), cell("B1")], vec![cell("A2"), cell("B2")]],
-                )];
+                )]
+                .into();
             })
             .with_graph("graph", "Graph", "data", None, false)
             .with_layout("layout", "Layout", LayoutSpec::default())

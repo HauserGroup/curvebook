@@ -10,15 +10,17 @@ use curvebook_doc::{
 };
 use curvebook_math::sum;
 
-use super::prune::{dataset_row_active_scalar, dataset_row_has_active, try_retain_rows};
+use super::prune::{clone_sheet_subset_rows, dataset_row_active_scalar, dataset_row_has_active, subset_archetype_rows, try_retain_rows};
 use super::{TransformContext, TransformOutput, build_summary_tab};
 use crate::error::TransformError;
 use crate::formula::{DependencyTarget, Expr, FormulaValue, TableEvalContext, eval_column_expr, extract_dependencies, parse_formula};
 use crate::mv_pivot::{
-    GroupedSubcolAlign, MvPivotOptions, MvPivotPlan, MvPivotShapePreview, execute_legacy_subject_pivot, execute_mv_pivot, mv_pivot_plan_bound_cols,
-    preview_mv_pivot, resolve_mv_pivot_plan,
+    CoordFilter, GroupedSubcolAlign, MvPivotOptions, MvPivotPlan, MvPivotShapePreview, execute_legacy_subject_pivot, execute_mv_pivot_filtered,
+    mv_pivot_plan_bound_cols, preview_mv_pivot, resolve_mv_pivot_plan,
 };
-use crate::sheet_helpers::{HasCellCoord, bounded_prefixed_title, remap_rows, remap_selected_column_coords, remap_via_coord_map};
+use crate::sheet_helpers::{
+    HasCellCoord, bounded_prefixed_title, collect_tracked_source_coords, remap_rows, remap_selected_column_coords, remap_via_coord_map,
+};
 
 /// Subset selection rule for [`execute_select`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -103,11 +105,16 @@ pub fn execute_select_and_rearrange(
 
     if options.roles.as_ref().is_some_and(|roles| !roles.is_empty()) {
         let plan = prepare_explicit_mv_pivot(&mut working, target_archetype, options, rules)?;
+        let tracked = collect_tracked_source_coords(&working.exclusion_notes, &working.plate_well_origins);
         let TableArchetype::MultipleVariables(mv_filtered) = &working.archetype else {
             return Err(TransformError::IncompatibleTable { operation: "Extract & Rearrange", kind: working.kind() });
         };
-        let pivot_out =
-            execute_mv_pivot(mv_filtered, plan, &MvPivotOptions { include_variable_name_prefixes: options.include_variable_name_prefixes })?;
+        let pivot_out = execute_mv_pivot_filtered(
+            mv_filtered,
+            plan,
+            &MvPivotOptions { include_variable_name_prefixes: options.include_variable_name_prefixes },
+            CoordFilter::Only(&tracked),
+        )?;
         let remapped_notes = remap_via_coord_map(&working.exclusion_notes, &pivot_out.coord_map);
         let remapped_origins = remap_via_coord_map(&working.plate_well_origins, &pivot_out.coord_map);
         return finalize_select_output(
@@ -127,8 +134,11 @@ pub fn execute_select_and_rearrange(
     let custom_row_titles = options.row_title_column.map(|c| extract_column_labels(&working.archetype, c));
     let subject_row_titles = options.subject_column.map(|c| extract_column_labels(&working.archetype, c));
     let mut warnings = Vec::new();
+    let tracked = collect_tracked_source_coords(&working.exclusion_notes, &working.plate_well_origins);
 
-    if let Some((projected, coord_map)) = try_mv_specialized_rearrange(&working.archetype, &output_cols, target_archetype, options, &mut warnings)? {
+    if let Some((projected, coord_map)) =
+        try_mv_specialized_rearrange(&working.archetype, &output_cols, target_archetype, options, CoordFilter::Only(&tracked), &mut warnings)?
+    {
         let remapped_notes = remap_via_coord_map(&working.exclusion_notes, &coord_map);
         let remapped_origins = remap_via_coord_map(&working.plate_well_origins, &coord_map);
         return finalize_select_output(
@@ -217,11 +227,10 @@ fn prepare_select_input(
 
     let predicate_needs_derived = predicate_depends_on_derived(&effective_rules, &source.archetype, &parsed_derived);
 
-    let mut working = source.clone();
     let mut output_cols = base_selected_cols.clone();
     let kept_indices: Vec<usize>;
-
-    if predicate_needs_derived {
+    let working = if predicate_needs_derived {
+        let mut working = source.clone();
         for (title, expr) in &parsed_derived {
             let col_idx = apply_derived_column(&mut working, title, expr, ctx.primary_info_sheet())?;
             working.plate_well_origins.retain(|o| o.coord.col != col_idx);
@@ -239,17 +248,15 @@ fn prepare_select_input(
         working.prune_stale_exclusion_notes();
         working.plate_well_origins = remap_rows(&working.plate_well_origins, &kept_indices);
         working.prune_stale_plate_well_origins();
+        working
     } else {
         let mut keep_mask = vec![true; row_count];
         for rule in &effective_rules {
             apply_select_rule(source, rule, &base_selected_cols, &mut keep_mask, ctx)?;
         }
         kept_indices = keep_mask.iter().enumerate().filter_map(|(r, &k)| k.then_some(r)).collect();
-        try_retain_rows(&mut working.archetype, &kept_indices)?;
-        working.exclusion_notes = remap_rows(&working.exclusion_notes, &kept_indices);
+        let mut working = clone_sheet_subset_rows(source, source.id.clone(), source.title.clone(), &kept_indices)?;
         working.prune_stale_exclusion_notes();
-        working.plate_well_origins = remap_rows(&working.plate_well_origins, &kept_indices);
-        working.prune_stale_plate_well_origins();
         for (title, expr) in &parsed_derived {
             let col_idx = apply_derived_column(&mut working, title, expr, ctx.primary_info_sheet())?;
             working.plate_well_origins.retain(|o| o.coord.col != col_idx);
@@ -257,7 +264,8 @@ fn prepare_select_input(
                 output_cols.push(col_idx);
             }
         }
-    }
+        working
+    };
 
     validate_rearrange_column_indices(options, working.archetype.column_count())?;
     Ok((working, output_cols, kept_indices.len()))
@@ -298,14 +306,38 @@ pub fn preview_select_and_rearrange(
     ctx: &TransformContext<'_>,
 ) -> Result<MvPivotShapePreview, TransformError> {
     let pivot_options = MvPivotOptions { include_variable_name_prefixes: options.include_variable_name_prefixes };
-    if rules.is_empty()
-        && derived_columns.is_empty()
-        && !options.complete_rows_only
+    if derived_columns.is_empty()
         && let (TableArchetype::MultipleVariables(mv), Some(roles)) = (&source.archetype, &options.roles)
+        && !roles.is_empty()
     {
+        source.archetype.validate()?;
+        let base_selected_cols = ctx.active_columns(mv.variables.len())?;
         validate_rearrange_column_indices(options, mv.variables.len())?;
         let plan = resolve_mv_pivot_plan(mv, target_archetype, roles, options.row_title_column)?;
-        return preview_mv_pivot(mv, plan, &pivot_options);
+        let row_count = mv.row_count();
+        let mut keep_mask = vec![true; row_count];
+        for rule in rules {
+            if !matches!(rule, SelectRule::ExcludeMissing) {
+                apply_select_rule(source, rule, &base_selected_cols, &mut keep_mask, ctx)?;
+            }
+        }
+        if options.complete_rows_only || rules.contains(&SelectRule::ExcludeMissing) {
+            let bound_cols = mv_pivot_plan_bound_cols(&plan);
+            for (r, keep) in keep_mask.iter_mut().enumerate() {
+                if *keep && !bound_cols.iter().all(|&c| row_col_has_active(&source.archetype, r, c)) {
+                    *keep = false;
+                }
+            }
+        }
+        if keep_mask.iter().all(|&k| k) {
+            return preview_mv_pivot(mv, plan, &pivot_options);
+        }
+        let kept_indices: Vec<usize> = keep_mask.iter().enumerate().filter_map(|(r, &k)| k.then_some(r)).collect();
+        let filtered_arch = subset_archetype_rows(&source.archetype, &kept_indices)?;
+        let TableArchetype::MultipleVariables(filtered_mv) = filtered_arch else {
+            return Err(TransformError::IncompatibleTable { operation: "Extract & Rearrange", kind: source.kind() });
+        };
+        return preview_mv_pivot(&filtered_mv, plan, &pivot_options);
     }
     let (mut working, _, _) = prepare_select_input(source, rules, derived_columns, options, ctx)?;
     let plan = prepare_explicit_mv_pivot(&mut working, target_archetype, options, rules)?;
@@ -337,6 +369,7 @@ fn try_mv_specialized_rearrange(
     output_cols: &[usize],
     target_archetype: TableKind,
     options: &SelectRearrangeOptions,
+    coord_filter: CoordFilter<'_>,
     warnings: &mut Vec<String>,
 ) -> Result<MvRearrangeResult, TransformError> {
     let TableArchetype::MultipleVariables(mv) = arch else {
@@ -345,7 +378,14 @@ fn try_mv_specialized_rearrange(
     if target_archetype == TableKind::Contingency
         && let Some(count_col) = options.contingency_count_column
     {
-        return Ok(Some(rearrange_mv_to_contingency(mv, output_cols, count_col, options.row_title_column, options.include_variable_name_prefixes)?));
+        return Ok(Some(rearrange_mv_to_contingency(
+            mv,
+            output_cols,
+            count_col,
+            options.row_title_column,
+            options.include_variable_name_prefixes,
+            coord_filter,
+        )?));
     }
     if let Some(subj_col) = options.subject_column
         && matches!(target_archetype, TableKind::Column | TableKind::Grouped)
@@ -357,6 +397,7 @@ fn try_mv_specialized_rearrange(
             options.row_title_column,
             target_archetype,
             options.include_variable_name_prefixes,
+            coord_filter,
             warnings,
         )?));
     }
@@ -570,6 +611,7 @@ fn rearrange_mv_to_contingency(
     count_col: usize,
     row_title_col: Option<usize>,
     include_prefixes: bool,
+    coord_filter: CoordFilter<'_>,
 ) -> Result<(TableArchetype, BTreeMap<CellCoord, CellCoord>), TransformError> {
     let factor_cols: Vec<usize> = output_cols.iter().copied().filter(|&c| c != count_col && Some(c) != row_title_col).collect();
     let [row_factor_col, col_factor_col, ..] = factor_cols.as_slice() else {
@@ -577,14 +619,16 @@ fn rearrange_mv_to_contingency(
             message: String::from("Contingency rearrangement with contingency_count_column requires 2 grouping columns plus the count column"),
         });
     };
-    let out = execute_mv_pivot(
+    let out = execute_mv_pivot_filtered(
         mv,
         MvPivotPlan::Contingency { row_factor_col: *row_factor_col, col_factor_col: *col_factor_col, count_col: Some(count_col) },
         &MvPivotOptions { include_variable_name_prefixes: include_prefixes },
+        coord_filter,
     )?;
     Ok((out.archetype, out.coord_map))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rearrange_mv_by_subject(
     mv: &MultipleVariablesTable,
     output_cols: &[usize],
@@ -592,6 +636,7 @@ fn rearrange_mv_by_subject(
     row_title_col: Option<usize>,
     target: TableKind,
     include_prefixes: bool,
+    coord_filter: CoordFilter<'_>,
     warnings: &mut Vec<String>,
 ) -> Result<(TableArchetype, BTreeMap<CellCoord, CellCoord>), TransformError> {
     let remaining: Vec<usize> = output_cols.iter().copied().filter(|&c| c != subject_col && Some(c) != row_title_col).collect();
@@ -644,7 +689,7 @@ fn rearrange_mv_by_subject(
         }
     };
 
-    let out = execute_legacy_subject_pivot(mv, plan, &MvPivotOptions { include_variable_name_prefixes: include_prefixes })?;
+    let out = execute_legacy_subject_pivot(mv, plan, &MvPivotOptions { include_variable_name_prefixes: include_prefixes }, coord_filter)?;
     warnings.extend(out.warnings);
     Ok((out.archetype, BTreeMap::new()))
 }
@@ -770,7 +815,7 @@ fn apply_derived_column(working: &mut DataSheet, title: &str, expr: &Expr, info_
             if let Some(idx) = find_matching_column_title(&titles, title) {
                 if let Some(var) = mv.variables.get_mut(idx) {
                     var.source = VariableSource::Entered;
-                    var.cells = cells;
+                    var.cells = cells.into();
                     var.role = VariableRole::Continuous;
                     var.role_inferred = true;
                     var.refresh_inferred_role();
@@ -779,7 +824,7 @@ fn apply_derived_column(working: &mut DataSheet, title: &str, expr: &Expr, info_
             } else {
                 validate_data_sets(mv.variables.len() + 1)?;
                 let mut var = VariableColumn::new(title.to_owned(), rows)?;
-                var.cells = cells;
+                var.cells = cells.into();
                 var.refresh_inferred_role();
                 mv.variables.push(var);
                 Ok(mv.variables.len() - 1)
@@ -971,8 +1016,34 @@ fn row_col_active_number(arch: &TableArchetype, row: usize, col: usize) -> Optio
     }
 }
 
-fn retain_col_vec<T: Clone>(items: &[T], selected: &[usize]) -> Vec<T> {
-    selected.iter().filter_map(|&c| items.get(c).cloned()).collect()
+fn has_unique_indices(indices: &[usize], len: usize) -> bool {
+    let mut seen = vec![false; len];
+    for &idx in indices {
+        if let Some(slot) = seen.get_mut(idx) {
+            if *slot {
+                return false;
+            }
+            *slot = true;
+        }
+    }
+    true
+}
+
+fn retain_col_vec_in_place<T: Clone>(items: &mut Vec<T>, selected: &[usize]) {
+    if has_unique_indices(selected, items.len()) {
+        let mut slots: Vec<Option<T>> = std::mem::take(items).into_iter().map(Some).collect();
+        let mut out = Vec::with_capacity(selected.len());
+        for &c in selected {
+            if let Some(slot) = slots.get_mut(c)
+                && let Some(val) = slot.take()
+            {
+                out.push(val);
+            }
+        }
+        *items = out;
+    } else {
+        *items = selected.iter().filter_map(|&c| items.get(c).cloned()).collect();
+    }
 }
 
 pub(crate) fn retain_sheet_columns_in_place(sheet: &mut DataSheet, selected: &[usize]) -> Result<(), TransformError> {
@@ -986,39 +1057,37 @@ pub(crate) fn retain_sheet_columns_in_place(sheet: &mut DataSheet, selected: &[u
 
 fn retain_columns(arch: &mut TableArchetype, selected: &[usize]) -> Result<(), TransformError> {
     match arch {
-        TableArchetype::Xy(t) => t.data_sets = retain_col_vec(&t.data_sets, selected),
-        TableArchetype::Column(t) => t.data_sets = retain_col_vec(&t.data_sets, selected),
+        TableArchetype::Xy(t) => retain_col_vec_in_place(&mut t.data_sets, selected),
+        TableArchetype::Column(t) => retain_col_vec_in_place(&mut t.data_sets, selected),
         TableArchetype::Grouped(t) => {
             let full_keep = selected.len() == t.data_sets.len() && selected.iter().enumerate().all(|(i, &c)| i == c);
-            t.data_sets = retain_col_vec(&t.data_sets, selected);
+            retain_col_vec_in_place(&mut t.data_sets, selected);
             if !full_keep {
                 t.three_way_grouping = None;
             }
         }
         TableArchetype::Contingency(t) => {
-            t.data_sets = retain_col_vec(&t.data_sets, selected);
+            retain_col_vec_in_place(&mut t.data_sets, selected);
             t.validate_counts()?;
         }
-        TableArchetype::Survival(t) => t.cohorts = retain_col_vec(&t.cohorts, selected),
-        TableArchetype::PartsOfWhole(t) => t.data_sets = retain_col_vec(&t.data_sets, selected),
+        TableArchetype::Survival(t) => retain_col_vec_in_place(&mut t.cohorts, selected),
+        TableArchetype::PartsOfWhole(t) => retain_col_vec_in_place(&mut t.data_sets, selected),
         TableArchetype::MultipleVariables(mv) => {
             let full_keep = selected.len() == mv.variables.len() && selected.iter().enumerate().all(|(i, &c)| i == c);
-            mv.variables = selected
-                .iter()
-                .filter_map(|&c| {
-                    let mut var = mv.variables.get(c)?.clone();
-                    if !full_keep && (matches!(var.source, VariableSource::Calculated { .. }) || var.role == VariableRole::Calculated) {
+            retain_col_vec_in_place(&mut mv.variables, selected);
+            if !full_keep {
+                for var in &mut mv.variables {
+                    if matches!(var.source, VariableSource::Calculated { .. }) || var.role == VariableRole::Calculated {
                         // Subsetting/reordering variables can drop or re-index formula inputs; snapshot evaluated cells.
                         var.source = VariableSource::Entered;
                         var.role = VariableRole::Continuous;
                         var.role_inferred = true;
                         var.refresh_inferred_role();
                     }
-                    Some(var)
-                })
-                .collect();
+                }
+            }
         }
-        TableArchetype::Nested(t) => t.groups = retain_col_vec(&t.groups, selected),
+        TableArchetype::Nested(t) => retain_col_vec_in_place(&mut t.groups, selected),
     }
     Ok(())
 }
@@ -1289,169 +1358,5 @@ fn flatten_primary_columns(arch: &TableArchetype, selected: &[usize], include_ax
 }
 
 #[cfg(test)]
-mod tests {
-    use curvebook_doc::{
-        Cell, ColumnDesignHint, ColumnTable, DataSheet, DerivedColumnFormula, DocError, GroupedTable, MAX_SHEET_CELLS, MAX_TITLE_BYTES,
-        MultipleVariablesTable, SequenceProgression, SubcolumnMode, TableArchetype, TableKind, ThreeWayColumnGrouping, VariableRole, VariableSource,
-        XyTable,
-    };
-
-    use super::super::prune::{PruneMethod, execute_prune, try_retain_rows};
-    use super::super::transpose::execute_transpose;
-    use super::{SelectRule, execute_select, execute_select_with_derived};
-    use crate::error::TransformError;
-    use crate::formula::evaluate_calculated_variables;
-    use crate::ops::{TransformContext, TransformOutput};
-    use crate::test_helpers as th;
-
-    fn prune(s: &DataSheet, m: PruneMethod) -> TransformOutput {
-        execute_prune(s, m, &TransformContext::default()).unwrap()
-    }
-
-    fn sel(s: &DataSheet, rules: &[SelectRule], kind: TableKind) -> DataSheet {
-        execute_select(s, rules, kind, &TransformContext::default()).unwrap().data_sheet
-    }
-
-    fn sel_d(s: &DataSheet, rules: &[SelectRule], derived: &[DerivedColumnFormula], kind: TableKind) -> Result<DataSheet, TransformError> {
-        execute_select_with_derived(s, rules, derived, kind, &TransformContext::default()).map(|o| o.data_sheet)
-    }
-
-    #[test]
-    fn aud04_03_transpose_bounds_checks_and_checked_mul_exclusion_notes() {
-        let row = vec![Cell::excluded_number(10.0), Cell::number(20.0)];
-        let mut sheet = th::xy_sheet("tr-oob", SubcolumnMode::RawReplicates(2), &[1.0, 2.0], &[vec![row; 2]]);
-        sheet.exclusion_notes.push(th::excl_note(0, (usize::MAX / 2) + 1, 0, "spoof", "overflowing col"));
-        let out = execute_transpose(&sheet, true, &TransformContext::default()).unwrap();
-        assert!(out.data_sheet.exclusion_notes.is_empty(), "spoofed OOB note must be dropped, got {:?}", out.data_sheet.exclusion_notes);
-    }
-
-    #[test]
-    fn aud04_14_prune_and_average_bins_snapshot_calculated_mv_variables() {
-        let mut mv = MultipleVariablesTable::new(2, 4).unwrap();
-        (mv.variables[0].title, mv.variables[1].title) = (String::from("X"), String::from("Doubled"));
-        mv.variables[0].cells = th::nums(&[1.0, 2.0, 3.0, 4.0]);
-        mv.variables[1].set_calculated_formula("=X * 2");
-        evaluate_calculated_variables(&mut mv, None).unwrap();
-        let sheet = DataSheet::new("mv-prune", "MV Prune", TableArchetype::MultipleVariables(mv)).unwrap();
-        for method in [PruneMethod::AverageBins(2), PruneMethod::EveryNth(2), PruneMethod::MinMaxBins(2)] {
-            let v1 = &th::into_mv(prune(&sheet, method).data_sheet).variables[1];
-            assert_eq!((v1.source.clone(), v1.role), (VariableSource::Entered, VariableRole::Continuous), "{method:?}");
-        }
-    }
-
-    #[test]
-    fn aud04_23_select_derived_column_enforces_cumulative_cell_budget_before_alloc() {
-        let xy = XyTable::new(SubcolumnMode::RawReplicates(500), 1, 20_000).unwrap();
-        let sheet = DataSheet::new("big-xy", "Big XY", TableArchetype::Xy(xy)).unwrap();
-        let derived = [DerivedColumnFormula::new("D1", "1"), DerivedColumnFormula::new("D2", "2"), DerivedColumnFormula::new("D3", "3")];
-        let err = sel_d(&sheet, &[], &derived, TableKind::Xy).unwrap_err();
-        assert!(matches!(err, TransformError::Doc(DocError::TooManyCells { max: MAX_SHEET_CELLS, .. })), "unexpected err: {err:?}");
-    }
-
-    #[test]
-    fn aud04_30_average_bins_overflow_safe_means_and_parametric_pooling_no_orphan_n() {
-        let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(1), 1, 2).unwrap();
-        (grp.row_numeric_spacing, grp.data_sets[0].cells) = (Some(vec![Some(1e308), Some(1e308)]), vec![vec![Cell::number(1e308)]; 2]);
-        let binned = prune(&DataSheet::new("grp-big", "Grp Big", TableArchetype::Grouped(grp)).unwrap(), PruneMethod::AverageBins(2));
-        let b_grp = th::as_grp(&binned.data_sheet);
-        assert_eq!((&b_grp.row_numeric_spacing, b_grp.data_sets[0].cells[0][0].active_number()), (&Some(vec![Some(1e308)]), Some(1e308)));
-        assert!(binned.data_sheet.validate_finite_metadata().is_ok());
-
-        let c0 = vec![th::nums(&[1e308, 1.0, 2.0]), th::nums(&[1e308, 1.0, 2.0])];
-        let c1 = vec![th::nums(&[-1e160, 1.0, 2.0]), th::nums(&[1e160, 1.0, 2.0])];
-        let p_xy =
-            th::into_xy(prune(&th::xy_sheet("pool-big", SubcolumnMode::MeanSdN, &[1.0, 2.0], &[c0, c1]), PruneMethod::AverageBins(2)).data_sheet);
-        assert_eq!((p_xy.data_sets[0].cells[0][0].active_number(), p_xy.data_sets[0].cells[0][2].active_number()), (Some(1e308), Some(4.0)));
-        th::assert_close(th::num(&p_xy.data_sets[0].cells[0][1]), (2.0_f64 / 3.0).sqrt(), 1e-12);
-        let exp_sd = 1e160 * (4.0_f64 / 3.0).sqrt();
-        th::assert_close((th::num(&p_xy.data_sets[1].cells[0][1]) - exp_sd) / exp_sd, 0.0, 1e-12);
-
-        let ovf_c = vec![th::nums(&[-1.7e308, 1.0, 2.0]), th::nums(&[1.7e308, 1.0, 2.0])];
-        let ovf_out = prune(&th::xy_sheet("pool-ovf", SubcolumnMode::MeanSdN, &[1.0, 2.0], &[ovf_c]), PruneMethod::AverageBins(2));
-        let row0 = &th::as_xy(&ovf_out.data_sheet).data_sets[0].cells[0];
-        assert!(row0.iter().all(Cell::is_empty) && !ovf_out.warnings.is_empty(), "must not emit orphaned N: {row0:?}");
-    }
-
-    #[test]
-    fn aud04_32_presummarized_subcolumns_in_topn_exclude_missing_and_minmax_bins() {
-        let mut grp = GroupedTable::new(SubcolumnMode::MeanSdN, 1, 3).unwrap();
-        grp.data_sets[0].cells =
-            vec![th::nums(&[10.0, 1.0, 100.0]), th::nums(&[50.0, 2.0, 3.0]), vec![Cell::empty(), Cell::empty(), Cell::number(500.0)]];
-        let sheet = DataSheet::new("grp-sum", "Grp Sum", TableArchetype::Grouped(grp)).unwrap();
-
-        let top_g = th::into_grp(sel(&sheet, &[SelectRule::TopN { column: 0, n: 1 }], TableKind::Grouped));
-        assert_eq!((top_g.row_count(), top_g.data_sets[0].cells[0][0].active_number()), (1, Some(50.0)));
-        assert_eq!(sel(&sheet, &[SelectRule::ExcludeMissing], TableKind::Grouped).archetype.row_count(), 2);
-
-        let mm_g = th::into_grp(prune(&sheet, PruneMethod::MinMaxBins(3)).data_sheet);
-        let c0 = &mm_g.data_sets[0].cells;
-        assert_eq!((mm_g.row_count(), c0[0][0].active_number(), c0[1][0].active_number()), (2, Some(10.0), Some(50.0)));
-
-        let xy_s = th::xy_sheet("xy-rep", SubcolumnMode::RawReplicates(2), &[1.0, 2.0], &[vec![th::nums(&[10.0, 10.0]), th::nums(&[5.0, 95.0])]]);
-        assert_eq!(th::into_xy(sel(&xy_s, &[SelectRule::TopN { column: 0, n: 1 }], TableKind::Xy)).x_value_at(0), Some(2.0));
-    }
-
-    #[test]
-    fn aud04_39_log_spaced_prune_binary_search_exact_and_fast() {
-        let n = 10_000_usize;
-        let xs: Vec<f64> = (1..=n).map(|r| r as f64).collect();
-        let ys: Vec<Vec<Cell>> = (0..n).map(|r| vec![Cell::number(r as f64)]).collect();
-        let sheet = th::xy_sheet("log-fast", SubcolumnMode::Single, &xs, &[ys]);
-        let out_xy = th::into_xy(prune(&sheet, PruneMethod::LogarithmicSpacing { target_points: 5 }).data_sheet);
-        let got: Vec<f64> = (0..out_xy.row_count()).map(|r| out_xy.x_value_at(r).unwrap()).collect();
-        assert_eq!(got, vec![1.0, 10.0, 100.0, 1000.0, 10000.0]);
-    }
-
-    #[test]
-    fn aud04_45_prune_validates_output_sheet_and_guards_generated_sequence_cells() {
-        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap();
-        col.data_sets[0].cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]];
-        let sheet = DataSheet::new("pr-long", "P".repeat(MAX_TITLE_BYTES), TableArchetype::Column(col)).unwrap();
-        let pruned = prune(&sheet, PruneMethod::EveryNth(1));
-        assert!(pruned.data_sheet.validate().is_ok() && pruned.data_sheet.title.len() <= MAX_TITLE_BYTES);
-
-        let mut arch = TableArchetype::Xy(th::xy_gen_seq(0.0, 1.0, SequenceProgression::Arithmetic, SubcolumnMode::RawReplicates(300), 1, 100_000));
-        let err = try_retain_rows(&mut arch, &(0..100_000).collect::<Vec<_>>()).unwrap_err();
-        assert!(matches!(err, TransformError::Doc(DocError::TooManyCells { max: MAX_SHEET_CELLS, .. })), "unexpected err: {err:?}");
-    }
-
-    #[test]
-    fn aud04_46_select_predicate_col_index_letter_alias_exclude_missing_and_three_way_clear() {
-        let sheet = th::mv_sheet("sel-alias", &[("A", None, th::nums(&[1.0, 5.0, 10.0])), ("B", None, th::nums(&[2.0, 6.0, 20.0]))]);
-        let derived = [DerivedColumnFormula::new("Score", "[A] + [B]")];
-        for pred in ["col(2) > 10", "C > 10"] {
-            let out = th::into_mv(sel_d(&sheet, &[SelectRule::Predicate(pred.to_owned())], &derived, TableKind::MultipleVariables).unwrap());
-            let c2 = &out.variables[2].cells;
-            assert_eq!((out.row_count(), c2[0].active_number(), c2[1].active_number()), (2, Some(11.0), Some(30.0)), "pred `{pred}`");
-        }
-
-        let rules = [SelectRule::ExcludeMissing, SelectRule::Predicate(String::from("isvalid(Ratio) OR [A] == 1"))];
-        let derived_na = [DerivedColumnFormula::new("Ratio", "if([A] > 1, [B] / [A], nan)")];
-        assert_eq!(sel_d(&sheet, &rules, &derived_na, TableKind::MultipleVariables).unwrap().archetype.row_count(), 3);
-
-        let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(1), 4, 2).unwrap();
-        grp.three_way_grouping = Some(ThreeWayColumnGrouping {
-            factor_1_name: String::from("Drug"),
-            factor_1_levels: [String::from("No"), String::from("Yes")],
-            factor_2_name: String::from("Sex"),
-            factor_2_levels: [String::from("F"), String::from("M")],
-        });
-        let grp_sheet = DataSheet::new("grp-3w", "3-Way", TableArchetype::Grouped(grp)).unwrap();
-        let sub_ctx = TransformContext { selected_data_sets: vec![0, 1], ..TransformContext::default() };
-        assert!(th::into_grp(execute_select(&grp_sheet, &[], TableKind::Grouped, &sub_ctx).unwrap().data_sheet).three_way_grouping.is_none());
-        let extra = [DerivedColumnFormula::new("Extra", "1")];
-        assert!(th::into_grp(sel_d(&grp_sheet, &[], &extra, TableKind::Grouped).unwrap()).three_way_grouping.is_none());
-    }
-
-    #[test]
-    fn aud04_51_transpose_all_archetypes_direct_construction_preserves_data() {
-        let mut grp = GroupedTable::new(SubcolumnMode::MeanSdN, 2, 3).unwrap();
-        grp.row_titles = vec![String::from("R0"), String::from("R1"), String::from("R2")];
-        (grp.data_sets[0].title, grp.data_sets[1].title) = (String::from("C0"), String::from("C1"));
-        grp.data_sets[1].cells[2] = th::nums(&[42.0, 3.5, 6.0]);
-        let sheet = DataSheet::new("tr-grp", "Grp", TableArchetype::Grouped(grp)).unwrap();
-        let tr = th::into_grp(execute_transpose(&sheet, true, &TransformContext::default()).unwrap().data_sheet);
-        let vals: Vec<_> = tr.data_sets[2].cells[1].iter().map(Cell::active_number).collect();
-        assert_eq!((tr.data_sets.len(), tr.row_count(), vals), (3, 2, vec![Some(42.0), Some(3.5), Some(6.0)]));
-    }
-}
+#[path = "select_tests.rs"]
+mod tests;

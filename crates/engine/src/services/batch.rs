@@ -360,6 +360,11 @@ impl Session {
         F: FnMut(usize, usize, &str),
     {
         let baseline = self.clone();
+        let has_history_step = steps.iter().any(|s| matches!(s.command_id.as_str(), "edit.undo" | "edit.redo"));
+        let prev_record_undo = self.record_undo;
+        if !has_history_step {
+            self.record_undo = false;
+        }
         let mut outcomes = Vec::with_capacity(steps.len());
         let mut rollback = AtomicBatchRollbackState::new();
         let mut cumulative_outcome_bytes: usize = 0;
@@ -409,6 +414,7 @@ impl Session {
             }
         }
 
+        self.record_undo = prev_record_undo;
         let _ = self.collapse_atomic_group(baseline);
         Ok(outcomes)
     }

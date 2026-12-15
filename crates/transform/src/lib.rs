@@ -162,7 +162,7 @@ pub(crate) mod test_helpers {
             t.set_x_cell(r, Cell::number(x)).unwrap();
         }
         for (c, col) in cols.iter().enumerate() {
-            t.data_sets[c].cells = col.clone();
+            t.data_sets[c].cells = col.clone().into();
         }
         DataSheet::new(id, id, TableArchetype::Xy(t)).unwrap()
     }
@@ -177,7 +177,7 @@ pub(crate) mod test_helpers {
             if let Some(r) = role {
                 mv.variables[i].lock_role(*r);
             }
-            mv.variables[i].cells = cells.clone();
+            mv.variables[i].cells = cells.clone().into();
         }
         DataSheet::new(id, id, TableArchetype::MultipleVariables(mv)).unwrap()
     }

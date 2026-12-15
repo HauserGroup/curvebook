@@ -144,7 +144,6 @@ fn change_graph_type_live_preview_and_paired_recommendation_commit() -> BoxRes {
         "ui.invoke_menu",
         json!({ "command_id": "ui.changeGraphType.open", "params": { "sheet_id": col_gid.as_str() } }),
     )?;
-
     let mut driver = ShellFixture::driver_at(app, 1440.0, 600.0);
     assert!(driver.frame_meta().find_by_widget_id("graph_type.preview_pane").is_some());
     assert!(driver.frame_meta().find_by_widget_id("graph_type.compatibility_hint").ok_or("missing hint")?.label.contains("Paired"));
@@ -1756,7 +1755,8 @@ fn fa_sec18_13_import_wizard_internal_result_sheet_tabular_preview_and_import() 
             vec![ResultCell::Text("Treatment".into()), ResultCell::Number { value: 14.25, prefix: None, units: None }],
             vec![ResultCell::Text("Residual".into()), ResultCell::Number { value: 1.0, prefix: None, units: None }],
         ],
-    )];
+    )]
+    .into();
     doc.add_result_sheet(rs).map_err(|e| e.to_string())?;
 
     let mut driver = ShellFixture::from_doc(doc).into_human_driver();

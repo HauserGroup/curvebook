@@ -235,30 +235,68 @@ fn active_series_row_len(ds: &DataSheet, col: usize) -> usize {
     0
 }
 
-/// Record the active non-empty trailing length of each dataset column in `ds` prior to a cell edit
-/// when any graph sheet holds per-point style overrides that might need pruning.
-pub(crate) fn snapshot_active_series_lengths(doc: &ProjectDocument, sheet_id: &SheetId) -> Vec<usize> {
-    if !doc.graph_sheets.iter().any(|gs| !gs.spec.point_overrides.is_empty()) {
+/// Collect sorted, deduplicated data-column indices on `sheet_id` referenced by any graph sheet's
+/// non-empty `point_overrides`.
+fn referenced_override_columns(doc: &ProjectDocument, sheet_id: &SheetId) -> Vec<usize> {
+    let mut cols: Vec<usize> = Vec::new();
+    for gs in &doc.graph_sheets {
+        if gs.spec.point_overrides.is_empty() {
+            continue;
+        }
+        let primary_is_sheet = &gs.spec.primary_source_sheet_id == sheet_id;
+        for ov in &gs.spec.point_overrides {
+            let data_col = if !gs.spec.series.is_empty() {
+                let Some(series) = gs.spec.series.get(ov.series_index) else {
+                    continue;
+                };
+                if series.source_sheet_id != *sheet_id {
+                    continue;
+                }
+                series.data_set_index
+            } else if primary_is_sheet {
+                ov.series_index
+            } else {
+                continue;
+            };
+            cols.push(data_col);
+        }
+    }
+    cols.sort_unstable();
+    cols.dedup();
+    cols
+}
+
+/// Whether any graph sheet with non-empty `point_overrides` sources `sheet_id`.
+pub(crate) fn doc_has_point_overrides_for_sheet(doc: &ProjectDocument, sheet_id: &SheetId) -> bool {
+    !referenced_override_columns(doc, sheet_id).is_empty()
+}
+
+/// Record the active non-empty trailing length of each dataset column in `ds` referenced by
+/// per-point style overrides prior to a cell edit.
+pub(crate) fn snapshot_active_series_lengths(doc: &ProjectDocument, sheet_id: &SheetId) -> Vec<(usize, usize)> {
+    let cols = referenced_override_columns(doc, sheet_id);
+    if cols.is_empty() {
         return Vec::new();
     }
     let Some(ds) = doc.data_sheet(sheet_id) else {
         return Vec::new();
     };
-    (0..ds.archetype.column_count()).map(|col| active_series_row_len(ds, col)).collect()
+    let col_count = ds.archetype.column_count();
+    cols.into_iter().filter(|&col| col < col_count).map(|col| (col, active_series_row_len(ds, col))).collect()
 }
 
 /// Prune point overrides targeting trailing rows of `sheet_id` when an edit shortened active data.
-pub(crate) fn prune_shortened_series_overrides(doc: &mut ProjectDocument, sheet_id: &SheetId, before_active: &[usize]) {
-    if before_active.is_empty() || !doc.graph_sheets.iter().any(|gs| !gs.spec.point_overrides.is_empty()) {
+pub(crate) fn prune_shortened_series_overrides(doc: &mut ProjectDocument, sheet_id: &SheetId, before_active: &[(usize, usize)]) {
+    if before_active.is_empty() {
         return;
     }
     let Some(ds) = doc.data_sheet(sheet_id) else {
         return;
     };
-    let after_active: Vec<usize> = (0..ds.archetype.column_count()).map(|col| active_series_row_len(ds, col)).collect();
+    let col_count = ds.archetype.column_count();
     let mut shortened_limits: HashMap<usize, usize> = HashMap::new();
-    for (col, &before_len) in before_active.iter().enumerate() {
-        let after_len = after_active.get(col).copied().unwrap_or(0);
+    for &(col, before_len) in before_active {
+        let after_len = if col < col_count { active_series_row_len(ds, col) } else { 0 };
         if after_len < before_len {
             shortened_limits.insert(col, after_len);
         }
@@ -270,17 +308,17 @@ pub(crate) fn prune_shortened_series_overrides(doc: &mut ProjectDocument, sheet_
         if gs.spec.point_overrides.is_empty() {
             continue;
         }
-        let series_list = gs.spec.series.clone();
-        let primary_is_sheet = &gs.spec.primary_source_sheet_id == sheet_id;
-        gs.spec.point_overrides.retain(|ov| {
-            let data_col = if !series_list.is_empty() {
-                let Some(series) = series_list.get(ov.series_index) else {
+        let GraphSpec { primary_source_sheet_id, series, point_overrides, .. } = &mut gs.spec;
+        let primary_is_sheet = primary_source_sheet_id == sheet_id;
+        point_overrides.retain(|ov| {
+            let data_col = if !series.is_empty() {
+                let Some(s) = series.get(ov.series_index) else {
                     return true;
                 };
-                if series.source_sheet_id != *sheet_id {
+                if s.source_sheet_id != *sheet_id {
                     return true;
                 }
-                series.data_set_index
+                s.data_set_index
             } else if primary_is_sheet {
                 ov.series_index
             } else {

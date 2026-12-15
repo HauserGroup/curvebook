@@ -189,8 +189,8 @@ fn build_representative_legacy_scenes() -> TestResult<BTreeMap<String, ChartScen
     grp.row_titles = vec![String::from("Day 1"), String::from("Day 7")];
     grp.data_sets[0].title = String::from("Placebo");
     grp.data_sets[1].title = String::from("Drug");
-    grp.data_sets[0].cells = vec![vec![Cell::number(3.0), Cell::number(3.4)], vec![Cell::number(4.0), Cell::number(4.6)]];
-    grp.data_sets[1].cells = vec![vec![Cell::number(3.2), Cell::number(3.6)], vec![Cell::number(7.2), Cell::number(7.8)]];
+    grp.data_sets[0].cells = vec![vec![Cell::number(3.0), Cell::number(3.4)], vec![Cell::number(4.0), Cell::number(4.6)]].into();
+    grp.data_sets[1].cells = vec![vec![Cell::number(3.2), Cell::number(3.6)], vec![Cell::number(7.2), Cell::number(7.8)]].into();
     let grp_ds = DataSheet::new(SheetId::new("data-grp"), "Grouped Study", TableArchetype::Grouped(grp))?;
     let grp_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("graph-grp"), &grp_ds)?;
     doc.add_data_sheet(grp_ds)?;
@@ -201,8 +201,8 @@ fn build_representative_legacy_scenes() -> TestResult<BTreeMap<String, ChartScen
     cont.row_titles = vec![String::from("Responder"), String::from("Non-responder")];
     cont.data_sets[0].title = String::from("Control");
     cont.data_sets[1].title = String::from("Active");
-    cont.data_sets[0].cells = vec![vec![Cell::number(14.0)], vec![Cell::number(26.0)]];
-    cont.data_sets[1].cells = vec![vec![Cell::number(31.0)], vec![Cell::number(9.0)]];
+    cont.data_sets[0].cells = vec![vec![Cell::number(14.0)], vec![Cell::number(26.0)]].into();
+    cont.data_sets[1].cells = vec![vec![Cell::number(31.0)], vec![Cell::number(9.0)]].into();
     let cont_ds = DataSheet::new(SheetId::new("data-cont"), "Contingency", TableArchetype::Contingency(cont))?;
     let cont_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("graph-cont"), &cont_ds)?;
     doc.add_data_sheet(cont_ds)?;
@@ -211,7 +211,7 @@ fn build_representative_legacy_scenes() -> TestResult<BTreeMap<String, ChartScen
     // 5. Parts of whole
     let mut pow = PartsOfWholeTable::new(1, 3)?;
     pow.slice_labels = vec![String::from("Alpha"), String::from("Beta"), String::from("Gamma")];
-    pow.data_sets[0].cells = vec![vec![Cell::number(50.0)], vec![Cell::number(30.0)], vec![Cell::number(20.0)]];
+    pow.data_sets[0].cells = vec![vec![Cell::number(50.0)], vec![Cell::number(30.0)], vec![Cell::number(20.0)]].into();
     let pow_ds = DataSheet::new(SheetId::new("data-pow"), "Composition", TableArchetype::PartsOfWhole(pow))?;
     let pow_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("graph-pow"), &pow_ds)?;
     doc.add_data_sheet(pow_ds)?;
@@ -242,19 +242,19 @@ fn build_representative_legacy_scenes() -> TestResult<BTreeMap<String, ChartScen
     let mut mv_tbl = MultipleVariablesTable::new(5, 4)?;
     mv_tbl.variables[0].title = String::from("Conc");
     mv_tbl.variables[0].role = VariableRole::Continuous;
-    mv_tbl.variables[0].cells = vec![Cell::number(1.0), Cell::number(2.0), Cell::number(3.0), Cell::number(4.0)];
+    mv_tbl.variables[0].cells = vec![Cell::number(1.0), Cell::number(2.0), Cell::number(3.0), Cell::number(4.0)].into();
     mv_tbl.variables[1].title = String::from("Resp");
     mv_tbl.variables[1].role = VariableRole::Continuous;
-    mv_tbl.variables[1].cells = vec![Cell::number(2.5), Cell::number(5.0), Cell::number(7.2), Cell::number(9.1)];
+    mv_tbl.variables[1].cells = vec![Cell::number(2.5), Cell::number(5.0), Cell::number(7.2), Cell::number(9.1)].into();
     mv_tbl.variables[2].title = String::from("Mass");
     mv_tbl.variables[2].role = VariableRole::Continuous;
-    mv_tbl.variables[2].cells = vec![Cell::number(10.0), Cell::number(25.0), Cell::number(40.0), Cell::number(60.0)];
+    mv_tbl.variables[2].cells = vec![Cell::number(10.0), Cell::number(25.0), Cell::number(40.0), Cell::number(60.0)].into();
     mv_tbl.variables[3].title = String::from("Score");
     mv_tbl.variables[3].role = VariableRole::Continuous;
-    mv_tbl.variables[3].cells = vec![Cell::number(0.1), Cell::number(0.4), Cell::number(0.7), Cell::number(0.95)];
+    mv_tbl.variables[3].cells = vec![Cell::number(0.1), Cell::number(0.4), Cell::number(0.7), Cell::number(0.95)].into();
     mv_tbl.variables[4].title = String::from("Cohort");
     mv_tbl.variables[4].role = VariableRole::Categorical;
-    mv_tbl.variables[4].cells = vec![Cell::text("WT"), Cell::text("WT"), Cell::text("KO"), Cell::text("KO")];
+    mv_tbl.variables[4].cells = vec![Cell::text("WT"), Cell::text("WT"), Cell::text("KO"), Cell::text("KO")].into();
     let mv_ds = DataSheet::new(SheetId::new("data-mv"), "Multivariate", TableArchetype::MultipleVariables(mv_tbl))?;
     let mut mv_bubble_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("graph-mv-bubble"), &mv_ds)?;
     mv_bubble_gs.spec.multivariate = Some(MultivariateGraphEncoding {

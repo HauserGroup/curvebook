@@ -46,7 +46,7 @@ use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_doc::{EquivalenceBoundsUnit, EquivalenceSpec};
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
-use curvebook_math::dist::{nct_cdf, nct_sf, student_t_cdf, student_t_sf, student_t_two_sided_isf, student_t_two_sided_p};
+use curvebook_math::dist::student_t_two_sided_p;
 use curvebook_math::noncentral_t_ci;
 use curvebook_math::sum::{SummaryMoments, pearson_r};
 use serde::{Deserialize, Serialize};
@@ -408,14 +408,23 @@ pub fn unpaired_t_test(a: &[f64], b: &[f64], two_tailed: bool, confidence: Confi
     unpaired_t_test_with_alternative(a, b, alternative_from_two_tailed(two_tailed), confidence)
 }
 
-/// Unpaired two-sample Student *t*-test under a pre-specified [`AlternativeHypothesis`]
-/// (`TwoSided`, `Greater: mean_a > mean_b`, or `Less: mean_a < mean_b`; Student 1908; Zar 2010, ch. 8).
-pub fn unpaired_t_test_with_alternative(
-    a: &[f64],
-    b: &[f64],
-    alternative: AlternativeHypothesis,
-    confidence: ConfidenceLevel,
-) -> Result<UnpairedTResult, StatsError> {
+/// Minimal two-sample *t*-test core output shared by the full test functions and the
+/// multiple-row *t*-test hot loops (avoids computing unused NCT CIs, *F*, and Levene tests).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TwoGroupTCore {
+    pub(crate) mean_a: f64,
+    pub(crate) mean_b: f64,
+    pub(crate) sd_a: f64,
+    pub(crate) sd_b: f64,
+    pub(crate) sd_pooled: f64,
+    pub(crate) difference: f64,
+    pub(crate) se: f64,
+    pub(crate) t_statistic: f64,
+    pub(crate) df: f64,
+    pub(crate) p_value: f64,
+}
+
+pub(crate) fn unpaired_t_test_core(a: &[f64], b: &[f64], alternative: AlternativeHypothesis) -> Result<TwoGroupTCore, StatsError> {
     validate_finite_slice(a)?;
     validate_finite_slice(b)?;
     if a.len() < 2 {
@@ -438,26 +447,43 @@ pub fn unpaired_t_test_with_alternative(
     let diff = ma.mean - mb.mean;
     let t_stat = diff / se;
     let p_value = student_t_p_for_alternative(t_stat, df, alternative)?;
+    Ok(TwoGroupTCore { mean_a: ma.mean, mean_b: mb.mean, sd_a, sd_b, sd_pooled: sp, difference: diff, se, t_statistic: t_stat, df, p_value })
+}
+
+/// Unpaired two-sample Student *t*-test under a pre-specified [`AlternativeHypothesis`]
+/// (`TwoSided`, `Greater: mean_a > mean_b`, or `Less: mean_a < mean_b`; Student 1908; Zar 2010, ch. 8).
+pub fn unpaired_t_test_with_alternative(
+    a: &[f64],
+    b: &[f64],
+    alternative: AlternativeHypothesis,
+    confidence: ConfidenceLevel,
+) -> Result<UnpairedTResult, StatsError> {
+    let core = unpaired_t_test_core(a, b, alternative)?;
     let two_tailed = matches!(alternative, AlternativeHypothesis::TwoSided);
-    let ci = t_ci_for_alternative(diff, se, df, alternative, confidence)?;
+    let ci = t_ci_for_alternative(core.difference, core.se, core.df, alternative, confidence)?;
     let f_test = f_test_variances(a, b)?;
     let levene_median = Some(levene_variance_test(&[a, b], true)?);
-    let effect_sizes = compute_unpaired_effect_sizes(diff, (sd_a, sd_b, sp), (a.len(), b.len()), (t_stat, df, confidence))?;
+    let effect_sizes = compute_unpaired_effect_sizes(
+        core.difference,
+        (core.sd_a, core.sd_b, core.sd_pooled),
+        (a.len(), b.len()),
+        (core.t_statistic, core.df, confidence),
+    )?;
 
     Ok(UnpairedTResult {
         method_label: "Unpaired Student t test",
         n_a: a.len(),
         n_b: b.len(),
-        mean_a: ma.mean,
-        mean_b: mb.mean,
-        sd_a,
-        sd_b,
-        difference: diff,
-        se_difference: se,
+        mean_a: core.mean_a,
+        mean_b: core.mean_b,
+        sd_a: core.sd_a,
+        sd_b: core.sd_b,
+        difference: core.difference,
+        se_difference: core.se,
         ci,
-        t_statistic: t_stat,
-        df,
-        p_value,
+        t_statistic: core.t_statistic,
+        df: core.df,
+        p_value: core.p_value,
         two_tailed,
         alternative,
         f_test,
@@ -466,6 +492,29 @@ pub fn unpaired_t_test_with_alternative(
         geometric_mean_ratio: None,
         geometric_mean_ratio_ci: None,
     })
+}
+
+pub(crate) fn welch_t_test_core(a: &[f64], b: &[f64], alternative: AlternativeHypothesis) -> Result<TwoGroupTCore, StatsError> {
+    validate_finite_slice(a)?;
+    validate_finite_slice(b)?;
+    if a.len() < 2 {
+        return Err(StatsError::InsufficientSampleSize { context: "Welch t-test group A", required: 2, actual: a.len() });
+    }
+    if b.len() < 2 {
+        return Err(StatsError::InsufficientSampleSize { context: "Welch t-test group B", required: 2, actual: b.len() });
+    }
+    let ma = SummaryMoments::from_slice(a)?;
+    let mb = SummaryMoments::from_slice(b)?;
+    let sd_a = ma.sample_sd()?;
+    let sd_b = mb.sample_sd()?;
+    let na = a.len() as f64;
+    let nb = b.len() as f64;
+    let (se, df) = welch_se_and_df_from_sds(sd_a, na, sd_b, nb).ok_or(StatsError::ZeroVariance { context: "Welch t-test" })?;
+    let diff = ma.mean - mb.mean;
+    let t_stat = diff / se;
+    let p_value = student_t_p_for_alternative(t_stat, df, alternative)?;
+    let sd_pooled = ((ma.css + mb.css) / (na + nb - 2.0)).sqrt();
+    Ok(TwoGroupTCore { mean_a: ma.mean, mean_b: mb.mean, sd_a, sd_b, sd_pooled, difference: diff, se, t_statistic: t_stat, df, p_value })
 }
 
 /// Unpaired Welch *t*-test (unequal variances, Welch–Satterthwaite fractional df).
@@ -488,45 +537,32 @@ pub fn welch_t_test_with_alternative(
     alternative: AlternativeHypothesis,
     confidence: ConfidenceLevel,
 ) -> Result<UnpairedTResult, StatsError> {
-    validate_finite_slice(a)?;
-    validate_finite_slice(b)?;
-    if a.len() < 2 {
-        return Err(StatsError::InsufficientSampleSize { context: "Welch t-test group A", required: 2, actual: a.len() });
-    }
-    if b.len() < 2 {
-        return Err(StatsError::InsufficientSampleSize { context: "Welch t-test group B", required: 2, actual: b.len() });
-    }
-    let ma = SummaryMoments::from_slice(a)?;
-    let mb = SummaryMoments::from_slice(b)?;
-    let sd_a = ma.sample_sd()?;
-    let sd_b = mb.sample_sd()?;
-    let na = a.len() as f64;
-    let nb = b.len() as f64;
-    let (se, df) = welch_se_and_df_from_sds(sd_a, na, sd_b, nb).ok_or(StatsError::ZeroVariance { context: "Welch t-test" })?;
-    let diff = ma.mean - mb.mean;
-    let t_stat = diff / se;
-    let p_value = student_t_p_for_alternative(t_stat, df, alternative)?;
+    let core = welch_t_test_core(a, b, alternative)?;
     let two_tailed = matches!(alternative, AlternativeHypothesis::TwoSided);
-    let ci = t_ci_for_alternative(diff, se, df, alternative, confidence)?;
+    let ci = t_ci_for_alternative(core.difference, core.se, core.df, alternative, confidence)?;
     let f_test = f_test_variances(a, b)?;
     let levene_median = Some(levene_variance_test(&[a, b], true)?);
-    let sd_pooled = ((ma.css + mb.css) / (na + nb - 2.0)).sqrt();
-    let effect_sizes = compute_unpaired_effect_sizes(diff, (sd_a, sd_b, sd_pooled), (a.len(), b.len()), (t_stat, df, confidence))?;
+    let effect_sizes = compute_unpaired_effect_sizes(
+        core.difference,
+        (core.sd_a, core.sd_b, core.sd_pooled),
+        (a.len(), b.len()),
+        (core.t_statistic, core.df, confidence),
+    )?;
 
     Ok(UnpairedTResult {
         method_label: "Welch's t test",
         n_a: a.len(),
         n_b: b.len(),
-        mean_a: ma.mean,
-        mean_b: mb.mean,
-        sd_a,
-        sd_b,
-        difference: diff,
-        se_difference: se,
+        mean_a: core.mean_a,
+        mean_b: core.mean_b,
+        sd_a: core.sd_a,
+        sd_b: core.sd_b,
+        difference: core.difference,
+        se_difference: core.se,
         ci,
-        t_statistic: t_stat,
-        df,
-        p_value,
+        t_statistic: core.t_statistic,
+        df: core.df,
+        p_value: core.p_value,
         two_tailed,
         alternative,
         f_test,
@@ -535,6 +571,25 @@ pub fn welch_t_test_with_alternative(
         geometric_mean_ratio: None,
         geometric_mean_ratio_ci: None,
     })
+}
+
+pub(crate) fn lognormal_unpaired_t_test_core(
+    a: &[f64],
+    b: &[f64],
+    alternative: AlternativeHypothesis,
+    confidence: ConfidenceLevel,
+    assume_equal_sd: bool,
+) -> Result<(TwoGroupTCore, (f64, f64)), StatsError> {
+    validate_finite_slice(a)?;
+    validate_finite_slice(b)?;
+    if a.iter().any(|&v| v <= 0.0) || b.iter().any(|&v| v <= 0.0) {
+        return Err(StatsError::InvalidParameter { name: "lognormal_x", value: 0.0 });
+    }
+    let la: Vec<f64> = a.iter().map(|v| v.ln()).collect();
+    let lb: Vec<f64> = b.iter().map(|v| v.ln()).collect();
+    let core = if assume_equal_sd { unpaired_t_test_core(&la, &lb, alternative)? } else { welch_t_test_core(&la, &lb, alternative)? };
+    let ci = t_ci_for_alternative(core.difference, core.se, core.df, alternative, confidence)?;
+    Ok((core, exp_ratio_ci(ci)))
 }
 
 /// Unpaired lognormal *t*-test (Student *t*-test performed on `ln(x)` for strictly positive observations).
@@ -644,14 +699,19 @@ fn log_ratio_stable(a: f64, b: f64) -> f64 {
     if ratio.is_finite() && ratio > 0.0 { if (0.5..=2.0).contains(&ratio) { ((a - b) / b).ln_1p() } else { ratio.ln() } } else { a.ln() - b.ln() }
 }
 
-fn paired_t_test_from_diffs(
-    method_label: &'static str,
-    diffs: &[f64],
-    pair_for_r: (&[f64], &[f64]),
-    zero_var_ctx: &'static str,
-    alternative: AlternativeHypothesis,
-    confidence: ConfidenceLevel,
-) -> Result<PairedTResult, StatsError> {
+/// Minimal paired *t*-test core output shared by the full paired test and multiple-row hot loops.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PairedTCore {
+    pub(crate) n_pairs: usize,
+    pub(crate) mean_of_differences: f64,
+    pub(crate) sd_of_differences: f64,
+    pub(crate) sem_of_differences: f64,
+    pub(crate) t_statistic: f64,
+    pub(crate) df: f64,
+    pub(crate) p_value: f64,
+}
+
+fn paired_t_test_core_from_diffs(diffs: &[f64], zero_var_ctx: &'static str, alternative: AlternativeHypothesis) -> Result<PairedTCore, StatsError> {
     let n = diffs.len();
     if n < 2 {
         return Err(StatsError::InsufficientSampleSize { context: "paired t-test", required: 2, actual: n });
@@ -665,8 +725,31 @@ fn paired_t_test_from_diffs(
     let df = (n - 1) as f64;
     let t_stat = md.mean / sem;
     let p_value = student_t_p_for_alternative(t_stat, df, alternative)?;
+    Ok(PairedTCore { n_pairs: n, mean_of_differences: md.mean, sd_of_differences: sd, sem_of_differences: sem, t_statistic: t_stat, df, p_value })
+}
+
+pub(crate) fn paired_t_test_core(a: &[f64], b: &[f64], alternative: AlternativeHypothesis) -> Result<PairedTCore, StatsError> {
+    validate_finite_slice(a)?;
+    validate_finite_slice(b)?;
+    if a.len() != b.len() {
+        return Err(StatsError::DimensionMismatch { expected: a.len(), actual: b.len() });
+    }
+    let diffs: Vec<f64> = a.iter().zip(b.iter()).map(|(&x, &y)| x - y).collect();
+    paired_t_test_core_from_diffs(&diffs, "paired t-test differences", alternative)
+}
+
+fn paired_t_test_from_diffs(
+    method_label: &'static str,
+    diffs: &[f64],
+    pair_for_r: (&[f64], &[f64]),
+    zero_var_ctx: &'static str,
+    alternative: AlternativeHypothesis,
+    confidence: ConfidenceLevel,
+) -> Result<PairedTResult, StatsError> {
+    let core = paired_t_test_core_from_diffs(diffs, zero_var_ctx, alternative)?;
+    let n = core.n_pairs;
     let two_tailed = matches!(alternative, AlternativeHypothesis::TwoSided);
-    let ci = t_ci_for_alternative(md.mean, sem, df, alternative, confidence)?;
+    let ci = t_ci_for_alternative(core.mean_of_differences, core.sem_of_differences, core.df, alternative, confidence)?;
 
     let (pa, pb) = pair_for_r;
     let (pairing_r, pairing_p) = if n >= 3 {
@@ -687,20 +770,20 @@ fn paired_t_test_from_diffs(
         (None, None)
     };
 
-    let dz = md.mean / sd;
+    let dz = core.mean_of_differences / core.sd_of_differences;
     let inv_sqrt_n = 1.0 / (n as f64).sqrt();
-    let (gz, gz_ci) = hedges_g_with_ci(dz, t_stat, df, inv_sqrt_n, confidence.percent())?;
+    let (gz, gz_ci) = hedges_g_with_ci(dz, core.t_statistic, core.df, inv_sqrt_n, confidence.percent())?;
 
     Ok(PairedTResult {
         method_label,
         n_pairs: n,
-        mean_of_differences: md.mean,
-        sd_of_differences: sd,
-        sem_of_differences: sem,
+        mean_of_differences: core.mean_of_differences,
+        sd_of_differences: core.sd_of_differences,
+        sem_of_differences: core.sem_of_differences,
         ci,
-        t_statistic: t_stat,
-        df,
-        p_value,
+        t_statistic: core.t_statistic,
+        df: core.df,
+        p_value: core.p_value,
         two_tailed,
         alternative,
         pairing_r,
@@ -711,6 +794,33 @@ fn paired_t_test_from_diffs(
         geometric_mean_ratio: None,
         geometric_mean_ratio_ci: None,
     })
+}
+
+/// Lean ratio paired *t*-test core returning `(core, ratio_ci, gm_a, gm_b)` without pairing
+/// correlation or Hedges' `g_z` noncentral-*t* CI.
+pub(crate) fn ratio_paired_t_test_core_with_arm_means(
+    a: &[f64],
+    b: &[f64],
+    alternative: AlternativeHypothesis,
+    confidence: ConfidenceLevel,
+) -> Result<(PairedTCore, (f64, f64), f64, f64), StatsError> {
+    validate_finite_slice(a)?;
+    validate_finite_slice(b)?;
+    if a.len() != b.len() {
+        return Err(StatsError::DimensionMismatch { expected: a.len(), actual: b.len() });
+    }
+    if a.iter().any(|&v| v <= 0.0) || b.iter().any(|&v| v <= 0.0) {
+        return Err(StatsError::InvalidParameter { name: "ratio_paired_x", value: 0.0 });
+    }
+    let log_ratios: Vec<f64> = a.iter().zip(b.iter()).map(|(&x, &y)| log_ratio_stable(x, y)).collect();
+    let la: Vec<f64> = a.iter().map(|v| v.ln()).collect();
+    let lb: Vec<f64> = b.iter().map(|v| v.ln()).collect();
+    let core = paired_t_test_core_from_diffs(&log_ratios, "ratio paired t-test log ratios", alternative)?;
+    let ci = t_ci_for_alternative(core.mean_of_differences, core.sem_of_differences, core.df, alternative, confidence)?;
+    let ratio_ci = exp_ratio_ci(ci);
+    let gm_a = SummaryMoments::from_slice(&la)?.mean.exp();
+    let gm_b = SummaryMoments::from_slice(&lb)?.mean.exp();
+    Ok((core, ratio_ci, gm_a, gm_b))
 }
 
 /// Ratio paired *t*-test on strictly positive pairs `(a_i, b_i)` analyzing `ln(a_i / b_i)`.
@@ -859,120 +969,10 @@ pub const fn two_group_method_supports_bootstrap_ci(method: curvebook_doc::TwoGr
     )
 }
 
-fn validate_equivalence_spec(eq: EquivalenceSpec, confidence: ConfidenceLevel) -> Result<f64, StatsError> {
-    if !eq.lower.is_finite() {
-        return Err(StatsError::InvalidParameter { name: "equivalence.lower", value: eq.lower });
-    }
-    if !eq.upper.is_finite() {
-        return Err(StatsError::InvalidParameter { name: "equivalence.upper", value: eq.upper });
-    }
-    if eq.lower >= eq.upper {
-        return Err(StatsError::InvalidParameter { name: "equivalence_bounds_order", value: eq.lower });
-    }
-    let alpha = confidence.alpha();
-    if !alpha.is_finite() || alpha <= 0.0 || alpha >= 0.5 {
-        return Err(StatsError::InvalidParameter { name: "equivalence_alpha", value: alpha });
-    }
-    Ok(alpha)
-}
+#[path = "parametric_tost.rs"]
+mod parametric_tost;
 
-struct TostContrastInput {
-    method_label: &'static str,
-    estimate: f64,
-    se: f64,
-    df: f64,
-    std_sd: f64,
-    std_sd_label: &'static str,
-    ncp_scale: f64,
-}
-
-fn tost_from_contrast(input: TostContrastInput, eq: EquivalenceSpec, confidence: ConfidenceLevel) -> Result<TostResult, StatsError> {
-    let TostContrastInput { method_label, estimate, se, df, std_sd, std_sd_label, ncp_scale } = input;
-    let alpha = validate_equivalence_spec(eq, confidence)?;
-    if !estimate.is_finite() || !se.is_finite() || se <= 0.0 {
-        return Err(StatsError::ZeroVariance { context: method_label });
-    }
-    if !df.is_finite() || df <= 0.0 {
-        return Err(StatsError::InvalidParameter { name: "tost_df", value: df });
-    }
-
-    let (raw_lower, raw_upper, standardizing_sd, standardizing_sd_label) = match eq.unit {
-        EquivalenceBoundsUnit::Raw => (eq.lower, eq.upper, None, None),
-        EquivalenceBoundsUnit::Standardized => {
-            if !std_sd.is_finite() || std_sd <= 0.0 {
-                return Err(StatsError::ZeroVariance { context: "TOST standardized bounds" });
-            }
-            if !ncp_scale.is_finite() || ncp_scale <= 0.0 {
-                return Err(StatsError::InvalidParameter { name: "tost_ncp_scale", value: ncp_scale });
-            }
-            (eq.lower * std_sd, eq.upper * std_sd, Some(std_sd), Some(std_sd_label))
-        }
-    };
-
-    let t_lower = (estimate - raw_lower) / se;
-    let t_upper = (estimate - raw_upper) / se;
-    let nhst_t = estimate / se;
-    let (p_lower, p_upper) = match eq.unit {
-        EquivalenceBoundsUnit::Raw => (student_t_sf(t_lower, df)?.clamp_or_lo(0.0, 1.0), student_t_cdf(t_upper, df)?.clamp_or_lo(0.0, 1.0)),
-        EquivalenceBoundsUnit::Standardized => {
-            // Exact noncentral-t TOST for standardized Cohen's d margins (Steiger & Fouladi 1997;
-            // Goulet-Pelletier & Cousineau 2018; Caldwell 2022): under H_0k: delta = d_k,
-            // T = estimate / se ~ t(df, ncp = d_k * ncp_scale), accounting for sampling error in SD.
-            let ncp_lower = eq.lower * ncp_scale;
-            let ncp_upper = eq.upper * ncp_scale;
-            (nct_sf(nhst_t, df, ncp_lower)?.clamp_or_lo(0.0, 1.0), nct_cdf(nhst_t, df, ncp_upper)?.clamp_or_lo(0.0, 1.0))
-        }
-    };
-    let p_tost = p_lower.max(p_upper);
-
-    let ci_percent = (1.0 - 2.0 * alpha) * 100.0;
-    let ci_tost = match eq.unit {
-        EquivalenceBoundsUnit::Raw => {
-            let t_crit_tost = student_t_two_sided_isf(2.0 * alpha, df)?;
-            (estimate - t_crit_tost * se, estimate + t_crit_tost * se)
-        }
-        EquivalenceBoundsUnit::Standardized => {
-            if let Ok((ncp_lo, ncp_hi)) = noncentral_t_ci(nhst_t, df, ci_percent) {
-                ((ncp_lo / ncp_scale) * std_sd, (ncp_hi / ncp_scale) * std_sd)
-            } else {
-                let t_crit_tost = student_t_two_sided_isf(2.0 * alpha, df)?;
-                (estimate - t_crit_tost * se, estimate + t_crit_tost * se)
-            }
-        }
-    };
-
-    let nhst_p_two_sided = student_t_two_sided_p(nhst_t, df)?.clamp_or_lo(0.0, 1.0);
-
-    let decision = if p_tost < alpha {
-        TostDecision::Equivalent
-    } else if ci_tost.1 <= raw_lower || ci_tost.0 >= raw_upper {
-        TostDecision::NotEquivalent
-    } else {
-        TostDecision::Inconclusive
-    };
-
-    Ok(TostResult {
-        method_label,
-        estimate,
-        se,
-        df,
-        specified_bounds: (eq.lower, eq.upper),
-        bounds_unit: eq.unit,
-        standardizing_sd,
-        standardizing_sd_label,
-        raw_bounds: (raw_lower, raw_upper),
-        t_lower,
-        p_lower,
-        t_upper,
-        p_upper,
-        p_tost,
-        alpha,
-        ci_percent,
-        ci_tost,
-        nhst_p_two_sided,
-        decision,
-    })
-}
+use parametric_tost::{TostContrastInput, tost_from_contrast, validate_equivalence_spec};
 
 /// Evaluate TOST equivalence from an already-computed [`UnpairedTResult`] (raw or pre-summarized;
 /// Schuirmann 1987; Lakens 2017; Goulet-Pelletier & Cousineau 2018; Caldwell 2022).

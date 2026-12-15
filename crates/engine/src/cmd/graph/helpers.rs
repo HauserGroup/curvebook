@@ -157,12 +157,12 @@ pub(crate) fn resolve_source_data_sheet<'a>(doc: &'a ProjectDocument, source_id:
     resolve_source_data_sheet_slices(&doc.data_sheets, &doc.result_sheets, source_id)
 }
 
-pub(crate) fn resolve_graph_create_source_sheet(
-    doc: &ProjectDocument,
+pub(crate) fn resolve_graph_create_source_sheet<'a>(
+    doc: &'a ProjectDocument,
     source_id: &curvebook_doc::SheetId,
-) -> Result<(curvebook_doc::DataSheet, Option<String>), EngineError> {
+) -> Result<(&'a curvebook_doc::DataSheet, Option<String>), EngineError> {
     if let Some(ds) = doc.data_sheet(source_id) {
-        return Ok((ds.clone(), None));
+        return Ok((ds, None));
     }
     let Some(initial_res) = doc.result_sheet(source_id) else {
         return Err(curvebook_doc::DocError::SheetNotFound { sheet_id: source_id.clone() }.into());
@@ -175,7 +175,7 @@ pub(crate) fn resolve_graph_create_source_sheet(
         .with_remediation("Fix or recalculate the failed analysis before creating a graph from it."));
     }
     if let Some(ref analyzable) = initial_res.analyzable_data {
-        return Ok((analyzable.clone(), None));
+        return Ok((analyzable, None));
     }
     let res_title = initial_res.title().to_owned();
     let Some(mut cursor) = initial_res.analysis.source_sheet_id.clone() else {
@@ -185,7 +185,7 @@ pub(crate) fn resolve_graph_create_source_sheet(
     visited.insert(source_id.clone());
     while visited.insert(cursor.clone()) {
         if let Some(ds) = doc.data_sheet(&cursor) {
-            return Ok((ds.clone(), Some(res_title)));
+            return Ok((ds, Some(res_title)));
         }
         if let Some(res) = doc.result_sheet(&cursor) {
             if let curvebook_doc::ResultStatus::Failed { code, ref message } = res.status {
@@ -196,7 +196,7 @@ pub(crate) fn resolve_graph_create_source_sheet(
                 .with_remediation("Fix or recalculate the failed upstream analysis before creating a graph."));
             }
             if let Some(ref analyzable) = res.analyzable_data {
-                return Ok((analyzable.clone(), Some(res_title)));
+                return Ok((analyzable, Some(res_title)));
             }
             let Some(next_src) = res.analysis.source_sheet_id.clone() else {
                 return Err(EngineError::with_code(

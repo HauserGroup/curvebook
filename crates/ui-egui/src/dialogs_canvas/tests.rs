@@ -28,7 +28,6 @@ fn result_cell_formatting_handles_open_ci_bounds_and_pvalues() {
         PValueFormat::FourDecimal,
     );
     assert!(ci.contains("unbounded"));
-
     let p = ResultSheetViewState::format_result_cell(
         &ResultCell::PValue { raw: 0.0021, formatted: String::from("0.0021"), stars: String::from("**") },
         PValueFormat::Apa,
@@ -1343,7 +1342,8 @@ mod aud09_remediation_tests {
             row_labels: vec![String::from("Number of points analyzed"), String::from("Sy.x")],
             rows: vec![vec![ResultCell::Integer(1234)], vec![ResultCell::Number { value: 12.0, prefix: None, units: None }]],
             footnotes: Vec::new(),
-        }];
+        }]
+        .into();
         let mut doc_nl = ProjectDocument::new("NL 1234").unwrap();
         doc_nl.result_sheets.push(rs_nl);
         let mut app_nl = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc_nl));

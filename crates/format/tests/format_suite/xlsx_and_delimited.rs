@@ -947,7 +947,7 @@ fn audit_72_csv_formula_injection_neutralized_while_numbers_untouched() {
 
     let mut pow = PartsOfWholeTable::new(1, 2).unwrap();
     pow.slice_labels = vec![String::from("=SliceA"), String::from("-SliceB")];
-    pow.data_sets[0].cells = vec![vec![Cell::number(40.0)], vec![Cell::number(60.0)]];
+    pow.data_sets[0].cells = vec![vec![Cell::number(40.0)], vec![Cell::number(60.0)]].into();
     let pow_rows = parse_delimited_records(
         &export_datasheet_to_csv(&DataSheet::new("pow", "PoW", TableArchetype::PartsOfWhole(pow)).unwrap(), &opts).unwrap(),
         &opts,
@@ -1016,9 +1016,9 @@ fn audit_72_result_sheet_csv_formula_injection_neutralized_while_numbers_untouch
 fn audit_73_quote_aware_csv_round_trip_and_colon_subcolumn_headers() {
     let mut xy = XyTable::new_with_x_mode(XColumnMode::default(), SubcolumnMode::MeanSdN, 1, 2).unwrap();
     xy.data_sets[0].title = String::from("Drug: high");
-    xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]];
+    xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]].into();
     xy.data_sets[0].cells =
-        vec![vec![Cell::number(10.0), Cell::number(1.0), Cell::number(3.0)], vec![Cell::number(20.0), Cell::number(2.0), Cell::number(3.0)]];
+        vec![vec![Cell::number(10.0), Cell::number(1.0), Cell::number(3.0)], vec![Cell::number(20.0), Cell::number(2.0), Cell::number(3.0)]].into();
 
     let opts = CsvOptions::csv();
     let xy_csv = export_datasheet_to_csv(&DataSheet::new("xy-colon", "Colon Test", TableArchetype::Xy(xy)).unwrap(), &opts).unwrap();
@@ -1083,7 +1083,7 @@ fn audit_73_quote_aware_csv_round_trip_and_colon_subcolumn_headers() {
     let euro_opts = CsvOptions::european_csv();
     let mut euro = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap();
     euro.data_sets[0].title = String::from("Euro");
-    euro.data_sets[0].cells = vec![vec![Cell::number(1.5)], vec![Cell::text("1,5")]];
+    euro.data_sets[0].cells = vec![vec![Cell::number(1.5)], vec![Cell::text("1,5")]].into();
     let euro_csv = export_datasheet_to_csv(&DataSheet::new("euro", "Euro", TableArchetype::Column(euro)).unwrap(), &euro_opts).unwrap();
     assert_eq!(euro_csv, "Euro\n1,5\n\"1,5\"");
     let TableArchetype::Column(ref re_euro) =
@@ -1102,7 +1102,7 @@ fn audit_73_quote_aware_csv_round_trip_and_colon_subcolumn_headers() {
 fn r1_s05_05_column_raw_replicates_rejected_on_load_and_csv_import() {
     let mut bad_col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap();
     bad_col.subcolumn_mode = SubcolumnMode::RawReplicates(3);
-    bad_col.data_sets[0].cells = vec![vec![Cell::number(1.0), Cell::number(2.0), Cell::number(3.0)]; 2];
+    bad_col.data_sets[0].cells = vec![vec![Cell::number(1.0), Cell::number(2.0), Cell::number(3.0)]; 2].into();
     assert!(matches!(
         DataSheet::new("col-1", "C", TableArchetype::Column(bad_col)),
         Err(DocError::IncompatibleSubcolumnMode { archetype: TableKind::Column, .. })

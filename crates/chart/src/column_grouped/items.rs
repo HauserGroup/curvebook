@@ -17,9 +17,7 @@ use curvebook_stats::common::quartiles_hinge;
 
 use super::{CategorySlotItem, ConnectorAxes, ExtractedKind, RawObs, RenderedSlotBound, SlotGeom, StackAccum, raw_values, sorted_finite_obs};
 use crate::markers::emit_marker;
-use crate::scene::{
-    ChartScene, ChartWarning, FillPaint, Path2D, PathCmd, PlottedPointMeta, PointPt, RectPt, ScenePrimitive, SourceCellId, StrokePaint,
-};
+use crate::scene::{ChartScene, ChartWarning, FillPaint, Path2D, PathCmd, PointPt, RectPt, ScenePrimitive, SourceCellId, StrokePaint};
 use crate::xy::{
     AxisErrorTarget, SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, emit_directional_error_bar, format_point_value, is_log_like,
     stroke_with_dash,
@@ -96,12 +94,8 @@ fn emit_before_after_trajectory(scene: &mut ChartScene, ctx: &BaTrajectoryCtx<'_
             m
         };
         emit_marker(&mut scene.primitives, p, &resolved, Some(ctx.clip));
-        scene.plotted_points.push(PlottedPointMeta {
-            center_pt: p,
-            radius_pt: (resolved.size_pt * 0.5).max(3.0),
-            source_cell: SourceCellId { sheet_id: ctx.sheet_id.clone(), row, col: data_col, subcol },
-            series_label: item.match_label.clone(),
-            value_summary: format_point_value(val),
+        scene.push_plotted_point(p, (resolved.size_pt * 0.5).max(3.0), || {
+            (SourceCellId { sheet_id: ctx.sheet_id.clone(), row, col: data_col, subcol }, item.match_label.clone(), format_point_value(val))
         });
     }
 }
@@ -1311,12 +1305,8 @@ pub(crate) struct ReplicateDotCtx<'a> {
 }
 
 fn push_col_point_meta(scene: &mut ChartScene, center_pt: PointPt, marker_size_pt: f64, obs: &RawObs, series_label: &str) {
-    scene.plotted_points.push(PlottedPointMeta {
-        center_pt,
-        radius_pt: (marker_size_pt * 0.5).max(3.0),
-        source_cell: obs.source.clone(),
-        series_label: series_label.to_owned(),
-        value_summary: format_point_value(obs.value),
+    scene.push_plotted_point(center_pt, (marker_size_pt * 0.5).max(3.0), || {
+        (obs.source.clone(), series_label.to_owned(), format_point_value(obs.value))
     });
 }
 
@@ -1379,26 +1369,25 @@ pub(crate) fn emit_replicate_dots_oriented(scene: &mut ChartScene, obs: &[RawObs
     };
     let mut extent_pt = if ctx.is_horizontal { clip.x } else { clip.bottom() };
     scene.primitives.reserve(mapped.len());
-    scene.plotted_points.reserve(mapped.len());
+    let hover_mode = crate::scene::active_hover_meta_mode();
+    if hover_mode != crate::scene::HoverMetaMode::Disabled {
+        scene.plotted_points.reserve(mapped.len());
+    }
     let mut last_val_fmt: Option<(u64, String)> = None;
     for (&(pv, raw, resolved), off) in mapped.iter().zip(offsets.iter()) {
         let dot_pt = oriented_pt(ctx.cx, ctx.is_horizontal, *off, pv);
         emit_marker(&mut scene.primitives, dot_pt, &resolved, Some(clip));
-        let bits = raw.value.to_bits();
-        let value_summary = match &last_val_fmt {
-            Some((prev_bits, prev_str)) if *prev_bits == bits => prev_str.clone(),
-            _ => {
-                let formatted = format_point_value(raw.value);
-                last_val_fmt = Some((bits, formatted.clone()));
-                formatted
-            }
-        };
-        scene.plotted_points.push(PlottedPointMeta {
-            center_pt: dot_pt,
-            radius_pt: (resolved.size_pt * 0.5).max(3.0),
-            source_cell: raw.source.clone(),
-            series_label: ctx.series_label.to_owned(),
-            value_summary,
+        scene.push_plotted_point(dot_pt, (resolved.size_pt * 0.5).max(3.0), || {
+            let bits = raw.value.to_bits();
+            let value_summary = match &last_val_fmt {
+                Some((prev_bits, prev_str)) if *prev_bits == bits => prev_str.clone(),
+                _ => {
+                    let formatted = format_point_value(raw.value);
+                    last_val_fmt = Some((bits, formatted.clone()));
+                    formatted
+                }
+            };
+            (raw.source.clone(), ctx.series_label.to_owned(), value_summary)
         });
         extent_pt = if ctx.is_horizontal { extent_pt.max(pv + resolved.size_pt * 0.5) } else { extent_pt.min(pv - max_dot_r) };
     }

@@ -1213,19 +1213,37 @@ fn hash_inventory_entry(hash: &mut u64, section_tag: u8, id: &str, title: &str) 
 fn hash_live_inspect_inventory(snap: &Value) -> Option<u64> {
     let obj = snap.as_object()?;
     let sections: [(&str, u8); 5] = [("data_sheets", 1), ("info_sheets", 2), ("result_sheets", 3), ("graph_sheets", 4), ("layout_sheets", 5)];
-    if !sections.iter().any(|(key, _)| obj.get(*key).is_some_and(Value::is_array)) {
-        return None;
-    }
-    let mut hash = FNV1A_OFFSET_BASIS;
-    for (key, tag) in sections {
-        if let Some(arr) = obj.get(key).and_then(Value::as_array) {
-            for item in arr {
-                let id = item.get("id").and_then(Value::as_str).unwrap_or("");
-                if !id.is_empty() {
-                    let title = item.get("title").and_then(Value::as_str).unwrap_or(id);
-                    hash_inventory_entry(&mut hash, tag, id, title);
+    if sections.iter().any(|(key, _)| obj.get(*key).is_some_and(Value::is_array)) {
+        let mut hash = FNV1A_OFFSET_BASIS;
+        for (key, tag) in sections {
+            if let Some(arr) = obj.get(key).and_then(Value::as_array) {
+                for item in arr {
+                    let id = item.get("id").and_then(Value::as_str).unwrap_or("");
+                    if !id.is_empty() {
+                        let title = item.get("title").and_then(Value::as_str).unwrap_or(id);
+                        hash_inventory_entry(&mut hash, tag, id, title);
+                    }
                 }
             }
+        }
+        return Some(hash);
+    }
+    // Lightweight flat `sheets` inventory fallback: `[{ section, id, title }]`.
+    let sheets = obj.get("sheets").and_then(Value::as_array)?;
+    let mut hash = FNV1A_OFFSET_BASIS;
+    for item in sheets {
+        let id = item.get("id").and_then(Value::as_str).unwrap_or("");
+        if !id.is_empty() {
+            let tag = match item.get("section").and_then(Value::as_str) {
+                Some("data" | "Data" | "data_sheets") => 1,
+                Some("info" | "Info" | "info_sheets") => 2,
+                Some("result" | "results" | "Result" | "result_sheets") => 3,
+                Some("graph" | "graphs" | "Graph" | "graph_sheets") => 4,
+                Some("layout" | "layouts" | "Layout" | "layout_sheets") => 5,
+                _ => 0,
+            };
+            let title = item.get("title").and_then(Value::as_str).unwrap_or(id);
+            hash_inventory_entry(&mut hash, tag, id, title);
         }
     }
     Some(hash)

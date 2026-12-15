@@ -21,7 +21,7 @@ use crate::cmd::project::{
     RecalcSummary, extract_source_label, merge_imported_document, merge_imported_document_with_remap, recalculate_dirty_with_links_and_warnings,
     resolve_optional_merged_at, stamp_document_origin,
 };
-use crate::services::finalize_promoted_imported_analyses;
+use crate::services::finalize_promoted_imported_analyses_with_rollback;
 
 use super::check_inline_payload_len;
 
@@ -150,7 +150,9 @@ pub(super) fn import_prism_with_params(ctx: &mut Ctx<'_>, p: ImportPrismParams) 
     let mut refreshed_links = 0_usize;
     let mut failed_ids: Vec<SheetId> = Vec::new();
 
-    if let Some(promoted_report) = finalize_promoted_imported_analyses(&mut ctx.session.doc, &promoted, &mut report.warnings, Some(ctx.cancelled))? {
+    if let Some(promoted_report) =
+        finalize_promoted_imported_analyses_with_rollback(&mut ctx.session.doc, &promoted, &mut report.warnings, Some(ctx.cancelled), true)?
+    {
         any_recalc = true;
         recalculated_sheets = recalculated_sheets.saturating_add(promoted_report.total_updated());
         for id in &promoted_report.updated_result_sheets {

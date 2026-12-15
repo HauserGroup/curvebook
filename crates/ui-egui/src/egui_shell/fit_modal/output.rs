@@ -330,13 +330,13 @@ fn render_fit_identifiability_and_flags_controls(
                 }
                 FlagToggle::CreateSummaryGraph => {
                     fit.create_summary_graph = !nl.create_summary_graph;
-                    sync_summary_parameter_for_fit(fit);
+                    sync_summary_parameter_for_fit(fit, &state.dsl_compile_cache);
                 }
             });
         },
     );
     if nl.create_summary_graph {
-        let summary_params = resolve_parameter_names(nl);
+        let summary_params = resolve_parameter_names(nl, &state.dsl_compile_cache);
         if !summary_params.is_empty() {
             let active_summary_param = nl
                 .summary_parameter

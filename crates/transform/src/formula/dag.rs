@@ -243,7 +243,7 @@ pub fn evaluate_calculated_variables_with_budget(
         if let Some(cells) = staged.remove(&col_idx)
             && let Some(var) = table.variables.get_mut(col_idx)
         {
-            var.cells = cells;
+            var.cells = cells.into();
         }
     }
 

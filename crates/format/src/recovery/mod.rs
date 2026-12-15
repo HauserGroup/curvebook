@@ -219,6 +219,18 @@ pub trait JournalBackend {
         Ok(SnapshotPublishOutcome::default())
     }
 
+    /// Atomically replace `snapshot.curvebook` and bind `covered_seq` using a precomputed CRC-32
+    /// of `bytes` so callers avoid hashing the full snapshot multiple times (`CB-1197`).
+    fn write_snapshot_with_seq_and_crc_outcome(
+        &mut self,
+        bytes: &[u8],
+        snapshot_crc32: u32,
+        covered_seq: u64,
+    ) -> Result<SnapshotPublishOutcome, FormatError> {
+        let _ = snapshot_crc32;
+        self.write_snapshot_with_seq_outcome(bytes, covered_seq)
+    }
+
     /// Read baseline `snapshot.curvebook` bytes if present.
     fn read_snapshot(&self) -> Result<Option<Vec<u8>>, FormatError>;
 
@@ -234,6 +246,13 @@ pub trait JournalBackend {
     fn read_snapshot_covered_seq_for(&self, snapshot_bytes: &[u8]) -> Result<Option<u64>, FormatError> {
         let _ = snapshot_bytes;
         self.read_snapshot_covered_seq()
+    }
+
+    /// Read the highest journal sequence covered by `snapshot_bytes` using a precomputed CRC-32
+    /// (`CB-1197`).
+    fn read_snapshot_covered_seq_for_crc(&self, snapshot_bytes: &[u8], snapshot_crc32: u32) -> Result<Option<u64>, FormatError> {
+        let _ = snapshot_crc32;
+        self.read_snapshot_covered_seq_for(snapshot_bytes)
     }
 
     /// Clear persisted snapshot-covered sequence metadata once the journal has been cleared cleanly.
@@ -721,8 +740,11 @@ impl<B: JournalBackend> CrashRecoveryJournal<B> {
         snapshot_bytes: &[u8],
     ) -> Result<(Option<PublishedSnapshotMarker>, Vec<JournalRecoveryWarning>), FormatError> {
         let covered_seq = self.last_seq;
-        let publish_outcome = self.backend.write_snapshot_with_seq_outcome(snapshot_bytes, covered_seq)?;
-        let backend_stored_seq = self.backend.read_snapshot_covered_seq_for(snapshot_bytes)? == Some(covered_seq);
+        // Compute snapshot CRC-32 once and reuse it for both metadata publication and
+        // covered-sequence confirmation (`CB-1197`).
+        let snapshot_crc = crc32fast::hash(snapshot_bytes);
+        let publish_outcome = self.backend.write_snapshot_with_seq_and_crc_outcome(snapshot_bytes, snapshot_crc, covered_seq)?;
+        let backend_stored_seq = self.backend.read_snapshot_covered_seq_for_crc(snapshot_bytes, snapshot_crc)? == Some(covered_seq);
         if covered_seq > 0 && !backend_stored_seq {
             let marker_seq = self.last_seq.checked_add(1).ok_or_else(|| FormatError::Io(String::from("journal sequence number overflow")))?;
             let marker = build_snapshot_marker_record(marker_seq, covered_seq, snapshot_bytes)?;

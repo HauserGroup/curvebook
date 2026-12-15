@@ -1,6 +1,9 @@
 //! Data Point Drill-Back studio surface.
 
-use curvebook_doc::GraphSheet;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use curvebook_doc::{GraphSheet, SourceCellId};
 use curvebook_tools::GridCellCoord;
 use egui::Stroke;
 use serde_json::json;
@@ -10,38 +13,38 @@ use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, UiIntent, widgets};
 use crate::i18n::tr;
 
 use super::helpers::{StudioButtonSpec, studio_full_button};
-use super::{DrillBackPointEntry, TrailingStudioContext, TrailingStudioEguiState};
+use super::{TrailingStudioContext, TrailingStudioEguiState};
 
-fn ensure_drill_points_cache<'a>(
+#[derive(Clone)]
+struct CachedDrillBackIndex {
+    scene_ptr: usize,
+    cell_map: Arc<HashMap<SourceCellId, usize>>,
+}
+
+fn lookup_drilled_point<'a>(
     ctx: &egui::Context,
-    app: &UiApp,
-    gs: &GraphSheet,
-    state: &'a mut TrailingStudioEguiState,
-) -> &'a [DrillBackPointEntry] {
-    let seq = app.mutation_seq();
-    let hit = state.drill.cache_key.as_ref().is_some_and(|(sid, s)| sid == &gs.id && *s == seq);
-    if !hit {
-        state.drill.cache_key = Some((gs.id.clone(), seq));
-        state.drill.cached_points = crate::egui_shell::canvas_view::resolve_cached_scene(ctx, app, &gs.id, "canvas")
-            .map(|scene| {
-                scene
-                    .plotted_points
-                    .iter()
-                    .map(|p| DrillBackPointEntry {
-                        source_sheet_id: p.source_cell.sheet_id.clone(),
-                        row: p.source_cell.row,
-                        col: p.source_cell.col,
-                        subcol: p.source_cell.subcol,
-                        series_label: p.series_label.clone(),
-                        value_summary: p.value_summary.clone(),
-                        x_pt_tenths: (p.center_pt.x * 10.0).round() as i64,
-                        y_pt_tenths: (p.center_pt.y * 10.0).round() as i64,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-    }
-    &state.drill.cached_points
+    sheet_id: &curvebook_doc::SheetId,
+    scene: &'a Arc<curvebook_chart::ChartScene>,
+    brushed: &SourceCellId,
+) -> Option<&'a curvebook_chart::PlottedPointMeta> {
+    let scene_ptr = Arc::as_ptr(scene) as usize;
+    let cache_id = egui::Id::unique(("cb_drill_back_cell_index", sheet_id.as_str()));
+    let cell_map = ctx.data_mut(|d| {
+        if let Some(cached) = d.get_temp::<CachedDrillBackIndex>(cache_id)
+            && cached.scene_ptr == scene_ptr
+        {
+            return Arc::clone(&cached.cell_map);
+        }
+        let mut map = HashMap::with_capacity(scene.plotted_points.len());
+        for (idx, pt) in scene.plotted_points.iter().enumerate() {
+            map.entry(pt.source_cell.clone()).or_insert(idx);
+        }
+        let arc = Arc::new(map);
+        d.insert_temp(cache_id, CachedDrillBackIndex { scene_ptr, cell_map: Arc::clone(&arc) });
+        arc
+    });
+    let &idx = cell_map.get(brushed)?;
+    scene.plotted_points.get(idx)
 }
 
 pub(super) fn render_data_point_drill_back_studio(
@@ -82,9 +85,9 @@ pub(super) fn render_data_point_drill_back_studio(
         return;
     };
 
-    let points = ensure_drill_points_cache(ui.ctx(), app, gs, state);
-    let matched_pt =
-        points.iter().find(|p| p.source_sheet_id == brushed.sheet_id && p.row == brushed.row && p.col == brushed.col && p.subcol == brushed.subcol);
+    let _ = state;
+    let scene_opt = crate::egui_shell::canvas_view::resolve_cached_scene(ui.ctx(), app, &gs.id, "canvas");
+    let matched_pt = scene_opt.as_ref().and_then(|scene| lookup_drilled_point(ui.ctx(), &gs.id, scene, &brushed));
     let brushed_on_graph = matched_pt.is_some()
         || gs.spec.primary_source_sheet_id == brushed.sheet_id
         || gs.spec.series.iter().any(|s| s.source_sheet_id == brushed.sheet_id);
@@ -126,16 +129,11 @@ pub(super) fn render_data_point_drill_back_studio(
                 ui.label(
                     egui::RichText::new(format!("{}: {}", tr(locale, "inspector.graph.series"), pt.series_label)).size(body).color(tokens.text_muted),
                 );
-                ui.label(egui::RichText::new(pt.value_summary.clone()).size(body).color(tokens.text_primary));
+                ui.label(egui::RichText::new(pt.value_summary.as_str()).size(body).color(tokens.text_primary));
                 ui.label(
-                    egui::RichText::new(format!(
-                        "{}: ({:.1}, {:.1}) pt",
-                        tr(locale, "inspector.graph.tab.canvas"),
-                        (pt.x_pt_tenths as f64) * 0.1,
-                        (pt.y_pt_tenths as f64) * 0.1
-                    ))
-                    .size(tokens.metrics.font_ui_small_pt)
-                    .color(tokens.text_muted),
+                    egui::RichText::new(format!("{}: ({:.1}, {:.1}) pt", tr(locale, "inspector.graph.tab.canvas"), pt.center_pt.x, pt.center_pt.y))
+                        .size(tokens.metrics.font_ui_small_pt)
+                        .color(tokens.text_muted),
                 );
             }
             if !brushed_on_graph {

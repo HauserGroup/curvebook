@@ -22,9 +22,9 @@ use curvebook_math::{
 
 use crate::error::TransformError;
 use crate::import::validate_cell_budget;
-use crate::ops::prune::try_retain_rows;
+use crate::ops::prune::clone_sheet_subset_rows;
 use crate::ops::{bounded_suffixed_str, snapshot_calculated_variables};
-use crate::sheet_helpers::{remap_rows, set_mv_cell};
+use crate::sheet_helpers::set_mv_cell;
 
 /// Largest exact-integer `f64` trial count (`2^53`) permitted for [`SimulatedDistribution::Binomial`].
 const MAX_BINOMIAL_TRIALS: u64 = 1_u64 << 53;
@@ -312,16 +312,8 @@ pub fn random_sample_rows_with_population(source: &DataSheet, config: &RowSample
     let title = config.output_title.clone().unwrap_or_else(|| bounded_suffixed_str(&source.title, " (Random Sample)", MAX_TITLE_BYTES));
     validate_title(&title)?;
 
-    let mut out = source.clone();
-    out.id = SheetId::new(id);
-    out.title = title;
-    out.frozen = false;
-    out.linked_regions.clear();
-    try_retain_rows(&mut out.archetype, &selected)?;
+    let mut out = clone_sheet_subset_rows(source, SheetId::new(id), title, &selected)?;
     snapshot_calculated_variables(&mut out.archetype);
-    out.exclusion_notes = remap_rows(&source.exclusion_notes, &selected);
-    out.plate_well_origins = remap_rows(&source.plate_well_origins, &selected);
-    out.prune_stale_plate_well_origins();
     out.validate()?;
     Ok((out, population_size))
 }
@@ -1473,7 +1465,7 @@ mod tests {
         assert!(matches!(random_sample_rows(&ragged_sheet, &cfg), Err(TransformError::Doc(_))));
 
         let mut mv = MultipleVariablesTable::new(1, 3).unwrap();
-        mv.variables[0].cells = th::nums(&[1.0, 2.0, 3.0]);
+        mv.variables[0].cells = th::nums(&[1.0, 2.0, 3.0]).into();
         let long_sheet = DataSheet::new("samp-long", "S".repeat(MAX_TITLE_BYTES), TableArchetype::MultipleVariables(mv)).unwrap();
         let sampled = random_sample_rows(&long_sheet, &cfg).unwrap();
         assert!(sampled.validate().is_ok() && sampled.title.len() <= MAX_TITLE_BYTES);

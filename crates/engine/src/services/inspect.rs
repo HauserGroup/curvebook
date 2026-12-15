@@ -362,6 +362,40 @@ fn data_sheet_upstream_dep_strings(ds: &DataSheet) -> Vec<String> {
     deps.into_iter().map(str::to_owned).collect()
 }
 
+/// Minimal `(id, title)` entry for lightweight sheet-inventory probes (`CB-1188`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProjectInventoryEntry {
+    pub id: String,
+    pub title: String,
+}
+
+/// Lightweight project sheet inventory returning only sheet IDs and titles per section without
+/// scanning cell allocations, dependency graphs, or info constants (`CB-1188`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProjectInventorySummary {
+    pub data_sheets: Vec<ProjectInventoryEntry>,
+    pub info_sheets: Vec<ProjectInventoryEntry>,
+    pub result_sheets: Vec<ProjectInventoryEntry>,
+    pub graph_sheets: Vec<ProjectInventoryEntry>,
+    pub layout_sheets: Vec<ProjectInventoryEntry>,
+}
+
+/// Build a lightweight `(id, title)` inventory of all sheets in `doc` in O(sheets) (`CB-1188`).
+#[must_use]
+pub fn inspect_project_inventory(doc: &ProjectDocument) -> ProjectInventorySummary {
+    ProjectInventorySummary {
+        data_sheets: doc.data_sheets.iter().map(|s| ProjectInventoryEntry { id: s.id.as_str().to_owned(), title: s.title.clone() }).collect(),
+        info_sheets: doc.info_sheets.iter().map(|s| ProjectInventoryEntry { id: s.id.as_str().to_owned(), title: s.title.clone() }).collect(),
+        result_sheets: doc
+            .result_sheets
+            .iter()
+            .map(|s| ProjectInventoryEntry { id: s.id.as_str().to_owned(), title: s.title().to_owned() })
+            .collect(),
+        graph_sheets: doc.graph_sheets.iter().map(|s| ProjectInventoryEntry { id: s.id.as_str().to_owned(), title: s.title.clone() }).collect(),
+        layout_sheets: doc.layout_sheets.iter().map(|s| ProjectInventoryEntry { id: s.id.as_str().to_owned(), title: s.title.clone() }).collect(),
+    }
+}
+
 fn inspect_project_summary_with_opts(
     doc: &ProjectDocument,
     dirty: bool,

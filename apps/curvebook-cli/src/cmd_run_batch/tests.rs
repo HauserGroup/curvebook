@@ -87,7 +87,7 @@ fn batch_manifest_executes_project_merge_and_clear_origin_under_workdir() {
     let make_proj = |title: &str, val: f64| {
         let mut doc = curvebook_doc::ProjectDocument::new(title).unwrap();
         let mut col = curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap();
-        col.data_sets[0].cells = vec![vec![curvebook_doc::Cell::number(val)], vec![curvebook_doc::Cell::number(val + 1.0)]];
+        col.data_sets[0].cells = vec![vec![curvebook_doc::Cell::number(val)], vec![curvebook_doc::Cell::number(val + 1.0)]].into();
         doc.add_data_sheet(curvebook_doc::DataSheet::new("d1", title, curvebook_doc::TableArchetype::Column(col)).unwrap()).unwrap();
         doc
     };

@@ -369,6 +369,17 @@ impl Default for UrlOpenerInner {
 /// Equality-transparent holder for [`UiApp`]'s active [`PlatformUrlOpener`].
 pub(crate) type UrlOpenerSlot = EqIgnore<UrlOpenerInner>;
 
+type QuickStatsSyncKey = (
+    u64,
+    Option<SheetId>,
+    Option<SheetId>,
+    Option<curvebook_tools::GridCellCoord>,
+    Option<curvebook_tools::GridCellCoord>,
+    usize,
+    Option<curvebook_tools::GridCellCoord>,
+    Option<curvebook_tools::GridCellCoord>,
+);
+
 /// Incremental session rollback log captured for atomic `command.batch` execution.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct BatchUndoTracker {
@@ -443,6 +454,7 @@ pub struct UiApp {
     pub(crate) screenshot_egui: ScreenshotEguiSlot,
     pub(crate) batch_undo_log: Option<BatchUndoTracker>,
     pub(crate) recent_items: RecentItemsPreferences,
+    pub(crate) last_quick_stats_key: EqIgnore<Option<QuickStatsSyncKey>>,
 }
 
 impl std::ops::Deref for UiApp {
@@ -484,6 +496,7 @@ impl UiApp {
             screenshot_egui: ScreenshotEguiSlot::default(),
             batch_undo_log: None,
             recent_items: RecentItemsPreferences::default(),
+            last_quick_stats_key: EqIgnore::default(),
         };
         app.shell.grid.apply_locale_preset(&app.shell.locale_preset);
         app.sync_views();
@@ -641,21 +654,29 @@ impl UiApp {
 
     pub(crate) fn execute_atomic_group<T, E>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, E>) -> Result<T, E> {
         let baseline_session = self.session.clone();
-        let baseline_tracker = self.batch_undo_log.clone();
+        let mut baseline_tracker = self.batch_undo_log.clone();
         let baseline_seq = self.mutation_seq;
         match f(self) {
             Ok(val) => {
-                let mutated = self.session.collapse_atomic_group(baseline_session.clone());
+                let had_fallback_before = baseline_tracker.as_ref().map(|t| t.fallback_session.is_some());
+                if let Some(t) = baseline_tracker.as_mut() {
+                    t.capture_fallback_baseline_before(&baseline_session, true);
+                }
+                let mutated = self.session.collapse_atomic_group(baseline_session);
                 self.batch_undo_log = baseline_tracker;
                 if mutated {
                     self.mutation_seq.0 = baseline_seq.0.wrapping_add(1);
-                    if let Some(t) = self.batch_undo_log.as_mut() {
-                        t.capture_fallback_baseline_before(&baseline_session, true);
-                        if t.fallback_session.is_none() {
-                            t.net_batch_depth += 1;
-                        }
+                    if let Some(t) = self.batch_undo_log.as_mut()
+                        && t.fallback_session.is_none()
+                    {
+                        t.net_batch_depth += 1;
                     }
                 } else {
+                    if had_fallback_before == Some(false)
+                        && let Some(t) = self.batch_undo_log.as_mut()
+                    {
+                        t.fallback_session = None;
+                    }
                     self.mutation_seq = baseline_seq;
                 }
                 Ok(val)
@@ -958,7 +979,6 @@ impl UiApp {
                 self.canvas_dialogs.active_dialog = ActiveDialog::ImportWarnings;
             }
         }
-        self.mutation_seq.0 = self.mutation_seq.0.wrapping_add(1);
     }
 
     /// Open the unified desktop spreadsheet import preview (`ActiveDialog::ImportDataPreview`)
@@ -980,7 +1000,6 @@ impl UiApp {
             self.grid.import.open_empty(&policy, project_has_content);
         }
         self.canvas_dialogs.open_import_data_preview();
-        self.mutation_seq.0 = self.mutation_seq.0.wrapping_add(1);
         Ok(())
     }
 
@@ -1055,14 +1074,12 @@ impl UiApp {
             return false;
         }
         self.canvas_dialogs.active_dialog = ActiveDialog::ImportProjectMode { command_id: command_id.into(), path: path.into(), has_unsaved_changes };
-        self.mutation_seq.0 = self.mutation_seq.0.wrapping_add(1);
         true
     }
 
     /// Open the existing-files prompt for Export All Data Tables before anything is written (`R10.29`).
     pub fn open_export_all_tables_conflict_dialog(&mut self, dir: impl Into<String>, existing_files: Vec<String>) {
         self.canvas_dialogs.active_dialog = ActiveDialog::ExportAllTablesExistingFiles { dir: dir.into(), existing_files };
-        self.mutation_seq.0 = self.mutation_seq.0.wrapping_add(1);
     }
 
     /// Open the `.pzfx` pre-export confirmation modal summarizing non-tabular dropped items (§4.2).
@@ -1071,7 +1088,6 @@ impl UiApp {
             return;
         }
         self.canvas_dialogs.active_dialog = ActiveDialog::PzfxExportConfirm { preflight };
-        self.mutation_seq.0 = self.mutation_seq.0.wrapping_add(1);
     }
 
     /// Open the `.prism` pre-export confirmation modal summarizing non-tabular dropped items (§6.3).
@@ -1080,7 +1096,6 @@ impl UiApp {
             return;
         }
         self.canvas_dialogs.active_dialog = ActiveDialog::ArchiveExportConfirm { preflight };
-        self.mutation_seq.0 = self.mutation_seq.0.wrapping_add(1);
     }
 
     /// Copy all recorded import warnings to the configured [`PlatformClipboardAdapter`].
@@ -1800,10 +1815,24 @@ impl UiApp {
     /// Synchronize navigator entries, family pane links, and status-bar statistics from `Session`.
     pub fn sync_views(&mut self) {
         self.grid.import.path_policy = self.session.path_policy().clone();
-        self.shell.nav.sync_from_document(self.session.document());
-        self.shell.split.sync_pin_invariants(self.session.document());
-        self.shell.grid.refresh_selection_stats(self.session.document());
-        self.shell.egui_views.sync_kind_mru_with_document(self.session.document());
+        let doc = self.session.document();
+        self.shell.nav.sync_from_document(doc);
+        self.shell.split.sync_pin_invariants(doc);
+        let qs_key: QuickStatsSyncKey = (
+            self.shell.mutation_seq.0,
+            doc.active_sheet_id.clone(),
+            self.shell.grid.selection_sheet_id().cloned(),
+            self.shell.grid.tool.anchor,
+            self.shell.grid.tool.active,
+            self.shell.grid.selected_coords.len(),
+            self.shell.grid.selected_coords.first().copied(),
+            self.shell.grid.selected_coords.last().copied(),
+        );
+        if self.last_quick_stats_key.0.as_ref() != Some(&qs_key) {
+            self.shell.grid.refresh_selection_stats(doc);
+            self.last_quick_stats_key.0 = Some(qs_key);
+        }
+        self.shell.egui_views.sync_kind_mru_with_document(doc);
         if let Some(NoticeKey::AnalysisSheet(sid)) = self.canvas_dialogs.active_notice().and_then(|n| n.key.as_ref()).cloned() {
             let still_failed = self
                 .session
@@ -1929,292 +1958,4 @@ pub fn encode_egui_control_response(id: serde_json::Value, res: Result<serde_jso
 }
 
 #[cfg(test)]
-mod tests {
-    use std::io::{BufReader, Cursor};
-
-    use curvebook_doc::{CellCoord, SheetCellRange};
-    use serde_json::{Value, json};
-
-    use super::menus::ui_commands::UI_COMMANDS;
-    use super::{ClipboardBundle, ControlAuth, PrintJobSpec, UiApp, parse_control_port, serve_control_stream};
-
-    #[test]
-    fn ui_commands_table_covers_parity_surface() {
-        assert_eq!(UI_COMMANDS.len(), 104);
-        for required in [
-            "ui.project.openExample",
-            "ui.import.data.open",
-            "ui.export.pzfx.open",
-            "ui.export.archive.open",
-            "ui.export.pptx.open",
-            "ui.export.docx.open",
-            "ui.navigator.toggle",
-            "ui.inspector.toggle",
-            "ui.inspector.open",
-            "ui.family.toggle",
-            "ui.palette.open",
-            "ui.sheet.find",
-            "ui.analyze.open",
-            "ui.editParams.open",
-            "ui.changeGraphType.open",
-            "ui.clonePipeline.open",
-            "ui.applyStyleFrom.open",
-            "ui.applyPipeline.open",
-            "ui.graph.updateFigureStyle",
-            "ui.graph.create.open",
-            "ui.layout.equalizeScaling.open",
-            "ui.view.rowTitles.toggle",
-            "ui.gridOverlay.toggle",
-            "ui.embeddedTable.format.open",
-            "ui.image.format.open",
-            "ui.zoom.in",
-            "ui.zoom.out",
-            "ui.zoom.fitSheet",
-            "ui.gallery.toggle",
-            "ui.rulers.toggle",
-            "ui.pane.cycle",
-            "ui.shortcut.set",
-            "ui.shortcut.reset",
-            "ui.locale.set",
-            "ui.theme.set",
-            "ui.screenshot",
-            "ui.event.dispatch",
-            "ui.split.toggle",
-            "ui.brush.point",
-            "ui.result.copyMethodsReport",
-            "ui.result.applyRemediation",
-            "ui.canvas.applyPreset",
-            "ui.canvas.preflight",
-            "ui.previewFilter.set",
-            "ui.grid.excludeWithReason",
-            "ui.table.convertArchetype.open",
-            "ui.import.reshape.open",
-            "app.about",
-            "app.cite",
-            "app.feedback",
-            "app.manual",
-            "ui.table.clear",
-            "ui.sheet.reorder.open",
-            "ui.sheet.rename.open",
-            "ui.table.decimalFormat.open",
-            "ui.table.recodeLevels.open",
-            "ui.info.removeConstant",
-            "ui.graph.compactLetterDisplay",
-            "ui.layout.bringToFront",
-            "ui.layout.bringForward",
-            "ui.layout.sendBackward",
-            "ui.layout.sendToBack",
-            "ui.table.insertColumnOrRows.open",
-            "ui.graph.goToSourceData",
-            "ui.graph.linkConstant.open",
-            "ui.text.setFont",
-            "ui.text.setSize",
-            "ui.text.larger",
-            "ui.text.smaller",
-            "ui.text.toggleBold",
-            "ui.text.toggleItalic",
-            "ui.text.toggleUnderline",
-            "ui.text.setColor",
-            "ui.text.setAlign",
-            "ui.analyze.quick",
-        ] {
-            assert!(UI_COMMANDS.iter().any(|spec| spec.id == required), "missing UI command {required}");
-        }
-        let locale_doc = UI_COMMANDS.iter().find(|spec| spec.id == "ui.locale.set").map(|spec| spec.params_doc).unwrap_or("");
-        for tag in ["it", "nl", "pl", "ru", "tr", "da", "ar", "he"] {
-            assert!(locale_doc.contains(tag), "ui.locale.set params doc missing `{tag}`: {locale_doc}");
-        }
-    }
-
-    #[test]
-    fn ui_app_facade_and_control_line_smoke() -> Result<(), Box<dyn std::error::Error>> {
-        let mut app = UiApp::new();
-        let reply = app.dispatch_control_line("{\"id\":\"1\",\"method\":\"ui.navigator.toggle\"}");
-        let v: Value = serde_json::from_str(&reply)?;
-        assert_eq!(v["ok"], json!(true));
-        assert_eq!(v["id"], json!("1"));
-        assert!(!app.nav.navigator_open);
-
-        let create = app.dispatch_control_line(
-            "{\"id\":\"2\",\"method\":\"sheet.createData\",\"params\":{\"sheet_id\":\"data-1\",\"title\":\"Assay\",\"kind\":\"xy\",\"auto_graph\":true}}",
-        );
-        let c: Value = serde_json::from_str(&create)?;
-        assert_eq!(c["ok"], json!(true));
-        assert!(!app.nav.entries.is_empty());
-        assert!(app.visible_grid_window().is_some());
-        Ok(())
-    }
-
-    #[test]
-    fn control_commands_ui_parity_clipboard_and_print_spool() -> Result<(), Box<dyn std::error::Error>> {
-        let mut app = UiApp::new();
-
-        // Populate data + graph
-        let script = [
-            json!({"id": 1, "op": "ping"}),
-            json!({"id": 2, "op": "command.list"}),
-            json!({"id": 3, "op": "command.run", "command": "sheet.createData", "params": {"sheet_id": "xy-1", "graph_sheet_id": "graph-xy-1", "title": "Dose", "kind": "xy", "cols": 1, "rows": 3, "auto_graph": true}}),
-            json!({"id": 4, "op": "table.setXCells", "params": {"sheet_id": "xy-1", "values": [1.0, 2.0, 3.0]}}),
-            json!({"id": 5, "op": "table.setCell", "params": {"sheet_id": "xy-1", "row": 0, "col": 0, "subcol": 0, "value": 10.0}}),
-            json!({"id": 6, "op": "table.setCell", "params": {"sheet_id": "xy-1", "row": 1, "col": 0, "subcol": 0, "value": 20.0}}),
-            json!({"id": 7, "op": "table.setCell", "params": {"sheet_id": "xy-1", "row": 2, "col": 0, "subcol": 0, "value": 30.0}}),
-            json!({"id": 8, "op": "ui.family.toggle"}),
-            json!({"id": 9, "op": "ui.palette.open"}),
-            json!({"id": 10, "op": "ui.analyze.open", "params": {"sheet_id": "xy-1"}}),
-            json!({"id": 11, "op": "ui.changeGraphType.open", "params": {"sheet_id": "graph-xy-1"}}),
-            json!({"id": 12, "op": "ui.clonePipeline.open", "params": {"sheet_id": "xy-1"}}),
-            json!({"id": 13, "op": "ui.zoom.fitSheet"}),
-            json!({"id": 14, "op": "ui.locale.set", "params": {"locale": "de"}}),
-            json!({"id": 15, "op": "ui.theme.set", "params": {"mode": "dark"}}),
-            json!({"id": 16, "op": "ui.screenshot", "params": {"width_px": 256, "height_px": 160, "dpi": 72}}),
-            json!({"id": 17, "op": "render.svg", "sheetId": "graph-xy-1"}),
-            json!({"id": 18, "op": "render.pdf", "sheetId": "graph-xy-1"}),
-            json!({"id": 19, "op": "doc.inspect"}),
-            json!({"id": 20, "op": "ui.state"}),
-            json!({"id": 21, "op": "app.about"}),
-            json!({"id": 22, "op": "app.quit"}),
-        ];
-
-        let auth = ControlAuth::from_token("sample-lib-parity-token")?;
-        let mut input = format!("{{\"id\": 0, \"method\": \"auth\", \"params\": {{\"token\": \"{}\"}}}}\n", auth.as_str());
-        for req in &script {
-            input.push_str(&serde_json::to_string(req)?);
-            input.push('\n');
-        }
-        input.push_str("{\"id\": 99, \"op\": \"ping\"}\n");
-
-        let mut reader = BufReader::new(Cursor::new(input.as_bytes()));
-        let mut output = Vec::new();
-        serve_control_stream(&mut app, &mut reader, &mut output, &auth)?;
-
-        let out_str = String::from_utf8(output)?;
-        let lines: Vec<&str> = out_str.lines().collect();
-        assert_eq!(lines.len(), script.len() + 1, "stream must stop immediately after app.quit");
-        for line in &lines {
-            let parsed: Value = serde_json::from_str(line)?;
-            assert_eq!(parsed["ok"], json!(true), "unexpected error response: {parsed}");
-        }
-
-        let screenshot: Value = serde_json::from_str(lines[16])?;
-        assert_eq!(screenshot["result"]["format"], json!("png"));
-        assert_eq!(screenshot["result"]["width_px"], json!(256));
-        assert!(screenshot["result"]["data_base64"].as_str().is_some_and(|b64| b64.starts_with("iVBORw0K")));
-
-        let svg_resp: Value = serde_json::from_str(lines[17])?;
-        assert!(svg_resp["result"]["svg"].as_str().is_some_and(|s| s.contains("<svg")));
-
-        let ui_state: Value = serde_json::from_str(lines[20])?;
-        assert_eq!(ui_state["result"]["locale"], json!("de"));
-        assert_eq!(ui_state["result"]["theme_mode"], json!("dark"));
-        assert_eq!(ui_state["result"]["family_open"], json!(true));
-
-        // Hardware payloads
-        let graph_id = app.document().graph_sheets.first().map(|g| g.id.clone()).ok_or("missing auto graph")?;
-        let bundle = ClipboardBundle::from_sheet(app.session(), &graph_id, 144)?;
-        assert!(bundle.pdf_bytes.starts_with(b"%PDF-"));
-        assert!(bundle.svg.contains("<svg"));
-        assert!(bundle.html.contains("<div class=\"curvebook-figure\""));
-        assert!(bundle.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
-
-        let data_sheet = app.document().data_sheets.first().ok_or("missing data sheet")?;
-        let tsv = ClipboardBundle::tsv_from_datasheet(data_sheet, ',')?;
-        assert!(tsv.contains('\t'));
-
-        // PR118-04: platform-aware parent derivation, Windows drive root, and significant whitespace.
-        let mut recents = super::RecentItemsPreferences::default();
-        recents.record_file(r"/lab/marker\set.curvebook");
-        assert_eq!(recents.folders.first().map(String::as_str), Some("/lab"));
-        recents.record_file(r"C:\assay.curvebook");
-        assert_eq!(recents.folders.first().map(String::as_str), Some(r"C:\"));
-        recents.record_file("/lab/ data /assay.curvebook");
-        assert_eq!(recents.folders.first().map(String::as_str), Some("/lab/ data "));
-        let block = ClipboardBundle::tsv_from_datasheet_range(data_sheet, SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 1, 0)), '.');
-        assert!(block.contains("10"));
-
-        let print_out = PrintJobSpec::publication_100_percent().with_crop_and_bleed(9.0).spool_pdf(app.session())?;
-        assert!(print_out.pdf_bytes.starts_with(b"%PDF-"));
-        assert_eq!(print_out.page_count, 1);
-        assert!((print_out.scale_percent - 100.0).abs() < 1e-9);
-
-        assert!(parse_control_port("0").is_err());
-        assert_eq!(parse_control_port("9001").ok(), Some(9001));
-        Ok(())
-    }
-
-    #[test]
-    fn atomic_batch_rolls_back_state_on_failure() -> Result<(), Box<dyn std::error::Error>> {
-        let mut app = UiApp::new();
-        let req = json!({
-            "id": "b1",
-            "method": "command.batch",
-            "params": {
-                "atomic": true,
-                "commands": [
-                    {"command": "sheet.createData", "params": {"sheet_id": "temp-1", "title": "Temp"}},
-                    {"command": "nonexistent.command", "params": {}}
-                ]
-            }
-        });
-        let reply = app.dispatch_control_line(&serde_json::to_string(&req)?);
-        let v: Value = serde_json::from_str(&reply)?;
-        assert_eq!(v["ok"], json!(false));
-        assert_eq!(app.document().total_sheet_count(), 0);
-        Ok(())
-    }
-
-    #[test]
-    fn r16_22_ui_execute_typed_matches_wire_bookkeeping() -> Result<(), Box<dyn std::error::Error>> {
-        use curvebook_engine::EngineCommand;
-        use curvebook_engine::cmd::{project, sheet, table};
-
-        let mut wire = UiApp::new();
-        let mut typed = UiApp::new();
-
-        wire.execute_command(
-            "sheet.createData",
-            json!({ "sheet_id": "d1", "title": "Bookkeeping", "kind": "column", "rows": 3, "cols": 1, "auto_graph": false }),
-        )?;
-        typed.execute_typed(EngineCommand::SheetCreateData(sheet::CreateDataParams {
-            sheet_id: Some(String::from("d1")),
-            title: Some(String::from("Bookkeeping")),
-            kind: Some(String::from("column")),
-            rows: Some(3),
-            cols: Some(1),
-            auto_graph: Some(false),
-            ..Default::default()
-        }))?;
-
-        wire.execute_command("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 7.5 }))?;
-        typed.execute_typed(EngineCommand::TableSetCell(table::SetCellParams {
-            sheet_id: String::from("d1"),
-            coord: table::CoordInput { coord: None, row: Some(0), col: Some(0), subcol: None },
-            cell: table::CellPayloadFields { value: json!(7.5), decimal_separator: None, parse_asterisk_exclusion: None, excluded: None },
-        }))?;
-
-        wire.execute_command("project.exportPzfx", json!({}))?;
-        typed.execute_typed(EngineCommand::ProjectExportPzfx(project::ExportPzfxParams { path: None, return_bytes: None }))?;
-
-        assert_eq!(typed.mutation_seq(), wire.mutation_seq());
-        assert_eq!(typed.document().total_sheet_count(), wire.document().total_sheet_count());
-        assert_eq!(typed.document().active_sheet_id, wire.document().active_sheet_id);
-        assert_eq!(typed.canvas_dialogs.status_banner, wire.canvas_dialogs.status_banner);
-        assert!(typed.canvas_dialogs.status_banner.is_some(), "pzfx export status banner must be populated");
-
-        let tmp_dir = std::env::temp_dir().join(format!("cb-ui-r16-22-parity-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp_dir);
-        std::fs::create_dir_all(&tmp_dir)?;
-        let p_wire = tmp_dir.join("wire.curvebook");
-        let p_typed = tmp_dir.join("typed.curvebook");
-        wire.execute_command("project.save", json!({ "path": p_wire.to_string_lossy() }))?;
-        typed.execute_typed(EngineCommand::ProjectSave(project::SaveProjectParams {
-            path: Some(p_typed.to_string_lossy().into_owned()),
-            ..Default::default()
-        }))?;
-        let _ = std::fs::remove_dir_all(&tmp_dir);
-        assert_eq!(typed.recent_items().files.len(), 1);
-        assert_eq!(wire.recent_items().files.len(), 1);
-        assert!(!typed.session().is_dirty());
-        assert!(!wire.session().is_dirty());
-        Ok(())
-    }
-}
+mod tests;

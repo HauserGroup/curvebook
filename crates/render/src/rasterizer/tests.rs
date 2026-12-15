@@ -1,6 +1,7 @@
-use super::vello_backend::advance_dash_state;
+use super::vello_backend::{advance_dash_state, fill_clipped_polyline_px_into, text_intersects_clip, visible_path_bounds_px};
 use super::{
-    ChartScene, MAX_CAPPED_RASTER_DIM_PX, MAX_RASTER_DIM_PX, MAX_RASTER_PIXELS, RenderError, RenderTargetSpec, render_scene, render_scene_viewport,
+    ChartScene, ClipRectPx, MAX_CAPPED_RASTER_DIM_PX, MAX_RASTER_DIM_PX, MAX_RASTER_PIXELS, RenderError, RenderTargetSpec, render_scene,
+    render_scene_viewport,
 };
 use curvebook_chart::{
     FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint, TextAnchor,
@@ -626,4 +627,143 @@ fn orthogonal_strokes_snap_to_whole_pixels_and_diagonals_stay_antialiased() {
     let img_diag = render_scene(&diag, RenderTargetSpec::from_scene_dpi(&diag, 72).expect("diag 72")).expect("render diag");
     let has_partial = img_diag.rgba.as_chunks::<4>().0.iter().any(|px| px[0] > 0 && px[0] < 255);
     assert!(has_partial, "diagonal line must remain anti-aliased with partial edge pixels");
+}
+
+#[test]
+fn off_clip_primitives_are_culled_and_long_polylines_clip_before_vello() {
+    use vello_cpu::kurbo::{Affine, BezPath};
+
+    let clip = ClipRectPx::from_canvas(100, 80);
+    let identity = Affine::IDENTITY;
+
+    // 1. Off-clip path is culled; path touching clip via stroke/miter margin is kept.
+    let far_rect = Path2D::rect(RectPt::new(250.0, 250.0, 20.0, 20.0));
+    assert!(visible_path_bounds_px(&far_rect, Some(FillPaint::solid(Rgba8::BLACK)), None, identity, 1.0, clip).is_none());
+
+    let near_stroke = Path2D::line(PointPt::new(-3.0, 10.0), PointPt::new(-3.0, 50.0));
+    let thick_stroke = Some(StrokePaint::solid(Rgba8::BLACK, 10.0));
+    assert!(visible_path_bounds_px(&near_stroke, None, thick_stroke, identity, 1.0, clip).is_some());
+
+    let far_stroke = Path2D::line(PointPt::new(-50.0, 10.0), PointPt::new(-50.0, 50.0));
+    assert!(visible_path_bounds_px(&far_stroke, None, thick_stroke, identity, 1.0, clip).is_none());
+
+    // 2. Off-clip text is culled; on-clip and rotated text overlapping clip are kept.
+    let far_text = PositionedText {
+        rich: RichText::plain("Far label"),
+        anchor_pt: PointPt::new(500.0, 500.0),
+        anchor: TextAnchor::Middle,
+        font_size_pt: 10.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    };
+    assert!(!text_intersects_clip(&far_text, identity, clip));
+
+    let near_text = PositionedText {
+        rich: RichText::plain("Visible"),
+        anchor_pt: PointPt::new(20.0, 40.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 10.0,
+        rotation_deg: -45.0,
+        color: Rgba8::BLACK,
+    };
+    assert!(text_intersects_clip(&near_text, identity, clip));
+
+    // 3. Long polyline clipping drops off-clip segments before building `BezPath`.
+    let mut long_cmds = vec![PathCmd::MoveTo(PointPt::new(-5000.0, 40.0))];
+    for i in 1..=10_000i32 {
+        let x = -5000.0 + f64::from(i);
+        let y = 40.0 + 15.0 * (f64::from(i) * 0.05).sin();
+        long_cmds.push(PathCmd::LineTo(PointPt::new(x, y)));
+    }
+    let long_poly = Path2D { commands: long_cmds };
+    let mut clipped_bez = BezPath::new();
+    fill_clipped_polyline_px_into(&long_poly, identity, clip.expand(6.0), &mut clipped_bez);
+    let kept = clipped_bez.elements().len();
+    assert!(kept > 50 && kept < 250, "expected only visible polyline segments in BezPath, got {kept} elements");
+
+    // 4. End-to-end viewport render with off-clip paths, circles, and text matches the visible-only scene bit-for-bit.
+    let mut visible_only = ChartScene::new("cull-vis", "VisibleOnly", 400.0, 300.0, Some(Rgba8::WHITE));
+    visible_only.primitives.push(ScenePrimitive::Path {
+        path: Path2D::rect(RectPt::new(160.0, 110.0, 40.0, 30.0)),
+        fill: Some(FillPaint::solid(Rgba8::rgb(20, 110, 190))),
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.5)),
+        clip: None,
+    });
+    visible_only.primitives.push(ScenePrimitive::Path {
+        path: cubic_circle_path(180.0, 125.0, 4.0, false),
+        fill: Some(FillPaint::solid(Rgba8::rgb(210, 80, 30))),
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
+        clip: None,
+    });
+    visible_only.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("InView"),
+        anchor_pt: PointPt::new(155.0, 105.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 8.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let mut with_offclip = visible_only.clone();
+    for i in 0..500u32 {
+        let x = 10.0 + f64::from(i % 25) * 4.0;
+        let y = 10.0 + f64::from(i / 25) * 4.0;
+        with_offclip.primitives.push(ScenePrimitive::Path {
+            path: Path2D::rect(RectPt::new(x, y, 3.0, 3.0)),
+            fill: Some(FillPaint::solid(Rgba8::rgb(180, 30, 30))),
+            stroke: Some(StrokePaint::solid(Rgba8::BLACK, 0.75)),
+            clip: None,
+        });
+        with_offclip.primitives.push(ScenePrimitive::Path {
+            path: cubic_circle_path(x + 250.0, y + 180.0, 2.5, false),
+            fill: Some(FillPaint::solid(Rgba8::rgb(30, 160, 80))),
+            stroke: Some(StrokePaint::solid(Rgba8::BLACK, 0.75)),
+            clip: None,
+        });
+    }
+    for i in 0..50u32 {
+        with_offclip.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: RichText::plain(format!("OffLabel {i}")),
+            anchor_pt: PointPt::new(10.0, 20.0 + f64::from(i) * 1.5),
+            anchor: TextAnchor::Start,
+            font_size_pt: 9.0,
+            rotation_deg: 0.0,
+            color: Rgba8::BLACK,
+        }));
+    }
+
+    // Viewport focused on doc [150..220, 95..155] at 400% zoom (4 px/pt -> 280 x 240 px).
+    let view_affine = [4.0, 0.0, 0.0, 4.0, -600.0, -380.0];
+    let img_vis = render_scene_viewport(&visible_only, 280, 240, view_affine, CanvasPreviewFilter::Normal).expect("visible-only render");
+    let img_all = render_scene_viewport(&with_offclip, 280, 240, view_affine, CanvasPreviewFilter::Normal).expect("with-offclip render");
+    assert_eq!(img_vis.rgba, img_all.rgba, "culled off-clip primitives must not alter viewport pixels");
+
+    // 5. Long polyline rendered through zoomed viewport matches the cropped full-scene render.
+    let mut poly_scene = ChartScene::new("poly-vp", "PolyVP", 200.0, 100.0, Some(Rgba8::WHITE));
+    let mut cmds = vec![PathCmd::MoveTo(PointPt::new(0.0, 50.0))];
+    for i in 1..=400u32 {
+        let x = f64::from(i) * 0.5;
+        let y = 50.0 + 25.0 * (x * 0.12).sin();
+        cmds.push(PathCmd::LineTo(PointPt::new(x, y)));
+    }
+    poly_scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D { commands: cmds },
+        fill: None,
+        stroke: Some(StrokePaint::solid(Rgba8::rgb(0, 90, 180), 1.5)),
+        clip: None,
+    });
+    let full_poly = render_scene(&poly_scene, RenderTargetSpec { width_px: 400, height_px: 200, dpi: 144 }).expect("full poly");
+    // Crop [140..260, 40..160] at 2 px/pt.
+    let vp_poly = render_scene_viewport(&poly_scene, 120, 120, [2.0, 0.0, 0.0, 2.0, -140.0, -40.0], CanvasPreviewFilter::Normal).expect("vp poly");
+    let mut max_diff = 0u8;
+    for y in 0..120u32 {
+        for x in 0..120u32 {
+            let fi = (((40 + y) * 400 + (140 + x)) * 4) as usize;
+            let vi = ((y * 120 + x) * 4) as usize;
+            for c in 0..4 {
+                max_diff = max_diff.max(full_poly.rgba[fi + c].abs_diff(vp_poly.rgba[vi + c]));
+            }
+        }
+    }
+    assert!(max_diff <= 1, "clipped polyline viewport diverged from full render by {max_diff}");
 }

@@ -58,9 +58,9 @@ fn make_summary_sheet(table_kind: TableKind, mode: SubcolumnMode) -> DataSheet {
             col.data_sets[0].title = String::from("GroupA");
             col.data_sets[1].title = String::from("GroupB");
             col.data_sets[2].title = String::from("GroupC");
-            col.data_sets[0].cells = vec![summary_cells_for_mode(mode, 10.0, 2.0, 6.0), summary_cells_for_mode(mode, 11.0, 2.2, 6.0)];
-            col.data_sets[1].cells = vec![summary_cells_for_mode(mode, 15.0, 2.5, 6.0), summary_cells_for_mode(mode, 16.0, 2.4, 6.0)];
-            col.data_sets[2].cells = vec![summary_cells_for_mode(mode, 21.0, 3.0, 6.0), summary_cells_for_mode(mode, 22.0, 2.8, 6.0)];
+            col.data_sets[0].cells = vec![summary_cells_for_mode(mode, 10.0, 2.0, 6.0), summary_cells_for_mode(mode, 11.0, 2.2, 6.0)].into();
+            col.data_sets[1].cells = vec![summary_cells_for_mode(mode, 15.0, 2.5, 6.0), summary_cells_for_mode(mode, 16.0, 2.4, 6.0)].into();
+            col.data_sets[2].cells = vec![summary_cells_for_mode(mode, 21.0, 3.0, 6.0), summary_cells_for_mode(mode, 22.0, 2.8, 6.0)].into();
             DataSheet::new("col-sum", "Col Summary", TableArchetype::Column(col)).unwrap()
         }
         TableKind::Xy => {
@@ -326,8 +326,8 @@ fn d1_oracle_student_welch_and_one_sample_t_tests_from_parametric_summaries() {
         let mut col = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, mode, 2, 1).unwrap();
         col.data_sets[0].title = String::from("Drug B");
         col.data_sets[1].title = String::from("Drug G");
-        col.data_sets[0].cells = vec![summary_cells_for_mode(mode, mean_a, sd_a, n_a)];
-        col.data_sets[1].cells = vec![summary_cells_for_mode(mode, mean_b, sd_b, n_b)];
+        col.data_sets[0].cells = vec![summary_cells_for_mode(mode, mean_a, sd_a, n_a)].into();
+        col.data_sets[1].cells = vec![summary_cells_for_mode(mode, mean_b, sd_b, n_b)].into();
         let sheet = DataSheet::new("sum-t", "Zar Ex 8.1 Summary", TableArchetype::Column(col)).unwrap();
 
         let sum_student = run_analysis(
@@ -387,8 +387,8 @@ fn d1_oracle_student_welch_and_one_sample_t_tests_from_parametric_summaries() {
         // Closed-form Welch (1947) / Satterthwaite (1946) unequal-variance oracle:
         // Group 1: (10, 2, 10), Group 2: (14, 6, 15) => v1=0.4, v2=2.4, SE=sqrt(2.8), df=2.8^2/(0.16/9 + 5.76/14).
         let mut wcol = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, mode, 2, 1).unwrap();
-        wcol.data_sets[0].cells = vec![summary_cells_for_mode(mode, 10.0, 2.0, 10.0)];
-        wcol.data_sets[1].cells = vec![summary_cells_for_mode(mode, 14.0, 6.0, 15.0)];
+        wcol.data_sets[0].cells = vec![summary_cells_for_mode(mode, 10.0, 2.0, 10.0)].into();
+        wcol.data_sets[1].cells = vec![summary_cells_for_mode(mode, 14.0, 6.0, 15.0)].into();
         let wsheet = DataSheet::new("w-cf", "Welch CF", TableArchetype::Column(wcol)).unwrap();
         let wres = run_analysis(
             &wsheet,
@@ -402,7 +402,7 @@ fn d1_oracle_student_welch_and_one_sample_t_tests_from_parametric_summaries() {
         .unwrap();
         // Closed-form Student (1908) one-sample t-test oracle: (mean=12, sd=2.5, n=16, mu0=10) => t=3.2, df=15.
         let mut ocol = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, mode, 1, 1).unwrap();
-        ocol.data_sets[0].cells = vec![summary_cells_for_mode(mode, 12.0, 2.5, 16.0)];
+        ocol.data_sets[0].cells = vec![summary_cells_for_mode(mode, 12.0, 2.5, 16.0)].into();
         let osheet = DataSheet::new("os-cf", "OneSample CF", TableArchetype::Column(ocol)).unwrap();
         let ores = run_analysis(
             &osheet,
@@ -478,9 +478,9 @@ fn d1_oracle_one_way_anova_ordinary_and_welch_bf_from_parametric_summaries() {
     for mode in [SubcolumnMode::MeanSdN, SubcolumnMode::MeanSemN, SubcolumnMode::MeanCvN] {
         // 1. Closed-form balanced ordinary ANOVA oracle.
         let mut cf_col = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, mode, 3, 1).unwrap();
-        cf_col.data_sets[0].cells = vec![summary_cells_for_mode(mode, 10.0, 2.0, 5.0)];
-        cf_col.data_sets[1].cells = vec![summary_cells_for_mode(mode, 15.0, 2.0, 5.0)];
-        cf_col.data_sets[2].cells = vec![summary_cells_for_mode(mode, 20.0, 2.0, 5.0)];
+        cf_col.data_sets[0].cells = vec![summary_cells_for_mode(mode, 10.0, 2.0, 5.0)].into();
+        cf_col.data_sets[1].cells = vec![summary_cells_for_mode(mode, 15.0, 2.0, 5.0)].into();
+        cf_col.data_sets[2].cells = vec![summary_cells_for_mode(mode, 20.0, 2.0, 5.0)].into();
         let cf_sheet = DataSheet::new("cf-an", "CF ANOVA", TableArchetype::Column(cf_col)).unwrap();
         let cf_res =
             run_analysis(&cf_sheet, &AnalysisSpec::new("cf-r", "cf-an", AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap()).unwrap();
@@ -498,7 +498,7 @@ fn d1_oracle_one_way_anova_ordinary_and_welch_bf_from_parametric_summaries() {
         let mut eq_col = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, mode, 3, 1).unwrap();
         for (c, slice) in [&g0[..], &g1[..], &g2[..]].into_iter().enumerate() {
             let m = SummaryMoments::from_slice(slice).unwrap();
-            eq_col.data_sets[c].cells = vec![summary_cells_for_mode(mode, m.mean, m.sample_sd().unwrap(), slice.len() as f64)];
+            eq_col.data_sets[c].cells = vec![summary_cells_for_mode(mode, m.mean, m.sample_sd().unwrap(), slice.len() as f64)].into();
         }
         let eq_sheet = DataSheet::new("eq-an", "Eq ANOVA", TableArchetype::Column(eq_col)).unwrap();
         let sum_ord = run_analysis(
@@ -565,7 +565,7 @@ fn d1_oracle_descriptive_statistics_across_all_eight_summary_modes() {
     let expected_pooled_sd = (175.0_f64 / 11.0).sqrt();
     for mode in [SubcolumnMode::MeanSdN, SubcolumnMode::MeanSemN, SubcolumnMode::MeanCvN] {
         let mut col = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, mode, 1, 2).unwrap();
-        col.data_sets[0].cells = vec![summary_cells_for_mode(mode, 10.0, 2.0, 5.0), summary_cells_for_mode(mode, 16.0, 3.0, 7.0)];
+        col.data_sets[0].cells = vec![summary_cells_for_mode(mode, 10.0, 2.0, 5.0), summary_cells_for_mode(mode, 16.0, 3.0, 7.0)].into();
         let sheet = DataSheet::new("desc-pool", "Pooled", TableArchetype::Column(col)).unwrap();
         let res = run_analysis(&sheet, &AnalysisSpec::new("d-p", "desc-pool", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap())
             .unwrap();
@@ -575,7 +575,7 @@ fn d1_oracle_descriptive_statistics_across_all_eight_summary_modes() {
 
     // 2. MeanLowHigh single-row asymmetric interval bounds & negative-offset refusal.
     let mut mlh = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::MeanLowHigh, 1, 1).unwrap();
-    mlh.data_sets[0].cells = vec![vec![Cell::number(20.0), Cell::number(3.5), Cell::number(6.5)]];
+    mlh.data_sets[0].cells = vec![vec![Cell::number(20.0), Cell::number(3.5), Cell::number(6.5)]].into();
     let mlh_sheet = DataSheet::new("desc-mlh", "MLH", TableArchetype::Column(mlh)).unwrap();
     let mlh_res =
         run_analysis(&mlh_sheet, &AnalysisSpec::new("d-mlh", "desc-mlh", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap())
@@ -588,7 +588,7 @@ fn d1_oracle_descriptive_statistics_across_all_eight_summary_modes() {
     assert_eq!(mlh_res.lookup_scalar("SD", Some(0)), None);
 
     let mut bad_mlh = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::MeanLowHigh, 1, 1).unwrap();
-    bad_mlh.data_sets[0].cells = vec![vec![Cell::number(20.0), Cell::number(-1.0), Cell::number(2.0)]];
+    bad_mlh.data_sets[0].cells = vec![vec![Cell::number(20.0), Cell::number(-1.0), Cell::number(2.0)]].into();
     let bad_mlh_sheet = DataSheet::new("bad-mlh", "Bad MLH", TableArchetype::Column(bad_mlh)).unwrap();
     let err =
         run_analysis(&bad_mlh_sheet, &AnalysisSpec::new("d-bad", "bad-mlh", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap())
@@ -597,8 +597,8 @@ fn d1_oracle_descriptive_statistics_across_all_eight_summary_modes() {
 
     // 3. UpperLowerLimits single-row explicit limits (including reversed order normalization).
     let mut ul = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::UpperLowerLimits, 2, 1).unwrap();
-    ul.data_sets[0].cells = vec![vec![Cell::number(20.0), Cell::number(14.0), Cell::number(29.0)]];
-    ul.data_sets[1].cells = vec![vec![Cell::number(20.0), Cell::number(29.0), Cell::number(14.0)]];
+    ul.data_sets[0].cells = vec![vec![Cell::number(20.0), Cell::number(14.0), Cell::number(29.0)]].into();
+    ul.data_sets[1].cells = vec![vec![Cell::number(20.0), Cell::number(29.0), Cell::number(14.0)]].into();
     let ul_sheet = DataSheet::new("desc-ul", "UL", TableArchetype::Column(ul)).unwrap();
     let ul_res =
         run_analysis(&ul_sheet, &AnalysisSpec::new("d-ul", "desc-ul", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap()).unwrap();
@@ -612,7 +612,7 @@ fn d1_oracle_descriptive_statistics_across_all_eight_summary_modes() {
 
     // 4. MedianIqr (Tukey 1977): reports Median, Q1, Q3, IQR without fabricating Mean, N, or SD.
     let mut iqr = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::MedianIqr, 1, 1).unwrap();
-    iqr.data_sets[0].cells = vec![vec![Cell::number(15.0), Cell::number(11.0), Cell::number(22.5)]];
+    iqr.data_sets[0].cells = vec![vec![Cell::number(15.0), Cell::number(11.0), Cell::number(22.5)]].into();
     let iqr_sheet = DataSheet::new("desc-iqr", "IQR", TableArchetype::Column(iqr)).unwrap();
     let iqr_res =
         run_analysis(&iqr_sheet, &AnalysisSpec::new("d-iqr", "desc-iqr", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap())
@@ -681,7 +681,7 @@ fn regression_descriptive_summary_normality_visibility_and_extreme_floats() {
     // 2. W6-1 & N8-5: Pooled MeanSdN computes exact parametric one-sample t for hypothetical_value,
     //    warns on normality/QQ flags, honors visible_metrics, and populates observation_accounting.
     let mut pool_col = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::MeanSdN, 1, 1).unwrap();
-    pool_col.data_sets[0].cells = vec![vec![Cell::number(12.0), Cell::number(2.5), Cell::number(16.0)]];
+    pool_col.data_sets[0].cells = vec![vec![Cell::number(12.0), Cell::number(2.5), Cell::number(16.0)]].into();
     let pool_sheet = DataSheet::new("w6-pool", "W6 Pool", TableArchetype::Column(pool_col)).unwrap();
     let vis_hide_mean = DescriptiveMetricVisibility { mean_sd_sem: false, ci_of_mean: false, ci_of_sd: false, ..DescriptiveMetricVisibility::all() };
     let res_pool = run_analysis(

@@ -44,7 +44,7 @@ pub(crate) use validation::{validate_data_sheet_floats, validate_project_documen
 
 use io::{
     ArchiveOpenOptions, ensure_schema_version_supported, open_archive_bytes_with_options, open_archive_file_with_options,
-    open_archive_file_with_options_and_fingerprint, save_archive_bytes, save_archive_file,
+    open_archive_file_with_options_and_fingerprint, save_archive_bytes, save_archive_file, save_recovery_snapshot_bytes_inner,
 };
 
 pub(super) const MANIFEST_PATH: &str = "manifest.json";
@@ -144,6 +144,12 @@ pub struct ArchiveManifest {
 /// Serialize a [`ProjectDocument`] into deterministic `.curvebook` archive bytes.
 pub fn save_project_bytes(doc: &ProjectDocument) -> Result<Vec<u8>, FormatError> {
     save_archive_bytes(doc, ArchiveKind::Project)
+}
+
+/// Serialize a [`ProjectDocument`] into fast recovery-journal snapshot archive bytes, omitting the
+/// unread `sheets/*.csv` mirror and using compact JSON with fast deflate (`CB-1193`, `CB-1199`).
+pub fn save_recovery_snapshot_bytes(doc: &ProjectDocument) -> Result<Vec<u8>, FormatError> {
+    save_recovery_snapshot_bytes_inner(doc)
 }
 
 /// Serialize a [`ProjectDocument`] into deterministic `.cbtemplate` archive bytes, stripping

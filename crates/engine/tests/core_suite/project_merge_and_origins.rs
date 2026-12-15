@@ -52,8 +52,8 @@ fn make_imported_result(id: &str, source: &str, kind_label: &str, stale: bool) -
 fn build_rich_project(title: &str, first_y: f64, png_bytes: &[u8], asset_id: &str, include_imported_results: bool) -> ProjectDocument {
     let mut doc = ProjectDocument::new(title).unwrap();
     let mut xy = XyTable::new(SubcolumnMode::Single, 1, 2).unwrap();
-    xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]];
-    xy.data_sets[0].cells = vec![vec![Cell::number(first_y)], vec![Cell::number(first_y * 2.0)]];
+    xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]].into();
+    xy.data_sets[0].cells = vec![vec![Cell::number(first_y)], vec![Cell::number(first_y * 2.0)]].into();
     let mut ds = DataSheet::new("d1", format!("{title} Table"), TableArchetype::Xy(xy)).unwrap();
     ds.info_sheet_id = Some(SheetId::new("i1"));
     ds.floating_notes.push(FloatingNote {
@@ -239,7 +239,7 @@ fn project_merge_unpacked_dir_template_inline_and_future_version_refusal() {
     // 1. Unpacked .curvebook.d/ directory
     let mut unpacked_doc = ProjectDocument::new("Unpacked Source").unwrap();
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap();
-    col.data_sets[0].cells = vec![vec![Cell::number(4.0)], vec![Cell::number(5.0)]];
+    col.data_sets[0].cells = vec![vec![Cell::number(4.0)], vec![Cell::number(5.0)]].into();
     unpacked_doc.add_data_sheet(DataSheet::new("d1", "Unpacked Table", TableArchetype::Column(col)).unwrap()).unwrap();
     let unpacked_dir = dir.path().join("assay_bundle.curvebook.d");
     save_project_unpacked_dir(&unpacked_doc, &unpacked_dir).unwrap();
@@ -799,8 +799,8 @@ fn project_merge_keeps_unresolved_metadata_references_missing() {
     };
     let make_xy_and_graph = |ds_id: &str, g_id: &str, title: &str| {
         let mut xy = XyTable::new(SubcolumnMode::Single, 1, 2).unwrap();
-        xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]];
-        xy.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)]];
+        xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]].into();
+        xy.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)]].into();
         let ds = DataSheet::new(ds_id, ds_id, TableArchetype::Xy(xy)).unwrap();
         let mut gspec = GraphSpec::default_for_data_sheet(&ds);
         gspec.title = title.to_owned();
@@ -944,11 +944,11 @@ fn merge_preserves_legacy_unverified_link_markers_across_save_and_refresh() {
     let build_legacy_doc = || -> ProjectDocument {
         let mut imp = ProjectDocument::new("Legacy Link Project").unwrap();
         let mut src_t = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap();
-        src_t.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(11.0)]];
+        src_t.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(11.0)]].into();
         let src_ds = DataSheet::new("src", "Source", TableArchetype::Column(src_t)).unwrap();
 
         let mut dst_t = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 3).unwrap();
-        dst_t.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(11.0)], vec![Cell::number(999.0)]];
+        dst_t.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(11.0)], vec![Cell::number(999.0)]].into();
         let mut dst_ds = DataSheet::new("dst", "Dest", TableArchetype::Column(dst_t)).unwrap();
         dst_ds.linked_regions.push(LinkedDataRegion {
             id: String::from("lnk-legacy"),

@@ -366,7 +366,7 @@ fn extract_preview_applies_filter_derived_response_and_complete_rows() {
     mv.variables[0].title = "Dose".into();
     mv.variables[0].cells = [1.0, 2.0, 3.0].into_iter().map(Cell::number).collect();
     mv.variables[1].title = "Response".into();
-    mv.variables[1].cells = vec![Cell::number(10.0), Cell::empty(), Cell::number(30.0)];
+    mv.variables[1].cells = vec![Cell::number(10.0), Cell::empty(), Cell::number(30.0)].into();
     let mut doc = ProjectDocument::new("Preview").unwrap();
     doc.add_data_sheet(DataSheet::new("source", "Source", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
     let source = doc.data_sheets.first();

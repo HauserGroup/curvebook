@@ -17,8 +17,8 @@ use crate::dsl::limits::{
     MAX_DSL_PARAMETERS, MAX_DSL_SOURCE_BYTES, MAX_IMPLICIT_VM_OPS_PER_EVAL, MAX_ODE_STEPS, MAX_ODE_VM_OPS_PER_EVAL, MAX_TOTAL_OPCODES, MAX_VM_STEPS,
 };
 use crate::dsl::ode::{
-    NEXT_ODE_MODEL_ID, OdeRhsSource, Rk45Outcome, consume_ode_fit_rk_step, consume_ode_fit_vm_ops, eval_ode_on_side, lookup_cached_ode_point,
-    ode_fit_budget_exceeded, ode_fit_remaining_budget, store_cached_ode_trajectory, take_cached_ode_trajectory,
+    CachedOdePointLookup, NEXT_ODE_MODEL_ID, OdeRhsSource, Rk45Outcome, consume_ode_fit_rk_step, consume_ode_fit_vm_ops, eval_ode_on_side,
+    lookup_cached_ode_point, ode_fit_budget_exceeded, ode_fit_remaining_budget, store_cached_ode_trajectory, take_cached_ode_trajectory,
 };
 use crate::dsl::statements::{
     DslSection, EqItem, ParsedConstraints, ParsedStatement, PreprocessedDslLine, ResolvedEquationBody, collect_free_idents, compile_initial_rules,
@@ -677,9 +677,12 @@ impl CompiledDslModel {
             return (None, 1);
         }
         let tol_dist = 4.0 * f64::EPSILON * t_end.abs().max(t0.abs());
-        if target_dist > tol_dist
-            && let Some(cached) = lookup_cached_ode_point(self.model_id, ds_idx, t0, dir, t_end, params, x_tail)
-        {
+        let first_lookup = if target_dist > tol_dist {
+            lookup_cached_ode_point(self.model_id, ds_idx, t0, dir, t_end, params, x_tail)
+        } else {
+            CachedOdePointLookup::NoTrajectory
+        };
+        if let CachedOdePointLookup::Hit(cached) = first_lookup {
             return (Some(cached), 1);
         }
 
@@ -711,7 +714,11 @@ impl CompiledDslModel {
         let mut traj = take_cached_ode_trajectory(self.model_id, ds_idx, t0, y0, params, x_tail);
         let side = if dir > 0.0 { &mut traj.pos } else { &mut traj.neg };
 
-        if let Some(cached) = side.lookup_point(t_end.to_bits()) {
+        let already_missed_same = matches!(first_lookup, CachedOdePointLookup::MissOnTrajectory { y0_bits } if y0_bits == y0.to_bits());
+        if !already_missed_same
+            && !side.cached_points.is_empty()
+            && let Some(cached) = side.lookup_point(t_end.to_bits())
+        {
             store_cached_ode_trajectory(traj);
             return (Some(cached), 1);
         }

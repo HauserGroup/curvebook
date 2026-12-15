@@ -30,11 +30,10 @@ use results::render_stage4_results;
 use sidebar::render_live_sidebar;
 use stages::{render_stage1_design, render_stage2_effect, render_stage3_alpha_power};
 
-/// Clone `pw`, mutate it, recalculate, and enqueue [`UiIntent::UpdatePowerWizardState`].
+/// Clone `pw`, mutate it, and enqueue [`UiIntent::UpdatePowerWizardState`] (solved once in the executor).
 fn edit_power_state(pw: &PowerWizardState, intents: &mut PendingUiIntents, mutate: impl FnOnce(&mut PowerWizardState)) {
     let mut next = pw.clone();
     mutate(&mut next);
-    let _ = next.recalculate();
     intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
 }
 

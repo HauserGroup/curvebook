@@ -1,5 +1,8 @@
 //! Embedded graph/layout objects: drag/resize/rotate handles, inline textbox editor, and annotation commit helpers.
 
+#[path = "direct_series_labels.rs"]
+mod direct_series_labels;
+
 use curvebook_chart::equation_box::resolve_model_equation_hit_bounds;
 use curvebook_chart::{ChartScene, PointPt, RectPt};
 use curvebook_doc::{GraphAnnotation, GraphSheet, RectPt as DocRectPt, SheetId};
@@ -17,11 +20,12 @@ use super::CanvasViewEguiState;
 use super::layout_hud::round_tenth_pt;
 use super::spatial_hover::paint_hover_hud_card;
 use super::state::{
-    CanvasOverlayCtx, DirectLabelDragState, ImageGestureKind, ImageTransformGestureState, InlineTextBoxEditState, active_gesture_bounds,
-    active_gesture_line_pts, active_gesture_rotation, bbox_cursor_to_egui, bbox_handle_screen_pos, bbox_handles_for_screen_rect, doc_rect_to_screen,
+    CanvasOverlayCtx, ImageGestureKind, ImageTransformGestureState, InlineTextBoxEditState, active_gesture_bounds, active_gesture_line_pts,
+    active_gesture_rotation, bbox_cursor_to_egui, bbox_handle_screen_pos, bbox_handles_for_screen_rect, doc_rect_to_screen,
     focused_pane_sheet_and_slot, line_bounds_doc, paint_line_or_arrow_preview, scene_tuple_to_screen,
 };
 use super::task_bar::render_graph_task_bar;
+use direct_series_labels::render_direct_series_label_handles;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum EmbeddedAnnKind {
@@ -33,7 +37,11 @@ pub(super) enum EmbeddedAnnKind {
     ModelEquation,
 }
 
-fn graph_annotation_embedded_bounds(scene: &ChartScene, ann: &GraphAnnotation) -> Option<(DocRectPt, EmbeddedAnnKind, f64, bool)> {
+fn graph_annotation_embedded_bounds(
+    scene: &ChartScene,
+    ann: &GraphAnnotation,
+    cached_eq_bounds: Option<Option<curvebook_chart::RectPt>>,
+) -> Option<(DocRectPt, EmbeddedAnnKind, f64, bool)> {
     match ann {
         GraphAnnotation::EmbeddedResultTable { bounds_pt, .. } => Some((*bounds_pt, EmbeddedAnnKind::ResultTable, 0.0, false)),
         GraphAnnotation::EmbeddedImage { bounds_pt, rotation_deg, lock_aspect_ratio, .. } => {
@@ -49,7 +57,8 @@ fn graph_annotation_embedded_bounds(scene: &ChartScene, ann: &GraphAnnotation) -
             Some((line_bounds_doc(*start_pt, *end_pt), EmbeddedAnnKind::LineOrArrow, 0.0, false))
         }
         GraphAnnotation::ModelEquation { bounds_pt, font_size_pt, bordered, .. } => {
-            let rect = match resolve_model_equation_hit_bounds(scene, *bounds_pt, *font_size_pt, *bordered) {
+            let resolved = cached_eq_bounds.unwrap_or_else(|| resolve_model_equation_hit_bounds(scene, *bounds_pt, *font_size_pt, *bordered));
+            let rect = match resolved {
                 Some(r) if r.width > 0.0 && r.height > 0.0 => DocRectPt::new(r.x, r.y, r.width, r.height),
                 _ => DocRectPt::new(
                     bounds_pt.x,
@@ -88,7 +97,7 @@ fn selected_graph_handle_target(
             if editing_textbox.is_some_and(|e| e.sheet_id == gs.id && e.annotation_index == sel_idx) {
                 return None;
             }
-            let (bounds, ..) = graph_annotation_embedded_bounds(scene, ann)?;
+            let (bounds, ..) = graph_annotation_embedded_bounds(scene, ann, None)?;
             Some(SelectedGraphHandleTarget::RectAnn { idx: sel_idx, bounds, kind: EmbeddedAnnKind::TextBox })
         }
         GraphAnnotation::EmbeddedResultTable { bounds_pt, .. } => {
@@ -137,7 +146,7 @@ fn collect_graph_sibling_rects(gs: &GraphSheet, scene: &ChartScene, exclude_idx:
         .iter()
         .enumerate()
         .filter(|(idx, _)| *idx != exclude_idx)
-        .filter_map(|(_, ann)| graph_annotation_embedded_bounds(scene, ann).map(|(b, ..)| b.into()))
+        .filter_map(|(_, ann)| graph_annotation_embedded_bounds(scene, ann, None).map(|(b, ..)| b.into()))
         .collect()
 }
 
@@ -289,17 +298,23 @@ fn point_to_segment_dist_sq(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     (p - proj).length_sq()
 }
 
+pub(super) struct GraphEmbeddedTarget<'a> {
+    pub(super) gs: &'a GraphSheet,
+    pub(super) scene: &'a ChartScene,
+    pub(super) equation_hit_bounds: &'a [Option<curvebook_chart::RectPt>],
+}
+
 pub(super) fn render_graph_embedded_objects(
     ui: &mut egui::Ui,
     ov: &CanvasOverlayCtx<'_>,
-    gs: &GraphSheet,
-    scene: &ChartScene,
+    target: GraphEmbeddedTarget<'_>,
     state: &mut CanvasViewEguiState,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> (bool, bool) {
+    let GraphEmbeddedTarget { gs, scene, equation_hit_bounds } = target;
     if let Some(sel) = state.selected_graph_annotation
-        && gs.spec.annotations.get(sel).and_then(|a| graph_annotation_embedded_bounds(scene, a)).is_none()
+        && gs.spec.annotations.get(sel).and_then(|a| graph_annotation_embedded_bounds(scene, a, equation_hit_bounds.get(sel).copied())).is_none()
     {
         state.selected_graph_annotation = None;
     }
@@ -319,7 +334,7 @@ pub(super) fn render_graph_embedded_objects(
         let compatible = ov.enabled
             && g.sheet_id == gs.id
             && gs.spec.annotations.get(g.target_index).is_some_and(|ann| match g.kind {
-                ImageGestureKind::Move => graph_annotation_embedded_bounds(scene, ann).is_some(),
+                ImageGestureKind::Move => graph_annotation_embedded_bounds(scene, ann, equation_hit_bounds.get(g.target_index).copied()).is_some(),
                 ImageGestureKind::ResizeHandle(_) => {
                     matches!(
                         ann,
@@ -345,7 +360,7 @@ pub(super) fn render_graph_embedded_objects(
     let mut claimed_click = false;
     let mut opened_ctx_menu = false;
     for (ann_idx, ann) in gs.spec.annotations.iter().enumerate() {
-        let Some((init_bounds, kind, _, _)) = graph_annotation_embedded_bounds(scene, ann) else {
+        let Some((init_bounds, kind, _, _)) = graph_annotation_embedded_bounds(scene, ann, equation_hit_bounds.get(ann_idx).copied()) else {
             continue;
         };
         let is_editing_this_textbox =
@@ -782,7 +797,7 @@ fn finalize_clipped_graph_gesture_if_released(
                     commit_graph_line_update(gs, g.target_index, cur_s, cur_e, intents);
                 }
             } else if g.current_bounds_pt != g.initial_bounds_pt
-                && let Some((_, kind, _, _)) = graph_annotation_embedded_bounds(scene, ann)
+                && let Some((_, kind, _, _)) = graph_annotation_embedded_bounds(scene, ann, None)
             {
                 commit_graph_embedded_move(gs, g.target_index, kind, g.current_bounds_pt, intents);
             }
@@ -1290,106 +1305,4 @@ fn update_bbox_resize_gesture(
     g.current_bounds_pt =
         DocRectPt::new(round_tenth_pt(resized.x), round_tenth_pt(resized.y), round_tenth_pt(resized.width), round_tenth_pt(resized.height));
     guides
-}
-
-fn render_direct_series_label_handles(
-    ui: &mut egui::Ui,
-    ov: &CanvasOverlayCtx<'_>,
-    gs: &GraphSheet,
-    scene: &ChartScene,
-    state: &mut CanvasViewEguiState,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) -> bool {
-    if let Some(d) = state.direct_label_drag.as_ref()
-        && (!ov.enabled || d.sheet_id != gs.id || !scene.direct_labels.iter().any(|dl| dl.series_index == d.series_index))
-    {
-        state.direct_label_drag = None;
-    }
-    if scene.direct_labels.is_empty() {
-        return false;
-    }
-
-    let mut claimed = false;
-    for dl in &scene.direct_labels {
-        let active_drag_offset = state
-            .direct_label_drag
-            .as_ref()
-            .filter(|d| d.sheet_id == gs.id && d.series_index == dl.series_index)
-            .map(|d| [d.current_offset_pt[0] - d.initial_offset_pt[0], d.current_offset_pt[1] - d.initial_offset_pt[1]])
-            .unwrap_or([0.0, 0.0]);
-        let disp_bounds =
-            DocRectPt::new(dl.bounds_pt.x + active_drag_offset[0], dl.bounds_pt.y + active_drag_offset[1], dl.bounds_pt.width, dl.bounds_pt.height);
-        let r_screen = doc_rect_to_screen(ov.paper_rect, ov.sx, ov.sy, disp_bounds);
-        let sense = if ov.enabled { Sense::click_and_drag() } else { Sense::hover() };
-        let resp = ui.interact(r_screen, Id::unique(("graph_direct_label", gs.id.as_str(), dl.series_index)), sense);
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ov.enabled, &dl.label));
-        let wid = format!("canvas.direct_label.{}", dl.series_index);
-        meta.record_response(
-            ui,
-            &resp,
-            FrameInspectEntryInput {
-                widget_id: &wid,
-                role: "label",
-                label: &dl.label,
-                command_id: Some("graph.setDirectLabelOffset"),
-                value: None,
-                enabled: ov.enabled,
-                disabled_reason: (!ov.enabled).then_some("modal dialog is active"),
-                z_layer: ZLayer::Workspace,
-                ellipsized: false,
-                full_label: None,
-            },
-        );
-        if resp.hovered() || resp.dragged() {
-            ov.painter.rect_stroke(r_screen, CornerRadius::same(2), Stroke::new(1.0, ov.tokens.accent), StrokeKind::Outside);
-            if ov.enabled {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-            }
-        }
-        if !ov.enabled {
-            continue;
-        }
-        if resp.clicked() || resp.dragged() {
-            claimed = true;
-        }
-        if resp.drag_started_by(egui::PointerButton::Primary) {
-            let ptr = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos())).unwrap_or(r_screen.center());
-            let sc = ov.screen_to_scene(ptr);
-            let init_off = gs.spec.series.get(dl.series_index).and_then(|s| s.direct_label_offset_pt).map_or([0.0, 0.0], |(x, y)| [x, y]);
-            state.direct_label_drag = Some(DirectLabelDragState {
-                sheet_id: gs.id.clone(),
-                series_index: dl.series_index,
-                start_scene_pt: [sc.x, sc.y],
-                initial_offset_pt: init_off,
-                current_offset_pt: init_off,
-            });
-        }
-        if (resp.dragged_by(egui::PointerButton::Primary) || resp.drag_stopped_by(egui::PointerButton::Primary))
-            && let Some(d) = state.direct_label_drag.as_mut()
-            && d.sheet_id == gs.id
-            && d.series_index == dl.series_index
-            && let Some(ptr) = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()))
-        {
-            let sc = ov.screen_to_scene(ptr);
-            let dx = sc.x - d.start_scene_pt[0];
-            let dy = sc.y - d.start_scene_pt[1];
-            d.current_offset_pt = [round_tenth_pt(d.initial_offset_pt[0] + dx), round_tenth_pt(d.initial_offset_pt[1] + dy)];
-        }
-        if resp.drag_stopped_by(egui::PointerButton::Primary)
-            && state.direct_label_drag.as_ref().is_some_and(|d| d.sheet_id == gs.id && d.series_index == dl.series_index)
-            && let Some(d) = state.direct_label_drag.take()
-            && d.current_offset_pt != d.initial_offset_pt
-        {
-            intents.push_engine(
-                "graph.setDirectLabelOffset",
-                json!({
-                    "sheet_id": gs.id.as_str(),
-                    "series_index": d.series_index,
-                    "offset_pt": d.current_offset_pt,
-                }),
-            );
-        }
-    }
-    claimed
 }

@@ -1922,10 +1922,10 @@ fn statistical_fallback_and_scope_disclosure_accuracy() {
     let mut sum_col = ColumnTable::new_with_subcolumns(ColumnDesignHint::UnpairedReplicates, SubcolumnMode::MeanSdN, 1, 2).unwrap();
     sum_col.data_sets[0].title = "Cohort".into();
     sum_col.data_sets[0].cells =
-        vec![vec![Cell::number(10.0), Cell::number(2.0), Cell::number(5.0)], vec![Cell::number(14.0), Cell::number(3.0), Cell::number(6.0)]];
+        vec![vec![Cell::number(10.0), Cell::number(2.0), Cell::number(5.0)], vec![Cell::number(14.0), Cell::number(3.0), Cell::number(6.0)]].into();
     let mut iqr_col = ColumnTable::new_with_subcolumns(ColumnDesignHint::UnpairedReplicates, SubcolumnMode::MedianIqr, 1, 1).unwrap();
     iqr_col.data_sets[0].title = "MedIQR".into();
-    iqr_col.data_sets[0].cells = vec![vec![Cell::number(12.0), Cell::number(8.0), Cell::number(16.0)]];
+    iqr_col.data_sets[0].cells = vec![vec![Cell::number(12.0), Cell::number(8.0), Cell::number(16.0)]].into();
 
     let mut s_g5 = session_with(
         "G5-W6",

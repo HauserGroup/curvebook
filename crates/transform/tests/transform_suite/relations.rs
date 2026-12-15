@@ -19,7 +19,7 @@ fn build_mv_table(cols: &[(&str, VariableRole, &[Cell])]) -> MultipleVariablesTa
         mv.variables[c].title = title.to_owned();
         mv.variables[c].role = role;
         mv.variables[c].role_inferred = false;
-        mv.variables[c].cells = cells.to_vec();
+        mv.variables[c].cells = cells.to_vec().into();
     }
     mv
 }

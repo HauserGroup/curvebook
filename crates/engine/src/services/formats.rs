@@ -558,7 +558,7 @@ fn fallback_promoted_result_sheet(rs: &mut ResultSheet, pref: &PromotedAnalysisR
     let canonical_format = ".prism".trim_start_matches('.').to_owned();
     rs.provenance = ResultProvenance::Imported { source_format: canonical_format, original_kind_label: kind_label, reason };
     rs.status = ResultStatus::Imported;
-    rs.tabs = pref.fallback.tabs.clone();
+    rs.tabs = pref.fallback.tabs.clone().into();
     rs.scalars = pref.fallback.scalars.clone();
     rs.pairwise_comparisons.clear();
     rs.fitted_curves.clear();
@@ -617,6 +617,16 @@ pub fn finalize_promoted_imported_analyses(
     warnings: &mut Vec<ImportWarning>,
     cancelled: Option<&AtomicBool>,
 ) -> Result<Option<dag::RecalcReport>, EngineError> {
+    finalize_promoted_imported_analyses_with_rollback(doc, promoted, warnings, cancelled, false)
+}
+
+pub(crate) fn finalize_promoted_imported_analyses_with_rollback(
+    doc: &mut ProjectDocument,
+    promoted: &[PromotedAnalysisRef],
+    warnings: &mut Vec<ImportWarning>,
+    cancelled: Option<&AtomicBool>,
+    caller_handles_rollback: bool,
+) -> Result<Option<dag::RecalcReport>, EngineError> {
     let live_ids: Vec<SheetId> = promoted
         .iter()
         .filter_map(|pref| {
@@ -630,7 +640,7 @@ pub fn finalize_promoted_imported_analyses(
     }
 
     let live_id_set: HashSet<SheetId> = live_ids.iter().cloned().collect();
-    let (mut recalc_report, _refreshed_links) = dag::recalculate_dirty_with_links_report(doc, &live_ids, None, cancelled, false)?;
+    let (mut recalc_report, _refreshed_links) = dag::recalculate_dirty_with_links_report(doc, &live_ids, None, cancelled, caller_handles_rollback)?;
     for pref in promoted {
         if !live_id_set.contains(&pref.sheet_id) {
             continue;

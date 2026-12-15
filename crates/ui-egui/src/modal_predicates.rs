@@ -121,6 +121,57 @@ pub fn r1b_post_hoc_option_enabled(assume_gaussian: bool, reml_active: bool, met
     ControlEnablement::enabled()
 }
 
+/// Non-allocating check for whether `col` has any row with at least one entry (non-empty or excluded)
+/// that is missing an active finite observation in any selected column (`CB-1221`).
+fn column_has_incomplete_paired_rows(col: &curvebook_doc::ColumnTable, selected: &[usize]) -> bool {
+    let col_count = col.data_sets.len();
+    let use_all = selected.is_empty();
+    let effective_cols = if use_all { col_count } else { selected.iter().filter(|&&i| i < col_count).count() };
+    if effective_cols == 0 {
+        return false;
+    }
+    let rows = col.row_count();
+    for r in 0..rows {
+        let mut row_has_entry = false;
+        let mut complete = true;
+        if use_all {
+            for ds in &col.data_sets {
+                let cell = ds.cell(r, 0);
+                if let Some(c) = cell
+                    && (c.excluded || !c.value.is_empty())
+                {
+                    row_has_entry = true;
+                }
+                if cell.and_then(Cell::active_number).is_none() {
+                    complete = false;
+                }
+                if row_has_entry && !complete {
+                    return true;
+                }
+            }
+        } else {
+            for &c_idx in selected {
+                let Some(ds) = col.data_sets.get(c_idx) else {
+                    continue;
+                };
+                let cell = ds.cell(r, 0);
+                if let Some(c) = cell
+                    && (c.excluded || !c.value.is_empty())
+                {
+                    row_has_entry = true;
+                }
+                if cell.and_then(Cell::active_number).is_none() {
+                    complete = false;
+                }
+                if row_has_entry && !complete {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Inspect the upstream sheet for missing observations in repeated-measures blocks (`Column` or `Grouped`).
 #[must_use]
 pub fn table_has_incomplete_rm_blocks(doc: &ProjectDocument, source_sheet_id: Option<&SheetId>, selected: &[usize]) -> bool {
@@ -128,17 +179,28 @@ pub fn table_has_incomplete_rm_blocks(doc: &ProjectDocument, source_sheet_id: Op
         return false;
     };
     match &ds.archetype {
-        TableArchetype::Column(col) => {
-            let indices: Vec<usize> = if selected.is_empty() {
-                (0..col.data_sets.len()).collect()
-            } else {
-                selected.iter().copied().filter(|&i| i < col.data_sets.len()).collect()
-            };
-            col.complete_paired_rows_with_report(&indices).skipped_incomplete_rows > 0
-        }
+        TableArchetype::Column(col) => column_has_incomplete_paired_rows(col, selected),
         TableArchetype::Grouped(grouped) => {
             curvebook_stats::anova::grouped_rm_has_incomplete_subjects(grouped, selected, RepeatedMeasuresDesign::BothFactorsMatched)
         }
+        _ => false,
+    }
+}
+
+/// Inspect the upstream sheet for incomplete RM blocks under a specific [`RepeatedMeasuresDesign`] (`CB-1221`).
+#[must_use]
+pub fn table_has_incomplete_rm_blocks_for_design(
+    doc: &ProjectDocument,
+    source_sheet_id: Option<&SheetId>,
+    selected: &[usize],
+    design: RepeatedMeasuresDesign,
+) -> bool {
+    let Some(ds) = resolve_data_sheet(doc, source_sheet_id) else {
+        return false;
+    };
+    match &ds.archetype {
+        TableArchetype::Column(col) => column_has_incomplete_paired_rows(col, selected),
+        TableArchetype::Grouped(grouped) => curvebook_stats::anova::grouped_rm_has_incomplete_subjects(grouped, selected, design),
         _ => false,
     }
 }
@@ -157,17 +219,17 @@ pub fn is_reml_mixed_effects_active(edit: &EditAnalysisParametersState, doc: &Pr
                     || table_has_incomplete_rm_blocks(doc, spec.source_sheet_id.as_ref(), &spec.selected_data_sets))
         }
         AnalysisKind::FactorialAnova(f) => {
-            let has_incomplete_rm = match resolve_data_sheet(doc, spec.source_sheet_id.as_ref()).map(|ds| &ds.archetype) {
-                Some(TableArchetype::Grouped(grouped)) => {
-                    curvebook_stats::anova::grouped_rm_has_incomplete_subjects(grouped, &spec.selected_data_sets, f.repeated_measures)
-                }
-                _ => table_has_incomplete_rm_blocks(doc, spec.source_sheet_id.as_ref(), &spec.selected_data_sets),
-            };
             f.repeated_measures != RepeatedMeasuresDesign::None
                 && (f.mixed_effects_reml
                     || f.residual_covariance != ResidualCovariance::CompoundSymmetry
                     || f.three_way
-                    || (f.fit_reml_on_missing && has_incomplete_rm))
+                    || (f.fit_reml_on_missing
+                        && table_has_incomplete_rm_blocks_for_design(
+                            doc,
+                            spec.source_sheet_id.as_ref(),
+                            &spec.selected_data_sets,
+                            f.repeated_measures,
+                        )))
         }
         _ => false,
     }
@@ -432,22 +494,42 @@ pub fn survival_group_count(doc: &ProjectDocument, source_sheet_id: Option<&Shee
             let Some(var) = col.and_then(|c| mv.variables.get(c)) else {
                 return mv.variables.len();
             };
-            let mut levels = std::collections::BTreeSet::new();
+            let mut text_levels: std::collections::HashSet<&str> = std::collections::HashSet::new();
+            let mut num_levels: std::collections::HashSet<u64> = std::collections::HashSet::new();
             for cell in &var.cells {
                 if cell.excluded {
                     continue;
                 }
                 match &cell.value {
-                    CellValue::Text(s) if !s.trim().is_empty() => {
-                        levels.insert(s.trim().to_owned());
+                    CellValue::Text(s) => {
+                        let trimmed = s.trim();
+                        if !trimmed.is_empty() {
+                            text_levels.insert(trimmed);
+                        }
                     }
                     CellValue::Number(v) if v.is_finite() => {
-                        levels.insert(format!("{v}"));
+                        let norm = if *v == 0.0 { 0.0 } else { *v };
+                        num_levels.insert(norm.to_bits());
                     }
                     _ => {}
                 }
             }
-            levels.len()
+            if text_levels.is_empty() {
+                return num_levels.len();
+            }
+            if num_levels.is_empty() {
+                return text_levels.len();
+            }
+            let mut count = text_levels.len();
+            let mut buf = String::with_capacity(32);
+            for bits in num_levels {
+                buf.clear();
+                let _ = std::fmt::Write::write_fmt(&mut buf, format_args!("{}", f64::from_bits(bits)));
+                if !text_levels.contains(buf.as_str()) {
+                    count += 1;
+                }
+            }
+            count
         }
         other => other.column_count(),
     }
@@ -604,24 +686,60 @@ pub fn r1_paired_or_matched_allowed(doc: &ProjectDocument, source_sheet_id: Opti
     if col.data_sets.len() < 2 {
         return ControlEnablement::disabled("Paired or repeated-measures analysis requires at least 2 data columns.");
     }
-    let counts: Vec<usize> = (0..col.data_sets.len()).map(|c| col.active_column_values(c).len()).collect();
+    let mut active_cols = 0usize;
+    let mut total_obs = 0usize;
+    let mut first_n: Option<usize> = None;
+    let mut all_equal_counts = true;
+    for ds_col in &col.data_sets {
+        let count = ds_col.cells.iter().filter(|subs| subs.first().and_then(Cell::active_number).is_some()).count();
+        if count >= 1 {
+            active_cols += 1;
+        }
+        total_obs += count;
+        match first_n {
+            None => first_n = Some(count),
+            Some(expected) if count != expected => all_equal_counts = false,
+            Some(_) => {}
+        }
+    }
     if col.design_hint == ColumnDesignHint::PairedRepeatedMeasures {
-        let active_cols = counts.iter().filter(|&&n| n >= 1).count();
-        let total_obs: usize = counts.iter().sum();
-        let rows_with_any = (0..col.row_count())
-            .filter(|&r| (0..col.data_sets.len()).any(|c| col.data_sets[c].cell(r, 0).and_then(Cell::active_number).is_some()))
-            .count();
-        if active_cols < 2 || rows_with_any < 2 || total_obs <= active_cols {
+        if active_cols < 2 || total_obs <= active_cols {
+            return ControlEnablement::disabled(
+                "Incomplete-block repeated-measures analysis requires at least 2 active columns, 2 subject rows, and more total observations than conditions.",
+            );
+        }
+        let mut rows_with_any = 0usize;
+        for r in 0..col.row_count() {
+            if col.data_sets.iter().any(|ds_col| ds_col.cell(r, 0).and_then(Cell::active_number).is_some()) {
+                rows_with_any += 1;
+                if rows_with_any >= 2 {
+                    break;
+                }
+            }
+        }
+        if rows_with_any < 2 {
             return ControlEnablement::disabled(
                 "Incomplete-block repeated-measures analysis requires at least 2 active columns, 2 subject rows, and more total observations than conditions.",
             );
         }
         return ControlEnablement::enabled();
     }
-    let first_n = counts.first().copied().unwrap_or(0);
-    let all_cols: Vec<usize> = (0..col.data_sets.len()).collect();
-    let complete_rows = col.complete_paired_rows(&all_cols).len();
-    if first_n < 2 || !counts.iter().all(|&n| n == first_n) || complete_rows < 2 {
+    let first_n = first_n.unwrap_or(0);
+    if first_n < 2 || !all_equal_counts {
+        return ControlEnablement::disabled(
+            "Paired or repeated-measures analysis requires equal replicate counts (>= 2 rows) across all Column data sets.",
+        );
+    }
+    let mut complete_rows = 0usize;
+    for r in 0..col.row_count() {
+        if col.data_sets.iter().all(|ds_col| ds_col.cell(r, 0).and_then(Cell::active_number).is_some()) {
+            complete_rows += 1;
+            if complete_rows >= 2 {
+                break;
+            }
+        }
+    }
+    if complete_rows < 2 {
         return ControlEnablement::disabled(
             "Paired or repeated-measures analysis requires equal replicate counts (>= 2 rows) across all Column data sets.",
         );
@@ -1366,372 +1484,5 @@ fn normalize_key(raw: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use curvebook_doc::{OneWayAnovaSpec, OneWayMethod, TwoGroupSpec};
-
-    #[test]
-    fn r4f_two_group_bayes_factor_enablement() {
-        assert!(r4_two_group_bayes_factor(TwoGroupMethod::UnpairedT).enabled);
-        assert!(r4_two_group_bayes_factor(TwoGroupMethod::PairedT).enabled);
-        assert!(r4_two_group_bayes_factor(TwoGroupMethod::OneSampleT { hypothetical: 0.0 }).enabled);
-        assert!(r4_two_group_bayes_factor(TwoGroupMethod::LognormalUnpairedT).enabled);
-        assert!(r4_two_group_bayes_factor(TwoGroupMethod::RatioPairedT).enabled);
-        assert!(r4_two_group_bayes_factor(TwoGroupMethod::OneSampleRatioT { hypothetical: 1.0 }).enabled);
-        let welch = r4_two_group_bayes_factor(TwoGroupMethod::WelchT);
-        assert!(!welch.enabled);
-        assert!(welch.disabled_reason.as_deref().is_some_and(|r| r.contains("Welch")));
-        assert!(!r4_two_group_bayes_factor(TwoGroupMethod::LognormalWelchT).enabled);
-        assert!(!r4_two_group_bayes_factor(TwoGroupMethod::MannWhitneyU).enabled);
-    }
-
-    #[test]
-    fn rules_r1_to_r5_cover_both_enabled_and_disabled_states() {
-        // R1: ANOVA pairing -> Repeated Measures tab + sphericity/REML
-        assert!(!r1_repeated_measures_tab(false).enabled);
-        assert!(r1_repeated_measures_tab(false).disabled_reason.is_some());
-        assert!(r1_repeated_measures_tab(true).enabled);
-        assert!(!r1_sphericity_or_reml_control(false).enabled);
-        assert!(r1_sphericity_or_reml_control(true).enabled);
-
-        // R2: Gaussian toggle -> Post-hoc family + automatic switch to Dunn's
-        assert!(!r2_parametric_post_hoc_method(false, MultiplicityMethod::TukeyHsd).enabled);
-        assert!(r2_parametric_post_hoc_method(false, MultiplicityMethod::DunnRankSum).enabled);
-        let mut anova = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::OrdinaryAnova,
-            compute_effect_sizes: true,
-            multiplicity: curvebook_doc::MultiplicitySpec {
-                method: MultiplicityMethod::TukeyHsd,
-                threshold: 0.05,
-                report_confidence_intervals: true,
-                control_column: None,
-                selected_pairs: None,
-            },
-            ..OneWayAnovaSpec::default()
-        });
-        apply_r2_gaussian_toggle(&mut anova, false, false);
-        if let AnalysisKind::OneWayAnova(spec) = anova {
-            assert_eq!(spec.method, OneWayMethod::KruskalWallis);
-            assert_eq!(spec.multiplicity.method, MultiplicityMethod::DunnRankSum);
-        } else {
-            panic!("expected OneWayAnova");
-        }
-
-        // R3: Control-group contrast -> Picker & Dunnett
-        assert!(!r3_control_column_picker(false, MultiplicityMethod::TukeyHsd).enabled);
-        assert!(r3_control_column_picker(true, MultiplicityMethod::Dunnett { control_column: 0 }).enabled);
-
-        // R4: Two-group test mode -> Output & variance options
-        assert!(!r4_two_group_graph_differences(TwoGroupMethod::UnpairedT).enabled);
-        assert!(r4_two_group_graph_differences(TwoGroupMethod::PairedT).enabled);
-        assert!(!r4_two_group_nonparametric_options(TwoGroupMethod::UnpairedT).enabled);
-        assert!(r4_two_group_nonparametric_options(TwoGroupMethod::MannWhitneyU).enabled);
-        assert!(!r4_two_group_welch_correction(TwoGroupMethod::PairedT).enabled);
-        assert!(!r4_two_group_welch_correction(TwoGroupMethod::MannWhitneyU).enabled);
-        assert!(r4_two_group_welch_correction(TwoGroupMethod::UnpairedT).enabled);
-
-        // R5: Contingency dimensions -> 2x2 effects vs Cochran-Armitage trend test
-        assert!(r5_contingency_2x2_effect_sizes(2, 2).enabled);
-        assert!(!r5_contingency_2x2_effect_sizes(3, 2).enabled);
-        assert!(!r5_contingency_cochran_armitage_trend(2, 2).enabled);
-        assert!(r5_contingency_cochran_armitage_trend(3, 2).enabled);
-        assert!(r5_contingency_cochran_armitage_trend(2, 4).enabled);
-    }
-
-    #[test]
-    fn rules_r6_to_r10_cover_both_enabled_and_disabled_states() {
-        // R6: Contingency effect-size checkbox -> CI method selectors
-        assert!(!r6_contingency_ci_selector(2, 2, false, "Baptista-Pike").enabled);
-        assert!(r6_contingency_ci_selector(2, 2, true, "Baptista-Pike").enabled);
-        assert!(!r6_contingency_ci_selector(3, 2, true, "Koopman").enabled);
-
-        // R7: Correlation mode -> Heatmap toggle
-        assert!(!r7_correlation_heatmap_toggle(false).enabled);
-        assert!(r7_correlation_heatmap_toggle(true).enabled);
-
-        // R8: Single-subcolumn table -> Subcolumn aggregation
-        assert!(!r8_subcolumn_aggregation(1).enabled);
-        assert!(r8_subcolumn_aggregation(3).enabled);
-
-        // R9: P-value formatting style -> Precision spinner
-        assert!(!r9_pvalue_precision_spinner(&PValueFormat::Apa).enabled);
-        assert!(!r9_pvalue_precision_spinner(&PValueFormat::FourDecimal).enabled);
-        assert!(r9_pvalue_precision_spinner(&PValueFormat::new_custom(5, None)).enabled);
-
-        // R10: PCA input checklist -> Leakage-safe PCR outcome picker
-        assert!(!r10_pcr_outcome_column(1, &[0, 1, 2]).enabled);
-        assert!(r10_pcr_outcome_column(1, &[0, 1, 2]).disabled_reason.is_some());
-        assert!(r10_pcr_outcome_column(3, &[0, 1, 2]).enabled);
-
-        // KM Log-rank trend requires >= 3 cohorts
-        assert!(!r_km_trend_test(2).enabled);
-        assert!(r_km_trend_test(2).disabled_reason.is_some());
-        assert!(r_km_trend_test(3).enabled);
-
-        // Verify TwoGroupSpec constructor compiles cleanly in test scope
-        let _tg = TwoGroupSpec::default();
-    }
-
-    #[test]
-    fn wave7_r1_incomplete_rm_r1b_reml_and_r4_welch_predicates() {
-        use curvebook_doc::{ColumnTable, DataSheet, FactorialAnovaSpec};
-
-        // R1: Incomplete-block PairedRepeatedMeasures Column table remains selectable,
-        // while unequal UnpairedReplicates remains disabled.
-        let mut rm_tab = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 3, 4).unwrap();
-        rm_tab.data_sets[0].cells[0][0] = Cell::number(10.0);
-        rm_tab.data_sets[1].cells[0][0] = Cell::number(12.0);
-        rm_tab.data_sets[0].cells[1][0] = Cell::number(11.0);
-        rm_tab.data_sets[2].cells[1][0] = Cell::number(14.0);
-        rm_tab.data_sets[1].cells[2][0] = Cell::number(13.0);
-        rm_tab.data_sets[2].cells[2][0] = Cell::number(15.0);
-        let rm_ds = DataSheet::new("rm-inc", "RM Inc", TableArchetype::Column(rm_tab)).unwrap();
-
-        let mut unp_tab = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).unwrap();
-        for c in 0..3 {
-            unp_tab.data_sets[c].cells[0][0] = Cell::number(1.0);
-        }
-        unp_tab.data_sets[0].cells[1][0] = Cell::number(2.0);
-        unp_tab.data_sets[1].cells[1][0] = Cell::number(3.0);
-        let unp_ds = DataSheet::new("unp-inc", "Unp Inc", TableArchetype::Column(unp_tab)).unwrap();
-
-        let mut doc = ProjectDocument::new("Pred Test").unwrap();
-        doc.add_data_sheet(rm_ds).unwrap();
-        doc.add_data_sheet(unp_ds).unwrap();
-        assert!(r1_paired_or_matched_allowed(&doc, Some(&SheetId::new("rm-inc"))).enabled);
-        assert!(!r1_paired_or_matched_allowed(&doc, Some(&SheetId::new("unp-inc"))).enabled);
-
-        // R1b: Sphericity disabled under KR/Satterthwaite REML, and post-hoc restricted to Bonferroni/Sidak/Holm-Sidak/FDR/Fisher's LSD
-        assert!(r1b_sphericity_correction(true, false).enabled);
-        assert!(!r1b_sphericity_correction(true, true).enabled);
-        assert!(!r1b_post_hoc_option_enabled(true, true, MultiplicityMethod::TukeyHsd).enabled);
-        assert!(!r1b_post_hoc_option_enabled(true, true, MultiplicityMethod::Dunnett { control_column: 0 }).enabled);
-        assert!(!r1b_post_hoc_option_enabled(true, true, MultiplicityMethod::GamesHowell).enabled);
-        for allowed in [
-            MultiplicityMethod::Bonferroni,
-            MultiplicityMethod::Sidak,
-            MultiplicityMethod::HolmSidak,
-            MultiplicityMethod::BenjaminiHochbergFdr,
-            MultiplicityMethod::TwoStageBkyFdr,
-            MultiplicityMethod::BenjaminiYekutieliFdr,
-            MultiplicityMethod::FisherLsd,
-            MultiplicityMethod::None,
-        ] {
-            assert!(r1b_post_hoc_option_enabled(true, true, allowed).enabled, "REML post-hoc should allow {allowed:?}");
-        }
-
-        // R4: TwoGroupMethod::WelchT disables Diagnostics / Residuals tab & widgets
-        assert!(!r4_two_group_diagnostics(TwoGroupMethod::WelchT).enabled);
-        assert!(r4_two_group_diagnostics(TwoGroupMethod::UnpairedT).enabled);
-        let ep = EditAnalysisParametersState {
-            draft: Some(
-                curvebook_doc::AnalysisSpec::new(
-                    "res-w",
-                    "rm-inc",
-                    AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WelchT, ..TwoGroupSpec::default() }),
-                )
-                .unwrap(),
-            ),
-            ..Default::default()
-        };
-        assert!(!evaluate_edit_params_tab(&ep, "diagnostics").enabled);
-        assert!(!evaluate_edit_params_widget(&ep, &doc, 4, 2, 1, "edit.diag.residuals_table").enabled);
-        let _fac = FactorialAnovaSpec { df_method: curvebook_doc::MixedModelDfMethod::Satterthwaite, ..FactorialAnovaSpec::default() };
-    }
-
-    #[test]
-    fn lognormal_hypothesis_and_normality_predicates() {
-        use curvebook_doc::{ColumnTable, DataSheet, LognormalRowTestMode, MultipleRowTestsSpec, OneWayAnovaSpec};
-
-        let mut rm_tab = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 3, 4).unwrap();
-        for c in 0..3 {
-            for r in 0..4 {
-                rm_tab.data_sets[c].cells[r][0] = Cell::number((c + r + 2) as f64);
-            }
-        }
-        let mut inc_tab = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 3, 4).unwrap();
-        inc_tab.data_sets[0].cells[0][0] = Cell::number(10.0);
-        inc_tab.data_sets[1].cells[0][0] = Cell::number(12.0);
-        inc_tab.data_sets[0].cells[1][0] = Cell::number(11.0);
-        inc_tab.data_sets[2].cells[1][0] = Cell::number(14.0);
-        let sum_tab = ColumnTable::new(ColumnDesignHint::PrecomputedError, 3, 3).unwrap();
-
-        let mut doc = ProjectDocument::new("Lognormal Predicates").unwrap();
-        doc.add_data_sheet(DataSheet::new("rm-ok", "RM", TableArchetype::Column(rm_tab)).unwrap()).unwrap();
-        doc.add_data_sheet(DataSheet::new("rm-inc", "RM Inc", TableArchetype::Column(inc_tab)).unwrap()).unwrap();
-        doc.add_data_sheet(DataSheet::new("col-sum", "Summary", TableArchetype::Column(sum_tab)).unwrap()).unwrap();
-
-        // Two-group lognormal Welch & one-sample ratio predicates
-        assert!(r4_two_group_welch_correction(TwoGroupMethod::LognormalUnpairedT).enabled);
-        assert!(r4_two_group_welch_correction(TwoGroupMethod::LognormalWelchT).enabled);
-        assert!(!r4_two_group_welch_correction(TwoGroupMethod::OneSampleRatioT { hypothetical: 1.0 }).enabled);
-        assert!(!r4_two_group_diagnostics(TwoGroupMethod::LognormalWelchT).enabled);
-        assert!(r4_two_group_diagnostics(TwoGroupMethod::LognormalUnpairedT).enabled);
-
-        let mut tg_kind = AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::LognormalWelchT, ..Default::default() });
-        apply_r2_gaussian_toggle(&mut tg_kind, false, false);
-        assert!(matches!(tg_kind, AnalysisKind::TwoGroupComparison(ref t) if t.method == TwoGroupMethod::MannWhitneyU));
-
-        let mut ratio_kind =
-            AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::OneSampleRatioT { hypothetical: 2.5 }, ..Default::default() });
-        apply_r2_gaussian_toggle(&mut ratio_kind, false, false);
-        assert!(
-            matches!(ratio_kind, AnalysisKind::TwoGroupComparison(ref t) if matches!(t.method, TwoGroupMethod::OneSampleWilcoxon { hypothetical } if (hypothetical - 2.5).abs() < 1e-12))
-        );
-
-        let bad_ratio_ep = EditAnalysisParametersState {
-            draft: Some(
-                curvebook_doc::AnalysisSpec::new(
-                    "res-r",
-                    "rm-ok",
-                    AnalysisKind::TwoGroupComparison(TwoGroupSpec {
-                        method: TwoGroupMethod::OneSampleRatioT { hypothetical: 0.0 },
-                        ..Default::default()
-                    }),
-                )
-                .unwrap(),
-            ),
-            ..Default::default()
-        };
-        assert!(!evaluate_edit_params_button(&bad_ratio_ep, &doc, &SheetId::new("res-r"), "ok").enabled);
-        let ok_ratio_ep = EditAnalysisParametersState {
-            draft: Some(
-                curvebook_doc::AnalysisSpec::new(
-                    "res-r",
-                    "rm-ok",
-                    AnalysisKind::TwoGroupComparison(TwoGroupSpec {
-                        method: TwoGroupMethod::OneSampleRatioT { hypothetical: 1.5 },
-                        ..Default::default()
-                    }),
-                )
-                .unwrap(),
-            ),
-            ..Default::default()
-        };
-        assert!(evaluate_edit_params_button(&ok_ratio_ep, &doc, &SheetId::new("res-r"), "ok").enabled);
-
-        // One-way lognormal predicates & REML detection
-        assert!(r2_one_way_lognormal_allowed(true, &doc, Some(&SheetId::new("rm-ok"))).enabled);
-        assert!(!r2_one_way_lognormal_allowed(false, &doc, Some(&SheetId::new("rm-ok"))).enabled);
-        assert!(!r2_one_way_lognormal_allowed(true, &doc, Some(&SheetId::new("col-sum"))).enabled);
-
-        let mut ln_anova_ep = EditAnalysisParametersState {
-            assume_gaussian: true,
-            paired_or_matched: true,
-            draft: Some(
-                curvebook_doc::AnalysisSpec::new(
-                    "res-ln-rm",
-                    "rm-inc",
-                    AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-                        method: OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true },
-                        ..Default::default()
-                    }),
-                )
-                .unwrap(),
-            ),
-            ..Default::default()
-        };
-        assert!(is_reml_mixed_effects_active(&ln_anova_ep, &doc));
-        assert!(evaluate_edit_params_widget(&ln_anova_ep, &doc, 4, 3, 1, "edit.anova.lognormal").enabled);
-        ln_anova_ep.assume_gaussian = false;
-        assert!(!evaluate_edit_params_widget(&ln_anova_ep, &doc, 4, 3, 1, "edit.anova.lognormal").enabled);
-
-        let mut ln_ow = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true },
-            ..Default::default()
-        });
-        apply_r2_gaussian_toggle(&mut ln_ow, false, true);
-        assert!(matches!(ln_ow, AnalysisKind::OneWayAnova(ref a) if a.method == OneWayMethod::Friedman));
-
-        // Multiple-row t-tests lognormal mode gating
-        assert!(r4_row_t_lognormal_mode(false).enabled);
-        assert!(!r4_row_t_lognormal_mode(true).enabled);
-        let row_t_np_ep = EditAnalysisParametersState {
-            draft: Some(
-                curvebook_doc::AnalysisSpec::new(
-                    "res-rt",
-                    "rm-ok",
-                    AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec {
-                        nonparametric: true,
-                        lognormal_mode: LognormalRowTestMode::None,
-                        ..Default::default()
-                    }),
-                )
-                .unwrap(),
-            ),
-            ..Default::default()
-        };
-        assert!(!evaluate_edit_params_widget(&row_t_np_ep, &doc, 4, 3, 1, "edit.row_t.lognormal.ratio_paired").enabled);
-    }
-
-    #[test]
-    fn tost_bounds_and_bootstrap_resample_predicates_disable_commit_buttons() {
-        let mut doc = ProjectDocument::new("TOST & Bootstrap Predicates").unwrap();
-        let col = curvebook_doc::ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).unwrap();
-        doc.add_data_sheet(curvebook_doc::DataSheet::new("col-raw", "Raw", TableArchetype::Column(col)).unwrap()).unwrap();
-
-        let bad_tost_ep = EditAnalysisParametersState {
-            draft: Some(
-                curvebook_doc::AnalysisSpec::new(
-                    "res-bad-tost",
-                    "col-raw",
-                    AnalysisKind::TwoGroupComparison(TwoGroupSpec {
-                        method: TwoGroupMethod::UnpairedT,
-                        equivalence: Some(curvebook_doc::EquivalenceSpec { lower: 1.5, upper: 1.5, unit: curvebook_doc::EquivalenceBoundsUnit::Raw }),
-                        ..Default::default()
-                    }),
-                )
-                .unwrap(),
-            ),
-            ..Default::default()
-        };
-        assert!(!evaluate_edit_params_button(&bad_tost_ep, &doc, &SheetId::new("res-bad-tost"), "ok").enabled);
-        assert!(!evaluate_edit_params_button(&bad_tost_ep, &doc, &SheetId::new("res-bad-tost"), "apply").enabled);
-
-        let bad_tg_boot_ep = EditAnalysisParametersState {
-            draft: Some(
-                curvebook_doc::AnalysisSpec::new(
-                    "res-bad-tg-boot",
-                    "col-raw",
-                    AnalysisKind::TwoGroupComparison(TwoGroupSpec {
-                        method: TwoGroupMethod::UnpairedT,
-                        bootstrap_ci: Some(curvebook_doc::BootstrapCiSpec { resamples: 10, ..Default::default() }),
-                        ..Default::default()
-                    }),
-                )
-                .unwrap(),
-            ),
-            ..Default::default()
-        };
-        assert!(!evaluate_edit_params_button(&bad_tg_boot_ep, &doc, &SheetId::new("res-bad-tg-boot"), "ok").enabled);
-
-        let bad_desc_boot_ep = EditAnalysisParametersState {
-            draft: Some(
-                curvebook_doc::AnalysisSpec::new(
-                    "res-bad-desc-boot",
-                    "col-raw",
-                    AnalysisKind::DescriptiveStats(curvebook_doc::DescriptiveSpec {
-                        bootstrap_ci: Some(curvebook_doc::BootstrapCiSpec {
-                            resamples: curvebook_doc::BootstrapCiSpec::MAX_RESAMPLES + 1,
-                            ..Default::default()
-                        }),
-                        ..Default::default()
-                    }),
-                )
-                .unwrap(),
-            ),
-            ..Default::default()
-        };
-        assert!(!evaluate_edit_params_button(&bad_desc_boot_ep, &doc, &SheetId::new("res-bad-desc-boot"), "ok").enabled);
-    }
-
-    #[test]
-    fn cb823_post_hoc_classifier_recognizes_dunnett_t3_distinct_from_dunnett() {
-        assert_eq!(classify_post_hoc_widget_method("edit.post_hoc.dunnett_t3", "editposthocdunnettt3"), Some(MultiplicityMethod::DunnettT3));
-        assert_eq!(classify_post_hoc_widget_method("custom.dunnett_t3", "customdunnettt3"), Some(MultiplicityMethod::DunnettT3));
-        assert_eq!(
-            classify_post_hoc_widget_method("edit.post_hoc.dunnett", "editposthocdunnett"),
-            Some(MultiplicityMethod::Dunnett { control_column: 0 })
-        );
-    }
-}
+#[path = "modal_predicates_tests.rs"]
+mod tests;

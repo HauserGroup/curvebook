@@ -13,7 +13,7 @@ fn make_column_doc(mode: SubcolumnMode, rows: Vec<Vec<Cell>>) -> ProjectDocument
     let mut doc = ProjectDocument::new("Column Summary Chart").unwrap();
     let mut col = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, mode, 1, rows.len()).unwrap();
     col.data_sets[0].title = String::from("Group A");
-    col.data_sets[0].cells = rows;
+    col.data_sets[0].cells = rows.into();
     doc.add_data_sheet(DataSheet::new("col-1", "Summary Data", TableArchetype::Column(col)).unwrap()).unwrap();
     doc
 }
@@ -269,8 +269,8 @@ fn percentile_whiskers_match_type6_quartiles_and_bar_width_overrides_honor_super
 
     // DELTA-sci-3: Grouped Superimposed bars narrow rank >= 1 bars even when bar_width_override_pt is set.
     let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(1), 2, 1).unwrap();
-    grp.data_sets[0].cells = vec![vec![Cell::number(18.0)]];
-    grp.data_sets[1].cells = vec![vec![Cell::number(12.0)]];
+    grp.data_sets[0].cells = vec![vec![Cell::number(18.0)]].into();
+    grp.data_sets[1].cells = vec![vec![Cell::number(12.0)]].into();
     let mut doc_sup = ProjectDocument::new("Superimposed").unwrap();
     doc_sup.add_data_sheet(DataSheet::new("grp-sup", "Sup", TableArchetype::Grouped(grp)).unwrap()).unwrap();
     let mut spec_sup = GraphSpec::default_for_data_sheet(&doc_sup.data_sheets[0]);
@@ -356,8 +356,8 @@ fn percentile_whiskers_match_type6_quartiles_and_bar_width_overrides_honor_super
 
     // DELTA-sci-4b: Contingency Grouped bars honor per-series bar_width_override_pt.
     let mut ct = ContingencyTable::new(2, 2).unwrap();
-    ct.data_sets[0].cells = vec![vec![Cell::number(12.0)], vec![Cell::number(18.0)]];
-    ct.data_sets[1].cells = vec![vec![Cell::number(24.0)], vec![Cell::number(15.0)]];
+    ct.data_sets[0].cells = vec![vec![Cell::number(12.0)], vec![Cell::number(18.0)]].into();
+    ct.data_sets[1].cells = vec![vec![Cell::number(24.0)], vec![Cell::number(15.0)]].into();
     let mut doc_ct = ProjectDocument::new("Contingency Width").unwrap();
     doc_ct.add_data_sheet(DataSheet::new("ct-w", "CT", TableArchetype::Contingency(ct)).unwrap()).unwrap();
     let mut spec_ct = GraphSpec::default_for_data_sheet(&doc_ct.data_sheets[0]);

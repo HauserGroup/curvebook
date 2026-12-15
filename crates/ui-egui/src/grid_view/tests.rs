@@ -235,7 +235,7 @@ fn audit_14_conditional_aggregate_hints_match_evaluator_arg_order() {
         role_inferred: false,
         source: VariableSource::Entered,
         level_order: Default::default(),
-        cells: vec![Cell::number(1.0), Cell::number(10.0)],
+        cells: vec![Cell::number(1.0), Cell::number(10.0)].into(),
         display_decimals: None,
     };
     mv.variables[1] = VariableColumn {
@@ -244,7 +244,7 @@ fn audit_14_conditional_aggregate_hints_match_evaluator_arg_order() {
         role_inferred: false,
         source: VariableSource::Entered,
         level_order: Default::default(),
-        cells: vec![Cell::number(1.0), Cell::number(0.0)],
+        cells: vec![Cell::number(1.0), Cell::number(0.0)].into(),
         display_decimals: None,
     };
     let sheet = DataSheet::new("mv-14", "Conditional", TableArchetype::MultipleVariables(mv)).unwrap();

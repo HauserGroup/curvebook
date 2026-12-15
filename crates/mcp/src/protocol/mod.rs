@@ -835,6 +835,16 @@ fn command_id_may_change_sheet_inventory(cmd_id: &str) -> bool {
         )
 }
 
+fn ui_tool_result_reports_no_mutation(name: &str, result: &crate::tools::ToolCallResult) -> bool {
+    if !matches!(name, "ui_pointer_gesture" | "ui_type_text" | "ui_press_key" | "ui_invoke_menu") {
+        return false;
+    }
+    let Some(sc) = result.structured_content.as_ref() else {
+        return false;
+    };
+    sc.get("mutated").and_then(Value::as_bool) == Some(false) && !payload_reports_sheet_change(sc)
+}
+
 fn live_tool_result_reports_sheet_change(name: &str, result: &crate::tools::ToolCallResult) -> bool {
     if name == "open_file" {
         return true;
@@ -901,9 +911,12 @@ fn handle_tools_call(id: Value, params: Value, state: &mut McpServerState) -> Js
         && state.control_port().is_some()
         && let Ok(ref result) = call_res
         && (!result.is_error || is_non_atomic_batch)
+        && !ui_tool_result_reports_no_mutation(name, result)
     {
         let reported_change = live_tool_result_reports_sheet_change(name, result);
-        if let Ok(snap) = state.send_live_control("doc.inspect", json!({})) {
+        let snap_res =
+            state.send_live_control("doc.inspect", json!({ "inventory_only": true })).or_else(|_| state.send_live_control("doc.inspect", json!({})));
+        if let Ok(snap) = snap_res {
             match state.update_live_inventory_hash(&snap) {
                 Some(true) => state.queue_resources_list_changed(),
                 None if reported_change => state.queue_resources_list_changed(),

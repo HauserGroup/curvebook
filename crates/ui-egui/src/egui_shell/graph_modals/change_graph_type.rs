@@ -2,9 +2,13 @@
 //! dataset preview with Bezier subdivision and ear-clipping concave tessellation
 //! (`gui-layout-spec.md` §8.11B).
 
-use curvebook_chart::{ChartScene, Path2D, PathCmd, PointPt, ScenePrimitive, compile_graph};
+use curvebook_chart::{ChartScene, compile_graph};
+#[cfg(test)]
+use curvebook_chart::{Path2D, PathCmd, PointPt};
 use curvebook_doc::{ColumnDesignHint, ErrorBarMetric, GraphKind, GraphSheet, SummaryMeasure, SurvivalDisplayMetric, TableKind};
-use egui::{Align2, CornerRadius, FontId, Mesh, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
+use curvebook_math::SafeClamp;
+use curvebook_palette::Rgba8;
+use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::json;
 
 use crate::UiApp;
@@ -16,8 +20,9 @@ use crate::theme::UiThemeMode;
 
 use super::super::Tokens;
 use super::helpers::{ButtonEntry, GraphModalCtx, layout_elided, record_button, rgba_to_color32};
-use super::state::{CachedPreviewPrimitive, CachedPreviewScenePolys, GraphModalEguiState, GraphTypeFamily, GraphTypePreviewCache};
+use super::state::{CachedPreviewScenePolys, GraphModalEguiState, GraphTypeFamily, GraphTypePreviewCache};
 
+#[cfg(test)]
 pub(super) const MAX_EAR_CLIP_VERTICES: usize = 512;
 
 pub(super) fn render_change_graph_type_body(ui: &mut Ui, state: &mut GraphModalEguiState, gctx: &mut GraphModalCtx<'_>) {
@@ -444,9 +449,46 @@ pub(super) fn get_or_compile_preview<'a>(
     (state.graph_type_preview_cache.as_ref().map(|c| &c.compiled), !hit)
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct CgtPreviewTexKey {
+    graph_sheet_id: curvebook_doc::SheetId,
+    selected_option_id: String,
+    undo_depth: usize,
+    redo_depth: usize,
+    sheet_counts: (usize, usize, usize),
+    paper_w_q: i32,
+    paper_h_q: i32,
+    width_px: u32,
+    height_px: u32,
+}
+
+#[derive(Clone)]
+struct CachedCgtPreviewTexture {
+    key: CgtPreviewTexKey,
+    texture: egui::TextureHandle,
+}
+
 pub(super) fn paint_cached_preview_scene(ui_painter: &egui::Painter, state: &mut GraphModalEguiState, paper: Rect) {
     let paper_w_q = (paper.width() * 2.0).round() as i32;
     let paper_h_q = (paper.height() * 2.0).round() as i32;
+    let ctx = ui_painter.ctx();
+    let ppp = ctx.pixels_per_point().max(1.0);
+    let width_px = ((paper.width().max(1.0) * ppp).round() as u32).clamp_or_lo(16, 1024);
+    let height_px = ((paper.height().max(1.0) * ppp).round() as u32).clamp_or_lo(16, 1024);
+
+    let cache_id = egui::Id::unique("cb_cgt_preview_raster_tex");
+    let tex_key = state.graph_type_preview_cache.as_ref().map(|c| CgtPreviewTexKey {
+        graph_sheet_id: c.graph_sheet_id.clone(),
+        selected_option_id: c.selected_option_id.clone(),
+        undo_depth: c.undo_depth,
+        redo_depth: c.redo_depth,
+        sheet_counts: c.sheet_counts,
+        paper_w_q,
+        paper_h_q,
+        width_px,
+        height_px,
+    });
+
     let needs_build = state
         .graph_type_preview_cache
         .as_ref()
@@ -454,34 +496,30 @@ pub(super) fn paint_cached_preview_scene(ui_painter: &egui::Painter, state: &mut
     if needs_build
         && let Some(cache) = state.graph_type_preview_cache.as_mut()
         && let Ok(scene) = &cache.compiled
+        && let Some(key) = tex_key.clone()
     {
-        let built = build_cached_preview_polys(scene, paper.size(), paper_w_q, paper_h_q);
-        cache.mesh_cache = Some(built);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let dpi = (72.0 * ppp).round().clamp_or_lo(72.0, 600.0) as u16;
+        if let Ok(raster) = curvebook_render::render_scene(scene, curvebook_render::RenderTargetSpec { width_px, height_px, dpi }) {
+            let size = [raster.width_px as usize, raster.height_px as usize];
+            let color_img = if scene.background.is_none_or(|bg| bg.a == u8::MAX) {
+                egui::ColorImage::from_rgba_premultiplied(size, &raster.rgba)
+            } else {
+                egui::ColorImage::from_rgba_unmultiplied(size, &raster.rgba)
+            };
+            let texture = ctx.load_texture("cb_cgt_preview_tex", color_img, egui::TextureOptions::LINEAR);
+            ctx.data_mut(|d| d.insert_temp(cache_id, CachedCgtPreviewTexture { key, texture }));
+        }
+        cache.mesh_cache = Some(CachedPreviewScenePolys { paper_w_q, paper_h_q, primitives: Vec::new() });
         state.mesh_rebuild_count = state.mesh_rebuild_count.saturating_add(1);
     }
 
     let clipped = ui_painter.with_clip_rect(paper);
-    let offset = paper.min.to_vec2();
-    if let Some(cache) = state.graph_type_preview_cache.as_ref()
-        && let Some(polys) = cache.mesh_cache.as_ref()
+    if let Some(key) = tex_key
+        && let Some(tex_id) =
+            ctx.data(|d| d.get_temp::<CachedCgtPreviewTexture>(cache_id).filter(|entry| entry.key == key).map(|entry| entry.texture.id()))
     {
-        for prim in &polys.primitives {
-            if let Some(mesh) = &prim.local_fill_mesh {
-                let mut translated = mesh.clone();
-                for v in &mut translated.vertices {
-                    v.pos += offset;
-                }
-                clipped.add(egui::Shape::mesh(translated));
-            }
-            if let Some((pts, closed, stroke)) = &prim.local_stroke {
-                let translated_pts: Vec<Pos2> = pts.iter().map(|&p| p + offset).collect();
-                if *closed {
-                    clipped.add(egui::Shape::closed_line(translated_pts, *stroke));
-                } else {
-                    clipped.add(egui::Shape::line(translated_pts, *stroke));
-                }
-            }
-        }
+        clipped.image(tex_id, paper, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), rgba_to_color32(Rgba8::WHITE));
     }
 }
 
@@ -541,11 +579,14 @@ fn render_live_dataset_preview(ui: &mut Ui, state: &mut GraphModalEguiState, gct
     }
 }
 
+#[cfg(test)]
 const QUAD_BEZIER_STEPS: usize = 8;
+#[cfg(test)]
 const CUBIC_BEZIER_STEPS: usize = 10;
 
 /// Flatten a [`Path2D`] into screen-space polylines, subdividing quadratic and cubic Beziers
 /// cleanly instead of jumping straight to endpoints (`AUD-10-54`).
+#[cfg(test)]
 pub(super) fn flatten_path_subpaths(path: &Path2D, map_pt: impl Fn(PointPt) -> Pos2) -> Vec<(Vec<Pos2>, bool)> {
     let mut subpaths: Vec<(Vec<Pos2>, bool)> = Vec::new();
     let mut pts: Vec<Pos2> = Vec::new();
@@ -607,14 +648,17 @@ pub(super) fn flatten_path_subpaths(path: &Path2D, map_pt: impl Fn(PointPt) -> P
     subpaths
 }
 
+#[cfg(test)]
 fn cross2(a: Pos2, b: Pos2, c: Pos2) -> f32 {
     (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
 }
 
+#[cfg(test)]
 fn near_pos(a: Pos2, b: Pos2) -> bool {
     (a - b).length_sq() < 1e-6
 }
 
+#[cfg(test)]
 fn point_in_oriented_triangle(p: Pos2, a: Pos2, b: Pos2, c: Pos2, orient: f32) -> bool {
     if near_pos(p, a) || near_pos(p, b) || near_pos(p, c) {
         return false;
@@ -625,6 +669,7 @@ fn point_in_oriented_triangle(p: Pos2, a: Pos2, b: Pos2, c: Pos2, orient: f32) -
 
 /// Triangulate a simple (possibly concave) 2D polygon using panic-free ear-clipping (`AUD-10-54`).
 /// Returns vertex-index triples into `verts_out` (the cleaned deduplicated vertex list).
+#[cfg(test)]
 pub(super) fn triangulate_polygon_ear_clip(pts: &[Pos2]) -> (Vec<Pos2>, Vec<[u32; 3]>) {
     let mut verts: Vec<Pos2> = Vec::with_capacity(pts.len());
     for &p in pts {
@@ -722,46 +767,4 @@ pub(super) fn triangulate_polygon_ear_clip(pts: &[Pos2]) -> (Vec<Pos2>, Vec<[u32
         tris.push([i0, i1, i2]);
     }
     (verts, tris)
-}
-
-fn build_cached_preview_polys(scene: &ChartScene, paper_size: Vec2, paper_w_q: i32, paper_h_q: i32) -> CachedPreviewScenePolys {
-    let sx = paper_size.x.max(1.0) / (scene.width_pt.max(1.0) as f32);
-    let sy = paper_size.y.max(1.0) / (scene.height_pt.max(1.0) as f32);
-    let map_pt = |pt: PointPt| Pos2::new((pt.x as f32) * sx, (pt.y as f32) * sy);
-    let mut primitives = Vec::new();
-    for prim in &scene.primitives {
-        if let ScenePrimitive::Path { path, fill, stroke, .. } = prim {
-            for (pts, closed) in flatten_path_subpaths(path, map_pt) {
-                if pts.len() < 2 {
-                    continue;
-                }
-                let local_fill_mesh = if closed && let Some(f) = fill.as_ref() {
-                    let color = rgba_to_color32(f.color);
-                    let (verts, tris) = triangulate_polygon_ear_clip(&pts);
-                    if tris.is_empty() {
-                        None
-                    } else {
-                        let mut mesh = Mesh::default();
-                        mesh.vertices.reserve(verts.len());
-                        for pos in verts {
-                            mesh.vertices.push(egui::epaint::Vertex { pos, uv: egui::epaint::WHITE_UV, color });
-                        }
-                        mesh.indices.reserve(tris.len().saturating_mul(3));
-                        for [i0, i1, i2] in tris {
-                            mesh.indices.extend_from_slice(&[i0, i1, i2]);
-                        }
-                        Some(mesh)
-                    }
-                } else {
-                    None
-                };
-                let local_stroke =
-                    stroke.as_ref().map(|s| (pts, closed, Stroke::new(((s.width_pt as f32) * sx).max(0.75), rgba_to_color32(s.color))));
-                if local_fill_mesh.is_some() || local_stroke.is_some() {
-                    primitives.push(CachedPreviewPrimitive { local_fill_mesh, local_stroke });
-                }
-            }
-        }
-    }
-    CachedPreviewScenePolys { paper_w_q, paper_h_q, primitives }
 }

@@ -523,7 +523,6 @@ fn command_palette_project_new_guards_dirty_project_across_human_and_shell_route
     assert!(app.session().is_dirty(), "precondition: project must be dirty");
     let sheet_count_before = app.document().data_sheets.len();
     let title_before = app.document().title.clone();
-
     let mut driver = make_default_driver(app);
     driver.click_widget_id("toolbar.command_palette")?;
     driver.type_text(">project.new")?;
@@ -1498,7 +1497,8 @@ fn r15_gui_40_live_tex_equation_does_not_double_paint_egui_overlay_text() -> Tes
         ambiguous: false,
         data_set_index: 0,
         points: vec![pt],
-    }];
+    }]
+    .into();
     let mut doc = app.document().clone();
     doc.result_sheets.push(nl_rs);
     doc.graph_sheets[0].spec.annotations.push(GraphAnnotation::ModelEquation {
@@ -2492,9 +2492,9 @@ fn r15_4_r10_23_egui_drag_select_clipboard_bundle_language_draft_and_wave4_grids
     for (idx, (title, role)) in mv_cols.into_iter().enumerate() {
         (mv.variables[idx].title, mv.variables[idx].role) = (title.into(), role);
     }
-    mv.variables[0].cells = vec![Cell::text("Ctrl"), Cell::text("Drug")];
-    mv.variables[1].cells = vec![Cell::number(10.0), Cell::number(25.0)];
-    mv.variables[2].cells = vec![Cell::number(1.0), Cell::number(2.0)];
+    mv.variables[0].cells = vec![Cell::text("Ctrl"), Cell::text("Drug")].into();
+    mv.variables[1].cells = vec![Cell::number(10.0), Cell::number(25.0)].into();
+    mv.variables[2].cells = vec![Cell::number(1.0), Cell::number(2.0)].into();
     err_s(doc.add_data_sheet(err_s(DataSheet::new("mv-1", "MV Gap Cohort", TableArchetype::MultipleVariables(mv)))?))?;
     set_doc_and_sync(&mut app, doc);
     let kind_val = err_s(serde_json::to_value(AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())))?;

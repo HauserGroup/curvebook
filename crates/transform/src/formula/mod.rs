@@ -20,6 +20,7 @@ pub use eval::{
     TableEvalContext, estimate_formula_row_ops, eval_column_expr, eval_column_expr_cancellable, eval_column_expr_with_budget, eval_scalar_expr,
     evaluate_formula_for_sheet,
 };
+pub(crate) use eval::{eval_column_expr_with_rng, eval_scalar_expr_with_rng};
 pub use parser::{
     BinaryOp, Expr, FrameBound, NullsOrder, OrderByExpr, SortDirection, UnaryOp, VarRef, WindowFrame, WindowSpec, parse_formula,
     rewrite_formula_column_refs, rewrite_formula_on_mv_insert_column, rewrite_formula_recoded_level_literals,

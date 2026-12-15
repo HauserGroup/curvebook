@@ -399,7 +399,7 @@ fn issue_80_fast_path_upper_bound_catches_csv_header_and_sequence_expansion() {
         x_mode: XColumnMode::GeneratedSequence { start: 1.0, step: 1.0, progression: SequenceProgression::Arithmetic },
         x_subcolumn_titles: Vec::new(),
         x_display_decimals: None,
-        x_cells: vec![Vec::new(); 400_000],
+        x_cells: vec![Vec::new(); 400_000].into(),
         row_titles: Vec::new(),
         row_titles_expanded: false,
         y_subcolumn_mode: SubcolumnMode::Single,
@@ -1099,10 +1099,14 @@ fn save_project_bytes_borrows_assets_with_precomputed_crc_and_enforces_strict_ch
     let mut nested_doc = doc.clone();
     nested_doc.checkpoints[0].snapshot_json = serde_json::to_string(&doc).unwrap();
     assert!(matches!(validate_checkpoints_strict(&nested_doc.checkpoints), Err(crate::FormatError::Json(_))));
-    assert!(matches!(save_project_bytes(&nested_doc), Err(crate::FormatError::Json(_))));
+    // CB-1191: `save_project_bytes` skips re-parsing immutable checkpoint `snapshot_json` payloads
+    // (only cheap structural checks run on save); strict validation and `open_project_bytes` still reject them.
+    let nested_saved = save_project_bytes(&nested_doc).unwrap();
+    assert!(matches!(open_project_bytes(&nested_saved), Err(crate::FormatError::Json(_))));
 
     let mut corrupt_cp_doc = doc.clone();
     corrupt_cp_doc.checkpoints[0].snapshot_json = String::from("{not-valid-json");
     assert!(validate_checkpoints_strict(&corrupt_cp_doc.checkpoints).is_err());
-    assert!(save_project_bytes(&corrupt_cp_doc).is_err());
+    let corrupt_saved = save_project_bytes(&corrupt_cp_doc).unwrap();
+    assert!(open_project_bytes(&corrupt_saved).is_err());
 }

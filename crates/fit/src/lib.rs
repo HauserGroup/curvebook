@@ -301,17 +301,18 @@ mod tests {
 
         for mode in [SubcolumnMode::MeanSd, SubcolumnMode::MeanSem] {
             let mut xy = XyTable::new(mode, 1, 3).unwrap();
-            xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)]];
+            xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)]].into();
             xy.data_sets[0].cells = vec![
                 vec![Cell::number(10.0), Cell::number(1.0)],
                 vec![Cell::number(20.0), Cell::number(2.0)],
                 vec![Cell::number(30.0), Cell::number(3.0)],
-            ];
+            ]
+            .into();
             let xy_sheet = DataSheet::new("xy-no-n", "XY", TableArchetype::Xy(xy)).unwrap();
             assert!(matches!(extract_datasets_from_sheet(&xy_sheet, &[0]), Err(FitError::UnsupportedSubcolumnMode { .. })));
 
             let mut grp = GroupedTable::new(mode, 1, 2).unwrap();
-            grp.data_sets[0].cells = vec![vec![Cell::number(5.0), Cell::number(0.5)], vec![Cell::number(8.0), Cell::number(0.8)]];
+            grp.data_sets[0].cells = vec![vec![Cell::number(5.0), Cell::number(0.5)], vec![Cell::number(8.0), Cell::number(0.8)]].into();
             let grp_sheet = DataSheet::new("grp-no-n", "Grouped", TableArchetype::Grouped(grp)).unwrap();
             assert!(matches!(extract_datasets_from_sheet(&grp_sheet, &[0]), Err(FitError::UnsupportedSubcolumnMode { .. })));
         }

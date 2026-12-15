@@ -129,6 +129,7 @@ pub(super) fn preserve_mappable_incoming_links(old_ds: &DataSheet, converted: &m
                     continue;
                 }
                 *coords = mapped_coords;
+                preserved.sort_owned_cells();
             }
             converted.linked_regions.push(preserved);
         }

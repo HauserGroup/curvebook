@@ -126,6 +126,9 @@ pub struct ObservedNumericColWidths {
 /// Discontiguous multi-cell selection `(sheet_id, tab_idx, set of (raw_row, col))` toggled via `Cmd/Ctrl+Click`.
 pub type DiscontiguousResultCells = (SheetId, usize, BTreeSet<(usize, usize)>);
 
+#[doc(hidden)]
+pub type ScopedExcludedCountsCache = Option<(u64, BTreeMap<SheetId, (usize, usize)>)>;
+
 /// Persistent `egui_shell` state for the multi-tab `ResultSheet` viewer (`R15.3`, `R13.4`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ResultsViewEguiState {
@@ -147,7 +150,7 @@ pub struct ResultsViewEguiState {
     /// Last `(sheet_id, active_tab_index)` scrolled into view in the horizontal tab strip.
     #[doc(hidden)]
     pub last_scrolled_tab: Option<(SheetId, usize)>,
-    pub active_find_matches: Option<ResultsFindHighlight>,
+    pub active_find_matches: Option<Arc<ResultsFindHighlight>>,
     pub pending_scroll_to_match: Option<(SheetId, usize, ResultFindMatchKind, usize, usize)>,
     /// Per-sheet active tab index so split-pane secondary `ResultSheet` views switch tabs independently.
     pub per_sheet_active_tab: BTreeMap<SheetId, usize>,
@@ -157,6 +160,11 @@ pub struct ResultsViewEguiState {
     pub selection_sync_needed: bool,
     /// Latest natural table content width (`row_stub + sum(natural_col_widths)`) for `R20.13` split auto-sizing.
     pub last_natural_table_width_pt: f32,
+    /// Cached `(mutation_seq, result_id -> (scoped_excluded, whole_source_excluded))` (`CB-1179`).
+    #[doc(hidden)]
+    pub scoped_excluded_counts_cache: ScopedExcludedCountsCache,
+    /// `(sheet_id, tab_id)` pairs whose long footnote lists have been expanded (`CB-1228`).
+    pub expanded_footnotes: BTreeSet<(SheetId, String)>,
     /// Per-(sheet, tab) natural table content widths in logical points.
     pub natural_table_widths: BTreeMap<(SheetId, usize), f32>,
     /// Sheet whose `Compare vs. Horizontal Line` null-model comparison readout popover is open.
@@ -368,6 +376,7 @@ pub struct VisibleResultRow {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResultVisibleRows {
     rows: Vec<VisibleResultRow>,
+    num_cols: usize,
 }
 
 impl ResultVisibleRows {
@@ -391,8 +400,10 @@ impl ResultVisibleRows {
     #[must_use]
     pub fn build(sheet_id: &SheetId, tab: &ResultTab, collapsed_sections: &BTreeSet<String>) -> Self {
         let mut rows = Vec::with_capacity(tab.rows.len());
+        let mut num_cols = tab.column_headers.len();
         let mut current_collapsed = false;
-        for raw_row in 0..tab.rows.len() {
+        for (raw_row, row_cells) in tab.rows.iter().enumerate() {
+            num_cols = num_cols.max(row_cells.len());
             if Self::is_section_row(tab, raw_row) {
                 current_collapsed = !collapsed_sections.is_empty() && collapsed_sections.contains(&Self::section_key(sheet_id, tab, raw_row));
                 rows.push(VisibleResultRow { raw_row, is_section: true });
@@ -400,7 +411,7 @@ impl ResultVisibleRows {
                 rows.push(VisibleResultRow { raw_row, is_section: false });
             }
         }
-        Self { rows }
+        Self { rows, num_cols }
     }
 
     /// Expand the section containing `target_row` (if collapsed) and return the updated visible-row mapping.
@@ -415,6 +426,12 @@ impl ResultVisibleRows {
             }
         }
         Self::build(sheet_id, tab, collapsed_sections)
+    }
+
+    /// Cached maximum column count across headers and all rows in the tab (`CB-1179`).
+    #[must_use]
+    pub const fn num_cols(&self) -> usize {
+        self.num_cols
     }
 
     /// Ordered slice of visible rows.

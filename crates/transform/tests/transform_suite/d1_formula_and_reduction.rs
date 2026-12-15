@@ -1012,8 +1012,8 @@ fn regression_fraction_of_total_precomputed_error_column_without_ci_validates() 
     let mut tbl = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::MeanSdN, 2, 2).unwrap();
     tbl.data_sets[0].title = String::from("Ctrl");
     tbl.data_sets[1].title = String::from("Drug");
-    tbl.data_sets[0].cells = vec![vec![num(10.0), num(1.2), num(5.0)], vec![num(30.0), num(2.1), num(5.0)]];
-    tbl.data_sets[1].cells = vec![vec![num(25.0), num(1.5), num(5.0)], vec![num(75.0), num(3.0), num(5.0)]];
+    tbl.data_sets[0].cells = vec![vec![num(10.0), num(1.2), num(5.0)], vec![num(30.0), num(2.1), num(5.0)]].into();
+    tbl.data_sets[1].cells = vec![vec![num(25.0), num(1.5), num(5.0)], vec![num(75.0), num(3.0), num(5.0)]].into();
     let src = sheet("col-precomp", TableArchetype::Column(tbl));
     let spec = FractionOfTotalSpec { denominator: FractionDenominator::ColumnTotal, output_percent: true, ci_method: ProportionCiMethod::None };
     let res = execute_analysis_transform(
@@ -1085,8 +1085,8 @@ fn regression_select_and_rearrange_derived_subject_column_populates_row_titles()
 fn row_statistics_geometric_mean_sd_uses_upper_lower_limits_and_no_n_modes_do_not_fabricate_replicates() {
     // FT-2: GeometricMeanSd analyzable_data must use UpperLowerLimits `[GM, GM / GSD, GM * GSD]` rather than MeanSdN.
     let mut xy = XyTable::new(SubcolumnMode::RawReplicates(3), 1, 2).unwrap();
-    xy.x_cells = vec![vec![num(1.0)], vec![num(2.0)]];
-    xy.data_sets[0].cells = vec![vec![num(1.0), num(10.0), num(100.0)], vec![num(0.0), num(10.0), num(100.0)]];
+    xy.x_cells = vec![vec![num(1.0)], vec![num(2.0)]].into();
+    xy.data_sets[0].cells = vec![vec![num(1.0), num(10.0), num(100.0)], vec![num(0.0), num(10.0), num(100.0)]].into();
     let src = DataSheet::new("xy-geo", "Geo", TableArchetype::Xy(xy)).unwrap();
     let res = run_row_stats(&src, RowSummaryKind::GeometricMeanSd, None);
     let out_xy = as_xy(res.analyzable_data.as_ref().unwrap());
@@ -1158,7 +1158,7 @@ fn math_transform_column_asymmetric_ci_alpha_exclusions_subtitles_pharma_and_zer
     let mut col = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::MeanSemN, 1, 2).unwrap();
     col.data_sets[0].subcolumn_titles = vec![String::from("Mean"), String::from("SEM"), String::from("N")];
     col.data_sets[0].cells =
-        vec![vec![num(10.0), num(1.0), num(5.0)], vec![num(10.0), Cell { value: CellValue::Number(1.0), excluded: true }, num(5.0)]];
+        vec![vec![num(10.0), num(1.0), num(5.0)], vec![num(10.0), Cell { value: CellValue::Number(1.0), excluded: true }, num(5.0)]].into();
     let mut col_sheet = DataSheet::new("col-asym", "Col Asym", TableArchetype::Column(col)).unwrap();
     col_sheet.exclusion_notes.push(CellExclusionNote {
         coord: CellCoord::new(0, 0, 1),
@@ -1211,11 +1211,11 @@ fn math_transform_column_asymmetric_ci_alpha_exclusions_subtitles_pharma_and_zer
 
     // D-3: EadieHofstee & Scatchard drop unselected Y datasets instead of leaving stale columns.
     let mut xy_eh = XyTable::new(SubcolumnMode::Single, 2, 2).unwrap();
-    xy_eh.x_cells = vec![vec![num(1.0)], vec![num(2.0)]];
+    xy_eh.x_cells = vec![vec![num(1.0)], vec![num(2.0)]].into();
     xy_eh.data_sets[0].title = String::from("Keep");
     xy_eh.data_sets[1].title = String::from("Drop");
-    xy_eh.data_sets[0].cells = vec![vec![num(2.0)], vec![num(6.0)]];
-    xy_eh.data_sets[1].cells = vec![vec![num(99.0)], vec![num(88.0)]];
+    xy_eh.data_sets[0].cells = vec![vec![num(2.0)], vec![num(6.0)]].into();
+    xy_eh.data_sets[1].cells = vec![vec![num(99.0)], vec![num(88.0)]].into();
     let eh_sheet = DataSheet::new("xy-eh", "EH", TableArchetype::Xy(xy_eh)).unwrap();
     for preset in [PharmacologyTransformPreset::EadieHofstee, PharmacologyTransformPreset::Scatchard] {
         let out = execute_transform(
@@ -1358,7 +1358,7 @@ fn formula_rng_propagation_text_trichotomy_and_null_column_shadowing() {
             role: VariableRole::Calculated,
             role_inferred: false,
             source: VariableSource::Calculated { formula: formula.to_owned() },
-            cells: vec![empty(), empty()],
+            cells: vec![empty(), empty()].into(),
             display_decimals: None,
             level_order: Default::default(),
         });
@@ -1405,8 +1405,8 @@ fn row_statistics_pre_summarized_error_or_ci_limits_do_not_fabricate_min_max_ran
     // T1B-5 (1): MeanLowHigh ([Mean=10, -Err=2, +Err=3]) under MeanMinMax keeps Mean and blanks Min/Max/Range.
     let mut xy = XyTable::new(SubcolumnMode::MeanLowHigh, 1, 2).unwrap();
     xy.data_sets[0].title = String::from("Drug");
-    xy.x_cells = vec![vec![num(1.0)], vec![num(2.0)]];
-    xy.data_sets[0].cells = vec![vec![num(10.0), num(2.0), num(3.0)], vec![num(20.0), num(4.0), num(5.0)]];
+    xy.x_cells = vec![vec![num(1.0)], vec![num(2.0)]].into();
+    xy.data_sets[0].cells = vec![vec![num(10.0), num(2.0), num(3.0)], vec![num(20.0), num(4.0), num(5.0)]].into();
     let ds_mlh = DataSheet::new("xy-mlh", "MeanLowHigh", TableArchetype::Xy(xy)).unwrap();
     let res_mlh = run_row_stats(&ds_mlh, RowSummaryKind::MeanMinMax, None);
     let tab_mlh = &res_mlh.tabs[0];
@@ -1421,7 +1421,7 @@ fn row_statistics_pre_summarized_error_or_ci_limits_do_not_fabricate_min_max_ran
     // T1B-5 (2): UpperLowerLimits ([Center=10, Lower=8, Upper=13]) under MeanMinMax & MedianMinMax blanks Min/Max/Range.
     let mut grp = GroupedTable::new(SubcolumnMode::UpperLowerLimits, 1, 2).unwrap();
     grp.data_sets[0].title = String::from("ArmA");
-    grp.data_sets[0].cells = vec![vec![num(10.0), num(8.0), num(13.0)], vec![num(20.0), num(16.0), num(25.0)]];
+    grp.data_sets[0].cells = vec![vec![num(10.0), num(8.0), num(13.0)], vec![num(20.0), num(16.0), num(25.0)]].into();
     let ds_ull = DataSheet::new("grp-ull", "UpperLowerLimits", TableArchetype::Grouped(grp)).unwrap();
     for summary in [RowSummaryKind::MeanMinMax, RowSummaryKind::MedianMinMax] {
         let res_ull = run_row_stats(&ds_ull, summary, None);

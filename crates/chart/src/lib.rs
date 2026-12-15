@@ -394,6 +394,29 @@ pub fn compile_graph_with_typography(
     compile_graph_internal(graph, doc, options, typography, scene::AxisLabelSuppression::default(), true)
 }
 
+/// Compile a single [`GraphSheet`] for headless export (SVG/PDF/PNG/preview), omitting
+/// per-point hover string allocations while preserving exact geometry and fit-summary placement (`CB-1157`).
+///
+/// # Errors
+/// Returns [`ChartError::InvalidSpec`] when required canvas dimensions or parameters are invalid.
+pub fn compile_graph_for_export(
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    options: &CompileOptions,
+    typography: &ExportTypography,
+) -> Result<ChartScene, ChartError> {
+    let mode = if options.fit_summary.enabled { scene::HoverMetaMode::GeometryOnly } else { scene::HoverMetaMode::Disabled };
+    scene::with_hover_meta_mode(mode, || compile_graph_internal(graph, doc, options, typography, scene::AxisLabelSuppression::default(), true))
+}
+
+/// Compile a [`LayoutSheet`] for headless export, omitting per-point hover string allocations (`CB-1157`).
+///
+/// # Errors
+/// Returns [`ChartError::InvalidSpec`] or [`ChartError::ResourceLimit`] when layout parameters are invalid.
+pub fn compile_layout_for_export(layout: &LayoutSheet, doc: &ProjectDocument, typography: &ExportTypography) -> Result<ChartScene, ChartError> {
+    scene::with_hover_meta_mode(scene::HoverMetaMode::Disabled, || multivariate_layout::compile_layout_scene_with_typography(layout, doc, typography))
+}
+
 fn resolve_linked_graph_for_compile<'a>(
     graph: &'a GraphSheet,
     doc: &ProjectDocument,
@@ -440,9 +463,11 @@ fn resolve_linked_graph_for_compile<'a>(
         for member_id in &group.members {
             let pair = *member_domains.entry(member_id).or_insert_with(|| {
                 let member_graph = doc.graph_sheet(member_id)?;
-                compile_graph_internal(member_graph, doc, options, typography, scene::AxisLabelSuppression::default(), false)
-                    .ok()
-                    .map(|scene| (scene.resolved_x_domain, scene.resolved_y_domain))
+                scene::with_hover_meta_mode(scene::HoverMetaMode::Disabled, || {
+                    compile_graph_internal(member_graph, doc, options, typography, scene::AxisLabelSuppression::default(), false)
+                })
+                .ok()
+                .map(|scene| (scene.resolved_x_domain, scene.resolved_y_domain))
             });
             let Some((x_domain, y_domain)) = pair else { continue };
             let domain = match slot {

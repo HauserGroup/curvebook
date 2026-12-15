@@ -1,10 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::fs;
-use std::io::Write;
-use std::net::SocketAddr;
-use std::process::Command;
-use std::time::Duration;
+use std::{fs, io::Write, net::SocketAddr, process::Command, time::Duration};
 
 use curvebook::desktop_host::{
     DesktopHostConfig, DesktopHostRuntime, DesktopWindowId, dir_has_unrecovered_crash, open_dir_with_policy_safe_recovery,
@@ -707,6 +703,9 @@ fn desktop_post_publication_clear_journal_failure_preserves_edit_and_matches_rec
         win.execute_and_journal("sheet.createData", json!({ "sheet_id": "s1", "kind": "column", "cols": 1, "rows": 2 }))?;
         win.execute_and_journal("table.setCell", json!({ "sheet_id": "s1", "row": 0, "col": 0, "value": 10.0 }))?;
         win.execute_and_journal("table.setCell", json!({ "sheet_id": "s1", "row": 0, "col": 0, "value": 20.0 }))?;
+        // Compact the WAL into a snapshot so the subsequent `edit.undo` crosses a checkpoint
+        // boundary and must publish a new snapshot (rather than WAL-replaying the undo).
+        win.checkpoint_recovery_journal()?;
     }
 
     // 1. Pre-publication failure must roll back in-memory state (recovery won't recognize it).

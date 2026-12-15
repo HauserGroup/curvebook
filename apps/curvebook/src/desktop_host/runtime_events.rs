@@ -3,21 +3,21 @@
 //! Desktop host window creation, crash recovery, event dispatch, file drop/open routing,
 //! menu action execution, and clipboard integration.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use curvebook_doc::{SheetId, SheetSection};
 use curvebook_engine::{CommandOutcome, Session};
 use curvebook_format::recovery::{ActiveJournalLease, is_lease_reclaimable};
 use curvebook_format::{CrashRecoveryJournal, DirectoryJournalBackend, RecoveryReport, scan_recovery_root};
 use curvebook_platform::FileIdentity;
 use curvebook_ui_egui::control_io::host_routing::{
-    HostCommandRoute as DesktopCommandRoute, open_host_dialog as open_desktop_dialog, resolve_host_command_route as resolve_desktop_command_route,
-    resolve_renderable_sheet_id,
+    HostCommandRoute as DesktopCommandRoute, HostDialogOpener, open_host_dialog as open_desktop_dialog,
+    resolve_host_command_route as resolve_desktop_command_route,
 };
-use curvebook_ui_egui::interaction::{InlineEditorTarget, ViewportMetrics};
-use curvebook_ui_egui::{ClipboardBundle, FIGURE_CLIPBOARD_DPI, OsAdapterStatus, UiApp, UiError, dispatch_ui_command};
+use curvebook_ui_egui::interaction::ViewportMetrics;
+use curvebook_ui_egui::{FIGURE_CLIPBOARD_DPI, UiApp, dispatch_ui_command};
 use serde_json::{Value, json};
 
 use super::DesktopHostError;
@@ -28,14 +28,14 @@ use super::file_ops::{
     session_from_loaded_project,
 };
 use super::recovery::{
-    BoxedJournalBackend, DEFAULT_RECOVERY_LOCK_TTL_MS, abort_journal_lease_best_effort, allocate_fresh_isolated_journal_dir,
-    claim_isolated_journal_dir, current_epoch_ms, dir_has_active_lease, dir_has_unrecovered_crash, format_concurrent_open_notice,
-    format_recovery_failure_warning, is_recovery_lease_contention_message, maybe_renew_journal_lease_periodically,
-    open_dir_with_policy_safe_recovery, open_fresh_journal_for_seeded_session, open_or_isolate_recovery_dir, paths_contain_equivalent, paths_equal,
-    recovery_owner_for_window, session_has_document,
+    BoxedJournalBackend, DEFAULT_RECOVERY_LOCK_TTL_MS, SeededJournalOpenSpec, abort_journal_lease_best_effort, allocate_fresh_isolated_journal_dir,
+    claim_isolated_journal_dir, clean_native_archive_path, current_epoch_ms, dir_has_active_lease, dir_has_unrecovered_crash,
+    format_concurrent_open_notice, format_recovery_failure_warning, is_recovery_lease_contention_message, maybe_renew_journal_lease_periodically,
+    open_dir_with_policy_safe_recovery, open_fresh_journal_for_seeded_session_with_options, open_or_isolate_recovery_dir, paths_contain_equivalent,
+    paths_equal, recovery_owner_for_window, session_has_document,
 };
 use super::runtime::{CachedActiveLease, CachedConcurrentLeaseScan, DesktopHostRuntime, DirStamp, LockFileStamp};
-use super::session::{DesktopWindowSession, configure_app_overrides, resolve_path_identity};
+use super::session::{DesktopWindowSession, configure_app_overrides, is_pure_ui_command, resolve_path_identity};
 use super::types::{CloseDisposition, DesktopEventOutcome, DesktopHostEvent, DesktopWindowId, capture_desktop_pref_fingerprint};
 
 const CONCURRENT_LEASE_SCAN_TTL: Duration = Duration::from_secs(2);
@@ -89,26 +89,6 @@ fn build_cached_active_lease(active: ActiveJournalLease) -> CachedActiveLease {
     let dir_canonical = canonicalize_or_abs(&active.dir);
     let (doc_identity, doc_canonical) = active.lease.document_path.as_deref().map_or((None, None), |p| resolve_path_identity(Path::new(p)));
     CachedActiveLease { lease: active, lock_stamp, dir_canonical, doc_identity, doc_canonical }
-}
-
-fn isolated_clipboard_status() -> Result<OsAdapterStatus, UiError> {
-    Ok(OsAdapterStatus::unavailable("os-pasteboard", "OS clipboard access is isolated in human-path-only mode"))
-}
-
-fn clipboard_bundle_meta_json(sheet_id: &SheetId, bundle: &ClipboardBundle) -> serde_json::Map<String, Value> {
-    let mut meta = serde_json::Map::new();
-    meta.insert(String::from("sheet_id"), json!(sheet_id.as_str()));
-    meta.insert(String::from("dpi"), json!(bundle.dpi));
-    meta.insert(String::from("width_px"), json!(bundle.width_px));
-    meta.insert(String::from("height_px"), json!(bundle.height_px));
-    meta.insert(String::from("flavors"), json!(bundle.available_flavors()));
-    meta.insert(String::from("pdf_bytes"), json!(bundle.pdf_bytes.len()));
-    meta.insert(String::from("svg_bytes"), json!(bundle.svg.len()));
-    meta.insert(String::from("png_bytes"), json!(bundle.png_bytes.len()));
-    meta.insert(String::from("tiff_bytes"), json!(bundle.tiff_bytes.as_ref().map_or(0, Vec::len)));
-    meta.insert(String::from("emf_bytes"), json!(bundle.emf_bytes.as_ref().map_or(0, Vec::len)));
-    meta.insert(String::from("omits_plain_text_svg"), json!(true));
-    meta
 }
 
 impl DesktopHostRuntime {
@@ -285,9 +265,25 @@ impl DesktopHostRuntime {
                     }
                     return Ok(win_id);
                 }
-                let (final_dir, final_journal) =
-                    open_fresh_journal_for_seeded_session(&dir, &journal_dir, id, &owner_id, DEFAULT_RECOVERY_LOCK_TTL_MS, now_epoch_ms, &session)?;
-                return self.install_window_session(id, session, viewport, Some((final_dir, final_journal, None)));
+                let deferred_seed = clean_native_archive_path(&session).is_some();
+                let (final_dir, final_journal) = open_fresh_journal_for_seeded_session_with_options(
+                    &SeededJournalOpenSpec {
+                        root: &dir,
+                        candidate_dir: &journal_dir,
+                        window_id: id,
+                        owner_id: &owner_id,
+                        ttl_ms: DEFAULT_RECOVERY_LOCK_TTL_MS,
+                        now_epoch_ms,
+                        defer_clean_native_snapshot: deferred_seed,
+                    },
+                    &session,
+                )?;
+                let win_id = self.install_window_session(id, session, viewport, Some((final_dir, final_journal, None)))?;
+                if deferred_seed && let Ok(win) = self.window_mut(win_id) {
+                    win.deferred_journal_seed = true;
+                    win.last_checkpoint_mutation_seq = None;
+                }
+                return Ok(win_id);
             }
             None
         } else {
@@ -551,6 +547,8 @@ impl DesktopHostRuntime {
 
         let recovered_unsaved_checkpoint = recovered_from_crash && session_has_document(app.session()) && app.session().file_path().is_none();
 
+        let initial_checkpoint_seq = if recovery_journal.is_some() && !recovered_from_crash { Some(app.mutation_seq()) } else { None };
+
         let mut win = DesktopWindowSession {
             id,
             pref_baseline_id,
@@ -560,10 +558,12 @@ impl DesktopHostRuntime {
             focused: true,
             in_window_menus: self.config.in_window_menus,
             active_menu_key: None,
-            chrome_dispatched_actions: Vec::new(),
+            chrome_dispatched_actions: VecDeque::new(),
             dirty_commands: recovered_cmds,
             recovery_dir,
             recovery_journal,
+            last_checkpoint_mutation_seq: initial_checkpoint_seq,
+            deferred_journal_seed: false,
             recovered_from_crash,
             recovered_unsaved_checkpoint,
             recovery_warnings,
@@ -1059,7 +1059,12 @@ impl DesktopHostRuntime {
                 win.app_mut().record_recent_file(&path.to_string_lossy());
                 win.dirty_commands.clear();
                 win.recovered_unsaved_checkpoint = false;
-                win.checkpoint_recovery_journal()?;
+                if clean_native_archive_path(win.app.session()).is_some() {
+                    win.deferred_journal_seed = true;
+                    win.last_checkpoint_mutation_seq = None;
+                } else {
+                    win.checkpoint_recovery_journal()?;
+                }
                 win.refresh_cached_file_identity();
                 win.sync_journal_document_path();
                 self.record_local_lease_update(window_id, false);
@@ -1077,7 +1082,7 @@ impl DesktopHostRuntime {
         }
         {
             let win = self.window_mut(window_id)?;
-            win.chrome_dispatched_actions.push(trimmed.to_owned());
+            win.push_chrome_dispatched_action(trimmed.to_owned());
         }
 
         if matches!(trimmed, "ui.import.data.open" | "table.importCsv" | "table.importXlsx") {
@@ -1117,16 +1122,25 @@ impl DesktopHostRuntime {
             DesktopCommandRoute::UiCommand { ui_command_id, params } => {
                 let win = self.window_mut(window_id)?;
                 let prev_prefs = capture_desktop_pref_fingerprint(&win.app);
-                let ui_res = win.with_rollback_checkpoint(
-                    |app| {
-                        let ui_res = dispatch_ui_command(app, &ui_command_id, &params)
-                            .map_err(DesktopHostError::InvalidInput)?
-                            .ok_or_else(|| DesktopHostError::InvalidInput(format!("UI command `{ui_command_id}` is not registered in dispatcher")))?;
-                        app.sync_views();
-                        Ok((ui_res, Some(trimmed.to_owned())))
-                    },
-                    |err| err,
-                )?;
+                let ui_res = if is_pure_ui_command(&ui_command_id) {
+                    let ui_res = dispatch_ui_command(&mut win.app, &ui_command_id, &params)
+                        .map_err(DesktopHostError::InvalidInput)?
+                        .ok_or_else(|| DesktopHostError::InvalidInput(format!("UI command `{ui_command_id}` is not registered in dispatcher")))?;
+                    win.app.sync_views();
+                    ui_res
+                } else {
+                    win.with_rollback_checkpoint(
+                        |app| {
+                            let ui_res =
+                                dispatch_ui_command(app, &ui_command_id, &params).map_err(DesktopHostError::InvalidInput)?.ok_or_else(|| {
+                                    DesktopHostError::InvalidInput(format!("UI command `{ui_command_id}` is not registered in dispatcher"))
+                                })?;
+                            app.sync_views();
+                            Ok((ui_res, Some(trimmed.to_owned())))
+                        },
+                        |err| err,
+                    )?
+                };
                 if prev_prefs != capture_desktop_pref_fingerprint(&win.app) {
                     self.notify_preferences_changed(window_id);
                 }
@@ -1134,15 +1148,22 @@ impl DesktopHostRuntime {
             }
             DesktopCommandRoute::UiDialogOpener { kind, target_sheet_id, query } => {
                 let win = self.window_mut(window_id)?;
-                let payload = win.with_rollback_checkpoint(
-                    |app| {
-                        let payload =
-                            open_desktop_dialog(app, kind, target_sheet_id.as_deref(), query.as_deref()).map_err(DesktopHostError::InvalidInput)?;
-                        app.sync_views();
-                        Ok((payload, Some(trimmed.to_owned())))
-                    },
-                    |err| err,
-                )?;
+                let payload = if kind != HostDialogOpener::DeleteSheetConfirm {
+                    let payload = open_desktop_dialog(&mut win.app, kind, target_sheet_id.as_deref(), query.as_deref())
+                        .map_err(DesktopHostError::InvalidInput)?;
+                    win.app.sync_views();
+                    payload
+                } else {
+                    win.with_rollback_checkpoint(
+                        |app| {
+                            let payload = open_desktop_dialog(app, kind, target_sheet_id.as_deref(), query.as_deref())
+                                .map_err(DesktopHostError::InvalidInput)?;
+                            app.sync_views();
+                            Ok((payload, Some(trimmed.to_owned())))
+                        },
+                        |err| err,
+                    )?
+                };
                 Ok(DesktopEventOutcome::command(window_id, "menu.dialog_opened", trimmed, Some(payload)))
             }
             DesktopCommandRoute::EngineCommand { engine_command_id, params } => {
@@ -1155,318 +1176,6 @@ impl DesktopHostRuntime {
                 Ok(DesktopEventOutcome::command(window_id, "menu.engine_command", trimmed, Some(outcome.payload)))
             }
         }
-    }
-
-    /// Copy from the active inline editor, selected table cells, or active graph/layout into both
-    /// the OS pasteboard and the host's fallback clipboard state.
-    ///
-    /// # Errors
-    /// Returns [`DesktopHostError`] if `window_id` is unknown or clipboard serialization fails.
-    pub fn cut_selection(&mut self, window_id: DesktopWindowId) -> Result<DesktopEventOutcome, DesktopHostError> {
-        let copy_out = self.handle_clipboard_copy(window_id)?;
-        if !copy_out.handled {
-            return Ok(copy_out);
-        }
-        let win = self.window_mut(window_id)?;
-        if win.app.inline_editor.active {
-            win.app.inline_editor.buffer.clear();
-            win.app.inline_editor.caret_byte = 0;
-        } else if let Some(sheet_id) = win.app.document().active_sheet_id.clone()
-            && let Some(ds) = win.app.document().data_sheet(&sheet_id).cloned()
-            && !ds.frozen
-        {
-            for params in win.app.grid.clipboard_target(&ds).clear_cells_requests(&ds) {
-                let _ = win.execute_and_journal("table.clearCells", params)?;
-            }
-        }
-        Ok(DesktopEventOutcome { action: copy_out.action.replacen("copied", "cut", 1), ..copy_out })
-    }
-
-    fn format_os_clipboard_write(base_action: &str, write_res: Result<OsAdapterStatus, UiError>) -> Result<(String, Value), DesktopHostError> {
-        match write_res {
-            Ok(status) => {
-                let action = if status.available { base_action.to_owned() } else { format!("{base_action}_os_unavailable") };
-                let payload = serde_json::to_value(&status)
-                    .map_err(|err| DesktopHostError::InvalidInput(format!("failed to serialize clipboard status: {err}")))?;
-                Ok((action, json!({ "os_clipboard": payload })))
-            }
-            Err(err) => {
-                Ok((format!("{base_action}_os_failed"), json!({ "os_clipboard": { "available": false, "synced": false, "error": err.to_string() } })))
-            }
-        }
-    }
-
-    fn read_paste_text_from_os_or_cache(
-        &mut self,
-        window_id: DesktopWindowId,
-        inline_active: bool,
-    ) -> Result<Result<(String, Option<Value>), DesktopEventOutcome>, DesktopHostError> {
-        let os_read = if self.is_os_clipboard_isolated(window_id) { isolated_clipboard_status() } else { self.clipboard_adapter.read_text() };
-        let fallback_or_err = |this: &Self, fallback_action: &str, note: Option<Value>, err_payload: Value| {
-            if let Some(cached) = this.clipboard_text.clone() {
-                return Ok(Ok((cached, note)));
-            }
-            let action = if this.clipboard_bundle.is_some() { "clipboard.paste_bundle_not_tabular" } else { fallback_action };
-            Ok(Err(DesktopEventOutcome {
-                command_result: Some(json!({ "os_clipboard": err_payload })),
-                ..DesktopEventOutcome::window_action(false, window_id, action)
-            }))
-        };
-        match os_read {
-            Ok(status) if status.available => {
-                let Some(os_text) = status.text.clone().filter(|t| !t.is_empty()) else {
-                    let action = if !inline_active && self.clipboard_bundle.is_some() {
-                        String::from("clipboard.paste_bundle_not_tabular")
-                    } else {
-                        String::from("clipboard.paste_empty")
-                    };
-                    return Ok(Err(DesktopEventOutcome {
-                        command_result: Some(json!({ "os_clipboard": status })),
-                        ..DesktopEventOutcome::window_action(false, window_id, action)
-                    }));
-                };
-                let is_own_bundle_markup = !inline_active
-                    && self
-                        .clipboard_bundle
-                        .as_ref()
-                        .is_some_and(|b| (!b.svg.is_empty() && os_text == b.svg) || (!b.html.is_empty() && os_text == b.html));
-                if is_own_bundle_markup {
-                    return Ok(Err(DesktopEventOutcome::window_action(false, window_id, "clipboard.paste_bundle_not_tabular")));
-                }
-                Ok(Ok((os_text, None)))
-            }
-            Ok(status) => {
-                let status_val = serde_json::to_value(&status).ok();
-                let payload = status_val.clone().unwrap_or_else(|| json!(status));
-                fallback_or_err(self, "clipboard.paste_os_unavailable", status_val, payload)
-            }
-            Err(err) => {
-                let err_val = json!({ "available": false, "synced": false, "error": err.to_string() });
-                fallback_or_err(self, "clipboard.paste_os_failed", Some(err_val.clone()), err_val)
-            }
-        }
-    }
-
-    fn handle_clipboard_copy(&mut self, window_id: DesktopWindowId) -> Result<DesktopEventOutcome, DesktopHostError> {
-        enum CopyTarget {
-            InlineText(String),
-            TableTsv(String),
-            Bundle { sheet_id: SheetId, bundle: Box<ClipboardBundle> },
-            NothingSelected,
-        }
-
-        let flavors = self.clipboard_adapter.preferred_flavors();
-        let target = {
-            let win = self.window_mut(window_id)?;
-            if win.app.inline_editor.active {
-                CopyTarget::InlineText(win.app.inline_editor.buffer.clone())
-            } else if let Some(tsv) = win.app.prepare_active_data_sheet_clipboard_tsv()? {
-                CopyTarget::TableTsv(tsv)
-            } else if win.app.document().active_sheet_id.as_ref().is_some_and(|id| win.app.document().result_sheet(id).is_some()) {
-                win.app.copy_active_result_selection_tsv().map_or(CopyTarget::NothingSelected, CopyTarget::TableTsv)
-            } else if let Some(sheet_id) = win
-                .app
-                .document()
-                .active_sheet_id
-                .as_ref()
-                .filter(|id| matches!(win.app.document().sheet_section(id), Some(SheetSection::Graphs | SheetSection::Layouts)))
-                .cloned()
-            {
-                CopyTarget::Bundle {
-                    sheet_id: sheet_id.clone(),
-                    bundle: Box::new(
-                        ClipboardBundle::from_sheet_with_flavors(win.app.session(), &sheet_id, FIGURE_CLIPBOARD_DPI, flavors)
-                            .map_err(DesktopHostError::InvalidInput)?,
-                    ),
-                }
-            } else {
-                CopyTarget::NothingSelected
-            }
-        };
-
-        let isolated = self.is_os_clipboard_isolated(window_id);
-        let mut bundle_meta: Option<serde_json::Map<String, Value>> = None;
-        let (copied_text, copied_bundle, base_action, write_res) = match target {
-            CopyTarget::InlineText(text) => {
-                let res = if isolated { isolated_clipboard_status() } else { self.clipboard_adapter.write_text(&text) };
-                (Some(text), None, "clipboard.copied_inline_text", res)
-            }
-            CopyTarget::TableTsv(tsv) => {
-                let res = if isolated { isolated_clipboard_status() } else { self.clipboard_adapter.write_text(&tsv) };
-                (Some(tsv), None, "clipboard.copied_tsv", res)
-            }
-            CopyTarget::Bundle { sheet_id, bundle } => {
-                bundle_meta = Some(clipboard_bundle_meta_json(&sheet_id, &bundle));
-                let res = if isolated { isolated_clipboard_status() } else { self.clipboard_adapter.write_bundle(&bundle) };
-                (None, Some(*bundle), "clipboard.copied_bundle", res)
-            }
-            CopyTarget::NothingSelected => {
-                return Ok(DesktopEventOutcome::window_action(false, window_id, "clipboard.copy_nothing_selected"));
-            }
-        };
-
-        self.clipboard_text = copied_text;
-        self.clipboard_bundle = copied_bundle;
-        let (action, mut result_json) = Self::format_os_clipboard_write(base_action, write_res)?;
-        if let (Some(obj), Some(meta)) = (result_json.as_object_mut(), bundle_meta) {
-            for (k, v) in meta {
-                obj.insert(k, v);
-            }
-        }
-        Ok(DesktopEventOutcome::command(window_id, action, "edit.copy", Some(result_json)))
-    }
-
-    /// Deprecated compatibility alias for ordinary figure Copy (`ui.clipboard.copyForSlides`, `PR121-01`).
-    ///
-    /// # Errors
-    /// Returns an error if the window does not exist or vector/raster clipboard generation fails.
-    pub fn handle_clipboard_copy_for_slides(&mut self, window_id: DesktopWindowId, dpi: u16) -> Result<DesktopEventOutcome, DesktopHostError> {
-        let sheet_id = {
-            let doc = self.window(window_id)?.app.document();
-            doc.active_sheet_id
-                .as_ref()
-                .filter(|id| matches!(doc.sheet_section(id), Some(SheetSection::Graphs | SheetSection::Layouts)))
-                .cloned()
-                .or_else(|| resolve_renderable_sheet_id(doc))
-        };
-        let Some(sheet_id) = sheet_id else {
-            return Ok(DesktopEventOutcome::window_action(false, window_id, "clipboard.copy_nothing_selected"));
-        };
-        let flavors = self.clipboard_adapter.preferred_flavors();
-        let bundle = ClipboardBundle::from_sheet_with_flavors(self.window(window_id)?.app.session(), &sheet_id, dpi, flavors)
-            .map_err(DesktopHostError::InvalidInput)?;
-        let write_res =
-            if self.is_os_clipboard_isolated(window_id) { isolated_clipboard_status() } else { self.clipboard_adapter.write_bundle(&bundle) };
-        let mut meta = clipboard_bundle_meta_json(&sheet_id, &bundle);
-        meta.insert(String::from("deprecated_alias_for"), json!("edit.copy"));
-        self.clipboard_text = None;
-        self.clipboard_bundle = Some(bundle);
-        let (action, mut result_json) = Self::format_os_clipboard_write("clipboard.copied_bundle", write_res)?;
-        if let Some(obj) = result_json.as_object_mut() {
-            for (k, v) in meta {
-                obj.insert(k, v);
-            }
-        }
-        Ok(DesktopEventOutcome::command(window_id, action, "ui.clipboard.copyForSlides", Some(result_json)))
-    }
-
-    /// Copy plain text (for example an error or warning banner message) into both the internal
-    /// clipboard mirror and the configured OS clipboard adapter.
-    ///
-    /// # Errors
-    /// Returns an error if `window_id` is unknown or the clipboard adapter fails unexpectedly.
-    pub fn copy_plain_text(&mut self, window_id: DesktopWindowId, text: &str) -> Result<DesktopEventOutcome, DesktopHostError> {
-        let _ = self.window(window_id)?;
-        let write_res = if self.is_os_clipboard_isolated(window_id) { isolated_clipboard_status() } else { self.clipboard_adapter.write_text(text) };
-        self.clipboard_text = Some(text.to_owned());
-        self.clipboard_bundle = None;
-        let (action, result_json) = Self::format_os_clipboard_write("clipboard.copied_notice_text", write_res)?;
-        Ok(DesktopEventOutcome { command_result: Some(result_json), ..DesktopEventOutcome::window_action(true, window_id, action) })
-    }
-
-    fn attach_os_clipboard_note(command_result: &mut Option<Value>, note: Value) {
-        match command_result {
-            Some(Value::Object(map)) => {
-                map.insert(String::from("os_clipboard"), note);
-            }
-            _ => {
-                *command_result = Some(json!({ "os_clipboard": note }));
-            }
-        }
-    }
-
-    fn handle_clipboard_paste(&mut self, window_id: DesktopWindowId, text_override: Option<String>) -> Result<DesktopEventOutcome, DesktopHostError> {
-        self.handle_clipboard_paste_with_transpose(window_id, text_override, false)
-    }
-
-    fn handle_clipboard_paste_with_transpose(
-        &mut self,
-        window_id: DesktopWindowId,
-        text_override: Option<String>,
-        transpose: bool,
-    ) -> Result<DesktopEventOutcome, DesktopHostError> {
-        let inline_active = !transpose && self.window(window_id)?.app.inline_editor.active;
-        let (paste_text, os_note) = match text_override {
-            Some(explicit) => (explicit, None),
-            None => match self.read_paste_text_from_os_or_cache(window_id, inline_active)? {
-                Ok(pair) => pair,
-                Err(outcome) => return Ok(outcome),
-            },
-        };
-
-        if inline_active {
-            let win = self.window_mut(window_id)?;
-            win.app.inline_editor.insert_text(&paste_text);
-            if matches!(win.app.inline_editor.target, Some(InlineEditorTarget::GridCell { .. } | InlineEditorTarget::GridXCell { .. })) {
-                win.app.grid.tool.editing_buffer = Some(win.app.inline_editor.buffer.clone());
-            }
-            let mut command_result = Some(json!({ "text": win.app.inline_editor.buffer }));
-            if let Some(note) = os_note {
-                Self::attach_os_clipboard_note(&mut command_result, note);
-            }
-            return Ok(DesktopEventOutcome {
-                handled: true,
-                action: String::from("inline_edit.text_input"),
-                window_id: Some(window_id),
-                command_result,
-                ..Default::default()
-            });
-        }
-
-        let win = self.window_mut(window_id)?;
-        let target_sheet_id = win
-            .app
-            .document()
-            .active_sheet_id
-            .as_ref()
-            .filter(|id| win.app.document().data_sheet(id).is_some())
-            .cloned()
-            .or_else(|| win.app.document().data_sheets.first().map(|ds| ds.id.clone()));
-
-        let Some(sheet_id) = target_sheet_id else {
-            return Ok(DesktopEventOutcome {
-                handled: false,
-                action: String::from("clipboard.paste_no_datasheet"),
-                window_id: Some(window_id),
-                ..Default::default()
-            });
-        };
-
-        let anchor = win
-            .app
-            .grid
-            .tool
-            .active
-            .map_or_else(|| json!({ "row": 0, "col": 0, "subcol": 0 }), |c| json!({ "row": c.row, "col": c.col, "subcol": c.subcol }));
-        let dec_char = win.app.locale_preset.decimal_separator;
-        let clean_paste = paste_text.strip_prefix('\u{FEFF}').unwrap_or(&paste_text).replace('\0', "");
-        let mut params = json!({
-            "sheet_id": sheet_id.as_str(),
-            "text": clean_paste,
-            "decimal_separator": if dec_char == ',' { "," } else { "auto" },
-            "anchor": anchor,
-        });
-        if dec_char == ','
-            && !clean_paste.contains(';')
-            && (clean_paste.contains('\t') || clean_paste.lines().all(|line| line.matches(',').count() <= 1))
-            && let Some(obj) = params.as_object_mut()
-        {
-            obj.insert(String::from("delimiter"), json!("\t"));
-        }
-        let cmd_id = if transpose { "table.pasteTranspose" } else { "table.paste" };
-        let outcome = win.execute_and_journal(cmd_id, params)?;
-        let mut command_result = Some(outcome.payload);
-        if let Some(note) = os_note {
-            Self::attach_os_clipboard_note(&mut command_result, note);
-        }
-        Ok(DesktopEventOutcome {
-            handled: true,
-            action: String::from(if transpose { "clipboard.pasted_table_transpose" } else { "clipboard.pasted_table" }),
-            window_id: Some(window_id),
-            command_id: Some(String::from(cmd_id)),
-            command_result,
-            ..Default::default()
-        })
     }
 
     fn handle_animation_tick(&mut self, dt_sec: f64) -> Result<DesktopEventOutcome, DesktopHostError> {

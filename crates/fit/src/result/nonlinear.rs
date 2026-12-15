@@ -147,8 +147,9 @@ pub fn compare_nonlinear_analysis_vs_horizontal_line(
         });
     };
     let prepared = prepare_nonlinear_fit(spec, nl_spec, sheet)?;
-    let fit = fit_nonlinear(prepared.model.as_ref(), &prepared.datasets, hooks, &prepared.config)?;
-    compare_vs_horizontal_line(&fit, &prepared.datasets, hooks, &prepared.config)
+    let primary_cfg = crate::solver::comparison_refit_config(&prepared.config, false, None);
+    let fit = fit_nonlinear(prepared.model.as_ref(), &prepared.datasets, hooks, &primary_cfg)?;
+    compare_vs_horizontal_line(&fit, &prepared.datasets, hooks, &primary_cfg)
 }
 
 /// Execute nonlinear regression from [`NonlinearFitSpec`] + [`DataSheet`] and emit a complete [`ResultSheet`].

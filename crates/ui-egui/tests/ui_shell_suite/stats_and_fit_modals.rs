@@ -169,7 +169,6 @@ fn unit_spinners_single_commit_undo_and_mm_in_pt_conversion() -> BoxRes {
         },
     );
     driver.run_settled();
-
     let rect = driver.frame_meta().find_by_widget_id("test.width_spinner").ok_or("missing spinner")?.clipped_rect;
     let start_pos = egui::pos2(rect.left() + 14.0, rect.center().y);
     driver.dispatch_events(vec![
@@ -1363,7 +1362,8 @@ fn aud_10_r9_defaults_spline_viewer_and_contingency_ci_regressions() -> BoxRes {
             rows: vec![vec![ResultCell::Number { value: 99.0, units: None, prefix: None }]],
             footnotes: vec![],
         },
-    ];
+    ]
+    .into();
     doc_rv.result_sheets.push(rrv);
     let mut arv = UiApp::from_session(Session::from_document(doc_rv));
     arv.canvas_dialogs.result_view.active_tab_index = 99;

@@ -1,0 +1,478 @@
+//! Worksheet-to-[`DataSheet`] assembly, header extraction, table-kind inference, and title/ID helpers.
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+
+use curvebook_doc::error::MAX_SHEET_ID_BYTES;
+use curvebook_doc::{
+    Cell, CellValue, DataSheet, DocError, MAX_TITLE_BYTES, SheetId, SubcolumnMode, TableKind, truncate_utf8_to_bytes, validate_rows, validate_title,
+};
+
+use crate::csv::{MAX_IMPORT_CELLS, collapse_merged_header_rows, make_deterministic_split_id};
+use crate::error::{FormatError, ImportWarning, ImportWarningKind};
+use crate::import_common::{
+    TabularGridSource, assemble_tabular_datasheet, build_preamble_info_if_present, filter_tabular_rows_by_match, split_tabular_rows_by_column,
+};
+
+use super::worksheet::{DateTimeWarningWindow, emit_date_time_column_warning, emit_stray_far_cell_warning, reserve_text_bytes};
+use super::{MergeRange, ParsedWorksheet, XlsxImportOptions, XlsxSheetInfo};
+
+const MAX_SHEET_ID_SUFFIX_HEADROOM: usize = 16;
+
+pub(super) struct WorksheetBuildOutput {
+    pub(super) sheets: Vec<DataSheet>,
+    pub(super) info_sheet: Option<curvebook_doc::InfoSheet>,
+}
+
+pub(super) struct WorksheetBuildContext<'a> {
+    pub(super) sheet_info: &'a XlsxSheetInfo,
+    pub(super) sheet_title: &'a str,
+    pub(super) date_1904: bool,
+    pub(super) opts: &'a XlsxImportOptions,
+    pub(super) parsed_range: Option<MergeRange>,
+    pub(super) effective_header_rows: usize,
+}
+
+pub(super) fn build_datasheets_from_worksheet(
+    ctx: &WorksheetBuildContext<'_>,
+    ws: &mut ParsedWorksheet,
+    used_ids: &mut HashSet<String>,
+    cumulative_text_bytes: &mut usize,
+    warnings: &mut Vec<ImportWarning>,
+) -> Result<WorksheetBuildOutput, FormatError> {
+    let WorksheetBuildContext { sheet_info, sheet_title, date_1904, opts, parsed_range, effective_header_rows } = *ctx;
+    let (row_lo, col_lo, total_rows, total_cols) = if let Some(mr) = parsed_range {
+        (mr.r1, mr.c1, mr.r2 - mr.r1 + 1, mr.c2 - mr.c1 + 1)
+    } else {
+        let Some(max_row) = ws.max_row else {
+            let sheet_id = make_unique_sheet_id(&sheet_info.name, sheet_info.index, used_ids);
+            let kind = opts.table_kind.unwrap_or(TableKind::Column);
+            let sub_mode = effective_subcolumn_mode(kind, opts.subcolumn_mode);
+            let ds_count = usize::from(!matches!(kind, TableKind::Xy | TableKind::Survival));
+            return Ok(WorksheetBuildOutput {
+                sheets: vec![create_empty_datasheet(sheet_id, sheet_title.to_owned(), kind, sub_mode, ds_count)?],
+                info_sheet: None,
+            });
+        };
+        let Some(max_col) = ws.max_col else {
+            let sheet_id = make_unique_sheet_id(&sheet_info.name, sheet_info.index, used_ids);
+            let kind = opts.table_kind.unwrap_or(TableKind::Column);
+            let sub_mode = effective_subcolumn_mode(kind, opts.subcolumn_mode);
+            return Ok(WorksheetBuildOutput {
+                sheets: vec![create_empty_datasheet(sheet_id, sheet_title.to_owned(), kind, sub_mode, 1)?],
+                info_sheet: None,
+            });
+        };
+        let rows = max_row.checked_add(1).ok_or_else(|| FormatError::InvalidPipeline { reason: String::from("worksheet row dimension overflow") })?;
+        let cols =
+            max_col.checked_add(1).ok_or_else(|| FormatError::InvalidPipeline { reason: String::from("worksheet column dimension overflow") })?;
+        (0_usize, 0_usize, rows, cols)
+    };
+
+    let total_grid_cells =
+        total_rows.checked_mul(total_cols).ok_or_else(|| FormatError::InvalidPipeline { reason: String::from("worksheet dimensions overflow") })?;
+    if total_grid_cells > MAX_IMPORT_CELLS {
+        return Err(FormatError::Doc(DocError::TooManyCells { count: total_grid_cells, max: MAX_IMPORT_CELLS }));
+    }
+
+    let skipped = opts.skip_rows.min(total_rows);
+    let info_sheet = if opts.extract_preamble_info && skipped > 0 {
+        let mut raw_skipped = Vec::with_capacity(skipped);
+        for r_rel in 0..skipped {
+            let r_abs = row_lo + r_rel;
+            let mut row_strs = Vec::with_capacity(total_cols);
+            for c_rel in 0..total_cols {
+                let c_abs = col_lo + c_rel;
+                row_strs.push(ws.cells.get(&(r_abs, c_abs)).map(bounded_header_text).unwrap_or_default());
+            }
+            raw_skipped.push(row_strs);
+        }
+        build_preamble_info_if_present(
+            &raw_skipped,
+            '.',
+            || make_unique_sheet_id(&format!("{}-info", sheet_info.name), sheet_info.index, used_ids),
+            || clamp_title(&format!("{sheet_title} — Info"), "info sheet", warnings),
+        )?
+    } else {
+        None
+    };
+
+    let remaining_rows = total_rows.saturating_sub(skipped);
+    let header_count = effective_header_rows.min(remaining_rows);
+    let headers = extract_xlsx_headers_window(ws, row_lo + skipped, col_lo, header_count, total_cols, cumulative_text_bytes)?;
+    emit_date_time_column_warning(
+        sheet_info,
+        ws,
+        DateTimeWarningWindow { date_1904, data_row_lo: row_lo + skipped + header_count, col_lo, total_cols },
+        &headers,
+        warnings,
+    );
+    if parsed_range.is_none() {
+        emit_stray_far_cell_warning(&sheet_info.name, ws, total_rows, total_cols, warnings);
+    }
+    let data_start_rel = skipped + header_count;
+    let data_row_count = total_rows.saturating_sub(data_start_rel);
+    validate_rows(data_row_count)?;
+
+    let data_rows = ws.cells.take_dense_window(row_lo.saturating_add(data_start_rel), data_row_count, col_lo, total_cols);
+
+    let ws_context = format!("worksheet `{}`", sheet_info.name);
+    if let Some(disc_col) = opts.split_by_column {
+        let (split_headers, blocks) = split_tabular_rows_by_column(
+            headers,
+            data_rows,
+            disc_col,
+            disc_col,
+            total_cols,
+            1,
+            &sheet_info.name,
+            &ws_context,
+            warnings,
+            |row, col| row.get(col).map(cell_as_label).unwrap_or_default(),
+            |row| row.iter().all(|c| cell_as_label(c).is_empty()),
+            |row, col| {
+                if col < row.len() {
+                    row.remove(col);
+                }
+            },
+        )?;
+        let eff_cols = total_cols.saturating_sub(1);
+        let base_slug = sheet_base_slug(&sheet_info.name, sheet_info.index);
+        let mut sheets = Vec::with_capacity(blocks.len());
+        for block in blocks {
+            let block_id = make_deterministic_split_id(&base_slug, &block.label, used_ids);
+            let block_title = clamp_title(&format!("{sheet_title} — {}", block.label), "worksheet", warnings);
+            let ds = finalize_xlsx_datasheet(block_id, block_title, &split_headers, block.rows, eff_cols, opts)?;
+            sheets.push(ds);
+        }
+        return Ok(WorksheetBuildOutput { sheets, info_sheet });
+    }
+
+    let (eff_headers, eff_rows, eff_cols) = if let Some(ref rm) = opts.row_match {
+        filter_tabular_rows_by_match(
+            headers,
+            data_rows,
+            rm,
+            rm.column,
+            total_cols,
+            1,
+            &ws_context,
+            |row, col| row.get(col).map(cell_as_label).unwrap_or_default(),
+            |row, col| {
+                if col < row.len() {
+                    row.remove(col);
+                }
+            },
+        )?
+    } else {
+        (headers, data_rows, total_cols)
+    };
+
+    let sheet_id = make_unique_sheet_id(&sheet_info.name, sheet_info.index, used_ids);
+    let ds = finalize_xlsx_datasheet(sheet_id, sheet_title.to_owned(), &eff_headers, eff_rows, eff_cols, opts)?;
+    Ok(WorksheetBuildOutput { sheets: vec![ds], info_sheet })
+}
+
+fn finalize_xlsx_datasheet(
+    sheet_id: SheetId,
+    title: String,
+    headers: &[String],
+    data_rows: Vec<Vec<Cell>>,
+    total_cols: usize,
+    opts: &XlsxImportOptions,
+) -> Result<DataSheet, FormatError> {
+    let target_kind = opts.table_kind.unwrap_or_else(|| infer_xlsx_table_kind(&data_rows, total_cols, opts));
+    let subcolumn_mode = effective_subcolumn_mode(target_kind, opts.subcolumn_mode);
+    subcolumn_mode.validate()?;
+    if !target_kind.allows_subcolumn_mode(subcolumn_mode) {
+        return Err(FormatError::Doc(DocError::IncompatibleSubcolumnMode { archetype: target_kind, mode: subcolumn_mode }));
+    }
+    assemble_datasheet(
+        sheet_id,
+        title,
+        AssembleDatasheetSpec { target_kind, subcolumn_mode, has_row_titles: opts.has_row_titles, raw_col_count: total_cols },
+        headers,
+        data_rows,
+    )
+}
+
+fn create_empty_datasheet(
+    sheet_id: SheetId,
+    title: String,
+    kind: TableKind,
+    sub_mode: SubcolumnMode,
+    ds_count: usize,
+) -> Result<DataSheet, FormatError> {
+    assemble_datasheet(
+        sheet_id,
+        title,
+        AssembleDatasheetSpec { target_kind: kind, subcolumn_mode: sub_mode, has_row_titles: false, raw_col_count: ds_count },
+        &[],
+        Vec::new(),
+    )
+}
+
+fn extract_xlsx_headers_window(
+    ws: &ParsedWorksheet,
+    row_lo: usize,
+    col_lo: usize,
+    header_count: usize,
+    total_cols: usize,
+    cumulative_text_bytes: &mut usize,
+) -> Result<Vec<String>, FormatError> {
+    if header_count == 0 {
+        return Ok(Vec::new());
+    }
+    let row_hi = row_lo.saturating_add(header_count);
+    let col_hi = col_lo.saturating_add(total_cols);
+    let mut raw_rows = vec![vec![String::new(); total_cols]; header_count];
+    for r_rel in 0..header_count {
+        let r_abs = row_lo + r_rel;
+        for c_rel in 0..total_cols {
+            let c_abs = col_lo + c_rel;
+            if let Some(cell) = ws.cells.get(&(r_abs, c_abs))
+                && let Some(row_vec) = raw_rows.get_mut(r_rel)
+                && let Some(slot) = row_vec.get_mut(c_rel)
+            {
+                let text = bounded_header_text(cell);
+                reserve_text_bytes(cumulative_text_bytes, text.len(), "workbook headers")?;
+                *slot = text;
+            }
+        }
+    }
+    let max_header_merge_cells = header_count.saturating_mul(total_cols).min(MAX_IMPORT_CELLS);
+    let mut merge_cells_visited = 0_usize;
+    for merge in &ws.merges {
+        if merge.r2 < row_lo || merge.r1 >= row_hi || merge.c2 < col_lo || merge.c1 >= col_hi {
+            continue;
+        }
+        let r_start = merge.r1.max(row_lo);
+        let r_end = merge.r2.min(row_hi.saturating_sub(1));
+        let c_start = merge.c1.max(col_lo);
+        let c_end = merge.c2.min(col_hi.saturating_sub(1));
+        let span = (r_end - r_start + 1).saturating_mul(c_end - c_start + 1);
+        merge_cells_visited = merge_cells_visited.saturating_add(span);
+        if merge_cells_visited > max_header_merge_cells {
+            return Err(FormatError::ZipBomb { reason: String::from("overlapping worksheet header mergeCell ranges exceed grid area") });
+        }
+        let anchor_val = ws.cells.get(&(merge.r1, merge.c1)).map(bounded_header_text).unwrap_or_default();
+        if anchor_val.trim().is_empty() {
+            continue;
+        }
+        for r_abs in r_start..=r_end {
+            for c_abs in c_start..=c_end {
+                let r_rel = r_abs - row_lo;
+                let c_rel = c_abs - col_lo;
+                if let Some(row_vec) = raw_rows.get_mut(r_rel)
+                    && let Some(slot) = row_vec.get_mut(c_rel)
+                    && slot.trim().is_empty()
+                {
+                    reserve_text_bytes(cumulative_text_bytes, anchor_val.len(), "workbook headers")?;
+                    *slot = anchor_val.clone();
+                }
+            }
+        }
+    }
+    Ok(collapse_merged_header_rows(&raw_rows))
+}
+
+fn bounded_header_text(cell: &Cell) -> String {
+    match &cell.value {
+        CellValue::Empty => String::new(),
+        CellValue::Text(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                String::new()
+            } else if s.len() <= MAX_TITLE_BYTES {
+                s.clone()
+            } else {
+                truncate_utf8_to_bytes(trimmed, MAX_TITLE_BYTES).to_owned()
+            }
+        }
+        CellValue::Number(v) => v.to_string(),
+    }
+}
+
+fn cell_as_label(cell: &Cell) -> String {
+    match &cell.value {
+        CellValue::Empty => String::new(),
+        CellValue::Text(s) => s.trim().to_owned(),
+        CellValue::Number(v) => v.to_string(),
+    }
+}
+
+fn infer_xlsx_table_kind(data_rows: &[Vec<Cell>], total_cols: usize, opts: &XlsxImportOptions) -> TableKind {
+    let col_offset = usize::from(opts.has_row_titles && total_cols > 0);
+    let active_cols = total_cols.saturating_sub(col_offset);
+    if active_cols <= 1 || opts.subcolumn_mode != SubcolumnMode::Single {
+        return TableKind::Column;
+    }
+
+    let has_text_col0 = data_rows.iter().any(|row| row.get(col_offset).is_some_and(|cell| cell.active_text().is_some()));
+    let has_text_later =
+        data_rows.iter().any(|row| (col_offset + 1..total_cols).any(|c| row.get(c).is_some_and(|cell| cell.active_text().is_some())));
+
+    if has_text_col0 || has_text_later {
+        return TableKind::MultipleVariables;
+    }
+    TableKind::Xy
+}
+
+pub(super) fn effective_subcolumn_mode(kind: TableKind, requested: SubcolumnMode) -> SubcolumnMode {
+    if matches!(kind, TableKind::Grouped | TableKind::Nested) && requested == SubcolumnMode::Single {
+        SubcolumnMode::RawReplicates(1)
+    } else {
+        requested
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct AssembleDatasheetSpec {
+    pub(super) target_kind: TableKind,
+    pub(super) subcolumn_mode: SubcolumnMode,
+    pub(super) has_row_titles: bool,
+    pub(super) raw_col_count: usize,
+}
+
+struct XlsxGridSource<'a> {
+    headers: &'a [String],
+    data_rows: RefCell<Vec<Vec<Cell>>>,
+    row_count: usize,
+    raw_col_count: usize,
+}
+
+impl TabularGridSource for XlsxGridSource<'_> {
+    fn row_count(&self) -> usize {
+        self.row_count
+    }
+
+    fn raw_col_count(&self) -> usize {
+        self.raw_col_count
+    }
+
+    fn header_raw(&self, col: usize) -> Option<&str> {
+        self.headers.get(col).map(String::as_str)
+    }
+
+    fn format_header_title(&self, col: usize, strip_subcol_suffix: bool) -> Result<Option<String>, FormatError> {
+        let Some(raw) = self.headers.get(col).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        let base = if strip_subcol_suffix { raw.rsplit_once(':').map_or(raw, |(lhs, _)| lhs) } else { raw };
+        clamp_header_title(base).map(Some)
+    }
+
+    fn format_title_text(&self, raw: &str) -> Result<String, FormatError> {
+        if raw.trim().is_empty() { Ok(String::new()) } else { clamp_header_title(raw) }
+    }
+
+    fn cell_at(&self, row: usize, col: usize) -> Option<Cell> {
+        self.data_rows.borrow_mut().get_mut(row).and_then(|rec| rec.get_mut(col)).map(|slot| std::mem::replace(slot, Cell::empty()))
+    }
+
+    fn label_at(&self, row: usize, col: usize) -> Option<String> {
+        self.data_rows.borrow().get(row).and_then(|rec| rec.get(col)).map(cell_as_label)
+    }
+
+    fn check_cell_budget(&self, total_cells: usize) -> Result<(), FormatError> {
+        if total_cells > MAX_IMPORT_CELLS {
+            return Err(FormatError::Doc(DocError::TooManyCells { count: total_cells, max: MAX_IMPORT_CELLS }));
+        }
+        Ok(())
+    }
+
+    fn overflow_error(&self) -> FormatError {
+        FormatError::InvalidPipeline { reason: String::from("worksheet dimensions overflow") }
+    }
+}
+
+pub(super) fn assemble_datasheet(
+    sheet_id: SheetId,
+    title: String,
+    spec: AssembleDatasheetSpec,
+    headers: &[String],
+    data_rows: Vec<Vec<Cell>>,
+) -> Result<DataSheet, FormatError> {
+    let AssembleDatasheetSpec { target_kind, subcolumn_mode, has_row_titles: has_row_titles_flag, raw_col_count } = spec;
+    let row_count = data_rows.len();
+    let src = XlsxGridSource { headers, data_rows: RefCell::new(data_rows), row_count, raw_col_count };
+    assemble_tabular_datasheet(sheet_id, title, target_kind, subcolumn_mode, None, has_row_titles_flag, &src)
+}
+
+fn clamp_header_title(raw: &str) -> Result<String, FormatError> {
+    let trimmed = raw.trim();
+    if trimmed.len() <= MAX_TITLE_BYTES {
+        validate_title(trimmed)?;
+        return Ok(trimmed.to_owned());
+    }
+    let clipped = truncate_utf8_to_bytes(trimmed, MAX_TITLE_BYTES).trim().to_owned();
+    validate_title(&clipped)?;
+    Ok(clipped)
+}
+
+fn sanitize_title_control_chars(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.trim().chars() {
+        if ch.is_control() {
+            out.push(' ');
+        } else {
+            out.push(ch);
+        }
+    }
+    out.trim().to_owned()
+}
+
+pub(super) fn clamp_title(raw: &str, kind: &str, warnings: &mut Vec<ImportWarning>) -> String {
+    let sanitized = sanitize_title_control_chars(raw);
+    if sanitized.len() <= MAX_TITLE_BYTES {
+        return sanitized;
+    }
+    let clipped = truncate_utf8_to_bytes(&sanitized, MAX_TITLE_BYTES.saturating_sub(3));
+    warnings.push(ImportWarning::new(
+        ImportWarningKind::TruncatedTitle,
+        sanitized.chars().take(64).collect::<String>(),
+        format!("truncated oversized {kind} title to {MAX_TITLE_BYTES} bytes"),
+    ));
+    format!("{clipped}...")
+}
+
+fn sheet_base_slug(raw_name: &str, index: usize) -> String {
+    let fallback = format!("xlsx-{}", index + 1);
+    let mut slug = String::with_capacity(raw_name.len());
+    let mut prev_dash = false;
+    for ch in raw_name.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if matches!(ch, '_' | '-') {
+            slug.push(ch);
+            prev_dash = ch == '-';
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = slug.trim_matches('-');
+    let max_len = MAX_SHEET_ID_BYTES.saturating_sub(MAX_SHEET_ID_SUFFIX_HEADROOM);
+    let base_raw = truncate_utf8_to_bytes(trimmed, max_len).trim_end_matches('-');
+    if base_raw.is_empty() || SheetId::try_new(base_raw).is_err() { fallback } else { base_raw.to_owned() }
+}
+
+fn make_unique_sheet_id(raw_name: &str, index: usize, used: &mut HashSet<String>) -> SheetId {
+    let base = sheet_base_slug(raw_name, index);
+    if used.insert(base.clone())
+        && let Ok(id) = SheetId::try_new(&base)
+    {
+        return id;
+    }
+    let mut n = 2_usize;
+    loop {
+        let candidate = format!("{base}-{n}");
+        if used.insert(candidate.clone())
+            && let Ok(id) = SheetId::try_new(&candidate)
+        {
+            return id;
+        }
+        n = n.saturating_add(1);
+    }
+}

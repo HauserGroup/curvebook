@@ -416,7 +416,7 @@ fn cld_sample_document() -> (ProjectDocument, GraphSheet) {
     for (col, (title, base)) in [("Ctrl", 10.0), ("Mid", 14.0), ("High", 22.0)].into_iter().enumerate() {
         let ds = table.data_sets.get_mut(col).expect("column dataset");
         ds.title = String::from(title);
-        ds.cells = vec![vec![Cell::number(base - 1.0)], vec![Cell::number(base)], vec![Cell::number(base + 1.0)], vec![Cell::number(base)]];
+        ds.cells = vec![vec![Cell::number(base - 1.0)], vec![Cell::number(base)], vec![Cell::number(base + 1.0)], vec![Cell::number(base)]].into();
     }
     let ds = DataSheet::new(SheetId::new("col-cld"), "Treatment", TableArchetype::Column(table)).expect("data sheet");
     let spec = AnalysisSpec::new(SheetId::new("res-cld"), SheetId::new("col-cld"), AnalysisKind::OneWayAnova(OneWayAnovaSpec::default()))

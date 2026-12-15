@@ -62,6 +62,25 @@ pub fn eval_scalar_expr(expr: &Expr, ctx: &dyn FormulaContext) -> Result<Formula
     Ok(vals.into_iter().next().unwrap_or(FormulaValue::Missing))
 }
 
+/// Evaluate a parsed [`Expr`] in a scalar (`row_count = 1`) environment while threading a
+/// persistent `rng_counter` so repeated per-cell `gauss()` / `rnd()` calls draw independent values
+/// (`CB-1231`) without paying the full `estimate_formula_row_ops` AST walk per cell (`CB-1229`).
+pub(crate) fn eval_scalar_expr_with_rng(expr: &Expr, ctx: &dyn FormulaContext, rng_counter: &mut u64) -> Result<FormulaValue, TransformError> {
+    ctx.validate_context()?;
+    let mut budget = FormulaEvalBudget::default();
+    let rc = {
+        let mut rt = EvalRuntime::new_with_rng(None, &mut budget, *rng_counter);
+        let rc = eval_column_expr_shared_with_runtime(expr, ctx, &mut rt)?;
+        *rng_counter = rt.rng_counter;
+        rc
+    };
+    let val = match Rc::try_unwrap(rc) {
+        Ok(vals) => vals.into_iter().next().unwrap_or(FormulaValue::Missing),
+        Err(shared) => shared.first().cloned().unwrap_or(FormulaValue::Missing),
+    };
+    Ok(val)
+}
+
 fn normalize_col_len(mut vals: Vec<FormulaValue>, n: usize) -> Vec<FormulaValue> {
     vals.resize(n, FormulaValue::Missing);
     vals
@@ -189,6 +208,20 @@ pub fn eval_column_expr_with_budget(
     cancelled: Option<&AtomicBool>,
     budget: &mut FormulaEvalBudget,
 ) -> Result<Vec<FormulaValue>, TransformError> {
+    let mut rng_counter = 0_u64;
+    eval_column_expr_with_rng(expr, ctx, cancelled, budget, &mut rng_counter)
+}
+
+/// Evaluate a parsed [`Expr`] across every row `0..ctx.row_count()`, threading a persistent
+/// `rng_counter` across columns so multi-column `gauss()` / `rnd()` evaluations advance one
+/// deterministic stream (`CB-1229`, `CB-1231`).
+pub(crate) fn eval_column_expr_with_rng(
+    expr: &Expr,
+    ctx: &dyn FormulaContext,
+    cancelled: Option<&AtomicBool>,
+    budget: &mut FormulaEvalBudget,
+    rng_counter: &mut u64,
+) -> Result<Vec<FormulaValue>, TransformError> {
     ctx.validate_context()?;
     if cancelled.is_some_and(|flag| flag.load(AtomicOrdering::Relaxed)) {
         return Err(TransformError::Cancelled);
@@ -199,9 +232,10 @@ pub fn eval_column_expr_with_budget(
         return Err(TransformError::FormulaWorkLimitExceeded { ops: projected_ops, limit: budget.max_row_ops });
     }
     let (rc, expr_charged_text_bytes) = {
-        let mut rt = EvalRuntime::new(cancelled, budget);
+        let mut rt = EvalRuntime::new_with_rng(cancelled, budget, *rng_counter);
         rt.check_cancelled()?;
         let rc = eval_column_expr_shared_with_runtime(expr, ctx, &mut rt)?;
+        *rng_counter = rt.rng_counter;
         let charged = rt.expr_charged_text_bytes;
         (rc, charged)
     };
@@ -226,8 +260,8 @@ pub(super) struct EvalRuntime<'a> {
 }
 
 impl<'a> EvalRuntime<'a> {
-    fn new(cancelled: Option<&'a AtomicBool>, budget: &'a mut FormulaEvalBudget) -> Self {
-        Self { rng_counter: 0, col_cache: HashMap::new(), x_col_cache: None, budget, expr_charged_text_bytes: 0, cancelled }
+    fn new_with_rng(cancelled: Option<&'a AtomicBool>, budget: &'a mut FormulaEvalBudget, rng_counter: u64) -> Self {
+        Self { rng_counter, col_cache: HashMap::new(), x_col_cache: None, budget, expr_charged_text_bytes: 0, cancelled }
     }
 
     pub(super) fn remaining_ops(&self) -> usize {

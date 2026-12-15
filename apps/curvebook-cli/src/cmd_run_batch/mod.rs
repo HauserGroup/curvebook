@@ -98,14 +98,14 @@ pub(super) struct ExecutedExports {
     pub(super) summaries: Vec<Value>,
 }
 
-pub(super) struct RunBudget {
+pub(crate) struct RunBudget {
     deadline: Instant,
-    pub(super) cancelled: Arc<AtomicBool>,
+    pub(crate) cancelled: Arc<AtomicBool>,
     pub(super) max_result_bytes: usize,
 }
 
 impl RunBudget {
-    fn default_budget() -> Self {
+    pub(crate) fn default_budget() -> Self {
         Self::new(DEFAULT_BATCH_DEADLINE, MAX_RETAINED_RESULT_BYTES)
     }
 
@@ -122,7 +122,7 @@ impl RunBudget {
     /// Start a watchdog thread that sets [`Self::cancelled`] when the deadline passes, so a long command or
     /// the final recalculation stops mid-way instead of only being noticed between steps (`CB-1117`). The
     /// thread exits as soon as the returned guard is dropped.
-    pub(super) fn start_deadline_watchdog(&self) -> DeadlineWatchdog {
+    pub(crate) fn start_deadline_watchdog(&self) -> DeadlineWatchdog {
         let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
         let cancelled = Arc::clone(&self.cancelled);
         let wait = self.deadline.saturating_duration_since(Instant::now());
@@ -151,7 +151,7 @@ impl RunBudget {
 
 /// Guard returned by [`RunBudget::start_deadline_watchdog`]; dropping it disconnects the channel and ends
 /// the watchdog thread without tripping cancellation.
-pub(super) struct DeadlineWatchdog {
+pub(crate) struct DeadlineWatchdog {
     _stop: std::sync::mpsc::Sender<()>,
     _thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -222,7 +222,7 @@ pub fn run_script(args: &[String]) -> Result<(), CliError> {
 
         let budget = RunBudget::default_budget();
         let _watchdog = budget.start_deadline_watchdog();
-        let mut session = Session::new();
+        let mut session = Session::new_without_undo();
         session.set_path_policy(resolver.to_engine_policy());
         let executed = execute_commands_with_budget(&mut session, commands, parsed.json, &budget)?;
         budget.check()?;
@@ -286,21 +286,20 @@ pub fn run_batch(args: &[String]) -> Result<(), CliError> {
             all_warnings.push_unique(w);
         }
         budget.check()?;
-        // Full pass so a base project's stored results are recomputed by this binary before export, but
-        // cancellable: the deadline watchdog stops it mid-way (`CB-1117`).
-        let _report = session.recalculate_all_with_report_cancellable(Some(&budget.cancelled))?;
+        // Recalculate only sheets still marked `Dirty` (skipping analyses already brought up to date
+        // by per-command DAG propagation), with cooperative deadline cancellation (`CB-1117`, `CB-1213`).
+        let path_policy = session.path_policy().clone();
+        let mut doc = session.into_document();
+        let dirty_ids: Vec<curvebook_doc::SheetId> =
+            doc.result_sheets.iter().filter(|res| matches!(res.status, curvebook_doc::ResultStatus::Dirty)).map(|res| res.id.clone()).collect();
+        if !dirty_ids.is_empty() {
+            let _report = curvebook_engine::dag::recalculate_dirty_with_report_cancellable(&mut doc, &dirty_ids, Some(&budget.cancelled))?;
+        }
         budget.check()?;
-        ensure_no_failed_result_sheets(session.document())?;
+        ensure_no_failed_result_sheets(&doc)?;
 
-        let exported = execute_batch_exports(
-            session.document(),
-            session.path_policy(),
-            &manifest.exports,
-            parsed.json,
-            &budget,
-            executed.retained_bytes,
-            &mut all_warnings,
-        )?;
+        let exported =
+            execute_batch_exports(&doc, &path_policy, &manifest.exports, parsed.json, &budget, executed.retained_bytes, &mut all_warnings)?;
         let warning_list = all_warnings.into_vec();
 
         if parsed.json {

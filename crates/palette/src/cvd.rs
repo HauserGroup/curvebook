@@ -202,6 +202,57 @@ pub fn simulate_preview_filter(color: Rgba8, filter: CanvasPreviewFilter) -> Rgb
     }
 }
 
+/// Apply a [`CanvasPreviewFilter`] in place across an interleaved RGBA8 pixel buffer without
+/// altering alpha (`QOL-9`).
+///
+/// Hoists the 3x3 linear-RGB simulation matrix out of the pixel loop, uses precomputed sRGB/linear
+/// LUTs instead of per-channel `powf` calls, and memoizes the previous RGB triple to accelerate
+/// runs of identical pixels (such as canvas backgrounds and solid fills).
+pub fn apply_preview_filter_rgba(rgba: &mut [u8], filter: CanvasPreviewFilter) {
+    let kind = match filter {
+        CanvasPreviewFilter::Normal => return,
+        CanvasPreviewFilter::Deuteranopia => CvdKind::Deuteranopia,
+        CanvasPreviewFilter::Protanopia => CvdKind::Protanopia,
+        CanvasPreviewFilter::Tritanopia => CvdKind::Tritanopia,
+        CanvasPreviewFilter::GrayscalePrint => CvdKind::Achromatopsia,
+    };
+    let m = simulation_matrix(kind, 1.0);
+    #[allow(clippy::cast_possible_truncation)]
+    let [m00, m01, m02] = [m[0][0] as f32, m[0][1] as f32, m[0][2] as f32];
+    #[allow(clippy::cast_possible_truncation)]
+    let [m10, m11, m12] = [m[1][0] as f32, m[1][1] as f32, m[1][2] as f32];
+    #[allow(clippy::cast_possible_truncation)]
+    let [m20, m21, m22] = [m[2][0] as f32, m[2][1] as f32, m[2][2] as f32];
+    let to_lin = crate::space::srgb_u8_to_linear_lut();
+    let to_srgb = crate::space::linear_to_srgb_f32_lut();
+
+    let mut last_in: Option<[u8; 3]> = None;
+    let mut last_out = [0_u8; 3];
+    for [r, g, b, _a] in rgba.as_chunks_mut::<4>().0 {
+        let rgb = [*r, *g, *b];
+        if last_in == Some(rgb) {
+            let [or, og, ob] = last_out;
+            *r = or;
+            *g = og;
+            *b = ob;
+            continue;
+        }
+        let lr = to_lin.get(usize::from(rgb[0])).copied().unwrap_or(0.0);
+        let lg = to_lin.get(usize::from(rgb[1])).copied().unwrap_or(0.0);
+        let lb = to_lin.get(usize::from(rgb[2])).copied().unwrap_or(0.0);
+
+        let out_r = crate::space::linear_f32_to_srgb_u8(to_srgb, m00 * lr + m01 * lg + m02 * lb);
+        let out_g = crate::space::linear_f32_to_srgb_u8(to_srgb, m10 * lr + m11 * lg + m12 * lb);
+        let out_b = crate::space::linear_f32_to_srgb_u8(to_srgb, m20 * lr + m21 * lg + m22 * lb);
+
+        last_in = Some(rgb);
+        last_out = [out_r, out_g, out_b];
+        *r = out_r;
+        *g = out_g;
+        *b = out_b;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::CanvasPreviewFilter;
@@ -293,6 +344,46 @@ mod tests {
             for kind in [CvdKind::Protanopia, CvdKind::Deuteranopia, CvdKind::Tritanopia, CvdKind::Achromatopsia] {
                 let sim = simulate_cvd(gray, kind, sev);
                 assert!(sim.r.abs_diff(128) <= 1 && sim.g.abs_diff(128) <= 1 && sim.b.abs_diff(128) <= 1);
+            }
+        }
+    }
+
+    #[test]
+    fn lut_preview_filter_rgba_matches_exact_within_one_lsb_and_preserves_alpha() {
+        use super::{apply_preview_filter_rgba, simulate_preview_filter};
+        use crate::space::Rgba8;
+
+        // Build a buffer with a dense 16^3 RGB cube plus repeated runs and varying alphas.
+        let mut pixels = Vec::new();
+        for ri in 0..16u8 {
+            let r = ri * 17;
+            for gi in 0..16u8 {
+                let g = gi * 17;
+                for bi in 0..16u8 {
+                    let b = bi * 17;
+                    let a = r.wrapping_add(g).wrapping_add(b);
+                    pixels.extend_from_slice(&[r, g, b, a]);
+                    // Repeat identical RGB with a different alpha to exercise the run memo.
+                    pixels.extend_from_slice(&[r, g, b, a.wrapping_add(73)]);
+                }
+            }
+        }
+
+        let mut normal = pixels.clone();
+        apply_preview_filter_rgba(&mut normal, CanvasPreviewFilter::Normal);
+        assert_eq!(normal, pixels);
+
+        for filter in
+            [CanvasPreviewFilter::Deuteranopia, CanvasPreviewFilter::Protanopia, CanvasPreviewFilter::Tritanopia, CanvasPreviewFilter::GrayscalePrint]
+        {
+            let mut got = pixels.clone();
+            apply_preview_filter_rgba(&mut got, filter);
+            for (src, dst) in pixels.as_chunks::<4>().0.iter().zip(got.as_chunks::<4>().0.iter()) {
+                let exp = simulate_preview_filter(Rgba8::rgba(src[0], src[1], src[2], src[3]), filter);
+                assert!(dst[0].abs_diff(exp.r) <= 1, "{filter:?} src={src:?}: r got={} exp={}", dst[0], exp.r);
+                assert!(dst[1].abs_diff(exp.g) <= 1, "{filter:?} src={src:?}: g got={} exp={}", dst[1], exp.g);
+                assert!(dst[2].abs_diff(exp.b) <= 1, "{filter:?} src={src:?}: b got={} exp={}", dst[2], exp.b);
+                assert_eq!(dst[3], src[3], "{filter:?} must preserve alpha");
             }
         }
     }

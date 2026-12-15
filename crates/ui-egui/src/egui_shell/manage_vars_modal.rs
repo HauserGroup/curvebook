@@ -83,6 +83,7 @@ pub struct ManageVarsModalEguiState {
     pub session_mutation_seq: Option<u64>,
     pub staged_title_unit_drafts: std::collections::BTreeMap<(SheetId, usize), (String, String)>,
     ordered_levels_cache: Option<(SheetId, u64, usize, std::sync::Arc<Vec<CategoricalLevelSummary>>)>,
+    missing_counts_cache: Option<(SheetId, u64, std::sync::Arc<Vec<usize>>)>,
     recode_preview_cache: Option<RecodePreviewCacheEntry>,
 }
 
@@ -93,6 +94,23 @@ struct ManageVarsSheetCtx<'a> {
     col: usize,
     mutation_seq: u64,
     tokens: &'a Tokens,
+}
+
+fn cached_missing_counts(state: &mut ManageVarsModalEguiState, sheet: ManageVarsSheetCtx<'_>) -> std::sync::Arc<Vec<usize>> {
+    if let Some((sid, seq, counts)) = state.missing_counts_cache.as_ref()
+        && *sid == sheet.ds.id
+        && *seq == sheet.mutation_seq
+        && counts.len() == sheet.mv.variables.len()
+    {
+        return std::sync::Arc::clone(counts);
+    }
+    let counts = std::sync::Arc::new(sheet.mv.variables.iter().map(|var| var.cells.iter().filter(|c| c.is_empty() || c.excluded).count()).collect());
+    state.missing_counts_cache = Some((sheet.ds.id.clone(), sheet.mutation_seq, std::sync::Arc::clone(&counts)));
+    counts
+}
+
+fn contains_ascii_ci(haystack: &str, needle_lower: &[u8]) -> bool {
+    !needle_lower.is_empty() && haystack.as_bytes().windows(needle_lower.len()).any(|w| w.eq_ignore_ascii_case(needle_lower))
 }
 
 fn cached_ordered_levels(
@@ -504,43 +522,57 @@ fn render_master_pane(
     });
     ui.add_space(4.0);
 
+    let missing_counts = cached_missing_counts(state, sheet);
     let q_low = state.search_query.trim().to_ascii_lowercase();
-    for (idx, var) in mv.variables.iter().enumerate() {
-        if !state.filter.matches(var) {
-            continue;
-        }
-        if !q_low.is_empty() && !var.title.to_ascii_lowercase().contains(&q_low) {
-            continue;
-        }
-        let selected = idx == sel_col;
-        let role_tag = match (&var.source, var.role) {
-            (VariableSource::Calculated { .. }, _) => "FX=",
-            (_, VariableRole::Continuous) => "NUM",
-            (_, VariableRole::Categorical) => "CAT",
-            (_, VariableRole::Label) => "LBL",
-            (_, VariableRole::Calculated) => "FX=",
-        };
-        let missing = var.cells.iter().filter(|c| c.is_empty() || c.excluded).count();
-        let text = if var.role_inferred && !matches!(var.source, VariableSource::Calculated { .. }) {
-            format!("[Auto·{role_tag}] {} ({missing} miss)", var.title)
-        } else {
-            format!("[{role_tag}] {} ({missing} miss)", var.title)
-        };
-        let resp = ui.add_sized(
-            vec2(avail_w, 24.0),
-            crate::egui_shell::ui_kit::egui_button(
-                ui,
-                RichText::new(&text).color(if selected { tokens.text_strong } else { tokens.text_primary }),
-                crate::egui_shell::ui_kit::ButtonRole::Toggle,
-                selected,
-            ),
-        );
-        let wid = format!("mv_formula.vars.col.{idx}");
-        FormCtx::modal(ui, tokens, meta).record_modal_button(&resp, &wid, &text, true);
-        if resp.clicked() {
-            intents.push(UiIntent::SelectManageVarColumn { sheet_id: ds.id.clone(), column: idx });
-        }
-    }
+    let q_bytes = q_low.as_bytes();
+    let filtered_indices: Vec<usize> = mv
+        .variables
+        .iter()
+        .enumerate()
+        .filter(|(_, var)| state.filter.matches(var) && (q_bytes.is_empty() || contains_ascii_ci(&var.title, q_bytes)))
+        .map(|(idx, _)| idx)
+        .collect();
+
+    egui::ScrollArea::vertical().id_salt("mv_vars_master_list").auto_shrink([false, false]).show_rows(
+        ui,
+        24.0,
+        filtered_indices.len(),
+        |ui, row_range| {
+            for &idx in &filtered_indices[row_range] {
+                let Some(var) = mv.variables.get(idx) else {
+                    continue;
+                };
+                let selected = idx == sel_col;
+                let role_tag = match (&var.source, var.role) {
+                    (VariableSource::Calculated { .. }, _) => "FX=",
+                    (_, VariableRole::Continuous) => "NUM",
+                    (_, VariableRole::Categorical) => "CAT",
+                    (_, VariableRole::Label) => "LBL",
+                    (_, VariableRole::Calculated) => "FX=",
+                };
+                let missing = missing_counts.get(idx).copied().unwrap_or(0);
+                let text = if var.role_inferred && !matches!(var.source, VariableSource::Calculated { .. }) {
+                    format!("[Auto·{role_tag}] {} ({missing} miss)", var.title)
+                } else {
+                    format!("[{role_tag}] {} ({missing} miss)", var.title)
+                };
+                let resp = ui.add_sized(
+                    vec2(avail_w, 24.0),
+                    crate::egui_shell::ui_kit::egui_button(
+                        ui,
+                        RichText::new(&text).color(if selected { tokens.text_strong } else { tokens.text_primary }),
+                        crate::egui_shell::ui_kit::ButtonRole::Toggle,
+                        selected,
+                    ),
+                );
+                let wid = format!("mv_formula.vars.col.{idx}");
+                FormCtx::modal(ui, tokens, meta).record_modal_button(&resp, &wid, &text, true);
+                if resp.clicked() {
+                    intents.push(UiIntent::SelectManageVarColumn { sheet_id: ds.id.clone(), column: idx });
+                }
+            }
+        },
+    );
 }
 
 fn render_detail_pane(

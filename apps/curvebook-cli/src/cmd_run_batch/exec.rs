@@ -62,15 +62,19 @@ pub(super) fn open_manifest_base_session(manifest: &ParsedManifest, resolver: &P
         // warnings and normalize legacy specs, so one template behaves the same on every surface (`CB-1118`).
         let (mut doc, mut warnings) = instantiate_template_bytes_with_warnings(&bytes, None)?;
         warnings.extend(curvebook_engine::normalize_loaded_document(&mut doc));
-        return Ok((Session::from_document(doc), warnings));
+        let mut session = Session::from_document(doc);
+        session.set_record_undo(false);
+        return Ok((session, warnings));
     }
     if let Some(proj_path) = &manifest.project_path {
         let policy = resolver.to_engine_policy();
         let raw = proj_path.to_string_lossy();
         let (loaded, _bytes) = load_project_from_path_with_policy(&policy, &raw, false, None)?;
-        return Ok((Session::from_document(loaded.doc), loaded.warnings));
+        let mut session = Session::from_document(loaded.doc);
+        session.set_record_undo(false);
+        return Ok((session, loaded.warnings));
     }
-    Ok((Session::new(), Vec::new()))
+    Ok((Session::new_without_undo(), Vec::new()))
 }
 
 pub(super) fn load_manifest_inputs(

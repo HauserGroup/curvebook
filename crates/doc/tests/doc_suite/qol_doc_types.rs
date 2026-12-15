@@ -166,7 +166,7 @@ fn generated_sequence_x_exclusion_and_nested_clone_and_thousands_grouping() -> T
     for (prog, x1, x2) in [(SequenceProgression::Arithmetic, 3.0, 5.0), (SequenceProgression::Geometric, 2.0, 4.0)] {
         let mut xy =
             XyTable::new_with_x_mode(XColumnMode::GeneratedSequence { start: 1.0, step: 2.0, progression: prog }, SubcolumnMode::Single, 1, 3)?;
-        xy.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)], vec![Cell::number(30.0)]];
+        xy.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)], vec![Cell::number(30.0)]].into();
         let mut ds = DataSheet::new("xy-gen", "Generated X", TableArchetype::Xy(xy))?;
         ds.set_x_or_time_excluded(0, 0, true)?;
         let TableArchetype::Xy(ref xy) = ds.archetype else { panic!("expected Xy") };

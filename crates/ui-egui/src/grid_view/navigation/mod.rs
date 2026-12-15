@@ -224,6 +224,19 @@ impl GridViewState {
         if self.selection_belongs_to(sheet_id) { &self.selected_rows } else { &[] }
     }
 
+    /// Return sorted, deduplicated `(col, subcol)` pairs present in `selected_coords` for `sheet_id` (`CB-1182`).
+    #[must_use]
+    pub fn selected_col_subcols_for_sheet(&self, sheet_id: &SheetId) -> &[(usize, usize)] {
+        if self.selection_belongs_to(sheet_id) { &self.selected_col_subcols } else { &[] }
+    }
+
+    fn sync_selected_col_subcols(&mut self) {
+        self.selected_col_subcols.clear();
+        self.selected_col_subcols.extend(self.selected_coords.iter().map(|c| (c.col, c.subcol)));
+        self.selected_col_subcols.sort_unstable();
+        self.selected_col_subcols.dedup();
+    }
+
     /// Clear active cell, anchor, discontiguous selection, and sheet binding.
     pub fn clear_selection(&mut self) {
         self.active_x_cell = None;
@@ -231,6 +244,7 @@ impl GridViewState {
         self.tool.anchor = None;
         self.selected_rows.clear();
         self.selected_coords.clear();
+        self.selected_col_subcols.clear();
         self.selection_sheet_id = None;
     }
 
@@ -241,6 +255,7 @@ impl GridViewState {
         self.tool.select_single(coord);
         self.selected_rows = vec![coord.row];
         self.selected_coords = vec![coord];
+        self.selected_col_subcols = vec![(coord.col, coord.subcol)];
     }
 
     /// Focus/select a single X-column cell and bind selection ownership to `sheet_id` (`GAP-07-02`, `W3`).
@@ -251,10 +266,11 @@ impl GridViewState {
         self.tool.anchor = None;
         self.selected_rows = vec![row];
         self.selected_coords.clear();
+        self.selected_col_subcols.clear();
     }
 
     /// Replace discontiguous selected coordinates and bind selection ownership to `sheet_id` (`W3`, `CB-397`).
-    pub fn set_selected_coords_for_sheet(&mut self, sheet_id: &SheetId, coords: Vec<GridCellCoord>) {
+    pub fn set_selected_coords_for_sheet(&mut self, sheet_id: &SheetId, mut coords: Vec<GridCellCoord>) {
         self.selection_sheet_id = Some(sheet_id.clone());
         self.active_x_cell = None;
         match coords.as_slice() {
@@ -270,11 +286,14 @@ impl GridViewState {
                 self.tool.active = Some(*last);
             }
         }
+        coords.sort_unstable();
+        coords.dedup();
         let mut rows: Vec<usize> = coords.iter().map(|c| c.row).collect();
         rows.sort_unstable();
         rows.dedup();
         self.selected_rows = rows;
         self.selected_coords = coords;
+        self.sync_selected_col_subcols();
     }
 
     /// Return `true` when `sheet_id` has an active discontiguous selection that takes precedence
@@ -300,6 +319,7 @@ impl GridViewState {
         self.active_x_cell = None;
         self.tool.extend_selection(coord);
         self.selected_coords.clear();
+        self.selected_col_subcols.clear();
         self.selected_rows = self.bounded_selected_rows(sheet);
     }
 
@@ -330,6 +350,7 @@ impl GridViewState {
         {
             self.tool.select_single(only);
             self.selected_coords.clear();
+            self.selected_col_subcols.clear();
             self.selected_rows = vec![only.row];
             return;
         }
@@ -348,6 +369,7 @@ impl GridViewState {
         }
         self.selected_rows = set.iter().map(|c| c.row).collect::<BTreeSet<_>>().into_iter().collect();
         self.selected_coords = set.into_iter().collect();
+        self.sync_selected_col_subcols();
     }
 
     /// Select or toggle an entire row (across all data columns of `sheet`), supporting `Shift+Click`
@@ -363,6 +385,7 @@ impl GridViewState {
         if total_rows == 0 {
             self.selected_rows.clear();
             self.selected_coords.clear();
+            self.selected_col_subcols.clear();
             return;
         }
         let max_row = total_rows - 1;
@@ -378,6 +401,7 @@ impl GridViewState {
             self.tool.select_single(GridCellCoord::new(anchor_row, 0, 0));
             self.tool.extend_selection(last_coord);
             self.selected_coords.clear();
+            self.selected_col_subcols.clear();
             self.selected_rows = bounded_row_range_vec(sheet, anchor_row.min(clamped_row), anchor_row.max(clamped_row));
         } else if command {
             self.toggle_command_row_selection(sheet, clamped_row, col_count, first_coord);
@@ -386,6 +410,7 @@ impl GridViewState {
             self.tool.extend_selection(last_coord);
             self.selected_rows = vec![clamped_row];
             self.selected_coords.clear();
+            self.selected_col_subcols.clear();
         }
         self.refresh_selection_stats_for_sheet(sheet);
     }
@@ -420,10 +445,12 @@ impl GridViewState {
             self.tool.extend_selection(GridCellCoord::new(only_row, last_col, last_sub));
             self.selected_rows = vec![only_row];
             self.selected_coords.clear();
+            self.selected_col_subcols.clear();
             return;
         }
         self.selected_rows = row_set.into_iter().collect();
         self.selected_coords = coord_set.into_iter().collect();
+        self.sync_selected_col_subcols();
         if removed {
             if self.tool.anchor.is_some_and(|a| a.row == clamped_row) || !self.tool.anchor.is_some_and(|a| self.selected_rows.contains(&a.row)) {
                 self.tool.anchor = self.selected_coords.first().copied();
@@ -765,6 +792,7 @@ impl GridViewState {
         self.selection_sheet_id = Some(sheet.id.clone());
         self.active_x_cell = None;
         self.selected_coords.clear();
+        self.selected_col_subcols.clear();
         if extend_selection && same_sheet {
             if self.tool.anchor.is_none() {
                 self.tool.anchor = Some(GridCellCoord::new(curr_row, current.col, current.subcol));

@@ -380,8 +380,8 @@ pub fn sample_audit_project() -> ProjectDocument {
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 2).unwrap();
     col.data_sets[0].title = String::from("Vehicle");
     col.data_sets[1].title = String::from("Treated");
-    col.data_sets[0].cells = vec![vec![Cell::number(1.25)], vec![Cell::number(2.5)]];
-    col.data_sets[1].cells = vec![vec![Cell::number(9.75)], vec![Cell::number(10.5)]];
+    col.data_sets[0].cells = vec![vec![Cell::number(1.25)], vec![Cell::number(2.5)]].into();
+    col.data_sets[1].cells = vec![vec![Cell::number(9.75)], vec![Cell::number(10.5)]].into();
     let mut ds = DataSheet::new("sheet-a", "Cohort A", TableArchetype::Column(col)).unwrap();
     ds.set_excluded_with_reason(CellCoord::new(1, 1, 0), "hemolyzed", "Patient sample #4 hemolyzed", "2026-11-15T10:00:00Z").unwrap();
     doc.add_data_sheet(ds).unwrap();
@@ -460,8 +460,8 @@ pub fn sample_checkpoint_project() -> ProjectDocument {
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 2).unwrap();
     col.data_sets[0].title = String::from("Vehicle");
     col.data_sets[1].title = String::from("Treated");
-    col.data_sets[0].cells = vec![vec![Cell::number(4.5)], vec![Cell::number(4.8)]];
-    col.data_sets[1].cells = vec![vec![Cell::number(9.2)], vec![Cell::number(9.7)]];
+    col.data_sets[0].cells = vec![vec![Cell::number(4.5)], vec![Cell::number(4.8)]].into();
+    col.data_sets[1].cells = vec![vec![Cell::number(9.2)], vec![Cell::number(9.7)]].into();
     let mut ds2 = DataSheet::new("data-col", "Cohort Summary", TableArchetype::Column(col)).unwrap();
     ds2.set_excluded_with_reason(CellCoord::new(0, 1, 0), "hemolyzed", "Sample hemolyzed on visual QC", "2026-11-14T08:05:00Z").unwrap();
     doc.add_data_sheet(ds2).unwrap();

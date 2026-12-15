@@ -20,15 +20,20 @@ use super::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AtomicWriteGuard {
     /// When `Some`, verify that an existing regular file at the target still matches this
-    /// fingerprint before staging and again immediately before rename.
+    /// fingerprint (metadata length fast-fail before staging, authoritative digest under the
+    /// path write lock immediately before rename).
     pub expected_fingerprint: Option<FileFingerprint>,
     /// Refuse overwriting an existing target file whose OS permissions mark it read-only.
     pub refuse_readonly: bool,
+    /// Best-effort preservation of macOS extended attributes and ACLs when replacing an existing
+    /// file. Defaults to `false` so app-private lock, journal, and snapshot writes never spawn
+    /// metadata helper subprocesses; user-visible document saves/exports may opt in.
+    pub preserve_os_metadata: bool,
 }
 
 impl Default for AtomicWriteGuard {
     fn default() -> Self {
-        Self { expected_fingerprint: None, refuse_readonly: true }
+        Self { expected_fingerprint: None, refuse_readonly: true, preserve_os_metadata: false }
     }
 }
 
@@ -44,6 +49,14 @@ impl AtomicWriteGuard {
     #[must_use]
     pub const fn with_refuse_readonly(mut self, refuse_readonly: bool) -> Self {
         self.refuse_readonly = refuse_readonly;
+        self
+    }
+
+    /// Configure whether macOS extended attributes and ACLs are preserved on overwrite
+    /// (defaults to `false`).
+    #[must_use]
+    pub const fn with_preserve_os_metadata(mut self, preserve_os_metadata: bool) -> Self {
+        self.preserve_os_metadata = preserve_os_metadata;
         self
     }
 }
@@ -194,17 +207,19 @@ where
     F: FnOnce(&Path) -> Result<(), std::io::Error>,
 {
     let _ = validate_target_path(path)?;
-    let (resolved_target, existing_perms) = resolve_atomic_target(path, guard.refuse_readonly)?;
+    let (resolved_target, existing_perms, existing_len) = resolve_atomic_target(path, guard.refuse_readonly)?;
+    // Fast-fail on length mismatch before staging a sibling temp file; the single authoritative
+    // content digest check runs under `_write_lock` immediately before rename.
     if let Some(expected) = guard.expected_fingerprint.as_ref()
-        && let Some(actual) = FileFingerprint::capture(&resolved_target)?
-        && !expected.matches_on_disk(&actual)
+        && let Some(actual_len) = existing_len
+        && actual_len != expected.len
     {
         return Err(PlatformError::ModifiedExternally { path: resolved_target.display().to_string() });
     }
     let parent = validate_target_path(&resolved_target)?;
     let had_existing = existing_perms.is_some();
     let staged = write_staged_sibling(parent, &resolved_target, "tmp", bytes, existing_perms)?;
-    if had_existing {
+    if had_existing && guard.preserve_os_metadata {
         preserve_macos_metadata_best_effort(&resolved_target, staged.path());
     }
 
@@ -218,8 +233,7 @@ where
         return Err(PlatformError::ReadOnlyTarget { path: resolved_target.display().to_string() });
     }
     if let Some(expected) = guard.expected_fingerprint.as_ref()
-        && let Some(actual) = FileFingerprint::capture(&resolved_target)?
-        && !expected.matches_on_disk(&actual)
+        && !expected.matches_path_if_exists(&resolved_target)?
     {
         return Err(PlatformError::ModifiedExternally { path: resolved_target.display().to_string() });
     }
@@ -244,6 +258,33 @@ fn safe_cli_path_arg(path: &str) -> std::borrow::Cow<'_, str> {
     if path.starts_with('-') { std::borrow::Cow::Owned(format!("./{path}")) } else { std::borrow::Cow::Borrowed(path) }
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn parse_macos_ls_le_at_d(stdout: &str) -> (Vec<&str>, Vec<&str>) {
+    let mut xattrs = Vec::new();
+    let mut acls = Vec::new();
+    for line in stdout.lines().skip(1) {
+        if let Some(after_tab) = line.strip_prefix('\t') {
+            let attr = after_tab.rsplit_once('\t').map_or(after_tab, |(name, _size)| name).trim();
+            if !attr.is_empty() && !matches!(attr, "com.apple.quarantine" | "com.apple.provenance") {
+                xattrs.push(attr);
+            }
+            continue;
+        }
+        let trimmed = line.trim();
+        let Some((idx_part, rest)) = trimmed.split_once(':') else {
+            continue;
+        };
+        if idx_part.is_empty() || !idx_part.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let entry = rest.trim();
+        if !entry.is_empty() {
+            acls.push(entry);
+        }
+    }
+    (xattrs, acls)
+}
+
 #[cfg(target_os = "macos")]
 fn preserve_macos_metadata_best_effort(src: &Path, dst: &Path) {
     let Some(src_raw) = src.to_str() else {
@@ -252,24 +293,35 @@ fn preserve_macos_metadata_best_effort(src: &Path, dst: &Path) {
     let Some(dst_raw) = dst.to_str() else {
         return;
     };
+    let ls_bin = "/bin/ls";
+    if !Path::new(ls_bin).exists() {
+        return;
+    }
     let src_str = safe_cli_path_arg(src_raw);
+    let Ok(ls_out) = crate::process::ProcessCommand::new(ls_bin)
+        .args(["-le@d", "--", src_str.as_ref()])
+        .env("LC_ALL", "C")
+        .env("LANG", "C")
+        .wall_timeout(Duration::from_secs(5))
+        .idle_timeout(Duration::from_secs(5))
+        .run()
+    else {
+        return;
+    };
+    if !ls_out.success {
+        return;
+    }
+
+    let stdout = String::from_utf8_lossy(&ls_out.stdout);
+    let (xattrs, acls) = parse_macos_ls_le_at_d(&stdout);
+    if xattrs.is_empty() && acls.is_empty() {
+        return;
+    }
+
     let dst_str = safe_cli_path_arg(dst_raw);
     let xattr_bin = "/usr/bin/xattr";
-    if Path::new(xattr_bin).exists()
-        && let Ok(list_out) = crate::process::ProcessCommand::new(xattr_bin)
-            .args(["--", src_str.as_ref()])
-            .env("LC_ALL", "C")
-            .env("LANG", "C")
-            .wall_timeout(Duration::from_secs(5))
-            .idle_timeout(Duration::from_secs(5))
-            .run()
-        && list_out.success
-    {
-        let stdout = String::from_utf8_lossy(&list_out.stdout);
-        for attr in stdout.lines().map(str::trim).filter(|s| !s.is_empty()) {
-            if matches!(attr, "com.apple.quarantine" | "com.apple.provenance") {
-                continue;
-            }
+    if !xattrs.is_empty() && Path::new(xattr_bin).exists() {
+        for attr in xattrs {
             let Ok(read_out) = crate::process::ProcessCommand::new(xattr_bin)
                 .args(["-px", "--", attr, src_str.as_ref()])
                 .env("LC_ALL", "C")
@@ -294,33 +346,9 @@ fn preserve_macos_metadata_best_effort(src: &Path, dst: &Path) {
         }
     }
 
-    // Best-effort ACL preservation via `ls -led` + `chmod +a`.
-    let ls_bin = "/bin/ls";
     let chmod_bin = "/bin/chmod";
-    if Path::new(ls_bin).exists()
-        && Path::new(chmod_bin).exists()
-        && let Ok(ls_out) = crate::process::ProcessCommand::new(ls_bin)
-            .args(["-led", "--", src_str.as_ref()])
-            .env("LC_ALL", "C")
-            .env("LANG", "C")
-            .wall_timeout(Duration::from_secs(5))
-            .idle_timeout(Duration::from_secs(5))
-            .run()
-        && ls_out.success
-    {
-        let stdout = String::from_utf8_lossy(&ls_out.stdout);
-        for line in stdout.lines().skip(1) {
-            let trimmed = line.trim();
-            let Some((idx_part, rest)) = trimmed.split_once(':') else {
-                continue;
-            };
-            if idx_part.is_empty() || !idx_part.bytes().all(|b| b.is_ascii_digit()) {
-                continue;
-            }
-            let entry = rest.trim();
-            if entry.is_empty() {
-                continue;
-            }
+    if !acls.is_empty() && Path::new(chmod_bin).exists() {
+        for entry in acls {
             let _ = crate::process::ProcessCommand::new(chmod_bin)
                 .args(["+a", entry, dst_str.as_ref()])
                 .env("LC_ALL", "C")
@@ -335,10 +363,10 @@ fn preserve_macos_metadata_best_effort(src: &Path, dst: &Path) {
 #[cfg(not(target_os = "macos"))]
 fn preserve_macos_metadata_best_effort(_src: &Path, _dst: &Path) {}
 
-fn resolve_atomic_target(path: &Path, refuse_readonly: bool) -> Result<(PathBuf, Option<Permissions>), PlatformError> {
+fn resolve_atomic_target(path: &Path, refuse_readonly: bool) -> Result<(PathBuf, Option<Permissions>, Option<u64>), PlatformError> {
     let lmeta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok((path.to_path_buf(), None)),
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok((path.to_path_buf(), None, None)),
         Err(err) => return Err(io_err(&format!("inspect target `{}`", path.display()), &err)),
     };
     if !lmeta.file_type().is_symlink() {
@@ -349,12 +377,12 @@ fn resolve_atomic_target(path: &Path, refuse_readonly: bool) -> Result<(PathBuf,
         if refuse_readonly && perms.readonly() {
             return Err(PlatformError::ReadOnlyTarget { path: path.display().to_string() });
         }
-        return Ok((path.to_path_buf(), Some(perms)));
+        return Ok((path.to_path_buf(), Some(perms), Some(lmeta.len())));
     }
     resolve_symlink_target(path, refuse_readonly)
 }
 
-fn resolve_symlink_target(path: &Path, refuse_readonly: bool) -> Result<(PathBuf, Option<Permissions>), PlatformError> {
+fn resolve_symlink_target(path: &Path, refuse_readonly: bool) -> Result<(PathBuf, Option<Permissions>, Option<u64>), PlatformError> {
     match std::fs::metadata(path) {
         Ok(meta) => {
             if !meta.file_type().is_file() {
@@ -365,7 +393,7 @@ fn resolve_symlink_target(path: &Path, refuse_readonly: bool) -> Result<(PathBuf
                 return Err(PlatformError::ReadOnlyTarget { path: path.display().to_string() });
             }
             let canonical = std::fs::canonicalize(path).map_err(|err| io_err(&format!("canonicalize symlink `{}`", path.display()), &err))?;
-            Ok((canonical, Some(perms)))
+            Ok((canonical, Some(perms), Some(meta.len())))
         }
         Err(err) if err.kind() == ErrorKind::NotFound => {
             let mut current = path.to_path_buf();
@@ -386,9 +414,9 @@ fn resolve_symlink_target(path: &Path, refuse_readonly: bool) -> Result<(PathBuf
                         if refuse_readonly && perms.readonly() {
                             return Err(PlatformError::ReadOnlyTarget { path: current.display().to_string() });
                         }
-                        return Ok((current, Some(perms)));
+                        return Ok((current, Some(perms), Some(meta.len())));
                     }
-                    Err(not_found) if not_found.kind() == ErrorKind::NotFound => return Ok((current, None)),
+                    Err(not_found) if not_found.kind() == ErrorKind::NotFound => return Ok((current, None, None)),
                     Err(other) => return Err(io_err(&format!("inspect symlink target `{}`", current.display()), &other)),
                 }
             }
@@ -479,12 +507,42 @@ fn create_unique_sibling_temp(parent: &Path, stem: &str, tag: &str, restrict_mod
 
 #[cfg(test)]
 mod tests {
-    use super::safe_cli_path_arg;
+    use super::{AtomicWriteGuard, parse_macos_ls_le_at_d, safe_cli_path_arg};
 
     #[test]
     fn safe_cli_path_arg_guards_leading_dash_paths() {
         assert_eq!(safe_cli_path_arg("-data.curvebook"), "./-data.curvebook");
         assert_eq!(safe_cli_path_arg("data.curvebook"), "data.curvebook");
         assert_eq!(safe_cli_path_arg("/tmp/-data.curvebook"), "/tmp/-data.curvebook");
+    }
+
+    #[test]
+    fn atomic_write_guard_defaults_preserve_os_metadata_off_with_builder() {
+        let default_guard = AtomicWriteGuard::default();
+        assert!(!default_guard.preserve_os_metadata);
+        assert!(default_guard.refuse_readonly);
+        assert!(default_guard.expected_fingerprint.is_none());
+
+        let opted_in = default_guard.with_preserve_os_metadata(true);
+        assert!(opted_in.preserve_os_metadata);
+    }
+
+    #[test]
+    fn parse_macos_ls_le_at_d_extracts_xattrs_and_acls_and_skips_quarantine() {
+        let plain = "-rw-r--r--  1 user  staff  1234 Jan  1 12:00 /path/to/file\n";
+        assert_eq!(parse_macos_ls_le_at_d(plain), (Vec::<&str>::new(), Vec::<&str>::new()));
+
+        let combined = concat!(
+            "-rw-r--r--@ 1 user  staff  1234 Jan  1 12:00 /path/to/file\n",
+            "\tcom.apple.FinderInfo\t  32 \n",
+            "\tcom.apple.metadata:_kMDItemUserTags\t  42 \n",
+            "\tcom.apple.quarantine\t  57 \n",
+            "\tcom.apple.provenance\t  11 \n",
+            " 0: group:everyone deny delete\n",
+            " 1: user:alice allow read,write\n",
+        );
+        let (xattrs, acls) = parse_macos_ls_le_at_d(combined);
+        assert_eq!(xattrs, vec!["com.apple.FinderInfo", "com.apple.metadata:_kMDItemUserTags"]);
+        assert_eq!(acls, vec!["group:everyone deny delete", "user:alice allow read,write"]);
     }
 }

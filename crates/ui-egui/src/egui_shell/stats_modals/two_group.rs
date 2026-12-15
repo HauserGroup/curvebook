@@ -12,8 +12,8 @@ use crate::dialogs_canvas::EditAnalysisParametersState;
 use crate::grid_view::{localize_decimal_str, parse_localized_number_input};
 use crate::i18n::{LocalePreset, normalize_locale, tr};
 use crate::modal_predicates::{
-    ControlEnablement, r1_paired_or_matched_allowed, r2_assume_gaussian_allowed, r2_two_group_lognormal_allowed, r4_two_group_bayes_factor,
-    r4_two_group_graph_differences, r4_two_group_nonparametric_options, r4_two_group_welch_correction,
+    ControlEnablement, r2_assume_gaussian_allowed, r2_two_group_lognormal_allowed, r4_two_group_bayes_factor, r4_two_group_graph_differences,
+    r4_two_group_nonparametric_options, r4_two_group_welch_correction,
 };
 
 use crate::egui_shell::form_ctx::{CheckItem, FormCtx, NumericBounds, NumericFieldSpec, RadioItem, StepperRowSpec, edit_analysis_draft};
@@ -117,7 +117,7 @@ pub(super) fn render_two_group_design(
     let doc = app.document();
     let locale = normalize_locale(&app.locale);
     let assume_en = r2_assume_gaussian_allowed(doc, spec.source_sheet_id.as_ref());
-    let paired_en = r1_paired_or_matched_allowed(doc, spec.source_sheet_id.as_ref());
+    let paired_en = state.predicate_cache.paired_or_matched_allowed(app.mutation_seq(), doc, spec.source_sheet_id.as_ref());
     let mut form = FormCtx::modal(ui, tokens, meta);
 
     form.check_list(

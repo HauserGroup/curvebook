@@ -51,6 +51,22 @@ fn critical_value_is_computed_once_per_distinct_df_and_errors_are_not_cached() {
 }
 
 #[test]
+fn critical_value_memo_max_isf_separates_alpha_levels() {
+    let mut shared = CriticalValueMemo::new();
+    let q_05 = shared.max_isf(0.05, 1, 4, 20.0).unwrap();
+    let q_01 = shared.max_isf(0.01, 1, 4, 20.0).unwrap();
+    assert!(q_01 > q_05 + 0.5, "alpha=0.01 critical value ({q_01}) must exceed alpha=0.05 ({q_05})");
+
+    let mut fresh_05 = CriticalValueMemo::new();
+    let mut fresh_01 = CriticalValueMemo::new();
+    assert_eq!(q_05.to_bits(), fresh_05.max_isf(0.05, 1, 4, 20.0).unwrap().to_bits());
+    assert_eq!(q_01.to_bits(), fresh_01.max_isf(0.01, 1, 4, 20.0).unwrap().to_bits());
+    // Cache hits return bit-identical values for each alpha.
+    assert_eq!(shared.max_isf(0.05, 1, 4, 20.0).unwrap().to_bits(), q_05.to_bits());
+    assert_eq!(shared.max_isf(0.01, 1, 4, 20.0).unwrap().to_bits(), q_01.to_bits());
+}
+
+#[test]
 fn rm_nonsphericity_duncan_exceeds_raw_p_and_matches_studentized_range() -> Result<(), Box<dyn std::error::Error>> {
     // 1a. Independent 2-level slice contrasts (N6-2): each slice spans c = 2 means, so Duncan
     //     protection alpha_2 = alpha coincides with step-down SNK across m_rem slices.

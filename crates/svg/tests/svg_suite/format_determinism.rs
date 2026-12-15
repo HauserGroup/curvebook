@@ -36,7 +36,8 @@ fn build_nonlinear_result(
     res.status = ResultStatus::UpToDate;
     res.scalars = scalars;
     res.fitted_curves =
-        vec![FittedCurveOverlay { data_set_index: 0, equation_id: equation_id.to_owned(), converged: true, ambiguous: false, points: Vec::new() }];
+        vec![FittedCurveOverlay { data_set_index: 0, equation_id: equation_id.to_owned(), converged: true, ambiguous: false, points: Vec::new() }]
+            .into();
     Ok(res)
 }
 

@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use curvebook_chart::{
     ChartScene, FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, StrokePaint,
+    TextAnchor,
 };
 use curvebook_math::SafeClamp;
 use curvebook_palette::{CanvasPreviewFilter, Rgba8};
@@ -23,8 +24,6 @@ use crate::RenderTargetSpec;
 use super::{ClipRectPx, RasterImage, RenderError, RenderOptions, apply_canvas_preview_filter, initial_background_fill, validate_raster_target_dims};
 
 const MITER_LIMIT: f64 = 4.0;
-/// Emitted dashes per stroke batch for hand-dashed polylines (bounds the batch `BezPath`, never the output).
-const MAX_DASHES_PER_BATCH: usize = 65_536;
 const MAX_GLYPH_COORD_PX: f64 = 1.0e6;
 const MAX_CURVE_COORD_PX: f64 = 1.0e6;
 
@@ -179,19 +178,23 @@ fn render_scene_with_affine(
                     if let Some((fp_col, sp_col, center, r_px, width_px)) =
                         match_opaque_filled_stroked_circle(path, *fill, *stroke, view, stroke_scale)
                     {
-                        if !circle_batch.can_append(fp_col, sp_col, effective_clip) {
-                            circle_batch.flush(&mut ctx, &mut active_vello_clip, canvas_clip);
+                        let pad = r_px + 0.5 * width_px + 1.5;
+                        let circle_bounds = ClipRectPx { min_x: center.x - pad, min_y: center.y - pad, max_x: center.x + pad, max_y: center.y + pad };
+                        if circle_bounds.intersects(effective_clip) {
+                            if !circle_batch.can_append(fp_col, sp_col, effective_clip) {
+                                circle_batch.flush(&mut ctx, &mut active_vello_clip, canvas_clip);
+                            }
+                            circle_batch.push(fp_col, sp_col, effective_clip, center, r_px, width_px);
                         }
-                        circle_batch.push(fp_col, sp_col, effective_clip, center, r_px, width_px);
-                    } else {
+                    } else if let Some(bounds_px) = visible_path_bounds_px(path, *fill, *stroke, view, stroke_scale, effective_clip) {
                         circle_batch.flush(&mut ctx, &mut active_vello_clip, canvas_clip);
                         sync_vello_clip(&mut ctx, &mut active_vello_clip, effective_clip, canvas_clip);
-                        draw_path(&mut ctx, path, *fill, *stroke, view, stroke_scale, effective_clip, &mut scratch_bez);
+                        draw_path(&mut ctx, path, *fill, *stroke, view, stroke_scale, effective_clip, bounds_px, &mut scratch_bez);
                     }
                 }
             }
             ScenePrimitive::Text(text) => {
-                if !active_clip.is_empty() {
+                if !active_clip.is_empty() && text_intersects_clip(text, view, active_clip) {
                     circle_batch.flush(&mut ctx, &mut active_vello_clip, canvas_clip);
                     sync_vello_clip(&mut ctx, &mut active_vello_clip, active_clip, canvas_clip);
                     draw_text(&mut ctx, text, view, typography, fallbacks.as_deref_mut());
@@ -199,7 +202,7 @@ fn render_scene_with_affine(
             }
             ScenePrimitive::RasterImage(raster) => {
                 let effective_clip = resolve_effective_clip(active_clip, raster.clip, view);
-                if !effective_clip.is_empty() {
+                if !effective_clip.is_empty() && raster_image_intersects_clip(raster, view, effective_clip) {
                     circle_batch.flush(&mut ctx, &mut active_vello_clip, canvas_clip);
                     sync_vello_clip(&mut ctx, &mut active_vello_clip, effective_clip, canvas_clip);
                     draw_raster_image(&mut ctx, raster, view);
@@ -343,6 +346,256 @@ fn sync_vello_clip(ctx: &mut RenderContext, active: &mut Option<ClipRectPx>, tar
         ctx.set_fill_rule(Fill::NonZero);
         ctx.push_clip_path(&rect_path);
         *active = Some(clip);
+    }
+}
+
+/// Compute the transformed pixel-space control-point AABB of `path` (before stroke expansion).
+///
+/// Returns:
+/// - `Some(Some(bounds))` when the path has finite control points and all 4 mapped corners are finite.
+/// - `Some(None)` when the path has no finite control points at all (empty / safe to skip).
+/// - `None` when mapping a corner overflowed `f64` (caller must conservatively not cull).
+fn path_control_bounds_px(path: &Path2D, view: Affine) -> Option<Option<ClipRectPx>> {
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    let mut include = |x: f64, y: f64| {
+        if x.is_finite() && y.is_finite() {
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        }
+    };
+    for cmd in &path.commands {
+        match *cmd {
+            PathCmd::MoveTo(p) | PathCmd::LineTo(p) => include(p.x, p.y),
+            PathCmd::QuadTo { control, to } => {
+                include(control.x, control.y);
+                include(to.x, to.y);
+            }
+            PathCmd::CubicTo { c1, c2, to } => {
+                include(c1.x, c1.y);
+                include(c2.x, c2.y);
+                include(to.x, to.y);
+            }
+            PathCmd::Close => {}
+        }
+    }
+    if !min_x.is_finite() {
+        return Some(None);
+    }
+    let mut px_min_x = f64::INFINITY;
+    let mut px_min_y = f64::INFINITY;
+    let mut px_max_x = f64::NEG_INFINITY;
+    let mut px_max_y = f64::NEG_INFINITY;
+    for (cx, cy) in [(min_x, min_y), (max_x, min_y), (max_x, max_y), (min_x, max_y)] {
+        let pt = map_pt_affine(view, cx, cy)?;
+        px_min_x = px_min_x.min(pt.x);
+        px_min_y = px_min_y.min(pt.y);
+        px_max_x = px_max_x.max(pt.x);
+        px_max_y = px_max_y.max(pt.y);
+    }
+    Some(Some(ClipRectPx { min_x: px_min_x, min_y: px_min_y, max_x: px_max_x, max_y: px_max_y }))
+}
+
+fn path_stroke_margin_px(stroke: Option<StrokePaint>, stroke_scale: f64) -> f64 {
+    match stroke {
+        Some(sp) if sp.color.a > 0 && sp.width_pt.is_finite() && sp.width_pt > 0.0 => {
+            let w = (sp.width_pt * stroke_scale).max(1.0);
+            if sp.join == LineJoin::Miter { (MITER_LIMIT * 0.5 * w).max(w) + 2.0 } else { w + 2.0 }
+        }
+        _ => 1.5,
+    }
+}
+
+/// Return `Some(raw_bounds_opt)` if `path` has visible paint and its expanded control-point hull
+/// intersects `clip` (or cannot be bounded finitely); return `None` when the path can be culled.
+pub(super) fn visible_path_bounds_px(
+    path: &Path2D,
+    fill: Option<FillPaint>,
+    stroke: Option<StrokePaint>,
+    view: Affine,
+    stroke_scale: f64,
+    clip: ClipRectPx,
+) -> Option<Option<ClipRectPx>> {
+    let needs_fill = fill.is_some_and(|f| f.color.a > 0);
+    let needs_stroke = stroke.is_some_and(|s| s.color.a > 0 && s.width_pt.is_finite() && s.width_pt > 0.0);
+    if !needs_fill && !needs_stroke {
+        return None;
+    }
+    match path_control_bounds_px(path, view) {
+        Some(Some(raw)) => {
+            let expanded = raw.expand(path_stroke_margin_px(stroke, stroke_scale));
+            expanded.intersects(clip).then_some(Some(raw))
+        }
+        Some(None) => None,
+        None => Some(None),
+    }
+}
+
+/// Conservative axis-aligned visibility check for a [`PositionedText`] primitive against `clip`.
+pub(super) fn text_intersects_clip(text: &PositionedText, view: Affine, clip: ClipRectPx) -> bool {
+    if !text.font_size_pt.is_finite() || text.font_size_pt <= 0.0 || !text.anchor_pt.x.is_finite() || !text.anchor_pt.y.is_finite() {
+        return false;
+    }
+    let mut line_count: usize = 1;
+    let mut cur_line_chars: usize = 0;
+    let mut max_line_chars: usize = 0;
+    for span in &text.rich.spans {
+        for ch in span.text.chars() {
+            if ch == '\n' {
+                max_line_chars = max_line_chars.max(cur_line_chars);
+                cur_line_chars = 0;
+                line_count += 1;
+            } else {
+                cur_line_chars += 1;
+            }
+        }
+    }
+    max_line_chars = max_line_chars.max(cur_line_chars);
+    if max_line_chars == 0 {
+        return false;
+    }
+
+    let fs = text.font_size_pt;
+    #[allow(clippy::cast_precision_loss)]
+    let max_width = (max_line_chars as f64) * fs * 1.6 + 2.0 * fs;
+    let (x0, x1) = match text.anchor {
+        TextAnchor::Start => (-fs, max_width),
+        TextAnchor::Middle => (-0.5 * max_width, 0.5 * max_width),
+        TextAnchor::End => (-max_width, fs),
+    };
+    let line_step = fs * RICH_TEXT_LINE_HEIGHT_MULT;
+    #[allow(clippy::cast_precision_loss)]
+    let y0 = -2.0 * fs;
+    #[allow(clippy::cast_precision_loss)]
+    let y1 = ((line_count - 1) as f64) * line_step + 1.5 * fs;
+
+    let angle_deg = if text.rotation_deg.is_finite() { text.rotation_deg } else { 0.0 };
+    let (sin_a, cos_a) = angle_deg.to_radians().sin_cos();
+
+    let mut px_min_x = f64::INFINITY;
+    let mut px_min_y = f64::INFINITY;
+    let mut px_max_x = f64::NEG_INFINITY;
+    let mut px_max_y = f64::NEG_INFINITY;
+    for (lx, ly) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] {
+        let wx = text.anchor_pt.x + lx * cos_a - ly * sin_a;
+        let wy = text.anchor_pt.y + lx * sin_a + ly * cos_a;
+        let Some(pt) = map_pt_affine(view, wx, wy) else {
+            return true;
+        };
+        px_min_x = px_min_x.min(pt.x);
+        px_min_y = px_min_y.min(pt.y);
+        px_max_x = px_max_x.max(pt.x);
+        px_max_y = px_max_y.max(pt.y);
+    }
+    let bounds = ClipRectPx { min_x: px_min_x, min_y: px_min_y, max_x: px_max_x, max_y: px_max_y }.expand(2.0);
+    bounds.intersects(clip)
+}
+
+fn raster_image_intersects_clip(prim: &SceneRasterImage, view: Affine, clip: ClipRectPx) -> bool {
+    let b = prim.bounds_pt;
+    if !b.x.is_finite()
+        || !b.y.is_finite()
+        || !b.width.is_finite()
+        || !b.height.is_finite()
+        || b.width <= 0.0
+        || b.height <= 0.0
+        || !prim.rotation_deg.is_finite()
+    {
+        return false;
+    }
+    let cx = b.x + 0.5 * b.width;
+    let cy = b.y + 0.5 * b.height;
+    let (sin_a, cos_a) = prim.rotation_deg.to_radians().sin_cos();
+    let hw = 0.5 * b.width;
+    let hh = 0.5 * b.height;
+    let mut px_min_x = f64::INFINITY;
+    let mut px_min_y = f64::INFINITY;
+    let mut px_max_x = f64::NEG_INFINITY;
+    let mut px_max_y = f64::NEG_INFINITY;
+    for (dx, dy) in [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)] {
+        let wx = cx + dx * cos_a - dy * sin_a;
+        let wy = cy + dx * sin_a + dy * cos_a;
+        let Some(pt) = map_pt_affine(view, wx, wy) else {
+            return true;
+        };
+        px_min_x = px_min_x.min(pt.x);
+        px_min_y = px_min_y.min(pt.y);
+        px_max_x = px_max_x.max(pt.x);
+        px_max_y = px_max_y.max(pt.y);
+    }
+    ClipRectPx { min_x: px_min_x, min_y: px_min_y, max_x: px_max_x, max_y: px_max_y }.expand(2.0).intersects(clip)
+}
+
+/// Clip an open straight-segment polyline against `clip` before building a `BezPath`, skipping
+/// off-clip segments in O(1) per segment while preserving continuous subpaths and joins inside `clip`.
+pub(super) fn fill_clipped_polyline_px_into(path: &Path2D, view: Affine, clip: ClipRectPx, bez: &mut BezPath) {
+    bez.truncate(0);
+    let mut prev_pt: Option<PointPx> = None;
+    let mut pen_at: Option<PointPx> = None;
+
+    for cmd in &path.commands {
+        match *cmd {
+            PathCmd::MoveTo(p) => {
+                if let Some(pt) = map_pt_affine(view, p.x, p.y) {
+                    prev_pt = Some(PointPx::new(pt.x, pt.y));
+                    pen_at = None;
+                }
+            }
+            PathCmd::LineTo(p) => {
+                if let Some(pt) = map_pt_affine(view, p.x, p.y) {
+                    let b = PointPx::new(pt.x, pt.y);
+                    if let Some(a) = prev_pt
+                        && ((b.x - a.x).abs() > 1e-9 || (b.y - a.y).abs() > 1e-9)
+                    {
+                        // Fast trivial reject: both endpoints on the same side outside `clip`.
+                        if (a.x < clip.min_x && b.x < clip.min_x)
+                            || (a.x > clip.max_x && b.x > clip.max_x)
+                            || (a.y < clip.min_y && b.y < clip.min_y)
+                            || (a.y > clip.max_y && b.y > clip.max_y)
+                        {
+                            pen_at = None;
+                        } else if a.x >= clip.min_x
+                            && a.x <= clip.max_x
+                            && a.y >= clip.min_y
+                            && a.y <= clip.max_y
+                            && b.x >= clip.min_x
+                            && b.x <= clip.max_x
+                            && b.y >= clip.min_y
+                            && b.y <= clip.max_y
+                        {
+                            // Fast trivial accept: both endpoints inside `clip`.
+                            let need_move = !matches!(pen_at, Some(cur) if (cur.x - a.x).abs() <= 1e-9 && (cur.y - a.y).abs() <= 1e-9);
+                            if need_move {
+                                bez.move_to(Point::new(a.x, a.y));
+                            }
+                            bez.line_to(Point::new(b.x, b.y));
+                            pen_at = Some(b);
+                        } else if let Some(clipped) = clip_segment_to_rect(a, b, clip) {
+                            let need_move = clipped.entered
+                                || !matches!(
+                                    pen_at,
+                                    Some(cur) if (cur.x - clipped.start.x).abs() <= 1e-9 && (cur.y - clipped.start.y).abs() <= 1e-9
+                                );
+                            if need_move {
+                                bez.move_to(Point::new(clipped.start.x, clipped.start.y));
+                            }
+                            bez.line_to(Point::new(clipped.end.x, clipped.end.y));
+                            pen_at = if clipped.exited { None } else { Some(clipped.end) };
+                        } else {
+                            pen_at = None;
+                        }
+                    }
+                    prev_pt = Some(b);
+                }
+            }
+            PathCmd::Close | PathCmd::QuadTo { .. } | PathCmd::CubicTo { .. } => {
+                pen_at = None;
+            }
+        }
     }
 }
 
@@ -493,11 +746,9 @@ fn snap_orthogonal_points(pts: &mut [Point], closed: bool, snapped_w: f64, cap: 
 /// If `path` consists solely of horizontal and vertical straight segments in pixel space,
 /// populate `out` with a pixel-snapped `BezPath` using `snapped_w` and `cap` (`F2.10`).
 fn try_snap_orthogonal_bezpath_into(path: &Path2D, view: Affine, snapped_w: f64, cap: LineCap, out: &mut BezPath) -> bool {
-    if path_has_curves(path) {
-        return false;
-    }
     let mut subpaths: Vec<(Vec<Point>, bool)> = Vec::new();
     let mut cur: Vec<Point> = Vec::new();
+    let mut saw_any_segment = false;
     for cmd in &path.commands {
         match *cmd {
             PathCmd::MoveTo(p) => {
@@ -509,10 +760,32 @@ fn try_snap_orthogonal_bezpath_into(path: &Path2D, view: Affine, snapped_w: f64,
             }
             PathCmd::LineTo(p) => {
                 let Some(pt) = map_pt_affine(view, p.x, p.y) else { return false };
+                if let Some(&prev) = cur.last() {
+                    let dx = (pt.x - prev.x).abs();
+                    let dy = (pt.y - prev.y).abs();
+                    if dx > 1e-9 && dy > 1e-9 {
+                        return false;
+                    }
+                    if dx > 1e-9 || dy > 1e-9 {
+                        saw_any_segment = true;
+                    }
+                }
                 cur.push(pt);
             }
             PathCmd::Close => {
                 if !cur.is_empty() {
+                    if let (Some(&first), Some(&last)) = (cur.first(), cur.last())
+                        && cur.len() >= 2
+                    {
+                        let dx = (first.x - last.x).abs();
+                        let dy = (first.y - last.y).abs();
+                        if dx > 1e-9 && dy > 1e-9 {
+                            return false;
+                        }
+                        if dx > 1e-9 || dy > 1e-9 {
+                            saw_any_segment = true;
+                        }
+                    }
                     subpaths.push((std::mem::take(&mut cur), true));
                 }
             }
@@ -522,30 +795,7 @@ fn try_snap_orthogonal_bezpath_into(path: &Path2D, view: Affine, snapped_w: f64,
     if !cur.is_empty() {
         subpaths.push((cur, false));
     }
-    if subpaths.is_empty() {
-        return false;
-    }
-
-    let mut saw_any_segment = false;
-    for (pts, closed) in &subpaths {
-        if pts.len() < 2 {
-            continue;
-        }
-        let seg_count = if *closed { pts.len() } else { pts.len() - 1 };
-        for i in 0..seg_count {
-            let (Some(&a), Some(&b)) = (pts.get(i), pts.get((i + 1) % pts.len())) else { continue };
-            let dx = (b.x - a.x).abs();
-            let dy = (b.y - a.y).abs();
-            if dx <= 1e-9 && dy <= 1e-9 {
-                continue;
-            }
-            if dx > 1e-9 && dy > 1e-9 {
-                return false;
-            }
-            saw_any_segment = true;
-        }
-    }
-    if !saw_any_segment {
+    if subpaths.is_empty() || !saw_any_segment {
         return false;
     }
 
@@ -567,6 +817,10 @@ fn try_snap_orthogonal_bezpath_into(path: &Path2D, view: Affine, snapped_w: f64,
 
 fn path_has_curves(path: &Path2D) -> bool {
     path.commands.iter().any(|cmd| matches!(cmd, PathCmd::QuadTo { .. } | PathCmd::CubicTo { .. }))
+}
+
+fn path_has_close(path: &Path2D) -> bool {
+    path.commands.iter().any(|cmd| matches!(cmd, PathCmd::Close))
 }
 
 fn map_cap(cap: LineCap) -> Cap {
@@ -955,6 +1209,7 @@ fn draw_path(
     view: Affine,
     stroke_scale: f64,
     clip: ClipRectPx,
+    raw_bounds_px: Option<ClipRectPx>,
     scratch_bez: &mut BezPath,
 ) {
     let needs_fill = fill.is_some_and(|f| f.color.a > 0);
@@ -965,15 +1220,46 @@ fn draw_path(
 
     ctx.set_transform(Affine::IDENTITY);
 
-    let snapped_w_opt = stroke.and_then(|sp| {
-        if sp.color.a == 0 || !sp.width_pt.is_finite() || sp.width_pt <= 0.0 || !sp.dash.dash_multipliers().is_empty() {
-            return None;
+    // For long open stroke-only solid polylines that extend outside the expanded clip rect,
+    // clip the point run analytically before building `BezPath` so off-clip segments never reach
+    // `vello_cpu` stroke expansion.
+    let mut clipped_long_polyline = false;
+    if !needs_fill
+        && let Some(sp) = stroke
+        && sp.color.a > 0
+        && sp.width_pt.is_finite()
+        && sp.width_pt > 0.0
+        && sp.dash.dash_multipliers().is_empty()
+        && path.commands.len() >= 16
+        && !path_has_curves(path)
+        && !path_has_close(path)
+    {
+        let width_px = (sp.width_pt * stroke_scale).max(0.5);
+        let margin = (MITER_LIMIT * 0.5 * width_px).max(width_px) + 2.0;
+        let expanded_clip = clip.expand(margin);
+        let fully_inside = raw_bounds_px.is_some_and(|b| expanded_clip.contains_rect(b));
+        if !fully_inside {
+            fill_clipped_polyline_px_into(path, view, expanded_clip, scratch_bez);
+            if scratch_bez.is_empty() {
+                return;
+            }
+            clipped_long_polyline = true;
         }
-        let snapped_w = snap_ortho_stroke_width_px((sp.width_pt * stroke_scale).max(0.5));
-        try_snap_orthogonal_bezpath_into(path, view, snapped_w, sp.cap, scratch_bez).then_some(snapped_w)
-    });
+    }
 
-    let has_bez = if snapped_w_opt.is_some() {
+    let snapped_w_opt = if clipped_long_polyline {
+        None
+    } else {
+        stroke.and_then(|sp| {
+            if sp.color.a == 0 || !sp.width_pt.is_finite() || sp.width_pt <= 0.0 || !sp.dash.dash_multipliers().is_empty() {
+                return None;
+            }
+            let snapped_w = snap_ortho_stroke_width_px((sp.width_pt * stroke_scale).max(0.5));
+            try_snap_orthogonal_bezpath_into(path, view, snapped_w, sp.cap, scratch_bez).then_some(snapped_w)
+        })
+    };
+
+    let has_bez = if clipped_long_polyline || snapped_w_opt.is_some() {
         true
     } else if needs_fill || stroke.is_some_and(|s| s.dash.dash_multipliers().is_empty() || path_has_curves(path)) {
         fill_bezpath_px_into(path, view, scratch_bez);
@@ -1186,340 +1472,9 @@ fn draw_raster_image(ctx: &mut RenderContext, prim: &SceneRasterImage, view: Aff
     ctx.reset_transform();
 }
 
-#[derive(Clone, Copy)]
-enum ClipEdge {
-    Left,
-    Right,
-    Top,
-    Bottom,
-}
+#[path = "vello_clip_dash.rs"]
+mod vello_clip_dash;
 
-#[derive(Clone, Copy)]
-struct ClippedSegment {
-    start: PointPx,
-    end: PointPx,
-    entered: bool,
-    exited: bool,
-    skip_start: f64,
-    skip_end: f64,
-}
-
-fn point_on_clip_edge(a: PointPx, dx: f64, dy: f64, edge: ClipEdge, rect: ClipRectPx) -> PointPx {
-    match edge {
-        ClipEdge::Left => {
-            let t = (rect.min_x - a.x) / dx;
-            PointPx::new(rect.min_x, (a.y + t * dy).clamp_or_lo(rect.min_y, rect.max_y))
-        }
-        ClipEdge::Right => {
-            let t = (rect.max_x - a.x) / dx;
-            PointPx::new(rect.max_x, (a.y + t * dy).clamp_or_lo(rect.min_y, rect.max_y))
-        }
-        ClipEdge::Top => {
-            let t = (rect.min_y - a.y) / dy;
-            PointPx::new((a.x + t * dx).clamp_or_lo(rect.min_x, rect.max_x), rect.min_y)
-        }
-        ClipEdge::Bottom => {
-            let t = (rect.max_y - a.y) / dy;
-            PointPx::new((a.x + t * dx).clamp_or_lo(rect.min_x, rect.max_x), rect.max_y)
-        }
-    }
-}
-
-fn clip_axis_aligned_1d(a0: f64, b0: f64, lo: f64, hi: f64) -> Option<(f64, f64, bool, bool)> {
-    if a0 < b0 {
-        let c0 = a0.max(lo);
-        let c1 = b0.min(hi);
-        if c1 - c0 <= 1e-6 {
-            return None;
-        }
-        Some((c0, c1, c0 > a0, c1 < b0))
-    } else if a0 > b0 {
-        let c0 = a0.min(hi);
-        let c1 = b0.max(lo);
-        if c0 - c1 <= 1e-6 {
-            return None;
-        }
-        Some((c0, c1, c0 < a0, c1 > b0))
-    } else {
-        None
-    }
-}
-
-/// Clip segment `(a, b)` against `rect` cleanly even at extreme coordinate magnitudes.
-fn clip_segment_to_rect(a: PointPx, b: PointPx, rect: ClipRectPx) -> Option<ClippedSegment> {
-    if rect.is_empty() || !a.is_finite() || !b.is_finite() {
-        return None;
-    }
-    let dx = b.x - a.x;
-    let dy = b.y - a.y;
-    if !dx.is_finite() || !dy.is_finite() {
-        return None;
-    }
-    if dy == 0.0 {
-        if a.y < rect.min_y || a.y > rect.max_y {
-            return None;
-        }
-        let (x0, x1, entered, exited) = clip_axis_aligned_1d(a.x, b.x, rect.min_x, rect.max_x)?;
-        return Some(ClippedSegment {
-            start: PointPx::new(x0, a.y),
-            end: PointPx::new(x1, a.y),
-            entered,
-            exited,
-            skip_start: (x0 - a.x).abs(),
-            skip_end: (b.x - x1).abs(),
-        });
-    }
-    if dx == 0.0 {
-        if a.x < rect.min_x || a.x > rect.max_x {
-            return None;
-        }
-        let (y0, y1, entered, exited) = clip_axis_aligned_1d(a.y, b.y, rect.min_y, rect.max_y)?;
-        return Some(ClippedSegment {
-            start: PointPx::new(a.x, y0),
-            end: PointPx::new(a.x, y1),
-            entered,
-            exited,
-            skip_start: (y0 - a.y).abs(),
-            skip_end: (b.y - y1).abs(),
-        });
-    }
-
-    let checks = [
-        (-dx, a.x - rect.min_x, ClipEdge::Left),
-        (dx, rect.max_x - a.x, ClipEdge::Right),
-        (-dy, a.y - rect.min_y, ClipEdge::Top),
-        (dy, rect.max_y - a.y, ClipEdge::Bottom),
-    ];
-    let mut t0 = 0.0f64;
-    let mut t1 = 1.0f64;
-    let mut enter_edge: Option<ClipEdge> = None;
-    let mut exit_edge: Option<ClipEdge> = None;
-
-    for (p, q, edge) in checks {
-        let r = q / p;
-        if !r.is_finite() {
-            return None;
-        }
-        if p < 0.0 {
-            if r > t0 {
-                t0 = r;
-                enter_edge = Some(edge);
-            }
-        } else if r < t1 {
-            t1 = r;
-            exit_edge = Some(edge);
-        }
-    }
-
-    if t0 - t1 > 1e-12 || t1 < 0.0 || t0 > 1.0 {
-        return None;
-    }
-
-    let start = match enter_edge {
-        Some(edge) => point_on_clip_edge(a, dx, dy, edge, rect),
-        None => a,
-    };
-    let end = match exit_edge {
-        Some(edge) => point_on_clip_edge(a, dx, dy, edge, rect),
-        None => b,
-    };
-    if (end.x - start.x).hypot(end.y - start.y) <= 1e-6 {
-        return None;
-    }
-
-    Some(ClippedSegment {
-        start,
-        end,
-        entered: enter_edge.is_some(),
-        exited: exit_edge.is_some(),
-        skip_start: (start.x - a.x).hypot(start.y - a.y),
-        skip_end: (b.x - end.x).hypot(b.y - end.y),
-    })
-}
-
-/// Advance dash phase analytically modulo `period` without stepping individual dashes.
-pub(super) fn advance_dash_state(pattern: &[f64], period: f64, pat_idx: &mut usize, pat_rem: &mut f64, advance_len: f64) {
-    if period <= 0.0 || !period.is_finite() || !advance_len.is_finite() || advance_len <= 0.0 || pattern.is_empty() {
-        return;
-    }
-    let mut cur_phase = 0.0f64;
-    for (i, &seg) in pattern.iter().enumerate() {
-        match i.cmp(pat_idx) {
-            std::cmp::Ordering::Less => cur_phase += seg,
-            std::cmp::Ordering::Equal => {
-                cur_phase += (seg - *pat_rem).max(0.0);
-                break;
-            }
-            std::cmp::Ordering::Greater => break,
-        }
-    }
-    let mut phase = (cur_phase + (advance_len % period)) % period;
-    if !phase.is_finite() || phase < 0.0 || phase >= period {
-        phase = 0.0;
-    }
-    for (i, &seg) in pattern.iter().enumerate() {
-        if phase < seg - 1e-9 {
-            *pat_idx = i;
-            *pat_rem = (seg - phase).max(0.0);
-            return;
-        }
-        phase = (phase - seg).max(0.0);
-    }
-    *pat_idx = 0;
-    *pat_rem = pattern.first().copied().unwrap_or(0.25);
-}
-
-/// Dash the straight polyline `path` by hand, clipped to `clip`, and hand the dashes to `emit`
-/// in batches of at most [`MAX_DASHES_PER_BATCH`]. Every visible dash is emitted (CB-1132).
-fn build_clipped_dashed_polyline(path: &Path2D, view: Affine, width_px: f64, mults: &[f64], clip: ClipRectPx, emit: &mut dyn FnMut(&BezPath)) {
-    let pattern: Vec<f64> = mults.iter().map(|&m| (m * width_px).max(0.25)).collect();
-    let period: f64 = pattern.iter().copied().sum();
-    if pattern.is_empty() || !period.is_finite() || period <= 0.0 {
-        return;
-    }
-
-    let mut out = DashBatch { path: BezPath::new(), dashes: 0, emit };
-    let mut subpaths: Vec<(Vec<PointPx>, bool)> = Vec::new();
-    let mut current: Vec<PointPx> = Vec::new();
-
-    for cmd in &path.commands {
-        match *cmd {
-            PathCmd::MoveTo(p) => {
-                if current.len() >= 2 {
-                    subpaths.push((std::mem::take(&mut current), false));
-                } else {
-                    current.clear();
-                }
-                if let Some(pt) = map_pt_affine(view, p.x, p.y) {
-                    current.push(PointPx::new(pt.x, pt.y));
-                }
-            }
-            PathCmd::LineTo(p) => {
-                if let Some(pt) = map_pt_affine(view, p.x, p.y) {
-                    current.push(PointPx::new(pt.x, pt.y));
-                }
-            }
-            PathCmd::Close => {
-                if current.len() >= 2 {
-                    subpaths.push((std::mem::take(&mut current), true));
-                } else {
-                    current.clear();
-                }
-            }
-            PathCmd::QuadTo { .. } | PathCmd::CubicTo { .. } => {}
-        }
-    }
-    if current.len() >= 2 {
-        subpaths.push((current, false));
-    }
-
-    let mut dash_pts: Vec<PointPx> = Vec::new();
-
-    for (points, closed) in subpaths {
-        let mut pat_idx = 0usize;
-        let mut pat_rem = pattern.first().copied().unwrap_or(width_px);
-        dash_pts.clear();
-        let seg_count = if closed { points.len() } else { points.len().saturating_sub(1) };
-
-        for i in 0..seg_count {
-            let Some(&a) = points.get(i) else {
-                continue;
-            };
-            let Some(&b) = points.get((i + 1) % points.len()) else {
-                continue;
-            };
-            let seg_len = (b.x - a.x).hypot(b.y - a.y);
-            if !seg_len.is_finite() || seg_len <= 1e-9 {
-                continue;
-            }
-            let Some(clipped) = clip_segment_to_rect(a, b, clip) else {
-                flush_dash_pts(&mut dash_pts, &mut out);
-                advance_dash_state(&pattern, period, &mut pat_idx, &mut pat_rem, seg_len);
-                continue;
-            };
-            let vdx = clipped.end.x - clipped.start.x;
-            let vdy = clipped.end.y - clipped.start.y;
-            let vis_len = vdx.hypot(vdy);
-            if !vis_len.is_finite() || vis_len <= 1e-9 {
-                flush_dash_pts(&mut dash_pts, &mut out);
-                advance_dash_state(&pattern, period, &mut pat_idx, &mut pat_rem, seg_len);
-                continue;
-            }
-            let dir_x = vdx / vis_len;
-            let dir_y = vdy / vis_len;
-
-            if clipped.entered {
-                flush_dash_pts(&mut dash_pts, &mut out);
-                advance_dash_state(&pattern, period, &mut pat_idx, &mut pat_rem, clipped.skip_start);
-            }
-
-            let mut u = 0.0f64;
-            while u < vis_len - 1e-9 {
-                let take = (vis_len - u).min(pat_rem);
-                let next_u = u + take;
-                if next_u <= u {
-                    break;
-                }
-                let p_start = PointPx::new(clipped.start.x + dir_x * u, clipped.start.y + dir_y * u);
-                let p_end = PointPx::new(clipped.start.x + dir_x * next_u, clipped.start.y + dir_y * next_u);
-                if pat_idx.is_multiple_of(2) {
-                    if dash_pts.is_empty() {
-                        dash_pts.push(p_start);
-                    }
-                    dash_pts.push(p_end);
-                }
-                u = next_u;
-                pat_rem -= take;
-                if pat_rem <= 1e-9 {
-                    if pat_idx.is_multiple_of(2) {
-                        flush_dash_pts(&mut dash_pts, &mut out);
-                    }
-                    pat_idx = (pat_idx + 1) % pattern.len();
-                    pat_rem = pattern.get(pat_idx).copied().unwrap_or(width_px);
-                }
-            }
-
-            if clipped.exited {
-                flush_dash_pts(&mut dash_pts, &mut out);
-                advance_dash_state(&pattern, period, &mut pat_idx, &mut pat_rem, clipped.skip_end);
-            }
-        }
-
-        flush_dash_pts(&mut dash_pts, &mut out);
-    }
-
-    out.finish();
-}
-
-/// Dashes collected for one stroke call; counts emitted dashes ("on" runs), not per-vertex pieces.
-struct DashBatch<'a> {
-    path: BezPath,
-    dashes: usize,
-    emit: &'a mut dyn FnMut(&BezPath),
-}
-
-impl DashBatch<'_> {
-    fn finish(&mut self) {
-        if !self.path.is_empty() {
-            (self.emit)(&self.path);
-        }
-        self.path.truncate(0);
-        self.dashes = 0;
-    }
-}
-
-fn flush_dash_pts(dash_pts: &mut Vec<PointPx>, out: &mut DashBatch<'_>) {
-    if let Some(&first) = dash_pts.first()
-        && dash_pts.len() >= 2
-    {
-        out.path.move_to(Point::new(first.x, first.y));
-        for &pt in dash_pts.iter().skip(1) {
-            out.path.line_to(Point::new(pt.x, pt.y));
-        }
-        out.dashes += 1;
-        if out.dashes >= MAX_DASHES_PER_BATCH {
-            out.finish();
-        }
-    }
-    dash_pts.clear();
-}
+#[cfg(test)]
+pub(super) use vello_clip_dash::advance_dash_state;
+use vello_clip_dash::{build_clipped_dashed_polyline, clip_segment_to_rect};

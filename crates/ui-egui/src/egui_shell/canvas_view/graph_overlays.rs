@@ -24,7 +24,7 @@ use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiInten
 use crate::inspect::ZLayer;
 
 use super::context_menus::render_graph_context_menu;
-use super::embedded_objects::render_graph_embedded_objects;
+use super::embedded_objects::{GraphEmbeddedTarget, render_graph_embedded_objects};
 use super::spatial_hover::{
     PlottedPointSpatialIndex, detect_colorbar_region, format_canvas_point_xy, hit_test_point_indexed, hover_row_title, parse_scene_tick_number,
     rect_pt_contains, resolve_graph_canvas_double_click, resolve_graph_canvas_text_double_click, sample_colorbar_readout, update_canvas_hover_dwell,
@@ -83,7 +83,11 @@ pub(super) fn render_graph_hud_overlays(
         is_secondary_split: ctx_in.is_secondary_split,
         preserve_inline_text_session: ctx_in.preserve_inline_text_session,
     };
-    let (ann_claimed_click, ann_opened_ctx_menu) = render_graph_embedded_objects(ui, &canvas_ov, gs, scene, state, meta, intents);
+    let cached_scene_entry = super::async_raster::resolve_cached_scene_entry(ui.ctx(), app, &gs.id);
+    let equation_hit_bounds: &[Option<RectPt>] = cached_scene_entry.as_ref().map_or(&[], |entry| entry.equation_hit_bounds.as_slice());
+
+    let (ann_claimed_click, ann_opened_ctx_menu) =
+        render_graph_embedded_objects(ui, &canvas_ov, GraphEmbeddedTarget { gs, scene, equation_hit_bounds }, state, meta, intents);
     if ctx_in.enabled && !ann_claimed_click && canvas_resp.clicked() {
         state.selected_graph_annotation = None;
     }
@@ -96,14 +100,30 @@ pub(super) fn render_graph_hud_overlays(
         state.graph_context_menu = Some((gs.id.clone(), None, anchor, [sc_pt.x.clamp_or_lo(4.0, max_x), sc_pt.y.clamp_or_lo(4.0, max_y)]));
     }
 
-    // 1. Highlight any active brushed points (`UiApp::brushed_points`)
+    // 1. Highlight any active brushed points (`UiApp::brushed_points`) via cached O(1) cell index (`CB-1205`)
     if !app.brushed_points.is_empty() {
-        let brushed_set: HashSet<&curvebook_doc::SourceCellId> = app.brushed_points.iter().collect();
-        for pt in &scene.plotted_points {
-            if brushed_set.contains(&pt.source_cell) {
-                let center = scene_to_screen(pt.center_pt);
-                let r = ((pt.radius_pt as f32) * sx + 4.0).clamp_or_lo(6.0, 16.0);
-                painter.circle_stroke(center, r, Stroke::new(2.0, tokens.focus_ring));
+        if let Some(entry) = cached_scene_entry.as_ref()
+            && !entry.cell_point_map.is_empty()
+        {
+            for brushed_cell in &app.brushed_points {
+                if let Some(indices) = entry.cell_point_map.get(brushed_cell) {
+                    for &pt_idx in indices {
+                        if let Some(pt) = scene.plotted_points.get(pt_idx) {
+                            let center = scene_to_screen(pt.center_pt);
+                            let r = ((pt.radius_pt as f32) * sx + 4.0).clamp_or_lo(6.0, 16.0);
+                            painter.circle_stroke(center, r, Stroke::new(2.0, tokens.focus_ring));
+                        }
+                    }
+                }
+            }
+        } else {
+            let brushed_set: HashSet<&curvebook_doc::SourceCellId> = app.brushed_points.iter().collect();
+            for pt in &scene.plotted_points {
+                if brushed_set.contains(&pt.source_cell) {
+                    let center = scene_to_screen(pt.center_pt);
+                    let r = ((pt.radius_pt as f32) * sx + 4.0).clamp_or_lo(6.0, 16.0);
+                    painter.circle_stroke(center, r, Stroke::new(2.0, tokens.focus_ring));
+                }
             }
         }
     }
@@ -118,7 +138,11 @@ pub(super) fn render_graph_hud_overlays(
                 || i.pointer.is_decidedly_dragging()
         });
     let pointer_pos = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos())).filter(|p| paper_rect.contains(*p));
-    let colorbar_opt = detect_colorbar_region(scene, &app.locale_preset);
+    let colorbar_opt = if pointer_pos.is_some() {
+        cached_scene_entry.as_ref().map(|entry| entry.colorbar_region.clone()).unwrap_or_else(|| detect_colorbar_region(scene, &app.locale_preset))
+    } else {
+        None
+    };
 
     let mut dwell_target: Option<(SheetId, Option<usize>)> = None;
     let mut floating_tip: Option<(Pos2, String, String)> = None;
@@ -249,7 +273,7 @@ pub(super) fn render_graph_hud_overlays(
     }
 
     // 5. Live TeX Curve/Fit Equations via `curvebook-text` layout helpers
-    let eq_rects = render_live_tex_equations(ui, &ov, (sx, sy), state, meta);
+    let eq_rects = render_live_tex_equations(ui, &ov, (sx, sy), equation_hit_bounds, state, meta);
     report.tex_equation_rects_pt = eq_rects;
 
     render_graph_context_menu(ui, &canvas_ov, gs, state, meta, intents);
@@ -473,6 +497,7 @@ fn render_live_tex_equations(
     ui: &mut egui::Ui,
     ov: &GraphOverlayCtx<'_>,
     scale_xy: (f32, f32),
+    equation_hit_bounds: &[Option<RectPt>],
     state: &mut CanvasViewEguiState,
     meta: &mut FrameInspectMeta,
 ) -> Vec<Rect> {
@@ -481,7 +506,7 @@ fn render_live_tex_equations(
     let mut rects = Vec::new();
     let mut eq_idx = 0usize;
 
-    for ann in &gs.spec.annotations {
+    for (ann_idx, ann) in gs.spec.annotations.iter().enumerate() {
         let GraphAnnotation::ModelEquation { result_sheet_id, data_set_index, mode, bounds_pt, font_size_pt, bordered } = ann else {
             continue;
         };
@@ -491,7 +516,11 @@ fn render_live_tex_equations(
         if tex.trim().is_empty() {
             continue;
         }
-        let eff_bounds = resolve_model_equation_hit_bounds(scene, *bounds_pt, *font_size_pt, *bordered).unwrap_or_else(|| RectPt::from(*bounds_pt));
+        let eff_bounds = equation_hit_bounds
+            .get(ann_idx)
+            .copied()
+            .unwrap_or_else(|| resolve_model_equation_hit_bounds(scene, *bounds_pt, *font_size_pt, *bordered))
+            .unwrap_or_else(|| RectPt::from(*bounds_pt));
         let box_rect = Rect::from_min_size(
             pos2(paper_rect.left() + (eff_bounds.x as f32) * sx, paper_rect.top() + (eff_bounds.y as f32) * sy),
             vec2((eff_bounds.width as f32 * sx).max(16.0), (eff_bounds.height as f32 * sy).max(12.0)),

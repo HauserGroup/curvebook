@@ -43,6 +43,7 @@ use crate::diagnostics::ProfileStep;
 use crate::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
 use crate::library::ParametricModel;
 use crate::solver::datasets::fit_single_or_shared;
+use crate::solver::irls::poisson_deviance;
 use crate::solver::layout::{
     ObsRecord, ParamBinding, ParameterLayout, SolverEvalCtx, build_observations_with_source, check_fit_abort, is_cancelled, obs_replicate_count,
     obs_ss_within, project_theta, uses_replicate_summary_moments,
@@ -932,17 +933,80 @@ fn compute_contrast_profile_ci(eval: SolverEvalCtx<'_>, req: &ContrastProfileReq
         ss_min * (1.0 + f_crit / (df as f64))
     };
 
+    // Block-separable restriction (`CB-1236`): when there are no shared free slots and no
+    // relational constraints, the objective decomposes as `Σ_d obj_d(θ_d)` and `θ_b - θ_a = δ`
+    // couples only curves `ds_a` and `ds_b`. Holding all other curves' slots fixed at `theta_hat`
+    // and evaluating only observations from `{ds_a, ds_b}` plus the precomputed constant
+    // `Σ_{d ∉ {ds_a, ds_b}} obj_d(theta_hat)` is mathematically exact.
+    struct CoupledSubproblem {
+        obs: Vec<ObsRecord>,
+        extra_fixed: Vec<usize>,
+        other_obj_const: f64,
+    }
+    let coupled: Option<CoupledSubproblem> = if !eval.layout.free_slots.iter().any(|s| s.is_shared)
+        && !eval.layout.has_relational
+        && eval.layout.bindings.len() > 2
+        && let (Some(ds_a), Some(ds_b)) =
+            (eval.layout.free_slots.get(slot_a).and_then(|s| s.ds_local_idx), eval.layout.free_slots.get(slot_b).and_then(|s| s.ds_local_idx))
+    {
+        let mut coupled_obs = Vec::new();
+        let mut other_obs = Vec::new();
+        for rec in eval.obs {
+            if rec.ds_local_idx == ds_a || rec.ds_local_idx == ds_b {
+                coupled_obs.push(rec.clone());
+            } else {
+                other_obs.push(rec.clone());
+            }
+        }
+        if coupled_obs.is_empty() {
+            None
+        } else {
+            let other_obj_const = if other_obs.is_empty() {
+                Some(0.0)
+            } else if is_poisson {
+                eval_residuals(eval.model, eval.layout, &other_obs, theta_hat).and_then(|(_, y_hat, _)| poisson_deviance(&other_obs, &y_hat))
+            } else {
+                eval_residuals(eval.model, eval.layout, &other_obs, theta_hat).map(|(_, _, ss)| ss)
+            };
+            other_obj_const.filter(|v| v.is_finite()).map(|other_obj_const| {
+                let mut coupled_extra_fixed = extra_fixed.to_vec();
+                for (slot_idx, slot_info) in eval.layout.free_slots.iter().enumerate() {
+                    if let Some(d) = slot_info.ds_local_idx
+                        && d != ds_a
+                        && d != ds_b
+                        && !coupled_extra_fixed.contains(&slot_idx)
+                    {
+                        coupled_extra_fixed.push(slot_idx);
+                    }
+                }
+                CoupledSubproblem { obs: coupled_obs, extra_fixed: coupled_extra_fixed, other_obj_const }
+            })
+        }
+    } else {
+        None
+    };
+
+    let active_eval = match &coupled {
+        Some(sub) => eval.with_obs(&sub.obs),
+        None => eval,
+    };
+    let active_extra_fixed: &[usize] = match &coupled {
+        Some(sub) => &sub.extra_fixed,
+        None => extra_fixed,
+    };
+    let other_obj_const = coupled.as_ref().map_or(0.0, |sub| sub.other_obj_const);
+
     let base_step = (crit * se_diff).max(1e-12 * delta_hat.abs().max(1.0));
     let var_diff = se_diff * se_diff;
     let mut solve_at = |d: f64, seed: &[f64]| -> Option<ProfileStep> {
         if is_cancelled(cancelled) {
             return None;
         }
-        let target = ContrastTarget { slot_a, slot_b, delta: d, extra_fixed };
+        let target = ContrastTarget { slot_a, slot_b, delta: d, extra_fixed: active_extra_fixed };
         if is_poisson {
-            solve_contrast_profile_subproblem_poisson(eval, seed, &target)
+            solve_contrast_profile_subproblem_poisson(active_eval, seed, &target, other_obj_const)
         } else {
-            solve_contrast_profile_subproblem(eval, seed, &target, ss_within_total)
+            solve_contrast_profile_subproblem(active_eval, seed, &target, ss_within_total + other_obj_const)
         }
     };
 
@@ -1246,7 +1310,12 @@ fn solve_contrast_profile_subproblem(eval: SolverEvalCtx<'_>, seed: &[f64], targ
     Some(ProfileStep { objective: state.ss_curr + ss_within, theta: work, converged: state.converged })
 }
 
-fn solve_contrast_profile_subproblem_poisson(eval: SolverEvalCtx<'_>, seed: &[f64], target: &ContrastTarget<'_>) -> Option<ProfileStep> {
+fn solve_contrast_profile_subproblem_poisson(
+    eval: SolverEvalCtx<'_>,
+    seed: &[f64],
+    target: &ContrastTarget<'_>,
+    obj_offset: f64,
+) -> Option<ProfileStep> {
     if is_cancelled(eval.cancelled) {
         return None;
     }
@@ -1284,144 +1353,9 @@ fn solve_contrast_profile_subproblem_poisson(eval: SolverEvalCtx<'_>, seed: &[f6
         },
         |cur_obs, w, y_hat, sweep_ref| build_reparameterized_jacobian(eval.with_obs(cur_obs), w, y_hat, &reparam, sweep_ref),
     )?;
-    Some(ProfileStep { objective: dev, theta: work, converged })
+    Some(ProfileStep { objective: dev + obj_offset, theta: work, converged })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::solver::irls::{poisson_deviance, poisson_deviance_step_halving_reduced};
-    use crate::solver::layout::build_observations;
-    use crate::solver::lm::eval_residuals_with_domain_ordered;
-    use crate::types::{DataPoint, DatasetSeries, EquationCategory};
-    use curvebook_doc::{ParameterRule, ParameterScope, WeightingScheme};
-
-    /// Two-dataset exponential mean `mu = exp(a + b * x)` with per-dataset `a` and shared `b`,
-    /// used to verify contrast Poisson step-halving enforces `theta[slot_b] == theta[slot_a] + delta`
-    /// and respects `full_bounds[slot_b]` during deviance evaluation.
-    struct ExpLinearPoissonModel;
-
-    impl ParametricModel for ExpLinearPoissonModel {
-        fn id(&self) -> &'static str {
-            "test_exp_linear_poisson"
-        }
-        fn name(&self) -> &'static str {
-            "Test exp linear Poisson"
-        }
-        fn category(&self) -> EquationCategory {
-            EquationCategory::UserDefined
-        }
-        fn param_names(&self) -> &[String] {
-            static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-            NAMES.get_or_init(|| vec!["a".to_owned(), "b".to_owned()])
-        }
-        fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
-            let x0 = *x.first()?;
-            if params.len() < 2 {
-                return None;
-            }
-            let eta = params[0] + params[1] * x0;
-            let mu = eta.exp();
-            (mu.is_finite() && mu > 0.0).then_some(mu)
-        }
-        fn initial_guess(&self, _points: &[DataPoint]) -> Vec<f64> {
-            vec![1.0, 0.1]
-        }
-    }
-
-    #[test]
-    fn contrast_poisson_step_halving_enforces_delta_and_slot_b_bounds_before_deviance() {
-        let model = ExpLinearPoissonModel;
-        let ds_a = DatasetSeries {
-            data_set_index: 0,
-            label: "A".to_owned(),
-            points: vec![DataPoint::xy(0.0, 4.0), DataPoint::xy(1.0, 6.0), DataPoint::xy(2.0, 9.0)],
-            unknowns_y: Vec::new(),
-            unknowns_x: Vec::new(),
-            is_pre_summarized: false,
-            column_title_value: None,
-        };
-        let ds_b = DatasetSeries {
-            data_set_index: 1,
-            label: "B".to_owned(),
-            points: vec![DataPoint::xy(0.0, 12.0), DataPoint::xy(1.0, 18.0), DataPoint::xy(2.0, 27.0)],
-            unknowns_y: Vec::new(),
-            unknowns_x: Vec::new(),
-            is_pre_summarized: false,
-            column_title_value: None,
-        };
-        let rules = vec![
-            ParameterRule {
-                name: "a".to_owned(),
-                scope: ParameterScope::Local,
-                initial_override: None,
-                lower_bound: Some(0.0),
-                upper_bound: Some(2.5),
-            },
-            ParameterRule {
-                name: "b".to_owned(),
-                scope: ParameterScope::SharedGlobal,
-                initial_override: None,
-                lower_bound: Some(-2.0),
-                upper_bound: Some(2.0),
-            },
-        ];
-        let datasets = [ds_a, ds_b];
-        let hooks = HookContext::default();
-        let layout = ParameterLayout::build(&model, &datasets, &hooks, &rules).expect("layout");
-        let obs = build_observations(&datasets, WeightingScheme::None, false).expect("obs");
-        let full_bounds = layout.bounds();
-        // Free slots: slot 0 = a_0, slot 1 = a_1, slot 2 = shared b.
-        let slot_a = 0;
-        let slot_b = 1;
-        let delta = 1.0_f64;
-        let reduced_indices = vec![0_usize, 2_usize];
-        let pos_a = 0_usize;
-        let sub_bounds = induced_contrast_bounds(&full_bounds, &reduced_indices, pos_a, slot_a, slot_b, delta).expect("sub_bounds");
-        // Induced upper bound on slot_a must be 2.5 - 1.0 = 1.5 so slot_b = slot_a + 1.0 <= 2.5.
-        assert_eq!(sub_bounds[pos_a].1, Some(1.5));
-
-        // Start feasible at a_0 = 0.2, a_1 = 1.2, b = 0.0, and overshoot trial past a_0's induced bound (trial a_0 = 2.4).
-        let curr_theta = vec![0.2, 1.2, 0.0];
-        let (_, curr_yh, _) = eval_residuals_with_domain_ordered(&model, &layout, &obs, &curr_theta, true, None, None).expect("curr eval");
-        let curr_dev = poisson_deviance(&obs, &curr_yh).expect("curr dev");
-        let curr_sub = vec![0.2, 0.0];
-        let trial_sub = vec![2.4, 0.4];
-
-        use crate::solver::irls::PoissonStepHalvingSpec;
-        let step_spec = PoissonStepHalvingSpec {
-            curr_theta: &curr_theta,
-            curr_sub: &curr_sub,
-            trial_sub: &trial_sub,
-            sub_bounds: &sub_bounds,
-            curr_dev,
-            sweep_order: None,
-            rel_layout: None,
-        };
-        let hit = poisson_deviance_step_halving_reduced(SolverEvalCtx::new(&model, &layout, &obs, None), &step_spec, |sub, w| {
-            for (&orig, &v) in reduced_indices.iter().zip(sub.iter()) {
-                w[orig] = v;
-            }
-            w[slot_b] = w[slot_a] + delta;
-        })
-        .expect("step halving hit");
-
-        assert!((hit.theta[slot_b] - (hit.theta[slot_a] + delta)).abs() <= 1e-12, "theta={:?}", hit.theta);
-        assert!(hit.theta[slot_b] <= 2.5 + 1e-12, "slot_b violated upper bound: {:?}", hit.theta);
-        let (_, recomputed_yh, _) = eval_residuals_with_domain_ordered(&model, &layout, &obs, &hit.theta, true, None, None).expect("recompute");
-        let recomputed_dev = poisson_deviance(&obs, &recomputed_yh).expect("recomputed dev");
-        assert!(
-            (hit.deviance - recomputed_dev).abs() <= 1e-12,
-            "returned deviance {} does not match deviance at hit.theta {}",
-            hit.deviance,
-            recomputed_dev
-        );
-
-        // Also exercise the full contrast Poisson profile subproblem end-to-end with tight upper bound on slot_b.
-        let target = ContrastTarget { slot_a, slot_b, delta, extra_fixed: &[] };
-        let step =
-            solve_contrast_profile_subproblem_poisson(SolverEvalCtx::new(&model, &layout, &obs, None), &curr_theta, &target).expect("profile step");
-        assert!((step.theta[slot_b] - (step.theta[slot_a] + delta)).abs() <= 1e-12, "step.theta={:?}", step.theta);
-        assert!(step.theta[slot_b] <= 2.5 + 1e-12, "step slot_b violated upper bound: {:?}", step.theta);
-    }
-}
+#[path = "contrasts_tests.rs"]
+mod tests;

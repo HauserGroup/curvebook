@@ -308,6 +308,7 @@ pub(in crate::solver) fn fit_poisson_irls(
                     j_mat,
                     status: next.status,
                     iterations: next.iterations,
+                    final_max_g_cos: next.final_max_g_cos,
                 };
                 prev_dev = hit.deviance;
                 if next.status == FitStatus::Converged && rel_change < 1e-10 {
@@ -643,8 +644,16 @@ fn fit_cauchy_irls_ordered(
             && let Some((w_res, y_hat, ss)) = eval_residuals_with_domain_ordered(model, layout, obs, &seed_th, false, sweep_ref, cancelled)
             && let Ok(j_mat) = DenseMatrix::zeros(obs.len(), k_free)
         {
-            let seed_out =
-                LmRunOutput { theta: seed_th, weighted_res: w_res, y_hat, weighted_ss: ss, j_mat, status: FitStatus::Converged, iterations: 0 };
+            let seed_out = LmRunOutput {
+                theta: seed_th,
+                weighted_res: w_res,
+                y_hat,
+                weighted_ss: ss,
+                j_mat,
+                status: FitStatus::Converged,
+                iterations: 0,
+                final_max_g_cos: f64::INFINITY,
+            };
             match run_cauchy_irls_loop(model, layout, obs, seed_out, config, w_y_scale, cancelled) {
                 Ok(alt) => {
                     let best_nll = cauchy_marginal_nll(obs, &best.y_hat, k_free, w_y_scale);
@@ -741,6 +750,7 @@ fn fit_cauchy_predicted_y_irls_ordered(
             j_mat: last_out.j_mat.clone(),
             status: FitStatus::Converged,
             iterations: 0,
+            final_max_g_cos: f64::INFINITY,
         };
         let next = run_cauchy_irls_loop(model, layout, obs, seed_out, config, w_y_scale, cancelled)?;
         total_iters = total_iters.saturating_add(next.iterations);

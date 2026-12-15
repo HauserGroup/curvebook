@@ -23,8 +23,8 @@ use crate::egui_shell::results_view::{
     ResultsViewEguiState, render_horizontal_line_comparison_popup, render_results_view_for_sheet_with_options, trigger_horizontal_line_comparison,
 };
 use crate::egui_shell::sheet_find_bar::{
-    DataSheetFindMatch, DataSheetFindOverlay, ResultSheetFindOverlay, find_matches_in_data_sheet_cached_bounded,
-    find_matches_in_result_sheet_cached_bounded, render_sheet_find_bar, set_active_find_locale,
+    DataFindRequest, DataSheetFindMatch, FIND_INCREMENTAL_CELL_BUDGET, ResultFindRequest, SheetFindBarContext, find_data_sheet_matches_and_highlight,
+    find_result_sheet_matches_and_highlight, render_sheet_find_bar, set_active_find_locale,
 };
 use crate::egui_shell::welcome_hub::render_welcome_hub;
 use crate::egui_shell::widgets::dropdown;
@@ -402,7 +402,7 @@ pub fn render_center_stage(
     let split_orientation = resolve_split_orientation(work_rect, &ctx_in.tokens.metrics);
     let mut rcx = super::ShellRenderCtx::new(app, ctx_in.tokens, meta, intents, ZLayer::Workspace);
     handle_f6_split_and_note_focus(ui, &mut rcx, views, &ctx_in, split_active, split_orientation, active_sheet_id.as_ref());
-    let sheet_find_sync = sync_sheet_find_before_stage(rcx.app, views, mode, active_sheet_id.as_ref(), rcx.intents);
+    let sheet_find_sync = sync_sheet_find_before_stage(ui.ctx(), rcx.app, views, mode, active_sheet_id.as_ref(), rcx.intents);
 
     if mode == CenterStageMode::Gallery {
         report.primary_rect_pt = Some(work_rect);
@@ -492,8 +492,14 @@ pub fn render_center_stage(
 
     if stage_enabled && let Some((is_data, is_result, match_count)) = sheet_find_sync {
         let anchor_rect = report.primary_rect_pt.unwrap_or(work_rect);
-        let still_open =
-            render_sheet_find_bar(ui.ctx(), anchor_rect, is_data, is_result, match_count, &mut views.sheet_find, ctx_in.tokens, meta, intents);
+        let still_open = render_sheet_find_bar(
+            ui.ctx(),
+            SheetFindBarContext { anchor_rect, is_data_sheet: is_data, is_result_sheet: is_result, match_count },
+            &mut views.sheet_find,
+            ctx_in.tokens,
+            meta,
+            intents,
+        );
         if !still_open {
             views.column_grid.active_find_matches = None;
             views.results_view.active_find_matches = None;
@@ -505,6 +511,7 @@ pub fn render_center_stage(
 }
 
 fn sync_sheet_find_before_stage(
+    ctx: &egui::Context,
     app: &UiApp,
     views: &mut EguiShellViewState,
     mode: CenterStageMode,
@@ -529,17 +536,21 @@ fn sync_sheet_find_before_stage(
     let doc = app.document();
     if is_data && let Some(ds) = doc.data_sheet(sheet_id) {
         let _ = set_active_find_locale(sheet_id, &app.locale_preset);
-        let found = find_matches_in_data_sheet_cached_bounded(
-            app.mutation_seq(),
-            ds,
-            &views.sheet_find.query,
-            views.sheet_find.match_case,
-            views.sheet_find.match_entire_cell,
-            &app.locale_preset,
-        );
+        let req = DataFindRequest {
+            mutation_seq: app.mutation_seq(),
+            query: &views.sheet_find.query,
+            match_case: views.sheet_find.match_case,
+            match_entire_cell: views.sheet_find.match_entire_cell,
+            locale_preset: &app.locale_preset,
+            active_match_index: views.sheet_find.active_match_index,
+            cell_budget: Some(FIND_INCREMENTAL_CELL_BUDGET),
+        };
+        let (found, highlight, scan_complete) = find_data_sheet_matches_and_highlight(ds, &req);
+        if !scan_complete {
+            ctx.request_repaint();
+        }
         views.sheet_find.sync_match_count_with_truncated(found.matches.len(), found.truncated);
-        let overlay = DataSheetFindOverlay::from_matches(&found.matches, views.sheet_find.active_match_index);
-        views.column_grid.active_find_matches = (!overlay.is_empty()).then(|| overlay.to_grid_highlight());
+        views.column_grid.active_find_matches = highlight;
         views.results_view.active_find_matches = None;
         if views.sheet_find.pending_scroll_to_active {
             if let Some(active) = found.matches.get(views.sheet_find.active_match_index) {
@@ -550,25 +561,27 @@ fn sync_sheet_find_before_stage(
                 };
                 views.column_grid.scroll_to_target(target);
             }
-            views.sheet_find.pending_scroll_to_active = false;
+            if scan_complete || !found.matches.is_empty() {
+                views.sheet_find.pending_scroll_to_active = false;
+            }
         }
         return Some((true, false, found.matches.len()));
     }
 
     if is_result && let Some(rs) = doc.result_sheet(sheet_id) {
         let active_tab_idx = views.results_view.active_tab_for_sheet(sheet_id, rs.tabs.len(), app.canvas_dialogs.result_view.active_tab_index);
-        let found = find_matches_in_result_sheet_cached_bounded(
-            app.mutation_seq(),
-            rs,
+        let req = ResultFindRequest {
+            mutation_seq: app.mutation_seq(),
             active_tab_idx,
-            views.sheet_find.all_result_tabs,
-            &views.sheet_find.query,
-            views.sheet_find.match_case,
-            views.sheet_find.match_entire_cell,
-        );
+            all_tabs: views.sheet_find.all_result_tabs,
+            query: &views.sheet_find.query,
+            match_case: views.sheet_find.match_case,
+            match_entire_cell: views.sheet_find.match_entire_cell,
+            active_match_index: views.sheet_find.active_match_index,
+        };
+        let (found, highlight) = find_result_sheet_matches_and_highlight(rs, &req);
         views.sheet_find.sync_match_count_with_truncated(found.matches.len(), found.truncated);
-        let overlay = ResultSheetFindOverlay::from_matches(&found.matches, views.sheet_find.active_match_index);
-        views.results_view.active_find_matches = (!overlay.is_empty()).then(|| overlay.to_results_highlight(active_tab_idx));
+        views.results_view.active_find_matches = highlight;
         views.column_grid.active_find_matches = None;
         if views.sheet_find.pending_scroll_to_active {
             if let Some(active) = found.matches.get(views.sheet_find.active_match_index) {

@@ -33,7 +33,7 @@ pub(crate) use helpers::collect_sheet_active_x_values;
 pub use hook_picker::render_hook_constant_modal;
 pub use output::{FitCiChoice, fit_ci_hover_help};
 
-use compare::render_fit_compare_tab;
+use compare::{FitCompareTabCtx, render_fit_compare_tab};
 use constrain_initial::{render_fit_constrain_tab, render_fit_initial_tab};
 use helpers::{
     FitSyncCtx, clear_fit_parameter_drafts, compute_fit_alerts, edit_fit_draft, resolve_fit_source_sheet, resolve_parameter_names,
@@ -317,7 +317,7 @@ pub fn render_fit_modal(
         curvebook_doc::FitMethod::RoutOutlierElimination { fdr_q_percent } => format!("ROUT (Q = {fdr_q_percent:.2}%)"),
     };
     let banner = format!("{eq_label}  |  {method_label}  |  {} CI", if nl.profile_likelihood_ci { "Profile-likelihood" } else { "Wald-t" });
-    let param_names = resolve_parameter_names(nl);
+    let param_names = resolve_parameter_names(nl, &state.dsl_compile_cache);
     let locale_preset = &app.locale_preset;
     let (alerts, blocking_error) = compute_fit_alerts(nl, &param_names, state, locale_preset);
     let log_x_warning = if nl.custom_dsl.is_none()
@@ -379,7 +379,7 @@ pub fn render_fit_modal(
                     fit.equation_id = alt_id;
                     fit.custom_dsl = None;
                     fit.parameter_rules.clear();
-                    sync_summary_parameter_for_fit(fit);
+                    sync_summary_parameter_for_fit(fit, &state.dsl_compile_cache);
                 });
                 state.custom_dsl_enabled = false;
                 clear_fit_parameter_drafts(state);
@@ -431,7 +431,9 @@ pub fn render_fit_modal(
                         FitModalTab::Model => {
                             render_fit_model_tab(ctx, ui, FitModelTabCtx { spec, nl, param_names: &param_names }, state, tokens, meta, intents)
                         }
-                        FitModalTab::Compare => render_fit_compare_tab(ui, spec, nl, locale, tokens, meta, intents),
+                        FitModalTab::Compare => {
+                            render_fit_compare_tab(ui, &FitCompareTabCtx { spec, nl, param_names: &param_names, locale }, tokens, meta, intents)
+                        }
                         FitModalTab::Constrain => render_fit_constrain_tab(ctx, ui, &tab_ctx, state, tokens, meta, intents),
                         FitModalTab::InitialValues => render_fit_initial_tab(ui, &tab_ctx, state, tokens, meta, intents),
                         FitModalTab::Range => render_fit_range_tab(ui, &tab_ctx, state, tokens, meta, intents),

@@ -81,6 +81,7 @@ pub(crate) struct NativeFrameState {
     pub(super) pending_workspace_layout_persist: bool,
     pub(super) logic_ran_for_pass: bool,
     pub(super) last_non_toast_focus_id: Option<egui::Id>,
+    pub(super) interactive_accesskit_gating: bool,
 }
 
 /// Window close/quit confirmation, exit cleanup, and OS open-file queue state.
@@ -253,6 +254,14 @@ impl CurveBookNativeApp {
     #[must_use]
     pub fn with_live_control(mut self, control: LiveControlChannel) -> Self {
         self.live.live_control = Some(control);
+        self
+    }
+
+    /// Gate unconditional `ctx.enable_accesskit()` and retained `FrameInspectMeta` on active
+    /// live-control / inspect consumers during interactive desktop sessions (`CB-1215`).
+    #[must_use]
+    pub const fn with_interactive_accesskit_gating(mut self, enabled: bool) -> Self {
+        self.frame.interactive_accesskit_gating = enabled;
         self
     }
 
@@ -534,6 +543,11 @@ impl CurveBookNativeApp {
             .map(|w| (w.app().egui_views.column_grid.scroll_offset_pt, w.app().egui_views.center_stage.secondary_column_grid.scroll_offset_pt));
         let mut next_intents = PendingUiIntents::default();
         self.frame.inspect_meta.clear();
+        let needs_inspect = !self.frame.interactive_accesskit_gating
+            || self.live.live_control.is_some()
+            || self.live.pending_live_action.is_some()
+            || !self.live.deferred_live_requests.is_empty();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("cb.interactive_accesskit_gated"), !needs_inspect));
         let report = if let Ok(win) = self.runtime.window_mut(input_window_id) {
             let mut views = std::mem::take(&mut win.app_mut().egui_views);
             let rep = inspect_bridge::render_egui_shell_frame_with_host(
@@ -549,6 +563,9 @@ impl CurveBookNativeApp {
         } else {
             inspect_bridge::ShellAboutFrameReport::default()
         };
+        if !needs_inspect {
+            self.frame.inspect_meta.clear();
+        }
         let post_grid_scroll = self
             .runtime
             .window(input_window_id)

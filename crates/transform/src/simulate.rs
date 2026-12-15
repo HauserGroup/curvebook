@@ -14,7 +14,7 @@ use curvebook_math::DeterministicRng;
 use curvebook_math::SafeClamp;
 
 use crate::error::TransformError;
-use crate::formula::{Expr, ScalarEnv, eval_scalar_expr, parse_formula};
+use crate::formula::{Expr, FormulaContext, FormulaValue, ScalarEnv, eval_column_expr, eval_scalar_expr_with_rng, parse_formula};
 use crate::import::MAX_IMPORT_CELLS;
 use crate::randomize::sample_binomial;
 
@@ -22,7 +22,46 @@ use crate::randomize::sample_binomial;
 /// parsing occur once per simulation rather than once per row.
 enum CompiledEquation<'a> {
     Builtin { id: &'a str, kind: BuiltinEquation },
-    Custom { formula: &'a str, expr: Expr, env: ScalarEnv<'a> },
+    Custom { formula: &'a str, expr: Expr, env: ScalarEnv<'a>, rng_counter: u64 },
+}
+
+struct SimColumnEnv<'a> {
+    xs: &'a [f64],
+    parameters: &'a [(String, f64)],
+}
+
+impl FormulaContext for SimColumnEnv<'_> {
+    fn row_count(&self) -> usize {
+        self.xs.len()
+    }
+
+    fn resolve_column_index(&self, name: &str) -> Option<usize> {
+        name.trim().eq_ignore_ascii_case("x").then_some(0)
+    }
+
+    fn column_count(&self) -> usize {
+        1
+    }
+
+    fn column_values(&self, col_idx: usize) -> Option<Vec<FormulaValue>> {
+        (col_idx == 0).then(|| self.xs.iter().map(|&x| FormulaValue::from_f64(x)).collect())
+    }
+
+    fn resolve_x_column(&self) -> Option<Vec<FormulaValue>> {
+        self.column_values(0)
+    }
+
+    fn resolve_info_constant(&self, _name: &str) -> Option<FormulaValue> {
+        None
+    }
+
+    fn resolve_scalar(&self, name: &str) -> Option<FormulaValue> {
+        let needle = name.trim();
+        if needle.eq_ignore_ascii_case("x") {
+            return None;
+        }
+        self.parameters.iter().find(|(k, _)| k.trim().eq_ignore_ascii_case(needle)).map(|(_, v)| FormulaValue::from_f64(*v))
+    }
 }
 
 enum BuiltinEquation {
@@ -196,7 +235,7 @@ impl<'a> CompiledEquation<'a> {
         for (k, v) in parameters {
             bindings.push((k.as_str(), *v));
         }
-        Ok(Self::Custom { formula, expr, env: ScalarEnv::new(bindings, None) })
+        Ok(Self::Custom { formula, expr, env: ScalarEnv::new(bindings, None), rng_counter: 0 })
     }
 
     fn eval(&mut self, x: f64) -> Result<f64, TransformError> {
@@ -204,11 +243,11 @@ impl<'a> CompiledEquation<'a> {
             return Err(TransformError::InvalidSpec { message: format!("simulation x coordinate must be finite, got {x}") });
         }
         match self {
-            Self::Custom { formula, expr, env } => {
+            Self::Custom { formula, expr, env, rng_counter } => {
                 if let Some(slot) = env.bindings.first_mut() {
                     slot.1 = x;
                 }
-                let val = eval_scalar_expr(expr, env)?;
+                let val = eval_scalar_expr_with_rng(expr, env, rng_counter)?;
                 val.as_finite_f64().ok_or_else(|| TransformError::EvalError {
                     message: format!("custom equation `{formula}` evaluated to missing/non-finite at x={x}"),
                 })
@@ -219,6 +258,34 @@ impl<'a> CompiledEquation<'a> {
                     return Err(TransformError::EvalError { message: format!("equation `{id}` produced non-finite value at x={x}") });
                 }
                 Ok(y)
+            }
+        }
+    }
+
+    fn eval_series(&mut self, xs: &[f64], parameters: &[(String, f64)]) -> Result<Vec<Result<f64, TransformError>>, TransformError> {
+        match self {
+            Self::Custom { formula, expr, .. } => {
+                let env = SimColumnEnv { xs, parameters };
+                let vals = eval_column_expr(expr, &env)?;
+                let mut out = Vec::with_capacity(xs.len());
+                for (row, &x) in xs.iter().enumerate() {
+                    let y = vals.get(row).and_then(FormulaValue::as_finite_f64).ok_or_else(|| TransformError::EvalError {
+                        message: format!("custom equation `{formula}` evaluated to missing/non-finite at x={x}"),
+                    });
+                    out.push(y);
+                }
+                Ok(out)
+            }
+            Self::Builtin { .. } => {
+                let mut out = Vec::with_capacity(xs.len());
+                for &x in xs {
+                    match self.eval(x) {
+                        Ok(y) => out.push(Ok(y)),
+                        Err(err @ TransformError::EvalError { .. }) => out.push(Err(err)),
+                        Err(other) => return Err(other),
+                    }
+                }
+                Ok(out)
             }
         }
     }
@@ -298,11 +365,7 @@ pub fn simulate_xy_sheet_with_report(
         ds.title = String::from("Simulated");
     }
 
-    let mut rng = DeterministicRng::from_seed(seed);
-    let mut any_finite = false;
-    let mut first_eval_err: Option<TransformError> = None;
-    let mut skipped_rows = 0_usize;
-    let mut skipped_observations = 0_usize;
+    let mut xs = Vec::with_capacity(row_count);
     for row in 0..row_count {
         let x = if row_count == 1 {
             x_min
@@ -311,7 +374,17 @@ pub fn simulate_xy_sheet_with_report(
             if (x_max - x_min).is_finite() { x_min + frac * (x_max - x_min) } else { (1.0 - frac) * x_min + frac * x_max }
         };
         xy.set_x_cell(row, Cell::number(x))?;
-        let y_true = match compiled.eval(x) {
+        xs.push(x);
+    }
+
+    let y_trues = compiled.eval_series(&xs, parameters)?;
+    let mut rng = DeterministicRng::from_seed(seed);
+    let mut any_finite = false;
+    let mut first_eval_err: Option<TransformError> = None;
+    let mut skipped_rows = 0_usize;
+    let mut skipped_observations = 0_usize;
+    for (row, (x, y_res)) in xs.into_iter().zip(y_trues).enumerate() {
+        let y_true = match y_res {
             Ok(v) => v,
             Err(err @ TransformError::EvalError { .. }) => {
                 first_eval_err.get_or_insert(err);
@@ -954,5 +1027,15 @@ mod tests {
         for (eq, x, exp) in [("EXPR: 2 * x + 1", 3.0, 7.0), ("CUSTOM: x^2", 4.0, 16.0)] {
             th::assert_close(evaluate_equation(eq, x, &[]).unwrap(), exp, 1e-12);
         }
+    }
+
+    #[test]
+    fn custom_expr_rnd_draws_independent_values_per_row() {
+        let sheet = sim(11, (100, 1), (0.0, 99.0), "expr: 2 * x + rnd()", &[], Sn::None).unwrap();
+        let cells = &th::as_xy(&sheet).data_sets[0].cells;
+        let residuals: Vec<f64> = (0..100).map(|r| th::num(&cells[r][0]) - 2.0 * (r as f64)).collect();
+        let first = residuals[0];
+        let distinct = residuals.iter().filter(|&&d| (d - first).abs() > 1e-12).count();
+        assert!(distinct >= 90, "expected independent rnd() draws across 100 rows, got only {distinct} distinct residuals");
     }
 }

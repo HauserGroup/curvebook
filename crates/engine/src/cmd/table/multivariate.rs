@@ -12,7 +12,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::cells::{ensure_mv_columns_editable, mutate_data_sheet_and_recalc, mutate_doc_data_sheet_and_recalc};
+use super::cells::{
+    ensure_mv_columns_editable, mutate_data_sheet_and_recalc, mutate_doc_data_sheet_and_recalc,
+    mutate_doc_data_sheet_and_recalc_with_evaluated_formulas,
+};
 use super::schema::{ColRef, ensure_range_outside_linked_regions};
 use super::structure::validate_mv_insert_column_no_role_conflict;
 use super::titles::{
@@ -492,7 +495,7 @@ pub(crate) fn exec_set_calculated_variable(ctx: &mut Ctx<'_>, p: SetCalculatedVa
     let formula = p.formula.clone();
     let cancelled = ctx.cancelled;
 
-    let (id, col_idx, recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
+    let (id, col_idx, recalc) = mutate_doc_data_sheet_and_recalc_with_evaluated_formulas(ctx, &raw_id, false, |doc, id| {
         let other_cells = doc.total_allocated_cells()?.saturating_sub(doc.data_sheet(id).map_or(0, |d| d.archetype.allocated_cell_slots()));
         let info_snapshot = doc.data_sheet(id).and_then(|ds| resolve_info_sheet_for_data_sheet(doc, ds)).cloned();
         let (resolved_col_idx, created_new, row_count, cur_slots, old_titles) = {
@@ -651,9 +654,7 @@ pub(crate) fn exec_unlink_calculated_variable(ctx: &mut Ctx<'_>, p: UnlinkCalcul
         }
     }
 
-    let cancelled = ctx.cancelled;
     let (id, (col_idx, col_title, previous_formula, final_role), recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
-        let info_snapshot = doc.data_sheet(id).and_then(|ds| resolve_info_sheet_for_data_sheet(doc, ds)).cloned();
         let ds = require_unfrozen_data_sheet_mut(doc, id)?;
         let col_idx = {
             let TableArchetype::MultipleVariables(ref mv) = ds.archetype else {
@@ -664,8 +665,6 @@ pub(crate) fn exec_unlink_calculated_variable(ctx: &mut Ctx<'_>, p: UnlinkCalcul
             resolve_mv_variable_index(mv, p.col.as_ref(), p.title.as_deref())?
         };
         let previous = unlink_calculated_variable(ds, col_idx)?;
-        // Re-evaluate any remaining calculated columns that might reference this column.
-        evaluate_data_sheet_calculated_variables_cancellable(ds, info_snapshot.as_ref(), Some(cancelled))?;
         let TableArchetype::MultipleVariables(ref mv) = ds.archetype else {
             return Err(bad_input(format!("sheet `{id}` is not a MultipleVariables table")));
         };

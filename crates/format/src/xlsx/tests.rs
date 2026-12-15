@@ -588,7 +588,7 @@ fn xlsx_nested_colon_grouping_and_subcolumn_suffix_stripping_match_csv() {
             raw_col_count: 4,
         },
         &headers,
-        &rows,
+        rows.clone(),
     )
     .expect("assemble nested");
     let TableArchetype::Nested(nested) = &nested_ds.archetype else { panic!("expected Nested") };
@@ -606,7 +606,7 @@ fn xlsx_nested_colon_grouping_and_subcolumn_suffix_stripping_match_csv() {
             raw_col_count: 4,
         },
         &headers,
-        &rows,
+        rows,
     )
     .expect("assemble grouped");
     let TableArchetype::Grouped(grp) = &grp_ds.archetype else { panic!("expected Grouped") };

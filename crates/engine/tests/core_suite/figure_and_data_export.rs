@@ -23,10 +23,8 @@ mod export_interop_suite {
     use curvebook_text::parse_markup;
     use image::{DynamicImage, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
     use serde_json::json;
-    use std::error::Error;
-    use std::fs;
-    use std::io::Cursor;
     use std::path::{Path, PathBuf};
+    use std::{error::Error, fs, io::Cursor};
 
     type TestResult = Result<(), Box<dyn Error>>;
 
@@ -1009,7 +1007,8 @@ mod failed_result_csv_export {
             row_labels: vec![String::from("Mean")],
             rows: vec![vec![ResultCell::Empty]],
             footnotes: Vec::new(),
-        }];
+        }]
+        .into();
         failed_sheet.status = ResultStatus::Failed { code: ErrorCode::InsufficientData, message: String::from("not enough data") };
         doc.add_result_sheet(failed_sheet)?;
         let mut session = Session::from_document(doc);
@@ -1047,7 +1046,7 @@ mod generated_sequence_csv_and_sidecars {
         )?;
         xy.x_title = String::from("Time (min)");
         xy.data_sets[0].title = String::from("Signal");
-        xy.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)], vec![Cell::number(30.0)]];
+        xy.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)], vec![Cell::number(30.0)]].into();
         let mut sheet = DataSheet::new("xy-gen", "Generated X", TableArchetype::Xy(xy))?;
         sheet.set_x_or_time_excluded(1, 0, true)?;
 

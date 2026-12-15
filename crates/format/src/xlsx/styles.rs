@@ -4,9 +4,9 @@ use std::collections::HashMap;
 
 use crate::error::FormatError;
 use crate::xml::{XmlLimits, parse_xml_with_limits};
-use crate::zip::ZipArchive;
+use crate::zip::ZipIndex;
 
-use super::{MAX_STYLE_XFS, decode_xml_entry, find_zip_entry};
+use super::{MAX_STYLE_XFS, decode_xml_entry, read_zip_entry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum XlsxDateFormatKind {
@@ -114,14 +114,14 @@ pub(super) fn classify_custom_date_format(code: &str) -> Option<XlsxDateFormatKi
     }
 }
 
-pub(super) fn load_xlsx_styles(archive: &ZipArchive, styles_path: Option<&str>) -> Result<XlsxStyles, FormatError> {
+pub(super) fn load_xlsx_styles(index: &mut ZipIndex<'_>, styles_path: Option<&str>) -> Result<XlsxStyles, FormatError> {
     let Some(path) = styles_path else {
         return Ok(XlsxStyles::default());
     };
-    let Some(bytes) = find_zip_entry(archive, path) else {
+    let Some(bytes) = read_zip_entry(index, path)? else {
         return Ok(XlsxStyles::default());
     };
-    let xml = decode_xml_entry(bytes, path)?;
+    let xml = decode_xml_entry(&bytes, path)?;
     let root = parse_xml_with_limits(&xml, XmlLimits::default())?;
     let mut custom_formats: HashMap<u32, Option<XlsxDateFormatKind>> = HashMap::new();
     if let Some(num_fmts) = root.first_child("numFmts") {

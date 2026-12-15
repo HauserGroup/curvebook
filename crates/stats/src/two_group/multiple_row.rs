@@ -9,10 +9,10 @@
 //!   *Biometrics Bulletin* 2(6):110–114. doi:10.2307/3002019
 //! - Zar, J. H. (2010). *Biostatistical Analysis* (5th ed.). Pearson Prentice Hall. Ch. 8.
 
-use curvebook_math::ConfidenceLevel;
+use curvebook_doc::analysis::AlternativeHypothesis;
 use serde::{Deserialize, Serialize};
 
-use super::parametric::{unpaired_t_test, welch_t_test};
+use super::parametric::{unpaired_t_test_core, welch_t_test_core};
 use crate::error::StatsError;
 use crate::multiplicity::{MultiplicityProcedure, adjust_p_values, validate_raw_p_procedure};
 
@@ -43,7 +43,7 @@ pub struct MultipleRowTestEntry {
 
 /// Run one unpaired or Welch *t*-test per row across two replicate groups and apply multiplicity.
 ///
-/// Each row uses [`unpaired_t_test`] (Student 1908) or [`welch_t_test`] (Welch 1947); the adjustment
+/// Each row uses [`super::unpaired_t_test`] (Student 1908) or [`super::welch_t_test`] (Welch 1947); the adjustment
 /// is delegated to `crate::multiplicity`, which carries its own references. Rows whose test fails
 /// (e.g. fewer than two values or zero variance) are omitted from the output and from the adjustment.
 /// ANOVA-only procedures (`TukeyKramer`, `NewmanKeuls`, `Dunnett`, `DunnettT3`, `GamesHowell`,
@@ -66,8 +66,11 @@ pub fn multiple_row_t_tests(
     let mut raw_p = Vec::new();
     let mut staged = Vec::new();
     for (idx, (ra, rb)) in group_a_rows.iter().zip(group_b_rows.iter()).enumerate() {
-        let res =
-            if welch { welch_t_test(ra, rb, true, ConfidenceLevel::DEFAULT_95) } else { unpaired_t_test(ra, rb, true, ConfidenceLevel::DEFAULT_95) };
+        let res = if welch {
+            welch_t_test_core(ra, rb, AlternativeHypothesis::TwoSided)
+        } else {
+            unpaired_t_test_core(ra, rb, AlternativeHypothesis::TwoSided)
+        };
         if let Ok(r) = res
             && r.p_value.is_finite()
         {

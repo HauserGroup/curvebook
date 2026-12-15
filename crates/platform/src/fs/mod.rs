@@ -137,6 +137,33 @@ impl FileFingerprint {
     pub fn matches_on_disk(&self, actual: &Self) -> bool {
         self.len == actual.len && self.sha256 == actual.sha256
     }
+
+    /// Check whether `path` (if it exists) still matches this expected fingerprint, short-circuiting
+    /// on file length mismatch before streaming SHA-256 over the file contents.
+    ///
+    /// Returns `Ok(true)` if `path` does not exist or matches on disk, and `Ok(false)` if `path`
+    /// exists with a different length or content digest.
+    pub(crate) fn matches_path_if_exists(&self, path: &Path) -> Result<bool, PlatformError> {
+        if path.as_os_str().is_empty() {
+            return Err(PlatformError::InvalidPath { reason: String::from("file path must not be empty") });
+        }
+        let pre_meta = match std::fs::metadata(path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(true),
+            Err(err) => return Err(io_err(&format!("inspect file `{}`", path.display()), &err)),
+        };
+        if !pre_meta.file_type().is_file() {
+            return Err(PlatformError::InvalidPath { reason: format!("path `{}` must be a regular file", path.display()) });
+        }
+        let Some((file, fd_meta)) = open_nonblocking_regular_file(path, usize::MAX, true)? else {
+            return Ok(true);
+        };
+        if fd_meta.len() != self.len {
+            return Ok(false);
+        }
+        let actual = fingerprint_open_file(file, &fd_meta, path)?;
+        Ok(self.matches_on_disk(&actual))
+    }
 }
 
 pub(crate) fn fingerprint_open_file(mut file: File, fd_meta: &Metadata, display_path: &Path) -> Result<FileFingerprint, PlatformError> {

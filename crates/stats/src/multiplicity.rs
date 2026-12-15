@@ -43,6 +43,8 @@
 //!   replications. *Biometrics*, 12(3), 307-310. doi:10.2307/3001469.
 //! - Maxwell, S. E., & Delaney, H. D. (2004). *Designing Experiments and Analyzing Data: A Model
 //!   Comparison Perspective* (2nd ed.). Lawrence Erlbaum Associates.
+//! - Meijer, R. J., Krebs, T. J. P., & Goeman, J. J. (2019). Hommel's procedure in linear time.
+//!   *Biometrical Journal*, 61(3), 735-747. doi:10.1002/bimj.201700316.
 //! - Newman, D. (1939). The distribution of range in samples from a normal population, expressed in
 //!   terms of an independent estimate of standard deviation. *Biometrika*, 31(1-2), 20-30.
 //!   doi:10.1093/biomet/31.1-2.20.
@@ -70,7 +72,7 @@ use curvebook_math::SafeClamp;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
-use curvebook_doc::{MultiplicityMethod, MultiplicitySpec, PairwiseComparisonRecord, ResultCell, ResultTab};
+use curvebook_doc::{MultiplicityMethod, MultiplicitySpec, PairwiseComparisonRecord, ResultTab};
 use curvebook_math::dist::{
     StudentizedRangeCache, dunnett_loadings_from_sizes, dunnett_two_sided_crit, dunnett_two_sided_p, f_isf, f_sf, norm_two_sided_p,
     student_t_two_sided_isf, student_t_two_sided_p, studentized_range_sf,
@@ -498,15 +500,23 @@ fn hochberg_adjust_finite(raw_p: &[f64]) -> Vec<f64> {
 /// `j in 1..=m`, the maximizing subset containing `r` is `{m - j + 1, ..., m}` when
 /// `r >= m - j + 1` (yielding `c_j = min_{1 <= k <= j} j * p_(m - j + k) / k`) and
 /// `{r} U {m - j + 2, ..., m}` when `r < m - j + 1` (yielding `min(j * p_(r), d_j)` where
-/// `d_j = min_{2 <= k <= j} j * p_(m - j + k) / k`). Controls FWER under independent or
-/// positively dependent tests (Sarkar & Chang 1997; Sarkar 1998); use [`adjust_holm_bonferroni`]
-/// under arbitrary dependence. Non-finite entries (`NaN`, `±Inf`) remain `NaN` and are excluded
-/// from `m`.
+/// `d_j = min_{2 <= k <= j} j * p_(m - j + k) / k`). Evaluated in `O(m)` time after sorting via
+/// the lower-convex-hull algorithm of Meijer, Krebs & Goeman (2019). Controls FWER under
+/// independent or positively dependent tests (Sarkar & Chang 1997; Sarkar 1998); use
+/// [`adjust_holm_bonferroni`] under arbitrary dependence. Non-finite entries (`NaN`, `±Inf`)
+/// remain `NaN` and are excluded from `m`.
 #[must_use]
 pub fn adjust_hommel(raw_p: &[f64]) -> Vec<f64> {
     with_finite_pvalues(raw_p, hommel_adjust_finite)
 }
 
+/// Linear-time (post-sort) Hommel adjustment (Meijer, Krebs & Goeman 2019).
+///
+/// Phase 1 computes `d_j = min_{2 <= k <= j} j * p_(m - j + k) / k` and `c_j = min(j * p_(m - j), d_j)`
+/// for `j = 2..=m` in `O(m)` time by maintaining the lower convex hull of `(idx, p_idx)` from right
+/// to left and advancing the minimum-slope tangent pointer monotonically leftward.
+/// Phase 2 computes `max_{1 <= j <= m - r} min(j * p_r, d_j)` for all `r` in `O(m)` time using a
+/// monotone decreasing stack of `(j, d_j)` pairs and a monotone crossover pointer as `p_r` decreases.
 fn hommel_adjust_finite(raw_p: &[f64]) -> Vec<f64> {
     let m = raw_p.len();
     if m == 0 {
@@ -515,7 +525,8 @@ fn hommel_adjust_finite(raw_p: &[f64]) -> Vec<f64> {
     let mut order: Vec<(usize, f64)> = raw_p.iter().copied().enumerate().map(|(i, p)| (i, p.clamp_or_lo(0.0, 1.0))).collect();
     order.sort_by(|a, b| a.1.total_cmp(&b.1));
 
-    let mut sorted_adj: Vec<f64> = order.iter().map(|&(_, p)| p).collect();
+    // Phase 1: lower convex hull for `d_j` and `c_by_start[m - j]`.
+    let mut d_by_j = vec![f64::INFINITY; m + 1];
     let mut c_by_start = vec![0.0_f64; m];
     if let Some(&(_, p_last)) = order.last()
         && let Some(slot) = c_by_start.last_mut()
@@ -523,34 +534,90 @@ fn hommel_adjust_finite(raw_p: &[f64]) -> Vec<f64> {
         *slot = p_last;
     }
 
+    let mut hull: Vec<usize> = Vec::with_capacity(m);
+    let mut head = 0_usize;
     for j in 2..=m {
         let start = m - j;
-        let jf = j as f64;
-        let mut d_j = f64::INFINITY;
-        for k in 2..=j {
-            if let Some(&(_, pk)) = order.get(start + k - 1) {
-                d_j = d_j.min(jf * pk / (k as f64));
+        let new_idx = start + 1;
+        let p_new = order[new_idx].1;
+        // Pop points lying on or above the segment from `(new_idx, p_new)` to `(prev, p_prev)`.
+        while hull.len() >= head + 2 {
+            let mid = hull[hull.len() - 1];
+            let prev = hull[hull.len() - 2];
+            let p_mid = order[mid].1;
+            let p_prev = order[prev].1;
+            let lhs = (p_mid - p_new) * ((prev - new_idx) as f64);
+            let rhs = (p_prev - p_new) * ((mid - new_idx) as f64);
+            if lhs >= rhs {
+                hull.pop();
+            } else {
+                break;
             }
         }
-        let c_j = order.get(start).map_or(d_j, |&(_, p_start)| (jf * p_start).min(d_j));
-        if let Some(slot) = c_by_start.get_mut(start) {
-            *slot = c_j;
+        hull.push(new_idx);
+
+        // Advance tangent pointer `head` leftward while the next hull point has <= slope from `(start - 1, 0)`.
+        while head + 1 < hull.len() {
+            let h0 = hull[head];
+            let h1 = hull[head + 1];
+            let s0 = order[h0].1 / ((h0 - start + 1) as f64);
+            let s1 = order[h1].1 / ((h1 - start + 1) as f64);
+            if s1 <= s0 {
+                head += 1;
+            } else {
+                break;
+            }
         }
-        for r in 0..start {
-            if let (Some(&(_, pr)), Some(adj_r)) = (order.get(r), sorted_adj.get_mut(r)) {
-                let cand = (jf * pr).min(d_j);
-                if cand > *adj_r {
-                    *adj_r = cand;
+
+        let best = hull[head];
+        let jf = j as f64;
+        let d_j = jf * order[best].1 / ((best - start + 1) as f64);
+        d_by_j[j] = d_j;
+        c_by_start[start] = (jf * order[start].1).min(d_j);
+    }
+
+    // Phase 2: for `r` from `m - 1` down to `0` (`J = m - r` from `1` up to `m`),
+    // maintain stack of `(j, d_j)` with strictly increasing `j` and strictly decreasing `d_j`.
+    let mut sorted_adj = vec![0.0_f64; m];
+    let mut stack: Vec<(usize, f64)> = Vec::with_capacity(m);
+    stack.push((1_usize, f64::INFINITY));
+    let mut u_ptr = 0_usize;
+
+    for r in (0..m).rev() {
+        let j_cur = m - r;
+        if j_cur >= 2 {
+            let d_cur = d_by_j[j_cur];
+            while let Some(&(_, d_top)) = stack.last() {
+                if d_top <= d_cur {
+                    stack.pop();
+                } else {
+                    break;
                 }
             }
+            stack.push((j_cur, d_cur));
+            if u_ptr >= stack.len() {
+                u_ptr = stack.len().saturating_sub(1);
+            }
         }
+        let pr = order[r].1;
+        while u_ptr + 1 < stack.len() {
+            let (j_next, d_next) = stack[u_ptr + 1];
+            if (j_next as f64) * pr <= d_next {
+                u_ptr += 1;
+            } else {
+                break;
+            }
+        }
+        let mut best = (stack[u_ptr].0 as f64) * pr;
+        if let Some(&(_, d_next)) = stack.get(u_ptr + 1) {
+            best = best.max(d_next);
+        }
+        sorted_adj[r] = best;
     }
 
     let mut prefix_max_c = 0.0_f64;
     for (r, adj_r) in sorted_adj.iter_mut().enumerate() {
-        if let Some(&c_val) = c_by_start.get(r) {
-            prefix_max_c = prefix_max_c.max(c_val);
-        }
+        prefix_max_c = prefix_max_c.max(c_by_start[r]);
         *adj_r = (*adj_r).max(prefix_max_c).clamp_or_lo(0.0, 1.0);
     }
 
@@ -1778,6 +1845,9 @@ pub fn build_multiplicity_tab(
     build_multiplicity_tab_with_options(details, title, p_fmt, confidence, false)
 }
 
+#[path = "multiplicity_tab.rs"]
+mod multiplicity_tab;
+
 /// Convert pairwise details into a [`curvebook_doc::ResultTab`], gating the dichotomous
 /// `"Significant"` column and P-value summary stars on `show_significance_stars`.
 pub fn build_multiplicity_tab_with_options(
@@ -1787,129 +1857,9 @@ pub fn build_multiplicity_tab_with_options(
     confidence: curvebook_math::ConfidenceLevel,
     show_significance_stars: bool,
 ) -> ResultTab {
-    let mut headers = vec![
-        String::from("Mean Diff."),
-        String::from("SE of Diff."),
-        String::from("Statistic"),
-        String::from("df"),
-        String::from("Raw P"),
-        String::from("Adjusted P / q"),
-        format!("{}% CI of Diff.", confidence.percent()),
-    ];
-    if show_significance_stars {
-        headers.push(String::from("Significant"));
-    }
-    let mut row_labels = Vec::with_capacity(details.len());
-    let mut rows = Vec::with_capacity(details.len());
-    for d in details {
-        row_labels.push(format!("{} vs. {}", d.label_a, d.label_b));
-        let ci_cell_val = match d.ci {
-            Some((lo, hi)) => crate::common::ci_cell(lo, hi),
-            None => ResultCell::Empty,
-        };
-        let sig_alpha = d.significance_alpha.filter(|a| a.is_finite() && *a > 0.0 && *a < 1.0).unwrap_or(confidence.alpha());
-        let mut raw_cell = crate::common::p_cell_at_alpha(d.raw_p, p_fmt, sig_alpha);
-        let mut adj_cell = crate::common::p_cell_at_alpha(d.adjusted_p_or_q, p_fmt, sig_alpha);
-        if show_significance_stars {
-            if let ResultCell::PValue { stars, .. } = &mut adj_cell {
-                if !d.significant {
-                    *stars = String::from("ns");
-                } else if stars == "ns" {
-                    *stars = String::from("*");
-                }
-            }
-        } else {
-            if let ResultCell::PValue { stars, .. } = &mut raw_cell {
-                stars.clear();
-            }
-            if let ResultCell::PValue { stars, .. } = &mut adj_cell {
-                stars.clear();
-            }
-        }
-        let mut row = vec![
-            crate::common::num_cell(d.mean_diff),
-            crate::common::num_cell(d.se_diff),
-            crate::common::num_cell(d.statistic),
-            crate::common::num_cell(d.df),
-            raw_cell,
-            adj_cell,
-            ci_cell_val,
-        ];
-        if show_significance_stars {
-            row.push(ResultCell::Boolean(d.significant));
-        }
-        rows.push(row);
-    }
-    let mut tab =
-        crate::common::build_tab("multiple-comparisons", title, curvebook_doc::ResultTabKind::MultipleComparisons, headers, row_labels, rows);
-    if details.len() == 1 {
-        tab.footnotes.push(String::from("Only m = 1 comparison in family; multiplicity adjustment leaves the unadjusted P value unchanged."));
-    }
-    tab
+    multiplicity_tab::build_multiplicity_tab_with_options(details, title, p_fmt, confidence, show_significance_stars)
 }
 
 #[cfg(test)]
-mod holm_duncan_tests {
-    use curvebook_doc::{MultiplicityMethod, MultiplicitySpec};
-
-    use super::{GroupComparisonInput, compare_groups_pairwise};
-
-    /// Cross-validated against R 4.5.2 (`p.adjust(..., "holm")` and exact Duncan Studentized range
-    /// `1 - (1 - ptukey(q, span, df, lower.tail = FALSE))^(1 / (span - 1))` with step-down monotonicity).
-    #[test]
-    fn d1_oracle_holm_bonferroni_and_duncan_match_r_4_5_2() -> Result<(), Box<dyn std::error::Error>> {
-        let oracles = curvebook_testkit::oracle::CaseFile::from_json_str("unit_oracles.json", include_str!("../tests/oracles/unit_oracles.json"))?;
-        let groups = vec![
-            GroupComparisonInput { index: 0, label: String::from("A"), n: 5.0, mean: 10.4, sd: 0.45 },
-            GroupComparisonInput { index: 1, label: String::from("B"), n: 5.0, mean: 12.2, sd: 0.32 },
-            GroupComparisonInput { index: 2, label: String::from("C"), n: 6.0, mean: 14.0, sd: 0.37 },
-            GroupComparisonInput { index: 3, label: String::from("D"), n: 4.0, mean: 18.0, sd: 0.39 },
-        ];
-        let mse = 0.15125;
-        let df = 16.0;
-
-        let holm_spec = MultiplicitySpec { method: MultiplicityMethod::HolmBonferroni, threshold: 0.05, ..MultiplicitySpec::default() };
-        let holm = compare_groups_pairwise(&groups, mse, df, &holm_spec)?;
-        for det in &holm {
-            assert!(det.ci.is_none());
-        }
-
-        let dunc_spec = MultiplicitySpec { method: MultiplicityMethod::Duncan, threshold: 0.05, ..MultiplicitySpec::default() };
-        let dunc = compare_groups_pairwise(&groups, mse, df, &dunc_spec)?;
-        let snk_spec = MultiplicitySpec { method: MultiplicityMethod::NewmanKeuls, threshold: 0.05, ..MultiplicitySpec::default() };
-        let snk = compare_groups_pairwise(&groups, mse, df, &snk_spec)?;
-        let tuk_spec = MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, threshold: 0.05, ..MultiplicitySpec::default() };
-        let tuk = compare_groups_pairwise(&groups, mse, df, &tuk_spec)?;
-        for (idx, ((d, s), t)) in dunc.iter().zip(&snk).zip(&tuk).enumerate() {
-            assert!(d.adjusted_p_or_q <= s.adjusted_p_or_q + 1e-15, "Duncan <= SNK violated at {idx}");
-            assert!(s.adjusted_p_or_q <= t.adjusted_p_or_q + 1e-15, "SNK <= Tukey violated at {idx}");
-            assert!(d.ci.is_none());
-        }
-        oracles.assert_case(
-            "multiplicity_holm_duncan_wide_sep",
-            &[
-                ("holm_p", holm.iter().map(|d| d.adjusted_p_or_q).collect::<Vec<_>>().into()),
-                ("duncan_p", dunc.iter().map(|d| d.adjusted_p_or_q).collect::<Vec<_>>().into()),
-            ],
-        );
-
-        // Moderate-separation unbalanced dataset (p in [1e-4, 0.2]): verifies exact Studentized-range
-        // protection-level inversion against R 4.5.2 to 6+ significant digits.
-        let mod_groups = vec![
-            GroupComparisonInput { index: 0, label: String::from("A"), n: 5.0, mean: 10.0, sd: 0.6 },
-            GroupComparisonInput { index: 1, label: String::from("B"), n: 5.0, mean: 10.6, sd: 0.6 },
-            GroupComparisonInput { index: 2, label: String::from("C"), n: 6.0, mean: 11.4, sd: 0.6 },
-            GroupComparisonInput { index: 3, label: String::from("D"), n: 4.0, mean: 12.1, sd: 0.6 },
-        ];
-        let mod_holm = compare_groups_pairwise(&mod_groups, 0.36, 16.0, &holm_spec)?;
-        let mod_dunc = compare_groups_pairwise(&mod_groups, 0.36, 16.0, &dunc_spec)?;
-        oracles.assert_case(
-            "multiplicity_holm_duncan_moderate_sep",
-            &[
-                ("holm_p", mod_holm.iter().map(|d| d.adjusted_p_or_q).collect::<Vec<_>>().into()),
-                ("duncan_p", mod_dunc.iter().map(|d| d.adjusted_p_or_q).collect::<Vec<_>>().into()),
-            ],
-        );
-        Ok(())
-    }
-}
+#[path = "multiplicity_tests.rs"]
+mod holm_duncan_tests;

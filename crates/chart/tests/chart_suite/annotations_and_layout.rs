@@ -1,7 +1,5 @@
 //! Graph annotations, rendering budgets, fit-summary autoranging, embedded result tables, point brushing, and preflight.
 
-use std::io::Cursor;
-
 use super::common::{all_points_finite, scene_texts};
 use curvebook_chart::fit_summary::{
     DEFAULT_FIGURE_TYPOGRAPHY, FitSummaryPlacement, FitSummarySpec, MIN_USABLE_PLOT_WIDTH_PT, PlacementStrategy, evaluate_fit_summary_placement,
@@ -12,8 +10,6 @@ use curvebook_chart::{
     ChartScene, CompileOptions, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, SourceCellId, TextAnchor, compile_graph,
     compile_graph_with_options, compile_layout, preflight_check_scene, select_point_override,
 };
-use curvebook_doc::graph::MAX_GRAPH_ANNOTATIONS;
-use curvebook_doc::result::ErrorCode;
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, AnnotationShapeKind, AxisSegment, AxisSpec, BlandAltmanSpec, Cell, ColorChannelMapping, ColumnDesignHint,
     ColumnTable, CropInsetsPt, CurveSamplePoint, DataSheet, DescriptiveSpec, DiagnosticPlotKind, EmbeddedTableStyle, FittedCurveOverlay,
@@ -21,7 +17,8 @@ use curvebook_doc::{
     MAX_IMAGE_PIXELS, MultipleRowTestsSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, MultivariateGraphEncoding,
     MultivariatePlotMode, NonlinearFitSpec, OneWayAnovaSpec, PointStyleOverride, ProjectDocument, ProjectImageAsset, RectPt as DocRectPt,
     RegressionOverlaySpec, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, RocSpec, SheetId, SizeChannelMapping,
-    SizePt, SubcolumnMode, SurvivalAnalysisSpec, TableArchetype, XyTable, content_addressed_asset_id,
+    SizePt, SubcolumnMode, SurvivalAnalysisSpec, TableArchetype, XyTable, content_addressed_asset_id, graph::MAX_GRAPH_ANNOTATIONS,
+    result::ErrorCode,
 };
 use curvebook_fit::{HookContext, execute_analysis};
 use curvebook_math::AxisScale;
@@ -29,6 +26,7 @@ use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle,
 use curvebook_stats::two_group::{run_bland_altman_analysis, run_multiple_row_t_tests_analysis};
 use curvebook_text::{RichSpan, RichText, SpanScript, SpanSlope, SpanWeight};
 use image::{DynamicImage, GrayImage, ImageFormat, Luma};
+use std::io::Cursor;
 
 fn build_sparse_dose_response_4pl() -> Result<(ProjectDocument, GraphSheet), Box<dyn std::error::Error>> {
     let mut doc = ProjectDocument::new("R205Sparse4PL")?;
@@ -1074,9 +1072,10 @@ fn r2_s08_03_point_override_subcol_targets_single_replicate() -> TestResult {
     // and override on (series=0, point=1, subcol=Some(2)) restyles ONLY replicate 2.
     let mut xy = XyTable::new(SubcolumnMode::RawReplicates(3), 1, 2)?;
     xy.x_mode = curvebook_doc::XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single };
-    xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]];
+    xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]].into();
     xy.data_sets[0].cells =
-        vec![vec![Cell::number(10.0), Cell::number(11.0), Cell::number(12.0)], vec![Cell::number(20.0), Cell::number(25.0), Cell::number(30.0)]];
+        vec![vec![Cell::number(10.0), Cell::number(11.0), Cell::number(12.0)], vec![Cell::number(20.0), Cell::number(25.0), Cell::number(30.0)]]
+            .into();
     let xy_ds = DataSheet::new(SheetId::new("xy_rep"), "XYRep", TableArchetype::Xy(xy))?;
     let mut xy_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g_xy_rep"), &xy_ds)?;
     let highlight = Rgba8::rgb(213, 94, 0);
@@ -1121,7 +1120,7 @@ fn r2_s08_03_point_override_subcol_targets_single_replicate() -> TestResult {
 
     // 2. Grouped replicates (k = 3) with AlignedDotPlot: hiding subcol=Some(0) on (series=0, point=0) hides only replicate 0.
     let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 1, 1)?;
-    grp.data_sets[0].cells = vec![vec![Cell::number(5.0), Cell::number(8.0), Cell::number(11.0)]];
+    grp.data_sets[0].cells = vec![vec![Cell::number(5.0), Cell::number(8.0), Cell::number(11.0)]].into();
     let grp_ds = DataSheet::new(SheetId::new("grp_rep"), "GrpRep", TableArchetype::Grouped(grp))?;
     let mut grp_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g_grp_rep"), &grp_ds)?;
     grp_gs.spec.series[0].gdo =
@@ -1167,7 +1166,8 @@ fn embedded_result_table_and_live_table_unified_features() {
             ],
         ],
         footnotes: Vec::new(),
-    }];
+    }]
+    .into();
 
     let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-1"), &ds).expect("gs");
     gs.initialized = true;
@@ -1279,7 +1279,8 @@ fn cb_062_cb_123_cb_127_missing_tab_omission_orientation_and_literal_underscores
         rows: vec![vec![ResultCell::Text(String::from("P value")), ResultCell::Text(String::from("0.3240 ns"))]],
         footnotes: Vec::new(),
         kind: ResultTabKind::ParametersAndConfidenceIntervals,
-    }];
+    }]
+    .into();
     let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-62"), &ds).unwrap();
     gs.spec.annotations.push(GraphAnnotation::EmbeddedResultTable {
         result_sheet_id: SheetId::new("res-62"),

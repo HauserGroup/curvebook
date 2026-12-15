@@ -116,7 +116,7 @@ fn audit_04_104_bland_altman_xy_modes_replicates_percent_and_scale() {
         4,
     )
     .unwrap();
-    xy_gen.data_sets[0].cells = vec![vec![Cell::number(10.5)], vec![Cell::text("BAD")], vec![Cell::number(31.0)], vec![Cell::number(40.5)]];
+    xy_gen.data_sets[0].cells = vec![vec![Cell::number(10.5)], vec![Cell::text("BAD")], vec![Cell::number(31.0)], vec![Cell::number(40.5)]].into();
     let res_gen = run_kind(&DataSheet::new("xy-ba-gen", "XYGen", TableArchetype::Xy(xy_gen)).unwrap(), ba(0, 1, false, Some(true))).unwrap();
     assert_close(scalar(&res_gen, "N"), 3.0, 1e-12, "GeneratedSequence N");
     assert!(res_gen.checklist.iter().any(|c| c.assumption == "Numeric input validation" && c.status == ChecklistStatus::Warn));

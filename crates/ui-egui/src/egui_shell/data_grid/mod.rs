@@ -17,6 +17,7 @@ mod tests;
 
 use std::collections::HashSet;
 use std::ops::Range;
+use std::sync::Arc;
 
 use curvebook_doc::{SheetId, TableArchetype};
 use curvebook_tools::GridCellCoord;
@@ -95,7 +96,7 @@ pub struct ColumnGridEguiState {
     pub ellipsized_headers: usize,
     pub record_inspect_meta: bool,
     pub last_available_rect: Rect,
-    pub active_find_matches: Option<DataGridFindHighlight>,
+    pub active_find_matches: Option<Arc<DataGridFindHighlight>>,
     pub pending_scroll_target: Option<DataGridScrollTarget>,
 }
 

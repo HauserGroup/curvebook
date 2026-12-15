@@ -669,6 +669,28 @@ pub fn compare_models_question(
     )
 }
 
+/// Derive a stripped-down [`SolverConfig`] for comparison refits that disables unused post-fit
+/// extras (Hougaard skewness, bands, curve overlays, unknown interpolation, homoscedasticity) and
+/// retains profile-likelihood CIs or residual diagnostics only when consumed by active
+/// identifiability or `prefer_well_defined_fit` flag rules (`CB-1234`, `CB-1235`).
+pub(crate) fn comparison_refit_config(config: &SolverConfig, prefer_well_defined_fit: bool, flag_rules: Option<&FitFlagRules>) -> SolverConfig {
+    let mut cfg = config.clone();
+    let has_identifiability_mode = cfg.identifiability_mode.is_some() || cfg.identify_unstable_parameters;
+    let need_normality = prefer_well_defined_fit && flag_rules.is_some_and(|r| r.min_normality_p.is_some());
+    let need_runs_or_lof = prefer_well_defined_fit && flag_rules.is_some_and(|r| r.min_runs_or_lof_p.is_some());
+    cfg.compute_profile_ci = cfg.compute_profile_ci && has_identifiability_mode;
+    cfg.compute_hougaard = false;
+    cfg.compute_bands = false;
+    cfg.compute_prediction_bands = false;
+    cfg.curve_overlay_segments = 0;
+    cfg.interpolate_unknowns = false;
+    cfg.compute_homoscedasticity = false;
+    cfg.compute_normality = cfg.compute_normality && need_normality;
+    cfg.compute_runs_test = cfg.compute_runs_test && need_runs_or_lof;
+    cfg.compute_lack_of_fit = cfg.compute_lack_of_fit && need_runs_or_lof;
+    cfg
+}
+
 /// Cancellable variant of [`compare_models_question`].
 pub fn compare_models_question_cancellable(
     req: &ModelComparisonQuestionRequest<'_>,
@@ -683,6 +705,7 @@ pub fn compare_models_question_cancellable(
             reason: "Extra sum-of-squares F test is undefined for PoissonDeviance fits; use LikelihoodRatioTest or Aicc instead".to_owned(),
         });
     }
+    let base_config = comparison_refit_config(config, prefer_well_defined_fit, flag_rules);
     let mut alt_model_storage: Option<Box<dyn ParametricModel>> = None;
     let mut nesting: Option<NestingRelation> = Some(NestingRelation::SameEquation);
     let (model_a_label, mut model_a_fit, cfg_a, model_b_label, mut model_b_fit, cfg_b) = match question {
@@ -690,10 +713,10 @@ pub fn compare_models_question_cancellable(
             let alt_model =
                 get_builtin_model(alternative_equation_id).ok_or_else(|| FitError::UnknownEquation { id: alternative_equation_id.clone() })?;
             nesting = builtin_nesting_relation(primary_model.id(), alt_model.id());
-            let alt_config = filter_config_rules_for_alt_model(config, alt_model.as_ref());
+            let alt_config = filter_config_rules_for_alt_model(&base_config, alt_model.as_ref());
             let alt_fit = fit_nonlinear_cancellable(alt_model.as_ref(), datasets, hooks, &alt_config, cancelled)?;
             alt_model_storage = Some(alt_model);
-            (primary_fit.equation_name.clone(), primary_fit.clone(), config.clone(), alt_fit.equation_name.clone(), alt_fit, alt_config)
+            (primary_fit.equation_name.clone(), primary_fit.clone(), base_config.clone(), alt_fit.equation_name.clone(), alt_fit, alt_config)
         }
         ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params } => {
             if datasets.len() < 2 {
@@ -712,8 +735,8 @@ pub fn compare_models_question_cancellable(
             for req in shared_params {
                 canonical_names.push(resolve_canonical_param_name(primary_model, req)?);
             }
-            let mut null_config = config.clone();
-            let mut alt_config = config.clone();
+            let mut null_config = base_config.clone();
+            let mut alt_config = base_config.clone();
             for &name in &canonical_names {
                 upsert_param_scope(&mut null_config.parameter_rules, name, ParameterScope::SharedGlobal, false);
                 upsert_param_scope(&mut alt_config.parameter_rules, name, ParameterScope::Local, false);
@@ -733,8 +756,8 @@ pub fn compare_models_question_cancellable(
             let all_points: Vec<DataPoint> = datasets.iter().flat_map(|d| d.points.iter().cloned()).collect();
             let default_rules = primary_model.default_parameter_rules(&all_points);
             let default_bounds = primary_model.default_bounds();
-            let mut null_config = config.clone();
-            let mut alt_config = config.clone();
+            let mut null_config = base_config.clone();
+            let mut alt_config = base_config.clone();
             for (p_idx, pname) in primary_model.param_names().iter().enumerate() {
                 if !is_fixed_parameter_for_model(pname.as_str(), p_idx, &config.parameter_rules, &default_rules, &default_bounds) {
                     upsert_param_scope(&mut null_config.parameter_rules, pname.as_str(), ParameterScope::SharedGlobal, false);
@@ -760,9 +783,9 @@ pub fn compare_models_question_cancellable(
                 });
             }
             let canonical = resolve_canonical_param_name(primary_model, param)?;
-            let mut null_config = config.clone();
+            let mut null_config = base_config.clone();
             upsert_param_scope(&mut null_config.parameter_rules, canonical, ParameterScope::Constant(*theoretical_value), true);
-            let mut alt_config = config.clone();
+            let mut alt_config = base_config.clone();
             if let Some(existing) = alt_config.parameter_rules.iter_mut().find(|r| r.name.eq_ignore_ascii_case(canonical)) {
                 if is_constant_scope(&existing.scope) {
                     existing.scope = ParameterScope::Local;
@@ -1356,81 +1379,12 @@ pub fn compare_vs_horizontal_line(
         vec![entry]
     };
 
-    if per_dataset.len() == 1 {
-        let only = &per_dataset[0];
-        return Ok(HorizontalLineComparisonReport {
-            equation_id: primary_fit.equation_id.clone(),
-            equation_name: primary_fit.equation_name.clone(),
-            overall_classification: only.classification,
-            overall_summary: only.summary.clone(),
-            p_value: only.p_value,
-            delta_aicc: only.delta_aicc,
-            per_dataset,
-        });
-    }
-
-    let flat_labels: Vec<&str> = per_dataset
-        .iter()
-        .filter(|d| d.classification == HorizontalLineClassification::NotDistinguishableFromHorizontalLine)
-        .map(|d| d.label.as_str())
-        .collect();
-    let partial_labels: Vec<&str> = per_dataset
-        .iter()
-        .filter(|d| d.classification == HorizontalLineClassification::IncompleteOrUnboundedCurve && d.primary_ambiguous)
-        .map(|d| d.label.as_str())
-        .collect();
-    let not_converged_labels: Vec<&str> =
-        per_dataset.iter().filter(|d| d.classification == HorizontalLineClassification::PrimaryFitDidNotConverge).map(|d| d.label.as_str()).collect();
-
-    let (overall_classification, overall_summary) = if !not_converged_labels.is_empty() && not_converged_labels.len() == per_dataset.len() {
-        (
-            HorizontalLineClassification::PrimaryFitDidNotConverge,
-            format!("Primary nonlinear fit did not converge in all {} datasets ({})", not_converged_labels.len(), not_converged_labels.join(", ")),
-        )
-    } else if !flat_labels.is_empty() && partial_labels.is_empty() && not_converged_labels.is_empty() && flat_labels.len() == per_dataset.len() {
-        (
-            HorizontalLineClassification::NotDistinguishableFromHorizontalLine,
-            format!("Not distinguishable from horizontal line in all {} datasets ({})", flat_labels.len(), flat_labels.join(", ")),
-        )
-    } else if !flat_labels.is_empty() || !partial_labels.is_empty() || !not_converged_labels.is_empty() {
-        let mut parts = Vec::new();
-        if !not_converged_labels.is_empty() {
-            parts.push(format!("Primary fit did not converge in {} dataset(s) ({})", not_converged_labels.len(), not_converged_labels.join(", ")));
-        }
-        if !flat_labels.is_empty() {
-            parts.push(format!("Not distinguishable from horizontal line in {} dataset(s) ({})", flat_labels.len(), flat_labels.join(", ")));
-        }
-        if !partial_labels.is_empty() {
-            parts.push(format!(
-                "Incomplete / unbounded curve (plateau or EC50 outside tested range) in {} ambiguous dataset(s) ({})",
-                partial_labels.len(),
-                partial_labels.join(", ")
-            ));
-        }
-        let overall = if !flat_labels.is_empty() {
-            HorizontalLineClassification::NotDistinguishableFromHorizontalLine
-        } else if !partial_labels.is_empty() {
-            HorizontalLineClassification::IncompleteOrUnboundedCurve
-        } else {
-            HorizontalLineClassification::PrimaryFitDidNotConverge
-        };
-        (overall, parts.join("; "))
-    } else {
-        (
-            HorizontalLineClassification::DistinctFromHorizontalLine,
-            format!("All {} datasets significantly outperform a horizontal line (P < {alpha:.2})", per_dataset.len()),
-        )
-    };
-
-    let (p_value, delta_aicc) = if per_dataset.len() == 1 { (per_dataset[0].p_value, per_dataset[0].delta_aicc) } else { (None, None) };
-
-    Ok(HorizontalLineComparisonReport {
-        equation_id: primary_fit.equation_id.clone(),
-        equation_name: primary_fit.equation_name.clone(),
-        per_dataset,
-        overall_classification,
-        overall_summary,
-        p_value,
-        delta_aicc,
-    })
+    Ok(comparison_horizontal::finalize_horizontal_line_report(primary_fit, per_dataset, alpha))
 }
+
+#[path = "comparison_horizontal.rs"]
+mod comparison_horizontal;
+
+#[cfg(test)]
+#[path = "comparison_tests.rs"]
+mod tests;

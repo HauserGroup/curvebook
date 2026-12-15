@@ -1,5 +1,6 @@
 //! Streaming OOXML worksheet XML parser, cell commit, coordinate decoding, and worksheet warnings.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashSet};
 
 use curvebook_doc::{Cell, CellValue, DocError, MAX_DATA_SETS, MAX_ROWS, MAX_SUBCOLUMNS};
@@ -435,7 +436,7 @@ enum CaptureTag {
 struct ActiveCellState {
     row: usize,
     col: usize,
-    coord_label: Option<String>,
+    has_explicit_ref: bool,
     cell_type: XlsxCellType,
     style_idx: Option<usize>,
     has_formula: bool,
@@ -446,17 +447,28 @@ struct ActiveCellState {
     saw_inline: bool,
 }
 
+fn decode_attr_cow<'a>(raw: &'a str, offset: usize) -> Result<Cow<'a, str>, FormatError> {
+    if !raw.contains('&') {
+        return Ok(Cow::Borrowed(raw));
+    }
+    decode_xml_entities(raw, offset).map(Cow::Owned)
+}
+
 fn parse_row_attr(start: &BytesStart<'_>, guess: usize, offset: usize) -> Result<usize, FormatError> {
-    if let Some(raw_r) = find_attr(start, "r", offset)? {
-        let r_one_based: usize =
-            raw_r.trim().parse().map_err(|_| FormatError::XmlParse { offset, reason: format!("invalid worksheet `<row r=\"{raw_r}\">`") })?;
-        if r_one_based == 0 {
-            return Err(FormatError::XmlParse { offset, reason: String::from("worksheet `<row r=\"0\">` must be >= 1") });
+    for attr_res in start.attributes().with_checks(false) {
+        let attr = attr_res.map_err(|err| FormatError::XmlParse { offset, reason: format!("malformed XML attribute: {err}") })?;
+        if attr.key.local_name().as_ref() == "r" {
+            let raw_r = decode_attr_cow(attr.value.as_ref(), offset)?;
+            let r_one_based: usize =
+                raw_r.trim().parse().map_err(|_| FormatError::XmlParse { offset, reason: format!("invalid worksheet `<row r=\"{raw_r}\">`") })?;
+            if r_one_based == 0 {
+                return Err(FormatError::XmlParse { offset, reason: String::from("worksheet `<row r=\"0\">` must be >= 1") });
+            }
+            if r_one_based > MAX_XLSX_SPARSE_ROW {
+                return Err(FormatError::Doc(DocError::TooManyRows { count: r_one_based, max: MAX_ROWS }));
+            }
+            return Ok(r_one_based - 1);
         }
-        if r_one_based > MAX_XLSX_SPARSE_ROW {
-            return Err(FormatError::Doc(DocError::TooManyRows { count: r_one_based, max: MAX_ROWS }));
-        }
-        return Ok(r_one_based - 1);
     }
     if guess >= MAX_XLSX_SPARSE_ROW {
         return Err(FormatError::Doc(DocError::TooManyRows { count: guess.saturating_add(1), max: MAX_ROWS }));
@@ -466,11 +478,15 @@ fn parse_row_attr(start: &BytesStart<'_>, guess: usize, offset: usize) -> Result
 
 impl ActiveCellState {
     fn coord_label(&self) -> String {
-        self.coord_label.clone().unwrap_or_else(|| format!("R{}C{}", self.row.saturating_add(1), self.col.saturating_add(1)))
+        if self.has_explicit_ref {
+            format_a1_coord(self.row, self.col)
+        } else {
+            format!("R{}C{}", self.row.saturating_add(1), self.col.saturating_add(1))
+        }
     }
 
     fn into_coord_label(self) -> String {
-        self.coord_label.unwrap_or_else(|| format!("R{}C{}", self.row.saturating_add(1), self.col.saturating_add(1)))
+        self.coord_label()
     }
 }
 
@@ -482,19 +498,41 @@ fn begin_cell(
     merge_anchors: &HashSet<(usize, usize)>,
     offset: usize,
 ) -> Result<ActiveCellState, FormatError> {
-    let raw_ref = find_attr(start, "r", offset)?;
-    let raw_type = find_attr(start, "t", offset)?;
-    let raw_style = find_attr(start, "s", offset)?;
-    let style_idx = raw_style.and_then(|s| s.trim().parse::<usize>().ok());
-    let (row, col, coord_label) = match raw_ref {
-        Some(r_str) => {
+    // Single-pass borrowed scan over `r`/`t`/`s` attributes with zero heap allocations on the
+    // common non-entity path (`CB-1200`).
+    let mut raw_ref: Option<Cow<'_, str>> = None;
+    let mut raw_type: Option<Cow<'_, str>> = None;
+    let mut raw_style: Option<Cow<'_, str>> = None;
+    for attr_res in start.attributes().with_checks(false) {
+        let attr = attr_res.map_err(|err| FormatError::XmlParse { offset, reason: format!("malformed XML attribute: {err}") })?;
+        match attr.key.local_name().as_ref() {
+            "r" if raw_ref.is_none() => raw_ref = Some(attr.value),
+            "t" if raw_type.is_none() => raw_type = Some(attr.value),
+            "s" if raw_style.is_none() => raw_style = Some(attr.value),
+            _ => {}
+        }
+    }
+    let style_idx = match raw_style.as_deref() {
+        Some(raw) => decode_attr_cow(raw, offset)?.trim().parse::<usize>().ok(),
+        None => None,
+    };
+    let cell_type = match raw_type.as_deref() {
+        Some(raw) => {
+            let decoded = decode_attr_cow(raw, offset)?;
+            XlsxCellType::from_attr(Some(decoded.as_ref()))
+        }
+        None => XlsxCellType::Numeric,
+    };
+    let (row, col, has_explicit_ref) = match raw_ref.as_deref() {
+        Some(raw) => {
+            let r_str = decode_attr_cow(raw, offset)?;
             let (col_idx, opt_row) = parse_cell_ref(&r_str, offset)?;
             let row_idx = opt_row.unwrap_or(row_fallback);
             if row_idx >= MAX_XLSX_SPARSE_ROW {
                 return Err(FormatError::Doc(DocError::TooManyRows { count: row_idx.saturating_add(1), max: MAX_ROWS }));
             }
             *next_col_in_row = col_idx.saturating_add(1);
-            (row_idx, col_idx, Some(r_str))
+            (row_idx, col_idx, true)
         }
         None => {
             let col_idx = *next_col_in_row;
@@ -505,7 +543,7 @@ fn begin_cell(
                 return Err(FormatError::Doc(DocError::TooManyDataSets { count: col_idx.saturating_add(1), max: MAX_DATA_SETS }));
             }
             *next_col_in_row = col_idx.saturating_add(1);
-            (row_fallback, col_idx, None)
+            (row_fallback, col_idx, false)
         }
     };
 
@@ -515,8 +553,8 @@ fn begin_cell(
     Ok(ActiveCellState {
         row,
         col,
-        coord_label,
-        cell_type: XlsxCellType::from_attr(raw_type.as_deref()),
+        has_explicit_ref,
+        cell_type,
         style_idx,
         has_formula: false,
         ignore_payload,
@@ -910,14 +948,14 @@ pub(super) fn emit_stray_far_cell_warning(
     if total_grid < 500 || ws.cells.len().saturating_mul(10) > total_grid {
         return;
     }
-    let occ_rows: Vec<usize> = ws.cells.keys().map(|&(r, _)| r).collect::<BTreeSet<_>>().into_iter().collect();
-    let occ_cols: Vec<usize> = ws.cells.keys().map(|&(_, c)| c).collect::<BTreeSet<_>>().into_iter().collect();
+    let occ_rows: Vec<usize> = ws.cells.row_indices().collect();
+    let occ_cols: Vec<usize> = ws.cells.keys().map(|(_, c)| c).collect::<BTreeSet<_>>().into_iter().collect();
 
     let stray_row_start = find_gap_cutoff(&occ_rows, 50);
     let stray_col_start = find_gap_cutoff(&occ_cols, 10);
 
     let mut stray_pairs: Vec<(usize, usize)> = Vec::new();
-    for &(r, c) in ws.cells.keys() {
+    for (r, c) in ws.cells.keys() {
         let in_stray_row = stray_row_start.is_some_and(|r_cut| r >= r_cut);
         let in_stray_col = stray_col_start.is_some_and(|c_cut| c >= c_cut);
         if in_stray_row || in_stray_col {

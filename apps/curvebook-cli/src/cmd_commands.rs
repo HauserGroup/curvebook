@@ -136,9 +136,11 @@ pub fn run_direct_command_with_cancel(spec: &CommandSpec, args: &[String], cance
         Some(ref path) => {
             let raw_in = path.to_string_lossy();
             let (loaded, _) = load_project_from_path_with_policy(&policy, &raw_in, true, None)?;
-            (Session::from_document(loaded.doc), loaded.warnings)
+            let mut session = Session::from_document(loaded.doc);
+            session.set_record_undo(false);
+            (session, loaded.warnings)
         }
-        None => (Session::new(), Vec::new()),
+        None => (Session::new_without_undo(), Vec::new()),
     };
 
     session.set_path_policy(policy);

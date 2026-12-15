@@ -487,6 +487,42 @@ pub(crate) fn with_axis_label_suppression<R>(suppression: AxisLabelSuppression, 
     f()
 }
 
+/// Controls how much per-point hover metadata is populated during graph compilation (`CB-1157`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum HoverMetaMode {
+    /// Emit full `PlottedPointMeta` including formatted hover strings (interactive canvas).
+    #[default]
+    Full,
+    /// Emit only `(center_pt, radius_pt)` with empty strings (zero heap allocations per point)
+    /// so fit-summary occlusion and overplotting advisories remain exact during headless exports.
+    GeometryOnly,
+    /// Skip `plotted_points` completely (domain-only linked-axis probe compiles).
+    Disabled,
+}
+
+thread_local! {
+    static ACTIVE_HOVER_META_MODE: std::cell::Cell<HoverMetaMode> = const {
+        std::cell::Cell::new(HoverMetaMode::Full)
+    };
+}
+
+#[inline]
+pub(crate) fn active_hover_meta_mode() -> HoverMetaMode {
+    ACTIVE_HOVER_META_MODE.with(std::cell::Cell::get)
+}
+
+pub(crate) fn with_hover_meta_mode<R>(mode: HoverMetaMode, f: impl FnOnce() -> R) -> R {
+    struct Guard(HoverMetaMode);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            ACTIVE_HOVER_META_MODE.with(|c| c.set(self.0));
+        }
+    }
+    let prev = ACTIVE_HOVER_META_MODE.with(|c| c.replace(mode));
+    let _guard = Guard(prev);
+    f()
+}
+
 /// Complete compiled figure or layout scene ready for SVG, PDF, raster, and canvas rendering.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChartScene {
@@ -564,6 +600,30 @@ impl ChartScene {
             Some(ScenePrimitive::Path { path, fill: Some(fill), stroke: None, clip: None })
                 if fill.color == bg && *path == expected_bg_path
         )
+    }
+
+    /// Push a plotted-point metadata record, respecting the active [`HoverMetaMode`] (`CB-1157`).
+    ///
+    /// In [`HoverMetaMode::GeometryOnly`], stores only `(center_pt, radius_pt)` with empty strings
+    /// (zero heap allocations per point). In [`HoverMetaMode::Disabled`], skips pushing altogether.
+    #[inline]
+    pub(crate) fn push_plotted_point(&mut self, center_pt: PointPt, radius_pt: f64, build_full: impl FnOnce() -> (SourceCellId, String, String)) {
+        match active_hover_meta_mode() {
+            HoverMetaMode::Full => {
+                let (source_cell, series_label, value_summary) = build_full();
+                self.plotted_points.push(PlottedPointMeta { center_pt, radius_pt, source_cell, series_label, value_summary });
+            }
+            HoverMetaMode::GeometryOnly => {
+                self.plotted_points.push(PlottedPointMeta {
+                    center_pt,
+                    radius_pt,
+                    source_cell: SourceCellId { sheet_id: curvebook_doc::SheetId::new(String::new()), row: 0, col: 0, subcol: 0 },
+                    series_label: String::new(),
+                    value_summary: String::new(),
+                });
+            }
+            HoverMetaMode::Disabled => {}
+        }
     }
 
     /// Hit-test individual plotted points in scene coordinates (`pt` in PostScript points) (`QOL-5`).

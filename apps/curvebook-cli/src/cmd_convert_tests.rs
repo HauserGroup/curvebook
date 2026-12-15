@@ -1,0 +1,401 @@
+use std::path::PathBuf;
+
+use curvebook_doc::{
+    Cell, DataSheet, GraphSheet, LayoutItem, LayoutSheet, LayoutSpec, ProjectDocument, RectPt, SheetId, SubcolumnMode, TableArchetype, XyTable,
+};
+use curvebook_format::{is_unpacked_project_dir, save_project_file};
+use curvebook_pdf::PdfVersion;
+
+use super::{
+    DocumentExportFormat, ExportFormat, detect_export_format_from_path, load_project_from_path, parse_convert_args, parse_export_format,
+    parse_pdf_version, run_convert, run_export,
+};
+use crate::cmd_info;
+use crate::cmd_run_batch;
+use crate::error::CliError;
+
+fn unique_temp_dir(label: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let dir = std::env::temp_dir().join(format!("cb-cli-convert-{label}-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn build_sample_doc_with_graph_and_layout() -> Result<ProjectDocument, Box<dyn std::error::Error>> {
+    let mut doc = ProjectDocument::new("CLI Unpacked & EMF Study")?;
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 3)?;
+    xy.x_cells[0][0] = Cell::number(1.0);
+    xy.x_cells[1][0] = Cell::number(2.0);
+    xy.x_cells[2][0] = Cell::number(3.0);
+    xy.data_sets[0].cells[0][0] = Cell::number(2.5);
+    xy.data_sets[0].cells[1][0] = Cell::number(5.0);
+    xy.data_sets[0].cells[2][0] = Cell::number(7.5);
+    let ds = DataSheet::new("data-1", "Dose Response", TableArchetype::Xy(xy))?;
+
+    let mut graph = GraphSheet::new_uninitialized_for_data(SheetId::new("graph-1"), &ds)?;
+    graph.title = String::from("Response Plot");
+    graph.initialized = true;
+
+    doc.add_data_sheet(ds)?;
+    doc.add_graph_sheet(graph)?;
+
+    let mut layout_spec = LayoutSpec::default();
+    layout_spec.items.push(LayoutItem::LiveGraph {
+        id: String::from("item-1"),
+        graph_sheet_id: SheetId::new("graph-1"),
+        bounds_pt: RectPt::new(24.0, 24.0, 220.0, 160.0),
+        scale_percent: 100.0,
+        badge_override: None,
+    });
+    let layout = LayoutSheet::new("layout-1", "Figure 1", layout_spec)?;
+    doc.add_layout_sheet(layout)?;
+    Ok(doc)
+}
+
+/// `R19.5`: a graph whose fit is pending recalculation exports without the cached curve and
+/// `convert` reports the omission as a figure warning.
+#[test]
+fn export_reports_pending_fit_as_figure_warning() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, CurveSamplePoint, FittedCurveOverlay, NonlinearFitSpec, RegressionOverlaySpec, ResultSheet, ResultStatus,
+    };
+
+    let mut doc = build_sample_doc_with_graph_and_layout().unwrap();
+    let spec = AnalysisSpec::new("fit-1", "data-1", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("linear")))).unwrap();
+    let mut res = ResultSheet::new(spec).unwrap();
+    res.status = ResultStatus::Dirty;
+    let pt = |x: f64, y: f64| CurveSamplePoint { x, y, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None };
+    res.fitted_curves.push(FittedCurveOverlay {
+        data_set_index: 0,
+        equation_id: String::from("linear"),
+        converged: true,
+        ambiguous: false,
+        points: vec![pt(1.0, 2.5), pt(3.0, 7.5)],
+    });
+    doc.add_result_sheet(res).unwrap();
+    doc.graph_sheet_mut(&SheetId::new("graph-1")).unwrap().spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
+        result_sheet_id: SheetId::new("fit-1"),
+        sample_segments: 20,
+        show_confidence_band: false,
+        show_prediction_band: false,
+        shaded_ribbon: false,
+    });
+
+    let dir = unique_temp_dir("pending-fit");
+    let out_path = dir.join("figure.svg");
+    let summary = super::export_from_document(&super::ExportRequest {
+        doc: &doc,
+        out_path: &out_path,
+        format: ExportFormat::Document(DocumentExportFormat::Svg),
+        sheet: Some("graph-1"),
+        dpi: None,
+        pretty: true,
+        tab_index: None,
+        pdf_version: PdfVersion::default(),
+        embedded_truetype_font: None,
+        experimental: false,
+    })
+    .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        summary.warnings.iter().any(|w| w.starts_with("pending_regression_result: ")),
+        "expected a pending-fit figure warning, got {:?}",
+        summary.warnings
+    );
+}
+
+fn assert_emf_magic(bytes: &[u8]) {
+    assert!(bytes.len() >= 88, "EMF header shorter than 88 bytes ({})", bytes.len());
+    let record_type = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    assert_eq!(record_type, 1, "expected EMR_HEADER record type 1");
+    let magic = u32::from_le_bytes([bytes[40], bytes[41], bytes[42], bytes[43]]);
+    assert_eq!(magic, 0x464D_4520, "expected EMF header signature 0x464D4520, got {magic:#010X}");
+}
+
+#[test]
+fn parse_pdf_version_accepts_1_4_and_1_7_only() {
+    assert_eq!(parse_pdf_version("1.4").unwrap(), PdfVersion::Pdf14);
+    assert_eq!(parse_pdf_version("1.7").unwrap(), PdfVersion::Pdf17);
+    assert_eq!(parse_pdf_version(" 1.4 ").unwrap(), PdfVersion::Pdf14);
+    assert!(matches!(parse_pdf_version("1.5"), Err(CliError::Usage(_))));
+}
+
+#[test]
+fn parse_convert_args_handles_pdf_version_and_ttf_font_flags() {
+    let defaults = parse_convert_args(&[String::from("in.curvebook"), String::from("out.pdf")]).unwrap();
+    assert_eq!(defaults.pdf_version, PdfVersion::Pdf17);
+    assert!(defaults.ttf_font.is_none());
+
+    let custom = parse_convert_args(&[
+        String::from("in.curvebook"),
+        String::from("out.pdf"),
+        String::from("--pdf-version"),
+        String::from("1.4"),
+        String::from("--ttf-font=fonts/sans.ttf"),
+    ])
+    .unwrap();
+    assert_eq!(custom.pdf_version, PdfVersion::Pdf14);
+    assert_eq!(custom.ttf_font.as_deref(), Some("fonts/sans.ttf"));
+}
+
+#[test]
+fn format_detection_handles_unpacked_dirs_and_emf() {
+    assert_eq!(parse_export_format("emf").unwrap(), ExportFormat::Document(DocumentExportFormat::Emf));
+    assert_eq!(parse_export_format("curvebook.d").unwrap(), ExportFormat::CurveBookDir);
+    assert_eq!(detect_export_format_from_path(std::path::Path::new("figure.emf")).unwrap(), ExportFormat::Document(DocumentExportFormat::Emf));
+    assert_eq!(detect_export_format_from_path(std::path::Path::new("study.curvebook.d")).unwrap(), ExportFormat::CurveBookDir);
+    assert_eq!(parse_export_format("tif").unwrap(), ExportFormat::Document(DocumentExportFormat::Tiff));
+    assert_eq!(parse_export_format("jpeg").unwrap(), ExportFormat::Document(DocumentExportFormat::Jpg));
+    assert_eq!(parse_export_format("pptx").unwrap(), ExportFormat::Document(DocumentExportFormat::Pptx));
+    assert_eq!(parse_export_format("docx").unwrap(), ExportFormat::Document(DocumentExportFormat::Docx));
+    assert_eq!(parse_export_format("pzfx").unwrap(), ExportFormat::Pzfx);
+    assert_eq!(parse_export_format(super::DESC_PRISM.id).unwrap(), ExportFormat::ExternalArchive);
+    assert_eq!(parse_export_format(".prism").unwrap(), ExportFormat::ExternalArchive);
+    assert_eq!(ExportFormat::Document(DocumentExportFormat::Jpg).as_str(), "jpg");
+}
+
+#[test]
+fn unpacked_dir_round_trip_and_emf_export_work_end_to_end() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = unique_temp_dir("emf-unpacked");
+    let doc = build_sample_doc_with_graph_and_layout()?;
+    let src_zip = dir.join("source.curvebook");
+    save_project_file(&src_zip, &doc)?;
+
+    // 1. Convert archive -> `.curvebook.d` unpacked directory, inspect with `info`, then convert back to `.curvebook`.
+    let unpacked_dir = dir.join("study.curvebook.d");
+    run_convert(&[src_zip.display().to_string(), unpacked_dir.display().to_string(), String::from("--json")])?;
+    assert!(is_unpacked_project_dir(&unpacked_dir));
+    assert!(unpacked_dir.join("manifest.json").is_file());
+
+    cmd_info::run_info(&[unpacked_dir.display().to_string(), String::from("--json")])?;
+    let (reloaded, size_bytes) = load_project_from_path(&unpacked_dir, false)?;
+    assert_eq!(reloaded.format_tag, "curvebook.d");
+    assert_eq!(reloaded.doc.title, doc.title);
+    assert_eq!(reloaded.doc.data_sheets.len(), 1);
+    assert!(size_bytes > 0);
+
+    let repacked_zip = dir.join("repacked.curvebook");
+    run_convert(&[unpacked_dir.display().to_string(), repacked_zip.display().to_string()])?;
+    let (repacked_loaded, _) = load_project_from_path(&repacked_zip, false)?;
+    assert_eq!(repacked_loaded.doc.title, doc.title);
+    assert_eq!(repacked_loaded.doc.graph_sheets.len(), 1);
+
+    // 2. Direct `curvebook-cli export` to `.emf` from the unpacked directory using positional and `--out` forms.
+    let graph_emf = dir.join("graph-1.emf");
+    run_export(&[
+        unpacked_dir.display().to_string(),
+        graph_emf.display().to_string(),
+        String::from("--sheet"),
+        String::from("graph-1"),
+        String::from("--json"),
+    ])?;
+    assert_emf_magic(&std::fs::read(&graph_emf)?);
+
+    let layout_emf = dir.join("layout-1.emf");
+    run_export(&[
+        unpacked_dir.display().to_string(),
+        String::from("--out"),
+        layout_emf.display().to_string(),
+        String::from("--sheet"),
+        String::from("layout-1"),
+    ])?;
+    assert_emf_magic(&std::fs::read(&layout_emf)?);
+
+    // 3. Scripted engine `graph.exportEmf` & `layout.exportEmf` via `curvebook-cli run` from `.curvebook.d` base.
+    let script_graph_emf = dir.join("script_graph.emf");
+    let script_layout_emf = dir.join("script_layout.emf");
+    let script_path = dir.join("export_emf.jsonl");
+    let script_lines = format!(
+        "{}\n{}\n{}\n",
+        serde_json::json!({ "id": "c1", "cmd": "project.open", "params": { "path": unpacked_dir.display().to_string() } }),
+        serde_json::json!({ "id": "c2", "cmd": "graph.exportEmf", "params": { "sheet_id": "graph-1", "path": script_graph_emf.display().to_string() } }),
+        serde_json::json!({ "id": "c3", "cmd": "layout.exportEmf", "params": { "sheet_id": "layout-1", "path": script_layout_emf.display().to_string() } }),
+    );
+    std::fs::write(&script_path, script_lines)?;
+    cmd_run_batch::run_script(&[script_path.display().to_string(), String::from("--json")])?;
+    assert_emf_magic(&std::fs::read(&script_graph_emf)?);
+    assert_emf_magic(&std::fs::read(&script_layout_emf)?);
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+#[allow(clippy::panic)]
+fn run_guarded_cli_converts_panic_into_internal_panic_cli_error() {
+    let err =
+        super::run_guarded_cli::<(), _>("cli.test_export", || panic!("simulated svg panic")).expect_err("panic must be caught by run_guarded_cli");
+    assert_eq!(err.exit_code(), 1);
+    let env = err.to_json_envelope();
+    assert_eq!(env.error.code, curvebook_doc::ErrorCode::InternalPanic);
+    assert!(env.error.message.contains("simulated svg panic"));
+
+    let usage = super::run_guarded_cli::<(), _>("cli.test_usage", || Err(crate::error::CliError::Usage(String::from("bad flag"))))
+        .expect_err("non-panic CliError must pass through unchanged");
+    assert_eq!(usage.exit_code(), 2);
+}
+
+#[test]
+fn r2_s12_02_unpacked_path_rejects_dot_and_arbitrary_dirs() {
+    let base = std::env::temp_dir().join(format!("cb_r2_s12_02_unit_{}", std::process::id()));
+    let plain = base.join("workspace");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&plain).unwrap();
+
+    assert!(!super::is_unpacked_project_path(std::path::Path::new(".")));
+    assert!(!super::is_unpacked_project_path(&plain));
+    assert!(super::detect_export_format_from_path(&plain).is_err());
+
+    let suffixed = base.join("study.curvebook.d");
+    assert!(super::is_unpacked_project_path(&suffixed));
+    assert_eq!(super::detect_export_format_from_path(&suffixed).unwrap(), super::ExportFormat::CurveBookDir);
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn gap_01_03_cli_convert_recalculates_dirty_analysis_and_warns_on_direct_dirty_tabular_export() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, DescriptiveSpec, EmbeddedTableStyle, GraphAnnotation, RectPt as DocRectPt, ResultCell, ResultSheet, ResultStatus,
+        ResultTab, ResultTabKind,
+    };
+
+    let mut doc = build_sample_doc_with_graph_and_layout().unwrap();
+    let spec = AnalysisSpec::new("res-desc", "data-1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap();
+    let mut res = ResultSheet::new(spec).unwrap();
+    res.status = ResultStatus::Dirty;
+    res.tabs.push(ResultTab {
+        id: String::from("summary"),
+        title: String::from("Summary"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec![String::from("Value")],
+        row_labels: vec![String::from("Stale")],
+        rows: vec![vec![ResultCell::Text(String::from("STALECACHED999"))]],
+        footnotes: Vec::new(),
+    });
+    doc.add_result_sheet(res).unwrap();
+    doc.graph_sheet_mut(&SheetId::new("graph-1")).unwrap().spec.annotations.push(GraphAnnotation::EmbeddedResultTable {
+        result_sheet_id: SheetId::new("res-desc"),
+        tab_id: None,
+        bounds_pt: DocRectPt::new(180.0, 20.0, 120.0, 50.0),
+        selected_rows: None,
+        selected_cols: None,
+        style: EmbeddedTableStyle::default(),
+    });
+
+    let dir = unique_temp_dir("gap-01-03-dirty-convert");
+    // 1. Direct `export_from_document` on Dirty doc: SVG omits stale table with `pending_embedded_result_table`,
+    //    and CSV warns `pending_result_sheet`.
+    let direct_svg = dir.join("direct.svg");
+    let svg_summary = super::export_from_document(&super::ExportRequest {
+        doc: &doc,
+        out_path: &direct_svg,
+        format: ExportFormat::Document(DocumentExportFormat::Svg),
+        sheet: Some("graph-1"),
+        dpi: None,
+        pretty: true,
+        tab_index: None,
+        pdf_version: PdfVersion::default(),
+        embedded_truetype_font: None,
+        experimental: false,
+    })
+    .unwrap();
+    assert!(svg_summary.warnings.iter().any(|w| w.starts_with("pending_embedded_result_table: ")), "warnings: {:?}", svg_summary.warnings);
+    let direct_svg_text = std::fs::read_to_string(&direct_svg).unwrap();
+    assert!(!direct_svg_text.contains("STALECACHED999"), "stale cached cell leaked into SVG");
+
+    let direct_csv = dir.join("direct.csv");
+    let csv_summary = super::export_from_document(&super::ExportRequest {
+        doc: &doc,
+        out_path: &direct_csv,
+        format: ExportFormat::Document(DocumentExportFormat::Csv),
+        sheet: Some("res-desc"),
+        dpi: None,
+        pretty: true,
+        tab_index: None,
+        pdf_version: PdfVersion::default(),
+        embedded_truetype_font: None,
+        experimental: false,
+    })
+    .unwrap();
+    assert!(csv_summary.warnings.iter().any(|w| w.starts_with("pending_result_sheet: ")), "csv warnings: {:?}", csv_summary.warnings);
+
+    // 2. `run_convert` on a saved archive with Dirty `res-desc` recalculates before exporting SVG,
+    //    so the exported SVG replaces `STALECACHED999` with freshly computed DescriptiveStats values.
+    let src_archive = dir.join("dirty_study.curvebook");
+    save_project_file(&src_archive, &doc).unwrap();
+    let converted_svg = dir.join("recalculated.svg");
+    run_convert(&[src_archive.display().to_string(), converted_svg.display().to_string(), String::from("--sheet"), String::from("graph-1")]).unwrap();
+    let converted_svg_text = std::fs::read_to_string(&converted_svg).unwrap();
+    assert!(!converted_svg_text.contains("STALECACHED999"), "recalculated convert SVG must not contain stale cached text");
+    assert!(converted_svg_text.contains("Mean") || converted_svg_text.contains("5"), "recalculated convert SVG should render fresh stats");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn r0_36_recalculation_failed_warning_wording_matches_export_kind() {
+    let data = super::recalculation_failed_warning(ExportFormat::Document(DocumentExportFormat::Csv), &"boom");
+    assert!(data.ends_with("exported data may be stale"), "{data}");
+    assert!(!data.contains("omitted"), "{data}");
+    let fig = super::recalculation_failed_warning(ExportFormat::Document(DocumentExportFormat::Svg), &"boom");
+    assert!(fig.ends_with("stale results omitted"), "{fig}");
+}
+
+#[test]
+fn confined_detect_export_format_and_load_project_reject_escapes_and_allow_unpacked() {
+    use curvebook_doc::{ErrorCode, ProjectDocument};
+    use curvebook_engine::ExternalPathPolicy;
+    use curvebook_format::save_project_unpacked_dir;
+
+    use crate::error::CliError;
+
+    let root = std::env::temp_dir().join(format!("curvebook_convert_confined_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let workdir = root.join("workdir");
+    let outside = root.join("outside");
+    let plain_dir = workdir.join("plain");
+    let unpacked = workdir.join("study.curvebook.d");
+    std::fs::create_dir_all(&plain_dir).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+
+    let doc = ProjectDocument::new("Convert Policy Test").unwrap();
+    save_project_unpacked_dir(&doc, &unpacked).unwrap();
+    let outside_proj = outside.join("secret.curvebook");
+    save_project_file(&outside_proj, &doc).unwrap();
+
+    let policy = ExternalPathPolicy::workdir(&workdir).unwrap();
+    assert_eq!(super::detect_export_format_from_path_with_policy(&policy, "study.curvebook.d").unwrap(), ExportFormat::CurveBookDir);
+    assert_eq!(
+        super::detect_export_format_from_path_with_policy(&policy, "nested/new.svg").unwrap(),
+        ExportFormat::Document(DocumentExportFormat::Svg)
+    );
+    assert!(matches!(super::detect_export_format_from_path_with_policy(&policy, "plain"), Err(CliError::Usage(_))));
+    let (loaded, bytes) = super::load_project_from_path_with_policy(&policy, "study.curvebook.d", false, None).unwrap();
+    assert_eq!(loaded.format_tag, "curvebook.d");
+    assert!(bytes > 0);
+
+    let is_escape = |err: &CliError| {
+        matches!(err, CliError::PathEscape(_)) || matches!(err, CliError::Engine(engine_err) if engine_err.code == ErrorCode::PathEscape)
+    };
+    assert!(is_escape(&super::detect_export_format_from_path_with_policy(&ExternalPathPolicy::RejectExternal, "out.csv").unwrap_err()));
+    assert!(is_escape(
+        &super::load_project_from_path_with_policy(&ExternalPathPolicy::RejectExternal, "study.curvebook.d", false, None).unwrap_err()
+    ));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        let sym_dir = workdir.join("sym_outside");
+        let sym_proj = workdir.join("sym_secret.curvebook");
+        symlink(&outside, &sym_dir).unwrap();
+        symlink(&outside_proj, &sym_proj).unwrap();
+
+        assert!(is_escape(&super::detect_export_format_from_path_with_policy(&policy, "sym_outside/out.csv").unwrap_err()));
+        assert!(is_escape(&super::detect_export_format_from_path_with_policy(&policy, "sym_secret.curvebook").unwrap_err()));
+        assert!(is_escape(&super::load_project_from_path_with_policy(&policy, "sym_secret.curvebook", false, None).unwrap_err()));
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
+}
