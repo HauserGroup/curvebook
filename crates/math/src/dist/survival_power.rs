@@ -403,9 +403,69 @@ mod tests {
 
     #[test]
     fn survival_power_rejects_invalid_domains() {
-        assert!(schoenfeld_logrank_events(1.0, 0.05, 0.80, 1.0, true).is_err());
-        assert!(schoenfeld_logrank_events(-0.5, 0.05, 0.80, 1.0, true).is_err());
-        assert!(freedman_logrank_events(0.5, 0.0, 0.80, 1.0, true).is_err());
+        use crate::error::MathError;
+
+        // Invalid hazard_ratio: <= 0, == 1, NaN, ±Inf (including in power where HR=1 would otherwise return Ok(alpha)).
+        for bad_hr in [0.0, -0.5, 1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(matches!(
+                schoenfeld_logrank_events(bad_hr, 0.05, 0.80, 1.0, true),
+                Err(MathError::InvalidParameter { name: "hazard_ratio", .. })
+            ));
+            assert!(matches!(freedman_logrank_events(bad_hr, 0.05, 0.80, 1.0, true), Err(MathError::InvalidParameter { name: "hazard_ratio", .. })));
+            assert!(matches!(
+                schoenfeld_logrank_power(100.0, bad_hr, 0.05, 1.0, true),
+                Err(MathError::InvalidParameter { name: "hazard_ratio", .. })
+            ));
+            assert!(matches!(freedman_logrank_power(100.0, bad_hr, 0.05, 1.0, true), Err(MathError::InvalidParameter { name: "hazard_ratio", .. })));
+        }
+
+        // Invalid alpha: <= 0, >= 1, NaN, ±Inf.
+        for bad_alpha in [0.0, -0.05, 1.0, 1.5, f64::NAN, f64::INFINITY] {
+            assert!(matches!(schoenfeld_logrank_power(100.0, 0.5, bad_alpha, 1.0, true), Err(MathError::InvalidParameter { name: "alpha", .. })));
+            assert!(matches!(freedman_logrank_events(0.5, bad_alpha, 0.80, 1.0, true), Err(MathError::InvalidParameter { name: "alpha", .. })));
+        }
+
+        // Invalid allocation_ratio: <= 0, NaN, ±Inf (negative k would otherwise produce Ok(negative_events)).
+        for bad_k in [0.0, -2.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(matches!(
+                schoenfeld_logrank_events(0.5, 0.05, 0.80, bad_k, true),
+                Err(MathError::InvalidParameter { name: "allocation_ratio", .. })
+            ));
+            assert!(matches!(
+                schoenfeld_logrank_power(100.0, 0.5, 0.05, bad_k, true),
+                Err(MathError::InvalidParameter { name: "allocation_ratio", .. })
+            ));
+            assert!(matches!(
+                survival_sample_size_from_events(50.0, 0.6, 0.5, bad_k),
+                Err(MathError::InvalidParameter { name: "allocation_ratio", .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn survival_power_rejects_invalid_events_and_rates() {
+        use crate::error::MathError;
+
+        // Invalid total_events: <= 0, NaN, ±Inf (0.0 or -10.0 would otherwise return Ok(alpha/0.0) in power).
+        for bad_events in [0.0, -10.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(matches!(
+                schoenfeld_logrank_power(bad_events, 0.5, 0.05, 1.0, true),
+                Err(MathError::InvalidParameter { name: "total_events", .. })
+            ));
+            assert!(matches!(
+                freedman_logrank_power(bad_events, 0.5, 0.05, 1.0, true),
+                Err(MathError::InvalidParameter { name: "total_events", .. })
+            ));
+            assert!(matches!(
+                schoenfeld_logrank_detectable_hr(bad_events, 0.05, 0.80, 1.0, true, false),
+                Err(MathError::InvalidParameter { name: "total_events", .. })
+            ));
+            assert!(matches!(
+                survival_sample_size_from_events(bad_events, 0.6, 0.5, 1.0),
+                Err(MathError::InvalidParameter { name: "total_events", .. })
+            ));
+        }
+
         assert!(freedman_logrank_detectable_hr(1.0, 0.05, 0.99, 1.0, true, true).is_err());
         assert!(survival_sample_size_from_events(50.0, 0.0, 0.5, 1.0).is_err());
     }
