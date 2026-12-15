@@ -95,11 +95,12 @@ The desktop application (`curvebook`) provides the declarative `egui 0.37` deskt
 ## CLI Flags, `WorkdirGuard` & Live-Attach Routing
 
 ```text
-curvebook-cli mcp [--control-port <1..=65535>] [--workdir <dir>] [--control-token-file <path>]
+curvebook-cli mcp [--control-port <1..=65535>] [--workdir <dir>] [--automation-read-root <dir>]... [--automation-write-root <dir>]... [--control-token-file <path>]
 ```
 
 - `--workdir <dir>` canonicalizes an existing accessible directory via `WorkdirGuard` (`crates/platform/src/path_guard.rs`) and confines `open_file`, `save_file`, `export`, `ui_screenshot` `path`, `ui_invoke_menu` `params`, recursive `PATH_PARAM_KEYS` inside `command_run` / `command_batch` (leaving inline `csv` text untouched), and stored `ExternalDelimitedFile` link refreshes during `project.recalculate`. Escapes fail with `ErrorCode::PathEscape` (`"path_escape"`, `category: "policy"`).
-- **`--workdir` and `--control-port` are mutually exclusive:** combining them exits with code `2`, because `--workdir` cannot confine file operations executed inside an external desktop host process.
+- `--automation-read-root <dir>` and `--automation-write-root <dir>` (both repeatable) split read and write confinement into separate canonical root lists (`ExternalPathPolicy::SplitRoots`), e.g. granting an AI agent read-only access to raw data (`--automation-read-root /data/raw`) while confining all saves and exports to an output folder (`--automation-write-root /data/out`). Passing only `--automation-read-root` creates a strictly read-only session where all filesystem writes fail with `ErrorCode::PathEscape`. Mutually exclusive with `--workdir` and `--control-port`.
+- **`--workdir` / `--automation-*-root` and `--control-port` are mutually exclusive:** combining them exits with code `2`, because CLI roots cannot confine file operations executed inside an external desktop host process.
 - Connection troubleshooting lives once on the published [troubleshooting page](reference/troubleshooting.md#mcp-connection); full tool/resource/prompt tables live in [MCP server reference](reference/automation/mcp.md).
 
 ### Live-Attach & Shared-Window Mode (`--control-port` / `--window`)

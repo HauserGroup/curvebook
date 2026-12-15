@@ -241,6 +241,15 @@ pub(super) fn resolve_user_equation_library(policy: &ExternalPathPolicy, dir_ove
                 ));
             }
             ExternalPathPolicy::Workdir(guard) => UserEquationLibrary::new(guard.canonical_root().to_path_buf()).with_path_policy(policy.clone()),
+            ExternalPathPolicy::SplitRoots(roots) => {
+                let base = roots.write.first().or_else(|| roots.read.first()).ok_or_else(|| {
+                    EngineError::with_code(
+                        ErrorCode::PathEscape,
+                        "external filesystem access to the user equation library is disabled (no automation root configured)",
+                    )
+                })?;
+                UserEquationLibrary::new(base.canonical_root().to_path_buf()).with_path_policy(policy.clone())
+            }
             ExternalPathPolicy::Unconstrained => UserEquationLibrary::open_default()?,
         }
     };

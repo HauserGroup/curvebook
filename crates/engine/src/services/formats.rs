@@ -285,7 +285,7 @@ pub fn import_registered_path_with_policy(
                 let payload = importer.import_path(Path::new(raw_path), import_opts)?;
                 Ok((payload, None))
             }
-            ExternalPathPolicy::Workdir(_) | ExternalPathPolicy::RejectExternal => {
+            ExternalPathPolicy::Workdir(_) | ExternalPathPolicy::SplitRoots(_) | ExternalPathPolicy::RejectExternal => {
                 let (doc, warnings, _) = policy.open_unpacked_project_via_policy(raw_path)?;
                 let import_warnings = warnings.into_iter().map(|msg| ImportWarning::new(ImportWarningKind::CoercedValue, "project", msg)).collect();
                 Ok((ImportPayload::Report(ImportReport::new(doc, import_warnings)), None))

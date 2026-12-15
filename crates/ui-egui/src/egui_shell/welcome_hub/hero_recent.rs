@@ -265,6 +265,13 @@ fn dispatch_open_file_path(app: &UiApp, state: &mut WelcomeHubEguiState, raw_pat
                 return;
             }
         },
+        curvebook_engine::ExternalPathPolicy::SplitRoots(roots) => match roots.resolve_read(raw_path) {
+            Ok(resolved) => resolved.to_string_lossy().into_owned(),
+            Err(err) => {
+                state.open_file_error = Some(err.to_string());
+                return;
+            }
+        },
     };
     state.open_file_error = None;
     begin_pending_open(app, state, frame_nr, false);

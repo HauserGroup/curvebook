@@ -22,7 +22,7 @@ pub mod guard;
 pub mod methods_report;
 pub mod monte_carlo;
 pub mod path_policy;
-pub use path_policy::{ExternalPathPolicy, PATH_PARAM_KEYS, WriteGuardContext, WriteTargetKind, capture_project_fingerprint};
+pub use path_policy::{ExternalPathPolicy, PATH_PARAM_KEYS, SplitRootGuards, WriteGuardContext, WriteTargetKind, capture_project_fingerprint};
 mod recovery;
 pub mod services;
 pub use services::{BatchCommandStep, BatchStepFailure, UserEquationEntry, UserEquationLibrary, normalize_loaded_document};
@@ -431,8 +431,8 @@ impl Session {
             EngineError::with_code(ErrorCode::IoError, format!("failed canonicalizing authorized external link path `{raw}`: {err}"))
                 .with_remediation("Verify the external file exists and is accessible before authorizing it.")
         })?;
-        if let ExternalPathPolicy::Workdir(ref guard) = self.path_policy {
-            let canon_str = canon.to_string_lossy();
+        let canon_str = canon.to_string_lossy();
+        if let Some(guard) = self.path_policy.guard_for_read(&canon_str)? {
             let _ = guard.resolve(&canon_str)?;
         }
         self.authorized_external_link_paths.insert(canon.clone());
@@ -554,6 +554,15 @@ impl Session {
             (ExternalPathPolicy::Workdir(guard), Some(raw)) => {
                 if let Some(raw_str) = raw.to_str()
                     && let Ok(resolved) = guard.resolve(raw_str)
+                {
+                    Some(resolved)
+                } else {
+                    Some(raw)
+                }
+            }
+            (ExternalPathPolicy::SplitRoots(roots), Some(raw)) => {
+                if let Some(raw_str) = raw.to_str()
+                    && let Ok(resolved) = roots.resolve_write(raw_str).or_else(|_| roots.resolve_read(raw_str))
                 {
                     Some(resolved)
                 } else {

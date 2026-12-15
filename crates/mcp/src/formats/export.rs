@@ -17,8 +17,8 @@ use serde_json::{Map, Value, json};
 
 use super::save::{detect_foreign_export_format, handle_foreign_project_export};
 use super::{
-    MAX_INLINE_EXPORT_BYTES, check_not_cancelled, emit_warning_log_from_result, guard_non_project_write_target, resolve_mcp_path,
-    validate_extension_matches_format,
+    MAX_INLINE_EXPORT_BYTES, check_not_cancelled, emit_warning_log_from_result, guard_non_project_write_target, resolve_mcp_read_path,
+    resolve_mcp_write_path, validate_extension_matches_format,
 };
 use crate::errors::{self, StructuredErrorPayload};
 use crate::gui_tools::reject_unknown_args;
@@ -184,7 +184,7 @@ pub(crate) fn handle_export(state: &mut McpServerState, args: &Map<String, Value
     let output_path = optional_non_empty_str(args, "output_path")?.or(optional_non_empty_str(args, "path")?);
     if let Some(foreign_fmt) = detect_foreign_export_format(Some(&raw_format), None) {
         let resolved_path = match output_path.as_deref() {
-            Some(raw) => match resolve_mcp_path(state, raw) {
+            Some(raw) => match resolve_mcp_write_path(state, raw) {
                 Ok(p) => Some(p),
                 Err(err) => return Ok(errors::result_from_engine_error(&err)),
             },
@@ -207,7 +207,7 @@ pub(crate) fn handle_export(state: &mut McpServerState, args: &Map<String, Value
     let (mut spec, ttf_font) = parse_mcp_export_spec(args, format, sheet_id)?;
 
     let resolved_path = match output_path.as_deref() {
-        Some(raw) => match resolve_mcp_path(state, raw) {
+        Some(raw) => match resolve_mcp_write_path(state, raw) {
             Ok(p) => Some(p),
             Err(err) => return Ok(errors::result_from_engine_error(&err)),
         },
@@ -222,7 +222,7 @@ pub(crate) fn handle_export(state: &mut McpServerState, args: &Map<String, Value
     }
 
     let resolved_ttf_font = match ttf_font.as_deref() {
-        Some(raw) => match resolve_mcp_path(state, raw) {
+        Some(raw) => match resolve_mcp_read_path(state, raw) {
             Ok(p) => Some(p),
             Err(err) => return Ok(errors::result_from_engine_error(&err)),
         },

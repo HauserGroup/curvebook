@@ -12,7 +12,7 @@ mod tests;
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -237,7 +237,7 @@ pub struct McpServerState {
     control_conn: Option<live_control::PooledControlConnection>,
     control_handler: Option<LiveControlHandler>,
     last_live_sheet_inventory_hash: Option<u64>,
-    workdir_guard: Option<WorkdirGuard>,
+    confined_policy: ExternalPathPolicy,
     pub(super) gui_host: Option<Box<dyn GuiSessionHost>>,
     gui_toolset_enabled: bool,
     enabled_toolsets: BTreeSet<CommandGroup>,
@@ -269,7 +269,7 @@ impl fmt::Debug for McpServerState {
             .field("has_cached_default_token", &self.cached_default_token.is_some())
             .field("has_pooled_control_conn", &self.control_conn.is_some())
             .field("has_control_handler", &self.control_handler.is_some())
-            .field("workdir_guard", &self.workdir_guard);
+            .field("confined_policy", &self.confined_policy);
         s.field("has_gui_host", &self.gui_host.is_some())
             .field("gui_toolset_enabled", &self.gui_toolset_enabled)
             .field("enabled_toolsets", &self.enabled_toolsets)
@@ -303,7 +303,7 @@ impl McpServerState {
     /// Wrap an existing headless [`Session`].
     #[must_use]
     pub fn from_session(session: Session) -> Self {
-        let workdir_guard = session.path_policy().workdir_guard().cloned();
+        let confined_policy = session.path_policy().clone();
         Self {
             session,
             control_port: None,
@@ -312,7 +312,7 @@ impl McpServerState {
             control_conn: None,
             control_handler: None,
             last_live_sheet_inventory_hash: None,
-            workdir_guard,
+            confined_policy,
             gui_host: None,
             gui_toolset_enabled: false,
             enabled_toolsets: BTreeSet::new(),
@@ -364,6 +364,13 @@ impl McpServerState {
         Ok(Self::from_session(session))
     }
 
+    /// Construct a headless MCP server state with separate read and write confinement roots.
+    pub fn with_split_roots(read_roots: &[PathBuf], write_roots: &[PathBuf]) -> Result<Self, PlatformError> {
+        let guards = curvebook_engine::SplitRootGuards::new(read_roots, write_roots)?;
+        let session = Session::new().with_path_policy(ExternalPathPolicy::from_split_guards(guards));
+        Ok(Self::from_session(session))
+    }
+
     /// Construct an MCP server state backed by an in-process [`GuiSessionHost`].
     #[must_use]
     pub fn with_gui_host(host: Box<dyn GuiSessionHost>) -> Self {
@@ -387,36 +394,46 @@ impl McpServerState {
             });
         }
         let policy = match workdir {
-            Some(dir) => {
-                let guard = WorkdirGuard::new(dir)?;
-                self.workdir_guard = Some(guard.clone());
-                ExternalPathPolicy::from_guard(guard)
-            }
-            None => {
-                self.workdir_guard = None;
-                ExternalPathPolicy::Unconstrained
-            }
+            Some(dir) => ExternalPathPolicy::from_guard(WorkdirGuard::new(dir)?),
+            None => ExternalPathPolicy::Unconstrained,
         };
+        self.apply_confined_policy(policy);
+        Ok(())
+    }
+
+    /// Attach separate read and write confinement roots (`--automation-read-root` /
+    /// `--automation-write-root`) on this server state.
+    pub fn set_split_roots(&mut self, read_roots: &[PathBuf], write_roots: &[PathBuf]) -> Result<(), PlatformError> {
+        if self.control_port.is_some() {
+            return Err(PlatformError::InvalidPath {
+                reason: String::from(
+                    "cannot combine --automation-read-root/--automation-write-root with --control-port: automation roots cannot confine file operations on a live-attached desktop host",
+                ),
+            });
+        }
+        let guards = curvebook_engine::SplitRootGuards::new(read_roots, write_roots)?;
+        self.apply_confined_policy(ExternalPathPolicy::from_split_guards(guards));
+        Ok(())
+    }
+
+    fn apply_confined_policy(&mut self, policy: ExternalPathPolicy) {
+        self.confined_policy = policy.clone();
         self.session.set_path_policy(policy.clone());
         if let Some(host) = self.gui_host.as_mut()
             && let Some(hosted) = host.hosted_session_mut()
         {
             hosted.set_path_policy(policy);
         }
-        Ok(())
     }
 
     pub(crate) fn effective_path_policy(&self) -> ExternalPathPolicy {
-        if let Some(guard) = self.workdir_guard.as_ref() {
-            return ExternalPathPolicy::from_guard(guard.clone());
+        if self.confined_policy.is_constrained() {
+            return self.confined_policy.clone();
         }
-        if *self.session().path_policy() == ExternalPathPolicy::RejectExternal || *self.session.path_policy() == ExternalPathPolicy::RejectExternal {
-            return ExternalPathPolicy::RejectExternal;
+        if self.session().path_policy().is_constrained() {
+            return self.session().path_policy().clone();
         }
-        if let ExternalPathPolicy::Workdir(guard) = self.session().path_policy() {
-            return ExternalPathPolicy::from_guard(guard.clone());
-        }
-        ExternalPathPolicy::Unconstrained
+        self.session.path_policy().clone()
     }
 
     fn sync_policies_to_hosted_session(&mut self) {
@@ -512,7 +529,7 @@ impl McpServerState {
     pub(crate) fn snapshot_for_async_task(&self) -> HeadlessTaskSnapshot {
         HeadlessTaskSnapshot {
             session: self.session.clone(),
-            workdir_guard: self.workdir_guard.clone(),
+            confined_policy: self.confined_policy.clone(),
             gui_toolset_enabled: self.gui_toolset_enabled,
             enabled_toolsets: self.enabled_toolsets.clone(),
             log_level: self.log_level,
@@ -529,7 +546,7 @@ impl McpServerState {
     /// Active [`WorkdirGuard`] confinement root, when configured.
     #[must_use]
     pub fn workdir_guard(&self) -> Option<&WorkdirGuard> {
-        self.workdir_guard.as_ref()
+        self.confined_policy.workdir_guard()
     }
 
     /// Borrow the active backing [`Session`] (the attached `GuiSessionHost` session when hosted,
@@ -570,9 +587,9 @@ impl McpServerState {
         if port == Some(0) {
             return Err(String::from("control port must be in 1..=65535"));
         }
-        if port.is_some() && (self.workdir_guard.is_some() || self.session().path_policy().workdir_guard().is_some()) {
+        if port.is_some() && (self.confined_policy.is_constrained() || self.session().path_policy().is_constrained()) {
             return Err(String::from(
-                "cannot combine --control-port with --workdir: `--workdir` cannot confine file operations on a live-attached desktop host",
+                "cannot combine --control-port with --workdir or --automation-*-root: confinement roots cannot confine file operations on a live-attached desktop host",
             ));
         }
         if self.control_port != port {
@@ -976,7 +993,7 @@ impl McpServerState {
 /// `Send`-safe headless state snapshot transferred to an async MCP task worker thread.
 pub(crate) struct HeadlessTaskSnapshot {
     session: Session,
-    workdir_guard: Option<WorkdirGuard>,
+    confined_policy: ExternalPathPolicy,
     gui_toolset_enabled: bool,
     enabled_toolsets: BTreeSet<CommandGroup>,
     log_level: Option<McpLogLevel>,
@@ -987,7 +1004,7 @@ impl HeadlessTaskSnapshot {
     #[must_use]
     pub(crate) fn into_state(self) -> McpServerState {
         let mut state = McpServerState::from_session(self.session);
-        state.workdir_guard = self.workdir_guard;
+        state.confined_policy = self.confined_policy;
         state.gui_toolset_enabled = self.gui_toolset_enabled;
         state.enabled_toolsets = self.enabled_toolsets;
         state.log_level = self.log_level;

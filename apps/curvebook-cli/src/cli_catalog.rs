@@ -366,7 +366,21 @@ pub const CLI_COMMANDS: &[CliCommandSpec] = &[
                 short: None,
                 value_placeholder: Some("<dir>"),
                 default_value: "unconfined",
-                description: "Confine all MCP file/command paths strictly within directory `<dir>` (mutually exclusive with `--control-port`, which attaches to an external desktop host).",
+                description: "Confine all MCP file/command paths strictly within directory `<dir>` (mutually exclusive with `--control-port` and `--automation-*-root`).",
+            },
+            CliFlagSpec {
+                long: "--automation-read-root",
+                short: None,
+                value_placeholder: Some("<dir>"),
+                default_value: "none",
+                description: "Allow headless MCP file reads inside `<dir>` (repeatable; mutually exclusive with `--workdir` and `--control-port`).",
+            },
+            CliFlagSpec {
+                long: "--automation-write-root",
+                short: None,
+                value_placeholder: Some("<dir>"),
+                default_value: "none",
+                description: "Allow headless MCP file writes and exports inside `<dir>` (repeatable; mutually exclusive with `--workdir` and `--control-port`).",
             },
             CliFlagSpec {
                 long: "--control-token-file",

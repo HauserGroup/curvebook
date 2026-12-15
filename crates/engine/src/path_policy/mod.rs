@@ -4,6 +4,11 @@
 //! non-regular files (directories, FIFOs, sockets, device nodes) via non-blocking metadata checks
 //! before reading, and guards stored `ExternalDelimitedFile` links during recalculation.
 
+mod roots;
+
+pub use roots::{SplitRootGuards, is_read_param_key, is_write_param_key};
+use roots::{sanitize_param_value, sanitize_path_field};
+
 use std::cell::OnceCell;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -154,6 +159,8 @@ pub enum ExternalPathPolicy {
     Unconstrained,
     /// Confine all filesystem reads, writes, and stored external links strictly inside `WorkdirGuard`.
     Workdir(WorkdirGuard),
+    /// Confine filesystem reads and writes to separate lists of canonical root directories.
+    SplitRoots(SplitRootGuards),
     /// Reject every external filesystem access (reads, writes, and stored external link refreshes).
     RejectExternal,
 }
@@ -186,12 +193,81 @@ impl ExternalPathPolicy {
         Self::Workdir(guard)
     }
 
-    /// Active [`WorkdirGuard`], when this policy confines paths to a workspace directory.
+    /// Construct a policy confining reads to `read_roots` and writes to `write_roots`.
+    ///
+    /// # Errors
+    /// Returns [`EngineError`] if any root directory is missing, inaccessible, or not a directory.
+    pub fn split_roots(read_roots: &[PathBuf], write_roots: &[PathBuf]) -> Result<Self, EngineError> {
+        Ok(Self::SplitRoots(SplitRootGuards::new(read_roots, write_roots)?))
+    }
+
+    /// Construct a policy from already validated [`SplitRootGuards`].
+    #[must_use]
+    pub const fn from_split_guards(guards: SplitRootGuards) -> Self {
+        Self::SplitRoots(guards)
+    }
+
+    /// Active [`WorkdirGuard`], when this policy confines paths to a single workspace directory.
     #[must_use]
     pub const fn workdir_guard(&self) -> Option<&WorkdirGuard> {
         match self {
             Self::Workdir(guard) => Some(guard),
-            Self::Unconstrained | Self::RejectExternal => None,
+            Self::Unconstrained | Self::SplitRoots(_) | Self::RejectExternal => None,
+        }
+    }
+
+    /// Active [`SplitRootGuards`], when this policy confines reads and writes to separate roots.
+    #[must_use]
+    pub const fn split_root_guards(&self) -> Option<&SplitRootGuards> {
+        match self {
+            Self::SplitRoots(guards) => Some(guards),
+            Self::Unconstrained | Self::Workdir(_) | Self::RejectExternal => None,
+        }
+    }
+
+    /// Select the [`WorkdirGuard`] governing a read of `raw_path`, or `Ok(None)` when unconstrained.
+    ///
+    /// # Errors
+    /// Returns [`EngineError`] with [`ErrorCode::PathEscape`] when external reads are rejected or
+    /// `raw_path` escapes all configured read roots.
+    pub fn guard_for_read(&self, raw_path: &str) -> Result<Option<&WorkdirGuard>, EngineError> {
+        match self {
+            Self::Unconstrained => Ok(None),
+            Self::RejectExternal => Err(reject_external_err(raw_path)),
+            Self::Workdir(guard) => Ok(Some(guard)),
+            Self::SplitRoots(roots) => roots.guard_for_read(raw_path).map(Some),
+        }
+    }
+
+    /// Select the [`WorkdirGuard`] governing a write to `raw_path`, or `Ok(None)` when unconstrained.
+    ///
+    /// # Errors
+    /// Returns [`EngineError`] with [`ErrorCode::PathEscape`] when external writes are rejected or
+    /// `raw_path` escapes all configured write roots.
+    pub fn guard_for_write(&self, raw_path: &str) -> Result<Option<&WorkdirGuard>, EngineError> {
+        match self {
+            Self::Unconstrained => Ok(None),
+            Self::RejectExternal => Err(reject_external_err(raw_path)),
+            Self::Workdir(guard) => Ok(Some(guard)),
+            Self::SplitRoots(roots) => roots.guard_for_write(raw_path).map(Some),
+        }
+    }
+
+    /// Resolve a read path under this policy, enforcing read-root confinement when active.
+    pub fn resolve_read_path(&self, raw_path: &str, label: &str) -> Result<PathBuf, EngineError> {
+        validate_raw_path(raw_path, label)?;
+        match self.guard_for_read(raw_path)? {
+            Some(guard) => guard.resolve(raw_path).map_err(EngineError::from),
+            None => Ok(PathBuf::from(raw_path)),
+        }
+    }
+
+    /// Resolve a write path under this policy, enforcing write-root confinement when active.
+    pub fn resolve_write_path(&self, raw_path: &str, label: &str) -> Result<PathBuf, EngineError> {
+        validate_raw_path(raw_path, label)?;
+        match self.guard_for_write(raw_path)? {
+            Some(guard) => guard.resolve(raw_path).map_err(EngineError::from),
+            None => Ok(PathBuf::from(raw_path)),
         }
     }
 
@@ -216,6 +292,11 @@ impl ExternalPathPolicy {
             Self::RejectExternal => Err(reject_external_err(raw)),
             Self::Workdir(guard) => {
                 let resolved = guard.resolve(raw)?;
+                *raw = resolved.to_string_lossy().into_owned();
+                Ok(())
+            }
+            Self::SplitRoots(roots) => {
+                let resolved = roots.resolve_param_key(key, raw)?;
                 *raw = resolved.to_string_lossy().into_owned();
                 Ok(())
             }
@@ -279,6 +360,10 @@ impl ExternalPathPolicy {
                     let resolved = guard.resolve(path)?;
                     *path = resolved.to_string_lossy().into_owned();
                 }
+                Self::SplitRoots(roots) => {
+                    let resolved = roots.resolve_read(path)?;
+                    *path = resolved.to_string_lossy().into_owned();
+                }
             }
         }
         Ok(())
@@ -308,11 +393,10 @@ impl ExternalPathPolicy {
     /// [`ErrorCode::ResourceLimit`] if size exceeds `max_bytes`, or [`ErrorCode::IoError`] if reading fails.
     pub fn read_binary_file(&self, raw_path: &str, label: &str, max_bytes: usize) -> Result<Vec<u8>, EngineError> {
         validate_raw_path(raw_path, label)?;
-        match self {
-            Self::Unconstrained => curvebook_platform::fs::read_regular_file_bytes(Path::new(raw_path), max_bytes)
+        match self.guard_for_read(raw_path)? {
+            None => curvebook_platform::fs::read_regular_file_bytes(Path::new(raw_path), max_bytes)
                 .map_err(|err| map_read_platform_err(err, raw_path, label)),
-            Self::Workdir(guard) => guard.read_regular_file_bytes(raw_path, max_bytes).map_err(|err| map_read_platform_err(err, raw_path, label)),
-            Self::RejectExternal => Err(reject_external_err(raw_path)),
+            Some(guard) => guard.read_regular_file_bytes(raw_path, max_bytes).map_err(|err| map_read_platform_err(err, raw_path, label)),
         }
     }
 
@@ -325,13 +409,10 @@ impl ExternalPathPolicy {
     /// [`ErrorCode::ResourceLimit`] if size exceeds `max_bytes`, or [`ErrorCode::IoError`] if reading fails.
     pub fn read_binary_file_if_exists(&self, raw_path: &str, label: &str, max_bytes: usize) -> Result<Option<Vec<u8>>, EngineError> {
         validate_raw_path(raw_path, label)?;
-        match self {
-            Self::Unconstrained => curvebook_platform::fs::read_regular_file_bytes_if_exists(Path::new(raw_path), max_bytes)
+        match self.guard_for_read(raw_path)? {
+            None => curvebook_platform::fs::read_regular_file_bytes_if_exists(Path::new(raw_path), max_bytes)
                 .map_err(|err| map_read_platform_err(err, raw_path, label)),
-            Self::Workdir(guard) => {
-                guard.read_regular_file_bytes_if_exists(raw_path, max_bytes).map_err(|err| map_read_platform_err(err, raw_path, label))
-            }
-            Self::RejectExternal => Err(reject_external_err(raw_path)),
+            Some(guard) => guard.read_regular_file_bytes_if_exists(raw_path, max_bytes).map_err(|err| map_read_platform_err(err, raw_path, label)),
         }
     }
 
@@ -345,10 +426,9 @@ impl ExternalPathPolicy {
     /// external access is disabled, or [`ErrorCode::BadInput`] for empty or NUL-containing paths.
     pub fn is_dir(&self, raw_path: &str) -> Result<bool, EngineError> {
         validate_raw_path(raw_path, "path")?;
-        match self {
-            Self::RejectExternal => Err(reject_external_err(raw_path)),
-            Self::Workdir(guard) => guard.is_dir(raw_path).map_err(EngineError::from),
-            Self::Unconstrained => Ok(Path::new(raw_path).is_dir()),
+        match self.guard_for_read(raw_path)? {
+            Some(guard) => guard.is_dir(raw_path).map_err(EngineError::from),
+            None => Ok(Path::new(raw_path).is_dir()),
         }
     }
 
@@ -363,14 +443,13 @@ impl ExternalPathPolicy {
     /// external access is disabled, or [`ErrorCode::BadInput`] for empty or NUL-containing paths.
     pub fn is_unpacked_project_dir(&self, raw_path: &str) -> Result<bool, EngineError> {
         validate_raw_path(raw_path, "path")?;
-        match self {
-            Self::RejectExternal => Err(reject_external_err(raw_path)),
-            Self::Workdir(guard) => match guard.open_dir(raw_path) {
+        match self.guard_for_read(raw_path)? {
+            Some(guard) => match guard.open_dir(raw_path) {
                 Ok(dir) => Ok(is_unpacked_project_dir_in(&dir)),
                 Err(err @ PlatformError::PathEscape { .. }) => Err(EngineError::from(err)),
                 Err(_) => Ok(false),
             },
-            Self::Unconstrained => Ok(is_unpacked_project_dir(Path::new(raw_path))),
+            None => Ok(is_unpacked_project_dir(Path::new(raw_path))),
         }
     }
 
@@ -396,10 +475,9 @@ impl ExternalPathPolicy {
     /// [`ErrorCode::BadInput`] for invalid paths, or [`ErrorCode::IoError`] on I/O failure.
     pub fn ensure_existing_archive_not_newer(&self, raw_path: &str) -> Result<(), EngineError> {
         validate_raw_path(raw_path, "output path")?;
-        match self {
-            Self::RejectExternal => Err(reject_external_err(raw_path)),
-            Self::Workdir(guard) => ensure_existing_archive_not_newer_confined(guard, raw_path, &OnceCell::new()),
-            Self::Unconstrained => ensure_existing_archive_not_newer(Path::new(raw_path)).map_err(EngineError::from),
+        match self.guard_for_write(raw_path)? {
+            Some(guard) => ensure_existing_archive_not_newer_confined(guard, raw_path, &OnceCell::new()),
+            None => ensure_existing_archive_not_newer(Path::new(raw_path)).map_err(EngineError::from),
         }
     }
 
@@ -415,14 +493,13 @@ impl ExternalPathPolicy {
             return self.ensure_existing_archive_not_newer(raw_path);
         }
         validate_raw_path(raw_path, "output path")?;
-        match self {
-            Self::RejectExternal => Err(reject_external_err(raw_path)),
-            Self::Workdir(guard) => match guard.open_dir(raw_path) {
+        match self.guard_for_write(raw_path)? {
+            Some(guard) => match guard.open_dir(raw_path) {
                 Ok(dir) => ensure_existing_unpacked_dir_not_newer_in(&dir).map_err(EngineError::from),
                 Err(err @ PlatformError::PathEscape { .. }) => Err(EngineError::from(err)),
                 Err(_) => Ok(()),
             },
-            Self::Unconstrained => ensure_existing_unpacked_dir_not_newer(Path::new(raw_path)).map_err(EngineError::from),
+            None => ensure_existing_unpacked_dir_not_newer(Path::new(raw_path)).map_err(EngineError::from),
         }
     }
 
@@ -441,14 +518,13 @@ impl ExternalPathPolicy {
         active_project_path: Option<&Path>,
     ) -> Result<(), EngineError> {
         validate_raw_path(raw_path, "output path")?;
-        match self {
-            Self::RejectExternal => Err(reject_external_err(raw_path)),
-            Self::Workdir(guard) => {
+        match self.guard_for_write(raw_path)? {
+            Some(guard) => {
                 let rel = guard.relative_path(raw_path)?;
                 let display_resolved = guard.canonical_root().join(&rel);
                 guard_non_project_write_target_confined(guard, raw_path, &display_resolved, kind, active_project_path, &OnceCell::new())
             }
-            Self::Unconstrained => guard_non_project_write_target(Path::new(raw_path), raw_path, kind, active_project_path, &OnceCell::new()),
+            None => guard_non_project_write_target(Path::new(raw_path), raw_path, kind, active_project_path, &OnceCell::new()),
         }
     }
 
@@ -456,9 +532,8 @@ impl ExternalPathPolicy {
     /// `(document, warnings, total_bytes_read)`.
     pub(crate) fn open_unpacked_project_via_policy(&self, raw_path: &str) -> Result<(ProjectDocument, Vec<String>, usize), EngineError> {
         validate_raw_path(raw_path, "project directory")?;
-        match self {
-            Self::RejectExternal => Err(reject_external_err(raw_path)),
-            Self::Workdir(guard) => {
+        match self.guard_for_read(raw_path)? {
+            Some(guard) => {
                 let rel = guard.relative_path(raw_path)?;
                 if let Some(meta) =
                     guard.root_dir().symlink_metadata_if_exists(&rel).map_err(|err| map_read_platform_err(err, raw_path, "project directory"))?
@@ -471,7 +546,7 @@ impl ExternalPathPolicy {
                 let dir = guard.open_dir(raw_path).map_err(|err| map_read_platform_err(err, raw_path, "project directory"))?;
                 open_project_unpacked_dir_in_with_warnings_and_bytes(&dir).map_err(EngineError::from)
             }
-            Self::Unconstrained => open_project_unpacked_dir_with_warnings_and_bytes(Path::new(raw_path)).map_err(EngineError::from),
+            None => open_project_unpacked_dir_with_warnings_and_bytes(Path::new(raw_path)).map_err(EngineError::from),
         }
     }
 
@@ -503,9 +578,8 @@ impl ExternalPathPolicy {
         guard: &WriteGuardContext<'_>,
     ) -> Result<FileFingerprint, EngineError> {
         validate_raw_path(raw_path, "output path")?;
-        match self {
-            Self::RejectExternal => Err(reject_external_err(raw_path)),
-            Self::Workdir(workdir_guard) => {
+        match self.guard_for_write(raw_path)? {
+            Some(workdir_guard) => {
                 let rel = workdir_guard.relative_path(raw_path)?;
                 let display_resolved = workdir_guard.canonical_root().join(&rel);
                 let existing = ExistingArchiveBytes::new();
@@ -526,7 +600,7 @@ impl ExternalPathPolicy {
                 let atomic_guard = AtomicWriteGuard::default().with_expected_fingerprint(expected_fingerprint).with_preserve_os_metadata(true);
                 workdir_guard.write_atomic_guarded(raw_path, bytes, &atomic_guard).map_err(|err| map_write_platform_err(err, raw_path))
             }
-            Self::Unconstrained => {
+            None => {
                 let resolved = PathBuf::from(raw_path);
                 let existing = ExistingArchiveBytes::new();
                 if matches!(kind, WriteTargetKind::ProjectArchive | WriteTargetKind::TemplateArchive | WriteTargetKind::Export(_)) {
@@ -591,9 +665,8 @@ impl ExternalPathPolicy {
     /// baseline [`FileFingerprint`] derived directly from the opened snapshot (`R30.13`, `AUD-05`).
     pub(crate) fn open_project_via_policy(&self, raw_path: &str, explicit_unpacked: bool) -> Result<OpenedProjectViaPolicy, EngineError> {
         validate_raw_path(raw_path, "project")?;
-        match self {
-            Self::RejectExternal => Err(reject_external_err(raw_path)),
-            Self::Workdir(guard) => {
+        match self.guard_for_read(raw_path)? {
+            Some(guard) => {
                 let rel = guard.relative_path(raw_path)?;
                 let display_path = guard.canonical_root().join(&rel);
                 let use_unpacked = explicit_unpacked
@@ -612,7 +685,7 @@ impl ExternalPathPolicy {
                     Ok(OpenedProjectViaPolicy { doc, warnings, used_unpacked: false, resolved_path: display_path, fingerprint: Some(fp) })
                 }
             }
-            Self::Unconstrained => {
+            None => {
                 let (resolved_path, used_unpacked) = self.resolve_project_open_target(raw_path, explicit_unpacked)?;
                 let (doc, warnings, fingerprint) = if used_unpacked {
                     open_project_unpacked_dir_with_warnings_and_fingerprint(&resolved_path)?
@@ -633,9 +706,8 @@ impl ExternalPathPolicy {
         explicit_unpacked: bool,
     ) -> Result<(ProjectDocument, &'static str, &'static str, bool, Vec<String>), EngineError> {
         validate_raw_path(raw_path, "project")?;
-        match self {
-            Self::RejectExternal => Err(reject_external_err(raw_path)),
-            Self::Workdir(guard) => {
+        match self.guard_for_read(raw_path)? {
+            Some(guard) => {
                 let rel = guard.relative_path(raw_path)?;
                 let display_path = guard.canonical_root().join(&rel);
                 let use_unpacked = explicit_unpacked
@@ -660,7 +732,7 @@ impl ExternalPathPolicy {
                     }
                 }
             }
-            Self::Unconstrained => {
+            None => {
                 let (resolved, use_unpacked) = self.resolve_project_open_target(raw_path, explicit_unpacked)?;
                 if use_unpacked {
                     let (doc, warnings) = open_project_unpacked_dir_with_warnings(&resolved)?;
@@ -695,9 +767,8 @@ impl ExternalPathPolicy {
         guard: &WriteGuardContext<'_>,
     ) -> Result<(bool, Vec<u8>, PathBuf, Option<FileFingerprint>), EngineError> {
         validate_raw_path(raw_path, "output path")?;
-        match self {
-            Self::RejectExternal => Err(reject_external_err(raw_path)),
-            Self::Workdir(wg) => {
+        match self.guard_for_write(raw_path)? {
+            Some(wg) => {
                 let rel = wg.relative_path(raw_path)?;
                 let display_path = wg.canonical_root().join(&rel);
                 let use_unpacked = explicit_unpacked
@@ -740,7 +811,7 @@ impl ExternalPathPolicy {
                     Ok((false, bytes, display_path, Some(fp)))
                 }
             }
-            Self::Unconstrained => {
+            None => {
                 let (resolved, use_unpacked) = self.resolve_project_save_target(raw_path, explicit_unpacked)?;
                 if use_unpacked {
                     self.guard_unpacked_project_write(&resolved, raw_path, guard)?;
@@ -798,12 +869,7 @@ impl ExternalPathPolicy {
     }
 
     pub(crate) fn resolve_target_path(&self, raw_path: &str, label: &str) -> Result<PathBuf, EngineError> {
-        validate_raw_path(raw_path, label)?;
-        match self {
-            Self::Unconstrained => Ok(PathBuf::from(raw_path)),
-            Self::Workdir(guard) => guard.resolve(raw_path).map_err(EngineError::from),
-            Self::RejectExternal => Err(reject_external_err(raw_path)),
-        }
+        self.resolve_read_path(raw_path, label)
     }
 }
 
@@ -1101,34 +1167,4 @@ fn inspect_existing_native_archive_kind(path: &Path, cell: &ExistingArchiveBytes
         return Ok(None);
     };
     Ok(serde_json::from_slice::<ArchiveManifest>(manifest_bytes).ok().map(|manifest| manifest.kind))
-}
-
-fn sanitize_param_value(policy: &ExternalPathPolicy, val: &mut Value) -> Result<(), EngineError> {
-    match val {
-        Value::Object(map) => {
-            for (key, child) in map.iter_mut() {
-                if PATH_PARAM_KEYS.contains(&key.as_str()) {
-                    sanitize_path_field(policy, key, child)?;
-                } else {
-                    sanitize_param_value(policy, child)?;
-                }
-            }
-            Ok(())
-        }
-        Value::Array(items) => {
-            for item in items {
-                sanitize_param_value(policy, item)?;
-            }
-            Ok(())
-        }
-        _ => Ok(()),
-    }
-}
-
-fn sanitize_path_field(policy: &ExternalPathPolicy, key: &str, val: &mut Value) -> Result<(), EngineError> {
-    match val {
-        Value::Null => Ok(()),
-        Value::String(raw) => policy.enforce_path_string(key, raw),
-        _ => Err(EngineError::with_code(ErrorCode::BadInput, format!("parameter `{key}` must be a string path"))),
-    }
 }

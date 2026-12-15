@@ -389,8 +389,8 @@ fn resolve_refresh_source<'a>(
             let resolved = ext.policy.resolve_target_path(path, "linked file")?;
             let (authorized, display_path, read_path) = match std::fs::canonicalize(&resolved) {
                 Ok(canon) => {
-                    if let ExternalPathPolicy::Workdir(guard) = ext.policy {
-                        let canon_str = canon.to_string_lossy();
+                    let canon_str = canon.to_string_lossy();
+                    if let Some(guard) = ext.policy.guard_for_read(&canon_str)? {
                         let _ = guard.resolve(&canon_str)?;
                     }
                     let is_auth = ext.authorized_paths.contains(&canon);

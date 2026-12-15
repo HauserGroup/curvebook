@@ -70,7 +70,15 @@ fn reject_external_err(raw_path: &str) -> EngineError {
 ///   [`std::env::current_dir`] so live-attached desktop processes receive the exact same absolute
 ///   path as the MCP server regardless of CWD differences. Callers writing to the returned path
 ///   (such as `save_file` and `export`) atomically overwrite any user-writable destination file.
-pub(crate) fn resolve_mcp_path(state: &McpServerState, raw_path: &str) -> Result<PathBuf, EngineError> {
+pub(crate) fn resolve_mcp_read_path(state: &McpServerState, raw_path: &str) -> Result<PathBuf, EngineError> {
+    resolve_mcp_path_directional(state, raw_path, false)
+}
+
+pub(crate) fn resolve_mcp_write_path(state: &McpServerState, raw_path: &str) -> Result<PathBuf, EngineError> {
+    resolve_mcp_path_directional(state, raw_path, true)
+}
+
+fn resolve_mcp_path_directional(state: &McpServerState, raw_path: &str, is_write: bool) -> Result<PathBuf, EngineError> {
     if raw_path.trim().is_empty() {
         return Err(EngineError::with_code(ErrorCode::BadInput, "path must not be empty"));
     }
@@ -78,10 +86,8 @@ pub(crate) fn resolve_mcp_path(state: &McpServerState, raw_path: &str) -> Result
         return Err(EngineError::with_code(ErrorCode::BadInput, "path must not contain NUL bytes"));
     }
     let policy = state.effective_path_policy();
-    if policy == ExternalPathPolicy::RejectExternal {
-        return Err(reject_external_err(raw_path));
-    }
-    if let ExternalPathPolicy::Workdir(guard) = policy {
+    let guard_opt = if is_write { policy.guard_for_write(raw_path)? } else { policy.guard_for_read(raw_path)? };
+    if let Some(guard) = guard_opt {
         return guard.resolve(raw_path).map_err(EngineError::from);
     }
     let path = PathBuf::from(raw_path);
@@ -94,8 +100,8 @@ pub(crate) fn resolve_mcp_path(state: &McpServerState, raw_path: &str) -> Result
     }
 }
 
-/// Sanitize recursive path keys inside engine command JSON payloads under active `WorkdirGuard` or
-/// `ExternalPathPolicy::RejectExternal` (`AUD-13-03`, `AUD-13-23`).
+/// Sanitize recursive path keys inside engine command JSON payloads under active `WorkdirGuard`,
+/// `SplitRoots`, or `ExternalPathPolicy::RejectExternal` (`AUD-13-03`, `AUD-13-23`).
 pub(crate) fn sanitize_command_params(state: &McpServerState, params: &mut Value) -> Result<(), EngineError> {
     match state.effective_path_policy() {
         ExternalPathPolicy::Unconstrained => Ok(()),
@@ -106,6 +112,39 @@ pub(crate) fn sanitize_command_params(state: &McpServerState, params: &mut Value
         ExternalPathPolicy::Workdir(ref guard) => {
             curvebook_platform::PathResolver::Sandboxed(guard.clone()).sanitize_params(params).map_err(EngineError::from)
         }
+        ExternalPathPolicy::SplitRoots(ref roots) => sanitize_split_root_params(roots, params),
+    }
+}
+
+fn sanitize_split_root_params(roots: &curvebook_engine::SplitRootGuards, val: &mut Value) -> Result<(), EngineError> {
+    match val {
+        Value::Object(map) => {
+            for (key, child) in map.iter_mut() {
+                if curvebook_engine::PATH_PARAM_KEYS.contains(&key.as_str()) {
+                    match child {
+                        Value::Null => {}
+                        Value::String(raw) => {
+                            if raw.trim().is_empty() || raw.contains('\0') {
+                                return Err(EngineError::with_code(ErrorCode::BadInput, format!("parameter `{key}` must be a non-empty valid path")));
+                            }
+                            let resolved = roots.resolve_param_key(key, raw)?;
+                            *raw = resolved.to_string_lossy().into_owned();
+                        }
+                        _ => return Err(EngineError::with_code(ErrorCode::BadInput, format!("parameter `{key}` must be a string path"))),
+                    }
+                } else {
+                    sanitize_split_root_params(roots, child)?;
+                }
+            }
+            Ok(())
+        }
+        Value::Array(items) => {
+            for item in items {
+                sanitize_split_root_params(roots, item)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
     }
 }
 

@@ -14,7 +14,7 @@ use curvebook_platform::base64::{decode_allowing_empty as decode_base64, encode 
 use serde_json::{Map, Value, json};
 
 use super::{
-    MAX_INLINE_EXPORT_BYTES, check_not_cancelled, guard_non_project_write_target, resolve_mcp_path, validate_extension_matches_format,
+    MAX_INLINE_EXPORT_BYTES, check_not_cancelled, guard_non_project_write_target, resolve_mcp_write_path, validate_extension_matches_format,
     validate_inferred_save_extension,
 };
 use crate::errors::{self, StructuredErrorPayload};
@@ -325,7 +325,7 @@ pub(crate) fn handle_save_file(state: &mut McpServerState, args: &Map<String, Va
         let Some(raw_path) = explicit_path else {
             return Err(ToolCallError::InvalidParams(String::from("save_file requires an explicit \"path\" when exporting .pzfx or .prism files")));
         };
-        let resolved_path = match resolve_mcp_path(state, &raw_path) {
+        let resolved_path = match resolve_mcp_write_path(state, &raw_path) {
             Ok(p) => p,
             Err(err) => return Ok(errors::result_from_engine_error(&err)),
         };
@@ -427,7 +427,7 @@ fn prepare_native_save_command(
     cached_live_file_path: Option<&Path>,
 ) -> Result<NativeSavePrep, ToolCallError> {
     let policy = state.effective_path_policy();
-    let resolved_path = match resolve_mcp_path(state, raw_path) {
+    let resolved_path = match resolve_mcp_write_path(state, raw_path) {
         Ok(p) => p,
         Err(err) => return Ok(NativeSavePrep::ErrorResult(errors::result_from_engine_error(&err))),
     };

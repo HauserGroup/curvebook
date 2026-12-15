@@ -409,6 +409,10 @@ pub(super) fn validate_path_with_policy(policy: &ExternalPathPolicy, path: &Path
     match policy {
         ExternalPathPolicy::Unconstrained => Ok(path.to_path_buf()),
         ExternalPathPolicy::Workdir(guard) => guard.resolve(raw.as_ref()).map_err(|err| DesktopHostError::PathPolicy(err.to_string())),
+        ExternalPathPolicy::SplitRoots(roots) => roots
+            .resolve_write(raw.as_ref())
+            .or_else(|_| roots.resolve_read(raw.as_ref()))
+            .map_err(|err| DesktopHostError::PathPolicy(err.to_string())),
         ExternalPathPolicy::RejectExternal => Err(DesktopHostError::PathPolicy(format!(
             "{}: external filesystem access to `{}` is disabled by policy",
             ErrorCode::PathEscape.as_str(),

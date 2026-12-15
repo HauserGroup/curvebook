@@ -176,17 +176,11 @@ impl DesktopHostRuntime {
         if raw.contains('\0') {
             return Err(DesktopHostError::PathPolicy(format!("{}: path must not contain NUL bytes", curvebook_doc::ErrorCode::BadInput.as_str())));
         }
-        match self.effective_path_policy_for_window(window_id) {
-            curvebook_engine::ExternalPathPolicy::Unconstrained => curvebook_platform::ConfinedDir::create_ambient_dir_all_and_open(path)
+        match self.effective_path_policy_for_window(window_id).guard_for_write(raw.as_ref()) {
+            Ok(None) => curvebook_platform::ConfinedDir::create_ambient_dir_all_and_open(path)
                 .map_err(|err| DesktopHostError::PathPolicy(format!("failed to prepare export folder `{}`: {err}", path.display()))),
-            curvebook_engine::ExternalPathPolicy::Workdir(guard) => {
-                guard.create_dir_all_and_open(raw.as_ref()).map_err(|err| DesktopHostError::PathPolicy(err.to_string()))
-            }
-            curvebook_engine::ExternalPathPolicy::RejectExternal => Err(DesktopHostError::PathPolicy(format!(
-                "{}: external filesystem access to `{}` is disabled by policy",
-                curvebook_doc::ErrorCode::PathEscape.as_str(),
-                path.display()
-            ))),
+            Ok(Some(guard)) => guard.create_dir_all_and_open(raw.as_ref()).map_err(|err| DesktopHostError::PathPolicy(err.to_string())),
+            Err(err) => Err(DesktopHostError::PathPolicy(format!("{}: {err}", curvebook_doc::ErrorCode::PathEscape.as_str()))),
         }
     }
 

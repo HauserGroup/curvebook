@@ -62,7 +62,7 @@ pub const ALLOWED_RAW_AMBIENT_FS_BASELINE: &[&str] = &[
     "apps/curvebook/src/desktop_host/session.rs",
     "crates/engine/src/dag/links.rs",
     "crates/engine/src/lib.rs",
-    "crates/engine/src/path_policy.rs",
+    "crates/engine/src/path_policy/mod.rs",
     "crates/engine/src/services/equation_library.rs",
     "crates/engine/src/services/formats.rs",
     "crates/format/src/recovery/backend_dir.rs",
