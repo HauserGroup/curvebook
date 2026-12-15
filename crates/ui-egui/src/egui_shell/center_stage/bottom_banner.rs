@@ -258,6 +258,22 @@ fn render_banner_icon_btn(
     resp.clicked() && enabled
 }
 
+/// Keep result-note prose quiet and non-lecturing per `SP10.2`/`SP10.3`/`SP3.3`:
+/// no exclamation marks, no lecturing ("you should", "be careful"), and no replacement-test prescriptions.
+pub(crate) fn quiet_result_note_text(raw: &str, fallback_subject: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let lecturing_or_prescriptive =
+        ["you should", "be careful", "use nonparametric", "use non-parametric", "use spearman", "use student"].iter().any(|kw| lower.contains(kw));
+    if lecturing_or_prescriptive {
+        return format!("{fallback_subject}: inspect the Diagnostics tab on this result sheet to review assumption details.");
+    }
+    trimmed.replace('!', ".")
+}
+
 pub(super) struct BottomBannerSpec<'a> {
     pub(super) kind: &'a BottomBannerKind,
     pub(super) rect: Rect,
@@ -301,8 +317,13 @@ pub(super) fn render_bottom_banner(
 
     let (sheet_id, wid_prefix, summary, why_text): (&SheetId, &str, String, Option<String>) = match kind {
         BottomBannerKind::ResultDiagnostic { sheet_id, banner } => {
-            let why = if banner.limitation_note.is_empty() { banner.diagnostic_metric.clone() } else { Some(banner.limitation_note.clone()) };
-            (sheet_id, "result.diagnostic_banner", banner.summary.clone(), why)
+            let quiet_summary = quiet_result_note_text(&banner.summary, "Assumption check");
+            let why = if banner.limitation_note.is_empty() {
+                banner.diagnostic_metric.clone()
+            } else {
+                Some(quiet_result_note_text(&banner.limitation_note, &quiet_summary))
+            };
+            (sheet_id, "result.diagnostic_banner", quiet_summary, why)
         }
         BottomBannerKind::GraphClipping { sheet_id, count, notices, .. } => {
             let unconverged_count = notices.iter().filter(|n| n.code == "unconverged_fitted_curve").count();
@@ -379,12 +400,11 @@ pub(super) fn render_bottom_banner(
 
     let text_reserve = if is_nl_result { 345.0 } else { 195.0 };
     let text_budget = (inner.width() - 22.0 - text_reserve).max(90.0);
-    let lbl_resp = bar_ui
-        .add_sized(
-            [text_budget, inner.height()],
-            egui::Label::new(RichText::new(&summary).size(tokens.metrics.font_ui_body_pt).color(text_color)).truncate().selectable(true),
-        )
-        .on_hover_text(&summary);
+    let lbl_resp = bar_ui.add_sized(
+        [text_budget, inner.height()],
+        egui::Label::new(RichText::new(&summary).size(tokens.metrics.font_ui_body_pt).color(text_color)).truncate().selectable(true),
+    );
+    let lbl_resp = crate::egui_shell::ui_kit::show_tooltip(&lbl_resp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(&summary));
     let banner_cmd = (wid_prefix == "result.diagnostic_banner").then_some("ui.result.inspectDiagnostics");
     meta.record_response(&bar_ui, &lbl_resp, inspect_input(wid_prefix, "status", &summary, banner_cmd, None, enabled, ZLayer::FloatingOverlay));
 
@@ -599,5 +619,38 @@ pub(super) fn render_bottom_banner(
     }
     if is_nl_result {
         render_horizontal_line_comparison_popup(ui, tokens, rect, (true, enabled), sheet_id, &mut views.results_view, meta);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quiet_result_note_text;
+
+    #[test]
+    fn quiet_result_note_text_strips_lecturing_exclamations_and_prescriptions() {
+        let factual = "The control's own variation isn't in this test. Comparing with the control directly would include it.";
+        assert_eq!(quiet_result_note_text(factual, "Control normalisation"), factual);
+
+        let exclaim = "Residuals deviate from normality!";
+        let quiet = quiet_result_note_text(exclaim, "Normality");
+        assert!(!quiet.contains('!') && quiet.contains("Residuals deviate from normality"));
+
+        for lecturing in [
+            "You should switch to another method.",
+            "Be careful when interpreting this result!",
+            "Use nonparametric testing instead.",
+            "Use Spearman correlation here.",
+        ] {
+            let out = quiet_result_note_text(lecturing, "Assumption check");
+            let lower = out.to_ascii_lowercase();
+            assert!(
+                !out.contains('!')
+                    && !lower.contains("you should")
+                    && !lower.contains("be careful")
+                    && !lower.contains("nonparametric")
+                    && !lower.contains("spearman"),
+                "lecturing/prescriptive text leaked: {out}"
+            );
+        }
     }
 }

@@ -123,11 +123,11 @@ Closes `SPD18` (`SP2.3`).
 - [ ] **Legend and report line:** "*n* = 4 mice; points are wells; bars show 95 % CI of unit means", generated from the nested table's unit and the graph's summary level (`crates/chart/src/column_grouped/`, `crates/engine/src/methods_report/accounting.rs`), with chart reference tests updated.
 
 ### R33.8 Result-note quietness pass
-Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.1`, `R33.4` · Gate: post-Beta (non-blocking)
+Owner: agent · Status: in progress — claimed: agent, 2026-12-15, branch feature/R33.8-result-note-quietness · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.1`, `R33.4` · Gate: post-Beta (non-blocking)
 
 `SP10`.
 
-- [ ] **Audit:** each result banner and note (`center_stage/bottom_banner.rs`, `trailing_studio/results_interpret.rs`, `results_view/`) against `SP10.1`–`SP10.3` and [`interface-design.md` §11](interface-design.md#11-usability-guidelines-u1u12): one plain sentence, actionable, dismissed state kept, no prescription after an assumption check.
+- [x] **Audit:** each result banner and note (`center_stage/bottom_banner.rs`, `trailing_studio/results_interpret.rs`, `results_view/`) against `SP10.1`–`SP10.3` and [`interface-design.md` §11](interface-design.md#11-usability-guidelines-u1u12): one plain sentence, actionable, dismissed state kept, no prescription after an assumption check.
 - [ ] **Re-audit** after Wave 3 lands.
 
 ### R33.9 Guard saved results before defaults change

@@ -423,3 +423,100 @@ fn excluded_source_indicator_traces_chained_and_multi_source_pipelines() {
     assert_eq!(pill.value, Some(json!({ "scoped": 3, "whole_source": 3 })));
     assert!(pill.label.contains("3"));
 }
+
+#[test]
+fn result_banners_and_notes_are_quiet_non_prescriptive_and_stay_dismissed() {
+    use curvebook_doc::{
+        ChecklistItem, ChecklistStatus, CiBound, ColumnDesignHint, ColumnTable, ResultCell, ResultStatus, ResultTab, ResultTabKind, TwoGroupMethod,
+        TwoGroupSpec,
+    };
+    use curvebook_ui_egui::{UiApp, ViewportMetrics};
+
+    use crate::common::make_shell_driver;
+
+    // 1. Non-NL ambiguity callout is dismissible and stays dismissed across frames and sheet switches (SP10.3).
+    let mut tbl = ColumnTable::new(ColumnDesignHint::default(), 2, 4).unwrap();
+    tbl.data_sets[0].title = String::from("Ctrl");
+    tbl.data_sets[1].title = String::from("Drug");
+    for r in 0..4 {
+        tbl.data_sets[0].cells[r][0] = Cell::number(10.0 + r as f64);
+        tbl.data_sets[1].cells[r][0] = Cell::number(14.0 + r as f64);
+    }
+    let ds_id = SheetId::new("ds-quiet");
+    let mut doc = ProjectDocument::new("Result Note Quietness").unwrap();
+    doc.add_data_sheet(DataSheet::new(ds_id.clone(), "Assay", TableArchetype::Column(tbl)).unwrap()).unwrap();
+
+    let mut ambig_res = ResultSheet::new(
+        AnalysisSpec::new(
+            "res-ambig",
+            ds_id.clone(),
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WelchT, ..Default::default() }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    ambig_res.status = ResultStatus::UpToDate;
+    ambig_res.tabs.push(ResultTab {
+        id: String::from("summary"),
+        title: String::from("Summary"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec![String::from("Estimate")],
+        row_labels: vec![String::from("95% CI")],
+        rows: vec![vec![ResultCell::ConfidenceInterval { lower: CiBound::Open, upper: CiBound::Finite(2.0) }]],
+        footnotes: vec![],
+    });
+    let ambig_id = ambig_res.id.clone();
+    doc.add_result_sheet(ambig_res).unwrap();
+
+    let mut warn_res = ResultSheet::new(
+        AnalysisSpec::new(
+            "res-warn",
+            ds_id.clone(),
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::UnpairedT, ..Default::default() }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    warn_res.status = ResultStatus::UpToDate;
+    warn_res.checklist.push(ChecklistItem {
+        assumption: String::from("Normality check!"),
+        status: ChecklistStatus::Warn,
+        explanation: String::from("You should be careful! Consider switching to Mann-Whitney U!"),
+        diagnostic_metric: Some(String::from("W = 0.81, P = 0.02")),
+        remediation: None,
+    });
+    let warn_id = warn_res.id.clone();
+    doc.add_result_sheet(warn_res).unwrap();
+
+    doc.active_sheet_id = Some(ambig_id.clone());
+    let app = UiApp::from_session(Session::from_document(doc));
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1440.0, 900.0, 1.0));
+    driver.run_settled();
+
+    assert!(driver.frame_meta().find_by_widget_id("result.ambiguity_callout").is_some(), "ambiguity callout should appear before dismiss");
+    assert!(driver.frame_meta().find_by_widget_id("result.ambiguity_callout.dismiss").is_some(), "ambiguity callout must be dismissible");
+    driver.click_widget_id("result.ambiguity_callout.dismiss").unwrap();
+    driver.run_settled();
+    assert!(driver.frame_meta().find_by_widget_id("result.ambiguity_callout").is_none(), "ambiguity callout must disappear after dismiss");
+
+    // Switch away to warn_id and back to ambig_id: dismissed state must persist.
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": warn_id.as_str() })).unwrap();
+    driver.run_settled();
+    let banner = driver.frame_meta().find_by_widget_id("result.diagnostic_banner").expect("warn banner should appear");
+    let lower = banner.label.to_ascii_lowercase();
+    assert!(
+        !banner.label.contains('!') && !lower.contains("you should") && !lower.contains("be careful") && !lower.contains("mann-whitney"),
+        "result banner must be quiet and non-prescriptive: {}",
+        banner.label
+    );
+    driver.click_widget_id("result.diagnostic_banner.dismiss").unwrap();
+    driver.run_settled();
+    assert!(driver.frame_meta().find_by_widget_id("result.diagnostic_banner").is_none(), "warn banner must stay dismissed");
+
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": ambig_id.as_str() })).unwrap();
+    driver.run_settled();
+    assert!(
+        driver.frame_meta().find_by_widget_id("result.ambiguity_callout").is_none(),
+        "dismissed ambiguity callout must stay dismissed after switching sheets"
+    );
+}

@@ -306,8 +306,10 @@ pub(super) fn render_results_interpret_studio(
                 }
                 shown += 1;
                 let badge = checklist_badge(item.status, tokens);
-                let safe_text =
-                    sanitize_diagnostics_only_text_for_shortcut(item, app.shortcuts.active_combo("ui.editParams.open").unwrap_or_default());
+                let safe_text = crate::egui_shell::center_stage::quiet_result_note_text(
+                    &sanitize_diagnostics_only_text_for_shortcut(item, app.shortcuts.active_combo("ui.editParams.open").unwrap_or_default()),
+                    &item.assumption,
+                );
                 let is_flagged = !matches!(item.status, ChecklistStatus::Pass);
                 let card_inner_w = (ui.available_width() - 22.0).max(80.0);
                 egui::Frame::NONE
