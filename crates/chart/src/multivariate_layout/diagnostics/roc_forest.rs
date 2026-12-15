@@ -957,7 +957,9 @@ mod tests {
 
     #[test]
     fn forest_plot_narrow_canvas_fits_study_labels_and_ci_text() {
-        use curvebook_doc::{Cell, DataSheet, DiagnosticPlotKind, GraphKind, GraphSheet, GroupedTable, ProjectDocument, SheetId, SizePt, SubcolumnMode, TableArchetype};
+        use curvebook_doc::{
+            Cell, DataSheet, DiagnosticPlotKind, GraphKind, GraphSheet, GroupedTable, ProjectDocument, SheetId, SizePt, SubcolumnMode, TableArchetype,
+        };
         use curvebook_text::{ExportTypography, measure_text_pt_with_typography};
 
         use crate::{ScenePrimitive, TextAnchor, compile_graph};

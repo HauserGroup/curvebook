@@ -1046,8 +1046,7 @@ mod tests {
         });
         let layout = LayoutSheet::new(SheetId::new("l-oob"), "OOB", lspec).expect("layout");
         let scene = compile_layout(&layout, &doc).expect("compile layout");
-        let oob_msgs: Vec<&str> =
-            scene.warnings.iter().filter(|w| w.code == "layout_item_out_of_bounds").map(|w| w.message.as_str()).collect();
+        let oob_msgs: Vec<&str> = scene.warnings.iter().filter(|w| w.code == "layout_item_out_of_bounds").map(|w| w.message.as_str()).collect();
         assert!(oob_msgs.iter().any(|m| m.contains("rot-img")), "expected rotated image OOB warning, got {oob_msgs:?}");
         assert!(oob_msgs.iter().any(|m| m.contains("scaled-g")), "expected scaled live graph OOB warning, got {oob_msgs:?}");
     }

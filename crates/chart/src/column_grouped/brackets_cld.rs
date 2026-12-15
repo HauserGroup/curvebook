@@ -733,8 +733,12 @@ pub(super) fn render_pairwise_brackets_oriented(
             let lo_x = (2.0 + half_w).min(scene.width_pt * 0.5);
             let label_x = crate::clamp_f64_safe(0.5 * (item.br.x_lo + item.br.x_hi), lo_x, (scene.width_pt - 2.0 - half_w).max(lo_x));
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
-                rich: item.br.label, anchor_pt: PointPt::new(label_x, bar_y - params.label_gap), anchor: TextAnchor::Middle,
-                font_size_pt, rotation_deg: 0.0, color: Rgba8::BLACK,
+                rich: item.br.label,
+                anchor_pt: PointPt::new(label_x, bar_y - params.label_gap),
+                anchor: TextAnchor::Middle,
+                font_size_pt,
+                rotation_deg: 0.0,
+                color: Rgba8::BLACK,
             }));
         }
         return;
@@ -947,8 +951,12 @@ fn finalize_and_emit_modern_vertical_brackets(
         let lo_x = (2.0 + half_w).min(scene.width_pt * 0.5);
         let label_x = crate::clamp_f64_safe(0.5 * (item.br.x_lo + item.br.x_hi), lo_x, (scene.width_pt - 2.0 - half_w).max(lo_x));
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: item.br.label, anchor_pt: PointPt::new(label_x, fin.bar_y - fin.label_gap), anchor: TextAnchor::Middle,
-            font_size_pt: fin.font_size_pt, rotation_deg: 0.0, color: Rgba8::BLACK,
+            rich: item.br.label,
+            anchor_pt: PointPt::new(label_x, fin.bar_y - fin.label_gap),
+            anchor: TextAnchor::Middle,
+            font_size_pt: fin.font_size_pt,
+            rotation_deg: 0.0,
+            color: Rgba8::BLACK,
         }));
     }
 }

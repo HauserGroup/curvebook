@@ -406,7 +406,8 @@ mod tests {
         use crate::{ScenePrimitive, compile_graph};
 
         let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(1), 3, 2).expect("grp");
-        grp.row_titles = vec!["Extremely Long Gene Expression Pathway Row Title Alpha".into(), "Extremely Long Gene Expression Pathway Row Title Beta".into()];
+        grp.row_titles =
+            vec!["Extremely Long Gene Expression Pathway Row Title Alpha".into(), "Extremely Long Gene Expression Pathway Row Title Beta".into()];
         for c in 0..3 {
             grp.data_sets[c].title = format!("ExtremelyLongTreatmentConditionColumnName_{c}");
             grp.data_sets[c].cells[0][0] = Cell::number((c + 1) as f64);

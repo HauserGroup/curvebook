@@ -479,7 +479,8 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
         let center = PointPt::new(px, py);
         emit_marker(&mut scene.primitives, center, &marker, Some(r));
         if show_obs_labels {
-            let lbl_w = curvebook_text::measure_text_pt_with_typography(&RichText::plain(&sc.label), style.pca_obs_label_pt, typography, None).width_pt;
+            let lbl_w =
+                curvebook_text::measure_text_pt_with_typography(&RichText::plain(&sc.label), style.pca_obs_label_pt, typography, None).width_pt;
             let (lbl_x, anchor) = if px + 4.0 + lbl_w <= max_x {
                 ((px + 4.0).max(min_x), TextAnchor::Start)
             } else if px - 4.0 - lbl_w >= min_x {
@@ -527,7 +528,8 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
                 let ux = dx / len;
                 let uy = dy / len;
                 let lbl_w =
-                    curvebook_text::measure_text_pt_with_typography(&RichText::plain(&load.label), style.pca_loading_label_pt, typography, None).width_pt;
+                    curvebook_text::measure_text_pt_with_typography(&RichText::plain(&load.label), style.pca_loading_label_pt, typography, None)
+                        .width_pt;
                 let raw_x = tx + ux * 5.0;
                 let (lbl_x, anchor) = if ux > 0.25 {
                     if raw_x + lbl_w <= max_x {
@@ -587,11 +589,8 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
         let text_right_x = lx - 10.0;
         let max_lbl_w = (text_right_x - (r.x + 2.0).max(min_x)).max(12.0);
         let avail_h = (r.bottom().min(max_y) - (r.y + 8.0)).max(6.0);
-        let step_y = if legend_entries.len() > 1 {
-            crate::clamp_f64_safe((avail_h - 4.0) / ((legend_entries.len() - 1) as f64), 6.5, 11.0)
-        } else {
-            11.0
-        };
+        let step_y =
+            if legend_entries.len() > 1 { crate::clamp_f64_safe((avail_h - 4.0) / ((legend_entries.len() - 1) as f64), 6.5, 11.0) } else { 11.0 };
         let leg_font_pt = crate::clamp_f64_safe(style.legend_pt * (step_y / 11.0), 5.0, style.legend_pt);
         let mut ly = (r.y + 10.0).min(r.bottom().min(max_y) - 2.0);
         for (col, gname) in legend_entries {

@@ -96,14 +96,22 @@ pub(super) fn compile_survival(
     let extra_bottom = if show_nar { 20.0 + (cohorts.len() as f64) * 13.0 } else { 0.0 };
     let (extra_left_pt, min_left_pt) = if show_nar {
         if legacy_v1 {
-            let max_w = cohorts.iter().map(|c| measure_text_pt_with_typography(&RichText::plain(c.label.as_str()), 8.0, typography, None).width_pt + 10.0).fold(0.0_f64, f64::max);
+            let max_w = cohorts
+                .iter()
+                .map(|c| measure_text_pt_with_typography(&RichText::plain(c.label.as_str()), 8.0, typography, None).width_pt + 10.0)
+                .fold(0.0_f64, f64::max);
             ((max_w - 36.0).max(0.0), 0.0)
         } else {
             let heading_w = measure_text_pt_with_typography(&parse_markup("<b>Number at risk</b>"), style.survival_nar_pt, typography, None).width_pt;
-            let max_w = cohorts.iter().map(|c| measure_text_pt_with_typography(&RichText::plain(c.label.as_str()), style.survival_nar_pt, typography, None).width_pt).fold(heading_w, f64::max);
+            let max_w = cohorts
+                .iter()
+                .map(|c| measure_text_pt_with_typography(&RichText::plain(c.label.as_str()), style.survival_nar_pt, typography, None).width_pt)
+                .fold(heading_w, f64::max);
             (0.0, max_w + 24.0)
         }
-    } else { (0.0, 0.0) };
+    } else {
+        (0.0, 0.0)
+    };
 
     let info_id = doc.paired_info_sheet_id(&graph.spec.primary_source_sheet_id);
     let legend_box_width_pt =
@@ -1157,18 +1165,31 @@ fn eval_km_at(steps: &[KmPointStep], t: f64, staircase: bool) -> f64 {
 }
 
 fn truncate_nar_label(label: &str, max_w: f64, font_pt: f64, typography: &curvebook_text::ExportTypography) -> String {
-    if measure_text_pt_with_typography(&RichText::plain(label), font_pt, typography, None).width_pt <= max_w { return label.to_owned(); }
+    if measure_text_pt_with_typography(&RichText::plain(label), font_pt, typography, None).width_pt <= max_w {
+        return label.to_owned();
+    }
     let chars: Vec<char> = label.chars().collect();
     let (mut lo, mut hi) = (0_usize, chars.len());
     while lo < hi {
         let mid = lo + (hi - lo).div_ceil(2);
         let cand: String = chars.iter().take(mid).copied().chain(std::iter::once('…')).collect();
-        if measure_text_pt_with_typography(&RichText::plain(&cand), font_pt, typography, None).width_pt <= max_w { lo = mid; } else { hi = mid - 1; }
+        if measure_text_pt_with_typography(&RichText::plain(&cand), font_pt, typography, None).width_pt <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
     }
     if lo == 0 { "…".to_owned() } else { chars.into_iter().take(lo).chain(std::iter::once('…')).collect() }
 }
 
-fn draw_number_at_risk_table(scene: &mut ChartScene, r: RectPt, cohorts: &[KmCurveData], x_axis: &SegmentedAxis, style: &crate::ResolvedFigureStyle, typography: &curvebook_text::ExportTypography) {
+fn draw_number_at_risk_table(
+    scene: &mut ChartScene,
+    r: RectPt,
+    cohorts: &[KmCurveData],
+    x_axis: &SegmentedAxis,
+    style: &crate::ResolvedFigureStyle,
+    typography: &curvebook_text::ExportTypography,
+) {
     let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let label_right_x = if legacy_v1 { r.x - 6.0 } else { r.x - 12.0 };
     let n_rows = cohorts.len();
@@ -1191,25 +1212,42 @@ fn draw_number_at_risk_table(scene: &mut ChartScene, r: RectPt, cohorts: &[KmCur
     let mut heading_font = font_pt;
     if !legacy_v1 {
         let hw = measure_text_pt_with_typography(&heading_rich, font_pt, typography, None).width_pt;
-        if hw > max_label_w && hw > 0.0 { heading_font = (font_pt * (max_label_w / hw)).clamp_or_lo(4.5, font_pt); }
+        if hw > max_label_w && hw > 0.0 {
+            heading_font = (font_pt * (max_label_w / hw)).clamp_or_lo(4.5, font_pt);
+        }
         if measure_text_pt_with_typography(&heading_rich, heading_font, typography, None).width_pt > max_label_w {
             heading_rich = RichText::plain(truncate_nar_label("Number at risk", max_label_w, heading_font, typography));
         }
     }
     scene.primitives.push(ScenePrimitive::Text(PositionedText {
-        rich: heading_rich, anchor_pt: PointPt::new(label_right_x, top_y), anchor: TextAnchor::End, font_size_pt: heading_font, rotation_deg: 0.0, color: Rgba8::BLACK,
+        rich: heading_rich,
+        anchor_pt: PointPt::new(label_right_x, top_y),
+        anchor: TextAnchor::End,
+        font_size_pt: heading_font,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
     }));
     let (mut dummy_warnings, mut tick_points) = (Vec::new(), Vec::new());
     for seg in &x_axis.segments {
         let (majors, _) = compute_segment_tick_values(seg, None, false, &mut dummy_warnings);
         for t_val in majors {
-            if let Some(x_pt) = seg.map_strict(t_val) && x_pt >= r.x - 2.0 && x_pt <= r.right() + 2.0 { tick_points.push((t_val, x_pt)); }
+            if let Some(x_pt) = seg.map_strict(t_val)
+                && x_pt >= r.x - 2.0
+                && x_pt <= r.right() + 2.0
+            {
+                tick_points.push((t_val, x_pt));
+            }
         }
     }
     if !legacy_v1 {
         for &(t_val, x_pt) in &tick_points {
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
-                rich: RichText::plain(format_point_value(t_val)), anchor_pt: PointPt::new(x_pt, top_y), anchor: TextAnchor::Middle, font_size_pt: font_pt, rotation_deg: 0.0, color: Rgba8::rgb(70, 76, 84),
+                rich: RichText::plain(format_point_value(t_val)),
+                anchor_pt: PointPt::new(x_pt, top_y),
+                anchor: TextAnchor::Middle,
+                font_size_pt: font_pt,
+                rotation_deg: 0.0,
+                color: Rgba8::rgb(70, 76, 84),
             }));
         }
     }
@@ -1217,14 +1255,28 @@ fn draw_number_at_risk_table(scene: &mut ChartScene, r: RectPt, cohorts: &[KmCur
         let row_y = top_y + first_gap + (idx as f64) * row_step;
         let fitted = truncate_nar_label(&cohort.label, max_label_w, font_pt, typography);
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: RichText::plain(fitted), anchor_pt: PointPt::new(label_right_x, row_y), anchor: TextAnchor::End, font_size_pt: font_pt, rotation_deg: 0.0, color: cohort.color,
+            rich: RichText::plain(fitted),
+            anchor_pt: PointPt::new(label_right_x, row_y),
+            anchor: TextAnchor::End,
+            font_size_pt: font_pt,
+            rotation_deg: 0.0,
+            color: cohort.color,
         }));
         for &(t_val, x_pt) in &tick_points {
-            let n_risk = if !cohort.observations.is_empty() { cohort.observations.iter().filter(|o| o.time >= t_val - 1e-9).count() }
-                else if t_val <= 1e-9 { cohort.n_total }
-                else { cohort.steps.iter().find(|s| s.time >= t_val - 1e-9).map_or(0, |s| s.n_at_risk_before) };
+            let n_risk = if !cohort.observations.is_empty() {
+                cohort.observations.iter().filter(|o| o.time >= t_val - 1e-9).count()
+            } else if t_val <= 1e-9 {
+                cohort.n_total
+            } else {
+                cohort.steps.iter().find(|s| s.time >= t_val - 1e-9).map_or(0, |s| s.n_at_risk_before)
+            };
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
-                rich: RichText::plain(format!("{n_risk}")), anchor_pt: PointPt::new(x_pt, row_y), anchor: TextAnchor::Middle, font_size_pt: font_pt, rotation_deg: 0.0, color: Rgba8::rgb(25, 25, 25),
+                rich: RichText::plain(format!("{n_risk}")),
+                anchor_pt: PointPt::new(x_pt, row_y),
+                anchor: TextAnchor::Middle,
+                font_size_pt: font_pt,
+                rotation_deg: 0.0,
+                color: Rgba8::rgb(25, 25, 25),
             }));
         }
     }
