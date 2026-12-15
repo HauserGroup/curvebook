@@ -24,7 +24,7 @@ Active tracks grouped by horizon.
 |---|---|---|---|
 | **1.0 desktop QA** | [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate), [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa) | Windows/Linux desktops for `R10.24` | **1.0 gate** |
 | **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout) | `R17.7`, `R17.9`, `R17.12`, `R10.33` done | Post-Beta (non-blocking) |
-| **Post-Beta polish & analysis UX** | [`R30.9`](#r309-macos-finder-open-file-delegate-binding-blocked-upstream), [`R31.9`](#r319-contextual-text-toolbar-scientific-text-formatting--toolbarspec-sync), [`R31.10`](#r3110-hover-tooltips-for-grayed-out-items-modal-section-titles--parameter-options), [`R26.12`](#r2612-one-click-sensitivity-comparison-does-the-conclusion-hold) | Independent (`R30.9` blocked on safe `winit`/`eframe` hook) | Post-Beta (non-blocking) |
+| **Post-Beta polish & analysis UX** | [`R10.65`](#r1065-gui-polish-backlog-from-the-screenshot-loop) (GUI polish inbox), [`R30.9`](#r309-macos-finder-open-file-delegate-binding-blocked-upstream), [`R31.9`](#r319-contextual-text-toolbar-scientific-text-formatting--toolbarspec-sync), [`R31.10`](#r3110-hover-tooltips-for-grayed-out-items-modal-section-titles--parameter-options), [`R26.12`](#r2612-one-click-sensitivity-comparison-does-the-conclusion-hold) | Independent (`R30.9` blocked on safe `winit`/`eframe` hook) | Post-Beta (non-blocking) |
 | **R26.13–R26.16 desktop GUI wiring** | [`R26.19`](#r2619-desktop-gui-controls-and-companion-graph-for-r2613r2616) (**unwired in desktop GUI — must wire before user-facing release**) | Headless `R26.13`–`R26.16` (done) | Post-Beta (non-blocking) |
 | **Statistical Philosophy implementation** | [`R33.1`](#r331-report-non-rejecting-assumption-checks-as-information-everywhere)–[`R33.8`](#r338-result-note-quietness-pass) (Wave 1) → [`R33.9`](#r339-guard-saved-results-before-defaults-change)–[`R33.14`](#r3314-rounding-that-follows-each-estimates-uncertainty) (Wave 2) → [`R33.15`](#r3315-optional-study-fields-unit-estimand-and-intent)–[`R33.19`](#r3319-stated-nulls-assumptions-and-reasons-for-defaults) (Wave 3) | `R33.9` before any default change; [scope](statistical-philosophy-scope.md) | Post-Beta (non-blocking) |
 | **Spec-vs-code gap closure** | [`R34.1`](#r341-fix-broken-modal-presets-stubbed-controls-dead-checkboxes-and-picker-aliases)–[`R34.15`](#r3415-linear-replicatefitmode-contingency-ratios-and-safe-archive-live-recompute) | Independent (`R34.2` before `R34.5` style editors) | Post-Beta (non-blocking) |
@@ -442,6 +442,11 @@ Owner: open · Status: blocked · Was: code audit 2026-12-04 (`CB-183`, sole rem
 The safe startup file queue, URL parser, and warm-launch routing seam landed in `R30.4` (`apps/curvebook/src/mac_menu.rs`), but actual macOS Finder double-click / Open With events (`application:openFile:` / `openURLs:`) cannot be bound while `#![forbid(unsafe_code)]` is enforced and `winit 0.30.13` / `eframe 0.37` expose no safe delegate hook.
 
 - [ ] Bind native macOS `application:openFile:` / `openURLs:` events to the existing `R30.4` intake queue once upstream `winit` / `eframe` exposes a safe hook, and verify cold-launch and warm-launch Finder double-click on a signed macOS bundle.
+
+### R10.65 GUI polish backlog from the screenshot loop
+Owner: maintainers · Status: in progress (umbrella; each fix is its own PR ending in `(R10.65)`) · Was: GUI polish loop 2026-12-05; Design Philosophy pass 2026-12-13–15 · Depends on: none · Gate: none (post-Beta) · Est. note: 2–6 h per finding
+
+Rough edges in the live GUI and screenshots (layout, styling, labels, controls, navigation; not statistics) are captured and ticked off in the [GUI polish inbox](gui-polish-inbox.md), which keeps fixed findings as the record. Landed so far: #378, #392, #393, #394, #395, #396.
 
 ### R31.9 Contextual `Text` toolbar, scientific text formatting & toolbar/spec sync
 Owner: open · Status: todo · Was: desktop shell sanity check 2026-12-11 · Depends on: none · Gate: post-Beta (non-blocking)
