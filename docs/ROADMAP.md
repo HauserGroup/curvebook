@@ -29,6 +29,7 @@ Active tracks grouped by horizon.
 | **Statistical Philosophy implementation** | [`R33.1`](#r331-report-non-rejecting-assumption-checks-as-information-everywhere)–[`R33.8`](#r338-result-note-quietness-pass) (Wave 1) → [`R33.9`](#r339-guard-saved-results-before-defaults-change)–[`R33.14`](#r3314-rounding-that-follows-each-estimates-uncertainty) (Wave 2) → [`R33.15`](#r3315-optional-study-fields-unit-estimand-and-intent)–[`R33.19`](#r3319-stated-nulls-assumptions-and-reasons-for-defaults) (Wave 3) | `R33.9` before any default change; [scope](statistical-philosophy-scope.md) | Post-Beta (non-blocking) |
 | **Spec-vs-code gap closure** | [`R34.1`](#r341-fix-broken-modal-presets-stubbed-controls-dead-checkboxes-and-picker-aliases)–[`R34.15`](#r3415-linear-replicatefitmode-contingency-ratios-and-safe-archive-live-recompute) | Independent (`R34.2` before `R34.5` style editors) | Post-Beta (non-blocking) |
 | **Audit systemic hardening & ratchet burn-down** | [`R35.1`](#r351-remove-crate-wide-indexing_slicing-allows-in-xtask-and-cratesfit)–[`R35.4`](#r354-burn-down-allowed_too_many_args_baseline-with-context-structs) | Independent (builds on PR `#423`) | Post-Beta (non-blocking) |
+| **Design Philosophy implementation** | [`R36.1`](#r361-instant-chrome-motion-unified-scrollbars-focus-rings-and-multi-pane-scroll-ownership) (Wave 1, paired with `R10.65`) → [`R36.2`](#r362-pinned-toolbar-outer-landmarks-and-bounded-per-sheet-middle-zone)–[`R36.5`](#r365-dialog-hygiene-i56i59-specialist-staging-and-slip-resistant-destructive-actions) (Wave 2) → [`R36.6`](#r366-bilingual-command-palette-aliases-full-analysisequation-search-and-persistent-descriptions)–[`R36.9`](#r369-cross-locale-en-vs-de-differential-layout-invariant-tests-and-localized-sanity-sweeps) (Wave 3) → [`R36.10`](#r3610-workspace-re-orientation-cues-and-welcome-hub-project-summaries)–[`R36.12`](#r3612-hold-to-engage-canvas-panning-space-drag-and-command-aware-undo-metadata) (Wave 4) | Paired with `R10.65`; [scope](design-philosophy-scope.md) | Post-Beta (non-blocking) |
 | **Curve comparison & independent-run pooling** | [`R26.17`](#r2617-two-stage-comparison-of-independent-experiment-curves) | Builds on `crates/fit` global fitting | Post-Beta (non-blocking) |
 | **GPCR pharmacology** | [`R26.18`](#r2618-gpcr-ligand-bias-workflow-iuphar-review-32) | Builds on `crates/fit` operational models; pairs with `R26.17` | Post-Beta (non-blocking) |
 | **Community translation sign-off** | [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review) (`es`, `da` reviewed; `12` `[Draft]` LTR/CJK locales remaining; `ar`/`he` RTL unlikely) | Native-speaker volunteers | Ongoing (non-blocking) |
@@ -415,6 +416,114 @@ Group loose positional parameters into small typed context structs across the re
 
 ---
 
+## Design Philosophy implementation (R36)
+
+Brings the shipped desktop interface in line with the adopted [Design Philosophy](design-philosophy.md) and its binding rules in [`design-language.md`](design-language.md) and [`interface-design.md`](interface-design.md); [`design-philosophy-scope.md`](design-philosophy-scope.md) describes what users get from each wave. Concrete visual and chrome defects live in [`gui-polish-inbox.md`](gui-polish-inbox.md) ([`R10.65`](#r1065-gui-polish-backlog-from-the-screenshot-loop)), paired with Wave 1 (`R36.1`), followed by Wave 2 (`R36.2`–`R36.5`), Wave 3 (`R36.6`–`R36.9`), and Wave 4 (`R36.10`–`R36.12`); out-of-scope UX ideas stay under [Parked](#parked). Every item is scoped to one pull request; GUI changes add five-stage `WorkflowRun` or `verify_egui_frame_parity` coverage plus paired `ui_screenshot` and `ui_inspect` checks ([`interface-design.md` §9.1](interface-design.md#91-known-accessibility-failure-modes)), new user-facing strings go through `crates/ui-egui/locales/catalog.tsv`, and command or asset changes pass their `cargo xtask` `--check` gates.
+
+### R36.1 Instant chrome motion, unified scrollbars, focus rings, and multi-pane scroll ownership
+Owner: open · Status: todo · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: none (paired with `R10.65` #5.1–#5.2) · Gate: post-Beta (non-blocking)
+
+Closes `DPD2`, `DPD5`, and the scroll-ownership half of `ID13` (`DP3`, `DP4.1`, `DP4.4`, `I4.8`, `V2.6`, `V4.9`, `V7.3`, `V9.1`).
+
+- [ ] **Unified scrollbars (`V4.9`, `DPD2`):** update `Tokens::platform_scroll_style_for` (`crates/ui-egui/src/egui_shell/tokens.rs`) to paint muted handles (`foreground_color = false`), wire `scroll_bar_hover_thickness` (`egui_shell/layout.rs`) for an `8–10 pt` hover grab over `5–6 pt` resting bars, add a subtle macOS overlay overflow cue or brief reveal on open/resize, and remove per-pane scrollbar overrides (including the `inactive.bg_fill = border` leak) in `egui_shell/leading_dock.rs`, `egui_shell/trailing_studio/mod.rs`, `egui_shell/data_grid/multi_archetype/body.rs`, and `egui_shell/results_view.rs`.
+- [ ] **Instant chrome motion (`V9.1`, `DPD5`):** apply `.fade_in(false)` / `.animated(false)` (`0 ms` open, no animated scroll-to-selection) across high-frequency popovers, menus, and Command Palette (`egui_shell/command_palette.rs`, `dialogs_canvas/command_palette.rs`).
+- [ ] **Keyboard-only focus rings (`V2.6`, `V7.3`, `DPD5`):** stop mouse clicks from painting full-pane focus rings in `egui_shell/trailing_studio/mod.rs` (all themes) and `egui_shell/center_stage/mod.rs` (High Contrast), reserving `paint_focus_ring_snapped` for keyboard focus and the 2 pt split-pane header cue.
+- [ ] **Multi-pane scroll ownership (`I4.8`, `ID13`, `DPD5`):** gate wheel/trackpad scroll handlers in `egui_shell/canvas_view.rs` and frozen grid headers in `egui_shell/data_grid/shared/geometry.rs` on topmost-layer `layer_id_at` hit-testing so scrolling over `FloatingNote` overlays or popovers never hijacks the underlying canvas or grid; verify with unit tests and `ui_screenshot` + `ui_inspect`.
+
+### R36.2 Pinned toolbar outer landmarks and bounded per-sheet middle zone
+Owner: open · Status: todo · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: [`R36.1`](#r361-instant-chrome-motion-unified-scrollbars-focus-rings-and-multi-pane-scroll-ownership) · Gate: post-Beta (non-blocking)
+
+Closes `DPD6` and `D19` (`DP2.2`, `V4.8`, `V7.7`, Decision #3).
+
+- [ ] **Three-zone toolbar structure:** refactor `egui_shell/top_chrome/tier2_groups.rs` and `egui_shell/top_chrome/tier2_ribbon.rs` from flat sequential groups into left-pinned global landmarks (`Home`, `File`, `Undo`, `Clipboard`), one bounded contextual middle zone swapping as a unit per sheet type (Data / Info / Results / Graph / Layout), and right-pinned global landmarks (`Export`, `Pane`, `Help`, `Search`).
+- [ ] **Coordinate-stable narrow overflow & chevrons:** update `egui_shell/top_bar_fit.rs` so outer landmarks never shift 2D coordinates across sheet switches or window resizes (`1440×900` down to `640×420`), render dropdown chevrons on every collapsed group picker, and verify landmark coordinate invariance with `verify_egui_frame_parity` and `ui_screenshot` + `ui_inspect`.
+
+### R36.3 Labelled non-universal toolbar actions and unified chrome icon family
+Owner: open · Status: todo · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: [`R36.2`](#r362-pinned-toolbar-outer-landmarks-and-bounded-per-sheet-middle-zone) · Gate: post-Beta (non-blocking)
+
+Closes `DPD7`, `D20`, `D21`, and `R10.65` #4.1–#4.2 (`DP1`, `DP3`, `V7.7`, `V8.2`, `V8.7`, Decision #1).
+
+- [ ] **Step 1 — `1.0×`/`2.0×` 12-icon A/B legibility check:** render a 12-icon A/B specimen comparing **Material Symbols Rounded `weight 500`** (`@material-symbols/svg-500`, Apache-2.0; `fill=0` Outlined at rest / `fill=1` Filled for `V8.7` selected/open states) against current chrome icons at `1.0×` and `2.0×` across Light, Dark, and High Contrast before migrating the full icon set.
+- [ ] **Unified chrome icon migration (`V8.2`, `V8.7`, `D21`):** migrate all chrome icons to Material Symbols Rounded `weight 500` (`fill=0` rest / `fill=1` selected), standardize CurveBook's custom scientific SVGs on the matching `~2`-unit rounded stroke grid on `24×24`, retire Phosphor `assets/ui/icons/base/` and duplicate `*_solid.svg` assets, and update [`ASSETS.md`](../ASSETS.md) and [`ATTRIBUTION.md`](../ATTRIBUTION.md) (`cargo xtask assets`, `cargo xtask licenses`).
+- [ ] **Labelled non-universal toolbar actions (`V7.7`, `D20`):** keep universal frequent actions icon-only (`Undo`, `Redo`, `Cut`, `Copy`, `Paste`, `Bold`, `Italic`, `Print`, `Delete`) and pair abstract/domain toolbar actions in `egui_shell/top_chrome/tier2_groups.rs` and `tier2_buttons.rs` with concise localized labels in `crates/ui-egui/locales/catalog.tsv` designed for `2×–3×` expansion (`cargo xtask i18n-report`, `ui_screenshot` + `ui_inspect`).
+
+### R36.4 Menu cognitive-walkthrough cleanup, named sections, and shortcut registry hygiene
+Owner: open · Status: todo · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Closes `DPD8` and `ID14` (`DP1`, `DP2.1`, `DP2.2`, `I2.1`, `I2.4`, `I4.3`, Decision #5).
+
+- [ ] **Task-aligned menus & named section headers (`DP1`, `DP2.1`):** audit `Edit`, `Insert`, and `Change` in `crates/ui-egui/src/menus/menu_bar.rs` and `apps/curvebook/src/mac_menu.rs` to separate mixed task categories (eliminating architecture-mirroring groupings) and insert non-interactive named section headers inside long menus.
+- [ ] **Depth-2 overflow & accurate `ui.inspect` menu state:** cap narrow-width menu overflow in `egui_shell/top_chrome/menu_parity.rs` at depth `≤ 2` (eliminating 3-level submenus) and replace the hardcoded `"modal dialog is active"` string in `record_menu_popup_response` with accurate popup-menu state reporting.
+- [ ] **Shortcut registry & `AltGr` hygiene (`I2.1`, `I2.4`):** seed `file.save_as`, `edit.cut`, and `edit.copy` in `ShortcutRegistry` (`crates/ui-egui/src/menus/shortcuts.rs`) so all host shortcuts flow through the registry, eliminate Windows/Linux `Ctrl+Alt+<letter>` default bindings that clash with European `AltGr` keys, and verify menu/shortcut parity plus `cargo xtask ui-commands --check`.
+
+### R36.5 Dialog hygiene (I5.6–I5.9), specialist staging, and slip-resistant destructive actions
+Owner: open · Status: todo · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Closes `DPD9` and `ID15` (`DP3`, `DP4.4`, `DP5`, `I4.5`, `I5.6`–`I5.9`, `V7.4`).
+
+- [ ] **Inline row cap (`I5.7`) & bounded disclosures (`I5.8`):** enforce the `≤ 3` short-option cap for inline horizontal radio/checkbox rows in `egui_shell/form_ctx.rs` and `egui_shell/ui_kit/choices_tabs.rs`, replacing multi-row wrapping option clouds in `egui_shell/stats_modals/two_group.rs`, `egui_shell/stats_modals/stat_params.rs`, `egui_shell/fit_modal/`, and `egui_shell/stat_anova_modal/` with vertical stacks, aligned grids, or dropdowns, and organize expanded `Advanced`/`More` disclosures into small titled sub-groups.
+- [ ] **Specialist staging (`I5.6`) & disabled constraint reasons (`I5.9`):** keep the recommended default path visually primary in analysis and curve-fitting dialogs, stage specialist parameters behind disclosures with modified-count badges (zero setup *p*-values), and state the underlying statistical or structural constraint in user-intent wording via tooltip and AccessKit `disabled_reason` on every disabled control.
+- [ ] **Slip-resistant destructive actions (`I4.5`, `DP4.4`):** execute `sheet.delete` immediately with Undo on zero-dependent leaf sheets (`egui_shell/leading_dock/context_menu.rs` and command dispatch), keep confirmations only for sheets with downstream dependents without binding bare `Enter` to delete, and fix `Overwrite` vs `Save As` styling in `write_conflict` (`egui_shell/app_modals/unsaved_find.rs`); verify with `WorkflowRun` tests and `ui_screenshot` + `ui_inspect`.
+
+### R36.6 Bilingual command-palette aliases, full analysis/equation search, and persistent descriptions
+Owner: open · Status: todo · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Closes `DPD10` and `ID16` (`DP2.3`, `I4.3`, Decisions #1 & #7).
+
+- [ ] **Bilingual alias schema (Decision #7):** add canonical English scientific `aliases` to `UiCommandSpec` (`crates/ui-egui/src/menus/ui_commands.rs`) and paired localized `syn.<id>` rows in `crates/ui-egui/locales/catalog.tsv`, indexing both active-locale vocabulary and canonical English terms together in `crates/ui-egui/src/search_engine.rs`.
+- [ ] **Full analysis & equation catalog search:** extend bilingual indexing in `search_engine.rs` and `crates/ui-egui/src/dialogs_canvas/command_palette.rs` to cover every registered analysis in `ANALYSIS_CATALOG` and every built-in equation.
+- [ ] **Persistent descriptions & registry sync:** preserve brief command/method descriptions even on ellipsized rows in `crates/ui-egui/src/egui_shell/command_palette.rs`, move duplicated untranslated English disabled-reason strings into `catalog.tsv`, and regenerate `crates/mcp/src/ui_catalog.rs` and [`docs/commands.md`](commands.md) (`cargo xtask ui-commands`, `cargo xtask commands`, `cargo xtask i18n-report`).
+
+### R36.7 In-situ term definitions with visual scent and drill-up reference links
+Owner: open · Status: todo · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: none (coordinates with / subsumes statistical-dialog Pass 3 scope of [`R31.10`](#r3110-hover-tooltips-for-grayed-out-items-modal-section-titles--parameter-options)) · Gate: post-Beta (non-blocking)
+
+Closes `DPD11` and `ID17` (`DP5`, `I5.10`).
+
+- [ ] **Definition trigger & drill-up widget (`I5.10`):** extend `egui_shell/ui_kit/tooltips.rs` and `egui_shell/ui_kit/choices_tabs.rs` with a subtle, keyboard-reachable visual scent that opens a compact, non-occluding term-definition popover paired with a drill-up link to deeper method reference context.
+- [ ] **Statistical term coverage & localization:** author localized definitions in `crates/ui-egui/locales/catalog.tsv` for unfamiliar statistical terms and symbols (*Holm–Šídák*, *Geisser–Greenhouse*, *AICc*, *ROUT Q*, multiplicity radios in `egui_shell/stats_modals/stat_params.rs`, two-group test methods in `egui_shell/stats_modals/two_group.rs`, model-comparison tests and ROUT/weighting schemes in `egui_shell/fit_modal/`, and outlier dialogs); verify hover, keyboard activation, `cargo xtask i18n-report`, and `ui_inspect`.
+
+### R36.8 Data Table non-coercion guardrails and column profiling cues
+Owner: open · Status: todo · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Closes `DPD12` ([`design-philosophy.md` §1.1](design-philosophy.md#11-the-scientists-work), `DP4`).
+
+- [ ] **Non-coercion on edit, paste & import:** make `parse_inline_cell_with_exclusion` (`egui_shell/data_grid/shared/formatting.rs`) and paste/import entry paths respect column roles and `crates/doc/src/cell.rs` typing so `Text` and `Categorical` columns never silently coerce strings (`"Na"`, `"NA"`, `"1e2"`, `"*tag"`, gene-like IDs) into numbers, dates, or exclusions; apply to new edits/imports only so saved project cells never shift.
+- [ ] **Revision-cached column profiling cues:** compute document-revision-cached per-column profiling summaries (missingness, mixed types, excluded/anomalous markers; zero per-frame full-table scans per [`pitfalls.md` #20](pitfalls.md#20-per-frame-egui-recomputation-full-document-scans-and-heavy-deep-clones)) and surface concise cues in `egui_shell/data_grid/headers.rs` and `egui_shell/trailing_studio/table_selection.rs`, verified with unit and `WorkflowRun` tests.
+
+### R36.9 Cross-locale (en vs de) differential layout invariant tests and localized sanity sweeps
+Owner: open · Status: todo · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: [`R36.3`](#r363-labelled-non-universal-toolbar-actions-and-unified-chrome-icon-family), [`R36.5`](#r365-dialog-hygiene-i56i59-specialist-staging-and-slip-resistant-destructive-actions), [`R36.6`](#r366-bilingual-command-palette-aliases-full-analysisequation-search-and-persistent-descriptions) · Gate: post-Beta (non-blocking)
+
+Closes `DPD13` and `ID19` (`DP3`, `I2.4`, `V4.11`, Decision #1).
+
+- [ ] **Differential `en` vs `de` geometry invariants:** extend `crates/ui-egui/tests/ui_shell_suite/zz_overlap_probe.rs` and `crates/ui-egui/tests/ui_shell_suite/i18n_theme.rs` to compare local widget bounding-box geometry between `en` and `de` across core workspaces, inspectors, and modals—detecting container overflow, unexpected sibling row-wrapping, and alignment-stop drift while permitting benign text growth inside spacious containers.
+- [ ] **Localized `gui_sanity_sweeps`:** parameterize `crates/ui-egui/tests/ui_shell_suite/gui_sanity_sweeps.rs` to run key shell and modal sweeps in expanded (`de`) and CJK locales alongside `en`, fixing any uncovered truncation or layout drift without loosening assertions.
+
+### R36.10 Workspace re-orientation cues and Welcome Hub project summaries
+Owner: open · Status: todo · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: none (coordinates with PR `#457` thumbnails and PR `#459` notice history) · Gate: post-Beta (non-blocking)
+
+Closes `DPD14` (`DP6`).
+
+- [ ] **Welcome Hub project summaries:** enrich recent-project entries in `egui_shell/welcome_hub/hero_recent.rs` with concise content and stale summaries (paired with embedded `.curvebook` thumbnails from `#457`) instead of bare filenames.
+- [ ] **Reopen stale rollup & situated `Info` cues:** show a quiet, dismissible project-wide stale/change rollup on project reopen (`egui_shell/center_stage/bottom_banner.rs`, `egui_shell/status_footer/links.rs`, coordinating with `#459`) and surface concise situated `Info`-sheet summaries in `egui_shell/leading_dock/` and paired sheets while keeping personal resumption metadata strictly out of shared exports and methods reports.
+
+### R36.11 Spatial 2D canvas reading order, boundary cues, and AccessKit live regions
+Owner: open · Status: todo · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Closes `DPD15` and `ID18` (`DP7`, `I9.4`, `I9.6`).
+
+- [ ] **Spatial reading order & boundary/overlap cues (`I9.6`):** emit AccessKit nodes from `egui_shell/canvas_view/layout_hud.rs`, `egui_shell/canvas_view/embedded_objects.rs`, and `egui_shell/canvas_view/graph_overlays.rs` in deterministic top-to-bottom, left-to-right spatial reading order rather than raw Z-order, attach relative position / boundary / overlap cues, and ensure keyboard focus never traps between canvas and Inspector.
+- [ ] **AccessKit live regions (`Live::Polite`, `I9.4`, `I9.6`):** add `Live::Polite` live-region announcements in `egui_shell/center_stage/` and `egui_shell/canvas_view/` for async completions and explicit canvas edits (*which* object changed and *how*), surface them in `crates/ui-egui/src/inspect.rs`, and pin both reading order and live announcements with `ui_inspect` tests (`interface-design.md` §9.1).
+
+### R36.12 Hold-to-engage canvas panning (Space-drag) and command-aware Undo metadata
+Owner: open · Status: todo · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Closes `DPD16` and the hold-to-engage half of `ID13` (`DP4.4`, `I4.8`).
+
+- [ ] **Hold-to-engage `Space`-drag panning (`I4.8`, `DP4.4`):** implement spring-loaded `Space`-drag (A–B–A) panning in `egui_shell/canvas_view.rs` gated behind `ActiveModalKind` and `!ctx.wants_keyboard_input()` ([`pitfalls.md` #21](pitfalls.md#21-egui-consume_key-modal-stealing-and-ovenabled-gating)), keeping view navigation off the document Undo stack and returning immediately to the previous tool on release.
+- [ ] **Command-aware Undo metadata (`DP4.4`):** extend `UndoEntryInner` (`crates/engine/src/undo.rs`) and `Session` commit paths (`crates/engine/src/lib.rs`) to store typed action labels and target sheet/object IDs on every undoable entry (preserving CoW sharing per [`pitfalls.md` #28](pitfalls.md#28-undobatch-snapshot-amplification-redundant-recovery-checkpoints-and-non-shared-buffers)), display the active action name in `Edit > Undo` / `Redo` (`crates/ui-egui/src/menus/menu_bar.rs` and macOS menu), and establish the metadata foundation for future object-scoped selective undo.
+
+---
+
 ## Post-Beta & deferred backlog
 
 ### R17.8 Import OpenReadout plate reads with well provenance
@@ -463,7 +572,7 @@ Keep the Graph/Layout toolbar uncluttered when no text object is selected, unloc
 ### R31.10 Hover tooltips for grayed-out items, modal section titles & parameter options
 Owner: open · Status: todo (Pass 1–2 done in `#391`; Pass 3 deferred) · Was: desktop dialog discoverability scoping 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
 
-Make grayed-out/disabled controls reliably explain why they are unavailable (`I4.7`) and surface concise English-first domain hover tooltips (`U12`) on modal section headings and statistical/fitting/transform/power parameter options (Pass 1 & Pass 2; Pass 3 graph/export/import/inspector modals and `i18n` localization follow-ups remain open).
+Make grayed-out/disabled controls reliably explain why they are unavailable (`I4.7`) and surface concise English-first domain hover tooltips (`U12`) on modal section headings and statistical/fitting/transform/power parameter options (Pass 1 & Pass 2; Pass 3 graph/export/import/inspector modals and `i18n` localization follow-ups remain open). Coordinates with [`R36.7`](#r367-in-situ-term-definitions-with-visual-scent-and-drill-up-reference-links) for visual scent, drill-up reference links (`I5.10`), and remaining statistical term definitions.
 
 - [x] **Disabled-hover fix & `FormCtx` primitives (`crates/ui-egui`):** Fix disabled-widget hover detection in `ui_kit/tooltips.rs` (`TooltipMode::ModalAlwaysOpen` and open `Order::Foreground` popups where `resp.hovered()` is `false` for `ui.add_enabled(false, ...)` controls), eliminate shortcut-only echo on enabled menu items, and add `section_title_with_tooltip`, `modal_radio_with_tooltip`, `modal_checkbox_with_tooltip`, and `modal_disclosure_with_tooltip` in `FormCtx`.
 - [x] **Pass 1 — Disabled menu/submenu reasons & `Analyze Data` modal:** Add missing `disabled_reason` tooltips on disabled submenu triggers and `Split Comparison` variants in `menu_parity.rs`; wire `ANALYSIS_CATALOG.summary` onto every analysis radio and add section-title + `All Data Sets` tooltips (`Columns to analyze`, category headings, etc.) in `analyze_picker.rs`.
@@ -639,6 +748,7 @@ Items explicitly deferred, parked, or unlikely:
 - **Unscheduled desktop usability tweaks:** remembering the last Welcome table setup (`preferences.json` migration), sweeping `remediation` onto every engine error (handled incrementally by the U7 review rule in [`interface-design.md` §11](interface-design.md#11-usability-guidelines-u1u12)), and footers of non-analysis dialogs.
 - **Arabic (`ar`) & Hebrew (`he`) desktop RTL GUI mirroring:** **unlikely / unscheduled** (`fa`/`ur` likewise unscheduled); existing `ar`/`he` catalog columns stay hidden behind `"en"` fallback ([`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review)).
 - **Statistical Philosophy curve-fitting wave (Wave 4 of the [scope](statistical-philosophy-scope.md#wave-4-curve-fitting-and-doseresponse-parked-until-curve-fitting-unpins)):** parked 2026-12-13 until curve fitting unpins. Covers the ROUT all-points fit (`SPD4`; keep the all-points fit when `OutlierHandling::Eliminate` removes points and report the shift, `crates/fit/src/result.rs`), robust-fit uncertainty (`SPD10`; replace `InferenceAvailability::NotApplicableInRobustMode` after a small-sample 4PL coverage/runtime benchmark, model comparison stays disabled in robust mode), dose–response guardrails (`SP6.1`–`SP6.7`; exact dose 0 on linear-X 4PL/5PL, Sebaugh bend-point notice beside `append_midpoint_extrapolation_checks`), and fit wording (`SPD3` curve-fitting checklists, `SP6.5`, `SP6.6`, `SP7.3`; replace `"tested whether ... using AICc"` in `describe_regression.rs`, extend display-only warnings in `transform_values.rs` beyond Lineweaver–Burk to Eadie–Hofstee, Hanes–Woolf, and Scatchard).
+- **Design Philosophy deferred backlog ([scope](design-philosophy-scope.md#out-of-initial-scope-deferred-backlog)):** parked 2026-12-15 so `R36.1`–`R36.12` stay shippable. Covers user-controlled toolbar customization (Decision #4), full object/sheet-scoped selective undo UI (builds on `R36.12`), persistent tweakable Layout alignment guides and hackable Layout substrates, linked cross-panel figure styles and localized style reset (builds on `R24.4`), residual sparklines (routed to the planned Visualisation Philosophy), an optional deleted/replaced analysis history appendix (needs a schema/privacy design note), and Windows/Linux `Alt` menu mnemonics.
 - **Random slopes and other longitudinal covariance structures in mixed models:** deferred 2026-12-01; AR(1) is landed (`R26.10`).
 - **Zero-inflated and hurdle count models (ZIP/ZINB/hurdle, Lambert 1992):** deferred 2026-12-03 during `R26.1`; NB2 negative binomial regression is landed.
 - **Custom Windows title bar (`R29` follow-up):** a merged title bar on Windows (caption buttons on the trailing side) is deferred; Windows and Linux keep native title bars (`R29.12` is macOS-only).

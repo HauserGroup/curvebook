@@ -2,7 +2,7 @@
 
 How CurveBook's interface strings, locales, text direction, and fonts work today, and how to extend them. Everything here describes code that exists in the repository; planned work is labelled **planned**. Mutable totals (locale count, key count) are deliberately not repeated here: read them from `LOCALES` / `catalog_len()` in [`crates/ui-egui/src/i18n.rs`](../crates/ui-egui/src/i18n.rs), from the `cargo xtask i18n-report` output, or from [STATUS.md](STATUS.md) (see [pitfalls.md](pitfalls.md), item 2).
 
-Related: [extending.md](extending.md) (extension matrix), [evidence/overview.md](evidence/overview.md) and [STATUS.md](STATUS.md) (capability status and human-GUI caveats), [licences.md](licences.md) and [../ASSETS.md](../ASSETS.md) (font and asset rules).
+Related: [design-philosophy.md](design-philosophy.md) and [design-philosophy-sources.md](design-philosophy-sources.md#decision-log) (Decisions #1 and #7), [design-language.md](design-language.md) (`V4.11`, `V5.7`, `V7.7`), [interface-design.md](interface-design.md) (`I4.3`, `I5.7`), [extending.md](extending.md) (extension matrix), [evidence/overview.md](evidence/overview.md) and [STATUS.md](STATUS.md) (capability status and human-GUI caveats), [licences.md](licences.md) and [../ASSETS.md](../ASSETS.md) (font and asset rules).
 
 ---
 
@@ -28,6 +28,14 @@ Interface translations are stored in an externalized TSV table at [`crates/ui-eg
 
 Adding or changing a command also means updating its label row in `catalog.tsv`; the report test cross-checks every engine and UI command against the catalog (see section 8).
 
+### 2.1 Bilingual search aliases (`syn.<id>`, planned in `R36.6`)
+
+Under [Decision #7](design-philosophy-sources.md#decision-log) (`DP2.3`, [`interface-design.md` I4.3](interface-design.md#4-commands-and-action-hierarchy), **planned** in [`R36.6`](ROADMAP.md#r366-bilingual-command-palette-aliases-full-analysisequation-search-and-persistent-descriptions) and tracked by [`ID16`](interface-design.md#14-known-deviations)):
+
+- **Canonical English scientific aliases** live alongside their Rust registries: `UiCommandSpec` (`crates/ui-egui/src/menus/ui_commands.rs`) and the analysis and equation registries.
+- **Localized search aliases** live in [`crates/ui-egui/locales/catalog.tsv`](../crates/ui-egui/locales/catalog.tsv) as `syn.<id>` rows (one tab-separated translation column per registered locale, validated by `build.rs` and `cargo xtask i18n-report` alongside `cmd.<id>`).
+- **Combined bilingual indexing:** Command-palette search indexes both the active locale's `syn.<id>` entries and the canonical English scientific aliases across commands, analyses, and equations, so scientists running CurveBook in a non-English locale can search in either local terminology or standard English statistical terms while always seeing both the canonical name and a brief description (`I4.3`).
+
 ## 3. Placeholders and interpolation
 
 `tr` returns a `&'static str` taken verbatim from the catalog. The lookup layer does not substitute values or apply plural rules.
@@ -37,6 +45,13 @@ Adding or changing a command also means updating its label row in `catalog.tsv`;
 - Add a new placeholder only when the value has to sit inside the sentence. Placeholders do not handle plural forms or grammatical agreement; messages that need those require a separately designed formatting mechanism.
 - Numbers are not formatted by the catalog. Decimal separator, grouping, CSV delimiter, axis ticks and p-value text come from `LocalePreset` (built on `curvebook_text::LocaleNumberPolicy`), selected per locale by `LocalePreset::for_locale`. Format numbers through those helpers rather than embedding digits in translated text.
 - Keep command labels and menu labels free of mnemonics or markup; shortcuts are rendered separately from `UiCommandSpec`.
+
+### 3.1 Plain source English and translation expansion headroom (Decision #1)
+
+Under [Decision #1](design-philosophy-sources.md#decision-log) (`DP3`, [`design-language.md` V4.11, V5.7, V7.7](design-language.md#4-spacing-metrics-and-target-sizes), [`interface-design.md` I5.7](interface-design.md#5-dialogs)):
+
+- **Plain, idiom-free English source copy:** Write English UI labels, warnings, tooltips, and descriptions in direct, unambiguous scientific English without idioms, colloquialisms, or wordplay, benefiting both international scientists working in English and translators producing target-locale copy.
+- **2×–3× short-label expansion headroom & taller CJK line heights:** Short English UI strings (`<= 10–20` characters) commonly expand **2×–3×** in European translations (such as German, French, and Italian), while CJK scripts require taller vertical line heights even with fewer characters. UI layouts MUST absorb expansion through flexible label widths, stacked label-above-control rows, and clean fallbacks from horizontal peer rows to vertical stacks, aligned grids, or dropdowns (`V4.11`, `V5.7`, `I5.7`) rather than truncating control labels or breaking vertical alignment rails.
 
 ## 4. Adding a locale
 
@@ -103,6 +118,8 @@ Practical limits to document for users: a locale whose script has no installed f
 The same file also contains the `tr` literal-key scan and normalization tests, run by `cargo test -p curvebook-ui-egui`.
 
 Not covered by `untranslated_report` alone: the report cannot tell whether a non-English string was merely copied from English for scripts other than Cyrillic, Arabic, and Hebrew, and it does not look for user-visible literals that bypass `tr()`. In test and `test-support` builds (`R10.55`), `i18n::record_tr_or_misses` captures any `tr_or` catalog miss during UI rendering, and `ui_shell_suite::i18n_theme` renders the Trailing Studio surfaces under both `en` and `de` to assert zero `tr_or` misses and genuine German translations. Review new UI code for hard-coded text.
+
+**Planned cross-locale layout verification (`R36.9`, Decision #1):** Single-locale overlap probes do not catch regressions where translated text expands past its container, breaks Inspector alignment rails, or wraps sibling rows. Under [`R36.9`](ROADMAP.md#r369-cross-locale-en-vs-de-differential-layout-invariant-tests-and-localized-sanity-sweeps) (tracked by [`ID19`](interface-design.md#14-known-deviations)), `ui_shell_suite` (`zz_overlap_probe.rs`, `i18n_theme.rs`, and `gui_sanity_sweeps.rs`) will add **`en` vs. `de` differential bounding-box invariant tests** (verifying containment, non-overlap, aligned rails, and no unexpected row wrapping under expansion) alongside localized `gui_sanity_sweeps`.
 
 `untranslated_report` derives its expected locale, key, and command totals from `LOCALES`, `all_keys()`, `cmd::registry()`, and `UI_COMMANDS`, so adding keys or commands does not require updating pinned counts; keep mutable totals out of prose docs.
 

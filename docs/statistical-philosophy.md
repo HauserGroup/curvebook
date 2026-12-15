@@ -2,11 +2,13 @@
 
 > **Adopted internal specification.** These requirements guide statistical changes in CurveBook. [§5](#5-deviations) records gaps in current behaviour.
 
-This document sets out how CurveBook should handle statistics: what it means by statistics, which choices it makes on purpose, and the checkable requirements that follow. It describes the intended behaviour. **MUST**, **SHOULD**, and **MAY** follow RFC 2119 / RFC 8174 as in [`design-language.md`](design-language.md#how-to-read-this-spec). How figures are drawn belongs in [`figure-design.md`](figure-design.md), how the interface behaves belongs in [`interface-design.md`](interface-design.md), and implementation plans belong in [`ROADMAP.md`](ROADMAP.md). Source locators, maintenance and triage rules, the resolved decision log (decisions 1–17), and unplaced ideas live in [`statistical-philosophy-sources.md`](statistical-philosophy-sources.md).
+This document sets out how CurveBook should handle statistics: what it means by statistics, which choices it makes on purpose, and the checkable requirements that follow. It describes the intended behaviour. **MUST**, **SHOULD**, and **MAY** follow RFC 2119 / RFC 8174 as in [`design-language.md`](design-language.md#how-to-read-this-spec). How figures are drawn belongs in [`figure-design.md`](figure-design.md), how the user experience is framed belongs in the adopted [Design Philosophy](design-philosophy.md) (with concrete behaviour in [`interface-design.md`](interface-design.md)), and implementation plans belong in [`ROADMAP.md`](ROADMAP.md). Source locators, maintenance and triage rules, the resolved decision log (decisions 1–17), and unplaced ideas live in [`statistical-philosophy-sources.md`](statistical-philosophy-sources.md).
 
 ---
 
 ## 1. Vision and audience
+
+> **Opinionated, and we show our work.** CurveBook makes deliberate choices about statistics, figures and the interface. It makes consequential defaults visible, gives scientists defensible alternatives, shows how results were produced, and states both the reasons and evidence limits behind its design decisions. *(Shared framing with the adopted [Design Philosophy](design-philosophy.md#1-the-philosophy).)*
 
 ### 1.1 What statistics means here
 
@@ -22,6 +24,15 @@ For CurveBook, statistics is **learning from small, noisy experiments, honestly*
 ### 1.2 Why defaults need a philosophy
 
 Defaults shape which observations count, which effects are estimated and how uncertainty is calculated (Gelman & Hennig, 2017). CurveBook makes these choices visible, explains them and lets scientists choose alternatives.
+
+Following the shared decision framing in [`design-philosophy.md` §2](design-philosophy.md#2-taking-a-position-and-showing-our-work), a choice belongs in this philosophy when it changes a scientific conclusion or obscures how a result was made, sorted by consequence and strength of grounds:
+
+| | **Strong grounds** | **Weak grounds** |
+|---|---|---|
+| **High consequence** | **Take a position.** This is what the philosophy is for. | **Don't choose for them.** Show the options side by side, each labelled with what it assumes. |
+| **Low consequence** | **Make it a rule** in the spec; no philosophy needed. | **Follow convention** and move on. |
+
+A position must also pass one test: *could a reasonable, informed person choose the other way?* If not, it is correctness ("never lose data"), not a position. If they could and CurveBook chooses anyway, CurveBook owes its reason — and keeps defensible alternatives easy to reach.
 
 ### 1.3 Who we are designing for
 
