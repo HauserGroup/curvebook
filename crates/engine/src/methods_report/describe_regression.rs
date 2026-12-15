@@ -381,24 +381,26 @@ pub(super) fn describe_nonlinear_regression_manuscript(doc: &ProjectDocument, s:
     blocks.push(ReportBlock::Paragraph(fit_runs));
 
     let mut details = Vec::new();
-    if !s.parameter_rules.is_empty() {
-        let part = partition_parameter_rules(&s.parameter_rules, &model_params);
-        if !part.applied.is_empty() {
-            details.push(plain("Parameter constraints and sharing rules: "));
-            for (idx, &(cname, rule)) in part.applied.iter().enumerate() {
-                if idx > 0 {
-                    details.push(plain("; "));
-                }
-                details.extend(describe_parameter_rule_runs(Some(doc), cname, rule));
-            }
-            details.push(plain("."));
-        }
-    }
     let push_sep = |dst: &mut Vec<TextRun>| {
         if !dst.is_empty() {
             dst.push(plain(" "));
         }
     };
+    if !s.parameter_rules.is_empty() {
+        let part = partition_parameter_rules(&s.parameter_rules, &model_params);
+        let (fixed_or_shared, bounded) = split_fixed_and_bounded_rules(&part.applied);
+        if !fixed_or_shared.is_empty() {
+            push_rule_sentence(&mut details, fixed_or_shared_heading(&fixed_or_shared), &fixed_or_shared, |cname, rule| {
+                describe_fixed_or_shared_rule_runs(Some(doc), cname, rule)
+            });
+        }
+        if !bounded.is_empty() {
+            push_sep(&mut details);
+            push_rule_sentence(&mut details, "Box-constrained parameter estimation", &bounded, |cname, rule| {
+                describe_bounded_rule_runs(true, cname, rule)
+            });
+        }
+    }
     if let Some((method, question)) = s.effective_comparison()
         && s.method != FitMethod::RobustCauchy
     {
@@ -471,30 +473,92 @@ pub(super) fn format_hook_source_with_doc(doc: Option<&ProjectDocument>, hook: &
     }
 }
 
-fn describe_parameter_rule_runs(doc: Option<&ProjectDocument>, canonical_name: &str, rule: &ParameterRule) -> Vec<TextRun> {
+type NamedRule<'a> = (&'a str, &'a ParameterRule);
+
+fn is_fixed_parameter_scope(scope: &ParameterScope) -> bool {
+    matches!(
+        scope,
+        ParameterScope::Constant(_) | ParameterScope::HookedConstant(_) | ParameterScope::PerDatasetConstant(_) | ParameterScope::ColumnTitleConstant
+    )
+}
+
+fn has_estimation_bounds(rule: &ParameterRule) -> bool {
+    (rule.lower_bound.is_some() || rule.upper_bound.is_some())
+        && matches!(rule.scope, ParameterScope::Local | ParameterScope::SharedGlobal | ParameterScope::PerDatasetConstant(_))
+}
+
+fn split_fixed_and_bounded_rules<'a>(applied: &[NamedRule<'a>]) -> (Vec<NamedRule<'a>>, Vec<NamedRule<'a>>) {
+    let mut fixed_or_shared = Vec::new();
+    let mut bounded = Vec::new();
+    for &(cname, rule) in applied {
+        let is_bounded = has_estimation_bounds(rule);
+        if is_fixed_parameter_scope(&rule.scope) || !is_bounded {
+            fixed_or_shared.push((cname, rule));
+        }
+        if is_bounded {
+            bounded.push((cname, rule));
+        }
+    }
+    (fixed_or_shared, bounded)
+}
+
+fn fixed_or_shared_heading(rules: &[NamedRule<'_>]) -> &'static str {
+    let has_fixed = rules.iter().any(|(_, r)| is_fixed_parameter_scope(&r.scope));
+    let has_shared = rules.iter().any(|(_, r)| matches!(r.scope, ParameterScope::SharedGlobal));
+    let has_local = rules.iter().any(|(_, r)| matches!(r.scope, ParameterScope::Local));
+    match (has_fixed, has_shared, has_local) {
+        (true, false, false) => "Fixed parameters (a priori)",
+        (true, _, _) => "Fixed and shared parameters",
+        (false, true, false) => "Shared parameters",
+        (false, _, _) => "Parameter estimation rules",
+    }
+}
+
+fn push_rule_sentence(dst: &mut Vec<TextRun>, heading: &str, rules: &[NamedRule<'_>], mut render: impl FnMut(&str, &ParameterRule) -> Vec<TextRun>) {
+    dst.push(plain(format!("{heading}: ")));
+    for (idx, &(cname, rule)) in rules.iter().enumerate() {
+        if idx > 0 {
+            dst.push(plain("; "));
+        }
+        dst.extend(render(cname, rule));
+    }
+    dst.push(plain("."));
+}
+
+fn describe_fixed_or_shared_rule_runs(doc: Option<&ProjectDocument>, canonical_name: &str, rule: &ParameterRule) -> Vec<TextRun> {
     let manuscript = doc.is_some();
     let per_ds_str =
         |pairs: &[(usize, f64)]| pairs.iter().map(|(ds, v)| format!("DS{} = {}", ds + 1, format_exact_float(*v))).collect::<Vec<_>>().join(", ");
-    let scope_desc = match &rule.scope {
-        ParameterScope::Local => {
-            String::from(if manuscript { "fitted independently per dataset" } else { "fitted independently per dataset (local)" })
-        }
-        ParameterScope::SharedGlobal => String::from("shared globally across all datasets"),
-        ParameterScope::Constant(v) => {
-            format!("{} {}", if manuscript { "fixed at" } else { "constrained to fixed constant" }, format_exact_float(*v))
-        }
-        ParameterScope::HookedConstant(hook) => {
-            let src = format_hook_source_with_doc(doc, hook);
-            if manuscript { format!("fixed to {src}") } else { format!("constrained to hooked constant ({src})") }
-        }
-        ParameterScope::PerDatasetConstant(pairs) => {
-            format!("{} ({})", if manuscript { "fixed per dataset" } else { "constrained per dataset" }, per_ds_str(pairs))
-        }
-        ParameterScope::ColumnTitleConstant => String::from(if manuscript {
-            "fixed to the numeric dataset column title"
-        } else {
-            "constrained to numeric value parsed from dataset column title"
-        }),
+    let scope_desc = match (&rule.scope, manuscript) {
+        (ParameterScope::Local, true) => String::from("fitted independently per dataset"),
+        (ParameterScope::Local, false) => String::from("fitted independently per dataset (local)"),
+        (ParameterScope::SharedGlobal, _) => String::from("shared globally across all datasets"),
+        (ParameterScope::Constant(v), true) => format!("fixed at {}", format_exact_float(*v)),
+        (ParameterScope::Constant(v), false) => format!("fixed constant {}", format_exact_float(*v)),
+        (ParameterScope::HookedConstant(hook), true) => format!("fixed to {}", format_hook_source_with_doc(doc, hook)),
+        (ParameterScope::HookedConstant(hook), false) => format!("fixed to hooked constant ({})", format_hook_source_with_doc(doc, hook)),
+        (ParameterScope::PerDatasetConstant(pairs), _) => format!("fixed per dataset ({})", per_ds_str(pairs)),
+        (ParameterScope::ColumnTitleConstant, true) => String::from("fixed to the numeric dataset column title"),
+        (ParameterScope::ColumnTitleConstant, false) => String::from("fixed to numeric value parsed from dataset column title"),
+    };
+    let mut runs =
+        if manuscript { vec![plain(format!("{canonical_name} {scope_desc}"))] } else { vec![code(canonical_name), plain(format!(": {scope_desc}"))] };
+    let show_init = !manuscript
+        && !matches!(rule.scope, ParameterScope::Constant(_) | ParameterScope::HookedConstant(_) | ParameterScope::ColumnTitleConstant)
+        && !has_estimation_bounds(rule);
+    if show_init && let Some(init) = rule.initial_override {
+        runs.push(plain(format!("; initial estimate override = {}", format_exact_float(init))));
+    }
+    runs
+}
+
+fn describe_bounded_rule_runs(manuscript: bool, canonical_name: &str, rule: &ParameterRule) -> Vec<TextRun> {
+    let scope_desc = match (&rule.scope, manuscript) {
+        (ParameterScope::SharedGlobal, _) => "shared globally across all datasets",
+        (ParameterScope::PerDatasetConstant(_), true) => "(remaining datasets) fitted independently",
+        (ParameterScope::PerDatasetConstant(_), false) => "remaining datasets fitted independently (local)",
+        (_, true) => "fitted independently per dataset",
+        (_, false) => "fitted independently per dataset (local)",
     };
     let mut runs =
         if manuscript { vec![plain(format!("{canonical_name} {scope_desc}"))] } else { vec![code(canonical_name), plain(format!(": {scope_desc}"))] };
@@ -504,12 +568,10 @@ fn describe_parameter_rule_runs(doc: Option<&ProjectDocument>, canonical_name: &
     }
     if let Some(hi) = rule.upper_bound {
         let hs = format_exact_float(hi);
-        let sep = if !manuscript {
-            "; upper bound "
-        } else if rule.lower_bound.is_some() {
-            " and upper bound "
-        } else {
-            " with upper bound "
+        let sep = match (manuscript, rule.lower_bound.is_some()) {
+            (false, _) => "; upper bound ",
+            (true, true) => " and upper bound ",
+            (true, false) => " with upper bound ",
         };
         runs.extend([plain(sep), math_pm(format!("<= {hs}"), format!("\\le {hs}"))]);
     }
@@ -679,13 +741,20 @@ pub(super) fn describe_nonlinear_regression(s: &NonlinearFitSpec, res: &ResultSh
     append_nonlinear_ci_runs(&mut obj_runs, s, res.analysis.confidence_level.percent(), false);
     blocks.push(ReportBlock::Paragraph(obj_runs));
 
-    // 3. Parameter constraints, bounds, and shared global parameters
+    // 3. Fixed/shared parameters and box-constrained estimation (SP6.2)
     if !s.parameter_rules.is_empty() {
         let part = partition_parameter_rules(&s.parameter_rules, &model_params);
-        if !part.applied.is_empty() {
-            let rule_bullets: Vec<Vec<TextRun>> = part.applied.iter().map(|&(cname, r)| describe_parameter_rule_runs(None, cname, r)).collect();
-            blocks.push(ReportBlock::Paragraph(vec![bold("Parameter constraints and global sharing rules:")]));
+        let (fixed_or_shared, bounded) = split_fixed_and_bounded_rules(&part.applied);
+        if !fixed_or_shared.is_empty() {
+            let rule_bullets: Vec<Vec<TextRun>> =
+                fixed_or_shared.iter().map(|&(cname, r)| describe_fixed_or_shared_rule_runs(None, cname, r)).collect();
+            blocks.push(ReportBlock::Paragraph(vec![bold(format!("{}:", fixed_or_shared_heading(&fixed_or_shared)))]));
             blocks.push(ReportBlock::Bullets(rule_bullets));
+        }
+        if !bounded.is_empty() {
+            let bound_bullets: Vec<Vec<TextRun>> = bounded.iter().map(|&(cname, r)| describe_bounded_rule_runs(false, cname, r)).collect();
+            blocks.push(ReportBlock::Paragraph(vec![bold("Box-constrained parameter estimation:")]));
+            blocks.push(ReportBlock::Bullets(bound_bullets));
         }
         if part.ignored_unknown > 0 || part.ignored_duplicate > 0 {
             let status_note = if matches!(res.status, ResultStatus::Failed { .. }) {
