@@ -45,7 +45,7 @@ pub enum GraphPresetGdo {
 /// Default Y error-bar behavior when applying a [`GraphPreset`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GraphPresetErrorBars {
-    /// Attach Y error bars (default [`ErrorBarMetric::Sd`], overridable or explicitly `"none"`).
+    /// Attach Y error bars (default [`ErrorBarMetric::ConfidenceInterval95`], overridable or explicitly `"none"`).
     Supported,
     /// Clear Y error bars (stacked bars, distributions, histograms, survival, parts, diagnostics).
     None,
@@ -99,7 +99,7 @@ pub struct GraphPresetOptions {
     /// Explicit summary center measure override (bar / aligned-dot presets only).
     pub summary_measure: Option<SummaryMeasure>,
     /// Explicit Y error-bar override:
-    /// - `None`: use preset default (`Some(Sd)` when supported, `None` otherwise)
+    /// - `None`: use preset default (`Some(ConfidenceInterval95)` when supported, `None` otherwise)
     /// - `Some(None)`: explicitly clear error bars (`"none"`)
     /// - `Some(Some(metric))`: attach error bars with `metric` (rejected when unsupported)
     pub error_bar_metric: Option<Option<ErrorBarMetric>>,

@@ -136,6 +136,16 @@ fn stamp_v11_graph(gs: &mut GraphSheet) {
     if gs.spec.title.is_empty() {
         gs.spec.title = gs.title.clone();
     }
+    for s in &mut gs.spec.series {
+        if let Some(eb) = &mut s.y_error_bars {
+            eb.metric = curvebook_doc::ErrorBarMetric::Sd;
+        }
+    }
+    if let Some(mv) = &mut gs.spec.multivariate
+        && let MultivariatePlotMode::CategoricalSummary { y_error_bars: Some(eb), .. } = &mut mv.plot_mode
+    {
+        eb.metric = curvebook_doc::ErrorBarMetric::Sd;
+    }
 }
 
 fn build_representative_legacy_scenes() -> TestResult<BTreeMap<String, ChartScene>> {
