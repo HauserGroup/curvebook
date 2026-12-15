@@ -147,11 +147,11 @@ pub fn render_egui_shell_frame_with_host(
     tokens.apply_to_ctx(&ctx);
     // Synchronize the active pass's `Ui` style immediately so pass-0 widgets do not inherit stale context visuals.
     tokens.apply_to_ui(ui);
+    // Always sync viewport/scale/pass metadata (`meta.viewport_rect` is read by production
+    // clipping and hit-testing even when AccessKit / retained inspection entries are gated).
+    meta.begin_pass(&ctx);
     if !accesskit_gated {
-        meta.begin_pass(&ctx);
         meta.locale = Some(app.locale.clone());
-    } else {
-        meta.clear();
     }
 
     let decision = HybridCoexistenceArbiter::evaluate_with_views(app, views, host_close_dialog_open);

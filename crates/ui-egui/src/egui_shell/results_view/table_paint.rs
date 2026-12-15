@@ -817,6 +817,7 @@ pub(super) fn render_result_tab_table(
     let col_start = col_x_offsets[1..=num_cols].partition_point(|&right| right <= vis_x_min);
     let col_end = col_x_offsets[..num_cols].partition_point(|&left| left < vis_x_max).min(num_cols).max(col_start);
     let viewport_screen_rect = Rect::from_min_size(table_origin + viewport.min.to_vec2(), viewport.size());
+    let vp_clip = if rcx.meta.viewport_rect.is_positive() { ui.clip_rect().intersect(rcx.meta.viewport_rect) } else { ui.clip_rect() };
     let layout = ResultTableLayout {
         col_start,
         col_end,
@@ -825,7 +826,7 @@ pub(super) fn render_result_tab_table(
         col_x_offsets: &col_x_offsets,
         row_h,
         total_w,
-        visible_clip: ui.clip_rect().intersect(rcx.meta.viewport_rect).intersect(viewport_screen_rect),
+        visible_clip: vp_clip.intersect(viewport_screen_rect),
         pane_focused,
         high_contrast,
     };
