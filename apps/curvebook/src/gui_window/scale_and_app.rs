@@ -631,8 +631,9 @@ pub(super) fn build_wgpu_configuration(
     surface_repaint_ctx: Arc<curvebook_platform::sync::Mutex<Option<egui::Context>>>,
     rung: super::gpu_startup::GpuFallbackRung,
     env_backends_override: Option<eframe::egui_wgpu::wgpu::Backends>,
+    presentation: crate::presentation::PresentationConfig,
 ) -> eframe::egui_wgpu::WgpuConfiguration {
-    use eframe::egui_wgpu::{SurfaceConfig, SurfaceErrorAction, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew, wgpu};
+    use eframe::egui_wgpu::{SurfaceErrorAction, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew, wgpu};
 
     let mut create_new = WgpuSetupCreateNew::without_display_handle();
     #[cfg(target_os = "windows")]
@@ -680,10 +681,19 @@ pub(super) fn build_wgpu_configuration(
         crate::startup_log::log_line("wgpu.config", &format!("rung={rung:?} backends={:?}", create_new.instance_descriptor.backends));
     }
 
+    let surface = crate::presentation::to_surface_config(&presentation);
+    crate::startup_log::log_line(
+        "wgpu.presentation",
+        &format!(
+            "present_mode={:?} desired_maximum_frame_latency={:?} source={}",
+            surface.present_mode, surface.desired_maximum_frame_latency, presentation.source
+        ),
+    );
+
     let logged_surface_diagnostic = Arc::new(AtomicBool::new(false));
     let skipped_frame_repaints = Arc::new(AtomicU32::new(0));
     WgpuConfiguration {
-        surface: SurfaceConfig::LOW_LATENCY,
+        surface,
         wgpu_setup: WgpuSetup::CreateNew(create_new),
         on_surface_status: Arc::new(move |status| {
             let (action, detail) = classify_wgpu_surface_status(status);
@@ -811,10 +821,25 @@ pub(crate) fn configure_native_viewport_builder(
 /// # Errors
 /// Returns an error if no open window is present or `eframe` window startup fails.
 pub fn run_native_desktop_with_control(
+    runtime: DesktopHostRuntime,
+    extra_ttf: Option<Vec<u8>>,
+    on_exit_cleanup: CleanupHook,
+    control: Option<LiveControlChannel>,
+) -> Result<(), NativeDesktopLaunchError> {
+    run_native_desktop_with_control_and_presentation(runtime, extra_ttf, on_exit_cleanup, control, crate::presentation::PresentationConfig::default())
+}
+
+/// Launch the interactive native desktop window with an optional [`LiveControlChannel`] and
+/// explicit [`crate::presentation::PresentationConfig`] swap-chain overrides.
+///
+/// # Errors
+/// Returns an error if no open window is present or `eframe` window startup fails.
+pub fn run_native_desktop_with_control_and_presentation(
     mut runtime: DesktopHostRuntime,
     extra_ttf: Option<Vec<u8>>,
     on_exit_cleanup: CleanupHook,
     control: Option<LiveControlChannel>,
+    presentation: crate::presentation::PresentationConfig,
 ) -> Result<(), NativeDesktopLaunchError> {
     struct PendingRuntimeShutdownGuard(Option<DesktopHostRuntime>);
 
@@ -877,7 +902,7 @@ pub fn run_native_desktop_with_control(
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut native_options = eframe::NativeOptions {
         viewport: configure_native_viewport_builder(egui::ViewportBuilder::default(), initial_title, cfg!(target_os = "macos"), in_window_menus),
-        wgpu_options: build_wgpu_configuration(Arc::clone(&surface_repaint_ctx), active_rung, env_backends_override),
+        wgpu_options: build_wgpu_configuration(Arc::clone(&surface_repaint_ctx), active_rung, env_backends_override, presentation),
         ..Default::default()
     };
     #[cfg(target_os = "macos")]
@@ -933,6 +958,11 @@ pub fn run_native_desktop_with_control(
                 .with_hang_watchdog(hang_watchdog, prior_hang_notice)
                 .with_interactive_accesskit_gating(true)
                 .with_async_background_tasks(true);
+            if control.is_none()
+                && let Some(data_dir) = crate::startup_log::log_dir()
+            {
+                app.queue_unread_crash_notice(&data_dir);
+            }
             crate::os_open_file::install_os_open_file_repaint_ctx(cc.egui_ctx.clone());
             #[cfg(target_os = "macos")]
             {

@@ -19,7 +19,7 @@ use curvebook::desktop_host::{
     current_epoch_ms, dir_has_active_lease, dir_has_unrecovered_crash, format_recovery_failure_warning, open_document_from_files_with_warnings,
     open_fresh_journal_for_seeded_session, open_or_isolate_recovery_dir,
 };
-use curvebook::gui_window::{NativeDesktopLaunchError, run_native_desktop_with_control};
+use curvebook::gui_window::{NativeDesktopLaunchError, run_native_desktop_with_control_and_presentation};
 use curvebook_engine::{ExternalPathPolicy, Session};
 use curvebook_format::recovery::{CrashRecoveryJournal, DirectoryJournalBackend, RecoveryReport};
 #[cfg(test)]
@@ -32,8 +32,8 @@ use curvebook_ui_egui::theme::install_fonts;
 use curvebook_ui_egui::{UiApp, UiThemeMode};
 
 use cli::{
-    CliAction, LaunchConfig, USAGE, is_no_prefs_enabled, parse_args_with_env_and_backend, should_launch_window, validate_launch_config,
-    warn_or_reject_non_utf8_control_env,
+    CliAction, LaunchConfig, USAGE, is_no_prefs_enabled, parse_args_with_all_env, parse_args_with_env_and_backend, should_launch_window,
+    validate_launch_config, warn_or_reject_non_utf8_control_env,
 };
 #[cfg(test)]
 use cli::{parse_args, parse_args_with_env, parse_port};
@@ -180,7 +180,16 @@ fn run_with_process_env(
         Some(raw) => Some(raw.into_string().map_err(|_| String::from("non-UTF-8 CURVEBOOK_UI_BACKEND environment variable"))?),
         None => None,
     };
-    let action = parse_args_with_env_and_backend(args, env_port, env_token, env_backend.as_deref())?;
+    let env_present_mode = match env_get(curvebook::presentation::ENV_PRESENT_MODE) {
+        Some(raw) => Some(raw.into_string().map_err(|_| String::from("non-UTF-8 CURVEBOOK_PRESENT_MODE environment variable"))?),
+        None => None,
+    };
+    let env_frame_latency = match env_get(curvebook::presentation::ENV_FRAME_LATENCY) {
+        Some(raw) => Some(raw.into_string().map_err(|_| String::from("non-UTF-8 CURVEBOOK_FRAME_LATENCY environment variable"))?),
+        None => None,
+    };
+    let action =
+        parse_args_with_all_env(args, env_port, env_token, env_backend.as_deref(), env_present_mode.as_deref(), env_frame_latency.as_deref())?;
     match action {
         CliAction::PrintVersion => {
             println!("CurveBook {}", env!("CARGO_PKG_VERSION"));
@@ -426,7 +435,8 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
             None
         };
         let runtime = runtime_guard.take()?;
-        let res = run_native_desktop_with_control(runtime, extra_ttf_bytes, cleanup, live_control).map_err(StartupError::from);
+        let res = run_native_desktop_with_control_and_presentation(runtime, extra_ttf_bytes, cleanup, live_control, cfg.presentation)
+            .map_err(StartupError::from);
         drop(single_instance_guard);
         drop(live_guards);
         return res;
