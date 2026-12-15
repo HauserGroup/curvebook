@@ -160,6 +160,7 @@ pub(super) fn render_export_modal(
         &mut (&mut *state, &mut *intents),
         |_, _, _| {},
         |ui, meta, (state, intents)| {
+            ui.set_min_height((max_h - 108.0).max(100.0));
             render_export_body(
                 ui,
                 ExportBodyCtx { app, sheet_id: &sheet_id, is_graph, is_layout, target_valid, body_w, tokens },
