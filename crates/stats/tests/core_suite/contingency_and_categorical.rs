@@ -600,7 +600,7 @@ fn audit_aud05_categorical_kappa_mcnemar_ca_barnard_fisher_and_nnt() {
         ("ct52", &[&[5_u64, 4][..], &[25, 25], &[25, 25], &[25, 25], &[25, 25]][..]),
     ] {
         let r = run_kind(&contingency_sheet(id, rows), AnalysisKind::Contingency(ContingencySpec::default())).unwrap();
-        assert_eq!(r.checklist.iter().find(|c| c.assumption == "Minimum expected cell count").unwrap().status, ChecklistStatus::Pass);
+        assert_eq!(r.checklist.iter().find(|c| c.assumption == "Minimum expected cell count").unwrap().status, ChecklistStatus::Info);
     }
     let r_inf = run_kind(
         &contingency_sheet("ct-inf", &[&[10, 0], &[0, 5]]),

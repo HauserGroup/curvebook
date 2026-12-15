@@ -66,6 +66,10 @@ pub(in crate::cmd) fn configure_histogram_from_frequency_spec(
     };
 }
 
+fn resolved_y_error_bar_metric(spec: &GraphSpec) -> Option<curvebook_doc::ErrorBarMetric> {
+    spec.series.first().and_then(|s| s.y_error_bars.map(|eb| eb.metric))
+}
+
 pub(crate) fn exec_graph_create(ctx: &mut Ctx<'_>, params: GraphCreateParams) -> Result<CommandOutcome, EngineError> {
     let doc = &mut ctx.session.doc;
 
@@ -161,6 +165,7 @@ pub(crate) fn exec_graph_create(ctx: &mut Ctx<'_>, params: GraphCreateParams) ->
         let first_title = first.title.clone();
         let first_init = first.initialized;
         let first_kind = first.spec.kind;
+        let first_eb_metric = resolved_y_error_bar_metric(&first.spec);
         let link_x = n >= 2 && first.spec.axis_is_linkable(AxisSlot::X);
         let link_y = n >= 2 && first.spec.axis_is_linkable(AxisSlot::Y);
         for graph in candidates {
@@ -193,6 +198,7 @@ pub(crate) fn exec_graph_create(ctx: &mut Ctx<'_>, params: GraphCreateParams) ->
                 "title": first_title,
                 "initialized": first_init,
                 "kind": first_kind,
+                "error_bar_metric": first_eb_metric,
                 "axis_link_group_ids": created_link_group_ids,
             }),
         ));
@@ -249,12 +255,20 @@ pub(crate) fn exec_graph_create(ctx: &mut Ctx<'_>, params: GraphCreateParams) ->
     let title = graph.title.clone();
     let initialized = graph.initialized;
     let kind = graph.spec.kind;
+    let error_bar_metric = resolved_y_error_bar_metric(&graph.spec);
     doc.add_graph_sheet(graph)?;
 
     Ok(CommandOutcome::mutated(
         "graph.create",
         format!("created graph `{id}`"),
-        json!({ "sheet_id": id.as_str(), "data_sheet_id": data_id.as_str(), "title": title, "initialized": initialized, "kind": kind }),
+        json!({
+            "sheet_id": id.as_str(),
+            "data_sheet_id": data_id.as_str(),
+            "title": title,
+            "initialized": initialized,
+            "kind": kind,
+            "error_bar_metric": error_bar_metric,
+        }),
     ))
 }
 
@@ -271,7 +285,7 @@ pub(crate) fn exec_graph_initialize(ctx: &mut Ctx<'_>, params: GraphInitializePa
         curvebook_doc::validate_title(title)?;
     }
 
-    let graph_kind = mutate_graph_sheet(&mut ctx.session.doc, &id, true, true, |doc, updated_spec| {
+    let (graph_kind, error_bar_metric) = mutate_graph_sheet(&mut ctx.session.doc, &id, true, true, |doc, updated_spec| {
         let source_table_kind = resolve_source_data_sheet(doc, &updated_spec.primary_source_sheet_id).map(curvebook_doc::DataSheet::kind);
         if let Some(preset) = explicit_preset {
             let resolved = preset.resolve_kind(kind_opt, source_table_kind);
@@ -283,7 +297,7 @@ pub(crate) fn exec_graph_initialize(ctx: &mut Ctx<'_>, params: GraphInitializePa
             updated_spec.title = title.clone();
             updated_spec.custom_title = true;
         }
-        Ok(updated_spec.kind)
+        Ok((updated_spec.kind, resolved_y_error_bar_metric(updated_spec)))
     })?;
     if let Some(title) = params.title {
         require_graph_sheet_mut(&mut ctx.session.doc, &id)?.title = title;
@@ -292,7 +306,7 @@ pub(crate) fn exec_graph_initialize(ctx: &mut Ctx<'_>, params: GraphInitializePa
     Ok(CommandOutcome::mutated(
         "graph.initialize",
         format!("initialized graph `{id}`"),
-        json!({ "sheet_id": id.as_str(), "kind": graph_kind, "initialized": true }),
+        json!({ "sheet_id": id.as_str(), "kind": graph_kind, "initialized": true, "error_bar_metric": error_bar_metric }),
     ))
 }
 
@@ -326,18 +340,18 @@ pub(crate) fn exec_graph_set_kind(ctx: &mut Ctx<'_>, params: GraphSetKindParams)
             .with_remediation("Set `reset_series_style: true` (or omit it) to apply series-level preset overrides, or remove the series override."));
     }
 
-    mutate_graph_sheet(&mut ctx.session.doc, &id, true, true, |_, spec| {
+    let error_bar_metric = mutate_graph_sheet(&mut ctx.session.doc, &id, true, true, |_, spec| {
         if explicit_preset.is_some() {
             apply_graph_preset(spec, preset, kind, &options, reset_series);
         } else {
             apply_graph_kind_only(spec, preset, kind, &options, reset_series);
         }
-        Ok(())
+        Ok(resolved_y_error_bar_metric(spec))
     })?;
 
     let payload = match option_id {
-        Some(opt) => json!({ "sheet_id": id.as_str(), "kind": kind, "option_id": opt }),
-        None => json!({ "sheet_id": id.as_str(), "kind": kind }),
+        Some(opt) => json!({ "sheet_id": id.as_str(), "kind": kind, "option_id": opt, "error_bar_metric": error_bar_metric }),
+        None => json!({ "sheet_id": id.as_str(), "kind": kind, "error_bar_metric": error_bar_metric }),
     };
     Ok(CommandOutcome::mutated("graph.setKind", format!("set graph `{id}` kind"), payload))
 }

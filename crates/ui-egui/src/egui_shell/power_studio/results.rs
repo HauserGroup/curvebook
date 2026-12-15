@@ -1,7 +1,7 @@
 //! Stage 4 results pane: Narrative Report, Interactive Power Curve plot, and Sensitivity Matrix table.
 
 use curvebook_math::SafeClamp;
-use curvebook_stats::power::{PowerAnalysisResult, PowerSolveTarget};
+use curvebook_stats::power::{POWER_PLANNING_ONLY_NOTE, PowerAnalysisResult, PowerSolveTarget};
 use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::json;
 
@@ -24,18 +24,24 @@ pub(super) fn render_stage4_results(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let locale = tokens.locale;
     let mut form = FormCtx::modal(ui, tokens, meta);
     if let Some(tab) = form.segmented_row([
         SegmentItem::new(
             "power.tab.narrative",
-            "Narrative Report",
+            tr(locale, "pw.results.tab_narrative"),
             PowerResultsSubTab::NarrativeReport,
             state.results_tab == PowerResultsSubTab::NarrativeReport,
         ),
-        SegmentItem::new("power.tab.curve", "Power Curve", PowerResultsSubTab::PowerCurve, state.results_tab == PowerResultsSubTab::PowerCurve),
+        SegmentItem::new(
+            "power.tab.curve",
+            tr(locale, "pw.results.tab_curve"),
+            PowerResultsSubTab::PowerCurve,
+            state.results_tab == PowerResultsSubTab::PowerCurve,
+        ),
         SegmentItem::new(
             "power.tab.sensitivity",
-            "Sensitivity Matrix",
+            tr(locale, "pw.results.tab_sensitivity"),
             PowerResultsSubTab::SensitivityMatrix,
             state.results_tab == PowerResultsSubTab::SensitivityMatrix,
         ),
@@ -71,7 +77,7 @@ pub(super) fn render_stage4_results(
                 .show(form.ui, |ui| {
                     let mut card = FormCtx::modal(ui, tokens, form.meta);
                     card.ui.label(
-                        egui::RichText::new("Methods & Sample Size Narrative")
+                        egui::RichText::new(tr(locale, "pw.results.narrative_heading"))
                             .font(crate::egui_shell::fonts::section_heading_font_id(card.ui.ctx(), tokens))
                             .strong()
                             .color(tokens.text_strong),
@@ -90,7 +96,7 @@ pub(super) fn render_stage4_results(
                 form.meta,
                 ModalActionButtonSpec {
                     widget_id: "power.copy_narrative",
-                    label: if state.narrative_copied { "Copied to Clipboard ✓" } else { "Copy Narrative Report" },
+                    label: if state.narrative_copied { tr(locale, "pw.results.copied_btn") } else { tr(locale, "pw.results.copy_btn") },
                     primary: false,
                     selected: state.narrative_copied,
                     enablement: &ControlEnablement::enabled(),
@@ -136,7 +142,7 @@ pub(super) fn render_stage4_results(
 fn render_power_curve_plot(form: &mut FormCtx<'_>, res: &PowerAnalysisResult, state: &mut PowerStudioEguiState) {
     let tokens = form.tokens;
     form.section_title_with_tooltip(
-        "Interactive Power vs. Sample Size Curve",
+        tr(tokens.locale, "pw.results.curve_title"),
         "Visualizes how statistical power scales with sample size; hover points to inspect exact N and power pairs.",
     );
     let w = form.ui.available_width().clamp_or_lo(200.0, 560.0);
@@ -253,9 +259,10 @@ fn render_sensitivity_matrix_table(form: &mut FormCtx<'_>, pw: &PowerWizardState
 #[must_use]
 pub fn build_narrative_paragraph(pw: &PowerWizardState, res: &PowerAnalysisResult) -> String {
     let tail = if pw.two_tailed { "two-tailed" } else { "one-tailed" };
+    let power_lbl = res.planned_power_label();
     match pw.solve_target {
         PowerSolveTarget::SampleSize => format!(
-            "For a {} {} test at α = {:.3} targeting {:.1}% statistical power with standardized effect {} = {:.3}, a required sample size of {} per group (total N = {}) achieves {:.1}% power (critical threshold = {:.3}).",
+            "For a {} {} test at α = {:.3} targeting {:.1}% statistical power with standardized effect {} = {:.3}, a required sample size of {} per group (total N = {}) gives {:.1}% power ({}; critical threshold = {:.3}). {}",
             tail,
             res.family.label(),
             res.alpha,
@@ -265,10 +272,12 @@ pub fn build_narrative_paragraph(pw: &PowerWizardState, res: &PowerAnalysisResul
             res.n_per_group,
             res.total_n,
             res.achieved_power * 100.0,
+            power_lbl,
             res.critical_value,
+            POWER_PLANNING_ONLY_NOTE,
         ),
         PowerSolveTarget::Power => format!(
-            "For a {} {} test at α = {:.3} with a fixed sample size of {} per group (total N = {}) and standardized effect {} = {:.3}, the achieved statistical power is {:.1}% (critical threshold = {:.3}).",
+            "For a {} {} test at α = {:.3} with a fixed sample size of {} per group (total N = {}) and standardized effect {} = {:.3}, the planned statistical power ({}) is {:.1}% (critical threshold = {:.3}). {}",
             tail,
             res.family.label(),
             res.alpha,
@@ -276,11 +285,13 @@ pub fn build_narrative_paragraph(pw: &PowerWizardState, res: &PowerAnalysisResul
             res.total_n,
             pw.family.default_effect_label(),
             res.effect_size,
+            power_lbl,
             res.achieved_power * 100.0,
             res.critical_value,
+            POWER_PLANNING_ONLY_NOTE,
         ),
         PowerSolveTarget::DetectableEffect => format!(
-            "For a {} {} test at α = {:.3} targeting {:.1}% power with {} per group (total N = {}), the minimum detectable standardized effect is {} = {:.3} (critical threshold = {:.3}).",
+            "For a {} {} test at α = {:.3} targeting {:.1}% power with {} per group (total N = {}), the minimum detectable standardized effect is {} = {:.3} (critical threshold = {:.3}). {}",
             tail,
             res.family.label(),
             res.alpha,
@@ -290,6 +301,7 @@ pub fn build_narrative_paragraph(pw: &PowerWizardState, res: &PowerAnalysisResul
             pw.family.default_effect_label(),
             res.effect_size,
             res.critical_value,
+            POWER_PLANNING_ONLY_NOTE,
         ),
     }
 }

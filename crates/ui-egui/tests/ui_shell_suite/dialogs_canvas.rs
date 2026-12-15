@@ -826,3 +826,42 @@ fn office_exports_surface_and_clear_figure_export_warnings() {
     assert!(app.canvas_dialogs.figure_export_warning.is_none());
     assert!(app.canvas_dialogs.notice.is_none());
 }
+
+#[test]
+fn legacy_pass_and_info_checklists_render_unflagged_in_ui_helpers() {
+    use curvebook_ui_egui::AssumptionDiagnosticBanner;
+    use curvebook_ui_egui::dialogs_canvas::ChecklistSeverityFilter;
+
+    let spec = AnalysisSpec::new("res-legacy-ui", "data-col", AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap();
+    let mut rs = ResultSheet::new(spec).unwrap();
+    rs.checklist = vec![
+        ChecklistItem {
+            assumption: String::from("Legacy normality check"),
+            status: ChecklistStatus::Pass,
+            diagnostic_metric: Some(String::from("W = 0.98, p = 0.74")),
+            explanation: String::from("Saved by an earlier release."),
+            remediation: None,
+        },
+        ChecklistItem {
+            assumption: String::from("Descriptive summary completed"),
+            status: ChecklistStatus::Info,
+            diagnostic_metric: Some(String::from("3 column(s)")),
+            explanation: String::from("Compensated moments and quantiles computed."),
+            remediation: None,
+        },
+    ];
+
+    let roundtripped: ResultSheet = serde_json::from_str(&serde_json::to_string(&rs).unwrap()).unwrap();
+    assert_eq!(roundtripped.checklist[0].status, ChecklistStatus::Pass);
+    assert_eq!(roundtripped.checklist[1].status, ChecklistStatus::Info);
+    assert_eq!(ResultSheetViewState::checklist_summary_counts(&roundtripped), (1, 0, 0, 1));
+    assert!(
+        AssumptionDiagnosticBanner::from_result(&roundtripped).is_none(),
+        "legacy Pass and routine Info items must not trigger an assumption warning banner"
+    );
+
+    let mut view = ResultSheetViewState { checklist_filter: ChecklistSeverityFilter::WarningsAndViolations, ..Default::default() };
+    assert!(view.visible_checklist(&roundtripped).is_empty(), "neither legacy Pass nor Info should be flagged under WarningsAndViolations");
+    view.checklist_filter = ChecklistSeverityFilter::All;
+    assert_eq!(view.visible_checklist(&roundtripped).len(), 2);
+}

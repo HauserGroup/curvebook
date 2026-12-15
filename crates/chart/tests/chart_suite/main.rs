@@ -15,6 +15,7 @@ mod estimation_plot;
 mod export_typography;
 mod histogram_chart;
 mod legacy_scene_equivalence;
+mod nested_unit_summary;
 mod point_brushing_preflight;
 mod reference_renders;
 mod scales_axes;

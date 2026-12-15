@@ -131,9 +131,12 @@ fn resolve_contingency_primary(
                         p
                     }
                 };
-                out.p_value_method = Some(curvebook_doc::RuntimePValueMethod::MonteCarloPermutation { evaluations: 10_000, seed: None });
-                push_scalar(out, "Fisher's exact Monte Carlo draws", None, 10_000.0);
-                let note = "R x C Fisher's exact test uses a deterministic Monte Carlo permutation test (10,000 draws; max N = 50,000).";
+                out.p_value_method = Some(curvebook_doc::RuntimePValueMethod::MonteCarloPermutation {
+                    evaluations: super::contingency::FISHER_RXC_MONTE_CARLO_DRAWS as u64,
+                    seed: Some(super::contingency::FISHER_RXC_MONTE_CARLO_SEED),
+                });
+                push_scalar(out, "Fisher's exact Monte Carlo draws", None, super::contingency::FISHER_RXC_MONTE_CARLO_DRAWS as f64);
+                let note = "R x C Fisher's exact test uses a deterministic Monte Carlo permutation test (10,000 draws, seed = 866747720389103617; max N = 50,000).";
                 Ok(ContingencyPrimaryOutcome { name: "Fisher's exact test (Monte Carlo)", stat: None, df: None, p_value: mc_p, footnote: Some(note) })
             }
         }
@@ -416,10 +419,9 @@ fn run_contingency_analysis_inner(
     }
 
     if let Some(br) = &barnard_res {
-        let status = if br.used_asymptotic_fallback { ChecklistStatus::Info } else { ChecklistStatus::Pass };
         out.checklist.push(checklist_item(
             "Barnard unconditional nuisance maximization",
-            status,
+            ChecklistStatus::Info,
             Some(format!("max P = {:.4} at pi = {:.4}, Z_pooled = {:.4}", br.p_value, br.nuisance_pi, br.statistic)),
             if br.used_asymptotic_fallback {
                 "Table total exceeded the exact unconditional grid cap; asymptotic pooled score P value was reported."
@@ -433,7 +435,7 @@ fn run_contingency_analysis_inner(
         res.min_expected_count >= 5.0 || ((res.n_rows > 2 || res.n_cols > 2) && res.cells_lt5_fraction <= 0.2 && res.min_expected_count >= 1.0);
     out.checklist.push(checklist_item(
         "Minimum expected cell count",
-        if expected_ok { ChecklistStatus::Pass } else { ChecklistStatus::Warn },
+        if expected_ok { ChecklistStatus::Info } else { ChecklistStatus::Warn },
         Some(format!("min E = {:.2}, {:.1}% cells < 5", res.min_expected_count, 100.0 * res.cells_lt5_fraction)),
         if expected_ok {
             "Expected cell counts satisfy Cochran's guidelines for asymptotic chi-square approximation."
@@ -526,7 +528,7 @@ fn run_mcnemar_sheet(
         let expected_ok = res.min_expected_count >= 5.0;
         out.checklist.push(checklist_item(
             "Minimum expected cell count",
-            if expected_ok { ChecklistStatus::Pass } else { ChecklistStatus::Warn },
+            if expected_ok { ChecklistStatus::Info } else { ChecklistStatus::Warn },
             Some(format!("min E = {:.2}, {:.1}% cells < 5", res.min_expected_count, 100.0 * res.cells_lt5_fraction)),
             if expected_ok {
                 "Expected cell counts satisfy Cochran's guidelines for asymptotic chi-square approximation."
@@ -624,7 +626,7 @@ fn run_cohen_kappa_sheet(
     let excess_ok = (1.0 - res.expected_agreement) > 0.05;
     out.checklist.push(checklist_item(
         "Marginal agreement & category balance",
-        if excess_ok && total >= 10 { ChecklistStatus::Pass } else { ChecklistStatus::Info },
+        ChecklistStatus::Info,
         Some(format!("N = {total}, K = {k}, P_o = {:.4}, P_e = {:.4}", res.observed_agreement, res.expected_agreement)),
         if excess_ok {
             "Cohen's kappa compares observed concordance against marginal chance agreement on square K x K classifications."
@@ -663,7 +665,7 @@ fn run_fleiss_kappa_sheet(
     let excess_ok = (1.0 - res.expected_agreement) > 0.05;
     out.checklist.push(checklist_item(
         "Multi-rater design & chance agreement",
-        if excess_ok && n >= 5 { ChecklistStatus::Pass } else { ChecklistStatus::Info },
+        ChecklistStatus::Info,
         Some(format!("N = {n} subjects, m = {m} raters, K = {k}, P_bar = {:.4}, P_e = {:.4}", res.observed_agreement, res.expected_agreement)),
         if excess_ok {
             "Fleiss' kappa evaluates chance-corrected nominal agreement with equal rater counts per subject."
@@ -843,7 +845,7 @@ fn run_exact_binomial_analysis(
 
     out.checklist.push(checklist_item(
         "Exact discrete binomial enumeration",
-        if min_expected >= 5.0 { ChecklistStatus::Pass } else { ChecklistStatus::Info },
+        ChecklistStatus::Info,
         Some(format!("k = {k}, n = {n}, p0 = {p0:.4}, min(np0, nq0) = {min_expected:.2}")),
         if min_expected >= 5.0 {
             "Exact binomial probabilities were summed directly under Binomial(n, p0); normal-approximation conditions are also met."
@@ -967,7 +969,7 @@ fn run_parts_of_whole_gof(
     let expected_ok = min_expected >= 5.0 || (active_categories > 2 && (lt5_count as f64) / (active_categories as f64) <= 0.2 && min_expected >= 1.0);
     out.checklist.push(checklist_item(
         "Minimum expected category count",
-        if expected_ok { ChecklistStatus::Pass } else { ChecklistStatus::Warn },
+        if expected_ok { ChecklistStatus::Info } else { ChecklistStatus::Warn },
         Some(format!("min E = {min_expected:.2}, {lt5_count}/{active_categories} categories < 5")),
         if expected_ok {
             "Expected category counts satisfy guidelines for asymptotic chi-square goodness-of-fit approximation."

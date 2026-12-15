@@ -886,3 +886,129 @@ fn fa_x2_04_x_summary_at_parity_across_doc_transform_stats_and_fit() {
         .is_err()
     );
 }
+
+#[test]
+fn nonlinear_methods_report_separates_fixed_parameters_from_bounds() {
+    use curvebook_doc::{ConstantValue, HookSource, InfoSheet, ParameterRule, ParameterScope, ProjectDocument, ResultSheet, ResultStatus, SheetId};
+    use curvebook_engine::methods_report::{ReportFormat, ReportScope, generate_methods_report_with_scope};
+
+    let mut doc = ProjectDocument::new("FixedVsBounded").unwrap();
+    let mut info = InfoSheet::new_preseeded("info-1", "Assay Info").unwrap();
+    info.set_constant("MaxResp", ConstantValue::Number(100.0), None).unwrap();
+    info.linked_data_sheets.push(SheetId::new("xy-1"));
+    doc.add_info_sheet(info).unwrap();
+
+    let mut xy = DataSheet::new("xy-1", "DoseResp", TableArchetype::Xy(XyTable::new(SubcolumnMode::RawReplicates(1), 2, 4).unwrap())).unwrap();
+    xy.info_sheet_id = Some(SheetId::new("info-1"));
+    doc.add_data_sheet(xy).unwrap();
+
+    // Case 1: Fixed a priori (Constant with stray ignored bounds, HookedConstant, PerDatasetConstant with bounds on remaining datasets)
+    // alongside box-constrained Local/SharedGlobal estimation.
+    let mut mixed = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
+    mixed.parameter_rules = vec![
+        ParameterRule {
+            name: String::from("Bottom"),
+            scope: ParameterScope::Constant(0.0),
+            initial_override: Some(1.0),
+            lower_bound: Some(-5.0),
+            upper_bound: Some(5.0),
+        },
+        ParameterRule {
+            name: String::from("Top"),
+            scope: ParameterScope::HookedConstant(HookSource::InfoConstant {
+                info_sheet_id: Some(SheetId::new("info-1")),
+                constant_name: String::from("MaxResp"),
+            }),
+            initial_override: None,
+            lower_bound: None,
+            upper_bound: None,
+        },
+        ParameterRule {
+            name: String::from("LogEC50"),
+            scope: ParameterScope::PerDatasetConstant(vec![(0, -6.0)]),
+            initial_override: None,
+            lower_bound: Some(-9.0),
+            upper_bound: Some(-3.0),
+        },
+        ParameterRule {
+            name: String::from("HillSlope"),
+            scope: ParameterScope::SharedGlobal,
+            initial_override: None,
+            lower_bound: Some(0.2),
+            upper_bound: Some(5.0),
+        },
+    ];
+    let mut mixed_res =
+        ResultSheet::new(AnalysisSpec::new("res-mixed", "xy-1", AnalysisKind::NonlinearRegression(Box::new(mixed))).unwrap()).unwrap();
+    mixed_res.status = ResultStatus::UpToDate;
+    doc.add_result_sheet(mixed_res).unwrap();
+
+    for fmt in [ReportFormat::PlainText, ReportFormat::Markdown, ReportFormat::Latex] {
+        let manuscript = generate_methods_report_with_scope(&doc, &SheetId::new("res-mixed"), fmt, ReportScope::Methods).unwrap();
+        let full = generate_methods_report_with_scope(&doc, &SheetId::new("res-mixed"), fmt, ReportScope::FullReport).unwrap();
+        for text in [&manuscript, &full] {
+            assert!(!text.contains("Parameter constraints and"), "legacy conflated heading remained:\n{text}");
+            assert!(text.contains("Fixed parameters (a priori)"), "missing fixed parameters section:\n{text}");
+            assert!(text.contains("Box-constrained parameter estimation"), "missing bounded estimation section:\n{text}");
+            assert!(!text.contains("-5") && !text.contains("initial estimate override = 1"), "stray bounds/init on Constant leaked:\n{text}");
+        }
+        // Manuscript renders two distinct sentences in order: fixed first, bounded second.
+        let (_, after_fixed) =
+            manuscript.split_once("Fixed parameters (a priori):").unwrap_or_else(|| panic!("missing fixed sentence:\n{manuscript}"));
+        let (fixed_sentence, bounded_sentence) = after_fixed
+            .split_once("Box-constrained parameter estimation:")
+            .unwrap_or_else(|| panic!("expected fixed sentence before bounded sentence:\n{manuscript}"));
+        assert!(
+            fixed_sentence.contains("Bottom fixed at 0")
+                && fixed_sentence.contains("Top fixed to info constant 'MaxResp' from 'Assay Info'")
+                && fixed_sentence.contains("LogEC50 fixed per dataset (DS1 = -6)")
+                && !fixed_sentence.contains("HillSlope"),
+            "fixed sentence unexpected:\n{fixed_sentence}"
+        );
+        assert!(
+            bounded_sentence.contains("LogEC50 (remaining datasets) fitted independently")
+                && bounded_sentence.contains("HillSlope shared globally across all datasets")
+                && !bounded_sentence.contains("Bottom"),
+            "bounded sentence unexpected:\n{bounded_sentence}"
+        );
+    }
+
+    // Case 2: Fixed + unbounded SharedGlobal + bounded Local => "Fixed and shared parameters" + "Box-constrained parameter estimation".
+    let mut shared_and_fixed = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
+    shared_and_fixed.parameter_rules = vec![
+        ParameterRule {
+            name: String::from("Bottom"),
+            scope: ParameterScope::Constant(0.0),
+            initial_override: None,
+            lower_bound: None,
+            upper_bound: None,
+        },
+        ParameterRule {
+            name: String::from("HillSlope"),
+            scope: ParameterScope::SharedGlobal,
+            initial_override: None,
+            lower_bound: None,
+            upper_bound: None,
+        },
+        ParameterRule {
+            name: String::from("Top"),
+            scope: ParameterScope::Local,
+            initial_override: None,
+            lower_bound: Some(50.0),
+            upper_bound: Some(150.0),
+        },
+    ];
+    let mut sf_res =
+        ResultSheet::new(AnalysisSpec::new("res-sf", "xy-1", AnalysisKind::NonlinearRegression(Box::new(shared_and_fixed))).unwrap()).unwrap();
+    sf_res.status = ResultStatus::UpToDate;
+    doc.add_result_sheet(sf_res).unwrap();
+
+    let sf_manuscript = generate_methods_report_with_scope(&doc, &SheetId::new("res-sf"), ReportFormat::PlainText, ReportScope::Methods).unwrap();
+    assert!(
+        sf_manuscript.contains("Fixed and shared parameters: Bottom fixed at 0; HillSlope shared globally across all datasets.")
+            && sf_manuscript.contains(
+                "Box-constrained parameter estimation: Top fitted independently per dataset with lower bound >= 50 and upper bound <= 150."
+            ),
+        "unexpected manuscript text:\n{sf_manuscript}"
+    );
+}

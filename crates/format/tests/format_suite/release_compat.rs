@@ -253,3 +253,107 @@ fn plate_and_preferences_loads_normalize_recoverable_anomalies() {
     assert_eq!(prefs.theme, None);
     assert_eq!(pref_warnings.len(), 2);
 }
+
+#[test]
+fn legacy_default_specs_and_cached_results_reopen_identically_across_schema_versions() {
+    use curvebook_doc::{
+        AnalysisSpec, CURRENT_SCHEMA_VERSION, ErrorBarMetric, ErrorBarSpec, MultiplicityMethod, MultiplicitySpec, OneWayMethod, ResultScalarEntry,
+        TwoGroupMethod, TwoGroupSpec,
+    };
+
+    let mut doc = ProjectDocument::new("Legacy Defaults Reopen Guard").unwrap();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).unwrap();
+    col.data_sets[0].title = String::from("Ctrl");
+    col.data_sets[1].title = String::from("Low");
+    col.data_sets[2].title = String::from("High");
+    for (c_idx, vals) in [[10.0, 11.0, 12.0, 13.0], [15.0, 16.0, 17.0, 18.0], [22.0, 23.0, 24.0, 25.0]].into_iter().enumerate() {
+        for (r_idx, v) in vals.into_iter().enumerate() {
+            col.data_sets[c_idx].cells[r_idx] = vec![Cell::number(v)];
+        }
+    }
+    let ds = DataSheet::new("data-guard", "Groups", TableArchetype::Column(col)).unwrap();
+    let mut graph = GraphSheet::new_uninitialized_for_data("graph-guard", &ds).unwrap();
+    graph.initialized = true;
+    for series in &mut graph.spec.series {
+        series.y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() });
+    }
+    doc.add_data_sheet(ds).unwrap();
+    doc.add_graph_sheet(graph).unwrap();
+
+    let mut tg_spec = AnalysisSpec::new(
+        "res-tg-guard",
+        "data-guard",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::UnpairedT, ..TwoGroupSpec::default() }),
+    )
+    .unwrap();
+    tg_spec.selected_data_sets = vec![0, 1];
+    let mut tg_res = ResultSheet::new(tg_spec).unwrap();
+    tg_res.status = ResultStatus::UpToDate;
+    tg_res.scalars.push(ResultScalarEntry { key: String::from("P value"), data_set_index: None, value: 0.001234, units: None });
+    doc.add_result_sheet(tg_res).unwrap();
+
+    let anova_spec = AnalysisSpec::new(
+        "res-anova-guard",
+        "data-guard",
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::OrdinaryAnova,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::None, ..MultiplicitySpec::default() },
+            ..OneWayAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    let mut anova_res = ResultSheet::new(anova_spec).unwrap();
+    anova_res.status = ResultStatus::UpToDate;
+    anova_res.scalars.push(ResultScalarEntry { key: String::from("P value"), data_set_index: None, value: 0.000042, units: None });
+    doc.add_result_sheet(anova_res).unwrap();
+
+    let base_bytes = save_project_bytes(&doc).unwrap();
+
+    for schema_ver in 1..=CURRENT_SCHEMA_VERSION {
+        let versioned_bytes = rewrite_archive_doc_json(&base_bytes, |raw| {
+            let mut v: Value = serde_json::from_str(raw).unwrap();
+            v["schema_version"] = json!(schema_ver);
+            serde_json::to_string(&v).unwrap()
+        });
+        let zip = ZipArchive::from_bytes(&versioned_bytes).unwrap();
+        let mut manifest: Value = serde_json::from_str(zip.get_utf8("manifest.json").unwrap().unwrap()).unwrap();
+        manifest["schema_version"] = json!(schema_ver);
+        let mut zw = ZipWriter::new();
+        for (name, payload) in zip.iter() {
+            if name != "manifest.json" {
+                zw.add_file(name, payload.to_vec()).unwrap();
+            }
+        }
+        zw.add_file("manifest.json", serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let archive_bytes = zw.finish().unwrap();
+
+        let reopened = open_project_bytes(&archive_bytes).unwrap_or_else(|e| panic!("schema_version {schema_ver}: reopen failed: {e}"));
+        assert_eq!(reopened.schema_version, CURRENT_SCHEMA_VERSION);
+
+        let reopened_tg = reopened.result_sheet(&SheetId::new("res-tg-guard")).unwrap();
+        assert_eq!(reopened_tg.status, ResultStatus::UpToDate);
+        assert!(
+            matches!(reopened_tg.analysis.kind, AnalysisKind::TwoGroupComparison(ref s) if s.method == TwoGroupMethod::UnpairedT),
+            "schema v{schema_ver}: TwoGroupSpec.method must remain UnpairedT"
+        );
+        assert_eq!(reopened_tg.lookup_scalar("P value", None), Some(0.001234));
+
+        let reopened_anova = reopened.result_sheet(&SheetId::new("res-anova-guard")).unwrap();
+        assert_eq!(reopened_anova.status, ResultStatus::UpToDate);
+        assert!(
+            matches!(
+                reopened_anova.analysis.kind,
+                AnalysisKind::OneWayAnova(ref s)
+                    if s.method == OneWayMethod::OrdinaryAnova && s.multiplicity.method == MultiplicityMethod::None
+            ),
+            "schema v{schema_ver}: OneWayAnovaSpec method/multiplicity must remain OrdinaryAnova/None"
+        );
+        assert_eq!(reopened_anova.lookup_scalar("P value", None), Some(0.000042));
+
+        let reopened_graph = reopened.graph_sheet(&SheetId::new("graph-guard")).unwrap();
+        assert!(
+            reopened_graph.spec.series.iter().all(|s| s.y_error_bars.is_some_and(|eb| eb.metric == ErrorBarMetric::Sd)),
+            "schema v{schema_ver}: ErrorBarSpec.metric must remain Sd"
+        );
+    }
+}

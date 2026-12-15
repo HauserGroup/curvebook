@@ -1192,3 +1192,49 @@ fn cb_889_paired_extraction_rejects_wrong_archetype_and_nan_ci_is_empty() {
     assert_eq!(rs.tabs[0].rows[0][0], ResultCell::Empty);
     assert_eq!(rs.tabs[0].rows[0][1], ResultCell::ConfidenceInterval { lower: CiBound::Open, upper: CiBound::Finite(1.0) });
 }
+
+#[test]
+fn non_rejecting_statistical_checklists_emit_info_not_pass() {
+    let col_ds = col_sheet(
+        "col-normal",
+        &[
+            ("A", &[10.1, 10.4, 9.8, 10.2, 9.9, 10.3, 10.0, 10.5]),
+            ("B", &[12.0, 12.4, 11.8, 12.1, 11.9, 12.3, 12.2, 12.5]),
+            ("C", &[14.1, 14.3, 13.9, 14.0, 14.2, 14.4, 13.8, 14.1]),
+        ],
+    );
+    let xy_ds = xy_multi_sheet(
+        "xy-pb",
+        &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0],
+        &[("MethodB", &[1.02, 1.98, 3.05, 3.96, 5.01, 6.03, 6.97, 8.04, 8.99, 10.02])],
+    );
+    let cont_ds = contingency_sheet("cont-ok", &[&[20_u64, 25], &[30, 35]]);
+
+    let cases: [(&DataSheet, AnalysisKind); 7] = [
+        (&col_ds, AnalysisKind::DescriptiveStats(Default::default())),
+        (&col_ds, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WelchT, ..Default::default() })),
+        (&col_ds, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::OneSampleT { hypothetical: 10.0 }, ..Default::default() })),
+        (
+            &col_ds,
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::OneSampleRatioT { hypothetical: 10.0 }, ..Default::default() }),
+        ),
+        (&col_ds, AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())),
+        (&xy_ds, AnalysisKind::PassingBablok(Default::default())),
+        (&cont_ds, AnalysisKind::Contingency(ContingencySpec::default())),
+    ];
+
+    for (ds, kind) in cases {
+        let res = run_kind(ds, kind.clone()).unwrap();
+        assert!(!res.checklist.is_empty(), "expected non-empty checklist for {kind:?}");
+        assert!(
+            res.checklist.iter().all(|item| item.status != ChecklistStatus::Pass),
+            "newly calculated {kind:?} must never emit ChecklistStatus::Pass: {:?}",
+            res.checklist
+        );
+        assert!(
+            res.checklist.iter().any(|item| item.status == ChecklistStatus::Info),
+            "expected at least one ChecklistStatus::Info item for {kind:?}: {:?}",
+            res.checklist
+        );
+    }
+}

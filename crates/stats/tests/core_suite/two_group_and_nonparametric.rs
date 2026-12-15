@@ -1689,9 +1689,7 @@ fn standardized_tost_exact_null_boundary_fpr_bounded_by_alpha() {
 
         // 2. Paired TOST (n = 40 -> non-empty rejection region across all tested alphas).
         {
-            let n = 40_usize;
-            let df = (n - 1) as f64;
-            let ncp_scale = (n as f64).sqrt();
+            let (n, df, ncp_scale) = (40_usize, 39.0, 40.0_f64.sqrt());
             let se = 1.0 / ncp_scale;
             assert_noncentral_t_equivalence_boundary_fpr(
                 NoncentralTBoundarySpec { df, ncp_scale, lower_bound: eq.lower, upper_bound: eq.upper, alpha, expect_nonempty: true },
@@ -1711,6 +1709,7 @@ fn standardized_tost_exact_null_boundary_fpr_bounded_by_alpha() {
                         pairing_r: None,
                         pairing_p: None,
                         cohens_dz: t * se,
+                        cohens_dz_ci: None,
                         hedges_gz: None,
                         hedges_gz_ci: None,
                         geometric_mean_ratio: None,

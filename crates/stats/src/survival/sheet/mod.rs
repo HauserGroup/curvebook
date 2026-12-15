@@ -14,9 +14,10 @@ use curvebook_math::dist::norm_two_sided_isf;
 
 use super::{cox_ph_regression, kaplan_meier_curve};
 use crate::common::{
-    TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, ci_cell, count_cell,
-    init_result_sheet, is_ignored_non_numeric_cell, num_cell, opt_num_cell, push_scalar, record_omitted_row_reason, sanitize_result_sheet_floats,
-    text_cell, try_resolve_selected_indices, validate_selected_data_sets,
+    SurvivalFollowupSummary, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote,
+    append_small_sample_note, append_uncheckable_assumptions, checklist_item, ci_cell, count_cell, init_result_sheet, is_ignored_non_numeric_cell,
+    num_cell, opt_num_cell, push_scalar, record_omitted_row_reason, sanitize_result_sheet_floats, text_cell, try_resolve_selected_indices,
+    validate_selected_data_sets,
 };
 use crate::cox_ext::{compute_cox_vifs, cox_profile_likelihood_ci, parse_survival_status_with_policy};
 use crate::error::StatsError;
@@ -412,13 +413,17 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
             out.observation_accounting = Some(accounting);
             out.checklist.push(checklist_item(
                 "Event counts & censoring",
-                if min_events >= 5 { ChecklistStatus::Pass } else { ChecklistStatus::Warn },
+                if min_events >= 5 { ChecklistStatus::Info } else { ChecklistStatus::Warn },
                 Some(format!("min cohort events = {min_events}")),
                 "Kaplan-Meier assumes non-informative censoring; medians cannot be estimated if survival remains above 0.5.",
             ));
             append_omitted_cohorts_checklist_and_footnote(&mut out, &omitted_cohorts);
             append_listwise_filtered_checklist_and_footnote(&mut out, "Kaplan-Meier survival", omitted_rows, total_kept);
             append_ignored_text_checklist_and_footnote(&mut out, "Kaplan-Meier survival", &ignored_non_numeric);
+            let km_ns: Vec<usize> = km_results.iter().map(|k| k.n_total).collect();
+            let km_times: Vec<f64> = cohort_obs.iter().flat_map(|obs| obs.iter().map(|o| o.time)).collect();
+            append_small_sample_note(&mut out.checklist, &km_ns, "per group");
+            append_uncheckable_assumptions(&mut out.checklist, Some(SurvivalFollowupSummary::from_times(&km_times)));
         }
         SurvivalAnalysisSpec::CoxProportionalHazards {
             time_column,
@@ -507,6 +512,9 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
             out.observation_accounting = Some(accounting);
             append_listwise_filtered_checklist_and_footnote(&mut out, "Cox proportional hazards", omitted_rows, extraction.subjects.len());
             append_ignored_text_checklist_and_footnote(&mut out, "Cox proportional hazards", &extraction.ignored_non_numeric);
+            let cox_times: Vec<f64> = extraction.subjects.iter().map(|s| s.time).collect();
+            append_small_sample_note(&mut out.checklist, &[cox.n_subjects], "subjects");
+            append_uncheckable_assumptions(&mut out.checklist, Some(SurvivalFollowupSummary::from_times(&cox_times)));
         }
     }
 

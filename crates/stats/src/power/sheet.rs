@@ -214,6 +214,7 @@ fn build_convention_notes(ctx: &ResolvedContext) -> Vec<String> {
             notes.push(format!("Two-arm log-rank survival test via {method_str} formula ({alloc_desc})."));
         }
     }
+    notes.push(String::from(super::POWER_PLANNING_ONLY_NOTE));
     notes
 }
 
@@ -720,7 +721,7 @@ pub fn run_power_analysis(_sheet: &DataSheet, spec: &AnalysisSpec, doc_power: &c
 
     let solve_label = match solved.solve_target {
         PowerSolveTarget::SampleSize => "Required sample size",
-        PowerSolveTarget::Power => "Achievable power (1 - beta)",
+        PowerSolveTarget::Power => "Planned power (1 - beta)",
         PowerSolveTarget::DetectableEffect => "Minimum detectable effect",
     };
     let tail_label = match solved.tail_mode {
@@ -741,7 +742,7 @@ pub fn run_power_analysis(_sheet: &DataSheet, spec: &AnalysisSpec, doc_power: &c
         String::from("Sample size (n1 / per group)"),
         String::from("Sample size (group 2)"),
         String::from("Total N"),
-        String::from("Achieved power"),
+        solved.planned_power_label(),
         String::from("Power at continuous N"),
         String::from("Continuous N"),
         String::from("Denominator df"),
@@ -897,7 +898,7 @@ pub fn run_power_analysis(_sheet: &DataSheet, spec: &AnalysisSpec, doc_power: &c
 
     res.checklist.push(checklist_item(
         "Power & sample-size calculation",
-        ChecklistStatus::Pass,
+        ChecklistStatus::Info,
         Some(format!("n1 = {}, total N = {}, power = {:.4}", solved.n_per_group, solved.total_n, solved.achieved_power)),
         solved.notes.join(" "),
     ));

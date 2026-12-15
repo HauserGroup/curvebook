@@ -433,6 +433,7 @@ pub(super) fn compile_categorical_summary(
 
     let resolved_cld = resolve_categorical_cld_overlay(graph, doc, &levels, &slots, &mut scene.warnings);
     let cld_top_margin = if resolved_cld.is_some() { crate::column_grouped::cld_reserved_top_margin_pt(&graph.spec) } else { 0.0 };
+    let cld_bottom_margin = crate::column_grouped::cld_reserved_bottom_margin_pt(resolved_cld.is_some());
     let (dom_in_lo, dom_in_hi) = if is_log_y {
         (data_lo * 0.85, data_hi * if resolved_cld.is_some() { 1.35 } else { 1.15 })
     } else {
@@ -453,7 +454,7 @@ pub(super) fn compile_categorical_summary(
             y2_bounds: None,
             cat_x: Some(&x_cats),
             cat_y: None,
-            margins: PlotMarginConfig { extra_top_pt: cld_top_margin, ..PlotMarginConfig::default() },
+            margins: PlotMarginConfig { extra_top_pt: cld_top_margin, extra_bottom_pt: cld_bottom_margin, ..PlotMarginConfig::default() },
         },
         typography,
     );

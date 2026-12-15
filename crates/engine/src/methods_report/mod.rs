@@ -329,7 +329,7 @@ fn build_manuscript_methods_blocks(
         blocks.push(ReportBlock::Paragraph(vec![plain(format!(
             "Analysis failed in {software_tag} ({err_code}: {message}); {proc_title} did not produce computed results."
         ))]));
-        if let Some(sample_block) = build_manuscript_sample_size_paragraph(res, source_ds) {
+        if let Some(sample_block) = build_manuscript_sample_size_paragraph(doc, res, source_ds) {
             blocks.push(sample_block);
         }
         return blocks;
@@ -371,8 +371,11 @@ fn build_manuscript_methods_blocks(
     };
     blocks.append(&mut method_blocks);
 
-    if let Some(sample_block) = build_manuscript_sample_size_paragraph(res, source_ds) {
+    if let Some(sample_block) = build_manuscript_sample_size_paragraph(doc, res, source_ds) {
         blocks.push(sample_block);
+    }
+    if let Some(cld_block) = build_cld_explanation_paragraph(doc, res) {
+        blocks.push(cld_block);
     }
     if let Some(custom_block) = build_custom_bracket_provenance_paragraph(doc, res) {
         blocks.push(custom_block);
@@ -465,6 +468,63 @@ fn collect_custom_bracket_labels_for_result(doc: &ProjectDocument, res: &ResultS
         }
     }
     out
+}
+
+fn collect_cld_figures_for_result(doc: &ProjectDocument, res: &ResultSheet) -> Vec<(String, Option<f64>)> {
+    let mut out = Vec::new();
+    for gs in &doc.graph_sheets {
+        if !matches!(
+            gs.spec.pairwise_display_mode,
+            curvebook_doc::PairwiseDisplayMode::CompactLetterDisplayOnly | curvebook_doc::PairwiseDisplayMode::BracketsAndCompactLetterDisplay
+        ) {
+            continue;
+        }
+        if let Some(cld) = &gs.spec.compact_letter_display
+            && cld.result_sheet_id == res.id
+        {
+            out.push((gs.title.clone(), cld.alpha_override));
+        }
+    }
+    out
+}
+
+fn build_cld_explanation_paragraph(doc: &ProjectDocument, res: &ResultSheet) -> Option<ReportBlock> {
+    let cld_figures = collect_cld_figures_for_result(doc, res);
+    if cld_figures.is_empty() {
+        return None;
+    }
+    // Group figures that share the same effective (test_name, threshold, is_fdr) metadata.
+    let mut runs = Vec::new();
+    let mut grouped: Vec<(curvebook_stats::cld::CldCaptionMeta, Vec<String>)> = Vec::new();
+    for (title, alpha_override) in cld_figures {
+        let meta = curvebook_stats::cld::describe_cld_source(res, alpha_override);
+        if let Some((_, titles)) = grouped.iter_mut().find(|(m, _)| *m == meta) {
+            if !titles.contains(&title) {
+                titles.push(title);
+            }
+        } else {
+            grouped.push((meta, vec![title]));
+        }
+    }
+    for (idx, (meta, titles)) in grouped.into_iter().enumerate() {
+        if idx > 0 {
+            runs.push(plain(" "));
+        }
+        let fig_list: Vec<String> = titles.iter().map(|t| format!("\"{t}\"")).collect();
+        let fig_noun = if fig_list.len() == 1 { "figure" } else { "figures" };
+        let subject_lower = meta.subject.to_ascii_lowercase();
+        let cutoff = format_exact_float(meta.threshold);
+        let threshold_run =
+            if meta.is_fdr { math_same(format!("Q = {cutoff}")) } else { math_pm(format!("\u{03b1} = {cutoff}"), format!("\\alpha = {cutoff}")) };
+        runs.push(plain(format!(
+            "Compact letter display ({fig_noun} {}): {subject_lower} sharing at least one letter are not significantly different ({}, ",
+            fig_list.join(", "),
+            meta.test_name,
+        )));
+        runs.push(threshold_run);
+        runs.push(plain("); differing letter sets that still share a letter do not indicate a difference, and sharing a letter does not prove equality (Piepho 2018)."));
+    }
+    Some(ReportBlock::Paragraph(runs))
 }
 
 fn build_custom_bracket_provenance_paragraph(doc: &ProjectDocument, res: &ResultSheet) -> Option<ReportBlock> {
@@ -573,6 +633,9 @@ fn append_methods_section(
 
     let mut method_paragraphs = describe_analysis_kind(doc, spec, res, source_ds);
     blocks.append(&mut method_paragraphs);
+    if let Some(cld_block) = build_cld_explanation_paragraph(doc, res) {
+        blocks.push(cld_block);
+    }
 }
 
 fn build_analysis_lead_runs(

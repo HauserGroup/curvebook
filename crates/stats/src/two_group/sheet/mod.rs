@@ -41,6 +41,8 @@
 mod bland_altman;
 mod extract;
 mod populate;
+mod populate_nonparametric;
+mod tost;
 
 pub use bland_altman::{run_bland_altman_analysis, run_multiple_row_t_tests_analysis};
 
@@ -75,21 +77,24 @@ use crate::bootstrap::{
 };
 use crate::column::{one_sample_t_test_with_alternative, summarize_pre_summarized_points};
 use crate::common::{
-    TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, count_cell,
-    enforce_summary_mode_matrix, extract_numeric_columns, extract_paired_values_with_report, init_result_sheet, num_cell, opt_ci_cell, push_scalar,
-    sanitize_result_sheet_floats, try_resolve_selected_indices, unpaired_observation_accounting,
+    TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, append_uncheckable_assumptions,
+    checklist_item, count_cell, enforce_summary_mode_matrix, extract_numeric_columns, extract_paired_values_with_report, init_result_sheet, num_cell,
+    opt_ci_cell, push_scalar, sanitize_result_sheet_floats, try_resolve_selected_indices, unpaired_observation_accounting,
 };
 use crate::error::StatsError;
 use crate::lognormal::{lognormal_welch_t_test_with_alternative, one_sample_ratio_t_test_with_alternative, validate_and_ln_transform};
 
 use extract::{MvTwoGroupExtraction, extract_two_group_wide_columns, resolve_mv_one_sample_selection, resolve_mv_two_group_inputs};
 use populate::{
-    append_paired_normality_checklist, append_unpaired_normality_checklist, append_yuen_bootstrap_tab, populate_brunner_munzel_sheet,
-    populate_ks_sheet, populate_mann_whitney_sheet, populate_one_sample_ratio_t_sheet, populate_one_sample_t_sheet_impl, populate_one_sample_w_sheet,
-    populate_paired_sign_sheet, populate_paired_t_sheet, populate_paired_yuen_sheet, populate_shift_function_sheet, populate_tost_sheet,
-    populate_unpaired_t_sheet, populate_unpaired_t_sheet_impl, populate_unpaired_yuen_sheet, populate_wilcoxon_paired_sheet,
-    resolve_brunner_munzel_p_method,
+    append_paired_normality_checklist, append_unpaired_normality_checklist, append_yuen_bootstrap_tab, populate_one_sample_ratio_t_sheet,
+    populate_one_sample_t_sheet_impl, populate_paired_t_sheet, populate_paired_yuen_sheet, populate_shift_function_sheet, populate_unpaired_t_sheet,
+    populate_unpaired_t_sheet_impl, populate_unpaired_yuen_sheet,
 };
+use populate_nonparametric::{
+    populate_brunner_munzel_sheet, populate_ks_sheet, populate_mann_whitney_sheet, populate_one_sample_w_sheet, populate_paired_sign_sheet,
+    populate_wilcoxon_paired_sheet, resolve_brunner_munzel_p_method,
+};
+use tost::populate_tost_sheet;
 
 #[derive(Clone, Copy)]
 pub(super) struct GroupPairMeta<'a> {
@@ -160,6 +165,7 @@ pub fn run_two_group_analysis_cancellable(
         return Err(CancellableStatsError::Cancelled);
     }
     let mut res = run_two_group_analysis_inner(sheet, spec, tg, cancelled)?;
+    append_uncheckable_assumptions(&mut res.checklist, None);
     sanitize_result_sheet_floats(&mut res)?;
     Ok(res)
 }

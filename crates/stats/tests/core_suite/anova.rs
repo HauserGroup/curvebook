@@ -2615,22 +2615,22 @@ fn cb086_rm_two_way_emits_all_error_strata_and_sums_to_total() {
         )
         .unwrap();
         let tab = tab_by_id(&rs, "factorial-anova");
-        assert_eq!(tab.column_headers, vec!["SS", "df", "MS", "F", "P value", "Partial eta squared", "Eta squared"], "{design:?} headers");
-
+        assert_eq!(
+            tab.column_headers,
+            vec!["SS", "df", "MS", "F", "P value", "Partial eta squared", "95% CI (partial eta^2)", "Eta squared (total SS, descriptive)"],
+            "{design:?} headers"
+        );
         let keys: Vec<&str> = tab.row_labels.iter().map(String::as_str).collect();
         let n_terms = if include_interaction { 3 } else { 2 };
         let stratum_keys = &keys[n_terms..keys.len() - 1];
         assert_eq!(stratum_keys, expected_strata.as_slice(), "{design:?} inter={include_interaction} strata keys");
         assert_eq!(keys.last().copied(), Some("Total"));
-
         let total_row = tab.rows.last().unwrap();
-        let ss_total = cell_num(&total_row[0]);
-        let df_total = cell_num(&total_row[1]);
+        let (ss_total, df_total) = (cell_num(&total_row[0]), cell_num(&total_row[1]));
         let ss_sum: f64 = tab.rows[..tab.rows.len() - 1].iter().map(|r| cell_num(&r[0])).sum();
         let df_sum: f64 = tab.rows[..tab.rows.len() - 1].iter().map(|r| cell_num(&r[1])).sum();
         assert_approx_eq(ss_sum, ss_total, 1e-10, 1e-10, &format!("{design:?} SS sum == Total"));
         assert_approx_eq(df_sum, df_total, 1e-10, 1e-10, &format!("{design:?} df sum == Total"));
-
         // Verify each factor's F equals MS_factor / MS_designated_stratum.
         let ms_of = |row_idx: usize| cell_num(&tab.rows[row_idx][2]);
         let f_of = |row_idx: usize| cell_num(&tab.rows[row_idx][3]);

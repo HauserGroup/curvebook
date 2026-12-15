@@ -28,8 +28,9 @@ use crate::anova::posthoc::{
     push_pairwise_outputs_with_footnote,
 };
 use crate::common::{
-    TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, count_cell, num_cell,
-    opt_num_cell, p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats, try_resolve_selected_indices,
+    TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, append_small_sample_note,
+    append_uncheckable_assumptions, checklist_item, count_cell, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats,
+    try_resolve_selected_indices,
 };
 use crate::error::StatsError;
 use crate::multiplicity::GroupComparisonInput;
@@ -291,6 +292,8 @@ pub(in crate::anova) fn run_rm_one_way_reml(
             &[(String::from("Selected columns"), scan.non_numeric_cells)],
         );
     }
+    append_small_sample_note(&mut out.checklist, &[scan.blocks.len()], "subjects");
+    append_uncheckable_assumptions(&mut out.checklist, None);
     sanitize_result_sheet_floats(out)?;
     Ok(out.clone())
 }
@@ -466,7 +469,7 @@ pub(in crate::anova) fn run_rm_one_way_anova_sheet(
                 augment_pairwise_tabs_with_lognormal_ratios(out, confidence);
             }
 
-            let sph_status = if rm.sphericity.greenhouse_geisser_eps < 0.75 { ChecklistStatus::Warn } else { ChecklistStatus::Pass };
+            let sph_status = if rm.sphericity.greenhouse_geisser_eps < 0.75 { ChecklistStatus::Warn } else { ChecklistStatus::Info };
             let mauchly_p_lbl = if rm.sphericity.mauchly_p.is_finite() { format!("{:.4}", rm.sphericity.mauchly_p) } else { String::from("n/a") };
             out.checklist.push(checklist_item(
                 "Sphericity (Mauchly / Greenhouse-Geisser)",
@@ -512,7 +515,7 @@ pub(in crate::anova) fn run_rm_one_way_anova_sheet(
             append_friedman_multiplicity(out, col_tab, &indices, blocks, &anova_spec.multiplicity, p_fmt, confidence)?;
             out.checklist.push(checklist_item(
                 "Matched nonparametric blocks",
-                ChecklistStatus::Pass,
+                ChecklistStatus::Info,
                 Some(format!("{} complete subject blocks, W = {:.3}", fr.n_blocks, fr.kendalls_w)),
                 "Friedman ranks conditions within each matched subject block.",
             ));
@@ -531,6 +534,8 @@ pub(in crate::anova) fn run_rm_one_way_anova_sheet(
     if scan.non_numeric_cells > 0 {
         append_ignored_text_checklist_and_footnote(out, rm_analysis_name, &[(String::from("Selected columns"), scan.non_numeric_cells)]);
     }
+    append_small_sample_note(&mut out.checklist, &[blocks.len()], "subjects");
+    append_uncheckable_assumptions(&mut out.checklist, None);
     sanitize_result_sheet_floats(out)?;
     Ok(out.clone())
 }

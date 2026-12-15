@@ -324,6 +324,7 @@ pub(in crate::anova) fn fit_rm_two_way_anova_with_posthoc(
                 p_value: Some(p),
                 den_df: Some(e_df),
                 partial_eta_squared: Some(if ss + e_ss > 0.0 { ss / (ss + e_ss) } else { 0.0 }),
+                partial_eta_squared_ci: None,
                 eta_squared: Some(if ss_total > 0.0 { ss / ss_total } else { 0.0 }),
             })
         };
@@ -696,6 +697,7 @@ pub(in crate::anova) fn fit_rm_two_way_split_plot_with_posthoc(
                 p_value: Some(p),
                 den_df: Some(e_df),
                 partial_eta_squared: Some(if ss + e_ss > 0.0 { ss / (ss + e_ss) } else { 0.0 }),
+                partial_eta_squared_ci: None,
                 eta_squared: Some(if ss_total > 0.0 { ss / ss_total } else { 0.0 }),
             })
         };
@@ -1025,6 +1027,7 @@ pub(in crate::anova) fn fit_rm_three_way_anova_with_posthoc(
             p_value: Some(p_val),
             den_df: Some(e_df),
             partial_eta_squared: Some(if ss_eff + e_ss > 0.0 { ss_eff / (ss_eff + e_ss) } else { 0.0 }),
+            partial_eta_squared_ci: None,
             eta_squared: Some(if ss_total > 0.0 { ss_eff / ss_total } else { 0.0 }),
         });
         term_error_dfs.push(e_df);

@@ -1,0 +1,139 @@
+//! Tests for generated nested-graph unit-count captions and summary lines (`R33.7`, `SP2.3`).
+
+use curvebook_chart::{compile_graph, nested_graph_unit_summary, pluralize_nested_noun, preflight_check_scene};
+use curvebook_doc::{
+    Cell, DataSheet, ErrorBarDirection, ErrorBarMetric, ErrorBarSpec, GraphSheet, GraphicalDataObject, NestedTable, ProjectDocument,
+    ReplicateOverlayStyle, SheetId, SummaryMeasure, TableArchetype,
+};
+use curvebook_palette::Rgba8;
+
+use crate::common::{TestResult, all_points_finite};
+
+fn build_mice_wells_nested_table() -> TestResult<NestedTable> {
+    let mut nested = NestedTable::new(2, 4, 3)?;
+    nested.row_titles = vec![String::from("Well 1"), String::from("Well 2"), String::from("Well 3")];
+    nested.groups[0].title = String::from("Control");
+    nested.groups[1].title = String::from("Treated");
+    for (g_idx, base) in [(0_usize, 10.0_f64), (1_usize, 20.0_f64)] {
+        nested.groups[g_idx].subcolumn_titles = (1..=4).map(|i| format!("Mouse {i}")).collect();
+        for b in 0..4 {
+            for r in 0..3 {
+                nested.groups[g_idx].cells[r][b] = Cell::number(base + (b as f64) * 2.0 + (r as f64) * 0.2);
+            }
+        }
+    }
+    Ok(nested)
+}
+
+#[test]
+fn nested_graph_emits_unit_count_and_summary_caption_in_scene() -> TestResult {
+    let nested = build_mice_wells_nested_table()?;
+    let mut doc = ProjectDocument::default();
+    let ds = DataSheet::new(SheetId::new("ds-nested-cap"), "MiceWells", TableArchetype::Nested(nested.clone()))?;
+    doc.add_data_sheet(ds.clone())?;
+
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-nested-cap"), &ds)?;
+    for s in &mut gs.spec.series {
+        s.gdo = GraphicalDataObject::BarWithReplicates {
+            summary: SummaryMeasure::Mean,
+            fill_color: Rgba8::rgba(0x44, 0x77, 0xAA, 0xFF),
+            border_color: Rgba8::BLACK,
+            border_width_pt: 1.0,
+            replicate_overlay: Some(ReplicateOverlayStyle::DeterministicBeeswarm),
+        };
+        s.y_error_bars = Some(ErrorBarSpec {
+            metric: ErrorBarMetric::ConfidenceInterval95,
+            direction: ErrorBarDirection::Both,
+            cap_width_pt: 6.0,
+            stroke_width_pt: 1.25,
+            ..ErrorBarSpec::default()
+        });
+    }
+
+    let expected = "n = 4 mice/group (from wells); points are unit means; bars show 95% CI of unit means";
+    assert_eq!(nested_graph_unit_summary(&gs, &nested).as_deref(), Some(expected));
+
+    let scene = compile_graph(&gs, &doc)?;
+    assert!(all_points_finite(&scene));
+    let texts: Vec<String> = scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            curvebook_chart::ScenePrimitive::Text(t) => Some(t.rich.plain_text()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|t| t == expected), "expected nested unit caption `{expected}` in scene texts: {texts:?}");
+
+    let issues = preflight_check_scene(&scene);
+    assert!(
+        issues.iter().all(|i| !i.message.contains("out of bounds") && !i.message.contains("outside")),
+        "nested caption must stay within scene bounds: {issues:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn nested_graph_summary_adapts_to_varying_units_single_unit_and_default_labels() -> TestResult {
+    // 1. Default A:1 / B:1 labels -> falls back to "units", varying unit counts 1..=3
+    let mut nested = NestedTable::new(2, 3, 2)?;
+    nested.groups[0].title = String::from("Ctrl");
+    nested.groups[1].title = String::from("Drug");
+    nested.groups[0].subcolumn_titles = vec![String::from("Ctrl:1"), String::from("Ctrl:2"), String::from("Ctrl:3")];
+    nested.groups[1].subcolumn_titles = vec![String::from("Drug:1"), String::from("Drug:2"), String::from("Drug:3")];
+    // Group 0 has 1 active unit; Group 1 has 3 active units
+    nested.groups[0].cells[0][0] = Cell::number(5.0);
+    nested.groups[0].cells[1][0] = Cell::number(6.0);
+    for b in 0..3 {
+        nested.groups[1].cells[0][b] = Cell::number(10.0 + b as f64);
+        nested.groups[1].cells[1][b] = Cell::number(11.0 + b as f64);
+    }
+
+    let ds = DataSheet::new(SheetId::new("ds-nested-var"), "VarUnits", TableArchetype::Nested(nested.clone()))?;
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-nested-var"), &ds)?;
+    for s in &mut gs.spec.series {
+        s.gdo = GraphicalDataObject::BarWithReplicates {
+            summary: SummaryMeasure::Mean,
+            fill_color: Rgba8::rgba(0x44, 0x77, 0xAA, 0xFF),
+            border_color: Rgba8::BLACK,
+            border_width_pt: 1.0,
+            replicate_overlay: None,
+        };
+        s.y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sem, ..ErrorBarSpec::default() });
+    }
+    let summary = nested_graph_unit_summary(&gs, &nested).expect("non-empty nested table");
+    assert_eq!(summary, "n = 1\u{2013}3 units/group (4 total); bars show SEM of unit means");
+
+    // 2. All groups n = 1 with inferential error bar -> notes omission honestly
+    let mut single = NestedTable::new(1, 1, 3)?;
+    single.groups[0].title = String::from("Only");
+    single.groups[0].subcolumn_titles = vec![String::from("Donor 1")];
+    single.groups[0].cells[0][0] = Cell::number(1.0);
+    single.groups[0].cells[1][0] = Cell::number(2.0);
+    let ds1 = DataSheet::new(SheetId::new("ds-single"), "Single", TableArchetype::Nested(single.clone()))?;
+    let mut gs1 = GraphSheet::new_uninitialized_for_data(SheetId::new("g-single"), &ds1)?;
+    gs1.spec.series[0].gdo = GraphicalDataObject::BarWithReplicates {
+        summary: SummaryMeasure::Mean,
+        fill_color: Rgba8::rgba(0x44, 0x77, 0xAA, 0xFF),
+        border_color: Rgba8::BLACK,
+        border_width_pt: 1.0,
+        replicate_overlay: None,
+    };
+    gs1.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::ConfidenceInterval95, ..ErrorBarSpec::default() });
+    assert_eq!(
+        nested_graph_unit_summary(&gs1, &single).as_deref(),
+        Some("n = 1 donor; bars show unit means (inferential error bars omitted for n = 1)")
+    );
+
+    // 3. Empty nested table -> None
+    let empty = NestedTable::new(2, 2, 2)?;
+    assert_eq!(nested_graph_unit_summary(&gs, &empty), None);
+
+    // 4. Pluralization helper sanity
+    assert_eq!(pluralize_nested_noun("mouse", 1), "mouse");
+    assert_eq!(pluralize_nested_noun("mouse", 4), "mice");
+    assert_eq!(pluralize_nested_noun("well", 3), "wells");
+    assert_eq!(pluralize_nested_noun("colony", 2), "colonies");
+    assert_eq!(pluralize_nested_noun("dish", 2), "dishes");
+    Ok(())
+}

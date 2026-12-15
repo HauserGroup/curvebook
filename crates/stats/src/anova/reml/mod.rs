@@ -481,6 +481,7 @@ pub(in crate::anova) fn build_wald_term(term_name: &str, qf: f64, f_val: f64, nu
         p_value: Some(p_val),
         den_df: Some(nu),
         partial_eta_squared: part_eta,
+        partial_eta_squared_ci: None,
         eta_squared: None,
     })
 }
@@ -687,6 +688,7 @@ fn unestimable_wald_term(name: &str) -> FactorialAnovaTerm {
         p_value: None,
         den_df: None,
         partial_eta_squared: None,
+        partial_eta_squared_ci: None,
         eta_squared: None,
     }
 }

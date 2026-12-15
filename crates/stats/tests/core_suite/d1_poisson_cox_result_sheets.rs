@@ -108,7 +108,7 @@ fn poisson_glm_result_sheet_matches_r_with_explicit_reference_and_zeros() {
     assert_eq!(result.status, ResultStatus::UpToDate);
     let eq_chk =
         result.checklist.iter().find(|c| c.assumption == "Equidispersion assumption (Poisson)").expect("missing equidispersion checklist item");
-    assert_eq!(eq_chk.status, ChecklistStatus::Pass);
+    assert_eq!(eq_chk.status, ChecklistStatus::Info);
 
     // Parameter estimates, model-based SEs (dispersion = 1), Wald z/p, RRs, and 95% Wald CIs.
     let params_tab = tab_by_id(&result, "glm-poisson-params").unwrap();

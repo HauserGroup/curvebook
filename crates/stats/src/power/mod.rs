@@ -527,6 +527,36 @@ pub struct PowerAnalysisResult {
     pub design_analysis: Option<DesignAnalysisOutcome>,
 }
 
+/// Planning-only note explaining that power calculations describe a study design, not a finished
+/// result (`SP11.1`; Hoenig & Heisey 2001; Greenland et al. 2016).
+pub const POWER_PLANNING_ONLY_NOTE: &str = "For study planning only: power describes a design before data collection. For finished studies, report confidence intervals or equivalence tests rather than post-hoc power.";
+
+impl PowerAnalysisResult {
+    /// Human-readable label for the planned power evaluated at the integer sample size(s) (`SPD8`).
+    ///
+    /// Uses `"Power at n₁ = …, n₂ = …"` for unequal two-group designs, `"Power at N = …"` for
+    /// single-sample / total-*N* designs, and `"Power at n = …"` for equal per-group designs.
+    #[must_use]
+    pub fn planned_power_label(&self) -> String {
+        if let Some(n2) = self.n_group2
+            && n2 != self.n_per_group
+        {
+            return format!("Power at n\u{2081} = {}, n\u{2082} = {}", self.n_per_group, n2);
+        }
+        match self.family {
+            PowerTestFamily::OneSampleT
+            | PowerTestFamily::TwoSamplePairedT
+            | PowerTestFamily::Correlation
+            | PowerTestFamily::ChiSquare
+            | PowerTestFamily::SimpleLinearRegression => format!("Power at N = {}", self.total_n),
+            PowerTestFamily::TwoSampleUnpairedT
+            | PowerTestFamily::TwoProportions
+            | PowerTestFamily::OneWayAnova
+            | PowerTestFamily::LogRankSurvival => format!("Power at n = {}", self.n_per_group),
+        }
+    }
+}
+
 // ============================================================================
 // Standalone Effect-Size Conversion Helpers
 // ============================================================================

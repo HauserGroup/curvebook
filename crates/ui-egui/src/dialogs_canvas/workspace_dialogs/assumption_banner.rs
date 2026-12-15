@@ -9,6 +9,10 @@ pub(crate) fn is_inconclusive_info_item(item: &ChecklistItem) -> bool {
     if item.status != ChecklistStatus::Info {
         return false;
     }
+    // Details-drawer-only universal caveats (SP7.5 / SP8.3 / SP10.1) must never raise a result-sheet banner.
+    if matches!(item.assumption.as_str(), "Uncheckable assumptions" | "Small-sample note (n <= 5)") {
+        return false;
+    }
     let combined = format!("{} {}", item.assumption, item.explanation).to_ascii_lowercase();
     [
         "small",
@@ -47,10 +51,9 @@ pub(crate) fn sanitize_diagnostics_only_text_for_shortcut(item: &ChecklistItem, 
     let raw = item.explanation.trim();
     if raw.is_empty() {
         let status_label = match item.status {
-            curvebook_doc::ChecklistStatus::Pass => "Pass",
+            curvebook_doc::ChecklistStatus::Pass | curvebook_doc::ChecklistStatus::Info => "Info",
             curvebook_doc::ChecklistStatus::Warn => "Warning",
             curvebook_doc::ChecklistStatus::Violated => "Violated",
-            curvebook_doc::ChecklistStatus::Info => "Info",
         };
         return format!("Diagnostic status for {} ({status_label}); inspect the Diagnostics tab on this result sheet.", item.assumption);
     }
@@ -84,8 +87,7 @@ pub(crate) fn sanitize_diagnostics_only_text_for_shortcut(item: &ChecklistItem, 
             match item.status {
                 ChecklistStatus::Violated => "violation",
                 ChecklistStatus::Warn => "caution",
-                ChecklistStatus::Info => "an inconclusive or small-sample limitation",
-                ChecklistStatus::Pass => "pass",
+                ChecklistStatus::Info | ChecklistStatus::Pass => "an inconclusive or small-sample limitation",
             },
             metric_part
         );
@@ -176,7 +178,7 @@ impl AssumptionDiagnosticBanner {
             ChecklistStatus::Violated => "assumption violated",
             ChecklistStatus::Warn => "assumption warning",
             ChecklistStatus::Info => "inconclusive / sample-size limitation",
-            ChecklistStatus::Pass => "checked",
+            ChecklistStatus::Pass => "informational",
         };
         let summary = if flagged_items.len() > 1 {
             format!("{} ({status_label}; {} checks flagged)", flagged.assumption, flagged_items.len())
@@ -510,3 +512,30 @@ fn format_nl_ambiguity_headline(rs: &ResultSheet, ident_item: Option<&curvebook_
 // ============================================================================
 // Unified CanvasDialogState
 // ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn details_drawer_universal_caveats_never_trigger_banner() {
+        let uncheckable = ChecklistItem {
+            assumption: String::from("Uncheckable assumptions"),
+            status: ChecklistStatus::Info,
+            diagnostic_metric: None,
+            explanation: String::from("Data alone cannot verify independence of experimental units."),
+            remediation: None,
+        };
+        let small_n = ChecklistItem {
+            assumption: String::from("Small-sample note (n <= 5)"),
+            status: ChecklistStatus::Info,
+            diagnostic_metric: Some(String::from("min n = 4 (per group)")),
+            explanation: String::from("At n <= 5, variance and uncertainty are imprecisely estimated."),
+            remediation: None,
+        };
+        assert!(!is_inconclusive_info_item(&uncheckable));
+        assert!(!is_flagged_checklist_item(&uncheckable));
+        assert!(!is_inconclusive_info_item(&small_n));
+        assert!(!is_flagged_checklist_item(&small_n));
+    }
+}

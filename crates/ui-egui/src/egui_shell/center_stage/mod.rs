@@ -41,6 +41,7 @@ pub(super) use super::portfolio_gallery::compute_gallery_fit_zoom_pt;
 pub use super::portfolio_gallery::{GalleryContextMenuState, GalleryInlineRenameState};
 
 mod bottom_banner;
+pub(crate) use bottom_banner::quiet_result_note_text;
 #[cfg(test)]
 #[path = "tests.rs"]
 mod floating_note_authoring_tests;

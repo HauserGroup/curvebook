@@ -688,7 +688,7 @@ pub fn run_passing_bablok_analysis_cancellable(
     ));
     out.checklist.push(checklist_item(
         "Method equivalence against Y = X",
-        if prop_ok && sys_ok { ChecklistStatus::Pass } else { ChecklistStatus::Info },
+        ChecklistStatus::Info,
         Some(format!("slope = {:.4}, intercept = {:.4}", res.slope, res.intercept)),
         if prop_ok && sys_ok {
             "Slope CI includes 1 and intercept CI includes 0, indicating no evidence of proportional or constant systematic bias."

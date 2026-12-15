@@ -47,6 +47,10 @@ use crate::common::{
     init_result_sheet, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats, unpaired_observation_accounting,
 };
 use crate::error::StatsError;
+use crate::exact_min_p::{
+    build_family_unreachable_alpha_note, build_unreachable_alpha_note, exact_min_p_family_after_multiplicity, exact_min_p_spearman,
+};
+use crate::multiplicity::MultiplicityProcedure;
 
 use clustering::{
     HierarchicalTabMeta, append_column_hierarchical_tabs, append_consensus_clustering_tabs, append_row_hierarchical_tabs, cluster_distance_label,
@@ -133,13 +137,40 @@ fn run_correlation_matrix_branch(
         tab_p.footnotes.push(msg.clone());
         tab_q.footnotes.push(msg);
     }
+    if method == CorrelationMethod::Spearman {
+        let mut defined_raw_mins = Vec::new();
+        let mut defined_is_exact = Vec::new();
+        for i in 0..p_vars {
+            for j in (i + 1)..p_vars {
+                if res.r_matrix[i][j].is_finite() {
+                    let n_ij = res.n_matrix[i][j];
+                    let is_exact = n_ij <= 9;
+                    let raw_min = if is_exact { exact_min_p_spearman(n_ij).unwrap_or(1.0) } else { 0.0 };
+                    defined_raw_mins.push(raw_min);
+                    defined_is_exact.push(is_exact);
+                }
+            }
+        }
+        let adj_mins = exact_min_p_family_after_multiplicity(&defined_raw_mins, MultiplicityProcedure::BenjaminiHochbergFdr, alpha);
+        let exact_adj_mins: Vec<f64> = adj_mins.iter().zip(defined_is_exact.iter()).filter_map(|(&p, &ex)| ex.then_some(p)).collect();
+        let unreachable_note = if defined_raw_mins.len() == 1 && exact_adj_mins.len() == 1 {
+            build_unreachable_alpha_note(exact_adj_mins[0], alpha)
+        } else {
+            build_family_unreachable_alpha_note(&exact_adj_mins, alpha, "Benjamini-Hochberg FDR adjustment")
+        };
+        if let Some((footnote, item)) = unreachable_note {
+            tab_p.footnotes.push(footnote.clone());
+            tab_q.footnotes.push(footnote);
+            out.checklist.push(item);
+        }
+    }
     out.tabs.extend([tab_r, tab_p, tab_q, tab_n]);
     out.p_value_method = res.p_value_method;
 
     let min_n = res.n_matrix.iter().flat_map(|r| r.iter()).copied().min().unwrap_or(0);
     out.checklist.push(checklist_item(
         "Pairwise sample sizes & multiplicity",
-        if min_n >= 10 && undefined_pairs == 0 { ChecklistStatus::Pass } else { ChecklistStatus::Warn },
+        if min_n >= 10 && undefined_pairs == 0 { ChecklistStatus::Info } else { ChecklistStatus::Warn },
         Some(format!("min pairwise n = {min_n}, {} variables, {undefined_pairs} undefined pair(s)", res.labels.len())),
         if undefined_pairs > 0 {
             "Defined upper-triangle P values are adjusted via Benjamini-Hochberg; undefined pairs (< 3 complete pairs or zero variance) were excluded from the FDR family."
@@ -153,6 +184,9 @@ fn run_correlation_matrix_branch(
     append_ignored_text_checklist_and_footnote(out, "correlation matrix", &extracted.ignored_non_numeric);
     Ok(())
 }
+
+/// Deterministic RNG seed used by k-means++ initialization and Gap-statistic reference draws.
+pub const KMEANS_DEFAULT_SEED: u64 = 0xC105_7E57;
 
 /// Execute a [`MultivariateSpec`] (`Pca`, `CorrelationMatrix`, or `Clustering`) on a `DataSheet`.
 pub fn run_multivariate_analysis(sheet: &DataSheet, spec: &AnalysisSpec, mv_spec: &MultivariateSpec) -> Result<ResultSheet, StatsError> {
@@ -257,7 +291,7 @@ fn run_multivariate_analysis_inner(
                     k_max,
                     dist_metric,
                     km_algo,
-                    0xC105_7E57,
+                    KMEANS_DEFAULT_SEED,
                     cancelled,
                 )?;
                 (Some(cons), cons_fits)
@@ -267,7 +301,7 @@ fn run_multivariate_analysis_inner(
                     if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
                         return Err(CancellableStatsError::Cancelled);
                     }
-                    if let Ok(res) = kmeans_with_algorithm_from_dist(&rows, k_try, dist_metric, km_algo, 0xC105_7E57, &dist_mat, n_distinct) {
+                    if let Ok(res) = kmeans_with_algorithm_from_dist(&rows, k_try, dist_metric, km_algo, KMEANS_DEFAULT_SEED, &dist_mat, n_distinct) {
                         sr.push(res);
                     }
                 }
@@ -278,7 +312,7 @@ fn run_multivariate_analysis_inner(
                 if let Some(found) = sweep_results.iter().find(|r| r.k == *k) {
                     found.clone()
                 } else {
-                    kmeans_with_algorithm_from_dist(&rows, *k, dist_metric, km_algo, 0xC105_7E57, &dist_mat, n_distinct)?
+                    kmeans_with_algorithm_from_dist(&rows, *k, dist_metric, km_algo, KMEANS_DEFAULT_SEED, &dist_mat, n_distinct)?
                 }
             } else if let Some(ref cons) = consensus_res {
                 cons.best_fit.clone()
@@ -296,12 +330,21 @@ fn run_multivariate_analysis_inner(
             {
                 best.clone()
             } else {
-                kmeans_with_algorithm_from_dist(&rows, n_distinct.clamp_or_lo(1, 2), dist_metric, km_algo, 0xC105_7E57, &dist_mat, n_distinct)?
+                kmeans_with_algorithm_from_dist(
+                    &rows,
+                    n_distinct.clamp_or_lo(1, 2),
+                    dist_metric,
+                    km_algo,
+                    KMEANS_DEFAULT_SEED,
+                    &dist_mat,
+                    n_distinct,
+                )?
             };
 
             push_scalar(&mut out, "Clusters (k)", None, km.k as f64);
             push_scalar(&mut out, "Total WCSS", None, km.wcss);
             push_scalar(&mut out, "Mean silhouette", None, km.mean_silhouette);
+            push_scalar(&mut out, "KMeansSeed", None, KMEANS_DEFAULT_SEED as f64);
             if let Some(r_coph) = row_cophenetic_r {
                 push_scalar(&mut out, "cophenetic_r", None, r_coph);
             }
@@ -466,7 +509,7 @@ fn run_multivariate_analysis_inner(
 
             out.checklist.push(checklist_item(
                 "Cluster separation quality & cophenetic fit",
-                if km.mean_silhouette >= 0.25 { ChecklistStatus::Pass } else { ChecklistStatus::Info },
+                ChecklistStatus::Info,
                 Some(format!(
                     "k = {}, silhouette = {:.3}, WCSS = {:.2}, cophenetic r = {}",
                     km.k,
@@ -554,6 +597,9 @@ fn populate_mi_result_sheet(out: &mut ResultSheet, res: &MultipleImputationResul
     push_scalar(out, "Imputations (m)", None, res.m as f64);
     push_scalar(out, "Max iterations", None, res.max_iters as f64);
     push_scalar(out, "Total missing cells", None, res.total_missing as f64);
+    if res.seed <= curvebook_doc::BootstrapCiSpec::MAX_SEED {
+        push_scalar(out, "RNG seed", None, res.seed as f64);
+    }
     for pm in &res.pooled_means {
         push_scalar(out, format!("{}: Pooled mean", pm.term), None, pm.estimate);
         push_scalar(out, format!("{}: Pooled SE", pm.term), None, pm.pooled_se);
@@ -698,10 +744,8 @@ fn populate_mi_result_sheet(out: &mut ResultSheet, res: &MultipleImputationResul
         .chain(res.pooled_regression.iter().flatten().map(|e| e.fmi))
         .filter(|v| v.is_finite())
         .fold(0.0_f64, f64::max);
-    let adequacy_status = if res.total_missing == 0 {
+    let adequacy_status = if res.total_missing == 0 || (res.m as f64) + 1.0e-9 >= (100.0 * max_fmi).ceil().min(50.0) || max_fmi <= 0.25 {
         ChecklistStatus::Info
-    } else if (res.m as f64) + 1.0e-9 >= (100.0 * max_fmi).ceil().min(50.0) || max_fmi <= 0.25 {
-        ChecklistStatus::Pass
     } else {
         ChecklistStatus::Warn
     };

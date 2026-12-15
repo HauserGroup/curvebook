@@ -566,7 +566,7 @@ fn populate_linear_glm_sheet(
         } else if max_vif >= 5.0 {
             ChecklistStatus::Warn
         } else {
-            ChecklistStatus::Pass
+            ChecklistStatus::Info
         };
         out.checklist.push(checklist_item(
             "Multicollinearity (VIF)",
@@ -584,7 +584,7 @@ fn populate_linear_glm_sheet(
     let max_cook = res.cooks_distance.iter().copied().fold(0.0_f64, f64::max);
     out.checklist.push(checklist_item(
         "Influential observations (Cook's D)",
-        if max_cook > 1.0 { ChecklistStatus::Warn } else { ChecklistStatus::Pass },
+        if max_cook > 1.0 { ChecklistStatus::Warn } else { ChecklistStatus::Info },
         Some(format!("max Cook's D = {max_cook:.3}, DW = {:.3}", res.durbin_watson)),
         if max_cook > 1.0 {
             "One or more points have Cook's D > 1.0 and strongly influence the fitted hyperplane."
@@ -807,7 +807,7 @@ fn populate_logistic_glm_sheet(
     }
 
     let hl_str = if res.hosmer_lemeshow_p.is_finite() { format!("{:.4}", res.hosmer_lemeshow_p) } else { String::from("unavailable") };
-    let status = if res.separation_detected || !res.converged { ChecklistStatus::Warn } else { ChecklistStatus::Pass };
+    let status = if res.separation_detected || !res.converged { ChecklistStatus::Warn } else { ChecklistStatus::Info };
     let explanation = match (res.converged, res.separation_detected) {
         (true, false) => "IRLS converged without separation; Hosmer-Lemeshow P and ROC AUC summarize calibration and discrimination.",
         (false, true) => "Complete or quasi-complete separation detected; unpenalized IRLS did not converge and a penalized safeguard was applied.",
@@ -986,7 +986,7 @@ fn populate_poisson_glm_sheet(
 
     out.checklist.push(checklist_item(
         "Poisson IRLS convergence",
-        if res.converged { ChecklistStatus::Pass } else { ChecklistStatus::Warn },
+        if res.converged { ChecklistStatus::Info } else { ChecklistStatus::Warn },
         Some(if res.converged { String::from("converged") } else { String::from("did not converge") }),
         if res.converged {
             "Poisson IRLS deviance and step criteria converged within tolerance."
@@ -998,7 +998,7 @@ fn populate_poisson_glm_sheet(
     let overdispersed = res.dispersion_pearson > 1.5;
     out.checklist.push(checklist_item(
         "Equidispersion assumption (Poisson)",
-        if overdispersed { ChecklistStatus::Warn } else { ChecklistStatus::Pass },
+        if overdispersed { ChecklistStatus::Warn } else { ChecklistStatus::Info },
         Some(format!("Pearson chi2 / df = {:.3}", res.dispersion_pearson)),
         if overdispersed {
             "Overdispersion detected (Pearson chi2 / df > 1.5); Poisson variance assumptions understate dispersion and standard errors."
@@ -1192,7 +1192,7 @@ fn populate_negbin_glm_sheet(
 
     out.checklist.push(checklist_item(
         "Negative Binomial (NB2) convergence",
-        ChecklistStatus::Pass,
+        ChecklistStatus::Info,
         Some(String::from("converged")),
         "Alternating NB2 IRLS and profile-likelihood theta estimation converged within tolerance.",
     ));
@@ -1208,7 +1208,7 @@ fn populate_negbin_glm_sheet(
         let sig = res.lrt_vs_poisson_p < confidence.alpha();
         checklist_item(
             "Overdispersion vs Poisson (NB2 LRT)",
-            if sig { ChecklistStatus::Pass } else { ChecklistStatus::Info },
+            ChecklistStatus::Info,
             Some(format!("theta = {:.3} (SE {:.3}), LRT = {:.3}, P = {p_lrt_fmt}", res.theta, res.se_theta, res.lrt_vs_poisson_chi2)),
             if sig {
                 "Boundary LRT (0.5*chi2_0 + 0.5*chi2_1) suggests overdispersion relative to Poisson; inspect dispersion diagnostics and residuals, as the NB2 dispersion parameter theta appears warranted."

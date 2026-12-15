@@ -211,6 +211,74 @@ cf_tg <- oracle_set_expected(cf_tg, "pairing_correlation_two_sided", unname(ct_p
 inp_tp <- oracle_get_inputs(cf_tg, "tost_standardized_nct_probe")
 cf_tg <- oracle_set_expected(cf_tg, "tost_standardized_nct_probe", suppressWarnings(stats::pt(inp_tp$t, df = inp_tp$df, ncp = sqrt(inp_tp$n))))
 
+# Paired Cohen's d_z and Hedges' g_z noncentral-t CI (R33.2)
+inp_dz <- oracle_get_inputs(cf_tg, "paired_cohens_dz_noncentral_t_ci")
+pa <- oracle_as_num_vec(inp_dz$a); pb <- oracle_as_num_vec(inp_dz$b)
+pt_dz <- stats::t.test(pa, pb, paired = TRUE)
+d_pair <- pa - pb; n_pair <- length(d_pair); df_pair <- n_pair - 1
+dz_obs <- mean(d_pair) / stats::sd(d_pair)
+t_dz <- unname(pt_dz$statistic)
+ncp_dz_lo <- stats::uniroot(function(ncp) suppressWarnings(stats::pt(t_dz, df = df_pair, ncp = ncp)) - 0.975, c(t_dz - 30, t_dz + 30), tol = 1e-13)$root
+ncp_dz_hi <- stats::uniroot(function(ncp) suppressWarnings(stats::pt(t_dz, df = df_pair, ncp = ncp)) - 0.025, c(t_dz - 30, t_dz + 30), tol = 1e-13)$root
+dz_ci_lo <- ncp_dz_lo / sqrt(n_pair); dz_ci_hi <- ncp_dz_hi / sqrt(n_pair)
+j_pair <- exp(lgamma(df_pair / 2) - 0.5 * log(df_pair / 2) - lgamma((df_pair - 1) / 2))
+cf_tg <- oracle_set_expected(cf_tg, "paired_cohens_dz_noncentral_t_ci", dz_obs, "cohens_dz")
+cf_tg <- oracle_set_expected(cf_tg, "paired_cohens_dz_noncentral_t_ci", dz_ci_lo, "dz_ci_lo")
+cf_tg <- oracle_set_expected(cf_tg, "paired_cohens_dz_noncentral_t_ci", dz_ci_hi, "dz_ci_hi")
+cf_tg <- oracle_set_expected(cf_tg, "paired_cohens_dz_noncentral_t_ci", j_pair * dz_obs, "hedges_gz")
+cf_tg <- oracle_set_expected(cf_tg, "paired_cohens_dz_noncentral_t_ci", j_pair * dz_ci_lo, "gz_ci_lo")
+cf_tg <- oracle_set_expected(cf_tg, "paired_cohens_dz_noncentral_t_ci", j_pair * dz_ci_hi, "gz_ci_hi")
+
+# One-way ANOVA omega^2 and Cohen's f noncentral-F CI (Steiger 2004, eq. 16)
+inp_om <- oracle_get_inputs(cf_tg, "one_way_omega_squared_noncentral_f_ci")
+og1 <- oracle_as_num_vec(inp_om$g1); og2 <- oracle_as_num_vec(inp_om$g2); og3 <- oracle_as_num_vec(inp_om$g3)
+oy <- c(og1, og2, og3)
+ogrp <- factor(rep(c("g1", "g2", "g3"), c(length(og1), length(og2), length(og3))))
+ofit <- summary(stats::aov(oy ~ ogrp))[[1]]
+f_om <- ofit[1L, "F value"]; df1_om <- ofit[1L, "Df"]; df2_om <- ofit[2L, "Df"]
+ssb_om <- ofit[1L, "Sum Sq"]; ssw_om <- ofit[2L, "Sum Sq"]; msw_om <- ofit[2L, "Mean Sq"]
+n_om <- length(oy)
+omega2_obs <- (ssb_om - df1_om * msw_om) / (ssb_om + ssw_om + msw_om)
+ncp_f_lo <- stats::uniroot(function(ncp) suppressWarnings(stats::pf(f_om, df1_om, df2_om, ncp = ncp)) - 0.975, c(0, f_om * df1_om * 10 + 50), tol = 1e-13)$root
+ncp_f_hi <- stats::uniroot(function(ncp) suppressWarnings(stats::pf(f_om, df1_om, df2_om, ncp = ncp)) - 0.025, c(0, f_om * df1_om * 10 + 50), tol = 1e-13)$root
+om_ci_lo <- ncp_f_lo / (ncp_f_lo + n_om); om_ci_hi <- ncp_f_hi / (ncp_f_hi + n_om)
+cf_tg <- oracle_set_expected(cf_tg, "one_way_omega_squared_noncentral_f_ci", omega2_obs, "omega_squared")
+cf_tg <- oracle_set_expected(cf_tg, "one_way_omega_squared_noncentral_f_ci", om_ci_lo, "omega_sq_ci_lo")
+cf_tg <- oracle_set_expected(cf_tg, "one_way_omega_squared_noncentral_f_ci", om_ci_hi, "omega_sq_ci_hi")
+cf_tg <- oracle_set_expected(cf_tg, "one_way_omega_squared_noncentral_f_ci", sqrt(om_ci_lo / (1 - om_ci_lo)), "cohens_f_ci_lo")
+cf_tg <- oracle_set_expected(cf_tg, "one_way_omega_squared_noncentral_f_ci", sqrt(om_ci_hi / (1 - om_ci_hi)), "cohens_f_ci_hi")
+
+# Factorial 2x2 ANOVA partial eta^2 noncentral-F CI (Steiger 2004, eq. 16)
+inp_fa <- oracle_get_inputs(cf_tg, "factorial_partial_eta_squared_noncentral_f_ci")
+fa_y <- c(oracle_as_num_vec(inp_fa$a1_b1), oracle_as_num_vec(inp_fa$a1_b2), oracle_as_num_vec(inp_fa$a2_b1), oracle_as_num_vec(inp_fa$a2_b2))
+fa_a <- factor(rep(c("A1", "A2"), each = 6L))
+fa_b <- factor(rep(rep(c("B1", "B2"), each = 3L), 2L))
+fa_tab <- summary(stats::aov(fa_y ~ fa_a * fa_b))[[1]]
+f_fa <- fa_tab[1L, "F value"]; df1_fa <- fa_tab[1L, "Df"]; df2_fa <- fa_tab[4L, "Df"]
+ssa_fa <- fa_tab[1L, "Sum Sq"]; sse_fa <- fa_tab[4L, "Sum Sq"]
+n_fa <- length(fa_y)
+peta2_a <- ssa_fa / (ssa_fa + sse_fa)
+ncp_fa_lo <- stats::uniroot(function(ncp) suppressWarnings(stats::pf(f_fa, df1_fa, df2_fa, ncp = ncp)) - 0.975, c(0, f_fa * df1_fa * 10 + 100), tol = 1e-13)$root
+ncp_fa_hi <- stats::uniroot(function(ncp) suppressWarnings(stats::pf(f_fa, df1_fa, df2_fa, ncp = ncp)) - 0.025, c(0, f_fa * df1_fa * 10 + 100), tol = 1e-13)$root
+cf_tg <- oracle_set_expected(cf_tg, "factorial_partial_eta_squared_noncentral_f_ci", peta2_a, "peta2_a")
+cf_tg <- oracle_set_expected(cf_tg, "factorial_partial_eta_squared_noncentral_f_ci", ncp_fa_lo / (ncp_fa_lo + n_fa), "peta2_a_ci_lo")
+cf_tg <- oracle_set_expected(cf_tg, "factorial_partial_eta_squared_noncentral_f_ci", ncp_fa_hi / (ncp_fa_hi + n_fa), "peta2_a_ci_hi")
+
+# Cliff's delta asymmetric CI with ties (Cliff 1996, eq. 5.5-5.7)
+inp_cd <- oracle_get_inputs(cf_tg, "cliffs_delta_asymmetric_ci_with_ties")
+ca <- oracle_as_num_vec(inp_cd$a); cb <- oracle_as_num_vec(inp_cd$b)
+dom_m <- outer(ca, cb, function(x, y) sign(x - y))
+cd_obs <- mean(dom_m)
+di_cd <- rowMeans(dom_m); dj_cd <- colMeans(dom_m)
+na_cd <- length(ca); nb_cd <- length(cb)
+var_cd <- (nb_cd^2 * sum((di_cd - cd_obs)^2) + na_cd^2 * sum((dj_cd - cd_obs)^2) - sum((dom_m - cd_obs)^2)) / (na_cd * nb_cd * (na_cd - 1) * (nb_cd - 1))
+z_cd <- stats::qnorm(0.975)
+cd_den <- 1 - cd_obs^2 + z_cd^2 * var_cd
+cd_half <- z_cd * sqrt(var_cd) * sqrt((1 - cd_obs^2)^2 + z_cd^2 * var_cd)
+cf_tg <- oracle_set_expected(cf_tg, "cliffs_delta_asymmetric_ci_with_ties", cd_obs, "cliffs_delta")
+cf_tg <- oracle_set_expected(cf_tg, "cliffs_delta_asymmetric_ci_with_ties", (cd_obs - cd_obs^3 - cd_half) / cd_den, "ci_lo")
+cf_tg <- oracle_set_expected(cf_tg, "cliffs_delta_asymmetric_ci_with_ties", (cd_obs - cd_obs^3 + cd_half) / cd_den, "ci_hi")
+
 cf_tg$versions <- NULL
 cf_tg <- oracle_record_versions(cf_tg, packages = c("stats"))
 oracle_save_case_file(p_tg, cf_tg)

@@ -1357,7 +1357,7 @@ pub fn run_simple_logistic_analysis(sheet: &DataSheet, spec: &AnalysisSpec, sl_s
         } else {
             out.checklist.push(checklist_item(
                 format!("Simple logistic convergence ({})", ds.title),
-                ChecklistStatus::Pass,
+                ChecklistStatus::Info,
                 Some(format!("G^2 = {:.3}, P = {:.4}", res.lr_chi2, res.lr_p)),
                 res.separation.explanation(),
             ));

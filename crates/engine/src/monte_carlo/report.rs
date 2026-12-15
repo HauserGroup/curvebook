@@ -214,7 +214,7 @@ pub(super) fn build_monte_carlo_result_sheet(input: MonteCarloSummaryInput<'_>) 
         };
         result.checklist.push(ChecklistItem {
             assumption: String::from("Flagged-fit exclusion policy"),
-            status: if counts.excluded_flagged == 0 { ChecklistStatus::Pass } else { ChecklistStatus::Warn },
+            status: if counts.excluded_flagged == 0 { ChecklistStatus::Info } else { ChecklistStatus::Warn },
             diagnostic_metric: Some(format!("excluded = {} / {}", counts.excluded_flagged, counts.requested)),
             explanation: exclusion_note,
             remediation: None,

@@ -6,6 +6,7 @@ mod common;
 
 mod anova;
 mod anova_reml;
+mod assumptions_and_small_n;
 mod cld_published_oracles;
 mod contingency_and_categorical;
 mod contracts_and_guards;
@@ -17,7 +18,9 @@ mod d1_poisson_cox_result_sheets;
 mod d1_r18_6_simple_logistic;
 mod d1_reference_oracles;
 mod descriptive_and_outliers;
+mod effect_size_cis;
 mod engine_smoke;
+mod exact_min_p;
 mod frequency_distribution;
 mod glm_cox_r23_5_oracles;
 mod lognormal_anova_kmeans_oracles;

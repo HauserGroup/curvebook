@@ -2316,6 +2316,7 @@ mod portfolio_gallery {
         let mut res_doc = session.document().clone();
         if let Some(rs) = res_doc.result_sheet_mut(&SheetId::new("res-ok")) {
             rs.color_tag = Some(Rgba8::rgb(217, 119, 6));
+            rs.checklist.push(curvebook_doc::checklist_item("Normality", curvebook_doc::ChecklistStatus::Warn, None, "Gallery Warn fixture."));
         }
         res_doc.select_in_navigator(&SheetId::new("ds-live")).map_err(|e| e.to_string())?;
         let mut app = ShellFixture::from_doc(res_doc).into_app();

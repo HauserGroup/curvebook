@@ -24,9 +24,10 @@ use curvebook_math::{ConfidenceLevel, normalize_zero};
 
 use crate::bootstrap::{bootstrap_one_sample_harrell_davis_quantiles_sorted, bootstrap_one_sample_median, validate_bootstrap_spec};
 use crate::common::{
-    TabBuilder, append_ignored_text_checklist_and_footnote, checklist_item, count_cell, enforce_summary_mode_matrix, init_result_sheet,
-    is_ignored_non_numeric_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha, push_opt_scalar, push_scalar, quartiles_hinge,
-    sanitize_result_sheet_floats, sorted_finite, text_cell, try_resolve_selected_indices, unpaired_observation_accounting, validate_finite_slice,
+    TabBuilder, append_ignored_text_checklist_and_footnote, append_small_sample_note, append_uncheckable_assumptions, checklist_item, count_cell,
+    enforce_summary_mode_matrix, init_result_sheet, is_ignored_non_numeric_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha,
+    push_opt_scalar, push_scalar, quartiles_hinge, sanitize_result_sheet_floats, sorted_finite, text_cell, try_resolve_selected_indices,
+    unpaired_observation_accounting, validate_finite_slice,
 };
 use crate::error::StatsError;
 
@@ -641,21 +642,17 @@ pub fn run_descriptive_analysis(sheet: &DataSheet, spec: &AnalysisSpec, desc: &D
         append_row_descriptive_stats(&mut res, sheet, &spec.selected_data_sets, desc.aggregation)?;
     }
 
-    if summaries.iter().all(|s| s.n < 3) {
-        res.checklist.push(checklist_item(
-            "Sample size adequacy",
-            ChecklistStatus::Warn,
-            Some(format!("min n = {}", summaries.iter().map(|s| s.n).min().unwrap_or(0))),
-            "Columns with fewer than 3 values cannot support exact median CIs or normality tests.",
-        ));
-    } else {
+    let col_ns: Vec<usize> = summaries.iter().map(|s| s.n).collect();
+    append_small_sample_note(&mut res.checklist, &col_ns, "per column");
+    if summaries.iter().all(|s| s.n >= 3) {
         res.checklist.push(checklist_item(
             "Descriptive summary completed",
-            ChecklistStatus::Pass,
+            ChecklistStatus::Info,
             Some(format!("{} column(s)", summaries.len())),
             "Compensated moments, quantiles, and exact binomial median confidence intervals computed.",
         ));
     }
+    append_uncheckable_assumptions(&mut res.checklist, None);
 
     finalize(res, raw_series.iter().map(|s| s.values.len()).sum())
 }
@@ -1640,7 +1637,7 @@ pub fn run_outlier_analysis(sheet: &DataSheet, spec: &AnalysisSpec, outlier_spec
     res.tabs.push(tab.build());
     res.checklist.push(checklist_item(
         "Outlier scan",
-        if total_flagged > 0 { ChecklistStatus::Info } else { ChecklistStatus::Pass },
+        ChecklistStatus::Info,
         Some(format!("{total_flagged} flagged")),
         if total_flagged > 0 {
             "Observations exceeded the configured outlier threshold and are listed in the Identified Outliers tab; experimental provenance determines data validity."

@@ -434,3 +434,145 @@ fn recalculate_scoped_marks_direct_and_chained_imported_snapshots_stale_without_
     assert_eq!(rs(&session, "r-imp-chained").status, ResultStatus::ImportedStale);
     assert_eq!(rs(&session, "r-imp-other").status, ResultStatus::Imported);
 }
+
+#[test]
+fn legacy_pass_checklist_roundtrips_and_renders_as_info_in_methods_report() {
+    use curvebook_doc::{
+        AnalysisSpec, ChecklistItem, ChecklistStatus, FactorialAnovaSpec, ProjectDocument, RemlZeroVariancePolicy, RepeatedMeasuresDesign,
+        ResidualCovariance, ResultSheet, TwoGroupMethod, TwoGroupSpec,
+    };
+    use curvebook_engine::methods_report::{ReportFormat, ReportScope, generate_methods_report_with_scope};
+
+    let mut doc = ProjectDocument::new("LegacyPassChecklist").unwrap();
+    doc.add_data_sheet(col_sheet("col-1", "Groups", &[("A", &[10.1, 10.4, 9.8, 10.2, 9.9, 10.3]), ("B", &[12.0, 12.4, 11.8, 12.1, 11.9, 12.3])]))
+        .unwrap();
+
+    // 1. Reopened legacy ResultSheet retains saved `ChecklistStatus::Pass` across serde roundtrip,
+    //    and renders cleanly as `[INFO]` (never `[PASS]`) in FullReport outputs.
+    let legacy_spec = AnalysisSpec::new(
+        "res-legacy",
+        "col-1",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WelchT, ..Default::default() }),
+    )
+    .unwrap();
+    let mut legacy_res = ResultSheet::new(legacy_spec).unwrap();
+    legacy_res.status = ResultStatus::UpToDate;
+    legacy_res.checklist.push(ChecklistItem {
+        assumption: String::from("One-sample Gaussian assumption"),
+        status: ChecklistStatus::Pass,
+        diagnostic_metric: Some(String::from("n = 6")),
+        explanation: String::from("Saved by an earlier CurveBook release."),
+        remediation: None,
+    });
+    let roundtripped: ResultSheet = serde_json::from_str(&serde_json::to_string(&legacy_res).unwrap()).unwrap();
+    assert_eq!(roundtripped.checklist[0].status, ChecklistStatus::Pass, "reopened legacy sheet must preserve saved Pass status");
+    doc.add_result_sheet(roundtripped).unwrap();
+
+    for fmt in [ReportFormat::PlainText, ReportFormat::Markdown, ReportFormat::Latex] {
+        let full = generate_methods_report_with_scope(&doc, &SheetId::new("res-legacy"), fmt, ReportScope::FullReport).unwrap();
+        assert!(full.contains("[INFO]"), "{fmt:?} full report must render legacy Pass as [INFO]:\n{full}");
+        assert!(!full.contains("[PASS]"), "{fmt:?} full report must not emit [PASS]:\n{full}");
+    }
+
+    // 2. Interior REML convergence now emits `ChecklistStatus::Info` without triggering
+    //    the zero-boundary `DropZeroRandomTerm` fallback wording.
+    let reml_spec = FactorialAnovaSpec {
+        repeated_measures: RepeatedMeasuresDesign::RowFactorMatched,
+        mixed_effects_reml: true,
+        residual_covariance: ResidualCovariance::CompoundSymmetry,
+        reml_zero_variance_policy: RemlZeroVariancePolicy::DropZeroRandomTerm,
+        ..Default::default()
+    };
+    let mut reml_res = ResultSheet::new(AnalysisSpec::new("res-reml-info", "col-1", AnalysisKind::FactorialAnova(reml_spec)).unwrap()).unwrap();
+    reml_res.status = ResultStatus::UpToDate;
+    reml_res.checklist.push(ChecklistItem {
+        assumption: String::from("REML convergence and variance boundaries"),
+        status: ChecklistStatus::Info,
+        diagnostic_metric: Some(String::from("sigma^2_random = 1.250000, sigma^2_error = 0.400000")),
+        explanation: String::from("Random-intercept REML variance-component optimization converged to an interior stationary point."),
+        remediation: None,
+    });
+    doc.add_result_sheet(reml_res).unwrap();
+    let reml_rep =
+        generate_methods_report_with_scope(&doc, &SheetId::new("res-reml-info"), ReportFormat::PlainText, ReportScope::FullReport).unwrap();
+    assert!(!reml_rep.contains("were dropped"), "interior REML Info checklist must not falsely report DropZeroRandomTerm:\n{reml_rep}");
+}
+
+#[test]
+fn uncheckable_assumptions_and_small_sample_note_surface_in_methods_report() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, MultiplicitySpec, ProjectDocument, ResultSheet, SheetId,
+        SurvivalAnalysisSpec, SurvivalTable, TableArchetype, TwoGroupMethod, TwoGroupSpec,
+    };
+    use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
+
+    let mut doc = ProjectDocument::new("R33.4 Report").unwrap();
+
+    // 1. Small-sample (n = 4) Welch t-test -> emits both Uncheckable assumptions and Small-sample note (n <= 5).
+    let mut col4 = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).unwrap();
+    col4.data_sets[0].title = String::from("Ctrl");
+    col4.data_sets[1].title = String::from("Drug");
+    for (r, (&a, &b)) in [10.0, 12.0, 14.0, 16.0].iter().zip([15.0, 18.0, 20.0, 22.0].iter()).enumerate() {
+        col4.data_sets[0].cells[r][0] = Cell::number(a);
+        col4.data_sets[1].cells[r][0] = Cell::number(b);
+    }
+    doc.add_data_sheet(DataSheet::new("d-small", "Small", TableArchetype::Column(col4)).unwrap()).unwrap();
+    let spec_small = AnalysisSpec::new(
+        SheetId::new("r-small"),
+        SheetId::new("d-small"),
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WelchT, ..Default::default() }),
+    )
+    .unwrap();
+    doc.add_result_sheet(ResultSheet::new(spec_small).unwrap()).unwrap();
+
+    // 2. Survival (Kaplan-Meier, n = 6 per arm) -> emits Uncheckable assumptions with follow-up extent + non-informative censoring, no small-n note.
+    let mut st = SurvivalTable::new(2, 12).unwrap();
+    st.cohorts[0].title = String::from("Ctrl");
+    st.cohorts[1].title = String::from("Drug");
+    for (i, t) in [2.0, 4.0, 6.0, 8.0, 10.0, 12.0].iter().enumerate() {
+        st.times[i] = Cell::number(*t);
+        st.cohorts[0].cells[i][0] = Cell::number(1.0);
+        st.times[6 + i] = Cell::number(*t + 3.0);
+        st.cohorts[1].cells[6 + i][0] = Cell::number(0.0);
+    }
+    doc.add_data_sheet(DataSheet::new("d-km", "KM", TableArchetype::Survival(st)).unwrap()).unwrap();
+    let spec_km = AnalysisSpec::new(
+        SheetId::new("r-km"),
+        SheetId::new("d-km"),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: false,
+            multiplicity: MultiplicitySpec::default(),
+            mv_time_column: None,
+            mv_status_column: None,
+            mv_group_column: None,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+            ratio_median_ci: false,
+            mv_status_columns: Vec::new(),
+            mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
+        }),
+    )
+    .unwrap();
+    doc.add_result_sheet(ResultSheet::new(spec_km).unwrap()).unwrap();
+
+    let mut session = Session::from_document(doc);
+    session.recalculate_all().unwrap();
+
+    let report_small = generate_methods_report(session.document(), &SheetId::new("r-small"), ReportFormat::PlainText).unwrap();
+    assert!(report_small.contains("[INFO] Uncheckable assumptions"), "missing uncheckable assumptions in report:\n{report_small}");
+    assert!(report_small.contains("independence of experimental units"), "missing independence clause:\n{report_small}");
+    assert!(report_small.contains("[INFO] Small-sample note (n <= 5)"), "missing small-sample note in report:\n{report_small}");
+    assert!(report_small.contains("overstate true effects"), "missing overstatement clause:\n{report_small}");
+
+    let report_km = generate_methods_report(session.document(), &SheetId::new("r-km"), ReportFormat::PlainText).unwrap();
+    assert!(report_km.contains("[INFO] Uncheckable assumptions"), "missing KM uncheckable assumptions:\n{report_km}");
+    assert!(report_km.contains("median follow-up"), "missing follow-up extent in KM report:\n{report_km}");
+    assert!(report_km.contains("non-informative censoring"), "missing non-informative censoring in KM report:\n{report_km}");
+    assert!(!report_km.contains("Small-sample note (n <= 5)"), "n=6 KM cohorts must not emit small-sample note:\n{report_km}");
+}

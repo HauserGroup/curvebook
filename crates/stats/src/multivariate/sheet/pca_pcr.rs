@@ -89,7 +89,7 @@ pub(super) fn run_unsupervised_pca_branch(
     let mat = DenseMatrix::from_row_major(n, p, flat)?;
     let pca = super::super::pca::pca_analysis_cancellable(&mat, &labels, standardize, parallel_analysis_seed, cancelled)?;
     let retained = select_pca_retained_components(&pca, retention_rule)?;
-    append_pca_outputs(out, &pca, labels.clone(), retained, retention_rule);
+    append_pca_outputs(out, &pca, labels.clone(), retained, retention_rule, parallel_analysis_seed);
     let pc_labels_all: Vec<String> = (1..=pca.eigenvalues.len()).map(|i| format!("PC{i}")).collect();
     let score_rows_all: Vec<Vec<ResultCell>> = pca.scores.iter().map(|r| r.iter().map(|&v| num_cell(v)).collect()).collect();
     if emit_extra_matrices {
@@ -101,7 +101,14 @@ pub(super) fn run_unsupervised_pca_branch(
     Ok(())
 }
 
-fn append_pca_outputs(out: &mut ResultSheet, pca: &PcaResult, labels: Vec<String>, retained_pcs: usize, retention_rule: PcaRetentionRule) {
+fn append_pca_outputs(
+    out: &mut ResultSheet,
+    pca: &PcaResult,
+    labels: Vec<String>,
+    retained_pcs: usize,
+    retention_rule: PcaRetentionRule,
+    parallel_analysis_seed: Option<u64>,
+) {
     if let Some(ev1) = pca.eigenvalues.first() {
         push_scalar(out, "PC1 eigenvalue", None, *ev1);
     }
@@ -110,6 +117,11 @@ fn append_pca_outputs(out: &mut ResultSheet, pca: &PcaResult, labels: Vec<String
     }
     push_scalar(out, "Kaiser retained PCs", None, pca.kaiser_components as f64);
     push_scalar(out, "Retained PCs", None, retained_pcs as f64);
+    if let Some(seed) = parallel_analysis_seed
+        && seed <= curvebook_doc::BootstrapCiSpec::MAX_SEED
+    {
+        push_scalar(out, "ParallelAnalysisSeed", None, seed as f64);
+    }
 
     let mut headers = vec![String::from("Eigenvalue"), String::from("Variance %"), String::from("Cumulative %")];
     if pca.parallel_analysis_thresholds.is_some() {
@@ -139,7 +151,7 @@ fn append_pca_outputs(out: &mut ResultSheet, pca: &PcaResult, labels: Vec<String
     };
     out.checklist.push(checklist_item(
         "Component retention (Kaiser & Parallel Analysis)",
-        ChecklistStatus::Pass,
+        ChecklistStatus::Info,
         Some(format!(
             "Retained = {retained_pcs} PCs ({rule_desc}); Kaiser = {} PCs{}",
             pca.kaiser_components,
@@ -316,7 +328,7 @@ pub(super) fn run_pcr_branch(
     push_scalar(&mut out, "PCR Retained components", None, k_ret as f64);
     push_scalar(&mut out, "PCR Predictor count", None, p as f64);
     push_scalar(&mut out, "PCR Observation count", None, n as f64);
-    append_pca_outputs(&mut out, &pca, pred_labels.clone(), k_ret, retention_rule);
+    append_pca_outputs(&mut out, &pca, pred_labels.clone(), k_ret, retention_rule, parallel_analysis_seed);
     if emit_extra_matrices {
         append_pca_extra_matrix_tabs(&mut out, &x_mat, &pca, &pred_labels, &obs_labels)?;
     }
@@ -425,7 +437,7 @@ pub(super) fn run_pcr_branch(
     );
     out.checklist.push(checklist_item(
         "Supervised PCR outcome exclusion (target leakage guard)",
-        ChecklistStatus::Pass,
+        ChecklistStatus::Info,
         Some(format!("Outcome = `{outcome_label}` (col {outcome_col}), retained PCs = {k_ret}/{k_avail}")),
         "Outcome column was strictly excluded from PCA decomposition and regressed on retained orthogonal component scores.",
     ));

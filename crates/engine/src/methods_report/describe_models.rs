@@ -140,16 +140,23 @@ pub(super) fn describe_contingency(s: &ContingencySpec, spec: &AnalysisSpec, sou
             ));
         }
         ContingencyMethod::PearsonChiSquare { yates_continuity: true } => {
-            "Pearson's chi-square contingency test with Yates' continuity correction for 2x2 tables"
+            String::from("Pearson's chi-square contingency test with Yates' continuity correction for 2x2 tables")
         }
-        ContingencyMethod::PearsonChiSquare { yates_continuity: false } => "Pearson's chi-square contingency test",
-        ContingencyMethod::LikelihoodRatioG2 => "Likelihood-ratio G-squared contingency test",
-        ContingencyMethod::FisherExact => "Fisher's exact conditional hypergeometric test",
+        ContingencyMethod::PearsonChiSquare { yates_continuity: false } => String::from("Pearson's chi-square contingency test"),
+        ContingencyMethod::LikelihoodRatioG2 => String::from("Likelihood-ratio G-squared contingency test"),
+        ContingencyMethod::FisherExact => {
+            if let Some(curvebook_doc::RuntimePValueMethod::MonteCarloPermutation { evaluations, seed }) = res.runtime_p_value_method() {
+                let seed_clause = seed.map_or_else(String::new, |val| format!(", seed = {val}"));
+                format!("Fisher's exact test evaluated by deterministic Monte Carlo permutation ({evaluations} draws{seed_clause})")
+            } else {
+                String::from("Fisher's exact conditional hypergeometric test")
+            }
+        }
         ContingencyMethod::BarnardExact => {
-            "Barnard's unconditional exact score test maximizing nuisance probability across pi in [0, 1] without fixing both margins"
+            String::from("Barnard's unconditional exact score test maximizing nuisance probability across pi in [0, 1] without fixing both margins")
         }
-        ContingencyMethod::CochranArmitageTrend => "Cochran-Armitage chi-square test for ordered trend across columns",
-        ContingencyMethod::McNemarPaired => "McNemar's test for paired discordant binary proportions",
+        ContingencyMethod::CochranArmitageTrend => String::from("Cochran-Armitage chi-square test for ordered trend across columns"),
+        ContingencyMethod::McNemarPaired => String::from("McNemar's test for paired discordant binary proportions"),
     };
 
     let mut runs = vec![plain(format!("Categorical counts were evaluated using {test_desc}."))];
@@ -547,6 +554,13 @@ pub(super) fn describe_multivariate(s: &MultivariateSpec, res: &ResultSheet, sou
                 }
                 PcaRetentionRule::SelectAll => String::from(" All non-trivial principal components were retained."),
             };
+            let pa_extra = if !matches!(retention_rule, PcaRetentionRule::KaiserOrParallel)
+                && let Some(seed) = parallel_analysis_seed
+            {
+                format!(" Horn's parallel analysis 95th-percentile reference thresholds were additionally evaluated (RNG seed {seed}).")
+            } else {
+                String::new()
+            };
             let extra_note = if *emit_extra_matrices {
                 " Extended diagnostic matrices (standardized data, covariance/correlation, squared cosines, and variable contributions) were emitted."
             } else {
@@ -560,14 +574,14 @@ pub(super) fn describe_multivariate(s: &MultivariateSpec, res: &ResultSheet, sou
                     )),
                     code(&outcome_name),
                     plain(format!(
-                        " (column {outcome_col}) to prevent target leakage.{pa_note}{extra_note} Retained orthogonal component scores were then regressed on "
+                        " (column {outcome_col}) to prevent target leakage.{pa_note}{pa_extra}{extra_note} Retained orthogonal component scores were then regressed on "
                     )),
                     code(outcome_name),
                     plain(" by ordinary least squares and back-transformed onto the original predictor scale."),
                 ]
             } else {
                 vec![plain(format!(
-                    "Principal component analysis (PCA) decomposed the {matrix_kind} across complete multivariate rows.{pa_note}{extra_note}"
+                    "Principal component analysis (PCA) decomposed the {matrix_kind} across complete multivariate rows.{pa_note}{pa_extra}{extra_note}"
                 ))]
             };
             vec![ReportBlock::Paragraph(prose)]
@@ -622,13 +636,23 @@ pub(super) fn describe_multivariate(s: &MultivariateSpec, res: &ResultSheet, sou
                     KMeansAlgorithm::MacQueen => " using the MacQueen (1967) incremental update algorithm",
                 }
             };
+            let kmeans_seed = if res.is_computed_up_to_date() {
+                res.scalars.iter().find(|sc| sc.key == "KMeansSeed").map_or(curvebook_stats::multivariate::KMEANS_DEFAULT_SEED, |sc| sc.value as u64)
+            } else {
+                curvebook_stats::multivariate::KMEANS_DEFAULT_SEED
+            };
             let mode = match k_means_k {
-                Some(k) => format!("with k-means++ partitioning{algo_note} into k = {k} clusters alongside {sweep_desc}"),
-                None => format!("with k-means++ partitioning{algo_note} selecting the cluster count maximizing mean silhouette across {sweep_desc}"),
+                Some(k) => format!("with k-means++ partitioning{algo_note} (RNG seed = {kmeans_seed}) into k = {k} clusters alongside {sweep_desc}"),
+                None => format!(
+                    "with k-means++ partitioning{algo_note} (RNG seed = {kmeans_seed}) selecting the cluster count maximizing mean silhouette across {sweep_desc}"
+                ),
             };
             let mut extra = String::new();
             if *consensus_optimal_k {
-                extra.push_str(" Optimal cluster count was additionally evaluated by the 17-index consensus suite (including the Tibshirani et al. 2001 Gap statistic).");
+                let _ = write!(
+                    extra,
+                    " Optimal cluster count was additionally evaluated by the 17-index consensus suite (including the Tibshirani et al. 2001 Gap statistic, RNG seed = {kmeans_seed})."
+                );
             }
             match cluster_direction {
                 ClusterDirection::Rows => {}
