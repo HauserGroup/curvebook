@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Complete matrix of statistical analyses, nonlinear regression models (4PL, 5PL, EC50, kinetics), publication graphs, file formats (.pzfx, .prism, .xlsx, CSV), platforms, and offline privacy features in CurveBook.">
+  <meta name="description" content="Overview of statistical analyses, nonlinear regression models (4PL, 5PL, EC50, kinetics), and publication graphs in CurveBook, linking to the full analyses and curve-fitting manual.">
   <meta name="referrer" content="no-referrer">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action https://search.curvebook.org; connect-src 'none'">
   <meta name="color-scheme" content="light">
@@ -12,7 +12,7 @@
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="CurveBook">
   <meta property="og:title" content="Statistical methods and feature matrix — CurveBook">
-  <meta property="og:description" content="Complete matrix of statistical analyses, nonlinear regression models (4PL, 5PL, EC50, kinetics), publication graphs, file formats (.pzfx, .prism, .xlsx, CSV), platforms, and offline privacy features in CurveBook.">
+  <meta property="og:description" content="Overview of statistical analyses, nonlinear regression models (4PL, 5PL, EC50, kinetics), and publication graphs in CurveBook, linking to the full analyses and curve-fitting manual.">
   <meta property="og:url" content="https://curvebook.org/statistical-methods.html">
   <meta property="og:image" content="https://curvebook.org/images/workspace-layout-dark.png">
   <meta property="og:image:alt" content="CurveBook dark-theme Page Layout Composer showing a two-panel publication figure with a 4PL dose-response curve, potency bar chart with significance brackets, embedded summary table, and millimeter rulers.">
@@ -58,15 +58,14 @@
         </nav>
 
         <section id="summary" aria-labelledby="page-title" tabindex="-1">
-          <h1 id="page-title">Statistical methods and feature matrix</h1>
-          <p class="lead"><strong>CurveBook</strong> combines structured scientific data tables, peer-reviewed biostatistics, nonlinear curve fitting, publication figure layouts, and reproducible CLI/MCP automation in one native desktop application for macOS, Windows, and Linux. Everything runs locally with zero telemetry.</p>
+          <h1 id="page-title">Statistical methods and feature overview</h1>
+          <p class="lead"><strong>CurveBook</strong> combines structured scientific data tables, peer-reviewed biostatistics, nonlinear curve fitting, and publication figure layouts in one offline desktop application. Use this page as a high-level index, and open the <a href="manual/latest/analyses.html">analyses reference</a> for exact options, assumptions, and formulas.</p>
           <nav class="toc" aria-label="On this page">
             <p class="toc-title">On this page</p>
             <ul>
               <li><a href="#statistics">Statistical analyses</a></li>
               <li><a href="#curve-fitting">Nonlinear regression and curve fitting</a></li>
-              <li><a href="#graphs-layouts">Publication graphs and page layouts</a></li>
-              <li><a href="#formats-platforms">File formats, platforms, and privacy</a></li>
+              <li><a href="#graphs-layouts">Publication graphs, tables, and automation</a></li>
             </ul>
           </nav>
         </section>
@@ -75,7 +74,7 @@
 
         <section id="statistics" aria-labelledby="statistics-title" tabindex="-1">
           <h2 id="statistics-title">Statistical analyses</h2>
-          <p>All analyses recompute automatically when upstream cells or exclusions change. See the <a href="manual/latest/analyses.html">analyses reference</a> and <a href="verification.html">verification overview</a> for formulas and oracle tests.</p>
+          <p>All analyses recompute automatically when upstream cells or exclusions change. See the <a href="manual/latest/analyses.html">analyses reference</a> for complete method documentation and the <a href="verification.html">verification overview</a> for NIST StRD, R, and Python oracle checks.</p>
           <div class="table-wrap">
             <table>
               <thead>
@@ -88,32 +87,32 @@
               <tbody>
                 <tr>
                   <td><strong>Descriptive &amp; diagnostics</strong></td>
-                  <td>Summary statistics, confidence intervals, geometric mean, normality and lognormality tests (Shapiro–Wilk, D'Agostino–Pearson, Anderson–Darling, Kolmogorov–Smirnov), Grubbs and ROUT outlier detection</td>
+                  <td>Summary statistics, confidence intervals, bootstrap CIs (percentile and BCa), geometric mean, frequency distributions, normality and lognormality tests (Shapiro–Wilk, D'Agostino–Pearson, Anderson–Darling, Kolmogorov–Smirnov), Grubbs and ROUT outlier detection, row statistics, and fraction of total</td>
                   <td><a href="manual/latest/analyses.html">Analyses reference</a></td>
                 </tr>
                 <tr>
-                  <td><strong>Two-group comparisons</strong></td>
-                  <td>Unpaired, paired, Welch, ratio-paired, and lognormal <em>t</em>-tests; Mann–Whitney, Wilcoxon matched-pairs, and Kolmogorov–Smirnov tests; nested <em>t</em>-test for pseudoreplication</td>
+                  <td><strong>Two-group &amp; equivalence</strong></td>
+                  <td>Unpaired, paired, Welch, ratio-paired, and lognormal <em>t</em>-tests; Mann–Whitney, Brunner–Munzel, Wilcoxon matched-pairs, and Kolmogorov–Smirnov tests; nested <em>t</em>-test; equivalence testing (TOST); JZS Bayes factors for <em>t</em>-tests</td>
                   <td><a href="manual/latest/workflows/two-group-comparisons.html">Two-group workflow</a></td>
                 </tr>
                 <tr>
-                  <td><strong>ANOVA &amp; mixed models</strong></td>
-                  <td>One-way, two-way, three-way, multifactor, and nested ANOVA; Brown–Forsythe and Welch ANOVA; Kruskal–Wallis and Friedman tests; repeated-measures ANOVA with Geisser–Greenhouse and Huynh–Feldt corrections; REML mixed-effects models for missing values</td>
+                  <td><strong>ANOVA, ANCOVA &amp; mixed models</strong></td>
+                  <td>One-way, two-way, three-way, multifactor, and nested ANOVA; <em>k</em>-group ANCOVA; one-way MANOVA; Brown–Forsythe and Welch ANOVA; Kruskal–Wallis and Friedman tests; repeated-measures ANOVA (Geisser–Greenhouse and Huynh–Feldt); REML mixed-effects models (Kenward–Roger and Satterthwaite <em>df</em>)</td>
                   <td><a href="manual/latest/workflows/one-way-anova-tukey-export.html">One-way</a> · <a href="manual/latest/workflows/two-way-anova-interaction.html">Two-way</a></td>
                 </tr>
                 <tr>
                   <td><strong>Multiple comparisons</strong></td>
-                  <td>Tukey, Dunnett, Bonferroni, Šídák, Holm–Šídák, Dunn, Fisher LSD, Benjamini–Hochberg, Benjamini–Krieger–Yekutieli, Hochberg, and Hommel adjustments with multiplicity-adjusted <em>p</em>-values and CIs</td>
+                  <td>Tukey, Dunnett, Bonferroni, Šídák, Holm–Šídák, Holm–Bonferroni, Dunn, Fisher LSD, Duncan, Scheffé, Benjamini–Hochberg, Benjamini–Krieger–Yekutieli, Hochberg, and Hommel adjustments with multiplicity-adjusted <em>p</em>-values, CIs, and compact letter displays</td>
                   <td><a href="manual/latest/analyses.html">Analyses reference</a></td>
                 </tr>
                 <tr>
                   <td><strong>Survival &amp; contingency</strong></td>
-                  <td>Kaplan–Meier survival curves, log-rank (Mantel–Cox), Gehan–Breslow–Wilcoxon, log-rank test for trend, Cox proportional hazards; Fisher exact, Barnard exact, chi-square, McNemar, and binomial tests</td>
+                  <td>Kaplan–Meier survival curves with restricted mean survival time (RMST), log-rank (Mantel–Cox), Gehan–Breslow–Wilcoxon, log-rank test for trend, Cox proportional hazards, and competing-risks Aalen–Johansen CIF with Gray's test; Fisher exact, Barnard exact, chi-square, McNemar, stratified Cochran–Mantel–Haenszel, and binomial tests</td>
                   <td><a href="manual/latest/workflows/kaplan-meier-survival-log-rank.html">Survival</a> · <a href="manual/latest/workflows/contingency-and-roc-curve.html">Contingency</a></td>
                 </tr>
                 <tr>
                   <td><strong>Regression, ROC &amp; multivariate</strong></td>
-                  <td>Simple and multiple linear regression, Deming regression, multiple logistic and Poisson GLMs, ROC curves and AUC with Wilson/DeLong CIs, Pearson and Spearman correlation, Bland–Altman, PCA, and K-means clustering</td>
+                  <td>Simple and multiple linear regression, Deming and Passing–Bablok regression, multiple logistic, Poisson, and Negative Binomial (NB2) GLMs; ROC curves with Wilson, DeLong, and Newcombe score intervals; Pearson, Spearman, and Kendall <em>τ</em><sub>b</sub> correlation; Bland–Altman; PCA and PCR; hierarchical and K-means clustering; MICE multiple imputation; Power &amp; Sample Size</td>
                   <td><a href="manual/latest/workflows/linear-regression-equation.html">Linear regression</a></td>
                 </tr>
               </tbody>
@@ -163,47 +162,14 @@
           <h2 id="graphs-layouts-title">Publication graphs, tables, and automation</h2>
           <ul>
             <li><strong>Structured data tables:</strong> XY, Column, Grouped, Contingency, Survival, Parts of Whole, Multiple Variables, and Nested tables with replicate subcolumns, non-destructive exclusions, calculated variables (<code>=</code>), microplate reshaping, and tidy long-to-wide transforms (<a href="manual/latest/tables.html">tables reference</a>).</li>
-            <li><strong>Publication graph families:</strong> XY scatter/line with error bars and ribbons, bar/dot/box/violin plots, grouped comparisons, Kaplan–Meier survival plots with number-at-risk tables, heatmaps, histograms, and ROC curves with broken/log axes, live significance brackets, and colorblind-safe palettes (<a href="manual/latest/graphs.html">graphs reference</a>).</li>
-            <li><strong>Page Layout Composer:</strong> Arrange multi-panel figures at exact journal column widths in millimeters with aligned plot frames, embedded summary tables, vector SVG, PDF, and EMF export, high-DPI PNG and TIFF, and native <code>.pptx</code> slide decks and <code>.docx</code> reports (<a href="manual/latest/workflows/make-a-publication-figure.html">publication figure workflow</a>).</li>
+            <li><strong>Publication graph families:</strong> XY scatter/line with error bars and ribbons, bar/dot/box/violin plots, Gardner–Altman and Cumming bootstrap estimation plots, omics-scale volcano plots, grouped comparisons, Kaplan–Meier survival plots with number-at-risk tables, heatmaps, histograms, PCA biplots, dendrograms, and ROC curves with broken/log axes, live significance brackets, and colorblind-safe palettes (<a href="manual/latest/graphs.html">graphs reference</a>).</li>
+            <li><strong>Page Layout Composer:</strong> Arrange multi-panel figures at exact journal column widths in millimeters with aligned plot frames, embedded summary tables, vector SVG, PDF, and EMF export, high-DPI PNG, TIFF, and JPEG, and native <code>.pptx</code> slide decks and <code>.docx</code> reports (<a href="manual/latest/workflows/make-a-publication-figure.html">publication figure workflow</a>).</li>
             <li><strong>Reproducible automation:</strong> Run headless batch workflows with <code>curvebook-cli</code> or connect local AI assistants via the built-in MCP server (<a href="manual/latest/automation/cli.html">CLI reference</a>, <a href="manual/latest/mcp-for-beginners.html">MCP guide</a>).</li>
           </ul>
-        </section>
-
-        <hr>
-
-        <section id="formats-platforms" aria-labelledby="formats-platforms-title" tabindex="-1">
-          <h2 id="formats-platforms-title">File formats, platforms, and offline privacy</h2>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">Area</th>
-                  <th scope="col">CurveBook support</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td><strong>Operating systems</strong></td>
-                  <td>Native desktop + CLI + MCP on macOS (Apple Silicon and Intel), Windows (x86_64 and ARM64), and <a href="linux.html">Linux</a> (x86_64 and ARM64 <code>.tar.gz</code>, Wayland and X11); headless CLI on FreeBSD</td>
-                </tr>
-                <tr>
-                  <td><strong>Project &amp; lab formats</strong></td>
-                  <td>Lossless <code>.curvebook</code> archives, Git-friendly <code>.curvebook.d/</code> folders, <code>.cbtemplate</code> templates, Excel <code>.xlsx</code>, CSV/TSV, and offline <a href="open-pzfx-files.html"><code>.pzfx</code> and <code>.prism</code> file</a> import and export</td>
-                </tr>
-                <tr>
-                  <td><strong>Privacy &amp; compliance</strong></td>
-                  <td>100% offline execution, zero telemetry, no user accounts, no cloud upload, and no auto-updater — suitable for GDPR-regulated and clinical research environments (<a href="privacy.html">Privacy Policy</a>)</td>
-                </tr>
-                <tr>
-                  <td><strong>Licence &amp; verification</strong></td>
-                  <td>Free and open source under <code>MIT OR Apache-2.0</code>; <a href="verification.html">validated against NIST StRD and independent R oracles</a></td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+          <p>For supported platforms, file formats, and offline privacy details, see <a href="compare.html">Compare</a>, <a href="faq.html">FAQ</a>, and the <a href="privacy.html">Privacy Policy</a>.</p>
           <div class="action-row">
             <a class="button primary" href="./#downloads">Download CurveBook <span aria-hidden="true">→</span></a>
-            <a class="button secondary" href="tutorials.html">Explore built-in tutorials <span aria-hidden="true">→</span></a>
+            <a class="button secondary" href="manual/latest/analyses.html">Full analyses reference <span aria-hidden="true">→</span></a>
           </div>
         </section>
       </div>

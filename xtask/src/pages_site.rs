@@ -43,7 +43,7 @@ pub const LANDING_PAGE_SPECS: &[LandingPageSpec] = &[
     landing(
         "tutorials.html",
         "Tutorials and example datasets",
-        "Ten step-by-step scientific workflows paired with built-in Welcome screen example projects and starter datasets.",
+        "Step-by-step scientific workflows paired with built-in Welcome screen example projects and starter datasets.",
     ),
     landing(
         "statistical-methods.html",

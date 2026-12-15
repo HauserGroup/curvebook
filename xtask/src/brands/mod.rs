@@ -220,15 +220,8 @@ pub(crate) fn is_crates_or_apps_path(path: &str) -> bool {
 }
 pub(crate) fn is_legal_policy_doc_path(path: &str) -> bool {
     let t = norm_rel(path);
-    matches!(
-        t.as_str(),
-        "AGENTS.md"
-            | "docs/clean-room.md"
-            | "docs/ROADMAP.md"
-            | "docs/implementation/gui-layout-spec.md"
-            | "plan/curvebook-rename.md"
-            | "contribute/agents.html"
-    ) || t.ends_with("/contribute/agents.html")
+    matches!(t.as_str(), "AGENTS.md" | "docs/clean-room.md" | "docs/ROADMAP.md" | "docs/implementation/gui-layout-spec.md" | "contribute/agents.html")
+        || t.ends_with("/contribute/agents.html")
 }
 fn matches_root_or_packaged(path: &str, allow_packaged: bool, names: &[&str]) -> bool {
     let t = norm_rel(path);

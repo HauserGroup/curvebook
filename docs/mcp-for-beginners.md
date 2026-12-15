@@ -2,11 +2,18 @@
 
 <!-- Audience: Tier 1 Scientist Guide (how-to) — keep sentences short and plain; put full MCP tool schemas, flags, and protocol details in docs/reference/automation/mcp.md. -->
 
-Connect CurveBook to your AI assistant to run analyses, fit curves, and make graphs in plain English. CurveBook runs offline on your computer and saves standard `.curvebook` files you can open in the [desktop app](reference/desktop-gui.md).
+Connect CurveBook to your AI assistant to run analyses, fit curves, and make graphs in plain English. CurveBook has no built-in AI and never sends your data to an AI service. You bring your own assistant; CurveBook gives it local tools and saves standard `.curvebook` files you can open in the [desktop app](reference/desktop-gui.md).
 
 ---
 
-## The Easy Way
+## Two ways to work {#two-ways-to-work}
+
+- **In the background (default):** Your assistant reads and writes files in your data folder without opening the CurveBook window. This is the quickest setup for batch exports, follow-up fits, and everyday chat workflows.
+- **With the app open:** Attach your assistant to a running CurveBook window to watch tables, analyses, and graphs update live on screen. See [Attachment modes](reference/automation/mcp.md#attachment-modes-and-filesystem-policy) in the MCP server reference for how to connect to a live window.
+
+---
+
+## The easy way
 
 ### One-click install in Claude Desktop (`.mcpb`)
 
@@ -18,7 +25,7 @@ Download the `.mcpb` bundle for your computer from the [CurveBook Releases](http
 
 ### Other MCP apps
 
-First, [install CurveBook](reference/get-started.md). Then follow [Manual setup](#manual-setup) below to add CurveBook to Claude Desktop (`mcp.json`), Cursor, Windsurf, or ChatGPT and Codex.
+First, [install CurveBook](reference/get-started.md). Then follow the [manual client setup](reference/automation/mcp.md#manual-setup) in the MCP server reference to add CurveBook to Claude Desktop, Cursor, Windsurf, or ChatGPT and Codex.
 
 ---
 
@@ -48,54 +55,15 @@ This works both ways. You can edit a project in the desktop app, then ask your A
 
 ## Manual setup {#manual-setup}
 
-If the easy way did not work, add CurveBook to your AI app's MCP config file once. Use a desktop AI app, not a web browser, because browser chat cannot run local programs.
+If the one-click install did not work, or if you use another desktop AI app (such as Cursor, Windsurf, ChatGPT, or Codex), add CurveBook to your AI app's MCP configuration file once. Use a desktop AI app rather than a web browser, because browser chat cannot run local programs.
 
-### Claude Desktop, Cursor, and Windsurf (JSON)
-
-In Claude Desktop, choose **Settings › Developer › Edit Config**. In Cursor, Windsurf, or other MCP apps, open the app's MCP settings (`mcp.json`). Add this entry, replacing `YOURNAME` and the folder path with your own:
-
-```json
-{
-  "mcpServers": {
-    "curvebook": {
-      "command": "/Applications/CurveBook.app/Contents/MacOS/curvebook-cli",
-      "args": ["mcp", "--workdir", "/Users/YOURNAME/Documents/MyResearchData"]
-    }
-  }
-}
-```
-
-Use the `command` path for your operating system:
-
-```text
-macOS:   /Applications/CurveBook.app/Contents/MacOS/curvebook-cli
-Windows: C:\Users\YOURNAME\AppData\Local\Programs\CurveBook\curvebook-cli.exe
-Linux:   /home/YOURNAME/.local/bin/curvebook-cli
-```
-
-- **Windows:** Write each backslash twice (`\\`) in JSON, and type your real username instead of environment variables.
-- **Linux:** Run `./install.sh` from the unpacked `.tar.gz` archive (or point `command` directly at `<unpacked-folder>/bin/curvebook-cli`; see [CLI install locations](reference/automation/cli.md#install-locations)).
-- **FreeBSD or source builds:** See [CLI install locations](reference/automation/cli.md#install-locations) or the [developer MCP guide](mcp.md).
-
-Save the file, then fully quit and reopen your AI app.
-
-### ChatGPT and Codex {#chatgpt-work-and-codex}
-
-Add CurveBook in the ChatGPT desktop app's MCP settings, or add this block to `~/.codex/config.toml` (on Windows, `%USERPROFILE%\.codex\config.toml`):
-
-```toml
-[mcp_servers.curvebook]
-command = "/Applications/CurveBook.app/Contents/MacOS/curvebook-cli"
-args = ["mcp", "--workdir", "/Users/YOURNAME/Documents/MyResearchData"]
-```
-
-Use the path for your operating system from above. On Windows, single quotes like `'C:\Users\YOURNAME\...'` let you write single backslashes. Save and restart the app.
+See [Manual client setup](reference/automation/mcp.md#manual-setup) in the MCP server reference for exact JSON and TOML config snippets for macOS, Windows, Linux, and FreeBSD.
 
 ---
 
 ## Privacy and troubleshooting
 
-- **Your data stays local:** CurveBook runs offline, collects no telemetry, and can only access files inside your `--workdir` folder ([Privacy and Security](reference/privacy-security.md)). What your AI app does with the results you share follows that app's own privacy policy ([Privacy Policy](privacy.html)).
+- **Your data stays local:** CurveBook runs offline, collects no telemetry, and can only access files inside your data folder ([Privacy and Security](reference/privacy-security.md)). What your AI app does with the results you share follows that app's own privacy policy ([Privacy Policy](privacy.html)).
 - **Tools do not appear:** Check the path and punctuation in your config file, then fully quit and reopen your AI app.
-- **"Access denied" error:** Move your files into your `--workdir` folder, or point `--workdir` to a folder that contains them.
-- **More help:** See [MCP connection troubleshooting](reference/troubleshooting.md#mcp-connection) or the [MCP reference](reference/automation/mcp.md).
+- **"Access denied" error:** Move your files into your data folder, or change the data folder in your extension settings.
+- **More help:** See [MCP connection troubleshooting](reference/troubleshooting.md#mcp-connection) or the [MCP server reference](reference/automation/mcp.md).

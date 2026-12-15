@@ -8,69 +8,88 @@ Kaplan–Meier survival curves, log-rank and Gehan–Breslow–Wilcoxon tests, C
 
 ## Survival analysis (Kaplan–Meier and Cox PH) {#analysis-survival}
 
-Kaplan–Meier estimates time-to-event survival curves and compares cohorts with the log-rank, Gehan–Breslow–Wilcoxon, or trend tests and with hazard ratios. Cox proportional hazards regression, $h(t | X) = h_0(t)\exp(X \beta)$, models several predictors at once and checks the proportional-hazards assumption with Schoenfeld residuals. Table support depends on the method:
+### Overview & when to use
 
-- `kaplan_meier` works with Survival tables, and with Multiple Variables tables through `mv_time_column`, `mv_status_column`, and the optional `mv_group_column`.
-- `cox_ph` works with Multiple Variables tables through `time_column`, `status_column`, and `predictor_columns`.
+Use this analysis to estimate time-to-event survival curves or model hazard rates with multiple covariates. Open it from **Analyze › Analyze…** under **Survival**.
 
-See [Analysis Registry: `survival`](../registry/tables.html#analysis-kind-survival).
+- **Kaplan–Meier** estimates nonparametric survival curves and compares cohorts using the Mantel–Cox log-rank, Gehan–Breslow–Wilcoxon, or Tarone trend test ($\ge 3$ cohorts). It also computes hazard ratios, optional two-cohort median survival ratios, optional Restricted Mean Survival Time (RMST) over $[0, \tau]$, and pairwise multiplicity-adjusted comparisons. It supports **Survival** and **Multiple Variables** tables. To estimate median follow-up by reverse Kaplan–Meier, swap the event and censored status codes.
+- **Cox proportional hazards regression**, $h(t \mid X) = h_0(t)\exp(X \beta)$, models multiple continuous and categorical predictors simultaneously with Efron (default), Breslow, or exact tie handling, Wald or profile-likelihood confidence intervals, optional nested likelihood-ratio model comparisons, and predicted survival curves for user-defined covariate profiles. It supports **Multiple Variables** tables.
 
-- **Commands and aliases:** Run [`analysis.run`](../../commands.md) or `stats.run` with `kaplan_meier` (the preferred name), `survival`, `log_rank`, `cox_ph`, or `cox`.
-- **Options and defaults:**
-  - Kaplan–Meier:
-    - Tests: turn on `log_rank_mantel_cox`, `gehan_breslow_wilcoxon`, or `trend_test` (the Tarone 1975 1-df trend test, for $\ge 3$ cohorts).
-    - Confidence bands: `asymmetrical_greenwood_ci` chooses between Kalbfleisch–Prentice $\ln(-\ln S(t))$ bounds, which stay within $[0, 1]$ (the default), and symmetric linear Greenwood bounds.
-    - Coding and comparisons: `event_code`, `censored_code`, `treat_other_as`, `ratio_median_ci` (boolean, default `false`; when `true` on a 2-cohort table, emits the `km-median-ratio` tab comparing the median survival ratio with CI), `compute_rmst` (boolean, default `false`; computes Restricted Mean Survival Time over $[0, \tau]$ with between-group RMST differences and ratios), `rmst_horizon` (optional positive finite $\tau$; defaults to the smallest cohort's largest follow-up time), `multiplicity`, `threshold` (default `0.05`), `report_confidence_intervals`, `control_column`, and `selected_pairs`. To estimate median follow-up manually by reverse Kaplan–Meier, swap `event_code` and `censored_code`.
-    - On Multiple Variables tables, set `mv_time_column`, `mv_status_column`, and `mv_group_column`.
-  - Cox PH:
-    - Model: `time_column`, `status_column`, `predictor_columns`, `reference_levels`, and `formula` (interaction and transform terms).
-    - Fitting: `tie_method` (`efron` by default, `breslow`, or `exact`) and `ci_method` (Wald or profile-likelihood CIs).
-    - Extras: the optional `nested_comparison` (a likelihood-ratio test against a nested Cox model), `covariate_profiles` (survival curves for user-defined covariate profiles), and `emit_cox_snell_residuals`.
-    - Coding: `event_code`, `censored_code`, and `treat_other_as`.
-- **Reported outputs:**
-  - Kaplan–Meier:
-    - **Summary** (`km-summary`): median survival with Brookmeyer–Crowley (1982) CIs, and the numbers of subjects, events, and censored observations. When `ratio_median_ci` is `true` across two cohorts, **Median Ratio** (`km-median-ratio`) reports the ratio of median survival times and its CI.
-    - **Number at Risk**.
-    - **Model Comparison**: $\chi^2$, $\text{df}$, and $P$ for the log-rank, Gehan–Breslow–Wilcoxon, and trend tests.
-    - **Parameters and CIs** (`hazard-ratio`): Log-rank (O/E), Mantel–Haenszel, and Peto one-step hazard ratios with CIs.
-    - **Multiple Comparisons** (`survival-pairwise`, for $\ge 3$ cohorts), **Restricted Mean Survival Time (RMST)** (`km-rmst`, when `compute_rmst` is `true`: horizon $\tau$, per-group RMST with Greenwood-type SE and Wald CI, and pairwise RMST differences and log-scale delta-method RMST ratios with CIs and *P* values), and step-curve overlays.
-  - Cox PH:
-    - **Parameters and CIs** (`cox-ph`): $\hat{\beta}_j$, SE, Wald $z$ and $P$, the hazard ratio $\exp(\hat{\beta}_j)$ with its delta-method SE and its Wald or profile-likelihood CI, and the likelihood-ratio omnibus $\chi^2$.
-    - **Covariance Matrix** (`cox-covariance`, with the parameter correlation matrix).
-    - **Baseline Survival**: $H_0(t)$ and $S_0(t)$ evaluated at the covariate means.
-    - **Covariate Profile Survival** (`cox-profile-survival`, with `cox_profile:{idx}` overlays).
-    - **Model Comparison** (the nested likelihood-ratio test) and **Log-Minus-Log** ($\ln(-\ln \hat{S}(t))$ diagnostic curves).
-    - **Residuals**: Schoenfeld, martingale, and deviance residuals, `cox-covariate-residuals`, and `cox-snell-residuals`, together with Harrell's $C$-index and the Grambsch–Therneau tests of proportional hazards based on Schoenfeld residuals.
-- **Diagnostic checks:** The checklist reports the Schoenfeld proportional-hazards *P* values, low event counts, and Harrell's $C$-index. For Cox PH it warns about monotone likelihood (separation) and collinearity. In those cases the unstable Wald SEs and CIs are suppressed, but the omnibus likelihood-ratio *P* value is kept.
-- **Edge cases and limits:**
-  - Negative times and invalid censoring codes fail validation.
-  - When either arm has no events, the O/E and Mantel–Haenszel hazard ratios cannot be estimated. When $S(t)$ never falls below the required level, the upper Brookmeyer–Crowley bound of the median stays open.
-  - Under monotone separation, the Cox fit stops and reports a non-converged status instead of returning diverging estimates.
-- **References and verification:**
-  - References: Kaplan & Meier (1958); Greenwood (1926); Kalbfleisch & Prentice (2002); Brookmeyer & Crowley (1982); Klein & Moeschberger (2003), Royston & Parmar (2013) & Uno et al. (2014) (RMST); Mantel (1966) & Mantel–Haenszel (1959); Greenland & Robins (1985); Peto & Peto (1972); Gehan (1965); Breslow (1970, 1974); Tarone (1975); Berry, Kitchin & Mock (1991); Cox (1972); Efron (1977); Schoenfeld (1982); Grambsch & Therneau (1994); Harrell et al. (1982).
-  - Verified against: `R 4.6.1` (`survival 3.8.6`, `coxph`) ([verification overview](../../evidence/overview.md)).
+### Reported outputs & interpretation
+
+- **Kaplan–Meier outputs:**
+  - **Summary:** Median survival with Brookmeyer–Crowley confidence intervals, plus subject, event, and censored counts. Confidence bands use Kalbfleisch–Prentice $\ln(−\ln S(t))$ bounds (staying within $[0, 1]$) by default, or symmetric linear Greenwood bounds.
+  - **Median Ratio** (optional, two cohorts): Ratio of median survival times with confidence interval.
+  - **Number at Risk** and step-curve overlays for plotting.
+  - **Model Comparison:** $\chi^2$, df, and *P* values for the log-rank, Gehan–Breslow–Wilcoxon, and Tarone trend tests.
+  - **Parameters and CIs:** Log-rank (O/E), Mantel–Haenszel, and Peto one-step hazard ratios with confidence intervals.
+  - **Multiple Comparisons** ($\ge 3$ cohorts): Pairwise survival comparisons with the selected multiplicity adjustment (see [Statistical analyses reference](../analyses.md)).
+  - **Restricted Mean Survival Time (RMST)** (optional): Horizon $\tau$ (defaults to the smallest cohort's largest follow-up time), per-group RMST with Greenwood-type SE and Wald CI, and pairwise RMST differences and log-scale delta-method RMST ratios with CIs and *P* values.
+- **Cox PH outputs:**
+  - **Parameters and CIs:** $\hat{\beta}_j$, SE, Wald $z$ and *P*, hazard ratio $\exp(\hat{\beta}_j)$ with delta-method SE and Wald or profile-likelihood CI, and omnibus likelihood-ratio $\chi^2$.
+  - **Covariance Matrix:** Parameter covariance and correlation matrices.
+  - **Baseline Survival** and **Covariate Profile Survival:** $H_0(t)$ and $S_0(t)$ at covariate means, plus predicted survival curves for custom covariate profiles.
+  - **Model Comparison** and **Log-Minus-Log:** Nested likelihood-ratio test and $\ln(−\ln \hat{S}(t))$ diagnostic curves.
+  - **Residuals:** Schoenfeld, martingale, deviance, and optional Cox–Snell residuals, Harrell's $C$-index, and Grambsch–Therneau tests of proportional hazards.
+
+See [Analysis Registry: `survival`](../registry/tables.html#analysis-kind-survival) for the complete table and scalar catalog.
+
+### Assumptions, diagnostics & edge cases
+
+- **Proportional hazards & model quality:** The diagnostic checklist reports Grambsch–Therneau Schoenfeld *P* values, low event counts, and Harrell's $C$-index.
+- **Separation and collinearity:** In Cox PH, monotone likelihood (separation) or collinear predictors trigger a warning and non-converged status. Unstable Wald SEs and CIs are suppressed while the omnibus likelihood-ratio *P* value is retained.
+- **Input validation:** Negative follow-up times and invalid censoring codes fail validation.
+- **Open or unestimable bounds:** When either arm has no events, O/E and Mantel–Haenszel hazard ratios cannot be estimated. When $S(t)$ never falls below the required survival level, the upper Brookmeyer–Crowley median bound remains open.
+
+### References & verification
+
+- **References:** Kaplan & Meier (1958); Greenwood (1926); Kalbfleisch & Prentice (2002); Brookmeyer & Crowley (1982); Klein & Moeschberger (2003), Royston & Parmar (2013) & Uno et al. (2014) (RMST); Mantel (1966) & Mantel–Haenszel (1959); Greenland & Robins (1985); Peto & Peto (1972); Gehan (1965); Breslow (1970, 1974); Tarone (1975); Berry, Kitchin & Mock (1991); Cox (1972); Efron (1977); Schoenfeld (1982); Grambsch & Therneau (1994); Harrell et al. (1982).
+- **Verification:** Verified against R (`survival` package, including `survfit` and `coxph`) reference oracles ([verification overview](../../evidence/overview.md)).
+
+<details>
+<summary>Automation (CLI & JSON options)</summary>
+
+- **Commands:** Run [`analysis.run`](../../commands.md) or `stats.run` with `kind` set to `kaplan_meier` (preferred), `survival`, `log_rank`, `cox_ph`, or `cox`.
+- **Kaplan–Meier options:** `log_rank_mantel_cox`, `gehan_breslow_wilcoxon`, `trend_test`, `asymmetrical_greenwood_ci`, `event_code`, `censored_code`, `treat_other_as`, `ratio_median_ci` (default `false`), `compute_rmst` (default `false`), `rmst_horizon`, `multiplicity`, `threshold` (default `0.05`), `report_confidence_intervals`, `control_column`, `selected_pairs`, and Multiple Variables indices `mv_time_column`, `mv_status_column`, `mv_group_column`.
+- **Cox PH options:** `time_column`, `status_column`, `predictor_columns`, `reference_levels`, `formula`, `tie_method` (`efron`, `breslow`, `exact`), `ci_method` (Wald or profile-likelihood), `nested_comparison`, `covariate_profiles`, `emit_cox_snell_residuals`, `event_code`, `censored_code`, and `treat_other_as`.
+- **Full wire schema:** See [Analysis Registry: `survival`](../registry/tables.html#analysis-kind-survival) and [Control protocol & batch runs](../automation/control-and-batch.md).
+
+</details>
 
 ---
 
 ## Competing-risks cumulative incidence (Aalen–Johansen & Gray) {#analysis-competing-risks}
 
-When subjects are exposed to mutually exclusive failure causes, treating competing events as ordinary right-censoring in a Kaplan–Meier curve systematically overestimates the cumulative failure probability. Competing-risks analysis estimates the nonparametric **Aalen–Johansen cumulative incidence function (CIF)** for the primary event of interest and for competing events simultaneously, computes Greenwood/Marubini–Valsecchi standard errors and confidence intervals, and compares primary-event CIF curves across two or more groups using **Gray's (1988) $K$-sample weighted subdistribution test**. It works with Survival tables (using numeric status codes such as `0` = censored, `1` = primary event, `2` = competing event) and Multiple Variables tables (see [Analysis Registry: `competing-risks`](../registry/tables.html#analysis-kind-competing-risks)).
+### Overview & when to use
 
-- **Commands and aliases:** Run [`analysis.run`](../../commands.md) or `stats.run` with `competing_risks` (the preferred name), `competing_risk`, `cif`, `aalen_johansen`, `gray_test`, or `stats.competing_risks`.
-- **Options and defaults:**
-  - `time_column`, `status_column`, `group_column`: optional zero-based column indices when analyzing a Multiple Variables table (inferred automatically when omitted).
-  - `censored_code`: numeric status code denoting right-censored subjects (default `0.0`).
-  - `primary_event_code`: numeric status code denoting the primary event of interest (default `1.0`).
-  - `competing_event_code`: optional specific status code for competing events; when omitted, every finite status value other than `censored_code` and `primary_event_code` is treated as a competing event.
-  - `gray_rho`: weight exponent $\rho$ for Gray's test, any finite number (default `0.0`, equal weighting across time). Positive values such as $\rho = 1$ emphasize early differences; negative values such as $\rho = -1$ emphasize later ones (Gray 1988).
-  - `log_log_ci`: boolean (default `true`). When `true`, computes complementary log-log transformed confidence intervals guaranteed to stay inside $[0, 1]$ (Choudhury 2002); when `false`, reports symmetric linear Wald intervals clipped to $[0, 1]$.
-- **Reported outputs:**
-  - **Competing-Risks Summary** (`cr-summary`): per-cohort $N$, primary events, competing events, censored counts, final primary CIF and its confidence interval, and final competing CIF and its confidence interval.
-  - **Gray's K-Sample Test** (`cr-gray-test`, when $K \ge 2$ groups): weight exponent $\rho$, test statistic $\chi^2$, degrees of freedom, $P$ value, and interpretation for both the primary event CIF and the competing event CIF.
-  - **CIF Schedule** (`cr-cif-<index>`): time-indexed step schedule with risk set size, primary/competing/censored counts, overall event-free survival $S(t)$ (satisfying $S(t) + I_1(t) + I_2(t) = 1$ at every event time), primary and competing CIFs, Marubini–Valsecchi/Greenwood SEs, and confidence intervals, plus step-curve overlays for plotting.
-- **Diagnostic checks:** Non-negative survival times are validated; incomplete or excluded rows are summarized in the checklist. When no competing events occur, Gray's test with $\rho = 0$ reduces algebraically to the Mantel–Cox log-rank test.
-- **Edge cases and limits:** Negative or non-finite follow-up times and a non-finite `gray_rho` are rejected cleanly. Cohorts with zero primary events yield a flat zero CIF with zero SE.
-- **References and verification:**
-  - References: Aalen & Johansen (1978); Gray (1988); Marubini & Valsecchi (1995); Fine & Gray (1999); Choudhury (2002).
-  - Verified against: `R 4.6.1` `survival::survfit` multi-state Aalen–Johansen CIF and standard-error reference oracles ([verification overview](../../evidence/overview.md)).
-  - Gray's test: with no competing events it matches the `survival::survdiff` log-rank and Peto–Peto statistics. Its false-positive rate is checked against Gray's (1988) published simulation (Table 1) by rerunning the same design for 2, 3, and 5 groups with no, 25%, or 50% censoring, at $\rho = 1$, $0$, and $-1$. No published data set prints individual records together with a Gray's test result, so statistic values with competing events are checked only against a separate implementation written for the test suite.
+When subjects face mutually exclusive failure causes, treating competing events as ordinary right-censoring in a Kaplan–Meier curve systematically overestimates the cumulative failure probability. Use this analysis to estimate the nonparametric Aalen–Johansen cumulative incidence function (CIF) for the primary and competing events simultaneously and to compare CIF curves across two or more groups with Gray's $K$-sample weighted subdistribution test. Open it from **Analyze › Analyze…** under **Survival**.
+
+It works with **Survival** tables (using numeric status codes such as `0` = censored, `1` = primary event, `2` = competing event) and **Multiple Variables** tables. Gray's weight exponent $\rho$ defaults to `0` (equal weighting across time); positive values (such as $\rho = 1$) emphasize early differences, and negative values (such as $\rho = −1$) emphasize later differences.
+
+### Reported outputs & interpretation
+
+- **Competing-Risks Summary:** Per-cohort $N$, primary event, competing event, and censored counts, plus final primary and competing CIF estimates with confidence intervals.
+- **Gray's K-Sample Test** ($K \ge 2$ groups): Weight exponent $\rho$, test statistic $\chi^2$, degrees of freedom, *P* value, and interpretation for both the primary event CIF and the competing event CIF.
+- **CIF Schedule:** Time-indexed step schedule with risk set size, primary/competing/censored counts, overall event-free survival $S(t)$ (satisfying $S(t) + I_1(t) + I_2(t) = 1$ at every event time), primary and competing CIFs, Marubini–Valsecchi/Greenwood SEs, confidence intervals (complementary log-log bounds guaranteed inside $[0, 1]$ by default, or clipped symmetric Wald bounds), and step-curve overlays.
+
+See [Analysis Registry: `competing-risks`](../registry/tables.html#analysis-kind-competing-risks) for the complete table and scalar catalog.
+
+### Assumptions, diagnostics & edge cases
+
+- **Equivalence without competing events:** When no competing events occur, Gray's test with $\rho = 0$ reduces algebraically to the Mantel–Cox log-rank test.
+- **Zero primary events:** Cohorts with no primary events yield a flat zero CIF with zero SE.
+- **Input validation:** Negative or non-finite follow-up times and non-finite $\rho$ values are rejected cleanly. Incomplete or excluded rows are summarized in the diagnostic checklist.
+
+### References & verification
+
+- **References:** Aalen & Johansen (1978); Gray (1988); Marubini & Valsecchi (1995); Fine & Gray (1999); Choudhury (2002).
+- **Verification:** Aalen–Johansen CIF and standard-error estimates are verified against R (`survival::survfit` multi-state oracles). With no competing events, Gray's test matches R (`survival::survdiff`) log-rank and Peto–Peto statistics. Its false-positive rate is verified against Gray's (1988, Table 1) simulation design across 2, 3, and 5 groups with 0%, 25%, and 50% censoring at $\rho = 1, 0, −1$. Because no published dataset prints individual records alongside a Gray's test statistic with competing events, those statistic values are checked against an independent reference implementation ([verification overview](../../evidence/overview.md)).
+
+<details>
+<summary>Automation (CLI & JSON options)</summary>
+
+- **Commands:** Run [`analysis.run`](../../commands.md) or `stats.run` with `kind` set to `competing_risks` (preferred), `competing_risk`, `cif`, `aalen_johansen`, `gray_test`, or `stats.competing_risks`.
+- **Key options:** `time_column`, `status_column`, `group_column` (optional 0-based Multiple Variables indices), `censored_code` (default `0.0`), `primary_event_code` (default `1.0`), `competing_event_code` (optional; when omitted, any finite code other than censored or primary is treated as competing), `gray_rho` (default `0.0`), and `log_log_ci` (boolean, default `true`).
+- **Full wire schema:** See [Analysis Registry: `competing-risks`](../registry/tables.html#analysis-kind-competing-risks) and [Control protocol & batch runs](../automation/control-and-batch.md).
+
+</details>

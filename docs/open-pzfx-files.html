@@ -98,40 +98,34 @@
                   <th scope="row"><code>.prism</code> (ZIP)</th>
                   <td>All table types, info sheets, exclusions, live verified analyses, read-only snapshots, graph previews when available</td>
                   <td>Data tables, info sheets, and data-sheet floating notes</td>
-                  <td>Analyses, graphs, and layouts stay in <code>.curvebook</code> (graphs and layouts stay locked in proprietary binary blobs).</td>
+                  <td>Analyses, graphs, and layouts stay in <code>.curvebook</code> (figures are stored in an undocumented binary format).</td>
                 </tr>
                 <tr>
-                  <th scope="row"><code>.pzf</code> / binary <code>PCFF</code></th>
+                  <th scope="row"><code>.pzf</code> / legacy binary</th>
                   <td>Not supported (CurveBook shows a clear error)</td>
                   <td>Not supported</td>
-                  <td>Legacy binary format; re-save as XML <code>.pzfx</code> or <code>.prism</code> first.</td>
+                  <td>Older binary format (including <code>PCFF</code>-prefixed files); re-save as XML <code>.pzfx</code> or <code>.prism</code> first.</td>
                 </tr>
                 <tr>
                   <th scope="row"><code>.curvebook</code> / <code>.curvebook.d/</code></th>
                   <td>Full project</td>
                   <td>Full project</td>
-                  <td>Open format described by a JSON Schema, with no proprietary binary data.</td>
+                  <td>Open, documented project format with no proprietary binary data.</td>
                 </tr>
               </tbody>
             </table>
           </div>
-          <ul>
-            <li><strong>Importing files:</strong> CurveBook opens tables, exclusions, rich text, and info sheets from XML <code>.pzfx</code> and <code>.prism</code> files. Verified <code>.prism</code> analyses recompute live when you open the file; other analyses stay read-only snapshots, with graph previews when available. If a recomputed value differs from the stored value in the file, CurveBook shows a warning and keeps CurveBook's live result. Binary <code>.pzf</code> and <code>PCFF</code> files are refused with a clear message. Re-save them as XML <code>.pzfx</code> or <code>.prism</code> first.</li>
-            <li><strong>Exporting to <code>.pzfx</code>:</strong> <code>.pzfx</code> export saves your data tables and info sheets only. Analyses, graphs and layouts stay in your <code>.curvebook</code> project. Each export writes a separate copy and lists any items it leaves out. Written to match the <code>.pzfx</code> structure of real files; not tested in other applications.</li>
-            <li><strong>Exporting to <code>.prism</code>:</strong> <code>.prism</code> export saves data tables across all table types, info sheets, and data-sheet floating notes. Analyses, graphs, and layouts stay in your <code>.curvebook</code> project. Each export writes a separate copy and lists any items it leaves out.</li>
-            <li><strong>Merging projects:</strong> Choose <strong>File › Merge Project…</strong> to copy sheets from another <code>.curvebook</code>, <code>.pzfx</code>, <code>.prism</code>, or <code>.xlsx</code> file. Copied sheets get origin badges that you can remove.</li>
-          </ul>
-          <p>See the <a href="manual/latest/files.html">files reference</a> for full format coverage. To compute fresh results, <a href="manual/latest/analyses.html">re-run analyses in CurveBook</a>.</p>
+          <p>When a live recomputed <code>.prism</code> analysis differs from the value stored in the file, CurveBook shows a warning and keeps its live result. <code>.pzfx</code> export saves your data tables and info sheets only. Analyses, graphs and layouts stay in your <code>.curvebook</code> project. Written to match the <code>.pzfx</code> structure of real files; not tested in other applications. See the <a href="manual/latest/files.html">files reference</a> for full format coverage, or <a href="manual/latest/analyses.html">re-run analyses in CurveBook</a>.</p>
 
           <aside class="callout callout-warning" id="archive-format-notes" aria-labelledby="archive-format-notes-title" tabindex="-1">
             <p class="callout-title" id="archive-format-notes-title">Why .prism files are not truly FAIR</p>
-            <p>A <code>.prism</code> file is a ZIP archive of CSV and JSON files, so it is often called <a href="https://www.nature.com/articles/sdata201618">FAIR</a> (Wilkinson et al., <em>Scientific Data</em>, 2016) <span aria-hidden="true">↗</span>. Without a published schema, three barriers remain:</p>
+            <p>A <code>.prism</code> file is a ZIP archive of CSV and JSON files, so it is often called <a href="https://www.nature.com/articles/sdata201618">FAIR</a> (Wilkinson et al., <em>Scientific Data</em>, 2016) <span aria-hidden="true">↗</span>. Without a published specification, three barriers remain:</p>
             <ul>
               <li><strong>Raw CSVs lose headers and exclusions:</strong> The unzipped CSV files have no column titles or outlier masks, so R, Python, or Excel silently include excluded points.</li>
-              <li><strong>Graphs stay locked in binary:</strong> Figures and layouts are stored as proprietary binary data, so no independent tool can read or write editable graphs.</li>
-              <li><strong>Schemas, analyses, and digests remain undocumented:</strong> Data tables and info sheets can be written without companion digest files, while analysis definitions and edit-detection digests still have no published specification.</li>
+              <li><strong>Graphs stay locked in a proprietary format:</strong> Figures and layouts are stored in an undocumented binary format, so no independent tool can read or write editable graphs.</li>
+              <li><strong>Analyses and integrity files remain undocumented:</strong> Data tables and info sheets can be written cleanly, while analysis definitions and internal checksum files still have no published specification.</li>
             </ul>
-            <p>Read our <a href="pzfx-format-specification.html">empirical .prism and .pzfx specification</a>, or save your work in the open <a href="manual/latest/files.html">.curvebook format</a>.</p>
+            <p>Read our <a href="pzfx-format-specification.html">empirical .prism and .pzfx specification</a> for format internals, or save your work in the open <a href="manual/latest/files.html">.curvebook format</a>.</p>
           </aside>
         </section>
 
@@ -150,22 +144,7 @@
 
         <section id="convert" aria-labelledby="convert-title" tabindex="-1">
           <h2 id="convert-title">Convert and export from the command line</h2>
-          <p>Every download includes <code>curvebook-cli</code> alongside the desktop app. Open a terminal in the folder that contains your file.</p>
-          <h3>1. List the tables in a file</h3>
-          <pre><code>curvebook-cli info experiment.pzfx</code></pre>
-          <p>This lists each table's ID, type, title, size, and any import warnings.</p>
-          <h3>2. Export a table to CSV</h3>
-          <pre><code>curvebook-cli convert experiment.pzfx experiment.csv</code></pre>
-          <p>This exports the first table. To pick another table, give its title or ID:</p>
-          <pre><code>curvebook-cli convert experiment.pzfx groups.csv --sheet "Groups"</code></pre>
-          <p>Replicates stay side by side, and excluded values keep a trailing <code>*</code> (for example, <code>55*</code>). Use a <code>.tsv</code> file name for tab-separated output.</p>
-          <h3>3. Convert the whole file to a CurveBook project</h3>
-          <pre><code>curvebook-cli convert experiment.pzfx experiment.curvebook</code></pre>
-          <p>The project keeps every table together for analyses, fits, and graphs. The same commands also work on <code>.prism</code> files.</p>
-          <h3>4. Export tables and info sheets to .pzfx or .prism</h3>
-          <pre><code>curvebook-cli convert experiment.curvebook export.pzfx
-curvebook-cli convert experiment.curvebook export.prism</code></pre>
-          <p>Each command writes a data-only copy without changing your project, and lists any items it leaves out. See the <a href="manual/latest/automation/cli.html">CLI reference</a> for all options, or <a href="manual/latest/mcp-for-beginners.html">MCP setup</a> to use an AI assistant.</p>
+          <p>Every download includes a command-line tool for inspecting tables and batch-converting <code>.pzfx</code> and <code>.prism</code> files to CSV, TSV, or CurveBook projects (for example, <code>curvebook-cli convert experiment.curvebook export.pzfx</code>). Follow the step-by-step <a href="manual/latest/workflows/convert-pzfx-files-to-csv.html">convert .pzfx files to CSV guide</a>, or see the <a href="manual/latest/automation/cli.html">command-line reference</a> for all options.</p>
         </section>
 
         <hr>
@@ -201,6 +180,7 @@ curvebook-cli convert experiment.curvebook export.prism</code></pre>
       <p><strong>Licence:</strong> <a href="https://github.com/HauserGroup/curvebook/blob/main/LICENSE-MIT">MIT</a> OR <a href="https://github.com/HauserGroup/curvebook/blob/main/LICENSE-APACHE">Apache-2.0</a>. CurveBook is a clean-room implementation built from published scientific references, without commercial software or copied proprietary assets. It runs locally and sends no telemetry. This site is hosted on GitHub Pages, which logs visitor IP addresses for security.</p>
       <p class="footer-links">
         <a href="./">CurveBook home</a>
+        <a href="verification.html">Verification</a>
         <a href="faq.html">FAQ</a>
         <a href="privacy.html">Privacy Policy</a>
         <a href="https://github.com/HauserGroup/curvebook">Source code and credits <span aria-hidden="true">↗</span></a>

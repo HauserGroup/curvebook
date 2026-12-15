@@ -102,16 +102,16 @@
 │   └── result_sheets/&lt;rsUid&gt;.json          # indirection hop: { uid, name, dataSheet: &lt;viewSheetUid&gt; }
 ├── graphs/&lt;graphUid&gt;/
 │   ├── sheet.json                          # sheet metadata only (inputDataSets, floatingNotes, mediaCollection)
-│   ├── data.bin                            # PCFFGRA4 — proprietary blob hidden by the vendor
+│   ├── data.bin                            # PCFFGRA4 — undocumented binary graph payload
 │   └── preview.png                         # optional raster thumbnail (200 observed across 6,978 graphs)
 ├── layouts/&lt;layoutUid&gt;/
 │   ├── sheet.json                          # sheet metadata only (linkedGraphSheets, mediaCollection)
-│   ├── data.bin                            # PCFFGRA4 — proprietary blob hidden by the vendor
+│   ├── data.bin                            # PCFFGRA4 — undocumented binary layout payload
 │   └── preview.png                         # optional raster thumbnail (3 observed across 592 layouts)
 ├── media/&lt;mediaUid&gt;.{pdf,emf,png,svg,wmf}  # embedded raster or vector media
 └── misc/
-    ├── used_fonts.bin                      # PCFF — proprietary blob hidden by the vendor (933 / 960 deduplicated valid archives)
-    └── &lt;uid&gt;.bin                           # opaque binary struct (18 00 00 00 ...) — proprietary blob hidden by the vendor</code></pre>
+    ├── used_fonts.bin                      # PCFF — undocumented binary font table (933 / 960 deduplicated valid archives)
+    └── &lt;uid&gt;.bin                           # opaque binary struct (18 00 00 00 ...) — undocumented auxiliary record</code></pre>
 
           <h3>Observed JSON schema keys</h3>
           <div class="table-wrap">
@@ -219,25 +219,25 @@
                   <th scope="row"><code>graphs/&lt;uid&gt;/data.bin</code></th>
                   <td><code>6,978</code> entries</td>
                   <td><code>PCFFGRA4</code> binary</td>
-                  <td>Proprietary blob hidden by the vendor. It holds all graph styling and plot definitions; only the optional <code>preview.png</code> (<code>200</code> observed) is readable.</td>
+                  <td>Undocumented binary payload holding graph styling and plot definitions; only the optional <code>preview.png</code> (<code>200</code> observed) is readable.</td>
                 </tr>
                 <tr>
                   <th scope="row"><code>layouts/&lt;uid&gt;/data.bin</code></th>
                   <td><code>592</code> entries</td>
                   <td><code>PCFFGRA4</code> binary</td>
-                  <td>Proprietary blob hidden by the vendor. It holds all page-layout definitions; only the optional <code>preview.png</code> (<code>3</code> observed) is readable.</td>
+                  <td>Undocumented binary payload holding page-layout definitions; only the optional <code>preview.png</code> (<code>3</code> observed) is readable.</td>
                 </tr>
                 <tr>
                   <th scope="row"><code>misc/used_fonts.bin</code></th>
                   <td><code>933 / 960</code> deduplicated valid archives</td>
                   <td><code>PCFF </code> binary</td>
-                  <td>Proprietary blob hidden by the vendor. It holds a legacy binary table of font records; controlled write probes confirm omitting it does not prevent external readers from opening data tables or info sheets.</td>
+                  <td>Undocumented binary table of font records; controlled write probes confirm omitting it does not prevent external readers from opening data tables or info sheets.</td>
                 </tr>
                 <tr>
                   <th scope="row"><code>misc/&lt;uid&gt;.bin</code></th>
                   <td><code>15,717</code> entries</td>
                   <td><code>18 00 00 00 …</code> binary</td>
-                  <td>Proprietary blob hidden by the vendor. It holds undocumented auxiliary binary structures.</td>
+                  <td>Undocumented binary record holding auxiliary application state.</td>
                 </tr>
                 <tr>
                   <th scope="row"><code>data/tables/&lt;uid&gt;/data.dt</code></th>
@@ -281,15 +281,22 @@
                 </tr>
                 <tr>
                   <th scope="row">Required table &amp; title JSON</th>
-                  <td><code>@class: "DriverReplicate"</code> / <code>"SeriesReplicate"</code> / <code>"VariableDataSet"</code>; explicit <code>decimalsLength</code> for non-integers (for <code>DS_ATTR_X</code> <code>y_errorBar</code>, readers apply <code>replicates[0].decimalsLength</code> to both X and the X error bar, so set both to <code>max(x_decimals, err_decimals)</code>) and <code>valueType: "int"</code> for integer <code>N</code>; <code>HIDE_ROW_TITLES</code> when row titles are hidden; <code>DATASETS_USES_OWN_TITLES</code> + <code>subColumnTitleType: "default"</code> + <code>SubColumnTitlesDataSet.format = "text_replicates"</code> for per-group subcolumn titles; <code>hh:mm:ss</code> CSV tokens for <code>timeSpan</code>; and non-overlapping <code>0..=len-1</code> rich-text ranges.</td>
+                  <td>Typed dataset classes, explicit <code>decimalsLength</code> and integer <code>valueType</code>, row/subcolumn title flags, <code>hh:mm:ss</code> time tokens, and partitioned rich-text ranges (detailed below).</td>
                 </tr>
                 <tr>
                   <th scope="row">Blocked / binary-only</th>
-                  <td>Uncalculated analysis sheets without <code>parameters.dt</code> trigger file recovery (data preserved, analysis dropped). Editable graphs and layouts require proprietary <code>PCFFGRA4</code> binary <code>data.bin</code> blobs.</td>
+                  <td>Uncalculated analysis sheets without <code>parameters.dt</code> trigger file recovery (data preserved, analysis dropped). Editable graphs and layouts require undocumented <code>PCFFGRA4</code> binary <code>data.bin</code> entries.</td>
                 </tr>
               </tbody>
             </table>
           </div>
+          <p>Specific table and title JSON requirements observed on the write path:</p>
+          <ul>
+            <li><strong>Dataset classes:</strong> Set <code>@class</code> to <code>"DriverReplicate"</code>, <code>"SeriesReplicate"</code>, or <code>"VariableDataSet"</code> as appropriate.</li>
+            <li><strong>Numeric formatting:</strong> Provide explicit <code>decimalsLength</code> for non-integers and <code>valueType: "int"</code> for integer <code>N</code>. For <code>DS_ATTR_X</code> <code>y_errorBar</code>, readers apply <code>replicates[0].decimalsLength</code> to both X and the X error bar, so set both to <code>max(x_decimals, err_decimals)</code>.</li>
+            <li><strong>Titles and flags:</strong> Set <code>HIDE_ROW_TITLES</code> when row titles are hidden, and set <code>DATASETS_USES_OWN_TITLES</code>, <code>subColumnTitleType: "default"</code>, and <code>SubColumnTitlesDataSet.format = "text_replicates"</code> for per-group subcolumn titles.</li>
+            <li><strong>Time spans and rich text:</strong> Format <code>timeSpan</code> CSV cells as <code>hh:mm:ss</code> tokens, and partition rich-text ranges across <code>0..=len-1</code> without overlaps.</li>
+          </ul>
         </section>
 
         <hr>
@@ -299,7 +306,7 @@
           <h2 id="pzfx-container-title"><code>.pzfx</code> XML grammar and legacy <code>PCFF</code> detection</h2>
           <p>Before passing a <code>.pzfx</code> file to an XML parser, check its leading bytes:</p>
           <ul>
-            <li><strong>Legacy binary <code>PCFF</code> files with a <code>.pzfx</code> name:</strong> On Zenodo, <code>496</code> of <code>2,736</code> <code>.pzfx</code>-named files (<code>18.1%</code>) begin with the 4-byte ASCII header <code>PCFF</code>. That header marks an older binary container (a proprietary blob hidden by the vendor), not XML. Reject such a file before UTF-8 decoding.</li>
+            <li><strong>Legacy binary <code>PCFF</code> files with a <code>.pzfx</code> name:</strong> On Zenodo, <code>496</code> of <code>2,736</code> <code>.pzfx</code>-named files (<code>18.1%</code>) begin with the 4-byte ASCII header <code>PCFF</code>. That header marks an older undocumented binary container, not XML. Reject such a file before UTF-8 decoding.</li>
             <li><strong>UTF-8 and optional XSLT wrapper:</strong> All <code>2,240</code> XML <code>.pzfx</code> files are UTF-8. None has a <code>DOCTYPE</code>, and none has trailing non-whitespace bytes. In <code>22</code> files, the root element sits directly inside <code>&lt;xsl:stylesheet version="1.0"&gt;</code>, with no intermediate <code>&lt;xsl:template&gt;</code>. <code>1,437</code> files declare a default <code>xmlns</code> and <code>803</code> omit it, so match tags by their XML local name.</li>
           </ul>
 
@@ -329,9 +336,9 @@
     &lt;XAdvancedColumn Version="1" ...&gt;...&lt;/XAdvancedColumn&gt;
     &lt;YColumn Width="..." Decimals="0..15" Subcolumns="1..208"&gt;...&lt;/YColumn&gt;
   &lt;/Table&gt;                                 &lt;!-- &lt;HugeTable&gt; and &lt;Table1024&gt; share identical grammar --&gt;
-  &lt;Template&gt;...&lt;/Template&gt;                 &lt;!-- opaque ASCII/base64-like payload (up to 89 MB) — proprietary blob hidden by the vendor --&gt;
+  &lt;Template&gt;...&lt;/Template&gt;                 &lt;!-- opaque ASCII/base64-like payload (up to 89 MB) — undocumented binary block --&gt;
 &lt;/Root&gt;</code></pre>
-          <p>Three interchangeable root-level table elements share the same attributes, child order, and <code>&lt;TableSequence&gt;&lt;Ref&gt;</code> linkage: <code>&lt;Table&gt;</code> (<code>12,790</code> tables), <code>&lt;HugeTable&gt;</code> (<code>120</code> tables, with up to 256 Y columns and 208 subcolumns), and <code>&lt;Table1024&gt;</code> (<code>16</code> tables, with up to 745 Y columns). The trailing <code>&lt;Template&gt;</code> block appears in <code>2,239 / 2,240</code> files (median <code>39.9 KB</code>, maximum <code>89.0 MB</code>, and <code>657.7 MB</code> in total across the corpus). It stores analyses, graphs, and layouts as an opaque proprietary blob hidden by the vendor, and a streaming reader must skip it.</p>
+          <p>Three interchangeable root-level table elements share the same attributes, child order, and <code>&lt;TableSequence&gt;&lt;Ref&gt;</code> linkage: <code>&lt;Table&gt;</code> (<code>12,790</code> tables), <code>&lt;HugeTable&gt;</code> (<code>120</code> tables, with up to 256 Y columns and 208 subcolumns), and <code>&lt;Table1024&gt;</code> (<code>16</code> tables, with up to 745 Y columns). The trailing <code>&lt;Template&gt;</code> block appears in <code>2,239 / 2,240</code> files (median <code>39.9 KB</code>, maximum <code>89.0 MB</code>, and <code>657.7 MB</code> in total across the corpus). It stores analyses, graphs, and layouts as an opaque, undocumented payload, and a streaming reader must skip it.</p>
         </section>
 
         <hr>
@@ -377,8 +384,8 @@
         <section id="evidence-and-alternative" aria-labelledby="evidence-and-alternative-title" tabindex="-1">
           <h2 id="evidence-and-alternative-title">Full evidence ledger and open alternative</h2>
           <aside class="callout callout-note" aria-labelledby="open-science-title">
-            <p class="callout-title" id="open-science-title">Why open formats matter for scientific progress</p>
-            <p>Reproducibility depends on being able to inspect, years later, the exact data, outlier exclusions, statistical settings, and figure definitions behind a published claim, without paying rent to a single software vendor. Undocumented binary blobs and proprietary integrity tokens turn public repositories into software-locked archives. They force researchers to reverse-engineer their own field’s supplementary files instead of building on earlier work. Scientific records should outlive any single application through open, documented, schema-validated formats.</p>
+            <p class="callout-title" id="open-science-title">Long-term archival and interoperability</p>
+            <p>Long-term reproducibility relies on being able to inspect data tables, outlier exclusions, analysis settings, and figure definitions independently of a single application. Because <code>.prism</code> and <code>.pzfx</code> files leave graph payloads and integrity digests undocumented, archiving a copy in an open, schema-validated format ensures that supplementary datasets remain readable across tools.</p>
           </aside>
           <ul>
             <li><strong>Tracked evidence ledger:</strong> The full table of public-standard citations, corpus observation counts, and the CurveBook modules that depend on them is in <a href="https://github.com/HauserGroup/curvebook/blob/main/docs/evidence/interop-format-notes.md"><code>docs/evidence/interop-format-notes.md</code> <span aria-hidden="true">↗</span></a>. It contains no corpus filenames, no user values, and no vendor prose.</li>
@@ -394,6 +401,7 @@
       <p><strong>Licence:</strong> <a href="https://github.com/HauserGroup/curvebook/blob/main/LICENSE-MIT">MIT</a> OR <a href="https://github.com/HauserGroup/curvebook/blob/main/LICENSE-APACHE">Apache-2.0</a>. CurveBook is a clean-room implementation built from published scientific references, without commercial software or copied proprietary assets. It runs locally and sends no telemetry. This site is hosted on GitHub Pages, which logs visitor IP addresses for security.</p>
       <p class="footer-links">
         <a href="./">CurveBook home</a>
+        <a href="verification.html">Verification</a>
         <a href="faq.html">FAQ</a>
         <a href="privacy.html">Privacy Policy</a>
         <a href="https://github.com/HauserGroup/curvebook">Source code and credits <span aria-hidden="true">↗</span></a>

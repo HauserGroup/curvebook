@@ -58,20 +58,16 @@
         </nav>
 
         <section id="summary" aria-labelledby="page-title" tabindex="-1">
-          <p class="eyebrow">Factual comparison · Last verified: 2026-12-08</p>
+          <p class="eyebrow">Factual comparison · Last verified: 2026-12-15</p>
           <h1 id="page-title">CurveBook vs. GraphPad Prism</h1>
           <p class="lead"><strong>CurveBook</strong> is a free, open-source alternative to GraphPad Prism for biostatistics, nonlinear regression, and scientific graphing. It runs offline on macOS, Windows, and Linux with zero telemetry and opens existing <code>.pzfx</code> and <code>.prism</code> data files.</p>
-          <div class="callout" role="note" aria-label="Non-affiliation notice">
-            <p><strong>Independent project notice:</strong> CurveBook is an independent, clean-room open-source project and is not affiliated with, endorsed by, or sponsored by GraphPad Prism, GraphPad Software, or Dotmatics. All trademarks are the property of their respective owners. Facts below were last verified on 2026-12-08.</p>
-          </div>
           <nav class="toc" aria-label="On this page">
             <p class="toc-title">On this page</p>
             <ul>
               <li><a href="#comparison">Side-by-side factual matrix</a></li>
               <li><a href="#file-compatibility">Opening .pzfx and .prism files</a></li>
               <li><a href="#workflow-map">Common lab workflows</a></li>
-              <li><a href="#migration-faq">Migration questions</a></li>
-              <li><a href="#legal-notice">Comparative notice and legal basis</a></li>
+              <li><a href="#legal-notice">Comparative notice</a></li>
             </ul>
           </nav>
         </section>
@@ -175,48 +171,13 @@
                 </tr>
                 <tr>
                   <td><strong>Publication figures</strong></td>
-                  <td>Multi-panel Page Layout Composer in millimeters, live significance brackets, colorblind-safe palettes, vector SVG/PDF/EMF and high-DPI PNG/TIFF export</td>
+                  <td>Multi-panel Page Layout Composer in millimeters, live significance brackets, colorblind-safe palettes, vector SVG/PDF/EMF, high-DPI PNG/TIFF/JPEG, and native Word (<code>.docx</code>) and PowerPoint (<code>.pptx</code>) export</td>
                   <td><a href="manual/latest/workflows/make-a-publication-figure.html">Publication figure workflow</a></td>
                 </tr>
               </tbody>
             </table>
           </div>
-          <p>Browse all supported tests, models, and plot types in the <a href="manual/latest/analyses.html">analyses reference</a>, <a href="manual/latest/fitting.html">curve-fitting reference</a>, and <a href="tutorials.html">tutorials gallery</a>.</p>
-        </section>
-
-        <hr>
-
-        <section id="migration-faq" aria-labelledby="migration-faq-title" tabindex="-1" itemscope itemtype="https://schema.org/FAQPage">
-          <h2 id="migration-faq-title">Migration questions</h2>
-
-          <article id="cmp-faq-files" itemscope itemprop="mainEntity" itemtype="https://schema.org/Question">
-            <h3 itemprop="name">Can CurveBook open my existing .pzfx and .prism files?</h3>
-            <div itemscope itemprop="acceptedAnswer" itemtype="https://schema.org/Answer">
-              <p itemprop="text">Yes. CurveBook opens data tables, subcolumns, excluded cells, and info sheets from both <code>.pzfx</code> and <code>.prism</code> files offline on macOS, Windows, and Linux, and exports tables to CSV, data-only <code>.pzfx</code>, data-only <code>.prism</code>, or native <code>.curvebook</code> projects.</p>
-            </div>
-          </article>
-
-          <article id="cmp-faq-linux" itemscope itemprop="mainEntity" itemtype="https://schema.org/Question">
-            <h3 itemprop="name">Does CurveBook run natively on Linux?</h3>
-            <div itemscope itemprop="acceptedAnswer" itemtype="https://schema.org/Answer">
-              <p itemprop="text">Yes. CurveBook ships native x86_64 and ARM64 Linux <code>.tar.gz</code> archives (with a zero-root <code>install.sh</code> script, no FUSE required) supporting Wayland and X11, plus the <code>curvebook-cli</code> tool and MCP server — no Wine or virtual machine required. See the <a href="linux.html">Linux page</a>.</p>
-            </div>
-          </article>
-
-          <article id="cmp-faq-licence" itemscope itemprop="mainEntity" itemtype="https://schema.org/Question">
-            <h3 itemprop="name">Is CurveBook free for both academic and commercial labs?</h3>
-            <div itemscope itemprop="acceptedAnswer" itemtype="https://schema.org/Answer">
-              <p itemprop="text">Yes. CurveBook is 100% free forever under permissive <code>MIT OR Apache-2.0</code> open-source terms. Students, universities, hospitals, and commercial biotech or pharma teams can install it on unlimited machines with no per-seat fees, no annual renewals, no licence keys, and no paid feature tiers.</p>
-            </div>
-          </article>
-
-          <article id="cmp-faq-validation" itemscope itemprop="mainEntity" itemtype="https://schema.org/Question">
-            <h3 itemprop="name">How are CurveBook's statistical calculations verified?</h3>
-            <div itemscope itemprop="acceptedAnswer" itemtype="https://schema.org/Answer">
-              <p itemprop="text">CurveBook validates its statistical tests and nonlinear regression solvers against certified NIST StRD datasets, independent R reference oracles, and peer-reviewed literature. The entire source code and test suite are open on <a href="https://github.com/HauserGroup/curvebook">GitHub</a>.</p>
-            </div>
-          </article>
-
+          <p>Browse all supported tests, models, and plot types in the <a href="manual/latest/analyses.html">analyses reference</a>, <a href="manual/latest/fitting.html">curve-fitting reference</a>, and <a href="tutorials.html">tutorials gallery</a>. For common questions about licensing, Linux support, and verification, see the <a href="faq.html">FAQ</a>.</p>
           <div class="action-row">
             <a class="button primary" href="./#downloads">Download CurveBook <span aria-hidden="true">→</span></a>
             <a class="button secondary" href="tutorials.html">Try built-in lab tutorials <span aria-hidden="true">→</span></a>
@@ -226,13 +187,8 @@
         <hr>
 
         <section id="legal-notice" aria-labelledby="legal-notice-title" tabindex="-1">
-          <h2 id="legal-notice-title">Legal basis for this comparison</h2>
-          <p>This page compares objective, publicly verifiable characteristics for informational and file-interoperability purposes only. References to third-party product names are made strictly under applicable comparative-advertising and referential-use provisions:</p>
-          <ul>
-            <li><strong>European Union:</strong> Directive 2006/114/EC of the European Parliament and of the Council of 12 December 2006 concerning misleading and comparative advertising (Article 4 — objective comparison of material, relevant, verifiable, and representative features without creating confusion or discrediting) and Regulation (EU) 2017/1001 on the European Union trade mark (Article 14(1)(c) — referential use of a trade mark to identify goods or services and indicate intended purpose or compatibility in accordance with honest practices).</li>
-            <li><strong>United States:</strong> Lanham Act, 15 U.S.C. § 1115(b)(4) (statutory fair use) and the nominative fair use doctrine (<em>New Kids on the Block v. News America Publishing, Inc.</em>, 971 F.2d 302 (9th Cir. 1992)), using a mark only as reasonably necessary for factual identification and interoperability without suggesting sponsorship or endorsement.</li>
-            <li><strong>Clean-room independence:</strong> CurveBook is developed independently from published scientific literature, certified numerical benchmarks, and publicly observable file-format structure. No proprietary binaries, documentation, screenshots, or vendor sample files are used in CurveBook or this website. If any factual item on this page becomes outdated, please <a href="https://github.com/HauserGroup/curvebook/issues">open an issue</a> so we can correct it promptly.</li>
-          </ul>
+          <h2 id="legal-notice-title">Comparative notice</h2>
+          <p>This page compares publicly verifiable facts as of 2026-12-15 for informational and file-interoperability purposes only. CurveBook is an independent, clean-room open-source project and is not affiliated with, endorsed by, or sponsored by GraphPad Prism, GraphPad Software, or Dotmatics; if any item becomes outdated, please <a href="https://github.com/HauserGroup/curvebook/issues">open an issue</a> so we can update it promptly.</p>
         </section>
       </div>
     </main>
@@ -243,7 +199,7 @@
       <p id="trademark-disclaimer" class="footer-disclaimer" tabindex="-1">CurveBook is an independent open-source project and is not affiliated with, endorsed by, or sponsored by GraphPad Prism, GraphPad Software, or Dotmatics. All trademarks are the property of their respective owners.</p>
       <p class="footer-links">
         <a href="./">CurveBook home</a>
-        <a href="open-pzfx-files.html">.pzfx &amp; .prism</a>
+        <a href="verification.html">Verification</a>
         <a href="faq.html">FAQ</a>
         <a href="privacy.html">Privacy Policy</a>
         <a href="https://github.com/HauserGroup/curvebook">Source code and credits <span aria-hidden="true">↗</span></a>
