@@ -82,13 +82,13 @@ pub(super) use modal_kit::{
 };
 
 pub(in crate::egui_shell) use surfaces::{
-    PROSE_MAX_WIDTH_PT, apply_muted_scroll_visuals, apply_platform_scroll_style, card_edge_color, float_edge_color, show_card_frame,
-    show_elevated_frame, show_float_frame, wrapped_prose,
+    PROSE_MAX_WIDTH_PT, apply_muted_scroll_visuals, apply_platform_scroll_style, card_edge_color, float_edge_color, paint_scroll_overflow_cue,
+    show_card_frame, show_elevated_frame, show_float_frame, wrapped_prose,
 };
 pub use surfaces::{
     card_surface_shapes, nested_corner_radius, paint_card_surface, paint_elevation_shadows, paint_focus_ring_snapped, paint_hline_snapped,
-    paint_rect_snapped, paint_rect_stroke_snapped, paint_splitter_gutter, paint_vline_snapped, snap_line_center_px, snap_px, snap_rect_px,
-    snap_stroke, snap_stroke_px,
+    paint_rect_snapped, paint_rect_stroke_snapped, paint_scroll_overflow_cue_for_platform, paint_splitter_gutter, paint_vline_snapped,
+    snap_line_center_px, snap_px, snap_rect_px, snap_stroke, snap_stroke_px,
 };
 pub(super) use surfaces::{centered_singleline_text_y, elided_galley};
 pub use working_indicator::{

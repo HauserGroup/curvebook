@@ -536,15 +536,16 @@ where
             .inner_margin(egui::Margin::same(tokens.metrics.space_lg as i8));
         modal = modal.frame(frame);
     }
+    let area_id = if spec.constrain_to_screen { spec.id_salt.with("area") } else { spec.id_salt };
+    let mut area = egui::Modal::default_area(area_id).fade_in(false);
     if spec.constrain_to_screen {
-        let screen = ctx.content_rect();
-        let mut area = egui::Modal::default_area(spec.id_salt.with("area")).constrain_to(screen);
+        area = area.constrain_to(ctx.content_rect());
         if spec.min_size.x > 0.0 && spec.min_size.y > 0.0 {
             let pad = if use_window_frame { tokens.metrics.space_lg * 2.0 } else { 12.0 };
             area = area.default_size(Vec2::new(spec.min_size.x + pad, spec.min_size.y + pad));
         }
-        modal = modal.area(area);
     }
+    modal = modal.area(area);
 
     let mut close_x_clicked = false;
     let modal_resp = modal.show(ctx, |ui| {
@@ -668,7 +669,8 @@ where
             ModalScrollMode::Vertical { drag_scroll, gutter_pt, always_visible } => {
                 let body_h = spec.scroll_max_height.unwrap_or_else(|| (ui.available_height() - spec.footer_reserve_pt - 6.0).max(72.0));
                 let scroll_w = (inner_w - gutter_pt.max(0.0)).max(160.0);
-                let saved_scroll = spec.muted_scroll_visuals.then(|| super::apply_muted_scroll_visuals(ui, tokens));
+                let _ = spec.muted_scroll_visuals;
+                let saved_scroll = super::apply_muted_scroll_visuals(ui, tokens);
                 let scroll_id = spec.scroll_id_salt.unwrap_or_else(|| spec.id_salt.with("scroll"));
                 let mut sa = egui::ScrollArea::vertical()
                     .id_salt(scroll_id)
@@ -686,16 +688,12 @@ where
                     });
                 }
                 sa.show(ui, |ui| {
-                    if let Some(saved) = saved_scroll.as_ref() {
-                        saved.restore(ui);
-                    }
+                    saved_scroll.restore(ui);
                     ui.set_width(scroll_w);
                     ui.set_max_width(scroll_w);
                     body_fn(ui, scroll_w, body_h, meta, shared);
                 });
-                if let Some(saved) = saved_scroll {
-                    saved.restore(ui);
-                }
+                saved_scroll.restore(ui);
             }
         }
 

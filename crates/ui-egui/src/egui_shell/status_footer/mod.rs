@@ -940,17 +940,15 @@ pub fn render_status_footer(
                     if warn_resp.clicked() {
                         intents.push(UiIntent::DismissFigureExportWarning);
                     }
-                    warn_resp.context_menu(|menu| {
-                        let copy_msg_lbl = tr(ctx_in.tokens.locale, "status.copy_message");
-                        if menu.button(copy_msg_lbl).clicked() {
-                            menu.ctx().copy_text(warning.to_owned());
-                            menu.close();
-                        }
-                        if menu.button(tr(ctx_in.tokens.locale, "results.banner.dismiss")).clicked() {
-                            intents.push(UiIntent::DismissFigureExportWarning);
-                            menu.close();
-                        }
-                    });
+                    render_status_chip_context_menu(
+                        ui,
+                        &warn_resp,
+                        ctx_in.tokens,
+                        meta,
+                        "status.figure_export_warning.context",
+                        StatusChipMenuPayloads { message: warning, recent_notices: None },
+                        || intents.push(UiIntent::DismissFigureExportWarning),
+                    );
                 }
 
                 if !app.host_draws_status_toast
@@ -1000,21 +998,15 @@ pub fn render_status_footer(
                         app.canvas_dialogs.status_banner_remediation.as_deref(),
                         &app.canvas_dialogs.recent_status_notices,
                     );
-                    banner_resp.context_menu(|menu| {
-                        let copy_msg_lbl = tr(ctx_in.tokens.locale, "status.copy_message");
-                        if menu.button(copy_msg_lbl).clicked() {
-                            menu.ctx().copy_text(copy_payload.clone());
-                            menu.close();
-                        }
-                        if menu.button("Copy recent notices").clicked() {
-                            menu.ctx().copy_text(recent_copy_payload.clone());
-                            menu.close();
-                        }
-                        if menu.button(tr(ctx_in.tokens.locale, "results.banner.dismiss")).clicked() {
-                            intents.push(UiIntent::DismissStatusBanner);
-                            menu.close();
-                        }
-                    });
+                    render_status_chip_context_menu(
+                        ui,
+                        &banner_resp,
+                        ctx_in.tokens,
+                        meta,
+                        "status.banner_notice.context",
+                        StatusChipMenuPayloads { message: &copy_payload, recent_notices: Some(&recent_copy_payload) },
+                        || intents.push(UiIntent::DismissStatusBanner),
+                    );
                     if ui.available_width() > right_budget + 32.0 * s {
                         let copy_tip = tr(ctx_in.tokens.locale, "status.copy_message");
                         let copy_resp = draw_footer_chip(
@@ -1094,4 +1086,68 @@ pub fn render_status_footer(
 
     report.footer_rect_pt = Some(resp);
     report
+}
+
+struct StatusChipMenuPayloads<'a> {
+    message: &'a str,
+    recent_notices: Option<&'a str>,
+}
+
+fn render_status_chip_context_menu(
+    ui: &egui::Ui,
+    chip_resp: &egui::Response,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    widget_id: &str,
+    payloads: StatusChipMenuPayloads<'_>,
+    on_dismiss: impl FnOnce(),
+) {
+    use crate::egui_shell::ui_kit::{ActionMenuEntry, ActionMenuItem, ActionMenuSpec, action_menu_popup};
+    let state_id = egui::Id::unique(("egui_shell.footer.chip_ctx", widget_id));
+    if chip_resp.secondary_clicked() {
+        let anchor = chip_resp.interact_pointer_pos().unwrap_or_else(|| chip_resp.rect.center());
+        ui.ctx().data_mut(|d| d.insert_temp(state_id, anchor));
+    } else if chip_resp.clicked() {
+        ui.ctx().data_mut(|d| d.remove::<egui::Pos2>(state_id));
+    }
+    let Some(pointer) = ui.ctx().data(|d| d.get_temp::<egui::Pos2>(state_id)) else {
+        return;
+    };
+    let copy_lbl = tr(tokens.locale, "status.copy_message");
+    let dismiss_lbl = tr(tokens.locale, "results.banner.dismiss");
+    let copy_wid = format!("{widget_id}.copy");
+    let copy_recent_wid = format!("{widget_id}.copy_recent");
+    let dismiss_wid = format!("{widget_id}.dismiss");
+    let mut entries = Vec::with_capacity(3);
+    entries.push(ActionMenuEntry::Item(ActionMenuItem::menu_item(&copy_wid, copy_lbl)));
+    let recent_idx = if payloads.recent_notices.is_some() {
+        let idx = entries.len();
+        entries.push(ActionMenuEntry::Item(ActionMenuItem::menu_item(&copy_recent_wid, "Copy recent notices")));
+        Some(idx)
+    } else {
+        None
+    };
+    let dismiss_idx = entries.len();
+    entries.push(ActionMenuEntry::Item(ActionMenuItem::menu_item(&dismiss_wid, dismiss_lbl)));
+    let out = action_menu_popup(ui.ctx(), tokens, Some(meta), ActionMenuSpec::context(state_id, widget_id, copy_lbl, pointer), &entries);
+    match out.clicked_entry {
+        Some(0) => {
+            ui.ctx().copy_text(payloads.message.to_owned());
+            ui.ctx().data_mut(|d| d.remove::<egui::Pos2>(state_id));
+        }
+        Some(i) if recent_idx == Some(i) => {
+            if let Some(recent) = payloads.recent_notices {
+                ui.ctx().copy_text(recent.to_owned());
+            }
+            ui.ctx().data_mut(|d| d.remove::<egui::Pos2>(state_id));
+        }
+        Some(i) if i == dismiss_idx => {
+            on_dismiss();
+            ui.ctx().data_mut(|d| d.remove::<egui::Pos2>(state_id));
+        }
+        _ if out.dismissed => {
+            ui.ctx().data_mut(|d| d.remove::<egui::Pos2>(state_id));
+        }
+        _ => {}
+    }
 }
