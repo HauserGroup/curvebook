@@ -8,21 +8,17 @@ use curvebook_chart::{
     TextAnchor,
 };
 use curvebook_math::SafeClamp;
-use curvebook_palette::{CanvasPreviewFilter, Rgba8};
+use curvebook_palette::Rgba8;
 use curvebook_text::metrics::split_rich_text_lines;
 use curvebook_text::{ExportFallbackEvent, ExportTypography, GlyphOutlineCmd, RICH_TEXT_LINE_HEIGHT_MULT, outline_rich_text_rotated_with_typography};
 use vello_cpu::color::{AlphaColor, PremulRgba8, Srgb};
 use vello_cpu::kurbo::{Affine, BezPath, Cap, Join, Point, Rect, Stroke};
 use vello_cpu::peniko::{Extend, Fill, ImageAlphaType, ImageQuality, ImageSampler};
-use vello_cpu::{
-    Image, ImageSource, Level, PixelFormat, PixelMetadata, Pixmap, RasterizerSettings, RenderContext, RenderMode, RenderSettings, Resources,
-    TargetInit,
-};
-
-use crate::RenderTargetSpec;
+use vello_cpu::{Image, ImageSource, PixelFormat, PixelMetadata, Pixmap, RasterizerSettings, RenderContext, RenderMode, TargetInit};
 
 use super::mipmap;
-use super::{ClipRectPx, RasterImage, RenderError, RenderOptions, apply_canvas_preview_filter, initial_background_fill, validate_raster_target_dims};
+use super::session::SceneRenderer;
+use super::{ClipRectPx, RasterImage, RenderError, RenderOptions, initial_background_fill, validate_raster_target_dims};
 
 const MITER_LIMIT: f64 = 4.0;
 const MAX_GLYPH_COORD_PX: f64 = 1.0e6;
@@ -47,70 +43,9 @@ impl PointPx {
     }
 }
 
-/// Rasterize `scene` using the deterministic single-threaded `vello_cpu` `u8_pipeline` backend.
-///
-/// Enforces [`super::MAX_RASTER_DIM_PX`] and [`super::MAX_RASTER_PIXELS`] budgets and
-/// unpremultiplies the output into straight-alpha RGBA8 [`RasterImage`].
-///
-/// # Errors
-/// Returns [`RenderError::InvalidTarget`] when `target` or scene bounds are invalid or exceed
-/// resource budgets.
-pub(super) fn render_scene_vello(
-    scene: &ChartScene,
-    target: RenderTargetSpec,
-    options: RenderOptions,
-    typography: &ExportTypography,
-    fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
-) -> Result<RasterImage, RenderError> {
-    if !scene.width_pt.is_finite() || !scene.height_pt.is_finite() || scene.width_pt <= 0.0 || scene.height_pt <= 0.0 {
-        return Err(RenderError::InvalidTarget { message: String::from("scene dimensions must be finite and positive") });
-    }
-    let sx = f64::from(target.width_px) / scene.width_pt;
-    let sy = f64::from(target.height_px) / scene.height_pt;
-    if !sx.is_finite() || !sy.is_finite() || sx <= 0.0 || sy <= 0.0 {
-        return Err(RenderError::InvalidTarget { message: String::from("scene scale factors must be finite and positive") });
-    }
-    render_scene_with_affine(scene, target.width_px, target.height_px, target.dpi, [sx, 0.0, 0.0, sy, 0.0, 0.0], options, typography, fallbacks)
-}
-
-/// Rasterize only the visible viewport `(width_px x height_px)` of `scene` mapped through
-/// `view_affine` (`[a, b, c, d, tx, ty]`, document points -> viewport pixels), applying `filter`.
-///
-/// Enforces [`super::MAX_RASTER_DIM_PX`] and [`super::MAX_RASTER_PIXELS`] on the viewport target
-/// so high-zoom views (400%–3200%) rasterize only visible pixels within bounded memory.
-///
-/// # Errors
-/// Returns [`RenderError::InvalidTarget`] when scene dimensions, `view_affine`, or viewport pixel
-/// dimensions are invalid or exceed resource budgets.
-pub fn render_scene_viewport(
-    scene: &ChartScene,
-    width_px: u32,
-    height_px: u32,
-    view_affine: [f64; 6],
-    filter: CanvasPreviewFilter,
-) -> Result<RasterImage, RenderError> {
-    if !scene.width_pt.is_finite() || !scene.height_pt.is_finite() || scene.width_pt <= 0.0 || scene.height_pt <= 0.0 {
-        return Err(RenderError::InvalidTarget { message: String::from("scene dimensions must be finite and positive") });
-    }
-    if view_affine.iter().any(|c| !c.is_finite()) {
-        return Err(RenderError::InvalidTarget { message: String::from("viewport affine transform must contain only finite coefficients") });
-    }
-    let det = (view_affine[0] * view_affine[3] - view_affine[1] * view_affine[2]).abs();
-    if !det.is_finite() || det <= 0.0 {
-        return Err(RenderError::InvalidTarget { message: String::from("viewport affine transform must be invertible") });
-    }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let dpi = (det.sqrt() * 72.0).round().clamp_or_lo(1.0, f64::from(u16::MAX)) as u16;
-    let options = RenderOptions { transparent_bg: false, image_mips: true, snap_small_text: true };
-    let mut img = render_scene_with_affine(scene, width_px, height_px, dpi, view_affine, options, ExportTypography::global_default(), None)?;
-    if filter != CanvasPreviewFilter::Normal {
-        apply_canvas_preview_filter(&mut img, filter);
-    }
-    Ok(img)
-}
-
 #[allow(clippy::too_many_arguments)]
-fn render_scene_with_affine(
+pub(super) fn render_scene_with_affine(
+    renderer: &mut SceneRenderer,
     scene: &ChartScene,
     width_px: u32,
     height_px: u32,
@@ -118,13 +53,35 @@ fn render_scene_with_affine(
     view_affine: [f64; 6],
     options: RenderOptions,
     typography: &ExportTypography,
-    mut fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
+    fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
 ) -> Result<RasterImage, RenderError> {
     let total_pixels = validate_raster_target_dims(width_px, height_px, dpi, "raster")?;
     let pixel_count = usize::try_from(total_pixels)
         .map_err(|_| RenderError::InvalidTarget { message: String::from("raster dimensions overflow addressable pixel count") })?;
     let byte_len =
         pixel_count.checked_mul(4).ok_or_else(|| RenderError::InvalidTarget { message: String::from("raster byte buffer size overflow") })?;
+    let pixmap = render_scene_pixmap_with_affine(renderer, scene, width_px, height_px, dpi, view_affine, options, None, typography, fallbacks)?;
+    let mut rgba = vec![0u8; byte_len];
+    for (dst, &px) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(pixmap.data()) {
+        *dst = unpremultiply_pixel(px);
+    }
+    Ok(RasterImage { width_px, height_px, dpi, rgba })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_scene_pixmap_with_affine<'r>(
+    renderer: &'r mut SceneRenderer,
+    scene: &ChartScene,
+    width_px: u32,
+    height_px: u32,
+    dpi: u16,
+    view_affine: [f64; 6],
+    options: RenderOptions,
+    aliasing_threshold: Option<u8>,
+    typography: &ExportTypography,
+    mut fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
+) -> Result<&'r Pixmap, RenderError> {
+    let _ = validate_raster_target_dims(width_px, height_px, dpi, "raster")?;
     let width_u16 =
         u16::try_from(width_px).map_err(|_| RenderError::InvalidTarget { message: format!("raster width {width_px} exceeds backend u16 limit") })?;
     let height_u16 = u16::try_from(height_px)
@@ -151,10 +108,8 @@ fn render_scene_with_affine(
         (bg, skip)
     };
 
-    // Deterministic single-threaded u8_pipeline context.
-    let render_settings = RenderSettings { level: Level::try_detect().unwrap_or(Level::baseline()), num_threads: 0 };
-    let mut ctx = RenderContext::new_with(width_u16, height_u16, render_settings);
-    let mut resources = Resources::new();
+    let (ctx, resources, pixmap, scratch_bez) = renderer.prepare(width_u16, height_u16);
+    ctx.set_aliasing_threshold(aliasing_threshold);
 
     if initial_bg.a > 0 {
         ctx.set_transform(view);
@@ -167,7 +122,6 @@ fn render_scene_with_affine(
     let canvas_clip = ClipRectPx::from_canvas(width_px, height_px);
     let mut clip_stack = vec![canvas_clip];
     let mut active_vello_clip: Option<ClipRectPx> = None;
-    let mut scratch_bez = BezPath::new();
     let mut circle_batch = OpaqueCircleBatch::default();
 
     let start_idx = usize::from(skip_first_bg);
@@ -184,30 +138,30 @@ fn render_scene_with_affine(
                         let circle_bounds = ClipRectPx { min_x: center.x - pad, min_y: center.y - pad, max_x: center.x + pad, max_y: center.y + pad };
                         if circle_bounds.intersects(effective_clip) {
                             if !circle_batch.can_append(fp_col, sp_col, effective_clip) {
-                                circle_batch.flush(&mut ctx, &mut active_vello_clip, canvas_clip);
+                                circle_batch.flush(ctx, &mut active_vello_clip, canvas_clip);
                             }
                             circle_batch.push(fp_col, sp_col, effective_clip, center, r_px, width_px);
                         }
                     } else if let Some(bounds_px) = visible_path_bounds_px(path, *fill, *stroke, view, stroke_scale, effective_clip) {
-                        circle_batch.flush(&mut ctx, &mut active_vello_clip, canvas_clip);
-                        sync_vello_clip(&mut ctx, &mut active_vello_clip, effective_clip, canvas_clip);
-                        draw_path(&mut ctx, path, *fill, *stroke, view, stroke_scale, effective_clip, bounds_px, &mut scratch_bez);
+                        circle_batch.flush(ctx, &mut active_vello_clip, canvas_clip);
+                        sync_vello_clip(ctx, &mut active_vello_clip, effective_clip, canvas_clip);
+                        draw_path(ctx, path, *fill, *stroke, view, stroke_scale, effective_clip, bounds_px, scratch_bez);
                     }
                 }
             }
             ScenePrimitive::Text(text) => {
                 if !active_clip.is_empty() && text_intersects_clip(text, view, active_clip) {
-                    circle_batch.flush(&mut ctx, &mut active_vello_clip, canvas_clip);
-                    sync_vello_clip(&mut ctx, &mut active_vello_clip, active_clip, canvas_clip);
-                    draw_text(&mut ctx, text, view, options.snap_small_text, typography, fallbacks.as_deref_mut());
+                    circle_batch.flush(ctx, &mut active_vello_clip, canvas_clip);
+                    sync_vello_clip(ctx, &mut active_vello_clip, active_clip, canvas_clip);
+                    draw_text(ctx, text, view, options.snap_small_text, typography, fallbacks.as_deref_mut());
                 }
             }
             ScenePrimitive::RasterImage(raster) => {
                 let effective_clip = resolve_effective_clip(active_clip, raster.clip, view);
                 if !effective_clip.is_empty() && raster_image_intersects_clip(raster, view, effective_clip) {
-                    circle_batch.flush(&mut ctx, &mut active_vello_clip, canvas_clip);
-                    sync_vello_clip(&mut ctx, &mut active_vello_clip, effective_clip, canvas_clip);
-                    draw_raster_image(&mut ctx, raster, view, options.image_mips);
+                    circle_batch.flush(ctx, &mut active_vello_clip, canvas_clip);
+                    sync_vello_clip(ctx, &mut active_vello_clip, effective_clip, canvas_clip);
+                    draw_raster_image(ctx, raster, view, options.image_mips);
                 }
             }
             ScenePrimitive::PushClip { rect } => {
@@ -228,28 +182,19 @@ fn render_scene_with_affine(
         }
     }
 
-    circle_batch.flush(&mut ctx, &mut active_vello_clip, canvas_clip);
+    circle_batch.flush(ctx, &mut active_vello_clip, canvas_clip);
     if active_vello_clip.is_some() {
         ctx.pop_clip();
     }
 
     ctx.flush();
 
-    let mut pixmap = Pixmap::new(width_u16, height_u16);
-    let raster_settings = RasterizerSettings {
-        render_mode: RenderMode::OptimizeSpeed,
-        target_init: TargetInit::Clear(AlphaColor::TRANSPARENT),
-        pixel_format: PixelFormat::Rgba8,
-        offset: (0, 0),
-    };
-    ctx.render_with(&mut pixmap, &mut resources, raster_settings);
+    let render_mode = if options.precise { RenderMode::OptimizeQuality } else { RenderMode::OptimizeSpeed };
+    let raster_settings =
+        RasterizerSettings { render_mode, target_init: TargetInit::Clear(AlphaColor::TRANSPARENT), pixel_format: PixelFormat::Rgba8, offset: (0, 0) };
+    ctx.render_with(&mut *pixmap, resources, raster_settings);
 
-    let mut rgba = vec![0u8; byte_len];
-    for (dst, &px) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(pixmap.data()) {
-        *dst = unpremultiply_pixel(px);
-    }
-
-    Ok(RasterImage { width_px, height_px, dpi, rgba })
+    Ok(pixmap)
 }
 
 #[inline]
@@ -259,7 +204,7 @@ fn rgba8_to_vello_color(c: Rgba8) -> AlphaColor<Srgb> {
 
 #[inline]
 #[allow(clippy::cast_possible_truncation)]
-fn unpremultiply_pixel(px: PremulRgba8) -> [u8; 4] {
+pub(super) fn unpremultiply_pixel(px: PremulRgba8) -> [u8; 4] {
     match px.a {
         0 => [0, 0, 0, 0],
         255 => [px.r, px.g, px.b, 255],

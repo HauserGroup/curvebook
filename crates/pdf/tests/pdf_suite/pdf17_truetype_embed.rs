@@ -450,11 +450,11 @@ fn rtl_arabic_and_hebrew_labels_shape_in_visual_order() {
     let out_opts = PdfExportOptions { outline_text: true, ..PdfExportOptions::default() };
     let digits_pdf = render_pdf(&digits_only_scene, &out_opts).expect("outlined digits PDF");
     let digits_parsed = parse_pdf_strict(&digits_pdf, b"%PDF-1.7\n").expect("parse digits PDF");
-    let digits_stream = String::from_utf8(digits_parsed.streams[0].2.clone()).expect("UTF-8 digits stream");
+    let digits_stream = super::strip_actual_text_lines(&String::from_utf8(digits_parsed.streams[0].2.clone()).expect("UTF-8 digits stream"));
 
     let out_pdf = render_pdf(&hebrew_num_scene, &out_opts).expect("outlined RTL PDF");
     let out_parsed = parse_pdf_strict(&out_pdf, b"%PDF-1.7\n").expect("parse outlined RTL PDF");
-    let out_stream = String::from_utf8(out_parsed.streams[0].2.clone()).expect("UTF-8 outlined stream");
+    let out_stream = super::strip_actual_text_lines(&String::from_utf8(out_parsed.streams[0].2.clone()).expect("UTF-8 outlined stream"));
     let q_count = out_stream.lines().filter(|l| *l == "q").count();
     let big_q_count = out_stream.lines().filter(|l| *l == "Q").count();
     assert_eq!(q_count, big_q_count, "graphics state stack must stay balanced");

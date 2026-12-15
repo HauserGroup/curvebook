@@ -5,7 +5,7 @@ use std::sync::Arc;
 use curvebook_chart::ChartScene;
 use curvebook_doc::SheetId;
 use curvebook_palette::CanvasPreviewFilter;
-use curvebook_render::{RasterImage, render_scene_viewport};
+use curvebook_render::{RasterImage, SceneRenderer};
 
 /// Maximum pixel buffer bytes kept per slot on the background worker for pure-pan pixel reuse.
 const MAX_KEPT_FRAME_BYTES: usize = 64 << 20;
@@ -158,6 +158,7 @@ pub(in super::super) fn shift_rgba_pixels_in_place(rgba: &mut [u8], w: u32, h: u
 ///
 /// Returns `Some((image, reused_pixels))` on success (`CB-1206`: zero full-frame clones).
 pub(in super::super) fn render_viewport_with_pan_reuse(
+    renderer: &mut SceneRenderer,
     kept: &mut Option<KeptViewportFrame>,
     req: &ViewportPanRenderReq<'_>,
 ) -> Option<(Arc<RasterImage>, bool)> {
@@ -198,7 +199,7 @@ pub(in super::super) fn render_viewport_with_pan_reuse(
                 req.view_affine[4] - f64::from(x0),
                 req.view_affine[5] - f64::from(y0),
             ];
-            match render_scene_viewport(req.scene, sw, sh, strip_affine, req.filter) {
+            match renderer.render_scene_viewport(req.scene, sw, sh, strip_affine, req.filter) {
                 Ok(strip_img) => {
                     dpi = strip_img.dpi;
                     let row_bytes = (sw as usize).saturating_mul(4);
@@ -226,7 +227,7 @@ pub(in super::super) fn render_viewport_with_pan_reuse(
 
     let (img, reused) = match try_reuse {
         Some(reused_img) => (Arc::new(reused_img), true),
-        None => (Arc::new(render_scene_viewport(req.scene, req.width_px, req.height_px, req.view_affine, req.filter).ok()?), false),
+        None => (Arc::new(renderer.render_scene_viewport(req.scene, req.width_px, req.height_px, req.view_affine, req.filter).ok()?), false),
     };
 
     if img.rgba.len() <= MAX_KEPT_FRAME_BYTES {

@@ -64,7 +64,7 @@ pub(super) fn export_raster_artifact(
     let mut raster = render_scene_with_options_and_typography(
         &scene,
         spec,
-        RenderOptions { transparent_bg: params.transparent_bg, ..RenderOptions::default() },
+        RenderOptions { transparent_bg: params.transparent_bg, precise: true, supersample: true, ..RenderOptions::default() },
         typography,
         Some(&mut fallbacks),
     )?;

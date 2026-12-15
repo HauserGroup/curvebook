@@ -700,11 +700,13 @@ fn pure_pan_pixel_reuse_copies_overlap_and_matches_full_viewport_render() {
     });
 
     let sid = SheetId::new("pan-reuse");
+    let mut renderer = curvebook_render::SceneRenderer::new();
     let mut kept: Option<KeptViewportFrame> = None;
 
     // Initial render at 2x zoom, offset (-20, -10) -> populates kept frame (`reused == false`).
     let aff0 = [2.0, 0.0, 0.0, 2.0, -20.0, -10.0];
     let (_, reused0) = render_viewport_with_pan_reuse(
+        &mut renderer,
         &mut kept,
         &ViewportPanRenderReq {
             sheet_id: &sid,
@@ -725,6 +727,7 @@ fn pure_pan_pixel_reuse_copies_overlap_and_matches_full_viewport_render() {
     // a fresh full-viewport render pixel-for-pixel.
     let aff1 = [2.0, 0.0, 0.0, 2.0, -36.0, 0.0];
     let (panned_img, reused1) = render_viewport_with_pan_reuse(
+        &mut renderer,
         &mut kept,
         &ViewportPanRenderReq {
             sheet_id: &sid,
@@ -745,6 +748,7 @@ fn pure_pan_pixel_reuse_copies_overlap_and_matches_full_viewport_render() {
 
     // Changing mutation_seq must invalidate kept pixels and render whole (`reused == false`).
     let (_, reused2) = render_viewport_with_pan_reuse(
+        &mut renderer,
         &mut kept,
         &ViewportPanRenderReq {
             sheet_id: &sid,

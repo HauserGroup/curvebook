@@ -85,3 +85,41 @@ fn pdf_path_group_deduplicates_clip_and_paint_and_resets_dash() {
     assert_eq!(text.matches("/GSa180 gs").count(), 1, "identical alpha must be emitted once for the marker run");
     assert!(text.contains("[] 0 d\n"), "transition from dashed to solid stroke in same group must reset dash");
 }
+
+#[test]
+fn outlined_pdf17_emits_actual_text_utf16be_and_pdf14_omits_it() {
+    use curvebook_chart::{PositionedText, TextAnchor};
+    use curvebook_text::RichText;
+
+    use super::{PdfVersion, render_pdf};
+
+    let label = "IC50 = 1.2 \u{03BC}M \u{2212} \u{03B1}";
+    let mut scene = ChartScene::new("pdf-actual-text", "ActualText", 200.0, 80.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        anchor_pt: PointPt::new(20.0, 40.0),
+        rich: RichText::plain(label),
+        font_size_pt: 12.0,
+        color: Rgba8::BLACK,
+        anchor: TextAnchor::Start,
+        rotation_deg: 0.0,
+    }));
+
+    let mut expected_hex = String::from("<FEFF");
+    for unit in label.encode_utf16() {
+        use std::fmt::Write as _;
+        let _ = write!(expected_hex, "{unit:04X}");
+    }
+    expected_hex.push('>');
+    let expected_tag = format!("/Span << /ActualText {expected_hex} >> BDC\n");
+
+    let opts17 = PdfExportOptions { outline_text: true, compress_streams: false, version: PdfVersion::Pdf17, ..PdfExportOptions::default() };
+    let pdf17 = render_pdf(&scene, &opts17).expect("render outlined pdf 1.7");
+    let text17 = String::from_utf8_lossy(&pdf17);
+    assert!(text17.contains(&expected_tag), "PDF 1.7 outlined text must emit /ActualText UTF-16BE tag");
+    assert!(text17.contains("EMC\n"), "PDF 1.7 outlined text must close /ActualText span with EMC");
+
+    let opts14 = PdfExportOptions { outline_text: true, compress_streams: false, version: PdfVersion::Pdf14, ..PdfExportOptions::default() };
+    let pdf14 = render_pdf(&scene, &opts14).expect("render outlined pdf 1.4");
+    let text14 = String::from_utf8_lossy(&pdf14);
+    assert!(!text14.contains("/ActualText"), "PDF 1.4 must not emit PDF 1.5+ /ActualText spans");
+}

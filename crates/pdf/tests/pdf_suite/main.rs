@@ -12,6 +12,10 @@ mod pdf17_truetype_embed;
 mod spike_s2_pdf_fidelity;
 mod text_and_font_embedding;
 
+pub(crate) fn strip_actual_text_lines(stream: &str) -> String {
+    stream.lines().filter(|l| !l.starts_with("/Span << /ActualText ") && *l != "EMC").collect::<Vec<_>>().join("\n")
+}
+
 pub(crate) struct ParsedPdf {
     pub(crate) objects: BTreeMap<usize, Vec<u8>>,
     pub(crate) xref_offsets: Vec<(usize, usize, char)>,
