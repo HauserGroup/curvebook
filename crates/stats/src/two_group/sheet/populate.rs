@@ -2,7 +2,7 @@ use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_doc::{
     BootstrapCiSpec, ChecklistItem, ChecklistStatus, PairedTrimmedEstimand, PairwiseComparisonRecord, ResultCell, ResultSheet, ResultTabKind,
 };
-use curvebook_math::{ConfidenceLevel, SafeClamp};
+use curvebook_math::ConfidenceLevel;
 
 use super::super::parametric::{PairedTResult, UnpairedTResult};
 use super::super::shift_function::ShiftFunctionResult;
@@ -502,7 +502,6 @@ pub(super) fn populate_one_sample_ratio_t_sheet(
     };
     res.checklist.push(checklist_item("One-sample lognormal assumption", status, metric, explanation));
 }
-
 
 pub(super) fn populate_unpaired_yuen_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>, out: &UnpairedYuenResult, fmt: SheetFormatCtx) {
     let GroupPairMeta { idx_a, idx_b, lbl_a, lbl_b } = pair;

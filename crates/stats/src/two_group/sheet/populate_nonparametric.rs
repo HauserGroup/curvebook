@@ -1,10 +1,10 @@
 use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_doc::{ChecklistItem, ChecklistStatus, PairwiseComparisonRecord, ResultSheet, ResultTabKind, TwoGroupSpec};
-use curvebook_math::ConfidenceLevel;
+use curvebook_math::{ConfidenceLevel, SafeClamp};
 
 use super::super::nonparametric::{
     BRUNNER_MUNZEL_DEFAULT_PERMUTATIONS, BRUNNER_MUNZEL_DEFAULT_SEED, BrunnerMunzelPMethod, BrunnerMunzelResult, MannWhitneyResult,
-    PairedSignTestResult, TwoSampleKsResult, WilcoxonMatchedResult, mann_whitney_max_achievable_coverage_percent,
+    PairedSignTestResult, TwoSampleKsResult, WilcoxonMatchedResult,
 };
 use super::{GroupPairMeta, SheetFormatCtx};
 use crate::column::wilcoxon_max_achievable_coverage_percent;
@@ -70,6 +70,19 @@ fn one_sample_wilcoxon_alt_label(alternative: AlternativeHypothesis) -> &'static
         AlternativeHypothesis::TwoSided => "Two-sided (H1: median != mu0)",
         AlternativeHypothesis::Greater => "One-sided: Greater (H1: median > mu0)",
         AlternativeHypothesis::Less => "One-sided: Less (H1: median < mu0)",
+    }
+}
+
+fn mann_whitney_max_achievable_coverage_percent(na: usize, nb: usize) -> Option<f64> {
+    if na >= 1 && nb >= 1 && na <= 30 && nb <= 30 {
+        let (n1, n2) = if na <= nb { (na, nb) } else { (nb, na) };
+        let mut total_ways = 1_u128;
+        for k in 1..=n1 {
+            total_ways = total_ways * ((n2 + k) as u128) / (k as u128);
+        }
+        Some(100.0 * (1.0 - 2.0 / (total_ways as f64)).clamp_or_lo(0.0, 1.0))
+    } else {
+        None
     }
 }
 
