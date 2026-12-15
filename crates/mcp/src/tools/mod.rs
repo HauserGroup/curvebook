@@ -1,6 +1,7 @@
 //! MCP tool schemas, server state management, live desktop `--control` attach client,
 //! and command dispatch with `Caller::Mcp` + `run_guarded`.
 
+mod args;
 mod batch;
 mod catalog;
 mod dispatch;
@@ -21,12 +22,16 @@ use curvebook_engine::services::{BoundedVecWriter, serialized_json_len_bounded};
 use curvebook_engine::{EngineError, ExternalPathPolicy, Session};
 use curvebook_platform::sync::{LockError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use curvebook_platform::{PlatformError, WorkdirGuard};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::errors::{self, StructuredErrorPayload};
 use crate::toolsets::ToolAnnotations;
 
+pub(crate) use args::{
+    deserialize_args, optional_bool, optional_non_empty_str, optional_u32_bounded, required_non_empty_str, trim_opt_non_empty,
+    trim_required_non_empty, validate_command_params_value,
+};
 pub use catalog::{list_tools, list_tools_for_state};
 #[cfg(test)]
 use dispatch::run_guarded_tool;
@@ -1038,9 +1043,9 @@ impl ToolCallResult {
 
     /// Construct a compact JSON text result with matching `structuredContent` from an owned
     /// [`Value`] without cloning through `serde_json::to_value`, enforcing
-    /// [`MAX_TOOL_RESULT_WIRE_BYTES`] by default.
+    /// `MAX_TOOL_RESULT_WIRE_BYTES` by default.
     ///
-    /// When the wire-serialized [`ToolCallResult`] would exceed [`MAX_TOOL_RESULT_WIRE_BYTES`],
+    /// When the wire-serialized [`ToolCallResult`] would exceed `MAX_TOOL_RESULT_WIRE_BYTES`,
     /// returns a structured `ResourceLimit` error result (`isError: true`) that fits within the
     /// transport budget rather than overflowing it.
     pub fn ok_json_value(structured: Value) -> Result<Self, ToolCallError> {
@@ -1059,7 +1064,7 @@ impl ToolCallResult {
     }
 
     /// Construct a compact JSON text result with matching `structuredContent`, enforcing
-    /// [`MAX_TOOL_RESULT_WIRE_BYTES`] by default (returning a structured `ResourceLimit` error
+    /// `MAX_TOOL_RESULT_WIRE_BYTES` by default (returning a structured `ResourceLimit` error
     /// result if the wire-serialized response would exceed the budget).
     pub fn ok_json(value: &impl Serialize) -> Result<Self, ToolCallError> {
         let structured = serde_json::to_value(value).map_err(|err| ToolCallError::Execution(format!("JSON serialization error: {err}")))?;
@@ -1224,79 +1229,4 @@ fn hash_live_inspect_inventory(snap: &Value) -> Option<u64> {
         }
     }
     Some(hash)
-}
-
-pub(crate) fn deserialize_args<T: DeserializeOwned>(tool_name: &str, args: &Map<String, Value>) -> Result<T, ToolCallError> {
-    serde_json::from_value(Value::Object(args.clone())).map_err(|err| ToolCallError::InvalidParams(format!("invalid {tool_name} arguments: {err}")))
-}
-
-pub(crate) fn trim_opt_non_empty(value: Option<String>, key: &str) -> Result<Option<String>, ToolCallError> {
-    let Some(s) = value else {
-        return Ok(None);
-    };
-    let trimmed = s.trim();
-    if trimmed.is_empty() {
-        return Err(ToolCallError::InvalidParams(format!("parameter \"{key}\" must not be blank")));
-    }
-    Ok(Some(trimmed.to_owned()))
-}
-
-pub(crate) fn trim_required_non_empty(value: String, key: &str) -> Result<String, ToolCallError> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Err(ToolCallError::InvalidParams(format!("missing or empty string parameter \"{key}\"")));
-    }
-    Ok(trimmed.to_owned())
-}
-
-pub(crate) fn validate_command_params_value(value: Option<Value>) -> Result<Value, ToolCallError> {
-    match value {
-        None | Some(Value::Null) => Ok(Value::Object(Map::new())),
-        Some(v) if v.is_object() => Ok(v),
-        Some(_) => Err(ToolCallError::InvalidParams(String::from("\"params\" must be a JSON object"))),
-    }
-}
-
-pub(crate) fn required_non_empty_str(args: &Map<String, Value>, key: &str) -> Result<String, ToolCallError> {
-    optional_non_empty_str(args, key)?.ok_or_else(|| ToolCallError::InvalidParams(format!("missing or empty string parameter \"{key}\"")))
-}
-
-pub(crate) fn optional_non_empty_str(args: &Map<String, Value>, key: &str) -> Result<Option<String>, ToolCallError> {
-    let Some(val) = args.get(key) else {
-        return Ok(None);
-    };
-    if val.is_null() {
-        return Ok(None);
-    }
-    let Some(s) = val.as_str() else {
-        return Err(ToolCallError::InvalidParams(format!("parameter \"{key}\" must be a string")));
-    };
-    trim_opt_non_empty(Some(s.to_owned()), key)
-}
-
-pub(crate) fn optional_bool(args: &Map<String, Value>, key: &str) -> Result<Option<bool>, ToolCallError> {
-    let Some(val) = args.get(key) else {
-        return Ok(None);
-    };
-    if val.is_null() {
-        return Ok(None);
-    }
-    val.as_bool().map(Some).ok_or_else(|| ToolCallError::InvalidParams(format!("parameter \"{key}\" must be a boolean")))
-}
-
-pub(crate) fn optional_u32_bounded(args: &Map<String, Value>, key: &str, min: u32, max: u32) -> Result<Option<u32>, ToolCallError> {
-    let Some(val) = args.get(key) else {
-        return Ok(None);
-    };
-    if val.is_null() {
-        return Ok(None);
-    }
-    let Some(num) = val.as_u64() else {
-        return Err(ToolCallError::InvalidParams(format!("parameter \"{key}\" must be a positive integer")));
-    };
-    let parsed = u32::try_from(num).map_err(|_| ToolCallError::InvalidParams(format!("parameter \"{key}\" out of range [{min}, {max}]")))?;
-    if parsed < min || parsed > max {
-        return Err(ToolCallError::InvalidParams(format!("parameter \"{key}\" must be in [{min}, {max}]")));
-    }
-    Ok(Some(parsed))
 }
