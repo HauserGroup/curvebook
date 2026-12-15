@@ -5,6 +5,8 @@ mod linux;
 mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod worker;
 
 pub use self::bundle::{ClipboardBundle, ClipboardFlavors, FIGURE_CLIPBOARD_DPI, build_cf_html_payload};
 
@@ -252,7 +254,18 @@ pub fn write_os_pasteboard(text: &str) -> Result<OsAdapterStatus, UiError> {
     if candidates.is_empty() {
         return Ok(OsAdapterStatus::unavailable("os-pasteboard", "no desktop clipboard display session is active in this environment"));
     }
-    write_os_pasteboard_with(&candidates, text)
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let owned = text.to_owned();
+        match worker::run_on_clipboard_worker(worker::TEXT_OP_TIMEOUT, "write_text", move || write_os_pasteboard_with(&candidates, &owned)) {
+            Ok(result) => result,
+            Err(err) => Ok(OsAdapterStatus::unavailable("os-pasteboard", err.to_string())),
+        }
+    }
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        write_os_pasteboard_with(&candidates, text)
+    }
 }
 
 /// Write a slide/document-friendly [`ClipboardBundle`] to the native OS pasteboard without raw
@@ -336,14 +349,23 @@ function run(argv) {
         if has_nonempty_env("DISPLAY") {
             candidates.push(OsCommandCandidate::new("xclip", &["-selection", "clipboard", "-t", "application/pdf", "-o"]));
         }
-        for candidate in &candidates {
-            if let Ok(Some(output)) = spawn_candidate_with_stdin(candidate, None)
-                && !output.stdout.is_empty()
-            {
-                return Ok(output.stdout);
-            }
+        if candidates.is_empty() {
+            return Err(UiError::Clipboard(String::from("OS clipboard does not contain `application/pdf` data or no display session is active")));
         }
-        Err(UiError::Clipboard(String::from("OS clipboard does not contain `application/pdf` data or no display session is active")))
+        match worker::run_on_clipboard_worker(worker::BINARY_OP_TIMEOUT, "read_pdf", move || {
+            for candidate in &candidates {
+                if let Ok(Some(output)) = spawn_candidate_with_stdin(candidate, None)
+                    && !output.stdout.is_empty()
+                {
+                    return Some(output.stdout);
+                }
+            }
+            None
+        }) {
+            Ok(Some(bytes)) => Ok(bytes),
+            Ok(None) => Err(UiError::Clipboard(String::from("OS clipboard does not contain `application/pdf` data or no display session is active"))),
+            Err(err) => Err(UiError::Clipboard(err.to_string())),
+        }
     }
     #[cfg(target_os = "windows")]
     {
@@ -406,15 +428,23 @@ function run(argv) {
         if has_nonempty_env("DISPLAY") {
             candidates.push(OsCommandCandidate::new("xclip", &["-selection", "clipboard", "-t", "image/png", "-o"]));
         }
-        for candidate in &candidates {
-            if let Ok(Some(output)) = spawn_candidate_with_stdin(candidate, None)
-                && !output.stdout.is_empty()
-                && output.stdout.len() <= MAX_IMAGE_ASSET_BYTES
-            {
-                return Ok(Some(output.stdout));
-            }
+        if candidates.is_empty() {
+            return Ok(None);
         }
-        Ok(None)
+        match worker::run_on_clipboard_worker(worker::BINARY_OP_TIMEOUT, "read_image", move || {
+            for candidate in &candidates {
+                if let Ok(Some(output)) = spawn_candidate_with_stdin(candidate, None)
+                    && !output.stdout.is_empty()
+                    && output.stdout.len() <= MAX_IMAGE_ASSET_BYTES
+                {
+                    return Some(output.stdout);
+                }
+            }
+            None
+        }) {
+            Ok(maybe_bytes) => Ok(maybe_bytes),
+            Err(_) => Ok(None),
+        }
     }
     #[cfg(target_os = "windows")]
     {
@@ -465,7 +495,17 @@ pub fn read_os_pasteboard() -> Result<OsAdapterStatus, UiError> {
     if candidates.is_empty() {
         return Ok(OsAdapterStatus::unavailable("os-pasteboard", "no desktop clipboard display session is active in this environment"));
     }
-    read_os_pasteboard_with(&candidates)
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        match worker::run_on_clipboard_worker(worker::TEXT_OP_TIMEOUT, "read_text", move || read_os_pasteboard_with(&candidates)) {
+            Ok(result) => result,
+            Err(err) => Ok(OsAdapterStatus::unavailable("os-pasteboard", err.to_string())),
+        }
+    }
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        read_os_pasteboard_with(&candidates)
+    }
 }
 
 #[cfg(test)]
@@ -527,6 +567,7 @@ pub(super) fn os_pasteboard_write_candidates() -> Vec<OsCommandCandidate> {
         }
         if has_nonempty_env("DISPLAY") {
             out.push(OsCommandCandidate::new("xclip", &["-selection", "clipboard"]));
+            out.push(OsCommandCandidate::new("xsel", &["--clipboard", "--input"]));
         }
         out
     }
@@ -549,6 +590,7 @@ pub(super) fn os_pasteboard_read_candidates() -> Vec<OsCommandCandidate> {
         }
         if has_nonempty_env("DISPLAY") {
             out.push(OsCommandCandidate::new("xclip", &["-selection", "clipboard", "-o"]));
+            out.push(OsCommandCandidate::new("xsel", &["--clipboard", "--output"]));
         }
         out
     }

@@ -27,10 +27,14 @@ pub use crate::desktop_host::{
 };
 
 mod background_task;
+#[cfg(any(target_os = "linux", test))]
+mod compositor_gpu;
 mod file_dialog_adapter;
 mod gpu_startup;
 mod intent_dispatch;
 mod scale_and_app;
+#[cfg(any(target_os = "windows", test))]
+mod windows_display_gpu;
 
 pub use file_dialog_adapter::RfdNativeFileDialogAdapter;
 #[cfg(test)]

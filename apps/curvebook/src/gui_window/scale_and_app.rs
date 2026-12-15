@@ -269,6 +269,14 @@ pub(super) fn format_graphics_init_error(err: &eframe::Error) -> String {
         }
         eframe::Error::Winit(os_err) => format_graphics_init_diagnostic("native window creation failed", &os_err.to_string()),
         eframe::Error::WinitEventLoop(loop_err) => format_graphics_init_diagnostic("window event loop initialization failed", &loop_err.to_string()),
+        #[cfg(target_os = "macos")]
+        eframe::Error::Glutin(glutin_err) => format_graphics_init_diagnostic("OpenGL context creation failed", &glutin_err.to_string()),
+        #[cfg(target_os = "macos")]
+        eframe::Error::NoGlutinConfigs(_template, err) => {
+            format_graphics_init_diagnostic("no compatible OpenGL configuration found", &err.to_string())
+        }
+        #[cfg(target_os = "macos")]
+        eframe::Error::OpenGL(gl_err) => format_graphics_init_diagnostic("OpenGL renderer initialization failed", &gl_err.to_string()),
         eframe::Error::AppCreation(app_err) => format!("failed to start CurveBook desktop session: {app_err}"),
     }
 }
@@ -292,21 +300,35 @@ pub(super) fn classify_wgpu_surface_status(
 pub(super) struct AdapterCandidate<'a> {
     pub(super) backend: eframe::egui_wgpu::wgpu::Backend,
     pub(super) device_type: eframe::egui_wgpu::wgpu::DeviceType,
+    pub(super) vendor: u32,
+    pub(super) device: u32,
+    pub(super) display_rank: super::windows_display_gpu::DisplayGpuRank,
     pub(super) surface_supported: bool,
     pub(super) name: &'a str,
 }
 
 #[cfg(any(target_os = "windows", test))]
 fn windows_adapter_rank_key(
-    backend: eframe::egui_wgpu::wgpu::Backend,
-    device_type: eframe::egui_wgpu::wgpu::DeviceType,
+    candidate: &AdapterCandidate<'_>,
     power_preference: eframe::egui_wgpu::wgpu::PowerPreference,
     prefer_cpu: bool,
-) -> (u8, u8) {
+    power_pref_forced: bool,
+) -> (u8, u8, u8) {
+    use super::windows_display_gpu::DisplayGpuRank;
     use eframe::egui_wgpu::wgpu::{Backend, DeviceType, PowerPreference};
 
+    let display_rank = if prefer_cpu || power_pref_forced {
+        0
+    } else {
+        match candidate.display_rank {
+            DisplayGpuRank::Primary => 0,
+            DisplayGpuRank::Secondary => 1,
+            DisplayGpuRank::None => 2,
+        }
+    };
+
     let device_rank = if prefer_cpu {
-        match device_type {
+        match candidate.device_type {
             DeviceType::Cpu => 0,
             DeviceType::IntegratedGpu => 1,
             DeviceType::DiscreteGpu => 2,
@@ -315,14 +337,14 @@ fn windows_adapter_rank_key(
         }
     } else {
         match power_preference {
-            PowerPreference::HighPerformance => match device_type {
+            PowerPreference::HighPerformance => match candidate.device_type {
                 DeviceType::DiscreteGpu => 0,
                 DeviceType::IntegratedGpu => 1,
                 DeviceType::VirtualGpu => 2,
                 DeviceType::Other => 3,
                 DeviceType::Cpu => 4,
             },
-            PowerPreference::LowPower | PowerPreference::None => match device_type {
+            PowerPreference::LowPower | PowerPreference::None => match candidate.device_type {
                 DeviceType::IntegratedGpu => 0,
                 DeviceType::DiscreteGpu => 1,
                 DeviceType::VirtualGpu => 2,
@@ -332,14 +354,14 @@ fn windows_adapter_rank_key(
         }
     };
 
-    let backend_rank = match backend {
+    let backend_rank = match candidate.backend {
         Backend::Dx12 => 0,
         Backend::Vulkan => 1,
         Backend::Gl => 2,
         Backend::Metal | Backend::BrowserWebGpu | Backend::Noop => 3,
     };
 
-    (device_rank, backend_rank)
+    (display_rank, device_rank, backend_rank)
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -347,12 +369,13 @@ pub(super) fn rank_windows_adapter_indices(
     candidates: &[AdapterCandidate<'_>],
     power_preference: eframe::egui_wgpu::wgpu::PowerPreference,
     prefer_cpu: bool,
+    power_pref_forced: bool,
 ) -> Vec<usize> {
     let mut indices: Vec<usize> = (0..candidates.len()).collect();
     indices.sort_by_key(|&idx| {
-        let (device_rank, backend_rank) =
-            candidates.get(idx).map_or((u8::MAX, u8::MAX), |c| windows_adapter_rank_key(c.backend, c.device_type, power_preference, prefer_cpu));
-        (device_rank, backend_rank, idx)
+        let (display_rank, device_rank, backend_rank) =
+            candidates.get(idx).map_or((u8::MAX, u8::MAX, u8::MAX), |c| windows_adapter_rank_key(c, power_preference, prefer_cpu, power_pref_forced));
+        (display_rank, device_rank, backend_rank, idx)
     });
     indices
 }
@@ -362,9 +385,10 @@ pub(super) fn select_windows_adapter_index_with(
     candidates: &mut [AdapterCandidate<'_>],
     power_preference: eframe::egui_wgpu::wgpu::PowerPreference,
     prefer_cpu: bool,
+    power_pref_forced: bool,
     mut probe_surface: impl FnMut(usize) -> bool,
 ) -> Option<usize> {
-    for idx in rank_windows_adapter_indices(candidates, power_preference, prefer_cpu) {
+    for idx in rank_windows_adapter_indices(candidates, power_preference, prefer_cpu, power_pref_forced) {
         let supported = probe_surface(idx);
         if let Some(candidate) = candidates.get_mut(idx) {
             candidate.surface_supported = supported;
@@ -383,7 +407,12 @@ pub(super) fn format_no_compatible_windows_adapter_error(candidates: &[AdapterCa
     }
     let summary = candidates
         .iter()
-        .map(|c| format!("{:?} ({:?}/{:?}, surface_supported={})", c.name, c.backend, c.device_type, c.surface_supported))
+        .map(|c| {
+            format!(
+                "{:?} ({:?}/{:?}, pci={:04x}:{:04x}, display={:?}, surface_supported={})",
+                c.name, c.backend, c.device_type, c.vendor, c.device, c.display_rank, c.surface_supported
+            )
+        })
         .collect::<Vec<_>>()
         .join(", ");
     format!("no surface-compatible wgpu adapter found on Windows; enumerated adapters: {summary}")
@@ -393,23 +422,35 @@ pub(super) fn format_no_compatible_windows_adapter_error(candidates: &[AdapterCa
 fn build_windows_adapter_selector(
     power_preference: eframe::egui_wgpu::wgpu::PowerPreference,
     prefer_cpu: bool,
+    power_pref_forced: bool,
 ) -> eframe::egui_wgpu::NativeAdapterSelectorMethod {
+    let display_gpus = super::windows_display_gpu::connected_display_gpus();
+    crate::startup_log::log_line("wgpu.display_gpus", &display_gpus.format_summary());
     Arc::new(move |adapters, surface| {
         let infos: Vec<eframe::egui_wgpu::wgpu::AdapterInfo> = adapters.iter().map(eframe::egui_wgpu::wgpu::Adapter::get_info).collect();
         let mut candidates: Vec<AdapterCandidate<'_>> = infos
             .iter()
-            .map(|info| AdapterCandidate { backend: info.backend, device_type: info.device_type, surface_supported: false, name: info.name.as_str() })
+            .map(|info| AdapterCandidate {
+                backend: info.backend,
+                device_type: info.device_type,
+                vendor: info.vendor,
+                device: info.device,
+                display_rank: display_gpus.rank_for(info.vendor, info.device),
+                surface_supported: false,
+                name: info.name.as_str(),
+            })
             .collect();
-        if let Some(idx) = select_windows_adapter_index_with(&mut candidates, power_preference, prefer_cpu, |idx| {
+        if let Some(idx) = select_windows_adapter_index_with(&mut candidates, power_preference, prefer_cpu, power_pref_forced, |idx| {
             adapters.get(idx).is_some_and(|adapter| surface.is_none_or(|s| adapter.is_surface_supported(s)))
         }) && let Some(adapter) = adapters.get(idx)
         {
             if let Some(info) = infos.get(idx) {
+                let rank = display_gpus.rank_for(info.vendor, info.device);
                 crate::startup_log::log_line(
                     "wgpu.adapter_selected",
                     &format!(
-                        "index={idx} backend={:?} device_type={:?} name={:?} prefer_cpu={prefer_cpu}",
-                        info.backend, info.device_type, info.name
+                        "index={idx} backend={:?} device_type={:?} pci={:04x}:{:04x} display_rank={rank:?} name={:?} prefer_cpu={prefer_cpu}",
+                        info.backend, info.device_type, info.vendor, info.device, info.name
                     ),
                 );
             }
@@ -435,20 +476,22 @@ pub(super) struct LinuxAdapterCandidate<'a> {
 #[cfg(any(target_os = "linux", test))]
 fn linux_adapter_rank_key(
     candidate: &LinuxAdapterCandidate<'_>,
+    compositor_gpu: Option<super::compositor_gpu::PciIds>,
     connected_drm: &[super::gpu_startup::LinuxDrmDisplayDevice],
     power_preference: eframe::egui_wgpu::wgpu::PowerPreference,
     prefer_cpu: bool,
 ) -> (u8, u8, u8) {
     use eframe::egui_wgpu::wgpu::{Backend, DeviceType, PowerPreference};
 
-    let display_rank =
-        if prefer_cpu || connected_drm.iter().any(|d| d.is_builtin_panel && d.vendor_id == candidate.vendor && d.device_id == candidate.device) {
-            0
-        } else if connected_drm.iter().any(|d| d.vendor_id == candidate.vendor && d.device_id == candidate.device) {
-            1
-        } else {
-            2
-        };
+    let display_rank = if prefer_cpu || compositor_gpu.is_some_and(|cg| cg.vendor == candidate.vendor && cg.device == candidate.device) {
+        0
+    } else if connected_drm.iter().any(|d| d.is_builtin_panel && d.vendor_id == candidate.vendor && d.device_id == candidate.device) {
+        1
+    } else if connected_drm.iter().any(|d| d.vendor_id == candidate.vendor && d.device_id == candidate.device) {
+        2
+    } else {
+        3
+    };
 
     let device_rank = if prefer_cpu {
         match candidate.device_type {
@@ -489,14 +532,16 @@ fn linux_adapter_rank_key(
 #[cfg(any(target_os = "linux", test))]
 pub(super) fn rank_linux_adapter_indices(
     candidates: &[LinuxAdapterCandidate<'_>],
+    compositor_gpu: Option<super::compositor_gpu::PciIds>,
     connected_drm: &[super::gpu_startup::LinuxDrmDisplayDevice],
     power_preference: eframe::egui_wgpu::wgpu::PowerPreference,
     prefer_cpu: bool,
 ) -> Vec<usize> {
     let mut indices: Vec<usize> = (0..candidates.len()).collect();
     indices.sort_by_key(|&idx| {
-        let (display_rank, device_rank, backend_rank) =
-            candidates.get(idx).map_or((u8::MAX, u8::MAX, u8::MAX), |c| linux_adapter_rank_key(c, connected_drm, power_preference, prefer_cpu));
+        let (display_rank, device_rank, backend_rank) = candidates
+            .get(idx)
+            .map_or((u8::MAX, u8::MAX, u8::MAX), |c| linux_adapter_rank_key(c, compositor_gpu, connected_drm, power_preference, prefer_cpu));
         (display_rank, device_rank, backend_rank, idx)
     });
     indices
@@ -505,12 +550,13 @@ pub(super) fn rank_linux_adapter_indices(
 #[cfg(any(target_os = "linux", test))]
 pub(super) fn select_linux_adapter_index_with(
     candidates: &mut [LinuxAdapterCandidate<'_>],
+    compositor_gpu: Option<super::compositor_gpu::PciIds>,
     connected_drm: &[super::gpu_startup::LinuxDrmDisplayDevice],
     power_preference: eframe::egui_wgpu::wgpu::PowerPreference,
     prefer_cpu: bool,
     mut probe_surface: impl FnMut(usize) -> bool,
 ) -> Option<usize> {
-    for idx in rank_linux_adapter_indices(candidates, connected_drm, power_preference, prefer_cpu) {
+    for idx in rank_linux_adapter_indices(candidates, compositor_gpu, connected_drm, power_preference, prefer_cpu) {
         let supported = probe_surface(idx);
         if let Some(candidate) = candidates.get_mut(idx) {
             candidate.surface_supported = supported;
@@ -524,6 +570,7 @@ pub(super) fn select_linux_adapter_index_with(
 
 #[cfg(target_os = "linux")]
 fn build_linux_adapter_selector(
+    compositor_gpu: Option<super::compositor_gpu::PciIds>,
     power_preference: eframe::egui_wgpu::wgpu::PowerPreference,
     prefer_cpu: bool,
 ) -> eframe::egui_wgpu::NativeAdapterSelectorMethod {
@@ -541,15 +588,16 @@ fn build_linux_adapter_selector(
                 name: info.name.as_str(),
             })
             .collect();
-        if let Some(idx) = select_linux_adapter_index_with(&mut candidates, &connected_drm, power_preference, prefer_cpu, |idx| {
+        if let Some(idx) = select_linux_adapter_index_with(&mut candidates, compositor_gpu, &connected_drm, power_preference, prefer_cpu, |idx| {
             adapters.get(idx).is_some_and(|adapter| surface.is_none_or(|s| adapter.is_surface_supported(s)))
         }) && let Some(adapter) = adapters.get(idx)
         {
             if let Some(info) = infos.get(idx) {
+                let compositor_match = compositor_gpu.is_some_and(|cg| info.vendor == cg.vendor && info.device == cg.device);
                 crate::startup_log::log_line(
                     "wgpu.adapter_selected",
                     &format!(
-                        "index={idx} backend={:?} device_type={:?} vendor=0x{:04x} device=0x{:04x} name={:?} prefer_cpu={prefer_cpu} drm_connected={}",
+                        "index={idx} backend={:?} device_type={:?} vendor=0x{:04x} device=0x{:04x} name={:?} prefer_cpu={prefer_cpu} compositor_match={compositor_match} drm_connected={}",
                         info.backend,
                         info.device_type,
                         info.vendor,
@@ -589,7 +637,9 @@ pub(super) fn build_wgpu_configuration(
     let mut create_new = WgpuSetupCreateNew::without_display_handle();
     #[cfg(target_os = "windows")]
     {
-        let power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
+        let env_power_preference = wgpu::PowerPreference::from_env();
+        let power_pref_forced = env_power_preference.is_some();
+        let power_preference = env_power_preference.unwrap_or(wgpu::PowerPreference::LowPower);
         let (backends, ignored_empty_env) = super::gpu_startup::resolve_windows_wgpu_backends(env_backends_override, rung);
         if ignored_empty_env {
             crate::startup_log::log_line("wgpu.config", "ignoring empty or unrecognized WGPU_BACKEND value; falling back to Windows default rung");
@@ -597,10 +647,12 @@ pub(super) fn build_wgpu_configuration(
         let prefer_cpu = rung.prefers_cpu_adapter();
         create_new.power_preference = power_preference;
         create_new.instance_descriptor.backends = backends;
-        create_new.native_adapter_selector = Some(build_windows_adapter_selector(power_preference, prefer_cpu));
+        create_new.native_adapter_selector = Some(build_windows_adapter_selector(power_preference, prefer_cpu, power_pref_forced));
         crate::startup_log::log_line(
             "wgpu.config",
-            &format!("rung={rung:?} backends={backends:?} power_preference={power_preference:?} prefer_cpu={prefer_cpu}"),
+            &format!(
+                "rung={rung:?} backends={backends:?} power_preference={power_preference:?} power_pref_forced={power_pref_forced} prefer_cpu={prefer_cpu}"
+            ),
         );
     }
     #[cfg(not(target_os = "windows"))]
@@ -616,8 +668,14 @@ pub(super) fn build_wgpu_configuration(
         {
             let power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
             let prefer_cpu = rung.prefers_software_gl();
+            let compositor_gpu = super::compositor_gpu::compositor_gpu();
+            if let Some(target) = compositor_gpu {
+                crate::startup_log::log_line("wgpu.compositor_gpu", &format!("vendor={:#06x} device={:#06x}", target.vendor, target.device));
+            } else {
+                crate::startup_log::log_line("wgpu.compositor_gpu", "none");
+            }
             create_new.power_preference = power_preference;
-            create_new.native_adapter_selector = Some(build_linux_adapter_selector(power_preference, prefer_cpu));
+            create_new.native_adapter_selector = Some(build_linux_adapter_selector(compositor_gpu, power_preference, prefer_cpu));
         }
         crate::startup_log::log_line("wgpu.config", &format!("rung={rung:?} backends={:?}", create_new.instance_descriptor.backends));
     }
@@ -816,11 +874,17 @@ pub fn run_native_desktop_with_control(
     }
 
     let surface_repaint_ctx = Arc::new(curvebook_platform::sync::Mutex::new(None));
-    let native_options = eframe::NativeOptions {
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut native_options = eframe::NativeOptions {
         viewport: configure_native_viewport_builder(egui::ViewportBuilder::default(), initial_title, cfg!(target_os = "macos"), in_window_menus),
         wgpu_options: build_wgpu_configuration(Arc::clone(&surface_repaint_ctx), active_rung, env_backends_override),
         ..Default::default()
     };
+    #[cfg(target_os = "macos")]
+    if active_rung.uses_glow_renderer() && !has_valid_env_override {
+        native_options.renderer = eframe::Renderer::Glow;
+        crate::startup_log::log_line("wgpu.config", "macos fallback active: switching eframe renderer to Glow (OpenGL)");
+    }
 
     let (hang_watchdog, prior_hang_notice) = if let Some(data_dir) = crate::startup_log::log_dir() {
         let logs_dir = data_dir.join("logs");
@@ -902,13 +966,15 @@ pub fn run_native_desktop_with_control(
 }
 
 #[cfg(test)]
-mod linux_adapter_tests {
+mod adapter_ranking_tests {
     use super::*;
+    use crate::gui_window::compositor_gpu::PciIds;
     use crate::gui_window::gpu_startup::LinuxDrmDisplayDevice;
+    use crate::gui_window::windows_display_gpu::DisplayGpuRank;
     use eframe::egui_wgpu::wgpu::{Backend, DeviceType, PowerPreference};
 
     #[test]
-    fn linux_adapter_ranking_prefers_builtin_panel_then_connected_monitor_then_unconnected() {
+    fn linux_adapter_ranking_prefers_compositor_gpu_then_builtin_panel_then_connected_monitor() {
         let drm = vec![
             LinuxDrmDisplayDevice { vendor_id: 0x1002, device_id: 0x73df, is_builtin_panel: false },
             LinuxDrmDisplayDevice { vendor_id: 0x8086, device_id: 0x9a49, is_builtin_panel: true },
@@ -948,13 +1014,71 @@ mod linux_adapter_tests {
             },
         ];
 
-        let order = rank_linux_adapter_indices(&candidates, &drm, PowerPreference::HighPerformance, false);
+        // Without Wayland compositor_gpu: built-in panel (2) > connected monitor (1) > unconnected (0) > CPU (3).
+        let order = rank_linux_adapter_indices(&candidates, None, &drm, PowerPreference::HighPerformance, false);
         assert_eq!(order, vec![2, 1, 0, 3], "built-in panel (2) > connected monitor (1) > unconnected (0) > CPU (3)");
 
-        let selected = select_linux_adapter_index_with(&mut candidates, &drm, PowerPreference::LowPower, false, |idx| idx != 2);
+        // With Wayland compositor_gpu pointing to external AMD (1), compositor_gpu ranks above built-in DRM panel (2).
+        let compositor_order =
+            rank_linux_adapter_indices(&candidates, Some(PciIds { vendor: 0x1002, device: 0x73df }), &drm, PowerPreference::LowPower, false);
+        assert_eq!(compositor_order, vec![1, 2, 0, 3], "Wayland compositor GPU (1) must rank above built-in DRM panel (2)");
+
+        let selected = select_linux_adapter_index_with(&mut candidates, None, &drm, PowerPreference::LowPower, false, |idx| idx != 2);
         assert_eq!(selected, Some(1), "when built-in panel fails surface check, connected monitor wins");
 
-        let sw_order = rank_linux_adapter_indices(&candidates, &drm, PowerPreference::LowPower, true);
+        let sw_order =
+            rank_linux_adapter_indices(&candidates, Some(PciIds { vendor: 0x1002, device: 0x73df }), &drm, PowerPreference::LowPower, true);
         assert_eq!(sw_order.first().copied(), Some(3), "SoftwareGl prefer_cpu must rank CPU rasterizer first");
+    }
+
+    #[test]
+    fn windows_display_rank_prefers_primary_then_secondary_unless_overridden() {
+        let candidates = [
+            AdapterCandidate {
+                backend: Backend::Dx12,
+                device_type: DeviceType::IntegratedGpu,
+                vendor: 0x8086,
+                device: 0xA780,
+                display_rank: DisplayGpuRank::None,
+                surface_supported: false,
+                name: "Headless iGPU",
+            },
+            AdapterCandidate {
+                backend: Backend::Dx12,
+                device_type: DeviceType::DiscreteGpu,
+                vendor: 0x10DE,
+                device: 0x2684,
+                display_rank: DisplayGpuRank::Secondary,
+                surface_supported: false,
+                name: "Secondary dGPU",
+            },
+            AdapterCandidate {
+                backend: Backend::Dx12,
+                device_type: DeviceType::DiscreteGpu,
+                vendor: 0x1002,
+                device: 0x744C,
+                display_rank: DisplayGpuRank::Primary,
+                surface_supported: false,
+                name: "Primary dGPU",
+            },
+            AdapterCandidate {
+                backend: Backend::Dx12,
+                device_type: DeviceType::Cpu,
+                vendor: 0x1414,
+                device: 0x008C,
+                display_rank: DisplayGpuRank::None,
+                surface_supported: false,
+                name: "WARP",
+            },
+        ];
+
+        // Default LowPower without forced WGPU_POWER_PREF: Primary (2) -> Secondary (1) -> None iGPU (0) -> WARP (3).
+        assert_eq!(rank_windows_adapter_indices(&candidates, PowerPreference::LowPower, false, false), vec![2, 1, 0, 3]);
+
+        // Forced WGPU_POWER_PREF=low ignores display rank so iGPU (0) wins over dGPUs (1, 2).
+        assert_eq!(rank_windows_adapter_indices(&candidates, PowerPreference::LowPower, false, true), vec![0, 1, 2, 3]);
+
+        // WARP fallback (prefer_cpu = true) ignores display rank so CPU (3) wins.
+        assert_eq!(rank_windows_adapter_indices(&candidates, PowerPreference::LowPower, true, false), vec![3, 0, 1, 2]);
     }
 }

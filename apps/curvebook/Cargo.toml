@@ -38,7 +38,15 @@ curvebook-testkit = { workspace = true }
 curvebook-ui-egui = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+eframe = { workspace = true, features = ["glow"] }
 muda = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+winsafe = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-client = { workspace = true }
+wayland-protocols = { workspace = true }
 
 [build-dependencies]
 winresource = { workspace = true }
