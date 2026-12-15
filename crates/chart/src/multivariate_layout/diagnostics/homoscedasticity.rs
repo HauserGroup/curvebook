@@ -210,7 +210,10 @@ fn extract_homoscedasticity_points(graph: &GraphSheet, doc: &ProjectDocument, wa
         if let AnalysisKind::OneWayAnova(ow) = &res.analysis.kind {
             let lognormal = matches!(
                 ow.method,
-                OneWayMethod::LognormalOrdinary | OneWayMethod::LognormalWelchBf | OneWayMethod::LognormalRepeatedMeasures { .. }
+                OneWayMethod::LognormalOrdinary
+                    | OneWayMethod::LognormalWelch
+                    | OneWayMethod::LognormalWelchBf
+                    | OneWayMethod::LognormalRepeatedMeasures { .. }
             );
             if let Some(ds) = resolve_analysis_source_data_sheet(res, graph, doc) {
                 let pts = extract_one_way_group_spread(ds, &res.analysis.selected_data_sets, lognormal, warnings);

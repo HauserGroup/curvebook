@@ -482,8 +482,16 @@ fn d1_oracle_one_way_anova_ordinary_and_welch_bf_from_parametric_summaries() {
         cf_col.data_sets[1].cells = vec![summary_cells_for_mode(mode, 15.0, 2.0, 5.0)].into();
         cf_col.data_sets[2].cells = vec![summary_cells_for_mode(mode, 20.0, 2.0, 5.0)].into();
         let cf_sheet = DataSheet::new("cf-an", "CF ANOVA", TableArchetype::Column(cf_col)).unwrap();
-        let cf_res =
-            run_analysis(&cf_sheet, &AnalysisSpec::new("cf-r", "cf-an", AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap()).unwrap();
+        let cf_res = run_analysis(
+            &cf_sheet,
+            &AnalysisSpec::new(
+                "cf-r",
+                "cf-an",
+                AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::OrdinaryAnova, ..Default::default() }),
+            )
+            .unwrap(),
+        )
+        .unwrap();
         oracles.assert_case(
             "one_way_anova_balanced_closed_form",
             &[

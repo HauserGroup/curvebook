@@ -231,7 +231,14 @@ mod alpha1_project_upgrade {
             if id == "project.save" {
                 continue;
             }
-            session.execute(id, cmd["params"].clone()).unwrap_or_else(|e| panic!("fresh replay of `{id}` failed: {e:?}"));
+            let mut params = cmd["params"].clone();
+            // Alpha.1 defaulted `"one_way_anova"` to `OrdinaryAnova`; saved Alpha.1 projects
+            // intentionally preserve `OrdinaryAnova` while v13+ defaults new `"one_way_anova"`
+            // calls to `WelchAnova` (`R33.10`, `SP4.2`/`SP4.3`).
+            if id == "stats.run" && params["kind"].as_str() == Some("one_way_anova") {
+                params["kind"] = json!("ordinary_one_way_anova");
+            }
+            session.execute(id, params).unwrap_or_else(|e| panic!("fresh replay of `{id}` failed: {e:?}"));
         }
         session
     }

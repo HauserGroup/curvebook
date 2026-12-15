@@ -1651,7 +1651,7 @@ fn schema_v11_to_v12_migration_stamps_legacy_v1_preserves_elements_and_refuses_v
     use curvebook_chart::compile_graph;
     use curvebook_doc::{FigureStyle, FigureStyleProfile, FigureTypeRoles};
 
-    assert_eq!(CURRENT_SCHEMA_VERSION, 12);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 13);
 
     // 1. Build a representative v11 project with per-element values and compile before migration.
     let mut doc = base_image_project();
@@ -1674,10 +1674,10 @@ fn schema_v11_to_v12_migration_stamps_legacy_v1_preserves_elements_and_refuses_v
         g["spec"].as_object_mut().unwrap().remove("figure_style");
     }
 
-    // 3. Migrate via archive open (11 -> 12).
+    // 3. Migrate via archive open (11 -> CURRENT_SCHEMA_VERSION).
     let v11_zip = build_archive_zip_from_value(&v11_val, 11);
     let migrated = open_project_bytes(&v11_zip)?;
-    assert_eq!(migrated.schema_version, 12);
+    assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
     assert!(migrated.figure_style.is_none());
     assert_eq!(migrated.graph_sheets[0].spec.figure_style.profile, FigureStyleProfile::LegacyV1);
     assert!(!migrated.graph_sheets[0].spec.figure_style.has_overrides());
@@ -1688,10 +1688,10 @@ fn schema_v11_to_v12_migration_stamps_legacy_v1_preserves_elements_and_refuses_v
     let after_mig_scene = compile_graph(&migrated.graph_sheets[0], &migrated)?;
     assert_eq!(pre_scene, after_mig_scene, "v11 -> v12 migration must produce identical ChartScene");
 
-    // 4. Save as v12 and reopen, proving round-trip scene equivalence and project-level figure_style persistence.
+    // 4. Save at current schema and reopen, proving round-trip scene equivalence and project-level figure_style persistence.
     let saved_v12 = save_project_bytes(&migrated)?;
     let reopened = open_project_bytes(&saved_v12)?;
-    assert_eq!(reopened.schema_version, 12);
+    assert_eq!(reopened.schema_version, CURRENT_SCHEMA_VERSION);
     assert_eq!(reopened.graph_sheets[0].spec.figure_style.profile, FigureStyleProfile::LegacyV1);
     let after_reopen_scene = compile_graph(&reopened.graph_sheets[0], &reopened)?;
     assert_eq!(pre_scene, after_reopen_scene, "v12 save + reopen must produce identical ChartScene");
@@ -1706,12 +1706,12 @@ fn schema_v11_to_v12_migration_stamps_legacy_v1_preserves_elements_and_refuses_v
     let reopened_with_style = open_project_bytes(&saved_with_style)?;
     assert_eq!(reopened_with_style.figure_style, with_proj_style.figure_style);
 
-    // 5. Forward-safety refusal: schema_version 13 (> 12) must be rejected cleanly.
-    let mut v13_val = serde_json::to_value(&migrated)?;
-    v13_val["schema_version"] = json!(13);
-    let v13_zip = build_archive_zip_from_value(&v13_val, 13);
-    let err = open_project_bytes(&v13_zip).unwrap_err();
-    assert_eq!(err, FormatError::UnsupportedSchemaVersion { version: 13, max_supported: 12 });
+    // 5. Forward-safety refusal: schema_version > CURRENT_SCHEMA_VERSION must be rejected cleanly.
+    let future_ver = CURRENT_SCHEMA_VERSION + 1;
+    let mut future_val = serde_json::to_value(&migrated)?;
+    future_val["schema_version"] = json!(future_ver);
+    let err = open_project_bytes(&build_archive_zip_from_value(&future_val, future_ver)).unwrap_err();
+    assert_eq!(err, FormatError::UnsupportedSchemaVersion { version: future_ver, max_supported: CURRENT_SCHEMA_VERSION });
 
     Ok(())
 }
@@ -1919,19 +1919,19 @@ fn schema_v11_to_v12_multi_family_and_layout_scene_equivalence() -> TestResult {
     }
     let v11_zip = build_archive_zip_from_value(&v11_val, 11);
 
-    // Migrate v11 -> v12
+    // Migrate v11 -> CURRENT_SCHEMA_VERSION
     let migrated = open_project_bytes(&v11_zip)?;
-    assert_eq!(migrated.schema_version, 12);
+    assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
     for g in &migrated.graph_sheets {
         assert_eq!(g.spec.figure_style.profile, FigureStyleProfile::LegacyV1);
     }
     let mig_graphs: Vec<ChartScene> = migrated.graph_sheets.iter().map(|g| compile_graph(g, &migrated)).collect::<Result<_, _>>()?;
     let mig_layout = compile_layout(&migrated.layout_sheets[0], &migrated)?;
 
-    // Save v12 + reopen
+    // Save + reopen
     let saved_v12 = save_project_bytes(&migrated)?;
     let reopened = open_project_bytes(&saved_v12)?;
-    assert_eq!(reopened.schema_version, 12);
+    assert_eq!(reopened.schema_version, CURRENT_SCHEMA_VERSION);
     let reopen_graphs: Vec<ChartScene> = reopened.graph_sheets.iter().map(|g| compile_graph(g, &reopened)).collect::<Result<_, _>>()?;
     let reopen_layout = compile_layout(&reopened.layout_sheets[0], &reopened)?;
 

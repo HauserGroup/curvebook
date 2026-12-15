@@ -23,4 +23,5 @@ mod schema_and_migrations;
 mod schemas_doc_parity;
 mod unpacked_and_pzfx_budget;
 mod versioned_and_seams;
+mod welch_schema_migration;
 mod xlsx_and_delimited;

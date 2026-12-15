@@ -478,7 +478,7 @@ fn r10_30_human_anova_exports_and_all_tables_csv() -> TestRes {
             Ok(())
         })
         .with_reference_sheet(ref_sheet)?
-        .scalar("F", None, 1e-8, 1e-8)
+        .scalar("Welch W", None, 1e-8, 1e-8)
         .scalar("P value", None, 1e-8, 1e-8),
     )?;
 
@@ -804,8 +804,8 @@ fn r10_30_human_anova_exports_and_all_tables_csv() -> TestRes {
     assert_file_bytes_eq("Replace keeps earlier copy (`Dose Groups-2.csv`)", &gui_dose_copy, &ref_all_tables_dir.join("Dose Groups.csv"))?;
 
     // Stage 5: Live-edit upstream ANOVA table cell and finish with full Beta-locale + parity checks.
-    run.live_edit(LiveEditTarget::sheet_grid_cell(anova_table_id, 0, 2, 0, "35.0"), LiveEditExpectation::scalar_changed(res_id, "F", None, 1.0))?;
-
+    let tgt = LiveEditTarget::sheet_grid_cell(anova_table_id, 0, 2, 0, "35.0");
+    run.live_edit(tgt, LiveEditExpectation::scalar_changed(res_id, "Welch W", None, 1.0))?;
     run.finish()
 }
 
@@ -1282,7 +1282,7 @@ fn s7_human_file_export_pzfx_preflight_modal_roundtrip_and_skip_prompt() -> Test
                     .map_err(|e| e.to_string())
             })
             .with_reference_sheet(ref_ds)?
-            .scalar("F", None, 1e-8, 1e-8)
+            .scalar("Welch W", None, 1e-8, 1e-8)
             .scalar("P value", None, 1e-8, 1e-8),
         )?;
 
@@ -1418,7 +1418,7 @@ fn s7_human_file_export_pzfx_preflight_modal_roundtrip_and_skip_prompt() -> Test
         run.live_edit_all(
             LiveEditTarget::sheet_grid_cell(data_id, 0, 0, 0, "18.5"),
             vec![
-                LiveEditExpectation::scalar_changed(res_id.clone(), "F", None, 1.0),
+                LiveEditExpectation::scalar_changed(res_id.clone(), "Welch W", None, 1.0),
                 LiveEditExpectation::scalar_changed(res_id, "P value", None, 1e-4),
             ],
         )?;
@@ -2432,7 +2432,7 @@ fn desktop_workflow_export_pptx_and_docx_end_to_end() -> TestRes {
             Ok(())
         })
         .with_reference_sheet(ref_sheet)?
-        .scalar("F", None, 1e-8, 1e-8)
+        .scalar("Welch W", None, 1e-8, 1e-8)
         .scalar("P value", None, 1e-8, 1e-8),
     )?;
 
@@ -2443,7 +2443,7 @@ fn desktop_workflow_export_pptx_and_docx_end_to_end() -> TestRes {
             wf.select_sheet(&table_for_edit)?;
             wf.enter_grid_cell(0, 1, 0, "24.0")
         }),
-        vec![LiveEditExpectation::scalar_changed(res_id.clone(), "F", None, 0.1), LiveEditExpectation::graph_svg_changed(graph_id.clone())],
+        vec![LiveEditExpectation::scalar_changed(res_id.clone(), "Welch W", None, 0.1), LiveEditExpectation::graph_svg_changed(graph_id.clone())],
     )?;
 
     // Export PowerPoint (.pptx) via File > Export > PowerPoint (.pptx)... modal.

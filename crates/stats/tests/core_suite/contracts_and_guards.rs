@@ -538,7 +538,7 @@ fn audit_82_alpha_aware_pvalue_stars_across_all_families() {
 
     let r_ow = run_kind_conf(
         &col_sheet("ow99", &[("G0", &[1.0, 1.2, 1.5, 1.8, 2.0, 2.1]), ("G1", &[1.7, 1.9, 2.2, 2.5, 2.7, 2.8])]),
-        AnalysisKind::OneWayAnova(OneWayAnovaSpec::default()),
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::OrdinaryAnova, ..Default::default() }),
         99.0,
     )
     .unwrap();

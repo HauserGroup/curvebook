@@ -312,7 +312,7 @@ pub(super) const fn default_outlier_fdr_q() -> f64 {
 }
 
 pub(super) const fn default_one_way_param_unpaired() -> OneWayMethod {
-    OneWayMethod::OrdinaryAnova
+    OneWayMethod::WelchAnova
 }
 
 const fn default_pvalue_stack_threshold() -> f64 {

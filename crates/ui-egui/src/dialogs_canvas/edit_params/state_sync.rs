@@ -125,8 +125,10 @@ impl EditAnalysisParametersState {
             AnalysisKind::OneWayAnova(spec) => {
                 match spec.method {
                     OneWayMethod::OrdinaryAnova
+                    | OneWayMethod::WelchAnova
                     | OneWayMethod::BrownForsytheAndWelch
                     | OneWayMethod::LognormalOrdinary
+                    | OneWayMethod::LognormalWelch
                     | OneWayMethod::LognormalWelchBf => {
                         self.saved_one_way_param_unpaired = spec.method;
                     }

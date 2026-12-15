@@ -117,7 +117,7 @@ fn manova_competing_risks_cmh_scheffe_and_estimation_plot_end_to_end() {
     ok_cmd(
         &mut s,
         "stats.run",
-        json!({ "sheet_id": "res-scheffe", "source_sheet_id": "col-groups", "kind": "one_way_anova", "multiplicity": "scheffe" }),
+        json!({ "sheet_id": "res-scheffe", "source_sheet_id": "col-groups", "kind": "ordinary_one_way_anova", "multiplicity": "scheffe" }),
     );
     assert!(matches!(
         rs(&s, "res-scheffe").analysis.kind,

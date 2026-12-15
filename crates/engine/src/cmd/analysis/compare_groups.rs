@@ -338,8 +338,8 @@ pub(super) fn resolve_two_group_or_anova_shorthand(name: &str, params: &Value) -
     let hyp_opt = opt_f64_checked(params, "hypothetical")?;
     let hyp = hyp_opt.unwrap_or(0.0);
     let kind = match name {
-        "unpaired_t" | "t_test" | "unpaired_t_test" => two_group_kind(TwoGroupMethod::UnpairedT),
-        "welch_t" | "welch_t_test" => two_group_kind(TwoGroupMethod::WelchT),
+        "unpaired_t" | "unpaired_t_test" | "student_t" => two_group_kind(TwoGroupMethod::UnpairedT),
+        "t_test" | "welch_t" | "welch_t_test" => two_group_kind(TwoGroupMethod::WelchT),
         "paired_t" | "paired_t_test" => two_group_kind(TwoGroupMethod::PairedT),
         "ratio_paired_t" => two_group_kind(TwoGroupMethod::RatioPairedT),
         "lognormal_t" | "lognormal_unpaired_t" => two_group_kind(TwoGroupMethod::LognormalUnpairedT),
@@ -355,8 +355,9 @@ pub(super) fn resolve_two_group_or_anova_shorthand(name: &str, params: &Value) -
         "one_sample_wilcoxon" => two_group_kind(TwoGroupMethod::OneSampleWilcoxon { hypothetical: hyp }),
         "one_sample_ratio_t" => two_group_kind(TwoGroupMethod::OneSampleRatioT { hypothetical: hyp_opt.unwrap_or(1.0) }),
         "shift_function" | "doksum_shift_function" => two_group_kind(TwoGroupMethod::ShiftFunction),
-        "one_way_anova" | "anova" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::OrdinaryAnova)),
-        "welch_anova" | "brown_forsythe" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::BrownForsytheAndWelch)),
+        "ordinary_one_way_anova" | "ordinary_anova" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::OrdinaryAnova)),
+        "one_way_anova" | "anova" | "welch_anova" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::WelchAnova)),
+        "brown_forsythe" | "brown_forsythe_and_welch" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::BrownForsytheAndWelch)),
         "rm_one_way_anova" | "repeated_measures_anova" => {
             let gg = opt_bool_checked(params, "geisser_greenhouse")?.unwrap_or(true);
             AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::RepeatedMeasures { geisser_greenhouse: gg }))
@@ -364,7 +365,8 @@ pub(super) fn resolve_two_group_or_anova_shorthand(name: &str, params: &Value) -
         "kruskal_wallis" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::KruskalWallis)),
         "friedman" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::Friedman)),
         "lognormal_one_way_anova" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::LognormalOrdinary)),
-        "lognormal_welch_anova" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::LognormalWelchBf)),
+        "lognormal_welch_anova" | "lognormal_welch" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::LognormalWelch)),
+        "lognormal_welch_bf" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::LognormalWelchBf)),
         "lognormal_rm_anova" => {
             let gg = opt_bool_checked(params, "geisser_greenhouse")?.unwrap_or(true);
             AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: gg }))

@@ -40,7 +40,10 @@ pub(in crate::anova) fn extract_one_way_inputs(
     if let TableArchetype::Column(col_tab) = &sheet.archetype
         && col_tab.subcolumn_mode.supports_parametric_moments()
     {
-        if matches!(method, OneWayMethod::LognormalOrdinary | OneWayMethod::LognormalWelchBf | OneWayMethod::TrimmedMeansAnova) {
+        if matches!(
+            method,
+            OneWayMethod::LognormalOrdinary | OneWayMethod::LognormalWelch | OneWayMethod::LognormalWelchBf | OneWayMethod::TrimmedMeansAnova
+        ) {
             return Err(StatsError::RequiresRawReplicates);
         }
         let indices = try_resolve_selected_indices(selected, col_tab.data_sets.len())?;
@@ -94,7 +97,7 @@ pub(in crate::anova) fn extract_one_way_inputs(
     let excluded_total: usize = cols.iter().map(|c| c.excluded_count).sum();
     let ignored_non_numeric: Vec<(String, usize)> =
         cols.iter().filter(|c| c.non_numeric_count > 0).map(|c| (c.label.clone(), c.non_numeric_count)).collect();
-    let is_lognormal = matches!(method, OneWayMethod::LognormalOrdinary | OneWayMethod::LognormalWelchBf);
+    let is_lognormal = matches!(method, OneWayMethod::LognormalOrdinary | OneWayMethod::LognormalWelch | OneWayMethod::LognormalWelchBf);
     let raw_slices: Vec<Vec<f64>> = if is_lognormal {
         let mut out_logs = Vec::with_capacity(cols.len());
         for c in &cols {

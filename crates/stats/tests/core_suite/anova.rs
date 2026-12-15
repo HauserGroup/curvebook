@@ -173,8 +173,8 @@ fn audit_30_31_unobserved_levels_and_one_way_ci_confidence() {
     let widths: Vec<f64> = [90.0, 95.0, 99.0]
         .into_iter()
         .map(|pct| {
-            let r =
-                run_kind_conf(&ow_sh, AnalysisKind::OneWayAnova(OneWayAnovaSpec { compute_effect_sizes: true, ..Default::default() }), pct).unwrap();
+            let ord = OneWayAnovaSpec { method: OneWayMethod::OrdinaryAnova, compute_effect_sizes: true, ..Default::default() };
+            let r = run_kind_conf(&ow_sh, AnalysisKind::OneWayAnova(ord), pct).unwrap();
             let t = tab_by_id(&r, "anova-table");
             let col = t.column_headers.iter().position(|h| h.contains(&format!("{pct}% CI"))).unwrap();
             let (lo, hi) = cell_ci_finite(&t.rows[0][col]);
@@ -194,7 +194,7 @@ fn audit_30_31_unobserved_levels_and_one_way_ci_confidence() {
 fn audit_33_34_35_n1_group_welch_rm_and_friedman_posthoc() {
     // 3. n == 1 group keeps F = 27 and marks variance homogeneity unavailable; all-n1 KW H = 2 (#33).
     let n1_sh = col_sheet("n1", &[("S", &[5.0]), ("G2", &[1.0, 2.0, 3.0]), ("G3", &[7.0, 8.0, 9.0])]);
-    let r_n1 = run_kind(&n1_sh, AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap();
+    let r_n1 = run_kind(&n1_sh, AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::OrdinaryAnova, ..Default::default() })).unwrap();
     assert_close(scalar(&r_n1, "F"), 27.0, 1e-12, "n==1 F");
     assert!(matches!(&tab_by_id(&r_n1, "variance-homogeneity").rows[0][4], ResultCell::Text(s) if s.contains("n < 2")));
     let kw_s = run_kind(
@@ -433,6 +433,7 @@ fn audit_fa_sec06_03_malformed_factorial_three_way_and_zero_residual_rm() {
     let r_lt = run_kind(
         &lt_sh,
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::OrdinaryAnova,
             multiplicity: MultiplicitySpec {
                 method: MultiplicityMethod::LinearTrend,
                 threshold: 0.05,
@@ -949,15 +950,9 @@ fn audit_ls_means_simple_effects_ci_confidence_and_dunnett_covariance() {
             ("D", &[14.0, 19.0, 10.0, 15.0, 9.5, 16.5]),
         ],
     );
-    let r_ex1 = run_kind_conf_stars(
-        &cb084_ex1,
-        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            multiplicity: MultiplicitySpec { method: MultiplicityMethod::None, ..MultiplicitySpec::default() },
-            ..Default::default()
-        }),
-        90.0,
-    )
-    .unwrap();
+    let mult_none = MultiplicitySpec { method: MultiplicityMethod::None, ..MultiplicitySpec::default() };
+    let ord_none = OneWayAnovaSpec { method: OneWayMethod::OrdinaryAnova, multiplicity: mult_none, ..Default::default() };
+    let r_ex1 = run_kind_conf_stars(&cb084_ex1, AnalysisKind::OneWayAnova(ord_none), 90.0).unwrap();
     let t_ex1 = tab_by_id(&r_ex1, "multiple-comparisons");
     assert_eq!(t_ex1.row_labels[0], "A vs. B");
     assert_eq!(cell_p_stars(&t_ex1.rows[0][4]).1, "*");

@@ -276,11 +276,13 @@ pub fn apply_r2_gaussian_toggle(kind: &mut AnalysisKind, assume_gaussian: bool, 
                 } else if !matches!(
                     spec.method,
                     curvebook_doc::OneWayMethod::OrdinaryAnova
+                        | curvebook_doc::OneWayMethod::WelchAnova
                         | curvebook_doc::OneWayMethod::BrownForsytheAndWelch
                         | curvebook_doc::OneWayMethod::LognormalOrdinary
+                        | curvebook_doc::OneWayMethod::LognormalWelch
                         | curvebook_doc::OneWayMethod::LognormalWelchBf
                 ) {
-                    spec.method = curvebook_doc::OneWayMethod::OrdinaryAnova;
+                    spec.method = curvebook_doc::OneWayMethod::WelchAnova;
                 }
                 if spec.multiplicity.method == MultiplicityMethod::DunnRankSum {
                     spec.multiplicity.method =

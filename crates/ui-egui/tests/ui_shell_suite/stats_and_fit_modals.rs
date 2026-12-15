@@ -2427,7 +2427,7 @@ fn egui_cmd_t_opens_anova_modal_and_predicates_r1_to_r9_behave_cleanly() -> Resu
     driver.click_at(outside)?;
     assert!(driver.state().outside_click_captured && driver.state().outside_wheel_captured);
 
-    assert!(resolve_one_way_anova_banner(&driver.state().app).contains("Ordinary one-way ANOVA"));
+    assert!(resolve_one_way_anova_banner(&driver.state().app).contains("Welch's ANOVA"));
     driver.click_widget_id("edit.assume_gaussian")?;
     assert!(resolve_one_way_anova_banner(&driver.state().app).contains("Kruskal\u{2013}Wallis"));
     assert!(!driver.frame_meta().find_by_widget_id("edit.post_hoc.tukey").ok_or("missing tukey")?.enabled);
@@ -2521,7 +2521,7 @@ fn one_way_anova_lognormal_toggle_ordinary_welch_rm_and_reml_round_trip() -> Res
     let (mut app, col_id) = seed_column_anova_app(true)?;
     let _ = app.execute_command(
         "analysis.run",
-        json!({ "sheet_id": "res-anova-ln", "source_sheet_id": col_id.as_str(), "kind": "one_way_anova", "multiplicity": "tukey" }),
+        json!({ "sheet_id": "res-anova-ln", "source_sheet_id": col_id.as_str(), "kind": "ordinary_one_way_anova", "multiplicity": "tukey" }),
     )?;
     let rs_id = SheetId::try_new("res-anova-ln")?;
     let doc_snap = app.document().clone();
@@ -2536,8 +2536,8 @@ fn one_way_anova_lognormal_toggle_ordinary_welch_rm_and_reml_round_trip() -> Res
     assert!(resolve_one_way_anova_banner(&driver.state().app).contains("Lognormal ordinary one-way ANOVA"));
 
     driver.click_widget_id("edit.anova.welch")?;
-    assert_eq!(draft_one_way_method(&driver)?, OneWayMethod::LognormalWelchBf);
-    assert!(resolve_one_way_anova_banner(&driver.state().app).contains("Lognormal Brown\u{2013}Forsythe and Welch ANOVA"));
+    assert_eq!(draft_one_way_method(&driver)?, OneWayMethod::LognormalWelch);
+    assert!(resolve_one_way_anova_banner(&driver.state().app).contains("Lognormal Welch's ANOVA"));
 
     driver.click_widget_id("edit.anova.rm")?;
     assert_eq!(draft_one_way_method(&driver)?, OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true });

@@ -318,7 +318,7 @@ mod aud09_remediation_tests {
         let mut az = AnalyzeDialogState::default();
         az.open_for_data_sheet(&col_ds);
         az.selected_entry_id = Some(String::from("stats.two_group"));
-        assert!(matches!(az.build_analysis_kind(), Some(AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::UnpairedT, .. }))));
+        assert!(matches!(az.build_analysis_kind(), Some(AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WelchT, .. }))));
 
         // AUD-09-11: GLM honors `is_response` column (last numeric column).
         let mv_ds = mv_3x3();

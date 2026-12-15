@@ -57,6 +57,7 @@ fn two_group_tukey_matches_student_t_test() {
             SheetId::new(format!("res-tukey-{label}")),
             sh.id.clone(),
             AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+                method: curvebook_doc::OneWayMethod::OrdinaryAnova,
                 multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, report_confidence_intervals: true, ..Default::default() },
                 ..Default::default()
             }),

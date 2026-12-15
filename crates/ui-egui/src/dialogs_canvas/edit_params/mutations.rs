@@ -110,7 +110,10 @@ impl EditAnalysisParametersState {
             AnalysisKind::OneWayAnova(a) => {
                 let was_lognormal = matches!(
                     a.method,
-                    OneWayMethod::LognormalOrdinary | OneWayMethod::LognormalWelchBf | OneWayMethod::LognormalRepeatedMeasures { .. }
+                    OneWayMethod::LognormalOrdinary
+                        | OneWayMethod::LognormalWelch
+                        | OneWayMethod::LognormalWelchBf
+                        | OneWayMethod::LognormalRepeatedMeasures { .. }
                 );
                 let was_linear_rm = matches!(a.method, OneWayMethod::RepeatedMeasures { .. });
                 a.method = match (this.assume_gaussian, matched) {
@@ -123,8 +126,10 @@ impl EditAnalysisParametersState {
                     }
                     (true, false) => match (this.saved_one_way_param_unpaired, was_lognormal, was_linear_rm) {
                         (OneWayMethod::OrdinaryAnova, true, _) => OneWayMethod::LognormalOrdinary,
+                        (OneWayMethod::WelchAnova, true, _) => OneWayMethod::LognormalWelch,
                         (OneWayMethod::BrownForsytheAndWelch, true, _) => OneWayMethod::LognormalWelchBf,
                         (OneWayMethod::LognormalOrdinary, false, true) => OneWayMethod::OrdinaryAnova,
+                        (OneWayMethod::LognormalWelch, false, true) => OneWayMethod::WelchAnova,
                         (OneWayMethod::LognormalWelchBf, false, true) => OneWayMethod::BrownForsytheAndWelch,
                         (saved, _, _) => saved,
                     },
@@ -350,17 +355,37 @@ impl EditAnalysisParametersState {
         let saved_gg = self.saved_rm_geisser_greenhouse;
         let next_method = match norm.as_str() {
             "ordinary" | "ordinary_anova" | "anova" => OneWayMethod::OrdinaryAnova,
-            "welch" | "brown_forsythe" | "brown_forsythe_welch" | "brown_forsythe_and_welch" => OneWayMethod::BrownForsytheAndWelch,
+            "welch" | "welch_anova" => OneWayMethod::WelchAnova,
+            "brown_forsythe" | "brown_forsythe_welch" | "brown_forsythe_and_welch" => OneWayMethod::BrownForsytheAndWelch,
             "kruskal" | "kruskal_wallis" => OneWayMethod::KruskalWallis,
             "friedman" => OneWayMethod::Friedman,
             "rm" | "repeated_measures" => OneWayMethod::RepeatedMeasures { geisser_greenhouse: saved_gg },
             "lognormal_ordinary" => OneWayMethod::LognormalOrdinary,
-            "lognormal_welch" | "lognormal_welch_bf" => OneWayMethod::LognormalWelchBf,
+            "lognormal_welch" | "lognormal_welch_anova" => OneWayMethod::LognormalWelch,
+            "lognormal_welch_bf" => OneWayMethod::LognormalWelchBf,
             "lognormal_rm" | "lognormal_repeated_measures" => OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: saved_gg },
             other => return Err(UiError::InvalidParam(format!("unknown one-way ANOVA method `{other}`"))),
         };
         self.set_one_way_method(next_method);
         Ok(())
+    }
+
+    /// Toggle the lognormal scale counterpart for the active one-way ANOVA method.
+    pub fn toggle_one_way_lognormal(&mut self) {
+        if let Some(AnalysisKind::OneWayAnova(a)) = self.draft.as_ref().map(|d| &d.kind) {
+            let next_method = match a.method {
+                OneWayMethod::OrdinaryAnova => OneWayMethod::LognormalOrdinary,
+                OneWayMethod::LognormalOrdinary => OneWayMethod::OrdinaryAnova,
+                OneWayMethod::WelchAnova => OneWayMethod::LognormalWelch,
+                OneWayMethod::LognormalWelch => OneWayMethod::WelchAnova,
+                OneWayMethod::BrownForsytheAndWelch => OneWayMethod::LognormalWelchBf,
+                OneWayMethod::LognormalWelchBf => OneWayMethod::BrownForsytheAndWelch,
+                OneWayMethod::RepeatedMeasures { geisser_greenhouse } => OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse },
+                OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse } => OneWayMethod::RepeatedMeasures { geisser_greenhouse },
+                OneWayMethod::KruskalWallis | OneWayMethod::Friedman | OneWayMethod::TrimmedMeansAnova => a.method,
+            };
+            self.set_one_way_method(next_method);
+        }
     }
 
     /// Toggle Geisser-Greenhouse sphericity correction with document-aware REML gating.
