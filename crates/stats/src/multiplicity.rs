@@ -1860,6 +1860,19 @@ pub fn build_multiplicity_tab_with_options(
     multiplicity_tab::build_multiplicity_tab_with_options(details, title, p_fmt, confidence, show_significance_stars)
 }
 
+pub(crate) use multiplicity_tab::{adjusted_p_column_header, format_sp8_6_family_footnote};
+
+pub(crate) fn build_multiplicity_tab_with_spec(
+    details: &[PairwiseComparisonDetail],
+    title: &str,
+    p_fmt: curvebook_doc::PValueFormat,
+    confidence: curvebook_math::ConfidenceLevel,
+    show_significance_stars: bool,
+    spec: Option<&MultiplicitySpec>,
+) -> ResultTab {
+    multiplicity_tab::build_multiplicity_tab_with_spec(details, title, p_fmt, confidence, show_significance_stars, spec)
+}
+
 #[cfg(test)]
 #[path = "multiplicity_tests.rs"]
 mod holm_duncan_tests;

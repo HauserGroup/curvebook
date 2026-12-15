@@ -593,6 +593,20 @@ impl AnalysisKind {
         ids.dedup();
         ids
     }
+
+    /// Borrow the embedded [`MultiplicitySpec`] when this analysis kind configures multiple comparisons.
+    #[must_use]
+    pub fn multiplicity_spec(&self) -> Option<&MultiplicitySpec> {
+        match self {
+            Self::OneWayAnova(s) => Some(&s.multiplicity),
+            Self::FactorialAnova(s) => Some(&s.multiplicity),
+            Self::Ancova(s) => Some(&s.multiplicity),
+            Self::NestedComparison(s) => Some(&s.multiplicity),
+            Self::MultipleRowTTests(s) => Some(&s.multiplicity),
+            Self::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => Some(multiplicity),
+            _ => None,
+        }
+    }
 }
 
 /// Stateful, mutable analysis node linking an upstream `DataSheet` (or analyzable `ResultSheet`)

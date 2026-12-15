@@ -11,7 +11,7 @@ use super::{ContrastEstimate, FactorialPostHocContext, NamedSliceContrast, dot_s
 use crate::anova::factorial::FactorialObservations;
 use crate::error::StatsError;
 use crate::multiplicity::{
-    ContrastDetailFields, MultiplicityProcedure, PairwiseComparisonDetail, build_multiplicity_tab_with_options, try_adjust_p_values, zero_se_stat_p,
+    ContrastDetailFields, MultiplicityProcedure, PairwiseComparisonDetail, build_multiplicity_tab_with_spec, try_adjust_p_values, zero_se_stat_p,
 };
 
 pub(in crate::anova) fn push_pairwise_outputs_with_footnote(
@@ -26,13 +26,31 @@ pub(in crate::anova) fn push_pairwise_outputs_with_footnote(
     if details.is_empty() {
         return;
     }
-    let mut tab = build_multiplicity_tab_with_options(details, title, p_fmt, confidence, out.analysis.show_significance_stars);
+    let effective_spec = effective_multiplicity_spec_for_tab(&out.analysis.kind);
+    let mut tab = build_multiplicity_tab_with_spec(details, title, p_fmt, confidence, out.analysis.show_significance_stars, effective_spec.as_ref());
     tab.id = tab_id.to_owned();
     if let Some(note) = extra_footnote {
         tab.footnotes.push(note);
     }
     out.tabs.push(tab);
     out.pairwise_comparisons.extend(details.iter().map(PairwiseComparisonDetail::to_record));
+}
+
+fn effective_multiplicity_spec_for_tab(kind: &curvebook_doc::AnalysisKind) -> Option<MultiplicitySpec> {
+    let mut spec = kind.multiplicity_spec()?.clone();
+    if let curvebook_doc::AnalysisKind::OneWayAnova(a) = kind {
+        if matches!(a.method, curvebook_doc::OneWayMethod::KruskalWallis | curvebook_doc::OneWayMethod::Friedman)
+            && !matches!(spec.method, MultiplicityMethod::None | MultiplicityMethod::DunnRankSum)
+            && !spec.method.is_fdr()
+        {
+            spec.method = MultiplicityMethod::DunnRankSum;
+        } else if a.method.uses_welch_unequal_variances()
+            && matches!(spec.method, MultiplicityMethod::TukeyHsd | MultiplicityMethod::NewmanKeuls | MultiplicityMethod::Duncan)
+        {
+            spec.method = MultiplicityMethod::GamesHowell;
+        }
+    }
+    Some(spec)
 }
 
 /// Set `significant` on a pairwise comparison: true when the adjusted *p* (or FDR *q*) is finite and

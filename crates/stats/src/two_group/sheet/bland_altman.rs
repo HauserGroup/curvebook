@@ -225,18 +225,19 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
     }
     res.tabs.push(summary_tab.build());
 
+    let adj_p_hdr = crate::multiplicity::adjusted_p_column_header(Some(mr.multiplicity.method), is_fdr);
     let mut cmp_tab = if is_lognormal_mode {
         TabBuilder::new("multiple-row-comparisons", "Multiple Row-Wise Comparisons", ResultTabKind::MultipleComparisons).headers([
             format!("Geo. Mean ({lbl_a})"),
             format!("Geo. Mean ({lbl_b})"),
             String::from("Geo. Mean Ratio (A / B)"),
-            format!("{}% CI of Ratio", conf.percent()),
+            format!("{}% Marginal CI of Ratio", conf.percent()),
             String::from("Log Difference (ln A - ln B)"),
             String::from("log2 Fold Change"),
             String::from("Statistic"),
             String::from("df"),
             String::from("Raw P"),
-            String::from("Adjusted P / q"),
+            String::from(adj_p_hdr),
             String::from("Significant"),
         ])
     } else {
@@ -247,7 +248,7 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
             String::from("Statistic"),
             String::from("df"),
             String::from("Raw P"),
-            String::from("Adjusted P / q"),
+            String::from(adj_p_hdr),
             String::from("Significant"),
         ])
     };
@@ -310,6 +311,13 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
     if let Some(ref detail) = skipped_detail {
         cmp_tab.push_footnote(format!("Multiplicity family includes the {} tested rows only. Excluded rows: {detail}", entries.len()));
     }
+    cmp_tab.push_footnote(crate::multiplicity::format_sp8_6_family_footnote(
+        &mr.multiplicity,
+        entries.len(),
+        conf,
+        is_lognormal_mode,
+        Some(if is_lognormal_mode { curvebook_doc::IntervalCoverage::Marginal } else { curvebook_doc::IntervalCoverage::Omitted }),
+    ));
     let dep_note = crate::multiplicity::positive_dependence_note(mr.multiplicity.method.into());
     if let Some(note) = dep_note {
         cmp_tab.push_footnote(note);

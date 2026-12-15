@@ -2787,10 +2787,9 @@ fn d1_reml_ar1_and_aic_bic_oracles_balanced_and_unbalanced() {
         let rs = run_kind(
             &sheet,
             AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-                method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
                 mixed_effects_reml: true,
                 residual_covariance: cov,
-                ..OneWayAnovaSpec::default()
+                ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
             }),
         )
         .unwrap();

@@ -158,11 +158,20 @@ pub(in crate::anova) fn augment_pairwise_tabs_with_lognormal_ratios(out: &mut Re
         }
         tab.column_headers[0] = String::from("Log Mean Diff.");
         let ci_col = tab.column_headers.iter().position(|h| h.contains("CI of Diff."));
+        let cov_prefix = ci_col.and_then(|idx| tab.column_headers.get(idx)).map_or("", |h| {
+            if h.contains("Simultaneous") {
+                "Simultaneous "
+            } else if h.contains("Marginal") {
+                "Marginal "
+            } else {
+                ""
+            }
+        });
         if let Some(ci_idx) = ci_col {
-            tab.column_headers[ci_idx] = format!("{pct}% CI of Log Diff.");
+            tab.column_headers[ci_idx] = format!("{pct}% {cov_prefix}CI of Log Diff.");
         }
         tab.column_headers.push(String::from("Geometric Mean Ratio (A / B)"));
-        tab.column_headers.push(format!("{pct}% CI of Ratio"));
+        tab.column_headers.push(format!("{pct}% {cov_prefix}CI of Ratio"));
         for row in &mut tab.rows {
             let ratio_cell = match row.first() {
                 Some(ResultCell::Number { value: diff, .. }) if diff.is_finite() => {

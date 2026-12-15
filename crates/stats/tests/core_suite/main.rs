@@ -19,6 +19,7 @@ mod d1_reference_oracles;
 mod descriptive_and_outliers;
 mod engine_smoke;
 mod frequency_distribution;
+mod fwer_defaults_and_labels;
 mod glm_cox_r23_5_oracles;
 mod lognormal_anova_kmeans_oracles;
 mod manova_cif_cmh_scheffe_oracles;

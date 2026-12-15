@@ -151,12 +151,12 @@ Closes `SPD14` (`SP4.2`) and `SPD16` (`SP1.3`).
 - [x] **"Why this default?"** text with a reviewer-ready sentence (`SP10.4`).
 
 ### R33.11 Family-wise follow-up defaults and interval labels
-Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9`, `R33.10` · Gate: post-Beta (non-blocking)
+Owner: agent · Status: in progress — claimed: agent, 2026-12-15, branch feature/R33.11-fwer-defaults-and-ci-labels · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9`, `R33.10` · Gate: post-Beta (non-blocking)
 
 Closes `SPD15` (`SP8.4`) and `SPD17` (`SP8.6`).
 
-- [ ] **Defaults by question:** Games–Howell for all pairs and Holm-adjusted Welch tests against a control; Tukey–Kramer and Dunnett when equal variances are chosen; screening and *P*-value stacks keep FDR (`crates/doc/src/analysis/multiplicity.rs`, `crates/stats/src/anova/posthoc.rs`).
-- [ ] **Labels:** marginal vs. simultaneous intervals, family size, correction and error rate, adjusted flag, *q* values, and the expected number of false positives for unadjusted families.
+- [x] **Defaults by question:** Games–Howell for all pairs and Holm-adjusted Welch tests against a control; Tukey–Kramer and Dunnett when equal variances are chosen; screening and *P*-value stacks keep FDR (`crates/doc/src/analysis/multiplicity.rs`, `crates/stats/src/anova/posthoc.rs`).
+- [x] **Labels:** marginal vs. simultaneous intervals, family size, correction and error rate, adjusted flag, *q* values, and the expected number of false positives for unadjusted families.
 
 ### R33.12 Points with 95 % CI as the default group graph
 Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)

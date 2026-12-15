@@ -354,7 +354,7 @@ fn metamorphic_one_way_all_8_methods_and_ar1_interior_gap_split() {
         let row = lookup_applicability(AnalysisKindId::OneWayAnova, sub).unwrap();
         let p_key = primary_one_way_p_key(method);
 
-        let base_kind = AnalysisKind::OneWayAnova(OneWayAnovaSpec { method, ..OneWayAnovaSpec::default() });
+        let base_kind = AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(method));
         let base_res = run_spec_on_sheet(base_sheet.clone(), base_kind.clone()).unwrap();
         assert_result_sheet_coherent(&base_res, &format!("one_way/{sub}/base"));
 
@@ -437,10 +437,9 @@ fn metamorphic_one_way_all_8_methods_and_ar1_interior_gap_split() {
     )
     .unwrap();
     let ar1_kind = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-        method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
         mixed_effects_reml: true,
         residual_covariance: ResidualCovariance::Ar1,
-        ..OneWayAnovaSpec::default()
+        ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
     });
     let ar1_base = run_spec_on_sheet(ar1_sheet.clone(), ar1_kind.clone()).unwrap();
     assert_result_sheet_coherent(&ar1_base, "one_way/ar1/base");
