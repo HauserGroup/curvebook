@@ -18,6 +18,10 @@
 //!   21(11), 1389-1393. `doi:10.1109/LSP.2014.2337313`.
 //! - Youden, W. J. (1950). Index for rating diagnostic tests. *Cancer*, 3(1), 32-35.
 //!   `doi:10.1002/1097-0142(1950)3:1<32::aid-cncr2820030106>3.0.co;2-3`.
+//! - Ewald, B. (2006). Post hoc choice of cut points introduced bias to diagnostic research.
+//!   *Journal of Clinical Epidemiology*, 59(8), 798-801. `doi:10.1016/j.jclinepi.2005.11.025`.
+//! - Wilson, E. B. (1927). Probable inference, the law of succession, and statistical inference.
+//!   *Journal of the American Statistical Association*, 22(158), 209-212. `doi:10.2307/2276774`.
 
 pub use curvebook_doc::RocCiMethod;
 use curvebook_doc::{
@@ -564,6 +568,78 @@ pub fn compare_roc_unpaired(roc_a: &RocResult, roc_b: &RocResult) -> RocComparis
     RocComparisonResult { auc_a: roc_a.auc, auc_b: roc_b.auc, auc_diff, se_diff, z_statistic: z, p_value: p, correlated: false }
 }
 
+/// Confirmatory operating characteristics evaluated at a user-supplied pre-specified cutpoint
+/// (`value >= cutpoint` classified as positive), with Wilson (1927) score confidence intervals (`SP3.2`, `R33.16`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RocPrespecifiedCutpointEval {
+    /// Pre-specified classification threshold (`value >= cutpoint` classified as positive).
+    pub cutpoint: f64,
+    /// True positives (cases with `value >= cutpoint`).
+    pub tp: usize,
+    /// False negatives (cases with `value < cutpoint`).
+    pub fn_count: usize,
+    /// True negatives (controls with `value < cutpoint`).
+    pub tn: usize,
+    /// False positives (controls with `value >= cutpoint`).
+    pub fp: usize,
+    /// Observed sensitivity (`tp / n_cases`).
+    pub sensitivity: f64,
+    /// Wilson (1927) score confidence interval `(lower, upper)` for sensitivity.
+    pub sensitivity_ci: (f64, f64),
+    /// Observed specificity (`tn / n_controls`).
+    pub specificity: f64,
+    /// Wilson (1927) score confidence interval `(lower, upper)` for specificity.
+    pub specificity_ci: (f64, f64),
+    /// Youden's *J* index (`sensitivity + specificity - 1`) at the pre-specified cutpoint.
+    pub youden_j: f64,
+}
+
+/// Evaluate confirmatory sensitivity, specificity, and Wilson (1927) score confidence intervals
+/// at an externally pre-specified classification cutpoint (`value >= cutpoint` = positive; `SP3.2`).
+pub fn evaluate_roc_prespecified_cutpoint(
+    controls: &[f64],
+    cases: &[f64],
+    cutpoint: f64,
+    confidence: ConfidenceLevel,
+) -> Result<RocPrespecifiedCutpointEval, StatsError> {
+    if !cutpoint.is_finite() {
+        return Err(StatsError::InvalidParameter { name: "prespecified_cutpoint", value: cutpoint });
+    }
+    if controls.is_empty() || cases.is_empty() {
+        return Err(StatsError::InsufficientSampleSize {
+            context: "ROC pre-specified cutpoint",
+            required: 1,
+            actual: controls.len().min(cases.len()),
+        });
+    }
+    validate_finite_slice(controls)?;
+    validate_finite_slice(cases)?;
+    let tp = cases.iter().filter(|&&v| v >= cutpoint).count();
+    let fn_count = cases.len().saturating_sub(tp);
+    let tn = controls.iter().filter(|&&v| v < cutpoint).count();
+    let fp = controls.len().saturating_sub(tn);
+    let sensitivity = tp as f64 / cases.len() as f64;
+    let specificity = tn as f64 / controls.len() as f64;
+    let sensitivity_ci = crate::categorical::wilson_score_ci(tp as u64, cases.len() as u64, confidence);
+    let specificity_ci = crate::categorical::wilson_score_ci(tn as u64, controls.len() as u64, confidence);
+    Ok(RocPrespecifiedCutpointEval {
+        cutpoint,
+        tp,
+        fn_count,
+        tn,
+        fp,
+        sensitivity,
+        sensitivity_ci,
+        specificity,
+        specificity_ci,
+        youden_j: sensitivity + specificity - 1.0,
+    })
+}
+
+/// Minimum smaller-group size below or at which data-driven Youden *J* cutpoints carry a notable
+/// in-sample optimism-bias note (Ewald, 2006; `SP3.2`, `R33.16`).
+pub const ROC_YOUDEN_OPTIMISM_MIN_N: usize = 50;
+
 // ============================================================================
 // ResultSheet Builder
 // ============================================================================
@@ -604,10 +680,19 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
     let controls = &cols[0];
     let cases = &cols[1];
     let res = roc_curve_analysis(&controls.values, &cases.values, roc_spec.ci_method, confidence)?;
+    let prespecified_eval = match roc_spec.prespecified_cutpoint {
+        Some(c) => Some(evaluate_roc_prespecified_cutpoint(&controls.values, &cases.values, c, confidence)?),
+        None => None,
+    };
 
     push_scalar(&mut out, "Area under ROC curve (AUC)", None, res.auc);
     push_scalar(&mut out, "AUC Std. Error", None, res.se);
     push_scalar(&mut out, "P value (vs. 0.5)", None, res.p_value_vs_05);
+    if let Some(ev) = prespecified_eval {
+        push_scalar(&mut out, "Pre-specified cutpoint", None, ev.cutpoint);
+        push_scalar(&mut out, "Pre-specified sensitivity", None, ev.sensitivity);
+        push_scalar(&mut out, "Pre-specified specificity", None, ev.specificity);
+    }
     push_scalar(&mut out, "Optimal cutoff (Youden J)", None, res.optimal_cutoff.cutoff);
     push_scalar(&mut out, "Max Youden J", None, res.optimal_cutoff.youden_j);
 
@@ -626,10 +711,10 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
         String::from("SE"),
         format!("{}% CI", confidence.percent()),
         String::from("P value (vs. 0.5)"),
-        String::from("Optimal cutoff"),
-        String::from("Sensitivity"),
-        String::from("Specificity"),
-        String::from("Youden J"),
+        String::from("Optimal cutoff (Youden J, exploratory)"),
+        String::from("Sensitivity (exploratory)"),
+        String::from("Specificity (exploratory)"),
+        String::from("Youden J (exploratory)"),
         String::from("CI method"),
         String::from("P-value method"),
     ];
@@ -654,7 +739,51 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
         vec![summary_row],
     );
     summary_tab.footnotes.push(format!("CI estimator: {ci_method_label}; P value (vs. 0.5): {}.", res.p_value_method.label()));
+    let min_group_n = res.n_controls.min(res.n_cases);
+    if min_group_n <= ROC_YOUDEN_OPTIMISM_MIN_N {
+        summary_tab.footnotes.push(format!(
+            "Optimal cutoff (Youden J) is data-driven (exploratory / post-selection); with min(n_cases, n_controls) = {min_group_n} <= {ROC_YOUDEN_OPTIMISM_MIN_N}, in-sample sensitivity and specificity are subject to optimism bias (Ewald 2006)."
+        ));
+    } else {
+        summary_tab.footnotes.push(String::from(
+            "Optimal cutoff (Youden J) is data-driven (exploratory / post-selection); validate externally or evaluate a pre-specified cutpoint for confirmatory accuracy.",
+        ));
+    }
     out.tabs.push(summary_tab);
+    if let Some(ev) = prespecified_eval {
+        let pct = confidence.percent();
+        let mut pre_tab = build_tab(
+            "roc-prespecified-cutpoint",
+            "Pre-specified cutpoint performance",
+            ResultTabKind::MainSummary,
+            vec![
+                String::from("Cutpoint (>= positive)"),
+                String::from("Sensitivity"),
+                format!("Sensitivity {pct}% CI (Wilson)"),
+                String::from("Specificity"),
+                format!("Specificity {pct}% CI (Wilson)"),
+                String::from("Youden J"),
+                String::from("TP / Cases"),
+                String::from("TN / Controls"),
+            ],
+            vec![format!("{} vs. {}", cases.label, controls.label)],
+            vec![vec![
+                num_cell(ev.cutpoint),
+                num_cell(ev.sensitivity),
+                ci_cell(ev.sensitivity_ci.0, ev.sensitivity_ci.1),
+                num_cell(ev.specificity),
+                ci_cell(ev.specificity_ci.0, ev.specificity_ci.1),
+                num_cell(ev.youden_j),
+                text_cell(format!("{} / {}", ev.tp, res.n_cases)),
+                text_cell(format!("{} / {}", ev.tn, res.n_controls)),
+            ]],
+        );
+        pre_tab.footnotes.push(format!(
+            "Confirmatory classification at pre-specified cutpoint >= {}; sensitivity and specificity confidence intervals use Wilson (1927) score bounds.",
+            ev.cutpoint
+        ));
+        out.tabs.push(pre_tab);
+    }
     out.p_value_method = Some(match res.p_value_method {
         RocPValueMethod::DeLongZTest => curvebook_doc::RuntimePValueMethod::DeLongZ,
         RocPValueMethod::HanleyMcNeilZTest => curvebook_doc::RuntimePValueMethod::HanleyMcNeilZ,
@@ -745,6 +874,21 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
             }
         },
     ));
+    if min_group_n <= ROC_YOUDEN_OPTIMISM_MIN_N {
+        out.checklist.push(checklist_item(
+            "Youden J cutpoint (exploratory)",
+            ChecklistStatus::Info,
+            Some(format!("min(n_cases, n_controls) = {min_group_n} <= {ROC_YOUDEN_OPTIMISM_MIN_N}")),
+            "The maximum Youden J cutpoint is data-driven (exploratory / post-selection). With 50 or fewer observations in the smaller group, in-sample sensitivity and specificity at a data-chosen cutpoint carry optimism bias (Ewald 2006).",
+        ));
+    } else {
+        out.checklist.push(checklist_item(
+            "Youden J cutpoint (exploratory)",
+            ChecklistStatus::Info,
+            Some(format!("cutoff = {:.4}", res.optimal_cutoff.cutoff)),
+            "The maximum Youden J cutpoint is data-driven (exploratory / post-selection) rather than externally pre-specified.",
+        ));
+    }
     if res.n_controls < 2 || res.n_cases < 2 {
         let note = match roc_spec.ci_method {
             RocCiMethod::Newcombe => {

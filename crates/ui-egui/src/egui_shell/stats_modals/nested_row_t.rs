@@ -160,6 +160,8 @@ pub(super) fn render_misc_stats_design(
             }
         }
         AnalysisKind::RocCurve(r) => {
+            let locale = tokens.locale;
+            let locale_preset = &app.locale_preset;
             let (mut form, intents) = rcx.split_form(ui);
             form.section_title_with_tooltip(
                 "ROC AUC Confidence Interval Estimator",
@@ -176,6 +178,28 @@ pub(super) fn render_misc_stats_design(
                 edit_analysis_draft(spec, intents, |kind| {
                     if let AnalysisKind::RocCurve(rc) = kind {
                         rc.ci_method = method;
+                    }
+                });
+            }
+            form.section_title_with_tooltip(tr(locale, "roc.prespecified_cutpoint.section"), tr(locale, "roc.prespecified_cutpoint.tooltip"));
+            let session_tag = state.open_session_sheet_id.as_deref().unwrap_or("");
+            let draft_id = egui::Id::unique(("roc_prespecified_cutpoint", session_tag, state.open_generation));
+            if let Some(updated_cut) = form.optional_f64_input(
+                crate::egui_shell::form_ctx::OptionalF64Spec {
+                    widget_id: "edit.roc.prespecified_cutpoint",
+                    error_key: "edit.roc.prespecified_cutpoint",
+                    draft_id,
+                    label: tr(locale, "roc.prespecified_cutpoint.label"),
+                    hint: tr(locale, "roc.prespecified_cutpoint.hint"),
+                    width_pt: 96.0,
+                    current_value: r.prespecified_cutpoint,
+                },
+                locale_preset,
+                &mut state.numeric_field_errors,
+            ) {
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::RocCurve(rc) = kind {
+                        rc.prespecified_cutpoint = updated_cut;
                     }
                 });
             }

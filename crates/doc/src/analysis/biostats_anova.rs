@@ -587,10 +587,14 @@ pub enum RocCiMethod {
 }
 
 /// Receiver Operating Characteristic (ROC) curve analysis specification (`crates/stats::roc`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct RocSpec {
     /// Confidence-interval estimator (`DeLong`, `HanleyMcNeil`, or `Newcombe`) used for the AUC standard error, *z*-test against `0.5`, and confidence interval at [`AnalysisSpec::confidence_level`].
     pub ci_method: RocCiMethod,
+    /// Optional user-supplied pre-specified classification cutpoint (`value >= cutpoint` classified as positive)
+    /// evaluated with confirmatory sensitivity, specificity, and Wilson score CIs (`SP3.2`, `R33.16`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prespecified_cutpoint: Option<f64>,
 }
 
 /// Exponential-dispersion family and canonical link for Generalized Linear Models (`crates/stats::regression`; McCullagh & Nelder 1989).

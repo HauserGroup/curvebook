@@ -497,7 +497,7 @@ fn audit_82_alpha_aware_pvalue_stars_across_all_families() {
     assert_p_stars_ns(&tab_by_id(&r_pow, "parts-gof").rows[0][2], "PoW 99%");
     let r_roc = run_kind_conf(
         &col_sheet("roc82", &[("C", &[1.0, 2.0, 3.0, 4.0, 5.0]), ("D", &[3.0, 4.0, 5.0, 6.0, 7.5])]),
-        AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong }),
+        AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None }),
         99.0,
     )
     .unwrap();

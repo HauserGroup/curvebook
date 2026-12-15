@@ -192,12 +192,12 @@ Closes `SPD11` (`SP8.1`, `SP8.5`).
 - [ ] **Report:** the methods report states what counted toward *n* even when the labels are blank, marks blank labels as unspecified, and keeps post-selection labels regardless of declared intent.
 
 ### R33.16 Pre-specified ROC cutpoint
-Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
+Owner: agent · Status: in progress — claimed: agent, 2026-12-15, branch feature/R33.16-prespecified-roc-cutpoint · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
 
 Closes `SPD12` (`SP3.2`).
 
-- [ ] **Cutpoint:** optional user-entered cutpoint on `RocSpec` (schema v13) with its sensitivity and specificity (`crates/stats/src/roc.rs`).
-- [ ] **Labels:** the Youden-optimal cutoff labelled exploratory, with an optimism note when `min(n_cases, n_controls) <= 50`.
+- [x] **Cutpoint:** optional user-entered cutpoint on `RocSpec` (schema v13) with its sensitivity and specificity (`crates/stats/src/roc.rs`).
+- [x] **Labels:** the Youden-optimal cutoff labelled exploratory, with an optimism note when `min(n_cases, n_controls) <= 50`.
 
 ### R33.17 Exclusion reasons and normalisation records
 Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)

@@ -1951,7 +1951,7 @@ fn oracle_end_to_end_run_analysis_sheets() {
     // 4. Column sheet -> ROC curve
     let s_roc =
         col_sheet("roc-1", &[("Control", &[1.2, 1.8, 2.1, 2.5, 2.9, 3.3, 3.6, 4.1]), ("Case", &[2.7, 3.4, 3.9, 4.4, 4.8, 5.2, 5.9, 6.3, 6.8, 7.4])]);
-    let res_roc = run_kind(&s_roc, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong })).unwrap();
+    let res_roc = run_kind(&s_roc, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None })).unwrap();
     assert_approx_eq(scalar(&res_roc, "Area under ROC curve (AUC)"), 0.9125, 1e-11, 0.0, "sheet ROC AUC");
 }
 

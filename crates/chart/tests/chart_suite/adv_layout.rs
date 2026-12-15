@@ -406,7 +406,7 @@ fn all_seven_diagnostic_plot_kinds_compile_rich_geometry() -> TestResult {
         roc_col.data_sets[1].cells[r][0] = Cell::number(case);
     }
     let roc_ds = DataSheet::new(SheetId::new("roc-ds"), "Biomarker", TableArchetype::Column(roc_col))?;
-    let roc_cfg = RocSpec { ci_method: RocCiMethod::DeLong };
+    let roc_cfg = RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None };
     let mut roc_spec = AnalysisSpec::new(SheetId::new("roc-res"), roc_ds.id.clone(), AnalysisKind::RocCurve(roc_cfg))?;
     roc_spec.selected_data_sets = vec![0, 1];
     let roc_res = run_roc_analysis(&roc_ds, &roc_spec, &roc_cfg)?;
