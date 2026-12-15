@@ -257,3 +257,134 @@ fn r29_7_navigator_group_headers_render_as_section_larger_than_small() {
         tokens.metrics.font_ui_small_pt
     );
 }
+
+fn collect_data_sheet_children<'a>(
+    doc: &ProjectDocument,
+    data_id: &SheetId,
+    entry_map: &std::collections::BTreeMap<SheetId, (usize, &'a crate::workspace_nav::NavigatorEntry)>,
+) -> Vec<(&'a crate::workspace_nav::NavigatorEntry, usize)> {
+    let mut out = Vec::new();
+    let mut owned_results = BTreeSet::new();
+    let mut owned_graphs = BTreeSet::new();
+
+    for info in &doc.info_sheets {
+        if info.linked_data_sheets.contains(data_id)
+            && let Some((_, e)) = entry_map.get(&info.id)
+        {
+            out.push((*e, 1));
+        }
+    }
+    for res in &doc.result_sheets {
+        if let Some(src) = res.analysis.source_sheet_id.as_ref()
+            && (src == data_id || owned_results.contains(src))
+        {
+            owned_results.insert(res.id.clone());
+            if let Some((_, e)) = entry_map.get(&res.id) {
+                out.push((*e, 1));
+            }
+        }
+    }
+    for graph in &doc.graph_sheets {
+        let linked = graph.spec.series.iter().any(|s| &s.source_sheet_id == data_id || owned_results.contains(&s.source_sheet_id));
+        if linked {
+            owned_graphs.insert(graph.id.clone());
+            if let Some((_, e)) = entry_map.get(&graph.id) {
+                out.push((*e, 1));
+            }
+        }
+    }
+    for layout in &doc.layout_sheets {
+        let linked = layout.spec.items.iter().any(|item| match item {
+            curvebook_doc::LayoutItem::LiveGraph { graph_sheet_id, .. } => owned_graphs.contains(graph_sheet_id),
+            curvebook_doc::LayoutItem::LiveTable { source_sheet_id, .. } => source_sheet_id == data_id || owned_results.contains(source_sheet_id),
+            curvebook_doc::LayoutItem::TextCallout { .. } | curvebook_doc::LayoutItem::EmbeddedImage { .. } => false,
+        });
+        if linked && let Some((_, e)) = entry_map.get(&layout.id) {
+            out.push((*e, 2));
+        }
+    }
+    out
+}
+
+fn created_sheet_id(outcome: &curvebook_engine::CommandOutcome) -> Result<SheetId, Box<dyn std::error::Error>> {
+    let id = outcome.payload.get("sheet_id").and_then(serde_json::Value::as_str).ok_or("missing sheet_id")?;
+    Ok(SheetId::new(id))
+}
+
+#[test]
+fn nested_nav_adjacency_matches_reference_and_reuses_cache_until_mutation() -> Result<(), Box<dyn std::error::Error>> {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    let mut app = UiApp::new();
+    let d1 = created_sheet_id(&app.execute_command("sheet.createData", json!({ "title": "Data A", "kind": "xy", "auto_graph": false }))?)?;
+    let d2 = created_sheet_id(&app.execute_command("sheet.createData", json!({ "title": "Data B", "kind": "xy", "auto_graph": false }))?)?;
+    let g1 = created_sheet_id(&app.execute_command("graph.create", json!({ "data_sheet_id": d1.as_str(), "title": "Graph A" }))?)?;
+    let g2 = created_sheet_id(&app.execute_command("graph.create", json!({ "data_sheet_id": d2.as_str(), "title": "Graph B" }))?)?;
+    let l1 = created_sheet_id(&app.execute_command("layout.create", json!({ "title": "Layout Shared" }))?)?;
+    app.execute_command("layout.addPanel", json!({ "sheet_id": l1.as_str(), "graph_sheet_id": g1.as_str() }))?;
+    app.execute_command("layout.addPanel", json!({ "sheet_id": l1.as_str(), "kind": "table", "source_sheet_id": d2.as_str() }))?;
+    app.sync_views();
+
+    let ctx = egui::Context::default();
+    let first = tree_rows::cached_nested_nav_adjacency(&ctx, &app);
+    let second = tree_rows::cached_nested_nav_adjacency(&ctx, &app);
+    assert!(Arc::ptr_eq(&first, &second), "steady frames must reuse the cached Arc adjacency");
+
+    let doc = app.document();
+    let entry_map: BTreeMap<_, (usize, &crate::workspace_nav::NavigatorEntry)> =
+        app.nav.folders.iter().flat_map(|f| f.entries.iter().enumerate()).map(|(i, e)| (e.sheet_id.clone(), (i, e))).collect();
+    for (data_idx, ds) in doc.data_sheets.iter().enumerate() {
+        let expected: Vec<(_, usize)> =
+            collect_data_sheet_children(doc, &ds.id, &entry_map).into_iter().map(|(e, depth)| (e.sheet_id.clone(), depth)).collect();
+        let actual: Vec<(_, usize)> = first.children_by_data[data_idx]
+            .iter()
+            .map(|&(f_idx, e_idx, depth)| (app.nav.folders[f_idx].entries[e_idx].sheet_id.clone(), depth))
+            .collect();
+        assert_eq!(actual, expected, "cached adjacency must match reference for {}", ds.id);
+    }
+    assert!(first.children_by_data.iter().any(|children| children.iter().any(|&(f, e, d)| app.nav.folders[f].entries[e].sheet_id == g1 && d == 1)));
+    assert!(first.children_by_data.iter().any(|children| children.iter().any(|&(f, e, d)| app.nav.folders[f].entries[e].sheet_id == g2 && d == 1)));
+
+    // Mutating the document bumps mutation_seq and invalidates the cached Arc.
+    let _g3 = app.execute_command("graph.create", json!({ "data_sheet_id": d1.as_str(), "title": "Graph A2" }))?;
+    app.sync_views();
+    let third = tree_rows::cached_nested_nav_adjacency(&ctx, &app);
+    assert!(!Arc::ptr_eq(&second, &third), "mutation_seq change must rebuild cached adjacency");
+
+    // CB-630: Changing search_query with equal match count must invalidate the cached Arc.
+    app.nav.search_query = String::from("Alpha");
+    app.sync_views();
+    let q1 = tree_rows::cached_nested_nav_adjacency(&ctx, &app);
+    app.nav.search_query = String::from("Beta");
+    app.sync_views();
+    let q2 = tree_rows::cached_nested_nav_adjacency(&ctx, &app);
+    assert!(!Arc::ptr_eq(&q1, &q2), "search_query change must invalidate cached adjacency even when entry counts match");
+
+    // CB-630: resolve_result_data_owner handles out-of-order chains and cycles safely.
+    let id_d = SheetId::new("d0");
+    let id_r1 = SheetId::new("r1");
+    let id_r2 = SheetId::new("r2");
+    let id_cyc_a = SheetId::new("ca");
+    let id_cyc_b = SheetId::new("cb");
+    let data_idx = std::collections::HashMap::from([(&id_d, 0usize)]);
+    let sources =
+        std::collections::HashMap::from([(&id_r2, Some(&id_r1)), (&id_r1, Some(&id_d)), (&id_cyc_a, Some(&id_cyc_b)), (&id_cyc_b, Some(&id_cyc_a))]);
+    let mut memo = std::collections::HashMap::new();
+    let mut visiting = std::collections::HashSet::new();
+    assert_eq!(tree_rows::resolve_result_data_owner(&id_r2, &data_idx, &sources, &mut memo, &mut visiting), Some(0));
+    assert_eq!(tree_rows::resolve_result_data_owner(&id_cyc_a, &data_idx, &sources, &mut memo, &mut visiting), None);
+    Ok(())
+}
+
+#[test]
+fn localize_nav_subtitle_translates_german_graph_kinds_and_preserves_english() {
+    assert_eq!(tree_rows::localize_nav_subtitle("de", "Bar + One-Way ANOVA"), "Balken + One-Way ANOVA");
+    assert_eq!(
+        tree_rows::localize_nav_subtitle("de", "Cytokine Dose Screen \u{00B7} Bar + One-Way ANOVA"),
+        "Cytokine Dose Screen \u{00B7} Balken + One-Way ANOVA"
+    );
+    assert_eq!(tree_rows::localize_nav_subtitle("de", "Bar"), "Balken");
+    assert_eq!(tree_rows::localize_nav_subtitle("en", "Bar + One-Way ANOVA"), "Bar + One-Way ANOVA");
+    assert_eq!(tree_rows::localize_nav_subtitle("de", "From Cohort A"), "Aus Cohort A");
+}
