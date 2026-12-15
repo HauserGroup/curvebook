@@ -673,6 +673,21 @@ impl DesktopWindowSession {
         self.execute_journaled_with(command_id, |app, journal| app.execute_command_with_journal(journal, command_id, params))
     }
 
+    /// Commit a completed background worker [`Session`] and [`CommandOutcome`] through the same
+    /// WAL lease-renewal, journal-recording, and desktop bookkeeping path as synchronous commands.
+    pub(crate) fn commit_background_command_outcome(
+        &mut self,
+        updated_session: Session,
+        command_id: &str,
+        params: &Value,
+        outcome: CommandOutcome,
+        prev_active: Option<curvebook_doc::SheetId>,
+    ) -> Result<CommandOutcome, curvebook_engine::EngineError> {
+        self.execute_journaled_with(command_id, |app, journal| {
+            app.commit_background_command_outcome(journal, updated_session, command_id, params, outcome, prev_active)
+        })
+    }
+
     /// Execute a typed [`curvebook_engine::EngineCommand`] through
     /// [`UiApp::execute_typed_with_journal`] so failed journal writes roll back the document,
     /// undo/redo history, `mutation_seq`, recent files, and `dirty_commands` (`R17.11`).

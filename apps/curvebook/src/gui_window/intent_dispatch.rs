@@ -258,8 +258,28 @@ impl CurveBookNativeApp {
                 w.app().saved_export_figure_default().cloned(),
             )
         });
+        let offloaded_to_background = if self.background.enabled && self.live.pending_live_action.is_none() && host_commands.is_empty() {
+            if self.background.active.is_some() {
+                false
+            } else {
+                let active_sheet_id = self.runtime.window(window_id).ok().and_then(|w| w.app().document().active_sheet_id.clone());
+                if let Some((cmd_id, params, post_intents)) =
+                    super::background_task::extract_offloadable_intent(&remaining_intents, active_sheet_id.as_ref())
+                {
+                    self.spawn_background_command(ctx, window_id, cmd_id, params, post_intents)
+                } else {
+                    false
+                }
+            }
+        } else {
+            false
+        };
         let RemainingUiIntentOutcome { committed: intent_committed, unsaved_action, unsaved_context, write_conflict_action } =
-            self.commit_remaining_ui_intents(window_id, remaining_intents, now_secs);
+            if offloaded_to_background {
+                RemainingUiIntentOutcome { committed: false, unsaved_action: None, unsaved_context: None, write_conflict_action: None }
+            } else {
+                self.commit_remaining_ui_intents(window_id, remaining_intents, now_secs)
+            };
         self.flush_changed_window_preferences(ctx, window_id, prev_prefs, intent_committed);
         if let Some(action) = unsaved_action {
             self.apply_egui_unsaved_close_action(ctx, window_id, action, unsaved_context);

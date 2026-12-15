@@ -1391,6 +1391,34 @@ impl UiApp {
         Ok(self.finish_ui_command_execution(command_id, recorded_path.as_deref(), true, prev_active, outcome))
     }
 
+    /// Commit a [`Session`] and [`CommandOutcome`] produced by a background desktop worker thread.
+    ///
+    /// Persists the completed command to `journal` (when attached) **before** replacing the live
+    /// session so journal I/O failures leave the document, undo history, and `mutation_seq`
+    /// untouched (`R17.11`), then runs the same post-command UI bookkeeping and side effects
+    /// (navigating to newly created result/transform/simulated sheets, clearing caches, syncing
+    /// views) as synchronous intent execution.
+    pub fn commit_background_command_outcome<B: curvebook_format::JournalBackend>(
+        &mut self,
+        journal: Option<&mut curvebook_format::CrashRecoveryJournal<B>>,
+        updated_session: Session,
+        command_id: &str,
+        params: &serde_json::Value,
+        outcome: CommandOutcome,
+        prev_active: Option<SheetId>,
+    ) -> Result<CommandOutcome, EngineError> {
+        if let Some(j) = journal {
+            updated_session.record_outcome_to_journal(j, command_id, params, outcome.mutated)?;
+        }
+        self.session = updated_session;
+        if outcome.mutated {
+            *self.shell.mutation_seq = self.shell.mutation_seq.saturating_add(1);
+        }
+        let outcome = self.finish_ui_command_execution(command_id, None, true, prev_active.clone(), outcome);
+        egui_shell::intents::finish_engine_intent_side_effects(self, command_id, &outcome, prev_active.as_ref());
+        Ok(outcome)
+    }
+
     /// Synchronize split-pane assignment and focus after `sheet.select` (`I3.6`).
     pub(crate) fn sync_split_after_sheet_select(&mut self, prev_active: Option<&SheetId>) {
         let doc = self.session.document();

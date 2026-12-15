@@ -26,6 +26,7 @@ pub use crate::desktop_host::{
     NativeFileDialogRequest, execute_native_import_at_path, menu_action_triggers_native_file_dialog, native_import_replaces_project_file_path,
 };
 
+mod background_task;
 mod file_dialog_adapter;
 mod gpu_startup;
 mod intent_dispatch;
@@ -131,6 +132,7 @@ pub struct CurveBookNativeApp {
     pub(crate) lifecycle: NativeLifecycleState,
     pub(crate) live: NativeLiveControlState,
     pub(crate) graphics: NativeGraphicsState,
+    pub(crate) background: background_task::NativeBackgroundTaskState,
     #[cfg(target_os = "macos")]
     mac_menu: NativeMacMenuState,
 }
@@ -214,6 +216,7 @@ impl CurveBookNativeApp {
             },
             live: NativeLiveControlState::default(),
             graphics: NativeGraphicsState::default(),
+            background: background_task::NativeBackgroundTaskState::default(),
             #[cfg(target_os = "macos")]
             mac_menu: NativeMacMenuState { mac_menu_host: crate::mac_menu::MacNativeMenuHost::new(), last_mac_menu_fingerprint: None },
         }
@@ -462,6 +465,7 @@ impl CurveBookNativeApp {
     pub fn step_logic(&mut self, ctx: &egui::Context) {
         self.frame.frame_seq = self.frame.frame_seq.wrapping_add(1);
         self.poll_pending_device_lost();
+        self.poll_background_task(ctx);
         let _ = self.poll_live_control(ctx);
         let initial_window_id = self.active_window_id();
         self.handle_close_request(ctx, initial_window_id);
@@ -583,6 +587,7 @@ impl CurveBookNativeApp {
         }
         self.render_dnd_hover_overlay(ui);
         self.render_status_banner_toast(&ctx, input_window_id);
+        self.render_busy_card(&ctx, input_window_id);
 
         let post_window_id = self.active_window_id();
         let will_discard = ctx.will_discard();
@@ -635,6 +640,7 @@ impl CurveBookNativeApp {
 
     /// Run shutdown cleanup, signal any attached live-control server to stop, and close all windows.
     pub fn finish_exit(&mut self) {
+        self.cancel_active_background_task();
         crate::os_open_file::clear_os_open_file_repaint_ctx();
         #[cfg(target_os = "macos")]
         crate::mac_menu::clear_egui_repaint_event_handler();
