@@ -19,7 +19,7 @@ use crate::tr;
 
 use super::formatting::{
     FormattedCellDisplay, diagnostic_metric_summary, format_full_precision_scalar, format_result_cell_accessible_label,
-    format_result_cell_semantic_localized, full_precision_detail_for_cell, hougaard_band_note, is_fdr_or_bky_result_cell, pvalue_s_value_note,
+    format_result_cell_semantic_with_se, full_precision_detail_for_cell, hougaard_band_note, is_fdr_or_bky_result_cell, pvalue_s_value_note,
 };
 use super::keyboard_nav::{ResultKeyboardNavCtx, handle_result_table_keyboard_nav};
 use super::state::{CachedResultVisibleRows, ResultTabTarget, ResultVisibleRows, ResultsViewEguiState, collapsed_sections_fingerprint};
@@ -389,6 +389,7 @@ struct ResultDataRowInput<'a> {
     is_survival_summary: bool,
     ptr: ResultPointerInput,
     layout: ResultTableLayout<'a>,
+    se_ctx: &'a curvebook_doc::ResultTabSeContext,
 }
 
 fn render_result_data_row(
@@ -401,7 +402,7 @@ fn render_result_data_row(
     let ResultTabTarget { rs, tab, enabled, .. } = target;
     let tokens = rcx.tokens;
     let meta = &mut *rcx.meta;
-    let ResultDataRowInput { active_tab_idx, vis_row_idx, r_idx, row_lbl, row, visible_rows, is_survival_summary, ptr, layout } = input;
+    let ResultDataRowInput { active_tab_idx, vis_row_idx, r_idx, row_lbl, row, visible_rows, is_survival_summary, ptr, layout, se_ctx } = input;
     let row_rect = ui.allocate_space(vec2(layout.total_w, layout.row_h)).1;
     let row_vis = row_rect.intersect(layout.visible_clip);
     if row_vis.width() < 4.0 || row_vis.height() < 4.0 {
@@ -476,7 +477,14 @@ fn render_result_data_row(
         row_painter.line_segment([cell_rect.left_top(), cell_rect.left_bottom()], Stroke::new(1.0, tokens.divider));
         let cell = row.get(c_idx).unwrap_or(&ResultCell::Empty);
         let sig_figs = rs.analysis.kind.output_significant_digits();
-        let fmt = format_result_cell_semantic_localized(cell, rs.analysis.p_value_format, is_survival_summary, sig_figs, locale);
+        let fmt = format_result_cell_semantic_with_se(
+            cell,
+            rs.analysis.p_value_format,
+            is_survival_summary,
+            sig_figs,
+            se_ctx.decimals_for_cell(r_idx, c_idx),
+            locale,
+        );
 
         let mut cell_resp = ui.interact(
             cell_vis,
@@ -854,6 +862,7 @@ pub(super) fn render_result_tab_table(
         let spacer_h = ((start_d as f32) * row_stride - spacing_y).max(0.0);
         ui.allocate_space(vec2(layout.total_w, spacer_h));
     }
+    let se_ctx = curvebook_doc::ResultTabSeContext::from_tab(tab);
     for (offset, vr) in visible_rows.rows()[start_d..end_d].iter().enumerate() {
         let vis_row_idx = start_d + offset;
         let r_idx = vr.raw_row;
@@ -876,6 +885,7 @@ pub(super) fn render_result_tab_table(
                     is_survival_summary,
                     ptr,
                     layout,
+                    se_ctx: &se_ctx,
                 },
                 state,
             );
@@ -1014,7 +1024,14 @@ pub(super) fn render_focused_cell_full_value_readout(
         return;
     };
     let sig_figs = rs.analysis.kind.output_significant_digits();
-    let fmt = format_result_cell_semantic_localized(cell, rs.analysis.p_value_format, is_survival_summary, sig_figs, tokens.locale);
+    let fmt = format_result_cell_semantic_with_se(
+        cell,
+        rs.analysis.p_value_format,
+        is_survival_summary,
+        sig_figs,
+        curvebook_doc::ResultTabSeContext::from_tab(tab).decimals_for_cell(*r_idx, *c_idx),
+        tokens.locale,
+    );
     if fmt.text.is_empty() {
         return;
     }
@@ -1105,7 +1122,7 @@ fn paint_table_cell_text(
     elided
 }
 
-fn cached_result_visible_rows(
+pub(super) fn cached_result_visible_rows(
     ctx: &egui::Context,
     scope_id: Id,
     sheet_id: &SheetId,
@@ -1135,62 +1152,4 @@ fn cached_result_visible_rows(
     });
     ctx.data_mut(|d| d.insert_temp(cache_id, entry));
     visible_rows
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use curvebook_doc::{ResultCell, ResultTab, ResultTabKind, SheetId};
-    use egui::Id;
-
-    use super::{ResultVisibleRows, ResultsViewEguiState, cached_result_visible_rows};
-
-    fn sample_tab_with_section() -> ResultTab {
-        ResultTab {
-            id: String::from("main"),
-            title: String::from("Summary"),
-            kind: ResultTabKind::MainSummary,
-            column_headers: vec![String::from("Value")],
-            row_labels: vec![String::from("Section A"), String::from("Row 1"), String::from("Row 2")],
-            rows: vec![
-                vec![ResultCell::Empty],
-                vec![ResultCell::Number { value: 1.0, units: None, prefix: None }],
-                vec![ResultCell::Number { value: 2.0, units: None, prefix: None }],
-            ],
-            footnotes: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn result_visible_rows_cache_reuses_arc_and_invalidates_on_collapse_or_mutation() {
-        let ctx = egui::Context::default();
-        let scope = Id::unique("pane_primary");
-        let sid = SheetId::new("res-1");
-        let tab = sample_tab_with_section();
-        let mut state = ResultsViewEguiState::default();
-
-        let first = cached_result_visible_rows(&ctx, scope, &sid, 0, 10, &tab, &state);
-        let second = cached_result_visible_rows(&ctx, scope, &sid, 0, 10, &tab, &state);
-        assert!(Arc::ptr_eq(&first, &second), "steady frames must reuse cached Arc<ResultVisibleRows>");
-        assert_eq!(first.len(), 3);
-
-        // Collapsing via UI toggle (rev bump + set insert) invalidates cache immediately.
-        let sec_key = ResultVisibleRows::section_key(&sid, &tab, 0);
-        state.collapsed_sections.insert(sec_key.clone());
-        state.collapsed_sections_rev = state.collapsed_sections_rev.wrapping_add(1);
-        let collapsed = cached_result_visible_rows(&ctx, scope, &sid, 0, 10, &tab, &state);
-        assert!(!Arc::ptr_eq(&second, &collapsed));
-        assert_eq!(collapsed.len(), 1);
-
-        // Direct set mutation without rev bump (e.g. expand_for_raw_row) also invalidates cache.
-        state.collapsed_sections.remove(&sec_key);
-        let expanded = cached_result_visible_rows(&ctx, scope, &sid, 0, 10, &tab, &state);
-        assert!(!Arc::ptr_eq(&collapsed, &expanded));
-        assert_eq!(expanded.len(), 3);
-
-        // Mutation sequence bump invalidates cache even when collapsed state is unchanged.
-        let mutated = cached_result_visible_rows(&ctx, scope, &sid, 0, 11, &tab, &state);
-        assert!(!Arc::ptr_eq(&expanded, &mutated));
-    }
 }

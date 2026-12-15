@@ -699,3 +699,64 @@ fn equivalence_reason_flows_into_result_and_methods_report_and_new_rmst_requires
     let km_rs = session.document().result_sheet(&SheetId::new("res-km-rmst-explicit")).unwrap();
     assert!(km_rs.tabs.iter().any(|t| t.id == "km-rmst"), "expected RMST tab when explicit horizon is supplied");
 }
+
+#[test]
+fn se_driven_rounding_in_methods_report_preserves_full_precision_in_storage_and_exports() {
+    use curvebook_doc::{AnalysisSpec, CiBound, ImportedSnapshotSpec, ProjectDocument, ResultCell, ResultSheet, ResultTab, ResultTabKind};
+    use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
+
+    let mut doc = ProjectDocument::new("SE Rounding Audit").unwrap();
+    let raw_est = 1.234_567_89_f64;
+    let raw_se = 0.034_123_45_f64;
+    let raw_lo = 1.167_234_56_f64;
+    let raw_hi = 1.301_901_22_f64;
+
+    let spec = AnalysisSpec::new(
+        SheetId::new("res-se-round"),
+        SheetId::new("ds-1"),
+        AnalysisKind::ImportedSnapshot(ImportedSnapshotSpec { original_kind_label: String::from("LinearFit") }),
+    )
+    .unwrap();
+    let mut rs = ResultSheet::new_imported(spec, "pzfx", "LinearFit", "SE rounding test").unwrap();
+    rs.status = ResultStatus::UpToDate;
+    rs.tabs.push(ResultTab {
+        id: String::from("params"),
+        title: String::from("Best-fit values"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec![String::from("Best-fit value"), String::from("Std. Error"), String::from("95% CI")],
+        row_labels: vec![String::from("Slope")],
+        rows: vec![vec![
+            ResultCell::Number { value: raw_est, prefix: None, units: None },
+            ResultCell::Number { value: raw_se, prefix: None, units: None },
+            ResultCell::ConfidenceInterval { lower: CiBound::Finite(raw_lo), upper: CiBound::Finite(raw_hi) },
+        ]],
+        footnotes: Vec::new(),
+    });
+    doc.add_result_sheet(rs).unwrap();
+
+    // 1. Methods report applies SE-driven display rounding (SE = 0.034 -> 3 decimal places).
+    let md = generate_methods_report(&doc, &SheetId::new("res-se-round"), ReportFormat::Markdown).unwrap();
+    assert!(md.contains("1.235"), "expected estimate rounded to 3 dp matching SE: {md}");
+    assert!(md.contains("0.034"), "expected SE rounded to 2 sig figs (3 dp): {md}");
+    assert!(md.contains("[1.167, 1.302]"), "expected CI rounded to match estimate's 3 dp: {md}");
+
+    // 2. Stored ResultCell retains exact full f64 precision.
+    let stored = &doc.result_sheets[0].tabs[0].rows[0];
+    assert_eq!(stored[0].as_f64(), Some(raw_est));
+    assert_eq!(stored[1].as_f64(), Some(raw_se));
+
+    // 3. JSON and CSV exports retain full f64 precision without SE display truncation.
+    let session = Session::from_document(doc);
+    let json_export = curvebook_format::export_result_sheet_json(&session.document().result_sheets[0], false).unwrap();
+    assert!(json_export.contains("1.23456789"), "JSON export must preserve full f64 precision: {json_export}");
+    assert!(json_export.contains("0.03412345"), "JSON export must preserve full SE precision: {json_export}");
+
+    let (csv_export, _) = curvebook_format::try_export_result_tab_csv_with_warnings(
+        &session.document().result_sheets[0],
+        &session.document().result_sheets[0].tabs[0],
+        &curvebook_format::CsvOptions::default(),
+    )
+    .unwrap();
+    assert!(csv_export.contains("1.23456789"), "CSV export must preserve full f64 precision: {csv_export}");
+    assert!(csv_export.contains("0.03412345"), "CSV export must preserve full SE precision: {csv_export}");
+}

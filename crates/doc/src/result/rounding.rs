@@ -1,0 +1,427 @@
+//! Uncertainty-driven display rounding for [`ResultTab`] estimates, standard errors, and
+//! confidence intervals (`SP1.6`, Cole 2015).
+//!
+//! All helpers in this module affect **display formatting only**; stored [`ResultCell`] values,
+//! raw clipboard copy, and CSV/XLSX/JSON exports retain full `f64` precision.
+//!
+//! Reference:
+//! - Cole, T. J. (2015). Too many digits: the presentation of numerical data.
+//!   *Archives of Disease in Childhood*, 100(7), 608–609. `doi:10.1136/archdischild-2014-307149`.
+
+use super::{CiBound, ResultCell, ResultTab};
+
+pub use curvebook_math::{format_adaptive_p_value, format_estimate_with_se, format_with_decimal_places, se_decimal_places};
+
+/// Format a confidence interval's `(lower, upper)` bounds to match the decimal places of a paired
+/// standard error `se` (2 significant digits on `se`, Cole 2015), falling back to 3 significant
+/// digits when `se` is unavailable, zero, non-finite, or outside the fixed-decimal range.
+///
+/// Open/non-finite finite bounds format as `"unbounded"` and unavailable bounds as `"Unavailable"`.
+#[must_use]
+pub fn format_ci_bounds_with_se(lower: CiBound, upper: CiBound, se: Option<f64>) -> (String, String) {
+    let decimals = se.and_then(se_decimal_places);
+    (format_ci_bound_with_decimals(lower, decimals), format_ci_bound_with_decimals(upper, decimals))
+}
+
+fn format_ci_bound_with_decimals(bound: CiBound, decimals: Option<usize>) -> String {
+    match bound {
+        CiBound::Finite(v) if v.is_finite() => match decimals {
+            Some(d) => format_with_decimal_places(v, d),
+            None => curvebook_math::format_significant_digits(v, 3),
+        },
+        CiBound::Finite(_) | CiBound::Open => String::from("unbounded"),
+        CiBound::Unavailable => String::from("Unavailable"),
+    }
+}
+
+/// Precomputed per-cell SE-driven decimal-place map for a [`ResultTab`].
+///
+/// Pairs standard error cells (in either multi-column parameter/comparison tables or key-value
+/// summary tables) with their corresponding estimate and confidence-interval cells so display
+/// formatters round the SE to 2 significant digits and match both the estimate and CI bounds to
+/// that exact decimal precision (`SP1.6`, Cole 2015).
+#[derive(Debug, Clone, Default)]
+pub struct ResultTabSeContext {
+    /// Row-major `decimals[row][col]` when a cell is paired with a valid SE; empty when the tab
+    /// has no paired SE columns or rows.
+    decimals: Vec<Vec<Option<usize>>>,
+}
+
+impl ResultTabSeContext {
+    /// Inspect `tab`'s column headers and row labels to pair estimates, SEs, and CIs.
+    #[must_use]
+    pub fn from_tab(tab: &ResultTab) -> Self {
+        let num_rows = tab.rows.len();
+        let num_cols = tab.column_headers.len().max(tab.rows.iter().map(Vec::len).max().unwrap_or(0));
+        if num_rows == 0 || num_cols == 0 {
+            return Self::default();
+        }
+
+        let se_cols: Vec<usize> = tab.column_headers.iter().enumerate().filter_map(|(idx, h)| is_se_header(h).then_some(idx)).collect();
+
+        let has_kv_se = tab.row_labels.iter().any(|lbl| classify_kv_se_row(lbl).is_some());
+
+        if se_cols.is_empty() && !has_kv_se {
+            return Self::default();
+        }
+
+        let mut decimals = vec![vec![None; num_cols]; num_rows];
+
+        // 1. Multi-column layout: pair SE columns with estimate and CI columns in the same row.
+        if !se_cols.is_empty() {
+            let col_se_source: Vec<Option<usize>> = (0..num_cols)
+                .map(|c_idx| {
+                    let header = tab.column_headers.get(c_idx).map_or("", String::as_str);
+                    if is_se_header(header) {
+                        Some(c_idx)
+                    } else if is_se_paired_column_header(header) {
+                        nearest_se_col(c_idx, &se_cols)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+
+            for (r_idx, row) in tab.rows.iter().enumerate() {
+                for (c_idx, se_col_opt) in col_se_source.iter().enumerate() {
+                    let Some(se_col) = *se_col_opt else {
+                        continue;
+                    };
+                    if let Some(ResultCell::Number { value, .. }) = row.get(se_col)
+                        && let Some(d) = se_decimal_places(*value)
+                        && let Some(slot) = decimals.get_mut(r_idx).and_then(|r| r.get_mut(c_idx))
+                    {
+                        *slot = Some(d);
+                    }
+                }
+            }
+        }
+
+        // 2. Key-value layout: pair SE rows with their corresponding estimate and CI rows per column.
+        if has_kv_se {
+            apply_kv_se_pairing(tab, num_cols, &mut decimals);
+        }
+
+        Self { decimals }
+    }
+
+    /// Return the SE-derived decimal places for `(row, col)` if that cell is paired with a valid SE.
+    #[must_use]
+    pub fn decimals_for_cell(&self, row: usize, col: usize) -> Option<usize> {
+        self.decimals.get(row).and_then(|r| r.get(col)).copied().flatten()
+    }
+}
+
+fn nearest_se_col(col: usize, se_cols: &[usize]) -> Option<usize> {
+    if se_cols.len() == 1 {
+        return se_cols.first().copied();
+    }
+    se_cols.iter().copied().min_by_key(|&se_c| se_c.abs_diff(col))
+}
+
+fn is_se_header(header: &str) -> bool {
+    let lower = header.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    lower == "se"
+        || lower == "sem"
+        || lower == "std. error"
+        || lower == "std error"
+        || lower == "standard error"
+        || lower.starts_with("se ")
+        || lower.starts_with("se(")
+        || lower.starts_with("se of ")
+        || lower.starts_with("std. error")
+        || lower.starts_with("std error")
+        || lower.starts_with("standard error")
+        || lower.starts_with("sem ")
+        || lower.starts_with("sem(")
+        || lower.ends_with(" se")
+        || lower.ends_with(" sem")
+}
+
+fn is_se_paired_column_header(header: &str) -> bool {
+    let lower = header.trim().to_ascii_lowercase();
+    if lower.is_empty() || is_excluded_diagnostic_label(&lower) {
+        return false;
+    }
+    lower.contains("ci")
+        || lower.contains("confidence interval")
+        || lower.contains("best-fit")
+        || lower.contains("estimate")
+        || lower.contains("diff")
+        || lower.contains("mean")
+        || lower.contains("median")
+        || lower.contains("slope")
+        || lower.contains("intercept")
+        || lower.contains("coeff")
+        || lower.contains("beta")
+        || lower.contains("hazard ratio")
+        || lower.contains("log(hr)")
+        || lower.contains("odds ratio")
+        || lower.contains("risk ratio")
+        || lower.contains("rate ratio")
+        || lower == "value"
+        || lower == "effect"
+}
+
+fn is_excluded_diagnostic_label(lower: &str) -> bool {
+    lower == "t"
+        || lower == "f"
+        || lower == "z"
+        || lower == "q"
+        || lower == "n"
+        || lower == "df"
+        || lower == "sd"
+        || lower == "cv"
+        || lower.starts_with("t ")
+        || lower.starts_with("t-")
+        || lower.starts_with("t ratio")
+        || lower.starts_with("f ")
+        || lower.starts_with("z ")
+        || lower.starts_with("p ")
+        || lower.starts_with("p-")
+        || lower.starts_with("p value")
+        || lower.starts_with("adjusted p")
+        || lower.starts_with("q value")
+        || lower.starts_with("df ")
+        || lower.contains("r²")
+        || lower.contains("r^2")
+        || lower.contains("r squared")
+        || lower.contains("aicc")
+        || lower.contains("bic")
+        || lower.contains("vif")
+        || lower.contains("dependency")
+        || lower.contains("hougaard")
+        || lower.contains("|g1|")
+        || lower.contains("sy.x")
+        || lower.contains("std. dev")
+        || lower.contains("standard dev")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KvSeGroup {
+    Difference,
+    Mean,
+    Slope,
+    Intercept,
+    Generic,
+}
+
+fn classify_kv_se_row(label: &str) -> Option<KvSeGroup> {
+    let lower = label.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    if lower.contains("se of diff")
+        || lower.contains("std. error of diff")
+        || lower.contains("standard error of diff")
+        || lower.contains("se of mean diff")
+    {
+        return Some(KvSeGroup::Difference);
+    }
+    if lower == "sem"
+        || lower.contains("std. error of mean")
+        || lower.contains("standard error of mean")
+        || lower.contains("se of mean")
+        || lower.contains("sem of ")
+    {
+        return Some(KvSeGroup::Mean);
+    }
+    if lower.contains("se of slope") || lower.contains("std. error of slope") {
+        return Some(KvSeGroup::Slope);
+    }
+    if lower.contains("se of intercept") || lower.contains("std. error of intercept") {
+        return Some(KvSeGroup::Intercept);
+    }
+    if lower == "se" || lower == "std. error" || lower == "standard error" || lower == "se of estimate" {
+        return Some(KvSeGroup::Generic);
+    }
+    None
+}
+
+fn is_effect_size_ci_label(lower: &str) -> bool {
+    lower.contains("cohen")
+        || lower.contains("hedges")
+        || lower.contains("glass")
+        || lower.contains("cliff")
+        || lower.contains("rank-biserial")
+        || lower.contains("eta")
+        || lower.contains("omega")
+        || lower.contains("r²")
+        || lower.contains("r^2")
+}
+
+fn kv_row_matches_group(label: &str, group: KvSeGroup) -> bool {
+    let lower = label.trim().to_ascii_lowercase();
+    if lower.is_empty() || is_excluded_diagnostic_label(&lower) {
+        return false;
+    }
+    match group {
+        KvSeGroup::Difference => {
+            if is_effect_size_ci_label(&lower) {
+                return false;
+            }
+            lower.contains("difference") || lower.contains("discrepancy") || lower.contains("confidence interval") || lower.contains("% ci")
+        }
+        KvSeGroup::Mean => {
+            if is_effect_size_ci_label(&lower) || lower.contains("difference") {
+                return false;
+            }
+            lower == "mean"
+                || lower == "actual mean"
+                || lower == "sample mean"
+                || lower.contains("ci of mean")
+                || lower.contains("confidence interval of mean")
+                || lower.starts_with("lower ") && lower.contains("ci")
+                || lower.starts_with("upper ") && lower.contains("ci")
+        }
+        KvSeGroup::Slope => lower == "slope" || lower.contains("slope") && (lower.contains("ci") || lower.contains("confidence")),
+        KvSeGroup::Intercept => lower == "intercept" || lower.contains("intercept") && (lower.contains("ci") || lower.contains("confidence")),
+        KvSeGroup::Generic => {
+            if is_effect_size_ci_label(&lower) {
+                return false;
+            }
+            lower == "estimate" || lower == "best-fit value" || lower == "value" || lower.contains("confidence interval") || lower.contains("% ci")
+        }
+    }
+}
+
+fn apply_kv_se_pairing(tab: &ResultTab, num_cols: usize, decimals: &mut [Vec<Option<usize>>]) {
+    let se_rows: Vec<(usize, KvSeGroup)> =
+        tab.row_labels.iter().enumerate().filter_map(|(r_idx, lbl)| classify_kv_se_row(lbl).map(|g| (r_idx, g))).collect();
+
+    for &(se_row_idx, group) in &se_rows {
+        let Some(se_row) = tab.rows.get(se_row_idx) else {
+            continue;
+        };
+        for c_idx in 0..num_cols {
+            let Some(ResultCell::Number { value, .. }) = se_row.get(c_idx) else {
+                continue;
+            };
+            let Some(d) = se_decimal_places(*value) else {
+                continue;
+            };
+            if let Some(slot) = decimals.get_mut(se_row_idx).and_then(|r| r.get_mut(c_idx)) {
+                *slot = Some(d);
+            }
+            for (r_idx, lbl) in tab.row_labels.iter().enumerate() {
+                if r_idx == se_row_idx || !kv_row_matches_group(lbl, group) {
+                    continue;
+                }
+                if let Some(slot) = decimals.get_mut(r_idx).and_then(|r| r.get_mut(c_idx))
+                    && slot.is_none()
+                {
+                    *slot = Some(d);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ResultTabKind;
+
+    #[test]
+    fn multi_column_tab_pairs_estimate_se_and_ci_while_skipping_diagnostics() {
+        let tab = ResultTab {
+            id: String::from("params"),
+            title: String::from("Best-fit values"),
+            kind: ResultTabKind::MainSummary,
+            column_headers: vec![
+                String::from("Best-fit value"),
+                String::from("Std. Error"),
+                String::from("95% CI"),
+                String::from("t ratio"),
+                String::from("P value"),
+            ],
+            row_labels: vec![String::from("Slope"), String::from("Intercept")],
+            rows: vec![
+                vec![
+                    ResultCell::Number { value: 1.23456, prefix: None, units: None },
+                    ResultCell::Number { value: 0.0341, prefix: None, units: None },
+                    ResultCell::ConfidenceInterval { lower: CiBound::Finite(1.1672), upper: CiBound::Finite(1.3019) },
+                    ResultCell::Number { value: 36.2041, prefix: None, units: None },
+                    ResultCell::PValue { raw: 0.000_01, formatted: String::from("< 0.0001"), stars: String::new() },
+                ],
+                vec![
+                    ResultCell::Number { value: 42.6789, prefix: None, units: None },
+                    ResultCell::Number { value: 2.34, prefix: None, units: None },
+                    ResultCell::ConfidenceInterval { lower: CiBound::Finite(38.09), upper: CiBound::Finite(47.27) },
+                    ResultCell::Number { value: 18.2388, prefix: None, units: None },
+                    ResultCell::PValue { raw: 0.000_01, formatted: String::from("< 0.0001"), stars: String::new() },
+                ],
+            ],
+            footnotes: Vec::new(),
+        };
+
+        let ctx = ResultTabSeContext::from_tab(&tab);
+        // Row 0: SE = 0.0341 -> 3 decimal places for estimate, SE, and CI; None for t ratio and P value.
+        assert_eq!(ctx.decimals_for_cell(0, 0), Some(3));
+        assert_eq!(ctx.decimals_for_cell(0, 1), Some(3));
+        assert_eq!(ctx.decimals_for_cell(0, 2), Some(3));
+        assert_eq!(ctx.decimals_for_cell(0, 3), None);
+        assert_eq!(ctx.decimals_for_cell(0, 4), None);
+
+        // Row 1: SE = 2.34 -> 1 decimal place for estimate, SE, and CI.
+        assert_eq!(ctx.decimals_for_cell(1, 0), Some(1));
+        assert_eq!(ctx.decimals_for_cell(1, 1), Some(1));
+        assert_eq!(ctx.decimals_for_cell(1, 2), Some(1));
+        assert_eq!(ctx.decimals_for_cell(1, 3), None);
+    }
+
+    #[test]
+    fn kv_tab_pairs_difference_se_and_ci_without_affecting_effect_size_ci() {
+        let tab = ResultTab {
+            id: String::from("summary"),
+            title: String::from("Summary"),
+            kind: ResultTabKind::MainSummary,
+            column_headers: vec![String::from("Value")],
+            row_labels: vec![
+                String::from("Difference between means"),
+                String::from("SE of difference"),
+                String::from("95% confidence interval"),
+                String::from("Cohen's d_s"),
+                String::from("95% CI of Cohen's d_s"),
+                String::from("t"),
+            ],
+            rows: vec![
+                vec![ResultCell::Number { value: 4.5678, prefix: None, units: None }],
+                vec![ResultCell::Number { value: 0.4321, prefix: None, units: None }],
+                vec![ResultCell::ConfidenceInterval { lower: CiBound::Finite(3.691), upper: CiBound::Finite(5.444) }],
+                vec![ResultCell::Number { value: 1.8234, prefix: None, units: None }],
+                vec![ResultCell::ConfidenceInterval { lower: CiBound::Finite(0.912), upper: CiBound::Finite(2.734) }],
+                vec![ResultCell::Number { value: 10.571, prefix: None, units: None }],
+            ],
+            footnotes: Vec::new(),
+        };
+
+        let ctx = ResultTabSeContext::from_tab(&tab);
+        // SE = 0.4321 -> 2 decimal places for difference, SE, and its 95% CI.
+        assert_eq!(ctx.decimals_for_cell(0, 0), Some(2));
+        assert_eq!(ctx.decimals_for_cell(1, 0), Some(2));
+        assert_eq!(ctx.decimals_for_cell(2, 0), Some(2));
+        // Effect size, effect size CI, and t-statistic are not paired with SE of difference.
+        assert_eq!(ctx.decimals_for_cell(3, 0), None);
+        assert_eq!(ctx.decimals_for_cell(4, 0), None);
+        assert_eq!(ctx.decimals_for_cell(5, 0), None);
+    }
+
+    #[test]
+    fn format_ci_bounds_with_se_matches_se_decimals_and_handles_open_unavailable() {
+        let (lo, hi) = format_ci_bounds_with_se(CiBound::Finite(1.1672), CiBound::Finite(1.3019), Some(0.0341));
+        assert_eq!(lo, "1.167");
+        assert_eq!(hi, "1.302");
+
+        let (lo_fb, hi_fb) = format_ci_bounds_with_se(CiBound::Finite(12.3456), CiBound::Finite(18.7654), None);
+        assert_eq!(lo_fb, "12.3");
+        assert_eq!(hi_fb, "18.8");
+
+        let (lo_open, hi_unavail) = format_ci_bounds_with_se(CiBound::Open, CiBound::Unavailable, Some(0.1));
+        assert_eq!(lo_open, "unbounded");
+        assert_eq!(hi_unavail, "Unavailable");
+    }
+}
