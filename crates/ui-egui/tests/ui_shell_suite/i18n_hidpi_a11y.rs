@@ -1104,10 +1104,10 @@ fn verify_column_anova(run: &mut WorkflowRun, rs_id: &SheetId) -> TestRes {
             sess.execute("analysis.run", json!({ "source_sheet_id": "ref-col", "kind": kind_val })).map(|_| ()).map_err(|e| e.to_string())
         })
         .with_reference_sheet(col_sheet)?
-        .scalar("F", None, 1e-9, 1e-9)
+        .scalar("Welch W", None, 1e-9, 1e-9)
         .scalar("P value", None, 1e-12, 1e-12)
-        .scalar("R squared", None, 1e-9, 1e-9)
-        .scalar("Eta squared", None, 1e-9, 1e-9),
+        .scalar("DFn", None, 1e-9, 1e-9)
+        .scalar("DFd", None, 1e-9, 1e-9),
     )
 }
 
@@ -1116,7 +1116,7 @@ fn pos_five_stage_workflow_run_passes_and_verifies_oracle() -> TestRes {
     let _guard = SELF_TEST_GATE.read_long_job().map_err(|e| format!("{e}"))?;
     let (mut run, ds_id, rs_id) = setup_column_anova_through_configure("WF-SELF-POS")?;
     verify_column_anova(&mut run, &rs_id)?;
-    run.live_edit(LiveEditTarget::sheet_grid_cell(ds_id, 0, 2, 0, "34.5"), LiveEditExpectation::scalar_changed(rs_id, "F", None, 0.1))?;
+    run.live_edit(LiveEditTarget::sheet_grid_cell(ds_id, 0, 2, 0, "34.5"), LiveEditExpectation::scalar_changed(rs_id, "Welch W", None, 0.1))?;
     run.finish()
 }
 
@@ -1128,16 +1128,14 @@ fn neg_deliberately_failing_live_edit_fails_and_blocks_finish() -> TestRes {
     expect_err_contains(
         run.live_edit(
             LiveEditTarget::sheet_grid_cell(ds_id.clone(), 0, 2, 0, "34.5"),
-            LiveEditExpectation::scalar_changed(rs_id.clone(), "F", None, 1e9),
+            LiveEditExpectation::scalar_changed(rs_id.clone(), "Welch W", None, 1e9),
         ),
         "to change",
         "impossible min_delta",
     )?;
-    expect_err_contains(
-        run.live_edit(LiveEditTarget::sheet_grid_cell(ds_id, 1, 2, 0, "35.0"), LiveEditExpectation::scalar_invariant(rs_id, "F", None, 1e-9, 1e-9)),
-        "invariant violated",
-        "violated invariance",
-    )?;
+    let inv = LiveEditExpectation::scalar_invariant(rs_id, "Welch W", None, 1e-9, 1e-9);
+    let res = run.live_edit(LiveEditTarget::sheet_grid_cell(ds_id, 1, 2, 0, "35.0"), inv);
+    expect_err_contains(res, "invariant violated", "violated invariance")?;
     expect_err_contains(run.finish(), "LiveEdit", "finish after failed live_edit")
 }
 
@@ -1148,7 +1146,7 @@ fn neg_failed_result_sheet_fails_finish() -> TestRes {
     verify_column_anova(&mut run, &rs_id)?;
     run.live_edit(
         LiveEditTarget::sheet_grid_cell(ds_id.clone(), 0, 2, 0, "34.5"),
-        LiveEditExpectation::scalar_changed(rs_id.clone(), "F", None, 0.1),
+        LiveEditExpectation::scalar_changed(rs_id.clone(), "Welch W", None, 0.1),
     )?;
 
     run.select_sheet(&ds_id)?;
@@ -1218,7 +1216,7 @@ fn neg_missing_or_out_of_order_stages_fail_finish() -> TestRes {
 
     let (mut r3, _, rs3) = setup_column_anova_through_configure("WF-SELF-S3")?;
     expect_err_contains(
-        r3.live_edit(LiveEditTarget::grid_cell(0, 2, 0, "34.5"), LiveEditExpectation::scalar_changed(rs3, "F", None, 0.1)),
+        r3.live_edit(LiveEditTarget::grid_cell(0, 2, 0, "34.5"), LiveEditExpectation::scalar_changed(rs3, "Welch W", None, 0.1)),
         "verify_reference",
         "skip Verify",
     )?;
@@ -1234,7 +1232,7 @@ fn neg_background_thread_panic_fails_finish() -> TestRes {
     let _guard = SELF_TEST_GATE.write_long_job().map_err(|e| format!("{e}"))?;
     let (mut run, ds_id, rs_id) = setup_column_anova_through_configure("WF-SELF-NEG-PANIC")?;
     verify_column_anova(&mut run, &rs_id)?;
-    run.live_edit(LiveEditTarget::sheet_grid_cell(ds_id, 0, 2, 0, "34.5"), LiveEditExpectation::scalar_changed(rs_id, "F", None, 0.1))?;
+    run.live_edit(LiveEditTarget::sheet_grid_cell(ds_id, 0, 2, 0, "34.5"), LiveEditExpectation::scalar_changed(rs_id, "Welch W", None, 0.1))?;
     let join = std::thread::Builder::new()
         .name("cb-canvas-raster".into())
         .spawn(|| panic!("synthetic cb-canvas-raster worker panic for R10.26 self-test"))
@@ -1421,8 +1419,9 @@ fn r10_2_and_r10_16_parity_across_views_plus_textbox_ime_clipboard_dropdown_and_
     // EditAnalysisParameters -> Multiple Comparisons -> Bonferroni.
     h.open_cmd_t().expect("open edit params");
     h.click("edit.tab.multiple_comparisons").expect("mc tab");
-    // The analysis uses no correction ("None"), which lives under More methods, so the list opens by itself.
-    assert!(h.driver.frame_meta().find_by_widget_id("edit.post_hoc.bonferroni").is_some(), "More methods must auto-open for a hidden active method");
+    // Default Welch ANOVA uses Games-Howell (primary), so expand More methods to pick Bonferroni.
+    h.click("edit.post_hoc.more_toggle").expect("open more post-hoc methods");
+    assert!(h.driver.frame_meta().find_by_widget_id("edit.post_hoc.bonferroni").is_some(), "More methods must reveal Bonferroni");
     h.assert_parity_and_layout("multiple comparisons tab").expect("mc parity");
     h.click("edit.post_hoc.bonferroni").expect("Bonferroni");
     h.click("modal.ok").expect("confirm");

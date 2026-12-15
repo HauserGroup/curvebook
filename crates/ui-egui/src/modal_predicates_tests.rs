@@ -308,7 +308,7 @@ fn tost_bounds_and_bootstrap_resample_predicates_disable_commit_buttons() {
                 "col-raw",
                 AnalysisKind::TwoGroupComparison(TwoGroupSpec {
                     method: TwoGroupMethod::UnpairedT,
-                    equivalence: Some(curvebook_doc::EquivalenceSpec { lower: 1.5, upper: 1.5, unit: curvebook_doc::EquivalenceBoundsUnit::Raw }),
+                    equivalence: Some(curvebook_doc::EquivalenceSpec::new(1.5, 1.5, curvebook_doc::EquivalenceBoundsUnit::Raw)),
                     ..Default::default()
                 }),
             )
@@ -354,6 +354,58 @@ fn tost_bounds_and_bootstrap_resample_predicates_disable_commit_buttons() {
         ..Default::default()
     };
     assert!(!evaluate_edit_params_button(&bad_desc_boot_ep, &doc, &SheetId::new("res-bad-desc-boot"), "ok").enabled);
+
+    // Unset TOST bounds (EquivalenceSpec::unset()) must disable OK/Apply (no ±0.5 prefill).
+    let mut unset_spec = curvebook_doc::AnalysisSpec::new(
+        "res-unset-tost",
+        "col-raw",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::UnpairedT, ..Default::default() }),
+    )
+    .unwrap();
+    if let AnalysisKind::TwoGroupComparison(t) = &mut unset_spec.kind {
+        t.equivalence = Some(curvebook_doc::EquivalenceSpec::unset());
+    }
+    let unset_tost_ep = EditAnalysisParametersState { draft: Some(unset_spec), ..Default::default() };
+    assert!(!evaluate_edit_params_button(&unset_tost_ep, &doc, &SheetId::new("res-unset-tost"), "ok").enabled);
+
+    // New RMST analysis requires explicit positive rmst_horizon; saved RMST with None horizon stays enabled.
+    let km_kind = |rmst_horizon: Option<f64>| {
+        AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: Default::default(),
+            mv_time_column: None,
+            mv_status_column: None,
+            mv_group_column: None,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+            ratio_median_ci: false,
+            mv_status_columns: Vec::new(),
+            mv_group_columns: Vec::new(),
+            compute_rmst: true,
+            rmst_horizon,
+        })
+    };
+    let new_rmst_missing_ep = EditAnalysisParametersState {
+        draft: Some(curvebook_doc::AnalysisSpec::new("res-new-rmst", "col-raw", km_kind(None)).unwrap()),
+        ..Default::default()
+    };
+    assert!(!evaluate_edit_params_button(&new_rmst_missing_ep, &doc, &SheetId::new("res-new-rmst"), "ok").enabled);
+
+    let new_rmst_explicit_ep = EditAnalysisParametersState {
+        draft: Some(curvebook_doc::AnalysisSpec::new("res-new-rmst", "col-raw", km_kind(Some(12.0))).unwrap()),
+        ..Default::default()
+    };
+    assert!(evaluate_edit_params_button(&new_rmst_explicit_ep, &doc, &SheetId::new("res-new-rmst"), "ok").enabled);
+
+    let mut doc_with_saved = doc.clone();
+    let saved_spec = curvebook_doc::AnalysisSpec::new("res-saved-rmst", "col-raw", km_kind(None)).unwrap();
+    doc_with_saved.add_result_sheet(curvebook_doc::ResultSheet::new(saved_spec.clone()).unwrap()).unwrap();
+    let saved_rmst_ep = EditAnalysisParametersState { draft: Some(saved_spec), ..Default::default() };
+    assert!(evaluate_edit_params_button(&saved_rmst_ep, &doc_with_saved, &SheetId::new("res-saved-rmst"), "ok").enabled);
 }
 
 #[test]

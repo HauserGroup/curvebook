@@ -82,18 +82,18 @@ pub use analysis::{
     DescriptiveMetricVisibility, DescriptiveSpec, DistributionTailShade, EquivalenceBoundsUnit, EquivalenceSpec, ErrorPropagationMode,
     ExtractColumnRef, ExtractRoleBindings, FactorialAnovaSpec, FactorialComparisonFamilyMode, FitFlagRules, FitMethod, FormulaTerm,
     FractionDenominator, FractionOfTotalSpec, FrequencyBinningRule, FrequencyDistributionSpec, FrequencyOutputMode, GlmDispersionMode, GlmFamily,
-    GlmSpec, GlmWeightSpec, IdentifiabilityMode, ImportedSnapshotSpec, KMeansAlgorithm, KappaWeighting, LeveneCenter, LeveneTestSpec,
-    LinearRegressionSpec, LognormalRowTestMode, LowessPreset, ManovaSpec, MathTransformPreset, MixedModelDfMethod, ModelComparisonMethod,
-    ModelComparisonQuestion, ModelComparisonSpec, ModelFormulaSpec, MonteCarloHitOp, MonteCarloHitRule, MonteCarloSpec, MonteCarloTrackedScalar,
-    MultipleRowTestsSpec, MultiplicityMethod, MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec, NonlinearFitSpec, NormalizeAnchor,
-    OneWayAnovaSpec, OneWayMethod, OutlierHandling, OutlierSpec, PValueFormat, PValueStackMethod, PValueStackSpec, PairedTrimmedEstimand,
-    ParameterRule, ParameterScope, PassingBablokSpec, PcaRetentionRule, PharmacologyTransformPreset, PowerAnalysisSpec, PowerEffectSpec,
-    PowerOneSidedDirection, PowerSolveTarget, PowerTailMode, PowerTestFamily, ProportionCiMethod, QuantileEstimator, RegressionCiMethod,
-    RelationalConstraint, RelationalConstraintOp, RemlZeroVariancePolicy, RepeatedMeasuresDesign, ReplicateFitMode, ResidualCovariance,
-    RmSphericityCorrection, RocCiMethod, RocSpec, RowStatisticsSpec, RowSummaryKind, SUMMARY_CAPABLE_TABLE_KINDS, SUMMARY_MODE_MATRIX,
-    SUMMARY_SUBCOLUMN_MODES, SimpleLogisticSpec, SimulationMode, SimulationNoise, SplineLowessMethod, SplineLowessSpec, SubcolumnAggregation,
-    SumOfSquaresType, SummaryModeMatrixRow, SummaryModeProcedure, SummaryModeRefusalReason, SummaryModeRowCells, SummaryModeSemantics,
-    SummaryModeSupport, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, SurvivalPowerMethod, TheoreticalDistributionFamily,
+    GlmSpec, GlmWeightSpec, IdentifiabilityMode, ImportedSnapshotSpec, IntervalCoverage, KMeansAlgorithm, KappaWeighting, LeveneCenter,
+    LeveneTestSpec, LinearRegressionSpec, LognormalRowTestMode, LowessPreset, ManovaSpec, MathTransformPreset, MixedModelDfMethod,
+    ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec, ModelFormulaSpec, MonteCarloHitOp, MonteCarloHitRule, MonteCarloSpec,
+    MonteCarloTrackedScalar, MultipleRowTestsSpec, MultiplicityErrorRate, MultiplicityMethod, MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec,
+    NonlinearFitSpec, NormalizeAnchor, OneWayAnovaSpec, OneWayMethod, OutlierHandling, OutlierSpec, PValueFormat, PValueStackMethod, PValueStackSpec,
+    PairedTrimmedEstimand, ParameterRule, ParameterScope, PassingBablokSpec, PcaRetentionRule, PharmacologyTransformPreset, PowerAnalysisSpec,
+    PowerEffectSpec, PowerOneSidedDirection, PowerSolveTarget, PowerTailMode, PowerTestFamily, ProportionCiMethod, QuantileEstimator,
+    RegressionCiMethod, RelationalConstraint, RelationalConstraintOp, RemlZeroVariancePolicy, RepeatedMeasuresDesign, ReplicateFitMode,
+    ResidualCovariance, RmSphericityCorrection, RocCiMethod, RocSpec, RowStatisticsSpec, RowSummaryKind, SUMMARY_CAPABLE_TABLE_KINDS,
+    SUMMARY_MODE_MATRIX, SUMMARY_SUBCOLUMN_MODES, SimpleLogisticSpec, SimulationMode, SimulationNoise, SplineLowessMethod, SplineLowessSpec,
+    SubcolumnAggregation, SumOfSquaresType, SummaryModeMatrixRow, SummaryModeProcedure, SummaryModeRefusalReason, SummaryModeRowCells,
+    SummaryModeSemantics, SummaryModeSupport, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, SurvivalPowerMethod, TheoreticalDistributionFamily,
     TheoreticalDistributionSpec, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, TwoProportionsMethod, WeightingScheme, WeightingSource,
     all_analysis_descriptors, default_analysis_kind_id_for_table, descriptor_by_serde_variant, descriptor_by_shorthand, descriptor_by_slug,
     descriptor_by_ui_catalog_id, descriptor_for_id, descriptor_for_kind, parse_column_title_numeric_hook, resolve_analysis_descriptor,
@@ -166,8 +166,9 @@ pub use result::{
     ChecklistItem, ChecklistStatus, CiBound, CurveSamplePoint, ErrorCategory, ErrorCode, FittedCurveOverlay, MAX_BOOTSTRAP_DENSITY_POINTS,
     MAX_RESULT_BOOTSTRAP_DISTRIBUTIONS, ObservationAccounting, ObservationAccountingKind, PairedObservationAccounting, PairwiseComparisonRecord,
     RemediationKind, ResultBootstrapDistribution, ResultCell, ResultCellDetail, ResultProvenance, ResultScalarEntry, ResultSheet, ResultStatus,
-    ResultTab, ResultTabKind, RuntimePValueMethod, analysis_uses_xy_x, analyzed_column_indices, count_excluded_cells_scoped,
-    format_significant_digits, resolve_result_excluded_cell_count,
+    ResultTab, ResultTabKind, ResultTabSeContext, RuntimePValueMethod, analysis_uses_xy_x, analyzed_column_indices, count_excluded_cells_scoped,
+    format_adaptive_p_value, format_ci_bounds_with_se, format_estimate_with_se, format_significant_digits, format_with_decimal_places,
+    resolve_result_excluded_cell_count, se_decimal_places,
 };
 pub use result_builder::{
     KvTabBuilder, SummaryModeViolation, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote,
@@ -488,7 +489,7 @@ mod tests {
         assert!((ConfidenceLevel::new(99.9).unwrap().alpha() - 0.001).abs() < 1e-12);
 
         let mut spec = AnalysisSpec::new("res-1", "data-1", AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap();
-        assert_eq!(spec.effective_title(), "Ordinary one-way ANOVA");
+        assert_eq!(spec.effective_title(), "Welch's ANOVA");
         spec.set_confidence_percent(99.0).unwrap();
         assert_eq!(spec.confidence_level, curvebook_math::ConfidenceLevel::PERCENT_99);
         assert!(matches!(spec.set_confidence_percent(105.0), Err(DocError::InvalidConfidenceLevel { percent }) if percent == 105.0));

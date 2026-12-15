@@ -7,7 +7,7 @@ use curvebook_math::{ConfidenceLevel, SafeClamp, noncentral_t_ci};
 use super::{TostDecision, TostResult};
 use crate::error::StatsError;
 
-pub(super) fn validate_equivalence_spec(eq: EquivalenceSpec, confidence: ConfidenceLevel) -> Result<f64, StatsError> {
+pub(super) fn validate_equivalence_spec(eq: &EquivalenceSpec, confidence: ConfidenceLevel) -> Result<f64, StatsError> {
     if !eq.lower.is_finite() {
         return Err(StatsError::InvalidParameter { name: "equivalence.lower", value: eq.lower });
     }
@@ -36,7 +36,7 @@ pub(super) struct TostContrastInput {
 
 pub(super) fn tost_from_contrast(input: TostContrastInput, eq: EquivalenceSpec, confidence: ConfidenceLevel) -> Result<TostResult, StatsError> {
     let TostContrastInput { method_label, estimate, se, df, std_sd, std_sd_label, ncp_scale } = input;
-    let alpha = validate_equivalence_spec(eq, confidence)?;
+    let alpha = validate_equivalence_spec(&eq, confidence)?;
     if !estimate.is_finite() || !se.is_finite() || se <= 0.0 {
         return Err(StatsError::ZeroVariance { context: method_label });
     }
@@ -99,6 +99,8 @@ pub(super) fn tost_from_contrast(input: TostContrastInput, eq: EquivalenceSpec, 
         TostDecision::Inconclusive
     };
 
+    let bounds_reason = eq.reason.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+
     Ok(TostResult {
         method_label,
         estimate,
@@ -106,6 +108,7 @@ pub(super) fn tost_from_contrast(input: TostContrastInput, eq: EquivalenceSpec, 
         df,
         specified_bounds: (eq.lower, eq.upper),
         bounds_unit: eq.unit,
+        bounds_reason,
         standardizing_sd,
         standardizing_sd_label,
         raw_bounds: (raw_lower, raw_upper),

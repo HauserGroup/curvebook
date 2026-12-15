@@ -893,19 +893,10 @@ fn fa_x2_05_column_presummarized_pooling_and_validation_parity_across_doc_stats_
     approx_eq(p0.sd.unwrap(), 8.0_f64.sqrt(), 1e-12, "sd");
     approx_eq(p0.sem.unwrap(), 2.0, 1e-12, "sem");
 
-    let ow_ord =
-        execute_stats_analysis(&ds_pre, &AnalysisSpec::new("ow-ord", "col-pre", AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap())
-            .unwrap();
-    let ow_welch = execute_stats_analysis(
-        &ds_pre,
-        &AnalysisSpec::new(
-            "ow-welch",
-            "col-pre",
-            AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::BrownForsytheAndWelch, ..Default::default() }),
-        )
-        .unwrap(),
-    )
-    .unwrap();
+    let ord_spec = OneWayAnovaSpec { method: OneWayMethod::OrdinaryAnova, ..Default::default() };
+    let ow_ord = execute_stats_analysis(&ds_pre, &AnalysisSpec::new("ow-ord", "col-pre", AnalysisKind::OneWayAnova(ord_spec)).unwrap()).unwrap();
+    let w_spec = OneWayAnovaSpec { method: OneWayMethod::BrownForsytheAndWelch, ..Default::default() };
+    let ow_welch = execute_stats_analysis(&ds_pre, &AnalysisSpec::new("ow-welch", "col-pre", AnalysisKind::OneWayAnova(w_spec)).unwrap()).unwrap();
     assert_eq!((&ow_ord.status, &ow_welch.status), (&ResultStatus::UpToDate, &ResultStatus::UpToDate));
     let ms_w =
         ((p0.total_n - 1.0) * p0.sd.unwrap().powi(2) + (p1.total_n - 1.0) * p1.sd.unwrap().powi(2) + (p2.total_n - 1.0) * p2.sd.unwrap().powi(2))
@@ -1163,7 +1154,7 @@ fn raw_spec_validates_tost_bayes_factor_and_bootstrap_constraints() {
             "d-raw",
             AnalysisKind::TwoGroupComparison(TwoGroupSpec {
                 method: TwoGroupMethod::UnpairedT,
-                equivalence: Some(curvebook_doc::EquivalenceSpec { lower: 2.0, upper: -2.0, unit: curvebook_doc::EquivalenceBoundsUnit::Raw }),
+                equivalence: Some(curvebook_doc::EquivalenceSpec::new(2.0, -2.0, curvebook_doc::EquivalenceBoundsUnit::Raw)),
                 ..Default::default()
             })
         )
@@ -1252,7 +1243,7 @@ fn analysis_update_params_clears_nullable_tost_bootstrap_and_bayes_factor_option
     // 1. TwoGroupComparison: enable TOST, Bootstrap CI, and Bayes Factor, then clear each via null / false.
     let tg_kind = serde_json::to_value(AnalysisKind::TwoGroupComparison(TwoGroupSpec {
         method: TwoGroupMethod::UnpairedT,
-        equivalence: Some(curvebook_doc::EquivalenceSpec { lower: -2.0, upper: 2.0, unit: curvebook_doc::EquivalenceBoundsUnit::Raw }),
+        equivalence: Some(curvebook_doc::EquivalenceSpec::new(-2.0, 2.0, curvebook_doc::EquivalenceBoundsUnit::Raw)),
         bootstrap_ci: Some(curvebook_doc::BootstrapCiSpec::default()),
         bayes_factor: Some(curvebook_doc::BayesFactorSpec::default()),
         ..Default::default()

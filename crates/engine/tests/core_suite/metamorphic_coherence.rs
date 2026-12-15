@@ -63,6 +63,11 @@ static XFAIL_ENTRIES: &[XfailEntry] = &[
     },
     XfailEntry {
         id: "CB-R28-17-04",
+        case_key: "one_way/welch_anova/scale_y/stress/8e270",
+        reason: "welch_anova variance overflows at 2^900 without max-abs pre-scaling",
+    },
+    XfailEntry {
+        id: "CB-R28-17-04",
         case_key: "one_way/brown_forsythe_and_welch/scale_y/stress/8e270",
         reason: "brown_forsythe_and_welch variance overflows at 2^900 without max-abs pre-scaling",
     },
@@ -165,7 +170,7 @@ fn metamorphic_applicability_table_exhaustively_covers_all_kinds_and_core_enums(
     assert_eq!(verify_applicability_table_exhaustiveness(), Ok(()));
     assert_eq!(AnalysisKindId::ALL.len(), 33);
     assert_eq!(ALL_TWO_GROUP_METHODS.len(), 17);
-    assert_eq!(ALL_ONE_WAY_METHODS.len(), 9);
+    assert_eq!(ALL_ONE_WAY_METHODS.len(), 11);
     assert_eq!(ALL_CONTINGENCY_METHODS.len(), 9);
     assert_eq!(ALL_CORRELATION_METHODS.len(), 3);
     assert!(KEY_NONLINEAR_EQUATIONS.contains(&"polynomial_2"));
@@ -349,7 +354,7 @@ fn metamorphic_one_way_all_8_methods_and_ar1_interior_gap_split() {
         let row = lookup_applicability(AnalysisKindId::OneWayAnova, sub).unwrap();
         let p_key = primary_one_way_p_key(method);
 
-        let base_kind = AnalysisKind::OneWayAnova(OneWayAnovaSpec { method, ..OneWayAnovaSpec::default() });
+        let base_kind = AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(method));
         let base_res = run_spec_on_sheet(base_sheet.clone(), base_kind.clone()).unwrap();
         assert_result_sheet_coherent(&base_res, &format!("one_way/{sub}/base"));
 
@@ -432,10 +437,9 @@ fn metamorphic_one_way_all_8_methods_and_ar1_interior_gap_split() {
     )
     .unwrap();
     let ar1_kind = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-        method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
         mixed_effects_reml: true,
         residual_covariance: ResidualCovariance::Ar1,
-        ..OneWayAnovaSpec::default()
+        ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
     });
     let ar1_base = run_spec_on_sheet(ar1_sheet.clone(), ar1_kind.clone()).unwrap();
     assert_result_sheet_coherent(&ar1_base, "one_way/ar1/base");

@@ -23,7 +23,7 @@ use curvebook_doc::{
     FactorialAnovaSpec, FactorialComparisonFamilyMode, GlmFamily, GlmSpec, LinearRegressionSpec, MultipleVariablesTable, MultiplicityMethod,
     MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec, NestedTable, OneWayAnovaSpec, OneWayMethod, RepeatedMeasuresDesign, ResultCell,
     ResultTabKind, RocCiMethod, RocSpec, SubcolumnMode, SumOfSquaresType, SummarizedPoint, SurvivalAnalysisSpec, SurvivalObservation, SurvivalStatus,
-    TableArchetype, TwoGroupSpec,
+    TableArchetype, TwoGroupMethod, TwoGroupSpec,
 };
 use curvebook_math::DenseMatrix;
 use curvebook_stats::StatsError;
@@ -1901,7 +1901,7 @@ fn oracle_multivariate_correlations_pca_and_clustering() {
 fn oracle_end_to_end_run_analysis_sheets() {
     // 1. Two-group unpaired t-test sheet + documented IncompatibleTable for curve fitting
     let s_col = col_sheet("col-1", &[("Group A", &[23.1, 25.4, 21.8, 24.0, 26.2, 22.7]), ("Group B", &[18.5, 20.1, 17.9, 21.3, 19.2, 18.8, 20.6])]);
-    let res_t = run_kind(&s_col, AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap();
+    let res_t = run_kind(&s_col, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::UnpairedT, ..Default::default() })).unwrap();
     assert_approx_eq(scalar(&res_t, "t"), 5.447_846_144_605_422, 1e-10, 1e-10, "sheet Student t");
     assert_approx_eq(scalar(&res_t, "PValue"), 0.000_201_493_168_147, 1e-10, 1e-10, "sheet Student p");
     assert!(matches!(run_kind(&s_col, AnalysisKind::LinearRegression(LinearRegressionSpec::default())), Err(StatsError::IncompatibleTable { .. })));
@@ -2787,10 +2787,9 @@ fn d1_reml_ar1_and_aic_bic_oracles_balanced_and_unbalanced() {
         let rs = run_kind(
             &sheet,
             AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-                method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
                 mixed_effects_reml: true,
                 residual_covariance: cov,
-                ..OneWayAnovaSpec::default()
+                ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
             }),
         )
         .unwrap();
@@ -3036,25 +3035,25 @@ fn d1_oracle_tost_equivalence_r_4_5_2() {
     let oracles = ref_tost_boot_oracles();
     let a = [10.1, 10.4, 9.9, 10.2, 10.0, 10.3, 9.8, 10.1];
     let b = [9.2, 11.1, 10.4, 9.5, 10.8, 10.0, 11.4, 9.6, 10.2, 10.7];
-    let eq_raw_08 = EquivalenceSpec { lower: -0.8, upper: 0.8, unit: EquivalenceBoundsUnit::Raw };
+    let eq_raw_08 = EquivalenceSpec::new(-0.8, 0.8, EquivalenceBoundsUnit::Raw);
 
-    let w = tost_welch(&a, &b, eq_raw_08, conf_95()).unwrap();
+    let w = tost_welch(&a, &b, eq_raw_08.clone(), conf_95()).unwrap();
     assert_eq!(w.decision, TostDecision::Equivalent);
 
     let s = tost_unpaired_student(&a, &b, eq_raw_08, conf_95()).unwrap();
     assert_eq!(s.decision, TostDecision::Equivalent);
 
-    let eq_std_05 = EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Standardized };
+    let eq_std_05 = EquivalenceSpec::new(-0.5, 0.5, EquivalenceBoundsUnit::Standardized);
     let sd_res = tost_unpaired_student(&a, &b, eq_std_05, conf_95()).unwrap();
     assert_eq!(sd_res.standardizing_sd_label, Some("Pooled SD"));
     assert_eq!(sd_res.decision, TostDecision::Inconclusive);
 
     let p2 = [10.3, 10.2, 10.1, 10.0, 10.2, 10.1, 9.9, 10.3];
-    let eq_raw_04 = EquivalenceSpec { lower: -0.4, upper: 0.4, unit: EquivalenceBoundsUnit::Raw };
+    let eq_raw_04 = EquivalenceSpec::new(-0.4, 0.4, EquivalenceBoundsUnit::Raw);
     let p = tost_paired(&a, &p2, eq_raw_04, conf_95()).unwrap();
     assert_eq!(p.decision, TostDecision::Equivalent);
 
-    let eq_raw_05 = EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Raw };
+    let eq_raw_05 = EquivalenceSpec::new(-0.5, 0.5, EquivalenceBoundsUnit::Raw);
     let o = tost_one_sample(&a, 10.0, eq_raw_05, conf_95()).unwrap();
     assert_eq!(o.decision, TostDecision::Equivalent);
 

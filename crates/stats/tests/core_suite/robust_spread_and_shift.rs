@@ -173,7 +173,7 @@ fn two_group_shift_function_result_sheet_emits_decile_table_and_scalars() {
         bootstrap_ci: Some(BootstrapCiSpec { method: BootstrapCiMethod::Percentile, resamples: 400, seed: 99 }),
         ..TwoGroupSpec::default()
     };
-    let spec = AnalysisSpec::new(SheetId::new("res-sf"), SheetId::new("data-1"), AnalysisKind::TwoGroupComparison(tg)).unwrap();
+    let spec = AnalysisSpec::new(SheetId::new("res-sf"), SheetId::new("data-1"), AnalysisKind::TwoGroupComparison(tg.clone())).unwrap();
     let res = run_two_group_analysis(&ds, &spec, &tg).unwrap();
 
     let tab = res.tabs.iter().find(|t| t.id == "shift-function").expect("shift-function tab");
@@ -279,7 +279,7 @@ fn two_group_bootstrap_and_shift_function_respect_cancellation() {
         bootstrap_ci: Some(BootstrapCiSpec { method: BootstrapCiMethod::Percentile, resamples: 2_000, seed: 7 }),
         ..TwoGroupSpec::default()
     };
-    let spec_sf = AnalysisSpec::new(SheetId::new("res-sf-c"), SheetId::new("data-1"), AnalysisKind::TwoGroupComparison(tg_sf)).unwrap();
+    let spec_sf = AnalysisSpec::new(SheetId::new("res-sf-c"), SheetId::new("data-1"), AnalysisKind::TwoGroupComparison(tg_sf.clone())).unwrap();
     assert!(matches!(run_two_group_analysis_cancellable(&ds, &spec_sf, &tg_sf, Some(&cancel)), Err(CancellableStatsError::Cancelled)));
 
     let tg_boot = TwoGroupSpec {
@@ -287,6 +287,6 @@ fn two_group_bootstrap_and_shift_function_respect_cancellation() {
         bootstrap_ci: Some(BootstrapCiSpec { method: BootstrapCiMethod::Bca, resamples: 2_000, seed: 7 }),
         ..TwoGroupSpec::default()
     };
-    let spec_b = AnalysisSpec::new(SheetId::new("res-b-c"), SheetId::new("data-1"), AnalysisKind::TwoGroupComparison(tg_boot)).unwrap();
+    let spec_b = AnalysisSpec::new(SheetId::new("res-b-c"), SheetId::new("data-1"), AnalysisKind::TwoGroupComparison(tg_boot.clone())).unwrap();
     assert!(matches!(run_two_group_analysis_cancellable(&ds, &spec_b, &tg_boot, Some(&cancel)), Err(CancellableStatsError::Cancelled)));
 }

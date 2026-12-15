@@ -721,7 +721,7 @@ mod plate_map_and_stacked_import {
         ok_cmd(
             &mut session,
             "analysis.run",
-            json!({ "source_sheet_id": "screen-col", "sheet_id": "anova-screen", "kind": "one_way_anova", "selected_data_sets": [0, 1, 2, 3, 4, 5], "multiplicity": "dunnett", "control_column": 5 }),
+            json!({ "source_sheet_id": "screen-col", "sheet_id": "anova-screen", "kind": "ordinary_one_way_anova", "selected_data_sets": [0, 1, 2, 3, 4, 5], "multiplicity": "dunnett", "control_column": 5 }),
         );
         assert_eq!(
             (rs(&session, "norm-screen").status.clone(), rs(&session, "anova-screen").status.clone()),

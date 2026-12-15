@@ -125,8 +125,10 @@ impl EditAnalysisParametersState {
             AnalysisKind::OneWayAnova(spec) => {
                 match spec.method {
                     OneWayMethod::OrdinaryAnova
+                    | OneWayMethod::WelchAnova
                     | OneWayMethod::BrownForsytheAndWelch
                     | OneWayMethod::LognormalOrdinary
+                    | OneWayMethod::LognormalWelch
                     | OneWayMethod::LognormalWelchBf => {
                         self.saved_one_way_param_unpaired = spec.method;
                     }
@@ -169,17 +171,17 @@ impl EditAnalysisParametersState {
                     spec.method,
                     OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } | OneWayMethod::Friedman
                 );
-                self.sync_dunnett_control(spec.multiplicity.method);
+                self.sync_dunnett_control(&spec.multiplicity);
             }
             AnalysisKind::FactorialAnova(spec) => {
                 self.assume_gaussian = true;
                 self.paired_or_matched = spec.repeated_measures != RepeatedMeasuresDesign::None;
-                self.sync_dunnett_control(spec.multiplicity.method);
+                self.sync_dunnett_control(&spec.multiplicity);
             }
             AnalysisKind::Ancova(spec) => {
                 self.assume_gaussian = true;
                 self.paired_or_matched = false;
-                self.sync_dunnett_control(spec.multiplicity.method);
+                self.sync_dunnett_control(&spec.multiplicity);
             }
             AnalysisKind::TwoGroupComparison(spec) => {
                 self.assume_gaussian = two_group_is_gaussian(spec.method);
@@ -204,8 +206,8 @@ impl EditAnalysisParametersState {
         }
     }
 
-    fn sync_dunnett_control(&mut self, method: MultiplicityMethod) {
-        if let MultiplicityMethod::Dunnett { control_column } = method {
+    fn sync_dunnett_control(&mut self, mult: &curvebook_doc::MultiplicitySpec) {
+        if let Some(control_column) = mult.effective_control_column() {
             self.compare_against_control = true;
             self.control_column = control_column;
         } else {

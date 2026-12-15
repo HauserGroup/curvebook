@@ -17,7 +17,7 @@ use crate::error::StatsError;
 
 fn run_mv_tg(mv: MultipleVariablesTable, tg: TwoGroupSpec) -> Result<ResultSheet, StatsError> {
     let sheet = DataSheet::new(SheetId::new("mv-tg"), "MV TwoGroup", TableArchetype::MultipleVariables(mv)).unwrap();
-    let spec = AnalysisSpec::new(SheetId::new("res-tg"), sheet.id.clone(), AnalysisKind::TwoGroupComparison(tg)).unwrap();
+    let spec = AnalysisSpec::new(SheetId::new("res-tg"), sheet.id.clone(), AnalysisKind::TwoGroupComparison(tg.clone())).unwrap();
     run_two_group_analysis(&sheet, &spec, &tg)
 }
 

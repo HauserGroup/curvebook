@@ -40,7 +40,10 @@ pub(in crate::anova) fn extract_one_way_inputs(
     if let TableArchetype::Column(col_tab) = &sheet.archetype
         && col_tab.subcolumn_mode.supports_parametric_moments()
     {
-        if matches!(method, OneWayMethod::LognormalOrdinary | OneWayMethod::LognormalWelchBf | OneWayMethod::TrimmedMeansAnova) {
+        if matches!(
+            method,
+            OneWayMethod::LognormalOrdinary | OneWayMethod::LognormalWelch | OneWayMethod::LognormalWelchBf | OneWayMethod::TrimmedMeansAnova
+        ) {
             return Err(StatsError::RequiresRawReplicates);
         }
         let indices = try_resolve_selected_indices(selected, col_tab.data_sets.len())?;
@@ -94,7 +97,7 @@ pub(in crate::anova) fn extract_one_way_inputs(
     let excluded_total: usize = cols.iter().map(|c| c.excluded_count).sum();
     let ignored_non_numeric: Vec<(String, usize)> =
         cols.iter().filter(|c| c.non_numeric_count > 0).map(|c| (c.label.clone(), c.non_numeric_count)).collect();
-    let is_lognormal = matches!(method, OneWayMethod::LognormalOrdinary | OneWayMethod::LognormalWelchBf);
+    let is_lognormal = matches!(method, OneWayMethod::LognormalOrdinary | OneWayMethod::LognormalWelch | OneWayMethod::LognormalWelchBf);
     let raw_slices: Vec<Vec<f64>> = if is_lognormal {
         let mut out_logs = Vec::with_capacity(cols.len());
         for c in &cols {
@@ -155,11 +158,20 @@ pub(in crate::anova) fn augment_pairwise_tabs_with_lognormal_ratios(out: &mut Re
         }
         tab.column_headers[0] = String::from("Log Mean Diff.");
         let ci_col = tab.column_headers.iter().position(|h| h.contains("CI of Diff."));
+        let cov_prefix = ci_col.and_then(|idx| tab.column_headers.get(idx)).map_or("", |h| {
+            if h.contains("Simultaneous") {
+                "Simultaneous "
+            } else if h.contains("Marginal") {
+                "Marginal "
+            } else {
+                ""
+            }
+        });
         if let Some(ci_idx) = ci_col {
-            tab.column_headers[ci_idx] = format!("{pct}% CI of Log Diff.");
+            tab.column_headers[ci_idx] = format!("{pct}% {cov_prefix}CI of Log Diff.");
         }
         tab.column_headers.push(String::from("Geometric Mean Ratio (A / B)"));
-        tab.column_headers.push(format!("{pct}% CI of Ratio"));
+        tab.column_headers.push(format!("{pct}% {cov_prefix}CI of Ratio"));
         for row in &mut tab.rows {
             let ratio_cell = match row.first() {
                 Some(ResultCell::Number { value: diff, .. }) if diff.is_finite() => {

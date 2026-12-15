@@ -63,8 +63,13 @@ fn render_design_controls_left(
         tr(rc.locale, "stat_params.section.datasets"),
         "Select which data columns (groups) are included in this statistical test.",
     );
-    let is_lognormal =
-        matches!(rc.anova.method, OneWayMethod::LognormalOrdinary | OneWayMethod::LognormalWelchBf | OneWayMethod::LognormalRepeatedMeasures { .. });
+    let is_lognormal = matches!(
+        rc.anova.method,
+        OneWayMethod::LognormalOrdinary
+            | OneWayMethod::LognormalWelch
+            | OneWayMethod::LognormalWelchBf
+            | OneWayMethod::LognormalRepeatedMeasures { .. }
+    );
     let src_id = rc.ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
     let lognormal_en = r2_one_way_lognormal_allowed(rc.ep.assume_gaussian, rc.doc, src_id);
 
@@ -95,8 +100,10 @@ fn render_design_controls_left(
             DesignToggle::DialogClick(wid) => intents.push(UiIntent::DialogWidgetClick { widget_id: String::from(wid) }),
             DesignToggle::Lognormal => {
                 let next_method = match (rc.anova.method, !is_lognormal) {
-                    (OneWayMethod::BrownForsytheAndWelch | OneWayMethod::LognormalWelchBf, true) => "lognormal_welch",
-                    (OneWayMethod::BrownForsytheAndWelch | OneWayMethod::LognormalWelchBf, false) => "welch",
+                    (OneWayMethod::WelchAnova | OneWayMethod::LognormalWelch, true) => "lognormal_welch",
+                    (OneWayMethod::WelchAnova | OneWayMethod::LognormalWelch, false) => "welch",
+                    (OneWayMethod::BrownForsytheAndWelch | OneWayMethod::LognormalWelchBf, true) => "lognormal_welch_bf",
+                    (OneWayMethod::BrownForsytheAndWelch | OneWayMethod::LognormalWelchBf, false) => "brown_forsythe",
                     (OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. }, true) => "lognormal_rm",
                     (OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. }, false) => "rm",
                     (_, true) => "lognormal_ordinary",
@@ -120,7 +127,10 @@ fn render_design_controls_left(
             "edit.anova.welch",
             "Welch",
             if is_lognormal { "lognormal_welch" } else { "welch" },
-            matches!(rc.anova.method, OneWayMethod::BrownForsytheAndWelch | OneWayMethod::LognormalWelchBf),
+            matches!(
+                rc.anova.method,
+                OneWayMethod::WelchAnova | OneWayMethod::LognormalWelch | OneWayMethod::BrownForsytheAndWelch | OneWayMethod::LognormalWelchBf
+            ),
         ),
         SegmentItem::new(
             "edit.anova.rm",
@@ -135,6 +145,16 @@ fn render_design_controls_left(
     ]) {
         intents.push(UiIntent::StatParams(StatParamsIntent::SetOneWayMethod { method: String::from(slug) }));
     }
+
+    form.ui.add_space(4.0);
+    egui::CollapsingHeader::new(tr(rc.locale, "welch_default.why_title")).id_salt("anova_why_welch_default").default_open(false).show(
+        form.ui,
+        |ui| {
+            ui.label(tr(rc.locale, "welch_default.why_body"));
+            ui.add_space(2.0);
+            ui.label(tr(rc.locale, "welch_default.fold_change_hint"));
+        },
+    );
 
     form.ui.add_space(8.0);
     form.section_title_with_tooltip(

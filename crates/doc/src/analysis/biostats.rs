@@ -413,7 +413,7 @@ pub enum EquivalenceBoundsUnit {
 /// Tests $H_{01}: \Delta \le \text{lower}$ and $H_{02}: \Delta \ge \text{upper}$ at one-sided level
 /// $\alpha = 1 - \text{confidence\_level}$, equivalent to checking whether the $(1 - 2\alpha)$
 /// confidence interval lies strictly within $(\text{lower}, \text{upper})$.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EquivalenceSpec {
     /// Lower equivalence bound ($\Delta_L < \Delta_U$).
     pub lower: f64,
@@ -422,11 +422,23 @@ pub struct EquivalenceSpec {
     /// Whether `lower` and `upper` are in raw data units or standardized SD units.
     #[serde(default)]
     pub unit: EquivalenceBoundsUnit,
+    /// Optional user-supplied rationale explaining why these equivalence bounds were chosen (`SP3.5`, `SPD9`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
-impl Default for EquivalenceSpec {
-    fn default() -> Self {
-        Self { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Raw }
+impl EquivalenceSpec {
+    /// Construct an equivalence specification with explicit user-chosen bounds and unit (`SP3.5`).
+    #[must_use]
+    pub const fn new(lower: f64, upper: f64, unit: EquivalenceBoundsUnit) -> Self {
+        Self { lower, upper, unit, reason: None }
+    }
+
+    /// Construct an unset UI draft placeholder (`NaN` bounds) so enabling TOST never prefills
+    /// stock bounds (`SP3.5`, `SPD9`). Rejected by validation until the user enters finite `lower < upper`.
+    #[must_use]
+    pub const fn unset() -> Self {
+        Self { lower: f64::NAN, upper: f64::NAN, unit: EquivalenceBoundsUnit::Raw, reason: None }
     }
 }
 
@@ -471,7 +483,7 @@ pub enum AlternativeHypothesis {
 /// Confidence intervals for mean differences, Hodges–Lehmann shifts, geometric mean ratios, and
 /// noncentral-*t* standardized effect sizes (`d`, `g`, Glass's `Delta`) are evaluated at the parent
 /// [`AnalysisSpec::confidence_level`].
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TwoGroupSpec {
     /// Parametric or nonparametric test kernel.
     pub method: TwoGroupMethod,
@@ -526,7 +538,7 @@ pub struct TwoGroupSpec {
 impl Default for TwoGroupSpec {
     fn default() -> Self {
         Self {
-            method: TwoGroupMethod::UnpairedT,
+            method: TwoGroupMethod::WelchT,
             two_tailed: true,
             alternative: None,
             compute_effect_sizes: true,
@@ -633,7 +645,7 @@ pub struct MultipleRowTestsSpec {
     #[serde(default = "default_true")]
     pub assume_equal_sd: bool,
     /// Multiplicity or FDR procedure applied across the family of tested rows (commonly `BenjaminiHochbergFdr`, `TwoStageBkyFdr`, or `HolmSidak` for Volcano plots).
-    #[serde(default)]
+    #[serde(default = "MultiplicitySpec::fdr_default")]
     pub multiplicity: MultiplicitySpec,
     /// Optional lognormal or ratio-paired log-space transformation mode (defaults to `LognormalRowTestMode::None`).
     #[serde(default, skip_serializing_if = "LognormalRowTestMode::is_none")]
@@ -646,7 +658,7 @@ impl Default for MultipleRowTestsSpec {
             paired: false,
             nonparametric: false,
             assume_equal_sd: true,
-            multiplicity: MultiplicitySpec::default(),
+            multiplicity: MultiplicitySpec::fdr_default(),
             lognormal_mode: LognormalRowTestMode::None,
         }
     }

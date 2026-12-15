@@ -151,7 +151,8 @@ pub fn resolve_one_way_anova_banner(app: &UiApp) -> String {
     if let Some(AnalysisKind::OneWayAnova(a)) = ep.draft.as_ref().map(|d| &d.kind) {
         let post_hoc = post_hoc_banner_name(locale, a.multiplicity.method);
         let omnibus = match a.method {
-            OneWayMethod::OrdinaryAnova => "Ordinary one-way ANOVA",
+            OneWayMethod::OrdinaryAnova => "Ordinary one-way ANOVA (equal variances)",
+            OneWayMethod::WelchAnova => "Welch's ANOVA",
             OneWayMethod::BrownForsytheAndWelch => "Brown\u{2013}Forsythe and Welch ANOVA",
             OneWayMethod::RepeatedMeasures { .. } if reml_active => match (a.residual_covariance, a.df_method) {
                 (ResidualCovariance::Ar1, MixedModelDfMethod::KenwardRoger) => "Mixed-effects REML (AR(1), Kenward\u{2013}Roger)",
@@ -163,7 +164,8 @@ pub fn resolve_one_way_anova_banner(app: &UiApp) -> String {
             OneWayMethod::RepeatedMeasures { geisser_greenhouse: false } => "Repeated-measures one-way ANOVA (Sphericity assumed)",
             OneWayMethod::KruskalWallis => "Kruskal\u{2013}Wallis test",
             OneWayMethod::Friedman => "Friedman test",
-            OneWayMethod::LognormalOrdinary => "Lognormal ordinary one-way ANOVA",
+            OneWayMethod::LognormalOrdinary => "Lognormal ordinary one-way ANOVA (equal variances)",
+            OneWayMethod::LognormalWelch => "Lognormal Welch's ANOVA",
             OneWayMethod::LognormalWelchBf => "Lognormal Brown\u{2013}Forsythe and Welch ANOVA",
             OneWayMethod::LognormalRepeatedMeasures { .. } if reml_active => match (a.residual_covariance, a.df_method) {
                 (ResidualCovariance::Ar1, MixedModelDfMethod::KenwardRoger) => "Lognormal mixed-effects REML (AR(1), Kenward\u{2013}Roger)",
@@ -506,6 +508,7 @@ fn render_method_reference_card(form: &mut FormCtx<'_>, locale: &str, state: &mu
         });
         let summary = match anova.method {
             OneWayMethod::OrdinaryAnova => "Ordinary ANOVA partitions total SS = SS_between + SS_within under Gaussian equal-variance assumptions.",
+            OneWayMethod::WelchAnova => "Welch's ANOVA compares independent group means without assuming equal variances (Welch, 1951; Delacre et al., 2019).",
             OneWayMethod::BrownForsytheAndWelch => "Welch / Brown\u{2013}Forsythe ANOVA adjusts denominator df for unequal group variances without pooling SD.",
             OneWayMethod::RepeatedMeasures { .. } => {
                 "Repeated-Measures ANOVA removes between-subject variability; Greenhouse\u{2013}Geisser corrects for sphericity violations, or REML fits incomplete blocks."
@@ -513,6 +516,7 @@ fn render_method_reference_card(form: &mut FormCtx<'_>, locale: &str, state: &mu
             OneWayMethod::KruskalWallis => "Kruskal\u{2013}Wallis compares rank sums across independent columns; pair with Dunn's test + Bonferroni/\u{0160}\u{00ed}d\u{00e1}k multiplicity.",
             OneWayMethod::Friedman => "Friedman's test ranks observations within matched subject rows across >= 2 treatments.",
             OneWayMethod::LognormalOrdinary => "Lognormal ordinary ANOVA analyzes natural-log-transformed positive data and back-transforms geometric mean ratios.",
+            OneWayMethod::LognormalWelch => "Lognormal Welch's ANOVA compares natural-log-transformed positive groups without assuming equal log-scale variances and back-transforms geometric mean ratios.",
             OneWayMethod::LognormalWelchBf => "Lognormal Welch / Brown\u{2013}Forsythe ANOVA compares natural-log-transformed positive groups without assuming equal log-scale variances.",
             OneWayMethod::LognormalRepeatedMeasures { .. } => {
                 "Lognormal repeated-measures ANOVA analyzes natural-log-transformed positive matched subjects and back-transforms geometric mean ratios."

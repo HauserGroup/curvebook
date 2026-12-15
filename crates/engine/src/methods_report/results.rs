@@ -2,7 +2,7 @@
 
 use curvebook_doc::{
     AnalysisKind, ChecklistItem, ChecklistStatus, CiBound, DataSheet, PValueFormat, ProjectDocument, ResultCell, ResultSheet, ResultTab,
-    ResultTabKind, SurvivalAnalysisSpec,
+    ResultTabKind, ResultTabSeContext, SurvivalAnalysisSpec, format_with_decimal_places,
 };
 
 use super::{ReportBlock, TableBlock, TextRun, bold, bullet_kv, code, column_title_at, effective_report_alpha, format_stat_value, math_pm, plain};
@@ -122,6 +122,7 @@ fn render_result_tab_block(
     }
 
     let shown = tab.rows.len().min(max_rows);
+    let se_ctx = ResultTabSeContext::from_tab(tab);
     let mut rows = Vec::with_capacity(shown);
     let mut max_row_len = 0_usize;
     for (idx, row) in tab.rows.iter().take(shown).enumerate() {
@@ -133,7 +134,8 @@ fn render_result_tab_block(
             let cell = row.get(c_idx).unwrap_or(&ResultCell::Empty);
             let header = tab.column_headers.get(c_idx).map_or("", String::as_str);
             let cell_alpha = cell_p_alpha(tab, header, &label, default_alpha, mult_threshold, is_p_stack);
-            cells.push(format_result_cell(cell, p_format, cell_alpha));
+            let se_decimals = se_ctx.decimals_for_cell(idx, c_idx);
+            cells.push(format_result_cell(cell, p_format, cell_alpha, se_decimals));
         }
         rows.push(cells);
     }
@@ -155,13 +157,17 @@ fn render_result_tab_block(
     Some(ReportBlock::Table(TableBlock { caption: vec![plain(&tab.title)], headers, rows, footnotes }))
 }
 
-fn format_result_cell(cell: &ResultCell, p_format: PValueFormat, alpha: f64) -> Vec<TextRun> {
+fn format_result_cell(cell: &ResultCell, p_format: PValueFormat, alpha: f64, se_decimals: Option<usize>) -> Vec<TextRun> {
+    let fmt_num = |v: f64| match se_decimals {
+        Some(d) if v.is_finite() => format_with_decimal_places(v, d),
+        _ => format_stat_value(v),
+    };
     match cell {
         ResultCell::Empty => vec![plain("-")],
         ResultCell::Number { value, prefix, units } => {
             let pre = prefix.as_deref().unwrap_or("");
             let suf = units.as_deref().map_or_else(String::new, |u| format!(" {u}"));
-            vec![plain(format!("{pre}{}{suf}", format_stat_value(*value)))]
+            vec![plain(format!("{pre}{}{suf}", fmt_num(*value)))]
         }
         ResultCell::Integer(n) => vec![plain(n.to_string())],
         ResultCell::ConfidenceInterval { lower, upper } => {
@@ -169,12 +175,12 @@ fn format_result_cell(cell: &ResultCell, p_format: PValueFormat, alpha: f64) -> 
                 return vec![plain("Unavailable")];
             }
             let lo = match lower {
-                CiBound::Finite(v) => plain(format_stat_value(*v)),
+                CiBound::Finite(v) => plain(fmt_num(*v)),
                 CiBound::Open => math_pm("-inf", "-\\infty"),
                 CiBound::Unavailable => plain("Unavailable"),
             };
             let hi = match upper {
-                CiBound::Finite(v) => plain(format_stat_value(*v)),
+                CiBound::Finite(v) => plain(fmt_num(*v)),
                 CiBound::Open => math_pm("+inf", "+\\infty"),
                 CiBound::Unavailable => plain("Unavailable"),
             };

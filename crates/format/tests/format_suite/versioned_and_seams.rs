@@ -1156,7 +1156,7 @@ fn schema_v10_wave2_options_roundtrip_and_v9_strict_streaming_validation() {
     // 1. Round-trip v10 TwoGroupSpec (equivalence, bootstrap_ci, bayes_factor) and DescriptiveSpec (bootstrap_ci).
     let mut doc = sample_column_project("V10 Wave2 Roundtrip");
     let src_id = doc.data_sheets[0].id.as_str().to_owned();
-    let expected_eq = EquivalenceSpec { lower: -1.25, upper: 1.75, unit: EquivalenceBoundsUnit::Standardized };
+    let expected_eq = EquivalenceSpec { lower: -1.25, upper: 1.75, unit: EquivalenceBoundsUnit::Standardized, reason: None };
     let expected_boot = BootstrapCiSpec { method: BootstrapCiMethod::Percentile, resamples: 2_500, seed: 98_765 };
     let expected_bf = BayesFactorSpec { prior_scale_r: 1.0 };
     let tg_spec = AnalysisSpec::new(
@@ -1164,7 +1164,7 @@ fn schema_v10_wave2_options_roundtrip_and_v9_strict_streaming_validation() {
         src_id.as_str(),
         AnalysisKind::TwoGroupComparison(TwoGroupSpec {
             method: TwoGroupMethod::UnpairedT,
-            equivalence: Some(expected_eq),
+            equivalence: Some(expected_eq.clone()),
             bootstrap_ci: Some(expected_boot),
             bayes_factor: Some(expected_bf),
             ..Default::default()

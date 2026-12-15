@@ -109,6 +109,130 @@ impl MultiplicityMethod {
     pub const fn is_fdr(self) -> bool {
         matches!(self, Self::BenjaminiHochbergFdr | Self::BenjaminiYekutieliFdr | Self::TwoStageBkyFdr)
     }
+
+    /// Returns `true` when this procedure applies no multiplicity adjustment to *P* values
+    /// (`None` or uncorrected Fisher's LSD).
+    #[must_use]
+    pub const fn is_unadjusted(self) -> bool {
+        matches!(self, Self::None | Self::FisherLsd)
+    }
+
+    /// Interval coverage semantics for confidence intervals constructed by this procedure (`SP8.6`).
+    #[must_use]
+    pub const fn interval_coverage(self) -> IntervalCoverage {
+        match self {
+            Self::TukeyHsd
+            | Self::Dunnett { .. }
+            | Self::GamesHowell
+            | Self::DunnettT3
+            | Self::TamhaneT2
+            | Self::Bonferroni
+            | Self::Sidak
+            | Self::Scheffe => IntervalCoverage::Simultaneous,
+            Self::None | Self::FisherLsd => IntervalCoverage::Marginal,
+            Self::HolmBonferroni
+            | Self::HolmSidak
+            | Self::Hochberg
+            | Self::Hommel
+            | Self::BenjaminiHochbergFdr
+            | Self::BenjaminiYekutieliFdr
+            | Self::TwoStageBkyFdr
+            | Self::Duncan
+            | Self::NewmanKeuls
+            | Self::DunnRankSum
+            | Self::LinearTrend => IntervalCoverage::Omitted,
+        }
+    }
+
+    /// Error rate controlled by this procedure (`SP8.6`).
+    #[must_use]
+    pub const fn error_rate(self) -> MultiplicityErrorRate {
+        match self {
+            Self::None | Self::FisherLsd => MultiplicityErrorRate::None,
+            Self::BenjaminiHochbergFdr | Self::BenjaminiYekutieliFdr | Self::TwoStageBkyFdr => MultiplicityErrorRate::Fdr,
+            Self::Duncan | Self::NewmanKeuls => MultiplicityErrorRate::StepwiseRange,
+            Self::LinearTrend => MultiplicityErrorRate::SingleContrast,
+            Self::TukeyHsd
+            | Self::Dunnett { .. }
+            | Self::Sidak
+            | Self::Bonferroni
+            | Self::HolmSidak
+            | Self::HolmBonferroni
+            | Self::Hochberg
+            | Self::Hommel
+            | Self::DunnettT3
+            | Self::GamesHowell
+            | Self::TamhaneT2
+            | Self::DunnRankSum
+            | Self::Scheffe => MultiplicityErrorRate::Fwer,
+        }
+    }
+
+    /// Plain-language procedure name for result-tab metadata and reports.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::None => "None (unadjusted)",
+            Self::TukeyHsd => "Tukey-Kramer",
+            Self::Dunnett { .. } => "Dunnett",
+            Self::Sidak => "Sidak",
+            Self::Bonferroni => "Bonferroni",
+            Self::HolmSidak => "Holm-Sidak",
+            Self::HolmBonferroni => "Holm-Bonferroni",
+            Self::Hochberg => "Hochberg",
+            Self::Hommel => "Hommel",
+            Self::Duncan => "Duncan",
+            Self::DunnettT3 => "Dunnett's T3",
+            Self::GamesHowell => "Games-Howell",
+            Self::TamhaneT2 => "Tamhane's T2",
+            Self::DunnRankSum => "Dunn",
+            Self::LinearTrend => "Linear trend",
+            Self::BenjaminiHochbergFdr => "Benjamini-Hochberg",
+            Self::BenjaminiYekutieliFdr => "Benjamini-Yekutieli",
+            Self::TwoStageBkyFdr => "Two-stage BKY",
+            Self::NewmanKeuls => "Newman-Keuls",
+            Self::FisherLsd => "Fisher's LSD (unadjusted)",
+            Self::Scheffe => "Scheffe",
+        }
+    }
+
+    /// Plain-language error-rate label for result-tab metadata (`SP8.6`).
+    #[must_use]
+    pub const fn error_rate_label(self) -> &'static str {
+        match self.error_rate() {
+            MultiplicityErrorRate::None => "none (unadjusted)",
+            MultiplicityErrorRate::Fwer => "FWER (family-wise error rate)",
+            MultiplicityErrorRate::Fdr => "FDR (false discovery rate)",
+            MultiplicityErrorRate::StepwiseRange => "stepwise range (does not strongly control FWER)",
+            MultiplicityErrorRate::SingleContrast => "single planned contrast (no multiplicity)",
+        }
+    }
+}
+
+/// Confidence-interval coverage semantics for multiple-comparison results (`SP8.6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IntervalCoverage {
+    /// Family-wide simultaneous `(1 - alpha)` coverage across all contrasts in the family.
+    Simultaneous,
+    /// Single-contrast marginal `(1 - alpha)` coverage (unadjusted for multiplicity).
+    Marginal,
+    /// Simultaneous intervals are omitted (e.g. step-down/step-up *P*-value or FDR procedures).
+    Omitted,
+}
+
+/// Error rate controlled by a multiplicity procedure (`SP8.6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MultiplicityErrorRate {
+    /// No multiplicity control (per-comparison error rate `alpha`).
+    None,
+    /// Family-wise error rate (`FWER <= alpha`).
+    Fwer,
+    /// False discovery rate (`FDR <= Q`).
+    Fdr,
+    /// Stepwise range test that does not strongly control FWER for `k > 3`.
+    StepwiseRange,
+    /// Single planned contrast (no family adjustment required).
+    SingleContrast,
 }
 
 /// Multiple-comparisons configuration shared across ANOVA, nonparametrics, and survival curves.
@@ -151,6 +275,36 @@ impl Default for MultiplicitySpec {
 }
 
 impl MultiplicitySpec {
+    /// Unadjusted multiplicity specification (`MultiplicityMethod::None`).
+    #[must_use]
+    pub const fn unadjusted() -> Self {
+        Self { method: MultiplicityMethod::None, threshold: 0.05, report_confidence_intervals: true, control_column: None, selected_pairs: None }
+    }
+
+    /// Default FDR specification (`BenjaminiHochbergFdr` at `Q = 0.05`) for screening and row-wise tests (`SP8.4`).
+    #[must_use]
+    pub const fn fdr_default() -> Self {
+        Self {
+            method: MultiplicityMethod::BenjaminiHochbergFdr,
+            threshold: 0.05,
+            report_confidence_intervals: true,
+            control_column: None,
+            selected_pairs: None,
+        }
+    }
+
+    /// Plain-language description of the comparison family defined by this specification (`SP8.6`).
+    #[must_use]
+    pub const fn family_description(&self) -> &'static str {
+        if self.effective_control_column().is_some() {
+            "treatment vs. control"
+        } else if self.selected_pairs.is_some() {
+            "selected planned pairs"
+        } else {
+            "all pairwise comparisons"
+        }
+    }
+
     /// Return `true` when `method` supports restricting pairwise comparisons to a many-to-one
     /// control-versus-all family (`k - 1` comparisons against a designated control group).
     #[must_use]

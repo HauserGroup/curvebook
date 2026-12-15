@@ -453,11 +453,12 @@ impl SummaryModeProcedure {
             return None;
         }
         Some(match method {
-            OneWayMethod::OrdinaryAnova | OneWayMethod::BrownForsytheAndWelch => Self::OneWayAnovaParametricSummary,
+            OneWayMethod::OrdinaryAnova | OneWayMethod::WelchAnova | OneWayMethod::BrownForsytheAndWelch => Self::OneWayAnovaParametricSummary,
             OneWayMethod::RepeatedMeasures { .. }
             | OneWayMethod::KruskalWallis
             | OneWayMethod::Friedman
             | OneWayMethod::LognormalOrdinary
+            | OneWayMethod::LognormalWelch
             | OneWayMethod::LognormalWelchBf
             | OneWayMethod::LognormalRepeatedMeasures { .. }
             | OneWayMethod::TrimmedMeansAnova => Self::OneWayAnovaRawOnly,

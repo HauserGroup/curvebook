@@ -331,3 +331,36 @@ fn one_way_anova_modal_settled_meta_and_accesskit_parity() -> TestRes {
     assert_entry_contract(&driver, "edit.diag.tabs_preview", "label", true, None);
     Ok(())
 }
+
+#[test]
+fn two_group_tost_toggle_has_no_prefill_disables_ok_and_exposes_reason_field() -> TestRes {
+    let mut driver = make_doc_driver(make_parity_doc(), 1280.0, 800.0);
+    let res_id = SheetId::new("res-tg-tost-noprefill");
+    let spec =
+        AnalysisSpec::new(res_id.clone(), SheetId::new("ds-col"), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).expect("two-group spec");
+    {
+        let app = &mut driver.state_mut().app;
+        app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: res_id.clone() };
+        app.canvas_dialogs.edit_params = EditAnalysisParametersState {
+            draft: Some(spec),
+            active_tab: String::from("experimental_design"),
+            assume_gaussian: true,
+            paired_or_matched: false,
+            pending_create: true,
+            ..Default::default()
+        };
+    }
+    driver.run_settled();
+
+    // Enabling TOST equivalence must NOT prefill -0.5 / +0.5; bounds start empty, reason field appears, and OK is disabled.
+    driver.click_widget_id("edit.tg.tost_enable")?;
+    driver.run_settled();
+
+    let lo_entry = driver.frame_meta().find_by_widget_id("edit.tg.tost_lower").expect("tost lower textbox");
+    let hi_entry = driver.frame_meta().find_by_widget_id("edit.tg.tost_upper").expect("tost upper textbox");
+    assert_eq!(lo_entry.value, Some(serde_json::json!("")), "TOST lower bound must start empty (no -0.5 prefill)");
+    assert_eq!(hi_entry.value, Some(serde_json::json!("")), "TOST upper bound must start empty (no +0.5 prefill)");
+    assert_entry_contract(&driver, "edit.tg.tost_reason", "textbox", true, None);
+    assert_entry_contract(&driver, "modal.ok", "button", false, Some(ActionRank::Primary));
+    Ok(())
+}

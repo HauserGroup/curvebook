@@ -110,9 +110,13 @@ impl EditAnalysisParametersState {
             AnalysisKind::OneWayAnova(a) => {
                 let was_lognormal = matches!(
                     a.method,
-                    OneWayMethod::LognormalOrdinary | OneWayMethod::LognormalWelchBf | OneWayMethod::LognormalRepeatedMeasures { .. }
+                    OneWayMethod::LognormalOrdinary
+                        | OneWayMethod::LognormalWelch
+                        | OneWayMethod::LognormalWelchBf
+                        | OneWayMethod::LognormalRepeatedMeasures { .. }
                 );
                 let was_linear_rm = matches!(a.method, OneWayMethod::RepeatedMeasures { .. });
+                let prev_method = a.method;
                 a.method = match (this.assume_gaussian, matched) {
                     (true, true) => {
                         if was_lognormal {
@@ -123,14 +127,34 @@ impl EditAnalysisParametersState {
                     }
                     (true, false) => match (this.saved_one_way_param_unpaired, was_lognormal, was_linear_rm) {
                         (OneWayMethod::OrdinaryAnova, true, _) => OneWayMethod::LognormalOrdinary,
+                        (OneWayMethod::WelchAnova, true, _) => OneWayMethod::LognormalWelch,
                         (OneWayMethod::BrownForsytheAndWelch, true, _) => OneWayMethod::LognormalWelchBf,
                         (OneWayMethod::LognormalOrdinary, false, true) => OneWayMethod::OrdinaryAnova,
+                        (OneWayMethod::LognormalWelch, false, true) => OneWayMethod::WelchAnova,
                         (OneWayMethod::LognormalWelchBf, false, true) => OneWayMethod::BrownForsytheAndWelch,
                         (saved, _, _) => saved,
                     },
                     (false, true) => OneWayMethod::Friedman,
                     (false, false) => OneWayMethod::KruskalWallis,
                 };
+                if prev_method.uses_welch_unequal_variances() != a.method.uses_welch_unequal_variances() {
+                    if let Some(ctrl) = a.multiplicity.effective_control_column() {
+                        if a.multiplicity.method == prev_method.default_vs_control_multiplicity(ctrl).method {
+                            let prev_threshold = a.multiplicity.threshold;
+                            let prev_ci = a.multiplicity.report_confidence_intervals;
+                            a.multiplicity = a.method.default_vs_control_multiplicity(ctrl);
+                            a.multiplicity.threshold = prev_threshold;
+                            a.multiplicity.report_confidence_intervals = prev_ci;
+                        }
+                    } else if (matches!(
+                        a.multiplicity.method,
+                        MultiplicityMethod::GamesHowell | MultiplicityMethod::TamhaneT2 | MultiplicityMethod::DunnettT3
+                    ) && !a.method.uses_welch_unequal_variances())
+                        || (a.multiplicity.selected_pairs.is_none() && a.multiplicity.method == prev_method.default_all_pairs_multiplicity())
+                    {
+                        a.multiplicity.method = a.method.default_all_pairs_multiplicity();
+                    }
+                }
             }
             AnalysisKind::TwoGroupComparison(t) => {
                 t.method = this.two_group_memory.resolve(this.assume_gaussian, matched, Some(t.method));
@@ -143,19 +167,75 @@ impl EditAnalysisParametersState {
         });
     }
 
-    /// Enable or disable compare-against-control mode (switches post-hoc to Dunnett when enabled).
+    /// Enable or disable compare-against-control mode (`SP8.4`: Holm-adjusted Welch under Welch
+    /// methods, Dunnett under equal variances, Dunn under nonparametric).
     pub fn set_compare_against_control(&mut self, enabled: bool) {
         self.compare_against_control = enabled;
+        let ctrl = self.control_column;
+        let mut handled = false;
+        self.update_draft_kind(|updated| {
+            let AnalysisKind::OneWayAnova(a) = updated else {
+                return false;
+            };
+            let prev_threshold = a.multiplicity.threshold;
+            let prev_ci = a.multiplicity.report_confidence_intervals;
+            if enabled {
+                a.multiplicity = a.method.default_vs_control_multiplicity(ctrl);
+                a.multiplicity.threshold = prev_threshold;
+                a.multiplicity.report_confidence_intervals = prev_ci;
+            } else {
+                a.multiplicity.control_column = None;
+                a.multiplicity.selected_pairs = None;
+                a.multiplicity.method = a.method.default_all_pairs_multiplicity();
+            }
+            handled = true;
+            true
+        });
+        if handled {
+            self.sync_rule_flags_from_kind();
+            return;
+        }
         if enabled {
-            self.set_anova_multiplicity(MultiplicityMethod::Dunnett { control_column: self.control_column });
+            self.set_anova_multiplicity(MultiplicityMethod::Dunnett { control_column: ctrl });
+        } else {
+            self.update_draft_kind(|updated| {
+                let Some(mult) = multiplicity_mut(updated) else {
+                    return false;
+                };
+                mult.control_column = None;
+                if matches!(mult.method, MultiplicityMethod::Dunnett { .. }) {
+                    mult.method = MultiplicityMethod::TukeyHsd;
+                }
+                true
+            });
+            self.sync_rule_flags_from_kind();
         }
     }
 
-    /// Set the control column index for Dunnett comparisons.
+    /// Set the control column index for control-vs-all comparisons (updating Dunnett or `control_column`).
     pub fn set_control_column(&mut self, col: usize) {
         self.control_column = col;
         if self.compare_against_control {
-            self.set_anova_multiplicity(MultiplicityMethod::Dunnett { control_column: col });
+            self.update_draft_kind(|updated| {
+                let Some(mult) = multiplicity_mut(updated) else {
+                    return false;
+                };
+                match &mut mult.method {
+                    MultiplicityMethod::Dunnett { control_column } => {
+                        *control_column = col;
+                        mult.control_column = None;
+                    }
+                    m if curvebook_doc::MultiplicitySpec::supports_control_column(*m) => {
+                        mult.control_column = Some(col);
+                    }
+                    _ => {
+                        mult.method = MultiplicityMethod::Dunnett { control_column: col };
+                        mult.control_column = None;
+                    }
+                }
+                true
+            });
+            self.sync_rule_flags_from_kind();
         }
     }
 
@@ -309,13 +389,26 @@ impl EditAnalysisParametersState {
         let wants_nonparam = matches!(method, OneWayMethod::KruskalWallis | OneWayMethod::Friedman);
         self.mutate_kind_remembering_submethods(|this, kind| {
             if let AnalysisKind::OneWayAnova(a) = kind {
+                let prev_method = a.method;
                 a.method = method;
                 if wants_nonparam && !matches!(a.multiplicity.method, MultiplicityMethod::None | MultiplicityMethod::DunnRankSum) {
                     this.saved_one_way_param_posthoc = a.multiplicity.method;
                     a.multiplicity.method = MultiplicityMethod::DunnRankSum;
                 } else if !wants_nonparam && a.multiplicity.method == MultiplicityMethod::DunnRankSum {
                     a.multiplicity.method =
-                        if a.multiplicity.selected_pairs.is_some() { MultiplicityMethod::Sidak } else { this.saved_one_way_param_posthoc };
+                        if a.multiplicity.selected_pairs.is_some() { MultiplicityMethod::HolmBonferroni } else { this.saved_one_way_param_posthoc };
+                } else if !wants_nonparam && prev_method.uses_welch_unequal_variances() != method.uses_welch_unequal_variances() {
+                    if let Some(ctrl) = a.multiplicity.effective_control_column() {
+                        if a.multiplicity.method == prev_method.default_vs_control_multiplicity(ctrl).method {
+                            let prev_threshold = a.multiplicity.threshold;
+                            let prev_ci = a.multiplicity.report_confidence_intervals;
+                            a.multiplicity = method.default_vs_control_multiplicity(ctrl);
+                            a.multiplicity.threshold = prev_threshold;
+                            a.multiplicity.report_confidence_intervals = prev_ci;
+                        }
+                    } else if a.multiplicity.selected_pairs.is_none() && a.multiplicity.method == prev_method.default_all_pairs_multiplicity() {
+                        a.multiplicity.method = method.default_all_pairs_multiplicity();
+                    }
                 }
             }
         });
@@ -350,17 +443,37 @@ impl EditAnalysisParametersState {
         let saved_gg = self.saved_rm_geisser_greenhouse;
         let next_method = match norm.as_str() {
             "ordinary" | "ordinary_anova" | "anova" => OneWayMethod::OrdinaryAnova,
-            "welch" | "brown_forsythe" | "brown_forsythe_welch" | "brown_forsythe_and_welch" => OneWayMethod::BrownForsytheAndWelch,
+            "welch" | "welch_anova" => OneWayMethod::WelchAnova,
+            "brown_forsythe" | "brown_forsythe_welch" | "brown_forsythe_and_welch" => OneWayMethod::BrownForsytheAndWelch,
             "kruskal" | "kruskal_wallis" => OneWayMethod::KruskalWallis,
             "friedman" => OneWayMethod::Friedman,
             "rm" | "repeated_measures" => OneWayMethod::RepeatedMeasures { geisser_greenhouse: saved_gg },
             "lognormal_ordinary" => OneWayMethod::LognormalOrdinary,
-            "lognormal_welch" | "lognormal_welch_bf" => OneWayMethod::LognormalWelchBf,
+            "lognormal_welch" | "lognormal_welch_anova" => OneWayMethod::LognormalWelch,
+            "lognormal_welch_bf" => OneWayMethod::LognormalWelchBf,
             "lognormal_rm" | "lognormal_repeated_measures" => OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: saved_gg },
             other => return Err(UiError::InvalidParam(format!("unknown one-way ANOVA method `{other}`"))),
         };
         self.set_one_way_method(next_method);
         Ok(())
+    }
+
+    /// Toggle the lognormal scale counterpart for the active one-way ANOVA method.
+    pub fn toggle_one_way_lognormal(&mut self) {
+        if let Some(AnalysisKind::OneWayAnova(a)) = self.draft.as_ref().map(|d| &d.kind) {
+            let next_method = match a.method {
+                OneWayMethod::OrdinaryAnova => OneWayMethod::LognormalOrdinary,
+                OneWayMethod::LognormalOrdinary => OneWayMethod::OrdinaryAnova,
+                OneWayMethod::WelchAnova => OneWayMethod::LognormalWelch,
+                OneWayMethod::LognormalWelch => OneWayMethod::WelchAnova,
+                OneWayMethod::BrownForsytheAndWelch => OneWayMethod::LognormalWelchBf,
+                OneWayMethod::LognormalWelchBf => OneWayMethod::BrownForsytheAndWelch,
+                OneWayMethod::RepeatedMeasures { geisser_greenhouse } => OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse },
+                OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse } => OneWayMethod::RepeatedMeasures { geisser_greenhouse },
+                OneWayMethod::KruskalWallis | OneWayMethod::Friedman | OneWayMethod::TrimmedMeansAnova => a.method,
+            };
+            self.set_one_way_method(next_method);
+        }
     }
 
     /// Toggle Geisser-Greenhouse sphericity correction with document-aware REML gating.

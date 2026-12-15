@@ -347,7 +347,7 @@ fn alpha_workflows_4_and_5_column_grouped_descriptive_t_anova_tukey_and_exports(
                 json!({ "sheet_id": "col-3g", "text": "10.2\t18.1\t32.4\n11.4\t19.0\t34.1\n9.8\t17.4\t30.9\n10.6\t18.8\t33.5\n11.0\t18.5\t31.8" }),
             ),
             ("stats.run", json!({ "source_sheet_id": "col-3g", "sheet_id": "desc-col", "kind": "descriptive" })),
-            ("stats.run", json!({ "source_sheet_id": "col-3g", "sheet_id": "anova-1w", "kind": "one_way_anova", "multiplicity": "tukey" })),
+            ("stats.run", json!({ "source_sheet_id": "col-3g", "sheet_id": "anova-1w", "kind": "ordinary_one_way_anova", "multiplicity": "tukey" })),
             ("graph.create", json!({ "sheet_id": "g-col", "data_sheet_id": "col-3g", "kind": "column", "title": "Cohorts" })),
             (
                 "sheet.createData",
@@ -1024,7 +1024,7 @@ fn beta_g10_pzfx_and_prism_cleanroom_imports_reanalysis_and_exports() {
     exec_ok(
         &mut pzfx,
         "stats.run",
-        json!({ "source_sheet_id": &data_id, "sheet_id": "pzfx-anova", "kind": "one_way_anova", "multiplicity": "tukey" }),
+        json!({ "source_sheet_id": &data_id, "sheet_id": "pzfx-anova", "kind": "ordinary_one_way_anova", "multiplicity": "tukey" }),
     );
     let f_before = scalar_val(rs(&pzfx, "pzfx-anova"), "F", None);
     assert!(f_before > 100.0);

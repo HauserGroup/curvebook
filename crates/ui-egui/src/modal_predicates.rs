@@ -276,11 +276,13 @@ pub fn apply_r2_gaussian_toggle(kind: &mut AnalysisKind, assume_gaussian: bool, 
                 } else if !matches!(
                     spec.method,
                     curvebook_doc::OneWayMethod::OrdinaryAnova
+                        | curvebook_doc::OneWayMethod::WelchAnova
                         | curvebook_doc::OneWayMethod::BrownForsytheAndWelch
                         | curvebook_doc::OneWayMethod::LognormalOrdinary
+                        | curvebook_doc::OneWayMethod::LognormalWelch
                         | curvebook_doc::OneWayMethod::LognormalWelchBf
                 ) {
-                    spec.method = curvebook_doc::OneWayMethod::OrdinaryAnova;
+                    spec.method = curvebook_doc::OneWayMethod::WelchAnova;
                 }
                 if spec.multiplicity.method == MultiplicityMethod::DunnRankSum {
                     spec.multiplicity.method =
@@ -1132,7 +1134,7 @@ fn evaluate_edit_params_button(
         {
             return ControlEnablement::disabled("Hypothetical geometric mean must be strictly greater than 0.");
         }
-        if let Some(eq) = two.equivalence {
+        if let Some(ref eq) = two.equivalence {
             if !curvebook_stats::two_group::two_group_method_supports_tost(two.method) {
                 return ControlEnablement::disabled("TOST equivalence testing is only available for Student, Welch, Paired, and One-sample t-tests.");
             }
@@ -1177,6 +1179,21 @@ fn evaluate_edit_params_button(
         }
         if let Some(err) = edit.unsupported_contingency_ci_error() {
             return ControlEnablement::disabled(err);
+        }
+    }
+    if let AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::KaplanMeier { compute_rmst: true, rmst_horizon, .. }) = &spec.kind {
+        let saved_had_default_rmst = doc.result_sheet(&spec.id).is_some_and(|existing| {
+            matches!(
+                &existing.analysis.kind,
+                AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::KaplanMeier { compute_rmst: true, rmst_horizon: None, .. })
+            )
+        });
+        match rmst_horizon {
+            Some(tau) if tau.is_finite() && *tau > 0.0 => {}
+            None if saved_had_default_rmst => {}
+            _ => {
+                return ControlEnablement::disabled("RMST requires a finite positive time horizon (tau > 0).");
+            }
         }
     }
     if let Some(err) = edit.dunnett_control_error(doc) {

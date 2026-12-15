@@ -299,7 +299,7 @@ pub struct ErrorBarSpec {
 impl Default for ErrorBarSpec {
     fn default() -> Self {
         Self {
-            metric: ErrorBarMetric::Sd,
+            metric: ErrorBarMetric::ConfidenceInterval95,
             direction: ErrorBarDirection::Both,
             dash_style: LineDashStyle::Solid,
             stroke_width_pt: 1.0,

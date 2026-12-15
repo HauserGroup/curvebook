@@ -595,7 +595,22 @@ fn full_project_document_covers_all_eight_archetypes_specs_results_graphs_layout
 fn new_analysis_specs_compatibility_auto_titles_and_copy_traits() {
     fn assert_copy_spec<T: Copy + Clone + PartialEq + Default + serde::Serialize + for<'de> serde::Deserialize<'de>>() {}
     fn assert_clone_spec<T: Clone + PartialEq + Default + serde::Serialize + for<'de> serde::Deserialize<'de>>() {}
-    assert_copy_spec::<TwoGroupSpec>();
+    // `TwoGroupSpec` carries `Option<EquivalenceSpec>` (which holds `Option<String>` for `reason`).
+    assert_clone_spec::<TwoGroupSpec>();
+
+    // EquivalenceSpec carries optional reason, deserializes legacy JSON without reason, and unset() leaves bounds non-finite.
+    use curvebook_doc::{EquivalenceBoundsUnit, EquivalenceSpec};
+    let eq_with_reason = EquivalenceSpec {
+        lower: -1.5,
+        upper: 1.5,
+        unit: EquivalenceBoundsUnit::Raw,
+        reason: Some(String::from("Smallest clinically important change")),
+    };
+    assert_json_roundtrip(&eq_with_reason);
+    let legacy_eq: EquivalenceSpec = serde_json::from_str(r#"{"lower":-2.0,"upper":2.0,"unit":"Raw"}"#).unwrap();
+    assert_eq!(legacy_eq.reason, None);
+    let unset_eq = EquivalenceSpec::unset();
+    assert!(unset_eq.lower.is_nan() && unset_eq.upper.is_nan() && unset_eq.reason.is_none());
     assert_copy_spec::<BlandAltmanSpec>();
     // `MultipleRowTestsSpec` carries `MultiplicitySpec` (which holds `Option<Vec<(usize, usize)>>` for `selected_pairs`).
     assert_clone_spec::<MultipleRowTestsSpec>();

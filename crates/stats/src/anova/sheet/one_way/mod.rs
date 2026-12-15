@@ -85,6 +85,49 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
             )?;
             append_one_way_checklist(&mut out, &res, &group_inputs, &raw_slices_owned, false, confidence.alpha());
         }
+        OneWayMethod::WelchAnova => {
+            let base = if let Some(r) = raw_res_opt { r } else { ordinary_one_way_from_summary(&group_inputs, confidence)? };
+            let uv = unequal_variance_one_way_anova(&group_inputs)?;
+            push_scalar(&mut out, "Welch W", None, uv.welch_w);
+            push_scalar(&mut out, "DFn", None, uv.welch_df1);
+            push_scalar(&mut out, "DFd", None, uv.welch_df2);
+            push_scalar(&mut out, "Welch P value", None, uv.welch_p);
+            push_scalar(&mut out, "P value", None, uv.welch_p);
+
+            let mut uv_tab = TabBuilder::new("welch-anova", "Welch's ANOVA", ResultTabKind::AnovaTable)
+                .headers(["Statistic", "DFn", "DFd", "P value"])
+                .row(
+                    "Welch's ANOVA",
+                    [num_cell(uv.welch_w), num_cell(uv.welch_df1), num_cell(uv.welch_df2), p_cell_at_alpha(uv.welch_p, p_fmt, confidence.alpha())],
+                )
+                .footnote("Welch's heteroscedastic one-way ANOVA (Welch 1951) does not assume equal group variances.")
+                .build();
+            if !base.variance_tests.available {
+                uv_tab.footnotes.push(String::from(if is_summary {
+                    "Brown-Forsythe and Bartlett variance homogeneity tests are not computable from pre-summarized Mean/SD/N data."
+                } else {
+                    "Brown-Forsythe and Bartlett variance homogeneity tests are not computable when any group has fewer than 2 observations."
+                }));
+            }
+            out.tabs.push(uv_tab);
+            if anova_spec.compute_effect_sizes {
+                push_scalar(&mut out, "Eta squared", None, base.effect_sizes.eta_squared);
+                push_scalar(&mut out, "Omega squared", None, base.effect_sizes.omega_squared);
+                out.tabs.push(
+                    TabBuilder::new("effect-sizes", "Effect sizes", ResultTabKind::Diagnostics)
+                        .headers(["Estimate"])
+                        .row("Eta squared (descriptive)", [num_cell(base.effect_sizes.eta_squared)])
+                        .row("Omega squared (descriptive)", [num_cell(base.effect_sizes.omega_squared)])
+                        .row("Cohen's f (descriptive)", [num_cell(base.effect_sizes.cohens_f)])
+                        .footnote("Classical variance-explained effect sizes reported as descriptive supplements alongside Welch's ANOVA.")
+                        .build(),
+                );
+            }
+            out.tabs.push(build_variance_homogeneity_tab(&base.variance_tests, is_summary, p_fmt, confidence.alpha()));
+
+            append_welch_multiplicity(&mut out, &group_inputs, &base, &anova_spec.multiplicity, p_fmt, confidence)?;
+            append_one_way_checklist(&mut out, &base, &group_inputs, &raw_slices_owned, true, confidence.alpha());
+        }
         OneWayMethod::BrownForsytheAndWelch => {
             let base = if let Some(r) = raw_res_opt { r } else { ordinary_one_way_from_summary(&group_inputs, confidence)? };
             let uv = unequal_variance_one_way_anova(&group_inputs)?;
@@ -117,6 +160,19 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
                 }));
             }
             out.tabs.push(uv_tab);
+            if anova_spec.compute_effect_sizes {
+                push_scalar(&mut out, "Eta squared", None, base.effect_sizes.eta_squared);
+                push_scalar(&mut out, "Omega squared", None, base.effect_sizes.omega_squared);
+                out.tabs.push(
+                    TabBuilder::new("effect-sizes", "Effect sizes", ResultTabKind::Diagnostics)
+                        .headers(["Estimate"])
+                        .row("Eta squared (descriptive)", [num_cell(base.effect_sizes.eta_squared)])
+                        .row("Omega squared (descriptive)", [num_cell(base.effect_sizes.omega_squared)])
+                        .row("Cohen's f (descriptive)", [num_cell(base.effect_sizes.cohens_f)])
+                        .footnote("Classical variance-explained effect sizes reported as descriptive supplements alongside Welch's ANOVA.")
+                        .build(),
+                );
+            }
             out.tabs.push(build_variance_homogeneity_tab(&base.variance_tests, is_summary, p_fmt, confidence.alpha()));
 
             append_welch_multiplicity(&mut out, &group_inputs, &base, &anova_spec.multiplicity, p_fmt, confidence)?;
@@ -268,6 +324,46 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
             augment_pairwise_tabs_with_lognormal_ratios(&mut out, confidence);
             append_one_way_checklist(&mut out, &res, &group_inputs, &raw_slices_owned, false, confidence.alpha());
         }
+        OneWayMethod::LognormalWelch => {
+            let base = raw_res_opt.ok_or(StatsError::RequiresRawReplicates)?;
+            let uv = unequal_variance_one_way_anova(&group_inputs)?;
+            push_scalar(&mut out, "Welch W", None, uv.welch_w);
+            push_scalar(&mut out, "DFn", None, uv.welch_df1);
+            push_scalar(&mut out, "DFd", None, uv.welch_df2);
+            push_scalar(&mut out, "Welch P value", None, uv.welch_p);
+            push_scalar(&mut out, "P value", None, uv.welch_p);
+
+            let uv_tab = TabBuilder::new("welch-anova", "Lognormal Welch's ANOVA", ResultTabKind::AnovaTable)
+                .headers(["Statistic", "DFn", "DFd", "P value"])
+                .row(
+                    "Welch's ANOVA",
+                    [num_cell(uv.welch_w), num_cell(uv.welch_df1), num_cell(uv.welch_df2), p_cell_at_alpha(uv.welch_p, p_fmt, confidence.alpha())],
+                )
+                .footnote(
+                    "Welch's heteroscedastic one-way ANOVA evaluated on ln(Y) without assuming equal log-scale variances; pairwise contrasts are back-transformed to geometric mean ratios (A / B).",
+                )
+                .build();
+            out.tabs.push(uv_tab);
+            if anova_spec.compute_effect_sizes {
+                push_scalar(&mut out, "Eta squared", None, base.effect_sizes.eta_squared);
+                push_scalar(&mut out, "Omega squared", None, base.effect_sizes.omega_squared);
+                out.tabs.push(
+                    TabBuilder::new("effect-sizes", "Effect sizes", ResultTabKind::Diagnostics)
+                        .headers(["Estimate"])
+                        .row("Eta squared (ln scale, descriptive)", [num_cell(base.effect_sizes.eta_squared)])
+                        .row("Omega squared (ln scale, descriptive)", [num_cell(base.effect_sizes.omega_squared)])
+                        .row("Cohen's f (ln scale, descriptive)", [num_cell(base.effect_sizes.cohens_f)])
+                        .footnote("Classical log-scale variance-explained effect sizes reported as descriptive supplements alongside Lognormal Welch's ANOVA.")
+                        .build(),
+                );
+            }
+            out.tabs.push(build_lognormal_group_summary_tab("group-geometric-means", "Group geometric means", &group_inputs));
+            out.tabs.push(build_variance_homogeneity_tab(&base.variance_tests, false, p_fmt, confidence.alpha()));
+
+            append_welch_multiplicity(&mut out, &group_inputs, &base, &anova_spec.multiplicity, p_fmt, confidence)?;
+            augment_pairwise_tabs_with_lognormal_ratios(&mut out, confidence);
+            append_one_way_checklist(&mut out, &base, &group_inputs, &raw_slices_owned, true, confidence.alpha());
+        }
         OneWayMethod::LognormalWelchBf => {
             let base = raw_res_opt.ok_or(StatsError::RequiresRawReplicates)?;
             let uv = unequal_variance_one_way_anova(&group_inputs)?;
@@ -296,6 +392,19 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
                 )
                 .build();
             out.tabs.push(uv_tab);
+            if anova_spec.compute_effect_sizes {
+                push_scalar(&mut out, "Eta squared", None, base.effect_sizes.eta_squared);
+                push_scalar(&mut out, "Omega squared", None, base.effect_sizes.omega_squared);
+                out.tabs.push(
+                    TabBuilder::new("effect-sizes", "Effect sizes", ResultTabKind::Diagnostics)
+                        .headers(["Estimate"])
+                        .row("Eta squared (ln scale, descriptive)", [num_cell(base.effect_sizes.eta_squared)])
+                        .row("Omega squared (ln scale, descriptive)", [num_cell(base.effect_sizes.omega_squared)])
+                        .row("Cohen's f (ln scale, descriptive)", [num_cell(base.effect_sizes.cohens_f)])
+                        .footnote("Classical log-scale variance-explained effect sizes reported as descriptive supplements alongside Lognormal Welch's ANOVA.")
+                        .build(),
+                );
+            }
             out.tabs.push(build_lognormal_group_summary_tab("group-geometric-means", "Group geometric means", &group_inputs));
             out.tabs.push(build_variance_homogeneity_tab(&base.variance_tests, false, p_fmt, confidence.alpha()));
 

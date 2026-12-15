@@ -48,7 +48,10 @@ pub mod sum;
 pub use clamp::SafeClamp;
 pub use dist::noncentral::{noncentral_chi2_ci, noncentral_f_ci, noncentral_t_ci};
 pub use error::MathError;
-pub use format::{format_exact_float, format_sig_figs_tex, format_sig_figs_trimmed, format_significant_digits, trim_decimal_trailing_zeros};
+pub use format::{
+    format_adaptive_p_value, format_estimate_with_se, format_exact_float, format_sig_figs_tex, format_sig_figs_trimmed, format_significant_digits,
+    format_with_decimal_places, se_decimal_places, trim_decimal_trailing_zeros,
+};
 pub use linalg::{
     Cholesky, DenseMatrix, LeastSquaresSolution, PivotedQr, PivotedQrWorkspace, Svd, SymEigen, cholesky, parameter_dependencies, qr, qr_col_pivoted,
     qr_col_pivoted_into, solve_linear_least_squares, svd, sym_eigen,

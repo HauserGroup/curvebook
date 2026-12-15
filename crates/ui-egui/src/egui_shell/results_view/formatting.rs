@@ -50,6 +50,17 @@ pub(super) fn format_result_cell_semantic_localized(
     sig_figs: Option<u8>,
     locale: &str,
 ) -> FormattedCellDisplay {
+    format_result_cell_semantic_with_se(cell, p_format, is_survival_summary, sig_figs, None, locale)
+}
+
+pub(super) fn format_result_cell_semantic_with_se(
+    cell: &ResultCell,
+    p_format: PValueFormat,
+    is_survival_summary: bool,
+    sig_figs: Option<u8>,
+    se_decimals: Option<usize>,
+    locale: &str,
+) -> FormattedCellDisplay {
     match cell {
         ResultCell::Empty => FormattedCellDisplay { text: String::new(), is_ambiguous: false, is_significant: false, is_muted: false },
         ResultCell::Number { value, prefix, units } => {
@@ -63,6 +74,17 @@ pub(super) fn format_result_cell_semantic_localized(
                     out.push_str(p);
                 }
                 out.push_str(&curvebook_doc::format_significant_digits(*value, d));
+                if let Some(u) = units.as_deref().filter(|u| !u.is_empty()) {
+                    out.push(' ');
+                    out.push_str(u);
+                }
+                out
+            } else if let Some(d) = se_decimals {
+                let mut out = String::new();
+                if let Some(p) = prefix {
+                    out.push_str(p);
+                }
+                out.push_str(&curvebook_doc::format_with_decimal_places(*value, d));
                 if let Some(u) = units.as_deref().filter(|u| !u.is_empty()) {
                     out.push(' ');
                     out.push_str(u);
@@ -84,8 +106,8 @@ pub(super) fn format_result_cell_semantic_localized(
                     is_muted: true,
                 }
             } else if matches!(lower, CiBound::Unavailable) || matches!(upper, CiBound::Unavailable) {
-                let lo = format_ci_bound_semantic_sig(*lower, is_survival_summary, sig_figs, locale);
-                let hi = format_ci_bound_semantic_sig(*upper, is_survival_summary, sig_figs, locale);
+                let lo = format_ci_bound_semantic_sig_se(*lower, is_survival_summary, sig_figs, se_decimals, locale);
+                let hi = format_ci_bound_semantic_sig_se(*upper, is_survival_summary, sig_figs, se_decimals, locale);
                 FormattedCellDisplay { text: format!("[{lo}, {hi}]"), is_ambiguous: false, is_significant: false, is_muted: true }
             } else if matches!(lower, CiBound::Open) && matches!(upper, CiBound::Open) {
                 if is_survival_summary {
@@ -104,12 +126,12 @@ pub(super) fn format_result_cell_semantic_localized(
                     }
                 }
             } else if matches!(lower, CiBound::Open) || matches!(upper, CiBound::Open) {
-                let lo = format_ci_bound_semantic_sig(*lower, is_survival_summary, sig_figs, locale);
-                let hi = format_ci_bound_semantic_sig(*upper, is_survival_summary, sig_figs, locale);
+                let lo = format_ci_bound_semantic_sig_se(*lower, is_survival_summary, sig_figs, se_decimals, locale);
+                let hi = format_ci_bound_semantic_sig_se(*upper, is_survival_summary, sig_figs, se_decimals, locale);
                 FormattedCellDisplay { text: format!("[{lo}, {hi}]"), is_ambiguous: !is_survival_summary, is_significant: false, is_muted: false }
-            } else if let Some(d) = sig_figs {
-                let lo = format_ci_bound_semantic_sig(*lower, is_survival_summary, Some(d), locale);
-                let hi = format_ci_bound_semantic_sig(*upper, is_survival_summary, Some(d), locale);
+            } else if sig_figs.is_some() || se_decimals.is_some() {
+                let lo = format_ci_bound_semantic_sig_se(*lower, is_survival_summary, sig_figs, se_decimals, locale);
+                let hi = format_ci_bound_semantic_sig_se(*upper, is_survival_summary, sig_figs, se_decimals, locale);
                 FormattedCellDisplay { text: format!("[{lo}, {hi}]"), is_ambiguous: false, is_significant: false, is_muted: false }
             } else {
                 FormattedCellDisplay {
@@ -157,11 +179,18 @@ pub(super) fn format_result_cell_semantic_localized(
     }
 }
 
-pub(super) fn format_ci_bound_semantic_sig(bound: CiBound, is_survival_summary: bool, sig_figs: Option<u8>, locale: &str) -> String {
+pub(super) fn format_ci_bound_semantic_sig_se(
+    bound: CiBound,
+    is_survival_summary: bool,
+    sig_figs: Option<u8>,
+    se_decimals: Option<usize>,
+    locale: &str,
+) -> String {
     match bound {
-        CiBound::Finite(v) if v.is_finite() => match sig_figs {
-            Some(d) => curvebook_doc::format_significant_digits(v, d),
-            None => crate::dialogs_canvas::format_compact_f64(v),
+        CiBound::Finite(v) if v.is_finite() => match (sig_figs, se_decimals) {
+            (Some(d), _) => curvebook_doc::format_significant_digits(v, d),
+            (None, Some(d)) => curvebook_doc::format_with_decimal_places(v, d),
+            (None, None) => crate::dialogs_canvas::format_compact_f64(v),
         },
         CiBound::Finite(_) | CiBound::Open => {
             if is_survival_summary {

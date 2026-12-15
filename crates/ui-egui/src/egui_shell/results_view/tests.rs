@@ -1074,3 +1074,94 @@ fn concise_tab_labels_shorten_multiple_comparisons_prefix() {
     assert_eq!(concise_result_tab_label("Multiple comparisons: Row 1").as_ref(), "Comparisons: Row 1");
     assert_eq!(concise_result_tab_label("ANOVA table").as_ref(), "ANOVA table");
 }
+
+#[test]
+fn se_driven_rounding_in_results_view_preserves_full_precision_tooltip_and_clipboard_copy() {
+    use super::formatting::{format_result_cell_semantic_with_se, full_precision_detail_for_cell};
+    use curvebook_doc::ResultTabSeContext;
+
+    let raw_est = 1.234_567_89_f64;
+    let raw_se = 0.034_123_45_f64;
+    let raw_lo = 1.167_234_56_f64;
+    let raw_hi = 1.301_901_22_f64;
+
+    let tab = ResultTab {
+        id: String::from("params"),
+        title: String::from("Best-fit values"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec![String::from("Best-fit value"), String::from("Std. Error"), String::from("95% CI")],
+        row_labels: vec![String::from("Slope")],
+        rows: vec![vec![
+            ResultCell::Number { value: raw_est, prefix: None, units: None },
+            ResultCell::Number { value: raw_se, prefix: None, units: None },
+            ResultCell::ConfidenceInterval { lower: CiBound::Finite(raw_lo), upper: CiBound::Finite(raw_hi) },
+        ]],
+        footnotes: Vec::new(),
+    };
+
+    let se_ctx = ResultTabSeContext::from_tab(&tab);
+    let est_disp = format_result_cell_semantic_with_se(&tab.rows[0][0], PValueFormat::FourDecimal, false, None, se_ctx.decimals_for_cell(0, 0), "en");
+    let se_disp = format_result_cell_semantic_with_se(&tab.rows[0][1], PValueFormat::FourDecimal, false, None, se_ctx.decimals_for_cell(0, 1), "en");
+    let ci_disp = format_result_cell_semantic_with_se(&tab.rows[0][2], PValueFormat::FourDecimal, false, None, se_ctx.decimals_for_cell(0, 2), "en");
+
+    assert_eq!(est_disp.text, "1.235");
+    assert_eq!(se_disp.text, "0.034");
+    assert_eq!(ci_disp.text, "[1.167, 1.302]");
+
+    // Full-precision tooltip surfaces the unrounded stored f64 value.
+    let tip = full_precision_detail_for_cell(&tab.rows[0][0], &est_disp.text, "en").expect("full-precision tooltip");
+    assert!(tip.contains("1.23456789"), "expected full stored value in tooltip, got {tip}");
+
+    // Explicit user sig-fig override takes precedence over SE-driven rounding.
+    let override_disp =
+        format_result_cell_semantic_with_se(&tab.rows[0][0], PValueFormat::FourDecimal, false, Some(6), se_ctx.decimals_for_cell(0, 0), "en");
+    assert_eq!(override_disp.text, "1.23457");
+}
+
+#[test]
+fn result_visible_rows_cache_reuses_arc_and_invalidates_on_collapse_or_mutation() {
+    use std::sync::Arc;
+
+    use super::table_paint::cached_result_visible_rows;
+
+    let ctx = egui::Context::default();
+    let scope = egui::Id::unique("pane_primary");
+    let sid = SheetId::new("res-1");
+    let tab = ResultTab {
+        id: String::from("main"),
+        title: String::from("Summary"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec![String::from("Value")],
+        row_labels: vec![String::from("Section A"), String::from("Row 1"), String::from("Row 2")],
+        rows: vec![
+            vec![ResultCell::Empty],
+            vec![ResultCell::Number { value: 1.0, units: None, prefix: None }],
+            vec![ResultCell::Number { value: 2.0, units: None, prefix: None }],
+        ],
+        footnotes: Vec::new(),
+    };
+    let mut state = ResultsViewEguiState::default();
+
+    let first = cached_result_visible_rows(&ctx, scope, &sid, 0, 10, &tab, &state);
+    let second = cached_result_visible_rows(&ctx, scope, &sid, 0, 10, &tab, &state);
+    assert!(Arc::ptr_eq(&first, &second), "steady frames must reuse cached Arc<ResultVisibleRows>");
+    assert_eq!(first.len(), 3);
+
+    // Collapsing via UI toggle (rev bump + set insert) invalidates cache immediately.
+    let sec_key = ResultVisibleRows::section_key(&sid, &tab, 0);
+    state.collapsed_sections.insert(sec_key.clone());
+    state.collapsed_sections_rev = state.collapsed_sections_rev.wrapping_add(1);
+    let collapsed = cached_result_visible_rows(&ctx, scope, &sid, 0, 10, &tab, &state);
+    assert!(!Arc::ptr_eq(&second, &collapsed));
+    assert_eq!(collapsed.len(), 1);
+
+    // Direct set mutation without rev bump (e.g. expand_for_raw_row) also invalidates cache.
+    state.collapsed_sections.remove(&sec_key);
+    let expanded = cached_result_visible_rows(&ctx, scope, &sid, 0, 10, &tab, &state);
+    assert!(!Arc::ptr_eq(&collapsed, &expanded));
+    assert_eq!(expanded.len(), 3);
+
+    // Mutation sequence bump invalidates cache even when collapsed state is unchanged.
+    let mutated = cached_result_visible_rows(&ctx, scope, &sid, 0, 11, &tab, &state);
+    assert!(!Arc::ptr_eq(&expanded, &mutated));
+}

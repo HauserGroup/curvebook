@@ -895,7 +895,7 @@ fn wf50_human_compact_letter_display_piepho_svg_pdf_rgba() -> TestRes {
         ensure(svg_before_edit.contains(">A<") && svg_before_edit.contains(">B<"), "WF-50 expected uppercase Piepho CLD letters in SVG")?;
     }
 
-    let anova_tab = tab_index_by_id(run.document(), &rs_id, "anova-table")?;
+    let anova_tab = tab_index_by_id(run.document(), &rs_id, "welch-anova")?;
     let mult_tab = tab_index_by_id(run.document(), &rs_id, "multiple-comparisons")?;
 
     let ref_sheet = fixture.to_data_sheet("ref-col-wf50").map_err(|e| e.to_string())?;
@@ -924,7 +924,7 @@ fn wf50_human_compact_letter_display_piepho_svg_pdf_rgba() -> TestRes {
         })
         .with_reference_sheet(ref_sheet)?
         .with_graph(gs_id.clone())
-        .scalar("F", None, 1e-8, 1e-8)
+        .scalar("Welch W", None, 1e-8, 1e-8)
         .scalar("P value", None, 1e-8, 1e-6)
         .tab_cell(anova_tab, 0, 3, 1e-8, 1e-8)
         .tab_cell(mult_tab, 0, 2, 1e-6, 1e-6)
@@ -948,7 +948,7 @@ fn wf50_human_compact_letter_display_piepho_svg_pdf_rgba() -> TestRes {
             Ok(())
         }),
         vec![
-            LiveEditExpectation::scalar_changed(rs_id.clone(), "F", None, 0.5),
+            LiveEditExpectation::scalar_changed(rs_id.clone(), "Welch W", None, 0.5),
             LiveEditExpectation::tab_cell_changed(rs_id, mult_tab, 0, 2),
             LiveEditExpectation::graph_svg_changed(gs_id.clone()),
             LiveEditExpectation::custom(move |_, after, _| {

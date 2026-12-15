@@ -101,8 +101,13 @@ pub(super) fn validate_survival_multivariate_spec_semantics(spec: &AnalysisSpec)
                 return Err(bad_input(format!("`plot_segments` ({seg}) must be in 1..={}", SimpleLogisticSpec::MAX_PLOT_SEGMENTS)));
             }
         }
-        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, rmst_horizon, .. }) => {
             super::compare_groups::validate_multiplicity_spec_semantics(multiplicity, true, true)?;
+            if let Some(tau) = rmst_horizon
+                && (!tau.is_finite() || *tau <= 0.0)
+            {
+                return Err(bad_input("`rmst_horizon` must be a finite positive time horizon (tau > 0)"));
+            }
         }
         AnalysisKind::CompetingRisks(cr) if !cr.gray_rho.is_finite() => {
             return Err(bad_input("`gray_rho` must be finite"));

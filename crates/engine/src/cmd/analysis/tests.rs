@@ -149,7 +149,11 @@ fn update_params_multiplicity_preserves_threshold_and_aligns_ci_with_confidence(
         assert!((ow.multiplicity.threshold - 0.05).abs() < 1e-12);
     }
     let mc_tab = res95.tabs.iter().find(|t| t.id == "multiple-comparisons").expect("post-hoc tab present");
-    assert!(mc_tab.column_headers.iter().any(|h| h.contains("95% CI")), "headers must advertise 95% CI: {:?}", mc_tab.column_headers);
+    assert!(
+        mc_tab.column_headers.iter().any(|h| h.contains("95%") && h.contains("CI")),
+        "headers must advertise 95% CI: {:?}",
+        mc_tab.column_headers
+    );
 
     // FDR (`benjamini_hochberg`) decouples target `Q` (`alpha: 0.01`) from CI `confidence_percent` (99% vs 95%).
     session
@@ -508,4 +512,62 @@ fn trimmed_means_yuen_and_anova_engine_shorthands_validation_and_methods_report(
     assert!(text.contains("trimmed mean of within-pair differences"), "missing within-pair estimand:\n{text}");
     assert!(text.contains("difference between marginal trimmed population means"), "missing marginal estimand:\n{text}");
     assert!(text.contains("studentized bootstrap-t confidence interval"), "missing studentized bootstrap-t prose:\n{text}");
+}
+
+#[test]
+fn sp8_4_engine_one_way_anova_defaults_follow_variance_model_and_question() {
+    let mut doc = ProjectDocument::new("SP8.4 Engine Defaults").expect("doc");
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 5).expect("column table");
+    col.data_sets[0].title = String::from("Ctrl");
+    col.data_sets[1].title = String::from("Low");
+    col.data_sets[2].title = String::from("High");
+    for (c, vals) in [[10.0, 10.4, 9.8, 10.1, 10.2], [12.0, 12.6, 11.7, 12.1, 12.5], [16.0, 17.5, 15.2, 16.8, 17.1]].iter().enumerate() {
+        for (r, &v) in vals.iter().enumerate() {
+            col.data_sets[c].cells[r][0] = Cell::number(v);
+        }
+    }
+    let ds = DataSheet::new("col3", "Three Groups", TableArchetype::Column(col)).expect("sheet");
+    doc.data_sheets.push(ds);
+    let mut session = Session::from_document(doc);
+
+    // 1. Welch all-pairs -> Games-Howell
+    session.execute("stats.run", json!({ "source_sheet_id": "col3", "sheet_id": "w_all", "kind": "one_way_anova" })).expect("welch all-pairs");
+    let w_all = session.document().result_sheet(&SheetId::new("w_all")).expect("w_all");
+    assert!(matches!(
+        &w_all.analysis.kind,
+        AnalysisKind::OneWayAnova(a) if a.method == curvebook_doc::OneWayMethod::WelchAnova && a.multiplicity.method == MultiplicityMethod::GamesHowell
+    ));
+
+    // 2. Welch vs. control -> Holm-adjusted Welch
+    session
+        .execute("stats.run", json!({ "source_sheet_id": "col3", "sheet_id": "w_ctrl", "kind": "one_way_anova", "control_column": 0 }))
+        .expect("welch vs-ctrl");
+    let w_ctrl = session.document().result_sheet(&SheetId::new("w_ctrl")).expect("w_ctrl");
+    assert!(matches!(
+        &w_ctrl.analysis.kind,
+        AnalysisKind::OneWayAnova(a)
+            if a.method == curvebook_doc::OneWayMethod::WelchAnova
+                && a.multiplicity.method == MultiplicityMethod::HolmBonferroni
+                && a.multiplicity.control_column == Some(0)
+    ));
+
+    // 3. Equal-variance all-pairs -> Tukey-Kramer
+    session.execute("stats.run", json!({ "source_sheet_id": "col3", "sheet_id": "o_all", "kind": "ordinary_one_way_anova" })).expect("ord all-pairs");
+    let o_all = session.document().result_sheet(&SheetId::new("o_all")).expect("o_all");
+    assert!(matches!(
+        &o_all.analysis.kind,
+        AnalysisKind::OneWayAnova(a) if a.method == curvebook_doc::OneWayMethod::OrdinaryAnova && a.multiplicity.method == MultiplicityMethod::TukeyHsd
+    ));
+
+    // 4. Equal-variance vs. control -> Dunnett
+    session
+        .execute("stats.run", json!({ "source_sheet_id": "col3", "sheet_id": "o_ctrl", "kind": "ordinary_one_way_anova", "control_column": 0 }))
+        .expect("ord vs-ctrl");
+    let o_ctrl = session.document().result_sheet(&SheetId::new("o_ctrl")).expect("o_ctrl");
+    assert!(matches!(
+        &o_ctrl.analysis.kind,
+        AnalysisKind::OneWayAnova(a)
+            if a.method == curvebook_doc::OneWayMethod::OrdinaryAnova
+                && a.multiplicity.method == MultiplicityMethod::Dunnett { control_column: 0 }
+    ));
 }

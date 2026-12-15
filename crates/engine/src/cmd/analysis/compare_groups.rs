@@ -97,7 +97,7 @@ fn validate_two_group_spec_semantics(spec: &TwoGroupSpec) -> Result<(), EngineEr
             curvebook_stats::two_group::BRUNNER_MUNZEL_MAX_PERMUTATIONS
         )));
     }
-    if let Some(eq) = spec.equivalence {
+    if let Some(ref eq) = spec.equivalence {
         if !eq.lower.is_finite() || !eq.upper.is_finite() {
             return Err(bad_input("`equivalence` lower and upper bounds must be finite numbers"));
         }
@@ -339,7 +339,7 @@ pub(super) fn resolve_two_group_or_anova_shorthand(name: &str, params: &Value) -
     let hyp = hyp_opt.unwrap_or(0.0);
     let kind = match name {
         "t_test" => AnalysisKind::TwoGroupComparison(TwoGroupSpec::default()),
-        "unpaired_t" | "unpaired_t_test" => two_group_kind(TwoGroupMethod::UnpairedT),
+        "unpaired_t" | "unpaired_t_test" | "student_t" => two_group_kind(TwoGroupMethod::UnpairedT),
         "welch_t" | "welch_t_test" => two_group_kind(TwoGroupMethod::WelchT),
         "paired_t" | "paired_t_test" => two_group_kind(TwoGroupMethod::PairedT),
         "ratio_paired_t" => two_group_kind(TwoGroupMethod::RatioPairedT),
@@ -356,8 +356,10 @@ pub(super) fn resolve_two_group_or_anova_shorthand(name: &str, params: &Value) -
         "one_sample_wilcoxon" => two_group_kind(TwoGroupMethod::OneSampleWilcoxon { hypothetical: hyp }),
         "one_sample_ratio_t" => two_group_kind(TwoGroupMethod::OneSampleRatioT { hypothetical: hyp_opt.unwrap_or(1.0) }),
         "shift_function" | "doksum_shift_function" => two_group_kind(TwoGroupMethod::ShiftFunction),
+        "ordinary_one_way_anova" | "ordinary_anova" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::OrdinaryAnova)),
         "one_way_anova" | "anova" => AnalysisKind::OneWayAnova(OneWayAnovaSpec::default()),
-        "welch_anova" | "brown_forsythe" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::BrownForsytheAndWelch)),
+        "welch_anova" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::WelchAnova)),
+        "brown_forsythe" | "brown_forsythe_and_welch" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::BrownForsytheAndWelch)),
         "rm_one_way_anova" | "repeated_measures_anova" => {
             let gg = opt_bool_checked(params, "geisser_greenhouse")?.unwrap_or(true);
             AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::RepeatedMeasures { geisser_greenhouse: gg }))
@@ -365,7 +367,8 @@ pub(super) fn resolve_two_group_or_anova_shorthand(name: &str, params: &Value) -
         "kruskal_wallis" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::KruskalWallis)),
         "friedman" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::Friedman)),
         "lognormal_one_way_anova" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::LognormalOrdinary)),
-        "lognormal_welch_anova" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::LognormalWelchBf)),
+        "lognormal_welch_anova" | "lognormal_welch" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::LognormalWelch)),
+        "lognormal_welch_bf" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::LognormalWelchBf)),
         "lognormal_rm_anova" => {
             let gg = opt_bool_checked(params, "geisser_greenhouse")?.unwrap_or(true);
             AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: gg }))
@@ -477,6 +480,28 @@ pub(super) fn apply_compare_groups_overrides(kind: &mut AnalysisKind, norm: &Val
             }
             apply_enum_field(norm, "df_method", &mut spec.df_method, "`df_method`")?;
             apply_enum_field(norm, "residual_covariance", &mut spec.residual_covariance, "`residual_covariance`")?;
+            let is_new_kind = norm.get("kind").is_some();
+            let has_explicit_mult = norm.get("multiplicity").is_some_and(|v| !v.is_null());
+            if is_new_kind && !has_explicit_mult {
+                if let Some(ctrl_val) = norm.get("control_column")
+                    && !ctrl_val.is_null()
+                    && !norm.get("selected_pairs").is_some_and(|v| !v.is_null())
+                {
+                    let ctrl = parse_usize_json_value(ctrl_val, "control_column")?;
+                    let mut vs_ctrl = spec.method.default_vs_control_multiplicity(ctrl);
+                    vs_ctrl.threshold = spec.multiplicity.threshold;
+                    vs_ctrl.report_confidence_intervals = spec.multiplicity.report_confidence_intervals;
+                    spec.multiplicity = vs_ctrl;
+                } else if norm.get("selected_pairs").is_some_and(|v| !v.is_null())
+                    && !MultiplicitySpec::supports_selected_pairs(spec.multiplicity.method)
+                {
+                    spec.multiplicity.method = if matches!(spec.method, OneWayMethod::KruskalWallis | OneWayMethod::Friedman) {
+                        MultiplicityMethod::DunnRankSum
+                    } else {
+                        MultiplicityMethod::HolmBonferroni
+                    };
+                }
+            }
             apply_multiplicity_override(&mut spec.multiplicity, norm, true, true)?;
         }
         AnalysisKind::Ancova(spec) => {
@@ -661,7 +686,7 @@ fn two_group_kind(method: TwoGroupMethod) -> AnalysisKind {
 }
 
 pub(super) fn default_one_way_anova(method: OneWayMethod) -> OneWayAnovaSpec {
-    OneWayAnovaSpec { method, ..OneWayAnovaSpec::default() }
+    OneWayAnovaSpec::for_method(method)
 }
 
 pub(super) fn default_factorial_anova(three_way: bool) -> FactorialAnovaSpec {

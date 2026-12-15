@@ -6,15 +6,18 @@ use crate::TableKind;
 #[cfg(doc)]
 use super::AnalysisSpec;
 use super::biostats::{DEFAULT_TRIM_PROPORTION, default_trim_proportion, is_default_trim_proportion};
-use super::{ModelFormulaSpec, MultiplicitySpec, WeightingScheme, is_default};
+use super::{ModelFormulaSpec, MultiplicityMethod, MultiplicitySpec, WeightingScheme, is_default};
 
 /// Omnibus one-way comparison method across `k >= 2` groups (`crates/stats::anova`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum OneWayMethod {
-    /// Classical Fisher homoscedastic one-way ANOVA *F*-test (`df_between = k - 1`, `df_within = N - k`; Fisher 1925; Zar 2010).
-    #[default]
+    /// Classical Fisher homoscedastic one-way ANOVA *F*-test (`df_between = k - 1`, `df_within = N - k`; Fisher 1925; Zar 2010). Assumes equal group variances.
     OrdinaryAnova,
-    /// Heteroscedastic Brown–Forsythe `F*` and Welch `W` one-way ANOVA for groups with unequal variances (Brown & Forsythe 1974; Welch 1951).
+    /// Heteroscedastic Welch `W` one-way ANOVA as the single primary omnibus test without assuming equal group variances (Welch 1951; Delacre et al. 2019; `SP4.2`).
+    #[default]
+    #[serde(alias = "welch_anova", alias = "welch")]
+    WelchAnova,
+    /// Heteroscedastic Brown–Forsythe `F*` and Welch `W` one-way ANOVA for groups with unequal variances (Brown & Forsythe 1974; Welch 1951). Retained for saved projects and explicit sensitivity comparisons.
     BrownForsytheAndWelch,
     /// One-way repeated-measures ANOVA across matched subject rows (`ColumnDesignHint::PairedRepeatedMeasures`).
     RepeatedMeasures {
@@ -28,8 +31,11 @@ pub enum OneWayMethod {
     /// Ordinary homoscedastic one-way ANOVA on natural-log-transformed strictly positive observations (`ln(Y)`), back-transforming geometric mean ratios.
     #[serde(alias = "lognormal_ordinary", alias = "lognormal_one_way_anova")]
     LognormalOrdinary,
+    /// Heteroscedastic Welch one-way ANOVA on natural-log-transformed strictly positive observations (`ln(Y)`) as the single primary omnibus test.
+    #[serde(alias = "lognormal_welch", alias = "lognormal_welch_anova")]
+    LognormalWelch,
     /// Heteroscedastic Brown–Forsythe and Welch one-way ANOVA on natural-log-transformed strictly positive observations (`ln(Y)`).
-    #[serde(alias = "lognormal_welch_bf", alias = "lognormal_welch_anova")]
+    #[serde(alias = "lognormal_welch_bf")]
     LognormalWelchBf,
     /// Repeated-measures one-way ANOVA (or REML mixed model) on natural-log-transformed strictly positive observations (`ln(Y)`).
     LognormalRepeatedMeasures {
@@ -40,6 +46,68 @@ pub enum OneWayMethod {
     /// Heteroscedastic one-way ANOVA on trimmed means using Winsorized variances and Welch-type degrees of freedom (Wilcox 2017, §7.1).
     #[serde(alias = "trimmed_means_anova", alias = "trimmed_anova", alias = "yuen_anova", alias = "t1way")]
     TrimmedMeansAnova,
+}
+
+impl OneWayMethod {
+    /// Returns `true` for heteroscedastic Welch / Brown–Forsythe one-way methods that do not assume equal variances.
+    #[must_use]
+    pub const fn uses_welch_unequal_variances(self) -> bool {
+        matches!(self, Self::WelchAnova | Self::LognormalWelch | Self::BrownForsytheAndWelch | Self::LognormalWelchBf)
+    }
+
+    /// Default family-wise all-pairs follow-up procedure for this omnibus variance model (`SP8.4`, `SPD15`).
+    ///
+    /// - Welch unequal-variance methods default to **Games–Howell** (Games & Howell 1976).
+    /// - Equal-variance parametric and repeated-measures methods default to **Tukey–Kramer** (`TukeyHsd`).
+    /// - Nonparametric rank methods (`KruskalWallis`, `Friedman`) default to **Dunn** (`DunnRankSum`).
+    /// - Trimmed-means ANOVA defaults to **Holm–Bonferroni**.
+    #[must_use]
+    pub const fn default_all_pairs_multiplicity(self) -> MultiplicityMethod {
+        match self {
+            Self::WelchAnova | Self::LognormalWelch | Self::BrownForsytheAndWelch | Self::LognormalWelchBf => MultiplicityMethod::GamesHowell,
+            Self::OrdinaryAnova | Self::LognormalOrdinary | Self::RepeatedMeasures { .. } | Self::LognormalRepeatedMeasures { .. } => {
+                MultiplicityMethod::TukeyHsd
+            }
+            Self::KruskalWallis | Self::Friedman => MultiplicityMethod::DunnRankSum,
+            Self::TrimmedMeansAnova => MultiplicityMethod::HolmBonferroni,
+        }
+    }
+
+    /// Default family-wise treatment-versus-control follow-up specification for this omnibus variance model (`SP8.4`, `SPD15`).
+    ///
+    /// - Welch unequal-variance methods default to **Holm-adjusted Welch tests** (`HolmBonferroni` with `control_column`).
+    /// - Equal-variance parametric and repeated-measures methods default to **Dunnett** (`Dunnett { control_column }`).
+    /// - Nonparametric rank methods default to **Dunn** with `control_column`.
+    #[must_use]
+    pub const fn default_vs_control_multiplicity(self, control_column: usize) -> MultiplicitySpec {
+        match self {
+            Self::WelchAnova | Self::LognormalWelch | Self::BrownForsytheAndWelch | Self::LognormalWelchBf | Self::TrimmedMeansAnova => {
+                MultiplicitySpec {
+                    method: MultiplicityMethod::HolmBonferroni,
+                    threshold: 0.05,
+                    report_confidence_intervals: true,
+                    control_column: Some(control_column),
+                    selected_pairs: None,
+                }
+            }
+            Self::OrdinaryAnova | Self::LognormalOrdinary | Self::RepeatedMeasures { .. } | Self::LognormalRepeatedMeasures { .. } => {
+                MultiplicitySpec {
+                    method: MultiplicityMethod::Dunnett { control_column },
+                    threshold: 0.05,
+                    report_confidence_intervals: true,
+                    control_column: None,
+                    selected_pairs: None,
+                }
+            }
+            Self::KruskalWallis | Self::Friedman => MultiplicitySpec {
+                method: MultiplicityMethod::DunnRankSum,
+                threshold: 0.05,
+                report_confidence_intervals: true,
+                control_column: Some(control_column),
+                selected_pairs: None,
+            },
+        }
+    }
 }
 
 /// Denominator degrees-of-freedom approximation for REML mixed-effects ANOVA and nested models.
@@ -80,17 +148,25 @@ pub struct OneWayAnovaSpec {
     pub trim_proportion: f64,
 }
 
-impl Default for OneWayAnovaSpec {
-    fn default() -> Self {
+impl OneWayAnovaSpec {
+    /// Construct a [`OneWayAnovaSpec`] for `method` paired with its family-wise all-pairs follow-up default (`SP8.4`, `SPD15`).
+    #[must_use]
+    pub fn for_method(method: OneWayMethod) -> Self {
         Self {
-            method: OneWayMethod::default(),
+            method,
             mixed_effects_reml: false,
             df_method: MixedModelDfMethod::default(),
             residual_covariance: ResidualCovariance::default(),
             compute_effect_sizes: false,
-            multiplicity: MultiplicitySpec::default(),
+            multiplicity: MultiplicitySpec { method: method.default_all_pairs_multiplicity(), ..MultiplicitySpec::default() },
             trim_proportion: DEFAULT_TRIM_PROPORTION,
         }
+    }
+}
+
+impl Default for OneWayAnovaSpec {
+    fn default() -> Self {
+        Self::for_method(OneWayMethod::default())
     }
 }
 

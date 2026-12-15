@@ -538,7 +538,7 @@ fn audit_82_alpha_aware_pvalue_stars_across_all_families() {
 
     let r_ow = run_kind_conf(
         &col_sheet("ow99", &[("G0", &[1.0, 1.2, 1.5, 1.8, 2.0, 2.1]), ("G1", &[1.7, 1.9, 2.2, 2.5, 2.7, 2.8])]),
-        AnalysisKind::OneWayAnova(OneWayAnovaSpec::default()),
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::OrdinaryAnova, ..Default::default() }),
         99.0,
     )
     .unwrap();
@@ -617,8 +617,8 @@ fn audit_ignored_text_listwise_finite_and_diagnostics_only_contracts() {
         AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::UnpairedT, ..Default::default() }),
         AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::PairedT, ..Default::default() }),
         AnalysisKind::BlandAltman(BlandAltmanSpec::default()),
-        AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::OrdinaryAnova, ..Default::default() }),
-        AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false }, ..Default::default() }),
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::OrdinaryAnova)),
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })),
     ] {
         assert!(has_ignored_text_warn(&run_kind(&dirty, kind.clone()).unwrap()), "missing warn for {kind:?}");
     }
@@ -932,12 +932,12 @@ fn opt_in_significance_gating_and_non_dichotomous_checklist_prose() {
     let km_def = run_kind(&sh_km, km_kind.clone()).unwrap();
     let km_pw_def = tab_by_id(&km_def, "survival-pairwise");
     assert!(!km_pw_def.column_headers.iter().any(|h| h == "Significant"));
-    assert_eq!(km_pw_def.column_headers.len(), 5);
+    assert_eq!(km_pw_def.column_headers.len(), 9);
     assert_eq!(cell_p_stars(&km_pw_def.rows[0][1]).1, "");
     let km_st = run_kind_stars(&sh_km, km_kind).unwrap();
     let km_pw_st = tab_by_id(&km_st, "survival-pairwise");
     assert_eq!(km_pw_st.column_headers.last().map(String::as_str), Some("Significant"));
-    assert_eq!(km_pw_st.column_headers.len(), 6);
+    assert_eq!(km_pw_st.column_headers.len(), 10);
 
     // 4. Threshold-screening analyses (PValueStack and MultipleRowTTests) keep their discovery/Significant columns by default.
     let ps_def = run_kind(

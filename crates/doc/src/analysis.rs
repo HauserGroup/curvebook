@@ -194,11 +194,13 @@ impl AnalysisKind {
             Self::PassingBablok(_) => String::from("Passing-Bablok regression"),
             Self::OneWayAnova(s) => match s.method {
                 OneWayMethod::OrdinaryAnova => String::from("Ordinary one-way ANOVA"),
+                OneWayMethod::WelchAnova => String::from("Welch's ANOVA"),
                 OneWayMethod::BrownForsytheAndWelch => String::from("Brown-Forsythe and Welch ANOVA"),
                 OneWayMethod::RepeatedMeasures { .. } => String::from("RM one-way ANOVA"),
                 OneWayMethod::KruskalWallis => String::from("Kruskal-Wallis test"),
                 OneWayMethod::Friedman => String::from("Friedman test"),
                 OneWayMethod::LognormalOrdinary => String::from("Lognormal one-way ANOVA"),
+                OneWayMethod::LognormalWelch => String::from("Lognormal Welch's ANOVA"),
                 OneWayMethod::LognormalWelchBf => String::from("Lognormal Brown-Forsythe and Welch ANOVA"),
                 OneWayMethod::LognormalRepeatedMeasures { .. } => String::from("Lognormal RM one-way ANOVA"),
                 OneWayMethod::TrimmedMeansAnova => String::from("Trimmed-means one-way ANOVA"),
@@ -591,6 +593,20 @@ impl AnalysisKind {
         ids.dedup();
         ids
     }
+
+    /// Borrow the embedded [`MultiplicitySpec`] when this analysis kind configures multiple comparisons.
+    #[must_use]
+    pub fn multiplicity_spec(&self) -> Option<&MultiplicitySpec> {
+        match self {
+            Self::OneWayAnova(s) => Some(&s.multiplicity),
+            Self::FactorialAnova(s) => Some(&s.multiplicity),
+            Self::Ancova(s) => Some(&s.multiplicity),
+            Self::NestedComparison(s) => Some(&s.multiplicity),
+            Self::MultipleRowTTests(s) => Some(&s.multiplicity),
+            Self::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => Some(multiplicity),
+            _ => None,
+        }
+    }
 }
 
 /// Stateful, mutable analysis node linking an upstream `DataSheet` (or analyzable `ResultSheet`)
@@ -850,7 +866,7 @@ mod linear_spec_tests {
 
     #[test]
     fn linear_regression_spec_backward_compat_and_deming_error_spec() {
-        assert_eq!(CURRENT_SCHEMA_VERSION, 12);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 13);
 
         let levene_default: LeveneTestSpec = serde_json::from_str("{}").unwrap();
         assert_eq!(levene_default.center, LeveneCenter::Median);

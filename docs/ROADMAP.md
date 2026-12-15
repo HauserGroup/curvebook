@@ -140,47 +140,47 @@ Owner: claimed: agent, 2026-12-15, branch feature/R33.9-reopen-rerun-guard · St
 - [x] **Resampling seeds:** confirm every bootstrap, permutation, and Monte Carlo path records the seed that ran (bootstrap and two-group permutation already do).
 
 ### R33.10 Welch-first unpaired comparisons
-Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
+Owner: agent · Status: in progress — claimed: agent, 2026-12-15, branch feature/R33.10-welch-first-schema-v13 · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
 
 Closes `SPD14` (`SP4.2`) and `SPD16` (`SP1.3`).
 
-- [ ] **Add `OneWayMethod::WelchAnova`:** persisted variant (schema v13) as the single primary omnibus default; keep `BrownForsytheAndWelch` intact for saved projects and explicit opt-in (decision 14), and decide whether `LognormalWelchBf` gets a parallel `LognormalWelch` variant.
-- [ ] **New analyses default to Welch** in `TwoGroupSpec::default()` and the one-way default, at every creation site (`crates/engine/src/cmd/analysis/compare_groups.rs`, `dialogs_canvas/analysis_catalog.rs`, `stat_anova_modal.rs`, the two-group dialog), plus titles, descriptor, and MCP schema.
-- [ ] **Fold changes:** suggest the existing log-scale methods (ratio paired *t*, lognormal *t* and ANOVA) for positive multiplicative data, without switching on observed data.
-- [ ] **"Why this default?"** text with a reviewer-ready sentence (`SP10.4`).
+- [x] **Add `OneWayMethod::WelchAnova`:** persisted variant (schema v13) as the single primary omnibus default; keep `BrownForsytheAndWelch` intact for saved projects and explicit opt-in (decision 14), and decide whether `LognormalWelchBf` gets a parallel `LognormalWelch` variant.
+- [x] **New analyses default to Welch** in `TwoGroupSpec::default()` and the one-way default, at every creation site (`crates/engine/src/cmd/analysis/compare_groups.rs`, `dialogs_canvas/analysis_catalog.rs`, `stat_anova_modal.rs`, the two-group dialog), plus titles, descriptor, and MCP schema.
+- [x] **Fold changes:** suggest the existing log-scale methods (ratio paired *t*, lognormal *t* and ANOVA) for positive multiplicative data, without switching on observed data.
+- [x] **"Why this default?"** text with a reviewer-ready sentence (`SP10.4`).
 
 ### R33.11 Family-wise follow-up defaults and interval labels
-Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9`, `R33.10` · Gate: post-Beta (non-blocking)
+Owner: agent · Status: in progress — claimed: agent, 2026-12-15, branch feature/R33.11-fwer-defaults-and-ci-labels · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9`, `R33.10` · Gate: post-Beta (non-blocking)
 
 Closes `SPD15` (`SP8.4`) and `SPD17` (`SP8.6`).
 
-- [ ] **Defaults by question:** Games–Howell for all pairs and Holm-adjusted Welch tests against a control; Tukey–Kramer and Dunnett when equal variances are chosen; screening and *P*-value stacks keep FDR (`crates/doc/src/analysis/multiplicity.rs`, `crates/stats/src/anova/posthoc.rs`).
-- [ ] **Labels:** marginal vs. simultaneous intervals, family size, correction and error rate, adjusted flag, *q* values, and the expected number of false positives for unadjusted families.
+- [x] **Defaults by question:** Games–Howell for all pairs and Holm-adjusted Welch tests against a control; Tukey–Kramer and Dunnett when equal variances are chosen; screening and *P*-value stacks keep FDR (`crates/doc/src/analysis/multiplicity.rs`, `crates/stats/src/anova/posthoc.rs`).
+- [x] **Labels:** marginal vs. simultaneous intervals, family size, correction and error rate, adjusted flag, *q* values, and the expected number of false positives for unadjusted families.
 
 ### R33.12 Points with 95 % CI as the default group graph
-Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
+Owner: agent · Status: in progress — claimed: agent, 2026-12-15, branch feature/R33.12-points-95ci-default-graph · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
 
 Closes `SPD13` (`SP2.2`).
 
-- [ ] **Default:** `ErrorBarMetric::ConfidenceInterval95` over points for new group graphs (`ErrorBarSpec::default()`, `crates/doc/src/graph.rs`); points with a mean or median mark and no bar at *n* ≤ 3 in the default view (`crates/chart/src/column_grouped/`).
-- [ ] **Docs and tests:** update [`figure-design.md`](figure-design.md) `F4.1` and chart reference tests; graph presets and examples that rely on SD bars keep them explicitly.
+- [x] **Default:** `ErrorBarMetric::ConfidenceInterval95` over points for new group graphs (`ErrorBarSpec::default()`, `crates/doc/src/graph.rs`); points with a mean or median mark and no bar at *n* ≤ 3 in the default view (`crates/chart/src/column_grouped/`).
+- [x] **Docs and tests:** update [`figure-design.md`](figure-design.md) `F4.1` and chart reference tests; graph presets and examples that rely on SD bars keep them explicitly.
 
 ### R33.13 User-set equivalence bounds and survival horizons
-Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
+Owner: claimed: r33-2-effect-ci, 2026-12-15, branch feature/R33.13-equivalence-bounds-and-survival · Status: in progress · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
 
 Closes `SPD9` (`SP3.5`); `SP1.7`, `SP3.2`.
 
-- [ ] **Equivalence:** no ±0.5 prefill in the two-group dialog; optional `reason` on `EquivalenceSpec` (schema v13) carried into the result and methods report.
-- [ ] **RMST:** new RMST analyses require a horizon; saved analyses keep their data-derived horizon, already labelled in results by `tau_is_default`.
-- [ ] **Survival summaries:** median survival with its CI beside the hazard ratio.
+- [x] **Equivalence:** no ±0.5 prefill in the two-group dialog; optional `reason` on `EquivalenceSpec` (schema v13) carried into the result and methods report.
+- [x] **RMST:** new RMST analyses require a horizon; saved analyses keep their data-derived horizon, already labelled in results by `tau_is_default`.
+- [x] **Survival summaries:** median survival with its CI beside the hazard ratio.
 
 ### R33.14 Rounding that follows each estimate's uncertainty
-Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
+Owner: claimed: r33-2-effect-ci, 2026-12-15, branch feature/R33.14-se-driven-rounding · Status: in progress · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
 
 Closes `SPD1` (`SP1.6`).
 
-- [ ] **Spec first:** rewrite [`interface-design.md`](interface-design.md#6-micro-copy-and-labels) `I6.10` with the adaptive *P* schedule.
-- [ ] **Display rounding:** two significant digits on the SE, CI matching the estimate's decimals, three significant digits when no SE exists, applied in result and report formatters; storage, copy, and export keep full precision.
+- [x] **Spec first:** rewrite [`interface-design.md`](interface-design.md#6-micro-copy-and-labels) `I6.10` with the adaptive *P* schedule.
+- [x] **Display rounding:** two significant digits on the SE, CI matching the estimate's decimals, three significant digits when no SE exists, applied in result and report formatters; storage, copy, and export keep full precision.
 
 ### R33.15 Optional study fields: unit, estimand, and intent
 Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)

@@ -821,7 +821,7 @@ impl<'a> FormCtx<'a> {
         numeric_field_errors: &mut BTreeMap<String, String>,
     ) -> Option<f64> {
         let ValidatedF64Spec { widget_id, draft_id, label, width_pt, height_pt, current_value, bounds } = spec;
-        let canonical = format_localized_draft_f64(current_value, locale_preset);
+        let canonical = if current_value.is_finite() { format_localized_draft_f64(current_value, locale_preset) } else { String::new() };
         let mut draft: String = self.ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| canonical.clone());
         let mut updated = None;
         let err_label = if label.is_empty() { widget_id } else { label };
@@ -870,7 +870,7 @@ impl<'a> FormCtx<'a> {
     /// TOST lower/upper bounds), managing temp-draft storage and canonical sync when `!has_error`.
     pub fn f64_draft_textbox(&mut self, spec: DraftF64Spec<'_>, locale_preset: &LocalePreset, has_error: bool) -> (String, bool) {
         let DraftF64Spec { widget_id, draft_id, label, width_pt, current_value } = spec;
-        let canonical = format_localized_draft_f64(current_value, locale_preset);
+        let canonical = if current_value.is_finite() { format_localized_draft_f64(current_value, locale_preset) } else { String::new() };
         let mut draft: String = self.ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| canonical.clone());
         if !label.is_empty() {
             self.ui.label(label);

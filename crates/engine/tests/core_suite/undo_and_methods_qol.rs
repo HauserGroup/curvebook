@@ -576,3 +576,187 @@ fn uncheckable_assumptions_and_small_sample_note_surface_in_methods_report() {
     assert!(report_km.contains("non-informative censoring"), "missing non-informative censoring in KM report:\n{report_km}");
     assert!(!report_km.contains("Small-sample note (n <= 5)"), "n=6 KM cohorts must not emit small-sample note:\n{report_km}");
 }
+
+#[test]
+fn equivalence_reason_flows_into_result_and_methods_report_and_new_rmst_requires_horizon() {
+    use curvebook_doc::{
+        Cell, ColumnDesignHint, ColumnTable, DataSheet, EquivalenceBoundsUnit, EquivalenceSpec, ProjectDocument, ResultCell, SheetId,
+        SurvivalAnalysisSpec, SurvivalTable, TableArchetype, TwoGroupMethod, TwoGroupSpec,
+    };
+    use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
+
+    let mut doc = ProjectDocument::new("Equivalence and RMST").unwrap();
+
+    // 1. Two-group TOST with user-specified reason flows into result sheet and methods report.
+    let mut col_table = ColumnTable::new(ColumnDesignHint::default(), 2, 6).unwrap();
+    col_table.data_sets[0].title = String::from("Control");
+    col_table.data_sets[1].title = String::from("Treated");
+    for (r, (&a, &b)) in [10.1, 10.2, 9.9, 10.0, 10.3, 9.8].iter().zip(&[10.0, 10.1, 10.2, 9.9, 10.0, 10.1]).enumerate() {
+        col_table.data_sets[0].cells[r][0] = Cell::number(a);
+        col_table.data_sets[1].cells[r][0] = Cell::number(b);
+    }
+    doc.add_data_sheet(DataSheet::new(SheetId::new("ds-eq"), "Groups", TableArchetype::Column(col_table)).unwrap()).unwrap();
+
+    // 2. Survival sheet for RMST horizon requirement check.
+    let mut surv_table = SurvivalTable::new(2, 4).unwrap();
+    surv_table.cohorts[0].title = String::from("Arm A");
+    surv_table.cohorts[1].title = String::from("Arm B");
+    for (r, &(t, sa, sb)) in [(2.0, 1.0, 1.0), (5.0, 1.0, 0.0), (8.0, 0.0, 1.0), (12.0, 1.0, 1.0)].iter().enumerate() {
+        surv_table.times[r] = Cell::number(t);
+        surv_table.cohorts[0].cells[r][0] = Cell::number(sa);
+        surv_table.cohorts[1].cells[r][0] = Cell::number(sb);
+    }
+    doc.add_data_sheet(DataSheet::new(SheetId::new("ds-surv"), "Survival", TableArchetype::Survival(surv_table)).unwrap()).unwrap();
+
+    let mut session = Session::from_document(doc);
+    let reason = "Smallest clinically meaningful change (1.5 units)";
+    ok_cmd(
+        &mut session,
+        "analysis.run",
+        json!({
+            "source_sheet_id": "ds-eq",
+            "sheet_id": "res-tost-reason",
+            "kind": AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method: TwoGroupMethod::UnpairedT,
+                equivalence: Some(EquivalenceSpec {
+                    lower: -1.5,
+                    upper: 1.5,
+                    unit: EquivalenceBoundsUnit::Raw,
+                    reason: Some(String::from(reason)),
+                }),
+                ..Default::default()
+            }),
+        }),
+    );
+
+    let tost_rs = session.document().result_sheet(&SheetId::new("res-tost-reason")).unwrap();
+    let tost_tab = tost_rs.tabs.iter().find(|t| t.id == "tost-equivalence").expect("tost tab");
+    let rationale_idx = tost_tab.row_labels.iter().position(|l| l == "Bounds rationale").expect("Bounds rationale row");
+    assert_eq!(tost_tab.rows[rationale_idx][0], ResultCell::Text(String::from(reason)));
+
+    let report = generate_methods_report(session.document(), &SheetId::new("res-tost-reason"), ReportFormat::PlainText).unwrap();
+    assert!(report.contains("raw equivalence bounds [-1.5, 1.5]"), "expected bounds and unit in report: {report}");
+    assert!(report.contains(reason), "expected user-specified rationale in report: {report}");
+
+    // 3. New Kaplan-Meier analysis with compute_rmst = true and rmst_horizon = None is rejected.
+    let err = session
+        .execute(
+            "analysis.run",
+            json!({
+                "source_sheet_id": "ds-surv",
+                "sheet_id": "res-km-rmst-missing",
+                "kind": AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+                    log_rank_mantel_cox: true,
+                    gehan_breslow_wilcoxon: false,
+                    trend_test: false,
+                    asymmetrical_greenwood_ci: true,
+                    multiplicity: Default::default(),
+                    mv_time_column: None,
+                    mv_status_column: None,
+                    mv_group_column: None,
+                    event_code: None,
+                    censored_code: None,
+                    treat_other_as: Default::default(),
+                    ratio_median_ci: false,
+                    mv_status_columns: Vec::new(),
+                    mv_group_columns: Vec::new(),
+                    compute_rmst: true,
+                    rmst_horizon: None,
+                }),
+            }),
+        )
+        .unwrap_err();
+    assert_eq!(err.code, curvebook_doc::ErrorCode::BadInput);
+    assert!(err.message().contains("rmst_horizon"), "unexpected error: {}", err.message());
+
+    // 4. New Kaplan-Meier analysis with explicit positive rmst_horizon succeeds.
+    ok_cmd(
+        &mut session,
+        "analysis.run",
+        json!({
+            "source_sheet_id": "ds-surv",
+            "sheet_id": "res-km-rmst-explicit",
+            "kind": AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+                log_rank_mantel_cox: true,
+                gehan_breslow_wilcoxon: false,
+                trend_test: false,
+                asymmetrical_greenwood_ci: true,
+                multiplicity: Default::default(),
+                mv_time_column: None,
+                mv_status_column: None,
+                mv_group_column: None,
+                event_code: None,
+                censored_code: None,
+                treat_other_as: Default::default(),
+                ratio_median_ci: false,
+                mv_status_columns: Vec::new(),
+                mv_group_columns: Vec::new(),
+                compute_rmst: true,
+                rmst_horizon: Some(10.0),
+            }),
+        }),
+    );
+    let km_rs = session.document().result_sheet(&SheetId::new("res-km-rmst-explicit")).unwrap();
+    assert!(km_rs.tabs.iter().any(|t| t.id == "km-rmst"), "expected RMST tab when explicit horizon is supplied");
+}
+
+#[test]
+fn se_driven_rounding_in_methods_report_preserves_full_precision_in_storage_and_exports() {
+    use curvebook_doc::{AnalysisSpec, CiBound, ImportedSnapshotSpec, ProjectDocument, ResultCell, ResultSheet, ResultTab, ResultTabKind};
+    use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
+
+    let mut doc = ProjectDocument::new("SE Rounding Audit").unwrap();
+    let raw_est = 1.234_567_89_f64;
+    let raw_se = 0.034_123_45_f64;
+    let raw_lo = 1.167_234_56_f64;
+    let raw_hi = 1.301_901_22_f64;
+
+    let spec = AnalysisSpec::new(
+        SheetId::new("res-se-round"),
+        SheetId::new("ds-1"),
+        AnalysisKind::ImportedSnapshot(ImportedSnapshotSpec { original_kind_label: String::from("LinearFit") }),
+    )
+    .unwrap();
+    let mut rs = ResultSheet::new_imported(spec, "pzfx", "LinearFit", "SE rounding test").unwrap();
+    rs.status = ResultStatus::UpToDate;
+    rs.tabs.push(ResultTab {
+        id: String::from("params"),
+        title: String::from("Best-fit values"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec![String::from("Best-fit value"), String::from("Std. Error"), String::from("95% CI")],
+        row_labels: vec![String::from("Slope")],
+        rows: vec![vec![
+            ResultCell::Number { value: raw_est, prefix: None, units: None },
+            ResultCell::Number { value: raw_se, prefix: None, units: None },
+            ResultCell::ConfidenceInterval { lower: CiBound::Finite(raw_lo), upper: CiBound::Finite(raw_hi) },
+        ]],
+        footnotes: Vec::new(),
+    });
+    doc.add_result_sheet(rs).unwrap();
+
+    // 1. Methods report applies SE-driven display rounding (SE = 0.034 -> 3 decimal places).
+    let md = generate_methods_report(&doc, &SheetId::new("res-se-round"), ReportFormat::Markdown).unwrap();
+    assert!(md.contains("1.235"), "expected estimate rounded to 3 dp matching SE: {md}");
+    assert!(md.contains("0.034"), "expected SE rounded to 2 sig figs (3 dp): {md}");
+    assert!(md.contains("[1.167, 1.302]"), "expected CI rounded to match estimate's 3 dp: {md}");
+
+    // 2. Stored ResultCell retains exact full f64 precision.
+    let stored = &doc.result_sheets[0].tabs[0].rows[0];
+    assert_eq!(stored[0].as_f64(), Some(raw_est));
+    assert_eq!(stored[1].as_f64(), Some(raw_se));
+
+    // 3. JSON and CSV exports retain full f64 precision without SE display truncation.
+    let session = Session::from_document(doc);
+    let json_export = curvebook_format::export_result_sheet_json(&session.document().result_sheets[0], false).unwrap();
+    assert!(json_export.contains("1.23456789"), "JSON export must preserve full f64 precision: {json_export}");
+    assert!(json_export.contains("0.03412345"), "JSON export must preserve full SE precision: {json_export}");
+
+    let (csv_export, _) = curvebook_format::try_export_result_tab_csv_with_warnings(
+        &session.document().result_sheets[0],
+        &session.document().result_sheets[0].tabs[0],
+        &curvebook_format::CsvOptions::default(),
+    )
+    .unwrap();
+    assert!(csv_export.contains("1.23456789"), "CSV export must preserve full f64 precision: {csv_export}");
+    assert!(csv_export.contains("0.03412345"), "CSV export must preserve full SE precision: {csv_export}");
+}

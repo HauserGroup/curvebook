@@ -292,7 +292,7 @@ fn engine_command_round_trips_for_analysis_and_constant_hook_dialogs() {
     // 3. EditAnalysisParameters (Cmd+T) auto-title / custom title & commit
     let snap = app.document().clone();
     assert!(app.canvas_dialogs.open_edit_parameters(&snap, &"res-anova".into()));
-    assert_eq!(app.canvas_dialogs.edit_params.preview_title(), Some("Ordinary one-way ANOVA"));
+    assert_eq!(app.canvas_dialogs.edit_params.preview_title(), Some("Welch's ANOVA"));
     let mut rm_spec = OneWayAnovaSpec { method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true }, ..Default::default() };
     assert!(app.canvas_dialogs.edit_params.set_kind(AnalysisKind::OneWayAnova(rm_spec.clone())));
     assert_eq!(app.canvas_dialogs.edit_params.preview_title(), Some("RM one-way ANOVA"));

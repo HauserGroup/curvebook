@@ -11,7 +11,7 @@ use super::helpers::{column_titles_for_draft, modal_clipped_text, multiplicity_h
 use super::{AnovaModalEguiState, SelectedPairsFilterCache, TabRenderCtx};
 
 /// `true` when `method` lives only in the collapsed "More methods" list, so the disclosure must
-/// open on reopen and count it as modified. `None` is listed there too, so it counts.
+/// open on reopen and count it as modified.
 pub(super) fn is_non_default_secondary_post_hoc_method(method: MultiplicityMethod) -> bool {
     !matches!(
         method,
@@ -19,8 +19,10 @@ pub(super) fn is_non_default_secondary_post_hoc_method(method: MultiplicityMetho
             | MultiplicityMethod::Dunnett { .. }
             | MultiplicityMethod::DunnRankSum
             | MultiplicityMethod::HolmSidak
+            | MultiplicityMethod::HolmBonferroni
             | MultiplicityMethod::GamesHowell
             | MultiplicityMethod::BenjaminiHochbergFdr
+            | MultiplicityMethod::None
     )
 }
 
@@ -58,10 +60,12 @@ pub(super) fn render_tab_multiple_comparisons(
         }
 
         card.ui.add_space(m.space_xs);
-        let primary_seg_methods: [(&str, &str, MultiplicityMethod); 3] = [
-            ("edit.post_hoc.holm_sidak", "holm_sidak", MultiplicityMethod::HolmSidak),
+        let primary_seg_methods: [(&str, &str, MultiplicityMethod); 5] = [
             ("edit.post_hoc.games_howell", "games_howell", MultiplicityMethod::GamesHowell),
+            ("edit.post_hoc.holm_bonferroni", "holm_bonferroni", MultiplicityMethod::HolmBonferroni),
+            ("edit.post_hoc.holm_sidak", "holm_sidak", MultiplicityMethod::HolmSidak),
             ("edit.post_hoc.bh", "bh", MultiplicityMethod::BenjaminiHochbergFdr),
+            ("edit.post_hoc.none", "none", MultiplicityMethod::None),
         ];
         if let Some(slug) = card.segmented_row(primary_seg_methods.into_iter().map(|(wid, slug, m)| {
             SegmentItem::new(wid, post_hoc_banner_name(rc.locale, m), slug, mult.method == m)
@@ -78,22 +82,20 @@ pub(super) fn render_tab_multiple_comparisons(
             tr(rc.locale, "stat_params.post_hoc.more_methods"),
             state.more_post_hoc_open,
             secondary_modified,
-            "Show additional multiplicity correction methods (Bonferroni, Holm, Sidak, Scheffe, Fisher LSD, and FDR).",
+            "Show additional multiplicity correction methods (Bonferroni, Hochberg, Hommel, Sidak, Scheffe, Fisher LSD, and FDR).",
         ) {
             state.more_post_hoc_open = !state.more_post_hoc_open;
         }
         if state.more_post_hoc_open {
             card.ui.add_space(m.space_xs);
-            let secondary_seg_methods: [(&str, &str, MultiplicityMethod); 11] = [
+            let secondary_seg_methods: [(&str, &str, MultiplicityMethod); 9] = [
                 ("edit.post_hoc.bonferroni", "bonferroni", MultiplicityMethod::Bonferroni),
-                ("edit.post_hoc.holm_bonferroni", "holm_bonferroni", MultiplicityMethod::HolmBonferroni),
                 ("edit.post_hoc.hochberg", "hochberg", MultiplicityMethod::Hochberg),
                 ("edit.post_hoc.hommel", "hommel", MultiplicityMethod::Hommel),
                 ("edit.post_hoc.sidak", "sidak", MultiplicityMethod::Sidak),
                 ("edit.post_hoc.duncan", "duncan", MultiplicityMethod::Duncan),
                 ("edit.post_hoc.scheffe", "scheffe", MultiplicityMethod::Scheffe),
                 ("edit.post_hoc.fisher_lsd", "fisher_lsd", MultiplicityMethod::FisherLsd),
-                ("edit.post_hoc.none", "none", MultiplicityMethod::None),
                 ("edit.post_hoc.bky", "bky", MultiplicityMethod::TwoStageBkyFdr),
                 ("edit.post_hoc.by", "by", MultiplicityMethod::BenjaminiYekutieliFdr),
             ];
@@ -123,21 +125,7 @@ pub(super) fn render_tab_multiple_comparisons(
             rc.ep.compare_against_control,
             &cmp_ctrl_en,
         ) {
-            let next_cmp = !rc.ep.compare_against_control;
-            if next_cmp && rc.ep.assume_gaussian {
-                intents.push(UiIntent::StatParams(StatParamsIntent::SetMultiplicityMethod { slug: String::from("dunnett") }));
-            } else if !next_cmp {
-                let fallback = if !rc.ep.assume_gaussian {
-                    "dunn"
-                } else if gate(MultiplicityMethod::TukeyHsd).enabled {
-                    "tukey"
-                } else {
-                    "bonferroni"
-                };
-                intents.push(UiIntent::StatParams(StatParamsIntent::SetMultiplicityMethod { slug: String::from(fallback) }));
-            } else {
-                intents.push(UiIntent::StatParams(StatParamsIntent::SetCompareAgainstControl { enabled: true }));
-            }
+            intents.push(UiIntent::StatParams(StatParamsIntent::SetCompareAgainstControl { enabled: !rc.ep.compare_against_control }));
         }
 
         let ctrl_en = r3_control_column_picker(rc.ep.compare_against_control, mult.method);
