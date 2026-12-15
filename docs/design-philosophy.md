@@ -86,7 +86,7 @@ The interface, figure and documentation specs apply this to interaction, exports
 
 **Position.** Show the result of an action, make dependencies between source data and derived outputs visible, and offer Undo for reversible edits. The scientist decides when to change source data, switch methods or overwrite a file. Derived work can recompute in response to an edit while preserving the chosen method and making its status clear.
 
-Match interruption and commitment to consequence. Routine status (recomputation, stale flags, provenance) sits passively near the work without breaking context; modal alerts are reserved for critical decisions so they keep their force. Reversible previews may respond immediately during an interaction, while destructive or consequential actions wait for explicit commitment. [Green and Petre, 1996](design-philosophy-sources.md#green--petre-1996-cognitive-dimensions-of-notations), [Apple HIG: Feedback](design-philosophy-sources.md#apple-hig--feedback-platform-guideline), [Freiberg, 2023](design-philosophy-sources.md#freiberg-2023-invisible-details-of-interaction-design-practitioner-essay), [Feedback and recomputation](interface-design.md#8-feedback-and-progress)
+Match interruption and commitment to consequence. Routine status (recomputation, stale flags, provenance) sits passively near the work without breaking context; modal alerts are reserved for critical decisions and kept brief so they keep their force and do not compound interruption. Reversible previews may respond immediately during an interaction, while destructive or consequential actions wait for explicit commitment. [Green and Petre, 1996](design-philosophy-sources.md#green--petre-1996-cognitive-dimensions-of-notations), [Trafton et al., 2003](design-philosophy-sources.md#trafton-et-al-2003-preparing-to-resume-an-interrupted-task), [Apple HIG: Feedback](design-philosophy-sources.md#apple-hig--feedback-platform-guideline), [Freiberg, 2023](design-philosophy-sources.md#freiberg-2023-invisible-details-of-interaction-design-practitioner-essay), [Feedback and recomputation](interface-design.md#8-feedback-and-progress)
 
 ---
 
@@ -141,6 +141,22 @@ Keep controls aligned inside small, clearly bounded groups, show only context-re
 
 ---
 
+### DP9 Design for returning and sharing without slowing exploration *(draft)*
+
+**Position.** Memory decays quickly across interruptions and weeks away; bare sheet names in a tree and scattered external scratchpads fail once context is cold. Keep re-orientation cues perceptually visible and situated in the workspace — showing actual content, recent changes, dependency and stale status, and project-situated notes (Info sheets and annotations) so scientists record *why*, not *where*. [Trafton et al., 2003](design-philosophy-sources.md#trafton-et-al-2003-preparing-to-resume-an-interrupted-task), [Parnin and DeLine, 2010](design-philosophy-sources.md#parnin--deline-2010-evaluating-cues-for-resuming-interrupted-programming-tasks)
+
+Real data analysis is iterative, non-linear and full of dead ends, and scientists rarely stop to write documentation unless it pays off immediately. Capture method provenance and dependencies automatically during exploration so prior work is not silently lost, make lightweight structure immediately useful for navigating the project, and keep personal exploratory history cleanly separate from shareable outputs (figures, layouts and methods reports) — leaving room for the human interpretation that software cannot generate. [Rule, Tabard and Hollan, 2018](design-philosophy-sources.md#rule-tabard--hollan-2018-exploration-and-explanation-in-computational-notebooks), [Parnin and DeLine, 2010](design-philosophy-sources.md#parnin--deline-2010-evaluating-cues-for-resuming-interrupted-programming-tasks)
+
+---
+
+### DP10 Accessible means usable, not merely compliant *(draft)*
+
+**Position.** Technical conformance (contrast, target sizes, AccessKit names, roles and states) is necessary but only half the story: non-visual and keyboard-only users are hit hardest by the same structural flaws that slow everyone down — unpredictable navigation, irrelevant chrome ahead of the work, unannounced focus or state changes, and unmemorizable shortcut sprawl. [Power, Freire, Petrie and Swallow, 2012](design-philosophy-sources.md#power-freire-petrie--swallow-2012-guidelines-are-only-half-of-the-story), [Schaadhardt, Hiniker and Wobbrock, 2021](design-philosophy-sources.md#schaadhardt-hiniker--wobbrock-2021-understanding-blind-screen-reader-users-experiences-of-digital-artboards)
+
+On 2D canvases (graphs and multi-panel layouts), never leave screen-reader or keyboard users guessing in raw Z-order or uncontextualized coordinates: expose spatial reading order and relative/boundary cues alongside exact symbolic fields, explicitly confirm *which* object changed and *how* so canvases never feel fragile, and preserve accessible polarity, contrast and Reduce Motion options. [Schaadhardt, Hiniker and Wobbrock, 2021](design-philosophy-sources.md#schaadhardt-hiniker--wobbrock-2021-understanding-blind-screen-reader-users-experiences-of-digital-artboards), [Non-visual accessibility](interface-design.md#9-non-visual-accessibility)
+
+---
+
 ## 5. Related philosophies
 
 - **Statistical Philosophy (separate).** Governs method selection, reporting and provenance — putting estimates and uncertainty first, keeping the chosen method visible, and preserving the method a saved result used. [Statistical Philosophy, SP1, SP4 and SP8](statistical-philosophy.md), [Figure design, F4.6](figure-design.md#4-honest-defaults)
@@ -167,7 +183,7 @@ Keep controls aligned inside small, clearly bounded groups, show only context-re
 
 In this pass, ask whether the scientist can find the command they need, tell where it acts and find it again later.
 
-1. **What do scientists need to recognise when they return after time away?** Walk through an existing project to see which names, locations and status cues help them re-orient — and decide whether returning-user orientation warrants its own principle beyond `DP4.5`.
+1. ~~**What do scientists need to recognise when they return after time away?**~~ *Resolved — see [Decision 2](design-philosophy-sources.md#decision-log) (`DP9`, `DP2`).*
 2. **What should change on the toolbar when switching *between* sheet types** (`DP4.1`, `DP4.5`)? Within one sheet type, `I4.7` keeps actions in place ("disable, don't hide"). Across sheet types (e.g., Data Table → Graph → Layout), balance keeping common landmarks spatially fixed ([Scarr, Cockburn, Gutwin and Bunt, 2012](design-philosophy-sources.md#scarr-cockburn-gutwin--bunt-2012-improving-command-selection-with-commandmaps)) against swapping sheet-specific actions cleanly.
 3. **Where do existing menus make commands hard to find** (`DP4`)? Walk through representative tasks before deciding when to add a group or category.
 4. **Where do palette synonyms live** (`DP4.6`), and how are they translated?
