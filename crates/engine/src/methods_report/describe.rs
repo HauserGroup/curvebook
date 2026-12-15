@@ -465,37 +465,27 @@ fn describe_transform(s: &TransformAnalysisSpec, source_ds: Option<&DataSheet>) 
         TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, output_percent, per_data_set } => {
             let scale = if *output_percent { "0% to 100%" } else { "0.0 to 1.0" };
             let scope = if *per_data_set { "per dataset" } else { "globally across datasets" };
-            vec![plain(format!(
-                "Data normalization onto [{scale}] {scope} anchored at 0={} and 100={}.",
-                format_anchor(zero_anchor),
-                format_anchor(hundred_anchor)
-            ))]
+            let zero_desc = format_anchor(zero_anchor, source_ds);
+            let hundred_desc = format_anchor(hundred_anchor, source_ds);
+            let division = describe_normalize_division(zero_anchor, hundred_anchor, *output_percent, source_ds);
+            vec![plain(format!("Data normalization onto [{scale}] {scope} anchored at 0={zero_desc} and 100={hundred_desc} ({division})."))]
         }
         TransformAnalysisSpec::RemoveBaseline { baseline_columns, operation, baseline_kind, retain_unselected_columns } => {
-            let op_lbl = match operation {
-                BaselineOperation::Difference => "difference",
-                BaselineOperation::Ratio => "ratio",
-                BaselineOperation::PercentChange => "percent change",
-                BaselineOperation::FractionalChange => "fractional change",
-                BaselineOperation::Add => "addition",
-                BaselineOperation::Multiply => "multiplication",
-            };
-            let source_desc = match baseline_kind {
-                None => format!("baseline column indices {baseline_columns:?}"),
-                Some(BaselineKind::ColumnsRowWise(cols)) => format!("row-wise mean of baseline columns {cols:?}"),
-                Some(BaselineKind::ColumnsMean(cols)) => format!("grand mean of baseline columns {cols:?}"),
-                Some(BaselineKind::Constant(v)) => format!("constant scalar baseline {}", format_exact_float(*v)),
-                Some(BaselineKind::RowRangeMean { start_row, end_row }) => format!("per-column mean across rows {start_row}..={end_row}"),
-                Some(BaselineKind::FirstAndLastLinear { first_k, last_k }) => {
-                    format!("linear baseline interpolated across first {first_k} and last {last_k} rows")
-                }
-                Some(BaselineKind::PairedEveryOtherColumn) => String::from("paired every-other-column baselines"),
-                Some(BaselineKind::OlsLinearWithX { first_k, last_k }) => {
-                    format!("OLS linear baseline against X fitted on first {first_k} and last {last_k} rows")
-                }
-            };
+            let source_desc = describe_baseline_source(baseline_columns, baseline_kind.as_ref(), source_ds);
             let retain = if *retain_unselected_columns { " Unselected columns were retained unchanged." } else { "" };
-            vec![plain(format!("Baseline removal ({op_lbl}) relative to {source_desc}.{retain}"))]
+            let body = match operation {
+                BaselineOperation::Difference => format!("Baseline removal (difference) relative to {source_desc}."),
+                BaselineOperation::Ratio => format!("Baseline removal (ratio: each value divided by {source_desc})."),
+                BaselineOperation::PercentChange => {
+                    format!("Baseline removal (percent change: 100 * (Y - baseline) / baseline relative to {source_desc}).")
+                }
+                BaselineOperation::FractionalChange => {
+                    format!("Baseline removal (fractional change: (Y - baseline) / baseline relative to {source_desc}).")
+                }
+                BaselineOperation::Add => format!("Baseline removal (addition) relative to {source_desc}."),
+                BaselineOperation::Multiply => format!("Baseline removal (multiplication) relative to {source_desc}."),
+            };
+            vec![plain(format!("{body}{retain}"))]
         }
         TransformAnalysisSpec::Transpose { swap_row_and_column_titles } => {
             vec![plain(format!("Matrix transposition (swap row/column titles = {swap_row_and_column_titles})."))]
@@ -650,7 +640,7 @@ fn format_math_preset(preset: MathTransformPreset, axis_symbol: &str) -> String 
     }
 }
 
-fn format_anchor(anchor: &NormalizeAnchor) -> String {
+pub(super) fn format_anchor(anchor: &NormalizeAnchor, source_ds: Option<&DataSheet>) -> String {
     match anchor {
         NormalizeAnchor::ColumnMin => String::from("column minimum"),
         NormalizeAnchor::ColumnMax => String::from("column maximum"),
@@ -658,8 +648,54 @@ fn format_anchor(anchor: &NormalizeAnchor) -> String {
         NormalizeAnchor::FirstRow => String::from("first row"),
         NormalizeAnchor::LastRow => String::from("last row"),
         NormalizeAnchor::FixedValue(v) => format_exact_float(*v),
-        NormalizeAnchor::ControlColumnMean { column } => format!("mean of control column {}", column + 1),
+        NormalizeAnchor::ControlColumnMean { column } => {
+            if source_ds.is_some() {
+                format!("mean of control column '{}' (column {})", column_title_at(source_ds, *column), column + 1)
+            } else {
+                format!("mean of control column {}", column + 1)
+            }
+        }
         NormalizeAnchor::Hooked(h) => format!("hooked scalar ({})", format_hook_source_with_doc(None, h)),
+    }
+}
+
+pub(super) fn describe_normalize_division(
+    zero_anchor: &NormalizeAnchor,
+    hundred_anchor: &NormalizeAnchor,
+    output_percent: bool,
+    source_ds: Option<&DataSheet>,
+) -> String {
+    let zero_desc = format_anchor(zero_anchor, source_ds);
+    let hundred_desc = format_anchor(hundred_anchor, source_ds);
+    let scale_suffix = if output_percent { " and multiplied by 100%" } else { "" };
+    if matches!(zero_anchor, NormalizeAnchor::FixedValue(v) if *v == 0.0) {
+        format!("each value was divided by {hundred_desc}{scale_suffix}")
+    } else {
+        format!("each value was computed as (Y - {zero_desc}) / ({hundred_desc} - {zero_desc}){scale_suffix}")
+    }
+}
+
+pub(super) fn describe_baseline_source(baseline_columns: &[usize], baseline_kind: Option<&BaselineKind>, source_ds: Option<&DataSheet>) -> String {
+    let fmt_cols = |cols: &[usize]| -> String {
+        if source_ds.is_some() && !cols.is_empty() {
+            cols.iter().map(|&c| format!("'{}'", column_title_at(source_ds, c))).collect::<Vec<_>>().join(", ")
+        } else {
+            format!("{cols:?}")
+        }
+    };
+    match baseline_kind {
+        None => format!("baseline column(s) {}", fmt_cols(baseline_columns)),
+        Some(BaselineKind::ColumnsRowWise(cols)) => format!("row-wise mean of baseline column(s) {}", fmt_cols(cols)),
+        Some(BaselineKind::ColumnsMean(cols)) => format!("grand mean of baseline column(s) {}", fmt_cols(cols)),
+        Some(BaselineKind::Constant(v)) => format!("constant scalar baseline {}", format_exact_float(*v)),
+        Some(BaselineKind::RowRangeMean { start_row, end_row }) => format!("per-column mean across rows {start_row}..={end_row}"),
+        Some(BaselineKind::FirstAndLastLinear { first_k, last_k }) => {
+            format!("linear baseline interpolated across first {first_k} and last {last_k} rows")
+        }
+        Some(BaselineKind::PairedEveryOtherColumn) => String::from("paired every-other-column baselines"),
+        Some(BaselineKind::OlsLinearWithX { first_k, last_k }) => {
+            format!("OLS linear baseline against X fitted on first {first_k} and last {last_k} rows")
+        }
     }
 }
 

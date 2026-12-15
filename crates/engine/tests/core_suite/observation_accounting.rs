@@ -818,3 +818,163 @@ fn two_group_unpaired_ignores_non_numeric_in_unanalyzed_third_column() {
         assert_reports_contain(&session, &id, "8 active numeric observation(s) analyzed; 0 non-numeric cells ignored.", kind);
     }
 }
+
+#[test]
+fn exclusion_reasons_listed_per_group_in_manuscript_and_full_report() {
+    use curvebook_doc::CellCoord;
+    use curvebook_engine::methods_report::{ReportFormat, ReportScope, generate_methods_report_with_scope};
+
+    let clean_sheet = col_sheet("col-clean", "Clean Assay", &[("Control", &[10.0, 10.5, 11.0, 10.2]), ("Treated", &[15.0, 15.5, 16.0, 15.2])]);
+    let mut excl_sheet = col_sheet(
+        "col-excl",
+        "Exclusion Assay",
+        &[
+            ("Control", &[10.0, 10.5, 11.0, 10.2, 10.8]),
+            ("LowDose", &[12.0, 12.5, 99.0, 88.0, 12.4]),
+            ("HighDose", &[18.0, 77.0, 66.0, 18.5, 18.2]),
+            ("Washout", &[11.0, 11.2, 55.0, 11.4, 11.6]),
+        ],
+    );
+    excl_sheet.set_excluded_with_reason(CellCoord::new(2, 1, 0), "pipetting_error", "bubble in well", "2026-12-15T00:00:00Z").unwrap();
+    excl_sheet.set_excluded(CellCoord::new(3, 1, 0), true).unwrap();
+    excl_sheet.set_excluded_with_reason(CellCoord::new(1, 2, 0), "instrument_fault", "", "2026-12-15T00:00:00Z").unwrap();
+    excl_sheet.set_excluded_with_reason(CellCoord::new(2, 2, 0), "instrument_fault", "", "2026-12-15T00:00:00Z").unwrap();
+    excl_sheet.set_excluded(CellCoord::new(2, 3, 0), true).unwrap();
+
+    let mut session = session_with("Exclusion Reasons Study", vec![clean_sheet, excl_sheet]);
+    ok_cmd(&mut session, "stats.run", json!({ "source_sheet_id": "col-clean", "sheet_id": "res-clean", "kind": "unpaired_t" }));
+    ok_cmd(&mut session, "stats.run", json!({ "source_sheet_id": "col-excl", "sheet_id": "res-excl", "kind": "one_way_anova" }));
+
+    let clean_m =
+        generate_methods_report_with_scope(session.document(), &SheetId::new("res-clean"), ReportFormat::PlainText, ReportScope::Methods).unwrap();
+    let clean_f =
+        generate_methods_report_with_scope(session.document(), &SheetId::new("res-clean"), ReportFormat::PlainText, ReportScope::FullReport).unwrap();
+    assert!(clean_m.contains("No observations were manually excluded prior to analysis.") && !clean_m.contains("Exclusion reasons by group"));
+    assert!(clean_f.contains("0 cells masked as excluded prior to analysis.") && !clean_f.contains("Exclusion reasons by group"));
+
+    for scope in [ReportScope::Methods, ReportScope::FullReport] {
+        for fmt in [ReportFormat::PlainText, ReportFormat::Markdown, ReportFormat::Latex] {
+            let rep = generate_methods_report_with_scope(session.document(), &SheetId::new("res-excl"), fmt, scope).unwrap();
+            let (_, reasons_part) = rep
+                .split_once("Exclusion reasons by group:")
+                .unwrap_or_else(|| panic!("missing per-group exclusion reasons ({scope:?}/{fmt:?}):\n{rep}"));
+            let reasons_sentence = reasons_part.split('.').next().unwrap_or(reasons_part);
+            assert!(
+                reasons_sentence.contains("LowDose (2:")
+                    && reasons_sentence.contains("bubble in well")
+                    && reasons_sentence.contains("1 without a recorded reason")
+                    && reasons_sentence.contains("HighDose (2:")
+                    && reasons_sentence.contains("(x2)")
+                    && reasons_sentence.contains("Washout (1: no reason recorded)")
+                    && !reasons_sentence.contains("Control"),
+                "unexpected per-group exclusion report ({scope:?}/{fmt:?}):\n{rep}"
+            );
+        }
+    }
+}
+
+#[test]
+fn normalisation_records_divisor_and_emits_quiet_control_note_on_one_sample_tests() {
+    use curvebook_doc::{BaselineKind, BaselineOperation, ChecklistStatus, NormalizeAnchor, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec};
+    use curvebook_engine::methods_report::{ReportFormat, ReportScope, generate_methods_report_with_scope};
+
+    let raw =
+        col_sheet("col-raw", "Assay Raw", &[("Control", &[100.0, 105.0, 95.0, 102.0, 98.0]), ("Treated", &[140.0, 152.0, 138.0, 149.0, 146.0])]);
+    let mut session = session_with("Control Normalisation Study", vec![raw]);
+
+    let norm_spec = AnalysisSpec::new(
+        "res-norm",
+        "col-raw",
+        AnalysisKind::Transform(TransformAnalysisSpec::Normalize {
+            zero_anchor: NormalizeAnchor::FixedValue(0.0),
+            hundred_anchor: NormalizeAnchor::ControlColumnMean { column: 0 },
+            output_percent: true,
+            per_data_set: false,
+        }),
+    )
+    .unwrap();
+    let ratio_spec = AnalysisSpec::new(
+        "res-ratio",
+        "col-raw",
+        AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline {
+            baseline_columns: vec![0],
+            operation: BaselineOperation::Ratio,
+            baseline_kind: Some(BaselineKind::ColumnsMean(vec![0])),
+            retain_unselected_columns: false,
+        }),
+    )
+    .unwrap();
+    let mut one_sample_norm = AnalysisSpec::new(
+        "res-os-norm",
+        "res-norm",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::OneSampleT { hypothetical: 100.0 }, ..Default::default() }),
+    )
+    .unwrap();
+    one_sample_norm.selected_data_sets = vec![1];
+
+    let mut one_sample_ratio = AnalysisSpec::new(
+        "res-os-ratio",
+        "res-ratio",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::OneSampleWilcoxon { hypothetical: 1.0 }, ..Default::default() }),
+    )
+    .unwrap();
+    one_sample_ratio.selected_data_sets = vec![0];
+
+    let mut one_sample_raw = AnalysisSpec::new(
+        "res-os-raw",
+        "col-raw",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::OneSampleT { hypothetical: 100.0 }, ..Default::default() }),
+    )
+    .unwrap();
+    one_sample_raw.selected_data_sets = vec![1];
+
+    for spec in [norm_spec, ratio_spec, one_sample_norm, one_sample_ratio, one_sample_raw] {
+        ok_cmd(&mut session, "analysis.run", json!({ "spec": spec }));
+    }
+
+    // 1. Transform methods reports record what was divided by what with the control column title.
+    let norm_rep =
+        generate_methods_report_with_scope(session.document(), &SheetId::new("res-norm"), ReportFormat::PlainText, ReportScope::FullReport).unwrap();
+    assert!(
+        norm_rep.contains("each value was divided by mean of control column 'Control' (column 1) and multiplied by 100%"),
+        "missing divisor record in Normalize report:\n{norm_rep}"
+    );
+    let ratio_rep =
+        generate_methods_report_with_scope(session.document(), &SheetId::new("res-ratio"), ReportFormat::PlainText, ReportScope::FullReport).unwrap();
+    assert!(
+        ratio_rep.contains("ratio: each value divided by grand mean of baseline column(s) 'Control'"),
+        "missing divisor record in RemoveBaseline ratio report:\n{ratio_rep}"
+    );
+
+    // 2. Downstream one-sample tests on control-normalised data carry the quiet Info checklist note and provenance prose.
+    for (id, expected_div) in [
+        ("res-os-norm", "each value was divided by mean of control column 'Control' (column 1) and multiplied by 100%"),
+        ("res-os-ratio", "each value was divided by grand mean of baseline column(s) 'Control'"),
+    ] {
+        let sheet = rs(&session, id);
+        let note = sheet
+            .checklist
+            .iter()
+            .find(|c| c.diagnostic_metric.as_deref() == Some("ControlNormalisedOneSample"))
+            .unwrap_or_else(|| panic!("{id}: expected ControlNormalisedOneSample checklist note"));
+        assert_eq!(note.status, ChecklistStatus::Info);
+        assert!(note.explanation.contains("control's own variation"));
+
+        for scope in [ReportScope::Methods, ReportScope::FullReport] {
+            let rep = generate_methods_report_with_scope(session.document(), &SheetId::new(id), ReportFormat::PlainText, scope).unwrap();
+            assert!(
+                rep.contains("Input values were normalised from 'Assay Raw'")
+                    && rep.contains(expected_div)
+                    && rep.contains("The control's own variation is not included in this one-sample test"),
+                "{id}/{scope:?} missing normalisation provenance or control-variation note:\n{rep}"
+            );
+        }
+    }
+
+    // 3. One-sample test on raw (non-normalised) data does NOT emit the control-normalised note or provenance.
+    let raw_sheet = rs(&session, "res-os-raw");
+    assert!(raw_sheet.checklist.iter().all(|c| c.diagnostic_metric.as_deref() != Some("ControlNormalisedOneSample")));
+    let raw_rep =
+        generate_methods_report_with_scope(session.document(), &SheetId::new("res-os-raw"), ReportFormat::PlainText, ReportScope::Methods).unwrap();
+    assert!(!raw_rep.contains("Input values were normalised") && !raw_rep.contains("control's own variation"));
+}

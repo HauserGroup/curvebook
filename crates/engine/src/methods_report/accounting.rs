@@ -30,12 +30,15 @@ pub(super) fn build_manuscript_sample_size_paragraph(res: &ResultSheet, source_d
             if paired_accounting.is_none() {
                 sentences.push(String::from("No observations were manually excluded prior to analysis."));
             }
-        } else if documented_count > 0 {
-            sentences.push(format!(
-                "{excluded_count} observation(s) were manually excluded prior to analysis ({documented_count} with documented justification)."
-            ));
         } else {
-            sentences.push(format!("{excluded_count} observation(s) were manually excluded prior to analysis."));
+            if documented_count > 0 {
+                sentences.push(format!(
+                    "{excluded_count} observation(s) were manually excluded prior to analysis ({documented_count} with documented justification)."
+                ));
+            } else {
+                sentences.push(format!("{excluded_count} observation(s) were manually excluded prior to analysis."));
+            }
+            sentences.push(format_exclusion_reasons_sentence(ds, res));
         }
     }
 
@@ -297,13 +300,85 @@ pub(super) fn paired_observations_bullet(acc: &PairedObservationAccounting) -> V
     bullet_kv("Paired observations", [plain(detail)])
 }
 
-pub(super) fn exclusion_audit_bullet(excluded_count: usize, documented_count: usize) -> Vec<TextRun> {
+pub(super) fn exclusion_audit_bullet(ds: &DataSheet, res: &ResultSheet, excluded_count: usize, documented_count: usize) -> Vec<TextRun> {
     let detail = if excluded_count == 0 {
         String::from("0 cells masked as excluded prior to analysis.")
     } else {
-        format!("{excluded_count} cell(s) masked as excluded prior to analysis ({documented_count} with recorded audit justification note(s)).")
+        format!(
+            "{excluded_count} cell(s) masked as excluded prior to analysis ({documented_count} with recorded audit justification note(s)). {}",
+            format_exclusion_reasons_sentence(ds, res)
+        )
     };
     bullet_kv("Observation exclusions", [plain(detail)])
+}
+
+fn count_excluded_cells_in_col(ds: &DataSheet, col_idx: usize) -> usize {
+    if let Some(cols) = ds.archetype.data_set_columns() {
+        return cols.get(col_idx).map_or(0, |c| c.cells.iter().flat_map(|row| row.iter()).filter(|cell| cell.excluded).count());
+    }
+    match &ds.archetype {
+        TableArchetype::MultipleVariables(t) => t.variables.get(col_idx).map_or(0, |v| v.cells.iter().filter(|cell| cell.excluded).count()),
+        TableArchetype::Nested(t) => {
+            t.groups.get(col_idx).map_or(0, |g| g.cells.iter().flat_map(|row| row.iter()).filter(|cell| cell.excluded).count())
+        }
+        TableArchetype::Xy(_)
+        | TableArchetype::Column(_)
+        | TableArchetype::Grouped(_)
+        | TableArchetype::Contingency(_)
+        | TableArchetype::Survival(_)
+        | TableArchetype::PartsOfWhole(_) => 0,
+    }
+}
+
+fn format_exclusion_note_label(reason_tag: &str, note: &str) -> Option<String> {
+    let tag = reason_tag.trim();
+    let body = note.trim();
+    match (tag.is_empty(), body.is_empty()) {
+        (false, false) => Some(format!("{tag}: {body}")),
+        (false, true) => Some(tag.to_owned()),
+        (true, false) => Some(body.to_owned()),
+        (true, true) => None,
+    }
+}
+
+fn format_exclusion_reasons_sentence(ds: &DataSheet, res: &ResultSheet) -> String {
+    let analyzed_cols = curvebook_doc::analyzed_column_indices(ds, &res.analysis);
+    let mut group_parts = Vec::new();
+    for col_idx in analyzed_cols {
+        let col_excluded = count_excluded_cells_in_col(ds, col_idx);
+        if col_excluded == 0 {
+            continue;
+        }
+        let mut reason_counts: Vec<(String, usize)> = Vec::new();
+        let mut reasoned_total = 0_usize;
+        for note in ds.exclusion_notes.iter().filter(|n| n.coord.col == col_idx && ds.archetype.data_cell(n.coord).is_some_and(|c| c.excluded)) {
+            if let Some(label) = format_exclusion_note_label(&note.reason_tag, &note.note) {
+                reasoned_total = reasoned_total.saturating_add(1);
+                if let Some((_, count)) = reason_counts.iter_mut().find(|(existing, _)| *existing == label) {
+                    *count = count.saturating_add(1);
+                } else {
+                    reason_counts.push((label, 1));
+                }
+            }
+        }
+        let group_title = column_title_at(Some(ds), col_idx);
+        let unreasoned = col_excluded.saturating_sub(reasoned_total);
+        if reason_counts.is_empty() {
+            group_parts.push(format!("{group_title} ({col_excluded}: no reason recorded)"));
+        } else {
+            let mut items: Vec<String> =
+                reason_counts.into_iter().map(|(label, count)| if count > 1 { format!("{label} (x{count})") } else { label }).collect();
+            if unreasoned > 0 {
+                items.push(format!("{unreasoned} without a recorded reason"));
+            }
+            group_parts.push(format!("{group_title} ({col_excluded}: {})", items.join("; ")));
+        }
+    }
+    if group_parts.is_empty() {
+        String::from("No per-group exclusion reasons were recorded.")
+    } else {
+        format!("Exclusion reasons by group: {}.", group_parts.join("; "))
+    }
 }
 
 fn count_active_exclusion_notes_scoped(ds: &DataSheet, analyzed_cols: &[usize]) -> usize {
