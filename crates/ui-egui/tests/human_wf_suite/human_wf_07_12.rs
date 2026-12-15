@@ -134,7 +134,6 @@ fn wf07_human_unpaired_student_and_welch_t_test_with_predicates() -> TestRes {
     }
     run.click("edit.pvalue.digits.dec")?;
     run.click("edit.tab.experimental_design")?;
-    run.click("edit.two_group.welch")?;
     run.click("edit.tg.bootstrap_ci")?;
     if widget_enabled(&run, "edit.two_group.bayes_factor")? {
         return Err(String::from("R4f: edit.two_group.bayes_factor must be disabled on Welch's t-test"));
@@ -697,11 +696,11 @@ fn wf10_human_one_way_anova_welch_dunnett_tukey_and_brackets() -> TestRes {
         })
         .with_reference_sheet(ref_sheet_dun)?
         .ref_result_id(SheetId::new("ref-res-dun"))
-        .scalar("F", None, 1e-6, 1e-6)
+        .scalar("Welch W", None, 1e-6, 1e-6)
         .scalar("P value", None, 1e-9, 1e-9),
     )?;
 
-    // Switch via Cmd+T to Brown-Forsythe & Welch ANOVA (`edit.anova.welch`) and verify Welch W + Brown-Forsythe F*.
+    // Confirm Welch ANOVA via Cmd+T (`edit.anova.welch`) and verify Welch W + Welch P value.
     run.select_sheet(&res_id)?;
     run.open_cmd_t()?;
     run.click("edit.tab.experimental_design")?;
@@ -709,13 +708,13 @@ fn wf10_human_one_way_anova_welch_dunnett_tukey_and_brackets() -> TestRes {
     run.commit_modal_ok()?;
 
     let rs_welch = run.document().result_sheet(&res_id).ok_or_else(|| String::from("missing Welch ANOVA ResultSheet"))?;
-    if !matches!(rs_welch.analysis.kind, AnalysisKind::OneWayAnova(ref s) if s.method == OneWayMethod::BrownForsytheAndWelch) {
-        return Err(format!("expected BrownForsytheAndWelch, got {:?}", rs_welch.analysis.kind));
+    if !matches!(rs_welch.analysis.kind, AnalysisKind::OneWayAnova(ref s) if s.method == OneWayMethod::WelchAnova) {
+        return Err(format!("expected WelchAnova, got {:?}", rs_welch.analysis.kind));
     }
     let ref_sheet_welch =
         build_column_sheet("ref-wf10-w", "Four Dose Cohort", ColumnDesignHint::UnpairedReplicates, &["Vehicle", "Low", "Mid", "High"], &ref_data)?;
     let welch_anova_kind = serde_json::to_value(AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-        method: OneWayMethod::BrownForsytheAndWelch,
+        method: OneWayMethod::WelchAnova,
         multiplicity: MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 1 }, ..MultiplicitySpec::default() },
         ..OneWayAnovaSpec::default()
     }))
@@ -729,7 +728,7 @@ fn wf10_human_one_way_anova_welch_dunnett_tukey_and_brackets() -> TestRes {
         .with_reference_sheet(ref_sheet_welch)?
         .ref_result_id(SheetId::new("ref-res-w"))
         .scalar("Welch W", None, 1e-5, 1e-5)
-        .scalar("Brown-Forsythe F*", None, 1e-5, 1e-5),
+        .scalar("Welch P value", None, 1e-9, 1e-9),
     )?;
 
     // Restore Ordinary ANOVA + all-pairwise Tukey HSD and test one-click Add Brackets to Graph (`R10.51`).
@@ -822,6 +821,7 @@ fn wf10_human_one_way_anova_welch_dunnett_tukey_and_brackets() -> TestRes {
     let ref_sheet_tuk =
         build_column_sheet("ref-wf10-tuk", "Four Dose Cohort", ColumnDesignHint::UnpairedReplicates, &["Vehicle", "Low", "Mid", "High"], &ref_data)?;
     let tuk_kind = serde_json::to_value(AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+        method: OneWayMethod::OrdinaryAnova,
         multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
         ..OneWayAnovaSpec::default()
     }))
@@ -1125,12 +1125,15 @@ fn issue_76_one_way_anova_selected_pairs_human_workflow() -> TestRes {
         })
         .with_reference_sheet(ref_sheet)?
         .ref_result_id(SheetId::new("ref-res-76"))
-        .scalar("F", None, 1e-6, 1e-6)
+        .scalar("Welch W", None, 1e-6, 1e-6)
         .scalar("P value", None, 1e-9, 1e-9)
         .tab_cell(mc_tab_idx, 0, 5, 1e-9, 1e-9)
         .tab_cell(mc_tab_idx, 1, 5, 1e-9, 1e-9),
     )?;
 
-    run.live_edit_all(LiveEditTarget::sheet_grid_cell(col_id, 0, 1, 0, "18.0"), vec![LiveEditExpectation::scalar_changed(res_id, "F", None, 1.0)])?;
+    run.live_edit_all(
+        LiveEditTarget::sheet_grid_cell(col_id, 0, 1, 0, "18.0"),
+        vec![LiveEditExpectation::scalar_changed(res_id, "Welch W", None, 1.0)],
+    )?;
     run.finish()
 }

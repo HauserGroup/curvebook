@@ -526,7 +526,7 @@ pub struct TwoGroupSpec {
 impl Default for TwoGroupSpec {
     fn default() -> Self {
         Self {
-            method: TwoGroupMethod::UnpairedT,
+            method: TwoGroupMethod::WelchT,
             two_tailed: true,
             alternative: None,
             compute_effect_sizes: true,

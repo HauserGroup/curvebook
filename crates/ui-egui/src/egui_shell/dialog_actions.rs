@@ -2,7 +2,7 @@
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, DiagnosticPlotKind, ErrorCode, FitMethod, GraphKind, MixedModelDfMethod, MultiplicityMethod, MultivariateSpec,
-    OneWayMethod, ProjectDocument, ResidualCovariance, ResultSheet, SheetId, TransformAnalysisSpec,
+    ProjectDocument, ResidualCovariance, ResultSheet, SheetId, TransformAnalysisSpec,
 };
 use curvebook_engine::EngineError;
 use serde_json::{Value, json};
@@ -1344,18 +1344,7 @@ fn try_toggle_edit_params_click(app: &mut UiApp, wid: &str) -> Result<Option<Val
             if !gate.enabled {
                 return Err(disabled_err(gate.disabled_reason.unwrap_or_else(|| String::from("Lognormal ANOVA is disabled."))));
             }
-            if let Some(AnalysisKind::OneWayAnova(a)) = ep.draft.as_ref().map(|d| &d.kind) {
-                let next_method = match a.method {
-                    OneWayMethod::OrdinaryAnova => OneWayMethod::LognormalOrdinary,
-                    OneWayMethod::LognormalOrdinary => OneWayMethod::OrdinaryAnova,
-                    OneWayMethod::BrownForsytheAndWelch => OneWayMethod::LognormalWelchBf,
-                    OneWayMethod::LognormalWelchBf => OneWayMethod::BrownForsytheAndWelch,
-                    OneWayMethod::RepeatedMeasures { geisser_greenhouse } => OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse },
-                    OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse } => OneWayMethod::RepeatedMeasures { geisser_greenhouse },
-                    OneWayMethod::KruskalWallis | OneWayMethod::Friedman | OneWayMethod::TrimmedMeansAnova => a.method,
-                };
-                app.canvas_dialogs.edit_params.set_one_way_method(next_method);
-            }
+            app.canvas_dialogs.edit_params.toggle_one_way_lognormal();
         }
         _ => return Ok(None),
     }

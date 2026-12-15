@@ -156,8 +156,8 @@ pub(super) fn render_two_group_design(
     };
     if let Some(method) = form.radio_grid(
         [
-            RadioItem::new("edit.tg.unpaired_t", "Unpaired Student t", TwoGroupMethod::UnpairedT),
             RadioItem::new("edit.tg.welch_t", "Welch's t", TwoGroupMethod::WelchT),
+            RadioItem::new("edit.tg.unpaired_t", tr(locale, "two_group.method.unpaired_student_equal_var"), TwoGroupMethod::UnpairedT),
             RadioItem::new("edit.tg.paired_t", "Paired Student t", TwoGroupMethod::PairedT).with_enablement(paired_en.clone()),
             RadioItem::new("edit.tg.ratio_paired", "Ratio paired t", TwoGroupMethod::RatioPairedT).with_enablement(paired_en),
             RadioItem::new("edit.tg.lognormal", "Lognormal t", TwoGroupMethod::LognormalUnpairedT).with_enablement(lognormal_en.clone()),
@@ -204,6 +204,15 @@ pub(super) fn render_two_group_design(
 
     render_two_group_hypothetical_row(&mut form, app, state, spec, t.method, locale, intents);
     render_brunner_munzel_permutation_controls(&mut form, state, spec, t, locale, intents);
+    form.ui.add_space(4.0);
+    egui::CollapsingHeader::new(tr(locale, "welch_default.why_title")).id_salt("two_group_why_welch_default").default_open(false).show(
+        form.ui,
+        |ui| {
+            ui.label(tr(locale, "welch_default.why_body"));
+            ui.add_space(2.0);
+            ui.label(tr(locale, "welch_default.fold_change_hint"));
+        },
+    );
     form.ui.add_space(4.0);
 
     let is_pre_summarized = spec

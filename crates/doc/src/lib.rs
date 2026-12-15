@@ -488,7 +488,7 @@ mod tests {
         assert!((ConfidenceLevel::new(99.9).unwrap().alpha() - 0.001).abs() < 1e-12);
 
         let mut spec = AnalysisSpec::new("res-1", "data-1", AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap();
-        assert_eq!(spec.effective_title(), "Ordinary one-way ANOVA");
+        assert_eq!(spec.effective_title(), "Welch's ANOVA");
         spec.set_confidence_percent(99.0).unwrap();
         assert_eq!(spec.confidence_level, curvebook_math::ConfidenceLevel::PERCENT_99);
         assert!(matches!(spec.set_confidence_percent(105.0), Err(DocError::InvalidConfidenceLevel { percent }) if percent == 105.0));

@@ -57,6 +57,9 @@ pub(in crate::methods_report) fn describe_one_way_anova(s: &OneWayAnovaSpec, res
         OneWayMethod::OrdinaryAnova => vec![plain(
             "Group means across three or more independent conditions were compared using ordinary one-way ANOVA assuming homogeneous variances (checked via Brown-Forsythe test).",
         )],
+        OneWayMethod::WelchAnova => vec![plain(
+            "Group means across independent conditions were compared using Welch's heteroscedastic one-way ANOVA (W; Welch 1951) without assuming equal group variances.",
+        )],
         OneWayMethod::BrownForsytheAndWelch => vec![plain(
             "Groups with potentially unequal variances were compared using Welch's ANOVA (W) and the Brown-Forsythe F* ANOVA without assuming variance homogeneity.",
         )],
@@ -80,6 +83,9 @@ pub(in crate::methods_report) fn describe_one_way_anova(s: &OneWayAnovaSpec, res
         }
         OneWayMethod::LognormalOrdinary => vec![plain(
             "Strictly positive group observations were natural-logarithm transformed and compared using ordinary one-way ANOVA, reporting back-transformed geometric mean ratios.",
+        )],
+        OneWayMethod::LognormalWelch => vec![plain(
+            "Strictly positive group observations were natural-logarithm transformed and compared using Welch's heteroscedastic one-way ANOVA (W; Welch 1951) without assuming equal log-scale variances, reporting back-transformed geometric mean ratios.",
         )],
         OneWayMethod::LognormalWelchBf => vec![plain(
             "Strictly positive group observations were natural-logarithm transformed and compared using Welch and Brown-Forsythe heteroscedastic one-way ANOVA, reporting back-transformed geometric mean ratios.",
@@ -142,6 +148,8 @@ pub(in crate::methods_report) fn describe_one_way_anova(s: &OneWayAnovaSpec, res
         }
         OneWayMethod::OrdinaryAnova
         | OneWayMethod::LognormalOrdinary
+        | OneWayMethod::WelchAnova
+        | OneWayMethod::LognormalWelch
         | OneWayMethod::BrownForsytheAndWelch
         | OneWayMethod::LognormalWelchBf
         | OneWayMethod::KruskalWallis
@@ -228,7 +236,7 @@ fn append_one_way_posthoc_runs(runs: &mut Vec<TextRun>, s: &OneWayAnovaSpec, res
                 runs.extend(describe_multiplicity_runs(&s.multiplicity, has_ci));
             }
         }
-        OneWayMethod::BrownForsytheAndWelch | OneWayMethod::LognormalWelchBf => {
+        OneWayMethod::WelchAnova | OneWayMethod::LognormalWelch | OneWayMethod::BrownForsytheAndWelch | OneWayMethod::LognormalWelchBf => {
             append_welch_posthoc_runs(runs, &s.multiplicity, res, source_ds, has_ci);
         }
         OneWayMethod::KruskalWallis => {

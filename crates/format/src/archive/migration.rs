@@ -21,6 +21,7 @@ const MIGRATION_STEPS: &[VersionStep] = &[
     VersionStep { from_version: 9, apply: migrate_v9_to_v10 },
     VersionStep { from_version: 10, apply: migrate_v10_to_v11 },
     VersionStep { from_version: 11, apply: migrate_v11_to_v12 },
+    VersionStep { from_version: 12, apply: migrate_v12_to_v13 },
 ];
 
 const _: () = assert!(MIGRATION_STEPS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -72,6 +73,7 @@ result_sheet_migration_step!(
     migrate_v4_to_v5 => 5,
     migrate_v5_to_v6 => 6,
     migrate_v6_to_v7 => 7,
+    migrate_v12_to_v13 => 13,
 );
 
 fn migrate_v11_to_v12(value: &mut serde_json::Value) -> Result<(), FormatError> {

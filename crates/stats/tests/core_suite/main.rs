@@ -42,3 +42,4 @@ mod summary_mode_matrix_oracles;
 mod survival;
 mod trimmed_yuen;
 mod two_group_and_nonparametric;
+mod welch_first_defaults;

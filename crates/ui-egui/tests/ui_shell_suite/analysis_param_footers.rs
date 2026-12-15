@@ -261,7 +261,7 @@ fn cancel_after_apply_keeps_applied_change_and_leaves_it_undoable() -> DynRes {
     let (mut app, col_id) = seed_column_app()?;
     let _ = app.execute_command(
         "analysis.run",
-        json!({ "sheet_id": "res-anova-apply-cancel", "source_sheet_id": col_id.as_str(), "kind": "one_way_anova", "multiplicity": "tukey" }),
+        json!({ "sheet_id": "res-anova-apply-cancel", "source_sheet_id": col_id.as_str(), "kind": "ordinary_one_way_anova", "multiplicity": "tukey" }),
     )?;
     let rs_id = SheetId::try_new("res-anova-apply-cancel")?;
 
@@ -285,7 +285,7 @@ fn cancel_after_apply_keeps_applied_change_and_leaves_it_undoable() -> DynRes {
     driver.click_widget_id("edit.anova.welch")?;
     driver.click_widget_id("modal.apply")?;
     assert!(driver.frame_meta().find_by_widget_id("modal.ok").is_some(), "Apply must keep the dialog open");
-    assert_eq!(read_anova_method(&driver.state().app)?, OneWayMethod::BrownForsytheAndWelch, "Apply must commit Welch method to the document");
+    assert_eq!(read_anova_method(&driver.state().app)?, OneWayMethod::WelchAnova, "Apply must commit Welch method to the document");
 
     // 2. Make a post-Apply edit (Kruskal-Wallis) and click Cancel: discards post-Apply edit, keeps Applied Welch.
     driver.click_widget_id("edit.anova.kruskal")?;
@@ -293,7 +293,7 @@ fn cancel_after_apply_keeps_applied_change_and_leaves_it_undoable() -> DynRes {
     assert!(driver.frame_meta().find_by_widget_id("modal.ok").is_none(), "Cancel must close the dialog");
     assert_eq!(
         read_anova_method(&driver.state().app)?,
-        OneWayMethod::BrownForsytheAndWelch,
+        OneWayMethod::WelchAnova,
         "Cancel after Apply must keep the applied Welch change and discard the unapplied Kruskal-Wallis edit"
     );
 

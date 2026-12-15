@@ -487,7 +487,6 @@ fn wf21_human_kaplan_meier_survival_logistic_and_r4() -> TestRes {
     run.click("edit.paired_or_matched")?;
     ensure(!widget_enabled(&run, "edit.two_group.welch")?, "R4: paired mode must disable Welch correction")?;
     run.click("edit.paired_or_matched")?;
-    run.click("edit.two_group.welch")?;
     ensure(!widget_enabled(&run, "edit.tab.diagnostics")?, "R4: Welch t-test must disable Two-Group Diagnostics tab")?;
     run.commit_modal_ok()?;
     ensure(
@@ -1047,9 +1046,9 @@ fn wf24_human_significance_brackets_stars_and_axes() -> TestRes {
                 .map_err(|e| e.to_string())
         })
         .with_reference_sheet(ref_col)?
-        .scalar("F", None, 1e-9, 1e-9)
+        .scalar("Welch W", None, 1e-9, 1e-9)
         .scalar("P value", None, 1e-12, 1e-12)
-        .scalar("R squared", None, 1e-9, 1e-9)
+        .scalar("DFd", None, 1e-9, 1e-9)
         .with_graph(col_gs_id.clone())
         .check_graph(|gui_gs, _ref_gs| {
             ensure(!gui_gs.spec.comparisons.is_empty(), "WF-24 expected brackets preserved")?;
@@ -1059,7 +1058,7 @@ fn wf24_human_significance_brackets_stars_and_axes() -> TestRes {
 
     run.live_edit_all(
         LiveEditTarget::sheet_grid_cell(col_id, 0, 2, 0, "42.0"),
-        vec![LiveEditExpectation::scalar_changed(anova_id, "F", None, 0.2), LiveEditExpectation::graph_svg_changed(col_gs_id)],
+        vec![LiveEditExpectation::scalar_changed(anova_id, "Welch W", None, 0.2), LiveEditExpectation::graph_svg_changed(col_gs_id)],
     )?;
     run.finish()
 }

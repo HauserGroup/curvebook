@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::UiError;
 
 pub(in crate::dialogs_canvas) const fn default_tg_param_unpaired() -> TwoGroupMethod {
-    TwoGroupMethod::UnpairedT
+    TwoGroupMethod::WelchT
 }
 
 pub(in crate::dialogs_canvas) const fn default_tg_param_paired() -> TwoGroupMethod {

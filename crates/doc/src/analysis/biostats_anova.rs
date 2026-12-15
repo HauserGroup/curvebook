@@ -11,10 +11,13 @@ use super::{ModelFormulaSpec, MultiplicitySpec, WeightingScheme, is_default};
 /// Omnibus one-way comparison method across `k >= 2` groups (`crates/stats::anova`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum OneWayMethod {
-    /// Classical Fisher homoscedastic one-way ANOVA *F*-test (`df_between = k - 1`, `df_within = N - k`; Fisher 1925; Zar 2010).
-    #[default]
+    /// Classical Fisher homoscedastic one-way ANOVA *F*-test (`df_between = k - 1`, `df_within = N - k`; Fisher 1925; Zar 2010). Assumes equal group variances.
     OrdinaryAnova,
-    /// Heteroscedastic Brown–Forsythe `F*` and Welch `W` one-way ANOVA for groups with unequal variances (Brown & Forsythe 1974; Welch 1951).
+    /// Heteroscedastic Welch `W` one-way ANOVA as the single primary omnibus test without assuming equal group variances (Welch 1951; Delacre et al. 2019; `SP4.2`).
+    #[default]
+    #[serde(alias = "welch_anova", alias = "welch")]
+    WelchAnova,
+    /// Heteroscedastic Brown–Forsythe `F*` and Welch `W` one-way ANOVA for groups with unequal variances (Brown & Forsythe 1974; Welch 1951). Retained for saved projects and explicit sensitivity comparisons.
     BrownForsytheAndWelch,
     /// One-way repeated-measures ANOVA across matched subject rows (`ColumnDesignHint::PairedRepeatedMeasures`).
     RepeatedMeasures {
@@ -28,8 +31,11 @@ pub enum OneWayMethod {
     /// Ordinary homoscedastic one-way ANOVA on natural-log-transformed strictly positive observations (`ln(Y)`), back-transforming geometric mean ratios.
     #[serde(alias = "lognormal_ordinary", alias = "lognormal_one_way_anova")]
     LognormalOrdinary,
+    /// Heteroscedastic Welch one-way ANOVA on natural-log-transformed strictly positive observations (`ln(Y)`) as the single primary omnibus test.
+    #[serde(alias = "lognormal_welch", alias = "lognormal_welch_anova")]
+    LognormalWelch,
     /// Heteroscedastic Brown–Forsythe and Welch one-way ANOVA on natural-log-transformed strictly positive observations (`ln(Y)`).
-    #[serde(alias = "lognormal_welch_bf", alias = "lognormal_welch_anova")]
+    #[serde(alias = "lognormal_welch_bf")]
     LognormalWelchBf,
     /// Repeated-measures one-way ANOVA (or REML mixed model) on natural-log-transformed strictly positive observations (`ln(Y)`).
     LognormalRepeatedMeasures {

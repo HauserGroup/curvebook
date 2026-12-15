@@ -63,6 +63,11 @@ static XFAIL_ENTRIES: &[XfailEntry] = &[
     },
     XfailEntry {
         id: "CB-R28-17-04",
+        case_key: "one_way/welch_anova/scale_y/stress/8e270",
+        reason: "welch_anova variance overflows at 2^900 without max-abs pre-scaling",
+    },
+    XfailEntry {
+        id: "CB-R28-17-04",
         case_key: "one_way/brown_forsythe_and_welch/scale_y/stress/8e270",
         reason: "brown_forsythe_and_welch variance overflows at 2^900 without max-abs pre-scaling",
     },
@@ -165,7 +170,7 @@ fn metamorphic_applicability_table_exhaustively_covers_all_kinds_and_core_enums(
     assert_eq!(verify_applicability_table_exhaustiveness(), Ok(()));
     assert_eq!(AnalysisKindId::ALL.len(), 33);
     assert_eq!(ALL_TWO_GROUP_METHODS.len(), 17);
-    assert_eq!(ALL_ONE_WAY_METHODS.len(), 9);
+    assert_eq!(ALL_ONE_WAY_METHODS.len(), 11);
     assert_eq!(ALL_CONTINGENCY_METHODS.len(), 9);
     assert_eq!(ALL_CORRELATION_METHODS.len(), 3);
     assert!(KEY_NONLINEAR_EQUATIONS.contains(&"polynomial_2"));

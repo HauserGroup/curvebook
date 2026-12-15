@@ -379,7 +379,7 @@ fn qol3_qol6_qol7_exclude_reason_report_and_remediation_sibling() {
     );
     assert_eq!(app.document().result_sheets.len(), init_res);
     assert!(
-        matches!(app.document().result_sheet(&"res-t".into()).unwrap().analysis.kind, AnalysisKind::TwoGroupComparison(ref s) if s.method == TwoGroupMethod::UnpairedT)
+        matches!(app.document().result_sheet(&"res-t".into()).unwrap().analysis.kind, AnalysisKind::TwoGroupComparison(ref s) if s.method == TwoGroupMethod::WelchT)
     );
 }
 

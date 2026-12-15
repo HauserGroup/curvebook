@@ -100,7 +100,7 @@ fn qol8_graph_canvas_presets_keep_typography_vs_proportional_and_undo_redo() {
     run_cmds(
         &mut session,
         &[
-            ("stats.run", json!({ "sheet_id": "res-anova", "source_sheet_id": "col-1", "kind": "one_way_anova" })),
+            ("stats.run", json!({ "sheet_id": "res-anova", "source_sheet_id": "col-1", "kind": "one_way_anova", "multiplicity": "games_howell" })),
             (
                 "graph.setSpec",
                 json!({ "sheet_id": "g-col", "spec": { "canvas_size_pt": { "width": 864.0, "height": 648.0 }, "x_axis": { "stroke_width_pt": 0.4 }, "legend": { "visible": true, "position_pt": [680.0, 80.0], "bordered": false } } }),
