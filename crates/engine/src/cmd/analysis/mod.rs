@@ -10,7 +10,7 @@ mod tests;
 
 use curvebook_doc::{
     AnalysisKind, DocError, ErrorCode, FitMethod, FrequencyDistributionSpec, GraphSheet, MAX_SHEETS_PER_PROJECT, MultivariateSpec, ProjectDocument,
-    ResultSheet, ResultStatus, SheetId,
+    ResultSheet, ResultStatus, SheetId, StudyIntent,
 };
 #[cfg(test)]
 use curvebook_doc::{MultiplicityMethod, XyTable};
@@ -182,6 +182,12 @@ pub struct RunAnalysisParams {
     pub p_value_format: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show_significance_stars: Option<bool>,
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub experimental_unit: Option<Option<String>>,
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub target_estimand: Option<Option<String>>,
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub study_intent: Option<Option<StudyIntent>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub create_graph: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -192,7 +198,7 @@ pub struct RunAnalysisParams {
     pub extra: Map<String, Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct AnalysisUpdateParams {
     /// Existing result sheet ID to update.
     #[schemars(length(min = 1))]
@@ -218,6 +224,16 @@ pub struct AnalysisUpdateParams {
     /// Opt-in significance stars (`*`/`ns`) on P-value cells and methods-report alpha/star legend (default `false`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show_significance_stars: Option<bool>,
+    /// Optional scientist-supplied experimental unit label (`null` or empty clears it).
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub experimental_unit: Option<Option<String>>,
+    /// Optional scientist-supplied target estimand label (`null` or empty clears it).
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub target_estimand: Option<Option<String>>,
+    /// Optional scientist-declared study intent (`pre_specified` or `exploratory`; `null` clears it).
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<Option<String>>")]
+    pub study_intent: Option<Option<StudyIntent>>,
     /// Optional field patch object merged into current analysis kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<Map<String, Value>>")]
@@ -280,15 +296,19 @@ pub(crate) fn exec_analysis_run(ctx: &mut Ctx<'_>, parsed: RunAnalysisParams) ->
     exec_analysis_with_domain(ctx, "analysis.run", parsed, AnalysisDomain::Any)
 }
 
-struct CommonAnalysisMetadata<'a> {
-    title: Option<&'a Option<String>>,
-    confidence_percent: Option<f64>,
-    selected_data_sets: Option<&'a [Value]>,
-    p_value_format: Option<&'a Value>,
-    show_significance_stars: Option<bool>,
+#[derive(Default)]
+pub(super) struct CommonAnalysisMetadata<'a> {
+    pub title: Option<&'a Option<String>>,
+    pub confidence_percent: Option<f64>,
+    pub selected_data_sets: Option<&'a [Value]>,
+    pub p_value_format: Option<&'a Value>,
+    pub show_significance_stars: Option<bool>,
+    pub experimental_unit: Option<&'a Option<String>>,
+    pub target_estimand: Option<&'a Option<String>>,
+    pub study_intent: Option<&'a Option<StudyIntent>>,
 }
 
-fn insert_common_metadata_into_map(map: &mut Map<String, Value>, title_key: &str, confidence_key: &str, meta: CommonAnalysisMetadata<'_>) {
+fn insert_common_metadata_into_map(map: &mut Map<String, Value>, title_key: &str, confidence_key: &str, meta: &CommonAnalysisMetadata<'_>) {
     if let Some(t_opt) = meta.title {
         map.insert(String::from(title_key), t_opt.as_ref().map_or(Value::Null, |t| Value::String(t.clone())));
     }
@@ -303,6 +323,15 @@ fn insert_common_metadata_into_map(map: &mut Map<String, Value>, title_key: &str
     }
     if let Some(show) = meta.show_significance_stars {
         map.insert(String::from("show_significance_stars"), Value::Bool(show));
+    }
+    if let Some(unit_opt) = meta.experimental_unit {
+        map.insert(String::from("experimental_unit"), unit_opt.as_ref().map_or(Value::Null, |u| Value::String(u.clone())));
+    }
+    if let Some(est_opt) = meta.target_estimand {
+        map.insert(String::from("target_estimand"), est_opt.as_ref().map_or(Value::Null, |e| Value::String(e.clone())));
+    }
+    if let Some(intent_opt) = meta.study_intent {
+        map.insert(String::from("study_intent"), intent_opt.map_or(Value::Null, |i| json!(i)));
     }
 }
 
@@ -327,12 +356,15 @@ fn params_to_combined_value(parsed: &RunAnalysisParams) -> Value {
         &mut map,
         "title",
         "confidence_percent",
-        CommonAnalysisMetadata {
+        &CommonAnalysisMetadata {
             title: parsed.title.as_ref(),
             confidence_percent: parsed.confidence_percent,
             selected_data_sets: parsed.selected_data_sets.as_deref(),
             p_value_format: parsed.p_value_format.as_ref(),
             show_significance_stars: parsed.show_significance_stars,
+            experimental_unit: parsed.experimental_unit.as_ref(),
+            target_estimand: parsed.target_estimand.as_ref(),
+            study_intent: parsed.study_intent.as_ref(),
         },
     );
     Value::Object(map)
@@ -611,11 +643,16 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
     let explicit_empty_selection = parsed.selected_data_sets.as_ref().is_some_and(Vec::is_empty);
     apply_metadata_updates(
         &mut updated,
-        parsed.title.as_ref().map(Option::as_deref),
-        parsed.confidence_percent,
-        parsed.selected_data_sets.as_deref(),
-        parsed.p_value_format.as_ref(),
-        parsed.show_significance_stars,
+        &CommonAnalysisMetadata {
+            title: parsed.title.as_ref(),
+            confidence_percent: parsed.confidence_percent,
+            selected_data_sets: parsed.selected_data_sets.as_deref(),
+            p_value_format: parsed.p_value_format.as_ref(),
+            show_significance_stars: parsed.show_significance_stars,
+            experimental_unit: parsed.experimental_unit.as_ref(),
+            target_estimand: parsed.target_estimand.as_ref(),
+            study_intent: parsed.study_intent.as_ref(),
+        },
     )?;
 
     let cleaned_patch_map = extract_clean_patch_map(&mut updated, parsed.params.as_ref())?;
@@ -723,12 +760,15 @@ fn update_params_to_value(parsed: &AnalysisUpdateParams) -> Value {
         &mut map,
         "title",
         "confidence_percent",
-        CommonAnalysisMetadata {
+        &CommonAnalysisMetadata {
             title: parsed.title.as_ref(),
             confidence_percent: parsed.confidence_percent,
             selected_data_sets: parsed.selected_data_sets.as_deref(),
             p_value_format: parsed.p_value_format.as_ref(),
             show_significance_stars: parsed.show_significance_stars,
+            experimental_unit: parsed.experimental_unit.as_ref(),
+            target_estimand: parsed.target_estimand.as_ref(),
+            study_intent: parsed.study_intent.as_ref(),
         },
     );
     Value::Object(map)

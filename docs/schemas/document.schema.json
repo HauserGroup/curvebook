@@ -19,6 +19,14 @@
             "null"
           ]
         },
+        "experimental_unit": {
+          "description": "Title text capped at 4,096 UTF-8 bytes by runtime validate_title (JSON Schema maxLength bounds code points; multi-byte characters also count toward the 4,096 UTF-8 byte ceiling).",
+          "maxLength": 4096,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "$ref": "#/$defs/SheetId"
         },
@@ -205,6 +213,28 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "study_intent": {
+          "anyOf": [
+            {
+              "enum": [
+                "PreSpecified",
+                "Exploratory"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "target_estimand": {
+          "description": "Title text capped at 4,096 UTF-8 bytes by runtime validate_title (JSON Schema maxLength bounds code points; multi-byte characters also count toward the 4,096 UTF-8 byte ceiling).",
+          "maxLength": 4096,
+          "type": [
+            "string",
+            "null"
           ]
         }
       },

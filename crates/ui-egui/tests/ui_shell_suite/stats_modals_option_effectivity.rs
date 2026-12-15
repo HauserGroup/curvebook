@@ -303,3 +303,59 @@ fn stats_modals_controls_mutate_analysis_spec_sweep() -> TestRes {
     );
     Ok(())
 }
+
+#[test]
+fn optional_study_fields_are_unobtrusive_editable_and_never_required() -> TestRes {
+    use curvebook_doc::{ColumnTable, StudyIntent};
+
+    let mut tbl = ColumnTable::new(ColumnDesignHint::default(), 2, 5).map_err(|e| e.to_string())?;
+    tbl.data_sets[0].title = String::from("Control");
+    tbl.data_sets[1].title = String::from("Drug");
+    for r in 0..5 {
+        tbl.data_sets[0].cells[r][0] = Cell::number(10.0 + r as f64);
+        tbl.data_sets[1].cells[r][0] = Cell::number(14.0 + r as f64);
+    }
+    let mut doc = ProjectDocument::new("Study Fields Modal").map_err(|e| e.to_string())?;
+    let ds_id = SheetId::new("ds-study");
+    doc.add_data_sheet(DataSheet::new(ds_id.clone(), "Assay", TableArchetype::Column(tbl)).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    doc.active_sheet_id = Some(ds_id);
+
+    let mut session = Session::from_document(doc);
+    session
+        .execute("stats.run", json!({ "sheet_id": "res-study", "source_sheet_id": "ds-study", "kind": "unpaired_t" }))
+        .map_err(|e| e.to_string())?;
+
+    let mut app = UiApp::from_session(session);
+    app.sync_views();
+    let mut driver = make_sync_driver(app, 1280.0, 900.0);
+    open_edit_params_driver(&mut driver, &SheetId::new("res-study"))?;
+
+    // Blank study fields never block committing (SP10.4).
+    assert!(driver.state().app.canvas_dialogs.edit_params.commit_intent().is_some());
+
+    // Options tab keeps study context collapsed by default when all 3 fields are unset.
+    driver.click_widget_id("edit.tab.options")?;
+    assert!(driver.frame_meta().find_by_widget_id("edit.study.section").is_some());
+    assert!(driver.frame_meta().find_by_widget_id("edit.study.experimental_unit").is_none());
+
+    // Expand section and enter optional unit, estimand, and study intent.
+    driver.click_widget_id("edit.study.section")?;
+    assert!(driver.frame_meta().find_by_widget_id("edit.study.experimental_unit").is_some());
+    driver.click_widget_id("edit.study.experimental_unit")?;
+    driver.type_text("mouse")?;
+    driver.click_widget_id("edit.study.target_estimand")?;
+    driver.type_text("mean diff vs. control")?;
+    driver.click_widget_id("edit.study.intent.prespecified")?;
+    driver.run_settled();
+
+    let draft = driver.state().app.canvas_dialogs.edit_params.draft.as_ref().expect("draft spec");
+    assert_eq!(draft.experimental_unit.as_deref(), Some("mouse"));
+    assert_eq!(draft.target_estimand.as_deref(), Some("mean diff vs. control"));
+    assert_eq!(draft.study_intent, Some(StudyIntent::PreSpecified));
+
+    let intent = driver.state().app.canvas_dialogs.edit_params.commit_intent().expect("commit intent");
+    assert_eq!(intent.params["experimental_unit"], "mouse");
+    assert_eq!(intent.params["target_estimand"], "mean diff vs. control");
+    assert_eq!(intent.params["study_intent"], "PreSpecified");
+    Ok(())
+}

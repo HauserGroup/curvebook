@@ -1276,15 +1276,9 @@ fn emit_shell_action_commit(dialog: &ShellActionModal, intents: &mut PendingUiIn
             };
             intents.push_exec(curvebook_engine::EngineCommand::AnalysisUpdateParams(curvebook_engine::cmd::analysis::AnalysisUpdateParams {
                 sheet_id: sheet_id.as_str().to_owned(),
-                kind: None,
-                title: None,
-                confidence_percent: None,
-                selected_data_sets: None,
                 p_value_format: serde_json::to_value(p_value_format).ok(),
-                show_significance_stars: None,
                 params,
-                allow_failed: None,
-                extra: Map::new(),
+                ..Default::default()
             }));
         }
         ShellActionModal::RecodeLevels { sheet_id, columns, selected_col_pos, mappings } => {

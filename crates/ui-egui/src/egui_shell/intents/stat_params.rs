@@ -141,6 +141,15 @@ pub(super) fn apply_stat_params_intent(app: &mut UiApp, intent: StatParamsIntent
         StatParamsIntent::SetShowSignificanceStars { show } => {
             app.canvas_dialogs.edit_params.set_show_significance_stars(show);
         }
+        StatParamsIntent::SetExperimentalUnit { unit } => {
+            app.canvas_dialogs.edit_params.set_experimental_unit(unit).map_err(conflict)?;
+        }
+        StatParamsIntent::SetTargetEstimand { estimand } => {
+            app.canvas_dialogs.edit_params.set_target_estimand(estimand).map_err(conflict)?;
+        }
+        StatParamsIntent::SetStudyIntent { intent } => {
+            app.canvas_dialogs.edit_params.set_study_intent(intent);
+        }
         StatParamsIntent::StepTwoGroupHypothetical { delta } => step_hypothetical_value(app, delta),
         StatParamsIntent::CycleContingencyCi { which } => cycle_contingency_ci(app, which)?,
         StatParamsIntent::ToggleCorrAllPairs => {
