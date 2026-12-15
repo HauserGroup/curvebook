@@ -136,11 +136,13 @@ fn render_floating_note_inline_editor(
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
     editor_ui.set_clip_rect(editor_rect);
+    let saved_scroll = crate::egui_shell::ui_kit::apply_muted_scroll_visuals(&mut editor_ui, tokens);
     let scroll_out = egui::ScrollArea::vertical()
         .id_salt(("floating_note_editor_scroll", sheet_id.as_str(), note_id))
         .max_height(editor_rect.height())
         .auto_shrink([false, false])
         .show(&mut editor_ui, |scroll_ui| {
+            saved_scroll.restore(scroll_ui);
             let te_w = (editor_rect.width() - 12.0).max(40.0);
             let te_h = (editor_rect.height() - 4.0).max(28.0);
             let mut te =
@@ -150,6 +152,14 @@ fn render_floating_note_inline_editor(
             }
             scroll_ui.add_sized(vec2(te_w, te_h), te)
         });
+    saved_scroll.restore(&mut editor_ui);
+    crate::egui_shell::ui_kit::paint_scroll_overflow_cue(
+        &editor_ui,
+        tokens,
+        scroll_out.inner_rect,
+        scroll_out.content_size,
+        scroll_out.state.clamped_offset(),
+    );
     let editor_resp = scroll_out.inner;
     let editor_ak = edit_label.to_owned();
     editor_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, can_mutate, editor_ak.clone()));
