@@ -121,9 +121,8 @@ fn singular_boundary_reml_fits_flagged_across_one_way_nested_and_factorial_paths
     let rs_ow = run_kind(
         &sh_ow,
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
             mixed_effects_reml: true,
-            ..Default::default()
+            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
         }),
     )
     .expect("one-way rm reml");
