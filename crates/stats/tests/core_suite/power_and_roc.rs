@@ -1092,3 +1092,50 @@ fn compute_power_curve_rejects_hostile_point_counts_and_n_max() {
         assert!(matches!(compute_power_curve(req, 100, 10, 10), Err(StatsError::InvalidParameter { name: "n_max", .. })));
     }
 }
+
+#[test]
+fn planned_power_labels_and_planning_only_note_replace_achieved_power() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, ColumnDesignHint, ColumnTable, DataSheet, PowerAnalysisSpec, PowerEffectSpec as DocPowerEffectSpec, SheetId,
+        TableArchetype,
+    };
+    use curvebook_stats::power::{POWER_PLANNING_ONLY_NOTE, run_power_analysis};
+
+    // 1. Equal two-group design -> "Power at n = ..."
+    let eq = solve_power(&PowerAnalysisRequest::unpaired_t(0.8, 0.05, 0.80)).unwrap();
+    assert_eq!(eq.planned_power_label(), format!("Power at n = {}", eq.n_per_group));
+    assert!(eq.notes.iter().any(|n| n.contains("For study planning only") && n.contains("confidence intervals or equivalence tests")));
+
+    // 2. Unequal two-group design -> "Power at n₁ = ..., n₂ = ..."
+    let uneq = solve_power(&PowerAnalysisRequest::unpaired_t(0.8, 0.05, 0.80).with_allocation_ratio(2.0)).unwrap();
+    let n2 = uneq.n_group2.expect("two-group n2");
+    assert_ne!(uneq.n_per_group, n2);
+    assert_eq!(uneq.planned_power_label(), format!("Power at n\u{2081} = {}, n\u{2082} = {n2}", uneq.n_per_group));
+
+    // 3. Single-sample / total-N design -> "Power at N = ..."
+    let one = solve_power(&PowerAnalysisRequest::one_sample_t(0.5, 0.05, 0.80)).unwrap();
+    assert_eq!(one.planned_power_label(), format!("Power at N = {}", one.total_n));
+
+    // 4. ResultSheet summary row uses "Power at n = ...", never "Achieved power", and checklist includes planning-only note.
+    let ds =
+        DataSheet::new(SheetId::new("ds-pow"), "Data", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 2).unwrap()))
+            .unwrap();
+    let doc_spec = PowerAnalysisSpec { effect: DocPowerEffectSpec::Standardized(0.8), ..Default::default() };
+    let analysis_spec = AnalysisSpec::new("res-pow", "ds-pow", AnalysisKind::PowerAnalysis(doc_spec.clone())).unwrap();
+    let sheet = run_power_analysis(&ds, &analysis_spec, &doc_spec).unwrap();
+    let summary_tab = sheet.tabs.iter().find(|t| t.id == "power-summary").expect("power-summary tab");
+    assert!(
+        !summary_tab.row_labels.iter().any(|l| l.eq_ignore_ascii_case("achieved power")),
+        "ResultSheet must not use 'Achieved power' label: {:?}",
+        summary_tab.row_labels
+    );
+    assert!(
+        summary_tab.row_labels.iter().any(|l| l.starts_with("Power at n = ")),
+        "ResultSheet must label planned power as 'Power at n = ...': {:?}",
+        summary_tab.row_labels
+    );
+    assert!(
+        sheet.checklist.iter().any(|item| item.explanation.contains(POWER_PLANNING_ONLY_NOTE)),
+        "ResultSheet checklist must include planning-only note"
+    );
+}

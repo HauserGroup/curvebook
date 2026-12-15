@@ -655,8 +655,7 @@ fn aud_07_08_09_10_ext01_stats_fit_power_modals_regressions() -> BoxRes {
         run_egui_pass_with_ctx(&ctx, egui::vec2(1100.0, 760.0), click_input(rect.center()), true, |c, _| {
             render_power_studio_modal(c, &papp, &mut pst, &tok, &mut FrameInspectMeta::default(), &mut PendingUiIntents::new())
         })?;
-        assert_eq!(pst.narrative_copied, avail);
-        assert!(!clip.captured_texts().is_empty());
+        assert!(pst.narrative_copied == avail && !clip.captured_texts().is_empty());
         if avail {
             papp.canvas_dialogs.power_wizard.alpha = 0.01;
             let _ = papp.canvas_dialogs.power_wizard.recalculate();
@@ -676,12 +675,13 @@ fn aud_07_08_09_10_ext01_stats_fit_power_modals_regressions() -> BoxRes {
     pw.set_family(PowerTestFamily::TwoSampleUnpairedT);
     for (target, phrase) in [
         (PowerSolveTarget::SampleSize, "required sample size"),
-        (PowerSolveTarget::Power, "achieved statistical power is"),
+        (PowerSolveTarget::Power, "planned statistical power (Power at n ="),
         (PowerSolveTarget::DetectableEffect, "minimum detectable standardized effect"),
     ] {
         pw.solve_target = target;
-        let _ = pw.recalculate();
-        assert!(build_narrative_paragraph(&pw, pw.result.as_ref().ok_or("pw res")?).contains(phrase));
+        let res = pw.recalculate()?.clone();
+        let s = build_narrative_paragraph(&pw, &res);
+        assert!(s.contains(phrase) && !s.to_ascii_lowercase().contains("achieved power") && s.contains("For study planning only"));
     }
     Ok(())
 }

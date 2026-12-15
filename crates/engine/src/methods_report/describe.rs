@@ -758,7 +758,7 @@ pub fn describe_power_analysis_spec(spec: &PowerAnalysisSpec) -> String {
 fn describe_power_analysis_spec_base(spec: &PowerAnalysisSpec) -> String {
     let target_desc = match spec.solve_target {
         PowerSolveTarget::SampleSize => "required sample size",
-        PowerSolveTarget::Power => "achievable statistical power (1 - beta)",
+        PowerSolveTarget::Power => "planned statistical power (1 - beta)",
         PowerSolveTarget::DetectableEffect => "minimum detectable effect size",
     };
     let tail_desc = match spec.tail_mode {

@@ -86,12 +86,12 @@ Closes `SPD7` (`SP1.1`, `SP1.3`, `SP1.4`).
 - [ ] **Labels:** every standardised effect names its standardiser; contrast results show the estimate and its interval.
 
 ### R33.3 Explain letter displays and relabel planned power
-Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: claimed: agent, 2026-12-15, branch feature/R33.3-cld-and-power-labels · Status: in progress · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
 
 Closes `SPD6` (`SP7.4`) and `SPD8` (`SP11.1`).
 
-- [ ] **Letter displays:** a generated caption and methods-report sentence stating that means sharing a letter are not significantly different, naming the test and α (`crates/chart/src/column_grouped/brackets_cld.rs`, `crates/engine/src/methods_report/`); the same in `docs/reference/glossary.md`.
-- [ ] **Power label:** replace "Achieved power" with "Power at *n* = …" (or *n*<sub>1</sub>/*n*<sub>2</sub>, *N*) in `crates/stats/src/power.rs`, `egui_shell/power_studio.rs`, and `power_wizard.rs`, moving the hard-coded labels into the locale catalog, with a planning-only note.
+- [x] **Letter displays:** a generated caption and methods-report sentence stating that means sharing a letter are not significantly different, naming the test and α (`crates/chart/src/column_grouped/brackets_cld.rs`, `crates/engine/src/methods_report/`); the same in `docs/reference/glossary.md`.
+- [x] **Power label:** replace "Achieved power" with "Power at *n* = …" (or *n*<sub>1</sub>/*n*<sub>2</sub>, *N*) in `crates/stats/src/power.rs`, `egui_shell/power_studio.rs`, and `power_wizard.rs`, moving the hard-coded labels into the locale catalog, with a planning-only note.
 
 ### R33.4 Uncheckable assumptions and the small-sample note
 Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)

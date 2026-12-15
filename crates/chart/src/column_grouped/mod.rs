@@ -16,7 +16,9 @@ use curvebook_stats::column::summarize_pre_summarized_points;
 
 use crate::xy::is_log_like;
 pub use brackets_cld::is_grouped_cell_comparison;
-pub(crate) use brackets_cld::{CldSlotMeta, ResolvedCldLabels, cld_reserved_top_margin_pt, render_cld_labels, resolve_cld_overlay};
+pub(crate) use brackets_cld::{
+    CldSlotMeta, ResolvedCldLabels, cld_reserved_bottom_margin_pt, cld_reserved_top_margin_pt, render_cld_labels, resolve_cld_overlay,
+};
 pub(crate) use items::{
     BoxWhiskerRenderCfg, FloatingBarRenderCfg, HalfViolinSpec, KDE_SAMPLES, ReplicateDotCtx, ViolinRenderCfg, emit_half_violin_polygon,
     emit_replicate_dots_oriented, render_box_whisker_obs, render_floating_bar_bounds, render_violin_obs,
@@ -152,7 +154,13 @@ fn configure_horizontal_plot_rect(
         graph,
         Some(doc),
         scene,
-        &YTickMarginLayout { has_y2: layout.has_y2, legend_reserve: layout.legend_reserve, y_ticks: layout.tick_positions, ..Default::default() },
+        &YTickMarginLayout {
+            has_y2: layout.has_y2,
+            extra_bottom_pt: cld_reserved_bottom_margin_pt(layout.has_cld),
+            legend_reserve: layout.legend_reserve,
+            y_ticks: layout.tick_positions,
+            ..Default::default()
+        },
         typography,
     );
     let has_y_title = !graph.spec.y_axis.title.trim().is_empty();
@@ -183,6 +191,7 @@ fn configure_horizontal_plot_rect(
 struct VerticalPlotLayout<'a> {
     has_y2: bool,
     top_extra_pt: f64,
+    bottom_extra_pt: f64,
     legend_reserve: Option<crate::scales::AutoLegendReserve>,
     tick_positions: &'a [(f64, String)],
     val_vals: &'a [f64],
@@ -211,6 +220,7 @@ fn configure_vertical_plot_rect(
     let mut y_margin_layout = YTickMarginLayout {
         has_y2: layout.has_y2,
         top_bracket_extra_pt: layout.top_extra_pt,
+        extra_bottom_pt: layout.bottom_extra_pt,
         legend_reserve: layout.legend_reserve,
         y_ticks: &y_preview_ticks,
         ..Default::default()
@@ -218,7 +228,7 @@ fn configure_vertical_plot_rect(
     configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &y_margin_layout, typography);
     let cat_x = estimate_categorical_x_margins_pt(graph, doc, scene.plot_rect_pt.width, layout.tick_positions, typography);
     if cat_x.extra_bottom_pt > 0.0 || cat_x.min_left_pt > 0.0 {
-        (y_margin_layout.extra_bottom_pt, y_margin_layout.min_left_pt) = (cat_x.extra_bottom_pt, cat_x.min_left_pt);
+        (y_margin_layout.extra_bottom_pt, y_margin_layout.min_left_pt) = (cat_x.extra_bottom_pt + layout.bottom_extra_pt, cat_x.min_left_pt);
         configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &y_margin_layout, typography);
     }
 }
@@ -440,7 +450,16 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
             graph,
             doc,
             scene,
-            VerticalPlotLayout { has_y2, top_extra_pt, legend_reserve, tick_positions: &tick_positions, val_vals: &val_vals, include_zero, headroom },
+            VerticalPlotLayout {
+                has_y2,
+                top_extra_pt,
+                bottom_extra_pt: cld_reserved_bottom_margin_pt(resolved_cld.is_some()),
+                legend_reserve,
+                tick_positions: &tick_positions,
+                val_vals: &val_vals,
+                include_zero,
+                headroom,
+            },
             typography,
         );
     }
@@ -1443,591 +1462,4 @@ fn build_legend_items(graph: &GraphSheet, sheet: &curvebook_doc::DataSheet) -> V
 }
 
 #[cfg(test)]
-mod tests {
-    use curvebook_doc::{
-        BracketLabelMode, BracketStyle, Cell, ColumnDesignHint, ColumnTable, DataSheet, GraphSheet, GraphicalDataObject, GroupedArrangement,
-        GroupedTable, PairwiseBracketSpec, PointStyleOverride, ProjectDocument, ReplicateOverlayStyle, SheetId, SubcolumnMode, SummaryMeasure,
-        TableArchetype,
-    };
-    use curvebook_palette::{MarkerShape, Rgba8};
-
-    use crate::{ScenePrimitive, compile_graph};
-
-    #[test]
-    fn column_point_overrides_restyle_and_hide_individual_points() {
-        let mut table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 3).expect("column table");
-        table.data_sets[0].cells = vec![vec![Cell::number(4.0)], vec![Cell::number(7.0)], vec![Cell::number(11.0)]].into();
-        let ds = DataSheet::new(SheetId::new("col_1"), "Samples", TableArchetype::Column(table)).expect("data sheet");
-        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g_1"), &ds).expect("graph sheet");
-        gs.spec.series[0].gdo = GraphicalDataObject::AlignedDotPlot {
-            summary: SummaryMeasure::Mean,
-            marker: curvebook_palette::MarkerStyle::default(),
-            show_crossbar: false,
-        };
-        let custom_color = Rgba8::rgb(204, 121, 167);
-        gs.spec.point_overrides = vec![
-            PointStyleOverride {
-                series_index: 0,
-                point_index: 1,
-                color: Some(custom_color),
-                symbol: Some(MarkerShape::Diamond),
-                size_pt: Some(9.0),
-                ..PointStyleOverride::default()
-            },
-            PointStyleOverride { series_index: 0, point_index: 2, hidden: true, ..PointStyleOverride::default() },
-        ];
-
-        let mut doc = ProjectDocument::default();
-        doc.add_data_sheet(ds).expect("add data");
-        doc.add_graph_sheet(gs.clone()).expect("add graph");
-        let scene = compile_graph(&gs, &doc).expect("compile graph");
-
-        assert_eq!(scene.plotted_points.len(), 2, "hidden row should not emit plotted point metadata");
-        assert!(scene.plotted_points.iter().all(|p| p.source_cell.row != 2));
-        let overridden_meta = scene.plotted_points.iter().find(|p| p.source_cell.row == 1).expect("row 1 plotted");
-        assert!((overridden_meta.radius_pt - 4.5).abs() < 1e-6);
-        assert!(scene.primitives.iter().any(|prim| { matches!(prim, ScenePrimitive::Path { fill: Some(f), .. } if f.color == custom_color) }));
-    }
-
-    #[test]
-    fn stacked_grouped_guards_intra_stack_brackets_and_clamps_inter_stack_brackets() {
-        let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(1), 2, 2).expect("grouped");
-        g.row_titles = vec![String::from("Day 1"), String::from("Day 2")];
-        g.data_sets[0].title = String::from("Drug A");
-        g.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)]].into();
-        g.data_sets[1].title = String::from("Drug B");
-        g.data_sets[1].cells = vec![vec![Cell::number(15.0)], vec![Cell::number(25.0)]].into();
-        let ds = DataSheet::new(SheetId::new("grp_1"), "Grouped", TableArchetype::Grouped(g)).expect("sheet");
-        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g_1"), &ds).expect("graph");
-        gs.spec.grouped_arrangement = GroupedArrangement::Stacked;
-        gs.spec.comparisons = vec![
-            // Intra-stack (Day 1 Drug A vs Day 1 Drug B at same X): must be guarded cleanly.
-            PairwiseBracketSpec {
-                result_sheet_id: SheetId::new("res_missing"),
-                group_a: 0,
-                group_b: 1,
-                style: BracketStyle::Square,
-                label_mode: BracketLabelMode::Custom(String::from("intra")),
-                hide_if_non_significant: false,
-                stroke_width_pt: 1.0,
-                font_size_pt: 8.5,
-                bracket_step_pt: 14.0,
-            },
-            // Inter-stack (Day 1 vs Day 2 across distinct X positions): placed cleanly above stack summit inside canvas.
-            PairwiseBracketSpec {
-                result_sheet_id: SheetId::new("res_missing"),
-                group_a: 0,
-                group_b: 2,
-                style: BracketStyle::Square,
-                label_mode: BracketLabelMode::Custom(String::from("p=0.01")),
-                hide_if_non_significant: false,
-                stroke_width_pt: 1.0,
-                font_size_pt: 8.5,
-                bracket_step_pt: 14.0,
-            },
-        ];
-
-        let mut doc = ProjectDocument::default();
-        doc.add_data_sheet(ds).expect("add data");
-        doc.add_graph_sheet(gs.clone()).expect("add graph");
-        let scene = compile_graph(&gs, &doc).expect("compile stacked");
-
-        assert!(scene.warnings.iter().any(|w| w.code == "stacked_bracket_guarded"));
-        assert!(!scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text() == "intra")));
-        let inter_label = scene
-            .primitives
-            .iter()
-            .find_map(|p| match p {
-                ScenePrimitive::Text(t) if t.rich.plain_text() == "p=0.01" => Some(t.anchor_pt.y),
-                _ => None,
-            })
-            .expect("inter-stack bracket label rendered");
-        assert!(inter_label >= 24.0 && inter_label < scene.plot_rect_pt.bottom(), "bracket y={inter_label} out of panel frame");
-    }
-
-    #[test]
-    fn superimposed_grouped_draws_larger_bars_behind_smaller_bars() {
-        let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(1), 2, 1).expect("grouped");
-        g.row_titles = vec![String::from("Baseline")];
-        // Series 0 is shorter (10.0) than Series 1 (30.0); in Superimposed order Series 1 renders BEFORE Series 0 so Series 0 is in front.
-        g.data_sets[0].title = String::from("Short");
-        g.data_sets[0].cells = vec![vec![Cell::number(10.0)]].into();
-        g.data_sets[1].title = String::from("Tall");
-        g.data_sets[1].cells = vec![vec![Cell::number(30.0)]].into();
-        let ds = DataSheet::new(SheetId::new("grp_sup"), "Superimposed", TableArchetype::Grouped(g)).expect("sheet");
-        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g_sup"), &ds).expect("graph");
-        gs.spec.grouped_arrangement = GroupedArrangement::Superimposed;
-        gs.spec.series[0].gdo = GraphicalDataObject::BarWithReplicates {
-            summary: SummaryMeasure::Mean,
-            fill_color: Rgba8::rgb(0, 114, 178),
-            border_color: Rgba8::rgb(0, 114, 178),
-            border_width_pt: 1.0,
-            replicate_overlay: Some(ReplicateOverlayStyle::DeterministicBeeswarm),
-        };
-        gs.spec.series[1].gdo = GraphicalDataObject::BarWithReplicates {
-            summary: SummaryMeasure::Mean,
-            fill_color: Rgba8::rgb(213, 94, 0),
-            border_color: Rgba8::rgb(213, 94, 0),
-            border_width_pt: 1.0,
-            replicate_overlay: Some(ReplicateOverlayStyle::DeterministicBeeswarm),
-        };
-
-        let mut doc = ProjectDocument::default();
-        doc.add_data_sheet(ds).expect("add data");
-        doc.add_graph_sheet(gs.clone()).expect("add graph");
-        let scene = compile_graph(&gs, &doc).expect("compile superimposed");
-
-        let bar_colors: Vec<Rgba8> = scene
-            .primitives
-            .iter()
-            .filter_map(|prim| match prim {
-                ScenePrimitive::Path { fill: Some(f), clip: Some(_), .. }
-                    if f.color == Rgba8::rgb(0, 114, 178) || f.color == Rgba8::rgb(213, 94, 0) =>
-                {
-                    Some(f.color)
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(bar_colors.first().copied(), Some(Rgba8::rgb(213, 94, 0)));
-        assert_eq!(bar_colors.last().copied(), Some(Rgba8::rgb(0, 114, 178)));
-    }
-
-    #[test]
-    fn cld_display_modes_avoid_bracket_and_title_collisions_across_bar_and_box() {
-        use curvebook_doc::{
-            AnalysisKind, AnalysisSpec, CompactLetterDisplaySpec, OneWayAnovaSpec, PairwiseComparisonRecord, PairwiseDisplayMode, ResultSheet,
-            ResultStatus,
-        };
-
-        let mut table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).expect("column table");
-        table.data_sets[0].title = String::from("Ctrl");
-        table.data_sets[1].title = String::from("Mid");
-        table.data_sets[2].title = String::from("High");
-        for (c, base) in [(0, 10.0), (1, 14.0), (2, 22.0)] {
-            table.data_sets[c].cells =
-                vec![vec![Cell::number(base - 1.0)], vec![Cell::number(base)], vec![Cell::number(base + 1.0)], vec![Cell::number(base)]].into();
-        }
-        let ds = DataSheet::new(SheetId::new("col_cld"), "Treatment", TableArchetype::Column(table)).expect("ds");
-
-        let spec = AnalysisSpec::new(SheetId::new("res_anova"), SheetId::new("col_cld"), AnalysisKind::OneWayAnova(OneWayAnovaSpec::default()))
-            .expect("spec");
-        let mut res = ResultSheet::new(spec).expect("res");
-        res.status = ResultStatus::UpToDate;
-        res.pairwise_comparisons = vec![
-            PairwiseComparisonRecord {
-                group_a: 0,
-                group_b: 1,
-                label_a: String::from("Ctrl"),
-                label_b: String::from("Mid"),
-                estimate_diff: Some(-4.0),
-                raw_p_or_q: 0.14,
-                is_fdr_q: false,
-                significant: false,
-            },
-            PairwiseComparisonRecord {
-                group_a: 0,
-                group_b: 2,
-                label_a: String::from("Ctrl"),
-                label_b: String::from("High"),
-                estimate_diff: Some(-12.0),
-                raw_p_or_q: 0.001,
-                is_fdr_q: false,
-                significant: true,
-            },
-            PairwiseComparisonRecord {
-                group_a: 1,
-                group_b: 2,
-                label_a: String::from("Mid"),
-                label_b: String::from("High"),
-                estimate_diff: Some(-8.0),
-                raw_p_or_q: 0.12,
-                is_fdr_q: false,
-                significant: false,
-            },
-        ];
-
-        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g_cld"), &ds).expect("gs");
-        gs.spec.title = String::from("CLD Height Title");
-        gs.spec.compact_letter_display = Some(CompactLetterDisplaySpec::new(SheetId::new("res_anova")));
-        gs.spec.pairwise_display_mode = PairwiseDisplayMode::CompactLetterDisplayOnly;
-        gs.spec.comparisons = vec![PairwiseBracketSpec {
-            result_sheet_id: SheetId::new("res_anova"),
-            group_a: 0,
-            group_b: 2,
-            style: BracketStyle::Square,
-            label_mode: BracketLabelMode::Custom(String::from("**sig**")),
-            hide_if_non_significant: false,
-            stroke_width_pt: 1.0,
-            font_size_pt: 8.5,
-            bracket_step_pt: 14.0,
-        }];
-
-        let mut doc = ProjectDocument::default();
-        doc.add_data_sheet(ds).expect("add ds");
-        doc.add_result_sheet(res).expect("add res");
-        doc.add_graph_sheet(gs.clone()).expect("add gs");
-
-        // 1. CompactLetterDisplayOnly: letters appear (`a` for High, `ab` for Mid, `b` for Ctrl), brackets suppressed.
-        let scene_only = compile_graph(&gs, &doc).expect("compile cld only");
-        assert!(scene_only.warnings.is_empty(), "unexpected warnings: {:?}", scene_only.warnings);
-        let texts: Vec<(f64, f64, String)> = scene_only
-            .primitives
-            .iter()
-            .filter_map(|p| match p {
-                ScenePrimitive::Text(t) => Some((t.anchor_pt.x, t.anchor_pt.y, t.rich.plain_text())),
-                _ => None,
-            })
-            .collect();
-        assert!(!texts.iter().any(|(_, _, s)| s == "sig"), "CompactLetterDisplayOnly must suppress brackets");
-        let a_lbl = texts.iter().find(|(_, _, s)| s == "a").expect("label a");
-        let ab_lbl = texts.iter().find(|(_, _, s)| s == "ab").expect("label ab");
-        let b_lbl = texts.iter().find(|(_, _, s)| s == "b").expect("label b");
-        assert!(b_lbl.0 < ab_lbl.0 && ab_lbl.0 < a_lbl.0, "High should sit rightmost as 'a', Ctrl leftmost as 'b'");
-        assert!(a_lbl.1 >= 24.0 && ab_lbl.1 >= 24.0 && b_lbl.1 >= 24.0, "CLD letters must sit below title");
-
-        // 2. BracketsAndCompactLetterDisplay: brackets render ABOVE CLD letters with zero overlap.
-        let mut gs_both = gs.clone();
-        gs_both.spec.pairwise_display_mode = PairwiseDisplayMode::BracketsAndCompactLetterDisplay;
-        let scene_both = compile_graph(&gs_both, &doc).expect("compile cld + brackets");
-        let cld_top_a = scene_both
-            .primitives
-            .iter()
-            .filter_map(|p| match p {
-                ScenePrimitive::Text(t) if matches!(t.rich.plain_text().as_str(), "a" | "ab" | "b") => Some(t.anchor_pt.y - t.font_size_pt),
-                _ => None,
-            })
-            .fold(f64::INFINITY, f64::min);
-        let sig_y = scene_both
-            .primitives
-            .iter()
-            .find_map(|p| match p {
-                ScenePrimitive::Text(t) if t.rich.plain_text() == "sig" => Some(t.anchor_pt.y),
-                _ => None,
-            })
-            .expect("bracket text rendered");
-        assert!(sig_y + 3.5 < cld_top_a, "bracket baseline+leg ({sig_y}+3.5) must clear top of CLD labels ({cld_top_a})");
-        assert!(sig_y >= 24.0, "bracket text must clear title floor");
-
-        // 3. BoxAndWhisker variant preserves CLD letters cleanly.
-        let mut gs_box = gs;
-        for s in &mut gs_box.spec.series {
-            s.gdo = GraphicalDataObject::BoxAndWhisker {
-                whiskers: curvebook_doc::WhiskerMethod::MinToMax,
-                fill_color: Rgba8::rgb(86, 180, 233),
-                stroke_color: Rgba8::BLACK,
-                show_outliers: false,
-                show_all_points: false,
-            };
-        }
-        let scene_box = compile_graph(&gs_box, &doc).expect("compile box cld");
-        assert!(scene_box.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text() == "ab")));
-    }
-
-    #[test]
-    fn cld_handles_missing_failed_incompatible_and_stacked_gracefully() {
-        use curvebook_doc::{
-            AnalysisKind, AnalysisSpec, CompactLetterDisplaySpec, ErrorCode, OneWayAnovaSpec, PairwiseComparisonRecord, PairwiseDisplayMode,
-            ResultSheet, ResultStatus,
-        };
-
-        let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(1), 2, 1).expect("grouped");
-        g.row_titles = vec![String::from("Day 1")];
-        g.data_sets[0].title = String::from("Drug A");
-        g.data_sets[0].cells = vec![vec![Cell::number(10.0)]].into();
-        g.data_sets[1].title = String::from("Drug B");
-        g.data_sets[1].cells = vec![vec![Cell::number(20.0)]].into();
-        let ds = DataSheet::new(SheetId::new("grp_cld"), "Grouped", TableArchetype::Grouped(g)).expect("ds");
-        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g_grp"), &ds).expect("gs");
-        gs.spec.grouped_arrangement = GroupedArrangement::Stacked;
-        gs.spec.pairwise_display_mode = PairwiseDisplayMode::CompactLetterDisplayOnly;
-        gs.spec.compact_letter_display = Some(CompactLetterDisplaySpec::new(SheetId::new("res_missing")));
-
-        let mut doc = ProjectDocument::default();
-        doc.add_data_sheet(ds).expect("add ds");
-        doc.add_graph_sheet(gs.clone()).expect("add gs");
-
-        let s_missing = compile_graph(&gs, &doc).expect("missing result");
-        assert!(s_missing.warnings.iter().any(|w| w.code == "missing_cld_result"));
-
-        let spec_fail = AnalysisSpec::new(SheetId::new("res_fail"), SheetId::new("grp_cld"), AnalysisKind::OneWayAnova(OneWayAnovaSpec::default()))
-            .expect("spec_fail");
-        let mut res_fail = ResultSheet::new(spec_fail).expect("res_fail");
-        res_fail.status = ResultStatus::Failed { code: ErrorCode::BadInput, message: String::from("boom") };
-        doc.add_result_sheet(res_fail).expect("add failed");
-        gs.spec.compact_letter_display = Some(CompactLetterDisplaySpec::new(SheetId::new("res_fail")));
-        let s_failed = compile_graph(&gs, &doc).expect("failed result");
-        assert!(s_failed.warnings.iter().any(|w| w.code == "failed_cld_result"));
-
-        // 3 groups missing pair (0,2) -> incomplete matrix (e.g. Dunnett) -> incompatible_cld_result warning.
-        let spec_inc = AnalysisSpec::new(SheetId::new("res_inc"), SheetId::new("grp_cld"), AnalysisKind::OneWayAnova(OneWayAnovaSpec::default()))
-            .expect("spec_inc");
-        let mut res_inc = ResultSheet::new(spec_inc).expect("res_inc");
-        res_inc.status = ResultStatus::UpToDate;
-        res_inc.pairwise_comparisons = vec![
-            PairwiseComparisonRecord {
-                group_a: 0,
-                group_b: 1,
-                label_a: String::from("A"),
-                label_b: String::from("B"),
-                estimate_diff: Some(-5.0),
-                raw_p_or_q: 0.01,
-                is_fdr_q: false,
-                significant: true,
-            },
-            PairwiseComparisonRecord {
-                group_a: 0,
-                group_b: 2,
-                label_a: String::from("A"),
-                label_b: String::from("C"),
-                estimate_diff: Some(-8.0),
-                raw_p_or_q: 0.01,
-                is_fdr_q: false,
-                significant: true,
-            },
-        ];
-        doc.add_result_sheet(res_inc).expect("add incomplete");
-        gs.spec.compact_letter_display = Some(CompactLetterDisplaySpec::new(SheetId::new("res_inc")));
-        let s_inc = compile_graph(&gs, &doc).expect("incomplete result");
-        assert!(s_inc.warnings.iter().any(|w| w.code == "incompatible_cld_result"));
-
-        // Stacked coinciding X -> stacked_cld_guarded warning.
-        let spec_stk = AnalysisSpec::new(SheetId::new("res_stk"), SheetId::new("grp_cld"), AnalysisKind::OneWayAnova(OneWayAnovaSpec::default()))
-            .expect("spec_stk");
-        let mut res_stk = ResultSheet::new(spec_stk).expect("res_stk");
-        res_stk.status = ResultStatus::UpToDate;
-        res_stk.pairwise_comparisons = vec![PairwiseComparisonRecord {
-            group_a: 0,
-            group_b: 1,
-            label_a: String::from("Drug A:Day 1"),
-            label_b: String::from("Drug B:Day 1"),
-            estimate_diff: Some(-10.0),
-            raw_p_or_q: 0.01,
-            is_fdr_q: false,
-            significant: true,
-        }];
-        doc.add_result_sheet(res_stk).expect("add stacked");
-        gs.spec.compact_letter_display = Some(CompactLetterDisplaySpec::new(SheetId::new("res_stk")));
-        let s_stk = compile_graph(&gs, &doc).expect("stacked cld");
-        assert!(s_stk.warnings.iter().any(|w| w.code == "stacked_cld_guarded"));
-    }
-
-    #[test]
-    fn column_nested_and_contingency_legends_fall_back_to_data_set_titles() {
-        use curvebook_doc::{ContingencyTable, NestedTable};
-
-        // 1. Column graph: actual column titles appear in both build_legend_items and compiled scene,
-        // while explicit legend_label overrides and out-of-bounds indices fall back to "Group N".
-        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 2).expect("column table");
-        col.data_sets[0].title = String::from("Vehicle");
-        col.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(12.0)]].into();
-        col.data_sets[1].title = String::from("Drug X");
-        col.data_sets[1].cells = vec![vec![Cell::number(18.0)], vec![Cell::number(20.0)]].into();
-        col.data_sets[2].title = String::from("Drug Y");
-        col.data_sets[2].cells = vec![vec![Cell::number(25.0)], vec![Cell::number(27.0)]].into();
-        let col_ds = DataSheet::new(SheetId::new("col_leg"), "Column", TableArchetype::Column(col)).expect("col ds");
-        let mut col_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g_col_leg"), &col_ds).expect("col gs");
-        col_gs.spec.legend.visible = true;
-        col_gs.spec.series[0].legend_label = None;
-        col_gs.spec.series[1].legend_label = None;
-        col_gs.spec.series[2].legend_label = Some(String::from("Custom Override"));
-
-        let col_items = super::build_legend_items(&col_gs, &col_ds);
-        let col_labels: Vec<&str> = col_items.iter().map(|it| it.label.as_str()).collect();
-        assert_eq!(col_labels, vec!["Vehicle", "Drug X", "Custom Override"]);
-
-        // Out-of-bounds data_set_index falls back to "Group N".
-        let mut oob_gs = col_gs.clone();
-        oob_gs.spec.series[1].data_set_index = 99;
-        let oob_items = super::build_legend_items(&oob_gs, &col_ds);
-        assert_eq!(oob_items[1].label, "Group 2");
-
-        // End-to-end compile_graph check: rendered scene contains column titles, not "Group 1"/"Group 2".
-        let mut doc = ProjectDocument::default();
-        doc.add_data_sheet(col_ds).expect("add col ds");
-        doc.add_graph_sheet(col_gs.clone()).expect("add col gs");
-        let scene = compile_graph(&col_gs, &doc).expect("compile col graph");
-        let texts: Vec<String> = scene
-            .primitives
-            .iter()
-            .filter_map(|p| match p {
-                ScenePrimitive::Text(t) => Some(t.rich.plain_text()),
-                _ => None,
-            })
-            .collect();
-        assert!(texts.iter().any(|t| t == "Vehicle"), "expected Vehicle in legend texts: {texts:?}");
-        assert!(texts.iter().any(|t| t == "Drug X"), "expected Drug X in legend texts: {texts:?}");
-        assert!(texts.iter().any(|t| t == "Custom Override"), "expected Custom Override in legend texts: {texts:?}");
-        assert!(!texts.iter().any(|t| t == "Group 1" || t == "Group 2"), "unexpected Group N fallback in scene texts: {texts:?}");
-
-        // 2. Nested graph: falls back to NestedGroupColumn::title.
-        let mut nested = NestedTable::new(2, 2, 2).expect("nested table");
-        nested.groups[0].title = String::from("Wildtype");
-        nested.groups[1].title = String::from("Knockout");
-        let nested_ds = DataSheet::new(SheetId::new("nst_leg"), "Nested", TableArchetype::Nested(nested)).expect("nested ds");
-        let mut nested_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g_nst_leg"), &nested_ds).expect("nested gs");
-        for s in &mut nested_gs.spec.series {
-            s.legend_label = None;
-        }
-        let nested_labels: Vec<String> = super::build_legend_items(&nested_gs, &nested_ds).into_iter().map(|it| it.label).collect();
-        assert_eq!(nested_labels, vec!["Wildtype", "Knockout"]);
-
-        // 3. Contingency graph: falls back to ContingencyTable data_sets title.
-        let mut cont = ContingencyTable::new(2, 2).expect("contingency table");
-        cont.data_sets[0].title = String::from("Responder");
-        cont.data_sets[1].title = String::from("Non-responder");
-        let cont_ds = DataSheet::new(SheetId::new("ctg_leg"), "Contingency", TableArchetype::Contingency(cont)).expect("cont ds");
-        let mut cont_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g_ctg_leg"), &cont_ds).expect("cont gs");
-        for s in &mut cont_gs.spec.series {
-            s.legend_label = None;
-        }
-        let cont_labels: Vec<String> = super::build_legend_items(&cont_gs, &cont_ds).into_iter().map(|it| it.label).collect();
-        assert_eq!(cont_labels, vec!["Responder", "Non-responder"]);
-    }
-
-    #[test]
-    fn column_grouped_and_floating_bars_honor_bar_width_override_vertical_and_horizontal() {
-        use curvebook_doc::CartesianOrientation;
-
-        use crate::PathCmd;
-
-        let bar_spans = |scene: &crate::ChartScene, fill_color: Rgba8, is_horizontal: bool| -> Vec<(f64, f64)> {
-            scene
-                .primitives
-                .iter()
-                .filter_map(|prim| match prim {
-                    ScenePrimitive::Path { path, fill: Some(f), clip: Some(_), .. } if f.color == fill_color => {
-                        let coords: Vec<f64> = path
-                            .commands
-                            .iter()
-                            .filter_map(|cmd| match *cmd {
-                                PathCmd::MoveTo(p) | PathCmd::LineTo(p) => Some(if is_horizontal { p.y } else { p.x }),
-                                _ => None,
-                            })
-                            .collect();
-                        if coords.len() < 4 {
-                            return None;
-                        }
-                        let lo = coords.iter().copied().fold(f64::INFINITY, f64::min);
-                        let hi = coords.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                        Some((0.5 * (lo + hi), hi - lo))
-                    }
-                    _ => None,
-                })
-                .collect()
-        };
-
-        let c0 = Rgba8::rgb(40, 120, 200);
-        let c1 = Rgba8::rgb(210, 90, 40);
-        let border = Rgba8::rgb(15, 25, 45);
-
-        // 1. Column BarWithReplicates (vertical & horizontal) with replicate beeswarm dots.
-        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).expect("column table");
-        col.data_sets[0].title = String::from("Ctrl");
-        col.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(10.0)], vec![Cell::number(10.5)], vec![Cell::number(11.0)]].into();
-        col.data_sets[1].title = String::from("Drug");
-        col.data_sets[1].cells = vec![vec![Cell::number(20.0)], vec![Cell::number(21.0)], vec![Cell::number(19.0)], vec![Cell::number(22.0)]].into();
-        let col_ds = DataSheet::new(SheetId::new("col_bw"), "Column BW", TableArchetype::Column(col)).expect("col ds");
-        let mut col_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g_col_bw"), &col_ds).expect("col gs");
-        for (idx, fill_color) in [(0, c0), (1, c1)] {
-            col_gs.spec.series[idx].gdo = GraphicalDataObject::BarWithReplicates {
-                summary: SummaryMeasure::Mean,
-                fill_color,
-                border_color: border,
-                border_width_pt: 1.0,
-                replicate_overlay: Some(ReplicateOverlayStyle::DeterministicBeeswarm),
-            };
-        }
-        let mut doc = ProjectDocument::default();
-        doc.add_data_sheet(col_ds).expect("add col ds");
-        doc.add_graph_sheet(col_gs.clone()).expect("add col gs");
-
-        for (orientation, is_horiz, override_w) in [(CartesianOrientation::Vertical, false, 22.0), (CartesianOrientation::Horizontal, true, 16.0)] {
-            let mut auto_gs = col_gs.clone();
-            auto_gs.spec.orientation = orientation;
-            let auto_scene = compile_graph(&auto_gs, &doc).expect("compile auto col");
-            let (auto_c0, auto_w0) = bar_spans(&auto_scene, c0, is_horiz)[0];
-            let (_, auto_w1) = bar_spans(&auto_scene, c1, is_horiz)[0];
-            assert!(auto_w0 > 4.0 && auto_w1 > 4.0 && (auto_w0 - override_w).abs() > 1.0);
-
-            let mut ov_gs = auto_gs.clone();
-            ov_gs.spec.series[0].bar_width_override_pt = Some(override_w);
-            let ov_scene = compile_graph(&ov_gs, &doc).expect("compile override col");
-            let (ov_c0, ov_w0) = bar_spans(&ov_scene, c0, is_horiz)[0];
-            let (_, ov_w1) = bar_spans(&ov_scene, c1, is_horiz)[0];
-            assert!((ov_w0 - override_w).abs() < 1e-6, "expected override {override_w}, got {ov_w0} ({orientation:?})");
-            assert!((ov_c0 - auto_c0).abs() < 1e-6, "bar must stay centered on slot center ({orientation:?})");
-            assert!((ov_w1 - auto_w1).abs() < 1e-6, "unmodified series must fall back to auto width ({orientation:?})");
-            for pt in ov_scene.plotted_points.iter().filter(|p| p.source_cell.col == 0) {
-                let coord = if is_horiz { pt.center_pt.y } else { pt.center_pt.x };
-                assert!(
-                    (coord - ov_c0).abs() <= override_w * 0.40 + 1e-6,
-                    "replicate dot offset {} exceeded effective bar width half-bound ({orientation:?})",
-                    (coord - ov_c0).abs()
-                );
-            }
-        }
-
-        // 2. Grouped Interleaved bars (vertical & horizontal).
-        let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(1), 2, 2).expect("grouped");
-        grp.row_titles = vec![String::from("R1"), String::from("R2")];
-        grp.data_sets[0].title = String::from("A");
-        grp.data_sets[0].cells = vec![vec![Cell::number(12.0)], vec![Cell::number(18.0)]].into();
-        grp.data_sets[1].title = String::from("B");
-        grp.data_sets[1].cells = vec![vec![Cell::number(15.0)], vec![Cell::number(22.0)]].into();
-        let grp_ds = DataSheet::new(SheetId::new("grp_bw"), "Grouped BW", TableArchetype::Grouped(grp)).expect("grp ds");
-        let mut grp_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g_grp_bw"), &grp_ds).expect("grp gs");
-        grp_gs.spec.grouped_arrangement = GroupedArrangement::Interleaved;
-        for (idx, fill_color) in [(0, c0), (1, c1)] {
-            grp_gs.spec.series[idx].gdo = GraphicalDataObject::BarWithReplicates {
-                summary: SummaryMeasure::Mean,
-                fill_color,
-                border_color: border,
-                border_width_pt: 1.0,
-                replicate_overlay: None,
-            };
-        }
-        doc.add_data_sheet(grp_ds).expect("add grp ds");
-        doc.add_graph_sheet(grp_gs.clone()).expect("add grp gs");
-
-        for (orientation, is_horiz) in [(CartesianOrientation::Vertical, false), (CartesianOrientation::Horizontal, true)] {
-            let mut auto_gs = grp_gs.clone();
-            auto_gs.spec.orientation = orientation;
-            let auto_scene = compile_graph(&auto_gs, &doc).expect("compile auto grp");
-            let auto_s1 = bar_spans(&auto_scene, c1, is_horiz);
-            assert_eq!(auto_s1.len(), 2);
-
-            let mut ov_gs = auto_gs;
-            ov_gs.spec.series[0].bar_width_override_pt = Some(12.0);
-            let ov_scene = compile_graph(&ov_gs, &doc).expect("compile override grp");
-            let ov_s0 = bar_spans(&ov_scene, c0, is_horiz);
-            let ov_s1 = bar_spans(&ov_scene, c1, is_horiz);
-            assert_eq!(ov_s0.len(), 2);
-            assert!(ov_s0.iter().all(|&(_, w)| (w - 12.0).abs() < 1e-6), "grouped bars must obey 12.0 pt ({orientation:?})");
-            for ((_, a), (_, b)) in auto_s1.iter().zip(ov_s1.iter()) {
-                assert!((a - b).abs() < 1e-6, "grouped auto fallback mismatch ({orientation:?})");
-            }
-        }
-
-        // 3. FloatingBar (vertical & horizontal).
-        let mut flt_gs = col_gs;
-        for (idx, fill_color) in [(0, c0), (1, c1)] {
-            flt_gs.spec.series[idx].gdo =
-                GraphicalDataObject::FloatingBar { summary: Some(SummaryMeasure::Mean), fill_color, border_color: border, border_width_pt: 1.0 };
-        }
-        for (orientation, is_horiz) in [(CartesianOrientation::Vertical, false), (CartesianOrientation::Horizontal, true)] {
-            let mut auto_gs = flt_gs.clone();
-            auto_gs.spec.orientation = orientation;
-            let auto_scene = compile_graph(&auto_gs, &doc).expect("compile auto floating");
-            let (_, auto_w1) = bar_spans(&auto_scene, c1, is_horiz)[0];
-
-            let mut ov_gs = auto_gs;
-            ov_gs.spec.series[0].bar_width_override_pt = Some(18.0);
-            let ov_scene = compile_graph(&ov_gs, &doc).expect("compile override floating");
-            let (_, ov_w0) = bar_spans(&ov_scene, c0, is_horiz)[0];
-            let (_, ov_w1) = bar_spans(&ov_scene, c1, is_horiz)[0];
-            assert!((ov_w0 - 18.0).abs() < 1e-6, "floating bar override must be 18.0 pt ({orientation:?})");
-            assert!((ov_w1 - auto_w1).abs() < 1e-6, "floating bar auto fallback mismatch ({orientation:?})");
-        }
-    }
-}
+mod tests;

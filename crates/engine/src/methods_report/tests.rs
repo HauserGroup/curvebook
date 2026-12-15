@@ -781,3 +781,49 @@ fn nonlinear_parameter_contrasts_engine_and_methods_report_honesty() -> Result<(
 
     Ok(())
 }
+
+#[test]
+fn cld_methods_report_explains_letters_test_and_alpha() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::Session;
+    use curvebook_doc::{ColumnDesignHint, ColumnTable};
+    use serde_json::json;
+
+    let mut table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4)?;
+    for (c, vals) in [(0, [10.0, 11.0, 10.5, 11.5]), (1, [14.0, 15.0, 14.5, 15.5]), (2, [24.0, 25.0, 24.5, 25.5])] {
+        for (r, v) in vals.into_iter().enumerate() {
+            table.data_sets[c].cells[r][0] = Cell::number(v);
+        }
+    }
+    let mut doc = ProjectDocument::new("CLD Report")?;
+    doc.add_data_sheet(DataSheet::new("ds-cld", "Groups", TableArchetype::Column(table))?)?;
+    let mut session = Session::from_document(doc);
+    session.execute(
+        "analysis.run",
+        json!({
+            "source_sheet_id": "ds-cld",
+            "sheet_id": "res-cld",
+            "kind": "one_way_anova",
+            "multiplicity": "tukey_hsd"
+        }),
+    )?;
+    session.execute("graph.create", json!({ "sheet_id": "g-cld", "data_sheet_id": "ds-cld", "kind": "column", "title": "Treatment Figure" }))?;
+    session.execute(
+        "graph.setCompactLetterDisplay",
+        json!({ "sheet_id": "g-cld", "enabled": true, "result_sheet_id": "res-cld", "alpha_override": 0.01 }),
+    )?;
+
+    let res_id = SheetId::new("res-cld");
+    for (scope, fmt, expected_alpha) in [
+        (ReportScope::Methods, ReportFormat::PlainText, "\u{03b1} = 0.01"),
+        (ReportScope::FullReport, ReportFormat::Markdown, "\u{03b1} = 0.01"),
+        (ReportScope::Methods, ReportFormat::Latex, "\\alpha = 0.01"),
+    ] {
+        let report = generate_methods_report_with_scope(session.document(), &res_id, fmt, scope)?;
+        assert!(report.contains("Compact letter display"), "missing CLD sentence in {scope:?}/{fmt:?}:\n{report}");
+        assert!(report.contains("sharing at least one letter are not significantly different"), "missing Piepho rule:\n{report}");
+        assert!(report.contains("Tukey's HSD"), "missing executed test name:\n{report}");
+        assert!(report.contains(expected_alpha), "missing alpha ({expected_alpha}):\n{report}");
+        assert!(report.contains("sharing a letter does not prove equality"), "missing equality caveat:\n{report}");
+    }
+    Ok(())
+}

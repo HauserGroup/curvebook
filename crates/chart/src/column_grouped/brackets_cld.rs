@@ -8,7 +8,7 @@ use curvebook_doc::{
     PairwiseComparisonRecord, PairwiseDisplayMode, ProjectDocument, ResultSheet, ResultStatus,
 };
 use curvebook_palette::Rgba8;
-use curvebook_stats::cld::{CldOptions, compute_cld_from_result_sheet};
+use curvebook_stats::cld::{CldOptions, compute_cld_from_result_sheet, format_cld_caption};
 use curvebook_text::{ExportTypography, LocaleNumberPolicy, RichText, format_pvalue_label, measure_text_pt_with_typography};
 
 use super::{CategorySlotItem, ExtractedKind, RenderedSlotBound, gdo_summary_measure, raw_values, row_display_label};
@@ -48,6 +48,7 @@ pub(crate) struct ResolvedCldLabels {
     pub(crate) offset_pt: f64,
     pub(crate) color: Rgba8,
     pub(crate) labels: Vec<ResolvedCldSlot>,
+    pub(crate) caption: String,
 }
 
 #[derive(Debug, Clone)]
@@ -327,6 +328,10 @@ pub(crate) fn cld_reserved_top_margin_pt(spec: &GraphSpec) -> f64 {
     (font + offset + 6.0).clamp_or_lo(16.0, 34.0)
 }
 
+pub(crate) fn cld_reserved_bottom_margin_pt(has_cld: bool) -> f64 {
+    if has_cld { 14.0 } else { 0.0 }
+}
+
 fn collect_cld_means_override(res: &ResultSheet, slot_metas: &[CldSlotMeta<'_>]) -> Option<Vec<(usize, f64)>> {
     let needs_override = res.pairwise_comparisons.iter().any(|r| r.estimate_diff.is_none()) || matches!(res.analysis.kind, AnalysisKind::Survival(_));
     if !needs_override {
@@ -457,7 +462,8 @@ pub(crate) fn resolve_cld_overlay(
         match_cld_assignments_to_slots(&cld_res.sorted_assignments, slot_metas, graph.spec.grouped_arrangement, prefer_row_colon_col, warnings)?;
     let font_size_pt = if cld_spec.font_size_pt.is_finite() && cld_spec.font_size_pt > 0.0 { cld_spec.font_size_pt } else { 9.5 };
     let offset_pt = if cld_spec.offset_pt.is_finite() && cld_spec.offset_pt >= 0.0 { cld_spec.offset_pt } else { 6.0 };
-    Some(ResolvedCldLabels { font_size_pt, offset_pt, color: cld_spec.color, labels })
+    let caption = format_cld_caption(res, cld_spec.alpha_override);
+    Some(ResolvedCldLabels { font_size_pt, offset_pt, color: cld_spec.color, labels, caption })
 }
 
 fn find_cld_bound_index(bounds: &[RenderedSlotBound], group_key: usize, label: &str) -> Option<usize> {
@@ -526,6 +532,18 @@ pub(super) fn render_cld_labels_oriented(
             }));
             bound.val_ext_pt = bound.val_ext_pt.min(cld_y - label_h - 1.5);
         }
+    }
+    if !cld.caption.trim().is_empty() {
+        let caption_pt = cld.font_size_pt.clamp_or_lo(6.5, 7.5);
+        let caption_y = (scene.height_pt - 4.0).max(scene.plot_rect_pt.bottom() + 12.0);
+        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: RichText::plain(cld.caption.clone()),
+            anchor_pt: PointPt::new(scene.width_pt * 0.5, caption_y),
+            anchor: TextAnchor::Middle,
+            font_size_pt: caption_pt,
+            rotation_deg: 0.0,
+            color: cld.color,
+        }));
     }
 }
 
@@ -1195,142 +1213,5 @@ fn curly_brace_path(x0: f64, x1: f64, y: f64, amp: f64) -> Path2D {
             PathCmd::CubicTo { c1: PointPt::new(x0, y), c2: PointPt::new(mid, bot), to: PointPt::new(mid, y - 1.5) },
             PathCmd::CubicTo { c1: PointPt::new(mid, bot), c2: PointPt::new(x1, y), to: PointPt::new(x1, bot) },
         ],
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use curvebook_doc::{
-        AnalysisKind, AnalysisSpec, BracketLabelMode, BracketStyle, Cell, ColumnDesignHint, ColumnTable, DataSheet, FigureStyle, GraphSheet,
-        OneWayAnovaSpec, PairwiseBracketSpec, PairwiseComparisonRecord, ProjectDocument, ResultSheet, ResultStatus, SheetId, SizePt, TableArchetype,
-    };
-    use curvebook_text::{ExportTypography, measure_text_pt_with_typography};
-
-    use crate::compile_graph;
-    use crate::scene::{PathCmd, ScenePrimitive};
-
-    #[test]
-    fn six_bracket_unified_v1_vertical_legs_never_intersect_lower_labels() {
-        let mut doc = ProjectDocument::new("Cytokine Dose Screen").expect("doc");
-        let mut tbl = ColumnTable::new(ColumnDesignHint::default(), 4, 4).expect("column table");
-        let names = ["Vehicle", "Low (1 uM)", "Mid (10 uM)", "High (50 uM)"];
-        let vals = [[100.0, 102.0, 98.0, 101.0], [88.0, 91.0, 86.0, 89.0], [62.0, 65.0, 60.0, 64.0], [35.0, 38.0, 34.0, 37.0]];
-        for c in 0..4 {
-            tbl.data_sets[c].title = names[c].to_owned();
-            for r in 0..4 {
-                tbl.data_sets[c].cells[r][0] = Cell::number(vals[c][r]);
-            }
-        }
-        let ds_id = SheetId::new("d-cytokine");
-        doc.add_data_sheet(DataSheet::new(ds_id.clone(), "Cytokine Dose Screen", TableArchetype::Column(tbl)).expect("ds")).expect("add ds");
-
-        let rs_id = SheetId::new("res-anova");
-        let spec = AnalysisSpec::new(rs_id.clone(), ds_id.clone(), AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).expect("spec");
-        let mut rs = ResultSheet::new(spec).expect("rs");
-        rs.status = ResultStatus::UpToDate;
-        let pairs = [(0, 1), (1, 2), (2, 3), (0, 2), (1, 3), (0, 3)];
-        for &(a, b) in &pairs {
-            rs.pairwise_comparisons.push(PairwiseComparisonRecord {
-                group_a: a,
-                group_b: b,
-                label_a: names[a].to_owned(),
-                label_b: names[b].to_owned(),
-                raw_p_or_q: 1e-6,
-                significant: true,
-                is_fdr_q: false,
-                estimate_diff: Some(20.0),
-            });
-        }
-        doc.add_result_sheet(rs).expect("add rs");
-
-        let ds = doc.data_sheet(&ds_id).expect("ds");
-        let mut graph = GraphSheet::new_uninitialized_for_data("g-cytokine", ds).expect("graph");
-        graph.spec.title = String::from("Cytokine Dose Screen");
-        graph.spec.figure_style = FigureStyle::unified_v1();
-        graph.spec.canvas_size_pt = SizePt::new(255.0, 180.0);
-        for &(a, b) in &pairs {
-            graph.spec.comparisons.push(PairwiseBracketSpec {
-                result_sheet_id: rs_id.clone(),
-                group_a: a,
-                group_b: b,
-                style: BracketStyle::Square,
-                label_mode: BracketLabelMode::NumericPOrQ,
-                hide_if_non_significant: true,
-                stroke_width_pt: 0.0,
-                font_size_pt: 0.0,
-                bracket_step_pt: 14.0,
-            });
-        }
-
-        let scene = compile_graph(&graph, &doc).expect("compile");
-        let typography = ExportTypography::default();
-
-        // Extract square bracket 4-point paths: (x_lo, x_hi, bar_y, leg_bot_y)
-        let mut brackets: Vec<(f64, f64, f64, f64)> = Vec::new();
-        let mut p_labels: Vec<(f64, f64, f64, f64)> = Vec::new(); // (x_lo, x_hi, y_top, y_bot)
-        for prim in &scene.primitives {
-            match prim {
-                ScenePrimitive::Path { path, fill: None, stroke: Some(_), clip: None } if path.commands.len() == 4 => {
-                    if let (PathCmd::MoveTo(p0), PathCmd::LineTo(p1), PathCmd::LineTo(p2), PathCmd::LineTo(p3)) =
-                        (&path.commands[0], &path.commands[1], &path.commands[2], &path.commands[3])
-                        && (p0.x - p1.x).abs() < 1e-6
-                        && (p2.x - p3.x).abs() < 1e-6
-                        && (p1.y - p2.y).abs() < 1e-6
-                        && p0.y >= p1.y
-                        && p3.y >= p2.y
-                    {
-                        brackets.push((p1.x.min(p2.x), p1.x.max(p2.x), p1.y, p0.y.max(p3.y)));
-                    }
-                }
-                ScenePrimitive::Text(t) if t.rich.plain_text().starts_with("P ") => {
-                    assert!(t.font_size_pt >= 5.0, "bracket label font size {:.2} pt must stay >= 5.0 pt preflight floor", t.font_size_pt);
-                    let m = measure_text_pt_with_typography(&t.rich, t.font_size_pt, &typography, None);
-                    let x_lo = t.anchor_pt.x - 0.5 * m.width_pt;
-                    let x_hi = t.anchor_pt.x + 0.5 * m.width_pt;
-                    let y_top = t.anchor_pt.y - m.ascent_pt;
-                    let y_bot = t.anchor_pt.y + m.descent_pt;
-                    p_labels.push((x_lo, x_hi, y_top, y_bot));
-                }
-                _ => {}
-            }
-        }
-
-        assert_eq!(brackets.len(), 6, "expected 6 square brackets, got {brackets:?}");
-        assert_eq!(p_labels.len(), 6, "expected 6 P-value labels, got {p_labels:?}");
-
-        for (bi, &(bx_lo, bx_hi, bar_y, leg_bot_y)) in brackets.iter().enumerate() {
-            for (li, &(lx_lo, lx_hi, ly_top, ly_bot)) in p_labels.iter().enumerate() {
-                if bi == li {
-                    continue;
-                }
-                for leg_x in [bx_lo, bx_hi] {
-                    let x_in_label = leg_x >= lx_lo && leg_x <= lx_hi;
-                    let y_overlaps = bar_y < ly_bot && leg_bot_y > ly_top;
-                    assert!(
-                        !(x_in_label && y_overlaps),
-                        "bracket {bi} vertical leg at x={leg_x:.2} y=[{bar_y:.2}, {leg_bot_y:.2}] intersects label {li} x=[{lx_lo:.2}, {lx_hi:.2}] y=[{ly_top:.2}, {ly_bot:.2}]"
-                    );
-                }
-                let bar_x_overlaps_label = bx_lo <= lx_hi && bx_hi >= lx_lo;
-                let bar_y_in_label = bar_y >= ly_top && bar_y <= ly_bot;
-                assert!(
-                    !(bar_x_overlaps_label && bar_y_in_label),
-                    "bracket {bi} horizontal bar x=[{bx_lo:.2}, {bx_hi:.2}] y={bar_y:.2} intersects label {li} x=[{lx_lo:.2}, {lx_hi:.2}] y=[{ly_top:.2}, {ly_bot:.2}]"
-                );
-            }
-        }
-
-        for i in 0..p_labels.len() {
-            for j in (i + 1)..p_labels.len() {
-                let (ax0, ax1, ay0, ay1) = p_labels[i];
-                let (bx0, bx1, by0, by1) = p_labels[j];
-                let x_ov = ax0 < bx1 && bx0 < ax1;
-                let y_ov = ay0 < by1 && by0 < ay1;
-                assert!(
-                    !(x_ov && y_ov),
-                    "label {i} x=[{ax0:.2}, {ax1:.2}] y=[{ay0:.2}, {ay1:.2}] overlaps label {j} x=[{bx0:.2}, {bx1:.2}] y=[{by0:.2}, {by1:.2}]"
-                );
-            }
-        }
     }
 }

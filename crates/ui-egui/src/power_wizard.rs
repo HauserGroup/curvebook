@@ -903,6 +903,7 @@ fn populate_power_info_sheet(
     info_id: &str,
     res: &PowerAnalysisResult,
 ) -> Result<(), EngineError> {
+    let power_label = res.planned_power_label();
     let entries = [
         ("Test Family", json!(res.family.label()), "text"),
         ("Solve Target", json!(solve_target_label(res.solve_target)), "text"),
@@ -910,7 +911,7 @@ fn populate_power_info_sheet(
         ("Effect Size", json!(res.effect_size), "number"),
         ("N per group", json!(res.n_per_group as f64), "number"),
         ("Total N", json!(res.total_n as f64), "number"),
-        ("Achieved Power", json!(res.achieved_power), "number"),
+        (power_label.as_str(), json!(res.achieved_power), "number"),
         ("Critical Value", json!(res.critical_value), "number"),
     ];
     for (name, value, kind) in entries {
@@ -1112,6 +1113,17 @@ mod tests {
         let graph = session.document().graph_sheet(&graph_id).expect("graph present");
         assert!(graph.initialized);
         assert!(graph.title.contains("Power Curve"));
+        let info_id = created.info_sheet_id.expect("info sheet created");
+        let info = session.document().info_sheet(&info_id).expect("info sheet present");
+        assert!(
+            !info.constants.iter().any(|c| c.name.eq_ignore_ascii_case("achieved power")),
+            "InfoSheet must not use 'Achieved Power' constant name"
+        );
+        assert!(info.constants.iter().any(|c| c.name.starts_with("Power at n = ")), "InfoSheet must label planned power as 'Power at n = ...'");
+        assert!(
+            info.notes_markdown.contains("For study planning only") && info.notes_markdown.contains("confidence intervals or equivalence tests"),
+            "InfoSheet notes must include planning-only guidance"
+        );
     }
 
     #[test]
