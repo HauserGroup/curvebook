@@ -14,8 +14,10 @@ on:
       - "crates/engine/src/services/**"
       - "crates/engine/examples/export_parity*"
       - "crates/format/src/ooxml/**"
-      - "packaging/**"
+      - "packaging/fonts/**"
   pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - ".github/workflows/export-parity.yml"
       - "crates/text/**"
@@ -26,14 +28,14 @@ on:
       - "crates/engine/src/services/**"
       - "crates/engine/examples/export_parity*"
       - "crates/format/src/ooxml/**"
-      - "packaging/**"
+      - "packaging/fonts/**"
 
 permissions:
   contents: read
 
 concurrency:
-  group: export-parity-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: export-parity-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 env:
   CI: 'true'
@@ -43,6 +45,7 @@ env:
 jobs:
   generate:
     name: Generate figure exports (${{ matrix.os }})
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:

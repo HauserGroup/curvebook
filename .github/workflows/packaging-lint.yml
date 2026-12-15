@@ -7,6 +7,8 @@ on:
     branches: [main]
     paths: [".github/workflows/packaging-lint.yml", "packaging/**", "assets/app-icon/**"]
   pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: [".github/workflows/packaging-lint.yml", "packaging/**", "assets/app-icon/**"]
   workflow_dispatch:
 
@@ -20,6 +22,7 @@ concurrency:
 jobs:
   lint:
     name: Linux & shell packaging checks
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -50,6 +53,7 @@ jobs:
   windows-install-policy:
     timeout-minutes: 10
     name: Windows installation policy (no app build)
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

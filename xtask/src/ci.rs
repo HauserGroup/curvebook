@@ -522,8 +522,10 @@ mod tests {
             );
         }
         assert!(
-            ci_yml.contains("types: [opened, synchronize, reopened]") && !ci_yml.contains("labeled"),
-            "ci.yml must not subscribe to pull_request labeled/unlabeled (unrelated label toggles must not cancel running CI)"
+            ci_yml.contains("types: [opened, synchronize, reopened, ready_for_review]")
+                && !ci_yml.contains("labeled")
+                && ci_yml.contains("github.event.pull_request.draft == false"),
+            "ci.yml must skip draft PRs, run on ready_for_review, and not subscribe to labeled/unlabeled"
         );
         assert!(
             release_perf_yml.contains("types: [labeled]") && release_perf_yml.contains("github.event.label.name == 'perf'"),
