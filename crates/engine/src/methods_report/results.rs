@@ -208,10 +208,10 @@ pub(super) fn append_diagnostics_section(blocks: &mut Vec<ReportBlock>, res: &Re
 
 fn format_checklist_item(item: &ChecklistItem) -> Vec<TextRun> {
     let badge = match item.status {
-        ChecklistStatus::Pass => "[PASS]",
+        // Legacy `Pass` items on reopened sheets render as informational (`SP7.3`, decision 17).
+        ChecklistStatus::Pass | ChecklistStatus::Info => "[INFO]",
         ChecklistStatus::Warn => "[WARN]",
         ChecklistStatus::Violated => "[VIOLATED]",
-        ChecklistStatus::Info => "[INFO]",
     };
     let mut runs = bullet_kv(&format!("{badge} {}", item.assumption), []);
     if let Some(metric) = &item.diagnostic_metric {

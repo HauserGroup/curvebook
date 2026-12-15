@@ -122,7 +122,7 @@ pub(in crate::anova) fn append_reml_boundary_checklist(converged: bool, at_bound
     } else {
         checklist_item(
             "REML convergence and variance boundaries",
-            ChecklistStatus::Pass,
+            ChecklistStatus::Info,
             metric,
             "Random-intercept REML variance-component optimization converged to an interior stationary point.",
         )
@@ -212,7 +212,7 @@ pub(in crate::anova) fn emit_multi_vc_rm_reml_with_policy(
     } else {
         checklist_item(
             "REML convergence and variance boundaries",
-            ChecklistStatus::Pass,
+            ChecklistStatus::Info,
             metric,
             "Multi-variance-component REML variance optimization converged to an interior stationary point.",
         )

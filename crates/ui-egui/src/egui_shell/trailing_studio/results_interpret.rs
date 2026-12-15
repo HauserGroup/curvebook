@@ -26,16 +26,14 @@ struct ChecklistIconSpec {
 
 fn checklist_badge(status: ChecklistStatus, tokens: &Tokens) -> ChecklistIconSpec {
     match status {
-        ChecklistStatus::Pass => {
-            ChecklistIconSpec { icon: IconId::CheckCircle, name: "Pass", tooltip: "Assumption check passed", color: tokens.link_green }
-        }
         ChecklistStatus::Warn => {
             ChecklistIconSpec { icon: IconId::WarningTriangle, name: "Warning", tooltip: "Assumption check warning", color: tokens.warning }
         }
         ChecklistStatus::Violated => {
             ChecklistIconSpec { icon: IconId::XCircle, name: "Violated", tooltip: "Assumption check violated", color: tokens.link_red }
         }
-        ChecklistStatus::Info => {
+        // Reopened legacy `Pass` items render cleanly as informational (`SP7.3`, decision 17).
+        ChecklistStatus::Pass | ChecklistStatus::Info => {
             ChecklistIconSpec { icon: IconId::InfoCircle, name: "Info", tooltip: "Informational diagnostic note", color: tokens.text_muted }
         }
     }
@@ -168,7 +166,7 @@ pub(super) fn render_results_interpret_studio(
     };
     let violated_n = rs.checklist.iter().filter(|c| c.status == ChecklistStatus::Violated).count();
     let warn_n = rs.checklist.iter().filter(|c| c.status == ChecklistStatus::Warn).count();
-    let pass_n = rs.checklist.iter().filter(|c| c.status == ChecklistStatus::Pass).count();
+    let info_n = rs.checklist.iter().filter(|c| matches!(c.status, ChecklistStatus::Info | ChecklistStatus::Pass)).count();
 
     let cur_tab_idx = match state.results_tab {
         ResultsStudioTab::Assumptions => 0,
@@ -245,8 +243,8 @@ pub(super) fn render_results_interpret_studio(
             ui.horizontal(|row| {
                 row.label(
                     egui::RichText::new(format!(
-                        "{pass_n} {} · {warn_n} {} · {violated_n} {}",
-                        tr(locale, "results.checklist.pass_short"),
+                        "{info_n} {} · {warn_n} {} · {violated_n} {}",
+                        tr(locale, "results.checklist.info_short"),
                         tr(locale, "results.checklist.warn_short"),
                         tr(locale, "results.checklist.viol_short")
                     ))
@@ -308,7 +306,7 @@ pub(super) fn render_results_interpret_studio(
                 let badge = checklist_badge(item.status, tokens);
                 let safe_text =
                     sanitize_diagnostics_only_text_for_shortcut(item, app.shortcuts.active_combo("ui.editParams.open").unwrap_or_default());
-                let is_flagged = !matches!(item.status, ChecklistStatus::Pass);
+                let is_flagged = matches!(item.status, ChecklistStatus::Warn | ChecklistStatus::Violated);
                 let card_inner_w = (ui.available_width() - 22.0).max(80.0);
                 egui::Frame::NONE
                     .fill(tokens.input_bg)

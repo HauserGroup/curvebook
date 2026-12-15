@@ -181,7 +181,7 @@ fn append_unpaired_checklist(checklist: &mut Vec<ChecklistItem>, out: &UnpairedT
     } else {
         checklist.push(checklist_item(
             "Sample size adequacy",
-            ChecklistStatus::Pass,
+            ChecklistStatus::Info,
             Some(format!("n_A = {}, n_B = {}", out.n_a, out.n_b)),
             "Both groups contain at least 5 observations.",
         ));
@@ -332,7 +332,7 @@ pub(super) fn populate_paired_t_sheet(res: &mut ResultSheet, pair: GroupPairMeta
         significant: out.p_value <= conf.alpha(),
     });
     let pairing_status = match (out.pairing_r, out.pairing_p) {
-        (Some(r), Some(p)) if r > 0.0 && p <= conf.alpha() => ChecklistStatus::Pass,
+        (Some(r), Some(p)) if r > 0.0 && p <= conf.alpha() => ChecklistStatus::Info,
         (Some(_), Some(_)) => ChecklistStatus::Warn,
         _ => ChecklistStatus::Info,
     };
@@ -450,7 +450,7 @@ pub(super) fn populate_mann_whitney_sheet(res: &mut ResultSheet, pair: GroupPair
     });
     res.checklist.push(checklist_item(
         "Nonparametric rank comparison",
-        ChecklistStatus::Pass,
+        ChecklistStatus::Info,
         Some(format!("n_A = {}, n_B = {}, exact P = {}", out.n_a, out.n_b, out.exact_p_used)),
         if out.exact_p_used {
             "Exact permutation DP computed under the conditional null rank distribution; does not assume Gaussian normality."
@@ -559,7 +559,7 @@ pub(super) fn populate_brunner_munzel_sheet(res: &mut ResultSheet, pair: GroupPa
     }
     res.checklist.push(checklist_item(
         "Nonparametric rank comparison (unequal variances)",
-        ChecklistStatus::Pass,
+        ChecklistStatus::Info,
         Some(if let Some(eval_n) = out.permutations_evaluated {
             format!("n_A = {}, n_B = {}, df = {:.2}, permutations = {} (exact = {})", out.n_a, out.n_b, out.df, eval_n, out.exact_permutation_used)
         } else {
@@ -659,7 +659,7 @@ pub(super) fn populate_ks_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>, 
     });
     res.checklist.push(checklist_item(
         "Two-sample empirical CDF test",
-        ChecklistStatus::Pass,
+        ChecklistStatus::Info,
         Some(format!("D = {:.4}", out.d_statistic)),
         "Sensitive to differences in location, spread, and distributional shape.",
     ));
@@ -722,7 +722,7 @@ pub(super) fn populate_shift_function_sheet(res: &mut ResultSheet, pair: GroupPa
 
     res.checklist.push(checklist_item(
         "Doksum decile shift function",
-        ChecklistStatus::Pass,
+        ChecklistStatus::Info,
         Some(format!("{n_excluding_zero} / 9 deciles exclude zero")),
         format!(
             "Harrell-Davis decile differences computed with {pct}% simultaneous sup-t bootstrap confidence band (B = {}, seed = {}).",
@@ -775,7 +775,7 @@ pub(super) fn populate_one_sample_t_sheet_impl(
             )
         } else {
             (
-                ChecklistStatus::Pass,
+                ChecklistStatus::Info,
                 Some(format!("n = {}", out.n)),
                 String::from("One-sample t test assumes independent observations from an approximately Gaussian population."),
             )
@@ -845,7 +845,7 @@ pub(super) fn populate_one_sample_ratio_t_sheet(
         )
     } else {
         (
-            ChecklistStatus::Pass,
+            ChecklistStatus::Info,
             Some(format!("n = {}", out.n)),
             String::from("One-sample ratio t test assumes strictly positive independent observations from an approximately lognormal population."),
         )
@@ -901,10 +901,9 @@ pub(super) fn populate_paired_sign_sheet(res: &mut ResultSheet, pair: GroupPairM
         significant: out.p_value <= conf.alpha(),
     });
 
-    let status = if out.n_nonzero < 6 || out.n_ties > 0 { ChecklistStatus::Info } else { ChecklistStatus::Pass };
     res.checklist.push(checklist_item(
         "Paired sign test assumptions",
-        status,
+        ChecklistStatus::Info,
         Some(format!("n+ = {}, n- = {}, ties = {}", out.n_positive, out.n_negative, out.n_ties)),
         "Exact binomial sign test evaluates sign concordance without assuming normality or symmetry; exact zero ties are excluded from the binomial denominator.",
     ));
@@ -1001,7 +1000,7 @@ pub(super) fn populate_tost_sheet(res: &mut ResultSheet, header: &str, tost: &To
 
     let (status, explanation) = match tost.decision {
         TostDecision::Equivalent => (
-            ChecklistStatus::Pass,
+            ChecklistStatus::Info,
             format!(
                 "Equivalent: both one-sided tests rejected non-equivalence (p_TOST < {:.4}) and the {:.1}% CI lies strictly inside [{:.4}, {:.4}].",
                 tost.alpha, tost.ci_percent, tost.raw_bounds.0, tost.raw_bounds.1

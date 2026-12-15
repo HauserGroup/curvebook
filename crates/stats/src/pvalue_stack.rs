@@ -625,7 +625,7 @@ pub fn run_pvalue_stack_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ps: &PV
     let threshold_symbol = if ps.method.is_fdr() { "Q" } else { "alpha" };
     res.checklist.push(checklist_item(
         "P-value stack domain & multiplicity control",
-        ChecklistStatus::Pass,
+        ChecklistStatus::Info,
         Some(format!("{total_disc} / {total_m} discoveries at {threshold_symbol} = {}", ps.threshold)),
         match dep_note {
             Some(note) => format!("All active input P values lie in [0, 1] and were adjusted using {}. {note}", ps.method.label()),

@@ -810,7 +810,7 @@ pub(in crate::anova) fn append_one_way_checklist(
     let min_n = inputs.iter().map(|g| g.n as usize).min().unwrap_or(0);
     out.checklist.push(checklist_item(
         "Group sample size",
-        if min_n >= 5 { ChecklistStatus::Pass } else { ChecklistStatus::Info },
+        ChecklistStatus::Info,
         Some(format!("min n = {min_n}, total N = {}", res.total_n)),
         "ANOVA is moderately robust to mild non-normality when group sizes are balanced and n >= 5.",
     ));

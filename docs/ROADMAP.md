@@ -67,13 +67,13 @@ Owner: maintainers · Status: in progress · Was: Human-GUI audit 2026-11-15 (ri
 Brings the shipped product in line with the adopted [statistical specification](statistical-philosophy.md); [`statistical-philosophy-scope.md`](statistical-philosophy-scope.md) says what users get from each wave. Items run in wave order: Wave 1 (`R33.1`–`R33.8`) changes no persisted fields; Wave 2 (`R33.9`–`R33.14`) starts with the `R33.9` guard, and its first item that persists a new field or enum variant bumps the document schema to v13 (later items in the same release extend that migration); Wave 3 (`R33.15`–`R33.19`) follows. Curve-fitting work stays under [Parked](#parked). Every item that changes calculations adds `D1` oracle cases; every item that changes the GUI adds a five-stage `WorkflowRun` test plus `ui_screenshot` and `ui_inspect` ([`interface-design.md` §9.1](interface-design.md#91-known-accessibility-failure-modes)); new user-facing strings go through `crates/ui-egui/locales/catalog.tsv`.
 
 ### R33.1 Report non-rejecting assumption checks as information everywhere
-Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: claimed: agent, 2026-12-15, branch feature/R33.1-checklist-pass-to-info · Status: in-progress · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
 
 Finishes `SPD3` for statistical analyses (`SP7.3`); the curve-fitting part is parked with curve fitting.
 
-- [ ] **Retire `Pass` on new results:** stop emitting `ChecklistStatus::Pass` in favour of `Info` on all newly calculated results (retain `Pass` only for deserializing reopened legacy projects), and document the rule on `ChecklistStatus` (`crates/doc/src/result/mod.rs`; decision 17).
-- [ ] **Remaining producers:** one-sample *t* and one-sample ratio *t* normality (`crates/stats/src/two_group/sheet.rs`), Passing–Bablok agreement with *Y* = *X* (`crates/stats/src/regression.rs`), and all remaining `Pass` producers across statistical analyses.
-- [ ] **Badge and counts:** `trailing_studio/results_interpret.rs`, `dialogs_canvas/workspace_dialogs.rs`, `dialogs_canvas/results_hooks.rs`, and the `[PASS]` marker in `crates/engine/src/methods_report/results.rs`. Reopened results keep their saved checklists.
+- [x] **Retire `Pass` on new results:** stop emitting `ChecklistStatus::Pass` in favour of `Info` on all newly calculated results (retain `Pass` only for deserializing reopened legacy projects), and document the rule on `ChecklistStatus` (`crates/doc/src/result/mod.rs`; decision 17).
+- [x] **Remaining producers:** one-sample *t* and one-sample ratio *t* normality (`crates/stats/src/two_group/sheet.rs`), Passing–Bablok agreement with *Y* = *X* (`crates/stats/src/regression.rs`), and all remaining `Pass` producers across statistical analyses.
+- [x] **Badge and counts:** `trailing_studio/results_interpret.rs`, `dialogs_canvas/workspace_dialogs.rs`, `dialogs_canvas/results_hooks.rs`, and the `[PASS]` marker in `crates/engine/src/methods_report/results.rs`. Reopened results keep their saved checklists.
 
 ### R33.2 Intervals for effect sizes presented for inference
 Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)

@@ -220,6 +220,9 @@ impl ResultSheetViewState {
     }
 
     /// Return `(pass, warn, violated, info)` counts across `result.checklist`.
+    ///
+    /// Newly calculated statistical results emit [`ChecklistStatus::Info`]; `pass` counts
+    /// legacy [`ChecklistStatus::Pass`] entries preserved on reopened sheets.
     #[must_use]
     pub fn checklist_summary_counts(result: &ResultSheet) -> (usize, usize, usize, usize) {
         let mut pass = 0usize;

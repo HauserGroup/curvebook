@@ -434,3 +434,66 @@ fn recalculate_scoped_marks_direct_and_chained_imported_snapshots_stale_without_
     assert_eq!(rs(&session, "r-imp-chained").status, ResultStatus::ImportedStale);
     assert_eq!(rs(&session, "r-imp-other").status, ResultStatus::Imported);
 }
+
+#[test]
+fn legacy_pass_checklist_roundtrips_and_renders_as_info_in_methods_report() {
+    use curvebook_doc::{
+        AnalysisSpec, ChecklistItem, ChecklistStatus, FactorialAnovaSpec, ProjectDocument, RemlZeroVariancePolicy, RepeatedMeasuresDesign,
+        ResidualCovariance, ResultSheet, TwoGroupMethod, TwoGroupSpec,
+    };
+    use curvebook_engine::methods_report::{ReportFormat, ReportScope, generate_methods_report_with_scope};
+
+    let mut doc = ProjectDocument::new("LegacyPassChecklist").unwrap();
+    doc.add_data_sheet(col_sheet("col-1", "Groups", &[("A", &[10.1, 10.4, 9.8, 10.2, 9.9, 10.3]), ("B", &[12.0, 12.4, 11.8, 12.1, 11.9, 12.3])]))
+        .unwrap();
+
+    // 1. Reopened legacy ResultSheet retains saved `ChecklistStatus::Pass` across serde roundtrip,
+    //    and renders cleanly as `[INFO]` (never `[PASS]`) in FullReport outputs.
+    let legacy_spec = AnalysisSpec::new(
+        "res-legacy",
+        "col-1",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WelchT, ..Default::default() }),
+    )
+    .unwrap();
+    let mut legacy_res = ResultSheet::new(legacy_spec).unwrap();
+    legacy_res.status = ResultStatus::UpToDate;
+    legacy_res.checklist.push(ChecklistItem {
+        assumption: String::from("One-sample Gaussian assumption"),
+        status: ChecklistStatus::Pass,
+        diagnostic_metric: Some(String::from("n = 6")),
+        explanation: String::from("Saved by an earlier CurveBook release."),
+        remediation: None,
+    });
+    let roundtripped: ResultSheet = serde_json::from_str(&serde_json::to_string(&legacy_res).unwrap()).unwrap();
+    assert_eq!(roundtripped.checklist[0].status, ChecklistStatus::Pass, "reopened legacy sheet must preserve saved Pass status");
+    doc.add_result_sheet(roundtripped).unwrap();
+
+    for fmt in [ReportFormat::PlainText, ReportFormat::Markdown, ReportFormat::Latex] {
+        let full = generate_methods_report_with_scope(&doc, &SheetId::new("res-legacy"), fmt, ReportScope::FullReport).unwrap();
+        assert!(full.contains("[INFO]"), "{fmt:?} full report must render legacy Pass as [INFO]:\n{full}");
+        assert!(!full.contains("[PASS]"), "{fmt:?} full report must not emit [PASS]:\n{full}");
+    }
+
+    // 2. Interior REML convergence now emits `ChecklistStatus::Info` without triggering
+    //    the zero-boundary `DropZeroRandomTerm` fallback wording.
+    let reml_spec = FactorialAnovaSpec {
+        repeated_measures: RepeatedMeasuresDesign::RowFactorMatched,
+        mixed_effects_reml: true,
+        residual_covariance: ResidualCovariance::CompoundSymmetry,
+        reml_zero_variance_policy: RemlZeroVariancePolicy::DropZeroRandomTerm,
+        ..Default::default()
+    };
+    let mut reml_res = ResultSheet::new(AnalysisSpec::new("res-reml-info", "col-1", AnalysisKind::FactorialAnova(reml_spec)).unwrap()).unwrap();
+    reml_res.status = ResultStatus::UpToDate;
+    reml_res.checklist.push(ChecklistItem {
+        assumption: String::from("REML convergence and variance boundaries"),
+        status: ChecklistStatus::Info,
+        diagnostic_metric: Some(String::from("sigma^2_random = 1.250000, sigma^2_error = 0.400000")),
+        explanation: String::from("Random-intercept REML variance-component optimization converged to an interior stationary point."),
+        remediation: None,
+    });
+    doc.add_result_sheet(reml_res).unwrap();
+    let reml_rep =
+        generate_methods_report_with_scope(&doc, &SheetId::new("res-reml-info"), ReportFormat::PlainText, ReportScope::FullReport).unwrap();
+    assert!(!reml_rep.contains("were dropped"), "interior REML Info checklist must not falsely report DropZeroRandomTerm:\n{reml_rep}");
+}

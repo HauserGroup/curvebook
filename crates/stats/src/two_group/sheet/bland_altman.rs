@@ -93,7 +93,7 @@ pub fn run_bland_altman_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ba: &Bl
     push_scalar(&mut res, "LoAUpper", None, out.loa_upper);
     res.checklist.push(checklist_item(
         "Bland-Altman sample size & normality of differences",
-        if out.n >= 10 { ChecklistStatus::Pass } else { ChecklistStatus::Warn },
+        if out.n >= 10 { ChecklistStatus::Info } else { ChecklistStatus::Warn },
         Some(format!("n = {} pairs", out.n)),
         "Limits of Agreement assume differences follow an approximately normal distribution with constant variance across the measurement range.",
     ));
@@ -333,7 +333,7 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
     }
     res.checklist.push(checklist_item(
         "Multiple row hypothesis testing",
-        if skipped_detail.is_some() { ChecklistStatus::Warn } else { ChecklistStatus::Pass },
+        if skipped_detail.is_some() { ChecklistStatus::Warn } else { ChecklistStatus::Info },
         Some(if skipped_rows > 0 {
             format!("{discoveries} / {} rows significant ({skipped_rows} skipped) at threshold {threshold}", entries.len())
         } else {

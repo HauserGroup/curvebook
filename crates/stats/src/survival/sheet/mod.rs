@@ -412,7 +412,7 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
             out.observation_accounting = Some(accounting);
             out.checklist.push(checklist_item(
                 "Event counts & censoring",
-                if min_events >= 5 { ChecklistStatus::Pass } else { ChecklistStatus::Warn },
+                if min_events >= 5 { ChecklistStatus::Info } else { ChecklistStatus::Warn },
                 Some(format!("min cohort events = {min_events}")),
                 "Kaplan-Meier assumes non-informative censoring; medians cannot be estimated if survival remains above 0.5.",
             ));

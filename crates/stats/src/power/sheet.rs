@@ -897,7 +897,7 @@ pub fn run_power_analysis(_sheet: &DataSheet, spec: &AnalysisSpec, doc_power: &c
 
     res.checklist.push(checklist_item(
         "Power & sample-size calculation",
-        ChecklistStatus::Pass,
+        ChecklistStatus::Info,
         Some(format!("n1 = {}, total N = {}, power = {:.4}", solved.n_per_group, solved.total_n, solved.achieved_power)),
         solved.notes.join(" "),
     ));

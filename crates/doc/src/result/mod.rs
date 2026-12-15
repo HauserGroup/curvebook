@@ -369,7 +369,11 @@ impl RemediationKind {
 /// Severity status of an assumption check in [`ChecklistItem`] (`docs/implementation/statistics-implementation.md` §6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ChecklistStatus {
-    /// An explicit criterion was met, such as a minimum count or solver convergence.
+    /// Legacy status retained solely for deserializing reopened projects saved by earlier releases.
+    ///
+    /// Newly calculated results MUST emit [`ChecklistStatus::Info`] instead of `Pass` so non-rejecting
+    /// assumption checks are never presented as confirming an assumption (`docs/statistical-philosophy.md`
+    /// `SP7.3`, decision 17).
     Pass,
     /// Mild departure, low sample size, or borderline diagnostic warranting inspection.
     Warn,
@@ -384,7 +388,7 @@ pub enum ChecklistStatus {
 pub struct ChecklistItem {
     /// Short name of the assumption or data-hygiene check (for example `"Normality of residuals"` or `"Homogeneity of variances"`).
     pub assumption: String,
-    /// Pass/warning/violation/informational severity badge.
+    /// Informational/warning/violation severity badge (or legacy [`ChecklistStatus::Pass`] on reopened sheets).
     pub status: ChecklistStatus,
     /// Formatted test statistic and *p*-value backing the check (for example `"Shapiro-Wilk W = 0.912, p = 0.018"`); `None` for non-quantitative informational notes.
     pub diagnostic_metric: Option<String>,

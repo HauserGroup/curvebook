@@ -651,7 +651,7 @@ pub fn run_descriptive_analysis(sheet: &DataSheet, spec: &AnalysisSpec, desc: &D
     } else {
         res.checklist.push(checklist_item(
             "Descriptive summary completed",
-            ChecklistStatus::Pass,
+            ChecklistStatus::Info,
             Some(format!("{} column(s)", summaries.len())),
             "Compensated moments, quantiles, and exact binomial median confidence intervals computed.",
         ));
@@ -1640,7 +1640,7 @@ pub fn run_outlier_analysis(sheet: &DataSheet, spec: &AnalysisSpec, outlier_spec
     res.tabs.push(tab.build());
     res.checklist.push(checklist_item(
         "Outlier scan",
-        if total_flagged > 0 { ChecklistStatus::Info } else { ChecklistStatus::Pass },
+        ChecklistStatus::Info,
         Some(format!("{total_flagged} flagged")),
         if total_flagged > 0 {
             "Observations exceeded the configured outlier threshold and are listed in the Identified Outliers tab; experimental provenance determines data validity."

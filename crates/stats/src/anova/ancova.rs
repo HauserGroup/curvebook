@@ -1124,7 +1124,7 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
     // Observation accounting & model fit checklist items.
     out.checklist.push(checklist_item(
         "Complete-case observations analyzed",
-        if obs.omitted_rows == 0 { ChecklistStatus::Pass } else { ChecklistStatus::Info },
+        ChecklistStatus::Info,
         Some(format!("n = {} complete rows across {} groups, {} covariate(s); {} omitted", res.n, res.k_groups, res.n_covariates, obs.omitted_rows)),
         if obs.omitted_rows > 0 {
             "Rows with missing, excluded, or non-numeric response, group, or covariate entries were excluded listwise."
