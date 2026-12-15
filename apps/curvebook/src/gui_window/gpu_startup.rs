@@ -16,7 +16,10 @@
 //!    Explicit non-empty `WGPU_BACKEND` overrides bypass the sentinel without modifying disk state.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use eframe::egui_wgpu::wgpu::Backends;
 use serde::{Deserialize, Serialize};
@@ -32,6 +35,14 @@ const GPU_STARTUP_LOCK_FILE: &str = "gpu-startup-state.lock";
 
 /// Upper bound on `gpu-startup-state.json` size read from disk (`16 KiB`).
 const MAX_GPU_STARTUP_STATE_BYTES: usize = 16 * 1024;
+/// Default first-frame hang timeout in milliseconds (`20 s`).
+pub(super) const FIRST_FRAME_TIMEOUT_MS: u64 = 20_000;
+/// Maximum `/sys/class/drm` directory entries inspected during Linux adapter ranking.
+#[cfg(any(target_os = "linux", target_os = "freebsd", test))]
+const MAX_DRM_SYSFS_ENTRIES: usize = 128;
+/// Maximum bytes read from a single Linux sysfs attribute file (`8 KiB`; sysfs reports `4096`).
+#[cfg(any(target_os = "linux", target_os = "freebsd", test))]
+const MAX_DRM_SYSFS_FILE_BYTES: usize = 8 * 1024;
 
 /// Ordered graphics backend rungs tried across launches if startup crashes or fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +54,8 @@ pub(super) enum GpuFallbackRung {
     Dx12Warp,
     /// OpenGL backend fallback.
     Gl,
+    /// Linux/FreeBSD final software OpenGL fallback (`LIBGL_ALWAYS_SOFTWARE=1`).
+    SoftwareGl,
     /// Vulkan backend fallback.
     Vulkan,
     /// Non-Windows platform default (`egui-wgpu` default backends).
@@ -57,6 +70,7 @@ impl GpuFallbackRung {
             Self::Dx12Hardware => "DirectX 12",
             Self::Dx12Warp => "DirectX 12 software compatibility (WARP)",
             Self::Gl => "OpenGL compatibility",
+            Self::SoftwareGl => "OpenGL software compatibility",
             Self::Vulkan => "Vulkan compatibility",
             Self::PlatformDefault => "default",
         }
@@ -69,12 +83,19 @@ impl GpuFallbackRung {
         matches!(self, Self::Dx12Warp)
     }
 
+    /// Whether Linux/FreeBSD should run in software OpenGL mode (`LIBGL_ALWAYS_SOFTWARE=1`).
+    #[must_use]
+    #[cfg(any(target_os = "linux", target_os = "freebsd", test))]
+    pub(super) const fn prefers_software_gl(self) -> bool {
+        matches!(self, Self::SoftwareGl)
+    }
+
     /// Explicit `wgpu::Backends` bitmask required for this rung, or `None` to keep `egui-wgpu`'s default.
     #[must_use]
     pub(super) const fn wgpu_backends_override(self) -> Option<Backends> {
         match self {
             Self::Dx12Hardware | Self::Dx12Warp => Some(Backends::DX12),
-            Self::Gl => Some(Backends::GL),
+            Self::Gl | Self::SoftwareGl => Some(Backends::GL),
             Self::Vulkan => Some(Backends::VULKAN),
             Self::PlatformDefault => None,
         }
@@ -116,7 +137,7 @@ pub(super) struct GpuStartupPlan {
 pub(super) fn platform_fallback_ladder(target_os: &str) -> &'static [GpuFallbackRung] {
     match target_os {
         "windows" => &[GpuFallbackRung::Dx12Hardware, GpuFallbackRung::Dx12Warp, GpuFallbackRung::Gl, GpuFallbackRung::Vulkan],
-        "linux" | "freebsd" => &[GpuFallbackRung::PlatformDefault, GpuFallbackRung::Gl],
+        "linux" | "freebsd" => &[GpuFallbackRung::PlatformDefault, GpuFallbackRung::Gl, GpuFallbackRung::SoftwareGl],
         _ => &[GpuFallbackRung::PlatformDefault],
     }
 }
@@ -268,6 +289,7 @@ pub(super) struct GpuStartupSentinel {
     plan: GpuStartupPlan,
     armed: AtomicBool,
     disarmed: AtomicBool,
+    first_frame_timed_out: AtomicBool,
     /// Advisory OS lock held from sentinel initialization until disarm or process exit (`CB-631`).
     lock_file: curvebook_platform::sync::Mutex<Option<std::fs::File>>,
 }
@@ -362,6 +384,7 @@ impl GpuStartupSentinel {
             plan,
             armed: AtomicBool::new(false),
             disarmed: AtomicBool::new(false),
+            first_frame_timed_out: AtomicBool::new(false),
             lock_file: curvebook_platform::sync::Mutex::named("gpu_startup.lock_file", held_lock),
         }
     }
@@ -414,13 +437,34 @@ impl GpuStartupSentinel {
         self.armed.store(true, Ordering::Release);
     }
 
+    /// Mark that the first-frame hang guard fired so `gpu-startup-state.json` stays armed
+    /// across clean exit and the next launch steps down a fallback rung.
+    pub(super) fn mark_first_frame_timed_out(&self) {
+        self.first_frame_timed_out.store(true, Ordering::Release);
+    }
+
+    /// Whether the 20 s first-frame hang guard fired during this launch.
+    #[must_use]
+    pub(super) fn has_first_frame_timed_out(&self) -> bool {
+        self.first_frame_timed_out.load(Ordering::Acquire)
+    }
+
     /// Disarm the sentinel after a rendered frame has survived swapchain presentation.
     pub(super) fn mark_frame_survived(&self) {
+        self.first_frame_timed_out.store(false, Ordering::Release);
         self.disarm_with_reason("disarmed after rendered frame");
     }
 
-    /// Disarm the sentinel when `eframe::run_native` exits cleanly (`Ok(())`) before frame 2.
+    /// Disarm the sentinel when `eframe::run_native` exits cleanly (`Ok(())`) before frame 2,
+    /// unless the first-frame hang guard already fired.
     pub(super) fn disarm_on_clean_exit(&self) {
+        if self.has_first_frame_timed_out() {
+            crate::startup_log::log_line(
+                "wgpu.sentinel",
+                &format!("keeping gpu-startup-state.json armed after first-frame timeout (rung={:?})", self.plan.active_rung),
+            );
+            return;
+        }
         self.disarm_with_reason("disarmed on clean exit");
     }
 
@@ -454,6 +498,173 @@ fn write_state_atomic(path: &Path, state: &GpuStartupState) -> Result<(), String
     curvebook_platform::fs::write_atomic(path, &bytes).map_err(|err| err.to_string())
 }
 
+/// Connected Linux DRM display device discovered via `/sys/class/drm/card*-*/status`
+/// and `device/{vendor,device}`.
+#[cfg(any(target_os = "linux", target_os = "freebsd", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct LinuxDrmDisplayDevice {
+    pub(super) vendor_id: u32,
+    pub(super) device_id: u32,
+    pub(super) is_builtin_panel: bool,
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd", test))]
+fn is_builtin_drm_connector(connector_suffix: &str) -> bool {
+    let lower = connector_suffix.to_ascii_lowercase();
+    lower.starts_with("edp") || lower.starts_with("lvds") || lower.starts_with("dsi")
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd", test))]
+fn parse_drm_connector_suffix(entry_name: &str) -> Option<&str> {
+    let rest = entry_name.strip_prefix("card")?;
+    let (card_digits, suffix) = rest.split_once('-')?;
+    if card_digits.is_empty() || !card_digits.bytes().all(|b| b.is_ascii_digit()) || suffix.is_empty() {
+        return None;
+    }
+    Some(suffix)
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd", test))]
+fn parse_hex_u32(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim();
+    let hex = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")).unwrap_or(trimmed);
+    if hex.is_empty() {
+        return None;
+    }
+    u32::from_str_radix(hex, 16).ok()
+}
+
+/// Safely scan a Linux `/sys/class/drm` directory (or mock directory in tests) for connected
+/// display connectors and return deduplicated `(vendor_id, device_id, is_builtin_panel)` records.
+#[cfg(any(target_os = "linux", target_os = "freebsd", test))]
+#[must_use]
+pub(super) fn read_linux_drm_connected_devices(drm_root: &Path) -> Vec<LinuxDrmDisplayDevice> {
+    let Ok(entries) = std::fs::read_dir(drm_root) else {
+        return Vec::new();
+    };
+    let mut devices: Vec<LinuxDrmDisplayDevice> = Vec::new();
+    for entry in entries.take(MAX_DRM_SYSFS_ENTRIES).flatten() {
+        let name_os = entry.file_name();
+        let Some(name) = name_os.to_str() else {
+            continue;
+        };
+        let Some(connector_suffix) = parse_drm_connector_suffix(name) else {
+            continue;
+        };
+        let entry_path = entry.path();
+        let Ok(status) = curvebook_platform::fs::read_regular_file_utf8(&entry_path.join("status"), MAX_DRM_SYSFS_FILE_BYTES) else {
+            continue;
+        };
+        if status.trim() != "connected" {
+            continue;
+        }
+        let device_dir = entry_path.join("device");
+        let Ok(vendor_raw) = curvebook_platform::fs::read_regular_file_utf8(&device_dir.join("vendor"), MAX_DRM_SYSFS_FILE_BYTES) else {
+            continue;
+        };
+        let Ok(device_raw) = curvebook_platform::fs::read_regular_file_utf8(&device_dir.join("device"), MAX_DRM_SYSFS_FILE_BYTES) else {
+            continue;
+        };
+        let (Some(vendor_id), Some(device_id)) = (parse_hex_u32(&vendor_raw), parse_hex_u32(&device_raw)) else {
+            continue;
+        };
+        let is_builtin_panel = is_builtin_drm_connector(connector_suffix);
+        if let Some(existing) = devices.iter_mut().find(|d| d.vendor_id == vendor_id && d.device_id == device_id) {
+            existing.is_builtin_panel |= is_builtin_panel;
+        } else {
+            devices.push(LinuxDrmDisplayDevice { vendor_id, device_id, is_builtin_panel });
+        }
+    }
+    devices
+}
+
+/// Return `true` when Linux/FreeBSD `SoftwareGl` rung should re-exec the current binary with
+/// `LIBGL_ALWAYS_SOFTWARE=1` (avoiding `unsafe` in-process `set_var` under Rust 2024).
+#[cfg(any(target_os = "linux", target_os = "freebsd", test))]
+#[must_use]
+pub(super) fn should_reexec_for_software_gl(rung: GpuFallbackRung, env_get: &impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    if !rung.prefers_software_gl() {
+        return false;
+    }
+    let already_software = env_get("LIBGL_ALWAYS_SOFTWARE").and_then(|v| v.into_string().ok()).is_some_and(|s| s.trim() == "1");
+    let already_reexeced = env_get("CURVEBOOK_SOFTWARE_GL_REEXEC").and_then(|v| v.into_string().ok()).is_some_and(|s| s.trim() == "1");
+    !already_software && !already_reexeced
+}
+
+/// Background guard that detects if `frame_seq` stays at `0` for longer than `timeout` while the
+/// window is not minimized, logging `wgpu.first_frame_timeout` and keeping `gpu-startup-state.json`
+/// armed so the next launch steps down a fallback rung.
+pub(super) struct FirstFrameHangGuard {
+    stop_tx: Option<mpsc::Sender<()>>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl FirstFrameHangGuard {
+    /// Spawn the first-frame hang guard using the default 20 s timeout and 500 ms poll interval.
+    #[must_use]
+    pub(super) fn spawn(sentinel: Arc<GpuStartupSentinel>, frame_seq: Arc<AtomicU64>, minimized: Arc<AtomicBool>) -> Option<Self> {
+        Self::spawn_with_config(sentinel, frame_seq, minimized, Duration::from_millis(500), Duration::from_millis(FIRST_FRAME_TIMEOUT_MS))
+    }
+
+    /// Spawn the first-frame hang guard with explicit poll interval and timeout (used by tests).
+    #[must_use]
+    pub(super) fn spawn_with_config(
+        sentinel: Arc<GpuStartupSentinel>,
+        frame_seq: Arc<AtomicU64>,
+        minimized: Arc<AtomicBool>,
+        poll_interval: Duration,
+        timeout: Duration,
+    ) -> Option<Self> {
+        let (stop_tx, stop_rx) = mpsc::channel();
+        let join = std::thread::Builder::new()
+            .name(String::from("curvebook-first-frame-guard"))
+            .spawn(move || {
+                let mut visible_elapsed = Duration::ZERO;
+                let mut last_tick = Instant::now();
+                loop {
+                    match stop_rx.recv_timeout(poll_interval) {
+                        Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    }
+                    if frame_seq.load(Ordering::Acquire) > 0 {
+                        break;
+                    }
+                    let now = Instant::now();
+                    let delta = now.saturating_duration_since(last_tick);
+                    last_tick = now;
+                    if !minimized.load(Ordering::Acquire) {
+                        visible_elapsed = visible_elapsed.saturating_add(delta);
+                        if visible_elapsed >= timeout {
+                            sentinel.mark_first_frame_timed_out();
+                            crate::startup_log::log_line(
+                                "wgpu.first_frame_timeout",
+                                &format!(
+                                    "no rendered frame within {}ms while window was visible (rung={:?}); keeping gpu-startup-state.json armed",
+                                    timeout.as_millis(),
+                                    sentinel.active_rung(),
+                                ),
+                            );
+                            break;
+                        }
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self { stop_tx: Some(stop_tx), join: Some(join) })
+    }
+}
+
+impl Drop for FirstFrameHangGuard {
+    fn drop(&mut self) {
+        if let Some(tx) = self.stop_tx.take() {
+            let _ = tx.send(());
+        }
+        if let Some(handle) = self.join.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 #[cfg(all(test, unix))]
 mod lock_hardening_tests {
     use super::*;
@@ -470,6 +681,129 @@ mod lock_hardening_tests {
 
         let attempt = try_acquire_startup_lock(&dir.join(GPU_STARTUP_STATE_FILE));
         assert!(matches!(attempt, StartupLockAttempt::Unavailable(_)), "CB-817: lockfile symlink must be refused");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod phase3_gpu_tests {
+    use super::*;
+
+    fn fresh_temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cb_gpu_p3_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        dir
+    }
+
+    #[test]
+    fn linux_drm_sysfs_parser_ranks_builtin_and_connected_devices() {
+        let drm = fresh_temp_dir("drm");
+        // Connected built-in eDP panel on Intel iGPU (0x8086:0x9a49)
+        let edp = drm.join("card0-eDP-1");
+        std::fs::create_dir_all(edp.join("device")).expect("mkdir edp");
+        std::fs::write(edp.join("status"), "connected\n").expect("write status");
+        std::fs::write(edp.join("device/vendor"), "0x8086\n").expect("write vendor");
+        std::fs::write(edp.join("device/device"), "0x9a49\n").expect("write device");
+
+        // Connected external HDMI monitor on AMD dGPU (0x1002:0x73df)
+        let hdmi = drm.join("card1-HDMI-A-1");
+        std::fs::create_dir_all(hdmi.join("device")).expect("mkdir hdmi");
+        std::fs::write(hdmi.join("status"), "connected\n").expect("write status");
+        std::fs::write(hdmi.join("device/vendor"), "0x1002\n").expect("write vendor");
+        std::fs::write(hdmi.join("device/device"), "0x73df\n").expect("write device");
+
+        // Disconnected DP port on NVIDIA GPU (must be ignored)
+        let dp = drm.join("card2-DP-1");
+        std::fs::create_dir_all(dp.join("device")).expect("mkdir dp");
+        std::fs::write(dp.join("status"), "disconnected\n").expect("write status");
+        std::fs::write(dp.join("device/vendor"), "0x10de\n").expect("write vendor");
+        std::fs::write(dp.join("device/device"), "0x2484\n").expect("write device");
+
+        // Unrelated directory entry (must be ignored)
+        std::fs::create_dir_all(drm.join("renderD128")).expect("mkdir renderD128");
+
+        let devices = read_linux_drm_connected_devices(&drm);
+        assert_eq!(devices.len(), 2);
+        assert!(devices.contains(&LinuxDrmDisplayDevice { vendor_id: 0x8086, device_id: 0x9a49, is_builtin_panel: true }));
+        assert!(devices.contains(&LinuxDrmDisplayDevice { vendor_id: 0x1002, device_id: 0x73df, is_builtin_panel: false }));
+
+        let _ = std::fs::remove_dir_all(&drm);
+    }
+
+    #[test]
+    fn linux_fallback_ladder_ends_with_software_gl_and_reexec_policy() {
+        assert_eq!(platform_fallback_ladder("linux"), &[GpuFallbackRung::PlatformDefault, GpuFallbackRung::Gl, GpuFallbackRung::SoftwareGl]);
+        assert_eq!(platform_fallback_ladder("freebsd"), &[GpuFallbackRung::PlatformDefault, GpuFallbackRung::Gl, GpuFallbackRung::SoftwareGl]);
+        assert_eq!(GpuFallbackRung::SoftwareGl.wgpu_backends_override(), Some(Backends::GL));
+        assert!(GpuFallbackRung::SoftwareGl.prefers_software_gl());
+        assert!(!GpuFallbackRung::Gl.prefers_software_gl());
+
+        // Re-exec triggers only on SoftwareGl when neither LIBGL_ALWAYS_SOFTWARE nor guard is set.
+        assert!(should_reexec_for_software_gl(GpuFallbackRung::SoftwareGl, &|_| None));
+        assert!(!should_reexec_for_software_gl(GpuFallbackRung::Gl, &|_| None));
+        assert!(!should_reexec_for_software_gl(GpuFallbackRung::SoftwareGl, &|k| {
+            (k == "LIBGL_ALWAYS_SOFTWARE").then(|| std::ffi::OsString::from("1"))
+        }));
+        assert!(!should_reexec_for_software_gl(GpuFallbackRung::SoftwareGl, &|k| {
+            (k == "CURVEBOOK_SOFTWARE_GL_REEXEC").then(|| std::ffi::OsString::from("1"))
+        }));
+
+        // Stepping down from Gl crash selects SoftwareGl.
+        let crashed_gl = GpuStartupLoadOutcome::Loaded(GpuStartupState {
+            format_version: CURRENT_GPU_STARTUP_STATE_VERSION,
+            app_version: String::from("0.1.0"),
+            in_progress: true,
+            active_rung: GpuFallbackRung::Gl,
+            last_good_rung: None,
+            consecutive_failures: 1,
+        });
+        let plan = plan_gpu_startup(crashed_gl, "linux", "0.1.0", false);
+        assert_eq!(plan.active_rung, GpuFallbackRung::SoftwareGl);
+        assert!(plan.stepped_down);
+    }
+
+    #[test]
+    fn first_frame_hang_guard_keeps_sentinel_armed_on_timeout_and_respects_minimized() {
+        let dir = fresh_temp_dir("first_frame");
+        let state_path = dir.join(GPU_STARTUP_STATE_FILE);
+        let sentinel = Arc::new(GpuStartupSentinel::from_state_path(Some(state_path.clone()), "linux", "0.1.0", false));
+        sentinel.arm();
+        assert!(sentinel.is_armed());
+
+        let frame_seq = Arc::new(AtomicU64::new(0));
+        let minimized = Arc::new(AtomicBool::new(true));
+        let guard = FirstFrameHangGuard::spawn_with_config(
+            Arc::clone(&sentinel),
+            Arc::clone(&frame_seq),
+            Arc::clone(&minimized),
+            Duration::from_millis(10),
+            Duration::from_millis(40),
+        )
+        .expect("spawn first-frame guard");
+
+        // While minimized, timeout must not fire.
+        std::thread::sleep(Duration::from_millis(70));
+        assert!(!sentinel.has_first_frame_timed_out(), "minimized window must not trip first-frame timeout");
+
+        // Once unminimized with frame_seq == 0, timeout fires and keeps sentinel armed on clean exit.
+        minimized.store(false, Ordering::Release);
+        for _ in 0..30 {
+            if sentinel.has_first_frame_timed_out() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(sentinel.has_first_frame_timed_out(), "visible frame_seq==0 window must trip timeout");
+        drop(guard);
+
+        sentinel.disarm_on_clean_exit();
+        let loaded = load_gpu_startup_state(&state_path);
+        match loaded {
+            GpuStartupLoadOutcome::Loaded(state) => assert!(state.in_progress, "sentinel must stay armed after first-frame timeout"),
+            other => panic!("unexpected state after timeout: {other:?}"),
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

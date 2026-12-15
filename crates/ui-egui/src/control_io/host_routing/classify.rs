@@ -112,6 +112,7 @@ pub fn is_read_only_ui_command(command_id: &str) -> bool {
             | "app.cite"
             | "app.feedback"
             | "app.preferences"
+            | "help.copy_troubleshooting_info"
             | "ui.previewFilter.set"
             | "ui.workspace.preset"
             | "ui.workspace.reset"

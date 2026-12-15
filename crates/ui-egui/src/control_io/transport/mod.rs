@@ -14,9 +14,10 @@ pub use auth_protocol::{handle_control_line, handle_control_line_with_action, pa
 pub use client_pool::{ControlAdmissionError, ControlClientPool, ControlClientSlotGuard};
 pub use limits::{
     CONTROL_AUTH_FAILURE_DELAY, CONTROL_CLIENT_IDLE_TIMEOUT, CONTROL_HTTP_FORBIDDEN_RESPONSE, CONTROL_LINE_READ_DEADLINE, CONTROL_PRE_AUTH_LIFETIME,
-    CONTROL_REQUEST_QUEUE_CAPACITY, MAX_AUTHENTICATED_CONTROL_CLIENTS, MAX_CONTROL_LINE_BYTES, MAX_LIVE_PRE_AUTH_CONTROL_THREADS,
-    MAX_PRE_AUTH_CONTROL_CLIENTS, MAX_PRE_AUTH_CONTROL_LINE_BYTES, MAX_PRE_AUTH_EMPTY_LINES, MAX_PRE_AUTH_FAILURES, bind_control_tcp_listener,
-    build_control_stream_evict_hook, is_http_request_line, parse_control_port, validate_loopback_addr,
+    CONTROL_REQUEST_QUEUE_CAPACITY, LoopbackListener, LoopbackStream, MAX_AUTHENTICATED_CONTROL_CLIENTS, MAX_CONTROL_LINE_BYTES,
+    MAX_LIVE_PRE_AUTH_CONTROL_THREADS, MAX_PRE_AUTH_CONTROL_CLIENTS, MAX_PRE_AUTH_CONTROL_LINE_BYTES, MAX_PRE_AUTH_EMPTY_LINES,
+    MAX_PRE_AUTH_FAILURES, bind_control_tcp_listener, build_control_stream_evict_hook, is_http_request_line, parse_control_port,
+    validate_loopback_addr,
 };
 pub use line_reader::{
     ControlLineReadStatus, drain_oversized_control_reader_briefly, read_bounded_control_line_with_deadlines, read_bounded_control_line_with_eviction,

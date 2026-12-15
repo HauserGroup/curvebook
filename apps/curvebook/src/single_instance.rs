@@ -1,0 +1,407 @@
+#![forbid(unsafe_code)]
+#![deny(clippy::indexing_slicing)]
+
+//! Single-instance loopback file handoff for Windows and Linux desktop launches.
+//!
+//! When interactive desktop launches are active without `--new-instance`, `--control`,
+//! `CURVEBOOK_CONTROL_PORT`, `CURVEBOOK_NO_PREFS`, or headless/test modes:
+//!
+//! - The primary instance binds a loopback-only TCP listener on `127.0.0.1:0`, generates a fresh
+//!   256-bit hex bearer token via [`curvebook_platform::ControlAuth`], and atomically writes an
+//!   owner-only `instance.json` (`{ version, port, token, pid }`) in `<data_dir>`.
+//! - A secondary launch carrying file arguments reads `instance.json`, connects with a 1 s
+//!   timeout, sends `{ token, paths }` (capped at 64 KiB and 128 paths), waits for `{"ok":true}`,
+//!   and exits cleanly.
+//! - Stale or unresponsive `instance.json` files are ignored and atomically replaced by the new
+//!   primary instance.
+//! - Accepted paths are enqueued into [`crate::os_open_file`] and raise/focus the active window.
+
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use curvebook_platform::ControlAuth;
+use curvebook_ui_egui::control_io::{LoopbackListener, LoopbackStream};
+use serde::{Deserialize, Serialize};
+
+/// Persisted schema version for `<data_dir>/instance.json`.
+pub const CURRENT_INSTANCE_FILE_VERSION: u32 = 1;
+/// Filename stored inside CurveBook's `<data_dir>`.
+pub const INSTANCE_FILE_NAME: &str = "instance.json";
+/// Hard cap on `instance.json` size read from disk (`16 KiB`).
+const MAX_INSTANCE_FILE_BYTES: usize = 16 * 1024;
+/// Hard cap on a single handoff JSON payload (`64 KiB`).
+pub const MAX_HANDOFF_PAYLOAD_BYTES: usize = 64 * 1024;
+/// Hard cap on file paths accepted in a single handoff request.
+pub const MAX_HANDOFF_PATHS: usize = 128;
+/// Hard cap on the server reply payload (`1 KiB`).
+const MAX_HANDOFF_REPLY_BYTES: usize = 1024;
+/// Connect, read, and write timeout for secondary-to-primary handoff (`1 s`).
+pub const HANDOFF_IO_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Persisted owner-only instance descriptor in `<data_dir>/instance.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstanceDescriptor {
+    pub version: u32,
+    pub port: u16,
+    pub token: String,
+    pub pid: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct HandoffRequest {
+    token: String,
+    paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct HandoffReply {
+    ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+/// Decide whether single-instance loopback handoff should be active for this launch.
+///
+/// Automatically disabled for `--new-instance`, `--control` / `CURVEBOOK_CONTROL_PORT`,
+/// `CURVEBOOK_NO_PREFS`, headless/non-windowed modes, and macOS (which uses `NSApplicationDelegate`).
+#[must_use]
+pub fn should_enable_single_instance(new_instance: bool, has_control_port: bool, no_prefs: bool, launch_window: bool, target_os: &str) -> bool {
+    if new_instance || has_control_port || no_prefs || !launch_window {
+        return false;
+    }
+    matches!(target_os, "windows" | "linux" | "freebsd")
+}
+
+/// Compute `<data_dir>/instance.json`.
+#[must_use]
+pub fn instance_file_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(INSTANCE_FILE_NAME)
+}
+
+fn load_instance_descriptor(path: &Path) -> Option<InstanceDescriptor> {
+    let bytes = curvebook_platform::read_private_secret_file(path, MAX_INSTANCE_FILE_BYTES).ok()??;
+    let desc: InstanceDescriptor = serde_json::from_slice(&bytes).ok()?;
+    if desc.version != CURRENT_INSTANCE_FILE_VERSION || desc.port == 0 {
+        return None;
+    }
+    let _ = ControlAuth::from_token(desc.token.clone()).ok()?;
+    Some(desc)
+}
+
+fn absolutize_handoff_paths(paths: &[PathBuf]) -> Vec<String> {
+    let cwd = std::env::current_dir().ok();
+    let mut out = Vec::with_capacity(paths.len().min(MAX_HANDOFF_PATHS));
+    for path in paths.iter().take(MAX_HANDOFF_PATHS) {
+        if path.as_os_str().is_empty() {
+            continue;
+        }
+        let resolved = if path.is_relative() { cwd.as_ref().map_or_else(|| path.clone(), |dir| dir.join(path)) } else { path.clone() };
+        if let Some(s) = resolved.to_str()
+            && !s.is_empty()
+            && !s.contains('\0')
+        {
+            out.push(s.to_owned());
+        }
+    }
+    out
+}
+
+/// Attempt to hand off `files` to an already-running primary instance described by
+/// `<data_dir>/instance.json`.
+///
+/// Returns `true` when the primary instance authenticated the request, accepted the paths, and
+/// replied with `{"ok":true}` (so the secondary process should exit cleanly). Returns `false`
+/// when no live primary instance exists, `instance.json` is missing/stale/corrupt, or the
+/// request exceeds size/path caps.
+#[must_use]
+pub fn try_handoff_to_primary(data_dir: &Path, files: &[PathBuf]) -> bool {
+    try_handoff_to_primary_with_timeout(data_dir, files, HANDOFF_IO_TIMEOUT)
+}
+
+/// Same as [`try_handoff_to_primary`] with an explicit I/O timeout (useful for tests).
+#[must_use]
+pub fn try_handoff_to_primary_with_timeout(data_dir: &Path, files: &[PathBuf], timeout: Duration) -> bool {
+    if files.is_empty() || files.len() > MAX_HANDOFF_PATHS {
+        return false;
+    }
+    let path = instance_file_path(data_dir);
+    let Some(desc) = load_instance_descriptor(&path) else {
+        return false;
+    };
+    let resolved_paths = absolutize_handoff_paths(files);
+    if resolved_paths.is_empty() {
+        return false;
+    }
+    let req = HandoffRequest { token: desc.token, paths: resolved_paths };
+    let Ok(mut payload) = serde_json::to_vec(&req) else {
+        return false;
+    };
+    payload.push(b'\n');
+    if payload.len() > MAX_HANDOFF_PAYLOAD_BYTES {
+        return false;
+    }
+
+    let Ok(mut stream) = LoopbackStream::connect(desc.port, timeout) else {
+        return false;
+    };
+    let _ = stream.set_timeouts(timeout);
+    if stream.write_all(&payload).is_err() || stream.flush().is_err() {
+        return false;
+    }
+
+    let mut reply_buf = String::new();
+    let mut reader = BufReader::new(stream.take(MAX_HANDOFF_REPLY_BYTES as u64));
+    if reader.read_line(&mut reply_buf).is_err() {
+        return false;
+    }
+    matches!(serde_json::from_str::<HandoffReply>(reply_buf.trim()), Ok(HandoffReply { ok: true, .. }))
+}
+
+fn write_reply(stream: &mut LoopbackStream, reply: &HandoffReply) {
+    if let Ok(mut bytes) = serde_json::to_vec(reply) {
+        bytes.push(b'\n');
+        let _ = stream.write_all(&bytes);
+        let _ = stream.flush();
+    }
+}
+
+fn handle_handoff_connection<F>(mut stream: LoopbackStream, auth: &ControlAuth, on_paths: &F)
+where
+    F: Fn(Vec<PathBuf>) + Send + Sync + 'static,
+{
+    let _ = stream.set_timeouts(HANDOFF_IO_TIMEOUT);
+
+    let Ok(read_stream) = stream.try_clone() else {
+        write_reply(&mut stream, &HandoffReply { ok: false, error: Some(String::from("read_failed")) });
+        return;
+    };
+    let mut raw = Vec::new();
+    let limit = u64::try_from(MAX_HANDOFF_PAYLOAD_BYTES).unwrap_or(65_536).saturating_add(1);
+    let mut reader = BufReader::new(read_stream.take(limit));
+    if reader.read_until(b'\n', &mut raw).is_err() {
+        write_reply(&mut stream, &HandoffReply { ok: false, error: Some(String::from("read_failed")) });
+        return;
+    }
+    if raw.is_empty() {
+        return;
+    }
+    if raw.len() > MAX_HANDOFF_PAYLOAD_BYTES {
+        write_reply(&mut stream, &HandoffReply { ok: false, error: Some(String::from("payload_too_large")) });
+        return;
+    }
+
+    let Ok(req) = serde_json::from_slice::<HandoffRequest>(&raw) else {
+        write_reply(&mut stream, &HandoffReply { ok: false, error: Some(String::from("invalid_json")) });
+        return;
+    };
+    if !auth.verify(&req.token) {
+        write_reply(&mut stream, &HandoffReply { ok: false, error: Some(String::from("unauthorized")) });
+        return;
+    }
+    if req.paths.len() > MAX_HANDOFF_PATHS {
+        write_reply(&mut stream, &HandoffReply { ok: false, error: Some(String::from("too_many_paths")) });
+        return;
+    }
+
+    let mut valid_paths = Vec::with_capacity(req.paths.len());
+    for raw_path in req.paths {
+        if raw_path.is_empty() || raw_path.contains('\0') {
+            continue;
+        }
+        valid_paths.push(PathBuf::from(raw_path));
+    }
+
+    on_paths(valid_paths);
+    write_reply(&mut stream, &HandoffReply { ok: true, error: None });
+}
+
+/// Active loopback single-instance listener guard; stops the listener thread and removes its own
+/// `instance.json` cleanly on [`Drop`].
+pub struct PrimaryInstanceGuard {
+    port: u16,
+    token: String,
+    pid: u32,
+    instance_path: PathBuf,
+    stop_flag: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl PrimaryInstanceGuard {
+    /// Bind `127.0.0.1:0`, write owner-only `<data_dir>/instance.json`, and spawn the background
+    /// handoff listener forwarding incoming paths into [`crate::os_open_file`].
+    ///
+    /// # Errors
+    /// Returns a descriptive error string if binding loopback, generating entropy, writing
+    /// `instance.json`, or spawning the listener thread fails.
+    pub fn start(data_dir: &Path) -> Result<Self, String> {
+        Self::start_with_handler(data_dir, |paths| {
+            if !paths.is_empty() {
+                let _ = crate::os_open_file::enqueue_os_open_files(paths);
+            }
+            crate::os_open_file::raise_and_wake_os_open_file_window();
+        })
+    }
+
+    /// Bind `127.0.0.1:0`, write owner-only `<data_dir>/instance.json`, and spawn the listener
+    /// with a custom callback (used by integration tests).
+    ///
+    /// # Errors
+    /// Returns a descriptive error string if setup fails.
+    pub fn start_with_handler<F>(data_dir: &Path, on_paths: F) -> Result<Self, String>
+    where
+        F: Fn(Vec<PathBuf>) + Send + Sync + 'static,
+    {
+        let (listener, port) =
+            LoopbackListener::bind_ephemeral().map_err(|err| format!("failed to bind single-instance loopback listener: {err}"))?;
+        let auth = ControlAuth::generate().map_err(|err| format!("failed to generate single-instance token: {err}"))?;
+        let pid = std::process::id();
+        let desc = InstanceDescriptor { version: CURRENT_INSTANCE_FILE_VERSION, port, token: auth.as_str().to_owned(), pid };
+        let instance_path = instance_file_path(data_dir);
+        let bytes = serde_json::to_vec_pretty(&desc).map_err(|err| format!("failed to encode instance.json: {err}"))?;
+        curvebook_platform::write_private_secret_file(&instance_path, &bytes)
+            .map_err(|err| format!("failed to write owner-only `{}`: {err}", instance_path.display()))?;
+
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop_flag);
+        let token_copy = auth.as_str().to_owned();
+        let join = std::thread::Builder::new()
+            .name(String::from("curvebook-single-instance"))
+            .spawn(move || {
+                loop {
+                    if thread_stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let Ok(stream) = listener.accept_stream() else {
+                        continue;
+                    };
+                    if thread_stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    handle_handoff_connection(stream, &auth, &on_paths);
+                }
+            })
+            .map_err(|err| format!("failed to spawn single-instance listener thread: {err}"))?;
+
+        Ok(Self { port, token: token_copy, pid, instance_path, stop_flag, join: Some(join) })
+    }
+
+    /// Loopback port bound by this primary instance.
+    #[must_use]
+    pub const fn port(&self) -> u16 {
+        self.port
+    }
+}
+
+impl Drop for PrimaryInstanceGuard {
+    fn drop(&mut self) {
+        self.stop_flag.store(true, Ordering::Release);
+        let _ = LoopbackStream::connect(self.port, Duration::from_millis(100));
+        if let Some(handle) = self.join.take() {
+            let _ = handle.join();
+        }
+        // Only remove instance.json if it still points to this process and token.
+        if let Some(current) = load_instance_descriptor(&self.instance_path)
+            && current.pid == self.pid
+            && current.port == self.port
+            && current.token == self.token
+        {
+            let _ = std::fs::remove_file(&self.instance_path);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    fn fresh_private_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cb_single_inst_{tag}_{}_{}", std::process::id(), crate::hang_watch::now_epoch_ms()));
+        let _ = std::fs::remove_dir_all(&dir);
+        curvebook_platform::ensure_private_secret_dir(&dir).expect("create private dir");
+        dir
+    }
+
+    #[test]
+    fn single_instance_enable_policy_respects_all_disable_flags() {
+        assert!(should_enable_single_instance(false, false, false, true, "linux"));
+        assert!(should_enable_single_instance(false, false, false, true, "windows"));
+        assert!(!should_enable_single_instance(true, false, false, true, "linux"), "--new-instance must disable");
+        assert!(!should_enable_single_instance(false, true, false, true, "linux"), "--control / CURVEBOOK_CONTROL_PORT must disable");
+        assert!(!should_enable_single_instance(false, false, true, true, "linux"), "CURVEBOOK_NO_PREFS must disable");
+        assert!(!should_enable_single_instance(false, false, false, false, "linux"), "headless/non-windowed must disable");
+        assert!(!should_enable_single_instance(false, false, false, true, "macos"), "macOS uses NSApplicationDelegate");
+    }
+
+    #[test]
+    fn loopback_handoff_delivers_paths_and_rejects_bad_token() {
+        let dir = fresh_private_dir("handoff");
+        let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
+        let guard = PrimaryInstanceGuard::start_with_handler(&dir, move |paths| {
+            let _ = tx.send(paths);
+        })
+        .expect("start primary instance");
+
+        // Valid handoff succeeds and delivers paths.
+        let files = vec![PathBuf::from("/lab/alpha.curvebook"), PathBuf::from("/lab/beta.csv")];
+        assert!(try_handoff_to_primary(&dir, &files));
+        let received = rx.recv_timeout(Duration::from_secs(2)).expect("receive handed-off paths");
+        assert_eq!(received, files);
+
+        // Bad token is rejected with ok=false and delivers nothing.
+        let mut stream = LoopbackStream::connect(guard.port(), Duration::from_secs(1)).expect("connect");
+        let bad_req = serde_json::json!({ "token": "wrong-token", "paths": ["/lab/evil.curvebook"] });
+        let mut bytes = serde_json::to_vec(&bad_req).expect("encode");
+        bytes.push(b'\n');
+        stream.write_all(&bytes).expect("write bad req");
+        stream.flush().expect("flush");
+        let mut reply = String::new();
+        BufReader::new(stream).read_line(&mut reply).expect("read reply");
+        let parsed: HandoffReply = serde_json::from_str(reply.trim()).expect("parse reply");
+        assert!(!parsed.ok);
+        assert_eq!(parsed.error.as_deref(), Some("unauthorized"));
+        assert!(rx.try_recv().is_err(), "unauthorized request must not enqueue paths");
+
+        drop(guard);
+        assert!(!instance_file_path(&dir).exists(), "drop must clean up own instance.json");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_unresponsive_instance_file_is_ignored_and_replaced() {
+        let dir = fresh_private_dir("stale");
+        // Bind and immediately drop a listener to grab a closed local port.
+        let closed_port = {
+            let (_l, p) = LoopbackListener::bind_ephemeral().expect("bind temp");
+            p
+        };
+        let stale = InstanceDescriptor {
+            version: CURRENT_INSTANCE_FILE_VERSION,
+            port: closed_port,
+            token: String::from("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+            pid: 999_999,
+        };
+        let stale_bytes = serde_json::to_vec_pretty(&stale).expect("encode stale");
+        curvebook_platform::write_private_secret_file(&instance_file_path(&dir), &stale_bytes).expect("write stale");
+
+        // Secondary handoff to stale port returns false quickly.
+        assert!(!try_handoff_to_primary_with_timeout(&dir, &[PathBuf::from("/lab/test.curvebook")], Duration::from_millis(200)));
+
+        // New primary replaces instance.json atomically and accepts handoff.
+        let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
+        let guard = PrimaryInstanceGuard::start_with_handler(&dir, move |paths| {
+            let _ = tx.send(paths);
+        })
+        .expect("replace stale primary");
+        assert_ne!(guard.port(), 0);
+        assert!(try_handoff_to_primary(&dir, &[PathBuf::from("/lab/recovered.curvebook")]));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).expect("recv"), vec![PathBuf::from("/lab/recovered.curvebook")]);
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

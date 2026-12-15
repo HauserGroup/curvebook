@@ -8,7 +8,7 @@ use super::{ClipboardBundle, ControlAuth, PrintJobSpec, UiApp, parse_control_por
 
 #[test]
 fn ui_commands_table_covers_parity_surface() {
-    assert_eq!(UI_COMMANDS.len(), 104);
+    assert_eq!(UI_COMMANDS.len(), 105);
     for required in [
         "ui.project.openExample",
         "ui.import.data.open",
@@ -61,6 +61,7 @@ fn ui_commands_table_covers_parity_surface() {
         "app.cite",
         "app.feedback",
         "app.manual",
+        "help.copy_troubleshooting_info",
         "ui.table.clear",
         "ui.sheet.reorder.open",
         "ui.sheet.rename.open",

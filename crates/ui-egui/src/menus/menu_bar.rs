@@ -454,6 +454,8 @@ fn build_help_menu(app: &UiApp) -> CuratedMenuSection {
     push_action(&mut nodes, app, "app.cite", Some("menu.help.cite"));
     push_action(&mut nodes, app, "app.manual", None);
     push_action(&mut nodes, app, "app.feedback", Some("menu.help.feedback"));
+    nodes.push(CuratedMenuNode::Separator);
+    push_action(&mut nodes, app, "help.copy_troubleshooting_info", None);
     CuratedMenuSection { menu_key: "menu.help", title: app.tr("menu.help"), nodes }
 }
 

@@ -93,6 +93,7 @@ pub(crate) struct NativeLifecycleState {
     pub(crate) close_confirmed: bool,
     pub(super) on_exit_cleanup: Option<CleanupHook>,
     pub(super) pending_os_open_files: crate::os_open_file::OsOpenFileQueue,
+    pub(super) hang_watchdog: Option<crate::hang_watch::HangWatchdog>,
 }
 
 /// Live-control RPC channel, synthetic input batches, and deferred intent state.
@@ -116,6 +117,8 @@ pub(crate) struct NativeGraphicsState {
     pub(super) graphics_device_notice: Option<StatusNotice>,
     pub(super) pending_device_lost: Option<Arc<curvebook_platform::sync::Mutex<Option<String>>>>,
     gpu_startup_sentinel: Option<Arc<gpu_startup::GpuStartupSentinel>>,
+    pub(super) first_frame_seq: Option<Arc<std::sync::atomic::AtomicU64>>,
+    pub(super) window_minimized: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub(super) interactive_graphics_dialogs: bool,
 }
 
@@ -213,6 +216,7 @@ impl CurveBookNativeApp {
                 close_confirmed: false,
                 on_exit_cleanup,
                 pending_os_open_files: crate::os_open_file::OsOpenFileQueue::new(),
+                hang_watchdog: None,
             },
             live: NativeLiveControlState::default(),
             graphics: NativeGraphicsState::default(),
@@ -280,6 +284,25 @@ impl CurveBookNativeApp {
                 Some(StatusNotice::new(NoticeSeverity::Warning, msg, None, Some(NoticeKey::Operation(String::from("graphics.compatibility_mode")))));
         }
         self.graphics.gpu_startup_sentinel = Some(sentinel);
+        self
+    }
+
+    pub(super) fn with_first_frame_trackers(
+        mut self,
+        first_frame_seq: Arc<std::sync::atomic::AtomicU64>,
+        window_minimized: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        self.graphics.first_frame_seq = Some(first_frame_seq);
+        self.graphics.window_minimized = Some(window_minimized);
+        self
+    }
+
+    pub(super) fn with_hang_watchdog(mut self, watchdog: Option<crate::hang_watch::HangWatchdog>, prior_hang_notice: Option<String>) -> Self {
+        self.lifecycle.hang_watchdog = watchdog;
+        if let Some(msg) = prior_hang_notice {
+            let win_id = self.primary_window_id;
+            self.set_window_notice(win_id, NoticeSeverity::Warning, msg, None, Some(NoticeKey::Operation(String::from("hang_watch.prior_hang"))));
+        }
         self
     }
 

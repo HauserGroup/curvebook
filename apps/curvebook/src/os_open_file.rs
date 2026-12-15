@@ -174,6 +174,18 @@ fn wake_os_open_file_repaint_ctx() {
     }
 }
 
+/// Unminimize, focus, and wake the live `egui` desktop window (used after single-instance file handoff).
+pub fn raise_and_wake_os_open_file_window() {
+    if let Some(slot) = OS_OPEN_FILE_REPAINT_CTX.get()
+        && let Ok(guard) = slot.lock()
+        && let Some(ref ctx) = *guard
+    {
+        ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
+        ctx.request_repaint();
+    }
+}
+
 /// Queue filesystem paths received from OS open-document events (cold or warm launch) and wake
 /// any live `egui` window loop so the desktop host drains them immediately (`R30.4`).
 pub fn enqueue_os_open_files<I: IntoIterator<Item = PathBuf>>(paths: I) -> usize {

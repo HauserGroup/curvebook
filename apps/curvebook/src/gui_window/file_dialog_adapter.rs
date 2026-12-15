@@ -20,6 +20,7 @@ pub struct RfdNativeFileDialogAdapter;
 
 impl NativeFileDialogAdapter for RfdNativeFileDialogAdapter {
     fn pick(&self, request: &NativeFileDialogRequest) -> Result<Option<PathBuf>, String> {
+        let _hang_pause = crate::hang_watch::global_hang_beacon().pause_guard();
         let mut dialog = rfd::FileDialog::new();
         if !request.extensions.is_empty() && request.kind != NativeFileDialogKind::PickFolder {
             let ext_refs: Vec<&str> = request.extensions.iter().map(String::as_str).collect();

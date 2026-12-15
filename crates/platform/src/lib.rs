@@ -120,6 +120,25 @@ impl fmt::Display for PlatformError {
 
 impl std::error::Error for PlatformError {}
 
+/// Replace the current Unix process image with `current_exe` and the same CLI arguments plus
+/// `extra_env` overrides (100% safe alternative to `unsafe std::env::set_var` under Rust 2024).
+///
+/// # Errors
+/// Returns [`PlatformError::Io`] if resolving `current_exe` or calling `exec` fails.
+#[cfg(unix)]
+pub fn reexec_current_exe_with_env(extra_env: &[(&str, &str)]) -> Result<std::convert::Infallible, PlatformError> {
+    use std::os::unix::process::CommandExt as _;
+    let exe = std::env::current_exe().map_err(|err| PlatformError::Io { context: String::from("resolve current_exe"), message: err.to_string() })?;
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.args(&args);
+    for &(key, val) in extra_env {
+        cmd.env(key, val);
+    }
+    let err = cmd.exec();
+    Err(PlatformError::Io { context: format!("re-exec `{}`", exe.display()), message: err.to_string() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{PlatformError, TimeoutKind};

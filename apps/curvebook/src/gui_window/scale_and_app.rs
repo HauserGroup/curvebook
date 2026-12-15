@@ -4,7 +4,7 @@
 //! and native desktop launch entrypoints.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use curvebook_text::TrueTypeFont;
 use eframe::egui;
@@ -59,10 +59,19 @@ impl eframe::App for CurveBookNativeApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let minimized = ctx.input(|i| i.viewport().minimized).unwrap_or(false);
+        if let Some(flag) = &self.graphics.window_minimized {
+            flag.store(minimized, Ordering::Release);
+        }
+        let beacon = crate::hang_watch::global_hang_beacon();
+        beacon.set_paused(minimized);
+        beacon.enter_phase(crate::hang_watch::HangPhase::Logic);
         self.step_logic(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let beacon = crate::hang_watch::global_hang_beacon();
+        beacon.enter_phase(crate::hang_watch::HangPhase::Ui);
         #[cfg(target_os = "macos")]
         {
             let win_id = self.active_window_id();
@@ -75,6 +84,9 @@ impl eframe::App for CurveBookNativeApp {
         #[cfg(not(target_os = "macos"))]
         let _ = frame;
         self.step_ui(ui);
+        if let Some(seq) = &self.graphics.first_frame_seq {
+            seq.store(self.frame.frame_seq, Ordering::Release);
+        }
         if let Some(sentinel) = &self.graphics.gpu_startup_sentinel
             && sentinel.is_armed()
         {
@@ -84,10 +96,14 @@ impl eframe::App for CurveBookNativeApp {
                 ui.ctx().request_repaint();
             }
         }
+        beacon.end_frame();
     }
 
     fn on_exit(&mut self) {
+        let beacon = crate::hang_watch::global_hang_beacon();
+        beacon.enter_phase(crate::hang_watch::HangPhase::Exit);
         self.finish_exit();
+        beacon.end_frame();
     }
 }
 
@@ -405,6 +421,162 @@ fn build_windows_adapter_selector(
     })
 }
 
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct LinuxAdapterCandidate<'a> {
+    pub(super) backend: eframe::egui_wgpu::wgpu::Backend,
+    pub(super) device_type: eframe::egui_wgpu::wgpu::DeviceType,
+    pub(super) vendor: u32,
+    pub(super) device: u32,
+    pub(super) surface_supported: bool,
+    pub(super) name: &'a str,
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_adapter_rank_key(
+    candidate: &LinuxAdapterCandidate<'_>,
+    connected_drm: &[super::gpu_startup::LinuxDrmDisplayDevice],
+    power_preference: eframe::egui_wgpu::wgpu::PowerPreference,
+    prefer_cpu: bool,
+) -> (u8, u8, u8) {
+    use eframe::egui_wgpu::wgpu::{Backend, DeviceType, PowerPreference};
+
+    let display_rank =
+        if prefer_cpu || connected_drm.iter().any(|d| d.is_builtin_panel && d.vendor_id == candidate.vendor && d.device_id == candidate.device) {
+            0
+        } else if connected_drm.iter().any(|d| d.vendor_id == candidate.vendor && d.device_id == candidate.device) {
+            1
+        } else {
+            2
+        };
+
+    let device_rank = if prefer_cpu {
+        match candidate.device_type {
+            DeviceType::Cpu => 0,
+            DeviceType::IntegratedGpu => 1,
+            DeviceType::DiscreteGpu => 2,
+            DeviceType::VirtualGpu => 3,
+            DeviceType::Other => 4,
+        }
+    } else {
+        match power_preference {
+            PowerPreference::HighPerformance => match candidate.device_type {
+                DeviceType::DiscreteGpu => 0,
+                DeviceType::IntegratedGpu => 1,
+                DeviceType::VirtualGpu => 2,
+                DeviceType::Other => 3,
+                DeviceType::Cpu => 4,
+            },
+            PowerPreference::LowPower | PowerPreference::None => match candidate.device_type {
+                DeviceType::IntegratedGpu => 0,
+                DeviceType::DiscreteGpu => 1,
+                DeviceType::VirtualGpu => 2,
+                DeviceType::Other => 3,
+                DeviceType::Cpu => 4,
+            },
+        }
+    };
+
+    let backend_rank = match candidate.backend {
+        Backend::Vulkan => 0,
+        Backend::Gl => 1,
+        Backend::Dx12 | Backend::Metal | Backend::BrowserWebGpu | Backend::Noop => 2,
+    };
+
+    (display_rank, device_rank, backend_rank)
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn rank_linux_adapter_indices(
+    candidates: &[LinuxAdapterCandidate<'_>],
+    connected_drm: &[super::gpu_startup::LinuxDrmDisplayDevice],
+    power_preference: eframe::egui_wgpu::wgpu::PowerPreference,
+    prefer_cpu: bool,
+) -> Vec<usize> {
+    let mut indices: Vec<usize> = (0..candidates.len()).collect();
+    indices.sort_by_key(|&idx| {
+        let (display_rank, device_rank, backend_rank) =
+            candidates.get(idx).map_or((u8::MAX, u8::MAX, u8::MAX), |c| linux_adapter_rank_key(c, connected_drm, power_preference, prefer_cpu));
+        (display_rank, device_rank, backend_rank, idx)
+    });
+    indices
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn select_linux_adapter_index_with(
+    candidates: &mut [LinuxAdapterCandidate<'_>],
+    connected_drm: &[super::gpu_startup::LinuxDrmDisplayDevice],
+    power_preference: eframe::egui_wgpu::wgpu::PowerPreference,
+    prefer_cpu: bool,
+    mut probe_surface: impl FnMut(usize) -> bool,
+) -> Option<usize> {
+    for idx in rank_linux_adapter_indices(candidates, connected_drm, power_preference, prefer_cpu) {
+        let supported = probe_surface(idx);
+        if let Some(candidate) = candidates.get_mut(idx) {
+            candidate.surface_supported = supported;
+        }
+        if supported {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn build_linux_adapter_selector(
+    power_preference: eframe::egui_wgpu::wgpu::PowerPreference,
+    prefer_cpu: bool,
+) -> eframe::egui_wgpu::NativeAdapterSelectorMethod {
+    Arc::new(move |adapters, surface| {
+        let connected_drm = super::gpu_startup::read_linux_drm_connected_devices(std::path::Path::new("/sys/class/drm"));
+        let infos: Vec<eframe::egui_wgpu::wgpu::AdapterInfo> = adapters.iter().map(eframe::egui_wgpu::wgpu::Adapter::get_info).collect();
+        let mut candidates: Vec<LinuxAdapterCandidate<'_>> = infos
+            .iter()
+            .map(|info| LinuxAdapterCandidate {
+                backend: info.backend,
+                device_type: info.device_type,
+                vendor: info.vendor,
+                device: info.device,
+                surface_supported: false,
+                name: info.name.as_str(),
+            })
+            .collect();
+        if let Some(idx) = select_linux_adapter_index_with(&mut candidates, &connected_drm, power_preference, prefer_cpu, |idx| {
+            adapters.get(idx).is_some_and(|adapter| surface.is_none_or(|s| adapter.is_surface_supported(s)))
+        }) && let Some(adapter) = adapters.get(idx)
+        {
+            if let Some(info) = infos.get(idx) {
+                crate::startup_log::log_line(
+                    "wgpu.adapter_selected",
+                    &format!(
+                        "index={idx} backend={:?} device_type={:?} vendor=0x{:04x} device=0x{:04x} name={:?} prefer_cpu={prefer_cpu} drm_connected={}",
+                        info.backend,
+                        info.device_type,
+                        info.vendor,
+                        info.device,
+                        info.name,
+                        connected_drm.len(),
+                    ),
+                );
+            }
+            return Ok(adapter.clone());
+        }
+        let summary = candidates
+            .iter()
+            .map(|c| {
+                format!(
+                    "{:?} ({:?}/{:?}, 0x{:04x}:0x{:04x}, surface_supported={})",
+                    c.name, c.backend, c.device_type, c.vendor, c.device, c.surface_supported
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let err = format!("no surface-compatible wgpu adapter found on Linux; enumerated adapters: {summary}");
+        crate::startup_log::log_line("wgpu.adapter_selector", &err);
+        Err(err)
+    })
+}
+
 const MAX_SURFACE_SKIP_REPAINTS: u32 = 8;
 
 pub(super) fn build_wgpu_configuration(
@@ -439,6 +611,13 @@ pub(super) fn build_wgpu_configuration(
         }
         if let Some(backends) = backends_override {
             create_new.instance_descriptor.backends = backends;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
+            let prefer_cpu = rung.prefers_software_gl();
+            create_new.power_preference = power_preference;
+            create_new.native_adapter_selector = Some(build_linux_adapter_selector(power_preference, prefer_cpu));
         }
         crate::startup_log::log_line("wgpu.config", &format!("rung={rung:?} backends={:?}", create_new.instance_descriptor.backends));
     }
@@ -624,6 +803,18 @@ pub fn run_native_desktop_with_control(
     ));
     let active_rung = gpu_sentinel.active_rung();
 
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if super::gpu_startup::should_reexec_for_software_gl(active_rung, &|key| std::env::var_os(key)) {
+        crate::startup_log::log_line("wgpu.sentinel", "re-execing with LIBGL_ALWAYS_SOFTWARE=1 for SoftwareGl fallback rung");
+        drop(gpu_sentinel);
+        drop(pending_runtime);
+        let Err(err) = curvebook_platform::reexec_current_exe_with_env(&[("LIBGL_ALWAYS_SOFTWARE", "1"), ("CURVEBOOK_SOFTWARE_GL_REEXEC", "1")]);
+        return Err(NativeDesktopLaunchError {
+            message: format!("failed to re-exec CurveBook with LIBGL_ALWAYS_SOFTWARE=1: {err}"),
+            dialog_shown: false,
+        });
+    }
+
     let surface_repaint_ctx = Arc::new(curvebook_platform::sync::Mutex::new(None));
     let native_options = eframe::NativeOptions {
         viewport: configure_native_viewport_builder(egui::ViewportBuilder::default(), initial_title, cfg!(target_os = "macos"), in_window_menus),
@@ -631,8 +822,23 @@ pub fn run_native_desktop_with_control(
         ..Default::default()
     };
 
+    let (hang_watchdog, prior_hang_notice) = if let Some(data_dir) = crate::startup_log::log_dir() {
+        let logs_dir = data_dir.join("logs");
+        let prior = crate::hang_watch::inspect_and_rotate_stale_hang_reports(&logs_dir, std::process::id());
+        let watchdog = crate::hang_watch::HangWatchdog::spawn(crate::hang_watch::global_hang_beacon(), logs_dir);
+        (watchdog, prior)
+    } else {
+        (None, None)
+    };
+
     gpu_sentinel.arm();
+    let first_frame_seq = Arc::new(AtomicU64::new(0));
+    let window_minimized = Arc::new(AtomicBool::new(false));
+    let first_frame_guard =
+        super::gpu_startup::FirstFrameHangGuard::spawn(Arc::clone(&gpu_sentinel), Arc::clone(&first_frame_seq), Arc::clone(&window_minimized));
     let app_sentinel = Arc::clone(&gpu_sentinel);
+    let app_first_frame_seq = Arc::clone(&first_frame_seq);
+    let app_window_minimized = Arc::clone(&window_minimized);
     let font_bytes = extra_ttf;
     let run_result = eframe::run_native(
         "CurveBook",
@@ -644,13 +850,12 @@ pub fn run_native_desktop_with_control(
             let pending_device_lost = Arc::new(curvebook_platform::sync::Mutex::new(None));
             if let Some(ref render_state) = cc.wgpu_render_state {
                 let info = render_state.adapter.get_info();
-                crate::startup_log::log_line(
-                    "wgpu.adapter",
-                    &format!(
-                        "backend={:?} device_type={:?} name={:?} driver={:?} driver_info={:?}",
-                        info.backend, info.device_type, info.name, info.driver, info.driver_info
-                    ),
+                let summary = format!(
+                    "rung={active_rung:?} backend={:?} device_type={:?} name={:?} driver={:?} driver_info={:?}",
+                    info.backend, info.device_type, info.name, info.driver, info.driver_info
                 );
+                crate::startup_log::log_line("wgpu.adapter", &summary);
+                crate::hang_watch::global_hang_beacon().set_gpu_summary(&summary);
                 install_wgpu_device_error_handlers(render_state, cc.egui_ctx.clone(), Arc::clone(&pending_device_lost));
             }
             install_desktop_font_definitions(&cc.egui_ctx, font_bytes.as_deref());
@@ -660,6 +865,8 @@ pub fn run_native_desktop_with_control(
             let mut app = CurveBookNativeApp::new(runtime, primary_window_id, Some(on_exit_cleanup))
                 .with_device_lost_slot(pending_device_lost, interactive_dialogs)
                 .with_gpu_startup_sentinel(app_sentinel)
+                .with_first_frame_trackers(app_first_frame_seq, app_window_minimized)
+                .with_hang_watchdog(hang_watchdog, prior_hang_notice)
                 .with_interactive_accesskit_gating(true)
                 .with_async_background_tasks(true);
             crate::os_open_file::install_os_open_file_repaint_ctx(cc.egui_ctx.clone());
@@ -676,6 +883,7 @@ pub fn run_native_desktop_with_control(
             Ok(Box::new(app))
         }),
     );
+    drop(first_frame_guard);
     match run_result {
         Ok(()) => {
             gpu_sentinel.disarm_on_clean_exit();
@@ -690,5 +898,63 @@ pub fn run_native_desktop_with_control(
             }
             Err(NativeDesktopLaunchError { message: diagnostic, dialog_shown: interactive_dialogs })
         }
+    }
+}
+
+#[cfg(test)]
+mod linux_adapter_tests {
+    use super::*;
+    use crate::gui_window::gpu_startup::LinuxDrmDisplayDevice;
+    use eframe::egui_wgpu::wgpu::{Backend, DeviceType, PowerPreference};
+
+    #[test]
+    fn linux_adapter_ranking_prefers_builtin_panel_then_connected_monitor_then_unconnected() {
+        let drm = vec![
+            LinuxDrmDisplayDevice { vendor_id: 0x1002, device_id: 0x73df, is_builtin_panel: false },
+            LinuxDrmDisplayDevice { vendor_id: 0x8086, device_id: 0x9a49, is_builtin_panel: true },
+        ];
+        let mut candidates = vec![
+            LinuxAdapterCandidate {
+                backend: Backend::Vulkan,
+                device_type: DeviceType::DiscreteGpu,
+                vendor: 0x10de,
+                device: 0x2484,
+                surface_supported: false,
+                name: "Unconnected NVIDIA",
+            },
+            LinuxAdapterCandidate {
+                backend: Backend::Vulkan,
+                device_type: DeviceType::DiscreteGpu,
+                vendor: 0x1002,
+                device: 0x73df,
+                surface_supported: false,
+                name: "Connected External AMD",
+            },
+            LinuxAdapterCandidate {
+                backend: Backend::Vulkan,
+                device_type: DeviceType::IntegratedGpu,
+                vendor: 0x8086,
+                device: 0x9a49,
+                surface_supported: false,
+                name: "Built-in Panel Intel",
+            },
+            LinuxAdapterCandidate {
+                backend: Backend::Gl,
+                device_type: DeviceType::Cpu,
+                vendor: 0x10005,
+                device: 0,
+                surface_supported: false,
+                name: "llvmpipe",
+            },
+        ];
+
+        let order = rank_linux_adapter_indices(&candidates, &drm, PowerPreference::HighPerformance, false);
+        assert_eq!(order, vec![2, 1, 0, 3], "built-in panel (2) > connected monitor (1) > unconnected (0) > CPU (3)");
+
+        let selected = select_linux_adapter_index_with(&mut candidates, &drm, PowerPreference::LowPower, false, |idx| idx != 2);
+        assert_eq!(selected, Some(1), "when built-in panel fails surface check, connected monitor wins");
+
+        let sw_order = rank_linux_adapter_indices(&candidates, &drm, PowerPreference::LowPower, true);
+        assert_eq!(sw_order.first().copied(), Some(3), "SoftwareGl prefer_cpu must rank CPU rasterizer first");
     }
 }
