@@ -45,7 +45,7 @@ fn preflight_checks_paths_images_nonfinite_anchors_transparency_and_negative_cli
         rich: RichText::plain("Bad anchor"),
         anchor_pt: PointPt::new(f64::NAN, 50.0),
         anchor: TextAnchor::Start,
-        font_size_pt: 8.0,
+        font_size_pt: 8.0, // design-token-exempt: unit test fixture
         rotation_deg: 0.0,
         color: Rgba8::BLACK,
     }));
@@ -61,7 +61,7 @@ fn preflight_checks_paths_images_nonfinite_anchors_transparency_and_negative_cli
         rich: RichText::plain("Ghost"),
         anchor_pt: PointPt::new(-50.0, -50.0),
         anchor: TextAnchor::Start,
-        font_size_pt: 2.0,
+        font_size_pt: 2.0, // design-token-exempt: unit test fixture
         rotation_deg: 0.0,
         color: Rgba8::TRANSPARENT,
     }));
