@@ -2,7 +2,7 @@
 
 This is the working record for [R10.65](ROADMAP.md#r1065-gui-polish-backlog-from-the-screenshot-loop). Append an unchecked entry as soon as someone spots a rough edge in the live GUI or a screenshot. One sentence is enough. Add the screen or screenshot reference when available, and keep the review moving. Keep fixed findings in this list.
 
-**Scope: GUI bugs and visual polish only.** Record how screens look and behave: layout, styling, labels, controls, and navigation. Don't record the statistics behind a screen, such as a poor fit, a wrong model choice, or a questionable diagnostic. Those belong in a GitHub issue or their own roadmap item, not on this branch.
+**Scope: GUI bugs and visual polish only (`R10.65` vs. `R36`).** Concrete visual and chrome defects live here under [R10.65](ROADMAP.md#r1065-gui-polish-backlog-from-the-screenshot-loop), while structural UX work (toolbar/menu architecture, dialog hygiene, bilingual discovery, data guardrails, canvas accessibility) lives in [`R36`](ROADMAP.md#design-philosophy-implementation-r36) and [`design-philosophy-scope.md`](design-philosophy-scope.md). Record how screens look and behave: layout, styling, labels, controls, and navigation. Don't record the statistics behind a screen, such as a poor fit, a wrong model choice, or a questionable diagnostic. Those belong in a GitHub issue or their own roadmap item, not on this branch.
 
 Each fix is its own pull request on a prefixed branch (`bugfix/`, `feature/`), with a title ending in `(R10.65)`; several findings may share one PR when they touch the same surface. Give GUI bugs priority when choosing what to fix. Use [the visual design spec](design-language.md) and [the interaction spec](interface-design.md). When a visual change needs feedback, show the same screen before and after the change so the reviewer can steer the next pass.
 
@@ -49,44 +49,44 @@ Pin each fix with a test in the owning module or a `WorkflowRun` test. Control a
 
 ## Design Philosophy pass findings (2026-12-13 to 2026-12-15)
 
-Spotted while drafting the Design Philosophy (PR #388), mostly on the Graph Inspector and Project Navigator of the example project. The `#` numbers match that PR's working issues log.
+Spotted while drafting the [Design Philosophy](design-philosophy.md) (PR #388), mostly on the Graph Inspector and Project Navigator of the example project. The `#` numbers and `DP` principle tags folded in below replace the retired drafting-time working log (deviations are also tracked in [`design-philosophy.md` §5](design-philosophy.md#5-known-deviations)).
 
 ### Graph Inspector (`Data` tab)
 
-- [ ] **Ragged pill clouds for multi-option pickers (#1.1).** `All Color Palettes` wraps 8 variable-width pills over 4 rows and truncates "Okabe-Ito (Colorbl…" and "Paul Tol High-Contr…"; `CVD Swatch Preview` wraps and clips "Grayscale" at the bottom. Use an aligned dropdown with an inline swatch preview, keeping inline rows for a few short options (`V7.4`).
-- [ ] **No consistent label convention or alignment (#1.2).** Bold and regular labels, colons and no colons (`Opacity:` vs. `Bar Border`), stacked and two-column rows, and "Horizontal Nudg…" truncated beside an oversized numeric box.
-- [ ] **Flat `Advanced` dump (#1.3).** Expanding `Advanced` shows 8 unrelated controls in one column with no headers or dividers. Split it into small titled groups.
-- [ ] **Primary choices buried (#1.4).** `Orientation` sits alone at the top while `Series Display` and the palette are inside `Advanced`. Promote graph-shaping controls; keep `Advanced` for rare parameters such as nudge.
-- [ ] **Opacity slider geometry (#1.5).** Ticks, the `25% 50% 75% 100%` labels and the thumb (at 82%, drawn almost above 100%) use different scales. Align them, or drop the ticks when the readout already gives the value.
-- [ ] **Mixed control layouts and loud swatches (#1.6).** 50/50 split buttons, off-axis two-column rows and pill clouds on one panel, with bright swatches competing with the graph. Commit to one left-aligned inspector grid and compact swatches.
+- [ ] **Ragged pill clouds for multi-option pickers (#1.1; `DP3`).** `All Color Palettes` wraps 8 variable-width pills over 4 rows and truncates "Okabe-Ito (Colorbl…" and "Paul Tol High-Contr…"; `CVD Swatch Preview` wraps and clips "Grayscale" at the bottom. Use an aligned dropdown with an inline swatch preview, keeping inline rows for a few short options (`V7.4`). *Audit note: a main-tab palette dropdown now exists, while the duplicate `All Color Palettes` pill cloud in `Advanced` and the local-only `CVD Swatch Preview` (disconnected from the canvas) remain open.*
+- [ ] **No consistent label convention or alignment (#1.2; `DP3`, `DP1`).** Bold and regular labels, colons and no colons (`Opacity:` vs. `Bar Border`), stacked and two-column rows, and "Horizontal Nudg…" truncated beside an oversized numeric box. *Audit note: sibling two-column helpers still diverge by ~35–44 pt (`studio_two_col_widths` 62% vs. `render_scrub_unit_field` 44%; `V4.11`).*
+- [ ] **Flat `Advanced` dump (#1.3; `DP3`).** Expanding `Advanced` shows 8 unrelated controls in one column with no headers or dividers. Split it into small titled groups (`I5.8`).
+- [ ] **Primary choices buried (#1.4; `DP2`, `DP3`).** `Orientation` sits alone at the top while `Series Display` and the palette are inside `Advanced`. Promote graph-shaping controls; keep `Advanced` for rare parameters such as nudge. *Audit note: a main-tab palette control now exists, while `Series Display` and `Opacity` remain buried in `Advanced`.*
+- [ ] **Opacity slider geometry (#1.5; `DP3`).** Ticks, the `25% 50% 75% 100%` labels and the thumb (at 82%, drawn almost above 100%) use different scales. Align them, or drop the ticks when the readout already gives the value. *Audit note: a clean main-tab/current slider implementation exists, while `Opacity` stays in `Advanced` and sibling two-column rows still jump ~35–44 pt.*
+- [ ] **Mixed control layouts and loud swatches (#1.6; `DP3`).** 50/50 split buttons, off-axis two-column rows and pill clouds on one panel, with bright swatches competing with the graph. Commit to one left-aligned inspector grid and compact swatches.
 
 ### Project Navigator
 
-- [ ] **`Family` looks like a sixth sheet category (#2.1).** It uses the same header, chevron, icon and count as the five sheet-type sections. Set it apart, for example as a docked sub-pane.
-- [ ] **Double selection (#2.2).** Selecting `Figure 1` highlights it in both `Layouts` and `Family`. Keep one primary selection and a quiet "current" cue in `Family`.
-- [ ] **`Family` tree lines imply a single chain (#2.3).** The connectors draw `Summary → ANOVA → Graph → Figure 1` although the figure has 2 sources and the graph 3. Show multi-source links honestly.
-- [ ] **Heavy section headers (#2.4).** Full-width filled grey header pills are louder than the sheet names. Count pills were dropped in #394; check whether the header fill should become a light typographic header too.
-- [ ] **Repeated category icons (#2.5, #4.3).** Each child row repeats its section's icon. #394 made row icons neutral; decide whether single-type sections need row icons at all (keep them in `Family` and flat search results). `V8.6` currently requires them, so the spec changes with the fix.
-- [ ] **Subtitles truncate at the useful word (#2.6).** All four `Results`/`Graphs` subtitles end in `…` ("…Nonlinear …", "…One-Way …"), and `Figure 1 — Dose-Response …` truncates in `Family`. Keep rows to one line by default or shorten the secondary text.
-- [ ] **Inconsistent header actions and top-bar chrome (#2.7).** `+` buttons on some sections only; a borderless folder icon beside a boxed `<<`; three header rows before the first sheet.
-- [ ] **Selected-row icon nearly invisible (#2.8).** On the selected `Figure 1` rows the layout icon turns white on pale blue. Keep full contrast against the selection tint (`V2.9`).
+- [ ] **`Family` looks like a sixth sheet category (#2.1; `DP1`, `DP3`).** It uses the same header, chevron, icon and count as the five sheet-type sections. Set it apart, for example as a docked sub-pane.
+- [ ] **Double selection (#2.2; `DP4`, `DP3`).** Selecting `Figure 1` highlights it in both `Layouts` and `Family`. Keep one primary selection and a quiet "current" cue in `Family`.
+- [ ] **`Family` tree lines imply a single chain (#2.3; `DP4`).** The connectors draw `Summary → ANOVA → Graph → Figure 1` although the figure has 2 sources and the graph 3. Show multi-source links honestly.
+- [ ] **Heavy section headers (#2.4; `DP3`).** Full-width filled grey header pills are louder than the sheet names. Count pills were dropped in #394; check whether the header fill should become a light typographic header too.
+- [ ] **Repeated category icons (#2.5, #4.3; `DP3`).** Each child row repeats its section's icon. #394 made row icons neutral; omit repeated category icons on child rows inside single-type sections (retaining type icons in `Family`, flat search results, and per-plot Graph rows per updated `V8.6`).
+- [ ] **Subtitles truncate at the useful word (#2.6; `DP3`).** All four `Results`/`Graphs` subtitles end in `…` ("…Nonlinear …", "…One-Way …"), and `Figure 1 — Dose-Response …` truncates in `Family`. Keep rows to one line by default or shorten the secondary text.
+- [ ] **Inconsistent header actions and top-bar chrome (#2.7; `DP1`, `DP3`).** `+` buttons on some sections only; a borderless folder icon beside a boxed `<<`; three header rows before the first sheet.
+- [ ] **Selected-row icon nearly invisible (#2.8; `DP3`, `DP7`).** On the selected `Figure 1` rows the layout icon turns white on pale blue. Keep full contrast against the selection tint (`V2.9`). *Audit note: active-row contrast is fixed in `paint_nav_sheet_icon`, while collapsed-rail and kind-filter icon contrast on `active_bg` remain open.*
 
 ### Chrome colour
 
-- [ ] **`error` and `warning` hues 17° apart (#3.1).** In `ThemeSeeds::CANONICAL`, `error` is at 27.8° and `warning` at 45.0° OKLCH hue. Widen the hue or lightness gap; keep both paired with distinct icons and labels (`V2.5`).
-- [ ] **`role_cat` reuses the warning hue (#3.2).** `CAT` role badges use the same 45.0° orange as warnings, against `V1.3` (one cue, one meaning). Move `role_cat` to a neutral or non-warning cue.
+- [ ] **`error` and `warning` hues 17° apart (#3.1; `DP3`).** In `ThemeSeeds::CANONICAL`, `error` is at 27.8° and `warning` at 45.0° OKLCH hue. Widen the hue or lightness gap; keep both paired with distinct icons and labels (`V2.2`, `V2.5`).
+- [ ] **`role_cat` reuses the warning hue (#3.2; `DP3`, `DP1`).** `CAT` role badges use the same 45.0° orange as warnings, against `V1.3` (one cue, one meaning). Move `role_cat` to a neutral or non-warning cue (`V2.2`, `V2.5`).
 
 ### Toolbar and icons
 
-- [ ] **Unlabelled abstract toolbar icons (#4.1).** Beyond the three labelled anchors, about 30 toolbar buttons are icon-only, including opaque symbols (snowflake, scales, checkered seal, chain link). Keep icon-only for universal, frequent actions and give the rest short labels that survive 2–3× translation growth.
-- [ ] **Mixed filled and outline icon styles (#4.2).** The toolbar mixes filled glyphs (`Save`, `Folder`, `Trash`, `House`) with thin outlines (`Undo`, `Scissors`, `Text`, `Export`), and `V8.2` splits Material Symbols (toolbar) from Phosphor (elsewhere). Unify weight and style across chrome.
+- [ ] **Unlabelled abstract toolbar icons (#4.1; `DP3`).** Beyond the three labelled anchors, about 30 toolbar buttons are icon-only, including opaque symbols (snowflake, scales, checkered seal, chain link). Keep icon-only for universal, frequent actions and give the rest short labels that survive 2–3× translation growth (tracked with `R36.3`).
+- [ ] **Mixed filled and outline icon styles (#4.2; `DP1`, `DP3`).** The toolbar mixes filled glyphs (`Save`, `Folder`, `Trash`, `House`) with thin outlines (`Undo`, `Scissors`, `Text`, `Export`), and chrome splits Material Symbols (toolbar) from Phosphor (elsewhere). Unify forward onto Material Symbols Rounded `weight 500` (`fill=0` rest / `fill=1` selected, retiring Phosphor `assets/ui/icons/base/`, gated by a `1.0×`/`2.0×` A/B check in `R36.3`; `V8.2`, `V8.7`).
 
 ### Scrollbars
 
-- [ ] **Hidden overflow with macOS overlay scrollbars (#5.1).** Dense inspectors and results give no cue that content continues below (for example "Grayscale" clipped with no visible bar). Keep the OS convention but add a subtle overflow cue or a brief reveal on open and resize. Related to "No sign that data sets continue off-screen" above.
-- [ ] **Small mouse grab target (#5.2).** A 5–6 pt thumb is hard to grab with a mouse on long tables. Keep the resting look; widen the hit area or the thumb on hover (`V4.6`).
+- [ ] **Hidden overflow with macOS overlay scrollbars (#5.1; `DP4`, `DP1`).** Dense inspectors and results give no cue that content continues below (for example "Grayscale" clipped with no visible bar). Keep the OS convention but add a subtle overflow cue or a brief reveal on open and resize (tracked with `R36.1`; `V4.9`). Related to "No sign that data sets continue off-screen" above.
+- [ ] **Small mouse grab target (#5.2; `DP4`).** A 5–6 pt thumb is hard to grab with a mouse on long tables. Keep the resting look; widen the hit area or the thumb on hover (`V4.6`, `V4.9`; tracked with `R36.1`).
 
 ### Controls and forms
 
-- [ ] **Inline-option caps disagree (#6.1).** `V7.4` caps segmented controls at 4 short options, while the proposed `I5.7` dialog rule caps inline radio/checkbox rows at 3. Reconcile when the dialog-hygiene rules land.
-- [ ] **Shipped inspectors drift from `V7.4` (#6.2).** Even where `V7.4` already names the right control (dropdown above 4 options, aligned slider with readout, no wrapping pills), the Graph Inspector diverges (see #1.1, #1.5). Audit inspectors and dialogs against `V7.4`.
+- [x] **Inline-option caps disagree (#6.1; `DP1`, `DP3`).** Resolved: [`design-language.md`](design-language.md) `V7.4` caps segmented controls at `≤ 4` short text options (one line, no wrapping pill clouds), while [`interface-design.md`](interface-design.md) `I5.7` caps inline horizontal radio/checkbox rows in dialogs at `≤ 3` short options.
+- [ ] **Shipped inspectors drift from `V7.4` (#6.2; `DP3`).** Even where `V7.4` already names the right control (dropdown above 4 options, aligned slider with readout, no wrapping pills), the Graph Inspector diverges (see #1.1, #1.2, #1.5: duplicate `Advanced` palette pills, local-only CVD preview, and ~35–44 pt alignment jump). Audit inspectors and dialogs against `V7.4` and `I5.6`–`I5.9`.
