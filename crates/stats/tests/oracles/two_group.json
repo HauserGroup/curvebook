@@ -233,6 +233,81 @@
         "kind": "abs",
         "tol": 9.9999999999999994e-12
       }
+    },
+    {
+      "id": "run_blocked_lew2007_6days_3conds",
+      "kind": "tool",
+      "source": "R 4.6.1 stats::aov(y ~ cond + run) on 6-day x 3-condition cell means (3 technical replicates per cell; Lew 2007)",
+      "inputs": {
+        "ctrl": [10.199999999999999, 12.4, 9.8000000000000007, 14.1, 11.5, 13],
+        "drug1": [13.5, 15.1, 12.9, 17.600000000000001, 14.199999999999999, 16.300000000000001],
+        "drug2": [15.800000000000001, 18, 14.9, 20.199999999999999, 16.800000000000001, 18.899999999999999]
+      },
+      "assertions": [
+        {
+          "name": "f_treatment",
+          "expected": 823.60465116279136,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "p_treatment",
+          "expected": 8.0004273865166969e-12,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "diff_drug1",
+          "expected": 3.1000000000000001,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "se_block",
+          "expected": 0.13824294235551804,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "ci_drug1_lo",
+          "expected": 2.7919755291247714,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "ci_drug1_hi",
+          "expected": 3.4080244708752288,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "diff_drug2",
+          "expected": 5.5999999999999996,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        }
+      ]
     }
   ],
   "versions": {

@@ -110,14 +110,14 @@ pub(in crate::anova) fn append_reml_boundary_checklist(converged: bool, at_bound
             "REML convergence and variance boundaries",
             ChecklistStatus::Warn,
             metric,
-            "Random-intercept REML profile likelihood reached the upper variance-ratio limit without an interior stationary point.",
+            "Random-intercept REML profile likelihood reached the upper variance-ratio limit without an interior stationary point; uncertainty estimates may be unreliable, and the specified model was retained without automatic simplification.",
         )
     } else if at_boundary {
         checklist_item(
             "REML convergence and variance boundaries",
-            ChecklistStatus::Info,
+            ChecklistStatus::Warn,
             metric,
-            "Random-intercept variance estimate lies on the non-negativity boundary (sigma^2_random = 0); mixed model reduces to ordinary residual variance.",
+            "Singular mixed-model fit: random-intercept variance estimate lies on the zero non-negativity boundary (sigma^2_random = 0). Variance-component and fixed-effect uncertainty estimates may be unreliable; the specified model was retained without automatic simplification.",
         )
     } else {
         checklist_item(
@@ -200,14 +200,22 @@ pub(in crate::anova) fn emit_multi_vc_rm_reml_with_policy(
             "REML convergence and variance boundaries",
             ChecklistStatus::Warn,
             metric,
-            "Multi-variance-component REML optimization did not reach stationary convergence within the iteration limit.",
+            "Multi-variance-component REML optimization did not reach stationary convergence within the iteration limit; variance-component and fixed-effect uncertainty estimates may be unreliable, and the specified model was retained without automatic simplification.",
         )
     } else if mres.at_boundary {
+        let zero_terms: Vec<&str> = mres.variance_components.iter().filter(|(_, v)| *v <= 1e-12).map(|(n, _)| n.as_str()).collect();
+        let detail = if zero_terms.is_empty() {
+            String::from("one or more random variance components")
+        } else {
+            format!("random variance component(s) [{}]", zero_terms.join(", "))
+        };
         checklist_item(
             "REML convergence and variance boundaries",
-            ChecklistStatus::Info,
+            ChecklistStatus::Warn,
             metric,
-            "One or more random variance components converged on the zero non-negativity boundary (sigma^2 = 0).",
+            format!(
+                "Singular mixed-model fit: {detail} converged on the zero non-negativity boundary (sigma^2 = 0). Variance-component and fixed-effect uncertainty estimates may be unreliable; the specified model was retained without automatic simplification."
+            ),
         )
     } else {
         checklist_item(
@@ -293,7 +301,10 @@ pub(in crate::anova) fn emit_unstructured_rm_reml(
         explanation.push_str(&format!(" Excluded all-missing timepoint(s): {}.", dropped_labels.join(", ")));
     }
     if let Some(reason) = ures.fallback_reason {
-        explanation.push_str(&format!(" Engaged {}.", unstructured_fallback_label(reason)));
+        explanation.push_str(&format!(
+            " Singular or boundary covariance fit ({}); variance and fixed-effect uncertainty estimates may be unreliable, and the specified model was retained without automatic simplification.",
+            unstructured_fallback_label(reason)
+        ));
     }
     out.checklist.push(checklist_item(
         "Unstructured covariance REML",
@@ -422,7 +433,9 @@ pub(in crate::anova) fn emit_ar1_rm_reml(
         explanation.push_str(&format!(" Excluded all-missing timepoint(s): {}.", dropped_labels.join(", ")));
     }
     if ares.at_boundary {
-        explanation.push_str(" Autocorrelation rho converged at the bounded search limit.");
+        explanation.push_str(
+            " Boundary AR(1) fit: autocorrelation rho converged at the bounded search limit; uncertainty estimates may be unreliable, and the specified model was retained without automatic simplification.",
+        );
     }
     let metric = if ares.rho_sign_unidentifiable {
         format!(

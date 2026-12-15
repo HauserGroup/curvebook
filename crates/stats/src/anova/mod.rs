@@ -113,6 +113,7 @@ mod reml;
 mod reml_unstructured;
 mod results;
 mod rm_two_way;
+mod run_blocked;
 mod sheet;
 
 pub use ancova::{
@@ -138,6 +139,7 @@ pub use results::{
     UnstructuredRemlResult, VarianceHomogeneityResult,
 };
 pub use rm_two_way::{fit_rm_three_way_anova, fit_rm_two_way_anova, fit_rm_two_way_anova_with_sphericity, fit_rm_two_way_split_plot_anova};
+pub use run_blocked::{RunBlockInput, RunBlockedComparisonResult, RunBlockedContrast, run_blocked_comparison};
 pub use sheet::factorial::{grouped_rm_has_incomplete_subjects, run_factorial_anova};
 pub use sheet::nested::run_nested_analysis;
 pub use sheet::one_way::run_one_way_anova;
