@@ -206,19 +206,6 @@ pub(crate) fn configure_plot_rect_for_y_ticks(
     let has_x_title = !graph.spec.x_axis.title.trim().is_empty();
     let has_y_title = !graph.spec.y_axis.title.trim().is_empty();
     let y2_title_len = graph.spec.y2_axis.as_ref().map_or(0, |a| a.title.trim().len());
-    let (tick_pt, axis_title_pt) = match doc {
-        Some(d) => {
-            let st = crate::resolve_figure_style(d, &graph.spec);
-            (st.tick_pt, st.axis_title_pt)
-        }
-        None => {
-            let d = curvebook_doc::figure_style_defaults(graph.spec.figure_style.profile, graph.spec.kind);
-            (
-                graph.spec.figure_style.type_roles.tick_pt.unwrap_or(d.tick_pt),
-                graph.spec.figure_style.type_roles.axis_title_pt.unwrap_or(d.axis_title_pt),
-            )
-        }
-    };
 
     let (right_legend_w, bottom_legend_h) = match legend_reserve {
         Some(crate::scales::AutoLegendReserve::RightGutter(rw)) => (Some(rw), 0.0),
@@ -230,20 +217,14 @@ pub(crate) fn configure_plot_rect_for_y_ticks(
         (a, b) => a.or(b),
     };
 
+    let style = crate::cartesian::resolve_style_for_spec(&graph.spec, doc);
     let expanded_y_title = doc.filter(|_| has_y_title).map(|d| {
         let info_id = primary_info_sheet_id(d, &graph.spec.primary_source_sheet_id);
         crate::scales::resolve_template_hooks_with_info(&graph.spec.y_axis.title, d, info_id)
     });
     // The preview already filters ordinary labels. Explicit ticks are painted independently.
-    let (measured_left_base, _) = crate::cartesian::compute_y_left_margin_pt(
-        &graph.spec,
-        y_ticks,
-        expanded_y_title.as_deref(),
-        true,
-        false,
-        crate::cartesian::AxisFontSizesPt { tick_pt, axis_title_pt },
-        typography,
-    );
+    let (measured_left_base, _) =
+        crate::cartesian::compute_y_left_margin_pt_with_style(&graph.spec, &style, y_ticks, expanded_y_title.as_deref(), true, false, typography);
     let measured_left = measured_left_base.min(w * 0.48);
 
     let left_base: f64 = if has_y_title { 56.0 } else { 42.0 };
@@ -254,17 +235,19 @@ pub(crate) fn configure_plot_rect_for_y_ticks(
         (false, Some(box_w)) => (box_w + 12.0).max(86.0),
         (false, None) => 20.0,
     };
-    let top_base: f64 = if has_title { 32.0 } else { 18.0 } + top_bracket_extra_pt.max(0.0);
-    let rot_extra: f64 = if extra_bottom_pt > 0.0 {
-        0.0
-    } else if graph.spec.x_axis.tick_angle_deg.abs() > crate::cartesian::ROTATED_X_TICK_ANGLE_THRESHOLD_DEG {
-        16.0
+    let title_lines = crate::cartesian::title_line_count(&graph.spec.title);
+    let top_base = if has_title { (style.title_pt + 20.0) + (title_lines.saturating_sub(1) as f64) * (style.title_pt * 1.20) } else { 18.0 }
+        + top_bracket_extra_pt.max(0.0);
+    let rot_extra =
+        if extra_bottom_pt > 0.0 { 0.0 } else { crate::cartesian::fallback_rotated_x_tick_extra_pt(graph.spec.x_axis.tick_angle_deg, style.tick_pt) };
+    let base_no_title = (19.5 + style.tick_pt).max(28.0);
+    let x_title_lines = crate::cartesian::title_line_count(&graph.spec.x_axis.title);
+    let title_h = if has_x_title {
+        (6.0 + style.axis_title_pt).max(16.0) + (x_title_lines.saturating_sub(1) as f64) * (style.axis_title_pt * 1.20)
     } else {
         0.0
     };
-    let base_no_title: f64 = (19.5 + tick_pt).max(28.0);
-    let title_h: f64 = if has_x_title { (6.0 + axis_title_pt).max(16.0) } else { 0.0 };
-    let x_axis_h: f64 = base_no_title + title_h + rot_extra + extra_bottom_pt.max(0.0);
+    let x_axis_h = base_no_title + title_h + rot_extra + extra_bottom_pt.max(0.0);
 
     let left = measured_left.max(left_base.min(w * 0.28)).max(min_left_pt).min(w * 0.48);
     let max_right = match (has_right_y2, right_gutter_w.is_some()) {
@@ -274,7 +257,7 @@ pub(crate) fn configure_plot_rect_for_y_ticks(
     };
     let right = right_base.min(max_right);
     let top = top_base.min(h * 0.42);
-    let max_x_axis_frac = if extra_bottom_pt > 0.0 { 0.52 } else { 0.30 };
+    let max_x_axis_frac = if extra_bottom_pt > 0.0 || rot_extra > 0.0 { 0.52 } else { 0.30 };
     let bottom = if bottom_legend_h > 0.0 {
         let max_bottom = (h - top - 40.0).max(x_axis_h.min(h * max_x_axis_frac));
         (x_axis_h + bottom_legend_h).min(max_bottom)
@@ -282,9 +265,7 @@ pub(crate) fn configure_plot_rect_for_y_ticks(
         x_axis_h.min(h * max_x_axis_frac)
     };
 
-    let plot_w = (w - left - right).max(24.0);
-    let plot_h = (h - top - bottom).max(24.0);
-    scene.plot_rect_pt = RectPt::new(left, top, plot_w, plot_h);
+    scene.plot_rect_pt = crate::cartesian::clamp_plot_rect(w, h, left, top, right, bottom);
 }
 
 pub(crate) fn stroke_with_dash(color: Rgba8, width_pt: f64, dash: LineDashStyle) -> StrokePaint {
@@ -711,7 +692,7 @@ pub(crate) fn render_cartesian_chrome_full(
     emit_additional_tick_gridline_segments(&y_add, false, &x_spans, grid_color, style.grid_pt, &mut scene.primitives);
     emit_additional_tick_gridline_segments(&y2_add, false, &x_spans, grid_color, style.grid_pt, &mut scene.primitives);
 
-    let thresh_ctx = ThresholdCtx { plot_rect: r, doc, info_id, style: &style };
+    let thresh_ctx = ThresholdCtx { plot_rect: r, doc, info_id, style: &style, typography };
     emit_thresholds(&mut scene.primitives, &thresh_ctx, x_axis, &graph.spec.x_axis.thresholds, true);
     emit_thresholds(&mut scene.primitives, &thresh_ctx, y_axis, &graph.spec.y_axis.thresholds, false);
     if let (Some(y2), Some(y2_spec)) = (y2_axis, graph.spec.y2_axis.as_ref()) {
@@ -746,6 +727,7 @@ pub(crate) fn render_cartesian_chrome_full(
                 tick_angle_deg: x_axis.tick_angle_deg,
                 tick_direction: x_axis.tick_direction,
                 show_labels: !suppression.suppress_x_tick_labels,
+                canvas_size: (scene.width_pt, scene.height_pt),
             },
             tick_stroke,
             &style,
@@ -775,6 +757,7 @@ pub(crate) fn render_cartesian_chrome_full(
                 tick_length_pt: style.tick_length_pt,
                 tick_font_pt: style.tick_pt,
                 show_labels: !suppression.suppress_y_tick_labels,
+                canvas_size: (scene.width_pt, scene.height_pt),
             },
             tick_stroke,
             &mut scene.primitives,
@@ -797,6 +780,7 @@ pub(crate) fn render_cartesian_chrome_full(
                     tick_length_pt: style.tick_length_pt,
                     tick_font_pt: style.tick_pt,
                     show_labels: true,
+                    canvas_size: (scene.width_pt, scene.height_pt),
                 },
                 tick_stroke,
                 &mut scene.primitives,
@@ -919,9 +903,10 @@ fn emit_cartesian_axis_titles(scene: &mut ChartScene, graph: &GraphSheet, doc: &
         && !y2_spec.title.trim().is_empty()
     {
         let rich = expand_doc_text(&y2_spec.title, doc, ctx.info_id);
+        let y2_x = crate::cartesian::clamp_y2_title_x(r.right(), scene.width_pt, Y2_TITLE_OFFSET_PT, &rich, ctx.style.axis_title_pt, ctx.typography);
         let positioned = PositionedText {
             rich,
-            anchor_pt: PointPt::new(r.right() + Y2_TITLE_OFFSET_PT, r.y + 0.5 * r.height),
+            anchor_pt: PointPt::new(y2_x, r.y + 0.5 * r.height),
             anchor: TextAnchor::Middle,
             font_size_pt: ctx.style.axis_title_pt,
             rotation_deg: 90.0,
@@ -959,6 +944,7 @@ struct ThresholdCtx<'a> {
     doc: &'a ProjectDocument,
     info_id: Option<&'a SheetId>,
     style: &'a crate::ResolvedFigureStyle,
+    typography: &'a ExportTypography,
 }
 
 fn emit_thresholds(primitives: &mut Vec<ScenePrimitive>, ctx: &ThresholdCtx<'_>, axis: &SegmentedAxis, thresholds: &[AxisThreshold], is_x: bool) {
@@ -992,10 +978,10 @@ fn emit_thresholds(primitives: &mut Vec<ScenePrimitive>, ctx: &ThresholdCtx<'_>,
         if let Some(label) = &th.label
             && !label.trim().is_empty()
         {
-            let anchor_pt = if is_x { PointPt::new(pos + 3.0, r.y + 10.0) } else { PointPt::new(r.right() - 4.0, pos - 3.0) };
-            let anchor = if is_x { TextAnchor::Start } else { TextAnchor::End };
+            let rich = expand_doc_text(label, ctx.doc, ctx.info_id);
+            let (anchor_pt, anchor) = crate::cartesian::place_threshold_label(r, pos, is_x, &rich, ctx.style.threshold_label_pt, ctx.typography);
             primitives.push(ScenePrimitive::Text(PositionedText {
-                rich: expand_doc_text(label, ctx.doc, ctx.info_id),
+                rich,
                 anchor_pt,
                 anchor,
                 font_size_pt: ctx.style.threshold_label_pt,
@@ -1181,6 +1167,9 @@ fn emit_x_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
         return (major_pts, if rotated { drop_pt } else { 0.0 });
     }
 
+    let mut max_num_drop = 0.0_f64;
+    let num_rotated = axis.tick_angle_deg.abs() > 15.0;
+    let num_y_off = if num_rotated { 10.0 } else { 13.0 };
     for seg in &axis.segments {
         let label_spec = crate::scales::SegmentTickLabelSpec {
             is_horizontal: true,
@@ -1213,10 +1202,14 @@ fn emit_x_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
                 });
             }
             if axis.show_tick_labels {
-                let anchor = if axis.tick_angle_deg.abs() > 15.0 { TextAnchor::End } else { TextAnchor::Middle };
+                let anchor = if num_rotated { TextAnchor::End } else { TextAnchor::Middle };
+                if num_rotated {
+                    max_num_drop = max_num_drop
+                        .max(crate::cartesian::x_tick_extents_pt(&rich, style.tick_pt, axis.tick_angle_deg, anchor, num_y_off, typography).2);
+                }
                 primitives.push(ScenePrimitive::Text(PositionedText {
                     rich,
-                    anchor_pt: PointPt::new(x_pt, spine_y + 13.0),
+                    anchor_pt: PointPt::new(x_pt, spine_y + num_y_off),
                     anchor,
                     font_size_pt: style.tick_pt,
                     rotation_deg: axis.tick_angle_deg,
@@ -1225,7 +1218,7 @@ fn emit_x_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
             }
         }
     }
-    (major_pts, 0.0)
+    (major_pts, max_num_drop)
 }
 
 struct YTickAxisCtx<'a> {

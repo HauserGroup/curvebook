@@ -480,9 +480,14 @@ pub(crate) fn measure_fit_summary_card_with_typography(entries: &[FitSummaryEntr
 
     for entry in entries {
         let hdr = entry_header_rich(entry);
-        let hdr_w = CARD_SWATCH_SIZE_PT + CARD_SWATCH_GAP_PT + measure_text_pt_with_typography(&hdr, fs, typography, None).width_pt;
+        let hdr_lines = curvebook_text::metrics::split_rich_text_lines(&hdr);
+        let hdr_max_w = hdr_lines
+            .iter()
+            .map(|line| measure_text_pt_with_typography(line, fs, typography, None).width_pt)
+            .fold(0.0_f64, f64::max);
+        let hdr_w = CARD_SWATCH_SIZE_PT + CARD_SWATCH_GAP_PT + hdr_max_w;
         max_line_w = max_line_w.max(hdr_w);
-        total_lines += 1;
+        total_lines += hdr_lines.len().max(1);
 
         if let Some(status) = entry_status_text(entry) {
             let st_rich = RichText::plain(status);
@@ -587,21 +592,46 @@ fn score_candidate(
     }
 }
 
-fn resolve_scaled_font_for_width(
+fn resolve_scaled_font_for_box(
     entries: &[FitSummaryEntry],
     base_pt: f64,
     min_pt: f64,
     max_w: f64,
+    max_h: f64,
     typography: &ExportTypography,
 ) -> (f64, f64, f64) {
     let (w0, h0) = measure_fit_summary_card_with_typography(entries, base_pt, typography);
-    if w0 <= max_w || max_w <= 0.0 {
+    let min_scale = if base_pt > 0.0 { (min_pt / base_pt).clamp_or_lo(0.1, 1.0) } else { 1.0 };
+    let scale_w = if max_w <= 0.0 {
+        min_scale
+    } else if w0 > max_w && w0 > 0.0 {
+        max_w / w0
+    } else {
+        1.0
+    };
+    let scale_h = if max_h <= 0.0 {
+        min_scale
+    } else if h0 > max_h && h0 > 0.0 {
+        max_h / h0
+    } else {
+        1.0
+    };
+    let scale = scale_w.min(scale_h).clamp_or_lo(min_scale, 1.0);
+    if (scale - 1.0).abs() < 1e-9 {
         return (base_pt, w0, h0);
     }
-    let scale = (max_w / w0).clamp_or_lo(min_pt / base_pt, 1.0);
     let scaled_pt = (base_pt * scale).max(min_pt);
     let (w1, h1) = measure_fit_summary_card_with_typography(entries, scaled_pt, typography);
     (scaled_pt, w1, h1)
+}
+
+fn clamp_card_rect_to_canvas(rect: RectPt, canvas_w: f64, canvas_h: f64) -> RectPt {
+    let pad = 2.0_f64;
+    let w = rect.width.min((canvas_w - 2.0 * pad).max(0.0)).max(0.0);
+    let h = rect.height.min((canvas_h - 2.0 * pad).max(0.0)).max(0.0);
+    let x = rect.x.clamp_or_lo(pad, (canvas_w - pad - w).max(pad));
+    let y = rect.y.clamp_or_lo(pad, (canvas_h - pad - h).max(pad));
+    RectPt::new(x, y, w, h)
 }
 
 /// Prototype and evaluate both **adjacent outside-right** and **automatic inside-plot inset**
@@ -644,18 +674,20 @@ pub(crate) fn evaluate_fit_summary_placement_with_typography(
 
     // 1. Evaluate AdjacentRight (outside-right gutter, stacked below auto-legend if present).
     let adj_x = r.right() + right_gutter_offset_pt.max(0.0) + CARD_OUTSIDE_GAP_PT;
-    let avail_right_w = (scene.width_pt - adj_x - CARD_OUTSIDE_RIGHT_BUFFER_PT).max(0.0);
-    let (adj_fs, adj_w, adj_h) = resolve_scaled_font_for_width(entries, base_pt, min_pt, avail_right_w, typography);
     let adj_y = match legend_bottom_y_pt {
         Some(ly) if ly.is_finite() => ly + CARD_LEGEND_STACK_GAP_PT,
         _ => r.y,
     };
+    let avail_right_w = (scene.width_pt - adj_x - CARD_OUTSIDE_RIGHT_BUFFER_PT).max(0.0);
+    let avail_right_h = (scene.height_pt - adj_y - 2.0).max(0.0);
+    let (adj_fs, adj_w, adj_h) = resolve_scaled_font_for_box(entries, base_pt, min_pt, avail_right_w, avail_right_h, typography);
     let adjacent =
         score_candidate(PlacementStrategy::AdjacentRight, None, RectPt::new(adj_x, adj_y, adj_w, adj_h), adj_fs, min_pt, scene, curve_samples_pt);
 
     // 2. Evaluate all 4 AutoInset corners inside `plot_rect_pt`.
     let max_inset_w = (r.width - 2.0 * CARD_INSET_MARGIN_PT).max(0.0);
-    let (inset_fs, inset_w, inset_h) = resolve_scaled_font_for_width(entries, base_pt, min_pt, max_inset_w, typography);
+    let max_inset_h = (r.height - 2.0 * CARD_INSET_MARGIN_PT).max(0.0);
+    let (inset_fs, inset_w, inset_h) = resolve_scaled_font_for_box(entries, base_pt, min_pt, max_inset_w, max_inset_h, typography);
     let inset_candidates = InsetCorner::ALL_ORDERED.map(|corner| {
         let (ix, iy) = match corner {
             InsetCorner::TopLeft => (r.x + CARD_INSET_MARGIN_PT, r.y + CARD_INSET_MARGIN_PT),
@@ -675,14 +707,16 @@ pub(crate) fn evaluate_fit_summary_placement_with_typography(
         }
     }
 
-    let chosen = match spec.placement {
+    let mut chosen = match spec.placement {
         FitSummaryPlacement::AdjacentRight => adjacent,
         FitSummaryPlacement::AutoInset => best_inset,
         FitSummaryPlacement::Explicit(pt) => {
-            let (ew, eh) = measure_fit_summary_card_with_typography(entries, base_pt, typography);
+            let max_canvas_w = (scene.width_pt - 4.0).max(0.0);
+            let max_canvas_h = (scene.height_pt - 4.0).max(0.0);
+            let (efs, ew, eh) = resolve_scaled_font_for_box(entries, base_pt, min_pt, max_canvas_w, max_canvas_h, typography);
             let ex = if pt.x.is_finite() { pt.x } else { adj_x };
             let ey = if pt.y.is_finite() { pt.y } else { adj_y };
-            score_candidate(PlacementStrategy::Explicit, None, RectPt::new(ex, ey, ew, eh), base_pt, min_pt, scene, curve_samples_pt)
+            score_candidate(PlacementStrategy::Explicit, None, RectPt::new(ex, ey, ew, eh), efs, min_pt, scene, curve_samples_pt)
         }
         FitSummaryPlacement::AdjacentPreferred => {
             if adjacent.readable {
@@ -699,6 +733,7 @@ pub(crate) fn evaluate_fit_summary_placement_with_typography(
             }
         }
     };
+    chosen.bounds_pt = clamp_card_rect_to_canvas(chosen.bounds_pt, scene.width_pt, scene.height_pt);
 
     Some(PlacementEvaluation { adjacent, inset_candidates, best_inset, chosen })
 }
@@ -720,6 +755,7 @@ pub fn render_fit_summary_card(scene: &mut ChartScene, entries: &[FitSummaryEntr
         });
     }
 
+    scene.primitives.push(ScenePrimitive::PushClip { rect: bounds_pt });
     let mut cursor_y = bounds_pt.y + CARD_PAD_Y_PT;
     let text_x = bounds_pt.x + CARD_PAD_X_PT;
     let body_color = Rgba8::rgb(30, 34, 42);
@@ -729,7 +765,10 @@ pub fn render_fit_summary_card(scene: &mut ChartScene, entries: &[FitSummaryEntr
         if entry_idx > 0 {
             cursor_y += CARD_ENTRY_GAP_PT;
         }
-        // Series color swatch + bold header.
+        if cursor_y >= bounds_pt.bottom() {
+            break;
+        }
+        // Series color swatch + bold header (supports multiline labels).
         let swatch_y = cursor_y + 0.5 * (line_h - CARD_SWATCH_SIZE_PT);
         scene.primitives.push(ScenePrimitive::Path {
             path: Path2D::rect(RectPt::new(text_x, swatch_y, CARD_SWATCH_SIZE_PT, CARD_SWATCH_SIZE_PT)),
@@ -737,30 +776,40 @@ pub fn render_fit_summary_card(scene: &mut ChartScene, entries: &[FitSummaryEntr
             stroke: None,
             clip: None,
         });
-        let baseline_y = cursor_y + fs * 0.88;
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: entry_header_rich(entry),
-            anchor_pt: PointPt::new(text_x + CARD_SWATCH_SIZE_PT + CARD_SWATCH_GAP_PT, baseline_y),
-            anchor: TextAnchor::Start,
-            font_size_pt: fs,
-            rotation_deg: 0.0,
-            color: Rgba8::BLACK,
-        }));
-        cursor_y += line_h;
-
-        if let Some(status) = entry_status_text(entry) {
+        let hdr_lines = curvebook_text::metrics::split_rich_text_lines(&entry_header_rich(entry));
+        for line in hdr_lines {
+            if cursor_y >= bounds_pt.bottom() {
+                break;
+            }
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
-                rich: RichText::plain(status),
-                anchor_pt: PointPt::new(text_x, cursor_y + fs * 0.88),
+                rich: line,
+                anchor_pt: PointPt::new(text_x + CARD_SWATCH_SIZE_PT + CARD_SWATCH_GAP_PT, cursor_y + fs * 0.88),
                 anchor: TextAnchor::Start,
                 font_size_pt: fs,
                 rotation_deg: 0.0,
-                color: warn_color,
+                color: Rgba8::BLACK,
             }));
             cursor_y += line_h;
         }
 
+        if let Some(status) = entry_status_text(entry) {
+            if cursor_y < bounds_pt.bottom() {
+                scene.primitives.push(ScenePrimitive::Text(PositionedText {
+                    rich: RichText::plain(status),
+                    anchor_pt: PointPt::new(text_x, cursor_y + fs * 0.88),
+                    anchor: TextAnchor::Start,
+                    font_size_pt: fs,
+                    rotation_deg: 0.0,
+                    color: warn_color,
+                }));
+            }
+            cursor_y += line_h;
+        }
+
         for m in &entry.metrics {
+            if cursor_y >= bounds_pt.bottom() {
+                break;
+            }
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
                 rich: RichText::plain(format!("{} = {}", m.label, m.formatted_value)),
                 anchor_pt: PointPt::new(text_x, cursor_y + fs * 0.88),
@@ -772,4 +821,5 @@ pub fn render_fit_summary_card(scene: &mut ChartScene, entries: &[FitSummaryEntr
             cursor_y += line_h;
         }
     }
+    scene.primitives.push(ScenePrimitive::PopClip);
 }

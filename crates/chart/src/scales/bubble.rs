@@ -3,6 +3,7 @@
 //! Both bubble scatter marks and the bubble size guide call [`BubbleSizeScale::map`] so areas on
 //! the plot and areas in the guide are governed by one mapping function.
 
+use curvebook_math::SafeClamp;
 use curvebook_palette::{MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
 use curvebook_text::RichText;
 
@@ -188,24 +189,7 @@ impl BubbleSizeScale {
     }
 }
 
-/// Reserve width in points for the bubble size guide in the right gutter.
-#[must_use]
-pub fn bubble_size_guide_width_pt(scale: &BubbleSizeScale, title: &str) -> f64 {
-    let max_d = scale.max_radius_pt * 2.0;
-    let title_est = (title.chars().count() as f64) * 4.8;
-    (max_d + 48.0).max(title_est + 12.0).max(66.0)
-}
-
-struct GuideRow {
-    mark: BubbleMarkKind,
-    label: String,
-}
-
-/// Draw the bubble size guide using the exact same [`BubbleSizeScale::map`] function as plot marks (`F5.1`).
-pub fn draw_bubble_size_guide(scene: &mut ChartScene, scale: &BubbleSizeScale, title: &str, rect: RectPt, style: &ResolvedFigureStyle) {
-    let label_pt = style.dense_pt.max(6.0);
-    let title_pt = style.legend_pt.max(6.0);
-
+fn build_guide_rows(scale: &BubbleSizeScale) -> Vec<GuideRow> {
     let mut rows: Vec<GuideRow> = Vec::new();
     if scale.max_abs > 0.0 {
         let sign_both = scale.has_positive && scale.has_negative;
@@ -241,30 +225,93 @@ pub fn draw_bubble_size_guide(scene: &mut ChartScene, scale: &BubbleSizeScale, t
     if scale.missing_count > 0 {
         rows.push(GuideRow { mark: scale.map(None), label: String::from("No size") });
     }
+    rows
+}
 
+/// Reserve width in points for the bubble size guide in the right gutter.
+#[must_use]
+pub fn bubble_size_guide_width_pt(scale: &BubbleSizeScale, title: &str) -> f64 {
+    let typography = curvebook_text::ExportTypography::bundled_only();
+    let heading = if title.trim().is_empty() { "Size" } else { title.trim() };
+    let title_w = curvebook_text::measure_text_pt_with_typography(&RichText::plain(heading), 8.5, typography, None).width_pt;
+    let rows = build_guide_rows(scale);
+    let max_mark_r = rows.iter().map(|row| row.mark.radius_pt()).fold(scale.max_radius_pt.max(2.0), f64::max);
+    let max_label_w = rows
+        .iter()
+        .map(|row| curvebook_text::measure_text_pt_with_typography(&RichText::plain(&row.label), 7.5, typography, None).width_pt)
+        .fold(0.0_f64, f64::max);
+    let row_w = 1.0 + max_mark_r * 2.0 + 5.0 + max_label_w + 4.0;
+    row_w.max(title_w + 8.0).max(66.0)
+}
+
+struct GuideRow {
+    mark: BubbleMarkKind,
+    label: String,
+}
+
+/// Draw the bubble size guide using the exact same [`BubbleSizeScale::map`] function as plot marks (`F5.1`).
+pub fn draw_bubble_size_guide(scene: &mut ChartScene, scale: &BubbleSizeScale, title: &str, rect: RectPt, style: &ResolvedFigureStyle) {
+    let rows = build_guide_rows(scale);
     if rows.is_empty() {
         return;
     }
 
-    let mut y = rect.y + title_pt;
-    let heading = if title.trim().is_empty() { "Size" } else { title.trim() };
+    let gx = rect.x.clamp_or_lo(0.0, scene.width_pt.max(0.0));
+    let gy = rect.y.clamp_or_lo(0.0, scene.height_pt.max(0.0));
+    let gw = rect.width.min((scene.width_pt - gx).max(0.0)).max(0.0);
+    let gh = rect.height.min((scene.height_pt - gy).max(0.0)).max(0.0);
+    if gw < 12.0 || gh < 12.0 {
+        return;
+    }
+    let guide_rect = RectPt::new(gx, gy, gw, gh);
+    let typography = curvebook_text::ExportTypography::bundled_only();
+
+    let mut label_pt = style.dense_pt.max(6.0);
+    let mut title_pt = style.legend_pt.max(6.0);
+    let mut heading_gap = 6.0_f64;
+    let mut row_gap = 3.0_f64;
+
+    let calc_total_h = |tp: f64, lp: f64, hg: f64, rg: f64| -> f64 {
+        let rows_h: f64 = rows.iter().map(|row| (row.mark.radius_pt() * 2.0).max(lp + 2.0)).sum();
+        tp + hg + rows_h + (rows.len().saturating_sub(1) as f64) * rg
+    };
+    if calc_total_h(title_pt, label_pt, heading_gap, row_gap) > gh {
+        heading_gap = 2.5;
+        row_gap = 1.0;
+        let need_h = calc_total_h(title_pt, label_pt, heading_gap, row_gap);
+        if need_h > gh && need_h > 0.0 {
+            let scale_f = (gh / need_h).clamp_or_lo(0.70, 1.0);
+            title_pt = (title_pt * scale_f).max(5.5);
+            label_pt = (label_pt * scale_f).max(5.5);
+        }
+    }
+
+    scene.primitives.push(ScenePrimitive::PushClip { rect: guide_rect });
+
+    let mut y = gy + title_pt;
+    let heading_raw = if title.trim().is_empty() { "Size" } else { title.trim() };
+    let heading = super::truncate_plain_to_width_pt(heading_raw, (gw - 2.0).max(8.0), title_pt, typography);
     scene.primitives.push(ScenePrimitive::Text(PositionedText {
         rich: RichText::plain(heading),
-        anchor_pt: PointPt::new(rect.x, y),
+        anchor_pt: PointPt::new(gx, y),
         anchor: TextAnchor::Start,
         font_size_pt: title_pt,
         rotation_deg: 0.0,
         color: Rgba8::BLACK,
     }));
-    y += 6.0;
+    y += heading_gap;
 
     let max_mark_r = rows.iter().map(|row| row.mark.radius_pt()).fold(2.0_f64, f64::max);
-    let cx = rect.x + max_mark_r + 1.0;
+    let cx = gx + max_mark_r + 1.0;
     let label_x = cx + max_mark_r + 5.0;
+    let avail_label_w = (guide_rect.right() - label_x - 1.0).max(8.0);
 
     for row in rows {
         let r_pt = row.mark.radius_pt();
         let row_h = (r_pt * 2.0).max(label_pt + 2.0);
+        if y + row_h > guide_rect.bottom() + 0.5 {
+            break;
+        }
         let cy = y + row_h * 0.5;
         let center = PointPt::new(cx, cy);
 
@@ -302,17 +349,22 @@ pub fn draw_bubble_size_guide(scene: &mut ChartScene, scale: &BubbleSizeScale, t
                 stroke_width_pt: 1.0,
             },
         };
-        emit_marker(&mut scene.primitives, center, &marker, None);
+        emit_marker(&mut scene.primitives, center, &marker, Some(guide_rect));
 
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: RichText::plain(row.label),
-            anchor_pt: PointPt::new(label_x, cy + label_pt * 0.35),
-            anchor: TextAnchor::Start,
-            font_size_pt: label_pt,
-            rotation_deg: 0.0,
-            color: Rgba8::rgb(40, 44, 52),
-        }));
+        if label_x < guide_rect.right() - 2.0 {
+            let fitted = super::truncate_plain_to_width_pt(&row.label, avail_label_w, label_pt, typography);
+            scene.primitives.push(ScenePrimitive::Text(PositionedText {
+                rich: RichText::plain(fitted),
+                anchor_pt: PointPt::new(label_x, cy + label_pt * 0.35),
+                anchor: TextAnchor::Start,
+                font_size_pt: label_pt,
+                rotation_deg: 0.0,
+                color: Rgba8::rgb(40, 44, 52),
+            }));
+        }
 
-        y += row_h + 3.0;
+        y += row_h + row_gap;
     }
+
+    scene.primitives.push(ScenePrimitive::PopClip);
 }

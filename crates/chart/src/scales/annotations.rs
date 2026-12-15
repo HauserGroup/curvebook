@@ -229,38 +229,7 @@ struct BottomLegendPlan {
 }
 
 fn wrap_rich_plain_lines(text: &str, max_w: f64, font_size: f64, typography: &ExportTypography) -> Vec<String> {
-    let rich = curvebook_text::RichText::plain(text);
-    if measure_text_pt_with_typography(&rich, font_size, typography, None).width_pt <= max_w {
-        return vec![text.to_owned()];
-    }
-    let words: Vec<&str> = text.split_whitespace().collect();
-    if words.len() <= 1 {
-        return vec![text.to_owned()];
-    }
-    let mut lines = Vec::new();
-    let mut cur = String::new();
-    for w in words {
-        if cur.is_empty() {
-            cur.push_str(w);
-            continue;
-        }
-        if lines.len() >= 2 {
-            cur.push(' ');
-            cur.push_str(w);
-            continue;
-        }
-        let cand = format!("{cur} {w}");
-        if measure_text_pt_with_typography(&curvebook_text::RichText::plain(&cand), font_size, typography, None).width_pt <= max_w {
-            cur = cand;
-        } else {
-            lines.push(cur);
-            cur = String::from(w);
-        }
-    }
-    if !cur.is_empty() {
-        lines.push(cur);
-    }
-    lines
+    super::wrap_plain_lines_bounded(text, max_w, 3, font_size, typography)
 }
 
 fn plan_bottom_legend_layout(labels: &[String], canvas_w_pt: f64, avail_h_pt: f64, typography: &ExportTypography) -> BottomLegendPlan {
@@ -371,6 +340,14 @@ struct RightGutterFit {
     box_w: f64,
 }
 
+const RIGHT_GUTTER_MAX_FRAC: f64 = 0.45;
+const RIGHT_GUTTER_Y2_MAX_FRAC: f64 = 0.48;
+
+fn legend_entry_height_pt(rich: &RichText, base_row_h: f64, font_size: f64) -> f64 {
+    let lines = split_rich_text_lines(rich).len().max(1);
+    base_row_h + ((lines - 1) as f64) * (font_size * 1.22)
+}
+
 fn fit_right_gutter_legend(
     rich_labels: &[RichText],
     max_text_w: f64,
@@ -380,7 +357,7 @@ fn fit_right_gutter_legend(
     typography: &ExportTypography,
 ) -> Option<RightGutterFit> {
     let full_w = legend_box_width_for_text(max_text_w);
-    let full_h = LEGEND_PAD_PT * 2.0 + (rich_labels.len() as f64) * LEGEND_ROW_H_PT;
+    let full_h = LEGEND_PAD_PT * 2.0 + rich_labels.iter().map(|r| legend_entry_height_pt(r, LEGEND_ROW_H_PT, LEGEND_FONT_SIZE_PT)).sum::<f64>();
     if full_w <= max_outside_box_w + full_w_slack && full_h <= max_outside_h {
         return Some(RightGutterFit { font_size: LEGEND_FONT_SIZE_PT, row_h: LEGEND_ROW_H_PT, box_w: full_w });
     }
@@ -393,7 +370,7 @@ fn fit_right_gutter_legend(
         let scaled_text_w =
             rich_labels.iter().map(|rich| measure_text_pt_with_typography(rich, font_size, typography, None).width_pt).fold(12.0_f64, f64::max);
         let scaled_w = legend_box_width_for_text(scaled_text_w);
-        let scaled_h = LEGEND_PAD_PT * 2.0 + (rich_labels.len() as f64) * row_h;
+        let scaled_h = LEGEND_PAD_PT * 2.0 + rich_labels.iter().map(|r| legend_entry_height_pt(r, row_h, font_size)).sum::<f64>();
         if scaled_w <= max_outside_box_w + 0.5 && scaled_h <= max_outside_h {
             return Some(RightGutterFit { font_size, row_h, box_w: scaled_w });
         }
@@ -431,7 +408,7 @@ pub(crate) fn auto_legend_reserve<'a>(
     for rich in &rich_labels {
         max_text_w = max_text_w.max(measure_text_pt_with_typography(rich, LEGEND_FONT_SIZE_PT, typography, None).width_pt);
     }
-    let max_right = if has_y2 { canvas_w_pt * 0.48 } else { canvas_w_pt * 0.45 };
+    let max_right = if has_y2 { canvas_w_pt * RIGHT_GUTTER_Y2_MAX_FRAC } else { canvas_w_pt * RIGHT_GUTTER_MAX_FRAC };
     let y2_w = if has_y2 { 48.0 } else { 0.0 };
     let max_outside_box_w = max_right - y2_w - (LEGEND_OUTSIDE_GAP_PT + LEGEND_OUTSIDE_RIGHT_BUFFER_PT);
     let max_outside_h = (canvas_h_pt - 64.0).max(40.0);
@@ -471,7 +448,7 @@ pub(crate) fn right_gutter_for_guides(
     } else {
         18.0
     };
-    let max_right = if extra_right_pt > 0.0 || legend_box_width_pt.is_some() { canvas_width_pt * 0.44 } else { canvas_width_pt * 0.34 };
+    let max_right = if has_colorbar || extra_right_pt > 0.0 || legend_box_width_pt.is_some() { canvas_width_pt * RIGHT_GUTTER_MAX_FRAC } else { canvas_width_pt * 0.34 };
     (base + extra_right_pt.max(0.0)).min(max_right)
 }
 
@@ -487,10 +464,10 @@ pub(crate) fn draw_colorbar(
     bar_rect: RectPt,
     style: &crate::ResolvedFigureStyle,
 ) {
+    let typography = ExportTypography::bundled_only();
     let step_h = bar_rect.height / (COLORBAR_STEPS as f64);
     for i in 0..COLORBAR_STEPS {
-        let t = 1.0 - ((i as f64) + 0.5) / (COLORBAR_STEPS as f64);
-        let color = ramp.sample(t);
+        let color = ramp.sample(1.0 - ((i as f64) + 0.5) / (COLORBAR_STEPS as f64));
         let y = bar_rect.y + (i as f64) * step_h;
         scene.primitives.push(ScenePrimitive::Path {
             path: Path2D::rect(RectPt::new(bar_rect.x, y, bar_rect.width, step_h + 0.5)),
@@ -508,26 +485,41 @@ pub(crate) fn draw_colorbar(
     });
 
     if !title.trim().is_empty() {
+        let title_rich = if title.contains('<') { parse_markup(title) } else { RichText::plain(title) };
+        let tm = measure_text_pt_with_typography(&title_rich, style.colorbar_title_pt, typography, None);
+        let half_w = tm.width_pt * 0.5;
+        let tx = (bar_rect.x + bar_rect.width * 0.5).clamp_or_lo(half_w + 2.0, (scene.width_pt - half_w - 2.0).max(half_w + 2.0));
+        let min_ty = tm.ascent_pt.max(style.colorbar_title_pt * 0.85) + 1.0;
+        let ty = (bar_rect.y - 5.0).max(min_ty).min((scene.height_pt - 2.0).max(min_ty));
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: if title.contains('<') { parse_markup(title) } else { RichText::plain(title) },
-            anchor_pt: PointPt::new(bar_rect.x + bar_rect.width * 0.5, (bar_rect.y - 5.0).max(10.0)),
-            anchor: TextAnchor::Middle,
-            font_size_pt: style.colorbar_title_pt,
-            rotation_deg: 0.0,
-            color: Rgba8::BLACK,
+            rich: title_rich, anchor_pt: PointPt::new(tx, ty), anchor: TextAnchor::Middle, font_size_pt: style.colorbar_title_pt, rotation_deg: 0.0, color: Rgba8::BLACK,
         }));
     }
 
     let (lo, hi) = sanitize_linear_range(min_v, max_v, (0.0, 1.0));
-    let mid = lo * 0.5 + hi * 0.5;
     let policy = LocaleNumberPolicy::default();
-    for (v, y) in [(hi, bar_rect.y + 4.0), (mid, bar_rect.y + bar_rect.height * 0.5 + 3.0), (lo, bar_rect.bottom())] {
-        let lbl = if v.is_finite() { format_tick_markup(v, AxisScale::Linear, TickLabelFormat::Decimal, &policy) } else { String::new() };
+    let tick_x = bar_rect.right() + 4.0;
+    let avail_tick_w = (scene.width_pt - tick_x - 2.0).max(8.0);
+    let fmt = |v: f64| if v.is_finite() { format_tick_markup(v, AxisScale::Linear, TickLabelFormat::Decimal, &policy) } else { String::new() };
+    let ticks_raw = [(fmt(hi), bar_rect.y + 4.0), (fmt(lo * 0.5 + hi * 0.5), bar_rect.y + bar_rect.height * 0.5 + 3.0), (fmt(lo), bar_rect.bottom())];
+    let max_tick_w = ticks_raw
+        .iter()
+        .map(|(lbl, _)| measure_text_pt_with_typography(&RichText::plain(lbl), style.colorbar_tick_pt, typography, None).width_pt)
+        .fold(0.0_f64, f64::max);
+    let tick_fs = if max_tick_w > avail_tick_w && max_tick_w > 0.0 {
+        (style.colorbar_tick_pt * (avail_tick_w / max_tick_w)).clamp_or_lo(5.5, style.colorbar_tick_pt)
+    } else {
+        style.colorbar_tick_pt
+    };
+    let min_y = tick_fs + 1.0;
+    let max_y = (scene.height_pt - 2.0).max(min_y);
+    for (lbl, y) in ticks_raw {
+        let fitted = super::truncate_plain_to_width_pt(&lbl, avail_tick_w, tick_fs, typography);
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: RichText::plain(lbl),
-            anchor_pt: PointPt::new(bar_rect.right() + 4.0, y),
+            rich: RichText::plain(fitted),
+            anchor_pt: PointPt::new(tick_x.min((scene.width_pt - 2.0).max(0.0)), y.clamp_or_lo(min_y, max_y)),
             anchor: TextAnchor::Start,
-            font_size_pt: style.colorbar_tick_pt,
+            font_size_pt: tick_fs,
             rotation_deg: 0.0,
             color: Rgba8::BLACK,
         }));
@@ -610,13 +602,16 @@ pub(crate) fn render_legend_with_placement(
 
     if use_bottom_multi {
         let below_off = if placement.below_axis_offset_pt > 0.0 { placement.below_axis_offset_pt } else { 34.0 };
-        let by = (scene.plot_rect_pt.bottom() + below_off).min((scene.height_pt - 24.0).max(scene.plot_rect_pt.bottom() + 4.0));
-        let avail_h = (scene.height_pt - by - 4.0).max(20.0);
+        let by0 = (scene.plot_rect_pt.bottom() + below_off).min((scene.height_pt - 24.0).max(scene.plot_rect_pt.bottom() + 4.0));
+        let avail_h = (scene.height_pt - by0 - 4.0).max(20.0);
         let plain_labels: Vec<String> = active_entries.iter().map(|(_, _, rich)| rich.plain_text()).collect();
         let plan = plan_bottom_legend_layout(&plain_labels, scene.width_pt, avail_h, typography);
-        let bx = ((scene.width_pt - plan.box_w) * 0.5).max(4.0);
-        let by = (scene.height_pt - plan.box_h - 4.0).max(scene.plot_rect_pt.bottom() + below_off);
-        let box_rect = RectPt::new(bx, by, plan.box_w, plan.box_h);
+        let clamped_w = plan.box_w.min((scene.width_pt - 4.0).max(0.0));
+        let clamped_h = plan.box_h.min((scene.height_pt - 4.0).max(0.0));
+        let bx = ((scene.width_pt - clamped_w) * 0.5).clamp_or_lo(2.0, (scene.width_pt - clamped_w - 2.0).max(2.0));
+        let by_pref = (scene.height_pt - clamped_h - 4.0).max(scene.plot_rect_pt.bottom() + below_off);
+        let by = by_pref.clamp_or_lo(2.0, (scene.height_pt - clamped_h - 2.0).max(2.0));
+        let box_rect = RectPt::new(bx, by, clamped_w, clamped_h);
 
         if legend.bordered {
             scene.primitives.push(ScenePrimitive::Path {
@@ -626,10 +621,14 @@ pub(crate) fn render_legend_with_placement(
                 clip: None,
             });
         }
+        scene.primitives.push(ScenePrimitive::PushClip { rect: box_rect });
         let bpad = 5.0;
         let col_gap = 8.0;
         let mut cur_y = by + bpad;
         for (row_idx, &row_ht) in plan.row_heights.iter().enumerate() {
+            if cur_y >= box_rect.bottom() {
+                break;
+            }
             for col_idx in 0..plan.cols {
                 let idx = row_idx * plan.cols + col_idx;
                 let Some((entry, _, _)) = active_entries.get(idx) else { continue };
@@ -651,6 +650,7 @@ pub(crate) fn render_legend_with_placement(
             }
             cur_y += row_ht;
         }
+        scene.primitives.push(ScenePrimitive::PopClip);
         if plan.font_size < LEGEND_FONT_SIZE_PT - 0.1 {
             scene
                 .warnings
@@ -676,19 +676,25 @@ pub(crate) fn render_legend_with_placement(
         return Some(box_rect);
     }
 
-    let box_h = pad * 2.0 + (active_entries.len() as f64) * row_h;
-    let (bx, by) = match legend.position_pt {
+    let entry_heights: Vec<f64> = active_entries.iter().map(|(_, _, rich)| legend_entry_height_pt(rich, row_h, font_size)).collect();
+    let natural_h = pad * 2.0 + entry_heights.iter().sum::<f64>();
+    let clamped_w = box_w.min((scene.width_pt - 4.0).max(0.0));
+    let clamped_h = natural_h.min((scene.height_pt - 4.0).max(0.0));
+    let (raw_bx, raw_by) = match legend.position_pt {
         Some((px, py)) if px.is_finite() && py.is_finite() => (px, py),
         Some((px, py)) => {
             scene.warnings.push(ChartWarning::new(
                 "non_finite_legend_position",
                 format!("ignored non-finite legend position ({px}, {py}); placed automatically"),
             ));
-            auto_legend_origin(scene, box_w, placement)
+            auto_legend_origin(scene, clamped_w, placement)
         }
-        None => auto_legend_origin(scene, box_w, placement),
+        None => auto_legend_origin(scene, clamped_w, placement),
     };
-    let box_rect = RectPt::new(bx, by, box_w, box_h);
+    let bx = raw_bx.clamp_or_lo(2.0, (scene.width_pt - clamped_w - 2.0).max(2.0));
+    let by = raw_by.clamp_or_lo(2.0, (scene.height_pt - clamped_h - 2.0).max(2.0));
+    let box_rect = RectPt::new(bx, by, clamped_w, clamped_h);
+    let needs_clip = clamped_w + 0.5 < box_w || clamped_h + 0.5 < natural_h;
 
     if legend.bordered {
         scene.primitives.push(ScenePrimitive::Path {
@@ -698,9 +704,16 @@ pub(crate) fn render_legend_with_placement(
             clip: None,
         });
     }
+    if needs_clip {
+        scene.primitives.push(ScenePrimitive::PushClip { rect: box_rect });
+    }
 
-    for (idx, (entry, _, rich)) in active_entries.into_iter().enumerate() {
-        let row_cy = by + pad + ((idx as f64) + 0.5) * row_h;
+    let mut cur_y = by + pad;
+    for ((entry, _, rich), entry_h) in active_entries.into_iter().zip(entry_heights) {
+        if cur_y >= box_rect.bottom() {
+            break;
+        }
+        let row_cy = cur_y + row_h * 0.5;
         let sx0 = bx + pad;
         emit_legend_swatch(entry, sx0, row_cy, swatch_w, placement.marker_sizing, scene);
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
@@ -711,6 +724,10 @@ pub(crate) fn render_legend_with_placement(
             rotation_deg: 0.0,
             color: Rgba8::BLACK,
         }));
+        cur_y += entry_h;
+    }
+    if needs_clip {
+        scene.primitives.push(ScenePrimitive::PopClip);
     }
     if font_size < LEGEND_FONT_SIZE_PT - 0.1 {
         scene.warnings.push(ChartWarning::new("legend_text_shrunk", format!("legend text scaled to {font_size:.1} pt to fit right gutter")));
@@ -822,7 +839,7 @@ fn render_one_annotation(
 ) -> Result<(), ChartError> {
     match ann {
         GraphAnnotation::TextBox { bounds_pt, markdown, bordered } => {
-            render_textbox_annotation(RectPt::from(*bounds_pt), markdown, *bordered, doc, info_id, style, scene);
+            render_textbox_annotation((RectPt::from(*bounds_pt), markdown, *bordered), doc, info_id, style, scene, typography);
         }
         GraphAnnotation::LineOrArrow { start_pt, end_pt, arrowhead, dash, color, width_pt } => {
             render_line_or_arrow_annotation(
@@ -915,19 +932,27 @@ pub(crate) fn parse_multiline_markup(body: &str) -> Vec<RichText> {
 }
 
 fn render_textbox_annotation(
-    rect: RectPt,
-    markdown: &str,
-    bordered: bool,
+    (raw_rect, markdown, bordered): (RectPt, &str, bool),
     doc: &ProjectDocument,
     info_id: Option<&SheetId>,
     style: &crate::ResolvedFigureStyle,
     scene: &mut ChartScene,
+    typography: &ExportTypography,
 ) {
-    if !rect_is_finite_nonneg(rect) {
+    if !rect_is_finite_nonneg(raw_rect) {
         scene.warnings.push(ChartWarning::new("non_finite_annotation", "skipped TextBox annotation with non-finite bounds"));
         return;
     }
-    let has_box = rect.width > 0.0 && rect.height > 0.0;
+    let has_box = raw_rect.width > 0.0 && raw_rect.height > 0.0;
+    let rect = if has_box {
+        let cw = raw_rect.width.min(scene.width_pt.max(0.0));
+        let ch = raw_rect.height.min(scene.height_pt.max(0.0));
+        let cx = raw_rect.x.clamp_or_lo(0.0, (scene.width_pt - cw).max(0.0));
+        let cy = raw_rect.y.clamp_or_lo(0.0, (scene.height_pt - ch).max(0.0));
+        RectPt::new(cx, cy, cw, ch)
+    } else {
+        RectPt::new(raw_rect.x.clamp_or_lo(2.0, (scene.width_pt - 2.0).max(2.0)), raw_rect.y.clamp_or_lo(2.0, (scene.height_pt - 2.0).max(2.0)), 0.0, 0.0)
+    };
     if bordered && has_box {
         scene.primitives.push(ScenePrimitive::Path {
             path: Path2D::rect(rect),
@@ -945,12 +970,25 @@ fn render_textbox_annotation(
         TextBoxAlign::Center => (rect.x + rect.width * 0.5, TextAnchor::Middle),
         TextBoxAlign::Right => (rect.x + (rect.width - 4.0).max(0.0), TextAnchor::End),
     };
+    let max_inner_w = (rect.width - 8.0).max(12.0);
+    let max_lines = if has_box { ((rect.height - 4.0).max(line_h) / line_h).ceil() as usize } else { usize::MAX };
+    let mut display_lines: Vec<RichText> = Vec::new();
+    for rich in parse_multiline_markup(body) {
+        if has_box && measure_text_pt_with_typography(&rich, font_size, typography, None).width_pt > max_inner_w {
+            let rem = max_lines.saturating_sub(display_lines.len()).max(1);
+            for wrapped in super::wrap_plain_lines_bounded(&rich.plain_text(), max_inner_w, rem, font_size, typography) {
+                display_lines.push(RichText::plain(wrapped));
+            }
+        } else {
+            display_lines.push(rich);
+        }
+    }
     if has_box {
         scene.primitives.push(ScenePrimitive::PushClip { rect });
     }
-    for (idx, rich) in parse_multiline_markup(body).into_iter().enumerate() {
+    for (idx, rich) in display_lines.into_iter().enumerate() {
         let y_pt = rect.y + 4.0 + font_size + (idx as f64) * line_h;
-        if has_box && y_pt > rect.bottom() + line_h {
+        if has_box && y_pt > rect.bottom() {
             break;
         }
         scene.primitives.push(ScenePrimitive::Text(PositionedText {

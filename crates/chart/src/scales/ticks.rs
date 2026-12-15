@@ -386,6 +386,7 @@ pub(crate) struct AdditionalXTickLayout {
     pub tick_angle_deg: f64,
     pub tick_direction: TickDirection,
     pub show_labels: bool,
+    pub canvas_size: (f64, f64),
 }
 
 pub(crate) fn emit_additional_x_tick_primitives(
@@ -395,9 +396,8 @@ pub(crate) fn emit_additional_x_tick_primitives(
     style: &crate::ResolvedFigureStyle,
     primitives: &mut Vec<ScenePrimitive>,
 ) {
-    let AdditionalXTickLayout { spine_y, tick_angle_deg, tick_direction, show_labels } = layout;
+    let AdditionalXTickLayout { spine_y, tick_angle_deg, tick_direction, show_labels, canvas_size } = layout;
     let rot = if tick_angle_deg.is_finite() { tick_angle_deg } else { 0.0 };
-    let anchor = if rot.abs() > 10.0 { TextAnchor::End } else { TextAnchor::Middle };
     let span = tick_span_offsets(tick_direction, style.tick_length_pt, 1.0);
     for tick in ticks {
         if let Some((o0, o1)) = span {
@@ -409,9 +409,10 @@ pub(crate) fn emit_additional_x_tick_primitives(
             });
         }
         if show_labels && let Some(rich) = &tick.label {
+            let (anchor_pt, anchor) = super::clamp_additional_x_tick_pos(tick.coord_pt, spine_y, rot, style.tick_length_pt, style.tick_pt, canvas_size);
             primitives.push(ScenePrimitive::Text(PositionedText {
                 rich: rich.clone(),
-                anchor_pt: PointPt::new(tick.coord_pt, spine_y + 13.0),
+                anchor_pt,
                 anchor,
                 font_size_pt: style.tick_pt,
                 rotation_deg: rot,
@@ -431,6 +432,7 @@ pub(crate) struct AdditionalYTickLayout {
     pub tick_length_pt: f64,
     pub tick_font_pt: f64,
     pub show_labels: bool,
+    pub canvas_size: (f64, f64),
 }
 
 pub(crate) fn emit_additional_y_tick_primitives(
@@ -452,16 +454,12 @@ pub(crate) fn emit_additional_y_tick_primitives(
                 clip: None,
             });
         }
-        if layout.show_labels
-            && let Some(rich) = &tick.label
-        {
+        if layout.show_labels && let Some(rich) = &tick.label {
+            let anchor_pt = super::clamp_additional_y_tick_pos(
+                layout.spine_x, tick.coord_pt, layout.is_left, layout.label_offset_pt, layout.tick_font_pt, layout.canvas_size,
+            );
             primitives.push(ScenePrimitive::Text(PositionedText {
-                rich: rich.clone(),
-                anchor_pt: PointPt::new(layout.spine_x + dir * layout.label_offset_pt, tick.coord_pt + 3.0),
-                anchor,
-                font_size_pt: layout.tick_font_pt,
-                rotation_deg: rot,
-                color: Rgba8::BLACK,
+                rich: rich.clone(), anchor_pt, anchor, font_size_pt: layout.tick_font_pt, rotation_deg: rot, color: Rgba8::BLACK,
             }));
         }
     }

@@ -88,11 +88,16 @@ pub(crate) fn place_repelled_labels(
     let mut boxes: Vec<RectPt> = vec![RectPt::new(0.0, 0.0, 0.0, 0.0); k];
     let mut placed_indices: Vec<usize> = Vec::with_capacity(active_len);
 
+    let margin_x = 2.0_f64.min(plot_rect.width * 0.25).max(0.0);
+    let margin_y = 2.0_f64.min(plot_rect.height * 0.25).max(0.0);
+    let max_box_w = (plot_rect.width - 2.0 * margin_x).max(0.0);
+    let max_box_h = (plot_rect.height - 2.0 * margin_y).max(0.0);
+
     // 0. Place any labels beyond `MAX_REPELLED_LABELS` in O(1) at their default NE anchor box.
     for &idx in overflow_order {
         let Some(inp) = inputs.get(idx) else { continue };
-        let w = inp.width_pt.clamp_or_lo(6.0, (plot_rect.width - 4.0).max(6.0));
-        let h = inp.height_pt.clamp_or_lo(6.0, (plot_rect.height - 4.0).max(6.0));
+        let w = inp.width_pt.clamp_or_lo(6.0_f64.min(max_box_w), max_box_w);
+        let h = inp.height_pt.clamp_or_lo(6.0_f64.min(max_box_h), max_box_h);
         if let Some(slot) = boxes.get_mut(idx) {
             *slot = clamp_rect_inside(RectPt::new(inp.anchor_pt.x + off, inp.anchor_pt.y - off - h, w, h), plot_rect);
         }
@@ -101,8 +106,8 @@ pub(crate) fn place_repelled_labels(
     // 1. Greedy 8-direction initial quadrant placement in descending priority order.
     for &idx in active_order {
         let Some(inp) = inputs.get(idx) else { continue };
-        let w = inp.width_pt.clamp_or_lo(6.0, (plot_rect.width - 4.0).max(6.0));
-        let h = inp.height_pt.clamp_or_lo(6.0, (plot_rect.height - 4.0).max(6.0));
+        let w = inp.width_pt.clamp_or_lo(6.0_f64.min(max_box_w), max_box_w);
+        let h = inp.height_pt.clamp_or_lo(6.0_f64.min(max_box_h), max_box_h);
         let ax = inp.anchor_pt.x;
         let ay = inp.anchor_pt.y;
 
@@ -235,7 +240,8 @@ pub(crate) fn place_repelled_labels(
             let closest_y = anchor.y.clamp_or_lo(rect.y, rect.bottom());
             let dist = (closest_x - anchor.x).hypot(closest_y - anchor.y);
             let leader_end_pt = (dist >= cfg.leader_min_dist_pt).then_some(PointPt::new(closest_x, closest_y));
-            let text_anchor_pt = PointPt::new(rect.x + 1.0, rect.y + rect.height - 1.5);
+            let text_anchor_pt =
+                PointPt::new((rect.x + 1.0).min(rect.right()), (rect.y + rect.height - 1.5).clamp_or_lo(rect.y, rect.bottom()));
             RepelLabelPlacement { text_anchor_pt, leader_end_pt }
         })
         .collect()
@@ -248,11 +254,16 @@ fn add_at(slice: &mut [f64], idx: usize, delta: f64) {
 }
 
 fn clamp_rect_inside(mut r: RectPt, bounds: RectPt) -> RectPt {
-    let margin = 2.0_f64;
-    let min_x = bounds.x + margin;
-    let min_y = bounds.y + margin;
-    let max_x = (bounds.right() - margin - r.width).max(min_x);
-    let max_y = (bounds.bottom() - margin - r.height).max(min_y);
+    let margin_x = 2.0_f64.min(bounds.width * 0.25).max(0.0);
+    let margin_y = 2.0_f64.min(bounds.height * 0.25).max(0.0);
+    let max_w = (bounds.width - 2.0 * margin_x).max(0.0);
+    let max_h = (bounds.height - 2.0 * margin_y).max(0.0);
+    r.width = r.width.clamp_or_lo(0.0, max_w);
+    r.height = r.height.clamp_or_lo(0.0, max_h);
+    let min_x = bounds.x + margin_x;
+    let min_y = bounds.y + margin_y;
+    let max_x = (bounds.right() - margin_x - r.width).max(min_x);
+    let max_y = (bounds.bottom() - margin_y - r.height).max(min_y);
     r.x = r.x.clamp_or_lo(min_x, max_x);
     r.y = r.y.clamp_or_lo(min_y, max_y);
     r
