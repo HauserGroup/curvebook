@@ -28,6 +28,7 @@ Active tracks grouped by horizon.
 | **R26.13–R26.16 desktop GUI wiring** | [`R26.19`](#r2619-desktop-gui-controls-and-companion-graph-for-r2613r2616) (**unwired in desktop GUI — must wire before user-facing release**) | Headless `R26.13`–`R26.16` (done) | Post-Beta (non-blocking) |
 | **Statistical Philosophy implementation** | [`R33.1`](#r331-report-non-rejecting-assumption-checks-as-information-everywhere)–[`R33.8`](#r338-result-note-quietness-pass) (Wave 1) → [`R33.9`](#r339-guard-saved-results-before-defaults-change)–[`R33.14`](#r3314-rounding-that-follows-each-estimates-uncertainty) (Wave 2) → [`R33.15`](#r3315-optional-study-fields-unit-estimand-and-intent)–[`R33.19`](#r3319-stated-nulls-assumptions-and-reasons-for-defaults) (Wave 3) | `R33.9` before any default change; [scope](statistical-philosophy-scope.md) | Post-Beta (non-blocking) |
 | **Spec-vs-code gap closure** | [`R34.1`](#r341-fix-broken-modal-presets-stubbed-controls-dead-checkboxes-and-picker-aliases)–[`R34.15`](#r3415-linear-replicatefitmode-contingency-ratios-and-safe-archive-live-recompute) | Independent (`R34.2` before `R34.5` style editors) | Post-Beta (non-blocking) |
+| **Audit systemic hardening & ratchet burn-down** | [`R35.1`](#r351-remove-crate-wide-indexing_slicing-allows-in-xtask-and-cratesfit)–[`R35.4`](#r354-burn-down-allowed_too_many_args_baseline-with-context-structs) | Independent (builds on PR `#423`) | Post-Beta (non-blocking) |
 | **Curve comparison & independent-run pooling** | [`R26.17`](#r2617-two-stage-comparison-of-independent-experiment-curves) | Builds on `crates/fit` global fitting | Post-Beta (non-blocking) |
 | **GPCR pharmacology** | [`R26.18`](#r2618-gpcr-ligand-bias-workflow-iuphar-review-32) | Builds on `crates/fit` operational models; pairs with `R26.17` | Post-Beta (non-blocking) |
 | **MCP & headless automation** | [`R7.5`](#r75-mcp-20-2026-07-28-protocol-readiness) | `R7.3` (done) | Post-Beta (non-blocking) |
@@ -373,6 +374,45 @@ Closes small self-contained statistical parity items (`D1`) and promotes the two
 - [ ] **Linear regression `ReplicateFitMode` (`crates/fit/src/linear.rs`, `fit_modal/`):** Support `Individual` vs `MeanY` replicate fitting on `LinearRegressionSpec` (matching `NonlinearFitSpec::replicate_fit_mode`), with pinned `D1` oracles and a desktop modal toggle.
 - [ ] **Contingency `1/OR`, percentage sub-tables & large-$N$ fallback (`crates/stats/src/categorical/`):** Report reciprocal odds ratio `1/OR` with inverted CI bounds, emit Row/Column/Total `%` sub-tables, and add automatic Fisher-to-Chi-square fallback with an explicit note when $N > 1{,}000{,}000$, verified with `D1` oracles.
 - [ ] **Safe `.prism` live-recompute promotion (`NORMALITY_TESTS`, `NORMALIZE`):** Verify and promote the already-mapped `NORMALITY_TESTS` and `NORMALIZE` designs in `VERIFIED_ANALYSIS_DESIGNS` using the `R25.1`/`R25.6` corpus verification harness (leaving `SURVIVAL`, `NONLINEAR_REGRESSION`, and unmapped classes as read-only snapshots).
+
+---
+
+## Audit systemic hardening & ratchet burn-down (R35)
+
+Follow-up hardening items distilled from [`docs/audit/ledger.md`](audit/ledger.md) (`CB-831`–`CB-1155`) after the initial preventive gates landed in PR `#423`.
+
+### R35.1 Remove crate-wide indexing_slicing allows in xtask and crates/fit
+Owner: open · Status: todo · Was: audit systemic-guards follow-up 2026-12-15 (closes the lint escape behind `CB-899` and `CB-1145`) · Depends on: none · Gate: post-Beta (non-blocking)
+
+Eliminate the crate-wide `#![allow(clippy::indexing_slicing)]` escapes in `xtask` and `crates/fit` so out-of-bounds panics in scanners and built-in model evaluators are caught at compile time.
+
+- [ ] Replace unchecked slice/vec indexing in `xtask/src/` with checked `.get(...)` / iterators, switch `xtask/src/lib.rs` to `#![deny(clippy::indexing_slicing)]`, and remove `"xtask"` from `LEGACY_INDEXING_ALLOWLIST` in `xtask/src/layers/lint_policy.rs`.
+- [ ] Replace unchecked slice/vec indexing in `crates/fit/src/` with checked access / iterators, switch `crates/fit/src/lib.rs` to `#![deny(clippy::indexing_slicing)]`, and remove `"crates/fit"` from `LEGACY_INDEXING_ALLOWLIST` in `xtask/src/layers/lint_policy.rs`.
+- [ ] Verify with `cargo xtask layers`, `cargo test -p xtask`, `cargo test -p curvebook-fit`, and `cargo clippy -p xtask -p curvebook-fit --all-targets -- -D warnings`.
+
+### R35.2 Migrate remaining raw hover tooltips to ui_kit::show_tooltip
+Owner: open · Status: todo · Was: audit systemic-guards follow-up 2026-12-15 (burns down `MAX_RAW_HOVER_TOOLTIPS` from PR `#423`) · Depends on: none · Gate: post-Beta (non-blocking)
+
+Replace the remaining raw `.on_hover_text(` and `.on_disabled_hover_text(` calls in `crates/ui-egui/src/` with token-styled, AccessKit-consistent `ui_kit::show_tooltip` / `ui_kit::show_tooltip_for_control` helpers.
+
+- [ ] Migrate all remaining raw `.on_hover_text(` and `.on_disabled_hover_text(` call sites in `crates/ui-egui/src/` (outside `ui_kit/tooltips.rs`) to `ui_kit::show_tooltip*` (localizing any hardcoded English tooltip strings via `catalog.tsv`).
+- [ ] Lower `MAX_RAW_HOVER_TOOLTIPS` in `xtask/src/design_tokens.rs` to `0` and verify with `cargo xtask design-tokens`, `cargo xtask i18n-report`, and `cargo test -p curvebook-ui-egui --lib`.
+
+### R35.3 Replace production document clones in crates/ui-egui with split-field borrows
+Owner: open · Status: todo · Was: audit systemic-guards follow-up 2026-12-15 (Pitfall #20 follow-up) · Depends on: none · Gate: post-Beta (non-blocking)
+
+Eliminate remaining production `app.document().clone()` / `app.session.document().clone()` calls in `crates/ui-egui/src/` (especially `control_io/ui_commands/sheet_dialogs.rs` and `host_routing/command_routes.rs`) so interactive and control-driven UI actions do not deep-clone `ProjectDocument` on large workbooks.
+
+- [ ] Audit production `.document().clone()` call sites in `crates/ui-egui/src/` and refactor them to borrow `app.session.document()` alongside disjoint mutable UI fields (or read only the needed sheet IDs/scalars).
+- [ ] Verify with `cargo test -p curvebook-ui-egui --lib` and `cargo test -p curvebook-ui-egui --test ui_shell_suite`.
+
+### R35.4 Burn down ALLOWED_TOO_MANY_ARGS_BASELINE with context structs
+Owner: open · Status: todo · Was: audit systemic-guards follow-up 2026-12-15 (burns down `ALLOWED_TOO_MANY_ARGS_BASELINE` from PR `#423`) · Depends on: none · Gate: post-Beta (non-blocking)
+
+Group loose positional parameters into small typed context structs across the remaining baseline files so `ALLOWED_TOO_MANY_ARGS_BASELINE` in `xtask/src/layers/lint_policy.rs` shrinks to zero.
+
+- [ ] Refactor remaining `#[allow(clippy::too_many_arguments)]` functions in `crates/{stats,fit,transform,format,render,pdf,engine,ui-egui}` and `apps/curvebook` into typed context structs, removing each cleaned file from `ALLOWED_TOO_MANY_ARGS_BASELINE` in `xtask/src/layers/lint_policy.rs`.
+- [ ] Once empty, remove `ALLOWED_TOO_MANY_ARGS_BASELINE` so `allow(clippy::too_many_arguments)` is strictly forbidden across all production code, verified by `cargo xtask layers` and workspace `clippy`.
 
 ---
 
