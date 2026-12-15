@@ -114,6 +114,7 @@ impl WorkdirGuard {
         validate_raw_path(raw_path)?;
         let candidate = Path::new(raw_path);
         reject_parent_components(candidate, raw_path, &self.canonical_root)?;
+        reject_ads_before_resolve(candidate, raw_path, &self.canonical_root)?;
 
         if candidate.is_relative() {
             return validate_relative_subpath(candidate, &self.canonical_root, allow_root);
@@ -143,12 +144,14 @@ impl WorkdirGuard {
         validate_raw_path(raw_path)?;
         let candidate = Path::new(raw_path);
         reject_parent_components(candidate, raw_path, &self.canonical_root)?;
+        reject_ads_before_resolve(candidate, raw_path, &self.canonical_root)?;
 
         let joined = if candidate.is_absolute() { candidate.to_path_buf() } else { self.canonical_root.join(candidate) };
         let resolved = resolve_preserving_nonexistent_tail(&joined, raw_path, &self.canonical_root)?;
-        if !resolved.starts_with(&self.canonical_root) {
+        let Ok(stripped) = resolved.strip_prefix(&self.canonical_root) else {
             return Err(PlatformError::PathEscape { path: raw_path.to_owned(), workdir: self.canonical_root.display().to_string() });
-        }
+        };
+        reject_ads_components(stripped, raw_path)?;
         Ok(resolved)
     }
 
@@ -462,6 +465,32 @@ fn reject_parent_components(path: &Path, raw: &str, canonical_root: &Path) -> Re
     Ok(())
 }
 
+fn reject_ads_before_resolve(candidate: &Path, raw: &str, canonical_root: &Path) -> Result<(), PlatformError> {
+    if cfg!(windows) || candidate.is_relative() {
+        return reject_ads_components(candidate, raw);
+    }
+    if let Ok(stripped) = candidate.strip_prefix(canonical_root) {
+        return reject_ads_components(stripped, raw);
+    }
+    Ok(())
+}
+
+/// Reject `:` in any non-prefix path component (`Component::Normal`) to block Windows NTFS
+/// alternate data stream (ADS) paths such as `file.csv:hidden` or `dir:ads/out.svg` while keeping
+/// valid Windows drive prefixes (`Component::Prefix`, e.g. `C:\`) intact.
+fn reject_ads_components(path: &Path, raw: &str) -> Result<(), PlatformError> {
+    for comp in path.components() {
+        if let Component::Normal(seg) = comp
+            && seg.to_string_lossy().contains(':')
+        {
+            return Err(PlatformError::InvalidPath {
+                reason: format!("path `{raw}` must not contain `:` (NTFS alternate data streams are not permitted)"),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Canonicalize the deepest existing ancestor of `joined` (rejecting broken symlink escapes too),
 /// then append the normalized non-existing suffix.
 fn resolve_preserving_nonexistent_tail(joined: &Path, raw: &str, canonical_root: &Path) -> Result<PathBuf, PlatformError> {
@@ -745,5 +774,60 @@ mod tests {
             let null_val = json!({ key: null });
             assert!(super::reject_external_path_params(&null_val).is_ok(), "null `{key}` must pass");
         }
+    }
+
+    #[test]
+    fn confined_paths_reject_ntfs_alternate_data_stream_colons() {
+        let dir = temp_dir("ntfs-ads");
+        let guard = WorkdirGuard::new(&dir).unwrap();
+        let canonical = guard.canonical_root().to_path_buf();
+
+        for bad in ["data.csv:hidden", "sub:ads/out.svg", "project.curvebook:Zone.Identifier"] {
+            assert!(
+                matches!(guard.resolve(bad), Err(PlatformError::InvalidPath { ref reason }) if reason.contains("alternate data stream")),
+                "WorkdirGuard::resolve must reject ADS `{bad}`"
+            );
+            assert!(
+                matches!(guard.relative_path(bad), Err(PlatformError::InvalidPath { ref reason }) if reason.contains("alternate data stream")),
+                "WorkdirGuard::relative_path must reject ADS `{bad}`"
+            );
+            let abs_ads = canonical.join(bad);
+            let abs_str = abs_ads.to_string_lossy();
+            assert!(
+                matches!(guard.resolve(&abs_str), Err(PlatformError::InvalidPath { ref reason }) if reason.contains("alternate data stream")),
+                "WorkdirGuard::resolve must reject absolute ADS `{abs_str}`"
+            );
+            assert!(
+                matches!(
+                    guard.root_dir().write_atomic_guarded(std::path::Path::new(bad), b"x", &crate::AtomicWriteGuard::default()),
+                    Err(PlatformError::InvalidPath { ref reason }) if reason.contains("alternate data stream")
+                ),
+                "ConfinedDir::write_atomic_guarded must reject ADS `{bad}`"
+            );
+        }
+
+        // Normal relative path without `:` remains permitted.
+        assert!(guard.resolve("nested/normal_file.csv").is_ok());
+        assert!(guard.relative_path("nested/normal_file.csv").is_ok());
+
+        // On Unix, a colon in an ancestor above canonical_root must not trigger false ADS rejection.
+        #[cfg(unix)]
+        {
+            let colon_parent = temp_dir("colon:parent");
+            let nested_workdir = colon_parent.join("workdir");
+            assert!(std::fs::create_dir_all(&nested_workdir).is_ok());
+            let nested_guard = WorkdirGuard::new(&nested_workdir).unwrap();
+            let abs_ok = nested_guard.canonical_root().join("nested/normal_file.csv");
+            let abs_ok_str = abs_ok.to_string_lossy();
+            assert!(nested_guard.resolve(&abs_ok_str).is_ok());
+            assert!(nested_guard.relative_path(&abs_ok_str).is_ok());
+            assert!(matches!(
+                nested_guard.resolve(&nested_guard.canonical_root().join("sub:ads/file.csv").to_string_lossy()),
+                Err(PlatformError::InvalidPath { ref reason }) if reason.contains("alternate data stream")
+            ));
+            let _ = std::fs::remove_dir_all(&colon_parent);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

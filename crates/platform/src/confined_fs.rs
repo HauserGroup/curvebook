@@ -1035,7 +1035,14 @@ pub(crate) fn validate_relative_subpath(rel: &Path, display_root: &Path, allow_e
     let mut normalized = PathBuf::new();
     for comp in rel.components() {
         match comp {
-            Component::Normal(seg) => normalized.push(seg),
+            Component::Normal(seg) => {
+                if seg.to_string_lossy().contains(':') {
+                    return Err(PlatformError::InvalidPath {
+                        reason: format!("path `{}` must not contain `:` (NTFS alternate data streams are not permitted)", rel.display()),
+                    });
+                }
+                normalized.push(seg);
+            }
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
                 return Err(PlatformError::PathEscape { path: rel.display().to_string(), workdir: display_root.display().to_string() });
