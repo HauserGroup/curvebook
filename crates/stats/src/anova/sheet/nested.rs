@@ -27,8 +27,9 @@ use crate::anova::reml::RemlContrastCore;
 use crate::anova::results::NestedAnovaResult;
 use crate::anova::sheet::one_way::append_reml_boundary_checklist;
 use crate::common::{
-    TabBuilder, append_ignored_text_checklist_and_footnote, checklist_item, ci_cell, init_result_sheet, is_ignored_non_numeric_cell, num_cell,
-    p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats, t_crit_two_sided, try_resolve_selected_indices,
+    TabBuilder, append_ignored_text_checklist_and_footnote, append_small_sample_note, append_uncheckable_assumptions, checklist_item, ci_cell,
+    init_result_sheet, is_ignored_non_numeric_cell, num_cell, p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats, t_crit_two_sided,
+    try_resolve_selected_indices,
 };
 use crate::error::StatsError;
 
@@ -217,8 +218,14 @@ pub fn run_nested_analysis(sheet: &DataSheet, spec: &AnalysisSpec, nested_spec: 
     ));
     out.checklist.push(append_reml_boundary_checklist(reml_converged, reml_at_boundary, res.variance_subclusters, res.variance_error));
     let ignored_total: usize = ignored_non_numeric.iter().map(|(_, c)| *c).sum();
+    let unit_ns: Vec<usize> = selected_groups
+        .iter()
+        .map(|&g_idx| nested.groups[g_idx].cells.iter().filter(|sub| sub.iter().any(|c| c.active_number().is_some())).count())
+        .collect();
     out.observation_accounting = Some(crate::common::unpaired_observation_accounting(analyzed_total, ignored_total, excluded_total));
     append_ignored_text_checklist_and_footnote(&mut out, "nested ANOVA", &ignored_non_numeric);
+    append_small_sample_note(&mut out.checklist, &unit_ns, "biological units per group");
+    append_uncheckable_assumptions(&mut out.checklist, None);
     sanitize_result_sheet_floats(&mut out)?;
     Ok(out)
 }

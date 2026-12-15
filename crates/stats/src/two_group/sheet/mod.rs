@@ -75,9 +75,9 @@ use crate::bootstrap::{
 };
 use crate::column::{one_sample_t_test_with_alternative, summarize_pre_summarized_points};
 use crate::common::{
-    TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, count_cell,
-    enforce_summary_mode_matrix, extract_numeric_columns, extract_paired_values_with_report, init_result_sheet, num_cell, opt_ci_cell, push_scalar,
-    sanitize_result_sheet_floats, try_resolve_selected_indices, unpaired_observation_accounting,
+    TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, append_uncheckable_assumptions,
+    checklist_item, count_cell, enforce_summary_mode_matrix, extract_numeric_columns, extract_paired_values_with_report, init_result_sheet, num_cell,
+    opt_ci_cell, push_scalar, sanitize_result_sheet_floats, try_resolve_selected_indices, unpaired_observation_accounting,
 };
 use crate::error::StatsError;
 use crate::lognormal::{lognormal_welch_t_test_with_alternative, one_sample_ratio_t_test_with_alternative, validate_and_ln_transform};
@@ -160,6 +160,7 @@ pub fn run_two_group_analysis_cancellable(
         return Err(CancellableStatsError::Cancelled);
     }
     let mut res = run_two_group_analysis_inner(sheet, spec, tg, cancelled)?;
+    append_uncheckable_assumptions(&mut res.checklist, None);
     sanitize_result_sheet_floats(&mut res)?;
     Ok(res)
 }

@@ -807,13 +807,10 @@ pub(in crate::anova) fn append_one_way_checklist(
         ));
     }
     append_group_normality_checklist(&mut out.checklist, raw_slices, alpha, "Group normality (Shapiro-Wilk)");
-    let min_n = inputs.iter().map(|g| g.n as usize).min().unwrap_or(0);
-    out.checklist.push(checklist_item(
-        "Group sample size",
-        if min_n >= 5 { ChecklistStatus::Pass } else { ChecklistStatus::Info },
-        Some(format!("min n = {min_n}, total N = {}", res.total_n)),
-        "ANOVA is moderately robust to mild non-normality when group sizes are balanced and n >= 5.",
-    ));
+    let _ = res.total_n;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let group_ns: Vec<usize> = inputs.iter().map(|g| g.n.max(0.0).round() as usize).collect();
+    crate::common::append_small_sample_note(&mut out.checklist, &group_ns, "per group");
 }
 
 #[cfg(test)]

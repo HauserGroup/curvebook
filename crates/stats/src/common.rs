@@ -27,6 +27,7 @@ pub use curvebook_doc::{
 use curvebook_math::sum::NeumaierSum;
 use curvebook_math::{ConfidenceLevel, SafeClamp, normalize_zero};
 
+pub(crate) use crate::assumptions::{SurvivalFollowupSummary, append_small_sample_note, append_uncheckable_assumptions};
 use crate::error::StatsError;
 
 /// Validate that `values` is non-empty and every entry is finite.

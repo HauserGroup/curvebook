@@ -14,8 +14,9 @@ use curvebook_doc::{
 use crate::anova::nonparametric::kruskal_wallis_test;
 use crate::anova::one_way::{ordinary_one_way_from_summary, trimmed_means_one_way_anova, unequal_variance_one_way_anova};
 use crate::common::{
-    TabBuilder, append_ignored_text_checklist_and_footnote, checklist_item, count_cell, enforce_summary_mode_matrix, init_result_sheet, num_cell,
-    p_cell_at_alpha, push_scalar, rank_with_ties, record_omitted_row_reason, sanitize_result_sheet_floats, unpaired_observation_accounting,
+    TabBuilder, append_ignored_text_checklist_and_footnote, append_small_sample_note, append_uncheckable_assumptions, checklist_item, count_cell,
+    enforce_summary_mode_matrix, init_result_sheet, num_cell, p_cell_at_alpha, push_scalar, rank_with_ties, record_omitted_row_reason,
+    sanitize_result_sheet_floats, unpaired_observation_accounting,
 };
 use crate::error::StatsError;
 use crate::multiplicity::{MultiplicityProcedure, compare_dunn_ranks_with_confidence};
@@ -371,15 +372,18 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
         OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } | OneWayMethod::Friedman => {}
     }
 
-    let analyzed_total: usize = if is_summary {
+    let group_ns: Vec<usize> = if is_summary {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        group_inputs.iter().map(|g| g.n.max(0.0).round() as usize).sum()
+        group_inputs.iter().map(|g| g.n.max(0.0).round() as usize).collect()
     } else {
-        raw_slices_owned.iter().map(Vec::len).sum()
+        raw_slices_owned.iter().map(Vec::len).collect()
     };
+    let analyzed_total: usize = group_ns.iter().sum();
     let ignored_total: usize = ignored_non_numeric.iter().map(|(_, c)| *c).sum();
     out.observation_accounting = Some(unpaired_observation_accounting(analyzed_total, ignored_total, excluded_cells));
     append_ignored_text_checklist_and_footnote(&mut out, "one-way ANOVA", &ignored_non_numeric);
+    append_small_sample_note(&mut out.checklist, &group_ns, "per group");
+    append_uncheckable_assumptions(&mut out.checklist, None);
     sanitize_result_sheet_floats(&mut out)?;
     Ok(out)
 }

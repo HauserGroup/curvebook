@@ -19,9 +19,9 @@ use crate::anova::factorial::finalize_term_p_values;
 use crate::anova::posthoc::{FactorialMultiplicityOpts, FactorialPostHocContext, run_factorial_multiplicity_with_options};
 use crate::anova::results::FactorialAnovaResult;
 use crate::common::{
-    TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item,
-    enforce_summary_mode_matrix, init_result_sheet, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats,
-    try_resolve_selected_indices,
+    TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, append_small_sample_note,
+    append_uncheckable_assumptions, checklist_item, enforce_summary_mode_matrix, init_result_sheet, num_cell, opt_num_cell, p_cell_at_alpha,
+    push_scalar, sanitize_result_sheet_floats, try_resolve_selected_indices,
 };
 use crate::error::StatsError;
 
@@ -271,6 +271,13 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
         append_listwise_filtered_checklist_and_footnote(&mut out, anova_ctx, accounting.rows_omitted(), accounting.analyzed);
     }
     append_ignored_text_checklist_and_footnote(&mut out, anova_ctx, &ignored_non_numeric);
+    let mut cell_counts: std::collections::BTreeMap<&[usize], usize> = std::collections::BTreeMap::new();
+    for (lvl, _) in &obs.rows {
+        *cell_counts.entry(lvl.as_slice()).or_insert(0) += 1;
+    }
+    let cell_ns: Vec<usize> = cell_counts.values().copied().collect();
+    append_small_sample_note(&mut out.checklist, &cell_ns, "per cell");
+    append_uncheckable_assumptions(&mut out.checklist, None);
     out.observation_accounting = Some(accounting);
 
     sanitize_result_sheet_floats(&mut out)?;

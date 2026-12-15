@@ -31,6 +31,7 @@
 #![deny(missing_docs)]
 
 pub mod anova;
+mod assumptions;
 pub mod bootstrap;
 pub mod categorical;
 pub mod cld;
@@ -245,6 +246,9 @@ pub fn run_analysis_cancellable(
         }
     }?;
     attach_positive_dependence_note(&mut out, &spec.kind);
+    if !matches!(spec.kind, AnalysisKind::PowerAnalysis(_) | AnalysisKind::PValueStack(_)) {
+        assumptions::append_uncheckable_assumptions(&mut out.checklist, None);
+    }
     Ok(out)
 }
 
