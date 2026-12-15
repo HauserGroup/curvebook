@@ -274,23 +274,14 @@ pub(super) fn render_annotations_tab(
         widgets::dim_name(ui, &pw_summary);
         ui.add_space(gap);
     }
-    let letters_lbl = match locale {
-        "de" => "Buchstaben",
-        "es" => "Letras",
-        "fr" => "Lettres",
-        "it" => "Lettere",
-        "pt" => "Letras",
-        "nl" => "Letters",
-        "ja" => "文字",
-        "ko" => "문자",
-        "zh-Hans" => "字母",
-        "zh-Hant" => "字母",
-        _ => "Letters",
-    };
     let pw_opts = [
         StudioSegmentedOption::new("inspector.graph.pw.Brackets", tr(locale, "inspector.annotations.pw.brackets"), PairwiseDisplayMode::BracketsOnly),
-        StudioSegmentedOption::new("inspector.graph.pw.CLD", letters_lbl, PairwiseDisplayMode::CompactLetterDisplayOnly)
-            .with_tooltip("Group Letters (CLD)"),
+        StudioSegmentedOption::new(
+            "inspector.graph.pw.CLD",
+            tr(locale, "inspector.annotations.pw.letters"),
+            PairwiseDisplayMode::CompactLetterDisplayOnly,
+        )
+        .with_tooltip("Group Letters (CLD)"),
         StudioSegmentedOption::new(
             "inspector.graph.pw.Both",
             tr(locale, "inspector.annotations.pw.both"),

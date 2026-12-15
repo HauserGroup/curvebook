@@ -5,7 +5,7 @@ use std::path::Path;
 #[cfg(test)]
 use super::sort_dedup_hygiene;
 use super::{HygieneViolation, WorkspaceRsCache, push_hyg};
-use crate::rust_lex::{find_matching_delim, is_ident_byte, is_word_at, skip_ws};
+use crate::rust_lex::{CfgTestSubmoduleCache, find_matching_delim, is_ident_byte, is_word_at, skip_ws};
 use crate::scan_util::{TomlEntry, TomlVal, has_ext_ci, is_real_dir, parse_toml_entries, read_dir_paths_sorted, rel_slash, walk_file_paths};
 
 const SPECIAL_INTEGRATION_BINARIES: &[(&str, &str)] = &[
@@ -31,6 +31,60 @@ const LEGACY_INDEXING_ALLOWLIST: &[&str] = &[
     "xtask",
 ];
 const DOC_SCREENSHOTS_REL: &str = "crates/ui-egui/examples/doc_screenshots.rs";
+
+/// Ratcheted baseline of production source files that already carry
+/// `#[allow(clippy::too_many_arguments)]`. Do not add new entries; remove entries as functions
+/// are refactored to take parameter structs.
+const ALLOWED_TOO_MANY_ARGS_BASELINE: &[&str] = &[
+    "apps/curvebook/src/live_control/ui_dispatch.rs",
+    "crates/engine/src/services/batch.rs",
+    "crates/fit/src/solver/comparison.rs",
+    "crates/fit/src/solver/datasets.rs",
+    "crates/format/src/csv/import.rs",
+    "crates/format/src/import_common.rs",
+    "crates/pdf/src/writer/images.rs",
+    "crates/pdf/src/writer/stream.rs",
+    "crates/render/src/emf/text.rs",
+    "crates/render/src/rasterizer/vello_backend.rs",
+    "crates/stats/src/anova/reml/ar1.rs",
+    "crates/stats/src/anova/reml_unstructured.rs",
+    "crates/stats/src/glm_ext.rs",
+    "crates/stats/src/lognormal.rs",
+    "crates/stats/src/regression/linear.rs",
+    "crates/stats/src/regression/poisson.rs",
+    "crates/transform/src/import.rs",
+    "crates/transform/src/ops/fraction_of_total.rs",
+    "crates/transform/src/ops/row_stats.rs",
+    "crates/transform/src/ops/select.rs",
+    "crates/transform/src/spline.rs",
+    "crates/ui-egui/src/egui_shell/app_modals/helpers.rs",
+    "crates/ui-egui/src/egui_shell/app_modals/import_dialogs.rs",
+    "crates/ui-egui/src/egui_shell/app_modals/shell_actions.rs",
+    "crates/ui-egui/src/egui_shell/command_palette.rs",
+    "crates/ui-egui/src/egui_shell/control_bridge.rs",
+    "crates/ui-egui/src/egui_shell/icons/svg_parser.rs",
+    "crates/ui-egui/src/egui_shell/info_view.rs",
+    "crates/ui-egui/src/egui_shell/inspect_bridge/snapshot.rs",
+    "crates/ui-egui/src/egui_shell/leading_dock.rs",
+    "crates/ui-egui/src/egui_shell/leading_dock/tree_rows.rs",
+    "crates/ui-egui/src/egui_shell/manage_vars_modal.rs",
+    "crates/ui-egui/src/egui_shell/results_view.rs",
+    "crates/ui-egui/src/egui_shell/sheet_find_bar.rs",
+    "crates/ui-egui/src/egui_shell/stats_modals/helpers.rs",
+    "crates/ui-egui/src/egui_shell/top_chrome/icons.rs",
+    "crates/ui-egui/src/egui_shell/top_chrome/tier2_buttons.rs",
+    "crates/ui-egui/src/egui_shell/top_chrome/tier2_groups.rs",
+    "crates/ui-egui/src/egui_shell/top_chrome/tier2_ribbon.rs",
+    "crates/ui-egui/src/egui_shell/ui_kit/choices_tabs.rs",
+    "crates/ui-egui/src/egui_shell/ui_kit/controls.rs",
+    "crates/ui-egui/src/egui_shell/ui_kit/gallery.rs",
+    "crates/ui-egui/src/egui_shell/ui_kit/mod.rs",
+    "crates/ui-egui/src/egui_shell/ui_kit/modal_kit.rs",
+    "crates/ui-egui/src/egui_shell/ui_kit/tooltips.rs",
+    "crates/ui-egui/src/egui_shell/unit_spinners.rs",
+    "crates/ui-egui/src/egui_shell/widgets.rs",
+    "crates/ui-egui/src/grid_view/navigation/input.rs",
+];
 
 fn is_banned_test_stem(stem: &str) -> bool {
     // Tibshirani, Walther & Hastie (2001) Gap statistic is a domain statistical method name, not a gap-fix module.
@@ -283,6 +337,7 @@ pub(super) fn check_lint_policy_cached(root: &Path, cache: &mut WorkspaceRsCache
     if std::fs::symlink_metadata(root.join(DOC_SCREENSHOTS_REL)).is_ok() || root.join("crates/ui-egui").is_dir() {
         require_indexing_slicing_deny(root, DOC_SCREENSHOTS_REL, cache, violations);
     }
+    let mut cfg_test_cache = CfgTestSubmoduleCache::default();
     let files = cache.files.clone();
     for rel in files {
         let in_any = (rel.starts_with("crates/") || rel.starts_with("apps/") || rel.starts_with("tools/")) && rel.contains("/src/")
@@ -297,6 +352,14 @@ pub(super) fn check_lint_policy_cached(root: &Path, cache: &mut WorkspaceRsCache
         if let Some(m) = find_lint_escape(file.blanked(), "clippy::string_slice") {
             let line = file.src.lines().enumerate().find(|(_, l)| l.contains(m)).map_or(1, |(i, _)| i + 1);
             push_hyg(violations, rel.clone(), line, "lint-policy", "allow(clippy::string_slice)");
+        }
+        if in_any
+            && !ALLOWED_TOO_MANY_ARGS_BASELINE.contains(&rel.as_str())
+            && let Some(m) = find_lint_escape(file.prod(), "clippy::too_many_arguments")
+            && !cfg_test_cache.is_cfg_test_only_submodule(root, &rel)
+        {
+            let line = file.src.lines().enumerate().find(|(_, l)| l.contains(m)).map_or(1, |(i, _)| i + 1);
+            push_hyg(violations, rel.clone(), line, "lint-policy", "allow(clippy::too_many_arguments)");
         }
         let in_strict = in_any && !LEGACY_INDEXING_ALLOWLIST.iter().any(|p| rel == *p || rel.starts_with(&format!("{p}/")));
         if (in_strict || rel == DOC_SCREENSHOTS_REL)
@@ -378,21 +441,54 @@ fn find_lint_escape<'a>(src: &str, lint: &'a str) -> Option<&'a str> {
     None
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
     use std::path::PathBuf;
 
-    use super::{check_integration_test_binaries, check_lint_policy};
+    #[cfg(unix)]
+    use super::check_integration_test_binaries;
+    use super::check_lint_policy;
     use crate::scan_util::test_support::TestDir;
 
+    #[cfg(unix)]
     struct ChmodGuard(PathBuf);
+    #[cfg(unix)]
     impl Drop for ChmodGuard {
         fn drop(&mut self) {
             let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
         }
     }
 
+    #[test]
+    fn too_many_arguments_flags_prod_and_allows_cfg_test() {
+        let dir = TestDir::new("lint-policy-too-many-args");
+        dir.write("Cargo.toml", "[workspace.lints.rust]\nunsafe_code = \"forbid\"\n[workspace.lints.clippy]\nstring_slice = \"deny\"\n");
+        dir.write("crates/demo/Cargo.toml", "[package]\nname = \"demo\"\n[lints]\nworkspace = true\n");
+        dir.write(
+            "crates/demo/src/lib.rs",
+            "#![deny(clippy::indexing_slicing)]\n#[allow(clippy::too_many_arguments)]\npub fn f(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) {}\n",
+        );
+        dir.write(
+            "crates/demo/src/ok_test.rs",
+            "#[cfg(test)]\nmod t {\n    #[allow(clippy::too_many_arguments)]\n    fn helper(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) {}\n}\n",
+        );
+        let violations = check_lint_policy(dir.path());
+        assert!(
+            violations
+                .iter()
+                .any(|v| { v.path == "crates/demo/src/lib.rs" && v.rule == "lint-policy" && v.pattern == "allow(clippy::too_many_arguments)" }),
+            "expected prod allow(clippy::too_many_arguments) violation: {violations:?}"
+        );
+        assert!(
+            !violations.iter().any(|v| v.path == "crates/demo/src/ok_test.rs" && v.pattern == "allow(clippy::too_many_arguments)"),
+            "cfg(test) allow(clippy::too_many_arguments) must be allowed: {violations:?}"
+        );
+    }
+
+    #[cfg(unix)]
     #[test]
     fn unreadable_dirs_emit_io_error_violations_instead_of_passing() {
         let dir = TestDir::new("lint-policy-unreadable-dirs");

@@ -600,3 +600,27 @@ fn command_list_full_detail_surfaces_headless_reach_metadata() {
         }
     }
 }
+
+#[test]
+fn ok_json_enforces_default_wire_budget_and_returns_structured_resource_limit_error() {
+    use super::{MAX_TOOL_RESULT_WIRE_BYTES, ToolCallResult, serialized_json_len_bounded};
+
+    // Small payload succeeds normally.
+    let small = ToolCallResult::ok_json(&json!({ "ok": true })).expect("small ok_json");
+    assert!(!small.is_error);
+    assert_eq!(small.structured_content, Some(json!({ "ok": true })));
+
+    // Oversized payload (double-serialized in `content[0].text` + `structuredContent` > MAX_TOOL_RESULT_WIRE_BYTES)
+    // returns a structured `resource_limit` error result that fits within the wire budget.
+    let oversized = json!({ "blob": "x".repeat(MAX_TOOL_RESULT_WIRE_BYTES / 2) });
+    let res = ToolCallResult::ok_json(&oversized).expect("oversized ok_json returns structured error");
+    assert!(res.is_error, "oversized ok_json must set is_error = true");
+    let sc = res.structured_content.as_ref().and_then(Value::as_object).expect("structured error content");
+    assert_eq!(sc.get("code"), Some(&json!("resource_limit")));
+    assert_eq!(sc.get("details").and_then(|d| d.get("max_wire_bytes")), Some(&json!(MAX_TOOL_RESULT_WIRE_BYTES)));
+    assert!(sc.get("remediation").and_then(Value::as_str).is_some_and(|r| !r.is_empty()), "resource_limit error must include actionable remediation");
+    assert!(
+        serialized_json_len_bounded(&res, MAX_TOOL_RESULT_WIRE_BYTES).is_some(),
+        "returned structured error must fit within MAX_TOOL_RESULT_WIRE_BYTES"
+    );
+}

@@ -339,7 +339,8 @@ impl PathResolver {
             Self::Unconstrained { base_dir } => {
                 validate_raw_path(raw_path)?;
                 let path = Path::new(raw_path);
-                if path.is_absolute() { Ok(path.to_path_buf()) } else { Ok(base_dir.join(path)) }
+                let joined = if path.is_absolute() { path.to_path_buf() } else { base_dir.join(path) };
+                Ok(joined.components().collect())
             }
         }
     }
