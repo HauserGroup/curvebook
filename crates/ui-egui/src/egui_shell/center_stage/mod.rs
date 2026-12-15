@@ -198,6 +198,8 @@ pub struct CenterStageEguiState {
     pub gallery_renaming: Option<GalleryInlineRenameState>,
     /// Memoized Portfolio Gallery cards keyed by `(mutation_seq, filter, query, sort, family_only, active_id)` (`CB-464`).
     pub gallery_cards_cache: Option<(GalleryCardsCacheKey, Vec<crate::workspace_nav::PortfolioCard>)>,
+    /// `true` when workspace focus entered via keyboard navigation (`F6`/`Tab`), cleared on mouse clicks (`V2.6`, `V7.3`).
+    pub keyboard_focus_visible: bool,
 }
 
 /// Cache key for memoizing `PortfolioCard` builds in [`CenterStageEguiState`] (`CB-464`).
@@ -251,6 +253,7 @@ impl Default for CenterStageEguiState {
             gallery_context_menu: None,
             gallery_renaming: None,
             gallery_cards_cache: None,
+            keyboard_focus_visible: false,
         }
     }
 }
@@ -401,6 +404,20 @@ pub fn render_center_stage(
     };
 
     let split_orientation = resolve_split_orientation(work_rect, &ctx_in.tokens.metrics);
+    let had_pane_cycle_intent =
+        intents.intents().iter().any(|intent| matches!(intent, UiIntent::UiCommand { command_id, .. } if command_id == "ui.pane.cycle"));
+    let wants_kbd = ui.ctx().egui_wants_keyboard_input();
+    let (any_pointer_click, kbd_focus_nav) = ui.ctx().input(|i| {
+        let clicked = i.pointer.any_pressed() || i.pointer.any_click();
+        let kbd_nav = i.key_pressed(Key::F6) || (!wants_kbd && i.key_pressed(Key::Tab));
+        (clicked, kbd_nav)
+    });
+    if any_pointer_click {
+        views.center_stage.keyboard_focus_visible = false;
+    }
+    if had_pane_cycle_intent || kbd_focus_nav {
+        views.center_stage.keyboard_focus_visible = true;
+    }
     let mut rcx = super::ShellRenderCtx::new(app, ctx_in.tokens, meta, intents, ZLayer::Workspace);
     handle_f6_split_and_note_focus(ui, &mut rcx, views, &ctx_in, split_active, split_orientation, active_sheet_id.as_ref());
     let sheet_find_sync = sync_sheet_find_before_stage(ui.ctx(), rcx.app, views, mode, active_sheet_id.as_ref(), rcx.intents);
@@ -410,7 +427,12 @@ pub fn render_center_stage(
         report.handled_natively = true;
         let mut gal_io = super::portfolio_gallery::GalleryFrameIo { views, meta: rcx.meta, intents: rcx.intents };
         report.scrollbar_rect_pt = super::portfolio_gallery::render_portfolio_gallery(ui, rcx.app, work_rect, rcx.tokens, stage_enabled, &mut gal_io);
-        draw_focus_ring_if_active(ui, work_rect, rcx.tokens, ctx_in.focused_pane == ActiveWorkspacePane::MainCanvasOrGrid);
+        draw_focus_ring_if_active(
+            ui,
+            work_rect,
+            rcx.tokens,
+            views.center_stage.keyboard_focus_visible && ctx_in.focused_pane == ActiveWorkspacePane::MainCanvasOrGrid,
+        );
         render_progress_modal_if_open(ui, rcx.app, views, rcx.tokens, rcx.meta);
         return report;
     }
@@ -449,7 +471,10 @@ pub fn render_center_stage(
             ui,
             work_rect,
             ctx_in.tokens,
-            (ctx_in.focused_pane == ActiveWorkspacePane::MainCanvasOrGrid || single_click_in_pane) && mode != CenterStageMode::Welcome,
+            views.center_stage.keyboard_focus_visible
+                && !single_click_in_pane
+                && ctx_in.focused_pane == ActiveWorkspacePane::MainCanvasOrGrid
+                && mode != CenterStageMode::Welcome,
         );
     }
 
@@ -606,12 +631,11 @@ fn ensure_solid_stage_scrollbars(ui: &mut egui::Ui, tokens: &Tokens) {
     super::ui_kit::apply_platform_scroll_style(ui, tokens);
 }
 
-fn draw_focus_ring_if_active(ui: &egui::Ui, rect: Rect, tokens: &Tokens, focused: bool) {
-    // In single-pane mode, Light/Dark chrome stays borderless so the canvas/grid breathes without
-    // a full-viewport blue outline (Split View paints its own active-pane focus ring in
-    // `render_split_stage`). HighContrast keeps the 2 pt focus ring for structural clarity.
-    if focused && rect.is_positive() && matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
-        ui.painter().rect_stroke(rect.shrink(1.0), CornerRadius::same(2), Stroke::new(2.0, tokens.focus_ring), StrokeKind::Inside);
+fn draw_focus_ring_if_active(ui: &egui::Ui, rect: Rect, tokens: &Tokens, keyboard_focused: bool) {
+    // V2.6 / V6.4 / V6.7 / V7.3: reserve the pixel-snapped 2 pt focus ring strictly for
+    // keyboard pane focus (`F6` / `Tab`), never mouse clicks (`single_click_in_pane`).
+    if keyboard_focused && rect.is_positive() {
+        super::ui_kit::paint_focus_ring_snapped(ui.painter(), rect.shrink(1.0), CornerRadius::same(tokens.metrics.radius_sm), tokens);
     }
 }
 
@@ -1015,9 +1039,12 @@ fn render_progress_modal_if_open(ui: &mut egui::Ui, app: &UiApp, views: &mut Egu
     };
     let screen = ui.ctx().viewport_rect();
 
-    egui::Area::new(Id::unique("center_stage.progress_modal.backdrop")).order(Order::Middle).fixed_pos(screen.min).interactable(true).show(
-        ui.ctx(),
-        |bg_ui| {
+    egui::Area::new(Id::unique("center_stage.progress_modal.backdrop"))
+        .order(Order::Middle)
+        .fixed_pos(screen.min)
+        .fade_in(false)
+        .interactable(true)
+        .show(ui.ctx(), |bg_ui| {
             let (_, resp) = bg_ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Region, true, "Progress Backdrop"));
             bg_ui.painter().rect_filled(screen, CornerRadius::ZERO, tokens.scrim);
@@ -1026,16 +1053,18 @@ fn render_progress_modal_if_open(ui: &mut egui::Ui, app: &UiApp, views: &mut Egu
                 &resp,
                 inspect_input("modal.progress.backdrop", "region", "Progress Backdrop", None, None, true, ZLayer::ModalBackdrop),
             );
-        },
-    );
+        });
 
     let card_w = (screen.width() - 48.0).clamp_or_lo(240.0, 400.0);
     let card_h = 136.0;
     let card_rect = Rect::from_center_size(screen.center(), vec2(card_w, card_h));
 
-    egui::Area::new(Id::unique("center_stage.progress_modal.card")).order(Order::Foreground).fixed_pos(card_rect.min).interactable(true).show(
-        ui.ctx(),
-        |card_ui| {
+    egui::Area::new(Id::unique("center_stage.progress_modal.card"))
+        .order(Order::Foreground)
+        .fixed_pos(card_rect.min)
+        .fade_in(false)
+        .interactable(true)
+        .show(ui.ctx(), |card_ui| {
             card_ui.set_min_size(card_rect.size());
             card_ui.set_max_size(card_rect.size());
             let card_a11y = card_ui.interact(card_rect, Id::unique("center_stage.progress_modal.a11y"), Sense::hover());
@@ -1109,8 +1138,7 @@ fn render_progress_modal_if_open(ui: &mut egui::Ui, app: &UiApp, views: &mut Egu
                 &card_a11y,
                 inspect_input("modal.progress.card", "dialog", &snapshot.operation_label, None, None, true, ZLayer::ModalDialog),
             );
-        },
-    );
+        });
 }
 
 // Keep doc type imports anchored cleanly when optional features compile.

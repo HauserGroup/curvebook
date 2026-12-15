@@ -1,0 +1,570 @@
+//! Regression tests for `R36.1`: instant `0 ms` chrome motion, unified muted scrollbars,
+//! keyboard-only focus rings, and layer-owned multi-pane scrolling (`V2.6`, `V4.9`, `V7.3`, `V9.1`, `I4.8`).
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use curvebook_doc::SheetId;
+use curvebook_ui_egui::UiApp;
+use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
+use curvebook_ui_egui::egui_shell::driver::build_driver_font_definitions;
+use curvebook_ui_egui::egui_shell::inspect_bridge::render_egui_shell_frame;
+use curvebook_ui_egui::egui_shell::ui_kit::paint_scroll_overflow_cue_for_platform;
+use curvebook_ui_egui::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
+use curvebook_ui_egui::theme::UiThemeMode;
+use curvebook_ui_egui::workspace_nav::ActiveWorkspacePane;
+use egui::{Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, Rect, Shape, TouchPhase, Vec2, pos2, vec2};
+use serde_json::json;
+
+use crate::common::{ShellFixture, run_shell_raw_frame, settle_shell_raw_frames};
+
+fn collect_flat_shapes<'a>(shapes: &'a [Shape], out: &mut Vec<&'a Shape>) {
+    for shape in shapes {
+        match shape {
+            Shape::Vec(children) => collect_flat_shapes(children, out),
+            other => out.push(other),
+        }
+    }
+}
+
+fn has_large_focus_ring(shapes: &[Shape], color: egui::Color32, region: Rect, min_frac: f32) -> bool {
+    let mut flat = Vec::new();
+    collect_flat_shapes(shapes, &mut flat);
+    flat.into_iter().any(|s| {
+        matches!(
+            s,
+            Shape::Rect(r)
+                if r.stroke.color == color
+                    && r.stroke.width >= 0.9
+                    && r.rect.width() >= region.width() * min_frac
+                    && r.rect.height() >= region.height() * min_frac
+                    && region.expand(4.0).contains(r.rect.center())
+        )
+    })
+}
+
+fn wheel_events(pos: Pos2, delta: Vec2, modifiers: Modifiers) -> Vec<egui::Event> {
+    vec![
+        egui::Event::PointerMoved(pos),
+        egui::Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: Vec2::ZERO,
+            phase: TouchPhase::Start,
+            source: MouseWheelSource::Wheel,
+            modifiers,
+        },
+        egui::Event::MouseWheel { unit: MouseWheelUnit::Point, delta, phase: TouchPhase::Move, source: MouseWheelSource::Wheel, modifiers },
+    ]
+}
+
+fn click_and_settle(ctx: &egui::Context, app: &mut UiApp, vp: Vec2, pos: Pos2, t: f64) -> (Vec<Shape>, FrameInspectMeta) {
+    let _ = run_shell_raw_frame(
+        ctx,
+        app,
+        vp,
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+            egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+        ],
+        t,
+    );
+    settle_shell_raw_frames(ctx, app, vp, t + 0.02)
+}
+
+fn run_frame_with_non_zero_animation(
+    ctx: &egui::Context,
+    app: &mut UiApp,
+    vp: Vec2,
+    events: Vec<egui::Event>,
+    time: f64,
+    predicted_dt: f32,
+) -> (Vec<Shape>, FrameInspectMeta) {
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale).with_reduced_motion(false);
+    tokens.apply_to_ctx(ctx);
+    ctx.all_styles_mut(|style| {
+        style.animation_time = tokens.metrics.max_motion_sec;
+        style.visuals.text_cursor.blink = false;
+    });
+    let mut views = std::mem::take(&mut app.egui_views);
+    let mut meta = FrameInspectMeta::new();
+    let mut intents = PendingUiIntents::new();
+    let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vp)), time: Some(time), predicted_dt, events, ..Default::default() };
+    let mut out = ctx.run_ui(raw, |ui| {
+        meta.begin_pass(ui.ctx());
+        let _ = render_egui_shell_frame(ui, app, &mut views, &mut meta, &mut intents);
+    });
+    out.textures_delta.clear();
+    let shapes: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+    app.egui_views = views;
+    let _ = intents.commit_all_if_settled(app, false);
+    (shapes, meta)
+}
+
+#[test]
+fn wheel_over_floating_note_atop_graph_canvas_does_not_pan_or_zoom_graph() -> Result<(), String> {
+    let mut app = ShellFixture::rich_workspace_app();
+    app.execute_command("sheet.select", json!({ "sheet_id": "gs-xy" })).map_err(|e| e.to_string())?;
+    let note_body = (1..=18).map(|i| format!("Line {i}: dose-response observation details")).collect::<Vec<_>>().join("\n");
+    let added = app
+        .execute_command(
+            "sheet.addFloatingNote",
+            json!({
+                "sheet_id": "gs-xy",
+                "body_markdown": note_body,
+                "bounds_pt": { "x": 40.0, "y": 40.0, "width": 260.0, "height": 150.0 }
+            }),
+        )
+        .map_err(|e| e.to_string())?;
+    let note_id = added.payload.get("note_id").and_then(|v| v.as_str()).ok_or("missing note_id")?.to_owned();
+    app.egui_views.trailing_collapsed_rail = true;
+    app.sync_views();
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_driver_font_definitions());
+    let vp = vec2(1280.0, 800.0);
+    let (_, meta0) = settle_shell_raw_frames(&ctx, &mut app, vp, 0.05);
+
+    let note_wid = format!("floating_note.gs-xy.{note_id}.card");
+    let note_rect = meta0.find_by_widget_id(&note_wid).ok_or_else(|| format!("missing `{note_wid}`"))?.clipped_rect;
+    let canvas_rect = meta0.find_by_widget_id("canvas.viewport").ok_or("missing `canvas.viewport`")?.clipped_rect;
+    assert!(canvas_rect.intersects(note_rect), "floating note must sit atop graph canvas");
+
+    let initial_pan = (app.canvas_dialogs.canvas.pan_pt, app.egui_views.canvas_view.pan_pt);
+    let initial_zoom = app.canvas_dialogs.canvas.zoom;
+
+    // 1. Plain vertical wheel over FloatingNote must NOT pan the graph canvas underneath (`I4.8`).
+    let _ = run_shell_raw_frame(&ctx, &mut app, vp, wheel_events(note_rect.center(), vec2(0.0, -80.0), Modifiers::NONE), 0.12);
+    let _ = settle_shell_raw_frames(&ctx, &mut app, vp, 0.14);
+    assert_eq!((app.canvas_dialogs.canvas.pan_pt, app.egui_views.canvas_view.pan_pt), initial_pan, "wheel over FloatingNote must not pan graph");
+    assert!((app.canvas_dialogs.canvas.zoom - initial_zoom).abs() < 1e-6, "wheel over FloatingNote must not zoom graph");
+
+    // 2. Ctrl+wheel zoom over FloatingNote must NOT zoom the graph canvas underneath (`I4.8`).
+    let _ = run_shell_raw_frame(&ctx, &mut app, vp, wheel_events(note_rect.center(), vec2(0.0, 120.0), Modifiers::CTRL), 0.20);
+    let _ = settle_shell_raw_frames(&ctx, &mut app, vp, 0.22);
+    assert_eq!((app.canvas_dialogs.canvas.pan_pt, app.egui_views.canvas_view.pan_pt), initial_pan, "Ctrl+wheel over FloatingNote must not pan graph");
+    assert!((app.canvas_dialogs.canvas.zoom - initial_zoom).abs() < 1e-6, "Ctrl+wheel over FloatingNote must not zoom graph");
+
+    // 3. Control check: wheel directly on uncovered Graph canvas DOES pan the graph.
+    let uncovered = pos2(canvas_rect.right() - 24.0, canvas_rect.bottom() - 24.0);
+    assert!(!note_rect.contains(uncovered), "probe point must lie outside FloatingNote");
+    let _ = run_shell_raw_frame(&ctx, &mut app, vp, wheel_events(uncovered, vec2(0.0, -60.0), Modifiers::NONE), 0.28);
+    let _ = settle_shell_raw_frames(&ctx, &mut app, vp, 0.30);
+    assert_ne!((app.canvas_dialogs.canvas.pan_pt, app.egui_views.canvas_view.pan_pt), initial_pan, "wheel on unobstructed canvas must still pan");
+    Ok(())
+}
+
+#[test]
+fn wheel_over_floating_note_atop_frozen_grid_header_does_not_scroll_grid() -> Result<(), String> {
+    let mut app = ShellFixture::new("Tall Grid").with_column_grid("col-tall", "Tall Table", 12, 80).select_in_navigator("col-tall").into_app();
+    let added = app
+        .execute_command(
+            "sheet.addFloatingNote",
+            json!({
+                "sheet_id": "col-tall",
+                "body_markdown": "Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\nLine 7\nLine 8",
+                "bounds_pt": { "x": 6.0, "y": 6.0, "width": 240.0, "height": 110.0 }
+            }),
+        )
+        .map_err(|e| e.to_string())?;
+    let note_id = added.payload.get("note_id").and_then(|v| v.as_str()).ok_or("missing note_id")?.to_owned();
+    app.egui_views.trailing_collapsed_rail = true;
+    app.sync_views();
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_driver_font_definitions());
+    let vp = vec2(1280.0, 600.0);
+    let (_, meta0) = settle_shell_raw_frames(&ctx, &mut app, vp, 0.05);
+
+    let note_wid = format!("floating_note.col-tall.{note_id}.card");
+    let note_rect = meta0.find_by_widget_id(&note_wid).ok_or_else(|| format!("missing `{note_wid}`"))?.clipped_rect;
+    let initial_scroll = app.egui_views.column_grid.scroll_offset_pt;
+
+    // Wheel over the FloatingNote positioned over the frozen top-left grid gutter/headers must not scroll the grid.
+    let _ = run_shell_raw_frame(
+        &ctx,
+        &mut app,
+        vp,
+        wheel_events(pos2(note_rect.left() + 24.0, note_rect.top() + 56.0), vec2(-80.0, -120.0), Modifiers::NONE),
+        0.12,
+    );
+    let _ = settle_shell_raw_frames(&ctx, &mut app, vp, 0.14);
+    assert_eq!(app.egui_views.column_grid.scroll_offset_pt, initial_scroll, "wheel over FloatingNote must not scroll frozen grid headers/gutter");
+
+    // Control check: wheel directly on the unobstructed frozen row gutter below the FloatingNote DOES scroll vertically.
+    let gutter_probe = pos2(note_rect.left() + 14.0, note_rect.bottom() + 40.0);
+    assert!(!note_rect.contains(gutter_probe), "gutter probe must lie below FloatingNote");
+    let _ = run_shell_raw_frame(&ctx, &mut app, vp, wheel_events(gutter_probe, vec2(0.0, -120.0), Modifiers::NONE), 0.22);
+    let _ = settle_shell_raw_frames(&ctx, &mut app, vp, 0.24);
+    assert!(app.egui_views.column_grid.scroll_offset_pt.y > initial_scroll.y, "wheel on unobstructed frozen row gutter must scroll vertically");
+    Ok(())
+}
+
+#[test]
+fn mouse_clicks_in_trailing_studio_and_single_pane_center_stage_never_draw_whole_pane_focus_ring() -> Result<(), String> {
+    for mode in [UiThemeMode::Light, UiThemeMode::Dark, UiThemeMode::HighContrast] {
+        let mut app = ShellFixture::rich_workspace_app();
+        app.set_theme_mode(mode);
+        app.execute_command("sheet.select", json!({ "sheet_id": "gs-xy" })).map_err(|e| e.to_string())?;
+        app.nav.inspector_open = true;
+        app.egui_views.trailing_collapsed_rail = false;
+        app.sync_views();
+
+        let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(build_driver_font_definitions());
+        let vp = vec2(1360.0, 820.0);
+
+        let (shapes0, meta0) = settle_shell_raw_frames(&ctx, &mut app, vp, 0.05);
+        let canvas_rect = meta0.find_by_widget_id("canvas.viewport").ok_or("missing `canvas.viewport`")?.clipped_rect;
+        let studio_hdr = meta0.find_by_widget_id("inspector.panel_header").ok_or("missing `inspector.panel_header`")?.clipped_rect;
+        let studio_rect = Rect::from_min_max(studio_hdr.min, pos2(studio_hdr.right(), canvas_rect.bottom()));
+
+        // Startup must not draw whole-pane focus rings on CenterStage or Trailing Studio.
+        assert!(!has_large_focus_ring(&shapes0, tokens.focus_ring, canvas_rect, 0.8), "{mode:?}: startup must not draw whole-pane CenterStage ring");
+        assert!(!has_large_focus_ring(&shapes0, tokens.focus_ring, studio_rect, 0.8), "{mode:?}: startup must not draw whole-pane Studio ring");
+
+        // 1. Clicking inside single-pane CenterStage must NOT draw a whole-pane focus ring (`V2.6`, `V7.3`).
+        let (shapes1, _) = click_and_settle(&ctx, &mut app, vp, canvas_rect.center(), 0.12);
+        assert_eq!(app.nav.active_pane, ActiveWorkspacePane::MainCanvasOrGrid);
+        assert!(!app.egui_views.center_stage.keyboard_focus_visible, "{mode:?}: mouse click must clear keyboard_focus_visible");
+        assert!(
+            !has_large_focus_ring(&shapes1, tokens.focus_ring, canvas_rect, 0.8),
+            "{mode:?}: mouse click in single-pane CenterStage must not paint whole-pane focus_ring"
+        );
+
+        // 2. Focusing Trailing Studio must NOT paint a full-pane focus_ring border around the Inspector (`V2.6`, `DPD5`).
+        app.nav.active_pane = ActiveWorkspacePane::Inspector;
+        let (shapes2, _) = click_and_settle(&ctx, &mut app, vp, studio_hdr.center(), 0.18);
+        assert!(
+            !has_large_focus_ring(&shapes2, tokens.focus_ring, studio_rect, 0.8),
+            "{mode:?}: Trailing Studio must not paint a full-pane focus_ring border"
+        );
+
+        // 3. Keyboard `F6` pane focus to CenterStage MUST show the pixel-snapped 2 pt focus ring (`V7.3`),
+        //    and a subsequent mouse click must suppress it again.
+        let mut t = 0.26;
+        let mut last_shapes = Vec::new();
+        for _ in 0..5 {
+            let _ = run_shell_raw_frame(
+                &ctx,
+                &mut app,
+                vp,
+                vec![egui::Event::Key { key: Key::F6, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }],
+                t,
+            );
+            let (s, _) = settle_shell_raw_frames(&ctx, &mut app, vp, t + 0.02);
+            last_shapes = s;
+            t += 0.08;
+            if app.nav.active_pane == ActiveWorkspacePane::MainCanvasOrGrid {
+                break;
+            }
+        }
+        assert_eq!(app.nav.active_pane, ActiveWorkspacePane::MainCanvasOrGrid, "{mode:?}: F6 must reach MainCanvasOrGrid");
+        assert!(app.egui_views.center_stage.keyboard_focus_visible, "{mode:?}: F6 must enable keyboard_focus_visible");
+        assert!(
+            has_large_focus_ring(&last_shapes, tokens.focus_ring, canvas_rect, 0.8),
+            "{mode:?}: F6 keyboard focus on CenterStage must paint 2 pt focus_ring"
+        );
+
+        let (shapes_after_click, _) = click_and_settle(&ctx, &mut app, vp, canvas_rect.center(), t + 0.06);
+        assert!(!app.egui_views.center_stage.keyboard_focus_visible);
+        assert!(
+            !has_large_focus_ring(&shapes_after_click, tokens.focus_ring, canvas_rect, 0.8),
+            "{mode:?}: mouse click after F6 must dismiss whole-pane focus_ring"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn command_palette_and_popups_open_at_full_opacity_with_instant_scroll() -> Result<(), String> {
+    let mut app = ShellFixture::rich_workspace_app();
+    app.host_draws_menu_bar = false;
+    app.execute_command("sheet.select", json!({ "sheet_id": "ds-xy" })).map_err(|e| e.to_string())?;
+    app.sync_views();
+
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale).with_reduced_motion(false);
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_driver_font_definitions());
+    let vp = vec2(1280.0, 800.0);
+
+    // Warm up frame 0 before opening Command Palette.
+    let _ = run_frame_with_non_zero_animation(&ctx, &mut app, vp, Vec::new(), 1.0, 0.002);
+
+    // Open Command Palette and render Frame 1 only 2 ms later (vs 150 ms `animation_time`).
+    app.canvas_dialogs.active_dialog = ActiveDialog::CommandPalette;
+    app.egui_views.command_palette.just_opened = true;
+    let (pal_shapes, pal_meta) = run_frame_with_non_zero_animation(&ctx, &mut app, vp, Vec::new(), 1.002, 0.002);
+    let dialog_rect = pal_meta.find_by_widget_id("palette.dialog").ok_or("missing `palette.dialog`")?.clipped_rect;
+
+    let mut flat = Vec::new();
+    collect_flat_shapes(&pal_shapes, &mut flat);
+    let has_full_opacity_card = flat.iter().any(|s| {
+        matches!(
+            s,
+            Shape::Rect(r) if r.fill == tokens.surface_card && r.fill.a() == 255 && dialog_rect.expand(4.0).contains(r.rect.center())
+        )
+    });
+    assert!(has_full_opacity_card, "Command Palette must paint at full opacity on frame 1 (`.fade_in(false)`, `V9.1`)");
+
+    // Stepping selection past the visible rows must scroll immediately without multi-frame lerp lag (`.animated(false)`).
+    let mut t = 1.01;
+    for _ in 0..14 {
+        let _ = run_frame_with_non_zero_animation(
+            &ctx,
+            &mut app,
+            vp,
+            vec![egui::Event::Key { key: Key::ArrowDown, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }],
+            t,
+            0.002,
+        );
+        t += 0.004;
+    }
+    let (_, after_nav_meta) = run_frame_with_non_zero_animation(&ctx, &mut app, vp, Vec::new(), t + 0.002, 0.002);
+    let sel_idx = app.canvas_dialogs.command_palette.selected_index;
+    let sel_wid = format!("palette.item.{sel_idx}");
+    let sel_node =
+        after_nav_meta.find_by_widget_id(&sel_wid).ok_or_else(|| format!("selected `{sel_wid}` should be scrolled into view instantly"))?;
+    assert!(dialog_rect.contains_rect(sel_node.clipped_rect.shrink(1.0)), "selected palette item must be fully visible inside dialog");
+
+    // Close palette and check SheetFindBar instant full-opacity paint on Frame 1 (`V9.1`).
+    app.canvas_dialogs.close_dialog();
+    app.egui_views.sheet_find.open = true;
+    app.egui_views.sheet_find.last_sheet_id = Some(SheetId::new("ds-xy"));
+    let (find_shapes, find_meta) = run_frame_with_non_zero_animation(&ctx, &mut app, vp, Vec::new(), 2.002, 0.002);
+    let find_input = find_meta.find_by_widget_id("sheet_find.query").ok_or("missing `sheet_find.query`")?.clipped_rect;
+    let mut flat_find = Vec::new();
+    collect_flat_shapes(&find_shapes, &mut flat_find);
+    let has_full_opacity_find_card = flat_find.iter().any(|s| {
+        matches!(
+            s,
+            Shape::Rect(r) if r.fill == tokens.panel_bg && r.fill.a() == 255 && r.rect.contains(find_input.center())
+        )
+    });
+    assert!(has_full_opacity_find_card, "SheetFindBar must paint at full opacity on frame 1 (`.fade_in(false)`, `V9.1`)");
+
+    // Also verify in-window File menu popup opens at full opacity on its first visible frame (`V9.1`).
+    app.egui_views.sheet_find.open = false;
+    let (_, base_meta) = run_frame_with_non_zero_animation(&ctx, &mut app, vp, Vec::new(), 3.0, 0.002);
+    let file_btn = base_meta.find_by_widget_id("menu.file").ok_or("missing `menu.file`")?.clipped_rect;
+    let _ = run_frame_with_non_zero_animation(
+        &ctx,
+        &mut app,
+        vp,
+        vec![
+            egui::Event::PointerMoved(file_btn.center()),
+            egui::Event::PointerButton { pos: file_btn.center(), button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+            egui::Event::PointerButton { pos: file_btn.center(), button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+        ],
+        3.002,
+        0.002,
+    );
+    // Sizing pass happens on click frame; next frame is the first visible frame (only 2 ms elapsed).
+    let (menu_shapes, menu_meta) = run_frame_with_non_zero_animation(&ctx, &mut app, vp, Vec::new(), 3.004, 0.002);
+    let menu_popup = menu_meta.find_by_widget_id("popup.menu.file").ok_or("missing `popup.menu.file`")?.clipped_rect;
+    let mut flat_menu = Vec::new();
+    collect_flat_shapes(&menu_shapes, &mut flat_menu);
+    let has_full_opacity_menu = flat_menu.iter().any(|s| {
+        matches!(
+            s,
+            Shape::Rect(r) if r.fill == tokens.surface_card && r.fill.a() == 255 && menu_popup.expand(6.0).contains(r.rect.center())
+        )
+    });
+    assert!(has_full_opacity_menu, "In-window File menu popup must open at full opacity on its first visible frame (`V9.1`)");
+    Ok(())
+}
+
+#[test]
+fn unified_muted_scrollbars_hover_grab_geometry_and_overflow_cue() -> Result<(), String> {
+    for mode in UiThemeMode::ALL {
+        let tokens = Tokens::for_mode(mode);
+        let mac = tokens.platform_scroll_style_for(true);
+        let desktop = tokens.platform_scroll_style_for(false);
+
+        assert!(!mac.foreground_color && !desktop.foreground_color, "{mode:?}: muted scrollbars must use foreground_color=false");
+        assert_eq!(mac.bar_width, 9.0, "{mode:?}: macOS hover grab target must be 9 pt");
+        assert_eq!(desktop.bar_width, 9.0, "{mode:?}: desktop hover grab target must be 9 pt");
+        assert!((5.0..=6.0).contains(&mac.floating_width), "{mode:?}: macOS resting bar must be 5–6 pt");
+        assert!((5.0..=6.0).contains(&desktop.floating_width), "{mode:?}: desktop resting bar must be 5–6 pt");
+        assert_eq!(mac.allocated_width(), mac.bar_width + mac.bar_inner_margin + mac.bar_outer_margin);
+        assert_eq!(desktop.allocated_width(), desktop.bar_width + desktop.bar_inner_margin + desktop.bar_outer_margin);
+
+        if mode == UiThemeMode::HighContrast {
+            assert_eq!(mac.fade.strength, 0.0);
+        } else {
+            assert!(mac.fade.strength > 0.0 && mac.fade.size > 0.0, "{mode:?}: macOS overlay scrollbar must signal overflow with fade");
+        }
+
+        // Verify `paint_scroll_overflow_cue_for_platform` emits bottom+right cues ONLY when clipped on macOS.
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(200.0, 120.0));
+        let paint_cue_lines = |is_macos: bool, content_size: Vec2, offset: Vec2| -> usize {
+            let mut out =
+                ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0))), ..Default::default() }, |ui| {
+                    paint_scroll_overflow_cue_for_platform(ui, &tokens, rect, content_size, offset, is_macos);
+                });
+            out.textures_delta.clear();
+            let shapes: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+            let mut flat = Vec::new();
+            collect_flat_shapes(&shapes, &mut flat);
+            flat.into_iter().filter(|s| matches!(s, Shape::LineSegment { .. })).count()
+        };
+        assert_eq!(paint_cue_lines(true, vec2(400.0, 300.0), Vec2::ZERO), 2, "{mode:?}: macOS clipped bottom+right must emit 2 cues");
+        assert_eq!(paint_cue_lines(true, vec2(400.0, 300.0), vec2(200.0, 180.0)), 0, "{mode:?}: scrolled to end emits 0 cues");
+        assert_eq!(paint_cue_lines(false, vec2(400.0, 300.0), Vec2::ZERO), 0, "{mode:?}: desktop visible bars need 0 extra overlay cues");
+    }
+
+    // Verify Trailing Studio inner widgets are NOT polluted with `tokens.border` resting bg_fill (`DPD2`).
+    for mode in [UiThemeMode::Light, UiThemeMode::Dark] {
+        let mut app = ShellFixture::rich_workspace_app();
+        app.set_theme_mode(mode);
+        app.execute_command("sheet.select", json!({ "sheet_id": "gs-xy" })).map_err(|e| e.to_string())?;
+        app.nav.inspector_open = true;
+        app.egui_views.trailing_collapsed_rail = false;
+        app.sync_views();
+
+        let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(build_driver_font_definitions());
+        let vp = vec2(1360.0, 820.0);
+        let _ = settle_shell_raw_frames(&ctx, &mut app, vp, 0.05);
+        assert_eq!(
+            ctx.global_style().visuals.widgets.inactive.bg_fill,
+            egui::Color32::TRANSPARENT,
+            "{mode:?}: global inactive.bg_fill must stay transparent (`V3.6`)"
+        );
+        assert_eq!(
+            ctx.global_style().spacing.scroll.bar_width,
+            tokens.metrics.scroll_bar_hover_thickness,
+            "{mode:?}: global scroll.bar_width must use scroll_bar_hover_thickness"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn accesskit_ui_inspect_on_inspector_and_command_palette_meets_section_9_1() -> Result<(), String> {
+    use curvebook_ui_egui::inspect::{UiTreeSnapshot, UiWidgetNode};
+    use curvebook_ui_egui::interaction::ViewportMetrics;
+
+    fn collect_snapshot_nodes(snap: &UiTreeSnapshot) -> Vec<&UiWidgetNode> {
+        let mut out = Vec::new();
+        if let Some(tb) = &snap.toolbar {
+            out.extend(tb.iter());
+        }
+        if let Some(tabs) = &snap.tabs {
+            out.extend(tabs.iter());
+        }
+        if let Some(canvas) = &snap.canvas_elements {
+            out.extend(canvas.iter());
+        }
+        if let Some(grid) = &snap.grid_cells {
+            out.extend(grid.iter());
+        }
+        if let Some(menus) = &snap.menus {
+            for m in menus {
+                out.extend(m.items.iter());
+            }
+        }
+        if let Some(dlg) = &snap.dialog {
+            out.extend(dlg.tabs.iter());
+            out.extend(dlg.controls.iter());
+            out.extend(dlg.buttons.iter());
+        }
+        out
+    }
+
+    let mut app = ShellFixture::rich_workspace_app();
+    app.host_draws_menu_bar = false;
+    app.execute_command("sheet.select", json!({ "sheet_id": "gs-xy" })).map_err(|e| e.to_string())?;
+    app.nav.navigator_open = true;
+    app.nav.inspector_open = true;
+    app.nav.active_pane = ActiveWorkspacePane::Inspector;
+    app.egui_views.trailing_collapsed_rail = false;
+    app.sync_views();
+
+    let metrics = ViewportMetrics::new(1440.0, 900.0, 1.0);
+    let snap = app.inspect_egui_shell_snapshot(metrics, Some("all"), true);
+    assert_eq!(snap.active_dialog, "none");
+    assert_eq!(snap.active_sheet_kind.as_deref(), Some("graph"));
+    let has_inspector_tab = snap.tabs.as_deref().unwrap_or(&[]).iter().any(|w| w.widget_id.starts_with("inspector."));
+    assert!(has_inspector_tab, "ui.inspect should expose inspector tabs in snap.tabs");
+    let nodes = collect_snapshot_nodes(&snap);
+    let unlabelled: Vec<_> = nodes
+        .iter()
+        .filter(|w| matches!(w.role.as_str(), "button" | "textbox" | "checkbox" | "combobox" | "tab" | "menuitem") && w.label.trim().is_empty())
+        .collect();
+    assert!(unlabelled.is_empty(), "§9.1: unlabelled interactive controls in Inspector state: {unlabelled:?}");
+    let missing_disabled_reason: Vec<_> = nodes
+        .iter()
+        .filter(|w| !w.enabled && w.disabled_reason.as_deref().is_none_or(|s| s.trim().is_empty()))
+        .map(|w| (w.widget_id.as_str(), w.role.as_str(), w.label.as_str()))
+        .collect();
+    assert!(missing_disabled_reason.is_empty(), "§9.1: disabled controls missing disabled_reason: {missing_disabled_reason:?}");
+
+    // Check FrameInspectMeta + raw AccessKit tree for Inspector header, interactive labels, and ScrollBar roles.
+    let ak_ctx = egui::Context::default();
+    ak_ctx.enable_accesskit();
+    ak_ctx.set_fonts(build_driver_font_definitions());
+    let mut ak_update = None;
+    let mut ak_meta = FrameInspectMeta::default();
+    for step in 0..3 {
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))),
+            time: Some(f64::from(step) * 0.05),
+            ..Default::default()
+        };
+        let mut frame_meta = FrameInspectMeta::default();
+        let mut out = ak_ctx.run_ui(raw, |ui| {
+            let mut views = std::mem::take(&mut app.egui_views);
+            let mut intents = PendingUiIntents::default();
+            let _ = render_egui_shell_frame(ui, &app, &mut views, &mut frame_meta, &mut intents);
+            app.egui_views = views;
+        });
+        out.textures_delta.clear();
+        ak_update = out.platform_output.accesskit_update.take();
+        ak_meta = frame_meta;
+    }
+    assert!(ak_meta.find_by_widget_id("inspector.panel_header").is_some(), "FrameInspectMeta should expose inspector.panel_header");
+    let unlabelled_inspector: Vec<_> = ak_meta
+        .entries
+        .iter()
+        .filter(|e| {
+            e.widget_id.starts_with("inspector.")
+                && matches!(e.role.as_str(), "button" | "textbox" | "checkbox" | "combobox" | "tab")
+                && e.label.trim().is_empty()
+        })
+        .map(|e| e.widget_id.as_str())
+        .collect();
+    assert!(unlabelled_inspector.is_empty(), "§9.1: unlabelled inspector controls: {unlabelled_inspector:?}");
+    let ak_update = ak_update.ok_or("missing accesskit_update")?;
+    let scrollbar_count = ak_update.nodes.iter().filter(|(_, n)| n.role() == egui::accesskit::Role::ScrollBar).count();
+    assert!(scrollbar_count >= 1, "expected at least one AccessKit Role::ScrollBar node in Inspector workspace");
+
+    // Open Command Palette in Light mode and verify §9.1 modal dialog focus + roles + labels.
+    app.set_theme_mode(UiThemeMode::Light);
+    app.canvas_dialogs.active_dialog = ActiveDialog::CommandPalette;
+    app.egui_views.command_palette.just_opened = true;
+    let pal_snap = app.inspect_egui_shell_snapshot(metrics, Some("all"), true);
+    assert_eq!(pal_snap.active_dialog, "command_palette");
+    let pal_dlg = pal_snap.dialog.as_ref().ok_or("missing Command Palette dialog snapshot")?;
+    assert_eq!(pal_dlg.dialog_kind, "command_palette");
+    assert!(!pal_dlg.title.trim().is_empty(), "§9.1: Command Palette dialog must expose a non-empty title");
+    let pal_query = pal_snap.find_widget("palette.query").ok_or("missing palette.query")?;
+    assert_eq!(pal_query.role, "textbox");
+    assert!(!pal_query.label.trim().is_empty(), "§9.1: palette.query must expose a non-empty accessible label");
+    assert_eq!(
+        pal_snap.focus_widget_id.as_deref(),
+        Some("palette.query"),
+        "§9.1: opening Command Palette must move keyboard focus inside the modal to palette.query"
+    );
+    let pal_unlabelled: Vec<_> = pal_dlg.controls.iter().chain(&pal_dlg.buttons).filter(|w| w.label.trim().is_empty()).collect();
+    assert!(pal_unlabelled.is_empty(), "§9.1: unlabelled controls in Command Palette: {pal_unlabelled:?}");
+    let pal_missing_reason: Vec<_> = pal_dlg
+        .controls
+        .iter()
+        .filter(|w| w.widget_id.starts_with("palette.item.") && !w.enabled && w.disabled_reason.as_deref().is_none_or(|s| s.trim().is_empty()))
+        .collect();
+    assert!(pal_missing_reason.is_empty(), "§9.1: disabled palette rows missing disabled_reason: {pal_missing_reason:?}");
+    Ok(())
+}

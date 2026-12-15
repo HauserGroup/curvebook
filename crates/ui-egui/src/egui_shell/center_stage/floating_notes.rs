@@ -819,6 +819,7 @@ pub(super) fn render_floating_notes_overlay(
         let area_resp = egui::Area::new(Id::unique(("center_stage_floating_note", sheet_id.as_str(), note_id.as_str())))
             .order(order)
             .fixed_pos(card_rect.min)
+            .fade_in(false)
             .interactable(enabled)
             .constrain_to(stage_bounds)
             .show(ui.ctx(), |area_ui| {
@@ -828,13 +829,17 @@ pub(super) fn render_floating_notes_overlay(
                 let (frame_rect, frame_resp) = area_ui.allocate_exact_size(card_rect.size(), Sense::hover());
                 let card_ak = format!("Floating Note {note_id}");
                 frame_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Region, enabled, card_ak.clone()));
+                let card_radius = CornerRadius::same(tokens.metrics.radius_sm);
                 area_ui.painter().rect(
                     frame_rect,
-                    CornerRadius::same(4),
+                    card_radius,
                     fill,
-                    Stroke::new(if is_focused { 2.0 } else { 1.0 }, if is_focused { tokens.focus_ring } else { tokens.border }),
+                    if is_focused { Stroke::NONE } else { Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border) },
                     StrokeKind::Inside,
                 );
+                if is_focused {
+                    crate::egui_shell::ui_kit::paint_focus_ring_snapped(area_ui.painter(), frame_rect, card_radius, tokens);
+                }
 
                 let hdr_rect = Rect::from_min_max(frame_rect.min, pos2(frame_rect.right(), frame_rect.top() + FLOATING_NOTE_HEADER_H_PT));
                 render_floating_note_header(area_ui, views, &cx, hdr_rect, meta, intents);

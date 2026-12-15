@@ -593,10 +593,11 @@ pub fn render_canvas_view_for_sheet(
         }
     }
 
-    // Wheel pan / Ctrl+Meta wheel zoom / trackpad pinch zoom over canvas viewport
+    // Wheel pan / Ctrl+Meta wheel zoom / trackpad pinch zoom over canvas viewport (`I4.8`, `ID13`)
     if ctx_in.enabled {
         let pointer_pos = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()));
-        let over_canvas = pointer_pos.is_some_and(|p| mat_rect.contains(p)) || resp.hovered();
+        let pointer_owns_layer = |p: egui::Pos2| ui.ctx().layer_id_at(p).is_none_or(|top| top == ui.layer_id());
+        let over_canvas = pointer_pos.is_some_and(|p| mat_rect.contains(p) && pointer_owns_layer(p)) || (pointer_pos.is_none() && resp.hovered());
         if over_canvas {
             let anchor = pointer_pos.unwrap_or(unpanned_paper_center);
             let anchor_pt = [f64::from(anchor.x - unpanned_paper_center.x), f64::from(anchor.y - unpanned_paper_center.y)];
@@ -684,7 +685,7 @@ struct ImageDropCtx<'a> {
 fn handle_canvas_image_drop(ui: &egui::Ui, drop: &ImageDropCtx<'_>, intents: &mut PendingUiIntents) {
     let ImageDropCtx { painter, sheet_id, is_layout, mat_rect, paper_rect, scene_size_pt, tokens } = *drop;
     let pointer_pos = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()));
-    let over_canvas = pointer_pos.is_some_and(|p| mat_rect.contains(p));
+    let over_canvas = pointer_pos.is_some_and(|p| mat_rect.contains(p) && ui.ctx().layer_id_at(p).is_none_or(|top| top == ui.layer_id()));
     let hovering_image = over_canvas
         && ui.input(|i| {
             i.raw.hovered_files.iter().any(|f| f.path.as_deref().is_some_and(is_supported_image_extension) || f.mime.starts_with("image/"))

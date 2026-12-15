@@ -474,7 +474,7 @@ pub(super) fn render_inline_menu_bar(
                 );
                 if enabled {
                     let mctx = MenuRenderCtx { app, tokens, locale: tokens.locale, live: ctx_in.live };
-                    egui::Popup::menu(&ov_resp).show(|ui| {
+                    show_instant_menu_popup(ui.ctx(), &ov_resp, |ui| {
                         apply_menu_popup_style(ui, mctx.tokens);
                         state.active_in_window_menu = Some(String::from("menu.bar.overflow"));
                         for sec in &sections[visible_count..] {
@@ -542,7 +542,7 @@ fn render_top_menu_button(
 
     if enabled {
         let mctx = MenuRenderCtx { app, tokens, locale: tokens.locale, live };
-        egui::Popup::menu(&resp).show(|ui| {
+        show_instant_menu_popup(ui.ctx(), &resp, |ui| {
             apply_menu_popup_style(ui, mctx.tokens);
             state.active_in_window_menu = Some(sec.menu_key.clone());
             render_section_menu_nodes(ui, mctx, &sec.nodes, meta, intents);
@@ -567,6 +567,21 @@ fn render_top_menu_button(
                 );
             }
         });
+    }
+}
+
+/// Render an in-window `egui::Popup::menu` at `0 ms` with zero fade-in latency (`V9.1`, `DPD5`).
+fn show_instant_menu_popup(ctx: &egui::Context, resp: &egui::Response, add_contents: impl FnOnce(&mut egui::Ui)) {
+    let prev_anim = ctx.global_style().animation_time;
+    if prev_anim > 0.0 {
+        ctx.global_style_mut(|s| s.animation_time = 0.0);
+    }
+    egui::Popup::menu(resp).show(|ui| {
+        ui.set_opacity(1.0);
+        add_contents(ui);
+    });
+    if prev_anim > 0.0 {
+        ctx.global_style_mut(|s| s.animation_time = prev_anim);
     }
 }
 
@@ -756,8 +771,13 @@ fn render_menu_leaf_item(
             .add_enabled_ui(item.enabled, |ui| {
                 ui.menu_button(&sub_trigger_label, |ui| {
                     apply_menu_popup_style(ui, mctx.tokens);
-                    let scroll_out =
-                        egui::ScrollArea::vertical().id_salt("popup.menu.ui.locale.set").max_height(LOCALE_SCROLL_MAX_H_PT).show(ui, |ui| {
+                    let saved_scroll = crate::egui_shell::ui_kit::apply_muted_scroll_visuals(ui, mctx.tokens);
+                    let scroll_out = egui::ScrollArea::vertical()
+                        .id_salt("popup.menu.ui.locale.set")
+                        .animated(false)
+                        .max_height(LOCALE_SCROLL_MAX_H_PT)
+                        .show(ui, |ui| {
+                            saved_scroll.restore(ui);
                             for (idx, &loc) in BETA_ACTIVE_LOCALES.iter().enumerate() {
                                 let canonical = normalize_locale(loc);
                                 let caption = locale_picker_label(loc);
@@ -790,6 +810,7 @@ fn render_menu_leaf_item(
                                 }
                             }
                         });
+                    saved_scroll.restore(ui);
                     let popup_rect = scroll_out.inner_rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect);
                     if popup_rect.is_positive() {
                         let popup_id = ui.scope_id().with("popup.menu.ui.locale.set");

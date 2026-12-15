@@ -663,16 +663,10 @@ pub(super) fn render_results_view_for_sheet_with_options(
         if let Some(target_x) = scroll_to_x {
             scroll_area = scroll_area.horizontal_scroll_offset(target_x);
         }
-        let style = ui.style_mut();
-        style.spacing.scroll.bar_width = 6.0;
-        style.spacing.scroll.bar_inner_margin = 2.0;
-        style.spacing.scroll.bar_outer_margin = 2.0;
-        style.spacing.scroll.foreground_color = false;
-        style.visuals.widgets.inactive.bg_fill = tokens.border;
-        style.visuals.widgets.hovered.bg_fill = tokens.text_muted;
-        style.visuals.widgets.active.bg_fill = tokens.text_primary;
+        let saved_scroll = super::ui_kit::apply_muted_scroll_visuals(ui, tokens);
         let high_contrast = app.theme.mode == crate::UiThemeMode::HighContrast;
         let scroll_out = scroll_area.show_viewport(ui, |ui, viewport| {
+            saved_scroll.restore(ui);
             let natural_w = render_result_tab_table(ui, rcx, tab_target, (pane_focused, high_contrast), viewport, state);
             report.natural_table_width_pt = natural_w;
             if !tab.footnotes.is_empty() {
@@ -729,6 +723,8 @@ pub(super) fn render_results_view_for_sheet_with_options(
                 }
             }
         });
+        saved_scroll.restore(ui);
+        super::ui_kit::paint_scroll_overflow_cue(ui, tokens, scroll_out.inner_rect, scroll_out.content_size, scroll_out.state.clamped_offset());
         state.scroll_offset_y = scroll_out.state.clamped_offset().y;
         state.scroll_offset_x = scroll_out.state.clamped_offset().x;
         if scroll_out.content_size.y > scroll_out.inner_rect.height() + 0.5 {

@@ -737,35 +737,34 @@ fn render_navigator_pane(
     }
     handle_navigator_keyboard(ui, app, state, &ctx_in, &visible_nodes, intents);
 
-    ui.scope(|ui| {
-        let style = ui.style_mut();
-        style.spacing.scroll.bar_width = 5.0;
-        style.spacing.scroll.bar_inner_margin = 2.0;
-        style.spacing.scroll.bar_outer_margin = 2.0;
-        style.spacing.scroll.foreground_color = false;
-        style.visuals.widgets.inactive.bg_fill = tokens.border;
-        style.visuals.widgets.hovered.bg_fill = tokens.text_muted;
-        style.visuals.widgets.active.bg_fill = tokens.text_primary;
+    let saved_scroll = crate::egui_shell::ui_kit::apply_muted_scroll_visuals(ui, tokens);
+    let nav_scroll = egui::ScrollArea::vertical().id_salt("leading_nav_scroll").animated(false).auto_shrink([false, false]).show(ui, |ui| {
+        saved_scroll.restore(ui);
+        let row_w = (ui.available_width() - pad_x * 2.0 - 4.0).max(96.0);
+        let q = state.search_draft.trim().to_lowercase();
+        let nested_mode = matches!(app.nav.nesting_mode, NavigatorNestingMode::NestedResultsUnderData);
+        let tree_ctx = NavigatorTreeCtx { app, dock: ctx_in, row_w, query: &q, visible_ids: &visible_ids };
 
-        egui::ScrollArea::vertical().id_salt("leading_nav_scroll").animated(false).auto_shrink([false, false]).show(ui, |ui| {
-            let row_w = (ui.available_width() - pad_x * 2.0 - 4.0).max(96.0);
-            let q = state.search_draft.trim().to_lowercase();
-            let nested_mode = matches!(app.nav.nesting_mode, NavigatorNestingMode::NestedResultsUnderData);
-            let tree_ctx = NavigatorTreeCtx { app, dock: ctx_in, row_w, query: &q, visible_ids: &visible_ids };
-
-            ui.horizontal(|ui| {
-                ui.add_space(pad_x);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    if nested_mode {
-                        render_nested_navigator_tree(ui, tree_ctx, state, signals, meta, intents);
-                    } else {
-                        render_folder_navigator_tree(ui, tree_ctx, state, signals, meta, intents);
-                    }
-                });
+        ui.horizontal(|ui| {
+            ui.add_space(pad_x);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                if nested_mode {
+                    render_nested_navigator_tree(ui, tree_ctx, state, signals, meta, intents);
+                } else {
+                    render_folder_navigator_tree(ui, tree_ctx, state, signals, meta, intents);
+                }
             });
         });
     });
+    saved_scroll.restore(ui);
+    crate::egui_shell::ui_kit::paint_scroll_overflow_cue(
+        ui,
+        tokens,
+        nav_scroll.inner_rect,
+        nav_scroll.content_size,
+        nav_scroll.state.clamped_offset(),
+    );
 }
 
 const fn chip_section(chip: NavigatorKindChip) -> Option<SheetSection> {

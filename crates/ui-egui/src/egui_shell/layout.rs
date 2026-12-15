@@ -215,7 +215,7 @@ impl LayoutMetrics {
         grid_header_tier_heights: [24.0, 24.0],
         min_hit_target_pt: 24.0,
         min_toolbar_target_pt: 28.0,
-        scroll_bar_thickness: 7.0,
+        scroll_bar_thickness: 6.0,
         scroll_bar_hover_thickness: 9.0,
         font_ui_body_pt: 13.0,
         font_ui_small_pt: 11.5,

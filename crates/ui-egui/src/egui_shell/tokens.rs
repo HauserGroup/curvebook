@@ -459,38 +459,47 @@ impl Tokens {
         egui::style::ScrollAnimation::new(current.points_per_second, egui::Rangef::new(current.duration.min.min(cap), current.duration.max.min(cap)))
     }
 
-    /// Platform-native thin scrollbar specification (`V4.9`).
+    /// Platform-native slim muted scrollbar specification (`V4.9`, `DPD2`, `R10.65` #5.1–#5.2).
     ///
-    /// Uses `floating = true` on all platforms so `egui` applies subtle handle/track opacity
-    /// over `foreground_color = true` (`text_primary`) while preserving `V3.6` transparent
-    /// `inactive.bg_fill` and allocating a non-overlapping gutter via `floating_allocated_width`.
-    /// On macOS, dormant scrollbars fade to `0.0` (overlay style); on Windows and Linux, dormant
-    /// scrollbars stay visible as a subtle soft thumb (`0.25` in Light/Dark, `0.65` in HighContrast).
+    /// Uses `floating = true` and `foreground_color = false` so [`super::ui_kit::apply_muted_scroll_visuals`]
+    /// drives the neutral muted handle progression (`border` at rest -> `text_muted` on hover ->
+    /// `text_primary` while dragging) while preserving `V3.6` transparent `inactive.bg_fill` on
+    /// inner widgets. Resting bars stay slim (`5–6 pt` via `floating_width`) and expand into a
+    /// `9 pt` hover grab target (`metrics.scroll_bar_hover_thickness` via `bar_width`), reserving
+    /// a non-overlapping gutter via `floating_allocated_width`. On macOS, dormant overlay bars
+    /// fade to `0.0` while `scroll.fade` provides a subtle edge overflow cue; on Windows and
+    /// Linux, dormant thumbs remain softly visible (`0.55` in Light/Dark, `0.85` in HighContrast).
     #[must_use]
     pub fn platform_scroll_style_for(&self, is_macos: bool) -> egui::style::ScrollStyle {
         let mut scroll = egui::style::ScrollStyle::floating();
         scroll.floating = true;
-        scroll.bar_width = self.metrics.scroll_bar_thickness;
-        scroll.floating_width = if is_macos { 4.0 } else { (self.metrics.scroll_bar_thickness - 1.0).max(4.0) };
+        scroll.bar_width = self.metrics.scroll_bar_hover_thickness;
+        scroll.floating_width = if is_macos { (self.metrics.scroll_bar_thickness - 1.0).max(5.0) } else { self.metrics.scroll_bar_thickness };
         scroll.bar_inner_margin = 2.0;
         scroll.bar_outer_margin = 2.0;
-        // Allocate the full gutter width so desktop scrollbars never overlap adjacent content.
+        // Allocate the full hover gutter width so scrollbars never overlap adjacent controls.
         scroll.floating_allocated_width = scroll.bar_width + scroll.bar_inner_margin + scroll.bar_outer_margin;
-        scroll.foreground_color = true;
+        scroll.foreground_color = false;
         if matches!(self.mode, UiThemeMode::HighContrast) {
-            scroll.dormant_handle_opacity = if is_macos { 0.0 } else { 0.65 };
-            scroll.active_handle_opacity = 0.85;
+            scroll.dormant_handle_opacity = if is_macos { 0.0 } else { 0.85 };
+            scroll.active_handle_opacity = 0.95;
             scroll.interact_handle_opacity = 1.0;
             scroll.dormant_background_opacity = if is_macos { 0.0 } else { 0.25 };
             scroll.active_background_opacity = 0.45;
             scroll.interact_background_opacity = 0.65;
+            scroll.fade = egui::style::ScrollFadeStyle { strength: 0.0, size: 0.0 };
         } else {
-            scroll.dormant_handle_opacity = if is_macos { 0.0 } else { 0.25 };
-            scroll.active_handle_opacity = 0.42;
-            scroll.interact_handle_opacity = 0.62;
+            scroll.dormant_handle_opacity = if is_macos { 0.0 } else { 0.55 };
+            scroll.active_handle_opacity = 0.78;
+            scroll.interact_handle_opacity = 1.0;
             scroll.dormant_background_opacity = 0.0;
-            scroll.active_background_opacity = 0.15;
-            scroll.interact_background_opacity = 0.30;
+            scroll.active_background_opacity = 0.12;
+            scroll.interact_background_opacity = 0.24;
+            scroll.fade = if is_macos {
+                egui::style::ScrollFadeStyle { strength: 0.45, size: 16.0 }
+            } else {
+                egui::style::ScrollFadeStyle { strength: 0.25, size: 12.0 }
+            };
         }
         scroll
     }
@@ -955,22 +964,31 @@ mod tests {
     #[test]
     fn v4_9_platform_scroll_style_matches_macos_and_desktop() {
         let t = Tokens::for_mode(UiThemeMode::Light);
+        assert!((5.0..=6.0).contains(&t.metrics.scroll_bar_thickness), "V4.9 resting bar must be 5–6 pt");
+        assert!((t.metrics.scroll_bar_hover_thickness - 9.0).abs() <= f32::EPSILON, "R10.65 #5.2 hover grab target must be 9 pt");
+
         let mac = t.platform_scroll_style_for(true);
         assert!(mac.floating);
-        assert!(mac.foreground_color);
+        assert!(!mac.foreground_color, "V4.9 muted handle uses widget bg_fill progression, not foreground_color");
         assert_eq!(mac.dormant_handle_opacity, 0.0);
-        assert_eq!(mac.bar_width, t.metrics.scroll_bar_thickness);
+        assert_eq!(mac.bar_width, t.metrics.scroll_bar_hover_thickness);
+        assert!((5.0..=6.0).contains(&mac.floating_width) && mac.floating_width < mac.bar_width);
         assert_eq!(mac.allocated_width(), mac.bar_width + mac.bar_inner_margin + mac.bar_outer_margin);
+        assert!(mac.fade.strength > 0.0 && mac.fade.size > 0.0, "R10.65 #5.1 macOS overlay scrollbars need an edge overflow cue");
 
         let desktop = t.platform_scroll_style_for(false);
-        assert!(desktop.floating, "desktop scrollbars use floating opacity to avoid solid-black thumbs");
-        assert!(desktop.foreground_color);
-        assert!(desktop.dormant_handle_opacity > 0.0 && desktop.dormant_handle_opacity < 0.5);
-        assert_eq!(desktop.bar_width, t.metrics.scroll_bar_thickness);
+        assert!(desktop.floating, "desktop scrollbars use floating opacity for muted handles");
+        assert!(!desktop.foreground_color, "V4.9 muted handle uses widget bg_fill progression, not foreground_color");
+        assert!(desktop.dormant_handle_opacity > 0.0 && desktop.dormant_handle_opacity < desktop.active_handle_opacity);
+        assert!(desktop.active_handle_opacity < desktop.interact_handle_opacity);
+        assert_eq!(desktop.bar_width, t.metrics.scroll_bar_hover_thickness);
+        assert_eq!(desktop.floating_width, t.metrics.scroll_bar_thickness);
         assert_eq!(desktop.allocated_width(), desktop.bar_width + desktop.bar_inner_margin + desktop.bar_outer_margin);
 
         let hc_desktop = Tokens::for_mode(UiThemeMode::HighContrast).platform_scroll_style_for(false);
-        assert!(hc_desktop.dormant_handle_opacity >= 0.6);
+        assert!(!hc_desktop.foreground_color);
+        assert!(hc_desktop.dormant_handle_opacity >= 0.8);
+        assert_eq!(hc_desktop.fade.strength, 0.0, "HighContrast disables gradient edge fade for crisp text contrast");
     }
 
     #[test]
