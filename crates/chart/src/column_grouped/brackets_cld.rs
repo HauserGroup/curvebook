@@ -8,7 +8,7 @@ use curvebook_doc::{
     PairwiseComparisonRecord, PairwiseDisplayMode, ProjectDocument, ResultSheet, ResultStatus,
 };
 use curvebook_palette::Rgba8;
-use curvebook_stats::cld::{CldOptions, compute_cld_from_result_sheet};
+use curvebook_stats::cld::{CldOptions, compute_cld_from_result_sheet, format_cld_caption};
 use curvebook_text::{ExportTypography, LocaleNumberPolicy, RichText, format_pvalue_label, measure_text_pt_with_typography};
 
 use super::{CategorySlotItem, ExtractedKind, RenderedSlotBound, gdo_summary_measure, raw_values, row_display_label};
@@ -48,6 +48,7 @@ pub(crate) struct ResolvedCldLabels {
     pub(crate) offset_pt: f64,
     pub(crate) color: Rgba8,
     pub(crate) labels: Vec<ResolvedCldSlot>,
+    pub(crate) caption: String,
 }
 
 #[derive(Debug, Clone)]
@@ -327,6 +328,10 @@ pub(crate) fn cld_reserved_top_margin_pt(spec: &GraphSpec) -> f64 {
     (font + offset + 6.0).clamp_or_lo(16.0, 34.0)
 }
 
+pub(crate) fn cld_reserved_bottom_margin_pt(has_cld: bool) -> f64 {
+    if has_cld { 14.0 } else { 0.0 }
+}
+
 fn collect_cld_means_override(res: &ResultSheet, slot_metas: &[CldSlotMeta<'_>]) -> Option<Vec<(usize, f64)>> {
     let needs_override = res.pairwise_comparisons.iter().any(|r| r.estimate_diff.is_none()) || matches!(res.analysis.kind, AnalysisKind::Survival(_));
     if !needs_override {
@@ -457,7 +462,8 @@ pub(crate) fn resolve_cld_overlay(
         match_cld_assignments_to_slots(&cld_res.sorted_assignments, slot_metas, graph.spec.grouped_arrangement, prefer_row_colon_col, warnings)?;
     let font_size_pt = if cld_spec.font_size_pt.is_finite() && cld_spec.font_size_pt > 0.0 { cld_spec.font_size_pt } else { 9.5 };
     let offset_pt = if cld_spec.offset_pt.is_finite() && cld_spec.offset_pt >= 0.0 { cld_spec.offset_pt } else { 6.0 };
-    Some(ResolvedCldLabels { font_size_pt, offset_pt, color: cld_spec.color, labels })
+    let caption = format_cld_caption(res, cld_spec.alpha_override);
+    Some(ResolvedCldLabels { font_size_pt, offset_pt, color: cld_spec.color, labels, caption })
 }
 
 fn find_cld_bound_index(bounds: &[RenderedSlotBound], group_key: usize, label: &str) -> Option<usize> {
@@ -526,6 +532,18 @@ pub(super) fn render_cld_labels_oriented(
             }));
             bound.val_ext_pt = bound.val_ext_pt.min(cld_y - label_h - 1.5);
         }
+    }
+    if !cld.caption.trim().is_empty() {
+        let caption_pt = cld.font_size_pt.clamp_or_lo(6.5, 7.5);
+        let caption_y = (scene.height_pt - 4.0).max(scene.plot_rect_pt.bottom() + 12.0);
+        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: RichText::plain(cld.caption.clone()),
+            anchor_pt: PointPt::new(scene.width_pt * 0.5, caption_y),
+            anchor: TextAnchor::Middle,
+            font_size_pt: caption_pt,
+            rotation_deg: 0.0,
+            color: cld.color,
+        }));
     }
 }
 
@@ -1201,7 +1219,6 @@ fn curly_brace_path(x0: f64, x1: f64, y: f64, amp: f64) -> Path2D {
         ],
     }
 }
-
 #[cfg(test)]
 #[path = "brackets_cld_tests.rs"]
 mod tests;

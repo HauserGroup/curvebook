@@ -67,16 +67,23 @@ pub(super) fn render_stage1_design(
     }
 
     form.ui.add_space(6.0);
-    form.section_title_with_tooltip(
-        tr(tokens.locale, "pw.section.solve_target"),
-        "Choose which quantity to solve for: required sample size (N), achieved power (1 - beta), or minimum detectable effect.",
-    );
+    form.section_title_with_tooltip(tr(tokens.locale, "pw.section.solve_target"), tr(tokens.locale, "pw.solve.tooltip"));
     if let Some(target) = form.segmented_row([
-        SegmentItem::new("power.solve.sample_size", "Sample Size (N)", PowerSolveTarget::SampleSize, pw.solve_target == PowerSolveTarget::SampleSize),
-        SegmentItem::new("power.solve.power", "Power (1 - β)", PowerSolveTarget::Power, pw.solve_target == PowerSolveTarget::Power),
+        SegmentItem::new(
+            "power.solve.sample_size",
+            tr(tokens.locale, "pw.solve.sample_size"),
+            PowerSolveTarget::SampleSize,
+            pw.solve_target == PowerSolveTarget::SampleSize,
+        ),
+        SegmentItem::new(
+            "power.solve.power",
+            tr(tokens.locale, "pw.solve.power"),
+            PowerSolveTarget::Power,
+            pw.solve_target == PowerSolveTarget::Power,
+        ),
         SegmentItem::new(
             "power.solve.effect",
-            "Detectable Effect",
+            tr(tokens.locale, "pw.solve.detectable_effect"),
             PowerSolveTarget::DetectableEffect,
             pw.solve_target == PowerSolveTarget::DetectableEffect,
         ),

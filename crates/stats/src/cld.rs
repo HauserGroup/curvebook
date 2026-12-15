@@ -9,7 +9,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, VecDeque};
 
-use curvebook_doc::{AnalysisKind, PairwiseComparisonRecord, ResultSheet};
+use curvebook_doc::{AnalysisKind, MultiplicityMethod, OneWayMethod, PairwiseComparisonRecord, ResultSheet, SurvivalAnalysisSpec};
 
 pub use curvebook_doc::CldOrdering;
 
@@ -641,6 +641,128 @@ pub fn compute_cld_from_result_sheet(
 ) -> Result<CldResult, StatsError> {
     let allow_diff = !matches!(sheet.analysis.kind, AnalysisKind::Survival(_));
     compute_cld_from_records_inner(&sheet.pairwise_comparisons, group_means_override, allow_diff, options)
+}
+
+/// Metadata describing the executed pairwise comparison test and significance threshold
+/// backing a Compact Letter Display (`SP7.4`; Piepho, 2018).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CldCaptionMeta {
+    /// Human-readable name of the executed pairwise comparison test (for example, `"Tukey's HSD"`).
+    pub test_name: String,
+    /// Effective significance threshold (`alpha` or FDR `Q`) used to assign letter groupings.
+    pub threshold: f64,
+    /// `true` when `threshold` is an FDR `Q` cutoff rather than a familywise / per-comparison `alpha`.
+    pub is_fdr: bool,
+    /// Subject noun (`"Means"` for mean-based tests; `"Groups"` for rank or survival tests).
+    pub subject: &'static str,
+}
+
+const fn cld_multiplicity_test_name(method: MultiplicityMethod) -> &'static str {
+    match method {
+        MultiplicityMethod::None => "unadjusted pairwise comparisons",
+        MultiplicityMethod::TukeyHsd => "Tukey's HSD",
+        MultiplicityMethod::Dunnett { .. } => "Dunnett's test",
+        MultiplicityMethod::Sidak => "\u{0160}\u{00ed}d\u{00e1}k's test",
+        MultiplicityMethod::Bonferroni => "Bonferroni's test",
+        MultiplicityMethod::HolmBonferroni => "Holm\u{2013}Bonferroni test",
+        MultiplicityMethod::Hochberg => "Hochberg's test",
+        MultiplicityMethod::Hommel => "Hommel's test",
+        MultiplicityMethod::HolmSidak => "Holm\u{2013}\u{0160}\u{00ed}d\u{00e1}k test",
+        MultiplicityMethod::DunnettT3 => "Dunnett's T3 test",
+        MultiplicityMethod::GamesHowell => "Games\u{2013}Howell test",
+        MultiplicityMethod::TamhaneT2 => "Tamhane's T2 test",
+        MultiplicityMethod::DunnRankSum => "Dunn's rank-sum test",
+        MultiplicityMethod::LinearTrend => "linear trend contrast",
+        MultiplicityMethod::BenjaminiHochbergFdr => "Benjamini\u{2013}Hochberg FDR",
+        MultiplicityMethod::BenjaminiYekutieliFdr => "Benjamini\u{2013}Yekutieli FDR",
+        MultiplicityMethod::TwoStageBkyFdr => "two-stage Benjamini\u{2013}Krieger\u{2013}Yekutieli FDR",
+        MultiplicityMethod::NewmanKeuls => "Newman\u{2013}Keuls test",
+        MultiplicityMethod::Duncan => "Duncan's multiple range test",
+        MultiplicityMethod::FisherLsd => "Fisher's unprotected LSD",
+        MultiplicityMethod::Scheffe => "Scheff\u{00e9}'s test",
+    }
+}
+
+fn clean_cld_threshold(v: f64) -> f64 {
+    if !v.is_finite() {
+        return 0.05;
+    }
+    (v * 1e12).round() / 1e12
+}
+
+/// Derive the executed pairwise test name, effective threshold, and subject noun for a CLD
+/// backed by `sheet` (Piepho, 2018; `SP7.4`).
+#[must_use]
+pub fn describe_cld_source(sheet: &ResultSheet, alpha_override: Option<f64>) -> CldCaptionMeta {
+    let default_alpha = sheet.analysis.confidence_level.alpha();
+    let (test_name, spec_threshold, spec_is_fdr, subject) = match &sheet.analysis.kind {
+        AnalysisKind::OneWayAnova(spec) => {
+            let is_rank = matches!(spec.method, OneWayMethod::KruskalWallis | OneWayMethod::Friedman);
+            let test_name = if is_rank && matches!(spec.multiplicity.method, MultiplicityMethod::None | MultiplicityMethod::DunnRankSum) {
+                String::from("Dunn's rank-sum test")
+            } else {
+                String::from(cld_multiplicity_test_name(spec.multiplicity.method))
+            };
+            let subject = if is_rank { "Groups" } else { "Means" };
+            (test_name, spec.multiplicity.threshold, spec.multiplicity.method.is_fdr(), subject)
+        }
+        AnalysisKind::Ancova(spec) => {
+            let name = format!("ANCOVA adjusted means ({})", cld_multiplicity_test_name(spec.multiplicity.method));
+            (name, spec.multiplicity.threshold, spec.multiplicity.method.is_fdr(), "Means")
+        }
+        AnalysisKind::FactorialAnova(spec) => (
+            String::from(cld_multiplicity_test_name(spec.multiplicity.method)),
+            spec.multiplicity.threshold,
+            spec.multiplicity.method.is_fdr(),
+            "Means",
+        ),
+        AnalysisKind::NestedComparison(spec) => (
+            String::from(cld_multiplicity_test_name(spec.multiplicity.method)),
+            spec.multiplicity.threshold,
+            spec.multiplicity.method.is_fdr(),
+            "Means",
+        ),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, log_rank_mantel_cox, gehan_breslow_wilcoxon, .. }) => {
+            let base = if *log_rank_mantel_cox {
+                "pairwise log-rank"
+            } else if *gehan_breslow_wilcoxon {
+                "pairwise Gehan\u{2013}Breslow\u{2013}Wilcoxon"
+            } else {
+                "pairwise survival"
+            };
+            let name = if multiplicity.method == MultiplicityMethod::None {
+                format!("{base} test")
+            } else {
+                format!("{base} ({})", cld_multiplicity_test_name(multiplicity.method))
+            };
+            (name, multiplicity.threshold, multiplicity.method.is_fdr(), "Groups")
+        }
+        _ => (sheet.analysis.kind.derive_auto_title(), default_alpha, false, "Means"),
+    };
+
+    let (threshold, is_fdr) = if let Some(ov) = alpha_override.filter(|a| a.is_finite() && *a > 0.0 && *a < 1.0) {
+        (clean_cld_threshold(ov), false)
+    } else if spec_threshold.is_finite() && spec_threshold > 0.0 && spec_threshold < 1.0 {
+        let fdr = spec_is_fdr || sheet.pairwise_comparisons.iter().any(|r| r.is_fdr_q);
+        (clean_cld_threshold(spec_threshold), fdr)
+    } else {
+        (clean_cld_threshold(default_alpha), false)
+    };
+
+    CldCaptionMeta { test_name, threshold, is_fdr, subject }
+}
+
+/// Format the concise self-explaining caption for a Compact Letter Display (`SP7.4`; Piepho, 2018).
+///
+/// Always states that means (or groups) sharing at least one letter are not significantly
+/// different, naming the executed test and significance level, without implying that differing
+/// letter sets (`ab` vs `bc`) indicate a difference or that a shared letter proves equality.
+#[must_use]
+pub fn format_cld_caption(sheet: &ResultSheet, alpha_override: Option<f64>) -> String {
+    let meta = describe_cld_source(sheet, alpha_override);
+    let cutoff = curvebook_math::format_exact_float(meta.threshold);
+    let sym = if meta.is_fdr { "Q" } else { "\u{03b1}" };
+    format!("{} sharing at least one letter are not significantly different ({}, {sym} = {cutoff}).", meta.subject, meta.test_name)
 }
 
 #[cfg(test)]
