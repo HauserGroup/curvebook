@@ -54,8 +54,8 @@ fn six_bracket_unified_v1_vertical_legs_never_intersect_lower_labels() {
             style: BracketStyle::Square,
             label_mode: BracketLabelMode::NumericPOrQ,
             hide_if_non_significant: true,
-            stroke_width_pt: 0.0,
-            font_size_pt: 0.0,
+            stroke_width_pt: 0.0, // design-token-exempt: unit test fixture
+            font_size_pt: 0.0,    // design-token-exempt: unit test fixture
             bracket_step_pt: 14.0,
         });
     }
