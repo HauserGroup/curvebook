@@ -281,6 +281,7 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
 }
 
 pub(in crate::egui_shell) fn paint_chart_scene_vector_preview(painter: &egui::Painter, scene: &ChartScene, paper_rect: Rect) {
+    let painter = &painter.with_clip_rect(paper_rect.intersect(painter.clip_rect()));
     // Cap vector preview fallback to light scenes so heavy graphs never re-tessellate tens of
     // thousands of paths on the UI thread while the raster worker catches up (`CB-1203`).
     if scene.primitives.len() > SYNC_FAST_PATH_MAX_PRIMITIVES {

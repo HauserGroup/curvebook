@@ -13,13 +13,14 @@ use std::sync::Arc;
 
 use curvebook_chart::ChartScene;
 use curvebook_doc::SheetId;
+use curvebook_math::SafeClamp;
 use curvebook_render::{RasterImage, render_scene_viewport};
 use egui::layers::ShapeIdx;
 use egui::{Color32, Pos2, Rect, vec2};
 
 use super::{
     AsyncRasterPoll, AsyncRasterWorkerHandle, CompositeSceneSpec, RasterRequestKey, SubmitJobSpec, ViewportGeometry, canvas_texture_slot_id,
-    is_light_scene, raster_to_color_image, reproject_frame_rect, upload_canvas_texture,
+    is_light_scene, quantize_view_affine_bits, raster_to_color_image, reproject_frame_rect, upload_canvas_texture,
 };
 use crate::UiApp;
 use crate::egui_shell::canvas_view::{CanvasViewEguiState, ImageGestureKind};
@@ -206,6 +207,37 @@ fn straight_alpha_color_image(raster: &RasterImage) -> egui::ColorImage {
     egui::ColorImage::from_rgba_unmultiplied([raster.width_px as usize, raster.height_px as usize], &raster.rgba)
 }
 
+/// Maximum pixel side for the pan-independent dragged-annotation overlay texture.
+const MAX_OVERLAY_SIDE_PX: f64 = 2048.0;
+
+/// Compute document-space bounds `[x0, y0, x1, y1]` covering the full page `[0, w] x [0, h]`,
+/// independent of the current scrolled viewport so dragging a partially offscreen annotation or
+/// edge-scrolling mid-drag never truncates or blanks the overlay.
+pub(super) fn compute_overlay_doc_bounds(scene: &ChartScene) -> [f64; 4] {
+    [0.0, 0.0, scene.width_pt.max(1.0), scene.height_pt.max(1.0)]
+}
+
+/// Compute pan-independent `(width_px, height_px, view_affine, doc_rect)` for the overlay layer
+/// using the current physical pixel scale `(geom.view_affine[0], geom.view_affine[3])`.
+pub(in crate::egui_shell::canvas_view) fn compute_overlay_render_geometry(scene: &ChartScene, scale_xy: [f64; 2]) -> (u32, u32, [f64; 6], [f64; 4]) {
+    let doc_rect = compute_overlay_doc_bounds(scene);
+    let doc_w = (doc_rect[2] - doc_rect[0]).max(1.0);
+    let doc_h = (doc_rect[3] - doc_rect[1]).max(1.0);
+    let sx = if scale_xy[0].is_finite() && scale_xy[0] > 0.0 { scale_xy[0] } else { 1.0 };
+    let sy = if scale_xy[1].is_finite() && scale_xy[1] > 0.0 { scale_xy[1] } else { 1.0 };
+    let raw_w = (doc_w * sx).max(16.0);
+    let raw_h = (doc_h * sy).max(16.0);
+    let downscale = (MAX_OVERLAY_SIDE_PX / raw_w.max(raw_h)).min(1.0);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let w_px = (raw_w * downscale).round().clamp_or_lo(16.0, MAX_OVERLAY_SIDE_PX) as u32;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let h_px = (raw_h * downscale).round().clamp_or_lo(16.0, MAX_OVERLAY_SIDE_PX) as u32;
+    let ov_sx = f64::from(w_px) / doc_w;
+    let ov_sy = f64::from(h_px) / doc_h;
+    let ov_affine = [ov_sx, 0.0, 0.0, ov_sy, -doc_rect[0] * ov_sx, -doc_rect[1] * ov_sy];
+    (w_px, h_px, ov_affine, doc_rect)
+}
+
 /// Paint the preview's base layer and the dragged annotation for this frame.
 ///
 /// Returns `false` when nothing could be painted yet (so the caller falls back to its usual path).
@@ -224,11 +256,18 @@ pub(super) fn paint_drag_preview(
     let mut layer_key = req_key.clone();
     layer_key.mutation_seq = preview.mutation_seq;
 
-    // The overlay holds only the dragged annotation, so it always renders synchronously.
-    if preview.overlay.as_ref().is_none_or(|l| l.key != layer_key) {
-        let rendered = render_scene_viewport(&preview.overlay_scene, geom.width_px, geom.height_px, geom.view_affine, app.preview_filter).ok();
+    // The overlay holds only the dragged annotation, rasterized in pan-independent annotation bounds
+    // so dragging a partially offscreen item or edge-scrolling mid-drag never truncates or blanks it.
+    let (ov_w_px, ov_h_px, ov_affine, ov_doc_rect) =
+        compute_overlay_render_geometry(&preview.overlay_scene, [geom.view_affine[0], geom.view_affine[3]]);
+    let mut overlay_key = layer_key.clone();
+    overlay_key.width_px = ov_w_px;
+    overlay_key.height_px = ov_h_px;
+    overlay_key.view_affine_bits = quantize_view_affine_bits(ov_affine);
+    if preview.overlay.as_ref().is_none_or(|l| l.key != overlay_key) {
+        let rendered = render_scene_viewport(&preview.overlay_scene, ov_w_px, ov_h_px, ov_affine, app.preview_filter).ok();
         let tex = rendered.map(|r| upload_canvas_texture(ctx, &overlay_tag(&preview.slot_tag), straight_alpha_color_image(&r)));
-        preview.overlay = Some(PreviewLayer { key: layer_key.clone(), tex, doc_rect: geom.doc_rect });
+        preview.overlay = Some(PreviewLayer { key: overlay_key, tex, doc_rect: ov_doc_rect });
     }
 
     if preview.base.as_ref().is_none_or(|l| l.key != layer_key) {
@@ -284,7 +323,7 @@ pub(super) fn paint_drag_preview(
     if let Some((tex, doc_rect)) = preview.overlay.as_ref().and_then(|l| l.tex.map(|t| (t, l.doc_rect))) {
         let px_per_pt = [spec.paper_rect.width() / (w_pt.max(1.0) as f32), spec.paper_rect.height() / (h_pt.max(1.0) as f32)];
         let rect = reproject(doc_rect);
-        let clip = geom.visible_rect;
+        let clip = spec.painter.clip_rect();
         let shape = spec.painter.with_clip_rect(clip).add(overlay_shape(ctx, tex, rect, px_per_pt, preview.offset_pt));
         preview.pending_overlay = Some(PendingOverlay { shape, tex, rect, clip, px_per_pt });
     }

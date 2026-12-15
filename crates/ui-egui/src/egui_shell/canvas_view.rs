@@ -60,6 +60,8 @@ pub struct CanvasViewEguiState {
     pub slot: CanvasSceneRenderSlot,
     pub hover_readout: Option<CanvasHoverReadout>,
     pub pan_pt: [f32; 2],
+    /// Last observed `app.split.enabled` for this pane so toggling split mode preserves pan without jumping.
+    pub last_split_enabled: Option<bool>,
     pub selected_panel_index: Option<usize>,
     pub active_snap_guides: Vec<SnapGuide>,
     pub layout_drag: Option<LayoutPanelDragState>,
@@ -128,6 +130,7 @@ impl Default for CanvasViewEguiState {
             slot: CanvasSceneRenderSlot::default(),
             hover_readout: None,
             pan_pt: [0.0, 0.0],
+            last_split_enabled: None,
             selected_panel_index: None,
             active_snap_guides: Vec::new(),
             layout_drag: None,
@@ -417,7 +420,7 @@ pub fn render_canvas_view_for_sheet(
 
     #[allow(clippy::cast_possible_truncation)]
     let zoom = (state.manual_zoom as f32).clamp_or_lo(MIN_ZOOM as f32, MAX_ZOOM as f32);
-    let fit_scale = ((mat_rect.width() - 28.0).max(40.0) / scene_w_pt).min((mat_rect.height() - 28.0).max(40.0) / scene_h_pt).clamp_or_lo(0.2, 4.0);
+    let fit_scale = ((mat_rect.width() - 28.0).max(40.0) / scene_w_pt).min((mat_rect.height() - 28.0).max(40.0) / scene_h_pt).clamp_or_lo(0.05, 4.0);
     if state.fit_zoom_active {
         state.last_fit_scale = fit_scale;
     }
@@ -427,10 +430,7 @@ pub fn render_canvas_view_for_sheet(
     }
     state.last_effective_scale = eff_scale;
     let paper_size = vec2(scene_w_pt * eff_scale, scene_h_pt * eff_scale);
-    let mut pan = vec2(state.pan_pt[0], state.pan_pt[1]);
-    if !app.split.enabled {
-        pan += vec2(app.canvas_dialogs.canvas.pan_pt.x as f32, app.canvas_dialogs.canvas.pan_pt.y as f32);
-    }
+    let pan = resolve_canvas_pan(app, state, ctx_in.is_secondary_split, paper_size, mat_rect);
     let unpanned_paper_center = mat_rect.center();
     let paper_center = unpanned_paper_center + pan;
     let paper_rect = Rect::from_center_size(paper_center, paper_size);
@@ -635,6 +635,44 @@ pub fn render_canvas_view_for_sheet(
     report
 }
 
+fn resolve_canvas_pan(
+    app: &UiApp,
+    state: &mut CanvasViewEguiState,
+    is_secondary_split: bool,
+    paper_size: egui::Vec2,
+    mat_rect: Rect,
+) -> egui::Vec2 {
+    if !is_secondary_split
+        && let Some(prev_split) = state.last_split_enabled
+        && prev_split != app.split.enabled
+    {
+        #[allow(clippy::cast_possible_truncation)]
+        let shared = [app.canvas_dialogs.canvas.pan_pt.x as f32, app.canvas_dialogs.canvas.pan_pt.y as f32];
+        if app.split.enabled {
+            state.pan_pt[0] += shared[0];
+            state.pan_pt[1] += shared[1];
+        } else {
+            state.pan_pt[0] -= shared[0];
+            state.pan_pt[1] -= shared[1];
+        }
+    }
+    state.last_split_enabled = Some(app.split.enabled);
+    let max_pan_x = (paper_size.x * 0.5 + mat_rect.width() * 0.5 - 32.0).max(0.0);
+    let max_pan_y = (paper_size.y * 0.5 + mat_rect.height() * 0.5 - 32.0).max(0.0);
+    if app.split.enabled {
+        state.pan_pt[0] = state.pan_pt[0].clamp_or_lo(-max_pan_x, max_pan_x);
+        state.pan_pt[1] = state.pan_pt[1].clamp_or_lo(-max_pan_y, max_pan_y);
+        vec2(state.pan_pt[0], state.pan_pt[1])
+    } else {
+        #[allow(clippy::cast_possible_truncation)]
+        let raw = vec2(
+            state.pan_pt[0] + app.canvas_dialogs.canvas.pan_pt.x as f32,
+            state.pan_pt[1] + app.canvas_dialogs.canvas.pan_pt.y as f32,
+        );
+        vec2(raw.x.clamp_or_lo(-max_pan_x, max_pan_x), raw.y.clamp_or_lo(-max_pan_y, max_pan_y))
+    }
+}
+
 fn is_supported_image_extension(path: &std::path::Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
@@ -670,13 +708,16 @@ fn handle_canvas_image_drop(ui: &egui::Ui, drop: &ImageDropCtx<'_>, intents: &mu
     let sx = (paper_rect.width() / scene_size_pt.0.max(1.0)).max(1e-4);
     let sy = (paper_rect.height() / scene_size_pt.1.max(1.0)).max(1e-4);
     let anchor = pointer_pos.unwrap_or(paper_rect.center());
-    let drop_x = f64::from((anchor.x - paper_rect.left()) / sx).clamp_or_lo(0.0, f64::from(scene_size_pt.0));
-    let drop_y = f64::from((anchor.y - paper_rect.top()) / sy).clamp_or_lo(0.0, f64::from(scene_size_pt.1));
+    let scene_w = f64::from(scene_size_pt.0.max(1.0));
+    let scene_h = f64::from(scene_size_pt.1.max(1.0));
+    let drop_x = f64::from((anchor.x - paper_rect.left()) / sx);
+    let drop_y = f64::from((anchor.y - paper_rect.top()) / sy);
     let cmd = if is_layout { "layout.insertImage" } else { "graph.insertImage" };
 
     for (offset_idx, file) in dropped.iter().enumerate() {
         let shift = (offset_idx as f64) * 14.0;
-        let bounds = [drop_x + shift, drop_y + shift, 180.0, 120.0];
+        let clamped = state::hard_clamp_rect_to_scene(curvebook_doc::RectPt::new(drop_x + shift, drop_y + shift, 180.0, 120.0), scene_w, scene_h);
+        let bounds = [clamped.x, clamped.y, clamped.width, clamped.height];
         let path = file.path();
         if is_supported_image_extension(path)
             && let Some(path_str) = path.to_str()

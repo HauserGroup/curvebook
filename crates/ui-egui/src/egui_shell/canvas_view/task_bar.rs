@@ -1,6 +1,8 @@
 //! Contextual floating task bar anchored near the selected layout panel or graph annotation,
 //! with viewport-clamped non-overlapping placement and per-sheet remembered drag offset.
 
+use curvebook_chart::ChartScene;
+use curvebook_chart::equation_box::resolve_model_equation_hit_bounds;
 use curvebook_doc::{GraphAnnotation, GraphSheet, LayoutItem, LayoutSheet, RectPt as DocRectPt, SheetId};
 use curvebook_math::SafeClamp;
 use egui::{CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
@@ -12,7 +14,9 @@ use crate::inspect::ZLayer;
 
 use super::CanvasViewEguiState;
 use super::layout_hud::layout_item_bounds_doc;
-use super::state::{CanvasOverlayCtx, active_gesture_bounds, doc_rect_to_screen, line_bounds_doc};
+use super::state::{
+    CanvasOverlayCtx, active_gesture_bounds, doc_rect_to_screen, hard_clamp_line_to_scene, hard_clamp_rect_to_scene, line_bounds_doc,
+};
 
 const BAR_GAP_PX: f32 = 10.0;
 const BAR_MARGIN_PX: f32 = 6.0;
@@ -180,7 +184,8 @@ pub(super) fn render_layout_task_bar(
     }
     let mut dup_items = ls.spec.items.clone();
     let mut cloned = item.clone();
-    offset_layout_item(&mut cloned, 12.0, 12.0);
+    let page = ls.spec.page_size_pt();
+    offset_layout_item(&mut cloned, 12.0, 12.0, page.width, page.height);
     dup_items.push(cloned);
     actions.push(BarAction {
         slug: "duplicate",
@@ -208,6 +213,7 @@ pub(super) fn render_graph_task_bar(
     ui: &mut egui::Ui,
     ov: &CanvasOverlayCtx<'_>,
     gs: &GraphSheet,
+    scene: &ChartScene,
     state: &mut CanvasViewEguiState,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
@@ -224,8 +230,18 @@ pub(super) fn render_graph_task_bar(
     let bounds = match ann {
         GraphAnnotation::EmbeddedResultTable { bounds_pt, .. }
         | GraphAnnotation::EmbeddedImage { bounds_pt, .. }
-        | GraphAnnotation::Shape { bounds_pt, .. }
-        | GraphAnnotation::ModelEquation { bounds_pt, .. } => *bounds_pt,
+        | GraphAnnotation::Shape { bounds_pt, .. } => *bounds_pt,
+        GraphAnnotation::ModelEquation { bounds_pt, font_size_pt, bordered, .. } => {
+            match resolve_model_equation_hit_bounds(scene, *bounds_pt, *font_size_pt, *bordered) {
+                Some(r) if r.width > 0.0 && r.height > 0.0 => DocRectPt::new(r.x, r.y, r.width, r.height),
+                _ => DocRectPt::new(
+                    bounds_pt.x,
+                    bounds_pt.y,
+                    if bounds_pt.width > 0.0 { bounds_pt.width } else { 160.0 },
+                    if bounds_pt.height > 0.0 { bounds_pt.height } else { 28.0 },
+                ),
+            }
+        }
         GraphAnnotation::TextBox { bounds_pt, .. } => {
             if bounds_pt.width > 0.0 && bounds_pt.height > 0.0 {
                 *bounds_pt
@@ -280,7 +296,7 @@ pub(super) fn render_graph_task_bar(
     }
     let mut dup_anns = gs.spec.annotations.clone();
     let mut cloned = ann.clone();
-    offset_graph_annotation(&mut cloned, 12.0, 12.0);
+    offset_graph_annotation(&mut cloned, 12.0, 12.0, scene.width_pt, scene.height_pt);
     dup_anns.push(cloned);
     actions.push(BarAction {
         slug: "duplicate",
@@ -321,8 +337,12 @@ fn render_floating_bar_shell(
     if actions.is_empty() || ov.mat_rect.width() < 120.0 || ov.mat_rect.height() < 64.0 {
         return;
     }
-    let est_w = 24.0 + (actions.len() as f32) * 48.0 + BAR_PAD_X_PX * 2.0;
-    let bar_size = vec2(est_w.min((ov.mat_rect.width() - BAR_MARGIN_PX * 2.0).max(80.0)), BAR_HEIGHT_PX);
+    let max_bar_w = (ov.mat_rect.width() - BAR_MARGIN_PX * 2.0).max(80.0);
+    let est_w = 24.0 + (actions.len() as f32) * 52.0 + BAR_PAD_X_PX * 2.0;
+    let wrapped = est_w > max_bar_w;
+    let rows = if wrapped { (est_w / max_bar_w).ceil().clamp_or_lo(2.0, 3.0) } else { 1.0 };
+    let bar_h = (rows * BAR_HEIGHT_PX).min((ov.mat_rect.height() - BAR_MARGIN_PX * 2.0).max(BAR_HEIGHT_PX));
+    let bar_size = vec2(est_w.min(max_bar_w), bar_h);
     let place = state.task_bar_place.for_key(sheet_id, is_layout);
     let bar_rect = compute_task_bar_rect(anchor, bar_size, ov.mat_rect, vec2(place.offset_px[0], place.offset_px[1]));
     let tokens: &Tokens = ov.tokens;
@@ -338,11 +358,11 @@ fn render_floating_bar_shell(
 
     let inner = bar_rect.shrink2(vec2(BAR_PAD_X_PX, 3.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-        ui.set_clip_rect(bar_rect);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
+        ui.set_clip_rect(bar_rect.intersect(ov.mat_rect));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
 
-            let grip_size = vec2(12.0, inner.height().max(16.0));
+            let grip_size = vec2(12.0, (BAR_HEIGHT_PX - 6.0).max(16.0));
             let (grip_rect, grip_resp) = ui.allocate_exact_size(grip_size, Sense::drag());
             let grip_resp = grip_resp.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Drag to reposition task bar");
             grip_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Move Contextual Task Bar"));
@@ -405,7 +425,7 @@ fn paint_grip_dots(painter: &egui::Painter, rect: Rect, color: egui::Color32) {
     }
 }
 
-fn offset_layout_item(item: &mut LayoutItem, dx: f64, dy: f64) {
+fn offset_layout_item(item: &mut LayoutItem, dx: f64, dy: f64, page_w: f64, page_h: f64) {
     match item {
         LayoutItem::LiveGraph { id, bounds_pt, .. }
         | LayoutItem::LiveTable { id, bounds_pt, .. }
@@ -414,11 +434,12 @@ fn offset_layout_item(item: &mut LayoutItem, dx: f64, dy: f64) {
             id.push_str("-copy");
             bounds_pt.x += dx;
             bounds_pt.y += dy;
+            *bounds_pt = hard_clamp_rect_to_scene(*bounds_pt, page_w, page_h);
         }
     }
 }
 
-fn offset_graph_annotation(ann: &mut GraphAnnotation, dx: f64, dy: f64) {
+fn offset_graph_annotation(ann: &mut GraphAnnotation, dx: f64, dy: f64, scene_w: f64, scene_h: f64) {
     match ann {
         GraphAnnotation::EmbeddedResultTable { bounds_pt, .. }
         | GraphAnnotation::EmbeddedImage { bounds_pt, .. }
@@ -427,12 +448,12 @@ fn offset_graph_annotation(ann: &mut GraphAnnotation, dx: f64, dy: f64) {
         | GraphAnnotation::ModelEquation { bounds_pt, .. } => {
             bounds_pt.x += dx;
             bounds_pt.y += dy;
+            *bounds_pt = hard_clamp_rect_to_scene(*bounds_pt, scene_w, scene_h);
         }
         GraphAnnotation::LineOrArrow { start_pt, end_pt, .. } => {
-            start_pt.0 += dx;
-            start_pt.1 += dy;
-            end_pt.0 += dx;
-            end_pt.1 += dy;
+            let (ns, ne) = hard_clamp_line_to_scene((start_pt.0 + dx, start_pt.1 + dy), (end_pt.0 + dx, end_pt.1 + dy), scene_w, scene_h);
+            *start_pt = ns;
+            *end_pt = ne;
         }
     }
 }
