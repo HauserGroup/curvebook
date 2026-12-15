@@ -118,6 +118,7 @@ pub(super) struct HeatmapLabelMetrics {
     pub(super) max_row_lbl_w: f64,
     pub(super) resolved_col_labels: Vec<String>,
     pub(super) col_lbl_proj_h: f64,
+    pub(super) col0_left_overhang_pt: f64,
 }
 
 pub(super) struct HeatmapLabelInputs<'a> {
@@ -152,7 +153,14 @@ pub(super) fn measure_heatmap_labels(inputs: &HeatmapLabelInputs<'_>, typography
             HeatmapColumnLabelAngle::Vertical90 => (max_col_lbl_w + 10.0).max(min_rot_h),
         }
     };
-    HeatmapLabelMetrics { max_row_lbl_w, resolved_col_labels, col_lbl_proj_h }
+    let col0_left_overhang_pt = if lbl_spec.column_angle == HeatmapColumnLabelAngle::Angled45
+        && let Some(first_lbl) = resolved_col_labels.first()
+    {
+        text_metrics(first_lbl, 7.5, typography).width_pt * std::f64::consts::FRAC_1_SQRT_2
+    } else {
+        0.0
+    };
+    HeatmapLabelMetrics { max_row_lbl_w, resolved_col_labels, col_lbl_proj_h, col0_left_overhang_pt }
 }
 
 pub(super) struct HeatmapCellTextStyle {
@@ -222,9 +230,31 @@ fn draw_heatmap_tile(scene: &mut ChartScene, tile_rect: RectPt, val_opt: Option<
     }
 }
 
+fn truncate_heatmap_label(label: &str, max_w: f64, font_pt: f64, typography: &curvebook_text::ExportTypography) -> String {
+    if text_metrics(label, font_pt, typography).width_pt <= max_w {
+        return label.to_owned();
+    }
+    let chars: Vec<char> = label.chars().collect();
+    let (mut lo, mut hi) = (0_usize, chars.len());
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        let cand: String = chars.iter().take(mid).copied().chain(std::iter::once('…')).collect();
+        if text_metrics(&cand, font_pt, typography).width_pt <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    if lo == 0 { String::from("…") } else { chars.into_iter().take(lo).chain(std::iter::once('…')).collect() }
+}
+
 /// Render heatmap tiles, missing-value hatching, centered value annotations, row labels, and
 /// rotated column labels. Returns the computed row cell height (`cell_h`) for optional dendrograms.
-pub(super) fn draw_heatmap_tiles_and_labels(scene: &mut ChartScene, spec: &HeatmapGridSpec<'_>) -> f64 {
+pub(super) fn draw_heatmap_tiles_and_labels(
+    scene: &mut ChartScene,
+    spec: &HeatmapGridSpec<'_>,
+    typography: &curvebook_text::ExportTypography,
+) -> f64 {
     let n_rows = spec.row_order.len();
     let n_cols = spec.col_order.len();
     let grid = spec.grid;
@@ -249,14 +279,16 @@ pub(super) fn draw_heatmap_tiles_and_labels(scene: &mut ChartScene, spec: &Heatm
             draw_heatmap_tile(scene, tile_rect, val_opt, spec, show_cell_values);
         }
 
-        let row_rich = match spec.lbl_spec.row_labels {
-            HeatmapRowLabelMode::RowTitles => Some(RichText::plain(spec.row_labels.get(orig_row).map(String::as_str).unwrap_or(""))),
-            HeatmapRowLabelMode::RowNumbers => Some(RichText::plain(format!("{}", orig_row + 1))),
+        let row_label_text = match spec.lbl_spec.row_labels {
+            HeatmapRowLabelMode::RowTitles => Some(spec.row_labels.get(orig_row).map(String::as_str).unwrap_or("").to_owned()),
+            HeatmapRowLabelMode::RowNumbers => Some(format!("{}", orig_row + 1)),
             HeatmapRowLabelMode::None => None,
         };
-        if let Some(rich) = row_rich {
+        if let Some(raw_row_lbl) = row_label_text {
+            let max_row_w = (spec.row_label_x - 2.0).max(8.0);
+            let fitted = truncate_heatmap_label(&raw_row_lbl, max_row_w, 7.5, typography);
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
-                rich,
+                rich: RichText::plain(fitted),
                 anchor_pt: PointPt::new(spec.row_label_x, y + cell_h * 0.5 + 3.0),
                 anchor: TextAnchor::End,
                 font_size_pt: 7.5,
@@ -268,13 +300,29 @@ pub(super) fn draw_heatmap_tiles_and_labels(scene: &mut ChartScene, spec: &Heatm
 
     for (vis_col, lbl) in spec.col_order.iter().filter_map(|&c| spec.resolved_col_labels.get(c)).enumerate() {
         let cx = grid.x + ((vis_col as f64) + 0.5) * cell_w;
-        let (anchor_pt, anchor, rotation_deg) = match spec.lbl_spec.column_angle {
-            HeatmapColumnLabelAngle::Horizontal0 => (PointPt::new(cx, grid.bottom() + 11.0), TextAnchor::Middle, 0.0),
-            HeatmapColumnLabelAngle::Angled45 => (PointPt::new(cx + 2.0, grid.bottom() + 6.0), TextAnchor::End, -45.0),
-            HeatmapColumnLabelAngle::Vertical90 => (PointPt::new(cx + 2.5, grid.bottom() + 6.0), TextAnchor::End, -90.0),
+        let (anchor_pt, anchor, rotation_deg, max_w) = match spec.lbl_spec.column_angle {
+            HeatmapColumnLabelAngle::Horizontal0 => {
+                let half_avail = (cx - 2.0).min(scene.width_pt - 2.0 - cx).max(4.0);
+                (PointPt::new(cx, (grid.bottom() + 11.0).min(scene.height_pt - 2.0)), TextAnchor::Middle, 0.0, 2.0 * half_avail)
+            }
+            HeatmapColumnLabelAngle::Angled45 => {
+                let ax = cx + 2.0;
+                let ay = grid.bottom() + 6.0;
+                let avail_left = (ax - 6.0).max(4.0);
+                let avail_bot = (scene.height_pt - 6.0 - ay).max(4.0);
+                let max_len = (avail_left.min(avail_bot) / std::f64::consts::FRAC_1_SQRT_2).max(8.0);
+                (PointPt::new(ax, ay), TextAnchor::End, -45.0, max_len)
+            }
+            HeatmapColumnLabelAngle::Vertical90 => {
+                let ax = (cx + 2.5).max(8.0);
+                let ay = grid.bottom() + 6.0;
+                let max_len = (scene.height_pt - 4.0 - ay).max(8.0);
+                (PointPt::new(ax, ay), TextAnchor::End, -90.0, max_len)
+            }
         };
+        let fitted = truncate_heatmap_label(lbl, max_w, 7.5, typography);
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: RichText::plain(lbl),
+            rich: RichText::plain(fitted),
             anchor_pt,
             anchor,
             font_size_pt: 7.5,
@@ -345,5 +393,55 @@ mod tests {
         assert_eq!(sym(159), (158, true));
         assert_eq!(sym(300), (158, true));
         assert_eq!(sym(4), (4, false));
+    }
+
+    #[test]
+    fn heatmap_truncates_long_row_and_angled_vertical_column_labels_within_canvas() {
+        use curvebook_doc::{
+            Cell, DataSheet, DiagnosticPlotKind, GraphKind, GraphSheet, GroupedTable, HeatmapColumnLabelAngle, HeatmapRowLabelMode, ProjectDocument,
+            SheetId, SizePt, SubcolumnMode, TableArchetype,
+        };
+        use curvebook_text::{ExportTypography, measure_text_pt_with_typography};
+
+        use crate::{ScenePrimitive, compile_graph};
+
+        let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(1), 3, 2).expect("grp");
+        grp.row_titles = vec!["Extremely Long Gene Expression Pathway Row Title Alpha".into(), "Extremely Long Gene Expression Pathway Row Title Beta".into()];
+        for c in 0..3 {
+            grp.data_sets[c].title = format!("ExtremelyLongTreatmentConditionColumnName_{c}");
+            grp.data_sets[c].cells[0][0] = Cell::number((c + 1) as f64);
+            grp.data_sets[c].cells[1][0] = Cell::number((c + 2) as f64);
+        }
+        let ds = DataSheet::new(SheetId::new("hm-clip"), "HmClip", TableArchetype::Grouped(grp)).expect("ds");
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds.clone()).expect("add ds");
+        let typo = ExportTypography::default();
+
+        for (angle, row_mode) in [
+            (HeatmapColumnLabelAngle::Angled45, HeatmapRowLabelMode::RowTitles),
+            (HeatmapColumnLabelAngle::Angled45, HeatmapRowLabelMode::None),
+            (HeatmapColumnLabelAngle::Vertical90, HeatmapRowLabelMode::RowTitles),
+        ] {
+            let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-hm-clip"), &ds).expect("gs");
+            gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap);
+            gs.spec.canvas_size_pt = SizePt { width: 220.0, height: 150.0 };
+            gs.spec.heatmap_labels.column_angle = angle;
+            gs.spec.heatmap_labels.row_labels = row_mode;
+            let scene = compile_graph(&gs, &doc).expect("compile");
+            for p in &scene.primitives {
+                if let ScenePrimitive::Text(t) = p {
+                    let w = measure_text_pt_with_typography(&t.rich, t.font_size_pt, &typo, None).width_pt;
+                    if (t.rotation_deg - (-45.0)).abs() < 1e-6 {
+                        let proj = w * std::f64::consts::FRAC_1_SQRT_2;
+                        assert!(t.anchor_pt.x - proj >= -0.5, "angled45 col label clipped left: {}", t.rich.plain_text());
+                        assert!(t.anchor_pt.y + proj <= scene.height_pt + 0.5, "angled45 col label clipped bottom: {}", t.rich.plain_text());
+                    } else if (t.rotation_deg - (-90.0)).abs() < 1e-6 {
+                        assert!(t.anchor_pt.y + w <= scene.height_pt + 0.5, "vertical90 col label clipped bottom: {}", t.rich.plain_text());
+                    } else if t.rotation_deg == 0.0 && t.anchor == crate::TextAnchor::End {
+                        assert!(t.anchor_pt.x - w >= -0.5, "row label clipped left: {}", t.rich.plain_text());
+                    }
+                }
+            }
+        }
     }
 }

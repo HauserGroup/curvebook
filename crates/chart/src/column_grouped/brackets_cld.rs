@@ -729,14 +729,12 @@ pub(super) fn render_pairwise_brackets_oriented(
             };
 
             emit_bracket_geometry(&mut scene.primitives, &item.br, bar_y, params.leg_scale);
-            let label_y = bar_y - params.label_gap;
+            let half_w = 0.5 * measure_text_pt_with_typography(&item.br.label, font_size_pt, typography, None).width_pt;
+            let lo_x = (2.0 + half_w).min(scene.width_pt * 0.5);
+            let label_x = crate::clamp_f64_safe(0.5 * (item.br.x_lo + item.br.x_hi), lo_x, (scene.width_pt - 2.0 - half_w).max(lo_x));
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
-                rich: item.br.label,
-                anchor_pt: PointPt::new(0.5 * (item.br.x_lo + item.br.x_hi), label_y),
-                anchor: TextAnchor::Middle,
-                font_size_pt,
-                rotation_deg: 0.0,
-                color: Rgba8::BLACK,
+                rich: item.br.label, anchor_pt: PointPt::new(label_x, bar_y - params.label_gap), anchor: TextAnchor::Middle,
+                font_size_pt, rotation_deg: 0.0, color: Rgba8::BLACK,
             }));
         }
         return;
@@ -945,14 +943,12 @@ fn finalize_and_emit_modern_vertical_brackets(
 
     for (item, fin) in planned.into_iter().zip(finalized) {
         emit_bracket_geometry_with_leg_len(&mut scene.primitives, &item.br, fin.bar_y, fin.leg_len);
-        let label_y = fin.bar_y - fin.label_gap;
+        let half_w = 0.5 * measure_text_pt_with_typography(&item.br.label, fin.font_size_pt, typography, None).width_pt;
+        let lo_x = (2.0 + half_w).min(scene.width_pt * 0.5);
+        let label_x = crate::clamp_f64_safe(0.5 * (item.br.x_lo + item.br.x_hi), lo_x, (scene.width_pt - 2.0 - half_w).max(lo_x));
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: item.br.label,
-            anchor_pt: PointPt::new(0.5 * (item.br.x_lo + item.br.x_hi), label_y),
-            anchor: TextAnchor::Middle,
-            font_size_pt: fin.font_size_pt,
-            rotation_deg: 0.0,
-            color: Rgba8::BLACK,
+            rich: item.br.label, anchor_pt: PointPt::new(label_x, fin.bar_y - fin.label_gap), anchor: TextAnchor::Middle,
+            font_size_pt: fin.font_size_pt, rotation_deg: 0.0, color: Rgba8::BLACK,
         }));
     }
 }

@@ -231,11 +231,14 @@ pub(super) fn compile_gardner_altman(
     emit_group_mean_ci(scene, &data.group_a, mean_a_x, &y_axis, left_r, col_a, data.draw_paired_lines);
     emit_group_mean_ci(scene, &data.group_b, mean_b_x, &y_axis, left_r, col_b, data.draw_paired_lines);
 
-    let right_avail_x0 = left_r.right() + 10.0;
-    let right_avail_x1 = (scene.width_pt - 8.0).max(right_avail_x0 + 24.0);
-    let right_w = right_avail_x1 - right_avail_x0;
-    let effect_x = right_avail_x0 + (right_w * 0.22).clamp_or_lo(10.0, 26.0);
-    let right_spine_x = (effect_x + (right_w * 0.28).clamp_or_lo(14.0, 32.0)).min(right_avail_x1 - 22.0);
+    let right_avail_x1 = (scene.width_pt - 4.0).max(0.0);
+    let right_avail_x0 = (left_r.right() + 10.0).min((right_avail_x1 - 12.0).max(left_r.right() + 2.0)).min(right_avail_x1);
+    let right_w = (right_avail_x1 - right_avail_x0).max(0.0);
+    let tick_reserve = (right_w * 0.45).clamp_or_lo(26.0, 46.0).min((right_w * 0.65).max(8.0));
+    let effect_x = (right_avail_x0 + (right_w * 0.22).clamp_or_lo(6.0, 26.0)).min((right_avail_x1 - tick_reserve - 6.0).max(right_avail_x0));
+    let right_spine_x = (effect_x + (right_w * 0.28).clamp_or_lo(8.0, 32.0))
+        .min((right_avail_x1 - tick_reserve).max(effect_x + 4.0))
+        .min((right_avail_x1 - 4.0).max(effect_x));
 
     let align_stroke = solid_stroke(Rgba8::rgb(90, 98, 108), 0.9, LineDashStyle::Dashed);
     let full_span_clip = RectPt::new(left_r.x, left_r.y, (right_spine_x - left_r.x).max(1.0) + 2.0, left_r.height);
@@ -400,6 +403,13 @@ fn render_floating_difference_axis(
     let policy = LocaleNumberPolicy::default();
     let clean_vals: Vec<f64> = tick_vals.iter().map(|&tv| if !is_ratio && tv.abs() < 1e-12 * d_span.max(1.0) { 0.0 } else { tv }).collect();
     let rich_labels = format_tick_series_rich(&clean_vals, diff_scale, graph.spec.y_axis.tick_format, &policy);
+    let raw_max_lbl_w = rich_labels.iter().map(|r| text_metrics(&r.plain_text(), style.tick_pt, typography).width_pt).fold(0.0_f64, f64::max);
+    let avail_tick_w = (right_avail_x1 - (right_spine_x + 6.5)).max(8.0);
+    let tick_font_pt = if raw_max_lbl_w > avail_tick_w && raw_max_lbl_w > 0.0 {
+        (style.tick_pt * (avail_tick_w / raw_max_lbl_w)).clamp_or_lo(5.0, style.tick_pt)
+    } else {
+        style.tick_pt
+    };
     let mut max_lbl_w = 0.0_f64;
     for (clean_v, rich) in clean_vals.into_iter().zip(rich_labels) {
         if let Some((_, y_pt)) = y_axis.map_value(effect_anchor_value(data, clean_v)) {
@@ -409,12 +419,12 @@ fn render_floating_difference_axis(
                 stroke: Some(axis_stroke),
                 clip: None,
             });
-            max_lbl_w = max_lbl_w.max(text_metrics(&rich.plain_text(), style.tick_pt, typography).width_pt);
+            max_lbl_w = max_lbl_w.max(text_metrics(&rich.plain_text(), tick_font_pt, typography).width_pt);
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
                 rich,
                 anchor_pt: PointPt::new(right_spine_x + 6.5, y_pt + 3.0),
                 anchor: TextAnchor::Start,
-                font_size_pt: style.tick_pt,
+                font_size_pt: tick_font_pt,
                 rotation_deg: 0.0,
                 color: Rgba8::BLACK,
             }));
@@ -447,13 +457,24 @@ fn render_floating_difference_axis(
             (EffectMode::ArithmeticMeanDiff, false) => format!("Mean difference ({} \u{2212} {})", data.group_b.label, data.group_a.label),
         }
     });
-    let title_x = (right_spine_x + 12.0 + max_lbl_w + 8.0).min(right_avail_x1 - 4.0);
-    let title_y = 0.5 * (spine_top_pt + spine_bot_pt);
+    let max_title_span = (scene.height_pt - 8.0).max(12.0);
+    let raw_title_w = text_metrics(&right_title, style.tick_pt, typography).width_pt;
+    let title_font_pt = if raw_title_w > max_title_span && raw_title_w > 0.0 {
+        (style.tick_pt * (max_title_span / raw_title_w)).clamp_or_lo(5.0, style.tick_pt)
+    } else {
+        style.tick_pt
+    };
+    let fitted_right_title = truncate_estimation_label(&right_title, max_title_span, title_font_pt, typography);
+    let half_title_h = 0.5 * text_metrics(&fitted_right_title, title_font_pt, typography).width_pt;
+    let title_x = (right_spine_x + 12.0 + max_lbl_w + 8.0).min((right_avail_x1 - 0.5 * title_font_pt).max(0.0));
+    let title_y_lo = (2.0 + half_title_h).min(scene.height_pt * 0.5);
+    let title_y_hi = (scene.height_pt - 2.0 - half_title_h).max(title_y_lo);
+    let title_y = (0.5 * (spine_top_pt + spine_bot_pt)).clamp_or_lo(title_y_lo, title_y_hi);
     scene.primitives.push(ScenePrimitive::Text(PositionedText {
-        rich: RichText::plain(&right_title),
+        rich: RichText::plain(fitted_right_title),
         anchor_pt: PointPt::new(title_x, title_y),
         anchor: TextAnchor::Middle,
-        font_size_pt: style.tick_pt,
+        font_size_pt: title_font_pt,
         rotation_deg: 90.0,
         color: Rgba8::BLACK,
     }));
@@ -501,14 +522,45 @@ fn render_floating_difference_axis(
         EffectMode::ArithmeticMeanDiff => ("\u{0394}", "\u{2212}"),
     };
     let delta_lbl = format!("{prefix} = {} ({} {op} {}{ci_suffix})", format_point_value(data.diff), data.group_b.label, data.group_a.label);
+    let max_delta_w = (scene.width_pt - 4.0).max(12.0);
+    let raw_delta_w = text_metrics(&delta_lbl, style.dense_pt, typography).width_pt;
+    let delta_font_pt = if raw_delta_w > max_delta_w && raw_delta_w > 0.0 {
+        (style.dense_pt * (max_delta_w / raw_delta_w)).clamp_or_lo(5.0, style.dense_pt)
+    } else {
+        style.dense_pt
+    };
+    let fitted_delta_lbl = truncate_estimation_label(&delta_lbl, max_delta_w, delta_font_pt, typography);
+    let half_delta_w = 0.5 * text_metrics(&fitted_delta_lbl, delta_font_pt, typography).width_pt;
+    let delta_x_lo = (2.0 + half_delta_w).min(scene.width_pt * 0.5);
+    let delta_x_hi = (scene.width_pt - 2.0 - half_delta_w).max(delta_x_lo);
+    let delta_x = effect_x.clamp_or_lo(delta_x_lo, delta_x_hi);
+    let delta_y = (left_r.bottom() + 13.0).min((scene.height_pt - 2.0).max(delta_font_pt));
     scene.primitives.push(ScenePrimitive::Text(PositionedText {
-        rich: RichText::plain(delta_lbl),
-        anchor_pt: PointPt::new(effect_x, left_r.bottom() + 13.0),
+        rich: RichText::plain(fitted_delta_lbl),
+        anchor_pt: PointPt::new(delta_x, delta_y),
         anchor: TextAnchor::Middle,
-        font_size_pt: style.dense_pt,
+        font_size_pt: delta_font_pt,
         rotation_deg: 0.0,
         color: Rgba8::rgb(45, 50, 58),
     }));
+}
+
+fn truncate_estimation_label(label: &str, max_w: f64, font_pt: f64, typography: &curvebook_text::ExportTypography) -> String {
+    if text_metrics(label, font_pt, typography).width_pt <= max_w {
+        return label.to_owned();
+    }
+    let chars: Vec<char> = label.chars().collect();
+    let (mut lo, mut hi) = (0_usize, chars.len());
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        let cand: String = chars.iter().take(mid).copied().chain(std::iter::once('…')).collect();
+        if text_metrics(&cand, font_pt, typography).width_pt <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    if lo == 0 { String::from("…") } else { chars.into_iter().take(lo).chain(std::iter::once('…')).collect() }
 }
 
 fn summarize_unpaired_estimation(
@@ -779,4 +831,49 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
         effect_mode,
         paired_links: if is_paired { paired_links } else { Vec::new() },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{
+        Cell, ColumnDesignHint, ColumnTable, DataSheet, DiagnosticPlotKind, GraphKind, GraphSheet, ProjectDocument, SheetId, SizePt, TableArchetype,
+    };
+    use curvebook_text::{ExportTypography, measure_text_pt_with_typography};
+
+    use crate::{ScenePrimitive, TextAnchor, compile_graph};
+
+    #[test]
+    fn two_group_estimation_narrow_short_canvas_keeps_labels_inside_bounds() {
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 5).expect("col");
+        col.data_sets[0].title = "Vehicle Control Baseline".into();
+        col.data_sets[1].title = "High-Dose Treatment Group".into();
+        for (r, (a, b)) in [(10.0, 14.0), (11.0, 16.0), (9.5, 15.5), (10.5, 14.8), (11.2, 16.2)].into_iter().enumerate() {
+            col.data_sets[0].cells[r][0] = Cell::number(a);
+            col.data_sets[1].cells[r][0] = Cell::number(b);
+        }
+        let ds = DataSheet::new(SheetId::new("est-2g"), "Est2g", TableArchetype::Column(col)).expect("ds");
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds.clone()).expect("add ds");
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-est-2g"), &ds).expect("gs");
+        gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+        gs.spec.canvas_size_pt = SizePt { width: 220.0, height: 150.0 };
+        let scene = compile_graph(&gs, &doc).expect("compile");
+        let typo = ExportTypography::default();
+        for p in &scene.primitives {
+            if let ScenePrimitive::Text(t) = p {
+                let w = measure_text_pt_with_typography(&t.rich, t.font_size_pt, &typo, None).width_pt;
+                if (t.rotation_deg - 90.0).abs() < 1e-6 {
+                    assert!(t.anchor_pt.y - 0.5 * w >= -0.5, "right title clipped top: {}", t.rich.plain_text());
+                    assert!(t.anchor_pt.y + 0.5 * w <= scene.height_pt + 0.5, "right title clipped bottom: {}", t.rich.plain_text());
+                } else if t.rotation_deg == 0.0 && t.rich.plain_text().starts_with('\u{0394}') {
+                    let (x0, x1) = match t.anchor {
+                        TextAnchor::Middle => (t.anchor_pt.x - 0.5 * w, t.anchor_pt.x + 0.5 * w),
+                        TextAnchor::Start => (t.anchor_pt.x, t.anchor_pt.x + w),
+                        TextAnchor::End => (t.anchor_pt.x - w, t.anchor_pt.x),
+                    };
+                    assert!(x0 >= -0.5 && x1 <= scene.width_pt + 0.5, "delta label clipped: [{x0}, {x1}]");
+                }
+            }
+        }
+    }
 }

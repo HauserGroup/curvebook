@@ -407,32 +407,19 @@ pub(crate) fn compile_layout_scene_with_typography(
     let mut paint_order: Vec<LayoutPaintOrder<'_>> = Vec::with_capacity(layout.spec.items.len());
     let mut panel_counter = 0_usize;
 
-    for item in &layout.spec.items {
-        let item_bounds = match item {
-            LayoutItem::LiveGraph { bounds_pt, .. }
-            | LayoutItem::LiveTable { bounds_pt, .. }
-            | LayoutItem::TextCallout { bounds_pt, .. }
-            | LayoutItem::EmbeddedImage { bounds_pt, .. } => *bounds_pt,
-        };
-        if item_bounds.x < -0.5
-            || item_bounds.y < -0.5
-            || item_bounds.x + item_bounds.width > page_pt.width + 0.5
-            || item_bounds.y + item_bounds.height > page_pt.height + 0.5
-        {
+    let check_out_of_bounds = |scene: &mut ChartScene, item_id: &str, b: RectPt| {
+        if b.x < -0.5 || b.y < -0.5 || b.x + b.width > page_pt.width + 0.5 || b.y + b.height > page_pt.height + 0.5 {
             scene.warnings.push(ChartWarning::new(
                 "layout_item_out_of_bounds",
                 format!(
                     "layout item '{}' ({:.1},{:.1} {:.1}x{:.1} pt) extends outside page bounds ({:.1}x{:.1} pt)",
-                    item.id(),
-                    item_bounds.x,
-                    item_bounds.y,
-                    item_bounds.width,
-                    item_bounds.height,
-                    page_pt.width,
-                    page_pt.height
+                    item_id, b.x, b.y, b.width, b.height, page_pt.width, page_pt.height
                 ),
             ));
         }
+    };
+
+    for item in &layout.spec.items {
         match item {
             LayoutItem::LiveGraph { graph_sheet_id, bounds_pt, scale_percent, badge_override, .. } => {
                 let bounds = RectPt::from(*bounds_pt);
@@ -453,11 +440,16 @@ pub(crate) fn compile_layout_scene_with_typography(
                 {
                     scene.warnings.push(ChartWarning::new(*code, message.clone()));
                 }
+                let pct = if scale_percent.is_finite() && *scale_percent > 0.0 { *scale_percent / 100.0 } else { 1.0 };
                 let scale = compiled_graphs.get(cache_idx).and_then(|entry| entry.scene.as_ref()).map_or(1.0, |sub| {
-                    let pct = if scale_percent.is_finite() && *scale_percent > 0.0 { *scale_percent / 100.0 } else { 1.0 };
                     let fit = (bounds.width / sub.width_pt.max(1.0)).min(bounds.height / sub.height_pt.max(1.0));
                     (fit * pct).max(0.05)
                 });
+                let eff_bounds = compiled_graphs.get(cache_idx).and_then(|entry| entry.scene.as_ref()).map_or_else(
+                    || RectPt::new(bounds.x, bounds.y, bounds.width * pct.max(1.0), bounds.height * pct.max(1.0)),
+                    |sub| RectPt::new(bounds.x, bounds.y, (sub.width_pt * scale).max(bounds.width), (sub.height_pt * scale).max(bounds.height)),
+                );
+                check_out_of_bounds(&mut scene, item.id(), eff_bounds);
                 let p_vec_idx = panels.len();
                 let row_idx = row_indices.get(panel_counter).copied().unwrap_or(0);
                 let col_idx = col_indices.get(panel_counter).copied().unwrap_or(0);
@@ -475,7 +467,15 @@ pub(crate) fn compile_layout_scene_with_typography(
                 paint_order.push(LayoutPaintOrder::Panel(p_vec_idx));
                 panel_counter += 1;
             }
-            LayoutItem::LiveTable { .. } | LayoutItem::TextCallout { .. } | LayoutItem::EmbeddedImage { .. } => {
+            LayoutItem::EmbeddedImage { bounds_pt, rotation_deg, crop, .. } => {
+                let bounds = RectPt::from(*bounds_pt);
+                let vis = crop.visible_rect(*bounds_pt).map_or(bounds, RectPt::from);
+                let aabb = if rotation_deg.is_finite() { rotated_cropped_aabb_pt(bounds, vis, *rotation_deg) } else { bounds };
+                check_out_of_bounds(&mut scene, item.id(), aabb);
+                paint_order.push(LayoutPaintOrder::Other(item));
+            }
+            LayoutItem::LiveTable { bounds_pt, .. } | LayoutItem::TextCallout { bounds_pt, .. } => {
+                check_out_of_bounds(&mut scene, item.id(), RectPt::from(*bounds_pt));
                 paint_order.push(LayoutPaintOrder::Other(item));
             }
         }
@@ -974,5 +974,176 @@ fn transform_primitive(prim: &ScenePrimitive, tx: f64, ty: f64, s: f64) -> Scene
         }),
         ScenePrimitive::PushClip { rect } => ScenePrimitive::PushClip { rect: transform_rect(*rect, tx, ty, s) },
         ScenePrimitive::PopClip => ScenePrimitive::PopClip,
+    }
+}
+
+/// Compute the axis-aligned bounding box in points of a cropped rectangle `vis`
+/// rotated by `rotation_deg` degrees clockwise around the center of `bounds`.
+fn rotated_cropped_aabb_pt(bounds: RectPt, vis: RectPt, rotation_deg: f64) -> RectPt {
+    let cx = bounds.x + 0.5 * bounds.width;
+    let cy = bounds.y + 0.5 * bounds.height;
+    let (sin_t, cos_t) = rotation_deg.to_radians().sin_cos();
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for vx in [vis.x, vis.right()] {
+        for vy in [vis.y, vis.bottom()] {
+            let dx = vx - cx;
+            let dy = vy - cy;
+            let wx = cx + dx * cos_t - dy * sin_t;
+            let wy = cy + dx * sin_t + dy * cos_t;
+            min_x = min_x.min(wx);
+            max_x = max_x.max(wx);
+            min_y = min_y.min(wy);
+            max_y = max_y.max(wy);
+        }
+    }
+    RectPt::new(min_x, min_y, (max_x - min_x).max(0.0), (max_y - min_y).max(0.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{
+        BracketLabelMode, BracketStyle, Cell, ColorChannelMapping, ColumnDesignHint, ColumnTable, CropInsetsPt, DataSheet, FigureStyle, GraphSheet,
+        LayoutItem, LayoutSheet, LayoutSpec, MultipleVariablesTable, MultivariateGraphEncoding, MultivariatePlotMode, PairwiseBracketSpec,
+        PhysicalUnit, ProjectDocument, RectPt as DocRectPt, SheetId, SizeChannelMapping, SizePt, TableArchetype, VariableRole,
+    };
+    use curvebook_palette::{ColorRamp, ColormapId};
+    use curvebook_text::{ExportTypography, measure_text_pt_with_typography};
+
+    use crate::{ScenePrimitive, TextAnchor, compile_graph, compile_layout};
+
+    #[test]
+    fn layout_out_of_bounds_accounts_for_rotated_image_and_scaled_live_graph() {
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).expect("col");
+        col.data_sets[0].cells[0][0] = Cell::number(1.0);
+        col.data_sets[0].cells[1][0] = Cell::number(2.0);
+        let ds = DataSheet::new(SheetId::new("d-oob"), "D", TableArchetype::Column(col)).expect("ds");
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds.clone()).expect("add ds");
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-oob"), &ds).expect("gs");
+        gs.spec.canvas_size_pt = SizePt { width: 200.0, height: 200.0 };
+        doc.add_graph_sheet(gs).expect("add gs");
+
+        let mut lspec = LayoutSpec { width: 200.0, height: 200.0, unit: PhysicalUnit::Points, ..LayoutSpec::default() };
+        lspec.items.push(LayoutItem::EmbeddedImage {
+            id: "rot-img".into(),
+            asset_id: "missing-ok".into(),
+            bounds_pt: DocRectPt { x: 110.0, y: 50.0, width: 80.0, height: 80.0 },
+            rotation_deg: 45.0,
+            crop: CropInsetsPt::default(),
+            lock_aspect_ratio: true,
+            border: None,
+            badge_override: None,
+        });
+        lspec.items.push(LayoutItem::LiveGraph {
+            id: "scaled-g".into(),
+            graph_sheet_id: SheetId::new("g-oob"),
+            bounds_pt: DocRectPt { x: 20.0, y: 20.0, width: 120.0, height: 120.0 },
+            scale_percent: 180.0,
+            badge_override: None,
+        });
+        let layout = LayoutSheet::new(SheetId::new("l-oob"), "OOB", lspec).expect("layout");
+        let scene = compile_layout(&layout, &doc).expect("compile layout");
+        let oob_msgs: Vec<&str> =
+            scene.warnings.iter().filter(|w| w.code == "layout_item_out_of_bounds").map(|w| w.message.as_str()).collect();
+        assert!(oob_msgs.iter().any(|m| m.contains("rot-img")), "expected rotated image OOB warning, got {oob_msgs:?}");
+        assert!(oob_msgs.iter().any(|m| m.contains("scaled-g")), "expected scaled live graph OOB warning, got {oob_msgs:?}");
+    }
+
+    #[test]
+    fn multivariate_bubble_colorbar_and_legacy_labels_stay_within_canvas() {
+        let mut mv = MultipleVariablesTable::new(5, 3).expect("mv");
+        mv.variables[0].title = "X".into();
+        mv.variables[1].title = "Y".into();
+        mv.variables[2].title = "Color".into();
+        mv.variables[3].title = "BubbleSize".into();
+        mv.variables[4].title = "Label".into();
+        mv.variables[4].role = VariableRole::Label;
+        for i in 0..3 {
+            mv.variables[0].cells[i] = Cell::number((i + 1) as f64 * 10.0);
+            mv.variables[1].cells[i] = Cell::number((i + 1) as f64 * 5.0);
+            mv.variables[2].cells[i] = Cell::number((i + 1) as f64);
+            mv.variables[3].cells[i] = Cell::number((i + 1) as f64 * 20.0);
+            mv.variables[4].cells[i] = Cell::text(format!("LongPointLabel_{i}"));
+        }
+        let ds = DataSheet::new(SheetId::new("mv-clip"), "MvClip", TableArchetype::MultipleVariables(mv)).expect("ds");
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds.clone()).expect("add ds");
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-mv-clip"), &ds).expect("gs");
+        gs.spec.canvas_size_pt = SizePt { width: 240.0, height: 180.0 };
+        gs.spec.figure_style = FigureStyle::legacy_v1();
+        gs.spec.multivariate = Some(MultivariateGraphEncoding {
+            plot_mode: MultivariatePlotMode::BubbleScatter,
+            x_column: 0,
+            y_column: 1,
+            color: ColorChannelMapping::Continuous {
+                column: 2,
+                ramp: ColorRamp::Named { id: ColormapId::Viridis, reversed: false },
+                domain_clamp: None,
+            },
+            size: SizeChannelMapping::Variable { column: 3, min_radius_pt: 3.0, max_radius_pt: 12.0 },
+            label_column: Some(4),
+            x_level_order_override: None,
+            show_convex_hulls: false,
+            show_confidence_ellipses: false,
+        });
+        let scene = compile_graph(&gs, &doc).expect("compile");
+        let typo = ExportTypography::default();
+        for p in &scene.primitives {
+            if let ScenePrimitive::Text(t) = p
+                && t.rich.plain_text().starts_with("LongPointLabel_")
+            {
+                let w = measure_text_pt_with_typography(&t.rich, t.font_size_pt, &typo, None).width_pt;
+                let (x0, x1) = match t.anchor {
+                    TextAnchor::Start => (t.anchor_pt.x, t.anchor_pt.x + w),
+                    TextAnchor::End => (t.anchor_pt.x - w, t.anchor_pt.x),
+                    TextAnchor::Middle => (t.anchor_pt.x - 0.5 * w, t.anchor_pt.x + 0.5 * w),
+                };
+                assert!(x0 >= -0.5 && x1 <= scene.width_pt + 0.5, "mv point label clipped: [{x0}, {x1}]");
+            }
+        }
+    }
+
+    #[test]
+    fn pairwise_bracket_label_clamps_horizontally_within_canvas() {
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 4, 3).expect("col");
+        for (c, name) in ["A", "B", "C", "D"].into_iter().enumerate() {
+            col.data_sets[c].title = name.into();
+            for r in 0..3 {
+                col.data_sets[c].cells[r][0] = Cell::number((c + 1) as f64 + r as f64);
+            }
+        }
+        let ds = DataSheet::new(SheetId::new("col-br"), "ColBr", TableArchetype::Column(col)).expect("ds");
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds.clone()).expect("add ds");
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-br"), &ds).expect("gs");
+        gs.spec.canvas_size_pt = SizePt { width: 180.0, height: 180.0 };
+        gs.spec.comparisons.push(PairwiseBracketSpec {
+            result_sheet_id: SheetId::new("manual"),
+            group_a: 2,
+            group_b: 3,
+            style: BracketStyle::FlatLine,
+            label_mode: BracketLabelMode::Custom("p = 0.0001 (Tukey HSD)".into()),
+            hide_if_non_significant: false,
+            stroke_width_pt: 1.0,
+            font_size_pt: 8.5,
+            bracket_step_pt: 16.0,
+        });
+        let scene = compile_graph(&gs, &doc).expect("compile");
+        let typo = ExportTypography::default();
+        let mut checked = false;
+        for p in &scene.primitives {
+            if let ScenePrimitive::Text(t) = p
+                && t.rich.plain_text().contains("Tukey HSD")
+            {
+                checked = true;
+                let w = measure_text_pt_with_typography(&t.rich, t.font_size_pt, &typo, None).width_pt;
+                assert!(t.anchor_pt.x - 0.5 * w >= -0.5, "bracket label clipped left");
+                assert!(t.anchor_pt.x + 0.5 * w <= scene.width_pt + 0.5, "bracket label clipped right");
+            }
+        }
+        assert!(checked, "expected pairwise bracket label to be emitted");
     }
 }
