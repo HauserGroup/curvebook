@@ -338,7 +338,8 @@ pub(super) fn resolve_two_group_or_anova_shorthand(name: &str, params: &Value) -
     let hyp_opt = opt_f64_checked(params, "hypothetical")?;
     let hyp = hyp_opt.unwrap_or(0.0);
     let kind = match name {
-        "unpaired_t" | "t_test" | "unpaired_t_test" => two_group_kind(TwoGroupMethod::UnpairedT),
+        "t_test" => AnalysisKind::TwoGroupComparison(TwoGroupSpec::default()),
+        "unpaired_t" | "unpaired_t_test" => two_group_kind(TwoGroupMethod::UnpairedT),
         "welch_t" | "welch_t_test" => two_group_kind(TwoGroupMethod::WelchT),
         "paired_t" | "paired_t_test" => two_group_kind(TwoGroupMethod::PairedT),
         "ratio_paired_t" => two_group_kind(TwoGroupMethod::RatioPairedT),
@@ -355,7 +356,7 @@ pub(super) fn resolve_two_group_or_anova_shorthand(name: &str, params: &Value) -
         "one_sample_wilcoxon" => two_group_kind(TwoGroupMethod::OneSampleWilcoxon { hypothetical: hyp }),
         "one_sample_ratio_t" => two_group_kind(TwoGroupMethod::OneSampleRatioT { hypothetical: hyp_opt.unwrap_or(1.0) }),
         "shift_function" | "doksum_shift_function" => two_group_kind(TwoGroupMethod::ShiftFunction),
-        "one_way_anova" | "anova" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::OrdinaryAnova)),
+        "one_way_anova" | "anova" => AnalysisKind::OneWayAnova(OneWayAnovaSpec::default()),
         "welch_anova" | "brown_forsythe" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::BrownForsytheAndWelch)),
         "rm_one_way_anova" | "repeated_measures_anova" => {
             let gg = opt_bool_checked(params, "geisser_greenhouse")?.unwrap_or(true);

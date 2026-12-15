@@ -601,6 +601,12 @@ fn build_fisher_rxc_pool(c_sums: &[u64], total: u64) -> Result<Vec<usize>, Stats
     Ok(col_pool)
 }
 
+/// Deterministic RNG seed used by [`fisher_exact_rxc_cancellable`] Monte Carlo permutation draws.
+pub const FISHER_RXC_MONTE_CARLO_SEED: u64 = 0xC07_4F15_8E2B_1001;
+
+/// Number of deterministic Monte Carlo permutation draws evaluated by [`fisher_exact_rxc_cancellable`].
+pub const FISHER_RXC_MONTE_CARLO_DRAWS: usize = 10_000;
+
 /// Freeman–Halton exact / deterministic Monte Carlo *p*-value for general `R x C` contingency tables.
 ///
 /// Uses deterministic Patefield-style permutation sampling (`DeterministicRng::from_seed`) for
@@ -652,8 +658,8 @@ pub fn fisher_exact_rxc_cancellable(
     let obs_den: f64 = counts.iter().flat_map(|row| row.iter()).map(|&v| ln_fact[v as usize]).sum();
     let log_rel_tol = (1.0_f64 + 1e-7).ln();
     let mut col_pool = build_fisher_rxc_pool(&c_sums, total)?;
-    let n_sims = 10_000_usize;
-    let mut rng = DeterministicRng::from_seed(0xC07_4F15_8E2B_1001);
+    let n_sims = FISHER_RXC_MONTE_CARLO_DRAWS;
+    let mut rng = DeterministicRng::from_seed(FISHER_RXC_MONTE_CARLO_SEED);
     let mut sim_counts = vec![0_usize; n_cells];
     let mut touched = Vec::with_capacity(total_usize.min(n_cells));
     let mut extreme = 0_usize;

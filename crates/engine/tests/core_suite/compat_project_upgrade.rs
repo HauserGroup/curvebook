@@ -650,3 +650,226 @@ mod deprecation_and_migration {
         let _ = Cell::empty();
     }
 }
+
+#[test]
+fn saved_legacy_default_projects_reopen_and_rerun_identically_across_schema_versions() {
+    use curvebook_doc::{CURRENT_SCHEMA_VERSION, ErrorBarMetric, OneWayMethod, TwoGroupMethod};
+    use curvebook_format::ZipWriter;
+
+    let mut session = Session::new();
+    session.execute("sheet.createData", json!({ "sheet_id": "d-col", "title": "Legacy Groups", "kind": "column", "cols": 3, "rows": 5 })).unwrap();
+    let cols = [[10.0, 11.2, 9.8, 10.5, 11.0], [14.2, 15.1, 13.9, 14.8, 15.3], [20.1, 21.4, 19.7, 20.8, 21.2]];
+    for (c_idx, vals) in cols.into_iter().enumerate() {
+        for (r_idx, v) in vals.into_iter().enumerate() {
+            session.execute("table.setCell", json!({ "sheet_id": "d-col", "row": r_idx, "col": c_idx, "value": v })).unwrap();
+        }
+    }
+    session
+        .execute("stats.run", json!({ "sheet_id": "res-tg", "source_sheet_id": "d-col", "kind": "unpaired_t", "selected_data_sets": [0, 1] }))
+        .unwrap();
+    session
+        .execute("stats.run", json!({ "sheet_id": "res-anova", "source_sheet_id": "d-col", "kind": "one_way_anova", "multiplicity": "None" }))
+        .unwrap();
+    session.execute("graph.create", json!({ "sheet_id": "g-col", "data_sheet_id": "d-col", "option_id": "col.bar_replicates" })).unwrap();
+
+    let orig_tg_scalars = session.document().result_sheet(&SheetId::new("res-tg")).unwrap().scalars.clone();
+    let orig_anova_scalars = session.document().result_sheet(&SheetId::new("res-anova")).unwrap().scalars.clone();
+    let orig_bytes = save_project_bytes(session.document()).unwrap();
+
+    let dir = TempDir::new("legacy-reopen-rerun");
+    for schema_ver in 9..=CURRENT_SCHEMA_VERSION {
+        let zip = ZipArchive::from_bytes(&orig_bytes).unwrap();
+        let mut doc_val: serde_json::Value = serde_json::from_slice(zip.get("document.json").unwrap()).unwrap();
+        doc_val["schema_version"] = json!(schema_ver);
+        let doc_bytes = serde_json::to_vec(&doc_val).unwrap();
+        let mut manifest_val: serde_json::Value = serde_json::from_slice(zip.get("manifest.json").unwrap()).unwrap();
+        manifest_val["schema_version"] = json!(schema_ver);
+        let crc = doc_bytes.iter().fold(0xFFFF_FFFF_u32, |mut c, &b| {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+            }
+            c
+        }) ^ 0xFFFF_FFFF;
+        manifest_val["document_crc32"] = json!(crc);
+        let mut zw = ZipWriter::new();
+        for (name, payload) in zip.iter() {
+            if name != "manifest.json" && name != "document.json" {
+                zw.add_file(name, payload.to_vec()).unwrap();
+            }
+        }
+        zw.add_file("manifest.json", serde_json::to_vec(&manifest_val).unwrap()).unwrap();
+        zw.add_file("document.json", doc_bytes).unwrap();
+        let path = dir.child(&format!("legacy-v{schema_ver}.curvebook"));
+        fs::write(&path, zw.finish().unwrap()).unwrap();
+
+        let mut reopened = Session::new().with_path_policy(ExternalPathPolicy::workdir(dir.path()).unwrap());
+        reopened.execute("project.open", json!({ "path": path.file_name().unwrap().to_string_lossy() })).unwrap();
+
+        // Stored methods, error bars, and cached results match identically on reopen.
+        let tg = reopened.document().result_sheet(&SheetId::new("res-tg")).unwrap();
+        assert!(matches!(tg.analysis.kind, AnalysisKind::TwoGroupComparison(ref s) if s.method == TwoGroupMethod::UnpairedT));
+        assert_eq!(tg.scalars, orig_tg_scalars, "schema v{schema_ver}: cached two-group scalars changed on reopen");
+
+        let anova = reopened.document().result_sheet(&SheetId::new("res-anova")).unwrap();
+        assert!(matches!(
+            anova.analysis.kind,
+            AnalysisKind::OneWayAnova(ref s) if s.method == OneWayMethod::OrdinaryAnova && s.multiplicity.method == MultiplicityMethod::None
+        ));
+        assert_eq!(anova.scalars, orig_anova_scalars, "schema v{schema_ver}: cached ANOVA scalars changed on reopen");
+
+        let graph = reopened.document().graph_sheet(&SheetId::new("g-col")).unwrap();
+        assert!(graph.spec.series.iter().all(|s| s.y_error_bars.is_some_and(|eb| eb.metric == ErrorBarMetric::Sd)));
+
+        // Deterministic rerun produces identical outputs on the same platform.
+        reopened.execute("analysis.run", json!({ "sheet_id": "res-tg" })).unwrap();
+        reopened.execute("analysis.run", json!({ "sheet_id": "res-anova" })).unwrap();
+        assert_eq!(
+            reopened.document().result_sheet(&SheetId::new("res-tg")).unwrap().scalars,
+            orig_tg_scalars,
+            "schema v{schema_ver}: rerun two-group scalars diverged"
+        );
+        assert_eq!(
+            reopened.document().result_sheet(&SheetId::new("res-anova")).unwrap().scalars,
+            orig_anova_scalars,
+            "schema v{schema_ver}: rerun ANOVA scalars diverged"
+        );
+    }
+}
+
+#[test]
+fn headless_default_commands_use_canonical_defaults_and_echo_resolved_settings() {
+    use curvebook_doc::{ErrorBarSpec, OneWayAnovaSpec, TwoGroupSpec};
+
+    let mut session = Session::new();
+    session.execute("sheet.createData", json!({ "sheet_id": "d-def", "title": "Defaults", "kind": "column", "cols": 3, "rows": 4 })).unwrap();
+    for (c_idx, base) in [10.0_f64, 14.0, 20.0].into_iter().enumerate() {
+        for r_idx in 0..4 {
+            session.execute("table.setCell", json!({ "sheet_id": "d-def", "row": r_idx, "col": c_idx, "value": base + r_idx as f64 * 0.5 })).unwrap();
+        }
+    }
+
+    let expected_tg_method = serde_json::to_value(TwoGroupSpec::default().method).unwrap();
+    let tg_out = session
+        .execute("stats.run", json!({ "sheet_id": "r-tg", "source_sheet_id": "d-def", "kind": "t_test", "selected_data_sets": [0, 1] }))
+        .unwrap();
+    assert_eq!(tg_out.payload["method"], expected_tg_method, "`stats.run` with `kind: t_test` must echo canonical TwoGroupSpec::default().method");
+
+    let expected_anova = OneWayAnovaSpec::default();
+    let expected_anova_method = serde_json::to_value(expected_anova.method).unwrap();
+    let expected_anova_mult = serde_json::to_value(&expected_anova.multiplicity).unwrap();
+    let anova_out = session.execute("stats.run", json!({ "sheet_id": "r-anova", "source_sheet_id": "d-def", "kind": "one_way_anova" })).unwrap();
+    assert_eq!(anova_out.payload["method"], expected_anova_method);
+    assert_eq!(anova_out.payload["multiplicity"], expected_anova_mult);
+
+    // Omitting `kind` on a Column table also resolves to canonical OneWayAnovaSpec::default() and echoes it.
+    let inferred_out = session.execute("analysis.run", json!({ "sheet_id": "r-inferred", "source_sheet_id": "d-def" })).unwrap();
+    assert_eq!(inferred_out.payload["method"], expected_anova_method);
+    assert_eq!(inferred_out.payload["multiplicity"], expected_anova_mult);
+
+    // Graph creation, initialization, and kind-setting echo resolved error_bar_metric from ErrorBarSpec::default().
+    let expected_eb = serde_json::to_value(ErrorBarSpec::default().metric).unwrap();
+    let g_create =
+        session.execute("graph.create", json!({ "sheet_id": "g-def", "data_sheet_id": "d-def", "option_id": "col.bar_replicates" })).unwrap();
+    assert_eq!(g_create.payload["error_bar_metric"], expected_eb);
+
+    let g_init = session.execute("graph.initialize", json!({ "sheet_id": "g-def", "option_id": "col.bar_replicates" })).unwrap();
+    assert_eq!(g_init.payload["error_bar_metric"], expected_eb);
+
+    let g_kind = session.execute("graph.setKind", json!({ "sheet_id": "g-def", "kind": "column", "option_id": "col.bar_replicates" })).unwrap();
+    assert_eq!(g_kind.payload["error_bar_metric"], expected_eb);
+
+    let g_none = session
+        .execute("graph.setKind", json!({ "sheet_id": "g-def", "kind": "column", "option_id": "col.bar_replicates", "error_bar_metric": "none" }))
+        .unwrap();
+    assert!(g_none.payload["error_bar_metric"].is_null(), "explicit error_bar_metric: none must echo null");
+}
+
+#[test]
+fn resampling_paths_record_explicit_rng_seed_and_rerun_deterministically() {
+    use curvebook_doc::RuntimePValueMethod;
+
+    let mut session = Session::new();
+
+    // 1. Fisher R x C Monte Carlo permutation records seed in RuntimePValueMethod and methods_report.
+    session.execute("sheet.createData", json!({ "sheet_id": "d-cont", "title": "RxC", "kind": "contingency", "cols": 3, "rows": 2 })).unwrap();
+    for (r, row) in [[12.0, 5.0, 2.0], [3.0, 9.0, 11.0]].into_iter().enumerate() {
+        for (c, v) in row.into_iter().enumerate() {
+            session.execute("table.setCell", json!({ "sheet_id": "d-cont", "row": r, "col": c, "value": v })).unwrap();
+        }
+    }
+    session.execute("stats.run", json!({ "sheet_id": "r-fisher", "source_sheet_id": "d-cont", "kind": "fisher_exact" })).unwrap();
+    let fisher_rs = session.document().result_sheet(&SheetId::new("r-fisher")).unwrap();
+    let fisher_seed = curvebook_stats::categorical::FISHER_RXC_MONTE_CARLO_SEED;
+    assert_eq!(
+        fisher_rs.runtime_p_value_method(),
+        Some(&RuntimePValueMethod::MonteCarloPermutation {
+            evaluations: curvebook_stats::categorical::FISHER_RXC_MONTE_CARLO_DRAWS as u64,
+            seed: Some(fisher_seed),
+        })
+    );
+    let fisher_report = curvebook_engine::methods_report::generate_methods_report(
+        session.document(),
+        &SheetId::new("r-fisher"),
+        curvebook_engine::methods_report::ReportFormat::PlainText,
+    )
+    .unwrap();
+    assert!(fisher_report.contains(&fisher_seed.to_string()), "Fisher RxC methods report must include RNG seed:\n{fisher_report}");
+    let fisher_scalars_1 = fisher_rs.scalars.clone();
+    session.execute("analysis.run", json!({ "sheet_id": "r-fisher" })).unwrap();
+    assert_eq!(session.document().result_sheet(&SheetId::new("r-fisher")).unwrap().scalars, fisher_scalars_1);
+
+    // 2. Brunner-Munzel Monte Carlo permutation WITH OMITTED seed still records actual default seed in result and methods_report.
+    session.execute("sheet.createData", json!({ "sheet_id": "d-bm", "title": "BM", "kind": "column", "cols": 2, "rows": 12 })).unwrap();
+    for r in 0..12 {
+        session.execute("table.setCell", json!({ "sheet_id": "d-bm", "row": r, "col": 0, "value": 10.0 + r as f64 })).unwrap();
+        session.execute("table.setCell", json!({ "sheet_id": "d-bm", "row": r, "col": 1, "value": 13.5 + r as f64 })).unwrap();
+    }
+    session
+        .execute(
+            "stats.run",
+            json!({ "sheet_id": "r-bm", "source_sheet_id": "d-bm", "kind": "brunner_munzel", "permutation_p": true, "permutation_count": 200 }),
+        )
+        .unwrap();
+    let bm_rs = session.document().result_sheet(&SheetId::new("r-bm")).unwrap();
+    let bm_seed = match bm_rs.runtime_p_value_method() {
+        Some(RuntimePValueMethod::MonteCarloPermutation { seed: Some(s), .. }) => *s,
+        other => panic!("expected MonteCarloPermutation with Some(seed), got {other:?}"),
+    };
+    let bm_report = curvebook_engine::methods_report::generate_methods_report(
+        session.document(),
+        &SheetId::new("r-bm"),
+        curvebook_engine::methods_report::ReportFormat::PlainText,
+    )
+    .unwrap();
+    assert!(bm_report.contains(&bm_seed.to_string()), "Brunner-Munzel methods report must include default RNG seed:\n{bm_report}");
+    let bm_scalars_1 = bm_rs.scalars.clone();
+    session.execute("analysis.run", json!({ "sheet_id": "r-bm" })).unwrap();
+    assert_eq!(session.document().result_sheet(&SheetId::new("r-bm")).unwrap().scalars, bm_scalars_1);
+
+    // 3. K-means++ clustering + Gap statistic records KMeansSeed scalar and methods_report seed.
+    session.execute("sheet.createData", json!({ "sheet_id": "d-mv", "title": "MV", "kind": "multiple_variables", "cols": 3, "rows": 8 })).unwrap();
+    for (r, row) in
+        [[1.0, 1.2, 0.9], [1.1, 0.8, 1.0], [0.9, 1.1, 1.2], [1.2, 1.0, 0.8], [8.0, 8.1, 7.9], [8.2, 7.8, 8.1], [7.9, 8.2, 8.0], [8.1, 8.0, 8.2]]
+            .into_iter()
+            .enumerate()
+    {
+        for (c, v) in row.into_iter().enumerate() {
+            session.execute("table.setCell", json!({ "sheet_id": "d-mv", "row": r, "col": c, "value": v })).unwrap();
+        }
+    }
+    session.execute("stats.run", json!({ "sheet_id": "r-km", "source_sheet_id": "d-mv", "kind": "clustering", "k_means_k": 2 })).unwrap();
+    let km_rs = session.document().result_sheet(&SheetId::new("r-km")).unwrap();
+    let km_seed = curvebook_stats::multivariate::KMEANS_DEFAULT_SEED;
+    assert_eq!(km_rs.lookup_scalar("KMeansSeed", None), Some(km_seed as f64));
+    let km_report = curvebook_engine::methods_report::generate_methods_report(
+        session.document(),
+        &SheetId::new("r-km"),
+        curvebook_engine::methods_report::ReportFormat::PlainText,
+    )
+    .unwrap();
+    assert!(km_report.contains(&km_seed.to_string()), "Clustering methods report must include KMeans RNG seed:\n{km_report}");
+    let km_scalars_1 = km_rs.scalars.clone();
+    session.execute("analysis.run", json!({ "sheet_id": "r-km" })).unwrap();
+    assert_eq!(session.document().result_sheet(&SheetId::new("r-km")).unwrap().scalars, km_scalars_1);
+}

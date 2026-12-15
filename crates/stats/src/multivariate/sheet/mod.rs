@@ -154,6 +154,9 @@ fn run_correlation_matrix_branch(
     Ok(())
 }
 
+/// Deterministic RNG seed used by k-means++ initialization and Gap-statistic reference draws.
+pub const KMEANS_DEFAULT_SEED: u64 = 0xC105_7E57;
+
 /// Execute a [`MultivariateSpec`] (`Pca`, `CorrelationMatrix`, or `Clustering`) on a `DataSheet`.
 pub fn run_multivariate_analysis(sheet: &DataSheet, spec: &AnalysisSpec, mv_spec: &MultivariateSpec) -> Result<ResultSheet, StatsError> {
     match run_multivariate_analysis_inner(sheet, spec, mv_spec, None) {
@@ -257,7 +260,7 @@ fn run_multivariate_analysis_inner(
                     k_max,
                     dist_metric,
                     km_algo,
-                    0xC105_7E57,
+                    KMEANS_DEFAULT_SEED,
                     cancelled,
                 )?;
                 (Some(cons), cons_fits)
@@ -267,7 +270,7 @@ fn run_multivariate_analysis_inner(
                     if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
                         return Err(CancellableStatsError::Cancelled);
                     }
-                    if let Ok(res) = kmeans_with_algorithm_from_dist(&rows, k_try, dist_metric, km_algo, 0xC105_7E57, &dist_mat, n_distinct) {
+                    if let Ok(res) = kmeans_with_algorithm_from_dist(&rows, k_try, dist_metric, km_algo, KMEANS_DEFAULT_SEED, &dist_mat, n_distinct) {
                         sr.push(res);
                     }
                 }
@@ -278,7 +281,7 @@ fn run_multivariate_analysis_inner(
                 if let Some(found) = sweep_results.iter().find(|r| r.k == *k) {
                     found.clone()
                 } else {
-                    kmeans_with_algorithm_from_dist(&rows, *k, dist_metric, km_algo, 0xC105_7E57, &dist_mat, n_distinct)?
+                    kmeans_with_algorithm_from_dist(&rows, *k, dist_metric, km_algo, KMEANS_DEFAULT_SEED, &dist_mat, n_distinct)?
                 }
             } else if let Some(ref cons) = consensus_res {
                 cons.best_fit.clone()
@@ -296,12 +299,21 @@ fn run_multivariate_analysis_inner(
             {
                 best.clone()
             } else {
-                kmeans_with_algorithm_from_dist(&rows, n_distinct.clamp_or_lo(1, 2), dist_metric, km_algo, 0xC105_7E57, &dist_mat, n_distinct)?
+                kmeans_with_algorithm_from_dist(
+                    &rows,
+                    n_distinct.clamp_or_lo(1, 2),
+                    dist_metric,
+                    km_algo,
+                    KMEANS_DEFAULT_SEED,
+                    &dist_mat,
+                    n_distinct,
+                )?
             };
 
             push_scalar(&mut out, "Clusters (k)", None, km.k as f64);
             push_scalar(&mut out, "Total WCSS", None, km.wcss);
             push_scalar(&mut out, "Mean silhouette", None, km.mean_silhouette);
+            push_scalar(&mut out, "KMeansSeed", None, KMEANS_DEFAULT_SEED as f64);
             if let Some(r_coph) = row_cophenetic_r {
                 push_scalar(&mut out, "cophenetic_r", None, r_coph);
             }
@@ -554,6 +566,9 @@ fn populate_mi_result_sheet(out: &mut ResultSheet, res: &MultipleImputationResul
     push_scalar(out, "Imputations (m)", None, res.m as f64);
     push_scalar(out, "Max iterations", None, res.max_iters as f64);
     push_scalar(out, "Total missing cells", None, res.total_missing as f64);
+    if res.seed <= curvebook_doc::BootstrapCiSpec::MAX_SEED {
+        push_scalar(out, "RNG seed", None, res.seed as f64);
+    }
     for pm in &res.pooled_means {
         push_scalar(out, format!("{}: Pooled mean", pm.term), None, pm.estimate);
         push_scalar(out, format!("{}: Pooled SE", pm.term), None, pm.pooled_se);

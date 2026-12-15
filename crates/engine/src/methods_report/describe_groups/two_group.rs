@@ -8,10 +8,10 @@ use curvebook_doc::{
 use super::super::{ReportBlock, TextRun, code, column_title_at, format_exact_float, plain};
 use super::correlation::describe_multiplicity_runs;
 
-fn brunner_munzel_permutation_info(res: &ResultSheet) -> Option<(bool, u64)> {
+fn brunner_munzel_permutation_info(res: &ResultSheet) -> Option<(bool, u64, Option<u64>)> {
     match res.runtime_p_value_method()? {
-        RuntimePValueMethod::ExactPermutation { evaluations } => Some((true, *evaluations)),
-        RuntimePValueMethod::MonteCarloPermutation { evaluations, .. } => Some((false, *evaluations)),
+        RuntimePValueMethod::ExactPermutation { evaluations } => Some((true, *evaluations, None)),
+        RuntimePValueMethod::MonteCarloPermutation { evaluations, seed } => Some((false, *evaluations, *seed)),
         _ => None,
     }
 }
@@ -203,8 +203,8 @@ pub(in crate::methods_report) fn describe_two_group(s: &TwoGroupSpec, res: &Resu
         TwoGroupMethod::BrunnerMunzel => {
             if s.permutation_p {
                 let perm_clause = match brunner_munzel_permutation_info(res) {
-                    Some((true, eval_n)) => format!("exact enumeration over all {eval_n} group splits"),
-                    Some((false, eval_n)) => match s.permutation_seed {
+                    Some((true, eval_n, _)) => format!("exact enumeration over all {eval_n} group splits"),
+                    Some((false, eval_n, runtime_seed)) => match runtime_seed.or(s.permutation_seed) {
                         Some(seed) => format!("{eval_n} seeded Monte Carlo permutations, seed {seed}"),
                         None => format!("{eval_n} seeded Monte Carlo permutations"),
                     },

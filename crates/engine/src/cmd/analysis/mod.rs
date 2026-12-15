@@ -856,6 +856,33 @@ fn result_summary_payload(res: &ResultSheet, recalculated: usize) -> Value {
         "pairwise_comparisons_count": res.pairwise_comparisons.len(),
         "fitted_curves_count": res.fitted_curves.len(),
     });
+    if let Some(obj) = payload.as_object_mut() {
+        match &res.analysis.kind {
+            AnalysisKind::TwoGroupComparison(tg) => {
+                obj.insert(String::from("method"), json!(tg.method));
+            }
+            AnalysisKind::OneWayAnova(anova) => {
+                obj.insert(String::from("method"), json!(anova.method));
+                obj.insert(String::from("multiplicity"), json!(anova.multiplicity));
+            }
+            AnalysisKind::Ancova(spec) => {
+                obj.insert(String::from("multiplicity"), json!(spec.multiplicity));
+            }
+            AnalysisKind::FactorialAnova(spec) => {
+                obj.insert(String::from("multiplicity"), json!(spec.multiplicity));
+            }
+            AnalysisKind::NestedComparison(spec) => {
+                obj.insert(String::from("multiplicity"), json!(spec.multiplicity));
+            }
+            AnalysisKind::MultipleRowTTests(spec) => {
+                obj.insert(String::from("multiplicity"), json!(spec.multiplicity));
+            }
+            AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
+                obj.insert(String::from("multiplicity"), json!(multiplicity));
+            }
+            _ => {}
+        }
+    }
     if let AnalysisKind::NonlinearRegression(nl) = &res.analysis.kind
         && let Some(obj) = payload.as_object_mut()
     {

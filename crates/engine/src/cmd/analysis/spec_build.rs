@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use curvebook_doc::{
     AnalysisDomainKind, AnalysisKind, AnalysisSpec, ContingencySpec, DataSheet, DescriptiveSpec, ErrorCode, MultivariateSpec, NestedAnalysisSpec,
-    OneWayMethod, OutlierSpec, ProjectDocument, SurvivalAnalysisSpec, TableArchetype, TableKind, TransformAnalysisSpec, VariableColumn, VariableRole,
+    OutlierSpec, ProjectDocument, SurvivalAnalysisSpec, TableArchetype, TableKind, TransformAnalysisSpec, VariableColumn, VariableRole,
 };
 use curvebook_math::PValueFormat;
 use serde_json::{Map, Value, json};
@@ -580,7 +580,7 @@ fn infer_default_kind(
         AnalysisDomain::FitOnly => regression_fit::resolve_fit_shorthand("nonlinear", params, Some(source_ds), path_policy),
         AnalysisDomain::StatsOnly | AnalysisDomain::Any => match source_ds.kind() {
             TableKind::Xy => regression_fit::resolve_fit_shorthand("nonlinear", params, Some(source_ds), path_policy),
-            TableKind::Column => Ok(AnalysisKind::OneWayAnova(compare_groups::default_one_way_anova(OneWayMethod::OrdinaryAnova))),
+            TableKind::Column => Ok(AnalysisKind::OneWayAnova(curvebook_doc::OneWayAnovaSpec::default())),
             TableKind::Grouped => Ok(AnalysisKind::FactorialAnova(compare_groups::default_factorial_anova(false))),
             TableKind::Contingency => Ok(AnalysisKind::Contingency(ContingencySpec::default())),
             TableKind::Survival => Ok(AnalysisKind::Survival(survival_multivariate::default_km_survival())),
