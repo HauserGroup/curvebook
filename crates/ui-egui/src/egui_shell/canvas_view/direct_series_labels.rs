@@ -10,7 +10,7 @@ use crate::inspect::ZLayer;
 
 use super::super::CanvasViewEguiState;
 use super::super::layout_hud::round_tenth_pt;
-use super::super::state::{CanvasOverlayCtx, DirectLabelDragState, doc_rect_to_screen};
+use super::super::state::{CanvasOverlayCtx, DirectLabelDragState, doc_rect_to_screen, hard_clamp_rect_to_scene};
 
 pub(super) fn render_direct_series_label_handles(
     ui: &mut egui::Ui,
@@ -41,8 +41,12 @@ pub(super) fn render_direct_series_label_handles(
         let disp_bounds =
             DocRectPt::new(dl.bounds_pt.x + active_drag_offset[0], dl.bounds_pt.y + active_drag_offset[1], dl.bounds_pt.width, dl.bounds_pt.height);
         let r_screen = doc_rect_to_screen(ov.paper_rect, ov.sx, ov.sy, disp_bounds);
+        let r_vis = r_screen.intersect(ov.mat_rect).intersect(ui.clip_rect()).intersect(meta.viewport_rect);
+        if r_vis.width() < 2.0 || r_vis.height() < 2.0 {
+            continue;
+        }
         let sense = if ov.enabled { Sense::click_and_drag() } else { Sense::hover() };
-        let resp = ui.interact(r_screen, Id::unique(("graph_direct_label", gs.id.as_str(), dl.series_index)), sense);
+        let resp = ui.interact(r_vis, Id::unique(("graph_direct_label", gs.id.as_str(), dl.series_index)), sense);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ov.enabled, &dl.label));
         let wid = format!("canvas.direct_label.{}", dl.series_index);
         meta.record_response(
@@ -92,9 +96,17 @@ pub(super) fn render_direct_series_label_handles(
             && let Some(ptr) = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()))
         {
             let sc = ov.screen_to_scene(ptr);
-            let dx = sc.x - d.start_scene_pt[0];
-            let dy = sc.y - d.start_scene_pt[1];
-            d.current_offset_pt = [round_tenth_pt(d.initial_offset_pt[0] + dx), round_tenth_pt(d.initial_offset_pt[1] + dy)];
+            let raw = DocRectPt::new(
+                dl.bounds_pt.x + (sc.x - d.start_scene_pt[0]),
+                dl.bounds_pt.y + (sc.y - d.start_scene_pt[1]),
+                dl.bounds_pt.width,
+                dl.bounds_pt.height,
+            );
+            let clamped = hard_clamp_rect_to_scene(raw, scene.width_pt, scene.height_pt);
+            d.current_offset_pt = [
+                round_tenth_pt(d.initial_offset_pt[0] + (clamped.x - dl.bounds_pt.x)),
+                round_tenth_pt(d.initial_offset_pt[1] + (clamped.y - dl.bounds_pt.y)),
+            ];
         }
         if resp.drag_stopped_by(egui::PointerButton::Primary)
             && state.direct_label_drag.as_ref().is_some_and(|d| d.sheet_id == gs.id && d.series_index == dl.series_index)

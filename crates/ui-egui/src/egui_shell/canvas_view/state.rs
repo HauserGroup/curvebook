@@ -1,7 +1,7 @@
 //! Canvas viewport state types, focused-pane zoom helpers, and overlay coordinate/grid utilities.
 
 use curvebook_chart::PointPt;
-use curvebook_doc::{RectPt as DocRectPt, SheetId};
+use curvebook_doc::{LayoutItem, RectPt as DocRectPt, SheetId};
 use curvebook_math::SafeClamp;
 use curvebook_tools::bbox::{BboxCursor, BboxHandle};
 use egui::{Pos2, Rect, Stroke, pos2, vec2};
@@ -170,7 +170,7 @@ pub(crate) fn apply_focused_manual_zoom(app: &mut UiApp, zoom: f64) -> f64 {
 pub(crate) fn step_focused_manual_zoom(app: &mut UiApp, factor: f64) -> f64 {
     let (target_sid, is_secondary) = focused_pane_sheet_and_slot(app);
     let cur_view = if is_secondary { &app.egui_views.center_stage.secondary_canvas_view } else { &app.egui_views.canvas_view };
-    let cur = if cur_view.fit_zoom_active { f64::from(cur_view.last_effective_scale.max(0.1)) } else { cur_view.manual_zoom };
+    let cur = if cur_view.fit_zoom_active { f64::from(cur_view.last_effective_scale.max(0.05)) } else { cur_view.manual_zoom };
     let next = (cur * factor).clamp_or_lo(0.1, 8.0);
     app.canvas_dialogs.canvas.zoom = next;
     app.canvas_dialogs.pan_zoom.zoom = next;
@@ -191,7 +191,7 @@ pub(crate) fn apply_pane_pinch_zoom(app: &mut UiApp, secondary: bool, scale_delt
         if !scale_delta.is_finite() || scale_delta <= 0.0 || !anchor_pt.iter().all(|v| v.is_finite()) {
             return;
         }
-        let old_scale = if view.fit_zoom_active { f64::from(view.last_effective_scale.max(0.1)) } else { view.manual_zoom.clamp_or_lo(0.1, 8.0) };
+        let old_scale = if view.fit_zoom_active { f64::from(view.last_effective_scale.max(0.05)) } else { view.manual_zoom.clamp_or_lo(0.1, 8.0) };
         let next = (old_scale * scale_delta).clamp_or_lo(0.1, 8.0);
         let new_scale = next;
         let mut camera = curvebook_tools::PanZoomInertiaState { zoom: old_scale, pan_pt: view.pan_pt.map(f64::from), ..Default::default() };
@@ -201,7 +201,12 @@ pub(crate) fn apply_pane_pinch_zoom(app: &mut UiApp, secondary: bool, scale_delt
         if !pan.iter().all(|v| v.is_finite()) {
             return;
         }
-        view.pan_pt = pan;
+        let (max_px, max_py) = view.last_scene_size_pt.map_or((4000.0_f32, 4000.0_f32), |[sw, sh]| {
+            #[allow(clippy::cast_possible_truncation)]
+            let (pw, ph) = ((sw * new_scale) as f32, (sh * new_scale) as f32);
+            ((pw * 0.5 + 1200.0).max(600.0), (ph * 0.5 + 1200.0).max(600.0))
+        });
+        view.pan_pt = [pan[0].clamp_or_lo(-max_px, max_px), pan[1].clamp_or_lo(-max_py, max_py)];
         view.apply_manual_zoom(Some(&sheet_id), next);
         app.canvas_dialogs.mark_sheet_zoomed_in_session(&sheet_id);
         return;
@@ -209,7 +214,7 @@ pub(crate) fn apply_pane_pinch_zoom(app: &mut UiApp, secondary: bool, scale_delt
 
     let (target_sid, is_secondary) = focused_pane_sheet_and_slot(app);
     let cur_view = if is_secondary { &app.egui_views.center_stage.secondary_canvas_view } else { &app.egui_views.canvas_view };
-    let cur = if cur_view.fit_zoom_active { f64::from(cur_view.last_effective_scale.max(0.1)) } else { cur_view.manual_zoom };
+    let cur = if cur_view.fit_zoom_active { f64::from(cur_view.last_effective_scale.max(0.05)) } else { cur_view.manual_zoom };
     app.canvas_dialogs.pan_zoom.zoom = cur;
     app.canvas_dialogs.pan_zoom.apply_pinch_zoom(scale_delta, anchor_pt);
     let next = app.canvas_dialogs.pan_zoom.zoom.clamp_or_lo(0.1, 8.0);
@@ -261,6 +266,10 @@ pub(super) struct CanvasOverlayCtx<'a> {
 }
 
 impl CanvasOverlayCtx<'_> {
+    pub(super) fn scene_size_pt(&self) -> (f64, f64) {
+        (f64::from(self.paper_rect.width() / self.sx.max(1e-4)), f64::from(self.paper_rect.height() / self.sy.max(1e-4)))
+    }
+
     pub(super) fn screen_to_scene(&self, pos: Pos2) -> PointPt {
         PointPt::new(f64::from((pos.x - self.paper_rect.left()) / self.sx.max(1e-4)), f64::from((pos.y - self.paper_rect.top()) / self.sy.max(1e-4)))
     }
@@ -281,8 +290,89 @@ impl CanvasOverlayCtx<'_> {
         if let Some(cols) = &copied.selected_cols {
             params.insert(String::from("selected_cols"), json!(cols));
         }
-        params.insert(String::from("bounds_pt"), json!([scene_anchor[0].max(4.0), scene_anchor[1].max(4.0), 180.0, 90.0]));
+        let (scene_w, scene_h) = self.scene_size_pt();
+        let clamped = hard_clamp_rect_to_scene(DocRectPt::new(scene_anchor[0], scene_anchor[1], 180.0, 90.0), scene_w, scene_h);
+        params.insert(String::from("bounds_pt"), json!([clamped.x, clamped.y, clamped.width, clamped.height]));
         intents.push_engine("edit.pasteResultTable", serde_json::Value::Object(params));
+    }
+}
+
+/// Minimum span (in scene points) kept on-paper during interactive drags/resizes so items stay selectable.
+pub(super) const MIN_ON_PAPER_PT: f64 = 16.0;
+
+/// Soft-clamp `rect` against `[0, scene_w] x [0, scene_h]` keeping at least `MIN_ON_PAPER_PT`
+/// (or the item's full span when smaller) on-paper.
+pub(super) fn soft_clamp_rect_to_scene(rect: DocRectPt, scene_w: f64, scene_h: f64) -> DocRectPt {
+    let sw = if scene_w.is_finite() { scene_w.max(0.0) } else { 0.0 };
+    let sh = if scene_h.is_finite() { scene_h.max(0.0) } else { 0.0 };
+    let w = if rect.width.is_finite() { rect.width.max(0.0) } else { 0.0 };
+    let h = if rect.height.is_finite() { rect.height.max(0.0) } else { 0.0 };
+    let keep_w = w.min(MIN_ON_PAPER_PT).min(sw);
+    let keep_h = h.min(MIN_ON_PAPER_PT).min(sh);
+    let min_x = keep_w - w;
+    let max_x = (sw - keep_w).max(min_x);
+    let min_y = keep_h - h;
+    let max_y = (sh - keep_h).max(min_y);
+    DocRectPt::new(rect.x.clamp_or_lo(min_x, max_x), rect.y.clamp_or_lo(min_y, max_y), rect.width, rect.height)
+}
+
+/// Soft-clamp a line segment's bounding box against `[0, scene_w] x [0, scene_h]`, preserving its vector.
+pub(super) fn soft_clamp_line_to_scene(start: (f64, f64), end: (f64, f64), scene_w: f64, scene_h: f64) -> ((f64, f64), (f64, f64)) {
+    let lb = line_bounds_doc(start, end);
+    let clamped = soft_clamp_rect_to_scene(lb, scene_w, scene_h);
+    let dx = clamped.x - lb.x;
+    let dy = clamped.y - lb.y;
+    ((start.0 + dx, start.1 + dy), (end.0 + dx, end.1 + dy))
+}
+
+/// Hard-clamp `rect` fully inside `[0, scene_w] x [0, scene_h]` subtracting its width/height.
+pub(super) fn hard_clamp_rect_to_scene(rect: DocRectPt, scene_w: f64, scene_h: f64) -> DocRectPt {
+    let sw = if scene_w.is_finite() { scene_w.max(0.0) } else { 0.0 };
+    let sh = if scene_h.is_finite() { scene_h.max(0.0) } else { 0.0 };
+    let w = if rect.width.is_finite() { rect.width.max(0.0) } else { 0.0 };
+    let h = if rect.height.is_finite() { rect.height.max(0.0) } else { 0.0 };
+    let max_x = (sw - w).max(0.0);
+    let max_y = (sh - h).max(0.0);
+    DocRectPt::new(rect.x.clamp_or_lo(0.0, max_x), rect.y.clamp_or_lo(0.0, max_y), rect.width, rect.height)
+}
+
+/// Hard-clamp a line segment's bounding box fully inside `[0, scene_w] x [0, scene_h]`, preserving its vector.
+pub(super) fn hard_clamp_line_to_scene(start: (f64, f64), end: (f64, f64), scene_w: f64, scene_h: f64) -> ((f64, f64), (f64, f64)) {
+    let lb = line_bounds_doc(start, end);
+    let clamped = hard_clamp_rect_to_scene(lb, scene_w, scene_h);
+    let dx = clamped.x - lb.x;
+    let dy = clamped.y - lb.y;
+    ((start.0 + dx, start.1 + dy), (end.0 + dx, end.1 + dy))
+}
+
+/// Clamp a single scene point inside `[0, scene_w] x [0, scene_h]`.
+pub(super) fn clamp_point_to_scene(pt: (f64, f64), scene_w: f64, scene_h: f64) -> (f64, f64) {
+    let sw = if scene_w.is_finite() { scene_w.max(0.0) } else { 0.0 };
+    let sh = if scene_h.is_finite() { scene_h.max(0.0) } else { 0.0 };
+    (pt.0.clamp_or_lo(0.0, sw), pt.1.clamp_or_lo(0.0, sh))
+}
+
+pub(super) fn round_tenth_pt(v: f64) -> f64 {
+    (v * 10.0).round() / 10.0
+}
+
+pub(super) const fn layout_item_bounds_doc(item: &LayoutItem) -> DocRectPt {
+    match item {
+        LayoutItem::LiveGraph { bounds_pt, .. }
+        | LayoutItem::LiveTable { bounds_pt, .. }
+        | LayoutItem::TextCallout { bounds_pt, .. }
+        | LayoutItem::EmbeddedImage { bounds_pt, .. } => *bounds_pt,
+    }
+}
+
+pub(super) fn set_layout_item_bounds_doc(item: &mut LayoutItem, bounds: DocRectPt) {
+    match item {
+        LayoutItem::LiveGraph { bounds_pt, .. }
+        | LayoutItem::LiveTable { bounds_pt, .. }
+        | LayoutItem::TextCallout { bounds_pt, .. }
+        | LayoutItem::EmbeddedImage { bounds_pt, .. } => {
+            *bounds_pt = bounds;
+        }
     }
 }
 
@@ -333,6 +423,62 @@ pub(super) fn bbox_handle_screen_pos(r: Rect, handle: BboxHandle) -> Pos2 {
         BboxHandle::BottomLeft => r.left_bottom(),
         BboxHandle::Left => pos2(r.left(), r.center().y),
     }
+}
+
+pub(super) const CANVAS_HANDLE_SIZE: egui::Vec2 = egui::Vec2::splat(10.0);
+
+pub(super) fn bbox_screen_handle_rects(r: Rect) -> Vec<Rect> {
+    bbox_handles_for_screen_rect(r).iter().map(|&h| Rect::from_center_size(bbox_handle_screen_pos(r, h), CANVAS_HANDLE_SIZE)).collect()
+}
+
+pub(super) fn line_endpoint_handle_rects(p_start: Pos2, p_end: Pos2) -> [Rect; 2] {
+    [Rect::from_center_size(p_start, CANVAS_HANDLE_SIZE), Rect::from_center_size(p_end, CANVAS_HANDLE_SIZE)]
+}
+
+pub(super) fn image_handle_rects(r: Rect, mat_rect: Rect) -> Vec<Rect> {
+    let mut rects = bbox_screen_handle_rects(r);
+    let rot_center = pos2(r.center().x, (r.top() - 18.0).max(mat_rect.top() + 8.0));
+    rects.push(Rect::from_center_size(rot_center, vec2(10.0, 10.0)));
+    rects
+}
+
+pub(super) fn point_to_segment_dist_sq(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let len_sq = ab.length_sq();
+    if len_sq <= 1e-6 {
+        return (p - a).length_sq();
+    }
+    let t = ((p - a).dot(ab) / len_sq).clamp_or_lo(0.0, 1.0);
+    let proj = a + ab * t;
+    (p - proj).length_sq()
+}
+
+pub(super) fn shift_modifier_held(ui: &egui::Ui) -> bool {
+    ui.input(|i| {
+        i.events
+            .iter()
+            .rev()
+            .find_map(|ev| match ev {
+                egui::Event::PointerButton { modifiers, .. } => Some(modifiers.shift),
+                egui::Event::ModifiersChanged(m) => Some(m.shift),
+                _ => None,
+            })
+            .unwrap_or(i.modifiers.shift)
+    })
+}
+
+pub(super) fn alt_modifier_held(ui: &egui::Ui) -> bool {
+    ui.input(|i| {
+        i.events
+            .iter()
+            .rev()
+            .find_map(|ev| match ev {
+                egui::Event::PointerButton { modifiers, .. } => Some(modifiers.alt),
+                egui::Event::ModifiersChanged(m) => Some(m.alt),
+                _ => None,
+            })
+            .unwrap_or(i.modifiers.alt)
+    })
 }
 
 pub(super) fn bbox_handles_for_screen_rect(r: Rect) -> &'static [BboxHandle] {

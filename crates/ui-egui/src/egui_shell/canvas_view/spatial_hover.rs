@@ -481,7 +481,15 @@ pub(super) fn sample_colorbar_readout(cb: &ColorbarRegion, scene_pt: PointPt) ->
 pub(super) fn paint_hover_hud_card(painter: &egui::Painter, anchor: Pos2, text: &str, tokens: &Tokens) {
     let font = FontId::proportional(tokens.metrics.font_ui_small_pt);
     let galley = painter.layout_no_wrap(text.to_owned(), font, tokens.text_strong);
-    let card_rect = Rect::from_min_size(anchor, galley.size() + vec2(12.0, 8.0));
+    let size = galley.size() + vec2(12.0, 8.0);
+    let clip = painter.clip_rect();
+    let pad = 4.0_f32;
+    let min_x = clip.left() + pad;
+    let max_x = (clip.right() - size.x - pad).max(min_x);
+    let min_y = clip.top() + pad;
+    let max_y = (clip.bottom() - size.y - pad).max(min_y);
+    let clamped_anchor = egui::pos2(anchor.x.clamp_or_lo(min_x, max_x), anchor.y.clamp_or_lo(min_y, max_y));
+    let card_rect = Rect::from_min_size(clamped_anchor, size);
     painter.rect_filled(card_rect, CornerRadius::same(4), tokens.panel_bg);
     painter.rect_stroke(card_rect, CornerRadius::same(4), Stroke::new(1.0, tokens.accent), StrokeKind::Inside);
     painter.galley(card_rect.min + vec2(6.0, 4.0), galley, tokens.text_strong);

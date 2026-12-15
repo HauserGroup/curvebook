@@ -1,8 +1,10 @@
 //! Conditional `Export Figure / Layout` modal (`gui-layout-spec.md` §8.14).
 
+use curvebook_chart::{PreflightIssue, preflight_check_scene, preflight_check_scene_for_raster};
 use curvebook_doc::SheetId;
 use curvebook_math::SafeClamp;
 use curvebook_render::TiffCompression;
+use curvebook_text::ExportTypography;
 use egui::{Context, Key, Ui};
 use serde_json::json;
 
@@ -158,6 +160,7 @@ pub(super) fn render_export_modal(
         &mut (&mut *state, &mut *intents),
         |_, _, _| {},
         |ui, meta, (state, intents)| {
+            ui.set_min_height((max_h - 108.0).max(100.0));
             render_export_body(
                 ui,
                 ExportBodyCtx { app, sheet_id: &sheet_id, is_graph, is_layout, target_valid, body_w, tokens },
@@ -345,6 +348,110 @@ fn render_export_body(
 
     render_export_dimensions_section(ui, &ctx, is_vector, state, meta, intents);
     render_export_appearance_and_defaults_section(ui, &ctx, is_opaque_format, state, meta, intents);
+    render_export_preflight_section(ui, &ctx, is_vector, state, meta);
+}
+
+#[derive(Clone)]
+struct CachedExportPreflight {
+    key: (u64, Vec<SheetId>, bool, u32, u32, u16),
+    warnings: Vec<(String, String)>,
+}
+
+/// Compute preflight warnings for `targets` using vector or raster-scaled export checks.
+pub(crate) fn collect_export_preflight_issues(
+    ctx: &Context,
+    app: &UiApp,
+    targets: &[SheetId],
+    is_vector: bool,
+    width_px: u32,
+    height_px: u32,
+    dpi: u16,
+) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let typography = ExportTypography::default();
+    for sid in targets {
+        let Some(scene) = crate::egui_shell::canvas_view::resolve_cached_scene(ctx, app, sid, "canvas") else {
+            continue;
+        };
+        let issues: Vec<PreflightIssue> =
+            if is_vector { preflight_check_scene(&scene) } else { preflight_check_scene_for_raster(&scene, &typography, width_px, height_px, dpi) };
+        for issue in issues {
+            if issue.severity.eq_ignore_ascii_case("info") {
+                continue;
+            }
+            if !out.iter().any(|(c, m)| c == &issue.code && m == &issue.message) {
+                out.push((issue.code, issue.message));
+            }
+        }
+        for w in &scene.warnings {
+            if w.code == "layout_item_out_of_bounds" && !out.iter().any(|(c, m)| c == &w.code && m == &w.message) {
+                out.push((w.code.clone(), w.message.clone()));
+            }
+        }
+    }
+    out
+}
+
+fn render_export_preflight_section(ui: &mut Ui, ctx: &ExportBodyCtx<'_>, is_vector: bool, state: &AppModalsEguiState, meta: &mut FrameInspectMeta) {
+    if !ctx.target_valid {
+        return;
+    }
+    let ef = &ctx.app.canvas_dialogs.export_figure;
+    let selected_renderables = gallery_selected_renderable_ids(ctx.app);
+    let targets: Vec<SheetId> =
+        if state.export_selected_gallery_scope && !selected_renderables.is_empty() { selected_renderables } else { vec![ctx.sheet_id.clone()] };
+    let key = (ctx.app.mutation_seq(), targets.clone(), is_vector, ef.width_px, ef.height_px, ef.dpi);
+    let cache_id = egui::Id::unique("egui_shell.export_modal.preflight_cache");
+    let warnings = if let Some(cached) = ui.ctx().data(|d| d.get_temp::<CachedExportPreflight>(cache_id))
+        && cached.key == key
+    {
+        cached.warnings
+    } else {
+        let computed = collect_export_preflight_issues(ui.ctx(), ctx.app, &targets, is_vector, ef.width_px, ef.height_px, ef.dpi);
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(cache_id, CachedExportPreflight { key, warnings: computed.clone() });
+        });
+        computed
+    };
+    if warnings.is_empty() {
+        return;
+    }
+
+    let tokens = ctx.tokens;
+    ui.add_space(tokens.metrics.space_sm);
+    let header = if warnings.len() == 1 { String::from("Preflight Warning (1)") } else { format!("Preflight Warnings ({})", warnings.len()) };
+    let resp = egui::Frame::new()
+        .fill(tokens.warning_bg)
+        .stroke(egui::Stroke::new(tokens.metrics.stroke_thin_pt, tokens.warning))
+        .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_md))
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_min_width((ctx.body_w - 20.0).max(120.0));
+            ui.label(egui::RichText::new(&header).size(tokens.metrics.font_ui_body_pt).strong().color(tokens.text_strong));
+            ui.add_space(tokens.metrics.space_xs);
+            for (_, msg) in &warnings {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(format!("• {msg}")).size(tokens.metrics.font_ui_small_pt).color(tokens.text_primary)).wrap(),
+                );
+            }
+        })
+        .response;
+    meta.record_response(
+        ui,
+        &resp,
+        crate::egui_shell::FrameInspectEntryInput {
+            widget_id: "export.preflight.warnings",
+            role: "status",
+            label: &header,
+            command_id: None,
+            value: Some(json!({ "count": warnings.len() })),
+            enabled: true,
+            disabled_reason: None,
+            z_layer: ZLayer::ModalDialog,
+            ellipsized: false,
+            full_label: None,
+        },
+    );
 }
 
 fn render_export_scope_and_target_section(ui: &mut Ui, ctx: &ExportBodyCtx<'_>, state: &mut AppModalsEguiState, meta: &mut FrameInspectMeta) {
@@ -840,4 +947,21 @@ fn render_export_appearance_and_defaults_section(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_preflight_surfaces_raster_shrink_warnings_before_export() {
+        let mut app = UiApp::new();
+        app.execute_command("sheet.createData", json!({ "sheet_id": "ds-1", "title": "Data", "kind": "column", "rows": 3, "cols": 1 }))
+            .expect("create data");
+        app.execute_command("graph.create", json!({ "sheet_id": "g-1", "data_sheet_id": "ds-1", "title": "G1" })).expect("create graph");
+        let gs_id = app.document().graph_sheets.first().expect("created graph").id.clone();
+        let ctx = Context::default();
+        let issues = collect_export_preflight_issues(&ctx, &app, &[gs_id], false, 120, 80, 600);
+        assert!(!issues.is_empty(), "expected preflight warnings for tiny high-DPI raster export");
+    }
 }

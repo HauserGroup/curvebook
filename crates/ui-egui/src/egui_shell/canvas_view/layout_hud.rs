@@ -155,10 +155,14 @@ pub(super) fn render_layout_hud_overlays(
             continue;
         }
 
+        let r_vis = r.intersect(mat_rect).intersect(ui.clip_rect());
+        if r_vis.width() < 2.0 || r_vis.height() < 2.0 {
+            continue;
+        }
         let selected = state.selected_panel_index == Some(idx);
         let suppress_drag = pointer_in_img_handle || resize_or_rot_active || pointer_in_panel_resize || panel_resize_active;
         let sense = if ctx_in.enabled && !suppress_drag { Sense::click_and_drag() } else { Sense::hover() };
-        let p_resp = ui.interact(r, Id::unique(("layout_panel", ctx_in.is_secondary_split, ls.id.as_str(), idx)), sense);
+        let p_resp = ui.interact(r_vis, Id::unique(("layout_panel", ctx_in.is_secondary_split, ls.id.as_str(), idx)), sense);
 
         let stroke_col = if selected {
             tokens.accent
@@ -546,29 +550,7 @@ fn snap_panel_with_tenth_precision(
     (snapped, guides)
 }
 
-pub(super) fn round_tenth_pt(v: f64) -> f64 {
-    (v * 10.0).round() / 10.0
-}
-
-pub(super) const fn layout_item_bounds_doc(item: &LayoutItem) -> DocRectPt {
-    match item {
-        LayoutItem::LiveGraph { bounds_pt, .. }
-        | LayoutItem::LiveTable { bounds_pt, .. }
-        | LayoutItem::TextCallout { bounds_pt, .. }
-        | LayoutItem::EmbeddedImage { bounds_pt, .. } => *bounds_pt,
-    }
-}
-
-pub(super) fn set_layout_item_bounds_doc(item: &mut LayoutItem, bounds: DocRectPt) {
-    match item {
-        LayoutItem::LiveGraph { bounds_pt, .. }
-        | LayoutItem::LiveTable { bounds_pt, .. }
-        | LayoutItem::TextCallout { bounds_pt, .. }
-        | LayoutItem::EmbeddedImage { bounds_pt, .. } => {
-            *bounds_pt = bounds;
-        }
-    }
-}
+pub(super) use super::state::{layout_item_bounds_doc, round_tenth_pt, set_layout_item_bounds_doc};
 
 /// Active ruler display unit, extending [`PhysicalUnit`] with DPI-scaled pixel coordinates (`#55`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1215,12 +1197,13 @@ fn render_empty_layout_slot_placeholders(
                 continue;
             }
             let slot_r = doc_rect_to_screen(ov.paper_rect, ov.sx, ov.sy, cell);
-            if slot_r.width() < 28.0 || slot_r.height() < 24.0 {
+            let slot_vis = slot_r.intersect(ov.mat_rect).intersect(ui.clip_rect());
+            if slot_r.width() < 28.0 || slot_r.height() < 24.0 || slot_vis.width() < 4.0 || slot_vis.height() < 4.0 {
                 continue;
             }
             let slot_enabled = ov.enabled && has_graphs;
             let sense = if slot_enabled { Sense::click() } else { Sense::hover() };
-            let resp = ui.interact(slot_r, Id::unique(("layout_empty_slot", ov.is_secondary_split, ls.id.as_str(), r, c)), sense);
+            let resp = ui.interact(slot_vis, Id::unique(("layout_empty_slot", ov.is_secondary_split, ls.id.as_str(), r, c)), sense);
             let resp = if slot_enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
 
             // Layout page is always WYSIWYG white publication paper, so empty-slot chrome uses

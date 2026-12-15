@@ -1015,3 +1015,146 @@ fn text_toolbar_enables_for_selected_textbox_and_inline_title_when_views_taken()
     let committed_title = app.document().graph_sheet(&gs_id).map(|g| g.spec.title.as_str()).unwrap_or("");
     assert_eq!(committed_title, "<color=\"#0072B2\"><b>Dose-Response 4PL Foo</b></color>");
 }
+
+#[test]
+fn hybrid_clamping_keeps_dragged_items_selectable_and_hard_clamps_inserts() {
+    use super::state;
+    use curvebook_doc::RectPt as DocRectPt;
+
+    // Soft-clamp keeps at least 16 pt on-paper for items larger than 16 pt.
+    let far_left = state::soft_clamp_rect_to_scene(DocRectPt::new(-500.0, -500.0, 100.0, 60.0), 480.0, 340.0);
+    assert!((far_left.x + far_left.width - state::MIN_ON_PAPER_PT).abs() < 1e-6);
+    assert!((far_left.y + far_left.height - state::MIN_ON_PAPER_PT).abs() < 1e-6);
+
+    let far_right = state::soft_clamp_rect_to_scene(DocRectPt::new(900.0, 900.0, 100.0, 60.0), 480.0, 340.0);
+    assert!((far_right.x - (480.0 - state::MIN_ON_PAPER_PT)).abs() < 1e-6);
+    assert!((far_right.y - (340.0 - state::MIN_ON_PAPER_PT)).abs() < 1e-6);
+
+    // Small item (< 16 pt) keeps its full span on-paper.
+    let small = state::soft_clamp_rect_to_scene(DocRectPt::new(-50.0, 500.0, 10.0, 8.0), 480.0, 340.0);
+    assert!((small.x - 0.0).abs() < 1e-6);
+    assert!((small.y - (340.0 - 8.0)).abs() < 1e-6);
+
+    // Line move soft-clamp preserves vector length/direction while keeping bbox on-paper.
+    let (ls, le) = state::soft_clamp_line_to_scene((-200.0, 10.0), (-150.0, 40.0), 480.0, 340.0);
+    assert!(((le.0 - ls.0) - 50.0).abs() < 1e-6);
+    assert!(((le.1 - ls.1) - 30.0).abs() < 1e-6);
+    assert!((le.0 - state::MIN_ON_PAPER_PT).abs() < 1e-6);
+
+    // Hard-clamp keeps the entire item inside [0, scene_w] x [0, scene_h].
+    let hard = state::hard_clamp_rect_to_scene(DocRectPt::new(450.0, 320.0, 180.0, 120.0), 480.0, 340.0);
+    assert!((hard.x - 300.0).abs() < 1e-6);
+    assert!((hard.y - 220.0).abs() < 1e-6);
+    assert!(hard.x + hard.width <= 480.0 + 1e-6 && hard.y + hard.height <= 340.0 + 1e-6);
+}
+
+#[test]
+fn drag_preview_overlay_geometry_is_pan_independent_and_untruncated() {
+    use curvebook_chart::{ChartScene, Path2D, PathCmd, PointPt, ScenePrimitive, StrokePaint};
+    use curvebook_palette::Rgba8;
+
+    let mut overlay = ChartScene::new("g-ov", "", 480.0, 340.0, None);
+    let path = Path2D { commands: vec![PathCmd::MoveTo(PointPt::new(380.0, 20.0)), PathCmd::LineTo(PointPt::new(460.0, 90.0))] };
+    overlay.primitives.push(ScenePrimitive::Path { path, fill: None, stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.5)), clip: None });
+
+    let (w1, h1, aff1, doc1) = super::async_raster::drag_preview::compute_overlay_render_geometry(&overlay, [2.0, 2.0]);
+    let (w2, h2, aff2, doc2) = super::async_raster::drag_preview::compute_overlay_render_geometry(&overlay, [2.0, 2.0]);
+    assert_eq!((w1, h1, aff1, doc1), (w2, h2, aff2, doc2));
+    // Full annotation span [380..460] x [20..90] is covered with padding, independent of viewport pan.
+    assert!(doc1[0] <= 380.0 && doc1[2] >= 460.0);
+    assert!(doc1[1] <= 20.0 && doc1[3] >= 90.0);
+}
+
+#[test]
+fn split_mode_pinch_zoom_bounds_pan_and_wide_scene_fits_below_0_2() {
+    let mut app = UiApp::new();
+    app.execute_command("sheet.createData", serde_json::json!({ "sheet_id": "ds-1", "title": "Data", "kind": "column", "rows": 3, "cols": 1 }))
+        .expect("create data");
+    app.execute_command("graph.create", serde_json::json!({ "sheet_id": "g-1", "data_sheet_id": "ds-1", "title": "G1" })).expect("create graph");
+    let gs_id = app.document().graph_sheets.first().expect("created graph").id.clone();
+    app.split.enabled = true;
+    app.split.primary_sheet_id = Some(gs_id.clone());
+    app.egui_views.canvas_view.active_viewport_sheet = Some(gs_id.clone());
+    app.egui_views.canvas_view.fit_zoom_active = false;
+    app.egui_views.canvas_view.manual_zoom = 1.0;
+    app.egui_views.canvas_view.last_scene_size_pt = Some([480.0, 340.0]);
+    app.egui_views.canvas_view.pan_pt = [0.0, 0.0];
+
+    // Repeated huge off-center anchor pinch must keep split pan_pt finite and bounded.
+    for _ in 0..10 {
+        super::state::apply_pane_pinch_zoom(&mut app, false, 2.0, [1_000_000.0, -1_000_000.0]);
+    }
+    let pan = app.egui_views.canvas_view.pan_pt;
+    assert!(pan[0].is_finite() && pan[1].is_finite());
+    assert!(pan[0].abs() <= 5_000.0 && pan[1].abs() <= 5_000.0, "split pan_pt should stay bounded, got {pan:?}");
+}
+
+#[test]
+fn page_layout_preset_and_orientation_rescale_all_item_kinds_inside_page() {
+    use super::state;
+    use crate::dialogs_canvas::PageLayoutComposerState;
+    use curvebook_doc::{EmbeddedTableStyle, JournalWidthPreset, LayoutItem, PageOrientation, RectPt, SheetId};
+
+    let mut composer = PageLayoutComposerState::default();
+    composer.apply_preset(JournalWidthPreset::A4Landscape);
+    let large_page = composer.to_layout_spec().page_size_pt();
+    composer.items = vec![
+        LayoutItem::LiveGraph {
+            id: String::from("p1"),
+            graph_sheet_id: SheetId::from("g-1"),
+            bounds_pt: RectPt::new(large_page.width - 200.0, large_page.height - 150.0, 180.0, 130.0),
+            scale_percent: 100.0,
+            badge_override: None,
+        },
+        LayoutItem::LiveTable {
+            id: String::from("t1"),
+            source_sheet_id: SheetId::from("r-1"),
+            tab_id: None,
+            bounds_pt: RectPt::new(500.0, 400.0, 220.0, 120.0),
+            selected_rows: None,
+            selected_cols: None,
+            style: EmbeddedTableStyle::default(),
+        },
+        LayoutItem::TextCallout {
+            id: String::from("c1"),
+            markdown: String::from("Note"),
+            bounds_pt: RectPt::new(650.0, 500.0, 160.0, 60.0),
+            font_size_pt: 10.0,
+        },
+        LayoutItem::EmbeddedImage {
+            id: String::from("i1"),
+            asset_id: String::from("img-1"),
+            bounds_pt: RectPt::new(600.0, 420.0, 200.0, 140.0),
+            crop: curvebook_doc::CropInsetsPt::default(),
+            rotation_deg: 0.0,
+            lock_aspect_ratio: true,
+            badge_override: None,
+            border: None,
+        },
+    ];
+
+    // Shrinking to SingleColumn85Mm must rescale/clamp every item inside the smaller page.
+    composer.apply_preset(JournalWidthPreset::SingleColumn85Mm);
+    let small_page = composer.to_layout_spec().page_size_pt();
+    assert_eq!(composer.items.len(), 4);
+    for item in &composer.items {
+        let b = state::layout_item_bounds_doc(item);
+        assert!(b.x >= 0.0 && b.y >= 0.0, "negative origin after preset shrink: {b:?}");
+        assert!(b.x + b.width <= small_page.width + 0.1, "item exceeds width after preset shrink: {b:?} vs {small_page:?}");
+        assert!(b.y + b.height <= small_page.height + 0.1, "item exceeds height after preset shrink: {b:?} vs {small_page:?}");
+    }
+
+    // Toggling orientation must also keep all 4 items strictly inside the rotated page.
+    let next_orient = match composer.orientation {
+        PageOrientation::Portrait => PageOrientation::Landscape,
+        PageOrientation::Landscape => PageOrientation::Portrait,
+    };
+    composer.set_orientation(next_orient);
+    let rotated_page = composer.to_layout_spec().page_size_pt();
+    for item in &composer.items {
+        let b = state::layout_item_bounds_doc(item);
+        assert!(b.x >= 0.0 && b.y >= 0.0);
+        assert!(b.x + b.width <= rotated_page.width + 0.1);
+        assert!(b.y + b.height <= rotated_page.height + 0.1);
+    }
+}

@@ -93,9 +93,9 @@ pub(super) fn render_graph_hud_overlays(
     if ctx_in.enabled && !ann_opened_ctx_menu && canvas_resp.secondary_clicked() {
         let anchor = ui.input(|i| i.pointer.interact_pos()).unwrap_or(paper_rect.center());
         let sc_pt = screen_to_scene(anchor);
-        let max_x = (scene.width_pt - 40.0).max(4.0);
-        let max_y = (scene.height_pt - 40.0).max(4.0);
-        state.graph_context_menu = Some((gs.id.clone(), None, anchor, [sc_pt.x.clamp_or_lo(4.0, max_x), sc_pt.y.clamp_or_lo(4.0, max_y)]));
+        let max_x = (scene.width_pt - 180.0).max(0.0);
+        let max_y = (scene.height_pt - 90.0).max(0.0);
+        state.graph_context_menu = Some((gs.id.clone(), None, anchor, [sc_pt.x.clamp_or_lo(0.0, max_x), sc_pt.y.clamp_or_lo(0.0, max_y)]));
     }
 
     // 1. Highlight any active brushed points (`UiApp::brushed_points`) via cached O(1) cell index (`CB-1205`)
@@ -135,7 +135,8 @@ pub(super) fn render_graph_hud_overlays(
                 || i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. }))
                 || i.pointer.is_decidedly_dragging()
         });
-    let pointer_pos = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos())).filter(|p| paper_rect.contains(*p));
+    let visible_paper = paper_rect.intersect(mat_rect);
+    let pointer_pos = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos())).filter(|p| visible_paper.contains(*p));
     let colorbar_opt = if pointer_pos.is_some() {
         cached_scene_entry.as_ref().map(|entry| entry.colorbar_region.clone()).unwrap_or_else(|| detect_colorbar_region(scene, &app.locale_preset))
     } else {
@@ -300,6 +301,7 @@ fn render_pairwise_cld_hud(ui: &mut egui::Ui, ov: &GraphOverlayCtx<'_>, enabled:
     let hud_rect = Rect::from_min_size(pos2(mat_rect.right() - hud_w - margin_x, mat_rect.top() + margin_y), vec2(hud_w, hud_h));
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(hud_rect), |ui| {
+        ui.set_clip_rect(mat_rect);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             egui::Frame::new()
                 .fill(tokens.surface_card)
@@ -423,7 +425,7 @@ fn render_km_number_at_risk_track(
     let band_top = (plot_bottom_y + 18.0 * sy).clamp_or_lo(paper_rect.top(), (paper_rect.bottom() - 12.0).max(paper_rect.top()));
     let track_rect = Rect::from_min_max(pos2(paper_rect.left(), band_top), paper_rect.max);
 
-    let track_vis = track_rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect);
+    let track_vis = track_rect.intersect(ov.mat_rect).intersect(ui.clip_rect()).intersect(meta.viewport_rect);
     if track_vis.width() >= 2.0 && track_vis.height() >= 2.0 {
         let track_resp = ui.allocate_rect(track_vis, Sense::hover());
         track_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, String::from("Kaplan-Meier Number at Risk")));
@@ -524,7 +526,7 @@ fn render_live_tex_equations(
             vec2((eff_bounds.width as f32 * sx).max(16.0), (eff_bounds.height as f32 * sy).max(12.0)),
         );
         let wid = format!("canvas.tex_equation.{eq_idx}");
-        let box_vis = box_rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect);
+        let box_vis = box_rect.intersect(ov.mat_rect).intersect(ui.clip_rect()).intersect(meta.viewport_rect);
         if box_vis.width() >= 2.0 && box_vis.height() >= 2.0 {
             let resp = ui.allocate_rect(box_vis, Sense::hover());
             let ak_tex = tex.clone();

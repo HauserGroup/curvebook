@@ -19,10 +19,12 @@ use crate::inspect::ZLayer;
 use super::CanvasViewEguiState;
 use super::layout_hud::round_tenth_pt;
 use super::spatial_hover::paint_hover_hud_card;
+pub(super) use super::state::{CANVAS_HANDLE_SIZE, image_handle_rects};
 use super::state::{
     CanvasOverlayCtx, ImageGestureKind, ImageTransformGestureState, InlineTextBoxEditState, active_gesture_bounds, active_gesture_line_pts,
-    active_gesture_rotation, bbox_cursor_to_egui, bbox_handle_screen_pos, bbox_handles_for_screen_rect, doc_rect_to_screen,
-    focused_pane_sheet_and_slot, line_bounds_doc, paint_line_or_arrow_preview, scene_tuple_to_screen,
+    active_gesture_rotation, alt_modifier_held, bbox_cursor_to_egui, bbox_handle_screen_pos, bbox_handles_for_screen_rect, bbox_screen_handle_rects,
+    clamp_point_to_scene, doc_rect_to_screen, focused_pane_sheet_and_slot, line_bounds_doc, line_endpoint_handle_rects, paint_line_or_arrow_preview,
+    point_to_segment_dist_sq, scene_tuple_to_screen, shift_modifier_held, soft_clamp_line_to_scene, soft_clamp_rect_to_scene,
 };
 use super::task_bar::render_graph_task_bar;
 use direct_series_labels::render_direct_series_label_handles;
@@ -228,8 +230,9 @@ fn handle_graph_annotation_body_drag(
         let dx = sc.x - g.start_scene_pt[0];
         let dy = sc.y - g.start_scene_pt[1];
         if let Some([init_s, init_e]) = g.initial_line_pts {
-            let next_s = (round_tenth_pt(init_s.0 + dx), round_tenth_pt(init_s.1 + dy));
-            let next_e = (round_tenth_pt(init_e.0 + dx), round_tenth_pt(init_e.1 + dy));
+            let (cs, ce) = soft_clamp_line_to_scene((init_s.0 + dx, init_s.1 + dy), (init_e.0 + dx, init_e.1 + dy), scene.width_pt, scene.height_pt);
+            let next_s = (round_tenth_pt(cs.0), round_tenth_pt(cs.1));
+            let next_e = (round_tenth_pt(ce.0), round_tenth_pt(ce.1));
             g.current_line_pts = Some([next_s, next_e]);
             g.current_bounds_pt = line_bounds_doc(next_s, next_e);
         } else {
@@ -258,12 +261,12 @@ fn handle_graph_annotation_body_drag(
             } else {
                 curvebook_tools::guides::SnapSolveOutput { snapped_rect: raw_cand, guides: Vec::new(), snapped_x: false, snapped_y: false }
             };
-            g.current_bounds_pt = DocRectPt::new(
-                round_tenth_pt(snap_out.snapped_rect.x),
-                round_tenth_pt(snap_out.snapped_rect.y),
-                g.initial_bounds_pt.width,
-                g.initial_bounds_pt.height,
+            let clamped = soft_clamp_rect_to_scene(
+                DocRectPt::new(snap_out.snapped_rect.x, snap_out.snapped_rect.y, g.initial_bounds_pt.width, g.initial_bounds_pt.height),
+                scene.width_pt,
+                scene.height_pt,
             );
+            g.current_bounds_pt = DocRectPt::new(round_tenth_pt(clamped.x), round_tenth_pt(clamped.y), clamped.width, clamped.height);
             paint_graph_snap_guides(ov, &snap_out.guides);
             let readout = GestureReadout::from_move(g.initial_bounds_pt.into(), g.current_bounds_pt.into()).format_compact();
             paint_hover_hud_card(ov.painter, ptr + vec2(12.0, -18.0), &readout, ov.tokens);
@@ -287,23 +290,11 @@ fn handle_graph_annotation_body_drag(
     }
 }
 
-fn point_to_segment_dist_sq(p: Pos2, a: Pos2, b: Pos2) -> f32 {
-    let ab = b - a;
-    let len_sq = ab.length_sq();
-    if len_sq <= 1e-6 {
-        return (p - a).length_sq();
-    }
-    let t = ((p - a).dot(ab) / len_sq).clamp_or_lo(0.0, 1.0);
-    let proj = a + ab * t;
-    (p - proj).length_sq()
-}
-
 pub(super) struct GraphEmbeddedTarget<'a> {
     pub(super) gs: &'a GraphSheet,
     pub(super) scene: &'a ChartScene,
     pub(super) equation_hit_bounds: &'a [Option<curvebook_chart::RectPt>],
 }
-
 pub(super) fn render_graph_embedded_objects(
     ui: &mut egui::Ui,
     ov: &CanvasOverlayCtx<'_>,
@@ -474,9 +465,10 @@ pub(super) fn render_graph_embedded_objects(
         if resp.secondary_clicked() {
             let anchor = ui.input(|i| i.pointer.interact_pos()).unwrap_or(r_vis.center());
             let sc_pt = ov.screen_to_scene(anchor);
+            let (cx, cy) = clamp_point_to_scene((sc_pt.x, sc_pt.y), scene.width_pt, scene.height_pt);
             state.selected_graph_annotation = Some(ann_idx);
             intents.push(UiIntent::OpenInspector);
-            state.graph_context_menu = Some((gs.id.clone(), Some(ann_idx), anchor, [sc_pt.x, sc_pt.y]));
+            state.graph_context_menu = Some((gs.id.clone(), Some(ann_idx), anchor, [cx, cy]));
             opened_ctx_menu = true;
         }
         handle_graph_annotation_body_drag(
@@ -543,7 +535,7 @@ pub(super) fn render_graph_embedded_objects(
 
     finalize_clipped_graph_gesture_if_released(ui, gs, scene, state, intents);
 
-    render_graph_task_bar(ui, ov, gs, state, meta, intents);
+    render_graph_task_bar(ui, ov, gs, scene, state, meta, intents);
 
     if pointer_in_handle || resize_or_rot_active {
         claimed_click = true;
@@ -821,7 +813,14 @@ fn finalize_clipped_graph_gesture_if_released(
                 }
             }
         }
-        ImageGestureKind::Rotate => {}
+        ImageGestureKind::Rotate => {
+            if (g.current_rotation_deg - g.initial_rotation_deg).abs() > 1e-6 && matches!(ann, GraphAnnotation::EmbeddedImage { .. }) {
+                intents.push_engine(
+                    "graph.updateImage",
+                    json!({ "sheet_id": gs.id.as_str(), "annotation_index": g.target_index, "rotation_deg": g.current_rotation_deg }),
+                );
+            }
+        }
     }
 }
 
@@ -874,51 +873,6 @@ fn commit_graph_textbox_markdown(gs: &GraphSheet, ann_idx: usize, next_markdown:
         *markdown = next_markdown;
         intents.prepend_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "annotations": updated } }));
     }
-}
-
-pub(super) const CANVAS_HANDLE_SIZE: egui::Vec2 = egui::Vec2::splat(10.0);
-
-fn bbox_screen_handle_rects(r: Rect) -> Vec<Rect> {
-    bbox_handles_for_screen_rect(r).iter().map(|&h| Rect::from_center_size(bbox_handle_screen_pos(r, h), CANVAS_HANDLE_SIZE)).collect()
-}
-
-fn line_endpoint_handle_rects(p_start: Pos2, p_end: Pos2) -> [Rect; 2] {
-    [Rect::from_center_size(p_start, CANVAS_HANDLE_SIZE), Rect::from_center_size(p_end, CANVAS_HANDLE_SIZE)]
-}
-
-pub(super) fn image_handle_rects(r: Rect, mat_rect: Rect) -> Vec<Rect> {
-    let mut rects = bbox_screen_handle_rects(r);
-    let rot_center = pos2(r.center().x, (r.top() - 18.0).max(mat_rect.top() + 8.0));
-    rects.push(Rect::from_center_size(rot_center, vec2(10.0, 10.0)));
-    rects
-}
-
-fn shift_modifier_held(ui: &egui::Ui) -> bool {
-    ui.input(|i| {
-        i.events
-            .iter()
-            .rev()
-            .find_map(|ev| match ev {
-                egui::Event::PointerButton { modifiers, .. } => Some(modifiers.shift),
-                egui::Event::ModifiersChanged(m) => Some(m.shift),
-                _ => None,
-            })
-            .unwrap_or(i.modifiers.shift)
-    })
-}
-
-fn alt_modifier_held(ui: &egui::Ui) -> bool {
-    ui.input(|i| {
-        i.events
-            .iter()
-            .rev()
-            .find_map(|ev| match ev {
-                egui::Event::PointerButton { modifiers, .. } => Some(modifiers.alt),
-                egui::Event::ModifiersChanged(m) => Some(m.alt),
-                _ => None,
-            })
-            .unwrap_or(i.modifiers.alt)
-    })
 }
 
 pub(super) enum RectHandleCommit<'a> {
@@ -1232,10 +1186,13 @@ pub(super) fn render_selected_line_handles(
                 let dx = sc.x - g.start_scene_pt[0];
                 let dy = sc.y - g.start_scene_pt[1];
                 if let Some([init_s, init_e]) = g.initial_line_pts {
+                    let (sw, sh) = ov.scene_size_pt();
                     let (next_s, next_e) = if is_end {
-                        (init_s, (round_tenth_pt(init_e.0 + dx), round_tenth_pt(init_e.1 + dy)))
+                        let c = clamp_point_to_scene((init_e.0 + dx, init_e.1 + dy), sw, sh);
+                        (init_s, (round_tenth_pt(c.0), round_tenth_pt(c.1)))
                     } else {
-                        ((round_tenth_pt(init_s.0 + dx), round_tenth_pt(init_s.1 + dy)), init_e)
+                        let c = clamp_point_to_scene((init_s.0 + dx, init_s.1 + dy), sw, sh);
+                        ((round_tenth_pt(c.0), round_tenth_pt(c.1)), init_e)
                     };
                     g.current_line_pts = Some([next_s, next_e]);
                     g.current_bounds_pt = line_bounds_doc(next_s, next_e);
@@ -1302,7 +1259,8 @@ fn update_bbox_resize_gesture(
         guides = out.guides;
     }
 
-    g.current_bounds_pt =
-        DocRectPt::new(round_tenth_pt(resized.x), round_tenth_pt(resized.y), round_tenth_pt(resized.width), round_tenth_pt(resized.height));
+    let (sw, sh) = ov.scene_size_pt();
+    let c = soft_clamp_rect_to_scene(DocRectPt::new(resized.x, resized.y, resized.width, resized.height), sw, sh);
+    g.current_bounds_pt = DocRectPt::new(round_tenth_pt(c.x), round_tenth_pt(c.y), round_tenth_pt(c.width), round_tenth_pt(c.height));
     guides
 }

@@ -57,6 +57,7 @@ pub(super) fn arrange_layout_grid_oriented(draft: &mut PageLayoutComposerState, 
     let cell_h = usable_h / (rows as f64);
 
     draft.items.retain(|item| !matches!(item, LayoutItem::LiveGraph { .. }));
+    draft.rescale_items_to_page(page, page);
     for (idx, gid) in graph_ids.iter().take(rows * cols).enumerate() {
         let r = idx / cols;
         let c = idx % cols;
@@ -309,10 +310,11 @@ fn render_grid_and_orientation_row(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, dr
         )
         .clicked()
         {
-            draft.orientation = match draft.orientation {
+            let next_orientation = match draft.orientation {
                 PageOrientation::Portrait => PageOrientation::Landscape,
                 PageOrientation::Landscape => PageOrientation::Portrait,
             };
+            draft.set_orientation(next_orientation);
             *dirty = true;
         }
     });

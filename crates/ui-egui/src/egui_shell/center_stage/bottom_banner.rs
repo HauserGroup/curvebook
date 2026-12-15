@@ -88,6 +88,13 @@ pub(super) fn detect_bottom_banner(
         }
     }
 
+    if let Some(ls) = doc.layout_sheet(sheet_id) {
+        let (count, notices) = collect_layout_clipping_warnings(ctx, app, ls);
+        if count > 0 {
+            return Some(BottomBannerKind::GraphClipping { sheet_id: sheet_id.clone(), count, notices, show_fit_range: false });
+        }
+    }
+
     if let Some(ds) = doc.data_sheet(sheet_id)
         && !ds.linked_regions.is_empty()
     {
@@ -212,6 +219,37 @@ fn collect_graph_clipping_warnings(
         );
     });
     (notices.len(), notices, advisories, show_fit_range)
+}
+
+fn collect_layout_clipping_warnings(ctx: &egui::Context, app: &UiApp, ls: &curvebook_doc::LayoutSheet) -> (usize, Vec<GraphBannerNotice>) {
+    let seq = app.mutation_seq();
+    let cache_id = egui::Id::unique(("egui_shell.layout_clip_warnings", ls.id.as_str()));
+    if let Some(cached) = ctx.data(|d| d.get_temp::<CachedGraphClipWarnings>(cache_id))
+        && cached.mutation_seq == seq
+    {
+        return (cached.notices.len(), cached.notices);
+    }
+
+    let mut notices = Vec::new();
+    if let Some(scene) = crate::egui_shell::canvas_view::resolve_cached_scene(ctx, app, &ls.id, "canvas") {
+        for w in &scene.warnings {
+            if matches!(w.severity, curvebook_chart::ChartWarningSeverity::Error) {
+                push_unique_notice(&mut notices, &w.code, &w.message);
+            }
+        }
+        for pf in preflight_check_scene(&scene) {
+            if !pf.severity.eq_ignore_ascii_case("info") {
+                push_unique_notice(&mut notices, &pf.code, &pf.message);
+            }
+        }
+    }
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            cache_id,
+            CachedGraphClipWarnings { mutation_seq: seq, notices: notices.clone(), advisories: Vec::new(), show_fit_range: false },
+        );
+    });
+    (notices.len(), notices)
 }
 
 struct BannerBtnSpec<'a> {

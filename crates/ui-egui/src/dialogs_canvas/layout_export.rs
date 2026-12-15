@@ -81,8 +81,9 @@ impl PageLayoutComposerState {
         }
     }
 
-    /// Switch physical journal/page size preset.
+    /// Switch physical journal/page size preset, rescaling and clamping existing items to the new page.
     pub fn apply_preset(&mut self, preset: JournalWidthPreset) {
+        let old_page = self.to_layout_spec().page_size_pt();
         self.preset = preset;
         let derived = LayoutSpec::from_preset(preset);
         self.orientation = derived.orientation;
@@ -90,6 +91,46 @@ impl PageLayoutComposerState {
         self.page_height = Some(derived.height);
         self.page_unit = Some(derived.unit);
         self.preset_dirty = true;
+        let new_page = self.to_layout_spec().page_size_pt();
+        self.rescale_items_to_page(old_page, new_page);
+    }
+
+    /// Update page orientation and rescale/clamp existing items to the rotated page bounds.
+    pub fn set_orientation(&mut self, orientation: PageOrientation) {
+        if self.orientation == orientation {
+            return;
+        }
+        let old_page = self.to_layout_spec().page_size_pt();
+        self.orientation = orientation;
+        let new_page = self.to_layout_spec().page_size_pt();
+        self.rescale_items_to_page(old_page, new_page);
+    }
+
+    /// Proportionally rescale and clamp all existing layout items from `old_page` into `new_page`.
+    pub fn rescale_items_to_page(&mut self, old_page: curvebook_doc::SizePt, new_page: curvebook_doc::SizePt) {
+        let nw = if new_page.width.is_finite() { new_page.width.max(1.0) } else { return };
+        let nh = if new_page.height.is_finite() { new_page.height.max(1.0) } else { return };
+        let sx = if old_page.width.is_finite() && old_page.width > 1e-6 { (nw / old_page.width).clamp_or_lo(0.05, 20.0) } else { 1.0 };
+        let sy = if old_page.height.is_finite() && old_page.height > 1e-6 { (nh / old_page.height).clamp_or_lo(0.05, 20.0) } else { 1.0 };
+        for item in &mut self.items {
+            let bounds_pt = match item {
+                LayoutItem::LiveGraph { bounds_pt, .. }
+                | LayoutItem::LiveTable { bounds_pt, .. }
+                | LayoutItem::TextCallout { bounds_pt, .. }
+                | LayoutItem::EmbeddedImage { bounds_pt, .. } => bounds_pt,
+            };
+            let min_w = 16.0_f64.min(nw);
+            let min_h = 12.0_f64.min(nh);
+            let w = ((bounds_pt.width * sx).clamp_or_lo(min_w, nw) * 10.0).round() / 10.0;
+            let h = ((bounds_pt.height * sy).clamp_or_lo(min_h, nh) * 10.0).round() / 10.0;
+            let w = w.clamp_or_lo(min_w, nw);
+            let h = h.clamp_or_lo(min_h, nh);
+            let max_x = (nw - w).max(0.0);
+            let max_y = (nh - h).max(0.0);
+            let x = (((bounds_pt.x * sx).clamp_or_lo(0.0, max_x)) * 10.0).round() / 10.0;
+            let y = (((bounds_pt.y * sy).clamp_or_lo(0.0, max_y)) * 10.0).round() / 10.0;
+            *bounds_pt = RectPt::new(x.clamp_or_lo(0.0, max_x), y.clamp_or_lo(0.0, max_y), w, h);
+        }
     }
 
     /// Place `graph_ids` neatly across `rows x cols` slots inside the current page dimensions.
@@ -105,6 +146,7 @@ impl PageLayoutComposerState {
         let cell_h = usable_h / (rows as f64);
 
         self.items.retain(|item| !matches!(item, LayoutItem::LiveGraph { .. }));
+        self.rescale_items_to_page(page, page);
         for (idx, gid) in graph_ids.iter().take(rows * cols).enumerate() {
             let r = idx / cols;
             let c = idx % cols;
