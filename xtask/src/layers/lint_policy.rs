@@ -300,6 +300,9 @@ pub(super) fn check_lint_policy_cached(root: &Path, cache: &mut WorkspaceRsCache
         }
     }
     require_workspace_lints(root, "xtask", violations);
+    if std::fs::symlink_metadata(root.join("xtask/src/lib.rs")).is_ok() {
+        require_doc_test_forbid_unsafe(root, "xtask/src/lib.rs", cache, violations);
+    }
     for group in ["crates", "apps", "tools"] {
         let group_dir = root.join(group);
         let Ok(meta) = std::fs::symlink_metadata(&group_dir) else { continue };
@@ -323,6 +326,10 @@ pub(super) fn check_lint_policy_cached(root: &Path, cache: &mut WorkspaceRsCache
             }
             if emeta.is_dir() {
                 require_workspace_lints(root, &pkg_rel, violations);
+                let lib_rel = format!("{pkg_rel}/src/lib.rs");
+                if std::fs::symlink_metadata(root.join(&lib_rel)).is_ok() {
+                    require_doc_test_forbid_unsafe(root, &lib_rel, cache, violations);
+                }
             }
             if emeta.is_dir() && !LEGACY_INDEXING_ALLOWLIST.contains(&pkg_rel.as_str()) {
                 for rf in ["src/lib.rs", "src/main.rs"] {
@@ -409,6 +416,35 @@ fn require_indexing_slicing_deny(root: &Path, rel: &str, cache: &mut WorkspaceRs
         i = close + 1;
     }
     push_hyg(violations, rel, 1, "lint-policy", "#![deny(clippy::indexing_slicing)]");
+}
+
+fn require_doc_test_forbid_unsafe(root: &Path, rel: &str, cache: &mut WorkspaceRsCache, violations: &mut Vec<HygieneViolation>) {
+    let full = root.join(rel);
+    if std::fs::symlink_metadata(&full).is_ok_and(|m| m.file_type().is_symlink()) {
+        return push_hyg(violations, rel, 1, "io-error", "symlinked source file");
+    }
+    let Some(file) = cache.get_mut(root, rel) else {
+        return push_hyg(violations, rel, 1, "lint-policy", "#![doc(test(attr(forbid(unsafe_code))))]");
+    };
+    let prod = file.prod();
+    let (bytes, mut i) = (prod.as_bytes(), 0usize);
+    loop {
+        i = skip_ws(bytes, i);
+        if bytes.get(i..i + 3) != Some(b"#![") {
+            break;
+        }
+        let Some(close) = find_matching_delim(bytes, i + 2, b'[', b']') else { break };
+        let compact: String = prod.get(i + 3..close).unwrap_or("").chars().filter(|c| !c.is_whitespace()).collect();
+        if compact
+            .strip_prefix("doc(test(attr(forbid(")
+            .and_then(|r| r.strip_suffix("))))"))
+            .is_some_and(|list| list.split(',').any(|item| item == "unsafe_code"))
+        {
+            return;
+        }
+        i = close + 1;
+    }
+    push_hyg(violations, rel, 1, "lint-policy", "#![doc(test(attr(forbid(unsafe_code))))]");
 }
 
 fn find_lint_escape<'a>(src: &str, lint: &'a str) -> Option<&'a str> {
@@ -516,6 +552,41 @@ mod tests {
         assert!(
             policy_violations.iter().any(|v| v.rule == "io-error" && v.path == "apps"),
             "unreadable apps/ dir must emit io-error violation: {policy_violations:?}"
+        );
+    }
+
+    #[test]
+    fn doc_test_forbid_unsafe_rejects_missing_and_deny_only_and_accepts_forbid() {
+        let dir = TestDir::new("lint-policy-doc-test-forbid-unsafe");
+        dir.write("Cargo.toml", "[workspace.lints.rust]\nunsafe_code = \"forbid\"\n[workspace.lints.clippy]\nstring_slice = \"deny\"\n");
+        for pkg in ["crates/missing", "crates/deny_only", "crates/cfg_only", "crates/good", "xtask"] {
+            dir.write(&format!("{pkg}/Cargo.toml"), "[package]\nname = \"p\"\n[lints]\nworkspace = true\n");
+        }
+        dir.write("crates/missing/src/lib.rs", "#![forbid(unsafe_code)]\n#![deny(clippy::indexing_slicing)]\n");
+        dir.write(
+            "crates/deny_only/src/lib.rs",
+            "#![forbid(unsafe_code)]\n#![doc(test(attr(deny(unsafe_code))))]\n#![deny(clippy::indexing_slicing)]\n",
+        );
+        dir.write(
+            "crates/cfg_only/src/lib.rs",
+            "#![forbid(unsafe_code)]\n#![cfg_attr(doctest, doc(test(attr(forbid(unsafe_code)))))]\n#![deny(clippy::indexing_slicing)]\n",
+        );
+        dir.write(
+            "crates/good/src/lib.rs",
+            "#![forbid(unsafe_code)]\n#![doc(test(attr(forbid(unsafe_code))))]\n#![deny(clippy::indexing_slicing)]\n",
+        );
+        dir.write("xtask/src/lib.rs", "#![forbid(unsafe_code)]\n#![doc(test(attr(forbid(unsafe_code))))]\n");
+
+        let violations = check_lint_policy(dir.path());
+        let doc_test_paths: Vec<&str> = violations
+            .iter()
+            .filter(|v| v.rule == "lint-policy" && v.pattern == "#![doc(test(attr(forbid(unsafe_code))))]")
+            .map(|v| v.path.as_str())
+            .collect();
+        assert_eq!(
+            doc_test_paths,
+            ["crates/cfg_only/src/lib.rs", "crates/deny_only/src/lib.rs", "crates/missing/src/lib.rs"],
+            "expected missing, deny-only, and cfg-gated crates to fail while unconditional forbid passes: {violations:?}"
         );
     }
 }

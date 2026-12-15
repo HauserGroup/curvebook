@@ -4,6 +4,7 @@
 //!
 //! Layer L2 domain crate. Governing spec: `docs/implementation/graphing-and-layouts.md`.
 #![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 #![deny(clippy::indexing_slicing)]
 
 pub mod advisory;

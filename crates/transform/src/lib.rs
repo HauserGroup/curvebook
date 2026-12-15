@@ -20,6 +20,7 @@
 //! assert!((auc.peaks[0].area - 15.0).abs() < 1e-12);
 //! ```
 #![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 #![deny(clippy::indexing_slicing)]
 #![deny(missing_docs)]
 
