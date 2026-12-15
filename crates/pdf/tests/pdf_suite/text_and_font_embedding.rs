@@ -539,11 +539,11 @@ fn r1_s09_08_pdf_outlined_and_selectable_bidi_avoid_double_reversal() {
 
     let out_bidi = inflate_stream(&render_pdf(&scene, &pdf_opts(true)).expect("bidi outlined"));
     let out_digits = inflate_stream(&render_pdf(&digits_only, &pdf_opts(true)).expect("digits outlined"));
-    let digits_core = out_digits.trim_end_matches('\n');
+    let (bidi_glyphs, digits_core) = (super::strip_actual_text_lines(&out_bidi), super::strip_actual_text_lines(&out_digits));
     assert!(!digits_core.is_empty());
     assert!(
-        out_bidi.starts_with(digits_core),
-        "outlined PDF must render '2026' first visually without double reversal:\nbidi:\n{out_bidi}\ndigits:\n{digits_core}"
+        bidi_glyphs.starts_with(&digits_core),
+        "outlined PDF must render '2026' first visually without double reversal:\nbidi:\n{bidi_glyphs}\ndigits:\n{digits_core}"
     );
 
     let sel_pdf = render_pdf(&scene, &pdf_opts(false)).expect("bidi selectable");

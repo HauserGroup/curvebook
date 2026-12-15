@@ -11,7 +11,10 @@ use curvebook_doc::{ProjectDocument, SheetId};
 use curvebook_math::SafeClamp;
 use curvebook_palette::CanvasPreviewFilter;
 use curvebook_platform::sync::RwLock;
-use curvebook_render::{RasterImage, RenderTargetSpec, apply_canvas_preview_filter, render_scene, render_scene_viewport};
+use curvebook_render::{
+    RasterImage, RenderOptions, RenderTargetSpec, SceneRenderer, apply_canvas_preview_filter, recommended_render_threads, render_scene_viewport,
+};
+use curvebook_text::ExportTypography;
 use egui::{Color32, Id, Pos2, Rect, pos2};
 
 use crate::UiApp;
@@ -282,6 +285,8 @@ pub(super) fn raster_worker_loop(rx: &mpsc::Receiver<RasterJobRequest>, results:
 
     let mut pending: Vec<RasterJobRequest> = Vec::new();
     let mut kept_by_slot: Vec<((String, SheetId), Option<KeptViewportFrame>)> = Vec::new();
+    let render_threads = std::thread::available_parallelism().map_or(0, |n| recommended_render_threads(n.get()));
+    let mut renderer = SceneRenderer::with_threads(render_threads);
 
     loop {
         if pending.is_empty() {
@@ -313,13 +318,21 @@ pub(super) fn raster_worker_loop(rx: &mpsc::Receiver<RasterJobRequest>, results:
                 may_copy: job.may_copy,
             };
             match kept_slot {
-                Some((_, slot)) => render_viewport_with_pan_reuse(slot, &req).map(|(img, _)| raster_to_color_image(&job.scene, &img)),
-                None => render_scene_viewport(&job.scene, job.req_key.width_px, job.req_key.height_px, view_affine, job.filter)
+                Some((_, slot)) => render_viewport_with_pan_reuse(&mut renderer, slot, &req).map(|(img, _)| raster_to_color_image(&job.scene, &img)),
+                None => renderer
+                    .render_scene_viewport(&job.scene, job.req_key.width_px, job.req_key.height_px, view_affine, job.filter)
                     .ok()
                     .map(|img| raster_to_color_image(&job.scene, &img)),
             }
         } else {
-            render_scene(&job.scene, RenderTargetSpec { width_px: job.req_key.width_px, height_px: job.req_key.height_px, dpi: job.req_key.dpi })
+            renderer
+                .render_scene(
+                    &job.scene,
+                    RenderTargetSpec { width_px: job.req_key.width_px, height_px: job.req_key.height_px, dpi: job.req_key.dpi },
+                    RenderOptions::default(),
+                    ExportTypography::global_default(),
+                    None,
+                )
                 .ok()
                 .map(|mut img| {
                     if job.filter != CanvasPreviewFilter::Normal {

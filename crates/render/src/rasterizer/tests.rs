@@ -1035,3 +1035,99 @@ fn small_text_snapping_aligns_subpixel_y_preserves_pan_and_skips_rotated_or_larg
         }
     }
 }
+
+#[test]
+fn precise_f32_pipeline_preserves_full_opacity_over_opaque_background() {
+    use super::{RenderOptions, render_scene_with_options};
+
+    let mut scene = ChartScene::new("precise-alpha", "PreciseAlpha", 64.0, 64.0, Some(Rgba8::WHITE));
+    // Translucent diagonal polygon over an opaque white canvas: every anti-aliased edge pixel
+    // must composite to exact alpha == 255 under `precise: true` (`f32_pipeline`).
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::polygon(&[PointPt::new(8.3, 10.7), PointPt::new(55.4, 18.2), PointPt::new(47.9, 54.6), PointPt::new(12.1, 46.3)]),
+        fill: Some(FillPaint::solid(Rgba8::rgba(25, 110, 210, 128))),
+        stroke: None,
+        clip: None,
+    });
+    let target = RenderTargetSpec { width_px: 64, height_px: 64, dpi: 72 };
+    let img = render_scene_with_options(&scene, target, RenderOptions { precise: true, ..RenderOptions::default() }).expect("precise render");
+    for (idx, px) in img.rgba.as_chunks::<4>().0.iter().enumerate() {
+        assert_eq!(px[3], 255, "pixel {idx} lost opacity under f32_pipeline: {px:?}");
+    }
+}
+
+#[test]
+fn supersample_eliminates_adjacent_shape_seam() {
+    use super::{RenderOptions, render_scene_with_options};
+
+    // Two adjacent opaque blue rectangles sharing a fractional edge at x = 20.3 over bright red.
+    // Under 2x hard-edged supersampling, the shared boundary must not bleed red background pixels.
+    let mut scene = ChartScene::new("ss-seam", "SupersampleSeam", 40.0, 20.0, Some(Rgba8::rgb(255, 0, 0)));
+    let blue = Some(FillPaint::solid(Rgba8::rgb(0, 0, 255)));
+    scene.primitives.push(ScenePrimitive::Path { path: Path2D::rect(RectPt::new(0.0, 0.0, 20.3, 20.0)), fill: blue, stroke: None, clip: None });
+    scene.primitives.push(ScenePrimitive::Path { path: Path2D::rect(RectPt::new(20.3, 0.0, 19.7, 20.0)), fill: blue, stroke: None, clip: None });
+
+    let target = RenderTargetSpec { width_px: 40, height_px: 20, dpi: 72 };
+    let ss = render_scene_with_options(&scene, target, RenderOptions { precise: true, supersample: true, ..RenderOptions::default() })
+        .expect("supersampled render");
+    for y in 2..18u32 {
+        let idx = ((y * 40 + 20) * 4) as usize;
+        let px = &ss.rgba[idx..idx + 4];
+        assert_eq!(px, &[0, 0, 255, 255], "row {y} bled red background across shared seam: {px:?}");
+    }
+}
+
+#[test]
+fn scene_renderer_reuses_buffers_and_matches_stateless_and_multithreaded() {
+    use curvebook_text::ExportTypography;
+
+    use super::{RenderOptions, SceneRenderer};
+
+    let mut scene = ChartScene::new("reuse", "Reuse", 120.0, 80.0, Some(Rgba8::WHITE));
+    for i in 0..40u32 {
+        let x = 6.0 + f64::from(i) * 2.6;
+        let y = 10.0 + ((f64::from(i) * 0.35).sin() * 25.0 + 30.0);
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::rect(RectPt::new(x, y, 5.5, 5.5)),
+            fill: Some(FillPaint::solid(Rgba8::rgba(20, 90, 200, 180))),
+            stroke: Some(StrokePaint::solid(Rgba8::BLACK, 0.75)),
+            clip: None,
+        });
+    }
+
+    let mut st = SceneRenderer::new();
+    let mut mt = SceneRenderer::with_threads(4);
+    let t1 = RenderTargetSpec { width_px: 120, height_px: 80, dpi: 72 };
+    let t2 = RenderTargetSpec { width_px: 240, height_px: 160, dpi: 144 };
+    let opts = RenderOptions::default();
+
+    let ref1 = render_scene(&scene, t1).expect("ref1");
+    let st1 = st.render_scene(&scene, t1, opts, ExportTypography::global_default(), None).expect("st1");
+    let mt1 = mt.render_scene(&scene, t1, opts, ExportTypography::global_default(), None).expect("mt1");
+    assert_eq!(st1.rgba, ref1.rgba, "single-threaded SceneRenderer must match stateless render");
+    assert_eq!(mt1.rgba, ref1.rgba, "multi-threaded SceneRenderer must be pixel-identical to single-threaded");
+
+    // Resize reuse check.
+    let ref2 = render_scene(&scene, t2).expect("ref2");
+    let st2 = st.render_scene(&scene, t2, opts, ExportTypography::global_default(), None).expect("st2");
+    let mt2 = mt.render_scene(&scene, t2, opts, ExportTypography::global_default(), None).expect("mt2");
+    assert_eq!(st2.rgba, ref2.rgba, "resized SceneRenderer must match stateless render");
+    assert_eq!(mt2.rgba, ref2.rgba, "resized multi-threaded SceneRenderer must match stateless render");
+
+    // Viewport reuse check.
+    let vp_ref = render_scene_viewport(&scene, 100, 70, [2.0, 0.0, 0.0, 2.0, -20.0, -10.0], CanvasPreviewFilter::Normal).expect("vp_ref");
+    let vp_st = st.render_scene_viewport(&scene, 100, 70, [2.0, 0.0, 0.0, 2.0, -20.0, -10.0], CanvasPreviewFilter::Normal).expect("vp_st");
+    assert_eq!(vp_st.rgba, vp_ref.rgba);
+}
+
+#[test]
+fn recommended_render_threads_caps_and_avoids_single_core_spin() {
+    use super::recommended_render_threads;
+
+    assert_eq!(recommended_render_threads(0), 0);
+    assert_eq!(recommended_render_threads(1), 0);
+    assert_eq!(recommended_render_threads(2), 1);
+    assert_eq!(recommended_render_threads(4), 3);
+    assert_eq!(recommended_render_threads(9), 8);
+    assert_eq!(recommended_render_threads(24), 8);
+}

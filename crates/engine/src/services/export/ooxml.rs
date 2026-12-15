@@ -70,7 +70,7 @@ fn render_ooxml_figure(
             let raster = render_scene_with_options_and_typography(
                 scene,
                 spec,
-                RenderOptions { transparent_bg: false, ..RenderOptions::default() },
+                RenderOptions { transparent_bg: false, precise: true, supersample: true, ..RenderOptions::default() },
                 typography,
                 Some(&mut fallbacks),
             )?;
@@ -96,7 +96,7 @@ fn render_ooxml_figure(
             let raster = render_scene_with_options_and_typography(
                 scene,
                 spec,
-                RenderOptions { transparent_bg: false, ..RenderOptions::default() },
+                RenderOptions { transparent_bg: false, precise: true, supersample: true, ..RenderOptions::default() },
                 typography,
                 Some(&mut fallbacks),
             )?;

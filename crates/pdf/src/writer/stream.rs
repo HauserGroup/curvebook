@@ -19,8 +19,8 @@ use super::fonts::{
 };
 use super::images::PdfImageRegistry;
 use super::{
-    PageEncodeBudgets, PageResourcesUsed, PdfColorSpace, PdfError, PdfExportOptions, check_finite_rect, checked_pdf_scalar, norm_tiny, norm_zero,
-    rect_to_pdf_box,
+    PageEncodeBudgets, PageResourcesUsed, PdfColorSpace, PdfError, PdfExportOptions, PdfVersion, check_finite_rect, checked_pdf_scalar, norm_tiny,
+    norm_zero, rect_to_pdf_box,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -712,8 +712,13 @@ impl<'a> StreamCtx<'a, '_> {
             sin_a: state.sin_a,
             page_h: self.page_h,
         };
+        let actual_text: String = glyphs.iter().map(|g| g.codepoint).collect();
+        let tagged = self.begin_actual_text_span(&actual_text);
         for glyph in glyphs {
             self.emit_single_outlined_glyph(glyph, state.base_color, span_size, &xform)?;
+        }
+        if tagged {
+            self.end_actual_text_span();
         }
         state.pen_u += width_pt;
         if !state.pen_u.is_finite() {
@@ -761,11 +766,35 @@ impl<'a> StreamCtx<'a, '_> {
             let v_start = (line_idx as f64) * line_step;
             let xform = TextOutlineTransform { ax: text.anchor_pt.x, ay: text.anchor_pt.y, u_start, v_start, cos_a, sin_a, page_h: self.page_h };
 
+            let logical_line: String = line.spans.iter().map(|s| s.text.as_str()).collect();
+            let tagged = self.begin_actual_text_span(&logical_line);
             for glyph in &outlines {
                 self.emit_single_outlined_glyph(glyph, text.color, text.font_size_pt, &xform)?;
             }
+            if tagged {
+                self.end_actual_text_span();
+            }
         }
         Ok(())
+    }
+
+    /// Open a PDF 1.5+ `/Span << /ActualText <FEFF...> >> BDC` marked-content span when emitting
+    /// PDF 1.7 and `text` is non-empty, so outlined or fallback glyphs copy-paste cleanly as exact
+    /// Unicode text (ISO 32000-1 §14.9.4).
+    fn begin_actual_text_span(&mut self, text: &str) -> bool {
+        if self.options.version != PdfVersion::Pdf17 || text.is_empty() {
+            return false;
+        }
+        self.buf.push_str("/Span << /ActualText <FEFF");
+        for unit in text.encode_utf16() {
+            let _ = write!(self.buf, "{unit:04X}");
+        }
+        self.buf.push_str("> >> BDC\n");
+        true
+    }
+
+    fn end_actual_text_span(&mut self) {
+        self.buf.push_str("EMC\n");
     }
 
     fn emit_single_outlined_glyph(

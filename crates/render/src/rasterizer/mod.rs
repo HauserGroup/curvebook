@@ -2,12 +2,14 @@
 
 mod image;
 mod mipmap;
+mod session;
+mod supersample;
 #[cfg(test)]
 mod tests;
 mod vello_backend;
 
 pub(crate) use self::image::render_raster_image_with_bounds;
-pub use self::vello_backend::render_scene_viewport;
+pub use self::session::{SceneRenderer, recommended_render_threads, render_scene_viewport};
 
 use curvebook_chart::ChartScene;
 use curvebook_math::SafeClamp;
@@ -415,6 +417,15 @@ pub struct RenderOptions {
     /// on-screen rendering while preserving whole-pixel pan invariance.
     #[serde(default)]
     pub snap_small_text: bool,
+    /// When `true`, composite using `vello_cpu`'s `f32_pipeline` (`RenderMode::OptimizeQuality`)
+    /// so translucent overlays over opaque backgrounds produce exact opaque alpha (`255`).
+    #[serde(default)]
+    pub precise: bool,
+    /// When `true`, render at 2× resolution with hard coverage edges and box-downsample in
+    /// premultiplied space to eliminate hairline seams between adjacent filled shapes (stacked
+    /// bars, histograms, heatmaps, pie wedges). Falls back cleanly to 1× if 2× exceeds budgets.
+    #[serde(default)]
+    pub supersample: bool,
 }
 
 /// Rasterize a [`ChartScene`] onto a deterministic RGBA buffer matching `target`.
@@ -445,7 +456,7 @@ pub fn render_scene_with_options_and_typography(
     typography: &ExportTypography,
     fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
 ) -> Result<RasterImage, RenderError> {
-    vello_backend::render_scene_vello(scene, target, options, typography, fallbacks)
+    SceneRenderer::new().render_scene(scene, target, options, typography, fallbacks)
 }
 
 pub(super) fn initial_background_fill(scene: &ChartScene) -> Rgba8 {
