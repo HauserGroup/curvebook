@@ -168,6 +168,9 @@ pub(super) fn finalize_built_analysis_spec(
     explicit_empty_selection: bool,
 ) -> Result<(), EngineError> {
     validate_confidence_percent(spec.confidence_level.percent())?;
+    if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { compute_rmst: true, rmst_horizon: None, .. }) = &spec.kind {
+        return Err(bad_input("`rmst_horizon` is required when `compute_rmst` is true; enter a finite positive time horizon (tau > 0)"));
+    }
     let spec_src = spec.source_sheet_id.as_ref().ok_or_else(|| bad_input("`source_sheet_id` is required when creating a computed analysis"))?;
     let source_ds = require_analyzable_data_sheet(doc, spec_src)?;
     validate_and_resolve_spec_for_sheet(source_ds, spec, Some(explicit_empty_selection))

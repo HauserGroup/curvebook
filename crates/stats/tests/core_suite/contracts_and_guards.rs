@@ -932,12 +932,12 @@ fn opt_in_significance_gating_and_non_dichotomous_checklist_prose() {
     let km_def = run_kind(&sh_km, km_kind.clone()).unwrap();
     let km_pw_def = tab_by_id(&km_def, "survival-pairwise");
     assert!(!km_pw_def.column_headers.iter().any(|h| h == "Significant"));
-    assert_eq!(km_pw_def.column_headers.len(), 5);
+    assert_eq!(km_pw_def.column_headers.len(), 9);
     assert_eq!(cell_p_stars(&km_pw_def.rows[0][1]).1, "");
     let km_st = run_kind_stars(&sh_km, km_kind).unwrap();
     let km_pw_st = tab_by_id(&km_st, "survival-pairwise");
     assert_eq!(km_pw_st.column_headers.last().map(String::as_str), Some("Significant"));
-    assert_eq!(km_pw_st.column_headers.len(), 6);
+    assert_eq!(km_pw_st.column_headers.len(), 10);
 
     // 4. Threshold-screening analyses (PValueStack and MultipleRowTTests) keep their discovery/Significant columns by default.
     let ps_def = run_kind(

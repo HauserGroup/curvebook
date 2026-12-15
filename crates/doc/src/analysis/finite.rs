@@ -73,6 +73,7 @@ fn kind_first_non_finite_float(kind: &AnalysisKind) -> Option<String> {
                 .or_else(|| non_finite(t.trim_proportion, at("trim_proportion")))
                 .or_else(|| {
                     t.equivalence
+                        .as_ref()
                         .and_then(|eq| non_finite(eq.lower, at("equivalence.lower")).or_else(|| non_finite(eq.upper, at("equivalence.upper"))))
                 })
                 .or_else(|| t.bayes_factor.and_then(|bf| non_finite(bf.prior_scale_r, at("bayes_factor.prior_scale_r"))))

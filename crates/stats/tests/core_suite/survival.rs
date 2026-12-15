@@ -579,7 +579,10 @@ fn two_arm_emits_hazard_ratio_tab_with_95ci() {
     let hr = two_cohort_hazard_ratio(&obs(&ARM_A), &obs(&ARM_B), ConfidenceLevel::new(95.0).unwrap()).unwrap();
     let hr_tab = tab_by_id(&rs, "hazard-ratio");
     assert_eq!(hr_tab.kind, ResultTabKind::ParametersAndConfidenceIntervals);
-    assert_eq!(hr_tab.column_headers, vec!["Hazard ratio", "95% CI"]);
+    assert_eq!(
+        hr_tab.column_headers,
+        vec!["Hazard ratio", "95% CI", "Median survival (Group A)", "95% CI (Median A)", "Median survival (Group B)", "95% CI (Median B)"]
+    );
     assert_eq!(hr_tab.row_labels, vec!["Log-rank", "Mantel-Haenszel", "Peto one-step"]);
     for (row_idx, (exp_hr, exp_ci)) in [
         (hr.log_rank_hr, hr.log_rank_ci.unwrap()),
@@ -1290,4 +1293,35 @@ fn mv_km_high_cardinality_multi_status_cohorts_preserve_counts() {
     assert_eq!(km_tab.rows.len(), n_groups * 2);
     assert_eq!(km_tab.row_labels[0], "OS: Cohort00");
     assert_eq!(km_tab.row_labels[n_groups], "PFS: Cohort00");
+}
+
+#[test]
+fn survival_hazard_ratio_and_pairwise_tabs_pair_median_survival_and_ci() {
+    // 2-arm Kaplan-Meier: hazard-ratio tab pairs median survival & 95% CI for both cohorts beside HR.
+    let two_arm = run_kind(&exclusion_sheet(ArmC::Absent), km_kind()).unwrap();
+    let km_sum = tab_by_id(&two_arm, "km-summary");
+    let hr_tab = tab_by_id(&two_arm, "hazard-ratio");
+    assert_eq!(hr_tab.rows.len(), 3);
+    for row in &hr_tab.rows {
+        assert_eq!(row[2], km_sum.rows[0][3], "Group A median survival must match km-summary");
+        assert_eq!(row[3], km_sum.rows[0][4], "Group A median 95% CI must match km-summary");
+        assert_eq!(row[4], km_sum.rows[1][3], "Group B median survival must match km-summary");
+        assert_eq!(row[5], km_sum.rows[1][4], "Group B median 95% CI must match km-summary");
+    }
+    assert!(hr_tab.footnotes.iter().any(|f| f.contains("Brookmeyer-Crowley") && f.contains("Royston")));
+
+    // 3-arm Kaplan-Meier: survival-pairwise tab pairs median survival & 95% CI beside each pairwise HR.
+    let three_arm = run_kind(&exclusion_sheet(ArmC::Present), km_kind()).unwrap();
+    let km3 = tab_by_id(&three_arm, "km-summary");
+    let pw = tab_by_id(&three_arm, "survival-pairwise");
+    assert_eq!(pw.column_headers.len(), 9);
+    assert_eq!(pw.column_headers[5], "Median survival (A)");
+    assert_eq!(pw.column_headers[6], "95% CI (Median A)");
+    assert_eq!(pw.column_headers[7], "Median survival (B)");
+    assert_eq!(pw.column_headers[8], "95% CI (Median B)");
+    // First pair is Arm A (0) vs. Arm B (1).
+    assert_eq!(pw.rows[0][5], km3.rows[0][3]);
+    assert_eq!(pw.rows[0][6], km3.rows[0][4]);
+    assert_eq!(pw.rows[0][7], km3.rows[1][3]);
+    assert_eq!(pw.rows[0][8], km3.rows[1][4]);
 }

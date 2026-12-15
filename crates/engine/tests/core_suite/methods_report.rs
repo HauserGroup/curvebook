@@ -2050,11 +2050,7 @@ fn methods_report_gates_unavailable_tost_and_descriptive_bootstrap() {
                 "confidence_percent": 50.0,
                 "kind": AnalysisKind::TwoGroupComparison(TwoGroupSpec {
                     method: TwoGroupMethod::UnpairedT,
-                    equivalence: Some(curvebook_doc::EquivalenceSpec {
-                        lower: -1.0,
-                        upper: 1.0,
-                        unit: curvebook_doc::EquivalenceBoundsUnit::Raw,
-                    }),
+                    equivalence: Some(curvebook_doc::EquivalenceSpec::new(-1.0, 1.0, curvebook_doc::EquivalenceBoundsUnit::Raw)),
                     ..Default::default()
                 }),
             }),

@@ -97,7 +97,7 @@ fn validate_two_group_spec_semantics(spec: &TwoGroupSpec) -> Result<(), EngineEr
             curvebook_stats::two_group::BRUNNER_MUNZEL_MAX_PERMUTATIONS
         )));
     }
-    if let Some(eq) = spec.equivalence {
+    if let Some(ref eq) = spec.equivalence {
         if !eq.lower.is_finite() || !eq.upper.is_finite() {
             return Err(bad_input("`equivalence` lower and upper bounds must be finite numbers"));
         }

@@ -926,6 +926,9 @@ pub struct TostResult {
     pub specified_bounds: (f64, f64),
     /// Scale unit of `specified_bounds` (`Raw` vs `Standardized`).
     pub bounds_unit: EquivalenceBoundsUnit,
+    /// Optional user-supplied rationale explaining why these equivalence bounds were chosen (`SP3.5`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds_reason: Option<String>,
     /// Standardizing SD used to convert standardized bounds to raw units (pooled SD for two-sample, SD of paired differences for paired, sample SD for one-sample), or `None` when `bounds_unit == EquivalenceBoundsUnit::Raw`.
     pub standardizing_sd: Option<f64>,
     /// Explicit description of the standardizing SD used when `bounds_unit == EquivalenceBoundsUnit::Standardized`.
@@ -1079,7 +1082,7 @@ pub fn tost_from_one_sample_result(out: &OneSampleTResult, eq: EquivalenceSpec, 
 /// using pooled variance on $n_a + n_b - 2$ degrees of freedom at one-sided level $\alpha = 1 - \text{confidence}$.
 /// Standardized bounds are converted via pooled SD.
 pub fn tost_unpaired_student(a: &[f64], b: &[f64], eq: EquivalenceSpec, confidence: ConfidenceLevel) -> Result<TostResult, StatsError> {
-    validate_equivalence_spec(eq, confidence)?;
+    validate_equivalence_spec(&eq, confidence)?;
     let out = unpaired_t_test(a, b, true, confidence)?;
     tost_from_unpaired_result(&out, false, eq, confidence)
 }
@@ -1090,7 +1093,7 @@ pub fn tost_unpaired_student(a: &[f64], b: &[f64], eq: EquivalenceSpec, confiden
 /// using unpooled standard error and Welch–Satterthwaite fractional degrees of freedom at one-sided
 /// level $\alpha = 1 - \text{confidence}$. Standardized bounds are converted via pooled SD.
 pub fn tost_welch(a: &[f64], b: &[f64], eq: EquivalenceSpec, confidence: ConfidenceLevel) -> Result<TostResult, StatsError> {
-    validate_equivalence_spec(eq, confidence)?;
+    validate_equivalence_spec(&eq, confidence)?;
     let out = welch_t_test(a, b, true, confidence)?;
     tost_from_unpaired_result(&out, true, eq, confidence)
 }
@@ -1100,7 +1103,7 @@ pub fn tost_welch(a: &[f64], b: &[f64], eq: EquivalenceSpec, confidence: Confide
 ///
 /// Standardized bounds are converted via the sample SD of paired differences.
 pub fn tost_paired(a: &[f64], b: &[f64], eq: EquivalenceSpec, confidence: ConfidenceLevel) -> Result<TostResult, StatsError> {
-    validate_equivalence_spec(eq, confidence)?;
+    validate_equivalence_spec(&eq, confidence)?;
     let out = paired_t_test(a, b, true, confidence)?;
     tost_from_paired_result(&out, eq, confidence)
 }
@@ -1110,7 +1113,7 @@ pub fn tost_paired(a: &[f64], b: &[f64], eq: EquivalenceSpec, confidence: Confid
 ///
 /// Standardized bounds are converted via the sample SD.
 pub fn tost_one_sample(values: &[f64], hypothetical: f64, eq: EquivalenceSpec, confidence: ConfidenceLevel) -> Result<TostResult, StatsError> {
-    validate_equivalence_spec(eq, confidence)?;
+    validate_equivalence_spec(&eq, confidence)?;
     let out = crate::column::one_sample_t_test(values, hypothetical, true, confidence)?;
     tost_from_one_sample_result(&out, eq, confidence)
 }

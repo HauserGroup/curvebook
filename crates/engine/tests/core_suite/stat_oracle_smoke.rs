@@ -179,8 +179,8 @@ fn session_execute_rank_directional_polarity_and_tost_smoke() {
     let g1 = [10.0, 10.4, 9.8, 10.2, 10.1, 9.9, 10.3, 9.7, 10.0, 10.2];
     let g2 = [10.1, 10.3, 9.9, 10.0, 10.2, 9.8, 10.4, 9.9, 10.1, 10.0];
     let mut tost_session = session_with("R28.15 TOST Smoke", vec![col_sheet("eq", "Equiv", &[("A", &g1), ("B", &g2)])]);
-    let eq_spec = EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Standardized };
-    let tg_tost = TwoGroupSpec { method: TwoGroupMethod::UnpairedT, equivalence: Some(eq_spec), ..TwoGroupSpec::default() };
+    let eq_spec = EquivalenceSpec::new(-0.5, 0.5, EquivalenceBoundsUnit::Standardized);
+    let tg_tost = TwoGroupSpec { method: TwoGroupMethod::UnpairedT, equivalence: Some(eq_spec.clone()), ..TwoGroupSpec::default() };
     run_analysis(&mut tost_session, "res-tost", "eq", AnalysisKind::TwoGroupComparison(tg_tost));
     let expected_tost = tost_unpaired_student(&g1, &g2, eq_spec, conf95()).unwrap();
     assert_approx_eq(scalar(&tost_session, "res-tost", "TostPValue"), expected_tost.p_tost, 1e-12, 1e-12, "TOST Session vs stats");

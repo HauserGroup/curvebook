@@ -1,3 +1,5 @@
+//! Result-sheet population for Two One-Sided Tests (TOST) equivalence analysis (`SP3.5`, `SPD9`).
+
 use curvebook_doc::{ChecklistStatus, EquivalenceBoundsUnit, ResultSheet, ResultTabKind};
 
 use super::super::parametric::{TostDecision, TostResult};
@@ -23,6 +25,9 @@ pub(super) fn populate_tost_sheet(res: &mut ResultSheet, header: &str, tost: &To
         .num("Lower equivalence bound (raw)", tost.raw_bounds.0)
         .num("Upper equivalence bound (raw)", tost.raw_bounds.1)
         .text("Bounds unit", unit_label);
+    if let Some(reason) = tost.bounds_reason.as_deref() {
+        tab.push_text("Bounds rationale", reason);
+    }
     if let (Some(sd), Some(sd_label)) = (tost.standardizing_sd, tost.standardizing_sd_label) {
         let ci_label = format!("{:.4}% TOST CI (Cohen's d)", tost.ci_percent).replace(".0000%", "%");
         tab.push_num("Specified lower bound (d)", tost.specified_bounds.0)
@@ -42,16 +47,20 @@ pub(super) fn populate_tost_sheet(res: &mut ResultSheet, header: &str, tost: &To
     }
     res.tabs.push(tab.build());
 
-    push_scalar(res, "TostPValue", None, tost.p_tost);
-    push_scalar(res, "TostTLower", None, tost.t_lower);
-    push_scalar(res, "TostPLower", None, tost.p_lower);
-    push_scalar(res, "TostTUpper", None, tost.t_upper);
-    push_scalar(res, "TostPUpper", None, tost.p_upper);
-    push_scalar(res, "TostDf", None, tost.df);
-    push_scalar(res, "TostCiLower", None, tost.ci_tost.0);
-    push_scalar(res, "TostCiUpper", None, tost.ci_tost.1);
-    push_scalar(res, "TostBoundLowerRaw", None, tost.raw_bounds.0);
-    push_scalar(res, "TostBoundUpperRaw", None, tost.raw_bounds.1);
+    for (k, v) in [
+        ("TostPValue", tost.p_tost),
+        ("TostTLower", tost.t_lower),
+        ("TostPLower", tost.p_lower),
+        ("TostTUpper", tost.t_upper),
+        ("TostPUpper", tost.p_upper),
+        ("TostDf", tost.df),
+        ("TostCiLower", tost.ci_tost.0),
+        ("TostCiUpper", tost.ci_tost.1),
+        ("TostBoundLowerRaw", tost.raw_bounds.0),
+        ("TostBoundUpperRaw", tost.raw_bounds.1),
+    ] {
+        push_scalar(res, k, None, v);
+    }
 
     let (status, explanation) = match tost.decision {
         TostDecision::Equivalent => (

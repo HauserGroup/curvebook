@@ -592,11 +592,21 @@ fn validate_multi_status_family_selection(
     Ok(())
 }
 
+fn median_ci_cell(km: &KaplanMeierCohortResult) -> ResultCell {
+    match km.median_ci {
+        (Some(lo), Some(hi)) => ci_cell(lo, hi),
+        (Some(lo), None) => ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Finite(lo), upper: curvebook_doc::CiBound::Open },
+        _ => ResultCell::Empty,
+    }
+}
+
 fn push_two_cohort_hr_rows(
     out: &mut ResultSheet,
     hr_tab: &mut TabBuilder,
     prefix_label: &impl Fn(&str) -> String,
     hr: &super::super::HazardRatioResult,
+    km_a: &KaplanMeierCohortResult,
+    km_b: &KaplanMeierCohortResult,
 ) {
     if let Some(v) = hr.log_rank_hr_opt() {
         push_scalar(out, prefix_label("Hazard ratio (log-rank)"), None, v);
@@ -607,9 +617,29 @@ fn push_two_cohort_hr_rows(
     if let Some(v) = hr.peto_one_step_hr_opt() {
         push_scalar(out, prefix_label("Hazard ratio (Peto one-step)"), None, v);
     }
-    hr_tab.push_row(prefix_label("Log-rank"), [opt_num_cell(hr.log_rank_hr_opt()), opt_ci_cell(hr.log_rank_ci)]);
-    hr_tab.push_row(prefix_label("Mantel-Haenszel"), [opt_num_cell(hr.mantel_haenszel_hr_opt()), opt_ci_cell(hr.mantel_haenszel_ci)]);
-    hr_tab.push_row(prefix_label("Peto one-step"), [opt_num_cell(hr.peto_one_step_hr_opt()), opt_ci_cell(hr.peto_one_step_ci)]);
+    let med_a = opt_num_cell(km_a.median_survival);
+    let med_a_ci = median_ci_cell(km_a);
+    let med_b = opt_num_cell(km_b.median_survival);
+    let med_b_ci = median_ci_cell(km_b);
+    hr_tab.push_row(
+        prefix_label("Log-rank"),
+        [opt_num_cell(hr.log_rank_hr_opt()), opt_ci_cell(hr.log_rank_ci), med_a.clone(), med_a_ci.clone(), med_b.clone(), med_b_ci.clone()],
+    );
+    hr_tab.push_row(
+        prefix_label("Mantel-Haenszel"),
+        [
+            opt_num_cell(hr.mantel_haenszel_hr_opt()),
+            opt_ci_cell(hr.mantel_haenszel_ci),
+            med_a.clone(),
+            med_a_ci.clone(),
+            med_b.clone(),
+            med_b_ci.clone(),
+        ],
+    );
+    hr_tab.push_row(
+        prefix_label("Peto one-step"),
+        [opt_num_cell(hr.peto_one_step_hr_opt()), opt_ci_cell(hr.peto_one_step_ci), med_a, med_a_ci, med_b, med_b_ci],
+    );
 }
 
 pub(super) fn append_km_endpoint_comparisons(
@@ -626,8 +656,14 @@ pub(super) fn append_km_endpoint_comparisons(
     let mut cmp_count = 0_usize;
     let mut non_estimable_tests = Vec::new();
 
-    let mut hr_tab = TabBuilder::new("hazard-ratio", "Hazard ratio", ResultTabKind::ParametersAndConfidenceIntervals)
-        .headers([String::from("Hazard ratio"), format!("{}% CI", confidence.percent())]);
+    let mut hr_tab = TabBuilder::new("hazard-ratio", "Hazard ratio", ResultTabKind::ParametersAndConfidenceIntervals).headers([
+        String::from("Hazard ratio"),
+        format!("{}% CI", confidence.percent()),
+        String::from("Median survival (Group A)"),
+        format!("{}% CI (Median A)", confidence.percent()),
+        String::from("Median survival (Group B)"),
+        format!("{}% CI (Median B)", confidence.percent()),
+    ]);
     let mut hr_rows = 0_usize;
 
     let mut mr_tab = TabBuilder::new("km-median-ratio", "Ratio of median survival times", ResultTabKind::ParametersAndConfidenceIntervals)
@@ -641,6 +677,10 @@ pub(super) fn append_km_endpoint_comparisons(
         String::from(pw_adj_hdr),
         String::from("Hazard Ratio"),
         format!("{}% Marginal CI (HR)", confidence.percent()),
+        String::from("Median survival (A)"),
+        format!("{}% CI (Median A)", confidence.percent()),
+        String::from("Median survival (B)"),
+        format!("{}% CI (Median B)", confidence.percent()),
     ];
     if out.analysis.show_significance_stars {
         pw_headers.push(String::from("Significant"));
@@ -707,7 +747,7 @@ pub(super) fn append_km_endpoint_comparisons(
         {
             let (i0, i1) = (positions[0], positions[1]);
             let hr = hazard_ratio_from_stats(obs_tot, exp_tot, cov, mh, confidence)?;
-            push_two_cohort_hr_rows(out, &mut hr_tab, &prefix_label, &hr);
+            push_two_cohort_hr_rows(out, &mut hr_tab, &prefix_label, &hr, &km_results[i0], &km_results[i1]);
             hr_rows += 3;
 
             if ratio_median_ci {
@@ -787,6 +827,9 @@ pub(super) fn append_km_endpoint_comparisons(
         out.tabs.push(cmp_tab.build());
     }
     if hr_rows > 0 {
+        hr_tab.push_footnote(
+            "Median survival and Brookmeyer-Crowley confidence intervals for each cohort are paired beside the hazard ratio as an absolute time-scale summary (Royston & Parmar 2013).",
+        );
         out.tabs.push(hr_tab.build());
     }
     if mr_rows > 0 {
@@ -1021,6 +1064,10 @@ fn append_survival_pairwise_rows(
             p_cell_at_alpha(ap, p_fmt, sig_alpha),
             opt_num_cell(hr.log_rank_hr_opt()),
             opt_ci_cell(hr.log_rank_ci),
+            opt_num_cell(km_results[i].median_survival),
+            median_ci_cell(&km_results[i]),
+            opt_num_cell(km_results[j].median_survival),
+            median_ci_cell(&km_results[j]),
         ];
         if out.analysis.show_significance_stars {
             row.push(sig_cell);

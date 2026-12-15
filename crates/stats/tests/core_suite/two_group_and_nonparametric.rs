@@ -890,18 +890,18 @@ fn tost_equivalence_decisions_and_sheets() {
     let b_wide = [8.5, 11.8, 9.1, 11.4, 9.6, 10.9, 8.9, 11.5];
 
     // Decision states: Equivalent, Not equivalent, Inconclusive.
-    let eq = EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Raw };
-    assert_eq!(tost_unpaired_student(&a, &b_close, eq, conf(95.0)).unwrap().decision, TostDecision::Equivalent);
-    assert_eq!(tost_unpaired_student(&a, &b_far, eq, conf(95.0)).unwrap().decision, TostDecision::NotEquivalent);
-    assert_eq!(tost_unpaired_student(&a, &b_wide, eq, conf(95.0)).unwrap().decision, TostDecision::Inconclusive);
+    let eq = EquivalenceSpec::new(-0.5, 0.5, EquivalenceBoundsUnit::Raw);
+    assert_eq!(tost_unpaired_student(&a, &b_close, eq.clone(), conf(95.0)).unwrap().decision, TostDecision::Equivalent);
+    assert_eq!(tost_unpaired_student(&a, &b_far, eq.clone(), conf(95.0)).unwrap().decision, TostDecision::NotEquivalent);
+    assert_eq!(tost_unpaired_student(&a, &b_wide, eq.clone(), conf(95.0)).unwrap().decision, TostDecision::Inconclusive);
 
     // Standardized SD labels across Welch, Paired, and One-sample.
-    let eq_std = EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Standardized };
-    let tw = tost_welch(&a, &b_close, eq_std, conf(95.0)).unwrap();
+    let eq_std = EquivalenceSpec::new(-0.5, 0.5, EquivalenceBoundsUnit::Standardized);
+    let tw = tost_welch(&a, &b_close, eq_std.clone(), conf(95.0)).unwrap();
     assert_eq!(tw.standardizing_sd_label, Some("Pooled SD"));
     assert!(tw.standardizing_sd.unwrap() > 0.0);
 
-    let tp = tost_paired(&a, &b_close, eq_std, conf(95.0)).unwrap();
+    let tp = tost_paired(&a, &b_close, eq_std.clone(), conf(95.0)).unwrap();
     assert_eq!(tp.standardizing_sd_label, Some("SD of paired differences"));
     assert!(tp.standardizing_sd.unwrap() > 0.0);
 
@@ -912,7 +912,8 @@ fn tost_equivalence_decisions_and_sheets() {
     // ResultSheet integration across UnpairedT, WelchT, PairedT, and OneSampleT.
     let sheet = col_sheet("tost-sheet", &[("A", &a), ("B", &b_close)]);
     for method in [TwoGroupMethod::UnpairedT, TwoGroupMethod::WelchT, TwoGroupMethod::PairedT, TwoGroupMethod::OneSampleT { hypothetical: 10.0 }] {
-        let res = run_kind(&sheet, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, equivalence: Some(eq), ..Default::default() })).unwrap();
+        let res =
+            run_kind(&sheet, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, equivalence: Some(eq.clone()), ..Default::default() })).unwrap();
         assert!(res.tabs.iter().any(|t| t.id == "tost-equivalence"), "missing TOST tab for {method:?}");
         assert!(scalar(&res, "TostPValue").is_finite());
         assert!(scalar(&res, "TostTLower").is_finite());
@@ -928,33 +929,36 @@ fn tost_equivalence_degenerate_error_cases() {
 
     let a = [10.1, 10.4, 9.9, 10.2, 10.0, 10.3, 9.8, 10.1];
     let b_close = [10.0, 10.3, 10.1, 10.2, 9.9, 10.2, 10.0, 10.1];
-    let eq = EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Raw };
+    let eq = EquivalenceSpec::new(-0.5, 0.5, EquivalenceBoundsUnit::Raw);
 
     // Degenerate bounds: lower >= upper, non-finite bounds, invalid alpha.
     for bad_eq in [
-        EquivalenceSpec { lower: 0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Raw },
-        EquivalenceSpec { lower: 0.8, upper: -0.8, unit: EquivalenceBoundsUnit::Raw },
-        EquivalenceSpec { lower: f64::NAN, upper: 0.5, unit: EquivalenceBoundsUnit::Raw },
-        EquivalenceSpec { lower: -0.5, upper: f64::INFINITY, unit: EquivalenceBoundsUnit::Raw },
+        EquivalenceSpec::new(0.5, 0.5, EquivalenceBoundsUnit::Raw),
+        EquivalenceSpec::new(0.8, -0.8, EquivalenceBoundsUnit::Raw),
+        EquivalenceSpec::new(f64::NAN, 0.5, EquivalenceBoundsUnit::Raw),
+        EquivalenceSpec::new(-0.5, f64::INFINITY, EquivalenceBoundsUnit::Raw),
     ] {
-        assert!(matches!(tost_unpaired_student(&a, &b_close, bad_eq, conf(95.0)), Err(StatsError::InvalidParameter { .. })));
-        assert!(matches!(tost_welch(&a, &b_close, bad_eq, conf(95.0)), Err(StatsError::InvalidParameter { .. })));
-        assert!(matches!(tost_paired(&a, &b_close, bad_eq, conf(95.0)), Err(StatsError::InvalidParameter { .. })));
+        assert!(matches!(tost_unpaired_student(&a, &b_close, bad_eq.clone(), conf(95.0)), Err(StatsError::InvalidParameter { .. })));
+        assert!(matches!(tost_welch(&a, &b_close, bad_eq.clone(), conf(95.0)), Err(StatsError::InvalidParameter { .. })));
+        assert!(matches!(tost_paired(&a, &b_close, bad_eq.clone(), conf(95.0)), Err(StatsError::InvalidParameter { .. })));
         assert!(matches!(tost_one_sample(&a, 10.0, bad_eq, conf(95.0)), Err(StatsError::InvalidParameter { .. })));
     }
-    assert!(matches!(tost_unpaired_student(&a, &b_close, eq, conf(40.0)), Err(StatsError::InvalidParameter { name: "equivalence_alpha", .. })));
+    assert!(matches!(
+        tost_unpaired_student(&a, &b_close, eq.clone(), conf(40.0)),
+        Err(StatsError::InvalidParameter { name: "equivalence_alpha", .. })
+    ));
 
     let const_x = [5.0, 5.0, 5.0, 5.0];
-    assert!(matches!(tost_unpaired_student(&const_x, &const_x, eq, conf(95.0)), Err(StatsError::ZeroVariance { .. })));
-    assert!(matches!(tost_welch(&const_x, &const_x, eq, conf(95.0)), Err(StatsError::ZeroVariance { .. })));
-    assert!(matches!(tost_paired(&const_x, &const_x, eq, conf(95.0)), Err(StatsError::ZeroVariance { .. })));
-    assert!(matches!(tost_one_sample(&const_x, 5.0, eq, conf(95.0)), Err(StatsError::ZeroVariance { .. })));
+    assert!(matches!(tost_unpaired_student(&const_x, &const_x, eq.clone(), conf(95.0)), Err(StatsError::ZeroVariance { .. })));
+    assert!(matches!(tost_welch(&const_x, &const_x, eq.clone(), conf(95.0)), Err(StatsError::ZeroVariance { .. })));
+    assert!(matches!(tost_paired(&const_x, &const_x, eq.clone(), conf(95.0)), Err(StatsError::ZeroVariance { .. })));
+    assert!(matches!(tost_one_sample(&const_x, 5.0, eq.clone(), conf(95.0)), Err(StatsError::ZeroVariance { .. })));
 
     let single = [10.0];
-    assert!(matches!(tost_unpaired_student(&single, &b_close, eq, conf(95.0)), Err(StatsError::InsufficientSampleSize { .. })));
-    assert!(matches!(tost_welch(&a, &single, eq, conf(95.0)), Err(StatsError::InsufficientSampleSize { .. })));
-    assert!(matches!(tost_paired(&single, &single, eq, conf(95.0)), Err(StatsError::InsufficientSampleSize { .. })));
-    assert!(matches!(tost_one_sample(&single, 10.0, eq, conf(95.0)), Err(StatsError::InsufficientSampleSize { .. })));
+    assert!(matches!(tost_unpaired_student(&single, &b_close, eq.clone(), conf(95.0)), Err(StatsError::InsufficientSampleSize { .. })));
+    assert!(matches!(tost_welch(&a, &single, eq.clone(), conf(95.0)), Err(StatsError::InsufficientSampleSize { .. })));
+    assert!(matches!(tost_paired(&single, &single, eq.clone(), conf(95.0)), Err(StatsError::InsufficientSampleSize { .. })));
+    assert!(matches!(tost_one_sample(&single, 10.0, eq.clone(), conf(95.0)), Err(StatsError::InsufficientSampleSize { .. })));
 
     // Non-parametric methods reject equivalence spec cleanly.
     let sheet = col_sheet("tost-reject", &[("A", &a), ("B", &b_close)]);
@@ -1026,7 +1030,7 @@ fn tost_runtime_failure_preserves_t_test_and_overwhelming_bf10_displays_text_cel
         "tost-degrade",
         AnalysisKind::TwoGroupComparison(TwoGroupSpec {
             method: TwoGroupMethod::UnpairedT,
-            equivalence: Some(EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Raw }),
+            equivalence: Some(EquivalenceSpec::new(-0.5, 0.5, EquivalenceBoundsUnit::Raw)),
             ..Default::default()
         }),
     )
@@ -1093,13 +1097,8 @@ fn tost_decision_requires_ci_strictly_outside_bounds_for_not_equivalent() {
     //    Because the 90% CI overlaps [1.0, 3.0], the decision MUST be Inconclusive, NOT NotEquivalent.
     let base = [0.0, 0.5, -0.5, 0.2, -0.2, 0.8, -0.8, 0.1, -0.1, 0.0];
     let shifted_asym = [2.85, 3.65, 2.05, 3.15, 2.35, 3.75, 1.95, 3.05, 2.45, 2.85];
-    let asym = tost_unpaired_student(
-        &shifted_asym,
-        &base,
-        EquivalenceSpec { lower: 1.0, upper: 3.0, unit: EquivalenceBoundsUnit::Raw },
-        ConfidenceLevel::DEFAULT_95,
-    )
-    .unwrap();
+    let asym =
+        tost_unpaired_student(&shifted_asym, &base, EquivalenceSpec::new(1.0, 3.0, EquivalenceBoundsUnit::Raw), ConfidenceLevel::DEFAULT_95).unwrap();
     assert!(asym.nhst_p_two_sided < 0.05, "NHST should reject 0 for asymmetric example");
     assert!(asym.ci_tost.0 > 1.0 && asym.ci_tost.0 < 3.0 && asym.ci_tost.1 > 3.0, "expected 90% CI overlapping upper bound: {:?}", asym.ci_tost);
     assert_eq!(asym.decision, TostDecision::Inconclusive, "overlapping 90% CI must be Inconclusive, not NotEquivalent");
@@ -1108,26 +1107,17 @@ fn tost_decision_requires_ci_strictly_outside_bounds_for_not_equivalent() {
     //    Must also be Inconclusive because equivalence values inside [-1.0, 1.0] remain plausible.
     let base2 = [0.0, 0.4, -0.4, 0.2, -0.2, 0.5, -0.5, 0.1, -0.1, 0.0];
     let shifted_sym = [0.9, 1.4, 0.4, 1.1, 0.7, 1.5, 0.3, 1.0, 0.8, 0.9];
-    let sym = tost_unpaired_student(
-        &shifted_sym,
-        &base2,
-        EquivalenceSpec { lower: -1.0, upper: 1.0, unit: EquivalenceBoundsUnit::Raw },
-        ConfidenceLevel::DEFAULT_95,
-    )
-    .unwrap();
+    let sym = tost_unpaired_student(&shifted_sym, &base2, EquivalenceSpec::new(-1.0, 1.0, EquivalenceBoundsUnit::Raw), ConfidenceLevel::DEFAULT_95)
+        .unwrap();
     assert!(sym.nhst_p_two_sided < 0.05);
     assert!(sym.ci_tost.0 > 0.0 && sym.ci_tost.0 < 1.0 && sym.ci_tost.1 > 1.0, "expected 90% CI overlapping upper bound 1.0: {:?}", sym.ci_tost);
     assert_eq!(sym.decision, TostDecision::Inconclusive);
 
     // 3. CI strictly above upper bound -> NotEquivalent.
     let shifted_outside = [4.0, 4.2, 3.8, 4.1, 3.9, 4.3, 3.7, 4.0, 4.1, 3.9];
-    let outside = tost_unpaired_student(
-        &shifted_outside,
-        &base2,
-        EquivalenceSpec { lower: -1.0, upper: 1.0, unit: EquivalenceBoundsUnit::Raw },
-        ConfidenceLevel::DEFAULT_95,
-    )
-    .unwrap();
+    let outside =
+        tost_unpaired_student(&shifted_outside, &base2, EquivalenceSpec::new(-1.0, 1.0, EquivalenceBoundsUnit::Raw), ConfidenceLevel::DEFAULT_95)
+            .unwrap();
     assert!(outside.ci_tost.0 >= 1.0);
     assert_eq!(outside.decision, TostDecision::NotEquivalent);
 }
@@ -1389,8 +1379,8 @@ fn cb010_standardized_tost_uses_noncentral_t_and_controls_boundary_type1_error()
     let n = 50.0_f64;
     let mean = 5.3 / n.sqrt();
     let one_res = one_sample_t_test_from_summary(mean, 1.0, n, 0.0, true, conf(95.0)).unwrap();
-    let eq_std = EquivalenceSpec { lower: -1.0, upper: 1.0, unit: EquivalenceBoundsUnit::Standardized };
-    let tost = tost_from_one_sample_result(&one_res, eq_std, conf(95.0)).unwrap();
+    let eq_std = EquivalenceSpec::new(-1.0, 1.0, EquivalenceBoundsUnit::Standardized);
+    let tost = tost_from_one_sample_result(&one_res, eq_std.clone(), conf(95.0)).unwrap();
     let oracles = curvebook_testkit::oracle::CaseFile::from_json_str("two_group.json", include_str!("../oracles/two_group.json")).unwrap();
     let expected_p_upper = nct_cdf(5.3, 49.0, n.sqrt()).unwrap();
     oracles.assert_single("tost_standardized_nct_probe", expected_p_upper);
@@ -1404,11 +1394,11 @@ fn cb010_standardized_tost_uses_noncentral_t_and_controls_boundary_type1_error()
     //    and dual CI consistency across OneSample, Paired, Pooled Student, and Welch TOST.
     let a = [10.1, 10.4, 9.9, 10.2, 10.0, 10.3, 9.8, 10.1];
     let b = [9.2, 11.1, 10.4, 9.5, 10.8, 10.0, 11.4, 9.6, 10.2, 10.7];
-    let eq_05 = EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Standardized };
+    let eq_05 = EquivalenceSpec::new(-0.5, 0.5, EquivalenceBoundsUnit::Standardized);
     for res in [
-        tost_one_sample(&a, 10.0, eq_05, conf(95.0)).unwrap(),
-        tost_paired(&a, &[10.3, 10.2, 10.1, 10.0, 10.2, 10.1, 9.9, 10.3], eq_05, conf(95.0)).unwrap(),
-        tost_unpaired_student(&a, &b, eq_05, conf(95.0)).unwrap(),
+        tost_one_sample(&a, 10.0, eq_05.clone(), conf(95.0)).unwrap(),
+        tost_paired(&a, &[10.3, 10.2, 10.1, 10.0, 10.2, 10.1, 9.9, 10.3], eq_05.clone(), conf(95.0)).unwrap(),
+        tost_unpaired_student(&a, &b, eq_05.clone(), conf(95.0)).unwrap(),
         tost_welch(&a, &b, eq_05, conf(95.0)).unwrap(),
     ] {
         let equiv_by_p = res.p_tost < res.alpha;
@@ -1431,24 +1421,24 @@ fn cb010_standardized_tost_uses_noncentral_t_and_controls_boundary_type1_error()
     let mut rej_welch = 0_usize;
     for _ in 0..n_sim {
         let x_one: Vec<f64> = (0..50).map(|_| 1.0 + next_normal()).collect();
-        if tost_one_sample(&x_one, 0.0, eq_std, conf(95.0)).unwrap().decision == TostDecision::Equivalent {
+        if tost_one_sample(&x_one, 0.0, eq_std.clone(), conf(95.0)).unwrap().decision == TostDecision::Equivalent {
             rej_one += 1;
         }
         let x_p1: Vec<f64> = (0..30).map(|_| 1.0 + next_normal()).collect();
         let x_p2 = vec![0.0_f64; 30];
-        if tost_paired(&x_p1, &x_p2, eq_std, conf(95.0)).unwrap().decision == TostDecision::Equivalent {
+        if tost_paired(&x_p1, &x_p2, eq_std.clone(), conf(95.0)).unwrap().decision == TostDecision::Equivalent {
             rej_paired += 1;
         }
         let x_s1: Vec<f64> = (0..20).map(|_| 1.0 + next_normal()).collect();
         let x_s2: Vec<f64> = (0..30).map(|_| next_normal()).collect();
-        if tost_unpaired_student(&x_s1, &x_s2, eq_std, conf(95.0)).unwrap().decision == TostDecision::Equivalent {
+        if tost_unpaired_student(&x_s1, &x_s2, eq_std.clone(), conf(95.0)).unwrap().decision == TostDecision::Equivalent {
             rej_student += 1;
         }
         // Heteroscedastic Welch boundary: sd_a = 1.0, sd_b = 3.0 -> pooled pop sd = sqrt((19*1 + 29*9)/48)
         let sp_pop = ((19.0 * 1.0 + 29.0 * 9.0) / 48.0_f64).sqrt();
         let x_w1: Vec<f64> = (0..20).map(|_| sp_pop + next_normal()).collect();
         let x_w2: Vec<f64> = (0..30).map(|_| 3.0 * next_normal()).collect();
-        if tost_welch(&x_w1, &x_w2, eq_std, conf(95.0)).unwrap().decision == TostDecision::Equivalent {
+        if tost_welch(&x_w1, &x_w2, eq_std.clone(), conf(95.0)).unwrap().decision == TostDecision::Equivalent {
             rej_welch += 1;
         }
     }
@@ -1668,7 +1658,7 @@ fn standardized_tost_exact_null_boundary_fpr_bounded_by_alpha() {
     for &(tag, lo, hi, conf_pct) in configs {
         let c = conf(conf_pct);
         let alpha = c.alpha();
-        let eq = EquivalenceSpec { lower: lo, upper: hi, unit: EquivalenceBoundsUnit::Standardized };
+        let eq = EquivalenceSpec::new(lo, hi, EquivalenceBoundsUnit::Standardized);
 
         // 1. Unpaired Student TOST (large n_a=60, n_b=65 -> non-empty rejection region even at alpha=0.01;
         //    small n_a=n_b=5 -> empty rejection region -> exact FPR == 0 <= alpha).
@@ -1680,7 +1670,7 @@ fn standardized_tost_exact_null_boundary_fpr_bounded_by_alpha() {
                 NoncentralTBoundarySpec { df, ncp_scale, lower_bound: eq.lower, upper_bound: eq.upper, alpha, expect_nonempty },
                 |t| {
                     let summary = unpaired_t_test_from_summary((t * se, 1.0, na as f64), (0.0, 1.0, nb as f64), true, c).unwrap();
-                    let res = tost_from_unpaired_result(&summary, false, eq, c).unwrap();
+                    let res = tost_from_unpaired_result(&summary, false, eq.clone(), c).unwrap();
                     (res.p_lower, res.p_upper, res.decision == TostDecision::Equivalent)
                 },
                 &format!("student_{na}_{nb}_{tag}"),
@@ -1715,7 +1705,7 @@ fn standardized_tost_exact_null_boundary_fpr_bounded_by_alpha() {
                         geometric_mean_ratio: None,
                         geometric_mean_ratio_ci: None,
                     };
-                    let res = tost_from_paired_result(&dummy, eq, c).unwrap();
+                    let res = tost_from_paired_result(&dummy, eq.clone(), c).unwrap();
                     (res.p_lower, res.p_upper, res.decision == TostDecision::Equivalent)
                 },
                 &format!("paired_{n}_{tag}"),
@@ -1732,7 +1722,7 @@ fn standardized_tost_exact_null_boundary_fpr_bounded_by_alpha() {
                 NoncentralTBoundarySpec { df, ncp_scale, lower_bound: eq.lower, upper_bound: eq.upper, alpha, expect_nonempty: true },
                 |t| {
                     let summary = one_sample_t_test_from_summary(t * se, 1.0, n as f64, 0.0, true, c).unwrap();
-                    let res = tost_from_one_sample_result(&summary, eq, c).unwrap();
+                    let res = tost_from_one_sample_result(&summary, eq.clone(), c).unwrap();
                     (res.p_lower, res.p_upper, res.decision == TostDecision::Equivalent)
                 },
                 &format!("one_sample_{n}_{tag}"),
@@ -1790,7 +1780,7 @@ fn parametric_t_and_tost_ci_pvalue_inversion_duality() {
     };
 
     for &unit in &[EquivalenceBoundsUnit::Raw, EquivalenceBoundsUnit::Standardized] {
-        let eq = EquivalenceSpec { lower: -1.5, upper: 1.5, unit };
+        let eq = EquivalenceSpec::new(-1.5, 1.5, unit);
         for &shift in &[-1.8, -0.7, 0.0, 0.7, 1.8] {
             let shifted_a: Vec<f64> = base_a.iter().map(|&x| x + shift).collect();
             let paired_b: Vec<f64> = paired_base.iter().zip(paired_noise.iter()).map(|(&x, &e)| x + shift + e).collect();
@@ -1798,14 +1788,20 @@ fn parametric_t_and_tost_ci_pvalue_inversion_duality() {
             for &c in &conf_levels {
                 check_tost(
                     &format!("tost_student {unit:?} shift={shift} conf={}", c.percent()),
-                    &tost_unpaired_student(&shifted_a, &base_b, eq, c).unwrap(),
+                    &tost_unpaired_student(&shifted_a, &base_b, eq.clone(), c).unwrap(),
                 );
-                check_tost(&format!("tost_welch {unit:?} shift={shift} conf={}", c.percent()), &tost_welch(&shifted_a, &base_b, eq, c).unwrap());
+                check_tost(
+                    &format!("tost_welch {unit:?} shift={shift} conf={}", c.percent()),
+                    &tost_welch(&shifted_a, &base_b, eq.clone(), c).unwrap(),
+                );
                 check_tost(
                     &format!("tost_paired {unit:?} shift={shift} conf={}", c.percent()),
-                    &tost_paired(&paired_base, &paired_b, eq, c).unwrap(),
+                    &tost_paired(&paired_base, &paired_b, eq.clone(), c).unwrap(),
                 );
-                check_tost(&format!("tost_one_sample {unit:?} shift={shift} conf={}", c.percent()), &tost_one_sample(&diffs, 0.0, eq, c).unwrap());
+                check_tost(
+                    &format!("tost_one_sample {unit:?} shift={shift} conf={}", c.percent()),
+                    &tost_one_sample(&diffs, 0.0, eq.clone(), c).unwrap(),
+                );
             }
         }
     }

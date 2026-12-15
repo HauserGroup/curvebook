@@ -306,7 +306,7 @@ fn wf07_human_unpaired_student_and_welch_t_test_with_predicates() -> TestRes {
     ref_tost_sheet.id = SheetId::new("ref-wf07-tost");
     let tost_welch_kind = serde_json::to_value(AnalysisKind::TwoGroupComparison(TwoGroupSpec {
         method: TwoGroupMethod::WelchT,
-        equivalence: Some(EquivalenceSpec { lower: -2.0, upper: 2.0, unit: EquivalenceBoundsUnit::Raw }),
+        equivalence: Some(EquivalenceSpec::new(-2.0, 2.0, EquivalenceBoundsUnit::Raw)),
         ..TwoGroupSpec::default()
     }))
     .map_err(|e| e.to_string())?;
