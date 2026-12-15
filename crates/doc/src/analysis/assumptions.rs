@@ -69,11 +69,21 @@ pub fn test_assumptions_for_kind(kind: &AnalysisKind) -> Option<TestAssumptionsS
     match kind {
         AnalysisKind::TwoGroupComparison(spec) => Some(two_group_assumptions(spec.method)),
         AnalysisKind::OneWayAnova(spec) => Some(one_way_assumptions(spec.method, spec.mixed_effects_reml)),
-        AnalysisKind::FactorialAnova(_) => Some(TestAssumptionsSpec {
-            test_label: "Factorial ANOVA / mixed-effects model",
+        AnalysisKind::FactorialAnova(spec) => Some(TestAssumptionsSpec {
+            test_label: if spec.mixed_effects_reml { "Factorial mixed-effects REML model" } else { "Factorial ANOVA" },
             null_hypothesis: "H0: each tested main effect and interaction equals zero across factor levels.",
-            supporting_assumptions: "Approximately normal residuals with constant variance across cells (or correctly specified within-subject covariance for repeated-measures/REML models).",
-            uncheckable_assumptions: UNCHECKABLE_PAIRED_OR_RM,
+            supporting_assumptions: if spec.mixed_effects_reml {
+                "Normally distributed subject random effects and residuals under the chosen covariance structure; missing data assumed missing at random (MAR)."
+            } else if spec.repeated_measures != super::RepeatedMeasuresDesign::None {
+                "Approximately normal within-subject residuals with constant variance across cells and sphericity (relaxed by Greenhouse-Geisser / Huynh-Feldt corrections)."
+            } else {
+                "Approximately normal residuals with constant variance across cells."
+            },
+            uncheckable_assumptions: if spec.mixed_effects_reml || spec.repeated_measures != super::RepeatedMeasuresDesign::None {
+                UNCHECKABLE_PAIRED_OR_RM
+            } else {
+                UNCHECKABLE_INDEPENDENT_GROUPS
+            },
         }),
         AnalysisKind::Ancova(_) => Some(TestAssumptionsSpec {
             test_label: "One-way ANCOVA",

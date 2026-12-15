@@ -757,7 +757,7 @@ Registered commands: 137
 - **Menu:** `Analyze/Transform`
 - **Summary:** Create and execute a mathematical, normalization, baseline, transpose, prune, select, or simulation transformation sheet.
 - **Beginner note:** Runs a reproducible data transformation pipeline on a data sheet and writes the output to a linked result sheet.
-- **Parameters:** `allow_failed` (boolean|null), `ci_method` (string|null), `confidence_percent` (number|null), `create_graph` (boolean|null), `denominator` (string|null), `experimental_unit` (string|null), `graph_sheet_id` (string|null), `kind` (any), `operation` (any), `output_percent` (boolean|null), `overwrite` (boolean|null), `p_value_format` (any), `selected_data_sets` (array|null), `sheet_id` (string|null), `show_significance_stars` (boolean|null), `simulation_mode` (any), `source_sheet_id` (string|null), `spec` (object|null), `study_intent` (string|null), `summary` (string|null), `target_estimand` (string|null), `title` (string|null), `upper_percentile` (number|null)
+- **Parameters:** `allow_failed` (boolean|null), `ci_method` (string|null), `confidence_percent` (number|null), `create_graph` (boolean|null), `denominator` (string|null), `experimental_unit` (string|null), `graph_sheet_id` (string|null), `kind` (any), `operation` (any), `output_percent` (boolean|null), `overwrite` (boolean|null), `p_value_format` (any), `prespecified_cutpoint` (number|null), `selected_data_sets` (array|null), `sheet_id` (string|null), `show_significance_stars` (boolean|null), `simulation_mode` (any), `source_sheet_id` (string|null), `spec` (object|null), `study_intent` (string|null), `summary` (string|null), `target_estimand` (string|null), `title` (string|null), `upper_percentile` (number|null)
 
 ## Graphs & Styling (`graph`)
 

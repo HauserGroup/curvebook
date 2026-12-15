@@ -127,7 +127,7 @@ Owner: agent · Status: in progress — claimed: agent, 2026-12-15, branch featu
 `SP10`.
 
 - [x] **Audit:** each result banner and note (`center_stage/bottom_banner.rs`, `trailing_studio/results_interpret.rs`, `results_view/`) against `SP10.1`–`SP10.3` and [`interface-design.md` §11](interface-design.md#11-usability-guidelines-u1u12): one plain sentence, actionable, dismissed state kept, no prescription after an assumption check.
-- [ ] **Re-audit** after Wave 3 lands.
+- [x] **Re-audit** after Wave 3 lands.
 
 ### R33.9 Guard saved results before defaults change
 Owner: claimed: agent, 2026-12-15, branch feature/R33.9-reopen-rerun-guard · Status: done · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking) · Blocks: `R33.10`–`R33.14`
