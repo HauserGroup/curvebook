@@ -372,6 +372,9 @@ fn build_manuscript_methods_blocks(
     };
     blocks.append(&mut method_blocks);
 
+    if let Some(norm_block) = build_upstream_normalisation_paragraph(doc, res) {
+        blocks.push(norm_block);
+    }
     if let Some(sample_block) = build_manuscript_sample_size_paragraph(doc, res, source_ds) {
         blocks.push(sample_block);
     }
@@ -437,11 +440,14 @@ fn append_study_context_section(blocks: &mut Vec<ReportBlock>, doc: &ProjectDocu
         }
 
         let (excluded_count, documented_count) = resolve_exclusion_counts(ds, res);
-        bullets.push(exclusion_audit_bullet(excluded_count, documented_count));
+        bullets.push(exclusion_audit_bullet(ds, res, excluded_count, documented_count));
     } else if let Some(src_id) = &res.analysis.source_sheet_id {
         bullets.push(bullet_kv("Source table ID", [code(src_id.as_str())]));
     } else {
         bullets.push(bullet_kv("Source table", [plain("None (unlinked imported snapshot)")]));
+    }
+    if let Some(norm_prose) = describe_upstream_normalisation_provenance(doc, res) {
+        bullets.push(bullet_kv("Normalisation provenance", [plain(norm_prose)]));
     }
     if let Some(accounting) = res.paired_observation_accounting() {
         bullets.push(paired_observations_bullet(&accounting));
@@ -455,6 +461,100 @@ fn append_study_context_section(blocks: &mut Vec<ReportBlock>, doc: &ProjectDocu
     }
 
     blocks.push(ReportBlock::Bullets(bullets));
+}
+
+fn build_upstream_normalisation_paragraph(doc: &ProjectDocument, res: &ResultSheet) -> Option<ReportBlock> {
+    describe_upstream_normalisation_provenance(doc, res).map(|prose| ReportBlock::Paragraph(vec![plain(prose)]))
+}
+
+fn describe_upstream_normalisation_provenance(doc: &ProjectDocument, res: &ResultSheet) -> Option<String> {
+    use std::collections::HashSet;
+
+    use curvebook_doc::{BaselineKind, BaselineOperation, NormalizeAnchor, TransformAnalysisSpec, TwoGroupMethod};
+
+    let mut visited: HashSet<&SheetId> = HashSet::new();
+    let mut cursor = res.analysis.source_sheet_id.as_ref();
+    while let Some(sid) = cursor {
+        if !visited.insert(sid) {
+            break;
+        }
+        let Some(up) = doc.result_sheet(sid) else {
+            break;
+        };
+        let origin_ds = up.analysis.source_sheet_id.as_ref().and_then(|osid| resolve_source_data_sheet(doc, osid));
+        let origin_label = origin_ds.map_or_else(|| String::from("upstream table"), |d| format!("'{}'", d.title));
+        match &up.analysis.kind {
+            AnalysisKind::Transform(TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, output_percent, .. }) => {
+                let division = describe::describe_normalize_division(zero_anchor, hundred_anchor, *output_percent, origin_ds);
+                let is_control = matches!(zero_anchor, NormalizeAnchor::ControlColumnMean { .. })
+                    || matches!(hundred_anchor, NormalizeAnchor::ControlColumnMean { .. });
+                let is_one_sample = matches!(
+                    &res.analysis.kind,
+                    AnalysisKind::TwoGroupComparison(s)
+                        if matches!(
+                            s.method,
+                            TwoGroupMethod::OneSampleT { .. }
+                                | TwoGroupMethod::OneSampleWilcoxon { .. }
+                                | TwoGroupMethod::OneSampleRatioT { .. }
+                        )
+                );
+                let control_note = if is_control && is_one_sample {
+                    " The control's own variation is not included in this one-sample test; comparing directly with the control group would include it."
+                } else if is_control {
+                    " Because values were divided by a sample-estimated control reference, control-group variation is not preserved on the normalised scale."
+                } else {
+                    ""
+                };
+                return Some(format!("Input values were normalised from {origin_label} ({division}).{control_note}"));
+            }
+            AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline {
+                baseline_columns,
+                operation: operation @ (BaselineOperation::Ratio | BaselineOperation::PercentChange | BaselineOperation::FractionalChange),
+                baseline_kind,
+                ..
+            }) => {
+                let src = describe::describe_baseline_source(baseline_columns, baseline_kind.as_ref(), origin_ds);
+                let div_desc = match operation {
+                    BaselineOperation::Ratio => format!("each value was divided by {src}"),
+                    BaselineOperation::PercentChange => format!("100 * (Y - baseline) / baseline relative to {src}"),
+                    BaselineOperation::FractionalChange => format!("(Y - baseline) / baseline relative to {src}"),
+                    _ => String::new(),
+                };
+                let is_control = match baseline_kind {
+                    None => !baseline_columns.is_empty(),
+                    Some(BaselineKind::ColumnsRowWise(_) | BaselineKind::ColumnsMean(_) | BaselineKind::PairedEveryOtherColumn) => true,
+                    Some(
+                        BaselineKind::Constant(_)
+                        | BaselineKind::RowRangeMean { .. }
+                        | BaselineKind::FirstAndLastLinear { .. }
+                        | BaselineKind::OlsLinearWithX { .. },
+                    ) => false,
+                };
+                let is_one_sample = matches!(
+                    &res.analysis.kind,
+                    AnalysisKind::TwoGroupComparison(s)
+                        if matches!(
+                            s.method,
+                            TwoGroupMethod::OneSampleT { .. }
+                                | TwoGroupMethod::OneSampleWilcoxon { .. }
+                                | TwoGroupMethod::OneSampleRatioT { .. }
+                        )
+                );
+                let control_note = if is_control && is_one_sample {
+                    " The control's own variation is not included in this one-sample test; comparing directly with the control group would include it."
+                } else if is_control {
+                    " Because values were divided by a sample-estimated control baseline, control-group variation is not preserved on the normalised scale."
+                } else {
+                    ""
+                };
+                return Some(format!("Input values were normalised from {origin_label} ({div_desc}).{control_note}"));
+            }
+            _ => {
+                cursor = up.analysis.source_sheet_id.as_ref();
+            }
+        }
+    }
+    None
 }
 
 fn collect_custom_bracket_labels_for_result(doc: &ProjectDocument, res: &ResultSheet) -> Vec<(String, String)> {

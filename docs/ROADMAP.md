@@ -199,12 +199,12 @@ Closes `SPD12` (`SP3.2`).
 - [x] **Labels:** the Youden-optimal cutoff labelled exploratory, with an optimism note when `min(n_cases, n_controls) <= 50`.
 
 ### R33.17 Exclusion reasons and normalisation records
-Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: agent · Status: in progress — claimed: agent, 2026-12-15, branch feature/R33.17-exclusion-reasons-and-normalisation · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
 
 `SP5.1`–`SP5.3`, `SPA18`.
 
-- [ ] **Reasons:** confirm how exclusion justifications are stored today, then list reasons per group in the methods report (`crates/engine/src/methods_report/accounting.rs`).
-- [ ] **Normalisation:** record what was divided by what, and add one quiet note on one-sample tests of control-normalised data.
+- [x] **Reasons:** confirm how exclusion justifications are stored today, then list reasons per group in the methods report (`crates/engine/src/methods_report/accounting.rs`).
+- [x] **Normalisation:** record what was divided by what, and add one quiet note on one-sample tests of control-normalised data.
 
 ### R33.18 Run-blocked comparisons and mixed-fit flags
 Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none; coordinate with `R26.17` · Gate: post-Beta (non-blocking)
