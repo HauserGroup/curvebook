@@ -511,6 +511,13 @@ pub(super) fn render_survival_design(
             );
             if *compute_rmst {
                 form.ui.add_space(4.0);
+                let saved_had_default_rmst = doc.result_sheet(&spec.id).is_some_and(|existing| {
+                    matches!(
+                        &existing.analysis.kind,
+                        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { compute_rmst: true, rmst_horizon: None, .. })
+                    )
+                });
+                let hint_key = if saved_had_default_rmst { "stat_params.km.rmst_horizon_hint" } else { "stat_params.km.rmst_horizon_required_hint" };
                 let mut updated_tau: Option<Option<f64>> = None;
                 form.ui.horizontal(|ui| {
                     let mut row_form = FormCtx::modal(ui, form.tokens, form.meta);
@@ -522,7 +529,7 @@ pub(super) fn render_survival_design(
                             salt: ("km_rmst_tau", spec.id.as_str()),
                             widget_id: "edit.km.rmst_horizon",
                             label: tr(locale, "stat_params.km.rmst_horizon"),
-                            hint: tr(locale, "stat_params.km.rmst_horizon_hint"),
+                            hint: tr(locale, hint_key),
                             current: *rmst_horizon,
                         },
                     );

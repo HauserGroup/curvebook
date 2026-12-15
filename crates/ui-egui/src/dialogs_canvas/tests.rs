@@ -1460,7 +1460,7 @@ mod aud09_remediation_tests {
         ep.update_draft_kind(|k| {
             if let AnalysisKind::TwoGroupComparison(t) = k {
                 t.method = TwoGroupMethod::UnpairedT;
-                t.equivalence = Some(EquivalenceSpec::default());
+                t.equivalence = Some(EquivalenceSpec::new(-0.5, 0.5, curvebook_doc::EquivalenceBoundsUnit::Raw));
                 return true;
             }
             false

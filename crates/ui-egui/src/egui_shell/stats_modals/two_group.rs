@@ -311,7 +311,7 @@ pub(super) fn render_two_group_design(
                 clear_tost_errors(state);
                 edit_two_group(spec, intents, |tg| tg.equivalence = None);
             } else {
-                edit_two_group(spec, intents, |tg| tg.equivalence = Some(EquivalenceSpec::default()));
+                edit_two_group(spec, intents, |tg| tg.equivalence = Some(EquivalenceSpec::unset()));
             }
         }
         TwoGroupOption::BootstrapCi => {
@@ -538,7 +538,7 @@ fn render_tost_equivalence_fields(
         });
         return;
     }
-    let Some(eq) = t.equivalence else {
+    let Some(ref eq) = t.equivalence else {
         clear_tost_errors(state);
         form.ui.ctx().data_mut(|d| {
             d.remove::<String>(lo_key);
@@ -633,10 +633,53 @@ fn render_tost_equivalence_fields(
                 });
             } else {
                 state.numeric_field_errors.insert(String::from(TWO_GROUP_TOST_ORDER_ERR_KEY), tr(locale, "two_group.tost.order_err").to_owned());
+                edit_two_group(spec, intents, |tg| {
+                    if let Some(ref mut e) = tg.equivalence {
+                        e.lower = lo;
+                        e.upper = hi;
+                    }
+                });
             }
         } else {
             state.numeric_field_errors.remove(TWO_GROUP_TOST_ORDER_ERR_KEY);
+            edit_two_group(spec, intents, |tg| {
+                if let Some(ref mut e) = tg.equivalence {
+                    e.lower = parsed_lo.unwrap_or(f64::NAN);
+                    e.upper = parsed_hi.unwrap_or(f64::NAN);
+                }
+            });
         }
+    }
+
+    form.ui.add_space(4.0);
+    let reason_label = tr(locale, "two_group.tost.reason");
+    let reason_hint = tr(locale, "two_group.tost.reason_hint");
+    let mut reason_draft = eq.reason.clone().unwrap_or_default();
+    let mut reason_changed = false;
+    form.horizontal(|row| {
+        row.ui.label(reason_label);
+        let resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
+            ui.add(
+                crate::egui_shell::ui_kit::singleline_text_edit(&mut reason_draft)
+                    .id(Id::unique(("edit_tg_tost_reason", spec.id.as_str(), sid)))
+                    .hint_text(reason_hint)
+                    .desired_width(240.0),
+            )
+        });
+        row.record_visible(
+            &resp,
+            crate::egui_shell::FrameInspectEntryInput::new("edit.tg.tost_reason", "textbox", reason_label)
+                .value(Some(serde_json::json!(reason_draft))),
+        );
+        reason_changed = resp.changed();
+    });
+    if reason_changed {
+        let trimmed = reason_draft.trim().to_owned();
+        edit_two_group(spec, intents, |tg| {
+            if let Some(ref mut e) = tg.equivalence {
+                e.reason = (!trimmed.is_empty()).then_some(trimmed);
+            }
+        });
     }
 
     for (err_key, wid) in [

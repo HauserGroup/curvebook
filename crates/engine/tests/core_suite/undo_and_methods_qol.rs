@@ -434,3 +434,126 @@ fn recalculate_scoped_marks_direct_and_chained_imported_snapshots_stale_without_
     assert_eq!(rs(&session, "r-imp-chained").status, ResultStatus::ImportedStale);
     assert_eq!(rs(&session, "r-imp-other").status, ResultStatus::Imported);
 }
+
+#[test]
+fn equivalence_reason_flows_into_result_and_methods_report_and_new_rmst_requires_horizon() {
+    use curvebook_doc::{
+        Cell, ColumnDesignHint, ColumnTable, DataSheet, EquivalenceBoundsUnit, EquivalenceSpec, ProjectDocument, ResultCell, SheetId,
+        SurvivalAnalysisSpec, SurvivalTable, TableArchetype, TwoGroupMethod, TwoGroupSpec,
+    };
+    use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
+
+    let mut doc = ProjectDocument::new("Equivalence and RMST").unwrap();
+
+    // 1. Two-group TOST with user-specified reason flows into result sheet and methods report.
+    let mut col_table = ColumnTable::new(ColumnDesignHint::default(), 2, 6).unwrap();
+    col_table.data_sets[0].title = String::from("Control");
+    col_table.data_sets[1].title = String::from("Treated");
+    for (r, (&a, &b)) in [10.1, 10.2, 9.9, 10.0, 10.3, 9.8].iter().zip(&[10.0, 10.1, 10.2, 9.9, 10.0, 10.1]).enumerate() {
+        col_table.data_sets[0].cells[r][0] = Cell::number(a);
+        col_table.data_sets[1].cells[r][0] = Cell::number(b);
+    }
+    doc.add_data_sheet(DataSheet::new(SheetId::new("ds-eq"), "Groups", TableArchetype::Column(col_table)).unwrap()).unwrap();
+
+    // 2. Survival sheet for RMST horizon requirement check.
+    let mut surv_table = SurvivalTable::new(2, 4).unwrap();
+    surv_table.cohorts[0].title = String::from("Arm A");
+    surv_table.cohorts[1].title = String::from("Arm B");
+    for (r, &(t, sa, sb)) in [(2.0, 1.0, 1.0), (5.0, 1.0, 0.0), (8.0, 0.0, 1.0), (12.0, 1.0, 1.0)].iter().enumerate() {
+        surv_table.times[r] = Cell::number(t);
+        surv_table.cohorts[0].cells[r][0] = Cell::number(sa);
+        surv_table.cohorts[1].cells[r][0] = Cell::number(sb);
+    }
+    doc.add_data_sheet(DataSheet::new(SheetId::new("ds-surv"), "Survival", TableArchetype::Survival(surv_table)).unwrap()).unwrap();
+
+    let mut session = Session::from_document(doc);
+    let reason = "Smallest clinically meaningful change (1.5 units)";
+    ok_cmd(
+        &mut session,
+        "analysis.run",
+        json!({
+            "source_sheet_id": "ds-eq",
+            "sheet_id": "res-tost-reason",
+            "kind": AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method: TwoGroupMethod::UnpairedT,
+                equivalence: Some(EquivalenceSpec {
+                    lower: -1.5,
+                    upper: 1.5,
+                    unit: EquivalenceBoundsUnit::Raw,
+                    reason: Some(String::from(reason)),
+                }),
+                ..Default::default()
+            }),
+        }),
+    );
+
+    let tost_rs = session.document().result_sheet(&SheetId::new("res-tost-reason")).unwrap();
+    let tost_tab = tost_rs.tabs.iter().find(|t| t.id == "tost-equivalence").expect("tost tab");
+    let rationale_idx = tost_tab.row_labels.iter().position(|l| l == "Bounds rationale").expect("Bounds rationale row");
+    assert_eq!(tost_tab.rows[rationale_idx][0], ResultCell::Text(String::from(reason)));
+
+    let report = generate_methods_report(session.document(), &SheetId::new("res-tost-reason"), ReportFormat::PlainText).unwrap();
+    assert!(report.contains("raw equivalence bounds [-1.5, 1.5]"), "expected bounds and unit in report: {report}");
+    assert!(report.contains(reason), "expected user-specified rationale in report: {report}");
+
+    // 3. New Kaplan-Meier analysis with compute_rmst = true and rmst_horizon = None is rejected.
+    let err = session
+        .execute(
+            "analysis.run",
+            json!({
+                "source_sheet_id": "ds-surv",
+                "sheet_id": "res-km-rmst-missing",
+                "kind": AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+                    log_rank_mantel_cox: true,
+                    gehan_breslow_wilcoxon: false,
+                    trend_test: false,
+                    asymmetrical_greenwood_ci: true,
+                    multiplicity: Default::default(),
+                    mv_time_column: None,
+                    mv_status_column: None,
+                    mv_group_column: None,
+                    event_code: None,
+                    censored_code: None,
+                    treat_other_as: Default::default(),
+                    ratio_median_ci: false,
+                    mv_status_columns: Vec::new(),
+                    mv_group_columns: Vec::new(),
+                    compute_rmst: true,
+                    rmst_horizon: None,
+                }),
+            }),
+        )
+        .unwrap_err();
+    assert_eq!(err.code, curvebook_doc::ErrorCode::BadInput);
+    assert!(err.message().contains("rmst_horizon"), "unexpected error: {}", err.message());
+
+    // 4. New Kaplan-Meier analysis with explicit positive rmst_horizon succeeds.
+    ok_cmd(
+        &mut session,
+        "analysis.run",
+        json!({
+            "source_sheet_id": "ds-surv",
+            "sheet_id": "res-km-rmst-explicit",
+            "kind": AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+                log_rank_mantel_cox: true,
+                gehan_breslow_wilcoxon: false,
+                trend_test: false,
+                asymmetrical_greenwood_ci: true,
+                multiplicity: Default::default(),
+                mv_time_column: None,
+                mv_status_column: None,
+                mv_group_column: None,
+                event_code: None,
+                censored_code: None,
+                treat_other_as: Default::default(),
+                ratio_median_ci: false,
+                mv_status_columns: Vec::new(),
+                mv_group_columns: Vec::new(),
+                compute_rmst: true,
+                rmst_horizon: Some(10.0),
+            }),
+        }),
+    );
+    let km_rs = session.document().result_sheet(&SheetId::new("res-km-rmst-explicit")).unwrap();
+    assert!(km_rs.tabs.iter().any(|t| t.id == "km-rmst"), "expected RMST tab when explicit horizon is supplied");
+}

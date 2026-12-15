@@ -1163,7 +1163,7 @@ fn raw_spec_validates_tost_bayes_factor_and_bootstrap_constraints() {
             "d-raw",
             AnalysisKind::TwoGroupComparison(TwoGroupSpec {
                 method: TwoGroupMethod::UnpairedT,
-                equivalence: Some(curvebook_doc::EquivalenceSpec { lower: 2.0, upper: -2.0, unit: curvebook_doc::EquivalenceBoundsUnit::Raw }),
+                equivalence: Some(curvebook_doc::EquivalenceSpec::new(2.0, -2.0, curvebook_doc::EquivalenceBoundsUnit::Raw)),
                 ..Default::default()
             })
         )
@@ -1252,7 +1252,7 @@ fn analysis_update_params_clears_nullable_tost_bootstrap_and_bayes_factor_option
     // 1. TwoGroupComparison: enable TOST, Bootstrap CI, and Bayes Factor, then clear each via null / false.
     let tg_kind = serde_json::to_value(AnalysisKind::TwoGroupComparison(TwoGroupSpec {
         method: TwoGroupMethod::UnpairedT,
-        equivalence: Some(curvebook_doc::EquivalenceSpec { lower: -2.0, upper: 2.0, unit: curvebook_doc::EquivalenceBoundsUnit::Raw }),
+        equivalence: Some(curvebook_doc::EquivalenceSpec::new(-2.0, 2.0, curvebook_doc::EquivalenceBoundsUnit::Raw)),
         bootstrap_ci: Some(curvebook_doc::BootstrapCiSpec::default()),
         bayes_factor: Some(curvebook_doc::BayesFactorSpec::default()),
         ..Default::default()

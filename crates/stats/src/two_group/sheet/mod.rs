@@ -86,10 +86,11 @@ use extract::{MvTwoGroupExtraction, extract_two_group_wide_columns, resolve_mv_o
 use populate::{
     append_paired_normality_checklist, append_unpaired_normality_checklist, append_yuen_bootstrap_tab, populate_brunner_munzel_sheet,
     populate_ks_sheet, populate_mann_whitney_sheet, populate_one_sample_ratio_t_sheet, populate_one_sample_t_sheet_impl, populate_one_sample_w_sheet,
-    populate_paired_sign_sheet, populate_paired_t_sheet, populate_paired_yuen_sheet, populate_shift_function_sheet, populate_tost_sheet,
-    populate_unpaired_t_sheet, populate_unpaired_t_sheet_impl, populate_unpaired_yuen_sheet, populate_wilcoxon_paired_sheet,
-    resolve_brunner_munzel_p_method,
+    populate_paired_sign_sheet, populate_paired_t_sheet, populate_paired_yuen_sheet, populate_shift_function_sheet, populate_unpaired_t_sheet,
+    populate_unpaired_t_sheet_impl, populate_unpaired_yuen_sheet, populate_wilcoxon_paired_sheet, resolve_brunner_munzel_p_method,
 };
+mod tost;
+use tost::populate_tost_sheet;
 
 #[derive(Clone, Copy)]
 pub(super) struct GroupPairMeta<'a> {
@@ -362,8 +363,8 @@ fn run_pre_summarized_two_group(
             let (label, mean, sd, n) = extract_pre_summarized_group(col_tab, first_idx, conf)?;
             let out = one_sample_t_test_from_summary_with_alternative(mean, sd, n, hypothetical, alternative, conf)?;
             populate_one_sample_t_sheet_impl(res, &label, None, &out, fmt);
-            if let Some(eq) = tg.equivalence {
-                append_tost_or_warn(res, &label, tost_from_one_sample_result(&out, eq, conf), fmt);
+            if let Some(ref eq) = tg.equivalence {
+                append_tost_or_warn(res, &label, tost_from_one_sample_result(&out, eq.clone(), conf), fmt);
             }
             if let Some(r) = bf_prior_r {
                 append_jzs_bayes_factor_or_warn(res, out.t_statistic, n, out.df, r, is_two_sided);
@@ -389,8 +390,8 @@ fn run_pre_summarized_two_group(
             };
             let pair = GroupPairMeta { idx_a, idx_b, lbl_a: &lbl_a, lbl_b: &lbl_b };
             populate_unpaired_t_sheet_impl(res, pair, &out, tg.compute_effect_sizes, fmt, false);
-            if let Some(eq) = tg.equivalence {
-                append_tost_or_warn(res, &format!("{lbl_a} vs. {lbl_b}"), tost_from_unpaired_result(&out, is_welch, eq, conf), fmt);
+            if let Some(ref eq) = tg.equivalence {
+                append_tost_or_warn(res, &format!("{lbl_a} vs. {lbl_b}"), tost_from_unpaired_result(&out, is_welch, eq.clone(), conf), fmt);
             }
             if let Some(r) = bf_prior_r {
                 let n_eff = (n_a * n_b) / (n_a + n_b);
@@ -408,8 +409,8 @@ fn run_two_group_analysis_inner(
     tg: &TwoGroupSpec,
     cancelled: Option<&AtomicBool>,
 ) -> Result<ResultSheet, CancellableStatsError> {
-    enforce_summary_mode_matrix(sheet, &AnalysisKind::TwoGroupComparison(*tg))?;
-    if let Some(eq) = tg.equivalence {
+    enforce_summary_mode_matrix(sheet, &AnalysisKind::TwoGroupComparison(tg.clone()))?;
+    if let Some(ref eq) = tg.equivalence {
         if !two_group_method_supports_tost(tg.method) {
             return Err(StatsError::IncompatibleAnalysisSpec {
                 expected: "TOST equivalence testing is supported for UnpairedT, WelchT, PairedT, and OneSampleT",
@@ -454,8 +455,8 @@ fn run_two_group_analysis_inner(
             let first = cols.first().ok_or(StatsError::EmptyInput)?;
             let out = one_sample_t_test_with_alternative(&first.values, hypothetical, alternative, conf)?;
             populate_one_sample_t_sheet_impl(&mut res, &first.label, Some(&first.values), &out, fmt);
-            if let Some(eq) = tg.equivalence {
-                append_tost_or_warn(&mut res, &first.label, tost_from_one_sample_result(&out, eq, conf), fmt);
+            if let Some(ref eq) = tg.equivalence {
+                append_tost_or_warn(&mut res, &first.label, tost_from_one_sample_result(&out, eq.clone(), conf), fmt);
             }
             if let Some(r) = bf_prior_r {
                 append_jzs_bayes_factor_or_warn(&mut res, out.t_statistic, out.n as f64, out.df, r, is_two_sided);
@@ -515,11 +516,11 @@ fn run_two_group_analysis_inner(
             TwoGroupMethod::UnpairedT => {
                 let out = unpaired_t_test_with_alternative(&lvl_a.values, &lvl_b.values, alternative, conf)?;
                 populate_unpaired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
-                if let Some(eq) = tg.equivalence {
+                if let Some(ref eq) = tg.equivalence {
                     append_tost_or_warn(
                         &mut res,
                         &format!("{} vs. {}", lvl_a.label, lvl_b.label),
-                        tost_from_unpaired_result(&out, false, eq, conf),
+                        tost_from_unpaired_result(&out, false, eq.clone(), conf),
                         fmt,
                     );
                 }
@@ -532,11 +533,11 @@ fn run_two_group_analysis_inner(
             TwoGroupMethod::WelchT => {
                 let out = welch_t_test_with_alternative(&lvl_a.values, &lvl_b.values, alternative, conf)?;
                 populate_unpaired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
-                if let Some(eq) = tg.equivalence {
+                if let Some(ref eq) = tg.equivalence {
                     append_tost_or_warn(
                         &mut res,
                         &format!("{} vs. {}", lvl_a.label, lvl_b.label),
-                        tost_from_unpaired_result(&out, true, eq, conf),
+                        tost_from_unpaired_result(&out, true, eq.clone(), conf),
                         fmt,
                     );
                 }
@@ -628,8 +629,13 @@ fn run_two_group_analysis_inner(
         TwoGroupMethod::UnpairedT => {
             let out = unpaired_t_test_with_alternative(&ca.values, &cb.values, alternative, conf)?;
             populate_unpaired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
-            if let Some(eq) = tg.equivalence {
-                append_tost_or_warn(&mut res, &format!("{} vs. {}", ca.label, cb.label), tost_from_unpaired_result(&out, false, eq, conf), fmt);
+            if let Some(ref eq) = tg.equivalence {
+                append_tost_or_warn(
+                    &mut res,
+                    &format!("{} vs. {}", ca.label, cb.label),
+                    tost_from_unpaired_result(&out, false, eq.clone(), conf),
+                    fmt,
+                );
             }
             if let Some(r) = bf_prior_r {
                 let n_eff = (out.n_a as f64 * out.n_b as f64) / (out.n_a as f64 + out.n_b as f64);
@@ -642,8 +648,13 @@ fn run_two_group_analysis_inner(
         TwoGroupMethod::WelchT => {
             let out = welch_t_test_with_alternative(&ca.values, &cb.values, alternative, conf)?;
             populate_unpaired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
-            if let Some(eq) = tg.equivalence {
-                append_tost_or_warn(&mut res, &format!("{} vs. {}", ca.label, cb.label), tost_from_unpaired_result(&out, true, eq, conf), fmt);
+            if let Some(ref eq) = tg.equivalence {
+                append_tost_or_warn(
+                    &mut res,
+                    &format!("{} vs. {}", ca.label, cb.label),
+                    tost_from_unpaired_result(&out, true, eq.clone(), conf),
+                    fmt,
+                );
             }
             append_unpaired_normality_checklist(&mut res.checklist, &ca.values, &cb.values, false, conf.alpha());
             res.observation_accounting = Some(unpaired_accounting());
@@ -664,8 +675,8 @@ fn run_two_group_analysis_inner(
             let report = extract_paired_values_with_report(sheet, ca.index, cb.index)?;
             let out = paired_t_test_with_alternative(&report.xs, &report.ys, alternative, conf)?;
             populate_paired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
-            if let Some(eq) = tg.equivalence {
-                append_tost_or_warn(&mut res, &format!("{} vs. {}", ca.label, cb.label), tost_from_paired_result(&out, eq, conf), fmt);
+            if let Some(ref eq) = tg.equivalence {
+                append_tost_or_warn(&mut res, &format!("{} vs. {}", ca.label, cb.label), tost_from_paired_result(&out, eq.clone(), conf), fmt);
             }
             if let Some(r) = bf_prior_r {
                 append_jzs_bayes_factor_or_warn(&mut res, out.t_statistic, out.n_pairs as f64, out.df, r, is_two_sided);

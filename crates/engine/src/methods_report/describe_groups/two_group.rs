@@ -308,7 +308,7 @@ pub(in crate::methods_report) fn describe_two_group(s: &TwoGroupSpec, res: &Resu
     let is_pre_summarized =
         source_ds.and_then(|ds| ds.archetype.primary_subcolumn_mode()).is_some_and(curvebook_doc::SubcolumnMode::is_pre_summarized);
     let up_to_date = res.is_computed_up_to_date();
-    if let Some(eq) = s.equivalence
+    if let Some(ref eq) = s.equivalence
         && curvebook_stats::two_group::two_group_method_supports_tost(s.method)
         && (!up_to_date || res.tabs.iter().any(|t| t.id == "tost-equivalence"))
     {
@@ -325,8 +325,10 @@ pub(in crate::methods_report) fn describe_two_group(s: &TwoGroupSpec, res: &Resu
                 format!("standardized equivalence bounds [{lo}, {hi}] (Cohen's d standardized by {sd_basis} and evaluated via noncentral-t tails)")
             }
         };
+        let reason_clause =
+            eq.reason.as_deref().map(str::trim).filter(|r| !r.is_empty()).map_or_else(String::new, |r| format!(" (user-specified rationale: {r})"));
         runs.push(plain(format!(
-            " Equivalence was evaluated using the Two One-Sided Tests (TOST) procedure (Schuirmann, 1987; Lakens, 2017) with {bounds_desc}, reporting both one-sided t statistics and P values, the overall TOST P value max(p_lower, p_upper), and the (1 - 2*alpha) equivalence confidence interval."
+            " Equivalence was evaluated using the Two One-Sided Tests (TOST) procedure (Schuirmann, 1987; Lakens, 2017) with {bounds_desc}{reason_clause}, reporting both one-sided t statistics and P values, the overall TOST P value max(p_lower, p_upper), and the (1 - 2*alpha) equivalence confidence interval."
         )));
     }
     append_two_group_bootstrap_description(s, res, up_to_date, is_pre_summarized, &mut runs);
