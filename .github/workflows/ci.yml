@@ -132,6 +132,9 @@ jobs:
     if: needs.classify.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_TEST_STRIP: symbols
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -160,6 +163,12 @@ jobs:
             cargo nextest archive --locked --workspace --lib --bins --tests --archive-file target/ci-tests.tar.zst
           cargo build --locked --workspace --bin xtask --example gen_commands --example gen_schemas
           cp target/debug/xtask target/debug/examples/gen_commands target/debug/examples/gen_schemas target/ci-tools/
+      - name: Run workspace doctests and rustdoc checks
+        env:
+          RUSTDOCFLAGS: '-D warnings'
+        run: |
+          cargo test --locked --workspace --doc
+          cargo doc --locked --workspace --no-deps
       - name: Share the exact compiled test binaries
         timeout-minutes: 5
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -179,7 +188,7 @@ jobs:
           if-no-files-found: error
           retention-days: 2
       - name: Clean staged archives before saving build cache
-        run: rm -rf target/ci-tests.tar.zst target/ci-tools
+        run: rm -rf target/ci-tests.tar.zst target/ci-tools target/doc
 
   checks-independent:
     name: CI / ${{ matrix.stage }}
@@ -190,7 +199,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        stage: [lint, doctests, features, policy]
+        stage: [lint, features, policy]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -510,8 +519,8 @@ jobs:
             echo "| Stage | Result |"
             echo "|---|---|"
             echo "| classify | ${CLASSIFY_RESULT} (docs_only=${DOCS_ONLY}, search=${NEEDS_SEARCH}) |"
-            echo "| build | ${BUILD_RESULT} |"
-            echo "| checks-independent (lint, doctests, features, policy) | ${CHECKS_INDEPENDENT_RESULT} |"
+            echo "| build (archive, doctests, rustdoc) | ${BUILD_RESULT} |"
+            echo "| checks-independent (lint, features, policy) | ${CHECKS_INDEPENDENT_RESULT} |"
             echo "| checks (tests, performance) | ${CHECKS_RESULT} |"
             echo "| bundled-export-fonts | ${BUNDLED_EXPORT_FONTS_RESULT} |"
             echo "| release-performance | ${RELEASE_PERF_RESULT} |"
