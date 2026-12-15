@@ -95,6 +95,7 @@ for req in \
   "$SCRIPT_DIR/share/applications/$APP_ID.desktop" \
   "$SCRIPT_DIR/share/metainfo/$APP_ID.metainfo.xml" \
   "$SCRIPT_DIR/share/mime/packages/$APP_ID.xml" \
+  "$SCRIPT_DIR/share/thumbnailers/$APP_ID.thumbnailer" \
   "$SCRIPT_DIR/uninstall.sh"
 do
   if [ ! -f "$req" ]; then
@@ -108,6 +109,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
   printf '  Binaries:   %s/curvebook, %s/curvebook-cli\n' "$BIN_DIR" "$BIN_DIR"
   printf '  Desktop:    %s/applications/%s.desktop\n' "$DATA_DIR" "$APP_ID"
   printf '  MIME/Meta:  %s/mime/packages/%s.xml, %s/metainfo/%s.metainfo.xml\n' "$DATA_DIR" "$APP_ID" "$DATA_DIR" "$APP_ID"
+  printf '  Thumbnailer:%s/thumbnailers/%s.thumbnailer\n' "$DATA_DIR" "$APP_ID"
   printf '  Icons:      %s/icons/hicolor/\n' "$DATA_DIR"
   printf '  Docs:       %s/doc/curvebook/\n' "$DATA_DIR"
   printf '  Uninstaller:%s/curvebook/uninstall.sh\n' "$DATA_DIR"
@@ -119,6 +121,7 @@ install -d \
   "$DATA_DIR/applications" \
   "$DATA_DIR/metainfo" \
   "$DATA_DIR/mime/packages" \
+  "$DATA_DIR/thumbnailers" \
   "$DATA_DIR/doc/curvebook" \
   "$DATA_DIR/curvebook"
 
@@ -170,6 +173,48 @@ trap - EXIT
 
 install -m 644 "$SCRIPT_DIR/share/metainfo/$APP_ID.metainfo.xml" "$DATA_DIR/metainfo/$APP_ID.metainfo.xml"
 install -m 644 "$SCRIPT_DIR/share/mime/packages/$APP_ID.xml" "$DATA_DIR/mime/packages/$APP_ID.xml"
+
+THUMB_TMP="$DATA_DIR/thumbnailers/$APP_ID.thumbnailer.tmp.$$"
+trap 'rm -f "$THUMB_TMP"' EXIT
+EXEC_CLI="$BIN_DIR/curvebook-cli" awk '
+  function escape_tryexec(s,    i, c, out) {
+    out = ""
+    for (i = 1; i <= length(s); i++) {
+      c = substr(s, i, 1)
+      if (c == "\\") out = out "\\\\"
+      else if (c == "\t") out = out "\\t"
+      else out = out c
+    }
+    return out
+  }
+  function escape_exec(s,    i, c, out) {
+    if (s !~ /[ \t"'\''\\><~|&;$*?#()%`]/) {
+      return s
+    }
+    out = ""
+    for (i = 1; i <= length(s); i++) {
+      c = substr(s, i, 1)
+      if (c == "\\") out = out "\\\\\\\\"
+      else if (c == "\"") out = out "\\\\\""
+      else if (c == "`") out = out "\\\\`"
+      else if (c == "$") out = out "\\\\$"
+      else if (c == "%") out = out "%%"
+      else out = out c
+    }
+    return "\"" out "\""
+  }
+  BEGIN {
+    exec_cli = ENVIRON["EXEC_CLI"]
+    eb = escape_exec(exec_cli)
+    tb = escape_tryexec(exec_cli)
+  }
+  $0 == "Exec=curvebook-cli thumbnail --size %s %i %o" { print "Exec=" eb " thumbnail --size %s %i %o"; next }
+  $0 == "TryExec=curvebook-cli" { print "TryExec=" tb; next }
+  { print }
+' "$SCRIPT_DIR/share/thumbnailers/$APP_ID.thumbnailer" >"$THUMB_TMP"
+chmod 644 "$THUMB_TMP"
+mv -f "$THUMB_TMP" "$DATA_DIR/thumbnailers/$APP_ID.thumbnailer"
+trap - EXIT
 
 if [ -d "$SCRIPT_DIR/share/icons/hicolor" ]; then
   for size_dir in "$SCRIPT_DIR/share/icons/hicolor"/*; do

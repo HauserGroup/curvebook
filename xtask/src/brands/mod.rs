@@ -335,6 +335,7 @@ fn scan_common_surface_text_checked(path: &str, ext: &str, text: &str, allow_pac
         || lp.ends_with(".plist.in")
         || lp.ends_with(".mime.xml")
         || lp.ends_with(".desktop")
+        || lp.ends_with(".thumbnailer")
         || (ext == "xml" && path_contains_dir(&lp, "share/mime/packages"))
     {
         scan_packaging_descriptor(path, &lp, text, out);
@@ -383,7 +384,7 @@ fn scan_wxs(path: &str, text: &str, out: &mut Vec<BrandHit>) {
 
 fn scan_packaging_descriptor(path: &str, lp: &str, text: &str, out: &mut Vec<BrandHit>) {
     let (is_plist, is_desktop, mut in_key, mut in_arr) =
-        (lp.ends_with(".plist") || lp.ends_with(".plist.in"), lp.ends_with(".desktop"), false, false);
+        (lp.ends_with(".plist") || lp.ends_with(".plist.in"), lp.ends_with(".desktop") || lp.ends_with(".thumbnailer"), false, false);
     let mut scratch = TokenScratch::default();
     for (idx, line) in text.lines().enumerate() {
         let (t, ln) = (line.trim(), idx + 1);

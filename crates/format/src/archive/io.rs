@@ -27,7 +27,7 @@ use super::validation::{validate_post_parse_document, validate_project_document_
 use super::{
     ASSETS_DIR, ArchiveKind, ArchiveManifest, AssetManifestEntry, DOCUMENT_PATH, FORMAT_MAGIC, MANIFEST_PATH, MAX_ARCHIVE_ENTRY_BYTES,
     MAX_ARCHIVE_FILE_BYTES, MAX_ARCHIVE_UNCOMPRESSED_BYTES, MAX_MANIFEST_BYTES, SheetManifestEntry, native_archive_zip_limits,
-    parse_and_validate_manifest, push_metadata_entries, save_project_bytes, save_template_bytes, unique_sheet_csv_path,
+    parse_and_validate_manifest, push_metadata_entries, unique_sheet_csv_path,
 };
 
 #[derive(Clone, Copy)]
@@ -395,9 +395,21 @@ pub(super) fn open_archive_file_with_options_and_fingerprint(
 }
 
 pub(super) fn save_archive_file(path: &Path, doc: &ProjectDocument, kind: ArchiveKind) -> Result<(), FormatError> {
+    save_archive_file_with_preview(path, doc, kind, None)
+}
+
+pub(super) fn save_archive_file_with_preview(
+    path: &Path,
+    doc: &ProjectDocument,
+    kind: ArchiveKind,
+    preview_png: Option<&[u8]>,
+) -> Result<(), FormatError> {
     let bytes = match kind {
-        ArchiveKind::Project => save_project_bytes(doc)?,
-        ArchiveKind::Template => save_template_bytes(doc)?,
+        ArchiveKind::Project => save_archive_bytes_with_preview(doc, ArchiveKind::Project, preview_png)?,
+        ArchiveKind::Template => {
+            let templated = super::strip_project_data_for_template(doc)?;
+            save_archive_bytes_with_preview(&templated, ArchiveKind::Template, preview_png)?
+        }
     };
     ensure_existing_archive_not_newer(path)?;
     // User-facing document save opts into OS metadata preservation (Finder tags/ACLs on macOS,
@@ -985,16 +997,25 @@ impl ArchiveBuildOptions {
 }
 
 pub(super) fn save_archive_bytes(doc: &ProjectDocument, kind: ArchiveKind) -> Result<Vec<u8>, FormatError> {
-    save_archive_bytes_with_options(doc, kind, ArchiveBuildOptions::zip_archive())
+    save_archive_bytes_with_options(doc, kind, ArchiveBuildOptions::zip_archive(), None)
+}
+
+pub(super) fn save_archive_bytes_with_preview(doc: &ProjectDocument, kind: ArchiveKind, preview_png: Option<&[u8]>) -> Result<Vec<u8>, FormatError> {
+    save_archive_bytes_with_options(doc, kind, ArchiveBuildOptions::zip_archive(), preview_png)
 }
 
 pub(super) fn save_recovery_snapshot_bytes_inner(doc: &ProjectDocument) -> Result<Vec<u8>, FormatError> {
-    save_archive_bytes_with_options(doc, ArchiveKind::Project, ArchiveBuildOptions::recovery_snapshot())
+    save_archive_bytes_with_options(doc, ArchiveKind::Project, ArchiveBuildOptions::recovery_snapshot(), None)
 }
 
-fn save_archive_bytes_with_options(doc: &ProjectDocument, kind: ArchiveKind, opts: ArchiveBuildOptions) -> Result<Vec<u8>, FormatError> {
+fn save_archive_bytes_with_options(
+    doc: &ProjectDocument,
+    kind: ArchiveKind,
+    opts: ArchiveBuildOptions,
+    preview_png: Option<&[u8]>,
+) -> Result<Vec<u8>, FormatError> {
     let limits = native_archive_zip_limits();
-    let entries = build_archive_entries_with_options(doc, kind, opts)?;
+    let entries = build_archive_entries_with_options(doc, kind, opts, preview_png)?;
     let mut writer = BorrowedZipWriter::with_limits(limits).with_compression(opts.compression);
     for entry in entries {
         writer.add_entry(&entry.path, entry.bytes, entry.crc32)?;
@@ -1026,36 +1047,52 @@ fn validate_archive_entry_limits(entries: &[ArchiveEntry<'_>], limits: ZipLimits
 }
 
 pub(crate) fn build_archive_entries(doc: &ProjectDocument, kind: ArchiveKind) -> Result<Vec<ArchiveEntry<'_>>, FormatError> {
-    build_archive_entries_with_options(doc, kind, ArchiveBuildOptions::zip_archive())
+    build_archive_entries_with_options(doc, kind, ArchiveBuildOptions::zip_archive(), None)
 }
 
 pub(crate) fn build_unpacked_archive_entries(doc: &ProjectDocument, kind: ArchiveKind) -> Result<Vec<ArchiveEntry<'_>>, FormatError> {
-    build_archive_entries_with_options(doc, kind, ArchiveBuildOptions::unpacked())
+    build_archive_entries_with_options(doc, kind, ArchiveBuildOptions::unpacked(), None)
 }
 
-fn build_archive_entries_with_options(
-    doc: &ProjectDocument,
+fn build_archive_entries_with_options<'a>(
+    doc: &'a ProjectDocument,
     kind: ArchiveKind,
     opts: ArchiveBuildOptions,
-) -> Result<Vec<ArchiveEntry<'_>>, FormatError> {
+    preview_png: Option<&'a [u8]>,
+) -> Result<Vec<ArchiveEntry<'a>>, FormatError> {
     ensure_schema_version_supported(doc.schema_version)?;
     // Skip re-parsing immutable checkpoint `snapshot_json` payloads (`CB-1191`) and re-hashing
     // content-addressed image assets (`CB-1196`); cheap structural checkpoint checks still run.
     validate_project_document_with_flags(doc, false, false)?;
 
+    let preview_entry = match preview_png {
+        Some(png) => {
+            let _ = crate::thumbnail::validate_embedded_preview_png(png)?;
+            Some(ArchiveEntry {
+                path: String::from(crate::thumbnail::EMBEDDED_PREVIEW_PATH),
+                bytes: Cow::Borrowed(png),
+                crc32: Some(crc32fast::hash(png)),
+            })
+        }
+        None => None,
+    };
+
     let limits = native_archive_zip_limits();
     let csv_count = if opts.include_csv_mirror { doc.data_sheets.len() } else { 0 };
-    let entry_count = csv_count.saturating_add(doc.image_assets.len()).saturating_add(2);
+    let preview_count = usize::from(preview_entry.is_some());
+    let entry_count = csv_count.saturating_add(doc.image_assets.len()).saturating_add(preview_count).saturating_add(2);
     if entry_count > limits.max_entries {
         return Err(FormatError::ZipBomb { reason: format!("archive entry count {entry_count} exceeds limit {}", limits.max_entries) });
     }
 
-    let mut parts = collect_non_doc_entries(doc, kind, limits, 0, true, true, opts.include_csv_mirror)?;
+    let preview_bytes = preview_entry.as_ref().map_or(0_u64, |entry| entry.bytes.len() as u64);
+    let mut parts = collect_non_doc_entries(doc, kind, limits, preview_bytes, true, true, opts.include_csv_mirror)?;
 
     let pretty_budget = if opts.pretty_doc_json {
         let framing = zip_framing_overhead_bytes(
             [DOCUMENT_PATH, MANIFEST_PATH]
                 .into_iter()
+                .chain(preview_entry.iter().map(|entry| entry.path.as_str()))
                 .chain(parts.csv_entries.iter().map(|entry| entry.path.as_str()))
                 .chain(parts.asset_entries.iter().map(|entry| entry.path.as_str())),
         );
@@ -1073,6 +1110,9 @@ fn build_archive_entries_with_options(
     entries.push(ArchiveEntry { path: String::from(DOCUMENT_PATH), bytes: Cow::Owned(doc_json), crc32: Some(doc_crc) });
     entries.extend(parts.csv_entries);
     entries.extend(parts.asset_entries);
+    if let Some(preview) = preview_entry {
+        entries.push(preview);
+    }
     entries.push(ArchiveEntry { path: String::from(MANIFEST_PATH), bytes: Cow::Owned(manifest_json), crc32: None });
     validate_archive_entry_limits(&entries, limits)?;
     Ok(entries)

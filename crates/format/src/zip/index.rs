@@ -455,11 +455,29 @@ impl ZipFileIndex {
     /// directory under strict native path rules with upfront cumulative budget enforcement, and
     /// defer entry decompression to [`Self::read_entry`].
     pub(crate) fn open_path(path: &Path, limits: ZipLimits, max_file_bytes: usize) -> Result<Self, FormatError> {
+        Self::open_path_with_options(path, limits, max_file_bytes, ZipReadOptions::strict(), true)
+    }
+
+    /// Open `path` as a bounded regular file (enforcing `max_file_bytes`), index its central
+    /// directory under explicit [`ZipReadOptions`], and defer entry decompression to
+    /// [`Self::read_entry`] / [`Self::read_entry_bounded`].
+    pub(crate) fn open_path_with_options(
+        path: &Path,
+        limits: ZipLimits,
+        max_file_bytes: usize,
+        options: ZipReadOptions,
+        enforce_total_budget: bool,
+    ) -> Result<Self, FormatError> {
         let (file, file_len) = curvebook_platform::fs::open_regular_file_bounded(path, max_file_bytes)?;
         let mut buf = vec![0_u8; RECOMMENDED_BUFFER_SIZE];
         let archive = open_raw_file_archive_with_comment_fallback(file, file_len, &mut buf, Some(limits.max_entries))?;
-        let cd_entries = parse_file_central_directory(&archive, &mut buf, limits, ZipReadOptions::strict(), true)?;
+        let cd_entries = parse_file_central_directory(&archive, &mut buf, limits, options, enforce_total_budget)?;
         Ok(Self { core: ZipIndexCore::from_cd_entries(FileBackend { archive, file_len }, limits, cd_entries) })
+    }
+
+    /// Iterate over all indexed file entry paths in deterministic sorted order.
+    pub(crate) fn entry_names(&self) -> impl Iterator<Item = &str> {
+        self.core.entries.keys().map(String::as_str)
     }
 
     /// Inspect central-directory metadata for `path` without decompressing it.
