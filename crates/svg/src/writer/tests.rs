@@ -128,3 +128,154 @@ fn aud11_07_svg_output_byte_budget_enforced_incrementally() {
     let err = render_svg_with_limits(&scene, &SvgExportOptions::default(), &[], 1024).expect_err("must reject over-budget SVG");
     assert!(matches!(err, SvgError::ResourceLimit { .. }));
 }
+
+#[test]
+fn clip_registry_validate_rect_rejects_non_finite_and_negative_dims() {
+    use curvebook_chart::{ChartScene, Path2D, PointPt, RectPt, ScenePrimitive};
+    use curvebook_palette::Rgba8;
+
+    use super::{ClipRegistry, SvgError, SvgExportOptions, render_svg};
+
+    ClipRegistry::validate_rect(RectPt::new(0.0, 0.0, 0.0, 0.0)).expect("zero-extent finite clip rect is valid");
+
+    let bad_rects = [
+        RectPt { x: f64::NAN, y: 0.0, width: 10.0, height: 10.0 },
+        RectPt { x: 0.0, y: f64::INFINITY, width: 10.0, height: 10.0 },
+        RectPt { x: 0.0, y: 0.0, width: f64::NEG_INFINITY, height: 10.0 },
+        RectPt { x: 0.0, y: 0.0, width: 10.0, height: f64::NAN },
+        RectPt { x: 0.0, y: 0.0, width: -5.0, height: 10.0 },
+        RectPt { x: 0.0, y: 0.0, width: 10.0, height: -5.0 },
+    ];
+    let opts = SvgExportOptions::default();
+
+    for rect in bad_rects {
+        let mut clip_scene = ChartScene::new("svg-bad-clip", "Bad Clip", 100.0, 100.0, Some(Rgba8::WHITE));
+        clip_scene.primitives.push(ScenePrimitive::PushClip { rect });
+        let err = render_svg(&clip_scene, &opts).expect_err("PushClip with invalid rect must fail");
+        assert!(matches!(err, SvgError::InvalidScene { .. }), "expected InvalidScene for PushClip {rect:?}, got {err:?}");
+
+        // Invisible path (no active fill or stroke) still validates its clip rectangle.
+        let mut invisible_path_scene = ChartScene::new("svg-invis-clip", "Invis Clip", 100.0, 100.0, None);
+        invisible_path_scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::line(PointPt::new(0.0, 0.0), PointPt::new(10.0, 10.0)),
+            fill: None,
+            stroke: None,
+            clip: Some(rect),
+        });
+        let err = render_svg(&invisible_path_scene, &opts).expect_err("invisible path with invalid clip must fail");
+        assert!(matches!(err, SvgError::InvalidScene { .. }), "expected InvalidScene for invisible path clip {rect:?}, got {err:?}");
+    }
+}
+
+#[test]
+fn svg_output_budget_enforced_incrementally_before_later_primitives() {
+    use curvebook_chart::{ChartScene, Path2D, PointPt, ScenePrimitive, StrokePaint};
+    use curvebook_palette::Rgba8;
+    use curvebook_text::ExportTypography;
+
+    use super::{SvgError, SvgExportOptions, SvgRenderCtx, render_svg_with_limits};
+
+    // Primitive 0..6 exceed the 300-byte budget; the trailing primitive has a NaN coordinate
+    // that would return InvalidScene if incremental check_output_budget did not abort first.
+    let mut scene = ChartScene::new("svg-inc-budget", "Inc Budget", 200.0, 100.0, None);
+    for i in 0..8u32 {
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::line(PointPt::new(0.0, f64::from(i)), PointPt::new(100.0, f64::from(i))),
+            fill: None,
+            stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
+            clip: None,
+        });
+    }
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::line(PointPt::new(f64::NAN, 0.0), PointPt::new(10.0, 10.0)),
+        fill: None,
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
+        clip: None,
+    });
+
+    let err = render_svg_with_limits(&scene, &SvgExportOptions::default(), &[], 200).expect_err("must fail incrementally on budget");
+    assert!(matches!(err, SvgError::ResourceLimit { .. }), "expected ResourceLimit before trailing NaN path, got {err:?}");
+
+    let opts = SvgExportOptions::default();
+    let mut ctx = SvgRenderCtx::new(&opts, ExportTypography::global_default(), None, String::new(), 64, String::from("t"), 64);
+    ctx.body.push_str("0123456789");
+    ctx.defs_estimated_bytes = 50;
+    ctx.check_output_budget(4).expect("exact budget boundary must succeed");
+    assert!(matches!(ctx.check_output_budget(5), Err(SvgError::ResourceLimit { .. })));
+    assert!(matches!(ctx.check_output_budget(usize::MAX), Err(SvgError::ResourceLimit { .. })));
+}
+
+#[test]
+fn validator_rejects_invalid_length_and_finite_number_list_attributes() {
+    use super::SvgError;
+
+    let valid = [format!(
+        "<svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 100 100\" width=\"100pt\" height=\"50%\">\
+             <rect x=\"-5\" y=\"-2.5\" width=\"0\" height=\"10\" opacity=\"0.5\" stroke-dasharray=\"none\"/>\
+             <line x1=\"0\" y1=\"0\" x2=\"10\" y2=\"10\" stroke-width=\"1.5\" stroke-dasharray=\"4,2\" stroke-opacity=\"0.8\"/>\
+             <text x=\"0\" y=\"0\" dx=\"1,2 3\">ok</text>\
+             </svg>"
+    )];
+    for doc in valid {
+        validate_svg_structure(&doc).unwrap_or_else(|err| panic!("expected valid SVG `{doc}`, got {err}"));
+    }
+
+    let invalid = [
+        // validate_length_list: negative when non-negative required, non-finite, empty, non-numeric
+        format!("<svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\" width=\"-10pt\"/>"),
+        format!("<svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\" height=\"-1\"/>"),
+        format!("<svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\"><path d=\"M0 0\" stroke-width=\"-0.5\"/></svg>"),
+        format!("<svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\"><text x=\"NaN\" y=\"0\">a</text></svg>"),
+        format!("<svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\"><text x=\"0\" y=\"inf\">a</text></svg>"),
+        format!("<svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\" width=\"\"/>"),
+        format!("<svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\"><circle cx=\"5\" cy=\"5\" r=\"bogus\"/></svg>"),
+        // validate_finite_number_list: negative, non-finite, empty, non-numeric
+        format!("<svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\"><rect x=\"0\" y=\"0\" width=\"5\" height=\"5\" opacity=\"-0.1\"/></svg>"),
+        format!("<svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\"><rect x=\"0\" y=\"0\" width=\"5\" height=\"5\" fill-opacity=\"NaN\"/></svg>"),
+        format!("<svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\"><rect x=\"0\" y=\"0\" width=\"5\" height=\"5\" stroke-opacity=\"inf\"/></svg>"),
+        format!("<svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\"><rect x=\"0\" y=\"0\" width=\"5\" height=\"5\" opacity=\"\"/></svg>"),
+        format!("<svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\"><path d=\"M0 0\" stroke-dasharray=\"-2,4\"/></svg>"),
+        format!("<svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\"><path d=\"M0 0\" stroke-dasharray=\"NaN\"/></svg>"),
+        format!("<svg xmlns=\"{SVG_XMLNS}\" viewBox=\"0 0 10 10\"><path d=\"M0 0\" stroke-dasharray=\"\"/></svg>"),
+    ];
+    for bad in invalid {
+        let err = validate_svg_structure(&bad).expect_err(&format!("expected validation failure for: {bad}"));
+        assert!(matches!(err, SvgError::ValidationFailed { .. }), "expected ValidationFailed for `{bad}`, got {err:?}");
+    }
+}
+
+#[test]
+fn invisible_path_rejects_non_finite_coordinates() {
+    use curvebook_chart::{ChartScene, Path2D, PathCmd, PointPt, ScenePrimitive};
+
+    use super::{SvgError, SvgExportOptions, render_svg};
+
+    let opts = SvgExportOptions::default();
+
+    let mut finite_scene = ChartScene::new("svg-invis-ok", "Finite Invis", 100.0, 100.0, None);
+    finite_scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::line(PointPt::new(0.0, 0.0), PointPt::new(10.0, 10.0)),
+        fill: None,
+        stroke: None,
+        clip: None,
+    });
+    render_svg(&finite_scene, &opts).expect("finite invisible path must succeed");
+
+    let bad_cmds = [
+        PathCmd::MoveTo(PointPt::new(f64::NAN, 0.0)),
+        PathCmd::LineTo(PointPt::new(0.0, f64::INFINITY)),
+        PathCmd::QuadTo { control: PointPt::new(f64::NEG_INFINITY, 1.0), to: PointPt::new(2.0, 2.0) },
+        PathCmd::QuadTo { control: PointPt::new(1.0, 1.0), to: PointPt::new(2.0, f64::NAN) },
+        PathCmd::CubicTo { c1: PointPt::new(f64::NAN, 0.0), c2: PointPt::new(1.0, 1.0), to: PointPt::new(2.0, 2.0) },
+        PathCmd::CubicTo { c1: PointPt::new(0.0, 0.0), c2: PointPt::new(1.0, f64::INFINITY), to: PointPt::new(2.0, 2.0) },
+        PathCmd::CubicTo { c1: PointPt::new(0.0, 0.0), c2: PointPt::new(1.0, 1.0), to: PointPt::new(f64::NEG_INFINITY, 2.0) },
+    ];
+    for cmd in bad_cmds {
+        let mut path = Path2D::new();
+        path.commands.push(cmd);
+        let mut scene = ChartScene::new("svg-invis-nan", "NaN Invis", 100.0, 100.0, None);
+        scene.primitives.push(ScenePrimitive::Path { path, fill: None, stroke: None, clip: None });
+        let err = render_svg(&scene, &opts).expect_err("non-finite invisible path must fail");
+        assert!(matches!(err, SvgError::InvalidScene { .. }), "expected InvalidScene for {cmd:?}, got {err:?}");
+    }
+}
