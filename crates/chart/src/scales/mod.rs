@@ -55,6 +55,135 @@ pub const DEFAULT_GRID_COLOR: Rgba8 = Rgba8::rgba(210, 210, 210, 180);
 
 const MIN_FINITE_AXIS_SPAN: f64 = f64::MIN_POSITIVE * 4.0;
 
+/// Truncate plain `text` with a trailing ellipsis so its measured width fits within `max_w`.
+pub(crate) fn truncate_plain_to_width_pt(text: &str, max_w: f64, font_size: f64, typography: &curvebook_text::ExportTypography) -> String {
+    let measure =
+        |s: &str| curvebook_text::measure_text_pt_with_typography(&curvebook_text::RichText::plain(s), font_size, typography, None).width_pt;
+    if !max_w.is_finite() || max_w <= 0.0 || measure(text) <= max_w {
+        return text.to_owned();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        let mut cand: String = chars.iter().take(mid).collect();
+        cand.push('\u{2026}');
+        if measure(&cand) <= max_w {
+            lo = mid;
+        } else {
+            hi = mid.saturating_sub(1);
+        }
+    }
+    if lo == 0 {
+        return String::from("\u{2026}");
+    }
+    let mut out: String = chars.iter().take(lo).collect();
+    out.push('\u{2026}');
+    out
+}
+
+/// Word-wrap plain `text` into at most `max_lines` lines, each bounded to `max_w` points.
+/// Single overlong words and overflow past `max_lines` are ellipsized to stay inside `max_w`.
+pub(crate) fn wrap_plain_lines_bounded(
+    text: &str,
+    max_w: f64,
+    max_lines: usize,
+    font_size: f64,
+    typography: &curvebook_text::ExportTypography,
+) -> Vec<String> {
+    let measure =
+        |s: &str| curvebook_text::measure_text_pt_with_typography(&curvebook_text::RichText::plain(s), font_size, typography, None).width_pt;
+    if !max_w.is_finite() || max_w <= 0.0 || measure(text) <= max_w {
+        return vec![text.to_owned()];
+    }
+    let cap = max_lines.max(1);
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.is_empty() {
+        return vec![String::new()];
+    }
+    if words.len() == 1 || cap == 1 {
+        return vec![truncate_plain_to_width_pt(text, max_w, font_size, typography)];
+    }
+    let mut lines: Vec<String> = Vec::with_capacity(cap);
+    let mut cur = String::new();
+    for (idx, &w) in words.iter().enumerate() {
+        let on_last = lines.len() + 1 >= cap;
+        if cur.is_empty() {
+            if measure(w) <= max_w {
+                cur.push_str(w);
+            } else if on_last {
+                lines.push(truncate_plain_to_width_pt(w, max_w, font_size, typography));
+                return lines;
+            } else {
+                lines.push(truncate_plain_to_width_pt(w, max_w, font_size, typography));
+            }
+            continue;
+        }
+        let cand = format!("{cur} {w}");
+        if measure(&cand) <= max_w {
+            cur = cand;
+        } else if on_last {
+            let mut tail = cand;
+            for &rem in words.get(idx + 1..).unwrap_or_default() {
+                tail.push(' ');
+                tail.push_str(rem);
+            }
+            lines.push(truncate_plain_to_width_pt(&tail, max_w, font_size, typography));
+            return lines;
+        } else {
+            lines.push(cur);
+            if measure(w) <= max_w {
+                cur = String::from(w);
+            } else {
+                cur = truncate_plain_to_width_pt(w, max_w, font_size, typography);
+            }
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(if measure(&cur) <= max_w { cur } else { truncate_plain_to_width_pt(&cur, max_w, font_size, typography) });
+    }
+    lines
+}
+
+/// Compute a canvas-clamped `(anchor_pt, anchor)` for an additional X-axis tick label.
+pub(crate) fn clamp_additional_x_tick_pos(
+    coord_pt: f64,
+    spine_y: f64,
+    rot: f64,
+    tick_len: f64,
+    font_pt: f64,
+    canvas_size: (f64, f64),
+) -> (crate::scene::PointPt, crate::scene::TextAnchor) {
+    let rotated = rot.abs() > crate::cartesian::ROTATED_X_TICK_ANGLE_THRESHOLD_DEG;
+    let anchor = if rotated { crate::scene::TextAnchor::End } else { crate::scene::TextAnchor::Middle };
+    let y_off = if rotated { (tick_len + 6.0).max(10.0) } else { (tick_len + 9.0).max(13.0) };
+    let (cw, ch) = canvas_size;
+    let max_x = (cw - 2.0).max(2.0);
+    let max_y = (ch - 2.0).max(font_pt + 1.0);
+    let x = coord_pt.max(2.0).min(max_x);
+    let y = (spine_y + y_off).max(font_pt + 1.0).min(max_y);
+    (crate::scene::PointPt::new(x, y), anchor)
+}
+
+/// Compute a canvas-clamped `anchor_pt` for an additional Y/Y2-axis tick label.
+pub(crate) fn clamp_additional_y_tick_pos(
+    spine_x: f64,
+    coord_pt: f64,
+    is_left: bool,
+    label_offset_pt: f64,
+    font_pt: f64,
+    canvas_size: (f64, f64),
+) -> crate::scene::PointPt {
+    let dir = if is_left { -1.0 } else { 1.0 };
+    let (cw, ch) = canvas_size;
+    let max_x = (cw - 2.0).max(2.0);
+    let max_y = (ch - 2.0).max(font_pt + 1.0);
+    let x = (spine_x + dir * label_offset_pt).max(2.0).min(max_x);
+    let y = (coord_pt + font_pt * 0.35).max(font_pt + 1.0).min(max_y);
+    crate::scene::PointPt::new(x, y)
+}
+
 #[cfg(test)]
 mod tests {
     use curvebook_doc::{AxisSegment, AxisSpec, TickLabelFormat};
@@ -280,6 +409,84 @@ mod tests {
             assert_eq!(seg.map_clamped(f64::INFINITY), (20.0, true), "desc scale={scale:?} +inf");
             assert_eq!(seg.map_clamped(f64::NEG_INFINITY), (220.0, true), "desc scale={scale:?} -inf");
             assert_eq!(seg.map_clamped(f64::NAN), (220.0, true), "desc scale={scale:?} NaN");
+        }
+    }
+
+    #[test]
+    fn wrap_plain_lines_bounds_single_words_and_overflow_lines() {
+        let typo = curvebook_text::ExportTypography::bundled_only();
+        let max_w = 48.0;
+        let single = super::wrap_plain_lines_bounded("SuperLongUnbreakableCompoundName123456", max_w, 3, 8.0, typo);
+        assert_eq!(single.len(), 1);
+        let single_w = curvebook_text::measure_text_pt_with_typography(&curvebook_text::RichText::plain(&single[0]), 8.0, typo, None).width_pt;
+        assert!(single_w <= max_w + 0.5, "single overlong word must be ellipsized within {max_w} pt, got {single_w}");
+
+        let many = super::wrap_plain_lines_bounded(
+            "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi",
+            max_w,
+            3,
+            8.0,
+            typo,
+        );
+        assert!(many.len() <= 3, "line count capped at 3, got {}", many.len());
+        for line in &many {
+            let w = curvebook_text::measure_text_pt_with_typography(&curvebook_text::RichText::plain(line), 8.0, typo, None).width_pt;
+            assert!(w <= max_w + 0.5, "wrapped line '{line}' ({w} pt) exceeded {max_w} pt");
+        }
+    }
+
+    #[test]
+    fn bubble_guide_and_repelled_labels_respect_tight_bounds() {
+        let scale = super::BubbleSizeScale::from_values([Some(1.0), Some(100.0), Some(-50.0), Some(0.0), None], 3.0, 12.0);
+        let mut sc = crate::scene::ChartScene::new("b", "Bubble", 140.0, 90.0, Some(super::Rgba8::WHITE));
+        let rect = crate::scene::RectPt::new(80.0, 20.0, 58.0, 45.0);
+        super::draw_bubble_size_guide(&mut sc, &scale, "Very Long Bubble Size Title", rect, &crate::figure_style::UNIFIED_V1_STYLE);
+        assert!(sc.primitives.iter().any(|p| matches!(p, crate::scene::ScenePrimitive::PushClip { .. })));
+        for p in &sc.primitives {
+            if let crate::scene::ScenePrimitive::Text(t) = p {
+                assert!(t.anchor_pt.y <= rect.bottom() + 1.0 && t.anchor_pt.x <= sc.width_pt, "bubble guide text escaped rect: {:?}", t.anchor_pt);
+            }
+        }
+
+        let narrow_plot = crate::scene::RectPt::new(10.0, 10.0, 8.0, 8.0);
+        let inputs = vec![super::label_layout::RepelLabelInput {
+            anchor_pt: crate::scene::PointPt::new(14.0, 14.0),
+            width_pt: 40.0,
+            height_pt: 12.0,
+            priority: 1.0,
+        }];
+        let placed = super::label_layout::place_repelled_labels(narrow_plot, &inputs, &[], super::label_layout::LabelRepelConfig::default());
+        assert_eq!(placed.len(), 1);
+        let pt = placed[0].text_anchor_pt;
+        assert!(pt.x >= narrow_plot.x && pt.x <= narrow_plot.right() && pt.y >= narrow_plot.y && pt.y <= narrow_plot.bottom());
+    }
+
+    #[test]
+    fn fit_summary_scales_on_zero_width_and_clamps_all_placements_to_canvas() {
+        let mut sc = crate::scene::ChartScene::new("fs", "Fit", 180.0, 110.0, Some(super::Rgba8::WHITE));
+        sc.plot_rect_pt = crate::scene::RectPt::new(40.0, 20.0, 130.0, 70.0);
+        let entries = vec![crate::fit_summary::FitSummaryEntry {
+            series_label: String::from("Series Alpha\nLine Two"),
+            equation_label: String::from("4PL"),
+            color: super::Rgba8::BLACK,
+            metrics: vec![crate::fit_summary::FitSummaryMetric { label: String::from("IC50"), formatted_value: String::from("12.34 nM") }],
+            converged: true,
+            ambiguous: false,
+            imported_label: None,
+        }];
+        for placement in [
+            crate::fit_summary::FitSummaryPlacement::AdjacentRight,
+            crate::fit_summary::FitSummaryPlacement::AutoInset,
+            crate::fit_summary::FitSummaryPlacement::AdjacentPreferred,
+            crate::fit_summary::FitSummaryPlacement::Explicit(crate::scene::PointPt::new(500.0, 500.0)),
+        ] {
+            let spec = crate::fit_summary::FitSummarySpec { enabled: true, placement, ..Default::default() };
+            let eval = crate::fit_summary::evaluate_fit_summary_placement(&sc, &entries, &[], None, 20.0, &spec).expect("fit summary evaluation");
+            let b = eval.chosen.bounds_pt;
+            assert!(
+                b.x >= 0.0 && b.y >= 0.0 && b.right() <= sc.width_pt + 1e-6 && b.bottom() <= sc.height_pt + 1e-6,
+                "placement {placement:?} escaped canvas: {b:?}"
+            );
         }
     }
 }

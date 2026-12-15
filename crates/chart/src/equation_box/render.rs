@@ -225,6 +225,21 @@ fn emit_box_background(scene: &mut ChartScene, box_rect: RectPt) {
     });
 }
 
+const MIN_EQ_FONT_SIZE_PT: f64 = 6.0;
+
+fn clamp_eq_box_to_canvas(bounds: RectPt, natural_w: f64, natural_h: f64, canvas_w: f64, canvas_h: f64) -> RectPt {
+    let pad = 2.0_f64;
+    let max_cw = (canvas_w - 2.0 * pad).max(0.0);
+    let max_ch = (canvas_h - 2.0 * pad).max(0.0);
+    let raw_w = if bounds.width > 0.0 { bounds.width } else { natural_w };
+    let raw_h = if bounds.height > 0.0 { bounds.height } else { natural_h };
+    let box_w = raw_w.min(max_cw).max(0.0);
+    let box_h = raw_h.min(max_ch).max(0.0);
+    let bx = bounds.x.clamp_or_lo(pad, (canvas_w - pad - box_w).max(pad));
+    let by = bounds.y.clamp_or_lo(pad, (canvas_h - pad - box_h).max(pad));
+    RectPt::new(bx, by, box_w, box_h)
+}
+
 fn render_placeholder_box(
     scene: &mut ChartScene,
     bounds: RectPt,
@@ -233,31 +248,43 @@ fn render_placeholder_box(
     bordered: bool,
     typography: &ExportTypography,
 ) -> RectPt {
-    let (pad_x, pad_y) = sanitize_padding(font_size);
     let rich = parse_markup(label);
-    let m = measure_text_pt_with_typography(&rich, font_size, typography, None);
-    let box_w = if bounds.width > 0.0 { bounds.width } else { m.width_pt + 2.0 * pad_x };
-    let box_h = if bounds.height > 0.0 { bounds.height } else { (m.ascent_pt + m.descent_pt).max(font_size) + 2.0 * pad_y };
-    let box_rect = RectPt::new(bounds.x, bounds.y, box_w, box_h);
+    let (mut pad_x, mut pad_y) = sanitize_padding(font_size);
+    let mut m = measure_text_pt_with_typography(&rich, font_size, typography, None);
+    let nat_w = m.width_pt + 2.0 * pad_x;
+    let nat_h = (m.ascent_pt + m.descent_pt).max(font_size) + 2.0 * pad_y;
+    let box_rect = clamp_eq_box_to_canvas(bounds, nat_w, nat_h, scene.width_pt, scene.height_pt);
+
+    let mut eff_font = font_size;
+    let inner_w = (box_rect.width - 2.0 * pad_x).max(1.0);
+    let inner_h = (box_rect.height - 2.0 * pad_y).max(1.0);
+    let text_h = (m.ascent_pt + m.descent_pt).max(eff_font);
+    if m.width_pt > inner_w + 0.5 || text_h > inner_h + 0.5 {
+        let sx = if m.width_pt > 0.0 { inner_w / m.width_pt } else { 1.0 };
+        let sy = if text_h > 0.0 { inner_h / text_h } else { 1.0 };
+        let scale = sx.min(sy).clamp_or_lo(MIN_EQ_FONT_SIZE_PT / eff_font.max(MIN_EQ_FONT_SIZE_PT), 1.0);
+        eff_font = (eff_font * scale).max(MIN_EQ_FONT_SIZE_PT);
+        (pad_x, pad_y) = sanitize_padding(eff_font);
+        m = measure_text_pt_with_typography(&rich, eff_font, typography, None);
+    }
 
     if bordered {
         emit_box_background(scene, box_rect);
     }
 
-    let overflow =
-        (bounds.width > 0.0 && m.width_pt + 2.0 * pad_x > box_w + 0.5) || (bounds.height > 0.0 && m.line_height_pt + 2.0 * pad_y > box_h + 0.5);
+    let overflow = m.width_pt + 2.0 * pad_x > box_rect.width + 0.5 || m.line_height_pt + 2.0 * pad_y > box_rect.height + 0.5;
     if overflow {
         scene.primitives.push(ScenePrimitive::PushClip { rect: box_rect });
     }
 
-    let content_h = (m.ascent_pt + m.descent_pt).max(font_size * 0.8);
+    let content_h = (m.ascent_pt + m.descent_pt).max(eff_font * 0.8);
     let top_y = box_rect.y + ((box_rect.height - content_h) * 0.5).max(pad_y);
     let baseline_y = top_y + m.ascent_pt;
     scene.primitives.push(ScenePrimitive::Text(PositionedText {
         rich,
         anchor_pt: PointPt::new(box_rect.x + pad_x, baseline_y),
         anchor: TextAnchor::Start,
-        font_size_pt: font_size,
+        font_size_pt: eff_font,
         rotation_deg: 0.0,
         color: Rgba8::rgb(120, 120, 120),
     }));
@@ -266,6 +293,22 @@ fn render_placeholder_box(
         scene.primitives.push(ScenePrimitive::PopClip);
     }
     box_rect
+}
+
+fn layout_tex_at_font(
+    nodes: &[MathNode],
+    font_size: f64,
+    wrap_width_pt: Option<f64>,
+    typography: &ExportTypography,
+) -> (Vec<LayoutBox>, f64, f64, f64, f64, f64) {
+    let ctx = LayoutCtx { style: MathStyle::Display, base_font: font_size, color: Rgba8::BLACK, depth: 0, typography };
+    let (pad_x, pad_y) = sanitize_padding(font_size);
+    let lines = if let Some(max_w) = wrap_width_pt { wrap_math_nodes(nodes, ctx, (max_w - 2.0 * pad_x).max(1.0)) } else { vec![nodes.to_vec()] };
+    let measured_lines: Vec<LayoutBox> = lines.iter().map(|line| layout_nodes(line, ctx)).collect();
+    let line_gap = (font_size * 0.35).clamp_or_lo(2.0, 6.0);
+    let max_row_w = measured_lines.iter().map(|r| r.width).fold(0.0_f64, f64::max);
+    let total_h: f64 = measured_lines.iter().map(|r| r.height + r.depth).sum::<f64>() + (measured_lines.len().saturating_sub(1) as f64) * line_gap;
+    (measured_lines, pad_x, pad_y, line_gap, max_row_w, total_h)
 }
 
 fn render_tex_box(
@@ -281,29 +324,43 @@ fn render_tex_box(
         return None;
     }
 
-    let root_ctx = LayoutCtx { style: MathStyle::Display, base_font: font_size, color: Rgba8::BLACK, depth: 0, typography };
-    let (pad_x, pad_y) = sanitize_padding(font_size);
-    let lines = if bounds.width > 0.0 {
-        let max_inner_w = (bounds.width - 2.0 * pad_x).max(1.0);
-        wrap_math_nodes(&nodes, root_ctx, max_inner_w)
-    } else {
-        vec![nodes]
-    };
+    let max_canvas_w = (scene.width_pt - 4.0).max(1.0);
+    let initial_wrap_w = if bounds.width > 0.0 { Some(bounds.width.min(max_canvas_w)) } else { None };
+    let mut eff_font = font_size;
+    let (mut measured_lines, mut pad_x, mut pad_y, mut line_gap, mut max_row_w, mut total_h) =
+        layout_tex_at_font(&nodes, eff_font, initial_wrap_w, typography);
 
-    let measured_lines: Vec<LayoutBox> = lines.iter().map(|line| layout_nodes(line, root_ctx)).collect();
-    let line_gap = (font_size * 0.35).clamp_or_lo(2.0, 6.0);
-    let max_row_w = measured_lines.iter().map(|r| r.width).fold(0.0_f64, f64::max);
-    let total_h: f64 = measured_lines.iter().map(|r| r.height + r.depth).sum::<f64>() + (measured_lines.len().saturating_sub(1) as f64) * line_gap;
+    // If auto-sized exceeds canvas width, re-wrap to canvas width before clamping.
+    if bounds.width <= 0.0 && max_row_w + 2.0 * pad_x > max_canvas_w + 0.5 {
+        (measured_lines, pad_x, pad_y, line_gap, max_row_w, total_h) = layout_tex_at_font(&nodes, eff_font, Some(max_canvas_w), typography);
+    }
 
-    let box_w = if bounds.width > 0.0 { bounds.width } else { max_row_w + 2.0 * pad_x };
-    let box_h = if bounds.height > 0.0 { bounds.height } else { total_h + 2.0 * pad_y };
-    let box_rect = RectPt::new(bounds.x, bounds.y, box_w, box_h);
+    let box_rect = clamp_eq_box_to_canvas(bounds, max_row_w + 2.0 * pad_x, total_h + 2.0 * pad_y, scene.width_pt, scene.height_pt);
+
+    // Scale down font_size to fit overflowing fixed or canvas-clamped boxes before falling back to clipping.
+    for _ in 0..3 {
+        let over_w = max_row_w + 2.0 * pad_x > box_rect.width + 0.5;
+        let over_h = total_h + 2.0 * pad_y > box_rect.height + 0.5;
+        if (!over_w && !over_h) || eff_font <= MIN_EQ_FONT_SIZE_PT + 1e-6 {
+            break;
+        }
+        let inner_w = (box_rect.width - 2.0 * pad_x).max(1.0);
+        let inner_h = (box_rect.height - 2.0 * pad_y).max(1.0);
+        let sx = if over_w && max_row_w > 0.0 { inner_w / max_row_w } else { 1.0 };
+        let sy = if over_h && total_h > 0.0 { inner_h / total_h } else { 1.0 };
+        let next_font = (eff_font * sx.min(sy) * 0.96).max(MIN_EQ_FONT_SIZE_PT);
+        if (eff_font - next_font).abs() < 0.05 {
+            break;
+        }
+        eff_font = next_font;
+        (measured_lines, pad_x, pad_y, line_gap, max_row_w, total_h) = layout_tex_at_font(&nodes, eff_font, Some(box_rect.width), typography);
+    }
 
     if bordered {
         emit_box_background(scene, box_rect);
     }
 
-    let overflow = (bounds.width > 0.0 && max_row_w + 2.0 * pad_x > box_w + 0.5) || (bounds.height > 0.0 && total_h + 2.0 * pad_y > box_h + 0.5);
+    let overflow = max_row_w + 2.0 * pad_x > box_rect.width + 0.5 || total_h + 2.0 * pad_y > box_rect.height + 0.5;
     if overflow {
         scene.primitives.push(ScenePrimitive::PushClip { rect: box_rect });
     }

@@ -22,10 +22,13 @@ pub(crate) struct PlotMarginConfig {
     pub extra_left_pt: f64,
     pub min_left_pt: f64,
     pub extra_right_pt: f64,
+    pub min_right_pt: f64,
     pub has_legend: bool,
     pub legend_box_width_pt: Option<f64>,
     pub has_colorbar: bool,
     pub suppress_y_axis_labels: bool,
+    pub x_ticks_measured: bool,
+    pub style_override: Option<crate::ResolvedFigureStyle>,
 }
 
 impl Default for PlotMarginConfig {
@@ -36,12 +39,203 @@ impl Default for PlotMarginConfig {
             extra_left_pt: 0.0,
             min_left_pt: 0.0,
             extra_right_pt: 0.0,
+            min_right_pt: 0.0,
             has_legend: false,
             legend_box_width_pt: None,
             has_colorbar: false,
             suppress_y_axis_labels: false,
+            x_ticks_measured: false,
+            style_override: None,
         }
     }
+}
+
+/// Resolve a [`crate::ResolvedFigureStyle`] from `doc` when available, or from `spec.figure_style`.
+pub(crate) fn resolve_style_for_spec(spec: &GraphSpec, doc: Option<&ProjectDocument>) -> crate::ResolvedFigureStyle {
+    if let Some(d) = doc {
+        return crate::resolve_figure_style(d, spec);
+    }
+    let mut style = match spec.figure_style.profile {
+        curvebook_doc::FigureStyleProfile::UnifiedV1 => crate::figure_style::UNIFIED_V1_STYLE,
+        curvebook_doc::FigureStyleProfile::LegacyV1 => crate::figure_style::legacy_figure_style_for_family(spec.kind),
+    };
+    style.apply_overrides(&spec.figure_style);
+    style
+}
+
+/// Count non-empty display lines in a title/label string (at least 1 when non-blank).
+pub(crate) fn title_line_count(raw: &str) -> usize {
+    if raw.trim().is_empty() {
+        return 0;
+    }
+    let rich = if raw.contains('<') { parse_markup(raw) } else { RichText::plain(raw) };
+    split_rich_text_lines(&rich).len().max(1)
+}
+
+/// Measure `(left_ext, right_ext, bottom_ext)` in points relative to `(x_pt, spine_y)` for an X tick label.
+pub(crate) fn x_tick_extents_pt(
+    rich: &RichText,
+    font_size_pt: f64,
+    rotation_deg: f64,
+    anchor: crate::scene::TextAnchor,
+    label_y_offset_pt: f64,
+    typography: &ExportTypography,
+) -> (f64, f64, f64) {
+    let lines = split_rich_text_lines(rich);
+    let line_step = font_size_pt * 1.20;
+    let rad = if rotation_deg.is_finite() { rotation_deg.to_radians() } else { 0.0 };
+    let (sin_a, cos_a) = rad.sin_cos();
+    let mut min_x = 0.0_f64;
+    let mut max_x = 0.0_f64;
+    let mut max_y = 0.0_f64;
+    for (line_idx, line) in lines.iter().enumerate() {
+        if line.plain_text().trim().is_empty() {
+            continue;
+        }
+        let m = measure_text_pt_with_typography(line, font_size_pt, typography, None);
+        let baseline_y = (line_idx as f64) * line_step;
+        let (lx0, lx1) = match anchor {
+            crate::scene::TextAnchor::Start => (0.0, m.width_pt),
+            crate::scene::TextAnchor::Middle => (-0.5 * m.width_pt, 0.5 * m.width_pt),
+            crate::scene::TextAnchor::End => (-m.width_pt, 0.0),
+        };
+        for lx in [lx0, lx1] {
+            for ly in [baseline_y - m.ascent_pt, baseline_y + m.descent_pt] {
+                let wx = lx * cos_a - ly * sin_a;
+                let wy = label_y_offset_pt + lx * sin_a + ly * cos_a;
+                min_x = min_x.min(wx);
+                max_x = max_x.max(wx);
+                max_y = max_y.max(wy);
+            }
+        }
+    }
+    ((-min_x).max(0.0), max_x.max(0.0), max_y.max(0.0))
+}
+
+/// Estimate extra bottom margin for rotated X ticks when individual tick labels are not provided.
+pub(crate) fn fallback_rotated_x_tick_extra_pt(tick_angle_deg: f64, tick_font_pt: f64) -> f64 {
+    if !tick_angle_deg.is_finite() || tick_angle_deg.abs() <= ROTATED_X_TICK_ANGLE_THRESHOLD_DEG {
+        return 0.0;
+    }
+    let rad = tick_angle_deg.abs().min(90.0).to_radians();
+    let est_label_w = tick_font_pt * 4.5;
+    (est_label_w * rad.sin() + 0.35 * tick_font_pt * rad.cos() - 3.0).max(16.0)
+}
+
+/// Clamp `plot_rect_pt` inside `[0, canvas_w] x [0, canvas_h]` while scaling margins proportionally
+/// on very small canvases so reserved margins are never crushed off-canvas.
+pub(crate) fn clamp_plot_rect(canvas_w: f64, canvas_h: f64, mut left: f64, mut top: f64, mut right: f64, mut bottom: f64) -> RectPt {
+    let cw = if canvas_w.is_finite() { canvas_w.max(0.0) } else { 0.0 };
+    let ch = if canvas_h.is_finite() { canvas_h.max(0.0) } else { 0.0 };
+    left = if left.is_finite() { left.max(0.0) } else { 0.0 };
+    right = if right.is_finite() { right.max(0.0) } else { 0.0 };
+    top = if top.is_finite() { top.max(0.0) } else { 0.0 };
+    bottom = if bottom.is_finite() { bottom.max(0.0) } else { 0.0 };
+    let min_plot_w = 24.0_f64.min(cw);
+    let min_plot_h = 24.0_f64.min(ch);
+    let max_lr = (cw - min_plot_w).max(0.0);
+    if left + right > max_lr && (left + right) > 0.0 {
+        let scale = max_lr / (left + right);
+        left *= scale;
+        right *= scale;
+    }
+    let max_tb = (ch - min_plot_h).max(0.0);
+    if top + bottom > max_tb && (top + bottom) > 0.0 {
+        let scale = max_tb / (top + bottom);
+        top *= scale;
+        bottom *= scale;
+    }
+    RectPt::new(left, top, (cw - left - right).max(0.0), (ch - top - bottom).max(0.0))
+}
+
+/// Measure `(extra_left_pt, extra_right_pt, extra_bottom_pt)` needed for a slice of mapped X ticks
+/// `(x_offset_from_plot_left_pt, label)` inside an estimated plot width.
+pub(crate) fn measure_mapped_x_tick_margins_pt(
+    mapped_ticks: &[(f64, &str)],
+    plot_width_est_pt: f64,
+    eff_angle_deg: f64,
+    tick_font_pt: f64,
+    typography: &ExportTypography,
+) -> (f64, f64, f64) {
+    if mapped_ticks.is_empty() {
+        return (0.0, 0.0, 0.0);
+    }
+    let rotated = eff_angle_deg.abs() > ROTATED_X_TICK_ANGLE_THRESHOLD_DEG;
+    let anchor = if rotated { crate::scene::TextAnchor::End } else { crate::scene::TextAnchor::Middle };
+    let label_y_off = if rotated { 10.0 } else { 13.0 };
+    let base_horiz_drop = 13.0 + 0.35 * tick_font_pt;
+    let pw = plot_width_est_pt.max(24.0);
+    let mut extra_left = 0.0_f64;
+    let mut extra_right = 0.0_f64;
+    let mut max_bottom = 0.0_f64;
+    for &(x_off, lbl) in mapped_ticks {
+        let rich = if lbl.contains('<') { parse_markup(lbl) } else { RichText::plain(lbl) };
+        let (left_ext, right_ext, bottom_ext) = x_tick_extents_pt(&rich, tick_font_pt, eff_angle_deg, anchor, label_y_off, typography);
+        extra_left = extra_left.max((left_ext - x_off).max(0.0));
+        extra_right = extra_right.max((right_ext - (pw - x_off)).max(0.0));
+        max_bottom = max_bottom.max(bottom_ext);
+    }
+    let extra_bottom = (max_bottom - base_horiz_drop).max(0.0);
+    (extra_left, extra_right, extra_bottom)
+}
+
+/// Map categorical `(value, label)` tick positions into `[0, plot_width_est_pt]` for margin estimation.
+pub(crate) fn map_categorical_x_preview(plot_width_est_pt: f64, tick_positions: &[(f64, String)]) -> Vec<(f64, &str)> {
+    let min_x = tick_positions.iter().map(|(x, _)| *x).fold(f64::INFINITY, f64::min);
+    let max_x = tick_positions.iter().map(|(x, _)| *x).fold(f64::NEG_INFINITY, f64::max);
+    let span = (max_x - min_x + 1.0).max(1.0);
+    let pw = plot_width_est_pt.max(24.0);
+    tick_positions.iter().map(|(x, lbl)| (((x - (min_x - 0.5)) / span) * pw, lbl.as_str())).collect()
+}
+
+/// Compute a canvas/plot-safe `(anchor_pt, anchor)` for an axis threshold label, flipping vertical
+/// X-axis threshold labels to the left of the line when they would overflow `plot_rect.right()`.
+pub(crate) fn place_threshold_label(
+    plot_rect: RectPt,
+    pos: f64,
+    is_x: bool,
+    rich: &RichText,
+    font_size_pt: f64,
+    typography: &ExportTypography,
+) -> (crate::scene::PointPt, crate::scene::TextAnchor) {
+    let m = measure_text_pt_with_typography(rich, font_size_pt, typography, None);
+    let r = plot_rect;
+    if is_x {
+        let min_y = r.y + m.ascent_pt.max(font_size_pt * 0.8) + 1.0;
+        let max_y = (r.bottom() - m.descent_pt - 1.0).max(min_y);
+        let y = (r.y + 10.0).max(min_y).min(max_y);
+        if pos + 3.0 + m.width_pt <= r.right() - 2.0 {
+            (crate::scene::PointPt::new(pos + 3.0, y), crate::scene::TextAnchor::Start)
+        } else if pos - 3.0 - m.width_pt >= r.x + 2.0 {
+            (crate::scene::PointPt::new(pos - 3.0, y), crate::scene::TextAnchor::End)
+        } else {
+            let max_x = (r.right() - 2.0 - m.width_pt).max(r.x + 2.0);
+            let x = (pos + 3.0).min(max_x).max(r.x + 2.0);
+            (crate::scene::PointPt::new(x, y), crate::scene::TextAnchor::Start)
+        }
+    } else {
+        let min_y = r.y + m.ascent_pt.max(font_size_pt * 0.8) + 1.0;
+        let max_y = (r.bottom() - m.descent_pt - 1.0).max(min_y);
+        let y_above = pos - 3.0;
+        let y = if y_above >= min_y { y_above.min(max_y) } else { (pos + 3.0 + m.ascent_pt).max(min_y).min(max_y) };
+        let x = (r.right() - 4.0).max(r.x + m.width_pt + 2.0).min(r.right() - 2.0);
+        (crate::scene::PointPt::new(x, y), crate::scene::TextAnchor::End)
+    }
+}
+
+/// Clamp a rotated Y2 axis title's X anchor so it stays inside `[r.right() + 4, canvas_w - 2]`.
+pub(crate) fn clamp_y2_title_x(
+    plot_right: f64,
+    canvas_w: f64,
+    default_offset_pt: f64,
+    rich: &RichText,
+    font_size_pt: f64,
+    typography: &ExportTypography,
+) -> f64 {
+    let (left_ext, _right_ext) = y_title_horizontal_extents_pt(rich, font_size_pt, typography);
+    // At +90 deg rotation, local -y (ascent = left_ext) points in +x (rightward toward canvas edge).
+    let max_x = (canvas_w - left_ext - 2.0).max(plot_right + 4.0).min((canvas_w - 2.0).max(0.0));
+    (plot_right + default_offset_pt).min(max_x)
 }
 
 pub(crate) fn y_tick_left_extent_pt(rich: &RichText, font_size_pt: f64, rotation_deg: f64, typography: &ExportTypography) -> f64 {
@@ -83,26 +277,19 @@ pub(crate) fn y_title_horizontal_extents_pt(rich: &RichText, font_size_pt: f64, 
     ((-min_ly).max(0.0), max_ly.max(0.0))
 }
 
-/// Resolved axis tick and title font sizes in PostScript points for margin calculation.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct AxisFontSizesPt {
-    pub tick_pt: f64,
-    pub axis_title_pt: f64,
-}
-
 /// Compute `(left_margin_pt, max_y_tick_width_pt)` from formatted Y tick labels and an optional
-/// expanded Y-axis title without cloning `GraphSpec`.
-pub(crate) fn compute_y_left_margin_pt(
+/// expanded Y-axis title using `style`.
+pub(crate) fn compute_y_left_margin_pt_with_style(
     spec: &GraphSpec,
+    style: &crate::ResolvedFigureStyle,
     y_ticks: &[(f64, String)],
     y_title_override: Option<&str>,
     measure_tick_labels: bool,
     suppress_y_axis_labels: bool,
-    fonts: AxisFontSizesPt,
     typography: &ExportTypography,
 ) -> (f64, f64) {
-    let tick_pt = if fonts.tick_pt.is_finite() && fonts.tick_pt > 0.0 { fonts.tick_pt } else { 8.5 };
-    let axis_title_pt = if fonts.axis_title_pt.is_finite() && fonts.axis_title_pt > 0.0 { fonts.axis_title_pt } else { 10.0 };
+    let tick_pt = if style.tick_pt.is_finite() && style.tick_pt > 0.0 { style.tick_pt } else { 8.5 };
+    let axis_title_pt = if style.axis_title_pt.is_finite() && style.axis_title_pt > 0.0 { style.axis_title_pt } else { 10.0 };
     let max_y_w = if !suppress_y_axis_labels && measure_tick_labels {
         y_ticks
             .iter()
@@ -137,6 +324,7 @@ pub(crate) fn compute_y_left_margin_pt(
 pub(crate) struct CategoricalXMarginNeeds {
     pub extra_bottom_pt: f64,
     pub min_left_pt: f64,
+    pub extra_right_pt: f64,
 }
 
 /// Determine whether horizontal categorical X-axis tick labels would collide and, if so,
@@ -215,27 +403,19 @@ pub(crate) fn estimate_categorical_x_margins_pt(
     }
     let style = crate::resolve_figure_style(doc, &graph.spec);
     let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    let min_x = tick_positions.iter().map(|(x, _)| *x).fold(f64::INFINITY, f64::min);
-    let max_x = tick_positions.iter().map(|(x, _)| *x).fold(f64::NEG_INFINITY, f64::max);
-    let span = (max_x - min_x + 1.0).max(1.0);
     let plot_w = plot_width_est_pt.max(24.0);
-    let mapped: Vec<(f64, &str)> = tick_positions
-        .iter()
-        .map(|(x, lbl)| {
-            let x_pt = ((x - (min_x - 0.5)) / span) * plot_w;
-            (x_pt, lbl.as_str())
-        })
-        .collect();
+    let mapped = map_categorical_x_preview(plot_w, tick_positions);
     let (eff_angle, drop_pt) =
         resolve_categorical_x_tick_layout(graph.spec.x_axis.tick_angle_deg, true, &mapped, style.tick_pt, legacy_v1, typography);
+    let (over_l, extra_right_pt, _) = measure_mapped_x_tick_margins_pt(&mapped, plot_w, eff_angle, style.tick_pt, typography);
     if eff_angle.abs() <= ROTATED_X_TICK_ANGLE_THRESHOLD_DEG {
-        return CategoricalXMarginNeeds::default();
+        return CategoricalXMarginNeeds { extra_bottom_pt: 0.0, min_left_pt: if over_l > 0.0 { over_l + 2.0 } else { 0.0 }, extra_right_pt };
     }
     let spine_offset = if matches!(graph.spec.frame_preset, FramePreset::OffsetRangeTufte) { 4.0 } else { 0.0 };
     let base_bottom_no_title = (19.5 + style.tick_pt).max(28.0);
     let extra_bottom_pt = (spine_offset + drop_pt + 4.0 - base_bottom_no_title).max(0.0);
 
-    let mut min_left_pt = 0.0_f64;
+    let mut min_left_pt = if over_l > 0.0 { over_l + 2.0 } else { 0.0 };
     if eff_angle < -ROTATED_X_TICK_ANGLE_THRESHOLD_DEG {
         let rad = eff_angle.abs().min(90.0).to_radians();
         let (sin_a, cos_a) = rad.sin_cos();
@@ -248,7 +428,7 @@ pub(crate) fn estimate_categorical_x_margins_pt(
             }
         }
     }
-    CategoricalXMarginNeeds { extra_bottom_pt, min_left_pt }
+    CategoricalXMarginNeeds { extra_bottom_pt, min_left_pt, extra_right_pt }
 }
 
 /// Adjust `scene.plot_rect_pt` dynamically from formatted Y tick label widths, Y axis title extent, and chrome budgets.
@@ -271,16 +451,21 @@ pub(crate) fn update_plot_rect_for_labels_with_y_title(
     cfg: PlotMarginConfig,
     typography: &ExportTypography,
 ) -> f64 {
-    let defaults = curvebook_doc::figure_style_defaults(spec.figure_style.profile, spec.kind);
-    let fonts = AxisFontSizesPt {
-        tick_pt: spec.figure_style.type_roles.tick_pt.unwrap_or(defaults.tick_pt),
-        axis_title_pt: spec.figure_style.type_roles.axis_title_pt.unwrap_or(defaults.axis_title_pt),
-    };
-    let (left_base, max_y_w) =
-        compute_y_left_margin_pt(spec, y_ticks, y_title_override, spec.y_axis.show_tick_labels, cfg.suppress_y_axis_labels, fonts, typography);
+    let style = cfg.style_override.unwrap_or_else(|| resolve_style_for_spec(spec, None));
+    let (left_base, max_y_w) = compute_y_left_margin_pt_with_style(
+        spec,
+        &style,
+        y_ticks,
+        y_title_override,
+        spec.y_axis.show_tick_labels,
+        cfg.suppress_y_axis_labels,
+        typography,
+    );
     let left = (left_base + cfg.extra_left_pt).max(cfg.min_left_pt).min(scene.width_pt * 0.48);
 
-    let top = (if spec.title.trim().is_empty() { 20.0 } else { 34.0 } + cfg.extra_top_pt.max(0.0)).min(scene.height_pt * 0.42);
+    let title_lines = title_line_count(&spec.title);
+    let top_base = if title_lines == 0 { 20.0 } else { (style.title_pt + 22.0) + ((title_lines - 1) as f64) * (style.title_pt * 1.20) };
+    let top = (top_base + cfg.extra_top_pt.max(0.0)).min(scene.height_pt * 0.42);
     let right = crate::scales::right_gutter_for_guides(
         scene.width_pt,
         &spec.legend,
@@ -288,15 +473,16 @@ pub(crate) fn update_plot_rect_for_labels_with_y_title(
         cfg.legend_box_width_pt,
         cfg.has_colorbar,
         cfg.extra_right_pt,
-    );
+    )
+    .max(cfg.min_right_pt.min(scene.width_pt * 0.45));
 
-    let x_title_space = if !spec.x_axis.title.trim().is_empty() { 15.0 } else { 0.0 };
-    let rotated_tick_extra = if spec.x_axis.tick_angle_deg.abs() > ROTATED_X_TICK_ANGLE_THRESHOLD_DEG { 16.0 } else { 0.0 };
+    let x_title_lines = title_line_count(&spec.x_axis.title);
+    let x_title_space =
+        if x_title_lines == 0 { 0.0 } else { (style.axis_title_pt + 5.0) + ((x_title_lines - 1) as f64) * (style.axis_title_pt * 1.20) };
+    let rotated_tick_extra = if cfg.x_ticks_measured { 0.0 } else { fallback_rotated_x_tick_extra_pt(spec.x_axis.tick_angle_deg, style.tick_pt) };
     let bottom = (24.0 + x_title_space + rotated_tick_extra + cfg.extra_bottom_pt).min(scene.height_pt * 0.52);
 
-    let w = (scene.width_pt - left - right).max(24.0);
-    let h = (scene.height_pt - top - bottom).max(24.0);
-    scene.plot_rect_pt = RectPt::new(left, top, w, h);
+    scene.plot_rect_pt = clamp_plot_rect(scene.width_pt, scene.height_pt, left, top, right, bottom);
     max_y_w
 }
 
@@ -474,5 +660,36 @@ mod tests {
 
         let mean = ResultCell::Number { value: 12.0, prefix: None, units: None };
         assert_eq!(format_result_cell_with_sig_figs(&mean, Some(4)), "12.00");
+    }
+
+    #[test]
+    fn clamp_plot_rect_keeps_tiny_canvases_in_bounds_and_preserves_margins() {
+        for (cw, ch) in [(30.0, 30.0), (60.0, 50.0), (16.0, 12.0), (0.0, 0.0)] {
+            let r = super::clamp_plot_rect(cw, ch, 40.0, 30.0, 40.0, 35.0);
+            assert!(r.x >= 0.0 && r.y >= 0.0, "negative origin for ({cw}, {ch}): {r:?}");
+            assert!(r.right() <= cw + 1e-9, "right overflow for ({cw}, {ch}): {r:?}");
+            assert!(r.bottom() <= ch + 1e-9, "bottom overflow for ({cw}, {ch}): {r:?}");
+        }
+    }
+
+    #[test]
+    fn rotated_x_tick_extents_and_threshold_y2_clamping_prevent_overflow() {
+        let typo = curvebook_text::ExportTypography::bundled_only();
+        let mapped = [(5.0, "LongCategoryLabel"), (100.0, "1000000")];
+        let (over_l_45, _, extra_b_45) = super::measure_mapped_x_tick_margins_pt(&mapped, 100.0, -45.0, 8.5, typo);
+        let (_, _, extra_b_90) = super::measure_mapped_x_tick_margins_pt(&mapped, 100.0, -90.0, 8.5, typo);
+        assert!(over_l_45 > 10.0, "negative 45 deg angle must measure left overhang: {over_l_45}");
+        assert!(extra_b_90 > extra_b_45 && extra_b_45 > 16.0, "90 deg must exceed 45 deg > 16 pt: {extra_b_45} vs {extra_b_90}");
+        let (_, over_r_horiz, _) = super::measure_mapped_x_tick_margins_pt(&mapped, 100.0, 0.0, 8.5, typo);
+        assert!(over_r_horiz > 5.0, "rightmost horizontal tick half-width overhang expected: {over_r_horiz}");
+
+        let plot = super::RectPt::new(40.0, 20.0, 120.0, 80.0);
+        let rich = curvebook_text::RichText::plain("Threshold Label");
+        let (pt, anchor) = super::place_threshold_label(plot, plot.right() - 4.0, true, &rich, 8.5, typo);
+        assert_eq!(anchor, crate::scene::TextAnchor::End, "vertical threshold near right edge should flip left");
+        assert!(pt.x <= plot.right(), "threshold anchor must stay inside plot: {}", pt.x);
+
+        let y2_x = super::clamp_y2_title_x(80.0, 100.0, 42.0, &curvebook_text::RichText::plain("Secondary Y"), 10.0, typo);
+        assert!(y2_x <= 98.0, "Y2 title must clamp inside narrow 100 pt panel: {y2_x}");
     }
 }

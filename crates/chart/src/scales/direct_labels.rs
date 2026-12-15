@@ -132,16 +132,19 @@ pub(crate) fn try_place_and_render_direct_labels(
 
     let font_size_pt = style.legend_pt;
     let gap_pt = style.spacing_sm_pt;
-    let min_gap_pt = font_size_pt + 2.0;
+    let line_step = font_size_pt * 1.20;
     let r = scene.plot_rect_pt;
-    let y_min = (r.y + font_size_pt * 0.45).max(4.0 + font_size_pt * 0.45);
-    let y_max = (r.bottom() - font_size_pt * 0.25).min(scene.height_pt - 4.0 - font_size_pt * 0.25);
     let right_limit = scene.width_pt - 2.0;
 
     let mut resolved_texts = Vec::with_capacity(candidates.len());
     let mut widths_pt = Vec::with_capacity(candidates.len());
+    let mut ascents_pt = Vec::with_capacity(candidates.len());
+    let mut belows_pt = Vec::with_capacity(candidates.len());
     let mut raw_ys = Vec::with_capacity(candidates.len());
     let mut anchor_xs = Vec::with_capacity(candidates.len());
+    let mut max_ascent = font_size_pt * 0.85;
+    let mut max_below = font_size_pt * 0.30;
+    let mut max_total_h = font_size_pt;
 
     for cand in candidates {
         let expanded = resolve_template_hooks_with_info(&cand.label, doc, info_id);
@@ -150,32 +153,64 @@ pub(crate) fn try_place_and_render_direct_labels(
         if plain.trim().is_empty() {
             return false;
         }
-        let width_pt = measure_text_pt_with_typography(&rich, font_size_pt, typography, None).width_pt;
+        let lines = curvebook_text::metrics::split_rich_text_lines(&rich);
+        let line_count = lines.len().max(1);
+        let mut width_pt = 0.0_f64;
+        let mut first_ascent = font_size_pt * 0.85;
+        let mut last_descent = font_size_pt * 0.25;
+        for (li, line) in lines.iter().enumerate() {
+            let m = measure_text_pt_with_typography(line, font_size_pt, typography, None);
+            width_pt = width_pt.max(m.width_pt);
+            if li == 0 {
+                first_ascent = m.ascent_pt.max(font_size_pt * 0.75);
+            }
+            if li + 1 == line_count {
+                last_descent = m.descent_pt.max(font_size_pt * 0.25);
+            }
+        }
+        let below_baseline = ((line_count - 1) as f64) * line_step + last_descent;
+        let total_h = first_ascent + below_baseline;
+        max_ascent = max_ascent.max(first_ascent);
+        max_below = max_below.max(below_baseline);
+        max_total_h = max_total_h.max(total_h);
+
         let ax = cand.end_pt.x + gap_pt;
         if ax + width_pt > right_limit {
             return false;
         }
         resolved_texts.push((rich, plain));
         widths_pt.push(width_pt);
+        ascents_pt.push(first_ascent);
+        belows_pt.push(below_baseline);
         raw_ys.push(cand.end_pt.y);
         anchor_xs.push(ax);
     }
+
+    let min_gap_pt = max_total_h + 2.0;
+    let half_h_above = (max_ascent - font_size_pt * 0.35).max(font_size_pt * 0.45);
+    let half_h_below = (max_below + font_size_pt * 0.35).max(font_size_pt * 0.25);
+    let y_min = (r.y + half_h_above).max(2.0 + half_h_above);
+    let y_max = (r.bottom() - half_h_below).min(scene.height_pt - 2.0 - half_h_below);
 
     let Some(nudged_ys) = nudge_vertical_positions(&raw_ys, y_min, y_max, min_gap_pt) else {
         return false;
     };
 
     for (idx, cand) in candidates.iter().enumerate() {
-        let (Some((rich, plain)), Some(&width_pt), Some(&ax), Some(&ny)) =
-            (resolved_texts.get(idx), widths_pt.get(idx), anchor_xs.get(idx), nudged_ys.get(idx))
+        let (Some((rich, plain)), Some(&width_pt), Some(&ascent), Some(&below_base), Some(&ax), Some(&ny)) =
+            (resolved_texts.get(idx), widths_pt.get(idx), ascents_pt.get(idx), belows_pt.get(idx), anchor_xs.get(idx), nudged_ys.get(idx))
         else {
             continue;
         };
         let baseline_y = ny + font_size_pt * 0.35;
         let default_anchor_pt = PointPt::new(ax, baseline_y);
         let (dx, dy) = cand.user_offset_pt.filter(|(x, y)| x.is_finite() && y.is_finite()).unwrap_or((0.0, 0.0));
-        let anchor_pt = PointPt::new(default_anchor_pt.x + dx, default_anchor_pt.y + dy);
-        let bounds_pt = RectPt::new(anchor_pt.x, anchor_pt.y - font_size_pt * 0.85, width_pt.max(12.0), font_size_pt * 1.15);
+        let max_x = (scene.width_pt - 2.0 - width_pt).max(2.0);
+        let min_base_y = (ascent + 2.0).min((scene.height_pt - 2.0).max(2.0));
+        let max_base_y = (scene.height_pt - 2.0 - below_base).max(min_base_y);
+        let anchor_pt =
+            PointPt::new((default_anchor_pt.x + dx).clamp_or_lo(2.0, max_x), (default_anchor_pt.y + dy).clamp_or_lo(min_base_y, max_base_y));
+        let bounds_pt = RectPt::new(anchor_pt.x, anchor_pt.y - ascent, width_pt.max(12.0), ascent + below_base);
 
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich: rich.clone(),

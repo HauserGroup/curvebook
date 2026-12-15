@@ -105,6 +105,7 @@ pub(crate) fn layout_and_render_segmented_chrome(
     typography: &ExportTypography,
 ) -> (SegmentedAxis, SegmentedAxis, Option<SegmentedAxis>) {
     let policy = LocaleNumberPolicy::default();
+    let style = crate::resolve_figure_style(doc, &graph.spec);
     let y_preview_axis =
         SegmentedAxis::build_exact(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, scene.height_pt - 40.0, 20.0, frame.y_bounds);
     let y_preview_ticks: Vec<(f64, String)> = if frame.margins.suppress_y_axis_labels {
@@ -114,7 +115,47 @@ pub(crate) fn layout_and_render_segmented_chrome(
     } else {
         y_preview_axis.preview_tick_labels(&policy, typography).into_iter().enumerate().map(|(idx, lbl)| (idx as f64, lbl)).collect()
     };
-    let _ = update_plot_rect_for_labels(scene, &graph.spec, &y_preview_ticks, frame.margins, typography);
+
+    let mut margins = frame.margins;
+    margins.style_override = Some(style);
+    let est_plot_w = (scene.width_pt - 80.0).max(24.0);
+    if let Some(cat_x) = frame.cat_x {
+        let cat_margins = crate::cartesian::estimate_categorical_x_margins_pt(graph, doc, est_plot_w, cat_x, typography);
+        margins.extra_bottom_pt = margins.extra_bottom_pt.max(cat_margins.extra_bottom_pt);
+        if cat_margins.min_left_pt > 0.0 {
+            margins.min_left_pt = margins.min_left_pt.max(cat_margins.min_left_pt);
+        }
+        if cat_margins.extra_right_pt > 0.0 {
+            margins.min_right_pt = margins.min_right_pt.max(cat_margins.extra_right_pt + 2.0);
+        }
+        margins.x_ticks_measured = true;
+    } else if graph.spec.x_axis.show_tick_labels {
+        let x_preview_axis =
+            SegmentedAxis::build_exact(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, 0.0, est_plot_w, frame.x_bounds);
+        let x_labels = x_preview_axis.preview_tick_labels(&policy, typography);
+        if !x_labels.is_empty() {
+            let n = x_labels.len();
+            let mapped: Vec<(f64, &str)> = x_labels
+                .iter()
+                .enumerate()
+                .map(|(i, lbl)| {
+                    let frac = if n > 1 { (i as f64) / ((n - 1) as f64) } else { 0.5 };
+                    (frac * est_plot_w, lbl.as_str())
+                })
+                .collect();
+            let (over_l, over_r, extra_b) =
+                crate::cartesian::measure_mapped_x_tick_margins_pt(&mapped, est_plot_w, graph.spec.x_axis.tick_angle_deg, style.tick_pt, typography);
+            if over_l > 0.0 {
+                margins.min_left_pt = margins.min_left_pt.max(over_l + 2.0);
+            }
+            if over_r > 0.0 {
+                margins.min_right_pt = margins.min_right_pt.max(over_r + 2.0);
+            }
+            margins.extra_bottom_pt = margins.extra_bottom_pt.max(extra_b);
+            margins.x_ticks_measured = true;
+        }
+    }
+    let _ = update_plot_rect_for_labels(scene, &graph.spec, &y_preview_ticks, margins, typography);
 
     let r = scene.plot_rect_pt;
     let x_axis = SegmentedAxis::build_exact(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, r.x, r.right(), frame.x_bounds);
