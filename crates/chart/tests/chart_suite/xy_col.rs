@@ -3,7 +3,6 @@ use crate::common::{all_points_finite, col_sheet, scene_texts, scene_texts as fi
 use crate::diagnostics_and_distributions::mv_encoding;
 use crate::scales_axes::{extract_y_tick_numbers, log10_axis};
 use curvebook_chart::{ChartScene, PathCmd, PointPt, ScenePrimitive, compile_graph};
-use curvebook_doc::result::ErrorCode;
 use curvebook_doc::{
     AdditionalTick, AnalysisKind, AnalysisSpec, AnnotationShapeKind, AreaFillSpec, AxisSegment, AxisThreshold, BracketLabelMode, BracketStyle,
     BreakOrnament, CartesianOrientation, CategoricalTickSource, Cell, ColumnDesignHint, ColumnTable, CompactLetterDisplaySpec, ConnectingLineStyle,
@@ -13,13 +12,12 @@ use curvebook_doc::{
     MultivariatePlotMode, NestedTable, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, PairwiseBracketSpec, PairwiseComparisonRecord,
     PairwiseDisplayMode, PointStyleOverride, ProjectDocument, RectPt, RectPt as DocRectPt, RegressionOverlaySpec, ReplicateLineMode,
     ReplicateOverlayStyle, ResultScalarEntry, ResultSheet, ResultStatus, SeriesOffsetSpec, SheetId, SubcolumnMode, SummaryMeasure, TableArchetype,
-    TickLabelFormat, VariableRole, WhiskerMethod, XColumnMode, XyTable,
+    TickLabelFormat, VariableRole, WhiskerMethod, XColumnMode, XyTable, result::ErrorCode,
 };
 use curvebook_fit::{HookContext, execute_analysis};
 use curvebook_math::{AxisScale, ConfidenceLevel, PValueFormat};
 use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8};
-use std::error::Error;
-use std::time::Instant;
+use std::{error::Error, time::Instant};
 
 fn legend_white_box_x_bounds(scene: &ChartScene) -> Option<(f64, f64)> {
     scene.primitives.iter().find_map(|p| match p {
@@ -50,16 +48,13 @@ fn assert_legend_outside_plot(scene: &ChartScene, min_gap_pt: f64, label: &str) 
 #[test]
 fn slice_0_xy_dose_response_replicates_and_4pl_overlay() {
     let mut doc = ProjectDocument::new("Slice 0 Assay").unwrap();
-
     // Paired InfoSheet with constant for template hook resolution
     let mut info = InfoSheet::new_preseeded("info-1", "Assay Info").unwrap();
     info.constants.push(InfoConstant::new("Compound", ConstantValue::Text(String::from("LC-401")), None).unwrap());
     doc.add_info_sheet(info).unwrap();
-
     // XY Table with RawReplicates(3), agonist concentration & 4PL Hill curve
     let concs = [1e-9, 1e-8, 1e-7, 1e-6, 1e-5, 1e-4];
     let true_y = |x: f64| -> f64 { 10.0 + (100.0 - 10.0) / (1.0 + (1e-6 / x).powf(1.0)) };
-
     let mut xy = XyTable::new(SubcolumnMode::RawReplicates(3), 1, concs.len()).unwrap();
     xy.x_title = String::from("Agonist (M)");
     xy.data_sets[0].title = String::from("Response (%)");

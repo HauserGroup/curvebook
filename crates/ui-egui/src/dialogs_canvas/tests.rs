@@ -28,7 +28,6 @@ fn result_cell_formatting_handles_open_ci_bounds_and_pvalues() {
         PValueFormat::FourDecimal,
     );
     assert!(ci.contains("unbounded"));
-
     let p = ResultSheetViewState::format_result_cell(
         &ResultCell::PValue { raw: 0.0021, formatted: String::from("0.0021"), stars: String::from("**") },
         PValueFormat::Apa,

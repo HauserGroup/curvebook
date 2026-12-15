@@ -1,8 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //! Archetype conversion, calculated columns/variables, recoding, randomization, sampling, simulation, and table mutation tests.
 
-use std::sync::atomic::AtomicBool;
-
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, BaselineKind, BaselineOperation, Cell, CellCoord, CellValue, CiBound, ColorChannelMapping, ConstantValue, DataSheet,
     DerivedColumnFormula, ExtractColumnRef, ExtractRoleBindings, GraphSheet, GraphSpec, HookSource, ImportFilterSpec, ImportLinkSpec,
@@ -15,6 +13,7 @@ use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
 use curvebook_engine::{BatchCommandStep, Caller, ErrorCode, Session};
 use curvebook_palette::PaletteId;
 use serde_json::{Value, json};
+use std::sync::atomic::AtomicBool;
 
 use crate::common::{
     TempWorkspace, assert_bad_input, assert_bad_inputs, assert_err_cases, assert_err_code, col_sheet, ds, err_cmd, grouped_rep_sheet, gs, info,

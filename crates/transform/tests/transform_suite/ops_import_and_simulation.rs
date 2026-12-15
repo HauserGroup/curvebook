@@ -9,15 +9,14 @@ use curvebook_doc::{
     XyTable,
 };
 use curvebook_testkit::assert_approx_eq;
-use curvebook_transform::import::MAX_IMPORT_CELLS;
 use curvebook_transform::{
     AllocationScheme, AucOptions, BaselineKind, CurveSheetOp, DerivativeOrder, DistributionSimulationConfig, GroupAllocationWeight,
     ImportSourcePayload, MathTransformOp, PruneMethod, RowSampleConfig, SelectRule, SimulatedColumnSpec, SimulatedDistribution, SmoothMethod,
     SubjectRandomizationConfig, TargetArchetypeKind, TidyColumnMapping, TransformContext, TransformError, XySimulationSpec,
     apply_curve_calculus_to_sheet, apply_import_link_pipeline, compute_auc, evaluate_calculated_variables, evaluate_equation,
     execute_analysis_transform, execute_math_op, execute_math_transform, execute_normalize, execute_prune, execute_remove_baseline_kind,
-    execute_select, execute_transform, execute_transpose, pivot_tidy_long_to_datasheet, random_sample_rows, randomize_subjects_to_groups,
-    sample_row_indices, simulate_distribution_columns, simulate_xy_sheet, smooth_xy,
+    execute_select, execute_transform, execute_transpose, import::MAX_IMPORT_CELLS, pivot_tidy_long_to_datasheet, random_sample_rows,
+    randomize_subjects_to_groups, sample_row_indices, simulate_distribution_columns, simulate_xy_sheet, smooth_xy,
 };
 
 use crate::common::{

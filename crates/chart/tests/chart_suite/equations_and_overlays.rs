@@ -81,18 +81,15 @@ fn build_4pl_and_linear_doc() -> Result<EquationProjectFixture, Box<dyn std::err
     }
     let ds = DataSheet::new("xy-4pl", "Dose Response", TableArchetype::Xy(xy))?;
     doc.add_data_sheet(ds.clone())?;
-
     let nl_spec =
         AnalysisSpec::new("res-4pl", "xy-4pl", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))))?;
     let nl_res = execute_analysis(&nl_spec, &ds, &HookContext::default())?;
     assert_eq!(nl_res.status, ResultStatus::UpToDate);
     doc.add_result_sheet(nl_res)?;
-
     let lin_spec = AnalysisSpec::new("res-lin", "xy-4pl", AnalysisKind::LinearRegression(LinearRegressionSpec::default()))?;
     let lin_res = execute_analysis(&lin_spec, &ds, &HookContext::default())?;
     assert_eq!(lin_res.status, ResultStatus::UpToDate);
     doc.add_result_sheet(lin_res)?;
-
     let interval_sheet = build_nonlinear_result_sheet(
         "res-interval",
         "xy-4pl",

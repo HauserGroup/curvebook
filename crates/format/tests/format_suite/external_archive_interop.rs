@@ -1,6 +1,5 @@
-//! Comprehensive clean-room synthetic tests for full external `.prism` import (§5.1, §5.2, §5.3),
-//! analysis translation & cached-vs-recomputed diagnostics, preview ingestion, and the experimental
-//! `.prism` writer (§6.3).
+//! Comprehensive clean-room synthetic tests for full external `.prism` import (§5.1–§5.3), analysis translation &
+//! cached-vs-recomputed diagnostics, preview ingestion, and the experimental `.prism` writer (§6.3).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::panic)]
 
 use curvebook_doc::{
@@ -65,7 +64,6 @@ fn external_archive_headerless_csv_row_titles_before_x_series_timespan_xerr_and_
         .dataset("ds-x-err", "Conc", &["real", "real"])
         .real_datasets(&[("ds-y2", "Drug"), ("ds-ys", "Signal"), ("ds-yt", "OD"), ("ds-ye", "Resp")])
         .build();
-
     let report = import_prism_bytes(&zip).unwrap();
     let doc = &report.document;
     assert_eq!(doc.title.as_str(), "Empirical Layout Study");
@@ -182,7 +180,6 @@ fn external_archive_all_eight_archetypes_view_exclusion_exclusions_rich_text_and
             }),
         )
         .build();
-
     let report = import_prism_bytes(&zip).unwrap();
     let doc = &report.document;
     // Exactly 8 data sheets: `s-view` was skipped!
@@ -329,7 +326,6 @@ fn external_archive_whole_segment_id_matching_prevents_prefix_collision_and_skip
         // Missing dataset UID
         .column_sheet("id-missing-ds", "t-miss", "y_single", &["ds-does-not-exist"], "42\n")
         .build();
-
     let report = import_prism_bytes(&zip).unwrap();
     assert_eq!(report.document.data_sheets.len(), 2);
     let TableArchetype::Column(c1) = &report.document.data_sheet(&SheetId::new("id1")).unwrap().archetype else { panic!() };
@@ -1375,7 +1371,6 @@ fn external_archive_analyses_3hop_preferred_result_snapshot() {
         .analysis_result_sheet("an-1", "rs-main", json!({"uid": "rs-main", "name": "Tabular results", "dataSheet": "view-1"}))
         .analysis_view("view-1", "t-view-1", Some(("ds-vrt", "Metric")), ("ds-vcol", "Value"), "P value,0.00025\nt statistic,12.2474\n")
         .build();
-
     let report = import_prism_bytes(&zip).unwrap();
     assert_eq!(report.document.data_sheets.len(), 1);
     assert_eq!(report.document.result_sheets.len(), 1);
@@ -1427,7 +1422,6 @@ fn external_archive_promoted_analysis_imports_live_with_reference_and_3hop_fallb
             None,
         )
         .build();
-
     let report = import_prism_bytes(&zip).unwrap();
     assert_eq!((report.document.result_sheets.len(), report.promoted_analyses.len()), (2, 1));
 
@@ -1478,7 +1472,6 @@ fn external_archive_graphs_layouts_preview_png_media_and_unread_opaque_chunks() 
         .entry("misc/used_fonts.bin", b"PCFF \0\0\0fonts".as_slice())
         .entry("cache/data.cache", b"cached-bytes".as_slice())
         .build();
-
     let report = import_prism_bytes(&zip).unwrap();
     let doc = &report.document;
     // 3 distinct valid PNGs ingested (graph preview, extra media, layout preview); corrupt g2 skipped non-fatally.
@@ -2124,7 +2117,6 @@ fn issue_81_imports_floating_notes_preserves_previews_and_warns_on_unresolvable_
         .entry("graphs/g-view-only/preview.png", encode_rgba_png(5, 2))
         .graph_with_inputs("g-empty", "No Inputs Plot", &[], None)
         .build();
-
     let report = import_prism_bytes(&zip).unwrap();
     let doc = &report.document;
     // Preview + media ingestion preserved (3 distinct PNGs); exactly 2 graphs rebuilt (`g-notes`, `g-mixed`).

@@ -43,7 +43,7 @@ pub struct MultipleRowTestEntry {
 
 /// Run one unpaired or Welch *t*-test per row across two replicate groups and apply multiplicity.
 ///
-/// Each row uses [`unpaired_t_test`] (Student 1908) or [`welch_t_test`] (Welch 1947); the adjustment
+/// Each row uses [`super::unpaired_t_test`] (Student 1908) or [`super::welch_t_test`] (Welch 1947); the adjustment
 /// is delegated to `crate::multiplicity`, which carries its own references. Rows whose test fails
 /// (e.g. fewer than two values or zero variance) are omitted from the output and from the adjustment.
 /// ANOVA-only procedures (`TukeyKramer`, `NewmanKeuls`, `Dunnett`, `DunnettT3`, `GamesHowell`,

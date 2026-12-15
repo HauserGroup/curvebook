@@ -1,7 +1,5 @@
 //! Graph annotations, rendering budgets, fit-summary autoranging, embedded result tables, point brushing, and preflight.
 
-use std::io::Cursor;
-
 use super::common::{all_points_finite, scene_texts};
 use curvebook_chart::fit_summary::{
     DEFAULT_FIGURE_TYPOGRAPHY, FitSummaryPlacement, FitSummarySpec, MIN_USABLE_PLOT_WIDTH_PT, PlacementStrategy, evaluate_fit_summary_placement,
@@ -12,8 +10,6 @@ use curvebook_chart::{
     ChartScene, CompileOptions, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, SourceCellId, TextAnchor, compile_graph,
     compile_graph_with_options, compile_layout, preflight_check_scene, select_point_override,
 };
-use curvebook_doc::graph::MAX_GRAPH_ANNOTATIONS;
-use curvebook_doc::result::ErrorCode;
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, AnnotationShapeKind, AxisSegment, AxisSpec, BlandAltmanSpec, Cell, ColorChannelMapping, ColumnDesignHint,
     ColumnTable, CropInsetsPt, CurveSamplePoint, DataSheet, DescriptiveSpec, DiagnosticPlotKind, EmbeddedTableStyle, FittedCurveOverlay,
@@ -21,7 +17,8 @@ use curvebook_doc::{
     MAX_IMAGE_PIXELS, MultipleRowTestsSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, MultivariateGraphEncoding,
     MultivariatePlotMode, NonlinearFitSpec, OneWayAnovaSpec, PointStyleOverride, ProjectDocument, ProjectImageAsset, RectPt as DocRectPt,
     RegressionOverlaySpec, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, RocSpec, SheetId, SizeChannelMapping,
-    SizePt, SubcolumnMode, SurvivalAnalysisSpec, TableArchetype, XyTable, content_addressed_asset_id,
+    SizePt, SubcolumnMode, SurvivalAnalysisSpec, TableArchetype, XyTable, content_addressed_asset_id, graph::MAX_GRAPH_ANNOTATIONS,
+    result::ErrorCode,
 };
 use curvebook_fit::{HookContext, execute_analysis};
 use curvebook_math::AxisScale;
@@ -29,6 +26,7 @@ use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle,
 use curvebook_stats::two_group::{run_bland_altman_analysis, run_multiple_row_t_tests_analysis};
 use curvebook_text::{RichSpan, RichText, SpanScript, SpanSlope, SpanWeight};
 use image::{DynamicImage, GrayImage, ImageFormat, Luma};
+use std::io::Cursor;
 
 fn build_sparse_dose_response_4pl() -> Result<(ProjectDocument, GraphSheet), Box<dyn std::error::Error>> {
     let mut doc = ProjectDocument::new("R205Sparse4PL")?;

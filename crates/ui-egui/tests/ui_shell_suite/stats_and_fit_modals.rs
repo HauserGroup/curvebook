@@ -169,7 +169,6 @@ fn unit_spinners_single_commit_undo_and_mm_in_pt_conversion() -> BoxRes {
         },
     );
     driver.run_settled();
-
     let rect = driver.frame_meta().find_by_widget_id("test.width_spinner").ok_or("missing spinner")?.clipped_rect;
     let start_pos = egui::pos2(rect.left() + 14.0, rect.center().y);
     driver.dispatch_events(vec![

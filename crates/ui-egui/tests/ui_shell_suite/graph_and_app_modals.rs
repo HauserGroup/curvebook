@@ -144,7 +144,6 @@ fn change_graph_type_live_preview_and_paired_recommendation_commit() -> BoxRes {
         "ui.invoke_menu",
         json!({ "command_id": "ui.changeGraphType.open", "params": { "sheet_id": col_gid.as_str() } }),
     )?;
-
     let mut driver = ShellFixture::driver_at(app, 1440.0, 600.0);
     assert!(driver.frame_meta().find_by_widget_id("graph_type.preview_pane").is_some());
     assert!(driver.frame_meta().find_by_widget_id("graph_type.compatibility_hint").ok_or("missing hint")?.label.contains("Paired"));

@@ -807,7 +807,6 @@ fn quick_stats_50k_cells_under_half_ms_and_cached_steady_frames() -> TestRes {
 
     let mut cache = QuickStatsCache::default();
     let stats = compute_cached_quick_stats(&app, &mut cache).clone();
-
     assert_eq!((stats.n, stats.truncated_at_cap, cache.recompute_count), (QUICK_STATS_CELL_CAP, false, 1));
     let (mean, median, range, sd, sem) =
         (stats.mean.ok_or("mean")?, stats.median.ok_or("median")?, stats.range.ok_or("range")?, stats.sd.ok_or("sd")?, stats.sem.ok_or("sem")?);

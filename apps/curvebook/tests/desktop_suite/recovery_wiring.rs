@@ -1,10 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::fs;
-use std::io::Write;
-use std::net::SocketAddr;
-use std::process::Command;
-use std::time::Duration;
+use std::{fs, io::Write, net::SocketAddr, process::Command, time::Duration};
 
 use curvebook::desktop_host::{
     DesktopHostConfig, DesktopHostRuntime, DesktopWindowId, dir_has_unrecovered_crash, open_dir_with_policy_safe_recovery,

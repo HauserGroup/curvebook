@@ -523,7 +523,6 @@ fn command_palette_project_new_guards_dirty_project_across_human_and_shell_route
     assert!(app.session().is_dirty(), "precondition: project must be dirty");
     let sheet_count_before = app.document().data_sheets.len();
     let title_before = app.document().title.clone();
-
     let mut driver = make_default_driver(app);
     driver.click_widget_id("toolbar.command_palette")?;
     driver.type_text(">project.new")?;

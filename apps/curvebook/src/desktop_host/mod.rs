@@ -8,6 +8,7 @@ mod error;
 mod file_ops;
 mod recovery;
 mod runtime;
+mod runtime_clipboard;
 mod runtime_events;
 mod session;
 mod types;

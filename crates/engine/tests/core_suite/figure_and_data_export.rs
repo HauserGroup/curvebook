@@ -23,10 +23,8 @@ mod export_interop_suite {
     use curvebook_text::parse_markup;
     use image::{DynamicImage, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
     use serde_json::json;
-    use std::error::Error;
-    use std::fs;
-    use std::io::Cursor;
     use std::path::{Path, PathBuf};
+    use std::{error::Error, fs, io::Cursor};
 
     type TestResult = Result<(), Box<dyn Error>>;
 

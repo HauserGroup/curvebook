@@ -1,0 +1,170 @@
+use super::*;
+use crate::solver::irls::{poisson_deviance, poisson_deviance_step_halving_reduced};
+use crate::solver::layout::build_observations;
+use crate::solver::lm::eval_residuals_with_domain_ordered;
+use crate::types::{DataPoint, DatasetSeries, EquationCategory};
+use curvebook_doc::{ParameterRule, ParameterScope, WeightingScheme};
+
+/// Two-dataset exponential mean `mu = exp(a + b * x)` with per-dataset `a` and shared `b`,
+/// used to verify contrast Poisson step-halving enforces `theta[slot_b] == theta[slot_a] + delta`
+/// and respects `full_bounds[slot_b]` during deviance evaluation.
+struct ExpLinearPoissonModel;
+
+impl ParametricModel for ExpLinearPoissonModel {
+    fn id(&self) -> &'static str {
+        "test_exp_linear_poisson"
+    }
+    fn name(&self) -> &'static str {
+        "Test exp linear Poisson"
+    }
+    fn category(&self) -> EquationCategory {
+        EquationCategory::UserDefined
+    }
+    fn param_names(&self) -> &[String] {
+        static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+        NAMES.get_or_init(|| vec!["a".to_owned(), "b".to_owned()])
+    }
+    fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
+        let x0 = *x.first()?;
+        if params.len() < 2 {
+            return None;
+        }
+        let eta = params[0] + params[1] * x0;
+        let mu = eta.exp();
+        (mu.is_finite() && mu > 0.0).then_some(mu)
+    }
+    fn initial_guess(&self, _points: &[DataPoint]) -> Vec<f64> {
+        vec![1.0, 0.1]
+    }
+}
+
+#[test]
+fn contrast_poisson_step_halving_enforces_delta_and_slot_b_bounds_before_deviance() {
+    let model = ExpLinearPoissonModel;
+    let ds_a = DatasetSeries {
+        data_set_index: 0,
+        label: "A".to_owned(),
+        points: vec![DataPoint::xy(0.0, 4.0), DataPoint::xy(1.0, 6.0), DataPoint::xy(2.0, 9.0)],
+        unknowns_y: Vec::new(),
+        unknowns_x: Vec::new(),
+        is_pre_summarized: false,
+        column_title_value: None,
+    };
+    let ds_b = DatasetSeries {
+        data_set_index: 1,
+        label: "B".to_owned(),
+        points: vec![DataPoint::xy(0.0, 12.0), DataPoint::xy(1.0, 18.0), DataPoint::xy(2.0, 27.0)],
+        unknowns_y: Vec::new(),
+        unknowns_x: Vec::new(),
+        is_pre_summarized: false,
+        column_title_value: None,
+    };
+    let rules = vec![
+        ParameterRule { name: "a".to_owned(), scope: ParameterScope::Local, initial_override: None, lower_bound: Some(0.0), upper_bound: Some(2.5) },
+        ParameterRule {
+            name: "b".to_owned(),
+            scope: ParameterScope::SharedGlobal,
+            initial_override: None,
+            lower_bound: Some(-2.0),
+            upper_bound: Some(2.0),
+        },
+    ];
+    let datasets = [ds_a, ds_b];
+    let hooks = HookContext::default();
+    let layout = ParameterLayout::build(&model, &datasets, &hooks, &rules).expect("layout");
+    let obs = build_observations(&datasets, WeightingScheme::None, false).expect("obs");
+    let full_bounds = layout.bounds();
+    // Free slots: slot 0 = a_0, slot 1 = a_1, slot 2 = shared b.
+    let slot_a = 0;
+    let slot_b = 1;
+    let delta = 1.0_f64;
+    let reduced_indices = vec![0_usize, 2_usize];
+    let pos_a = 0_usize;
+    let sub_bounds = induced_contrast_bounds(&full_bounds, &reduced_indices, pos_a, slot_a, slot_b, delta).expect("sub_bounds");
+    // Induced upper bound on slot_a must be 2.5 - 1.0 = 1.5 so slot_b = slot_a + 1.0 <= 2.5.
+    assert_eq!(sub_bounds[pos_a].1, Some(1.5));
+
+    // Start feasible at a_0 = 0.2, a_1 = 1.2, b = 0.0, and overshoot trial past a_0's induced bound (trial a_0 = 2.4).
+    let curr_theta = vec![0.2, 1.2, 0.0];
+    let (_, curr_yh, _) = eval_residuals_with_domain_ordered(&model, &layout, &obs, &curr_theta, true, None, None).expect("curr eval");
+    let curr_dev = poisson_deviance(&obs, &curr_yh).expect("curr dev");
+    let curr_sub = vec![0.2, 0.0];
+    let trial_sub = vec![2.4, 0.4];
+
+    use crate::solver::irls::PoissonStepHalvingSpec;
+    let step_spec = PoissonStepHalvingSpec {
+        curr_theta: &curr_theta,
+        curr_sub: &curr_sub,
+        trial_sub: &trial_sub,
+        sub_bounds: &sub_bounds,
+        curr_dev,
+        sweep_order: None,
+        rel_layout: None,
+    };
+    let hit = poisson_deviance_step_halving_reduced(SolverEvalCtx::new(&model, &layout, &obs, None), &step_spec, |sub, w| {
+        for (&orig, &v) in reduced_indices.iter().zip(sub.iter()) {
+            w[orig] = v;
+        }
+        w[slot_b] = w[slot_a] + delta;
+    })
+    .expect("step halving hit");
+
+    assert!((hit.theta[slot_b] - (hit.theta[slot_a] + delta)).abs() <= 1e-12, "theta={:?}", hit.theta);
+    assert!(hit.theta[slot_b] <= 2.5 + 1e-12, "slot_b violated upper bound: {:?}", hit.theta);
+    let (_, recomputed_yh, _) = eval_residuals_with_domain_ordered(&model, &layout, &obs, &hit.theta, true, None, None).expect("recompute");
+    let recomputed_dev = poisson_deviance(&obs, &recomputed_yh).expect("recomputed dev");
+    assert!(
+        (hit.deviance - recomputed_dev).abs() <= 1e-12,
+        "returned deviance {} does not match deviance at hit.theta {}",
+        hit.deviance,
+        recomputed_dev
+    );
+
+    // Also exercise the full contrast Poisson profile subproblem end-to-end with tight upper bound on slot_b.
+    let target = ContrastTarget { slot_a, slot_b, delta, extra_fixed: &[] };
+    let step =
+        solve_contrast_profile_subproblem_poisson(SolverEvalCtx::new(&model, &layout, &obs, None), &curr_theta, &target, 0.0).expect("profile step");
+    assert!((step.theta[slot_b] - (step.theta[slot_a] + delta)).abs() <= 1e-12, "step.theta={:?}", step.theta);
+    assert!(step.theta[slot_b] <= 2.5 + 1e-12, "step slot_b violated upper bound: {:?}", step.theta);
+}
+
+#[test]
+fn separable_block_contrast_profile_matches_full_objective_on_four_curves() {
+    let model = crate::library::get_builtin_model("straight_line").expect("straight_line model");
+    let make_ds = |idx: usize, slope: f64, intercept: f64| DatasetSeries {
+        data_set_index: idx,
+        label: format!("Curve {idx}"),
+        points: (0..8)
+            .map(|i| {
+                let x = i as f64;
+                let noise = if i % 2 == 0 { 0.12 } else { -0.11 };
+                DataPoint::xy(x, intercept + slope * x + noise)
+            })
+            .collect(),
+        unknowns_y: Vec::new(),
+        unknowns_x: Vec::new(),
+        is_pre_summarized: false,
+        column_title_value: None,
+    };
+    let datasets = vec![make_ds(0, 1.5, 2.0), make_ds(1, 2.3, 1.0), make_ds(2, 0.8, 3.5), make_ds(3, 3.1, -0.5)];
+    let hooks = HookContext::default();
+    let config = SolverConfig {
+        compute_profile_ci: false,
+        compute_hougaard: false,
+        compute_bands: false,
+        curve_overlay_segments: 0,
+        ..SolverConfig::default()
+    };
+    let spec =
+        CurveParameterContrastSpec { family: CurveContrastFamily::AllPairs, adjustment: CurveContrastAdjustment::Holm, prefer_profile_ci: true };
+    let report = compute_curve_parameter_contrasts(model.as_ref(), &datasets, &hooks, &config, &spec, None).expect("contrasts");
+    assert!(!report.has_shared_nuisance_parameters);
+    assert_eq!(report.curve_count, 4);
+    assert_eq!(report.contrasts.len(), 12);
+    for entry in &report.contrasts {
+        assert_eq!(entry.ci_method, ContrastCiMethod::ProfileLikelihood);
+        assert!(matches!(entry.ci_lower, CiBound::Finite(_)));
+        assert!(matches!(entry.ci_upper, CiBound::Finite(_)));
+        assert!(entry.p_value_unadjusted.is_some_and(|p| p.is_finite() && (0.0..=1.0).contains(&p)));
+    }
+}
