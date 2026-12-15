@@ -24,6 +24,7 @@ pub mod recovery;
 pub mod registry;
 pub(crate) mod richtext;
 pub mod schemas;
+pub mod thumbnail;
 pub mod versioned;
 pub mod virtual_workspace;
 pub mod xlsx;
@@ -39,8 +40,9 @@ pub use archive::{
     open_project_bytes, open_project_bytes_with_warnings, open_project_file, open_project_file_with_warnings, open_project_unpacked_dir,
     open_project_unpacked_dir_in, open_project_unpacked_dir_in_with_warnings, open_project_unpacked_dir_in_with_warnings_and_bytes,
     open_project_unpacked_dir_with_warnings, open_project_unpacked_dir_with_warnings_and_bytes, open_template_bytes,
-    open_template_bytes_with_warnings, open_template_file, sanitize_circular_hooks, save_project_bytes, save_project_file, save_project_unpacked_dir,
-    save_project_unpacked_dir_in, save_project_unpacked_dir_in_with_hook, save_recovery_snapshot_bytes, save_template_bytes, save_template_file,
+    open_template_bytes_with_warnings, open_template_file, sanitize_circular_hooks, save_project_bytes, save_project_bytes_with_preview,
+    save_project_file, save_project_file_with_preview, save_project_unpacked_dir, save_project_unpacked_dir_in,
+    save_project_unpacked_dir_in_with_hook, save_recovery_snapshot_bytes, save_template_bytes, save_template_bytes_with_preview, save_template_file,
     strip_project_data_for_template, validate_project_document, validate_project_document_skip_checkpoints,
     validate_project_document_skip_checkpoints_and_image_assets, validate_project_document_with_flags,
 };

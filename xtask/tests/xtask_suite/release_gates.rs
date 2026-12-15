@@ -984,6 +984,7 @@ fn linux_tarball_install_and_uninstall_scripts_handle_spaces_and_preserve_user_d
         "share/applications",
         "share/metainfo",
         "share/mime/packages",
+        "share/thumbnailers",
         "share/icons/hicolor/256x256/apps",
         "share/icons/hicolor/scalable/apps",
         "share/doc/curvebook",
@@ -1002,6 +1003,11 @@ fn linux_tarball_install_and_uninstall_scripts_handle_spaces_and_preserve_user_d
         .map_err(|e| e.to_string())?;
     fs::copy(root.join("packaging/linux/org.curvebook.CurveBook.mime.xml"), archive_root.join("share/mime/packages/org.curvebook.CurveBook.xml"))
         .map_err(|e| e.to_string())?;
+    fs::copy(
+        root.join("packaging/linux/org.curvebook.CurveBook.thumbnailer"),
+        archive_root.join("share/thumbnailers/org.curvebook.CurveBook.thumbnailer"),
+    )
+    .map_err(|e| e.to_string())?;
     fs::write(archive_root.join("share/metainfo/org.curvebook.CurveBook.metainfo.xml"), b"<component/>\n").map_err(|e| e.to_string())?;
     fs::write(archive_root.join("share/icons/hicolor/256x256/apps/org.curvebook.CurveBook.png"), b"\x89PNG\r\n\x1a\n").map_err(|e| e.to_string())?;
     fs::write(archive_root.join("share/icons/hicolor/scalable/apps/org.curvebook.CurveBook.svg"), b"<svg/>\n").map_err(|e| e.to_string())?;
@@ -1043,8 +1049,15 @@ fn linux_tarball_install_and_uninstall_scripts_handle_spaces_and_preserve_user_d
     let installed_gui = home_space.join(".local/bin/curvebook");
     let installed_cli = home_space.join(".local/bin/curvebook-cli");
     let installed_desktop = home_space.join(".local/share/applications/org.curvebook.CurveBook.desktop");
+    let installed_thumbnailer = home_space.join(".local/share/thumbnailers/org.curvebook.CurveBook.thumbnailer");
     let installed_uninstall = home_space.join(".local/share/curvebook/uninstall.sh");
-    assert!(installed_gui.is_file() && installed_cli.is_file() && installed_desktop.is_file() && installed_uninstall.is_file());
+    assert!(
+        installed_gui.is_file()
+            && installed_cli.is_file()
+            && installed_desktop.is_file()
+            && installed_thumbnailer.is_file()
+            && installed_uninstall.is_file()
+    );
     assert!(home_space.join(".local/share/icons/hicolor/256x256/apps/org.curvebook.CurveBook.png").is_file());
     assert!(home_space.join(".local/share/icons/hicolor/scalable/apps/org.curvebook.CurveBook.svg").is_file());
     assert!(home_space.join(".local/share/doc/curvebook/OFL-Inter.txt").is_file());
@@ -1073,6 +1086,7 @@ fn linux_tarball_install_and_uninstall_scripts_handle_spaces_and_preserve_user_d
         installed_gui,
         installed_cli,
         installed_desktop,
+        installed_thumbnailer,
         installed_uninstall,
         home_space.join(".local/share/icons/hicolor/256x256/apps/org.curvebook.CurveBook.png"),
         home_space.join(".local/share/icons/hicolor/scalable/apps/org.curvebook.CurveBook.svg"),

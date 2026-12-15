@@ -326,6 +326,22 @@ pub const CLI_COMMANDS: &[CliCommandSpec] = &[
         flags: EXPORT_CONVERT_FLAGS,
     },
     CliCommandSpec {
+        id: "thumbnail",
+        usage_line: "thumbnail [--size <16..=1024>] <input> <output>",
+        summary: "extract or render a bounded PNG thumbnail for a CurveBook or external project file",
+        positionals: &[
+            CliPositionalSpec { syntax: "<input>", required: true, description: "Input `.curvebook`, `.cbtemplate`, `.prism`, or `.pzfx` file." },
+            CliPositionalSpec { syntax: "<output>", required: true, description: "Destination PNG thumbnail file path (written atomically)." },
+        ],
+        flags: &[CliFlagSpec {
+            long: "--size",
+            short: None,
+            value_placeholder: Some("<px>"),
+            default_value: "256",
+            description: "Maximum thumbnail edge length in pixels (clamped to `16..=1024`).",
+        }],
+    },
+    CliCommandSpec {
         id: "bench",
         usage_line: "bench <file> [--json]",
         summary: "measure parse, recalculation, compilation and export timings",

@@ -147,6 +147,7 @@ install -Dm755 "$HERE/install.sh" "$STAGE/install.sh"
 install -Dm755 "$HERE/uninstall.sh" "$STAGE/uninstall.sh"
 install -Dm644 "$HERE/$APP_ID.desktop" "$STAGE/share/applications/$APP_ID.desktop"
 install -Dm644 "$HERE/$APP_ID.mime.xml" "$STAGE/share/mime/packages/$APP_ID.xml"
+install -Dm644 "$HERE/$APP_ID.thumbnailer" "$STAGE/share/thumbnailers/$APP_ID.thumbnailer"
 mkdir -p "$STAGE/share/metainfo"
 sed -e "s/@VERSION@/$VERSION/g" -e "s/@DATE@/$CURVEBOOK_BUILD_DATE/g" \
   "$HERE/$APP_ID.metainfo.xml.in" >"$STAGE/share/metainfo/$APP_ID.metainfo.xml"

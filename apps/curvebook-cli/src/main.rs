@@ -8,6 +8,7 @@ mod cmd_commands;
 mod cmd_convert;
 mod cmd_info;
 mod cmd_run_batch;
+mod cmd_thumbnail;
 mod error;
 mod sandbox;
 
@@ -102,7 +103,7 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
                 println!("curvebook-cli {}", env!("CARGO_PKG_VERSION"));
                 Ok(())
             }
-            Some(sub @ ("info" | "run" | "batch" | "convert" | "export" | "bench" | "perf" | "mcp")) if wants_subcommand_help(tail) => {
+            Some(sub @ ("info" | "run" | "batch" | "convert" | "export" | "thumbnail" | "bench" | "perf" | "mcp")) if wants_subcommand_help(tail) => {
                 if let Some(help) = cli_catalog::format_subcommand_help(sub) {
                     print!("{help}");
                 } else {
@@ -116,6 +117,7 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
             Some("batch") => cmd_run_batch::run_batch(tail),
             Some("convert") => cmd_convert::run_convert(tail),
             Some("export") => cmd_convert::run_export(tail),
+            Some("thumbnail") => cmd_thumbnail::run_thumbnail(tail),
             Some("bench") => cmd_bench_perf::run_bench(tail),
             Some("perf") => cmd_bench_perf::run_perf(tail),
             Some("mcp") => run_mcp(tail),

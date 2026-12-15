@@ -493,7 +493,8 @@ pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &Extern
                     None => curvebook_format::save_project_unpacked_dir(req.doc, req.out_path)?,
                 },
                 ExportFormat::CurveBook => {
-                    let bytes = curvebook_format::save_project_bytes(req.doc)?;
+                    let preview = crate::cmd_thumbnail::render_embedded_preview_png_best_effort(req.doc);
+                    let bytes = curvebook_format::save_project_bytes_with_preview(req.doc, preview.as_deref())?;
                     let _ = policy.write_guarded_bytes(&out_str, &bytes, WriteTargetKind::ProjectArchive, &WriteGuardContext::default())?;
                     bytes.len()
                 }

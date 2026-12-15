@@ -44,7 +44,8 @@ pub(crate) use validation::{validate_data_sheet_floats, validate_project_documen
 
 use io::{
     ArchiveOpenOptions, ensure_schema_version_supported, open_archive_bytes_with_options, open_archive_file_with_options,
-    open_archive_file_with_options_and_fingerprint, save_archive_bytes, save_archive_file, save_recovery_snapshot_bytes_inner,
+    open_archive_file_with_options_and_fingerprint, save_archive_bytes, save_archive_bytes_with_preview, save_archive_file,
+    save_archive_file_with_preview, save_recovery_snapshot_bytes_inner,
 };
 
 pub(super) const MANIFEST_PATH: &str = "manifest.json";
@@ -146,6 +147,13 @@ pub fn save_project_bytes(doc: &ProjectDocument) -> Result<Vec<u8>, FormatError>
     save_archive_bytes(doc, ArchiveKind::Project)
 }
 
+/// Serialize a [`ProjectDocument`] into deterministic `.curvebook` archive bytes, optionally
+/// embedding a bounded `preview.png` entry alongside the project payload for fast OS file-manager
+/// thumbnails.
+pub fn save_project_bytes_with_preview(doc: &ProjectDocument, preview_png: Option<&[u8]>) -> Result<Vec<u8>, FormatError> {
+    save_archive_bytes_with_preview(doc, ArchiveKind::Project, preview_png)
+}
+
 /// Serialize a [`ProjectDocument`] into fast recovery-journal snapshot archive bytes, omitting the
 /// unread `sheets/*.csv` mirror and using compact JSON with fast deflate (`CB-1193`, `CB-1199`).
 pub fn save_recovery_snapshot_bytes(doc: &ProjectDocument) -> Result<Vec<u8>, FormatError> {
@@ -156,8 +164,14 @@ pub fn save_recovery_snapshot_bytes(doc: &ProjectDocument) -> Result<Vec<u8>, Fo
 /// project-specific raw data cell values and cached results while preserving schemas, specs,
 /// graphs, layouts, and info constants.
 pub fn save_template_bytes(doc: &ProjectDocument) -> Result<Vec<u8>, FormatError> {
+    save_template_bytes_with_preview(doc, None)
+}
+
+/// Serialize a [`ProjectDocument`] into deterministic `.cbtemplate` archive bytes with an
+/// optional bounded `preview.png` entry.
+pub fn save_template_bytes_with_preview(doc: &ProjectDocument, preview_png: Option<&[u8]>) -> Result<Vec<u8>, FormatError> {
     let templated = strip_project_data_for_template(doc)?;
-    save_archive_bytes(&templated, ArchiveKind::Template)
+    save_archive_bytes_with_preview(&templated, ArchiveKind::Template, preview_png)
 }
 
 /// Load and validate a `.curvebook` project archive from raw bytes.
@@ -237,6 +251,11 @@ pub fn open_archive_bytes_with_limits_and_warnings(
 /// Write a `.curvebook` archive to disk.
 pub fn save_project_file(path: &Path, doc: &ProjectDocument) -> Result<(), FormatError> {
     save_archive_file(path, doc, ArchiveKind::Project)
+}
+
+/// Write a `.curvebook` archive to disk, optionally embedding a bounded `preview.png` entry.
+pub fn save_project_file_with_preview(path: &Path, doc: &ProjectDocument, preview_png: Option<&[u8]>) -> Result<(), FormatError> {
+    save_archive_file_with_preview(path, doc, ArchiveKind::Project, preview_png)
 }
 
 /// Read a `.curvebook` archive from disk.
