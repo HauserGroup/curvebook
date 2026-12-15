@@ -22,10 +22,9 @@ use super::spatial_hover::paint_hover_hud_card;
 pub(super) use super::state::{CANVAS_HANDLE_SIZE, image_handle_rects};
 use super::state::{
     CanvasOverlayCtx, ImageGestureKind, ImageTransformGestureState, InlineTextBoxEditState, active_gesture_bounds, active_gesture_line_pts,
-    active_gesture_rotation, alt_modifier_held, bbox_cursor_to_egui, bbox_handle_screen_pos, bbox_handles_for_screen_rect,
-    bbox_screen_handle_rects, clamp_point_to_scene, doc_rect_to_screen, focused_pane_sheet_and_slot, line_bounds_doc, line_endpoint_handle_rects,
-    paint_line_or_arrow_preview, point_to_segment_dist_sq, scene_tuple_to_screen, shift_modifier_held, soft_clamp_line_to_scene,
-    soft_clamp_rect_to_scene,
+    active_gesture_rotation, alt_modifier_held, bbox_cursor_to_egui, bbox_handle_screen_pos, bbox_handles_for_screen_rect, bbox_screen_handle_rects,
+    clamp_point_to_scene, doc_rect_to_screen, focused_pane_sheet_and_slot, line_bounds_doc, line_endpoint_handle_rects, paint_line_or_arrow_preview,
+    point_to_segment_dist_sq, scene_tuple_to_screen, shift_modifier_held, soft_clamp_line_to_scene, soft_clamp_rect_to_scene,
 };
 use super::task_bar::render_graph_task_bar;
 use direct_series_labels::render_direct_series_label_handles;

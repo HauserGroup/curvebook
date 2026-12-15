@@ -635,13 +635,7 @@ pub fn render_canvas_view_for_sheet(
     report
 }
 
-fn resolve_canvas_pan(
-    app: &UiApp,
-    state: &mut CanvasViewEguiState,
-    is_secondary_split: bool,
-    paper_size: egui::Vec2,
-    mat_rect: Rect,
-) -> egui::Vec2 {
+fn resolve_canvas_pan(app: &UiApp, state: &mut CanvasViewEguiState, is_secondary_split: bool, paper_size: egui::Vec2, mat_rect: Rect) -> egui::Vec2 {
     if !is_secondary_split
         && let Some(prev_split) = state.last_split_enabled
         && prev_split != app.split.enabled
@@ -665,10 +659,7 @@ fn resolve_canvas_pan(
         vec2(state.pan_pt[0], state.pan_pt[1])
     } else {
         #[allow(clippy::cast_possible_truncation)]
-        let raw = vec2(
-            state.pan_pt[0] + app.canvas_dialogs.canvas.pan_pt.x as f32,
-            state.pan_pt[1] + app.canvas_dialogs.canvas.pan_pt.y as f32,
-        );
+        let raw = vec2(state.pan_pt[0] + app.canvas_dialogs.canvas.pan_pt.x as f32, state.pan_pt[1] + app.canvas_dialogs.canvas.pan_pt.y as f32);
         vec2(raw.x.clamp_or_lo(-max_pan_x, max_pan_x), raw.y.clamp_or_lo(-max_pan_y, max_pan_y))
     }
 }

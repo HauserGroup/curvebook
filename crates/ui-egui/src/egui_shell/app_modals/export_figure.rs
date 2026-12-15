@@ -372,11 +372,8 @@ pub(crate) fn collect_export_preflight_issues(
         let Some(scene) = crate::egui_shell::canvas_view::resolve_cached_scene(ctx, app, sid, "canvas") else {
             continue;
         };
-        let issues: Vec<PreflightIssue> = if is_vector {
-            preflight_check_scene(&scene)
-        } else {
-            preflight_check_scene_for_raster(&scene, &typography, width_px, height_px, dpi)
-        };
+        let issues: Vec<PreflightIssue> =
+            if is_vector { preflight_check_scene(&scene) } else { preflight_check_scene_for_raster(&scene, &typography, width_px, height_px, dpi) };
         for issue in issues {
             if issue.severity.eq_ignore_ascii_case("info") {
                 continue;
@@ -394,23 +391,14 @@ pub(crate) fn collect_export_preflight_issues(
     out
 }
 
-fn render_export_preflight_section(
-    ui: &mut Ui,
-    ctx: &ExportBodyCtx<'_>,
-    is_vector: bool,
-    state: &AppModalsEguiState,
-    meta: &mut FrameInspectMeta,
-) {
+fn render_export_preflight_section(ui: &mut Ui, ctx: &ExportBodyCtx<'_>, is_vector: bool, state: &AppModalsEguiState, meta: &mut FrameInspectMeta) {
     if !ctx.target_valid {
         return;
     }
     let ef = &ctx.app.canvas_dialogs.export_figure;
     let selected_renderables = gallery_selected_renderable_ids(ctx.app);
-    let targets: Vec<SheetId> = if state.export_selected_gallery_scope && !selected_renderables.is_empty() {
-        selected_renderables
-    } else {
-        vec![ctx.sheet_id.clone()]
-    };
+    let targets: Vec<SheetId> =
+        if state.export_selected_gallery_scope && !selected_renderables.is_empty() { selected_renderables } else { vec![ctx.sheet_id.clone()] };
     let key = (ctx.app.mutation_seq(), targets.clone(), is_vector, ef.width_px, ef.height_px, ef.dpi);
     let cache_id = egui::Id::unique("egui_shell.export_modal.preflight_cache");
     let warnings = if let Some(cached) = ui.ctx().data(|d| d.get_temp::<CachedExportPreflight>(cache_id))
@@ -430,11 +418,7 @@ fn render_export_preflight_section(
 
     let tokens = ctx.tokens;
     ui.add_space(tokens.metrics.space_sm);
-    let header = if warnings.len() == 1 {
-        String::from("Preflight Warning (1)")
-    } else {
-        format!("Preflight Warnings ({})", warnings.len())
-    };
+    let header = if warnings.len() == 1 { String::from("Preflight Warning (1)") } else { format!("Preflight Warnings ({})", warnings.len()) };
     let resp = egui::Frame::new()
         .fill(tokens.warning_bg)
         .stroke(egui::Stroke::new(tokens.metrics.stroke_thin_pt, tokens.warning))
@@ -445,7 +429,9 @@ fn render_export_preflight_section(
             ui.label(egui::RichText::new(&header).size(tokens.metrics.font_ui_body_pt).strong().color(tokens.text_strong));
             ui.add_space(tokens.metrics.space_xs);
             for (_, msg) in &warnings {
-                ui.add(egui::Label::new(egui::RichText::new(format!("• {msg}")).size(tokens.metrics.font_ui_small_pt).color(tokens.text_primary)).wrap());
+                ui.add(
+                    egui::Label::new(egui::RichText::new(format!("• {msg}")).size(tokens.metrics.font_ui_small_pt).color(tokens.text_primary)).wrap(),
+                );
             }
         })
         .response;

@@ -1015,12 +1015,7 @@ fn drag_preview_overlay_geometry_is_pan_independent_and_untruncated() {
 
     let mut overlay = ChartScene::new("g-ov", "", 480.0, 340.0, None);
     let path = Path2D { commands: vec![PathCmd::MoveTo(PointPt::new(380.0, 20.0)), PathCmd::LineTo(PointPt::new(460.0, 90.0))] };
-    overlay.primitives.push(ScenePrimitive::Path {
-        path,
-        fill: None,
-        stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.5)),
-        clip: None,
-    });
+    overlay.primitives.push(ScenePrimitive::Path { path, fill: None, stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.5)), clip: None });
 
     let (w1, h1, aff1, doc1) = super::async_raster::drag_preview::compute_overlay_render_geometry(&overlay, [2.0, 2.0]);
     let (w2, h2, aff2, doc2) = super::async_raster::drag_preview::compute_overlay_render_geometry(&overlay, [2.0, 2.0]);
