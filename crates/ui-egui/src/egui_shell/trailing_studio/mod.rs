@@ -676,14 +676,10 @@ fn build_pending_op_command(doc: &ProjectDocument, op: &PendingStudioEditOp) -> 
                     Some(("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "multivariate": next })))
                 }
                 "volcano_p_threshold" | "volcano_fc_cutoff" | "volcano_top_n" | "volcano_ns_alpha" => {
-                    let base = &gs.spec.volcano;
-                    let dummy = dummy_pending_edit(op);
-                    let next = overlay_pending_volcano(&gs.id, base, Some(&dummy));
-                    if next == *base {
-                        return None;
-                    }
-                    Some(("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next })))
+                    let next = overlay_pending_volcano(&gs.id, &gs.spec.volcano, Some(&dummy_pending_edit(op)));
+                    (next != gs.spec.volcano).then(|| ("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next })))
                 }
+                "figure_tick_pt" | "figure_axis_title_pt" => graph_inspector::build_figure_style_spec_intent(gs, field, *value),
                 _ => None,
             }
         }
@@ -728,6 +724,8 @@ fn apply_pending_op_to_staged_doc(doc: &mut ProjectDocument, op: &PendingStudioE
             let dummy = dummy_pending_edit(op);
             if *field == "heatmap_cell_gap" {
                 gs.spec.heatmap_labels = overlay_pending_heatmap_labels(sheet_id, gs.spec.heatmap_labels, Some(&dummy));
+            } else if matches!(*field, "figure_tick_pt" | "figure_axis_title_pt") {
+                gs.spec.figure_style = graph_inspector::overlay_pending_figure_style(sheet_id, &gs.spec.figure_style, Some(&dummy));
             } else if let Some(mv) = gs.spec.multivariate.as_ref() {
                 gs.spec.multivariate = Some(overlay_pending_multivariate(sheet_id, mv, Some(&dummy)));
             }

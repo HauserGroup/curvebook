@@ -175,97 +175,7 @@ pub(crate) fn preview_y_ticks_for_axis(
     labels.into_iter().enumerate().map(|(i, s)| (i as f64, s)).collect()
 }
 
-/// Determine whether horizontal categorical X-axis tick labels would collide and, if so,
-/// compute an automatic rotation angle (degrees, negative = slanted down-left) and the resulting
-/// vertical descent below the X spine in points.
-pub(crate) fn resolve_categorical_x_tick_layout(
-    axis_angle_deg: f64,
-    show_tick_labels: bool,
-    mapped_ticks: &[(f64, &str)],
-    tick_font_pt: f64,
-    legacy_v1: bool,
-    typography: &ExportTypography,
-) -> (f64, f64) {
-    if !show_tick_labels || mapped_ticks.is_empty() {
-        return (axis_angle_deg, 0.0);
-    }
-    let mut items: Vec<(f64, f64)> = mapped_ticks
-        .iter()
-        .map(|&(x_pt, lbl)| {
-            let w = measure_text_pt_with_typography(&RichText::plain(lbl), tick_font_pt, typography, None).width_pt;
-            (x_pt, w)
-        })
-        .collect();
-    items.sort_by(|a, b| a.0.total_cmp(&b.0));
-
-    let max_w = items.iter().map(|&(_, w)| w).fold(0.0_f64, f64::max);
-    let mut eff_angle = if axis_angle_deg.is_finite() { axis_angle_deg } else { 0.0 };
-
-    if !legacy_v1 && eff_angle.abs() <= 1.0 && items.len() >= 2 {
-        let mut collides = false;
-        let mut min_dx = f64::INFINITY;
-        for win in items.windows(2) {
-            if let (Some(&(x0, w0)), Some(&(x1, w1))) = (win.first(), win.get(1)) {
-                let dx = (x1 - x0).abs();
-                if dx > 1e-6 {
-                    min_dx = min_dx.min(dx);
-                }
-                if x0 + 0.5 * w0 + 3.0 > x1 - 0.5 * w1 {
-                    collides = true;
-                }
-            }
-        }
-        if collides {
-            let need_perp = tick_font_pt + 2.0;
-            if min_dx * 35.0_f64.to_radians().sin() >= need_perp {
-                eff_angle = -35.0;
-            } else if min_dx * 45.0_f64.to_radians().sin() >= need_perp {
-                eff_angle = -45.0;
-            } else {
-                eff_angle = -60.0;
-            }
-        }
-    }
-
-    let drop_pt = if eff_angle.abs() > 15.0 {
-        let rad = eff_angle.abs().min(90.0).to_radians();
-        10.0 + max_w * rad.sin() + 0.35 * tick_font_pt * rad.cos()
-    } else {
-        13.0 + 0.25 * tick_font_pt
-    };
-    (eff_angle, drop_pt)
-}
-
-/// Estimate extra bottom margin (beyond the default single-line horizontal tick allowance) needed
-/// when categorical X-axis labels auto-rotate to avoid colliding.
-pub(crate) fn estimate_categorical_x_extra_bottom_pt(
-    graph: &GraphSheet,
-    doc: &ProjectDocument,
-    plot_width_est_pt: f64,
-    tick_positions: &[(f64, String)],
-    typography: &ExportTypography,
-) -> f64 {
-    if !graph.spec.x_axis.show_tick_labels || tick_positions.len() < 2 || graph.spec.x_axis.tick_angle_deg.abs() > 15.0 {
-        return 0.0;
-    }
-    let style = crate::resolve_figure_style(doc, &graph.spec);
-    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    if legacy_v1 {
-        return 0.0;
-    }
-    let min_x = tick_positions.iter().map(|(x, _)| *x).fold(f64::INFINITY, f64::min);
-    let max_x = tick_positions.iter().map(|(x, _)| *x).fold(f64::NEG_INFINITY, f64::max);
-    let span = (max_x - min_x + 1.0).max(1.0);
-    let mapped: Vec<(f64, &str)> = tick_positions
-        .iter()
-        .map(|(x, lbl)| {
-            let x_pt = ((x - (min_x - 0.5)) / span) * plot_width_est_pt.max(24.0);
-            (x_pt, lbl.as_str())
-        })
-        .collect();
-    let (eff_angle, drop_pt) = resolve_categorical_x_tick_layout(graph.spec.x_axis.tick_angle_deg, true, &mapped, style.tick_pt, false, typography);
-    if eff_angle.abs() > 15.0 { crate::clamp_f64_safe(drop_pt - 16.0, 0.0, 44.0) } else { 0.0 }
-}
+pub(crate) use crate::cartesian::{estimate_categorical_x_margins_pt, resolve_categorical_x_tick_layout};
 
 /// Dynamic margin configuration for [`configure_plot_rect_for_y_ticks`].
 #[derive(Clone, Copy, Default)]
@@ -273,6 +183,7 @@ pub(crate) struct YTickMarginLayout<'a> {
     pub has_y2: bool,
     pub top_bracket_extra_pt: f64,
     pub extra_bottom_pt: f64,
+    pub min_left_pt: f64,
     pub legend_reserve: Option<crate::scales::AutoLegendReserve>,
     pub fit_summary_w_pt: Option<f64>,
     pub y_ticks: &'a [(f64, String)],
@@ -287,13 +198,26 @@ pub(crate) fn configure_plot_rect_for_y_ticks(
     layout: &YTickMarginLayout<'_>,
     typography: &ExportTypography,
 ) {
-    let YTickMarginLayout { has_y2, top_bracket_extra_pt, extra_bottom_pt, legend_reserve, fit_summary_w_pt, y_ticks } = *layout;
+    let YTickMarginLayout { has_y2, top_bracket_extra_pt, extra_bottom_pt, min_left_pt, legend_reserve, fit_summary_w_pt, y_ticks } = *layout;
     let w = scene.width_pt;
     let h = scene.height_pt;
     let has_title = !graph.spec.title.trim().is_empty();
     let has_x_title = !graph.spec.x_axis.title.trim().is_empty();
     let has_y_title = !graph.spec.y_axis.title.trim().is_empty();
     let y2_title_len = graph.spec.y2_axis.as_ref().map_or(0, |a| a.title.trim().len());
+    let (tick_pt, axis_title_pt) = match doc {
+        Some(d) => {
+            let st = crate::resolve_figure_style(d, &graph.spec);
+            (st.tick_pt, st.axis_title_pt)
+        }
+        None => {
+            let d = curvebook_doc::figure_style_defaults(graph.spec.figure_style.profile, graph.spec.kind);
+            (
+                graph.spec.figure_style.type_roles.tick_pt.unwrap_or(d.tick_pt),
+                graph.spec.figure_style.type_roles.axis_title_pt.unwrap_or(d.axis_title_pt),
+            )
+        }
+    };
 
     let (right_legend_w, bottom_legend_h) = match legend_reserve {
         Some(crate::scales::AutoLegendReserve::RightGutter(rw)) => (Some(rw), 0.0),
@@ -310,8 +234,15 @@ pub(crate) fn configure_plot_rect_for_y_ticks(
         crate::scales::resolve_template_hooks_with_info(&graph.spec.y_axis.title, d, info_id)
     });
     // The preview already filters ordinary labels. Explicit ticks are painted independently.
-    let (measured_left_base, _) =
-        crate::cartesian::compute_y_left_margin_pt(&graph.spec, y_ticks, expanded_y_title.as_deref(), true, false, typography);
+    let (measured_left_base, _) = crate::cartesian::compute_y_left_margin_pt(
+        &graph.spec,
+        y_ticks,
+        expanded_y_title.as_deref(),
+        true,
+        false,
+        crate::cartesian::AxisFontSizesPt { tick_pt, axis_title_pt },
+        typography,
+    );
     let measured_left = measured_left_base.min(w * 0.48);
 
     let left_base: f64 = if has_y_title { 56.0 } else { 42.0 };
@@ -323,10 +254,18 @@ pub(crate) fn configure_plot_rect_for_y_ticks(
         (false, None) => 20.0,
     };
     let top_base: f64 = if has_title { 32.0 } else { 18.0 } + top_bracket_extra_pt.max(0.0);
-    let rot_extra: f64 = if graph.spec.x_axis.tick_angle_deg.abs() > crate::cartesian::ROTATED_X_TICK_ANGLE_THRESHOLD_DEG { 16.0 } else { 0.0 };
-    let x_axis_h: f64 = if has_x_title { 44.0 } else { 28.0 } + rot_extra + extra_bottom_pt.max(0.0);
+    let rot_extra: f64 = if extra_bottom_pt > 0.0 {
+        0.0
+    } else if graph.spec.x_axis.tick_angle_deg.abs() > crate::cartesian::ROTATED_X_TICK_ANGLE_THRESHOLD_DEG {
+        16.0
+    } else {
+        0.0
+    };
+    let base_no_title: f64 = (19.5 + tick_pt).max(28.0);
+    let title_h: f64 = if has_x_title { (6.0 + axis_title_pt).max(16.0) } else { 0.0 };
+    let x_axis_h: f64 = base_no_title + title_h + rot_extra + extra_bottom_pt.max(0.0);
 
-    let left = measured_left.max(left_base.min(w * 0.28)).min(w * 0.48);
+    let left = measured_left.max(left_base.min(w * 0.28)).max(min_left_pt).min(w * 0.48);
     let max_right = match (has_right_y2, right_gutter_w.is_some()) {
         (true, true) => w * 0.48,
         (false, true) => w * 0.45,
@@ -334,7 +273,7 @@ pub(crate) fn configure_plot_rect_for_y_ticks(
     };
     let right = right_base.min(max_right);
     let top = top_base.min(h * 0.42);
-    let max_x_axis_frac = if extra_bottom_pt > 0.0 { 0.38 } else { 0.30 };
+    let max_x_axis_frac = if extra_bottom_pt > 0.0 { 0.52 } else { 0.30 };
     let bottom = if bottom_legend_h > 0.0 {
         let max_bottom = (h - top - 40.0).max(x_axis_h.min(h * max_x_axis_frac));
         (x_axis_h + bottom_legend_h).min(max_bottom)

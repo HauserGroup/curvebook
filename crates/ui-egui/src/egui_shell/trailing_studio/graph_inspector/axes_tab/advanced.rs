@@ -3,6 +3,7 @@
 //! tick formatting/direction/minor-ticks, spine width, tick label angle, and thresholds.
 
 use curvebook_doc::{AxisSegment, AxisSpec, BreakOrnament, CategoricalTickSource, GraphAxisScale, LogitDomain, TickDirection, TickLabelFormat};
+use curvebook_math::SafeClamp;
 use egui::Id;
 use serde_json::{Value, json};
 
@@ -13,10 +14,11 @@ use crate::i18n::tr;
 use super::super::super::helpers::{
     StudioAxisTarget, StudioButtonSpec, StudioChipSpec, StudioCtx, StudioDropdownOption, StudioEditCtx, StudioMenuPatchSpec, StudioSegmentedOption,
     StudioSpinnerKind, StudioSpinnerRowSpec, StudioSwitchPatchSpec, StudioTextInputSpec, record_studio_error_label, studio_axis_spinner_row,
-    studio_chip, studio_full_button, studio_menu_patch_row, studio_segmented_patch_row, studio_switch_patch_row, studio_text_input,
+    studio_chip, studio_full_button, studio_menu_patch_row, studio_segmented_patch_row, studio_spec_spinner_row, studio_switch_patch_row,
+    studio_text_input,
 };
 use super::super::super::{PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState};
-use super::super::GraphInspectorPopup;
+use super::super::{GraphInspectorPopup, overlay_pending_figure_style};
 use super::bounds::seeded_next_segment_min;
 use super::thresholds::render_additional_ticks_and_thresholds;
 use super::{AxisEditBatch, AxisTarget, apply_scale_with_guard};
@@ -716,4 +718,86 @@ fn render_ticks_and_spine_controls(
         ctx_in.enabled,
         |deg| axis_batch.update(|next_axis| next_axis.tick_angle_deg = deg),
     );
+
+    // Axis Tick Label & Title Font Sizes (graph-level FigureStyle type roles)
+    let mut staged_spec = gs.spec.clone();
+    staged_spec.figure_style = overlay_pending_figure_style(&gs.id, &gs.spec.figure_style, state.buffered.pending_edit.as_ref());
+    let resolved_style = curvebook_chart::resolve_figure_style(app.document(), &staged_spec);
+
+    ui.add_space(gap);
+    studio_spec_spinner_row(
+        ui,
+        &mut StudioEditCtx::new(app, tokens, meta, state, intents),
+        &gs.id,
+        &StudioSpinnerRowSpec {
+            widget_id: "inspector.graph.axes.tick_font_size_pt",
+            label: tr(locale, "inspector.axes.tick_font_size"),
+            command_id: Some("graph.setSpec"),
+            field: "figure_tick_pt",
+            value: resolved_style.tick_pt,
+            min: 4.0,
+            max: 36.0,
+            step: 0.5,
+            enabled: ctx_in.enabled,
+            kind: StudioSpinnerKind::LengthPt { allow_unit_switch: false },
+        },
+        |st| &mut st.graph_inspector.axis_tick_font_spinner,
+        |v| v.clamp_or_lo(4.0, 36.0),
+        |_, next_pt, intents_out| {
+            let mut next_style = gs.spec.figure_style;
+            next_style.type_roles.tick_pt = Some(next_pt);
+            intents_out.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "figure_style": next_style } }));
+        },
+    );
+
+    ui.add_space(gap);
+    studio_spec_spinner_row(
+        ui,
+        &mut StudioEditCtx::new(app, tokens, meta, state, intents),
+        &gs.id,
+        &StudioSpinnerRowSpec {
+            widget_id: "inspector.graph.axes.title_font_size_pt",
+            label: tr(locale, "inspector.axes.title_font_size"),
+            command_id: Some("graph.setSpec"),
+            field: "figure_axis_title_pt",
+            value: resolved_style.axis_title_pt,
+            min: 5.0,
+            max: 48.0,
+            step: 0.5,
+            enabled: ctx_in.enabled,
+            kind: StudioSpinnerKind::LengthPt { allow_unit_switch: false },
+        },
+        |st| &mut st.graph_inspector.axis_title_font_spinner,
+        |v| v.clamp_or_lo(5.0, 48.0),
+        |_, next_pt, intents_out| {
+            let mut next_style = gs.spec.figure_style;
+            next_style.type_roles.axis_title_pt = Some(next_pt);
+            intents_out.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "figure_style": next_style } }));
+        },
+    );
+
+    if gs.spec.figure_style.type_roles.tick_pt.is_some() || gs.spec.figure_style.type_roles.axis_title_pt.is_some() {
+        ui.add_space(gap);
+        if studio_chip(
+            ui,
+            tokens,
+            meta,
+            &StudioChipSpec::new(
+                "inspector.graph.axes.reset_font_sizes",
+                tr(locale, "inspector.axes.reset_font_sizes"),
+                tr(locale, "studio.tip.axis_tick_font_size"),
+                96.0,
+                ctx_in.enabled,
+            )
+            .with_command_id(Some("graph.setSpec")),
+        ) {
+            intents.push_engine(
+                "graph.setSpec",
+                json!({
+                    "sheet_id": gs.id.as_str(),
+                    "spec": { "figure_style": { "type_roles": { "tick_pt": null, "axis_title_pt": null } } }
+                }),
+            );
+        }
+    }
 }

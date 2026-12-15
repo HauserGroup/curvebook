@@ -520,3 +520,41 @@ fn buffered_info_notes_are_committed_before_control_and_typed_commands_run() -> 
     assert_eq!(notes(&typed).as_deref(), Some("Initial Lot 42 thawed 2x"));
     Ok(())
 }
+
+#[test]
+fn axes_inspector_tick_and_title_font_size_spinners_and_reset() -> BoxRes {
+    let app = seed_r10_40_inspector_app()?;
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    let mut driver = make_shell_driver_with_state(ShellTestState::new(app).with_merge_passes(), ViewportMetrics::new(1440.0, 960.0, 1.0), tokens);
+    let graph_id = SheetId::new("g-xy-40");
+
+    let font_roles = |d: &EguiHumanPathDriver<'_, ShellTestState>| -> Result<(Option<f64>, Option<f64>), Box<dyn std::error::Error>> {
+        let gs = d.state().app.document().graph_sheet(&graph_id).ok_or("missing g-xy-40")?;
+        Ok((gs.spec.figure_style.type_roles.tick_pt, gs.spec.figure_style.type_roles.axis_title_pt))
+    };
+    assert_eq!(font_roles(&driver)?, (None, None));
+
+    driver.click_widget_id("inspector.graph.tab.axes")?;
+    click_studio_inspector(&mut driver, "inspector.graph.axes.advanced_toggle")?;
+
+    // 1. Reduce Tick Label Size (default 8.5 -> 6.5 pt) via keyboard stepping and pause-commit.
+    click_studio_inspector(&mut driver, "inspector.graph.axes.tick_font_size_pt")?;
+    driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
+    driver.press_egui_key(egui::Key::ArrowDown, egui::Modifiers::NONE);
+    driver.press_egui_key(egui::Key::ArrowDown, egui::Modifiers::NONE);
+    driver.advance_time(0.6);
+    assert_eq!(font_roles(&driver)?, (Some(6.5), None));
+
+    // 2. Increase Axis Title Size (default 10.0 -> 12.0 pt).
+    click_studio_inspector(&mut driver, "inspector.graph.axes.title_font_size_pt")?;
+    driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
+    driver.press_egui_key(egui::Key::ArrowUp, egui::Modifiers::NONE);
+    driver.press_egui_key(egui::Key::ArrowUp, egui::Modifiers::NONE);
+    driver.advance_time(0.6);
+    assert_eq!(font_roles(&driver)?, (Some(6.5), Some(12.0)));
+
+    // 3. Reset Sizes restores both overrides to None (profile default).
+    click_studio_inspector(&mut driver, "inspector.graph.axes.reset_font_sizes")?;
+    assert_eq!(font_roles(&driver)?, (None, None));
+    Ok(())
+}

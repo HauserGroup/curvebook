@@ -28,7 +28,7 @@ use items::{ItemRenderFlags, render_before_after_connectors_oriented, render_sin
 use crate::scene::{ChartError, ChartScene, ChartWarning, SourceCellId};
 use crate::xy::{
     ChromeAxes, SegmentedAxis, YTickMarginLayout, compute_central_tendency, compute_raw_error_bounds, configure_plot_rect_for_y_ticks,
-    estimate_categorical_x_extra_bottom_pt, estimate_y_preview_span, preview_y_ticks_for_axis, primary_info_sheet_id, render_cartesian_chrome_full,
+    estimate_categorical_x_margins_pt, estimate_y_preview_span, preview_y_ticks_for_axis, primary_info_sheet_id, render_cartesian_chrome_full,
     render_legend_and_annotations_with_offset, resolve_data_sheet, summarize_subcells,
 };
 
@@ -216,9 +216,9 @@ fn configure_vertical_plot_rect(
         ..Default::default()
     };
     configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &y_margin_layout, typography);
-    let cat_x_extra_bottom = estimate_categorical_x_extra_bottom_pt(graph, doc, scene.plot_rect_pt.width, layout.tick_positions, typography);
-    if cat_x_extra_bottom > 0.0 {
-        y_margin_layout.extra_bottom_pt = cat_x_extra_bottom;
+    let cat_x = estimate_categorical_x_margins_pt(graph, doc, scene.plot_rect_pt.width, layout.tick_positions, typography);
+    if cat_x.extra_bottom_pt > 0.0 || cat_x.min_left_pt > 0.0 {
+        (y_margin_layout.extra_bottom_pt, y_margin_layout.min_left_pt) = (cat_x.extra_bottom_pt, cat_x.min_left_pt);
         configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &y_margin_layout, typography);
     }
 }

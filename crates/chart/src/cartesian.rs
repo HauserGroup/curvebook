@@ -3,7 +3,7 @@
 //! Kept independent of `xy` and `survival_cat` so cartesian compilers share one acyclic
 //! margin/grid foundation without circular module imports.
 
-use curvebook_doc::{DataSheet, FramePreset, GraphSpec, ProjectDocument, ResultCell, ResultTab, SheetId, TableArchetype};
+use curvebook_doc::{DataSheet, FramePreset, GraphSheet, GraphSpec, ProjectDocument, ResultCell, ResultTab, SheetId, TableArchetype};
 use curvebook_math::AxisScale;
 use curvebook_text::{
     ExportTypography, LocaleNumberPolicy, RichText, format_axis_tick, measure_text_pt_with_typography, metrics::split_rich_text_lines, parse_markup,
@@ -83,6 +83,13 @@ pub(crate) fn y_title_horizontal_extents_pt(rich: &RichText, font_size_pt: f64, 
     ((-min_ly).max(0.0), max_ly.max(0.0))
 }
 
+/// Resolved axis tick and title font sizes in PostScript points for margin calculation.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AxisFontSizesPt {
+    pub tick_pt: f64,
+    pub axis_title_pt: f64,
+}
+
 /// Compute `(left_margin_pt, max_y_tick_width_pt)` from formatted Y tick labels and an optional
 /// expanded Y-axis title without cloning `GraphSpec`.
 pub(crate) fn compute_y_left_margin_pt(
@@ -91,14 +98,17 @@ pub(crate) fn compute_y_left_margin_pt(
     y_title_override: Option<&str>,
     measure_tick_labels: bool,
     suppress_y_axis_labels: bool,
+    fonts: AxisFontSizesPt,
     typography: &ExportTypography,
 ) -> (f64, f64) {
+    let tick_pt = if fonts.tick_pt.is_finite() && fonts.tick_pt > 0.0 { fonts.tick_pt } else { 8.5 };
+    let axis_title_pt = if fonts.axis_title_pt.is_finite() && fonts.axis_title_pt > 0.0 { fonts.axis_title_pt } else { 10.0 };
     let max_y_w = if !suppress_y_axis_labels && measure_tick_labels {
         y_ticks
             .iter()
             .map(|(_, lbl)| {
                 let rich = if lbl.contains('<') { parse_markup(lbl) } else { RichText::plain(lbl) };
-                y_tick_left_extent_pt(&rich, 8.5, spec.y_axis.tick_angle_deg, typography)
+                y_tick_left_extent_pt(&rich, tick_pt, spec.y_axis.tick_angle_deg, typography)
             })
             .fold(0.0_f64, f64::max)
     } else {
@@ -109,17 +119,136 @@ pub(crate) fn compute_y_left_margin_pt(
     let spine_offset = if matches!(spec.frame_preset, FramePreset::OffsetRangeTufte) { 4.0 } else { 0.0 };
     let title_clearance = if !suppress_y_axis_labels && has_y_title {
         let title_rich = parse_markup(y_title);
-        let (title_left_ext, title_right_ext) = y_title_horizontal_extents_pt(&title_rich, 10.0, typography);
+        let (title_left_ext, title_right_ext) = y_title_horizontal_extents_pt(&title_rich, axis_title_pt, typography);
         let title_x = (title_left_ext + 3.0).max(14.0);
         title_x + title_right_ext + 4.0
     } else {
         4.0
     };
-    let y_title_space = if !suppress_y_axis_labels && has_y_title { 15.0 } else { 0.0 };
+    let y_title_space = if !suppress_y_axis_labels && has_y_title { (5.0 + axis_title_pt).max(15.0) } else { 0.0 };
     let measured_left = title_clearance + spine_offset + 6.5 + max_y_w;
     let legacy_left = max_y_w + y_title_space + 16.0;
     let left_base = if suppress_y_axis_labels { 20.0 } else { measured_left.max(legacy_left).max(38.0) };
     (left_base, max_y_w)
+}
+
+/// Extra margin needs derived from rotated categorical X-axis tick labels.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct CategoricalXMarginNeeds {
+    pub extra_bottom_pt: f64,
+    pub min_left_pt: f64,
+}
+
+/// Determine whether horizontal categorical X-axis tick labels would collide and, if so,
+/// compute an automatic rotation angle (degrees, negative = slanted down-left) and the resulting
+/// vertical descent below the X spine in points.
+pub(crate) fn resolve_categorical_x_tick_layout(
+    axis_angle_deg: f64,
+    show_tick_labels: bool,
+    mapped_ticks: &[(f64, &str)],
+    tick_font_pt: f64,
+    legacy_v1: bool,
+    typography: &ExportTypography,
+) -> (f64, f64) {
+    if !show_tick_labels || mapped_ticks.is_empty() {
+        return (axis_angle_deg, 0.0);
+    }
+    let mut items: Vec<(f64, f64, f64)> = mapped_ticks
+        .iter()
+        .map(|&(x_pt, lbl)| {
+            let m = measure_text_pt_with_typography(&RichText::plain(lbl), tick_font_pt, typography, None);
+            (x_pt, m.width_pt, m.descent_pt)
+        })
+        .collect();
+    items.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let max_w = items.iter().map(|&(_, w, _)| w).fold(0.0_f64, f64::max);
+    let max_desc = items.iter().map(|&(_, _, d)| d).fold(0.35 * tick_font_pt, f64::max);
+    let mut eff_angle = if axis_angle_deg.is_finite() { axis_angle_deg } else { 0.0 };
+
+    if !legacy_v1 && eff_angle.abs() <= 1.0 && items.len() >= 2 {
+        let mut collides = false;
+        let mut min_dx = f64::INFINITY;
+        for win in items.windows(2) {
+            if let (Some(&(x0, w0, _)), Some(&(x1, w1, _))) = (win.first(), win.get(1)) {
+                let dx = (x1 - x0).abs();
+                if dx > 1e-6 {
+                    min_dx = min_dx.min(dx);
+                }
+                if x0 + 0.5 * w0 + 3.0 > x1 - 0.5 * w1 {
+                    collides = true;
+                }
+            }
+        }
+        if collides {
+            let need_perp = tick_font_pt + 2.0;
+            if min_dx * 35.0_f64.to_radians().sin() >= need_perp {
+                eff_angle = -35.0;
+            } else if min_dx * 45.0_f64.to_radians().sin() >= need_perp {
+                eff_angle = -45.0;
+            } else {
+                eff_angle = -60.0;
+            }
+        }
+    }
+
+    let drop_pt = if eff_angle.abs() > ROTATED_X_TICK_ANGLE_THRESHOLD_DEG {
+        let rad = eff_angle.abs().min(90.0).to_radians();
+        10.0 + max_w * rad.sin() + max_desc * rad.cos()
+    } else {
+        13.0 + max_desc
+    };
+    (eff_angle, drop_pt)
+}
+
+/// Estimate extra bottom and left margin needed when categorical X-axis labels are rotated
+/// (either explicitly via `x_axis.tick_angle_deg` or automatically to avoid colliding).
+pub(crate) fn estimate_categorical_x_margins_pt(
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    plot_width_est_pt: f64,
+    tick_positions: &[(f64, String)],
+    typography: &ExportTypography,
+) -> CategoricalXMarginNeeds {
+    if !graph.spec.x_axis.show_tick_labels || tick_positions.is_empty() {
+        return CategoricalXMarginNeeds::default();
+    }
+    let style = crate::resolve_figure_style(doc, &graph.spec);
+    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let min_x = tick_positions.iter().map(|(x, _)| *x).fold(f64::INFINITY, f64::min);
+    let max_x = tick_positions.iter().map(|(x, _)| *x).fold(f64::NEG_INFINITY, f64::max);
+    let span = (max_x - min_x + 1.0).max(1.0);
+    let plot_w = plot_width_est_pt.max(24.0);
+    let mapped: Vec<(f64, &str)> = tick_positions
+        .iter()
+        .map(|(x, lbl)| {
+            let x_pt = ((x - (min_x - 0.5)) / span) * plot_w;
+            (x_pt, lbl.as_str())
+        })
+        .collect();
+    let (eff_angle, drop_pt) =
+        resolve_categorical_x_tick_layout(graph.spec.x_axis.tick_angle_deg, true, &mapped, style.tick_pt, legacy_v1, typography);
+    if eff_angle.abs() <= ROTATED_X_TICK_ANGLE_THRESHOLD_DEG {
+        return CategoricalXMarginNeeds::default();
+    }
+    let spine_offset = if matches!(graph.spec.frame_preset, FramePreset::OffsetRangeTufte) { 4.0 } else { 0.0 };
+    let base_bottom_no_title = (19.5 + style.tick_pt).max(28.0);
+    let extra_bottom_pt = (spine_offset + drop_pt + 4.0 - base_bottom_no_title).max(0.0);
+
+    let mut min_left_pt = 0.0_f64;
+    if eff_angle < -ROTATED_X_TICK_ANGLE_THRESHOLD_DEG {
+        let rad = eff_angle.abs().min(90.0).to_radians();
+        let (sin_a, cos_a) = rad.sin_cos();
+        for &(rel_x, lbl) in &mapped {
+            let m = measure_text_pt_with_typography(&RichText::plain(lbl), style.tick_pt, typography, None);
+            let left_ext = m.width_pt * cos_a + m.ascent_pt * sin_a;
+            let needed_left = left_ext - rel_x + 4.0;
+            if needed_left > min_left_pt {
+                min_left_pt = needed_left;
+            }
+        }
+    }
+    CategoricalXMarginNeeds { extra_bottom_pt, min_left_pt }
 }
 
 /// Adjust `scene.plot_rect_pt` dynamically from formatted Y tick label widths, Y axis title extent, and chrome budgets.
@@ -142,8 +271,13 @@ pub(crate) fn update_plot_rect_for_labels_with_y_title(
     cfg: PlotMarginConfig,
     typography: &ExportTypography,
 ) -> f64 {
+    let defaults = curvebook_doc::figure_style_defaults(spec.figure_style.profile, spec.kind);
+    let fonts = AxisFontSizesPt {
+        tick_pt: spec.figure_style.type_roles.tick_pt.unwrap_or(defaults.tick_pt),
+        axis_title_pt: spec.figure_style.type_roles.axis_title_pt.unwrap_or(defaults.axis_title_pt),
+    };
     let (left_base, max_y_w) =
-        compute_y_left_margin_pt(spec, y_ticks, y_title_override, spec.y_axis.show_tick_labels, cfg.suppress_y_axis_labels, typography);
+        compute_y_left_margin_pt(spec, y_ticks, y_title_override, spec.y_axis.show_tick_labels, cfg.suppress_y_axis_labels, fonts, typography);
     let left = (left_base + cfg.extra_left_pt).max(cfg.min_left_pt).min(scene.width_pt * 0.48);
 
     let top = (if spec.title.trim().is_empty() { 20.0 } else { 34.0 } + cfg.extra_top_pt.max(0.0)).min(scene.height_pt * 0.42);
