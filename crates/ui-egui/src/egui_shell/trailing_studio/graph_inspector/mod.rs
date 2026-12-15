@@ -31,7 +31,6 @@ pub enum GraphInspectorPopup {
     LineStyle,
     ErrorBarMetric,
     Palette,
-    AdvPalette,
     CvdPreview,
     SpecializedScale,
     CategoricalTickSource,

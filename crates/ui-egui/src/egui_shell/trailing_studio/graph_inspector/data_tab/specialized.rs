@@ -5,12 +5,13 @@ use curvebook_math::SafeClamp;
 use serde_json::json;
 
 use crate::UiApp;
-use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, widgets};
+use crate::egui_shell::{FrameInspectMeta, PendingUiIntents};
 use crate::i18n::tr;
 
 use super::super::super::helpers::{
     StudioCtx, StudioDropdownOption, StudioEditCtx, StudioMenuPatchSpec, StudioSegmentedOption, StudioSpinnerKind, StudioSpinnerRowSpec,
-    StudioSwitchPatchSpec, studio_menu_patch_row, studio_segmented_patch_row, studio_spec_spinner_row, studio_switch_patch_row,
+    StudioSwitchPatchSpec, studio_field_label, studio_menu_patch_row, studio_section_header, studio_segmented_patch_row, studio_spec_spinner_row,
+    studio_switch_patch_row,
 };
 use super::super::super::{TrailingStudioContext, TrailingStudioEguiState};
 use super::super::GraphInspectorPopup;
@@ -43,11 +44,9 @@ pub(super) fn render_estimation_plot_controls(
 ) {
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
-    let gap = tokens.metrics.space_xs;
     let est = &gs.spec.estimation;
 
-    widgets::subheader_name(ui, tr(locale, "inspector.graph.estimation_title"));
-    ui.add_space(gap);
+    studio_section_header(ui, tokens, tr(locale, "inspector.graph.estimation_title"), None, true);
 
     let eff_options = [
         ("inspector.graph.estimation_effect_size.mean_difference", EstimationEffectSize::MeanDifference),
@@ -87,7 +86,6 @@ pub(super) fn render_estimation_plot_controls(
         },
     );
 
-    ui.add_space(gap);
     let mode_options = [
         ("inspector.graph.estimation_comparison_mode.auto", EstimationComparisonMode::Auto),
         ("inspector.graph.estimation_comparison_mode.shared_control", EstimationComparisonMode::SharedControl),
@@ -126,7 +124,6 @@ pub(super) fn render_estimation_plot_controls(
         },
     );
 
-    ui.add_space(gap);
     studio_switch_patch_row(
         ui,
         tokens,
@@ -145,7 +142,6 @@ pub(super) fn render_estimation_plot_controls(
     );
 
     let paired_checked = est.paired_lines;
-    ui.add_space(gap);
     studio_switch_patch_row(
         ui,
         tokens,
@@ -175,11 +171,9 @@ pub(super) fn render_volcano_controls(
 ) {
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
-    let gap = tokens.metrics.space_xs;
     let cur_vol = state.overlay_volcano(&gs.id, &gs.spec.volcano);
 
-    widgets::subheader_name(ui, tr(locale, "inspector.graph.volcano_title"));
-    ui.add_space(gap);
+    studio_section_header(ui, tokens, tr(locale, "inspector.graph.volcano_title"), None, true);
 
     let p_cur = cur_vol.p_threshold.unwrap_or(0.05).clamp_or_lo(0.0001, 0.5);
     studio_spec_spinner_row(
@@ -207,7 +201,6 @@ pub(super) fn render_volcano_controls(
         },
     );
 
-    ui.add_space(gap);
     let fc_cur = cur_vol.fc_upper.or_else(|| cur_vol.fc_lower.map(f64::abs)).unwrap_or(1.0).clamp_or_lo(0.0, 10.0);
     studio_spec_spinner_row(
         ui,
@@ -240,9 +233,6 @@ pub(super) fn render_volcano_controls(
         },
     );
 
-    ui.add_space(gap);
-    widgets::dim_name(ui, tr(locale, "inspector.graph.volcano_label_mode"));
-    ui.add_space(gap);
     let label_modes = [
         StudioSegmentedOption::new(
             "inspector.graph.volcano_label_mode.none",
@@ -260,14 +250,17 @@ pub(super) fn render_volcano_controls(
             VolcanoLabelMode::PinnedOnly,
         ),
     ];
-    studio_segmented_patch_row(ui, &mut StudioCtx::new(tokens, meta), &label_modes, Some(cur_vol.label_mode), None, ctx_in.enabled, |mode| {
-        let mut next = cur_vol.clone();
-        next.label_mode = mode;
-        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
+    ui.vertical(|col| {
+        col.spacing_mut().item_spacing.y = tokens.metrics.space_xxs;
+        studio_field_label(col, tokens, tr(locale, "inspector.graph.volcano_label_mode"), ctx_in.enabled);
+        studio_segmented_patch_row(col, &mut StudioCtx::new(tokens, meta), &label_modes, Some(cur_vol.label_mode), None, ctx_in.enabled, |mode| {
+            let mut next = cur_vol.clone();
+            next.label_mode = mode;
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
+        });
     });
 
     if cur_vol.label_mode == VolcanoLabelMode::TopN {
-        ui.add_space(gap);
         let top_n_cur = f64::from(cur_vol.top_n_labels.min(MAX_VOLCANO_AUTO_LABELS));
         studio_spec_spinner_row(
             ui,
@@ -294,9 +287,6 @@ pub(super) fn render_volcano_controls(
             },
         );
 
-        ui.add_space(gap);
-        widgets::dim_name(ui, tr(locale, "inspector.graph.volcano_label_rank"));
-        ui.add_space(gap);
         let rank_modes = [
             StudioSegmentedOption::new(
                 "inspector.graph.volcano_label_rank.combined",
@@ -314,22 +304,25 @@ pub(super) fn render_volcano_controls(
                 VolcanoLabelRank::EffectSize,
             ),
         ];
-        studio_segmented_patch_row(
-            ui,
-            &mut StudioCtx::new(tokens, meta),
-            &rank_modes,
-            Some(cur_vol.label_rank_by),
-            None,
-            ctx_in.enabled,
-            |rank_by| {
-                let mut next = cur_vol.clone();
-                next.label_rank_by = rank_by;
-                intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
-            },
-        );
+        ui.vertical(|col| {
+            col.spacing_mut().item_spacing.y = tokens.metrics.space_xxs;
+            studio_field_label(col, tokens, tr(locale, "inspector.graph.volcano_label_rank"), ctx_in.enabled);
+            studio_segmented_patch_row(
+                col,
+                &mut StudioCtx::new(tokens, meta),
+                &rank_modes,
+                Some(cur_vol.label_rank_by),
+                None,
+                ctx_in.enabled,
+                |rank_by| {
+                    let mut next = cur_vol.clone();
+                    next.label_rank_by = rank_by;
+                    intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
+                },
+            );
+        });
     }
 
-    ui.add_space(gap);
     let ns_alpha_cur = f64::from(cur_vol.ns_alpha).clamp_or_lo(0.05, 1.0);
     studio_spec_spinner_row(
         ui,
@@ -356,7 +349,6 @@ pub(super) fn render_volcano_controls(
         },
     );
 
-    ui.add_space(gap);
     studio_switch_patch_row(
         ui,
         tokens,

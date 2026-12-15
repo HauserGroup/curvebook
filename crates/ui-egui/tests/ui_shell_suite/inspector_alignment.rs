@@ -1,0 +1,452 @@
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+//! Graph Inspector `Data` tab alignment, layout hygiene, and visual/a11y parity tests (`R10.65`).
+
+use curvebook_doc::{
+    Cell, ColumnDesignHint, ColumnTable, DataSheet, ErrorBarMetric, ErrorBarSpec, GraphSheet, GraphicalDataObject, ProjectDocument, SheetId,
+    SubcolumnMode, SummaryMeasure, TableArchetype, XyTable,
+};
+use curvebook_engine::Session;
+use curvebook_palette::{CanvasPreviewFilter, Rgba8};
+use curvebook_ui_egui::UiApp;
+use curvebook_ui_egui::egui_shell::Tokens;
+use curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver;
+use curvebook_ui_egui::inspect::inspect_ui_tree_for_metrics;
+use curvebook_ui_egui::interaction::ViewportMetrics;
+use egui::{Rect, Shape};
+use serde_json::json;
+
+use crate::common::{ShellTestState, TestRes, assert_clean_parity, make_shell_driver_with_state};
+use crate::helpers::{click_all, exec, has_widget, open_graph_inspector_driver, scroll_inspector_to, widget_value};
+
+fn build_inspector_audit_app() -> Result<UiApp, String> {
+    let mut doc = ProjectDocument::new("Graph Inspector Audit").map_err(|e| e.to_string())?;
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(3), 2, 4).map_err(|e| e.to_string())?;
+    xy.x_title = String::from("Log [Conc]");
+    xy.data_sets[0].title = String::from("Wild-Type");
+    xy.data_sets[1].title = String::from("Variant R1");
+    for (r, x) in [1.0_f64, 2.0, 3.0, 4.0].iter().enumerate() {
+        xy.x_cells[r][0] = Cell::number(*x);
+        for rep in 0..3 {
+            xy.data_sets[0].cells[r][rep] = Cell::number(10.0 * (r as f64 + 1.0) + (rep as f64) * 1.5);
+            xy.data_sets[1].cells[r][rep] = Cell::number(6.0 * (r as f64 + 1.0) + (rep as f64) * 1.2);
+        }
+    }
+    let xy_ds = DataSheet::new(SheetId::new("ds-xy"), "Dose Response", TableArchetype::Xy(xy)).map_err(|e| e.to_string())?;
+    let xy_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-xy"), &xy_ds).map_err(|e| e.to_string())?;
+
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).map_err(|e| e.to_string())?;
+    for (c, title) in ["Vehicle", "10 nM", "100 nM"].iter().enumerate() {
+        col.data_sets[c].title = (*title).to_owned();
+        for r in 0..4 {
+            col.data_sets[c].cells[r][0] = Cell::number(15.0 * (c as f64 + 1.0) + (r as f64) * 2.0);
+        }
+    }
+    let col_ds = DataSheet::new(SheetId::new("ds-col"), "Efficacy", TableArchetype::Column(col)).map_err(|e| e.to_string())?;
+    let col_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-col"), &col_ds).map_err(|e| e.to_string())?;
+
+    doc.add_data_sheet(xy_ds).map_err(|e| e.to_string())?;
+    doc.add_graph_sheet(xy_gs).map_err(|e| e.to_string())?;
+    doc.add_data_sheet(col_ds).map_err(|e| e.to_string())?;
+    doc.add_graph_sheet(col_gs).map_err(|e| e.to_string())?;
+    doc.active_sheet_id = Some(SheetId::new("g-xy"));
+
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    app.nav.welcome.open = false;
+    app.nav.inspector_open = true;
+    app.egui_views.trailing_collapsed_rail = false;
+    exec(
+        &mut app,
+        "graph.setSeries",
+        json!({ "sheet_id": "g-xy", "all_series": true, "y_error_bars": ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() } }),
+    )?;
+    exec(
+        &mut app,
+        "graph.setSeries",
+        json!({
+            "sheet_id": "g-col",
+            "all_series": true,
+            "gdo": GraphicalDataObject::BarWithReplicates {
+                summary: SummaryMeasure::Mean,
+                fill_color: Rgba8::rgba(0, 114, 178, 200),
+                border_color: Rgba8::BLACK,
+                border_width_pt: 1.0,
+                replicate_overlay: None,
+            },
+            "y_error_bars": ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() }
+        }),
+    )?;
+    app.sync_views();
+    Ok(app)
+}
+
+fn collect_shape_rects(shape: &Shape, out: &mut Vec<Rect>) {
+    match shape {
+        Shape::Rect(rs) => out.push(rs.rect),
+        Shape::Vec(list) => {
+            for s in list {
+                collect_shape_rects(s, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_shape_texts(shape: &Shape, out: &mut Vec<(Rect, String)>) {
+    match shape {
+        Shape::Text(ts) => {
+            let r = ts.galley.rect.translate(ts.pos.to_vec2());
+            out.push((r, ts.galley.text().to_owned()));
+        }
+        Shape::Vec(list) => {
+            for s in list {
+                collect_shape_texts(s, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Find the painted value-chip box (`Rect`) for a `render_scrub_unit_field` row by matching a
+/// painted `Shape::Rect` inside the spinner's row band (`>= 50 pt` wide, narrower than the row).
+fn painted_spinner_chip_rect(drv: &EguiHumanPathDriver<'_, ShellTestState>, row_rect: Rect) -> Option<Rect> {
+    let mut rects = Vec::new();
+    for cs in drv.clipped_shapes() {
+        collect_shape_rects(&cs.shape, &mut rects);
+    }
+    rects
+        .into_iter()
+        .filter(|r| {
+            r.left() > row_rect.left() + 20.0
+                && r.right() <= row_rect.right() + 1.5
+                && r.width() >= 50.0
+                && r.width() < row_rect.width() - 20.0
+                && (r.center().y - row_rect.center().y).abs() <= 2.5
+                && r.height() >= 20.0
+                && r.height() <= row_rect.height() + 1.5
+        })
+        .min_by(|a, b| a.left().total_cmp(&b.left()))
+}
+
+fn assert_inspector_alignment_and_no_truncation(
+    drv: &EguiHumanPathDriver<'_, ShellTestState>,
+    sheet_label: &str,
+    dropdown_wids: &[&str],
+    segmented_first_wids: &[&str],
+    spinner_wids: &[&str],
+    switch_wids: &[&str],
+) -> TestRes {
+    let tokens = Tokens::default();
+    let seg_inset = tokens.metrics.space_xxs;
+
+    let first_dd = drv
+        .frame_meta()
+        .find_by_widget_id(dropdown_wids[0])
+        .ok_or_else(|| format!("{sheet_label}: missing reference dropdown `{}`", dropdown_wids[0]))?;
+    let rail_left = first_dd.unclipped_rect.left();
+    let rail_right = first_dd.unclipped_rect.right();
+
+    for &wid in dropdown_wids {
+        let e = drv.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("{sheet_label}: missing dropdown `{wid}`"))?;
+        assert!(
+            (e.unclipped_rect.left() - rail_left).abs() <= 1.0,
+            "{sheet_label}: dropdown `{wid}` left {:.2} deviates from rail {:.2}",
+            e.unclipped_rect.left(),
+            rail_left
+        );
+        assert!(
+            (e.unclipped_rect.right() - rail_right).abs() <= 1.0,
+            "{sheet_label}: dropdown `{wid}` right {:.2} deviates from rail {:.2}",
+            e.unclipped_rect.right(),
+            rail_right
+        );
+    }
+
+    for &wid in segmented_first_wids {
+        let e = drv.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("{sheet_label}: missing segmented `{wid}`"))?;
+        let track_left = e.unclipped_rect.left() - seg_inset;
+        assert!(
+            (track_left - rail_left).abs() <= 1.0,
+            "{sheet_label}: segmented `{wid}` track left {track_left:.2} deviates from rail {rail_left:.2}"
+        );
+    }
+
+    let mut row_left: Option<f32> = None;
+    for &wid in spinner_wids {
+        let e = drv.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("{sheet_label}: missing spinner `{wid}`"))?;
+        row_left.get_or_insert(e.unclipped_rect.left());
+        let chip = painted_spinner_chip_rect(drv, e.unclipped_rect)
+            .ok_or_else(|| format!("{sheet_label}: could not locate painted value chip for spinner `{wid}` (row={:?})", e.unclipped_rect))?;
+        assert!(
+            (chip.left() - rail_left).abs() <= 1.0,
+            "{sheet_label}: spinner `{wid}` chip left {:.2} deviates from dropdown rail {:.2}",
+            chip.left(),
+            rail_left
+        );
+        assert!(
+            (e.unclipped_rect.right() - rail_right).abs() <= 1.0,
+            "{sheet_label}: spinner `{wid}` trailing edge {:.2} deviates from rail {:.2}",
+            e.unclipped_rect.right(),
+            rail_right
+        );
+    }
+
+    for &wid in switch_wids {
+        let e = drv.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("{sheet_label}: missing switch `{wid}`"))?;
+        if let Some(expected_row_left) = row_left {
+            assert!(
+                (e.unclipped_rect.left() - expected_row_left).abs() <= 1.0,
+                "{sheet_label}: switch `{wid}` left {:.2} deviates from label rail {expected_row_left:.2}",
+                e.unclipped_rect.left()
+            );
+        }
+        assert!(
+            (e.unclipped_rect.right() - rail_right).abs() <= 1.0,
+            "{sheet_label}: switch `{wid}` trailing edge {:.2} deviates from rail {:.2}",
+            e.unclipped_rect.right(),
+            rail_right
+        );
+    }
+
+    // Zero truncated labels on any Data-tab control (`V5.7`, `#1.2`).
+    for entry in &drv.frame_meta().entries {
+        if entry.widget_id.starts_with("inspector.graph.") {
+            assert!(
+                !entry.ellipsized,
+                "{sheet_label}: inspector widget `{}` (`{}`) truncated unexpectedly (rect={:?})",
+                entry.widget_id, entry.label, entry.unclipped_rect
+            );
+        }
+    }
+    let inspector_left = row_left.unwrap_or(rail_left - 120.0) - 16.0;
+    for rec in drv.ellipsis_records() {
+        if rec.ellipsized && rec.text_rect.left() >= inspector_left && rec.text_rect.top() >= 160.0 {
+            return Err(format!("{sheet_label}: unexpected ellipsized text run `{}` at {:?}", rec.full_text, rec.text_rect));
+        }
+    }
+
+    assert_clean_parity(drv, sheet_label)?;
+    Ok(())
+}
+
+#[test]
+fn graph_inspector_data_tab_alignment_zero_truncation_and_clean_parity() -> TestRes {
+    let app = build_inspector_audit_app()?;
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    let mut drv = make_shell_driver_with_state(
+        ShellTestState::new(app).with_commit_all().with_merge_passes(),
+        ViewportMetrics::new(1440.0, 1400.0, 1.0),
+        tokens,
+    );
+
+    // 1. XY Graph (Advanced expanded): dropdowns, segmented controls, spinners, and switches share one rail.
+    open_graph_inspector_driver(&mut drv, &SheetId::new("g-xy"), "data")?;
+    drv.state_mut().views.trailing_studio.graph_inspector.data_advanced_open = true;
+    drv.run_settled();
+    assert_inspector_alignment_and_no_truncation(
+        &drv,
+        "xy_data_expanded",
+        &[
+            "inspector.graph.series_color",
+            "inspector.graph.symbol_fill",
+            "inspector.graph.line_dash",
+            "inspector.graph.eb_metric",
+            "inspector.graph.palette",
+            "inspector.graph.cvd_preview",
+        ],
+        &["inspector.graph.shape.Circle", "inspector.graph.eb_dir.both", "inspector.graph.series_axis.left_y"],
+        &[
+            "inspector.graph.symbol_size_pt",
+            "inspector.graph.line_width_pt",
+            "inspector.graph.error_bar_stroke_pt",
+            "inspector.graph.series_offset_x",
+        ],
+        &["inspector.graph.show_raw_data", "inspector.graph.show_symbols"],
+    )?;
+
+    // 2. Column/Bar Graph (Advanced expanded): includes Orientation 2-col row and Bar Border spinner.
+    open_graph_inspector_driver(&mut drv, &SheetId::new("g-col"), "data")?;
+    drv.state_mut().views.trailing_studio.graph_inspector.data_advanced_open = true;
+    drv.run_settled();
+    assert_inspector_alignment_and_no_truncation(
+        &drv,
+        "col_data_expanded",
+        &["inspector.graph.series_color", "inspector.graph.eb_metric", "inspector.graph.palette", "inspector.graph.cvd_preview"],
+        &["inspector.graph.eb_dir.both", "inspector.graph.orientation.vertical", "inspector.graph.series_axis.left_y"],
+        &[
+            "inspector.graph.bar_width_pt",
+            "inspector.graph.bar_border_width_pt",
+            "inspector.graph.error_bar_stroke_pt",
+            "inspector.graph.series_offset_x",
+        ],
+        &["inspector.graph.show_raw_data", "inspector.graph.bar_width_auto"],
+    )?;
+
+    Ok(())
+}
+
+fn assert_mixed_opacity_and_zero_stop(drv: &mut EguiHumanPathDriver<'_, ShellTestState>) -> TestRes {
+    scroll_inspector_to(drv, "inspector.graph.alpha.50")?;
+    drv.click_widget_id("inspector.graph.alpha.50")?;
+    scroll_inspector_to(drv, "inspector.graph.apply_all")?;
+    drv.click_widget_id("inspector.graph.apply_all")?;
+    drv.run_settled();
+
+    let slider_rect = drv.frame_meta().find_by_widget_id("inspector.graph.alpha_slider").unwrap().unclipped_rect;
+    let mut texts = Vec::new();
+    for cs in drv.clipped_shapes() {
+        collect_shape_texts(&cs.shape, &mut texts);
+    }
+    let has_mixed_readout = texts.iter().any(|(r, t)| {
+        t.trim() == "Mixed" && r.bottom() <= slider_rect.top() + 4.0 && r.top() >= slider_rect.top() - 26.0 && r.right() <= slider_rect.right() + 4.0
+    });
+    assert!(has_mixed_readout, "expected `Mixed` readout on Opacity header row when All series opacities differ");
+
+    scroll_inspector_to(drv, "inspector.graph.alpha.0")?;
+    drv.click_widget_id("inspector.graph.alpha.0")?;
+    let gs_after_zero = drv.state().app.document().graph_sheet(&SheetId::new("g-xy")).ok_or("missing g-xy")?;
+    for (idx, s) in gs_after_zero.spec.series.iter().enumerate() {
+        let alpha = match &s.gdo {
+            GraphicalDataObject::ScatterAndLine { marker: Some(m), .. } => m.fill_color.a,
+            _ => 255,
+        };
+        assert_eq!(alpha, 0, "clicking 0% opacity stop must set series {idx} alpha to 0");
+    }
+    Ok(())
+}
+
+fn assert_cvd_sync_and_accesskit(drv: &mut EguiHumanPathDriver<'_, ShellTestState>) -> TestRes {
+    // CVD Preview syncs bi-directionally with live canvas `app.preview_filter`.
+    assert_eq!(drv.state().app.preview_filter, CanvasPreviewFilter::Normal);
+    assert_eq!(widget_value(drv, "inspector.graph.cvd_preview")?, Some(json!("Normal")));
+    click_all(drv, &["inspector.graph.cvd_preview", "inspector.graph.cvd.deutan"])?;
+    assert_eq!(drv.state().app.preview_filter, CanvasPreviewFilter::Deuteranopia);
+    assert_eq!(widget_value(drv, "inspector.graph.cvd_preview")?, Some(json!("Deutan")));
+    assert!(has_widget(drv, "status.preview_filter"), "footer preview filter indicator should activate when CVD preview is set");
+
+    drv.state_mut().app.preview_filter = CanvasPreviewFilter::Tritanopia;
+    drv.run_settled();
+    assert_eq!(widget_value(drv, "inspector.graph.cvd_preview")?, Some(json!("Tritan")));
+
+    click_all(drv, &["inspector.graph.cvd_preview", "inspector.graph.cvd.none"])?;
+    assert_eq!(drv.state().app.preview_filter, CanvasPreviewFilter::Normal);
+    assert_eq!(widget_value(drv, "inspector.graph.cvd_preview")?, Some(json!("Normal")));
+
+    // AccessKit + `ui_inspect` verification (`interface-design.md §9.1`): non-empty labels,
+    // accurate roles, and `is_expanded` state on disclosure & dropdown controls (`I9.2`, `I9.3`).
+    let ak_tree = drv.accesskit_tree().ok_or("missing AccessKit tree on settled frame")?;
+    let mut checked_ak = 0usize;
+    for entry in &drv.frame_meta().entries {
+        if !entry.widget_id.starts_with("inspector.graph.") {
+            continue;
+        }
+        let (_, ak_node) = ak_tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == entry.accesskit_id)
+            .ok_or_else(|| format!("missing AccessKit node for `{}`", entry.widget_id))?;
+        assert!(!ak_node.is_hidden(), "AccessKit node for `{}` must not be hidden", entry.widget_id);
+        let ak_label = ak_node.label().unwrap_or("").trim();
+        assert!(!ak_label.is_empty(), "unlabelled AccessKit node for `{}` (role={:?})", entry.widget_id, ak_node.role());
+        checked_ak += 1;
+    }
+    assert!(checked_ak >= 10, "expected >= 10 inspector AccessKit nodes, got {checked_ak}");
+
+    let adv_entry = drv.frame_meta().find_by_widget_id("inspector.graph.data.advanced_toggle").ok_or("missing advanced_toggle")?;
+    let (_, adv_ak) = ak_tree.nodes.iter().find(|(id, _)| *id == adv_entry.accesskit_id).ok_or("missing advanced_toggle AccessKit node")?;
+    assert_eq!(adv_ak.is_expanded(), Some(true), "expanded Advanced disclosure must expose AccessKit is_expanded=Some(true)");
+
+    let cvd_entry = drv.frame_meta().find_by_widget_id("inspector.graph.cvd_preview").ok_or("missing cvd_preview")?;
+    let (_, cvd_ak) = ak_tree.nodes.iter().find(|(id, _)| *id == cvd_entry.accesskit_id).ok_or("missing cvd_preview AccessKit node")?;
+    assert_eq!(cvd_ak.role(), egui::accesskit::Role::ComboBox);
+    assert_eq!(cvd_ak.is_expanded(), Some(false), "closed CVD Preview combobox must expose AccessKit is_expanded=Some(false)");
+
+    let mut inspect_app = build_inspector_audit_app()?;
+    exec(&mut inspect_app, "sheet.select", json!({ "sheet_id": "g-col" }))?;
+    inspect_app.nav.inspector_open = true;
+    inspect_app.egui_views.trailing_collapsed_rail = false;
+    inspect_app.egui_views.trailing_studio.graph_inspector.data_advanced_open = true;
+    inspect_app.sync_views();
+    let snap = inspect_ui_tree_for_metrics(&inspect_app, ViewportMetrics::new(1440.0, 1400.0, 1.0), None, true);
+    for tab_wid in [
+        "inspector.graph.tab.data",
+        "inspector.graph.tab.axes",
+        "inspector.graph.tab.legends",
+        "inspector.graph.tab.annotations",
+        "inspector.graph.tab.canvas",
+    ] {
+        let hit = snap.find_widget(tab_wid).ok_or_else(|| format!("ui_inspect missing `{tab_wid}`"))?;
+        assert_eq!(hit.role, "tab");
+        assert!(!hit.label.trim().is_empty());
+        assert!(hit.bounds.is_some());
+    }
+    assert!(snap.find_widget("inspector.graph.adv_palette").is_none(), "ui_inspect must not expose removed adv_palette");
+    Ok(())
+}
+
+#[test]
+fn graph_inspector_data_tab_promotions_mixed_opacity_cvd_sync_and_stable_width() -> TestRes {
+    let app = build_inspector_audit_app()?;
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    let mut drv = make_shell_driver_with_state(
+        ShellTestState::new(app).with_commit_all().with_merge_passes(),
+        ViewportMetrics::new(1440.0, 1200.0, 1.0),
+        tokens,
+    );
+    open_graph_inspector_driver(&mut drv, &SheetId::new("g-xy"), "data")?;
+    drv.state_mut().views.trailing_studio.graph_inspector.data_advanced_open = false;
+    drv.run_settled();
+
+    // 1. Primary graph-shaping controls (Series Display + Opacity with 0% stop) are top-level while Advanced is collapsed.
+    for wid in [
+        "inspector.graph.series_gdo.scatter_line",
+        "inspector.graph.series_gdo.bar_replicates",
+        "inspector.graph.alpha_slider",
+        "inspector.graph.alpha.0",
+        "inspector.graph.alpha.25",
+        "inspector.graph.alpha.50",
+        "inspector.graph.alpha.75",
+        "inspector.graph.alpha.100",
+        "inspector.graph.palette",
+        "inspector.graph.data.advanced_toggle",
+    ] {
+        assert!(has_widget(&drv, wid), "expected top-level widget `{wid}` while Advanced is collapsed");
+    }
+    assert!(!has_widget(&drv, "inspector.graph.adv_palette"), "duplicate adv_palette must not exist");
+
+    // Record top-level control rects before expanding Advanced to prove zero width shift (`V4.12`).
+    let color_rect_collapsed = drv.frame_meta().find_by_widget_id("inspector.graph.series_color").unwrap().unclipped_rect;
+    let palette_rect_collapsed = drv.frame_meta().find_by_widget_id("inspector.graph.palette").unwrap().unclipped_rect;
+    let adv_toggle_rect_collapsed = drv.frame_meta().find_by_widget_id("inspector.graph.data.advanced_toggle").unwrap().unclipped_rect;
+
+    // 2. Mixed opacity readout when `All series` opacities differ, plus `0%` stop click.
+    assert_mixed_opacity_and_zero_stop(&mut drv)?;
+
+    // 3. Expand Advanced -> verify zero panel width shift and duplicate `adv_palette` remains absent.
+    scroll_inspector_to(&mut drv, "inspector.graph.data.advanced_toggle")?;
+    drv.click_widget_id("inspector.graph.data.advanced_toggle")?;
+    assert!(drv.state().views.trailing_studio.graph_inspector.data_advanced_open);
+    scroll_inspector_to(&mut drv, "inspector.graph.series_color")?;
+    let color_rect_expanded = drv.frame_meta().find_by_widget_id("inspector.graph.series_color").unwrap().unclipped_rect;
+    scroll_inspector_to(&mut drv, "inspector.graph.palette")?;
+    let palette_rect_expanded = drv.frame_meta().find_by_widget_id("inspector.graph.palette").unwrap().unclipped_rect;
+    scroll_inspector_to(&mut drv, "inspector.graph.data.advanced_toggle")?;
+    let adv_toggle_rect_expanded = drv.frame_meta().find_by_widget_id("inspector.graph.data.advanced_toggle").unwrap().unclipped_rect;
+
+    assert!(
+        (color_rect_expanded.left() - color_rect_collapsed.left()).abs() <= 0.5
+            && (color_rect_expanded.width() - color_rect_collapsed.width()).abs() <= 0.5
+    );
+    assert!(
+        (palette_rect_expanded.left() - palette_rect_collapsed.left()).abs() <= 0.5
+            && (palette_rect_expanded.width() - palette_rect_collapsed.width()).abs() <= 0.5
+    );
+    assert!((adv_toggle_rect_expanded.width() - adv_toggle_rect_collapsed.width()).abs() <= 0.5);
+
+    scroll_inspector_to(&mut drv, "inspector.graph.cvd_preview")?;
+    assert!(!has_widget(&drv, "inspector.graph.adv_palette"), "duplicate adv_palette must remain removed in Advanced");
+
+    // 4-5. CVD bi-directional sync, AccessKit labels/roles/expanded states, and `ui_inspect`.
+    assert_cvd_sync_and_accesskit(&mut drv)
+}

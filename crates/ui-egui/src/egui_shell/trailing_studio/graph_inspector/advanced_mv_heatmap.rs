@@ -8,7 +8,7 @@ use curvebook_doc::{
     WhiskerMethod,
 };
 use curvebook_math::SafeClamp;
-use curvebook_palette::{ColorRamp, ColormapId, simulate_cvd};
+use curvebook_palette::{ColorRamp, ColormapId, simulate_preview_filter};
 use egui::{CornerRadius, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use serde_json::json;
 
@@ -172,10 +172,7 @@ pub(super) fn render_heatmap_advanced(
     for i in 0..n {
         let t = (i as f64) / ((n - 1) as f64);
         let c = cur_ramp.sample(t);
-        let preview_c = match state.graph_inspector.cvd_preview {
-            Some(kind) => simulate_cvd(c, kind, 1.0),
-            None => c,
-        };
+        let preview_c = simulate_preview_filter(c, app.preview_filter);
         let cell = Rect::from_min_size(Pos2::new(ramp_rect.left() + (i as f32) * sw, ramp_rect.top()), Vec2::new(sw + 0.5, ramp_rect.height()));
         ui.painter().rect_filled(cell, CornerRadius::ZERO, rgba8_to_color32(preview_c));
     }
@@ -232,8 +229,8 @@ pub(super) fn render_heatmap_advanced(
 
     if !state.graph_inspector.heatmap_auto_range {
         ui.add_space(gap);
-        let min_prefix = format!("{}:", tr(locale, "axes.min"));
-        let max_prefix = format!("{}:", tr(locale, "axes.max"));
+        let min_prefix = tr(locale, "axes.min");
+        let max_prefix = tr(locale, "axes.max");
         studio_range_pair_inputs(
             ui,
             &mut StudioCtx::new(tokens, meta),
@@ -246,14 +243,14 @@ pub(super) fn render_heatmap_advanced(
                     widget_id: "inspector.graph.heatmap.min",
                     label: tr(locale, "inspector.heatmap.min"),
                     hint: tr(locale, "axes.min"),
-                    inline_prefix: Some(&min_prefix),
+                    inline_prefix: Some(min_prefix),
                 },
                 max: StudioRangeFieldSpec {
                     id: max_id,
                     widget_id: "inspector.graph.heatmap.max",
                     label: tr(locale, "inspector.heatmap.max"),
                     hint: tr(locale, "axes.max"),
-                    inline_prefix: Some(&max_prefix),
+                    inline_prefix: Some(max_prefix),
                 },
                 width: 68.0,
                 enabled: ctx_in.enabled,
@@ -768,8 +765,8 @@ pub(super) fn render_mv_advanced(
     }
     ui.add_space(gap);
     widgets::dim_name(ui, tr(locale, "inspector.mv.color_domain_clamp"));
-    let min_prefix = format!("{}:", tr(locale, "axes.min"));
-    let max_prefix = format!("{}:", tr(locale, "axes.max"));
+    let min_prefix = tr(locale, "axes.min");
+    let max_prefix = tr(locale, "axes.max");
     let mut set_oor_clamp = false;
     studio_range_pair_inputs(
         ui,
@@ -783,14 +780,14 @@ pub(super) fn render_mv_advanced(
                 widget_id: "inspector.graph.mv.color_clamp_min",
                 label: tr(locale, "inspector.mv.clamp_min"),
                 hint: tr(locale, "axes.auto"),
-                inline_prefix: Some(&min_prefix),
+                inline_prefix: Some(min_prefix),
             },
             max: StudioRangeFieldSpec {
                 id: max_id,
                 widget_id: "inspector.graph.mv.color_clamp_max",
                 label: tr(locale, "inspector.mv.clamp_max"),
                 hint: tr(locale, "axes.auto"),
-                inline_prefix: Some(&max_prefix),
+                inline_prefix: Some(max_prefix),
             },
             width: 68.0,
             enabled: ctx_in.enabled && is_cont_now,

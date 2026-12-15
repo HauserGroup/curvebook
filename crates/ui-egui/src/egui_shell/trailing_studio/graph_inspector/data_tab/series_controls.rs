@@ -172,7 +172,6 @@ pub(super) fn render_regression_overlay_controls(
     }
 
     if any_overlay {
-        ui.add_space(gap);
         studio_switch_patch_row(
             ui,
             tokens,
@@ -200,7 +199,6 @@ pub(super) fn render_symbol_controls(
     let SeriesTarget { gs, series, targets, sel_idx, apply_all } = target;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
-    let gap = tokens.metrics.space_xs;
     let sample_marker = current_series_marker(series).or_else(|| targets.iter().find_map(current_series_marker));
     let any_marker = sample_marker.is_some();
     let marker = sample_marker.unwrap_or_default();
@@ -221,7 +219,6 @@ pub(super) fn render_symbol_controls(
         });
     });
 
-    ui.add_space(gap);
     studio_series_spinner_row(
         ui,
         &mut StudioEditCtx::new(app, tokens, meta, state, intents),
@@ -242,7 +239,6 @@ pub(super) fn render_symbol_controls(
         |_, size_pt, intents| push_series_field(gs, sel_idx, apply_all, "marker", json!({ "size_pt": size_pt }), intents),
     );
 
-    ui.add_space(gap);
     let uniform_fill = uniform_by(targets, |s| current_series_marker(s).map(|m| m.fill_mode));
     let fill_text = match uniform_fill {
         Some(Some(mode)) => marker_fill_label(locale, mode),
@@ -296,7 +292,6 @@ pub(super) fn render_line_controls(
     let SeriesTarget { gs, series, targets, sel_idx, apply_all } = target;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
-    let gap = tokens.metrics.space_xs;
     let sample_line = current_series_line(series).or_else(|| targets.iter().find_map(current_series_line));
     let any_scatter = targets.iter().any(|s| matches!(s.gdo, GraphicalDataObject::ScatterAndLine { .. }));
 
@@ -346,7 +341,6 @@ pub(super) fn render_line_controls(
                 push_series_field(gs, sel_idx, apply_all, "connecting_line", val, intents);
             },
         );
-        ui.add_space(gap);
     }
 
     let cur_width = sample_line.map_or(1.5, |(_, w)| w);
@@ -383,7 +377,6 @@ pub(super) fn render_bar_width_controls(
     let SeriesTarget { gs, series, targets, sel_idx, apply_all } = target;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
-    let gap = tokens.metrics.space_xs;
     let disp_w = series.bar_width_override_pt.or_else(|| targets.iter().find_map(|s| s.bar_width_override_pt)).unwrap_or(24.0);
     let all_auto = targets.iter().all(|s| s.bar_width_override_pt.is_none());
 
@@ -408,7 +401,6 @@ pub(super) fn render_bar_width_controls(
         |_, width_pt, intents| push_series_field(gs, sel_idx, apply_all, "bar_width_pt", json!(width_pt), intents),
     );
 
-    ui.add_space(gap);
     studio_switch_patch_row(
         ui,
         tokens,
@@ -433,7 +425,6 @@ pub(super) fn render_error_bar_controls(
     let SeriesTarget { gs, targets, sel_idx, apply_all, .. } = target;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
-    let gap = tokens.metrics.space_xs;
     let uniform_metric = uniform_by(targets, |s| s.y_error_bars.map(|e| e.metric));
     let any_eb = targets.iter().any(|s| s.y_error_bars.is_some());
     let metric_text = uniform_metric.map_or_else(|| tr(locale, "inspector.mixed"), |m| error_bar_metric_label(locale, m));
@@ -480,7 +471,6 @@ pub(super) fn render_error_bar_controls(
     );
 
     if any_eb {
-        ui.add_space(gap);
         let dirs = [
             StudioSegmentedOption::new("inspector.graph.eb_dir.both", tr(locale, "r13.axes.dir_both"), ErrorBarDirection::Both),
             StudioSegmentedOption::new("inspector.graph.eb_dir.upper", tr(locale, "inspector.graph.eb_dir.upper"), ErrorBarDirection::UpperOnly),

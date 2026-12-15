@@ -27,6 +27,7 @@ mod gui_sanity_sweeps;
 mod helpers;
 mod i18n_hidpi_a11y;
 mod i18n_theme;
+mod inspector_alignment;
 mod interaction_hidpi_qol;
 mod manual_menu_paths;
 mod menu_label_hygiene;
