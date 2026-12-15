@@ -1165,3 +1165,28 @@ fn result_visible_rows_cache_reuses_arc_and_invalidates_on_collapse_or_mutation(
     let mutated = cached_result_visible_rows(&ctx, scope, &sid, 0, 11, &tab, &state);
     assert!(!Arc::ptr_eq(&expanded, &mutated));
 }
+
+#[test]
+fn interactive_accesskit_gated_frame_populates_viewport_rect_and_paints_results_table() {
+    let (doc, _rs_id) = make_nl_test_sheet();
+    let app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    let mut views = crate::egui_shell::EguiShellViewState::default();
+    let mut meta = FrameInspectMeta::default();
+    let mut intents = crate::egui_shell::PendingUiIntents::default();
+
+    let ctx = egui::Context::default();
+    ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("cb.interactive_accesskit_gated"), true));
+    let screen = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 800.0));
+    let raw = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+
+    let mut output = ctx.run_ui(raw, |ui| {
+        crate::egui_shell::inspect_bridge::render_egui_shell_frame_with_host(ui, &app, &mut views, &mut meta, &mut intents, false);
+    });
+    output.textures_delta.clear();
+
+    assert!(meta.viewport_rect.is_positive(), "meta.viewport_rect must be populated even when interactive AccessKit gating is enabled");
+    assert_eq!(meta.viewport_rect, screen);
+    assert!(!collect_text_colors(&output.shapes, "Best-fit value").is_empty(), "results table header must paint under interactive AccessKit gating");
+    assert!(!collect_text_colors(&output.shapes, "LogIC50").is_empty(), "results table row label must paint under interactive AccessKit gating");
+    assert!(!collect_text_colors(&output.shapes, "Unstable").is_empty(), "results table cell text must paint under interactive AccessKit gating");
+}
