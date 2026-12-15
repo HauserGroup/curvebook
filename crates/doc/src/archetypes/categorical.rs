@@ -108,24 +108,15 @@ mod tests {
 
         // Negative count must be rejected.
         *table.data_sets[1].cell_mut(1, 0).expect("cell (1,1)") = Cell::number(-1.0);
-        assert!(matches!(
-            table.validate_counts(),
-            Err(DocError::InvalidCellValue { archetype: TableKind::Contingency, row: 1, col: 1, .. })
-        ));
+        assert!(matches!(table.validate_counts(), Err(DocError::InvalidCellValue { archetype: TableKind::Contingency, row: 1, col: 1, .. })));
 
         // Fractional count must be rejected.
         *table.data_sets[1].cell_mut(1, 0).expect("cell (1,1)") = Cell::number(2.5);
-        assert!(matches!(
-            table.validate_counts(),
-            Err(DocError::InvalidCellValue { archetype: TableKind::Contingency, row: 1, col: 1, .. })
-        ));
+        assert!(matches!(table.validate_counts(), Err(DocError::InvalidCellValue { archetype: TableKind::Contingency, row: 1, col: 1, .. })));
 
         // Text cell must be rejected.
         *table.data_sets[1].cell_mut(1, 0).expect("cell (1,1)") = Cell::text("abc");
-        assert!(matches!(
-            table.validate_counts(),
-            Err(DocError::InvalidCellValue { archetype: TableKind::Contingency, row: 1, col: 1, .. })
-        ));
+        assert!(matches!(table.validate_counts(), Err(DocError::InvalidCellValue { archetype: TableKind::Contingency, row: 1, col: 1, .. })));
     }
 }
 

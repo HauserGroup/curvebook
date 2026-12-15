@@ -378,8 +378,11 @@ mod tests {
             Some("analysis.x_transform.slope")
         );
         assert_eq!(
-            math_preset_first_non_finite_float(&MathTransformPreset::LinearScale { slope: 1.0, intercept: f64::NEG_INFINITY }, "analysis.y_transform")
-                .as_deref(),
+            math_preset_first_non_finite_float(
+                &MathTransformPreset::LinearScale { slope: 1.0, intercept: f64::NEG_INFINITY },
+                "analysis.y_transform"
+            )
+            .as_deref(),
             Some("analysis.y_transform.intercept")
         );
         assert_eq!(
@@ -468,16 +471,11 @@ mod tests {
         let bad_r2 = NonlinearFitSpec { flag_r_squared_below: Some(f64::NAN), ..NonlinearFitSpec::new("straight_line") };
         assert_eq!(nonlinear_fit_first_non_finite_float(&bad_r2).as_deref(), Some("analysis.flag_r_squared_below"));
 
-        let bad_rout = NonlinearFitSpec {
-            method: FitMethod::RoutOutlierElimination { fdr_q_percent: f64::INFINITY },
-            ..NonlinearFitSpec::new("straight_line")
-        };
+        let bad_rout =
+            NonlinearFitSpec { method: FitMethod::RoutOutlierElimination { fdr_q_percent: f64::INFINITY }, ..NonlinearFitSpec::new("straight_line") };
         assert_eq!(nonlinear_fit_first_non_finite_float(&bad_rout).as_deref(), Some("analysis.fit_method.fdr_q_percent"));
 
-        let bad_weight = NonlinearFitSpec {
-            weighting: WeightingScheme::GeneralPowerY(f64::NEG_INFINITY),
-            ..NonlinearFitSpec::new("straight_line")
-        };
+        let bad_weight = NonlinearFitSpec { weighting: WeightingScheme::GeneralPowerY(f64::NEG_INFINITY), ..NonlinearFitSpec::new("straight_line") };
         assert_eq!(nonlinear_fit_first_non_finite_float(&bad_weight).as_deref(), Some("analysis.weighting.power"));
 
         let bad_range = NonlinearFitSpec { x_range_filter: Some((Some(f64::NAN), None)), ..NonlinearFitSpec::new("straight_line") };
