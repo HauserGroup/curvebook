@@ -1092,19 +1092,44 @@ fn grouped_row_factor_cell(grp: &GroupedTable, r: usize) -> Cell {
 
 fn convert_mv_to_grouped(mv: &MultipleVariablesTable, acc: &mut ConversionAcc<'_>) -> Result<TableArchetype, TransformError> {
     let part = MvPartition::from_table(mv)?;
-    if part.cat_cols.len() >= 2 && !part.num_cols.is_empty() {
-        return pivot_mv_two_way_to_grouped(mv, &part, acc);
-    }
-    if part.cat_cols.len() == 1 && !part.num_cols.is_empty() {
-        return pivot_mv_one_factor_to_grouped(mv, &part, acc);
-    }
+    let archetype = if part.cat_cols.len() >= 2 && !part.num_cols.is_empty() {
+        pivot_mv_two_way_to_grouped(mv, &part, acc)?
+    } else if part.cat_cols.len() == 1 && !part.num_cols.is_empty() {
+        pivot_mv_one_factor_to_grouped(mv, &part, acc)?
+    } else {
+        // No categorical grouping columns (or only categorical/label columns): direct column projection.
+        let mut grouped = GroupedTable::new(SubcolumnMode::RawReplicates(1), mv.variables.len(), part.rows)?;
+        grouped.row_titles = resized_titles(&mv.row_titles, part.rows);
+        let all_cols: Vec<usize> = (0..mv.variables.len()).collect();
+        DataSetSubcolumnUnpacker::new(acc, part.rows).copy_mv_vars_to_datasets(mv, &all_cols, &mut grouped.data_sets);
+        return Ok(TableArchetype::Grouped(grouped));
+    };
+    warn_if_row_factor_coerced_to_text(mv, &part, &archetype, acc);
+    Ok(archetype)
+}
 
-    // No categorical grouping columns (or only categorical/label columns): direct column projection.
-    let mut grouped = GroupedTable::new(SubcolumnMode::RawReplicates(1), mv.variables.len(), part.rows)?;
-    grouped.row_titles = resized_titles(&mv.row_titles, part.rows);
-    let all_cols: Vec<usize> = (0..mv.variables.len()).collect();
-    DataSetSubcolumnUnpacker::new(acc, part.rows).copy_mv_vars_to_datasets(mv, &all_cols, &mut grouped.data_sets);
-    Ok(TableArchetype::Grouped(grouped))
+fn warn_if_row_factor_coerced_to_text(
+    mv: &MultipleVariablesTable,
+    part: &MvPartition,
+    archetype: &TableArchetype,
+    acc: &mut ConversionAcc<'_>,
+) {
+    let TableArchetype::Grouped(grouped) = archetype else {
+        return;
+    };
+    if grouped.row_numeric_spacing.is_some() {
+        return;
+    }
+    let Some(row_fac_var) = part.cat_cols.first().and_then(|&c| mv.variables.get(c)) else {
+        return;
+    };
+    let numeric_count = row_fac_var.cells.iter().take(part.rows).filter(|c| c.active_number().is_some()).count();
+    if numeric_count > 0 {
+        acc.warn_lossy(format!(
+            "Factor `{}` mixes numeric and text levels; its {numeric_count} numeric value(s) become text row titles",
+            row_fac_var.title
+        ));
+    }
 }
 
 fn build_grouped_shell(
