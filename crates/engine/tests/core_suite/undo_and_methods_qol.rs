@@ -862,3 +862,60 @@ fn roc_prespecified_cutpoint_command_and_methods_report() {
 
     let _ = err_cmd(&mut session, "analysis.updateParams", json!({ "sheet_id": "res-roc", "params": { "prespecified_cutpoint": "not-a-number" } }));
 }
+
+#[test]
+fn run_blocked_and_singular_reml_surface_in_methods_report() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, DataSheet, GroupedTable, NestedAnalysisSpec, NestedTable, OneWayAnovaSpec, OneWayMethod, ProjectDocument,
+        ResultSheet, SheetId, SubcolumnMode, TableArchetype,
+    };
+    use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
+
+    let mut doc = ProjectDocument::new("R33.18 Report").unwrap();
+
+    // 1. Run-blocked grouped comparison (3 days x 2 conditions x 2 technical replicates).
+    let mut gt = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 3).unwrap();
+    gt.row_titles = vec![String::from("Day 1"), String::from("Day 2"), String::from("Day 3")];
+    gt.data_sets[0].title = String::from("Control");
+    gt.data_sets[1].title = String::from("Drug");
+    for (r, &(c, d)) in [(10.0, 14.0), (12.0, 15.5), (11.0, 15.0)].iter().enumerate() {
+        gt.data_sets[0].cells[r][0] = Cell::number(c - 0.2);
+        gt.data_sets[0].cells[r][1] = Cell::number(c + 0.2);
+        gt.data_sets[1].cells[r][0] = Cell::number(d - 0.2);
+        gt.data_sets[1].cells[r][1] = Cell::number(d + 0.2);
+    }
+    doc.add_data_sheet(DataSheet::new("d-rb", "RunBlocked", TableArchetype::Grouped(gt)).unwrap()).unwrap();
+    let spec_rb = AnalysisSpec::new(
+        SheetId::new("r-rb"),
+        SheetId::new("d-rb"),
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false }, ..Default::default() }),
+    )
+    .unwrap();
+    doc.add_result_sheet(ResultSheet::new(spec_rb).unwrap()).unwrap();
+
+    // 2. Singular nested REML (zero between-subcluster variance).
+    let mut nt = NestedTable::new(2, 3, 4).unwrap();
+    nt.groups[0].title = String::from("Ctrl");
+    nt.groups[1].title = String::from("Drug");
+    for s in 0..3 {
+        for (r, &v) in [9.0, 10.0, 11.0, 10.0].iter().enumerate() {
+            nt.groups[0].cells[r][s] = Cell::number(v);
+            nt.groups[1].cells[r][s] = Cell::number(v + 5.0);
+        }
+    }
+    doc.add_data_sheet(DataSheet::new("d-nt", "Nested", TableArchetype::Nested(nt)).unwrap()).unwrap();
+    let spec_nt =
+        AnalysisSpec::new(SheetId::new("r-nt"), SheetId::new("d-nt"), AnalysisKind::NestedComparison(NestedAnalysisSpec::default())).unwrap();
+    doc.add_result_sheet(ResultSheet::new(spec_nt).unwrap()).unwrap();
+
+    let mut session = Session::from_document(doc);
+    session.recalculate_all().unwrap();
+
+    let rep_rb = generate_methods_report(session.document(), &SheetId::new("r-rb"), ReportFormat::PlainText).unwrap();
+    assert!(rep_rb.contains("Run-blocked unit of assignment"), "missing run-blocked checklist in report:\n{rep_rb}");
+    assert!(rep_rb.contains("Day 1, Day 2, Day 3"), "missing contributing runs in report:\n{rep_rb}");
+
+    let rep_nt = generate_methods_report(session.document(), &SheetId::new("r-nt"), ReportFormat::PlainText).unwrap();
+    assert!(rep_nt.contains("[WARN] REML convergence and variance boundaries"), "missing singular REML warn in report:\n{rep_nt}");
+    assert!(rep_nt.contains("Singular mixed-model fit"), "missing singular fit wording in report:\n{rep_nt}");
+}

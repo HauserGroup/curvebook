@@ -326,6 +326,11 @@ impl AnalysisKind {
                 }
                 TransformAnalysisSpec::Simulate { .. } | TransformAnalysisSpec::RandomSample { .. } => true,
             },
+            Self::OneWayAnova(s) => match table_kind {
+                TableKind::Column | TableKind::MultipleVariables => true,
+                TableKind::Grouped => matches!(s.method, OneWayMethod::RepeatedMeasures { .. }),
+                _ => false,
+            },
             other => other.descriptor().supports_table_kind(table_kind),
         }
     }

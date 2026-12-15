@@ -207,12 +207,12 @@ Owner: agent · Status: in progress — claimed: agent, 2026-12-15, branch featu
 - [x] **Normalisation:** record what was divided by what, and add one quiet note on one-sample tests of control-normalised data.
 
 ### R33.18 Run-blocked comparisons and mixed-fit flags
-Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none; coordinate with `R26.17` · Gate: post-Beta (non-blocking)
+Owner: claimed: r33-2-effect-ci, 2026-12-15, branch feature/R33.18-run-blocked-and-singular-reml · Status: in progress · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none; coordinate with `R26.17` · Gate: post-Beta (non-blocking)
 
 `SP3.6`, `SP3.7`.
 
-- [ ] **Run-blocked summary:** one value per run and condition, the contrast estimated within runs, individual run contrasts beside the pooled estimate.
-- [ ] **Mixed-fit flags:** singular or boundary fits flagged on every REML path (one-way, nested, factorial, repeated-measures two-way), without simplifying the model.
+- [x] **Run-blocked summary:** one value per run and condition, the contrast estimated within runs, individual run contrasts beside the pooled estimate.
+- [x] **Mixed-fit flags:** singular or boundary fits flagged on every REML path (one-way, nested, factorial, repeated-measures two-way), without simplifying the model.
 
 ### R33.19 Stated nulls, assumptions, and reasons for defaults
 Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.4`, `R33.10` · Gate: post-Beta (non-blocking)
