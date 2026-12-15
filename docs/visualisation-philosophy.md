@@ -26,7 +26,16 @@ A CurveBook figure serves two linked jobs for experimental scientists working un
 1. **Seeing the data honestly during analysis:** exposing raw observations, distribution shape, pairing/nesting structure, outliers, and model fit before conclusions harden.
 2. **Communicating the result in print and on screen:** producing publication-ready figures that encode the primary comparison accurately, state uncertainty clearly, stay legible at final printed size and under colour-vision deficiency or greyscale printing, and match the statistical analysis that produced them.
 
-### 1.2 Relationship to Statistics and UX
+### 1.2 Cognitive foundations *(draft)*
+
+Scientific figures work by exploiting the strengths of human vision while designing around its bottlenecks ([Franconeri et al., 2021](visualisation-philosophy-sources.md#franconeri-padilla-shah-zacks--hullman-2021)):
+
+- **Parallel gist vs. serial comparison.** Viewers extract global ensemble statistics (means, extrema, outliers, overall shape) across a figure in parallel within a fraction of a second, whereas comparing specific subsets of values is slow, serial (only a handful per second), and limited in relational complexity. Visual grouping cues (`connecting lines > proximity > colour > shape`) and direct depictions of differences ("deltas") steer which comparisons a reader actually makes.
+- **Perceptual accuracy & known illusions.** Visual channels differ in precision depending on the task (position beats length, area, and intensity for two-value ratio judgments, though intensity can outperform position for judging averages across many values). Figures must guard against recurring perceptual distortions: truncated length axes (which mislead even when marked with a broken-axis symbol), steep-slope line-difference illusions, intensity-on-intensity contrast illusions, scaling circles/icons by radius instead of area, 3D perspective distortion, and spurious category boundaries in multi-hue colormaps.
+- **Working memory & graph schemas.** Viewers interpret figures through learned schemas (e.g., up = more, right = more, darker/more opaque = more on white paper; bars invite discrete comparisons while lines invite continuous trends) and under tight working-memory limits. Direct labels avoid the back-and-forth lookup cost of legends where unambiguous, and authors suffer from a *curse of knowledge* that makes them overestimate what a naive reader will notice without visual guidance. Clean defaults are justified by reducing working-memory load, preventing illusions, and guiding comparison—not by a bare "minimal ink" mantra, for which empirical evidence is mixed.
+- **Honest uncertainty perception.** Bar containers and bare error bars invite systematic misreadings—including within-the-bar bias, mistaking confidence intervals for discrete data ranges, misreading interval overlap, and overestimating treatment effects when inferential intervals (SE/CI) are shown without underlying spread. Showing distributions, individual observations, or discrete frequency framings calibrates judgment more reliably (and links directly to [`statistical-philosophy.md`](statistical-philosophy.md) `SP1`–`SP2`).
+
+### 1.3 Relationship to Statistics and UX
 
 - **Statistics** ([`statistical-philosophy.md`](statistical-philosophy.md)) defines *what* is estimated, which observations are independent, and what uncertainty belongs to the inference.
 - **Visualisation** (this document) defines *how* those data, summaries, uncertainty intervals, and diagnostics are visually encoded on figure paper.
