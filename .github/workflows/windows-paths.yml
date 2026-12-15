@@ -1,0 +1,48 @@
+# Path-triggered pull-request workflow exercising Windows path normalization,
+# confined filesystem operations, and engine path-policy rules on windows-latest.
+name: Windows path coverage
+
+on:
+  pull_request:
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - 'crates/platform/**'
+      - 'crates/format/src/**'
+      - 'crates/engine/src/**'
+      - apps/curvebook/src/os_open_file.rs
+      - apps/curvebook/src/paths_and_prefs.rs
+      - apps/curvebook/src/single_instance.rs
+      - .github/workflows/windows-paths.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-paths-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CI: 'true'
+  CARGO_INCREMENTAL: '0'
+  CARGO_NET_RETRY: '5'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_PROFILE_TEST_STRIP: symbols
+
+jobs:
+  windows-paths:
+    name: Windows path & platform tests
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: ./.github/actions/rust-toolchain
+      - name: Run platform unit tests
+        run: cargo test --locked -p curvebook-platform --lib
+      - name: Run engine path-policy tests
+        run: cargo test --locked -p curvebook-engine --test core_suite path_policy

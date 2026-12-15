@@ -328,8 +328,18 @@ mod tests {
         let workflow = include_str!("../../.github/workflows/ci.yml");
         let setup = include_str!("../../.github/actions/ci-setup/action.yml");
         assert!(
-            workflow.contains("stage: [lint, doctests, features, policy]"),
+            workflow.contains("stage: [lint, features, policy]"),
             "hosted CI must run independent quality stages (including policy) in parallel with build"
+        );
+        assert!(
+            workflow.contains("CARGO_PROFILE_TEST_DEBUG: '0'") && workflow.contains("CARGO_PROFILE_TEST_STRIP: symbols"),
+            "hosted CI `build` job must strip debug info from test binaries"
+        );
+        assert!(
+            workflow.contains("cargo test --locked --workspace --doc")
+                && workflow.contains("cargo doc --locked --workspace --no-deps")
+                && workflow.contains("RUSTDOCFLAGS: '-D warnings'"),
+            "hosted CI `build` job must run workspace doctests and rustdoc checks on the warm target directory"
         );
         for stage in ["tests", "performance"] {
             assert!(workflow.contains(&format!("- stage: {stage}")), "hosted CI build-dependent `checks` matrix must include `- stage: {stage}`");
@@ -342,6 +352,9 @@ mod tests {
         }
         assert!(workflow.contains("CURVEBOOK_CI_TEST_PARTITION:"), "hosted CI must forward matrix.partition via env");
         for stage in HOSTED_STAGES {
+            if *stage == "doctests" {
+                continue;
+            }
             assert!(
                 workflow.contains(&format!("[{stage},"))
                     || workflow.contains(&format!(", {stage},"))

@@ -5,6 +5,7 @@ mod deps;
 mod file_size;
 mod hygiene;
 mod lint_policy;
+mod test_hygiene;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -149,6 +150,7 @@ pub fn check_all_hygiene_and_sizes(root: &Path) -> (Vec<HygieneViolation>, Vec<F
     hygiene::check_source_hygiene_cached(root, &mut cache, &mut violations);
     lint_policy::check_lint_policy_cached(root, &mut cache, &mut violations);
     lint_policy::check_integration_test_binaries_cached(root, &mut cache, &mut violations);
+    test_hygiene::check_test_hygiene_cached(root, &mut cache, &mut violations);
     sort_dedup_hygiene(&mut violations);
     let baseline = file_size::parse_baseline_tsv(file_size::BASELINE_TSV);
     let sizes = file_size::check_file_sizes_cached(root, &mut cache, &baseline);
