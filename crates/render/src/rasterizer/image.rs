@@ -24,7 +24,13 @@ pub(crate) fn render_raster_image_with_bounds(img: &mut RasterImage, prim: &Scen
     let Some(vis_doc) = prim.crop.visible_rect(curvebook_doc::RectPt::from(bounds)) else {
         return;
     };
-    if !bounds.width.is_finite() || !bounds.height.is_finite() || bounds.width <= 0.0 || bounds.height <= 0.0 {
+    if !bounds.x.is_finite()
+        || !bounds.y.is_finite()
+        || !bounds.width.is_finite()
+        || !bounds.height.is_finite()
+        || bounds.width <= 0.0
+        || bounds.height <= 0.0
+    {
         return;
     }
 
@@ -52,9 +58,17 @@ pub(crate) fn render_raster_image_with_bounds(img: &mut RasterImage, prim: &Scen
     let dst_w = img.width_px as usize;
 
     for py in y_lo..y_hi {
-        let sy_pt = (f64::from(py) + 0.5) / sy;
+        let py_center = f64::from(py) + 0.5;
+        if py_center < clip.min_y || py_center >= clip.max_y {
+            continue;
+        }
+        let sy_pt = py_center / sy;
         for px in x_lo..x_hi {
-            let sx_pt = (f64::from(px) + 0.5) / sx;
+            let px_center = f64::from(px) + 0.5;
+            if px_center < clip.min_x || px_center >= clip.max_x {
+                continue;
+            }
+            let sx_pt = px_center / sx;
             let dx = sx_pt - cx;
             let dy = sy_pt - cy;
             let ux = cx + dx * cos_t + dy * sin_t;

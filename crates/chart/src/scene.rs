@@ -722,7 +722,7 @@ pub(crate) fn text_primitive_bounds_pt(t: &PositionedText, typography: &ExportTy
 /// Inspect a compiled [`ChartScene`] for typography or stroke violations at print dimensions (`QOL-8`).
 #[must_use]
 pub fn preflight_check_scene(scene: &ChartScene) -> Vec<PreflightIssue> {
-    preflight_check_scene_with_typography(scene, ExportTypography::bundled_only())
+    preflight_check_scene_with_typography(scene, ExportTypography::global_default())
 }
 
 fn push_unique_edge(edges: &mut Vec<&'static str>, edge: &'static str) {
@@ -746,8 +746,143 @@ fn check_rect_against_bounds(tb: RectPt, min_x: f64, min_y: f64, max_x: f64, max
     }
 }
 
+fn normalize_clip_rect(rect: RectPt) -> RectPt {
+    RectPt::new(rect.x, rect.y, rect.width, rect.height)
+}
+
+fn effective_primitive_clip(clip_stack: &[RectPt], local_clip: Option<RectPt>) -> Option<RectPt> {
+    let local = local_clip.map(normalize_clip_rect);
+    match (clip_stack.last().copied(), local) {
+        (Some(s), Some(l)) => Some(intersect_clip_rect(s, l)),
+        (Some(s), None) => Some(s),
+        (None, Some(l)) => Some(l),
+        (None, None) => None,
+    }
+}
+
+fn text_is_visible(t: &PositionedText) -> bool {
+    t.rich.spans.iter().any(|span| !span.text.trim().is_empty() && span.color.unwrap_or(t.color).a > 0)
+}
+
+enum PrimitiveBounds {
+    Empty,
+    NonFinite,
+    Rect(RectPt),
+}
+
+fn path_bounds_pt(path: &Path2D, stroke_half_width: f64) -> PrimitiveBounds {
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    let mut any = false;
+    let mut visit = |p: PointPt| -> bool {
+        if !p.x.is_finite() || !p.y.is_finite() {
+            return false;
+        }
+        any = true;
+        min_x = min_x.min(p.x);
+        max_x = max_x.max(p.x);
+        min_y = min_y.min(p.y);
+        max_y = max_y.max(p.y);
+        true
+    };
+    for cmd in &path.commands {
+        let ok = match *cmd {
+            PathCmd::MoveTo(p) | PathCmd::LineTo(p) => visit(p),
+            PathCmd::QuadTo { control, to } => visit(control) && visit(to),
+            PathCmd::CubicTo { c1, c2, to } => visit(c1) && visit(c2) && visit(to),
+            PathCmd::Close => true,
+        };
+        if !ok {
+            return PrimitiveBounds::NonFinite;
+        }
+    }
+    if !any {
+        return PrimitiveBounds::Empty;
+    }
+    let pad = if stroke_half_width.is_finite() { stroke_half_width.max(0.0) } else { 0.0 };
+    let x0 = min_x - pad;
+    let y0 = min_y - pad;
+    let w = (max_x - min_x) + 2.0 * pad;
+    let h = (max_y - min_y) + 2.0 * pad;
+    if !x0.is_finite() || !y0.is_finite() || !w.is_finite() || !h.is_finite() {
+        return PrimitiveBounds::NonFinite;
+    }
+    PrimitiveBounds::Rect(RectPt::new(x0, y0, w.max(0.0), h.max(0.0)))
+}
+
+fn raster_image_bounds_pt(img: &SceneRasterImage) -> PrimitiveBounds {
+    let b = img.bounds_pt;
+    if !b.x.is_finite() || !b.y.is_finite() || !b.width.is_finite() || !b.height.is_finite() || !img.rotation_deg.is_finite() {
+        return PrimitiveBounds::NonFinite;
+    }
+    if b.width <= 0.0 || b.height <= 0.0 {
+        return PrimitiveBounds::Empty;
+    }
+    let Some(vis_doc) = img.crop.visible_rect(curvebook_doc::RectPt::from(b)) else {
+        return PrimitiveBounds::Empty;
+    };
+    let vis = RectPt::from(vis_doc);
+    if vis.width <= 0.0 || vis.height <= 0.0 {
+        return PrimitiveBounds::Empty;
+    }
+    let cx = b.x + 0.5 * b.width;
+    let cy = b.y + 0.5 * b.height;
+    let (sin_t, cos_t) = img.rotation_deg.to_radians().sin_cos();
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for vx in [vis.x, vis.right()] {
+        for vy in [vis.y, vis.bottom()] {
+            let dx = vx - cx;
+            let dy = vy - cy;
+            let wx = cx + dx * cos_t - dy * sin_t;
+            let wy = cy + dx * sin_t + dy * cos_t;
+            min_x = min_x.min(wx);
+            max_x = max_x.max(wx);
+            min_y = min_y.min(wy);
+            max_y = max_y.max(wy);
+        }
+    }
+    if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
+        return PrimitiveBounds::NonFinite;
+    }
+    PrimitiveBounds::Rect(RectPt::new(min_x, min_y, (max_x - min_x).max(0.0), (max_y - min_y).max(0.0)))
+}
+
+fn clipped_bounds_overflow_edges(bounds: PrimitiveBounds, scene: &ChartScene, eff_clip: Option<RectPt>, edges: &mut Vec<&'static str>) -> bool {
+    let mut local_edges = Vec::new();
+    match bounds {
+        PrimitiveBounds::Empty => return false,
+        PrimitiveBounds::NonFinite => {
+            push_unique_edge(&mut local_edges, "non-finite");
+        }
+        PrimitiveBounds::Rect(tb) => {
+            let vis = if let Some(c) = eff_clip {
+                if c.width <= 0.0 || c.height <= 0.0 || tb.right() < c.x || tb.x > c.right() || tb.bottom() < c.y || tb.y > c.bottom() {
+                    return false;
+                }
+                intersect_clip_rect(tb, c)
+            } else {
+                tb
+            };
+            check_rect_against_bounds(vis, -2.0, -2.0, scene.width_pt + 2.0, scene.height_pt + 2.0, &mut local_edges);
+        }
+    }
+    for e in &local_edges {
+        push_unique_edge(edges, e);
+    }
+    !local_edges.is_empty()
+}
+
 fn text_overflow_edges(t: &PositionedText, scene: &ChartScene, active_clip: Option<RectPt>, typography: &ExportTypography) -> Vec<&'static str> {
     let mut edges = Vec::new();
+    if !t.anchor_pt.x.is_finite() || !t.anchor_pt.y.is_finite() {
+        push_unique_edge(&mut edges, "non-finite");
+        return edges;
+    }
     let anchor_box = RectPt::new(t.anchor_pt.x, t.anchor_pt.y, 0.0, 0.0);
     check_rect_against_bounds(anchor_box, -2.0, -2.0, scene.width_pt + 2.0, scene.height_pt + 2.0, &mut edges);
     if let Some(tb) = text_primitive_bounds_pt(t, typography) {
@@ -817,25 +952,30 @@ fn preflight_check_scene_scaled(scene: &ChartScene, typography: &ExportTypograph
     let mut min_stroke_found: Option<f64> = None;
     let mut clipped_text_count = 0_usize;
     let mut clipped_label_samples: Vec<String> = Vec::new();
+    let mut clipped_path_count = 0_usize;
+    let mut clipped_path_edges: Vec<&'static str> = Vec::new();
+    let mut clipped_image_count = 0_usize;
+    let mut clipped_image_edges: Vec<&'static str> = Vec::new();
     let mut clip_stack: Vec<RectPt> = Vec::new();
 
     for prim in &scene.primitives {
         match prim {
             ScenePrimitive::PushClip { rect } => {
-                let effective = clip_stack.last().copied().map_or(*rect, |prev| intersect_clip_rect(prev, *rect));
+                let norm = normalize_clip_rect(*rect);
+                let effective = clip_stack.last().copied().map_or(norm, |prev| intersect_clip_rect(prev, norm));
                 clip_stack.push(effective);
             }
             ScenePrimitive::PopClip => {
                 clip_stack.pop();
             }
-            ScenePrimitive::Text(t) if !t.rich.plain_text().trim().is_empty() => {
+            ScenePrimitive::Text(t) if text_is_visible(t) => {
                 if t.font_size_pt > 0.0 {
                     let eff_base = t.font_size_pt * export_scale;
                     if eff_base < 5.0 {
                         min_font_found = Some(min_font_found.map_or(eff_base, |m| m.min(eff_base)));
                     }
                     for span in &t.rich.spans {
-                        if !span.text.trim().is_empty() {
+                        if !span.text.trim().is_empty() && span.color.unwrap_or(t.color).a > 0 {
                             let eff_pt = eff_base * effective_span_scale(span);
                             if eff_pt > 0.0 && eff_pt < 5.0 {
                                 min_font_found = Some(min_font_found.map_or(eff_pt, |m| m.min(eff_pt)));
@@ -851,13 +991,31 @@ fn preflight_check_scene_scaled(scene: &ChartScene, typography: &ExportTypograph
                     }
                 }
             }
-            ScenePrimitive::Path { stroke: Some(s), .. } if s.width_pt > 0.0 => {
-                let eff_w = s.width_pt * export_scale;
-                if eff_w > 0.0 && eff_w < 0.25 {
-                    min_stroke_found = Some(min_stroke_found.map_or(eff_w, |m| m.min(eff_w)));
+            ScenePrimitive::Path { path, fill, stroke, clip } => {
+                let has_fill = fill.is_some_and(|f| f.color.a > 0);
+                let visible_stroke = stroke.filter(|s| s.color.a > 0 && s.width_pt.is_finite() && s.width_pt > 0.0);
+                if !has_fill && visible_stroke.is_none() {
+                    continue;
+                }
+                if let Some(s) = visible_stroke {
+                    let eff_w = s.width_pt * export_scale;
+                    if eff_w > 0.0 && eff_w < 0.25 {
+                        min_stroke_found = Some(min_stroke_found.map_or(eff_w, |m| m.min(eff_w)));
+                    }
+                }
+                let stroke_half_w = visible_stroke.map_or(0.0, |s| 0.5 * s.width_pt);
+                let eff_clip = effective_primitive_clip(&clip_stack, *clip);
+                if clipped_bounds_overflow_edges(path_bounds_pt(path, stroke_half_w), scene, eff_clip, &mut clipped_path_edges) {
+                    clipped_path_count += 1;
                 }
             }
-            _ => {}
+            ScenePrimitive::RasterImage(img) => {
+                let eff_clip = effective_primitive_clip(&clip_stack, img.clip);
+                if clipped_bounds_overflow_edges(raster_image_bounds_pt(img), scene, eff_clip, &mut clipped_image_edges) {
+                    clipped_image_count += 1;
+                }
+            }
+            ScenePrimitive::Text(_) => {}
         }
     }
 
@@ -885,6 +1043,24 @@ fn preflight_check_scene_scaled(scene: &ChartScene, typography: &ExportTypograph
             code: String::from("text_outside_canvas"),
             severity: String::from("warn"),
             message: format!("{clipped_text_count} {noun} outside canvas/clip bounds ({:.1}x{:.1} pt){detail}", scene.width_pt, scene.height_pt),
+        });
+    }
+    if clipped_path_count > 0 {
+        let edge_str = clipped_path_edges.join("/");
+        let noun = if clipped_path_count == 1 { "path extends" } else { "paths extend" };
+        issues.push(PreflightIssue {
+            code: String::from("path_outside_canvas"),
+            severity: String::from("warn"),
+            message: format!("{clipped_path_count} {noun} outside canvas bounds ({:.1}x{:.1} pt) ({edge_str})", scene.width_pt, scene.height_pt),
+        });
+    }
+    if clipped_image_count > 0 {
+        let edge_str = clipped_image_edges.join("/");
+        let noun = if clipped_image_count == 1 { "image extends" } else { "images extend" };
+        issues.push(PreflightIssue {
+            code: String::from("image_outside_canvas"),
+            severity: String::from("warn"),
+            message: format!("{clipped_image_count} {noun} outside canvas bounds ({:.1}x{:.1} pt) ({edge_str})", scene.width_pt, scene.height_pt),
         });
     }
     for w in &scene.warnings {
@@ -934,3 +1110,7 @@ pub fn fnv1a_64_step(mut hash: u64, bytes: &[u8]) -> u64 {
 pub fn fnv1a_64(bytes: &[u8]) -> u64 {
     fnv1a_64_step(FNV1A_64_OFFSET_BASIS, bytes)
 }
+
+#[cfg(test)]
+#[path = "scene_tests.rs"]
+mod tests;

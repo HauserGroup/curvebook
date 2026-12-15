@@ -604,6 +604,11 @@ fn point_within_curve_bound(pt: Point) -> bool {
     pt.x.abs() <= MAX_CURVE_COORD_PX && pt.y.abs() <= MAX_CURVE_COORD_PX
 }
 
+#[inline]
+fn clamp_curve_point(pt: Point) -> Point {
+    Point::new(pt.x.clamp_or_lo(-MAX_CURVE_COORD_PX, MAX_CURVE_COORD_PX), pt.y.clamp_or_lo(-MAX_CURVE_COORD_PX, MAX_CURVE_COORD_PX))
+}
+
 fn fill_bezpath_px_into(path: &Path2D, view: Affine, bez: &mut BezPath) {
     bez.truncate(0);
     let mut has_current = false;
@@ -631,16 +636,17 @@ fn fill_bezpath_px_into(path: &Path2D, view: Affine, bez: &mut BezPath) {
             PathCmd::QuadTo { control, to } => {
                 if let (Some(c), Some(t)) = (map_pt_affine(view, control.x, control.y), map_pt_affine(view, to.x, to.y)) {
                     if !has_current {
-                        bez.move_to(c);
-                        current_pt = c;
+                        current_pt = clamp_curve_point(c);
+                        bez.move_to(current_pt);
                         has_current = true;
                     }
                     if point_within_curve_bound(current_pt) && point_within_curve_bound(c) && point_within_curve_bound(t) {
                         bez.quad_to(c, t);
-                    } else if point_within_curve_bound(t) {
-                        bez.line_to(t);
+                        current_pt = t;
+                    } else {
+                        current_pt = clamp_curve_point(t);
+                        bez.line_to(current_pt);
                     }
-                    current_pt = t;
                 }
             }
             PathCmd::CubicTo { c1, c2, to } => {
@@ -648,8 +654,8 @@ fn fill_bezpath_px_into(path: &Path2D, view: Affine, bez: &mut BezPath) {
                     (map_pt_affine(view, c1.x, c1.y), map_pt_affine(view, c2.x, c2.y), map_pt_affine(view, to.x, to.y))
                 {
                     if !has_current {
-                        bez.move_to(p1);
-                        current_pt = p1;
+                        current_pt = clamp_curve_point(p1);
+                        bez.move_to(current_pt);
                         has_current = true;
                     }
                     if point_within_curve_bound(current_pt)
@@ -658,10 +664,11 @@ fn fill_bezpath_px_into(path: &Path2D, view: Affine, bez: &mut BezPath) {
                         && point_within_curve_bound(t)
                     {
                         bez.curve_to(p1, p2, t);
-                    } else if point_within_curve_bound(t) {
-                        bez.line_to(t);
+                        current_pt = t;
+                    } else {
+                        current_pt = clamp_curve_point(t);
+                        bez.line_to(current_pt);
                     }
-                    current_pt = t;
                 }
             }
             PathCmd::Close => {
@@ -703,18 +710,16 @@ fn snap_orthogonal_points(pts: &mut [Point], closed: bool, snapped_w: f64, cap: 
         let dx = (b.x - a.x).abs();
         let dy = (b.y - a.y).abs();
         if dx <= 1e-9 && dy > 1e-9 {
-            if let Some(f) = touches_v.get_mut(i) {
-                *f = true;
-            }
-            if let Some(f) = touches_v.get_mut(j) {
-                *f = true;
+            for idx in [i, j] {
+                if let Some(f) = touches_v.get_mut(idx) {
+                    *f = true;
+                }
             }
         } else if dy <= 1e-9 && dx > 1e-9 {
-            if let Some(f) = touches_h.get_mut(i) {
-                *f = true;
-            }
-            if let Some(f) = touches_h.get_mut(j) {
-                *f = true;
+            for idx in [i, j] {
+                if let Some(f) = touches_h.get_mut(idx) {
+                    *f = true;
+                }
             }
         }
     }
@@ -1041,7 +1046,7 @@ impl OpaqueCircleBatch {
     /// bounding-box `Pixmap` and emit it as a single `vello_cpu` image rect (preserving exact
     /// z-order and clipping while avoiding thousands of per-dot vector paths).
     fn try_flush_stamped_pixmap(&self, ctx: &mut RenderContext, fill_color: Rgba8, stroke_color: Rgba8, clip: ClipRectPx) -> bool {
-        if self.circles.iter().any(|c| c.r_px > 6.0) {
+        if self.circles.iter().any(|c| c.r_px > 6.0 || !c.width_px.is_finite() || c.width_px > 64.0) {
             return false;
         }
         let mut min_x = f64::INFINITY;
@@ -1087,10 +1092,12 @@ impl OpaqueCircleBatch {
         let mut cached_stamp: Option<(u32, u32, usize, Vec<PremulRgba8>)> = None;
 
         for c in &self.circles {
+            let pad = c.r_px + 0.5 * c.width_px + 1.5;
+            if !(c.center.x >= x0 - pad && c.center.x <= x1 + pad && c.center.y >= y0 - pad && c.center.y <= y1 + pad) {
+                continue;
+            }
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let rq = (c.r_px * 16.0).round().max(0.0) as u32;
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let wq = (c.width_px * 16.0).round().max(0.0) as u32;
+            let (rq, wq) = ((c.r_px * 16.0).round().max(0.0) as u32, (c.width_px * 16.0).round().max(0.0) as u32);
 
             let needs_rebuild = cached_stamp.as_ref().is_none_or(|&(cr, cw, _, _)| cr != rq || cw != wq);
             if needs_rebuild {
@@ -1146,14 +1153,9 @@ impl OpaqueCircleBatch {
             };
             let side = rad * 2 + 1;
             #[allow(clippy::cast_possible_truncation)]
-            let cx_i = (c.center.x - x0 - 0.5).round() as isize;
-            #[allow(clippy::cast_possible_truncation)]
-            let cy_i = (c.center.y - y0 - 0.5).round() as isize;
-            let rad_i = rad as isize;
-            let dst_x0 = cx_i - rad_i;
-            let dst_y0 = cy_i - rad_i;
-            let sx_start = (-dst_x0).max(0) as usize;
-            let sy_start = (-dst_y0).max(0) as usize;
+            let (cx_i, cy_i) = ((c.center.x - x0 - 0.5).round() as isize, (c.center.y - y0 - 0.5).round() as isize);
+            let (dst_x0, dst_y0) = (cx_i - rad as isize, cy_i - rad as isize);
+            let (sx_start, sy_start) = ((-dst_x0).max(0) as usize, (-dst_y0).max(0) as usize);
             let sx_end = ((bw_usize as isize) - dst_x0).max(0).min(side as isize) as usize;
             let sy_end = ((bh_usize as isize) - dst_y0).max(0).min(side as isize) as usize;
             if sx_start >= sx_end || sy_start >= sy_end {
@@ -1431,31 +1433,28 @@ fn draw_raster_image(ctx: &mut RenderContext, prim: &SceneRasterImage, view: Aff
     let (Ok(w_u16), Ok(h_u16)) = (u16::try_from(src_w), u16::try_from(src_h)) else {
         return;
     };
+    let bounds = prim.bounds_pt;
     if src_w == 0
         || src_h == 0
         || prim.rgba.len() != expected_len
-        || !prim.rotation_deg.is_finite()
-        || !prim.bounds_pt.width.is_finite()
-        || !prim.bounds_pt.height.is_finite()
-        || prim.bounds_pt.width <= 0.0
-        || prim.bounds_pt.height <= 0.0
+        || ![bounds.x, bounds.y, bounds.width, bounds.height, prim.rotation_deg].into_iter().all(f64::is_finite)
+        || bounds.width <= 0.0
+        || bounds.height <= 0.0
     {
         return;
     }
 
-    let bounds = prim.bounds_pt;
     let Some(vis_doc) = prim.crop.visible_rect(curvebook_doc::RectPt::from(bounds)) else {
         return;
     };
     let vis = RectPt::from(vis_doc);
-    if vis.width <= 0.0 || vis.height <= 0.0 {
+    let (cx, cy) = (bounds.x + 0.5 * bounds.width, bounds.y + 0.5 * bounds.height);
+    if vis.width <= 0.0 || vis.height <= 0.0 || !cx.is_finite() || !cy.is_finite() {
         return;
     }
 
     let pixmap = Pixmap::from_parts(prim.rgba.clone(), w_u16, h_u16, PixelMetadata::new(ImageAlphaType::Alpha, true));
 
-    let cx = bounds.x + 0.5 * bounds.width;
-    let cy = bounds.y + 0.5 * bounds.height;
     let world_from_doc = view * Affine::translate((cx, cy)) * Affine::rotate(prim.rotation_deg.to_radians()) * Affine::translate((-cx, -cy));
     let doc_from_src_px =
         Affine::translate((bounds.x, bounds.y)) * Affine::scale_non_uniform(bounds.width / f64::from(src_w), bounds.height / f64::from(src_h));
