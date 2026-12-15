@@ -25,6 +25,7 @@ mod pages_site;
 mod pending;
 mod release_scan;
 mod rust_lex;
+mod rustc_lock;
 pub mod scan_util;
 mod schemas;
 mod screenshots;
@@ -88,6 +89,10 @@ commands:
 ";
 
 pub fn run_cli() -> ExitCode {
+    if let Some(lock) = std::env::var_os(rustc_lock::LOCK_ENV).filter(|value| !value.is_empty()) {
+        let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
+        return rustc_lock::wrap(Path::new(&lock), &argv);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match dispatch(&args) {
         Ok(()) => ExitCode::SUCCESS,
