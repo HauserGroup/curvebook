@@ -1040,6 +1040,7 @@ mod linear_spec_tests {
     }
 
     #[test]
+<<<<<<< HEAD
     fn analysis_spec_optional_study_fields_defaults_aliases_and_bounds() {
         use super::{AnalysisSpec, StudyIntent, TwoGroupSpec};
 
@@ -1078,5 +1079,35 @@ mod linear_spec_tests {
         let oversized = "x".repeat(crate::error::MAX_TITLE_BYTES + 1);
         assert!(spec.set_experimental_unit(Some(oversized.clone())).is_err());
         assert!(spec.set_target_estimand(Some(oversized)).is_err());
+=======
+    fn analysis_spec_validate_enforces_structural_and_power_rules() {
+        use super::{AnalysisSpec, PowerAnalysisSpec, PowerEffectSpec, PowerSolveTarget};
+        use crate::error::DocError;
+
+        let valid_power = PowerAnalysisSpec {
+            solve_target: PowerSolveTarget::SampleSize,
+            target_power: Some(0.8),
+            effect: PowerEffectSpec::Standardized(0.5),
+            ..PowerAnalysisSpec::default()
+        };
+        let mut spec = AnalysisSpec::new("analysis_1", "table_1", AnalysisKind::PowerAnalysis(valid_power)).expect("valid power spec");
+        assert!(spec.validate().is_ok());
+
+        // Structurally valid power spec missing solver-required effect must fail full `validate()`.
+        let incomplete_power = PowerAnalysisSpec {
+            solve_target: PowerSolveTarget::SampleSize,
+            target_power: Some(0.8),
+            effect: PowerEffectSpec::Unspecified,
+            ..PowerAnalysisSpec::default()
+        };
+        spec.update_kind(AnalysisKind::PowerAnalysis(incomplete_power));
+        assert!(spec.validate_structural().is_ok());
+        assert!(matches!(spec.validate(), Err(DocError::InvalidAnalysisSpec { .. })));
+
+        // Structurally invalid spec (missing source_sheet_id on non-imported analysis) also fails `validate()`.
+        let mut missing_source = AnalysisSpec::new("analysis_2", "table_1", AnalysisKind::LinearRegression(LinearRegressionSpec::default()))
+            .expect("valid linear regression spec");
+        missing_source.source_sheet_id = None;
+        assert!(matches!(missing_source.validate(), Err(DocError::InvalidAnalysisSpec { .. })));
     }
 }

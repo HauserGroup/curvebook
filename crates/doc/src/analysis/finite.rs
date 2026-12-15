@@ -345,3 +345,142 @@ fn nonlinear_fit_first_non_finite_float(fit: &NonlinearFitSpec) -> Option<String
             })
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::analysis::{AsymmetricCiTransformPolicy, BaselineOperation, ErrorPropagationMode};
+
+    #[test]
+    fn range_first_non_finite_float_reports_min_and_max() {
+        assert_eq!(range_first_non_finite_float(None, "x_range_filter"), None);
+        assert_eq!(range_first_non_finite_float(Some((Some(-5.0), Some(10.0))), "x_range_filter"), None);
+        assert_eq!(
+            range_first_non_finite_float(Some((Some(f64::NAN), Some(10.0))), "x_range_filter").as_deref(),
+            Some("analysis.x_range_filter.min")
+        );
+        assert_eq!(
+            range_first_non_finite_float(Some((Some(0.0), Some(f64::INFINITY))), "y_range_filter").as_deref(),
+            Some("analysis.y_range_filter.max")
+        );
+    }
+
+    #[test]
+    fn math_preset_first_non_finite_float_checks_parameterized_presets() {
+        assert_eq!(math_preset_first_non_finite_float(&MathTransformPreset::Log10, "analysis.x_transform"), None);
+        assert_eq!(
+            math_preset_first_non_finite_float(&MathTransformPreset::LinearScale { slope: 2.0, intercept: -1.0 }, "analysis.x_transform"),
+            None
+        );
+        assert_eq!(
+            math_preset_first_non_finite_float(&MathTransformPreset::LinearScale { slope: f64::NAN, intercept: 0.0 }, "analysis.x_transform")
+                .as_deref(),
+            Some("analysis.x_transform.slope")
+        );
+        assert_eq!(
+            math_preset_first_non_finite_float(&MathTransformPreset::LinearScale { slope: 1.0, intercept: f64::NEG_INFINITY }, "analysis.y_transform")
+                .as_deref(),
+            Some("analysis.y_transform.intercept")
+        );
+        assert_eq!(
+            math_preset_first_non_finite_float(
+                &MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: f64::INFINITY },
+                "analysis.x_transform"
+            )
+            .as_deref(),
+            Some("analysis.x_transform.molar_unit_factor")
+        );
+    }
+
+    #[test]
+    fn normalize_anchor_first_non_finite_float_checks_fixed_value() {
+        assert_eq!(normalize_anchor_first_non_finite_float(&NormalizeAnchor::ColumnMin, "analysis.zero_anchor"), None);
+        assert_eq!(normalize_anchor_first_non_finite_float(&NormalizeAnchor::FixedValue(0.0), "analysis.zero_anchor"), None);
+        assert_eq!(
+            normalize_anchor_first_non_finite_float(&NormalizeAnchor::FixedValue(f64::NAN), "analysis.zero_anchor").as_deref(),
+            Some("analysis.zero_anchor")
+        );
+        assert_eq!(
+            normalize_anchor_first_non_finite_float(&NormalizeAnchor::FixedValue(f64::INFINITY), "analysis.hundred_anchor").as_deref(),
+            Some("analysis.hundred_anchor")
+        );
+    }
+
+    #[test]
+    fn transform_first_non_finite_float_detects_non_finite_variants() {
+        let valid_math = TransformAnalysisSpec::Math {
+            x_transform: Some(MathTransformPreset::Log10),
+            y_transform: Some(MathTransformPreset::LinearScale { slope: 1.0, intercept: 0.0 }),
+            error_propagation: ErrorPropagationMode::ReplicateEndpoints,
+            pharmacology_preset: None,
+            interchange_xy: false,
+            zero_x_substitute: Some(1e-9),
+            asymmetric_ci_policy: AsymmetricCiTransformPolicy::default(),
+        };
+        assert_eq!(transform_first_non_finite_float(&valid_math), None);
+
+        let bad_math = TransformAnalysisSpec::Math {
+            x_transform: Some(MathTransformPreset::LinearScale { slope: f64::NAN, intercept: 0.0 }),
+            y_transform: None,
+            error_propagation: ErrorPropagationMode::ReplicateEndpoints,
+            pharmacology_preset: None,
+            interchange_xy: false,
+            zero_x_substitute: None,
+            asymmetric_ci_policy: AsymmetricCiTransformPolicy::default(),
+        };
+        assert_eq!(transform_first_non_finite_float(&bad_math).as_deref(), Some("analysis.x_transform.slope"));
+
+        let bad_norm = TransformAnalysisSpec::Normalize {
+            zero_anchor: NormalizeAnchor::FixedValue(f64::NAN),
+            hundred_anchor: NormalizeAnchor::ColumnMax,
+            output_percent: true,
+            per_data_set: true,
+        };
+        assert_eq!(transform_first_non_finite_float(&bad_norm).as_deref(), Some("analysis.zero_anchor"));
+
+        let bad_baseline = TransformAnalysisSpec::RemoveBaseline {
+            baseline_columns: vec![0],
+            operation: BaselineOperation::Difference,
+            baseline_kind: Some(BaselineKind::Constant(f64::NEG_INFINITY)),
+            retain_unselected_columns: false,
+        };
+        assert_eq!(transform_first_non_finite_float(&bad_baseline).as_deref(), Some("analysis.baseline_kind.constant"));
+
+        let bad_sim = TransformAnalysisSpec::Simulate {
+            seed: 42,
+            row_count: 10,
+            replicates: 3,
+            x_min: f64::NAN,
+            x_max: 10.0,
+            equation_id: String::from("straight_line"),
+            parameters: vec![(String::from("slope"), 1.0)],
+            noise: SimulationNoise::None,
+            simulation_mode: None,
+        };
+        assert_eq!(transform_first_non_finite_float(&bad_sim).as_deref(), Some("analysis.simulate.x_min"));
+    }
+
+    #[test]
+    fn nonlinear_fit_first_non_finite_float_detects_non_finite_fields() {
+        let valid = NonlinearFitSpec::new("straight_line");
+        assert_eq!(nonlinear_fit_first_non_finite_float(&valid), None);
+
+        let bad_r2 = NonlinearFitSpec { flag_r_squared_below: Some(f64::NAN), ..NonlinearFitSpec::new("straight_line") };
+        assert_eq!(nonlinear_fit_first_non_finite_float(&bad_r2).as_deref(), Some("analysis.flag_r_squared_below"));
+
+        let bad_rout = NonlinearFitSpec {
+            method: FitMethod::RoutOutlierElimination { fdr_q_percent: f64::INFINITY },
+            ..NonlinearFitSpec::new("straight_line")
+        };
+        assert_eq!(nonlinear_fit_first_non_finite_float(&bad_rout).as_deref(), Some("analysis.fit_method.fdr_q_percent"));
+
+        let bad_weight = NonlinearFitSpec {
+            weighting: WeightingScheme::GeneralPowerY(f64::NEG_INFINITY),
+            ..NonlinearFitSpec::new("straight_line")
+        };
+        assert_eq!(nonlinear_fit_first_non_finite_float(&bad_weight).as_deref(), Some("analysis.weighting.power"));
+
+        let bad_range = NonlinearFitSpec { x_range_filter: Some((Some(f64::NAN), None)), ..NonlinearFitSpec::new("straight_line") };
+        assert_eq!(nonlinear_fit_first_non_finite_float(&bad_range).as_deref(), Some("analysis.x_range_filter.min"));
+    }
+}

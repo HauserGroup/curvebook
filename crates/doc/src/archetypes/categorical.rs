@@ -91,6 +91,44 @@ impl ContingencyTable {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contingency_validate_counts_accepts_non_negative_integers_and_rejects_invalid_cells() {
+        let mut table = ContingencyTable::new(2, 2).expect("2x2 contingency table");
+        *table.data_sets[0].cell_mut(0, 0).expect("cell (0,0)") = Cell::number(0.0);
+        *table.data_sets[0].cell_mut(1, 0).expect("cell (1,0)") = Cell::number(14.0);
+        // Excluded non-integer cell is ignored by count validation.
+        let mut excluded_bad = Cell::number(-3.5);
+        excluded_bad.excluded = true;
+        *table.data_sets[1].cell_mut(0, 0).expect("cell (0,1)") = excluded_bad;
+        assert!(table.validate_counts().is_ok());
+
+        // Negative count must be rejected.
+        *table.data_sets[1].cell_mut(1, 0).expect("cell (1,1)") = Cell::number(-1.0);
+        assert!(matches!(
+            table.validate_counts(),
+            Err(DocError::InvalidCellValue { archetype: TableKind::Contingency, row: 1, col: 1, .. })
+        ));
+
+        // Fractional count must be rejected.
+        *table.data_sets[1].cell_mut(1, 0).expect("cell (1,1)") = Cell::number(2.5);
+        assert!(matches!(
+            table.validate_counts(),
+            Err(DocError::InvalidCellValue { archetype: TableKind::Contingency, row: 1, col: 1, .. })
+        ));
+
+        // Text cell must be rejected.
+        *table.data_sets[1].cell_mut(1, 0).expect("cell (1,1)") = Cell::text("abc");
+        assert!(matches!(
+            table.validate_counts(),
+            Err(DocError::InvalidCellValue { archetype: TableKind::Contingency, row: 1, col: 1, .. })
+        ));
+    }
+}
+
 // ============================================================================
 // 5. Survival Table
 // ============================================================================
