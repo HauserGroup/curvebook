@@ -128,6 +128,6 @@ pub(super) fn render_live_sidebar(
         form.ui.add_space(6.0);
         let planning_note = tr(locale, "pw.note.planning_only");
         let note_resp = form.ui.add(egui::Label::new(egui::RichText::new(planning_note).small().color(tokens.text_muted)).wrap());
-        form.record_response(&note_resp, crate::egui_shell::FrameInspectEntryInput::new("power.sidebar.planning_note", "label", planning_note));
+        form.record_visible(&note_resp, crate::egui_shell::FrameInspectEntryInput::new("power.sidebar.planning_note", "label", planning_note));
     }
 }
