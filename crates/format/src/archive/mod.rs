@@ -649,3 +649,52 @@ pub fn strip_project_data_for_template(doc: &ProjectDocument) -> Result<ProjectD
     validate_project_document(&out)?;
     Ok(out)
 }
+
+#[cfg(test)]
+mod guard_tests {
+    use curvebook_doc::ImageMimeKind;
+
+    use super::{
+        FORMAT_MAGIC, LEGACY_FORMAT_MAGIC, reject_legacy_archive_magic, validate_asset_path, validate_asset_rel_path, validate_tracked_subpath,
+    };
+    use crate::FormatError;
+
+    const VALID_ASSET_ID: &str = "img-0123456789abcdef";
+
+    #[test]
+    fn asset_and_tracked_subpath_validators_reject_invalid_paths() {
+        let valid_png = format!("assets/{VALID_ASSET_ID}.png");
+        validate_asset_path(&valid_png, VALID_ASSET_ID, ImageMimeKind::Png).expect("valid asset path");
+        assert!(matches!(validate_asset_path(&valid_png, "not-sha256", ImageMimeKind::Png), Err(FormatError::UnsafePath { .. })));
+        assert!(matches!(validate_asset_path(&valid_png, VALID_ASSET_ID, ImageMimeKind::Jpeg), Err(FormatError::UnsafePath { .. })));
+        assert!(matches!(
+            validate_asset_path(&format!("../assets/{VALID_ASSET_ID}.png"), VALID_ASSET_ID, ImageMimeKind::Png),
+            Err(FormatError::UnsafePath { .. })
+        ));
+
+        validate_asset_rel_path(&valid_png).expect("valid relative asset path");
+        for bad in [
+            "sheets/data.csv",
+            &format!("assets/sub/{VALID_ASSET_ID}.png"),
+            &format!("assets/{VALID_ASSET_ID}"),
+            "assets/not-sha256.png",
+            &format!("assets/{VALID_ASSET_ID}.exe"),
+            "../assets/bad.png",
+        ] {
+            assert!(matches!(validate_asset_rel_path(bad), Err(FormatError::UnsafePath { .. })), "expected UnsafePath for `{bad}`");
+        }
+
+        assert!(validate_tracked_subpath("sheets/data_1.csv"));
+        assert!(validate_tracked_subpath(&valid_png));
+        assert!(!validate_tracked_subpath("document.json"));
+        assert!(!validate_tracked_subpath("assets/not-sha256.png"));
+        assert!(!validate_tracked_subpath("../sheets/data_1.csv"));
+    }
+
+    #[test]
+    fn reject_legacy_archive_magic_blocks_legacy_and_allows_current() {
+        reject_legacy_archive_magic(FORMAT_MAGIC).expect("current magic accepted");
+        let err = reject_legacy_archive_magic(LEGACY_FORMAT_MAGIC).expect_err("legacy magic must be rejected");
+        assert!(matches!(err, FormatError::UnsupportedFormat { .. }), "expected UnsupportedFormat, got {err:?}");
+    }
+}

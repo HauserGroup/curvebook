@@ -644,3 +644,99 @@ fn open_regular_file_readonly_rejects_unix_fifo_without_blocking() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn confined_dir_readonly_checks_report_absent_writable_and_readonly_entries() {
+    use std::path::Path;
+
+    use curvebook_platform::confined_fs::ConfinedDir;
+
+    let root = fresh_test_dir("confined_readonly_checks").expect("fresh_test_dir");
+    let confined = ConfinedDir::open_ambient(&root).expect("open confined dir");
+
+    let rw_path = root.join("rw.txt");
+    let ro_path = root.join("ro.txt");
+    fs::write(&rw_path, b"rw").expect("write rw");
+    fs::write(&ro_path, b"ro").expect("write ro");
+
+    let mut perms = fs::metadata(&ro_path).expect("meta ro").permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&ro_path, perms).expect("set readonly");
+
+    assert_eq!(confined.is_readonly_if_exists(Path::new("missing.txt")).expect("missing"), None);
+    assert_eq!(confined.is_readonly_if_exists(Path::new("rw.txt")).expect("rw"), Some(false));
+    assert_eq!(confined.is_readonly_if_exists(Path::new("ro.txt")).expect("ro"), Some(true));
+
+    let rw_meta = confined.symlink_metadata_if_exists(Path::new("rw.txt")).expect("rw meta").expect("rw exists");
+    let ro_meta = confined.symlink_metadata_if_exists(Path::new("ro.txt")).expect("ro meta").expect("ro exists");
+    assert!(!rw_meta.permissions.readonly(), "writable file must not report readonly");
+    assert!(ro_meta.permissions.readonly(), "read-only file must report readonly");
+
+    let escape = confined.is_readonly_if_exists(Path::new("../escape.txt")).expect_err("escape must fail");
+    assert!(matches!(escape, PlatformError::PathEscape { .. }), "expected PathEscape, got {escape:?}");
+
+    let escape_link = root.join("escape_link");
+    if create_file_symlink(Path::new("../outside_secret.txt"), &escape_link).expect("create escape symlink") {
+        let link_err = confined.is_readonly_if_exists(Path::new("escape_link")).expect_err("escaping symlink must fail");
+        assert!(matches!(link_err, PlatformError::PathEscape { .. }), "expected PathEscape, got {link_err:?}");
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = fs::set_permissions(&ro_path, fs::Permissions::from_mode(0o644));
+    }
+    #[cfg(not(unix))]
+    {
+        let mut restore = fs::metadata(&ro_path).expect("meta restore").permissions();
+        restore.set_readonly(false);
+        let _ = fs::set_permissions(&ro_path, restore);
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn confined_dir_verify_contained_rejects_escapes_and_dangling_symlinks() {
+    use std::path::Path;
+
+    use curvebook_platform::confined_fs::ConfinedDir;
+
+    let root = fresh_test_dir("confined_verify_contained").expect("fresh_test_dir");
+    let workdir = root.join("workdir");
+    let outside = root.join("outside");
+    fs::create_dir_all(&workdir).expect("mkdir workdir");
+    fs::create_dir_all(&outside).expect("mkdir outside");
+
+    let inside_file = workdir.join("inside.txt");
+    let outside_file = outside.join("secret.txt");
+    fs::write(&inside_file, b"ok").expect("write inside");
+    fs::write(&outside_file, b"secret").expect("write outside");
+
+    let confined = ConfinedDir::open_ambient(&workdir).expect("open confined dir");
+    confined.verify_contained(Path::new("inside.txt")).expect("inside file is contained");
+
+    let traversal = confined.verify_contained(Path::new("../outside/secret.txt")).expect_err("parent traversal must fail");
+    assert!(matches!(traversal, PlatformError::PathEscape { .. }), "expected PathEscape, got {traversal:?}");
+
+    let empty = confined.verify_contained(Path::new("")).expect_err("empty path must fail");
+    assert!(matches!(empty, PlatformError::InvalidPath { .. }), "expected InvalidPath, got {empty:?}");
+
+    let ok_link = workdir.join("ok_link");
+    if create_file_symlink(Path::new("inside.txt"), &ok_link).expect("create ok symlink") {
+        confined.verify_contained(Path::new("ok_link")).expect("relative in-tree symlink is contained");
+    }
+
+    let escape_link = workdir.join("escape_link");
+    if create_file_symlink(&outside_file, &escape_link).expect("create escape symlink") {
+        let err = confined.verify_contained(Path::new("escape_link")).expect_err("escaping symlink must fail");
+        assert!(matches!(err, PlatformError::PathEscape { .. }), "expected PathEscape, got {err:?}");
+    }
+
+    let dangling_link = workdir.join("dangling_link");
+    if create_file_symlink(&outside.join("missing.txt"), &dangling_link).expect("create dangling symlink") {
+        let err = confined.verify_contained(Path::new("dangling_link")).expect_err("dangling symlink must fail");
+        assert!(matches!(err, PlatformError::PathEscape { .. }), "expected PathEscape, got {err:?}");
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}

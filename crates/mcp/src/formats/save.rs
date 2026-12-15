@@ -470,3 +470,22 @@ fn prepare_native_save_command(
     }
     Ok(NativeSavePrep::Ready(PreparedNativeSave { resolved_path, format_id, cmd_id, cmd_params }))
 }
+
+#[cfg(test)]
+mod guard_tests {
+    use serde_json::json;
+
+    use super::{MAX_INLINE_EXPORT_BYTES, check_inline_foreign_export_b64_budget};
+
+    #[test]
+    fn check_inline_foreign_export_b64_budget_enforces_limit() {
+        let max_b64_len = (MAX_INLINE_EXPORT_BYTES / 3 + 2) * 4;
+        assert!(check_inline_foreign_export_b64_budget("prism", "AAAA").is_none());
+        assert!(check_inline_foreign_export_b64_budget("prism", &"A".repeat(max_b64_len)).is_none());
+
+        let over = "A".repeat(max_b64_len + 1);
+        let res = check_inline_foreign_export_b64_budget("prism", &over).expect("oversized base64 must be rejected");
+        assert!(res.is_error);
+        assert_eq!(res.structured_content.as_ref().and_then(|v| v.get("code")), Some(&json!("resource_limit")));
+    }
+}

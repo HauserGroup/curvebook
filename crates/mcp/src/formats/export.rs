@@ -706,4 +706,35 @@ mod tests {
                 .is_some_and(|r| r.contains("output_path"))
         );
     }
+
+    #[test]
+    fn validate_inline_export_request_budget_rejects_oversized_uncompressed_tiff() {
+        use curvebook_doc::{ErrorCode, ProjectDocument};
+        use curvebook_engine::services::{ExportArtifactFormat, ExportArtifactRequest, ExportTarget, RasterSizingPolicy};
+        use curvebook_render::TiffCompression;
+
+        use super::validate_inline_export_request_budget;
+
+        let doc = ProjectDocument::new("budget-test").expect("valid doc");
+        let base_req = |width_px, height_px, compression| ExportArtifactRequest {
+            target: ExportTarget::AutoOrExplicit(None),
+            format: ExportArtifactFormat::Tiff {
+                width_px,
+                height_px,
+                dpi: None,
+                compression,
+                sizing: RasterSizingPolicy::StrictLimits,
+                transparent_bg: false,
+                grayscale: false,
+            },
+        };
+
+        validate_inline_export_request_budget(&doc, &base_req(Some(64), Some(64), TiffCompression::None)).expect("small uncompressed TIFF passes");
+        validate_inline_export_request_budget(&doc, &base_req(Some(2000), Some(2000), TiffCompression::Lzw))
+            .expect("compressed TIFF skips raw check");
+
+        let err = validate_inline_export_request_budget(&doc, &base_req(Some(2000), Some(2000), TiffCompression::None))
+            .expect_err("2000x2000 RGB uncompressed TIFF exceeds 6 MiB inline budget");
+        assert_eq!(err.code, ErrorCode::ResourceLimit);
+    }
 }

@@ -1117,3 +1117,38 @@ fn build_archive_entries_with_options<'a>(
     validate_archive_entry_limits(&entries, limits)?;
     Ok(entries)
 }
+
+#[cfg(test)]
+mod guard_tests {
+    use std::borrow::Cow;
+
+    use super::{ArchiveEntry, validate_archive_entry_limits};
+    use crate::FormatError;
+    use crate::zip::ZipLimits;
+
+    #[test]
+    fn validate_archive_entry_limits_enforces_entry_count_and_byte_budgets() {
+        let limits = ZipLimits { max_entries: 2, max_entry_uncompressed_bytes: 8, max_total_uncompressed_bytes: 12 };
+        let ok_entries = [
+            ArchiveEntry { path: String::from("a.json"), bytes: Cow::Borrowed(b"123456"), crc32: None },
+            ArchiveEntry { path: String::from("b.json"), bytes: Cow::Borrowed(b"123456"), crc32: None },
+        ];
+        validate_archive_entry_limits(&ok_entries, limits).expect("entries within limits must pass");
+
+        let too_many = [
+            ArchiveEntry { path: String::from("a.json"), bytes: Cow::Borrowed(b"1"), crc32: None },
+            ArchiveEntry { path: String::from("b.json"), bytes: Cow::Borrowed(b"2"), crc32: None },
+            ArchiveEntry { path: String::from("c.json"), bytes: Cow::Borrowed(b"3"), crc32: None },
+        ];
+        assert!(matches!(validate_archive_entry_limits(&too_many, limits), Err(FormatError::ZipBomb { .. })));
+
+        let entry_too_large = [ArchiveEntry { path: String::from("big.json"), bytes: Cow::Borrowed(b"123456789"), crc32: None }];
+        assert!(matches!(validate_archive_entry_limits(&entry_too_large, limits), Err(FormatError::ZipBomb { .. })));
+
+        let total_too_large = [
+            ArchiveEntry { path: String::from("a.json"), bytes: Cow::Borrowed(b"1234567"), crc32: None },
+            ArchiveEntry { path: String::from("b.json"), bytes: Cow::Borrowed(b"1234567"), crc32: None },
+        ];
+        assert!(matches!(validate_archive_entry_limits(&total_too_large, limits), Err(FormatError::ZipBomb { .. })));
+    }
+}
