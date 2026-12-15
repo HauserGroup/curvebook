@@ -39,7 +39,7 @@
 
 <p align="center">
   <img src="docs/images/workspace-split-fit.png" alt="Split view showing a dose-response data table next to a live nonlinear curve fit with confidence bands" width="100%" />
-  <br /><sub><b>Live curve fitting:</b> edit values on the left and watch the fit, parameters, and confidence bands update on the right.</sub>
+  <br /><sub><b>Live curve fitting:</b> edit values on the left and watch the fit, parameters, and confidence bands update on the right · <a href="examples/dose-response-ic50.curvebook"><code>examples/dose-response-ic50.curvebook</code></a>.</sub>
 </p>
 
 > [!NOTE]
@@ -60,11 +60,11 @@
   <tr>
     <td width="50%" valign="top">
       <img src="docs/images/workspace-anova-results.png" alt="One-way ANOVA results with assumption checks next to a column graph with significance brackets" width="100%" />
-      <p align="center"><sub><b>Statistics with context:</b> ANOVA, assumption checks, multiple comparisons, and linked significance brackets.</sub></p>
+      <p align="center"><sub><b>Statistics with context:</b> ANOVA, assumption checks, multiple comparisons, and linked significance brackets · <a href="examples/one-way-anova.curvebook"><code>examples/one-way-anova.curvebook</code></a>.</sub></p>
     </td>
     <td width="50%" valign="top">
       <img src="docs/images/workspace-layout-dark.png" alt="Dark-theme page layout with two linked graphs, significance brackets, and an embedded summary table" width="100%" />
-      <p align="center"><sub><b>Figure layouts:</b> arrange linked graphs and summary tables into multi-panel figures (dark theme shown).</sub></p>
+      <p align="center"><sub><b>Figure layouts:</b> arrange linked graphs and summary tables into multi-panel figures (dark theme shown) · <a href="examples/multi-panel-layout.curvebook"><code>examples/multi-panel-layout.curvebook</code></a>.</sub></p>
     </td>
   </tr>
 </table>

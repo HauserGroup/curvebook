@@ -123,6 +123,8 @@ pub(super) fn draw_footer_chip(ui: &mut egui::Ui, tokens: &Tokens, spec: FooterC
     let effective_disabled_reason = if !enabled { disabled_reason.or(Some("Close the open dialog first")) } else { None };
     let resp = if !enabled {
         if let Some(reason) = effective_disabled_reason { resp.on_disabled_hover_text(reason) } else { resp }
+    } else if ellipsized && !tooltip.is_empty() && tooltip.contains(resolved_label) {
+        resp.on_hover_text(tooltip)
     } else if ellipsized {
         resp.on_hover_text(resolved_label)
     } else if !tooltip.is_empty() && tooltip != resolved_label {

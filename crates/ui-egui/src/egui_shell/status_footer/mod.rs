@@ -9,6 +9,8 @@
 
 mod layout_fit;
 mod links;
+mod notices;
+mod perf_hud;
 mod popovers;
 mod quick_stats;
 mod widgets;
@@ -33,6 +35,8 @@ use crate::egui_shell::{EguiShellViewState, FrameInspectMeta, PendingUiIntents, 
 use crate::i18n::{is_rtl_locale, tr, tr_or_fallback};
 
 pub use self::layout_fit::{FooterCollapseState, PreviewFilterCollapse, QuickStatsVerbosity};
+pub use self::notices::{MAX_TOOLTIP_HISTORY_LINES, format_notice_history_tooltip, format_recent_notices_copy_text};
+pub use self::perf_hud::{PerfTelemetryState, perf_hud_env_enabled};
 pub use self::quick_stats::{
     QUICK_STATS_CELL_CAP, QuickStatsCache, QuickStatsSummary, compute_cached_quick_stats, compute_cached_quick_stats_for_sheet,
 };
@@ -48,6 +52,8 @@ pub struct StatusFooterEguiState {
     pub stats_popover_open: bool,
     pub pre_fit_zoom: Option<f64>,
     pub secondary_pre_fit_zoom: Option<f64>,
+    pub show_perf_telemetry: bool,
+    pub perf_hud: PerfTelemetryState,
 }
 
 /// Input context bundle for [`render_status_footer`] (`<= 7` function arguments).
@@ -703,6 +709,32 @@ fn render_footer_trailing_controls(
                 views.status_footer.preview_filter_open = next;
             }
         }
+
+        if flags.show_perf_telemetry && !flags.collapse.hide_perf_telemetry {
+            let last_render_ms = crate::egui_shell::canvas_view::canvas_async_worker_stats(ui.ctx()).map(|st| st.last_render_ms);
+            let perf_label = views.status_footer.perf_hud.format_readout(last_render_ms);
+            let _ = draw_footer_chip(
+                ui,
+                ctx_in.tokens,
+                FooterChipSpec {
+                    label: &perf_label,
+                    icon: None,
+                    a11y_label: Some(&perf_label),
+                    tooltip: "Frame & raster performance telemetry (CURVEBOOK_PERF_HUD=1)",
+                    max_w: 248.0,
+                    min_w: 160.0,
+                    monospace: true,
+                    selected: false,
+                    enabled: ctx_in.enabled,
+                    accent_override: Some(ctx_in.tokens.text_muted),
+                    widget_id: "status.perf_telemetry",
+                    role: "text",
+                    command_id: None,
+                    disabled_reason: None,
+                },
+                meta,
+            );
+        }
     });
 
     (preview_anchor, zoom_anchor)
@@ -764,12 +796,17 @@ pub fn render_status_footer(
             let s = footer_ui_scale(ctx_in.tokens);
             let eff_w = (total_w / s).max(80.0);
             let show_preview_filter = app.preview_filter != CanvasPreviewFilter::Normal || views.status_footer.preview_filter_open;
+            let show_perf_telemetry = views.status_footer.show_perf_telemetry || perf_hud_env_enabled();
+            if show_perf_telemetry {
+                views.status_footer.perf_hud.record_frame(std::time::Instant::now());
+            }
             let preview_label_eff_w = measure_preview_label_eff_w(ui, ctx_in.tokens, app.preview_filter);
             let collapse_inputs = FooterCollapseInputs {
                 eff_w,
                 show_rulers,
                 show_zoom,
                 show_preview_filter,
+                show_perf_telemetry,
                 has_quick_stats,
                 has_link,
                 is_graph_or_layout,
@@ -782,7 +819,8 @@ pub fn render_status_footer(
             let focused_secondary =
                 app.split.enabled && views.center_stage.focused_split_pane == crate::egui_shell::center_stage::SplitPaneSlot::Secondary;
             let fit_zoom_active = crate::egui_shell::canvas_view::focused_canvas_view(app, views).fit_zoom_active;
-            let trailing_flags = FooterTrailingFlags { collapse, gallery_open, show_zoom, show_rulers, fit_zoom_active, focused_secondary };
+            let trailing_flags =
+                FooterTrailingFlags { collapse, gallery_open, show_zoom, show_rulers, show_perf_telemetry, fit_zoom_active, focused_secondary };
             let right_budget = trailing_controls_budget_pt(ctx_in.tokens, trailing_flags, app.preview_filter, preview_label_eff_w);
 
             ui.horizontal(|ui| {
@@ -923,10 +961,11 @@ pub fn render_status_footer(
                 {
                     // Surface batch/export errors and non-Welcome-hub status notices in the shared
                     // shell footer; clicking the chip dismisses it (`R0.36`, `R10.48`).
-                    let banner_tooltip = match app.canvas_dialogs.status_banner_remediation.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-                        Some(rem) => std::borrow::Cow::Owned(format!("{banner}\n{rem}")),
-                        None => std::borrow::Cow::Borrowed(banner),
-                    };
+                    let banner_tooltip = format_notice_history_tooltip(
+                        banner,
+                        app.canvas_dialogs.status_banner_remediation.as_deref(),
+                        &app.canvas_dialogs.recent_status_notices,
+                    );
                     let remaining_w = ((ui.available_width() - right_budget - 8.0 * s) / s.max(0.5)).max(44.0);
                     let banner_resp = draw_footer_chip(
                         ui,
@@ -949,14 +988,26 @@ pub fn render_status_footer(
                         },
                         meta,
                     );
+                    ui.ctx().accesskit_node_builder(banner_resp.id, |node| {
+                        node.set_description(banner_tooltip.clone());
+                    });
                     if banner_resp.clicked() {
                         intents.push(UiIntent::DismissStatusBanner);
                     }
-                    let copy_payload = banner_tooltip.into_owned();
+                    let copy_payload = banner_tooltip;
+                    let recent_copy_payload = format_recent_notices_copy_text(
+                        banner,
+                        app.canvas_dialogs.status_banner_remediation.as_deref(),
+                        &app.canvas_dialogs.recent_status_notices,
+                    );
                     banner_resp.context_menu(|menu| {
                         let copy_msg_lbl = tr(ctx_in.tokens.locale, "status.copy_message");
                         if menu.button(copy_msg_lbl).clicked() {
                             menu.ctx().copy_text(copy_payload.clone());
+                            menu.close();
+                        }
+                        if menu.button("Copy recent notices").clicked() {
+                            menu.ctx().copy_text(recent_copy_payload.clone());
                             menu.close();
                         }
                         if menu.button(tr(ctx_in.tokens.locale, "results.banner.dismiss")).clicked() {

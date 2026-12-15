@@ -12,6 +12,7 @@ mod graph_layout_dialogs;
 mod graph_overlays;
 mod graph_type;
 mod layout_export;
+mod notices;
 mod print_dialog;
 mod results_hooks;
 pub(crate) use results_hooks::format_compact_f64;
@@ -55,6 +56,7 @@ pub use layout_export::{
     CsvExportOptionsState, CsvExportTargetKind, DocxMethodsScopeChoice, ExportDocxState, ExportFigureFormat, ExportFigureState, ExportPptxState,
     OoxmlVectorMode, PageLayoutComposerState, PptxSlideSizeChoice,
 };
+pub use notices::{MAX_RECENT_NOTICES, NoticeKey, NoticeSeverity, StatusNotice, next_notice_event_id, notice_key_for_command};
 pub use print_dialog::PrintDialogState;
 pub(crate) use results_hooks::data_column_title;
 pub use results_hooks::{
@@ -245,103 +247,6 @@ const fn default_grid_overlay_spacing_pt() -> f64 {
     18.0
 }
 
-static NEXT_NOTICE_EVENT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-/// Allocate a strictly monotonic event ID for a newly published status notice (`R10.58`).
-#[must_use]
-pub fn next_notice_event_id() -> u64 {
-    NEXT_NOTICE_EVENT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
-/// Severity of a per-window desktop or shell notice, set where the notice is created (`R10.58`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NoticeSeverity {
-    /// Clean summary or confirmation (e.g. `.pzfx`/`.prism` export with zero warnings).
-    Info,
-    /// Non-blocking warning (e.g. figure or `.pzfx`/`.prism` export with warnings).
-    Warning,
-    /// Blocking failure or error (e.g. failed save, failed analysis, validation/command error).
-    Error,
-}
-
-/// Retry-clearing key attached to a [`StatusNotice`] so a subsequent successful retry clears
-/// only the specific failure it resolved while unrelated successes leave the notice in place (`R10.58`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "key", rename_all = "snake_case")]
-pub enum NoticeKey {
-    /// Analysis failure tied to a specific result sheet ID.
-    AnalysisSheet(String),
-    /// Crash-recovery journal / lease failure.
-    RecoveryJournal,
-    /// Figure export warning or failure.
-    FigureExport,
-    /// Named host or shell operation (e.g. `"project.save"`, `"ui.export.allTablesCsv"`, `"clipboard"`, `"file.drop"`).
-    Operation(String),
-    /// External browser URL launch fallback.
-    ExternalUrl(String),
-}
-
-/// Canonical retry-clearing key for a host or engine command ID (`R10.58`).
-#[must_use]
-pub fn notice_key_for_command(command_id: &str) -> NoticeKey {
-    if crate::is_figure_export_command(command_id) {
-        return NoticeKey::FigureExport;
-    }
-    match command_id {
-        "project.save" | "file.save" | "file.save_as" | "project.saveAs" => NoticeKey::Operation(String::from("project.save")),
-        "project.exportPzfx" | "project.exportPrism" => NoticeKey::Operation(String::from("project.export_interchange")),
-        "project.open" | "file.open" => NoticeKey::Operation(String::from("project.open")),
-        "project.saveTemplate" | "file.save_template" => NoticeKey::Operation(String::from("project.saveTemplate")),
-        "edit.copy" | "edit.cut" | "edit.paste" => NoticeKey::Operation(String::from("clipboard")),
-        other => NoticeKey::Operation(other.to_owned()),
-    }
-}
-
-/// Structured per-window status notice (`R10.58`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StatusNotice {
-    /// Strictly monotonic event ID distinguishing repeated publications of identical text.
-    pub event_id: u64,
-    /// Severity set where the notice is created (never guessed from message prefix).
-    pub severity: NoticeSeverity,
-    /// Primary user-facing message.
-    pub message: String,
-    /// Optional actionable recovery / remediation text.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remediation: Option<String>,
-    /// Optional key identifying the operation or result sheet whose failure this notice reports.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub key: Option<NoticeKey>,
-    /// Whether the user copied this notice event (preserved across repaints and window switches).
-    #[serde(skip)]
-    pub copied: bool,
-    /// Whether this notice event has already been announced via AccessKit live region.
-    #[serde(skip)]
-    pub announced: bool,
-}
-
-impl StatusNotice {
-    /// Construct a new notice with a fresh monotonic `event_id` and normalized remediation.
-    #[must_use]
-    pub fn new(severity: NoticeSeverity, message: String, remediation: Option<String>, key: Option<NoticeKey>) -> Self {
-        let remediation = remediation.and_then(|s| {
-            let trimmed = s.trim();
-            if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
-        });
-        Self { event_id: next_notice_event_id(), severity, message, remediation, key, copied: false, announced: false }
-    }
-
-    /// Plain-text payload copied by the Copy action and announced by AccessKit (message + recovery text).
-    #[must_use]
-    pub fn copy_text(&self) -> String {
-        match self.remediation.as_deref() {
-            Some(rem) => format!("{}\n{rem}", self.message),
-            None => self.message.clone(),
-        }
-    }
-}
-
 /// Interactive state for the graph/layout canvas, non-modal inspectors, and parameter dialogs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CanvasDialogState {
@@ -359,6 +264,9 @@ pub struct CanvasDialogState {
     /// when no desktop host toast is active (`GAP-06-02`, `R0.36`).
     #[serde(default)]
     pub figure_export_warning: Option<String>,
+    /// Bounded history of recent status notices for the status-bar hover tooltip (oldest first).
+    #[serde(default, skip_serializing_if = "std::collections::VecDeque::is_empty")]
+    pub recent_status_notices: std::collections::VecDeque<String>,
     pub active_inspector: ActiveInspector,
     pub analyze: AnalyzeDialogState,
     pub edit_params: EditAnalysisParametersState,
@@ -446,6 +354,7 @@ impl Default for CanvasDialogState {
             status_banner: None,
             status_banner_remediation: None,
             figure_export_warning: None,
+            recent_status_notices: std::collections::VecDeque::new(),
             active_inspector: ActiveInspector::default(),
             analyze: AnalyzeDialogState::default(),
             edit_params: EditAnalysisParametersState::default(),
@@ -620,6 +529,22 @@ impl CanvasDialogState {
         }
         Some(hasher.finish())
     }
+    /// Record a status notice in the bounded history ring (`MAX_RECENT_NOTICES`), deduplicating
+    /// consecutive identical messages.
+    pub fn push_status_notice(&mut self, msg: String) {
+        let trimmed = msg.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if self.recent_status_notices.back().map(String::as_str) == Some(trimmed) {
+            return;
+        }
+        self.recent_status_notices.push_back(trimmed.to_owned());
+        while self.recent_status_notices.len() > MAX_RECENT_NOTICES {
+            let _ = self.recent_status_notices.pop_front();
+        }
+    }
+
     /// Publish a new per-window status notice, replacing any prior notice for this window (`R10.58`).
     pub fn publish_notice(
         &mut self,
@@ -629,6 +554,7 @@ impl CanvasDialogState {
         key: Option<NoticeKey>,
     ) -> &StatusNotice {
         let notice = StatusNotice::new(severity, message, remediation, key);
+        self.push_status_notice(notice.message.clone());
         self.status_banner = Some(notice.message.clone());
         self.status_banner_remediation = notice.remediation.clone();
         self.figure_export_warning = None;
@@ -640,6 +566,7 @@ impl CanvasDialogState {
     /// leaves `status_banner` untouched so the Welcome Hub never treats it as an open-file error.
     pub fn publish_figure_export_warning(&mut self, message: String, mirror_footer_warning: bool) -> &StatusNotice {
         let notice = StatusNotice::new(NoticeSeverity::Warning, message.clone(), None, Some(NoticeKey::FigureExport));
+        self.push_status_notice(notice.message.clone());
         if mirror_footer_warning {
             self.figure_export_warning = Some(message);
         } else {

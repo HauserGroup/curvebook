@@ -45,6 +45,7 @@ struct CliArgs {
     ui_scale: f32,
     native_chrome: bool,
     workflows_only: bool,
+    write_examples: Option<PathBuf>,
 }
 
 fn parse_ui_scale(raw: &str) -> Result<f32, Box<dyn Error>> {
@@ -60,6 +61,7 @@ fn parse_cli_args() -> Result<CliArgs, Box<dyn Error>> {
     let mut ui_scale: Option<f32> = None;
     let mut native_chrome = false;
     let mut workflows_only = false;
+    let mut write_examples: Option<PathBuf> = None;
     let mut args = std::env::args_os().skip(1);
 
     while let Some(arg) = args.next() {
@@ -83,6 +85,11 @@ fn parse_cli_args() -> Result<CliArgs, Box<dyn Error>> {
             native_chrome = true;
         } else if lossy == "--workflows-only" {
             workflows_only = true;
+        } else if lossy == "--write-examples" {
+            let val = args.next().ok_or("missing directory after --write-examples")?;
+            write_examples = Some(PathBuf::from(val));
+        } else if let Some(val_str) = lossy.strip_prefix("--write-examples=") {
+            write_examples = Some(PathBuf::from(val_str));
         } else if lossy.starts_with('-') {
             return Err(
                 format!("unknown flag `{lossy}` (usage: doc_screenshots [<out_dir>] [--ui-scale <f>] [--native-chrome] [--workflows-only])").into()
@@ -94,7 +101,13 @@ fn parse_cli_args() -> Result<CliArgs, Box<dyn Error>> {
         }
     }
 
-    Ok(CliArgs { out_dir: out_dir.unwrap_or_else(|| PathBuf::from("docs/images")), ui_scale: ui_scale.unwrap_or(1.0), native_chrome, workflows_only })
+    Ok(CliArgs {
+        out_dir: out_dir.unwrap_or_else(|| PathBuf::from("docs/images")),
+        ui_scale: ui_scale.unwrap_or(1.0),
+        native_chrome,
+        workflows_only,
+        write_examples,
+    })
 }
 
 fn target_for_scale(logical_w_pt: u32, logical_h_pt: u32, ui_scale: f32) -> RenderTargetSpec {
@@ -109,6 +122,18 @@ fn target_for_scale(logical_w_pt: u32, logical_h_pt: u32, ui_scale: f32) -> Rend
 
 fn main() -> Result<(), Box<dyn Error>> {
     let cli = parse_cli_args()?;
+
+    if let Some(examples_dir) = &cli.write_examples {
+        fs::create_dir_all(examples_dir)?;
+        let split_app = build_split_fit_app()?;
+        curvebook_format::save_project_file(&examples_dir.join("dose-response-ic50.curvebook"), split_app.document())?;
+        let anova_app = build_anova_results_app()?;
+        curvebook_format::save_project_file(&examples_dir.join("one-way-anova.curvebook"), anova_app.document())?;
+        let layout_app = build_layout_dark_app()?;
+        curvebook_format::save_project_file(&examples_dir.join("multi-panel-layout.curvebook"), layout_app.document())?;
+        return Ok(());
+    }
+
     fs::create_dir_all(&cli.out_dir)?;
 
     if cli.workflows_only {
@@ -295,7 +320,7 @@ fn style_dose_graph(app: &mut UiApp, graph_id: &str, result_id: &str, compact_fo
     Ok(())
 }
 
-fn build_split_fit_png(cli: &CliArgs) -> Result<Vec<u8>, Box<dyn Error>> {
+fn build_split_fit_app() -> Result<UiApp, Box<dyn Error>> {
     let mut doc = ProjectDocument::new("Dose-Response Assay Workspace")?;
     doc.add_data_sheet(build_synthetic_dose_response_sheet("xy-dose")?)?;
 
@@ -335,6 +360,11 @@ fn build_split_fit_png(cli: &CliArgs) -> Result<Vec<u8>, Box<dyn Error>> {
     app.split.secondary_sheet_id = Some(SheetId::new("g-dose"));
     app.sync_views();
 
+    Ok(app)
+}
+
+fn build_split_fit_png(cli: &CliArgs) -> Result<Vec<u8>, Box<dyn Error>> {
+    let mut app = build_split_fit_app()?;
     Ok(render_png_bytes(&mut app, cli)?)
 }
 
@@ -359,7 +389,7 @@ fn build_synthetic_anova_sheet(id: &str) -> Result<DataSheet, Box<dyn Error>> {
     Ok(DataSheet::new(SheetId::new(id), "Treatment Cohorts", TableArchetype::Column(table))?)
 }
 
-fn build_anova_results_png(cli: &CliArgs) -> Result<Vec<u8>, Box<dyn Error>> {
+fn build_anova_results_app() -> Result<UiApp, Box<dyn Error>> {
     let mut doc = ProjectDocument::new("One-Way ANOVA & Post-Hoc Workspace")?;
     doc.add_data_sheet(build_synthetic_anova_sheet("col-anova")?)?;
 
@@ -447,10 +477,15 @@ fn build_anova_results_png(cli: &CliArgs) -> Result<Vec<u8>, Box<dyn Error>> {
     app.split.secondary_sheet_id = Some(SheetId::new("g-anova"));
     app.sync_views();
 
+    Ok(app)
+}
+
+fn build_anova_results_png(cli: &CliArgs) -> Result<Vec<u8>, Box<dyn Error>> {
+    let mut app = build_anova_results_app()?;
     Ok(render_png_bytes(&mut app, cli)?)
 }
 
-fn build_layout_dark_png(cli: &CliArgs) -> Result<Vec<u8>, Box<dyn Error>> {
+fn build_layout_dark_app() -> Result<UiApp, Box<dyn Error>> {
     let mut doc = ProjectDocument::new("Publication Layout Studio")?;
     doc.add_data_sheet(build_synthetic_dose_response_sheet("xy-dose")?)?;
     doc.add_data_sheet(build_synthetic_efficacy_sheet("col-eff")?)?;
@@ -626,6 +661,11 @@ fn build_layout_dark_png(cli: &CliArgs) -> Result<Vec<u8>, Box<dyn Error>> {
     app.split.enabled = false;
     app.sync_views();
 
+    Ok(app)
+}
+
+fn build_layout_dark_png(cli: &CliArgs) -> Result<Vec<u8>, Box<dyn Error>> {
+    let mut app = build_layout_dark_app()?;
     Ok(render_png_bytes(&mut app, cli)?)
 }
 
