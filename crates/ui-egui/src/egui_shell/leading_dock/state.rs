@@ -152,6 +152,7 @@ pub(super) struct FolderHeaderSpec<'a> {
     pub(super) count: usize,
     pub(super) collapsed: bool,
     pub(super) focused: bool,
+    pub(super) show_top_divider: bool,
     pub(super) row_w: f32,
     pub(super) tokens: &'a Tokens,
     pub(super) enabled: bool,
@@ -167,6 +168,7 @@ pub(super) struct NavigatorRowSpec<'a> {
     pub(super) indent_depth: usize,
     pub(super) is_nested_parent: bool,
     pub(super) nested_collapsed: bool,
+    pub(super) show_icon: bool,
     pub(super) row_w: f32,
     pub(super) visible_ids: &'a [SheetId],
 }

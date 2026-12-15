@@ -675,7 +675,7 @@ fn r20_12_disambiguation_two_line_rows_kind_dropdown_and_multi_select() -> BoxRe
         (None, "nav.sheet.data-1", 26.0_f32),
         (None, "nav.sheet.dup-d1", 38.0),
         (Some("nav.chip.info"), info_wid.as_str(), 26.0),
-        (Some("nav.chip.results"), "nav.sheet.res-1", 38.0),
+        (Some("nav.chip.results"), "nav.sheet.res-1", 26.0),
         (Some("nav.chip.graphs"), "nav.sheet.dup-g1", 38.0),
         (Some("nav.chip.layouts"), "nav.sheet.lay-1", 26.0),
     ] {

@@ -12,20 +12,20 @@ use crate::egui_shell::icons::{
     ICON_BADGE_PT, ICON_TEXT_PT, IconId, IconPalette, IconWeight, ToolbarIconInk, graph_sheet_icon, paint_icon_at, paint_icon_with_palette,
     sheet_section_icon,
 };
-use crate::egui_shell::ui_kit::{TooltipSpec, show_domain_tooltip, show_tooltip, show_tooltip_for_control};
+use crate::egui_shell::ui_kit::{TooltipSpec, show_domain_tooltip, show_tooltip_for_control};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::inspect::ZLayer;
-use crate::menus::command_tooltip;
 use crate::tr;
 use crate::workspace_nav::{ActiveWorkspacePane, NavigatorEntry, NavigatorNestingMode};
 
+use super::LeadingDockEguiState;
 use super::drag_drop::{NavRowDragPaintCtx, NavRowInteractionCtx, handle_navigator_row_interaction, paint_navigator_row_drag_drop};
 use super::family_pane::build_sheet_hover_summary;
+use super::section_headers::{draw_disclosure_triangle, render_folder_header};
 use super::state::{
     FolderHeaderSpec, InlineRenameRowSpec, NavFrameSignals, NavigatorKindChip, NavigatorRowSpec, NavigatorTreeCtx, NavigatorTreeNode,
-    entry_matches_query, focus_nav_tree_item, lock_nav_tree_arrows, section_header_widget_id, section_label_key, sync_nav_row_keyboard_focus,
+    entry_matches_query, focus_nav_tree_item, sync_nav_row_keyboard_focus,
 };
-use super::{LeadingDockEguiState, section_toolbar_ink};
 
 pub(super) fn render_folder_navigator_tree(
     ui: &mut egui::Ui,
@@ -46,22 +46,20 @@ pub(super) fn render_folder_navigator_tree(
             continue;
         }
         let filtered: Vec<(usize, &NavigatorEntry)> = folder.entries.iter().enumerate().filter(|(_, e)| entry_matches_query(e, query)).collect();
-
-        if rendered_any {
-            ui.add_space(tokens.metrics.space_sm);
-        }
+        let show_top_divider = rendered_any;
         rendered_any = true;
         let collapsed = app.nav.is_section_collapsed(folder.section);
         let focused = ctx_in.focused && state.focus_cursor == Some(NavigatorTreeNode::Section(folder.section));
         render_folder_header(
             ui,
             app,
-            FolderHeaderSpec { section: folder.section, count: folder.entries.len(), collapsed, focused, row_w, tokens, enabled },
+            FolderHeaderSpec { section: folder.section, count: filtered.len(), collapsed, focused, show_top_divider, row_w, tokens, enabled },
             state,
             meta,
             intents,
         );
         if !collapsed {
+            let mixed_context = !query.is_empty();
             for (section_idx, entry) in filtered {
                 render_navigator_row(
                     ui,
@@ -74,6 +72,7 @@ pub(super) fn render_folder_navigator_tree(
                         indent_depth: 1,
                         is_nested_parent: false,
                         nested_collapsed: false,
+                        show_icon: should_show_nav_row_icon(entry.section, mixed_context),
                         row_w,
                         visible_ids,
                     },
@@ -84,7 +83,6 @@ pub(super) fn render_folder_navigator_tree(
                 );
             }
         }
-        ui.add_space(2.0);
     }
 
     if !rendered_any
@@ -269,7 +267,7 @@ impl CachedNestedNavAdjacency {
     }
 }
 
-fn resolve_result_data_owner<'a>(
+pub(super) fn resolve_result_data_owner<'a>(
     res_id: &'a SheetId,
     data_index_by_id: &HashMap<&'a SheetId, usize>,
     result_source_by_id: &HashMap<&'a SheetId, Option<&'a SheetId>>,
@@ -376,6 +374,7 @@ pub(super) fn render_nested_navigator_tree(
                     indent_depth: 0,
                     is_nested_parent: has_children,
                     nested_collapsed: collapsed,
+                    show_icon: true,
                     row_w,
                     visible_ids,
                 },
@@ -400,6 +399,7 @@ pub(super) fn render_nested_navigator_tree(
                             indent_depth: depth,
                             is_nested_parent: false,
                             nested_collapsed: false,
+                            show_icon: true,
                             row_w,
                             visible_ids,
                         },
@@ -434,6 +434,7 @@ pub(super) fn render_nested_navigator_tree(
                         indent_depth: 0,
                         is_nested_parent: false,
                         nested_collapsed: false,
+                        show_icon: true,
                         row_w,
                         visible_ids,
                     },
@@ -461,242 +462,25 @@ pub(super) fn allocate_visible_slot(ui: &mut egui::Ui, size: Vec2, sense: Sense)
     Some(ui.allocate_exact_size(size, sense))
 }
 
-pub(super) fn draw_disclosure_triangle(painter: &egui::Painter, center: Pos2, collapsed: bool, color: Color32) {
-    let r = 3.2_f32;
-    let stroke = Stroke::new(1.5, color);
-    if collapsed {
-        let top = Pos2::new(center.x - r * 0.45, center.y - r);
-        let tip = Pos2::new(center.x + r * 0.65, center.y);
-        let bot = Pos2::new(center.x - r * 0.45, center.y + r);
-        painter.line_segment([top, tip], stroke);
-        painter.line_segment([tip, bot], stroke);
-    } else {
-        let left = Pos2::new(center.x - r, center.y - r * 0.45);
-        let tip = Pos2::new(center.x, center.y + r * 0.65);
-        let right = Pos2::new(center.x + r, center.y - r * 0.45);
-        painter.line_segment([left, tip], stroke);
-        painter.line_segment([tip, right], stroke);
-    }
+/// Visual ink tone for Navigator and Family sheet-type icons (`#2.2`, `#2.8`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NavIconTone {
+    /// Resting row on backdrop (`ToolbarIconInk::Neutral`).
+    Neutral,
+    /// Quiet current-focus row inside `Family` on backdrop (`text_strong`, no `active_bg`).
+    CurrentFocus,
+    /// Primary selected row painted over `active_bg` (`selected_accent_text()`, `>= 4.5:1` / `>= 7:1`).
+    SelectedOnAccent,
 }
 
-fn render_folder_header(
-    ui: &mut egui::Ui,
-    app: &UiApp,
-    spec: FolderHeaderSpec<'_>,
-    state: &mut LeadingDockEguiState,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
-    let FolderHeaderSpec { section, count, collapsed, focused, row_w, tokens, enabled } = spec;
-    let folder_h = 26.0_f32;
-    if state.scroll_to_section == Some(section) {
-        let predicted = Rect::from_min_size(ui.cursor().min, Vec2::new(row_w, folder_h));
-        ui.scroll_to_rect(predicted, Some(egui::Align::Center));
-        if !ui.ctx().will_discard() {
-            state.scroll_to_section = None;
-            ui.ctx().request_repaint();
-        }
-    }
-    let Some((rect, _)) = allocate_visible_slot(ui, Vec2::new(row_w, folder_h), Sense::hover()) else {
-        return;
-    };
-
-    let doc = app.document();
-    let locale = &app.locale;
-    let header_action: Option<(&'static str, &str, &'static str, bool, Option<&str>)> = match section {
-        SheetSection::Info => {
-            let ok = !doc.info_sheets.is_empty();
-            Some((
-                "nav.new.info",
-                tr(locale, "nav.duplicate_first_info"),
-                "sheet.duplicate",
-                enabled && ok,
-                (!ok).then(|| tr(locale, "nav.disabled_need_info")),
-            ))
-        }
-        SheetSection::Graphs => {
-            let ok = !doc.data_sheets.is_empty();
-            Some((
-                "nav.new.graphs",
-                tr(locale, "menu.insert.new_graph"),
-                "graph.create",
-                enabled && ok,
-                (!ok).then(|| tr(locale, "nav.disabled_need_data")),
-            ))
-        }
-        SheetSection::Layouts => {
-            let ok = !doc.graph_sheets.is_empty() || !doc.result_sheets.is_empty() || !doc.data_sheets.is_empty();
-            Some((
-                "nav.new.layouts",
-                tr(locale, "menu.insert.new_layout"),
-                "layout.create",
-                enabled && ok,
-                (!ok).then(|| tr(locale, "nav.disabled_need_data_or_graph")),
-            ))
-        }
-        SheetSection::Data | SheetSection::Analyses => None,
-    };
-
-    let btn_w = if header_action.is_some() { 24.0_f32 } else { 0.0 };
-    let header_rect =
-        if btn_w > 0.0 { Rect::from_min_max(rect.min, Pos2::new((rect.right() - btn_w - 2.0).max(rect.left() + 24.0), rect.bottom())) } else { rect };
-
-    let mut resp = ui.interact(
-        header_rect,
-        ui.make_persistent_id(("nav_section_header", section_header_widget_id(section))),
-        if enabled { Sense::click() } else { Sense::hover() },
-    );
-    let folder_name = tr(locale, section_label_key(section));
-    let label = format!("{folder_name} ({count})");
-    let pill_r = CornerRadius::same(tokens.metrics.radius_md);
-    ui.painter().rect_filled(rect, pill_r, tokens.surface_recessed);
-    if enabled {
-        if resp.hovered() {
-            ui.painter().rect_filled(header_rect, pill_r, tokens.hover_bg);
-        }
-        if focused {
-            crate::egui_shell::ui_kit::paint_focus_ring_snapped(ui.painter(), header_rect, pill_r, tokens);
-        }
-    }
-    let tri_fg = if enabled { tokens.text_muted } else { tokens.text_disabled };
-    draw_disclosure_triangle(ui.painter(), Pos2::new(header_rect.left() + 9.0, header_rect.center().y), collapsed, tri_fg);
-    let icon_rect = Rect::from_min_size(Pos2::new(header_rect.left() + 18.0, header_rect.center().y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
-    let icon_palette = IconPalette::toolbar_solid(tokens, section_toolbar_ink(section), enabled, false);
-    paint_icon_with_palette(ui.painter(), icon_rect, sheet_section_icon(section), IconWeight::Toolbar, icon_palette);
-    let text_x = icon_rect.right() + tokens.metrics.space_sm;
-    let count_str = count.to_string();
-    let count_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
-    let count_fg = if enabled { tokens.text_muted } else { tokens.text_disabled };
-    let count_galley = ui.painter().layout_no_wrap(count_str, count_font, count_fg);
-    let badge_w = (count_galley.size().x + 10.0).max(18.0);
-    let badge_h = 16.0_f32;
-    let action_slot_w = 26.0_f32;
-    let badge_right = rect.right() - action_slot_w - tokens.metrics.space_xs;
-    let text_max_w = (badge_right - badge_w - text_x - tokens.metrics.space_sm).max(16.0);
-    let header_fg = if enabled { tokens.text_strong } else { tokens.text_disabled };
-    let (galley, elided) = crate::egui_shell::ui_kit::elided_galley(
-        ui.painter(),
-        folder_name,
-        crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens),
-        header_fg,
-        text_max_w,
-        false,
-    );
-    ui.painter().with_clip_rect(header_rect.shrink(tokens.metrics.space_xxs)).galley(
-        Pos2::new(text_x, header_rect.center().y - galley.size().y * 0.5),
-        galley,
-        header_fg,
-    );
-    let badge_rect = Rect::from_min_size(Pos2::new(badge_right - badge_w, header_rect.center().y - badge_h * 0.5), Vec2::new(badge_w, badge_h));
-    ui.painter().galley(
-        Pos2::new(badge_rect.center().x - count_galley.size().x * 0.5, badge_rect.center().y - count_galley.size().y * 0.5),
-        count_galley,
-        count_fg,
-    );
-
-    if elided {
-        resp = show_tooltip(&resp, tokens, TooltipSpec::new(&label));
-    }
-    if resp.clicked() && enabled {
-        state.focus_cursor = Some(NavigatorTreeNode::Section(section));
-        state.focus_cursor_parent = None;
-        state.keyboard_focus_sync_pending = false;
-        focus_nav_tree_item(ui, &resp, state);
-        intents.push(UiIntent::ToggleNavigatorSection { section });
-        intents.push(UiIntent::SetFocusPane { pane: ActiveWorkspacePane::Navigator });
-    } else if enabled && state.keyboard_focus_sync_pending && state.focus_cursor == Some(NavigatorTreeNode::Section(section)) {
-        state.keyboard_focus_sync_pending = false;
-        focus_nav_tree_item(ui, &resp, state);
-    } else if resp.has_focus() {
-        lock_nav_tree_arrows(ui, resp.id);
-        state.last_focused_tree_item_id = Some(resp.id);
-    }
-    let wid = section_header_widget_id(section);
-    let a11y_lbl = label.clone();
-    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TreeItem, enabled, a11y_lbl.clone()));
-    ui.ctx().accesskit_node_builder(resp.id, |node| node.set_expanded(!collapsed));
-    meta.record_response(
-        ui,
-        &resp,
-        FrameInspectEntryInput {
-            widget_id: wid,
-            role: "treeitem",
-            label: &label,
-            command_id: None,
-            value: Some(json!({ "collapsed": collapsed, "expanded": !collapsed, "focused": focused, "count": count })),
-            enabled,
-            disabled_reason: None,
-            z_layer: ZLayer::Workspace,
-            ellipsized: elided,
-            full_label: elided.then_some(&label),
-        },
-    );
-
-    if let Some((btn_wid, btn_label, btn_cmd, btn_enabled, btn_reason)) = header_action {
-        let btn_rect = Rect::from_min_max(Pos2::new(rect.right() - btn_w, rect.top()), rect.max);
-        let mut btn_resp =
-            ui.interact(btn_rect, ui.make_persistent_id(("nav_section_action", btn_wid)), if btn_enabled { Sense::click() } else { Sense::hover() });
-        if btn_enabled {
-            crate::egui_shell::widgets::paint_hover_row(
-                ui,
-                btn_rect,
-                CornerRadius::same(tokens.metrics.radius_md),
-                btn_resp.hovered(),
-                false,
-                tokens,
-            );
-        }
-        let fg = if !btn_enabled {
-            tokens.text_disabled
-        } else if btn_resp.hovered() {
-            tokens.text_strong
-        } else {
-            tokens.text_muted
-        };
-        paint_icon_at(ui.painter(), btn_rect.center(), ICON_TEXT_PT, IconId::Plus, IconWeight::Regular, fg);
-        let disabled_reason = (!enabled).then(|| tr(locale, "tooltip.disabled.close_dialog")).or(btn_reason);
-        let summary = command_tooltip(app, btn_cmd).map(|t| t.summary).filter(|s| !s.trim().is_empty());
-        btn_resp = show_tooltip(
-            &btn_resp,
-            tokens,
-            TooltipSpec { title: btn_label, shortcut: None, summary, disabled_reason: (!btn_enabled).then_some(disabled_reason).flatten() },
-        );
-        if btn_resp.clicked() && btn_enabled {
-            match section {
-                SheetSection::Info => {
-                    if let Some(first_info) = doc.info_sheets.first() {
-                        intents.push_engine("sheet.duplicate", json!({ "sheet_id": first_info.id.as_str() }));
-                    }
-                }
-                SheetSection::Graphs => {
-                    let active_ds = doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id));
-                    if let Some(src) = active_ds.or_else(|| doc.data_sheets.first()) {
-                        intents.push_engine("graph.create", json!({ "data_sheet_id": src.id.as_str() }));
-                    }
-                }
-                SheetSection::Layouts => intents.push_engine("layout.create", json!({})),
-                SheetSection::Data | SheetSection::Analyses => {}
-            }
-        }
-        let a11y_btn_lbl = btn_label.to_owned();
-        btn_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, btn_enabled, a11y_btn_lbl.clone()));
-        meta.record_response(
-            ui,
-            &btn_resp,
-            FrameInspectEntryInput {
-                widget_id: btn_wid,
-                role: "button",
-                label: btn_label,
-                command_id: Some(btn_cmd),
-                value: None,
-                enabled: btn_enabled,
-                disabled_reason: (!btn_enabled).then_some(disabled_reason).flatten(),
-                z_layer: ZLayer::Workspace,
-                ellipsized: false,
-                full_label: None,
-            },
-        );
-    }
+/// Whether a Navigator child row should paint a leading sheet-type icon (`#2.5`, `#4.3`, `V8.6`).
+///
+/// Single-type folders (`Data Tables`, `Info`, `Results`, `Layouts`) omit redundant repeated
+/// category icons on child rows, while `Graphs` keeps per-plot icons and mixed-type views
+/// (`Family`, active search results, Nested Pipeline mode) retain type icons.
+#[must_use]
+pub(super) const fn should_show_nav_row_icon(section: SheetSection, mixed_context: bool) -> bool {
+    mixed_context || matches!(section, SheetSection::Graphs)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -708,27 +492,103 @@ pub(super) fn paint_nav_sheet_icon(
     sheet_id: &SheetId,
     tokens: &Tokens,
     enabled: bool,
-    active: bool,
+    tone: NavIconTone,
 ) {
     let icon_id = if section == SheetSection::Graphs {
         doc.graph_sheet(sheet_id).map_or(IconId::ScatterCurve, graph_sheet_icon)
     } else {
         sheet_section_icon(section)
     };
-    // Section colour lives on the group header and dock rail; rows use one quiet neutral ink so a
-    // column of coloured glyphs never competes with the sheet titles. The active row follows the
-    // selected-row text colour (never `on_accent`, which is for filled accent buttons and washes
-    // out on the light selection fill). Family-chain membership is shown by the accent spine and
-    // stronger title, not by recolouring the icon.
+    // Section colour lives on the group header and dock rail; rows use neutral ink at rest,
+    // `text_strong` for quiet Family current-focus, and `selected_accent_text()` on primary
+    // `active_bg` selection so icon contrast stays >= 4.5:1 Light/Dark and >= 7:1 HighContrast.
     let palette = if !enabled {
         IconPalette::toolbar_solid(tokens, ToolbarIconInk::Neutral, false, false)
-    } else if active {
-        let c = tokens.selected_accent_text();
-        IconPalette::from_colors(c, c, c)
     } else {
-        IconPalette::toolbar_solid(tokens, ToolbarIconInk::Neutral, true, false)
+        match tone {
+            NavIconTone::SelectedOnAccent => {
+                let c = tokens.selected_accent_text();
+                IconPalette::from_colors(c, c, c)
+            }
+            NavIconTone::CurrentFocus => {
+                let c = tokens.text_strong;
+                IconPalette::from_colors(c, c, c)
+            }
+            NavIconTone::Neutral => IconPalette::toolbar_solid(tokens, ToolbarIconInk::Neutral, true, false),
+        }
     };
     paint_icon_with_palette(painter, icon_rect, icon_id, IconWeight::Toolbar, palette);
+}
+
+fn paint_navigator_row_background(
+    ui: &egui::Ui,
+    rect: Rect,
+    is_active: bool,
+    is_multi_secondary: bool,
+    enabled: bool,
+    hovered: bool,
+    tokens: &Tokens,
+) {
+    let radius = CornerRadius::same(tokens.metrics.radius_md);
+    if is_active {
+        if enabled {
+            crate::egui_shell::widgets::paint_hover_row(ui, rect, radius, hovered, true, tokens);
+        } else {
+            ui.painter().rect_filled(rect, radius, tokens.active_bg);
+            crate::egui_shell::widgets::paint_selection_bar(ui.painter(), rect, tokens);
+        }
+    } else if is_multi_secondary {
+        ui.painter().rect_filled(rect, radius, tokens.selection_unemphasized_bg);
+        if enabled && hovered {
+            ui.painter().rect_filled(rect, radius, tokens.hover_bg.linear_multiply(0.5));
+        }
+        ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, tokens.border), StrokeKind::Inside);
+    } else if enabled {
+        crate::egui_shell::widgets::paint_hover_row(ui, rect, radius, hovered, false, tokens);
+    }
+}
+
+const fn navigator_row_title_color(tokens: &Tokens, enabled: bool, is_active: bool, is_emphasized: bool) -> Color32 {
+    if !enabled {
+        tokens.text_disabled
+    } else if is_active {
+        tokens.selected_accent_text()
+    } else if is_emphasized {
+        tokens.text_strong
+    } else {
+        tokens.text_primary
+    }
+}
+
+fn paint_navigator_row_subtitle(ui: &egui::Ui, rect: Rect, x_cur: f32, sub: &str, locale: &str, tokens: &Tokens, enabled: bool) {
+    let sub_localized = localize_nav_subtitle(locale, sub);
+    let sub_max_w = (rect.right() - x_cur - tokens.metrics.space_xs).max(tokens.metrics.space_xl);
+    // Keep active-row secondary subtitle on verified >= 4.5:1 (Light/Dark) / >= 7:1 (HC) contrast (`#2.8`, `V5.4`).
+    let sub_fg = if enabled { tokens.text_muted } else { tokens.text_disabled };
+    let (sub_galley, _) = crate::egui_shell::ui_kit::elided_galley(
+        ui.painter(),
+        &sub_localized,
+        FontId::proportional(tokens.metrics.font_ui_small_pt),
+        sub_fg,
+        sub_max_w,
+        true,
+    );
+    let sub_clip = Rect::from_min_max(Pos2::new(x_cur, rect.top() + 20.0), Pos2::new(rect.right() - tokens.metrics.space_xs, rect.bottom() - 2.0));
+    ui.painter().with_clip_rect(sub_clip).galley(Pos2::new(x_cur, rect.top() + 21.0), sub_galley, sub_fg);
+}
+
+fn build_navigator_row_tooltip_summary(doc: &ProjectDocument, entry: &NavigatorEntry, locale: &str) -> String {
+    let mut sheet_summary = build_sheet_hover_summary(doc, &entry.sheet_id, entry.subtitle.as_deref(), locale);
+    if let Some(orig) = entry.origin.as_ref() {
+        let origin_tip = format!("{} {} ({})", tr(locale, "nav.origin_badge_prefix"), orig.source_label, orig.source_format);
+        if sheet_summary.is_empty() {
+            sheet_summary = origin_tip;
+        } else {
+            sheet_summary.push('\n');
+            sheet_summary.push_str(&origin_tip);
+        }
+    }
+    sheet_summary
 }
 
 fn render_navigator_row(
@@ -748,6 +608,7 @@ fn render_navigator_row(
         indent_depth,
         is_nested_parent,
         nested_collapsed,
+        show_icon,
         row_w,
         visible_ids,
     } = row;
@@ -755,9 +616,11 @@ fn render_navigator_row(
     let enabled = ctx_in.enabled;
     let doc = app.document();
     let title = if entry.title.trim().is_empty() { tr(&app.locale, "nav.untitled_sheet") } else { entry.title.as_str() };
-    let show_two_line =
-        entry.subtitle.is_some() && (matches!(entry.section, SheetSection::Graphs | SheetSection::Analyses) || entry.has_duplicate_title);
+    // Reserve 2-line disambiguation strictly for duplicate-title collisions (`#2.6`); unique
+    // Results and Graphs rows stay single-line (`26 pt`) with full provenance in hover tooltips.
+    let show_two_line = entry.has_duplicate_title && entry.subtitle.is_some();
     let row_h = if show_two_line { 38.0_f32 } else { 26.0_f32 };
+    let is_folder_child = matches!(parent_node, Some(NavigatorTreeNode::Section(_))) && !is_nested_parent;
     let indent_px = (indent_depth.min(4) as f32) * 10.0;
 
     if state.scroll_to_sheet.as_ref() == Some(&entry.sheet_id) {
@@ -781,31 +644,18 @@ fn render_navigator_row(
     }
 
     let in_multi_select = state.selected_sheet_ids.contains(&entry.sheet_id);
-    let is_multi_secondary = !entry.is_active && in_multi_select;
-    let radius = CornerRadius::same(tokens.metrics.radius_md);
-
-    if entry.is_active {
-        if enabled {
-            crate::egui_shell::widgets::paint_hover_row(ui, rect, radius, resp.hovered(), true, tokens);
-        } else {
-            ui.painter().rect_filled(rect, radius, tokens.active_bg);
-            crate::egui_shell::widgets::paint_selection_bar(ui.painter(), rect, tokens);
-        }
-    } else if is_multi_secondary {
-        ui.painter().rect_filled(rect, radius, tokens.selection_unemphasized_bg);
-        if enabled && resp.hovered() {
-            ui.painter().rect_filled(rect, radius, tokens.hover_bg.linear_multiply(0.5));
-        }
-        ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, tokens.border), StrokeKind::Inside);
-    } else if enabled {
-        crate::egui_shell::widgets::paint_hover_row(ui, rect, radius, resp.hovered(), false, tokens);
-    }
+    paint_navigator_row_background(ui, rect, entry.is_active, !entry.is_active && in_multi_select, enabled, resp.hovered(), tokens);
 
     paint_navigator_row_drag_drop(ui, rect, NavRowDragPaintCtx { doc, entry, section_index, tokens }, state, signals);
 
     let line1_y = if show_two_line { rect.top() + 13.0 } else { rect.center().y };
-    // Disclosure button if nested parent
-    let mut x_cur = rect.left() + 5.0 + indent_px;
+    // Align folder child content cleanly to rail 2 (`rect.left() + 18 pt`, matching section icons)
+    // so icon-less rows and Graph per-plot icons share one vertical alignment stop (`V4.11`).
+    let mut x_cur = if is_folder_child {
+        rect.left() + tokens.metrics.space_xl + tokens.metrics.space_xxs
+    } else {
+        rect.left() + tokens.metrics.space_xs + 1.0 + indent_px
+    };
     let mut tri_clicked = false;
     if is_nested_parent {
         let tri_sz = tokens.metrics.space_xl;
@@ -825,63 +675,35 @@ fn render_navigator_row(
         x_cur += tri_sz;
     }
 
-    let icon_rect = Rect::from_min_size(Pos2::new(x_cur, line1_y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
-    paint_nav_sheet_icon(ui.painter(), icon_rect, doc, entry.section, &entry.sheet_id, tokens, enabled, entry.is_active);
-    x_cur += ICON_TEXT_PT + tokens.metrics.space_xs;
+    if show_icon {
+        let icon_rect = Rect::from_min_size(Pos2::new(x_cur, line1_y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
+        let icon_tone = if entry.is_active { NavIconTone::SelectedOnAccent } else { NavIconTone::Neutral };
+        paint_nav_sheet_icon(ui.painter(), icon_rect, doc, entry.section, &entry.sheet_id, tokens, enabled, icon_tone);
+        x_cur += ICON_TEXT_PT + tokens.metrics.space_xs;
+    }
 
     // Reserve trailing badges on right of Line 1
     let badge_w = compute_badge_strip_width(entry);
-    let title_max_w = (rect.right() - x_cur - badge_w - tokens.metrics.space_sm).max(20.0);
-    let fg = if !enabled {
-        tokens.text_disabled
-    } else if entry.is_active {
-        tokens.selected_accent_text()
-    } else if entry.is_bold || in_multi_select {
-        tokens.text_strong
+    let title_max_w = (rect.right() - x_cur - badge_w - tokens.metrics.space_xs).max(tokens.metrics.space_xl);
+    let fg = navigator_row_title_color(tokens, enabled, entry.is_active, entry.is_bold || in_multi_select);
+    let title_font = if entry.is_active {
+        crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens)
     } else {
-        tokens.text_primary
+        FontId::proportional(tokens.metrics.font_ui_body_pt)
     };
-    let (galley, ellipsized) =
-        crate::egui_shell::ui_kit::elided_galley(ui.painter(), title, FontId::proportional(tokens.metrics.font_ui_body_pt), fg, title_max_w, false);
-    let line1_top = rect.top() + 2.0;
-    let line1_bot = if show_two_line { rect.top() + 22.0 } else { rect.bottom() - 2.0 };
+    let (galley, ellipsized) = crate::egui_shell::ui_kit::elided_galley(ui.painter(), title, title_font, fg, title_max_w, true);
+    let line1_top = rect.top() + tokens.metrics.space_xxs;
+    let line1_bot = if show_two_line { rect.top() + 22.0 } else { rect.bottom() - tokens.metrics.space_xxs };
     let title_clip = Rect::from_min_max(Pos2::new(x_cur, line1_top), Pos2::new(x_cur + title_max_w, line1_bot));
-    ui.painter().with_clip_rect(title_clip).galley(Pos2::new(x_cur, line1_y - galley.size().y * 0.5), galley, fg);
+    let title_y = if show_two_line { line1_y - galley.size().y * 0.5 } else { crate::egui_shell::ui_kit::centered_singleline_text_y(rect, &galley) };
+    ui.painter().with_clip_rect(title_clip).galley(Pos2::new(x_cur, title_y), galley, fg);
 
     paint_row_badges(ui.painter(), rect, line1_y, entry, tokens, &app.locale);
 
     if show_two_line && let Some(sub) = entry.subtitle.as_deref() {
-        let sub_localized = localize_nav_subtitle(&app.locale, sub);
-        let sub_max_w = (rect.right() - x_cur - tokens.metrics.space_sm).max(20.0);
-        let sub_fg = if !enabled {
-            tokens.text_disabled
-        } else if entry.is_active {
-            tokens.selected_accent_text().linear_multiply(0.88)
-        } else {
-            tokens.text_muted
-        };
-        let (sub_galley, _) = crate::egui_shell::ui_kit::elided_galley(
-            ui.painter(),
-            &sub_localized,
-            FontId::proportional(tokens.metrics.font_ui_small_pt),
-            sub_fg,
-            sub_max_w,
-            false,
-        );
-        let sub_clip =
-            Rect::from_min_max(Pos2::new(x_cur, rect.top() + 20.0), Pos2::new(rect.right() - tokens.metrics.space_sm, rect.bottom() - 2.0));
-        ui.painter().with_clip_rect(sub_clip).galley(Pos2::new(x_cur, rect.top() + 21.0), sub_galley, sub_fg);
+        paint_navigator_row_subtitle(ui, rect, x_cur, sub, &app.locale, tokens, enabled);
     }
-    let mut sheet_summary = build_sheet_hover_summary(doc, &entry.sheet_id, entry.subtitle.as_deref(), &app.locale);
-    if let Some(orig) = entry.origin.as_ref() {
-        let origin_tip = format!("{} {} ({})", tr(&app.locale, "nav.origin_badge_prefix"), orig.source_label, orig.source_format);
-        if sheet_summary.is_empty() {
-            sheet_summary = origin_tip;
-        } else {
-            sheet_summary.push('\n');
-            sheet_summary.push_str(&origin_tip);
-        }
-    }
+    let sheet_summary = build_navigator_row_tooltip_summary(doc, entry, &app.locale);
     let row_disabled_reason = (!enabled).then(|| tr(&app.locale, "tooltip.disabled.close_dialog"));
     let row_spec = TooltipSpec {
         title,
@@ -921,6 +743,7 @@ fn render_navigator_row(
         "multi_selected": state.selected_sheet_ids.contains(&entry.sheet_id),
         "selected_count": state.selected_sheet_ids.len(),
         "bold": entry.is_bold,
+        "has_icon": show_icon,
         "row_h": row_h,
     });
     if let Some(ref orig) = entry.origin
@@ -939,7 +762,7 @@ fn render_navigator_row(
             command_id: Some("sheet.select"),
             value: Some(row_value),
             enabled,
-            disabled_reason: None,
+            disabled_reason: row_disabled_reason,
             z_layer: ZLayer::Workspace,
             ellipsized,
             full_label: ellipsized.then_some(title),
@@ -1140,154 +963,5 @@ pub(super) fn localize_nav_subtitle<'a>(locale: &str, sub: &'a str) -> std::borr
     match prefix {
         Some(src) => std::borrow::Cow::Owned(format!("{src} \u{00B7} {localized_tail}")),
         None => std::borrow::Cow::Owned(localized_tail),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
-    use std::sync::Arc;
-
-    use curvebook_doc::{LayoutItem, ProjectDocument, SheetId};
-    use serde_json::json;
-
-    use super::cached_nested_nav_adjacency;
-    use crate::UiApp;
-    use crate::workspace_nav::NavigatorEntry;
-
-    fn collect_data_sheet_children<'a>(
-        doc: &ProjectDocument,
-        data_id: &SheetId,
-        entry_map: &BTreeMap<SheetId, (usize, &'a NavigatorEntry)>,
-    ) -> Vec<(&'a NavigatorEntry, usize)> {
-        let mut out = Vec::new();
-        let mut owned_results = BTreeSet::new();
-        let mut owned_graphs = BTreeSet::new();
-
-        for info in &doc.info_sheets {
-            if info.linked_data_sheets.contains(data_id)
-                && let Some((_, e)) = entry_map.get(&info.id)
-            {
-                out.push((*e, 1));
-            }
-        }
-        for res in &doc.result_sheets {
-            if let Some(src) = res.analysis.source_sheet_id.as_ref()
-                && (src == data_id || owned_results.contains(src))
-            {
-                owned_results.insert(res.id.clone());
-                if let Some((_, e)) = entry_map.get(&res.id) {
-                    out.push((*e, 1));
-                }
-            }
-        }
-        for graph in &doc.graph_sheets {
-            let linked = graph.spec.series.iter().any(|s| &s.source_sheet_id == data_id || owned_results.contains(&s.source_sheet_id));
-            if linked {
-                owned_graphs.insert(graph.id.clone());
-                if let Some((_, e)) = entry_map.get(&graph.id) {
-                    out.push((*e, 1));
-                }
-            }
-        }
-        for layout in &doc.layout_sheets {
-            let linked = layout.spec.items.iter().any(|item| match item {
-                LayoutItem::LiveGraph { graph_sheet_id, .. } => owned_graphs.contains(graph_sheet_id),
-                LayoutItem::LiveTable { source_sheet_id, .. } => source_sheet_id == data_id || owned_results.contains(source_sheet_id),
-                LayoutItem::TextCallout { .. } | LayoutItem::EmbeddedImage { .. } => false,
-            });
-            if linked && let Some((_, e)) = entry_map.get(&layout.id) {
-                out.push((*e, 2));
-            }
-        }
-        out
-    }
-
-    fn created_sheet_id(outcome: &curvebook_engine::CommandOutcome) -> Result<SheetId, Box<dyn std::error::Error>> {
-        let id = outcome.payload.get("sheet_id").and_then(serde_json::Value::as_str).ok_or("missing sheet_id")?;
-        Ok(SheetId::new(id))
-    }
-
-    #[test]
-    fn nested_nav_adjacency_matches_reference_and_reuses_cache_until_mutation() -> Result<(), Box<dyn std::error::Error>> {
-        let mut app = UiApp::new();
-        let d1 = created_sheet_id(&app.execute_command("sheet.createData", json!({ "title": "Data A", "kind": "xy", "auto_graph": false }))?)?;
-        let d2 = created_sheet_id(&app.execute_command("sheet.createData", json!({ "title": "Data B", "kind": "xy", "auto_graph": false }))?)?;
-        let g1 = created_sheet_id(&app.execute_command("graph.create", json!({ "data_sheet_id": d1.as_str(), "title": "Graph A" }))?)?;
-        let g2 = created_sheet_id(&app.execute_command("graph.create", json!({ "data_sheet_id": d2.as_str(), "title": "Graph B" }))?)?;
-        let l1 = created_sheet_id(&app.execute_command("layout.create", json!({ "title": "Layout Shared" }))?)?;
-        app.execute_command("layout.addPanel", json!({ "sheet_id": l1.as_str(), "graph_sheet_id": g1.as_str() }))?;
-        app.execute_command("layout.addPanel", json!({ "sheet_id": l1.as_str(), "kind": "table", "source_sheet_id": d2.as_str() }))?;
-        app.sync_views();
-
-        let ctx = egui::Context::default();
-        let first = cached_nested_nav_adjacency(&ctx, &app);
-        let second = cached_nested_nav_adjacency(&ctx, &app);
-        assert!(Arc::ptr_eq(&first, &second), "steady frames must reuse the cached Arc adjacency");
-
-        let doc = app.document();
-        let entry_map: BTreeMap<_, (usize, &NavigatorEntry)> =
-            app.nav.folders.iter().flat_map(|f| f.entries.iter().enumerate()).map(|(i, e)| (e.sheet_id.clone(), (i, e))).collect();
-        for (data_idx, ds) in doc.data_sheets.iter().enumerate() {
-            let expected: Vec<(_, usize)> =
-                collect_data_sheet_children(doc, &ds.id, &entry_map).into_iter().map(|(e, depth)| (e.sheet_id.clone(), depth)).collect();
-            let actual: Vec<(_, usize)> = first.children_by_data[data_idx]
-                .iter()
-                .map(|&(f_idx, e_idx, depth)| (app.nav.folders[f_idx].entries[e_idx].sheet_id.clone(), depth))
-                .collect();
-            assert_eq!(actual, expected, "cached adjacency must match reference for {}", ds.id);
-        }
-        assert!(
-            first.children_by_data.iter().any(|children| children.iter().any(|&(f, e, d)| app.nav.folders[f].entries[e].sheet_id == g1 && d == 1))
-        );
-        assert!(
-            first.children_by_data.iter().any(|children| children.iter().any(|&(f, e, d)| app.nav.folders[f].entries[e].sheet_id == g2 && d == 1))
-        );
-
-        // Mutating the document bumps mutation_seq and invalidates the cached Arc.
-        let _g3 = app.execute_command("graph.create", json!({ "data_sheet_id": d1.as_str(), "title": "Graph A2" }))?;
-        app.sync_views();
-        let third = cached_nested_nav_adjacency(&ctx, &app);
-        assert!(!Arc::ptr_eq(&second, &third), "mutation_seq change must rebuild cached adjacency");
-
-        // CB-630: Changing search_query with equal match count must invalidate the cached Arc.
-        app.nav.search_query = String::from("Alpha");
-        app.sync_views();
-        let q1 = cached_nested_nav_adjacency(&ctx, &app);
-        app.nav.search_query = String::from("Beta");
-        app.sync_views();
-        let q2 = cached_nested_nav_adjacency(&ctx, &app);
-        assert!(!Arc::ptr_eq(&q1, &q2), "search_query change must invalidate cached adjacency even when entry counts match");
-
-        // CB-630: resolve_result_data_owner handles out-of-order chains and cycles safely.
-        let id_d = SheetId::new("d0");
-        let id_r1 = SheetId::new("r1");
-        let id_r2 = SheetId::new("r2");
-        let id_cyc_a = SheetId::new("ca");
-        let id_cyc_b = SheetId::new("cb");
-        let data_idx = std::collections::HashMap::from([(&id_d, 0usize)]);
-        let sources = std::collections::HashMap::from([
-            (&id_r2, Some(&id_r1)),
-            (&id_r1, Some(&id_d)),
-            (&id_cyc_a, Some(&id_cyc_b)),
-            (&id_cyc_b, Some(&id_cyc_a)),
-        ]);
-        let mut memo = std::collections::HashMap::new();
-        let mut visiting = std::collections::HashSet::new();
-        assert_eq!(super::resolve_result_data_owner(&id_r2, &data_idx, &sources, &mut memo, &mut visiting), Some(0));
-        assert_eq!(super::resolve_result_data_owner(&id_cyc_a, &data_idx, &sources, &mut memo, &mut visiting), None);
-        Ok(())
-    }
-
-    #[test]
-    fn localize_nav_subtitle_translates_german_graph_kinds_and_preserves_english() {
-        assert_eq!(super::localize_nav_subtitle("de", "Bar + One-Way ANOVA"), "Balken + One-Way ANOVA");
-        assert_eq!(
-            super::localize_nav_subtitle("de", "Cytokine Dose Screen \u{00B7} Bar + One-Way ANOVA"),
-            "Cytokine Dose Screen \u{00B7} Balken + One-Way ANOVA"
-        );
-        assert_eq!(super::localize_nav_subtitle("de", "Bar"), "Balken");
-        assert_eq!(super::localize_nav_subtitle("en", "Bar + One-Way ANOVA"), "Bar + One-Way ANOVA");
-        assert_eq!(super::localize_nav_subtitle("de", "From Cohort A"), "Aus Cohort A");
     }
 }

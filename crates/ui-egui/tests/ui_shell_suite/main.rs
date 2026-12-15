@@ -34,6 +34,7 @@ mod interaction_hidpi_qol;
 mod manual_menu_paths;
 mod menu_label_hygiene;
 mod modal_hover_help;
+mod navigator_hierarchy;
 mod popup_matrix;
 mod rm_sphericity_and_reduction_ui;
 mod rv_ledger_third_pass_ui;
