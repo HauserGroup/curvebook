@@ -9,6 +9,7 @@
 //!   strings). `--observe` writes structural-only observations into a gitignored ledger directory.
 
 #![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 #![allow(clippy::indexing_slicing)]
 
 use std::collections::{BTreeMap, BTreeSet};

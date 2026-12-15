@@ -3,6 +3,7 @@
 //!
 //! Layer L0 crate: depends only on `std`, `getrandom`, and `serde_json`.
 #![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 #![deny(clippy::indexing_slicing)]
 
 pub mod a11y;
