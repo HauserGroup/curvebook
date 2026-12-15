@@ -31,7 +31,6 @@ Active tracks grouped by horizon.
 | **Audit systemic hardening & ratchet burn-down** | [`R35.1`](#r351-remove-crate-wide-indexing_slicing-allows-in-xtask-and-cratesfit)–[`R35.4`](#r354-burn-down-allowed_too_many_args_baseline-with-context-structs) | Independent (builds on PR `#423`) | Post-Beta (non-blocking) |
 | **Curve comparison & independent-run pooling** | [`R26.17`](#r2617-two-stage-comparison-of-independent-experiment-curves) | Builds on `crates/fit` global fitting | Post-Beta (non-blocking) |
 | **GPCR pharmacology** | [`R26.18`](#r2618-gpcr-ligand-bias-workflow-iuphar-review-32) | Builds on `crates/fit` operational models; pairs with `R26.17` | Post-Beta (non-blocking) |
-| **MCP & headless automation** | [`R7.5`](#r75-mcp-20-2026-07-28-protocol-readiness) | `R7.3` (done) | Post-Beta (non-blocking) |
 | **Community translation sign-off** | [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review) (`es`, `da` reviewed; `12` `[Draft]` LTR/CJK locales remaining; `ar`/`he` RTL unlikely) | Native-speaker volunteers | Ongoing (non-blocking) |
 | **Flow cytometry standard files** | [`R17.13`](#r1713-read-fcs-31-and-32-flow-cytometry-files) (FCS) → [`R17.14`](#r1714-compensation-and-cytometry-display-transforms) (transforms) → [`R17.15`](#r1715-read-gating-ml-20-gates-and-assign-events-to-populations) (Gating-ML) → [`R17.16`](#r1716-population-statistics-tables-from-fcs-files-and-a-gating-file) (statistics tables) | Chain in order; `R17.16` builds on `R17.12` (done) and [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) | Nice to have at some point |
 | **Figure style consistency** | [`R24.4`](#r244-shared-figure-style-legacy-migration--style-copy) → [`R24.5`](#r245-shared-guides-position-adjustments-raster-snapping--export-preflight) · [`R24.6`](#r246-axis-link-groups-bubble-mapping-excluded-points--bracket-provenance) · [`R24.7`](#r247-direct-series-labels--advisory-warnings) ([`figure-design.md` §10](figure-design.md#10-known-deviations); `FD19` in [`R34.14`](#r3414-sheet-colour-tags-diverging-colour-map-centring-fd19-layout-gutters-and-resultsheet-freezing), `FD22` in [`R24.1`](#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)) | `R24.4` first | Post-Beta (non-blocking) |
@@ -457,7 +456,7 @@ Keep the Graph/Layout toolbar uncluttered when no text object is selected, unloc
 - [ ] **Sync tracked specs & reference screenshots:** Update `docs/implementation/gui-layout-spec.md` (§3.1, §3.2, §4.2, §7) to reflect the current `Edit`/`Change` menu placement, `Export`+`Print` grouping, contextual `Text` group, Graph `Arrange`, expanded `Family` default, and simplified `#324` status footer; refresh `docs/images/reference-workspace-*.png` via `cargo xtask screenshots` and verify with `cargo xtask ci quick` and `ui_inspect` / `ui_screenshot`.
 
 ### R31.10 Hover tooltips for grayed-out items, modal section titles & parameter options
-Owner: open · Status: in progress — claimed: agent, 2026-12-13, branch feature/R31.10-modal-disabled-tooltips · Was: desktop dialog discoverability scoping 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: open · Status: todo (Pass 1–2 done in `#391`; Pass 3 deferred) · Was: desktop dialog discoverability scoping 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
 
 Make grayed-out/disabled controls reliably explain why they are unavailable (`I4.7`) and surface concise English-first domain hover tooltips (`U12`) on modal section headings and statistical/fitting/transform/power parameter options (Pass 1 & Pass 2; Pass 3 graph/export/import/inspector modals and `i18n` localization follow-ups remain open).
 
@@ -512,16 +511,6 @@ Provide an end-to-end GPCR biased-signalling workflow following the NC-IUPHAR / 
 - [ ] **IUPHAR-aligned methods-report block:** Record the bias classification (`benchmark-bias`, `pathway-bias`, `physiology-bias`, `pathway-preference`, or `modality bias`; Kolb et al., §3.1 Table 1), reference ligand(s), how `E_m` was fixed or shared, and a structured summary table of `Emax`, `EC50` (`pEC50`), Hill slopes, and `log(τ / K_A)` with CIs (Kolb et al., §6.2.2, §8.1.2 Table 3).
 - [ ] **Oracles (`D1`) & wiring:** Reproduce both the Kolb et al. Box 1 worked example (p. 3664: five κ-opioid ligands — Salvinorin A reference, GR 89696, ICI 199,441, RB 48, RB 64 — across G protein and Arrestin pathways, bias factors 1.0, 3.6, 3.2, 26, 72) and the Kenakin et al. (2012) Table 3 CCR5 IP1 vs. internalization example (p. 197: CCL3 reference, CCL4 7.8×, CCL5 21×, CCL3L1 23.7× with 95 % CIs), plus an independent `scipy` oracle for direct `log(τ / K_A)` operational fits and error propagation; test edge cases (free vs. fixed `E_m`, weak partial agonist with flat curve, non-unit Hill slope, missing/unmatched concentrations on bias plot, `NaN`/`±Inf`); register through [`extending.md`](extending.md) seams.
 
-### R7.5 MCP 2.0 (2026-07-28) protocol readiness
-Owner: claimed: antigravity, 2026-12-11, branch feature/R7.5-mcp-2-0-readiness · Status: in-progress · Was: MCP protocol review 2026-12-08 · Depends on: `R7.3` (done) · Gate: post-Beta (non-blocking)
-
-Prepare `curvebook-mcp` for the MCP 2.0 (`2026-07-28`) protocol revision while keeping full backwards compatibility with `2024-11-05`–`2025-11-25` stateful `initialize` clients.
-
-- [x] **Stateless per-request `_meta` protocol versioning:** Parse and validate per-request `_meta` protocol version metadata on incoming JSON-RPC requests and return JSON-RPC error `-32022` (`UnsupportedProtocolVersionError`) when an unsupported revision is requested, while preserving legacy `initialize` version negotiation for `2024-11-05`–`2025-11-25` clients.
-- [x] **`server/discover` capability discovery:** Implement `server/discover` returning `serverInfo`, capabilities, and supported protocol revisions without requiring a stateful `initialize` handshake.
-- [x] **Optional `io.modelcontextprotocol/tasks` extension:** Add opt-in asynchronous task support for long-running analyses, multi-curve fits, and `command_batch` executions (task submission, status/result retrieval, and cooperative cancellation) while keeping synchronous `tools/call` and mid-flight `notifications/progress` intact.
-- [x] **Verification:** Add protocol tests in `crates/mcp` covering stateless `_meta` versioning, `-32022` `UnsupportedProtocolVersionError`, `server/discover`, async task lifecycles, and `2024-11-05`–`2025-11-25` backwards compatibility.
-
 ### R24.1 Advanced graph formatting, axes, scale bars, heatmaps & multivariate visuals (post-Beta)
 Owner: open · Status: deferred · Was: reference-coverage audit 2026-11-26 (Cluster 1; deferred post-Beta) · Gate: deferred · Est. note: 40–65 h
 
@@ -537,16 +526,7 @@ Owner: open · Status: deferred · Was: reference-coverage audit 2026-11-26 (Clu
 - [ ] Improve figure layout with shared legends, bulk resize, panel and legend positioning, and ruler guides (separate row/column grid gutters `F6.3` and reverse legend order moved to [`R34.14`](#r3414-sheet-colour-tags-diverging-colour-map-centring-fd19-layout-gutters-and-resultsheet-freezing)).
 - [ ] Add paginated Data/Info/Results table printing, pure-black print mode, cell background highlighting, extended raster/vector export formats (CMYK TIFF, 8-bit indexed RGB / PackBits TIFF, Grayscale SVG, multi-page PDF batch bundling, export-time width scaling), and lab standardization (read-only locked teaching-lab prefs, shared lab templates and equation folders, and rich application defaults beyond `settings.md`).
 
-General-purpose drawing, Gallery contact sheets, and tiled poster printing are dropped. In-project pipeline application onto populated tables is tracked in [`R24.9`](#r249-apply-analysis-and-graph-pipeline-to-populated-tables) and cross-file donors in [`R34.3`](#r343-apply-analysis-pipelines-to-populated-tables-and-cross-file-donors); revisit a standalone `.cbmethod` format only if labs report a gap.
-
-### R24.9 Apply analysis and graph pipeline to populated tables
-Owner: agent · Status: in progress — claimed: agent, 2026-12-14, branch feature/R24.9-apply-pipeline · Was: split from `R24.2` 2026-12-14 · Depends on: none · Gate: post-Beta (non-blocking)
-
-Apply a donor data table's live downstream analysis, graph, and optional layout pipeline onto one or more already-populated data tables of the same archetype in a single undoable step.
-
-- [x] Add `sheet.applyPipeline` engine command reusing `ConversionColPlan` (positional + `MultipleVariables` header-name matching) and `clone_family` downstream helpers, with series reconciliation, donor override cleanup, optional `reset_manual_axis_limits` and `replace_uninitialized_graphs`, and structured warnings.
-- [x] Add `ui.applyPipeline.open` modal, original solid wizard-hat toolbar icon under the `Analysis` header group, `Analyze › Apply Pipeline From…` menu item, `View › Gallery` Data-sheet batch button, and 17-locale `catalog.tsv` strings.
-- [x] Regenerate `docs/commands.md` and `crates/mcp/src/ui_catalog.rs`, update user/implementation docs, and add engine unit/core-suite tests plus a five-stage `WorkflowRun` desktop test.
+General-purpose drawing, Gallery contact sheets, and tiled poster printing are dropped. In-project pipeline application onto populated tables shipped (`R24.9`); cross-file donors are tracked in [`R34.3`](#r343-apply-analysis-pipelines-to-populated-tables-and-cross-file-donors); revisit a standalone `.cbmethod` format only if labs report a gap.
 
 ### R24.3 Workflow specification backlog & full visual parity audit (post-Beta)
 Owner: open · Status: deferred · Was: reference-coverage audit 2026-11-26 (Cluster 7; deferred post-Beta) · Gate: deferred · Est. note: 16–28 h

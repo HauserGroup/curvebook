@@ -3,7 +3,7 @@
 
 Usage:
   python3 packaging/mcpb/render-server-json.py \
-    --version 0.1.0-beta.4 \
+    --version 0.1.0-beta.5 \
     --checksums SHA256SUMS.txt \
     --output server.json
 """
