@@ -94,12 +94,12 @@ Closes `SPD6` (`SP7.4`) and `SPD8` (`SP11.1`).
 - [x] **Power label:** replace "Achieved power" with "Power at *n* = …" (or *n*<sub>1</sub>/*n*<sub>2</sub>, *N*) in `crates/stats/src/power.rs`, `egui_shell/power_studio.rs`, and `power_wizard.rs`, moving the hard-coded labels into the locale catalog, with a planning-only note.
 
 ### R33.4 Uncheckable assumptions and the small-sample note
-Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: claimed: r33-2-effect-ci, 2026-12-15, branch feature/R33.4-uncheckable-assumptions-and-small-n · Status: in progress · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
 
 Closes `SPD2` (`SP8.3`) and the small-sample half of `SP7.5`.
 
-- [ ] **Uncheckable assumptions:** a block in the Assumptions tab and methods report listing independence of experimental units, sampling, replicate level, and for survival the follow-up extent, built as checklist items by the sheet builders (precedent: the pre-summarized input note in `two_group/sheet.rs`).
-- [ ] **Shared *n* ≤ 5 note:** one helper replacing the scattered small-sample strings, shown in the details drawer only (`SP10.1`).
+- [x] **Uncheckable assumptions:** a block in the Assumptions tab and methods report listing independence of experimental units, sampling, replicate level, and for survival the follow-up extent, built as checklist items by the sheet builders (precedent: the pre-summarized input note in `two_group/sheet.rs`).
+- [x] **Shared *n* ≤ 5 note:** one helper replacing the scattered small-sample strings, shown in the details drawer only (`SP10.1`).
 
 ### R33.5 Note when an exact test cannot reach significance
 Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)

@@ -6,6 +6,7 @@ mod common;
 
 mod anova;
 mod anova_reml;
+mod assumptions_and_small_n;
 mod cld_published_oracles;
 mod contingency_and_categorical;
 mod contracts_and_guards;

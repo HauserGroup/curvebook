@@ -41,8 +41,8 @@ use curvebook_math::sum::SummaryMoments;
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    KvTabBuilder, TabBuilder, append_ignored_text_checklist_and_footnote, checklist_item, count_cell, enforce_summary_mode_matrix,
-    extract_numeric_columns, init_result_sheet, num_cell, push_scalar, sanitize_result_sheet_floats,
+    KvTabBuilder, TabBuilder, append_ignored_text_checklist_and_footnote, append_small_sample_note, append_uncheckable_assumptions, checklist_item,
+    count_cell, enforce_summary_mode_matrix, extract_numeric_columns, init_result_sheet, num_cell, push_scalar, sanitize_result_sheet_floats,
 };
 use crate::error::StatsError;
 use crate::two_group::{LeveneTestResult, levene_variance_core};
@@ -174,15 +174,9 @@ pub fn run_levene_analysis(sheet: &DataSheet, spec: &AnalysisSpec, lt: &LeveneTe
             "No violation detected by the variance test at the chosen alpha. Small samples can give this check low power."
         },
     ));
-    let min_n = out.groups.iter().map(|g| g.n).min().unwrap_or(0);
-    if min_n < 5 {
-        res.checklist.push(checklist_item(
-            "Group sample size",
-            ChecklistStatus::Warn,
-            Some(format!("smallest group n = {min_n}")),
-            "With very small groups the test has little power to detect unequal variances.",
-        ));
-    }
+    let group_ns: Vec<usize> = out.groups.iter().map(|g| g.n).collect();
+    append_small_sample_note(&mut res.checklist, &group_ns, "per group");
+    append_uncheckable_assumptions(&mut res.checklist, None);
     if matches!(out.center, LeveneCenter::Mean) {
         res.checklist.push(checklist_item(
             "Choice of center",

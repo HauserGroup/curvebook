@@ -1191,25 +1191,20 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
     out.observation_accounting = Some(extraction.accounting);
     append_listwise_filtered_checklist_and_footnote(&mut out, "Competing-risks CIF", extraction.omitted_rows, total_subjects);
     append_ignored_text_checklist_and_footnote(&mut out, "Competing-risks CIF", &extraction.ignored_non_numeric);
-
+    let cr_ns: Vec<usize> = extraction.groups.iter().map(|g| g.observations.len()).collect();
+    let cr_times: Vec<f64> = extraction.groups.iter().flat_map(|g| g.observations.iter().map(|o| o.time)).collect();
+    crate::assumptions::append_survival_assumptions_and_small_n(&mut out.checklist, &cr_ns, "per group", &cr_times);
     sanitize_result_sheet_floats(&mut out)?;
     Ok(out)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn gray_k_sample_test_rejects_excessive_covariance_work() {
-        // k = 200, m = 7_000 -> k^3 * m = 5.6e10 > MAX_GRAY_COVARIANCE_WORK, rejected before allocating.
-        let mut groups = Vec::with_capacity(200);
-        for g in 0..200_usize {
-            let obs: Vec<CompetingRiskObservation> = (0..35_usize)
-                .map(|j| CompetingRiskObservation { time: ((g * 35 + j + 1) as f64), status: CompetingRiskStatus::PrimaryEvent })
-                .collect();
-            groups.push((format!("G{g}"), obs));
-        }
+        let obs: Vec<CompetingRiskObservation> =
+            (1..=35).map(|j| CompetingRiskObservation { time: j as f64, status: CompetingRiskStatus::PrimaryEvent }).collect();
+        let groups: Vec<_> = (0..200_usize).map(|g| (format!("G{g}"), obs.clone())).collect();
         let err = gray_k_sample_test(&groups, CompetingRiskStatus::PrimaryEvent, 0.0).expect_err("oversized k^3 * m must be rejected");
         assert!(matches!(err, StatsError::InvalidParameter { name: "gray_covariance_work", .. }));
     }

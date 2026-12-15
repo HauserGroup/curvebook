@@ -16,7 +16,9 @@ use super::{BootstrapRunCtx, GroupPairMeta, SheetFormatCtx};
 use crate::CancellableStatsError;
 use crate::bootstrap::{bootstrap_yuen_paired_studentized_t_cancellable, bootstrap_yuen_unpaired_studentized_t_cancellable};
 use crate::column::{OneSampleTResult, shapiro_wilk, wilcoxon_max_achievable_coverage_percent};
-use crate::common::{KvTabBuilder, TabBuilder, checklist_item, count_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha, push_scalar};
+use crate::common::{
+    KvTabBuilder, TabBuilder, append_small_sample_note, checklist_item, count_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha, push_scalar,
+};
 use crate::lognormal::OneSampleRatioTResult;
 
 pub(super) fn populate_unpaired_t_sheet(
@@ -172,21 +174,7 @@ pub(super) fn populate_unpaired_t_sheet_impl(
 }
 
 fn append_unpaired_checklist(checklist: &mut Vec<ChecklistItem>, out: &UnpairedTResult, alpha: f64, has_raw_replicates: bool) {
-    if out.n_a < 5 || out.n_b < 5 {
-        checklist.push(checklist_item(
-            "Sample size adequacy",
-            ChecklistStatus::Warn,
-            Some(format!("n_A = {}, n_B = {}", out.n_a, out.n_b)),
-            "Small group sample sizes (n < 5) limit statistical power and make normality and variance homogeneity tests inconclusive.",
-        ));
-    } else {
-        checklist.push(checklist_item(
-            "Sample size adequacy",
-            ChecklistStatus::Info,
-            Some(format!("n_A = {}, n_B = {}", out.n_a, out.n_b)),
-            "Both groups contain at least 5 observations.",
-        ));
-    }
+    append_small_sample_note(checklist, &[out.n_a, out.n_b], "per group");
     let assumes_equal_var = !matches!(out.method_label, "Welch's t test" | "Lognormal Welch's t test");
     let levene_opt = if has_raw_replicates { out.levene_median.as_ref() } else { None };
     let f_rejects = out.f_test.p_value <= alpha;
@@ -263,17 +251,10 @@ pub(super) fn append_paired_normality_checklist(checklist: &mut Vec<ChecklistIte
         .zip(vals_b.iter())
         .filter_map(|(&a, &b)| if is_ratio { (a > 0.0 && b > 0.0).then(|| (a / b).ln()) } else { Some(a - b) })
         .collect();
-    if diffs.len() < 5 {
-        checklist.push(checklist_item(
-            "Normality of paired differences",
-            ChecklistStatus::Warn,
-            Some(format!("n = {} pairs", diffs.len())),
-            format!(
-                "Sample size (n = {} pairs) is too small to assess normality of paired differences reliably; assumption test is inconclusive.",
-                diffs.len()
-            ),
-        ));
-    } else if let Ok(sw) = shapiro_wilk(&diffs, alpha) {
+    append_small_sample_note(checklist, &[diffs.len()], "pairs");
+    if diffs.len() >= 3
+        && let Ok(sw) = shapiro_wilk(&diffs, alpha)
+    {
         let violated = !sw.passed;
         checklist.push(checklist_item(
             "Normality of paired differences",
@@ -333,6 +314,7 @@ pub(super) fn populate_paired_t_sheet(res: &mut ResultSheet, pair: GroupPairMeta
         is_fdr_q: false,
         significant: out.p_value <= conf.alpha(),
     });
+    append_small_sample_note(&mut res.checklist, &[out.n_pairs], "pairs");
     let pairing_status = match (out.pairing_r, out.pairing_p) {
         (Some(r), Some(p)) if r > 0.0 && p <= conf.alpha() => ChecklistStatus::Info,
         (Some(_), Some(_)) => ChecklistStatus::Warn,
@@ -471,6 +453,7 @@ pub(super) fn populate_mann_whitney_sheet(res: &mut ResultSheet, pair: GroupPair
         is_fdr_q: false,
         significant: out.p_value <= alpha,
     });
+    append_small_sample_note(&mut res.checklist, &[out.n_a, out.n_b], "per group");
     res.checklist.push(checklist_item(
         "Nonparametric rank comparison",
         ChecklistStatus::Info,
@@ -580,6 +563,7 @@ pub(super) fn populate_brunner_munzel_sheet(res: &mut ResultSheet, pair: GroupPa
             "Complete separation yields zero raw placement variance; Neubert & Brunner (2007) zero-variance adjustment (S1^2 = 1/(2*n_A), S2^2 = 1/(2*n_B)) was applied.",
         ));
     }
+    append_small_sample_note(&mut res.checklist, &[out.n_a, out.n_b], "per group");
     res.checklist.push(checklist_item(
         "Nonparametric rank comparison (unequal variances)",
         ChecklistStatus::Info,
@@ -647,6 +631,7 @@ pub(super) fn populate_wilcoxon_paired_sheet(res: &mut ResultSheet, pair: GroupP
         is_fdr_q: false,
         significant: out.p_value <= alpha,
     });
+    append_small_sample_note(&mut res.checklist, &[out.n_pairs], "pairs");
     res.checklist.push(checklist_item(
         "Symmetry of paired differences",
         ChecklistStatus::Info,
@@ -785,14 +770,9 @@ pub(super) fn populate_one_sample_t_sheet_impl(
     push_scalar(res, "PValue", None, out.p_value);
     push_scalar(res, "t", None, out.t_statistic);
 
+    append_small_sample_note(&mut res.checklist, &[out.n], "observations");
     if let Some(raw_vals) = values {
-        let (status, metric, explanation) = if out.n < 5 {
-            (
-                ChecklistStatus::Warn,
-                Some(format!("n = {}", out.n)),
-                format!("Sample size (n = {}) is too small to assess Gaussian normality reliably; assumption test is inconclusive.", out.n),
-            )
-        } else if let Ok(sw) = shapiro_wilk(raw_vals, conf.alpha())
+        let (status, metric, explanation) = if let Ok(sw) = shapiro_wilk(raw_vals, conf.alpha())
             && !sw.passed
         {
             (
@@ -856,14 +836,9 @@ pub(super) fn populate_one_sample_ratio_t_sheet(
     push_scalar(res, "GeometricMean", None, out.geometric_mean);
     push_scalar(res, "GeometricMeanRatio", None, out.ratio_gm_over_hypothetical);
 
+    append_small_sample_note(&mut res.checklist, &[out.n], "observations");
     let logs: Vec<f64> = values.iter().map(|v| v.ln()).collect();
-    let (status, metric, explanation) = if out.n < 5 {
-        (
-            ChecklistStatus::Warn,
-            Some(format!("n = {}", out.n)),
-            format!("Sample size (n = {}) is too small to assess lognormal normality reliably; assumption test is inconclusive.", out.n),
-        )
-    } else if let Ok(sw) = shapiro_wilk(&logs, conf.alpha())
+    let (status, metric, explanation) = if let Ok(sw) = shapiro_wilk(&logs, conf.alpha())
         && !sw.passed
     {
         (
@@ -929,6 +904,7 @@ pub(super) fn populate_paired_sign_sheet(res: &mut ResultSheet, pair: GroupPairM
         significant: out.p_value <= conf.alpha(),
     });
 
+    append_small_sample_note(&mut res.checklist, &[out.n_total], "pairs");
     res.checklist.push(checklist_item(
         "Paired sign test assumptions",
         ChecklistStatus::Info,
@@ -969,6 +945,7 @@ pub(super) fn populate_one_sample_w_sheet(res: &mut ResultSheet, label: &str, ou
         curvebook_doc::RuntimePValueMethod::AsymptoticNormal
     });
     push_scalar(res, "PValue", None, out.p_value);
+    append_small_sample_note(&mut res.checklist, &[out.n_total], "observations");
     res.checklist.push(checklist_item(
         "One-sample symmetry",
         ChecklistStatus::Info,
@@ -1046,6 +1023,7 @@ pub(super) fn populate_unpaired_yuen_sheet(res: &mut ResultSheet, pair: GroupPai
         is_fdr_q: false,
         significant: out.p_value <= alpha,
     });
+    append_small_sample_note(&mut res.checklist, &[out.n_a, out.n_b], "per group");
     res.checklist.push(checklist_item(
         "Trimmed-mean population estimand",
         ChecklistStatus::Info,
@@ -1133,6 +1111,7 @@ pub(super) fn populate_paired_yuen_sheet(res: &mut ResultSheet, pair: GroupPairM
         is_fdr_q: false,
         significant: out.p_value <= alpha,
     });
+    append_small_sample_note(&mut res.checklist, &[out.n_pairs], "pairs");
     res.checklist.push(checklist_item(
         "Paired trimmed-mean estimand",
         ChecklistStatus::Info,

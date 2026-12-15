@@ -497,3 +497,82 @@ fn legacy_pass_checklist_roundtrips_and_renders_as_info_in_methods_report() {
         generate_methods_report_with_scope(&doc, &SheetId::new("res-reml-info"), ReportFormat::PlainText, ReportScope::FullReport).unwrap();
     assert!(!reml_rep.contains("were dropped"), "interior REML Info checklist must not falsely report DropZeroRandomTerm:\n{reml_rep}");
 }
+
+#[test]
+fn uncheckable_assumptions_and_small_sample_note_surface_in_methods_report() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, MultiplicitySpec, ProjectDocument, ResultSheet, SheetId,
+        SurvivalAnalysisSpec, SurvivalTable, TableArchetype, TwoGroupMethod, TwoGroupSpec,
+    };
+    use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
+
+    let mut doc = ProjectDocument::new("R33.4 Report").unwrap();
+
+    // 1. Small-sample (n = 4) Welch t-test -> emits both Uncheckable assumptions and Small-sample note (n <= 5).
+    let mut col4 = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).unwrap();
+    col4.data_sets[0].title = String::from("Ctrl");
+    col4.data_sets[1].title = String::from("Drug");
+    for (r, (&a, &b)) in [10.0, 12.0, 14.0, 16.0].iter().zip([15.0, 18.0, 20.0, 22.0].iter()).enumerate() {
+        col4.data_sets[0].cells[r][0] = Cell::number(a);
+        col4.data_sets[1].cells[r][0] = Cell::number(b);
+    }
+    doc.add_data_sheet(DataSheet::new("d-small", "Small", TableArchetype::Column(col4)).unwrap()).unwrap();
+    let spec_small = AnalysisSpec::new(
+        SheetId::new("r-small"),
+        SheetId::new("d-small"),
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WelchT, ..Default::default() }),
+    )
+    .unwrap();
+    doc.add_result_sheet(ResultSheet::new(spec_small).unwrap()).unwrap();
+
+    // 2. Survival (Kaplan-Meier, n = 6 per arm) -> emits Uncheckable assumptions with follow-up extent + non-informative censoring, no small-n note.
+    let mut st = SurvivalTable::new(2, 12).unwrap();
+    st.cohorts[0].title = String::from("Ctrl");
+    st.cohorts[1].title = String::from("Drug");
+    for (i, t) in [2.0, 4.0, 6.0, 8.0, 10.0, 12.0].iter().enumerate() {
+        st.times[i] = Cell::number(*t);
+        st.cohorts[0].cells[i][0] = Cell::number(1.0);
+        st.times[6 + i] = Cell::number(*t + 3.0);
+        st.cohorts[1].cells[6 + i][0] = Cell::number(0.0);
+    }
+    doc.add_data_sheet(DataSheet::new("d-km", "KM", TableArchetype::Survival(st)).unwrap()).unwrap();
+    let spec_km = AnalysisSpec::new(
+        SheetId::new("r-km"),
+        SheetId::new("d-km"),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: false,
+            multiplicity: MultiplicitySpec::default(),
+            mv_time_column: None,
+            mv_status_column: None,
+            mv_group_column: None,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+            ratio_median_ci: false,
+            mv_status_columns: Vec::new(),
+            mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
+        }),
+    )
+    .unwrap();
+    doc.add_result_sheet(ResultSheet::new(spec_km).unwrap()).unwrap();
+
+    let mut session = Session::from_document(doc);
+    session.recalculate_all().unwrap();
+
+    let report_small = generate_methods_report(session.document(), &SheetId::new("r-small"), ReportFormat::PlainText).unwrap();
+    assert!(report_small.contains("[INFO] Uncheckable assumptions"), "missing uncheckable assumptions in report:\n{report_small}");
+    assert!(report_small.contains("independence of experimental units"), "missing independence clause:\n{report_small}");
+    assert!(report_small.contains("[INFO] Small-sample note (n <= 5)"), "missing small-sample note in report:\n{report_small}");
+    assert!(report_small.contains("overstate true effects"), "missing overstatement clause:\n{report_small}");
+
+    let report_km = generate_methods_report(session.document(), &SheetId::new("r-km"), ReportFormat::PlainText).unwrap();
+    assert!(report_km.contains("[INFO] Uncheckable assumptions"), "missing KM uncheckable assumptions:\n{report_km}");
+    assert!(report_km.contains("median follow-up"), "missing follow-up extent in KM report:\n{report_km}");
+    assert!(report_km.contains("non-informative censoring"), "missing non-informative censoring in KM report:\n{report_km}");
+    assert!(!report_km.contains("Small-sample note (n <= 5)"), "n=6 KM cohorts must not emit small-sample note:\n{report_km}");
+}
