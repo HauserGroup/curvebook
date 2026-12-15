@@ -46,7 +46,7 @@ fn audit_38_roc_single_subject_separation_and_paired_delong() {
     let hm_100_98 = roc_curve_analysis(&c100, &[97.5], RocCiMethod::HanleyMcNeil, conf).unwrap();
     assert_close(hm_100_98.p_value_vs_05, 8.0 / 101.0, 1e-12, "HM exact MW P (n0=100, n1=1, rank 98)");
     assert!(hm_100_98.p_value_vs_05 >= 0.05);
-    let hm_out = run_kind(&roc_sh, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil })).unwrap();
+    let hm_out = run_kind(&roc_sh, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil, prespecified_cutpoint: None })).unwrap();
     assert!(scalar(&hm_out, "P value (vs. 0.5)") >= 0.05);
     assert!(hm_out.checklist.iter().any(|c| c.assumption == "ROC small-sample inference" && c.status == ChecklistStatus::Warn));
 
@@ -127,7 +127,7 @@ fn roc_newcombe_degenerate_and_boundary_cases() {
     assert_close(nc_1ctrl.ci.1, nc_1case.ci.1, 1e-12, "Newcombe symmetry in (n0, n1) hi");
 
     let roc_sh = col_sheet("roc-nc-1", &[("Ctrl", &c10), ("Case", &[9.5])]);
-    let nc_out = run_kind(&roc_sh, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::Newcombe })).unwrap();
+    let nc_out = run_kind(&roc_sh, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::Newcombe, prespecified_cutpoint: None })).unwrap();
     assert!(
         nc_out
             .checklist
@@ -691,7 +691,7 @@ fn cb004_cb005_roc_newcombe_score_pvalue_method_label_and_exact_singleton_mw() {
         (RocCiMethod::HanleyMcNeil, RocPValueMethod::HanleyMcNeilZTest),
         (RocCiMethod::Newcombe, RocPValueMethod::NewcombeScoreTest),
     ] {
-        let rs = run_kind(&sh, AnalysisKind::RocCurve(RocSpec { ci_method })).unwrap();
+        let rs = run_kind(&sh, AnalysisKind::RocCurve(RocSpec { ci_method, prespecified_cutpoint: None })).unwrap();
         let tab = crate::common::tab_by_id(&rs, "roc-summary");
         assert_eq!(tab.column_headers.last().map(String::as_str), Some("P-value method"));
         assert_eq!(tab.rows[0].last(), Some(&ResultCell::Text(String::from(expected_method.label()))));
@@ -788,7 +788,8 @@ fn roc_wilson_ci_and_mw_pvalue_fallback_recorded_on_result_sheet() {
 
     // 1. Single-observation Hanley-McNeil ROC -> Wilson score CI + Exact Mann-Whitney rank test.
     let sh_single_case = col_sheet("roc-hm-single-case", &[("Controls", &[1.0, 2.0, 3.0, 4.0, 5.0]), ("Cases", &[6.0])]);
-    let rs_single_case = run_kind(&sh_single_case, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil })).unwrap();
+    let rs_single_case =
+        run_kind(&sh_single_case, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil, prespecified_cutpoint: None })).unwrap();
     let (ci_m, p_m, foot) = read_method_cells(&rs_single_case);
     assert_eq!(ci_m, "Wilson score");
     assert_eq!(p_m, "Exact Mann-Whitney rank test");
@@ -796,7 +797,8 @@ fn roc_wilson_ci_and_mw_pvalue_fallback_recorded_on_result_sheet() {
     assert!(foot.contains("Exact Mann-Whitney rank test"), "unexpected footnote: {foot}");
 
     let sh_single_ctrl = col_sheet("roc-hm-single-ctrl", &[("Controls", &[0.0]), ("Cases", &[1.0, 2.0, 3.0, 4.0, 5.0])]);
-    let rs_single_ctrl = run_kind(&sh_single_ctrl, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil })).unwrap();
+    let rs_single_ctrl =
+        run_kind(&sh_single_ctrl, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil, prespecified_cutpoint: None })).unwrap();
     let (ci_m, p_m, foot) = read_method_cells(&rs_single_ctrl);
     assert_eq!(ci_m, "Wilson score");
     assert_eq!(p_m, "Exact Mann-Whitney rank test");
@@ -804,7 +806,8 @@ fn roc_wilson_ci_and_mw_pvalue_fallback_recorded_on_result_sheet() {
 
     // 2. Zero-SE complete-separation DeLong ROC (small N -> Exact Mann-Whitney rank test).
     let sh_sep_small = col_sheet("roc-dl-sep-small", &[("Controls", &[1.0, 2.0, 3.0, 4.0]), ("Cases", &[10.0, 11.0, 12.0, 13.0])]);
-    let rs_sep_small = run_kind(&sh_sep_small, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong })).unwrap();
+    let rs_sep_small =
+        run_kind(&sh_sep_small, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None })).unwrap();
     let (ci_m, p_m, foot) = read_method_cells(&rs_sep_small);
     assert_eq!(ci_m, "Wilson score");
     assert_eq!(p_m, "Exact Mann-Whitney rank test");
@@ -815,7 +818,8 @@ fn roc_wilson_ci_and_mw_pvalue_fallback_recorded_on_result_sheet() {
     let ctrl_large: Vec<f64> = (0..150).map(f64::from).collect();
     let case_large: Vec<f64> = (1000..1150).map(f64::from).collect();
     let sh_sep_large = col_sheet("roc-dl-sep-large", &[("Controls", &ctrl_large), ("Cases", &case_large)]);
-    let rs_sep_large = run_kind(&sh_sep_large, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong })).unwrap();
+    let rs_sep_large =
+        run_kind(&sh_sep_large, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None })).unwrap();
     let (ci_m, p_m, foot) = read_method_cells(&rs_sep_large);
     assert_eq!(ci_m, "Wilson score");
     assert_eq!(p_m, "Asymptotic Mann-Whitney rank test");
@@ -829,7 +833,7 @@ fn roc_wilson_ci_and_mw_pvalue_fallback_recorded_on_result_sheet() {
         (RocCiMethod::HanleyMcNeil, "Hanley-McNeil (1982)", "Hanley-McNeil z-test"),
         (RocCiMethod::Newcombe, "Newcombe (2006) score", "Newcombe score test at AUC = 0.5"),
     ] {
-        let rs = run_kind(&sh_normal, AnalysisKind::RocCurve(RocSpec { ci_method: method })).unwrap();
+        let rs = run_kind(&sh_normal, AnalysisKind::RocCurve(RocSpec { ci_method: method, prespecified_cutpoint: None })).unwrap();
         let (ci_m, p_m, foot) = read_method_cells(&rs);
         assert_eq!(ci_m, expected_ci);
         assert_eq!(p_m, expected_p);
@@ -1138,4 +1142,68 @@ fn planned_power_labels_and_planning_only_note_replace_achieved_power() {
         sheet.checklist.iter().any(|item| item.explanation.contains(POWER_PLANNING_ONLY_NOTE)),
         "ResultSheet checklist must include planning-only note"
     );
+}
+
+#[test]
+fn roc_prespecified_cutpoint_and_exploratory_youden_optimism_note() {
+    use curvebook_doc::ChecklistStatus;
+    use curvebook_stats::categorical::wilson_score_ci;
+    use curvebook_stats::roc::{ROC_YOUDEN_OPTIMISM_MIN_N, evaluate_roc_prespecified_cutpoint};
+
+    let controls = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
+    let cases = [4.0, 6.0, 8.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0];
+
+    // 1. Exact pre-specified cutpoint evaluation (value >= cutpoint is positive; exact tie counts as positive).
+    let ev = evaluate_roc_prespecified_cutpoint(&controls, &cases, 8.0, ConfidenceLevel::default()).unwrap();
+    assert_eq!((ev.tp, ev.fn_count, ev.tn, ev.fp), (8, 2, 7, 3));
+    assert_close(ev.sensitivity, 0.8, 1e-12, "prespecified sensitivity");
+    assert_close(ev.specificity, 0.7, 1e-12, "prespecified specificity");
+    assert_close(ev.youden_j, 0.5, 1e-12, "prespecified youden j");
+    let exp_sens_ci = wilson_score_ci(8, 10, ConfidenceLevel::default());
+    let exp_spec_ci = wilson_score_ci(7, 10, ConfidenceLevel::default());
+    assert_close(ev.sensitivity_ci.0, exp_sens_ci.0, 1e-12, "sens ci lo");
+    assert_close(ev.sensitivity_ci.1, exp_sens_ci.1, 1e-12, "sens ci hi");
+    assert_close(ev.specificity_ci.0, exp_spec_ci.0, 1e-12, "spec ci lo");
+    assert_close(ev.specificity_ci.1, exp_spec_ci.1, 1e-12, "spec ci hi");
+
+    // Boundary cutpoints and non-finite cutpoint rejection.
+    let all_pos = evaluate_roc_prespecified_cutpoint(&controls, &cases, 0.0, ConfidenceLevel::default()).unwrap();
+    assert_close(all_pos.sensitivity, 1.0, 1e-12, "all-pos sens");
+    assert_close(all_pos.specificity, 0.0, 1e-12, "all-pos spec");
+    let all_neg = evaluate_roc_prespecified_cutpoint(&controls, &cases, 100.0, ConfidenceLevel::default()).unwrap();
+    assert_close(all_neg.sensitivity, 0.0, 1e-12, "all-neg sens");
+    assert_close(all_neg.specificity, 1.0, 1e-12, "all-neg spec");
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(matches!(
+            evaluate_roc_prespecified_cutpoint(&controls, &cases, bad, ConfidenceLevel::default()),
+            Err(StatsError::InvalidParameter { name: "prespecified_cutpoint", .. })
+        ));
+    }
+
+    // 2. ResultSheet surfaces confirmatory pre-specified tab, exploratory Youden labels, and Ewald (2006) optimism note at min(n) <= 50.
+    let sh_small = col_sheet("roc-small", &[("Controls", &controls), ("Cases", &cases)]);
+    let rs_small = run_kind(&sh_small, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: Some(8.0) })).unwrap();
+    assert_close(rs_small.lookup_scalar("Pre-specified cutpoint", None).unwrap(), 8.0, 1e-12, "scalar cutpoint");
+    assert_close(rs_small.lookup_scalar("Pre-specified sensitivity", None).unwrap(), 0.8, 1e-12, "scalar sens");
+    assert_close(rs_small.lookup_scalar("Pre-specified specificity", None).unwrap(), 0.7, 1e-12, "scalar spec");
+
+    let summary = crate::common::tab_by_id(&rs_small, "roc-summary");
+    assert!(summary.column_headers.iter().any(|h| h == "Optimal cutoff (Youden J, exploratory)"));
+    assert!(summary.footnotes.iter().any(|f| f.contains("exploratory / post-selection") && f.contains("Ewald 2006")));
+    let pre_tab = crate::common::tab_by_id(&rs_small, "roc-prespecified-cutpoint");
+    assert_eq!(pre_tab.rows.len(), 1);
+    assert!(pre_tab.footnotes.iter().any(|f| f.contains("Wilson (1927)")));
+    let opt_item = rs_small.checklist.iter().find(|c| c.assumption == "Youden J cutpoint (exploratory)").expect("exploratory checklist item");
+    assert_eq!(opt_item.status, ChecklistStatus::Info);
+    assert!(opt_item.explanation.contains("Ewald 2006"));
+
+    // 3. When min(n_cases, n_controls) > 50 (e.g. 51 vs 51), Youden stays exploratory without the <= 50 optimism note.
+    let big_ctrl: Vec<f64> = (0..=ROC_YOUDEN_OPTIMISM_MIN_N).map(|i| i as f64).collect();
+    let big_case: Vec<f64> = (0..=ROC_YOUDEN_OPTIMISM_MIN_N).map(|i| (i + 20) as f64).collect();
+    let sh_big = col_sheet("roc-big", &[("Controls", &big_ctrl), ("Cases", &big_case)]);
+    let rs_big = run_kind(&sh_big, AnalysisKind::RocCurve(RocSpec::default())).unwrap();
+    assert!(rs_big.tabs.iter().all(|t| t.id != "roc-prespecified-cutpoint"));
+    let big_item = rs_big.checklist.iter().find(|c| c.assumption == "Youden J cutpoint (exploratory)").expect("big exploratory checklist item");
+    assert_eq!(big_item.status, ChecklistStatus::Info);
+    assert!(!big_item.explanation.contains("Ewald 2006"));
 }

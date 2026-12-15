@@ -8,8 +8,21 @@
       "kind": "tool",
       "source": "R 4.5.2 / 4.6.1 stats::t.test(a, b, var.equal = FALSE) and uniroot on stats::pt(..., df = 9, ncp)",
       "inputs": {
-        "a": [10, 12, 14, 16, 18],
-        "b": [25, 35, 45, 55, 65, 75]
+        "a": [
+          10,
+          12,
+          14,
+          16,
+          18
+        ],
+        "b": [
+          25,
+          35,
+          45,
+          55,
+          65,
+          75
+        ]
       },
       "assertions": [
         {
@@ -17,13 +30,13 @@
           "expected": 5.3408868601238995,
           "comparator": {
             "kind": "approx",
-            "abs_tol": 1.0000000000000001e-09,
-            "rel_tol": 1.0000000000000001e-09
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
           }
         },
         {
           "name": "cohens_d",
-          "expected": -2.5526850799341538,
+          "expected": -2.552685079934154,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,
@@ -44,17 +57,17 @@
           "expected": -4.1778538385697255,
           "comparator": {
             "kind": "approx",
-            "abs_tol": 9.9999999999999995e-07,
-            "rel_tol": 9.9999999999999995e-07
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
           }
         },
         {
           "name": "d_ci_hi",
-          "expected": -0.85770156158720057,
+          "expected": -0.8577015615872006,
           "comparator": {
             "kind": "approx",
-            "abs_tol": 9.9999999999999995e-07,
-            "rel_tol": 9.9999999999999995e-07
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
           }
         },
         {
@@ -62,22 +75,22 @@
           "expected": -3.8180357246480074,
           "comparator": {
             "kind": "approx",
-            "abs_tol": 9.9999999999999995e-07,
-            "rel_tol": 9.9999999999999995e-07
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
           }
         },
         {
           "name": "g_ci_hi",
-          "expected": -0.78383192178580607,
+          "expected": -0.7838319217858061,
           "comparator": {
             "kind": "approx",
-            "abs_tol": 9.9999999999999995e-07,
-            "rel_tol": 9.9999999999999995e-07
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
           }
         },
         {
           "name": "r_squared",
-          "expected": 0.80087329437420995,
+          "expected": 0.80087329437421,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,
@@ -91,8 +104,40 @@
       "kind": "exact",
       "source": "Pratt (1959) continuity-corrected normal p (E = 57, V = 305.5; verified in R 4.5.2 / 4.6.1)",
       "inputs": {
-        "a": [10, 20, 30, 11, 21, 12, 22, 32, 9, 13, 14, 15, 16, 17, 18],
-        "b": [10, 20, 30, 10, 20, 10, 20, 30, 10, 10, 10, 10, 10, 10, 10]
+        "a": [
+          10,
+          20,
+          30,
+          11,
+          21,
+          12,
+          22,
+          32,
+          9,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18
+        ],
+        "b": [
+          10,
+          20,
+          30,
+          10,
+          20,
+          10,
+          20,
+          30,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10,
+          10
+        ]
       },
       "assertions": [
         {
@@ -100,7 +145,7 @@
           "expected": 109,
           "comparator": {
             "kind": "abs",
-            "tol": 9.9999999999999998e-13
+            "tol": 1e-12
           }
         },
         {
@@ -108,7 +153,7 @@
           "expected": 5,
           "comparator": {
             "kind": "abs",
-            "tol": 9.9999999999999998e-13
+            "tol": 1e-12
           }
         },
         {
@@ -116,8 +161,8 @@
           "expected": 0.00321426429846438,
           "comparator": {
             "kind": "approx",
-            "abs_tol": 9.9999999999999994e-12,
-            "rel_tol": 9.9999999999999994e-12
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
           }
         },
         {
@@ -125,8 +170,8 @@
           "expected": 0.00160713214923219,
           "comparator": {
             "kind": "approx",
-            "abs_tol": 9.9999999999999994e-12,
-            "rel_tol": 9.9999999999999994e-12
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
           }
         }
       ]
@@ -142,7 +187,7 @@
           "expected": 4.038000000000002,
           "comparator": {
             "kind": "abs",
-            "tol": 9.9999999999999994e-12
+            "tol": 1e-11
           }
         },
         {
@@ -158,15 +203,15 @@
           "expected": 3.3019999999999996,
           "comparator": {
             "kind": "abs",
-            "tol": 9.9999999999999994e-12
+            "tol": 1e-11
           }
         },
         {
           "name": "moses_ci_hi",
-          "expected": 4.7739999999999991,
+          "expected": 4.773999999999999,
           "comparator": {
             "kind": "abs",
-            "tol": 9.9999999999999994e-12
+            "tol": 1e-11
           }
         }
       ]
@@ -176,14 +221,32 @@
       "kind": "tool",
       "source": "R 4.5.2 / 4.6.1 stats::cor.test(x, y, alternative = 'two.sided')",
       "inputs": {
-        "x": [1, 2, 4, 7, 11],
-        "y_neg": [10, 8, 5, 3, 1],
-        "y_pos": [0, 2, 5, 7, 9]
+        "x": [
+          1,
+          2,
+          4,
+          7,
+          11
+        ],
+        "y_neg": [
+          10,
+          8,
+          5,
+          3,
+          1
+        ],
+        "y_pos": [
+          0,
+          2,
+          5,
+          7,
+          9
+        ]
       },
       "assertions": [
         {
           "name": "neg_r",
-          "expected": -0.96193797893870214,
+          "expected": -0.9619379789387021,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,
@@ -192,7 +255,7 @@
         },
         {
           "name": "neg_p",
-          "expected": 0.0088629125262226337,
+          "expected": 0.008862912526222634,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,
@@ -201,7 +264,7 @@
         },
         {
           "name": "pos_r",
-          "expected": 0.96193797893870214,
+          "expected": 0.9619379789387021,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,
@@ -210,7 +273,7 @@
         },
         {
           "name": "pos_p",
-          "expected": 0.0088629125262226337,
+          "expected": 0.008862912526222634,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,
@@ -224,14 +287,14 @@
       "kind": "tool",
       "source": "R 4.5.2 / 4.6.1 stats::pt(5.3, df = 49, ncp = sqrt(50))",
       "inputs": {
-        "t": 5.2999999999999998,
+        "t": 5.3,
         "df": 49,
         "n": 50
       },
-      "expected": 0.056667831965491043,
+      "expected": 0.05666783196549104,
       "comparator": {
         "kind": "abs",
-        "tol": 9.9999999999999994e-12
+        "tol": 1e-11
       }
     },
     {
@@ -239,8 +302,26 @@
       "kind": "tool",
       "source": "R 4.6.1 stats::t.test(a, b, paired = TRUE) and uniroot on stats::pt(..., df = 7, ncp)",
       "inputs": {
-        "a": [12.4, 15.1, 11.800000000000001, 16.300000000000001, 14, 13.5, 17.199999999999999, 15.800000000000001],
-        "b": [10.199999999999999, 12.9, 10.5, 13.1, 12.4, 11.9, 14, 13.199999999999999]
+        "a": [
+          12.4,
+          15.1,
+          11.8,
+          16.3,
+          14,
+          13.5,
+          17.2,
+          15.8
+        ],
+        "b": [
+          10.2,
+          12.9,
+          10.5,
+          13.1,
+          12.4,
+          11.9,
+          14,
+          13.2
+        ]
       },
       "assertions": [
         {
@@ -257,8 +338,8 @@
           "expected": 1.349683517738635,
           "comparator": {
             "kind": "approx",
-            "abs_tol": 9.9999999999999995e-07,
-            "rel_tol": 9.9999999999999995e-07
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
           }
         },
         {
@@ -266,8 +347,8 @@
           "expected": 4.798004597927144,
           "comparator": {
             "kind": "approx",
-            "abs_tol": 9.9999999999999995e-07,
-            "rel_tol": 9.9999999999999995e-07
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
           }
         },
         {
@@ -284,8 +365,8 @@
           "expected": 1.198792824893443,
           "comparator": {
             "kind": "approx",
-            "abs_tol": 9.9999999999999995e-07,
-            "rel_tol": 9.9999999999999995e-07
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
           }
         },
         {
@@ -293,8 +374,8 @@
           "expected": 4.2616016349061185,
           "comparator": {
             "kind": "approx",
-            "abs_tol": 9.9999999999999995e-07,
-            "rel_tol": 9.9999999999999995e-07
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
           }
         }
       ]
@@ -304,14 +385,32 @@
       "kind": "tool",
       "source": "R 4.6.1 stats::aov and uniroot on stats::pf(..., df1 = 2, df2 = 12, ncp) per Steiger (2004, eq. 16)",
       "inputs": {
-        "g1": [4.2000000000000002, 5.0999999999999996, 4.7999999999999998, 5.5, 4.9000000000000004],
-        "g2": [6.7999999999999998, 7.2000000000000002, 6.5, 7.5, 7],
-        "g3": [8.0999999999999996, 8.9000000000000004, 8.4000000000000004, 9.1999999999999993, 8.5999999999999996]
+        "g1": [
+          4.2,
+          5.1,
+          4.8,
+          5.5,
+          4.9
+        ],
+        "g2": [
+          6.8,
+          7.2,
+          6.5,
+          7.5,
+          7
+        ],
+        "g3": [
+          8.1,
+          8.9,
+          8.4,
+          9.2,
+          8.6
+        ]
       },
       "assertions": [
         {
           "name": "omega_squared",
-          "expected": 0.92634850166481675,
+          "expected": 0.9263485016648167,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,
@@ -320,20 +419,20 @@
         },
         {
           "name": "omega_sq_ci_lo",
-          "expected": 0.80723974565163137,
+          "expected": 0.8072397456516314,
           "comparator": {
             "kind": "approx",
-            "abs_tol": 9.9999999999999995e-07,
-            "rel_tol": 9.9999999999999995e-07
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
           }
         },
         {
           "name": "omega_sq_ci_hi",
-          "expected": 0.96220841137496138,
+          "expected": 0.9622084113749614,
           "comparator": {
             "kind": "approx",
-            "abs_tol": 9.9999999999999995e-07,
-            "rel_tol": 9.9999999999999995e-07
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
           }
         },
         {
@@ -341,17 +440,17 @@
           "expected": 2.0464094050481827,
           "comparator": {
             "kind": "approx",
-            "abs_tol": 9.9999999999999995e-07,
-            "rel_tol": 9.9999999999999995e-07
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
           }
         },
         {
           "name": "cohens_f_ci_hi",
-          "expected": 5.0458809558910298,
+          "expected": 5.04588095589103,
           "comparator": {
             "kind": "approx",
-            "abs_tol": 9.9999999999999995e-07,
-            "rel_tol": 9.9999999999999995e-07
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
           }
         }
       ]
@@ -361,15 +460,31 @@
       "kind": "tool",
       "source": "R 4.6.1 stats::aov(y ~ A * B) and uniroot on stats::pf(..., df1 = 1, df2 = 8, ncp) per Steiger (2004, eq. 16)",
       "inputs": {
-        "a1_b1": [10.1, 11.199999999999999, 10.699999999999999],
-        "a1_b2": [13.5, 14.1, 13.800000000000001],
-        "a2_b1": [15, 16.199999999999999, 15.6],
-        "a2_b2": [20.399999999999999, 21.100000000000001, 20.800000000000001]
+        "a1_b1": [
+          10.1,
+          11.2,
+          10.7
+        ],
+        "a1_b2": [
+          13.5,
+          14.1,
+          13.8
+        ],
+        "a2_b1": [
+          15,
+          16.2,
+          15.6
+        ],
+        "a2_b2": [
+          20.4,
+          21.1,
+          20.8
+        ]
       },
       "assertions": [
         {
           "name": "peta2_a",
-          "expected": 0.98375954242665176,
+          "expected": 0.9837595424266518,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,
@@ -378,20 +493,20 @@
         },
         {
           "name": "peta2_a_ci_lo",
-          "expected": 0.91386448234127837,
+          "expected": 0.9138644823412784,
           "comparator": {
             "kind": "approx",
-            "abs_tol": 9.9999999999999995e-07,
-            "rel_tol": 9.9999999999999995e-07
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
           }
         },
         {
           "name": "peta2_a_ci_hi",
-          "expected": 0.98893647606879298,
+          "expected": 0.988936476068793,
           "comparator": {
             "kind": "approx",
-            "abs_tol": 9.9999999999999995e-07,
-            "rel_tol": 9.9999999999999995e-07
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
           }
         }
       ]
@@ -401,8 +516,23 @@
       "kind": "tool",
       "source": "R 4.6.1 outer(a, b, sign) dominance matrix + Cliff (1996, eq. 5.5-5.7) with stats::qnorm(0.975)",
       "inputs": {
-        "a": [1, 2, 2, 4, 5, 7, 8],
-        "b": [2, 3, 4, 4, 6, 9]
+        "a": [
+          1,
+          2,
+          2,
+          4,
+          5,
+          7,
+          8
+        ],
+        "b": [
+          2,
+          3,
+          4,
+          4,
+          6,
+          9
+        ]
       },
       "assertions": [
         {
@@ -410,13 +540,13 @@
           "expected": -0.14285714285714285,
           "comparator": {
             "kind": "approx",
-            "abs_tol": 9.9999999999999998e-13,
-            "rel_tol": 9.9999999999999998e-13
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
           }
         },
         {
           "name": "ci_lo",
-          "expected": -0.64843332016884347,
+          "expected": -0.6484333201688435,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,
@@ -425,11 +555,107 @@
         },
         {
           "name": "ci_hi",
-          "expected": 0.45016607048889717,
+          "expected": 0.4501660704888972,
           "comparator": {
             "kind": "approx",
             "abs_tol": 1e-10,
             "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "run_blocked_lew2007_6days_3conds",
+      "kind": "tool",
+      "source": "R 4.6.1 stats::aov(y ~ cond + run) on 6-day x 3-condition cell means (3 technical replicates per cell; Lew 2007)",
+      "inputs": {
+        "ctrl": [
+          10.2,
+          12.4,
+          9.8,
+          14.1,
+          11.5,
+          13
+        ],
+        "drug1": [
+          13.5,
+          15.1,
+          12.9,
+          17.6,
+          14.2,
+          16.3
+        ],
+        "drug2": [
+          15.8,
+          18,
+          14.9,
+          20.2,
+          16.8,
+          18.9
+        ]
+      },
+      "assertions": [
+        {
+          "name": "f_treatment",
+          "expected": 823.6046511627914,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "p_treatment",
+          "expected": 8.000427386516697e-12,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "diff_drug1",
+          "expected": 3.1,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
+          }
+        },
+        {
+          "name": "se_block",
+          "expected": 0.13824294235551804,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "ci_drug1_lo",
+          "expected": 2.7919755291247714,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "ci_drug1_hi",
+          "expected": 3.4080244708752288,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "diff_drug2",
+          "expected": 5.6,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-12,
+            "rel_tol": 1e-12
           }
         }
       ]

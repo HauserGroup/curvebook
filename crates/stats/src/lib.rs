@@ -250,7 +250,24 @@ pub fn run_analysis_cancellable(
     if !matches!(spec.kind, AnalysisKind::PowerAnalysis(_) | AnalysisKind::PValueStack(_)) {
         assumptions::append_uncheckable_assumptions(&mut out.checklist, None);
     }
+    attach_stated_null_and_assumptions(&mut out, &spec.kind);
     Ok(out)
+}
+
+fn attach_stated_null_and_assumptions(out: &mut ResultSheet, kind: &AnalysisKind) {
+    let Some(spec) = curvebook_doc::test_assumptions_for_kind(kind) else {
+        return;
+    };
+    const TITLE: &str = "Null hypothesis and supporting assumptions";
+    if out.checklist.iter().any(|c| c.assumption == TITLE) {
+        return;
+    }
+    out.checklist.push(common::checklist_item(
+        TITLE,
+        curvebook_doc::ChecklistStatus::Info,
+        Some(String::from(spec.test_label)),
+        spec.format_summary(),
+    ));
 }
 
 fn attach_positive_dependence_note(out: &mut ResultSheet, kind: &AnalysisKind) {

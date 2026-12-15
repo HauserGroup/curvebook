@@ -141,11 +141,8 @@ fn kind_first_non_finite_float(kind: &AnalysisKind) -> Option<String> {
             MultivariateSpec::Clustering { cut_height, .. } => non_finite_opt(*cut_height, at("clustering.cut_height")),
             MultivariateSpec::CorrelationMatrix { .. } | MultivariateSpec::MultipleImputation { .. } => None,
         },
-        AnalysisKind::BlandAltman(_)
-        | AnalysisKind::PassingBablok(_)
-        | AnalysisKind::RocCurve(_)
-        | AnalysisKind::LeveneTest(_)
-        | AnalysisKind::ImportedSnapshot(_) => None,
+        AnalysisKind::BlandAltman(_) | AnalysisKind::PassingBablok(_) | AnalysisKind::LeveneTest(_) | AnalysisKind::ImportedSnapshot(_) => None,
+        AnalysisKind::RocCurve(r) => non_finite_opt(r.prespecified_cutpoint, at("prespecified_cutpoint")),
         AnalysisKind::PValueStack(ps) => non_finite(ps.threshold, at("pvalue_stack.threshold")),
         AnalysisKind::PowerAnalysis(p) => p.first_non_finite_float().map(|field| format!("analysis.{field}")),
         AnalysisKind::SimpleLogisticRegression(sl) => non_finite(sl.classification_cutoff, at("classification_cutoff"))

@@ -169,7 +169,7 @@ fn methods_report_outputs_stay_byte_identical() {
         }
     };
     let digest = dual_fnv1a(corpus.as_bytes());
-    assert_eq!(digest, (75_955, 6_294_243_958_368_486_052, 9_837_821_200_305_695_044));
+    assert_eq!(digest, (77_362, 16_982_877_394_643_375_806, 12_527_040_766_211_463_826));
 }
 
 #[test]
@@ -344,9 +344,24 @@ fn roc_and_brunner_munzel_methods_report_states_actual_method_and_falls_back_whe
         Ok(())
     };
 
-    run(&mut session, "res-roc-hm-1", "ds-roc-1", AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil }))?;
-    run(&mut session, "res-roc-delong-sm", "ds-roc-sep-sm", AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong }))?;
-    run(&mut session, "res-roc-delong-lg", "ds-roc-sep-lg", AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong }))?;
+    run(
+        &mut session,
+        "res-roc-hm-1",
+        "ds-roc-1",
+        AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil, prespecified_cutpoint: None }),
+    )?;
+    run(
+        &mut session,
+        "res-roc-delong-sm",
+        "ds-roc-sep-sm",
+        AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None }),
+    )?;
+    run(
+        &mut session,
+        "res-roc-delong-lg",
+        "ds-roc-sep-lg",
+        AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None }),
+    )?;
     run(
         &mut session,
         "res-bm-exact",
@@ -500,7 +515,7 @@ fn runtime_p_value_method_populated_for_variable_tests_and_none_for_fixed_tests(
         AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::BrunnerMunzel, ..Default::default() }),
     )?;
     run(&mut session, "res-kw", "ds-col", AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::KruskalWallis, ..Default::default() }))?;
-    run(&mut session, "res-roc", "ds-col", AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong }))?;
+    run(&mut session, "res-roc", "ds-col", AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None }))?;
     run(
         &mut session,
         "res-f22",

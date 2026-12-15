@@ -452,7 +452,8 @@ fn resolve_stat_params_banner_inner(
                 curvebook_doc::RocCiMethod::HanleyMcNeil => "Hanley-McNeil",
                 curvebook_doc::RocCiMethod::Newcombe => "Newcombe (2006) score",
             };
-            (String::from("Parameters: ROC Curve Analysis"), format!("AUC + {ci} CI ({conf:.0}%)"))
+            let cut = r.prespecified_cutpoint.map_or(String::new(), |c| format!(", cutpoint {c}"));
+            (String::from("Parameters: ROC Curve Analysis"), format!("AUC + {ci} CI ({conf:.0}%){cut}"))
         }
         AnalysisKind::Survival(surv) => resolve_survival_banner(surv),
         AnalysisKind::GeneralizedLinearModel(glm) => {
@@ -690,6 +691,8 @@ pub fn render_stat_params_modal(
             state.lin_segments_draft.clear();
         }
         state.custom_title_draft = effective_spec.custom_title.as_deref().unwrap_or("").to_owned();
+        state.experimental_unit_draft = effective_spec.experimental_unit.as_deref().unwrap_or("").to_owned();
+        state.target_estimand_draft = effective_spec.target_estimand.as_deref().unwrap_or("").to_owned();
     } else {
         if !tabs.iter().any(|t| t.slug == state.active_tab) || !evaluate_edit_params_tab(ep, &state.active_tab).enabled {
             state.active_tab = first_enabled_tab.to_owned();
@@ -697,6 +700,14 @@ pub fn render_stat_params_modal(
         let spec_title = spec.custom_title.as_deref().unwrap_or("");
         if !ctx.egui_wants_keyboard_input() && state.custom_title_draft != spec_title {
             state.custom_title_draft = spec_title.to_owned();
+        }
+        let spec_unit = spec.experimental_unit.as_deref().unwrap_or("");
+        if !ctx.egui_wants_keyboard_input() && state.experimental_unit_draft != spec_unit {
+            state.experimental_unit_draft = spec_unit.to_owned();
+        }
+        let spec_est = spec.target_estimand.as_deref().unwrap_or("");
+        if !ctx.egui_wants_keyboard_input() && state.target_estimand_draft != spec_est {
+            state.target_estimand_draft = spec_est.to_owned();
         }
     }
 
@@ -883,7 +894,7 @@ fn render_stat_params_tab_body(
             let mut rcx = crate::egui_shell::ShellRenderCtx::new(app, tokens, meta, intents, crate::inspect::ZLayer::ModalDialog);
             render_stat_multiplicity_tab(ui, &mut rcx, ep, spec, state);
         }
-        "options" => render_stat_options_tab(ui, spec, tokens, meta, intents),
+        "options" => render_stat_options_tab(ui, state, spec, tokens, meta, intents),
         "diagnostics" => render_stat_diagnostics_tab(ui, app, spec, tokens, meta, intents),
         _ => {
             let mut rcx = crate::egui_shell::ShellRenderCtx::new(app, tokens, meta, intents, crate::inspect::ZLayer::ModalDialog);

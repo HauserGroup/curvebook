@@ -479,9 +479,10 @@ fn reml_hit_zero_boundary(res: &ResultSheet) -> bool {
         return true;
     }
     let checklist_boundary = res.checklist.iter().any(|c| {
-        c.assumption == "REML convergence and variance boundaries"
-            && c.status == ChecklistStatus::Info
-            && c.explanation.contains("non-negativity boundary")
+        c.assumption == "REML convergence and variance boundaries" && matches!(c.status, ChecklistStatus::Info | ChecklistStatus::Warn) && {
+            let lower = c.explanation.to_ascii_lowercase();
+            lower.contains("boundary") || lower.contains("singular") || lower.contains("at zero") || lower.contains("sigma^2 = 0")
+        }
     });
     let footnote_boundary = res.tabs.iter().filter(|t| t.id == "mixed-reml").flat_map(|t| t.footnotes.iter()).any(|f| {
         f.contains("DropZeroRandomTerm policy") || f.contains("LegacyFallback policy") || f.contains("zero boundary") || f.contains("at zero")

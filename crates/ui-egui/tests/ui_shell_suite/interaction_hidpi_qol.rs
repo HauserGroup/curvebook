@@ -810,3 +810,32 @@ fn cb828_info_view_notes_draft_cleared_on_project_lifecycle_and_undo() {
     assert!(app.egui_views.info_view.notes_draft.is_none());
     assert!(!app.egui_views.info_view.notes_dirty);
 }
+
+#[test]
+fn sp8_3_sp10_4_why_default_drawer_and_no_banner_for_stated_null() {
+    let mut app = UiApp::from_session(Session::from_document(ProjectDocument::new("SP8.3 UI").unwrap()));
+    app.execute_command("sheet.createData", json!({ "sheet_id": "c1", "title": "Groups", "kind": "column", "cols": 2, "rows": 8 })).unwrap();
+    for (r, (a, b)) in
+        [(10.0, 14.0), (10.5, 15.2), (9.8, 13.9), (10.2, 14.8), (10.1, 15.0), (9.9, 14.4), (10.3, 14.6), (10.4, 15.1)].iter().enumerate()
+    {
+        app.execute_command("table.setCell", json!({ "sheet_id": "c1", "col": 0, "row": r, "value": a })).unwrap();
+        app.execute_command("table.setCell", json!({ "sheet_id": "c1", "col": 1, "row": r, "value": b })).unwrap();
+    }
+    app.execute_command("stats.run", json!({ "sheet_id": "res-w", "source_sheet_id": "c1", "kind": "welch_t" })).unwrap();
+    app.execute_command("sheet.select", json!({ "sheet_id": "res-w" })).unwrap();
+
+    // SP10.1 / SP8.3: The stated null Info item lives in the Assumptions drawer, never as a bottom banner.
+    let rs = app.document().result_sheet(&SheetId::new("res-w")).unwrap();
+    assert!(rs.checklist.iter().any(|c| c.assumption == "Null hypothesis and supporting assumptions"));
+    let mut only_sp83 = rs.clone();
+    only_sp83.checklist.retain(|c| c.assumption == "Null hypothesis and supporting assumptions");
+    assert!(AssumptionDiagnosticBanner::from_result(&only_sp83).is_none(), "SP8.3 Info item must not trigger bottom banner");
+
+    // SP10.4: Clicking "Why this default?" in the Assumptions drawer expands the rationale cards & copy button.
+    app.egui_views.trailing_collapsed_rail = false;
+    let mut h = crate::human_wf_common::EguiWfHarness::from_app(app, crate::human_wf_common::default_viewport());
+    assert!(h.driver.frame_meta().find_by_widget_id("inspector.results.why_default_toggle").is_some());
+    assert!(h.driver.frame_meta().find_by_widget_id("inspector.results.why_default_copy.welch_unpaired").is_none());
+    h.click("inspector.results.why_default_toggle").unwrap();
+    assert!(h.driver.frame_meta().find_by_widget_id("inspector.results.why_default_copy.welch_unpaired").is_some());
+}

@@ -760,3 +760,180 @@ fn se_driven_rounding_in_methods_report_preserves_full_precision_in_storage_and_
     assert!(csv_export.contains("1.23456789"), "CSV export must preserve full f64 precision: {csv_export}");
     assert!(csv_export.contains("0.03412345"), "CSV export must preserve full SE precision: {csv_export}");
 }
+
+#[test]
+fn optional_study_fields_commands_and_methods_report_honesty() {
+    use curvebook_doc::StudyIntent;
+
+    let mut session = Session::new();
+    ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "d-pair", "title": "Paired Assay", "kind": "column", "cols": 2, "rows": 6 }));
+    let mut edits = Vec::new();
+    for (r, (ctrl, drug)) in [(10.0, 12.5), (11.0, 14.0), (9.5, 11.8), (12.0, 15.2), (10.5, 13.1), (11.2, 13.9)].into_iter().enumerate() {
+        edits.push(json!({ "row": r, "col": 0, "value": ctrl }));
+        edits.push(json!({ "row": r, "col": 1, "value": drug }));
+    }
+    ok_cmd(&mut session, "table.setCells", json!({ "sheet_id": "d-pair", "edits": edits }));
+
+    // 1. Blank study fields: methods reports still state what counted toward n and mark labels unspecified.
+    ok_cmd(&mut session, "stats.run", json!({ "sheet_id": "r-pair", "source_sheet_id": "d-pair", "kind": "paired_t" }));
+    let spec_blank = &session.document().result_sheet(&SheetId::new("r-pair")).unwrap().analysis;
+    assert_eq!(spec_blank.experimental_unit, None);
+    assert_eq!(spec_blank.target_estimand, None);
+    assert_eq!(spec_blank.study_intent, None);
+
+    use curvebook_engine::methods_report::{ReportFormat, ReportScope, generate_methods_report_with_scope};
+
+    let full_blank_txt =
+        generate_methods_report_with_scope(session.document(), &SheetId::new("r-pair"), ReportFormat::PlainText, ReportScope::FullReport).unwrap();
+    assert!(full_blank_txt.contains("Experimental unit: Unspecified"), "full report must mark blank unit unspecified:\n{full_blank_txt}");
+    assert!(full_blank_txt.contains("Target estimand: Unspecified"), "full report must mark blank estimand unspecified:\n{full_blank_txt}");
+    assert!(full_blank_txt.contains("6 complete pair(s)"), "full report must state what counted toward n:\n{full_blank_txt}");
+
+    let ms_blank_txt =
+        generate_methods_report_with_scope(session.document(), &SheetId::new("r-pair"), ReportFormat::PlainText, ReportScope::Methods).unwrap();
+    assert!(
+        ms_blank_txt.contains("Experimental unit: unspecified; target estimand: unspecified."),
+        "manuscript report must mark blank unit and estimand unspecified:\n{ms_blank_txt}"
+    );
+    assert!(ms_blank_txt.contains("6 complete pair(s)"), "manuscript report must state what counted toward n:\n{ms_blank_txt}");
+
+    // 2. Populating unit, estimand, and Pre-specified intent via analysis.updateParams.
+    ok_cmd(
+        &mut session,
+        "analysis.updateParams",
+        json!({
+            "sheet_id": "r-pair",
+            "experimental_unit": "dish",
+            "target_estimand": "mean difference vs. vehicle",
+            "study_intent": "pre_specified"
+        }),
+    );
+    let spec_pre = &session.document().result_sheet(&SheetId::new("r-pair")).unwrap().analysis;
+    assert_eq!(spec_pre.experimental_unit.as_deref(), Some("dish"));
+    assert_eq!(spec_pre.target_estimand.as_deref(), Some("mean difference vs. vehicle"));
+    assert_eq!(spec_pre.study_intent, Some(StudyIntent::PreSpecified));
+
+    let full_pre_txt =
+        generate_methods_report_with_scope(session.document(), &SheetId::new("r-pair"), ReportFormat::PlainText, ReportScope::FullReport).unwrap();
+    assert!(full_pre_txt.contains("Experimental unit: dish"));
+    assert!(full_pre_txt.contains("Target estimand: mean difference vs. vehicle"));
+    assert!(full_pre_txt.contains("scientist's declaration") && full_pre_txt.contains("post-selection or exploratory labels remain unchanged"));
+
+    // 3. Exploratory intent and null clearing.
+    ok_cmd(&mut session, "analysis.updateParams", json!({ "sheet_id": "r-pair", "study_intent": "exploratory" }));
+    let ms_exp_txt =
+        generate_methods_report_with_scope(session.document(), &SheetId::new("r-pair"), ReportFormat::PlainText, ReportScope::Methods).unwrap();
+    assert!(ms_exp_txt.contains("Experimental unit: dish; target estimand: mean difference vs. vehicle."));
+    assert!(ms_exp_txt.contains("Exploratory (scientist's declaration; numeric P values are exploratory"));
+
+    ok_cmd(
+        &mut session,
+        "analysis.updateParams",
+        json!({ "sheet_id": "r-pair", "experimental_unit": null, "target_estimand": null, "study_intent": null }),
+    );
+    let spec_cleared = &session.document().result_sheet(&SheetId::new("r-pair")).unwrap().analysis;
+    assert_eq!(spec_cleared.experimental_unit, None);
+    assert_eq!(spec_cleared.target_estimand, None);
+    assert_eq!(spec_cleared.study_intent, None);
+}
+
+#[test]
+fn roc_prespecified_cutpoint_command_and_methods_report() {
+    use curvebook_engine::methods_report::{ReportFormat, ReportScope, generate_methods_report_with_scope};
+
+    let ds = col_sheet("col-roc", "Biomarker", &[("Controls", &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]), ("Cases", &[4.0, 5.5, 7.0, 8.0, 9.0, 10.0])]);
+    let mut session = session_with("ROC Pre-specified Cutpoint", vec![ds]);
+
+    ok_cmd(&mut session, "stats.run", json!({ "sheet_id": "res-roc", "source_sheet_id": "col-roc", "kind": "roc", "prespecified_cutpoint": 5.5 }));
+    let res = rs(&session, "res-roc");
+    assert_eq!(res.status, ResultStatus::UpToDate);
+    assert!(res.tabs.iter().any(|t| t.id == "roc-prespecified-cutpoint"));
+
+    for scope in [ReportScope::Methods, ReportScope::FullReport] {
+        let rep = generate_methods_report_with_scope(session.document(), &SheetId::new("res-roc"), ReportFormat::PlainText, scope).unwrap();
+        assert!(
+            rep.contains("exploratory (post-selection) Youden's J cutpoint")
+                && rep.contains("pre-specified cutpoint >= 5.5")
+                && rep.contains("Wilson (1927) score confidence intervals")
+                && rep.contains("Ewald 2006"),
+            "unexpected ROC methods report ({scope:?}):\n{rep}"
+        );
+    }
+
+    let _ = err_cmd(&mut session, "analysis.updateParams", json!({ "sheet_id": "res-roc", "params": { "prespecified_cutpoint": "not-a-number" } }));
+}
+
+#[test]
+fn run_blocked_and_singular_reml_surface_in_methods_report() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, DataSheet, GroupedTable, NestedAnalysisSpec, NestedTable, OneWayAnovaSpec, OneWayMethod, ProjectDocument,
+        ResultSheet, SheetId, SubcolumnMode, TableArchetype,
+    };
+    use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
+
+    let mut doc = ProjectDocument::new("R33.18 Report").unwrap();
+
+    // 1. Run-blocked grouped comparison (3 days x 2 conditions x 2 technical replicates).
+    let mut gt = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 3).unwrap();
+    gt.row_titles = vec![String::from("Day 1"), String::from("Day 2"), String::from("Day 3")];
+    gt.data_sets[0].title = String::from("Control");
+    gt.data_sets[1].title = String::from("Drug");
+    for (r, &(c, d)) in [(10.0, 14.0), (12.0, 15.5), (11.0, 15.0)].iter().enumerate() {
+        gt.data_sets[0].cells[r][0] = Cell::number(c - 0.2);
+        gt.data_sets[0].cells[r][1] = Cell::number(c + 0.2);
+        gt.data_sets[1].cells[r][0] = Cell::number(d - 0.2);
+        gt.data_sets[1].cells[r][1] = Cell::number(d + 0.2);
+    }
+    doc.add_data_sheet(DataSheet::new("d-rb", "RunBlocked", TableArchetype::Grouped(gt)).unwrap()).unwrap();
+    let spec_rb = AnalysisSpec::new(
+        SheetId::new("r-rb"),
+        SheetId::new("d-rb"),
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false }, ..Default::default() }),
+    )
+    .unwrap();
+    doc.add_result_sheet(ResultSheet::new(spec_rb).unwrap()).unwrap();
+
+    // 2. Singular nested REML (zero between-subcluster variance).
+    let mut nt = NestedTable::new(2, 3, 4).unwrap();
+    nt.groups[0].title = String::from("Ctrl");
+    nt.groups[1].title = String::from("Drug");
+    for s in 0..3 {
+        for (r, &v) in [9.0, 10.0, 11.0, 10.0].iter().enumerate() {
+            nt.groups[0].cells[r][s] = Cell::number(v);
+            nt.groups[1].cells[r][s] = Cell::number(v + 5.0);
+        }
+    }
+    doc.add_data_sheet(DataSheet::new("d-nt", "Nested", TableArchetype::Nested(nt)).unwrap()).unwrap();
+    let spec_nt =
+        AnalysisSpec::new(SheetId::new("r-nt"), SheetId::new("d-nt"), AnalysisKind::NestedComparison(NestedAnalysisSpec::default())).unwrap();
+    doc.add_result_sheet(ResultSheet::new(spec_nt).unwrap()).unwrap();
+
+    let mut session = Session::from_document(doc);
+    session.recalculate_all().unwrap();
+
+    let rep_rb = generate_methods_report(session.document(), &SheetId::new("r-rb"), ReportFormat::PlainText).unwrap();
+    assert!(rep_rb.contains("Run-blocked unit of assignment"), "missing run-blocked checklist in report:\n{rep_rb}");
+    assert!(rep_rb.contains("Day 1, Day 2, Day 3"), "missing contributing runs in report:\n{rep_rb}");
+
+    let rep_nt = generate_methods_report(session.document(), &SheetId::new("r-nt"), ReportFormat::PlainText).unwrap();
+    assert!(rep_nt.contains("[WARN] REML convergence and variance boundaries"), "missing singular REML warn in report:\n{rep_nt}");
+    assert!(rep_nt.contains("Singular mixed-model fit"), "missing singular fit wording in report:\n{rep_nt}");
+}
+
+#[test]
+fn sp8_3_methods_report_surfaces_stated_null_and_uncheckable_assumptions() {
+    use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
+    let mut session = Session::from_document(curvebook_doc::ProjectDocument::new("SP8.3 Report").unwrap());
+    ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "col1", "title": "Groups", "kind": "column", "cols": 2, "rows": 5 }));
+    for (r, (a, b)) in [(10.0, 14.0), (10.5, 15.2), (9.8, 13.9), (10.2, 14.8), (10.1, 15.0)].iter().enumerate() {
+        ok_cmd(&mut session, "table.setCell", json!({ "sheet_id": "col1", "col": 0, "row": r, "value": a }));
+        ok_cmd(&mut session, "table.setCell", json!({ "sheet_id": "col1", "col": 1, "row": r, "value": b }));
+    }
+    ok_cmd(&mut session, "stats.run", json!({ "sheet_id": "res-w", "source_sheet_id": "col1", "kind": "welch_t" }));
+    for fmt in [ReportFormat::PlainText, ReportFormat::Markdown, ReportFormat::Latex] {
+        let report = generate_methods_report(session.document(), &SheetId::new("res-w"), fmt).unwrap();
+        assert!(report.contains("Null hypothesis and supporting assumptions"), "{fmt:?} missing SP8.3 heading:\n{report}");
+        assert!(report.contains("H0:"), "{fmt:?} missing H0:\n{report}");
+        assert!(report.contains("Uncheckable design assumptions"), "{fmt:?} missing uncheckable assumptions:\n{report}");
+    }
+}

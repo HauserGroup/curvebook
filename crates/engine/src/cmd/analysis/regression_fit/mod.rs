@@ -120,8 +120,10 @@ pub(crate) struct TransformRunSchema {
     denominator: Option<String>,
     /// Output percentages (0..100) rather than unit fractions (0..1).
     output_percent: Option<bool>,
-    /// Binomial proportion CI method (`none`, `wilson`, `clopper_pearson`).
+    /// Binomial proportion CI method (`none`, `wilson`, `clopper_pearson`) or ROC AUC CI method (`DeLong`, `HanleyMcNeil`, `Newcombe`).
     ci_method: Option<String>,
+    /// Optional pre-specified ROC classification cutpoint (`value >= cutpoint` classified as positive) for confirmatory sensitivity/specificity with Wilson score CIs (`roc`).
+    prespecified_cutpoint: Option<f64>,
     /// Baseline operation or CurveCalculusOp (`first_derivative`, `second_derivative`, `CumulativeIntegral`, `SmoothSavitzkyGolay`, `SmoothMovingAverage`, `SmoothLowess`).
     operation: Option<Value>,
     /// Simulation target mode (`XyCurve`, `Contingency2x2`, or `Column`).

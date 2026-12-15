@@ -362,6 +362,75 @@ pub(crate) fn resolve_source_table<'a>(doc: &'a ProjectDocument, source_id: &She
     res.analyzable_data.as_ref().ok_or_else(|| (ErrorCode::NotFound, format!("upstream result sheet `{source_id}` has no analyzable table")))
 }
 
+fn source_traces_to_control_normalisation(doc: &ProjectDocument, source_id: &SheetId) -> bool {
+    use curvebook_doc::{BaselineKind, BaselineOperation, NormalizeAnchor, TransformAnalysisSpec};
+
+    let mut visited: HashSet<&SheetId> = HashSet::new();
+    let mut cursor = Some(source_id);
+    while let Some(sid) = cursor {
+        if !visited.insert(sid) {
+            break;
+        }
+        let Some(up) = doc.result_sheet(sid) else {
+            break;
+        };
+        match &up.analysis.kind {
+            AnalysisKind::Transform(TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, .. })
+                if matches!(zero_anchor, NormalizeAnchor::ControlColumnMean { .. })
+                    || matches!(hundred_anchor, NormalizeAnchor::ControlColumnMean { .. }) =>
+            {
+                return true;
+            }
+            AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline {
+                baseline_columns,
+                operation: BaselineOperation::Ratio | BaselineOperation::PercentChange | BaselineOperation::FractionalChange,
+                baseline_kind,
+                ..
+            }) => {
+                let uses_control_col = match baseline_kind {
+                    None => !baseline_columns.is_empty(),
+                    Some(BaselineKind::ColumnsRowWise(_) | BaselineKind::ColumnsMean(_) | BaselineKind::PairedEveryOtherColumn) => true,
+                    Some(
+                        BaselineKind::Constant(_)
+                        | BaselineKind::RowRangeMean { .. }
+                        | BaselineKind::FirstAndLastLinear { .. }
+                        | BaselineKind::OlsLinearWithX { .. },
+                    ) => false,
+                };
+                if uses_control_col {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        cursor = up.analysis.source_sheet_id.as_ref();
+    }
+    false
+}
+
+fn maybe_append_control_normalised_one_sample_note(doc: &ProjectDocument, source_id: &SheetId, spec: &AnalysisSpec, rs: &mut ResultSheet) {
+    use curvebook_doc::{ChecklistItem, ChecklistStatus, TwoGroupMethod};
+
+    let is_one_sample = matches!(
+        &spec.kind,
+        AnalysisKind::TwoGroupComparison(s)
+            if matches!(s.method, TwoGroupMethod::OneSampleT { .. } | TwoGroupMethod::OneSampleWilcoxon { .. } | TwoGroupMethod::OneSampleRatioT { .. })
+    );
+    if !is_one_sample || !source_traces_to_control_normalisation(doc, source_id) {
+        return;
+    }
+    if rs.checklist.iter().any(|c| c.diagnostic_metric.as_deref() == Some("ControlNormalisedOneSample")) {
+        return;
+    }
+    rs.checklist.push(ChecklistItem {
+        assumption: String::from("Control-normalised one-sample test"),
+        status: ChecklistStatus::Info,
+        explanation: String::from("The control's own variation isn't in this test. Comparing with the control directly would include it."),
+        diagnostic_metric: Some(String::from("ControlNormalisedOneSample")),
+        remediation: None,
+    });
+}
+
 pub(super) fn walk_origin_info_sheet_id<'a>(doc: &'a ProjectDocument, start_id: &SheetId) -> Option<&'a SheetId> {
     let mut cursor = start_id;
     let mut seen: HashSet<&SheetId> = HashSet::new();
@@ -599,7 +668,10 @@ fn recompute_result_sheet(
                 ))
             } else {
                 match curvebook_stats::run_analysis_cancellable(source_ds, &existing.analysis, cancelled) {
-                    Ok(rs) => Ok(rs),
+                    Ok(mut rs) => {
+                        maybe_append_control_normalised_one_sample_note(doc, source_id, &existing.analysis, &mut rs);
+                        Ok(rs)
+                    }
                     Err(curvebook_stats::CancellableStatsError::Cancelled) => {
                         return Err(EngineError::with_code(ErrorCode::Cancelled, "statistical analysis cancelled by caller").with_retryable(true));
                     }

@@ -27,10 +27,11 @@ use crate::anova::posthoc::{
     ContrastFamilyEval, RemlContrastModel, collect_factor_pairs, compare_contrast_family, factorial_design_vector,
     push_pairwise_outputs_with_footnote,
 };
+use crate::anova::run_blocked::{RunBlockInput, run_blocked_comparison};
 use crate::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, append_small_sample_note,
-    append_uncheckable_assumptions, checklist_item, count_cell, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats,
-    try_resolve_selected_indices,
+    append_uncheckable_assumptions, checklist_item, ci_cell, count_cell, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar,
+    sanitize_result_sheet_floats, try_resolve_selected_indices,
 };
 use crate::error::StatsError;
 use crate::multiplicity::GroupComparisonInput;
@@ -309,8 +310,12 @@ pub(in crate::anova) fn run_rm_one_way_anova_sheet(
     confidence: ConfidenceLevel,
     p_fmt: PValueFormat,
 ) -> Result<ResultSheet, StatsError> {
-    let TableArchetype::Column(col_tab) = &sheet.archetype else {
-        return Err(StatsError::IncompatibleTable { analysis: "RM one-way ANOVA", actual: sheet.archetype.kind() });
+    let col_tab = match &sheet.archetype {
+        TableArchetype::Column(col_tab) => col_tab,
+        TableArchetype::Grouped(grouped) if matches!(anova_spec.method, OneWayMethod::RepeatedMeasures { .. }) => {
+            return run_grouped_run_blocked_anova_sheet(grouped, out, anova_spec, confidence, p_fmt);
+        }
+        _ => return Err(StatsError::IncompatibleTable { analysis: "RM one-way ANOVA", actual: sheet.archetype.kind() }),
     };
     if col_tab.subcolumn_mode.is_pre_summarized() {
         return Err(StatsError::RequiresRawReplicates);
@@ -536,6 +541,173 @@ pub(in crate::anova) fn run_rm_one_way_anova_sheet(
     }
     append_small_sample_note(&mut out.checklist, &[blocks.len()], "subjects");
     append_uncheckable_assumptions(&mut out.checklist, None);
+    sanitize_result_sheet_floats(out)?;
+    Ok(out.clone())
+}
+
+/// Run-blocked comparison (`SP3.6`) on a `GroupedTable` where rows are independent runs/blocks,
+/// columns are conditions, and subcolumns are technical replicates within each `(run, condition)` cell.
+fn run_grouped_run_blocked_anova_sheet(
+    grouped: &curvebook_doc::GroupedTable,
+    out: &mut ResultSheet,
+    anova_spec: &OneWayAnovaSpec,
+    confidence: ConfidenceLevel,
+    p_fmt: PValueFormat,
+) -> Result<ResultSheet, StatsError> {
+    if grouped.subcolumn_mode.is_pre_summarized() {
+        return Err(StatsError::RequiresRawReplicates);
+    }
+    let indices = try_resolve_selected_indices(&spec_selected_from_sheet(out), grouped.data_sets.len())?;
+    let cond_labels: Vec<String> = indices.iter().map(|&c| grouped.data_sets[c].title.clone()).collect();
+    let mut runs = Vec::with_capacity(grouped.row_count());
+    let mut omitted_excluded = 0_usize;
+    let mut non_numeric_cells = 0_usize;
+    for r in 0..grouped.row_count() {
+        let run_label = grouped.row_titles.get(r).filter(|s| !s.trim().is_empty()).cloned().unwrap_or_else(|| format!("Run {}", r + 1));
+        let mut cond_reps = Vec::with_capacity(indices.len());
+        for &c in &indices {
+            let mut reps = Vec::new();
+            if let Some(subs) = grouped.data_sets[c].cells.get(r) {
+                for cell in subs {
+                    if let Some(v) = cell.active_number() {
+                        reps.push(v);
+                    } else if cell.excluded {
+                        omitted_excluded += 1;
+                    } else if crate::common::is_ignored_non_numeric_cell(cell) {
+                        non_numeric_cells += 1;
+                    }
+                }
+            }
+            cond_reps.push(reps);
+        }
+        runs.push(RunBlockInput { run_label, condition_replicates: cond_reps });
+    }
+    let ref_cond = match anova_spec.multiplicity.method {
+        MultiplicityMethod::Dunnett { control_column } => indices.iter().position(|&idx| idx == control_column).unwrap_or(0),
+        _ => 0,
+    };
+    let rb = run_blocked_comparison(&cond_labels, &runs, ref_cond, confidence)?;
+    let geisser_greenhouse = matches!(anova_spec.method, OneWayMethod::RepeatedMeasures { geisser_greenhouse: true });
+    let p_eff = if geisser_greenhouse { rb.anova.p_greenhouse_geisser } else { rb.anova.p_uncorrected };
+
+    push_scalar(out, "F (treatment)", None, rb.anova.f_treatment);
+    push_scalar(out, "P value", None, p_eff);
+    push_scalar(out, "N runs", None, rb.n_runs as f64);
+    push_scalar(out, "Technical replicates summarized", None, rb.technical_replicates_total as f64);
+    push_scalar(out, "Partial eta squared", None, rb.anova.partial_eta_squared);
+
+    let rm_tab = TabBuilder::new("rm-one-way-anova", "Run-blocked one-way ANOVA", ResultTabKind::AnovaTable)
+        .headers(["SS", "df", "MS", "F", "P value", "G-G P", "H-F P"])
+        .row(
+            "Condition (within runs)",
+            [
+                num_cell(rb.anova.ss_treatment),
+                num_cell(rb.anova.df_treatment),
+                num_cell(rb.anova.ms_treatment),
+                num_cell(rb.anova.f_treatment),
+                p_cell_at_alpha(rb.anova.p_uncorrected, p_fmt, confidence.alpha()),
+                p_cell_at_alpha(rb.anova.p_greenhouse_geisser, p_fmt, confidence.alpha()),
+                p_cell_at_alpha(rb.anova.p_huynh_feldt, p_fmt, confidence.alpha()),
+            ],
+        )
+        .row(
+            "Run (block)",
+            [
+                num_cell(rb.anova.ss_subjects),
+                num_cell(rb.anova.df_subjects),
+                num_cell(rb.anova.ms_subjects),
+                num_cell(rb.anova.f_subjects),
+                p_cell_at_alpha(rb.anova.p_subjects, p_fmt, confidence.alpha()),
+                ResultCell::Empty,
+                ResultCell::Empty,
+            ],
+        )
+        .row(
+            "Residual (Condition × Run)",
+            [
+                num_cell(rb.anova.ss_residual),
+                num_cell(rb.anova.df_residual),
+                num_cell(rb.anova.ms_residual),
+                ResultCell::Empty,
+                ResultCell::Empty,
+                ResultCell::Empty,
+                ResultCell::Empty,
+            ],
+        )
+        .row(
+            "Total",
+            [
+                num_cell(rb.anova.ss_total),
+                num_cell(rb.anova.df_treatment + rb.anova.df_subjects + rb.anova.df_residual),
+                ResultCell::Empty,
+                ResultCell::Empty,
+                ResultCell::Empty,
+                ResultCell::Empty,
+                ResultCell::Empty,
+            ],
+        )
+        .footnote(format!(
+            "Run-blocked analysis (SP3.6; Lew 2007): {} technical replicates summarized to one mean per run and condition across n = {} independent runs ({}). The run block is retained regardless of block P value.",
+            rb.technical_replicates_total,
+            rb.n_runs,
+            rb.contributing_runs.join(", ")
+        ))
+        .build();
+    out.tabs.push(rm_tab);
+
+    let pct = confidence.percent();
+    let mut contrast_headers = vec![
+        String::from("Pooled within-run diff"),
+        String::from("SE (block)"),
+        format!("{pct}% CI (block)"),
+        String::from("P value"),
+        String::from("N runs"),
+    ];
+    for run_lbl in &rb.contributing_runs {
+        contrast_headers.push(format!("{run_lbl} diff"));
+    }
+    let mut contrast_tab = TabBuilder::new("run-blocked-contrasts", "Within-run contrasts (pooled and per-run)", ResultTabKind::MultipleComparisons)
+        .headers(contrast_headers);
+    for c in &rb.contrasts {
+        let mut row = vec![
+            num_cell(c.pooled_estimate),
+            num_cell(c.se_block),
+            ci_cell(c.ci_block.0, c.ci_block.1),
+            p_cell_at_alpha(c.p_value_block, p_fmt, confidence.alpha()),
+            count_cell(rb.n_runs),
+        ];
+        for (_, d_r) in &c.run_contrasts {
+            row.push(num_cell(*d_r));
+        }
+        contrast_tab.push_row(format!("{} - {}", c.condition_label, c.reference_label), row);
+    }
+    let omitted_note =
+        if rb.omitted_runs.is_empty() { String::new() } else { format!(" Omitted incomplete run(s): {}.", rb.omitted_runs.join(", ")) };
+    contrast_tab.push_footnote(format!(
+        "Unit of inference: n = {} independent runs ({}; {} technical replicates collapsed to one summary mean per run and condition). Individual run contrasts are shown beside the pooled within-run estimate and {pct}% block CI.{omitted_note}",
+        rb.n_runs,
+        rb.contributing_runs.join(", "),
+        rb.technical_replicates_total
+    ));
+    out.tabs.push(contrast_tab.build());
+
+    out.observation_accounting = Some(ObservationAccounting {
+        omitted_excluded,
+        omitted_non_numeric: non_numeric_cells,
+        omitted_missing: rb.omitted_runs.len(),
+        ignored_non_numeric_cells: non_numeric_cells,
+        excluded_cells: omitted_excluded,
+        ..ObservationAccounting::new(ObservationAccountingKind::ListwiseAnova, rb.n_runs)
+    });
+    out.checklist.push(checklist_item(
+        "Run-blocked unit of assignment",
+        ChecklistStatus::Info,
+        Some(format!("n = {} runs ({} technical replicates)", rb.n_runs, rb.technical_replicates_total)),
+        format!(
+            "Technical replicates within each run-condition cell were collapsed to one summary value per run and condition; contrasts were estimated within runs across contributing runs: {}.",
+            rb.contributing_runs.join(", ")
+        ),
+    ));
     sanitize_result_sheet_floats(out)?;
     Ok(out.clone())
 }

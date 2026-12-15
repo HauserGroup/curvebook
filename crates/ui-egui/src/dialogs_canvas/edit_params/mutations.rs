@@ -2,7 +2,7 @@
 
 use curvebook_doc::{
     AnalysisKind, MixedModelDfMethod, MultiplicityMethod, MultivariateSpec, OneWayMethod, PValueFormat, ProjectDocument, RepeatedMeasuresDesign,
-    ResidualCovariance, SurvivalAnalysisSpec, TwoGroupMethod,
+    ResidualCovariance, StudyIntent, SurvivalAnalysisSpec, TwoGroupMethod,
 };
 
 use crate::error::UiError;
@@ -52,6 +52,29 @@ impl EditAnalysisParametersState {
     pub fn set_show_significance_stars(&mut self, show: bool) {
         if let Some(spec) = &mut self.draft {
             spec.show_significance_stars = show;
+        }
+    }
+
+    /// Set or clear the optional experimental unit label (`SP8.1`, `SPD11`).
+    pub fn set_experimental_unit(&mut self, unit: Option<String>) -> Result<(), UiError> {
+        if let Some(spec) = &mut self.draft {
+            spec.set_experimental_unit(unit).map_err(|e| UiError::InvalidParam(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// Set or clear the optional target estimand label (`SP8.1`, `SPD11`).
+    pub fn set_target_estimand(&mut self, estimand: Option<String>) -> Result<(), UiError> {
+        if let Some(spec) = &mut self.draft {
+            spec.set_target_estimand(estimand).map_err(|e| UiError::InvalidParam(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// Set or clear the optional scientist-declared study intent (`SP8.5`, `SPD11`).
+    pub fn set_study_intent(&mut self, intent: Option<StudyIntent>) {
+        if let Some(spec) = &mut self.draft {
+            spec.set_study_intent(intent);
         }
     }
 

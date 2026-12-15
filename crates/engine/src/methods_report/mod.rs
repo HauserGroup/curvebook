@@ -17,7 +17,8 @@ mod tests;
 use std::fmt::Write as _;
 
 use curvebook_doc::{
-    AnalysisKind, CURVEBOOK_CITATION, DataSheet, FitMethod, PValueFormat, ProjectDocument, ResultSheet, ResultStatus, SheetId, TableArchetype,
+    AnalysisKind, CURVEBOOK_CITATION, DataSheet, FitMethod, PValueFormat, ProjectDocument, ResultSheet, ResultStatus, SheetId, StudyIntent,
+    TableArchetype,
 };
 use curvebook_math::{SafeClamp, format_exact_float};
 
@@ -371,12 +372,16 @@ fn build_manuscript_methods_blocks(
     };
     blocks.append(&mut method_blocks);
 
+    if let Some(norm_block) = build_upstream_normalisation_paragraph(doc, res) {
+        blocks.push(norm_block);
+    }
     if let Some(sample_block) = build_manuscript_sample_size_paragraph(doc, res, source_ds) {
         blocks.push(sample_block);
     }
     if let Some(cld_block) = build_cld_explanation_paragraph(doc, res) {
         blocks.push(cld_block);
     }
+    blocks.push(build_manuscript_study_fields_paragraph(spec));
     if let Some(custom_block) = build_custom_bracket_provenance_paragraph(doc, res) {
         blocks.push(custom_block);
     }
@@ -408,6 +413,9 @@ fn append_study_context_section(blocks: &mut Vec<ReportBlock>, doc: &ProjectDocu
         bullet_kv("Project", [plain(&doc.title)]),
         bullet_kv("Analysis sheet", [plain(res.title()), plain(" ("), code(res.id.as_str()), plain(")")]),
         bullet_kv("Procedure", [plain(res.analysis.kind.derive_auto_title())]),
+        bullet_kv("Experimental unit", [plain(optional_study_label(res.analysis.experimental_unit.as_deref(), "Unspecified"))]),
+        bullet_kv("Target estimand", [plain(optional_study_label(res.analysis.target_estimand.as_deref(), "Unspecified"))]),
+        bullet_kv("Study intent", [plain(res.analysis.study_intent.map_or("Unspecified", study_intent_declaration_text))]),
         bullet_kv("Recalculation status", [status_run(&res.status)]),
     ];
 
@@ -432,11 +440,14 @@ fn append_study_context_section(blocks: &mut Vec<ReportBlock>, doc: &ProjectDocu
         }
 
         let (excluded_count, documented_count) = resolve_exclusion_counts(ds, res);
-        bullets.push(exclusion_audit_bullet(excluded_count, documented_count));
+        bullets.push(exclusion_audit_bullet(ds, res, excluded_count, documented_count));
     } else if let Some(src_id) = &res.analysis.source_sheet_id {
         bullets.push(bullet_kv("Source table ID", [code(src_id.as_str())]));
     } else {
         bullets.push(bullet_kv("Source table", [plain("None (unlinked imported snapshot)")]));
+    }
+    if let Some(norm_prose) = describe_upstream_normalisation_provenance(doc, res) {
+        bullets.push(bullet_kv("Normalisation provenance", [plain(norm_prose)]));
     }
     if let Some(accounting) = res.paired_observation_accounting() {
         bullets.push(paired_observations_bullet(&accounting));
@@ -450,6 +461,100 @@ fn append_study_context_section(blocks: &mut Vec<ReportBlock>, doc: &ProjectDocu
     }
 
     blocks.push(ReportBlock::Bullets(bullets));
+}
+
+fn build_upstream_normalisation_paragraph(doc: &ProjectDocument, res: &ResultSheet) -> Option<ReportBlock> {
+    describe_upstream_normalisation_provenance(doc, res).map(|prose| ReportBlock::Paragraph(vec![plain(prose)]))
+}
+
+fn describe_upstream_normalisation_provenance(doc: &ProjectDocument, res: &ResultSheet) -> Option<String> {
+    use std::collections::HashSet;
+
+    use curvebook_doc::{BaselineKind, BaselineOperation, NormalizeAnchor, TransformAnalysisSpec, TwoGroupMethod};
+
+    let mut visited: HashSet<&SheetId> = HashSet::new();
+    let mut cursor = res.analysis.source_sheet_id.as_ref();
+    while let Some(sid) = cursor {
+        if !visited.insert(sid) {
+            break;
+        }
+        let Some(up) = doc.result_sheet(sid) else {
+            break;
+        };
+        let origin_ds = up.analysis.source_sheet_id.as_ref().and_then(|osid| resolve_source_data_sheet(doc, osid));
+        let origin_label = origin_ds.map_or_else(|| String::from("upstream table"), |d| format!("'{}'", d.title));
+        match &up.analysis.kind {
+            AnalysisKind::Transform(TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, output_percent, .. }) => {
+                let division = describe::describe_normalize_division(zero_anchor, hundred_anchor, *output_percent, origin_ds);
+                let is_control = matches!(zero_anchor, NormalizeAnchor::ControlColumnMean { .. })
+                    || matches!(hundred_anchor, NormalizeAnchor::ControlColumnMean { .. });
+                let is_one_sample = matches!(
+                    &res.analysis.kind,
+                    AnalysisKind::TwoGroupComparison(s)
+                        if matches!(
+                            s.method,
+                            TwoGroupMethod::OneSampleT { .. }
+                                | TwoGroupMethod::OneSampleWilcoxon { .. }
+                                | TwoGroupMethod::OneSampleRatioT { .. }
+                        )
+                );
+                let control_note = if is_control && is_one_sample {
+                    " The control's own variation is not included in this one-sample test; comparing directly with the control group would include it."
+                } else if is_control {
+                    " Because values were divided by a sample-estimated control reference, control-group variation is not preserved on the normalised scale."
+                } else {
+                    ""
+                };
+                return Some(format!("Input values were normalised from {origin_label} ({division}).{control_note}"));
+            }
+            AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline {
+                baseline_columns,
+                operation: operation @ (BaselineOperation::Ratio | BaselineOperation::PercentChange | BaselineOperation::FractionalChange),
+                baseline_kind,
+                ..
+            }) => {
+                let src = describe::describe_baseline_source(baseline_columns, baseline_kind.as_ref(), origin_ds);
+                let div_desc = match operation {
+                    BaselineOperation::Ratio => format!("each value was divided by {src}"),
+                    BaselineOperation::PercentChange => format!("100 * (Y - baseline) / baseline relative to {src}"),
+                    BaselineOperation::FractionalChange => format!("(Y - baseline) / baseline relative to {src}"),
+                    _ => String::new(),
+                };
+                let is_control = match baseline_kind {
+                    None => !baseline_columns.is_empty(),
+                    Some(BaselineKind::ColumnsRowWise(_) | BaselineKind::ColumnsMean(_) | BaselineKind::PairedEveryOtherColumn) => true,
+                    Some(
+                        BaselineKind::Constant(_)
+                        | BaselineKind::RowRangeMean { .. }
+                        | BaselineKind::FirstAndLastLinear { .. }
+                        | BaselineKind::OlsLinearWithX { .. },
+                    ) => false,
+                };
+                let is_one_sample = matches!(
+                    &res.analysis.kind,
+                    AnalysisKind::TwoGroupComparison(s)
+                        if matches!(
+                            s.method,
+                            TwoGroupMethod::OneSampleT { .. }
+                                | TwoGroupMethod::OneSampleWilcoxon { .. }
+                                | TwoGroupMethod::OneSampleRatioT { .. }
+                        )
+                );
+                let control_note = if is_control && is_one_sample {
+                    " The control's own variation is not included in this one-sample test; comparing directly with the control group would include it."
+                } else if is_control {
+                    " Because values were divided by a sample-estimated control baseline, control-group variation is not preserved on the normalised scale."
+                } else {
+                    ""
+                };
+                return Some(format!("Input values were normalised from {origin_label} ({div_desc}).{control_note}"));
+            }
+            _ => {
+                cursor = up.analysis.source_sheet_id.as_ref();
+            }
+        }
+    }
+    None
 }
 
 fn collect_custom_bracket_labels_for_result(doc: &ProjectDocument, res: &ResultSheet) -> Vec<(String, String)> {
@@ -537,6 +642,31 @@ fn build_custom_bracket_provenance_paragraph(doc: &ProjectDocument, res: &Result
         "Custom significance bracket label(s) are user-typed text rather than live statistical result output: {}.",
         items.join("; ")
     ))]))
+}
+
+fn optional_study_label<'a>(raw: Option<&'a str>, fallback: &'a str) -> &'a str {
+    raw.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(fallback)
+}
+
+const fn study_intent_declaration_text(intent: StudyIntent) -> &'static str {
+    match intent {
+        StudyIntent::PreSpecified => {
+            "Pre-specified (scientist's declaration; CurveBook does not verify when analytical choices were made, and post-selection or exploratory labels remain unchanged)"
+        }
+        StudyIntent::Exploratory => {
+            "Exploratory (scientist's declaration; numeric P values are exploratory, and CurveBook does not verify when analytical choices were made)"
+        }
+    }
+}
+
+fn build_manuscript_study_fields_paragraph(spec: &curvebook_doc::AnalysisSpec) -> ReportBlock {
+    let unit = optional_study_label(spec.experimental_unit.as_deref(), "unspecified");
+    let estimand = optional_study_label(spec.target_estimand.as_deref(), "unspecified");
+    let mut text = format!("Experimental unit: {unit}; target estimand: {estimand}.");
+    if let Some(intent) = spec.study_intent {
+        let _ = write!(text, " Study intent: {}.", study_intent_declaration_text(intent));
+    }
+    ReportBlock::Paragraph(vec![plain(text)])
 }
 
 fn status_run(status: &ResultStatus) -> TextRun {

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 /// Whether a [`ChecklistStatus::Info`] item reports an inconclusive check or small-sample/asymptotic limitation.
 #[must_use]
 pub(crate) fn is_inconclusive_info_item(item: &ChecklistItem) -> bool {
-    if item.status != ChecklistStatus::Info {
+    if item.status != ChecklistStatus::Info || item.assumption == "Null hypothesis and supporting assumptions" {
         return false;
     }
     // Details-drawer-only universal caveats (SP7.5 / SP8.3 / SP10.1) must never raise a result-sheet banner.
@@ -123,8 +123,14 @@ const fn checklist_severity_rank(status: ChecklistStatus) -> u8 {
     }
 }
 
+fn is_control_normalised_one_sample_item(item: &curvebook_doc::ChecklistItem) -> bool {
+    item.status == ChecklistStatus::Info && item.diagnostic_metric.as_deref() == Some("ControlNormalisedOneSample")
+}
+
 fn is_flagged_checklist_item(item: &curvebook_doc::ChecklistItem) -> bool {
-    matches!(item.status, ChecklistStatus::Violated | ChecklistStatus::Warn) || is_inconclusive_info_item(item)
+    matches!(item.status, ChecklistStatus::Violated | ChecklistStatus::Warn)
+        || is_inconclusive_info_item(item)
+        || is_control_normalised_one_sample_item(item)
 }
 
 struct NlBannerInput<'a> {
@@ -169,11 +175,29 @@ impl AssumptionDiagnosticBanner {
         if matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::NonlinearRegression(_)) {
             return Self::from_nonlinear_result_localized(rs, locale, &flagged_items, detail_tab_ids);
         }
-        Self::build_standard(rs, &flagged_items, detail_tab_ids)
+        Self::build_standard(rs, locale, &flagged_items, detail_tab_ids)
     }
 
-    fn build_standard(rs: &ResultSheet, flagged_items: &[&curvebook_doc::ChecklistItem], detail_tab_ids: Vec<String>) -> Option<Self> {
+    fn build_standard(rs: &ResultSheet, locale: &str, flagged_items: &[&curvebook_doc::ChecklistItem], detail_tab_ids: Vec<String>) -> Option<Self> {
         let flagged = flagged_items.iter().copied().max_by_key(|c| checklist_severity_rank(c.status))?;
+        if is_control_normalised_one_sample_item(flagged) {
+            let title =
+                crate::i18n::tr_or_fallback(locale, "results.banner.control_normalised_one_sample_title", "Control-normalised one-sample test");
+            let note = crate::i18n::tr_or_fallback(
+                locale,
+                "results.banner.control_normalised_one_sample_note",
+                "The control's own variation isn't in this test. Comparing with the control directly would include it.",
+            );
+            let summary = if flagged_items.len() > 1 { format!("{title} ({} notes)", flagged_items.len()) } else { title.to_owned() };
+            return Some(Self {
+                source_result_id: rs.id.clone(),
+                severity: ChecklistStatus::Info,
+                summary,
+                diagnostic_metric: flagged.diagnostic_metric.clone(),
+                limitation_note: note.to_owned(),
+                detail_tab_ids,
+            });
+        }
         let status_label = match flagged.status {
             ChecklistStatus::Violated => "assumption violated",
             ChecklistStatus::Warn => "assumption warning",
@@ -297,7 +321,7 @@ impl AssumptionDiagnosticBanner {
             ));
         }
 
-        Self::build_standard(rs, flagged_items, detail_tab_ids)
+        Self::build_standard(rs, locale, flagged_items, detail_tab_ids)
     }
 
     /// Preferred same-sheet diagnostic detail tab ID (`Diagnostics`, `NormalQq`, `Residuals`, ...).
@@ -537,5 +561,34 @@ mod tests {
         assert!(!is_flagged_checklist_item(&uncheckable));
         assert!(!is_inconclusive_info_item(&small_n));
         assert!(!is_flagged_checklist_item(&small_n));
+    }
+
+    #[test]
+    fn control_normalised_one_sample_checklist_note_surfaces_quiet_localized_banner() {
+        use curvebook_doc::{AnalysisKind, AnalysisSpec, ChecklistItem, ChecklistStatus, ResultSheet, TwoGroupMethod, TwoGroupSpec};
+        let spec = AnalysisSpec::new(
+            "res-os",
+            "res-norm",
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::OneSampleT { hypothetical: 100.0 }, ..Default::default() }),
+        )
+        .expect("one-sample spec");
+        let mut rs = ResultSheet::new(spec).expect("result sheet");
+        rs.checklist.push(ChecklistItem {
+            assumption: String::from("Control-normalised one-sample test"),
+            status: ChecklistStatus::Info,
+            explanation: String::from("The control's own variation isn't in this test. Comparing with the control directly would include it."),
+            diagnostic_metric: Some(String::from("ControlNormalisedOneSample")),
+            remediation: None,
+        });
+
+        let en = AssumptionDiagnosticBanner::from_result_localized(&rs, "en").expect("quiet Info banner");
+        assert_eq!(en.severity, ChecklistStatus::Info);
+        assert_eq!(en.summary, "Control-normalised one-sample test");
+        assert!(en.limitation_note.contains("control's own variation isn't in this test"));
+
+        let de = AssumptionDiagnosticBanner::from_result_localized(&rs, "de").expect("German quiet Info banner");
+        assert_eq!(de.severity, ChecklistStatus::Info);
+        assert_ne!(de.limitation_note, en.limitation_note);
+        assert!(de.limitation_note.contains("Kontrolle"));
     }
 }

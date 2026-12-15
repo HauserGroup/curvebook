@@ -10,8 +10,8 @@
 use curvebook_doc::{
     AnalysisKind, ContingencyMethod, ContingencySpec, ErrorBarSpec, FactorialAnovaSpec, GraphicalDataObject, LinearRegressionSpec,
     MixedModelDfMethod, MultiplicityMethod, MultiplicitySpec, MultivariatePlotMode, NestedAnalysisSpec, NonlinearFitSpec, OneWayAnovaSpec,
-    OneWayMethod, ReplicateOverlayStyle, ResidualCovariance, RocCiMethod, RocSpec, SubcolumnMode, SummaryMeasure, SurvivalAnalysisSpec, TableKind,
-    TwoGroupMethod, TwoGroupSpec, XColumnMode,
+    OneWayMethod, ReplicateOverlayStyle, ResidualCovariance, RocSpec, SubcolumnMode, SummaryMeasure, SurvivalAnalysisSpec, TableKind, TwoGroupMethod,
+    TwoGroupSpec, XColumnMode,
 };
 use curvebook_palette::Rgba8;
 use serde_json::{Value, json};
@@ -1112,7 +1112,7 @@ fn complete_contingency_and_roc(session: &mut Session) -> Result<(), EngineError
         }),
     )?;
 
-    let roc_kind = AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong });
+    let roc_kind = AnalysisKind::RocCurve(RocSpec::default());
     session.execute(
         "analysis.run",
         json!({

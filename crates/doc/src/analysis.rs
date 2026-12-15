@@ -16,6 +16,7 @@ pub mod summary_matrix;
 pub use descriptor::*;
 pub use summary_matrix::*;
 
+mod assumptions;
 mod biostats;
 mod biostats_anova;
 mod formula;
@@ -25,6 +26,7 @@ mod power;
 mod regression;
 mod transforms;
 
+pub use assumptions::*;
 pub use biostats::*;
 pub use biostats_anova::*;
 pub use formula::*;
@@ -326,6 +328,11 @@ impl AnalysisKind {
                 }
                 TransformAnalysisSpec::Simulate { .. } | TransformAnalysisSpec::RandomSample { .. } => true,
             },
+            Self::OneWayAnova(s) => match table_kind {
+                TableKind::Column | TableKind::MultipleVariables => true,
+                TableKind::Grouped => matches!(s.method, OneWayMethod::RepeatedMeasures { .. }),
+                _ => false,
+            },
             other => other.descriptor().supports_table_kind(table_kind),
         }
     }
@@ -609,6 +616,32 @@ impl AnalysisKind {
     }
 }
 
+/// Optional scientist-declared intent for an analysis (`SP8.5`, `SPD11`).
+///
+/// Stored strictly as the scientist's declaration: CurveBook does not verify when analytical
+/// choices were made, and declaring [`Self::PreSpecified`] never overrides post-selection or
+/// exploratory labels (`SP3.2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum StudyIntent {
+    /// Analysis declared by the scientist as pre-specified prior to inspecting the data.
+    #[serde(alias = "pre_specified", alias = "prespecified", alias = "pre-specified")]
+    PreSpecified,
+    /// Analysis declared by the scientist as exploratory / hypothesis-generating.
+    #[serde(alias = "exploratory")]
+    Exploratory,
+}
+
+impl StudyIntent {
+    /// Plain-language display label for reports and UI controls.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::PreSpecified => "Pre-specified",
+            Self::Exploratory => "Exploratory",
+        }
+    }
+}
+
 /// Stateful, mutable analysis node linking an upstream `DataSheet` (or analyzable `ResultSheet`)
 /// to its [`crate::ResultSheet`].
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -632,6 +665,15 @@ pub struct AnalysisSpec {
     pub p_value_format: PValueFormat,
     /// When `true`, emit significance star tiers (`*`/`**`/`***`/`****`/`ns`) alongside formatted *p*-values; defaults to `false` (opt-in).
     pub show_significance_stars: bool,
+    /// Optional scientist-supplied label for the experimental unit (for example `"mouse"`, `"dish"`, `"patient"`), unset by default (`SP8.1`, `SPD11`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental_unit: Option<String>,
+    /// Optional scientist-supplied label for the target estimand (for example `"mean difference vs. control"`), unset by default (`SP8.1`, `SPD11`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_estimand: Option<String>,
+    /// Optional scientist-declared study intent (`PreSpecified` or `Exploratory`), unset (`None`) by default (`SP8.5`, `SPD11`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub study_intent: Option<StudyIntent>,
     /// Concrete statistical, regression, or transformation payload.
     pub kind: AnalysisKind,
 }
@@ -651,6 +693,9 @@ impl AnalysisSpec {
             confidence_level: ConfidenceLevel::DEFAULT_95,
             p_value_format: PValueFormat::FourDecimal,
             show_significance_stars: false,
+            experimental_unit: None,
+            target_estimand: None,
+            study_intent: None,
             kind,
         };
         spec.validate_structural()?;
@@ -674,6 +719,9 @@ impl AnalysisSpec {
             confidence_level: ConfidenceLevel::DEFAULT_95,
             p_value_format: PValueFormat::FourDecimal,
             show_significance_stars: false,
+            experimental_unit: None,
+            target_estimand: None,
+            study_intent: None,
             kind,
         };
         spec.validate_structural()?;
@@ -700,6 +748,12 @@ impl AnalysisSpec {
         }
         if let Some(custom) = &self.custom_title {
             validate_title(custom)?;
+        }
+        if let Some(unit) = &self.experimental_unit {
+            validate_title(unit)?;
+        }
+        if let Some(estimand) = &self.target_estimand {
+            validate_title(estimand)?;
         }
         if self.first_non_finite_float().is_some() {
             return Err(DocError::InvalidAnalysisSpec { reason: "analysis specification contains a non-finite float" });
@@ -760,6 +814,35 @@ impl AnalysisSpec {
         Ok(())
     }
 
+    /// Set or clear the optional scientist-supplied experimental unit label (`SP8.1`, `SPD11`).
+    pub fn set_experimental_unit(&mut self, unit: Option<String>) -> Result<(), DocError> {
+        if let Some(u) = &unit {
+            validate_title(u)?;
+        }
+        self.experimental_unit = unit.and_then(|s| {
+            let trimmed = s.trim();
+            if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
+        });
+        Ok(())
+    }
+
+    /// Set or clear the optional scientist-supplied target estimand label (`SP8.1`, `SPD11`).
+    pub fn set_target_estimand(&mut self, estimand: Option<String>) -> Result<(), DocError> {
+        if let Some(e) = &estimand {
+            validate_title(e)?;
+        }
+        self.target_estimand = estimand.and_then(|s| {
+            let trimmed = s.trim();
+            if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
+        });
+        Ok(())
+    }
+
+    /// Set or clear the optional scientist-declared study intent (`SP8.5`, `SPD11`).
+    pub fn set_study_intent(&mut self, intent: Option<StudyIntent>) {
+        self.study_intent = intent;
+    }
+
     /// Update the analysis confidence level (`0.01..=99.99` percent).
     ///
     /// # Errors
@@ -811,6 +894,12 @@ impl<'de> serde::Deserialize<'de> for AnalysisSpec {
             p_value_format: PValueFormat,
             #[serde(default)]
             show_significance_stars: bool,
+            #[serde(default)]
+            experimental_unit: Option<String>,
+            #[serde(default)]
+            target_estimand: Option<String>,
+            #[serde(default)]
+            study_intent: Option<StudyIntent>,
             kind: AnalysisKind,
         }
 
@@ -824,6 +913,9 @@ impl<'de> serde::Deserialize<'de> for AnalysisSpec {
             confidence_level: raw.confidence_level,
             p_value_format: raw.p_value_format,
             show_significance_stars: raw.show_significance_stars,
+            experimental_unit: raw.experimental_unit,
+            target_estimand: raw.target_estimand,
+            study_intent: raw.study_intent,
             kind: raw.kind,
         };
         spec.validate_structural().map_err(serde::de::Error::custom)?;
@@ -945,5 +1037,46 @@ mod linear_spec_tests {
 
         let blank_name = ExtractRoleBindings { x: Some(ExtractColumnRef::Name(String::from("   "))), ..Default::default() };
         assert!(blank_name.validate().is_err());
+    }
+
+    #[test]
+    fn analysis_spec_optional_study_fields_defaults_aliases_and_bounds() {
+        use super::{AnalysisSpec, StudyIntent, TwoGroupSpec};
+
+        // Defaults are unset (None) and omitted when serialized.
+        let mut spec = AnalysisSpec::new("res-1", "ds-1", AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap();
+        assert_eq!(spec.experimental_unit, None);
+        assert_eq!(spec.target_estimand, None);
+        assert_eq!(spec.study_intent, None);
+        let serialized = serde_json::to_value(&spec).unwrap();
+        assert!(serialized.get("experimental_unit").is_none());
+        assert!(serialized.get("target_estimand").is_none());
+        assert!(serialized.get("study_intent").is_none());
+
+        // Legacy JSON without the three optional fields deserializes cleanly.
+        let roundtrip: AnalysisSpec = serde_json::from_value(serialized).unwrap();
+        assert_eq!(roundtrip, spec);
+
+        // StudyIntent serde aliases (snake_case & PascalCase).
+        assert_eq!(serde_json::from_str::<StudyIntent>("\"pre_specified\"").unwrap(), StudyIntent::PreSpecified);
+        assert_eq!(serde_json::from_str::<StudyIntent>("\"PreSpecified\"").unwrap(), StudyIntent::PreSpecified);
+        assert_eq!(serde_json::from_str::<StudyIntent>("\"exploratory\"").unwrap(), StudyIntent::Exploratory);
+        assert_eq!(serde_json::from_str::<StudyIntent>("\"Exploratory\"").unwrap(), StudyIntent::Exploratory);
+
+        // Setters trim whitespace, collapse empty to None, and enforce title length bounds.
+        spec.set_experimental_unit(Some(String::from("  mouse  "))).unwrap();
+        spec.set_target_estimand(Some(String::from("  mean difference vs. vehicle  "))).unwrap();
+        spec.set_study_intent(Some(StudyIntent::PreSpecified));
+        assert_eq!(spec.experimental_unit.as_deref(), Some("mouse"));
+        assert_eq!(spec.target_estimand.as_deref(), Some("mean difference vs. vehicle"));
+        assert_eq!(spec.study_intent, Some(StudyIntent::PreSpecified));
+        let rt_populated: AnalysisSpec = serde_json::from_str(&serde_json::to_string(&spec).unwrap()).unwrap();
+        assert_eq!(rt_populated, spec);
+
+        spec.set_experimental_unit(Some(String::from("   "))).unwrap();
+        assert_eq!(spec.experimental_unit, None);
+        let oversized = "x".repeat(crate::error::MAX_TITLE_BYTES + 1);
+        assert!(spec.set_experimental_unit(Some(oversized.clone())).is_err());
+        assert!(spec.set_target_estimand(Some(oversized)).is_err());
     }
 }

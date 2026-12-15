@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use curvebook_doc::{
     AnalysisDomainKind, AnalysisKind, AnalysisSpec, ContingencySpec, DataSheet, DescriptiveSpec, ErrorCode, MultivariateSpec, NestedAnalysisSpec,
-    OutlierSpec, ProjectDocument, SurvivalAnalysisSpec, TableArchetype, TableKind, TransformAnalysisSpec, VariableColumn, VariableRole,
+    OutlierSpec, ProjectDocument, StudyIntent, SurvivalAnalysisSpec, TableArchetype, TableKind, TransformAnalysisSpec, VariableColumn, VariableRole,
 };
 use curvebook_math::PValueFormat;
 use serde_json::{Map, Value, json};
@@ -56,11 +56,16 @@ pub(super) fn try_raw_analysis_spec(
         validate_confidence_percent(spec.confidence_level.percent())?;
         apply_metadata_updates(
             &mut spec,
-            parsed.title.as_ref().map(Option::as_deref),
-            parsed.confidence_percent,
-            parsed.selected_data_sets.as_deref(),
-            parsed.p_value_format.as_ref(),
-            parsed.show_significance_stars,
+            &CommonAnalysisMetadata {
+                title: parsed.title.as_ref(),
+                confidence_percent: parsed.confidence_percent,
+                selected_data_sets: parsed.selected_data_sets.as_deref(),
+                p_value_format: parsed.p_value_format.as_ref(),
+                show_significance_stars: parsed.show_significance_stars,
+                experimental_unit: parsed.experimental_unit.as_ref(),
+                target_estimand: parsed.target_estimand.as_ref(),
+                study_intent: parsed.study_intent.as_ref(),
+            },
         )?;
         let table_kind = require_analyzable_data_sheet(doc, &spec_src)?.kind();
         validate_domain_and_compat(&spec.kind, domain, table_kind)?;
@@ -79,12 +84,15 @@ pub(super) fn try_raw_analysis_spec(
             &mut obj,
             "custom_title",
             "confidence_level",
-            CommonAnalysisMetadata {
+            &CommonAnalysisMetadata {
                 title: parsed.title.as_ref(),
                 confidence_percent: parsed.confidence_percent,
                 selected_data_sets: parsed.selected_data_sets.as_deref(),
                 p_value_format: parsed.p_value_format.as_ref(),
                 show_significance_stars: parsed.show_significance_stars,
+                experimental_unit: parsed.experimental_unit.as_ref(),
+                target_estimand: parsed.target_estimand.as_ref(),
+                study_intent: parsed.study_intent.as_ref(),
             },
         );
         let spec: AnalysisSpec = deserialize_strict(&Value::Object(obj), "")?;
@@ -129,11 +137,16 @@ pub(super) fn build_analysis_spec(
         let mut spec = AnalysisSpec::new(id, source_sheet_id, kind)?;
         apply_metadata_updates(
             &mut spec,
-            parsed.title.as_ref().map(Option::as_deref),
-            parsed.confidence_percent,
-            parsed.selected_data_sets.as_deref(),
-            parsed.p_value_format.as_ref(),
-            parsed.show_significance_stars,
+            &CommonAnalysisMetadata {
+                title: parsed.title.as_ref(),
+                confidence_percent: parsed.confidence_percent,
+                selected_data_sets: parsed.selected_data_sets.as_deref(),
+                p_value_format: parsed.p_value_format.as_ref(),
+                show_significance_stars: parsed.show_significance_stars,
+                experimental_unit: parsed.experimental_unit.as_ref(),
+                target_estimand: parsed.target_estimand.as_ref(),
+                study_intent: parsed.study_intent.as_ref(),
+            },
         )?;
         sync_multiplicity_and_confidence(&mut spec, parsed.confidence_percent.is_some(), has_explicit_alpha_param(combined))?;
         spec
@@ -294,6 +307,9 @@ pub(super) fn reject_extra_keys_without_creation(parsed: &RunAnalysisParams) -> 
         || parsed.selected_data_sets.is_some()
         || parsed.p_value_format.is_some()
         || parsed.show_significance_stars.is_some()
+        || parsed.experimental_unit.is_some()
+        || parsed.target_estimand.is_some()
+        || parsed.study_intent.is_some()
         || parsed.create_graph.is_some()
         || parsed.graph_sheet_id.is_some()
     {
@@ -320,27 +336,51 @@ pub(super) fn extract_clean_patch_map(spec: &mut AnalysisSpec, params_val: Optio
             .as_f64()
             .filter(|v| v.is_finite())
             .ok_or_else(|| bad_input("`confidence_percent` must be a finite percentage in (1.0, 99.99]"))?;
-        apply_metadata_updates(spec, None, Some(pct), None, None, None)?;
+        apply_metadata_updates(spec, &CommonAnalysisMetadata { confidence_percent: Some(pct), ..Default::default() })?;
     }
     if let Some(title_val) = cleaned.remove("title") {
-        match title_val {
-            Value::Null => apply_metadata_updates(spec, Some(None), None, None, None, None)?,
-            Value::String(ref s) => apply_metadata_updates(spec, Some(Some(s.as_str())), None, None, None, None)?,
+        let title_opt = match title_val {
+            Value::Null => None,
+            Value::String(s) => Some(s),
             _ => return Err(bad_input("`title` must be a string or null")),
-        }
+        };
+        apply_metadata_updates(spec, &CommonAnalysisMetadata { title: Some(&title_opt), ..Default::default() })?;
     }
     if let Some(sel_val) = cleaned.remove("selected_data_sets") {
         let Value::Array(arr) = sel_val else {
             return Err(bad_input("`selected_data_sets` must be an array of dataset indices"));
         };
-        apply_metadata_updates(spec, None, None, Some(&arr), None, None)?;
+        apply_metadata_updates(spec, &CommonAnalysisMetadata { selected_data_sets: Some(&arr), ..Default::default() })?;
     }
     if let Some(pv_val) = cleaned.remove("p_value_format") {
-        apply_metadata_updates(spec, None, None, None, Some(&pv_val), None)?;
+        apply_metadata_updates(spec, &CommonAnalysisMetadata { p_value_format: Some(&pv_val), ..Default::default() })?;
     }
     if let Some(stars_val) = cleaned.remove("show_significance_stars") {
         let show = stars_val.as_bool().ok_or_else(|| bad_input("`show_significance_stars` must be a boolean"))?;
-        apply_metadata_updates(spec, None, None, None, None, Some(show))?;
+        apply_metadata_updates(spec, &CommonAnalysisMetadata { show_significance_stars: Some(show), ..Default::default() })?;
+    }
+    if let Some(unit_val) = cleaned.remove("experimental_unit") {
+        let unit_opt = match unit_val {
+            Value::Null => None,
+            Value::String(s) => Some(s),
+            _ => return Err(bad_input("`experimental_unit` must be a string or null")),
+        };
+        apply_metadata_updates(spec, &CommonAnalysisMetadata { experimental_unit: Some(&unit_opt), ..Default::default() })?;
+    }
+    if let Some(est_val) = cleaned.remove("target_estimand") {
+        let est_opt = match est_val {
+            Value::Null => None,
+            Value::String(s) => Some(s),
+            _ => return Err(bad_input("`target_estimand` must be a string or null")),
+        };
+        apply_metadata_updates(spec, &CommonAnalysisMetadata { target_estimand: Some(&est_opt), ..Default::default() })?;
+    }
+    if let Some(intent_val) = cleaned.remove("study_intent") {
+        let intent_opt = match intent_val {
+            Value::Null => None,
+            other => Some(parse_serde_enum::<StudyIntent>(&other, "study_intent")?),
+        };
+        apply_metadata_updates(spec, &CommonAnalysisMetadata { study_intent: Some(&intent_opt), ..Default::default() })?;
     }
     Ok(Some(cleaned))
 }
@@ -508,39 +548,41 @@ fn is_key_allowed_for_kind(kind: &AnalysisKind, key: &str, mode: KeyValidationMo
     }
 }
 
-pub(super) fn apply_metadata_updates(
-    spec: &mut AnalysisSpec,
-    title: Option<Option<&str>>,
-    confidence_percent: Option<f64>,
-    selected_data_sets: Option<&[Value]>,
-    p_value_format: Option<&Value>,
-    show_significance_stars: Option<bool>,
-) -> Result<(), EngineError> {
-    if let Some(title_opt) = title {
+pub(super) fn apply_metadata_updates(spec: &mut AnalysisSpec, meta: &CommonAnalysisMetadata<'_>) -> Result<(), EngineError> {
+    if let Some(title_opt) = meta.title {
         match title_opt {
             None => spec.set_custom_title(None)?,
             Some(s) => {
-                let custom = if s.trim().is_empty() { None } else { Some(s.to_owned()) };
+                let custom = if s.trim().is_empty() { None } else { Some(s.clone()) };
                 spec.set_custom_title(custom)?;
             }
         }
     }
-    if let Some(pct) = confidence_percent {
+    if let Some(pct) = meta.confidence_percent {
         validate_confidence_percent(pct)?;
         spec.set_confidence_percent(pct)?;
     }
-    if let Some(vals) = selected_data_sets {
+    if let Some(vals) = meta.selected_data_sets {
         let mut indices = Vec::with_capacity(vals.len());
         for v in vals {
             indices.push(parse_usize_json_value(v, "selected_data_sets")?);
         }
         spec.selected_data_sets = indices;
     }
-    if let Some(pv_val) = p_value_format {
+    if let Some(pv_val) = meta.p_value_format {
         spec.p_value_format = parse_p_value_format(pv_val)?;
     }
-    if let Some(show) = show_significance_stars {
+    if let Some(show) = meta.show_significance_stars {
         spec.show_significance_stars = show;
+    }
+    if let Some(unit_opt) = meta.experimental_unit {
+        spec.set_experimental_unit(unit_opt.clone())?;
+    }
+    if let Some(est_opt) = meta.target_estimand {
+        spec.set_target_estimand(est_opt.clone())?;
+    }
+    if let Some(intent_opt) = meta.study_intent {
+        spec.set_study_intent(*intent_opt);
     }
     Ok(())
 }

@@ -497,7 +497,7 @@ fn audit_82_alpha_aware_pvalue_stars_across_all_families() {
     assert_p_stars_ns(&tab_by_id(&r_pow, "parts-gof").rows[0][2], "PoW 99%");
     let r_roc = run_kind_conf(
         &col_sheet("roc82", &[("C", &[1.0, 2.0, 3.0, 4.0, 5.0]), ("D", &[3.0, 4.0, 5.0, 6.0, 7.5])]),
-        AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong }),
+        AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None }),
         99.0,
     )
     .unwrap();
@@ -675,13 +675,10 @@ fn audit_ignored_text_listwise_finite_and_diagnostics_only_contracts() {
         (Cell::number(20.0), Cell::excluded_number(22.0), Cell::number(25.0));
     (rm_tab.data_sets[0].cells[4][0], rm_tab.data_sets[1].cells[4][0]) = (Cell::number(30.0), Cell::number(31.0));
     let rm_sh = DataSheet::new("rmlw", "RMLW", TableArchetype::Column(rm_tab)).unwrap();
-    let rm_r = run_kind(
-        &rm_sh,
-        AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false }, ..Default::default() }),
-    )
-    .unwrap();
+    let rm_r = run_kind(&rm_sh, AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })))
+        .unwrap();
     assert!(!has_listwise_info(&rm_r) && rm_r.checklist.iter().any(|c| c.assumption == "Mixed-effects REML (repeated measures)"));
-    let fr_r = run_kind(&rm_sh, AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::Friedman, ..Default::default() })).unwrap();
+    let fr_r = run_kind(&rm_sh, AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::Friedman))).unwrap();
     assert!(has_listwise_info(&fr_r) && fr_r.checklist.iter().any(|c| c.diagnostic_metric.as_deref() == Some("2 row(s) omitted; 3 retained")));
 
     let mv_s = mv_cells_sheet(
@@ -792,13 +789,9 @@ fn audit_ignored_text_listwise_finite_and_diagnostics_only_contracts() {
         ("SmallT", &small, AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())),
         ("Descriptive", &skewed, AnalysisKind::DescriptiveStats(DescriptiveSpec::default())),
         ("Outliers", &skewed, AnalysisKind::OutlierDetection(OutlierSpec::Rout { fdr_q_percent: 1.0 })),
-        ("OneWay", &aov, AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::OrdinaryAnova, ..Default::default() })),
-        ("WelchAOV", &aov, AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::BrownForsytheAndWelch, ..Default::default() })),
-        (
-            "RMAOV",
-            &aov,
-            AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false }, ..Default::default() }),
-        ),
+        ("OneWay", &aov, AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::OrdinaryAnova))),
+        ("WelchAOV", &aov, AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::BrownForsytheAndWelch))),
+        ("RMAOV", &aov, AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false }))),
         ("Contingency", &ct_sp, AnalysisKind::Contingency(ContingencySpec::default())),
         (
             "Logistic",

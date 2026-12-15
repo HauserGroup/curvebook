@@ -90,8 +90,14 @@ fn one_way_omega_squared_and_cohens_f_ci_match_r_oracle_and_surface_on_sheet() {
     );
 
     let sheet = col_sheet("ow", &[("G1", &g1), ("G2", &g2), ("G3", &g3)]);
-    let rs =
-        run_kind(&sheet, AnalysisKind::OneWayAnova(OneWayAnovaSpec { compute_effect_sizes: true, ..Default::default() })).expect("one-way sheet");
+    let rs = run_kind(
+        &sheet,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            compute_effect_sizes: true,
+            ..OneWayAnovaSpec::for_method(curvebook_doc::OneWayMethod::OrdinaryAnova)
+        }),
+    )
+    .expect("one-way sheet");
     let tab = tab_by_id(&rs, "anova-table");
     assert_eq!(
         tab.column_headers,
