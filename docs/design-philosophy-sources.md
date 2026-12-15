@@ -35,10 +35,14 @@
 | Ango 2023 (Flexoki) | Practitioner craft | Steph Ango, *Flexoki — An inky color scheme for prose and code*, <https://stephango.com/flexoki> (MIT licence, `github.com/kepano/flexoki`). **Verdict 3 referral** to `design-language.md` §2 (`design-philosophy.md` stays palette-agnostic). | OKLab perceptual scaling, inky muted accents, light/dark ramp |
 | Apple HIG: Feedback | Platform guideline | Apple Developer Documentation, *Human Interface Guidelines: Feedback*, <https://developer.apple.com/design/human-interface-guidelines/feedback>. Living web doc; checked 2026-12-13. Paired with Windows Fluent & GNOME HIG. | Best practices, status integration, alerts |
 | Apple HIG: Motion | Platform guideline | Apple Developer Documentation, *Human Interface Guidelines: Motion*, <https://developer.apple.com/design/human-interface-guidelines/motion>. Living web doc; checked 2026-12-13. Paired with Windows Fluent & GNOME HIG. | Best practices, providing feedback, Reduce Motion |
+| Beaudouin-Lafon 2000 | Theoretical interaction model + prototype | *Proceedings of CHI 2000*, "Instrumental Interaction: An Interaction Model for Designing Post-WIMP User Interfaces", pp. 446–453 (author PDF pp. 1–8). Read in full apart from the reference list. | pp. 1–8 (Figs. 1–3, Tables 1–2) |
+| Berlage 1994 | Systems/architecture design (GINA framework) | Journal version, *ACM TOCHI* 1(3), "A Selective Undo Mechanism for Graphical User Interfaces Based on Command Objects", <https://doi.org/10.1145/196699.196703>. Read in full apart from the reference list. | pp. 269–294 (Figs. 1–10) |
+| Broman & Woo 2017 | Practitioner guidelines / tutorial | Accepted manuscript, *The American Statistician* 72(1) (2018), "Data organization in spreadsheets", <https://doi.org/10.1080/00031305.2017.1375989>. Read in full apart from the reference list. | pp. 1–20 (Figs. 1–11, Table 1) |
 | Carroll & Carrithers 1984 | Controlled observational study (n = 12, 2 h) | Journal version, *Communications of the ACM* 27(8), "Training Wheels in a User Interface", <https://doi.org/10.1145/358198.358218>. Read in full apart from the reference list. | pp. 800–806 (Table I) |
 | Carter 1982 | Empirical study (3 experiments, n = 176, 11,520 searches) | Journal version, *Journal of Experimental Psychology: Human Perception and Performance* 8(1), "Visual Search With Color", <https://doi.org/10.1037/0096-1523.8.1.127>. Read in full apart from the reference list. | pp. 127–136 (Fig. 1, Tables 1–4) |
 | Chernev, Böckenholt & Goodman 2015 | Conceptual review + 3-level meta-regression (99 obs., 53 studies, n = 7,202) | Journal version, *Journal of Consumer Psychology* 25(2), "Choice overload: A conceptual review and meta-analysis", <https://doi.org/10.1016/j.jcps.2014.08.002>. Read in full apart from the reference list. | pp. 333–358 (Figs. 1–5, Tables 1–2) |
 | Christ 1975 | Quantitative literature review (42 studies, 1952–1973) | Journal version, *Human Factors* 17(6), "Review and Analysis of Color Coding Research for Visual Displays", <https://doi.org/10.1177/001872087501700602>. Read in full apart from the reference list. | pp. 542–570 (Figs. 1–12, Table 1, Appendix A) |
+| Ciolfi Felice et al. 2016 | Interviews (n = 12) + 2×2 study (n = 12) + observation (n = 6) | *Proceedings of UIST ’16*, "Beyond Snapping: Persistent, Tweakable Alignment and Distribution with StickyLines", <https://doi.org/10.1145/2984511.2984577>. Read in full apart from the reference list. | pp. 133–144 (Figs. 1–9) |
 | Cleveland & McGill 1984 | Empirical study | Journal version, *JASA* 79(387), <https://doi.org/10.1080/01621459.1984.10478080>. **Verdict 3 referral** to Visualisation Philosophy / `figure-design.md`. | pp. 531–554 (§4.2, §4.5, §§5.1–5.2, §6, Figs. 16, 24–28) |
 | Cockburn et al. 2007 | Empirical study (calibration n = 8, evaluation n = 18) | *Proceedings of CHI ’07*, "A Predictive Model of Menu Performance", <https://ir.canterbury.ac.nz/items/fd5ec0a7-03bf-4b08-a1a9-ba211be3d837/full> (pp. 627–636; author PDF pp. 1–10). Read in full apart from the reference list. | pp. 627–636 (Eqs. 1–9, Figs. 1–4) |
 | Cockburn, Gutwin, Scarr & Malacria 2014 | Narrative survey (human factors + HCI) | Journal version, *ACM Computing Surveys* 47(2), Article 31, "Supporting Novice to Expert Transitions in User Interfaces", <https://doi.org/10.1145/2659796>. Read in full apart from the reference list. | pp. 31:1–31:30 (Figs. 1–11) |
@@ -56,11 +60,15 @@
 | Head et al. 2021 | Formative (n = 9), 4 pilots (n = 24), within-subjects study (n = 27) | *Proceedings of CHI 2021*, "Augmenting Scientific Papers with Just-in-Time, Position-Sensitive Definitions of Terms and Symbols" (*ScholarPhi*), <https://doi.org/10.1145/3411764.3445648>. Read in full apart from the reference list. | pp. 1–18 (Figs. 1–8, Tables 1–2, Appendix A) |
 | Hutchins, Hollan & Norman 1985 | Foundational cognitive framework | Journal version, *Human–Computer Interaction* 1(4), "Direct Manipulation Interfaces", <https://doi.org/10.1207/s15327051hci0104_2>. Read in full apart from the reference list. | pp. 311–338 (Figs. 1–7) |
 | Jun, Seo, Heer & Just 2022 | System design + 3 qualitative case studies (2 h each) | *Proceedings of CHI 2022*, "Tisane: Authoring Statistical Models via Formal Reasoning from Conceptual and Data Relationships", <https://doi.org/10.1145/3491102.3501888>. Read in full apart from the reference list. | pp. 1–16 (Figs. 1–5, Table 1) |
+| Kandel et al. 2012 | Semi-structured interview study (n = 35, 25 orgs) | Journal version, *IEEE TVCG* 18(12), "Enterprise Data Analysis and Visualization: An Interview Study", <https://doi.org/10.1109/TVCG.2012.219>. Read in full apart from the reference list. | pp. 2917–2926 (Fig. 1) |
 | Kulesza et al. 2013 | Qualitative 4-treatment study (n = 17 non-CS adults) | *Proceedings of IEEE VL/HCC 2013*, "Too Much, Too Little, or Just Right? Ways Explanations Impact End Users' Mental Models", <https://doi.org/10.1109/VLHCC.2013.6645235>. Read in full apart from the reference list. | pp. 3–10 (Figs. 1–14, Tables I–II) |
 | Larson & Czerwinski 1998 | Empirical study (within-subjects, n = 19) | *Proceedings of CHI ’98*, "Web Page Design: Implications of Memory, Structure and Scent for Information Retrieval", <https://www.microsoft.com/en-us/research/wp-content/uploads/2016/12/chi98_webdesign.pdf>. Read in full apart from the reference list. | pp. 25–32 (Fig. 1, Tables 1–3, Appendices A–B) |
+| Liu, Boukhelifa & Eagan 2020 | Semi-structured interview study (n = 12) + framework | Journal version, *IEEE TVCG* 26(1), "Understanding the Role of Alternatives in Data Analysis Practices", <https://doi.org/10.1109/TVCG.2019.2934593>. Read in full apart from the reference list. | pp. 66–76 (Figs. 1–3, Tables 1–3) |
+| Maudet et al. 2017 | Interviews (n = 12) + technology probes (n = 12) | *Proceedings of CHI 2017*, "Beyond Grids: Interactive Graphical Substrates to Structure Digital Layout", <https://doi.org/10.1145/3025453.3025718>. Read in full apart from the reference list. **Verdict 3** (`Ideas reported` for Layout templates). | pp. 5053–5064 (Figs. 1–9) |
 | McCrickard et al. 2003 | Empirical study (2 dual-task experiments, n = 70 + 91) | Journal version, *International Journal of Human–Computer Studies* 58(5), "Establishing tradeoffs that leverage attention for utility: empirically evaluating information display in notification systems", <https://doi.org/10.1016/S1071-5819(03)00022-3>. Read in full apart from the reference list. **Verdict 0** (cycling news/stock ticker animations do not transfer to static desktop hint bars; IRC interruption/reaction/comprehension framing aligns with `DP4`). | pp. 547–582 (Figs. 1–12, Tables 1–2) |
 | McDougall, de Bruijn & Curry 2000 | Empirical study (5 experiments, 72 icons) | Journal version, *Journal of Experimental Psychology: Applied* 6(4), "Exploring the Effects of Icon Characteristics on User Performance: The Role of Icon Concreteness, Complexity, and Distinctiveness", <https://doi.org/10.1037/1076-898X.6.4.291>. Read in full apart from the reference list. | pp. 291–306 (Figs. 1–8, Tables 1–3, Appendix) |
 | McGrenere & Moore 2000 | Mixed-methods study (n = 53) | *Proceedings of Graphics Interface 2000*, "Are We All in the Same 'Bloat'?", <https://graphicsinterface.org/wp-content/uploads/gi2000-25.pdf>. Read in full apart from the reference list. | pp. 187–196 (Figs. 1–6, Tables 1–4) |
+| McNamara 2018 | Conceptual synthesis / position paper | Preprint `arXiv:1610.00985v2` (June 2018; published *The American Statistician* 73(4), 2019), "Key attributes of a modern statistical computing tool". Read in full apart from the reference list. | pp. 1–22 (Table 1, §§1–11) |
 | Miniukovich & De Angeli 2015 | Empirical study (2 studies, 600 GUIs) | *Proceedings of CHI 2015*, "Computation of Interface Aesthetics", <https://doi.org/10.1145/2702123.2702575>. Read in full apart from the reference list. | pp. 1163–1172 (Figs. 1–2, Tables 1–11) |
 | Miniukovich & Marchese 2020 | Empirical study (1,506 webpages) | *Proceedings of CHI 2020*, Paper 475, "Relationship Between Visual Complexity and Aesthetics of Webpages", <https://doi.org/10.1145/3313831.3376602>. Read in full apart from the reference list. | pp. 1–12 (Figs. 1–6, Tables 1–12) |
 | Ngo, Teo & Byrne 2003 | Theoretical model + small rating study | Journal version, *Information Sciences* 152, "Modelling interface aesthetics", <https://doi.org/10.1016/S0020-0255(02)00404-8>. Read in full apart from the reference list. | pp. 25–46 (Figs. 1–5, Tables 1–4) |
@@ -86,10 +94,12 @@
 | Uddin & Gutwin 2021 | Qualitative interview + sketching/pointing study (n = 20, 4 desktop GUIs) | *Proceedings of CHI 2021*, "The Image of the Interface: How People Use Landmarks to Develop Spatial Memory of Commands in Graphical Interfaces", <https://doi.org/10.1145/3411764.3445050>. Read in full apart from the reference list. | pp. 1–17 (Figs. 1–9, Tables 1–4) |
 | van Nimwegen et al. 2006 | Empirical study | *Proceedings of CHI 2006*, "The Paradox of the Assisted User: Guidance can be Counterproductive", <https://doi.org/10.1145/1124772.1124908>. Read in full apart from the reference list. | pp. 917–926 (Figs. 1–2, Tables 1–3) |
 | W3C i18n: Text size in translation | Standards guideline | W3C Internationalization Activity (Richard Ishida), *Text size in translation*, <https://www.w3.org/International/articles/article-text-size/> (citing IBM *Guidelines to design global solutions*). Checked 2026-12-15. | Short-string expansion table, script height, fluid layouts |
+| Wacharamanotham et al. 2015 | System design + AB/BA crossover study (n = 34) | *Proceedings of CHI 2015*, "Statsplorer: Guiding Novices in Statistical Analysis", <https://doi.org/10.1145/2702123.2702347>. Read in full apart from the reference list. | pp. 2693–2702 (Figs. 1–7, Tables 1–4) |
 | Weissgerber et al. 2015 | Perspective | *PLoS Biology* 13(4), e1002128, <https://doi.org/10.1371/journal.pbio.1002128>. **Verdict 3 referral** to Visualisation Philosophy / `figure-design.md`. | Figs. 1–2 |
 | Wiedenbeck 1999 | Empirical study (n = 60, 3 sessions) | Journal version, *Behaviour & Information Technology* 18(2), "The use of icons and labels in an end user application program: an empirical study of learning and retention", <https://doi.org/10.1080/014492999119129>. Read in full apart from the reference list. | pp. 68–82 (Figs. 1–5, Tables 1–2) |
 | Wild & Pfannkuch 1999 | Empirical synthesis / framework | Journal version, *International Statistical Review* 67(3), pp. 223–265, <https://doi.org/10.1111/j.1751-5823.1999.tb00442.x>. Paper proper (pp. 223–247) and start of Smith discussion (p. 248) read; rest of discussion unread. §3 (Variation & Causation) is a **Verdict 3 referral** to `statistical-philosophy.md`. | pp. 223–248 (Figs. 1–10) |
 | Windows Fluent: Feedback & Motion | Platform guideline | Microsoft Learn, *Windows App Design*: *Timing and easing* (<https://learn.microsoft.com/en-us/windows/apps/design/motion/timing-and-easing>), *InfoBar* (<https://learn.microsoft.com/en-us/windows/apps/design/controls/infobar>), and *Dialogs* (<https://learn.microsoft.com/en-us/windows/apps/design/controls/dialogs-and-flyouts/dialogs>). Living web docs; checked 2026-12-15. | Motion timing/easing, reduced motion, inline InfoBar vs. modal ContentDialog |
+| Xia et al. 2016 | Qualitative expert review (n = 9, pen+touch prototype) | *Proceedings of CHI 2016*, "Object-Oriented Drawing", <https://doi.org/10.1145/2858036.2858075>. Read in full apart from the reference list. **Verdict 1/3** (confirms `DP2`; `Ideas reported`; do not adopt floating attribute cards on desktop). | pp. 4610–4621 (Figs. 1–10, Table 1) |
 
 ---
 
@@ -117,6 +127,30 @@
 | `DP4`, `V9.1` | Best practices | Add motion only purposefully (to clarify spatial relationships or guide attention), avoiding gratuitous animation that distracts or causes physical discomfort. | stated |
 | `DP4`, `V9.1` | Providing feedback | Feedback motion should be brief, precise, and aligned with the direction of user gestures. | stated |
 | `DP4`, `V9.2`, `V9.4` | Reduce Motion / optionality | Never rely on motion alone to convey vital information, and honour OS Reduce Motion by replacing large translations or zooms with minimal or static alternatives. | stated |
+
+## Beaudouin-Lafon (2000), *Instrumental Interaction*
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| §1.2 | pp. 2–5; Figs. 1–2; Table 1 | Separates *domain objects* from *interaction instruments* (two-way transducers activated spatially or temporally) and compares instruments by *degree of indirection* (spatial + temporal offset: lowest for direct handles, medium for live non-modal Inspectors, highest for modal dialogs), *degree of integration* (logical-to-physical DOF ratio), and *degree of compatibility* (action-to-response similarity). | stated |
+| §1.2 | p. 4; Fig. 3, p. 7 | *Reification* turns abstract concepts (such as styles, materials, or search) into manipulable first-class objects or non-modal instruments rather than burying them in modal dialogs. | stated |
+| §1.2 | pp. 1, 7 | *Evidence boundary:* Purely theoretical/analytical interaction model plus an unvalidated Tcl/Tk search prototype; no empirical user study in this paper. | stated |
+
+## Berlage (1994), *A Selective Undo Mechanism for Graphical User Interfaces*
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `DP4` | §1, p. 270; §2.3, p. 274 | Because undo is used in stressful situations, it must be complete (not restricted to the last action), undoable itself, and transparent about what cannot be undone (external side effects) vs. what need not be undone (view navigation such as scrolling). | stated |
+| `Ideas reported` | §§3.1–3.4, pp. 276–283; Figs. 4–10 | *Direct selective undo* reverses an isolated past command by appending a reverse copy evaluated against the *current* state (checking applicability up front rather than failing silently or raising error dialogs); to beat manual repair, describe commands with action + target object + parameters, support object-scoped partial histories, and live-preview the undo on selection before committing. | stated |
+| `DP4`, `Ideas reported` | §§5–6, pp. 292–293 | *Evidence boundary:* Systems/architecture design paper in the GINA Lisp framework with no empirical user study; Berlage explicitly notes that presenting command histories and solving command granularity remain empirically unvalidated. | stated |
+
+## Broman & Woo (2017), *Data Organization in Spreadsheets*
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| §1.1, `Ideas reported` | §§1, 4, 9, 12, pp. 2, 6, 16, 18 | Keep raw data strictly separate from calculations and graphs (preventing accidental typing over raw cells) and never silently coerce entered or imported strings into dates or numbers (citing Panko 2008's 88% spreadsheet audit error rate and Ziemann et al. 2016's ~20% gene-name corruption rate). | stated |
+| §1.1, `Ideas reported` | §§2, 5–6, 8, 10, 13, pp. 3, 7–11, 13–19 | Distinguish known-missing values from unintentionally empty cells (avoiding numeric sentinels like `-999`), keep one datum per cell (placing units, notes, and plot labels in structured metadata/dictionaries), never encode data semantics solely in cell colour/highlighting (lost on plain-text export), use column validation, and support TSV alongside CSV for decimal-comma locales. | stated |
+| §1.1, `Ideas reported` | §§1, 14, pp. 1–2, 20 | *Evidence boundary:* Practitioner tutorial / best-practice guidelines based on biostatistics consulting experience (citing Panko 2008 and Ziemann et al. 2016 secondhand); no new empirical user study or UI evaluation. | stated |
 
 ## Carroll & Carrithers (1984), *Training Wheels in a User Interface*
 
@@ -154,6 +188,14 @@
 | `DP3` | pp. 549–550, 555, 560–561; Figs. 5a, 8c; Table 1 | Adding colour to a display — whether relevant or irrelevant — interfered with identifying achromatic attributes (up to −29% size, −43% shape, −14% alphanumerics) and slowed shape counting (−10%), with interference worsening as the number of distinct colours increased. | figure |
 | `DP3` | pp. 557–561; Figs. 10–12; Table 1 | Adding partially redundant colour when users do *not* know the target's colour slowed search by up to 23% relative to monochrome (and up to 72% vs. knowing the colour), worsening with more colours and density; even when the target colour is known, the advantage disappears and turns into a disadvantage (up to −23%) once > ~70% of non-targets share that colour. | figure |
 | `DP3` | pp. 543, 562–565 | *Evidence boundary:* 1952–1973 lab and aircraft displays with young normal-vision adults (excludes colour-vision deficiency, noted as a decrement in Appendix A); mostly minimal-practice single-task trials; hue was often confounded with luminance/saturation; several Table 1 cells rest on only 1–2 studies. | stated |
+
+## Ciolfi Felice, Maudet, Mackay & Beaudouin-Lafon (2016), *Beyond Snapping (StickyLines)*
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `DP4`, `Ideas reported` | Study 1, pp. 135–136 | Across 12 regular users of vector/layout software (6 designers + 6 non-designers, including a biologist), conventional one-shot align/distribute commands suffered from lack of persistence (driving `Shift+Arrow` counting and invisible spacer workarounds) and unpredictable pivot/anchor/selection-order rules (half felt out of control; 7/12 needed manual optical tweaks that re-aligning wiped out). | stated |
+| `Ideas reported` | Study 2, pp. 138–140; Fig. 5 | On hard multi-object layout tasks, persistent tweakable *StickyLines* guides were ~40% faster than align commands (152 s vs. 253 s; Technique $F(1,11) = 16.25, p = .002$; interaction $F(1,11) = 6.02, p = .032$), used ~49% fewer actions (44.5 vs. 87.6; interaction $F(1,11) = 11.70, p = .0057$), and cut purely visual single-object fallbacks from 4.9% to 0.4%. | figure |
+| `DP4`, `Ideas reported` | pp. 138–142 | *Evidence boundary:* Small samples ($n = 12$ Study 1, $n = 12$ Study 2, $n = 6$ Study 3); Study 2 compared basic horizontal/vertical guides against a custom Java command palette rather than full commercial suites and flagged normality/homogeneity caveats on action counts (p. 140); 3/6 designers found StickyLines more mentally demanding while learning, and the Study 3 prototype lacked zoom. | stated |
 
 ## Cockburn, Gutwin & Greenberg (2007), predictive model of menu performance
 
@@ -303,6 +345,15 @@
 | `DP2.3` | §8, p. 14 | Even across scientific disciplines, researchers use different names for the same modeling concepts ("controls" vs. "covariates"; "unbalanced" vs. "square" data), reinforcing the need for cross-discipline vocabulary support. | stated |
 | §2, `DP5` | §7, pp. 11–14 | *Evidence boundary:* Only 3 qualitative case studies (2-hour sessions, no controlled experiment or quantitative usability metrics) on a Python DSL + Plotly Dash prototype scoped specifically to GLMs and GLMMs. | stated |
 
+## Kandel, Paepcke, Hellerstein & Heer (2012), *Enterprise Data Analysis and Visualization*
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| §1.1 | §§5.2–5.3, pp. 2921–2923 | Analysts cycle through *Discover, Wrangle, Profile, Model, Report*; early-stage wrangling and data profiling (missingness 22/35, mixed column types, multivariate anomalies, checking data assumptions) dominate effort and teach analysts which assumptions hold before modeling. | stated |
+| §2 | §§5.5.1–5.5.2, p. 2923 | Seventeen of 35 analysts flagged poor documentation of analysis assumptions (exclusions, imputation, grouping) and noted that even tracked caveats were buried as footnotes instead of first-class results; 17/35 criticized static reports stripped of data provenance that blocked sensitivity checks. | stated |
+| `DP6` | §4.3.3, pp. 2920–2921; §7.4, p. 2925 | Because 25/35 treated intermediate artifacts as ad-hoc/throwaway (most paths are dead ends), analysts resisted separate documentation chores; capturing structured metadata at *natural annotation points* (e.g., saving/naming, exclusions) reduces perceived overhead. | stated |
+| §1.1, §2, `DP6` | §3.1, p. 2918; Fig. 1, p. 2919 | *Evidence boundary:* Qualitative convenience sample ($n = 35$, mostly Northern California tech/enterprise analysts, heavily skewed to programmer *Hackers* — 22/35 vs. 6 *Application Users*); does not quantify prevalence, and big-data/Hadoop/IT-warehouse findings do not transfer to desktop scientific software. | stated |
+
 ## Kulesza et al. (2013), *Too Much, Too Little, or Just Right?*
 
 | Used in | Locator | Claim | Kind |
@@ -319,6 +370,22 @@
 | `DP2.1` | pp. 28–29; Fig. 1 | Depth penalized search significantly (RT: F(2,36) = 6.34, p < .01; Lostness: F(2,36) = 9.22, p < .001): the 3-level `8×8×8` tree (58 s, 9 timeouts, lostness 0.63) was significantly slower and produced significantly more lostness than both 2-level trees (`16×32`: 36 s, 2 timeouts, lostness 0.38; `32×16`: 46 s, 3 timeouts, lostness 0.49). | figure |
 | `DP2.1` | pp. 29–30; Tables 2–3 | Between the two 2-level hierarchies, `16×32` was directionally faster (36 s vs. 46 s, *not* statistically significant) and marginally less disorienting on lostness (p = .067) than `32×16` (authors attribute this to fewer top-level categorical decisions), whereas forced-choice preference favored `32×16` (11/19 Best vs. 2/19 for `16×32`, with no significant Likert differences). | figure |
 | `DP2.1` | pp. 27–30 | *Evidence boundary:* Web hyperlink hierarchies of 512 encyclopedia topics (not desktop pull-down menus), n = 19 Microsoft-database users, editor-built categories not user-tested for soundness, non-target items differed across trees, and 32-item pages avoided scrolling via two columns. | stated |
+
+## Liu, Boukhelifa & Eagan (2020), *Understanding the Role of Alternatives in Data Analysis Practices*
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `DP4`, `Ideas reported` | §§4.2–4.4, pp. 70–72; Figs. 2–3 | Data workers constantly juggle analytical alternatives along degree of attention (*Multiples* ↔ *Options* ↔ *Choices*), abstraction level (*Cognitive*, *Artifact*, *Execution*), and five processes (*Generate, Update, Reduce, Reason, Manage*); single-state undo/redo forces workarounds when users need to compare candidate models/views simultaneously (side-by-side, layered, or small-multiples) or retain older versions for safety. | stated |
+| `DP6` | §4.4, p. 72; §6, p. 74 | Four of 12 participants felt acute tension between exploring and keeping work clean, and existing tools sever the link between execution/artifact variants and cognitive rationale (why a path was tried or rejected). | stated |
+| `DP4`, `DP6` | §6 (Limitations), p. 74 | *Evidence boundary:* Small qualitative sample ($n = 12$, 9 junior with 1–5 yr experience) with a bimodal expertise split (*mDomainExperts* vs. *mHackers*); descriptive analytical framework rather than an evaluated UI design. | stated |
+
+## Maudet, Jalal, Tchernavskij, Beaudouin-Lafon & Mackay (2017), *Beyond Grids (Graphical Substrates)*
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `Ideas reported` | Study 1, pp. 5055–5058 | All 12 interviewed graphic designers built underlying layout rules (*graphical substrates*), 11/12 reused or adapted them across projects, and 8/12 built deliberately *"hackable"* substrates (15/52 stories) that enforce shared structure while permitting clean manual overrides for awkward edge cases. | figure |
+| `Ideas reported` | Study 2, pp. 5059–5062 | In technology probes (*Contextify*, *Linkify*, $n = 12$), designers valued persistent, live-updating reusable layout rules only when they could move between concrete examples and general rules and override individual items without breaking the layout (contrasted with rigid constraint solvers, p. 5062). | stated |
+| `Ideas reported` | pp. 5055, 5060–5062 | *Evidence boundary:* Qualitative interviews and short probe sessions ($n = 12$ each) with professional print/web graphic designers rather than scientists; the *StyleBlocks* prototype was not formally user-tested. | stated |
 
 ## McDougall, de Bruijn & Curry (2000), *Exploring the Effects of Icon Characteristics on User Performance*
 
@@ -338,6 +405,14 @@
 | `DP2` | §5.3, p. 193; §6, pp. 194–195; §7, p. 195 | Distinguishes *objective bloat* (unused and unwanted by anyone) from *subjective bloat* (unused and unwanted by a specific user — "my favourite function may be your 'bloat'") and *unused-but-wanted* functions (kept "just in case" or for exploration); bloat perception (Profile A vs. B) was independent of expertise and tied instead to occupational role (technical experts and academics clustered in Profile B). | stated |
 | `DP4`, §2 | §§5.1–5.2, pp. 191, 193 | No participant actually used the word "bloat"; primary dissatisfaction centered on poor implementation, inconsistency, unpredictability, and almost universal disdain for automatic features that second-guess the user (e.g., AutoCorrect). | stated |
 | `DP2` | §§3.1–3.3, pp. 188–189 | *Evidence boundary:* Single word processor (MS Word 97), self-reported usage on printed out-of-the-box screenshots rather than logged usage, and a non-random purposive sample (n = 53, descriptive statistics only). | stated |
+
+## McNamara (2018), *Key Attributes of a Modern Statistical Computing Tool*
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| §2, `DP6` | §9.3, pp. 18–19 (citing Biehler 1997) | Interactive GUIs often break reproducibility by saving only the *final environment state* without automatically recording the *linkage structure and sequence of steps*, making it impossible to audit the workflow or re-run it on updated data. | stated |
+| §1.1, `Ideas reported` | Table 1, p. 5; §§3, 4, 7–8, pp. 7–15 | Synthesizes 10 attributes bridging tools for learning and doing statistics — notably data as a first-order visible object (citing Brown & Gould 1986: ~42% of spreadsheet time spent viewing cells), connected exploratory ("scratch paper") and confirmatory cycles, linked brushing/highlighting across views, and inherent self-documenting controls. | stated |
+| §2, `DP6` | §§1, 11, pp. 2–4, 20–21 | *Evidence boundary:* Normative position paper / literature synthesis (`arXiv:1610.00985v2`) framed around an idealized data-journalist persona with no new empirical study; explicitly cautions (p. 21) that tools trying to be all things for all people often fail. | stated |
 
 ## Miniukovich & De Angeli (2015), *Computation of Interface Aesthetics*
 
@@ -576,6 +651,14 @@
 | `DP3`, Decision 1 | IBM expansion table | Short English UI strings expand far more in translation than prose: ≤ 10 chars expand to **200–300%** (e.g., `"views"` → German `2.8×`, Italian `3.0×`, French/Portuguese `2.6×`), 11–20 chars to **180–200%**, 21–30 chars to **160–180%**, whereas strings > 70 chars expand to ~130%. | stated |
 | `DP3`, Decision 1 | Script height & layout | Non-Latin scripts (e.g., CJK, Thai, Arabic) can require taller vertical line heights or wider glyph metrics even with fewer characters; avoid fixed-width tight containers and allow layouts to reflow naturally. | stated |
 
+## Wacharamanotham, Subramanian, Völkel & Borchers (2015), *Statsplorer*
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| §2, `DP5` | pp. 2698–2700; Fig. 5 | In an AB/BA crossover study ($n = 34$ M.Sc. students in pairs; 45 min tool vs. 90 min lecture), the *Statsplorer*-first group outperformed the lecture-first group on the mid-test (+6.96% `[1.47%, 12.46%]`, $d = 0.42, p = .015$, strongest on reporting +7.4% and evaluating procedural knowledge +18.09%) and showed a strong sequence gain on the post-test for **statistical assumptions** (+25.45% `[12.10%, 38.79%]`, $r = 0.58, p = .001$) and conceptual/procedural understanding. | figure |
+| §2, `Ideas reported` | pp. 2700–2701 | Participants praised visible assumption checks as a checklist (13 vs. 9), but because the studied version *auto-selected* the test without allowing overrides, users couldn't tell when each test applied (11 vs. 11) and asked for freedom with constraint explanations ("tell me no you can't because of...", 8 vs. 3); moreover, all groups skipped separate visualizations/summaries and read the prose report to understand results (and relied on it in post-test recall). | stated |
+| §2, `DP5` | pp. 2697, 2700–2701 | *Evidence boundary:* Study evaluated an earlier prototype lacking the decision tree and alternative-test selector (with report generation on a separate screen); $n = 34$ students in pairs on synthetic datasets (not practicing scientists); uncalibrated custom tests (low power on 2-point over-testing); post-study alternative-test selection was not evaluated for *p*-hacking ("fishing") risk. | stated |
+
 ## Wiedenbeck (1999), *The Use of Icons and Labels in an End User Application Program*
 
 | Used in | Locator | Claim | Kind |
@@ -602,6 +685,14 @@
 | `DP4`, `V9.1`–`V9.4` | Motion: Timing and easing | Keep UI transitions snappy (~150 ms exit, ≤ 300 ms entrance, scaled by size/distance), use asymmetric decelerate/accelerate easing (`cubic-bezier(0,0,0,1)` entering, `cubic-bezier(1,0,1,1)` exiting), and honour OS reduced-motion preferences by replacing movement with immediate cuts or minimal fades. | stated |
 | `DP4`, `interface-design.md` §8 | Controls: InfoBar | Display ongoing app- or view-wide status messages inline inside the layout flow (`InfoBar` with clear severity levels) rather than floating over content or blocking work. | stated |
 | `DP4`, `interface-design.md` §8 | Controls: Dialogs (`ContentDialog`) | Reserve blocking modal dialogs sparingly for critical or destructive approvals (avoiding dialog fatigue), and never use modal dialogs for minor inline validation errors. | stated |
+
+## Xia, Araujo, Grossman & Wigdor (2016), *Object-Oriented Drawing*
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `Ideas reported` | pp. 4617–4619; Table 1 | In a 90-min qualitative review with 9 experienced vector-illustration experts (> 5 yr), participants strongly valued reusable/linked styles (9/9 cloning/grouping, 7/9 linking) and localized per-attribute undo/history (9/9) so formatting mistakes did not require undoing geometry edits. | figure |
+| `DP2`, `Ideas reported` | pp. 4611, 4618–4619 | Experts also flagged non-discoverable gestures (P6) and choice confusion from too many ways to share attributes (P7, reinforcing `DP2`), while the authors note that on desktop mouse+keyboard form-filling is fast and precise (p. 4611) and floating attribute cards risk overcrowding the canvas on dense attribute sets (p. 4619) — so CurveBook keeps desktop Inspectors rather than adopting pen+touch attribute cards. | stated |
+| `DP2`, `Ideas reported` | pp. 4616–4619 | *Evidence boundary:* Small qualitative expert review ($n = 9$) after 25–30 min guided training on a Wacom Cintiq pen+touch prototype lacking path-point editing; no quantitative comparison against desktop tools. | stated |
 
 ---
 
@@ -673,3 +764,11 @@ Ideas a triage reported that are not yet UX philosophy principles or requirement
 | Add compact, non-occluding in-situ term/symbol definitions (subtle scent + link to method reference) for unfamiliar statistical terms (*Holm–Šídák*, *Geisser–Greenhouse*, *AICc*, *ROUT Q*) in analysis dialogs and results sheets, paired with on-demand drill-up method overviews | Head et al. 2021 (M1–M6, Table 2); Kulesza et al. 2013 (Figs. 10–14) | `interface-design.md` / `ROADMAP.md` | Open |
 | Expand command-palette search beyond single labels to index rich alias lists and plain-language method descriptions, displaying canonical name + brief description in disambiguation results | Furnas, Landauer, Gomez & Dumais 1987 (§§3.5, 4) | `crates/ui-egui` / `docs/localization.md` | Open |
 | Audit analysis setup dialogs so the sound default path is visually primary, optional specialist parameters stay subordinate (avoiding "parameter loops"), setup asks study-design facts in plain domain terms without showing live fitted *p*-values, and disabled messages speak to user intent | Carroll & Carrithers 1984 (pp. 801, 805); Jun, Seo, Heer & Just 2022 (§4, §7.4) | `interface-design.md` §5 / `crates/ui-egui` | Open |
+| Support persistent, tweakable alignment/distribution guides on the multi-panel Layout canvas that survive manual optical tweaks, and make one-shot align commands reveal their pivot/anchor/selection semantics clearly | Ciolfi Felice et al. 2016 (Studies 1–2, pp. 135–140) | `interface-design.md` / `ROADMAP.md` | Open |
+| Design reusable multi-panel Layout templates as "hackable" substrates that propagate shared grid and typography rules while preserving clean per-panel manual overrides without detaching the layout | Maudet et al. 2017 (Studies 1–2, pp. 5055–5062) | `interface-design.md` / `ROADMAP.md` | Open |
+| Support linked figure styles across panels and localized style/formatting reset (reverting style without discarding geometry or annotation edits), keeping exact controls in the desktop Inspector rather than floating canvas cards | Xia et al. 2016 (pp. 4611, 4617–4619; Table 1) | `interface-design.md` / `ROADMAP.md` | Open |
+| Present statistical assumption checks as a visible, drillable checklist alongside the analysis, and integrate plain-language results summaries directly with numeric tables and diagnostic plots so users do not skip diagnostics | Wacharamanotham et al. 2015 (pp. 2695, 2700–2701) | `interface-design.md` / `statistical-philosophy.md` | Open |
+| Surface lightweight data-profiling cues (missingness, mixed types, anomalies) in the Data Table before modeling, and capture structured provenance metadata at natural decision points (naming, exclusions, exports) | Kandel et al. 2012 (§§5.3, 5.5, 7.4) | `interface-design.md` / `ROADMAP.md` | Open |
+| Support non-destructive side-by-side comparison of candidate models/transforms (multiples → options → choices) and linked brushing/highlighting between Data Table, Graphs, and Results | Liu, Boukhelifa & Eagan 2020 (§§4.2–4.4); McNamara 2018 (§7) | `interface-design.md` / `ROADMAP.md` | Open |
+| Enforce Data Table integrity guardrails: never silently coerce text/IDs into dates or numbers on entry/paste/import, store exclusions/outlier flags and units as structured metadata rather than cell-only formatting, offer column validation and optional read-only raw-table protection, and support TSV alongside CSV for decimal-comma locales | Broman & Woo 2017 (§§1–2, 4–6, 8–10, 12–13) | `interface-design.md` / `ROADMAP.md` | Open |
+| Support object- or sheet-scoped selective undo (partial history filtered by target, showing action + object + parameters with live preview and up-front applicability checks) on top of `curvebook-engine` commands | Berlage 1994 (§§3.1–3.4); Xia et al. 2016 (Table 1) | `interface-design.md` / `ROADMAP.md` | Open |
