@@ -559,6 +559,8 @@ fn scan_text_lines(path: &str, text: &str, allow_packaged: bool, is_md: bool, ou
             work = Cow::Owned(m);
         } else if path == "docs/schemas/batch-v1.schema.json" && work.trim() == "\"prism\"," {
             work = Cow::Owned(work.replace("\"prism\",", "\"fmt\","));
+        } else if path == "xtask/file-size-baseline.tsv" && work.starts_with("crates/format/src/prism/") {
+            work = Cow::Owned(work.replacen("crates/format/src/prism/", "crates/format/src/format_mod/", 1));
         } else if is_md {
             let mut rep = |from: &str, to: &str| {
                 if work.contains(from) {

@@ -68,7 +68,7 @@ Follow these defaults unless an explicit exception is noted (and explained in th
 4. **Structured results:** Return typed results and errors (`EngineError`, `DocError`, `FormatError`), not opaque strings.
 5. **Versioned files (`MUST`):** Version every persisted format with forward migrations and refuse to overwrite files from newer releases ([docs/file-formats.md](docs/file-formats.md)).
 6. **Atomic writes & bounded processes (`MUST`):** Use `curvebook-platform` temp-file + sync + atomic rename (never bare `std::fs::write` over an existing target) and bounded, clean-environment subprocesses.
-7. **Anti-bloat:** Edit existing modules, extend declarative tables, and delete superseded code rather than adding parallel wrappers or per-dialog boilerplate.
+7. **Anti-bloat:** Edit existing modules, extend declarative tables, and delete superseded code rather than adding parallel wrappers or per-dialog boilerplate; when a file approaches the `xtask layers` size ceiling (`1,200` LOC for `src/`, `1,500` LOC for tests/benches; grandfathered caps in `xtask/file-size-baseline.tsv`), split cohesive submodules or extract large inline `#[cfg(test)]` blocks into sibling `tests.rs` files instead of appending.
 8. **Keep `xtask` thin:** Do not add new `xtask` subcommands or bespoke parsers without maintainer approval; reuse `xtask/src/scan_util.rs` and avoid net LOC growth.
 
 ### Published Documentation (`docs-site --check`)
