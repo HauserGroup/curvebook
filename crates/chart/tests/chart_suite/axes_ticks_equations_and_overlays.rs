@@ -1019,3 +1019,74 @@ fn r0_36_dollar_math_inside_group_renders_when_later_dollar_exists() {
     let braced = render(r"{$x^2$} + $y^2$");
     assert!(braced.iter().all(|t| !t.contains('$')), "stray delimiter: {braced:?}");
 }
+
+#[test]
+fn rotated_categorical_x_labels_never_clip_and_scale_with_font_and_canvas() {
+    let labels = ["Mock", "GPR75", "GPR75 + PTX", "D2R", "D2R + PTX", "bGluT", "bGluT + PTX"];
+    let mut col = ColumnTable::new(ColumnDesignHint::default(), labels.len(), 3).unwrap();
+    for (idx, title) in labels.iter().enumerate() {
+        col.data_sets[idx].title = String::from(*title);
+        col.data_sets[idx].cells[0][0] = Cell::number(92.0 + (idx as f64));
+        col.data_sets[idx].cells[1][0] = Cell::number(98.0 + (idx as f64));
+        col.data_sets[idx].cells[2][0] = Cell::number(102.0 + (idx as f64));
+    }
+    let ds = DataSheet::new(SheetId::new("col-rot-clip"), "BRET", TableArchetype::Column(col)).unwrap();
+    let mut doc = ProjectDocument::new("RotClip").unwrap();
+    doc.add_data_sheet(ds.clone()).unwrap();
+
+    let mut graph = GraphSheet::new_uninitialized_for_data(SheetId::new("g-rot-clip"), &ds).unwrap();
+    graph.spec.y_axis.title = String::from("BRET (%)");
+
+    for (w, h) in [(280.0, 220.0), (360.0, 320.0)] {
+        for angle in [-45.0, 0.0, -90.0] {
+            let mut g = graph.clone();
+            g.spec.canvas_size_pt = curvebook_doc::SizePt::new(w, h);
+            g.spec.x_axis.tick_angle_deg = angle;
+            let scene = compile_graph(&g, &doc).unwrap();
+            let issues = curvebook_chart::preflight_check_scene(&scene);
+            let clipped: Vec<_> = issues.iter().filter(|i| i.code == "text_clipped").collect();
+            assert!(clipped.is_empty(), "angle={angle} canvas={w}x{h} clipped: {clipped:?}");
+        }
+    }
+
+    // Long manually-rotated labels must reserve more than the legacy 44 pt bottom margin.
+    let mut long_col = ColumnTable::new(ColumnDesignHint::default(), 3, 2).unwrap();
+    for (idx, title) in ["GPR75 + PTX + Vehicle Control", "D2R + PTX + Extended Dose", "bGluT + PTX + Washout"].iter().enumerate() {
+        long_col.data_sets[idx].title = String::from(*title);
+        long_col.data_sets[idx].cells[0][0] = Cell::number(10.0 + idx as f64);
+        long_col.data_sets[idx].cells[1][0] = Cell::number(14.0 + idx as f64);
+    }
+    let long_ds = DataSheet::new(SheetId::new("col-long-rot"), "Long", TableArchetype::Column(long_col)).unwrap();
+    doc.add_data_sheet(long_ds.clone()).unwrap();
+    let mut long_g = GraphSheet::new_uninitialized_for_data(SheetId::new("g-long-rot"), &long_ds).unwrap();
+    long_g.spec.canvas_size_pt = curvebook_doc::SizePt::new(360.0, 320.0);
+    long_g.spec.x_axis.tick_angle_deg = -45.0;
+    let long_scene = compile_graph(&long_g, &doc).unwrap();
+    let bottom_margin = long_scene.height_pt - long_scene.plot_rect_pt.bottom();
+    assert!(bottom_margin > 50.0, "expected dynamic bottom margin > 50 pt for long rotated labels, got {bottom_margin:.1}");
+    let long_clipped: Vec<_> = curvebook_chart::preflight_check_scene(&long_scene).into_iter().filter(|i| i.code == "text_clipped").collect();
+    assert!(long_clipped.is_empty(), "long rotated labels should not clip: {long_clipped:?}");
+
+    // Changing FigureStyle tick_pt and axis_title_pt updates bottom and left margins dynamically.
+    let mut small_g = graph.clone();
+    small_g.spec.canvas_size_pt = curvebook_doc::SizePt::new(320.0, 260.0);
+    small_g.spec.x_axis.tick_angle_deg = -45.0;
+    small_g.spec.figure_style.type_roles.tick_pt = Some(6.0);
+    let mut large_g = small_g.clone();
+    large_g.spec.figure_style.type_roles.tick_pt = Some(16.0);
+    large_g.spec.figure_style.type_roles.axis_title_pt = Some(16.0);
+
+    let small_scene = compile_graph(&small_g, &doc).unwrap();
+    let large_scene = compile_graph(&large_g, &doc).unwrap();
+    let small_bottom = small_scene.height_pt - small_scene.plot_rect_pt.bottom();
+    let large_bottom = large_scene.height_pt - large_scene.plot_rect_pt.bottom();
+    assert!(large_bottom > small_bottom + 8.0, "larger tick_pt must expand bottom margin ({small_bottom:.1} -> {large_bottom:.1})");
+    assert!(
+        large_scene.plot_rect_pt.x > small_scene.plot_rect_pt.x + 2.0,
+        "larger tick_pt/axis_title_pt must expand left margin ({:.1} -> {:.1})",
+        small_scene.plot_rect_pt.x,
+        large_scene.plot_rect_pt.x
+    );
+    let large_clipped: Vec<_> = curvebook_chart::preflight_check_scene(&large_scene).into_iter().filter(|i| i.code == "text_clipped").collect();
+    assert!(large_clipped.is_empty(), "enlarged tick/title fonts must not clip: {large_clipped:?}");
+}

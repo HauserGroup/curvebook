@@ -9,9 +9,10 @@ mod legends_annotations_canvas;
 use std::collections::BTreeMap;
 
 use curvebook_doc::{
-    AxisSpec, ColorChannelMapping, GraphAxisScale, GraphSheet, GraphicalDataObject, MultivariatePlotMode, SeriesSpec, SheetId, SizeChannelMapping,
-    TickLabelFormat,
+    AxisSpec, ColorChannelMapping, FigureStyle, GraphAxisScale, GraphSheet, GraphicalDataObject, MultivariatePlotMode, SeriesSpec, SheetId,
+    SizeChannelMapping, TickLabelFormat,
 };
+use curvebook_math::SafeClamp;
 use curvebook_palette::{CvdKind, MarkerStyle, Rgba8};
 use serde_json::{Map, Value, json};
 
@@ -101,6 +102,8 @@ pub struct GraphInspectorEguiState {
     pub axis_length_share_error: Option<String>,
     pub axis_gap_spinner: ScrubUnitFieldState,
     pub axis_stroke_spinner: ScrubUnitFieldState,
+    pub axis_tick_font_spinner: ScrubUnitFieldState,
+    pub axis_title_font_spinner: ScrubUnitFieldState,
 
     // Categorical axis guard confirmation state
     pub guard_pending_axis: Option<u8>,
@@ -190,6 +193,8 @@ impl Default for GraphInspectorEguiState {
             axis_length_share_error: None,
             axis_gap_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
             axis_stroke_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
+            axis_tick_font_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
+            axis_title_font_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
             guard_pending_axis: None,
             guard_pending_scale: None,
             guard_pending_tick_format: None,
@@ -252,6 +257,8 @@ impl GraphInspectorEguiState {
             &mut self.series_offset_x_spinner,
             &mut self.axis_gap_spinner,
             &mut self.axis_stroke_spinner,
+            &mut self.axis_tick_font_spinner,
+            &mut self.axis_title_font_spinner,
             &mut self.heatmap_gap_spinner,
             &mut self.mv_min_radius_spinner,
             &mut self.mv_max_radius_spinner,
@@ -413,6 +420,42 @@ pub(in crate::egui_shell::trailing_studio) fn render_graph_studio_tabs(
         state.graph_tab = tab_kinds[clicked_idx];
     }
     ui.add_space(tokens.metrics.space_xs);
+}
+
+pub(in crate::egui_shell::trailing_studio) fn overlay_pending_figure_style(
+    sheet_id: &SheetId,
+    base: &FigureStyle,
+    pending: Option<&super::PendingStudioEdit>,
+) -> FigureStyle {
+    let mut next = *base;
+    if let Some(p) = pending
+        && let super::PendingStudioEditOp::GraphSpec { sheet_id: sid, field, value, .. } = &p.op
+        && sid == sheet_id
+    {
+        match *field {
+            "figure_tick_pt" => next.type_roles.tick_pt = Some(value.clamp_or_lo(4.0, 36.0)),
+            "figure_axis_title_pt" => next.type_roles.axis_title_pt = Some(value.clamp_or_lo(5.0, 48.0)),
+            _ => {}
+        }
+    }
+    next
+}
+
+pub(in crate::egui_shell::trailing_studio) fn build_figure_style_spec_intent(
+    gs: &GraphSheet,
+    field: &str,
+    value: f64,
+) -> Option<(&'static str, Value)> {
+    let mut next = gs.spec.figure_style;
+    match field {
+        "figure_tick_pt" => next.type_roles.tick_pt = Some(value.clamp_or_lo(4.0, 36.0)),
+        "figure_axis_title_pt" => next.type_roles.axis_title_pt = Some(value.clamp_or_lo(5.0, 48.0)),
+        _ => return None,
+    }
+    if next == gs.spec.figure_style {
+        return None;
+    }
+    Some(("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "figure_style": next } })))
 }
 
 pub(in crate::egui_shell::trailing_studio) fn render_graph_inspector_studio(
