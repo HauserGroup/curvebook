@@ -76,14 +76,14 @@ Finishes `SPD3` for statistical analyses (`SP7.3`); the curve-fitting part is pa
 - [ ] **Badge and counts:** `trailing_studio/results_interpret.rs`, `dialogs_canvas/workspace_dialogs.rs`, `dialogs_canvas/results_hooks.rs`, and the `[PASS]` marker in `crates/engine/src/methods_report/results.rs`. Reopened results keep their saved checklists.
 
 ### R33.2 Intervals for effect sizes presented for inference
-Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: claimed: r33-2-effect-ci, 2026-12-15, branch feature/R33.2-effect-size-cis · Status: in progress · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
 
 Closes `SPD7` (`SP1.1`, `SP1.3`, `SP1.4`).
 
-- [ ] **Audit:** decide which effect sizes are presented for inference and which are descriptive supplements, and document the population quantity and interval method for each before implementing.
-- [ ] **Parametric:** intervals for paired Cohen's *d*<sub>z</sub> (`crates/stats/src/two_group/parametric.rs`) and one-way ω² (`crates/stats/src/anova/effect_sizes.rs`), with pinned-R oracles in the statistics `core_suite`.
-- [ ] **Rank-based:** intervals for Cliff's delta and rank-biserial *r* (`two_group/nonparametric.rs`) with an independent oracle, or label them descriptive.
-- [ ] **Labels:** every standardised effect names its standardiser; contrast results show the estimate and its interval.
+- [x] **Audit:** decide which effect sizes are presented for inference and which are descriptive supplements, and document the population quantity and interval method for each before implementing.
+- [x] **Parametric:** intervals for paired Cohen's *d*<sub>z</sub> (`crates/stats/src/two_group/parametric.rs`) and one-way ω² (`crates/stats/src/anova/effect_sizes.rs`), with pinned-R oracles in the statistics `core_suite`.
+- [x] **Rank-based:** intervals for Cliff's delta and rank-biserial *r* (`two_group/nonparametric.rs`) with an independent oracle, or label them descriptive.
+- [x] **Labels:** every standardised effect names its standardiser; contrast results show the estimate and its interval.
 
 ### R33.3 Explain letter displays and relabel planned power
 Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)

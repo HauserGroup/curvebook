@@ -44,11 +44,14 @@ fn audit_67_68_69_93_100_descriptive_normality_outliers_and_empty_guards() {
         "F-test P value (ln scale)",
         "Geometric mean ratio (A / B)",
         "95% CI of geometric ratio",
-        "Cohen's d (ln scale)",
-        "Hedges' g (ln scale)",
-        "Glass's Delta (ln scale)",
+        "Cohen's d_s (pooled SD) (ln scale)",
+        "95% CI of Cohen's d_s (pooled SD) (ln scale)",
+        "Hedges' g_s (pooled SD) (ln scale)",
+        "95% CI of Hedges' g_s (pooled SD) (ln scale)",
+        "Glass's Delta (group A SD) (ln scale)",
+        "95% CI of Glass's Delta (group A SD) (ln scale)",
         "Glass's Delta standardizing group",
-        "R squared (ln scale)",
+        "R squared (descriptive) (ln scale)",
     ] {
         assert!(ln_tab.row_labels.iter().any(|l| l == label), "missing `{label}`");
     }
@@ -95,7 +98,8 @@ fn audit_67_68_69_93_100_descriptive_normality_outliers_and_empty_guards() {
     assert_eq!(welch_t_test(&z_a, &v_b, true, conf).unwrap().effect_sizes.glass_delta, None);
     assert_close(unpaired_t_test(&v_b, &z_a, true, conf).unwrap().effect_sizes.glass_delta.unwrap(), -3.0, 1e-12, "rev Glass");
     let gl_res = run_kind(&col_sheet("gl", &[("Placebo", &z_a), ("Drug", &v_b)]), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap();
-    assert_eq!(row_cell(tab_by_id(&gl_res, "two-group"), "Glass's Delta", 0), &ResultCell::Empty);
+    assert_eq!(row_cell(tab_by_id(&gl_res, "two-group"), "Glass's Delta (group A SD)", 0), &ResultCell::Empty);
+    assert_eq!(row_cell(tab_by_id(&gl_res, "two-group"), "95% CI of Glass's Delta (group A SD)", 0), &ResultCell::Empty);
     assert_eq!(row_cell(tab_by_id(&gl_res, "two-group"), "Glass's Delta standardizing group", 0), &ResultCell::Text(String::from("Placebo")));
 
     // 3. MV persisted columns stable under Calculated column (#93) & row-descriptive Label exclusion (R2-S02-07).

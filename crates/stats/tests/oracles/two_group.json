@@ -233,6 +233,206 @@
         "kind": "abs",
         "tol": 9.9999999999999994e-12
       }
+    },
+    {
+      "id": "paired_cohens_dz_noncentral_t_ci",
+      "kind": "tool",
+      "source": "R 4.6.1 stats::t.test(a, b, paired = TRUE) and uniroot on stats::pt(..., df = 7, ncp)",
+      "inputs": {
+        "a": [12.4, 15.1, 11.800000000000001, 16.300000000000001, 14, 13.5, 17.199999999999999, 15.800000000000001],
+        "b": [10.199999999999999, 12.9, 10.5, 13.1, 12.4, 11.9, 14, 13.199999999999999]
+      },
+      "assertions": [
+        {
+          "name": "cohens_dz",
+          "expected": 3.0864690504614387,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "dz_ci_lo",
+          "expected": 1.349683517738635,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "dz_ci_hi",
+          "expected": 4.798004597927144,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "hedges_gz",
+          "expected": 2.7414107850618055,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "gz_ci_lo",
+          "expected": 1.198792824893443,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "gz_ci_hi",
+          "expected": 4.2616016349061185,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        }
+      ]
+    },
+    {
+      "id": "one_way_omega_squared_noncentral_f_ci",
+      "kind": "tool",
+      "source": "R 4.6.1 stats::aov and uniroot on stats::pf(..., df1 = 2, df2 = 12, ncp) per Steiger (2004, eq. 16)",
+      "inputs": {
+        "g1": [4.2000000000000002, 5.0999999999999996, 4.7999999999999998, 5.5, 4.9000000000000004],
+        "g2": [6.7999999999999998, 7.2000000000000002, 6.5, 7.5, 7],
+        "g3": [8.0999999999999996, 8.9000000000000004, 8.4000000000000004, 9.1999999999999993, 8.5999999999999996]
+      },
+      "assertions": [
+        {
+          "name": "omega_squared",
+          "expected": 0.92634850166481675,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "omega_sq_ci_lo",
+          "expected": 0.80723974565163137,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "omega_sq_ci_hi",
+          "expected": 0.96220841137496138,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "cohens_f_ci_lo",
+          "expected": 2.0464094050481827,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "cohens_f_ci_hi",
+          "expected": 5.0458809558910298,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        }
+      ]
+    },
+    {
+      "id": "factorial_partial_eta_squared_noncentral_f_ci",
+      "kind": "tool",
+      "source": "R 4.6.1 stats::aov(y ~ A * B) and uniroot on stats::pf(..., df1 = 1, df2 = 8, ncp) per Steiger (2004, eq. 16)",
+      "inputs": {
+        "a1_b1": [10.1, 11.199999999999999, 10.699999999999999],
+        "a1_b2": [13.5, 14.1, 13.800000000000001],
+        "a2_b1": [15, 16.199999999999999, 15.6],
+        "a2_b2": [20.399999999999999, 21.100000000000001, 20.800000000000001]
+      },
+      "assertions": [
+        {
+          "name": "peta2_a",
+          "expected": 0.98375954242665176,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "peta2_a_ci_lo",
+          "expected": 0.91386448234127837,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        },
+        {
+          "name": "peta2_a_ci_hi",
+          "expected": 0.98893647606879298,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999995e-07,
+            "rel_tol": 9.9999999999999995e-07
+          }
+        }
+      ]
+    },
+    {
+      "id": "cliffs_delta_asymmetric_ci_with_ties",
+      "kind": "tool",
+      "source": "R 4.6.1 outer(a, b, sign) dominance matrix + Cliff (1996, eq. 5.5-5.7) with stats::qnorm(0.975)",
+      "inputs": {
+        "a": [1, 2, 2, 4, 5, 7, 8],
+        "b": [2, 3, 4, 4, 6, 9]
+      },
+      "assertions": [
+        {
+          "name": "cliffs_delta",
+          "expected": -0.14285714285714285,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "ci_lo",
+          "expected": -0.64843332016884347,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "ci_hi",
+          "expected": 0.45016607048889717,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
     }
   ],
   "versions": {

@@ -17,6 +17,7 @@ mod d1_poisson_cox_result_sheets;
 mod d1_r18_6_simple_logistic;
 mod d1_reference_oracles;
 mod descriptive_and_outliers;
+mod effect_size_cis;
 mod engine_smoke;
 mod frequency_distribution;
 mod glm_cox_r23_5_oracles;

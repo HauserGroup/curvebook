@@ -142,7 +142,7 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
             };
             out.tabs.push(
                 TabBuilder::new("kruskal-wallis", "Kruskal-Wallis test", ResultTabKind::AnovaTable)
-                    .headers(["Statistic H", "df", "P value", "Tie correction", "Epsilon squared", "Exact P used"])
+                    .headers(["Statistic H", "df", "P value", "Tie correction", "Epsilon squared (descriptive)", "Exact P used"])
                     .row(
                         "Kruskal-Wallis",
                         [
@@ -155,6 +155,7 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
                         ],
                     )
                     .footnote(p_method_footnote)
+                    .footnote("Rank-based epsilon squared = H / (N - 1) is reported as a descriptive omnibus supplement without a closed-form distribution-free confidence interval.")
                     .build(),
             );
 

@@ -58,6 +58,7 @@ use curvebook_math::special::inc_beta::reg_beta;
 use curvebook_math::sum::NeumaierSum;
 use serde::{Deserialize, Serialize};
 
+use super::cliff::cliffs_delta_ci_from_sorted;
 use crate::CancellableStatsError;
 
 use crate::column::{exact_binomial_median_ci, hodges_lehmann_one_sample_with_coverage, ks_asymptotic_p, wilcoxon_asymptotic_p, wilcoxon_exact_p};
@@ -116,6 +117,9 @@ pub struct MannWhitneyResult {
     pub ci_actual_confidence_percent: Option<f64>,
     /// Cliff's dominance effect size `delta = (u_a - u_b) / (n_a * n_b)` in `[-1, 1]` (Cliff 1993).
     pub cliffs_delta: f64,
+    /// Asymmetric variance-stabilized two-sided confidence interval for `cliffs_delta` (Cliff 1993, eq. 5; Cliff 1996, eq. 5.5–5.7; `None` when `n_a < 2`, `n_b < 2`, complete separation `|delta| == 1`, or all observations tied).
+    #[serde(default)]
+    pub cliffs_delta_ci: Option<(f64, f64)>,
     /// Kerby (2014) signed rank-biserial correlation `r = (u_a - u_b) / (n_a * n_b)` in `[-1, 1]` (numerically equal to `cliffs_delta`).
     pub rank_biserial_r: f64,
 }
@@ -329,6 +333,7 @@ pub fn mann_whitney_u_with_alternative(
 
     let (hodges_lehmann_diff, hodges_lehmann_ci, ci_actual_confidence_percent) = hodges_lehmann_two_sample(a, b, confidence)?;
     let cliffs_delta = (u_a - u_b) / (naf * nbf);
+    let cliffs_delta_ci = cliffs_delta_ci_from_sorted(&sa, &sb, cliffs_delta, confidence);
     let rank_biserial_r = cliffs_delta;
 
     Ok(MannWhitneyResult {
@@ -347,6 +352,7 @@ pub fn mann_whitney_u_with_alternative(
         hodges_lehmann_ci,
         ci_actual_confidence_percent,
         cliffs_delta,
+        cliffs_delta_ci,
         rank_biserial_r,
     })
 }
@@ -394,20 +400,6 @@ fn mann_whitney_exact_hl_ci_rank(na: usize, nb: usize, confidence: ConfidenceLev
         }
     }
     (best_k, best_cov)
-}
-
-/// Upper bound on achievable two-sided Mann–Whitney CI coverage (%) for sample sizes `na, nb <= 30`.
-pub(super) fn mann_whitney_max_achievable_coverage_percent(na: usize, nb: usize) -> Option<f64> {
-    if na >= 1 && nb >= 1 && na <= 30 && nb <= 30 {
-        let (n1, n2) = if na <= nb { (na, nb) } else { (nb, na) };
-        let mut total_ways = 1_u128;
-        for k in 1..=n1 {
-            total_ways = total_ways * ((n2 + k) as u128) / (k as u128);
-        }
-        Some(100.0 * (1.0 - 2.0 / (total_ways as f64)).clamp_or_lo(0.0, 1.0))
-    } else {
-        None
-    }
 }
 
 /// Point estimate, two-sided Hodges–Lehmann CI, and achieved small-sample confidence percentage.

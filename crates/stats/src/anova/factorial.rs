@@ -381,6 +381,7 @@ pub(in crate::anova) fn build_factorial_term(
             p_value: None,
             den_df: None,
             partial_eta_squared: None,
+            partial_eta_squared_ci: None,
             eta_squared: None,
         });
     }
@@ -401,6 +402,7 @@ pub(in crate::anova) fn build_factorial_term(
         p_value: None,
         den_df: None,
         partial_eta_squared: Some(if ss + ss_resid > 0.0 { ss / (ss + ss_resid) } else { 0.0 }),
+        partial_eta_squared_ci: None,
         eta_squared: Some(if ss_total > 0.0 { ss / ss_total } else { 0.0 }),
     })
 }
