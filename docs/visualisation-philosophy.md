@@ -1,0 +1,78 @@
+# CurveBook Visualisation Philosophy
+
+> [!CAUTION]
+> **DRAFT — DO NOT REFERENCE AS POLICY.**
+> This document is an active, unstable working draft under heavy iteration. **Agents and contributors MUST NOT treat this file as policy, cite it as a binding rule, or implement changes solely because they are written here.**
+> All binding rules live in the [existing figure specs](#4-where-the-rules-live-today) (`docs/figure-design.md`, `docs/design-language.md` §10, `docs/statistical-philosophy.md`, and `AGENTS.md`).
+
+**Scope.** This document governs **scientific figures and visual encodings**: how CurveBook turns experimental data and statistical results into graphs and multi-panel figures on figure paper (on screen and in every export). It covers perceptual encoding choices, honest defaults for small-*n* and structured lab designs, showing data alongside summaries and uncertainty, scales and axes, colour and visual hierarchy on figure paper, multi-panel composition, and accessible figure representations.
+
+It sits alongside the adopted [Statistical Philosophy](statistical-philosophy.md) (method selection, reporting, provenance) and the draft [Design Philosophy (User Experience)](design-philosophy.md) (application chrome, navigation, dialogs, feedback, workspace interaction). Concrete typography, stroke, marker, spacing, and rendering rules live in [Figure Design](figure-design.md) and [Design Language §10](design-language.md#10-figures-and-data-colour).
+
+---
+
+## 1. The philosophy
+
+> **Opinionated, and we show our work.** CurveBook makes deliberate choices about statistics, figures and the interface. It makes consequential defaults visible, gives scientists defensible alternatives, shows how results were produced, and states both the reasons and evidence limits behind its design decisions.
+
+*(Shared framing proposed in [`design-philosophy.md`](design-philosophy.md#1-the-philosophy); wording to be unified across all three philosophies once drafted.)*
+
+### 1.1 What a scientific figure is for *(draft)*
+
+*(To be refined as foundational sources are triaged in [`visualisation-philosophy-sources.md`](visualisation-philosophy-sources.md).)*
+
+A CurveBook figure serves two linked jobs for experimental scientists working under time pressure—often with small groups (*n* = 3–10) and structured lab designs:
+
+1. **Seeing the data honestly during analysis:** exposing raw observations, distribution shape, pairing/nesting structure, outliers, and model fit before conclusions harden.
+2. **Communicating the result in print and on screen:** producing publication-ready figures that encode the primary comparison accurately, state uncertainty clearly, stay legible at final printed size and under colour-vision deficiency or greyscale printing, and match the statistical analysis that produced them.
+
+### 1.2 Relationship to Statistics and UX
+
+- **Statistics** ([`statistical-philosophy.md`](statistical-philosophy.md)) defines *what* is estimated, which observations are independent, and what uncertainty belongs to the inference.
+- **Visualisation** (this document) defines *how* those data, summaries, uncertainty intervals, and diagnostics are visually encoded on figure paper.
+- **User Experience** ([`design-philosophy.md`](design-philosophy.md)) defines *how* the scientist navigates, builds, inspects, and edits those figures in the application chrome.
+
+---
+
+## 2. Taking a position and showing our work
+
+A visualisation choice deserves a philosophy position when it changes what a reader perceives or concludes, obscures the underlying data or uncertainty, or creates a systematic bias across figures. Sort it by two questions: how much does it change what the reader concludes, and how good are the grounds for choosing?
+
+| | **Strong grounds** | **Weak grounds** |
+|---|---|---|
+| **High consequence** | **Take a position.** This is what the philosophy is for. | **Don't choose for them.** Offer clean alternatives and state what each shows. |
+| **Low consequence** | **Make it a rule** in [`figure-design.md`](figure-design.md); no philosophy needed. | **Follow convention** and move on. |
+
+A position must also pass one test: *could a reasonable, informed person choose the other way?* If not, it is correctness ("never clip data points off-canvas silently"), not a position. If they could and CurveBook chooses anyway, CurveBook owes its reason—backed by sources recorded in [`visualisation-philosophy-sources.md`](visualisation-philosophy-sources.md) before the rule is written here.
+
+---
+
+## 3. Principles *(to be built from triaged sources)*
+
+Principles use stable `VP*` IDs (`VP1`, `VP2`, …; sub-requirements `VP1.1`, `VP1.2`, …). IDs are never reused; a retired principle or requirement keeps its number and is marked retired.
+
+*Working topic map (non-binding placeholders until sources are triaged):*
+
+- **Perceptual accuracy & visual encodings** *(position on a common scale, length, angle, area, slope, aspect ratio / banking, direct plotting of differences)*
+- **Showing the data & study structure** *(raw points at small n, paired/connected observations, nested/SuperPlot structure, distributions vs. dynamite bars)*
+- **Encoding uncertainty & inference** *(error bars, confidence/prediction intervals, distributional uncertainty, avoiding overlap fallacies, alignment with `SP1`)*
+- **Scales, axes & transformations** *(zero baselines for length encodings vs. position encodings, log scales, broken axes, dual axes, axis curtailment)*
+- **Colour, contrast & print craft on figure paper** *(CVD-safe palettes, perceptually uniform sequential/diverging colormaps, greyscale/print resilience, figure–ground ink hierarchy)*
+- **Annotation, direct labelling & multi-panel composition** *(legends vs. direct labels, significance/effect annotations, small multiples, shared scales across panels)*
+- **Accessible & non-visual figure equivalents** *(screen-reader structure, sonification/text summaries, high-contrast/print modes)*
+
+*(No `VP*` rules are adopted yet. Add principles here only after triaging sources in [`visualisation-philosophy-sources.md`](visualisation-philosophy-sources.md) with maintainer approval.)*
+
+---
+
+## 4. Where the rules live today
+
+| Topic | Spec |
+|---|---|
+| Figure typography, strokes, markers, spacing, honest defaults, verification | [`figure-design.md`](figure-design.md) |
+| Figure data palettes and colour rules (`V10.1`–`V10.4`) | [`design-language.md` §10](design-language.md#10-figures-and-data-colour) |
+| Graph families and `ChartScene` compilation pipeline | [`implementation/graphing-and-layouts.md`](implementation/graphing-and-layouts.md) |
+| Statistical defaults, estimands, uncertainty, reporting | [`statistical-philosophy.md`](statistical-philosophy.md) |
+| Application chrome, inspectors, workflows, accessibility | [`design-philosophy.md`](design-philosophy.md) and [`interface-design.md`](interface-design.md) |
+| Evidence ledger, decision log, own choices, ideas reported | [`visualisation-philosophy-sources.md`](visualisation-philosophy-sources.md) |
+| Observed figure defects spotted during philosophy pass | [`visualisation-philosophy-issues.md`](visualisation-philosophy-issues.md) |
