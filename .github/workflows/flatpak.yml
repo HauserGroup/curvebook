@@ -7,6 +7,7 @@ name: Flatpak package
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - .github/workflows/flatpak.yml
       - packaging/linux/flatpak/**
@@ -32,6 +33,7 @@ concurrency:
 jobs:
   lint:
     name: Lint Flatpak manifest and AppStream metadata
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
