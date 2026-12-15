@@ -767,3 +767,108 @@ fn off_clip_primitives_are_culled_and_long_polylines_clip_before_vello() {
     }
     assert!(max_diff <= 1, "clipped polyline viewport diverged from full render by {max_diff}");
 }
+
+#[test]
+fn stamped_circle_batch_culls_far_off_canvas_circles_without_overflow() {
+    let mut scene = ChartScene::new("far-circles", "Far Circles", 100.0, 100.0, Some(Rgba8::WHITE));
+    let fill = Some(FillPaint::solid(Rgba8::rgb(20, 100, 200)));
+    let stroke = Some(StrokePaint::solid(Rgba8::BLACK, 1.0));
+    // 8+ small opaque circles trigger OpaqueCircleBatch::try_flush_stamped_pixmap.
+    for i in 0..8 {
+        let c = 15.0 + f64::from(i) * 10.0;
+        scene.primitives.push(ScenePrimitive::Path { path: cubic_circle_path(c, 50.0, 3.0, true), fill, stroke, clip: None });
+    }
+    for (cx, cy) in [(-1e19, 50.0), (1e19, 50.0), (50.0, -1e19), (50.0, 1e19)] {
+        scene.primitives.push(ScenePrimitive::Path { path: cubic_circle_path(cx, cy, 3.0, true), fill, stroke, clip: None });
+    }
+    let img = render_scene(&scene, RenderTargetSpec { width_px: 100, height_px: 100, dpi: 72 }).expect("render far circles");
+    let idx = (50 * 100 + 25) * 4;
+    assert_ne!(img.rgba.get(idx..idx + 4), Some(&[255, 255, 255, 255][..]), "in-canvas circle must still render");
+}
+
+#[test]
+fn out_of_range_curve_endpoints_clamp_without_cutting_chords() {
+    let target = RenderTargetSpec { width_px: 100, height_px: 100, dpi: 72 };
+    let mut cubic_scene = ChartScene::new("cubic-oob", "Cubic OOB", 100.0, 100.0, Some(Rgba8::WHITE));
+    cubic_scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D {
+            commands: vec![
+                PathCmd::MoveTo(PointPt::new(10.0, 10.0)),
+                PathCmd::CubicTo { c1: PointPt::new(10.0, 20.0), c2: PointPt::new(10.0, 30.0), to: PointPt::new(10.0, 2.0e6) },
+                PathCmd::LineTo(PointPt::new(90.0, 2.0e6)),
+                PathCmd::CubicTo { c1: PointPt::new(90.0, 30.0), c2: PointPt::new(90.0, 20.0), to: PointPt::new(90.0, 10.0) },
+                PathCmd::Close,
+            ],
+        },
+        fill: Some(FillPaint::solid(Rgba8::rgb(200, 40, 40))),
+        stroke: None,
+        clip: None,
+    });
+    let img_c = render_scene(&cubic_scene, target).expect("cubic oob render");
+    let mid = (50 * 100 + 50) * 4;
+    assert_eq!(img_c.rgba.get(mid..mid + 4), Some(&[200, 40, 40, 255][..]), "cubic OOB shape must fill interior without collapsing");
+
+    let mut quad_scene = ChartScene::new("quad-oob", "Quad OOB", 100.0, 100.0, Some(Rgba8::WHITE));
+    quad_scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D {
+            commands: vec![
+                PathCmd::MoveTo(PointPt::new(10.0, 10.0)),
+                PathCmd::QuadTo { control: PointPt::new(10.0, 50.0), to: PointPt::new(10.0, 2.0e6) },
+                PathCmd::LineTo(PointPt::new(90.0, 2.0e6)),
+                PathCmd::QuadTo { control: PointPt::new(90.0, 50.0), to: PointPt::new(90.0, 10.0) },
+                PathCmd::Close,
+            ],
+        },
+        fill: Some(FillPaint::solid(Rgba8::rgb(40, 160, 60))),
+        stroke: None,
+        clip: None,
+    });
+    let img_q = render_scene(&quad_scene, target).expect("quad oob render");
+    assert_eq!(img_q.rgba.get(mid..mid + 4), Some(&[40, 160, 60, 255][..]), "quad OOB shape must fill interior without collapsing");
+}
+
+#[test]
+fn draw_raster_image_ignores_non_finite_origin_and_respects_fractional_clip() {
+    use curvebook_chart::SceneRasterImage;
+    use curvebook_doc::{CropInsetsPt, ImageMimeKind};
+
+    let solid_red = [220, 30, 30, 255].repeat(16);
+    let mut scene = ChartScene::new("img-nan", "Img NaN", 40.0, 40.0, Some(Rgba8::WHITE));
+    for (x, y) in [(f64::NAN, 5.0), (5.0, f64::INFINITY), (f64::NEG_INFINITY, 5.0)] {
+        scene.primitives.push(ScenePrimitive::RasterImage(SceneRasterImage {
+            asset_id: String::from("a"),
+            media_type: ImageMimeKind::Png,
+            pixel_size: (4, 4),
+            rgba: solid_red.clone(),
+            bounds_pt: RectPt { x, y, width: 20.0, height: 20.0 },
+            crop: CropInsetsPt::default(),
+            rotation_deg: 0.0,
+            clip: None,
+        }));
+    }
+    let img = render_scene(&scene, RenderTargetSpec { width_px: 40, height_px: 40, dpi: 72 }).expect("non-finite image render");
+    assert!(img.rgba.as_chunks::<4>().0.iter().all(|px| *px == [255, 255, 255, 255]));
+
+    // Direct test of render_raster_image_with_bounds fractional clip pixel-center filtering.
+    let mut dst = super::RasterImage { width_px: 30, height_px: 30, dpi: 72, rgba: vec![255; 30 * 30 * 4] };
+    let prim = SceneRasterImage {
+        asset_id: String::from("b"),
+        media_type: ImageMimeKind::Png,
+        pixel_size: (4, 4),
+        rgba: solid_red,
+        bounds_pt: RectPt::new(0.0, 0.0, 30.0, 30.0),
+        crop: CropInsetsPt::default(),
+        rotation_deg: 0.0,
+        clip: None,
+    };
+    let frac_clip = super::ClipRectPx { min_x: 10.8, min_y: 10.8, max_x: 20.2, max_y: 20.2 };
+    super::image::render_raster_image_with_bounds(&mut dst, &prim, prim.bounds_pt, 1.0, 1.0, frac_clip);
+    let px_at = |x: usize, y: usize| dst.rgba.get((y * 30 + x) * 4..(y * 30 + x) * 4 + 4);
+    // Pixel centers at 10.5 (< 10.8) and 20.5 (>= 20.2) must NOT be blended.
+    assert_eq!(px_at(10, 15), Some(&[255, 255, 255, 255][..]));
+    assert_eq!(px_at(20, 15), Some(&[255, 255, 255, 255][..]));
+    assert_eq!(px_at(15, 10), Some(&[255, 255, 255, 255][..]));
+    assert_eq!(px_at(15, 20), Some(&[255, 255, 255, 255][..]));
+    // Interior pixel (15, 15) at center (15.5, 15.5) must be blended red.
+    assert_eq!(px_at(15, 15), Some(&[220, 30, 30, 255][..]));
+}

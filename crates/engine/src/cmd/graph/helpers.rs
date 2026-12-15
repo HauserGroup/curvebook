@@ -494,6 +494,10 @@ pub(super) fn resize_graph_spec(spec: &mut GraphSpec, new_size: SizePt, mode: Ca
         if let Some(eb) = &mut series.x_error_bars {
             resize_error_bar_spec(eb, mode, scale_1d)?;
         }
+        if let Some((dx, dy)) = &mut series.direct_label_offset_pt {
+            *dx = scale_finite(*dx, sx, "series.direct_label_offset_pt.x")?;
+            *dy = scale_finite(*dy, sy, "series.direct_label_offset_pt.y")?;
+        }
     }
 
     if let Some(mv) = &mut spec.multivariate {
@@ -554,4 +558,30 @@ pub(super) fn resize_graph_spec(spec: &mut GraphSpec, new_size: SizePt, mode: Ca
 
 pub(super) fn okabe_swatch(idx: usize) -> Rgba8 {
     PaletteId::OkabeIto.color_at(idx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{DataSheet, SubcolumnMode, TableArchetype, XyTable};
+
+    #[test]
+    fn resize_graph_spec_scales_direct_label_offset_pt() {
+        let xy = XyTable::new(SubcolumnMode::Single, 2, 3).expect("xy table");
+        let ds = DataSheet::new("d1", "D1", TableArchetype::Xy(xy)).expect("data sheet");
+        let mut spec = GraphSpec::default_for_data_sheet(&ds);
+        spec.canvas_size_pt = SizePt::new(360.0, 260.0);
+        spec.legend.position_pt = Some((180.0, 130.0));
+        spec.series[0].direct_label_offset_pt = Some((12.0, -8.0));
+        spec.series[1].direct_label_offset_pt = None;
+
+        resize_graph_spec(&mut spec, SizePt::new(720.0, 130.0), CanvasResizeMode::KeepTypographyPt).expect("keep typography resize");
+        assert_eq!(spec.series[0].direct_label_offset_pt, Some((24.0, -4.0)));
+        assert_eq!(spec.series[1].direct_label_offset_pt, None);
+        assert_eq!(spec.legend.position_pt, Some((360.0, 65.0)));
+
+        resize_graph_spec(&mut spec, SizePt::new(360.0, 260.0), CanvasResizeMode::ProportionalScale).expect("proportional resize");
+        assert_eq!(spec.series[0].direct_label_offset_pt, Some((12.0, -8.0)));
+        assert_eq!(spec.legend.position_pt, Some((180.0, 130.0)));
+    }
 }

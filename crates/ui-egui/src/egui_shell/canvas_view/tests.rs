@@ -516,7 +516,7 @@ fn inline_text_formatting_strip_and_symbol_popover_have_accesskit_metadata() {
     use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, GraphSheet, SheetId, TableArchetype};
     use curvebook_tools::{InlineTextSession, InlineTextTarget};
 
-    use super::graph_overlays::{SCIENTIFIC_QUICK_SYMBOLS, render_inline_canvas_text_editor};
+    use super::inline_text::{SCIENTIFIC_QUICK_SYMBOLS, render_inline_canvas_text_editor};
     use super::state::CanvasOverlayCtx;
     use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
     use crate::inspect::ZLayer;
@@ -581,14 +581,29 @@ fn inline_text_formatting_strip_and_symbol_popover_have_accesskit_metadata() {
         "canvas.inline_text.subscript",
         "canvas.inline_text.symbols",
     ];
+    let expected_side = tokens.metrics.min_toolbar_target_pt;
+    let mut strip_rects = Vec::new();
+    let mut editor_rect = egui::Rect::NOTHING;
     for wid in required_ids {
         let node = meta.entries.iter().find(|n| n.widget_id == wid);
         assert!(node.is_some(), "missing inspect/AccessKit entry for `{wid}`");
         if let Some(n) = node {
             assert!(!n.label.trim().is_empty(), "empty label for `{wid}`");
             assert_eq!(n.z_layer, ZLayer::FloatingOverlay);
+            let r = n.clipped_rect;
+            assert!(viewport.contains_rect(r), "`{wid}` clipped outside viewport: {r:?}");
+            if wid == "canvas.inline_text.editor" {
+                editor_rect = r;
+            } else {
+                assert!(
+                    (r.width() - expected_side).abs() < 0.5 && (r.height() - expected_side).abs() < 0.5,
+                    "`{wid}` must be a uniform {expected_side}x{expected_side} pt target, got {r:?}"
+                );
+                strip_rects.push((wid, r));
+            }
         }
     }
+    let mut symbol_rects = Vec::new();
     for &(_glyph, slug, expected_label) in SCIENTIFIC_QUICK_SYMBOLS {
         let wid = format!("canvas.inline_text.symbol.{slug}");
         let node = meta.entries.iter().find(|n| n.widget_id == wid);
@@ -596,6 +611,31 @@ fn inline_text_formatting_strip_and_symbol_popover_have_accesskit_metadata() {
         if let Some(n) = node {
             assert_eq!(n.label, expected_label);
             assert_eq!(n.z_layer, ZLayer::FloatingOverlay);
+            let r = n.clipped_rect;
+            assert!(viewport.contains_rect(r), "`{wid}` clipped outside viewport: {r:?}");
+            assert!(
+                (r.width() - expected_side).abs() < 0.5 && (r.height() - expected_side).abs() < 0.5,
+                "`{wid}` must be a uniform {expected_side}x{expected_side} pt cell, got {r:?}"
+            );
+            symbol_rects.push((wid, r));
+        }
+    }
+    // Single aligned horizontal row for the formatting strip, zero overlap between any floating buttons or editor.
+    let strip_top = strip_rects[0].1.top();
+    for (i, (id_a, ra)) in strip_rects.iter().enumerate() {
+        assert!((ra.top() - strip_top).abs() < 0.5, "strip button `{id_a}` misaligned vertically: {ra:?}");
+        assert!(!ra.intersects(editor_rect), "strip button `{id_a}` overlaps inline editor");
+        for (id_b, rb) in strip_rects.iter().skip(i + 1) {
+            assert!(!ra.intersects(*rb), "strip buttons `{id_a}` and `{id_b}` overlap: {ra:?} vs {rb:?}");
+        }
+        for (sym_id, rs) in &symbol_rects {
+            assert!(!ra.intersects(*rs), "strip button `{id_a}` overlaps symbol `{sym_id}`: {ra:?} vs {rs:?}");
+        }
+    }
+    for (i, (id_a, ra)) in symbol_rects.iter().enumerate() {
+        assert!(!ra.intersects(editor_rect), "symbol `{id_a}` overlaps inline editor");
+        for (id_b, rb) in symbol_rects.iter().skip(i + 1) {
+            assert!(!ra.intersects(*rb), "symbols `{id_a}` and `{id_b}` overlap: {ra:?} vs {rb:?}");
         }
     }
 }

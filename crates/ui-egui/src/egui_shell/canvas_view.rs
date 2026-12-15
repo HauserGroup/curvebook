@@ -5,6 +5,7 @@ mod async_raster;
 mod context_menus;
 mod embedded_objects;
 mod graph_overlays;
+mod inline_text;
 mod layout_hud;
 mod spatial_hover;
 mod state;
