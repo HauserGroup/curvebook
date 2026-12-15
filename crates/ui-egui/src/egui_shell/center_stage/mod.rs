@@ -23,7 +23,7 @@ use crate::egui_shell::results_view::{
     ResultsViewEguiState, render_horizontal_line_comparison_popup, render_results_view_for_sheet_with_options, trigger_horizontal_line_comparison,
 };
 use crate::egui_shell::sheet_find_bar::{
-    DataFindRequest, DataSheetFindMatch, FIND_INCREMENTAL_CELL_BUDGET, ResultFindRequest, find_data_sheet_matches_and_highlight,
+    DataFindRequest, DataSheetFindMatch, FIND_INCREMENTAL_CELL_BUDGET, ResultFindRequest, SheetFindBarContext, find_data_sheet_matches_and_highlight,
     find_result_sheet_matches_and_highlight, render_sheet_find_bar, set_active_find_locale,
 };
 use crate::egui_shell::welcome_hub::render_welcome_hub;
@@ -492,8 +492,14 @@ pub fn render_center_stage(
 
     if stage_enabled && let Some((is_data, is_result, match_count)) = sheet_find_sync {
         let anchor_rect = report.primary_rect_pt.unwrap_or(work_rect);
-        let still_open =
-            render_sheet_find_bar(ui.ctx(), anchor_rect, is_data, is_result, match_count, &mut views.sheet_find, ctx_in.tokens, meta, intents);
+        let still_open = render_sheet_find_bar(
+            ui.ctx(),
+            SheetFindBarContext { anchor_rect, is_data_sheet: is_data, is_result_sheet: is_result, match_count },
+            &mut views.sheet_find,
+            ctx_in.tokens,
+            meta,
+            intents,
+        );
         if !still_open {
             views.column_grid.active_find_matches = None;
             views.results_view.active_find_matches = None;

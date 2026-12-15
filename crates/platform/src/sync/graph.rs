@@ -114,6 +114,12 @@ fn remove_hold_locked(holds: &mut Vec<ThreadHold>, lock_id: LockId, is_long_job:
     }
 }
 
+struct LockNeighborReq<'a> {
+    lid: LockId,
+    lock_name: &'a str,
+    req_mode: LockMode,
+}
+
 #[derive(Debug, Clone)]
 struct HolderInfo {
     thread_id: ThreadId,
@@ -219,7 +225,9 @@ impl LockGraph {
         while let Some(node) = bfs.queue.pop_front() {
             match node {
                 BfsNode::Lock(lid, lname, req_mode, parent_idx) => {
-                    if let Some(cycle) = self.expand_lock_neighbors(holders_by_lock, lid, &lname, req_mode, parent_idx, tid, &mut bfs) {
+                    if let Some(cycle) =
+                        self.expand_lock_neighbors(holders_by_lock, LockNeighborReq { lid, lock_name: &lname, req_mode }, parent_idx, tid, &mut bfs)
+                    {
                         return Some(cycle);
                     }
                 }
@@ -239,17 +247,15 @@ impl LockGraph {
         None
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn expand_lock_neighbors(
         &self,
         holders_by_lock: &HashMap<LockId, Vec<HolderInfo>>,
-        lid: LockId,
-        lock_name: &str,
-        req_mode: LockMode,
+        req: LockNeighborReq<'_>,
         parent_idx: usize,
         requester_tid: ThreadId,
         bfs: &mut BfsState,
     ) -> Option<Vec<String>> {
+        let LockNeighborReq { lid, lock_name, req_mode } = req;
         if let Some(holders) = holders_by_lock.get(&lid) {
             for holder in holders {
                 if req_mode == LockMode::Shared && holder.mode == LockMode::Shared {

@@ -269,22 +269,27 @@ fn handle_find_bar_keys(ctx: &egui::Context, query_focused: bool, match_count: u
     }
 }
 
-/// Render the non-blocking floating in-sheet Find bar anchored top-right inside `anchor_rect`.
+/// Sheet-level context passed to [`render_sheet_find_bar`].
+pub struct SheetFindBarContext {
+    pub anchor_rect: Rect,
+    pub is_data_sheet: bool,
+    pub is_result_sheet: bool,
+    pub match_count: usize,
+}
+
+/// Render the non-blocking floating in-sheet Find bar anchored top-right inside `sheet.anchor_rect`.
 ///
 /// Returns `true` while the Find bar remains open (`state.open`), and `false` once dismissed via
 /// `Esc`, `×`, or the `Replace…` handoff (`UiIntent::OpenFindReplace`).
-#[allow(clippy::too_many_arguments)]
 pub fn render_sheet_find_bar(
     ctx: &egui::Context,
-    anchor_rect: Rect,
-    is_data_sheet: bool,
-    is_result_sheet: bool,
-    match_count: usize,
+    sheet: SheetFindBarContext,
     state: &mut SheetFindBarState,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> bool {
+    let SheetFindBarContext { anchor_rect, is_data_sheet, is_result_sheet, match_count } = sheet;
     if !state.open || !anchor_rect.is_positive() {
         clear_active_find_locale();
         return false;

@@ -389,11 +389,15 @@ fn execute_mv_pivot_with_subject_policy(
             execute_xy_pivot(mv, x_col, response_col, group_col, replicate_col, options, coord_filter)
         }
         MvPivotPlan::Column { group_col, response_col, subject_col, row_title_col } => {
-            execute_column_pivot(mv, group_col, response_col, subject_col, row_title_col, options, legacy_subjects, coord_filter)
+            execute_column_pivot(mv, ColumnPivotCols { group_col, response_col, subject_col, row_title_col }, options, legacy_subjects, coord_filter)
         }
-        MvPivotPlan::Grouped { row_factor_col, col_factor_col, response_col, subcol_align } => {
-            execute_grouped_pivot(mv, row_factor_col, col_factor_col, response_col, subcol_align, options, legacy_subjects, coord_filter)
-        }
+        MvPivotPlan::Grouped { row_factor_col, col_factor_col, response_col, subcol_align } => execute_grouped_pivot(
+            mv,
+            GroupedPivotCols { row_factor_col, col_factor_col, response_col, subcol_align },
+            options,
+            legacy_subjects,
+            coord_filter,
+        ),
         MvPivotPlan::Contingency { row_factor_col, col_factor_col, count_col } => {
             execute_contingency_pivot(mv, row_factor_col, col_factor_col, count_col, options, coord_filter)
         }
@@ -1379,17 +1383,21 @@ fn prepare_column_pivot(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn execute_column_pivot(
-    mv: &MultipleVariablesTable,
+struct ColumnPivotCols {
     group_col: usize,
     response_col: usize,
     subject_col: Option<usize>,
     row_title_col: Option<usize>,
+}
+
+fn execute_column_pivot(
+    mv: &MultipleVariablesTable,
+    cols: ColumnPivotCols,
     options: &MvPivotOptions,
     legacy_subjects: bool,
     coord_filter: CoordFilter<'_>,
 ) -> Result<MvPivotOutput, TransformError> {
+    let ColumnPivotCols { group_col, response_col, subject_col, row_title_col } = cols;
     let mut prep = prepare_column_pivot(mv, group_col, response_col, subject_col, row_title_col, options, legacy_subjects)?;
     if !legacy_subjects {
         warn_calculated_if_any(mv, response_col, &mut prep.warnings);
@@ -1736,17 +1744,21 @@ fn prepare_grouped_replicate_pivot(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn execute_grouped_pivot(
-    mv: &MultipleVariablesTable,
+struct GroupedPivotCols {
     row_factor_col: usize,
     col_factor_col: usize,
     response_col: usize,
     subcol_align: Option<GroupedSubcolAlign>,
+}
+
+fn execute_grouped_pivot(
+    mv: &MultipleVariablesTable,
+    cols: GroupedPivotCols,
     options: &MvPivotOptions,
     legacy_subjects: bool,
     coord_filter: CoordFilter<'_>,
 ) -> Result<MvPivotOutput, TransformError> {
+    let GroupedPivotCols { row_factor_col, col_factor_col, response_col, subcol_align } = cols;
     let mut prep = prepare_grouped_pivot(mv, row_factor_col, col_factor_col, response_col, subcol_align, options, legacy_subjects)?;
     if !legacy_subjects {
         warn_calculated_if_any(mv, response_col, &mut prep.warnings);

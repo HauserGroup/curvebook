@@ -40,8 +40,9 @@ use curvebook_ui_egui::egui_shell::results_view::{
     resolve_linked_graphs, resolve_linked_source_sheets,
 };
 use curvebook_ui_egui::egui_shell::sheet_find_bar::{
-    DataSheetFindMatch, ResultFindMatchKind, ResultSheetFindMatch, SheetFindBarState, X_OR_TIME_COL_SENTINEL, find_matches_in_data_sheet_cached,
-    find_matches_in_data_sheet_with_locale, find_matches_in_result_sheet, find_matches_in_result_sheet_cached, render_sheet_find_bar,
+    DataSheetFindMatch, ResultFindMatchKind, ResultSheetFindMatch, SheetFindBarContext, SheetFindBarState, X_OR_TIME_COL_SENTINEL,
+    find_matches_in_data_sheet_cached, find_matches_in_data_sheet_with_locale, find_matches_in_result_sheet, find_matches_in_result_sheet_cached,
+    render_sheet_find_bar,
 };
 use curvebook_ui_egui::egui_shell::{EguiShellViewState, FrameInspectMeta, LayoutMetrics, PendingUiIntents, ShellLayoutInput, Tokens, UiIntent};
 use curvebook_ui_egui::i18n::LocalePreset;
@@ -1544,17 +1545,13 @@ fn aud_08_09_13_canvas_rulers_equation_tex_find_bar_and_split_results() -> BoxRe
     fs_bar.open_for_sheet(Some(SheetId::new("ds-sw")));
     let run_find_bar = |bar: &mut SheetFindBarState| -> Result<bool, Box<dyn std::error::Error>> {
         let out = run_egui_pass_with_ctx(&egui::Context::default(), egui::vec2(900.0, 500.0), Default::default(), true, |c, _| {
-            render_sheet_find_bar(
-                c,
-                Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 400.0)),
-                true,
-                false,
-                2,
-                bar,
-                &tok,
-                &mut FrameInspectMeta::default(),
-                &mut PendingUiIntents::new(),
-            )
+            let sheet = SheetFindBarContext {
+                anchor_rect: Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 400.0)),
+                is_data_sheet: true,
+                is_result_sheet: false,
+                match_count: 2,
+            };
+            render_sheet_find_bar(c, sheet, bar, &tok, &mut FrameInspectMeta::default(), &mut PendingUiIntents::new())
         })?;
         Ok(out)
     };

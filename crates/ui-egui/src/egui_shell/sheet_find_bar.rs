@@ -1009,7 +1009,7 @@ pub fn find_matches_in_result_sheet_cached(
 
 #[path = "sheet_find_bar_ui.rs"]
 mod ui;
-pub use ui::render_sheet_find_bar;
+pub use ui::{SheetFindBarContext, render_sheet_find_bar};
 
 #[cfg(test)]
 #[path = "sheet_find_bar_tests.rs"]

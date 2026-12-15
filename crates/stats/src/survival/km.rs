@@ -662,18 +662,16 @@ pub(super) fn prepare_sorted_cohort(obs: &[SurvivalObservation]) -> Result<Vec<(
     Ok(recs)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn accumulate_weighted_step(
-    u: &mut [f64],
-    obs: &mut [f64],
-    exp: &mut [f64],
-    cov: &mut [f64],
-    at_risk: &[usize],
-    d_g: &[usize],
+struct WeightedStepInput<'a> {
+    at_risk: &'a [usize],
+    d_g: &'a [usize],
     d_total: usize,
     n_total: usize,
-    w: f64,
-) {
+    weight: f64,
+}
+
+fn accumulate_weighted_step(u: &mut [f64], obs: &mut [f64], exp: &mut [f64], cov: &mut [f64], step: WeightedStepInput<'_>) {
+    let WeightedStepInput { at_risk, d_g, d_total, n_total, weight: w } = step;
     let k = at_risk.len();
     let nf = n_total as f64;
     let df = d_total as f64;
@@ -763,10 +761,22 @@ pub(super) fn sweep_sorted_cohorts(
         if d_total > 0 && n_total > 0 {
             let nf = n_total as f64;
             if want_log_rank {
-                accumulate_weighted_step(&mut lr_u, &mut lr_obs, &mut lr_exp, &mut lr_cov, &at_risk, &d_g, d_total, n_total, 1.0);
+                accumulate_weighted_step(
+                    &mut lr_u,
+                    &mut lr_obs,
+                    &mut lr_exp,
+                    &mut lr_cov,
+                    WeightedStepInput { at_risk: &at_risk, d_g: &d_g, d_total, n_total, weight: 1.0 },
+                );
             }
             if want_gehan {
-                accumulate_weighted_step(&mut gbw_u, &mut gbw_obs, &mut gbw_exp, &mut gbw_cov, &at_risk, &d_g, d_total, n_total, nf);
+                accumulate_weighted_step(
+                    &mut gbw_u,
+                    &mut gbw_obs,
+                    &mut gbw_exp,
+                    &mut gbw_cov,
+                    WeightedStepInput { at_risk: &at_risk, d_g: &d_g, d_total, n_total, weight: nf },
+                );
             }
             if compute_mh {
                 let na = at_risk[0] as f64;
