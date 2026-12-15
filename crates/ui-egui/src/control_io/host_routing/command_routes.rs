@@ -166,7 +166,9 @@ fn resolve_host_or_ui_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str, 
             }),
         ),
         "app.preferences" => HostCommandRoute::dialog(HostDialogOpener::Preferences, None, None),
-        cmd if cmd.starts_with("ui.") || matches!(cmd, "app.about" | "app.cite" | "app.feedback" | "app.manual") => {
+        cmd if cmd.starts_with("ui.")
+            || matches!(cmd, "app.about" | "app.cite" | "app.feedback" | "app.manual" | "help.copy_troubleshooting_info") =>
+        {
             HostCommandRoute::ui(cmd, json!({}))
         }
         _ => return Ok(None),

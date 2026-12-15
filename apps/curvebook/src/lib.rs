@@ -6,9 +6,11 @@
 
 pub mod desktop_host;
 pub mod gui_window;
+pub mod hang_watch;
 pub mod live_control;
 pub mod mac_menu;
 pub mod os_open_file;
+pub mod single_instance;
 pub mod startup_log;
 
 /// Parse a boolean environment variable (`1`, `true`, `yes`, `on`, case-insensitive).

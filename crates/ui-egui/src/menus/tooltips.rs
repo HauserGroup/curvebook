@@ -207,6 +207,7 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "app.cite" => ("menu.help", "Help/Cite CurveBook"),
         "app.manual" => ("menu.help", "Help/User Manual"),
         "app.feedback" => ("menu.help", "Help/Send Feedback"),
+        "help.copy_troubleshooting_info" => ("menu.help", "Help/Copy Troubleshooting Info"),
         "ui.navigator.toggle" => ("menu.view", "View/Project Navigator"),
         "ui.inspector.toggle" => ("menu.view", "View/Inspector"),
         "ui.inspector.open" => ("menu.change", "Change/Format Graph"),

@@ -371,6 +371,23 @@ impl CurveBookNativeApp {
         command_id: &str,
         params: &serde_json::Value,
     ) -> bool {
+        crate::hang_watch::global_hang_beacon().record_command_id(command_id);
+        if command_id == "help.copy_troubleshooting_info" {
+            let info = crate::hang_watch::global_hang_beacon().format_troubleshooting_info();
+            let key = Some(NoticeKey::Operation(String::from("help.troubleshooting_info")));
+            match self.runtime.copy_plain_text(window_id, &info) {
+                Ok(outcome) => {
+                    if let Some(ctx_ref) = ctx {
+                        self.maybe_sync_plain_text_fallback(ctx_ref, &outcome);
+                    }
+                    self.set_window_notice(window_id, NoticeSeverity::Info, "Troubleshooting info copied to clipboard.", None, key);
+                }
+                Err(err) => {
+                    self.set_window_notice(window_id, NoticeSeverity::Error, format!("OS clipboard error: {err}"), None, key);
+                }
+            }
+            return true;
+        }
         if command_id == "edit.copy"
             && let Some(ctx_ref) = ctx
             && (ctx_ref.text_edit_focused() || curvebook_ui_egui::egui_shell::has_label_text_selection(ctx_ref))

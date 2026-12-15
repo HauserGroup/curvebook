@@ -78,6 +78,7 @@ pub(super) fn lookup_ui_command_handler(command_id: &str) -> Option<UiCommandHan
         "ui.export.archive.open" => Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_archive_export_open(app, p))),
         "ui.print.open" | "file.print" => Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_print_open(app, p))),
         "app.feedback" => Some(dispatch_ui_app_feedback),
+        "help.copy_troubleshooting_info" => Some(dispatch_ui_copy_troubleshooting_info),
         "app.preferences" => Some(|app, _p| {
             let shortcuts = app.shortcuts.clone();
             app.egui_views.app_modals.open_preferences(&shortcuts, None);
@@ -171,6 +172,19 @@ fn dispatch_ui_app_feedback(app: &mut UiApp, _params: &Value) -> Result<Value, C
         "dialog": "HelpAndFeedback",
         "open": true,
         "url": crate::GITHUB_FEEDBACK_URL,
+    }))
+}
+
+fn dispatch_ui_copy_troubleshooting_info(_app: &mut UiApp, _params: &Value) -> Result<Value, ControlCallError> {
+    let summary = format!(
+        "CurveBook Troubleshooting Info (privacy-clean)\nversion: {}\nos: {}\narch: {}\n",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    );
+    Ok(json!({
+        "copied": true,
+        "summary": summary,
     }))
 }
 

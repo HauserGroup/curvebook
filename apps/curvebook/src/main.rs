@@ -287,6 +287,18 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
     let validated_font = cfg.ttf_font.as_deref().map(load_validated_ttf_font).transpose()?;
 
     let launch_window = should_launch_window(cfg);
+    let single_instance_enabled = !cfg!(test)
+        && curvebook::single_instance::should_enable_single_instance(
+            cfg.new_instance,
+            cfg.control_port.is_some(),
+            no_prefs,
+            launch_window,
+            std::env::consts::OS,
+        );
+    if single_instance_enabled && !cfg.files.is_empty() && curvebook::single_instance::try_handoff_to_primary(&app_paths.data_dir, &cfg.files) {
+        curvebook::startup_log::log_line("single_instance", "handed off startup files to existing primary instance");
+        return Ok(());
+    }
     let enable_recovery = !no_prefs && (app_paths.portable || !cfg.headless_once);
     let initial_viewport = if launch_window { ViewportMetrics::new(1280.0, 800.0, 2.0) } else { ViewportMetrics::new(400.0, 260.0, 2.0) };
     let recovery_root =
@@ -399,8 +411,23 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
             }
             _ => (None, None),
         };
+        let single_instance_guard = if single_instance_enabled {
+            match curvebook::single_instance::PrimaryInstanceGuard::start(&app_paths.data_dir) {
+                Ok(guard) => {
+                    curvebook::startup_log::log_line("single_instance", &format!("listening on 127.0.0.1:{}", guard.port()));
+                    Some(guard)
+                }
+                Err(err) => {
+                    curvebook::startup_log::log_line("single_instance", &format!("disabled due to startup error: {err}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let runtime = runtime_guard.take()?;
         let res = run_native_desktop_with_control(runtime, extra_ttf_bytes, cleanup, live_control).map_err(StartupError::from);
+        drop(single_instance_guard);
         drop(live_guards);
         return res;
     }

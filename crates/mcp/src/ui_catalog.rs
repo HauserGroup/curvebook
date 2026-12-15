@@ -103,77 +103,6 @@ pub struct UiCommandSpec {
     pub headless: HeadlessReach,
 }
 
-/// Returns `true` when `command_id` opens a dialog, wizard, or file picker to collect more input
-/// before running (`docs/interface-design.md` I6.3).
-///
-/// Commands matching this predicate carry a trailing Unicode ellipsis (`…`, U+2026) on menu items
-/// and buttons. Commands that act immediately or merely show/hide a view or panel return `false`.
-#[must_use]
-pub fn command_needs_more_input(command_id: &str) -> bool {
-    matches!(
-        command_id,
-        "project.open"
-            | "file.open"
-            | "file.open_unpacked_dir"
-            | "project.merge"
-            | "project.saveAs"
-            | "file.save_as"
-            | "project.saveTemplate"
-            | "project.instantiateTemplate"
-            | "ui.import.data.open"
-            | "table.importPzfx"
-            | "table.importPrism"
-            | "table.importCsv"
-            | "table.importXlsx"
-            | "ui.import.reshape.open"
-            | "sheet.createData"
-            | "table.paste"
-            | "ui.export.figure.open"
-            | "ui.export.pptx.open"
-            | "ui.export.docx.open"
-            | "ui.export.tableCsv.open"
-            | "ui.export.allTablesCsv.open"
-            | "ui.export.resultsCsv.open"
-            | "analysis.exportJson"
-            | "ui.export.pzfx.open"
-            | "ui.export.archive.open"
-            | "result.generateReport"
-            | "ui.print.open"
-            | "ui.sheet.find"
-            | "ui.grid.excludeWithReason"
-            | "app.preferences"
-            | "ui.graph.create.open"
-            | "ui.graph.insertModelEquation"
-            | "graph.insertImage"
-            | "layout.insertImage"
-            | "ui.table.simulateDistributions"
-            | "ui.table.convertArchetype.open"
-            | "ui.table.randomizeGroups"
-            | "ui.table.randomSampleRows"
-            | "ui.clonePipeline.open"
-            | "ui.applyPipeline.open"
-            | "ui.analyze.open"
-            | "analysis.add"
-            | "ui.editParams.open"
-            | "analysis.retargetData"
-            | "ui.powerWizard.open"
-            | "ui.changeGraphType.open"
-            | "ui.formatPoints.open"
-            | "ui.sheet.reorder.open"
-            | "ui.sheet.rename.open"
-            | "ui.table.decimalFormat.open"
-            | "ui.table.recodeLevels.open"
-            | "ui.table.insertColumnOrRows.open"
-            | "ui.graph.linkConstant.open"
-            | "ui.graph.pairwise.open"
-            | "ui.applyStyleFrom.open"
-            | "ui.graph.updateFigureStyle"
-            | "ui.layout.equalizeScaling.open"
-            | "ui.embeddedTable.format.open"
-            | "ui.image.format.open"
-    )
-}
-
 /// Front-end UI commands handled by the desktop shell (`curvebook-ui-egui`).
 pub const UI_COMMANDS: &[UiCommandSpec] = &[
     UiCommandSpec {
@@ -773,6 +702,16 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         params_doc: "{}",
         summary: "Open CurveBook's GitHub issue template chooser in your default web browser.",
         beginner: "Opens GitHub in your browser so you can submit a bug report, feature request, or numerical result issue.",
+        rank: ActionRank::Overflow,
+        headless: HeadlessReach::NeedsOsService,
+    },
+    UiCommandSpec {
+        id: "help.copy_troubleshooting_info",
+        label: "Copy Troubleshooting Info",
+        shortcut: "",
+        params_doc: "{}",
+        summary: "Copy privacy-clean platform, GPU, recent command, frame timing, and hang diagnostics to the clipboard.",
+        beginner: "Copies diagnostic information (without document contents or file paths) to your clipboard for bug reports.",
         rank: ActionRank::Overflow,
         headless: HeadlessReach::NeedsOsService,
     },
