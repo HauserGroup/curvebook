@@ -131,9 +131,12 @@ fn resolve_contingency_primary(
                         p
                     }
                 };
-                out.p_value_method = Some(curvebook_doc::RuntimePValueMethod::MonteCarloPermutation { evaluations: 10_000, seed: None });
-                push_scalar(out, "Fisher's exact Monte Carlo draws", None, 10_000.0);
-                let note = "R x C Fisher's exact test uses a deterministic Monte Carlo permutation test (10,000 draws; max N = 50,000).";
+                out.p_value_method = Some(curvebook_doc::RuntimePValueMethod::MonteCarloPermutation {
+                    evaluations: super::contingency::FISHER_RXC_MONTE_CARLO_DRAWS as u64,
+                    seed: Some(super::contingency::FISHER_RXC_MONTE_CARLO_SEED),
+                });
+                push_scalar(out, "Fisher's exact Monte Carlo draws", None, super::contingency::FISHER_RXC_MONTE_CARLO_DRAWS as f64);
+                let note = "R x C Fisher's exact test uses a deterministic Monte Carlo permutation test (10,000 draws, seed = 866747720389103617; max N = 50,000).";
                 Ok(ContingencyPrimaryOutcome { name: "Fisher's exact test (Monte Carlo)", stat: None, df: None, p_value: mc_p, footnote: Some(note) })
             }
         }

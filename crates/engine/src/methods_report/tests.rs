@@ -558,7 +558,10 @@ fn runtime_p_value_method_populated_for_variable_tests_and_none_for_fixed_tests(
     );
     assert_eq!(
         d.result_sheet(&SheetId::new("res-f23")).and_then(ResultSheet::runtime_p_value_method),
-        Some(&RuntimePValueMethod::MonteCarloPermutation { evaluations: 10_000, seed: None })
+        Some(&RuntimePValueMethod::MonteCarloPermutation {
+            evaluations: curvebook_stats::categorical::FISHER_RXC_MONTE_CARLO_DRAWS as u64,
+            seed: Some(curvebook_stats::categorical::FISHER_RXC_MONTE_CARLO_SEED),
+        })
     );
     assert_eq!(
         d.result_sheet(&SheetId::new("res-sp")).and_then(ResultSheet::runtime_p_value_method),

@@ -411,3 +411,58 @@ fn non_finite_linear_regression_and_result_pvalue_rejected() {
         assert_eq!(s.first_non_finite_float().as_deref(), Some("analysis.bayes_factor.prior_scale_r"));
     }
 }
+
+#[test]
+fn default_specs_always_emit_explicit_method_multiplicity_and_error_bar_metric_keys() {
+    let tg_json = serde_json::to_value(curvebook_doc::TwoGroupSpec::default()).unwrap();
+    let tg_obj = tg_json.as_object().expect("TwoGroupSpec JSON object");
+    assert!(tg_obj.contains_key("method"), "TwoGroupSpec::default() must always serialize `method`");
+    assert!(tg_obj.contains_key("two_tailed"), "TwoGroupSpec::default() must always serialize `two_tailed`");
+    assert!(tg_obj.contains_key("compute_effect_sizes"), "TwoGroupSpec::default() must always serialize `compute_effect_sizes`");
+
+    let anova_json = serde_json::to_value(curvebook_doc::OneWayAnovaSpec::default()).unwrap();
+    let anova_obj = anova_json.as_object().expect("OneWayAnovaSpec JSON object");
+    assert!(anova_obj.contains_key("method"), "OneWayAnovaSpec::default() must always serialize `method`");
+    assert!(anova_obj.contains_key("multiplicity"), "OneWayAnovaSpec::default() must always serialize `multiplicity`");
+    let mult_obj = anova_obj["multiplicity"].as_object().expect("OneWayAnovaSpec.multiplicity JSON object");
+    assert!(mult_obj.contains_key("method"), "MultiplicitySpec::default() must always serialize `method`");
+    assert!(mult_obj.contains_key("threshold"), "MultiplicitySpec::default() must always serialize `threshold`");
+    assert!(mult_obj.contains_key("report_confidence_intervals"), "MultiplicitySpec::default() must always serialize `report_confidence_intervals`");
+
+    let eb_json = serde_json::to_value(curvebook_doc::ErrorBarSpec::default()).unwrap();
+    let eb_obj = eb_json.as_object().expect("ErrorBarSpec JSON object");
+    assert!(eb_obj.contains_key("metric"), "ErrorBarSpec::default() must always serialize `metric`");
+    assert!(eb_obj.contains_key("direction"), "ErrorBarSpec::default() must always serialize `direction`");
+
+    let eq_json = serde_json::to_value(curvebook_doc::EquivalenceSpec::default()).unwrap();
+    let eq_obj = eq_json.as_object().expect("EquivalenceSpec JSON object");
+    assert!(eq_obj.contains_key("lower") && eq_obj.contains_key("upper") && eq_obj.contains_key("unit"));
+
+    let roc_json = serde_json::to_value(curvebook_doc::RocSpec::default()).unwrap();
+    assert!(roc_json.as_object().expect("RocSpec JSON object").contains_key("ci_method"));
+
+    let spec = AnalysisSpec::new("res-guard", "data-1", AnalysisKind::OneWayAnova(curvebook_doc::OneWayAnovaSpec::default())).unwrap();
+    let spec_json = serde_json::to_value(&spec).unwrap();
+    let spec_obj = spec_json.as_object().expect("AnalysisSpec JSON object");
+    for key in ["id", "source_sheet_id", "confidence_level", "p_value_format", "show_significance_stars", "kind"] {
+        assert!(spec_obj.contains_key(key), "AnalysisSpec must always serialize `{key}`");
+    }
+}
+
+#[test]
+fn explicit_legacy_default_specs_deserialize_without_consulting_rust_defaults() {
+    let tg: curvebook_doc::TwoGroupSpec = serde_json::from_str(r#"{"method":"UnpairedT","two_tailed":true,"compute_effect_sizes":true}"#).unwrap();
+    assert_eq!(tg.method, curvebook_doc::TwoGroupMethod::UnpairedT);
+
+    let anova: curvebook_doc::OneWayAnovaSpec = serde_json::from_str(
+        r#"{"method":"OrdinaryAnova","compute_effect_sizes":false,"multiplicity":{"method":"None","threshold":0.05,"report_confidence_intervals":true}}"#,
+    )
+    .unwrap();
+    assert_eq!(anova.method, curvebook_doc::OneWayMethod::OrdinaryAnova);
+    assert_eq!(anova.multiplicity.method, curvebook_doc::MultiplicityMethod::None);
+
+    let eb: curvebook_doc::ErrorBarSpec =
+        serde_json::from_str(r#"{"metric":"Sd","direction":"Both","dash_style":"Solid","stroke_width_pt":1.0,"cap_width_pt":4.0,"color":null}"#)
+            .unwrap();
+    assert_eq!(eb.metric, curvebook_doc::ErrorBarMetric::Sd);
+}

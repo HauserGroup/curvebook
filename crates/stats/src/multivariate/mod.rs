@@ -58,7 +58,7 @@ pub use kmeans_consensus::{
 };
 pub use mice::{mice_predictive_mean_matching, mice_predictive_mean_matching_cancellable, rubin_pool_estimates};
 pub use pca::{PcaExtraMatrices, compute_pca_extra_matrices, pca_analysis, pca_analysis_cancellable, select_pca_retained_components};
-pub use sheet::{run_multivariate_analysis, run_multivariate_analysis_cancellable};
+pub use sheet::{KMEANS_DEFAULT_SEED, run_multivariate_analysis, run_multivariate_analysis_cancellable};
 pub use types::{
     CorrelationMatrixResult, CorrelationPairResult, DendrogramMerge, KMeansResult, LinkageMethod, MultipleImputationConfig, MultipleImputationResult,
     PcaResult, RubinPooledEstimate,

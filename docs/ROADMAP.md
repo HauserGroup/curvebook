@@ -131,14 +131,14 @@ Owner: agent · Status: in progress — claimed: agent, 2026-12-15, branch featu
 - [ ] **Re-audit** after Wave 3 lands.
 
 ### R33.9 Guard saved results before defaults change
-Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking) · Blocks: `R33.10`–`R33.14`
+Owner: claimed: agent, 2026-12-15, branch feature/R33.9-reopen-rerun-guard · Status: done · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking) · Blocks: `R33.10`–`R33.14`
 
 `SP4.3`, `SP8.1`. Saved files already store `TwoGroupSpec.method`, `OneWayAnovaSpec.method` and `.multiplicity`, and `ErrorBarSpec.metric` without `serde(default)`, so changing a Rust default cannot alter a saved project.
 
-- [ ] **Reopen/rerun fixtures:** projects from each schema version reopen with identical stored methods, error bars, and results, and rerun identically on the same platform. Add these fixtures to the existing doc and format suites.
-- [ ] **Headless defaults:** CLI, MCP, and batch calls that omit `method`, `multiplicity`, or error-bar parameters follow the new defaults (one source of truth with the GUI; decision 16), with release notes, regenerated [`commands.md`](commands.md), and explicit echoing of the resolved settings in output; pin this behaviour with tests.
-- [ ] **Skipped-when-default fields:** confirm no field written with `skip_serializing_if` changes its default in Wave 2.
-- [ ] **Resampling seeds:** confirm every bootstrap, permutation, and Monte Carlo path records the seed that ran (bootstrap and two-group permutation already do).
+- [x] **Reopen/rerun fixtures:** projects from each schema version reopen with identical stored methods, error bars, and results, and rerun identically on the same platform. Add these fixtures to the existing doc and format suites.
+- [x] **Headless defaults:** CLI, MCP, and batch calls that omit `method`, `multiplicity`, or error-bar parameters follow the new defaults (one source of truth with the GUI; decision 16), with release notes, regenerated [`commands.md`](commands.md), and explicit echoing of the resolved settings in output; pin this behaviour with tests.
+- [x] **Skipped-when-default fields:** confirm no field written with `skip_serializing_if` changes its default in Wave 2.
+- [x] **Resampling seeds:** confirm every bootstrap, permutation, and Monte Carlo path records the seed that ran (bootstrap and two-group permutation already do).
 
 ### R33.10 Welch-first unpaired comparisons
 Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)

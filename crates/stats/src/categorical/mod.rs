@@ -59,8 +59,8 @@ mod types;
 pub use binomial::{agresti_coull_ci, clopper_pearson_ci, exact_binomial_test, wilson_score_ci};
 pub use cmh::{CmhResult, CmhStratum, CmhStratumSummary, cochran_mantel_haenszel, run_cmh_analysis};
 pub use contingency::{
-    analyze_contingency, barnard_exact_2x2, barnard_exact_2x2_with_ordering, cochran_armitage_trend, fisher_exact_2x2, fisher_exact_rxc,
-    fisher_exact_rxc_cancellable, mcnemar_detailed, mcnemar_test,
+    FISHER_RXC_MONTE_CARLO_DRAWS, FISHER_RXC_MONTE_CARLO_SEED, analyze_contingency, barnard_exact_2x2, barnard_exact_2x2_with_ordering,
+    cochran_armitage_trend, fisher_exact_2x2, fisher_exact_rxc, fisher_exact_rxc_cancellable, mcnemar_detailed, mcnemar_test,
 };
 pub use curvebook_doc::KappaWeighting;
 pub use kappa::{cohens_kappa, fleiss_kappa};
