@@ -829,62 +829,60 @@ fn windows_backend_resolution_defaults_to_dx12_and_ignores_empty_env_override() 
 
 #[test]
 fn windows_adapter_selector_probes_lazily_in_ranked_order_and_supports_warp_mode() {
+    use super::windows_display_gpu::DisplayGpuRank;
     use eframe::egui_wgpu::wgpu::{Backend, DeviceType, PowerPreference};
-
+    let mk = |backend, device_type, surface_supported, name| AdapterCandidate {
+        backend,
+        device_type,
+        vendor: 0,
+        device: 0,
+        display_rank: DisplayGpuRank::None,
+        surface_supported,
+        name,
+    };
     let mut hybrid = [
-        AdapterCandidate { backend: Backend::Vulkan, device_type: DeviceType::IntegratedGpu, surface_supported: false, name: "Intel Iris Xe (Vk)" },
-        AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::DiscreteGpu, surface_supported: false, name: "NVIDIA RTX" },
-        AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::IntegratedGpu, surface_supported: false, name: "Intel Iris Xe (DX12)" },
-        AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::Cpu, surface_supported: false, name: "Microsoft Basic Render Driver" },
+        mk(Backend::Vulkan, DeviceType::IntegratedGpu, false, "Intel Iris Xe (Vk)"),
+        mk(Backend::Dx12, DeviceType::DiscreteGpu, false, "NVIDIA RTX"),
+        mk(Backend::Dx12, DeviceType::IntegratedGpu, false, "Intel Iris Xe (DX12)"),
+        mk(Backend::Dx12, DeviceType::Cpu, false, "Microsoft Basic Render Driver"),
     ];
     assert!(!super::GpuFallbackRung::Dx12Hardware.prefers_cpu_adapter());
     assert!(super::GpuFallbackRung::Dx12Warp.prefers_cpu_adapter());
-    assert_eq!(super::rank_windows_adapter_indices(&hybrid, PowerPreference::LowPower, false), vec![2, 0, 1, 3]);
-    assert_eq!(super::rank_windows_adapter_indices(&hybrid, PowerPreference::HighPerformance, false), vec![1, 2, 0, 3]);
+    assert_eq!(super::rank_windows_adapter_indices(&hybrid, PowerPreference::LowPower, false, false), vec![2, 0, 1, 3]);
+    assert_eq!(super::rank_windows_adapter_indices(&hybrid, PowerPreference::HighPerformance, false, false), vec![1, 2, 0, 3]);
     assert_eq!(
-        super::rank_windows_adapter_indices(&hybrid, PowerPreference::LowPower, super::GpuFallbackRung::Dx12Warp.prefers_cpu_adapter()),
+        super::rank_windows_adapter_indices(&hybrid, PowerPreference::LowPower, super::GpuFallbackRung::Dx12Warp.prefers_cpu_adapter(), false),
         vec![3, 2, 0, 1]
     );
-
-    // LowPower probes IntegratedGpu DX12 first and short-circuits without probing Vulkan, Discrete, or WARP.
     let mut probed = Vec::new();
-    let chosen = super::select_windows_adapter_index_with(&mut hybrid, PowerPreference::LowPower, false, |idx| {
+    let chosen = super::select_windows_adapter_index_with(&mut hybrid, PowerPreference::LowPower, false, false, |idx| {
         probed.push(idx);
         true
     });
     assert_eq!(chosen, Some(2));
     assert_eq!(probed, vec![2]);
     assert!(hybrid[2].surface_supported);
-
-    // prefer_cpu (Dx12Warp fallback rung) probes WARP first and never touches hardware GPUs.
     probed.clear();
-    let chosen_warp = super::select_windows_adapter_index_with(&mut hybrid, PowerPreference::HighPerformance, true, |idx| {
+    let chosen_warp = super::select_windows_adapter_index_with(&mut hybrid, PowerPreference::HighPerformance, true, false, |idx| {
         probed.push(idx);
         true
     });
     assert_eq!(chosen_warp, Some(3));
     assert_eq!(probed, vec![3]);
-
-    // When hardware adapters are not surface-compatible, falls back to surface-compatible Cpu (WARP).
     let mut warp_fallback = [
-        AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::DiscreteGpu, surface_supported: false, name: "NVIDIA RTX" },
-        AdapterCandidate { backend: Backend::Vulkan, device_type: DeviceType::IntegratedGpu, surface_supported: false, name: "Intel Iris Xe" },
-        AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::Cpu, surface_supported: false, name: "Microsoft Basic Render Driver" },
+        mk(Backend::Dx12, DeviceType::DiscreteGpu, false, "NVIDIA RTX"),
+        mk(Backend::Vulkan, DeviceType::IntegratedGpu, false, "Intel Iris Xe"),
+        mk(Backend::Dx12, DeviceType::Cpu, false, "Microsoft Basic Render Driver"),
     ];
     probed.clear();
-    let chosen = super::select_windows_adapter_index_with(&mut warp_fallback, PowerPreference::LowPower, false, |idx| {
+    let chosen = super::select_windows_adapter_index_with(&mut warp_fallback, PowerPreference::LowPower, false, false, |idx| {
         probed.push(idx);
         idx == 2
     });
     assert_eq!(chosen, Some(2));
     assert_eq!(probed, vec![1, 0, 2]);
-
-    // When no adapter is surface-compatible, records false for all probed adapters and formats a clear diagnostic.
-    let mut incompatible = [
-        AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::DiscreteGpu, surface_supported: true, name: "Broken GPU" },
-        AdapterCandidate { backend: Backend::Gl, device_type: DeviceType::Cpu, surface_supported: true, name: "Software GL" },
-    ];
-    assert_eq!(super::select_windows_adapter_index_with(&mut incompatible, PowerPreference::LowPower, false, |_| false), None);
+    let mut incompatible = [mk(Backend::Dx12, DeviceType::DiscreteGpu, true, "Broken GPU"), mk(Backend::Gl, DeviceType::Cpu, true, "Software GL")];
+    assert_eq!(super::select_windows_adapter_index_with(&mut incompatible, PowerPreference::LowPower, false, false, |_| false), None);
     let err = super::format_no_compatible_windows_adapter_error(&incompatible);
     assert!(err.contains("Broken GPU") && err.contains("Software GL") && err.contains("surface_supported=false"));
     assert!(super::format_no_compatible_windows_adapter_error(&[]).contains("no wgpu adapters"));

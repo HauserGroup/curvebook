@@ -11,7 +11,8 @@
 //!    `in_progress = false` and records `last_good_rung`.
 //! 3. If the previous launch left `in_progress = true`, the next launch automatically steps down
 //!    the platform fallback ladder (`Dx12Hardware -> Dx12Warp -> Gl -> Vulkan` on Windows;
-//!    `PlatformDefault -> Gl` on Linux/FreeBSD) without requiring manual environment variables.
+//!    `PlatformDefault -> MacOsGlow` on macOS; `PlatformDefault -> Gl -> SoftwareGl` on Linux/FreeBSD) without
+//!    requiring manual environment variables.
 //! 4. Upgrading CurveBook (`app_version` change) resets the ladder back to the platform default.
 //!    Explicit non-empty `WGPU_BACKEND` overrides bypass the sentinel without modifying disk state.
 
@@ -60,6 +61,8 @@ pub(super) enum GpuFallbackRung {
     Vulkan,
     /// Non-Windows platform default (`egui-wgpu` default backends).
     PlatformDefault,
+    /// macOS OpenGL (`eframe::Renderer::Glow`) fallback for non-Metal or broken-Metal Macs.
+    MacOsGlow,
 }
 
 impl GpuFallbackRung {
@@ -73,7 +76,15 @@ impl GpuFallbackRung {
             Self::SoftwareGl => "OpenGL software compatibility",
             Self::Vulkan => "Vulkan compatibility",
             Self::PlatformDefault => "default",
+            Self::MacOsGlow => "macOS OpenGL compatibility",
         }
+    }
+
+    /// Whether this rung switches `eframe` from `wgpu` to `Renderer::Glow` (macOS OpenGL fallback).
+    #[cfg(any(target_os = "macos", test))]
+    #[must_use]
+    pub(super) const fn uses_glow_renderer(self) -> bool {
+        matches!(self, Self::MacOsGlow)
     }
 
     /// Whether Windows adapter ranking should prefer `DeviceType::Cpu` (WARP) over hardware GPUs.
@@ -97,7 +108,7 @@ impl GpuFallbackRung {
             Self::Dx12Hardware | Self::Dx12Warp => Some(Backends::DX12),
             Self::Gl | Self::SoftwareGl => Some(Backends::GL),
             Self::Vulkan => Some(Backends::VULKAN),
-            Self::PlatformDefault => None,
+            Self::PlatformDefault | Self::MacOsGlow => None,
         }
     }
 }
@@ -137,6 +148,7 @@ pub(super) struct GpuStartupPlan {
 pub(super) fn platform_fallback_ladder(target_os: &str) -> &'static [GpuFallbackRung] {
     match target_os {
         "windows" => &[GpuFallbackRung::Dx12Hardware, GpuFallbackRung::Dx12Warp, GpuFallbackRung::Gl, GpuFallbackRung::Vulkan],
+        "macos" => &[GpuFallbackRung::PlatformDefault, GpuFallbackRung::MacOsGlow],
         "linux" | "freebsd" => &[GpuFallbackRung::PlatformDefault, GpuFallbackRung::Gl, GpuFallbackRung::SoftwareGl],
         _ => &[GpuFallbackRung::PlatformDefault],
     }
@@ -805,5 +817,65 @@ mod phase3_gpu_tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod macos_fallback_tests {
+    use super::*;
+
+    #[test]
+    fn macos_ladder_steps_down_to_glow_and_surfaces_notice() {
+        assert_eq!(platform_fallback_ladder("macos"), &[GpuFallbackRung::PlatformDefault, GpuFallbackRung::MacOsGlow]);
+        assert!(!GpuFallbackRung::PlatformDefault.uses_glow_renderer());
+        assert!(GpuFallbackRung::MacOsGlow.uses_glow_renderer());
+        assert_eq!(GpuFallbackRung::MacOsGlow.wgpu_backends_override(), None);
+
+        let crashed = GpuStartupLoadOutcome::Loaded(GpuStartupState {
+            format_version: CURRENT_GPU_STARTUP_STATE_VERSION,
+            app_version: String::from("0.1.0-beta.4"),
+            in_progress: true,
+            active_rung: GpuFallbackRung::PlatformDefault,
+            last_good_rung: None,
+            consecutive_failures: 0,
+        });
+        let plan = plan_gpu_startup(crashed.clone(), "macos", "0.1.0-beta.4", false);
+        assert_eq!(plan.active_rung, GpuFallbackRung::MacOsGlow);
+        assert!(plan.stepped_down);
+        assert_eq!(plan.consecutive_failures, 1);
+
+        // Explicit WGPU_BACKEND bypasses the macOS Glow fallback without persisting.
+        let bypass = plan_gpu_startup(crashed, "macos", "0.1.0-beta.4", true);
+        assert_eq!(bypass.active_rung, GpuFallbackRung::PlatformDefault);
+        assert!(!bypass.stepped_down);
+        assert!(!bypass.can_persist);
+    }
+
+    #[test]
+    fn macos_glow_rung_roundtrips_json_and_emits_compatibility_notice() -> Result<(), Box<dyn std::error::Error>> {
+        let json = serde_json::to_string(&GpuFallbackRung::MacOsGlow)?;
+        assert_eq!(json, "\"mac_os_glow\"");
+        let parsed: GpuFallbackRung = serde_json::from_str(&json)?;
+        assert_eq!(parsed, GpuFallbackRung::MacOsGlow);
+
+        let dir = std::env::temp_dir().join(format!(
+            "cb-macos-glow-sentinel-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir)?;
+        let state_path = dir.join(GPU_STARTUP_STATE_FILE);
+
+        let s1 = GpuStartupSentinel::from_state_path(Some(state_path.clone()), "macos", "0.1.0-beta.4", false);
+        assert_eq!(s1.active_rung(), GpuFallbackRung::PlatformDefault);
+        assert!(s1.compatibility_notice().is_none());
+        s1.arm();
+        drop(s1);
+
+        let s2 = GpuStartupSentinel::from_state_path(Some(state_path), "macos", "0.1.0-beta.4", false);
+        assert_eq!(s2.active_rung(), GpuFallbackRung::MacOsGlow);
+        assert!(s2.compatibility_notice().is_some_and(|n| n.contains("OpenGL")));
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
     }
 }
