@@ -108,3 +108,35 @@ fn sanitize_command_params_enforces_parity_on_all_extra_path_keys() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn split_roots_confine_mcp_reads_and_writes_independently() {
+    use super::{resolve_mcp_read_path, resolve_mcp_write_path, sanitize_command_params};
+    use crate::McpServerState;
+
+    let base = std::env::temp_dir().join(format!("cb-mcp-split-roots-{}", std::process::id()));
+    let read_dir = base.join("raw");
+    let write_dir = base.join("out");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&read_dir).unwrap();
+    std::fs::create_dir_all(&write_dir).unwrap();
+
+    let state = McpServerState::with_split_roots(std::slice::from_ref(&read_dir), std::slice::from_ref(&write_dir)).expect("split roots");
+
+    let in_read = read_dir.join("data.csv");
+    let in_write = write_dir.join("result.svg");
+
+    assert!(resolve_mcp_read_path(&state, &in_read.to_string_lossy()).is_ok());
+    assert_eq!(resolve_mcp_write_path(&state, &in_read.to_string_lossy()).unwrap_err().code, ErrorCode::PathEscape);
+
+    assert!(resolve_mcp_write_path(&state, &in_write.to_string_lossy()).is_ok());
+    assert_eq!(resolve_mcp_read_path(&state, &in_write.to_string_lossy()).unwrap_err().code, ErrorCode::PathEscape);
+
+    let mut bad_write_param = json!({ "output_path": in_read.to_string_lossy() });
+    assert_eq!(sanitize_command_params(&state, &mut bad_write_param).unwrap_err().code, ErrorCode::PathEscape);
+
+    let mut good_write_param = json!({ "output_path": in_write.to_string_lossy() });
+    assert!(sanitize_command_params(&state, &mut good_write_param).is_ok());
+
+    let _ = std::fs::remove_dir_all(&base);
+}

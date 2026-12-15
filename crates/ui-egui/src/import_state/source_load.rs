@@ -301,15 +301,15 @@ pub(crate) fn read_file_bytes_with_policy(
     if raw_path.contains('\0') {
         return Err(format!("{kind_label} path contains an invalid NUL byte"));
     }
-    match policy {
-        ExternalPathPolicy::Unconstrained => curvebook_platform::fs::read_regular_file_bytes(std::path::Path::new(raw_path), max_bytes)
+    match policy.guard_for_read(raw_path) {
+        Ok(None) => curvebook_platform::fs::read_regular_file_bytes(std::path::Path::new(raw_path), max_bytes)
             .map_err(|err| format!("failed to read {kind_label} `{raw_path}`: {err}")),
-        ExternalPathPolicy::RejectExternal => Err(format!("external filesystem reads are disabled by path policy for `{raw_path}`")),
-        ExternalPathPolicy::Workdir(guard) => guard.read_regular_file_bytes(raw_path, max_bytes).map_err(|err| match err {
+        Ok(Some(guard)) => guard.read_regular_file_bytes(raw_path, max_bytes).map_err(|err| match err {
             curvebook_platform::PlatformError::PathEscape { .. } => {
                 format!("{kind_label} `{raw_path}` blocked by workdir policy: {err}")
             }
             other => format!("failed to read {kind_label} `{raw_path}`: {other}"),
         }),
+        Err(err) => Err(format!("external filesystem reads are disabled by path policy for `{raw_path}`: {err}")),
     }
 }

@@ -427,7 +427,7 @@ fn handle_ui_screenshot(state: &mut McpServerState, args: &Map<String, Value>) -
         }
     }
     if let Some(raw_path) = trim_opt_non_empty(parsed.path, "path")? {
-        let resolved = match formats::resolve_mcp_path(state, &raw_path) {
+        let resolved = match formats::resolve_mcp_write_path(state, &raw_path) {
             Ok(p) => p,
             Err(err) => return Ok(errors::result_from_engine_error(&err)),
         };

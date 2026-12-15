@@ -482,18 +482,15 @@ pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &Extern
                 )));
             }
             let bytes_written = match req.format {
-                ExportFormat::CurveBookDir => match policy {
-                    ExternalPathPolicy::Workdir(guard) => {
+                ExportFormat::CurveBookDir => match policy.guard_for_write(&out_str)? {
+                    Some(guard) => {
                         let dir = guard.create_dir_all_and_open(&out_str).map_err(CliError::from)?;
                         policy.guard_unpacked_project_write_in(&dir, &out_str, &WriteGuardContext::default())?;
                         // The writer reports its own entries' bytes: re-walking a directory that may hold `.git`
                         // or user files could fail an export that already committed (`CB-1116`).
                         curvebook_format::save_project_unpacked_dir_in(req.doc, &dir)?
                     }
-                    ExternalPathPolicy::RejectExternal => {
-                        return Err(CliError::PathEscape(format!("external filesystem path `{out_str}` is disabled by path policy")));
-                    }
-                    ExternalPathPolicy::Unconstrained => curvebook_format::save_project_unpacked_dir(req.doc, req.out_path)?,
+                    None => curvebook_format::save_project_unpacked_dir(req.doc, req.out_path)?,
                 },
                 ExportFormat::CurveBook => {
                     let bytes = curvebook_format::save_project_bytes(req.doc)?;

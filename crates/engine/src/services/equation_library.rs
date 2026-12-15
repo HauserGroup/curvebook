@@ -216,6 +216,7 @@ impl UserEquationLibrary {
 
     fn resolve_store_path(&self) -> Result<PathBuf, EngineError> {
         let candidate = self.store_path();
+        let raw = candidate.to_str().ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "user equation library path must be valid UTF-8"))?;
         match &self.path_policy {
             ExternalPathPolicy::RejectExternal => Err(EngineError::with_code(
                 ErrorCode::PathEscape,
@@ -223,10 +224,13 @@ impl UserEquationLibrary {
             )),
             ExternalPathPolicy::Workdir(guard) => {
                 reject_symlink_store_file(&candidate)?;
-                let raw = candidate
-                    .to_str()
-                    .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "user equation library path must be valid UTF-8"))?;
                 let resolved = guard.resolve(raw)?;
+                reject_symlink_store_file(&resolved)?;
+                Ok(resolved)
+            }
+            ExternalPathPolicy::SplitRoots(roots) => {
+                reject_symlink_store_file(&candidate)?;
+                let resolved = roots.resolve_read(raw).or_else(|_| roots.resolve_write(raw))?;
                 reject_symlink_store_file(&resolved)?;
                 Ok(resolved)
             }
@@ -244,10 +248,9 @@ impl UserEquationLibrary {
     /// invalid JSON, or unsupported version.
     pub fn load_store(&self) -> Result<UserEquationStoreFile, EngineError> {
         let path = self.resolve_store_path()?;
-        let bytes_opt = match &self.path_policy {
-            ExternalPathPolicy::Workdir(guard) => {
-                let raw =
-                    path.to_str().ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "user equation library path must be valid UTF-8"))?;
+        let raw = path.to_str().ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "user equation library path must be valid UTF-8"))?;
+        let bytes_opt = match self.path_policy.guard_for_read(raw)? {
+            Some(guard) => {
                 let rel = guard.relative_path(raw)?;
                 if let Some(meta) = guard.root_dir().symlink_metadata_if_exists(&rel)?
                     && meta.is_symlink
@@ -259,13 +262,7 @@ impl UserEquationLibrary {
                 }
                 guard.read_regular_file_bytes_if_exists(raw, MAX_USER_EQUATION_LIBRARY_BYTES)?
             }
-            ExternalPathPolicy::Unconstrained => read_regular_file_bytes_no_symlink_if_exists(&path, MAX_USER_EQUATION_LIBRARY_BYTES)?,
-            ExternalPathPolicy::RejectExternal => {
-                return Err(EngineError::with_code(
-                    ErrorCode::PathEscape,
-                    "external filesystem access to the user equation library is disabled by session path policy",
-                ));
-            }
+            None => read_regular_file_bytes_no_symlink_if_exists(&path, MAX_USER_EQUATION_LIBRARY_BYTES)?,
         };
         let Some(bytes) = bytes_opt else {
             return Ok(UserEquationStoreFile::default());
@@ -304,10 +301,9 @@ impl UserEquationLibrary {
             .with_remediation("Remove unused user equations or shorten equation DSL/descriptions before saving."));
         }
         let path = self.resolve_store_path()?;
-        match &self.path_policy {
-            ExternalPathPolicy::Workdir(guard) => {
-                let raw =
-                    path.to_str().ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "user equation library path must be valid UTF-8"))?;
+        let raw = path.to_str().ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "user equation library path must be valid UTF-8"))?;
+        match self.path_policy.guard_for_write(raw)? {
+            Some(guard) => {
                 let rel = guard.relative_path(raw)?;
                 if let Some(meta) = guard.root_dir().symlink_metadata_if_exists(&rel)?
                     && meta.is_symlink
@@ -320,7 +316,7 @@ impl UserEquationLibrary {
                 let _ = guard.write_atomic_guarded(raw, &bytes, &curvebook_platform::AtomicWriteGuard::default())?;
                 Ok(())
             }
-            ExternalPathPolicy::Unconstrained => {
+            None => {
                 if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
                     std::fs::create_dir_all(parent).map_err(|err| {
                         EngineError::with_code(ErrorCode::IoError, format!("failed creating config dir `{}`: {err}", parent.display()))
@@ -330,10 +326,6 @@ impl UserEquationLibrary {
                 write_atomic(&path, &bytes)?;
                 Ok(())
             }
-            ExternalPathPolicy::RejectExternal => Err(EngineError::with_code(
-                ErrorCode::PathEscape,
-                "external filesystem access to the user equation library is disabled by session path policy",
-            )),
         }
     }
 

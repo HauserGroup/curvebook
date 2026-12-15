@@ -15,7 +15,7 @@ use curvebook_format::{
 use curvebook_platform::base64::encode as encode_base64;
 use serde_json::{Map, Value, json};
 
-use super::{MAX_LIVE_INLINE_ARCHIVE_BYTES, MAX_LIVE_INLINE_CSV_BYTES, check_not_cancelled, emit_warning_log_from_result, resolve_mcp_path};
+use super::{MAX_LIVE_INLINE_ARCHIVE_BYTES, MAX_LIVE_INLINE_CSV_BYTES, check_not_cancelled, emit_warning_log_from_result, resolve_mcp_read_path};
 use crate::errors::{self, StructuredErrorPayload};
 use crate::gui_tools::reject_unknown_args;
 use crate::tools::{McpServerState, ToolCallError, ToolCallResult, optional_bool, optional_non_empty_str, required_non_empty_str};
@@ -52,7 +52,7 @@ pub(crate) fn handle_open_file(state: &mut McpServerState, args: &Map<String, Va
     let list_sheets_only = optional_bool(args, "list_sheets")?.unwrap_or(false);
 
     let policy = state.effective_path_policy();
-    let resolved_path = match resolve_mcp_path(state, &raw_path) {
+    let resolved_path = match resolve_mcp_read_path(state, &raw_path) {
         Ok(p) => p,
         Err(err) => return Ok(errors::result_from_engine_error(&err)),
     };

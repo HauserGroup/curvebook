@@ -182,6 +182,8 @@ struct McpCliConfig {
     control_port: Option<u16>,
     control_token: Option<String>,
     workdir: Option<PathBuf>,
+    read_roots: Vec<PathBuf>,
+    write_roots: Vec<PathBuf>,
 }
 
 fn run_mcp(args: &[String]) -> Result<(), CliError> {
@@ -201,6 +203,12 @@ fn run_mcp(args: &[String]) -> Result<(), CliError> {
             curvebook_platform::PlatformError::Io { context, message } => CliError::Usage(format!("{context}: {message}")),
             other => CliError::Runtime(format!("MCP workdir setup failed: {other}")),
         })?;
+    } else if !cfg.read_roots.is_empty() || !cfg.write_roots.is_empty() {
+        state.set_split_roots(&cfg.read_roots, &cfg.write_roots).map_err(|err| match err {
+            curvebook_platform::PlatformError::InvalidPath { reason } => CliError::Usage(format!("--{reason}")),
+            curvebook_platform::PlatformError::Io { context, message } => CliError::Usage(format!("{context}: {message}")),
+            other => CliError::Runtime(format!("MCP automation root setup failed: {other}")),
+        })?;
     }
     curvebook_mcp::run_stdio_with_state(&mut state).map_err(|err| CliError::Runtime(format!("MCP stdio server failed: {err}")))
 }
@@ -215,7 +223,7 @@ fn read_control_token_file(path: &Path) -> Result<String, CliError> {
 }
 
 fn parse_mcp_args_with_env(args: &[String], env_lookup: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<McpCliConfig, CliError> {
-    const MCP_USAGE: &str = "usage: curvebook-cli mcp [--control-port <1..=65535>] [--workdir <dir>] [--control-token-file <path>]";
+    const MCP_USAGE: &str = "usage: curvebook-cli mcp [--control-port <1..=65535>] [--workdir <dir>] [--automation-read-root <dir>]... [--automation-write-root <dir>]... [--control-token-file <path>]";
     const FORBIDDEN_CLI_TOKEN_MSG: &str = "--control-token is not supported because CLI arguments expose bearer secrets in process listings; use --control-token-file <path>, CURVEBOOK_CONTROL_TOKEN, or control-<port>.token";
     let mut cfg = McpCliConfig::default();
     let mut cursor = FlagCursor::new(args);
@@ -234,6 +242,16 @@ fn parse_mcp_args_with_env(args: &[String], env_lookup: &dyn Fn(&str) -> Option<
                 return Err(CliError::Usage(String::from("--workdir requires a directory path")));
             }
             cfg.workdir = Some(PathBuf::from(raw));
+        } else if let Some(raw) = cursor.take_value("--automation-read-root", "--automation-read-root requires a directory path")? {
+            if raw.trim().is_empty() {
+                return Err(CliError::Usage(String::from("--automation-read-root requires a directory path")));
+            }
+            cfg.read_roots.push(PathBuf::from(raw));
+        } else if let Some(raw) = cursor.take_value("--automation-write-root", "--automation-write-root requires a directory path")? {
+            if raw.trim().is_empty() {
+                return Err(CliError::Usage(String::from("--automation-write-root requires a directory path")));
+            }
+            cfg.write_roots.push(PathBuf::from(raw));
         } else {
             return Err(CliError::Usage(String::from(MCP_USAGE)));
         }
@@ -248,9 +266,15 @@ fn parse_mcp_args_with_env(args: &[String], env_lookup: &dyn Fn(&str) -> Option<
             cfg.control_port = Some(parse_control_port_value(raw).map_err(|err| CliError::Usage(format!("invalid CURVEBOOK_CONTROL_PORT: {err}")))?);
         }
     }
-    if cfg.control_port.is_some() && cfg.workdir.is_some() {
+    let has_split_roots = !cfg.read_roots.is_empty() || !cfg.write_roots.is_empty();
+    if cfg.workdir.is_some() && has_split_roots {
         return Err(CliError::Usage(String::from(
-            "cannot combine --control-port (or CURVEBOOK_CONTROL_PORT) with --workdir: `--workdir` cannot confine file operations on a live-attached desktop host",
+            "cannot combine --workdir with --automation-read-root or --automation-write-root: use either --workdir or split automation roots",
+        )));
+    }
+    if cfg.control_port.is_some() && (cfg.workdir.is_some() || has_split_roots) {
+        return Err(CliError::Usage(String::from(
+            "cannot combine --control-port (or CURVEBOOK_CONTROL_PORT) with --workdir or --automation-*-root: confinement roots cannot confine file operations on a live-attached desktop host",
         )));
     }
     Ok(cfg)
@@ -304,22 +328,22 @@ mod tests {
 
     #[test]
     fn mcp_control_port_validation_rejects_zero_overflow_and_unknown_flags() {
-        assert_eq!(parse_mcp_args(&[]).unwrap(), super::McpCliConfig { control_port: None, workdir: None, control_token: None });
+        assert_eq!(parse_mcp_args(&[]).unwrap(), super::McpCliConfig::default());
         assert_eq!(
             parse_mcp_args(&[String::from("--control-port"), String::from("49152")]).unwrap(),
-            super::McpCliConfig { control_port: Some(49152), workdir: None, control_token: None }
+            super::McpCliConfig { control_port: Some(49152), ..super::McpCliConfig::default() }
         );
         assert_eq!(
             parse_mcp_args(&[String::from("--control-port=1")]).unwrap(),
-            super::McpCliConfig { control_port: Some(1), workdir: None, control_token: None }
+            super::McpCliConfig { control_port: Some(1), ..super::McpCliConfig::default() }
         );
         assert_eq!(
             parse_mcp_args(&[String::from("--control-port=65535")]).unwrap(),
-            super::McpCliConfig { control_port: Some(65535), workdir: None, control_token: None }
+            super::McpCliConfig { control_port: Some(65535), ..super::McpCliConfig::default() }
         );
         assert_eq!(
             parse_mcp_args(&[String::from("--workdir"), String::from("/tmp/ws")]).unwrap(),
-            super::McpCliConfig { control_port: None, workdir: Some(std::path::PathBuf::from("/tmp/ws")), control_token: None }
+            super::McpCliConfig { workdir: Some(std::path::PathBuf::from("/tmp/ws")), ..super::McpCliConfig::default() }
         );
         let combined_flags_err = parse_mcp_args(&[String::from("--workdir=/tmp/ws"), String::from("--control-port=49154")]).unwrap_err();
         assert!(matches!(combined_flags_err, CliError::Usage(ref msg) if msg.contains("--workdir") && msg.contains("--control-port")));
@@ -351,6 +375,12 @@ mod tests {
             vec!["--workdir"],
             vec!["--workdir="],
             vec!["--workdir", "   "],
+            vec!["--automation-read-root"],
+            vec!["--automation-read-root="],
+            vec!["--automation-read-root", "   "],
+            vec!["--automation-write-root"],
+            vec!["--automation-write-root="],
+            vec!["--automation-write-root", "   "],
             vec!["--control-token"],
             vec!["--control-token="],
             vec!["--control-token", "secret-tok"],
@@ -387,11 +417,11 @@ mod tests {
         }
         assert_eq!(
             parse_mcp_args(&[String::from("--control-token-file"), tok_file.display().to_string()]).unwrap(),
-            super::McpCliConfig { control_port: None, workdir: None, control_token: Some(String::from("secret-tok")) }
+            super::McpCliConfig { control_token: Some(String::from("secret-tok")), ..super::McpCliConfig::default() }
         );
         assert_eq!(
             parse_mcp_args(&[String::from("--control-port=49155"), format!("--control-token-file={}", tok_file.display())]).unwrap(),
-            super::McpCliConfig { control_port: Some(49155), workdir: None, control_token: Some(String::from("secret-tok")) }
+            super::McpCliConfig { control_port: Some(49155), control_token: Some(String::from("secret-tok")), ..super::McpCliConfig::default() }
         );
         #[cfg(unix)]
         {
@@ -413,6 +443,28 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&tok_dir);
+    }
+
+    #[test]
+    fn mcp_split_automation_roots_validation() {
+        assert_eq!(
+            parse_mcp_args(&[
+                String::from("--automation-read-root"),
+                String::from("/data/a"),
+                String::from("--automation-read-root=/data/b"),
+                String::from("--automation-write-root=/out"),
+            ])
+            .unwrap(),
+            super::McpCliConfig {
+                read_roots: vec![std::path::PathBuf::from("/data/a"), std::path::PathBuf::from("/data/b")],
+                write_roots: vec![std::path::PathBuf::from("/out")],
+                ..super::McpCliConfig::default()
+            }
+        );
+        let workdir_split_err = parse_mcp_args(&[String::from("--workdir=/tmp/ws"), String::from("--automation-read-root=/data")]).unwrap_err();
+        assert!(matches!(workdir_split_err, CliError::Usage(ref msg) if msg.contains("--workdir") && msg.contains("--automation-read-root")));
+        let port_split_err = parse_mcp_args(&[String::from("--control-port=49154"), String::from("--automation-write-root=/out")]).unwrap_err();
+        assert!(matches!(port_split_err, CliError::Usage(ref msg) if msg.contains("--control-port")));
     }
 
     #[test]
