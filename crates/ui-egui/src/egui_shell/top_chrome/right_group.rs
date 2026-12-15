@@ -647,25 +647,7 @@ pub(super) fn collect_two_up_pair(doc: &curvebook_doc::ProjectDocument, split: &
 }
 
 pub(super) fn localized_home_label(locale: &str) -> &'static str {
-    match locale {
-        "de" => "Start",
-        "fr" => "Accueil",
-        "es" => "Inicio",
-        "it" => "Home",
-        "pt-BR" => "Início",
-        "nl" => "Start",
-        "pl" => "Start",
-        "ru" => "Главная",
-        "tr" => "Giriş",
-        "da" => "Start",
-        "ja" => "ホーム",
-        "ko" => "홈",
-        "zh-CN" => "主页",
-        "zh-TW" => "首頁",
-        "ar" => "الرئيسية",
-        "he" => "דף הבית",
-        _ => "Home",
-    }
+    tr(locale, "chrome.home")
 }
 
 pub(super) fn layout_single_line_job(

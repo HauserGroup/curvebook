@@ -608,7 +608,7 @@ pub(super) fn render_mv_advanced(
         ),
     );
     let xy_enabled = ctx_in.enabled && !var_names.is_empty();
-    let prev_lbl = localized_prev_label(locale);
+    let prev_lbl = tr(locale, "inspector.mv.prev");
     let prev_x_lbl = format!("{prev_lbl} X");
     let prev_y_lbl = format!("{prev_lbl} Y");
     studio_action_grid(
@@ -881,21 +881,6 @@ pub(super) fn render_mv_advanced(
     }
 }
 
-fn localized_prev_label(locale: &str) -> &'static str {
-    match locale {
-        "de" => "Zurück",
-        "es" => "Ant.",
-        "fr" => "Préc.",
-        "it" => "Prec.",
-        "pt" => "Ant.",
-        "nl" => "Vorige",
-        "ja" => "前へ",
-        "ko" => "이전",
-        "zh-Hans" | "zh-Hant" => "上一項",
-        _ => "Prev",
-    }
-}
-
 fn render_mv_color_channel_controls(
     ui: &mut egui::Ui,
     gs: &GraphSheet,
@@ -977,7 +962,7 @@ fn render_mv_color_channel_controls(
             meta,
             &StudioChipSpec::new(
                 "inspector.graph.mv.color_col_prev",
-                localized_prev_label(locale),
+                tr(locale, "inspector.mv.prev"),
                 tr(locale, "studio.tip.mv_cycle_color"),
                 64.0,
                 color_col_enabled,
@@ -1121,7 +1106,7 @@ fn render_mv_symbol_sizing_controls(
                     meta,
                     &StudioChipSpec::new(
                         "inspector.graph.mv.size_col_prev",
-                        localized_prev_label(locale),
+                        tr(locale, "inspector.mv.prev"),
                         tr(locale, "studio.tip.mv_cycle_size"),
                         64.0,
                         size_col_enabled,
