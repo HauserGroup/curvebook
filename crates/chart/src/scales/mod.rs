@@ -57,7 +57,8 @@ const MIN_FINITE_AXIS_SPAN: f64 = f64::MIN_POSITIVE * 4.0;
 
 /// Truncate plain `text` with a trailing ellipsis so its measured width fits within `max_w`.
 pub(crate) fn truncate_plain_to_width_pt(text: &str, max_w: f64, font_size: f64, typography: &curvebook_text::ExportTypography) -> String {
-    let measure = |s: &str| curvebook_text::measure_text_pt_with_typography(&curvebook_text::RichText::plain(s), font_size, typography, None).width_pt;
+    let measure =
+        |s: &str| curvebook_text::measure_text_pt_with_typography(&curvebook_text::RichText::plain(s), font_size, typography, None).width_pt;
     if !max_w.is_finite() || max_w <= 0.0 || measure(text) <= max_w {
         return text.to_owned();
     }
@@ -91,7 +92,8 @@ pub(crate) fn wrap_plain_lines_bounded(
     font_size: f64,
     typography: &curvebook_text::ExportTypography,
 ) -> Vec<String> {
-    let measure = |s: &str| curvebook_text::measure_text_pt_with_typography(&curvebook_text::RichText::plain(s), font_size, typography, None).width_pt;
+    let measure =
+        |s: &str| curvebook_text::measure_text_pt_with_typography(&curvebook_text::RichText::plain(s), font_size, typography, None).width_pt;
     if !max_w.is_finite() || max_w <= 0.0 || measure(text) <= max_w {
         return vec![text.to_owned()];
     }
@@ -479,8 +481,7 @@ mod tests {
             crate::fit_summary::FitSummaryPlacement::Explicit(crate::scene::PointPt::new(500.0, 500.0)),
         ] {
             let spec = crate::fit_summary::FitSummarySpec { enabled: true, placement, ..Default::default() };
-            let eval = crate::fit_summary::evaluate_fit_summary_placement(&sc, &entries, &[], None, 20.0, &spec)
-                .expect("fit summary evaluation");
+            let eval = crate::fit_summary::evaluate_fit_summary_placement(&sc, &entries, &[], None, 20.0, &spec).expect("fit summary evaluation");
             let b = eval.chosen.bounds_pt;
             assert!(
                 b.x >= 0.0 && b.y >= 0.0 && b.right() <= sc.width_pt + 1e-6 && b.bottom() <= sc.height_pt + 1e-6,

@@ -240,8 +240,7 @@ pub(crate) fn place_repelled_labels(
             let closest_y = anchor.y.clamp_or_lo(rect.y, rect.bottom());
             let dist = (closest_x - anchor.x).hypot(closest_y - anchor.y);
             let leader_end_pt = (dist >= cfg.leader_min_dist_pt).then_some(PointPt::new(closest_x, closest_y));
-            let text_anchor_pt =
-                PointPt::new((rect.x + 1.0).min(rect.right()), (rect.y + rect.height - 1.5).clamp_or_lo(rect.y, rect.bottom()));
+            let text_anchor_pt = PointPt::new((rect.x + 1.0).min(rect.right()), (rect.y + rect.height - 1.5).clamp_or_lo(rect.y, rect.bottom()));
             RepelLabelPlacement { text_anchor_pt, leader_end_pt }
         })
         .collect()

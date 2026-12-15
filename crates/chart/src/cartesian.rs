@@ -464,11 +464,7 @@ pub(crate) fn update_plot_rect_for_labels_with_y_title(
     let left = (left_base + cfg.extra_left_pt).max(cfg.min_left_pt).min(scene.width_pt * 0.48);
 
     let title_lines = title_line_count(&spec.title);
-    let top_base = if title_lines == 0 {
-        20.0
-    } else {
-        (style.title_pt + 22.0) + ((title_lines - 1) as f64) * (style.title_pt * 1.20)
-    };
+    let top_base = if title_lines == 0 { 20.0 } else { (style.title_pt + 22.0) + ((title_lines - 1) as f64) * (style.title_pt * 1.20) };
     let top = (top_base + cfg.extra_top_pt.max(0.0)).min(scene.height_pt * 0.42);
     let right = crate::scales::right_gutter_for_guides(
         scene.width_pt,
@@ -481,11 +477,8 @@ pub(crate) fn update_plot_rect_for_labels_with_y_title(
     .max(cfg.min_right_pt.min(scene.width_pt * 0.45));
 
     let x_title_lines = title_line_count(&spec.x_axis.title);
-    let x_title_space = if x_title_lines == 0 {
-        0.0
-    } else {
-        (style.axis_title_pt + 5.0) + ((x_title_lines - 1) as f64) * (style.axis_title_pt * 1.20)
-    };
+    let x_title_space =
+        if x_title_lines == 0 { 0.0 } else { (style.axis_title_pt + 5.0) + ((x_title_lines - 1) as f64) * (style.axis_title_pt * 1.20) };
     let rotated_tick_extra = if cfg.x_ticks_measured { 0.0 } else { fallback_rotated_x_tick_extra_pt(spec.x_axis.tick_angle_deg, style.tick_pt) };
     let bottom = (24.0 + x_title_space + rotated_tick_extra + cfg.extra_bottom_pt).min(scene.height_pt * 0.52);
 

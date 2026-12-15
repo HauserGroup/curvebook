@@ -197,14 +197,9 @@ pub(crate) fn try_place_and_render_direct_labels(
     };
 
     for (idx, cand) in candidates.iter().enumerate() {
-        let (Some((rich, plain)), Some(&width_pt), Some(&ascent), Some(&below_base), Some(&ax), Some(&ny)) = (
-            resolved_texts.get(idx),
-            widths_pt.get(idx),
-            ascents_pt.get(idx),
-            belows_pt.get(idx),
-            anchor_xs.get(idx),
-            nudged_ys.get(idx),
-        ) else {
+        let (Some((rich, plain)), Some(&width_pt), Some(&ascent), Some(&below_base), Some(&ax), Some(&ny)) =
+            (resolved_texts.get(idx), widths_pt.get(idx), ascents_pt.get(idx), belows_pt.get(idx), anchor_xs.get(idx), nudged_ys.get(idx))
+        else {
             continue;
         };
         let baseline_y = ny + font_size_pt * 0.35;
@@ -213,7 +208,8 @@ pub(crate) fn try_place_and_render_direct_labels(
         let max_x = (scene.width_pt - 2.0 - width_pt).max(2.0);
         let min_base_y = (ascent + 2.0).min((scene.height_pt - 2.0).max(2.0));
         let max_base_y = (scene.height_pt - 2.0 - below_base).max(min_base_y);
-        let anchor_pt = PointPt::new((default_anchor_pt.x + dx).clamp_or_lo(2.0, max_x), (default_anchor_pt.y + dy).clamp_or_lo(min_base_y, max_base_y));
+        let anchor_pt =
+            PointPt::new((default_anchor_pt.x + dx).clamp_or_lo(2.0, max_x), (default_anchor_pt.y + dy).clamp_or_lo(min_base_y, max_base_y));
         let bounds_pt = RectPt::new(anchor_pt.x, anchor_pt.y - ascent, width_pt.max(12.0), ascent + below_base);
 
         scene.primitives.push(ScenePrimitive::Text(PositionedText {

@@ -303,11 +303,7 @@ fn layout_tex_at_font(
 ) -> (Vec<LayoutBox>, f64, f64, f64, f64, f64) {
     let ctx = LayoutCtx { style: MathStyle::Display, base_font: font_size, color: Rgba8::BLACK, depth: 0, typography };
     let (pad_x, pad_y) = sanitize_padding(font_size);
-    let lines = if let Some(max_w) = wrap_width_pt {
-        wrap_math_nodes(nodes, ctx, (max_w - 2.0 * pad_x).max(1.0))
-    } else {
-        vec![nodes.to_vec()]
-    };
+    let lines = if let Some(max_w) = wrap_width_pt { wrap_math_nodes(nodes, ctx, (max_w - 2.0 * pad_x).max(1.0)) } else { vec![nodes.to_vec()] };
     let measured_lines: Vec<LayoutBox> = lines.iter().map(|line| layout_nodes(line, ctx)).collect();
     let line_gap = (font_size * 0.35).clamp_or_lo(2.0, 6.0);
     let max_row_w = measured_lines.iter().map(|r| r.width).fold(0.0_f64, f64::max);

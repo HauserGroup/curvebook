@@ -409,7 +409,8 @@ pub(crate) fn emit_additional_x_tick_primitives(
             });
         }
         if show_labels && let Some(rich) = &tick.label {
-            let (anchor_pt, anchor) = super::clamp_additional_x_tick_pos(tick.coord_pt, spine_y, rot, style.tick_length_pt, style.tick_pt, canvas_size);
+            let (anchor_pt, anchor) =
+                super::clamp_additional_x_tick_pos(tick.coord_pt, spine_y, rot, style.tick_length_pt, style.tick_pt, canvas_size);
             primitives.push(ScenePrimitive::Text(PositionedText {
                 rich: rich.clone(),
                 anchor_pt,
@@ -454,12 +455,24 @@ pub(crate) fn emit_additional_y_tick_primitives(
                 clip: None,
             });
         }
-        if layout.show_labels && let Some(rich) = &tick.label {
+        if layout.show_labels
+            && let Some(rich) = &tick.label
+        {
             let anchor_pt = super::clamp_additional_y_tick_pos(
-                layout.spine_x, tick.coord_pt, layout.is_left, layout.label_offset_pt, layout.tick_font_pt, layout.canvas_size,
+                layout.spine_x,
+                tick.coord_pt,
+                layout.is_left,
+                layout.label_offset_pt,
+                layout.tick_font_pt,
+                layout.canvas_size,
             );
             primitives.push(ScenePrimitive::Text(PositionedText {
-                rich: rich.clone(), anchor_pt, anchor, font_size_pt: layout.tick_font_pt, rotation_deg: rot, color: Rgba8::BLACK,
+                rich: rich.clone(),
+                anchor_pt,
+                anchor,
+                font_size_pt: layout.tick_font_pt,
+                rotation_deg: rot,
+                color: Rgba8::BLACK,
             }));
         }
     }

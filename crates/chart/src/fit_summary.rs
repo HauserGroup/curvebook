@@ -481,10 +481,7 @@ pub(crate) fn measure_fit_summary_card_with_typography(entries: &[FitSummaryEntr
     for entry in entries {
         let hdr = entry_header_rich(entry);
         let hdr_lines = curvebook_text::metrics::split_rich_text_lines(&hdr);
-        let hdr_max_w = hdr_lines
-            .iter()
-            .map(|line| measure_text_pt_with_typography(line, fs, typography, None).width_pt)
-            .fold(0.0_f64, f64::max);
+        let hdr_max_w = hdr_lines.iter().map(|line| measure_text_pt_with_typography(line, fs, typography, None).width_pt).fold(0.0_f64, f64::max);
         let hdr_w = CARD_SWATCH_SIZE_PT + CARD_SWATCH_GAP_PT + hdr_max_w;
         max_line_w = max_line_w.max(hdr_w);
         total_lines += hdr_lines.len().max(1);

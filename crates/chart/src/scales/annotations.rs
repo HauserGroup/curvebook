@@ -448,7 +448,11 @@ pub(crate) fn right_gutter_for_guides(
     } else {
         18.0
     };
-    let max_right = if has_colorbar || extra_right_pt > 0.0 || legend_box_width_pt.is_some() { canvas_width_pt * RIGHT_GUTTER_MAX_FRAC } else { canvas_width_pt * 0.34 };
+    let max_right = if has_colorbar || extra_right_pt > 0.0 || legend_box_width_pt.is_some() {
+        canvas_width_pt * RIGHT_GUTTER_MAX_FRAC
+    } else {
+        canvas_width_pt * 0.34
+    };
     (base + extra_right_pt.max(0.0)).min(max_right)
 }
 
@@ -492,7 +496,12 @@ pub(crate) fn draw_colorbar(
         let min_ty = tm.ascent_pt.max(style.colorbar_title_pt * 0.85) + 1.0;
         let ty = (bar_rect.y - 5.0).max(min_ty).min((scene.height_pt - 2.0).max(min_ty));
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: title_rich, anchor_pt: PointPt::new(tx, ty), anchor: TextAnchor::Middle, font_size_pt: style.colorbar_title_pt, rotation_deg: 0.0, color: Rgba8::BLACK,
+            rich: title_rich,
+            anchor_pt: PointPt::new(tx, ty),
+            anchor: TextAnchor::Middle,
+            font_size_pt: style.colorbar_title_pt,
+            rotation_deg: 0.0,
+            color: Rgba8::BLACK,
         }));
     }
 
@@ -839,7 +848,7 @@ fn render_one_annotation(
 ) -> Result<(), ChartError> {
     match ann {
         GraphAnnotation::TextBox { bounds_pt, markdown, bordered } => {
-            render_textbox_annotation((RectPt::from(*bounds_pt), markdown, *bordered), doc, info_id, style, scene, typography);
+            render_textbox_annotation((RectPt::from(*bounds_pt), markdown, *bordered), doc, info_id, style, scene);
         }
         GraphAnnotation::LineOrArrow { start_pt, end_pt, arrowhead, dash, color, width_pt } => {
             render_line_or_arrow_annotation(
@@ -937,7 +946,6 @@ fn render_textbox_annotation(
     info_id: Option<&SheetId>,
     style: &crate::ResolvedFigureStyle,
     scene: &mut ChartScene,
-    typography: &ExportTypography,
 ) {
     if !rect_is_finite_nonneg(raw_rect) {
         scene.warnings.push(ChartWarning::new("non_finite_annotation", "skipped TextBox annotation with non-finite bounds"));
@@ -951,7 +959,12 @@ fn render_textbox_annotation(
         let cy = raw_rect.y.clamp_or_lo(0.0, (scene.height_pt - ch).max(0.0));
         RectPt::new(cx, cy, cw, ch)
     } else {
-        RectPt::new(raw_rect.x.clamp_or_lo(2.0, (scene.width_pt - 2.0).max(2.0)), raw_rect.y.clamp_or_lo(2.0, (scene.height_pt - 2.0).max(2.0)), 0.0, 0.0)
+        RectPt::new(
+            raw_rect.x.clamp_or_lo(2.0, (scene.width_pt - 2.0).max(2.0)),
+            raw_rect.y.clamp_or_lo(2.0, (scene.height_pt - 2.0).max(2.0)),
+            0.0,
+            0.0,
+        )
     };
     if bordered && has_box {
         scene.primitives.push(ScenePrimitive::Path {
@@ -970,23 +983,10 @@ fn render_textbox_annotation(
         TextBoxAlign::Center => (rect.x + rect.width * 0.5, TextAnchor::Middle),
         TextBoxAlign::Right => (rect.x + (rect.width - 4.0).max(0.0), TextAnchor::End),
     };
-    let max_inner_w = (rect.width - 8.0).max(12.0);
-    let max_lines = if has_box { ((rect.height - 4.0).max(line_h) / line_h).ceil() as usize } else { usize::MAX };
-    let mut display_lines: Vec<RichText> = Vec::new();
-    for rich in parse_multiline_markup(body) {
-        if has_box && measure_text_pt_with_typography(&rich, font_size, typography, None).width_pt > max_inner_w {
-            let rem = max_lines.saturating_sub(display_lines.len()).max(1);
-            for wrapped in super::wrap_plain_lines_bounded(&rich.plain_text(), max_inner_w, rem, font_size, typography) {
-                display_lines.push(RichText::plain(wrapped));
-            }
-        } else {
-            display_lines.push(rich);
-        }
-    }
     if has_box {
         scene.primitives.push(ScenePrimitive::PushClip { rect });
     }
-    for (idx, rich) in display_lines.into_iter().enumerate() {
+    for (idx, rich) in parse_multiline_markup(body).into_iter().enumerate() {
         let y_pt = rect.y + 4.0 + font_size + (idx as f64) * line_h;
         if has_box && y_pt > rect.bottom() {
             break;
