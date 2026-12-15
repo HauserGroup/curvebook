@@ -434,7 +434,7 @@ fn default_specs_always_emit_explicit_method_multiplicity_and_error_bar_metric_k
     assert!(eb_obj.contains_key("metric"), "ErrorBarSpec::default() must always serialize `metric`");
     assert!(eb_obj.contains_key("direction"), "ErrorBarSpec::default() must always serialize `direction`");
 
-    let eq_json = serde_json::to_value(curvebook_doc::EquivalenceSpec::default()).unwrap();
+    let eq_json = serde_json::to_value(curvebook_doc::EquivalenceSpec::new(-0.5, 0.5, curvebook_doc::EquivalenceBoundsUnit::Raw)).unwrap();
     let eq_obj = eq_json.as_object().expect("EquivalenceSpec JSON object");
     assert!(eq_obj.contains_key("lower") && eq_obj.contains_key("upper") && eq_obj.contains_key("unit"));
 

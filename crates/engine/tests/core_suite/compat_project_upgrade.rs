@@ -675,9 +675,15 @@ fn saved_legacy_default_projects_reopen_and_rerun_identically_across_schema_vers
         .execute("stats.run", json!({ "sheet_id": "res-tg", "source_sheet_id": "d-col", "kind": "unpaired_t", "selected_data_sets": [0, 1] }))
         .unwrap();
     session
-        .execute("stats.run", json!({ "sheet_id": "res-anova", "source_sheet_id": "d-col", "kind": "one_way_anova", "multiplicity": "None" }))
+        .execute(
+            "stats.run",
+            json!({ "sheet_id": "res-anova", "source_sheet_id": "d-col", "kind": "ordinary_one_way_anova", "multiplicity": "None" }),
+        )
         .unwrap();
     session.execute("graph.create", json!({ "sheet_id": "g-col", "data_sheet_id": "d-col", "option_id": "col.bar_replicates" })).unwrap();
+    session
+        .execute("graph.setKind", json!({ "sheet_id": "g-col", "kind": "column", "option_id": "col.bar_replicates", "error_bar_metric": "sd" }))
+        .unwrap();
 
     let orig_tg_scalars = session.document().result_sheet(&SheetId::new("res-tg")).unwrap().scalars.clone();
     let orig_anova_scalars = session.document().result_sheet(&SheetId::new("res-anova")).unwrap().scalars.clone();

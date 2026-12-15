@@ -370,6 +370,8 @@ fn wf21_human_kaplan_meier_survival_logistic_and_r4() -> TestRes {
     run.click("edit.km.gehan")?;
     run.click("edit.km.rmst")?;
     ensure(run.frame_meta().find_by_widget_id("edit.km.rmst_horizon").is_some(), "WF-21 expected RMST horizon input when RMST is checked")?;
+    run.click("edit.km.rmst_horizon")?;
+    run.type_text("10")?;
     run.commit_modal_ok()?;
     {
         let rs = run.document().result_sheet(&km_rs_id).ok_or("WF-21 missing KM ResultSheet")?;
@@ -410,7 +412,7 @@ fn wf21_human_kaplan_meier_survival_logistic_and_r4() -> TestRes {
         mv_status_columns: Vec::new(),
         mv_group_columns: Vec::new(),
         compute_rmst: true,
-        rmst_horizon: None,
+        rmst_horizon: Some(10.0),
     }))
     .map_err(|e| e.to_string())?;
     run.verify_reference(
