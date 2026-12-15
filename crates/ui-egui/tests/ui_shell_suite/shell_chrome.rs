@@ -4663,13 +4663,8 @@ fn menu_toggles_locale_scroll_and_disabled_submenu_state() -> TestRes {
     assert_eq!(en_opt.value, Some(json!(true)), "active English locale should report selected");
     for idx in 0..LOCALES.len() {
         if let Some(opt) = driver.frame_meta().find_by_widget_id(&format!("popup.menu.ui.locale.set.opt.{idx}")) {
-            assert!(
-                opt.clipped_rect.height() + 0.5 >= opt.unclipped_rect.height(),
-                "locale option `{}` was vertically sliced: clipped={} unclipped={}",
-                opt.label,
-                opt.clipped_rect.height(),
-                opt.unclipped_rect.height()
-            );
+            let (ch, uh) = (opt.clipped_rect.height(), opt.unclipped_rect.height());
+            assert!(ch + 0.5 >= uh, "locale option `{}` was vertically sliced: clipped={ch} unclipped={uh}", opt.label);
         }
     }
 
@@ -4681,3 +4676,5 @@ fn menu_toggles_locale_scroll_and_disabled_submenu_state() -> TestRes {
     assert!(order_sub.disabled_reason.is_some(), "disabled Arrange -> Order submenu must expose disabled_reason");
     Ok(())
 }
+#[path = "shell_chrome_notices.rs"]
+mod notices;

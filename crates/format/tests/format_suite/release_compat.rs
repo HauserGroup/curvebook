@@ -357,3 +357,51 @@ fn legacy_default_specs_and_cached_results_reopen_identically_across_schema_vers
         );
     }
 }
+
+#[test]
+fn example_curvebook_projects_load_and_compile_cleanly() {
+    use std::path::Path;
+
+    let examples_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let expected = ["dose-response-ic50.curvebook", "one-way-anova.curvebook", "multi-panel-layout.curvebook"];
+
+    let mut discovered: Vec<std::path::PathBuf> = std::fs::read_dir(&examples_dir)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", examples_dir.display()))
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("curvebook"))
+        .collect();
+    discovered.sort();
+
+    for name in expected {
+        assert!(
+            discovered.iter().any(|p| p.file_name().and_then(|s| s.to_str()) == Some(name)),
+            "missing expected runnable example `{name}` in {}",
+            examples_dir.display()
+        );
+    }
+
+    for path in &discovered {
+        let label = path.file_name().and_then(|s| s.to_str()).unwrap_or("<unknown>");
+        let (doc, warnings) =
+            curvebook_format::open_project_file_with_warnings(path).unwrap_or_else(|e| panic!("{label}: failed to open example project: {e}"));
+        assert!(warnings.is_empty(), "{label}: expected 0 load warnings, got: {warnings:?}");
+        assert!(!doc.data_sheets.is_empty(), "{label}: expected at least one data sheet");
+        assert!(!doc.result_sheets.is_empty(), "{label}: expected at least one result sheet");
+        assert!(!doc.graph_sheets.is_empty(), "{label}: expected at least one graph sheet");
+
+        for graph in &doc.graph_sheets {
+            let scene =
+                curvebook_chart::compile_graph(graph, &doc).unwrap_or_else(|e| panic!("{label}: failed to compile graph `{}`: {e}", graph.id));
+            assert!(!scene.primitives.is_empty(), "{label}: graph `{}` compiled to empty scene", graph.id);
+        }
+        for layout in &doc.layout_sheets {
+            let scene =
+                curvebook_chart::compile_layout(layout, &doc).unwrap_or_else(|e| panic!("{label}: failed to compile layout `{}`: {e}", layout.id));
+            assert!(!scene.primitives.is_empty(), "{label}: layout `{}` compiled to empty scene", layout.id);
+        }
+
+        let resaved = save_project_bytes(&doc).unwrap_or_else(|e| panic!("{label}: save round-trip failed: {e}"));
+        let reopened = open_project_bytes(&resaved).unwrap_or_else(|e| panic!("{label}: reopen round-trip failed: {e}"));
+        assert_eq!(reopened, doc, "{label}: round-trip document mismatch");
+    }
+}

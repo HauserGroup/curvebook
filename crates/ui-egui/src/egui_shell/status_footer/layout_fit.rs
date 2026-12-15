@@ -11,6 +11,7 @@ use crate::egui_shell::icons::ICON_BADGE_PT;
 use crate::egui_shell::{EguiShellViewState, PendingUiIntents, ResponsiveShellLayout, Tokens, UiIntent};
 
 pub(super) const FOOTER_CTRL_H: f32 = 24.0;
+pub(super) const PERF_TELEMETRY_EFF_W: f32 = 236.0;
 
 /// Preview-filter display tier in the status footer collapse cascade (`R31.4`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -33,6 +34,7 @@ pub enum QuickStatsVerbosity {
 /// Deterministic responsive collapse decisions for the 11-slot status footer (`R31.4`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FooterCollapseState {
+    pub hide_perf_telemetry: bool,
     pub hide_rulers: bool,
     pub preview_filter: PreviewFilterCollapse,
     pub quick_stats: QuickStatsVerbosity,
@@ -48,6 +50,7 @@ pub(super) struct FooterTrailingFlags {
     pub(super) gallery_open: bool,
     pub(super) show_zoom: bool,
     pub(super) show_rulers: bool,
+    pub(super) show_perf_telemetry: bool,
     pub(super) fit_zoom_active: bool,
     pub(super) focused_secondary: bool,
 }
@@ -57,6 +60,7 @@ pub(super) struct FooterCollapseInputs {
     pub(super) show_rulers: bool,
     pub(super) show_zoom: bool,
     pub(super) show_preview_filter: bool,
+    pub(super) show_perf_telemetry: bool,
     pub(super) has_quick_stats: bool,
     pub(super) has_link: bool,
     pub(super) is_graph_or_layout: bool,
@@ -222,13 +226,17 @@ pub(super) fn required_footer_eff_w(state: FooterCollapseState, inp: &FooterColl
             PreviewFilterCollapse::Hidden => 0.0,
         };
     }
+    if inp.show_perf_telemetry && !state.hide_perf_telemetry {
+        right += PERF_TELEMETRY_EFF_W;
+    }
 
     left + center + right
 }
 
 /// Deterministic width-collapse cascade (`R31.4`):
-/// `Rulers (hide)` -> `Preview filter (icon-only -> hide)` -> `Quick-Stats (n · Mean · SD -> n)`
-/// -> `Gallery (hide)` -> `Zoom shrinks to Fit/% menu only` -> `Sheet selector truncates to minimum width`.
+/// `Perf telemetry (hide)` -> `Rulers (hide)` -> `Preview filter (icon-only -> hide)`
+/// -> `Quick-Stats (n · Mean · SD -> n)` -> `Gallery (hide)`
+/// -> `Zoom shrinks to Fit/% menu only` -> `Sheet selector truncates to minimum width`.
 pub(super) fn solve_footer_collapse_state(inp: &FooterCollapseInputs) -> FooterCollapseState {
     let mut state = FooterCollapseState {
         preview_filter: if inp.show_preview_filter { PreviewFilterCollapse::IconAndLabel } else { PreviewFilterCollapse::Hidden },
@@ -236,6 +244,12 @@ pub(super) fn solve_footer_collapse_state(inp: &FooterCollapseInputs) -> FooterC
     };
     if required_footer_eff_w(state, inp) <= inp.eff_w {
         return state;
+    }
+    if inp.show_perf_telemetry {
+        state.hide_perf_telemetry = true;
+        if required_footer_eff_w(state, inp) <= inp.eff_w {
+            return state;
+        }
     }
     if inp.show_rulers {
         state.hide_rulers = true;
@@ -309,6 +323,9 @@ pub(super) fn trailing_controls_budget_pt(
         PreviewFilterCollapse::IconOnly => 28.0 * s,
         PreviewFilterCollapse::Hidden => 0.0,
     };
+    if flags.show_perf_telemetry && !flags.collapse.hide_perf_telemetry {
+        w += PERF_TELEMETRY_EFF_W * s;
+    }
     let _ = preview_filter;
     w + 8.0 * s
 }

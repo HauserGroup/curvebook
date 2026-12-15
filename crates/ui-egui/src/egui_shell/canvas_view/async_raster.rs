@@ -49,11 +49,12 @@ pub(super) struct CachedCompiledScene {
 }
 
 /// Diagnostic snapshot of the single long-lived async canvas raster worker (`R15-GUI-04`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct CanvasAsyncWorkerStats {
     pub worker_spawn_count: u64,
     pub submitted_count: u64,
     pub rendered_count: u64,
+    pub last_render_ms: f64,
 }
 
 /// Inspect runtime statistics for the per-context async canvas raster worker, if initialized.
@@ -66,6 +67,7 @@ pub fn canvas_async_worker_stats(ctx: &egui::Context) -> Option<CanvasAsyncWorke
         worker_spawn_count: guard.worker_spawn_count,
         submitted_count: guard.submitted_count,
         rendered_count: guard.rendered_count,
+        last_render_ms: guard.last_render_ms,
     })
 }
 
@@ -109,6 +111,7 @@ pub(super) struct RasterWorkerResults {
     pub(super) submitted_count: u64,
     pub(super) rendered_count: u64,
     pub(super) worker_spawn_count: u64,
+    pub(super) last_render_ms: f64,
 }
 
 impl RasterWorkerResults {
@@ -291,6 +294,7 @@ pub(super) fn raster_worker_loop(rx: &mpsc::Receiver<RasterJobRequest>, results:
         let job = pending.remove(0);
         let mut wake_guard = WakeGuard { ctx: Some(job.ctx_wake.clone()), _job_guard: job.job_guard };
 
+        let started_at = std::time::Instant::now();
         let rendered = if let Some(view_affine) = job.view_affine {
             let kept_slot = if let Some(pos) = kept_by_slot.iter().position(|(sk, _)| *sk == job.slot_key) {
                 kept_by_slot.get_mut(pos)
@@ -325,12 +329,14 @@ pub(super) fn raster_worker_loop(rx: &mpsc::Receiver<RasterJobRequest>, results:
                 })
         };
 
+        let elapsed_ms = started_at.elapsed().as_secs_f64() * 1_000.0;
         coalesce_pending_raster_jobs(rx, &mut pending);
         let superseded = pending.iter().any(|p| p.slot_key == job.slot_key);
         if superseded {
             let _ = wake_guard.ctx.take();
         }
         if let Ok(mut guard) = results.write_or_recover() {
+            guard.last_render_ms = elapsed_ms;
             guard.rendered_count = guard.rendered_count.saturating_add(1);
             if !superseded {
                 guard.store_completed(job.slot_key, job.req_key, rendered);
