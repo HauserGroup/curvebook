@@ -1,13 +1,19 @@
-use super::vello_backend::{advance_dash_state, fill_clipped_polyline_px_into, text_intersects_clip, visible_path_bounds_px};
+use super::mipmap::{MAX_MIP_CACHE_BYTES, MAX_MIP_CACHE_ENTRIES, MipCache, MipKey, halve_premul_pixmap, hash_raster_image, mip_level_for_transform};
+use super::vello_backend::{
+    advance_dash_state, fill_clipped_polyline_px_into, small_text_snap_delta_px, text_intersects_clip, visible_path_bounds_px,
+};
 use super::{
-    ChartScene, ClipRectPx, MAX_CAPPED_RASTER_DIM_PX, MAX_RASTER_DIM_PX, MAX_RASTER_PIXELS, RenderError, RenderTargetSpec, render_scene,
-    render_scene_viewport,
+    ChartScene, ClipRectPx, MAX_CAPPED_RASTER_DIM_PX, MAX_RASTER_DIM_PX, MAX_RASTER_PIXELS, RenderError, RenderOptions, RenderTargetSpec,
+    render_scene, render_scene_viewport, render_scene_with_options,
 };
 use curvebook_chart::{
-    FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint, TextAnchor,
+    FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, StrokePaint,
+    TextAnchor,
 };
+use curvebook_doc::{CropInsetsPt, ImageMimeKind};
 use curvebook_palette::{CanvasPreviewFilter, LineDashStyle, Rgba8};
 use curvebook_text::RichText;
+use vello_cpu::kurbo::Affine;
 
 const CIRCLE_KAPPA: f64 = 0.552_284_749_830_793_6;
 
@@ -871,4 +877,161 @@ fn draw_raster_image_ignores_non_finite_origin_and_respects_fractional_clip() {
     assert_eq!(px_at(15, 20), Some(&[255, 255, 255, 255][..]));
     // Interior pixel (15, 15) at center (15.5, 15.5) must be blended red.
     assert_eq!(px_at(15, 15), Some(&[220, 30, 30, 255][..]));
+}
+
+fn make_raster_prim(asset_id: &str, width: u32, height: u32, rgba: Vec<u8>, bounds_pt: RectPt) -> SceneRasterImage {
+    SceneRasterImage {
+        asset_id: asset_id.to_owned(),
+        media_type: ImageMimeKind::Png,
+        pixel_size: (width, height),
+        rgba,
+        bounds_pt,
+        crop: CropInsetsPt::default(),
+        rotation_deg: 0.0,
+        clip: None,
+    }
+}
+
+#[test]
+fn mipmap_checkerboard_downscales_to_uniform_mid_gray() {
+    // 64x64 1x1 black/white checkerboard downscaled 8x to 8x8.
+    let (w, h) = (64u32, 64u32);
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let v = if (x + y) % 2 == 0 { 0u8 } else { 255u8 };
+            rgba.extend_from_slice(&[v, v, v, 255]);
+        }
+    }
+    assert_eq!(mip_level_for_transform(Affine::scale(0.125), w, h), 3);
+    assert_eq!(mip_level_for_transform(Affine::scale(0.5), w, h), 1);
+    assert_eq!(mip_level_for_transform(Affine::scale(0.51), w, h), 0);
+    assert_eq!(mip_level_for_transform(Affine::scale(f64::NAN), w, h), 0);
+    assert_eq!(mip_level_for_transform(Affine::scale(0.0), w, h), 0);
+    assert_eq!(mip_level_for_transform(Affine::scale(0.125), 1, 64), 0);
+    assert_eq!(mip_level_for_transform(Affine::scale(1e-6), 8192, 8192), 12);
+
+    let mut scene = ChartScene::new("mip-checker", "Checker", 8.0, 8.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::RasterImage(make_raster_prim("checker-64", w, h, rgba, RectPt::new(0.0, 0.0, 8.0, 8.0))));
+
+    let target = RenderTargetSpec { width_px: 8, height_px: 8, dpi: 72 };
+    let img = render_scene_with_options(&scene, target, RenderOptions { image_mips: true, ..RenderOptions::default() }).expect("mip render");
+    for &[r, g, b, a] in img.rgba.as_chunks::<4>().0 {
+        assert_eq!(a, 255);
+        assert!(r.abs_diff(128) <= 2 && g.abs_diff(128) <= 2 && b.abs_diff(128) <= 2, "expected uniform mid-gray (~128), got ({r}, {g}, {b}, {a})");
+    }
+}
+
+#[test]
+fn mipmap_odd_dimensions_and_transparency_halving_are_halo_free() {
+    // Odd 3x5 opaque red image halves to 2x3 -> 1x2 -> 1x1 cleanly.
+    let mut cache = MipCache::new();
+    let mut rgba_3x5 = Vec::with_capacity(3 * 5 * 4);
+    for _ in 0..(3 * 5) {
+        rgba_3x5.extend_from_slice(&[200, 40, 20, 255]);
+    }
+    let prim_3x5 = make_raster_prim("odd-3x5", 3, 5, rgba_3x5, RectPt::new(0.0, 0.0, 3.0, 5.0));
+    let mip1 = cache.resolve(&prim_3x5, 1).expect("3x5 level 1");
+    assert_eq!((mip1.width(), mip1.height()), (2, 3));
+    let mip2 = cache.resolve(&prim_3x5, 2).expect("3x5 level 2");
+    assert_eq!((mip2.width(), mip2.height()), (1, 2));
+    let mip3 = cache.resolve(&prim_3x5, 3).expect("3x5 level 3");
+    assert_eq!((mip3.width(), mip3.height()), (1, 1));
+    assert_eq!(mip3.data().first().map(|p| (p.r, p.g, p.b, p.a)), Some((200, 40, 20, 255)));
+
+    // 1x1 image stays 1x1 on halve_premul_pixmap without panicking.
+    let prim_1x1 = make_raster_prim("one-1x1", 1, 1, vec![10, 20, 30, 255], RectPt::new(0.0, 0.0, 1.0, 1.0));
+    let mip0_1x1 = cache.resolve(&prim_1x1, 0).expect("1x1 level 0");
+    let halved_1x1 = halve_premul_pixmap(&mip0_1x1).expect("1x1 halve");
+    assert_eq!((halved_1x1.width(), halved_1x1.height()), (1, 1));
+    assert_eq!(halved_1x1.data().first().map(|p| (p.r, p.g, p.b, p.a)), Some((10, 20, 30, 255)));
+
+    // 2x2: left column opaque pure red (255, 0, 0, 255), right column transparent white (255, 255, 255, 0).
+    // Premultiplying at level 0 zeroes transparent white RGB, so halving produces (128, 0, 0, 128) —
+    // pure red at 50% alpha with zero white/green/blue halo!
+    let rgba_halo = vec![
+        255, 0, 0, 255, 255, 255, 255, 0, // row 0
+        255, 0, 0, 255, 255, 255, 255, 0, // row 1
+    ];
+    let prim_halo = make_raster_prim("halo-2x2", 2, 2, rgba_halo, RectPt::new(0.0, 0.0, 2.0, 2.0));
+    let mip_halo = cache.resolve(&prim_halo, 1).expect("halo level 1");
+    assert_eq!((mip_halo.width(), mip_halo.height()), (1, 1));
+    let px = mip_halo.data().first().copied().expect("single pixel");
+    assert_eq!(px.g, 0, "transparent white must not bleed green halo");
+    assert_eq!(px.b, 0, "transparent white must not bleed blue halo");
+    assert_eq!(px.r, px.a, "unpremultiplied red must remain 100% pure red");
+    assert_eq!(px.a, 128);
+}
+
+#[test]
+fn mip_cache_lru_eviction_and_hit_miss_pixel_identity() {
+    let mut cache = MipCache::new();
+    let rgba_a = [12u8, 34, 56, 255].repeat(16);
+    let prim_a = make_raster_prim("a", 4, 4, rgba_a, RectPt::new(0.0, 0.0, 4.0, 4.0));
+
+    // Miss then hit produce identical pixels.
+    let miss_pix = cache.resolve(&prim_a, 1).expect("miss resolve");
+    let hit_pix = cache.resolve(&prim_a, 1).expect("hit resolve");
+    assert_eq!(miss_pix.data(), hit_pix.data());
+
+    let key_a0 = MipKey { asset_hash: hash_raster_image(&prim_a), width: 4, height: 4, level: 0 };
+    assert!(cache.contains_key(&key_a0));
+
+    // Insert more than MAX_MIP_CACHE_ENTRIES distinct 2x2 images to trigger LRU eviction.
+    for i in 0..(MAX_MIP_CACHE_ENTRIES + 16) {
+        let b = (i & 0xFF) as u8;
+        let prim =
+            make_raster_prim(&format!("tiny-{i}"), 2, 2, [b, b.wrapping_add(1), b.wrapping_add(2), 255].repeat(4), RectPt::new(0.0, 0.0, 2.0, 2.0));
+        let _ = cache.resolve(&prim, 0).expect("tiny resolve");
+    }
+    assert!(cache.entry_count() <= MAX_MIP_CACHE_ENTRIES);
+    assert!(cache.total_bytes() <= MAX_MIP_CACHE_BYTES);
+    assert!(!cache.contains_key(&key_a0), "oldest LRU entry should have been evicted");
+
+    // Re-resolving evicted image after miss produces identical pixels to the original.
+    let re_miss = cache.resolve(&prim_a, 1).expect("re-resolve after eviction");
+    assert_eq!(miss_pix.data(), re_miss.data());
+}
+
+#[test]
+fn small_text_snapping_aligns_subpixel_y_preserves_pan_and_skips_rotated_or_large() {
+    // Unit checks on small_text_snap_delta_px.
+    let id = Affine::IDENTITY;
+    assert_eq!(small_text_snap_delta_px(10.3, 20.2, 8.0, 45.0, id), (0.0, 0.0), "rotated text must not snap");
+    assert_eq!(small_text_snap_delta_px(10.3, 20.2, 36.0, 0.0, id), (0.0, 0.0), "large 36pt text must not snap");
+    assert_eq!(small_text_snap_delta_px(10.3, 20.2, 8.0, 0.0, Affine::new([1.0, 0.1, 0.0, 1.0, 0.0, 0.0])), (0.0, 0.0), "sheared view must not snap");
+    assert_eq!(small_text_snap_delta_px(f64::NAN, 20.2, 8.0, 0.0, id), (0.0, 0.0), "non-finite coord must not snap");
+
+    // 8 pt horizontal label at y = 20.0 vs y = 20.2 produces identical pixels with snap_small_text: true.
+    let make_label_scene = |x_pt: f64, y_pt: f64| -> ChartScene {
+        let mut scene = ChartScene::new("snap-text", "SnapText", 120.0, 40.0, Some(Rgba8::WHITE));
+        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: RichText::plain("Dose 10 uM"),
+            anchor_pt: PointPt::new(x_pt, y_pt),
+            anchor: TextAnchor::Start,
+            font_size_pt: 8.0,
+            rotation_deg: 0.0,
+            color: Rgba8::BLACK,
+        }));
+        scene
+    };
+    let target = RenderTargetSpec { width_px: 120, height_px: 40, dpi: 72 };
+    let snap_opts = RenderOptions { snap_small_text: true, ..RenderOptions::default() };
+
+    let img_y0 = render_scene_with_options(&make_label_scene(10.0, 20.0), target, snap_opts).expect("snap y=20.0");
+    let img_y2 = render_scene_with_options(&make_label_scene(10.0, 20.2), target, snap_opts).expect("snap y=20.2");
+    assert_eq!(img_y0.rgba, img_y2.rgba, "8pt label at y=20.0 and y=20.2 must rasterize identically with snap_small_text");
+    assert!(img_y0.rgba.as_chunks::<4>().0.iter().any(|px| px[0] < 128), "label must actually draw ink");
+
+    // Whole-pixel pan invariance: viewport tx=0.0 vs tx=17.0 shifts pixels by exactly 17 px.
+    let pan_scene = make_label_scene(10.3, 20.2);
+    let vp_0 = render_scene_viewport(&pan_scene, 140, 40, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], CanvasPreviewFilter::Normal).expect("vp tx=0");
+    let vp_17 = render_scene_viewport(&pan_scene, 140, 40, [1.0, 0.0, 0.0, 1.0, 17.0, 0.0], CanvasPreviewFilter::Normal).expect("vp tx=17");
+    for y in 0..40usize {
+        for x in 0..(140 - 17) {
+            let idx0 = (y * 140 + x) * 4;
+            let idx17 = (y * 140 + (x + 17)) * 4;
+            assert_eq!(vp_0.rgba.get(idx0..idx0 + 4), vp_17.rgba.get(idx17..idx17 + 4), "whole-pixel pan mismatch at ({x}, {y})");
+        }
+    }
 }

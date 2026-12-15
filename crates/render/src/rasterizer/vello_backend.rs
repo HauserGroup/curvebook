@@ -21,11 +21,13 @@ use vello_cpu::{
 
 use crate::RenderTargetSpec;
 
+use super::mipmap;
 use super::{ClipRectPx, RasterImage, RenderError, RenderOptions, apply_canvas_preview_filter, initial_background_fill, validate_raster_target_dims};
 
 const MITER_LIMIT: f64 = 4.0;
 const MAX_GLYPH_COORD_PX: f64 = 1.0e6;
 const MAX_CURVE_COORD_PX: f64 = 1.0e6;
+pub(super) const MAX_SNAP_TEXT_PX: f64 = 24.0;
 
 #[derive(Debug, Clone, Copy)]
 struct PointPx {
@@ -99,8 +101,8 @@ pub fn render_scene_viewport(
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let dpi = (det.sqrt() * 72.0).round().clamp_or_lo(1.0, f64::from(u16::MAX)) as u16;
-    let mut img =
-        render_scene_with_affine(scene, width_px, height_px, dpi, view_affine, RenderOptions::default(), ExportTypography::global_default(), None)?;
+    let options = RenderOptions { transparent_bg: false, image_mips: true, snap_small_text: true };
+    let mut img = render_scene_with_affine(scene, width_px, height_px, dpi, view_affine, options, ExportTypography::global_default(), None)?;
     if filter != CanvasPreviewFilter::Normal {
         apply_canvas_preview_filter(&mut img, filter);
     }
@@ -197,7 +199,7 @@ fn render_scene_with_affine(
                 if !active_clip.is_empty() && text_intersects_clip(text, view, active_clip) {
                     circle_batch.flush(&mut ctx, &mut active_vello_clip, canvas_clip);
                     sync_vello_clip(&mut ctx, &mut active_vello_clip, active_clip, canvas_clip);
-                    draw_text(&mut ctx, text, view, typography, fallbacks.as_deref_mut());
+                    draw_text(&mut ctx, text, view, options.snap_small_text, typography, fallbacks.as_deref_mut());
                 }
             }
             ScenePrimitive::RasterImage(raster) => {
@@ -205,7 +207,7 @@ fn render_scene_with_affine(
                 if !effective_clip.is_empty() && raster_image_intersects_clip(raster, view, effective_clip) {
                     circle_batch.flush(&mut ctx, &mut active_vello_clip, canvas_clip);
                     sync_vello_clip(&mut ctx, &mut active_vello_clip, effective_clip, canvas_clip);
-                    draw_raster_image(&mut ctx, raster, view);
+                    draw_raster_image(&mut ctx, raster, view, options.image_mips);
                 }
             }
             ScenePrimitive::PushClip { rect } => {
@@ -1313,10 +1315,33 @@ fn draw_path(
     }
 }
 
+pub(super) fn small_text_snap_delta_px(tx_pt: f64, ty_pt: f64, font_size_pt: f64, angle_deg: f64, view: Affine) -> (f64, f64) {
+    let [a, b, c, d, _, _] = view.as_coeffs();
+    if angle_deg.abs() > 1e-3
+        || b.abs() > 1e-6
+        || c.abs() > 1e-6
+        || !tx_pt.is_finite()
+        || !ty_pt.is_finite()
+        || !font_size_pt.is_finite()
+        || font_size_pt <= 0.0
+    {
+        return (0.0, 0.0);
+    }
+    let font_px = font_size_pt * a.abs().max(d.abs());
+    if !font_px.is_finite() || font_px > MAX_SNAP_TEXT_PX {
+        return (0.0, 0.0);
+    }
+    let Some(origin_px) = map_pt_affine(view, tx_pt, ty_pt) else {
+        return (0.0, 0.0);
+    };
+    (origin_px.x.round() - origin_px.x, origin_px.y.round() - origin_px.y)
+}
+
 fn draw_text(
     ctx: &mut RenderContext,
     text: &PositionedText,
     view: Affine,
+    snap_small_text: bool,
     typography: &ExportTypography,
     mut fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
 ) {
@@ -1349,6 +1374,7 @@ fn draw_text(
         let anchor_dx = text.anchor.horizontal_offset_pt(total_advance);
         let tx_pt = text.anchor_pt.x + anchor_dx * cos_a - y_line * sin_a;
         let ty_pt = text.anchor_pt.y + anchor_dx * sin_a + y_line * cos_a;
+        let snap_px = if snap_small_text { small_text_snap_delta_px(tx_pt, ty_pt, text.font_size_pt, angle_deg, view) } else { (0.0, 0.0) };
 
         for glyph in &outlines {
             if glyph.commands.is_empty() {
@@ -1359,7 +1385,7 @@ fn draw_text(
                 continue;
             }
             glyph_path.truncate(0);
-            if build_glyph_bezpath(&glyph.commands, tx_pt, ty_pt, view, &mut glyph_path) && !glyph_path.is_empty() {
+            if build_glyph_bezpath(&glyph.commands, tx_pt, ty_pt, view, snap_px, &mut glyph_path) && !glyph_path.is_empty() {
                 ctx.set_paint(rgba8_to_vello_color(color));
                 ctx.fill_path(&glyph_path);
             }
@@ -1367,10 +1393,11 @@ fn draw_text(
     }
 }
 
-fn build_glyph_bezpath(cmds: &[GlyphOutlineCmd], tx_pt: f64, ty_pt: f64, view: Affine, out: &mut BezPath) -> bool {
+fn build_glyph_bezpath(cmds: &[GlyphOutlineCmd], tx_pt: f64, ty_pt: f64, view: Affine, snap_px: (f64, f64), out: &mut BezPath) -> bool {
     let map = |x_pt: f64, y_pt: f64| -> Option<Point> {
         let pt = map_pt_affine(view, x_pt + tx_pt, y_pt + ty_pt)?;
-        (pt.x.abs() <= MAX_GLYPH_COORD_PX && pt.y.abs() <= MAX_GLYPH_COORD_PX).then_some(pt)
+        let snapped = Point::new(pt.x + snap_px.0, pt.y + snap_px.1);
+        (snapped.x.abs() <= MAX_GLYPH_COORD_PX && snapped.y.abs() <= MAX_GLYPH_COORD_PX).then_some(snapped)
     };
 
     let mut has_current = false;
@@ -1425,7 +1452,7 @@ fn build_glyph_bezpath(cmds: &[GlyphOutlineCmd], tx_pt: f64, ty_pt: f64, view: A
     true
 }
 
-fn draw_raster_image(ctx: &mut RenderContext, prim: &SceneRasterImage, view: Affine) {
+fn draw_raster_image(ctx: &mut RenderContext, prim: &SceneRasterImage, view: Affine, image_mips: bool) {
     let (src_w, src_h) = prim.pixel_size;
     let Some(expected_len) = (src_w as usize).checked_mul(src_h as usize).and_then(|p| p.checked_mul(4)) else {
         return;
@@ -1453,17 +1480,27 @@ fn draw_raster_image(ctx: &mut RenderContext, prim: &SceneRasterImage, view: Aff
         return;
     }
 
-    let pixmap = Pixmap::from_parts(prim.rgba.clone(), w_u16, h_u16, PixelMetadata::new(ImageAlphaType::Alpha, true));
-
     let world_from_doc = view * Affine::translate((cx, cy)) * Affine::rotate(prim.rotation_deg.to_radians()) * Affine::translate((-cx, -cy));
-    let doc_from_src_px =
+    let base_doc_from_src_px =
         Affine::translate((bounds.x, bounds.y)) * Affine::scale_non_uniform(bounds.width / f64::from(src_w), bounds.height / f64::from(src_h));
+    let (pixmap, doc_from_src_px) = if image_mips {
+        let level = mipmap::mip_level_for_transform(world_from_doc * base_doc_from_src_px, src_w, src_h);
+        let Some(mip) = mipmap::resolve_cached_mip(prim, level) else {
+            return;
+        };
+        let scaled = Affine::translate((bounds.x, bounds.y))
+            * Affine::scale_non_uniform(bounds.width / f64::from(mip.width()), bounds.height / f64::from(mip.height()));
+        (mip, scaled)
+    } else {
+        let raw = Pixmap::from_parts(prim.rgba.clone(), w_u16, h_u16, PixelMetadata::new(ImageAlphaType::Alpha, true));
+        (Arc::new(raw), base_doc_from_src_px)
+    };
 
     ctx.set_transform(world_from_doc);
     ctx.set_paint_transform(doc_from_src_px);
     ctx.set_fill_rule(Fill::NonZero);
     ctx.set_paint(Image {
-        image: ImageSource::Pixmap(Arc::new(pixmap)),
+        image: ImageSource::Pixmap(pixmap),
         sampler: ImageSampler { x_extend: Extend::Pad, y_extend: Extend::Pad, quality: ImageQuality::Medium, alpha: 1.0 },
     });
     ctx.fill_rect(&Rect::new(vis.x, vis.y, vis.right(), vis.bottom()));

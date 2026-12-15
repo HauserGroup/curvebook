@@ -1,6 +1,7 @@
 //! Deterministic software rasterizer converting [`curvebook_chart::ChartScene`] into RGBA pixels.
 
 mod image;
+mod mipmap;
 #[cfg(test)]
 mod tests;
 mod vello_backend;
@@ -406,6 +407,14 @@ pub struct RenderOptions {
     /// fully transparent (`alpha = 0`) pixels while preserving all foreground/plot primitives.
     #[serde(default)]
     pub transparent_bg: bool,
+    /// When `true`, downsample raster images using box-filtered premultiplied mipmaps when drawn
+    /// at less than `0.5x` source pixel scale.
+    #[serde(default)]
+    pub image_mips: bool,
+    /// When `true`, snap small horizontal text (`<= 24 px`) to whole device pixels for crisp
+    /// on-screen rendering while preserving whole-pixel pan invariance.
+    #[serde(default)]
+    pub snap_small_text: bool,
 }
 
 /// Rasterize a [`ChartScene`] onto a deterministic RGBA buffer matching `target`.

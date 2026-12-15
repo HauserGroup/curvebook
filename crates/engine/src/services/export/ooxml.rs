@@ -67,8 +67,13 @@ fn render_ooxml_figure(
     let image = match vector_format {
         OoxmlVectorFormat::PngWithSvg => {
             let spec = resolve_strict_raster_target(scene, None, None, Some(dpi))?;
-            let raster =
-                render_scene_with_options_and_typography(scene, spec, RenderOptions { transparent_bg: false }, typography, Some(&mut fallbacks))?;
+            let raster = render_scene_with_options_and_typography(
+                scene,
+                spec,
+                RenderOptions { transparent_bg: false, ..RenderOptions::default() },
+                typography,
+                Some(&mut fallbacks),
+            )?;
             let png_bytes = encode_png(&raster)?;
             let svg_opts = SvgExportOptions { outline_text, ..SvgExportOptions::default() };
             let svg_bytes = render_svg_with_typography(scene, &svg_opts, typography, Some(&mut fallbacks))?.into_bytes();
@@ -88,8 +93,13 @@ fn render_ooxml_figure(
         }
         OoxmlVectorFormat::PngOnly => {
             let spec = resolve_strict_raster_target(scene, None, None, Some(dpi))?;
-            let raster =
-                render_scene_with_options_and_typography(scene, spec, RenderOptions { transparent_bg: false }, typography, Some(&mut fallbacks))?;
+            let raster = render_scene_with_options_and_typography(
+                scene,
+                spec,
+                RenderOptions { transparent_bg: false, ..RenderOptions::default() },
+                typography,
+                Some(&mut fallbacks),
+            )?;
             let png_bytes = encode_png(&raster)?;
             OoxmlFigureImage::PngOnly { png_bytes }
         }
