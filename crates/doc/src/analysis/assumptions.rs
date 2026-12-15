@@ -1,0 +1,624 @@
+//! Declarative per-test null hypotheses, supporting/uncheckable assumptions (`SP8.3`), and
+//! statistical default rationales with reviewer-ready sentences (`SP4.1`, `SP10.4`).
+//!
+//! References:
+//! - Fay, M. P., & Proschan, M. A. (2010). Wilcoxon-Mann-Whitney or t-test? On assumptions for
+//!   hypothesis tests and multiple interpretations of decision rules. *Statistics Surveys*, 4, 1–39.
+//! - Lazic, S. E., Clarke-Williams, C. J., & Munafo, M. R. (2018). What exactly is 'N' in cell
+//!   culture and animal experiments? *PLOS Biology*, 16(4), e2005282.
+//! - Pocock, S. J., Clayton, T. C., & Altman, D. G. (2002). Survival plots of time-to-event
+//!   outcomes in clinical trials. *The Lancet*, 359(9318), 1686–1689.
+//! - Delacre, M., Lakens, D., & Leys, C. (2017). Why psychologists should by default use Welch's
+//!   t-test instead of Student's t-test. *International Review of Social Psychology*, 30(1), 92–101.
+//! - Delacre, M., Leys, C., Mora, Y. L., & Lakens, D. (2019). Taking parametric assumptions
+//!   seriously: arguments for the use of Welch's F-test instead of the classical F-test in one-way
+//!   ANOVA. *International Review of Social Psychology*, 32(1), 13.
+//! - Games, P. A., & Howell, J. F. (1976). Pairwise multiple comparison procedures with unequal
+//!   N's and/or variances. *Journal of Educational Statistics*, 1(2), 113–125.
+//! - Bender, R., & Lange, S. (2001). Adjusting for multiple testing — when and how? *Journal of
+//!   Clinical Epidemiology*, 54(4), 343–349.
+//! - Weissgerber, T. L., Milic, N. M., Winham, S. J., & Garovic, V. D. (2015). Beyond bar and
+//!   line graphs: time for a new data presentation paradigm. *PLOS Biology*, 13(4), e1002128.
+//! - Kenward, M. G., & Roger, J. H. (1997). Small sample inference for fixed effects from
+//!   restricted maximum likelihood. *Biometrics*, 53(3), 983–997.
+//! - Wasserstein, R. L., & Lazar, N. A. (2016). The ASA statement on p-values: context, process,
+//!   and purpose. *The American Statistician*, 70(2), 129–133.
+
+use super::{AnalysisKind, ContingencyMethod, CorrelationMethod, GlmFamily, MultivariateSpec, OneWayMethod, SurvivalAnalysisSpec, TwoGroupMethod};
+
+/// Stated null hypothesis, supporting statistical assumptions, and uncheckable design assumptions
+/// for a statistical test family (`SP8.3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TestAssumptionsSpec {
+    /// Human-readable test or model label.
+    pub test_label: &'static str,
+    /// Exact null hypothesis tested under the reported *P* value.
+    pub null_hypothesis: &'static str,
+    /// Distributional, structural, or model assumptions required for the reported interpretation.
+    pub supporting_assumptions: &'static str,
+    /// Design assumptions that the observed data alone cannot verify.
+    pub uncheckable_assumptions: &'static str,
+}
+
+impl TestAssumptionsSpec {
+    /// Format a concise plain-language summary suitable for the `Assumptions` details drawer and
+    /// methods report (`SP8.3`).
+    #[must_use]
+    pub fn format_summary(&self) -> String {
+        format!(
+            "Null hypothesis: {} Supporting assumptions: {} Uncheckable design assumptions: {}",
+            self.null_hypothesis, self.supporting_assumptions, self.uncheckable_assumptions
+        )
+    }
+}
+
+const UNCHECKABLE_INDEPENDENT_GROUPS: &str =
+    "Independent experimental units (biological replicates, not technical sub-replicates) and representative sampling from the target populations.";
+const UNCHECKABLE_PAIRED_OR_RM: &str = "Independent subjects/blocks (experimental units), valid within-subject pairing or matching without unmodeled carryover, and representative sampling.";
+const UNCHECKABLE_ONE_SAMPLE: &str = "Independent experimental units and representative sampling from the target population.";
+const UNCHECKABLE_REGRESSION: &str =
+    "Independent experimental units, correctly specified functional form without unmeasured confounding, and representative sampling.";
+const UNCHECKABLE_SURVIVAL: &str = "Independent experimental units, non-informative censoring (censoring unrelated to prognosis), representative sampling, and adequate follow-up (review median follow-up and number at risk).";
+
+/// Look up the declarative stated null hypothesis and supporting/uncheckable assumptions for
+/// `kind` (`SP8.3`, sourced from `docs/reference/analyses.md`).
+///
+/// Returns `None` for non-inferential transforms, simulations, or imported snapshots.
+#[must_use]
+pub fn test_assumptions_for_kind(kind: &AnalysisKind) -> Option<TestAssumptionsSpec> {
+    match kind {
+        AnalysisKind::TwoGroupComparison(spec) => Some(two_group_assumptions(spec.method)),
+        AnalysisKind::OneWayAnova(spec) => Some(one_way_assumptions(spec.method, spec.mixed_effects_reml)),
+        AnalysisKind::FactorialAnova(_) => Some(TestAssumptionsSpec {
+            test_label: "Factorial ANOVA / mixed-effects model",
+            null_hypothesis: "H0: each tested main effect and interaction equals zero across factor levels.",
+            supporting_assumptions: "Approximately normal residuals with constant variance across cells (or correctly specified within-subject covariance for repeated-measures/REML models).",
+            uncheckable_assumptions: UNCHECKABLE_PAIRED_OR_RM,
+        }),
+        AnalysisKind::Ancova(_) => Some(TestAssumptionsSpec {
+            test_label: "One-way ANCOVA",
+            null_hypothesis: "H0: covariate-adjusted group means are equal.",
+            supporting_assumptions: "Linear response-covariate relationship, parallel group slopes (homogeneity of regression slopes), and homoscedastic normal residuals.",
+            uncheckable_assumptions: UNCHECKABLE_REGRESSION,
+        }),
+        AnalysisKind::NestedComparison(_) => Some(TestAssumptionsSpec {
+            test_label: "Nested mixed-effects comparison",
+            null_hypothesis: "H0: fixed-effect treatment means are equal after accounting for subcolumn cluster variance.",
+            supporting_assumptions: "Normally distributed cluster random intercepts and within-cluster residuals with constant variance.",
+            uncheckable_assumptions: "Independent top-level experimental units (clusters), valid nesting hierarchy, and representative sampling.",
+        }),
+        AnalysisKind::MultipleRowTTests(spec) => Some(TestAssumptionsSpec {
+            test_label: "Multiple row-wise comparisons",
+            null_hypothesis: "H0: no difference between groups within each tested row.",
+            supporting_assumptions: if spec.nonparametric {
+                "Rank-based per-row comparisons (Mann-Whitney stochastic equality or Wilcoxon symmetric paired differences) adjusted across the tested row family."
+            } else if spec.assume_equal_sd {
+                "Per-row normal errors with equal group variances (or paired differences), adjusted across the tested row family."
+            } else {
+                "Per-row normal errors allowing unequal group variances (Welch), adjusted across the tested row family."
+            },
+            uncheckable_assumptions: if spec.paired { UNCHECKABLE_PAIRED_OR_RM } else { UNCHECKABLE_INDEPENDENT_GROUPS },
+        }),
+        AnalysisKind::Contingency(spec) => Some(contingency_assumptions(spec.method)),
+        AnalysisKind::CochranMantelHaenszel(_) => Some(TestAssumptionsSpec {
+            test_label: "Cochran-Mantel-Haenszel stratified test",
+            null_hypothesis: "H0: conditional odds ratio equals 1 across all strata.",
+            supporting_assumptions: "Common odds ratio across strata (assess homogeneity with Breslow-Day / Woolf diagnostics) and fixed stratum margins.",
+            uncheckable_assumptions: UNCHECKABLE_INDEPENDENT_GROUPS,
+        }),
+        AnalysisKind::Survival(spec) => Some(survival_assumptions(spec)),
+        AnalysisKind::CompetingRisks(_) => Some(TestAssumptionsSpec {
+            test_label: "Competing-risks cumulative incidence (Gray's test)",
+            null_hypothesis: "H0: subdistribution cumulative incidence functions for the cause of interest are equal across groups.",
+            supporting_assumptions: "Mutually exclusive competing event types and non-informative right censoring.",
+            uncheckable_assumptions: UNCHECKABLE_SURVIVAL,
+        }),
+        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method, spearman_rank }) => {
+            let eff = method.unwrap_or(if *spearman_rank { CorrelationMethod::Spearman } else { CorrelationMethod::Pearson });
+            Some(correlation_assumptions(eff))
+        }
+        AnalysisKind::LinearRegression(spec) => Some(if spec.deming_model_ii {
+            TestAssumptionsSpec {
+                test_label: "Deming (errors-in-variables) regression",
+                null_hypothesis: "H0: methods agree without systematic bias (intercept = 0 and slope = 1).",
+                supporting_assumptions: "Linear relationship with known or accurately specified X/Y error variance ratio (lambda) and approximately normal errors.",
+                uncheckable_assumptions: UNCHECKABLE_PAIRED_OR_RM,
+            }
+        } else {
+            TestAssumptionsSpec {
+                test_label: "Ordinary linear regression",
+                null_hypothesis: "H0: population slope equals zero (no linear association between X and Y).",
+                supporting_assumptions: "Linear mean relationship, homoscedastic normal residuals around the fitted line, and negligible measurement error in X.",
+                uncheckable_assumptions: UNCHECKABLE_REGRESSION,
+            }
+        }),
+        AnalysisKind::SimpleLogisticRegression(_) => Some(TestAssumptionsSpec {
+            test_label: "Logistic regression",
+            null_hypothesis: "H0: regression coefficients equal zero (odds ratio = 1).",
+            supporting_assumptions: "Bernoulli binary outcomes, linear log-odds relationship in predictors, and absence of complete separation.",
+            uncheckable_assumptions: UNCHECKABLE_REGRESSION,
+        }),
+        AnalysisKind::GeneralizedLinearModel(spec) => Some(glm_assumptions(spec.family)),
+        AnalysisKind::NonlinearRegression(_) => Some(TestAssumptionsSpec {
+            test_label: "Nonlinear least-squares regression",
+            null_hypothesis: "H0 (for model comparisons): the simpler nested model describes the data as well as the fuller model.",
+            supporting_assumptions: "Specified parametric curve accurately represents the mean response; residuals follow the chosen weighting variance model and are approximately normal for standard intervals.",
+            uncheckable_assumptions: UNCHECKABLE_REGRESSION,
+        }),
+        AnalysisKind::RocCurve(_) => Some(TestAssumptionsSpec {
+            test_label: "ROC curve analysis",
+            null_hypothesis: "H0: area under the ROC curve equals 0.5 (no discrimination beyond chance).",
+            supporting_assumptions: "Verified binary reference standard; data-driven cutpoints (Youden J) are exploratory unless validated on independent data.",
+            uncheckable_assumptions: "Independent experimental units, error-free reference classification, and case-control spectrum matching the target clinical or assay population.",
+        }),
+        AnalysisKind::BlandAltman(_) => Some(TestAssumptionsSpec {
+            test_label: "Bland-Altman method agreement",
+            null_hypothesis: "Descriptive agreement analysis (bias and 95% limits of agreement); optional bias check tests H0: mean difference = 0.",
+            supporting_assumptions: "Differences are approximately normal with constant scatter across the measurement range (check proportional bias and funneling).",
+            uncheckable_assumptions: UNCHECKABLE_PAIRED_OR_RM,
+        }),
+        AnalysisKind::PassingBablok(_) => Some(TestAssumptionsSpec {
+            test_label: "Passing-Bablok regression",
+            null_hypothesis: "H0: methods agree without systematic bias (intercept = 0 and slope = 1).",
+            supporting_assumptions: "Linear, positively correlated relationship between continuous methods with measurement error in both X and Y.",
+            uncheckable_assumptions: UNCHECKABLE_PAIRED_OR_RM,
+        }),
+        AnalysisKind::LeveneTest(_) => Some(TestAssumptionsSpec {
+            test_label: "Levene / Brown-Forsythe variance homogeneity test",
+            null_hypothesis: "H0: population variances are equal across all groups.",
+            supporting_assumptions: "Continuous outcomes; median-centered Brown-Forsythe is robust to skewed distributions, while failure to reject does not prove equal variances.",
+            uncheckable_assumptions: UNCHECKABLE_INDEPENDENT_GROUPS,
+        }),
+        AnalysisKind::Manova(_) => Some(TestAssumptionsSpec {
+            test_label: "One-way MANOVA",
+            null_hypothesis: "H0: multivariate group mean vectors are equal across all outcomes.",
+            supporting_assumptions: "Multivariate normal residuals with homogeneous covariance matrices across groups (assess with Box's M).",
+            uncheckable_assumptions: UNCHECKABLE_INDEPENDENT_GROUPS,
+        }),
+        AnalysisKind::DescriptiveStats(_)
+        | AnalysisKind::OutlierDetection(_)
+        | AnalysisKind::FrequencyDistribution(_)
+        | AnalysisKind::RowStatistics(_)
+        | AnalysisKind::AreaUnderCurve(_)
+        | AnalysisKind::Multivariate(_)
+        | AnalysisKind::PValueStack(_)
+        | AnalysisKind::PowerAnalysis(_)
+        | AnalysisKind::MonteCarloSimulation(_)
+        | AnalysisKind::Transform(_)
+        | AnalysisKind::FitSplineLowess(_)
+        | AnalysisKind::CurveCalculus(_)
+        | AnalysisKind::FractionOfTotal(_)
+        | AnalysisKind::ImportedSnapshot(_) => None,
+    }
+}
+
+fn two_group_assumptions(method: TwoGroupMethod) -> TestAssumptionsSpec {
+    match method {
+        TwoGroupMethod::WelchT => TestAssumptionsSpec {
+            test_label: "Welch's unequal-variance t-test",
+            null_hypothesis: "H0: population means of the two groups are equal (mu_A = mu_B).",
+            supporting_assumptions: "Approximately normal group distributions (or sufficient n for the central limit theorem); does not assume equal variances.",
+            uncheckable_assumptions: UNCHECKABLE_INDEPENDENT_GROUPS,
+        },
+        TwoGroupMethod::UnpairedT => TestAssumptionsSpec {
+            test_label: "Unpaired Student's t-test",
+            null_hypothesis: "H0: population means of the two groups are equal (mu_A = mu_B).",
+            supporting_assumptions: "Approximately normal group distributions and equal population variances (homoscedasticity).",
+            uncheckable_assumptions: UNCHECKABLE_INDEPENDENT_GROUPS,
+        },
+        TwoGroupMethod::PairedT => TestAssumptionsSpec {
+            test_label: "Paired t-test",
+            null_hypothesis: "H0: mean of paired differences equals zero (mu_diff = 0).",
+            supporting_assumptions: "Paired differences (A - B) are approximately normal (individual group margins need not be normal).",
+            uncheckable_assumptions: UNCHECKABLE_PAIRED_OR_RM,
+        },
+        TwoGroupMethod::RatioPairedT => TestAssumptionsSpec {
+            test_label: "Ratio paired t-test",
+            null_hypothesis: "H0: geometric mean of paired ratios equals 1 (mean log-ratio = 0).",
+            supporting_assumptions: "Strictly positive paired observations whose log-ratios ln(A / B) are approximately normal.",
+            uncheckable_assumptions: UNCHECKABLE_PAIRED_OR_RM,
+        },
+        TwoGroupMethod::LognormalUnpairedT => TestAssumptionsSpec {
+            test_label: "Lognormal unpaired t-test",
+            null_hypothesis: "H0: population geometric means are equal (geometric mean ratio = 1).",
+            supporting_assumptions: "Strictly positive values that are approximately normal with equal variances on the natural-log scale.",
+            uncheckable_assumptions: UNCHECKABLE_INDEPENDENT_GROUPS,
+        },
+        TwoGroupMethod::LognormalWelchT => TestAssumptionsSpec {
+            test_label: "Lognormal Welch's t-test",
+            null_hypothesis: "H0: population geometric means are equal (geometric mean ratio = 1).",
+            supporting_assumptions: "Strictly positive values that are approximately normal on the natural-log scale; does not assume equal log-scale variances.",
+            uncheckable_assumptions: UNCHECKABLE_INDEPENDENT_GROUPS,
+        },
+        TwoGroupMethod::MannWhitneyU => TestAssumptionsSpec {
+            test_label: "Mann-Whitney U (Wilcoxon rank-sum) test",
+            null_hypothesis: "H0: stochastic equality P(X > Y) + 0.5*P(X = Y) = 0.5 (no systematic rank dominance).",
+            supporting_assumptions: "Ordinal or continuous outcomes. Interpreting the test or Hodges-Lehmann estimate as a pure difference in medians additionally requires identically shaped distributions differing only by a location shift (Fay & Proschan 2010).",
+            uncheckable_assumptions: UNCHECKABLE_INDEPENDENT_GROUPS,
+        },
+        TwoGroupMethod::BrunnerMunzel => TestAssumptionsSpec {
+            test_label: "Brunner-Munzel test",
+            null_hypothesis: "H0: stochastic equality P(X < Y) + 0.5*P(X = Y) = 0.5.",
+            supporting_assumptions: "Ordinal or continuous outcomes; valid under unequal variances and differing distribution shapes.",
+            uncheckable_assumptions: UNCHECKABLE_INDEPENDENT_GROUPS,
+        },
+        TwoGroupMethod::WilcoxonSignedRank => TestAssumptionsSpec {
+            test_label: "Wilcoxon matched-pairs signed-rank test",
+            null_hypothesis: "H0: distribution of paired differences is symmetric about zero (pseudomedian = 0).",
+            supporting_assumptions: "Continuous or ordinal paired differences. Interpreting the test as a test of the median difference and the Hodges-Lehmann interval as a CI for the median requires symmetric paired differences.",
+            uncheckable_assumptions: UNCHECKABLE_PAIRED_OR_RM,
+        },
+        TwoGroupMethod::PairedSignTest => TestAssumptionsSpec {
+            test_label: "Paired sign test",
+            null_hypothesis: "H0: probability of a positive paired difference equals 0.5 (median difference = 0).",
+            supporting_assumptions: "Ordinal or continuous paired differences; does not assume normality or symmetry (exact zeros are excluded from the binomial denominator).",
+            uncheckable_assumptions: UNCHECKABLE_PAIRED_OR_RM,
+        },
+        TwoGroupMethod::ShiftFunction => TestAssumptionsSpec {
+            test_label: "Decile shift function",
+            null_hypothesis: "H0: population deciles are equal across the two independent groups at each quantile.",
+            supporting_assumptions: "Continuous outcomes; compares full distribution shapes across deciles without assuming normality or equal variances.",
+            uncheckable_assumptions: UNCHECKABLE_INDEPENDENT_GROUPS,
+        },
+        TwoGroupMethod::KolmogorovSmirnov => TestAssumptionsSpec {
+            test_label: "Two-sample Kolmogorov-Smirnov test",
+            null_hypothesis: "H0: the two groups are drawn from the same continuous distribution (F_A = F_B).",
+            supporting_assumptions: "Continuous outcomes; sensitive to differences in location, spread, or shape simultaneously.",
+            uncheckable_assumptions: UNCHECKABLE_INDEPENDENT_GROUPS,
+        },
+        TwoGroupMethod::YuenT => TestAssumptionsSpec {
+            test_label: "Yuen's trimmed-mean t-test",
+            null_hypothesis: "H0: population trimmed means are equal at the specified trimming proportion.",
+            supporting_assumptions: "Continuous outcomes; robust to heavy tails and unequal variances without assuming equal group variances.",
+            uncheckable_assumptions: UNCHECKABLE_INDEPENDENT_GROUPS,
+        },
+        TwoGroupMethod::PairedYuenT => TestAssumptionsSpec {
+            test_label: "Paired Yuen trimmed-mean t-test",
+            null_hypothesis: "H0: population trimmed mean of paired differences (or difference of marginal trimmed means) equals zero.",
+            supporting_assumptions: "Continuous paired outcomes; robust to heavy tails and outliers at the specified trimming proportion.",
+            uncheckable_assumptions: UNCHECKABLE_PAIRED_OR_RM,
+        },
+        TwoGroupMethod::OneSampleT { .. } => TestAssumptionsSpec {
+            test_label: "One-sample t-test",
+            null_hypothesis: "H0: population mean equals the specified hypothetical value.",
+            supporting_assumptions: "Approximately normal observations (or sufficient n for the central limit theorem).",
+            uncheckable_assumptions: UNCHECKABLE_ONE_SAMPLE,
+        },
+        TwoGroupMethod::OneSampleWilcoxon { .. } => TestAssumptionsSpec {
+            test_label: "One-sample Wilcoxon signed-rank test",
+            null_hypothesis: "H0: distribution is symmetric about the specified hypothetical median.",
+            supporting_assumptions: "Continuous or ordinal observations; interpreting the Hodges-Lehmann interval as a CI for the median requires a symmetric distribution.",
+            uncheckable_assumptions: UNCHECKABLE_ONE_SAMPLE,
+        },
+        TwoGroupMethod::OneSampleRatioT { .. } => TestAssumptionsSpec {
+            test_label: "One-sample ratio t-test",
+            null_hypothesis: "H0: population geometric mean equals the specified positive hypothetical value.",
+            supporting_assumptions: "Strictly positive observations that are approximately normal on the natural-log scale.",
+            uncheckable_assumptions: UNCHECKABLE_ONE_SAMPLE,
+        },
+    }
+}
+
+fn one_way_assumptions(method: OneWayMethod, mixed_effects_reml: bool) -> TestAssumptionsSpec {
+    match method {
+        OneWayMethod::OrdinaryAnova => TestAssumptionsSpec {
+            test_label: "Ordinary one-way ANOVA",
+            null_hypothesis: "H0: all group population means are equal (mu_1 = ... = mu_k).",
+            supporting_assumptions: "Approximately normal residuals and equal population variances across all groups.",
+            uncheckable_assumptions: UNCHECKABLE_INDEPENDENT_GROUPS,
+        },
+        OneWayMethod::BrownForsytheAndWelch => TestAssumptionsSpec {
+            test_label: "Welch / Brown-Forsythe one-way ANOVA",
+            null_hypothesis: "H0: all group population means are equal (mu_1 = ... = mu_k).",
+            supporting_assumptions: "Approximately normal within-group distributions; does not assume equal variances across groups.",
+            uncheckable_assumptions: UNCHECKABLE_INDEPENDENT_GROUPS,
+        },
+        OneWayMethod::RepeatedMeasures { .. } => TestAssumptionsSpec {
+            test_label: if mixed_effects_reml { "Mixed-effects REML one-way model" } else { "Repeated-measures one-way ANOVA" },
+            null_hypothesis: "H0: all condition population means are equal across matched subjects.",
+            supporting_assumptions: if mixed_effects_reml {
+                "Normally distributed subject random effects and residuals under the chosen covariance structure; missing data assumed missing at random (MAR)."
+            } else {
+                "Approximately normal within-subject differences; classical F assumes sphericity (relaxed by Greenhouse-Geisser / Huynh-Feldt corrections)."
+            },
+            uncheckable_assumptions: UNCHECKABLE_PAIRED_OR_RM,
+        },
+        OneWayMethod::KruskalWallis => TestAssumptionsSpec {
+            test_label: "Kruskal-Wallis test",
+            null_hypothesis: "H0: all groups have the same distribution of ranks (no stochastic dominance among groups).",
+            supporting_assumptions: "Ordinal or continuous outcomes; interpreting the test as a comparison of group medians additionally requires similarly shaped distributions across groups.",
+            uncheckable_assumptions: UNCHECKABLE_INDEPENDENT_GROUPS,
+        },
+        OneWayMethod::Friedman => TestAssumptionsSpec {
+            test_label: "Friedman rank test",
+            null_hypothesis: "H0: condition rank distributions are identical within matched blocks.",
+            supporting_assumptions: "Ordinal or continuous outcomes measured across complete matched blocks with exchangeable block errors.",
+            uncheckable_assumptions: UNCHECKABLE_PAIRED_OR_RM,
+        },
+        OneWayMethod::LognormalOrdinary => TestAssumptionsSpec {
+            test_label: "Lognormal ordinary one-way ANOVA",
+            null_hypothesis: "H0: all group geometric means are equal.",
+            supporting_assumptions: "Strictly positive observations that are approximately normal with equal variances on the natural-log scale.",
+            uncheckable_assumptions: UNCHECKABLE_INDEPENDENT_GROUPS,
+        },
+        OneWayMethod::LognormalWelchBf => TestAssumptionsSpec {
+            test_label: "Lognormal Welch / Brown-Forsythe one-way ANOVA",
+            null_hypothesis: "H0: all group geometric means are equal.",
+            supporting_assumptions: "Strictly positive observations that are approximately normal on the natural-log scale; does not assume equal log-scale variances.",
+            uncheckable_assumptions: UNCHECKABLE_INDEPENDENT_GROUPS,
+        },
+        OneWayMethod::LognormalRepeatedMeasures { .. } => TestAssumptionsSpec {
+            test_label: "Lognormal repeated-measures one-way ANOVA",
+            null_hypothesis: "H0: all condition geometric means are equal across matched subjects.",
+            supporting_assumptions: "Strictly positive observations that are approximately normal on the natural-log scale with valid within-subject covariance.",
+            uncheckable_assumptions: UNCHECKABLE_PAIRED_OR_RM,
+        },
+        OneWayMethod::TrimmedMeansAnova => TestAssumptionsSpec {
+            test_label: "Trimmed-means one-way ANOVA",
+            null_hypothesis: "H0: all group population trimmed means are equal at the specified trimming proportion.",
+            supporting_assumptions: "Continuous outcomes; robust to heavy tails and unequal group variances.",
+            uncheckable_assumptions: UNCHECKABLE_INDEPENDENT_GROUPS,
+        },
+    }
+}
+
+fn contingency_assumptions(method: ContingencyMethod) -> TestAssumptionsSpec {
+    match method {
+        ContingencyMethod::FisherExact => TestAssumptionsSpec {
+            test_label: "Fisher's exact test",
+            null_hypothesis: "H0: row and column variables are independent (odds ratio = 1 in 2x2 tables).",
+            supporting_assumptions: "Mutually exclusive categorical counts; exact hypergeometric P value conditions on observed row and column totals.",
+            uncheckable_assumptions: UNCHECKABLE_INDEPENDENT_GROUPS,
+        },
+        ContingencyMethod::BarnardExact => TestAssumptionsSpec {
+            test_label: "Barnard's unconditional exact test",
+            null_hypothesis: "H0: binomial success probabilities are equal across the two groups.",
+            supporting_assumptions: "Independent binomial trials with fixed row (or column) totals; does not condition on both margins.",
+            uncheckable_assumptions: UNCHECKABLE_INDEPENDENT_GROUPS,
+        },
+        ContingencyMethod::PearsonChiSquare { .. } => TestAssumptionsSpec {
+            test_label: "Pearson chi-square test",
+            null_hypothesis: "H0: row and column classifications are independent.",
+            supporting_assumptions: "Mutually exclusive counts with adequate expected cell counts for the chi-square approximation.",
+            uncheckable_assumptions: UNCHECKABLE_INDEPENDENT_GROUPS,
+        },
+        ContingencyMethod::LikelihoodRatioG2 => TestAssumptionsSpec {
+            test_label: "Likelihood-ratio G-test",
+            null_hypothesis: "H0: row and column classifications are independent.",
+            supporting_assumptions: "Mutually exclusive multinomial counts with adequate expected cell counts for the chi-square deviance approximation.",
+            uncheckable_assumptions: UNCHECKABLE_INDEPENDENT_GROUPS,
+        },
+        ContingencyMethod::CochranArmitageTrend => TestAssumptionsSpec {
+            test_label: "Cochran-Armitage test for trend",
+            null_hypothesis: "H0: no linear trend in proportions across ordered categories.",
+            supporting_assumptions: "Binary outcome across ordered groups with meaningful category ordering.",
+            uncheckable_assumptions: UNCHECKABLE_INDEPENDENT_GROUPS,
+        },
+        ContingencyMethod::ExactBinomial => TestAssumptionsSpec {
+            test_label: "Exact binomial test",
+            null_hypothesis: "H0: population success probability equals the specified null proportion.",
+            supporting_assumptions: "Independent Bernoulli trials with constant success probability.",
+            uncheckable_assumptions: UNCHECKABLE_ONE_SAMPLE,
+        },
+        ContingencyMethod::McNemarPaired => TestAssumptionsSpec {
+            test_label: "McNemar's test",
+            null_hypothesis: "H0: marginal binary response probabilities are equal across paired observations.",
+            supporting_assumptions: "Paired binary classifications on the same subjects or matched pairs.",
+            uncheckable_assumptions: UNCHECKABLE_PAIRED_OR_RM,
+        },
+        ContingencyMethod::CohenKappa { .. } | ContingencyMethod::FleissKappa => TestAssumptionsSpec {
+            test_label: "Inter-rater kappa agreement",
+            null_hypothesis: "H0: observed inter-rater agreement does not exceed chance agreement (kappa = 0).",
+            supporting_assumptions: "Mutually exclusive rating categories applied independently by raters to the same subjects.",
+            uncheckable_assumptions: "Independent rated subjects, independent rater judgments, and representative case prevalence.",
+        },
+    }
+}
+
+fn survival_assumptions(spec: &SurvivalAnalysisSpec) -> TestAssumptionsSpec {
+    match spec {
+        SurvivalAnalysisSpec::KaplanMeier { .. } => TestAssumptionsSpec {
+            test_label: "Kaplan-Meier survival and log-rank comparison",
+            null_hypothesis: "H0: survival distributions are identical across groups over the observed follow-up period.",
+            supporting_assumptions: "Non-informative right censoring; log-rank is most powerful under proportional hazards (check crossing curves and RMST).",
+            uncheckable_assumptions: UNCHECKABLE_SURVIVAL,
+        },
+        SurvivalAnalysisSpec::CoxProportionalHazards { .. } => TestAssumptionsSpec {
+            test_label: "Cox proportional hazards regression",
+            null_hypothesis: "H0: covariate log-hazard ratios equal zero (hazard ratio = 1).",
+            supporting_assumptions: "Proportional hazards over time (assess with Schoenfeld residuals / log-minus-log plots), log-linear covariate effects, and non-informative censoring.",
+            uncheckable_assumptions: UNCHECKABLE_SURVIVAL,
+        },
+    }
+}
+
+fn correlation_assumptions(method: CorrelationMethod) -> TestAssumptionsSpec {
+    match method {
+        CorrelationMethod::Pearson => TestAssumptionsSpec {
+            test_label: "Pearson correlation",
+            null_hypothesis: "H0: population linear correlation coefficient rho = 0.",
+            supporting_assumptions: "Linear association and approximately bivariate normal pairs for exact t-based P values and Fisher-z CIs (sensitive to outliers).",
+            uncheckable_assumptions: UNCHECKABLE_REGRESSION,
+        },
+        CorrelationMethod::Spearman => TestAssumptionsSpec {
+            test_label: "Spearman rank correlation",
+            null_hypothesis: "H0: no monotonic association between ranked variables (rho_s = 0).",
+            supporting_assumptions: "Ordinal or continuous paired observations; measures monotonic rather than strictly linear association.",
+            uncheckable_assumptions: UNCHECKABLE_REGRESSION,
+        },
+        CorrelationMethod::KendallTauB => TestAssumptionsSpec {
+            test_label: "Kendall's tau-b rank correlation",
+            null_hypothesis: "H0: concordant and discordant pair probabilities are equal (tau_b = 0).",
+            supporting_assumptions: "Ordinal or continuous paired observations with tie-adjusted denominator.",
+            uncheckable_assumptions: UNCHECKABLE_REGRESSION,
+        },
+    }
+}
+
+fn glm_assumptions(family: GlmFamily) -> TestAssumptionsSpec {
+    match family {
+        GlmFamily::Linear => TestAssumptionsSpec {
+            test_label: "Gaussian generalized linear model",
+            null_hypothesis: "H0: covariate regression coefficients equal zero.",
+            supporting_assumptions: "Linear mean structure and approximately normal, homoscedastic residuals.",
+            uncheckable_assumptions: UNCHECKABLE_REGRESSION,
+        },
+        GlmFamily::Poisson => TestAssumptionsSpec {
+            test_label: "Poisson count GLM",
+            null_hypothesis: "H0: covariate log-rate ratios equal zero (rate ratio = 1).",
+            supporting_assumptions: "Non-negative count outcomes with mean equal to variance (check dispersion; consider negative binomial if overdispersed).",
+            uncheckable_assumptions: UNCHECKABLE_REGRESSION,
+        },
+        GlmFamily::NegativeBinomial => TestAssumptionsSpec {
+            test_label: "Negative binomial count GLM",
+            null_hypothesis: "H0: covariate log-rate ratios equal zero (rate ratio = 1).",
+            supporting_assumptions: "Non-negative count outcomes with quadratic mean-variance overdispersion and log-linear predictor effects.",
+            uncheckable_assumptions: UNCHECKABLE_REGRESSION,
+        },
+        GlmFamily::Logistic => TestAssumptionsSpec {
+            test_label: "Logistic GLM",
+            null_hypothesis: "H0: covariate log-odds ratios equal zero (odds ratio = 1).",
+            supporting_assumptions: "Binomial/Bernoulli outcomes with linear logit predictor relationship and no complete separation.",
+            uncheckable_assumptions: UNCHECKABLE_REGRESSION,
+        },
+    }
+}
+
+/// Declarative rationale for a CurveBook statistical default (`SP4.1`, `SP10.4`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatisticalDefaultRationale {
+    /// Stable identifier for UI widget keys and tests.
+    pub id: &'static str,
+    /// Plain-language title of the default choice.
+    pub title: &'static str,
+    /// Brief explanation of why CurveBook uses this default.
+    pub brief_rationale: &'static str,
+    /// When the default applies and where its supporting evidence has limits.
+    pub when_it_applies: &'static str,
+    /// Concise reviewer-ready sentence suitable for pasting into a manuscript or rebuttal (`SP10.4`).
+    pub reviewer_sentence: &'static str,
+}
+
+/// Canonical declarative registry of CurveBook statistical defaults (`SP4.1`, `SP10.4`).
+pub const ALL_STATISTICAL_DEFAULT_RATIONALES: &[StatisticalDefaultRationale] = &[
+    StatisticalDefaultRationale {
+        id: "welch_unpaired",
+        title: "Welch's test for unpaired group comparisons",
+        brief_rationale: "Welch's t-test and Welch's one-way ANOVA control the false-positive rate when group variances and sample sizes differ, with negligible power loss when variances are equal (Delacre et al., 2017, 2019).",
+        when_it_applies: "Applies to unpaired continuous group comparisons. Assumes approximate within-group normality; at very small n with severe skew, consider trimmed means or rank tests, and for positive multiplicative fold-change data consider log-scale tests.",
+        reviewer_sentence: "Unpaired groups were compared using Welch's unequal-variance test rather than a pooled-variance test so Type I error remains controlled without relying on a preliminary equal-variance pre-test (Delacre et al., 2017, 2019).",
+    },
+    StatisticalDefaultRationale {
+        id: "fwer_follow_ups",
+        title: "Family-wise error control for follow-up comparisons",
+        brief_rationale: "Controlling the family-wise error rate limits the probability of any false rejection within a defined follow-up family (Games-Howell / Holm-Welch under unequal variances; Tukey-Kramer / Dunnett under equal variances; Bender & Lange, 2001).",
+        when_it_applies: "Applies to multi-group follow-up contrasts. Error control can be approximate in very small samples (Games & Howell, 1976); large screening panels and P-value stacks retain FDR control, and unadjusted results remain one choice away.",
+        reviewer_sentence: "Pairwise follow-up comparisons controlled the family-wise error rate across the pre-defined comparison family (Games-Howell for all pairs or Holm-adjusted Welch tests versus control), and every comparison in the family is reported.",
+    },
+    StatisticalDefaultRationale {
+        id: "points_with_95_ci_graph",
+        title: "Individual data points with 95% CI on group graphs",
+        brief_rationale: "Showing individual observations alongside the summary estimate and its 95% confidence interval reveals sample size, spread, clusters, and outliers that bar-only charts hide (Weissgerber et al., 2015).",
+        when_it_applies: "Applies to group comparison graphs at small-to-moderate n. For very large n where individual points overplot, violin/box overlays remain available.",
+        reviewer_sentence: "Group figures display individual experimental-unit observations alongside group means and 95% confidence intervals rather than dynamite bars (Weissgerber et al., 2015).",
+    },
+    StatisticalDefaultRationale {
+        id: "reml_kenward_roger",
+        title: "REML with Kenward-Roger degrees of freedom",
+        brief_rationale: "Restricted maximum likelihood (REML) gives unbiased variance-component estimates, and Kenward-Roger denominator degrees of freedom avoid anti-conservative P values in small-sample repeated-measures and mixed models (Kenward & Roger, 1997).",
+        when_it_applies: "Applies to repeated-measures, mixed-effects, and nested models, especially when subjects have missing observations (under MAR) or moderate sample sizes.",
+        reviewer_sentence: "Repeated-measures and mixed-effects models were fitted by restricted maximum likelihood (REML) with Kenward-Roger denominator degrees of freedom (Kenward & Roger, 1997).",
+    },
+    StatisticalDefaultRationale {
+        id: "profile_likelihood_ci",
+        title: "Profile-likelihood confidence intervals for nonlinear fits",
+        brief_rationale: "Nonlinear parameters (such as EC50/IC50 or rate constants) often have asymmetric likelihood surfaces; profile-likelihood intervals capture that asymmetry instead of forcing symmetric Wald intervals.",
+        when_it_applies: "Applies to nonlinear least-squares curve fits. When a parameter is weakly identified by the data, the profile interval can be open-ended rather than artificially narrow.",
+        reviewer_sentence: "Uncertainty for nonlinear regression parameters is reported as profile-likelihood confidence intervals to reflect parameter-space asymmetry.",
+    },
+    StatisticalDefaultRationale {
+        id: "numeric_p_values",
+        title: "Numeric P values with opt-in significance stars",
+        brief_rationale: "Reporting exact numeric P values alongside effect sizes and confidence intervals avoids arbitrary binary cutoffs while keeping full evidential precision (Wasserstein & Lazar, 2016).",
+        when_it_applies: "Applies to all hypothesis tests; significance stars remain available as an explicit opt-in when required by a journal style.",
+        reviewer_sentence: "Exact numeric P values are reported alongside effect estimates and confidence intervals rather than relying solely on dichotomous significance thresholds (Wasserstein & Lazar, 2016).",
+    },
+    StatisticalDefaultRationale {
+        id: "confidence_95",
+        title: "95% confidence level (two-sided alpha = 0.05)",
+        brief_rationale: "A 95% confidence interval (two-sided alpha = 0.05) is a widely understood baseline for comparing interval width across studies, though it is a convention rather than a scientific law and can be adjusted per analysis.",
+        when_it_applies: "Applies as the starting confidence level for intervals and hypothesis tests; adjust upward (e.g. 99%) for high-stakes confirmatory claims or pre-specify study-specific thresholds.",
+        reviewer_sentence: "Two-sided 95% confidence intervals (alpha = 0.05) were used as the baseline precision level unless a study-specific threshold was pre-specified.",
+    },
+];
+
+/// Look up a single default rationale by its stable [`StatisticalDefaultRationale::id`].
+#[must_use]
+pub fn statistical_default_rationale(id: &str) -> Option<&'static StatisticalDefaultRationale> {
+    ALL_STATISTICAL_DEFAULT_RATIONALES.iter().find(|r| r.id == id)
+}
+
+/// Return the statistical default rationales relevant to `kind` for the `"Why this default?"`
+/// details drawer (`SP4.1`, `SP10.4`).
+#[must_use]
+pub fn default_rationales_for_kind(kind: &AnalysisKind) -> Vec<&'static StatisticalDefaultRationale> {
+    let mut ids: Vec<&'static str> = Vec::with_capacity(4);
+    match kind {
+        AnalysisKind::TwoGroupComparison(spec) => {
+            if matches!(spec.method, TwoGroupMethod::WelchT | TwoGroupMethod::LognormalWelchT) {
+                ids.push("welch_unpaired");
+            }
+            ids.push("numeric_p_values");
+            ids.push("confidence_95");
+        }
+        AnalysisKind::OneWayAnova(spec) => {
+            if matches!(spec.method, OneWayMethod::BrownForsytheAndWelch | OneWayMethod::LognormalWelchBf) {
+                ids.push("welch_unpaired");
+            }
+            if spec.mixed_effects_reml
+                || matches!(spec.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. })
+            {
+                ids.push("reml_kenward_roger");
+            }
+            ids.push("fwer_follow_ups");
+            ids.push("numeric_p_values");
+            ids.push("confidence_95");
+        }
+        AnalysisKind::FactorialAnova(spec) => {
+            if spec.mixed_effects_reml || spec.repeated_measures != super::RepeatedMeasuresDesign::None {
+                ids.push("reml_kenward_roger");
+            }
+            ids.push("fwer_follow_ups");
+            ids.push("numeric_p_values");
+            ids.push("confidence_95");
+        }
+        AnalysisKind::NestedComparison(_) => {
+            ids.push("reml_kenward_roger");
+            ids.push("fwer_follow_ups");
+            ids.push("numeric_p_values");
+            ids.push("confidence_95");
+        }
+        AnalysisKind::NonlinearRegression(_) => {
+            ids.push("profile_likelihood_ci");
+            ids.push("confidence_95");
+        }
+        AnalysisKind::Ancova(_)
+        | AnalysisKind::MultipleRowTTests(_)
+        | AnalysisKind::Contingency(_)
+        | AnalysisKind::CochranMantelHaenszel(_)
+        | AnalysisKind::Survival(_)
+        | AnalysisKind::CompetingRisks(_)
+        | AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { .. })
+        | AnalysisKind::LinearRegression(_)
+        | AnalysisKind::SimpleLogisticRegression(_)
+        | AnalysisKind::GeneralizedLinearModel(_)
+        | AnalysisKind::RocCurve(_)
+        | AnalysisKind::LeveneTest(_)
+        | AnalysisKind::Manova(_) => {
+            ids.push("numeric_p_values");
+            ids.push("confidence_95");
+        }
+        _ => {}
+    }
+    ids.into_iter().filter_map(statistical_default_rationale).collect()
+}

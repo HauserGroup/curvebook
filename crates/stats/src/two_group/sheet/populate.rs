@@ -344,48 +344,7 @@ pub(super) fn populate_paired_t_sheet(res: &mut ResultSheet, pair: GroupPairMeta
     ));
 }
 
-fn format_hl_ci_row_and_warn(
-    tab: &mut KvTabBuilder,
-    checklist: &mut Vec<ChecklistItem>,
-    target_desc: &str,
-    ci: Option<(f64, f64)>,
-    actual_conf_pct: Option<f64>,
-    max_bound_pct: Option<f64>,
-    conf: ConfidenceLevel,
-) -> Option<String> {
-    let nominal = conf.percent();
-    let unattainable =
-        actual_conf_pct.is_some_and(|a| a + 1e-9 < nominal) || (actual_conf_pct.is_none() && max_bound_pct.is_some_and(|m| m + 1e-9 < nominal));
-    let ci_label = match actual_conf_pct {
-        Some(actual) if actual + 1e-9 < nominal => format!("{actual:.2}% CI of {target_desc} (requested {nominal}%)"),
-        _ => format!("{nominal}% CI of {target_desc}"),
-    };
-    tab.push_opt_ci(ci_label, ci).push_opt_num("HL CI actual confidence (%)", actual_conf_pct);
-
-    if unattainable {
-        let (metric, msg) = if let Some(actual) = actual_conf_pct {
-            (
-                Some(format!("achieved = {actual:.2}% (requested {nominal}%)")),
-                format!(
-                    "Requested {nominal}% Hodges-Lehmann confidence level is unattainable at this sample size; exact achieved coverage is {actual:.2}%."
-                ),
-            )
-        } else if let Some(bound) = max_bound_pct {
-            (
-                Some(format!("max achievable <= {bound:.2}% (requested {nominal}%)")),
-                format!(
-                    "Requested {nominal}% Hodges-Lehmann confidence level is unattainable at this sample size (maximum distribution-free coverage <= {bound:.2}%)."
-                ),
-            )
-        } else {
-            (None, format!("Requested {nominal}% Hodges-Lehmann confidence level is unattainable at this sample size."))
-        };
-        checklist.push(checklist_item("Hodges-Lehmann CI achieved coverage", ChecklistStatus::Warn, metric, msg.clone()));
-        Some(msg)
-    } else {
-        None
-    }
-}
+use super::format_hl_ci_row_and_warn;
 
 fn two_group_rank_alt_label(alternative: AlternativeHypothesis) -> &'static str {
     match alternative {
@@ -584,6 +543,7 @@ pub(super) fn populate_wilcoxon_paired_sheet(res: &mut ResultSheet, pair: GroupP
         .boolean("Exact P used", out.exact_p_used)
         .num("Sum of positive ranks (W+)", out.w_plus)
         .num("Sum of negative ranks (W-)", out.w_minus)
+        .num("Median of paired differences", out.sample_median_diff)
         .num("Hodges-Lehmann pseudomedian", out.hodges_lehmann_pseudomedian);
     res.p_value_method = Some(if out.exact_p_used {
         curvebook_doc::RuntimePValueMethod::ExactSignedRank
@@ -593,7 +553,7 @@ pub(super) fn populate_wilcoxon_paired_sheet(res: &mut ResultSheet, pair: GroupP
     let hl_warn = format_hl_ci_row_and_warn(
         &mut tab,
         &mut res.checklist,
-        "pseudomedian",
+        "pseudomedian (assumes symmetric differences)",
         out.hodges_lehmann_ci,
         out.ci_actual_confidence_percent,
         wilcoxon_max_achievable_coverage_percent(out.n_pairs),
@@ -607,10 +567,14 @@ pub(super) fn populate_wilcoxon_paired_sheet(res: &mut ResultSheet, pair: GroupP
         tab.push_footnote(msg);
     }
     tab.push_footnote(
+        "Hodges-Lehmann pseudomedian and its confidence interval assume that paired differences are symmetrically distributed around the population median; the sample median of paired differences is reported separately as a descriptive summary (Weissgerber et al., 2015).",
+    );
+    tab.push_footnote(
         "Zero differences follow Pratt's (1959) method: all pairs (including exact zeros) are ranked by |d|, zero-difference ranks are excluded from W+ and W-, and exact small-sample P values are used when no zero differences or ties occur (n <= 25).",
     );
     res.tabs.push(tab.build());
     push_scalar(res, "PValue", None, out.p_value);
+    push_scalar(res, "MedianOfPairedDifferences", None, out.sample_median_diff);
     res.pairwise_comparisons.push(PairwiseComparisonRecord {
         group_a: idx_a,
         group_b: idx_b,
@@ -923,7 +887,7 @@ pub(super) fn populate_one_sample_w_sheet(res: &mut ResultSheet, label: &str, ou
     let hl_warn = format_hl_ci_row_and_warn(
         &mut tab,
         &mut res.checklist,
-        "pseudomedian",
+        "pseudomedian (assumes symmetry)",
         out.pseudomedian_ci,
         out.ci_actual_confidence_percent,
         wilcoxon_max_achievable_coverage_percent(out.n_total),
@@ -935,6 +899,9 @@ pub(super) fn populate_one_sample_w_sheet(res: &mut ResultSheet, label: &str, ou
     if let Some(msg) = hl_warn {
         tab.push_footnote(msg);
     }
+    tab.push_footnote(
+        "Hodges-Lehmann pseudomedian and its confidence interval assume that observations are symmetrically distributed around the population median.",
+    );
     res.tabs.push(tab.build());
     res.p_value_method = Some(if out.exact_p_used {
         curvebook_doc::RuntimePValueMethod::ExactSignedRank

@@ -142,3 +142,22 @@ pub(crate) use variance::levene_variance_core;
 pub use variance::{LeveneTestResult, VarianceFTestResult, f_test_variances, levene_variance_test};
 pub use yuen::{PairedYuenResult, UnpairedYuenResult, yuen_paired_test, yuen_unpaired_test};
 pub(crate) use yuen::{yuen_paired_estimate_and_se, yuen_unpaired_diff_and_se};
+
+pub(super) fn sample_median_unsorted(values: &[f64]) -> f64 {
+    if values.is_empty() {
+        return f64::NAN;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let m = sorted.len();
+    if m % 2 == 1 { sorted[m / 2] } else { 0.5 * (sorted[m / 2 - 1] + sorted[m / 2]) }
+}
+
+#[inline]
+pub(super) fn is_cancelled(flag: Option<&std::sync::atomic::AtomicBool>) -> bool {
+    flag.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+pub(super) const fn legacy_two_tailed_to_alternative(two_tailed: bool) -> curvebook_doc::analysis::AlternativeHypothesis {
+    if two_tailed { curvebook_doc::analysis::AlternativeHypothesis::TwoSided } else { curvebook_doc::analysis::AlternativeHypothesis::Greater }
+}

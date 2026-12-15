@@ -47,7 +47,7 @@
 //! - Hodges, J. L. (1958). The significance probability of the Smirnov two-sample test.
 //!   *Arkiv för Matematik* 3(5):469–486. doi:10.1007/BF02589501
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_math::ConfidenceLevel;
@@ -516,6 +516,9 @@ pub struct WilcoxonMatchedResult {
     /// Pre-specified hypothesis alternative (`TwoSided`, `Greater: A > B`, or `Less: A < B`).
     #[serde(default)]
     pub alternative: AlternativeHypothesis,
+    /// Sample median of paired differences `median(a_i - b_i)` reported as a descriptive summary (`SP8.3`; Weissgerber et al., 2015).
+    #[serde(default)]
+    pub sample_median_diff: f64,
     /// Hodges–Lehmann (1963) Walsh-average pseudomedian computed over all paired differences (including exact zeros).
     pub hodges_lehmann_pseudomedian: f64,
     /// Two-sided order-statistic CI `(lower, upper)` over pairwise Walsh averages `(d_i + d_j)/2` at configured `ConfidenceLevel` (`None` if insufficient pairs).
@@ -585,6 +588,7 @@ pub fn wilcoxon_matched_pairs_with_alternative(
             exact_p_used: true,
             two_tailed,
             alternative,
+            sample_median_diff: 0.0,
             hodges_lehmann_pseudomedian: 0.0,
             hodges_lehmann_ci: None,
             ci_actual_confidence_percent: None,
@@ -628,6 +632,7 @@ pub fn wilcoxon_matched_pairs_with_alternative(
         }
     };
 
+    let sample_median_diff = super::sample_median_unsorted(&diffs_all);
     let (hl, hl_ci, ci_actual_confidence_percent) = hodges_lehmann_one_sample_with_coverage(&diffs_all, confidence)?;
     let total_rank_sum = w_plus + w_minus;
     let rank_biserial_r = if total_rank_sum > 0.0 { (w_plus - w_minus) / total_rank_sum } else { 0.0 };
@@ -642,6 +647,7 @@ pub fn wilcoxon_matched_pairs_with_alternative(
         exact_p_used,
         two_tailed,
         alternative,
+        sample_median_diff,
         hodges_lehmann_pseudomedian: hl,
         hodges_lehmann_ci: hl_ci,
         ci_actual_confidence_percent,
@@ -1120,14 +1126,7 @@ fn is_bm_perm_extreme(w_perm: f64, w_obs: f64, alternative: AlternativeHypothesi
     }
 }
 
-#[inline]
-fn is_cancelled(flag: Option<&AtomicBool>) -> bool {
-    flag.is_some_and(|f| f.load(Ordering::Relaxed))
-}
-
-const fn legacy_two_tailed_to_alternative(two_tailed: bool) -> AlternativeHypothesis {
-    if two_tailed { AlternativeHypothesis::TwoSided } else { AlternativeHypothesis::Greater }
-}
+use super::{is_cancelled, legacy_two_tailed_to_alternative};
 
 /// Brunner–Munzel rank test for stochastic equality allowing unequal variances and distribution
 /// shapes (Brunner & Munzel 2000), using the asymptotic Student-*t* approximation with

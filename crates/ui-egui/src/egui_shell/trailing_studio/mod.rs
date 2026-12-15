@@ -298,6 +298,7 @@ pub struct InfoHooksStudioState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResultsInterpretStudioState {
     pub severity_flagged_only: bool,
+    pub why_default_open: bool,
     pub methods_format: String,
     pub methods_scope: String,
     pub methods_synced_app_format: Option<String>,
@@ -312,6 +313,7 @@ impl Default for ResultsInterpretStudioState {
     fn default() -> Self {
         Self {
             severity_flagged_only: false,
+            why_default_open: false,
             methods_format: String::from("markdown"),
             methods_scope: String::from("methods"),
             methods_synced_app_format: None,

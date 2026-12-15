@@ -16,6 +16,7 @@ pub mod summary_matrix;
 pub use descriptor::*;
 pub use summary_matrix::*;
 
+mod assumptions;
 mod biostats;
 mod biostats_anova;
 mod formula;
@@ -25,6 +26,7 @@ mod power;
 mod regression;
 mod transforms;
 
+pub use assumptions::*;
 pub use biostats::*;
 pub use biostats_anova::*;
 pub use formula::*;

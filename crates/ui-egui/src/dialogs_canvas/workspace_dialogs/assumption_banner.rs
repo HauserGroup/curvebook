@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 /// Whether a [`ChecklistStatus::Info`] item reports an inconclusive check or small-sample/asymptotic limitation.
 #[must_use]
 pub(crate) fn is_inconclusive_info_item(item: &ChecklistItem) -> bool {
-    if item.status != ChecklistStatus::Info {
+    if item.status != ChecklistStatus::Info || item.assumption == "Null hypothesis and supporting assumptions" {
         return false;
     }
     let combined = format!("{} {}", item.assumption, item.explanation).to_ascii_lowercase();
