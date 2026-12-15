@@ -329,7 +329,7 @@ fn build_manuscript_methods_blocks(
         blocks.push(ReportBlock::Paragraph(vec![plain(format!(
             "Analysis failed in {software_tag} ({err_code}: {message}); {proc_title} did not produce computed results."
         ))]));
-        if let Some(sample_block) = build_manuscript_sample_size_paragraph(res, source_ds) {
+        if let Some(sample_block) = build_manuscript_sample_size_paragraph(doc, res, source_ds) {
             blocks.push(sample_block);
         }
         return blocks;
@@ -371,7 +371,7 @@ fn build_manuscript_methods_blocks(
     };
     blocks.append(&mut method_blocks);
 
-    if let Some(sample_block) = build_manuscript_sample_size_paragraph(res, source_ds) {
+    if let Some(sample_block) = build_manuscript_sample_size_paragraph(doc, res, source_ds) {
         blocks.push(sample_block);
     }
     if let Some(cld_block) = build_cld_explanation_paragraph(doc, res) {

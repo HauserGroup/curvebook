@@ -1,13 +1,14 @@
 //! Observation accounting, sample-size summaries, and exclusion audit reporting.
 
+use curvebook_chart::{infer_nested_replicate_noun, infer_nested_unit_noun, nested_graph_unit_summary, pluralize_nested_noun};
 use curvebook_doc::{
-    Cell, DataSetColumn, DataSheet, ObservationAccounting, ObservationAccountingKind, PairedObservationAccounting, ResultSheet, SubcolumnMode,
-    TableArchetype,
+    Cell, DataSetColumn, DataSheet, ObservationAccounting, ObservationAccountingKind, PairedObservationAccounting, ProjectDocument, ResultSheet,
+    SubcolumnMode, TableArchetype,
 };
 
 use super::{ReportBlock, TextRun, bullet_kv, column_title_at, format_exact_float, plain};
 
-pub(super) fn build_manuscript_sample_size_paragraph(res: &ResultSheet, source_ds: Option<&DataSheet>) -> Option<ReportBlock> {
+pub(super) fn build_manuscript_sample_size_paragraph(doc: &ProjectDocument, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Option<ReportBlock> {
     let mut sentences = Vec::new();
     let paired_accounting = res.paired_observation_accounting();
     let obs_accounting = res.observation_accounting();
@@ -22,6 +23,14 @@ pub(super) fn build_manuscript_sample_size_paragraph(res: &ResultSheet, source_d
         if let Some(acc) = obs_accounting {
             sentences.push(observation_accounting_sentence(acc));
         }
+    }
+
+    if let Some(ds) = source_ds
+        && let TableArchetype::Nested(nested) = &ds.archetype
+        && let Some(graph) = doc.graph_sheets.iter().find(|g| g.spec.primary_source_sheet_id == ds.id)
+        && let Some(line) = nested_graph_unit_summary(graph, nested)
+    {
+        sentences.push(format!("Nested graph summary: {line}."));
     }
 
     if let Some(ds) = source_ds {
@@ -221,30 +230,38 @@ fn describe_manuscript_sample_sizes(ds: &DataSheet, selected: &[usize]) -> Optio
             format_named_sample_counts("Cohort sample sizes", "cohorts", &items)
         }
         TableArchetype::Nested(t) => {
+            let unit_noun = infer_nested_unit_noun(t);
+            let rep_noun = infer_nested_replicate_noun(t).unwrap_or_else(|| String::from("replicate"));
             let mut parts = Vec::new();
-            let mut total = 0_usize;
+            let mut total_units = 0_usize;
+            let mut total_reps = 0_usize;
             for idx in selected_indices(t.groups.len(), selected) {
                 if let Some(group) = t.groups.get(idx) {
                     let n_sub = group.cells.first().map_or(0, Vec::len);
-                    let mut clusters = 0_usize;
-                    let mut group_n = 0_usize;
+                    let mut units = 0_usize;
+                    let mut group_reps = 0_usize;
                     for s_idx in 0..n_sub {
                         let c_n = group.cells.iter().filter(|row| row.get(s_idx).and_then(Cell::active_number).is_some()).count();
                         if c_n > 0 {
-                            clusters += 1;
-                            group_n += c_n;
+                            units += 1;
+                            group_reps += c_n;
                         }
                     }
-                    total += group_n;
-                    parts.push(format!("{} ({clusters} clusters, n = {group_n})", column_title_at(Some(ds), idx)));
+                    total_units += units;
+                    total_reps += group_reps;
+                    let unit_lbl = pluralize_nested_noun(&unit_noun, units);
+                    let rep_lbl = pluralize_nested_noun(&rep_noun, group_reps);
+                    parts.push(format!("{} (n = {units} {unit_lbl}; {group_reps} {rep_lbl})", column_title_at(Some(ds), idx)));
                 }
             }
-            if total == 0 {
+            if total_units == 0 {
                 None
             } else if parts.len() <= 6 {
                 Some(format!("Group sample sizes comprised {}.", join_items_prose(&parts)))
             } else {
-                Some(format!("The nested design spanned {} groups (N = {total} replicate observations).", parts.len()))
+                let unit_lbl = pluralize_nested_noun(&unit_noun, total_units);
+                let rep_lbl = pluralize_nested_noun(&rep_noun, total_reps);
+                Some(format!("The nested design spanned {} groups (n = {total_units} {unit_lbl}; {total_reps} {rep_lbl}).", parts.len()))
             }
         }
         TableArchetype::Contingency(t) => {

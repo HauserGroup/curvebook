@@ -827,3 +827,62 @@ fn cld_methods_report_explains_letters_test_and_alpha() -> Result<(), Box<dyn st
     }
     Ok(())
 }
+
+#[test]
+fn nested_methods_report_states_unit_count_and_linked_graph_summary() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, DataSheet, ErrorBarDirection, ErrorBarMetric, ErrorBarSpec, GraphSheet, GraphicalDataObject,
+        NestedAnalysisSpec, NestedTable, ProjectDocument, ReplicateOverlayStyle, ResultSheet, SummaryMeasure, TableArchetype,
+    };
+    use curvebook_palette::Rgba8;
+
+    let mut nested = NestedTable::new(2, 4, 3)?;
+    nested.row_titles = vec![String::from("Well 1"), String::from("Well 2"), String::from("Well 3")];
+    nested.groups[0].title = String::from("Control");
+    nested.groups[1].title = String::from("Treated");
+    for (g_idx, base) in [(0_usize, 10.0_f64), (1_usize, 20.0_f64)] {
+        nested.groups[g_idx].subcolumn_titles = (1..=4).map(|i| format!("Mouse {i}")).collect();
+        for b in 0..4 {
+            for r in 0..3 {
+                nested.groups[g_idx].cells[r][b] = Cell::number(base + (b as f64) * 2.0 + (r as f64) * 0.2);
+            }
+        }
+    }
+
+    let mut doc = ProjectDocument::default();
+    let ds = DataSheet::new(SheetId::new("ds-nested-mr"), "NestedMice", TableArchetype::Nested(nested))?;
+    doc.add_data_sheet(ds.clone())?;
+
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-nested-mr"), &ds)?;
+    for s in &mut gs.spec.series {
+        s.gdo = GraphicalDataObject::BarWithReplicates {
+            summary: SummaryMeasure::Mean,
+            fill_color: Rgba8::rgba(0x44, 0x77, 0xAA, 0xFF),
+            border_color: Rgba8::BLACK,
+            border_width_pt: 1.0,
+            replicate_overlay: Some(ReplicateOverlayStyle::DeterministicBeeswarm),
+        };
+        s.y_error_bars = Some(ErrorBarSpec {
+            metric: ErrorBarMetric::ConfidenceInterval95,
+            direction: ErrorBarDirection::Both,
+            cap_width_pt: 6.0,
+            stroke_width_pt: 1.25,
+            ..ErrorBarSpec::default()
+        });
+    }
+    doc.add_graph_sheet(gs)?;
+
+    let spec = AnalysisSpec::new(SheetId::new("res-nested-mr"), ds.id.clone(), AnalysisKind::NestedComparison(NestedAnalysisSpec::default()))?;
+    let res = curvebook_stats::run_analysis(&ds, &spec)?;
+    assert!(matches!(res, ResultSheet { .. }));
+    doc.add_result_sheet(res)?;
+
+    let report = generate_methods_report_with_scope(&doc, &SheetId::new("res-nested-mr"), ReportFormat::PlainText, ReportScope::Methods)?;
+    assert!(report.contains("Control (n = 4 mice; 12 wells)"), "expected true experimental-unit n for Control in methods report:\n{report}");
+    assert!(report.contains("Treated (n = 4 mice; 12 wells)"), "expected true experimental-unit n for Treated in methods report:\n{report}");
+    assert!(
+        report.contains("Nested graph summary: n = 4 mice/group (from wells); points are unit means; bars show 95% CI of unit means."),
+        "expected nested graph summary line in methods report:\n{report}"
+    );
+    Ok(())
+}
