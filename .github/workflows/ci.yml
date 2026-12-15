@@ -151,7 +151,13 @@ jobs:
       - name: Build all native test targets
         run: |
           mkdir -p target/ci-tools
-          cargo nextest archive --locked --workspace --lib --bins --tests --archive-file target/ci-tests.tar.zst
+          cargo build --locked --bin xtask
+          if [ -n "${RUSTC_WRAPPER:-}" ]; then
+            export XTASK_RUSTC_INNER_WRAPPER="$RUSTC_WRAPPER"
+          fi
+          XTASK_RUSTC_LOCK="$RUNNER_TEMP/xtask-rustc.lock" \
+            RUSTC_WRAPPER="$PWD/target/debug/xtask" \
+            cargo nextest archive --locked --workspace --lib --bins --tests --archive-file target/ci-tests.tar.zst
           cargo build --locked --workspace --bin xtask --example gen_commands --example gen_schemas
           cp target/debug/xtask target/debug/examples/gen_commands target/debug/examples/gen_schemas target/ci-tools/
       - name: Share the exact compiled test binaries
