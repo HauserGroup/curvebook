@@ -47,6 +47,7 @@ pub fn excluded_point_marker_style(size_pt: f64) -> MarkerStyle {
 pub(crate) fn should_draw_excluded_points(spec: &GraphSpec) -> bool {
     !matches!(spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1) && !spec.hide_excluded_points
 }
+pub use column_grouped::{infer_nested_replicate_noun, infer_nested_unit_noun, nested_graph_unit_summary, pluralize_nested_noun};
 pub use figure_style::{ResolvedFigureStyle, UNIFIED_V1_STYLE, legacy_figure_style_for_family, resolve_figure_style, resolve_layout_figure_style};
 pub use fit_summary::{
     DEFAULT_FIGURE_TYPOGRAPHY, FigureTypography, FitSummaryEntry, FitSummaryMetric, FitSummaryPlacement, FitSummarySpec, InsetCorner,

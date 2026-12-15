@@ -3,15 +3,15 @@
 
 mod brackets_cld;
 mod items;
+mod nested;
 
 use curvebook_doc::{
     AxisSpec, CartesianOrientation, CategoricalTickSource, ColumnTable, ErrorBarMetric, ErrorBarSpec, GraphSheet, GraphicalDataObject,
-    GroupedArrangement, GroupedTable, NestedGroupColumn, NestedTable, PairwiseDisplayMode, ProjectDocument, ReplicateOverlayStyle, SheetId,
-    SubcolumnMode, SummaryMeasure, TableArchetype, TickLabelFormat,
+    GroupedArrangement, GroupedTable, PairwiseDisplayMode, ProjectDocument, ReplicateOverlayStyle, SheetId, SubcolumnMode, SummaryMeasure,
+    TableArchetype, TickLabelFormat,
 };
 use curvebook_math::ConfidenceLevel;
-use curvebook_math::sum::SummaryMoments;
-use curvebook_palette::{MarkerStyle, Rgba8};
+use curvebook_palette::Rgba8;
 use curvebook_stats::column::summarize_pre_summarized_points;
 
 use crate::xy::is_log_like;
@@ -21,9 +21,11 @@ pub(crate) use items::{
     BoxWhiskerRenderCfg, FloatingBarRenderCfg, HalfViolinSpec, KDE_SAMPLES, ReplicateDotCtx, ViolinRenderCfg, emit_half_violin_polygon,
     emit_replicate_dots_oriented, render_box_whisker_obs, render_floating_bar_bounds, render_violin_obs,
 };
+pub use nested::{infer_nested_replicate_noun, infer_nested_unit_noun, nested_graph_unit_summary, pluralize_nested_noun};
 
 use brackets_cld::{count_active_brackets, item_summary_value, render_cld_labels_oriented, render_pairwise_brackets_oriented};
 use items::{ItemRenderFlags, render_before_after_connectors_oriented, render_single_item_oriented};
+use nested::{NESTED_CAPTION_EXTRA_BOTTOM_PT, extract_nested_items, render_nested_unit_caption};
 
 use crate::scene::{ChartError, ChartScene, ChartWarning, SourceCellId};
 use crate::xy::{
@@ -139,6 +141,7 @@ struct HorizontalPlotLayout<'a> {
     tick_positions: &'a [(f64, String)],
     active_bracket_est: usize,
     has_cld: bool,
+    bottom_caption_extra_pt: f64,
 }
 
 fn configure_horizontal_plot_rect(
@@ -152,7 +155,13 @@ fn configure_horizontal_plot_rect(
         graph,
         Some(doc),
         scene,
-        &YTickMarginLayout { has_y2: layout.has_y2, legend_reserve: layout.legend_reserve, y_ticks: layout.tick_positions, ..Default::default() },
+        &YTickMarginLayout {
+            has_y2: layout.has_y2,
+            extra_bottom_pt: layout.bottom_caption_extra_pt,
+            legend_reserve: layout.legend_reserve,
+            y_ticks: layout.tick_positions,
+            ..Default::default()
+        },
         typography,
     );
     let has_y_title = !graph.spec.y_axis.title.trim().is_empty();
@@ -183,6 +192,7 @@ fn configure_horizontal_plot_rect(
 struct VerticalPlotLayout<'a> {
     has_y2: bool,
     top_extra_pt: f64,
+    bottom_caption_extra_pt: f64,
     legend_reserve: Option<crate::scales::AutoLegendReserve>,
     tick_positions: &'a [(f64, String)],
     val_vals: &'a [f64],
@@ -211,6 +221,7 @@ fn configure_vertical_plot_rect(
     let mut y_margin_layout = YTickMarginLayout {
         has_y2: layout.has_y2,
         top_bracket_extra_pt: layout.top_extra_pt,
+        extra_bottom_pt: layout.bottom_caption_extra_pt,
         legend_reserve: layout.legend_reserve,
         y_ticks: &y_preview_ticks,
         ..Default::default()
@@ -218,7 +229,7 @@ fn configure_vertical_plot_rect(
     configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &y_margin_layout, typography);
     let cat_x = estimate_categorical_x_margins_pt(graph, doc, scene.plot_rect_pt.width, layout.tick_positions, typography);
     if cat_x.extra_bottom_pt > 0.0 || cat_x.min_left_pt > 0.0 {
-        (y_margin_layout.extra_bottom_pt, y_margin_layout.min_left_pt) = (cat_x.extra_bottom_pt, cat_x.min_left_pt);
+        (y_margin_layout.extra_bottom_pt, y_margin_layout.min_left_pt) = (cat_x.extra_bottom_pt + layout.bottom_caption_extra_pt, cat_x.min_left_pt);
         configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &y_margin_layout, typography);
     }
 }
@@ -388,12 +399,25 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
         typography,
     );
 
+    let nested_caption = primary_opt.and_then(|primary| match &primary.archetype {
+        TableArchetype::Nested(nested) => nested_graph_unit_summary(graph, nested),
+        _ => None,
+    });
+    let bottom_caption_extra_pt = if nested_caption.is_some() { NESTED_CAPTION_EXTRA_BOTTOM_PT } else { 0.0 };
+
     let applied_extra_right = if is_horizontal {
         configure_horizontal_plot_rect(
             graph,
             doc,
             scene,
-            HorizontalPlotLayout { has_y2, legend_reserve, tick_positions: &tick_positions, active_bracket_est, has_cld: resolved_cld.is_some() },
+            HorizontalPlotLayout {
+                has_y2,
+                legend_reserve,
+                tick_positions: &tick_positions,
+                active_bracket_est,
+                has_cld: resolved_cld.is_some(),
+                bottom_caption_extra_pt,
+            },
             typography,
         )
     } else {
@@ -440,7 +464,16 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
             graph,
             doc,
             scene,
-            VerticalPlotLayout { has_y2, top_extra_pt, legend_reserve, tick_positions: &tick_positions, val_vals: &val_vals, include_zero, headroom },
+            VerticalPlotLayout {
+                has_y2,
+                top_extra_pt,
+                bottom_caption_extra_pt,
+                legend_reserve,
+                tick_positions: &tick_positions,
+                val_vals: &val_vals,
+                include_zero,
+                headroom,
+            },
             typography,
         );
     }
@@ -499,6 +532,9 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
         render_pairwise_brackets_oriented(scene, graph, doc, &bounds, is_horizontal, typography);
     }
     let _ = render_legend_and_annotations_with_offset(scene, graph, doc, &legend_items, applied_extra_right, typography)?;
+    if let Some(caption) = nested_caption.as_deref() {
+        render_nested_unit_caption(scene, caption, typography);
+    }
     Ok(())
 }
 
@@ -908,168 +944,6 @@ fn extract_column_presummarized(
         ));
     }
     first_plottable.unwrap_or_else(|| ExtractedKind::Raw(Vec::new()))
-}
-
-/// Minimum number of experimental (biological) units required to draw a unit-level
-/// box-and-whisker or violin distribution on a nested table (`R24.8`, `SP2.3`, `SP3.6`).
-const NESTED_DISTRIBUTION_MIN_UNITS: usize = 5;
-
-const fn is_inferential_error_bar(metric: ErrorBarMetric) -> bool {
-    matches!(metric, ErrorBarMetric::Sem | ErrorBarMetric::ConfidenceInterval95)
-}
-
-const fn error_bar_metric_label(metric: ErrorBarMetric) -> &'static str {
-    match metric {
-        ErrorBarMetric::Sd => "SD",
-        ErrorBarMetric::Sem => "SEM",
-        ErrorBarMetric::ConfidenceInterval95 => "95% CI",
-        ErrorBarMetric::InterquartileRange => "IQR",
-        ErrorBarMetric::Range => "Range",
-        ErrorBarMetric::ExplicitSubcolumns => "Explicit",
-    }
-}
-
-fn nested_unit_points_fallback_gdo(fill_color: Rgba8, stroke_color: Rgba8) -> GraphicalDataObject {
-    GraphicalDataObject::AlignedDotPlot {
-        summary: SummaryMeasure::Median,
-        marker: MarkerStyle { fill_color, stroke_color, ..MarkerStyle::default() },
-        show_crossbar: false,
-    }
-}
-
-fn extract_nested_group_unit_means(sheet_id: &SheetId, g_idx: usize, group: &NestedGroupColumn) -> Vec<RawObs> {
-    let mut unit_means = Vec::new();
-    for b in 0..group.biological_unit_count() {
-        let mut unit_vals = Vec::new();
-        let mut first_row: Option<usize> = None;
-        for (r, row_cells) in group.cells.iter().enumerate() {
-            if let Some(v) = row_cells.get(b).and_then(curvebook_doc::Cell::active_number) {
-                first_row.get_or_insert(r);
-                unit_vals.push(v);
-            }
-        }
-        if !unit_vals.is_empty()
-            && let Ok(m) = SummaryMoments::from_slice(&unit_vals)
-        {
-            unit_means.push(RawObs {
-                value: m.mean,
-                source: SourceCellId { sheet_id: sheet_id.clone(), row: first_row.unwrap_or(0), col: g_idx, subcol: b },
-            });
-        }
-    }
-    unit_means
-}
-
-fn extract_nested_items(
-    graph: &GraphSheet,
-    sheet_id: &SheetId,
-    table: &NestedTable,
-    tick_positions: &mut Vec<(f64, String)>,
-    warnings: &mut Vec<ChartWarning>,
-) -> Vec<CategorySlotItem> {
-    let mut items = Vec::with_capacity(table.groups.len());
-    let cat_axis = category_axis(graph);
-    let mut has_distribution_series = false;
-    let mut low_n_dist_groups: Vec<String> = Vec::new();
-
-    for (g_idx, group) in table.groups.iter().enumerate() {
-        let style = resolve_series_style(graph, g_idx);
-        let x_pos = (g_idx as f64) + 0.5;
-        let label = match cat_axis.tick_format {
-            TickLabelFormat::Categorical(CategoricalTickSource::RowNumbers) => format!("{}", g_idx + 1),
-            _ => group.title.clone(),
-        };
-        tick_positions.push((x_pos, label.clone()));
-
-        // Always summarize nested tables at the experimental-unit mean level (`R24.8`, `SP3.6`, `SPA6`).
-        let unit_means = extract_nested_group_unit_means(sheet_id, g_idx, group);
-        let n_units = unit_means.len();
-
-        let mut gdo = style.gdo;
-        let mut y_error_bars = style.y_error_bars;
-
-        if n_units == 1 {
-            if let Some(eb) = y_error_bars
-                && is_inferential_error_bar(eb.metric)
-            {
-                y_error_bars = None;
-                warnings.push(ChartWarning::new(
-                    "nested_single_unit_no_inferential_bar",
-                    format!(
-                        "group '{}' has n = 1 experimental unit; inferential error bar ({}) omitted rather than computed from technical replicates",
-                        group.title,
-                        error_bar_metric_label(eb.metric),
-                    ),
-                ));
-            } else {
-                y_error_bars = None;
-                warnings.push(ChartWarning::new(
-                    "nested_single_unit",
-                    format!(
-                        "group '{}' has n = 1 experimental unit; summary reflects a single biological unit rather than between-unit variability",
-                        group.title,
-                    ),
-                ));
-            }
-        }
-
-        if let GraphicalDataObject::BoxAndWhisker { fill_color, stroke_color, .. } | GraphicalDataObject::Violin { fill_color, stroke_color, .. } =
-            gdo
-        {
-            has_distribution_series = true;
-            if n_units < NESTED_DISTRIBUTION_MIN_UNITS {
-                gdo = nested_unit_points_fallback_gdo(fill_color, stroke_color);
-                y_error_bars = None;
-                low_n_dist_groups.push(format!("'{}' (n = {n_units})", group.title));
-            }
-        }
-
-        let mut excluded_values = Vec::new();
-        for row_cells in &group.cells {
-            for cell in row_cells {
-                if let Some(value) = cell.excluded_number_value() {
-                    excluded_values.push(value);
-                }
-            }
-        }
-        items.push(CategorySlotItem {
-            group_key: g_idx,
-            col_index: g_idx,
-            override_series_index: crate::override_series_index_for_col(&graph.spec, &graph.spec.primary_source_sheet_id, g_idx),
-            row_index: None,
-            match_label: group.title.clone(),
-            alt_label: label,
-            row_label: None,
-            col_label: group.title.clone(),
-            x_pos,
-            slot_width_data: 0.68,
-            bar_width_override_pt: style.bar_width_override_pt,
-            gdo,
-            y_error_bars,
-            default_color: style.default_color,
-            bind_to_right_y2: style.bind_to_right_y2,
-            payload: ExtractedKind::Raw(unit_means),
-            excluded_values,
-            stack_group: None,
-            cached_unclipped_kde: None,
-        });
-    }
-
-    if has_distribution_series {
-        let message = if low_n_dist_groups.is_empty() {
-            String::from(
-                "nested box/violin graph summarizes experimental-unit means across all groups (each observation is one biological unit mean)",
-            )
-        } else {
-            format!(
-                "nested box/violin graph summarizes experimental-unit means across all groups (never mixing technical replicates); groups below n = {NESTED_DISTRIBUTION_MIN_UNITS} experimental units ({}) are shown as raw unit-mean points. Use a SuperPlot view to inspect technical-replicate spread alongside unit means.",
-                low_n_dist_groups.join(", "),
-            )
-        };
-        warnings.push(ChartWarning::new("nested_summary_level", message));
-    }
-
-    items
 }
 
 fn grouped_row_tick_label(table: &GroupedTable, cat_axis: &AxisSpec, r: usize) -> String {

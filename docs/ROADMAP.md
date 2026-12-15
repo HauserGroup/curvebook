@@ -116,7 +116,7 @@ Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-1
 - [ ] **Two sentences:** split the "Parameter constraints and sharing rules" list in `crates/engine/src/methods_report/describe_regression.rs` into fixed parameters (constant, hooked, per-dataset constant) and bounded estimation.
 
 ### R33.7 State the unit count on nested graphs
-Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R24.8` (done) · Gate: post-Beta (non-blocking)
+Owner: agent · Status: in progress — claimed: agent, 2026-12-15, branch feature/R33.7-nested-graph-unit-line · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R24.8` (done) · Gate: post-Beta (non-blocking)
 
 Closes `SPD18` (`SP2.3`).
 
