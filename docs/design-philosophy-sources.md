@@ -31,6 +31,7 @@
 
 | Key | Source kind | Version read | Coverage |
 |---|---|---|---|
+| Alameer, Mahajan & Halfond 2016 | Automated testing evaluation (54 web apps) | *Proceedings of IEEE ICST 2016*, "Detecting and Localizing Internationalization Presentation Failures in Web Applications", <https://doi.org/10.1109/ICST.2016.36>. Read in full apart from the reference list. **Verdict 3/1** (primarily testing/engineering for `localization.md` / `Ideas reported`; light ledger confirmation for `DP8`). | pp. 202–212 (Figs. 1–8, Tables I–II) |
 | Ango 2023 (Flexoki) | Practitioner craft | Steph Ango, *Flexoki — An inky color scheme for prose and code*, <https://stephango.com/flexoki> (MIT licence, `github.com/kepano/flexoki`). **Verdict 3 referral** to `design-language.md` §2 (`design-philosophy.md` stays palette-agnostic). | OKLab perceptual scaling, inky muted accents, light/dark ramp |
 | Apple HIG: Feedback | Platform guideline | Apple Developer Documentation, *Human Interface Guidelines: Feedback*, <https://developer.apple.com/design/human-interface-guidelines/feedback>. Living web doc; checked 2026-12-13. Pair with Windows Fluent / GNOME HIG later. | Best practices, status integration, alerts |
 | Apple HIG: Motion | Platform guideline | Apple Developer Documentation, *Human Interface Guidelines: Motion*, <https://developer.apple.com/design/human-interface-guidelines/motion>. Living web doc; checked 2026-12-13. Pair with Windows Fluent / GNOME HIG later. | Best practices, providing feedback, Reduce Motion |
@@ -45,6 +46,7 @@
 | Green & Petre 1996 | Analytical framework | Author manuscript ([CiteSeerX](https://citeseerx.ist.psu.edu/document?doi=ad745bd2f3147f486f4b447fa80a3d32d75f599a&repid=rep1&type=pdf)); published article *JVLC* 7(2), <https://doi.org/10.1006/jvlc.1996.0009>. | "Hidden Dependencies" and "Visibility" sections |
 | Grossman, Dragicevic & Balakrishnan 2007 | Empirical study (pilot + experiment) | *Proceedings of CHI 2007*, "Strategies for Accelerating On-line Learning of Hotkeys", <https://doi.org/10.1145/1240624.1240865>. Read in full apart from the reference list. | pp. 1591–1600 (Figs. 1–7) |
 | Grudin 1989 | Critical analysis / design synthesis | Journal version, *Communications of the ACM* 32(10), "The Case Against User Interface Consistency", <https://doi.org/10.1145/67933.67934>. Read in full apart from the reference list. | pp. 1164–1173 (Figs. 1–4) |
+| Guo 2018 | Qualitative international survey (n = 840, 86 countries, 74 languages) | *Proceedings of CHI 2018*, Paper 396, "Non-Native English Speakers Learning Computer Programming: Barriers, Desires, and Design Opportunities", <https://doi.org/10.1145/3173574.3173970>. Read in full apart from the reference list. | pp. 1–14 (Fig. 1, Tables 1–5) |
 | Hutchins, Hollan & Norman 1985 | Foundational cognitive framework | Journal version, *Human–Computer Interaction* 1(4), "Direct Manipulation Interfaces", <https://doi.org/10.1207/s15327051hci0104_2>. Read in full apart from the reference list. | pp. 311–338 (Figs. 1–7) |
 | Larson & Czerwinski 1998 | Empirical study (within-subjects, n = 19) | *Proceedings of CHI ’98*, "Web Page Design: Implications of Memory, Structure and Scent for Information Retrieval", <https://www.microsoft.com/en-us/research/wp-content/uploads/2016/12/chi98_webdesign.pdf>. Read in full apart from the reference list. | pp. 25–32 (Fig. 1, Tables 1–3, Appendices A–B) |
 | McCrickard et al. 2003 | Empirical study (2 dual-task experiments, n = 70 + 91) | Journal version, *International Journal of Human–Computer Studies* 58(5), "Establishing tradeoffs that leverage attention for utility: empirically evaluating information display in notification systems", <https://doi.org/10.1016/S1071-5819(03)00022-3>. Read in full apart from the reference list. **Verdict 0** (cycling news/stock ticker animations do not transfer to static desktop hint bars; IRC interruption/reaction/comprehension framing aligns with `DP2`). | pp. 547–582 (Figs. 1–12, Tables 1–2) |
@@ -65,11 +67,24 @@
 | Tuch et al. 2012 | Empirical study (2 studies, n = 59 + 82) | Journal version, *International Journal of Human–Computer Studies* 70(11), "The role of visual complexity and prototypicality regarding first impression of websites: Working towards understanding aesthetic judgments", <https://doi.org/10.1016/j.ijhcs.2012.06.003>. Read in full apart from the reference list. | pp. 794–811 (Figs. 1–6, Tables 1–6) |
 | Tullis 1983 | Literature review / analytical framework | Journal version, *Human Factors* 25(6), "The Formatting of Alphanumeric Displays: A Review and Analysis", <https://doi.org/10.1177/001872088302500604>. Read in full apart from the reference list. | pp. 657–682 (Figs. 1–14, Table 1) |
 | van Nimwegen et al. 2006 | Empirical study | *Proceedings of CHI 2006*, "The Paradox of the Assisted User: Guidance can be Counterproductive", <https://doi.org/10.1145/1124772.1124908>. Read in full apart from the reference list. | pp. 917–926 (Figs. 1–2, Tables 1–3) |
+| W3C i18n: Text size in translation | Standards guideline | W3C Internationalization Activity (Richard Ishida), *Text size in translation*, <https://www.w3.org/International/articles/article-text-size/> (citing IBM *Guidelines to design global solutions*). Checked 2026-12-15. | Short-string expansion table, script height, fluid layouts |
 | Weissgerber et al. 2015 | Perspective | *PLoS Biology* 13(4), e1002128, <https://doi.org/10.1371/journal.pbio.1002128>. **Verdict 3 referral** to Visualisation Philosophy / `figure-design.md`. | Figs. 1–2 |
 | Wiedenbeck 1999 | Empirical study (n = 60, 3 sessions) | Journal version, *Behaviour & Information Technology* 18(2), "The use of icons and labels in an end user application program: an empirical study of learning and retention", <https://doi.org/10.1080/014492999119129>. Read in full apart from the reference list. | pp. 68–82 (Figs. 1–5, Tables 1–2) |
 | Wild & Pfannkuch 1999 | Empirical synthesis / framework | Journal version, *International Statistical Review* 67(3), pp. 223–265, <https://doi.org/10.1111/j.1751-5823.1999.tb00442.x>. Paper proper (pp. 223–247) and start of Smith discussion (p. 248) read; rest of discussion unread. §3 (Variation & Causation) is a **Verdict 3 referral** to `statistical-philosophy.md`. | pp. 223–248 (Figs. 1–10) |
 
 ---
+
+## Alameer, Mahajan & Halfond (2016), *Detecting and Localizing Internationalization Presentation Failures*
+
+Automated testing study introducing GWALI, which builds Layout Graphs (direction, alignment, and containment over element and text bounding boxes) for baseline and translated pages and compares local k-NN neighbourhoods across 54 real internationalized websites (30 with IPFs, 24 clean). Verdict 3 (primarily testing/engineering for `localization.md` / `Ideas reported`) and light Verdict 1 confirmation for `DP8` / Decision 1.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `DP8`, Decision 1 | §II, p. 203; Figs. 1, 5–6 | Translated text varies across three dimensions — character count, character width, and character height (citing IBM's 100–200% growth for <10-char strings) — causing Internationalization Presentation Failures (IPFs): container overflow (Fig. 1), sibling controls pushed onto extra rows (Fig. 5), or overlapping controls (Fig. 6). | stated |
+| Ideas reported, `localization.md` | §§III-C–D, IV-C, pp. 205–209; Figs. 4, 7; Table I | Comparing local Layout Graph neighbourhoods while ignoring benign expected text growth inside spacious containers (Fig. 4) and minor directional shifts (< 45°) achieved 91% precision and 100% recall (median localization rank 3, 81% in top 6) in 9.75 s average, beating naive pixel/DOM diffing (WebSee, X-PERT: 55% precision) and overlap-only checks (FLB: 55% recall). | figure |
+| Ideas reported, `localization.md` | §I, p. 202; §V, p. 211 | Metadata/catalog checkers (e.g., W3C i18n checker) and manual pseudo-localization cannot reliably catch rendered layout distortion at scale; automated geometry checks across locales are needed. | stated |
+| Ideas reported | §IV-D, p. 210 | *Evidence boundary:* Automated web-testing tool evaluated on 54 HTML/CSS websites at one fixed viewport (1920×1080), LTR languages only (RTL mirroring explicitly unsupported); not a human-subjects UX study. | stated |
+| Ideas reported, `localization.md` | — | Extend CurveBook's `i18n_theme` / `gui_sanity_sweeps` checks beyond `tr_or` catalog coverage to assert bounding-box containment, non-overlap, and no unexpected row-wrapping across locales (e.g., `en` vs. `de`). | ours |
 
 ## Apple HIG — Feedback (platform guideline)
 
@@ -214,6 +229,17 @@ Critical analysis of internal, external, and analogic consistency across five de
 | `DP1`, `DP4` | pp. 1170–1171; Fig. 4 | The most available consistency is often the most harmful: mapping internal software architecture onto the UI (e.g., printing a folder as a list of pointers, or grouping menus/regions by implementation or data type) serves developer familiarity at the expense of user tasks. | stated |
 | `DP1` | pp. 1171–1172 | A "fully consistent system" is unachievable; treat consistency as a fallback when task knowledge does not constrain the design and as a guard against unmotivated low-level inconsistency (e.g., `Quit` vs. `Exit`), while letting real task context override it when warranted. | stated |
 | `DP1`, `DP4` | — | Never let CurveBook's internal crate boundaries, command IDs, or data structures dictate menu or dialog organization when the scientist's workflow groups tasks differently. | ours |
+
+## Guo (2018), *Non-Native English Speakers Learning Computer Programming*
+
+Large-scale qualitative international survey (n = 840: 656 non-native and 184 native English speakers across 86 countries and 74 native languages, deployed on `pythontutor.com`) examining language barriers and learner-centered design desires in an English-dominated technical domain. Verdict 1 (strengthens `DP4.6`, Decision 1, `localization.md`, and `documentation-design.md`).
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `DP4.6`, `localization.md` | pp. 4–6; Tables 1, 3 | Even in an English-literate technical sample (96% read technical materials in English; 83% of non-native respondents rated reading as Proficient or Fully Fluent), non-native users still faced barriers in reading instructional text (35%), technical communication including guessing English search terms/synonyms (24% NN, 49% Native-observed), and deciphering abbreviated or overloaded technical keywords (16% NN, 38% Native). | figure |
+| `DP4.6`, `documentation-design.md`, Ideas reported | pp. 7–8, 10; Table 4 (n = 464) | Non-native users most wanted simplified, plain English without culturally-specific slang or idioms (36%, universal design helping native speakers too), more visuals/diagrams (23%), culturally-agnostic examples respecting locale/Unicode conventions (21%), and inline dictionaries / bilingual terminology cues (21%), while 7% explicitly preferred English over suboptimal translations because literal or "funky" translations break comprehension and online search. | figure |
+| `DP4.6`, `localization.md` | p. 4 (Limitations) | *Evidence boundary:* Self-reported online survey of self-selected autodidactic programming learners on an English website with high baseline English literacy (under-represents low-English-literacy users); programming education rather than desktop statistical software. | stated |
+| `DP4.6`, `localization.md`, `documentation-design.md` | — | Write CurveBook's English UI copy, warnings, tooltips, and Tier 1 docs in plain, idiom-free English (universal design for international scientists who stay in English), match both active-locale and canonical English statistical terms in command search, and avoid literal translations that sever terms from the scientific literature. | ours |
 
 ## Hutchins, Hollan & Norman (1985), *Direct Manipulation Interfaces*
 
@@ -451,6 +477,16 @@ Between-subjects 2×2 experiment (n = 43) testing externalized legal-move highli
 | §2 | pp. 924–925 | Showing only the outcome of rules (which moves are allowed) encourages display-based trial-and-error rather than plan-based thinking; in domains where errors are costly or understanding underlying rules matters, over-assisting interfaces can be counterproductive. | stated |
 | §2, `DP2`, `DP4` | — | Offload mechanical software friction rather than scientific judgment; when CurveBook recommends a default or disables an option, state the underlying constraint/reason rather than silently filtering choices. *(Caveat: lab task used legal-slot highlighting on scheduling problems, not explanatory statistical guidance.)* | ours |
 
+## W3C Internationalization — *Text size in translation* (standards guideline)
+
+W3C Internationalization Activity guidance (Richard Ishida, citing IBM *Guidelines to design global solutions*) on how translated text length and script metrics affect UI layout. Verdict 1 (extends `DP8` and resolves Open Question 7 as Decision 1).
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `DP8`, Decision 1 | IBM expansion table | Short English UI strings expand far more in translation than prose: ≤ 10 chars expand to **200–300%** (e.g., `"views"` → German `2.8×`, Italian `3.0×`, French/Portuguese `2.6×`), 11–20 chars to **180–200%**, 21–30 chars to **160–180%**, whereas strings > 70 chars expand to ~130%. | stated |
+| `DP8`, Decision 1 | Script height & layout | Non-Latin scripts (e.g., CJK, Thai, Arabic) can require taller vertical line heights or wider glyph metrics even with fewer characters; avoid fixed-width tight containers and allow layouts to reflow naturally. | stated |
+| `DP8`, `DP4.6`, `localization.md` | — | Use flexible label widths, stacked label-above-control rows, or clean dropdown/vertical-stack fallbacks so translated labels never truncate or break alignment stops; match both active-locale scientific terms and canonical English statistical terms in command search. | ours |
+
 ## Wiedenbeck (1999), *The Use of Icons and Labels in an End User Application Program*
 
 Between-subjects study (n = 60 novices; 20 per group: icons-only, labels-only, icons+labels) on an email application across two learning sessions and a one-week retention session with a 25-item post-test. Verdict 1 (extends `DP8` with icon+label pairing; contrasts with Deng & Liu 2025's picture-matching boundary).
@@ -494,7 +530,7 @@ Resolved open questions from [`design-philosophy.md` §7](design-philosophy.md#7
 
 | # | Question | Decision | Rules |
 |---|---|---|---|
-| — | *(No decisions locked yet.)* | — | — |
+| 1 | How do `DP8` icon labels and "no truncation" hold up under localization? (Open Question 7) | Short UI labels (≤ 10–20 chars) expand **2×–3×** in European languages and need taller line heights in CJK (W3C i18n / IBM). Absorb expansion via flexible label widths, stacked label-above-control rows, and clean fallbacks from horizontal peer rows to vertical stacks or dropdowns rather than truncating or breaking alignment stops; match both active-locale and canonical English statistical terms in command search. | `DP8`, `DP4.6`, `localization.md` |
 
 ---
 
@@ -534,5 +570,7 @@ Ideas a triage reported that are not yet UX philosophy principles or requirement
 | Add a wireframe / bounding-box "squint check" to UI review (checking within/between-group alignment, explicit group boundaries, and local-density balance) before polishing colours or typography | Ngo, Teo & Byrne 2003 (Tables 3–4); Parush, Nadir & Shtub 1998 (§4.2, §5.2) | `interface-design.md` | Open |
 | Audit the top header/ribbon toolbar for unlabelled domain-specific or abstract icons (pair with short text labels unless universal and high-frequency), ornate/abstract symbols, and mixed filled/outline icon styles | Wiedenbeck 1999 (Tables 1–2, Figs. 2–5); McDougall, de Bruijn & Curry 2000 (Exps. 1–5) | `design-language.md` / `interface-design.md` | Open |
 | Verify top toolbar resize/overflow behavior preserves learned 2D coordinates (clean overflow rather than reflowing/rescaling icons) and avoid introducing multi-tab ribbon switching | Scarr, Cockburn, Gutwin & Bunt 2012 (Studies 1–4) | `interface-design.md` / `design-philosophy.md` §7 Q2 | Open |
-| Move concrete `DP8` widget rules (vertical tab-stop alignment columns, outer margin > inner gap, banning wrapping pill clouds, standardized control widths as craft convention, icon+label sizing under 30–50% localization expansion) into binding specs once philosophy locks | Tullis 1983; Parush et al. 1998; Ngo et al. 2003; Wiedenbeck 1999 | `design-language.md` §4, §7–§8 / `interface-design.md` §5 | Open |
+| Move concrete `DP8` widget rules (vertical tab-stop alignment columns, outer margin > inner gap, banning wrapping pill clouds, standardized control widths as craft convention, icon+label sizing under 2×–3× short-label localization expansion) into binding specs once philosophy locks | Tullis 1983; Parush et al. 1998; Ngo et al. 2003; Wiedenbeck 1999; W3C i18n | `design-language.md` §4, §7–§8 / `interface-design.md` §5 | Open |
 | Audit CurveBook's 5–6 chrome icon hues (`V2.2` + Project Navigator) against Christ's interference/unlearned-colour findings and Carter's target-class-size & perceptual-separation findings — keep colour sparse on stable, high-value landmarks/warnings with wide hue separation (watch Blue vs. Cyan and Orange vs. Red) rather than tinting every sheet category row | Christ 1975 (Figs. 5a, 10–12, Table 1); Carter 1982 (Exps. 1–2, Tables 1–3) | `design-language.md` §2 (`V2.2`) / `design-philosophy-issues.md` §2.5 | Open |
+| Extend `ui_shell_suite::i18n_theme` / `gui_sanity_sweeps` beyond `tr_or` catalog coverage to compare local widget bounding-box invariants (containment, non-overlap, no unexpected row-wrapping) between `en` and `de` | Alameer, Mahajan & Halfond 2016 (Figs. 1, 4–6; Table I) | `docs/localization.md` / `crates/ui-egui/tests` | Open |
+| Enforce plain, idiom-free English across UI copy, warnings, and Tier 1 manual pages (universal design for international scientists running in English), and consider lightweight bilingual/canonical-term glosses for statistical terms in localized builds | Guo 2018 (pp. 7–10; Table 4) | `docs/localization.md` / `docs/documentation-design.md` | Open |
