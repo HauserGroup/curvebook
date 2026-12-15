@@ -48,3 +48,37 @@ Purpose: capture real, observed interface defects as we encounter them so they s
 |---|---|---|---|
 | 3.1 | **Tight hue separation between `error` and `warning`:** In `ThemeSeeds::CANONICAL`, `error` (`h = 27.8°`) and `warning` (`h = 45.0°`) sit only `17.2°` apart in OKLCH hue, risking near-neighbour interference during visual search (Carter 1982). | `DP3` (sparse, perceptually separated chrome colour) | Widen the hue/lightness separation between `error` and `warning` (e.g., cooler red vs. warmer amber/ochre) while keeping both paired with distinct icons/labels (`V2.5`). |
 | 3.2 | **`role_cat` reuses the exact `warning` hue (`45.0°`):** Categorical variable-role badges (`CAT`) share the identical `45.0°` orange hue as `warning`, straining `V1.3` (*One cue, one meaning*) whenever a `CAT` badge sits near an assumption/clipping warning. | `DP3`, `DP1` (`V1.3`) | Move `role_cat` onto a neutral or clearly non-warning role cue so orange/amber stays reserved for warnings. |
+
+---
+
+## 4. Top Toolbar & Iconography (`design-language.md` §7–§8)
+
+*Observed 2026-12-13/14 while auditing the top header screenshot and `design-language.md` §8 against `DP8` (spec/implementation cleanup, not new philosophy).*
+
+| # | Observed issue | Relevant draft `DP` | Direction for eventual fix |
+|---|---|---|---|
+| 4.1 | **Unlabelled abstract/domain-specific toolbar icons:** Only 3 anchor buttons (`Save`, `Paste`, `Analyze`) carry visible text labels under `V7.7`/`V8.6`, leaving ~30+ toolbar buttons icon-only — including opaque/domain-specific symbols (snowflake, scales, checkered seal, chain link). | `DP8` (icon+label pairing, concreteness; Wiedenbeck 1999; McDougall et al. 2000) | Reserve icon-only buttons for universal, high-frequency controls (Undo, Redo, Cut, Copy, Bold, Italic, Print, Trash) and pair abstract or domain-specific actions with short text labels (accounting for 30–50% localization expansion, §7 Q7). |
+| 4.2 | **Mixed icon libraries & filled/outline styles:** `V8.2` splits **Material Symbols Rounded (filled)** for the toolbar and **Phosphor (regular/fill)** for the rest of the app, and the top toolbar itself mixes filled silhouettes (`Save`, `Folder`, `Trash`, `House`) with thin outlines (`Undo`, `Scissors`, `Text`, `Export`). | `DP1`, `DP8` (style consistency & distinctiveness; McDougall et al. 2000) | Unify on a single icon family and consistent weight/style across the toolbar and workspace chrome. |
+| 4.3 | **Repeated category icons in the Navigator:** `V8.6` requires every Navigator row to show its sheet-kind icon even when grouped under a section header that already displays the exact same coloured icon (see also #2.5). | `DP3`, `DP8` (visual clutter) | Drop redundant repeated category icons on child rows inside single-type Navigator sections, keeping type icons only in mixed-type views (`Family`, flat search results). |
+
+---
+
+## 5. Scrollbars (`design-language.md` `V4.9`)
+
+*Observed 2026-12-15 while reviewing `V4.9` and the Graph Inspector screenshot (spec/implementation cleanup, not new philosophy).*
+
+| # | Observed issue | Relevant draft `DP` | Direction for eventual fix |
+|---|---|---|---|
+| 5.1 | **Hidden overflow on macOS overlay scrollbars:** Auto-hiding overlay scrollbars remove the visual cue that a dense Inspector or Results sheet has more controls/rows below the fold (e.g., `Grayscale` clipped in half at the bottom of the Graph Inspector with no visible scrollbar). | `DP2` (visibility), `DP5` | Keep OS overlay convention, but ensure scrollable panes show a clear subtle overflow cue (or brief reveal on open/resize) when content extends past the viewport. |
+| 5.2 | **Narrow `5–6 pt` mouse grab target on long tables:** A `5–6 pt` thumb works for trackpads but is a small Fitts's-Law grab target for mouse users scrubbing long Data Tables or Results sheets. | `DP6` (direct manipulation feel), `V4.6` | Keep the `5–6 pt` resting look, but widen the pointer hit slop and/or expand the thumb slightly (e.g., `8–10 pt`) on hover. |
+
+---
+
+## 6. Controls & Forms (`design-language.md` §7 / `interface-design.md` §5)
+
+*Observed 2026-12-15 while reviewing `V7.4` against `I5.7` and the Graph Inspector screenshot (spec/implementation cleanup, not new philosophy).*
+
+| # | Observed issue | Relevant draft `DP` | Direction for eventual fix |
+|---|---|---|---|
+| 6.1 | **Spec threshold mismatch between `V7.4` and `I5.7`:** `design-language.md` `V7.4` caps segmented controls at `≤ 4` short options, while `interface-design.md` `I5.7` (pending on `main`) caps inline radio/checkbox rows at `≤ 3` short options. | `DP1`, `DP8` | Reconcile `V7.4` and `I5.7` into one clear rule (distinguishing segmented controls vs. inline radio rows if needed, or unifying on one cap) once dialog hygiene lands. |
+| 6.2 | **Implementation drift against `V7.4`:** Even where `V7.4` already specifies the right control (e.g., dropdown for `> 4` options, aligned slider + numeric readout, no wrapping pill clouds), shipped inspectors still diverge (such as Graph Inspector's 8-option wrapping palette pills and misaligned `Opacity` slider — see #1.1, #1.5). | `DP8` | Audit shipped inspectors and dialogs against `V7.4` / `I5.6`–`I5.10` and bring drifting controls into compliance. |
