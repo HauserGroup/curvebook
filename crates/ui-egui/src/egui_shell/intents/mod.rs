@@ -7,7 +7,7 @@ pub(crate) use executors::{
     FamilyGoToDownstreamOutcome, FamilyGoToSourceOutcome, FamilySelectOutcome, SplitToggleRequest, apply_brush_point, apply_clear_brush,
     apply_locale, apply_preview_filter, apply_theme_mode, apply_workspace_preset, collect_downstream_sheets_in_nav_order,
     execute_family_go_to_downstream, execute_family_go_to_source, execute_family_select_in_navigator, execute_family_toggle, execute_split_toggle,
-    reset_workspace_layout, resolve_source_sheet_for,
+    finish_engine_intent_side_effects, reset_workspace_layout, resolve_source_sheet_for,
 };
 
 use curvebook_doc::{ConfidenceLevel, LevelOrderSpec, PValueStackMethod, SheetId, SheetSection, SubcolumnMode, TableKind};
@@ -1150,7 +1150,7 @@ fn is_incremental_wal_eligible_command(command_id: &str) -> bool {
     !spec.effects.intersects(forbidden)
 }
 
-fn fill_default_sheet_id_for_exec(cmd: &mut EngineCommand, active_id: Option<&SheetId>) {
+pub fn fill_default_sheet_id_for_exec(cmd: &mut EngineCommand, active_id: Option<&SheetId>) {
     let Some(active_id) = active_id.map(|id| id.as_str().to_owned()) else {
         return;
     };
@@ -1165,7 +1165,7 @@ fn fill_default_sheet_id_for_exec(cmd: &mut EngineCommand, active_id: Option<&Sh
     }
 }
 
-fn fill_default_sheet_id_for_wire(command_id: &str, params: &mut serde_json::Value, active_id: Option<&SheetId>) {
+pub fn fill_default_sheet_id_for_wire(command_id: &str, params: &mut serde_json::Value, active_id: Option<&SheetId>) {
     let missing_or_empty = params.get("sheet_id").is_none_or(|v| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()));
     if matches!(
         command_id,

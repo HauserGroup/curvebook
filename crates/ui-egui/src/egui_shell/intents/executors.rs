@@ -53,7 +53,7 @@ fn created_sheet_id_from_outcome(command_id: &str, payload: &serde_json::Value) 
     None
 }
 
-fn finish_engine_intent_side_effects(
+pub(crate) fn finish_engine_intent_side_effects(
     app: &mut UiApp,
     command_id: &str,
     outcome: &curvebook_engine::CommandOutcome,

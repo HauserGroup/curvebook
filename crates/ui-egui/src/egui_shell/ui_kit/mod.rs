@@ -56,6 +56,7 @@ mod buttons;
 mod choices_tabs;
 mod modal_kit;
 mod surfaces;
+mod working_indicator;
 
 #[cfg(test)]
 use buttons::layout_toolbar_action_galley;
@@ -90,6 +91,9 @@ pub use surfaces::{
     snap_stroke, snap_stroke_px,
 };
 pub(super) use surfaces::{centered_singleline_text_y, elided_galley};
+pub use working_indicator::{
+    BusyCardResponse, BusyCardSpec, RIBBON_CYCLE_SECS, flexoki_brand_colors, paint_flexoki_ribbon_trace, ribbon_curve_window, show_busy_card,
+};
 
 /// Configuration for [`show_why_explanation_popup`] (`center_stage` and `results_view` warning banners).
 pub(in crate::egui_shell) struct WhyPopupSpec<'a> {
