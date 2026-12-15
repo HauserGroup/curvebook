@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 /// Whether a [`ChecklistStatus::Info`] item reports an inconclusive check or small-sample/asymptotic limitation.
 #[must_use]
 pub(crate) fn is_inconclusive_info_item(item: &ChecklistItem) -> bool {
-    if item.status != ChecklistStatus::Info {
+    if item.status != ChecklistStatus::Info || item.assumption == "Null hypothesis and supporting assumptions" {
         return false;
     }
     // Details-drawer-only universal caveats (SP7.5 / SP8.3 / SP10.1) must never raise a result-sheet banner.

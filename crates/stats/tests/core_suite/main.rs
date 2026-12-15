@@ -39,6 +39,7 @@ mod relations;
 mod robust_spread_and_shift;
 mod run_blocked_and_singular_reml;
 mod seeded_stats;
+mod stated_nulls_and_defaults;
 mod stats_v9_no_n_modes;
 mod summary_mode_matrix_oracles;
 mod survival;

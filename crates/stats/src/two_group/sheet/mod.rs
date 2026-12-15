@@ -1065,3 +1065,46 @@ fn report_paired_extraction(res: &mut ResultSheet, analysis: &str, lbl_a: &str, 
         append_ignored_text_checklist_and_footnote(res, analysis, &[(format!("{lbl_a} / {lbl_b}"), report.non_numeric_cells)]);
     }
 }
+
+pub(super) fn format_hl_ci_row_and_warn(
+    tab: &mut crate::common::KvTabBuilder,
+    checklist: &mut Vec<curvebook_doc::ChecklistItem>,
+    target_desc: &str,
+    ci: Option<(f64, f64)>,
+    actual_conf_pct: Option<f64>,
+    max_bound_pct: Option<f64>,
+    conf: ConfidenceLevel,
+) -> Option<String> {
+    let nominal = conf.percent();
+    let unattainable =
+        actual_conf_pct.is_some_and(|a| a + 1e-9 < nominal) || (actual_conf_pct.is_none() && max_bound_pct.is_some_and(|m| m + 1e-9 < nominal));
+    let ci_label = match actual_conf_pct {
+        Some(actual) if actual + 1e-9 < nominal => format!("{actual:.2}% CI of {target_desc} (requested {nominal}%)"),
+        _ => format!("{nominal}% CI of {target_desc}"),
+    };
+    tab.push_opt_ci(ci_label, ci).push_opt_num("HL CI actual confidence (%)", actual_conf_pct);
+
+    if unattainable {
+        let (metric, msg) = if let Some(actual) = actual_conf_pct {
+            (
+                Some(format!("achieved = {actual:.2}% (requested {nominal}%)")),
+                format!(
+                    "Requested {nominal}% Hodges-Lehmann confidence level is unattainable at this sample size; exact achieved coverage is {actual:.2}%."
+                ),
+            )
+        } else if let Some(bound) = max_bound_pct {
+            (
+                Some(format!("max achievable <= {bound:.2}% (requested {nominal}%)")),
+                format!(
+                    "Requested {nominal}% Hodges-Lehmann confidence level is unattainable at this sample size (maximum distribution-free coverage <= {bound:.2}%)."
+                ),
+            )
+        } else {
+            (None, format!("Requested {nominal}% Hodges-Lehmann confidence level is unattainable at this sample size."))
+        };
+        checklist.push(checklist_item("Hodges-Lehmann CI achieved coverage", ChecklistStatus::Warn, metric, msg.clone()));
+        Some(msg)
+    } else {
+        None
+    }
+}

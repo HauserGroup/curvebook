@@ -296,6 +296,7 @@ pub(super) fn render_results_interpret_studio(
                 }
             });
             ui.add_space(6.0);
+            render_why_default_section(ui, rs, state, ctx_in, meta);
 
             let mut shown = 0usize;
             for (idx, item) in rs.checklist.iter().enumerate() {
@@ -475,6 +476,104 @@ pub(super) fn render_results_interpret_studio(
         ) {
             intents.push_ui("ui.editParams.open", json!({ "result_sheet_id": rs.id.as_str() }));
         }
+    }
+}
+
+fn render_why_default_section(
+    ui: &mut egui::Ui,
+    rs: &ResultSheet,
+    state: &mut TrailingStudioEguiState,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+) {
+    let rationales = curvebook_doc::default_rationales_for_kind(&rs.analysis.kind);
+    if rationales.is_empty() {
+        return;
+    }
+    let tokens = ctx_in.tokens;
+    let locale = &tokens.locale;
+    let small = tokens.metrics.font_ui_small_pt;
+    let body = tokens.metrics.font_ui_body_pt;
+    let body_lh = tokens.metrics.line_height_ui_body_pt;
+    let toggle_lbl = if state.results.why_default_open {
+        format!("▾ {}", tr(locale, "results.why_default.title"))
+    } else {
+        format!("▸ {}", tr(locale, "results.why_default.title"))
+    };
+    ui.add_space(4.0);
+    if studio_sized_button(
+        ui,
+        tokens,
+        meta,
+        ui.available_width().max(120.0),
+        &StudioButtonSpec::new("inspector.results.why_default_toggle", &toggle_lbl, "", ctx_in.enabled),
+    ) {
+        state.results.why_default_open = !state.results.why_default_open;
+    }
+    if !state.results.why_default_open {
+        return;
+    }
+    ui.add_space(4.0);
+    let card_inner_w = (ui.available_width() - 22.0).max(80.0);
+    for rat in rationales {
+        egui::Frame::NONE
+            .fill(tokens.input_bg)
+            .stroke(Stroke::new(1.0, tokens.divider))
+            .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_md))
+            .inner_margin(egui::Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                ui.set_width(card_inner_w);
+                ui.set_max_width(card_inner_w);
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                ui.add(
+                    egui::Label::new(egui::RichText::new(rat.title).size(body).strong().line_height(Some(body_lh)).color(tokens.text_strong))
+                        .wrap()
+                        .selectable(true),
+                );
+                ui.add_space(3.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(rat.brief_rationale).size(small).line_height(Some((body_lh - 1.5).max(14.5))).color(tokens.text_muted),
+                    )
+                    .wrap()
+                    .selectable(true),
+                );
+                ui.add_space(3.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!("{}: {}", tr(locale, "results.why_default.when_applies"), rat.when_it_applies))
+                            .size(small)
+                            .line_height(Some((body_lh - 1.5).max(14.5)))
+                            .color(tokens.text_muted),
+                    )
+                    .wrap()
+                    .selectable(true),
+                );
+                ui.add_space(3.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!("{}: \"{}\"", tr(locale, "results.why_default.reviewer_sentence"), rat.reviewer_sentence))
+                            .size(small)
+                            .italics()
+                            .line_height(Some((body_lh - 1.5).max(14.5)))
+                            .color(tokens.text_primary),
+                    )
+                    .wrap()
+                    .selectable(true),
+                );
+                ui.add_space(4.0);
+                let copy_wid = format!("inspector.results.why_default_copy.{}", rat.id);
+                if studio_sized_button(
+                    ui,
+                    tokens,
+                    meta,
+                    card_inner_w.min(180.0),
+                    &StudioButtonSpec::new(&copy_wid, tr(locale, "results.why_default.copy_sentence"), "", ctx_in.enabled),
+                ) {
+                    ui.ctx().copy_text(String::from(rat.reviewer_sentence));
+                }
+            });
+        ui.add_space(6.0);
     }
 }
 

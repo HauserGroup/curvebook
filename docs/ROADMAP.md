@@ -215,12 +215,12 @@ Owner: claimed: r33-2-effect-ci, 2026-12-15, branch feature/R33.18-run-blocked-a
 - [x] **Mixed-fit flags:** singular or boundary fits flagged on every REML path (one-way, nested, factorial, repeated-measures two-way), without simplifying the model.
 
 ### R33.19 Stated nulls, assumptions, and reasons for defaults
-Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.4`, `R33.10` · Gate: post-Beta (non-blocking)
+Owner: agent · Status: in progress — claimed: agent, 2026-12-15, branch feature/R33.19-stated-nulls-and-default-reasons · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.4`, `R33.10` · Gate: post-Beta (non-blocking)
 
 `SP8.3`, `SP4.1`, `SP10.4`.
 
-- [ ] **Per test:** the null hypothesis and supporting assumptions in the details drawer and methods report, sourced from [`reference/analyses.md`](reference/analyses.md); Wilcoxon signed-rank's symmetry assumption on its Hodges–Lehmann interval.
-- [ ] **Defaults:** a documented reason for every statistical default, surfaced through "Why this default?".
+- [x] **Per test:** the null hypothesis and supporting assumptions in the details drawer and methods report, sourced from [`reference/analyses.md`](reference/analyses.md); Wilcoxon signed-rank's symmetry assumption on its Hodges–Lehmann interval.
+- [x] **Defaults:** a documented reason for every statistical default, surfaced through "Why this default?".
 
 ---
 

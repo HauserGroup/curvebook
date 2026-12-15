@@ -919,3 +919,21 @@ fn run_blocked_and_singular_reml_surface_in_methods_report() {
     assert!(rep_nt.contains("[WARN] REML convergence and variance boundaries"), "missing singular REML warn in report:\n{rep_nt}");
     assert!(rep_nt.contains("Singular mixed-model fit"), "missing singular fit wording in report:\n{rep_nt}");
 }
+
+#[test]
+fn sp8_3_methods_report_surfaces_stated_null_and_uncheckable_assumptions() {
+    use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
+    let mut session = Session::from_document(curvebook_doc::ProjectDocument::new("SP8.3 Report").unwrap());
+    ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "col1", "title": "Groups", "kind": "column", "cols": 2, "rows": 5 }));
+    for (r, (a, b)) in [(10.0, 14.0), (10.5, 15.2), (9.8, 13.9), (10.2, 14.8), (10.1, 15.0)].iter().enumerate() {
+        ok_cmd(&mut session, "table.setCell", json!({ "sheet_id": "col1", "col": 0, "row": r, "value": a }));
+        ok_cmd(&mut session, "table.setCell", json!({ "sheet_id": "col1", "col": 1, "row": r, "value": b }));
+    }
+    ok_cmd(&mut session, "stats.run", json!({ "sheet_id": "res-w", "source_sheet_id": "col1", "kind": "welch_t" }));
+    for fmt in [ReportFormat::PlainText, ReportFormat::Markdown, ReportFormat::Latex] {
+        let report = generate_methods_report(session.document(), &SheetId::new("res-w"), fmt).unwrap();
+        assert!(report.contains("Null hypothesis and supporting assumptions"), "{fmt:?} missing SP8.3 heading:\n{report}");
+        assert!(report.contains("H0:"), "{fmt:?} missing H0:\n{report}");
+        assert!(report.contains("Uncheckable design assumptions"), "{fmt:?} missing uncheckable assumptions:\n{report}");
+    }
+}

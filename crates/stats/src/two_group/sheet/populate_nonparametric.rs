@@ -285,6 +285,7 @@ pub(super) fn populate_wilcoxon_paired_sheet(res: &mut ResultSheet, pair: GroupP
         .boolean("Exact P used", out.exact_p_used)
         .num("Sum of positive ranks (W+)", out.w_plus)
         .num("Sum of negative ranks (W-)", out.w_minus)
+        .num("Median of paired differences", out.sample_median_diff)
         .num("Hodges-Lehmann pseudomedian", out.hodges_lehmann_pseudomedian);
     res.p_value_method = Some(if out.exact_p_used {
         curvebook_doc::RuntimePValueMethod::ExactSignedRank
@@ -294,7 +295,7 @@ pub(super) fn populate_wilcoxon_paired_sheet(res: &mut ResultSheet, pair: GroupP
     let hl_warn = format_hl_ci_row_and_warn(
         &mut tab,
         &mut res.checklist,
-        "pseudomedian",
+        "pseudomedian (assumes symmetric differences)",
         out.hodges_lehmann_ci,
         out.ci_actual_confidence_percent,
         wilcoxon_max_achievable_coverage_percent(out.n_pairs),
@@ -314,10 +315,14 @@ pub(super) fn populate_wilcoxon_paired_sheet(res: &mut ResultSheet, pair: GroupP
         attach_kv_unreachable_alpha_note(&mut tab, &mut res.checklist, exact_min_p_signed_rank(out.n_effective, out.alternative), alpha);
     }
     tab.push_footnote(
+        "Hodges-Lehmann pseudomedian and its confidence interval assume that paired differences are symmetrically distributed around the population median; the sample median of paired differences is reported separately as a descriptive summary (Weissgerber et al., 2015).",
+    );
+    tab.push_footnote(
         "Zero differences follow Pratt's (1959) method: all pairs (including exact zeros) are ranked by |d|, zero-difference ranks are excluded from W+ and W-, and exact small-sample P values are used when no zero differences or ties occur (n <= 25).",
     );
     res.tabs.push(tab.build());
     push_scalar(res, "PValue", None, out.p_value);
+    push_scalar(res, "MedianOfPairedDifferences", None, out.sample_median_diff);
     res.pairwise_comparisons.push(PairwiseComparisonRecord {
         group_a: idx_a,
         group_b: idx_b,
@@ -448,7 +453,7 @@ pub(super) fn populate_one_sample_w_sheet(res: &mut ResultSheet, label: &str, ou
     let hl_warn = format_hl_ci_row_and_warn(
         &mut tab,
         &mut res.checklist,
-        "pseudomedian",
+        "pseudomedian (assumes symmetry)",
         out.pseudomedian_ci,
         out.ci_actual_confidence_percent,
         wilcoxon_max_achievable_coverage_percent(out.n_total),
@@ -463,6 +468,9 @@ pub(super) fn populate_one_sample_w_sheet(res: &mut ResultSheet, label: &str, ou
     if out.exact_p_used {
         attach_kv_unreachable_alpha_note(&mut tab, &mut res.checklist, exact_min_p_signed_rank(out.n_nonzero, out.alternative), alpha);
     }
+    tab.push_footnote(
+        "Hodges-Lehmann pseudomedian and its confidence interval assume that observations are symmetrically distributed around the population median.",
+    );
     res.tabs.push(tab.build());
     res.p_value_method = Some(if out.exact_p_used {
         curvebook_doc::RuntimePValueMethod::ExactSignedRank
