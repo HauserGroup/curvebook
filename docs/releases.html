@@ -99,8 +99,9 @@
           <nav class="toc" aria-label="On this page">
             <p class="toc-title">On this page</p>
             <ul>
-              <li><a href="#v0-1-0-beta-4">v0.1.0-beta.4 (Current release)</a></li>
-              <li><a href="#v0-1-0-beta-3">v0.1.0-beta.3 (Previous release)</a></li>
+              <li><a href="#v0-1-0-beta-5">v0.1.0-beta.5 (Current release)</a></li>
+              <li><a href="#v0-1-0-beta-4">v0.1.0-beta.4 (Previous release)</a></li>
+              <li><a href="#v0-1-0-beta-3">v0.1.0-beta.3 (Earlier release)</a></li>
               <li><a href="#v0-1-0-beta-1">v0.1.0-beta.1 (Earlier release)</a></li>
             </ul>
           </nav>
@@ -108,8 +109,54 @@
 
         <hr>
 
+        <section id="v0-1-0-beta-5" aria-labelledby="beta-5-title" tabindex="-1">
+          <p class="eyebrow">Current release · 2026-12-15</p>
+          <h2 id="beta-5-title">CurveBook Beta v0.1.0-beta.5</h2>
+          <p>Built for real experiments, multi-panel figures, and large datasets: apply a finished analysis and figure onto a new replicate table in one click, lay out publication panels directly on the canvas, keep nested and multivariate plots honest, and enjoy noticeably faster performance across large projects.</p>
+
+          <h3>Highlights</h3>
+          <ul>
+            <li><strong>Reuse an entire workflow on new data in one step:</strong> Apply a table’s full analysis, curve-fit, and graph pipeline straight onto a new populated data table—no rebuilding dialogs or figures for every replicate run.</li>
+            <li><strong>Multi-panel layouts directly on the canvas:</strong> Align panels with smart and ruler guides, resize with 8-handle controls and physical units (<code>mm</code>, <code>cm</code>, <code>in</code>, <code>pt</code>), link axes across panels with shared grid labels and panel badges (A, B, C…), and place labels directly on your curves.</li>
+            <li><strong>In-place canvas text &amp; symbol editing:</strong> Edit titles and annotations directly on the figure with a redesigned inline formatting toolbar and a quick-insert picker for Greek letters and scientific symbols.</li>
+            <li><strong>Honest experimental-unit summaries &amp; plots:</strong> Nested-table graphs summarize at the experimental-unit level rather than drawing misleading error bars from technical replicates, alongside honest bubble-area mapping, visible excluded points, XY data gaps, and pre-export legibility advisories.</li>
+            <li><strong>Faster on large plates, fits &amp; multi-sheet projects:</strong> Faster table editing, statistical analyses, curve fitting, undo/redo, and a smoother vector canvas keep large projects responsive in both the desktop app and CLI.</li>
+            <li><strong>Smaller manuscript PDFs:</strong> PDF exports embed only the characters your figure actually uses from Liberation Sans, keeping vector files compact with full Greek and math symbol support.</li>
+          </ul>
+
+          <h3>Improvements</h3>
+          <ul>
+            <li><strong>Self-explaining controls:</strong> Hover over grayed-out actions or dialog options to see what they do or why an option is unavailable for the current table.</li>
+            <li><strong>Axis font-size controls:</strong> Adjust axis title and tick-label font sizes directly in the Graph Inspector with live preview.</li>
+            <li><strong>Clearer statistical wording:</strong> Non-rejecting assumption checks appear as informational notes rather than “passed” claims, AICc comparisons avoid hypothesis-testing phrasing, and linearising transforms clearly note their caveats.</li>
+            <li><strong>Calmer Light &amp; Dark workspace:</strong> Cleaner inspectors, dialogs, Project Navigator, and Dark mode menus, plus fast fuzzy search across analyses, equations, and commands.</li>
+            <li><strong>Expanded scripted &amp; AI workflows:</strong> Adds trimmed means, robust spread, design analysis, and curve contrasts in <code>curvebook-cli</code> and MCP, alongside MCP 2.0 readiness and refined interface translations.</li>
+          </ul>
+
+          <h3>Fixes</h3>
+          <ul>
+            <li><strong>Word &amp; PowerPoint export dialog:</strong> Exporting to <code>.docx</code> or <code>.pptx</code> from the desktop app opens the native Save dialog as expected.</li>
+            <li><strong>No more clipped labels or elements:</strong> Rotated X-axis labels, legends, equations, and annotations stay cleanly inside figure bounds across charts and exports, with live drag previews and margin warnings.</li>
+            <li><strong>Smoother interaction &amp; platform polish:</strong> Dragged annotations follow your cursor continuously, Linux and Windows scrollbars match the active theme, and dense dashed lines, broken axes, and PDF font fallbacks render accurately.</li>
+            <li><strong>Safer tables, fits &amp; reliability:</strong> Generated-X columns, curve-fit initial guesses, notes, and search shortcuts stay in sync; mixed numeric/text factor columns refuse silent coercion on conversion; and statistical, file I/O, and cross-platform edge cases are hardened.</li>
+          </ul>
+
+          <h3>Known issues</h3>
+          <ul>
+            <li><strong>Draft translations:</strong> Interface languages other than English, Spanish, and Danish carry a Draft label until native scientific review finishes.</li>
+            <li><strong>FreeBSD scope:</strong> The FreeBSD archive includes the command-line tool and MCP server without the desktop GUI.</li>
+          </ul>
+
+          <div class="action-row">
+            <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/tag/v0.1.0-beta.5">View v0.1.0-beta.5 assets on GitHub <span aria-hidden="true">↗</span></a>
+            <a class="button secondary" href="manual/latest/get-started.html#verifying-downloads">Install and verify downloads <span aria-hidden="true">→</span></a>
+          </div>
+        </section>
+
+        <hr>
+
         <section id="v0-1-0-beta-4" aria-labelledby="beta-4-title" tabindex="-1">
-          <p class="eyebrow">Current release · 2026-12-11</p>
+          <p class="eyebrow">Previous release · 2026-12-11</p>
           <h2 id="beta-4-title">CurveBook Beta v0.1.0-beta.4</h2>
           <p>This release adds offline Word and PowerPoint export, unified publication figure styling, cross-platform Liberation Sans export typography with full Unicode PDF support, an upgraded local MCP server, signed Windows <code>.msi</code> installers, and FUSE-free Linux archives.</p>
 
@@ -155,7 +202,7 @@
         <hr>
 
         <section id="v0-1-0-beta-3" aria-labelledby="beta-3-title" tabindex="-1">
-          <p class="eyebrow">Previous release · 2026-12-08</p>
+          <p class="eyebrow">Earlier release · 2026-12-08</p>
           <h2 id="beta-3-title">CurveBook Beta v0.1.0-beta.3</h2>
           <p>This release brings a calmer desktop workspace, 10 built-in workflow examples with matching tutorials, modern statistical and plotting methods, and native-reviewed Spanish and Danish translations.</p>
 

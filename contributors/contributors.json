@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "repo": "HauserGroup/curvebook",
-  "branch": "bugfix/cb-1132-render-tools-audit",
-  "head": "dcc7db2e44c8e5c09c9d6323c0e418bcdfe90547",
-  "head_date": "2026-12-14T17:22:56+01:00",
-  "commits": 1534,
+  "branch": "chore/release-0.1.0-beta.5",
+  "head": "0c1857c89832a1e8b0e605c17a15771de6525717",
+  "head_date": "2026-12-15T18:22:39+01:00",
+  "commits": 1559,
   "unattributed_commits": 13,
   "contributors": [
     {
       "login": "jsture",
-      "commits": 1520
+      "commits": 1545
     },
     {
       "login": "pablobaceiredo",
