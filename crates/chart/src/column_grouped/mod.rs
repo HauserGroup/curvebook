@@ -4,6 +4,7 @@
 mod brackets_cld;
 mod items;
 mod nested;
+mod summary_bars;
 
 use curvebook_doc::{
     AxisSpec, CartesianOrientation, CategoricalTickSource, ColumnTable, ErrorBarMetric, ErrorBarSpec, GraphSheet, GraphicalDataObject,
@@ -1219,11 +1220,8 @@ fn collect_domain_values(
                 }
                 let summary = gdo_summary_measure(&it.gdo);
                 if let Some(center) = compute_central_tendency(&vals, summary, warnings) {
-                    let (lo, hi) = if let Some(eb) = &it.y_error_bars {
-                        compute_raw_error_bounds(&vals, center, summary, eb.metric, 0.05, warnings)
-                    } else {
-                        (center, center)
-                    };
+                    let (lo, hi) = summary_bars::effective_raw_error_bars_for_graph(it, vals.len(), graph)
+                        .map_or((center, center), |eb| compute_raw_error_bounds(&vals, center, summary, eb.metric, 0.05, warnings));
                     if let Some(sg) = it.stack_group {
                         record_stack_extents(center, lo, hi, sg, &mut stack_pos, &mut stack_neg, target_y);
                     } else {
@@ -1239,7 +1237,6 @@ fn collect_domain_values(
         x_vals.push(0.0);
         x_vals.push((items.len() as f64).max(1.0));
     }
-    let _ = graph;
     (x_vals, y_vals, y2_vals)
 }
 

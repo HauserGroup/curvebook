@@ -158,12 +158,12 @@ Closes `SPD15` (`SP8.4`) and `SPD17` (`SP8.6`).
 - [x] **Labels:** marginal vs. simultaneous intervals, family size, correction and error rate, adjusted flag, *q* values, and the expected number of false positives for unadjusted families.
 
 ### R33.12 Points with 95 % CI as the default group graph
-Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
+Owner: agent · Status: in progress — claimed: agent, 2026-12-15, branch feature/R33.12-points-95ci-default-graph · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
 
 Closes `SPD13` (`SP2.2`).
 
-- [ ] **Default:** `ErrorBarMetric::ConfidenceInterval95` over points for new group graphs (`ErrorBarSpec::default()`, `crates/doc/src/graph.rs`); points with a mean or median mark and no bar at *n* ≤ 3 in the default view (`crates/chart/src/column_grouped/`).
-- [ ] **Docs and tests:** update [`figure-design.md`](figure-design.md) `F4.1` and chart reference tests; graph presets and examples that rely on SD bars keep them explicitly.
+- [x] **Default:** `ErrorBarMetric::ConfidenceInterval95` over points for new group graphs (`ErrorBarSpec::default()`, `crates/doc/src/graph.rs`); points with a mean or median mark and no bar at *n* ≤ 3 in the default view (`crates/chart/src/column_grouped/`).
+- [x] **Docs and tests:** update [`figure-design.md`](figure-design.md) `F4.1` and chart reference tests; graph presets and examples that rely on SD bars keep them explicitly.
 
 ### R33.13 User-set equivalence bounds and survival horizons
 Owner: open · Status: todo · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)

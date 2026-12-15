@@ -378,3 +378,53 @@ fn percentile_whiskers_match_type6_quartiles_and_bar_width_overrides_honor_super
     assert_eq!(ct_widths.len(), 4);
     assert!((ct_widths[0] - 15.0).abs() < 1e-6 && (ct_widths[1] - 9.0).abs() < 1e-6, "contingency bars must honor overrides: {ct_widths:?}");
 }
+
+#[test]
+fn default_group_graph_uses_95ci_and_omits_bar_at_small_n() {
+    assert_eq!(ErrorBarSpec::default().metric, ErrorBarMetric::ConfidenceInterval95);
+
+    // Group 0 has n = 5 (draws bar + points + 95% CI), Group 1 has n = 3 (omits bar & error bar, draws points + mean mark).
+    let mut tbl = ColumnTable::new(ColumnDesignHint::default(), 2, 5).unwrap();
+    tbl.data_sets[0].title = String::from("N5");
+    tbl.data_sets[1].title = String::from("N3");
+    for (r, v) in [10.0, 11.0, 12.0, 13.0, 14.0].into_iter().enumerate() {
+        tbl.data_sets[0].cells[r][0] = Cell::number(v);
+    }
+    for (r, v) in [20.0, 22.0, 24.0].into_iter().enumerate() {
+        tbl.data_sets[1].cells[r][0] = Cell::number(v);
+    }
+    let mut doc = ProjectDocument::new("Default 95CI Small N").unwrap();
+    doc.add_data_sheet(DataSheet::new("col-def", "Groups", TableArchetype::Column(tbl)).unwrap()).unwrap();
+    let spec = GraphSpec::default_for_data_sheet(&doc.data_sheets[0]);
+    assert_eq!(spec.series[0].y_error_bars.as_ref().map(|e| e.metric), Some(ErrorBarMetric::ConfidenceInterval95));
+    assert_eq!(spec.series[1].y_error_bars.as_ref().map(|e| e.metric), Some(ErrorBarMetric::ConfidenceInterval95));
+
+    let gs = GraphSheet {
+        id: SheetId::new("g-def"),
+        title: String::from("Default"),
+        initialized: true,
+        spec: spec.clone(),
+        floating_notes: Vec::new(),
+        color_tag: None,
+        origin: None,
+    };
+    let sc = compile_graph(&gs, &doc).unwrap();
+    // Only the n = 5 group draws a filled bar rect; the n = 3 group omits the bar and error bar.
+    assert_eq!(filled_bar_rects(&sc).len(), 1, "expected 1 filled bar (n=5 only; n=3 omits bar)");
+
+    // Explicit user-chosen SD error bar at n = 3 is NEVER overridden.
+    let mut spec_sd = spec.clone();
+    for s in &mut spec_sd.series {
+        s.y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() });
+    }
+    let gs_sd = GraphSheet { id: SheetId::new("g-sd"), spec: spec_sd, ..gs.clone() };
+    let sc_sd = compile_graph(&gs_sd, &doc).unwrap();
+    assert_eq!(filled_bar_rects(&sc_sd).len(), 2, "explicit SD error bar at n=3 must never be overridden");
+
+    // Saved LegacyV1 figure at n = 3 is NEVER altered (F2.11).
+    let mut spec_legacy = spec;
+    spec_legacy.figure_style = curvebook_doc::FigureStyle::legacy_v1();
+    let gs_legacy = GraphSheet { id: SheetId::new("g-leg"), spec: spec_legacy, ..gs };
+    let sc_legacy = compile_graph(&gs_legacy, &doc).unwrap();
+    assert_eq!(filled_bar_rects(&sc_legacy).len(), 2, "saved LegacyV1 figure at n=3 must keep its legacy bar");
+}

@@ -15,12 +15,12 @@ use curvebook_math::{quantile_type6_sorted, sorted_finite};
 use curvebook_palette::{LineDashStyle, MarkerShape, MarkerStyle, Rgba8};
 use curvebook_stats::common::quartiles_hinge;
 
+use super::summary_bars::{emit_center_crossbar, resolve_summary_and_eb};
 use super::{CategorySlotItem, ConnectorAxes, ExtractedKind, RawObs, RenderedSlotBound, SlotGeom, StackAccum, raw_values, sorted_finite_obs};
 use crate::markers::emit_marker;
 use crate::scene::{ChartScene, ChartWarning, FillPaint, Path2D, PathCmd, PointPt, RectPt, ScenePrimitive, SourceCellId, StrokePaint};
 use crate::xy::{
-    AxisErrorTarget, SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, emit_directional_error_bar, format_point_value, is_log_like,
-    stroke_with_dash,
+    AxisErrorTarget, SegmentedAxis, compute_central_tendency, emit_directional_error_bar, format_point_value, is_log_like, stroke_with_dash,
 };
 
 pub(crate) const KDE_SAMPLES: usize = 65;
@@ -295,7 +295,7 @@ pub(super) fn render_single_item_oriented(
         GraphicalDataObject::BeforeAfterLines { .. } => None,
         GraphicalDataObject::BarWithReplicates { .. } => render_bar_item_oriented(scene, override_idx, item, slot, val_axis, stacks, flags),
         GraphicalDataObject::AlignedDotPlot { .. } | GraphicalDataObject::ScatterAndLine { .. } => {
-            render_aligned_dot_item_oriented(scene, override_idx, item, slot, val_axis, flags.is_horizontal)
+            render_aligned_dot_item_oriented(scene, override_idx, item, slot, val_axis, flags)
         }
         GraphicalDataObject::BoxAndWhisker { .. } => render_box_whisker_item_oriented(scene, override_idx, item, slot, val_axis, flags.is_horizontal),
         GraphicalDataObject::Violin { .. } => render_violin_item_oriented(scene, override_idx, item, slot, val_axis, flags),
@@ -320,19 +320,8 @@ fn render_bar_item_oriented(
     let cx = slot.cx;
     let bar_w_pt = item.bar_width_override_pt.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(slot.width_pt);
     let clip = scene.plot_rect_pt;
-    let (center, err_lo, err_hi, raw_obs) = match &item.payload {
-        ExtractedKind::PreSummarized { center, lower, upper, .. } => (*center, *lower, *upper, Vec::new()),
-        ExtractedKind::Raw(obs) => {
-            let vals = raw_values(obs);
-            let c = compute_central_tendency(&vals, summary, &mut scene.warnings)?;
-            let (lo, hi) = if let Some(eb) = &item.y_error_bars {
-                compute_raw_error_bounds(&vals, c, summary, eb.metric, 0.05, &mut scene.warnings)
-            } else {
-                (c, c)
-            };
-            (c, lo, hi, obs.clone())
-        }
-    };
+    let (center, err_lo, err_hi, raw_obs, active_eb) = resolve_summary_and_eb(item, summary, legacy_v1, &mut scene.warnings)?;
+    let small_n_points_only = active_eb.is_none() && item.y_error_bars.is_some();
 
     let (base_data, tip_data) = if let Some(sg) = item.stack_group {
         if stacks.pos.len() <= sg {
@@ -389,16 +378,26 @@ fn render_bar_item_oriented(
     } else {
         RectPt::new(cx - 0.5 * bar_w_pt, v0, bar_w_pt, (v1 - v0).max(0.5))
     };
-    let border = (border_width_pt > 0.0).then(|| StrokePaint::solid(border_color, border_width_pt));
-    scene.primitives.push(ScenePrimitive::Path {
-        path: Path2D::rect(bar_rect),
-        fill: Some(FillPaint::solid(fill_color)),
-        stroke: border,
-        clip: Some(clip),
-    });
+    if small_n_points_only {
+        emit_center_crossbar(scene, cx, tip_pv, bar_w_pt, is_horizontal, clip);
+    } else {
+        let border = (border_width_pt > 0.0).then(|| StrokePaint::solid(border_color, border_width_pt));
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::rect(bar_rect),
+            fill: Some(FillPaint::solid(fill_color)),
+            stroke: border,
+            clip: Some(clip),
+        });
+    }
 
-    let mut extent_pt = if is_horizontal { v1 } else { v0 };
-    if let Some(eb) = &item.y_error_bars {
+    let mut extent_pt = if small_n_points_only {
+        tip_pv
+    } else if is_horizontal {
+        v1
+    } else {
+        v0
+    };
+    if let Some(eb) = active_eb {
         let mut eb_use = *eb;
         let shifted_lo = tip_data - (center - err_lo);
         let shifted_hi = tip_data + (err_hi - center);
@@ -457,8 +456,9 @@ fn render_aligned_dot_item_oriented(
     item: &CategorySlotItem,
     slot: SlotGeom,
     val_axis: &SegmentedAxis,
-    is_horizontal: bool,
+    flags: ItemRenderFlags,
 ) -> Option<f64> {
+    let ItemRenderFlags { is_horizontal, legacy_v1 } = flags;
     let (summary, marker, show_crossbar) = match &item.gdo {
         GraphicalDataObject::AlignedDotPlot { summary, marker, show_crossbar } => (*summary, *marker, *show_crossbar),
         GraphicalDataObject::ScatterAndLine { marker, .. } => {
@@ -488,32 +488,15 @@ fn render_aligned_dot_item_oriented(
     let fallback_ext = if is_horizontal { clip.x } else { clip.bottom() };
     let mut extent_pt = emit_replicate_dots_oriented(scene, &raw_obs, &dot_ctx).unwrap_or(fallback_ext);
 
-    let (center, lo, hi) = match &item.payload {
-        ExtractedKind::PreSummarized { center, lower, upper, .. } => (*center, *lower, *upper),
-        ExtractedKind::Raw(obs) => {
-            let vals = raw_values(obs);
-            let c = compute_central_tendency(&vals, summary, &mut scene.warnings)?;
-            let (l, h) = if let Some(eb) = &item.y_error_bars {
-                compute_raw_error_bounds(&vals, c, summary, eb.metric, 0.05, &mut scene.warnings)
-            } else {
-                (c, c)
-            };
-            (c, l, h)
-        }
-    };
+    let (center, lo, hi, _, active_eb) = resolve_summary_and_eb(item, summary, legacy_v1, &mut scene.warnings)?;
+    let show_mark = show_crossbar || (active_eb.is_none() && item.y_error_bars.is_some());
     if let Some((_, c_pv)) = val_axis.map_value(center) {
         extent_pt = if is_horizontal { extent_pt.max(c_pv) } else { extent_pt.min(c_pv) };
-        if show_crossbar {
-            let half_bar = (slot_w_pt * 0.35).max(5.0);
-            scene.primitives.push(ScenePrimitive::Path {
-                path: Path2D::line(oriented_pt(cx, is_horizontal, -half_bar, c_pv), oriented_pt(cx, is_horizontal, half_bar, c_pv)),
-                fill: None,
-                stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.5)),
-                clip: Some(clip),
-            });
+        if show_mark {
+            emit_center_crossbar(scene, cx, c_pv, slot_w_pt, is_horizontal, clip);
         }
     }
-    if let Some(eb) = &item.y_error_bars {
+    if let Some(eb) = active_eb {
         emit_directional_error_bar(
             scene,
             cx,
