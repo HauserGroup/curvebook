@@ -600,10 +600,13 @@ pub(super) fn render_results_view_for_sheet_with_options(
             let curve_ambiguous = matches!(tab.kind, ResultTabKind::MainSummary | ResultTabKind::ParametersAndConfidenceIntervals)
                 && rs.fitted_curves.iter().any(|c| c.ambiguous);
             let has_ambiguity = tab_has_ambig_cell || curve_ambiguous;
-            report.has_ambiguity_callout = has_ambiguity;
+            let dismissed =
+                state.standalone_dismissed_banners.contains(&rs.id) || app.egui_views.center_stage.dismissed_banner_sheets.contains(&rs.id);
+            let show_ambiguity = has_ambiguity && !dismissed;
+            report.has_ambiguity_callout = show_ambiguity;
 
-            if has_ambiguity {
-                render_ambiguity_callout(ui, rcx, rs, enabled);
+            if show_ambiguity {
+                render_ambiguity_callout(ui, rcx, rs, state, enabled);
             }
         }
 
@@ -753,13 +756,15 @@ fn render_standalone_nl_diagnostic_banner(
     let locale = app.locale.as_str();
     let banner_h = 32.0_f32;
     let banner_rect = ui.allocate_space(vec2(ui.available_width().max(1.0), banner_h)).1;
-    let fill = tokens.warning_bg;
+    let is_warn = matches!(banner.severity, curvebook_doc::ChecklistStatus::Violated | curvebook_doc::ChecklistStatus::Warn);
+    let fill = if is_warn { tokens.warning_bg } else { tokens.active_bg };
+    let border = if is_warn { tokens.warning } else { tokens.accent };
     super::ui_kit::paint_rect_snapped(
         ui.painter(),
         banner_rect,
         CornerRadius::ZERO,
         fill,
-        Stroke::new(tokens.metrics.stroke_thin_pt, tokens.warning),
+        Stroke::new(tokens.metrics.stroke_thin_pt, border),
         StrokeKind::Inside,
     );
 
@@ -854,7 +859,7 @@ fn render_standalone_nl_diagnostic_banner(
                 width: pop_w,
                 summary: &banner.summary,
                 detail: &banner.limitation_note,
-                border_color: tokens.warning,
+                border_color: border,
                 copy_label: tr(tokens.locale, "results.methods_copy"),
                 close_tooltip: tr_or_fallback(tokens.locale, "btn.close", "Close"),
                 order: egui::Order::Middle,
@@ -928,7 +933,7 @@ fn render_imported_result_banner(
                     full_label: None,
                 },
             );
-            lbl.on_hover_text(&msg);
+            let _ = show_tooltip(&lbl, tokens, TooltipSpec::new(&msg));
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let btn = ui.add_enabled(
@@ -963,7 +968,13 @@ fn render_imported_result_banner(
     });
 }
 
-fn render_ambiguity_callout(ui: &mut egui::Ui, rcx: &mut super::ShellRenderCtx<'_>, rs: &ResultSheet, enabled: bool) {
+fn render_ambiguity_callout(
+    ui: &mut egui::Ui,
+    rcx: &mut super::ShellRenderCtx<'_>,
+    rs: &ResultSheet,
+    state: &mut ResultsViewEguiState,
+    enabled: bool,
+) {
     let locale = rcx.app.locale.as_str();
     let tokens = rcx.tokens;
     let banner_h = 28.0_f32;
@@ -980,10 +991,19 @@ fn render_ambiguity_callout(ui: &mut egui::Ui, rcx: &mut super::ShellRenderCtx<'
         "Ambiguous / unbounded fit: profile-likelihood bounds did not close or parameters are unstable.",
     );
     let btn_lbl = tr_or_fallback(locale, "results.banner.constraints", "Constraints");
+    let dismiss_lbl = tr_or_fallback(locale, "results.banner.dismiss", "Dismiss");
     let body_font = FontId::proportional(tokens.metrics.font_ui_body_pt);
-    let btn_w =
-        ui.ctx().fonts_mut(|f| f.layout_no_wrap(btn_lbl.to_owned(), body_font.clone(), tokens.text_primary).size().x) + tokens.metrics.space_lg;
-    let text_budget = (banner_inner.width() - btn_w - tokens.metrics.space_sm).max(60.0);
+    let buttons_w: f32 = ui.ctx().fonts_mut(|f| {
+        [btn_lbl, dismiss_lbl]
+            .iter()
+            .map(|lbl| {
+                f.layout_no_wrap((*lbl).to_owned(), body_font.clone(), tokens.text_primary).size().x
+                    + tokens.metrics.space_lg
+                    + tokens.metrics.space_xs
+            })
+            .sum()
+    });
+    let text_budget = (banner_inner.width() - buttons_w - tokens.metrics.space_sm).max(60.0);
     let msg_w = ui.ctx().fonts_mut(|f| f.layout_no_wrap(msg.to_owned(), body_font, tokens.text_strong).size().x);
     let msg_ellipsized = msg_w > text_budget;
 
@@ -1014,6 +1034,11 @@ fn render_ambiguity_callout(ui: &mut egui::Ui, rcx: &mut super::ShellRenderCtx<'
             let _ = show_tooltip(&lbl, tokens, TooltipSpec::new(msg));
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (_, dismiss_clicked) = ghost_action_button(ui, rcx, "result.ambiguity_callout.dismiss", dismiss_lbl, None, false, enabled);
+                if dismiss_clicked {
+                    state.standalone_dismissed_banners.insert(rs.id.clone());
+                    rcx.intents.push(UiIntent::DismissDiagnosticBanner { sheet_id: rs.id.clone() });
+                }
                 let (_, clicked) =
                     ghost_action_button(ui, rcx, "result.ambiguity_callout.constraints", btn_lbl, Some("ui.editParams.open"), false, enabled);
                 if clicked {
