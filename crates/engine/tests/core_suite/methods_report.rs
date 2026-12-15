@@ -335,6 +335,7 @@ fn nonlinear_regression_formula_rout_weighting_global_comparison_and_latex_escap
         for needle in [
             "ROUT",
             "Venzon-Moolgavkar profile-likelihood",
+            "Box-constrained parameter estimation",
             "HillSlope",
             "shared globally across all datasets",
             "extra-sum-of-squares F-test",
@@ -342,6 +343,7 @@ fn nonlinear_regression_formula_rout_weighting_global_comparison_and_latex_escap
         ] {
             assert!(report.contains(needle), "missing `{needle}`");
         }
+        assert!(!report.contains("Fixed parameters (a priori)") && !report.contains("Parameter constraints and"));
     }
     for needle in [
         "$Q = 1\\%$",
@@ -1385,11 +1387,10 @@ fn mi_clamping_nonlinear_rules_pb_deming_and_power_dirty_fallback() {
     synth_doc.add_result_sheet(nl_res).unwrap();
     let nl_rep = rep_txt(&synth_doc, "res-nl-legacy");
     assert!(
-        nl_rep.contains("HillSlope: constrained to fixed constant 1")
-            && !nl_rep.contains("fixed constant 2")
-            && !nl_rep.contains("1e-7")
-            && nl_rep.contains("Ignored 1 unrecognized and 1 superseded duplicate parameter rule(s)")
+        nl_rep.contains("Fixed parameters (a priori):") && nl_rep.contains("HillSlope: fixed constant 1") && !nl_rep.contains("fixed constant 2")
     );
+    assert!(!nl_rep.contains("Box-constrained parameter estimation:") && !nl_rep.contains("1e-7"));
+    assert!(nl_rep.contains("Ignored 1 unrecognized and 1 superseded duplicate parameter rule(s)"));
 
     let mut dsl_nl = NonlinearFitSpec::new("custom_hill");
     dsl_nl.custom_dsl = Some(String::from("Y = Top * X / (Kd + X)"));
@@ -1399,11 +1400,8 @@ fn mi_clamping_nonlinear_rules_pb_deming_and_power_dirty_fallback() {
     dsl_res.status = ResultStatus::UpToDate;
     synth_doc.add_result_sheet(dsl_res).unwrap();
     let dsl_rep = rep_txt(&synth_doc, "res-dsl-rules");
-    assert!(
-        dsl_rep.contains("Kd: constrained to fixed constant 5")
-            && !dsl_rep.contains("BogusParam")
-            && dsl_rep.contains("Ignored 1 unrecognized and 0 superseded duplicate")
-    );
+    assert!(dsl_rep.contains("Fixed parameters (a priori):") && dsl_rep.contains("Kd: fixed constant 5") && !dsl_rep.contains("BogusParam"));
+    assert!(dsl_rep.contains("Ignored 1 unrecognized and 0 superseded duplicate"));
 
     assert_eq!(generate_methods_report(&synth_doc, &SheetId::new("missing-res"), ReportFormat::PlainText).unwrap_err().code, ErrorCode::NotFound);
 
