@@ -8,6 +8,7 @@ use std::sync::Arc;
 use curvebook_doc::{
     ColumnProfile, ColumnProfileKind, ColumnProfileSeverity, DataSheet, SheetId, profile_data_column, profile_x_column, sheet_populated_row_count,
 };
+use curvebook_math::SafeClamp;
 use egui::{Align, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use serde_json::{Value, json};
 
@@ -165,8 +166,10 @@ impl StudioCaches<'_> {
     }
 }
 
-/// Width reserved on the right side of a Tier 1 column header when a subtle profiling cue is shown.
-pub(in crate::egui_shell) const HEADER_PROFILE_CUE_SLOT_W_PT: f32 = 18.0;
+/// Width reserved on the right side of a Tier 1 column header when a subtle profiling cue is shown,
+/// leaving a clean `4–6 pt` gap from both the column title and the right column divider without
+/// crowding standard column titles (`Response`, `Treated`).
+pub(in crate::egui_shell) const HEADER_PROFILE_CUE_SLOT_W_PT: f32 = 21.0;
 
 /// Localized human-readable label for a [`ColumnProfileKind`].
 #[must_use]
@@ -285,8 +288,9 @@ pub(in crate::egui_shell) struct HeaderProfileCueSpec<'a> {
 
 /// Paint a calm, token-styled profiling cue in `spec.cue_rect` (only called when `profile.has_notable_cue()`).
 ///
-/// Uses redundant non-color shapes (`!` for mixed/anomalous warnings, hollow circle for missing
-/// values, `*` for exclusions) paired with a wrapped hover tooltip and AccessKit label (`DP3`, `§9.1`).
+/// Uses redundant non-color shapes (`!` badge for mixed/anomalous warnings, frameless muted `∅`
+/// empty-set glyph for missing values, frameless `*` for exclusions) paired with a wrapped hover
+/// tooltip and AccessKit label (`DP3`, `§9.1`).
 pub(in crate::egui_shell) fn paint_header_profile_cue(ui: &mut Ui, tokens: &Tokens, spec: &HeaderProfileCueSpec<'_>, meta: &mut FrameInspectMeta) {
     let cue_rect = spec.cue_rect;
     let profile = spec.profile;
@@ -294,20 +298,25 @@ pub(in crate::egui_shell) fn paint_header_profile_cue(ui: &mut Ui, tokens: &Toke
     let wid = spec.wid;
     let col_title = spec.col_title;
     let record_meta = spec.record_meta;
-    if !profile.has_notable_cue() || cue_rect.width() < 10.0 || cue_rect.height() < 10.0 {
+    if !profile.has_notable_cue() || cue_rect.width() < 12.0 || cue_rect.height() < 10.0 {
         return;
     }
     let resp = ui.interact(cue_rect, ui.make_persistent_id(wid), Sense::hover());
-    let badge_w = 14.0_f32.min(cue_rect.width() - 2.0).max(10.0);
-    let badge_h = 14.0_f32.min(cue_rect.height() - 4.0).max(10.0);
-    let badge_r = Rect::from_center_size(cue_rect.center(), vec2(badge_w, badge_h));
-    let rounding = CornerRadius::same(3);
+    let badge_w = 13.0_f32.min(cue_rect.width() - 4.0).max(10.0);
+    let badge_h = 13.0_f32.min(cue_rect.height() - 4.0).max(10.0);
+    // Inset cleanly `4.0 pt` from the right column divider so the cue breathes from both the
+    // column title on the left and the vertical divider on the right.
+    let right_inset = tokens.metrics.space_xs;
+    let center_x = (cue_rect.right() - right_inset - badge_w * 0.5).max(cue_rect.left() + badge_w * 0.5);
+    let badge_r = Rect::from_center_size(pos2(center_x, cue_rect.center().y), vec2(badge_w, badge_h));
+    let rounding = CornerRadius::same(tokens.metrics.radius_sm);
     let painter = ui.painter().with_clip_rect(cue_rect);
+    let is_hc = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
 
     match profile.severity() {
         ColumnProfileSeverity::Warning => {
             painter.rect_filled(badge_r, rounding, tokens.warning_bg);
-            painter.rect_stroke(badge_r, rounding, Stroke::new(1.0, tokens.warning), StrokeKind::Inside);
+            painter.rect_stroke(badge_r, rounding, Stroke::new(tokens.metrics.stroke_thin_pt, tokens.warning), StrokeKind::Inside);
             painter.text(
                 badge_r.center(),
                 egui::Align2::CENTER_CENTER,
@@ -317,18 +326,24 @@ pub(in crate::egui_shell) fn paint_header_profile_cue(ui: &mut Ui, tokens: &Toke
             );
         }
         ColumnProfileSeverity::Info => {
-            painter.rect_filled(badge_r, rounding, tokens.surface_recessed);
-            painter.rect_stroke(badge_r, rounding, Stroke::new(1.0, tokens.border), StrokeKind::Inside);
             if profile.missing_count > 0 {
-                let radius = (badge_h * 0.23).max(2.4);
-                painter.circle_stroke(badge_r.center(), radius, Stroke::new(1.3, tokens.text_muted));
+                // Calm frameless vector `∅` (empty-set) glyph — unmistakable missingness cue
+                // without a camera/record-looking enclosing square box.
+                let ink = if is_hc { tokens.text_primary } else { tokens.text_muted };
+                let c = badge_r.center();
+                let radius = (badge_h * 0.27).clamp_or_lo(3.2, 4.0);
+                let stroke = Stroke::new(1.25, ink);
+                painter.circle_stroke(c, radius, stroke);
+                let slash = radius + 1.5;
+                painter.line_segment([pos2(c.x - slash * 0.78, c.y + slash * 0.78), pos2(c.x + slash * 0.78, c.y - slash * 0.78)], stroke);
             } else {
+                let ink = if is_hc { tokens.text_primary } else { tokens.excluded_cell_text };
                 painter.text(
                     badge_r.center() + vec2(0.0, 1.0),
                     egui::Align2::CENTER_CENTER,
                     "*",
                     FontId::proportional(tokens.metrics.font_ui_small_pt),
-                    tokens.excluded_cell_text,
+                    ink,
                 );
             }
         }
@@ -383,9 +398,11 @@ pub(in crate::egui_shell) fn render_column_profile_card(
         .fill(tokens.surface_recessed)
         .stroke(Stroke::new(m.stroke_thin_pt, border_col))
         .corner_radius(CornerRadius::same(m.radius_sm))
-        .inner_margin(egui::Margin::symmetric(8, 6))
+        .inner_margin(egui::Margin::symmetric(8, 5))
         .show(ui, |ui| {
             ui.set_width((ui.available_width()).max(120.0));
+            // Keep inner metric row spacing strictly tighter than outer card padding (`V4.10`).
+            ui.spacing_mut().item_spacing.y = m.space_xxs;
             // Row 1: Column name + Role/type badge (measure badge width dynamically for all locales).
             let kind_base = column_profile_kind_label(locale, profile.kind);
             let badge_text = if profile.role_inferred { format!("{kind_base} · {}", tr(locale, "axes.auto")) } else { kind_base.to_owned() };
@@ -419,7 +436,7 @@ pub(in crate::egui_shell) fn render_column_profile_card(
                 });
             });
 
-            ui.add_space(4.0);
+            ui.add_space(m.space_xxs);
             let metric_row = |ui: &mut Ui, label: &str, count: usize, value_color: egui::Color32| {
                 ui.horizontal(|row| {
                     let w = row.available_width().max(80.0);
@@ -431,7 +448,7 @@ pub(in crate::egui_shell) fn render_column_profile_card(
                     let lbl_w = (w - val_w).max(40.0);
                     let (lbl_galley, lbl_elided) =
                         elided_galley(row.painter(), label, FontId::proportional(m.font_ui_small_pt), tokens.text_muted, lbl_w, false);
-                    let row_h = lbl_galley.size().y.max(val_galley.size().y).max(m.font_ui_small_pt + 2.0);
+                    let row_h = lbl_galley.size().y.max(val_galley.size().y).max(m.font_ui_small_pt);
                     let (rect, resp) = row.allocate_exact_size(vec2(w, row_h), Sense::hover());
                     if row.is_rect_visible(rect) {
                         let lp = pos2(rect.left(), rect.center().y - lbl_galley.size().y * 0.5);
@@ -471,7 +488,7 @@ pub(in crate::egui_shell) fn render_column_profile_card(
             }
 
             if profile.mixed_type_count > 0 || profile.anomaly_count > 0 {
-                ui.add_space(4.0);
+                ui.add_space(m.space_xxs);
                 let note = if profile.mixed_type_count > 0 {
                     tr(locale, "inspector.table.profile.mixed_note")
                 } else {

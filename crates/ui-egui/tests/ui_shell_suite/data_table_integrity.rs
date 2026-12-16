@@ -16,7 +16,8 @@ use curvebook_tools::grid::parse_tsv_clipboard_for_sheet;
 use curvebook_ui_egui::control_io::dispatch_gui_action;
 use curvebook_ui_egui::egui_shell::data_grid::{GridInlineEditTarget, commit_standard_inline_edit};
 use curvebook_ui_egui::egui_shell::driver::accesskit_accessible_name;
-use curvebook_ui_egui::egui_shell::{PendingUiIntents, Tokens};
+use curvebook_ui_egui::egui_shell::ui_kit::placeholder_text_color;
+use curvebook_ui_egui::egui_shell::{PendingUiIntents, Tokens, color32_to_rgba8};
 use curvebook_ui_egui::inspect::UiTreeSnapshot;
 use curvebook_ui_egui::theme::{UiThemeMode, UiThemeSpec};
 use curvebook_ui_egui::{ScreenshotRegionTarget, UiApp, ViewportMetrics};
@@ -349,18 +350,37 @@ fn header_cues_and_studio_column_profiles_pass_geometry_a11y_and_locale_checks()
         ensure(!cue_meta.label.trim().is_empty(), format!("cue {col} must have non-empty AccessKit label"))?;
         let overlap = title_meta.unclipped_rect.intersect(cue_meta.unclipped_rect);
         ensure(overlap.width() <= 0.5 || overlap.height() <= 0.5, format!("cue {col} overlaps col_title: {overlap:?}"))?;
+        ensure(!title_meta.ellipsized, format!("col {col} title `{}` must not ellipsize beside its header cue", title_meta.label))?;
         let val = cue_meta.value.as_ref().ok_or("missing cue value json")?;
         ensure(val.get("severity").and_then(serde_json::Value::as_str) == Some(expected_sev), format!("col {col} severity mismatch: {val}"))?;
         ensure(val.get("missing").and_then(serde_json::Value::as_u64) == Some(expected_missing), format!("col {col} missing mismatch: {val}"))?;
         ensure(val.get("mixed_types").and_then(serde_json::Value::as_u64) == Some(expected_mixed), format!("col {col} mixed mismatch: {val}"))?;
     }
-    // MV studio profile card for Response (col 3).
+    // MV studio profile card for Response (col 3) + unclipped bottom `Search functions` input (`R36.8` QA).
     let mv_card = driver.frame_meta().find_by_widget_id("inspector.table.column_profile").ok_or("missing MV inspector.table.column_profile")?;
     ensure(mv_card.role == "status" && !mv_card.label.trim().is_empty(), "MV profile card must expose status role + accessible label")?;
     ensure(
         mv_card.value.as_ref().and_then(|v| v.get("valid_n")).and_then(serde_json::Value::as_u64) == Some(3),
         format!("MV Response valid_n mismatch: {:?}", mv_card.value),
     )?;
+    let fn_filter = driver.frame_meta().find_by_widget_id("inspector.mv.fn_filter").ok_or("missing MV Search functions input")?;
+    ensure(
+        fn_filter.clipped_rect.height() + 0.5 >= fn_filter.unclipped_rect.height(),
+        format!(
+            "Search functions input must not be sliced off at inspector bottom: clipped={:?}, unclipped={:?}",
+            fn_filter.clipped_rect, fn_filter.unclipped_rect
+        ),
+    )?;
+    ensure(driver.frame_meta().find_by_widget_id("inspector.mv.new_calc_col").is_some(), "missing + New action chip")?;
+
+    // Placeholder ink must be visibly muted vs entered `text_primary` while clearing WCAG AA (>= 4.5:1) on `surface_card`.
+    for mode in [UiThemeMode::Light, UiThemeMode::Dark, UiThemeMode::HighContrast] {
+        let tok = Tokens::from_theme_spec(&UiThemeSpec::for_mode(mode), "en");
+        let hint_col = placeholder_text_color(&tok);
+        ensure(hint_col != tok.text_primary, format!("{mode:?}: placeholder ink must be distinct from entered text_primary"))?;
+        let cr = color32_to_rgba8(hint_col).contrast_ratio(color32_to_rgba8(tok.surface_card));
+        ensure(cr >= 4.5, format!("{mode:?}: placeholder ink contrast on surface_card {cr:.2}:1 below WCAG AA 4.5:1"))?;
+    }
 
     // 2. Switch to Column table (`col-demo`) and select column 1 (`Treated`) -> `table_selection.rs` profile card + header cues!
     exec(&mut driver.state_mut().app, "sheet.select", json!({ "sheet_id": "col-demo" }))?;
@@ -381,6 +401,22 @@ fn header_cues_and_studio_column_profiles_pass_geometry_a11y_and_locale_checks()
     ensure(col_val.get("valid_n").and_then(serde_json::Value::as_u64) == Some(3), format!("expected valid_n=3, got {col_val}"))?;
     ensure(col_val.get("excluded").and_then(serde_json::Value::as_u64) == Some(1), format!("expected excluded=1, got {col_val}"))?;
     ensure(col_val.get("mixed_types").and_then(serde_json::Value::as_u64) == Some(1), format!("expected mixed_types=1, got {col_val}"))?;
+    ensure(
+        driver.state().views.trailing_studio.selected_subset_rows_summary == "Row 1 \u{00b7} Col 2",
+        format!(
+            "expected human-readable single-cell summary `Row 1 · Col 2`, got `{}`",
+            driver.state().views.trailing_studio.selected_subset_rows_summary
+        ),
+    )?;
+    ensure(
+        !driver.state().views.trailing_studio.selected_subset_rows_summary.contains(".."),
+        "selection summary must never expose developer `..` range syntax",
+    )?;
+    let single_subcol = driver.frame_meta().find_by_widget_id("inspector.table.subcol.single").ok_or("missing Single (Y) readout")?;
+    ensure(single_subcol.role == "radio" && !single_subcol.enabled, "Single (Y) readout must preserve radio role and disabled contract")?;
+    ensure(driver.frame_meta().find_by_widget_id("inspector.table.excluded_count_indicator").is_some(), "missing unified excluded badge")?;
+    let auto_dec = driver.frame_meta().find_by_widget_id("inspector.table.decimals.auto").ok_or("missing Display Decimals Auto toggle")?;
+    ensure(auto_dec.label == "Auto", format!("unexpected Auto label: {}", auto_dec.label))?;
 
     // Verify AccessKit tree exposes non-empty accessible names on the exact nodes for cues and profile card (§9.1).
     let ak = driver.accesskit_tree().ok_or("missing AccessKit update")?;
@@ -411,6 +447,17 @@ fn header_cues_and_studio_column_profiles_pass_geometry_a11y_and_locale_checks()
         ensure(b[2] > 0.0 && b[3] > 0.0, format!("ui.inspect `{expected_wid}` zero bounds: {b:?}"))?;
     }
     ensure(snap.find_widget("grid.col_profile_cue.2").is_none(), "ui.inspect must not list cue for clean column 2")?;
+
+    // Verify multi-cell range uses human-readable en-dash `Rows 1–3 · Cols 2–3` without `..`.
+    let col_ds = driver.state().app.document().data_sheet(&SheetId::new("col-demo")).unwrap().clone();
+    driver.state_mut().app.grid.extend_shift_range(&col_ds, GridCellCoord::new(2, 2, 0));
+    driver.run_settled();
+    ensure(
+        driver.state().views.trailing_studio.selected_subset_rows_summary == "Rows 1\u{2013}3 \u{00b7} Cols 2\u{2013}3",
+        format!("expected `Rows 1–3 · Cols 2–3`, got `{}`", driver.state().views.trailing_studio.selected_subset_rows_summary),
+    )?;
+    driver.state_mut().app.grid.select_single_for_sheet(&SheetId::new("col-demo"), GridCellCoord::new(0, 1, 0));
+    driver.run_settled();
 
     // Verify German locale translates profile cues cleanly with zero English fallback regressions.
     driver.state_mut().app.set_locale("de");

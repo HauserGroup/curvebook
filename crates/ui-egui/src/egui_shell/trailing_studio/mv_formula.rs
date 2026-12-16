@@ -225,12 +225,20 @@ fn render_mv_variable_selector(
             }
         }
         let new_col_lbl = format!("+ {}", tr(tokens.locale, "toolbar.new"));
+        let new_col_border = if creating_new_col {
+            tokens.accent
+        } else if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+            tokens.input_border
+        } else {
+            tokens.divider.lerp_to_gamma(tokens.border, 0.40)
+        };
         let new_col_clicked = studio_chip(
             ui,
             tokens,
             meta,
             &StudioChipSpec::new("inspector.mv.new_calc_col", &new_col_lbl, tr(tokens.locale, "studio.tip.mv_new_calc"), 92.0, editable)
                 .with_selected(creating_new_col)
+                .with_border(Some(new_col_border))
                 .with_disabled_reason(frozen_reason),
         );
         if new_col_clicked {
@@ -316,7 +324,7 @@ fn render_mv_function_reference(
     let locale = tokens.locale;
     let editable = ctx_in.enabled && !ds.frozen;
     let frozen_reason = ds.frozen.then_some(tr(locale, "studio.disabled.sheet_frozen_ro"));
-    ui.add_space(tokens.metrics.space_xs);
+    ui.add_space(tokens.metrics.space_xxs);
     widgets::subheader_name(ui, tr(locale, "mv.panel.func_ref"));
     let filter_hint = tr(locale, "mv.panel.search_funcs");
     let fn_filter_id = ui.make_persistent_id("inspector.mv.fn_filter");
@@ -447,8 +455,35 @@ fn render_mv_active_column_profile(
         return;
     };
     if let Some(profile) = profile_cache.data_column_profile(ds, mutation_seq, active_col) {
-        ui.add_space(4.0);
+        ui.add_space(tokens.metrics.space_xxs);
         render_column_profile_card(ui, tokens, &var.title, &profile, meta, "inspector.table.column_profile");
+    }
+}
+
+fn render_mv_formula_status_line(
+    ui: &mut egui::Ui,
+    tokens: &crate::egui_shell::Tokens,
+    is_empty_draft: bool,
+    formula_status: &Result<String, String>,
+) {
+    match formula_status {
+        Ok(msg) if is_empty_draft => {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(msg)
+                        .size(tokens.metrics.font_ui_small_pt)
+                        .line_height(Some(tokens.metrics.line_height_ui_small_pt))
+                        .color(tokens.text_muted),
+                )
+                .wrap(),
+            );
+        }
+        Ok(msg) => {
+            ui.label(egui::RichText::new(msg).size(tokens.metrics.font_ui_body_pt).color(tokens.link_green));
+        }
+        Err(err) => {
+            ui.label(egui::RichText::new(err).size(tokens.metrics.font_ui_body_pt).color(tokens.link_red));
+        }
     }
 }
 
@@ -497,7 +532,7 @@ pub(super) fn render_mv_formula_studio(
 
     render_mv_active_column_profile(ui, tokens, ds, active_col, mutation_seq, profile_cache, meta);
 
-    ui.add_space(4.0);
+    ui.add_space(tokens.metrics.space_xxs);
     let tab_specs = [
         crate::egui_shell::ui_kit::UnderlineTabSpec { widget_id: "inspector.mv.sub_tab.formula", label: tr(locale, "mv.editor_btn"), tooltip: None },
         crate::egui_shell::ui_kit::UnderlineTabSpec {
@@ -511,7 +546,7 @@ pub(super) fn render_mv_formula_studio(
     {
         state.mv.sub_tab = next_sub;
     }
-    ui.add_space(4.0);
+    ui.add_space(tokens.metrics.space_xxs);
     if ds.frozen {
         ui.colored_label(tokens.text_muted, tr(locale, "inspector.mv.frozen_locked"));
         ui.add_space(2.0);
@@ -528,7 +563,7 @@ pub(super) fn render_mv_formula_studio(
             state.mv.draft_dirty = true;
         }
 
-        ui.add_space(4.0);
+        ui.add_space(tokens.metrics.space_xxs);
         widgets::subheader_name(ui, "f(x) =");
         let placeholder_col = mv
             .variables
@@ -577,10 +612,7 @@ pub(super) fn render_mv_formula_studio(
         } else {
             validate_no_formula_cycle(mv, active_col, &state.mv.formula_draft).map(|()| valid_msg()).map_err(|e| e.to_string())
         };
-        match &formula_status {
-            Ok(msg) => ui.label(egui::RichText::new(msg).size(tokens.metrics.font_ui_body_pt).color(tokens.link_green)),
-            Err(err) => ui.label(egui::RichText::new(err).size(tokens.metrics.font_ui_body_pt).color(tokens.link_red)),
-        };
+        render_mv_formula_status_line(ui, tokens, state.mv.formula_draft.trim().is_empty(), &formula_status);
 
         // Colored operand column outline chips
         if !state.mv.operand_highlights.is_empty() {
@@ -615,7 +647,7 @@ pub(super) fn render_mv_formula_studio(
         let can_apply = editable && !state.mv.formula_draft.trim().is_empty() && formula_status.is_ok();
         let apply_reason = frozen_reason.or_else(|| (!can_apply).then_some(tr(locale, "studio.disabled.mv_enter_formula_apply")));
         let apply_label = if creating_new_col { tr(locale, "inspector.mv.add_calculated_col") } else { tr(locale, "inspector.mv.apply_formula") };
-        ui.add_space(4.0);
+        ui.add_space(tokens.metrics.space_xxs);
         if studio_full_button(
             ui,
             tokens,
@@ -713,7 +745,7 @@ pub(super) fn render_mv_formula_studio(
             }
         }
 
-        ui.add_space(6.0);
+        ui.add_space(tokens.metrics.space_xs);
         widgets::subheader_name(ui, tr(locale, "mv.panel.column_vars"));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(tokens.metrics.space_xs, tokens.metrics.space_xs);
@@ -771,6 +803,7 @@ pub(super) fn render_mv_formula_studio(
         }
         intents.push_ui("ui.table.openFormulaBar", open_params);
     }
+    ui.add_space(tokens.metrics.space_md);
 }
 
 fn render_mv_role_and_levels_tab(

@@ -401,6 +401,14 @@ pub(super) fn render_multi_column_headers(ui: &mut Ui, mctx: &MultiGridCtx<'_>, 
     });
 }
 
+fn header_title_text_rect(title_r: Rect, has_cue: bool) -> Rect {
+    if has_cue {
+        Rect::from_min_max(pos2(title_r.min.x + 3.0, title_r.min.y + 1.0), pos2(title_r.max.x - 1.0, title_r.max.y - 1.0))
+    } else {
+        title_r.shrink2(vec2(4.0, 1.0))
+    }
+}
+
 fn render_multi_x_headers(
     hdr_ui: &mut Ui,
     mctx: &MultiGridCtx<'_>,
@@ -440,7 +448,7 @@ fn render_multi_x_headers(
             let wid = format!("grid.x_title.{sx}");
             let x_title_editable = !blocked && !ds.frozen && sx == 0;
             let x_profile = profiles.x_column(sx);
-            let show_x_cue = x_profile.is_some_and(ColumnProfile::has_notable_cue) && t1_r.width() >= 36.0;
+            let show_x_cue = x_profile.is_some_and(ColumnProfile::has_notable_cue) && t1_r.width() >= 44.0;
             let (title_r, cue_r) = if show_x_cue {
                 let split_x = (t1_r.max.x - HEADER_PROFILE_CUE_SLOT_W_PT).max(t1_r.min.x + 8.0);
                 (Rect::from_min_max(t1_r.min, pos2(split_x, t1_r.max.y)), Some(Rect::from_min_max(pos2(split_x, t1_r.min.y), t1_r.max)))
@@ -462,7 +470,7 @@ fn render_multi_x_headers(
             }
             render_ellipsized_text(
                 hdr_ui,
-                title_r.shrink2(vec2(4.0, 1.0)),
+                header_title_text_rect(title_r, show_x_cue),
                 &x_title,
                 CellTextStyle::plain(FontId::proportional(tokens.metrics.font_ui_body_pt), tokens.text_strong, Align::Center),
             );
@@ -693,7 +701,7 @@ fn render_data_col_tier1_title(
     let col_title = data_column_title(&ds.archetype, col);
     let wid = format!("grid.col_title.{col}");
     let col_editable = !blocked && !ds.frozen;
-    let show_cue = profile.is_some_and(ColumnProfile::has_notable_cue) && t1_r.width() >= 36.0;
+    let show_cue = profile.is_some_and(ColumnProfile::has_notable_cue) && t1_r.width() >= 44.0;
     let (title_r, title_raw, cue_r) = if show_cue {
         let split_x = (t1_r.max.x - HEADER_PROFILE_CUE_SLOT_W_PT).max(t1_r.min.x + 8.0);
         let raw_split_x = (t1_raw.max.x - HEADER_PROFILE_CUE_SLOT_W_PT).max(t1_raw.min.x + 8.0);
@@ -715,7 +723,7 @@ fn render_data_col_tier1_title(
     }
     let (ellip, _) = render_ellipsized_text(
         hdr_ui,
-        title_r.shrink2(vec2(4.0, 1.0)),
+        header_title_text_rect(title_r, show_cue),
         &col_title,
         CellTextStyle::plain(FontId::proportional(tokens.metrics.font_ui_body_pt), tokens.text_strong, Align::Center),
     );

@@ -1,7 +1,6 @@
 //! Structured Table & Selection studio surface.
 
 use curvebook_doc::{DataSheet, MAX_SUBCOLUMNS, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, TableKind, default_column_label};
-use curvebook_math::SafeClamp;
 use egui::{CornerRadius, FontId, Sense, Stroke, StrokeKind, Vec2, vec2};
 use serde_json::json;
 
@@ -25,7 +24,13 @@ fn localized_selection_summary(locale: &str, selection: &ResolvedGridSelection) 
         ResolvedGridSelection::Discontiguous(coords) => match coords.as_slice() {
             [] => String::from(tr(locale, "inspector.table.no_cells_selected")),
             [only] => {
-                format!("{} {}  •  {} {}", tr(locale, "inspector.drill_back.row"), only.row + 1, tr(locale, "inspector.drill_back.col"), only.col + 1)
+                format!(
+                    "{} {} \u{00b7} {} {}",
+                    tr(locale, "inspector.drill_back.row"),
+                    only.row + 1,
+                    tr(locale, "inspector.drill_back.col"),
+                    only.col + 1
+                )
             }
             many => format!("{} {}", many.len(), tr(locale, "inspector.table.selected_cells_discontiguous")),
         },
@@ -33,15 +38,19 @@ fn localized_selection_summary(locale: &str, selection: &ResolvedGridSelection) 
             let (Some(first), Some(last)) = (ranges.first(), ranges.last()) else {
                 return String::from(tr(locale, "inspector.table.no_cells_selected"));
             };
-            format!(
-                "{} {}..{}  •  {} {}..{}",
-                tr(locale, "welcome.field.rows"),
-                first.start.row + 1,
-                last.end.row + 1,
-                tr(locale, "inspector.table.cols"),
-                first.start.col + 1,
-                last.end.col + 1,
-            )
+            let (r0, r1) = (first.start.row + 1, last.end.row + 1);
+            let (c0, c1) = (first.start.col + 1, last.end.col + 1);
+            let row_part = if r0 == r1 {
+                format!("{} {r0}", tr(locale, "inspector.drill_back.row"))
+            } else {
+                format!("{} {r0}\u{2013}{r1}", tr(locale, "welcome.field.rows"))
+            };
+            let col_part = if c0 == c1 {
+                format!("{} {c0}", tr(locale, "inspector.drill_back.col"))
+            } else {
+                format!("{} {c0}\u{2013}{c1}", tr(locale, "inspector.table.cols"))
+            };
+            format!("{row_part} \u{00b7} {col_part}")
         }
     }
 }
@@ -176,7 +185,8 @@ fn render_table_column_profile_section(
     let Some(profile) = profile else {
         return;
     };
-    studio_section_header(ui, tokens, tr(tokens.locale, "inspector.table.profile.section"), None, true);
+    ui.add_space(tokens.metrics.space_xs);
+    studio_section_header(ui, tokens, tr(tokens.locale, "inspector.table.profile.section"), None, false);
     render_column_profile_card(ui, tokens, &col_title, &profile, meta, "inspector.table.column_profile");
 }
 
@@ -233,6 +243,35 @@ pub(super) fn render_table_selection_studio(
     render_table_linked_regions_and_format_section(ui, doc, ds, &ctx_in, meta, intents);
 }
 
+/// Paint a quiet, uniform metadata badge (`surface_recessed` fill, `radius_sm`, subtle hairline
+/// border, `text_primary` label) shared by table summary, excluded-cell count, and read-only mode
+/// readouts (`V1.2`, `V7.8`).
+fn paint_quiet_meta_badge(ui: &mut egui::Ui, tokens: &crate::egui_shell::Tokens, text: &str) -> egui::Response {
+    let m = tokens.metrics;
+    let font = FontId::proportional(m.font_ui_small_pt);
+    let galley = ui.ctx().fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, tokens.text_primary));
+    let pad_x = m.space_md;
+    let pad_y = (m.space_xs * 0.75).max(3.0);
+    let badge_w = (galley.size().x + pad_x * 2.0).min(ui.available_width().max(40.0));
+    let badge_h = (galley.size().y + pad_y * 2.0).max(22.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(badge_w, badge_h), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let rounding = CornerRadius::same(m.radius_sm);
+        let stroke_col = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.border } else { tokens.divider };
+        crate::egui_shell::ui_kit::paint_rect_snapped(
+            ui.painter(),
+            rect,
+            rounding,
+            tokens.surface_recessed,
+            Stroke::new(m.stroke_thin_pt, stroke_col),
+            StrokeKind::Inside,
+        );
+        let text_pos = egui::pos2(rect.left() + pad_x, rect.center().y - galley.size().y * 0.5);
+        ui.painter().with_clip_rect(rect.shrink2(vec2(pad_x * 0.5, 0.0))).galley(text_pos, galley, tokens.text_primary);
+    }
+    resp
+}
+
 fn render_table_summary_and_excluded_pill(
     ui: &mut egui::Ui,
     app: &UiApp,
@@ -245,53 +284,37 @@ fn render_table_summary_and_excluded_pill(
     let doc = app.document();
     let arch_label = table_kind_label(locale, ds.kind());
     let meta_text = format!("{}  ·  {} × {}", arch_label, ds.archetype.row_count(), ds.archetype.column_count());
-    egui::Frame::NONE
-        .fill(tokens.surface_recessed)
-        .corner_radius(CornerRadius::same(tokens.metrics.radius_sm))
-        .inner_margin(egui::Margin::symmetric(8, 3))
-        .show(ui, |pill_ui| {
-            pill_ui.label(egui::RichText::new(meta_text).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
-        });
-    if ds.frozen {
-        ui.add_space(4.0);
-        ui.label(egui::RichText::new(tr(locale, "convert.subcolumns.frozen_note")).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
-    }
-
     let excluded_count = excluded_cache.data_sheet_excluded_count(doc, app.mutation_seq(), &ds.id);
-    if excluded_count > 0 {
-        ui.add_space(4.0);
-        let m = tokens.metrics;
-        let pill_title = tr(tokens.locale, "inspector.table.excluded_cells");
-        let pill_label = format!("{pill_title}: {excluded_count}");
-        let font = FontId::proportional(m.font_ui_small_pt);
-        let galley = ui.ctx().fonts_mut(|f| f.layout_no_wrap(pill_label.clone(), font, tokens.text_primary));
-        let pad_x = m.space_sm;
-        let pad_y = (m.space_xs * 0.5).max(2.0);
-        let pill_w = (galley.size().x + pad_x * 2.0).min(ui.available_width().max(40.0));
-        let pill_h = (galley.size().y + pad_y * 2.0).max(20.0);
-        let (pill_rect, pill_resp) = ui.allocate_exact_size(vec2(pill_w, pill_h), Sense::hover());
-        let pill_a11y = pill_label.clone();
-        pill_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, pill_a11y.clone()));
-        let rounding = CornerRadius::same(((pill_h * 0.5).round() as u8).clamp_or_lo(4, 12));
-        ui.painter().rect_filled(pill_rect, rounding, tokens.surface_recessed);
-        ui.painter().rect_stroke(pill_rect, rounding, Stroke::new(m.stroke_thin_pt, tokens.border), StrokeKind::Inside);
-        let text_pos = egui::pos2(pill_rect.left() + pad_x, pill_rect.center().y - galley.size().y * 0.5);
-        ui.painter().with_clip_rect(pill_rect.shrink2(vec2(pad_x * 0.5, 0.0))).galley(text_pos, galley, tokens.text_primary);
-        let _ = show_tooltip(
-            &pill_resp,
-            tokens,
-            TooltipSpec {
-                title: pill_title,
-                shortcut: None,
-                summary: Some(tr(tokens.locale, "inspector.table.excluded_cells_tooltip")),
-                disabled_reason: None,
-            },
-        );
-        FormCtx::workspace(ui, tokens, meta).record_response(
-            &pill_resp,
-            crate::egui_shell::FrameInspectEntryInput::new("inspector.table.excluded_count_indicator", "status", &pill_label)
-                .value(Some(json!(excluded_count))),
-        );
+
+    ui.horizontal_wrapped(|row| {
+        row.spacing_mut().item_spacing = Vec2::new(tokens.metrics.space_xs, tokens.metrics.space_xs);
+        let _ = paint_quiet_meta_badge(row, tokens, &meta_text);
+        if excluded_count > 0 {
+            let pill_title = tr(tokens.locale, "inspector.table.excluded_cells");
+            let pill_label = format!("{pill_title}: {excluded_count}");
+            let pill_resp = paint_quiet_meta_badge(row, tokens, &pill_label);
+            let pill_a11y = pill_label.clone();
+            pill_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, pill_a11y.clone()));
+            let _ = show_tooltip(
+                &pill_resp,
+                tokens,
+                TooltipSpec {
+                    title: pill_title,
+                    shortcut: None,
+                    summary: Some(tr(tokens.locale, "inspector.table.excluded_cells_tooltip")),
+                    disabled_reason: None,
+                },
+            );
+            FormCtx::workspace(row, tokens, meta).record_response(
+                &pill_resp,
+                crate::egui_shell::FrameInspectEntryInput::new("inspector.table.excluded_count_indicator", "status", &pill_label)
+                    .value(Some(json!(excluded_count))),
+            );
+        }
+    });
+    if ds.frozen {
+        ui.add_space(tokens.metrics.space_xs);
+        ui.label(egui::RichText::new(tr(locale, "convert.subcolumns.frozen_note")).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
     }
 }
 
@@ -316,7 +339,7 @@ fn render_table_display_decimals_section(
     let mut next_opt: Option<Option<u8>> = None;
     let auto_lbl = tr(locale, "axes.auto");
     let is_auto = shown_decimals.is_none();
-    let val_text = shown_decimals.map_or_else(|| auto_lbl.to_owned(), |d| d.to_string());
+    let val_text = shown_decimals.map_or_else(|| String::from("\u{2014}"), |d| d.to_string());
     let can_dec = dec_enabled && shown_decimals.is_none_or(|d| d > 0);
     let can_inc = dec_enabled && shown_decimals.is_none_or(|d| d < MAX_DISPLAY_DECIMALS);
     let dec_reason = dec_disabled_reason.or_else(|| (shown_decimals == Some(0)).then_some("Minimum 0 decimal places"));
@@ -405,7 +428,7 @@ fn render_table_selection_subset_section(
     );
     state.selected_subset_rows_summary = sel_text.clone();
     widgets::dim_name(ui, &sel_text);
-    ui.add_space(4.0);
+    ui.add_space(tokens.metrics.space_xxs);
 
     let has_selection = resolved_sel.is_some() && !ds.frozen;
     let gap = tokens.metrics.space_xs;
@@ -584,24 +607,32 @@ fn render_subcolumn_mode_section(
     if !current_mode.is_pre_summarized() {
         if kind == TableKind::Column {
             let lbl = subcolumn_mode_label(tokens.locale, SubcolumnMode::Single);
-            let _ = studio_chip(
-                ui,
+            let col_reason = disabled_reason.or(Some(tr(tokens.locale, "studio.disabled.col_single_only")));
+            let badge_resp = paint_quiet_meta_badge(ui, tokens, lbl);
+            let a11y_lbl = lbl.to_owned();
+            badge_resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::RadioButton, false, true, a11y_lbl.clone()));
+            if let Some(reason) = col_reason {
+                ui.ctx().accesskit_node_builder(badge_resp.id, |node| node.set_description(reason.to_owned()));
+            }
+            let _ = show_tooltip(
+                &badge_resp,
                 tokens,
-                meta,
-                &StudioChipSpec {
-                    label: lbl,
-                    tooltip: tr(tokens.locale, "convert.subcolumns.column_single_only"),
-                    max_w: 128.0,
-                    selected: true,
-                    pick_one: true,
-                    enabled: false,
-                    border_override: None,
-                    widget_id: "inspector.table.subcol.single",
-                    role: "radio",
-                    command_id: Some("table.setSubcolumnMode"),
-                    disabled_reason: disabled_reason.or(Some(tr(tokens.locale, "studio.disabled.col_single_only"))),
+                TooltipSpec {
+                    title: lbl,
+                    shortcut: None,
+                    summary: Some(tr(tokens.locale, "convert.subcolumns.column_single_only")),
+                    disabled_reason: col_reason,
                 },
             );
+            FormCtx::workspace(ui, tokens, meta).record_visible(
+                &badge_resp,
+                crate::egui_shell::FrameInspectEntryInput::new("inspector.table.subcol.single", "radio", lbl)
+                    .command_id(Some("table.setSubcolumnMode"))
+                    .value(Some(json!({ "selected": true })))
+                    .enabled(false)
+                    .disabled_reason(col_reason),
+            );
+            ui.add_space(tokens.metrics.space_xxs);
             widgets::dim_name(ui, tr(tokens.locale, "convert.subcolumns.column_single_only"));
         } else {
             let single_lbl = subcolumn_mode_label(tokens.locale, SubcolumnMode::Single);

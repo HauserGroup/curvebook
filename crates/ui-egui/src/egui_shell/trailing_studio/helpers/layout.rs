@@ -457,7 +457,13 @@ pub(in crate::egui_shell::trailing_studio) fn studio_stepper(
 
     let dec_fg = if spec.can_dec { tokens.text_primary } else { tokens.text_disabled };
     let inc_fg = if spec.can_inc { tokens.text_primary } else { tokens.text_disabled };
-    let val_fg = if any_enabled { tokens.text_strong } else { tokens.text_disabled };
+    let val_fg = if !any_enabled {
+        tokens.text_disabled
+    } else if spec.value_text == "\u{2014}" {
+        tokens.text_muted
+    } else {
+        tokens.text_strong
+    };
     ui.painter().text(dec_rect.center(), egui::Align2::CENTER_CENTER, "−", egui::FontId::proportional(m.font_ui_body_pt + 1.0), dec_fg);
     ui.painter().text(inc_rect.center(), egui::Align2::CENTER_CENTER, "+", egui::FontId::proportional(m.font_ui_body_pt + 1.0), inc_fg);
     ui.painter().text(val_rect.center(), egui::Align2::CENTER_CENTER, spec.value_text, egui::FontId::proportional(m.font_ui_body_pt), val_fg);
