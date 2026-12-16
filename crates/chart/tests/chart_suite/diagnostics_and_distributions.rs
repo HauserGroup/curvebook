@@ -1425,7 +1425,7 @@ fn fa_sec09_10_forest_margin_log_floor_and_reciprocal_overlay() -> TestResult {
     let has_overlay = rec_scene
         .primitives
         .iter()
-        .any(|p| matches!(p, ScenePrimitive::Path { path, fill: None, stroke: Some(_), clip: Some(_) } if path.commands.len() == 256));
+        .any(|p| matches!(p, ScenePrimitive::Path { path, fill: None, stroke: Some(st), clip: Some(_) } if (st.width_pt - 1.75).abs() < 1e-6 && path.commands.len() >= 2));
     assert!(has_overlay, "zero-spanning curve overlay should still render positive [1, 5] Reciprocal domain");
     Ok(())
 }

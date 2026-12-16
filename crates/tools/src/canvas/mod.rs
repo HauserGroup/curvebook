@@ -1,10 +1,13 @@
 //! Graph and layout canvas interaction state machines emitting declarative engine command intents.
 
+mod curve_hit;
 mod hit_test;
 mod viewport;
 
+pub use curve_hit::{CurveHit, nearest_point_on_path};
 pub use hit_test::{
-    CategorySlotBound, axis_break_positions_pt, hit_test_category_slot, hit_test_graph, hit_test_layout, hit_test_scene, resolve_category_slots,
+    CategorySlotBound, SceneCurveHit, axis_break_positions_pt, hit_test_category_slot, hit_test_graph, hit_test_graph_curves, hit_test_layout,
+    hit_test_scene, resolve_category_slots,
 };
 use hit_test::{layout_item_bounds, set_layout_item_bounds};
 pub use viewport::{

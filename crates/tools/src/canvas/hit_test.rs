@@ -1,13 +1,55 @@
 use curvebook_chart::equation_box::resolve_model_equation_hit_bounds;
 use curvebook_chart::scales::{AxisOrientation, ResolvedAxis};
-use curvebook_chart::{ChartScene, ChartWarning, PointPt, RectPt};
+use curvebook_chart::{ChartScene, ChartWarning, PointPt, RectPt, ScenePrimitive};
 use curvebook_doc::{
     AxisSpec, DataSheet, GraphAnnotation, GraphKind, GraphSheet, GraphSpec, GroupedArrangement, GroupedTable, LayoutItem, LayoutSpec,
     ProjectDocument, RectPt as DocRectPt, TableArchetype,
 };
 use curvebook_math::SafeClamp;
 
+use super::curve_hit::{CurveHit, nearest_point_on_path};
 use super::{AxisEndpointKind, AxisKind, CanvasHitTarget, ResizeHandleCorner};
+
+/// Closest stroked curve/path hit in a compiled [`ChartScene`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SceneCurveHit {
+    pub primitive_index: usize,
+    pub hit: CurveHit,
+}
+
+/// Hit-test stroked curve/path primitives in `scene` within `tolerance_pt` of `pt`.
+///
+/// Iterates top-most primitives first, respects primitive clip rects, and returns the closest
+/// curve hit (preferring top-most primitives on ties).
+#[must_use]
+pub fn hit_test_graph_curves(scene: &ChartScene, pt: PointPt, tolerance_pt: f64) -> Option<SceneCurveHit> {
+    if !pt.x.is_finite() || !pt.y.is_finite() || !tolerance_pt.is_finite() || tolerance_pt < 0.0 {
+        return None;
+    }
+    let mut best_dist = tolerance_pt;
+    let mut best: Option<SceneCurveHit> = None;
+
+    for (idx, prim) in scene.primitives.iter().enumerate().rev() {
+        let ScenePrimitive::Path { path, stroke: Some(stroke), clip, .. } = prim else {
+            continue;
+        };
+        if stroke.color.a == 0 || !stroke.width_pt.is_finite() || stroke.width_pt <= 0.0 {
+            continue;
+        }
+        if let Some(clip_rect) = clip
+            && !rect_contains_with_margin(*clip_rect, pt, best_dist)
+        {
+            continue;
+        }
+        if let Some(hit) = nearest_point_on_path(path, pt, best_dist)
+            && best.is_none_or(|prev| hit.distance_pt < prev.hit.distance_pt)
+        {
+            best_dist = hit.distance_pt;
+            best = Some(SceneCurveHit { primitive_index: idx, hit });
+        }
+    }
+    best
+}
 
 #[must_use]
 pub fn hit_test_scene(scene: &ChartScene, pt: PointPt, tolerance_pt: f64) -> Option<CanvasHitTarget> {

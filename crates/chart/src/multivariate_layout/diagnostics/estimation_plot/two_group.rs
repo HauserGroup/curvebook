@@ -499,6 +499,7 @@ fn render_floating_difference_axis(
                 fill: FillPaint::solid(violin_col.with_alpha(95)),
                 stroke: Some(StrokePaint::solid(Rgba8::BLACK, 0.85)),
                 clip: eff_clip,
+                legacy_v1: matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1),
             },
         );
     }

@@ -5,10 +5,21 @@
 //!   `ParamCurve::subsegment`), preserving native `PathCmd::CubicTo` segments.
 //! - Exact tight path bounding boxes via `ParamCurveExtrema::bounding_box`.
 
-use kurbo::{BezPath, CubicBez, Line, ParamCurve, ParamCurveExtrema, PathEl, PathSeg, Point, Rect};
+use std::ops::Range;
+
+use curvebook_math::SafeClamp;
+use kurbo::{
+    BezPath, CubicBez, CurveFitSample, Line, ParamCurve, ParamCurveExtrema, ParamCurveFit, PathEl, PathSeg, Point, Rect, Vec2, fit_to_bezpath,
+};
 
 use crate::scene::{Path2D, PathCmd, PointPt, RectPt};
 
+/// Default geometric tolerance (in PostScript points) for cubic Bézier curve fitting
+/// (`0.15 pt` ≈ 0.6 px at 300 DPI).
+pub const DEFAULT_CURVE_FIT_TOLERANCE_PT: f64 = 0.15;
+
+const MIN_CURVE_FIT_TOLERANCE_PT: f64 = 0.05;
+const MAX_CURVE_FIT_TOLERANCE_PT: f64 = 2.0;
 const INSIDE_EPS_PT: f64 = 1e-6;
 const PARAM_DEDUP_EPS: f64 = 1e-9;
 
@@ -355,4 +366,379 @@ pub fn path_tight_bounds_pt(path: &Path2D) -> Option<RectPt> {
         return None;
     }
     Some(RectPt::new(rect.x0, rect.y0, w.max(0.0), h.max(0.0)))
+}
+
+struct PiecewiseLinearCurve<'a> {
+    pts: &'a [PointPt],
+    cum: &'a [f64],
+    tangents: Vec<Vec2>,
+}
+
+impl<'a> PiecewiseLinearCurve<'a> {
+    fn new(pts: &'a [PointPt], cum: &'a [f64]) -> Self {
+        let n = pts.len();
+        let mut tangents = Vec::with_capacity(n);
+        for k in 0..n {
+            let t = if k == 0 {
+                // One-sided second-order tangent at start when >= 3 points exist.
+                if let (Some(&p0), Some(&p1), Some(&p2), Some(&u0), Some(&u1), Some(&u2)) =
+                    (pts.first(), pts.get(1), pts.get(2), cum.first(), cum.get(1), cum.get(2))
+                {
+                    let h0 = (u1 - u0).max(1e-12);
+                    let h1 = (u2 - u1).max(1e-12);
+                    let w0 = -(2.0 * h0 + h1) / (h0 * (h0 + h1));
+                    let w1 = (h0 + h1) / (h0 * h1);
+                    let w2 = -h0 / (h1 * (h0 + h1));
+                    Vec2::new(w0 * p0.x + w1 * p1.x + w2 * p2.x, w0 * p0.y + w1 * p1.y + w2 * p2.y)
+                } else {
+                    Vec2::ZERO
+                }
+            } else if k + 1 == n {
+                if let (Some(&p0), Some(&p1), Some(&p2), Some(&u0), Some(&u1), Some(&u2)) = (
+                    pts.get(n.saturating_sub(3)),
+                    pts.get(n.saturating_sub(2)),
+                    pts.last(),
+                    cum.get(n.saturating_sub(3)),
+                    cum.get(n.saturating_sub(2)),
+                    cum.last(),
+                ) {
+                    let h0 = (u1 - u0).max(1e-12);
+                    let h1 = (u2 - u1).max(1e-12);
+                    let w0 = h1 / (h0 * (h0 + h1));
+                    let w1 = -(h0 + h1) / (h0 * h1);
+                    let w2 = (h0 + 2.0 * h1) / (h1 * (h0 + h1));
+                    Vec2::new(w0 * p0.x + w1 * p1.x + w2 * p2.x, w0 * p0.y + w1 * p1.y + w2 * p2.y)
+                } else {
+                    Vec2::ZERO
+                }
+            } else if let (Some(&prev), Some(&next), Some(&u_prev), Some(&u_next)) = (pts.get(k - 1), pts.get(k + 1), cum.get(k - 1), cum.get(k + 1))
+            {
+                let du = (u_next - u_prev).max(1e-12);
+                Vec2::new((next.x - prev.x) / du, (next.y - prev.y) / du)
+            } else {
+                Vec2::ZERO
+            };
+            tangents.push(t);
+        }
+        Self { pts, cum, tangents }
+    }
+
+    fn segment_index_for(&self, t: f64, sign: f64) -> usize {
+        let last_seg = self.pts.len().saturating_sub(2);
+        let pos = self.cum.partition_point(|&u| u <= t);
+        let mut i = pos.saturating_sub(1).min(last_seg);
+        if sign < 0.0
+            && i > 0
+            && let Some(&knot) = self.cum.get(i)
+            && (t - knot).abs() <= 1e-12
+        {
+            i -= 1;
+        }
+        i
+    }
+
+    fn eval_on_segment(&self, i: usize, t: f64) -> (Point, Vec2, f64) {
+        let (Some(&p0), Some(&p1), Some(&t0), Some(&t1)) = (self.pts.get(i), self.pts.get(i + 1), self.cum.get(i), self.cum.get(i + 1)) else {
+            return (Point::ZERO, Vec2::ZERO, 0.0);
+        };
+        let dt = (t1 - t0).max(1e-12);
+        let local = ((t - t0) / dt).clamp_or_lo(0.0, 1.0);
+        let px = p0.x + local * (p1.x - p0.x);
+        let py = p0.y + local * (p1.y - p0.y);
+        let deriv = Vec2::new((p1.x - p0.x) / dt, (p1.y - p0.y) / dt);
+        (Point::new(px, py), deriv, local)
+    }
+}
+
+impl ParamCurveFit for PiecewiseLinearCurve<'_> {
+    fn sample_pt_tangent(&self, t: f64, sign: f64) -> CurveFitSample {
+        let tc = if t.is_finite() { t.clamp_or_lo(0.0, 1.0) } else { 0.0 };
+        let i = self.segment_index_for(tc, sign);
+        let (p, seg_deriv, local) = self.eval_on_segment(i, tc);
+        let tangent = match (self.tangents.get(i), self.tangents.get(i + 1)) {
+            (Some(&ta), Some(&tb)) => {
+                let interp = ta * (1.0 - local) + tb * local;
+                if interp.hypot2() > 1e-12 { interp } else { seg_deriv }
+            }
+            _ => seg_deriv,
+        };
+        CurveFitSample { p, tangent }
+    }
+
+    fn sample_pt_deriv(&self, t: f64) -> (Point, Vec2) {
+        let tc = if t.is_finite() { t.clamp_or_lo(0.0, 1.0) } else { 0.0 };
+        let i = self.segment_index_for(tc, 1.0);
+        let (p, deriv, _) = self.eval_on_segment(i, tc);
+        (p, deriv)
+    }
+
+    fn break_cusp(&self, range: Range<f64>) -> Option<f64> {
+        // Detect sharp corners (> 60 deg turn) strictly inside `range` so kinks (e.g. clipped
+        // axis-floor flats) split cleanly without Bézier overshoot.
+        const COS_CUSP_THRESHOLD: f64 = 0.5;
+        let lo = range.start + 1e-9;
+        let hi = range.end - 1e-9;
+        if hi <= lo || self.pts.len() < 3 {
+            return None;
+        }
+        let start_idx = self.cum.partition_point(|&u| u <= lo).max(1);
+        let end_idx = self.cum.partition_point(|&u| u < hi).min(self.pts.len().saturating_sub(1));
+        let mut best: Option<(f64, f64)> = None;
+        for k in start_idx..end_idx {
+            let (Some(&prev), Some(&curr), Some(&next), Some(&tk)) = (self.pts.get(k - 1), self.pts.get(k), self.pts.get(k + 1), self.cum.get(k))
+            else {
+                continue;
+            };
+            let v0x = curr.x - prev.x;
+            let v0y = curr.y - prev.y;
+            let v1x = next.x - curr.x;
+            let v1y = next.y - curr.y;
+            let l0 = v0x.hypot(v0y);
+            let l1 = v1x.hypot(v1y);
+            if l0 <= 1e-12 || l1 <= 1e-12 {
+                continue;
+            }
+            let cos_angle = (v0x * v1x + v0y * v1y) / (l0 * l1);
+            if cos_angle < COS_CUSP_THRESHOLD && best.is_none_or(|(best_cos, _)| cos_angle < best_cos) {
+                best = Some((cos_angle, tk));
+            }
+        }
+        best.map(|(_, tk)| tk)
+    }
+}
+
+fn plain_polyline_path(pts: &[PointPt]) -> Path2D {
+    let mut commands = Vec::with_capacity(pts.len());
+    for &p in pts {
+        if !is_finite_point(p) {
+            continue;
+        }
+        if commands.is_empty() {
+            commands.push(PathCmd::MoveTo(p));
+        } else {
+            commands.push(PathCmd::LineTo(p));
+        }
+    }
+    Path2D { commands }
+}
+
+fn dist_point_to_segment_sq(p: PointPt, a: PointPt, b: PointPt) -> f64 {
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let len2 = dx * dx + dy * dy;
+    if len2 <= 1e-18 {
+        let ex = p.x - a.x;
+        let ey = p.y - a.y;
+        return ex * ex + ey * ey;
+    }
+    let t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / len2).clamp_or_lo(0.0, 1.0);
+    let qx = a.x + t * dx;
+    let qy = a.y + t * dy;
+    let ex = p.x - qx;
+    let ey = p.y - qy;
+    ex * ex + ey * ey
+}
+
+fn sample_exceeds_poly_limit(sample: PointPt, poly: &[PointPt], limit_sq: f64) -> bool {
+    let min_sq = poly
+        .windows(2)
+        .filter_map(|w| match *w {
+            [a, b] => Some(dist_point_to_segment_sq(sample, a, b)),
+            _ => None,
+        })
+        .fold(f64::INFINITY, f64::min);
+    min_sq > limit_sq
+}
+
+fn fitted_path_exceeds_tolerance(fitted: &Path2D, poly: &[PointPt], limit_pt: f64) -> bool {
+    if poly.len() < 2 || fitted.commands.len().saturating_mul(poly.len()) > 200_000 {
+        return false;
+    }
+    let limit_sq = limit_pt * limit_pt;
+    let mut cur: Option<PointPt> = None;
+    for cmd in &fitted.commands {
+        match *cmd {
+            PathCmd::MoveTo(p) => cur = Some(p),
+            PathCmd::LineTo(p) => cur = Some(p),
+            PathCmd::QuadTo { control, to } => {
+                if let Some(p0) = cur {
+                    for s in 1_u8..16_u8 {
+                        let t = f64::from(s) / 16.0;
+                        let mt = 1.0 - t;
+                        let sample = PointPt::new(
+                            mt * mt * p0.x + 2.0 * mt * t * control.x + t * t * to.x,
+                            mt * mt * p0.y + 2.0 * mt * t * control.y + t * t * to.y,
+                        );
+                        if sample_exceeds_poly_limit(sample, poly, limit_sq) {
+                            return true;
+                        }
+                    }
+                }
+                cur = Some(to);
+            }
+            PathCmd::CubicTo { c1, c2, to } => {
+                if let Some(p0) = cur {
+                    for s in 1_u8..16_u8 {
+                        let t = f64::from(s) / 16.0;
+                        let mt = 1.0 - t;
+                        let mt2 = mt * mt;
+                        let t2 = t * t;
+                        let w0 = mt2 * mt;
+                        let w1 = 3.0 * mt2 * t;
+                        let w2 = 3.0 * mt * t2;
+                        let w3 = t2 * t;
+                        let sample = PointPt::new(w0 * p0.x + w1 * c1.x + w2 * c2.x + w3 * to.x, w0 * p0.y + w1 * c1.y + w2 * c2.y + w3 * to.y);
+                        if sample_exceeds_poly_limit(sample, poly, limit_sq) {
+                            return true;
+                        }
+                    }
+                }
+                cur = Some(to);
+            }
+            PathCmd::Close => {}
+        }
+    }
+    false
+}
+
+fn clamp_fitted_endpoints(fitted: &mut Path2D, clean: &[PointPt]) {
+    if let (Some(&first_pt), Some(PathCmd::MoveTo(p))) = (clean.first(), fitted.commands.first_mut()) {
+        *p = first_pt;
+    }
+    if let Some(&last_pt) = clean.last()
+        && let Some(last_cmd) = fitted.commands.last_mut()
+    {
+        match last_cmd {
+            PathCmd::LineTo(p) | PathCmd::MoveTo(p) => *p = last_pt,
+            PathCmd::QuadTo { to, .. } | PathCmd::CubicTo { to, .. } => *to = last_pt,
+            PathCmd::Close => {}
+        }
+    }
+}
+
+/// Fit a dense smooth polyline `pts` to an error-bounded sequence of native cubic Bézier
+/// segments using `kurbo::fit_to_bezpath`.
+///
+/// - Filters non-finite points and collapses consecutive duplicates within `1e-9 pt`.
+/// - Clamps `tolerance_pt` safely to `[0.05, 2.0]` pt (defaulting to `0.15 pt` if non-finite).
+/// - Preserves exact start and end endpoints.
+/// - Falls back to a plain `LineTo` polyline when fewer than 4 distinct points are present or
+///   if the fitted path has more commands than the input polyline.
+#[must_use]
+pub fn fit_polyline_to_cubics(pts: &[PointPt], tolerance_pt: f64) -> Path2D {
+    let mut clean: Vec<PointPt> = Vec::with_capacity(pts.len());
+    let mut cum: Vec<f64> = Vec::with_capacity(pts.len());
+    let mut total_len = 0.0_f64;
+
+    for &p in pts {
+        if !is_finite_point(p) {
+            continue;
+        }
+        if let Some(&prev) = clean.last() {
+            let d = (p.x - prev.x).hypot(p.y - prev.y);
+            if !d.is_finite() || d <= 1e-9 {
+                continue;
+            }
+            total_len += d;
+        }
+        clean.push(p);
+        cum.push(total_len);
+    }
+
+    if clean.len() < 4 || !total_len.is_finite() || total_len <= 1e-6 {
+        return plain_polyline_path(&clean);
+    }
+
+    // Normalize cumulative chord lengths to [0.0, 1.0].
+    for u in &mut cum {
+        *u /= total_len;
+    }
+    if let Some(first) = cum.first_mut() {
+        *first = 0.0;
+    }
+    if let Some(last) = cum.last_mut() {
+        *last = 1.0;
+    }
+
+    let tol = if tolerance_pt.is_finite() {
+        tolerance_pt.clamp_or_lo(MIN_CURVE_FIT_TOLERANCE_PT, MAX_CURVE_FIT_TOLERANCE_PT)
+    } else {
+        DEFAULT_CURVE_FIT_TOLERANCE_PT
+    };
+
+    // Fast path for collinear / straight polylines (e.g. linear regression fits, half-violin spines):
+    // collapse directly to a single exact `MoveTo` + `LineTo`.
+    if let (Some(&first), Some(&last)) = (clean.first(), clean.last()) {
+        let dx = last.x - first.x;
+        let dy = last.y - first.y;
+        let span = dx.hypot(dy);
+        if span > 1e-9 {
+            let max_dev = clean.iter().map(|p| ((p.x - first.x) * dy - (p.y - first.y) * dx).abs() / span).fold(0.0_f64, f64::max);
+            if max_dev <= tol {
+                return Path2D { commands: vec![PathCmd::MoveTo(first), PathCmd::LineTo(last)] };
+            }
+        }
+    }
+
+    let curve = PiecewiseLinearCurve::new(&clean, &cum);
+    // `kurbo::fit_to_bezpath` uses quadrature-estimated error; scaling its internal accuracy
+    // budget by 0.25x keeps smooth fits compact while guarding worst-case overshoot.
+    let mut fitted = bezpath_to_path(&fit_to_bezpath(&curve, 0.25 * tol));
+    if fitted.commands.len() < 2 || fitted.commands.len() > clean.len() {
+        return plain_polyline_path(&clean);
+    }
+    clamp_fitted_endpoints(&mut fitted, &clean);
+
+    let limit = 1.5 * tol;
+    if fitted_path_exceeds_tolerance(&fitted, &clean, limit) {
+        let mut tighter = bezpath_to_path(&fit_to_bezpath(&curve, 0.1 * tol));
+        clamp_fitted_endpoints(&mut tighter, &clean);
+        if tighter.commands.len() < 2 || tighter.commands.len() > clean.len() || fitted_path_exceeds_tolerance(&tighter, &clean, limit) {
+            return plain_polyline_path(&clean);
+        }
+        return tighter;
+    }
+
+    fitted
+}
+
+/// Build a closed smooth violin contour by fitting the right and left KDE flanks with
+/// [`fit_polyline_to_cubics`] and stitching them into a single closed [`Path2D`].
+#[must_use]
+pub fn build_fitted_violin_path(right_pts: &[PointPt], left_pts: &[PointPt], tolerance_pt: f64) -> Path2D {
+    let right_path = fit_polyline_to_cubics(right_pts, tolerance_pt);
+    let rev_left: Vec<PointPt> = left_pts.iter().copied().rev().collect();
+    let left_path = fit_polyline_to_cubics(&rev_left, tolerance_pt);
+
+    if right_path.is_empty() && left_path.is_empty() {
+        return Path2D::new();
+    }
+
+    let mut commands = Vec::with_capacity(right_path.commands.len() + left_path.commands.len() + 1);
+    let mut last_pt: Option<PointPt> = None;
+    for cmd in right_path.commands {
+        if let PathCmd::MoveTo(p) | PathCmd::LineTo(p) | PathCmd::QuadTo { to: p, .. } | PathCmd::CubicTo { to: p, .. } = cmd {
+            last_pt = Some(p);
+        }
+        commands.push(cmd);
+    }
+    for (idx, cmd) in left_path.commands.into_iter().enumerate() {
+        if idx == 0
+            && let PathCmd::MoveTo(p) = cmd
+        {
+            if let Some(prev) = last_pt {
+                if (prev.x - p.x).abs() > 1e-6 || (prev.y - p.y).abs() > 1e-6 {
+                    commands.push(PathCmd::LineTo(p));
+                }
+            } else {
+                commands.push(PathCmd::MoveTo(p));
+            }
+            continue;
+        }
+        commands.push(cmd);
+    }
+    if !commands.is_empty() {
+        commands.push(PathCmd::Close);
+    }
+    Path2D { commands }
 }

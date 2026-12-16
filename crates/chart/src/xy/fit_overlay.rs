@@ -9,6 +9,7 @@ use curvebook_text::RichText;
 use super::distribution::{DistributionOverlayMeta, render_distribution_overlay, resolve_distribution_overlay_meta};
 use super::series::build_connecting_path;
 use super::{SegmentedAxis, is_log_like, stroke_with_dash};
+use crate::curve_geom::{DEFAULT_CURVE_FIT_TOLERANCE_PT, fit_polyline_to_cubics};
 use crate::scales::{ResolvedSegment, scale_inverse, scale_transform};
 use crate::scene::{ChartWarning, FillPaint, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, SourceCellId, TextAnchor};
 
@@ -174,6 +175,7 @@ pub(super) fn render_fitted_curve_overlay(
             clip: target.clip,
             dx_pt: target.dx_pt,
             dy_pt: target.dy_pt,
+            legacy_v1: target.legacy_v1,
         };
         emit_overlay_bands_and_curve(primitives, warnings, &resampled, seg_x, target.y_axis, ctx);
     }
@@ -306,6 +308,7 @@ struct OverlayRenderCtx<'a> {
     clip: RectPt,
     dx_pt: f64,
     dy_pt: f64,
+    legacy_v1: bool,
 }
 
 #[derive(Default)]
@@ -375,11 +378,17 @@ fn emit_overlay_bands_and_curve(
 fn flush_overlay_run(primitives: &mut Vec<ScenePrimitive>, bufs: &mut OverlayBandBuffers, ctx: OverlayRenderCtx<'_>) {
     emit_band_geometry(primitives, &bufs.pred, ctx.spec.shaded_ribbon, ctx.color.with_alpha(38), LineDashStyle::Dotted, ctx.clip);
     emit_band_geometry(primitives, &bufs.ci, ctx.spec.shaded_ribbon, ctx.color.with_alpha(68), LineDashStyle::Dashed, ctx.clip);
-    if bufs.curve.len() >= 2
-        && let Some(path) = build_connecting_path(&bufs.curve, LineConnectionKind::PointToPoint)
-    {
-        let dash = if ctx.ambiguous { LineDashStyle::Dashed } else { LineDashStyle::Solid };
-        primitives.push(ScenePrimitive::Path { path, fill: None, stroke: Some(stroke_with_dash(ctx.color, 1.75, dash)), clip: Some(ctx.clip) });
+    if bufs.curve.len() >= 2 {
+        let fitted = if !ctx.legacy_v1 && bufs.curve.len() >= 4 {
+            let p = fit_polyline_to_cubics(&bufs.curve, DEFAULT_CURVE_FIT_TOLERANCE_PT);
+            (!p.is_empty()).then_some(p)
+        } else {
+            build_connecting_path(&bufs.curve, LineConnectionKind::PointToPoint)
+        };
+        if let Some(path) = fitted {
+            let dash = if ctx.ambiguous { LineDashStyle::Dashed } else { LineDashStyle::Solid };
+            primitives.push(ScenePrimitive::Path { path, fill: None, stroke: Some(stroke_with_dash(ctx.color, 1.75, dash)), clip: Some(ctx.clip) });
+        }
     }
     bufs.pred.clear();
     bufs.ci.clear();

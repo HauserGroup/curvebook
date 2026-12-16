@@ -1019,14 +1019,17 @@ pub(crate) fn render_violin_obs(scene: &mut ChartScene, sorted_obs: &[RawObs], c
     }
 
     if right_pts.len() >= 2 {
-        let mut contour = Vec::with_capacity(right_pts.len() + left_pts.len());
-        contour.extend_from_slice(&right_pts);
-        for &lp in left_pts.iter().rev() {
-            contour.push(lp);
-        }
+        let path = if cfg.legacy_v1 {
+            let mut contour = Vec::with_capacity(right_pts.len() + left_pts.len());
+            contour.extend_from_slice(&right_pts);
+            contour.extend(left_pts.iter().rev().copied());
+            Path2D::polygon(&contour)
+        } else {
+            crate::curve_geom::build_fitted_violin_path(&right_pts, &left_pts, crate::curve_geom::DEFAULT_CURVE_FIT_TOLERANCE_PT)
+        };
         emit_patterned_path(
             &mut scene.primitives,
-            Path2D::polygon(&contour),
+            path,
             cfg.fill_color,
             cfg.fill_pattern,
             Some(StrokePaint::solid(stroke_color, 1.0)),
@@ -1090,6 +1093,7 @@ pub(crate) struct HalfViolinSpec<'a> {
     pub fill: FillPaint,
     pub stroke: Option<StrokePaint>,
     pub clip: RectPt,
+    pub legacy_v1: bool,
 }
 
 pub(crate) fn emit_half_violin_polygon(scene: &mut ChartScene, spec: &HalfViolinSpec<'_>) {
@@ -1103,17 +1107,15 @@ pub(crate) fn emit_half_violin_polygon(scene: &mut ChartScene, spec: &HalfViolin
         }
     }
     if outer_pts.len() >= 2 {
-        let mut contour = Vec::with_capacity(outer_pts.len() + base_pts.len());
-        contour.extend_from_slice(&outer_pts);
-        for &bp in base_pts.iter().rev() {
-            contour.push(bp);
-        }
-        scene.primitives.push(ScenePrimitive::Path {
-            path: Path2D::polygon(&contour),
-            fill: Some(spec.fill),
-            stroke: spec.stroke,
-            clip: Some(spec.clip),
-        });
+        let path = if spec.legacy_v1 {
+            let mut contour = Vec::with_capacity(outer_pts.len() + base_pts.len());
+            contour.extend_from_slice(&outer_pts);
+            contour.extend(base_pts.iter().rev().copied());
+            Path2D::polygon(&contour)
+        } else {
+            crate::curve_geom::build_fitted_violin_path(&outer_pts, &base_pts, crate::curve_geom::DEFAULT_CURVE_FIT_TOLERANCE_PT)
+        };
+        scene.primitives.push(ScenePrimitive::Path { path, fill: Some(spec.fill), stroke: spec.stroke, clip: Some(spec.clip) });
     }
 }
 

@@ -501,7 +501,7 @@ fn gap_01_05_series_offset_shifts_fitted_curve_bands_and_domain() {
                 && (s.width_pt - 1.75).abs() < 1e-6
             {
                 for cmd in &path.commands {
-                    if let PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) = *cmd {
+                    if let PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) | PathCmd::CubicTo { to: pt, .. } = *cmd {
                         min_x = min_x.min(pt.x);
                         max_x = max_x.max(pt.x);
                         min_y = min_y.min(pt.y);
@@ -522,7 +522,7 @@ fn gap_01_05_series_offset_shifts_fitted_curve_bands_and_domain() {
                 && f.color == curve_color.with_alpha(68)
             {
                 for cmd in &path.commands {
-                    if let PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) = *cmd {
+                    if let PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) | PathCmd::CubicTo { to: pt, .. } = *cmd {
                         min_x = min_x.min(pt.x);
                         max_x = max_x.max(pt.x);
                         min_y = min_y.min(pt.y);
