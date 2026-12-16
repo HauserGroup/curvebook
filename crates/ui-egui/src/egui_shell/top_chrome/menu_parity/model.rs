@@ -54,8 +54,8 @@ pub fn submenu_variants_for_command(command_id: &str) -> Option<&'static [(&'sta
 }
 
 pub(crate) fn localized_submenu_variant_label<'a>(locale: &str, command_id: &str, variant: &str, fallback: &'a str) -> &'a str {
-    if matches!(command_id, "ui.canvas.applyPreset" | "graph.applyCanvasPreset" | "layout.applyCanvasPreset") {
-        return match variant {
+    match command_id {
+        "ui.canvas.applyPreset" | "graph.applyCanvasPreset" | "layout.applyCanvasPreset" => match variant {
             "SingleColumn88mm" => tr(locale, "inspector.canvas.preset.width_88mm"),
             "ColumnAndHalf130mm" => tr(locale, "inspector.canvas.preset.width_130mm"),
             "DoubleColumn180mm" => tr(locale, "inspector.canvas.preset.width_180mm"),
@@ -63,9 +63,24 @@ pub(crate) fn localized_submenu_variant_label<'a>(locale: &str, command_id: &str
             "Slide16x9" => tr(locale, "inspector.canvas.preset.slide_16x9_full"),
             "PosterPanel" => tr(locale, "inspector.canvas.preset.poster_panel"),
             _ => fallback,
-        };
+        },
+        "ui.split.toggle" => match variant {
+            "toggle" => tr(locale, "cmd.ui.split.toggle"),
+            "data_graph" => tr(locale, "menu.window.split.data_graph"),
+            "data_results" => tr(locale, "menu.window.split.data_results"),
+            "two_up" => tr(locale, "menu.window.split.two_up"),
+            _ => fallback,
+        },
+        "ui.workspace.preset" => match variant {
+            "default" => tr(locale, "menu.window.preset.default"),
+            "data_prep" => tr(locale, "menu.window.preset.data_prep"),
+            "modeling" => tr(locale, "menu.window.preset.modeling"),
+            "publication" => tr(locale, "menu.window.preset.publication"),
+            "compact" => tr(locale, "menu.window.preset.compact"),
+            _ => fallback,
+        },
+        _ => fallback,
     }
-    fallback
 }
 
 pub(super) fn is_menu_action_checked(app: &UiApp, live: TopChromeLiveViews, command_id: &str) -> Option<bool> {

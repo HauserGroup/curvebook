@@ -224,23 +224,28 @@ fn narrow_overflow_flattens_submenus_to_max_depth_two() -> TestRes {
         .find(|e| e.widget_id.starts_with("menu.section.menu.arrange.") && e.label == "Order")
         .ok_or("expected flattened `Order` section header inside overflowed Arrange")?;
     assert_eq!(order_hdr.role, "label");
-    fn find_text_color(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Option<egui::Color32> {
-        fn walk(shape: &egui::Shape, needle: &str) -> Option<egui::Color32> {
+    fn find_text_style(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Option<(egui::Color32, f32)> {
+        fn walk(shape: &egui::Shape, needle: &str) -> Option<(egui::Color32, f32)> {
             match shape {
-                egui::Shape::Text(t) if t.galley.text() == needle => t.galley.job.sections.first().map(|s| s.format.color).or(Some(t.fallback_color)),
+                egui::Shape::Text(t) if t.galley.text() == needle => {
+                    let sec = t.galley.job.sections.first()?;
+                    Some((sec.format.color, sec.format.font_id.size))
+                }
                 egui::Shape::Vec(v) => v.iter().find_map(|c| walk(c, needle)),
                 _ => None,
             }
         }
         shapes.iter().find_map(|cs| walk(&cs.shape, needle))
     }
-    let order_color = find_text_color(driver.clipped_shapes(), "Order").ok_or("missing painted `Order` text galley")?;
+    let (order_color, order_size) = find_text_style(driver.clipped_shapes(), "Order").ok_or("missing painted `Order` text galley")?;
     assert_ne!(order_color, tokens.text_primary, "flattened `Order` header must not use full-contrast text_primary");
     assert_ne!(order_color, tokens.text_disabled, "flattened `Order` header must stay legible above disabled text");
+    assert!((order_size - tokens.metrics.font_ui_small_pt).abs() < 0.05, "flattened `Order` header size ({order_size}) must equal font_ui_small_pt");
     let mut file_drv = ShellFixture::merge_driver_at(make_demo_app("en")?, 1280.0, 800.0);
     file_drv.click_widget_id("menu.file")?;
-    let project_color = find_text_color(file_drv.clipped_shapes(), "Project").ok_or("missing painted `Project` header")?;
+    let (project_color, project_size) = find_text_style(file_drv.clipped_shapes(), "Project").ok_or("missing painted `Project` header")?;
     assert_eq!(order_color, project_color, "flattened overflow header color must match top-level File section header");
+    assert!((order_size - project_size).abs() < 0.05, "flattened overflow header size must match File section header");
     let header_cr = curvebook_palette::Rgba8::rgb(order_color.r(), order_color.g(), order_color.b()).contrast_ratio(curvebook_palette::Rgba8::rgb(
         tokens.surface_card.r(),
         tokens.surface_card.g(),
@@ -525,6 +530,46 @@ impl InteractiveShotHarness {
         self.last_output = Some(out);
         Ok(())
     }
+}
+
+#[test]
+fn german_window_submenu_localizes_all_variants_and_strg_shortcut() -> TestRes {
+    let mut driver = ShellFixture::merge_driver_at(make_demo_app("de")?, 400.0, 460.0);
+    driver.click_widget_id("menu.bar.overflow")?;
+    driver.hover_widget_id("menu.window")?;
+
+    let expected_de = [
+        ("popup.menu.ui.split.toggle.opt.toggle", "Geteilter Arbeitsbereich"),
+        ("popup.menu.ui.split.toggle.opt.data_graph", "Daten + Diagramm"),
+        ("popup.menu.ui.split.toggle.opt.data_results", "Daten + Ergebnisse"),
+        ("popup.menu.ui.split.toggle.opt.two_up", "2-fach nebeneinander"),
+        ("popup.menu.ui.workspace.preset.opt.default", "Standard"),
+        ("popup.menu.ui.workspace.preset.opt.data_prep", "Datenaufbereitung"),
+        ("popup.menu.ui.workspace.preset.opt.modeling", "Modellierung"),
+        ("popup.menu.ui.workspace.preset.opt.publication", "Publikation"),
+        ("popup.menu.ui.workspace.preset.opt.compact", "Kompakt"),
+    ];
+    for (wid, expected_lbl) in expected_de {
+        let entry = driver.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("missing German Window variant `{wid}`"))?;
+        assert_eq!(entry.label, expected_lbl, "German Window variant `{wid}` must be localized");
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        fn has_text(shapes: &[egui::epaint::ClippedShape], needle: &str) -> bool {
+            fn walk(shape: &egui::Shape, needle: &str) -> bool {
+                match shape {
+                    egui::Shape::Text(t) => t.galley.text() == needle,
+                    egui::Shape::Vec(v) => v.iter().any(|c| walk(c, needle)),
+                    _ => false,
+                }
+            }
+            shapes.iter().any(|cs| walk(&cs.shape, needle))
+        }
+        assert!(has_text(driver.clipped_shapes(), "Strg+\\"), "German Window menu must render `Strg+\\` on non-macOS");
+        assert!(!has_text(driver.clipped_shapes(), "Ctrl+\\"), "German Window menu must not leak English `Ctrl+\\`");
+    }
+    Ok(())
 }
 
 #[test]

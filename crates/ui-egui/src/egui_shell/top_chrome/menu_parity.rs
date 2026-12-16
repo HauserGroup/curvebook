@@ -13,7 +13,8 @@ use crate::egui_shell::ui_kit::{ButtonRole, TooltipSpec, control_stroke, egui_bu
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, UiIntent};
 use crate::i18n::{BETA_ACTIVE_LOCALES, locale_picker_label, normalize_locale};
 use crate::inspect::ZLayer;
-use crate::menus::{command_disabled_reason_for_app, format_shortcut_for_platform};
+use crate::menus::command_disabled_reason_for_app;
+use crate::menus::shortcuts::format_shortcut_for_platform_locale;
 use crate::tr;
 
 pub use model::{
@@ -641,7 +642,7 @@ fn render_submenu_variant_items(
         let opt_shortcut = (!item.shortcut.is_empty()
             && ((item.command_id == "ui.canvas.applyPreset" && variant == "SingleColumn88mm")
                 || (item.command_id == "ui.split.toggle" && variant == "toggle")))
-            .then(|| format_shortcut_for_platform(&item.shortcut));
+            .then(|| format_shortcut_for_platform_locale(&item.shortcut, mctx.locale));
         if let Some(sc) = opt_shortcut.as_deref() {
             btn = btn.shortcut_text(shortcut_rich_text(mctx.tokens, sc, v_enabled));
         }
@@ -725,7 +726,7 @@ fn render_menu_leaf_item(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let plat_shortcut = (!item.shortcut.is_empty()).then(|| format_shortcut_for_platform(&item.shortcut));
+    let plat_shortcut = (!item.shortcut.is_empty()).then(|| format_shortcut_for_platform_locale(&item.shortcut, mctx.locale));
     let disabled_reason = (!item.enabled).then(|| command_disabled_reason_for_app(mctx.app, &item.command_id));
     let sub_trigger_label = if opts.reserve_check_gutter { format!("    {}", item.label) } else { item.label.clone() };
     if let Some(variants) = submenu_variants_for_command(&item.command_id) {
