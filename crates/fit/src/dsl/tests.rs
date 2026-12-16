@@ -167,3 +167,97 @@ fn hyp2f1_near_one_small_positive_b_or_c_minus_b_matches_math_oracle() {
         assert!(rel <= 1e-9, "hyp2f1({a}, {b}, {c}, {z}): got={got}, expected={expected}, rel={rel:.3e}");
     }
 }
+
+#[test]
+fn dsl_lexer_records_exact_byte_spans() {
+    let src = "a1 + 2.5e-1 * (X)";
+    let tokens = crate::dsl::compile::tokenize_spans_for_test(src).expect("valid tokens");
+    let slices: Vec<&str> = tokens.iter().map(|t| src.get(t.span.start..t.span.end).expect("valid token span")).collect();
+    assert_eq!(slices, vec!["a1", "+", "2.5e-1", "*", "(", "X", ")"]);
+    assert_eq!(tokens[0].span, crate::error::DslSpan::new(0, 2));
+    assert_eq!(tokens[4].span, crate::error::DslSpan::new(14, 15));
+    assert_eq!(tokens[6].span, crate::error::DslSpan::new(16, 17));
+}
+
+#[test]
+fn dsl_diagnostics_report_unmatched_and_mismatched_delimiters_with_secondary_spans() {
+    // Unclosed `(` paired with EOF.
+    let unclosed_src = "1 + (X * 2";
+    let diag = crate::dsl::diagnose_expression(unclosed_src).expect_err("unclosed paren");
+    assert_eq!(diag.primary_span, crate::error::DslSpan::point(unclosed_src.len()));
+    let (sec_span, sec_label) = diag.secondary_span.as_ref().expect("secondary span for opening delimiter");
+    assert_eq!(*sec_span, crate::error::DslSpan::new(4, 5));
+    assert!(sec_label.contains('('));
+    assert!(diag.hints.iter().any(|h| h.contains(')')));
+
+    // Mismatched `[` closed with `}` -> primary at `}`, secondary at `[`.
+    let mismatch_src = "[X + 1}";
+    let diag = crate::dsl::diagnose_expression(mismatch_src).expect_err("mismatched bracket");
+    assert_eq!(diag.primary_span, crate::error::DslSpan::new(6, 7));
+    let (sec_span, sec_label) = diag.secondary_span.as_ref().expect("secondary span for opening bracket");
+    assert_eq!(*sec_span, crate::error::DslSpan::new(0, 1));
+    assert!(sec_label.contains('['));
+    assert!(diag.hints.iter().any(|h| h.contains("Replace `}` with `]`")));
+
+    // Mismatched `{` closed with `)` -> primary at `)`, secondary at `{`.
+    let brace_src = "{X + 1)";
+    let diag = crate::dsl::diagnose_expression(brace_src).expect_err("mismatched brace");
+    assert_eq!(diag.primary_span, crate::error::DslSpan::new(6, 7));
+    assert_eq!(diag.secondary_span.as_ref().map(|(s, _)| *s), Some(crate::error::DslSpan::new(0, 1)));
+
+    // Unclosed function call `sin(X` -> primary at EOF, secondary at `(`.
+    let call_src = "sin(X";
+    let diag = crate::dsl::diagnose_expression(call_src).expect_err("unclosed call");
+    assert_eq!(diag.primary_span, crate::error::DslSpan::point(call_src.len()));
+    assert_eq!(diag.secondary_span.as_ref().map(|(s, _)| *s), Some(crate::error::DslSpan::new(3, 4)));
+    assert!(diag.hints.iter().any(|h| h.contains("sin")));
+}
+
+#[test]
+fn dsl_diagnostics_report_duplicate_definitions_and_unknown_fn_or_ident_hints() {
+    // Duplicate parameter definition pairs offending redefinition with prior definition span.
+    let prior = crate::error::DslSpan::new(0, 2);
+    let dup = crate::error::DslSpan::new(10, 12);
+    let diag = crate::dsl::check_duplicate_definitions(&[("Kd", prior), ("Kd", dup)], "parameter").expect_err("duplicate parameter");
+    assert_eq!(diag.primary_span, dup);
+    assert_eq!(diag.secondary_span.as_ref().map(|(s, _)| *s), Some(prior));
+    assert!(diag.message.contains("Kd"));
+    assert!(!diag.hints.is_empty());
+
+    // Unknown function with close typo gets a "Did you mean" hint and exact span.
+    let diag = crate::dsl::diagnose_expression("2 * sinn(X)").expect_err("unknown function");
+    assert_eq!(diag.primary_span, crate::error::DslSpan::new(4, 8));
+    assert!(diag.hints.iter().any(|h| h.contains("Did you mean `sin`?")));
+
+    // Unknown symbol in compile_ident_diagnostic gets a close-match hint from params.
+    let mut params = HashMap::new();
+    params.insert("Vmax".to_owned(), 0);
+    let locals_map = HashMap::new();
+    let resolver = crate::dsl::parser::LocalResolver::Flat(&locals_map);
+    let mut code = Vec::new();
+    let sym_diag = crate::dsl::compile::compile_ident_diagnostic("Vmx", crate::error::DslSpan::new(0, 3), &resolver, &params, &mut code)
+        .expect_err("unknown symbol");
+    assert_eq!(sym_diag.primary_span, crate::error::DslSpan::new(0, 3));
+    assert!(sym_diag.hints.iter().any(|h| h.contains("Did you mean `Vmax`?")));
+
+    // Case-only parameter typo (`vmax` vs `Vmax`) also gets suggested instead of being skipped at dist == 0.
+    let case_diag = crate::dsl::compile::compile_ident_diagnostic("vmax", crate::error::DslSpan::new(0, 4), &resolver, &params, &mut code)
+        .expect_err("case mismatch symbol");
+    assert!(case_diag.hints.iter().any(|h| h.contains("Did you mean `Vmax`?")));
+
+    // Alias built-ins `zinv` / `zpdf` are included in function typo suggestions.
+    let zinv_diag = crate::dsl::diagnose_expression("znv(0.5)").expect_err("unknown zinv typo");
+    assert!(zinv_diag.hints.iter().any(|h| h.contains("Did you mean `zinv`?")));
+
+    // FitError::dsl_compile_with_diagnostic preserves DslCompileError variant and Display compatibility.
+    let fit_err = crate::error::FitError::dsl_compile_with_diagnostic(2, 5, &diag);
+    match &fit_err {
+        crate::error::FitError::DslCompileError { message, line, column } => {
+            assert_eq!((*line, *column), (2, 5));
+            assert!(message.contains("Unknown function `sinn`"));
+            assert!(message.contains("Did you mean `sin`?"));
+        }
+        other => panic!("expected DslCompileError, got {other:?}"),
+    }
+    assert!(fit_err.to_string().contains("equation compile error at line 2, column 5"));
+}

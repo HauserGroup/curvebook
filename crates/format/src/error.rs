@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use curvebook_doc::{DocError, ProjectDocument, SheetId};
+use curvebook_doc::{DocError, ProjectDocument, SheetId, Warned};
 
 /// Structured error type returned by all archive, CSV/TSV, XML, and interchange operations.
 #[derive(Debug, Clone, PartialEq)]
@@ -345,6 +345,32 @@ impl ImportReport {
     ) -> Self {
         cap_import_warnings(&mut warnings);
         Self { document, warnings, promoted_analyses }
+    }
+
+    /// Construct an [`ImportReport`] from a [`Warned`] document, capping warnings at
+    /// [`MAX_IMPORT_WARNINGS`].
+    #[must_use]
+    pub fn from_warned(warned: Warned<ProjectDocument, ImportWarning>) -> Self {
+        let (document, warnings) = warned.into_parts();
+        Self::new(document, warnings)
+    }
+
+    /// Convert this report into a `#[must_use]` [`Warned`] document so callers cannot silently
+    /// drop [`ImportWarning`]s.
+    ///
+    /// Note: transient `.prism` [`Self::promoted_analyses`] metadata is discarded; callers that
+    /// consume promoted live analyses should read `promoted_analyses` before converting or match
+    /// [`crate::ImportPayload::Report`] directly.
+    pub fn into_warned(self) -> Warned<ProjectDocument, ImportWarning> {
+        Warned::new(self.document, self.warnings)
+    }
+}
+
+/// Lossy conversion discarding [`ImportReport::promoted_analyses`]; prefer preserving
+/// [`ImportReport`] when promoted live `.prism` analyses are needed.
+impl From<ImportReport> for Warned<ProjectDocument, ImportWarning> {
+    fn from(report: ImportReport) -> Self {
+        report.into_warned()
     }
 }
 

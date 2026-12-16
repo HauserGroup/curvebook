@@ -47,8 +47,10 @@ mod statements;
 mod tests;
 mod vm;
 
+pub use crate::error::{DslDiagnostic, DslSpan};
 pub use ast::{BinaryKind, BuiltinFn, DatasetFilter, DslCompileWarning, DslEquationKind, DslWarningKind, OpCode, UnaryKind};
 pub(crate) use ast::{BinaryOp, Expr, UnaryOp};
+pub use compile::{check_duplicate_definitions, diagnose_expression};
 #[doc(hidden)]
 pub use implicit::{ImplicitFitBudgetOverrideGuard, enter_implicit_fit_budget_override};
 pub(crate) use implicit::{enter_implicit_fit_budget, implicit_fit_budget_exceeded};

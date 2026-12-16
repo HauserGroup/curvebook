@@ -6,6 +6,8 @@
 
 use std::fmt;
 
+use crate::error::DslSpan;
+
 /// Dataset-filter predicate parsed from `<A>`, `<~A>`, `<B:D>`, or `<0>` line prefixes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum DatasetFilter {
@@ -65,6 +67,7 @@ pub(in crate::dsl) struct Token {
     pub(in crate::dsl) num: f64,
     pub(in crate::dsl) line: usize,
     pub(in crate::dsl) col: usize,
+    pub(in crate::dsl) span: DslSpan,
 }
 
 pub(crate) enum Expr {

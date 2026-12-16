@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use curvebook_doc::{DataSheet, ProjectDocument, ResultSheet, SheetId, SubcolumnMode, TableKind};
+use curvebook_doc::{DataSheet, ProjectDocument, ResultSheet, SheetId, SubcolumnMode, TableKind, Warned};
 
 use crate::archive::{
     MAX_ARCHIVE_FILE_BYTES, is_unpacked_project_dir, open_project_bytes_with_warnings, open_project_unpacked_dir_with_warnings,
@@ -62,14 +62,20 @@ impl ImportPayload {
         }
     }
 
+    /// Extract a [`ProjectDocument`] paired with its [`ImportWarning`]s in a `#[must_use]`
+    /// [`Warned`] wrapper so non-fatal import warnings cannot be silently discarded.
+    pub fn into_warned_document(self) -> Option<Warned<ProjectDocument, ImportWarning>> {
+        match self {
+            Self::Document(doc) => Some(Warned::ok(doc)),
+            Self::Report(report) => Some(report.into_warned()),
+            Self::DataSheet(_) => None,
+        }
+    }
+
     /// Extract a [`ProjectDocument`] and any non-fatal [`ImportWarning`]s from a full project or
     /// import-report payload.
     pub fn into_document_and_warnings(self) -> Option<(ProjectDocument, Vec<ImportWarning>)> {
-        match self {
-            Self::Document(doc) => Some((doc, Vec::new())),
-            Self::Report(report) => Some((report.document, report.warnings)),
-            Self::DataSheet(_) => None,
-        }
+        self.into_warned_document().map(Warned::into_parts)
     }
 
     /// Extract a [`DataSheet`] if this payload represents a single imported sheet.
@@ -333,6 +339,34 @@ impl FormatRegistry {
     pub fn supported_export_formats(&self) -> Vec<FormatDescriptor> {
         self.exporters.iter().map(|exp| exp.descriptor()).collect()
     }
+
+    /// Import an in-memory project container by format id or extension, returning a `#[must_use]`
+    /// [`Warned`] document so callers must inspect or propagate any [`ImportWarning`]s.
+    pub fn import_document_bytes(
+        &self,
+        fmt: &str,
+        bytes: &[u8],
+        opts: &ImportOptions,
+    ) -> Result<Warned<ProjectDocument, ImportWarning>, FormatError> {
+        let importer =
+            self.importer_by_format(fmt).ok_or_else(|| FormatError::UnsupportedFormat { reason: format!("unsupported import format `{fmt}`") })?;
+        let payload = importer.import_bytes(bytes, opts)?;
+        payload.into_warned_document().ok_or_else(|| FormatError::UnsupportedFormat {
+            reason: format!("format `{fmt}` produced a single data sheet rather than a project document"),
+        })
+    }
+
+    /// Import a project container from `path`, returning a `#[must_use]` [`Warned`] document so
+    /// callers must inspect or propagate any [`ImportWarning`]s.
+    pub fn import_document_path(&self, path: &Path, opts: &ImportOptions) -> Result<Warned<ProjectDocument, ImportWarning>, FormatError> {
+        let importer = self
+            .importer_for_path(path)
+            .ok_or_else(|| FormatError::UnsupportedFormat { reason: format!("unsupported import path `{}`", path.display()) })?;
+        let payload = importer.import_path(path, opts)?;
+        payload.into_warned_document().ok_or_else(|| FormatError::UnsupportedFormat {
+            reason: format!("path `{}` produced a single data sheet rather than a project document", path.display()),
+        })
+    }
 }
 
 fn normalize_format_token(fmt: &str) -> String {
@@ -414,9 +448,13 @@ pub(crate) fn write_atomic_creating_parents(path: &Path, bytes: &[u8]) -> Result
     Ok(())
 }
 
-fn archive_load_report(doc: ProjectDocument, warnings: Vec<String>) -> ImportPayload {
+fn archive_load_warned(doc: ProjectDocument, warnings: Vec<String>) -> Warned<ProjectDocument, ImportWarning> {
     let import_warnings = warnings.into_iter().map(|msg| ImportWarning::new(ImportWarningKind::CoercedValue, "project", msg)).collect();
-    ImportPayload::Report(ImportReport::new(doc, import_warnings))
+    Warned::new(doc, import_warnings)
+}
+
+fn archive_load_report(doc: ProjectDocument, warnings: Vec<String>) -> ImportPayload {
+    ImportPayload::Report(ImportReport::from_warned(archive_load_warned(doc, warnings)))
 }
 
 struct CurveBookArchiveAdapter;
@@ -735,4 +773,63 @@ fn export_document_delimited_text(
         return try_export_result_sheet_tidy_csv(rs, csv_opts);
     }
     Err(FormatError::UnsupportedFormat { reason: format!("project has no data or result sheet to export as `{format_id}`") })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use curvebook_doc::{ProjectDocument, Warned};
+
+    use super::{FormatDescriptor, FormatKind, FormatRegistry, ImportOptions, ImportPayload, Importer};
+    use crate::error::{FormatError, ImportReport, ImportWarning, ImportWarningKind};
+
+    struct WarningTestImporter;
+
+    impl Importer for WarningTestImporter {
+        fn descriptor(&self) -> FormatDescriptor {
+            FormatDescriptor { id: "warn-test", label: "Warning Test", extensions: &["wtest"], kind: FormatKind::ForeignProject }
+        }
+
+        fn import_bytes(&self, _bytes: &[u8], _opts: &ImportOptions) -> Result<ImportPayload, FormatError> {
+            let doc = ProjectDocument::new("Warned Import")?;
+            let warnings = vec![
+                ImportWarning::new(ImportWarningKind::IgnoredSection, "section-a", "ignored unknown section"),
+                ImportWarning::new(ImportWarningKind::CoercedValue, "cell-1", "coerced non-numeric token"),
+            ];
+            Ok(ImportPayload::Report(ImportReport::new(doc, warnings)))
+        }
+    }
+
+    #[test]
+    fn registry_import_document_bytes_propagates_warned_import_warnings() {
+        let mut reg = FormatRegistry::default_registry();
+        reg.register_importer(Arc::new(WarningTestImporter));
+
+        let warned: Warned<ProjectDocument, ImportWarning> =
+            reg.import_document_bytes("warn-test", b"dummy", &ImportOptions::default()).expect("warn-test import succeeds");
+        assert_eq!(warned.output.title, "Warned Import");
+        assert_eq!(warned.warnings.len(), 2);
+        assert_eq!(warned.warnings[0].kind, ImportWarningKind::IgnoredSection);
+        assert_eq!(warned.warnings[1].kind, ImportWarningKind::CoercedValue);
+
+        // Mapping over the Warned output preserves all ImportWarnings.
+        let title_warned = warned.map(|doc| doc.title);
+        let (title, warnings) = title_warned.into_parts();
+        assert_eq!(title, "Warned Import");
+        assert_eq!(warnings.len(), 2);
+    }
+
+    #[test]
+    fn import_payload_into_warned_document_handles_document_report_and_sheet() {
+        let doc = ProjectDocument::new("Clean Doc").expect("valid doc");
+        let clean = ImportPayload::Document(doc.clone()).into_warned_document().expect("document payload");
+        assert!(clean.warnings.is_empty());
+        assert_eq!(clean.output.title, "Clean Doc");
+
+        let report = ImportReport::new(doc, vec![ImportWarning::new(ImportWarningKind::MissingMetadata, "meta", "missing author")]);
+        let from_report = ImportPayload::Report(report).into_warned_document().expect("report payload");
+        assert_eq!(from_report.warnings.len(), 1);
+        assert_eq!(from_report.warnings[0].source, "meta");
+    }
 }

@@ -6,11 +6,11 @@
 
 use std::collections::HashMap;
 
-use crate::dsl::ast::{BinaryKind, BinaryOp, BuiltinFn, CompiledProgram, Expr, OpCode, UnaryKind, UnaryOp};
+use crate::dsl::ast::{BinaryKind, BinaryOp, BuiltinFn, CompiledProgram, Expr, OpCode, TokenKind, UnaryKind, UnaryOp};
 use crate::dsl::limits::MAX_TOTAL_OPCODES;
-use crate::dsl::parser::LocalResolver;
+use crate::dsl::parser::{LocalResolver, parse_expr_with_diagnostic};
 use crate::dsl::statements::{EqItem, parse_predictor_index};
-use crate::error::FitError;
+use crate::error::{DslDiagnostic, DslSpan, FitError};
 
 pub(in crate::dsl) fn check_opcode_budget(code: &[OpCode], max_opcodes: usize) -> Result<(), FitError> {
     if code.len() > max_opcodes {
@@ -324,12 +324,155 @@ fn compile_expr_resolved_inner(
     check_opcode_budget(code, max_opcodes)
 }
 
+const BUILTIN_FN_NAMES: &[&str] = &[
+    "abs",
+    "sqrt",
+    "sqr",
+    "cbrt",
+    "exp",
+    "exp10",
+    "ln",
+    "log",
+    "log10",
+    "log2",
+    "sin",
+    "cos",
+    "tan",
+    "asin",
+    "acos",
+    "atan",
+    "atan2",
+    "sinh",
+    "cosh",
+    "tanh",
+    "asinh",
+    "acosh",
+    "atanh",
+    "floor",
+    "ceil",
+    "round",
+    "trunc",
+    "sign",
+    "min",
+    "max",
+    "mod",
+    "clamp",
+    "hypot",
+    "pow",
+    "fact",
+    "logit",
+    "probit",
+    "perc",
+    "deg",
+    "rad",
+    "is_defined",
+    "erf",
+    "erfc",
+    "ibeta",
+    "igamma",
+    "igammac",
+    "normcdf",
+    "normdist",
+    "norminv",
+    "normpdf",
+    "zinv",
+    "zpdf",
+    "tdist",
+    "tinv",
+    "tpdf",
+    "fdist",
+    "finv",
+    "fpdf",
+    "chidist",
+    "chisqc",
+    "chiinv",
+    "binomial",
+    "gamma",
+    "lngamma",
+    "beta",
+    "digamma",
+    "besselj0",
+    "besselj1",
+    "besselj",
+    "bessely0",
+    "bessely1",
+    "bessely",
+    "besseli0",
+    "besseli1",
+    "besseli",
+    "besselk0",
+    "besselk1",
+    "besselk",
+    "hyp1f1",
+    "hyp2f1",
+    "confluent_u",
+    "IF",
+    "AND",
+    "OR",
+    "NOT",
+];
+
+const BUILTIN_SYMBOL_NAMES: &[&str] = &["X", "Y", "T", "DS", "DATASET", "PI", "E", "LN2", "LN10", "SQRT2", "INF", "NAN"];
+
+/// Bounded case-insensitive ASCII edit distance (Wagner–Fischer two-row DP) for diagnostic hints.
+fn ascii_edit_distance(a: &str, b: &str) -> usize {
+    let a_bytes = a.as_bytes();
+    let b_bytes = b.as_bytes();
+    if a_bytes.len().abs_diff(b_bytes.len()) > 2 {
+        return usize::MAX;
+    }
+    let mut prev: Vec<usize> = (0..=b_bytes.len()).collect();
+    let mut curr = vec![0_usize; b_bytes.len() + 1];
+    for (i, &ca) in a_bytes.iter().enumerate() {
+        if let Some(first) = curr.first_mut() {
+            *first = i + 1;
+        }
+        let ca_low = ca.to_ascii_lowercase();
+        for (j, &cb) in b_bytes.iter().enumerate() {
+            let cost = usize::from(ca_low != cb.to_ascii_lowercase());
+            let del = prev.get(j + 1).copied().unwrap_or(usize::MAX).saturating_add(1);
+            let ins = curr.get(j).copied().unwrap_or(usize::MAX).saturating_add(1);
+            let sub = prev.get(j).copied().unwrap_or(usize::MAX).saturating_add(cost);
+            if let Some(slot) = curr.get_mut(j + 1) {
+                *slot = del.min(ins).min(sub);
+            }
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev.last().copied().unwrap_or(usize::MAX)
+}
+
+fn suggest_closest<'a>(needle: &str, candidates: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    if needle.is_empty() || needle.len() > 32 {
+        return None;
+    }
+    let max_dist = if needle.len() <= 3 { 1 } else { 2 };
+    let mut best: Option<(&'a str, usize)> = None;
+    for cand in candidates {
+        let dist = ascii_edit_distance(needle, cand);
+        if cand != needle && dist <= max_dist && best.is_none_or(|(_, best_d)| dist < best_d) {
+            best = Some((cand, dist));
+        }
+    }
+    best.map(|(name, _)| name)
+}
+
 pub(in crate::dsl) fn compile_ident(
     name: &str,
     locals: &LocalResolver<'_>,
     params: &HashMap<String, usize>,
     code: &mut Vec<OpCode>,
 ) -> Result<(), FitError> {
+    compile_ident_diagnostic(name, DslSpan::default(), locals, params, code).map_err(|diag| diag.into_fit_error(1, 1))
+}
+
+pub(in crate::dsl) fn compile_ident_diagnostic(
+    name: &str,
+    span: DslSpan,
+    locals: &LocalResolver<'_>,
+    params: &HashMap<String, usize>,
+    code: &mut Vec<OpCode>,
+) -> Result<(), DslDiagnostic> {
     if let Some(slot) = locals.slot(name) {
         code.push(OpCode::LoadLocal(slot));
         return Ok(());
@@ -355,34 +498,44 @@ pub(in crate::dsl) fn compile_ident(
                 code.push(OpCode::LoadParam(pidx));
                 return Ok(());
             }
-            return Err(FitError::DslCompileError { message: format!("Unknown symbol `{name}`"), line: 1, column: 1 });
+            let candidates = params.keys().map(String::as_str).chain(BUILTIN_SYMBOL_NAMES.iter().copied());
+            let mut diag = DslDiagnostic::new(span, format!("Unknown symbol `{name}`"));
+            if let Some(suggestion) = suggest_closest(name, candidates) {
+                diag = diag.with_hint(format!("Did you mean `{suggestion}`?"));
+            } else {
+                diag = diag.with_hint(format!("Check spelling or define `{name}` before using it."));
+            }
+            return Err(diag);
         }
     }
     Ok(())
 }
 
 pub(in crate::dsl) fn resolve_builtin_fn(name: &str, argc: usize) -> Result<BuiltinFn, FitError> {
+    resolve_builtin_fn_diagnostic(name, argc, DslSpan::default()).map_err(|diag| diag.into_fit_error(1, 1))
+}
+
+pub(in crate::dsl) fn resolve_builtin_fn_diagnostic(name: &str, argc: usize, span: DslSpan) -> Result<BuiltinFn, DslDiagnostic> {
     let u = name.to_ascii_lowercase();
     if u == "norminv" {
         return match argc {
             1 => Ok(BuiltinFn::NormInv),
             3 => Ok(BuiltinFn::NormInv3),
-            _ => Err(FitError::DslCompileError { message: format!("Function `{name}` expects 1 or 3 argument(s), got {argc}"), line: 1, column: 1 }),
+            _ => Err(DslDiagnostic::new(span, format!("Function `{name}` expects 1 or 3 argument(s), got {argc}"))
+                .with_hint("Use `norminv(p)` or `norminv(p, mean, sd)`.")),
         };
     }
     if u == "round" {
         return match argc {
             1 | 2 => Ok(BuiltinFn::Round),
-            _ => Err(FitError::DslCompileError { message: format!("Function `{name}` expects 1 or 2 argument(s), got {argc}"), line: 1, column: 1 }),
+            _ => Err(DslDiagnostic::new(span, format!("Function `{name}` expects 1 or 2 argument(s), got {argc}"))
+                .with_hint("Use `round(x)` or `round(x, digits)`.")),
         };
     }
     if u == "min" || u == "max" {
         if argc < 2 {
-            return Err(FitError::DslCompileError {
-                message: format!("Function `{name}` expects at least 2 argument(s), got {argc}"),
-                line: 1,
-                column: 1,
-            });
+            return Err(DslDiagnostic::new(span, format!("Function `{name}` expects at least 2 argument(s), got {argc}"))
+                .with_hint(format!("Pass two or more values to `{name}(a, b, ...)`.")));
         }
         return Ok(if u == "min" { BuiltinFn::Min } else { BuiltinFn::Max });
     }
@@ -464,15 +617,77 @@ pub(in crate::dsl) fn resolve_builtin_fn(name: &str, argc: usize) -> Result<Buil
         "hyp2f1" | "hypgeometricf" => (BuiltinFn::Hyp2F1, 4),
         "confluent_u" | "u" | "hypgeometricu" => (BuiltinFn::ConfluentU, 3),
         _ => {
-            return Err(FitError::DslCompileError { message: format!("Unknown function `{name}`"), line: 1, column: 1 });
+            let mut diag = DslDiagnostic::new(span, format!("Unknown function `{name}`"));
+            if let Some(suggestion) = suggest_closest(name, BUILTIN_FN_NAMES.iter().copied()) {
+                diag = diag.with_hint(format!("Did you mean `{suggestion}`?"));
+            } else {
+                diag =
+                    diag.with_hint("Check function spelling; common built-ins include `sin`, `cos`, `exp`, `ln`, `log10`, `sqrt`, `abs`, and `IF`.");
+            }
+            return Err(diag);
         }
     };
     if argc != expected_arity {
-        return Err(FitError::DslCompileError {
-            message: format!("Function `{name}` expects {expected_arity} argument(s), got {argc}"),
-            line: 1,
-            column: 1,
-        });
+        return Err(DslDiagnostic::new(span, format!("Function `{name}` expects {expected_arity} argument(s), got {argc}"))
+            .with_hint(format!("Pass exactly {expected_arity} argument(s) to `{name}`.")));
     }
     Ok(bf)
+}
+
+/// Lex, parse, and validate built-in function calls in a single DSL expression, returning a
+/// structured [`DslDiagnostic`] with byte-range primary/secondary spans and hints on failure.
+pub fn diagnose_expression(input: &str) -> Result<(), DslDiagnostic> {
+    let (expr, tokens) = parse_expr_with_diagnostic(input, 1)?;
+    let mut call_spans: HashMap<&str, Vec<DslSpan>> = HashMap::new();
+    for (idx, tok) in tokens.iter().enumerate() {
+        if tok.kind == TokenKind::Ident && tokens.get(idx + 1).is_some_and(|next| next.kind == TokenKind::LParen) {
+            call_spans.entry(tok.text.as_str()).or_default().push(tok.span);
+        }
+    }
+    let mut stack: Vec<&Expr> = vec![&expr];
+    while let Some(node) = stack.pop() {
+        match node {
+            Expr::Num(_) | Expr::Ident(_) => {}
+            Expr::Unary { rhs, .. } => stack.push(rhs),
+            Expr::Binary { lhs, rhs, .. } => {
+                stack.push(rhs);
+                stack.push(lhs);
+            }
+            Expr::If { cond, then_br, else_br } => {
+                stack.push(else_br);
+                stack.push(then_br);
+                stack.push(cond);
+            }
+            Expr::Call { name, args } => {
+                if name != "__curve_y" && name != "__curve_x" {
+                    let span =
+                        call_spans.get_mut(name.as_str()).and_then(|v| if v.is_empty() { None } else { Some(v.remove(0)) }).unwrap_or_default();
+                    resolve_builtin_fn_diagnostic(name, args.len(), span)?;
+                }
+                for arg in args.iter().rev() {
+                    stack.push(arg);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Check an ordered slice of `(name, span)` definitions for duplicates, returning a
+/// [`DslDiagnostic`] pairing the duplicate definition's primary span with the prior definition's
+/// secondary span.
+pub fn check_duplicate_definitions(defs: &[(&str, DslSpan)], kind: &str) -> Result<(), DslDiagnostic> {
+    let mut seen: HashMap<&str, DslSpan> = HashMap::with_capacity(defs.len());
+    for &(name, span) in defs {
+        if let Some(&prior_span) = seen.get(name) {
+            return Err(DslDiagnostic::duplicate_definition(kind, name, span, prior_span));
+        }
+        seen.insert(name, span);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(in crate::dsl) fn tokenize_spans_for_test(input: &str) -> Result<Vec<crate::dsl::ast::Token>, DslDiagnostic> {
+    crate::dsl::lexer::tokenize_with_diagnostic(input, 1)
 }
