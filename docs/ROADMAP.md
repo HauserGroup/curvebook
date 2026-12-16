@@ -261,16 +261,16 @@ Extends `sheet.clonePipeline` and `graph.applyStyleFrom` beyond single-project c
 - [ ] **Clone Options UI completeness (`welcome_hub/gallery/clone_pipeline.rs`):** Expose checkboxes for the already-implemented `clone_clear_column_titles` and `clone_clear_row_titles` fields, and extend subcolumn override beyond raw replicate count `N` to compatible `SubcolumnMode` conversions.
 
 ### R34.4 Close figure integrity rules (`F4.5`, `F4.7`, `FD4`, `FD12` desktop preflight) and categorical bubble sizing
-Owner: open · Status: todo · Was: spec-vs-code gap audit 2026-12-14 · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: claimed: r34-4, 2026-12-16, branch feature/R34.4-figure-integrity-and-preflight · Status: done — branch feature/R34.4-figure-integrity-and-preflight · Was: spec-vs-code gap audit 2026-12-14 · Depends on: none · Gate: post-Beta (non-blocking)
 
 Closes remaining `figure-design.md` integrity and honesty gaps across legends, monochrome print, preflight, and multivariate bubble plots.
 
-- [ ] **Dispersion & whisker labelling (`F4.5` `MUST`):** Emit the active error-bar metric (`SD`, `SEM`, `95% CI`, `IQR`, `Range`) and box-plot `WhiskerMethod` in figure legends or subtitles and in `crates/engine/src/methods_report/`.
-- [ ] **Monochrome line differentiation (`F4.7`):** Differentiate line dash patterns across multiple line series automatically when `PaletteId::MonochromePrint` is active.
-- [ ] **Eliminate auto-title leak on figure paper (`figure-design.md` §2.1):** Stop `exec_graph_create` (`crates/engine/src/cmd/graph/runners.rs`) from populating `spec.title` with sheet names when `params.title` is omitted for `one_per_data_set` or result-sourced graphs.
-- [ ] **Desktop Export raster preflight (`FD12`):** Call `preflight_check_scene_for_raster` with the user's chosen `width_px`/`height_px`/`dpi` in `crates/ui-egui/src/dialogs_canvas/mod.rs` instead of `preflight_check_scene` at scale `1.0`.
-- [ ] **Categorical bubble sizing (`crates/chart/src/multivariate_layout/bubble.rs`):** Map string `Categorical` variables to discrete bubble sizes when bound to `SizeChannelMapping::Variable` instead of dropping every non-numeric cell.
-- [ ] **Complete `FD4` single-column reference-render harness:** Cover the remaining 12 diagnostic plot kinds in `crates/chart/tests/chart_suite/reference_renders.rs` and wire an existing command to write reviewable reference renders on demand.
+- [x] **Dispersion & whisker labelling (`F4.5` `MUST`):** Emit the active error-bar metric (`SD`, `SEM`, `95% CI`, `IQR`, `Range`) and box-plot `WhiskerMethod` in figure legends or subtitles and in `crates/engine/src/methods_report/`.
+- [x] **Monochrome line differentiation (`F4.7`):** Differentiate line dash patterns across multiple line series automatically when `PaletteId::MonochromePrint` is active.
+- [x] **Eliminate auto-title leak on figure paper (`figure-design.md` §2.1):** Stop `exec_graph_create` (`crates/engine/src/cmd/graph/runners.rs`) from populating `spec.title` with sheet names when `params.title` is omitted for `one_per_data_set` or result-sourced graphs.
+- [x] **Desktop Export raster preflight (`FD12`):** Call `preflight_check_scene_for_raster` with the user's chosen `width_px`/`height_px`/`dpi` in `crates/ui-egui/src/dialogs_canvas/mod.rs` instead of `preflight_check_scene` at scale `1.0`.
+- [x] **Categorical bubble sizing (`crates/chart/src/multivariate_layout/bubble.rs`):** Map string `Categorical` variables to discrete bubble sizes when bound to `SizeChannelMapping::Variable` instead of dropping every non-numeric cell.
+- [x] **Complete `FD4` single-column reference-render harness:** Cover the remaining 12 diagnostic plot kinds in `crates/chart/tests/chart_suite/reference_renders.rs` and wire an existing command to write reviewable reference renders on demand.
 
 ### R34.5 Wire headless graphing, layout and export controls into the desktop GUI
 Owner: open · Status: todo · Was: spec-vs-code gap audit 2026-12-14 · Depends on: [`R34.2`](#r342-complete-apply-style-from-and-wire-unread-figurestyle-chart-roles) · Gate: post-Beta (non-blocking)

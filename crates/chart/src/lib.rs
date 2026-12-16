@@ -569,8 +569,8 @@ pub(crate) fn compile_graph_internal(
 
     advisory::append_advisory_warnings(graph, doc, &mut scene);
 
+    let style = resolve_figure_style(doc, &graph.spec);
     if !graph.spec.title.trim().is_empty() {
-        let style = resolve_figure_style(doc, &graph.spec);
         let info_id = xy::primary_info_sheet_id(doc, &graph.spec.primary_source_sheet_id);
         let (anchor_x, anchor) = match curvebook_text::parse_explicit_text_align(&graph.spec.title) {
             Some(curvebook_text::TextBoxAlign::Left) => (scene.plot_rect_pt.x, TextAnchor::Start),
@@ -595,6 +595,7 @@ pub(crate) fn compile_graph_internal(
         }
         scene.primitives.push(ScenePrimitive::Text(positioned));
     }
+    scales::dispersion::emit_dispersion_subtitle(&graph.spec, doc, &style, typography, &mut scene);
 
     Ok(scene)
 }

@@ -5,7 +5,7 @@
 //! `curvebook-pdf` reproduce every pattern identically without backend-specific pattern shaders.
 
 use curvebook_math::SafeClamp;
-use curvebook_palette::{FillPattern, PaletteId, Rgba8};
+use curvebook_palette::{FillPattern, LineDashStyle, PaletteId, Rgba8};
 
 use crate::scene::{FillPaint, Path2D, PathCmd, PointPt, RectPt, ScenePrimitive, StrokePaint};
 
@@ -46,6 +46,28 @@ pub(crate) fn resolve_fill_pattern(explicit: FillPattern, palette: PaletteId, sl
         return FillPattern::for_index(slot);
     }
     FillPattern::Solid
+}
+
+/// Resolve the effective [`LineDashStyle`] for a line series or survival curve (`F4.7`, `F2.11`).
+///
+/// Explicit non-`Solid` dash styles always win. When `explicit == LineDashStyle::Solid` on a
+/// `UnifiedV1` graph using [`PaletteId::MonochromePrint`] with multiple line series,
+/// cycles deterministically through [`LineDashStyle::for_index`].
+#[must_use]
+pub(crate) fn resolve_line_dash_style(
+    explicit: LineDashStyle,
+    palette: PaletteId,
+    slot: usize,
+    series_count: usize,
+    legacy_v1: bool,
+) -> LineDashStyle {
+    if explicit != LineDashStyle::Solid {
+        return explicit;
+    }
+    if !legacy_v1 && palette == PaletteId::MonochromePrint && series_count > 1 {
+        return LineDashStyle::for_index(slot);
+    }
+    LineDashStyle::Solid
 }
 
 /// Choose high-contrast hatch ink (`BLACK` or `WHITE`) against `fill_color` composited over white

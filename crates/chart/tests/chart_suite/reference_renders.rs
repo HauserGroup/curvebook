@@ -1,14 +1,18 @@
 //! Canonical single-column (`89 mm` / `252 × 180 pt`) reference-render harness (`FD4`, `F1.1`, `F6.2`)
 //! and `ResolvedFigureStyle` cascade tests (`F2.7`, `F2.11`).
 
-use curvebook_chart::{UNIFIED_V1_STYLE, compile_graph, legacy_figure_style_for_family, preflight_check_scene, resolve_figure_style};
+#[allow(dead_code)]
+#[path = "../../examples/figure_gallery_parts/fixtures.rs"]
+mod gallery_fixtures;
+
+use curvebook_chart::{ScenePrimitive, UNIFIED_V1_STYLE, compile_graph, legacy_figure_style_for_family, preflight_check_scene, resolve_figure_style};
 use curvebook_doc::{
-    Cell, ColorChannelMapping, ColumnDesignHint, ColumnTable, ContingencyTable, DataSheet, DiagnosticPlotKind, ErrorBarSpec, FigureStrokeRoles,
-    FigureStyle, FigureStyleProfile, FigureTypeRoles, GraphKind, GraphSheet, GroupedTable, HistogramDisplayStyle, MultipleVariablesTable,
-    MultivariateGraphEncoding, MultivariatePlotMode, PartsOfWholeTable, ProjectDocument, SheetId, SizeChannelMapping, SizePt, SubcolumnMode,
-    SurvivalTable, TableArchetype, VariableRole, XyTable,
+    Cell, ColorChannelMapping, ColumnDesignHint, ColumnTable, ConnectingLineStyle, ContingencyTable, DataSheet, DiagnosticPlotKind, ErrorBarMetric,
+    ErrorBarSpec, FigureStrokeRoles, FigureStyle, FigureStyleProfile, FigureTypeRoles, GraphKind, GraphSheet, GraphicalDataObject, GroupedTable,
+    HistogramDisplayStyle, LineConnectionKind, MultipleVariablesTable, MultivariateGraphEncoding, MultivariatePlotMode, PartsOfWholeTable,
+    ProjectDocument, SheetId, SizeChannelMapping, SizePt, SubcolumnMode, SurvivalTable, TableArchetype, VariableRole, WhiskerMethod, XyTable,
 };
-use curvebook_palette::{ColorRamp, ColormapId, PaletteId};
+use curvebook_palette::{ColorRamp, ColormapId, LineDashStyle, PaletteId, Rgba8};
 
 use crate::common::{TestResult, assert_all_primitives_finite};
 
@@ -231,5 +235,276 @@ fn figure_style_cascade_resolves_profile_project_and_graph_layers() -> TestResul
     assert_eq!(cascaded.title_pt, 14.0, "project title override inherited");
     assert_eq!(cascaded.arrow_pt, 1.2, "project arrow override inherited");
     assert_eq!(cascaded.tick_pt, 8.0, "graph tick override wins over project override");
+    Ok(())
+}
+
+#[test]
+fn fd4_all_16_diagnostic_plot_kinds_pass_single_column_preflight() -> TestResult {
+    let cases = gallery_fixtures::build_all_canonical_cases().map_err(|e| format!("gallery fixtures failed: {e}"))?;
+    let mut seen_diags = std::collections::HashSet::new();
+
+    for case in &cases {
+        assert_eq!(case.graph.spec.canvas_size_pt, SINGLE_COLUMN_SIZE_PT, "{}: expected 252x180 pt", case.id);
+        assert_eq!(case.graph.spec.figure_style.profile, FigureStyleProfile::UnifiedV1, "{}: expected UnifiedV1", case.id);
+        if let GraphKind::Diagnostic(dk) = case.graph.spec.kind {
+            seen_diags.insert(dk);
+        }
+        let scene = compile_graph(&case.graph, &case.doc)?;
+        assert_all_primitives_finite(&scene);
+        assert!(!scene.primitives.is_empty(), "{}: empty reference render", case.id);
+        let issues = preflight_check_scene(&scene);
+        assert!(issues.is_empty(), "{} (252x180 pt UnifiedV1): preflight issues: {issues:?}", case.id);
+    }
+
+    let all_16 = [
+        DiagnosticPlotKind::Heatmap,
+        DiagnosticPlotKind::Volcano,
+        DiagnosticPlotKind::BlandAltman,
+        DiagnosticPlotKind::RocCurve,
+        DiagnosticPlotKind::ForestPlot,
+        DiagnosticPlotKind::ResidualPlot,
+        DiagnosticPlotKind::NormalQqPlot,
+        DiagnosticPlotKind::HomoscedasticityPlot,
+        DiagnosticPlotKind::ActualVsPredictedPlot,
+        DiagnosticPlotKind::ResidualVsRowPlot,
+        DiagnosticPlotKind::GapStatisticPlot,
+        DiagnosticPlotKind::ParameterCorrelationHeatmap,
+        DiagnosticPlotKind::Dendrogram,
+        DiagnosticPlotKind::PcaBiplot,
+        DiagnosticPlotKind::EstimationPlot,
+        DiagnosticPlotKind::LognormalQqPlot,
+    ];
+    for kind in all_16 {
+        // Exhaustive match ensures any future DiagnosticPlotKind variant must be added above.
+        match kind {
+            DiagnosticPlotKind::Heatmap
+            | DiagnosticPlotKind::Volcano
+            | DiagnosticPlotKind::BlandAltman
+            | DiagnosticPlotKind::RocCurve
+            | DiagnosticPlotKind::ForestPlot
+            | DiagnosticPlotKind::ResidualPlot
+            | DiagnosticPlotKind::NormalQqPlot
+            | DiagnosticPlotKind::HomoscedasticityPlot
+            | DiagnosticPlotKind::ActualVsPredictedPlot
+            | DiagnosticPlotKind::ResidualVsRowPlot
+            | DiagnosticPlotKind::GapStatisticPlot
+            | DiagnosticPlotKind::ParameterCorrelationHeatmap
+            | DiagnosticPlotKind::Dendrogram
+            | DiagnosticPlotKind::PcaBiplot
+            | DiagnosticPlotKind::EstimationPlot
+            | DiagnosticPlotKind::LognormalQqPlot => {}
+        }
+        assert!(seen_diags.contains(&kind), "missing FD4 reference render for {kind:?}");
+    }
+    assert_eq!(seen_diags.len(), 16);
+    Ok(())
+}
+
+#[test]
+fn f45_dispersion_and_whisker_labels_appear_in_unified_and_preserve_legacy_v1() -> TestResult {
+    let mut doc = ProjectDocument::default();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 5)?;
+    col.data_sets[0].title = String::from("Ctrl");
+    col.data_sets[1].title = String::from("Tx");
+    for (c, vals) in [[2.0, 2.3, 2.7, 2.2, 2.5], [4.1, 4.5, 4.8, 4.3, 4.6]].into_iter().enumerate() {
+        for (r, v) in vals.into_iter().enumerate() {
+            col.data_sets[c].cells[r][0] = Cell::number(v);
+        }
+    }
+    let ds = DataSheet::new(SheetId::new("f45-col"), "Groups", TableArchetype::Column(col))?;
+    doc.add_data_sheet(ds.clone())?;
+
+    let scene_texts = |scene: &curvebook_chart::ChartScene| -> Vec<String> {
+        scene
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                ScenePrimitive::Text(t) => Some(t.rich.plain_text()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    for (metric, expected) in [
+        (ErrorBarMetric::Sd, "SD"),
+        (ErrorBarMetric::Sem, "SEM"),
+        (ErrorBarMetric::ConfidenceInterval95, "95% CI"),
+        (ErrorBarMetric::InterquartileRange, "IQR"),
+        (ErrorBarMetric::Range, "Range"),
+    ] {
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("f45-g-eb"), &ds)?;
+        gs.spec.canvas_size_pt = SINGLE_COLUMN_SIZE_PT;
+        gs.spec.figure_style = FigureStyle::unified_v1();
+        for s in &mut gs.spec.series {
+            s.y_error_bars = Some(ErrorBarSpec { metric, ..ErrorBarSpec::default() });
+        }
+        let scene = compile_graph(&gs, &doc)?;
+        let texts = scene_texts(&scene);
+        assert!(texts.iter().any(|t| t.contains("Error bars:") && t.contains(expected)), "expected {expected} subtitle in {texts:?}");
+        assert!(preflight_check_scene(&scene).is_empty(), "preflight must stay clean for {metric:?}");
+
+        // LegacyV1 omits the new dispersion subtitle to preserve F2.11 equivalence.
+        gs.spec.figure_style = FigureStyle::legacy_v1();
+        let legacy_scene = compile_graph(&gs, &doc)?;
+        let legacy_texts = scene_texts(&legacy_scene);
+        assert!(!legacy_texts.iter().any(|t| t.contains("Error bars:")), "LegacyV1 must not emit F4.5 subtitle");
+    }
+
+    for (whiskers, expected) in [
+        (WhiskerMethod::Tukey1_5Iqr, "Tukey 1.5\u{00d7}IQR"),
+        (WhiskerMethod::MinToMax, "min\u{2013}max"),
+        (WhiskerMethod::Percentile10To90, "10\u{2013}90th percentile"),
+        (WhiskerMethod::Percentile5To95, "5\u{2013}95th percentile"),
+        (WhiskerMethod::Percentile2_5To97_5, "2.5\u{2013}97.5th percentile"),
+        (WhiskerMethod::Percentile1To99, "1\u{2013}99th percentile"),
+    ] {
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("f45-g-box"), &ds)?;
+        gs.spec.canvas_size_pt = SINGLE_COLUMN_SIZE_PT;
+        gs.spec.figure_style = FigureStyle::unified_v1();
+        for s in &mut gs.spec.series {
+            s.y_error_bars = None;
+            s.gdo = GraphicalDataObject::BoxAndWhisker {
+                whiskers,
+                fill_color: Rgba8::rgb(180, 190, 205),
+                stroke_color: Rgba8::BLACK,
+                show_outliers: true,
+                show_all_points: false,
+            };
+        }
+        let scene = compile_graph(&gs, &doc)?;
+        let texts = scene_texts(&scene);
+        assert!(texts.iter().any(|t| t.contains("Whiskers:") && t.contains(expected)), "expected {expected} subtitle in {texts:?}");
+        assert!(preflight_check_scene(&scene).is_empty(), "preflight must stay clean for {whiskers:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn f47_monochrome_print_differentiates_line_dashes_across_xy_and_km() -> TestResult {
+    let mut doc = ProjectDocument::default();
+
+    // Multi-series XY with connecting lines under MonochromePrint
+    let mut xy = XyTable::new(SubcolumnMode::Single, 3, 4)?;
+    for (r, (x, y0, y1, y2)) in [(1.0, 2.0, 3.0, 4.0), (2.0, 4.0, 5.0, 6.0), (3.0, 6.0, 7.0, 8.0), (4.0, 8.0, 9.0, 10.0)].into_iter().enumerate() {
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = Cell::number(y0);
+        xy.data_sets[1].cells[r][0] = Cell::number(y1);
+        xy.data_sets[2].cells[r][0] = Cell::number(y2);
+    }
+    let xy_ds = DataSheet::new(SheetId::new("f47-xy"), "XY", TableArchetype::Xy(xy))?;
+    doc.add_data_sheet(xy_ds.clone())?;
+    let mut xy_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("f47-g-xy"), &xy_ds)?;
+    xy_gs.spec.figure_style = FigureStyle::unified_v1();
+    xy_gs.spec.set_palette(PaletteId::MonochromePrint);
+    for (idx, s) in xy_gs.spec.series.iter_mut().enumerate() {
+        let explicit_dash = if idx == 2 { LineDashStyle::LongDash } else { LineDashStyle::Solid };
+        s.gdo = GraphicalDataObject::ScatterAndLine {
+            marker: None,
+            line: Some(ConnectingLineStyle {
+                kind: LineConnectionKind::PointToPoint,
+                dash_style: explicit_dash,
+                stroke_width_pt: 1.5,
+                color: PaletteId::MonochromePrint.color_at(idx),
+            }),
+            replicate_lines: curvebook_doc::ReplicateLineMode::default(),
+            area_fill: None,
+        };
+    }
+    let xy_scene = compile_graph(&xy_gs, &doc)?;
+    let xy_legend = curvebook_chart::scales::legend_entries_from_graph_spec(&xy_gs.spec, &doc);
+    assert_eq!(xy_legend.len(), 3);
+    assert_eq!(xy_legend[0].dash_style, Some(LineDashStyle::Solid));
+    assert_eq!(xy_legend[1].dash_style, Some(LineDashStyle::Dashed));
+    assert_eq!(xy_legend[2].dash_style, Some(LineDashStyle::LongDash), "explicit non-Solid user override preserved");
+    let xy_has_dashed =
+        xy_scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Path { stroke: Some(s), .. } if s.dash == LineDashStyle::Dashed));
+    let xy_has_long_dash =
+        xy_scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Path { stroke: Some(s), .. } if s.dash == LineDashStyle::LongDash));
+    assert!(xy_has_dashed, "second XY series should render with a dashed stroke in MonochromePrint");
+    assert!(xy_has_long_dash, "third XY series should preserve explicit LongDash override");
+
+    // LegacyV1 keeps Solid for default series
+    xy_gs.spec.figure_style = FigureStyle::legacy_v1();
+    let legacy_xy_legend = curvebook_chart::scales::legend_entries_from_graph_spec(&xy_gs.spec, &doc);
+    assert_eq!(legacy_xy_legend[1].dash_style, Some(LineDashStyle::Solid));
+
+    // Multi-cohort Kaplan-Meier survival curves under MonochromePrint
+    let mut surv = SurvivalTable::new(2, 4)?;
+    surv.cohorts[0].title = String::from("Ctrl");
+    surv.cohorts[1].title = String::from("Tx");
+    for (r, (t, s0, s1)) in [(2.0, 1.0, 0.0), (4.0, 1.0, 1.0), (6.0, 0.0, 1.0), (8.0, 1.0, 0.0)].into_iter().enumerate() {
+        surv.times[r] = Cell::number(t);
+        surv.cohorts[0].cells[r][0] = Cell::number(s0);
+        surv.cohorts[1].cells[r][0] = Cell::number(s1);
+    }
+    let surv_ds = DataSheet::new(SheetId::new("f47-surv"), "Surv", TableArchetype::Survival(surv))?;
+    doc.add_data_sheet(surv_ds.clone())?;
+    let mut surv_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("f47-g-surv"), &surv_ds)?;
+    surv_gs.spec.figure_style = FigureStyle::unified_v1();
+    surv_gs.spec.set_palette(PaletteId::MonochromePrint);
+    let surv_scene = compile_graph(&surv_gs, &doc)?;
+    let surv_legend = curvebook_chart::scales::legend_entries_from_graph_spec(&surv_gs.spec, &doc);
+    assert_eq!(surv_legend.len(), 2);
+    assert_eq!(surv_legend[0].dash_style, Some(LineDashStyle::Solid));
+    assert_eq!(surv_legend[1].dash_style, Some(LineDashStyle::Dashed));
+    let has_dashed_stroke =
+        surv_scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Path { stroke: Some(s), .. } if s.dash == LineDashStyle::Dashed));
+    assert!(has_dashed_stroke, "second KM curve should render with a dashed stroke in MonochromePrint");
+    Ok(())
+}
+
+#[test]
+fn categorical_bubble_size_maps_discrete_radii_and_legend_labels() -> TestResult {
+    let mut mv = MultipleVariablesTable::new(3, 4)?;
+    mv.variables[0].title = String::from("X");
+    mv.variables[0].role = VariableRole::Continuous;
+    mv.variables[0].cells = vec![Cell::number(1.0), Cell::number(2.0), Cell::number(3.0), Cell::number(4.0)].into();
+    mv.variables[1].title = String::from("Y");
+    mv.variables[1].role = VariableRole::Continuous;
+    mv.variables[1].cells = vec![Cell::number(2.0), Cell::number(4.0), Cell::number(6.0), Cell::number(8.0)].into();
+    mv.variables[2].title = String::from("DoseTier");
+    mv.variables[2].lock_role(VariableRole::Categorical);
+    mv.variables[2].cells = vec![Cell::text("Low"), Cell::text("Medium"), Cell::text("High"), Cell::text("Low")].into();
+
+    let ds = DataSheet::new(SheetId::new("cat-bub-ds"), "MV", TableArchetype::MultipleVariables(mv))?;
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("cat-bub-g"), &ds)?;
+    gs.spec.canvas_size_pt = SINGLE_COLUMN_SIZE_PT;
+    gs.spec.figure_style = FigureStyle::unified_v1();
+    gs.spec.multivariate = Some(MultivariateGraphEncoding {
+        plot_mode: MultivariatePlotMode::BubbleScatter,
+        x_column: 0,
+        y_column: 1,
+        color: ColorChannelMapping::Constant(Rgba8::rgb(0, 114, 178)),
+        size: SizeChannelMapping::Variable { column: 2, min_radius_pt: 2.0, max_radius_pt: 8.0 },
+        label_column: None,
+        x_level_order_override: None,
+        show_convex_hulls: false,
+        show_confidence_ellipses: false,
+    });
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds)?;
+
+    let scene = compile_graph(&gs, &doc)?;
+    assert!(!scene.warnings.iter().any(|w| w.code == "missing_bubble_size"), "categorical text cells must not be dropped as missing");
+    assert_eq!(scene.plotted_points.len(), 4, "all 4 points should render");
+    let texts: Vec<String> = scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Text(t) => Some(t.rich.plain_text()),
+            _ => None,
+        })
+        .collect();
+    for expected in ["DoseTier", "Low", "Medium", "High"] {
+        assert!(texts.iter().any(|t| t == expected), "expected size guide label '{expected}' in {texts:?}");
+    }
+    // Radii for Low (2.0), Medium (5.0), High (8.0) are stored in plotted_points radius_pt (clamped >= 3.0).
+    let r_low = scene.plotted_points[0].radius_pt;
+    let r_med = scene.plotted_points[1].radius_pt;
+    let r_high = scene.plotted_points[2].radius_pt;
+    assert!((r_med - 5.0).abs() < 1e-6, "expected Medium radius 5.0, got {r_med}");
+    assert!((r_high - 8.0).abs() < 1e-6, "expected High radius 8.0, got {r_high}");
+    assert!(r_low < r_med && r_med < r_high, "expected strictly increasing radii: {r_low} < {r_med} < {r_high}");
+    assert!(preflight_check_scene(&scene).is_empty(), "preflight must pass for categorical bubble scatter");
     Ok(())
 }

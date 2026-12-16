@@ -70,6 +70,15 @@ pub enum LineDashStyle {
 }
 
 impl LineDashStyle {
+    /// Canonical ordered cycle of all 6 dash styles for monochrome print / CVD series separation (`F4.7`).
+    pub const ALL: [Self; 6] = [Self::Solid, Self::Dashed, Self::Dotted, Self::DashDot, Self::DashDotDot, Self::LongDash];
+
+    /// Deterministically pick a line dash style by cyclic zero-based index (`F4.7`).
+    #[must_use]
+    pub fn for_index(index: usize) -> Self {
+        Self::ALL.get(index % Self::ALL.len()).copied().unwrap_or(Self::Solid)
+    }
+
     /// Alternating `[dash, gap, ...]` multipliers relative to stroke width (`empty` for solid).
     #[must_use]
     pub const fn dash_multipliers(self) -> &'static [f64] {
@@ -121,5 +130,21 @@ impl FillPattern {
     #[must_use]
     pub fn for_index(index: usize) -> Self {
         Self::ALL.get(index % Self::ALL.len()).copied().unwrap_or(Self::Solid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LineDashStyle;
+
+    #[test]
+    fn line_dash_style_for_index_cycles_all_six_variants() {
+        assert_eq!(LineDashStyle::for_index(0), LineDashStyle::Solid);
+        assert_eq!(LineDashStyle::for_index(1), LineDashStyle::Dashed);
+        assert_eq!(LineDashStyle::for_index(2), LineDashStyle::Dotted);
+        assert_eq!(LineDashStyle::for_index(3), LineDashStyle::DashDot);
+        assert_eq!(LineDashStyle::for_index(4), LineDashStyle::DashDotDot);
+        assert_eq!(LineDashStyle::for_index(5), LineDashStyle::LongDash);
+        assert_eq!(LineDashStyle::for_index(6), LineDashStyle::Solid);
     }
 }

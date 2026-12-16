@@ -381,6 +381,9 @@ fn build_manuscript_methods_blocks(
     if let Some(cld_block) = build_cld_explanation_paragraph(doc, res) {
         blocks.push(cld_block);
     }
+    if let Some(disp_block) = build_figure_dispersion_paragraph(doc, res) {
+        blocks.push(disp_block);
+    }
     blocks.push(build_manuscript_study_fields_paragraph(spec));
     if let Some(custom_block) = build_custom_bracket_provenance_paragraph(doc, res) {
         blocks.push(custom_block);
@@ -632,6 +635,57 @@ fn build_cld_explanation_paragraph(doc: &ProjectDocument, res: &ResultSheet) -> 
     Some(ReportBlock::Paragraph(runs))
 }
 
+fn build_figure_dispersion_paragraph(doc: &ProjectDocument, res: &ResultSheet) -> Option<ReportBlock> {
+    type DispersionKey = (Vec<&'static str>, Vec<&'static str>);
+    let mut grouped: Vec<(DispersionKey, Vec<String>)> = Vec::new();
+    for gs in &doc.graph_sheets {
+        let linked = res
+            .analysis
+            .source_sheet_id
+            .as_ref()
+            .is_some_and(|sid| gs.spec.primary_source_sheet_id == *sid || gs.spec.series.iter().any(|s| s.source_sheet_id == *sid))
+            || gs.spec.primary_source_sheet_id == res.id
+            || gs.spec.series.iter().any(|s| s.source_sheet_id == res.id);
+        if !linked {
+            continue;
+        }
+        let (error_bars, whiskers) = curvebook_chart::scales::collect_graph_dispersion_labels(&gs.spec, doc);
+        if error_bars.is_empty() && whiskers.is_empty() {
+            continue;
+        }
+        let key = (error_bars, whiskers);
+        let title = if gs.title.trim().is_empty() { gs.id.as_str().to_owned() } else { gs.title.clone() };
+        if let Some((_, titles)) = grouped.iter_mut().find(|(k, _)| *k == key) {
+            if !titles.contains(&title) {
+                titles.push(title);
+            }
+        } else {
+            grouped.push((key, vec![title]));
+        }
+    }
+    if grouped.is_empty() {
+        return None;
+    }
+    let mut sentences = Vec::with_capacity(grouped.len());
+    for ((error_bars, whiskers), titles) in grouped {
+        let fig_list: Vec<String> = titles.iter().map(|t| format!("\"{t}\"")).collect();
+        let fig_noun = if fig_list.len() == 1 { "figure" } else { "figures" };
+        let desc = match (error_bars.is_empty(), whiskers.is_empty()) {
+            (false, true) => format!("error bars represent {}", error_bars.join(", ")),
+            (true, false) => format!("box-plot whiskers represent {}", whiskers.join(", ")),
+            (false, false) => {
+                format!("error bars represent {}; box-plot whiskers represent {}", error_bars.join(", "), whiskers.join(", "))
+            }
+            (true, true) => continue,
+        };
+        sentences.push(format!("Figure dispersion ({fig_noun} {}): {desc}.", fig_list.join(", ")));
+    }
+    if sentences.is_empty() {
+        return None;
+    }
+    Some(ReportBlock::Paragraph(vec![plain(sentences.join(" "))]))
+}
+
 fn build_custom_bracket_provenance_paragraph(doc: &ProjectDocument, res: &ResultSheet) -> Option<ReportBlock> {
     let custom_brackets = collect_custom_bracket_labels_for_result(doc, res);
     if custom_brackets.is_empty() {
@@ -765,6 +819,9 @@ fn append_methods_section(
     blocks.append(&mut method_paragraphs);
     if let Some(cld_block) = build_cld_explanation_paragraph(doc, res) {
         blocks.push(cld_block);
+    }
+    if let Some(disp_block) = build_figure_dispersion_paragraph(doc, res) {
+        blocks.push(disp_block);
     }
 }
 
