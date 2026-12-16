@@ -134,6 +134,58 @@ impl Default for CanvasPerSheetViewportState {
     }
 }
 
+/// Return `true` when hold-to-engage `Space`-drag panning is eligible to engage on the canvas
+/// (`I4.8`, `DP4.4`, `docs/pitfalls.md` #21).
+///
+/// Strictly gated so `Space` never steals keystrokes from open modals, focused text inputs, or
+/// inline canvas text editors.
+#[must_use]
+pub(super) fn can_engage_space_pan(app: &UiApp, ctx: &egui::Context, state: &CanvasViewEguiState, viewport_enabled: bool) -> bool {
+    viewport_enabled
+        && app.active_modal_kind().is_none()
+        && !ctx.egui_wants_keyboard_input()
+        && state.editing_textbox.is_none()
+        && state.inline_text_session.is_none()
+}
+
+/// Update `state.space_pan_active` / `state.space_pan_dragging` for this frame and return whether
+/// hold-to-engage `Space` panning is currently engaged (`I4.8`, `DP4.4`, `R36.12`).
+#[must_use]
+pub(super) fn sync_space_pan_engaged(ui: &egui::Ui, app: &UiApp, state: &mut CanvasViewEguiState, viewport_enabled: bool, over_canvas: bool) -> bool {
+    let space_held = can_engage_space_pan(app, ui.ctx(), state, viewport_enabled)
+        && ui.input(|i| i.key_down(egui::Key::Space) && !i.modifiers.ctrl && !i.modifiers.command && !i.modifiers.mac_cmd && !i.modifiers.alt);
+    let engaged = space_held && (over_canvas || state.space_pan_dragging);
+    state.space_pan_active = engaged;
+    if !engaged {
+        state.space_pan_dragging = false;
+    }
+    engaged
+}
+
+/// Apply cursor feedback and primary-button pan routing while hold-to-engage `Space` panning is
+/// active (`I4.8`, `DP4.4`, `R36.12`). View navigation stays strictly off the document Undo stack.
+pub(super) fn handle_space_pan_drag(
+    ui: &egui::Ui,
+    resp: &egui::Response,
+    state: &mut CanvasViewEguiState,
+    is_secondary_split: bool,
+    intents: &mut PendingUiIntents,
+) {
+    let primary_down = ui.input(|i| i.pointer.primary_down());
+    let is_dragging = resp.dragged_by(egui::PointerButton::Primary) || (state.space_pan_dragging && primary_down);
+    if is_dragging {
+        state.space_pan_dragging = true;
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        let drag_delta = if resp.dragged_by(egui::PointerButton::Primary) { resp.drag_delta() } else { ui.input(|i| i.pointer.delta()) };
+        if drag_delta != egui::Vec2::ZERO {
+            intents.push(crate::egui_shell::UiIntent::CanvasPanDelta { secondary: is_secondary_split, delta_x: drag_delta.x, delta_y: drag_delta.y });
+        }
+    } else {
+        state.space_pan_dragging = false;
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    }
+}
+
 /// Resolve `(focused_sheet_id, is_secondary_split)` for the currently focused center pane (`R29.1`).
 pub(crate) fn focused_pane_sheet_and_slot(app: &UiApp) -> (Option<SheetId>, bool) {
     let doc = app.document();

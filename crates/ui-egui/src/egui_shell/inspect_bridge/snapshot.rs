@@ -583,7 +583,7 @@ fn build_menus_snapshot(
                     UiWidgetNode {
                         widget_id,
                         role: String::from("menuitem"),
-                        label: item.localized_label.to_owned(),
+                        label: item.localized_label.into_owned(),
                         command_id: Some(item.command_id.to_owned()),
                         value: None,
                         enabled,

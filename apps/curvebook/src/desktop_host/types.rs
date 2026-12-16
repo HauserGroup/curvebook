@@ -339,7 +339,7 @@ fn build_desktop_menu_nodes(nodes: Vec<CuratedMenuNode>, flat_items: &mut Vec<De
             CuratedMenuNode::Action(item) => {
                 let desktop_item = DesktopMenuItem {
                     command_id: item.command_id.to_owned(),
-                    localized_label: item.localized_label.to_owned(),
+                    localized_label: item.localized_label.into_owned(),
                     shortcut: item.shortcut,
                     menu_path: item.menu_path.to_owned(),
                     enabled: item.enabled,

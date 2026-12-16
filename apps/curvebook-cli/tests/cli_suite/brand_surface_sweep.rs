@@ -194,7 +194,7 @@ fn check_tooltips_and_catalogs(app: &mut UiApp, hits: &mut Vec<BrandHit>) {
                 check_labeled_ui_pairs(
                     [
                         (p_label.as_str(), tip.label),
-                        (p_loc.as_str(), tip.localized_label),
+                        (p_loc.as_str(), tip.localized_label.as_ref()),
                         (p_sum.as_str(), tip.summary),
                         (p_beg.as_str(), tip.beginner),
                         (p_path.as_str(), tip.menu_path),
@@ -206,7 +206,12 @@ fn check_tooltips_and_catalogs(app: &mut UiApp, hits: &mut Vec<BrandHit>) {
         }
         for tb in toolbar_tooltips(app) {
             let ctx = format!("toolbar:{locale}:{}", tb.button.id);
-            check_ui_strings_with_locale(&ctx, [tb.caption, tb.tooltip.localized_label, tb.tooltip.summary, tb.tooltip.beginner], is_it, hits);
+            check_ui_strings_with_locale(
+                &ctx,
+                [tb.caption, tb.tooltip.localized_label.as_ref(), tb.tooltip.summary, tb.tooltip.beginner],
+                is_it,
+                hits,
+            );
         }
     }
     app.locale = String::from("en");

@@ -1,6 +1,8 @@
 //! Declarative hierarchical 10-menu bar specification shared across `egui::MenuBar`
 //! and native macOS `muda` (`docs/implementation/gui-layout-spec.md` §3.1, `R31.2`).
 
+use std::borrow::Cow;
+
 use crate::{UiApp, i18n};
 
 use super::tooltips::{CommandTooltip, command_tooltip};
@@ -97,7 +99,7 @@ fn host_routed_tooltip(app: &UiApp, command_id: &'static str) -> Option<CommandT
         "file.open_unpacked_dir" => Some(CommandTooltip {
             command_id: "file.open_unpacked_dir",
             label: i18n::tr("en", "menu.file.open_unpacked_dir"),
-            localized_label: app.tr("menu.file.open_unpacked_dir"),
+            localized_label: Cow::Borrowed(app.tr("menu.file.open_unpacked_dir")),
             shortcut: String::new(),
             summary: "Open an unpacked `.curvebook.d` directory project.",
             beginner: "Browse for a plain-text directory-backed CurveBook project.",
@@ -110,7 +112,7 @@ fn host_routed_tooltip(app: &UiApp, command_id: &'static str) -> Option<CommandT
         "file.save_as" => Some(CommandTooltip {
             command_id: "file.save_as",
             label: i18n::tr("en", "menu.file.save_as"),
-            localized_label: app.tr("menu.file.save_as"),
+            localized_label: Cow::Borrowed(app.tr("menu.file.save_as")),
             shortcut: app.shortcuts.active_combo("file.save_as").unwrap_or_default().to_owned(),
             summary: "Save a copy of the project to a new path or format.",
             beginner: "Choose a new file name or location for the active CurveBook project.",
@@ -123,7 +125,7 @@ fn host_routed_tooltip(app: &UiApp, command_id: &'static str) -> Option<CommandT
         "edit.cut" => Some(CommandTooltip {
             command_id: "edit.cut",
             label: i18n::tr("en", "menu.edit.cut"),
-            localized_label: app.tr("menu.edit.cut"),
+            localized_label: Cow::Borrowed(app.tr("menu.edit.cut")),
             shortcut: app.shortcuts.active_combo("edit.cut").unwrap_or_default().to_owned(),
             summary: "Copy the selected table cells to the clipboard and clear them.",
             beginner: "Cut the current grid cell selection onto the clipboard.",
@@ -136,7 +138,7 @@ fn host_routed_tooltip(app: &UiApp, command_id: &'static str) -> Option<CommandT
         "edit.copy" => Some(CommandTooltip {
             command_id: "edit.copy",
             label: i18n::tr("en", "menu.edit.copy"),
-            localized_label: app.tr("menu.edit.copy"),
+            localized_label: Cow::Borrowed(app.tr("menu.edit.copy")),
             shortcut: app.shortcuts.active_combo("edit.copy").unwrap_or_default().to_owned(),
             #[cfg(all(unix, not(target_os = "macos")))]
             summary: "Copy the selected text, cells, result table, or slide-ready graph/layout figure (300 DPI PNG bitmap).",
@@ -152,7 +154,7 @@ fn host_routed_tooltip(app: &UiApp, command_id: &'static str) -> Option<CommandT
         "edit.paste" => Some(CommandTooltip {
             command_id: "edit.paste",
             label: i18n::tr("en", "menu.edit.paste"),
-            localized_label: app.tr("menu.edit.paste"),
+            localized_label: Cow::Borrowed(app.tr("menu.edit.paste")),
             shortcut: app.shortcuts.active_combo("edit.paste").unwrap_or_default().to_owned(),
             summary: "Paste tabular values from the clipboard into the active sheet.",
             beginner: "Paste clipboard text or TSV rows starting at the selected cell.",
@@ -165,7 +167,7 @@ fn host_routed_tooltip(app: &UiApp, command_id: &'static str) -> Option<CommandT
         "app.preferences" => Some(CommandTooltip {
             command_id: "app.preferences",
             label: i18n::tr("en", "menu.edit.settings"),
-            localized_label: app.tr("menu.edit.settings"),
+            localized_label: Cow::Borrowed(app.tr("menu.edit.settings")),
             shortcut: app.shortcuts.active_combo("app.preferences").unwrap_or_default().to_owned(),
             summary: "Open application settings (appearance, language, defaults, shortcuts).",
             beginner: "Configure interface theme, language, figure defaults, and keyboard shortcuts.",
@@ -178,7 +180,7 @@ fn host_routed_tooltip(app: &UiApp, command_id: &'static str) -> Option<CommandT
         "window.close" => Some(CommandTooltip {
             command_id: "window.close",
             label: i18n::tr("en", "menu.file.close_window"),
-            localized_label: app.tr("menu.file.close_window"),
+            localized_label: Cow::Borrowed(app.tr("menu.file.close_window")),
             shortcut: app.shortcuts.active_combo("window.close").unwrap_or_default().to_owned(),
             summary: "Close the active project window.",
             beginner: "Closes the active CurveBook window after prompting to save unsaved changes.",
@@ -191,7 +193,7 @@ fn host_routed_tooltip(app: &UiApp, command_id: &'static str) -> Option<CommandT
         "app.quit" => Some(CommandTooltip {
             command_id: "app.quit",
             label: i18n::tr("en", "menu.file.quit"),
-            localized_label: app.tr("menu.file.quit"),
+            localized_label: Cow::Borrowed(app.tr("menu.file.quit")),
             shortcut: app.shortcuts.active_combo("app.quit").unwrap_or_default().to_owned(),
             summary: "Quit CurveBook.",
             beginner: "Closes all CurveBook windows after prompting to save unsaved changes.",
@@ -209,7 +211,7 @@ fn action_node(app: &UiApp, command_id: &'static str, label_override_key: Option
     let mut tip = command_tooltip(app, command_id).or_else(|| host_routed_tooltip(app, command_id))?;
     if let Some(key) = label_override_key {
         tip.label = i18n::tr("en", key);
-        tip.localized_label = app.tr(key);
+        tip.localized_label = Cow::Borrowed(app.tr(key));
     }
     Some(CuratedMenuNode::Action(tip))
 }
@@ -284,11 +286,41 @@ fn build_file_menu(app: &UiApp) -> CuratedMenuSection {
     CuratedMenuSection { menu_key: "menu.file", title: app.tr("menu.file"), nodes }
 }
 
+fn format_history_menu_label(app: &UiApp, template_key: &'static str, meta: &curvebook_engine::UndoMetadata) -> Option<String> {
+    if meta.action_label.is_empty() {
+        return None;
+    }
+    let localized_action = i18n::command_label(&app.locale, &meta.command_id, &meta.action_label);
+    Some(app.tr(template_key).replace("{action}", localized_action))
+}
+
+fn push_history_action(
+    nodes: &mut Vec<CuratedMenuNode>,
+    app: &UiApp,
+    command_id: &'static str,
+    base_key: &'static str,
+    template_key: &'static str,
+    meta: Option<&curvebook_engine::UndoMetadata>,
+) {
+    if let Some(mut node) = action_node(app, command_id, Some(base_key)) {
+        if let CuratedMenuNode::Action(ref mut tip) = node
+            && let Some(meta) = meta
+            && let Some(formatted) = format_history_menu_label(app, template_key, meta)
+        {
+            tip.localized_label = Cow::Owned(formatted);
+        }
+        nodes.push(node);
+    }
+}
+
 fn build_edit_menu(app: &UiApp) -> CuratedMenuSection {
     let mut nodes = Vec::new();
     nodes.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.history")));
-    push_action(&mut nodes, app, "edit.undo", Some("menu.edit.undo"));
-    push_action(&mut nodes, app, "edit.redo", Some("menu.edit.redo"));
+    let has_pending_edit = app.egui_views.trailing_studio.has_effective_pending_edit(app.document());
+    let undo_meta = (!has_pending_edit).then(|| app.session().undo_metadata()).flatten();
+    let redo_meta = (!has_pending_edit).then(|| app.session().redo_metadata()).flatten();
+    push_history_action(&mut nodes, app, "edit.undo", "menu.edit.undo", "menu.edit.undo_action", undo_meta);
+    push_history_action(&mut nodes, app, "edit.redo", "menu.edit.redo", "menu.edit.redo_action", redo_meta);
 
     nodes.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.clipboard")));
     push_action(&mut nodes, app, "edit.cut", Some("menu.edit.cut"));

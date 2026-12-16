@@ -1,5 +1,7 @@
 //! Menu and toolbar tooltips resolved from engine [`CommandSpec`](curvebook_engine::cmd::CommandSpec) and front-end [`UiCommandSpec`](crate::menus::ui_commands::UiCommandSpec).
 
+use std::borrow::Cow;
+
 use curvebook_engine::cmd;
 
 use crate::UiApp;
@@ -11,7 +13,7 @@ use crate::menus::ui_commands::{ActionRank, UI_COMMANDS};
 pub struct CommandTooltip {
     pub command_id: &'static str,
     pub label: &'static str,
-    pub localized_label: &'static str,
+    pub localized_label: Cow<'static, str>,
     pub shortcut: String,
     pub summary: &'static str,
     pub beginner: &'static str,
@@ -28,7 +30,7 @@ impl CommandTooltip {
     pub fn format_tooltip(&self) -> String {
         let disp_shortcut = super::shortcuts::format_shortcut_for_platform(&self.shortcut);
         let mut header =
-            if disp_shortcut.is_empty() { String::from(self.localized_label) } else { format!("{} ({disp_shortcut})", self.localized_label) };
+            if disp_shortcut.is_empty() { self.localized_label.clone().into_owned() } else { format!("{} ({disp_shortcut})", self.localized_label) };
         if !self.enabled {
             header.push_str(" [unavailable]");
         }
@@ -38,7 +40,7 @@ impl CommandTooltip {
     /// Format compact single-line status/banner tooltip surfacing `summary` and `beginner`.
     #[must_use]
     pub fn format_inline_tooltip(&self) -> String {
-        let mut prefix = String::from(self.localized_label);
+        let mut prefix = self.localized_label.clone().into_owned();
         if !self.enabled {
             prefix.push_str(" [unavailable]");
         }
@@ -171,7 +173,7 @@ pub fn command_tooltip(app: &UiApp, command_id: &str) -> Option<CommandTooltip> 
         return Some(CommandTooltip {
             command_id: spec.id,
             label: spec.label,
-            localized_label: i18n::command_label(&app.locale, spec.id, spec.label),
+            localized_label: Cow::Borrowed(i18n::command_label(&app.locale, spec.id, spec.label)),
             shortcut,
             summary: spec.summary,
             beginner: spec.beginner,
@@ -188,7 +190,7 @@ pub fn command_tooltip(app: &UiApp, command_id: &str) -> Option<CommandTooltip> 
         CommandTooltip {
             command_id: spec.id,
             label: spec.label,
-            localized_label: i18n::command_label(&app.locale, spec.id, spec.label),
+            localized_label: Cow::Borrowed(i18n::command_label(&app.locale, spec.id, spec.label)),
             shortcut,
             summary: spec.summary,
             beginner: spec.beginner,

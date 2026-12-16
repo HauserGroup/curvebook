@@ -118,7 +118,11 @@ fn curated_menu_labels(app: &UiApp) -> HashMap<&'static str, &'static str> {
     let mut map = HashMap::new();
     for sec in crate::menus::curated_menu_bar(app) {
         for tip in sec.flat_actions() {
-            map.entry(tip.command_id).or_insert(tip.localized_label);
+            let static_label = match tip.localized_label {
+                std::borrow::Cow::Borrowed(s) => s,
+                std::borrow::Cow::Owned(_) => crate::i18n::command_label(&app.locale, tip.command_id, tip.label),
+            };
+            map.entry(tip.command_id).or_insert(static_label);
         }
     }
     // Include OS-adaptive app-menu items (`app.preferences`, `app.about`, `app.quit`) even when
