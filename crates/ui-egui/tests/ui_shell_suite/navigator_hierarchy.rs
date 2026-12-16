@@ -19,7 +19,9 @@ use curvebook_ui_egui::theme::UiThemeMode;
 use egui::{Color32, Pos2, Rect, Shape, Vec2, vec2};
 use serde_json::json;
 
-use crate::common::{ShellFixture, assert_clean_parity, make_shell_driver, select_nav_kind_filter, settle_shell_raw_frames};
+use crate::common::{
+    ShellFixture, assert_clean_parity, dclick_at, make_shell_driver, select_nav_kind_filter, settle_shell_raw_frames, widget_center,
+};
 
 type BoxRes = Result<(), Box<dyn std::error::Error>>;
 
@@ -30,7 +32,6 @@ fn build_publication_figure_app() -> Result<UiApp, Box<dyn std::error::Error>> {
     app.egui_views.launcher_open = false;
     app.nav.navigator_open = true;
     app.nav.inspector_open = false;
-    app.family_open = false;
     app.sync_views();
     Ok(app)
 }
@@ -135,14 +136,13 @@ fn count_connector_segments_in(shapes: &[Shape], region: Rect) -> usize {
 #[test]
 fn navigator_family_sub_pane_distinct_single_primary_selection_and_honest_multi_source_dag() -> BoxRes {
     let mut app = build_publication_figure_app()?;
-    // Preserve `family_open: false` default (`#2.1`).
-    assert!(!app.family_open);
+    // Family is open by default (`R31.9`).
+    assert!(app.family_open);
 
     // Anchor on `data-2` (`Endpoint Efficacy Summary`) then select `layout-1` (`Figure 1`) in Family,
     // exercising `#2.1`, `#2.2`, and `#2.3` simultaneously.
     app.execute_command("sheet.select", json!({ "sheet_id": "data-2", "mode": "navigator" }))?;
     app.execute_command("sheet.select", json!({ "sheet_id": "layout-1", "mode": "family" }))?;
-    app.family_open = true;
     app.sync_views();
 
     for mode in [UiThemeMode::Light, UiThemeMode::Dark, UiThemeMode::HighContrast] {
@@ -202,7 +202,7 @@ fn navigator_family_sub_pane_distinct_single_primary_selection_and_honest_multi_
         );
         let fam_body_rect = Rect::from_min_max(
             Pos2::new(fam_hdr.clipped_rect.left(), fam_hdr.clipped_rect.bottom()),
-            Pos2::new(fam_hdr.clipped_rect.right(), fam_lay.clipped_rect.bottom() + 4.0),
+            Pos2::new(fam_hdr.clipped_rect.right().max(fam_lay.clipped_rect.right()) + tokens.metrics.space_md, fam_lay.clipped_rect.bottom() + 4.0),
         );
         assert_eq!(count_connector_segments_in(&shapes, fam_body_rect), 0, "{mode:?}: Family must not draw misleading linear L-connector tree lines");
         assert_eq!(fam_graph2.value.as_ref().and_then(|v| v.get("source_count")).and_then(serde_json::Value::as_u64), Some(2));
@@ -210,10 +210,18 @@ fn navigator_family_sub_pane_distinct_single_primary_selection_and_honest_multi_
         assert_eq!(fam_data2.value.as_ref().and_then(|v| v.get("relation")).and_then(serde_json::Value::as_str), Some("anchor"));
         assert_eq!(fam_graph2.value.as_ref().and_then(|v| v.get("relation")).and_then(serde_json::Value::as_str), Some("downstream"));
         let fam_texts = collect_texts_in(&shapes, fam_body_rect);
-        assert!(fam_texts.iter().any(|t| t == "Anchor"), "{mode:?}: missing Anchor DAG group label in {fam_texts:?}");
+        assert!(!fam_texts.iter().any(|t| t == "Anchor"), "{mode:?}: standalone `Anchor` subheader must be omitted in {fam_texts:?}");
         assert!(fam_texts.iter().any(|t| t.starts_with("Downstream")), "{mode:?}: missing Downstream DAG group label in {fam_texts:?}");
-        assert!(fam_texts.iter().any(|t| t == "2 sources"), "{mode:?}: missing honest `2 sources` badge in {fam_texts:?}");
-        assert!(!fam_texts.iter().any(|t| t == "3 sources"), "{mode:?}: must not miscount 3 series from 1 table as `3 sources` in {fam_texts:?}");
+        assert!(fam_texts.iter().any(|t| t == "2\u{2192}"), "{mode:?}: missing compact `2→` multi-source badge in {fam_texts:?}");
+        assert!(!fam_texts.iter().any(|t| t == "3\u{2192}"), "{mode:?}: must not miscount 3 series from 1 table as `3→` in {fam_texts:?}");
+        assert!(
+            !fam_texts.iter().any(|t| t == "2 sources" || t == "Current"),
+            "{mode:?}: wide inline `2 sources`/`Current` pill bloat must not appear in {fam_texts:?}"
+        );
+        let lay_title_w = fam_lay.value.as_ref().and_then(|v| v.get("title_max_w_pt")).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+        let data2_title_w = fam_data2.value.as_ref().and_then(|v| v.get("title_max_w_pt")).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+        assert!(lay_title_w >= 160.0, "{mode:?}: multi-source Family row title width too narrow: {lay_title_w:.1} pt");
+        assert!(data2_title_w >= 180.0, "{mode:?}: single-source Family row title width too narrow: {data2_title_w:.1} pt");
 
         // #2.5: Family retains mixed-type icons on every row.
         for wid in ["family.node.data-2", "family.node.graph-2", "family.node.layout-1"] {
@@ -233,8 +241,10 @@ fn navigator_family_sub_pane_distinct_single_primary_selection_and_honest_multi_
         "Anchored Family sheet must appear above Upstream group so it stays visible without scrolling"
     );
     let fam_hdr = meta.find_by_widget_id("family.header.toggle").ok_or("missing family.header.toggle")?;
-    let fam_region =
-        Rect::from_min_max(Pos2::new(fam_hdr.clipped_rect.left(), fam_hdr.clipped_rect.bottom()), Pos2::new(fam_hdr.clipped_rect.right(), 900.0));
+    let fam_region = Rect::from_min_max(
+        Pos2::new(fam_hdr.clipped_rect.left(), fam_hdr.clipped_rect.bottom()),
+        Pos2::new(fam_hdr.clipped_rect.right().max(fam_lay.clipped_rect.right()), 900.0),
+    );
     let texts = collect_texts_in(&shapes, fam_region);
     assert!(texts.iter().any(|t| t == "Upstream (7)"), "expected `Upstream (7)` group header, got {texts:?}");
 
@@ -428,6 +438,7 @@ fn navigator_contrast_wcag_and_accesskit_ui_inspect_parity_across_themes() -> Bo
             ("nav.section.data", egui::accesskit::Role::TreeItem, Some(true)),
             ("nav.section.graphs", egui::accesskit::Role::TreeItem, Some(true)),
             ("family.header.toggle", egui::accesskit::Role::Button, Some(true)),
+            ("family.header.expand", egui::accesskit::Role::Button, None),
             ("nav.kind_filter", egui::accesskit::Role::ComboBox, Some(false)),
             ("nav.view_mode.toggle", egui::accesskit::Role::Button, None),
             ("nav.collapse_rail", egui::accesskit::Role::Button, None),
@@ -441,6 +452,14 @@ fn navigator_contrast_wcag_and_accesskit_ui_inspect_parity_across_themes() -> Bo
                 assert_eq!(node.is_expanded(), Some(exp), "{mode:?}: wrong AccessKit is_expanded on `{wid}`");
             }
         }
+        let fam_lay_entry = driver.frame_meta().find_by_widget_id("family.node.layout-1").ok_or("missing family.node.layout-1")?;
+        let (_, fam_lay_ak) =
+            ak.nodes.iter().find(|(id, _)| *id == fam_lay_entry.accesskit_id).ok_or("missing AccessKit node for family.node.layout-1")?;
+        let fam_lay_name = accesskit_accessible_name(fam_lay_ak).unwrap_or("");
+        assert!(
+            fam_lay_name.contains("current") && fam_lay_name.contains("2 upstream sources"),
+            "{mode:?}: Family anchor AccessKit name must expose current + 2 upstream sources, got `{fam_lay_name}`"
+        );
 
         // Open kind filter popup and verify all chips + parity.
         driver.click_widget_id("nav.kind_filter")?;
@@ -478,7 +497,7 @@ fn navigator_contrast_wcag_and_accesskit_ui_inspect_parity_across_themes() -> Bo
             let _ = render_egui_shell_frame(ui, &modal_app, &mut modal_app.egui_views.clone(), &mut meta, &mut intents);
         });
     out.textures_delta.clear();
-    for wid in ["nav.section.data", "family.header.toggle", "family.node.layout-1"] {
+    for wid in ["nav.section.data", "family.header.toggle", "family.header.expand", "family.node.layout-1"] {
         let entry = meta.find_by_widget_id(wid).ok_or_else(|| format!("missing disabled `{wid}`"))?;
         assert!(!entry.enabled, "`{wid}` must report enabled=false while a modal is open");
         assert!(
@@ -489,10 +508,137 @@ fn navigator_contrast_wcag_and_accesskit_ui_inspect_parity_across_themes() -> Bo
     Ok(())
 }
 
+fn family_pane_rect(
+    driver: &curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver<'_, crate::common::ShellTestState>,
+) -> Result<Rect, Box<dyn std::error::Error>> {
+    let dock = driver.state().leading_rect_pt.ok_or("missing leading_rect_pt")?;
+    let hdr = driver.frame_meta().find_by_widget_id("family.header.toggle").ok_or("missing family.header.toggle")?;
+    Ok(Rect::from_min_max(Pos2::new(dock.left(), (hdr.clipped_rect.top() - 1.0).max(dock.top())), dock.max))
+}
+
+#[test]
+fn family_default_open_auto_split_all_8_rows_and_narrow_height_floor() -> BoxRes {
+    // 1. Default `family_open == true` on both new projects and loaded projects, with explicit collapse/re-expand
+    // and narrow-height collapse (`< 420 pt` window height floor per `R31.9`).
+    let fresh = UiApp::new();
+    assert!(fresh.family_open, "new projects must default to family_open = true (R31.9)");
+
+    let app = build_publication_figure_app()?;
+    assert!(app.family_open, "loaded projects must default to family_open = true (R31.9)");
+    assert_eq!(app.nav.family_nodes.len(), 8, "PublicationFigureLayout should have 8 connected family nodes");
+
+    let mut driver = ShellFixture::driver_at(app, 1440.0, 900.0);
+    assert_clean_parity(&driver, "8-sheet example default auto-split")?;
+
+    // 2. All 8 Family rows fit cleanly inside `family_pane_rect` with ZERO clipping and ZERO scrollbar at 1440x900.
+    let fam_rect = family_pane_rect(&driver)?;
+    let expected_family_ids: Vec<String> =
+        driver.state().app.nav.family_nodes.iter().map(|n| format!("family.node.{}", n.sheet_id.as_str())).collect();
+    assert_eq!(expected_family_ids.len(), 8);
+    for wid in &expected_family_ids {
+        let entry = driver.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("clipped or missing Family row `{wid}`"))?;
+        assert!(entry.clipped_rect.height() >= 23.0, "`{wid}` clipped vertically to {:.1} pt", entry.clipped_rect.height());
+        assert!(fam_rect.expand(1.0).contains_rect(entry.clipped_rect), "`{wid}` ({:?}) escaped family_rect ({:?})", entry.clipped_rect, fam_rect);
+    }
+    let ak = driver.accesskit_tree().ok_or("missing AccessKit tree")?;
+    let fam_has_scrollbar = ak.nodes.iter().any(|(_, node)| {
+        node.role() == egui::accesskit::Role::ScrollBar
+            && node.bounds().is_some_and(|b| {
+                let r = Rect::from_min_max(Pos2::new(b.x0 as f32, b.y0 as f32), Pos2::new(b.x1 as f32, b.y1 as f32));
+                fam_rect.intersects(r)
+            })
+    });
+    assert!(!fam_has_scrollbar, "8-sheet Family pane must fit at 1440x900 without spawning a vertical scrollbar");
+    assert!(driver.frame_meta().find_by_widget_id("nav.section.data").is_some(), "upper Navigator top must remain visible");
+    assert!(driver.frame_meta().find_by_widget_id("nav.sheet.layout-1").is_some(), "upper Navigator bottom sheet must remain visible");
+
+    // Collapse via `family.header.toggle` and re-expand cleanly.
+    driver.click_widget_id("family.header.toggle")?;
+    assert!(!driver.state().app.family_open);
+    assert!(driver.frame_meta().find_by_widget_id("family.node.layout-1").is_none());
+    driver.click_widget_id("family.header.toggle")?;
+    assert!(driver.state().app.family_open);
+    assert!(driver.frame_meta().find_by_widget_id("family.node.layout-1").is_some());
+
+    // Narrow viewport height (< 420 pt floor) collapses Family body cleanly while keeping user preference intact.
+    driver.set_viewport(ViewportMetrics::new(1440.0, 380.0, 1.0));
+    assert!(driver.state().app.family_open, "narrow-height collapse must not overwrite user's family_open preference");
+    assert!(driver.frame_meta().find_by_widget_id("family.node.layout-1").is_none(), "Family body must collapse below 420 pt height floor");
+    driver.set_viewport(ViewportMetrics::new(1440.0, 900.0, 1.0));
+    assert!(driver.frame_meta().find_by_widget_id("family.node.layout-1").is_some(), "Family body must restore above 420 pt height floor");
+    Ok(())
+}
+
+#[test]
+fn family_splitter_pin_reset_focus_expand_and_compact_small_families() -> BoxRes {
+    let mut driver = ShellFixture::driver_at(build_publication_figure_app()?, 1440.0, 900.0);
+    let dock_rect = driver.state().leading_rect_pt.ok_or("missing leading_rect_pt")?;
+    let auto_fam_h = family_pane_rect(&driver)?.height();
+
+    // Dragging `nav.splitter` pins manual ratio; double-clicking resets to content-aware auto-split.
+    let split_pt = widget_center(&driver, "nav.splitter")?;
+    driver.drag(split_pt, Pos2::new(split_pt.x, split_pt.y - 120.0))?;
+    assert!(driver.state().views.leading_dock.family_split_user_pinned, "dragging nav.splitter must pin manual split");
+    let pinned_fam_h = family_pane_rect(&driver)?.height();
+    assert!(pinned_fam_h > auto_fam_h + 60.0, "upward splitter drag should enlarge Family ({pinned_fam_h:.1} vs auto {auto_fam_h:.1})");
+
+    let pinned_split_pt = widget_center(&driver, "nav.splitter")?;
+    dclick_at(&mut driver, pinned_split_pt)?;
+    assert!(!driver.state().views.leading_dock.family_split_user_pinned, "double-clicking nav.splitter must reset to content-aware auto-split");
+    let reset_fam_h = family_pane_rect(&driver)?.height();
+    assert!((reset_fam_h - auto_fam_h).abs() <= 2.0, "double-click reset should return to auto height ({reset_fam_h:.1} vs {auto_fam_h:.1})");
+
+    // Clicking `family.header.expand` toggles ~70% focus-expanded height and restores cleanly.
+    driver.click_widget_id("family.header.expand")?;
+    assert!(driver.state().views.leading_dock.family_focused_expanded);
+    let expanded_fam_h = family_pane_rect(&driver)?.height();
+    assert!(
+        expanded_fam_h >= dock_rect.height() * 0.65 && expanded_fam_h <= dock_rect.height() * 0.76,
+        "focus-expanded Family must reach ~70% of dock height ({expanded_fam_h:.1} / {:.1})",
+        dock_rect.height()
+    );
+    assert_clean_parity(&driver, "family focus-expanded 70%")?;
+    driver.click_widget_id("family.header.expand")?;
+    assert!(!driver.state().views.leading_dock.family_focused_expanded);
+    let restored_fam_h = family_pane_rect(&driver)?.height();
+    assert!((restored_fam_h - auto_fam_h).abs() <= 2.0, "restoring focus-expand must return to auto height ({restored_fam_h:.1} vs {auto_fam_h:.1})");
+
+    // Standalone single-sheet project stays compact (~54–60 pt) and expands cleanly once a linked sheet exists;
+    // a 2-sheet family shrinks compactly rather than claiming 35% dead empty height.
+    let mut small_app = UiApp::new();
+    small_app.execute_command(
+        "sheet.createData",
+        json!({ "sheet_id": "solo-1", "title": "Solo Dose Table", "kind": "xy", "cols": 1, "rows": 4, "auto_graph": false, "auto_info": false }),
+    )?;
+    small_app.sync_views();
+    assert_eq!(small_app.nav.family_nodes.len(), 1);
+    let mut small_driver = ShellFixture::driver_at(small_app, 1440.0, 900.0);
+    assert_clean_parity(&small_driver, "standalone 1-sheet compact family")?;
+    let solo_fam_h = family_pane_rect(&small_driver)?.height();
+    assert!((52.0..=64.0).contains(&solo_fam_h), "standalone 1-sheet Family must stay compact (~54–60 pt), got {solo_fam_h:.1}");
+    assert!(small_driver.frame_meta().find_by_widget_id("family.header.expand").is_none(), "standalone Family hides focus-expand button");
+
+    small_driver
+        .state_mut()
+        .app
+        .execute_command("graph.create", json!({ "sheet_id": "solo-g1", "data_sheet_id": "solo-1", "title": "Dose-Response 4PL Inhibition" }))?;
+    small_driver.state_mut().app.sync_views();
+    small_driver.run_settled();
+    assert_clean_parity(&small_driver, "2-sheet compact family")?;
+    let pair_fam_h = family_pane_rect(&small_driver)?.height();
+    let pair_dock_h = small_driver.state().leading_rect_pt.ok_or("missing 2-sheet dock_rect")?.height();
+    assert!(
+        pair_fam_h > solo_fam_h + 24.0 && pair_fam_h <= 130.0 && pair_fam_h < pair_dock_h * 0.22,
+        "2-sheet Family must grow cleanly for 2 rows while staying compact (got {pair_fam_h:.1} pt on {pair_dock_h:.1} pt dock)"
+    );
+    assert!(small_driver.frame_meta().find_by_widget_id("family.node.solo-1").is_some());
+    assert!(small_driver.frame_meta().find_by_widget_id("family.node.solo-g1").is_some());
+    Ok(())
+}
+
 #[test]
 fn navigator_hierarchy_scene_capture_and_ui_inspect_smoke() -> BoxRes {
     let mut app = build_publication_figure_app()?;
-    app.family_open = true;
     app.sync_views();
     let snap = inspect_ui_tree(&app, Some("navigator"), true);
     assert!(snap.navigator_sheets.as_ref().is_some_and(|s| !s.is_empty()), "navigator ui_inspect sheets must not be empty");
@@ -509,6 +655,25 @@ fn navigator_hierarchy_scene_capture_and_ui_inspect_smoke() -> BoxRes {
             app.sync_views();
             let (png, _, _) = app.render_egui_shell_screenshot_png(spec, ScreenshotRegionTarget::FullWindow)?;
             std::fs::write(out_dir.join(format!("nav-family-layout-{slug}.png")), png)?;
+        }
+
+        // Small 2-sheet linked family across all 3 themes to verify compact content-aware height.
+        let mut small_app = UiApp::new();
+        small_app.nav.welcome.open = false;
+        small_app.egui_views.launcher_open = false;
+        small_app.nav.navigator_open = true;
+        small_app.nav.inspector_open = false;
+        small_app.execute_command(
+            "sheet.createData",
+            json!({ "sheet_id": "dose-1", "title": "Dose-Response 4PL Inhibition", "kind": "xy", "cols": 2, "rows": 5, "auto_graph": true, "graph_sheet_id": "dose-g1", "auto_info": false }),
+        )?;
+        small_app.execute_command("sheet.rename", json!({ "sheet_id": "dose-g1", "title": "Dose-Response 4PL Curve" }))?;
+        small_app.execute_command("sheet.select", json!({ "sheet_id": "dose-g1", "mode": "navigator" }))?;
+        for (mode, slug) in [(UiThemeMode::Light, "light"), (UiThemeMode::Dark, "dark"), (UiThemeMode::HighContrast, "high-contrast")] {
+            small_app.set_theme_mode(mode);
+            small_app.sync_views();
+            let (png, _, _) = small_app.render_egui_shell_screenshot_png(spec, ScreenshotRegionTarget::FullWindow)?;
+            std::fs::write(out_dir.join(format!("nav-family-small-2sheet-{slug}.png")), png)?;
         }
 
         // Anchor on data-2 (`Endpoint Efficacy Summary`) then select `layout-1` inside Family (`mode: "family"`),

@@ -37,10 +37,11 @@ pub use state::{NavigatorContextMenuState, NavigatorDeleteConfirmState, Navigato
 
 use context_menu::render_navigator_context_menu;
 use drag_drop::finalize_drag_state;
-use family_pane::{render_family_collapsed_strip, render_family_pane, update_family_hover_preview_timer};
+use family_pane::{estimate_family_needed_height, render_family_collapsed_strip, render_family_pane, update_family_hover_preview_timer};
 use state::{
-    FamilyHoverPreviewInput, NavFrameSignals, NavigatorTreeCtx, RailIconButtonSpec, RailIconKind, begin_inline_rename, clear_inline_rename,
-    collect_visible_nav_nodes, handle_navigator_keyboard, is_sheet_frozen, sync_navigator_selection,
+    FamilyHoverPreviewInput, NavFrameSignals, NavigatorTreeCtx, RailIconButtonSpec, RailIconKind, VisibleNavNode, begin_inline_rename,
+    clear_inline_rename, collect_visible_nav_nodes, estimate_navigator_needed_height, handle_navigator_keyboard, is_sheet_frozen,
+    solve_family_pane_height, sync_navigator_selection,
 };
 use tree_rows::{render_clipped_label, render_folder_navigator_tree, render_nested_navigator_tree};
 
@@ -51,6 +52,8 @@ pub struct LeadingDockEguiState {
     pub last_synced_query: String,
     pub kind_chip: NavigatorKindChip,
     pub nav_split_fraction: f32,
+    pub family_split_user_pinned: bool,
+    pub family_focused_expanded: bool,
     pub selected_sheet_ids: BTreeSet<SheetId>,
     pub selection_anchor_sheet_id: Option<SheetId>,
     pub last_synced_active_sheet_id: Option<SheetId>,
@@ -81,6 +84,8 @@ impl Default for LeadingDockEguiState {
             last_synced_query: String::new(),
             kind_chip: NavigatorKindChip::All,
             nav_split_fraction: 0.65,
+            family_split_user_pinned: false,
+            family_focused_expanded: false,
             selected_sheet_ids: BTreeSet::new(),
             selection_anchor_sheet_id: None,
             last_synced_active_sheet_id: None,
@@ -180,12 +185,22 @@ pub fn render_leading_dock(
         let full_rect = ui.available_rect_before_wrap();
         let inner_h = full_rect.height().max(120.0);
         state.nav_split_fraction = state.nav_split_fraction.clamp_or_lo(0.30, 0.85);
+        if state.last_synced_query != app.nav.search_query {
+            state.search_draft = app.nav.search_query.clone();
+            state.last_synced_query = app.nav.search_query.clone();
+        }
+        let visible_nodes = collect_visible_nav_nodes(Some(ui.ctx()), app, state);
 
         let show_family_body = ctx_in.layout.family_visible && app.family_open && inner_h >= 220.0;
         let family_bar_h = tokens.metrics.min_hit_target_pt + tokens.metrics.space_xs + tokens.metrics.stroke_thin_pt;
-        let splitter_h = if show_family_body { 6.0 } else { 0.0 };
-        let family_h =
-            if show_family_body { (inner_h * (1.0 - state.nav_split_fraction)).clamp_or_lo(84.0, (inner_h - 116.0).max(84.0)) } else { family_bar_h };
+        let splitter_h = if show_family_body { tokens.metrics.splitter_visual_w } else { 0.0 };
+        let family_h = if show_family_body {
+            let nav_needed_h = estimate_navigator_needed_height(app, state, &visible_nodes, tokens);
+            let family_needed_h = estimate_family_needed_height(app, tokens);
+            solve_family_pane_height(inner_h, splitter_h, nav_needed_h, family_needed_h, app.nav.family_nodes.len(), state)
+        } else {
+            family_bar_h
+        };
         let nav_h = (inner_h - family_h - splitter_h).max(60.0);
 
         let nav_rect = Rect::from_min_size(full_rect.min, Vec2::new(full_rect.width(), nav_h));
@@ -194,16 +209,19 @@ pub fn render_leading_dock(
 
         let mut nav_ui = ui.new_child(egui::UiBuilder::new().max_rect(nav_rect).layout(Layout::top_down(Align::Min)));
         nav_ui.set_clip_rect(nav_rect);
-        render_navigator_pane(&mut nav_ui, app, state, ctx_in, &mut signals, meta, intents);
+        render_navigator_pane(&mut nav_ui, app, state, (ctx_in, &visible_nodes), &mut signals, meta, intents);
 
         if show_family_body {
             let split_rect = Rect::from_min_size(Pos2::new(full_rect.left(), nav_rect.bottom()), Vec2::new(full_rect.width(), splitter_h));
             report.splitter_rect_pt = Some(split_rect);
-            let split_hit = split_rect.expand2(Vec2::new(0.0, 2.0));
-            let split_sense = if ctx_in.enabled { Sense::drag() } else { Sense::hover() };
+            let split_hit = split_rect.expand2(Vec2::new(0.0, tokens.metrics.space_xxs));
+            let split_sense = if ctx_in.enabled { Sense::click_and_drag() } else { Sense::hover() };
             let split_resp = ui.interact(split_hit, ui.scope_id().with("nav_family_splitter"), split_sense);
             let split_enabled = ctx_in.enabled;
             split_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Splitter, split_enabled, "Navigator / Family Split"));
+            if ctx_in.enabled && (split_resp.hovered() || split_resp.dragged()) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            }
             crate::egui_shell::ui_kit::paint_splitter_gutter(
                 ui.painter(),
                 tokens,
@@ -213,13 +231,20 @@ pub fn render_leading_dock(
                 split_resp.hovered(),
                 split_resp.dragged(),
             );
-            if split_resp.dragged()
-                && ctx_in.enabled
-                && let Some(pos) = ui.ctx().input(|i| i.pointer.interact_pos())
-            {
-                let frac = ((pos.y - full_rect.top()) / inner_h.max(1.0)).clamp_or_lo(0.30, 0.85);
-                state.nav_split_fraction = frac;
+            if ctx_in.enabled {
+                if split_resp.double_clicked() {
+                    state.family_split_user_pinned = false;
+                    state.family_focused_expanded = false;
+                } else if split_resp.dragged()
+                    && let Some(pos) = ui.ctx().input(|i| i.pointer.interact_pos())
+                {
+                    let frac = ((pos.y - full_rect.top()) / inner_h.max(1.0)).clamp_or_lo(0.30, 0.85);
+                    state.nav_split_fraction = frac;
+                    state.family_split_user_pinned = true;
+                    state.family_focused_expanded = false;
+                }
             }
+            let effective_frac = (nav_h / inner_h.max(1.0)).clamp_or_lo(0.0, 1.0);
             meta.record_response(
                 ui,
                 &split_resp,
@@ -228,7 +253,11 @@ pub fn render_leading_dock(
                     role: "separator",
                     label: "Navigator / Family Split",
                     command_id: None,
-                    value: Some(json!({ "fraction": state.nav_split_fraction })),
+                    value: Some(json!({
+                        "fraction": effective_frac,
+                        "user_pinned": state.family_split_user_pinned,
+                        "focused_expanded": state.family_focused_expanded,
+                    })),
                     enabled: ctx_in.enabled,
                     disabled_reason: None,
                     z_layer: ZLayer::Workspace,
@@ -241,13 +270,13 @@ pub fn render_leading_dock(
             report.family_rect_pt = Some(fam_rect);
             let mut fam_ui = ui.new_child(egui::UiBuilder::new().max_rect(fam_rect).layout(Layout::top_down(Align::Min)));
             fam_ui.set_clip_rect(fam_rect);
-            render_family_pane(&mut fam_ui, app, &ctx_in, &mut signals, meta, intents);
+            render_family_pane(&mut fam_ui, app, state, &ctx_in, &mut signals, meta, intents);
         } else {
             let fam_bar_rect = Rect::from_min_size(Pos2::new(full_rect.left(), nav_rect.bottom()), Vec2::new(full_rect.width(), family_bar_h));
             report.family_rect_pt = Some(fam_bar_rect);
             let mut fam_bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(fam_bar_rect).layout(Layout::top_down(Align::Min)));
             fam_bar_ui.set_clip_rect(fam_bar_rect);
-            render_family_collapsed_strip(&mut fam_bar_ui, app, tokens, ctx_in.enabled, meta, intents);
+            render_family_collapsed_strip(&mut fam_bar_ui, app, state, &ctx_in, meta, intents);
         }
 
         // Advance parent UI cursor cleanly over allocated dock body.
@@ -536,7 +565,7 @@ fn render_navigator_pane(
     ui: &mut egui::Ui,
     app: &UiApp,
     state: &mut LeadingDockEguiState,
-    ctx_in: LeadingDockContext<'_>,
+    (ctx_in, visible_nodes): (LeadingDockContext<'_>, &[VisibleNavNode]),
     signals: &mut NavFrameSignals,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
@@ -545,6 +574,7 @@ fn render_navigator_pane(
     let enabled = ctx_in.enabled;
     let locale = &app.locale;
     let avail_w = ui.available_width().max(120.0);
+    ui.spacing_mut().item_spacing.y = 0.0;
 
     // Shared 32 pt Panel Header (aligned flush with Center Split panes and Trailing Studio).
     let header_h = tokens.metrics.panel_header_h;
@@ -648,10 +678,6 @@ fn render_navigator_pane(
 
     // Combined single-row Search + Kind Filter bar (`#2.7`): keeps top chrome to two rows
     // (32 pt panel header + 24 pt search/filter row) before the first section.
-    if state.last_synced_query != app.nav.search_query {
-        state.search_draft = app.nav.search_query.clone();
-        state.last_synced_query = app.nav.search_query.clone();
-    }
     let filter_btn_w = tokens.metrics.min_hit_target_pt + tokens.metrics.space_md + tokens.metrics.space_xxs;
     ui.horizontal(|ui| {
         ui.add_space(pad_x);
@@ -731,9 +757,8 @@ fn render_navigator_pane(
         ui.cursor().top(),
         Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
     );
-    ui.add_space(tokens.metrics.space_xs);
+    ui.add_space(tokens.metrics.space_xxs);
 
-    let visible_nodes = collect_visible_nav_nodes(Some(ui.ctx()), app, state);
     let visible_ids: Vec<SheetId> = visible_nodes
         .iter()
         .filter_map(|n| match &n.node {
@@ -746,11 +771,12 @@ fn render_navigator_pane(
     {
         clear_inline_rename(state);
     }
-    handle_navigator_keyboard(ui, app, state, &ctx_in, &visible_nodes, intents);
+    handle_navigator_keyboard(ui, app, state, &ctx_in, visible_nodes, intents);
 
     let saved_scroll = crate::egui_shell::ui_kit::apply_muted_scroll_visuals(ui, tokens);
     let nav_scroll = egui::ScrollArea::vertical().id_salt("leading_nav_scroll").animated(false).auto_shrink([false, false]).show(ui, |ui| {
         saved_scroll.restore(ui);
+        ui.spacing_mut().item_spacing.y = 0.0;
         let row_w = (ui.available_width() - pad_x * 2.0 - 4.0).max(96.0);
         let q = state.search_draft.trim().to_lowercase();
         let nested_mode = matches!(app.nav.nesting_mode, NavigatorNestingMode::NestedResultsUnderData);
