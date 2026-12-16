@@ -48,7 +48,6 @@ Registered commands: 137
 ### `project.inspect` — Inspect Project
 
 - **Effects:** `IDEMPOTENT`
-- **Menu:** `View/Inspect Project`
 - **Summary:** Inspect sheet structure, metadata, and upstream dependency edges.
 - **Beginner note:** Returns a structured read-only summary of all sheets, constants, checkpoints, and optional single-sheet dependencies.
 - **Parameters:** `sheet_id` (string|null)

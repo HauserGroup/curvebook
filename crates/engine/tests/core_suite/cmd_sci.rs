@@ -364,7 +364,8 @@ fn test_registry_completeness_and_undo_redo_of_sci_commands() {
     let reg = cmd::registry();
     let mut seen = BTreeSet::new();
     for spec in reg.specs() {
-        assert!(!spec.id.is_empty() && !spec.label.is_empty() && !spec.menu_path.is_empty());
+        assert!(!spec.id.is_empty() && !spec.label.is_empty());
+        assert!(spec.id == "project.inspect" || !spec.menu_path.is_empty(), "{}", spec.id);
         assert!(seen.insert(spec.id), "duplicate command id `{}`", spec.id);
     }
 

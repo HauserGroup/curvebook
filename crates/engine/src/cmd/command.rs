@@ -455,7 +455,7 @@ define_engine_commands!(
             exec: project::exec_project_inspect,
             path_access: none,
             label: "Inspect Project",
-            menu_path: "View/Inspect Project",
+            menu_path: "",
             summary: "Inspect sheet structure, metadata, and upstream dependency edges.",
             beginner: "Returns a structured read-only summary of all sheets, constants, checkpoints, and optional single-sheet dependencies.",
             effects: Effects::IDEMPOTENT,

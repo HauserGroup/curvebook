@@ -16,7 +16,7 @@ This builds `./target/release/curvebook-cli` (`.\target\release\curvebook-cli.ex
 - `completions.rs`: `completions/complete` handler for `ref/prompt` arguments and `ref/resource` URI templates (`sheet://`, `result://`, `graph://`), capped at 100 values.
 - `resources.rs`: `sheet://`, `result://`, and `graph://` descriptors/templates with text + base64 PNG/SVG rendering.
 - `prompts.rs`: Guided scientific workflow prompts with strict argument validation.
-- `tools/` (`mod.rs`, `catalog.rs`, `dispatch.rs`, `gui_tools.rs`), `toolsets.rs`, `formats.rs`, `ui_catalog.rs`, `errors.rs`: Core tools (`outputSchema`, progressive `CommandGroup` and `gui` toolsets), `McpLogLevel` / `_meta.progressToken` state, and streaming notifications.
+- `tools/` (`mod.rs`, `catalog.rs`, `dispatch.rs`, `args.rs`, `batch.rs`, `inspect.rs`, `live_control.rs`), `gui_tools.rs`, `toolsets.rs`, `formats/`, `ui_catalog.rs`, `errors.rs`: Core tools (`outputSchema`, progressive `CommandGroup` and `gui` toolsets; calling an unknown tool or a tool in a disabled toolset returns JSON-RPC `-32602` / `ERR_INVALID_PARAMS` with an `enable_toolset` hint), `McpLogLevel` / `_meta.progressToken` state, and streaming notifications.
 
 ## `GuiSessionHost` & Live Desktop Attach
 

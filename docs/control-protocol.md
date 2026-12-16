@@ -24,13 +24,13 @@ Supported built-in methods today are `"auth"`, `"ping"`, `"command.list"` (all r
 - `sheet_id` / `sheetId`: optional `SheetId` (defaults to the active or first graph/layout sheet).
 - `all`: optional `bool` (default `false`); when `true`, renders all graph and layout sheets into a multi-page PDF.
 - `color_space`: optional `"srgb"` | `"rgb"` | `"cmyk"` | `"grayscale"` | `"gray"` (default `"srgb"`).
-- `path`: optional host filesystem destination path; when non-empty, writes the rendered PDF bytes to `path` (subject to the session's `ExternalPathPolicy`) in addition to returning `data_base64`, `sheet_id`, `sheet_ids`, `page_count`, and `bytes_len`.
+- `path`: optional host filesystem destination path; when non-empty, writes the rendered PDF bytes to `path` (subject to the session's `ExternalPathPolicy`) and returns `sheet_id`, `sheet_ids`, `page_count`, `bytes_len`, `path`, `written_path`, and `warnings` (omitting `data_base64`). When `path` is omitted, returns `encoding: "base64"` and `data_base64`.
 
 `doc.export` accepts:
 - `format`: required — see the canonical format list in [control-and-batch.md](reference/automation/control-and-batch.md#loopback-desktop-control-protocol---control) (`"svg"`, `"pdf"`, `"emf"`, `"png"`, `"tiff"`, `"jpg"`, `"pptx"`, `"docx"`, `"csv"`, `"tsv"`, `"json"`).
 - `sheet_id` / `sheetId`: optional `SheetId` (defaults to the active or first compatible sheet).
 - `path` / `output_path`: optional host filesystem destination path; when non-empty, writes the exported bytes atomically to disk (subject to the session's `ExternalPathPolicy`).
-- Format-specific options: `pdf_color_space` / `color_space`, `pdf_version`, `ttf_font` (optional TrueType font path/embedding for PDF), `all_graphs` / `all`, `svg_precision`, `width_px`, `height_px`, `dpi`, `tiff_compression`, `transparent_bg` (optional `bool`, default `false`; supported for `svg`, `png`, and `tiff` — passing `transparent_bg: true` for other formats such as `pdf` or `emf` returns `bad_input`), `pretty`, `tidy`, `tab_id` / `tabId`, and `csv_delimiter`.
+- Format-specific options: `require_section` (optional section guard: `"results"`, `"analyses"`, `"graphs"`, `"layouts"`, `"visual"`, `"data"`, or `"info"`), `pdf_color_space` / `color_space`, `pdf_version`, `pdf_outline_text`, `ttf_font` (optional TrueType font path/embedding for PDF), `all_graphs` / `all`, `svg_precision`, `svg_outline_text`, `width_px`, `height_px`, `dpi`, `tiff_compression`, `transparent_bg` (optional `bool`, default `false`; supported for `svg`, `png`, and `tiff` — passing `transparent_bg: true` for other formats such as `pdf` or `emf` returns `bad_input`), `grayscale` (optional `bool`, default `false`; supported for `png`, `tiff`, and `jpg` — passing `grayscale: true` for other formats returns `bad_input`), `jpeg_quality` (`1..=100`), `pretty`, `tidy`, `tab_id` / `tabId`, and `csv_delimiter`.
 
 Each response (`ControlResponse`) is a single UTF-8 JSON object terminated by `\n`:
 
