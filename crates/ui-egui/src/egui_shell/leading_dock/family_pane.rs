@@ -21,16 +21,9 @@ use super::state::{FamilyHoverPreviewInput, NavFrameSignals};
 use super::tree_rows::{NavIconTone, allocate_visible_slot, paint_nav_sheet_icon};
 use super::{LeadingDockContext, LeadingDockEguiState, LeadingDockFrameReport};
 
-/// Estimate the natural content height of the expanded `Family` sub-pane so the Leading Dock
-/// auto-split fits all linked sheets cleanly when vertical space allows and stays compact (`~54–60 pt`)
-/// on standalone single-sheet projects (`R10.65`, `R31.9`).
-#[must_use]
-pub(super) fn estimate_family_needed_height(app: &UiApp, tokens: &Tokens) -> f32 {
+/// Estimate the natural scroll-area content height of `app.nav.family_nodes`.
+fn estimate_family_scroll_content_height(app: &UiApp, tokens: &Tokens) -> f32 {
     let m = tokens.metrics;
-    let chrome_h = m.stroke_thin_pt + m.min_hit_target_pt + m.space_xxs;
-    if app.nav.family_nodes.is_empty() {
-        return chrome_h + m.line_height_ui_small_pt + m.space_lg;
-    }
     let row_gap = m.space_xxs;
     let single_row_h = m.min_hit_target_pt;
     let two_line_row_h = m.min_hit_target_pt + m.space_lg;
@@ -72,7 +65,20 @@ pub(super) fn estimate_family_needed_height(app: &UiApp, tokens: &Tokens) -> f32
     // Clean `6 pt` bottom breathing padding (`space_xs` space + `space_xxs` trailing cushion)
     // so the last Family row never sits flush/clipped against the status footer divider.
     let bottom_pad = m.space_xs + m.space_xxs;
-    (chrome_h + rows_h + extra_h + gaps_h + bottom_pad).ceil()
+    (rows_h + extra_h + gaps_h + bottom_pad).ceil()
+}
+
+/// Estimate the natural content height of the expanded `Family` sub-pane so the Leading Dock
+/// auto-split fits all linked sheets cleanly when vertical space allows and stays compact (`~54–60 pt`)
+/// on standalone single-sheet projects (`R10.65`, `R31.9`).
+#[must_use]
+pub(super) fn estimate_family_needed_height(app: &UiApp, tokens: &Tokens) -> f32 {
+    let m = tokens.metrics;
+    let chrome_h = m.stroke_thin_pt + m.min_hit_target_pt + m.space_xxs;
+    if app.nav.family_nodes.is_empty() {
+        return chrome_h + m.line_height_ui_small_pt + m.space_lg;
+    }
+    (chrome_h + estimate_family_scroll_content_height(app, tokens)).ceil()
 }
 
 fn render_family_header(
@@ -370,14 +376,16 @@ pub(super) fn render_family_pane(
     let active_chain = compute_active_chain(app.document());
     let doc = app.document();
 
-    let row_pad_x = tokens.metrics.space_sm;
+    let needs_vscroll = estimate_family_scroll_content_height(app, tokens) > ui.available_height() + 1.0;
+    let row_pad_left = tokens.metrics.space_sm;
+    let row_pad_right = if needs_vscroll { pad_x + tokens.metrics.space_xs } else { tokens.metrics.space_sm };
     let saved_scroll = crate::egui_shell::ui_kit::apply_muted_scroll_visuals(ui, tokens);
     let fam_scroll = egui::ScrollArea::vertical().id_salt("leading_family_scroll").animated(false).auto_shrink([false, false]).show(ui, |ui| {
         saved_scroll.restore(ui);
         ui.spacing_mut().item_spacing.y = 0.0;
-        let row_w = (ui.available_width() - row_pad_x * 2.0).max(96.0);
+        let row_w = (ui.available_width() - row_pad_left - row_pad_right).max(96.0);
         ui.horizontal(|ui| {
-            ui.add_space(row_pad_x);
+            ui.add_space(row_pad_left);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = tokens.metrics.space_xxs;
                 let mut row_idx = 0usize;
@@ -509,12 +517,12 @@ fn render_family_node_row(
     // semibold `text_strong` title + icon weight, without mimicking primary selection.
     if node.is_active {
         let dot_col = if enabled { tokens.accent } else { tokens.text_disabled };
-        ui.painter().circle_filled(Pos2::new(rect.left() + tokens.metrics.space_xs, line1_y), 2.0, dot_col);
+        ui.painter().circle_filled(Pos2::new(rect.left() + 2.5, line1_y), 2.0, dot_col);
     }
 
     // Flat aligned sheet-type icon (`#2.3`, `#2.5`): no misleading L-connectors
     // and real `enabled` forwarded to `paint_nav_sheet_icon`.
-    let icon_x = rect.left() + tokens.metrics.space_sm + tokens.metrics.space_xxs;
+    let icon_x = rect.left() + tokens.metrics.space_sm;
     let icon_rect = Rect::from_min_size(Pos2::new(icon_x, line1_y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
     let icon_tone = if node.is_active { NavIconTone::CurrentFocus } else { NavIconTone::Neutral };
     paint_nav_sheet_icon(ui.painter(), icon_rect, doc, node.section, &node.sheet_id, tokens, enabled, icon_tone);
@@ -527,9 +535,9 @@ fn render_family_node_row(
     let dep_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
     let badge_fg = if enabled { tokens.text_muted } else { tokens.text_disabled };
     let badge_galley = trailing_badge.as_deref().map(|lbl| ui.painter().layout_no_wrap(lbl.to_owned(), dep_font, badge_fg));
-    let badge_reserve = badge_galley.as_ref().map_or(tokens.metrics.space_xs, |g| g.size().x + tokens.metrics.space_xs + tokens.metrics.space_xxs);
+    let badge_reserve = badge_galley.as_ref().map_or(tokens.metrics.space_xs, |g| g.size().x + tokens.metrics.space_xs);
 
-    let text_x = icon_rect.right() + tokens.metrics.space_xs;
+    let text_x = icon_rect.right() + tokens.metrics.space_xxs + 1.0;
     let max_text_w = (rect.right() - text_x - badge_reserve).max(tokens.metrics.space_xl);
     let fg = if !enabled {
         tokens.text_disabled
@@ -559,7 +567,7 @@ fn render_family_node_row(
         } else {
             crate::egui_shell::ui_kit::centered_singleline_text_y(ui.painter(), rect, &badge_galley)
         };
-        ui.painter().galley(Pos2::new(rect.right() - tokens.metrics.space_xxs - badge_galley.size().x, badge_y), badge_galley, badge_fg);
+        ui.painter().galley(Pos2::new(rect.right() - badge_galley.size().x - 1.0, badge_y), badge_galley, badge_fg);
     }
 
     if show_sub && let Some(sub) = node.subtitle.as_deref() {
