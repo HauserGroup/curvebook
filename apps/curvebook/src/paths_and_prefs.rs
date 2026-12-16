@@ -12,12 +12,11 @@ use curvebook_format::versioned::{
 };
 use curvebook_text::{TrueTypeFontInfo, parse_truetype_font_info};
 use curvebook_ui_egui::{
-    DEFAULT_UI_SCALE, UiApp, UiThemeMode, WorkspaceLayoutPreferences, extract_compact_toolbar_from_preferences_extra,
-    extract_descriptive_default_from_preferences_extra, extract_export_figure_default_from_preferences_extra,
-    extract_recent_items_from_preferences_extra, extract_ui_scale_from_preferences_extra, extract_workspace_layout_from_preferences_extra,
-    normalize_beta_gui_locale, normalize_locale, write_compact_toolbar_to_preferences_extra, write_descriptive_default_to_preferences_extra,
-    write_export_figure_default_to_preferences_extra, write_recent_items_to_preferences_extra, write_ui_scale_to_preferences_extra,
-    write_workspace_layout_to_preferences_extra,
+    BOOL_PREF_SPECS, DEFAULT_UI_SCALE, UiApp, UiThemeMode, WorkspaceLayoutPreferences, extract_descriptive_default_from_preferences_extra,
+    extract_export_figure_default_from_preferences_extra, extract_recent_items_from_preferences_extra, extract_ui_scale_from_preferences_extra,
+    extract_workspace_layout_from_preferences_extra, load_bool_pref_specs, normalize_beta_gui_locale, normalize_locale,
+    write_changed_bool_pref_specs, write_descriptive_default_to_preferences_extra, write_export_figure_default_to_preferences_extra,
+    write_recent_items_to_preferences_extra, write_ui_scale_to_preferences_extra, write_workspace_layout_to_preferences_extra,
 };
 
 use crate::cli::LaunchConfig;
@@ -114,7 +113,7 @@ pub(crate) fn should_persist_preferences(app: &UiApp, paths: &AppPaths) -> Resul
         || app.saved_export_figure_default().is_some()
         || app.workspace_layout_preferences() != WorkspaceLayoutPreferences::default()
         || !app.recent_items().is_empty()
-        || app.compact_toolbar
+        || BOOL_PREF_SPECS.iter().any(|spec| (spec.get)(app) != spec.default)
     {
         return Ok(true);
     }
@@ -271,7 +270,7 @@ struct PreferenceBaseline {
     export_figure_default_json: Option<serde_json::Value>,
     workspace_layout: WorkspaceLayoutPreferences,
     recent_items: curvebook_ui_egui::RecentItemsPreferences,
-    compact_toolbar: bool,
+    bool_prefs: BTreeMap<&'static str, bool>,
 }
 
 impl PreferenceBaseline {
@@ -291,7 +290,7 @@ impl PreferenceBaseline {
             export_figure_default_json: app.saved_export_figure_default().and_then(|v| serde_json::to_value(v).ok()),
             workspace_layout: app.workspace_layout_preferences(),
             recent_items: app.recent_items().clone(),
-            compact_toolbar: app.compact_toolbar,
+            bool_prefs: BOOL_PREF_SPECS.iter().map(|spec| (spec.key, (spec.get)(app))).collect(),
         }
     }
 
@@ -305,7 +304,7 @@ impl PreferenceBaseline {
             export_figure_default_json: None,
             workspace_layout: WorkspaceLayoutPreferences::default(),
             recent_items: curvebook_ui_egui::RecentItemsPreferences::default(),
-            compact_toolbar: false,
+            bool_prefs: BOOL_PREF_SPECS.iter().map(|spec| (spec.key, spec.default)).collect(),
         }
     }
 }
@@ -439,11 +438,8 @@ fn load_shortcut_preferences_inner(app: &mut UiApp, paths: &AppPaths) -> Result<
                 eprintln!("curvebook preferences warning: ignoring invalid recent_items in `{}`: {err}", paths.preferences_file.display());
             }
         }
-        match extract_compact_toolbar_from_preferences_extra(&prefs.extra) {
-            Ok(compact) => app.compact_toolbar = compact,
-            Err(err) => {
-                eprintln!("curvebook preferences warning: ignoring invalid compact_toolbar in `{}`: {err}", paths.preferences_file.display());
-            }
+        for (key, err) in load_bool_pref_specs(app, &prefs.extra) {
+            eprintln!("curvebook preferences warning: ignoring invalid {key} in `{}`: {err}", paths.preferences_file.display());
         }
         if prefs.shortcuts.is_empty() {
             return Ok(0);
@@ -509,9 +505,7 @@ fn save_shortcut_preferences_with_key(key: PreferenceBaselineKey, app: &UiApp, p
         folders: merge_recent_list(&disk_recent.folders, &baseline.recent_items.folders, &app.recent_items().folders),
     };
     write_recent_items_to_preferences_extra(&mut prefs.extra, &merged_recent);
-    if app.compact_toolbar != baseline.compact_toolbar {
-        write_compact_toolbar_to_preferences_extra(&mut prefs.extra, app.compact_toolbar);
-    }
+    write_changed_bool_pref_specs(app, &baseline.bool_prefs, &mut prefs.extra);
     save_preferences_file(&paths.preferences_file, &prefs)
         .map_err(|err| format!("failed to write preferences `{}`: {err}", paths.preferences_file.display()))?;
     record_preference_baseline(key, app, paths);
