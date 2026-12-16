@@ -477,13 +477,18 @@ fn dispatch_method(req_id: Option<Value>, method: &str, params: Value, state: &m
         Ok(ver) => ver,
         Err(err_resp) => return Some(err_resp(id)),
     };
+    let use_v2_result_envelope = match request_protocol_version {
+        Some(ver) => ver == MCP_PROTOCOL_VERSION,
+        None => state.is_v2_discovered() && !state.is_initialized(),
+    };
     if method == "ping" {
-        return Some(JsonRpcResponse::ok(id, json!({})));
+        return Some(stamp_v2_result_type(JsonRpcResponse::ok(id, json!({})), use_v2_result_envelope));
     }
     if state.is_shutting_down() {
         return Some(JsonRpcResponse::err(id, ERR_INVALID_REQUEST, "server is shutting down", None));
     }
     if method == "server/discover" {
+        state.mark_v2_discovered();
         return Some(handle_server_discover(id, &params));
     }
     if method == "initialize" {
@@ -518,7 +523,14 @@ fn dispatch_method(req_id: Option<Value>, method: &str, params: Value, state: &m
         _ => JsonRpcResponse::err(id, ERR_METHOD_NOT_FOUND, format!("method not found: {method}"), None),
     };
     let _ = state.set_active_cancel_token(prev_token);
-    Some(response)
+    Some(stamp_v2_result_type(response, use_v2_result_envelope))
+}
+
+fn stamp_v2_result_type(mut response: JsonRpcResponse, enabled: bool) -> JsonRpcResponse {
+    if enabled && let Some(Value::Object(map)) = response.result.as_mut() {
+        map.entry(String::from("resultType")).or_insert_with(|| Value::String(String::from("complete")));
+    }
+    response
 }
 
 pub(super) fn extract_cancelled_request_id(params: &Value) -> Option<&Value> {

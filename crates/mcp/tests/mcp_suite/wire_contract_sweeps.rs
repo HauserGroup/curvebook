@@ -6,7 +6,9 @@
 use std::collections::BTreeSet;
 
 use curvebook_engine::cmd::CommandGroup;
-use curvebook_mcp::{McpServerState, ToolCallError, call_tool, list_tools_for_state};
+use curvebook_mcp::{
+    MCP_PROTOCOL_VERSION, META_PROTOCOL_VERSION, McpServerState, ToolCallError, call_tool, dispatch_json_value, list_tools_for_state,
+};
 use serde_json::{Map, Value, json};
 
 use super::common::{RecordingGuiHost, TestResult, call_ok_json};
@@ -315,5 +317,134 @@ fn mcp_all_tools_reject_invalid_enums() -> TestResult {
 
     assert!(total_enum_checks >= 25, "expected >=25 enum probes across MCP tools, got {total_enum_checks}");
     assert!(tools_with_enums.len() >= 15, "expected >=15 MCP tools with enum probes, got {}", tools_with_enums.len());
+    Ok(())
+}
+
+#[test]
+fn mcp_v2_stateless_requests_include_result_type_complete_across_all_methods() -> TestResult {
+    let mut state = make_full_surface_state()?;
+    let v2_meta = json!({ META_PROTOCOL_VERSION: MCP_PROTOCOL_VERSION });
+
+    let cases: Vec<(&str, Value)> = vec![
+        ("ping", json!({ "_meta": v2_meta })),
+        ("tools/list", json!({ "_meta": v2_meta })),
+        ("tools/call", json!({ "name": "doc_inspect", "arguments": {}, "_meta": v2_meta })),
+        ("resources/list", json!({ "_meta": v2_meta })),
+        ("resources/templates/list", json!({ "_meta": v2_meta })),
+        ("resources/read", json!({ "uri": "sheet://xy-1", "_meta": v2_meta })),
+        ("prompts/list", json!({ "_meta": v2_meta })),
+        ("prompts/get", json!({ "name": "dose_response_curve_fit", "_meta": v2_meta })),
+        (
+            "completions/complete",
+            json!({
+                "ref": { "type": "ref/prompt", "name": "dose_response_curve_fit" },
+                "argument": { "name": "model", "value": "4" },
+                "_meta": v2_meta
+            }),
+        ),
+        ("logging/setLevel", json!({ "level": "info", "_meta": v2_meta })),
+    ];
+
+    for (idx, (method, params)) in cases.into_iter().enumerate() {
+        let resp = dispatch_json_value(json!({ "jsonrpc": "2.0", "id": idx + 1, "method": method, "params": params }), &mut state)
+            .ok_or_else(|| format!("missing response for {method}"))?;
+        assert!(resp.get("error").is_none(), "{method} failed unexpectedly: {resp}");
+        assert_eq!(resp["result"]["resultType"], json!("complete"), "{method} under MCP 2026-07-28 must include resultType='complete': {resp}");
+    }
+
+    // Async task creation must preserve resultType='task' rather than overwriting with 'complete'.
+    let mut headless = McpServerState::new();
+    let create = dispatch_json_value(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": {
+                "name": "command_batch",
+                "arguments": {
+                    "atomic": true,
+                    "commands": [{ "command_id": "sheet.createData", "params": { "sheet_id": "v2_task_sheet", "kind": "Column", "rows": 2, "cols": 2 } }]
+                },
+                "_meta": {
+                    META_PROTOCOL_VERSION: MCP_PROTOCOL_VERSION,
+                    "io.modelcontextprotocol/clientCapabilities": {
+                        "extensions": { "io.modelcontextprotocol/tasks": {} }
+                    }
+                }
+            }
+        }),
+        &mut headless,
+    )
+    .ok_or("missing create task response")?;
+    assert_eq!(create["result"]["resultType"], json!("task"), "async CreateTaskResult must preserve resultType='task': {create}");
+
+    let task_id = create["result"]["taskId"].as_str().ok_or("missing taskId")?.to_owned();
+    let get_resp = dispatch_json_value(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 100,
+            "method": "tasks/get",
+            "params": { "taskId": task_id, "_meta": v2_meta }
+        }),
+        &mut headless,
+    )
+    .ok_or("missing tasks/get response")?;
+    assert_eq!(get_resp["result"]["resultType"], json!("complete"), "tasks/get under MCP 2026-07-28 must include resultType='complete': {get_resp}");
+    Ok(())
+}
+
+#[test]
+fn mcp_v2_post_discover_requests_without_meta_include_result_type_complete() -> TestResult {
+    let mut state = make_full_surface_state()?;
+    let disc = dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {} }), &mut state)
+        .ok_or("missing server/discover response")?;
+    assert_eq!(disc["result"]["resultType"], json!("complete"));
+
+    for (idx, (method, params)) in [
+        ("ping", json!({})),
+        ("tools/list", json!({})),
+        ("tools/call", json!({ "name": "doc_inspect", "arguments": {} })),
+        ("resources/list", json!({})),
+        ("prompts/list", json!({})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let resp = dispatch_json_value(json!({ "jsonrpc": "2.0", "id": idx + 2, "method": method, "params": params }), &mut state)
+            .ok_or_else(|| format!("missing response for {method}"))?;
+        assert!(resp.get("error").is_none(), "{method} failed unexpectedly: {resp}");
+        assert_eq!(
+            resp["result"]["resultType"],
+            json!("complete"),
+            "{method} after server/discover must include resultType='complete' even without per-request _meta: {resp}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn mcp_legacy_initialize_sessions_omit_result_type() -> TestResult {
+    let mut state = McpServerState::new();
+    // Even if server/discover was probed first, negotiating legacy initialize selects the legacy wire format.
+    let _ = dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {} }), &mut state);
+    let init =
+        dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 2, "method": "initialize", "params": { "protocolVersion": "2025-11-25" } }), &mut state)
+            .ok_or("missing initialize response")?;
+    assert!(init["result"].get("resultType").is_none(), "legacy initialize must omit resultType: {init}");
+
+    for (idx, (method, params)) in [
+        ("ping", json!({})),
+        ("tools/list", json!({})),
+        ("tools/call", json!({ "name": "doc_inspect", "arguments": {} })),
+        ("tools/list", json!({ "_meta": { META_PROTOCOL_VERSION: "2025-11-25" } })),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let resp = dispatch_json_value(json!({ "jsonrpc": "2.0", "id": idx + 3, "method": method, "params": params }), &mut state)
+            .ok_or_else(|| format!("missing response for {method}"))?;
+        assert!(resp.get("error").is_none(), "{method} failed unexpectedly: {resp}");
+        assert!(resp["result"].get("resultType").is_none(), "legacy {method} must omit resultType: {resp}");
+    }
     Ok(())
 }
