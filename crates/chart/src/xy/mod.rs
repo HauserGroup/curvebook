@@ -688,16 +688,18 @@ pub(crate) fn render_cartesian_chrome_full(
     let style = crate::resolve_figure_style(doc, &graph.spec);
     let x_spans: Vec<(f64, f64)> = x_axis.segments.iter().map(|s| (s.span_start_pt, s.span_end_pt)).collect();
     let y_spans: Vec<(f64, f64)> = y_axis.segments.iter().map(|s| (s.span_start_pt, s.span_end_pt)).collect();
-    emit_additional_tick_gridline_segments(&x_add, true, &y_spans, grid_color, style.grid_pt, &mut scene.primitives);
-    emit_additional_tick_gridline_segments(&y_add, false, &x_spans, grid_color, style.grid_pt, &mut scene.primitives);
-    emit_additional_tick_gridline_segments(&y2_add, false, &x_spans, grid_color, style.grid_pt, &mut scene.primitives);
+    scene.with_group("grid", |scene| {
+        emit_additional_tick_gridline_segments(&x_add, true, &y_spans, grid_color, style.grid_pt, &mut scene.primitives);
+        emit_additional_tick_gridline_segments(&y_add, false, &x_spans, grid_color, style.grid_pt, &mut scene.primitives);
+        emit_additional_tick_gridline_segments(&y2_add, false, &x_spans, grid_color, style.grid_pt, &mut scene.primitives);
 
-    let thresh_ctx = ThresholdCtx { plot_rect: r, doc, info_id, style: &style, typography };
-    emit_thresholds(&mut scene.primitives, &thresh_ctx, x_axis, &graph.spec.x_axis.thresholds, true);
-    emit_thresholds(&mut scene.primitives, &thresh_ctx, y_axis, &graph.spec.y_axis.thresholds, false);
-    if let (Some(y2), Some(y2_spec)) = (y2_axis, graph.spec.y2_axis.as_ref()) {
-        emit_thresholds(&mut scene.primitives, &thresh_ctx, y2, &y2_spec.thresholds, false);
-    }
+        let thresh_ctx = ThresholdCtx { plot_rect: r, doc, info_id, style: &style, typography };
+        emit_thresholds(&mut scene.primitives, &thresh_ctx, x_axis, &graph.spec.x_axis.thresholds, true);
+        emit_thresholds(&mut scene.primitives, &thresh_ctx, y_axis, &graph.spec.y_axis.thresholds, false);
+        if let (Some(y2), Some(y2_spec)) = (y2_axis, graph.spec.y2_axis.as_ref()) {
+            emit_thresholds(&mut scene.primitives, &thresh_ctx, y2, &y2_spec.thresholds, false);
+        }
+    });
 
     let (x_spine_y, y_spine_x) = resolve_frame_spine_positions(r, graph.spec.frame_preset, x_axis, y_axis, &mut scene.warnings);
 
@@ -716,98 +718,106 @@ pub(crate) fn render_cartesian_chrome_full(
         std::borrow::Cow::Borrowed(y_axis)
     };
 
-    let x_ctx = XTickAxisCtx { spine_y: x_spine_y, axis: &x_axis_draw, categorical_ticks: axes.cat_x, policy: &policy, style: &style, typography };
-    let (x_major_pts, x_label_drop_pt) = emit_x_ticks(&mut scene.primitives, &mut scene.warnings, &x_ctx);
-    if !x_add.is_empty() {
-        let tick_stroke = StrokePaint::solid(Rgba8::BLACK, x_axis.stroke_width_pt.max(0.75));
-        emit_additional_x_tick_primitives(
-            &x_add,
-            AdditionalXTickLayout {
-                spine_y: x_spine_y,
-                tick_angle_deg: x_axis.tick_angle_deg,
-                tick_direction: x_axis.tick_direction,
-                show_labels: !suppression.suppress_x_tick_labels,
-                canvas_size: (scene.width_pt, scene.height_pt),
-            },
-            tick_stroke,
-            &style,
-            &mut scene.primitives,
-        );
-    }
-    let left_y_ctx = YTickAxisCtx {
-        spine_x: y_spine_x,
-        is_left: true,
-        axis: &y_axis_draw,
-        categorical_ticks: axes.cat_y,
-        policy: &policy,
-        style: &style,
-        typography,
-    };
-    let y_major_pts = emit_y_ticks(&mut scene.primitives, &mut scene.warnings, &left_y_ctx);
-    if !y_add.is_empty() {
-        let tick_stroke = StrokePaint::solid(Rgba8::BLACK, y_axis.stroke_width_pt.max(0.75));
-        emit_additional_y_tick_primitives(
-            &y_add,
-            AdditionalYTickLayout {
-                spine_x: y_spine_x,
-                is_left: true,
-                tick_angle_deg: y_axis.tick_angle_deg,
-                label_offset_pt: 6.5,
-                tick_direction: y_axis.tick_direction,
-                tick_length_pt: style.tick_length_pt,
-                tick_font_pt: style.tick_pt,
-                show_labels: !suppression.suppress_y_tick_labels,
-                canvas_size: (scene.width_pt, scene.height_pt),
-            },
-            tick_stroke,
-            &mut scene.primitives,
-        );
-    }
-    if let Some(y2) = y2_axis {
-        let right_y_ctx =
-            YTickAxisCtx { spine_x: r.right(), is_left: false, axis: y2, categorical_ticks: None, policy: &policy, style: &style, typography };
-        let _ = emit_y_ticks(&mut scene.primitives, &mut scene.warnings, &right_y_ctx);
-        if !y2_add.is_empty() {
-            let tick_stroke = StrokePaint::solid(Rgba8::BLACK, y2.stroke_width_pt.max(0.75));
+    let (x_major_pts, x_label_drop_pt, y_major_pts) = scene.with_group("ticks", |scene| {
+        let x_ctx =
+            XTickAxisCtx { spine_y: x_spine_y, axis: &x_axis_draw, categorical_ticks: axes.cat_x, policy: &policy, style: &style, typography };
+        let (x_major_pts, x_label_drop_pt) = emit_x_ticks(&mut scene.primitives, &mut scene.warnings, &x_ctx);
+        if !x_add.is_empty() {
+            let tick_stroke = StrokePaint::solid(Rgba8::BLACK, x_axis.stroke_width_pt.max(0.75));
+            emit_additional_x_tick_primitives(
+                &x_add,
+                AdditionalXTickLayout {
+                    spine_y: x_spine_y,
+                    tick_angle_deg: x_axis.tick_angle_deg,
+                    tick_direction: x_axis.tick_direction,
+                    show_labels: !suppression.suppress_x_tick_labels,
+                    canvas_size: (scene.width_pt, scene.height_pt),
+                },
+                tick_stroke,
+                &style,
+                &mut scene.primitives,
+            );
+        }
+        let left_y_ctx = YTickAxisCtx {
+            spine_x: y_spine_x,
+            is_left: true,
+            axis: &y_axis_draw,
+            categorical_ticks: axes.cat_y,
+            policy: &policy,
+            style: &style,
+            typography,
+        };
+        let y_major_pts = emit_y_ticks(&mut scene.primitives, &mut scene.warnings, &left_y_ctx);
+        if !y_add.is_empty() {
+            let tick_stroke = StrokePaint::solid(Rgba8::BLACK, y_axis.stroke_width_pt.max(0.75));
             emit_additional_y_tick_primitives(
-                &y2_add,
+                &y_add,
                 AdditionalYTickLayout {
-                    spine_x: r.right(),
-                    is_left: false,
-                    tick_angle_deg: y2.tick_angle_deg,
+                    spine_x: y_spine_x,
+                    is_left: true,
+                    tick_angle_deg: y_axis.tick_angle_deg,
                     label_offset_pt: 6.5,
-                    tick_direction: y2.tick_direction,
+                    tick_direction: y_axis.tick_direction,
                     tick_length_pt: style.tick_length_pt,
                     tick_font_pt: style.tick_pt,
-                    show_labels: true,
+                    show_labels: !suppression.suppress_y_tick_labels,
                     canvas_size: (scene.width_pt, scene.height_pt),
                 },
                 tick_stroke,
                 &mut scene.primitives,
             );
         }
-    }
+        if let Some(y2) = y2_axis {
+            let right_y_ctx =
+                YTickAxisCtx { spine_x: r.right(), is_left: false, axis: y2, categorical_ticks: None, policy: &policy, style: &style, typography };
+            let _ = emit_y_ticks(&mut scene.primitives, &mut scene.warnings, &right_y_ctx);
+            if !y2_add.is_empty() {
+                let tick_stroke = StrokePaint::solid(Rgba8::BLACK, y2.stroke_width_pt.max(0.75));
+                emit_additional_y_tick_primitives(
+                    &y2_add,
+                    AdditionalYTickLayout {
+                        spine_x: r.right(),
+                        is_left: false,
+                        tick_angle_deg: y2.tick_angle_deg,
+                        label_offset_pt: 6.5,
+                        tick_direction: y2.tick_direction,
+                        tick_length_pt: style.tick_length_pt,
+                        tick_font_pt: style.tick_pt,
+                        show_labels: true,
+                        canvas_size: (scene.width_pt, scene.height_pt),
+                    },
+                    tick_stroke,
+                    &mut scene.primitives,
+                );
+            }
+        }
+        (x_major_pts, x_label_drop_pt, y_major_pts)
+    });
 
-    emit_frame_spines(
-        &mut scene.primitives,
-        &FrameSpinesCtx {
-            plot_rect: r,
-            preset: graph.spec.frame_preset,
-            x_axis,
-            y_axis,
-            y2_axis,
-            spine_xy: (x_spine_y, y_spine_x),
-            x_major_pts: &x_major_pts,
-            y_major_pts: &y_major_pts,
-        },
-    );
+    scene.with_group("axes", |scene| {
+        emit_frame_spines(
+            &mut scene.primitives,
+            &FrameSpinesCtx {
+                plot_rect: r,
+                preset: graph.spec.frame_preset,
+                x_axis,
+                y_axis,
+                y2_axis,
+                spine_xy: (x_spine_y, y_spine_x),
+                x_major_pts: &x_major_pts,
+                y_major_pts: &y_major_pts,
+            },
+        );
+    });
 
-    emit_cartesian_axis_titles(
-        scene,
-        graph,
-        doc,
-        &AxisTitlesCtx { info_id, x_axis, has_cat_y: axes.cat_y.is_some(), x_label_drop_pt, suppression, style: &style, typography },
-    );
+    scene.with_group("titles", |scene| {
+        emit_cartesian_axis_titles(
+            scene,
+            graph,
+            doc,
+            &AxisTitlesCtx { info_id, x_axis, has_cat_y: axes.cat_y.is_some(), x_label_drop_pt, suppression, style: &style, typography },
+        );
+    });
 }
 
 fn resolve_frame_spine_positions(
@@ -1375,7 +1385,9 @@ pub(crate) fn render_legend_and_annotations_with_offset(
     let info_id = primary_info_sheet_id(doc, &graph.spec.primary_source_sheet_id);
     let mut budget = crate::scales::AnnotationBudget::default();
     let style = crate::resolve_figure_style(doc, &graph.spec);
-    crate::scales::render_annotations_with_budget(&graph.spec.annotations, doc, info_id, &style, &mut budget, scene, typography)?;
+    scene.with_group("annotations", |scene| {
+        crate::scales::render_annotations_with_budget(&graph.spec.annotations, doc, info_id, &style, &mut budget, scene, typography)
+    })?;
     let mut legend_bounds = None;
     if graph.spec.legend.visible && !legend_items.is_empty() {
         let has_right_y2 = graph.spec.y2_axis.is_some()
@@ -1385,20 +1397,22 @@ pub(crate) fn render_legend_and_annotations_with_offset(
         let has_x_title = !graph.spec.x_axis.title.trim().is_empty();
         let rot_extra = if graph.spec.x_axis.tick_angle_deg.abs() > 15.0 { 16.0 } else { 0.0 };
         let below_axis_offset_pt = (if has_x_title { 38.0 } else { 22.0 }) + rot_extra;
-        legend_bounds = crate::scales::render_legend_with_placement(
-            &graph.spec.legend,
-            legend_items,
-            doc,
-            info_id,
-            crate::scales::LegendPlacement {
-                outside_right: true,
-                outside_right_offset_pt: outside_right_offset_pt.max(0.0) + y2_offset,
-                below_axis_offset_pt,
-                marker_sizing: crate::markers::MarkerSizingMode::from_profile(style.profile),
-            },
-            scene,
-            typography,
-        );
+        legend_bounds = scene.with_group("legend", |scene| {
+            crate::scales::render_legend_with_placement(
+                &graph.spec.legend,
+                legend_items,
+                doc,
+                info_id,
+                crate::scales::LegendPlacement {
+                    outside_right: true,
+                    outside_right_offset_pt: outside_right_offset_pt.max(0.0) + y2_offset,
+                    below_axis_offset_pt,
+                    marker_sizing: crate::markers::MarkerSizingMode::from_profile(style.profile),
+                },
+                scene,
+                typography,
+            )
+        });
     }
     Ok(legend_bounds)
 }

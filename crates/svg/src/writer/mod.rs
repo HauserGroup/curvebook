@@ -1,13 +1,14 @@
 //! Publication-quality SVG 1.1 serializer and structural validator.
 
 mod format;
+mod ids;
 mod image;
 mod path;
 #[cfg(test)]
 mod tests;
 mod text;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 
 use curvebook_chart::{ChartScene, FillRule, PathCmd, RectPt, ScenePrimitive, SceneRasterImage};
@@ -22,7 +23,9 @@ use crate::SVG_XMLNS;
 
 #[cfg(test)]
 use self::format::build_editable_font_family;
+pub use self::format::fmt_compact_f64;
 use self::format::{escape_cdata_text, escape_css_string, escape_xml, format_scalar, is_valid_xml_char, write_scalar};
+pub use self::ids::{sanitize_svg_id, unique_group_id};
 use self::image::{encode_rgba_png, write_raster_image_element};
 use self::path::write_path_element;
 use self::text::write_text_element;
@@ -190,6 +193,8 @@ pub(super) struct SvgRenderCtx<'a> {
     pub(super) has_images: bool,
     pub(super) body: String,
     pub(super) clip_depth: usize,
+    pub(super) group_depth: usize,
+    pub(super) used_group_ids: HashSet<String>,
     pub(super) total_path_commands: usize,
     pub(super) defs_estimated_bytes: usize,
     pub(super) max_output_bytes: usize,
@@ -224,6 +229,8 @@ impl<'a> SvgRenderCtx<'a> {
             has_images: false,
             body: String::with_capacity(estimated_body_bytes.max(2048).min(max_output_bytes).min(1024 * 1024)),
             clip_depth: 0,
+            group_depth: 0,
+            used_group_ids: HashSet::new(),
             total_path_commands: 0,
             defs_estimated_bytes: 0,
             max_output_bytes,
@@ -315,7 +322,7 @@ impl<'a> SvgRenderCtx<'a> {
 
     pub(super) fn push_indent(&mut self, extra: usize) {
         if self.options.pretty {
-            let depth = 1 + self.clip_depth + extra;
+            let depth = 1 + self.clip_depth + self.group_depth + extra;
             for _ in 0..depth {
                 self.body.push_str("  ");
             }
@@ -461,6 +468,11 @@ fn scene_id_prefix(scene: &ChartScene) -> String {
                 h.feed_f64(rect.height);
             }
             ScenePrimitive::PopClip => h.feed(&[5]),
+            ScenePrimitive::PushGroup { id } => {
+                h.feed(&[6]);
+                h.feed(id.as_bytes());
+            }
+            ScenePrimitive::PopGroup => h.feed(&[7]),
         }
     }
     format!("cb-{:012x}", h.0 & 0x0000_ffff_ffff_ffff)
@@ -606,8 +618,7 @@ fn render_svg_core(
     let estimated_body_bytes = scene.primitives.len().saturating_mul(128);
     let mut ctx =
         SvgRenderCtx::new(options, typography, fallbacks, editable_font_family, max_output_bytes, scene_id_prefix(scene), estimated_body_bytes);
-    let skip_first_bg = options.transparent_bg && scene.background.is_some_and(|bg| scene.has_matching_full_bg_rect(bg));
-    let start_idx = usize::from(skip_first_bg);
+    let start_idx = if options.transparent_bg { scene.background.map_or(0, |bg| scene.leading_full_bg_primitive_count(bg)) } else { 0 };
     for prim in scene.primitives.iter().skip(start_idx) {
         match prim {
             ScenePrimitive::Path { path, fill, stroke, clip } => {
@@ -633,8 +644,29 @@ fn render_svg_core(
                     ctx.push_newline();
                 }
             }
+            ScenePrimitive::PushGroup { id } => {
+                let unique_id = unique_group_id(&mut ctx.used_group_ids, id);
+                ctx.push_indent(0);
+                let _ = write!(ctx.body, "<g id=\"{unique_id}\">");
+                ctx.push_newline();
+                ctx.group_depth += 1;
+            }
+            ScenePrimitive::PopGroup => {
+                if ctx.group_depth > 0 {
+                    ctx.group_depth -= 1;
+                    ctx.push_indent(0);
+                    ctx.body.push_str("</g>");
+                    ctx.push_newline();
+                }
+            }
         }
         ctx.check_output_budget(0)?;
+    }
+    while ctx.group_depth > 0 {
+        ctx.group_depth -= 1;
+        ctx.push_indent(0);
+        ctx.body.push_str("</g>");
+        ctx.push_newline();
     }
     while ctx.clip_depth > 0 {
         ctx.clip_depth -= 1;

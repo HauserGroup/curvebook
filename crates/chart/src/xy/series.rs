@@ -183,7 +183,10 @@ pub(crate) fn compile_xy_graph_with_options_and_typography(
             continue;
         };
         let target_y = if series_spec.bind_to_right_y2 { y2_axis.as_ref().unwrap_or(&y_axis) } else { &y_axis };
-        render_xy_series(scene, &graph.spec, &override_idx, series_spec, data, &x_axis, target_y);
+        let group_id = crate::cartesian::series_group_id(idx, &data.label);
+        scene.with_group(group_id, |scene| {
+            render_xy_series(scene, &graph.spec, &override_idx, series_spec, data, &x_axis, target_y);
+        });
         if options.fit_summary.enabled
             && let Some(ov) = &data.fitted_overlay
         {
@@ -803,40 +806,42 @@ fn emit_xy_error_bars(
     let (x_axis, y_axis) = axes;
     let (dx_data, dx_pt, dy_pt) = offsets;
     let err_default = Rgba8::BLACK;
-    for pt in &data.points {
-        if is_xy_summary_row_hidden(override_idx, spec, data, pt.row) {
-            continue;
-        }
-        let shifted_x = pt.x_center + dx_data;
-        if let (Some(eb), Some((_, px))) = (&spec.y_error_bars, x_axis.map_value(shifted_x)) {
-            let start_idx = scene.primitives.len();
-            emit_directional_error_bar(
-                scene,
-                px + dx_pt,
-                pt.y_center,
-                pt.y_lo,
-                pt.y_hi,
-                AxisErrorTarget { axis: y_axis, is_vertical: true, spec: eb, default_color: err_default, clip },
-            );
-            if let Some(added) = scene.primitives.get_mut(start_idx..) {
-                translate_primitives(added, 0.0, dy_pt);
+    scene.with_group("error-bars", |scene| {
+        for pt in &data.points {
+            if is_xy_summary_row_hidden(override_idx, spec, data, pt.row) {
+                continue;
+            }
+            let shifted_x = pt.x_center + dx_data;
+            if let (Some(eb), Some((_, px))) = (&spec.y_error_bars, x_axis.map_value(shifted_x)) {
+                let start_idx = scene.primitives.len();
+                emit_directional_error_bar(
+                    scene,
+                    px + dx_pt,
+                    pt.y_center,
+                    pt.y_lo,
+                    pt.y_hi,
+                    AxisErrorTarget { axis: y_axis, is_vertical: true, spec: eb, default_color: err_default, clip },
+                );
+                if let Some(added) = scene.primitives.get_mut(start_idx..) {
+                    translate_primitives(added, 0.0, dy_pt);
+                }
+            }
+            if let (Some(eb), Some((_, py))) = (&spec.x_error_bars, y_axis.map_value(pt.y_center)) {
+                let start_idx = scene.primitives.len();
+                emit_directional_error_bar(
+                    scene,
+                    py + dy_pt,
+                    shifted_x,
+                    pt.x_lo + dx_data,
+                    pt.x_hi + dx_data,
+                    AxisErrorTarget { axis: x_axis, is_vertical: false, spec: eb, default_color: err_default, clip },
+                );
+                if let Some(added) = scene.primitives.get_mut(start_idx..) {
+                    translate_primitives(added, dx_pt, 0.0);
+                }
             }
         }
-        if let (Some(eb), Some((_, py))) = (&spec.x_error_bars, y_axis.map_value(pt.y_center)) {
-            let start_idx = scene.primitives.len();
-            emit_directional_error_bar(
-                scene,
-                py + dy_pt,
-                shifted_x,
-                pt.x_lo + dx_data,
-                pt.x_hi + dx_data,
-                AxisErrorTarget { axis: x_axis, is_vertical: false, spec: eb, default_color: err_default, clip },
-            );
-            if let Some(added) = scene.primitives.get_mut(start_idx..) {
-                translate_primitives(added, dx_pt, 0.0);
-            }
-        }
-    }
+    });
 }
 
 fn render_xy_series(
@@ -1177,7 +1182,7 @@ fn translate_primitives(prims: &mut [ScenePrimitive], dx: f64, dy: f64) {
                 rect.x += dx;
                 rect.y += dy;
             }
-            ScenePrimitive::PopClip => {}
+            ScenePrimitive::PopClip | ScenePrimitive::PushGroup { .. } | ScenePrimitive::PopGroup => {}
         }
     }
 }

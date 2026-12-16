@@ -14,6 +14,30 @@ use crate::scene::{ChartScene, RectPt};
 /// Threshold in degrees beyond which rotated X-axis tick labels reserve extra bottom margin.
 pub(crate) const ROTATED_X_TICK_ANGLE_THRESHOLD_DEG: f64 = 15.0;
 
+/// Build a semantic group identifier `"series-<1-based-index>"` or `"series-<1-based-index>-<slug>"`
+/// from a zero-based series index and optional human-readable label.
+pub(crate) fn series_group_id(index: usize, label: &str) -> String {
+    let one_based = index.saturating_add(1);
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in label.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+            if slug.len() >= 32 {
+                break;
+            }
+        } else if !slug.is_empty() && !prev_dash {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.is_empty() { format!("series-{one_based}") } else { format!("series-{one_based}-{slug}") }
+}
+
 /// Margin calculation hints for dynamic `plot_rect_pt` sizing.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PlotMarginConfig {

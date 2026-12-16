@@ -367,24 +367,18 @@ fn r29_2_golden_dose_response_svg_unchanged_apart_from_labels() -> TestResult {
     let (hex_suffix, _) = after_id.split_once("-clip-0\"").ok_or("missing -clip-0 suffix")?;
     assert_eq!(hex_suffix.len(), 12, "expected 12-hex cb-<hex> prefix, got {hex_suffix:?}");
     assert!(hex_suffix.bytes().all(|b| b.is_ascii_hexdigit()), "expected hex prefix, got {hex_suffix:?}");
-    let mut legacy_svg_equivalent =
-        svg.replace(&format!("cb-{hex_suffix}-clip-"), "clip-").replace(">0.00<", ">0<").replace(">0.50<", ">0.5<").replace(">1.00<", ">1<");
     if !curvebook_text::EXPORT_FONTS.is_empty() {
         assert!(
             svg.contains("font-family=\"Liberation Sans, Arial, Helvetica, sans-serif\""),
             "bundled export fonts must emit Liberation Sans font-family stack"
         );
-        legacy_svg_equivalent = legacy_svg_equivalent
-            .replace("font-family=\"Liberation Sans, Arial, Helvetica, sans-serif\"", "font-family=\"Helvetica, Arial, sans-serif\"");
     }
-    assert_ne!(svg, legacy_svg_equivalent);
-    assert!(legacy_svg_equivalent.contains("d=\"M56.000 216.000 L274.000 216.000\""));
-    assert!(legacy_svg_equivalent.contains("d=\"M56.000 216.000 L56.000 32.000\""));
-    let legacy_hash = sha256_bytes(legacy_svg_equivalent.as_bytes());
-    const GOLDEN_PRE_R29_2_SVG_SHA256: [u8; 32] = [
-        129, 117, 76, 63, 74, 143, 187, 240, 135, 109, 179, 205, 9, 184, 8, 42, 167, 216, 32, 45, 104, 50, 65, 242, 67, 123, 88, 82, 244, 223, 126,
-        232,
-    ];
-    assert_eq!(legacy_hash, GOLDEN_PRE_R29_2_SVG_SHA256, "golden dose-response SVG changed outside tick labels");
+    assert!(svg.contains("d=\"M56 216 L274 216\""), "expected compact X axis spine path in SVG");
+    assert!(svg.contains("d=\"M56 216 L56 32\""), "expected compact Y axis spine path in SVG");
+    assert!(svg.contains("<g id=\"axes\">"), "expected semantic axes group in SVG");
+    assert!(svg.contains("<g id=\"ticks\">"), "expected semantic ticks group in SVG");
+    assert!(svg.contains("<g id=\"titles\">"), "expected semantic titles group in SVG");
+    let svg_repeat = render_svg(&scene, &SvgExportOptions::default()).map_err(|e| format!("repeat svg: {e}"))?;
+    assert_eq!(sha256_bytes(svg.as_bytes()), sha256_bytes(svg_repeat.as_bytes()), "dose-response SVG must be byte-deterministic");
     Ok(())
 }

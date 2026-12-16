@@ -72,9 +72,9 @@ fn r1_s09_06_svg_multiline_editable_and_outlined_split_lines_accurately() {
     let editable = render_svg(&scene, &SvgExportOptions { outline_text: false, ..SvgExportOptions::default() }).expect("render editable svg");
     validate_svg_structure(&editable).expect("valid editable svg");
     assert_eq!(editable.matches("<tspan").count(), 3);
-    assert!(editable.contains("x=\"150.000\""), "line breaks must reset x anchor: {editable}");
-    assert!(editable.contains("dy=\"12.000\""), "1.20 * 10pt line leading expected: {editable}");
-    assert!(editable.contains("dy=\"24.000\""), "blank middle line must preserve 2.40 * 10pt jump: {editable}");
+    assert!(editable.contains("x=\"150\""), "line breaks must reset x anchor: {editable}");
+    assert!(editable.contains("dy=\"12\""), "1.20 * 10pt line leading expected: {editable}");
+    assert!(editable.contains("dy=\"24\""), "blank middle line must preserve 2.40 * 10pt jump: {editable}");
     assert!(!editable.contains("Line one\n"), "raw newline must not stay inside <tspan>");
 
     // Outlined SVG aligns each line independently: line 0 width must equal "MMMM" alone even with long line 1.

@@ -82,6 +82,7 @@ pub(super) fn encode_page_stream<'a, 'b>(
                     clip_depth -= 1;
                 }
             }
+            ScenePrimitive::PushGroup { .. } | ScenePrimitive::PopGroup => {}
         }
         ctx.check_raw_stream_budget()?;
     }

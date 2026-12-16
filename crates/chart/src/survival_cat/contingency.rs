@@ -193,15 +193,21 @@ pub(super) fn compile_contingency(
         .zip(mat.series_colors.iter())
         .map(|(lbl, &col)| LegendEntry::box_swatch(lbl.clone(), col, Some(Rgba8::BLACK)))
         .collect();
-    let _ = render_legend_with_placement(
-        &graph.spec.legend,
-        &legend_entries,
-        doc,
-        info_id,
-        LegendPlacement { outside_right: true, marker_sizing: MarkerSizingMode::from_profile(graph.spec.figure_style.profile), ..Default::default() },
-        scene,
-        typography,
-    );
+    scene.with_group("legend", |scene| {
+        let _ = render_legend_with_placement(
+            &graph.spec.legend,
+            &legend_entries,
+            doc,
+            info_id,
+            LegendPlacement {
+                outside_right: true,
+                marker_sizing: MarkerSizingMode::from_profile(graph.spec.figure_style.profile),
+                ..Default::default()
+            },
+            scene,
+            typography,
+        );
+    });
     Ok(())
 }
 

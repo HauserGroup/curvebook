@@ -128,3 +128,74 @@ fn aud11_07_svg_output_byte_budget_enforced_incrementally() {
     let err = render_svg_with_limits(&scene, &SvgExportOptions::default(), &[], 1024).expect_err("must reject over-budget SVG");
     assert!(matches!(err, SvgError::ResourceLimit { .. }));
 }
+
+#[test]
+fn sanitize_svg_id_enforces_ascii_xml_id_rules() {
+    use super::sanitize_svg_id;
+
+    assert_eq!(sanitize_svg_id(""), "group");
+    assert_eq!(sanitize_svg_id("   "), "group");
+    assert_eq!(sanitize_svg_id("---"), "group");
+    assert_eq!(sanitize_svg_id("αβγ"), "group");
+    assert_eq!(sanitize_svg_id("123"), "_123");
+    assert_eq!(sanitize_svg_id("0-panel"), "_0-panel");
+    assert_eq!(sanitize_svg_id("series-1"), "series-1");
+    assert_eq!(sanitize_svg_id("Series 1 (Ctrl)"), "Series-1-Ctrl");
+    assert_eq!(sanitize_svg_id("_valid_id-2"), "_valid_id-2");
+}
+
+#[test]
+fn unique_group_id_deduplicates_collisions_deterministically() {
+    use std::collections::HashSet;
+
+    use super::unique_group_id;
+
+    let mut used = HashSet::new();
+    assert_eq!(unique_group_id(&mut used, "series-1"), "series-1");
+    assert_eq!(unique_group_id(&mut used, "series-1"), "series-1-2");
+    assert_eq!(unique_group_id(&mut used, "series-1"), "series-1-3");
+    assert_eq!(unique_group_id(&mut used, "axes"), "axes");
+    assert_eq!(unique_group_id(&mut used, "axes"), "axes-2");
+    assert_eq!(unique_group_id(&mut used, ""), "group");
+    assert_eq!(unique_group_id(&mut used, "???"), "group-2");
+}
+
+#[test]
+fn fmt_compact_f64_trims_trailing_zeros_and_normalizes_negative_zero() {
+    use super::{SvgError, fmt_compact_f64};
+
+    assert_eq!(fmt_compact_f64(12.500, 3).expect("12.5"), "12.5");
+    assert_eq!(fmt_compact_f64(10.000, 3).expect("10"), "10");
+    assert_eq!(fmt_compact_f64(-0.0001, 3).expect("-0.0001 -> 0"), "0");
+    assert_eq!(fmt_compact_f64(-0.0, 3).expect("-0.0 -> 0"), "0");
+    assert_eq!(fmt_compact_f64(0.25, 3).expect("0.25"), "0.25");
+    assert_eq!(fmt_compact_f64(123.456, 3).expect("123.456"), "123.456");
+    assert_eq!(fmt_compact_f64(10.0, 0).expect("10 prec 0"), "10");
+    assert!(matches!(fmt_compact_f64(f64::NAN, 3), Err(SvgError::InvalidScene { .. })));
+    assert!(matches!(fmt_compact_f64(f64::INFINITY, 3), Err(SvgError::InvalidScene { .. })));
+}
+
+#[test]
+fn unclosed_push_group_and_extra_pop_group_emit_well_formed_svg() {
+    use curvebook_chart::{ChartScene, Path2D, PointPt, ScenePrimitive, StrokePaint};
+    use curvebook_palette::Rgba8;
+
+    use crate::{SvgExportOptions, render_svg, validate_svg_structure};
+
+    let mut scene = ChartScene::new("svg-unbalanced-group", "Unbalanced", 120.0, 80.0, None);
+    scene.pop_group(); // extra pop at depth 0 must be ignored
+    scene.push_group("outer");
+    scene.push_group("outer");
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::line(PointPt::new(10.0, 10.0), PointPt::new(100.0, 70.0)),
+        fill: None,
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
+        clip: None,
+    });
+    // Intentionally omit both PopGroup calls to verify clean auto-closing.
+
+    let svg = render_svg(&scene, &SvgExportOptions::default()).expect("render svg");
+    validate_svg_structure(&svg).expect("auto-closed groups must be valid XML");
+    assert!(svg.contains("<g id=\"outer\">"));
+    assert!(svg.contains("<g id=\"outer-2\">"));
+}

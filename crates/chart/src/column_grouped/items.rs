@@ -404,14 +404,16 @@ fn render_bar_item_oriented(
         if item.stack_group.is_some() {
             eb_use.direction = if center >= 0.0 { ErrorBarDirection::UpperOnly } else { ErrorBarDirection::LowerOnly };
         }
-        emit_directional_error_bar(
-            scene,
-            cx,
-            tip_data,
-            shifted_lo,
-            shifted_hi,
-            AxisErrorTarget { axis: val_axis, is_vertical: !is_horizontal, spec: &eb_use, default_color: Rgba8::BLACK, clip },
-        );
+        scene.with_group("error-bars", |scene| {
+            emit_directional_error_bar(
+                scene,
+                cx,
+                tip_data,
+                shifted_lo,
+                shifted_hi,
+                AxisErrorTarget { axis: val_axis, is_vertical: !is_horizontal, spec: &eb_use, default_color: Rgba8::BLACK, clip },
+            );
+        });
         if is_horizontal || !matches!(eb_use.direction, ErrorBarDirection::LowerOnly) {
             let (_, ehi_pv, _) = val_axis.map_clamped_to_nearest(shifted_hi);
             extent_pt = if is_horizontal { extent_pt.max(ehi_pv) } else { extent_pt.min(ehi_pv) };
@@ -497,14 +499,16 @@ fn render_aligned_dot_item_oriented(
         }
     }
     if let Some(eb) = active_eb {
-        emit_directional_error_bar(
-            scene,
-            cx,
-            center,
-            lo,
-            hi,
-            AxisErrorTarget { axis: val_axis, is_vertical: !is_horizontal, spec: eb, default_color: Rgba8::BLACK, clip },
-        );
+        scene.with_group("error-bars", |scene| {
+            emit_directional_error_bar(
+                scene,
+                cx,
+                center,
+                lo,
+                hi,
+                AxisErrorTarget { axis: val_axis, is_vertical: !is_horizontal, spec: eb, default_color: Rgba8::BLACK, clip },
+            );
+        });
         let (_, ehi_pv, _) = val_axis.map_clamped_to_nearest(hi);
         extent_pt = if is_horizontal { extent_pt.max(ehi_pv) } else { extent_pt.min(ehi_pv) };
     }
