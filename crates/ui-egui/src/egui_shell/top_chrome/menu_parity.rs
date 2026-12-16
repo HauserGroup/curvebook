@@ -170,9 +170,35 @@ pub(super) fn render_inline_menu_bar(
                 render_top_menu_button(ui, TopMenuButtonSpec { app, tokens, sec, sec_w, enabled, live: ctx_in.live }, state, meta, intents);
             }
             if visible_count < sections.len() {
-                let ov_btn = crate::egui_shell::ui_kit::egui_button(ui, overflow_lbl, crate::egui_shell::ui_kit::ButtonRole::Ghost, false)
-                    .min_size(Vec2::splat(tokens.metrics.min_hit_target_pt));
-                let ov_resp = ui.add_enabled(enabled, ov_btn);
+                let ov_size = Vec2::new(overflow_btn_w, tokens.metrics.min_hit_target_pt);
+                let ov_resp = ui.add_enabled_ui(enabled, |ui| ui.allocate_response(ov_size, Sense::click())).inner;
+                let ov_open = enabled && egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&ov_resp));
+                let ov_bg = if ov_open {
+                    tokens.active_bg
+                } else if ov_resp.hovered() && enabled {
+                    tokens.hover_bg
+                } else {
+                    Color32::TRANSPARENT
+                };
+                let r = CornerRadius::same(tokens.metrics.radius_md);
+                if ov_open || (ov_resp.hovered() && enabled) {
+                    ui.painter().rect(ov_resp.rect, r, ov_bg, control_stroke(tokens, enabled, false, true), StrokeKind::Inside);
+                }
+                if ov_resp.has_focus() && enabled {
+                    ui.painter().rect_stroke(
+                        ov_resp.rect,
+                        r,
+                        egui::Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring),
+                        StrokeKind::Inside,
+                    );
+                }
+                let ov_fg = if enabled { tokens.text_primary } else { tokens.text_disabled };
+                let (ov_galley, _) = layout_single_line_job(ui.painter(), overflow_lbl, (overflow_btn_w - 6.0).max(12.0), ov_fg, 12.0);
+                ui.painter().with_clip_rect(ov_resp.rect.shrink(2.0)).galley(
+                    Pos2::new(ov_resp.rect.center().x - ov_galley.size().x * 0.5, ov_resp.rect.center().y - ov_galley.size().y * 0.5),
+                    ov_galley,
+                    ov_fg,
+                );
                 let ak_lbl = tr(&app.locale, "toolbar.overflow").to_owned();
                 ov_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, ak_lbl.clone()));
                 meta.record_response(
@@ -183,7 +209,7 @@ pub(super) fn render_inline_menu_bar(
                         role: "menu",
                         label: tr(&app.locale, "toolbar.overflow"),
                         command_id: None,
-                        value: None,
+                        value: Some(json!(ov_open)),
                         enabled,
                         disabled_reason: modal_reason(enabled),
                         z_layer: ZLayer::Workspace,
@@ -415,6 +441,14 @@ fn record_menu_popup_response(ui: &egui::Ui, resp: &egui::Response, meta: &mut F
     );
 }
 
+fn menu_section_header_color(tokens: &crate::egui_shell::Tokens) -> Color32 {
+    match tokens.mode {
+        crate::theme::UiThemeMode::HighContrast => tokens.text_muted,
+        crate::theme::UiThemeMode::Light => tokens.text_muted.lerp_to_gamma(tokens.text_disabled, 0.62),
+        crate::theme::UiThemeMode::Dark => tokens.text_muted.lerp_to_gamma(tokens.text_disabled, 0.45),
+    }
+}
+
 fn render_menu_section_header(
     ui: &mut egui::Ui,
     tokens: &crate::egui_shell::Tokens,
@@ -428,15 +462,16 @@ fn render_menu_section_header(
         ui.separator();
     }
     let left_pad = if reserve_check_gutter { 22.0 } else { 10.0 };
-    let font = egui::FontId::proportional(tokens.metrics.font_ui_small_pt);
-    let galley = ui.painter().layout_no_wrap(title.to_owned(), font, tokens.text_muted);
-    let min_size = Vec2::new(galley.size().x + left_pad + 10.0, (galley.size().y + 3.0).max(16.0));
+    let font = if crate::egui_shell::fonts::has_bold_font(ui.ctx()) {
+        egui::FontId::new(tokens.metrics.font_ui_small_pt, egui::FontFamily::Name(Arc::from(crate::egui_shell::fonts::BOLD_FONT_FAMILY)))
+    } else {
+        egui::FontId::proportional(tokens.metrics.font_ui_small_pt)
+    };
+    let fg = menu_section_header_color(tokens);
+    let galley = ui.painter().layout_no_wrap(title.to_owned(), font, fg);
+    let min_size = Vec2::new(galley.size().x + left_pad + 10.0, (galley.size().y + 5.0).max(18.0));
     let (rect, resp) = ui.allocate_at_least(min_size, Sense::hover());
-    ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley(
-        Pos2::new(rect.left() + left_pad, rect.top() + 2.0),
-        galley,
-        tokens.text_muted,
-    );
+    ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley(Pos2::new(rect.left() + left_pad, rect.top() + 3.0), galley, fg);
     let ak_lbl = title.to_owned();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, ak_lbl.clone()));
     if resp.rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {

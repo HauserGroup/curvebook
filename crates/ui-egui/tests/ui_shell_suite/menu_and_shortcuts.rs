@@ -189,13 +189,30 @@ fn narrow_overflow_flattens_submenus_to_max_depth_two() -> TestRes {
 
     // Narrow 400x420 viewport overflows Arrange, Family, Window, Help into `menu.bar.overflow`.
     let mut driver = ShellFixture::merge_driver_at(make_demo_app("en")?, 400.0, 420.0);
-    assert!(driver.frame_meta().find_by_widget_id("menu.bar.overflow").is_some(), "expected menu.bar.overflow at 400x420");
+    let ov_closed = driver.frame_meta().find_by_widget_id("menu.bar.overflow").ok_or("expected menu.bar.overflow at 400x420")?;
+    assert_eq!(ov_closed.value, Some(json!(false)), "closed overflow trigger must report open=false");
     assert!(driver.frame_meta().find_by_widget_id("menu.arrange").is_none(), "expected Arrange to overflow at 400x420");
     driver.click_widget_id("menu.bar.overflow")?;
+    let ov_open = driver.frame_meta().find_by_widget_id("menu.bar.overflow").ok_or("missing open overflow trigger")?;
+    assert_eq!(ov_open.value, Some(json!(true)), "open overflow trigger must report active open state");
+    let tokens = Tokens::default();
+    let ov_rect = ov_open.clipped_rect;
+    let has_active_fill = driver.clipped_shapes().iter().any(|cs| {
+        fn has_rect_fill(shape: &egui::Shape, target: Rect, fill: egui::Color32) -> bool {
+            match shape {
+                egui::Shape::Rect(r) => r.fill == fill && r.rect.intersects(target),
+                egui::Shape::Vec(v) => v.iter().any(|c| has_rect_fill(c, target, fill)),
+                _ => false,
+            }
+        }
+        has_rect_fill(&cs.shape, ov_rect, tokens.active_bg)
+    });
+    assert!(has_active_fill, "open `menu.bar.overflow` trigger must paint active_bg highlight");
     assert!(driver.frame_meta().find_by_widget_id("menu.arrange").is_some(), "Arrange must appear inside overflow menu");
     driver.hover_widget_id("menu.arrange")?;
 
-    // Order submenu inside overflowed Arrange MUST flatten under a non-interactive SectionHeader at depth 2.
+    // Order submenu inside overflowed Arrange MUST flatten under a non-interactive SectionHeader at depth 2
+    // styled in muted grey (distinct from primary command text) matching top-level menu section headers.
     assert!(
         driver.frame_meta().find_by_widget_id("menu.arrange.order").is_none(),
         "overflowed Arrange must not render a 3rd-level `Order` submenu trigger"
@@ -207,6 +224,29 @@ fn narrow_overflow_flattens_submenus_to_max_depth_two() -> TestRes {
         .find(|e| e.widget_id.starts_with("menu.section.menu.arrange.") && e.label == "Order")
         .ok_or("expected flattened `Order` section header inside overflowed Arrange")?;
     assert_eq!(order_hdr.role, "label");
+    fn find_text_color(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Option<egui::Color32> {
+        fn walk(shape: &egui::Shape, needle: &str) -> Option<egui::Color32> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == needle => t.galley.job.sections.first().map(|s| s.format.color).or(Some(t.fallback_color)),
+                egui::Shape::Vec(v) => v.iter().find_map(|c| walk(c, needle)),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|cs| walk(&cs.shape, needle))
+    }
+    let order_color = find_text_color(driver.clipped_shapes(), "Order").ok_or("missing painted `Order` text galley")?;
+    assert_ne!(order_color, tokens.text_primary, "flattened `Order` header must not use full-contrast text_primary");
+    assert_ne!(order_color, tokens.text_disabled, "flattened `Order` header must stay legible above disabled text");
+    let mut file_drv = ShellFixture::merge_driver_at(make_demo_app("en")?, 1280.0, 800.0);
+    file_drv.click_widget_id("menu.file")?;
+    let project_color = find_text_color(file_drv.clipped_shapes(), "Project").ok_or("missing painted `Project` header")?;
+    assert_eq!(order_color, project_color, "flattened overflow header color must match top-level File section header");
+    let header_cr = curvebook_palette::Rgba8::rgb(order_color.r(), order_color.g(), order_color.b()).contrast_ratio(curvebook_palette::Rgba8::rgb(
+        tokens.surface_card.r(),
+        tokens.surface_card.g(),
+        tokens.surface_card.b(),
+    ));
+    assert!(header_cr >= 4.5, "menu section header contrast on surface_card ({header_cr:.2}) must clear WCAG AA >= 4.5:1");
     for cmd_wid in ["menu.ui.layout.bringToFront", "menu.ui.layout.bringForward", "menu.ui.layout.sendBackward", "menu.ui.layout.sendToBack"] {
         assert!(driver.frame_meta().find_by_widget_id(cmd_wid).is_some(), "missing flattened Arrange > Order item `{cmd_wid}` at depth 2");
     }
