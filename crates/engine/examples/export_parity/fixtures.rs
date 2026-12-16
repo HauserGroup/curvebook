@@ -6,7 +6,7 @@ use std::path::Path;
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, AxisScale, AxisSegment, Cell, ConnectingLineStyle, CurveSamplePoint, DataSheet, FittedCurveOverlay, GraphAnnotation,
     GraphSheet, GraphicalDataObject, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, LineConnectionKind, NonlinearFitSpec, ProjectDocument,
-    RectPt, RegressionOverlaySpec, ResultSheet, ResultStatus, SheetId, SubcolumnMode, TableArchetype, XyTable,
+    RectPt, RegressionOverlaySpec, ResultSheet, ResultStatus, SheetId, SizePt, SubcolumnMode, TableArchetype, XyTable,
 };
 use curvebook_engine::methods_report::ReportScope;
 use curvebook_engine::services::{
@@ -232,6 +232,7 @@ fn build_fallback_repertoire_doc() -> Result<(ProjectDocument, SheetId), String>
     doc.add_data_sheet(DataSheet::new("d-fb", "Fallback Data", TableArchetype::Xy(xy)).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let d_fb = doc.data_sheet(&SheetId::new("d-fb")).ok_or("missing d-fb")?;
     let mut graph = GraphSheet::new_uninitialized_for_data("g-fallback", d_fb).map_err(|e| e.to_string())?;
+    graph.spec.canvas_size_pt = SizePt::new(480.0, 280.0);
     graph.spec.title = String::from("Covered: μ ± α ≤ Δ° · Uncovered: ✓ ✗ 濃度 تركيز ריכוז");
     graph.spec.x_axis.title = String::from("Dose (μM) · 濃度");
     graph.spec.y_axis.title = String::from("Check ✓ / ✗ · ±5%");

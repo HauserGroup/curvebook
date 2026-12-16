@@ -3,6 +3,12 @@
 //! toggling with span splitting and coalescing, and lossless markup serialization round-tripping
 //! with [`crate::parse_markup`].
 
+pub mod buffer;
+pub mod cursor;
+
+pub use buffer::{StyleRun, StyledTextBuffer};
+pub use cursor::{ClusterCursor, TextAffinity, floor_cluster, next_cluster, prev_cluster};
+
 use std::ops::Range;
 
 use curvebook_math::SafeClamp;

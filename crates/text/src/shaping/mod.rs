@@ -7,16 +7,19 @@
 
 mod export_typography;
 mod host_fonts;
+mod layout_ctx;
+pub(crate) mod ot_shape;
 
 pub(crate) use export_typography::is_curvebook_symbol_fallback_face;
 pub use export_typography::{ExportFallbackEvent, ExportTypography, FontFallbackSource, MAX_FALLBACK_SAMPLE_CHARS, record_fallback_event};
 use host_fonts::{cached_host_system_faces, load_faces_from_dir};
+pub use layout_ctx::TextLayoutContext;
+use layout_ctx::{BoundedFifoCache, with_thread_layout_ctx};
+use ot_shape::SegmentShapeSink;
 
 use curvebook_math::SafeClamp;
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::hash_map::Entry;
-use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, OnceLock};
 
 use read_fonts::{CollectionRef, FontData, FontRead, FontRef, TTCHeader};
@@ -24,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::BUNDLED_FONTS;
 use crate::glyph_paths::{GlyphOutlineCmd, has_cleanroom_vector_outline, materialize_unit_em_outline, outline_ttf_glyph_unit_em_by_gid};
-use crate::markup::{RichText, SpanSlope, SpanWeight, TextDirection, contains_rtl_script, parse_markup, reorder_visual_bidi};
+use crate::markup::{RichText, SpanSlope, SpanWeight, TextDirection, parse_markup};
 use crate::metrics::{
     RICH_TEXT_LINE_HEIGHT_MULT, SfntFaceMeta, TrueTypeFaceHeader, TrueTypeFont, core14_advance_em, effective_span_scale, infer_base_direction,
     infer_text_direction, inspect_sfnt_face_meta, is_combining_mark, is_invisible_ignorable_char, is_wide_cjk, next_font_cache_id,
@@ -34,7 +37,7 @@ use crate::metrics::{
 const BASE_UI_DPI: f64 = 96.0;
 const MAX_LOGICAL_SIZE_PX: f64 = 10_000.0;
 const MAX_NON_ASCII_CHAR_CACHE_ENTRIES: usize = 512;
-const MAX_OUTLINE_CACHE_ENTRIES: usize = 2_048;
+pub(super) const MAX_OUTLINE_CACHE_ENTRIES: usize = 2_048;
 
 /// Semantic UI and scientific typography family categories (`R10.9`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -281,6 +284,7 @@ pub(super) struct LoadedFontFace {
     pub(super) face_index: Option<u32>,
     pub(super) header: TrueTypeFaceHeader,
     pub(super) ascii_lut: OnceLock<Box<AsciiGlyphLut>>,
+    pub(super) harf_font: OnceLock<Option<harfrust::Font>>,
     pub(super) source_tier: FontSourceTier,
     pub(super) family_kind: FontFamilyKind,
     pub(super) meta: SfntFaceMeta,
@@ -315,7 +319,7 @@ impl LoadedFontFace {
         Some(TrueTypeFont::from_font_ref_with_header(font_ref, self.header, self.face_uid))
     }
 
-    fn lookup_char(&self, ch: char) -> Option<(u16, f64)> {
+    pub(super) fn lookup_char(&self, ch: char) -> Option<(u16, f64)> {
         let code = ch as u32;
         if let Some(idx) = usize::try_from(code).ok().filter(|&i| i < 128) {
             let lut = self.ascii_lut.get_or_init(|| self.parsed().map_or_else(|| Box::new([None; 128]), |ttf| ttf.build_ascii_lut()));
@@ -350,39 +354,7 @@ impl LoadedFontFace {
     }
 }
 
-type OutlineCacheKey = (u64, u16);
-
-#[derive(Debug)]
-struct BoundedFifoCache<K, V, const CAP: usize> {
-    entries: HashMap<K, V>,
-    order: VecDeque<K>,
-}
-
-impl<K, V, const CAP: usize> Default for BoundedFifoCache<K, V, CAP> {
-    fn default() -> Self {
-        Self { entries: HashMap::new(), order: VecDeque::new() }
-    }
-}
-
-impl<K: Eq + std::hash::Hash + Copy, V: Clone, const CAP: usize> BoundedFifoCache<K, V, CAP> {
-    fn get(&self, key: K) -> Option<V> {
-        self.entries.get(&key).cloned()
-    }
-
-    fn insert(&mut self, key: K, value: V) {
-        if let Entry::Occupied(mut occupied) = self.entries.entry(key) {
-            occupied.insert(value);
-            return;
-        }
-        if self.entries.len() >= CAP
-            && let Some(evicted) = self.order.pop_front()
-        {
-            self.entries.remove(&evicted);
-        }
-        self.order.push_back(key);
-        self.entries.insert(key, value);
-    }
-}
+pub(super) type OutlineCacheKey = (u64, u16);
 
 type NonAsciiCharCache = BoundedFifoCache<(u64, char), Option<(u16, f64)>, MAX_NON_ASCII_CHAR_CACHE_ENTRIES>;
 type OutlineCache = BoundedFifoCache<OutlineCacheKey, Option<Arc<[GlyphOutlineCmd]>>, MAX_OUTLINE_CACHE_ENTRIES>;
@@ -410,7 +382,7 @@ pub(crate) fn cached_unit_em_outline_for_ttf(ttf: &TrueTypeFont<'_>, gid: u16) -
 
 #[cfg(test)]
 pub(crate) fn unit_outline_cache_contains(font_uid: u64, gid: u16) -> bool {
-    UNIT_OUTLINE_CACHE.with(|cell| cell.borrow().entries.contains_key(&(font_uid, gid)))
+    UNIT_OUTLINE_CACHE.with(|cell| cell.borrow().contains_key(&(font_uid, gid)))
 }
 
 /// System/environment SFNT font collection implementing [`TextMeasurer`] without bundled font binaries.
@@ -563,10 +535,35 @@ impl SystemFontSet {
         None
     }
 
+    /// Measure `text` in physical pixels using a caller-owned [`TextLayoutContext`] scratch arena.
+    #[must_use]
+    pub fn measure_with_ctx(&self, ctx: &mut TextLayoutContext, style: &UiTextStyle, text: &str, dpi: u16) -> MeasuredTextMetrics {
+        self.shape_internal(ctx, style, text, dpi, None, false).metrics
+    }
+
+    /// Shape `text` into visually ordered glyphs using a caller-owned [`TextLayoutContext`] scratch arena.
+    #[must_use]
+    pub fn shape_line_with_ctx(&self, ctx: &mut TextLayoutContext, style: &UiTextStyle, text: &str, dpi: u16) -> ShapedTextLine {
+        self.shape_internal(ctx, style, text, dpi, None, true)
+    }
+
+    /// Shape `text` with an explicit [`TextDirection`] override using a caller-owned [`TextLayoutContext`].
+    #[must_use]
+    pub fn shape_line_with_direction_and_ctx(
+        &self,
+        ctx: &mut TextLayoutContext,
+        style: &UiTextStyle,
+        text: &str,
+        dpi: u16,
+        direction: Option<TextDirection>,
+    ) -> ShapedTextLine {
+        self.shape_internal(ctx, style, text, dpi, direction, true)
+    }
+
     /// Shape `text` using an explicit [`TextDirection`] override (`None` infers direction from strong characters).
     #[must_use]
     pub fn shape_line_with_direction(&self, style: &UiTextStyle, text: &str, dpi: u16, direction: Option<TextDirection>) -> ShapedTextLine {
-        self.shape_internal(style, text, dpi, direction, true)
+        with_thread_layout_ctx(|ctx| self.shape_internal(ctx, style, text, dpi, direction, true))
     }
 
     fn cached_unit_em_outline(gid: u16, face: &LoadedFontFace) -> Option<Arc<[GlyphOutlineCmd]>> {
@@ -633,7 +630,15 @@ impl SystemFontSet {
         LineEmMetrics::cleanroom_default()
     }
 
-    fn shape_internal(&self, style: &UiTextStyle, text: &str, dpi: u16, dir_override: Option<TextDirection>, collect_glyphs: bool) -> ShapedTextLine {
+    fn shape_internal(
+        &self,
+        layout_ctx: &mut TextLayoutContext,
+        style: &UiTextStyle,
+        text: &str,
+        dpi: u16,
+        dir_override: Option<TextDirection>,
+        collect_glyphs: bool,
+    ) -> ShapedTextLine {
         let eff_px = effective_size_px(style.size_px, dpi);
         let fallback_dir = dir_override.unwrap_or_else(|| infer_text_direction(text));
         if eff_px <= 0.0 {
@@ -655,22 +660,23 @@ impl SystemFontSet {
             };
         }
 
+        let params = ShapeRunParams { eff_px, em, collect_glyphs };
         if style.rich {
-            self.shape_rich_text(style, text, eff_px, em, dir_override, collect_glyphs)
+            self.shape_rich_text(layout_ctx, style, text, params, dir_override)
         } else {
-            self.shape_plain_text(style, text, eff_px, em, fallback_dir, collect_glyphs)
+            self.shape_plain_text(layout_ctx, style, text, params, fallback_dir)
         }
     }
 
     fn shape_plain_text(
         &self,
+        layout_ctx: &mut TextLayoutContext,
         style: &UiTextStyle,
         text: &str,
-        eff_px: f64,
-        em: LineEmMetrics,
+        params: ShapeRunParams,
         direction: TextDirection,
-        collect_glyphs: bool,
     ) -> ShapedTextLine {
+        let ShapeRunParams { eff_px, em, collect_glyphs } = params;
         let base_ascent = em.ascent_em * eff_px;
         let base_descent = em.descent_em * eff_px;
         let line_height = ((em.ascent_em + em.descent_em + em.line_gap_em).max(RICH_TEXT_LINE_HEIGHT_MULT)) * eff_px;
@@ -705,30 +711,11 @@ impl SystemFontSet {
                     missing_glyph: false,
                 });
             }
-            let reordered;
-            let visual_line = if direction == TextDirection::Rtl || contains_rtl_script(clean_line) {
-                reordered = reorder_visual_bidi(clean_line, direction);
-                reordered.as_str()
-            } else {
-                clean_line
-            };
-            if collect_glyphs {
-                visual_text.push_str(visual_line);
-            }
-
             let y_line = (line_idx as f64) * line_height;
             let mut pen_x = 0.0_f64;
             let shape_ctx = ShapeCharCtx { style, weight: style.weight, slope: style.slope, glyph_px: eff_px, em, order };
-            for ch in visual_line.chars() {
-                let run = self.shape_single_char(&shape_ctx, ch, pen_x, y_line);
-                if run.missing_glyph {
-                    missing_count += 1;
-                }
-                pen_x += run.advance_px;
-                if collect_glyphs {
-                    glyphs.push(run);
-                }
-            }
+            let mut sink = SegmentShapeSink { pen_x: &mut pen_x, y_line, collect_glyphs, glyphs: &mut glyphs, missing_count: &mut missing_count };
+            self.shape_plain_line_into(layout_ctx, &shape_ctx, clean_line, direction, &mut visual_text, &mut sink);
             prev_pen_x = pen_x;
             max_width = max_width.max(pen_x);
         }
@@ -750,13 +737,13 @@ impl SystemFontSet {
 
     fn shape_rich_text(
         &self,
+        layout_ctx: &mut TextLayoutContext,
         style: &UiTextStyle,
         text: &str,
-        eff_px: f64,
-        em: LineEmMetrics,
+        params: ShapeRunParams,
         dir_override: Option<TextDirection>,
-        collect_glyphs: bool,
     ) -> ShapedTextLine {
+        let ShapeRunParams { eff_px, em, collect_glyphs } = params;
         let parsed = apply_style_to_rich(parse_markup(text), style);
         let direction = dir_override.unwrap_or_else(|| infer_base_direction(&parsed));
         let lines = split_rich_text_lines(&parsed);
@@ -805,19 +792,12 @@ impl SystemFontSet {
                 let y_span = y_line + script_baseline_offset_pt(span.script, eff_px);
                 let order = self.face_order(style.family, span.weight, span.slope);
                 let shape_ctx = ShapeCharCtx { style, weight: span.weight, slope: span.slope, glyph_px, em, order };
-                for ch in span.text.chars() {
-                    if collect_glyphs {
-                        visual_text.push(ch);
-                    }
-                    let run = self.shape_single_char(&shape_ctx, ch, pen_x, y_span);
-                    if run.missing_glyph {
-                        missing_count += 1;
-                    }
-                    pen_x += run.advance_px;
-                    if collect_glyphs {
-                        glyphs.push(run);
-                    }
+                if collect_glyphs {
+                    visual_text.push_str(&span.text);
                 }
+                let mut sink =
+                    SegmentShapeSink { pen_x: &mut pen_x, y_line: y_span, collect_glyphs, glyphs: &mut glyphs, missing_count: &mut missing_count };
+                self.shape_directed_segment_into(layout_ctx, &shape_ctx, &span.text, TextDirection::Ltr, &mut sink);
             }
             prev_pen_x = pen_x;
             max_width = max_width.max(pen_x);
@@ -838,7 +818,7 @@ impl SystemFontSet {
         }
     }
 
-    fn shape_single_char(&self, ctx: &ShapeCharCtx<'_>, ch: char, x_px: f64, y_px: f64) -> ShapedGlyphRun {
+    pub(super) fn shape_single_char(&self, ctx: &ShapeCharCtx<'_>, ch: char, x_px: f64, y_px: f64) -> ShapedGlyphRun {
         let ShapeCharCtx { style, weight, slope, glyph_px, em, order } = *ctx;
         if ch == '\t' {
             let space_run = self.shape_single_char(ctx, ' ', x_px, y_px);
@@ -881,11 +861,11 @@ impl SystemFontSet {
 
 impl TextMeasurer for SystemFontSet {
     fn measure(&self, style: &UiTextStyle, text: &str, dpi: u16) -> MeasuredTextMetrics {
-        self.shape_internal(style, text, dpi, None, false).metrics
+        with_thread_layout_ctx(|ctx| self.shape_internal(ctx, style, text, dpi, None, false).metrics)
     }
 
     fn shape_line(&self, style: &UiTextStyle, text: &str, dpi: u16) -> ShapedTextLine {
-        self.shape_internal(style, text, dpi, None, true)
+        with_thread_layout_ctx(|ctx| self.shape_internal(ctx, style, text, dpi, None, true))
     }
 }
 
@@ -911,22 +891,29 @@ pub(crate) struct CharOutlineRequest {
 }
 
 #[derive(Clone, Copy)]
-struct ShapeCharCtx<'a> {
-    style: &'a UiTextStyle,
-    weight: SpanWeight,
-    slope: SpanSlope,
-    glyph_px: f64,
+struct ShapeRunParams {
+    eff_px: f64,
     em: LineEmMetrics,
-    order: &'a [usize],
+    collect_glyphs: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ShapeCharCtx<'a> {
+    pub(super) style: &'a UiTextStyle,
+    pub(super) weight: SpanWeight,
+    pub(super) slope: SpanSlope,
+    pub(super) glyph_px: f64,
+    pub(super) em: LineEmMetrics,
+    pub(super) order: &'a [usize],
 }
 
 #[derive(Debug, Clone, Copy)]
-struct LineEmMetrics {
-    ascent_em: f64,
-    descent_em: f64,
-    line_gap_em: f64,
-    tabular_digit_em: f64,
-    mono_cell_em: f64,
+pub(super) struct LineEmMetrics {
+    pub(super) ascent_em: f64,
+    pub(super) descent_em: f64,
+    pub(super) line_gap_em: f64,
+    pub(super) tabular_digit_em: f64,
+    pub(super) mono_cell_em: f64,
 }
 
 impl LineEmMetrics {
@@ -997,7 +984,7 @@ fn compute_styled_advance_em(
     natural
 }
 
-const fn is_tabular_numeral_char(ch: char) -> bool {
+pub(super) const fn is_tabular_numeral_char(ch: char) -> bool {
     matches!(ch, '0'..='9' | '.' | ',' | '-' | '+' | 'E' | 'e' | '\u{2212}')
 }
 
@@ -1133,6 +1120,7 @@ pub(super) fn build_loaded_face(
         face_index,
         header,
         ascii_lut: OnceLock::new(),
+        harf_font: OnceLock::new(),
         source_tier,
         family_kind,
         meta,

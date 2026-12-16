@@ -141,3 +141,109 @@ fn slice_spans_extracts_styled_subrange_with_multibyte_clamping() {
     assert!(!sliced.plain_text().is_empty());
     assert_eq!(sliced.spans.first().map(|s| s.weight), Some(SpanWeight::Bold));
 }
+
+proptest! {
+    #[test]
+    fn styled_text_buffer_roundtrips_rich_text_and_markup(
+        a in "[a-zA-Z0-9 μ±αβ]{1,16}",
+        b in "[a-zA-Z0-9 μ±αβ]{1,16}",
+        c in "[a-zA-Z0-9 μ±αβ]{1,16}",
+    ) {
+        let rich = RichText::new(vec![
+            RichSpan { weight: SpanWeight::Bold, ..RichSpan::plain(a) },
+            RichSpan { script: SpanScript::Subscript, scale: 0.7, ..RichSpan::plain(b) },
+            RichSpan { slope: SpanSlope::Italic, underline: true, ..RichSpan::plain(c) },
+        ]);
+        let buf = curvebook_text::StyledTextBuffer::from(&rich);
+        prop_assert_eq!(buf.text(), rich.plain_text());
+        prop_assert_eq!(buf.to_rich_text().plain_text(), rich.plain_text());
+        let markup = buf.to_markup();
+        let reparsed = curvebook_text::StyledTextBuffer::from_markup(&markup);
+        prop_assert_eq!(reparsed.to_rich_text(), buf.to_rich_text());
+    }
+}
+
+#[test]
+fn styled_text_buffer_interns_styles_and_supports_edits() {
+    let mut buf = curvebook_text::StyledTextBuffer::from_markup("<b>Alpha</b> plain <b>Beta</b>");
+    assert_eq!(buf.styles().len(), 2, "identical bold runs must share one interned style");
+    assert_eq!(buf.runs().len(), 3);
+
+    // Toggle bold on "plain" -> entire buffer coalesces to 1 run & 1 interned style.
+    let active = buf.toggle_range_style(6..11, StyleToggle::Bold);
+    assert!(active);
+    let _ = buf.toggle_range_style(5..12, StyleToggle::Bold);
+    let _ = buf.toggle_range_style(0..buf.len(), StyleToggle::Bold);
+    let _ = buf.toggle_range_style(0..buf.len(), StyleToggle::Bold);
+    assert_eq!(buf.runs().len(), 1);
+    assert_eq!(buf.styles().len(), 1);
+
+    let caret = buf.replace_range(5..5, " +");
+    assert_eq!(caret, 7);
+    assert!(buf.text().starts_with("Alpha +"));
+}
+
+#[test]
+fn cluster_cursor_never_splits_combining_marks_and_tracks_affinity() {
+    let s = "x\u{0304} y\u{0302}\nα\u{0302} שלום";
+    let mut cur = curvebook_text::ClusterCursor::downstream(0);
+
+    // Move right across "x\u{0304}" in one step (1 byte 'x' + 2 bytes U+0304 = 3 bytes).
+    cur = cur.move_right(s);
+    assert_eq!(cur.byte_offset, "x\u{0304}".len());
+    assert_eq!(cur.affinity, curvebook_text::TextAffinity::Downstream);
+
+    // Move left returns directly to 0 without landing inside U+0304.
+    cur = cur.move_left(s);
+    assert_eq!(cur.byte_offset, 0);
+
+    // Snapping from mid-cluster (after 'x', before U+0304) snaps back to 0.
+    assert_eq!(curvebook_text::floor_cluster(s, 1), 0);
+
+    // Move to end of first line sets Upstream affinity.
+    cur = cur.move_line_end(s);
+    assert_eq!(cur.byte_offset, "x\u{0304} y\u{0302}".len());
+    assert_eq!(cur.affinity, curvebook_text::TextAffinity::Upstream);
+
+    // Move to start of first line sets Downstream affinity.
+    cur = cur.move_line_start(s);
+    assert_eq!(cur.byte_offset, 0);
+    assert_eq!(cur.affinity, curvebook_text::TextAffinity::Downstream);
+
+    // Walk across entire string including Greek combining mark + Hebrew RTL without panic.
+    let mut offsets = vec![0usize];
+    while cur.byte_offset < s.len() {
+        let next = cur.move_right(s);
+        assert!(next.byte_offset > cur.byte_offset);
+        assert!(s.is_char_boundary(next.byte_offset));
+        offsets.push(next.byte_offset);
+        cur = next;
+    }
+    while cur.byte_offset > 0 {
+        let prev = cur.move_left(s);
+        assert!(prev.byte_offset < cur.byte_offset);
+        assert!(s.is_char_boundary(prev.byte_offset));
+        cur = prev;
+    }
+    assert_eq!(cur.byte_offset, 0);
+}
+
+#[test]
+fn inline_box_expands_line_metrics_and_places_multiline_boxes() {
+    let typo = curvebook_text::ExportTypography::from_export_faces(&[]).without_fallbacks();
+    let rich = RichText::plain("Fit: \nLine 2 ");
+    let boxes = [
+        curvebook_text::InlineBox { id: 1, byte_index: 5, width_pt: 24.0, height_pt: 18.0, baseline_offset_pt: -4.0 },
+        curvebook_text::InlineBox { id: 2, byte_index: rich.plain_text().len(), width_pt: 12.0, height_pt: 10.0, baseline_offset_pt: 1.0 },
+    ];
+    let layout = curvebook_text::measure_rich_text_with_inline_boxes(&rich, 10.0, &boxes, &typo);
+    assert_eq!(layout.placements.len(), 2);
+    // Box 1 has ascent = 18 + (-4) = 14 pt, descent = 4 pt -> expands line ascent & descent.
+    assert!(layout.ascent_pt >= 14.0 - 1e-9);
+    assert!(layout.line_height_pt >= 18.0 - 1e-9);
+    assert_eq!(layout.placements[0].id, 1);
+    assert!(layout.placements[0].x_pt > 0.0);
+    assert!((layout.placements[0].y_pt - (-14.0)).abs() < 1e-9, "box 1 top_y must sit 14pt above baseline");
+    assert_eq!(layout.placements[1].id, 2);
+    assert!(layout.placements[1].y_pt > 0.0, "box 2 on line 2 must sit below line 1 baseline");
+}
