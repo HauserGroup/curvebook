@@ -1,0 +1,23 @@
+[package]
+name = "curvebook-ui-kit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Pure, cycle-free CurveBook egui UI foundation primitives (theme, layout metrics, ZLayer, pixel snapping)"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+bundled-fonts = ["curvebook-text/bundled-fonts"]
+
+[dependencies]
+curvebook-math = { workspace = true }
+curvebook-palette = { workspace = true }
+curvebook-text = { workspace = true }
+egui = { workspace = true }
+serde = { workspace = true }
