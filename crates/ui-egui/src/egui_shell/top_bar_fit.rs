@@ -104,7 +104,19 @@ pub fn fit_ranked_toolbar(
 // R31.3 Captioned-group toolbar band solver
 // ---------------------------------------------------------------------------
 
-/// Stable identity of a captioned group in the Tier-2 toolbar band (`R31.3`).
+/// Spatial landmark zone of a captioned toolbar group (`DP2.2`, `V4.8`, `V7.7`, `R36.2`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ToolbarZone {
+    /// Pinned leading global landmarks (`Home`, `File`, `Undo`, `Clipboard`).
+    LeftGlobal,
+    /// Single bounded per-sheet contextual middle zone (`Sheet`, `Analysis`, `Interpret`,
+    /// `Change`, `Data`, `Arrange`, `Draw`, `Write`, `Text`, `Import`).
+    MiddleContextual,
+    /// Pinned trailing global landmarks (`Export`, `Pane`, `Help`/`Search`).
+    RightGlobal,
+}
+
+/// Stable identity of a captioned group in the Tier-2 toolbar band (`R31.3`, `R36.2`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CaptionedGroupId {
     File,
@@ -127,6 +139,25 @@ pub enum CaptionedGroupId {
 }
 
 impl CaptionedGroupId {
+    /// Spatial landmark zone that owns this toolbar group (`V4.8`, `V7.7`, `R36.2`).
+    #[must_use]
+    pub const fn zone(self) -> ToolbarZone {
+        match self {
+            Self::File | Self::Undo | Self::Clipboard => ToolbarZone::LeftGlobal,
+            Self::Sheet
+            | Self::Analysis
+            | Self::Interpret
+            | Self::Change
+            | Self::Data
+            | Self::Arrange
+            | Self::Draw
+            | Self::Write
+            | Self::Text
+            | Self::Import => ToolbarZone::MiddleContextual,
+            Self::Export | Self::Print | Self::Pane | Self::Help => ToolbarZone::RightGlobal,
+        }
+    }
+
     /// Flexoki landmark ink for a collapsed group picker (`docs/design-language.md` §2, §8):
     /// 3 landmark tones (`Cyan` creation, `Purple` analysis, `Blue` export), everything else `Neutral`.
     #[must_use]
@@ -151,26 +182,36 @@ impl CaptionedGroupId {
         }
     }
 
-    /// Whole-group collapse priority (`Help -> Pane -> Print -> Text -> Write -> Arrange -> Draw ->
-    /// Import -> Sheet -> File -> Export -> Data / Interpret -> Clipboard`).
+    /// Whole-group collapse priority (`DP2.2`, `V4.8`, `V7.7`, `R36.2`):
     ///
-    /// Returns `None` for groups that NEVER collapse (`Undo`, `Analysis`, `Change`).
+    /// Middle contextual groups collapse and spill into `More ▾` FIRST so pinned outer landmarks
+    /// (`LeftGlobal`: `File`/`Undo`/`Clipboard`; `RightGlobal`: `Export`/`Pane`/`Help`) preserve
+    /// their 2D coordinates across sheet switches and narrow resizes:
+    /// - `MiddleContextual`: `Text -> Write -> Arrange -> Draw -> Import -> Sheet -> Data / Interpret`
+    /// - `RightGlobal`: `Help -> Pane -> Print -> Export`
+    /// - `LeftGlobal`: `Clipboard -> File`
+    ///
+    /// Returns `None` for groups that NEVER collapse into `More ▾` (`Undo`, `Analysis`, `Change`).
     #[must_use]
     pub const fn collapse_priority(self) -> Option<u8> {
         match self {
-            Self::Help => Some(0),
-            Self::Pane => Some(1),
-            Self::Print => Some(2),
-            Self::Text => Some(3),
-            Self::Write => Some(4),
-            Self::Arrange => Some(5),
-            Self::Draw => Some(6),
-            Self::Import => Some(7),
-            Self::Sheet => Some(8),
-            Self::File => Some(9),
-            Self::Export => Some(10),
-            Self::Data | Self::Interpret => Some(11),
-            Self::Clipboard => Some(12),
+            // MiddleContextual first (preserves pinned outer landmark coordinates)
+            Self::Text => Some(0),
+            Self::Write => Some(1),
+            Self::Arrange => Some(2),
+            Self::Draw => Some(3),
+            Self::Import => Some(4),
+            Self::Sheet => Some(5),
+            Self::Data | Self::Interpret => Some(6),
+            // RightGlobal only after MiddleContextual is exhausted
+            Self::Help => Some(10),
+            Self::Pane => Some(11),
+            Self::Print => Some(12),
+            Self::Export => Some(13),
+            // LeftGlobal last
+            Self::Clipboard => Some(20),
+            Self::File => Some(21),
+            // Uncollapsible anchors
             Self::Undo | Self::Analysis | Self::Change => None,
         }
     }
@@ -228,11 +269,15 @@ impl CaptionedGroupSpec {
     }
 }
 
-/// Inputs to [`fit_captioned_toolbar_groups`] (`R31.3`).
+/// Inputs to [`fit_captioned_toolbar_groups`] (`R31.3`, `R36.2`).
 #[derive(Clone, Copy, Debug)]
 pub struct CaptionedToolbarFitInput<'a> {
     pub avail_width_pt: f32,
     pub compact_mode: bool,
+    /// When `true` (viewport narrower than the full-anchor desktop tier), outer collapsible
+    /// landmarks (`File`, `Clipboard`) start in `IconOnly` uniformly across every sheet kind so
+    /// switching sheets never shifts `LeftGlobal` coordinates at laptop widths (`1024 pt`).
+    pub compact_outer_anchors: bool,
     pub include_trailing_utility: bool,
     pub group_sep_w_pt: f32,
     pub more_btn_w_pt: f32,
@@ -343,75 +388,213 @@ fn reexpand_visible_collapsible_groups(
     }
 }
 
-/// Deterministic overflow solver for the captioned-group toolbar band (`R31.3`, `V4.8`, `V8.6`):
+fn sorted_collapsible_indices(groups: &[CaptionedGroupSpec], middle_only: Option<bool>) -> Vec<usize> {
+    let mut indices: Vec<(u8, usize)> = groups
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, spec)| {
+            let is_mid = spec.id.zone() == ToolbarZone::MiddleContextual;
+            if middle_only.is_some_and(|want| want != is_mid) {
+                return None;
+            }
+            spec.id.collapse_priority().map(|prio| (prio, idx))
+        })
+        .collect();
+    indices.sort_by_key(|&(prio, idx)| (prio, idx));
+    indices.into_iter().map(|(_, idx)| idx).collect()
+}
+
+fn try_reexpand_analysis_anchor(
+    input: &CaptionedToolbarFitInput<'_>,
+    modes: &mut [GroupDisplayMode],
+    show_more: bool,
+    search: SearchVisibility,
+    avail: f32,
+) {
+    for (idx, spec) in input.groups.iter().enumerate() {
+        if spec.id == CaptionedGroupId::Analysis && modes[idx] != GroupDisplayMode::FullLabelled {
+            let prev = modes[idx];
+            modes[idx] = GroupDisplayMode::FullLabelled;
+            if measure_captioned_band(input, modes, show_more, search, true) > avail + 0.5 {
+                modes[idx] = prev;
+            }
+        }
+    }
+}
+
+fn fit_compact_toolbar_groups(input: &CaptionedToolbarFitInput<'_>, collapse_seq: &[usize], avail: f32) -> CaptionedToolbarFit {
+    let mut modes = vec![GroupDisplayMode::CompactDropdown; input.groups.len()];
+    if input.include_trailing_utility {
+        let w_field = measure_captioned_band(input, &modes, false, SearchVisibility::Field, true);
+        if w_field <= avail + 0.5 {
+            return CaptionedToolbarFit {
+                modes,
+                compact_mode: true,
+                show_more_button: false,
+                search: SearchVisibility::Field,
+                split_toggle: true,
+                used_width_pt: w_field,
+            };
+        }
+    }
+    let search = if input.include_trailing_utility { SearchVisibility::Icon } else { SearchVisibility::Hidden };
+    let w_icon = measure_captioned_band(input, &modes, false, search, true);
+    if w_icon <= avail + 0.5 {
+        return CaptionedToolbarFit { modes, compact_mode: true, show_more_button: false, search, split_toggle: true, used_width_pt: w_icon };
+    }
+    let mut show_more = false;
+    for &idx in collapse_seq {
+        modes[idx] = GroupDisplayMode::InMoreMenu;
+        show_more = true;
+        let w = measure_captioned_band(input, &modes, show_more, search, true);
+        if w <= avail + 0.5 {
+            return CaptionedToolbarFit { modes, compact_mode: true, show_more_button: show_more, search, split_toggle: true, used_width_pt: w };
+        }
+    }
+    for (idx, spec) in input.groups.iter().enumerate() {
+        if !spec.id.is_collapsible() {
+            modes[idx] = GroupDisplayMode::CompactIconDropdown;
+        }
+    }
+    finalize_captioned_narrow_fit(input, modes, true, show_more, search, avail)
+}
+
+struct ZoneCollapseState<'a> {
+    modes: &'a mut [GroupDisplayMode],
+    show_more: &'a mut bool,
+    search: SearchVisibility,
+    avail: f32,
+    reexpand_analysis: bool,
+}
+
+fn try_collapse_and_spill_zone(input: &CaptionedToolbarFitInput<'_>, zone_seq: &[usize], st: &mut ZoneCollapseState<'_>) -> Option<f32> {
+    if zone_seq.is_empty() {
+        return None;
+    }
+    for &idx in zone_seq {
+        if input.groups[idx].collapsed_dropdown_w_pt < input.groups[idx].icon_only_w_pt || zone_seq.len() <= 1 {
+            st.modes[idx] = GroupDisplayMode::CollapsedDropdown;
+            let w = measure_captioned_band(input, st.modes, *st.show_more, st.search, true);
+            if w <= st.avail + 0.5 {
+                return Some(w);
+            }
+        }
+    }
+    for &idx in zone_seq {
+        st.modes[idx] = GroupDisplayMode::InMoreMenu;
+        *st.show_more = true;
+        let w = measure_captioned_band(input, st.modes, *st.show_more, st.search, true);
+        if w <= st.avail + 0.5 {
+            reexpand_visible_collapsible_groups(input, zone_seq, st.modes, st.search, st.avail);
+            if st.reexpand_analysis {
+                try_reexpand_analysis_anchor(input, st.modes, *st.show_more, st.search, st.avail);
+            }
+            return Some(measure_captioned_band(input, st.modes, *st.show_more, st.search, true));
+        }
+    }
+    None
+}
+
+fn try_fit_collapsible_zone(input: &CaptionedToolbarFitInput<'_>, zone_seq: &[usize], st: &mut ZoneCollapseState<'_>) -> Option<f32> {
+    if zone_seq.is_empty() {
+        return None;
+    }
+    for &idx in zone_seq {
+        st.modes[idx] = GroupDisplayMode::IconOnly;
+    }
+    let w_icon = measure_captioned_band(input, st.modes, *st.show_more, st.search, true);
+    if w_icon <= st.avail + 0.5 {
+        if st.reexpand_analysis {
+            try_reexpand_analysis_anchor(input, st.modes, *st.show_more, st.search, st.avail);
+            return Some(measure_captioned_band(input, st.modes, *st.show_more, st.search, true));
+        }
+        return Some(w_icon);
+    }
+    try_collapse_and_spill_zone(input, zone_seq, st)
+}
+
+fn try_fit_middle_uncollapsible(input: &CaptionedToolbarFitInput<'_>, st: &mut ZoneCollapseState<'_>) -> Option<f32> {
+    let steps: [fn(CaptionedGroupId) -> Option<GroupDisplayMode>; 3] = [
+        |id| (id.zone() == ToolbarZone::MiddleContextual && !id.is_collapsible()).then_some(GroupDisplayMode::PrimaryLabelOnly),
+        |id| {
+            (id.zone() == ToolbarZone::MiddleContextual && !id.is_collapsible() && id != CaptionedGroupId::Analysis)
+                .then_some(GroupDisplayMode::IconOnly)
+        },
+        |id| (id == CaptionedGroupId::Analysis).then_some(GroupDisplayMode::IconOnly),
+    ];
+    for step in steps {
+        for (idx, spec) in input.groups.iter().enumerate() {
+            if let Some(next_mode) = step(spec.id) {
+                st.modes[idx] = next_mode;
+            }
+        }
+        let w = measure_captioned_band(input, st.modes, *st.show_more, st.search, true);
+        if w <= st.avail + 0.5 {
+            return Some(w);
+        }
+    }
+    None
+}
+
+fn try_fit_middle_zone(input: &CaptionedToolbarFitInput<'_>, middle_seq: &[usize], st: &mut ZoneCollapseState<'_>) -> Option<f32> {
+    for &idx in middle_seq {
+        st.modes[idx] = GroupDisplayMode::IconOnly;
+    }
+    if !middle_seq.is_empty() {
+        let w_icon = measure_captioned_band(input, st.modes, *st.show_more, st.search, true);
+        if w_icon <= st.avail + 0.5 {
+            try_reexpand_analysis_anchor(input, st.modes, *st.show_more, st.search, st.avail);
+            return Some(measure_captioned_band(input, st.modes, *st.show_more, st.search, true));
+        }
+    }
+    if let Some(w) = try_fit_middle_uncollapsible(input, st) {
+        return Some(w);
+    }
+    let (secondary, core): (Vec<usize>, Vec<usize>) =
+        middle_seq.iter().copied().partition(|&idx| !matches!(input.groups[idx].id, CaptionedGroupId::Data | CaptionedGroupId::Interpret));
+    try_collapse_and_spill_zone(input, &secondary, st).or_else(|| try_collapse_and_spill_zone(input, &core, st))
+}
+
+/// Deterministic three-zone overflow solver for the captioned-group toolbar band
+/// (`R31.3`, `R36.2`, `V4.8`, `V7.7`, `V8.6`):
 ///
-/// 1. Compact mode (`viewport_h < 560 pt` or `compact_toolbar` pref): single-row group dropdowns
-///    with captions hidden; shrinks `Search` field to icon, then merges collapsible groups into
-///    `More ▾` in collapse priority order if width is still tight.
+/// 1. Compact mode (`viewport_h < 560 pt` or `compact_toolbar` pref): single-row chevron-marked
+///    group dropdowns; shrinks `Search` field to icon, then merges `MiddleContextual` groups into
+///    `More ▾` first before touching outer landmarks (`RightGlobal` / `LeftGlobal`).
 /// 2. Standard mode:
-///    - Stage (a): Full two-row groups with icon + label (`Search` capsule first, then `Search` icon if needed);
-///    - Stage (b): Drop labels to icon-only inside collapsible groups (`V8.6`) before collapsing any group;
-///    - Stage (c): Collapse groups to captioned dropdown triggers in exact priority (`Help -> Print -> Write(Text) -> Arrange -> Draw -> Import -> Sheet -> File -> Export -> Data/Interpret -> Clipboard`), while NEVER collapsing `Undo`, `Analysis`, `Change`, `Search`, `Split`;
-///    - Stage (d): Merge collapsed groups into one trailing `More ▾` button and move remaining collapsible groups into `More ▾` if needed;
-///    - Stage (e): At ultra-narrow widths, drop secondary labels on `Undo`/`Change`/`Analysis`, keeping primary CTA labels and captions visible so targets stay `>= 28 pt`.
+///    - Stage 0: full two-row groups across all three zones (`Search` capsule first, then icon).
+///    - Stage 1 (`MiddleContextual` absorbs width first so `LeftGlobal` and `RightGlobal` landmarks
+///      stay spatially invariant): all middle groups degrade to `IconOnly` first (preserving primary
+///      domain buttons like `Analysis` and `Data`), then secondary middle groups (`Text -> Write ->
+///      Arrange -> Draw -> Import -> Sheet`) degrade `CollapsedDropdown -> InMoreMenu`, followed by
+///      core domain collapsible groups (`Data`, `Interpret`).
+///    - Stage 2 (outer zones degrade only after `MiddleContextual` is minimized): outer collapsible
+///      groups (`Help -> Pane -> Print -> Export -> Clipboard -> File`) degrade `IconOnly ->
+///      CollapsedDropdown -> InMoreMenu`, with a sub-640pt safeguard so the band never wraps (`D18`).
 #[must_use]
 pub fn fit_captioned_toolbar_groups(input: &CaptionedToolbarFitInput<'_>) -> CaptionedToolbarFit {
     let avail = if input.avail_width_pt.is_finite() { input.avail_width_pt.max(0.0) } else { 0.0 };
     let n = input.groups.len();
     let initial_search = if input.include_trailing_utility { SearchVisibility::Field } else { SearchVisibility::Hidden };
 
-    let collapsible_order = |groups: &[CaptionedGroupSpec]| -> Vec<usize> {
-        let mut indices: Vec<(u8, usize)> =
-            groups.iter().enumerate().filter_map(|(idx, spec)| spec.id.collapse_priority().map(|prio| (prio, idx))).collect();
-        indices.sort_by_key(|&(prio, idx)| (prio, idx));
-        indices.into_iter().map(|(_, idx)| idx).collect()
-    };
-    let collapse_seq = collapsible_order(input.groups);
+    let middle_seq = sorted_collapsible_indices(input.groups, Some(true));
+    let outer_seq = sorted_collapsible_indices(input.groups, Some(false));
+    let collapse_seq = sorted_collapsible_indices(input.groups, None);
 
     if input.compact_mode {
-        let mut modes = vec![GroupDisplayMode::CompactDropdown; n];
-        if input.include_trailing_utility {
-            let w_field = measure_captioned_band(input, &modes, false, SearchVisibility::Field, true);
-            if w_field <= avail + 0.5 {
-                return CaptionedToolbarFit {
-                    modes,
-                    compact_mode: true,
-                    show_more_button: false,
-                    search: SearchVisibility::Field,
-                    split_toggle: true,
-                    used_width_pt: w_field,
-                };
-            }
-        }
-        let search = if input.include_trailing_utility { SearchVisibility::Icon } else { SearchVisibility::Hidden };
-        let w_icon = measure_captioned_band(input, &modes, false, search, true);
-        if w_icon <= avail + 0.5 {
-            return CaptionedToolbarFit { modes, compact_mode: true, show_more_button: false, search, split_toggle: true, used_width_pt: w_icon };
-        }
-        let mut show_more = false;
-        for &idx in &collapse_seq {
-            modes[idx] = GroupDisplayMode::InMoreMenu;
-            show_more = true;
-            let w = measure_captioned_band(input, &modes, show_more, search, true);
-            if w <= avail + 0.5 {
-                return CaptionedToolbarFit { modes, compact_mode: true, show_more_button: show_more, search, split_toggle: true, used_width_pt: w };
-            }
-        }
-        // Extreme narrow compact fallback: keep uncollapsible groups visible as icon + chevron triggers.
-        for (idx, spec) in input.groups.iter().enumerate() {
-            if !spec.id.is_collapsible() {
-                modes[idx] = GroupDisplayMode::CompactIconDropdown;
-            }
-        }
-        return finalize_captioned_narrow_fit(input, modes, true, show_more, search, avail);
+        return fit_compact_toolbar_groups(input, &collapse_seq, avail);
     }
 
-    // Stage (a): Full two-row groups with labels + Search capsule (then Search icon).
-    let full_modes = vec![GroupDisplayMode::FullLabelled; n];
-    let w_full = measure_captioned_band(input, &full_modes, false, initial_search, true);
+    let mut modes = vec![GroupDisplayMode::FullLabelled; n];
+    if input.compact_outer_anchors {
+        for &idx in &outer_seq {
+            modes[idx] = GroupDisplayMode::IconOnly;
+        }
+    }
+    let w_full = measure_captioned_band(input, &modes, false, initial_search, true);
     if w_full <= avail + 0.5 {
         return CaptionedToolbarFit {
-            modes: full_modes,
+            modes,
             compact_mode: false,
             show_more_button: false,
             search: initial_search,
@@ -422,10 +605,10 @@ pub fn fit_captioned_toolbar_groups(input: &CaptionedToolbarFitInput<'_>) -> Cap
 
     let search = if input.include_trailing_utility { SearchVisibility::Icon } else { SearchVisibility::Hidden };
     if input.include_trailing_utility {
-        let w_search_icon = measure_captioned_band(input, &full_modes, false, search, true);
+        let w_search_icon = measure_captioned_band(input, &modes, false, search, true);
         if w_search_icon <= avail + 0.5 {
             return CaptionedToolbarFit {
-                modes: full_modes,
+                modes,
                 compact_mode: false,
                 show_more_button: false,
                 search,
@@ -435,89 +618,17 @@ pub fn fit_captioned_toolbar_groups(input: &CaptionedToolbarFitInput<'_>) -> Cap
         }
     }
 
-    // Stage (b): Drop labels to icon-only inside collapsible groups BEFORE collapsing any group.
-    let mut modes = vec![GroupDisplayMode::FullLabelled; n];
-    for &idx in &collapse_seq {
-        modes[idx] = GroupDisplayMode::IconOnly;
-    }
-    let w_icon_only = measure_captioned_band(input, &modes, false, search, true);
-    if w_icon_only <= avail + 0.5 {
-        return CaptionedToolbarFit { modes, compact_mode: false, show_more_button: false, search, split_toggle: true, used_width_pt: w_icon_only };
-    }
-
-    // Stage (c): Collapse whole groups in exact priority order into captioned dropdown triggers.
-    for &idx in &collapse_seq {
-        if input.groups[idx].collapsed_dropdown_w_pt < input.groups[idx].icon_only_w_pt || collapse_seq.len() <= 1 {
-            modes[idx] = GroupDisplayMode::CollapsedDropdown;
-            let w = measure_captioned_band(input, &modes, false, search, true);
-            if w <= avail + 0.5 {
-                return CaptionedToolbarFit { modes, compact_mode: false, show_more_button: false, search, split_toggle: true, used_width_pt: w };
-            }
-        } else {
-            modes[idx] = GroupDisplayMode::CollapsedDropdown;
-        }
-    }
-
-    // Stage (d): Move collapsible groups into the trailing `More ▾` overflow button one-by-one
-    // in collapse priority order (lowest priority first) so higher-priority groups like File,
-    // Sheet, Clipboard, and Export stay visible whenever horizontal room remains.
     let mut show_more = false;
-    for &idx in &collapse_seq {
-        modes[idx] = GroupDisplayMode::InMoreMenu;
-        show_more = true;
-        let w = measure_captioned_band(input, &modes, show_more, search, true);
-        if w <= avail + 0.5 {
-            // Re-expand surviving visible collapsible groups (highest priority first) from
-            // `CollapsedDropdown` back to `IconOnly` (and `FullLabelled` if room remains) so
-            // high-frequency groups do not stay over-collapsed once lower-priority groups move
-            // into `More ▾`.
-            reexpand_visible_collapsible_groups(input, &collapse_seq, &mut modes, search, avail);
-            let final_w = measure_captioned_band(input, &modes, show_more, search, true);
-            return CaptionedToolbarFit { modes, compact_mode: false, show_more_button: true, search, split_toggle: true, used_width_pt: final_w };
+    {
+        let mut st = ZoneCollapseState { modes: &mut modes, show_more: &mut show_more, search, avail, reexpand_analysis: true };
+        if let Some(used_width_pt) = try_fit_middle_zone(input, &middle_seq, &mut st).or_else(|| try_fit_collapsible_zone(input, &outer_seq, &mut st))
+        {
+            return CaptionedToolbarFit { modes, compact_mode: false, show_more_button: show_more, search, split_toggle: true, used_width_pt };
         }
     }
 
-    // Final ultra-narrow safeguard: keep Undo / Analysis / Change, Search, and Split visible
-    // (never in `More ▾`), dropping secondary button labels inside those uncollapsible groups
-    // while keeping primary CTA (`Analyze`) and group captions visible (`V8.6`).
     for (idx, spec) in input.groups.iter().enumerate() {
         if !spec.id.is_collapsible() {
-            modes[idx] = GroupDisplayMode::PrimaryLabelOnly;
-        }
-    }
-    let w_primary_only = measure_captioned_band(input, &modes, show_more, search, true);
-    if w_primary_only <= avail + 0.5 {
-        return CaptionedToolbarFit {
-            modes,
-            compact_mode: false,
-            show_more_button: show_more,
-            search,
-            split_toggle: true,
-            used_width_pt: w_primary_only,
-        };
-    }
-
-    // Extreme sub-640pt fallback: uncollapsible non-Analysis groups degrade to IconOnly first
-    // (preserving the `Analyze` 60x76 anchor via `PrimaryLabelOnly`), and only degrade `Analysis`
-    // to IconOnly if width is still exceeded so the toolbar band never overflows (`D18`, `R31.7`).
-    for (idx, spec) in input.groups.iter().enumerate() {
-        if !spec.id.is_collapsible() && spec.id != CaptionedGroupId::Analysis {
-            modes[idx] = GroupDisplayMode::IconOnly;
-        }
-    }
-    let w_keep_analysis_anchor = measure_captioned_band(input, &modes, show_more, search, true);
-    if w_keep_analysis_anchor <= avail + 0.5 {
-        return CaptionedToolbarFit {
-            modes,
-            compact_mode: false,
-            show_more_button: show_more,
-            search,
-            split_toggle: true,
-            used_width_pt: w_keep_analysis_anchor,
-        };
-    }
-    for (idx, spec) in input.groups.iter().enumerate() {
-        if spec.id == CaptionedGroupId::Analysis {
             modes[idx] = GroupDisplayMode::IconOnly;
         }
     }
@@ -601,6 +712,7 @@ mod tests {
         super::fit_captioned_toolbar_groups(&super::CaptionedToolbarFitInput {
             avail_width_pt,
             compact_mode,
+            compact_outer_anchors: false,
             include_trailing_utility: true,
             group_sep_w_pt: 9.0,
             more_btn_w_pt: 52.0,
@@ -613,7 +725,7 @@ mod tests {
     }
 
     #[test]
-    fn captioned_toolbar_fit_drops_labels_then_collapses_in_exact_order() {
+    fn captioned_toolbar_fit_collapses_middle_zone_before_outer_landmarks() {
         use super::{GroupDisplayMode, SearchVisibility};
 
         let groups = sample_captioned_groups();
@@ -623,23 +735,35 @@ mod tests {
         assert_eq!(wide.search, SearchVisibility::Field);
         assert!(wide.modes.iter().all(|&m| m == GroupDisplayMode::FullLabelled));
 
-        let icon_dropped = run_sample_captioned_fit(&groups, 1240.0, false);
-        assert!(!icon_dropped.show_more_button);
+        // Moderate width: MiddleContextual collapsible groups (Sheet=1, Draw=6, Write=7) drop to
+        // IconOnly / CollapsedDropdown first while LeftGlobal (File=0, Undo=2, Clipboard=3) and
+        // RightGlobal (Export=8, Print=9, Help=10) remain FullLabelled so outer landmarks never shift.
+        let middle_icon = run_sample_captioned_fit(&groups, 1460.0, false);
+        assert!(!middle_icon.show_more_button);
         assert_eq!(
-            (icon_dropped.modes[2], icon_dropped.modes[4], icon_dropped.modes[5]),
+            (middle_icon.modes[0], middle_icon.modes[2], middle_icon.modes[3]),
             (GroupDisplayMode::FullLabelled, GroupDisplayMode::FullLabelled, GroupDisplayMode::FullLabelled)
         );
-        assert_eq!((icon_dropped.modes[7], icon_dropped.modes[0]), (GroupDisplayMode::IconOnly, GroupDisplayMode::IconOnly));
-
-        let collapsed_some = run_sample_captioned_fit(&groups, 1160.0, false);
         assert_eq!(
-            (collapsed_some.modes[7], collapsed_some.modes[9], collapsed_some.modes[10]),
-            (GroupDisplayMode::CollapsedDropdown, GroupDisplayMode::CollapsedDropdown, GroupDisplayMode::CollapsedDropdown)
+            (middle_icon.modes[8], middle_icon.modes[9], middle_icon.modes[10]),
+            (GroupDisplayMode::FullLabelled, GroupDisplayMode::FullLabelled, GroupDisplayMode::FullLabelled)
         );
-        assert_eq!(collapsed_some.modes[0], GroupDisplayMode::IconOnly);
-        assert_ne!(collapsed_some.modes[2], GroupDisplayMode::CollapsedDropdown);
-        assert_ne!(collapsed_some.modes[4], GroupDisplayMode::CollapsedDropdown);
-        assert_ne!(collapsed_some.modes[5], GroupDisplayMode::CollapsedDropdown);
+        assert_eq!(
+            (middle_icon.modes[1], middle_icon.modes[6], middle_icon.modes[7]),
+            (GroupDisplayMode::IconOnly, GroupDisplayMode::IconOnly, GroupDisplayMode::IconOnly)
+        );
+
+        // Tighter width: after MiddleContextual drops to IconOnly, Write (7) -> Draw (6) -> Sheet (1)
+        // collapse into CollapsedDropdown while outer landmarks stay FullLabelled and uncollapsible anchors stay expanded.
+        let collapsed_mid = run_sample_captioned_fit(&groups, 1210.0, false);
+        assert!(!collapsed_mid.show_more_button);
+        assert_eq!(collapsed_mid.modes[7], GroupDisplayMode::CollapsedDropdown);
+        assert_eq!(collapsed_mid.modes[0], GroupDisplayMode::FullLabelled);
+        assert_eq!(collapsed_mid.modes[8], GroupDisplayMode::FullLabelled);
+        assert_eq!(collapsed_mid.modes[10], GroupDisplayMode::FullLabelled);
+        assert_ne!(collapsed_mid.modes[2], GroupDisplayMode::CollapsedDropdown);
+        assert_ne!(collapsed_mid.modes[4], GroupDisplayMode::CollapsedDropdown);
+        assert_ne!(collapsed_mid.modes[5], GroupDisplayMode::CollapsedDropdown);
     }
 
     #[test]
@@ -734,6 +858,7 @@ mod tests {
             super::fit_captioned_toolbar_groups(&super::CaptionedToolbarFitInput {
                 avail_width_pt: avail,
                 compact_mode: false,
+                compact_outer_anchors: false,
                 include_trailing_utility: true,
                 group_sep_w_pt: 12.0,
                 more_btn_w_pt: 36.0,
@@ -749,20 +874,28 @@ mod tests {
         let wide = fit_at(800.0);
         assert!(wide.modes.iter().all(|&m| m == GroupDisplayMode::FullLabelled));
 
-        // Medium: File and Clipboard drop anchors to IconOnly (saves 64 pt -> 688 pt) while Analysis keeps its anchor.
-        let icon_only_anchors = fit_at(700.0);
-        assert_eq!(icon_only_anchors.modes[0], GroupDisplayMode::IconOnly);
-        assert_eq!(icon_only_anchors.modes[2], GroupDisplayMode::IconOnly);
-        assert_eq!(icon_only_anchors.modes[3], GroupDisplayMode::FullLabelled);
-        assert!(!icon_only_anchors.show_more_button);
+        // Medium: MiddleContextual (`Analysis`) shrinks to IconOnly first (saving 64 pt -> 688 pt)
+        // so LeftGlobal landmarks (`File`, `Undo`, `Clipboard`) keep fixed FullLabelled coordinates.
+        let mid_shrunk = fit_at(700.0);
+        assert_eq!(mid_shrunk.modes[0], GroupDisplayMode::FullLabelled);
+        assert_eq!(mid_shrunk.modes[2], GroupDisplayMode::FullLabelled);
+        assert_eq!(mid_shrunk.modes[3], GroupDisplayMode::IconOnly);
+        assert!(!mid_shrunk.show_more_button);
 
-        // Narrow: collapsible groups move into More while Analysis keeps its 60x76 anchor.
+        // Narrower: once MiddleContextual is minimized, LeftGlobal anchors (`File`, `Clipboard`)
+        // drop to IconOnly (and `Analysis` re-expands if spare room remains).
+        let outer_icon = fit_at(630.0);
+        assert_eq!(outer_icon.modes[0], GroupDisplayMode::IconOnly);
+        assert_eq!(outer_icon.modes[2], GroupDisplayMode::IconOnly);
+        assert!(!outer_icon.show_more_button);
+        assert!(outer_icon.used_width_pt <= 630.5);
+
+        // Narrow: outer landmarks spill into More while keeping uncollapsible anchors visible.
         let narrow = fit_at(540.0);
         assert!(narrow.show_more_button);
-        assert_eq!(narrow.modes[3], GroupDisplayMode::FullLabelled);
         assert!(narrow.used_width_pt <= 540.5);
 
-        // Ultra-narrow: Analysis finally drops its anchor to IconOnly so the band never overflows.
+        // Ultra-narrow: Analysis stays IconOnly so the band never overflows (`D18`).
         let ultra = fit_at(480.0);
         assert!(ultra.show_more_button);
         assert_eq!(ultra.modes[3], GroupDisplayMode::IconOnly);
@@ -770,12 +903,12 @@ mod tests {
     }
 
     #[test]
-    fn captioned_toolbar_fit_moves_groups_into_more_incrementally_at_960px() {
+    fn captioned_toolbar_fit_spills_middle_zone_before_outer_landmarks_at_900pt() {
         use super::{CaptionedGroupId, CaptionedGroupSpec, GroupDisplayMode};
 
-        // Mirrors a 960 px German-locale graph ribbon where all 11 groups as CollapsedDropdown
-        // slightly exceed available width (~900 pt), so only lowest-priority groups should move
-        // into `More ▾` while high-frequency groups (File, Sheet, Clipboard, Export) stay visible.
+        // Mirrors a narrow graph ribbon where MiddleContextual groups (`Text`, `Write`, `Draw`,
+        // `Sheet`) must collapse and spill into `More ▾` FIRST while pinned LeftGlobal (`File`,
+        // `Undo`, `Clipboard`) and RightGlobal (`Export`, `Pane`) stay visible and unshifted.
         let grp = |id: CaptionedGroupId, full: f32, icon: f32, collapsed: f32| CaptionedGroupSpec {
             id,
             full_labelled_w_pt: full,
@@ -786,25 +919,26 @@ mod tests {
             compact_icon_dropdown_w_pt: 36.0,
         };
         let groups = [
-            grp(CaptionedGroupId::File, 140.0, 76.0, 56.0),
-            grp(CaptionedGroupId::Sheet, 116.0, 116.0, 56.0),
-            grp(CaptionedGroupId::Undo, 76.0, 76.0, 76.0),
-            grp(CaptionedGroupId::Clipboard, 136.0, 96.0, 96.0),
-            grp(CaptionedGroupId::Analysis, 128.0, 76.0, 60.0),
-            grp(CaptionedGroupId::Change, 128.0, 128.0, 60.0),
-            grp(CaptionedGroupId::Draw, 76.0, 76.0, 68.0),
-            grp(CaptionedGroupId::Write, 76.0, 76.0, 72.0),
+            grp(CaptionedGroupId::File, 140.0, 100.0, 56.0),
+            grp(CaptionedGroupId::Undo, 40.0, 40.0, 40.0),
+            grp(CaptionedGroupId::Clipboard, 100.0, 76.0, 68.0),
+            grp(CaptionedGroupId::Sheet, 116.0, 116.0, 48.0),
+            grp(CaptionedGroupId::Analysis, 100.0, 76.0, 60.0),
+            grp(CaptionedGroupId::Change, 116.0, 116.0, 60.0),
+            grp(CaptionedGroupId::Draw, 44.0, 44.0, 44.0),
+            grp(CaptionedGroupId::Write, 76.0, 76.0, 56.0),
             grp(CaptionedGroupId::Text, 116.0, 116.0, 48.0),
             grp(CaptionedGroupId::Export, 76.0, 76.0, 60.0),
             grp(CaptionedGroupId::Pane, 76.0, 76.0, 60.0),
         ];
 
         let fit = super::fit_captioned_toolbar_groups(&super::CaptionedToolbarFitInput {
-            avail_width_pt: 900.0,
+            avail_width_pt: 956.0,
             compact_mode: false,
+            compact_outer_anchors: false,
             include_trailing_utility: true,
             group_sep_w_pt: 12.0,
-            more_btn_w_pt: 36.0,
+            more_btn_w_pt: 44.0,
             search_field_w_pt: f32::INFINITY,
             search_icon_w_pt: 116.0,
             split_w_pt: 0.0,
@@ -813,15 +947,17 @@ mod tests {
         });
 
         assert!(fit.show_more_button);
-        assert!(fit.used_width_pt <= 900.5, "used width {} exceeded 900 pt", fit.used_width_pt);
-        // High-frequency groups must stay visible rather than being dumped into More together.
-        assert_ne!(fit.modes[0], GroupDisplayMode::InMoreMenu, "File should remain visible at 900 pt");
-        assert_ne!(fit.modes[1], GroupDisplayMode::InMoreMenu, "Sheet should remain visible at 900 pt");
-        assert_ne!(fit.modes[3], GroupDisplayMode::InMoreMenu, "Clipboard should remain visible at 900 pt");
-        assert_ne!(fit.modes[9], GroupDisplayMode::InMoreMenu, "Export should remain visible at 900 pt");
-        // Lowest-priority Pane should be moved into More before high-frequency groups.
-        assert_eq!(fit.modes[10], GroupDisplayMode::InMoreMenu, "Pane should overflow first");
-        // Should utilize most of the available ribbon width instead of leaving a ~40% void.
-        assert!(fit.used_width_pt >= 760.0, "ribbon left too much empty space: used {} / 900 pt", fit.used_width_pt);
+        assert!(fit.used_width_pt <= 956.5, "used width {} exceeded 956 pt", fit.used_width_pt);
+        // Pinned LeftGlobal and RightGlobal landmarks stay FullLabelled while MiddleContextual spills.
+        assert_eq!(fit.modes[0], GroupDisplayMode::FullLabelled, "LeftGlobal File must stay FullLabelled");
+        assert_eq!(fit.modes[1], GroupDisplayMode::FullLabelled, "LeftGlobal Undo must stay FullLabelled");
+        assert_eq!(fit.modes[2], GroupDisplayMode::FullLabelled, "LeftGlobal Clipboard must stay FullLabelled");
+        assert_eq!(fit.modes[9], GroupDisplayMode::FullLabelled, "RightGlobal Export must stay FullLabelled");
+        assert_eq!(fit.modes[10], GroupDisplayMode::FullLabelled, "RightGlobal Pane must stay FullLabelled");
+        // Lowest-priority MiddleContextual groups spill into More first while Sheet stays CollapsedDropdown.
+        assert_eq!(fit.modes[8], GroupDisplayMode::InMoreMenu, "Text should overflow first");
+        assert_eq!(fit.modes[7], GroupDisplayMode::InMoreMenu, "Write should overflow second");
+        assert_eq!(fit.modes[3], GroupDisplayMode::CollapsedDropdown, "Sheet should stay visible as a collapsed picker");
+        assert!(fit.used_width_pt >= 860.0, "ribbon left too much empty space: used {} / 956 pt", fit.used_width_pt);
     }
 }

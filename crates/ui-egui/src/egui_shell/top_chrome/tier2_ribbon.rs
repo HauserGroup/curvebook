@@ -26,7 +26,7 @@ use super::tier2_buttons::{
     SPLIT_CHEVRON_W_PT, render_anchor_button, render_anchor_split_button, render_band_item_button, render_band_item_button_sized,
     render_split_band_button,
 };
-use super::tier2_groups::collect_captioned_groups;
+use super::tier2_groups::{RibbonZonesInput, Tier2RibbonZones, collect_ribbon_zones};
 use super::{ActiveDropdownState, Tier1Anchors, Tier1BarInput, Tier2ActionSpec, Tier2OverflowState, TopChromeEguiState, modal_reason};
 
 #[derive(Clone, Debug)]
@@ -377,8 +377,13 @@ fn render_captioned_group_box(
         };
         let open = state.open_dropdown_id.as_deref() == Some(group.widget_id);
         let mut render_picker = |ui: &mut egui::Ui, meta: &mut FrameInspectMeta| {
-            let (response, clicked) = render_band_item_button(ui, tokens, meta, &act, open, false);
-            if toggle_band_dropdown(clicked, group.widget_id, state) {
+            // D19 / V4.6 / V4.8 / V7.7: every collapsed or compact group picker renders a visible
+            // dropdown chevron (`has_dropdown_indicator = true`) inside the `36 × 36 pt` target.
+            let (response, clicked) = render_band_item_button_sized(ui, tokens, meta, &act, open, false, true, Vec2::splat(cell), ICON_TOOLBAR_PT);
+            let alt_down = response.has_focus()
+                && act.enabled
+                && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::ALT, egui::Key::ArrowDown);
+            if toggle_band_dropdown(clicked || alt_down, group.widget_id, state) {
                 anchors.dropdown_trigger = Some(response.rect);
                 *active_dropdown = Some(ActiveDropdownState {
                     id: group.widget_id.to_owned(),
@@ -507,7 +512,7 @@ struct RibbonGroupsCacheKey {
 #[derive(Clone)]
 struct CachedRibbonGroups {
     key: RibbonGroupsCacheKey,
-    groups: Arc<Vec<CaptionedGroupDef>>,
+    zones: Arc<Tier2RibbonZones>,
 }
 
 impl RibbonGroupsCacheKey {
@@ -609,22 +614,25 @@ pub(super) fn render_captioned_toolbar(
         compact_mode,
     );
     let cache_id = egui::Id::unique("cb_tier2_ribbon_groups_cache");
-    let groups: Arc<Vec<CaptionedGroupDef>> = ui.ctx().data_mut(|d| {
+    let zones: Arc<Tier2RibbonZones> = ui.ctx().data_mut(|d| {
         if let Some(cached) = d.get_temp::<CachedRibbonGroups>(cache_id)
             && cached.key == cache_key
         {
-            return Arc::clone(&cached.groups);
+            return Arc::clone(&cached.zones);
         }
-        let built: Arc<Vec<CaptionedGroupDef>> = Arc::new(
-            collect_captioned_groups(app, enabled, ctx_in.has_pending_edit, ctx_in.host_draws_menu_bar, ctx_in.layout_dpi, ctx_in.live)
-                .into_iter()
-                .filter(|g| !(include_trailing_utility && !compact_mode && g.id == CaptionedGroupId::Help))
-                .collect(),
-        );
-        d.insert_temp(cache_id, CachedRibbonGroups { key: cache_key, groups: Arc::clone(&built) });
+        let built: Arc<Tier2RibbonZones> = Arc::new(collect_ribbon_zones(RibbonZonesInput {
+            app,
+            modal_enabled: enabled,
+            has_pending_edit: ctx_in.has_pending_edit,
+            host_draws_menu_bar: ctx_in.host_draws_menu_bar,
+            layout_dpi: ctx_in.layout_dpi,
+            live: ctx_in.live,
+            include_compact_help: compact_mode,
+        }));
+        d.insert_temp(cache_id, CachedRibbonGroups { key: cache_key, zones: Arc::clone(&built) });
         built
     });
-    let specs: Vec<CaptionedGroupSpec> = groups.iter().map(|g| measure_captioned_group(ui.painter(), tokens, g)).collect();
+    let specs: Vec<CaptionedGroupSpec> = zones.iter_all().map(|g| measure_captioned_group(ui.painter(), tokens, g)).collect();
 
     let more_label = tr(&app.locale, "toolbar.overflow");
     let more_act = Tier2ActionSpec {
@@ -668,12 +676,27 @@ pub(super) fn render_captioned_toolbar(
         }
 
         let avail_width_pt = ui.available_width().max(cell);
+        let left_len = zones.left_global.len();
+        let mid_end = left_len + zones.middle_contextual.len();
+        // Reserve a sheet-independent middle-zone floor (`380 pt`) before expanding outer anchors
+        // (`Save`/`Paste`) so `LeftGlobal` & `RightGlobal` never jump across sheet switches at `1024 pt`.
+        let full_outer_floor_pt = if compact_mode {
+            0.0
+        } else {
+            let left_w: f32 = specs.get(..left_len).unwrap_or(&[]).iter().map(|s| s.full_labelled_w_pt).sum();
+            let right_w: f32 = specs.get(mid_end..).unwrap_or(&[]).iter().map(|s| s.full_labelled_w_pt).sum();
+            let outer_seps = (left_len.saturating_sub(1) + zones.right_global.len() + 2) as f32 * sep_w;
+            let middle_floor = cell * 10.0 + sep_w * 2.0;
+            left_w + right_w + utilities_width + outer_seps + middle_floor
+        };
+        let compact_outer_anchors = !compact_mode && avail_width_pt < full_outer_floor_pt;
         let fit = fit_captioned_toolbar_groups(&CaptionedToolbarFitInput {
             avail_width_pt,
             compact_mode,
+            compact_outer_anchors,
             include_trailing_utility,
             group_sep_w_pt: sep_w,
-            more_btn_w_pt: cell + sep_w,
+            more_btn_w_pt: cell + (sep_w - gap).max(0.0),
             search_field_w_pt: f32::INFINITY,
             search_icon_w_pt: utilities_width,
             split_w_pt: 0.0,
@@ -681,44 +704,76 @@ pub(super) fn render_captioned_toolbar(
             groups: &specs,
         });
 
-        let mut any_visible = false;
-        let mut trailing_help = None;
-        for ((group, measured), &mode) in groups.iter().zip(&specs).zip(&fit.modes) {
+        let paint_sep = |ui: &mut egui::Ui, meta: &mut FrameInspectMeta| {
+            if compact_mode {
+                paint_toolbar_divider(ui, tokens, band_h);
+            } else {
+                paint_band_divider(ui, tokens, band_h, meta);
+            }
+        };
+
+        let mut any_left_or_mid = false;
+        // Zone 1 (`LeftGlobal`): pinned leading landmarks (`File`, `Undo`, `Clipboard`; after `Home`).
+        for (idx, group) in zones.left_global.iter().enumerate() {
+            let Some((measured, &mode)) = specs.get(idx).zip(fit.modes.get(idx)) else { continue };
             if mode == GroupDisplayMode::InMoreMenu {
                 overflow.items.extend(collect_group_dropdown_options(group));
                 continue;
             }
-            if include_trailing_utility && group.id == CaptionedGroupId::Help {
-                trailing_help = Some((group, measured, mode));
-                continue;
+            if any_left_or_mid {
+                paint_sep(ui, meta);
             }
-            if any_visible {
-                if compact_mode {
-                    paint_toolbar_divider(ui, tokens, band_h);
-                } else {
-                    paint_band_divider(ui, tokens, band_h, meta);
-                }
-            }
-            any_visible = true;
+            any_left_or_mid = true;
             render_captioned_group_box(ui, tokens, group, measured, mode, enabled, state, anchors, &mut active_dropdown, meta, intents);
         }
 
-        if fit.show_more_button {
-            if any_visible {
-                if compact_mode {
-                    paint_toolbar_divider(ui, tokens, band_h);
-                } else {
-                    paint_band_divider(ui, tokens, band_h, meta);
-                }
+        // Zone 2 (`MiddleContextual`): single bounded per-sheet middle zone (+ optional `More ▾`
+        // placed before the elastic filler so `RightGlobal` never shifts horizontally).
+        for (offset, group) in zones.middle_contextual.iter().enumerate() {
+            let idx = left_len + offset;
+            let Some((measured, &mode)) = specs.get(idx).zip(fit.modes.get(idx)) else { continue };
+            if mode == GroupDisplayMode::InMoreMenu {
+                overflow.items.extend(collect_group_dropdown_options(group));
+                continue;
             }
+            if any_left_or_mid {
+                paint_sep(ui, meta);
+            }
+            any_left_or_mid = true;
+            render_captioned_group_box(ui, tokens, group, measured, mode, enabled, state, anchors, &mut active_dropdown, meta, intents);
+        }
+
+        // Collect any spilled `RightGlobal` items into `overflow.items` before rendering `More ▾`,
+        // and measure the exact rendered width of the surviving `RightGlobal` trailing cluster.
+        let mut visible_right_count = 0usize;
+        let mut right_groups_w = 0.0_f32;
+        for (offset, group) in zones.right_global.iter().enumerate() {
+            let idx = mid_end + offset;
+            let Some((measured, &mode)) = specs.get(idx).zip(fit.modes.get(idx)) else { continue };
+            if mode == GroupDisplayMode::InMoreMenu {
+                overflow.items.extend(collect_group_dropdown_options(group));
+            } else {
+                visible_right_count += 1;
+                right_groups_w += measured.width_for(mode);
+            }
+        }
+
+        if fit.show_more_button {
+            if any_left_or_mid {
+                paint_sep(ui, meta);
+            }
+            any_left_or_mid = true;
             ui.allocate_ui_with_layout(Vec2::new(cell, band_h), egui::Layout::top_down(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if !compact_mode {
                     ui.add_space(m.toolbar_caption_pt() + gap);
                 }
                 let (response, clicked) = render_band_item_button(ui, tokens, meta, &more_act, state.overflow_menu_open, false);
+                let alt_down = response.has_focus()
+                    && enabled
+                    && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::ALT, egui::Key::ArrowDown);
                 overflow.anchor = Some(response.rect);
-                if clicked {
+                if clicked || alt_down {
                     let next = !state.overflow_menu_open;
                     state.close_all_popups();
                     state.overflow_menu_open = next;
@@ -726,7 +781,40 @@ pub(super) fn render_captioned_toolbar(
             });
         }
 
-        let _ = trailing_help;
+        // Elastic filler between `MiddleContextual` and `RightGlobal` (`V4.8`, `V7.7`, `R36.2`)
+        // so `Export`, `Pane`, and `Help`/`Search` anchor as one spatially stable trailing cluster.
+        let show_trailing_utility =
+            include_trailing_utility && (fit.search != crate::egui_shell::top_bar_fit::SearchVisibility::Hidden || fit.split_toggle);
+        let has_right_cluster = visible_right_count > 0 || show_trailing_utility;
+        if has_right_cluster {
+            let right_inner_seps = visible_right_count.saturating_sub(1) as f32 * sep_w;
+            let util_block_w = if show_trailing_utility { (if visible_right_count > 0 { sep_w } else { 0.0 }) + utilities_width } else { 0.0 };
+            let leading_right_sep = if any_left_or_mid { sep_w } else { 0.0 };
+            let right_cluster_total_w = leading_right_sep + right_groups_w + right_inner_seps + util_block_w;
+            let filler = (ui.available_width() - right_cluster_total_w).max(0.0);
+            if filler > 0.0 {
+                ui.add_space(filler);
+            }
+            if any_left_or_mid {
+                paint_sep(ui, meta);
+            }
+        }
+
+        // Zone 3 (`RightGlobal`): pinned trailing landmarks (`Export`, `Pane`, compact `Help`, `Help`/`Search`).
+        let mut rendered_right = false;
+        for (offset, group) in zones.right_global.iter().enumerate() {
+            let idx = mid_end + offset;
+            let Some((measured, &mode)) = specs.get(idx).zip(fit.modes.get(idx)) else { continue };
+            if mode == GroupDisplayMode::InMoreMenu {
+                continue;
+            }
+            if rendered_right {
+                paint_sep(ui, meta);
+            }
+            rendered_right = true;
+            render_captioned_group_box(ui, tokens, group, measured, mode, enabled, state, anchors, &mut active_dropdown, meta, intents);
+        }
+
         render_trailing_utilities_section(
             ui,
             TrailingUtilitiesCtx {
@@ -735,11 +823,10 @@ pub(super) fn render_captioned_toolbar(
                 include_trailing_utility,
                 search_vis: fit.search,
                 split_toggle: fit.split_toggle,
-                show_sep: any_visible || fit.show_more_button,
+                show_sep: rendered_right,
                 band_h,
                 cell,
                 gap,
-                sep_w,
                 utilities_width,
                 utilities_title,
                 search_shortcut: &search_shortcut,
@@ -768,7 +855,6 @@ struct TrailingUtilitiesCtx<'a> {
     band_h: f32,
     cell: f32,
     gap: f32,
-    sep_w: f32,
     utilities_width: f32,
     utilities_title: &'a str,
     search_shortcut: &'a str,
@@ -796,7 +882,6 @@ fn render_trailing_utilities_section(
         band_h,
         cell,
         gap,
-        sep_w,
         utilities_width,
         utilities_title,
         search_shortcut,
@@ -840,8 +925,6 @@ fn render_trailing_utilities_section(
     if !show_trailing_utility {
         return;
     }
-    let filler = (ui.available_width() - utilities_width - if show_sep { sep_w } else { 0.0 }).max(0.0);
-    ui.add_space(filler);
     if show_sep {
         if compact_mode {
             paint_toolbar_divider(ui, tokens, band_h);

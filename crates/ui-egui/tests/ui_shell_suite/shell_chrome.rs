@@ -4158,7 +4158,7 @@ fn assert_toolbar_grid_cells_and_splits(
 ) -> TestRes {
     let near = |a: f32, b: f32| (a - b).abs() <= 0.6;
     let lower = upper + 40.0;
-    let full_anchors = width >= 1440.0;
+    let full_anchors = width >= 1200.0;
     let is_en = locale == "en";
     let anchor_w_ok = |w: f32| if is_en { near(w, 60.0) } else { w >= 59.4 };
     let is_h_split_trigger =
@@ -4181,11 +4181,8 @@ fn assert_toolbar_grid_cells_and_splits(
         )
     };
     for &(id, rect, icon) in cells {
-        if id == "toolbar.analyze" {
-            assert!(
-                anchor_w_ok(rect.width()) && near(rect.height(), 76.0) && near(rect.top(), upper),
-                "{id} anchor rect mismatch ({locale} {width}): {rect:?}"
-            );
+        if id == "toolbar.analyze" && near(rect.height(), 76.0) {
+            assert!(anchor_w_ok(rect.width()) && near(rect.top(), upper), "{id} anchor rect mismatch ({locale} {width}): {rect:?}");
             assert!(
                 near(icon.width(), 32.0)
                     && near(icon.height(), 32.0)
@@ -4222,7 +4219,7 @@ fn assert_toolbar_grid_cells_and_splits(
             let expected_w = if is_h_split_trigger(id) { 24.0 } else { 36.0 };
             assert!(near(rect.width(), expected_w) && near(rect.height(), 36.0), "{id} has an unexpected grid cell size: {rect:?}");
             assert!(near(rect.top(), upper) || near(rect.top(), lower), "{id} falls between rows: {rect:?}");
-            let expected_icon = if is_landmark_hero(id) { 24.0 } else { 22.0 };
+            let expected_icon = if is_landmark_hero(id) || id == "toolbar.analyze" { 24.0 } else { 22.0 };
             let dx = (icon.center().x - rect.center().x).abs();
             let dy = (icon.center().y - rect.center().y).abs();
             assert!(
@@ -4261,10 +4258,10 @@ fn captioned_toolbar_all_four_views_share_one_rendered_grid() -> TestRes {
     exec(&mut app, "layout.create", json!({ "sheet_id": "grid-layout", "title": "Figure 1" }))?;
     app.host_draws_menu_bar = false;
     let views: [(&str, &[&str]); 4] = [
-        ("ds-col13", &["analysis", "change", "export"]),
-        (result_id, &["analysis", "interpret", "change", "export"]),
-        ("gs-col13", &["analysis", "change", "draw", "write", "text", "export"]),
-        ("grid-layout", &["change", "arrange", "write", "text", "export"]),
+        ("ds-col13", &["sheet", "analysis", "change", "import"]),
+        (result_id, &["sheet", "analysis", "interpret", "change"]),
+        ("gs-col13", &["sheet", "analysis", "change", "draw", "write", "text"]),
+        ("grid-layout", &["sheet", "change", "arrange", "write", "text"]),
     ];
     let near = |a: f32, b: f32| (a - b).abs() <= 0.6;
     for (locale, scale, width) in [("en", 1.0, 1440.0), ("de", 1.5, 1440.0), ("en", 1.0, 1024.0)] {
@@ -4275,55 +4272,45 @@ fn captioned_toolbar_all_four_views_share_one_rendered_grid() -> TestRes {
             driver.run_settled();
             assert!(has_widget(&driver, "menu.file"), "{sheet_id} is missing the application menu");
             let marks = &driver.frame_meta().toolbar_grid;
-            let captions: Vec<_> = marks
-                .iter()
-                .filter_map(|mark| match mark {
-                    ToolbarGridMark::Caption { group_id, rect } => Some((*group_id, *rect)),
-                    _ => None,
-                })
-                .collect();
+            let mut captions = Vec::new();
+            let mut cells = Vec::new();
+            let mut split_cells = Vec::new();
+            let mut dividers = Vec::new();
+            for mark in marks {
+                match mark {
+                    ToolbarGridMark::Caption { group_id, rect } => captions.push((*group_id, *rect)),
+                    ToolbarGridMark::Cell { widget_id, rect, icon, .. } => cells.push((widget_id.as_str(), *rect, *icon)),
+                    ToolbarGridMark::Split { rect } => split_cells.push(*rect),
+                    ToolbarGridMark::Divider { rect } => dividers.push(*rect),
+                }
+            }
             let names: Vec<_> = captions.iter().map(|(id, _)| id.trim_start_matches("toolbar.group.")).collect();
-            assert_eq!(
-                names,
-                ["home", "file", "sheet", "undo", "clipboard"]
-                    .into_iter()
-                    .chain(contextual.iter().copied())
-                    .chain(["pane", "workspace"])
-                    .collect::<Vec<_>>(),
-                "{sheet_id} {locale} {width}"
-            );
+            let (left_names, right_names) = (["home", "file", "undo", "clipboard"], ["export", "pane", "workspace"]);
+            if width >= 1440.0 {
+                let want: Vec<_> = left_names.into_iter().chain(contextual.iter().copied()).chain(right_names).collect();
+                assert_eq!(names, want, "{sheet_id} {locale} {width}");
+            } else {
+                assert!(names.starts_with(&left_names) && names.ends_with(&right_names), "{sheet_id}: {names:?}");
+            }
             let (_, caption) = captions.first().ok_or("missing toolbar caption")?;
             assert!(captions.iter().all(|(_, rect)| near(rect.top(), caption.top()) && near(rect.height(), 18.0)));
             let upper = caption.bottom() + 4.0;
-            let cells: Vec<_> = marks
-                .iter()
-                .filter_map(|mark| match mark {
-                    ToolbarGridMark::Cell { widget_id, rect, icon, .. } => Some((widget_id.as_str(), *rect, *icon)),
-                    _ => None,
-                })
-                .collect();
-            let split_cells: Vec<_> = marks
-                .iter()
-                .filter_map(|mark| match mark {
-                    ToolbarGridMark::Split { rect } => Some(*rect),
-                    _ => None,
-                })
-                .collect();
             assert_toolbar_grid_cells_and_splits(&cells, &split_cells, upper, locale, width)?;
             for (group_id, caption) in &captions {
                 let group_cells: Vec<_> = cells.iter().filter(|(_, rect, _)| caption.x_range().contains(rect.center().x)).collect();
                 let left = group_cells.iter().map(|(_, rect, _)| rect.left()).fold(f32::INFINITY, f32::min);
                 assert!(left.is_finite(), "{group_id} has no controls");
-                if *group_id == "toolbar.group.file" || *group_id == "toolbar.group.clipboard" {
+                if matches!(*group_id, "toolbar.group.file" | "toolbar.group.clipboard") {
                     continue;
                 }
+                let is_tall_analyze = |id: &str, r: egui::Rect| id == "toolbar.analyze" && near(r.height(), 76.0);
                 let grid_left = if *group_id == "toolbar.group.analysis" {
-                    group_cells.iter().filter(|(id, ..)| *id != "toolbar.analyze").map(|(_, rect, _)| rect.left()).fold(f32::INFINITY, f32::min)
+                    group_cells.iter().filter(|(id, r, _)| !is_tall_analyze(id, *r)).map(|(_, r, _)| r.left()).fold(f32::INFINITY, f32::min)
                 } else {
                     left
                 };
                 for (id, rect, _) in group_cells {
-                    if *id == "toolbar.analyze" {
+                    if is_tall_analyze(id, *rect) {
                         continue;
                     }
                     let col = ((rect.left() - grid_left) / 40.0).round();
@@ -4331,27 +4318,21 @@ fn captioned_toolbar_all_four_views_share_one_rendered_grid() -> TestRes {
                 }
             }
             assert_three_tone_toolbar_landmarks(marks, &captions, &format!("{sheet_id} {locale} {width}"));
-            let dividers: Vec<_> = marks
-                .iter()
-                .filter_map(|mark| match mark {
-                    ToolbarGridMark::Divider { rect } => Some(*rect),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(dividers.len(), captions.len() - 1);
-            for (divider, pair) in dividers.iter().zip(captions.windows(2)) {
-                let [(_, before), (after_id, after)] = pair else { continue };
-                assert!(near(divider.width(), 12.0) && near(divider.top(), caption.top()));
-                if *after_id == "toolbar.group.workspace" {
-                    assert!(divider.left() >= before.right() - 0.6 && near(divider.right(), after.left()));
-                } else {
-                    assert!(near(before.right(), divider.left()) && divider.right() <= after.left() + 0.6);
+            if width >= 1440.0 {
+                assert_eq!(dividers.len(), captions.len() - 1);
+                for (divider, pair) in dividers.iter().zip(captions.windows(2)) {
+                    let [(_, before), (after_id, after)] = pair else { continue };
+                    assert!(near(divider.width(), 12.0) && near(divider.top(), caption.top()));
+                    if *after_id == "toolbar.group.export" {
+                        assert!(divider.left() >= before.right() - 0.6 && near(divider.right(), after.left()));
+                    } else {
+                        assert!(near(before.right(), divider.left()) && divider.right() <= after.left() + 0.6);
+                    }
                 }
             }
-            let shared_count = if width >= 1440.0 { 15 } else { 7 };
-            let anchors: Vec<_> = cells.iter().take(shared_count).map(|(id, rect, icon)| ((*id).to_owned(), *rect, *icon)).collect();
+            let anchors: Vec<_> = cells.iter().take(13).map(|(id, rect, icon)| ((*id).to_owned(), *rect, *icon)).collect();
             if let Some(previous) = &shared_anchors {
-                assert_eq!(&anchors, previous, "common controls moved on {sheet_id} ({locale} {width})");
+                assert_eq!(&anchors, previous, "left landmark controls moved on {sheet_id} ({locale} {width})");
             } else {
                 shared_anchors = Some(anchors);
             }
