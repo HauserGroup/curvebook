@@ -256,12 +256,7 @@ fn rv18_initialize_and_shutdown_lifecycle_guards_preserve_stateless_default() {
 fn initialize_negotiates_modern_protocol_revisions_and_advertises_server_info() {
     for version in ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"] {
         let mut state = McpServerState::new();
-        let req = json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": { "protocolVersion": version }
-        });
+        let req = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": version } });
         let resp = super::dispatch_json_value(req, &mut state).expect("initialize response");
         let result = &resp["result"];
         assert_eq!(result["protocolVersion"], json!(version));
@@ -269,7 +264,15 @@ fn initialize_negotiates_modern_protocol_revisions_and_advertises_server_info() 
         assert_eq!(result["serverInfo"]["title"], json!("CurveBook"));
         assert_eq!(result["serverInfo"]["websiteUrl"], json!("https://curvebook.org"));
         assert!(result["serverInfo"]["description"].as_str().is_some_and(|s| !s.is_empty()));
+        assert_eq!(result["instructions"], json!(super::SERVER_INSTRUCTIONS));
     }
+
+    // Verify `SERVER_INSTRUCTIONS` carries GUI inspection vs. screenshot guidance with live tool names.
+    for token in ["`gui`", "`ui_inspect`", "AccessKit", "`doc_inspect`", "`ui_screenshot`", "`target`"] {
+        assert!(super::SERVER_INSTRUCTIONS.contains(token), "SERVER_INSTRUCTIONS missing {token}");
+    }
+    assert!(crate::GUI_TOOL_NAMES.contains(&"ui_inspect") && crate::GUI_TOOL_NAMES.contains(&"ui_screenshot"));
+    assert!(crate::list_tools().iter().any(|tool| tool.name == "doc_inspect"));
 
     // Unsupported or omitted protocolVersion falls back to the latest legacy initialize revision.
     for params in [json!({ "protocolVersion": "1999-01-01" }), json!({})] {
@@ -285,12 +288,7 @@ fn initialize_negotiates_modern_protocol_revisions_and_advertises_server_info() 
 #[test]
 fn initialize_advertises_offline_icons_resources_list_changed_and_logging_capability() {
     let mut state = McpServerState::new();
-    let req = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": { "protocolVersion": "2025-11-25" }
-    });
+    let req = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-11-25" } });
     let resp = super::dispatch_json_value(req, &mut state).expect("initialize response");
     let result = &resp["result"];
     assert_eq!(result["capabilities"]["resources"]["subscribe"], json!(false));
