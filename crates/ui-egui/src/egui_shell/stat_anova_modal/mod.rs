@@ -322,7 +322,7 @@ fn compute_modal_dimensions(screen_rect: Rect) -> (f32, f32) {
     let max_w = (screen_rect.width() - 24.0).max(280.0);
     let max_h = (screen_rect.height() - 24.0).max(240.0);
     let target_w = max_w.min(760.0);
-    let target_h = max_h.min(560.0);
+    let target_h = max_h.min(680.0);
     (target_w, target_h)
 }
 

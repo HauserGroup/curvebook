@@ -506,23 +506,25 @@ pub(in crate::egui_shell) fn render_dataset_checklist_with_title(
         if titles.is_empty() {
             return;
         }
-        form.section_title_with_tooltip(
-            "Included Data Sets / Columns",
-            "Choose which data columns are included in this analysis. Unchecked columns remain untouched in the source table.",
-        );
+        form.horizontal(|row| {
+            row.section_title_with_tooltip(
+                "Included Data Sets / Columns",
+                "Choose which data columns are included in this analysis. Unchecked columns remain untouched in the source table.",
+            );
+            row.ui.add_space(row.tokens.metrics.space_md);
+            if row.modal_checkbox("edit.dataset.all", "All Data Sets / Columns", selected_data_sets.is_empty(), &ControlEnablement::enabled()) {
+                intents.push(UiIntent::StatParams(StatParamsIntent::SelectAllDatasets));
+            }
+        });
+    } else if form.modal_checkbox("edit.dataset.all", "All Data Sets / Columns", selected_data_sets.is_empty(), &ControlEnablement::enabled()) {
+        intents.push(UiIntent::StatParams(StatParamsIntent::SelectAllDatasets));
     }
-    let items = std::iter::once(CheckItem::new("edit.dataset.all", "All Data Sets / Columns", selected_data_sets.is_empty(), None)).chain(
-        titles.iter().enumerate().map(|(idx, col_title)| {
-            let on = selected_data_sets.is_empty() || selected_data_sets.contains(&idx);
-            CheckItem::new(format!("edit.dataset.{idx}"), col_title.as_str(), on, Some(idx))
-        }),
-    );
-    form.check_list(items, |choice| {
-        let intent = match choice {
-            None => StatParamsIntent::SelectAllDatasets,
-            Some(idx) => StatParamsIntent::ToggleDataset { idx },
-        };
-        intents.push(UiIntent::StatParams(intent));
+    let items = titles.iter().enumerate().map(|(idx, col_title)| {
+        let on = selected_data_sets.is_empty() || selected_data_sets.contains(&idx);
+        CheckItem::new(format!("edit.dataset.{idx}"), col_title.as_str(), on, idx)
+    });
+    form.check_list(items, |idx| {
+        intents.push(UiIntent::StatParams(StatParamsIntent::ToggleDataset { idx }));
     });
 }
 

@@ -147,6 +147,10 @@ pub(super) fn render_multiplicity_dropdown(
             });
         }
     }
+    let vis_clip = if form.meta.viewport_rect.is_positive() { form.ui.clip_rect().intersect(form.meta.viewport_rect) } else { form.ui.clip_rect() };
+    if !vis_clip.intersects(cb.response.rect) {
+        form.ui.ctx().accesskit_node_builder(cb.response.id, |node| node.set_hidden());
+    }
     record_widget(
         form.ui,
         form.meta,

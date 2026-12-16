@@ -8,7 +8,7 @@ use crate::dialogs_canvas::ConstantHookPickerState;
 use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
-use super::super::form_ctx::{FormCtx, StepperRowSpec};
+use super::super::form_ctx::{FormCtx, SegmentItem, StepperRowSpec};
 use super::super::ui_kit::{LinkButtonSpec, TooltipMode, TooltipSpec, link_button};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
 use super::InitialGuessCache;
@@ -44,32 +44,10 @@ pub(super) fn render_fit_constrain_tab(
         );
         form.ui.group(|ui| {
             let mut grp = FormCtx::modal(ui, tokens, form.meta);
-            grp.horizontal_wrapped(|row| {
-                row.ui.label(egui::RichText::new(p).strong().color(tokens.text_strong));
-                for (slug, lbl, scope_eq) in [
-                    ("local", "No constraint", matches!(rule.scope, ParameterScope::Local)),
-                    ("shared", "Shared global", matches!(rule.scope, ParameterScope::SharedGlobal)),
-                    ("fixed", "Constant", matches!(rule.scope, ParameterScope::Constant(_))),
-                    ("col_title", "Col Title", matches!(rule.scope, ParameterScope::ColumnTitleConstant)),
-                ] {
-                    if row.modal_seg_btn(&format!("fit.con.rule.{p}.{slug}"), lbl, scope_eq, &en) {
-                        let new_scope = match slug {
-                            "shared" => ParameterScope::SharedGlobal,
-                            "fixed" => {
-                                let cur = match rule.scope {
-                                    ParameterScope::Constant(v) => v,
-                                    _ => 1.0,
-                                };
-                                state.constant_drafts.insert(p.clone(), format_fit_number(cur, locale_preset));
-                                ParameterScope::Constant(cur)
-                            }
-                            "col_title" => ParameterScope::ColumnTitleConstant,
-                            _ => ParameterScope::Local,
-                        };
-                        update_param_rule(spec, p, |r| r.scope = new_scope, intents);
-                    }
-                }
-                if row.modal_seg_btn(
+            grp.horizontal(|hdr| {
+                hdr.ui.label(egui::RichText::new(p).strong().color(tokens.text_strong));
+                hdr.ui.add_space(hdr.tokens.metrics.space_sm);
+                if hdr.modal_seg_btn(
                     &format!("fit.con.hook.{p}"),
                     "🔗 Hook",
                     matches!(rule.scope, ParameterScope::HookedConstant(_)) || hook_target.as_deref() == Some(p.as_str()),
@@ -79,6 +57,32 @@ pub(super) fn render_fit_constrain_tab(
                     state.inline_hook_param.clone_from(&hook_target);
                 }
             });
+            if let Some(slug) = grp.segmented_row([
+                SegmentItem::new(format!("fit.con.rule.{p}.local"), "No constraint", "local", matches!(rule.scope, ParameterScope::Local)),
+                SegmentItem::new(format!("fit.con.rule.{p}.shared"), "Shared global", "shared", matches!(rule.scope, ParameterScope::SharedGlobal)),
+                SegmentItem::new(format!("fit.con.rule.{p}.fixed"), "Constant", "fixed", matches!(rule.scope, ParameterScope::Constant(_))),
+                SegmentItem::new(
+                    format!("fit.con.rule.{p}.col_title"),
+                    "Col Title",
+                    "col_title",
+                    matches!(rule.scope, ParameterScope::ColumnTitleConstant),
+                ),
+            ]) {
+                let new_scope = match slug {
+                    "shared" => ParameterScope::SharedGlobal,
+                    "fixed" => {
+                        let cur = match rule.scope {
+                            ParameterScope::Constant(v) => v,
+                            _ => 1.0,
+                        };
+                        state.constant_drafts.insert(p.clone(), format_fit_number(cur, locale_preset));
+                        ParameterScope::Constant(cur)
+                    }
+                    "col_title" => ParameterScope::ColumnTitleConstant,
+                    _ => ParameterScope::Local,
+                };
+                update_param_rule(spec, p, |r| r.scope = new_scope, intents);
+            }
 
             if let ParameterScope::Constant(val) = rule.scope {
                 let mut text = state.constant_drafts.get(p).cloned().unwrap_or_else(|| format_fit_number(val, locale_preset));
@@ -128,45 +132,44 @@ pub(super) fn render_fit_constrain_tab(
             }
 
             render_param_bound_inputs(&mut grp, tab_ctx, p, &rule, state, intents);
-        });
-    }
 
-    if let Some(target_param) = hook_target
-        && param_names.contains(&target_param)
-    {
-        form.ui.add_space(6.0);
-        egui::Frame::NONE
-            .fill(tokens.panel_bg)
-            .stroke(Stroke::new(1.2, tokens.accent))
-            .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_md))
-            .inner_margin(Vec2::new(8.0, 6.0))
-            .show(form.ui, |ui| {
-                let mut picker = ConstantHookPickerState::default();
-                picker.open_for_document(result_sheet_id.clone(), Some(target_param.clone()), doc);
-                let mut hook_form = FormCtx::modal(ui, tokens, form.meta);
-                hook_form.section_title_with_tooltip(
-                    &format!("Link Constant to `{target_param}`"),
-                    "Bind this fit parameter dynamically to a named Info Sheet constant so updates propagate automatically.",
-                );
-                egui::ScrollArea::vertical().id_salt("fit.con.hook_opt.scroll").max_height(180.0).auto_shrink([false, true]).show(
-                    hook_form.ui,
-                    |ui| {
-                        let mut scroll_form = FormCtx::modal(ui, tokens, hook_form.meta);
-                        for opt in &picker.options {
-                            if scroll_form.modal_seg_btn(
-                                &format!("fit.con.hook_opt.{}.{}", target_param, opt.label),
-                                &format!("{} ({})", opt.label, opt.preview_value),
-                                false,
-                                &en,
-                            ) {
-                                let source = opt.source.clone();
-                                update_param_rule(spec, &target_param, move |r| r.scope = ParameterScope::HookedConstant(source), intents);
-                                state.inline_hook_param = None;
-                            }
-                        }
-                    },
-                );
-            });
+            if hook_target.as_deref() == Some(p.as_str()) {
+                grp.ui.add_space(4.0);
+                egui::Frame::NONE
+                    .fill(tokens.panel_bg)
+                    .stroke(Stroke::new(1.2, tokens.accent))
+                    .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_md))
+                    .inner_margin(Vec2::new(8.0, 6.0))
+                    .show(grp.ui, |ui| {
+                        let mut picker = ConstantHookPickerState::default();
+                        picker.open_for_document(result_sheet_id.clone(), Some(p.clone()), doc);
+                        let mut hook_form = FormCtx::modal(ui, tokens, grp.meta);
+                        hook_form.section_title_with_tooltip(
+                            &format!("Link Constant to `{p}`"),
+                            "Bind this fit parameter dynamically to a named Info Sheet constant so updates propagate automatically.",
+                        );
+                        egui::ScrollArea::vertical()
+                            .id_salt(("fit.con.hook_opt.scroll", p.as_str()))
+                            .max_height(140.0)
+                            .auto_shrink([false, true])
+                            .show(hook_form.ui, |ui| {
+                                let mut scroll_form = FormCtx::modal(ui, tokens, hook_form.meta);
+                                for opt in &picker.options {
+                                    if scroll_form.modal_seg_btn(
+                                        &format!("fit.con.hook_opt.{p}.{}", opt.label),
+                                        &format!("{} ({})", opt.label, opt.preview_value),
+                                        false,
+                                        &en,
+                                    ) {
+                                        let source = opt.source.clone();
+                                        update_param_rule(spec, p, move |r| r.scope = ParameterScope::HookedConstant(source), intents);
+                                        state.inline_hook_param = None;
+                                    }
+                                }
+                            });
+                    });
+            }
+        });
     }
 }
 

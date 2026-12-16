@@ -353,6 +353,7 @@ fn two_group_tost_toggle_has_no_prefill_disables_ok_and_exposes_reason_field() -
     driver.run_settled();
 
     // Enabling TOST equivalence must NOT prefill -0.5 / +0.5; bounds start empty, reason field appears, and OK is disabled.
+    driver.click_widget_id("edit.tg.advanced_options_toggle")?;
     driver.click_widget_id("edit.tg.tost_enable")?;
     driver.run_settled();
 

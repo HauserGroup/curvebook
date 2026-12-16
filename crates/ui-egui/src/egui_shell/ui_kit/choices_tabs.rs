@@ -153,6 +153,11 @@ fn choice_row_inner(
             WidgetInfo::selected(ak_role, enabled, checked, ak_name.clone())
         }
     });
+    if !spec.enabled
+        && let Some(reason) = spec.disabled_reason.map(str::trim).filter(|s| !s.is_empty())
+    {
+        ui.ctx().accesskit_node_builder(resp.id, |node| node.set_description(reason.to_owned()));
+    }
 
     let resp = show_domain_help_tooltip(ui, tokens, resp, spec.enabled, spec.disabled_reason, ellipsized, spec.label, custom_tip, spec.tooltip_mode);
 
@@ -176,15 +181,23 @@ fn choice_row_inner(
     spec.enabled && resp.clicked()
 }
 
+/// Maximum short options permitted on a single-line [`segmented_control`] (`V7.4`).
+pub const MAX_SEGMENTED_OPTIONS: usize = 4;
+
 /// Configuration for [`segmented_control`] (`docs/design-language.md` §7).
 pub struct SegmentedOption<'a> {
     pub widget_id: &'a str,
     pub label: &'a str,
     pub tooltip: Option<&'a str>,
     pub value: Option<Value>,
+    pub disabled_reason: Option<&'a str>,
 }
 
 /// Render an equal-width segmented control on a shared `surface_recessed` track with `FrameInspectMeta` recording.
+///
+/// Enforces `V7.4` (`<= 4` short options on one line; falls back to a vertical radio stack when
+/// given more than 4 options) and exposes per-segment `disabled_reason` via tooltip,
+/// `FrameInspectMeta`, and AccessKit description (`I5.9`).
 pub fn segmented_control(
     ui: &mut Ui,
     tokens: &Tokens,
@@ -198,6 +211,38 @@ pub fn segmented_control(
         return None;
     }
     let m = tokens.metrics;
+    let tooltip_mode = if z_layer == ZLayer::ModalDialog { TooltipMode::ModalAlwaysOpen } else { TooltipMode::Standard };
+    if options.len() > MAX_SEGMENTED_OPTIONS {
+        let mut clicked = None;
+        for (idx, opt) in options.iter().enumerate() {
+            let opt_reason = opt.disabled_reason.map(str::trim).filter(|s| !s.is_empty());
+            let seg_enabled = enabled && opt_reason.is_none();
+            let is_sel = idx == selected;
+            let hit = choice_row_with_tooltip(
+                ui,
+                tokens,
+                meta,
+                ChoiceRowSpec {
+                    widget_id: opt.widget_id,
+                    label: opt.label,
+                    checked: is_sel,
+                    is_radio: true,
+                    enabled: seg_enabled,
+                    disabled_reason: (!seg_enabled).then_some(opt_reason).flatten(),
+                    font_size: m.font_ui_body_pt,
+                    row_height: m.min_hit_target_pt,
+                    z_layer,
+                    value: opt.value.clone().unwrap_or_else(|| json!({ "selected": is_sel })),
+                    tooltip_mode,
+                },
+                opt.tooltip,
+            );
+            if hit && !is_sel {
+                clicked = Some(idx);
+            }
+        }
+        return clicked;
+    }
     let count = options.len();
     let total_w = ui.available_width().max(m.min_hit_target_pt * (count as f32) + m.space_xs);
     let track_h = m.min_hit_target_pt + m.space_xs;
@@ -252,25 +297,34 @@ pub fn segmented_control(
     let mut clicked = None;
     let mut cursor_x = inner.left();
     for (idx, opt) in options.iter().enumerate() {
+        let opt_reason = opt.disabled_reason.map(str::trim).filter(|s| !s.is_empty());
+        let seg_enabled = enabled && opt_reason.is_none();
+        let disabled_reason = (!seg_enabled).then_some(opt_reason).flatten();
         let seg_w = seg_widths[idx];
         let seg_right = if idx + 1 == count { inner.right().max(cursor_x + seg_w) } else { cursor_x + seg_w };
         let seg_rect = Rect::from_min_max(Pos2::new(cursor_x, inner.top()), Pos2::new(seg_right, inner.bottom()));
         cursor_x = seg_right;
-        let mut resp =
-            ui.interact(seg_rect, ui.make_persistent_id(("egui_shell.seg", opt.widget_id)), if enabled { Sense::click() } else { Sense::hover() });
+        let mut resp = ui.interact(
+            seg_rect,
+            ui.make_persistent_id(("egui_shell.seg", opt.widget_id)),
+            if seg_enabled { Sense::click() } else { Sense::hover() },
+        );
         let is_sel = idx == selected;
-        resp =
-            if enabled && !is_sel { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp.on_hover_cursor(egui::CursorIcon::Default) };
+        resp = if seg_enabled && !is_sel {
+            resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        } else {
+            resp.on_hover_cursor(egui::CursorIcon::Default)
+        };
         if is_sel {
             let border_col = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.accent } else { tokens.card_edge };
             paint_rect_snapped(ui.painter(), seg_rect, seg_r, tokens.surface_card, Stroke::new(m.stroke_thin_pt, border_col), StrokeKind::Inside);
-        } else if enabled && resp.hovered() {
+        } else if seg_enabled && resp.hovered() {
             paint_rect_snapped(ui.painter(), seg_rect, seg_r, tokens.hover_bg, Stroke::NONE, StrokeKind::Inside);
         }
-        if enabled && resp.has_focus() {
+        if seg_enabled && resp.has_focus() {
             paint_focus_ring_snapped(ui.painter(), seg_rect, seg_r, tokens);
         }
-        let fg = if !enabled {
+        let fg = if !seg_enabled {
             tokens.text_disabled
         } else if is_sel {
             tokens.text_strong
@@ -283,8 +337,11 @@ pub fn segmented_control(
         let text_y = centered_singleline_text_y(ui.painter(), snapped_seg, &galley);
         ui.painter().with_clip_rect(snapped_seg.shrink(m.space_xxs).intersect(ui.clip_rect())).galley(Pos2::new(text_x, text_y), galley, fg);
         let a11y_label = opt.label.to_owned();
-        resp.widget_info(move || WidgetInfo::selected(Role::RadioButton, enabled, is_sel, a11y_label.clone()));
-        resp = show_resolved_tooltip(ui, tokens, resp, enabled, None, ellipsized, opt.label, opt.tooltip, TooltipMode::Standard);
+        resp.widget_info(move || WidgetInfo::selected(Role::RadioButton, seg_enabled, is_sel, a11y_label.clone()));
+        if !seg_enabled && let Some(reason) = disabled_reason {
+            ui.ctx().accesskit_node_builder(resp.id, |node| node.set_description(reason.to_owned()));
+        }
+        resp = show_resolved_tooltip(ui, tokens, resp, seg_enabled, disabled_reason, ellipsized, opt.label, opt.tooltip, tooltip_mode);
         record_visible_viewport(
             ui,
             meta,
@@ -295,14 +352,14 @@ pub fn segmented_control(
                 label: opt.label,
                 command_id: None,
                 value: opt.value.clone().or_else(|| Some(json!({ "selected": is_sel }))),
-                enabled,
-                disabled_reason: None,
+                enabled: seg_enabled,
+                disabled_reason,
                 z_layer,
                 ellipsized,
                 full_label: ellipsized.then_some(opt.label),
             },
         );
-        if enabled && !is_sel && resp.clicked() {
+        if seg_enabled && !is_sel && resp.clicked() {
             clicked = Some(idx);
         }
     }
@@ -494,6 +551,11 @@ fn underline_tab_bar_inner(
                 let a11y_label = tab.label.to_owned();
                 let a11y_enabled = tab.enabled;
                 resp.widget_info(move || WidgetInfo::selected(Role::Tab, a11y_enabled, sel, a11y_label.clone()));
+                if !tab.enabled
+                    && let Some(reason) = tab.disabled_reason.map(str::trim).filter(|s| !s.is_empty())
+                {
+                    ui.ctx().accesskit_node_builder(resp.id, |node| node.set_description(reason.to_owned()));
+                }
                 if !tab.enabled || draw_bottom_hairline {
                     resp =
                         show_resolved_tooltip(ui, tokens, resp, tab.enabled, tab.disabled_reason, ellipsized, tab.label, tab.tooltip, tooltip_mode);

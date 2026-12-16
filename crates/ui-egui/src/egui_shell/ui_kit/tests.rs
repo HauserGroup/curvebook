@@ -488,8 +488,8 @@ fn r10_60_pr4a_segmented_control_pick_one_is_noop_when_already_selected() {
     crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
     let tokens = Tokens::for_mode(UiThemeMode::Light);
     let opts = [
-        SegmentedOption { widget_id: "seg.a", label: "Linear", tooltip: None, value: None },
-        SegmentedOption { widget_id: "seg.b", label: "Log10", tooltip: None, value: None },
+        SegmentedOption { widget_id: "seg.a", label: "Linear", tooltip: None, value: None, disabled_reason: None },
+        SegmentedOption { widget_id: "seg.b", label: "Log10", tooltip: None, value: None, disabled_reason: None },
     ];
 
     let run_frame = |events: Vec<egui::Event>, time: f64| -> (Option<usize>, FrameInspectMeta) {
@@ -791,7 +791,7 @@ fn button_family_roles_render_and_honor_control_stroke_invariants() {
                     ui,
                     &tokens,
                     &mut meta,
-                    &[SegmentedOption { widget_id: "s.a", label: "A", tooltip: None, value: None }],
+                    &[SegmentedOption { widget_id: "s.a", label: "A", tooltip: None, value: None, disabled_reason: None }],
                     0,
                     true,
                     ZLayer::Workspace,

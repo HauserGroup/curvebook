@@ -583,9 +583,9 @@ fn render_inputs_toggles_tabs_card(ui: &mut Ui, tokens: &Tokens, state: &mut Des
 
         ui.add_space(m.space_xs);
         let seg_opts = [
-            SegmentedOption { widget_id: "specimen.seg.linear", label: "Linear", tooltip: None, value: None },
-            SegmentedOption { widget_id: "specimen.seg.log10", label: "Log10", tooltip: None, value: None },
-            SegmentedOption { widget_id: "specimen.seg.log2", label: "Log2", tooltip: None, value: None },
+            SegmentedOption { widget_id: "specimen.seg.linear", label: "Linear", tooltip: None, value: None, disabled_reason: None },
+            SegmentedOption { widget_id: "specimen.seg.log10", label: "Log10", tooltip: None, value: None, disabled_reason: None },
+            SegmentedOption { widget_id: "specimen.seg.log2", label: "Log2", tooltip: None, value: None, disabled_reason: None },
         ];
         if let Some(seg) = ui_kit::segmented_control(ui, tokens, meta, &seg_opts, state.segmented_choice, true, ZLayer::Workspace) {
             state.segmented_choice = seg;

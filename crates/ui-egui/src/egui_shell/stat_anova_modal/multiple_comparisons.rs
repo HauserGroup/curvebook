@@ -22,7 +22,6 @@ pub(super) fn is_non_default_secondary_post_hoc_method(method: MultiplicityMetho
             | MultiplicityMethod::HolmBonferroni
             | MultiplicityMethod::GamesHowell
             | MultiplicityMethod::BenjaminiHochbergFdr
-            | MultiplicityMethod::None
     )
 }
 
@@ -60,17 +59,16 @@ pub(super) fn render_tab_multiple_comparisons(
         }
 
         card.ui.add_space(m.space_xs);
-        let primary_seg_methods: [(&str, &str, MultiplicityMethod); 5] = [
+        let primary_fwer_fdr_methods: [(&str, &str, MultiplicityMethod); 4] = [
             ("edit.post_hoc.games_howell", "games_howell", MultiplicityMethod::GamesHowell),
             ("edit.post_hoc.holm_bonferroni", "holm_bonferroni", MultiplicityMethod::HolmBonferroni),
             ("edit.post_hoc.holm_sidak", "holm_sidak", MultiplicityMethod::HolmSidak),
             ("edit.post_hoc.bh", "bh", MultiplicityMethod::BenjaminiHochbergFdr),
-            ("edit.post_hoc.none", "none", MultiplicityMethod::None),
         ];
-        if let Some(slug) = card.segmented_row(primary_seg_methods.into_iter().map(|(wid, slug, m)| {
-            SegmentItem::new(wid, post_hoc_banner_name(rc.locale, m), slug, mult.method == m)
-                .with_enablement(gate(m))
-                .with_tooltip(multiplicity_hover_help(rc.locale, m))
+        if let Some(slug) = card.segmented_row(primary_fwer_fdr_methods.into_iter().map(|(wid, slug, method)| {
+            SegmentItem::new(wid, post_hoc_banner_name(rc.locale, method), slug, mult.method == method)
+                .with_enablement(gate(method))
+                .with_tooltip(multiplicity_hover_help(rc.locale, method))
         })) {
             intents.push(UiIntent::StatParams(StatParamsIntent::SetMultiplicityMethod { slug: slug.to_owned() }));
         }
@@ -82,34 +80,64 @@ pub(super) fn render_tab_multiple_comparisons(
             tr(rc.locale, "stat_params.post_hoc.more_methods"),
             state.more_post_hoc_open,
             secondary_modified,
-            "Show additional multiplicity correction methods (Bonferroni, Hochberg, Hommel, Sidak, Scheffe, Fisher LSD, and FDR).",
+            "Show additional multiplicity correction methods (Bonferroni, Hochberg, Hommel, \u{0160}\u{00ed}d\u{00e1}k, Scheff\u{00e9}, Fisher LSD, uncorrected, and adaptive FDR).",
         ) {
             state.more_post_hoc_open = !state.more_post_hoc_open;
         }
         if state.more_post_hoc_open {
             card.ui.add_space(m.space_xs);
-            let secondary_seg_methods: [(&str, &str, MultiplicityMethod); 9] = [
+            card.disclosure_subgroup_title(
+                "Classical, Range & Contrast FWER",
+                Some("Single-step, step-up, range, and simultaneous-contrast familywise error-rate adjustments."),
+                true,
+            );
+            let fwer_secondary: [(&str, &str, MultiplicityMethod); 4] = [
                 ("edit.post_hoc.bonferroni", "bonferroni", MultiplicityMethod::Bonferroni),
+                ("edit.post_hoc.sidak", "sidak", MultiplicityMethod::Sidak),
                 ("edit.post_hoc.hochberg", "hochberg", MultiplicityMethod::Hochberg),
                 ("edit.post_hoc.hommel", "hommel", MultiplicityMethod::Hommel),
-                ("edit.post_hoc.sidak", "sidak", MultiplicityMethod::Sidak),
+            ];
+            if let Some(slug) = card.segmented_row(fwer_secondary.into_iter().map(|(wid, slug, method)| {
+                SegmentItem::new(wid, post_hoc_banner_name(rc.locale, method), slug, mult.method == method)
+                    .with_enablement(gate(method))
+                    .with_tooltip(multiplicity_hover_help(rc.locale, method))
+            })) {
+                intents.push(UiIntent::StatParams(StatParamsIntent::SetMultiplicityMethod { slug: slug.to_owned() }));
+            }
+            let range_secondary: [(&str, &str, MultiplicityMethod); 3] = [
                 ("edit.post_hoc.duncan", "duncan", MultiplicityMethod::Duncan),
                 ("edit.post_hoc.scheffe", "scheffe", MultiplicityMethod::Scheffe),
                 ("edit.post_hoc.fisher_lsd", "fisher_lsd", MultiplicityMethod::FisherLsd),
+            ];
+            if let Some(slug) = card.segmented_row(range_secondary.into_iter().map(|(wid, slug, method)| {
+                SegmentItem::new(wid, post_hoc_banner_name(rc.locale, method), slug, mult.method == method)
+                    .with_enablement(gate(method))
+                    .with_tooltip(multiplicity_hover_help(rc.locale, method))
+            })) {
+                intents.push(UiIntent::StatParams(StatParamsIntent::SetMultiplicityMethod { slug: slug.to_owned() }));
+            }
+
+            card.disclosure_subgroup_title(
+                "Adaptive FDR & Uncorrected",
+                Some("Two-stage adaptive BKY, arbitrary-dependence Benjamini\u{2013}Yekutieli FDR, or unadjusted pairwise tests."),
+                false,
+            );
+            let fdr_secondary: [(&str, &str, MultiplicityMethod); 3] = [
                 ("edit.post_hoc.bky", "bky", MultiplicityMethod::TwoStageBkyFdr),
                 ("edit.post_hoc.by", "by", MultiplicityMethod::BenjaminiYekutieliFdr),
+                ("edit.post_hoc.none", "none", MultiplicityMethod::None),
             ];
-            if let Some(slug) = card.segmented_row(secondary_seg_methods.into_iter().map(|(wid, slug, m)| {
-                SegmentItem::new(wid, post_hoc_banner_name(rc.locale, m), slug, mult.method == m)
-                    .with_enablement(gate(m))
-                    .with_tooltip(multiplicity_hover_help(rc.locale, m))
+            if let Some(slug) = card.segmented_row(fdr_secondary.into_iter().map(|(wid, slug, method)| {
+                SegmentItem::new(wid, post_hoc_banner_name(rc.locale, method), slug, mult.method == method)
+                    .with_enablement(gate(method))
+                    .with_tooltip(multiplicity_hover_help(rc.locale, method))
             })) {
                 intents.push(UiIntent::StatParams(StatParamsIntent::SetMultiplicityMethod { slug: slug.to_owned() }));
             }
         }
     });
 
-    form.ui.add_space(m.space_md);
+    form.ui.add_space(m.space_sm);
     super::super::ui_kit::settings_card(form.ui, tokens, Some("Comparison Scope & Threshold"), |ui| {
         let mut card = FormCtx::modal(ui, tokens, meta);
         let threshold_txt = format!("{:.3}", mult.threshold);

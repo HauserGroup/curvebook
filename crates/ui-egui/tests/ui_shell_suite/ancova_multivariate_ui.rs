@@ -110,6 +110,7 @@ fn ancova_kendall_biplot_and_dendrogram_modals_and_result_actions_work_end_to_en
     driver.click_widget_id("edit.tab.multiple_comparisons").unwrap();
     driver.run_settled();
     assert!(driver.frame_meta().find_by_widget_id("edit.post_hoc.holm_bonferroni").is_some());
+    driver.click_widget_id("edit.post_hoc.more_toggle").unwrap();
     assert!(driver.frame_meta().find_by_widget_id("edit.post_hoc.duncan").is_some());
     driver.click_widget_id("edit.post_hoc.duncan").unwrap();
     driver.click_widget_id("modal.ok").unwrap();

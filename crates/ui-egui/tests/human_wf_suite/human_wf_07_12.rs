@@ -134,6 +134,7 @@ fn wf07_human_unpaired_student_and_welch_t_test_with_predicates() -> TestRes {
     }
     run.click("edit.pvalue.digits.dec")?;
     run.click("edit.tab.experimental_design")?;
+    run.click("edit.tg.advanced_options_toggle")?;
     run.click("edit.tg.bootstrap_ci")?;
     if widget_enabled(&run, "edit.two_group.bayes_factor")? {
         return Err(String::from("R4f: edit.two_group.bayes_factor must be disabled on Welch's t-test"));
@@ -558,6 +559,7 @@ fn wf09_human_mann_whitney_and_wilcoxon_rank_invariance() -> TestRes {
 
     let bm_res = run.run_analyze_entry("t test", "analyze.entry.stats.two_group")?;
     run.open_cmd_t()?;
+    run.click("edit.tg.more_methods_toggle")?;
     run.click("edit.tg.brunner_munzel")?;
     run.click("edit.tg.bm_permutation_p")?;
     run.commit_modal_ok()?;
@@ -977,6 +979,7 @@ fn wf12_human_two_way_anova_interaction_and_grouped_guard() -> TestRes {
     run.open_cmd_t()?;
     run.click("edit.fac.ss_type_i")?;
     run.click("edit.tab.multiple_comparisons")?;
+    run.click("edit.post_hoc.more_toggle")?;
     run.click("edit.post_hoc.sidak")?;
     run.commit_modal_ok()?;
 

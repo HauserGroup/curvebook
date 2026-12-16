@@ -95,7 +95,8 @@ fn app_button_with_role(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: AppBtn<
     resp
 }
 pub(super) fn app_button(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: AppBtn<'_>, tokens: &Tokens) -> Response {
-    let primary = entry.selected && matches!(entry.widget_id, "modal.ok" | "dialog.button.save" | "import_project_mode.merge");
+    let primary =
+        entry.selected && matches!(entry.widget_id, "modal.ok" | "dialog.button.save" | "dialog.button.save_as" | "import_project_mode.merge");
     let role = if primary && entry.enabled {
         ButtonRole::Primary
     } else if entry.selected {

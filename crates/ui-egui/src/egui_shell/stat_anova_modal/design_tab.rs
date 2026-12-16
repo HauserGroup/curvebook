@@ -114,15 +114,12 @@ fn render_design_controls_left(
         },
     );
 
-    form.ui.add_space(4.0);
-    let friedman_en = if !assume_en.enabled { assume_en.clone() } else { paired_en.clone() };
+    form.ui.add_space(form.tokens.metrics.space_xs);
+    form.section_title_with_tooltip(
+        "Parametric ANOVA Method",
+        "Recommended Welch ANOVA handles unequal group variances; choose Ordinary ANOVA for equal variances or RM ANOVA for matched subjects.",
+    );
     if let Some(slug) = form.segmented_row([
-        SegmentItem::new(
-            "edit.anova.ordinary",
-            "Ordinary",
-            if is_lognormal { "lognormal_ordinary" } else { "ordinary" },
-            matches!(rc.anova.method, OneWayMethod::OrdinaryAnova | OneWayMethod::LognormalOrdinary),
-        ),
         SegmentItem::new(
             "edit.anova.welch",
             "Welch",
@@ -131,23 +128,43 @@ fn render_design_controls_left(
                 rc.anova.method,
                 OneWayMethod::WelchAnova | OneWayMethod::LognormalWelch | OneWayMethod::BrownForsytheAndWelch | OneWayMethod::LognormalWelchBf
             ),
-        ),
+        )
+        .with_tooltip("Default unequal-variance one-way ANOVA (no homoscedasticity assumption required)."),
+        SegmentItem::new(
+            "edit.anova.ordinary",
+            "Ordinary",
+            if is_lognormal { "lognormal_ordinary" } else { "ordinary" },
+            matches!(rc.anova.method, OneWayMethod::OrdinaryAnova | OneWayMethod::LognormalOrdinary),
+        )
+        .with_tooltip("Classical pooled-variance one-way ANOVA assuming equal group standard deviations."),
         SegmentItem::new(
             "edit.anova.rm",
             "RM ANOVA",
             if is_lognormal { "lognormal_rm" } else { "rm" },
             matches!(rc.anova.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. }),
         )
-        .with_enablement(paired_en.clone()),
+        .with_enablement(paired_en.clone())
+        .with_tooltip("Repeated-measures ANOVA or Mixed-Effects REML for matched subject blocks."),
+    ]) {
+        intents.push(UiIntent::StatParams(StatParamsIntent::SetOneWayMethod { method: String::from(slug) }));
+    }
+
+    form.ui.add_space(form.tokens.metrics.space_xs);
+    form.section_title_with_tooltip("Nonparametric Rank Test", "Rank-based alternatives when group distributions are strongly skewed or ordinal.");
+    let friedman_en = if !assume_en.enabled { assume_en.clone() } else { paired_en.clone() };
+    if let Some(slug) = form.segmented_row([
         SegmentItem::new("edit.anova.kruskal", "Kruskal\u{2013}Wallis", "kruskal", rc.anova.method == OneWayMethod::KruskalWallis)
-            .with_enablement(assume_en.clone()),
-        SegmentItem::new("edit.anova.friedman", "Friedman", "friedman", rc.anova.method == OneWayMethod::Friedman).with_enablement(friedman_en),
+            .with_enablement(assume_en.clone())
+            .with_tooltip("Nonparametric rank test comparing three or more independent groups."),
+        SegmentItem::new("edit.anova.friedman", "Friedman", "friedman", rc.anova.method == OneWayMethod::Friedman)
+            .with_enablement(friedman_en)
+            .with_tooltip("Nonparametric rank test comparing matched repeated-measures blocks."),
     ]) {
         intents.push(UiIntent::StatParams(StatParamsIntent::SetOneWayMethod { method: String::from(slug) }));
     }
 
     form.ui.add_space(4.0);
-    egui::CollapsingHeader::new(tr(rc.locale, "welch_default.why_title")).id_salt("anova_why_welch_default").default_open(false).show(
+    let why_resp = egui::CollapsingHeader::new(tr(rc.locale, "welch_default.why_title")).id_salt("anova_why_welch_default").default_open(false).show(
         form.ui,
         |ui| {
             ui.label(tr(rc.locale, "welch_default.why_body"));
@@ -155,6 +172,10 @@ fn render_design_controls_left(
             ui.label(tr(rc.locale, "welch_default.fold_change_hint"));
         },
     );
+    let vis_clip = if form.meta.viewport_rect.is_positive() { form.ui.clip_rect().intersect(form.meta.viewport_rect) } else { form.ui.clip_rect() };
+    if !vis_clip.intersects(why_resp.header_response.rect) {
+        form.ui.ctx().accesskit_node_builder(why_resp.header_response.id, |node| node.set_hidden());
+    }
 
     form.ui.add_space(8.0);
     form.section_title_with_tooltip(
@@ -195,6 +216,12 @@ fn render_design_right_pane(form: &mut FormCtx<'_>, rc: &TabRenderCtx<'_>, reml_
 fn draw_experimental_design_schematic(form: &mut FormCtx<'_>, rc: &TabRenderCtx<'_>, reml_active: bool, intents: &mut PendingUiIntents) {
     let w = (form.ui.available_width() - 6.0).clamp_or_lo(140.0, 224.0);
     let h = 110.0;
+    let vis_clip = if form.meta.viewport_rect.is_positive() { form.ui.clip_rect().intersect(form.meta.viewport_rect) } else { form.ui.clip_rect() };
+    let top = form.ui.cursor().top();
+    if top > vis_clip.bottom() || top + h < vis_clip.top() {
+        form.ui.allocate_space(Vec2::new(w, h));
+        return;
+    }
     let (rect, resp) = form.ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
     let bg = form.tokens.panel_bg;
     form.ui.painter().rect_filled(rect, CornerRadius::same(6), bg);

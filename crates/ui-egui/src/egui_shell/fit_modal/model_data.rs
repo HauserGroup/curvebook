@@ -2,14 +2,19 @@
 
 use curvebook_doc::{NonlinearFitSpec, ProjectDocument, TableArchetype};
 use curvebook_fit::{DslEquationKind, EquationCatalogEntry, EquationCategory, format_model_equation_tex};
+use curvebook_math::SafeClamp;
 use egui::{Context, Id, Stroke, Ui, Vec2};
+use serde_json::json;
 
 use crate::i18n::tr;
+use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::{FormCtx, SegmentItem};
 use super::super::stats_modals::{render_mv_role_badge, render_tex_equation_preview};
-use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
+use super::super::ui_kit::{WidgetMetaSpec, record_widget};
+use super::super::widgets::dropdown;
+use super::super::{FrameInspectMeta, FrameInspectNodeMeta, PendingUiIntents, Tokens};
 use super::helpers::{clear_fit_parameter_drafts, edit_fit_draft, resolve_fit_source_sheet, sync_summary_parameter_for_fit};
 use super::{FitModalEguiState, builtin_catalog};
 
@@ -256,14 +261,86 @@ pub(super) fn render_fit_model_tab(
             }
         });
 
-        form.ui.add_space(4.0);
-        let cat_items = std::iter::once(SegmentItem::new("fit.eq.cat.all", "All Categories", None, active_cat.is_none())).chain(
-            ALL_EQ_CATEGORIES
-                .iter()
-                .map(|&cat| SegmentItem::new(format!("fit.eq.cat.{cat:?}"), eq_category_label(cat), Some(cat), active_cat == Some(cat))),
-        );
-        if let Some(picked_cat) = form.segmented_row(cat_items) {
-            active_cat = if picked_cat == active_cat { None } else { picked_cat };
+        form.ui.add_space(form.tokens.metrics.space_sm);
+        let selected_cat_label = active_cat.map_or("All Categories", eq_category_label);
+        let mut next_cat_pick: Option<Option<EquationCategory>> = None;
+        form.horizontal(|row| {
+            let m = row.tokens.metrics;
+            row.ui.spacing_mut().item_spacing.x = m.space_md;
+            row.ui.label(egui::RichText::new("Category:").color(row.tokens.text_primary));
+            let drop_w = (row.ui.available_width() - 4.0).clamp_or_lo(160.0, 280.0);
+            let cb = dropdown("fit_eq_category_filter", selected_cat_label)
+                .width(drop_w)
+                .emphasized_border(true)
+                .accessible_name(format!("Equation Category: {selected_cat_label}"))
+                .show_ui(row.ui, |ui| {
+                    let all_resp = ui.add(egui::Button::selectable(active_cat.is_none(), "All Categories"));
+                    record_widget(
+                        ui,
+                        row.meta,
+                        &all_resp,
+                        WidgetMetaSpec {
+                            value: Some(json!(active_cat.is_none())),
+                            ..WidgetMetaSpec::new("fit.eq.cat.all", "option", "All Categories", ZLayer::DropdownMenu)
+                        },
+                    );
+                    if all_resp.clicked() {
+                        next_cat_pick = Some(None);
+                    }
+                    for &cat in &ALL_EQ_CATEGORIES {
+                        let lbl = eq_category_label(cat);
+                        let is_sel = active_cat == Some(cat);
+                        let opt_resp = ui.add(egui::Button::selectable(is_sel, lbl));
+                        let wid = format!("fit.eq.cat.{cat:?}");
+                        record_widget(
+                            ui,
+                            row.meta,
+                            &opt_resp,
+                            WidgetMetaSpec { value: Some(json!(is_sel)), ..WidgetMetaSpec::new(&wid, "option", lbl, ZLayer::DropdownMenu) },
+                        );
+                        if opt_resp.clicked() {
+                            next_cat_pick = Some(Some(cat));
+                        }
+                    }
+                });
+            if let Some(popup_resp) = &cb.popup_response {
+                let popup_rect = popup_resp.rect;
+                let clipped = if row.meta.viewport_rect.is_positive() { row.meta.viewport_rect.intersect(popup_rect) } else { popup_rect };
+                if clipped.is_positive() {
+                    popup_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Menu, true, "Equation Category"));
+                    row.meta.record(FrameInspectNodeMeta {
+                        egui_id: popup_resp.id,
+                        accesskit_id: popup_resp.id.accesskit_id(),
+                        widget_id: String::from("popup.fit_eq_category_filter"),
+                        role: String::from("listbox"),
+                        label: String::from("Equation Category"),
+                        command_id: None,
+                        value: Some(json!(true)),
+                        enabled: true,
+                        disabled_reason: None,
+                        unclipped_rect: popup_rect,
+                        clipped_rect: clipped,
+                        z_layer: ZLayer::DropdownMenu,
+                        ellipsized: false,
+                        full_label: None,
+                        action_rank: None,
+                    });
+                }
+            }
+            record_widget(
+                row.ui,
+                row.meta,
+                &cb.response,
+                WidgetMetaSpec {
+                    value: Some(json!(selected_cat_label)),
+                    ellipsized: cb.ellipsized,
+                    full_label: cb.ellipsized.then_some(selected_cat_label),
+                    ..WidgetMetaSpec::new("fit.eq.category_filter", "combobox", selected_cat_label, row.z_layer)
+                },
+            );
+        });
+        if let Some(picked_cat) = next_cat_pick {
+            active_cat = picked_cat;
             ctx.data_mut(|d| d.insert_temp(cat_filter_key, active_cat));
         }
 

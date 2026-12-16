@@ -2002,7 +2002,7 @@ fn fa_sec18_19_two_group_welch_enabled_and_one_sample_controls_round_trip() -> T
     assert!((one_sample_hyp(&driver)? - 12.5).abs() < 1e-6);
     driver.click_widget_id("edit.two_group.hypothetical.step.inc")?;
     assert!((one_sample_hyp(&driver)? - 13.5).abs() < 1e-6);
-
+    driver.click_widget_id("edit.tg.more_methods_toggle")?;
     driver.click_widget_id("edit.tg.one_sample_wilcoxon")?;
     assert!(
         matches!(driver.state().app.canvas_dialogs.edit_params.draft.as_ref().map(|d| &d.kind), Some(AnalysisKind::TwoGroupComparison(t)) if matches!(t.method, TwoGroupMethod::OneSampleWilcoxon { .. }))

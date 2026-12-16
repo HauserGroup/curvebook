@@ -70,7 +70,9 @@ pub use buttons::{
 pub(crate) use buttons::{egui_button, role_colors};
 
 pub(super) use choices_tabs::{ChoiceRowSpec, choice_row, choice_row_with_tooltip};
-pub use choices_tabs::{ModalUnderlineTabSpec, SegmentedOption, UnderlineTabSpec, modal_underline_tab_bar, segmented_control, underline_tab_bar};
+pub use choices_tabs::{
+    MAX_SEGMENTED_OPTIONS, ModalUnderlineTabSpec, SegmentedOption, UnderlineTabSpec, modal_underline_tab_bar, segmented_control, underline_tab_bar,
+};
 
 use modal_kit::record_visible_viewport_ranked;
 pub(in crate::egui_shell) use modal_kit::{

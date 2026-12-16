@@ -176,7 +176,7 @@ fn gallery_action_button(ui: &mut egui::Ui, tokens: &Tokens, spec: GalleryBtnSpe
     resp
 }
 
-fn trigger_gallery_delete(app: &UiApp, targets: &[SheetId], views: &mut EguiShellViewState, _intents: &mut PendingUiIntents, ctx: &egui::Context) {
+fn trigger_gallery_delete(app: &UiApp, targets: &[SheetId], views: &mut EguiShellViewState, intents: &mut PendingUiIntents, ctx: &egui::Context) {
     if targets.is_empty() {
         return;
     }
@@ -185,8 +185,14 @@ fn trigger_gallery_delete(app: &UiApp, targets: &[SheetId], views: &mut EguiShel
     let Some((_, confirm)) = super::leading_dock::build_delete_confirm_state(doc, targets, app.mutation_seq(), locale) else {
         return;
     };
-    views.leading_dock.delete_confirm = Some(confirm);
-    ctx.request_repaint();
+    if !confirm.dependents.is_empty() || !confirm.affected_surviving.is_empty() {
+        views.leading_dock.delete_confirm = Some(confirm);
+        ctx.request_repaint();
+    } else if confirm.sheet_ids.len() == 1 {
+        intents.push(UiIntent::RequestDeleteSheet { sheet_id: confirm.sheet_id });
+    } else {
+        intents.push(UiIntent::RequestDeleteSheets { sheet_ids: confirm.sheet_ids });
+    }
 }
 
 fn handle_gallery_keyboard(

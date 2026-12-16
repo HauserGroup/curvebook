@@ -466,9 +466,22 @@ fn render_compact_split_flip_header(
     let close_w = 48.0;
     let seg_w = (hdr_ui.available_width() - close_w - tokens.metrics.space_md).max(120.0);
     hdr_ui.allocate_ui(vec2(seg_w, tokens.metrics.min_hit_target_pt + tokens.metrics.space_xs), |seg_ui| {
+        let dis_reason = (!enabled).then_some(crate::i18n::tr(tokens.locale, "studio.disabled.modal_dialog_active"));
         let opts = [
-            crate::egui_shell::ui_kit::SegmentedOption { widget_id: "split.compact.primary", label: p_title, tooltip: Some(p_title), value: None },
-            crate::egui_shell::ui_kit::SegmentedOption { widget_id: "split.compact.secondary", label: s_title, tooltip: Some(s_title), value: None },
+            crate::egui_shell::ui_kit::SegmentedOption {
+                widget_id: "split.compact.primary",
+                label: p_title,
+                tooltip: Some(p_title),
+                value: None,
+                disabled_reason: dis_reason,
+            },
+            crate::egui_shell::ui_kit::SegmentedOption {
+                widget_id: "split.compact.secondary",
+                label: s_title,
+                tooltip: Some(s_title),
+                value: None,
+                disabled_reason: dis_reason,
+            },
         ];
         if let Some(chosen) =
             crate::egui_shell::ui_kit::segmented_control(seg_ui, tokens, meta, &opts, usize::from(show_secondary), enabled, ZLayer::Workspace)
