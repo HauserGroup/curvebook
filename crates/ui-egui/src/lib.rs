@@ -603,7 +603,7 @@ impl UiApp {
     /// Pre-execute hook shared by every `UiApp` engine entry point: commit buffered info-notes
     /// text first, so saves, exports, undo and reads see what the user typed (`CB-1004`, `CB-1154`).
     fn flush_info_notes_before(&mut self, command_id: &str) {
-        if command_id != "info.setNotes" {
+        if command_id != "info.setNote" {
             interaction::flush_pending_info_notes(self, false);
         }
     }

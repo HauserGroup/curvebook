@@ -355,6 +355,21 @@ define_engine_commands!(
                 .with(Effects::MODIFIES_IMAGE_ASSETS),
             enabled: helpers::always_enabled,
         },
+        ProjectOpenExample => {
+            id: "project.openExample",
+            params: project::OpenExampleParams,
+            exec: project::exec_project_open_example,
+            path_access: none,
+            label: "Open Example",
+            menu_path: "File/Open Example",
+            summary: "Load one of the built-in scientific example projects into the active session.",
+            beginner: "Replaces the active workspace with a built-in example project (either the finished analysis and figure or its starter data table).",
+            effects: Effects::MUTATES_DOCUMENT
+                .with(Effects::MAY_DISCARD_DATA)
+                .with(Effects::MODIFIES_CHECKPOINTS)
+                .with(Effects::MODIFIES_IMAGE_ASSETS),
+            enabled: helpers::always_enabled,
+        },
         ProjectOpen => {
             id: "project.open",
             params: project::OpenProjectParams,

@@ -157,6 +157,7 @@ fn guard_export_destination(session: &Session, raw_dest: &str, format_str: &'sta
     let dest = Path::new(raw_dest);
     let ext = dest.extension().and_then(std::ffi::OsStr::to_str).map(str::to_ascii_lowercase);
     let ext_matches = match (format_str, ext.as_deref()) {
+        ("jpg", Some("jpg" | "jpeg")) => true,
         ("tiff", Some("tiff" | "tif")) => true,
         ("csv", Some("csv" | "txt")) => true,
         ("tsv", Some("tsv" | "txt")) => true,
@@ -710,5 +711,14 @@ mod tests {
         assert!(handle_doc_export(&app, &json!({ "format": "svg", "sheet_id": "l1", "require_section": "visual" })).is_ok());
         assert!(handle_doc_export(&app, &json!({ "format": "svg", "sheet_id": "l1", "require_section": "graphs" })).is_err());
         assert!(handle_doc_export(&app, &json!({ "format": "svg", "sheet_id": "g1", "require_section": "layouts" })).is_err());
+    }
+
+    #[test]
+    fn guard_export_destination_allows_jpeg_extension_for_jpg_format() {
+        let session = curvebook_engine::Session::new();
+        assert!(super::guard_export_destination(&session, "figure.jpg", "jpg").is_ok());
+        assert!(super::guard_export_destination(&session, "figure.jpeg", "jpg").is_ok());
+        assert!(super::guard_export_destination(&session, "figure.JPEG", "jpg").is_ok());
+        assert!(super::guard_export_destination(&session, "figure.png", "jpg").is_err());
     }
 }

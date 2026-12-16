@@ -738,8 +738,8 @@ fn cbplate_descriptor_non_collision_and_atomic_io() -> TestResult {
     );
 
     let reg = FormatRegistry::default_registry();
-    assert!(reg.importer_for_path(Path::new("assay_layout.cbplate")).is_none());
-    assert!(reg.exporter_for_path(Path::new("assay_layout.cbplate")).is_none());
+    assert_eq!(reg.importer_for_path(Path::new("assay_layout.cbplate")).map(|i| i.descriptor().id), Some("cbplate"));
+    assert_eq!(reg.exporter_for_path(Path::new("assay_layout.cbplate")).map(|e| e.descriptor().id), Some("cbplate"));
     assert_eq!(reg.importer_for_path(Path::new("project.cbtemplate")).map(|i| i.descriptor().id), Some("cbtemplate"));
     assert_eq!(reg.exporter_for_path(Path::new("project.cbtemplate")).map(|e| e.descriptor().id), Some("cbtemplate"));
     assert_eq!(reg.exporter_for_path(Path::new("results.json")).map(|e| e.descriptor().id), Some("json"));
@@ -1583,7 +1583,7 @@ fn r2_s06_09_batch_schema_and_version_validator_match_cli_contract() -> TestResu
     let exp_props = schema["$defs"]["BatchExport"]["properties"].as_object().unwrap();
     assert!(["sheet_id", "sheetId", "tabIndex", "pdfVersion", "ttfFont"].iter().all(|k| exp_props.contains_key(*k)));
     let formats: BTreeSet<&str> = exp_props["format"]["enum"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-    assert!(["tif", "curvebook-dir", "unpacked", "dir", "emf"].iter().all(|f| formats.contains(f)) && !formats.contains("cbtemplate"));
+    assert!(["tif", "curvebook-dir", "unpacked", "dir", "emf", "cbtemplate", "jpg", "jpeg"].iter().all(|f| formats.contains(f)));
     assert_eq!(
         (&exp_props["dpi"]["type"], &exp_props["dpi"]["minimum"], &exp_props["dpi"]["maximum"]),
         (&json!(["integer", "null"]), &json!(18), &json!(2_400))

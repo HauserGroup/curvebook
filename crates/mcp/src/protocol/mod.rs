@@ -489,7 +489,7 @@ fn dispatch_method(req_id: Option<Value>, method: &str, params: Value, state: &m
     }
     if method == "server/discover" {
         state.mark_v2_discovered();
-        return Some(handle_server_discover(id, &params));
+        return Some(handle_server_discover(id, &params, state));
     }
     if method == "initialize" {
         if state.is_initialized() {
@@ -512,6 +512,8 @@ fn dispatch_method(req_id: Option<Value>, method: &str, params: Value, state: &m
         "tools/list" => handle_tools_list(id, &params, state),
         "tools/call" => handle_tools_call(id, params, state),
         "tasks/get" => handle_tasks_get(id, &params, state),
+        "tasks/list" => handle_tasks_list(id, &params, state),
+        "tasks/result" => handle_tasks_result(id, &params, state),
         "tasks/cancel" => handle_tasks_cancel(id, &params, state),
         "resources/list" => handle_resources_list(id, &params, state),
         "resources/templates/list" => handle_resources_templates_list(id, &params),
@@ -621,13 +623,27 @@ fn server_info_json() -> Value {
     })
 }
 
-/// The capability object `initialize` and `server/discover` advertise.
+/// The capability object `initialize` and `server/discover` advertise in headless mode.
 ///
 /// Public so the published MCP server card embeds this value instead of a hand-copied literal
 /// that could drift from what the server actually returns (`CB-1141`).
 #[must_use]
 pub fn server_capabilities() -> Value {
-    json!({
+    server_capabilities_with_tasks(true)
+}
+
+/// The capability object `initialize` and `server/discover` advertise for a specific server state.
+///
+/// Omits `io.modelcontextprotocol/tasks` when running in `--control-port` / live-attach or GUI-host
+/// mode where `tools/call` executes synchronously.
+#[must_use]
+pub fn server_capabilities_for_state(state: &McpServerState) -> Value {
+    let supports_tasks = state.control_port().is_none() && !state.has_gui_host();
+    server_capabilities_with_tasks(supports_tasks)
+}
+
+fn server_capabilities_with_tasks(supports_tasks: bool) -> Value {
+    let mut caps = json!({
         "tools": {
             "listChanged": true
         },
@@ -639,21 +655,28 @@ pub fn server_capabilities() -> Value {
             "listChanged": false
         },
         "completions": {},
-        "logging": {},
-        "extensions": {
-            EXT_TASKS: {
-                "cancel": true,
-                "requests": {
-                    "tools": {
-                        "call": {}
+        "logging": {}
+    });
+    if supports_tasks && let Some(obj) = caps.as_object_mut() {
+        obj.insert(
+            String::from("extensions"),
+            json!({
+                EXT_TASKS: {
+                    "list": {},
+                    "cancel": true,
+                    "requests": {
+                        "tools": {
+                            "call": {}
+                        }
                     }
                 }
-            }
-        }
-    })
+            }),
+        );
+    }
+    caps
 }
 
-fn handle_server_discover(id: Value, params: &Value) -> JsonRpcResponse {
+fn handle_server_discover(id: Value, params: &Value, state: &McpServerState) -> JsonRpcResponse {
     if !params.is_object() {
         return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, "server/discover params must be an object", None);
     }
@@ -663,7 +686,7 @@ fn handle_server_discover(id: Value, params: &Value) -> JsonRpcResponse {
         json!({
             "resultType": "complete",
             "supportedVersions": SUPPORTED_PROTOCOL_VERSIONS,
-            "capabilities": server_capabilities(),
+            "capabilities": server_capabilities_for_state(state),
             "serverInfo": info,
             "_meta": {
                 META_SERVER_INFO: server_info_json()
@@ -686,7 +709,7 @@ fn handle_initialize(id: Value, params: &Value, state: &mut McpServerState) -> J
         id,
         json!({
             "protocolVersion": negotiated,
-            "capabilities": server_capabilities(),
+            "capabilities": server_capabilities_for_state(state),
             "serverInfo": server_info_json(),
             "instructions": SERVER_INSTRUCTIONS
         }),
@@ -713,6 +736,30 @@ fn handle_tasks_get(id: Value, params: &Value, state: &mut McpServerState) -> Js
     };
     let registry = state.task_registry();
     match registry.get_task(task_id, state) {
+        Ok(result) => JsonRpcResponse::ok(id, result),
+        Err((code, msg)) => JsonRpcResponse::err(id, code, msg, None),
+    }
+}
+
+fn handle_tasks_list(id: Value, params: &Value, state: &McpServerState) -> JsonRpcResponse {
+    if !params.is_object() {
+        return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, "tasks/list params must be an object", None);
+    }
+    match state.task_registry().list_tasks() {
+        Ok(result) => JsonRpcResponse::ok(id, result),
+        Err((code, msg)) => JsonRpcResponse::err(id, code, msg, None),
+    }
+}
+
+fn handle_tasks_result(id: Value, params: &Value, state: &mut McpServerState) -> JsonRpcResponse {
+    let Some(map) = params.as_object() else {
+        return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, "tasks/result params must be an object", None);
+    };
+    let Some(task_id) = map.get("taskId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+        return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, "tasks/result requires a non-empty string \"taskId\"", None);
+    };
+    let registry = state.task_registry();
+    match registry.get_task_result(task_id, state) {
         Ok(result) => JsonRpcResponse::ok(id, result),
         Err((code, msg)) => JsonRpcResponse::err(id, code, msg, None),
     }
@@ -823,7 +870,7 @@ fn payload_reports_sheet_change(val: &Value) -> bool {
 
 fn command_id_may_change_sheet_inventory(cmd_id: &str) -> bool {
     let Some(spec) = curvebook_engine::cmd::registry().get(cmd_id) else {
-        return cmd_id == "file.new";
+        return matches!(cmd_id, "file.new" | "graph.duplicate" | "layout.duplicate");
     };
     if !spec.effects.contains(curvebook_engine::cmd::Effects::MUTATES_DOCUMENT) {
         return false;
@@ -831,20 +878,29 @@ fn command_id_may_change_sheet_inventory(cmd_id: &str) -> bool {
     matches!(spec.group, curvebook_engine::cmd::CommandGroup::Sheet | curvebook_engine::cmd::CommandGroup::Edit)
         || matches!(
             cmd_id,
-            "project.open"
+            "project.new"
+                | "project.open"
+                | "project.openExample"
                 | "project.merge"
                 | "project.instantiateTemplate"
+                | "project.restoreCheckpoint"
                 | "table.importCsv"
                 | "table.importXlsx"
                 | "table.importPzfx"
                 | "table.importPrism"
                 | "table.importPlateMap"
+                | "table.importTidyLong"
+                | "table.simulateDistributions"
                 | "analysis.add"
+                | "analysis.run"
+                | "analyze.run"
                 | "stats.run"
                 | "fit.run"
                 | "transform.run"
                 | "graph.create"
+                | "graph.duplicate"
                 | "layout.create"
+                | "layout.duplicate"
         )
 }
 

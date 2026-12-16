@@ -4,13 +4,17 @@ use std::path::PathBuf;
 
 use curvebook_format::schemas::{BATCH_MANIFEST_COMMAND_KEYS, BATCH_MANIFEST_EXPORT_KEYS, BATCH_MANIFEST_INPUT_KEYS, BATCH_MANIFEST_ROOT_KEYS};
 use curvebook_format::{BATCH_SCHEMA_V1, FormatError, validate_batch_manifest_version};
-use curvebook_pdf::PdfVersion;
+use curvebook_pdf::{PdfColorSpace, PdfVersion};
+use curvebook_render::{MAX_RASTER_DIM_PX, TiffCompression};
 use serde_json::{Map, Value};
 
 use super::{
     BatchExportSpec, BatchInputSpec, MAX_BATCH_EXPORTS, MAX_BATCH_INPUTS, MAX_SCRIPT_COMMANDS, ParsedCommand, ParsedManifest, resource_limit_error,
 };
-use crate::cmd_convert::{MAX_RASTER_DPI, MIN_RASTER_DPI, detect_export_format_from_path_with_policy, parse_export_format, parse_pdf_version};
+use crate::cmd_convert::{
+    AdvancedExportOptions, MAX_RASTER_DPI, MIN_RASTER_DPI, detect_export_format_from_path_with_policy, parse_export_format, parse_pdf_color_space,
+    parse_pdf_version, parse_tiff_compression,
+};
 use crate::error::CliError;
 use crate::sandbox::PathResolver;
 
@@ -235,6 +239,19 @@ fn parse_single_export_entry(idx: usize, item: &Value, resolver: &PathResolver) 
     let tab_index = parse_export_tab_index(idx, obj.get("tab_index").or_else(|| obj.get("tabIndex")))?;
     let pdf_version = parse_export_pdf_version(idx, obj.get("pdf_version").or_else(|| obj.get("pdfVersion")))?;
     let ttf_font_path = parse_export_ttf_font(idx, obj.get("ttf_font").or_else(|| obj.get("ttfFont")), resolver)?;
+    let advanced = AdvancedExportOptions {
+        transparent_bg: parse_export_bool_default(idx, "transparent_bg", obj.get("transparent_bg"), false)?,
+        grayscale: parse_export_bool_default(idx, "grayscale", obj.get("grayscale"), false)?,
+        jpeg_quality: parse_export_u8_bounded(idx, "jpeg_quality", obj.get("jpeg_quality"), 1, 100)?,
+        tiff_compression: parse_export_tiff_compression(idx, obj.get("tiff_compression"))?,
+        width_px: parse_export_u32_bounded(idx, "width_px", obj.get("width_px"), 1, MAX_RASTER_DIM_PX)?,
+        height_px: parse_export_u32_bounded(idx, "height_px", obj.get("height_px"), 1, MAX_RASTER_DIM_PX)?,
+        pdf_color_space: parse_export_pdf_color_space(idx, obj.get("pdf_color_space"))?,
+        svg_precision: parse_export_u8_bounded(idx, "svg_precision", obj.get("svg_precision"), 1, 8)?,
+        svg_outline_text: parse_export_bool_default(idx, "svg_outline_text", obj.get("svg_outline_text"), false)?,
+        pdf_outline_text: parse_export_bool_default(idx, "pdf_outline_text", obj.get("pdf_outline_text"), false)?,
+        tidy: parse_export_opt_bool(idx, "tidy", obj.get("tidy"))?,
+    };
 
     Ok(BatchExportSpec {
         out_path,
@@ -246,7 +263,68 @@ fn parse_single_export_entry(idx: usize, item: &Value, resolver: &PathResolver) 
         tab_index,
         pdf_version,
         ttf_font_path,
+        advanced,
     })
+}
+
+fn parse_export_bool_default(idx: usize, field: &str, val: Option<&Value>, default: bool) -> Result<bool, CliError> {
+    Ok(parse_export_opt_bool(idx, field, val)?.unwrap_or(default))
+}
+
+fn parse_export_opt_bool(idx: usize, field: &str, val: Option<&Value>) -> Result<Option<bool>, CliError> {
+    match val {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(CliError::Schema(format!("manifest `exports[{idx}].{field}` must be a boolean"))),
+    }
+}
+
+fn parse_export_u8_bounded(idx: usize, field: &str, val: Option<&Value>, min: u8, max: u8) -> Result<Option<u8>, CliError> {
+    match val {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => {
+            let raw = n.as_u64().ok_or_else(|| CliError::Schema(format!("manifest `exports[{idx}].{field}` must be a positive integer")))?;
+            let parsed = u8::try_from(raw)
+                .ok()
+                .filter(|&v| (min..=max).contains(&v))
+                .ok_or_else(|| CliError::Schema(format!("manifest `exports[{idx}].{field}` out of range ({min}..={max})")))?;
+            Ok(Some(parsed))
+        }
+        Some(_) => Err(CliError::Schema(format!("manifest `exports[{idx}].{field}` must be an integer"))),
+    }
+}
+
+fn parse_export_u32_bounded(idx: usize, field: &str, val: Option<&Value>, min: u32, max: u32) -> Result<Option<u32>, CliError> {
+    match val {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => {
+            let raw = n.as_u64().ok_or_else(|| CliError::Schema(format!("manifest `exports[{idx}].{field}` must be a positive integer")))?;
+            let parsed = u32::try_from(raw)
+                .ok()
+                .filter(|&v| (min..=max).contains(&v))
+                .ok_or_else(|| CliError::Schema(format!("manifest `exports[{idx}].{field}` out of range ({min}..={max})")))?;
+            Ok(Some(parsed))
+        }
+        Some(_) => Err(CliError::Schema(format!("manifest `exports[{idx}].{field}` must be an integer"))),
+    }
+}
+
+fn parse_export_tiff_compression(idx: usize, val: Option<&Value>) -> Result<Option<TiffCompression>, CliError> {
+    match val {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => parse_tiff_compression(s).map(Some).map_err(cli_error_as_schema),
+        Some(_) => Err(CliError::Schema(format!("manifest `exports[{idx}].tiff_compression` must be a string (`none`, `deflate`, or `lzw`)"))),
+    }
+}
+
+fn parse_export_pdf_color_space(idx: usize, val: Option<&Value>) -> Result<Option<PdfColorSpace>, CliError> {
+    match val {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => parse_pdf_color_space(s).map(Some).map_err(cli_error_as_schema),
+        Some(_) => Err(CliError::Schema(format!(
+            "manifest `exports[{idx}].pdf_color_space` must be a string (`srgb`, `rgb`, `cmyk`, `grayscale`, or `gray`)"
+        ))),
+    }
 }
 
 fn parse_export_experimental(idx: usize, val: Option<&Value>) -> Result<bool, CliError> {

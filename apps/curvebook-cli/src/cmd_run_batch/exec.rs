@@ -207,6 +207,7 @@ pub(super) fn execute_batch_exports(
                 pdf_version: exp.pdf_version,
                 embedded_truetype_font: ttf_font_bytes.as_deref(),
                 experimental: exp.experimental,
+                advanced: exp.advanced.clone(),
             },
             policy,
         )?;
@@ -240,7 +241,7 @@ pub(super) fn execute_batch_exports(
 }
 
 fn apply_command_convenience_defaults(doc: &ProjectDocument, cmd: &str, params: &mut Value) {
-    if (cmd == "info.setConstant" || cmd == "info.setNotes" || cmd == "info.removeConstant")
+    if (cmd == "info.setConstant" || cmd == "info.setNote" || cmd == "info.removeConstant")
         && let Some(obj) = params.as_object_mut()
     {
         let has_sheet = obj.contains_key("sheet_id") || obj.contains_key("sheetId") || obj.contains_key("info_sheet_id") || obj.contains_key("id");

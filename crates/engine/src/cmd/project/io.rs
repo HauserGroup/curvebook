@@ -462,6 +462,53 @@ fn exec_new_project_with_id(ctx: &mut Ctx<'_>, command_id: &str, parsed: NewProj
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct OpenExampleParams {
+    /// Built-in example project slug (defaults to `dose-response-4pl`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub example_id: Option<String>,
+    /// Open mode: `complete` (default) or `starter`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+}
+
+pub(crate) fn exec_project_open_example(ctx: &mut Ctx<'_>, parsed: OpenExampleParams) -> Result<CommandOutcome, EngineError> {
+    let example_id = match parsed.example_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(slug) => crate::examples::ExampleProjectId::from_slug(slug).ok_or_else(|| {
+            EngineError::with_code(ErrorCode::NotFound, format!("unknown example project `{slug}`"))
+                .with_details(json!({ "pointer": "/example_id", "example_id": slug }))
+        })?,
+        None => crate::examples::ExampleProjectId::DoseResponse4pl,
+    };
+    let mode = match parsed.mode.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => crate::examples::ExampleOpenMode::from_wire(raw).ok_or_else(|| {
+            bad_input(format!("unknown example open mode `{raw}` (use `complete` or `starter`)"))
+                .with_details(json!({ "pointer": "/mode", "mode": raw }))
+        })?,
+        None => crate::examples::ExampleOpenMode::CompleteProject,
+    };
+    let example_session = crate::examples::build_example_session_with_mode(example_id, mode)?;
+    let doc = example_session.into_document();
+    let title = doc.title.clone();
+    let active_sheet_id = doc.active_sheet_id.as_ref().map(|id| id.as_str().to_owned());
+    let total_sheets = doc.total_sheet_count();
+    ctx.session.doc = doc;
+    ctx.session.clear_authorized_external_link_paths();
+    ctx.session.set_file_path(None, false);
+    Ok(CommandOutcome::mutated(
+        "project.openExample",
+        format!("opened example project `{}` ({})", example_id.slug(), mode.as_wire()),
+        json!({
+            "example_id": example_id.slug(),
+            "mode": mode.as_wire(),
+            "title": title,
+            "active_sheet_id": active_sheet_id,
+            "total_sheets": total_sheets,
+        }),
+    ))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct OpenProjectParams {
     /// Filesystem path to `.curvebook` archive or `.curvebook.d/` directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]

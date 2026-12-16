@@ -162,11 +162,29 @@ fn format_registry_lookup_and_roundtrips() {
     let mut reg = FormatRegistry::default_registry();
     assert_eq!(
         reg.supported_import_formats().into_iter().map(|d| d.id).collect::<Vec<_>>(),
-        vec!["curvebook", "curvebook.d", "cbtemplate", "prism", "pzfx", "xlsx", "csv", "tsv"]
+        vec!["curvebook", "curvebook.d", "cbtemplate", "cbplate", "prism", "pzfx", "xlsx", "csv", "tsv"]
     );
     assert_eq!(
         reg.supported_export_formats().into_iter().map(|d| d.id).collect::<Vec<_>>(),
-        vec!["curvebook", "curvebook.d", "cbtemplate", "prism", "pzfx", "csv", "tsv", "json", "svg", "pdf", "png", "tiff", "emf", "pptx", "docx"]
+        vec![
+            "curvebook",
+            "curvebook.d",
+            "cbtemplate",
+            "cbplate",
+            "prism",
+            "pzfx",
+            "csv",
+            "tsv",
+            "json",
+            "svg",
+            "pdf",
+            "png",
+            "jpg",
+            "tiff",
+            "emf",
+            "pptx",
+            "docx"
+        ]
     );
     assert_eq!(reg.exporter_by_format("prism").unwrap().descriptor().kind, FormatKind::ForeignProject);
 

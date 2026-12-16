@@ -29,6 +29,7 @@ const MAX_BATCH_COMMANDS: u64 = 2_000;
 const MAX_BATCH_EXPORTS: u64 = 500;
 const MIN_BATCH_RASTER_DPI: i64 = 18;
 const MAX_BATCH_RASTER_DPI: i64 = 2_400;
+const MAX_BATCH_RASTER_DIM_PX: i64 = 16_384;
 
 /// Draft 2020-12 JSON Schema for native archive `manifest.json` (`ArchiveManifest`).
 pub fn archive_manifest_schema() -> serde_json::Value {
@@ -192,6 +193,17 @@ pub const BATCH_MANIFEST_EXPORT_KEYS: &[&str] = &[
     "pdfVersion",
     "ttf_font",
     "ttfFont",
+    "transparent_bg",
+    "grayscale",
+    "jpeg_quality",
+    "tiff_compression",
+    "width_px",
+    "height_px",
+    "pdf_color_space",
+    "svg_precision",
+    "svg_outline_text",
+    "pdf_outline_text",
+    "tidy",
 ];
 
 const BATCH_EXPORT_FORMATS: &[&str] = &[
@@ -200,6 +212,7 @@ const BATCH_EXPORT_FORMATS: &[&str] = &[
     "curvebook-dir",
     "unpacked",
     "dir",
+    "cbtemplate",
     "pzfx",
     "prism",
     "csv",
@@ -208,6 +221,8 @@ const BATCH_EXPORT_FORMATS: &[&str] = &[
     "svg",
     "pdf",
     "png",
+    "jpg",
+    "jpeg",
     "tiff",
     "tif",
     "emf",
@@ -231,9 +246,16 @@ fn batch_export_property_schema(key: &str) -> Option<SchemaNode> {
         }
         "format" => Some(nullable_enum_schema(BATCH_EXPORT_FORMATS)),
         "dpi" => Some(nullable_schema(integer_schema().with_minimum_i64(MIN_BATCH_RASTER_DPI).with_maximum_i64(MAX_BATCH_RASTER_DPI))),
-        "pretty" | "experimental" => Some(nullable_schema(bool_schema())),
+        "pretty" | "experimental" | "transparent_bg" | "grayscale" | "svg_outline_text" | "pdf_outline_text" | "tidy" => {
+            Some(nullable_schema(bool_schema()))
+        }
         "tab_index" | "tabIndex" => Some(nullable_schema(integer_schema().with_minimum_i64(0))),
         "pdf_version" | "pdfVersion" => Some(nullable_enum_schema(&["1.4", "1.7"])),
+        "jpeg_quality" => Some(nullable_schema(integer_schema().with_minimum_i64(1).with_maximum_i64(100))),
+        "tiff_compression" => Some(nullable_enum_schema(&["none", "deflate", "lzw"])),
+        "width_px" | "height_px" => Some(nullable_schema(integer_schema().with_minimum_i64(1).with_maximum_i64(MAX_BATCH_RASTER_DIM_PX))),
+        "pdf_color_space" => Some(nullable_enum_schema(&["srgb", "rgb", "cmyk", "grayscale", "gray"])),
+        "svg_precision" => Some(nullable_schema(integer_schema().with_minimum_i64(1).with_maximum_i64(8))),
         _ => None,
     }
 }

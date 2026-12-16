@@ -449,7 +449,7 @@ fn native_file_dialog_routing_and_open_filters_match_format_registry() -> Result
     }
     assert!(!menu_action_triggers_native_file_dialog("edit.undo") && !menu_action_triggers_native_file_dialog("ui.analyze.open"));
 
-    for desc in FormatRegistry::default_registry().supported_import_formats().into_iter().filter(|d| d.id != "curvebook.d") {
+    for desc in FormatRegistry::default_registry().supported_import_formats().into_iter().filter(|d| d.id != "curvebook.d" && d.id != "cbplate") {
         for ext in desc.extensions {
             assert!(NATIVE_OPEN_FILE_EXTENSIONS.contains(ext), "missing registry ext `{ext}`");
         }
