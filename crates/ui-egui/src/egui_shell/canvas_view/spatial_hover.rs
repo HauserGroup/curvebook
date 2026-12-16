@@ -90,14 +90,16 @@ pub(super) fn update_canvas_hover_dwell(
                     true
                 } else {
                     state.hover_dwell_card_open = false;
-                    ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((delay_sec - elapsed).max(0.016)));
+                    ui.ctx().request_repaint_after(
+                        std::time::Duration::try_from_secs_f64((delay_sec - elapsed).max(0.016)).unwrap_or(std::time::Duration::ZERO),
+                    );
                     false
                 }
             } else {
                 state.hover_dwell_key = Some(k);
                 state.hover_dwell_started_sec = Some(now);
                 state.hover_dwell_card_open = false;
-                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(delay_sec));
+                ui.ctx().request_repaint_after(std::time::Duration::try_from_secs_f64(delay_sec).unwrap_or(std::time::Duration::ZERO));
                 false
             }
         }

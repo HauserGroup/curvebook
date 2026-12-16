@@ -141,7 +141,7 @@ fn spinner_arrow_burst_pause_and_escape_settle_to_zero_idle_repaints() -> Result
         assert_eq!(win.app().session().undo_depth(), 0);
     }
     assert!(
-        t_pending.repaint_delay <= Duration::from_secs_f64(0.55),
+        t_pending.repaint_delay <= Duration::try_from_secs_f64(0.55).unwrap_or(Duration::ZERO),
         "pending spinner burst must schedule pause-expiry repaint, got {:?}",
         t_pending.repaint_delay
     );

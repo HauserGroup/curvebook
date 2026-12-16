@@ -35,10 +35,7 @@ fn aud_04_29_crosstab_rejects_above_2_to_53_and_sum_overflow() {
         th::mv_sheet("mv", &[("RowFac", cat, th::texts(&["A", "A"])), ("ColFac", cat, th::texts(&["X", "X"])), ("Count", None, th::nums(cnt))])
     };
     assert!(matches!(conv(&mk(&[9_007_199_254_740_992.0, 1.0]), K::Contingency, true), Err(TransformError::InvalidInput { .. })));
-    assert!(matches!(
-        conv(&mk(&[18_446_744_073_709_551_616.0, 0.0]), K::Contingency, true),
-        Err(TransformError::Doc(DocError::InvalidCellValue { .. }))
-    ));
+    assert!(matches!(conv(&mk(&[(1_u128 << 64) as f64, 0.0]), K::Contingency, true), Err(TransformError::Doc(DocError::InvalidCellValue { .. }))));
 }
 
 #[test]

@@ -28,7 +28,7 @@ Active tracks grouped by horizon.
 | **R26.13–R26.16 desktop GUI wiring** | [`R26.19`](#r2619-desktop-gui-controls-and-companion-graph-for-r2613r2616) (**unwired in desktop GUI — must wire before user-facing release**) | Headless `R26.13`–`R26.16` (done) | Post-Beta (non-blocking) |
 | **Statistical Philosophy implementation** | [`R33.1`](#r331-report-non-rejecting-assumption-checks-as-information-everywhere)–[`R33.8`](#r338-result-note-quietness-pass) (Wave 1) → [`R33.9`](#r339-guard-saved-results-before-defaults-change)–[`R33.14`](#r3314-rounding-that-follows-each-estimates-uncertainty) (Wave 2) → [`R33.15`](#r3315-optional-study-fields-unit-estimand-and-intent)–[`R33.19`](#r3319-stated-nulls-assumptions-and-reasons-for-defaults) (Wave 3) | `R33.9` before any default change; [scope](statistical-philosophy-scope.md) | Post-Beta (non-blocking) |
 | **Spec-vs-code gap closure** | [`R34.1`](#r341-fix-broken-modal-presets-stubbed-controls-dead-checkboxes-and-picker-aliases)–[`R34.15`](#r3415-linear-replicatefitmode-contingency-ratios-and-safe-archive-live-recompute) | Independent (`R34.2` before `R34.5` style editors) | Post-Beta (non-blocking) |
-| **Audit systemic hardening & ratchet burn-down** | [`R35.1`](#r351-remove-crate-wide-indexing_slicing-allows-in-xtask-and-cratesfit)–[`R35.4`](#r354-burn-down-allowed_too_many_args_baseline-with-context-structs) | Independent (builds on PR `#423`) | Post-Beta (non-blocking) |
+| **Audit systemic hardening & ratchet burn-down** | [`R35.1`](#r351-remove-crate-wide-indexing_slicing-allows-in-xtask-and-cratesfit)–[`R35.5`](#r355-self-expiring-allowlist--ratchet-checks) | Independent (builds on PR `#423`) | Post-Beta (non-blocking) |
 | **Design Philosophy implementation** | [`R36.1`](#r361-instant-chrome-motion-unified-scrollbars-focus-rings-and-multi-pane-scroll-ownership) (Wave 1, paired with `R10.65`) → [`R36.2`](#r362-pinned-toolbar-outer-landmarks-and-bounded-per-sheet-middle-zone)–[`R36.5`](#r365-dialog-hygiene-i56i59-specialist-staging-and-slip-resistant-destructive-actions) (Wave 2) → [`R36.6`](#r366-bilingual-command-palette-aliases-full-analysisequation-search-and-persistent-descriptions)–[`R36.9`](#r369-cross-locale-en-vs-de-differential-layout-invariant-tests-and-localized-sanity-sweeps) (Wave 3) → [`R36.10`](#r3610-workspace-re-orientation-cues-and-welcome-hub-project-summaries)–[`R36.12`](#r3612-hold-to-engage-canvas-panning-space-drag-and-command-aware-undo-metadata) (Wave 4) | Paired with `R10.65`; [scope](design-philosophy-scope.md) | Post-Beta (non-blocking) |
 | **Engine ergonomics & compiler-grade patterns** | [`R37.1`](#r371-defensive-never-and-always-invariant-macros-in-curvebook-math)–[`R37.3`](#r373-early-cutoff-input-fingerprinting-in-reactive-dag-recalculation) · Deferred situational: [`R37.4`](#r374-coverage-mark-branch-assertions-for-subtle-regression-tests)–[`R37.6`](#r376-inline-snapshot-testing-expect-test-for-structured-text-outputs) | Independent | Post-Beta (non-blocking) |
 | **Curve comparison & independent-run pooling** | [`R26.17`](#r2617-two-stage-comparison-of-independent-experiment-curves) | Builds on `crates/fit` global fitting | Post-Beta (non-blocking) |
@@ -414,6 +414,15 @@ Group loose positional parameters into small typed context structs across the re
 
 - [ ] Refactor remaining `#[allow(clippy::too_many_arguments)]` functions in `crates/{stats,fit,transform,format,render,pdf,engine,ui-egui}` and `apps/curvebook` into typed context structs, removing each cleaned file from `ALLOWED_TOO_MANY_ARGS_BASELINE` in `xtask/src/layers/lint_policy.rs`.
 - [ ] Once empty, remove `ALLOWED_TOO_MANY_ARGS_BASELINE` so `allow(clippy::too_many_arguments)` is strictly forbidden across all production code, verified by `cargo xtask layers` and workspace `clippy`.
+
+### R35.5 Self-expiring allowlist & ratchet checks
+Owner: open · Status: todo · Was: Rerun engineering audit follow-up 2026-12-16 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Make static policy allowlists and exemption comments self-expiring so cleaned-up files cannot silently leave stale escape hatches behind.
+
+- [ ] Fail `cargo xtask layers` when any entry in `LEGACY_INDEXING_ALLOWLIST`, `ALLOWED_TOO_MANY_ARGS_BASELINE`, `ALLOWED_RAW_PROCESS_BASELINE`, `ALLOWED_RAW_AMBIENT_FS_BASELINE`, `ALLOWED_UI_IO_BASELINE`, or `xtask/file-size-baseline.tsv` is stale/unused (file no longer exists, no longer triggers the exempted pattern, or is now below the default size cap).
+- [ ] Fail `cargo xtask design-tokens` on stale `// design-token-exempt:` comments (no exempted colour/size/font construct on the guarded line) and require a non-empty `: <reason>` suffix on every exemption comment.
+- [ ] Reuse `WorkspaceRsCache` and `xtask/src/scan_util.rs` without adding new `xtask` subcommands, and cover stale-entry and missing-reason rejections with `xtask` unit tests.
 
 ---
 

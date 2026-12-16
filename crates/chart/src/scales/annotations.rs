@@ -1065,7 +1065,7 @@ fn render_line_or_arrow_annotation(params: &LineOrArrowParams, style: &crate::Re
         scene.primitives.push(ScenePrimitive::Path { path: Path2D::line(p0, p1), fill: None, stroke: Some(stroke), clip: None });
         let dx = p1.x - p0.x;
         let dy = p1.y - p0.y;
-        let len = (dx * dx + dy * dy).sqrt();
+        let len = dx.hypot(dy);
         if len > 1e-6 {
             let ux = dx / len;
             let uy = dy / len;

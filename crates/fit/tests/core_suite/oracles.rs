@@ -284,11 +284,11 @@ fn r017_hyp1f1_and_confluent_u_identities_integer_b_and_large_z() {
         assert_approx_eq(ev(&m_1f1, 2.5, 2.5, z), z.exp(), 1e-15, 1e-13, &format!("1F1(a,a,{z})"));
     }
     for z in [-1_000.0_f64, -100.0, -5.0, 0.5, 20.0] {
-        let exp = if z < -700.0 { -1.0 / z } else { (z.exp() - 1.0) / z };
+        let exp = if z < -700.0 { -1.0 / z } else { z.exp_m1() / z };
         assert_approx_eq(ev(&m_1f1, 1.0, 2.0, z), exp, 1e-15, 1e-13, &format!("1F1(1,2,{z})"));
     }
     for z in [-1_000.0_f64, -50.0, -2.0, 3.0, 25.0] {
-        let exp = if z < -700.0 { 2.0 * (-1.0 - z) / (z * z) } else { 2.0 * (z.exp() - 1.0 - z) / (z * z) };
+        let exp = if z < -700.0 { 2.0 * (-1.0 - z) / (z * z) } else { 2.0 * (z.exp_m1() - z) / (z * z) };
         assert_approx_eq(ev(&m_1f1, 1.0, 3.0, z), exp, 1e-15, 1e-12, &format!("1F1(1,3,{z})"));
     }
 

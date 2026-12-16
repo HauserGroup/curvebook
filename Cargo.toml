@@ -95,6 +95,9 @@ unreachable = "deny"
 string_slice = "deny"
 # Rust 1.100+ expanded `needless_range_loop` on nested matrix/grid loops that pass pinned CI 1.99.1.
 needless_range_loop = "allow"
+imprecise_flops = "warn"
+lossy_float_literal = "warn"
+suspicious_xor_used_as_pow = "warn"
 
 # Workspace crates keep line tables, so panics and backtraces name file and line; dependencies
 # carry no debug info. Full debug info would make the dev target dir several times larger.
@@ -105,6 +108,14 @@ debug = false
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"
+
+[profile.debugging]
+inherits = "dev"
+opt-level = 0
+debug = true
+
+[profile.debugging.package."*"]
+debug = true
 
 [profile.release]
 lto = "thin"

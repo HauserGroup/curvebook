@@ -132,7 +132,7 @@ impl MvOperandHighlight {
     /// Convert stored RGB triplet into an `egui::Color32`.
     #[must_use]
     pub const fn color32(&self) -> Color32 {
-        Color32::from_rgb(self.color_rgb[0], self.color_rgb[1], self.color_rgb[2])
+        Color32::from_rgb(self.color_rgb[0], self.color_rgb[1], self.color_rgb[2]) // design-token-exempt: unpacks per-column user data RGB triplet
     }
 }
 
@@ -1036,7 +1036,7 @@ impl TrailingStudioEguiState {
         });
         self.buffered.staged_this_frame = true;
         ui.ctx().request_repaint();
-        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(BUFFERED_EDIT_COMMIT_PAUSE_SECS));
+        ui.ctx().request_repaint_after(std::time::Duration::try_from_secs_f64(BUFFERED_EDIT_COMMIT_PAUSE_SECS).unwrap_or(std::time::Duration::ZERO));
     }
 
     /// Clear `pending_edit` if it belongs to `control_id` (used on Escape cancel).
@@ -1257,7 +1257,7 @@ pub(crate) fn render_trailing_studio_with_cache(
         intents.push_engine(cmd_id, params);
     }
     if let Some(remaining) = min_remaining {
-        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(remaining));
+        ui.ctx().request_repaint_after(std::time::Duration::try_from_secs_f64(remaining).unwrap_or(std::time::Duration::ZERO));
     }
 
     let mut report = TrailingStudioFrameReport {

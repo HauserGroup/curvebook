@@ -832,13 +832,13 @@ pub(super) fn update_family_hover_preview_timer(
                     state.hover_preview_active = true;
                 } else {
                     state.hover_preview_active = false;
-                    ui.ctx().request_repaint_after(Duration::from_secs_f64((hover_delay_sec - elapsed).max(0.016)));
+                    ui.ctx().request_repaint_after(Duration::try_from_secs_f64((hover_delay_sec - elapsed).max(0.016)).unwrap_or(Duration::ZERO));
                 }
             } else {
                 state.hover_preview_sheet_id = Some(id);
                 state.hover_started_sec = Some(now);
                 state.hover_preview_active = false;
-                ui.ctx().request_repaint_after(Duration::from_secs_f64(hover_delay_sec));
+                ui.ctx().request_repaint_after(Duration::try_from_secs_f64(hover_delay_sec).unwrap_or(Duration::ZERO));
             }
         }
         None => {
