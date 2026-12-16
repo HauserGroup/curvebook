@@ -28,6 +28,7 @@ pub mod intents;
 pub mod layout;
 pub mod leading_dock;
 pub mod manage_vars_modal;
+pub mod memory_gc;
 pub mod plate_editor;
 pub mod portfolio_gallery;
 pub mod power_studio;
@@ -55,6 +56,7 @@ pub use intents::{
     UiIntentOutcome,
 };
 pub use layout::{LayoutMetrics, ResponsiveShellLayout, ShellLayoutInput, SplitOrientation, ViewportTier};
+pub use memory_gc::{EguiMemoryGc, keep_alive_in_ctx};
 pub(in crate::egui_shell) use render_ctx::ShellRenderCtx;
 pub use tokens::{BLUE_WHITE_VERMILION_STOPS, OKABE_ITO_SERIES_PALETTE, ScientificPaletteTokens, Tokens, color32_to_rgba8, rgba8_to_color32};
 
