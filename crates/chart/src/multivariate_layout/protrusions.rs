@@ -640,8 +640,22 @@ pub(super) fn compile_protrusion_grid_layout(
                 paint_order.push(LayoutPaintOrder::Panel(p_vec_idx));
                 cur_panel += 1;
             }
-            LayoutItem::LiveTable { bounds_pt, .. } | LayoutItem::TextCallout { bounds_pt, .. } | LayoutItem::EmbeddedImage { bounds_pt, .. } => {
+            LayoutItem::LiveTable { bounds_pt, .. } | LayoutItem::TextCallout { bounds_pt, .. } => {
                 let eff_bounds = solved_item.map_or_else(|| RectPt::from(*bounds_pt), |s| s.core_rect_pt);
+                check_out_of_bounds(&mut scene, item.id(), eff_bounds, solved.page_width_pt, solved.page_height_pt);
+                paint_order.push(LayoutPaintOrder::Other(item, eff_bounds));
+            }
+            LayoutItem::EmbeddedImage { bounds_pt, lock_aspect_ratio, .. } => {
+                let eff_bounds = solved_item.map_or_else(
+                    || RectPt::from(*bounds_pt),
+                    |s| {
+                        if *lock_aspect_ratio {
+                            fit_rect_preserving_aspect(s.core_rect_pt, bounds_pt.width, bounds_pt.height)
+                        } else {
+                            s.core_rect_pt
+                        }
+                    },
+                );
                 check_out_of_bounds(&mut scene, item.id(), eff_bounds, solved.page_width_pt, solved.page_height_pt);
                 paint_order.push(LayoutPaintOrder::Other(item, eff_bounds));
             }
@@ -679,4 +693,22 @@ pub(super) fn compile_protrusion_grid_layout(
         },
     )?;
     Ok(scene)
+}
+
+fn fit_rect_preserving_aspect(cell: RectPt, intrinsic_w: f64, intrinsic_h: f64) -> RectPt {
+    if !intrinsic_w.is_finite()
+        || !intrinsic_h.is_finite()
+        || intrinsic_w <= 0.0
+        || intrinsic_h <= 0.0
+        || !cell.width.is_finite()
+        || !cell.height.is_finite()
+        || cell.width <= 0.0
+        || cell.height <= 0.0
+    {
+        return cell;
+    }
+    let scale = (cell.width / intrinsic_w).min(cell.height / intrinsic_h);
+    let w = (intrinsic_w * scale).max(1.0_f64.min(cell.width));
+    let h = (intrinsic_h * scale).max(1.0_f64.min(cell.height));
+    RectPt::new(cell.x + (cell.width - w) * 0.5, cell.y + (cell.height - h) * 0.5, w, h)
 }

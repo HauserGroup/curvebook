@@ -2,7 +2,7 @@
 
 use curvebook_chart::{ChartScene, PointPt, RectPt};
 use curvebook_doc::{LayoutItem, LayoutSheet, RectPt as DocRectPt, SheetId};
-use curvebook_tools::bbox::{ResizeOptions, resize_rect_for_drag};
+use curvebook_tools::bbox::{BboxHandle, ResizeOptions, resize_rect_for_drag};
 use curvebook_tools::canvas::{PhysicalUnit, SnapGuide, SnapOrientation, SnapSource};
 use curvebook_tools::guides::{SnapSolveInput, UserGuide, solve_snap_guides};
 use curvebook_tools::readout::GestureReadout;
@@ -995,9 +995,15 @@ fn selected_non_image_panel_state(
         .map_or_else(|| layout_item_bounds_doc(item), |d| d.current_bounds_pt);
     let sel_r = doc_rect_to_screen(paper_rect, sx, sy, b);
     let ptr_in_handle = ptr_pos.is_some_and(|p| {
-        bbox_handles_for_screen_rect(sel_r).iter().any(|&h| Rect::from_center_size(bbox_handle_screen_pos(sel_r, h), CANVAS_HANDLE_SIZE).contains(p))
+        layout_item_resize_handles(item, sel_r)
+            .iter()
+            .any(|&h| Rect::from_center_size(bbox_handle_screen_pos(sel_r, h), CANVAS_HANDLE_SIZE).contains(p))
     });
     (Some(sel_idx), ptr_in_handle, panel_resize_active)
+}
+
+fn layout_item_resize_handles(item: &LayoutItem, sel_r: Rect) -> &'static [BboxHandle] {
+    if matches!(item, LayoutItem::LiveGraph { .. }) { &BboxHandle::CORNERS } else { bbox_handles_for_screen_rect(sel_r) }
 }
 
 fn render_layout_panel_resize_handles(
@@ -1030,7 +1036,7 @@ fn render_layout_panel_resize_handles(
     let siblings: Vec<RectPt> =
         ls.spec.items.iter().enumerate().filter(|(idx, _)| *idx != sel_idx).map(|(_, it)| layout_item_bounds_doc(it).into()).collect();
 
-    for &handle in bbox_handles_for_screen_rect(sel_r) {
+    for &handle in layout_item_resize_handles(item, sel_r) {
         let slug = handle.slug();
         let h_center = bbox_handle_screen_pos(sel_r, handle);
         let h_rect = Rect::from_center_size(h_center, CANVAS_HANDLE_SIZE);
@@ -1101,7 +1107,7 @@ fn render_layout_panel_resize_handles(
             let start_handle = handle.pos(init_rect);
             let target_pt = PointPt::new(start_handle.x + (sc.x - drag.start_scene_pt[0]), start_handle.y + (sc.y - drag.start_scene_pt[1]));
             let (shift_held, alt_held) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
-            let proportional = if matches!(item, LayoutItem::LiveGraph { .. }) && handle.is_corner() { !shift_held } else { shift_held };
+            let proportional = if matches!(item, LayoutItem::LiveGraph { .. }) { true } else { shift_held };
 
             let mut resized = resize_rect_for_drag(
                 init_rect,

@@ -748,6 +748,13 @@ mod tests {
             hit_test_layout(&layout, PointPt::new(240.0, 190.0), 4.0),
             Some(CanvasHitTarget::PanelResizeHandle { index: 0, corner: ResizeHandleCorner::BottomRight })
         );
+        // LiveGraph must not expose stretching edge handles, while LiveTable still does.
+        assert_eq!(hit_test_layout(&layout, PointPt::new(140.0, 50.0), 4.0), Some(CanvasHitTarget::LayoutPanel { index: 0 }));
+        assert_eq!(hit_test_layout(&layout, PointPt::new(240.0, 120.0), 4.0), Some(CanvasHitTarget::LayoutPanel { index: 0 }));
+        assert_eq!(
+            hit_test_layout(&layout, PointPt::new(360.0, 60.0), 4.0),
+            Some(CanvasHitTarget::PanelResizeHandle { index: 1, corner: ResizeHandleCorner::Top })
+        );
         assert_eq!(hit_test_layout(&layout, PointPt::new(340.0, 100.0), 4.0), Some(CanvasHitTarget::EmbeddedTable { index: 1 }));
         assert_eq!(hit_test_layout(&layout, PointPt::new(100.0, 100.0), 4.0), Some(CanvasHitTarget::LayoutPanel { index: 0 }));
     }

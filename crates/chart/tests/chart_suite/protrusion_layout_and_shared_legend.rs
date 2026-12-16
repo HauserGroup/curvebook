@@ -568,3 +568,83 @@ fn protrusion_grid_handles_empty_items_spanning_panel_and_unmerged_legend_modes(
     assert!(((top.0 + top.2) - (bot_r.0 + bot_r.2)).abs() < 1e-4, "spanning panel right edge must align with bot-right: {frames:?}");
     Ok(())
 }
+
+#[test]
+fn embedded_image_in_protrusion_grid_preserves_aspect_when_locked() -> TestResult {
+    use curvebook_doc::{CropInsetsPt, ImageMimeKind, ProjectImageAsset, content_addressed_asset_id};
+    use image::{DynamicImage, GrayImage, ImageFormat, Luma};
+    use std::io::Cursor;
+
+    let mut doc = ProjectDocument::default();
+    let (d0, g0, _) = make_xy_panel_doc("imgp", &["S"], 1.0, false)?;
+    doc.add_data_sheet(d0)?;
+    doc.add_graph_sheet(g0.clone())?;
+
+    let gray = GrayImage::from_pixel(40, 20, Luma([128]));
+    let mut bytes = Vec::new();
+    DynamicImage::ImageLuma8(gray).write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)?;
+    let asset_id = content_addressed_asset_id(&bytes);
+    doc.upsert_image_asset(ProjectImageAsset { asset_id: asset_id.clone(), media_type: ImageMimeKind::Png, pixel_size: (40, 20), bytes })?;
+
+    let make_layout = |id: &str, lock_aspect_ratio: bool| -> TestResult<ChartScene> {
+        let mut spec = LayoutSpec::from_preset(JournalWidthPreset::DoubleColumn174Mm);
+        spec.protrusion_grid = ProtrusionGridSpec {
+            enabled: true,
+            col_gap_pt: 8.0,
+            row_gap_pt: 8.0,
+            page_margins_pt: Protrusions::uniform(12.0),
+            default_tell_width: false,
+            default_tell_height: false,
+            tight_fit: false,
+            placements: vec![
+                GridPanelPlacement::new("p0", 0, 0).with_tell(false, false),
+                GridPanelPlacement::new("img0", 0, 1).with_tell(false, false),
+            ],
+        };
+        spec.items = vec![
+            LayoutItem::LiveGraph {
+                id: String::from("p0"),
+                graph_sheet_id: g0.id.clone(),
+                bounds_pt: DocRectPt::new(0.0, 0.0, 180.0, 220.0),
+                scale_percent: 100.0,
+                badge_override: None,
+            },
+            LayoutItem::EmbeddedImage {
+                id: String::from("img0"),
+                asset_id: asset_id.clone(),
+                bounds_pt: DocRectPt::new(0.0, 0.0, 200.0, 100.0),
+                crop: CropInsetsPt::default(),
+                rotation_deg: 0.0,
+                lock_aspect_ratio,
+                badge_override: None,
+                border: None,
+            },
+        ];
+        let lay = LayoutSheet::new(SheetId::new(id), "Image Grid", spec)?;
+        Ok(compile_layout(&lay, &doc)?)
+    };
+
+    let locked_sc = make_layout("lay-locked", true)?;
+    let locked_img = locked_sc
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ScenePrimitive::RasterImage(img) => Some(img.bounds_pt),
+            _ => None,
+        })
+        .ok_or("missing RasterImage in locked grid")?;
+    let locked_ratio = locked_img.width / locked_img.height;
+    assert!((locked_ratio - 2.0).abs() < 1e-4, "locked image must preserve 2:1 aspect ratio, got {locked_img:?}");
+
+    let free_sc = make_layout("lay-free", false)?;
+    let free_img = free_sc
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ScenePrimitive::RasterImage(img) => Some(img.bounds_pt),
+            _ => None,
+        })
+        .ok_or("missing RasterImage in unlocked grid")?;
+    assert!(free_img.height > locked_img.height + 1.0, "unlocked image should fill tall cell ({free_img:?} vs {locked_img:?})");
+    Ok(())
+}
