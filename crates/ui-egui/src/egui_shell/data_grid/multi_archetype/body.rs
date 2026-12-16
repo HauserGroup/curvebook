@@ -227,6 +227,68 @@ pub(super) fn render_multi_body(
     out
 }
 
+struct MultiXCellPaint {
+    clipped: Rect,
+    x_find_coord: GridCellCoord,
+    excluded: bool,
+    mixed_type_text: bool,
+    is_active: bool,
+    is_selected: bool,
+}
+
+fn paint_multi_x_cell(
+    body_ui: &Ui,
+    mctx: &MultiGridCtx<'_>,
+    fstate: &MultiGridFrameState<'_>,
+    p: MultiXCellPaint,
+    dbuf: &MultiBodyDrawBuffers<'_>,
+) -> bool {
+    let tokens = mctx.tokens;
+    let geom = mctx.geom;
+    let base_fill = if dbuf.x_seq_readonly {
+        tokens.panel_bg
+    } else if p.mixed_type_text {
+        tokens.warning_bg
+    } else {
+        dbuf.base_row_bg
+    };
+    body_ui.painter().rect_filled(p.clipped, 0.0, base_fill);
+    if p.is_active {
+        let fill = if mctx.pane_focused { tokens.active_bg } else { tokens.selection_unemphasized_bg };
+        body_ui.painter().rect_filled(p.clipped, 0.0, fill);
+    } else if p.is_selected {
+        let fill = if mctx.pane_focused { tokens.active_bg.linear_multiply(0.72) } else { tokens.selection_unemphasized_bg };
+        body_ui.painter().rect_filled(p.clipped, 0.0, fill);
+    }
+    if p.mixed_type_text {
+        paint_mixed_type_cell_indicator(body_ui, p.clipped, p.clipped, tokens);
+    }
+    let x_find_active = fstate.state.active_find_matches.as_ref().is_some_and(|h| h.active_cell == Some(p.x_find_coord));
+    let x_find_match = x_find_active || fstate.state.active_find_matches.as_ref().is_some_and(|h| h.matching_cells.contains(&p.x_find_coord));
+    if x_find_match {
+        paint_find_highlight(body_ui, p.clipped, tokens, x_find_active);
+    }
+    if dbuf.text_buf.is_empty() {
+        return false;
+    }
+    let text_col = if p.excluded {
+        tokens.excluded_cell_text
+    } else if dbuf.x_seq_readonly {
+        tokens.text_muted
+    } else if p.mixed_type_text && !p.is_active && !p.is_selected {
+        tokens.warning
+    } else {
+        tokens.text_primary
+    };
+    let (was_elided, _) = render_ellipsized_text(
+        body_ui,
+        p.clipped.shrink2(vec2(5.0, 1.0)),
+        dbuf.text_buf,
+        multi_text_style(geom.font_num_pt, true, text_col, Align::RIGHT, p.excluded || dbuf.x_seq_readonly, p.excluded),
+    );
+    was_elided
+}
+
 fn render_single_multi_x_cell(
     body_ui: &mut Ui,
     mctx: &MultiGridCtx<'_>,
@@ -237,7 +299,6 @@ fn render_single_multi_x_cell(
 ) -> bool {
     let app = mctx.app;
     let ds = mctx.ds;
-    let geom = mctx.geom;
     let tokens = mctx.tokens;
     let MultiXCellDraw { row, subcol, clipped } = cell;
     let editing_this = fstate.aux.aux_edit.as_ref().is_some_and(|(t, _, _)| *t == AuxInlineTarget::XCell { row, subcol });
@@ -251,43 +312,14 @@ fn render_single_multi_x_cell(
         format_cell_into_with_decimals(c, &app.locale_preset, eff_decimals, dbuf.text_buf);
     }
     let excluded = cell_opt.as_deref().is_some_and(|c| c.excluded);
+    let mixed_type_text =
+        !excluded && !dbuf.x_seq_readonly && cell_opt.as_deref().is_some_and(|c| matches!(&c.value, CellValue::Text(s) if !s.trim().is_empty()));
     let editable = !dbuf.blocked && !ds.frozen && !dbuf.x_seq_readonly;
     let is_active = fstate.aux.selected_x_cell == Some((row, subcol));
     let is_selected = is_active || fstate.aux.x_contains(row, subcol);
-
-    let base_fill = if dbuf.x_seq_readonly { tokens.panel_bg } else { dbuf.base_row_bg };
-    body_ui.painter().rect_filled(clipped, 0.0, base_fill);
-    if is_active {
-        let fill = if mctx.pane_focused { tokens.active_bg } else { tokens.selection_unemphasized_bg };
-        body_ui.painter().rect_filled(clipped, 0.0, fill);
-    } else if is_selected {
-        let fill = if mctx.pane_focused { tokens.active_bg.linear_multiply(0.72) } else { tokens.selection_unemphasized_bg };
-        body_ui.painter().rect_filled(clipped, 0.0, fill);
-    }
     let x_find_coord = GridCellCoord::new(row, crate::egui_shell::sheet_find_bar::X_OR_TIME_COL_SENTINEL, subcol);
-    let x_find_active = fstate.state.active_find_matches.as_ref().is_some_and(|h| h.active_cell == Some(x_find_coord));
-    let x_find_match = x_find_active || fstate.state.active_find_matches.as_ref().is_some_and(|h| h.matching_cells.contains(&x_find_coord));
-    if x_find_match {
-        paint_find_highlight(body_ui, clipped, tokens, x_find_active);
-    }
-
-    let mut x_elided = false;
-    if !dbuf.text_buf.is_empty() {
-        let text_col = if excluded {
-            tokens.excluded_cell_text
-        } else if dbuf.x_seq_readonly {
-            tokens.text_muted
-        } else {
-            tokens.text_primary
-        };
-        let (was_elided, _) = render_ellipsized_text(
-            body_ui,
-            clipped.shrink2(vec2(5.0, 1.0)),
-            dbuf.text_buf,
-            multi_text_style(geom.font_num_pt, true, text_col, Align::RIGHT, excluded || dbuf.x_seq_readonly, excluded),
-        );
-        x_elided = was_elided;
-    }
+    let x_elided =
+        paint_multi_x_cell(body_ui, mctx, fstate, MultiXCellPaint { clipped, x_find_coord, excluded, mixed_type_text, is_active, is_selected }, dbuf);
 
     dbuf.id_buf.clear();
     let _ = write!(dbuf.id_buf, "grid.xcell.{row}.{subcol}");
@@ -392,6 +424,7 @@ fn render_single_multi_x_cell(
 struct MultiCellFlags<'a> {
     cell_opt: Option<&'a Cell>,
     excluded: bool,
+    mixed_type_text: bool,
     elided: bool,
     mv_is_cat_or_lbl: bool,
     mv_is_calc: bool,
@@ -402,6 +435,17 @@ struct MultiCellFlags<'a> {
     contingency_invalid: bool,
     find_match: bool,
     find_active: bool,
+}
+
+fn paint_mixed_type_cell_indicator(ui: &Ui, cell_rect: Rect, clipped: Rect, tokens: &Tokens) {
+    if clipped.width() < 8.0 || clipped.height() < 6.0 {
+        return;
+    }
+    let bar = Rect::from_min_max(
+        pos2(cell_rect.left(), cell_rect.top() + 1.0),
+        pos2(cell_rect.left() + 2.5, (cell_rect.bottom() - 1.0).max(cell_rect.top() + 2.0)),
+    );
+    ui.painter().with_clip_rect(clipped).rect_filled(bar, 0.0, tokens.warning);
 }
 
 fn render_single_multi_data_cell(
@@ -438,9 +482,12 @@ fn render_single_multi_data_cell(
     let is_selected = is_active || (fstate.aux.selected_x_cell.is_none() && dbuf.sel.contains(coord, cell.flat_data_col));
     let find_active = fstate.state.active_find_matches.as_ref().is_some_and(|h| h.active_cell == Some(coord));
     let find_match = find_active || fstate.state.active_find_matches.as_ref().is_some_and(|h| h.matching_cells.contains(&coord));
+    let excluded = cell_opt.is_some_and(|c| c.excluded);
+    let mixed_type_text = !mv_is_cat_or_lbl && !excluded && cell_opt.is_some_and(|c| matches!(&c.value, CellValue::Text(s) if !s.trim().is_empty()));
     let mut flags = MultiCellFlags {
         cell_opt,
-        excluded: cell_opt.is_some_and(|c| c.excluded),
+        excluded,
+        mixed_type_text,
         elided: false,
         mv_is_cat_or_lbl,
         mv_is_calc,
@@ -490,6 +537,8 @@ fn paint_single_multi_data_cell(
         tokens.role_fx.linear_multiply(0.06)
     } else if flags.contingency_invalid {
         tokens.link_red.linear_multiply(0.12)
+    } else if flags.mixed_type_text {
+        tokens.warning_bg
     } else {
         dbuf.base_row_bg
     };
@@ -500,6 +549,9 @@ fn paint_single_multi_data_cell(
     } else if flags.is_selected {
         let fill = if mctx.pane_focused { tokens.active_bg.linear_multiply(0.72) } else { tokens.selection_unemphasized_bg };
         body_ui.painter().rect_filled(clipped, 0.0, fill);
+    }
+    if flags.mixed_type_text && !flags.contingency_invalid {
+        paint_mixed_type_cell_indicator(body_ui, raw_cell_r, clipped, tokens);
     }
     if flags.find_match {
         paint_find_highlight(body_ui, clipped, tokens, flags.find_active);
@@ -525,6 +577,8 @@ fn paint_single_multi_data_cell(
             tokens.link_red
         } else if flags.mv_is_calc {
             tokens.role_fx
+        } else if flags.mixed_type_text && !flags.is_active && !flags.is_selected {
+            tokens.warning
         } else if dbuf.is_surv && cell_is_survival_event(ds, flags.cell_opt) {
             tokens.text_strong
         } else {
@@ -604,6 +658,11 @@ fn handle_multi_data_cell_interactions(
         });
         if let (Some(well), Some(obj)) = (source_well, cell_val.as_object_mut()) {
             obj.insert(String::from("source_well"), json!(well));
+        }
+        if flags.mixed_type_text
+            && let Some(obj) = cell_val.as_object_mut()
+        {
+            obj.insert(String::from("mixed_type"), json!(true));
         }
         fstate.meta.record_response(
             body_ui,

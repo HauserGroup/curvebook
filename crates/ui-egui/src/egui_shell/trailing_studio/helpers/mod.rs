@@ -335,7 +335,7 @@ pub(super) fn studio_sized_button_with_shortcut(
 
 pub(super) fn surface_localized_title(locale: &str, surface: StudioContextSurface) -> &'static str {
     match surface {
-        StudioContextSurface::MultipleVariablesFormula => tr(locale, "mv.editor_btn"),
+        StudioContextSurface::MultipleVariablesFormula => tr(locale, "inspector.surface.column_formula"),
         StudioContextSurface::TableSelection => tr(locale, "inspector.surface.table_selection"),
         StudioContextSurface::MetadataHooks => tr(locale, "inspector.surface.metadata_hooks"),
         StudioContextSurface::ResultsInterpret => tr(locale, "results.interpret"),

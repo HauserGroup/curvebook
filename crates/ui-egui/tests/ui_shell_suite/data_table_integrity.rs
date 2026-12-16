@@ -373,6 +373,35 @@ fn header_cues_and_studio_column_profiles_pass_geometry_a11y_and_locale_checks()
     )?;
     ensure(driver.frame_meta().find_by_widget_id("inspector.mv.new_calc_col").is_some(), "missing + New action chip")?;
 
+    // P1 #5: In-grid mixed-type cell indicator on `oops` (Response Row 3 = `grid.cell.2.3.0`),
+    // never on clean numeric cells (`grid.cell.0.3.0`) or categorical/label text cells (`grid.cell.0.0.0`).
+    let oops_cell = driver.frame_meta().find_by_widget_id("grid.cell.2.3.0").ok_or("missing oops cell grid.cell.2.3.0")?;
+    ensure(
+        oops_cell.value.as_ref().and_then(|v| v.get("mixed_type")).and_then(serde_json::Value::as_bool) == Some(true),
+        format!("oops cell in numeric Response column must flag mixed_type=true: {:?}", oops_cell.value),
+    )?;
+    let clean_num_cell = driver.frame_meta().find_by_widget_id("grid.cell.0.3.0").ok_or("missing clean numeric cell grid.cell.0.3.0")?;
+    ensure(
+        clean_num_cell.value.as_ref().and_then(|v| v.get("mixed_type")).is_none(),
+        format!("clean numeric cell must not flag mixed_type: {:?}", clean_num_cell.value),
+    )?;
+    let label_text_cell = driver.frame_meta().find_by_widget_id("grid.cell.0.0.0").ok_or("missing label text cell grid.cell.0.0.0")?;
+    ensure(
+        label_text_cell.value.as_ref().and_then(|v| v.get("mixed_type")).is_none(),
+        format!("label text cell must not flag mixed_type: {:?}", label_text_cell.value),
+    )?;
+
+    // P2 #5: MV trailing studio header uses non-duplicating `"Column & Formula"` while keeping
+    // `"fx Editor"` and `"Role & Levels"` as the two sub-tab labels.
+    let fx_tab = driver.frame_meta().find_by_widget_id("inspector.mv.sub_tab.formula").ok_or("missing fx Editor sub-tab")?;
+    let role_tab = driver.frame_meta().find_by_widget_id("inspector.mv.sub_tab.roles").ok_or("missing Role & Levels sub-tab")?;
+    ensure(fx_tab.label == "fx Editor", format!("expected `fx Editor` tab label, got `{}`", fx_tab.label))?;
+    ensure(role_tab.label == "Role & Levels", format!("expected `Role & Levels` tab label, got `{}`", role_tab.label))?;
+    ensure(
+        curvebook_ui_egui::tr("en", "inspector.surface.column_formula") == "Column & Formula",
+        "MV studio header title must resolve to `Column & Formula`",
+    )?;
+
     // Placeholder ink must be visibly muted vs entered `text_primary` while clearing WCAG AA (>= 4.5:1) on `surface_card`.
     for mode in [UiThemeMode::Light, UiThemeMode::Dark, UiThemeMode::HighContrast] {
         let tok = Tokens::from_theme_spec(&UiThemeSpec::for_mode(mode), "en");
