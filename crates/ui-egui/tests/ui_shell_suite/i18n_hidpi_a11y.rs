@@ -892,12 +892,12 @@ fn aud_07_08_13_control_routing_batch_budget_raster_and_headless_guards() -> Res
     }
     assert!(visited.len() == 17 && visited.iter().any(|l| l == "ar") && visited.iter().any(|l| l == "he"));
     app.set_locale("en");
-    let en_edit: Vec<&str> = curated_menu_bar(&app)
-        .iter()
+    let en_edit: Vec<String> = curated_menu_bar(&app)
+        .into_iter()
         .find(|s| s.menu_key == "menu.edit")
-        .map(|s| s.flat_actions().iter().map(|i| i.localized_label).collect())
+        .map(|s| s.into_flat_actions().into_iter().map(|i| i.localized_label.into_owned()).collect())
         .unwrap_or_default();
-    assert!(en_edit.contains(&"Settings\u{2026}") && !en_edit.iter().any(|l| l.contains("Preferences") || l.contains("Settings...")));
+    assert!(en_edit.iter().any(|l| l == "Settings\u{2026}") && !en_edit.iter().any(|l| l.contains("Preferences") || l.contains("Settings...")));
     for (loc, lbl) in [("ar", "التفضيلات"), ("he", "העדפות")] {
         app.set_locale(loc);
         assert!(format!("{:?}", curated_menu_bar(&app)).contains(lbl));

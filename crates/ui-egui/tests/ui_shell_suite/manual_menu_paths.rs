@@ -17,7 +17,7 @@ fn collect_curated_menu_paths(sections: &[curvebook_ui_egui::CuratedMenuSection]
             match node {
                 CuratedMenuNode::SectionHeader(_) | CuratedMenuNode::Separator => {}
                 CuratedMenuNode::Action(tip) => {
-                    prefix.push(tip.localized_label.to_owned());
+                    prefix.push(tip.localized_label.to_string());
                     out.insert(prefix.join(" › "));
                     prefix.pop();
                 }

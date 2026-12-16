@@ -268,7 +268,7 @@ fn convert_curated_nodes_for_window(nodes: Vec<CuratedMenuNode>, flat: &mut Vec<
             CuratedMenuNode::Action(item) if is_menu_item_visible(item.command_id) => {
                 let entry = InWindowMenuItemParity {
                     command_id: item.command_id.to_owned(),
-                    label: item.localized_label.to_owned(),
+                    label: item.localized_label.into_owned(),
                     shortcut: item.shortcut,
                     summary: item.summary.to_owned(),
                     beginner: item.beginner.to_owned(),
@@ -316,6 +316,8 @@ pub(super) struct MenuBarCacheKey {
     live: TopChromeLiveViews,
     undo_depth: usize,
     redo_depth: usize,
+    undo_action_label: Option<String>,
+    redo_action_label: Option<String>,
     is_dirty: bool,
     navigator_open: bool,
     inspector_open: bool,
@@ -358,6 +360,8 @@ impl MenuBarCacheKey {
             live,
             undo_depth: app.session().undo_depth(),
             redo_depth: app.session().redo_depth(),
+            undo_action_label: app.session().undo_action_label().map(str::to_owned),
+            redo_action_label: app.session().redo_action_label().map(str::to_owned),
             is_dirty: app.session().is_dirty(),
             navigator_open: app.nav.navigator_open,
             inspector_open: app.nav.inspector_open,

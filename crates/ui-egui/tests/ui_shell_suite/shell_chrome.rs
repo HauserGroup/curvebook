@@ -683,7 +683,7 @@ fn check_menu_container(nodes: &[CuratedMenuNode], locale: &str, path: &str, glo
             CuratedMenuNode::SectionHeader(_) | CuratedMenuNode::Separator => {}
             CuratedMenuNode::Action(tip) => {
                 ensure(global_cmds.insert(tip.command_id), format!("dup command `{}` ({locale}) at `{path}`", tip.command_id))?;
-                ensure(labels.insert(tip.localized_label.to_owned()), format!("dup label `{}` in `{path}` ({locale})", tip.localized_label))?;
+                ensure(labels.insert(tip.localized_label.to_string()), format!("dup label `{}` in `{path}` ({locale})", tip.localized_label))?;
                 if locale == "en"
                     && let Some(bad) = FORBIDDEN.iter().find(|f| tip.label.contains(**f) || tip.localized_label.contains(**f))
                 {

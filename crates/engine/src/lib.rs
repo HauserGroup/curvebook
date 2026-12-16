@@ -28,7 +28,7 @@ mod recovery;
 pub mod services;
 pub use services::{BatchCommandStep, BatchStepFailure, UserEquationEntry, UserEquationLibrary, normalize_loaded_document};
 mod undo;
-pub use undo::{CommandOutcome, MAX_UNDO_CELL_BUDGET, MAX_UNDO_CHECKPOINT_BYTES_BUDGET, MAX_UNDO_ENTRIES};
+pub use undo::{CommandOutcome, MAX_UNDO_CELL_BUDGET, MAX_UNDO_CHECKPOINT_BYTES_BUDGET, MAX_UNDO_ENTRIES, UndoMetadata};
 
 use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -156,6 +156,7 @@ pub struct Session {
     baseline_verified: bool,
     cached_cell_text_bytes: Option<usize>,
     record_undo: bool,
+    pending_group_metadata: Option<UndoMetadata>,
     wal_undo_depth: CloneableAtomicUsize,
     wal_redo_depth: CloneableAtomicUsize,
     recalc_fingerprints: dag::RecalcFingerprintCache,
@@ -371,6 +372,7 @@ impl Session {
             baseline_verified: empty_baseline,
             cached_cell_text_bytes: empty_baseline.then_some(0),
             record_undo: true,
+            pending_group_metadata: None,
             wal_undo_depth: CloneableAtomicUsize::new(0),
             wal_redo_depth: CloneableAtomicUsize::new(0),
             recalc_fingerprints: dag::RecalcFingerprintCache::new(),
@@ -615,6 +617,30 @@ impl Session {
         self.redo_stack.len()
     }
 
+    /// Typed metadata for the next undoable action, if the undo stack is non-empty (`DP4.4`, `R36.12`).
+    #[must_use]
+    pub fn undo_metadata(&self) -> Option<&UndoMetadata> {
+        self.undo_stack.back().map(UndoEntry::metadata)
+    }
+
+    /// Typed metadata for the next redoable action, if the redo stack is non-empty (`DP4.4`, `R36.12`).
+    #[must_use]
+    pub fn redo_metadata(&self) -> Option<&UndoMetadata> {
+        self.redo_stack.last().map(UndoEntry::metadata)
+    }
+
+    /// Human-readable action label for the next undoable action, if any (`DP4.4`, `R36.12`).
+    #[must_use]
+    pub fn undo_action_label(&self) -> Option<&str> {
+        self.undo_metadata().map(|meta| meta.action_label.as_str()).filter(|label| !label.is_empty())
+    }
+
+    /// Human-readable action label for the next redoable action, if any (`DP4.4`, `R36.12`).
+    #[must_use]
+    pub fn redo_action_label(&self) -> Option<&str> {
+        self.redo_metadata().map(|meta| meta.action_label.as_str()).filter(|label| !label.is_empty())
+    }
+
     /// Total allocated data-table cell slots across all retained undo snapshots.
     #[must_use]
     pub fn undo_cell_slots(&self) -> usize {
@@ -639,8 +665,15 @@ impl Session {
         }
     }
 
-    fn push_undo_snapshot(&mut self, doc: ProjectDocument, file_path: Option<PathBuf>, file_fingerprint: Option<FileFingerprint>, cp_verified: bool) {
-        self.push_undo_entry(UndoEntry::from_snapshot(doc, file_path, file_fingerprint, cp_verified));
+    fn push_undo_snapshot(
+        &mut self,
+        doc: ProjectDocument,
+        file_path: Option<PathBuf>,
+        file_fingerprint: Option<FileFingerprint>,
+        cp_verified: bool,
+        metadata: UndoMetadata,
+    ) {
+        self.push_undo_entry(UndoEntry::from_snapshot(doc, file_path, file_fingerprint, cp_verified, metadata));
     }
 
     /// Collapse a sequence of mutating operations executed after `baseline` into a single atomic
@@ -655,6 +688,7 @@ impl Session {
         let saved_or_opened_clean = self.clean_epoch > baseline.clean_epoch;
 
         if history_changed {
+            self.pending_group_metadata = baseline.pending_group_metadata;
             return true;
         }
 
@@ -670,9 +704,12 @@ impl Session {
             let pre_doc = std::mem::take(&mut baseline.doc);
             let pre_path = baseline.file_path.take();
             let pre_fp = baseline.file_fingerprint.take();
+            let group_meta = self.pending_group_metadata.take().unwrap_or_else(|| UndoMetadata::fallback_group(self.doc.active_sheet_id.as_ref()));
             self.undo_stack = baseline.undo_stack;
             if self.record_undo {
-                self.push_undo_snapshot(pre_doc, pre_path, pre_fp, baseline.baseline_verified);
+                self.push_undo_snapshot(pre_doc, pre_path, pre_fp, baseline.baseline_verified, group_meta);
+            } else {
+                UndoMetadata::merge_group(&mut self.pending_group_metadata, group_meta);
             }
             self.redo_stack.clear();
             if !saved_or_opened_clean {
@@ -680,6 +717,7 @@ impl Session {
             }
             true
         } else {
+            self.pending_group_metadata = baseline.pending_group_metadata;
             self.undo_stack = baseline.undo_stack;
             self.redo_stack = baseline.redo_stack;
             self.baseline_verified = baseline.baseline_verified;
@@ -1154,7 +1192,23 @@ impl Session {
                 plate_well_origins: prev_plate_well_origins,
                 result_sheets: prev_result_sheets,
             };
-            self.push_undo_entry(UndoEntry::from_cell_delta(delta, self.file_path.clone(), self.file_fingerprint.clone(), checkpoint_bytes, true));
+            let metadata = UndoMetadata::from_cell_delta(spec, &delta);
+            self.push_undo_entry(UndoEntry::from_cell_delta(
+                delta,
+                self.file_path.clone(),
+                self.file_fingerprint.clone(),
+                checkpoint_bytes,
+                true,
+                metadata,
+            ));
+        } else {
+            let metadata = UndoMetadata {
+                command_id: spec.id.to_owned(),
+                action_label: spec.label.to_owned(),
+                target_sheets: vec![fast.sheet_id],
+                target_objects: vec![format!("cell:{},{},{}", fast.coord.row, fast.coord.col, fast.coord.subcol)],
+            };
+            UndoMetadata::merge_group(&mut self.pending_group_metadata, metadata);
         }
         self.redo_stack.clear();
         self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
@@ -1270,6 +1324,7 @@ impl Session {
                     self.baseline_verified = true;
                     self.cached_cell_text_bytes = None;
                     let before_snapshot_verified = before_cp_verified && !may_modify_checkpoints && !cp_len_changed;
+                    let metadata = UndoMetadata::from_command_outcome(spec, &res.payload, self.doc.active_sheet_id.as_ref());
                     if let Some(before) = before {
                         self.push_undo_entry(UndoEntry::from_snapshot_with_omitted(
                             before,
@@ -1278,7 +1333,10 @@ impl Session {
                             before_snapshot_verified,
                             omit_checkpoints,
                             omit_image_assets,
+                            metadata,
                         ));
+                    } else {
+                        UndoMetadata::merge_group(&mut self.pending_group_metadata, metadata);
                     }
                     self.redo_stack.clear();
                     self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
