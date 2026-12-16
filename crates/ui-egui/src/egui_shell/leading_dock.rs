@@ -4,6 +4,7 @@
 
 mod context_menu;
 mod drag_drop;
+mod family_info_cue;
 mod family_pane;
 mod section_headers;
 mod state;
