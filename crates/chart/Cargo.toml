@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 image = { workspace = true }
+kurbo = { workspace = true }
 curvebook-doc = { workspace = true }
 curvebook-fit = { workspace = true }
 curvebook-math = { workspace = true }

@@ -4,6 +4,7 @@ use curvebook_doc::LineConnectionKind;
 use curvebook_math::AxisScale;
 
 use super::SegmentedAxis;
+use crate::curve_geom::clip_cubic_to_rect;
 use crate::scales::{
     ResolvedSegment, clip_edge_for_area_top, clip_edge_to_segment_cell, clip_point_segment_for_area_top, clip_point_segment_to_rect,
     segment_cell_rect,
@@ -17,6 +18,15 @@ fn append_clipped_segment(path: &mut Path2D, last_pt: &mut Option<PointPt>, p0: 
     }
     path.commands.push(PathCmd::LineTo(p1));
     *last_pt = Some(p1);
+}
+
+fn append_clipped_cubic(path: &mut Path2D, last_pt: &mut Option<PointPt>, p0: PointPt, c1: PointPt, c2: PointPt, p3: PointPt) {
+    let same_start = last_pt.is_some_and(|prev| (prev.x - p0.x).abs() <= 1e-4 && (prev.y - p0.y).abs() <= 1e-4);
+    if !same_start {
+        path.commands.push(PathCmd::MoveTo(p0));
+    }
+    path.commands.push(PathCmd::CubicTo { c1, c2, to: p3 });
+    *last_pt = Some(p3);
 }
 
 fn clip_edge_with_pt_offset(
@@ -148,53 +158,27 @@ fn append_clipped_spline_run(cell_path: &mut Path2D, last_pt: &mut Option<PointP
                 }
                 PathCmd::CubicTo { c1, c2, to } => {
                     if let Some(from) = cur {
-                        if point_inside_rect(from, seg_rect)
-                            && point_inside_rect(c1, seg_rect)
-                            && point_inside_rect(c2, seg_rect)
-                            && point_inside_rect(to, seg_rect)
-                        {
-                            let s_from = PointPt::new(from.x + pt_offset.0, from.y + pt_offset.1);
-                            let s_c1 = PointPt::new(c1.x + pt_offset.0, c1.y + pt_offset.1);
-                            let s_c2 = PointPt::new(c2.x + pt_offset.0, c2.y + pt_offset.1);
-                            let s_to = PointPt::new(to.x + pt_offset.0, to.y + pt_offset.1);
-                            if !has_pt_offset
-                                || (point_inside_rect(s_from, plot_clip)
-                                    && point_inside_rect(s_c1, plot_clip)
-                                    && point_inside_rect(s_c2, plot_clip)
-                                    && point_inside_rect(s_to, plot_clip))
-                            {
-                                let same_start = last_pt.is_some_and(|prev| (prev.x - s_from.x).abs() <= 1e-4 && (prev.y - s_from.y).abs() <= 1e-4);
-                                if !same_start {
-                                    cell_path.commands.push(PathCmd::MoveTo(s_from));
-                                }
-                                cell_path.commands.push(PathCmd::CubicTo { c1: s_c1, c2: s_c2, to: s_to });
-                                *last_pt = Some(s_to);
-                            } else {
-                                const STEPS: usize = 24;
-                                let mut prev_s = s_from;
-                                for step in 1..=STEPS {
-                                    let t = (step as f64) / (STEPS as f64);
-                                    let next_s = eval_cubic(s_from, s_c1, s_c2, s_to, t);
-                                    if let Some((a, b)) = clip_point_segment_to_rect(prev_s, next_s, plot_clip) {
-                                        append_clipped_segment(cell_path, last_pt, a, b);
-                                    } else {
-                                        *last_pt = None;
-                                    }
-                                    prev_s = next_s;
-                                }
-                            }
+                        let clipped_seg = clip_cubic_to_rect(from, c1, c2, to, seg_rect);
+                        if clipped_seg.is_empty() {
+                            *last_pt = None;
                         } else {
-                            const STEPS: usize = 24;
-                            let mut prev_s = from;
-                            for step in 1..=STEPS {
-                                let t = (step as f64) / (STEPS as f64);
-                                let next_s = eval_cubic(from, c1, c2, to, t);
-                                if let Some((a, b)) = clip_and_offset_point_segment(prev_s, next_s, seg_rect, pt_offset, plot_clip) {
-                                    append_clipped_segment(cell_path, last_pt, a, b);
+                            for (sp0, sc1, sc2, sp3) in clipped_seg {
+                                if !has_pt_offset {
+                                    append_clipped_cubic(cell_path, last_pt, sp0, sc1, sc2, sp3);
                                 } else {
-                                    *last_pt = None;
+                                    let o_p0 = PointPt::new(sp0.x + pt_offset.0, sp0.y + pt_offset.1);
+                                    let o_c1 = PointPt::new(sc1.x + pt_offset.0, sc1.y + pt_offset.1);
+                                    let o_c2 = PointPt::new(sc2.x + pt_offset.0, sc2.y + pt_offset.1);
+                                    let o_p3 = PointPt::new(sp3.x + pt_offset.0, sp3.y + pt_offset.1);
+                                    let clipped_plot = clip_cubic_to_rect(o_p0, o_c1, o_c2, o_p3, plot_clip);
+                                    if clipped_plot.is_empty() {
+                                        *last_pt = None;
+                                    } else {
+                                        for (fp0, fc1, fc2, fp3) in clipped_plot {
+                                            append_clipped_cubic(cell_path, last_pt, fp0, fc1, fc2, fp3);
+                                        }
+                                    }
                                 }
-                                prev_s = next_s;
                             }
                         }
                     }

@@ -196,6 +196,15 @@ impl Path2D {
     pub fn is_empty(&self) -> bool {
         self.commands.is_empty()
     }
+
+    /// Exact tight axis-aligned bounding box of this path in PostScript points, using analytic
+    /// Bézier curve extrema rather than control-point hulls.
+    ///
+    /// Returns `None` if the path is empty or contains any non-finite coordinates.
+    #[must_use]
+    pub fn tight_bounds_pt(&self) -> Option<RectPt> {
+        crate::curve_geom::path_tight_bounds_pt(self)
+    }
 }
 
 /// Polygon winding rule used when rasterizing a filled [`ScenePrimitive::Path`].
@@ -771,27 +780,24 @@ enum PrimitiveBounds {
 }
 
 fn path_bounds_pt(path: &Path2D, stroke_half_width: f64) -> PrimitiveBounds {
-    let mut min_x = f64::INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
+    if path.commands.is_empty() {
+        return PrimitiveBounds::Empty;
+    }
     let mut any = false;
-    let mut visit = |p: PointPt| -> bool {
-        if !p.x.is_finite() || !p.y.is_finite() {
-            return false;
-        }
-        any = true;
-        min_x = min_x.min(p.x);
-        max_x = max_x.max(p.x);
-        min_y = min_y.min(p.y);
-        max_y = max_y.max(p.y);
-        true
-    };
     for cmd in &path.commands {
         let ok = match *cmd {
-            PathCmd::MoveTo(p) | PathCmd::LineTo(p) => visit(p),
-            PathCmd::QuadTo { control, to } => visit(control) && visit(to),
-            PathCmd::CubicTo { c1, c2, to } => visit(c1) && visit(c2) && visit(to),
+            PathCmd::MoveTo(p) | PathCmd::LineTo(p) => {
+                any = true;
+                p.x.is_finite() && p.y.is_finite()
+            }
+            PathCmd::QuadTo { control, to } => {
+                any = true;
+                control.x.is_finite() && control.y.is_finite() && to.x.is_finite() && to.y.is_finite()
+            }
+            PathCmd::CubicTo { c1, c2, to } => {
+                any = true;
+                c1.x.is_finite() && c1.y.is_finite() && c2.x.is_finite() && c2.y.is_finite() && to.x.is_finite() && to.y.is_finite()
+            }
             PathCmd::Close => true,
         };
         if !ok {
@@ -801,11 +807,14 @@ fn path_bounds_pt(path: &Path2D, stroke_half_width: f64) -> PrimitiveBounds {
     if !any {
         return PrimitiveBounds::Empty;
     }
+    let Some(tight) = path.tight_bounds_pt() else {
+        return PrimitiveBounds::NonFinite;
+    };
     let pad = if stroke_half_width.is_finite() { stroke_half_width.max(0.0) } else { 0.0 };
-    let x0 = min_x - pad;
-    let y0 = min_y - pad;
-    let w = (max_x - min_x) + 2.0 * pad;
-    let h = (max_y - min_y) + 2.0 * pad;
+    let x0 = tight.x - pad;
+    let y0 = tight.y - pad;
+    let w = tight.width + 2.0 * pad;
+    let h = tight.height + 2.0 * pad;
     if !x0.is_finite() || !y0.is_finite() || !w.is_finite() || !h.is_finite() {
         return PrimitiveBounds::NonFinite;
     }

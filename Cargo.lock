@@ -832,6 +832,7 @@ dependencies = [
  "curvebook-testkit",
  "curvebook-text",
  "image",
+ "kurbo",
  "proptest",
  "serde",
  "serde_json",

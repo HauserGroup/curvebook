@@ -10,6 +10,7 @@
 pub mod advisory;
 pub(crate) mod cartesian;
 pub mod column_grouped;
+pub mod curve_geom;
 pub mod equation_box;
 pub mod figure_style;
 pub mod fit_summary;
