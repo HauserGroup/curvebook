@@ -559,12 +559,16 @@ fn sync_and_emit_center_stage_live_region(ui: &mut egui::Ui, app: &UiApp, views:
         views.center_stage.last_announced_status_banner = Some(banner.to_owned());
         views.center_stage.live_announcements.push_polite("center_stage", banner, None);
     }
-    super::canvas_view::a11y_spatial::emit_polite_live_region(
-        ui,
-        "center_stage_status",
-        crate::tr(&app.locale, "a11y.live_region.status"),
-        views.center_stage.live_announcements.latest().map(|a| a.message.as_str()),
-    );
+    let desktop_host_owns_status_live =
+        ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::NULL.with("cb.desktop_host_owns_status_live_region")).unwrap_or(false));
+    let has_active_unannounced_status = app.canvas_dialogs.active_notice().is_some_and(|n| !n.announced)
+        || (app.canvas_dialogs.active_notice().is_none() && app.canvas_dialogs.status_banner.as_deref().is_some_and(|s| !s.trim().is_empty()));
+    let live_msg = if !desktop_host_owns_status_live && has_active_unannounced_status {
+        views.center_stage.live_announcements.latest().map(|a| a.message.as_str())
+    } else {
+        None
+    };
+    super::canvas_view::a11y_spatial::emit_polite_live_region(ui, "center_stage_status", crate::tr(&app.locale, "a11y.live_region.status"), live_msg);
 }
 
 fn sync_sheet_find_before_stage(

@@ -359,16 +359,22 @@ pub fn emit_polite_live_region(ui: &mut egui::Ui, id_salt: &str, region_label: &
     let rect = Rect::from_min_size(anchor, vec2(1.0, 1.0));
     let id = Id::unique(("curvebook_a11y_live_region", id_salt));
     let resp = ui.interact(rect, id, Sense::empty());
-    let text = latest_message.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(region_label);
+    let trimmed = latest_message.map(str::trim).filter(|s| !s.is_empty());
+    let text = trimmed.unwrap_or(region_label);
     let ak_widget_text = text.to_owned();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, ak_widget_text.clone()));
     let ak_label = text.to_owned();
     let ak_desc = region_label.to_owned();
+    let is_live = trimmed.is_some();
     ui.ctx().accesskit_node_builder(resp.id, |node| {
         node.set_role(egui::accesskit::Role::Status);
-        node.set_live(egui::accesskit::Live::Polite);
+        if is_live {
+            node.set_live(egui::accesskit::Live::Polite);
+        } else {
+            node.set_live(egui::accesskit::Live::Off);
+        }
         node.set_label(ak_label);
-        if latest_message.is_some_and(|s| !s.trim().is_empty()) {
+        if is_live {
             node.set_description(ak_desc);
         }
     });
