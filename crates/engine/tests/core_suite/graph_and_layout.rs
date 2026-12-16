@@ -1682,20 +1682,12 @@ fn fa_sec11_06_clone_downstream_graphs_covers_annotations_and_inline_hooks() {
         g.spec.x_axis.title = "X ({{info:info-1:Alpha}})".into();
     });
     add_g("g-legend", |g| {
-        g.spec.series = vec![SeriesSpec {
-            source_sheet_id: SheetId::new("xy-other"),
-            data_set_index: 0,
-            legend_label: Some("Fit={{result:fit-1:Slope}}".into()),
-            bind_to_right_y2: false,
-            gdo: GraphicalDataObject::ScatterAndLine { marker: None, line: None, area_fill: None, replicate_lines: Default::default() },
-            y_error_bars: None,
-            x_error_bars: None,
-            regression_overlay: None,
-            offset: Default::default(),
-            bar_width_override_pt: None,
-            show_raw_data: true,
-            direct_label_offset_pt: None,
-        }];
+        let s = &mut g.spec.series[0];
+        s.source_sheet_id = SheetId::new("xy-other");
+        s.legend_label = Some("Fit={{result:fit-1:Slope}}".into());
+        s.gdo = GraphicalDataObject::ScatterAndLine { marker: None, line: None, area_fill: None, replicate_lines: Default::default() };
+        s.y_error_bars = None;
+        s.palette_slot = None;
     });
     add_g("g-unrelated", |g| g.spec.title = "Unrelated {{info:Alpha}}".into());
     working

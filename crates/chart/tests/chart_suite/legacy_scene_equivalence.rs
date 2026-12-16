@@ -275,7 +275,7 @@ fn build_representative_legacy_scenes() -> TestResult<BTreeMap<String, ChartScen
         plot_mode: MultivariatePlotMode::BubbleScatter,
         x_column: 0,
         y_column: 1,
-        color: ColorChannelMapping::Continuous { column: 3, ramp: ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, domain_clamp: None },
+        color: ColorChannelMapping::continuous(3, ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, None),
         size: SizeChannelMapping::Variable { column: 2, min_radius_pt: 2.5, max_radius_pt: 9.0 },
         label_column: None,
         x_level_order_override: None,

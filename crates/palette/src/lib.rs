@@ -35,7 +35,7 @@ pub use colormap::{
 };
 pub use cvd::{CanvasPreviewFilter, CvdKind, apply_preview_filter_rgba, simulate_cvd, simulate_preview_filter};
 pub use space::{Cmyk, LinearRgba, Oklab, Oklch, Rgba8, lerp_oklab, linear_channel_to_srgb, oklab_even_steps, srgb_channel_to_linear};
-pub use style::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle};
+pub use style::{FillPattern, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle};
 
 #[cfg(test)]
 mod tests {

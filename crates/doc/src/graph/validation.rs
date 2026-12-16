@@ -4,7 +4,9 @@ use curvebook_palette::{ColorRamp, MarkerStyle};
 
 use super::annotations::{GraphAnnotation, MAX_GRAPH_ANNOTATIONS};
 use super::axis::AxisSpec;
-use super::series::{ColorChannelMapping, ErrorBarSpec, GraphicalDataObject, MultivariateGraphEncoding, MultivariatePlotMode, SizeChannelMapping};
+use super::series::{
+    ColorChannelMapping, ColorScale, ErrorBarSpec, GraphicalDataObject, MultivariateGraphEncoding, MultivariatePlotMode, SizeChannelMapping,
+};
 use super::spec::{GraphSpec, MAX_VOLCANO_AUTO_LABELS, MAX_VOLCANO_PINNED_LABEL_BYTES, MAX_VOLCANO_PINNED_LABELS};
 use crate::error::{DocError, validate_title};
 
@@ -101,6 +103,11 @@ impl GraphSpec {
         if !self.volcano.ns_alpha.is_finite() {
             return Some("spec.volcano.ns_alpha");
         }
+        if let super::axis::AspectMode::Fixed(ratio) = self.aspect_mode
+            && !ratio.is_finite()
+        {
+            return Some("spec.aspect_mode");
+        }
         None
     }
 
@@ -120,6 +127,11 @@ impl GraphSpec {
         let geom_err = |reason: &'static str| DocError::InvalidGraphSpec { field: "graph.spec", reason };
         if self.canvas_size_pt.width <= 0.0 || self.canvas_size_pt.height <= 0.0 {
             return Err(geom_err("spec.canvas_size_pt width and height must be > 0"));
+        }
+        if let super::axis::AspectMode::Fixed(ratio) = self.aspect_mode
+            && ratio <= 0.0
+        {
+            return Err(geom_err("spec.aspect_mode fixed ratio must be finite and > 0"));
         }
         if !(0.0..=12.0).contains(&self.heatmap_labels.cell_gap_pt) {
             return Err(geom_err("spec.heatmap_labels.cell_gap_pt must lie in [0, 12]"));
@@ -198,6 +210,16 @@ impl GraphSpec {
             }
         }
         if let Some(mv) = &self.multivariate {
+            if let ColorChannelMapping::Continuous { scale, color_bins, .. } = &mv.color {
+                if let ColorScale::Symlog10 { linthresh } = scale
+                    && *linthresh <= 0.0
+                {
+                    return Err(geom_err("spec.multivariate.color.scale.linthresh must be > 0"));
+                }
+                if color_bins.is_some_and(|n| n < 2) {
+                    return Err(geom_err("spec.multivariate.color.color_bins must be >= 2"));
+                }
+            }
             match mv.size {
                 SizeChannelMapping::Constant { radius_pt } if radius_pt <= 0.0 => {
                     return Err(geom_err("spec.multivariate.size.radius_pt must be > 0"));
@@ -400,6 +422,7 @@ fn validate_gdo_bounds(gdo: &GraphicalDataObject) -> Result<(), DocError> {
         GraphicalDataObject::BarWithReplicates { .. }
         | GraphicalDataObject::BoxAndWhisker { .. }
         | GraphicalDataObject::Violin { .. }
+        | GraphicalDataObject::Raincloud { .. }
         | GraphicalDataObject::FloatingBar { .. }
         | GraphicalDataObject::KaplanMeierStep { .. }
         | GraphicalDataObject::PartsOfWhole { .. } => {}
@@ -440,14 +463,22 @@ fn gdo_non_finite(gdo: &GraphicalDataObject) -> Option<&'static str> {
             (!stroke_width_pt.is_finite()).then_some("spec.series.stroke_width_pt")
         }
         GraphicalDataObject::KaplanMeierStep { stroke_width_pt, .. } => (!stroke_width_pt.is_finite()).then_some("spec.series.stroke_width_pt"),
-        GraphicalDataObject::BoxAndWhisker { .. } | GraphicalDataObject::Violin { .. } | GraphicalDataObject::PartsOfWhole { .. } => None,
+        GraphicalDataObject::BoxAndWhisker { .. }
+        | GraphicalDataObject::Violin { .. }
+        | GraphicalDataObject::Raincloud { .. }
+        | GraphicalDataObject::PartsOfWhole { .. } => None,
     }
 }
 
 fn multivariate_non_finite(mv: &MultivariateGraphEncoding) -> Option<&'static str> {
-    if let ColorChannelMapping::Continuous { ramp, domain_clamp, .. } = &mv.color {
+    if let ColorChannelMapping::Continuous { ramp, domain_clamp, scale, .. } = &mv.color {
         if domain_clamp.is_some_and(|(lo, hi)| !lo.is_finite() || !hi.is_finite()) {
             return Some("spec.multivariate.color.domain_clamp");
+        }
+        if let ColorScale::Symlog10 { linthresh } = scale
+            && !linthresh.is_finite()
+        {
+            return Some("spec.multivariate.color.scale.linthresh");
         }
         if let ColorRamp::Custom { stops } = ramp
             && stops.iter().any(|s| !s.position.is_finite())

@@ -414,6 +414,7 @@ pub(crate) fn exec_layout_remove_panel(ctx: &mut Ctx<'_>, params: LayoutRemovePa
         let removed_item = candidate_spec.items.remove(target_idx);
         let removed_id = removed_item.id().to_owned();
         candidate_spec.keep_own_axis_label_panel_ids.retain(|pid| pid != &removed_id);
+        candidate_spec.protrusion_grid.placements.retain(|p| p.item_id != removed_id);
         let remaining = candidate_spec.items.len();
         Ok((removed_id, target_idx, remaining))
     })?;

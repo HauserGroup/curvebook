@@ -262,3 +262,42 @@ fn r13_rtl_ar_he_and_hidpi_pixel_to_hit_box_parity() {
         }
     }
 }
+
+#[test]
+fn live_graph_panel_hides_edge_handles_and_locks_aspect_on_shift_drag() {
+    let (mut app, layout_id, _, _) = build_qa_two_panel_app();
+    app.nav.welcome.open = false;
+    let mut h = crate::human_wf_common::EguiWfHarness::from_app(app, ViewportMetrics::new(1280.0, 800.0, 1.5));
+    h.click("canvas.layout_panel.0").unwrap();
+
+    for slug in ["nw", "ne", "se", "sw"] {
+        assert!(
+            h.driver.frame_meta().find_by_widget_id(&format!("canvas.layout_panel.0.resize_{slug}")).is_some(),
+            "LiveGraph panel must expose corner handle resize_{slug}"
+        );
+    }
+    for slug in ["n", "e", "s", "w"] {
+        assert!(
+            h.driver.frame_meta().find_by_widget_id(&format!("canvas.layout_panel.0.resize_{slug}")).is_none(),
+            "LiveGraph panel must NOT expose stretching edge handle resize_{slug}"
+        );
+    }
+
+    let LayoutItem::LiveGraph { bounds_pt: b0, .. } = h.app().document().layout_sheet(&layout_id).unwrap().spec.items[0] else {
+        panic!("expected LiveGraph item 0");
+    };
+    let se_pos = h.driver.frame_meta().find_by_widget_id("canvas.layout_panel.0.resize_se").unwrap().clipped_rect.center();
+    h.driver
+        .drag_with_modifiers(
+            se_pos,
+            se_pos + egui::vec2(90.0, 12.0),
+            curvebook_ui_egui::interaction::KeyModifiers { shift: true, ..Default::default() },
+        )
+        .unwrap();
+    let LayoutItem::LiveGraph { bounds_pt: b1, .. } = h.app().document().layout_sheet(&layout_id).unwrap().spec.items[0] else {
+        panic!("expected LiveGraph item 0 after drag");
+    };
+    let r0 = b0.width / b0.height;
+    let r1 = b1.width / b1.height;
+    assert!((r1 - r0).abs() < 0.02, "LiveGraph aspect ratio changed on Shift-drag: {b0:?} -> {b1:?}");
+}

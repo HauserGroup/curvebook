@@ -1,6 +1,6 @@
 //! Series specifications, graphical data objects (GDOs), error bars, point overrides, and multivariate encodings.
 
-use curvebook_palette::{ColorRamp, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8};
+use curvebook_palette::{ColorRamp, FillPattern, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8};
 
 use super::spec::SurvivalDisplayMetric;
 use crate::archetypes::{ColumnDesignHint, LevelOrderSpec, TableArchetype};
@@ -189,6 +189,23 @@ pub enum GraphicalDataObject {
         /// When `true`, renders a raincloud-style one-sided half-violin paired with individual points on the opposite half.
         half_violin_with_points: bool,
     },
+    /// Raincloud plot composing a half-violin density cloud, compact quartile box/median, and
+    /// deterministic non-overlapping raw replicate points (`F4.1`).
+    Raincloud {
+        /// Half-violin and compact box interior fill color.
+        fill_color: Rgba8,
+        /// Density contour, box, whisker, median, and point stroke color.
+        stroke_color: Rgba8,
+        /// Rule determining lower and upper whisker endpoints on the compact box.
+        #[serde(default)]
+        whiskers: WhiskerMethod,
+        /// When `true` (default), truncates kernel density tails strictly at observed `[min, max]`.
+        #[serde(default = "default_true")]
+        clip_to_observed_range: bool,
+        /// Raw replicate point placement rule (`DeterministicBeeswarm` or `AlignedColumn`).
+        #[serde(default)]
+        point_style: ReplicateOverlayStyle,
+    },
     /// Min-to-max floating range bar spanning `[min(y), max(y)]` with optional summary line.
     FloatingBar {
         /// Optional central tendency line drawn inside the `[min, max]` bar; `None` omits the internal line.
@@ -355,6 +372,14 @@ pub struct SeriesSpec {
     /// User-dragged `(dx_pt, dy_pt)` offset for a direct line-end series label relative to its automatic anchor (`F5.8`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direct_label_offset_pt: Option<(f64, f64)>,
+    /// Optional zero-based semantic palette slot binding this series's primary colour to
+    /// `graph.palette.color_at(slot)` so manually matched series stay theme-relative (`F2.7`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palette_slot: Option<usize>,
+    /// Interior vector hatching pattern for bars, boxes, and slices supporting Monochrome Print / CVD
+    /// distinguishability (`F4.7`).
+    #[serde(default, skip_serializing_if = "crate::is_default")]
+    pub fill_pattern: FillPattern,
 }
 
 /// Horizontal cluster arrangement for `Grouped` and `Contingency` graphs (`docs/implementation/graphing-and-layouts.md` §2.2).
@@ -404,6 +429,83 @@ pub struct PointStyleOverride {
     pub hidden: bool,
 }
 
+/// Nonlinear data-to-ramp scaling applied to quantitative values before sampling a continuous
+/// [`ColorRamp`], decoupled from the perceptual ramp (`F4.10`).
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub enum ColorScale {
+    /// Linear mapping over `[lo, hi]` (default).
+    #[default]
+    #[serde(alias = "linear")]
+    Linear,
+    /// Common (base-10) logarithmic mapping `log10(v)` over strictly positive `v > 0`.
+    #[serde(alias = "log10", alias = "log")]
+    Log10,
+    /// Symmetric logarithmic mapping linear on `[-linthresh, +linthresh]` and logarithmic
+    /// (`sign(v) * (1 + log10(|v| / linthresh))`) outside (`linthresh > 0`, finite).
+    #[serde(alias = "symlog10", alias = "symlog")]
+    Symlog10 {
+        /// Positive finite linear-threshold half-width around zero.
+        linthresh: f64,
+    },
+}
+
+impl ColorScale {
+    /// Guarded forward coordinate transform `g(v)` returning `None` when `v` is non-finite,
+    /// `<= 0` on [`Self::Log10`], or when [`Self::Symlog10`] has an invalid (`<= 0` / non-finite)
+    /// `linthresh`.
+    #[must_use]
+    pub fn transform(self, v: f64) -> Option<f64> {
+        if !v.is_finite() {
+            return None;
+        }
+        let out = match self {
+            Self::Linear => v,
+            Self::Log10 => {
+                if v <= 0.0 {
+                    return None;
+                }
+                v.log10()
+            }
+            Self::Symlog10 { linthresh } => {
+                if !linthresh.is_finite() || linthresh <= 0.0 {
+                    return None;
+                }
+                let abs_v = v.abs();
+                if abs_v <= linthresh { v / linthresh } else { v.signum() * (1.0 + (abs_v / linthresh).log10()) }
+            }
+        };
+        out.is_finite().then_some(out)
+    }
+
+    /// Guarded inverse transform `g^{-1}(t)` mapping transformed coordinate `t` back to data space.
+    #[must_use]
+    pub fn inverse(self, t: f64) -> Option<f64> {
+        if !t.is_finite() {
+            return None;
+        }
+        let out = match self {
+            Self::Linear => t,
+            Self::Log10 => 10.0_f64.powf(t),
+            Self::Symlog10 { linthresh } => {
+                if !linthresh.is_finite() || linthresh <= 0.0 {
+                    return None;
+                }
+                let abs_t = t.abs();
+                if abs_t <= 1.0 { t * linthresh } else { t.signum() * linthresh * 10.0_f64.powf(abs_t - 1.0) }
+            }
+        };
+        let in_domain = match self {
+            Self::Linear | Self::Symlog10 { .. } => out.is_finite(),
+            Self::Log10 => out.is_finite() && out > 0.0,
+        };
+        in_domain.then_some(out)
+    }
+}
+
+const fn is_default_color_scale(scale: &ColorScale) -> bool {
+    matches!(scale, ColorScale::Linear)
+}
+
 /// Fill-colour visual channel in a five-channel `MultipleVariables` plot (`docs/implementation/graphing-and-layouts.md` §2.5).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ColorChannelMapping {
@@ -426,7 +528,30 @@ pub enum ColorChannelMapping {
         ramp: ColorRamp,
         /// Optional explicit `(min, max)` clamping interval in data units; `None` auto-scales to observed `[min, max]`.
         domain_clamp: Option<(f64, f64)>,
+        /// Nonlinear scaling function decoupled from the perceptual ramp (`Linear`, `Log10`, `Symlog10`).
+        #[serde(default, skip_serializing_if = "is_default_color_scale")]
+        scale: ColorScale,
+        /// Optional discrete bin count (`N >= 2`) quantizing the perceptual ramp into `N` crisp bands.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color_bins: Option<u8>,
+        /// Optional colour for finite values strictly below the lower domain bound (`v < lo`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lowclip: Option<Rgba8>,
+        /// Optional colour for finite values strictly above the upper domain bound (`v > hi`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        highclip: Option<Rgba8>,
+        /// Optional colour for missing, `NaN`, or out-of-scale-domain (e.g. `<= 0` on `Log10`) values.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nan_color: Option<Rgba8>,
     },
+}
+
+impl ColorChannelMapping {
+    /// Construct a default linear, unbinned continuous mapping with no clip or NaN colour overrides.
+    #[must_use]
+    pub const fn continuous(column: usize, ramp: ColorRamp, domain_clamp: Option<(f64, f64)>) -> Self {
+        Self::Continuous { column, ramp, domain_clamp, scale: ColorScale::Linear, color_bins: None, lowclip: None, highclip: None, nan_color: None }
+    }
 }
 
 /// Symbol-area / radius channel in a five-channel `MultipleVariables` bubble plot.
@@ -547,7 +672,9 @@ pub(super) fn recolor_gdo(gdo: &mut GraphicalDataObject, swatch: Rgba8) {
             marker.fill_color = swatch;
             marker.stroke_color = swatch;
         }
-        GraphicalDataObject::BoxAndWhisker { fill_color, .. } | GraphicalDataObject::Violin { fill_color, .. } => {
+        GraphicalDataObject::BoxAndWhisker { fill_color, .. }
+        | GraphicalDataObject::Violin { fill_color, .. }
+        | GraphicalDataObject::Raincloud { fill_color, .. } => {
             *fill_color = swatch.with_alpha(fill_color.a);
         }
         GraphicalDataObject::BeforeAfterLines { marker, line_color, .. } => {

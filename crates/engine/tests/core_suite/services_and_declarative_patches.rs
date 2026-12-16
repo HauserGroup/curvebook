@@ -415,3 +415,27 @@ fn r19_7_engine_diagnostics_summary_cell_details_export_and_horizontal_service()
     let partial = report.per_dataset.iter().find(|d| d.label == "PARTIAL").unwrap();
     assert_eq!(partial.classification, curvebook_fit::HorizontalLineClassification::IncompleteOrUnboundedCurve);
 }
+
+#[test]
+fn set_series_palette_slot_without_color_recolors_series_to_slot_swatch() {
+    let mut session = build_demo_session();
+    let graph_id = session.document().graph_sheets[0].id.as_str().to_owned();
+    let before = session.document().graph_sheets[0].spec.series[0].clone();
+    let palette = session.document().graph_sheets[0].spec.palette;
+    assert_ne!(before.palette_slot, Some(3));
+
+    ok_cmd(&mut session, "graph.setSeries", json!({ "sheet_id": &graph_id, "series_index": 0, "palette_slot": 3 }));
+    let after = session.document().graph_sheets[0].spec.series[0].clone();
+    let mut expected = before.clone();
+    expected.bind_palette_slot(palette, 3);
+    assert_eq!(after.palette_slot, Some(3));
+    assert_ne!(after.gdo, before.gdo, "binding a new slot must repaint the series, not only relabel it");
+    assert_eq!(after.gdo, expected.gdo);
+
+    // An explicit colour in the same patch wins over the slot swatch.
+    ok_cmd(&mut session, "graph.setSeries", json!({ "sheet_id": &graph_id, "series_index": 0, "color": "#112233", "palette_slot": 1 }));
+    let mut custom = after.clone();
+    custom.set_custom_color(curvebook_palette::Rgba8::rgb(0x11, 0x22, 0x33));
+    let painted = &session.document().graph_sheets[0].spec.series[0];
+    assert_eq!((painted.palette_slot, &painted.gdo), (Some(1), &custom.gdo));
+}

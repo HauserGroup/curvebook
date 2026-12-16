@@ -50,7 +50,7 @@ impl ScaleDiagnostics {
             AxisScale::Logit(_) => self.out_of_domain_logit_skipped += 1,
             AxisScale::Probit => self.out_of_domain_probit_skipped += 1,
             AxisScale::Reciprocal => self.zero_reciprocal_skipped += 1,
-            AxisScale::Linear => {}
+            AxisScale::Linear | AxisScale::Symlog10 { .. } | AxisScale::Asinh { .. } => {}
         }
     }
 
@@ -123,7 +123,7 @@ pub struct ErrorBarMappedPt {
     pub upper_clipped: bool,
 }
 
-/// Guarded forward transform `g(u)` across all 7 [`AxisScale`] variants, explicitly invoking
+/// Guarded forward transform `g(u)` across all [`AxisScale`] variants, explicitly invoking
 /// `curvebook_math` inverse normal CDF (`norm_ppf`) for [`AxisScale::Probit`].
 #[must_use]
 pub fn scale_transform(scale: AxisScale, value: f64) -> Option<f64> {
@@ -141,7 +141,7 @@ pub fn scale_transform(scale: AxisScale, value: f64) -> Option<f64> {
     }
 }
 
-/// Guarded inverse transform `g^{-1}(t)` across all 7 [`AxisScale`] variants, using
+/// Guarded inverse transform `g^{-1}(t)` across all [`AxisScale`] variants, using
 /// `curvebook_math::dist::norm_cdf` for [`AxisScale::Probit`].
 #[must_use]
 pub fn scale_inverse(scale: AxisScale, transformed: f64) -> Option<f64> {
@@ -360,7 +360,7 @@ impl AxisMapping {
                 }
                 (bound, false)
             }
-            AxisScale::Linear => (bound, false),
+            AxisScale::Linear | AxisScale::Symlog10 { .. } | AxisScale::Asinh { .. } => (bound, false),
         }
     }
 }

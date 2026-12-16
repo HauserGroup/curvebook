@@ -185,6 +185,7 @@ pub(crate) fn graph_kind_label(spec: &GraphSpec) -> &'static str {
         GraphKind::Xy => "XY",
         GraphKind::Column => match spec.series.first().map(|s| &s.gdo) {
             Some(GraphicalDataObject::Violin { .. }) => "Violin",
+            Some(GraphicalDataObject::Raincloud { .. }) => "Raincloud",
             Some(GraphicalDataObject::BoxAndWhisker { .. }) => "Box Plot",
             Some(GraphicalDataObject::AlignedDotPlot { .. }) => "Dot Plot",
             Some(GraphicalDataObject::FloatingBar { .. }) => "Floating Bar",

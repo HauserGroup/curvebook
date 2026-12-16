@@ -664,7 +664,7 @@ impl BubblePlotInspectorState {
 
     /// Assign continuous colormap ramp color channel.
     pub fn set_color_continuous(&mut self, column: usize, colormap: ColormapId, domain_clamp: Option<(f64, f64)>) {
-        self.color_channel = ColorChannelMapping::Continuous { column, ramp: ColorRamp::Named { id: colormap, reversed: false }, domain_clamp };
+        self.color_channel = ColorChannelMapping::continuous(column, ColorRamp::Named { id: colormap, reversed: false }, domain_clamp);
     }
 
     /// Assign variable bubble radius channel.

@@ -3,16 +3,14 @@
 use curvebook_math::SafeClamp;
 use std::fmt::Write as FmtWrite;
 
-use curvebook_doc::{AnnotationShapeKind, GraphAnnotation, GraphSpec, LegendSpec, ProjectDocument, SheetId, TableArchetype, TickLabelFormat};
-use curvebook_math::AxisScale;
-use curvebook_palette::{ColorRamp, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
+use curvebook_doc::{AnnotationShapeKind, GraphAnnotation, GraphSpec, LegendSpec, ProjectDocument, SheetId, TableArchetype};
+use curvebook_palette::{FillPattern, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
 use curvebook_text::{
-    ExportTypography, LocaleNumberPolicy, RichText, TextBoxAlign, measure_text_pt_with_typography, metrics::split_rich_text_lines, parse_markup,
+    ExportTypography, RichText, TextBoxAlign, measure_text_pt_with_typography, metrics::split_rich_text_lines, parse_markup,
     parse_text_box_directives,
 };
 
-use super::segments::sanitize_linear_range;
-use super::ticks::{format_tick_markup, resolve_paired_info_id, resolve_template_hooks_with_info};
+use super::ticks::{resolve_paired_info_id, resolve_template_hooks_with_info};
 use crate::markers::ellipse_path;
 use crate::scene::{
     ChartError, ChartScene, ChartWarning, FillPaint, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive,
@@ -33,6 +31,11 @@ pub struct LegendEntry {
     pub marker_fill_mode: MarkerFillMode,
     pub dash_style: Option<LineDashStyle>,
     pub is_box_swatch: bool,
+    pub fill_pattern: FillPattern,
+    /// Optional translucent ribbon/CI-band fill rendered beneath line and marker layers.
+    pub band_color: Option<Rgba8>,
+    /// Optional dashed boundary lines along top/bottom edges of the CI band swatch.
+    pub band_border_dash: Option<LineDashStyle>,
 }
 
 impl LegendEntry {
@@ -47,6 +50,9 @@ impl LegendEntry {
             marker_fill_mode: MarkerFillMode::Filled,
             dash_style: Some(dash),
             is_box_swatch: false,
+            fill_pattern: FillPattern::Solid,
+            band_color: None,
+            band_border_dash: None,
         }
     }
 
@@ -61,7 +67,16 @@ impl LegendEntry {
             marker_fill_mode: MarkerFillMode::Filled,
             dash_style: None,
             is_box_swatch: true,
+            fill_pattern: FillPattern::Solid,
+            band_color: None,
+            band_border_dash: None,
         }
+    }
+
+    /// Construct a filled and hatched box legend swatch entry (bars, boxes, slices; `F4.7`).
+    #[must_use]
+    pub fn patterned_box_swatch(label: String, fill_color: Rgba8, stroke_color: Option<Rgba8>, fill_pattern: FillPattern) -> Self {
+        Self { fill_pattern, ..Self::box_swatch(label, fill_color, stroke_color) }
     }
 
     /// Construct a marker-only legend swatch entry.
@@ -75,6 +90,9 @@ impl LegendEntry {
             marker_fill_mode: marker.fill_mode,
             dash_style: None,
             is_box_swatch: false,
+            fill_pattern: FillPattern::Solid,
+            band_color: None,
+            band_border_dash: None,
         }
     }
 
@@ -89,14 +107,44 @@ impl LegendEntry {
             marker_fill_mode: marker.fill_mode,
             dash_style: Some(dash),
             is_box_swatch: false,
+            fill_pattern: FillPattern::Solid,
+            band_color: None,
+            band_border_dash: None,
         }
+    }
+
+    /// Construct a translucent band / confidence-interval ribbon legend swatch entry.
+    #[must_use]
+    pub fn ci_band(label: String, band_color: Rgba8, border_dash: Option<LineDashStyle>) -> Self {
+        Self {
+            label,
+            swatch_color: band_color,
+            stroke_color: None,
+            marker_shape: None,
+            marker_fill_mode: MarkerFillMode::Filled,
+            dash_style: None,
+            is_box_swatch: false,
+            fill_pattern: FillPattern::Solid,
+            band_color: Some(band_color),
+            band_border_dash: border_dash,
+        }
+    }
+
+    /// Attach a CI/prediction ribbon band layer to an existing swatch entry.
+    #[must_use]
+    pub fn with_band(mut self, band_color: Rgba8, border_dash: Option<LineDashStyle>) -> Self {
+        self.band_color = Some(band_color);
+        self.band_border_dash = border_dash;
+        self
     }
 }
 
 /// Extract default [`LegendEntry`] rows from [`GraphSpec`] series bindings and dataset titles.
 #[must_use]
 pub fn legend_entries_from_graph_spec(graph: &GraphSpec, doc: &ProjectDocument) -> Vec<LegendEntry> {
-    let mut entries = Vec::with_capacity(graph.series.len());
+    let legacy_v1 = matches!(graph.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let series_count = graph.series.len();
+    let mut entries = Vec::with_capacity(series_count);
     for (idx, series) in graph.series.iter().enumerate() {
         let label = series
             .legend_label
@@ -110,7 +158,11 @@ pub fn legend_entries_from_graph_spec(graph: &GraphSpec, doc: &ProjectDocument) 
             })
             .unwrap_or_else(|| format!("Series {}", idx + 1));
 
-        let entry = entry_from_gdo(label, &series.gdo, graph.palette.color_at(idx));
+        let mut entry = entry_from_gdo(label, &series.gdo, graph.palette.color_at(idx));
+        let slot_idx = series.palette_slot.unwrap_or(idx);
+        if entry.is_box_swatch {
+            entry.fill_pattern = crate::hatching::resolve_fill_pattern(series.fill_pattern, graph.palette, slot_idx, series_count, legacy_v1);
+        }
         entries.push(entry);
     }
     entries
@@ -132,69 +184,23 @@ pub(crate) fn data_set_title(archetype: &TableArchetype, idx: usize) -> Option<&
 pub(crate) fn entry_from_gdo(label: String, gdo: &curvebook_doc::GraphicalDataObject, fallback: Rgba8) -> LegendEntry {
     use curvebook_doc::GraphicalDataObject as Gdo;
     match gdo {
-        Gdo::ScatterAndLine { marker, line, .. } => LegendEntry {
-            label,
-            swatch_color: marker.map_or_else(|| line.map_or(fallback, |l| l.color), |m| m.fill_color),
-            stroke_color: marker.map(|m| m.stroke_color).or_else(|| line.map(|l| l.color)),
-            marker_shape: marker.map(|m| m.shape),
-            marker_fill_mode: marker.map_or(MarkerFillMode::Filled, |m| m.fill_mode),
-            dash_style: line.map(|l| l.dash_style),
-            is_box_swatch: false,
-        },
-        Gdo::BarWithReplicates { fill_color, border_color, .. } | Gdo::FloatingBar { fill_color, border_color, .. } => LegendEntry {
-            label,
-            swatch_color: *fill_color,
-            stroke_color: Some(*border_color),
-            marker_shape: None,
-            marker_fill_mode: MarkerFillMode::Filled,
-            dash_style: None,
-            is_box_swatch: true,
-        },
-        Gdo::BoxAndWhisker { fill_color, stroke_color, .. } | Gdo::Violin { fill_color, stroke_color, .. } => LegendEntry {
-            label,
-            swatch_color: *fill_color,
-            stroke_color: Some(*stroke_color),
-            marker_shape: None,
-            marker_fill_mode: MarkerFillMode::Filled,
-            dash_style: None,
-            is_box_swatch: true,
-        },
-        Gdo::AlignedDotPlot { marker, .. } => LegendEntry {
-            label,
-            swatch_color: marker.fill_color,
-            stroke_color: Some(marker.stroke_color),
-            marker_shape: Some(marker.shape),
-            marker_fill_mode: marker.fill_mode,
-            dash_style: None,
-            is_box_swatch: false,
-        },
-        Gdo::BeforeAfterLines { marker, line_color, .. } => LegendEntry {
-            label,
-            swatch_color: *line_color,
-            stroke_color: Some(*line_color),
-            marker_shape: marker.map(|m| m.shape),
-            marker_fill_mode: marker.map_or(MarkerFillMode::Filled, |m| m.fill_mode),
-            dash_style: Some(LineDashStyle::Solid),
-            is_box_swatch: false,
-        },
-        Gdo::KaplanMeierStep { line_color, .. } => LegendEntry {
-            label,
-            swatch_color: *line_color,
-            stroke_color: Some(*line_color),
-            marker_shape: None,
-            marker_fill_mode: MarkerFillMode::Filled,
-            dash_style: Some(LineDashStyle::Solid),
-            is_box_swatch: false,
-        },
-        Gdo::PartsOfWhole { .. } => LegendEntry {
-            label,
-            swatch_color: fallback,
-            stroke_color: Some(Rgba8::BLACK),
-            marker_shape: None,
-            marker_fill_mode: MarkerFillMode::Filled,
-            dash_style: None,
-            is_box_swatch: true,
-        },
+        Gdo::ScatterAndLine { marker: Some(m), line, .. } => LegendEntry { dash_style: line.map(|l| l.dash_style), ..LegendEntry::marker(label, *m) },
+        Gdo::ScatterAndLine { marker: None, line: Some(l), .. } => LegendEntry::line(label, l.color, l.dash_style),
+        Gdo::ScatterAndLine { marker: None, line: None, .. } => {
+            LegendEntry { dash_style: None, stroke_color: None, ..LegendEntry::line(label, fallback, LineDashStyle::Solid) }
+        }
+        Gdo::BarWithReplicates { fill_color, border_color, .. } | Gdo::FloatingBar { fill_color, border_color, .. } => {
+            LegendEntry::box_swatch(label, *fill_color, Some(*border_color))
+        }
+        Gdo::BoxAndWhisker { fill_color, stroke_color, .. }
+        | Gdo::Violin { fill_color, stroke_color, .. }
+        | Gdo::Raincloud { fill_color, stroke_color, .. } => LegendEntry::box_swatch(label, *fill_color, Some(*stroke_color)),
+        Gdo::AlignedDotPlot { marker, .. } => LegendEntry::marker(label, *marker),
+        Gdo::BeforeAfterLines { marker: Some(m), line_color, .. } => LegendEntry::line_and_marker(label, *line_color, LineDashStyle::Solid, *m),
+        Gdo::BeforeAfterLines { marker: None, line_color, .. } | Gdo::KaplanMeierStep { line_color, .. } => {
+            LegendEntry::line(label, *line_color, LineDashStyle::Solid)
+        }
+        Gdo::PartsOfWhole { .. } => LegendEntry::box_swatch(label, fallback, Some(Rgba8::BLACK)),
     }
 }
 
@@ -319,7 +325,7 @@ pub(crate) fn auto_legend_box_width_pt<'a>(
     info_id: Option<&SheetId>,
     typography: &ExportTypography,
 ) -> Option<f64> {
-    if !legend.visible || legend.position_pt.is_some() {
+    if !legend.visible || legend.position_pt.is_some() || crate::scene::active_layout_overrides().suppress_panel_legend {
         return None;
     }
     let expanded = expand_nonempty_labels(labels, doc, info_id);
@@ -396,7 +402,7 @@ pub(crate) fn auto_legend_reserve<'a>(
     typography: &ExportTypography,
 ) -> Option<AutoLegendReserve> {
     let LegendReserveCanvas { canvas_w_pt, canvas_h_pt, has_y2 } = canvas;
-    if !legend.visible || legend.position_pt.is_some() {
+    if !legend.visible || legend.position_pt.is_some() || crate::scene::active_layout_overrides().suppress_panel_legend {
         return None;
     }
     let expanded = expand_nonempty_labels(labels, doc, info_id);
@@ -441,98 +447,19 @@ pub(crate) fn right_gutter_for_guides(
     has_colorbar: bool,
     extra_right_pt: f64,
 ) -> f64 {
+    let suppress_legend = crate::scene::active_layout_overrides().suppress_panel_legend;
+    let eff_has_legend = has_legend && !suppress_legend;
+    let eff_legend_w = if suppress_legend { None } else { legend_box_width_pt };
     let base: f64 = if has_colorbar {
         76.0
-    } else if has_legend && legend.visible && legend.position_pt.is_none() {
-        legend_box_width_pt.map_or(86.0, |box_w| (box_w + 12.0).max(86.0))
+    } else if eff_has_legend && legend.visible && legend.position_pt.is_none() {
+        eff_legend_w.map_or(86.0, |box_w| (box_w + 12.0).max(86.0))
     } else {
         18.0
     };
-    let max_right = if has_colorbar || extra_right_pt > 0.0 || legend_box_width_pt.is_some() {
-        canvas_width_pt * RIGHT_GUTTER_MAX_FRAC
-    } else {
-        canvas_width_pt * 0.34
-    };
+    let max_right =
+        if has_colorbar || extra_right_pt > 0.0 || eff_legend_w.is_some() { canvas_width_pt * RIGHT_GUTTER_MAX_FRAC } else { canvas_width_pt * 0.34 };
     (base + extra_right_pt.max(0.0)).min(max_right)
-}
-
-const COLORBAR_STEPS: usize = 48;
-
-/// Render a shared continuous colour-bar guide from `ramp` over `[min_v, max_v]` inside `bar_rect` (`F2.8`).
-pub(crate) fn draw_colorbar(
-    scene: &mut ChartScene,
-    ramp: &ColorRamp,
-    min_v: f64,
-    max_v: f64,
-    title: &str,
-    bar_rect: RectPt,
-    style: &crate::ResolvedFigureStyle,
-) {
-    let typography = ExportTypography::bundled_only();
-    let step_h = bar_rect.height / (COLORBAR_STEPS as f64);
-    for i in 0..COLORBAR_STEPS {
-        let color = ramp.sample(1.0 - ((i as f64) + 0.5) / (COLORBAR_STEPS as f64));
-        let y = bar_rect.y + (i as f64) * step_h;
-        scene.primitives.push(ScenePrimitive::Path {
-            path: Path2D::rect(RectPt::new(bar_rect.x, y, bar_rect.width, step_h + 0.5)),
-            fill: Some(FillPaint::solid(color)),
-            stroke: None,
-            clip: None,
-        });
-    }
-    let border_w = if style.reference_pt.is_finite() && style.reference_pt > 0.0 { style.reference_pt } else { 1.0 };
-    scene.primitives.push(ScenePrimitive::Path {
-        path: Path2D::rect(bar_rect),
-        fill: None,
-        stroke: Some(StrokePaint::solid(Rgba8::BLACK, border_w)),
-        clip: None,
-    });
-
-    if !title.trim().is_empty() {
-        let title_rich = if title.contains('<') { parse_markup(title) } else { RichText::plain(title) };
-        let tm = measure_text_pt_with_typography(&title_rich, style.colorbar_title_pt, typography, None);
-        let half_w = tm.width_pt * 0.5;
-        let tx = (bar_rect.x + bar_rect.width * 0.5).clamp_or_lo(half_w + 2.0, (scene.width_pt - half_w - 2.0).max(half_w + 2.0));
-        let min_ty = tm.ascent_pt.max(style.colorbar_title_pt * 0.85) + 1.0;
-        let ty = (bar_rect.y - 5.0).max(min_ty).min((scene.height_pt - 2.0).max(min_ty));
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: title_rich,
-            anchor_pt: PointPt::new(tx, ty),
-            anchor: TextAnchor::Middle,
-            font_size_pt: style.colorbar_title_pt,
-            rotation_deg: 0.0,
-            color: Rgba8::BLACK,
-        }));
-    }
-
-    let (lo, hi) = sanitize_linear_range(min_v, max_v, (0.0, 1.0));
-    let policy = LocaleNumberPolicy::default();
-    let tick_x = bar_rect.right() + 4.0;
-    let avail_tick_w = (scene.width_pt - tick_x - 2.0).max(8.0);
-    let fmt = |v: f64| if v.is_finite() { format_tick_markup(v, AxisScale::Linear, TickLabelFormat::Decimal, &policy) } else { String::new() };
-    let ticks_raw = [(fmt(hi), bar_rect.y + 4.0), (fmt(lo * 0.5 + hi * 0.5), bar_rect.y + bar_rect.height * 0.5 + 3.0), (fmt(lo), bar_rect.bottom())];
-    let max_tick_w = ticks_raw
-        .iter()
-        .map(|(lbl, _)| measure_text_pt_with_typography(&RichText::plain(lbl), style.colorbar_tick_pt, typography, None).width_pt)
-        .fold(0.0_f64, f64::max);
-    let tick_fs = if max_tick_w > avail_tick_w && max_tick_w > 0.0 {
-        (style.colorbar_tick_pt * (avail_tick_w / max_tick_w)).clamp_or_lo(5.5, style.colorbar_tick_pt)
-    } else {
-        style.colorbar_tick_pt
-    };
-    let min_y = tick_fs + 1.0;
-    let max_y = (scene.height_pt - 2.0).max(min_y);
-    for (lbl, y) in ticks_raw {
-        let fitted = super::truncate_plain_to_width_pt(&lbl, avail_tick_w, tick_fs, typography);
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: RichText::plain(fitted),
-            anchor_pt: PointPt::new(tick_x.min((scene.width_pt - 2.0).max(0.0)), y.clamp_or_lo(min_y, max_y)),
-            anchor: TextAnchor::Start,
-            font_size_pt: tick_fs,
-            rotation_deg: 0.0,
-            color: Rgba8::BLACK,
-        }));
-    }
 }
 
 /// Render a figure legend from `legend` and `entries` into `scene`.
@@ -566,7 +493,20 @@ pub(crate) fn render_legend_with_placement(
     scene: &mut ChartScene,
     typography: &ExportTypography,
 ) -> Option<RectPt> {
-    if !legend.visible || entries.is_empty() {
+    if !entries.is_empty() && scene.legend_entries.is_empty() {
+        scene.legend_entries = entries
+            .iter()
+            .map(|e| {
+                let mut cloned = e.clone();
+                let expanded = resolve_template_hooks_with_info(&e.label, doc, info_id);
+                if !expanded.trim().is_empty() {
+                    cloned.label = expanded;
+                }
+                cloned
+            })
+            .collect();
+    }
+    if !legend.visible || entries.is_empty() || crate::scene::active_layout_overrides().suppress_panel_legend {
         return None;
     }
     let mut active_entries: Vec<(&LegendEntry, String, curvebook_text::RichText)> = Vec::with_capacity(entries.len());
@@ -753,17 +693,53 @@ pub(crate) fn render_legend_with_placement(
     Some(box_rect)
 }
 
-fn emit_legend_swatch(entry: &LegendEntry, x0: f64, cy: f64, width: f64, marker_sizing: crate::markers::MarkerSizingMode, scene: &mut ChartScene) {
+pub(crate) fn emit_legend_swatch(
+    entry: &LegendEntry,
+    x0: f64,
+    cy: f64,
+    width: f64,
+    marker_sizing: crate::markers::MarkerSizingMode,
+    scene: &mut ChartScene,
+) {
+    let has_line_or_marker = entry.dash_style.is_some() || entry.marker_shape.is_some();
+
+    if let Some(band_col) = entry.band_color {
+        let band_rect = RectPt::new(x0, cy - 4.5, width.max(6.0), 9.0);
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::rect(band_rect),
+            fill: Some(FillPaint::solid(band_col)),
+            stroke: None,
+            clip: None,
+        });
+    }
+    if let Some(band_dash) = entry.band_border_dash {
+        let col = entry.stroke_color.or(entry.band_color).unwrap_or(entry.swatch_color).with_alpha(180);
+        let band_stroke = StrokePaint { color: col, width_pt: 0.75, dash: band_dash, cap: LineCap::Butt, join: LineJoin::Miter };
+        for y in [cy - 4.5, cy + 4.5] {
+            scene.primitives.push(ScenePrimitive::Path {
+                path: Path2D::line(PointPt::new(x0, y), PointPt::new(x0 + width, y)),
+                fill: None,
+                stroke: Some(band_stroke),
+                clip: None,
+            });
+        }
+    }
+
     if entry.is_box_swatch {
         let swatch_rect = RectPt::new(x0 + 2.0, cy - 4.0, (width - 4.0).max(6.0), 8.0);
         let stroke = entry.stroke_color.map(|c| StrokePaint::solid(c, 0.8));
-        scene.primitives.push(ScenePrimitive::Path {
-            path: Path2D::rect(swatch_rect),
-            fill: Some(FillPaint::solid(entry.swatch_color)),
+        crate::hatching::emit_patterned_rect(
+            &mut scene.primitives,
+            swatch_rect,
+            entry.swatch_color,
+            entry.fill_pattern,
             stroke,
-            clip: None,
-        });
-        return;
+            None,
+            crate::hatching::HatchMetrics::SWATCH,
+        );
+        if !has_line_or_marker {
+            return;
+        }
     }
 
     if let Some(dash) = entry.dash_style {
@@ -777,7 +753,8 @@ fn emit_legend_swatch(entry: &LegendEntry, x0: f64, cy: f64, width: f64, marker_
         });
     }
 
-    if entry.marker_shape.is_some() || entry.dash_style.is_none() {
+    if entry.marker_shape.is_some() || (!has_line_or_marker && !entry.is_box_swatch && entry.band_color.is_none() && entry.band_border_dash.is_none())
+    {
         let cx = x0 + 0.5 * width;
         let shape = entry.marker_shape.unwrap_or(MarkerShape::Circle);
         let style = MarkerStyle {

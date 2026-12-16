@@ -24,9 +24,8 @@ use curvebook_doc::{
     MultivariateGraphEncoding, MultivariatePlotMode, NestedAnalysisSpec, NestedGroupColumn, NestedTable, NonlinearFitSpec, NormalizeAnchor,
     OneWayAnovaSpec, OutlierSpec, ParameterScope, PartsOfWholeTable, PlateCellOrigin, PlateGeometry, PlateWellRole, PointStyleOverride,
     ProjectDocument, ProjectImageAsset, RectPt, ReplicateLineMode, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SequenceProgression,
-    SeriesOffsetSpec, SeriesSpec, SheetCellRange, SheetId, SimulationNoise, SizeChannelMapping, SizePt, SubcolumnMode, SurvivalAnalysisSpec,
-    SurvivalTable, TableArchetype, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, WeightingScheme, XColumnMode, XyTable,
-    content_addressed_asset_id,
+    SheetCellRange, SheetId, SimulationNoise, SizeChannelMapping, SizePt, SubcolumnMode, SurvivalAnalysisSpec, SurvivalTable, TableArchetype,
+    TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, WeightingScheme, XColumnMode, XyTable, content_addressed_asset_id,
 };
 use curvebook_format::{
     ArchiveManifest, CURRENT_PLATE_MAP_VERSION, DESC_PLATE_MAP, ExportOptions, ExportSource, FormatDescriptor, FormatError, FormatKind,
@@ -193,37 +192,28 @@ fn build_rich_valid_project() -> Result<ProjectDocument, FormatError> {
         label: None,
     });
     gs.spec.x_axis.additional_ticks.push(AdditionalTick { value: 2.5, label: None, draw_gridline: false });
-    gs.spec.series.push(SeriesSpec {
-        source_sheet_id: SheetId::new("data-1"),
-        data_set_index: 0,
-        legend_label: None,
-        bind_to_right_y2: false,
-        gdo: GraphicalDataObject::ScatterAndLine {
-            marker: Some(MarkerStyle {
-                shape: MarkerShape::Circle,
-                size_pt: 5.0,
-                stroke_width_pt: 1.0,
-                fill_color: Rgba8::BLACK,
-                stroke_color: Rgba8::BLACK,
-                fill_mode: MarkerFillMode::Filled,
-            }),
-            line: Some(ConnectingLineStyle {
-                kind: LineConnectionKind::PointToPoint,
-                dash_style: LineDashStyle::Solid,
-                stroke_width_pt: 1.5,
-                color: Rgba8::BLACK,
-            }),
-            area_fill: Some(AreaFillSpec { baseline_y: 0.0, fill_color: Rgba8::BLACK }),
-            replicate_lines: ReplicateLineMode::default(),
-        },
-        y_error_bars: Some(ErrorBarSpec::default()),
-        x_error_bars: None,
-        regression_overlay: None,
-        offset: SeriesOffsetSpec::default(),
-        bar_width_override_pt: None,
-        show_raw_data: true,
-        direct_label_offset_pt: None,
-    });
+    let mut s = gs.spec.series[0].clone();
+    s.gdo = GraphicalDataObject::ScatterAndLine {
+        marker: Some(MarkerStyle {
+            shape: MarkerShape::Circle,
+            size_pt: 5.0,
+            stroke_width_pt: 1.0,
+            fill_color: Rgba8::BLACK,
+            stroke_color: Rgba8::BLACK,
+            fill_mode: MarkerFillMode::Filled,
+        }),
+        line: Some(ConnectingLineStyle {
+            kind: LineConnectionKind::PointToPoint,
+            dash_style: LineDashStyle::Solid,
+            stroke_width_pt: 1.5,
+            color: Rgba8::BLACK,
+        }),
+        area_fill: Some(AreaFillSpec { baseline_y: 0.0, fill_color: Rgba8::BLACK }),
+        replicate_lines: ReplicateLineMode::default(),
+    };
+    s.y_error_bars = Some(ErrorBarSpec::default());
+    s.palette_slot = None;
+    gs.spec.series.push(s);
     gs.spec.comparisons.push(bracket_spec("res-1"));
     gs.spec.annotations.push(GraphAnnotation::LineOrArrow {
         start_pt: (1.0, 2.0),
@@ -940,11 +930,11 @@ fn r1_s06_06_nonfinite_floats_rejected_across_graphs_layouts_notes_and_analyses(
                 plot_mode: MultivariatePlotMode::BubbleScatter,
                 x_column: 0,
                 y_column: 1,
-                color: ColorChannelMapping::Continuous {
-                    column: 2,
-                    ramp: ColorRamp::Custom { stops: vec![ColorStop { position: f64::NAN, color: Rgba8::BLACK }] },
-                    domain_clamp: Some((0.0, f64::INFINITY)),
-                },
+                color: ColorChannelMapping::continuous(
+                    2,
+                    ColorRamp::Custom { stops: vec![ColorStop { position: f64::NAN, color: Rgba8::BLACK }] },
+                    Some((0.0, f64::INFINITY)),
+                ),
                 size: SizeChannelMapping::Variable { column: 3, min_radius_pt: 2.0, max_radius_pt: 8.0 },
                 label_column: None,
                 x_level_order_override: None,
@@ -1651,7 +1641,7 @@ fn schema_v11_to_v12_migration_stamps_legacy_v1_preserves_elements_and_refuses_v
     use curvebook_chart::compile_graph;
     use curvebook_doc::{FigureStyle, FigureStyleProfile, FigureTypeRoles};
 
-    assert_eq!(CURRENT_SCHEMA_VERSION, 13);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 14);
 
     // 1. Build a representative v11 project with per-element values and compile before migration.
     let mut doc = base_image_project();
@@ -1867,7 +1857,7 @@ fn schema_v11_to_v12_multi_family_and_layout_scene_equivalence() -> TestResult {
         plot_mode: MultivariatePlotMode::BubbleScatter,
         x_column: 0,
         y_column: 1,
-        color: ColorChannelMapping::Continuous { column: 2, ramp: ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, domain_clamp: None },
+        color: ColorChannelMapping::continuous(2, ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, None),
         size: SizeChannelMapping::Variable { column: 2, min_radius_pt: 2.5, max_radius_pt: 8.0 },
         label_column: None,
         x_level_order_override: None,

@@ -3,7 +3,7 @@
 use std::f64::consts::PI;
 
 use curvebook_doc::{GraphSheet, GraphSpec, GraphicalDataObject, PartsOfWholeLayout, ProjectDocument, SeriesSpec, TableArchetype};
-use curvebook_palette::{LineDashStyle, Rgba8};
+use curvebook_palette::{FillPattern, LineDashStyle, Rgba8};
 use curvebook_text::{RichText, parse_markup};
 
 use super::shared::{
@@ -11,7 +11,7 @@ use super::shared::{
 };
 use crate::markers::MarkerSizingMode;
 use crate::scales::{LegendEntry, LegendPlacement, render_legend_with_placement};
-use crate::scene::{ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, TextAnchor};
+use crate::scene::{ChartError, ChartScene, ChartWarning, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, TextAnchor};
 
 // ============================================================================
 // 3. Parts-of-Whole (Pie, Donut, StackedFractionBar)
@@ -30,11 +30,20 @@ pub(super) fn compile_parts_of_whole(
         return Ok(());
     }
 
-    let mut legend_entries = Vec::with_capacity(slices.len());
+    let style = crate::resolve_figure_style(doc, &graph.spec);
+    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let slice_count = slices.len();
+    let mut legend_entries = Vec::with_capacity(slice_count);
     for (idx, slice) in slices.iter().enumerate() {
         let color = graph.spec.palette.color_at(idx);
+        let pattern = resolve_slice_fill_pattern(&graph.spec, idx, slice_count, legacy_v1);
         let name = if slice.label.trim().is_empty() { format!("Slice {}", idx + 1) } else { slice.label.clone() };
-        legend_entries.push(LegendEntry::box_swatch(format!("{name} ({:.1}%)", slice.fraction * 100.0), color, Some(Rgba8::BLACK)));
+        legend_entries.push(LegendEntry::patterned_box_swatch(
+            format!("{name} ({:.1}%)", slice.fraction * 100.0),
+            color,
+            Some(Rgba8::BLACK),
+            pattern,
+        ));
     }
 
     let info_id = doc.paired_info_sheet_id(&graph.spec.primary_source_sheet_id);
@@ -48,7 +57,6 @@ pub(super) fn compile_parts_of_whole(
         typography,
     );
 
-    let style = crate::resolve_figure_style(doc, &graph.spec);
     match layout_mode {
         PartsOfWholeLayout::Pie => render_pie_or_donut(scene, &graph.spec, &style, &slices, 0.0, false),
         PartsOfWholeLayout::Donut => render_pie_or_donut(scene, &graph.spec, &style, &slices, 0.56, show_center_total),
@@ -67,6 +75,23 @@ pub(super) fn compile_parts_of_whole(
         );
     });
     Ok(())
+}
+
+fn resolve_slice_fill_pattern(spec: &GraphSpec, idx: usize, slice_count: usize, legacy_v1: bool) -> FillPattern {
+    let explicit = spec
+        .series
+        .get(idx)
+        .map(|s| s.fill_pattern)
+        .filter(|&p| p != FillPattern::Solid)
+        .or_else(|| {
+            if spec.palette == curvebook_palette::PaletteId::MonochromePrint && !legacy_v1 {
+                None
+            } else {
+                spec.series.first().map(|s| s.fill_pattern).filter(|&p| p != FillPattern::Solid)
+            }
+        })
+        .unwrap_or(FillPattern::Solid);
+    crate::hatching::resolve_fill_pattern(explicit, spec.palette, idx, slice_count, legacy_v1)
 }
 
 fn resolve_parts_of_whole_style(series: &[SeriesSpec]) -> (PartsOfWholeLayout, bool) {
@@ -123,6 +148,8 @@ fn render_pie_or_donut(
     let r_outer = (r.width.min(r.height) * 0.43).max(16.0);
     let r_inner = r_outer * inner_ratio;
     let border = solid_stroke(Rgba8::WHITE, 1.0, LineDashStyle::Solid);
+    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let slice_count = slices.len();
 
     let mut angle = -PI * 0.5;
     let mut total_val = 0.0;
@@ -134,10 +161,19 @@ fn render_pie_or_donut(
         }
         let end_angle = angle + sweep;
         let path = wedge_path(cx, cy, r_outer, r_inner, angle, end_angle);
-        let fill = FillPaint::solid(spec.palette.color_at(idx));
+        let fill_color = spec.palette.color_at(idx);
+        let pattern = resolve_slice_fill_pattern(spec, idx, slice_count, legacy_v1);
         let group_id = crate::cartesian::series_group_id(idx, &slice.label);
         scene.with_group(group_id, |scene| {
-            scene.primitives.push(ScenePrimitive::Path { path, fill: Some(fill), stroke: Some(border), clip: None });
+            crate::hatching::emit_patterned_path(
+                &mut scene.primitives,
+                path,
+                fill_color,
+                pattern,
+                Some(border),
+                None,
+                crate::hatching::HatchMetrics::PLOT,
+            );
         });
         angle = end_angle;
     }
@@ -193,6 +229,8 @@ fn render_stacked_fraction_bar(
         }
     }
     let border = solid_stroke(Rgba8::WHITE, style.data_line_pt, LineDashStyle::Solid);
+    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let slice_count = slices.len();
 
     let mut cursor_x = r.x;
     for (idx, slice) in slices.iter().enumerate() {
@@ -201,12 +239,16 @@ fn render_stacked_fraction_bar(
             continue;
         }
         let rect = RectPt::new(cursor_x, bar_y, seg_w, bar_h);
-        scene.primitives.push(ScenePrimitive::Path {
-            path: Path2D::rect(rect),
-            fill: Some(FillPaint::solid(spec.palette.color_at(idx))),
-            stroke: Some(border),
-            clip: None,
-        });
+        let pattern = resolve_slice_fill_pattern(spec, idx, slice_count, legacy_v1);
+        crate::hatching::emit_patterned_rect(
+            &mut scene.primitives,
+            rect,
+            spec.palette.color_at(idx),
+            pattern,
+            Some(border),
+            None,
+            crate::hatching::HatchMetrics::PLOT,
+        );
         cursor_x += seg_w;
     }
 

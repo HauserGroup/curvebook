@@ -42,7 +42,9 @@ pub fn hit_test_layout(layout: &LayoutSpec, pt: PointPt, tolerance_pt: f64) -> O
     let tol = tolerance_pt.max(1.0);
     for (idx, item) in layout.items.iter().enumerate().rev() {
         let bounds: RectPt = layout_item_bounds(item).into();
-        if let Some(corner) = hit_test_resize_handles(bounds, pt, tol) {
+        if let Some(corner) = hit_test_resize_handles(bounds, pt, tol)
+            && (!matches!(item, LayoutItem::LiveGraph { .. }) || corner.is_corner())
+        {
             return Some(CanvasHitTarget::PanelResizeHandle { index: idx, corner });
         }
         if rect_contains_with_margin(bounds, pt, 0.0) {

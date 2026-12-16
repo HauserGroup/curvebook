@@ -531,6 +531,7 @@ pub(super) fn apply_alpha_to_gdo(gdo: &mut GraphicalDataObject, alpha: u8) {
         GraphicalDataObject::BarWithReplicates { fill_color, .. }
         | GraphicalDataObject::BoxAndWhisker { fill_color, .. }
         | GraphicalDataObject::Violin { fill_color, .. }
+        | GraphicalDataObject::Raincloud { fill_color, .. }
         | GraphicalDataObject::FloatingBar { fill_color, .. } => *fill_color = fill_color.with_alpha(alpha),
         GraphicalDataObject::AlignedDotPlot { marker, .. } => marker.fill_color = marker.fill_color.with_alpha(alpha),
         GraphicalDataObject::BeforeAfterLines { line_color, .. } | GraphicalDataObject::KaplanMeierStep { line_color, .. } => {

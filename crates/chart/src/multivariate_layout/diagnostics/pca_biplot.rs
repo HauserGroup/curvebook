@@ -466,6 +466,9 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
     let max_y = (scene.height_pt - 2.0).max(2.0);
     let ungrouped_color = Rgba8::rgb(125, 132, 144);
     let show_obs_labels = data.scores.len() <= 28;
+    let scatter_start = scene.primitives.len();
+    let mut emitted_count = 0_usize;
+    let mut pending_obs_labels: Vec<(f64, f64, &str)> = Vec::new();
     for sc in &data.scores {
         let (Some((_, px)), Some((_, py))) = (x_axis.map_value(sc.pc1), y_axis.map_value(sc.pc2)) else {
             continue;
@@ -478,27 +481,9 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
         let marker = diag_circle_marker(&graph.spec, col, 5.2, 0.6);
         let center = PointPt::new(px, py);
         emit_marker(&mut scene.primitives, center, &marker, Some(r));
+        emitted_count += 1;
         if show_obs_labels {
-            let lbl_w =
-                curvebook_text::measure_text_pt_with_typography(&RichText::plain(&sc.label), style.pca_obs_label_pt, typography, None).width_pt;
-            let (lbl_x, anchor) = if px + 4.0 + lbl_w <= max_x {
-                ((px + 4.0).max(min_x), TextAnchor::Start)
-            } else if px - 4.0 - lbl_w >= min_x {
-                ((px - 4.0).min(max_x), TextAnchor::End)
-            } else {
-                (crate::clamp_f64_safe(px + 4.0, min_x, (max_x - lbl_w).max(min_x)), TextAnchor::Start)
-            };
-            let y_lo = (r.y + style.pca_obs_label_pt).min(max_y);
-            let y_hi = (r.bottom() - 2.0).min(max_y).max(y_lo);
-            let lbl_y = crate::clamp_f64_safe(py - 3.5, y_lo, y_hi);
-            scene.primitives.push(ScenePrimitive::Text(PositionedText {
-                rich: RichText::plain(sc.label.clone()),
-                anchor_pt: PointPt::new(lbl_x, lbl_y),
-                anchor,
-                font_size_pt: style.pca_obs_label_pt,
-                rotation_deg: 0.0,
-                color: Rgba8::rgb(70, 76, 86),
-            }));
+            pending_obs_labels.push((px, py, sc.label.as_str()));
         }
         scene.plotted_points.push(PlottedPointMeta {
             center_pt: center,
@@ -507,6 +492,28 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
             series_label: sc.group_label.clone().unwrap_or_else(|| String::from(if data.group_names.is_empty() { "Scores" } else { "Ungrouped" })),
             value_summary: format!("{}: PC1={}, PC2={}", sc.label, format_point_value(sc.pc1), format_point_value(sc.pc2)),
         });
+    }
+    scene.record_scatter_layer_if_dense(&graph.spec, "pca-scores", scatter_start, emitted_count, r, Some(r));
+    for (px, py, label) in pending_obs_labels {
+        let lbl_w = curvebook_text::measure_text_pt_with_typography(&RichText::plain(label), style.pca_obs_label_pt, typography, None).width_pt;
+        let (lbl_x, anchor) = if px + 4.0 + lbl_w <= max_x {
+            ((px + 4.0).max(min_x), TextAnchor::Start)
+        } else if px - 4.0 - lbl_w >= min_x {
+            ((px - 4.0).min(max_x), TextAnchor::End)
+        } else {
+            (crate::clamp_f64_safe(px + 4.0, min_x, (max_x - lbl_w).max(min_x)), TextAnchor::Start)
+        };
+        let y_lo = (r.y + style.pca_obs_label_pt).min(max_y);
+        let y_hi = (r.bottom() - 2.0).min(max_y).max(y_lo);
+        let lbl_y = crate::clamp_f64_safe(py - 3.5, y_lo, y_hi);
+        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: RichText::plain(label),
+            anchor_pt: PointPt::new(lbl_x, lbl_y),
+            anchor,
+            font_size_pt: style.pca_obs_label_pt,
+            rotation_deg: 0.0,
+            color: Rgba8::rgb(70, 76, 86),
+        }));
     }
 
     // 3. Scaled variable loading vectors (shared F2.12 arrow routine + variable labels).

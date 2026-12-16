@@ -19,7 +19,7 @@ use super::{
 use crate::markers::{MarkerSizingMode, emit_marker, emit_marker_with_mode};
 use crate::scales::scale_transform;
 use crate::scene::{
-    ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PathCmd, PlottedPointMeta, PointPt, RectPt, ScenePrimitive, SourceCellId, StrokePaint,
+    ChartError, ChartScene, ChartWarning, FillPaint, PathCmd, PlottedPointMeta, PointPt, RectPt, ScenePrimitive, SourceCellId, StrokePaint,
 };
 
 // ============================================================================
@@ -145,6 +145,13 @@ pub(crate) fn compile_xy_graph_with_options_and_typography(
         &YTickMarginLayout { has_y2, legend_reserve, fit_summary_w_pt: fit_summary_w, y_ticks: &y_preview_ticks, ..Default::default() },
         typography,
     );
+    if graph.spec.aspect_mode != curvebook_doc::AspectMode::Auto {
+        let r0 = scene.plot_rect_pt;
+        let x_pre = SegmentedAxis::build(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, r0.x, r0.right(), &x_vals, false, 0.0);
+        let x_span = crate::cartesian::axis_aspect_span(&x_pre);
+        let y_span = crate::cartesian::axis_aspect_span(&y_preview_axis);
+        scene.plot_rect_pt = crate::cartesian::apply_aspect_mode_to_plot_rect(r0, graph.spec.aspect_mode, x_span, y_span);
+    }
 
     let r = scene.plot_rect_pt;
     let x_axis = SegmentedAxis::build(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, r.x, r.right(), &x_vals, false, 0.0);
@@ -201,8 +208,10 @@ pub(crate) fn compile_xy_graph_with_options_and_typography(
     }
 
     let legend_items = build_xy_legend_items(&graph.spec, &extracted);
+    scene.legend_entries = legend_items.clone();
     let style = crate::resolve_figure_style(doc, &graph.spec);
-    let direct_placed = if !has_y2 {
+    let suppress_panel_legend = crate::scene::active_layout_overrides().suppress_panel_legend;
+    let direct_placed = if !has_y2 && !suppress_panel_legend {
         collect_xy_direct_label_candidates(&graph.spec, &extracted, legend_items.len(), &x_axis, &y_axis, y2_axis.as_ref()).is_some_and(
             |candidates| {
                 crate::scales::direct_labels::try_place_and_render_direct_labels(scene, &graph.spec, doc, info_id, &style, &candidates, typography)
@@ -212,7 +221,7 @@ pub(crate) fn compile_xy_graph_with_options_and_typography(
         false
     };
 
-    let effective_legend_items: &[crate::scales::LegendEntry] = if direct_placed { &[] } else { &legend_items };
+    let effective_legend_items: &[crate::scales::LegendEntry] = if direct_placed || suppress_panel_legend { &[] } else { &legend_items };
     let legend_bounds = render_legend_and_annotations_with_offset(scene, graph, doc, effective_legend_items, 0.0, typography)?;
     if options.fit_summary.enabled {
         let entries = crate::fit_summary::extract_fit_summary_entries(graph, doc, options.fit_summary.max_metrics_per_series);
@@ -338,7 +347,9 @@ fn collect_xy_legend_labels(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -
 
 fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> Vec<crate::scales::LegendEntry> {
     let mut legend_items = Vec::new();
-    for (series_spec, data) in spec.series.iter().zip(extracted.iter()) {
+    let legacy_v1 = matches!(spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let series_count = spec.series.len();
+    for (idx, (series_spec, data)) in spec.series.iter().zip(extracted.iter()).enumerate() {
         if !xy_series_shows_in_legend(series_spec, data) {
             continue;
         }
@@ -397,6 +408,26 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> V
                 _ => None,
             }
         };
+        let slot_idx = series_spec.palette_slot.unwrap_or(idx);
+        let box_fill_pattern = if shade_swatch_color.is_some() {
+            curvebook_palette::FillPattern::Solid
+        } else {
+            crate::hatching::resolve_fill_pattern(series_spec.fill_pattern, spec.palette, slot_idx, series_count, legacy_v1)
+        };
+        let (band_color, band_border_dash) = if !legacy_v1
+            && let Some(ov) = data.fitted_overlay.as_ref()
+            && (ov.spec.show_confidence_band || ov.spec.show_prediction_band)
+        {
+            if ov.spec.shaded_ribbon {
+                let alpha = if ov.spec.show_confidence_band { 68 } else { 38 };
+                (Some(curve_color.with_alpha(alpha)), None)
+            } else {
+                let dash = if ov.spec.show_confidence_band { LineDashStyle::Dashed } else { LineDashStyle::Dotted };
+                (Some(curve_color.with_alpha(28)), Some(dash))
+            }
+        } else {
+            (None, None)
+        };
         let entry = if let Some(fill) = swatch_fill {
             crate::scales::LegendEntry {
                 label: data.label.clone(),
@@ -406,6 +437,9 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> V
                 marker_fill_mode: marker.map_or(curvebook_palette::MarkerFillMode::Filled, |m| m.fill_mode),
                 dash_style: None,
                 is_box_swatch: true,
+                fill_pattern: box_fill_pattern,
+                band_color,
+                band_border_dash,
             }
         } else {
             let swatch_color = marker.map_or_else(|| line_color.unwrap_or(Rgba8::BLACK), |m| m.fill_color);
@@ -418,6 +452,9 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> V
                 marker_fill_mode: marker.map_or(curvebook_palette::MarkerFillMode::Filled, |m| m.fill_mode),
                 dash_style: line_color.map(|_| line_dash),
                 is_box_swatch: false,
+                fill_pattern: curvebook_palette::FillPattern::Solid,
+                band_color,
+                band_border_dash,
             }
         };
         legend_items.push(entry);
@@ -433,6 +470,9 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> V
                         marker_fill_mode: curvebook_palette::MarkerFillMode::Filled,
                         dash_style: None,
                         is_box_swatch: true,
+                        fill_pattern: curvebook_palette::FillPattern::Solid,
+                        band_color: None,
+                        band_border_dash: None,
                     });
                 }
             }
@@ -917,7 +957,11 @@ fn render_xy_series(
     // 2b. Vertical bars when series GDO is `BarWithReplicates`
     let mut bars_emitted_points = false;
     if is_bar {
-        bars_emitted_points = render_xy_bars(scene, data, &summary_markers, &XyBarRenderCtx { override_idx, spec, y_axis, dy_pt, clip, legacy_v1 });
+        let series_pos = graph_spec.series.iter().position(|s| std::ptr::eq(s, spec)).unwrap_or(spec.data_set_index);
+        let slot_idx = spec.palette_slot.unwrap_or(series_pos);
+        let fill_pattern = crate::hatching::resolve_fill_pattern(spec.fill_pattern, graph_spec.palette, slot_idx, graph_spec.series.len(), legacy_v1);
+        bars_emitted_points =
+            render_xy_bars(scene, data, &summary_markers, &XyBarRenderCtx { override_idx, spec, y_axis, dy_pt, clip, legacy_v1, fill_pattern });
     }
 
     // 3. Area fill under connecting lines
@@ -972,7 +1016,9 @@ fn render_xy_series(
             dx_pt,
             dy_pt,
         };
-        emit_xy_markers(scene, data, &summary_markers, &ctx);
+        let scatter_start = scene.primitives.len();
+        let emitted_count = emit_xy_markers(scene, data, &summary_markers, &ctx);
+        scene.record_scatter_layer_if_dense(graph_spec, format!("xy-scatter-{}", data.series_index), scatter_start, emitted_count, clip, Some(clip));
     } else if line_opt.is_some() && !is_spaghetti && !bars_emitted_points {
         for &(pt, row, vx, vy) in &summary_markers {
             push_xy_point_meta(scene, data, pt, 6.0, (row, 0, vx, vy));
@@ -997,6 +1043,7 @@ struct XyBarRenderCtx<'a> {
     dy_pt: f64,
     clip: RectPt,
     legacy_v1: bool,
+    fill_pattern: curvebook_palette::FillPattern,
 }
 
 fn render_xy_bars(
@@ -1005,7 +1052,7 @@ fn render_xy_bars(
     summary_markers: &[(PointPt, usize, f64, f64)],
     ctx: &XyBarRenderCtx<'_>,
 ) -> bool {
-    let &XyBarRenderCtx { override_idx, spec, y_axis, dy_pt, clip, legacy_v1 } = ctx;
+    let &XyBarRenderCtx { override_idx, spec, y_axis, dy_pt, clip, legacy_v1, fill_pattern } = ctx;
     let GraphicalDataObject::BarWithReplicates { fill_color, border_color, border_width_pt, replicate_overlay, .. } = spec.gdo else {
         return false;
     };
@@ -1042,12 +1089,15 @@ fn render_xy_bars(
         let y0 = base_py.min(pt.y);
         let y1 = base_py.max(pt.y);
         let bar_rect = RectPt::new(pt.x - 0.5 * bar_w_pt, y0, bar_w_pt, (y1 - y0).max(0.5));
-        scene.primitives.push(ScenePrimitive::Path {
-            path: Path2D::rect(bar_rect),
-            fill: Some(FillPaint::solid(fill_color)),
-            stroke: border,
-            clip: Some(clip),
-        });
+        crate::hatching::emit_patterned_rect(
+            &mut scene.primitives,
+            bar_rect,
+            fill_color,
+            fill_pattern,
+            border,
+            Some(clip),
+            crate::hatching::HatchMetrics::PLOT,
+        );
         push_xy_point_meta(scene, data, pt, bar_w_pt.min(8.0), (row, 0, vx, vy));
     }
 
@@ -1264,7 +1314,8 @@ fn push_xy_point_meta(
 /// Quantization threshold above which `emit_xy_markers` drops exact 0.25 pt duplicate markers (`CB-1159`).
 const XY_MARKER_DEDUP_THRESHOLD: usize = 16_384;
 
-fn emit_xy_markers(scene: &mut ChartScene, data: &ExtractedXySeries, summary_markers: &[(PointPt, usize, f64, f64)], ctx: &XyMarkerCtx<'_>) {
+fn emit_xy_markers(scene: &mut ChartScene, data: &ExtractedXySeries, summary_markers: &[(PointPt, usize, f64, f64)], ctx: &XyMarkerCtx<'_>) -> usize {
+    let mut emitted_count = 0_usize;
     if ctx.use_replicates {
         let dedup = data.replicates.len() > XY_MARKER_DEDUP_THRESHOLD;
         let mut seen_q: std::collections::HashSet<(i64, i64)> =
@@ -1286,6 +1337,7 @@ fn emit_xy_markers(scene: &mut ChartScene, data: &ExtractedXySeries, summary_mar
             }
             emit_marker_with_mode(&mut scene.primitives, pt, &marker, Some(ctx.clip), ctx.marker_sizing);
             push_xy_point_meta(scene, data, pt, marker.size_pt, (row, subcol, rx, ry));
+            emitted_count += 1;
         }
     } else {
         let dedup = summary_markers.len() > XY_MARKER_DEDUP_THRESHOLD;
@@ -1300,8 +1352,10 @@ fn emit_xy_markers(scene: &mut ChartScene, data: &ExtractedXySeries, summary_mar
             }
             emit_marker_with_mode(&mut scene.primitives, pt, &marker, Some(ctx.clip), ctx.marker_sizing);
             push_xy_point_meta(scene, data, pt, marker.size_pt, (row, 0, vx, vy));
+            emitted_count += 1;
         }
     }
+    emitted_count
 }
 
 fn is_out_of_axis_domain(axis: &SegmentedAxis, val: f64) -> bool {
@@ -1323,7 +1377,7 @@ fn classify_axis_miss(axis: &SegmentedAxis, val: f64) -> AxisMissKind {
             AxisScale::Probit => "out_of_domain_probit",
             AxisScale::Logit(_) => "out_of_domain_logit",
             AxisScale::Reciprocal => "zero_on_reciprocal_axis",
-            AxisScale::Linear => "invalid_axis_coordinate",
+            AxisScale::Linear | AxisScale::Symlog10 { .. } | AxisScale::Asinh { .. } => "invalid_axis_coordinate",
         };
         AxisMissKind::DomainRejected(code, scale)
     } else if axis.segments.windows(2).any(|w| matches!(w, [a, b] if val > a.domain_min.max(a.domain_max) && val < b.domain_min.min(b.domain_max))) {

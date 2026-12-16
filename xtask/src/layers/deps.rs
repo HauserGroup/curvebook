@@ -50,8 +50,15 @@ pub const TABLE: &[(&str, Class)] = &[
     ("interop-corpus", Class::Exempt),
     ("xtask", Class::Exempt),
 ];
-pub const INTRA_LAYER_ORDER: &[&[&str]] =
-    &[&["math", "palette"], &["transform", "chart"], &["stats", "chart"], &["fit", "chart"], &["text", "chart"]];
+pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
+    &["math", "palette"],
+    &["transform", "chart"],
+    &["stats", "chart"],
+    &["fit", "chart"],
+    &["text", "chart"],
+    &["render", "svg"],
+    &["render", "pdf"],
+];
 pub const UI_CRATES: &[&str] = &["egui*", "epaint*", "emath", "ecolor", "eframe", "winit", "rfd", "wgpu*", "bevy*"];
 pub const UI_MIN_LAYER: u8 = 6;
 pub const ALLOWED_RAW_PROCESS_BASELINE: &[&str] = &[];

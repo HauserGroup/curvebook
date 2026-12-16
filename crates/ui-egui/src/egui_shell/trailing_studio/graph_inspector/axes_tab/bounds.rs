@@ -42,7 +42,9 @@ pub(super) fn seeded_next_segment_min(prev: &AxisSegment) -> Option<f64> {
         GraphAxisScale::Log10 | GraphAxisScale::Log2 | GraphAxisScale::Ln => hi * 2.0,
         GraphAxisScale::Logit(LogitDomain::Proportion) => (hi + 1.0) * 0.5,
         GraphAxisScale::Logit(LogitDomain::Percent) | GraphAxisScale::Probit => (hi + 100.0) * 0.5,
-        GraphAxisScale::Linear | GraphAxisScale::Reciprocal => hi + prev.min.map_or(1.0, |lo| (hi - lo).abs().max(1.0) * 0.25),
+        GraphAxisScale::Linear | GraphAxisScale::Reciprocal | GraphAxisScale::Symlog10 { .. } | GraphAxisScale::Asinh { .. } => {
+            hi + prev.min.map_or(1.0, |lo| (hi - lo).abs().max(1.0) * 0.25)
+        }
     };
     (cand > hi && is_valid_seeded_min_for_scale(cand, prev.scale)).then_some(cand)
 }
@@ -52,7 +54,7 @@ pub(super) fn is_valid_seeded_min_for_scale(val: f64, scale: GraphAxisScale) -> 
         return false;
     }
     match scale {
-        GraphAxisScale::Linear => true,
+        GraphAxisScale::Linear | GraphAxisScale::Symlog10 { .. } | GraphAxisScale::Asinh { .. } => true,
         GraphAxisScale::Log10 | GraphAxisScale::Log2 | GraphAxisScale::Ln => val > 0.0,
         GraphAxisScale::Reciprocal => val != 0.0,
         GraphAxisScale::Logit(LogitDomain::Percent) | GraphAxisScale::Probit => val > 0.0 && val < 100.0,
@@ -63,6 +65,8 @@ pub(super) fn is_valid_seeded_min_for_scale(val: f64, scale: GraphAxisScale) -> 
 fn default_manual_bounds_for_scale(scale: GraphAxisScale) -> (f64, f64) {
     match scale {
         GraphAxisScale::Linear => (0.0, 10.0),
+        GraphAxisScale::Symlog10 { linthresh } => (-10.0 * linthresh.abs().max(1.0), 10.0 * linthresh.abs().max(1.0)),
+        GraphAxisScale::Asinh { scale: s } => (-10.0 * s.abs().max(1.0), 10.0 * s.abs().max(1.0)),
         GraphAxisScale::Log10 | GraphAxisScale::Log2 | GraphAxisScale::Ln => (1.0, 100.0),
         GraphAxisScale::Reciprocal => (1.0, 10.0),
         GraphAxisScale::Logit(LogitDomain::Percent) | GraphAxisScale::Probit => (1.0, 99.0),
@@ -147,7 +151,7 @@ fn compute_auto_axis_bounds(doc: &ProjectDocument, gs: &GraphSheet, target: u8, 
             (lo, hi)
         } else {
             match seg.scale {
-                GraphAxisScale::Linear => (lo - 1.0, hi + 1.0),
+                GraphAxisScale::Linear | GraphAxisScale::Symlog10 { .. } | GraphAxisScale::Asinh { .. } => (lo - 1.0, hi + 1.0),
                 GraphAxisScale::Reciprocal if lo < 0.0 => ((lo * 2.0).min(lo - 1.0), (hi * 0.5).min(-1e-6)),
                 GraphAxisScale::Log10 | GraphAxisScale::Log2 | GraphAxisScale::Ln | GraphAxisScale::Reciprocal => {
                     ((lo * 0.5).max(1e-6), (hi * 2.0).max(lo + 1.0))

@@ -962,3 +962,164 @@ fn off_scale_xy_segments_clip_analytically_across_all_borders_and_log_scale() ->
     );
     Ok(())
 }
+
+#[test]
+fn selective_raster_layer_marks_dense_scatter_only_and_preserves_vector_curves_axes_and_labels() -> TestResult {
+    use curvebook_chart::DEFAULT_RASTER_LAYER_DPI;
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, CurveSamplePoint, FittedCurveOverlay, MultipleVariablesTable, MultivariateGraphEncoding, MultivariatePlotMode,
+        NonlinearFitSpec, RegressionOverlaySpec, ResultSheet, ResultStatus, SizeChannelMapping, VariableRole,
+    };
+
+    // 1. XY dense scatter (60 points) + fitted curve + title + axis labels.
+    let n = 60_usize;
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, n)?;
+    xy.data_sets[0].title = String::from("Signal");
+    for r in 0..n {
+        let x = (r as f64) * 0.2;
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = Cell::number(2.0 * x + 1.0);
+    }
+    let ds = DataSheet::new(SheetId::new("d-rast-xy"), "Dense XY", TableArchetype::Xy(xy))?;
+
+    let an_spec =
+        AnalysisSpec::new(SheetId::new("res-rast-fit"), ds.id.clone(), AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("line"))))?;
+    let mut fit_res = ResultSheet::new(an_spec)?;
+    fit_res.status = ResultStatus::UpToDate;
+    fit_res.fitted_curves.push(FittedCurveOverlay {
+        data_set_index: 0,
+        equation_id: String::from("line"),
+        converged: true,
+        ambiguous: false,
+        points: (0..25)
+            .map(|i| {
+                let x = (i as f64) * 0.5;
+                CurveSamplePoint { x, y: 2.0 * x + 1.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None }
+            })
+            .collect(),
+    });
+
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-rast-xy"), &ds)?;
+    gs.spec.title = String::from("Dense Scatter");
+    gs.spec.x_axis.title = String::from("Time (s)");
+    gs.spec.y_axis.title = String::from("Response (AU)");
+    gs.spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
+        result_sheet_id: fit_res.id.clone(),
+        sample_segments: 32,
+        show_confidence_band: false,
+        show_prediction_band: false,
+        shaded_ribbon: false,
+    });
+    let mut doc = doc_with_sheets(vec![ds], vec![fit_res])?;
+
+    // Threshold None (for 60 points < 5,000) and threshold > point count produce zero RasterLayers,
+    // and Some(0) explicitly disables selective rasterization.
+    assert!(compile_graph(&gs, &doc)?.raster_layers.is_empty());
+    gs.spec.rasterize_dense_scatter_threshold = Some(100);
+    assert!(compile_graph(&gs, &doc)?.raster_layers.is_empty());
+    gs.spec.rasterize_dense_scatter_threshold = Some(0);
+    assert!(compile_graph(&gs, &doc)?.raster_layers.is_empty());
+
+    // Threshold <= point count marks ONLY the 60 scatter markers in `raster_layers`.
+    gs.spec.rasterize_dense_scatter_threshold = Some(50);
+    let scene = compile_graph(&gs, &doc)?;
+    assert_eq!(scene.raster_layers.len(), 1, "expected 1 selective RasterLayer");
+    let layer = &scene.raster_layers[0];
+    assert_eq!(layer.dpi, DEFAULT_RASTER_LAYER_DPI);
+    assert_eq!(layer.bounds_pt, scene.plot_rect_pt);
+    assert_eq!(layer.primitive_len(), n);
+    assert!(!scene.primitives[layer.primitive_range()].iter().any(|p| matches!(p, ScenePrimitive::Text(_))));
+    // Title and axis labels remain outside the raster layer as vector text.
+    let outside_texts: Vec<String> = scene
+        .primitives
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| !layer.primitive_range().contains(idx))
+        .filter_map(|(_, p)| match p {
+            ScenePrimitive::Text(t) => Some(t.rich.plain_text()),
+            _ => None,
+        })
+        .collect();
+    assert!(outside_texts.iter().any(|t| t == "Dense Scatter"));
+    assert!(outside_texts.iter().any(|t| t == "Time (s)"));
+
+    // Multi-panel layout forwards and shifts RasterLayers cleanly.
+    doc.add_graph_sheet(gs.clone())?;
+    let mut layout_spec = LayoutSpec::default();
+    layout_spec.items.push(LayoutItem::LiveGraph {
+        id: String::from("p1"),
+        graph_sheet_id: gs.id.clone(),
+        bounds_pt: curvebook_doc::RectPt::new(20.0, 20.0, 240.0, 170.0),
+        scale_percent: 100.0,
+        badge_override: None,
+    });
+    let layout = LayoutSheet::new(SheetId::new("l-rast"), "Layout", layout_spec)?;
+    let layout_scene = compile_layout(&layout, &doc)?;
+    assert_eq!(layout_scene.raster_layers.len(), 1, "layout must preserve panel RasterLayer");
+    assert_eq!(layout_scene.raster_layers[0].primitive_len(), n);
+
+    // Multivariate BubbleScatter with labels keeps labels vector outside the RasterLayer.
+    let mut mv = MultipleVariablesTable::new(3, 6)?;
+    mv.variables[0].title = String::from("X");
+    mv.variables[1].title = String::from("Y");
+    mv.variables[2].title = String::from("Label");
+    mv.variables[2].lock_role(VariableRole::Label);
+    for r in 0..6 {
+        mv.variables[0].cells[r] = Cell::number(r as f64 + 1.0);
+        mv.variables[1].cells[r] = Cell::number((r as f64) * 2.0 + 1.0);
+        mv.variables[2].cells[r] = Cell::text(format!("P{r}"));
+    }
+    let mv_ds = DataSheet::new(SheetId::new("d-rast-mv"), "MV", TableArchetype::MultipleVariables(mv))?;
+    let mut mv_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-rast-mv"), &mv_ds)?;
+    mv_gs.spec.rasterize_dense_scatter_threshold = Some(4);
+    mv_gs.spec.multivariate = Some(MultivariateGraphEncoding {
+        plot_mode: MultivariatePlotMode::BubbleScatter,
+        x_column: 0,
+        y_column: 1,
+        color: curvebook_doc::ColorChannelMapping::Constant(Rgba8::rgb(0, 114, 178)),
+        size: SizeChannelMapping::Constant { radius_pt: 3.0 },
+        label_column: Some(2),
+        x_level_order_override: None,
+        show_convex_hulls: false,
+        show_confidence_ellipses: false,
+    });
+    let mv_doc = doc_with_sheets(vec![mv_ds], vec![])?;
+    let mv_scene = compile_graph(&mv_gs, &mv_doc)?;
+    assert_eq!(mv_scene.raster_layers.len(), 1);
+    let mv_layer_range = mv_scene.raster_layers[0].primitive_range();
+    assert!(!mv_scene.primitives[mv_layer_range.clone()].iter().any(|p| matches!(p, ScenePrimitive::Text(_))));
+    assert!(mv_scene.primitives.iter().enumerate().any(|(i, p)| !mv_layer_range.contains(&i) && matches!(p, ScenePrimitive::Text(_))));
+    Ok(())
+}
+
+#[test]
+fn dense_scatter_uses_automatic_threshold_and_preserves_legacy_v1() -> TestResult {
+    let n = curvebook_chart::DEFAULT_DENSE_SCATTER_RASTER_THRESHOLD;
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, n)?;
+    for r in 0..n {
+        let x = (r as f64) * 0.01;
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = Cell::number((x * 0.5).sin());
+    }
+    let ds = DataSheet::new(SheetId::new("d-auto-rast"), "Auto Dense", TableArchetype::Xy(xy))?;
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-auto-rast"), &ds)?;
+    gs.initialized = true;
+    gs.spec.rasterize_dense_scatter_threshold = None;
+    let doc = doc_with_sheets(vec![ds], vec![])?;
+
+    // UnifiedV1 with None automatically triggers RasterLayer at >= 5,000 points.
+    let unified_scene = compile_graph(&gs, &doc)?;
+    assert_eq!(unified_scene.raster_layers.len(), 1, "expected automatic RasterLayer at 5,000 points");
+    assert_eq!(unified_scene.raster_layers[0].primitive_len(), n);
+
+    // Some(0) explicitly disables selective rasterization.
+    let mut disabled = gs.clone();
+    disabled.spec.rasterize_dense_scatter_threshold = Some(0);
+    assert!(compile_graph(&disabled, &doc)?.raster_layers.is_empty());
+
+    // LegacyV1 preserves F2.11 behavior with None.
+    let mut legacy = gs;
+    legacy.spec.figure_style.profile = curvebook_doc::FigureStyleProfile::LegacyV1;
+    assert!(compile_graph(&legacy, &doc)?.raster_layers.is_empty());
+    Ok(())
+}

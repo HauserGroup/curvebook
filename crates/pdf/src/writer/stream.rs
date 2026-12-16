@@ -26,6 +26,7 @@ use super::{
 #[allow(clippy::too_many_arguments)]
 pub(super) fn encode_page_stream<'a, 'b>(
     scene: &'a ChartScene,
+    resolved_layers: &'a [curvebook_render::ResolvedRasterLayer],
     options: &'b PdfExportOptions,
     embedded_fonts: &'b EmbeddedPdfFonts<'b>,
     doc_face_usage: &'b mut [EmbeddedFaceUsage],
@@ -56,8 +57,20 @@ pub(super) fn encode_page_stream<'a, 'b>(
         path_state: PdfPathGraphicsState::default(),
     };
     let mut clip_depth = 0usize;
+    let mut idx = 0_usize;
+    let mut layer_cursor = 0_usize;
 
-    for prim in &scene.primitives {
+    while let Some(prim) = scene.primitives.get(idx) {
+        if let Some(layer) = resolved_layers.get(layer_cursor)
+            && idx == layer.primitive_start
+        {
+            ctx.close_path_group();
+            ctx.emit_raster_image(&layer.image)?;
+            idx = layer.primitive_end;
+            layer_cursor += 1;
+            ctx.check_raw_stream_budget()?;
+            continue;
+        }
         match prim {
             ScenePrimitive::Path { path, fill, stroke, clip } => {
                 ctx.emit_path(path, *fill, *stroke, *clip)?;
@@ -85,6 +98,7 @@ pub(super) fn encode_page_stream<'a, 'b>(
             ScenePrimitive::PushGroup { .. } | ScenePrimitive::PopGroup => {}
         }
         ctx.check_raw_stream_budget()?;
+        idx += 1;
     }
 
     ctx.close_path_group();

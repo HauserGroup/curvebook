@@ -1,4 +1,4 @@
-//! Schema v12 -> v13 migration tests verifying saved methods remain intact and future v14 is refused (`R33.10`, `SP4.3`).
+//! Schema v12 -> current migration tests verifying saved methods remain intact and newer schemas are refused (`R33.10`, `SP4.3`).
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, CURRENT_SCHEMA_VERSION, Cell, ColumnDesignHint, ColumnTable, DataSheet, OneWayAnovaSpec, OneWayMethod,
@@ -12,7 +12,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
 fn schema_v12_to_v13_preserves_saved_student_ordinary_and_bf_welch_methods() -> TestResult {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 13);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 14);
 
     let mut doc = ProjectDocument::default();
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4)?;
@@ -39,7 +39,7 @@ fn schema_v12_to_v13_preserves_saved_student_ordinary_and_bf_welch_methods() -> 
     v12_val["schema_version"] = json!(12);
     let upgraded_val = migrate_document_json(v12_val, 12)?;
     let upgraded: ProjectDocument = serde_json::from_value(upgraded_val)?;
-    assert_eq!(upgraded.schema_version, 13);
+    assert_eq!(upgraded.schema_version, CURRENT_SCHEMA_VERSION);
 
     let method_of = |id: &str| upgraded.result_sheet(&SheetId::new(id)).unwrap().analysis.kind.clone();
     assert!(matches!(method_of("res-student"), AnalysisKind::TwoGroupComparison(s) if s.method == TwoGroupMethod::UnpairedT));
@@ -61,7 +61,7 @@ fn schema_v12_to_v13_preserves_saved_student_ordinary_and_bf_welch_methods() -> 
     )?)?)?;
     let bytes = save_project_bytes(&v13_doc)?;
     let reopened = open_project_bytes(&bytes)?;
-    assert_eq!(reopened.schema_version, 13);
+    assert_eq!(reopened.schema_version, CURRENT_SCHEMA_VERSION);
     assert!(matches!(
         reopened.result_sheet(&SheetId::new("res-welch")).unwrap().analysis.kind,
         AnalysisKind::OneWayAnova(ref s) if s.method == OneWayMethod::WelchAnova
@@ -71,10 +71,11 @@ fn schema_v12_to_v13_preserves_saved_student_ordinary_and_bf_welch_methods() -> 
         AnalysisKind::OneWayAnova(ref s) if s.method == OneWayMethod::LognormalWelch
     ));
 
-    // Future schema v14 is refused cleanly.
-    let mut v14_val = serde_json::to_value(&reopened)?;
-    v14_val["schema_version"] = json!(14);
-    let err = migrate_document_json(v14_val, 14).unwrap_err();
-    assert_eq!(err, FormatError::UnsupportedSchemaVersion { version: 14, max_supported: 13 });
+    // A schema newer than the current release is refused cleanly.
+    let future = CURRENT_SCHEMA_VERSION + 1;
+    let mut future_val = serde_json::to_value(&reopened)?;
+    future_val["schema_version"] = json!(future);
+    let err = migrate_document_json(future_val, future).unwrap_err();
+    assert_eq!(err, FormatError::UnsupportedSchemaVersion { version: future, max_supported: CURRENT_SCHEMA_VERSION });
     Ok(())
 }

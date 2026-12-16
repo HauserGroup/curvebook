@@ -90,6 +90,7 @@ pub(super) const fn extract_series_alpha_byte(gdo: &GraphicalDataObject) -> u8 {
         GraphicalDataObject::BarWithReplicates { fill_color, .. }
         | GraphicalDataObject::BoxAndWhisker { fill_color, .. }
         | GraphicalDataObject::Violin { fill_color, .. }
+        | GraphicalDataObject::Raincloud { fill_color, .. }
         | GraphicalDataObject::FloatingBar { fill_color, .. } => fill_color.a,
         GraphicalDataObject::AlignedDotPlot { marker, .. } => marker.fill_color.a,
         GraphicalDataObject::BeforeAfterLines { line_color, .. } | GraphicalDataObject::KaplanMeierStep { line_color, .. } => line_color.a,

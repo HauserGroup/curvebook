@@ -10,6 +10,7 @@ use crate::figure_style::FigureStyleProfile;
 use crate::graph::EmbeddedTableStyle;
 use crate::ids::{FloatingNote, HookSource, RectPt, SheetId, SizePt, extract_template_hooks};
 use crate::image::{CropInsetsPt, ImageBorderSpec};
+pub use crate::layout_grid::{GridPanelPlacement, ProtrusionGridSpec, Protrusions, SharedLegendPosition, SharedLegendSpec};
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
 const fn is_legacy_profile(profile: &FigureStyleProfile) -> bool {
@@ -401,6 +402,12 @@ pub struct LayoutSpec {
     /// of their own axis titles and tick labels (`F6.6`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keep_own_axis_label_panel_ids: Vec<String>,
+    /// Protrusions-based grid layout solver configuration (`F6.3`, `F6.6`).
+    #[serde(default, skip_serializing_if = "ProtrusionGridSpec::is_default")]
+    pub protrusion_grid: ProtrusionGridSpec,
+    /// Shared & merged page-level legend configuration (`F6.4`).
+    #[serde(default, skip_serializing_if = "SharedLegendSpec::is_default")]
+    pub shared_legend: SharedLegendSpec,
 }
 
 impl LayoutSpec {
@@ -424,6 +431,8 @@ impl LayoutSpec {
             row_labels: Vec::new(),
             col_labels: Vec::new(),
             keep_own_axis_label_panel_ids: Vec::new(),
+            protrusion_grid: ProtrusionGridSpec::default(),
+            shared_legend: SharedLegendSpec::default(),
         }
     }
 
@@ -499,6 +508,12 @@ impl LayoutSpec {
                     }
                 }
             }
+        }
+        if let Some(field) = self.protrusion_grid.first_non_finite_float() {
+            return Some(field);
+        }
+        if let Some(field) = self.shared_legend.first_non_finite_float() {
+            return Some(field);
         }
         None
     }
@@ -584,6 +599,8 @@ impl LayoutSpec {
         for label in self.row_labels.iter().chain(&self.col_labels).chain(&self.keep_own_axis_label_panel_ids) {
             validate_title(label)?;
         }
+        self.protrusion_grid.validate()?;
+        self.shared_legend.validate()?;
         Ok(())
     }
 
@@ -631,6 +648,10 @@ struct RawLayoutSpec {
     col_labels: Vec<String>,
     #[serde(default)]
     keep_own_axis_label_panel_ids: Vec<String>,
+    #[serde(default)]
+    protrusion_grid: ProtrusionGridSpec,
+    #[serde(default)]
+    shared_legend: SharedLegendSpec,
 }
 
 impl<'de> serde::Deserialize<'de> for LayoutSpec {
@@ -654,6 +675,8 @@ impl<'de> serde::Deserialize<'de> for LayoutSpec {
             row_labels: raw.row_labels,
             col_labels: raw.col_labels,
             keep_own_axis_label_panel_ids: raw.keep_own_axis_label_panel_ids,
+            protrusion_grid: raw.protrusion_grid,
+            shared_legend: raw.shared_legend,
         };
         spec.validate().map_err(serde::de::Error::custom)?;
         Ok(spec)

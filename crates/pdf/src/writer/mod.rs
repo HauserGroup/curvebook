@@ -29,6 +29,10 @@ use self::images::fnv1a_64;
 use self::images::{PdfImageRegistry, write_pdf_image_objects};
 use self::stream::encode_page_stream;
 
+const fn default_true() -> bool {
+    true
+}
+
 /// Export options controlling PDF specification version, colour space, optional TrueType font
 /// embedding, text outline mode, trim/bleed boxes, stream compression, and document metadata.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44,6 +48,12 @@ pub struct PdfExportOptions {
     pub version: PdfVersion,
     #[serde(default)]
     pub embedded_truetype_font: Option<Vec<u8>>,
+    /// Enable selective rasterization of `ChartScene::raster_layers` via `curvebook-render` (default `true`).
+    #[serde(default = "default_true")]
+    pub rasterize_layers: bool,
+    /// Optional DPI override for selectively rasterized layers (`None` uses each layer's DPI, default `300`).
+    #[serde(default)]
+    pub raster_layer_dpi: Option<u16>,
 }
 
 impl Default for PdfExportOptions {
@@ -58,6 +68,8 @@ impl Default for PdfExportOptions {
             bleed_pt: None,
             version: PdfVersion::Pdf17,
             embedded_truetype_font: None,
+            rasterize_layers: true,
+            raster_layer_dpi: None,
         }
     }
 }
@@ -260,19 +272,48 @@ fn render_pdf_page_refs_with_limits_and_typography(
     if pages.len() > MAX_PDF_PAGES {
         return Err(PdfError::ResourceLimit { message: format!("PDF page count {} exceeds maximum {MAX_PDF_PAGES}", pages.len()) });
     }
+    if options.raster_layer_dpi == Some(0) {
+        return Err(PdfError::InvalidScene { message: String::from("PDF raster_layer_dpi must be positive") });
+    }
+
+    let mut resolved_layers_per_page: Vec<Vec<curvebook_render::ResolvedRasterLayer>> = Vec::with_capacity(pages.len());
+    for scene in pages {
+        let layers = if options.rasterize_layers && !scene.raster_layers.is_empty() {
+            curvebook_render::resolve_selective_raster_layers(scene, options.raster_layer_dpi, typography).map_err(|err| match err {
+                curvebook_render::RenderError::InvalidTarget { message } => PdfError::InvalidScene { message },
+                curvebook_render::RenderError::BufferSizeMismatch { .. } | curvebook_render::RenderError::EncodingFailed { .. } => {
+                    PdfError::CompressionFailed { message: err.to_string() }
+                }
+            })?
+        } else {
+            Vec::new()
+        };
+        resolved_layers_per_page.push(layers);
+    }
 
     let mut total_primitives = 0_usize;
     let mut total_path_commands = 0_usize;
-    for scene in pages {
+    for (scene, page_layers) in pages.iter().zip(resolved_layers_per_page.iter()) {
+        let rasterized_prims: usize = page_layers.iter().map(|l| l.primitive_end.saturating_sub(l.primitive_start)).sum();
+        let effective_prims = scene.primitives.len().saturating_sub(rasterized_prims).saturating_add(page_layers.len());
         total_primitives = total_primitives
-            .checked_add(scene.primitives.len())
+            .checked_add(effective_prims)
             .ok_or_else(|| PdfError::ResourceLimit { message: format!("PDF scene primitive count overflows budget {MAX_PDF_TOTAL_PRIMITIVES}") })?;
         if total_primitives > MAX_PDF_TOTAL_PRIMITIVES {
             return Err(PdfError::ResourceLimit {
                 message: format!("PDF scene primitive count {total_primitives} exceeds maximum {MAX_PDF_TOTAL_PRIMITIVES}"),
             });
         }
-        for prim in &scene.primitives {
+        let mut idx = 0_usize;
+        let mut layer_cursor = 0_usize;
+        while let Some(prim) = scene.primitives.get(idx) {
+            if let Some(layer) = page_layers.get(layer_cursor)
+                && idx == layer.primitive_start
+            {
+                idx = layer.primitive_end;
+                layer_cursor += 1;
+                continue;
+            }
             if let ScenePrimitive::Path { path, .. } = prim {
                 total_path_commands = total_path_commands.checked_add(path.commands.len()).ok_or_else(|| PdfError::ResourceLimit {
                     message: format!("PDF path command count overflows budget {MAX_PDF_TOTAL_PATH_COMMANDS}"),
@@ -283,6 +324,7 @@ fn render_pdf_page_refs_with_limits_and_typography(
                     });
                 }
             }
+            idx += 1;
         }
     }
 
@@ -301,7 +343,7 @@ fn render_pdf_page_refs_with_limits_and_typography(
     let mut all_gs_stroke = BTreeSet::new();
     let mut image_registry = PdfImageRegistry::default();
 
-    for scene in pages {
+    for (scene, page_layers) in pages.iter().zip(resolved_layers_per_page.iter()) {
         validate_scene_bounds(scene)?;
         if let Some(trim) = options.trim_pt {
             let _ = rect_to_pdf_box(trim, scene.height_pt, "trim_pt")?;
@@ -317,6 +359,7 @@ fn render_pdf_page_refs_with_limits_and_typography(
         };
         let (raw_stream, used) = encode_page_stream(
             scene,
+            page_layers,
             options,
             &embedded_fonts,
             &mut doc_face_usage,

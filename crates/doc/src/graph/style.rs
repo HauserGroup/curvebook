@@ -1,9 +1,9 @@
 //! Selective style cloning (`graph.applyStyleFrom`) and graphical data object style helpers.
 
-use curvebook_palette::{MarkerShape, MarkerStyle, PaletteId, Rgba8};
+use curvebook_palette::{FillPattern, MarkerShape, MarkerStyle, PaletteId, Rgba8};
 
 use super::annotations::GraphAnnotation;
-use super::series::{ColorChannelMapping, GraphicalDataObject, MultivariatePlotMode, default_marker_shape, recolor_gdo};
+use super::series::{ColorChannelMapping, GraphicalDataObject, MultivariatePlotMode, SeriesSpec, default_marker_shape, recolor_gdo};
 use super::spec::GraphSpec;
 
 /// Selective style-copy group switches for [`GraphSpec::apply_style_from_selective`] (`F6.1`).
@@ -67,7 +67,8 @@ fn gdo_matches_palette_swatch(gdo: &GraphicalDataObject, swatch: Rgba8) -> bool 
         GraphicalDataObject::BarWithReplicates { fill_color, .. }
         | GraphicalDataObject::FloatingBar { fill_color, .. }
         | GraphicalDataObject::BoxAndWhisker { fill_color, .. }
-        | GraphicalDataObject::Violin { fill_color, .. } => rgb_eq(*fill_color, swatch),
+        | GraphicalDataObject::Violin { fill_color, .. }
+        | GraphicalDataObject::Raincloud { fill_color, .. } => rgb_eq(*fill_color, swatch),
         GraphicalDataObject::AlignedDotPlot { marker, .. } => rgb_eq(marker.fill_color, swatch) && rgb_eq(marker.stroke_color, swatch),
         GraphicalDataObject::BeforeAfterLines { marker, line_color, .. } => {
             rgb_eq(*line_color, swatch) && marker.as_ref().is_none_or(|m| rgb_eq(m.fill_color, swatch) && rgb_eq(m.stroke_color, swatch))
@@ -85,6 +86,7 @@ fn gdo_marker(gdo: &GraphicalDataObject) -> Option<&MarkerStyle> {
         | GraphicalDataObject::FloatingBar { .. }
         | GraphicalDataObject::BoxAndWhisker { .. }
         | GraphicalDataObject::Violin { .. }
+        | GraphicalDataObject::Raincloud { .. }
         | GraphicalDataObject::KaplanMeierStep { .. }
         | GraphicalDataObject::PartsOfWhole { .. } => None,
     }
@@ -123,13 +125,71 @@ impl GraphicalDataObject {
             | Self::FloatingBar { .. }
             | Self::BoxAndWhisker { .. }
             | Self::Violin { .. }
+            | Self::Raincloud { .. }
             | Self::KaplanMeierStep { .. }
             | Self::PartsOfWhole { .. } => {}
         }
     }
 }
 
+fn series_bound_palette_slot(series: &SeriesSpec, old_palette: PaletteId, idx: usize) -> Option<usize> {
+    match series.palette_slot {
+        Some(slot) => {
+            let matches_bound = gdo_matches_palette_swatch(&series.gdo, old_palette.color_at(slot))
+                || (slot != idx && gdo_matches_palette_swatch(&series.gdo, old_palette.color_at(idx)));
+            matches_bound.then_some(slot)
+        }
+        None => gdo_matches_palette_swatch(&series.gdo, old_palette.color_at(idx)).then_some(idx),
+    }
+}
+
+impl SeriesSpec {
+    /// Bind this series to semantic palette slot `slot` and recolour its GDO to `palette.color_at(slot)` (`F2.7`).
+    pub fn bind_palette_slot(&mut self, palette: PaletteId, slot: usize) {
+        self.palette_slot = Some(slot);
+        recolor_gdo(&mut self.gdo, palette.color_at(slot));
+    }
+
+    /// Apply an explicit custom colour to this series, detaching any semantic [`SeriesSpec::palette_slot`] binding.
+    pub fn set_custom_color(&mut self, color: Rgba8) {
+        self.palette_slot = None;
+        recolor_gdo(&mut self.gdo, color);
+    }
+}
+
 impl GraphSpec {
+    /// Switch this graph's categorical [`GraphSpec::palette`] and recolour all palette-bound series
+    /// according to their semantic [`SeriesSpec::palette_slot`] (or positional index for legacy
+    /// `v13` series without an explicit slot), leaving custom overrides untouched (`F2.7`).
+    pub fn set_palette(&mut self, palette: PaletteId) {
+        let old_palette = self.palette;
+        self.palette = palette;
+        self.recolor_palette_bound_series(old_palette);
+    }
+
+    /// Recolour palette-bound series and multivariate categorical encodings after `self.palette`
+    /// changed from `old_palette`.
+    pub fn recolor_palette_bound_series(&mut self, old_palette: PaletteId) {
+        for (idx, series) in self.series.iter_mut().enumerate() {
+            if let Some(slot) = series_bound_palette_slot(series, old_palette, idx) {
+                recolor_gdo(&mut series.gdo, self.palette.color_at(slot));
+            }
+        }
+        if let Some(mv) = &mut self.multivariate {
+            let old_primary = old_palette.color_at(0);
+            let new_primary = self.palette.color_at(0);
+            match &mut mv.color {
+                ColorChannelMapping::Constant(color) if rgb_eq(*color, old_primary) => *color = new_primary,
+                ColorChannelMapping::Categorical { palette, .. } => *palette = self.palette,
+                _ => {}
+            }
+            if let MultivariatePlotMode::CategoricalSummary { gdo, .. } = &mut mv.plot_mode
+                && gdo_matches_palette_swatch(gdo, old_primary)
+            {
+                recolor_gdo(gdo, new_primary);
+            }
+        }
+    }
     /// Copy all four visual styling groups from `donor` without mutating data bindings or
     /// target series-/element-level overrides (`graph.applyStyleFrom`; `F6.1`).
     pub fn apply_style_from(&mut self, donor: &Self) -> ApplyStyleOutcome {
@@ -225,8 +285,10 @@ impl GraphSpec {
         };
 
         for (idx, series) in self.series.iter_mut().enumerate() {
-            if groups.palette && gdo_matches_palette_swatch(&series.gdo, old_palette.color_at(idx)) {
-                let swatch = self.palette.color_at(idx);
+            if groups.palette
+                && let Some(slot) = series_bound_palette_slot(series, old_palette, idx)
+            {
+                let swatch = self.palette.color_at(slot);
                 recolor_gdo(&mut series.gdo, swatch);
             }
             if let Some(d_eb) = donor_eb
@@ -270,7 +332,10 @@ impl GraphSpec {
         let mut count = self.point_overrides.len();
 
         for (idx, series) in self.series.iter().enumerate() {
-            if !gdo_matches_palette_swatch(&series.gdo, old_palette.color_at(idx)) {
+            if series_bound_palette_slot(series, old_palette, idx).is_none() {
+                count = count.saturating_add(1);
+            }
+            if series.fill_pattern != FillPattern::Solid {
                 count = count.saturating_add(1);
             }
             if series.bar_width_override_pt.is_some() {

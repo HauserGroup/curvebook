@@ -3,7 +3,7 @@
 use curvebook_doc::{
     CategoricalTickSource, GraphSheet, GraphSpec, GraphicalDataObject, GroupedArrangement, ProjectDocument, TableArchetype, TickLabelFormat,
 };
-use curvebook_palette::{LineDashStyle, Rgba8};
+use curvebook_palette::{FillPattern, LineDashStyle, Rgba8};
 
 use super::shared::{
     PlotMarginConfig, SegmentedFrameSpec, draw_empty_open_frame, layout_and_render_segmented_chrome, resolve_fresh_data_sheet_or_upstream,
@@ -11,7 +11,7 @@ use super::shared::{
 };
 use crate::markers::MarkerSizingMode;
 use crate::scales::{LegendEntry, LegendPlacement, render_legend_with_placement};
-use crate::scene::{ChartError, ChartScene, ChartWarning, FillPaint, Path2D, RectPt, ScenePrimitive};
+use crate::scene::{ChartError, ChartScene, ChartWarning, RectPt};
 
 // ============================================================================
 // 2. Contingency Grouped & Stacked Bars (Counts & 100% Proportions)
@@ -21,6 +21,7 @@ struct ContingencyMatrix {
     category_labels: Vec<String>,
     series_labels: Vec<String>,
     series_colors: Vec<Rgba8>,
+    series_patterns: Vec<FillPattern>,
     /// `counts[cat_idx][series_idx]`
     counts: Vec<Vec<f64>>,
 }
@@ -138,12 +139,16 @@ pub(super) fn compile_contingency(
                 };
                 let rect = RectPt::new(center_x - bar_w * 0.5, y_top.min(y_bot), bar_w, (y_bot - y_top).abs().max(0.5));
                 let color = mat.series_colors.get(s_idx).copied().unwrap_or_else(|| graph.spec.palette.color_at(s_idx));
-                scene.primitives.push(ScenePrimitive::Path {
-                    path: Path2D::rect(rect),
-                    fill: Some(FillPaint::solid(color)),
-                    stroke: Some(bar_border),
-                    clip: Some(r),
-                });
+                let pattern = mat.series_patterns.get(s_idx).copied().unwrap_or(FillPattern::Solid);
+                crate::hatching::emit_patterned_rect(
+                    &mut scene.primitives,
+                    rect,
+                    color,
+                    pattern,
+                    Some(bar_border),
+                    Some(r),
+                    crate::hatching::HatchMetrics::PLOT,
+                );
                 acc = top_val;
             }
         } else if is_superimposed {
@@ -159,12 +164,16 @@ pub(super) fn compile_contingency(
                 };
                 let rect = RectPt::new(center_x - bar_w * 0.5, y_top.min(y_base_pt), bar_w, (y_base_pt - y_top).abs().max(0.5));
                 let color = mat.series_colors.get(s_idx).copied().unwrap_or_else(|| graph.spec.palette.color_at(s_idx));
-                scene.primitives.push(ScenePrimitive::Path {
-                    path: Path2D::rect(rect),
-                    fill: Some(FillPaint::solid(color)),
-                    stroke: Some(bar_border),
-                    clip: Some(r),
-                });
+                let pattern = mat.series_patterns.get(s_idx).copied().unwrap_or(FillPattern::Solid);
+                crate::hatching::emit_patterned_rect(
+                    &mut scene.primitives,
+                    rect,
+                    color,
+                    pattern,
+                    Some(bar_border),
+                    Some(r),
+                    crate::hatching::HatchMetrics::PLOT,
+                );
             }
         } else {
             let n_s = mat.series_labels.len().max(1);
@@ -176,12 +185,16 @@ pub(super) fn compile_contingency(
                 if let Some((_, y_top)) = y_axis.map_value(val) {
                     let rect = RectPt::new(x_left, y_top.min(y_base_pt), drawn_w, (y_base_pt - y_top).abs().max(0.5));
                     let color = mat.series_colors.get(s_idx).copied().unwrap_or_else(|| graph.spec.palette.color_at(s_idx));
-                    scene.primitives.push(ScenePrimitive::Path {
-                        path: Path2D::rect(rect),
-                        fill: Some(FillPaint::solid(color)),
-                        stroke: Some(bar_border),
-                        clip: Some(r),
-                    });
+                    let pattern = mat.series_patterns.get(s_idx).copied().unwrap_or(FillPattern::Solid);
+                    crate::hatching::emit_patterned_rect(
+                        &mut scene.primitives,
+                        rect,
+                        color,
+                        pattern,
+                        Some(bar_border),
+                        Some(r),
+                        crate::hatching::HatchMetrics::PLOT,
+                    );
                 }
             }
         }
@@ -190,8 +203,8 @@ pub(super) fn compile_contingency(
     let legend_entries: Vec<LegendEntry> = mat
         .series_labels
         .iter()
-        .zip(mat.series_colors.iter())
-        .map(|(lbl, &col)| LegendEntry::box_swatch(lbl.clone(), col, Some(Rgba8::BLACK)))
+        .zip(mat.series_colors.iter().zip(mat.series_patterns.iter()))
+        .map(|(lbl, (&col, &pat))| LegendEntry::patterned_box_swatch(lbl.clone(), col, Some(Rgba8::BLACK), pat))
         .collect();
     scene.with_group("legend", |scene| {
         let _ = render_legend_with_placement(
@@ -251,13 +264,14 @@ fn extract_contingency_matrix(graph: &GraphSheet, doc: &ProjectDocument, warning
                     .map(|r| cont.row_titles.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("Row {}", r + 1)))
                     .collect();
                 let series_colors = (0..nrows).map(|r| series_color_or_palette(graph, r)).collect();
+                let series_patterns = (0..nrows).map(|r| series_pattern_or_palette(graph, r, nrows)).collect();
                 let mut counts = vec![vec![0.0; nrows]; ncols];
                 for (c, col_counts) in counts.iter_mut().enumerate() {
                     for (r, slot) in col_counts.iter_mut().enumerate() {
                         *slot = cont.count_at(r, c).ok().flatten().unwrap_or(0) as f64;
                     }
                 }
-                Some(ContingencyMatrix { category_labels, series_labels, series_colors, counts })
+                Some(ContingencyMatrix { category_labels, series_labels, series_colors, series_patterns, counts })
             } else {
                 let category_labels: Vec<String> = (0..nrows)
                     .map(|r| cont.row_titles.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("Row {}", r + 1)))
@@ -274,13 +288,14 @@ fn extract_contingency_matrix(graph: &GraphSheet, doc: &ProjectDocument, warning
                     })
                     .collect();
                 let series_colors = (0..ncols).map(|c| series_color_or_palette(graph, c)).collect();
+                let series_patterns = (0..ncols).map(|c| series_pattern_or_palette(graph, c, ncols)).collect();
                 let mut counts = vec![vec![0.0; ncols]; nrows];
                 for (r, row_counts) in counts.iter_mut().enumerate() {
                     for (c, slot) in row_counts.iter_mut().enumerate() {
                         *slot = cont.count_at(r, c).ok().flatten().unwrap_or(0) as f64;
                     }
                 }
-                Some(ContingencyMatrix { category_labels, series_labels, series_colors, counts })
+                Some(ContingencyMatrix { category_labels, series_labels, series_colors, series_patterns, counts })
             }
         }
         TableArchetype::Column(col) => {
@@ -293,16 +308,29 @@ fn extract_contingency_matrix(graph: &GraphSheet, doc: &ProjectDocument, warning
                 (0..nrows).map(|r| col.row_titles.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("Row {}", r + 1))).collect();
             let series_labels = col.data_sets.iter().map(|d| d.title.clone()).collect();
             let series_colors = (0..ncols).map(|c| series_color_or_palette(graph, c)).collect();
+            let series_patterns = (0..ncols).map(|c| series_pattern_or_palette(graph, c, ncols)).collect();
             let mut counts = vec![vec![0.0; ncols]; nrows];
             for (r, row_counts) in counts.iter_mut().enumerate() {
                 for (cell_out, ds_col) in row_counts.iter_mut().zip(&col.data_sets) {
                     *cell_out = ds_col.cells.get(r).and_then(|s| s.first()).and_then(|cell| cell.active_number()).unwrap_or(0.0).max(0.0);
                 }
             }
-            Some(ContingencyMatrix { category_labels, series_labels, series_colors, counts })
+            Some(ContingencyMatrix { category_labels, series_labels, series_colors, series_patterns, counts })
         }
         _ => None,
     }
+}
+
+fn series_pattern_or_palette(graph: &GraphSheet, idx: usize, total: usize) -> FillPattern {
+    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let explicit = graph
+        .spec
+        .series
+        .iter()
+        .find(|s| s.data_set_index == idx)
+        .or_else(|| graph.spec.series.get(idx))
+        .map_or(FillPattern::Solid, |s| s.fill_pattern);
+    crate::hatching::resolve_fill_pattern(explicit, graph.spec.palette, idx, total, legacy_v1)
 }
 
 fn series_color_or_palette(graph: &GraphSheet, idx: usize) -> Rgba8 {

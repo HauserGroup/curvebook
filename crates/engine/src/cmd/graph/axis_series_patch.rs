@@ -5,7 +5,7 @@ use curvebook_doc::{
     LevelOrderSpec, LineConnectionKind, MultivariateGraphEncoding, MultivariatePlotMode, ReplicateLineMode, SeriesSpec, SizeChannelMapping,
     SurvivalDisplayMetric,
 };
-use curvebook_palette::{ColorRamp, ColormapId, LineDashStyle, MarkerStyle, PaletteId, Rgba8};
+use curvebook_palette::{ColorRamp, ColormapId, FillPattern, LineDashStyle, MarkerStyle, PaletteId, Rgba8};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -227,6 +227,10 @@ pub(super) struct SeriesPatch {
     ci_dashed: Option<bool>,
     #[serde(default, deserialize_with = "de_some")]
     alpha: Option<Value>,
+    #[serde(default, deserialize_with = "de_present_opt")]
+    palette_slot: Option<Option<usize>>,
+    #[serde(default, deserialize_with = "de_some")]
+    fill_pattern: Option<Value>,
 }
 
 pub(super) fn parse_series_patch(val: &Value, allow_slot_keys: bool) -> Result<SeriesPatch, EngineError> {
@@ -237,12 +241,14 @@ pub(super) fn parse_series_patch(val: &Value, allow_slot_keys: bool) -> Result<S
     Ok(patch)
 }
 
-pub(super) fn apply_single_series_patch(series: &mut SeriesSpec, val: &Value, allow_slot_keys: bool) -> Result<(), EngineError> {
+pub(super) fn apply_single_series_patch(series: &mut SeriesSpec, palette: PaletteId, val: &Value, allow_slot_keys: bool) -> Result<(), EngineError> {
     let patch = parse_series_patch(val, allow_slot_keys)?;
-    apply_parsed_series_patch(series, &patch)
+    apply_parsed_series_patch(series, palette, &patch)
 }
 
-pub(super) fn apply_parsed_series_patch(series: &mut SeriesSpec, patch: &SeriesPatch) -> Result<(), EngineError> {
+/// Apply a parsed series patch; `palette` is the owning graph's palette, used to recolour a series
+/// bound to a new `palette_slot` when the patch carries no explicit `color`.
+pub(super) fn apply_parsed_series_patch(series: &mut SeriesSpec, palette: PaletteId, patch: &SeriesPatch) -> Result<(), EngineError> {
     if let Some(ref src) = patch.source_sheet_id {
         series.source_sheet_id = parse_sheet_id(src)?;
     }
@@ -267,7 +273,17 @@ pub(super) fn apply_parsed_series_patch(series: &mut SeriesSpec, patch: &SeriesP
         })?;
     }
     if let Some(ref color_val) = patch.color {
-        recolor_gdo(&mut series.gdo, parse_rgba8(color_val)?);
+        series.set_custom_color(parse_rgba8(color_val)?);
+    }
+    if let Some(slot_opt) = patch.palette_slot {
+        match slot_opt {
+            // An explicit colour already painted the series; only record the semantic binding.
+            Some(slot) if patch.color.is_none() => series.bind_palette_slot(palette, slot),
+            _ => series.palette_slot = slot_opt,
+        }
+    }
+    if let Some(ref pat_val) = patch.fill_pattern {
+        series.fill_pattern = parse_serde_enum(pat_val, "`fill_pattern`")?;
     }
     if let Some(ref m_opt) = patch.marker {
         apply_marker_to_gdo(&mut series.gdo, m_opt.as_ref().unwrap_or(&Value::Null))?;
@@ -346,37 +362,6 @@ fn apply_extended_series_fields(series: &mut SeriesSpec, patch: &SeriesPatch) ->
         apply_alpha_to_gdo(&mut series.gdo, parse_alpha_byte(alpha_val)?);
     }
     Ok(())
-}
-
-fn recolor_gdo(gdo: &mut GraphicalDataObject, color: Rgba8) {
-    match gdo {
-        GraphicalDataObject::ScatterAndLine { marker, line, .. } => {
-            if let Some(m) = marker {
-                m.fill_color = color;
-                m.stroke_color = color;
-            }
-            if let Some(l) = line {
-                l.color = color;
-            }
-        }
-        GraphicalDataObject::BarWithReplicates { fill_color, .. }
-        | GraphicalDataObject::BoxAndWhisker { fill_color, .. }
-        | GraphicalDataObject::Violin { fill_color, .. }
-        | GraphicalDataObject::FloatingBar { fill_color, .. } => *fill_color = color,
-        GraphicalDataObject::AlignedDotPlot { marker, .. } => {
-            marker.fill_color = color;
-            marker.stroke_color = color;
-        }
-        GraphicalDataObject::BeforeAfterLines { marker, line_color, .. } => {
-            *line_color = color;
-            if let Some(m) = marker {
-                m.fill_color = color;
-                m.stroke_color = color;
-            }
-        }
-        GraphicalDataObject::KaplanMeierStep { line_color, .. } => *line_color = color,
-        GraphicalDataObject::PartsOfWhole { .. } => {}
-    }
 }
 
 fn apply_marker_to_gdo(gdo: &mut GraphicalDataObject, val: &Value) -> Result<(), EngineError> {
@@ -581,6 +566,8 @@ pub(crate) fn default_series_like(spec: &GraphSpec, data_set_index: usize) -> Se
         bar_width_override_pt: None,
         show_raw_data: true,
         direct_label_offset_pt: None,
+        palette_slot: Some(data_set_index),
+        fill_pattern: FillPattern::Solid,
     }
 }
 
@@ -692,22 +679,14 @@ fn parse_color_channel(val: &Value) -> Result<ColorChannelMapping, EngineError> 
     }
     if let Some(col) = val.as_u64() {
         let column = usize::try_from(col).map_err(|_| EngineError::with_code(ErrorCode::BadInput, "`multivariate.color` column out of range"))?;
-        return Ok(ColorChannelMapping::Continuous {
-            column,
-            ramp: ColorRamp::Named { id: ColormapId::Viridis, reversed: false },
-            domain_clamp: None,
-        });
+        return Ok(ColorChannelMapping::continuous(column, ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, None));
     }
     if val.as_object().is_some_and(|o| o.contains_key("column") || o.contains_key("categorical")) {
         let short: ColorChannelShorthand = deserialize_patch(val, "`multivariate.color`")?;
         if short.categorical {
             return Ok(ColorChannelMapping::Categorical { column: short.column, palette: PaletteId::OkabeIto, level_order_override: None });
         }
-        return Ok(ColorChannelMapping::Continuous {
-            column: short.column,
-            ramp: ColorRamp::Named { id: ColormapId::Viridis, reversed: false },
-            domain_clamp: None,
-        });
+        return Ok(ColorChannelMapping::continuous(short.column, ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, None));
     }
     Ok(ColorChannelMapping::Constant(parse_rgba8(val)?))
 }

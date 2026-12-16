@@ -64,14 +64,14 @@ pub fn format_axis_tick(value: f64, scale: AxisScale, policy: &LocaleNumberPolic
     let clean = if value == 0.0 { 0.0 } else { value };
     let abs = clean.abs();
     let style = match scale {
-        AxisScale::Log10 => {
+        AxisScale::Log10 | AxisScale::Symlog10 { .. } => {
             if abs > 0.0 && !(1e-3..1e5).contains(&abs) {
                 AxisTickFormat::PowerOfTenSuperscript
             } else {
                 AxisTickFormat::Decimal
             }
         }
-        AxisScale::Log2 | AxisScale::Ln => {
+        AxisScale::Log2 | AxisScale::Ln | AxisScale::Asinh { .. } => {
             if abs > 0.0 && !(1e-3..1e5).contains(&abs) {
                 AxisTickFormat::ScientificE
             } else {
@@ -197,7 +197,7 @@ fn choose_series_style(values: &[f64], scale: AxisScale) -> AxisTickFormat {
         }
         let abs = v.abs();
         let outside = match scale {
-            AxisScale::Log10 | AxisScale::Log2 | AxisScale::Ln => !(1e-3..1e5).contains(&abs),
+            AxisScale::Log10 | AxisScale::Log2 | AxisScale::Ln | AxisScale::Symlog10 { .. } | AxisScale::Asinh { .. } => !(1e-3..1e5).contains(&abs),
             AxisScale::Linear | AxisScale::Logit(_) | AxisScale::Probit | AxisScale::Reciprocal => !(1e-4..1e6).contains(&abs),
         };
         if outside {
@@ -206,7 +206,11 @@ fn choose_series_style(values: &[f64], scale: AxisScale) -> AxisTickFormat {
         }
     }
     if has_out_of_band {
-        if scale == AxisScale::Log10 { AxisTickFormat::PowerOfTenSuperscript } else { AxisTickFormat::ScientificE }
+        if matches!(scale, AxisScale::Log10 | AxisScale::Symlog10 { .. }) {
+            AxisTickFormat::PowerOfTenSuperscript
+        } else {
+            AxisTickFormat::ScientificE
+        }
     } else {
         AxisTickFormat::Decimal
     }
@@ -224,7 +228,18 @@ pub fn shared_tick_decimals(values: &[f64], scale: AxisScale, step: Option<f64>)
         return None;
     }
     let has_explicit_step = step.is_some_and(|s| s.is_finite() && s > 0.0);
-    if !has_explicit_step && matches!(scale, AxisScale::Log10 | AxisScale::Log2 | AxisScale::Ln | AxisScale::Logit(_) | AxisScale::Probit) {
+    if !has_explicit_step
+        && matches!(
+            scale,
+            AxisScale::Log10
+                | AxisScale::Log2
+                | AxisScale::Ln
+                | AxisScale::Logit(_)
+                | AxisScale::Probit
+                | AxisScale::Symlog10 { .. }
+                | AxisScale::Asinh { .. }
+        )
+    {
         return None;
     }
 

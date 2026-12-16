@@ -461,6 +461,8 @@ pub(crate) fn exec_graph_set_spec(ctx: &mut Ctx<'_>, params: GraphSetSpecParams)
             }
         } else if new_spec.series != current_spec.series {
             reconcile_point_overrides_on_series_change(doc, &current_spec.series, &mut new_spec);
+        } else if patch.get("palette").is_some() && patch.get("series").is_none() && new_spec.palette != current_spec.palette {
+            new_spec.recolor_palette_bound_series(current_spec.palette);
         }
         *current_spec = new_spec;
         Ok((current_spec.kind, current_spec.series.len()))
@@ -688,8 +690,9 @@ pub(crate) fn exec_graph_set_series(ctx: &mut Ctx<'_>, params: GraphSetSeriesPar
             if spec.series.is_empty() {
                 return Err(EngineError::with_code(ErrorCode::Conflict, format!("graph `{id}` has no series configured")));
             }
+            let palette = spec.palette;
             for s in &mut spec.series {
-                apply_parsed_series_patch(s, &parsed_patch)?;
+                apply_parsed_series_patch(s, palette, &parsed_patch)?;
             }
         } else {
             let has_patch = !params.patch_fields.is_empty();
@@ -697,8 +700,9 @@ pub(crate) fn exec_graph_set_series(ctx: &mut Ctx<'_>, params: GraphSetSeriesPar
             let parsed_patch = parse_series_patch(&patch_val, false)?;
             if params.series_index.is_some() || params.data_set_index.is_some() || has_patch {
                 let target_idx = resolve_series_target_index(spec, params.series_index, params.data_set_index, None)?;
+                let palette = spec.palette;
                 if let Some(s) = spec.series.get_mut(target_idx) {
-                    apply_parsed_series_patch(s, &parsed_patch)?;
+                    apply_parsed_series_patch(s, palette, &parsed_patch)?;
                 }
             }
         }
@@ -839,7 +843,7 @@ fn apply_series_array_update(spec: &mut GraphSpec, series_list: &[Value], replac
             }
             let src_idx = parse_item_usize_index(item, "series_index", pos)?.unwrap_or(pos);
             let mut base = spec.series.get(src_idx).cloned().unwrap_or_else(|| default_series_like(spec, src_idx));
-            apply_single_series_patch(&mut base, item, true)?;
+            apply_single_series_patch(&mut base, spec.palette, item, true)?;
             updated_vec.push(base);
         }
         spec.series = updated_vec;
@@ -869,9 +873,10 @@ fn apply_series_array_update(spec: &mut GraphSpec, series_list: &[Value], replac
         targets.push((target_idx, item));
     }
 
+    let palette = spec.palette;
     for (target_idx, item) in targets {
         if let Some(slot) = spec.series.get_mut(target_idx) {
-            apply_single_series_patch(slot, item, true)?;
+            apply_single_series_patch(slot, palette, item, true)?;
         }
     }
     Ok(())

@@ -63,6 +63,7 @@ pub mod ids;
 pub mod image;
 pub mod info;
 pub mod layout;
+pub(crate) mod layout_grid;
 pub mod links;
 pub mod param_spellings;
 pub mod plate;
@@ -129,14 +130,14 @@ pub use figure_style::{
     UNIFIED_V1_DEFAULTS, figure_style_defaults,
 };
 pub use graph::{
-    AdditionalTick, AnnotationShapeKind, ApplyStyleOutcome, AreaFillSpec, AxisScale, AxisSegment, AxisSpec, AxisThreshold, BracketLabelMode,
-    BracketStyle, BreakOrnament, CartesianOrientation, CategoricalTickSource, CldOrdering, ColorChannelMapping, CompactLetterDisplaySpec,
-    ConnectingLineStyle, DiagnosticPlotKind, EmbeddedTableStyle, EquationDisplayMode, ErrorBarDirection, ErrorBarMetric, ErrorBarSpec,
-    EstimationComparisonMode, EstimationEffectSize, EstimationPlotSpec, FramePreset, GraphAnnotation, GraphAxisScale, GraphKind, GraphSheet,
-    GraphSpec, GraphicalDataObject, GroupedArrangement, HeatmapColumnLabelAngle, HeatmapColumnLabelMode, HeatmapLabelSpec, HeatmapRowLabelMode,
-    HistogramBinAlignment, HistogramDisplayStyle, HistogramMultiSeriesMode, HistogramSpec, LegendMode, LegendSpec, LineConnectionKind, LogitDomain,
-    MAX_VOLCANO_AUTO_LABELS, MAX_VOLCANO_PINNED_LABEL_BYTES, MAX_VOLCANO_PINNED_LABELS, MultivariateGraphEncoding, MultivariatePlotMode,
-    PairwiseBracketSpec, PairwiseDisplayMode, PartsOfWholeLayout, PointStyleOverride, RegressionOverlaySpec, ReplicateLineMode,
+    AdditionalTick, AnnotationShapeKind, ApplyStyleOutcome, AreaFillSpec, AspectMode, AxisScale, AxisSegment, AxisSpec, AxisThreshold,
+    BracketLabelMode, BracketStyle, BreakOrnament, CartesianOrientation, CategoricalTickSource, CldOrdering, ColorChannelMapping, ColorScale,
+    CompactLetterDisplaySpec, ConnectingLineStyle, DiagnosticPlotKind, EmbeddedTableStyle, EquationDisplayMode, ErrorBarDirection, ErrorBarMetric,
+    ErrorBarSpec, EstimationComparisonMode, EstimationEffectSize, EstimationPlotSpec, FillPattern, FramePreset, GraphAnnotation, GraphAxisScale,
+    GraphKind, GraphSheet, GraphSpec, GraphicalDataObject, GroupedArrangement, HeatmapColumnLabelAngle, HeatmapColumnLabelMode, HeatmapLabelSpec,
+    HeatmapRowLabelMode, HistogramBinAlignment, HistogramDisplayStyle, HistogramMultiSeriesMode, HistogramSpec, LegendMode, LegendSpec,
+    LineConnectionKind, LogitDomain, MAX_VOLCANO_AUTO_LABELS, MAX_VOLCANO_PINNED_LABEL_BYTES, MAX_VOLCANO_PINNED_LABELS, MultivariateGraphEncoding,
+    MultivariatePlotMode, PairwiseBracketSpec, PairwiseDisplayMode, PartsOfWholeLayout, PointStyleOverride, RegressionOverlaySpec, ReplicateLineMode,
     ReplicateOverlayStyle, SeriesOffsetSpec, SeriesSpec, SizeChannelMapping, StyleCopyGroups, SummaryMeasure, SurvivalDisplayMetric, TickDirection,
     TickLabelFormat, VolcanoLabelMode, VolcanoLabelRank, VolcanoNsRenderMode, VolcanoSpec, WhiskerMethod, default_marker_shape,
 };
@@ -151,8 +152,8 @@ pub use image::{
 };
 pub use info::{ConstantValue, InfoConstant, InfoSheet, STANDARD_INFO_KEYS};
 pub use layout::{
-    CanvasResizeMode, FigureCanvasPreset, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, MAX_LAYOUT_ITEMS, PageOrientation,
-    PanelBadgeStyle, PhysicalUnit,
+    CanvasResizeMode, FigureCanvasPreset, GridPanelPlacement, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, MAX_LAYOUT_ITEMS,
+    PageOrientation, PanelBadgeStyle, PhysicalUnit, ProtrusionGridSpec, Protrusions, SharedLegendPosition, SharedLegendSpec,
 };
 pub use links::{
     CellExclusionNote, CloneDataSheetOptions, ColumnEqualsFilter, DataSheet, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec,

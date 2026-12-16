@@ -10,7 +10,7 @@ use curvebook_stats::multivariate::correlation_matrix;
 
 use super::heatmap_grid::{
     HeatmapCellTextStyle, HeatmapColorbarSpec, HeatmapGridSpec, cap_matrix_dimensions, draw_heatmap_border_and_colorbar,
-    draw_heatmap_tiles_and_labels, measure_heatmap_labels, resolve_heatmap_ramp,
+    draw_heatmap_tiles_and_labels, measure_heatmap_labels, resolve_heatmap_color_spec,
 };
 use super::scatter_common::emit_empty_diagnostic;
 use super::{find_matching_result_where_checked, has_blocked_matching_result, resolve_source_data_sheet_checked};
@@ -125,8 +125,12 @@ pub(in crate::multivariate_layout) fn compile_parameter_correlation_heatmap(
         return emit_empty_diagnostic(scene, "empty_correlation_heatmap", "no finite numeric entries available for correlation heatmap");
     }
 
-    let (ramp, dom_lo, dom_hi) =
-        resolve_heatmap_ramp(graph, (-1.0, 1.0), || (ColorRamp::Named { id: ColormapId::DivergingBlueRed, reversed: false }, -1.0, 1.0));
+    let color_spec = resolve_heatmap_color_spec(
+        graph,
+        |_| (-1.0, 1.0),
+        || (ColorRamp::Named { id: ColormapId::DivergingBlueRed, reversed: false }, -1.0, 1.0),
+        &mut scene.warnings,
+    );
 
     let lbl_spec = graph.spec.heatmap_labels;
     let label_metrics = measure_heatmap_labels(
@@ -170,9 +174,7 @@ pub(in crate::multivariate_layout) fn compile_parameter_correlation_heatmap(
             resolved_col_labels: &label_metrics.resolved_col_labels,
             row_order: &row_order,
             col_order: &col_order,
-            ramp: &ramp,
-            dom_lo,
-            dom_hi,
+            color: &color_spec,
             lbl_spec,
             max_gap_frac: 0.35,
             cell_border_alpha: 180,
@@ -190,7 +192,7 @@ pub(in crate::multivariate_layout) fn compile_parameter_correlation_heatmap(
     draw_heatmap_border_and_colorbar(
         scene,
         grid,
-        &HeatmapColorbarSpec { ramp: &ramp, dom_lo, dom_hi, title: "r", y_inset_pt: 8.0, height_inset_pt: 12.0 },
+        &HeatmapColorbarSpec { color: &color_spec, title: "r", y_inset_pt: 8.0, height_inset_pt: 12.0 },
         &style,
     );
     Ok(())

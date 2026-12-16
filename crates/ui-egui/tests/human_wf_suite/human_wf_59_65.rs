@@ -1606,15 +1606,7 @@ fn r29_13_human_graph_type_and_palette_galleries() -> TestRes {
                 json!({ "sheet_id": "ref-g-r29-13", "option_id": "col.box_whisker", "kind": "column", "reset_series_style": true }),
             )
             .map_err(|e| e.to_string())?;
-            let after_kind = sess.document().graph_sheet(&SheetId::new("ref-g-r29-13")).ok_or("missing ref graph")?;
-            let mut next_series = after_kind.spec.series.clone();
-            for (i, s) in next_series.iter_mut().enumerate() {
-                let c = PaletteId::PaulTolBright.color_at(i);
-                if let GraphicalDataObject::BoxAndWhisker { fill_color, .. } = &mut s.gdo {
-                    *fill_color = c.with_alpha(180);
-                }
-            }
-            sess.execute("graph.setSpec", json!({ "sheet_id": "ref-g-r29-13", "spec": { "palette": "PaulTolBright", "series": next_series } }))
+            sess.execute("graph.setSpec", json!({ "sheet_id": "ref-g-r29-13", "spec": { "palette": "PaulTolBright" } }))
                 .map(|_| ())
                 .map_err(|e| e.to_string())
         })

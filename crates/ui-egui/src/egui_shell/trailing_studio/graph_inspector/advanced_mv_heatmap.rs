@@ -74,11 +74,14 @@ fn build_heatmap_encoding(gs: &GraphSheet, ramp: ColorRamp, clamp: Option<(f64, 
         show_convex_hulls: false,
         show_confidence_ellipses: false,
     });
-    let col = match enc.color {
-        ColorChannelMapping::Continuous { column, .. } | ColorChannelMapping::Categorical { column, .. } => column,
-        ColorChannelMapping::Constant(_) => enc.y_column,
+    let (col, scale, color_bins, lowclip, highclip, nan_color) = match enc.color {
+        ColorChannelMapping::Continuous { column, scale, color_bins, lowclip, highclip, nan_color, .. } => {
+            (column, scale, color_bins, lowclip, highclip, nan_color)
+        }
+        ColorChannelMapping::Categorical { column, .. } => (column, Default::default(), None, None, None, None),
+        ColorChannelMapping::Constant(_) => (enc.y_column, Default::default(), None, None, None, None),
     };
-    enc.color = ColorChannelMapping::Continuous { column: col, ramp, domain_clamp: clamp };
+    enc.color = ColorChannelMapping::Continuous { column: col, ramp, domain_clamp: clamp, scale, color_bins, lowclip, highclip, nan_color };
     enc
 }
 
@@ -266,6 +269,11 @@ pub(super) fn render_heatmap_advanced(
                 Ok(())
             },
         );
+    }
+
+    let mut hm_enc = build_heatmap_encoding(gs, cur_ramp.clone(), cur_clamp);
+    if super::colormap_controls::render_continuous_colormap_controls(ui, gs, &mut hm_enc, state, ctx_in, meta) {
+        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "multivariate": hm_enc }));
     }
 
     // Heatmap Labels & Borders
@@ -797,13 +805,13 @@ pub(super) fn render_mv_advanced(
         |min_s, max_s, commit| {
             let pair_opt = parse_studio_range_pair(min_s, max_s, "Clamp", &app.locale_preset)?;
             if commit
-                && let ColorChannelMapping::Continuous { column, ramp, domain_clamp } = &enc.color
+                && let ColorChannelMapping::Continuous { domain_clamp, .. } = &mut enc.color
                 && *domain_clamp != pair_opt
             {
                 if pair_opt.is_some() {
                     set_oor_clamp = true;
                 }
-                enc.color = ColorChannelMapping::Continuous { column: *column, ramp: ramp.clone(), domain_clamp: pair_opt };
+                *domain_clamp = pair_opt;
                 enc_changed = true;
             }
             Ok(())
@@ -839,10 +847,10 @@ pub(super) fn render_mv_advanced(
                 &state.graph_inspector.mv_clamp_max_draft,
                 "Clamp",
                 &app.locale_preset,
-            ) && let ColorChannelMapping::Continuous { column, ramp, domain_clamp } = &enc.color
+            ) && let ColorChannelMapping::Continuous { domain_clamp, .. } = &mut enc.color
                 && *domain_clamp != pair_opt
             {
-                enc.color = ColorChannelMapping::Continuous { column: *column, ramp: ramp.clone(), domain_clamp: pair_opt };
+                *domain_clamp = pair_opt;
                 enc_changed = true;
             }
         }
@@ -866,12 +874,18 @@ pub(super) fn render_mv_advanced(
             state.graph_inspector.mv_clamp_error = None;
             state.graph_inspector.mv_clamp_min_draft.clear();
             state.graph_inspector.mv_clamp_max_draft.clear();
-            if let ColorChannelMapping::Continuous { column, ramp, domain_clamp: Some(_) } = &enc.color {
-                enc.color = ColorChannelMapping::Continuous { column: *column, ramp: ramp.clone(), domain_clamp: None };
+            if let ColorChannelMapping::Continuous { domain_clamp, .. } = &mut enc.color
+                && domain_clamp.is_some()
+            {
+                *domain_clamp = None;
                 enc_changed = true;
             }
         }
     });
+
+    if is_cont_now && super::colormap_controls::render_continuous_colormap_controls(ui, gs, &mut enc, state, ctx_in, meta) {
+        enc_changed = true;
+    }
 
     if enc_changed {
         intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "multivariate": enc }));
@@ -931,11 +945,12 @@ fn render_mv_color_channel_controls(
                 palette: gs.spec.palette,
                 level_order_override: None,
             }),
-            _ => state.graph_inspector.saved_mv_color_continuous.get(&gs.id).cloned().unwrap_or_else(|| ColorChannelMapping::Continuous {
-                column: enc.y_column,
-                ramp: ColorRamp::default(),
-                domain_clamp: None,
-            }),
+            _ => state
+                .graph_inspector
+                .saved_mv_color_continuous
+                .get(&gs.id)
+                .cloned()
+                .unwrap_or_else(|| ColorChannelMapping::continuous(enc.y_column, ColorRamp::default(), None)),
         };
         state.graph_inspector.mv_clamp_error = None;
         enc_changed = true;
@@ -1223,7 +1238,7 @@ mod tests {
             plot_mode: MultivariatePlotMode::BubbleScatter,
             x_column: 0,
             y_column: 0,
-            color: ColorChannelMapping::Continuous { column: 0, ramp: custom_ramp.clone(), domain_clamp: Some((-6.0, 6.0)) },
+            color: ColorChannelMapping::continuous(0, custom_ramp.clone(), Some((-6.0, 6.0))),
             size: SizeChannelMapping::Constant { radius_pt: 5.0 },
             label_column: None,
             x_level_order_override: None,
@@ -1237,18 +1252,15 @@ mod tests {
 
         // Clearing bounds (Auto Bounds) must preserve the custom palette.
         let cleared = build_heatmap_encoding(&gs, cur_ramp.clone(), None);
-        assert_eq!(cleared.color, ColorChannelMapping::Continuous { column: 0, ramp: custom_ramp.clone(), domain_clamp: None });
+        assert_eq!(cleared.color, ColorChannelMapping::continuous(0, custom_ramp.clone(), None));
 
         // Updating bounds must also preserve the custom palette.
         let updated = build_heatmap_encoding(&gs, cur_ramp.clone(), Some((-2.0, 4.0)));
-        assert_eq!(updated.color, ColorChannelMapping::Continuous { column: 0, ramp: custom_ramp.clone(), domain_clamp: Some((-2.0, 4.0)) });
+        assert_eq!(updated.color, ColorChannelMapping::continuous(0, custom_ramp.clone(), Some((-2.0, 4.0))));
 
         // Explicit palette switch replaces the ramp with the selected named preset.
         let named = build_heatmap_encoding(&gs, ColorRamp::Named { id: ColormapId::Plasma, reversed: false }, None);
-        assert_eq!(
-            named.color,
-            ColorChannelMapping::Continuous { column: 0, ramp: ColorRamp::Named { id: ColormapId::Plasma, reversed: false }, domain_clamp: None }
-        );
+        assert_eq!(named.color, ColorChannelMapping::continuous(0, ColorRamp::Named { id: ColormapId::Plasma, reversed: false }, None));
 
         // Reversing a custom ramp reverses its stops without replacing it with Viridis.
         let rev = reverse_color_ramp(&custom_ramp);

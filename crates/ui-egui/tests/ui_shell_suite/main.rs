@@ -31,6 +31,7 @@ mod i18n_hidpi_a11y;
 mod i18n_theme;
 mod inspector_alignment;
 mod interaction_hidpi_qol;
+mod makie_inspector_wiring;
 mod manual_menu_paths;
 mod menu_label_hygiene;
 mod modal_hover_help;

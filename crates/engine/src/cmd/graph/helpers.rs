@@ -434,7 +434,10 @@ fn resize_gdo(gdo: &mut GraphicalDataObject, mode: CanvasResizeMode, scale_1d: f
         GraphicalDataObject::KaplanMeierStep { stroke_width_pt, .. } => {
             scale_stroke_or_clamp(stroke_width_pt, mode, scale_1d, "km.stroke_width_pt")?;
         }
-        GraphicalDataObject::BoxAndWhisker { .. } | GraphicalDataObject::Violin { .. } | GraphicalDataObject::PartsOfWhole { .. } => {}
+        GraphicalDataObject::BoxAndWhisker { .. }
+        | GraphicalDataObject::Violin { .. }
+        | GraphicalDataObject::Raincloud { .. }
+        | GraphicalDataObject::PartsOfWhole { .. } => {}
     }
     Ok(())
 }

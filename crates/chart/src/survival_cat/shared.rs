@@ -108,12 +108,18 @@ pub(crate) fn layout_and_render_segmented_chrome(
     let style = crate::resolve_figure_style(doc, &graph.spec);
     let y_preview_axis =
         SegmentedAxis::build_exact(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, scene.height_pt - 40.0, 20.0, frame.y_bounds);
+    let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let y_preview_ticks: Vec<(f64, String)> = if frame.margins.suppress_y_axis_labels {
         Vec::new()
     } else if let Some(cy) = frame.cat_y {
         cy.to_vec()
     } else {
-        y_preview_axis.preview_tick_labels(&policy, typography).into_iter().enumerate().map(|(idx, lbl)| (idx as f64, lbl)).collect()
+        y_preview_axis
+            .preview_tick_labels_with_multiplier(&policy, !legacy_v1, typography)
+            .into_iter()
+            .enumerate()
+            .map(|(idx, lbl)| (idx as f64, lbl))
+            .collect()
     };
 
     let mut margins = frame.margins;
@@ -129,10 +135,11 @@ pub(crate) fn layout_and_render_segmented_chrome(
             margins.min_right_pt = margins.min_right_pt.max(cat_margins.extra_right_pt + 2.0);
         }
         margins.x_ticks_measured = true;
-    } else if graph.spec.x_axis.show_tick_labels {
-        let x_preview_axis =
-            SegmentedAxis::build_exact(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, 0.0, est_plot_w, frame.x_bounds);
-        let x_labels = x_preview_axis.preview_tick_labels(&policy, typography);
+    }
+    let x_preview_for_ticks = (frame.cat_x.is_none() && graph.spec.x_axis.show_tick_labels)
+        .then(|| SegmentedAxis::build_exact(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, 0.0, est_plot_w, frame.x_bounds));
+    if let Some(x_preview_axis) = &x_preview_for_ticks {
+        let x_labels = x_preview_axis.preview_tick_labels_with_multiplier(&policy, !legacy_v1, typography);
         if !x_labels.is_empty() {
             let n = x_labels.len();
             let mapped: Vec<(f64, &str)> = x_labels
@@ -156,6 +163,14 @@ pub(crate) fn layout_and_render_segmented_chrome(
         }
     }
     let _ = update_plot_rect_for_labels(scene, &graph.spec, &y_preview_ticks, margins, typography);
+
+    let x_span_axis = x_preview_for_ticks.unwrap_or_else(|| {
+        SegmentedAxis::build_exact(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, 0.0, est_plot_w, frame.x_bounds)
+    });
+    let x_span = crate::cartesian::axis_aspect_span(&x_span_axis);
+    let y_span = crate::cartesian::axis_aspect_span(&y_preview_axis);
+    let eff_aspect = crate::cartesian::effective_aspect_mode(&graph.spec, style.profile, x_span, y_span);
+    scene.plot_rect_pt = crate::cartesian::apply_aspect_mode_to_plot_rect(scene.plot_rect_pt, eff_aspect, x_span, y_span);
 
     let r = scene.plot_rect_pt;
     let x_axis = SegmentedAxis::build_exact(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, r.x, r.right(), frame.x_bounds);

@@ -3,6 +3,7 @@
 
 mod advanced_mv_heatmap;
 mod axes_tab;
+mod colormap_controls;
 mod data_tab;
 mod legends_annotations_canvas;
 
@@ -36,6 +37,7 @@ pub enum GraphInspectorPopup {
     CategoricalTickSource,
     TickFormat,
     HeatmapColormap,
+    ColormapBins,
     LegendPosition,
     EstimationEffectSize,
     EstimationComparisonMode,
@@ -103,6 +105,9 @@ pub struct GraphInspectorEguiState {
     pub axis_stroke_spinner: ScrubUnitFieldState,
     pub axis_tick_font_spinner: ScrubUnitFieldState,
     pub axis_title_font_spinner: ScrubUnitFieldState,
+    pub axis_symlog_linthresh_spinner: ScrubUnitFieldState,
+    pub axis_asinh_scale_spinner: ScrubUnitFieldState,
+    pub colormap_linthresh_spinner: ScrubUnitFieldState,
 
     // Categorical axis guard confirmation state
     pub guard_pending_axis: Option<u8>,
@@ -194,6 +199,9 @@ impl Default for GraphInspectorEguiState {
             axis_stroke_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
             axis_tick_font_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
             axis_title_font_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
+            axis_symlog_linthresh_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
+            axis_asinh_scale_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
+            colormap_linthresh_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
             guard_pending_axis: None,
             guard_pending_scale: None,
             guard_pending_tick_format: None,
@@ -301,43 +309,11 @@ pub(crate) fn series_primary_color(series: &SeriesSpec) -> Rgba8 {
         GraphicalDataObject::BarWithReplicates { fill_color, .. }
         | GraphicalDataObject::BoxAndWhisker { fill_color, .. }
         | GraphicalDataObject::Violin { fill_color, .. }
+        | GraphicalDataObject::Raincloud { fill_color, .. }
         | GraphicalDataObject::FloatingBar { fill_color, .. } => *fill_color,
         GraphicalDataObject::AlignedDotPlot { marker, .. } => marker.fill_color,
         GraphicalDataObject::BeforeAfterLines { line_color, .. } | GraphicalDataObject::KaplanMeierStep { line_color, .. } => *line_color,
         GraphicalDataObject::PartsOfWhole { .. } => Rgba8::BLACK,
-    }
-}
-
-pub(super) fn set_series_primary_color(series: &mut SeriesSpec, color: Rgba8) {
-    match &mut series.gdo {
-        GraphicalDataObject::ScatterAndLine { marker, line, .. } => {
-            if let Some(m) = marker {
-                m.fill_color = color;
-                m.stroke_color = color;
-            }
-            if let Some(l) = line {
-                l.color = color;
-            }
-        }
-        GraphicalDataObject::BarWithReplicates { fill_color, .. } | GraphicalDataObject::FloatingBar { fill_color, .. } => {
-            *fill_color = color.with_alpha(200);
-        }
-        GraphicalDataObject::BoxAndWhisker { fill_color, .. } | GraphicalDataObject::Violin { fill_color, .. } => {
-            *fill_color = color.with_alpha(180);
-        }
-        GraphicalDataObject::AlignedDotPlot { marker, .. } => {
-            marker.fill_color = color;
-            marker.stroke_color = color;
-        }
-        GraphicalDataObject::BeforeAfterLines { marker, line_color, .. } => {
-            *line_color = color;
-            if let Some(m) = marker {
-                m.fill_color = color;
-                m.stroke_color = color;
-            }
-        }
-        GraphicalDataObject::KaplanMeierStep { line_color, .. } => *line_color = color,
-        GraphicalDataObject::PartsOfWhole { .. } => {}
     }
 }
 

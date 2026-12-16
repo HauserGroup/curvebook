@@ -869,6 +869,13 @@
         "primary_source_sheet_id": {
           "$ref": "#/$defs/SheetId"
         },
+        "rasterize_dense_scatter_threshold": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "title": {
           "description": "Title text capped at 4,096 UTF-8 bytes by runtime validate_title (JSON Schema maxLength bounds code points; multi-byte characters also count toward the 4,096 UTF-8 byte ceiling).",
           "maxLength": 4096,
@@ -1171,6 +1178,98 @@
           ],
           "type": "string"
         },
+        "protrusion_grid": {
+          "additionalProperties": false,
+          "properties": {
+            "col_gap_pt": {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            "default_tell_height": {
+              "type": "boolean"
+            },
+            "default_tell_width": {
+              "type": "boolean"
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "page_margins_pt": {
+              "additionalProperties": false,
+              "properties": {
+                "bottom": {
+                  "minimum": 0.0,
+                  "type": "number"
+                },
+                "left": {
+                  "minimum": 0.0,
+                  "type": "number"
+                },
+                "right": {
+                  "minimum": 0.0,
+                  "type": "number"
+                },
+                "top": {
+                  "minimum": 0.0,
+                  "type": "number"
+                }
+              },
+              "type": "object"
+            },
+            "placements": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "col": {
+                    "maximum": 64,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "col_span": {
+                    "maximum": 64,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "item_id": {
+                    "description": "Title text capped at 4,096 UTF-8 bytes by runtime validate_title (JSON Schema maxLength bounds code points; multi-byte characters also count toward the 4,096 UTF-8 byte ceiling).",
+                    "maxLength": 4096,
+                    "type": "string"
+                  },
+                  "row": {
+                    "maximum": 64,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "row_span": {
+                    "maximum": 64,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "tell_height": {
+                    "type": "boolean"
+                  },
+                  "tell_width": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "item_id"
+                ],
+                "type": "object"
+              },
+              "maxItems": 64,
+              "type": "array"
+            },
+            "row_gap_pt": {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            "tight_fit": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
         "row_labels": {
           "items": {
             "description": "Title text capped at 4,096 UTF-8 bytes by runtime validate_title (JSON Schema maxLength bounds code points; multi-byte characters also count toward the 4,096 UTF-8 byte ceiling).",
@@ -1182,6 +1281,64 @@
         },
         "share_linked_grid_labels": {
           "type": "boolean"
+        },
+        "shared_legend": {
+          "additionalProperties": false,
+          "properties": {
+            "bordered": {
+              "type": "boolean"
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "explicit_position_pt": {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "max_cols": {
+              "maximum": 255,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "merge": {
+              "type": "boolean"
+            },
+            "position": {
+              "enum": [
+                "Right",
+                "Bottom",
+                "Top",
+                "Left",
+                "Explicit"
+              ],
+              "type": "string"
+            },
+            "tell_size": {
+              "type": "boolean"
+            },
+            "title": {
+              "description": "Title text capped at 4,096 UTF-8 bytes by runtime validate_title (JSON Schema maxLength bounds code points; multi-byte characters also count toward the 4,096 UTF-8 byte ceiling).",
+              "maxLength": 4096,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "unique": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
         },
         "style_profile": {
           "enum": [
@@ -2940,7 +3097,7 @@
       "type": "array"
     },
     "schema_version": {
-      "maximum": 13,
+      "maximum": 14,
       "minimum": 1,
       "type": "integer"
     },

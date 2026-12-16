@@ -4,6 +4,7 @@
 mod brackets_cld;
 mod items;
 mod nested;
+mod raincloud;
 mod summary_bars;
 
 use curvebook_doc::{
@@ -12,7 +13,7 @@ use curvebook_doc::{
     TableArchetype, TickLabelFormat,
 };
 use curvebook_math::ConfidenceLevel;
-use curvebook_palette::Rgba8;
+use curvebook_palette::{FillPattern, Rgba8};
 use curvebook_stats::column::summarize_pre_summarized_points;
 
 use crate::xy::is_log_like;
@@ -21,10 +22,12 @@ pub(crate) use brackets_cld::{
     CldSlotMeta, ResolvedCldLabels, cld_reserved_bottom_margin_pt, cld_reserved_top_margin_pt, render_cld_labels, resolve_cld_overlay,
 };
 pub(crate) use items::{
-    BoxWhiskerRenderCfg, FloatingBarRenderCfg, HalfViolinSpec, KDE_SAMPLES, ReplicateDotCtx, ViolinRenderCfg, emit_half_violin_polygon,
-    emit_replicate_dots_oriented, render_box_whisker_obs, render_floating_bar_bounds, render_violin_obs,
+    BoxWhiskerRenderCfg, HalfViolinSpec, KDE_SAMPLES, ReplicateDotCtx, ViolinRenderCfg, emit_half_violin_polygon, emit_replicate_dots_oriented,
+    render_box_whisker_obs, render_violin_obs,
 };
 pub use nested::{infer_nested_replicate_noun, infer_nested_unit_noun, nested_graph_unit_summary, pluralize_nested_noun};
+pub(crate) use raincloud::{RaincloudRenderCfg, render_raincloud_obs};
+pub(crate) use summary_bars::{FloatingBarRenderCfg, render_floating_bar_bounds};
 
 use brackets_cld::{count_active_brackets, item_summary_value, render_cld_labels_oriented, render_pairwise_brackets_oriented};
 use items::{ItemRenderFlags, render_before_after_connectors_oriented, render_single_item_oriented};
@@ -63,6 +66,7 @@ struct CategorySlotItem {
     slot_width_data: f64,
     bar_width_override_pt: Option<f64>,
     gdo: GraphicalDataObject,
+    fill_pattern: FillPattern,
     y_error_bars: Option<ErrorBarSpec>,
     default_color: Rgba8,
     bind_to_right_y2: bool,
@@ -482,6 +486,9 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
             typography,
         );
     }
+    if matches!(graph.spec.aspect_mode, curvebook_doc::AspectMode::Fixed(_)) {
+        scene.plot_rect_pt = crate::cartesian::apply_aspect_mode_to_plot_rect(scene.plot_rect_pt, graph.spec.aspect_mode, None, None);
+    }
     let r = scene.plot_rect_pt;
     let (x_axis, y_axis, y2_axis) = build_oriented_axes(
         graph,
@@ -639,6 +646,7 @@ fn prepare_superimposed_items(items: &mut Vec<CategorySlotItem>) {
 
 struct ResolvedSeriesStyle {
     gdo: GraphicalDataObject,
+    fill_pattern: FillPattern,
     y_error_bars: Option<ErrorBarSpec>,
     default_color: Rgba8,
     bind_to_right_y2: bool,
@@ -649,11 +657,14 @@ fn sanitize_bar_width_override(width_pt: Option<f64>) -> Option<f64> {
     width_pt.filter(|v| v.is_finite() && *v > 0.0)
 }
 
-fn resolve_series_style(graph: &GraphSheet, col_idx: usize) -> ResolvedSeriesStyle {
+fn resolve_series_style(graph: &GraphSheet, col_idx: usize, group_count: usize) -> ResolvedSeriesStyle {
     let palette_color = graph.spec.palette.color_at(col_idx);
+    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     if let Some(s) = graph.spec.series.iter().find(|s| s.data_set_index == col_idx) {
+        let slot_idx = s.palette_slot.unwrap_or(col_idx);
         return ResolvedSeriesStyle {
             gdo: s.gdo.clone(),
+            fill_pattern: crate::hatching::resolve_fill_pattern(s.fill_pattern, graph.spec.palette, slot_idx, group_count, legacy_v1),
             y_error_bars: s.y_error_bars,
             default_color: palette_color,
             bind_to_right_y2: s.bind_to_right_y2,
@@ -667,6 +678,7 @@ fn resolve_series_style(graph: &GraphSheet, col_idx: usize) -> ResolvedSeriesSty
         }
         return ResolvedSeriesStyle {
             gdo,
+            fill_pattern: crate::hatching::resolve_fill_pattern(first.fill_pattern, graph.spec.palette, col_idx, group_count, legacy_v1),
             y_error_bars: first.y_error_bars,
             default_color: palette_color,
             bind_to_right_y2: first.bind_to_right_y2,
@@ -682,6 +694,7 @@ fn resolve_series_style(graph: &GraphSheet, col_idx: usize) -> ResolvedSeriesSty
     };
     ResolvedSeriesStyle {
         gdo,
+        fill_pattern: crate::hatching::resolve_fill_pattern(FillPattern::Solid, graph.spec.palette, col_idx, group_count, legacy_v1),
         y_error_bars: Some(ErrorBarSpec::default()),
         default_color: palette_color,
         bind_to_right_y2: false,
@@ -698,7 +711,9 @@ fn tint_gdo(gdo: &mut GraphicalDataObject, swatch: Rgba8) {
             marker.fill_color = swatch;
             marker.stroke_color = swatch;
         }
-        GraphicalDataObject::BoxAndWhisker { fill_color, .. } | GraphicalDataObject::Violin { fill_color, .. } => {
+        GraphicalDataObject::BoxAndWhisker { fill_color, .. }
+        | GraphicalDataObject::Violin { fill_color, .. }
+        | GraphicalDataObject::Raincloud { fill_color, .. } => {
             *fill_color = swatch.with_alpha(fill_color.a);
         }
         GraphicalDataObject::BeforeAfterLines { marker, line_color, .. } => {
@@ -737,7 +752,13 @@ fn effective_presum_err_spec<'a>(
     if let Some(eb) = y_error_bars {
         return Some(eb);
     }
-    if matches!(gdo, GraphicalDataObject::BoxAndWhisker { .. } | GraphicalDataObject::Violin { .. } | GraphicalDataObject::FloatingBar { .. }) {
+    if matches!(
+        gdo,
+        GraphicalDataObject::BoxAndWhisker { .. }
+            | GraphicalDataObject::Violin { .. }
+            | GraphicalDataObject::Raincloud { .. }
+            | GraphicalDataObject::FloatingBar { .. }
+    ) {
         *scratch = Some(ErrorBarSpec { metric: ErrorBarMetric::ExplicitSubcolumns, ..ErrorBarSpec::default() });
         return scratch.as_ref();
     }
@@ -758,7 +779,7 @@ fn extract_column_items(
     let mut items = Vec::with_capacity(table.data_sets.len());
     let cat_axis = category_axis(graph);
     for (c, ds) in table.data_sets.iter().enumerate() {
-        let style = resolve_series_style(graph, c);
+        let style = resolve_series_style(graph, c, table.data_sets.len());
         let x_pos = (c as f64) + 0.5;
         let label = match cat_axis.tick_format {
             TickLabelFormat::Categorical(CategoricalTickSource::RowNumbers) => format!("{}", c + 1),
@@ -801,6 +822,7 @@ fn extract_column_items(
             slot_width_data: 0.68,
             bar_width_override_pt: style.bar_width_override_pt,
             gdo: style.gdo,
+            fill_pattern: style.fill_pattern,
             y_error_bars: style.y_error_bars,
             default_color: style.default_color,
             bind_to_right_y2: style.bind_to_right_y2,
@@ -1096,7 +1118,7 @@ fn push_grouped_cell(
 ) {
     let r = slot.r;
     let c = slot.c;
-    let style = resolve_series_style(graph, c);
+    let style = resolve_series_style(graph, c, table.data_sets.len());
     let col_title = table.data_sets.get(c).map_or_else(|| format!("Col {}", c + 1), |d| d.title.clone());
     let row_label = row_display_label(&table.row_titles, r);
     let subcells = table.data_sets.get(c).and_then(|d| d.cells.get(r));
@@ -1147,6 +1169,7 @@ fn push_grouped_cell(
         slot_width_data: slot.slot_w,
         bar_width_override_pt: style.bar_width_override_pt,
         gdo: style.gdo,
+        fill_pattern: style.fill_pattern,
         y_error_bars: style.y_error_bars,
         default_color: style.default_color,
         bind_to_right_y2: style.bind_to_right_y2,
@@ -1188,7 +1211,10 @@ fn collect_domain_values(
                     if it.y_error_bars.is_some()
                         || matches!(
                             it.gdo,
-                            GraphicalDataObject::BoxAndWhisker { .. } | GraphicalDataObject::Violin { .. } | GraphicalDataObject::FloatingBar { .. }
+                            GraphicalDataObject::BoxAndWhisker { .. }
+                                | GraphicalDataObject::Violin { .. }
+                                | GraphicalDataObject::Raincloud { .. }
+                                | GraphicalDataObject::FloatingBar { .. }
                         )
                     {
                         target_y.push(*lower);
@@ -1201,7 +1227,11 @@ fn collect_domain_values(
                 for &v in &vals {
                     target_y.push(v);
                 }
-                if matches!(it.gdo, GraphicalDataObject::Violin { clip_to_observed_range: false, .. }) {
+                if matches!(
+                    it.gdo,
+                    GraphicalDataObject::Violin { clip_to_observed_range: false, .. }
+                        | GraphicalDataObject::Raincloud { clip_to_observed_range: false, .. }
+                ) {
                     let mut sorted = vals.clone();
                     sorted.sort_by(f64::total_cmp);
                     if let Some(curve) = curvebook_stats::bootstrap::gaussian_kde_profile_sorted(&sorted, KDE_SAMPLES, false, None) {
@@ -1288,11 +1318,15 @@ fn build_legend_items(graph: &GraphSheet, sheet: &curvebook_doc::DataSheet) -> V
                 if label.trim().is_empty() {
                     return None;
                 }
-                let style = resolve_series_style(graph, c);
-                Some(crate::scales::annotations::entry_from_gdo(label, &style.gdo, graph.spec.palette.color_at(c)))
+                let style = resolve_series_style(graph, c, g.data_sets.len());
+                let mut entry = crate::scales::annotations::entry_from_gdo(label, &style.gdo, graph.spec.palette.color_at(c));
+                entry.fill_pattern = style.fill_pattern;
+                Some(entry)
             })
             .collect();
     }
+    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let series_count = graph.spec.series.len();
     graph
         .spec
         .series
@@ -1312,7 +1346,10 @@ fn build_legend_items(graph: &GraphSheet, sheet: &curvebook_doc::DataSheet) -> V
             if label.trim().is_empty() {
                 return None;
             }
-            Some(crate::scales::annotations::entry_from_gdo(label, &s.gdo, graph.spec.palette.color_at(idx)))
+            let mut entry = crate::scales::annotations::entry_from_gdo(label, &s.gdo, graph.spec.palette.color_at(idx));
+            let slot_idx = s.palette_slot.unwrap_or(idx);
+            entry.fill_pattern = crate::hatching::resolve_fill_pattern(s.fill_pattern, graph.spec.palette, slot_idx, series_count, legacy_v1);
+            Some(entry)
         })
         .collect()
 }

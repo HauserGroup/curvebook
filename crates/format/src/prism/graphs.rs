@@ -403,6 +403,8 @@ fn build_rebuilt_graph_spec(primary_ds: &DataSheet, bindings: &[(SheetId, usize)
             bar_width_override_pt: None,
             show_raw_data: true,
             direct_label_offset_pt: None,
+            palette_slot: None,
+            fill_pattern: curvebook_palette::FillPattern::Solid,
         });
     }
     spec.series = rebuilt_series;
@@ -437,7 +439,9 @@ fn style_rebuilt_gdo(gdo: &mut GraphicalDataObject, swatch: Rgba8, shape: Marker
             marker.fill_color = swatch;
             marker.stroke_color = swatch;
         }
-        GraphicalDataObject::BoxAndWhisker { fill_color, stroke_color, .. } | GraphicalDataObject::Violin { fill_color, stroke_color, .. } => {
+        GraphicalDataObject::BoxAndWhisker { fill_color, stroke_color, .. }
+        | GraphicalDataObject::Violin { fill_color, stroke_color, .. }
+        | GraphicalDataObject::Raincloud { fill_color, stroke_color, .. } => {
             *fill_color = swatch.with_alpha(fill_color.a);
             *stroke_color = swatch;
         }

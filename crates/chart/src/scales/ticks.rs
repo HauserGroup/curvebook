@@ -153,6 +153,8 @@ pub(crate) fn compute_segment_tick_values_with_step(
                 (majors, minors, None)
             }
         }
+        AxisScale::Symlog10 { linthresh } => symlog_ticks::symlog_or_asinh_major_minor(seg, linthresh, target_major, auto_log_minor_ticks, warnings),
+        AxisScale::Asinh { scale } => symlog_ticks::symlog_or_asinh_major_minor(seg, scale, target_major, false, warnings),
     }
 }
 
@@ -219,7 +221,7 @@ pub(crate) fn compute_segment_major_ticks_with_labels(
         .zip(labels)
         .filter_map(|(val, rich)| seg.mapping().map_value(val, seg.span_start_pt, seg.span_end_pt).map(|coord_pt| (val, coord_pt, rich)))
         .collect();
-    if matches!(seg.scale, AxisScale::Ln | AxisScale::Reciprocal) && mapped.len() > 2 {
+    if matches!(seg.scale, AxisScale::Ln | AxisScale::Reciprocal | AxisScale::Symlog10 { .. } | AxisScale::Asinh { .. }) && mapped.len() > 2 {
         mapped = thin_overlapping_major_ticks(mapped, is_horizontal, tick_angle_deg, typography);
     }
     (mapped, minors)
@@ -249,8 +251,8 @@ fn thin_overlapping_major_ticks(
         };
         if fits_last(&kept) {
             kept.push((val, coord, rich, half));
-        } else if idx == last_idx && kept.len() >= 2 {
-            // Preserve the far endpoint label by dropping only the penultimate neighbor if safe.
+        } else if (val == 0.0 || idx == last_idx) && kept.len() >= 2 {
+            // Preserve zero anchor or far endpoint label by dropping only the immediately preceding interior neighbor if safe.
             let popped = kept.pop();
             if fits_last(&kept) {
                 kept.push((val, coord, rich, half));
@@ -1378,9 +1380,14 @@ fn apply_locale_chars(raw: &str, policy: &LocaleNumberPolicy) -> String {
     out
 }
 
+#[path = "scientific_mult.rs"]
+mod scientific_mult;
+#[path = "symlog_ticks.rs"]
+mod symlog_ticks;
 #[path = "template_hooks.rs"]
 mod template_hooks;
 
+pub(crate) use scientific_mult::compute_segment_major_ticks_with_multiplier;
 pub(super) use template_hooks::resolve_paired_info_id;
 pub use template_hooks::resolve_template_hooks;
 pub(crate) use template_hooks::{format_scalar_clean, resolve_template_hooks_with_info};

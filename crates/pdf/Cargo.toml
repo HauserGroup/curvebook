@@ -17,6 +17,7 @@ curvebook-chart = { workspace = true }
 curvebook-doc = { workspace = true }
 curvebook-math = { workspace = true }
 curvebook-palette = { workspace = true }
+curvebook-render = { workspace = true }
 curvebook-text = { workspace = true }
 serde = { workspace = true }
 subsetter = { workspace = true }

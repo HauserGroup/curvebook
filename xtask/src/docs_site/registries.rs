@@ -896,6 +896,8 @@ fn build_graphs_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) -> 
             AxisScale::Logit(LogitDomain::Proportion),
             AxisScale::Probit,
             AxisScale::Reciprocal,
+            AxisScale::Symlog10 { linthresh: 1.0 },
+            AxisScale::Asinh { scale: 1.0 },
         ] {
             let (id, desc) = match s {
                 AxisScale::Linear => ("linear", "Identity g(u) = u over finite reals."),
@@ -906,6 +908,8 @@ fn build_graphs_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) -> 
                 AxisScale::Logit(LogitDomain::Proportion) => ("logit-proportion", "Logit ln(p / (1 - p)) over u in (0, 1)."),
                 AxisScale::Probit => ("probit", "Normal probability quantile transform over u in (0, 100)."),
                 AxisScale::Reciprocal => ("reciprocal", "Reciprocal 1 / u over nonzero finite u."),
+                AxisScale::Symlog10 { .. } => ("symlog10", "Bi-symmetric base-10 log sgn(u) log10(1 + |u| / linthresh) over finite reals."),
+                AxisScale::Asinh { .. } => ("asinh", "Inverse hyperbolic sine asinh(u / scale) over finite reals."),
             };
             let _ = writeln!(body, "<tr id=\"scale-{id}\" tabindex=\"-1\"><td><code>{id}</code></td><td>{}</td></tr>", eh(desc));
         }

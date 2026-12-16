@@ -272,6 +272,8 @@ fn axis_graph_and_layout_validate_reject_nonfinite_floats() -> Result<(), DocErr
         bar_width_override_pt: None,
         show_raw_data: true,
         direct_label_offset_pt: None,
+        palette_slot: None,
+        fill_pattern: curvebook_palette::FillPattern::Solid,
     });
     assert!(g.spec.validate().is_err());
 
@@ -283,11 +285,7 @@ fn axis_graph_and_layout_validate_reject_nonfinite_floats() -> Result<(), DocErr
         },
         x_column: 0,
         y_column: 1,
-        color: ColorChannelMapping::Continuous {
-            column: 2,
-            ramp: ColorRamp::Custom { stops: vec![ColorStop { position: f64::NAN, color: Rgba8::BLACK }] },
-            domain_clamp: None,
-        },
+        color: ColorChannelMapping::continuous(2, ColorRamp::Custom { stops: vec![ColorStop { position: f64::NAN, color: Rgba8::BLACK }] }, None),
         size: SizeChannelMapping::Constant { radius_pt: 4.0 },
         label_column: None,
         x_level_order_override: None,

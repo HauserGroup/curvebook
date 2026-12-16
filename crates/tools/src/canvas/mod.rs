@@ -644,23 +644,9 @@ mod tests {
     }
 
     fn sample_scene() -> ChartScene {
-        ChartScene {
-            sheet_id: "g-1".into(),
-            title: "Sample".into(),
-            width_pt: 400.0,
-            height_pt: 300.0,
-            background: Some(Rgba8::WHITE),
-            plot_rect_pt: RectPt::new(60.0, 40.0, 280.0, 200.0),
-            primitives: Vec::new(),
-            warnings: Vec::new(),
-            plotted_points: Vec::new(),
-            text_hit_targets: Vec::new(),
-            resolved_x_domain: None,
-            resolved_y_domain: None,
-            custom_bracket_labels: Vec::new(),
-            direct_labels: Vec::new(),
-            annotation_spans: Vec::new(),
-        }
+        let mut scene = ChartScene::new("g-1", "Sample", 400.0, 300.0, Some(Rgba8::WHITE));
+        scene.plot_rect_pt = RectPt::new(60.0, 40.0, 280.0, 200.0);
+        scene
     }
 
     fn sample_data_sheet() -> DataSheet {
@@ -761,6 +747,13 @@ mod tests {
         assert_eq!(
             hit_test_layout(&layout, PointPt::new(240.0, 190.0), 4.0),
             Some(CanvasHitTarget::PanelResizeHandle { index: 0, corner: ResizeHandleCorner::BottomRight })
+        );
+        // LiveGraph must not expose stretching edge handles, while LiveTable still does.
+        assert_eq!(hit_test_layout(&layout, PointPt::new(140.0, 50.0), 4.0), Some(CanvasHitTarget::LayoutPanel { index: 0 }));
+        assert_eq!(hit_test_layout(&layout, PointPt::new(240.0, 120.0), 4.0), Some(CanvasHitTarget::LayoutPanel { index: 0 }));
+        assert_eq!(
+            hit_test_layout(&layout, PointPt::new(360.0, 60.0), 4.0),
+            Some(CanvasHitTarget::PanelResizeHandle { index: 1, corner: ResizeHandleCorner::Top })
         );
         assert_eq!(hit_test_layout(&layout, PointPt::new(340.0, 100.0), 4.0), Some(CanvasHitTarget::EmbeddedTable { index: 1 }));
         assert_eq!(hit_test_layout(&layout, PointPt::new(100.0, 100.0), 4.0), Some(CanvasHitTarget::LayoutPanel { index: 0 }));

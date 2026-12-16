@@ -78,6 +78,8 @@ fn arb_axis_scale() -> impl Strategy<Value = AxisScale> {
         Just(AxisScale::Logit(LogitDomain::Proportion)),
         Just(AxisScale::Probit),
         Just(AxisScale::Reciprocal),
+        (1e-6_f64..1e6_f64).prop_map(|linthresh| AxisScale::Symlog10 { linthresh }),
+        (1e-6_f64..1e6_f64).prop_map(|scale| AxisScale::Asinh { scale }),
     ]
 }
 
@@ -371,13 +373,11 @@ fn fixture_graph_sheet(xy_sheet: &DataSheet) -> GraphSheet {
         },
         x_column: 0,
         y_column: 1,
-        color: ColorChannelMapping::Continuous {
-            column: 1,
-            ramp: ColorRamp::Custom {
-                stops: vec![ColorStop { position: 0.0, color: Rgba8::BLACK }, ColorStop { position: 1.0, color: Rgba8::WHITE }],
-            },
-            domain_clamp: Some((0.0, 1.0)),
-        },
+        color: ColorChannelMapping::continuous(
+            1,
+            ColorRamp::Custom { stops: vec![ColorStop { position: 0.0, color: Rgba8::BLACK }, ColorStop { position: 1.0, color: Rgba8::WHITE }] },
+            Some((0.0, 1.0)),
+        ),
         size: SizeChannelMapping::Variable { column: 1, min_radius_pt: 2.0, max_radius_pt: 8.0 },
         label_column: Some(0),
         x_level_order_override: None,
@@ -1333,4 +1333,56 @@ fn residual_covariance_ar1_serde_aliases_roundtrip() {
         assert_eq!(parsed, ResidualCovariance::Ar1, "alias {raw} must deserialize to Ar1");
     }
     assert_json_roundtrip(&ResidualCovariance::Ar1);
+}
+
+#[test]
+fn layout_spec_v13_compat_and_protrusion_shared_legend_roundtrip() {
+    use curvebook_doc::{GridPanelPlacement, LayoutSpec, ProtrusionGridSpec, Protrusions, SharedLegendPosition, SharedLegendSpec};
+
+    // 1. Pre-Package-D v13 LayoutSpec JSON missing `protrusion_grid` and `shared_legend` deserializes cleanly.
+    let mut ls = fixture_layout_sheet();
+    let mut v13_val = serde_json::to_value(&ls).unwrap();
+    let spec_obj = v13_val["spec"].as_object_mut().unwrap();
+    spec_obj.remove("protrusion_grid");
+    spec_obj.remove("shared_legend");
+    let decoded: LayoutSheet = serde_json::from_value(v13_val).unwrap();
+    assert!(!decoded.spec.protrusion_grid.enabled);
+    assert!(!decoded.spec.shared_legend.enabled);
+
+    // 2. Populated ProtrusionGridSpec + SharedLegendSpec round-trip cleanly.
+    ls.spec.protrusion_grid = ProtrusionGridSpec {
+        enabled: true,
+        col_gap_pt: 8.0,
+        row_gap_pt: 12.0,
+        page_margins_pt: Protrusions::new(10.0, 12.0, 14.0, 16.0),
+        default_tell_width: false,
+        default_tell_height: true,
+        tight_fit: true,
+        placements: vec![GridPanelPlacement::new("g-1", 0, 0).with_span(1, 2).with_tell(true, false)],
+    };
+    ls.spec.shared_legend = SharedLegendSpec {
+        enabled: true,
+        merge: true,
+        unique: true,
+        position: SharedLegendPosition::Bottom,
+        explicit_position_pt: Some((20.0, 30.0)),
+        bordered: true,
+        title: Some(String::from("Groups")),
+        max_cols: Some(3),
+        tell_size: true,
+    };
+    assert_json_roundtrip(&ls);
+
+    // 3. Invalid negative gutter / zero max_cols / non-finite protrusions rejected.
+    let mut bad: LayoutSpec = ls.spec.clone();
+    bad.protrusion_grid.col_gap_pt = -1.0;
+    assert!(bad.validate().is_err());
+
+    let mut bad_nan = ls.spec.clone();
+    bad_nan.protrusion_grid.page_margins_pt.left = f64::NAN;
+    assert!(bad_nan.validate().is_err());
+
+    let mut bad_cols = ls.spec;
+    bad_cols.shared_legend.max_cols = Some(0);
+    assert!(bad_cols.validate().is_err());
 }

@@ -272,7 +272,7 @@ pub fn active_graph_type_option_id(gs: &GraphSheet) -> &'static str {
         GraphKind::Column => match first_gdo {
             Some(GraphicalDataObject::BeforeAfterLines { .. }) => "col.before_after",
             Some(GraphicalDataObject::BoxAndWhisker { .. }) => "col.box_whisker",
-            Some(GraphicalDataObject::Violin { half_violin_with_points: true, .. }) => "col.raincloud",
+            Some(GraphicalDataObject::Violin { half_violin_with_points: true, .. }) | Some(GraphicalDataObject::Raincloud { .. }) => "col.raincloud",
             Some(GraphicalDataObject::Violin { half_violin_with_points: false, .. }) => "col.violin",
             Some(GraphicalDataObject::AlignedDotPlot { .. }) => "col.aligned_dot",
             _ => "col.bar_replicates",
