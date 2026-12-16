@@ -35,12 +35,21 @@ impl ProjectReopenRollup {
     pub(crate) fn format_summary(&self, locale: &str) -> String {
         let stale = self.stale_results.len();
         let links = self.linked_changes.len();
-        match (stale > 0, links > 0) {
-            (true, true) => tr(locale, "banner.reopen.stale_and_links").replace("{stale}", &stale.to_string()).replace("{links}", &links.to_string()),
-            (true, false) => tr(locale, "banner.reopen.stale_only").replace("{stale}", &stale.to_string()),
-            (false, true) => tr(locale, "banner.reopen.links_only").replace("{links}", &links.to_string()),
-            (false, false) => String::new(),
+        let mut parts = Vec::with_capacity(2);
+        if stale == 1 {
+            parts.push(tr(locale, "banner.reopen.stale_one").to_owned());
+        } else if stale > 1 {
+            parts.push(tr(locale, "banner.reopen.stale_many").replace("{n}", &stale.to_string()));
         }
+        if links == 1 {
+            parts.push(tr(locale, "banner.reopen.links_one").to_owned());
+        } else if links > 1 {
+            parts.push(tr(locale, "banner.reopen.links_many").replace("{n}", &links.to_string()));
+        }
+        if parts.is_empty() {
+            return String::new();
+        }
+        tr(locale, "banner.reopen.prefix").replace("{details}", &parts.join(", "))
     }
 
     /// Format the expandable `[?]` details list naming affected sheets.

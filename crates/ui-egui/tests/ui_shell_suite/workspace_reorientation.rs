@@ -162,19 +162,18 @@ fn welcome_hub_recent_project_cards_show_summary_stale_badge_and_thumbnail() -> 
         ensure(val0.get("stale_count").and_then(|v| v.as_u64()) == Some(1), "expected stale_count == 1 on card 0")?;
         let summary0 = val0.get("summary").and_then(|v| v.as_str()).unwrap_or_default();
         if locale == "de" {
-            ensure(summary0.contains("2 Daten") && summary0.contains("1 Ergebnisse"), format!("expected German summary, got `{summary0}`"))?;
+            ensure(summary0 == "2 Daten · 1 Ergebnis · 1 Diagramm", format!("expected proper German singular/plural summary, got `{summary0}`"))?;
             ensure(card0.label.contains("1 veraltet"), format!("expected German stale badge in a11y label, got `{}`", card0.label))?;
         } else {
-            ensure(summary0.contains("2 data") && summary0.contains("1 results"), format!("expected English summary, got `{summary0}`"))?;
+            ensure(summary0 == "2 data · 1 result · 1 graph", format!("expected proper English singular/plural summary, got `{summary0}`"))?;
             ensure(card0.label.contains("1 stale"), format!("expected English stale badge in a11y label, got `{}`", card0.label))?;
         }
 
         let card1 = driver.frame_meta().find_by_widget_id("welcome.open.recent_file.1").ok_or("missing welcome.open.recent_file.1 fallback card")?;
-        let summary1 = card1.value.as_ref().and_then(|v| v.get("summary")).and_then(|v| v.as_str()).unwrap_or_default();
         if locale == "de" {
-            ensure(summary1.contains("Datei nicht verfügbar"), format!("expected German unavailable fallback, got `{summary1}`"))?;
+            ensure(card1.label.contains("Nicht verfügbar"), format!("expected German unavailable badge, got `{}`", card1.label))?;
         } else {
-            ensure(summary1.contains("File unavailable"), format!("expected English unavailable fallback, got `{summary1}`"))?;
+            ensure(card1.label.contains("Unavailable"), format!("expected English unavailable badge, got `{}`", card1.label))?;
         }
     }
 
@@ -215,9 +214,15 @@ fn reopened_project_shows_dismissible_stale_rollup_situated_info_cue_and_privacy
 
         let banner = driver.frame_meta().find_by_widget_id("project.reopen_banner").ok_or("missing project.reopen_banner")?;
         if locale == "de" {
-            ensure(banner.label.contains("Wiedergeöffnetes Projekt"), format!("expected German reopen banner, got `{}`", banner.label))?;
+            ensure(
+                banner.label == "Wiedergeöffnetes Projekt: 1 veraltetes Ergebnis",
+                format!("expected proper German singular reopen banner, got `{}`", banner.label),
+            )?;
         } else {
-            ensure(banner.label.contains("Reopened project"), format!("expected English reopen banner, got `{}`", banner.label))?;
+            ensure(
+                banner.label == "Reopened project: 1 stale result",
+                format!("expected proper English singular reopen banner, got `{}`", banner.label),
+            )?;
         }
         ensure(driver.frame_meta().find_by_widget_id("project.reopen_banner.recalculate").is_some(), "missing Recalculate All Stale button")?;
         ensure(driver.frame_meta().find_by_widget_id("project.reopen_banner.jump").is_some(), "missing Jump to Stale button")?;

@@ -611,7 +611,11 @@ fn render_situated_info_cue(
     let text_left = icon_rect.right() + 5.0;
     let mut title_right = rect.right() - 6.0;
     if summary.non_empty_constants > 0 {
-        let count_lbl = tr(locale, "nav.family.info_constants_count").replace("{n}", &summary.non_empty_constants.to_string());
+        let count_lbl = if summary.non_empty_constants == 1 {
+            tr(locale, "nav.family.info_constants_one").to_owned()
+        } else {
+            tr(locale, "nav.family.info_constants_count").replace("{n}", &summary.non_empty_constants.to_string())
+        };
         let count_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
         let count_fg = if enabled { tokens.text_muted } else { tokens.text_disabled };
         let count_galley = ui.painter().layout_no_wrap(count_lbl, count_font, count_fg);

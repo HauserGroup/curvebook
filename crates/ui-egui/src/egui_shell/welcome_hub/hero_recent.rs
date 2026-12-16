@@ -8,7 +8,7 @@ use super::gallery::{
     STARTER_TEMPLATES, apply_archetype_selection, build_empty_create_params, build_starter_template_bytes, clone_override_replicates_capability,
     dispatch_sample_by_index, ensure_clone_source_default,
 };
-use super::recent_summary::{format_recent_stale_badge, format_recent_summary_line, resolve_recent_card_data};
+use super::recent_summary::{format_recent_status_badge, format_recent_summary_line, resolve_recent_card_data};
 use super::{
     ActionButtonSpec, LabelSpec, TextEditSpec, WelcomeFooterCtx, WelcomeHubEguiState, WelcomeImportSource, WelcomeLeftMode, WelcomeMiddleCtx,
     begin_pending_open, clear_pending_open, render_action_button, render_clipped_text_edit, render_clipped_text_label, render_glyph_row_button,
@@ -346,7 +346,7 @@ fn render_recent_items_section(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>,
             let (summary, texture) = resolve_recent_card_data(ui.ctx(), path, cache_epoch, path_policy);
             let parent_hint = recent_entry_parent_hint(path);
             let summary_line = format_recent_summary_line(&summary, parent_hint.as_deref(), locale);
-            let stale_badge = format_recent_stale_badge(&summary, locale);
+            let status_badge = format_recent_status_badge(&summary, locale);
             let stale_count = summary.counts.map_or(0, |c| c.stale);
             let clicked = render_recent_project_card(
                 ui,
@@ -357,7 +357,7 @@ fn render_recent_items_section(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>,
                     widget_id: &wid,
                     title: label,
                     summary_line: &summary_line,
-                    stale_badge: stale_badge.as_deref(),
+                    status_badge: status_badge.as_ref().map(|(text, warn)| (text.as_str(), *warn)),
                     stale_count,
                     full_path: path,
                     texture: texture.as_ref(),
@@ -750,13 +750,48 @@ struct RecentProjectCardSpec<'a> {
     widget_id: &'a str,
     title: &'a str,
     summary_line: &'a str,
-    stale_badge: Option<&'a str>,
+    /// Optional right-aligned status pill: `(text, is_warning)`.
+    status_badge: Option<(&'a str, bool)>,
     stale_count: usize,
     full_path: &'a str,
     texture: Option<&'a egui::TextureHandle>,
     selected: bool,
     enabled: bool,
     z_layer: ZLayer,
+}
+
+/// Elide `text` to fit within `max_w` using a single Unicode ellipsis `…`, stripping any
+/// trailing `.` or whitespace immediately before `…` so filenames never render as `name....`.
+fn elide_single_line_unicode(
+    painter: &egui::Painter,
+    text: &str,
+    font: FontId,
+    color: egui::Color32,
+    max_w: f32,
+) -> (std::sync::Arc<egui::Galley>, bool) {
+    let full = painter.layout_no_wrap(text.to_owned(), font.clone(), color);
+    if full.size().x <= max_w {
+        return (full, false);
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        let prefix: String = chars.iter().take(mid).collect();
+        let trimmed = prefix.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+        let candidate = format!("{trimmed}…");
+        let w = painter.layout_no_wrap(candidate, font.clone(), color).size().x;
+        if w <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let prefix: String = chars.iter().take(lo).collect();
+    let trimmed = prefix.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+    let elided_text = if trimmed.is_empty() { String::from("…") } else { format!("{trimmed}…") };
+    (painter.layout_no_wrap(elided_text, font, color), true)
 }
 
 fn render_recent_project_card(ui: &mut egui::Ui, width: f32, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: RecentProjectCardSpec<'_>) -> bool {
@@ -819,19 +854,27 @@ fn render_recent_project_card(ui: &mut egui::Ui, width: f32, tokens: &Tokens, me
     let line1_y = rect.top() + 14.0;
     let line2_y = rect.top() + 32.0;
 
-    if let Some(badge) = spec.stale_badge {
+    if let Some((badge, is_warning)) = spec.status_badge {
         let badge_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
-        let badge_fg = if spec.enabled { tokens.text_primary } else { tokens.text_disabled };
+        let badge_fg = if !spec.enabled {
+            tokens.text_disabled
+        } else if is_warning {
+            tokens.text_primary
+        } else {
+            tokens.text_muted
+        };
+        let badge_fill = if is_warning { tokens.warning_bg } else { tokens.surface_bg };
+        let badge_stroke = if is_warning { tokens.warning } else { tokens.divider };
         let badge_galley = ui.painter().layout_no_wrap(badge.to_owned(), badge_font, badge_fg);
-        let badge_w = (badge_galley.size().x + 10.0).min((text_right - text_left) * 0.42).max(24.0);
+        let badge_w = (badge_galley.size().x + 10.0).min((text_right - text_left) * 0.48).max(24.0);
         let badge_h = 16.0_f32;
         let badge_rect = Rect::from_min_size(Pos2::new(text_right - badge_w, line1_y - badge_h * 0.5), Vec2::new(badge_w, badge_h));
         crate::egui_shell::ui_kit::paint_rect_snapped(
             ui.painter(),
             badge_rect,
             CornerRadius::same(tokens.metrics.radius_sm),
-            tokens.warning_bg,
-            Stroke::new(tokens.metrics.stroke_thin_pt, tokens.warning),
+            badge_fill,
+            Stroke::new(tokens.metrics.stroke_thin_pt, badge_stroke),
             StrokeKind::Inside,
         );
         ui.painter().with_clip_rect(badge_rect.shrink(1.0)).galley(
@@ -850,14 +893,8 @@ fn render_recent_project_card(ui: &mut egui::Ui, width: f32, tokens: &Tokens, me
     } else {
         tokens.text_strong
     };
-    let (title_galley, title_elided) = crate::egui_shell::ui_kit::elided_galley(
-        ui.painter(),
-        spec.title,
-        FontId::proportional(tokens.metrics.font_ui_body_pt),
-        title_fg,
-        title_max_w,
-        false,
-    );
+    let (title_galley, title_elided) =
+        elide_single_line_unicode(ui.painter(), spec.title, FontId::proportional(tokens.metrics.font_ui_body_pt), title_fg, title_max_w);
     ui.painter().with_clip_rect(Rect::from_min_max(Pos2::new(text_left, rect.top() + 2.0), Pos2::new(title_right, rect.top() + 24.0))).galley(
         Pos2::new(text_left, line1_y - title_galley.size().y * 0.5),
         title_galley,
@@ -867,14 +904,8 @@ fn render_recent_project_card(ui: &mut egui::Ui, width: f32, tokens: &Tokens, me
     if !spec.summary_line.is_empty() {
         let sub_max_w = (text_right - text_left).max(24.0);
         let sub_fg = if spec.enabled { tokens.text_muted } else { tokens.text_disabled };
-        let (sub_galley, _) = crate::egui_shell::ui_kit::elided_galley(
-            ui.painter(),
-            spec.summary_line,
-            FontId::proportional(tokens.metrics.font_ui_small_pt),
-            sub_fg,
-            sub_max_w,
-            false,
-        );
+        let (sub_galley, _) =
+            elide_single_line_unicode(ui.painter(), spec.summary_line, FontId::proportional(tokens.metrics.font_ui_small_pt), sub_fg, sub_max_w);
         ui.painter().with_clip_rect(Rect::from_min_max(Pos2::new(text_left, rect.top() + 22.0), Pos2::new(text_right, rect.bottom() - 2.0))).galley(
             Pos2::new(text_left, line2_y - sub_galley.size().y * 0.5),
             sub_galley,
@@ -882,7 +913,8 @@ fn render_recent_project_card(ui: &mut egui::Ui, width: f32, tokens: &Tokens, me
         );
     }
 
-    let tooltip_summary = match (spec.summary_line.is_empty(), spec.stale_badge) {
+    let badge_text = spec.status_badge.map(|(text, _)| text);
+    let tooltip_summary = match (spec.summary_line.is_empty(), badge_text) {
         (true, None) => spec.full_path.to_owned(),
         (false, None) => format!("{}\n{}", spec.summary_line, spec.full_path),
         (true, Some(badge)) => format!("{badge}\n{}", spec.full_path),
@@ -894,7 +926,7 @@ fn render_recent_project_card(ui: &mut egui::Ui, width: f32, tokens: &Tokens, me
         crate::egui_shell::ui_kit::TooltipSpec { title: spec.title, shortcut: None, summary: Some(&tooltip_summary), disabled_reason: None },
     );
 
-    let a11y_label = match (spec.summary_line.is_empty(), spec.stale_badge) {
+    let a11y_label = match (spec.summary_line.is_empty(), badge_text) {
         (true, None) => format!("{} ({})", spec.title, spec.full_path),
         (false, None) => format!("{} — {} ({})", spec.title, spec.summary_line, spec.full_path),
         (true, Some(badge)) => format!("{} — {badge} ({})", spec.title, spec.full_path),

@@ -350,6 +350,10 @@ fn probe_native_archive_bytes(bytes: &[u8]) -> (Option<RecentProjectCounts>, Opt
     (counts, thumbnail)
 }
 
+fn format_count_part(count: usize, one_key: &str, many_key: &str, locale: &str) -> String {
+    if count == 1 { tr(locale, one_key).to_owned() } else { tr(locale, many_key).replace("{n}", &count.to_string()) }
+}
+
 /// Format a concise, localized single-line summary for a recent project card.
 #[must_use]
 pub(crate) fn format_recent_summary_line(summary: &RecentProjectSummary, parent_hint: Option<&str>, locale: &str) -> String {
@@ -359,16 +363,16 @@ pub(crate) fn format_recent_summary_line(summary: &RecentProjectSummary, parent_
         }
         let mut parts = Vec::with_capacity(4);
         if counts.data > 0 {
-            parts.push(tr(locale, "welcome.recent.count_data").replace("{n}", &counts.data.to_string()));
+            parts.push(format_count_part(counts.data, "welcome.recent.count_data_one", "welcome.recent.count_data", locale));
         }
         if counts.results > 0 {
-            parts.push(tr(locale, "welcome.recent.count_results").replace("{n}", &counts.results.to_string()));
+            parts.push(format_count_part(counts.results, "welcome.recent.count_results_one", "welcome.recent.count_results", locale));
         }
         if counts.graphs > 0 {
-            parts.push(tr(locale, "welcome.recent.count_graphs").replace("{n}", &counts.graphs.to_string()));
+            parts.push(format_count_part(counts.graphs, "welcome.recent.count_graphs_one", "welcome.recent.count_graphs", locale));
         }
         if counts.layouts > 0 {
-            parts.push(tr(locale, "welcome.recent.count_layouts").replace("{n}", &counts.layouts.to_string()));
+            parts.push(format_count_part(counts.layouts, "welcome.recent.count_layouts_one", "welcome.recent.count_layouts", locale));
         }
         if !parts.is_empty() {
             return parts.join(" · ");
@@ -377,10 +381,9 @@ pub(crate) fn format_recent_summary_line(summary: &RecentProjectSummary, parent_
     }
 
     if !summary.file_available {
-        let unavailable = tr(locale, "welcome.recent.file_unavailable");
         return match parent_hint {
-            Some(parent) if !parent.is_empty() => format!("{parent} · {unavailable}"),
-            _ => unavailable.to_owned(),
+            Some(parent) if !parent.is_empty() => parent.to_owned(),
+            _ => tr(locale, "welcome.recent.file_unavailable").to_owned(),
         };
     }
 
@@ -397,6 +400,20 @@ pub(crate) fn format_recent_stale_badge(summary: &RecentProjectSummary, locale: 
     Some(tr(locale, "welcome.recent.stale_badge").replace("{n}", &stale.to_string()))
 }
 
+/// Format the right-aligned status pill badge for a recent card: `(label, is_warning)`.
+/// Returns a warning-toned stale badge when `stale > 0`, or a muted unavailable badge when
+/// the file is missing/unreadable so status is never clipped by long folder paths.
+#[must_use]
+pub(crate) fn format_recent_status_badge(summary: &RecentProjectSummary, locale: &str) -> Option<(String, bool)> {
+    if let Some(stale) = format_recent_stale_badge(summary, locale) {
+        return Some((stale, true));
+    }
+    if !summary.file_available {
+        return Some((tr(locale, "welcome.recent.unavailable_badge").to_owned(), false));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
@@ -406,7 +423,7 @@ mod tests {
     use curvebook_format::save_project_file_with_preview;
     use serde_json::json;
 
-    use super::{RecentSummaryCache, format_recent_stale_badge, format_recent_summary_line};
+    use super::{RecentSummaryCache, format_recent_stale_badge, format_recent_status_badge, format_recent_summary_line};
 
     fn tiny_valid_png() -> Vec<u8> {
         let mut out = Vec::new();
@@ -484,9 +501,9 @@ mod tests {
         assert_eq!(cache.fs_probe_count(), 1);
 
         let en_line = format_recent_summary_line(&first, Some("assays"), "en");
-        assert_eq!(en_line, "1 data · 1 results · 1 graphs");
+        assert_eq!(en_line, "1 data · 1 result · 1 graph");
         let de_line = format_recent_summary_line(&first, Some("assays"), "de");
-        assert_eq!(de_line, "1 Daten · 1 Ergebnisse · 1 Diagramme");
+        assert_eq!(de_line, "1 Datentabelle · 1 Ergebnis · 1 Diagramm");
         assert_eq!(format_recent_stale_badge(&first, "en").as_deref(), Some("1 stale"));
         assert_eq!(format_recent_stale_badge(&first, "de").as_deref(), Some("1 veraltet"));
 
@@ -502,8 +519,9 @@ mod tests {
         assert!(summary.counts.is_none());
         assert!(summary.thumbnail.is_none());
         let line = format_recent_summary_line(&summary, Some("nonexistent"), "en");
-        assert!(line.contains("nonexistent"));
-        assert!(line.contains("File unavailable"));
+        assert_eq!(line, "nonexistent");
+        assert_eq!(format_recent_status_badge(&summary, "en"), Some((String::from("Unavailable"), false)));
+        assert_eq!(format_recent_status_badge(&summary, "de"), Some((String::from("Nicht verfügbar"), false)));
         assert!(format_recent_stale_badge(&summary, "en").is_none());
 
         // RejectExternal never touches the filesystem.
