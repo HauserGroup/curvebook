@@ -40,6 +40,7 @@ pub mod specimen;
 pub mod stat_anova_modal;
 pub mod stats_modals;
 pub mod status_footer;
+pub mod tex_cache;
 pub mod tokens;
 pub mod top_bar_fit;
 pub mod top_chrome;

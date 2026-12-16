@@ -19,6 +19,7 @@ use crate::modal_predicates::ControlEnablement;
 use crate::theme::UiThemeMode;
 
 use super::super::Tokens;
+use super::super::tex_cache::TexCache;
 use super::helpers::{ButtonEntry, GraphModalCtx, layout_elided, record_button, rgba_to_color32};
 use super::state::{CachedPreviewScenePolys, GraphModalEguiState, GraphTypeFamily, GraphTypePreviewCache};
 
@@ -462,11 +463,7 @@ struct CgtPreviewTexKey {
     height_px: u32,
 }
 
-#[derive(Clone)]
-struct CachedCgtPreviewTexture {
-    key: CgtPreviewTexKey,
-    texture: egui::TextureHandle,
-}
+const MAX_CACHED_CGT_PREVIEW_TEXTURES: usize = 4;
 
 pub(super) fn paint_cached_preview_scene(ui_painter: &egui::Painter, state: &mut GraphModalEguiState, paper: Rect) {
     let paper_w_q = (paper.width() * 2.0).round() as i32;
@@ -489,14 +486,17 @@ pub(super) fn paint_cached_preview_scene(ui_painter: &egui::Painter, state: &mut
         height_px,
     });
 
-    let needs_build = state
-        .graph_type_preview_cache
-        .as_ref()
-        .is_some_and(|c| c.compiled.is_ok() && c.mesh_cache.as_ref().is_none_or(|m| m.paper_w_q != paper_w_q || m.paper_h_q != paper_h_q));
+    let mut tex_cache =
+        ctx.data(|d| d.get_temp::<TexCache<CgtPreviewTexKey>>(cache_id)).unwrap_or_else(|| TexCache::new(MAX_CACHED_CGT_PREVIEW_TEXTURES));
+    let mut cached_tex = tex_key.as_ref().and_then(|key| tex_cache.get(ctx, key));
+
+    let needs_build = state.graph_type_preview_cache.as_ref().is_some_and(|c| {
+        c.compiled.is_ok() && (cached_tex.is_none() || c.mesh_cache.as_ref().is_none_or(|m| m.paper_w_q != paper_w_q || m.paper_h_q != paper_h_q))
+    });
     if needs_build
         && let Some(cache) = state.graph_type_preview_cache.as_mut()
         && let Ok(scene) = &cache.compiled
-        && let Some(key) = tex_key.clone()
+        && let Some(key) = tex_key
     {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let dpi = (72.0 * ppp).round().clamp_or_lo(72.0, 600.0) as u16;
@@ -508,18 +508,17 @@ pub(super) fn paint_cached_preview_scene(ui_painter: &egui::Painter, state: &mut
                 egui::ColorImage::from_rgba_unmultiplied(size, &raster.rgba)
             };
             let texture = ctx.load_texture("cb_cgt_preview_tex", color_img, egui::TextureOptions::LINEAR);
-            ctx.data_mut(|d| d.insert_temp(cache_id, CachedCgtPreviewTexture { key, texture }));
+            tex_cache.insert(ctx, key, texture.clone());
+            ctx.data_mut(|d| d.insert_temp(cache_id, tex_cache));
+            cached_tex = Some(texture);
         }
         cache.mesh_cache = Some(CachedPreviewScenePolys { paper_w_q, paper_h_q, primitives: Vec::new() });
         state.mesh_rebuild_count = state.mesh_rebuild_count.saturating_add(1);
     }
 
     let clipped = ui_painter.with_clip_rect(paper);
-    if let Some(key) = tex_key
-        && let Some(tex_id) =
-            ctx.data(|d| d.get_temp::<CachedCgtPreviewTexture>(cache_id).filter(|entry| entry.key == key).map(|entry| entry.texture.id()))
-    {
-        clipped.image(tex_id, paper, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), rgba_to_color32(Rgba8::WHITE));
+    if let Some(tex) = cached_tex {
+        clipped.image(tex.id(), paper, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), rgba_to_color32(Rgba8::WHITE));
     }
 }
 

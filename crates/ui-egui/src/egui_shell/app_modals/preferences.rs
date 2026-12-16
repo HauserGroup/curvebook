@@ -54,14 +54,15 @@ pub(super) fn render_preferences_modal(
         state.preferences.staged_shortcuts = Some(app.shortcuts.clone());
     }
     if state.preferences.initial_snapshot.is_none() {
-        state.preferences.capture_live_snapshot(
-            &app.locale,
-            app.theme.mode,
-            app.theme.ui_scale,
-            app.nav.nesting_mode,
-            app.preview_filter,
-            app.compact_toolbar,
-        );
+        state.preferences.capture_live_snapshot(super::PreferencesSnapshot {
+            locale: app.locale.clone(),
+            theme_mode: app.theme.mode,
+            ui_scale: app.theme.ui_scale,
+            nesting_mode: app.nav.nesting_mode,
+            preview_filter: app.preview_filter,
+            compact_toolbar: app.compact_toolbar,
+            alt_selects_menu_bar: app.alt_selects_menu_bar,
+        });
     }
     let locale = normalize_locale(&app.locale);
     let title = tr(locale, "prefs.title");
@@ -231,6 +232,31 @@ fn render_prefs_general(
                         }
                     }
                 });
+            },
+        );
+
+        settings_row_divider(ui, tokens);
+        settings_row(
+            ui,
+            tokens,
+            meta,
+            SettingsRowSpec {
+                title: "Menu bar access",
+                description: Some("Pressing F10 always focuses the in-window menu bar. Enable this to also focus the menu bar on a lone Alt tap."),
+                tooltip: None,
+                enabled: true,
+                compact: false,
+            },
+            |ui, meta| {
+                let alt_menu = app.alt_selects_menu_bar;
+                if FormCtx::modal(ui, tokens, meta).modal_checkbox(
+                    "prefs.general.alt_selects_menu_bar",
+                    "Alt key focuses the menu bar",
+                    alt_menu,
+                    &ControlEnablement::enabled(),
+                ) {
+                    intents.push(UiIntent::SetAltSelectsMenuBar { enabled: !alt_menu });
+                }
             },
         );
     });

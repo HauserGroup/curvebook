@@ -164,11 +164,16 @@ pub(super) fn render_inline_menu_bar(
     }
 
     let actual_w = (acc_w + if visible_count < sections.len() { overflow_btn_w } else { 0.0 }).clamp_or_lo(34.0, budget_w);
+    let mut first_menu_id: Option<egui::Id> = None;
     ui.allocate_ui(Vec2::new(actual_w, tokens.metrics.min_hit_target_pt), |ui| {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             for (sec, &sec_w) in sections.iter().take(visible_count).zip(measured_widths.iter()) {
-                render_top_menu_button(ui, TopMenuButtonSpec { app, tokens, sec, sec_w, enabled, live: ctx_in.live }, state, meta, intents);
+                let btn_id =
+                    render_top_menu_button(ui, TopMenuButtonSpec { app, tokens, sec, sec_w, enabled, live: ctx_in.live }, state, meta, intents);
+                if first_menu_id.is_none() {
+                    first_menu_id = Some(btn_id);
+                }
             }
             if visible_count < sections.len() {
                 let ov_size = Vec2::new(overflow_btn_w, tokens.metrics.min_hit_target_pt);
@@ -200,6 +205,9 @@ pub(super) fn render_inline_menu_bar(
                     ov_galley,
                     ov_fg,
                 );
+                if first_menu_id.is_none() {
+                    first_menu_id = Some(ov_resp.id);
+                }
                 let ak_lbl = tr(&app.locale, "toolbar.overflow").to_owned();
                 ov_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, ak_lbl.clone()));
                 meta.record_response(
@@ -283,6 +291,49 @@ pub(super) fn render_inline_menu_bar(
             }
         });
     });
+    state.first_menu_button_id = first_menu_id;
+    handle_menu_bar_keyboard_activation(ui, app, enabled, state);
+}
+
+/// Decide whether the in-window menu bar should receive keyboard focus this frame.
+///
+/// `F10` always activates the menu bar; a lone `Alt` release activates it only when
+/// `alt_selects_menu_bar` is explicitly enabled.
+#[must_use]
+pub const fn should_activate_menu_bar_from_keyboard(f10_pressed: bool, lone_alt_released: bool, alt_selects_menu_bar: bool) -> bool {
+    f10_pressed || (lone_alt_released && alt_selects_menu_bar)
+}
+
+fn handle_menu_bar_keyboard_activation(ui: &egui::Ui, app: &UiApp, enabled: bool, state: &mut TopChromeEguiState) {
+    if !enabled {
+        state.alt_tap_armed = false;
+        return;
+    }
+    let text_edit_focused = crate::egui_shell::ui_kit::is_text_edit_focused(ui.ctx());
+    let f10_pressed = !text_edit_focused && crate::egui_shell::ui_kit::consume_key_if(ui, enabled, egui::Modifiers::NONE, egui::Key::F10);
+
+    let (alt_held, other_mod_held, any_key_or_pointer) = ui.ctx().input(|i| {
+        let m = i.modifiers;
+        let other_mod = m.ctrl || m.shift || m.mac_cmd || m.command;
+        let any_key = i.events.iter().any(|ev| matches!(ev, egui::Event::Key { pressed: true, .. } | egui::Event::Text(_)));
+        (m.alt, other_mod, any_key || i.pointer.any_pressed())
+    });
+
+    let mut lone_alt_released = false;
+    if text_edit_focused || other_mod_held || any_key_or_pointer {
+        state.alt_tap_armed = false;
+    } else if alt_held {
+        state.alt_tap_armed = true;
+    } else if state.alt_tap_armed {
+        state.alt_tap_armed = false;
+        lone_alt_released = true;
+    }
+
+    if should_activate_menu_bar_from_keyboard(f10_pressed, lone_alt_released, app.alt_selects_menu_bar)
+        && let Some(first_id) = state.first_menu_button_id
+    {
+        ui.ctx().memory_mut(|m| m.request_focus(first_id));
+    }
 }
 
 fn render_top_menu_button(
@@ -291,21 +342,26 @@ fn render_top_menu_button(
     state: &mut TopChromeEguiState,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) {
+) -> egui::Id {
     let TopMenuButtonSpec { app, tokens, sec, sec_w, enabled, live } = spec;
     let (galley, ellipsized) = layout_single_line_job(ui.painter(), &sec.title, (sec_w - 10.0).max(16.0), tokens.text_primary, 12.0);
     let resp = ui.add_enabled_ui(enabled, |ui| ui.allocate_response(Vec2::new(sec_w, 22.0), Sense::click())).inner;
     let is_open = enabled && egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
     let bg = if is_open {
         tokens.active_bg
-    } else if resp.hovered() && enabled {
+    } else if (resp.hovered() || resp.has_focus()) && enabled {
         tokens.hover_bg
     } else {
         Color32::TRANSPARENT
     };
     let r = CornerRadius::same(tokens.metrics.radius_md);
-    if is_open || (resp.hovered() && enabled) {
-        ui.painter().rect(resp.rect, r, bg, control_stroke(tokens, enabled, false, true), StrokeKind::Inside);
+    if is_open || ((resp.hovered() || resp.has_focus()) && enabled) {
+        let stroke = if resp.has_focus() && !is_open {
+            egui::Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring)
+        } else {
+            control_stroke(tokens, enabled, false, true)
+        };
+        ui.painter().rect(resp.rect, r, bg, stroke, StrokeKind::Inside);
     }
     let fg = if enabled { tokens.text_primary } else { tokens.text_disabled };
     ui.painter().with_clip_rect(resp.rect.shrink(3.0)).galley(
@@ -355,6 +411,7 @@ fn render_top_menu_button(
             );
         });
     }
+    resp.id
 }
 
 /// Render an in-window `egui::Popup::menu` at `0 ms` with zero fade-in latency (`V9.1`, `DPD5`).
@@ -921,5 +978,19 @@ pub(super) fn push_menu_command_intent(app: &UiApp, command_id: &str, variant: O
             intents.push(intent);
         }
         None => {}
+    }
+}
+
+#[cfg(test)]
+mod menu_bar_activation_tests {
+    use super::should_activate_menu_bar_from_keyboard;
+
+    #[test]
+    fn f10_always_focuses_menu_bar_while_lone_alt_is_gated_on_preference() {
+        assert!(should_activate_menu_bar_from_keyboard(true, false, false));
+        assert!(should_activate_menu_bar_from_keyboard(true, false, true));
+        assert!(!should_activate_menu_bar_from_keyboard(false, true, false));
+        assert!(should_activate_menu_bar_from_keyboard(false, true, true));
+        assert!(!should_activate_menu_bar_from_keyboard(false, false, true));
     }
 }

@@ -36,6 +36,7 @@ mod i18n_theme;
 mod in_situ_definitions;
 mod inspector_alignment;
 mod interaction_hidpi_qol;
+mod layout_invariants;
 mod makie_inspector_wiring;
 mod manual_menu_paths;
 mod menu_and_shortcuts;

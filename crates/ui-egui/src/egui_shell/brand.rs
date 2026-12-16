@@ -10,6 +10,8 @@ use std::sync::OnceLock;
 
 use egui::{Color32, ColorImage, Context, Id, Rect, TextureHandle, TextureOptions, Ui, Vec2, pos2};
 
+use super::tex_cache::TexCache;
+
 /// 512 px hicolor PNG: strictly downsamples at all supported UI sizes and DPI factors (1x–3x+).
 const ICON_PNG: &[u8] = include_bytes!("../../../../assets/app-icon/hicolor/512x512/apps/org.curvebook.CurveBook.png");
 
@@ -296,19 +298,13 @@ pub fn decode_brand_mark() -> ColorImage {
     ColorImage::from_rgba_unmultiplied([master.width, master.height], &master.rgba_unmult)
 }
 
-#[derive(Clone, Default)]
-struct BrandTextureCache {
-    entries: Vec<((usize, usize), TextureHandle)>,
-}
-
 /// Upload (once per physical pixel size `(phys_w, phys_h)`) and cache the premultiplied-alpha
-/// downsampled brand mark texture in `egui::Context`.
+/// downsampled brand mark texture in a context-scoped [`TexCache`].
 fn texture_for_size(ctx: &Context, phys_w: usize, phys_h: usize) -> TextureHandle {
     let key = (phys_w.clamp_or_lo(1, MAX_BRAND_RENDER_DIM_PX), phys_h.clamp_or_lo(1, MAX_BRAND_RENDER_DIM_PX));
     let cache_id = Id::unique("curvebook-brand-mark-cache");
-    if let Some(tex) =
-        ctx.data(|d| d.get_temp::<BrandTextureCache>(cache_id).and_then(|c| c.entries.iter().find(|(k, _)| *k == key).map(|(_, t)| t.clone())))
-    {
+    let mut cache = ctx.data(|d| d.get_temp::<TexCache<(usize, usize)>>(cache_id)).unwrap_or_else(|| TexCache::new(MAX_CACHED_BRAND_TEXTURES));
+    if let Some(tex) = cache.get(ctx, &key) {
         return tex;
     }
 
@@ -321,16 +317,8 @@ fn texture_for_size(ctx: &Context, phys_w: usize, phys_h: usize) -> TextureHandl
         mipmap_mode: None,
     };
     let tex = ctx.load_texture(format!("curvebook-brand-mark-{}x{}", key.0, key.1), img, options);
-    ctx.data_mut(|d| {
-        let mut cache = d.get_temp::<BrandTextureCache>(cache_id).unwrap_or_default();
-        if let Some(pos) = cache.entries.iter().position(|(k, _)| *k == key) {
-            let _ = cache.entries.remove(pos);
-        } else if cache.entries.len() >= MAX_CACHED_BRAND_TEXTURES {
-            let _ = cache.entries.remove(0);
-        }
-        cache.entries.push((key, tex.clone()));
-        d.insert_temp(cache_id, cache);
-    });
+    cache.insert(ctx, key, tex.clone());
+    ctx.data_mut(|d| d.insert_temp(cache_id, cache));
     tex
 }
 
