@@ -97,8 +97,16 @@ opt-level = 2
 debug = false
 
 [profile.dev]
-opt-level = 1
+opt-level = 0
 debug = "line-tables-only"
+
+# Keep hot numerical and raster workspace crates fast during dev and test runs while letting
+# large UI, engine, and test targets skip LLVM optimization passes for faster incremental builds.
+[profile.dev.package.curvebook-fit]
+opt-level = 2
+
+[profile.dev.package.curvebook-render]
+opt-level = 2
 
 [profile.release]
 lto = "thin"
