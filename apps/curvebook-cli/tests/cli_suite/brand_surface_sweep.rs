@@ -185,33 +185,23 @@ fn check_tooltips_and_catalogs(app: &mut UiApp, hits: &mut Vec<BrandHit>) {
         for section in menu_bar_tooltips(app) {
             let ctx = format!("menu:{locale}:{}", section.menu_key);
             check_ui_strings_with_locale(&ctx, [section.title], is_it, hits);
-            for tip in section.items {
-                let p_label = format!("{ctx}:{}:label", tip.command_id);
-                let p_loc = format!("{ctx}:{}:localized", tip.command_id);
-                let p_sum = format!("{ctx}:{}:summary", tip.command_id);
-                let p_beg = format!("{ctx}:{}:beginner", tip.command_id);
-                let p_path = format!("{ctx}:{}:menu_path", tip.command_id);
-                check_labeled_ui_pairs(
-                    [
-                        (p_label.as_str(), tip.label),
-                        (p_loc.as_str(), tip.localized_label.as_ref()),
-                        (p_sum.as_str(), tip.summary),
-                        (p_beg.as_str(), tip.beginner),
-                        (p_path.as_str(), tip.menu_path),
-                    ],
-                    is_it,
-                    hits,
-                );
+            for t in section.items {
+                for (tag, val) in [
+                    ("label", t.label),
+                    ("localized", t.localized_label.as_ref()),
+                    ("summary", t.summary),
+                    ("beginner", t.beginner),
+                    ("menu_path", t.menu_path),
+                ] {
+                    let key = format!("{ctx}:{}:{tag}", t.command_id);
+                    check_labeled_ui_pairs([(key.as_str(), val)], is_it, hits);
+                }
             }
         }
         for tb in toolbar_tooltips(app) {
             let ctx = format!("toolbar:{locale}:{}", tb.button.id);
-            check_ui_strings_with_locale(
-                &ctx,
-                [tb.caption, tb.tooltip.localized_label.as_ref(), tb.tooltip.summary, tb.tooltip.beginner],
-                is_it,
-                hits,
-            );
+            let t = &tb.tooltip;
+            check_ui_strings_with_locale(&ctx, [tb.caption, t.localized_label.as_ref(), t.summary, t.beginner], is_it, hits);
         }
     }
     app.locale = String::from("en");
