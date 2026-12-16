@@ -69,8 +69,8 @@ Every project organizes sheets into five folders in the **Project Navigator**: *
 | **Edit** | Undo/redo, clipboard and **Paste Special**, find (`Cmd/Ctrl+F`), row sorting, cell exclusions, and sheet freeze/delete. |
 | **View** | Command Palette (`Cmd/Ctrl+K`), panes, **Gallery**, rulers, grid, row titles, zoom, theme, **Color Vision Preview**, and language. |
 | **Insert** | New sheets, sheet/family duplication, pipeline cloning, calculated variables, simulations, graph/layout objects, and pairwise comparisons. |
-| **Analyze** | Analyses (`Cmd/Ctrl+Shift+A`), parameter edits (`Cmd/Ctrl+Alt+P`), data retargeting, recalculation, power planning, diagnostics, and methods reports. |
-| **Change** | Table conversion, randomization, row sampling, graph type (`Cmd/Ctrl+Alt+G`), formatting, point styling, style copying, and canvas presets. |
+| **Analyze** | Analyses (`Cmd/Ctrl+Shift+A`), parameter edits (`Cmd/Ctrl+Shift+R`), data retargeting, recalculation, power planning, diagnostics, and methods reports. |
+| **Change** | Table conversion, randomization, row sampling, graph type (`Cmd/Ctrl+Shift+C`), formatting, point styling, style copying, and canvas presets. |
 | **Arrange** | **Page Layout Composer**, **Equalize Scaling**, and **Align Plot Origins**. |
 | **Family** | **Show Family Pane** (`Cmd/Ctrl+Shift+L`), select family, and jump to source or downstream sheets. |
 | **Window** | **Split Comparison** (`Cmd/Ctrl+\`), **Workspace Presets**, **Reset Workspace**, and **Cycle Pane** (`F6`). |
@@ -117,12 +117,12 @@ Use this map to jump from a scientific task to its menu path and reference page:
 | **Calculated Variables (`=` formulas)** | **Insert › Calculated Variable** (on Multiple Variables tables) | [Calculated Variables](tables.md#calculated-variables) |
 | **Data transforms & normalization** | **Analyze › Analyze…** (`Cmd/Ctrl+Shift+A`) → transform categories | [Data transforms & simulations](analyses/transforms.md) |
 | **Sorting, randomizing & sampling** | **Edit › Sort Rows**, **Change › Randomize Groups…**, **Change › Sample Rows…**, **Insert › Simulate Distributions…** | [Table transforms](tables.md#transforms-and-reshaping) |
-| **Statistical hypothesis tests** | **Analyze › Analyze…** (`Cmd/Ctrl+Shift+A`); edit with **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Alt+P`) | [Statistical analyses reference](analyses.md) |
+| **Statistical hypothesis tests** | **Analyze › Analyze…** (`Cmd/Ctrl+Shift+A`); edit with **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Shift+R`) | [Statistical analyses reference](analyses.md) |
 | **Diagnostics & methods text** | **Analyze › Inspect Diagnostics**, **Analyze › Copy Methods Report**, **File › Export › Methods Report…** | [Interpreting results](interpreting-results.md) |
 | **Power & sample size planning** | **Analyze › Power and Sample Size…** | [Power test families](registry/tables.html#power-families) |
 | **Nonlinear & linear curve fitting** | **Analyze › Analyze…** → **Nonlinear Regression (Curve Fit)** or **Linear Regression**; place equations via **Insert › Insert Object › Insert Fitted Model Equation…** | [Curve fitting reference](fitting.md) |
-| **Graphs, styling & overlays** | **Insert › New Graph…**, **Change › Change Graph Type…** (`Cmd/Ctrl+Alt+G`), **Change › Format Graph** (`Cmd/Ctrl+Shift+I`), **Insert › Pairwise Comparisons…** | [Graphs and page layouts](graphs.md) |
+| **Graphs, styling & overlays** | **Insert › New Graph…**, **Change › Change Graph Type…** (`Cmd/Ctrl+Shift+C`), **Change › Format Graph** (`Cmd/Ctrl+Shift+I`), **Insert › Pairwise Comparisons…** | [Graphs and page layouts](graphs.md) |
 | **Multi-panel page layouts** | **Insert › New Page Layout**, **Arrange › Page Layout Composer**, **Change › Canvas Preset**, **File › Export › Check Before Export** | [Page layouts](graphs.md#page-layouts) |
-| **Importing files & plate maps** | **File › Import › Import Data…**, **File › Import › Import .pzfx files…**, **File › Import › Import .prism files…**, **File › Import › Plate Map Editor…** | [Files, import and export](files.md) |
+| **Importing files & plate maps** | **File › Import › Import Data…** (`Cmd/Ctrl+Shift+D`), **File › Import › Import .pzfx files…**, **File › Import › Import .prism files…**, **File › Import › Plate Map Editor…** | [Files, import and export](files.md) |
 | **Exporting figures, data & results** | **File › Export › Figure…**, **Edit › Copy** (`Cmd/Ctrl+C`), **File › Print…** (`Cmd/Ctrl+P`), and CSV/JSON/project export items under **File › Export** | [Files, import and export](files.md) |
 | **Audit & exclusions** | **Edit › Exclusions › Exclude with Reason…** (`Cmd/Ctrl+Shift+E`), **Edit › Exclusions › Exclusion Audit Report** | [Cell exclusions](concepts.md#cell-exclusions) |

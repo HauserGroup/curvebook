@@ -1053,9 +1053,9 @@ fn live_control_screenshots_result_chaining_cluster_append_and_r9_7_policy() -> 
     dispatch_gui_action(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "modal.ok" }))?;
     let res_id = app.document().result_sheets.last().ok_or("missing anova result sheet")?.id.as_str().to_owned();
 
-    // 3. Open EditAnalysisParameters via Cmd+Alt+P; verify R1 disabled tab, invalid confidence guard,
+    // 3. Open EditAnalysisParameters via Cmd+Shift+R; verify R1 disabled tab, invalid confidence guard,
     //    all 5 ui.screenshot targets, wheel alias, and Escape close.
-    let press_edit = dispatch_gui_action(&mut app, "ui.press_key", json!({ "key": "p", "modifiers": { "meta": true, "alt": true } }))?;
+    let press_edit = dispatch_gui_action(&mut app, "ui.press_key", json!({ "key": "r", "modifiers": { "meta": true, "shift": true } }))?;
     assert_eq!(press_edit.get("result_sheet_id").and_then(Value::as_str), Some(res_id.as_str()));
     assert!(matches!(app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
     assert_eq!(

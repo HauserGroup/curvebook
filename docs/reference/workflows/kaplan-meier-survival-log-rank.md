@@ -64,7 +64,7 @@ This guide uses the built-in **Cohort Survival Follow-Up** Survival table. Each 
 <!-- Verified GUI path (step 2): human_wf_19_24::wf21_human_kaplan_meier_survival_logistic_and_r4, human_wf_44_50::wf47_human_kaplan_meier_number_at_risk_and_pairwise -->
 
 1. Click **Analyze** on the toolbar, choose **Kaplan–Meier Survival Analysis**, and click **OK**.
-2. Choose **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Alt+P`).
+2. Choose **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Shift+R`).
 3. On the **Survival Tests** tab, tick **Gehan-Breslow-Wilcoxon test** if you want extra weight on early events. Click **OK**.
 
 **You should see:** median survival of 22 days for **Control** and 60 days for **Treatment**, Mantel–Cox log-rank *P* = 0.0008, a **Hazard ratio** tab, and a number-at-risk table.

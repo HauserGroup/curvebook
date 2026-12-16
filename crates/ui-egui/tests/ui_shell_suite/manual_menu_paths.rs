@@ -15,7 +15,7 @@ fn collect_curated_menu_paths(sections: &[curvebook_ui_egui::CuratedMenuSection]
     fn visit(nodes: &[CuratedMenuNode], prefix: &mut Vec<String>, out: &mut BTreeSet<String>) {
         for node in nodes {
             match node {
-                CuratedMenuNode::Separator => {}
+                CuratedMenuNode::SectionHeader(_) | CuratedMenuNode::Separator => {}
                 CuratedMenuNode::Action(tip) => {
                     prefix.push(tip.localized_label.to_owned());
                     out.insert(prefix.join(" › "));

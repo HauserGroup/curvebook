@@ -33,6 +33,7 @@ mod inspector_alignment;
 mod interaction_hidpi_qol;
 mod makie_inspector_wiring;
 mod manual_menu_paths;
+mod menu_and_shortcuts;
 mod menu_label_hygiene;
 mod modal_hover_help;
 mod popup_matrix;

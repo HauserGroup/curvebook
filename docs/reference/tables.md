@@ -145,7 +145,7 @@ Key options and safeguards:
 
 ## Multi-block tabular import (`.xlsx` and `.csv` / `.tsv`) {#tabular-import-options}
 
-When importing spreadsheets or delimited text via **File › Import › Import Data…** (`Cmd/Ctrl+Alt+I`) or the CLI, CurveBook lets you specify the exact region to import rather than guessing the layout:
+When importing spreadsheets or delimited text via **File › Import › Import Data…** (`Cmd/Ctrl+Shift+D`) or the CLI, CurveBook lets you specify the exact region to import rather than guessing the layout:
 
 - Slice an explicit cell or row/column range.
 - Expand merged cells across their exact spreadsheet bounds.

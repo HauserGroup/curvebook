@@ -181,6 +181,7 @@ pub struct MudaMenuItemSpec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MudaMenuNodeSpec {
     Action(MudaMenuItemSpec),
+    SectionHeader(String),
     Separator,
     Submenu { id: String, title: String, children: Vec<Self> },
 }
@@ -641,6 +642,15 @@ fn append_muda_nodes_filtered(
 
     for node in nodes {
         match node {
+            MudaMenuNodeSpec::SectionHeader(title) => {
+                if emitted_any {
+                    parent.append(&muda::PredefinedMenuItem::separator()).map_err(|err| format!("append separator: {err}"))?;
+                    pending_separator = false;
+                }
+                let header = muda::MenuItem::new(title, false, None);
+                parent.append(&header).map_err(|err| format!("append section header `{title}`: {err}"))?;
+                emitted_any = true;
+            }
             MudaMenuNodeSpec::Separator => {
                 if emitted_any {
                     pending_separator = true;
@@ -705,6 +715,7 @@ fn build_muda_nodes(nodes: &[DesktopMenuNode], flat_items: &mut Vec<MudaMenuItem
                     out.push(MudaMenuNodeSpec::Action(spec));
                 }
             }
+            DesktopMenuNode::SectionHeader { title } => out.push(MudaMenuNodeSpec::SectionHeader(title.clone())),
             DesktopMenuNode::Separator => out.push(MudaMenuNodeSpec::Separator),
             DesktopMenuNode::Submenu { id, title, children } => {
                 let child_nodes = build_muda_nodes(children, flat_items);
@@ -774,6 +785,7 @@ fn push_node_structure_signature(nodes: &[MudaMenuNodeSpec], out: &mut Vec<(Stri
     for node in nodes {
         match node {
             MudaMenuNodeSpec::Action(it) => out.push((it.command_id.clone(), it.label.clone(), it.shortcut.clone())),
+            MudaMenuNodeSpec::SectionHeader(title) => out.push((String::from("__section_header__"), title.clone(), String::new())),
             MudaMenuNodeSpec::Separator => out.push((String::from("__separator__"), String::new(), String::new())),
             MudaMenuNodeSpec::Submenu { id, title, children } => {
                 out.push((id.clone(), title.clone(), String::from("__submenu__")));
@@ -1046,7 +1058,7 @@ mod tests {
         let file_sec = chrome.sections.iter().find(|s| s.menu_key == "menu.file").ok_or("missing menu.file")?;
 
         let import_data = file_sec.items.iter().find(|i| i.command_id == "ui.import.data.open").ok_or("missing ui.import.data.open")?;
-        assert_eq!((import_data.localized_label.as_str(), import_data.shortcut.as_str()), ("Import Data…", "Cmd+Alt+I"));
+        assert_eq!((import_data.localized_label.as_str(), import_data.shortcut.as_str()), ("Import Data…", "Cmd+Shift+D"));
         let plate_ed = file_sec.items.iter().find(|i| i.command_id == "ui.import.reshape.open").ok_or("missing ui.import.reshape.open")?;
         assert_eq!(plate_ed.localized_label, "Plate Map Editor…");
         for kept in ["table.importPzfx", "table.importPrism", "ui.import.warnings.open"] {
@@ -1061,7 +1073,7 @@ mod tests {
             let mut mac_host = MacNativeMenuHost::new();
             mac_host.sync_from_chrome(&chrome)?;
             let mac_file = mac_host.muda_section_specs().iter().find(|s| s.menu_key == "menu.file").ok_or("missing macOS menu.file")?;
-            assert!(mac_file.items.iter().any(|i| i.command_id == "ui.import.data.open" && i.label == "Import Data…" && i.shortcut == "Cmd+Alt+I"));
+            assert!(mac_file.items.iter().any(|i| i.command_id == "ui.import.data.open" && i.label == "Import Data…" && i.shortcut == "Cmd+Shift+D"));
             assert!(mac_file.items.iter().any(|i| i.command_id == "ui.import.reshape.open" && i.label == "Plate Map Editor…"));
             for retired in ["table.importCsv", "table.importXlsx", "table.importPlateMap", "table.importTidyLong"] {
                 assert!(!mac_file.items.iter().any(|i| i.command_id == retired), "macOS File > Import must retire `{retired}`");

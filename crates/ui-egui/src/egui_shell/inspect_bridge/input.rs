@@ -493,7 +493,7 @@ fn match_curated_nodes_recursive(
 ) -> Option<&'static str> {
     for node in nodes {
         match node {
-            CuratedMenuNode::Separator => {}
+            CuratedMenuNode::SectionHeader(_) | CuratedMenuNode::Separator => {}
             CuratedMenuNode::Action(tip) => {
                 if let Some(segs) = rem_segs
                     && segs.len() == 1

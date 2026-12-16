@@ -56,7 +56,7 @@ Optional desktop launch flags (see `curvebook --help`) include `--portable-dir <
 
 You can assign custom keyboard shortcuts to desktop commands:
 
-- **Context scopes:** Each binding applies globally, only on results sheets, or only on other sheets. Two custom bindings in different context scopes can share a key without conflict. Default shortcuts do not rely on scope sharing: `Cmd/Ctrl+Alt+P` edits analysis parameters and `Cmd/Ctrl+Shift+T` creates a data table.
+- **Context scopes:** Each binding applies globally, only on results sheets, or only on other sheets. Two custom bindings in different context scopes can share a key without conflict. Default shortcuts do not rely on scope sharing: `Cmd/Ctrl+Shift+R` edits analysis parameters and `Cmd/Ctrl+Shift+T` creates a data table.
 - **Saving and conflict checks:** CurveBook saves custom bindings atomically to `preferences.json` (under `shortcuts`) and `shortcuts.json`, rejecting bindings that conflict in an overlapping scope. You can reset individual shortcuts or restore all defaults.
 
 ---

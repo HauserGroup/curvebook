@@ -172,6 +172,18 @@ fn take_workspace_copy_intent(intents: &mut PendingUiIntents) -> bool {
     true
 }
 
+fn take_grid_cut_intent(intents: &mut PendingUiIntents) -> bool {
+    if !intents.intents().iter().any(|it| matches!(it, UiIntent::GridCutSelection)) {
+        return false;
+    }
+    let kept: Vec<UiIntent> = intents.intents().iter().filter(|it| !matches!(it, UiIntent::GridCutSelection)).cloned().collect();
+    intents.clear();
+    for it in kept {
+        intents.push(it);
+    }
+    true
+}
+
 fn handle_multi_clipboard_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstate: &mut MultiGridFrameState<'_>) -> bool {
     let app = mctx.app;
     let ds = mctx.ds;
@@ -194,23 +206,31 @@ fn handle_multi_clipboard_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstate: &m
         return true;
     }
 
-    let cut_key = ui.input(|i| i.events.iter().any(|ev| matches!(ev, egui::Event::Cut)))
-        || pressed_key_event_modifiers(ui, Key::X).is_some_and(is_primary_shortcut);
-    if cut_key {
+    let has_grid_cut = fstate.intents.intents().iter().any(|it| matches!(it, UiIntent::GridCutSelection));
+    let edit_cut_combo = app.shortcuts.active_combo("edit.cut").unwrap_or("Cmd+X");
+    let cut_key = (ui.input(|i| i.events.iter().any(|ev| matches!(ev, egui::Event::Cut))) && edit_cut_combo == "Cmd+X")
+        || pressed_shortcut_matches_combo(ui, edit_cut_combo);
+    if has_grid_cut || cut_key {
         if let Some((xr0, xr1, xs0, xs1)) = fstate.aux.selected_x_bounds() {
+            let _ = take_grid_cut_intent(fstate.intents);
             copy_x_range_to_clipboard(ui, app, ds, xr0, xr1, xs0, xs1);
             push_x_range_clear_intents(ds, xr0, xr1, xs0, xs1, fstate.intents);
             return true;
         }
-        if !ds.frozen {
-            if let Some(active) = app.grid.active_cell_for_sheet(&ds.id)
-                && let Some(reg) = linked_region_for_cell_subcol(ds, active.row, active.col, active.subcol)
-            {
-                open_link_popover(fstate.state, reg, mctx.locale);
-                ui.ctx().request_repaint();
-                return true;
-            }
-            clear_x_clipboard_cache(ui);
+        if ds.frozen {
+            let _ = take_grid_cut_intent(fstate.intents);
+            return true;
+        }
+        if let Some(active) = app.grid.active_cell_for_sheet(&ds.id)
+            && let Some(reg) = linked_region_for_cell_subcol(ds, active.row, active.col, active.subcol)
+        {
+            let _ = take_grid_cut_intent(fstate.intents);
+            open_link_popover(fstate.state, reg, mctx.locale);
+            ui.ctx().request_repaint();
+            return true;
+        }
+        clear_x_clipboard_cache(ui);
+        if !has_grid_cut {
             fstate.intents.push(UiIntent::GridCutSelection);
         }
         return true;
@@ -614,7 +634,7 @@ fn pressed_shortcut_matches_combo(ui: &Ui, combo: &str) -> bool {
     };
     let is_macos = cfg!(target_os = "macos");
     let cmd_ok = if want_cmd {
-        (m.command || m.mac_cmd || (!is_macos && m.ctrl)) && (!is_macos || want_ctrl || !m.ctrl)
+        (m.command || m.mac_cmd) && (!is_macos || want_ctrl || !m.ctrl)
     } else if want_ctrl {
         true
     } else {

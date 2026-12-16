@@ -64,7 +64,7 @@ pub(super) fn dispatch_ui_result_apply_remediation(app: &UiApp, params: &Value) 
         "result_sheet_id": rs_id.as_ref().map(SheetId::as_str),
         "mutated": false,
     }))
-    .with_remediation("Use `ui.result.inspectDiagnostics` to inspect Residuals/Diagnostics tabs or press Cmd+Alt+P to change test parameters explicitly.")
+    .with_remediation("Use `ui.result.inspectDiagnostics` to inspect Residuals/Diagnostics tabs or press Cmd+Shift+R to change test parameters explicitly.")
     .into())
 }
 

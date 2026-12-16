@@ -138,9 +138,12 @@ impl ShortcutRegistry {
         }
         let select_col_default = if cfg!(target_os = "macos") { "Ctrl+Alt+Space" } else { "Ctrl+Space" };
         for (id, label, shortcut) in [
+            ("file.save_as", "Save As\u{2026}", "Cmd+Shift+S"),
             ("app.preferences", "Settings", "Cmd+,"),
             ("window.close", "Close Window", "Cmd+W"),
             ("app.quit", "Quit", "Cmd+Q"),
+            ("edit.cut", "Cut", "Cmd+X"),
+            ("edit.copy", "Copy", "Cmd+C"),
             ("edit.paste", "Paste", "Cmd+V"),
             ("table.selectRow", "Select Row", "Shift+Space"),
             ("table.selectCol", "Select Column", select_col_default),
@@ -728,15 +731,19 @@ mod tests {
     fn r20_22_four_layer_shortcut_stack_bindings_have_zero_conflicts() {
         let reg = ShortcutRegistry::new();
         for (cmd_id, expected) in [
+            ("file.save_as", "Cmd+Shift+S"),
             ("app.preferences", "Cmd+,"),
             ("window.close", "Cmd+W"),
             ("app.quit", "Cmd+Q"),
+            ("edit.cut", "Cmd+X"),
+            ("edit.copy", "Cmd+C"),
+            ("edit.paste", "Cmd+V"),
             ("ui.navigator.toggle", "Cmd+B"),
             ("ui.family.toggle", "Cmd+Shift+L"),
             ("sheet.createData", "Cmd+Shift+T"),
-            ("ui.editParams.open", "Cmd+Alt+P"),
-            ("ui.changeGraphType.open", "Cmd+Alt+G"),
-            ("ui.import.data.open", "Cmd+Alt+I"),
+            ("ui.editParams.open", "Cmd+Shift+R"),
+            ("ui.changeGraphType.open", "Cmd+Shift+C"),
+            ("ui.import.data.open", "Cmd+Shift+D"),
             ("table.paste", "Cmd+Shift+V"),
             ("ui.zoom.in", "Cmd+="),
             ("ui.zoom.out", "Cmd+-"),
@@ -748,14 +755,22 @@ mod tests {
             assert_eq!(reg.active_combo(cmd_id), Some(expected), "unexpected shortcut for `{cmd_id}`");
             assert_eq!(reg.find_conflict(expected, Some(cmd_id)), None, "conflict on `{cmd_id}` = `{expected}`");
         }
+        // I2.1 / R36.4: Default Windows/Linux shortcuts must never format as Ctrl+Alt+<letter> (AltGr clash).
+        for binding in reg.bindings() {
+            let win_lin = format_shortcut_for_os(&binding.default_combo, false);
+            if let Some(after) = win_lin.strip_prefix("Ctrl+Alt+") {
+                let is_letter = after.len() == 1 && after.bytes().all(|b| b.is_ascii_alphabetic());
+                assert!(!is_letter, "I2.1 AltGr collision on `{}` default `{}` -> `{win_lin}`", binding.command_id, binding.default_combo);
+            }
+        }
         // I2.2: System-reserved shortcuts must not be taken by default bindings.
         for reserved in ["Cmd+Shift+P", "Cmd+Shift+G", "Cmd+I", "Cmd+T", "Cmd+Alt+Space"] {
             assert_eq!(reg.handle_key_combo(reserved), None, "I2.2 reserved shortcut `{reserved}` must not be bound by default");
         }
         assert_eq!(format_shortcut_for_os("Cmd+,", true), "⌘,");
         assert_eq!(format_shortcut_for_os("Cmd+,", false), "Ctrl+,");
-        assert_eq!(format_shortcut_for_os("Cmd+Alt+P", true), "⌥⌘P");
-        assert_eq!(format_shortcut_for_os("Cmd+Alt+P", false), "Ctrl+Alt+P");
+        assert_eq!(format_shortcut_for_os("Cmd+Shift+R", true), "⇧⌘R");
+        assert_eq!(format_shortcut_for_os("Cmd+Shift+R", false), "Ctrl+Shift+R");
         // I2.5 / CB-162: Column selection avoids both macOS Ctrl+Space and Opt+Cmd+Space (Finder search).
         assert!(!crate::egui_shell::data_grid::shortcuts::is_column_select_space_for_os(true, true, false, false, false));
         assert!(!crate::egui_shell::data_grid::shortcuts::is_column_select_space_for_os(true, false, true, true, false));
