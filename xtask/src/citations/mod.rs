@@ -88,6 +88,10 @@ pub const ORACLE_COVERAGE_ALLOWLIST: &[AllowlistedModule] = &[
         "crates/fit/src/library/nist.rs",
         "NIST StRD model-library lookup table exercised through library::resolve_model by crates/fit/tests/nist_strd.rs",
     ),
+    allow(
+        "crates/fit/src/dsl/compile.rs",
+        "Non-numerical DSL compiler frontend and span/suggestion diagnostics; expression evaluation is exercised by dsl::eval and curve-fit oracles",
+    ),
 ];
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

@@ -62,8 +62,8 @@ pub use diagnostics::{
     shapiro_wilk_test_at_alpha,
 };
 pub use distribution_plot::{ShadedDistributionSeries, TheoreticalDistributionPlot, evaluate_theoretical_distribution};
-pub use dsl::{CompiledDslModel, DslEquationKind, MAX_DSL_PARAMETERS, integrate_rk45};
-pub use error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
+pub use dsl::{CompiledDslModel, DslEquationKind, MAX_DSL_PARAMETERS, check_duplicate_definitions, diagnose_expression, integrate_rk45};
+pub use error::{DslDiagnostic, DslSpan, FitError, FitIdentifiability, FitStatus, ParameterNote};
 pub use library::{
     BuiltinEquationFormula, EquationCatalogEntry, NESTED_EQUATION_EDGES, NestedEquationEdge, NestingRelation, ParametricModel,
     builtin_equation_formula, builtin_nesting_relation, canonical_builtin_equation_id, get_builtin_model, list_builtin_equations,

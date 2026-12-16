@@ -72,6 +72,7 @@ pub mod result;
 pub mod result_builder;
 pub mod schema;
 pub mod shared;
+pub mod warned;
 
 pub use analysis::{
     ALL_ANALYSIS_DESCRIPTORS, ALL_STATISTICAL_DEFAULT_RATIONALES, AnalysisDomainKind, AnalysisKind, AnalysisKindDescriptor, AnalysisKindId,
@@ -184,6 +185,7 @@ pub use schema::{
     null_schema, nullable_schema, number_schema, object_schema, one_of_schema, project_document_schema, ref_schema, string_schema,
 };
 pub use shared::SharedVec;
+pub use warned::Warned;
 
 pub(crate) const fn default_true() -> bool {
     true

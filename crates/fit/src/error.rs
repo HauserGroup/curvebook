@@ -76,6 +76,116 @@ pub enum ParameterNote {
     UnboundedCi,
 }
 
+/// Half-open byte range `[start, end)` within a custom-equation DSL source string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub struct DslSpan {
+    /// Zero-based inclusive start byte offset.
+    pub start: usize,
+    /// Zero-based exclusive end byte offset.
+    pub end: usize,
+}
+
+impl DslSpan {
+    /// Construct a byte-range span `[start, end)`.
+    #[must_use]
+    pub const fn new(start: usize, end: usize) -> Self {
+        Self { start, end }
+    }
+
+    /// Construct an empty point span at byte offset `offset`.
+    #[must_use]
+    pub const fn point(offset: usize) -> Self {
+        Self { start: offset, end: offset }
+    }
+
+    /// Length of the span in bytes (`0` when `end <= start`).
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.end.saturating_sub(self.start)
+    }
+
+    /// Return `true` when the span covers zero bytes.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.end <= self.start
+    }
+
+    /// Shift both bounds forward by `byte_offset` using saturating arithmetic.
+    #[must_use]
+    pub const fn offset_by(self, byte_offset: usize) -> Self {
+        Self { start: self.start.saturating_add(byte_offset), end: self.end.saturating_add(byte_offset) }
+    }
+}
+
+/// Structured compiler diagnostic for the custom equation DSL with primary/secondary byte spans
+/// and actionable user-facing hints.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DslDiagnostic {
+    /// Primary byte span in source pointing at the offending token or position.
+    pub primary_span: DslSpan,
+    /// Optional secondary byte span with a contextual label (for example an unmatched opening
+    /// delimiter or prior parameter/variable definition).
+    pub secondary_span: Option<(DslSpan, String)>,
+    /// Primary human-readable error message.
+    pub message: String,
+    /// Zero or more actionable hints suggesting how to fix the error.
+    pub hints: Vec<String>,
+}
+
+impl DslDiagnostic {
+    /// Construct a diagnostic with a primary byte span and message.
+    #[must_use]
+    pub fn new(primary_span: DslSpan, message: impl Into<String>) -> Self {
+        Self { primary_span, secondary_span: None, message: message.into(), hints: Vec::new() }
+    }
+
+    /// Attach a secondary byte span and contextual label to this diagnostic.
+    #[must_use]
+    pub fn with_secondary(mut self, span: DslSpan, label: impl Into<String>) -> Self {
+        self.secondary_span = Some((span, label.into()));
+        self
+    }
+
+    /// Append an actionable user-facing hint to this diagnostic.
+    #[must_use]
+    pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
+        self.hints.push(hint.into());
+        self
+    }
+
+    /// Construct a duplicate parameter or variable definition diagnostic pairing the offending
+    /// redefinition span with the prior definition span.
+    #[must_use]
+    pub fn duplicate_definition(kind: &str, name: &str, primary_span: DslSpan, prior_span: DslSpan) -> Self {
+        Self::new(primary_span, format!("Duplicate {kind} definition `{name}`"))
+            .with_secondary(prior_span, format!("prior definition of `{name}` here"))
+            .with_hint(format!("Rename or remove the duplicate {kind} `{name}`."))
+    }
+
+    /// Format the primary message together with any secondary span context and hints for display
+    /// inside [`FitError::DslCompileError`].
+    #[must_use]
+    pub fn format_message(&self) -> String {
+        use std::fmt::Write as _;
+
+        let mut out = self.message.clone();
+        if let Some((span, label)) = &self.secondary_span {
+            let _ = write!(out, " ({label} at bytes {}..{})", span.start, span.end);
+        }
+        for hint in &self.hints {
+            let _ = write!(out, "; hint: {hint}");
+        }
+        out
+    }
+
+    /// Convert this diagnostic into a [`FitError::DslCompileError`] at the given 1-based line and
+    /// column while preserving backward-compatible `FitError` variant layout.
+    #[must_use]
+    pub fn into_fit_error(&self, line: usize, column: usize) -> FitError {
+        FitError::dsl_compile_with_diagnostic(line, column, self)
+    }
+}
+
 /// Structured error type returned by `curvebook-fit` routines.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FitError {
@@ -168,6 +278,16 @@ pub enum FitError {
     Math(MathError),
     /// Propagated document validation error from `curvebook-doc`.
     Doc(DocError),
+}
+
+impl FitError {
+    /// Construct a [`FitError::DslCompileError`] from a structured [`DslDiagnostic`], embedding
+    /// any secondary span label and actionable hints in `message` while preserving
+    /// backward-compatible `Display` and variant fields.
+    #[must_use]
+    pub fn dsl_compile_with_diagnostic(line: usize, column: usize, diagnostic: &DslDiagnostic) -> Self {
+        Self::DslCompileError { message: diagnostic.format_message(), line, column }
+    }
 }
 
 impl From<MathError> for FitError {

@@ -11,9 +11,9 @@
 use std::collections::HashMap;
 
 use crate::dsl::ast::{BinaryOp, Expr, Token, TokenKind, UnaryOp};
-use crate::dsl::lexer::tokenize;
+use crate::dsl::lexer::tokenize_with_diagnostic;
 use crate::dsl::limits::{MAX_AST_NODES, MAX_PARSE_DEPTH};
-use crate::error::FitError;
+use crate::error::{DslDiagnostic, DslSpan, FitError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DelimKind {
@@ -23,6 +23,14 @@ enum DelimKind {
 }
 
 impl DelimKind {
+    fn open_str(self) -> &'static str {
+        match self {
+            Self::Paren => "(",
+            Self::Bracket => "[",
+            Self::Brace => "{",
+        }
+    }
+
     fn close_str(self) -> &'static str {
         match self {
             Self::Paren => ")",
@@ -32,12 +40,28 @@ impl DelimKind {
     }
 }
 
+struct ParseError {
+    line: usize,
+    column: usize,
+    diagnostic: DslDiagnostic,
+}
+
+impl ParseError {
+    fn new(line: usize, column: usize, diagnostic: DslDiagnostic) -> Self {
+        Self { line, column, diagnostic }
+    }
+
+    fn into_fit_error(self) -> FitError {
+        self.diagnostic.into_fit_error(self.line, self.column)
+    }
+}
+
 enum ParseOp {
     UnaryPlus,
     Unary(UnaryOp),
     Binary(BinaryOp),
-    Paren { delim: DelimKind, line: usize, col: usize },
-    CallStart { tok: Token, arg_count: usize, bracket: bool },
+    Paren { delim: DelimKind, line: usize, col: usize, span: DslSpan },
+    CallStart { tok: Token, open_span: DslSpan, arg_count: usize, bracket: bool },
 }
 
 impl ParseOp {
@@ -84,6 +108,7 @@ struct Parser<'a> {
     tokens: &'a [Token],
     pos: usize,
     line: usize,
+    source_len: usize,
     depth: usize,
     nodes: usize,
     ops: Vec<ParseOp>,
@@ -91,85 +116,92 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    fn new(tokens: &'a [Token], line: usize) -> Self {
-        Self { tokens, pos: 0, line, depth: 0, nodes: 0, ops: Vec::new(), vals: Vec::new() }
+    fn new(tokens: &'a [Token], line: usize, source_len: usize) -> Self {
+        Self { tokens, pos: 0, line, source_len, depth: 0, nodes: 0, ops: Vec::new(), vals: Vec::new() }
     }
 
-    fn track_node(&mut self, line: usize, col: usize) -> Result<(), FitError> {
+    fn eof_span(&self) -> DslSpan {
+        DslSpan::point(self.source_len)
+    }
+
+    fn track_node(&mut self, line: usize, col: usize, span: DslSpan) -> Result<(), ParseError> {
         self.nodes = self.nodes.saturating_add(1);
         if self.nodes > MAX_AST_NODES {
-            return Err(FitError::DslCompileError { message: format!("Expression AST exceeds maximum nodes ({MAX_AST_NODES})"), line, column: col });
+            return Err(ParseError::new(line, col, DslDiagnostic::new(span, format!("Expression AST exceeds maximum nodes ({MAX_AST_NODES})"))));
         }
         Ok(())
     }
 
-    fn check_depth(&self, line: usize, col: usize) -> Result<(), FitError> {
+    fn check_depth(&self, line: usize, col: usize, span: DslSpan) -> Result<(), ParseError> {
         if self.depth >= MAX_PARSE_DEPTH {
-            return Err(FitError::DslCompileError {
-                message: format!("Expression nesting exceeds maximum depth ({MAX_PARSE_DEPTH})"),
+            return Err(ParseError::new(
                 line,
-                column: col,
-            });
+                col,
+                DslDiagnostic::new(span, format!("Expression nesting exceeds maximum depth ({MAX_PARSE_DEPTH})")),
+            ));
         }
         Ok(())
     }
 
-    fn push_op(&mut self, op: ParseOp, line: usize, col: usize) -> Result<(), FitError> {
+    fn push_op(&mut self, op: ParseOp, line: usize, col: usize, span: DslSpan) -> Result<(), ParseError> {
         if op.counts_toward_depth() {
-            self.check_depth(line, col)?;
+            self.check_depth(line, col, span)?;
             self.depth += 1;
         }
         self.ops.push(op);
         Ok(())
     }
 
-    fn pop_op(&mut self) -> Result<Option<ParseOp>, FitError> {
-        let Some(op) = self.ops.pop() else {
-            return Ok(None);
-        };
+    fn pop_op(&mut self) -> Option<ParseOp> {
+        let op = self.ops.pop()?;
         if op.counts_toward_depth() {
             self.depth = self.depth.saturating_sub(1);
         }
-        Ok(Some(op))
+        Some(op)
     }
 
-    fn apply_op(&mut self, op: ParseOp) -> Result<(), FitError> {
+    fn apply_op(&mut self, op: ParseOp) -> Result<(), ParseError> {
         match op {
             ParseOp::UnaryPlus => Ok(()),
             ParseOp::Unary(uop) => {
-                let rhs = self.vals.pop().ok_or_else(|| FitError::DslCompileError {
-                    message: "Unexpected end of expression".to_owned(),
-                    line: self.line,
-                    column: 1,
-                })?;
+                let rhs = self
+                    .vals
+                    .pop()
+                    .ok_or_else(|| ParseError::new(self.line, 1, DslDiagnostic::new(self.eof_span(), "Unexpected end of expression")))?;
                 self.vals.push(Expr::Unary { op: uop, rhs: Box::new(rhs) });
                 Ok(())
             }
             ParseOp::Binary(bop) => {
                 let (Some(rhs), Some(lhs)) = (self.vals.pop(), self.vals.pop()) else {
-                    return Err(FitError::DslCompileError { message: "Unexpected end of expression".to_owned(), line: self.line, column: 1 });
+                    return Err(ParseError::new(self.line, 1, DslDiagnostic::new(self.eof_span(), "Unexpected end of expression")));
                 };
                 self.vals.push(Expr::Binary { op: bop, lhs: Box::new(lhs), rhs: Box::new(rhs) });
                 Ok(())
             }
-            ParseOp::Paren { delim, line, col } => {
-                Err(FitError::DslCompileError { message: format!("Expected `{}`", delim.close_str()), line, column: col })
-            }
-            ParseOp::CallStart { tok, bracket, .. } => {
-                let close = if bracket { "]" } else { ")" };
-                Err(FitError::DslCompileError {
-                    message: format!("Expected `{close}` after call to `{}`", tok.text),
-                    line: tok.line,
-                    column: tok.col,
-                })
+            ParseOp::Paren { delim, line, col, span } => Err(ParseError::new(
+                line,
+                col,
+                DslDiagnostic::new(self.eof_span(), format!("Expected `{}`", delim.close_str()))
+                    .with_secondary(span, format!("unclosed `{}` opened here", delim.open_str()))
+                    .with_hint(format!("Add a matching `{}` to close `{}`.", delim.close_str(), delim.open_str())),
+            )),
+            ParseOp::CallStart { tok, open_span, bracket, .. } => {
+                let (open, close) = if bracket { ("[", "]") } else { ("(", ")") };
+                Err(ParseError::new(
+                    tok.line,
+                    tok.col,
+                    DslDiagnostic::new(self.eof_span(), format!("Expected `{close}` after call to `{}`", tok.text))
+                        .with_secondary(open_span, format!("unclosed `{open}` for call to `{}` opened here", tok.text))
+                        .with_hint(format!("Add a matching `{close}` to close the call to `{}`.", tok.text)),
+                ))
             }
         }
     }
 
-    fn pop_ops_above(&mut self, min_prec: u8, left_assoc: bool) -> Result<(), FitError> {
+    fn pop_ops_above(&mut self, min_prec: u8, left_assoc: bool) -> Result<(), ParseError> {
         while let Some((top_prec, _)) = self.ops.last().and_then(ParseOp::precedence) {
             if top_prec > min_prec || (left_assoc && top_prec == min_prec) {
-                if let Some(op) = self.pop_op()? {
+                if let Some(op) = self.pop_op() {
                     self.apply_op(op)?;
                 }
             } else {
@@ -179,33 +211,35 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn build_call_expr(tok: Token, args: Vec<Expr>) -> Result<Expr, FitError> {
+    fn build_call_expr(tok: Token, args: Vec<Expr>) -> Result<Expr, ParseError> {
         let upper = tok.text.to_ascii_uppercase();
         if upper == "IF" {
             if args.len() != 3 {
-                return Err(FitError::DslCompileError {
-                    message: "`IF(cond, then, else)` requires 3 arguments".to_owned(),
-                    line: tok.line,
-                    column: tok.col,
-                });
+                return Err(ParseError::new(
+                    tok.line,
+                    tok.col,
+                    DslDiagnostic::new(tok.span, "`IF(cond, then, else)` requires 3 arguments")
+                        .with_hint("Provide condition, then-branch, and else-branch expressions separated by commas."),
+                ));
             }
             let mut it = args.into_iter();
             if let (Some(c), Some(t_br), Some(e_br)) = (it.next(), it.next(), it.next()) {
                 Ok(Expr::If { cond: Box::new(c), then_br: Box::new(t_br), else_br: Box::new(e_br) })
             } else {
-                Err(FitError::DslCompileError { message: "Invalid IF arguments".to_owned(), line: tok.line, column: tok.col })
+                Err(ParseError::new(tok.line, tok.col, DslDiagnostic::new(tok.span, "Invalid IF arguments")))
             }
         } else if upper == "AND" {
             if args.len() < 2 {
-                return Err(FitError::DslCompileError {
-                    message: "`AND(...)` requires at least 2 arguments".to_owned(),
-                    line: tok.line,
-                    column: tok.col,
-                });
+                return Err(ParseError::new(
+                    tok.line,
+                    tok.col,
+                    DslDiagnostic::new(tok.span, "`AND(...)` requires at least 2 arguments")
+                        .with_hint("Pass two or more boolean expressions to `AND(a, b, ...)`."),
+                ));
             }
             let mut it = args.into_iter();
             let Some(mut acc) = it.next() else {
-                return Err(FitError::DslCompileError { message: "Invalid AND arguments".to_owned(), line: tok.line, column: tok.col });
+                return Err(ParseError::new(tok.line, tok.col, DslDiagnostic::new(tok.span, "Invalid AND arguments")));
             };
             for rhs in it {
                 acc = Expr::Binary { op: BinaryOp::And, lhs: Box::new(acc), rhs: Box::new(rhs) };
@@ -213,15 +247,16 @@ impl<'a> Parser<'a> {
             Ok(acc)
         } else if upper == "OR" {
             if args.len() < 2 {
-                return Err(FitError::DslCompileError {
-                    message: "`OR(...)` requires at least 2 arguments".to_owned(),
-                    line: tok.line,
-                    column: tok.col,
-                });
+                return Err(ParseError::new(
+                    tok.line,
+                    tok.col,
+                    DslDiagnostic::new(tok.span, "`OR(...)` requires at least 2 arguments")
+                        .with_hint("Pass two or more boolean expressions to `OR(a, b, ...)`."),
+                ));
             }
             let mut it = args.into_iter();
             let Some(mut acc) = it.next() else {
-                return Err(FitError::DslCompileError { message: "Invalid OR arguments".to_owned(), line: tok.line, column: tok.col });
+                return Err(ParseError::new(tok.line, tok.col, DslDiagnostic::new(tok.span, "Invalid OR arguments")));
             };
             for rhs in it {
                 acc = Expr::Binary { op: BinaryOp::Or, lhs: Box::new(acc), rhs: Box::new(rhs) };
@@ -231,62 +266,72 @@ impl<'a> Parser<'a> {
             if let Some(a) = args.into_iter().next() {
                 Ok(Expr::Unary { op: UnaryOp::Not, rhs: Box::new(a) })
             } else {
-                Err(FitError::DslCompileError { message: "Invalid NOT argument".to_owned(), line: tok.line, column: tok.col })
+                Err(ParseError::new(tok.line, tok.col, DslDiagnostic::new(tok.span, "Invalid NOT argument")))
             }
         } else {
             Ok(Expr::Call { name: tok.text, args })
         }
     }
 
-    fn handle_prefix(&mut self) -> Result<bool, FitError> {
+    fn handle_prefix(&mut self) -> Result<bool, ParseError> {
         let tok = &self.tokens[self.pos];
         match tok.kind {
             TokenKind::Plus => {
-                self.push_op(ParseOp::UnaryPlus, tok.line, tok.col)?;
+                self.push_op(ParseOp::UnaryPlus, tok.line, tok.col, tok.span)?;
                 self.pos += 1;
                 Ok(true)
             }
             TokenKind::Minus => {
-                self.track_node(tok.line, tok.col)?;
-                self.push_op(ParseOp::Unary(UnaryOp::Neg), tok.line, tok.col)?;
+                self.track_node(tok.line, tok.col, tok.span)?;
+                self.push_op(ParseOp::Unary(UnaryOp::Neg), tok.line, tok.col, tok.span)?;
                 self.pos += 1;
                 Ok(true)
             }
             TokenKind::Bang => {
-                self.track_node(tok.line, tok.col)?;
-                self.push_op(ParseOp::Unary(UnaryOp::Not), tok.line, tok.col)?;
+                self.track_node(tok.line, tok.col, tok.span)?;
+                self.push_op(ParseOp::Unary(UnaryOp::Not), tok.line, tok.col, tok.span)?;
                 self.pos += 1;
                 Ok(true)
             }
             TokenKind::LParen => {
-                self.push_op(ParseOp::Paren { delim: DelimKind::Paren, line: tok.line, col: tok.col }, tok.line, tok.col)?;
+                self.push_op(ParseOp::Paren { delim: DelimKind::Paren, line: tok.line, col: tok.col, span: tok.span }, tok.line, tok.col, tok.span)?;
                 self.pos += 1;
                 Ok(true)
             }
             TokenKind::LBracket => {
-                self.push_op(ParseOp::Paren { delim: DelimKind::Bracket, line: tok.line, col: tok.col }, tok.line, tok.col)?;
+                self.push_op(
+                    ParseOp::Paren { delim: DelimKind::Bracket, line: tok.line, col: tok.col, span: tok.span },
+                    tok.line,
+                    tok.col,
+                    tok.span,
+                )?;
                 self.pos += 1;
                 Ok(true)
             }
             TokenKind::LBrace => {
-                self.push_op(ParseOp::Paren { delim: DelimKind::Brace, line: tok.line, col: tok.col }, tok.line, tok.col)?;
+                self.push_op(ParseOp::Paren { delim: DelimKind::Brace, line: tok.line, col: tok.col, span: tok.span }, tok.line, tok.col, tok.span)?;
                 self.pos += 1;
                 Ok(true)
             }
             TokenKind::Number => {
-                self.track_node(tok.line, tok.col)?;
+                self.track_node(tok.line, tok.col, tok.span)?;
                 self.vals.push(Expr::Num(tok.num));
                 self.pos += 1;
                 Ok(false)
             }
             TokenKind::Ident => self.handle_ident_prefix(),
-            _ => Err(FitError::DslCompileError { message: format!("Unexpected token `{}`", tok.text), line: tok.line, column: tok.col }),
+            _ => Err(ParseError::new(
+                tok.line,
+                tok.col,
+                DslDiagnostic::new(tok.span, format!("Unexpected token `{}`", tok.text))
+                    .with_hint("Expected a number, identifier, function call, or opening delimiter here."),
+            )),
         }
     }
 
-    fn handle_ident_prefix(&mut self) -> Result<bool, FitError> {
+    fn handle_ident_prefix(&mut self) -> Result<bool, ParseError> {
         let tok = self.tokens[self.pos].clone();
-        self.track_node(tok.line, tok.col)?;
+        self.track_node(tok.line, tok.col, tok.span)?;
         let next_kind = self.tokens.get(self.pos + 1).map(|t| t.kind);
         if tok.text.eq_ignore_ascii_case("NOT") && next_kind != Some(TokenKind::LParen) && next_kind.is_some() {
             // Prefix `NOT expr` (only when followed by a prefix token, not when standalone identifier).
@@ -304,20 +349,21 @@ impl<'a> Parser<'a> {
                 )
             );
             if starts_expr {
-                self.push_op(ParseOp::Unary(UnaryOp::Not), tok.line, tok.col)?;
+                self.push_op(ParseOp::Unary(UnaryOp::Not), tok.line, tok.col, tok.span)?;
                 self.pos += 1;
                 return Ok(true);
             }
         }
         if next_kind == Some(TokenKind::LParen) {
             if self.tokens.get(self.pos + 2).is_some_and(|t| t.kind == TokenKind::RParen) {
-                self.check_depth(tok.line, tok.col)?;
+                self.check_depth(tok.line, tok.col, tok.span)?;
                 let expr = Self::build_call_expr(tok, Vec::new())?;
                 self.vals.push(expr);
                 self.pos += 3;
                 Ok(false)
             } else {
-                self.push_op(ParseOp::CallStart { tok: tok.clone(), arg_count: 1, bracket: false }, tok.line, tok.col)?;
+                let open_span = self.tokens.get(self.pos + 1).map_or(tok.span, |t| t.span);
+                self.push_op(ParseOp::CallStart { tok: tok.clone(), open_span, arg_count: 1, bracket: false }, tok.line, tok.col, tok.span)?;
                 self.pos += 2;
                 Ok(true)
             }
@@ -327,21 +373,19 @@ impl<'a> Parser<'a> {
             } else if tok.text.eq_ignore_ascii_case("X") {
                 "__curve_x"
             } else {
-                return Err(FitError::DslCompileError {
-                    message: format!("Bracket evaluation `{}[...]` is only supported for `Y[x]` and `X[y]`", tok.text),
-                    line: tok.line,
-                    column: tok.col,
-                });
+                return Err(ParseError::new(
+                    tok.line,
+                    tok.col,
+                    DslDiagnostic::new(tok.span, format!("Bracket evaluation `{}[...]` is only supported for `Y[x]` and `X[y]`", tok.text))
+                        .with_hint("Use parentheses `(...)` for function calls or `Y[x]` / `X[y]` in `[Transforms]`."),
+                ));
             };
             if self.tokens.get(self.pos + 2).is_some_and(|t| t.kind == TokenKind::RBracket) {
-                return Err(FitError::DslCompileError {
-                    message: format!("`{}[...]` requires 1 argument", tok.text),
-                    line: tok.line,
-                    column: tok.col,
-                });
+                return Err(ParseError::new(tok.line, tok.col, DslDiagnostic::new(tok.span, format!("`{}[...]` requires 1 argument", tok.text))));
             }
+            let open_span = self.tokens.get(self.pos + 1).map_or(tok.span, |t| t.span);
             let call_tok = Token { text: curve_fn.to_owned(), ..tok };
-            self.push_op(ParseOp::CallStart { tok: call_tok, arg_count: 1, bracket: true }, tok.line, tok.col)?;
+            self.push_op(ParseOp::CallStart { tok: call_tok, open_span, arg_count: 1, bracket: true }, tok.line, tok.col, tok.span)?;
             self.pos += 2;
             Ok(true)
         } else {
@@ -351,7 +395,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn handle_infix(&mut self) -> Result<bool, FitError> {
+    fn handle_infix(&mut self) -> Result<bool, ParseError> {
         let tok = &self.tokens[self.pos];
         let infix_op = infix_binary_op(tok.kind).or_else(|| {
             if tok.kind == TokenKind::Ident {
@@ -369,10 +413,10 @@ impl<'a> Parser<'a> {
             }
         });
         if let Some((bop, prec, left_assoc)) = infix_op {
-            let (line, col) = (tok.line, tok.col);
-            self.track_node(line, col)?;
+            let (line, col, span) = (tok.line, tok.col, tok.span);
+            self.track_node(line, col, span)?;
             self.pop_ops_above(prec, left_assoc)?;
-            self.push_op(ParseOp::Binary(bop), line, col)?;
+            self.push_op(ParseOp::Binary(bop), line, col, span)?;
             self.pos += 1;
             return Ok(true);
         }
@@ -385,11 +429,12 @@ impl<'a> Parser<'a> {
                         self.pos += 1;
                         Ok(true)
                     }
-                    _ => Err(FitError::DslCompileError {
-                        message: format!("Unexpected trailing token `{}`", tok.text),
-                        line: tok.line,
-                        column: tok.col,
-                    }),
+                    _ => Err(ParseError::new(
+                        tok.line,
+                        tok.col,
+                        DslDiagnostic::new(tok.span, format!("Unexpected trailing token `{}`", tok.text))
+                            .with_hint("Commas are only allowed to separate arguments inside a function call."),
+                    )),
                 }
             }
             TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
@@ -398,23 +443,24 @@ impl<'a> Parser<'a> {
                     TokenKind::RBracket => DelimKind::Bracket,
                     _ => DelimKind::Brace,
                 };
-                let (line, col, text) = (tok.line, tok.col, tok.text.clone());
+                let (line, col, span, text) = (tok.line, tok.col, tok.span, tok.text.clone());
                 self.pop_ops_above(1, true)?;
-                match self.pop_op()? {
+                match self.pop_op() {
                     Some(ParseOp::Paren { delim, .. }) if delim == expected_delim => {
                         self.pos += 1;
                         Ok(false)
                     }
-                    Some(ParseOp::CallStart { tok: call_tok, arg_count, bracket })
+                    Some(ParseOp::CallStart { tok: call_tok, open_span, arg_count, bracket })
                         if (bracket && expected_delim == DelimKind::Bracket) || (!bracket && expected_delim == DelimKind::Paren) =>
                     {
                         if self.vals.len() < arg_count {
-                            let close = if bracket { "]" } else { ")" };
-                            return Err(FitError::DslCompileError {
-                                message: format!("Expected `{close}` after call to `{}`", call_tok.text),
-                                line: call_tok.line,
-                                column: call_tok.col,
-                            });
+                            let (open, close) = if bracket { ("[", "]") } else { ("(", ")") };
+                            return Err(ParseError::new(
+                                call_tok.line,
+                                call_tok.col,
+                                DslDiagnostic::new(span, format!("Expected `{close}` after call to `{}`", call_tok.text))
+                                    .with_secondary(open_span, format!("opening `{open}` for `{}` here", call_tok.text)),
+                            ));
                         }
                         let args = self.vals.split_off(self.vals.len() - arg_count);
                         let expr = Self::build_call_expr(call_tok, args)?;
@@ -422,38 +468,71 @@ impl<'a> Parser<'a> {
                         self.pos += 1;
                         Ok(false)
                     }
-                    Some(ParseOp::Paren { delim, .. }) => Err(FitError::DslCompileError {
-                        message: format!("Mismatched closing delimiter `{text}`; expected `{}`", delim.close_str()),
+                    Some(ParseOp::Paren { delim, span: open_span, .. }) => Err(ParseError::new(
                         line,
-                        column: col,
-                    }),
-                    Some(ParseOp::CallStart { tok: call_tok, bracket, .. }) => {
-                        let close = if bracket { "]" } else { ")" };
-                        Err(FitError::DslCompileError {
-                            message: format!("Mismatched closing delimiter `{text}`; expected `{close}` after `{}`", call_tok.text),
+                        col,
+                        DslDiagnostic::new(span, format!("Mismatched closing delimiter `{text}`; expected `{}`", delim.close_str()))
+                            .with_secondary(open_span, format!("opening `{}` here", delim.open_str()))
+                            .with_hint(format!("Replace `{text}` with `{}` to match `{}`.", delim.close_str(), delim.open_str())),
+                    )),
+                    Some(ParseOp::CallStart { tok: call_tok, open_span, bracket, .. }) => {
+                        let (open, close) = if bracket { ("[", "]") } else { ("(", ")") };
+                        Err(ParseError::new(
                             line,
-                            column: col,
-                        })
+                            col,
+                            DslDiagnostic::new(span, format!("Mismatched closing delimiter `{text}`; expected `{close}` after `{}`", call_tok.text))
+                                .with_secondary(open_span, format!("opening `{open}` for `{}` here", call_tok.text))
+                                .with_hint(format!("Replace `{text}` with `{close}` to close `{}`.", call_tok.text)),
+                        ))
                     }
-                    _ => Err(FitError::DslCompileError { message: format!("Unexpected trailing token `{text}`"), line, column: col }),
+                    _ => Err(ParseError::new(
+                        line,
+                        col,
+                        DslDiagnostic::new(span, format!("Unexpected trailing token `{text}`"))
+                            .with_hint(format!("Remove the extra `{text}` or add a matching opening delimiter.")),
+                    )),
                 }
             }
-            _ => Err(FitError::DslCompileError { message: format!("Unexpected trailing token `{}`", tok.text), line: tok.line, column: tok.col }),
+            _ => Err(ParseError::new(
+                tok.line,
+                tok.col,
+                DslDiagnostic::new(tok.span, format!("Unexpected trailing token `{}`", tok.text))
+                    .with_hint("Insert a binary operator (such as `*` or `+`) between expressions."),
+            )),
         }
     }
 
-    fn parse(mut self) -> Result<Expr, FitError> {
+    fn parse(mut self) -> Result<Expr, ParseError> {
         if self.tokens.is_empty() {
-            return Err(FitError::DslCompileError { message: "Unexpected end of expression".to_owned(), line: self.line, column: 1 });
+            return Err(ParseError::new(self.line, 1, DslDiagnostic::new(self.eof_span(), "Unexpected end of expression")));
         }
         let mut expect_prefix = true;
         while self.pos < self.tokens.len() {
             expect_prefix = if expect_prefix { self.handle_prefix()? } else { self.handle_infix()? };
         }
         if expect_prefix {
-            return Err(FitError::DslCompileError { message: "Unexpected end of expression".to_owned(), line: self.line, column: 1 });
+            let mut diag = DslDiagnostic::new(self.eof_span(), "Unexpected end of expression");
+            if let Some(op) = self.ops.last() {
+                match op {
+                    ParseOp::Paren { delim, span, .. } => {
+                        diag = diag.with_secondary(*span, format!("unclosed `{}` opened here", delim.open_str())).with_hint(format!(
+                            "Complete the expression and close `{}` with `{}`.",
+                            delim.open_str(),
+                            delim.close_str()
+                        ));
+                    }
+                    ParseOp::CallStart { tok, open_span, bracket, .. } => {
+                        let (open, close) = if *bracket { ("[", "]") } else { ("(", ")") };
+                        diag = diag
+                            .with_secondary(*open_span, format!("unclosed `{open}` for `{}` opened here", tok.text))
+                            .with_hint(format!("Provide the missing argument and close `{}` with `{close}`.", tok.text));
+                    }
+                    _ => {}
+                }
+            }
+            return Err(ParseError::new(self.line, 1, diag));
         }
-        while let Some(op) = self.pop_op()? {
+        while let Some(op) = self.pop_op() {
             self.apply_op(op)?;
         }
         if self.vals.len() == 1
@@ -461,7 +540,7 @@ impl<'a> Parser<'a> {
         {
             Ok(expr)
         } else {
-            Err(FitError::DslCompileError { message: "Unexpected end of expression".to_owned(), line: self.line, column: 1 })
+            Err(ParseError::new(self.line, 1, DslDiagnostic::new(self.eof_span(), "Unexpected end of expression")))
         }
     }
 }
@@ -472,7 +551,7 @@ pub(crate) fn parse_expr_collecting_locs(
     col_offset: usize,
     ident_locs: Option<&mut HashMap<String, (usize, usize)>>,
 ) -> Result<Expr, FitError> {
-    let tokens = tokenize(input, line)?;
+    let tokens = tokenize_with_diagnostic(input, line).map_err(|diag| diag.into_fit_error(line, diag.primary_span.start.saturating_add(1)))?;
     if let Some(locs) = ident_locs {
         for (idx, tok) in tokens.iter().enumerate() {
             if tok.kind == TokenKind::Ident
@@ -486,7 +565,13 @@ pub(crate) fn parse_expr_collecting_locs(
             }
         }
     }
-    Parser::new(&tokens, line).parse()
+    Parser::new(&tokens, line, input.len()).parse().map_err(ParseError::into_fit_error)
+}
+
+pub(in crate::dsl) fn parse_expr_with_diagnostic(input: &str, line: usize) -> Result<(Expr, Vec<Token>), DslDiagnostic> {
+    let tokens = tokenize_with_diagnostic(input, line)?;
+    let expr = Parser::new(&tokens, line, input.len()).parse().map_err(|err| err.diagnostic)?;
+    Ok((expr, tokens))
 }
 
 pub(in crate::dsl) enum LocalResolver<'a> {

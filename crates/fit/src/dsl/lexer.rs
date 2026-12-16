@@ -5,9 +5,9 @@
 //!   Tools*, 2nd ed. Addison-Wesley.
 
 use crate::dsl::ast::{Token, TokenKind};
-use crate::error::FitError;
+use crate::error::{DslDiagnostic, DslSpan};
 
-pub(in crate::dsl) fn tokenize(input: &str, line: usize) -> Result<Vec<Token>, FitError> {
+pub(in crate::dsl) fn tokenize_with_diagnostic(input: &str, line: usize) -> Result<Vec<Token>, DslDiagnostic> {
     let bytes = input.as_bytes();
     let mut tokens = Vec::new();
     let mut i = 0;
@@ -37,17 +37,13 @@ pub(in crate::dsl) fn tokenize(input: &str, line: usize) -> Result<Vec<Token>, F
                     i = save;
                 }
             }
-            let slice = input.get(start..i).ok_or_else(|| FitError::DslCompileError {
-                message: "Invalid numeric literal span".to_owned(),
-                line,
-                column: col,
+            let span = DslSpan::new(start, i);
+            let slice = input.get(start..i).ok_or_else(|| DslDiagnostic::new(span, "Invalid numeric literal span"))?;
+            let num = slice.parse::<f64>().map_err(|_| {
+                DslDiagnostic::new(span, format!("Invalid numeric literal `{slice}`"))
+                    .with_hint("Use standard decimal or scientific notation such as `1.5e-3`.")
             })?;
-            let num = slice.parse::<f64>().map_err(|_| FitError::DslCompileError {
-                message: format!("Invalid numeric literal `{slice}`"),
-                line,
-                column: col,
-            })?;
-            tokens.push(Token { kind: TokenKind::Number, text: slice.to_owned(), num, line, col });
+            tokens.push(Token { kind: TokenKind::Number, text: slice.to_owned(), num, line, col, span });
             continue;
         }
         if ch.is_ascii_alphabetic() || ch == b'_' {
@@ -55,8 +51,9 @@ pub(in crate::dsl) fn tokenize(input: &str, line: usize) -> Result<Vec<Token>, F
             while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                 i += 1;
             }
+            let span = DslSpan::new(start, i);
             let ident = input.get(start..i).unwrap_or("");
-            tokens.push(Token { kind: TokenKind::Ident, text: ident.to_owned(), num: 0.0, line, col });
+            tokens.push(Token { kind: TokenKind::Ident, text: ident.to_owned(), num: 0.0, line, col, span });
             continue;
         }
         let next = bytes.get(i + 1).copied().unwrap_or(0);
@@ -88,11 +85,15 @@ pub(in crate::dsl) fn tokenize(input: &str, line: usize) -> Result<Vec<Token>, F
             (b'!', _) => (TokenKind::Bang, 1),
             _ => {
                 let bad_ch = input.get(i..).and_then(|s| s.chars().next()).unwrap_or(ch as char);
-                return Err(FitError::DslCompileError { message: format!("Unexpected character `{bad_ch}`"), line, column: col });
+                let span = DslSpan::new(i, i.saturating_add(bad_ch.len_utf8()));
+                return Err(
+                    DslDiagnostic::new(span, format!("Unexpected character `{bad_ch}`")).with_hint("Remove or replace the unsupported character.")
+                );
             }
         };
+        let span = DslSpan::new(i, i + len);
         let text = input.get(i..i + len).unwrap_or("").to_owned();
-        tokens.push(Token { kind, text, num: 0.0, line, col });
+        tokens.push(Token { kind, text, num: 0.0, line, col, span });
         i += len;
     }
     Ok(tokens)
