@@ -135,7 +135,7 @@ pub(super) fn render_graph_context_menu(
                 intents.push_ui("ui.image.format.open", json!({ "sheet_id": gs.id.as_str(), "annotation_index": ann_idx }));
             }
             GraphCtxAction::RemoveAnnotation(ann_idx) => {
-                commit_graph_remove_annotation(gs, ann_idx, state, intents);
+                commit_graph_remove_annotation(gs, ann_idx, &ov.app.locale, state, intents);
             }
             GraphCtxAction::ToggleGrid => intents.push_ui("ui.gridOverlay.toggle", json!({})),
         }
@@ -282,6 +282,13 @@ pub(super) fn render_layout_context_menu_popup(
         match *action {
             LayoutCtxAction::Reorder(panel_idx, action_str) => {
                 intents.push_engine("layout.reorderPanel", json!({ "sheet_id": ls.id.as_str(), "panel_index": panel_idx, "action": action_str }));
+                super::a11y_spatial::announce_layout_panel(
+                    &mut state.live_announcements,
+                    &ov.app.locale,
+                    ls,
+                    panel_idx,
+                    super::a11y_spatial::format_canvas_reordered,
+                );
             }
             LayoutCtxAction::RemovePanel(panel_idx) => {
                 if state.selected_panel_index == Some(panel_idx) {
@@ -295,6 +302,13 @@ pub(super) fn render_layout_context_menu_popup(
                     state.editing_textbox = None;
                 }
                 intents.push_engine("layout.removePanel", json!({ "sheet_id": ls.id.as_str(), "panel_index": panel_idx }));
+                super::a11y_spatial::announce_layout_panel(
+                    &mut state.live_announcements,
+                    &ov.app.locale,
+                    ls,
+                    panel_idx,
+                    super::a11y_spatial::format_canvas_removed,
+                );
             }
             LayoutCtxAction::CopyImage => intents.push(UiIntent::WorkspaceCopy { dpi: crate::FIGURE_CLIPBOARD_DPI }),
             LayoutCtxAction::FormatTable(panel_idx) => {
@@ -311,6 +325,7 @@ pub(super) fn render_layout_context_menu_popup(
             LayoutCtxAction::AddGraphPanel(idx) => {
                 if let Some(gs) = graphs.get(idx) {
                     intents.push_engine("layout.addPanel", json!({ "sheet_id": ls.id.as_str(), "kind": "graph", "graph_sheet_id": gs.id.as_str() }));
+                    state.live_announcements.push_polite("canvas", super::a11y_spatial::format_canvas_added(&ov.app.locale, &gs.title), None);
                 }
             }
         }

@@ -909,6 +909,16 @@ fn build_ui_tree_snapshot_inner(
         None
     };
 
+    let mut live_announcements: Vec<crate::inspect::UiLiveAnnouncement> = views
+        .center_stage
+        .live_announcements
+        .iter()
+        .chain(views.canvas_view.live_announcements.iter())
+        .chain(views.center_stage.secondary_canvas_view.live_announcements.iter())
+        .cloned()
+        .collect();
+    live_announcements.sort_by_key(|a| a.seq);
+
     UiTreeSnapshot {
         active_sheet_id,
         active_sheet_kind,
@@ -943,6 +953,7 @@ fn build_ui_tree_snapshot_inner(
         canvas_elements,
         grid_cells,
         dialog: dialog_out,
+        live_announcements,
     }
 }
 

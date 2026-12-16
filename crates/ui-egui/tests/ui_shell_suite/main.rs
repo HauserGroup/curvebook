@@ -11,6 +11,7 @@ mod analysis_param_footers;
 mod analyze_settings_first;
 mod ancova_multivariate_ui;
 mod buffered_studio_edits;
+mod canvas_spatial_a11y;
 mod chrome_motion_scroll;
 mod cjk_rtl_hidpi_desktop_qa;
 mod control_auth_and_panic;

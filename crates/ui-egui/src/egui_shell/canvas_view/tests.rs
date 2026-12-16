@@ -1162,3 +1162,26 @@ fn page_layout_preset_and_orientation_rescale_all_item_kinds_inside_page() {
         assert!(b.y + b.height <= rotated_page.height + 0.1);
     }
 }
+
+#[test]
+fn ruler_ticks_points_use_clean_decimal_steps_and_pixels_scale_by_dpi() {
+    use super::layout_hud::{RulerDisplayUnit, compute_ruler_ticks, compute_ruler_ticks_for_display_unit};
+    use curvebook_tools::canvas::PhysicalUnit;
+
+    let pt_ticks = compute_ruler_ticks(0.0, 0.0, 300.0, 1.0, PhysicalUnit::Points);
+    assert!(pt_ticks.len() >= 4, "expected at least 4 pt ticks, got {pt_ticks:?}");
+    let step_pt = pt_ticks[1].1 - pt_ticks[0].1;
+    assert!(matches!(step_pt, 10 | 20 | 50 | 100), "expected clean decimal pt step, got {step_pt}");
+
+    let px_300 = compute_ruler_ticks_for_display_unit(0.0, 0.0, 300.0, 1.0, RulerDisplayUnit::Pixels, 300.0);
+    let px_96 = compute_ruler_ticks_for_display_unit(0.0, 0.0, 300.0, 1.0, RulerDisplayUnit::Pixels, 96.0);
+    assert!(px_300.len() >= 2 && px_96.len() >= 2);
+    let step_300 = px_300[1].1 - px_300[0].1;
+    let step_96 = px_96[1].1 - px_96[0].1;
+    assert!(step_300 > step_96, "300 DPI pixel step ({step_300}) should exceed 96 DPI pixel step ({step_96})");
+
+    assert_eq!(RulerDisplayUnit::Millimeters.next(), RulerDisplayUnit::Inches);
+    assert_eq!(RulerDisplayUnit::Inches.next(), RulerDisplayUnit::Points);
+    assert_eq!(RulerDisplayUnit::Points.next(), RulerDisplayUnit::Pixels);
+    assert_eq!(RulerDisplayUnit::Pixels.next(), RulerDisplayUnit::Millimeters);
+}

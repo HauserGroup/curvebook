@@ -1,6 +1,7 @@
 //! Native `egui` async `ChartScene` / `LayoutScene` viewport (`docs/planning/gui-layout-spec.md`
 //! §8.11A & §8.12, `R15.3`).
 
+pub(crate) mod a11y_spatial;
 mod async_raster;
 mod context_menus;
 mod embedded_objects;
@@ -123,6 +124,8 @@ pub struct CanvasViewEguiState {
     pub task_bar_place: KeyedPlace,
     /// Live raster layers that move a dragged graph annotation with the pointer.
     pub annotation_drag_preview: Option<async_raster::drag_preview::AnnotationDragPreview>,
+    /// Bounded queue of `Live::Polite` AccessKit announcements for explicit canvas edits (`I9.6`, `R36.11`).
+    pub live_announcements: a11y_spatial::LiveRegionQueue,
 }
 
 impl Default for CanvasViewEguiState {
@@ -165,6 +168,7 @@ impl Default for CanvasViewEguiState {
             dragging_user_guide: None,
             task_bar_place: KeyedPlace::default(),
             annotation_drag_preview: None,
+            live_announcements: a11y_spatial::LiveRegionQueue::default(),
         }
     }
 }
@@ -552,6 +556,14 @@ pub fn render_canvas_view_for_sheet(
     }
 
     async_raster::drag_preview::paint_pending_drag_overlay(&clipped_painter, state);
+
+    let live_region_id = if ctx_in.is_secondary_split { "canvas_secondary" } else { "canvas_primary" };
+    a11y_spatial::emit_polite_live_region(
+        ui,
+        live_region_id,
+        crate::tr(&app.locale, "a11y.live_region.canvas"),
+        state.live_announcements.latest().map(|a| a.message.as_str()),
+    );
 
     // Edge-scrolling during active layout/annotation drag when pointer is held near a canvas edge.
     if ctx_in.enabled

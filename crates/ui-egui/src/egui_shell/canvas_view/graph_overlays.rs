@@ -20,6 +20,7 @@ use crate::egui_shell::ui_kit::{LinkButtonSpec, TooltipSpec, link_button, show_f
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::inspect::ZLayer;
 
+use super::a11y_spatial::{self, SpatialCanvasItem};
 use super::context_menus::render_graph_context_menu;
 use super::embedded_objects::{GraphEmbeddedTarget, render_graph_embedded_objects};
 use super::inline_text::render_inline_canvas_text_editor;
@@ -49,6 +50,7 @@ pub(super) struct GraphOverlayCtx<'a> {
     pub(super) mat_rect: Rect,
     pub(super) paper_rect: Rect,
     pub(super) tokens: &'a Tokens,
+    pub(super) locale: &'a str,
     pub(super) locale_preset: &'a crate::i18n::LocalePreset,
 }
 
@@ -255,7 +257,7 @@ pub(super) fn render_graph_hud_overlays(
         );
     }
 
-    let ov = GraphOverlayCtx { gs, doc, scene, mat_rect, paper_rect, tokens, locale_preset: &app.locale_preset };
+    let ov = GraphOverlayCtx { gs, doc, scene, mat_rect, paper_rect, tokens, locale: &app.locale, locale_preset: &app.locale_preset };
 
     // 3. Pairwise Significance Brackets & Compact Letter Display (CLD) HUD
     let has_pairwise_results = doc.result_sheets.iter().any(|r| !r.pairwise_comparisons.is_empty());
@@ -501,9 +503,10 @@ fn render_live_tex_equations(
     state: &mut CanvasViewEguiState,
     meta: &mut FrameInspectMeta,
 ) -> Vec<Rect> {
-    let GraphOverlayCtx { gs, doc, scene, paper_rect, .. } = *ov;
+    let GraphOverlayCtx { gs, doc, scene, paper_rect, locale, .. } = *ov;
     let (sx, sy) = scale_xy;
-    let mut rects = Vec::new();
+    let mut candidates = Vec::new();
+    let mut spatial_items = Vec::new();
     let mut eq_idx = 0usize;
 
     for (ann_idx, ann) in gs.spec.annotations.iter().enumerate() {
@@ -526,20 +529,29 @@ fn render_live_tex_equations(
             vec2((eff_bounds.width as f32 * sx).max(16.0), (eff_bounds.height as f32 * sy).max(12.0)),
         );
         let wid = format!("canvas.tex_equation.{eq_idx}");
+        spatial_items.push(SpatialCanvasItem { source_index: eq_idx, widget_id: wid.clone(), label: tex.clone(), bounds_pt: eff_bounds });
+        candidates.push((wid, tex, box_rect));
+        eq_idx += 1;
+    }
+
+    let ordered = a11y_spatial::order_with_cues(&spatial_items, [scene.width_pt, scene.height_pt], locale);
+    let mut rects = Vec::with_capacity(candidates.len());
+    for (pos_idx, cues) in ordered {
+        let (wid, tex, box_rect) = &candidates[pos_idx];
         let box_vis = box_rect.intersect(ov.mat_rect).intersect(ui.clip_rect()).intersect(meta.viewport_rect);
         if box_vis.width() >= 2.0 && box_vis.height() >= 2.0 {
             let resp = ui.allocate_rect(box_vis, Sense::hover());
-            let ak_tex = tex.clone();
+            let ak_tex = cues.format_accessible_label(tex);
             resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, ak_tex.clone()));
             meta.record_response(
                 ui,
                 &resp,
                 FrameInspectEntryInput {
-                    widget_id: &wid,
+                    widget_id: wid,
                     role: "label",
-                    label: &tex,
+                    label: tex,
                     command_id: None,
-                    value: Some(json!({ "tex": tex })),
+                    value: Some(cues.merge_into_value(json!({ "tex": tex }))),
                     enabled: true,
                     disabled_reason: None,
                     z_layer: ZLayer::FloatingOverlay,
@@ -548,8 +560,7 @@ fn render_live_tex_equations(
                 },
             );
         }
-        rects.push(box_rect);
-        eq_idx += 1;
+        rects.push(*box_rect);
     }
 
     state.tex_equation_count = eq_idx;

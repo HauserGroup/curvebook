@@ -13,6 +13,7 @@ use crate::UiApp;
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::inspect::ZLayer;
 
+use super::a11y_spatial;
 use super::async_raster::resolve_cached_scene;
 use super::context_menus::render_layout_context_menu_popup;
 use super::embedded_objects::{CANVAS_HANDLE_SIZE, RectHandleCommit, SelectedImageTarget, image_handle_rects, render_selected_image_handles};
@@ -134,18 +135,22 @@ pub(super) fn render_layout_hud_overlays(
 
     let studio_size_preview = crate::egui_shell::trailing_studio::studio_panel_size_preview(ui.ctx());
     let mut panel_rects = Vec::with_capacity(ls.spec.items.len());
+    let mut panel_bounds = Vec::with_capacity(ls.spec.items.len());
     for (idx, item) in ls.spec.items.iter().enumerate() {
         let bounds = resolve_layout_panel_bounds_with_preview(state, &ls.id, idx, item, studio_size_preview.as_ref());
-        let r = doc_rect_to_screen(paper_rect, sx, sy, bounds);
-        panel_rects.push((idx, item, bounds, r));
+        panel_bounds.push(bounds);
+        panel_rects.push((idx, item, bounds, doc_rect_to_screen(paper_rect, sx, sy, bounds)));
     }
+    let ordered_panels = a11y_spatial::order_layout_panels(ls, &panel_bounds, &app.locale);
 
+    let z_hit_rects: Vec<(usize, Rect)> = panel_rects.iter().map(|&(idx, _, _, r)| (idx, r.intersect(mat_rect).intersect(ui.clip_rect()))).collect();
     let plot_origins = collect_layout_snap_plot_origins(ui.ctx(), app, ls, state);
 
     let mut panel_opened_ctx_menu = false;
     let mut any_panel_clicked = false;
     let mut inline_edit_claimed = false;
-    for (idx, item, bounds, r) in panel_rects {
+    for (pos_idx, badge, cues) in ordered_panels {
+        let (idx, item, bounds, r) = panel_rects[pos_idx];
         let is_editing_this = matches!(item, LayoutItem::TextCallout { .. })
             && state.editing_textbox.as_ref().is_some_and(|e| e.sheet_id == ls.id && e.annotation_index == idx);
         if is_editing_this {
@@ -160,8 +165,16 @@ pub(super) fn render_layout_hud_overlays(
             continue;
         }
         let selected = state.selected_panel_index == Some(idx);
+        let dragging_this = state.layout_drag.as_ref().is_some_and(|d| d.item_index == idx);
+        let occluded = !dragging_this && a11y_spatial::is_pointer_occluded_by_higher_z(ptr_pos, idx, r_vis, &z_hit_rects);
         let suppress_drag = pointer_in_img_handle || resize_or_rot_active || pointer_in_panel_resize || panel_resize_active;
-        let sense = if ctx_in.enabled && !suppress_drag { Sense::click_and_drag() } else { Sense::hover() };
+        let sense = if occluded {
+            Sense::focusable_noninteractive()
+        } else if ctx_in.enabled && !suppress_drag {
+            Sense::click_and_drag()
+        } else {
+            Sense::hover()
+        };
         let p_resp = ui.interact(r_vis, Id::unique(("layout_panel", ctx_in.is_secondary_split, ls.id.as_str(), idx)), sense);
 
         let stroke_col = if selected {
@@ -175,7 +188,6 @@ pub(super) fn render_layout_hud_overlays(
             painter.rect_stroke(r, CornerRadius::ZERO, Stroke::new(if selected { 2.0 } else { 1.0 }, stroke_col), StrokeKind::Inside);
         }
 
-        let badge = ls.spec.panel_badges.badge_for(idx).unwrap_or_else(|| format!("P{}", idx + 1));
         if selected || p_resp.hovered() {
             let chip_rect = Rect::from_min_size(r.min + vec2(4.0, 4.0), vec2(30.0, 20.0));
             painter.rect_filled(chip_rect, CornerRadius::same(tokens.metrics.radius_sm), tokens.accent_strong);
@@ -189,19 +201,19 @@ pub(super) fn render_layout_hud_overlays(
         }
 
         let wid = format!("canvas.layout_panel.{idx}");
-        let panel_label = format!("Layout Panel {badge}");
-        let panel_ak = panel_label.clone();
+        let base_lbl = format!("Layout Panel {badge}");
+        let ak_clone = cues.format_accessible_label(&base_lbl);
         let panel_enabled = ctx_in.enabled;
-        p_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, panel_enabled, panel_ak.clone()));
+        p_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, panel_enabled, ak_clone.clone()));
         meta.record_response(
             ui,
             &p_resp,
             FrameInspectEntryInput {
                 widget_id: &wid,
                 role: "button",
-                label: &panel_label,
+                label: &base_lbl,
                 command_id: None,
-                value: Some(json!({ "selected": selected, "x": bounds.x, "y": bounds.y })),
+                value: Some(cues.merge_into_value(json!({ "selected": selected, "x": bounds.x, "y": bounds.y }))),
                 enabled: ctx_in.enabled,
                 disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
                 z_layer: ZLayer::FloatingOverlay,
@@ -318,6 +330,10 @@ pub(super) fn render_layout_hud_overlays(
                     if let Some(target_item) = updated_items.get_mut(idx) {
                         set_layout_item_bounds_doc(target_item, drag.current_bounds_pt);
                         intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "items": updated_items } }));
+                        let b = drag.current_bounds_pt;
+                        a11y_spatial::announce_layout_panel(&mut state.live_announcements, &app.locale, ls, idx, |loc, obj| {
+                            a11y_spatial::format_canvas_moved(loc, obj, b.x, b.y)
+                        });
                     }
                 }
                 state.active_snap_guides.clear();
@@ -337,7 +353,7 @@ pub(super) fn render_layout_hud_overlays(
         || pointer_in_panel_resize
         || resize_or_rot_active
         || panel_resize_active;
-    handle_layout_canvas_deselect_and_delete(ui, ls, canvas_resp, ctx_in, suppress_deselect, state, intents);
+    handle_layout_canvas_deselect_and_delete(ui, &ov, ls, canvas_resp, (ctx_in.pane_focused, suppress_deselect), state, intents);
 
     if let Some((sel_idx, init_bounds, rot_deg, lock_aspect)) = selected_img {
         let page = ls.spec.page_size_pt();
@@ -451,24 +467,25 @@ fn sync_newly_inserted_callout_edit(ui: &egui::Ui, ls: &LayoutSheet, is_secondar
 
 fn handle_layout_canvas_deselect_and_delete(
     ui: &mut egui::Ui,
+    ov: &CanvasOverlayCtx<'_>,
     ls: &LayoutSheet,
     canvas_resp: &egui::Response,
-    ctx_in: &CanvasViewContext<'_>,
-    suppress_deselect: bool,
+    (pane_focused, suppress_deselect): (bool, bool),
     state: &mut CanvasViewEguiState,
     intents: &mut PendingUiIntents,
 ) {
-    if !ctx_in.enabled {
+    if !ov.enabled {
         return;
     }
     if !suppress_deselect && canvas_resp.clicked() {
         state.selected_panel_index = None;
         state.selected_graph_annotation = None;
     }
-    if ctx_in.pane_focused && state.editing_textbox.is_none() && state.layout_context_menu.is_none() && !ui.ctx().egui_wants_keyboard_input() {
+    if pane_focused && state.editing_textbox.is_none() && state.layout_context_menu.is_none() && !ui.ctx().egui_wants_keyboard_input() {
         if state.selected_panel_index.is_some() && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Escape) {
             state.selected_panel_index = None;
             state.selected_graph_annotation = None;
+            a11y_spatial::surrender_focused_widget(ui);
         } else if let Some(sel_idx) = state.selected_panel_index
             && sel_idx < ls.spec.items.len()
             && (crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Delete)
@@ -476,6 +493,7 @@ fn handle_layout_canvas_deselect_and_delete(
         {
             state.selected_panel_index = None;
             intents.push_engine("layout.removePanel", json!({ "sheet_id": ls.id.as_str(), "panel_index": sel_idx }));
+            a11y_spatial::announce_layout_panel(&mut state.live_announcements, &ov.app.locale, ls, sel_idx, a11y_spatial::format_canvas_removed);
         }
     }
 }
@@ -1154,6 +1172,10 @@ fn render_layout_panel_resize_handles(
                 if let Some(target_item) = updated_items.get_mut(sel_idx) {
                     set_layout_item_bounds_doc(target_item, drag.current_bounds_pt);
                     intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "items": updated_items } }));
+                    let b = drag.current_bounds_pt;
+                    a11y_spatial::announce_layout_panel(&mut state.live_announcements, &ov.app.locale, ls, sel_idx, |loc, obj| {
+                        a11y_spatial::format_canvas_resized(loc, obj, b.width, b.height)
+                    });
                 }
             }
             state.active_snap_guides.clear();
@@ -1271,14 +1293,9 @@ fn render_empty_layout_slot_placeholders(
                 if let Some(gs) = unplaced.or_else(|| (graphs.len() == 1).then(|| &graphs[0])) {
                     intents.push_engine(
                         "layout.addPanel",
-                        json!({
-                            "sheet_id": ls.id.as_str(),
-                            "kind": "graph",
-                            "graph_sheet_id": gs.id.as_str(),
-                            "row": r,
-                            "col": c,
-                        }),
+                        json!({ "sheet_id": ls.id.as_str(), "kind": "graph", "graph_sheet_id": gs.id.as_str(), "row": r, "col": c }),
                     );
+                    state.live_announcements.push_polite("canvas", a11y_spatial::format_canvas_added(&ov.app.locale, &gs.title), None);
                 } else {
                     state.layout_context_menu = Some((ls.id.clone(), None, slot_r.center()));
                 }
@@ -1326,33 +1343,15 @@ fn render_layout_inline_callout_editor(
             if let Some(LayoutItem::TextCallout { markdown, .. }) = updated_items.get_mut(panel_idx) {
                 *markdown = new_md;
                 intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "items": updated_items } }));
+                a11y_spatial::announce_layout_panel(
+                    &mut state.live_announcements,
+                    &ov.app.locale,
+                    ls,
+                    panel_idx,
+                    a11y_spatial::format_canvas_text_updated,
+                );
             }
             claimed
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ruler_ticks_points_use_clean_decimal_steps_and_pixels_scale_by_dpi() {
-        let pt_ticks = compute_ruler_ticks(0.0, 0.0, 300.0, 1.0, PhysicalUnit::Points);
-        assert!(pt_ticks.len() >= 4, "expected at least 4 pt ticks, got {pt_ticks:?}");
-        let step_pt = pt_ticks[1].1 - pt_ticks[0].1;
-        assert!(matches!(step_pt, 10 | 20 | 50 | 100), "expected clean decimal pt step, got {step_pt}");
-
-        let px_300 = compute_ruler_ticks_for_display_unit(0.0, 0.0, 300.0, 1.0, RulerDisplayUnit::Pixels, 300.0);
-        let px_96 = compute_ruler_ticks_for_display_unit(0.0, 0.0, 300.0, 1.0, RulerDisplayUnit::Pixels, 96.0);
-        assert!(px_300.len() >= 2 && px_96.len() >= 2);
-        let step_300 = px_300[1].1 - px_300[0].1;
-        let step_96 = px_96[1].1 - px_96[0].1;
-        assert!(step_300 > step_96, "300 DPI pixel step ({step_300}) should exceed 96 DPI pixel step ({step_96})");
-
-        assert_eq!(RulerDisplayUnit::Millimeters.next(), RulerDisplayUnit::Inches);
-        assert_eq!(RulerDisplayUnit::Inches.next(), RulerDisplayUnit::Points);
-        assert_eq!(RulerDisplayUnit::Points.next(), RulerDisplayUnit::Pixels);
-        assert_eq!(RulerDisplayUnit::Pixels.next(), RulerDisplayUnit::Millimeters);
     }
 }

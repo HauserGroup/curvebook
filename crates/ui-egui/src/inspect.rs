@@ -106,6 +106,17 @@ pub struct UiDialogSnapshot {
     pub buttons: Vec<UiWidgetNode>,
 }
 
+/// Single AccessKit live-region announcement (`Live::Polite`) surfaced by `ui.inspect` (`I9.4`, `I9.6`, `R36.11`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiLiveAnnouncement {
+    pub seq: u64,
+    pub source: String,
+    pub politeness: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_widget_id: Option<String>,
+}
+
 /// Non-fatal import warnings state exposed by `ui.inspect` (`R10.29`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportWarningsSnapshot {
@@ -149,6 +160,8 @@ pub struct UiTreeSnapshot {
     pub grid_cells: Option<Vec<UiWidgetNode>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dialog: Option<UiDialogSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub live_announcements: Vec<UiLiveAnnouncement>,
 }
 
 impl UiTreeSnapshot {
