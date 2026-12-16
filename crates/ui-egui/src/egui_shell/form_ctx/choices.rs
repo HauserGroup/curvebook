@@ -399,6 +399,22 @@ impl FormCtx<'_> {
     /// translated labels switch automatically to an aligned 2-column grid or vertical stack
     /// (never a ragged multi-row wrapping cloud).
     pub fn radio_grid<'b, T>(&mut self, items: impl IntoIterator<Item = RadioItem<'b, T>>, is_selected: impl Fn(&T) -> bool) -> Option<T> {
+        self.radio_grid_inner(items, is_selected, MAX_INLINE_CHOICE_OPTIONS)
+    }
+
+    /// Render self-recording modal radio options directly in an aligned 2-column grid (or single
+    /// vertical stack on narrow viewports) so sibling subgroups snap to the exact same two
+    /// alignment rails even when a subgroup has `<= 3` items (`I5.7`).
+    pub fn radio_two_col<'b, T>(&mut self, items: impl IntoIterator<Item = RadioItem<'b, T>>, is_selected: impl Fn(&T) -> bool) -> Option<T> {
+        self.radio_grid_inner(items, is_selected, 0)
+    }
+
+    fn radio_grid_inner<'b, T>(
+        &mut self,
+        items: impl IntoIterator<Item = RadioItem<'b, T>>,
+        is_selected: impl Fn(&T) -> bool,
+        max_inline: usize,
+    ) -> Option<T> {
         let items: Vec<RadioItem<'b, T>> = items.into_iter().collect();
         if items.is_empty() {
             return None;
@@ -406,7 +422,7 @@ impl FormCtx<'_> {
         let m = self.tokens.metrics;
         let avail_w = self.ui.available_width().max(64.0);
         let widths: Vec<f32> = items.iter().map(|it| measure_choice_row_width(self.ui, self.tokens, &it.label)).collect();
-        let layout = resolve_choice_group_layout(&widths, avail_w, MAX_INLINE_CHOICE_OPTIONS, m.space_md, m.space_lg, 340.0);
+        let layout = resolve_choice_group_layout(&widths, avail_w, max_inline, m.space_md, m.space_lg, 340.0);
         let mut picked = None;
         match layout {
             ChoiceGroupLayout::InlineRow => {

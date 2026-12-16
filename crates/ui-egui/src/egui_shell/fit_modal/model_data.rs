@@ -127,6 +127,7 @@ pub(super) struct FitModelTabCtx<'a> {
     pub(super) spec: &'a curvebook_doc::AnalysisSpec,
     pub(super) nl: &'a NonlinearFitSpec,
     pub(super) param_names: &'a [String],
+    pub(super) avail_h: f32,
 }
 
 pub(super) fn render_fit_model_tab(
@@ -138,7 +139,8 @@ pub(super) fn render_fit_model_tab(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let FitModelTabCtx { spec, nl, param_names } = model_ctx;
+    let FitModelTabCtx { spec, nl, param_names, avail_h } = model_ctx;
+    let tab_top = ui.cursor().top();
     let mut form = FormCtx::modal(ui, tokens, meta);
     let preview_params: Vec<(String, f64)> = param_names.iter().map(|p| (p.clone(), 1.0)).collect();
     let tex = format_model_equation_tex(&nl.equation_id, nl.custom_dsl.as_deref(), &preview_params, false, 4);
@@ -146,28 +148,37 @@ pub(super) fn render_fit_model_tab(
         tr(tokens.locale, "fit_params.eq.preview_heading"),
         "Mathematical expression and parameter definitions for the currently selected curve-fitting model.",
     );
-    render_tex_equation_preview(form.ui, tokens, form.meta, "fit.eq.tex_preview", &tex, 13.5);
+    render_tex_equation_preview(form.ui, tokens, form.meta, "fit.eq.tex_preview", &tex, 14.5);
 
     form.ui.add_space(4.0);
-    // Guidance Card
+    // Passive recessed metadata bar (visually distinct from clickable toggle buttons below).
+    let is_hc = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
+    let guidance_w = form.ui.available_width().max(160.0);
     egui::Frame::NONE
-        .fill(tokens.panel_bg)
-        .stroke(Stroke::new(1.0, tokens.border))
-        .corner_radius(egui::CornerRadius::same(4))
-        .inner_margin(Vec2::new(8.0, 5.0))
+        .fill(tokens.surface_recessed)
+        .stroke(if is_hc { Stroke::new(1.0, tokens.divider) } else { Stroke::NONE })
+        .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_sm))
+        .inner_margin(Vec2::new(10.0, 5.0))
         .show(form.ui, |ui| {
+            ui.set_width((guidance_w - 20.0).max(120.0));
             let entry_opt = builtin_catalog().iter().find(|e| e.id == nl.equation_id);
             let cat_str = entry_opt.map_or("Custom DSL Equation", |e| eq_category_label(e.category));
-            ui.label(
-                egui::RichText::new(format!("Guidance — {cat_str}  |  Parameters ({}): {}", param_names.len(), param_names.join(", ")))
-                    .size(tokens.metrics.font_ui_small_pt)
-                    .color(tokens.text_primary),
-            );
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.label(egui::RichText::new("Guidance:").size(tokens.metrics.font_ui_small_pt).strong().color(tokens.text_muted));
+                ui.label(
+                    egui::RichText::new(format!("{cat_str}  \u{00b7}  Parameters ({}): {}", param_names.len(), param_names.join(", ")))
+                        .size(tokens.metrics.font_ui_small_pt)
+                        .color(tokens.text_muted),
+                );
+            });
         });
 
+    let builtin_count = builtin_catalog().len();
+    let builtin_tab_lbl = format!("Built-in Library ({builtin_count})");
     form.ui.add_space(6.0);
     if let Some(use_dsl) = form.segmented_row([
-        SegmentItem::new("fit.eq.mode.builtin", "Built-in Library (117+)", false, !state.custom_dsl_enabled),
+        SegmentItem::new("fit.eq.mode.builtin", builtin_tab_lbl.as_str(), false, !state.custom_dsl_enabled),
         SegmentItem::new("fit.eq.custom_toggle", "Custom Equation DSL (Explicit / Implicit / ODE)", true, state.custom_dsl_enabled),
     ]) {
         state.custom_dsl_enabled = use_dsl;
@@ -242,13 +253,14 @@ pub(super) fn render_fit_model_tab(
         let cat_filter_key = Id::unique("fit_modal.category_filter");
         let mut active_cat: Option<EquationCategory> = ctx.data(|d| d.get_temp(cat_filter_key)).flatten();
 
+        let search_hint = format!("Search {builtin_count} equations (EC50, Michaelis, exponential, NIST)");
         form.horizontal(|row| {
             let q_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
                 ui.add_sized(
                     Vec2::new((ui.available_width() - 64.0).max(120.0), 22.0),
                     crate::egui_shell::ui_kit::singleline_text_edit(&mut state.model_search)
                         .id(Id::unique("fit.eq.search"))
-                        .hint_text("Search 117+ equations (EC50, Michaelis, exponential, NIST)"),
+                        .hint_text(search_hint.as_str()),
                 )
             });
             row.record_response(
@@ -357,24 +369,60 @@ pub(super) fn render_fit_model_tab(
             })
             .collect();
         form.ui.label(
-            egui::RichText::new(format!("Showing {} of {} built-in equations", matches.len(), builtin_catalog().len()))
-                .small()
-                .color(tokens.text_muted),
+            egui::RichText::new(format!("Showing {} of {} built-in equations", matches.len(), builtin_count)).small().color(tokens.text_muted),
         );
+        form.ui.add_space(2.0);
+        // Dedicated bounded radio list sized to an exact whole number of rows so the bottom row
+        // is never sliced horizontally in half above the modal footer and a scrollbar stays visible.
+        let used_h = (form.ui.cursor().top() - tab_top).max(0.0);
+        let row_h = tokens.metrics.min_hit_target_pt;
+        let row_gap = 2.0_f32;
+        let row_pitch = row_h + row_gap;
+        let frame_pad_y = 8.0_f32;
+        let rem_h = (avail_h - used_h - frame_pad_y - 4.0).max(row_pitch * 4.0);
+        let visible_rows = ((rem_h + row_gap) / row_pitch).floor().clamp_or_lo(4.0, 12.0);
+        let list_viewport_h = visible_rows * row_h + (visible_rows - 1.0) * row_gap;
+        let list_w = form.ui.available_width().max(160.0);
         let en = ControlEnablement::enabled();
-        for entry in matches {
-            let selected = nl.custom_dsl.is_none() && nl.equation_id == entry.id;
-            let lbl = format!("{} [{}]", entry.name, entry.param_names.join(", "));
-            if form.modal_radio(&format!("fit.eq.item.{}", entry.id), &lbl, selected, &en) {
-                edit_fit_draft(spec, intents, |fit| {
-                    fit.equation_id = entry.id.clone();
-                    fit.custom_dsl = None;
-                    fit.parameter_rules.clear();
-                    sync_summary_parameter_for_fit(fit, &state.dsl_compile_cache);
+        let meta = &mut *form.meta;
+        let list_frame = egui::Frame::NONE
+            .fill(tokens.surface_card)
+            .stroke(Stroke::new(tokens.metrics.stroke_thin_pt, crate::egui_shell::ui_kit::card_edge_color(tokens)))
+            .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_sm))
+            .inner_margin(egui::Margin::symmetric(6, 4));
+        list_frame.show(form.ui, |ui| {
+            ui.set_width((list_w - 12.0).max(140.0));
+            let inner_w = (ui.available_width() - 16.0).max(120.0);
+            let saved_scroll = crate::egui_shell::ui_kit::apply_muted_scroll_visuals(ui, tokens);
+            egui::ScrollArea::vertical()
+                .id_salt("fit.eq.list_scroll")
+                .max_height(list_viewport_h)
+                .min_scrolled_height(list_viewport_h)
+                .auto_shrink([false, false])
+                .scroll_source(egui::scroll_area::ScrollSource { mouse_wheel: true, scroll_bar: true, ..egui::scroll_area::ScrollSource::NONE })
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                .show(ui, |ui| {
+                    saved_scroll.restore(ui);
+                    ui.set_width(inner_w);
+                    ui.set_max_width(inner_w);
+                    ui.spacing_mut().item_spacing.y = row_gap;
+                    let mut list_form = FormCtx::modal(ui, tokens, meta);
+                    for entry in matches {
+                        let selected = nl.custom_dsl.is_none() && nl.equation_id == entry.id;
+                        let lbl = format!("{} [{}]", entry.name, entry.param_names.join(", "));
+                        if list_form.modal_radio(&format!("fit.eq.item.{}", entry.id), &lbl, selected, &en) {
+                            edit_fit_draft(spec, intents, |fit| {
+                                fit.equation_id = entry.id.clone();
+                                fit.custom_dsl = None;
+                                fit.parameter_rules.clear();
+                                sync_summary_parameter_for_fit(fit, &state.dsl_compile_cache);
+                            });
+                            clear_fit_parameter_drafts(state);
+                        }
+                    }
                 });
-                clear_fit_parameter_drafts(state);
-            }
-        }
+            saved_scroll.restore(ui);
+        });
     }
 }
 

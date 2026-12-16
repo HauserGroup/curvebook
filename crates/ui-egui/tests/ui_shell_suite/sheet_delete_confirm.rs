@@ -85,6 +85,7 @@ fn dependent_sheet_delete_confirmation_across_menu_bar_and_command_palette() -> 
     let confirm = driver.state().app.egui_views.leading_dock.delete_confirm.clone().ok_or("expected delete_confirm modal from Menu Bar")?;
     let listed_ids: Vec<SheetId> = confirm.dependents.iter().map(|(id, _)| id.clone()).collect();
     assert_eq!(listed_ids, expected_deps, "modal dependents must exactly match engine cascade preview");
+    assert_dependent_kind_suffixes(&confirm.dependents, &graph_id, &result_id, &info_id);
     assert!(driver.state().app.document().data_sheet(&SheetId::new("ds-root")).is_some(), "document must not mutate before confirm");
     assert!(driver.frame_meta().find_by_widget_id("dialog.nav_delete_confirm").is_some());
 
@@ -148,6 +149,17 @@ fn dependent_sheet_delete_confirmation_across_menu_bar_and_command_palette() -> 
     Ok(())
 }
 
+fn assert_dependent_kind_suffixes(dependents: &[(SheetId, String)], graph_id: &SheetId, result_id: &SheetId, info_id: &SheetId) {
+    let label_for = |target: &SheetId| -> Option<&str> { dependents.iter().find(|(id, _)| id == target).map(|(_, l)| l.as_str()) };
+    assert_eq!(label_for(graph_id), Some("Assay Data (Graph)"), "dependent graph must carry (Graph) kind suffix");
+    assert_eq!(label_for(result_id), Some("Summary Stats (Result)"), "dependent result must carry (Result) kind suffix");
+    assert!(
+        label_for(info_id).is_some_and(|lbl| lbl.ends_with(" (Info)")),
+        "dependent info sheet must carry (Info) kind suffix, got {:?}",
+        label_for(info_id)
+    );
+}
+
 fn assert_immediate_undoable_leaf_delete(driver: &mut EguiHumanPathDriver<'static, DeleteConfirmHarnessState>) -> TestRes {
     driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "ds-leaf" })).map_err(|e| e.to_string())?;
     driver.run_settled();
@@ -206,8 +218,8 @@ fn paired_info_delete_prompts_affected_surviving_and_batch_table_plus_layout_del
         driver.state().app.egui_views.leading_dock.delete_confirm.clone().ok_or("expected delete_confirm modal for paired Info sheet")?;
     assert!(confirm_info.dependents.is_empty(), "paired Info does not cascade-delete DataSheet");
     assert!(
-        confirm_info.affected_surviving.iter().any(|(id, _)| *id == SheetId::new("ds-pair")),
-        "paired DataSheet must appear in affected_surviving: {:?}",
+        confirm_info.affected_surviving.iter().any(|(id, lbl)| *id == SheetId::new("ds-pair") && lbl == "Paired Data (Data Table)"),
+        "paired DataSheet must appear in affected_surviving with (Data Table) kind suffix: {:?}",
         confirm_info.affected_surviving
     );
     assert!(driver.state().app.document().info_sheet(&info_id).is_some(), "Info sheet must remain before confirm");

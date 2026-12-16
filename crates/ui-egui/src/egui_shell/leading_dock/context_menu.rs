@@ -102,6 +102,16 @@ fn push_nav_section_ctx_entries<'a>(
     }
 }
 
+fn sheet_kind_suffix(section: SheetSection) -> &'static str {
+    match section {
+        SheetSection::Data => "Data Table",
+        SheetSection::Info => "Info",
+        SheetSection::Analyses => "Result",
+        SheetSection::Graphs => "Graph",
+        SheetSection::Layouts => "Layout",
+    }
+}
+
 pub(in crate::egui_shell) fn build_delete_confirm_state(
     doc: &ProjectDocument,
     targets: &[SheetId],
@@ -113,8 +123,12 @@ pub(in crate::egui_shell) fn build_delete_confirm_state(
     let label_pairs = |ids: &[SheetId]| -> Vec<(SheetId, String)> {
         ids.iter()
             .map(|id| {
-                let title = doc_sheet_title(doc, id).unwrap_or(id.as_str()).to_owned();
-                (id.clone(), title)
+                let title = doc_sheet_title(doc, id).unwrap_or(id.as_str());
+                let label = match doc.sheet_section(id) {
+                    Some(section) => format!("{title} ({})", sheet_kind_suffix(section)),
+                    None => title.to_owned(),
+                };
+                (id.clone(), label)
             })
             .collect()
     };

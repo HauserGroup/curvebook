@@ -113,6 +113,7 @@ pub struct AnovaModalEguiState {
     pub selected_pairs_filter: String,
     pub selected_pairs_cache: Option<SelectedPairsFilterCache>,
     pub more_post_hoc_open: bool,
+    pub why_welch_open: bool,
 }
 
 impl Default for AnovaModalEguiState {
@@ -126,6 +127,7 @@ impl Default for AnovaModalEguiState {
             selected_pairs_filter: String::new(),
             selected_pairs_cache: None,
             more_post_hoc_open: false,
+            why_welch_open: false,
         }
     }
 }
@@ -211,6 +213,7 @@ pub fn render_one_way_anova_modal(
         state.selected_pairs_filter.clear();
         state.selected_pairs_cache = None;
         state.more_post_hoc_open = false;
+        state.why_welch_open = false;
         return ModalCaptureReport { resolved_test_banner: banner, ..ModalCaptureReport::default() };
     };
     let Some(spec) = app.canvas_dialogs.edit_params.draft.as_ref() else {
@@ -218,6 +221,7 @@ pub fn render_one_way_anova_modal(
         state.selected_pairs_filter.clear();
         state.selected_pairs_cache = None;
         state.more_post_hoc_open = false;
+        state.why_welch_open = false;
         return ModalCaptureReport { resolved_test_banner: banner, ..ModalCaptureReport::default() };
     };
     let AnalysisKind::OneWayAnova(anova) = &spec.kind else {
@@ -225,6 +229,7 @@ pub fn render_one_way_anova_modal(
         state.selected_pairs_filter.clear();
         state.selected_pairs_cache = None;
         state.more_post_hoc_open = false;
+        state.why_welch_open = false;
         return ModalCaptureReport { resolved_test_banner: banner, ..ModalCaptureReport::default() };
     };
 
@@ -249,14 +254,14 @@ pub fn render_one_way_anova_modal(
 
     let mut shell_spec = ModalShellSpec::new(Id::unique("anova_modal.dialog"), "modal.dialog", &title_full);
     shell_spec.scroll_id_salt = Some(Id::unique("anova_modal.body_scroll"));
-    shell_spec.min_size = Vec2::new(inner_w, inner_h);
+    shell_spec.min_size = Vec2::new(inner_w, 0.0);
     shell_spec.max_size = Vec2::new(inner_w, inner_h);
     shell_spec.constrain_to_screen = true;
     shell_spec.show_close_x = true;
     shell_spec.banner = Some(&full_banner);
     shell_spec.banner_widget_id = "edit.resolved_test_banner";
     shell_spec.scroll_mode = ModalScrollMode::Vertical { drag_scroll: false, gutter_pt: 18.0, always_visible: false };
-    shell_spec.fill_scroll_height = true;
+    shell_spec.fill_scroll_height = false;
     shell_spec.border_override = Some(Stroke::new(1.5, tokens.accent));
     shell_spec.footer_reserve_pt = footer_reserve;
 
@@ -343,6 +348,7 @@ fn sync_modal_state_from_app(
         state.show_method_reference = false;
         state.selected_pairs_filter.clear();
         state.selected_pairs_cache = None;
+        state.why_welch_open = false;
         state.more_post_hoc_open = !is_create_mode
             && matches!(
                 &spec.kind,
@@ -479,7 +485,7 @@ struct TabRenderCtx<'a> {
 
 fn render_tab_contents(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, state: &mut AnovaModalEguiState, intents: &mut PendingUiIntents) {
     match state.active_tab {
-        AnovaModalTab::ExperimentalDesign => render_tab_experimental_design(form, rc, intents),
+        AnovaModalTab::ExperimentalDesign => render_tab_experimental_design(form, rc, state, intents),
         AnovaModalTab::AssumptionsAndTest => render_tab_repeated_measures(form, rc, intents),
         AnovaModalTab::MultipleComparisons => render_tab_multiple_comparisons(form, rc, state, intents),
         AnovaModalTab::Options => render_tab_options(form, rc, state, intents),

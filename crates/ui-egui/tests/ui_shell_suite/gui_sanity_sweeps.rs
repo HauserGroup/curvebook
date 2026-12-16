@@ -884,6 +884,10 @@ fn shape_has_visible_affordance(shape: &egui::Shape, target: Rect, modal_bg: Opt
                 && r.width() >= (target.width() * 0.5).max(8.0)
                 && r.height() >= (target.height() * 0.5).max(8.0)
         }
+        egui::Shape::LineSegment { points, stroke } if role_lc == "disclosure" => {
+            let has_stroke = stroke.width > 0.0 && stroke.color.a() > 0;
+            has_stroke && target.contains(points[0]) && target.contains(points[1])
+        }
         egui::Shape::LineSegment { points, stroke } if role_lc == "tab" => {
             let has_stroke = stroke.width > 0.0 && stroke.color.a() > 0;
             if !has_stroke {
@@ -1031,7 +1035,9 @@ fn modal_resting_affordance_and_title_consistency() -> TestRes {
             if n.label.trim() == "×" || n.widget_id.ends_with(".close") || n.widget_id.contains("help_email") || n.widget_id.contains("method_ref") {
                 continue;
             }
-            let has_vis = shapes.iter().skip(modal_start_idx).any(|c| shape_has_visible_affordance(&c.shape, n.clipped_rect, modal_bg, &role_lc));
+            let check_role =
+                if role_lc == "button" && n.value.as_ref().and_then(|v| v.get("expanded")).is_some() { "disclosure" } else { role_lc.as_str() };
+            let has_vis = shapes.iter().skip(modal_start_idx).any(|c| shape_has_visible_affordance(&c.shape, n.clipped_rect, modal_bg, check_role));
             if !has_vis {
                 invisible.push(format!("[{name}] invisible resting {} `{}` (`{}`)", n.role, n.widget_id, n.label));
             }

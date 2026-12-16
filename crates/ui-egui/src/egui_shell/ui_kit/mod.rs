@@ -199,6 +199,7 @@ pub(in crate::egui_shell) fn input_border_scope<R>(ui: &mut Ui, tokens: &Tokens,
         Stroke::new(thin, if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.hover_border } else { tokens.input_border });
     ui.scope(|ui| {
         let style = ui.style_mut();
+        style.visuals.weak_text_color = Some(tokens.placeholder_text_color());
         style.visuals.extreme_bg_color = tokens.surface_card;
         style.visuals.widgets.inactive.bg_fill = tokens.surface_card;
         style.visuals.widgets.inactive.weak_bg_fill = tokens.surface_card;

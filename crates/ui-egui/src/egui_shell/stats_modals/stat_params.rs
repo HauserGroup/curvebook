@@ -627,6 +627,7 @@ pub fn render_stat_params_modal(
         state.numeric_field_errors.clear();
         state.two_group_more_methods_open = false;
         state.two_group_advanced_open = false;
+        state.two_group_why_welch_open = false;
         state.stat_more_post_hoc_open = false;
         return ModalCaptureReport::default();
     };
@@ -636,6 +637,7 @@ pub fn render_stat_params_modal(
         state.numeric_field_errors.clear();
         state.two_group_more_methods_open = false;
         state.two_group_advanced_open = false;
+        state.two_group_why_welch_open = false;
         state.stat_more_post_hoc_open = false;
         return ModalCaptureReport::default();
     };
@@ -698,6 +700,7 @@ pub fn render_stat_params_modal(
         state.custom_title_draft = effective_spec.custom_title.as_deref().unwrap_or("").to_owned();
         state.experimental_unit_draft = effective_spec.experimental_unit.as_deref().unwrap_or("").to_owned();
         state.target_estimand_draft = effective_spec.target_estimand.as_deref().unwrap_or("").to_owned();
+        state.two_group_why_welch_open = false;
         match &effective_spec.kind {
             AnalysisKind::TwoGroupComparison(tg) => {
                 state.two_group_more_methods_open = super::two_group::is_specialist_two_group_method(tg.method);
@@ -762,7 +765,8 @@ pub fn render_stat_params_modal(
 
     let mut report = show_analysis_modal(
         AnalysisModalHost { ctx, tokens, meta, intents, state },
-        ModalShellSpec::analysis_dialog(ctx, "dialog.edit_analysis_parameters", &header_title, 780.0, 740.0)
+        ModalShellSpec::analysis_dialog(ctx, "dialog.edit_analysis_parameters", &header_title, 780.0, 772.0)
+            .with_auto_height()
             .with_banner(Some(&banner), "edit.resolved_test_banner")
             .with_footer_reserve(if compact_footer { 78.0 } else { 42.0 }),
         |ui, state, meta, intents| {

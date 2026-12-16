@@ -13,10 +13,15 @@ use crate::modal_predicates::{
 
 use super::super::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem};
 use super::super::{PendingUiIntents, StatParamsIntent, UiIntent};
-use super::TabRenderCtx;
 use super::helpers::{modal_clipped_text, multiplicity_hover_help, post_hoc_banner_name, render_alpha_stepper, render_multiplicity_dropdown};
+use super::{AnovaModalEguiState, TabRenderCtx};
 
-pub(super) fn render_tab_experimental_design(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, intents: &mut PendingUiIntents) {
+pub(super) fn render_tab_experimental_design(
+    form: &mut FormCtx<'_>,
+    rc: TabRenderCtx<'_>,
+    state: &mut AnovaModalEguiState,
+    intents: &mut PendingUiIntents,
+) {
     let reml_active = is_reml_mixed_effects_active(rc.ep, rc.doc);
     let src_id = rc.ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
     let assume_en = r2_assume_gaussian_allowed(rc.doc, src_id);
@@ -34,7 +39,7 @@ pub(super) fn render_tab_experimental_design(form: &mut FormCtx<'_>, rc: TabRend
                 ui.set_width(left_w);
                 ui.set_max_width(left_w);
                 let mut left = FormCtx::modal(ui, tokens, meta);
-                render_design_controls_left(&mut left, &rc, &assume_en, &paired_en, reml_active, intents);
+                render_design_controls_left(&mut left, &rc, state, &assume_en, &paired_en, reml_active, intents);
             });
             ui.add_space(6.0);
             ui.allocate_ui_with_layout(Vec2::new(right_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -45,7 +50,7 @@ pub(super) fn render_tab_experimental_design(form: &mut FormCtx<'_>, rc: TabRend
             });
         });
     } else {
-        render_design_controls_left(form, &rc, &assume_en, &paired_en, reml_active, intents);
+        render_design_controls_left(form, &rc, state, &assume_en, &paired_en, reml_active, intents);
         form.ui.add_space(8.0);
         render_design_right_pane(form, &rc, reml_active, intents);
     }
@@ -54,6 +59,7 @@ pub(super) fn render_tab_experimental_design(form: &mut FormCtx<'_>, rc: TabRend
 fn render_design_controls_left(
     form: &mut FormCtx<'_>,
     rc: &TabRenderCtx<'_>,
+    state: &mut AnovaModalEguiState,
     assume_en: &ControlEnablement,
     paired_en: &ControlEnablement,
     reml_active: bool,
@@ -163,18 +169,23 @@ fn render_design_controls_left(
         intents.push(UiIntent::StatParams(StatParamsIntent::SetOneWayMethod { method: String::from(slug) }));
     }
 
-    form.ui.add_space(4.0);
-    let why_resp = egui::CollapsingHeader::new(tr(rc.locale, "welch_default.why_title")).id_salt("anova_why_welch_default").default_open(false).show(
-        form.ui,
-        |ui| {
-            ui.label(tr(rc.locale, "welch_default.why_body"));
+    form.ui.add_space(form.tokens.metrics.space_xs);
+    if form.modal_disclosure_with_tooltip(
+        "edit.anova.why_welch_toggle",
+        tr(rc.locale, "welch_default.why_title"),
+        state.why_welch_open,
+        0,
+        "Why CurveBook defaults unpaired group comparisons to Welch's unequal-variance test.",
+    ) {
+        state.why_welch_open = !state.why_welch_open;
+    }
+    if state.why_welch_open {
+        let card_tokens = form.tokens;
+        super::super::ui_kit::settings_card(form.ui, card_tokens, None, |ui| {
+            ui.label(egui::RichText::new(tr(rc.locale, "welch_default.why_body")).small().color(card_tokens.text_primary));
             ui.add_space(2.0);
-            ui.label(tr(rc.locale, "welch_default.fold_change_hint"));
-        },
-    );
-    let vis_clip = if form.meta.viewport_rect.is_positive() { form.ui.clip_rect().intersect(form.meta.viewport_rect) } else { form.ui.clip_rect() };
-    if !vis_clip.intersects(why_resp.header_response.rect) {
-        form.ui.ctx().accesskit_node_builder(why_resp.header_response.id, |node| node.set_hidden());
+            ui.label(egui::RichText::new(tr(rc.locale, "welch_default.fold_change_hint")).small().color(card_tokens.text_muted));
+        });
     }
 
     form.ui.add_space(8.0);

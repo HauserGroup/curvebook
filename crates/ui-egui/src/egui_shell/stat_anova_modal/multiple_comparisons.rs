@@ -5,7 +5,7 @@ use curvebook_doc::MultiplicityMethod;
 use crate::i18n::tr;
 use crate::modal_predicates::{ControlEnablement, is_reml_mixed_effects_active, r1b_post_hoc_option_enabled, r3_control_column_picker};
 
-use super::super::form_ctx::{FormCtx, RadioItem, SegmentItem, StepperRowSpec};
+use super::super::form_ctx::{FormCtx, RadioItem, StepperRowSpec};
 use super::super::{PendingUiIntents, StatParamsIntent, UiIntent};
 use super::helpers::{column_titles_for_draft, modal_clipped_text, multiplicity_hover_help, post_hoc_banner_name};
 use super::{AnovaModalEguiState, SelectedPairsFilterCache, TabRenderCtx};
@@ -39,38 +39,35 @@ pub(super) fn render_tab_multiple_comparisons(
     let meta = &mut *form.meta;
     let dunnett_method = MultiplicityMethod::Dunnett { control_column: rc.ep.control_column };
 
+    #[derive(Clone, Copy)]
+    enum PostHocPick {
+        WidgetClick(&'static str),
+        Slug(&'static str),
+    }
+
     super::super::ui_kit::settings_card(form.ui, tokens, Some(tr(rc.locale, "stat_params.tab.multiple_comparisons")), |ui| {
         let mut card = FormCtx::modal(ui, tokens, meta);
-        if let Some((_, wid)) = card.radio_grid(
-            [
-                (MultiplicityMethod::TukeyHsd, "edit.post_hoc.tukey"),
-                (dunnett_method, "edit.post_hoc.dunnett"),
-                (MultiplicityMethod::DunnRankSum, "edit.post_hoc.dunn"),
-            ]
-            .into_iter()
-            .map(|(method, wid)| {
-                RadioItem::new(wid, post_hoc_banner_name(rc.locale, method), (method, wid))
+        let primary_methods: [(&str, PostHocPick, MultiplicityMethod); 7] = [
+            ("edit.post_hoc.games_howell", PostHocPick::Slug("games_howell"), MultiplicityMethod::GamesHowell),
+            ("edit.post_hoc.tukey", PostHocPick::WidgetClick("edit.post_hoc.tukey"), MultiplicityMethod::TukeyHsd),
+            ("edit.post_hoc.dunnett", PostHocPick::WidgetClick("edit.post_hoc.dunnett"), dunnett_method),
+            ("edit.post_hoc.holm_bonferroni", PostHocPick::Slug("holm_bonferroni"), MultiplicityMethod::HolmBonferroni),
+            ("edit.post_hoc.holm_sidak", PostHocPick::Slug("holm_sidak"), MultiplicityMethod::HolmSidak),
+            ("edit.post_hoc.bh", PostHocPick::Slug("bh"), MultiplicityMethod::BenjaminiHochbergFdr),
+            ("edit.post_hoc.dunn", PostHocPick::WidgetClick("edit.post_hoc.dunn"), MultiplicityMethod::DunnRankSum),
+        ];
+        if let Some((_, pick)) = card.radio_two_col(
+            primary_methods.into_iter().map(|(wid, pick, method)| {
+                RadioItem::new(wid, post_hoc_banner_name(rc.locale, method), (method, pick))
                     .with_enablement(gate(method))
                     .with_tooltip(multiplicity_hover_help(rc.locale, method))
             }),
             |(method, _)| std::mem::discriminant(&mult.method) == std::mem::discriminant(method),
         ) {
-            intents.push(UiIntent::DialogWidgetClick { widget_id: String::from(wid) });
-        }
-
-        card.ui.add_space(m.space_xs);
-        let primary_fwer_fdr_methods: [(&str, &str, MultiplicityMethod); 4] = [
-            ("edit.post_hoc.games_howell", "games_howell", MultiplicityMethod::GamesHowell),
-            ("edit.post_hoc.holm_bonferroni", "holm_bonferroni", MultiplicityMethod::HolmBonferroni),
-            ("edit.post_hoc.holm_sidak", "holm_sidak", MultiplicityMethod::HolmSidak),
-            ("edit.post_hoc.bh", "bh", MultiplicityMethod::BenjaminiHochbergFdr),
-        ];
-        if let Some(slug) = card.segmented_row(primary_fwer_fdr_methods.into_iter().map(|(wid, slug, method)| {
-            SegmentItem::new(wid, post_hoc_banner_name(rc.locale, method), slug, mult.method == method)
-                .with_enablement(gate(method))
-                .with_tooltip(multiplicity_hover_help(rc.locale, method))
-        })) {
-            intents.push(UiIntent::StatParams(StatParamsIntent::SetMultiplicityMethod { slug: slug.to_owned() }));
+            match pick {
+                PostHocPick::WidgetClick(wid) => intents.push(UiIntent::DialogWidgetClick { widget_id: String::from(wid) }),
+                PostHocPick::Slug(slug) => intents.push(UiIntent::StatParams(StatParamsIntent::SetMultiplicityMethod { slug: slug.to_owned() })),
+            }
         }
 
         card.ui.add_space(m.space_xs);
@@ -91,29 +88,23 @@ pub(super) fn render_tab_multiple_comparisons(
                 Some("Single-step, step-up, range, and simultaneous-contrast familywise error-rate adjustments."),
                 true,
             );
-            let fwer_secondary: [(&str, &str, MultiplicityMethod); 4] = [
+            let fwer_secondary: [(&str, &str, MultiplicityMethod); 7] = [
                 ("edit.post_hoc.bonferroni", "bonferroni", MultiplicityMethod::Bonferroni),
                 ("edit.post_hoc.sidak", "sidak", MultiplicityMethod::Sidak),
                 ("edit.post_hoc.hochberg", "hochberg", MultiplicityMethod::Hochberg),
                 ("edit.post_hoc.hommel", "hommel", MultiplicityMethod::Hommel),
-            ];
-            if let Some(slug) = card.segmented_row(fwer_secondary.into_iter().map(|(wid, slug, method)| {
-                SegmentItem::new(wid, post_hoc_banner_name(rc.locale, method), slug, mult.method == method)
-                    .with_enablement(gate(method))
-                    .with_tooltip(multiplicity_hover_help(rc.locale, method))
-            })) {
-                intents.push(UiIntent::StatParams(StatParamsIntent::SetMultiplicityMethod { slug: slug.to_owned() }));
-            }
-            let range_secondary: [(&str, &str, MultiplicityMethod); 3] = [
                 ("edit.post_hoc.duncan", "duncan", MultiplicityMethod::Duncan),
                 ("edit.post_hoc.scheffe", "scheffe", MultiplicityMethod::Scheffe),
                 ("edit.post_hoc.fisher_lsd", "fisher_lsd", MultiplicityMethod::FisherLsd),
             ];
-            if let Some(slug) = card.segmented_row(range_secondary.into_iter().map(|(wid, slug, method)| {
-                SegmentItem::new(wid, post_hoc_banner_name(rc.locale, method), slug, mult.method == method)
-                    .with_enablement(gate(method))
-                    .with_tooltip(multiplicity_hover_help(rc.locale, method))
-            })) {
+            if let Some((_, slug)) = card.radio_two_col(
+                fwer_secondary.into_iter().map(|(wid, slug, method)| {
+                    RadioItem::new(wid, post_hoc_banner_name(rc.locale, method), (method, slug))
+                        .with_enablement(gate(method))
+                        .with_tooltip(multiplicity_hover_help(rc.locale, method))
+                }),
+                |(method, _)| mult.method == *method,
+            ) {
                 intents.push(UiIntent::StatParams(StatParamsIntent::SetMultiplicityMethod { slug: slug.to_owned() }));
             }
 
@@ -127,11 +118,14 @@ pub(super) fn render_tab_multiple_comparisons(
                 ("edit.post_hoc.by", "by", MultiplicityMethod::BenjaminiYekutieliFdr),
                 ("edit.post_hoc.none", "none", MultiplicityMethod::None),
             ];
-            if let Some(slug) = card.segmented_row(fdr_secondary.into_iter().map(|(wid, slug, method)| {
-                SegmentItem::new(wid, post_hoc_banner_name(rc.locale, method), slug, mult.method == method)
-                    .with_enablement(gate(method))
-                    .with_tooltip(multiplicity_hover_help(rc.locale, method))
-            })) {
+            if let Some((_, slug)) = card.radio_two_col(
+                fdr_secondary.into_iter().map(|(wid, slug, method)| {
+                    RadioItem::new(wid, post_hoc_banner_name(rc.locale, method), (method, slug))
+                        .with_enablement(gate(method))
+                        .with_tooltip(multiplicity_hover_help(rc.locale, method))
+                }),
+                |(method, _)| mult.method == *method,
+            ) {
                 intents.push(UiIntent::StatParams(StatParamsIntent::SetMultiplicityMethod { slug: slug.to_owned() }));
             }
         }

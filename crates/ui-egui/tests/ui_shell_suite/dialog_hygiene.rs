@@ -267,6 +267,20 @@ fn two_group_modal_enforces_i5_6_to_i5_9_no_wrapping_clouds_and_specialist_stagi
     assert_disabled_reason_in_meta_and_accesskit(&driver, "edit.two_group.graph_differences");
     assert_disabled_reason_in_meta_and_accesskit(&driver, "edit.two_group.graph_ranks");
 
+    // Verify Unicode `≠` inequality copy, unified `Why Welch by default?` disclosure chevron, and compact auto-height (no ~200 px bottom dead space).
+    let two_sided = driver.frame_meta().find_by_widget_id("edit.tg.alt.two_sided").ok_or("missing edit.tg.alt.two_sided")?;
+    assert!(two_sided.label.contains("A \u{2260} B"), "Two-sided alternative must use Unicode ≠, got `{}`", two_sided.label);
+    assert!(!two_sided.label.contains("!="), "Two-sided alternative must not use ASCII `!=`, got `{}`", two_sided.label);
+    let why_welch = driver.frame_meta().find_by_widget_id("edit.tg.why_welch_toggle").ok_or("missing unified edit.tg.why_welch_toggle disclosure")?;
+    assert_eq!(why_welch.role, "button", "Why Welch disclosure must use unified modal_disclosure button");
+    if let Some(dlg_rect) = driver.state().dialog_rect_pt {
+        assert!(
+            dlg_rect.height() <= 640.0,
+            "Collapsed Two-Group modal must fit its content naturally without a ~200 px bottom void, got height {:.1}",
+            dlg_rect.height()
+        );
+    }
+
     // Expand More methods -> select Brunner-Munzel -> collapse -> verify "(1 modified)" badge.
     driver.click_widget_id("edit.tg.more_methods_toggle")?;
     driver.run_settled();
@@ -387,6 +401,22 @@ fn fit_modal_replaces_category_pill_cloud_and_stages_titled_advanced_groups() ->
     driver.run_settled();
 
     // V7.4 / I5.7: 15-category pill cloud is replaced by a single combobox trigger; zero inline cat buttons exist at rest.
+    let expected_builtin_lbl = format!("Built-in Library ({})", curvebook_fit::list_builtin_equations().len());
+    let builtin_btn = driver.frame_meta().find_by_widget_id("fit.eq.mode.builtin").ok_or("missing fit.eq.mode.builtin")?;
+    assert_eq!(builtin_btn.label, expected_builtin_lbl, "Built-in Library toggle must report live equation count, never stale 117+");
+    assert!(!builtin_btn.label.contains("117+"), "Built-in Library label must not contain stale 117+");
+    let eq_rows: Vec<&curvebook_ui_egui::egui_shell::FrameInspectNodeMeta> =
+        driver.frame_meta().entries.iter().filter(|e| e.widget_id.starts_with("fit.eq.item.")).collect();
+    assert!(eq_rows.len() >= 4, "Fit Model bounded equation list must show at least 4 full rows at rest, got {}", eq_rows.len());
+    for row in &eq_rows {
+        assert!(
+            (row.unclipped_rect.height() - row.clipped_rect.height()).abs() <= 0.6,
+            "Equation radio row `{}` must not be sliced horizontally at rest (unclipped={:.1}, clipped={:.1})",
+            row.widget_id,
+            row.unclipped_rect.height(),
+            row.clipped_rect.height()
+        );
+    }
     let cat_combo = driver.frame_meta().find_by_widget_id("fit.eq.category_filter").ok_or("missing fit.eq.category_filter combobox")?;
     assert_eq!(cat_combo.role, "combobox");
     assert_eq!(cat_combo.value, Some(json!("All Categories")));
@@ -474,36 +504,72 @@ fn one_way_anova_enforces_v7_4_segmented_caps_and_titled_more_methods() -> TestR
     );
     assert_disabled_reason_in_meta_and_accesskit(&driver, "edit.anova.rm");
     assert_disabled_reason_in_meta_and_accesskit(&driver, "edit.anova.friedman");
+    assert!(
+        driver.frame_meta().find_by_widget_id("edit.anova.why_welch_toggle").is_some(),
+        "One-Way ANOVA Design tab must use unified modal_disclosure for Why Welch by default?"
+    );
 
-    // Multiple Comparisons tab: primary segmented row has <= 4 buttons on 1 line; More methods expands into 3 titled sub-groups (<= 4, <= 4, <= 2).
+    // Multiple Comparisons tab: ALL primary post-hoc options use ONE consistent 2-column radio grid
+    // (zero mixing of round radios with rectangular segmented pills), and modal auto-sizes cleanly.
     driver.click_widget_id("edit.tab.multiple_comparisons")?;
     driver.run_settled();
-    let primary_seg: Vec<Rect> = ["edit.post_hoc.games_howell", "edit.post_hoc.holm_bonferroni", "edit.post_hoc.holm_sidak", "edit.post_hoc.bh"]
-        .iter()
-        .map(|id| driver.frame_meta().find_by_widget_id(id).unwrap().clipped_rect)
-        .collect();
-    assert_eq!(group_rects_by_row(&primary_seg).len(), 1, "V7.4: 4 primary segmented post-hoc buttons should stay on 1 line");
+    let primary_ids = [
+        "edit.post_hoc.games_howell",
+        "edit.post_hoc.tukey",
+        "edit.post_hoc.dunnett",
+        "edit.post_hoc.holm_bonferroni",
+        "edit.post_hoc.holm_sidak",
+        "edit.post_hoc.bh",
+        "edit.post_hoc.dunn",
+    ];
+    let mut primary_rects = Vec::new();
+    for id in primary_ids {
+        let entry = driver.frame_meta().find_by_widget_id(id).unwrap_or_else(|| panic!("missing primary post-hoc `{id}`"));
+        assert_eq!(entry.role, "radio", "Primary post-hoc `{id}` must use unified radio control paradigm");
+        primary_rects.push(entry.clipped_rect);
+    }
+    assert_eq!(distinct_x_rails(&primary_rects).len(), 2, "I5.7: 7 primary post-hoc radios must align on 2 vertical rails");
+    assert_disabled_reason_in_meta_and_accesskit(&driver, "edit.post_hoc.dunn");
+    if let Some(dlg_rect) = driver.state().dialog_rect_pt {
+        assert!(
+            dlg_rect.height() <= 635.0,
+            "Collapsed ANOVA Multiple Comparisons modal must fit naturally without a ~170 px void, got height {:.1}",
+            dlg_rect.height()
+        );
+    }
     assert!(driver.frame_meta().find_by_widget_id("edit.post_hoc.bonferroni").is_none(), "More methods must start collapsed");
     assert!(driver.frame_meta().find_by_widget_id("edit.post_hoc.none").is_none(), "Uncorrected None is staged inside More methods");
 
     driver.click_widget_id("edit.post_hoc.more_toggle")?;
     driver.run_settled();
-    let sec_fwer: Vec<Rect> = ["edit.post_hoc.bonferroni", "edit.post_hoc.sidak", "edit.post_hoc.hochberg", "edit.post_hoc.hommel"]
-        .iter()
-        .map(|id| driver.frame_meta().find_by_widget_id(id).unwrap().clipped_rect)
-        .collect();
-    let sec_range: Vec<Rect> = ["edit.post_hoc.duncan", "edit.post_hoc.scheffe", "edit.post_hoc.fisher_lsd"]
-        .iter()
-        .map(|id| driver.frame_meta().find_by_widget_id(id).unwrap().clipped_rect)
-        .collect();
-    let sec_fdr: Vec<Rect> = ["edit.post_hoc.bky", "edit.post_hoc.by", "edit.post_hoc.none"]
-        .iter()
-        .map(|id| driver.frame_meta().find_by_widget_id(id).unwrap().clipped_rect)
-        .collect();
-    assert_eq!(group_rects_by_row(&sec_fwer).len(), 1, "V7.4: 4 FWER secondary buttons stay on 1 line");
-    assert_eq!(group_rects_by_row(&sec_range).len(), 1, "V7.4: 3 range/contrast buttons stay on 1 line");
-    assert_eq!(group_rects_by_row(&sec_fdr).len(), 1, "V7.4: 3 adaptive FDR/uncorrected buttons stay on 1 line");
-    assert!(sec_fdr[0].top() > sec_range[0].bottom() + 8.0, "I5.8: Adaptive FDR sub-group must be separated from Classical/Range FWER");
+    let sec_fwer_ids = [
+        "edit.post_hoc.bonferroni",
+        "edit.post_hoc.sidak",
+        "edit.post_hoc.hochberg",
+        "edit.post_hoc.hommel",
+        "edit.post_hoc.duncan",
+        "edit.post_hoc.scheffe",
+        "edit.post_hoc.fisher_lsd",
+    ];
+    let sec_fdr_ids = ["edit.post_hoc.bky", "edit.post_hoc.by", "edit.post_hoc.none"];
+    let mut all_mc_rects = primary_rects.clone();
+    let mut sec_fwer = Vec::new();
+    for id in sec_fwer_ids {
+        let entry = driver.frame_meta().find_by_widget_id(id).unwrap_or_else(|| panic!("missing secondary FWER `{id}`"));
+        assert_eq!(entry.role, "radio", "Secondary FWER `{id}` must also use unified radio control paradigm");
+        sec_fwer.push(entry.clipped_rect);
+        all_mc_rects.push(entry.clipped_rect);
+    }
+    let mut sec_fdr = Vec::new();
+    for id in sec_fdr_ids {
+        let entry = driver.frame_meta().find_by_widget_id(id).unwrap_or_else(|| panic!("missing secondary FDR `{id}`"));
+        assert_eq!(entry.role, "radio", "Secondary FDR `{id}` must also use unified radio control paradigm");
+        sec_fdr.push(entry.clipped_rect);
+        all_mc_rects.push(entry.clipped_rect);
+    }
+    assert_eq!(distinct_x_rails(&all_mc_rects).len(), 2, "I5.7: all primary and More-methods post-hoc radios must snap to the same 2 vertical rails");
+    let max_fwer_bottom = sec_fwer.iter().map(Rect::bottom).fold(0.0_f32, f32::max);
+    assert!(sec_fdr[0].top() > max_fwer_bottom + 8.0, "I5.8: Adaptive FDR sub-group must be separated from Classical/Range FWER");
 
     // Select Scheffe and collapse -> verify "(1 modified)" badge.
     driver.click_widget_id("edit.post_hoc.scheffe")?;
@@ -646,8 +712,13 @@ fn dialog_hygiene_screenshot_audit_fixture() -> TestRes {
             capture_dialog_png(&mut app, mode, &out_dir, "anova_design")?;
         }
         app.canvas_dialogs.edit_params.active_tab = String::from("multiple_comparisons");
-        app.egui_views.stats_modals.anova.active_tab = curvebook_ui_egui::egui_shell::stat_anova_modal::AnovaModalTab::MultipleComparisons;
-        app.egui_views.stats_modals.anova.more_post_hoc_open = true;
+        app.egui_views.stats_modals.active_tab = String::from("multiple_comparisons");
+        app.egui_views.stats_modals.open_session_sheet_id = Some(String::from("res-anova-shot"));
+        app.egui_views.anova_modal.active_tab = curvebook_ui_egui::egui_shell::stat_anova_modal::AnovaModalTab::MultipleComparisons;
+        app.egui_views.anova_modal.open_session_sheet_id = Some(String::from("res-anova-shot"));
+        app.egui_views.anova_modal.more_post_hoc_open = false;
+        capture_dialog_png(&mut app, UiThemeMode::Light, &out_dir, "anova_mc_collapsed")?;
+        app.egui_views.anova_modal.more_post_hoc_open = true;
         for mode in modes {
             capture_dialog_png(&mut app, mode, &out_dir, "anova_mc")?;
         }
@@ -707,4 +778,41 @@ fn dialog_hygiene_screenshot_audit_fixture() -> TestRes {
     }
 
     Ok(())
+}
+
+#[test]
+fn placeholder_and_disabled_control_contrast_tokens_meet_thresholds() {
+    use curvebook_palette::Rgba8;
+
+    let cr = |a: egui::Color32, b: egui::Color32| Rgba8::rgb(a.r(), a.g(), a.b()).contrast_ratio(Rgba8::rgb(b.r(), b.g(), b.b()));
+    for mode in [UiThemeMode::Light, UiThemeMode::Dark, UiThemeMode::HighContrast] {
+        let t = Tokens::for_mode(mode);
+        let ph = t.placeholder_text_color();
+        let ph_cr = cr(ph, t.surface_card);
+        let primary_cr = cr(t.text_primary, t.surface_card);
+        assert!(ph_cr >= 4.5, "{mode:?}: placeholder_text_color must clear WCAG AA >= 4.5:1 on surface_card, got {ph_cr:.2}:1");
+        if !matches!(mode, UiThemeMode::HighContrast) {
+            assert!(
+                ph_cr <= primary_cr - 4.0,
+                "{mode:?}: placeholder_text_color ({ph_cr:.2}:1) must be visibly muted below text_primary ({primary_cr:.2}:1)"
+            );
+        }
+
+        let dis_b = t.disabled_control_border();
+        let dis_cr_card = cr(dis_b, t.surface_card);
+        let dis_cr_rec = cr(dis_b, t.surface_recessed);
+        let en_cr_card = cr(t.input_border, t.surface_card);
+        if matches!(mode, UiThemeMode::HighContrast) {
+            assert!(dis_cr_card >= 3.0, "HighContrast disabled_control_border must clear >= 3.0:1, got {dis_cr_card:.2}:1");
+        } else {
+            assert!(
+                dis_cr_card >= 1.9 && dis_cr_rec >= 1.8,
+                "{mode:?}: disabled_control_border must stay clearly visible (>= 1.8:1), got card={dis_cr_card:.2}:1 rec={dis_cr_rec:.2}:1"
+            );
+            assert!(
+                dis_cr_card < en_cr_card,
+                "{mode:?}: disabled_control_border ({dis_cr_card:.2}:1) must remain softer than enabled input_border ({en_cr_card:.2}:1)"
+            );
+        }
+    }
 }

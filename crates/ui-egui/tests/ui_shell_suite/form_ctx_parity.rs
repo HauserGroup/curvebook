@@ -299,19 +299,27 @@ fn one_way_anova_modal_settled_meta_and_accesskit_parity() -> TestRes {
     assert_entry_contract(&driver, "edit.post_hoc.more_toggle", "button", true, None);
     driver.click_widget_id("edit.post_hoc.more_toggle")?;
     driver.run_settled();
-    assert_entry_contract(&driver, "edit.post_hoc.bonferroni", "button", true, None);
-    assert_entry_contract(&driver, "edit.mult_threshold.val", "textbox", true, None);
-    assert_entry_contract(&driver, "edit.compare_against_control", "checkbox", true, None);
-    assert_entry_contract(&driver, "edit.compare_selected_pairs", "checkbox", true, None);
-    assert_entry_contract(&driver, "edit.mult_report_ci", "checkbox", true, None);
-    if let Some(dlg_rect) = driver.state().dialog_rect_pt {
-        for _ in 0..6 {
-            if driver.frame_meta().find_by_widget_id("edit.mc.cld_status").is_some() {
-                break;
+    assert_entry_contract(&driver, "edit.post_hoc.bonferroni", "radio", true, None);
+    let scroll_to = |driver: &mut EguiHumanPathDriver<'_, ShellTestState>, wid: &str| -> TestRes {
+        if let Some(dlg_rect) = driver.state().dialog_rect_pt {
+            for _ in 0..8 {
+                if driver.frame_meta().find_by_widget_id(wid).is_some() {
+                    break;
+                }
+                driver.wheel_at(dlg_rect.center(), egui::vec2(0.0, -180.0))?;
             }
-            driver.wheel_at(dlg_rect.center(), egui::vec2(0.0, -180.0))?;
         }
-    }
+        Ok(())
+    };
+    scroll_to(&mut driver, "edit.mult_threshold.val")?;
+    assert_entry_contract(&driver, "edit.mult_threshold.val", "textbox", true, None);
+    scroll_to(&mut driver, "edit.compare_against_control")?;
+    assert_entry_contract(&driver, "edit.compare_against_control", "checkbox", true, None);
+    scroll_to(&mut driver, "edit.compare_selected_pairs")?;
+    assert_entry_contract(&driver, "edit.compare_selected_pairs", "checkbox", true, None);
+    scroll_to(&mut driver, "edit.mult_report_ci")?;
+    assert_entry_contract(&driver, "edit.mult_report_ci", "checkbox", true, None);
+    scroll_to(&mut driver, "edit.mc.cld_status")?;
     assert_entry_contract(&driver, "edit.mc.cld_status", "label", true, None);
 
     // Options tab

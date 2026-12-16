@@ -79,7 +79,7 @@ fn choice_row_inner(
     let is_hc = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
 
     let fill = if !spec.enabled {
-        tokens.input_bg
+        tokens.surface_recessed
     } else if active && pressed {
         tokens.accent_pressed
     } else if active && hovered {
@@ -94,7 +94,7 @@ fn choice_row_inner(
         tokens.input_bg
     };
     let border = if !spec.enabled {
-        tokens.divider
+        tokens.disabled_control_border()
     } else if active && (hovered || pressed) {
         tokens.accent_hover
     } else if active {

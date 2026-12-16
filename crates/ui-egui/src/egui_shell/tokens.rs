@@ -356,6 +356,32 @@ impl Tokens {
         self.app_bar.lerp_to_gamma(self.active_bg, strength)
     }
 
+    /// Muted placeholder / hint text color for empty editable inputs (`TextEdit::hint_text`).
+    ///
+    /// Clears WCAG AA (`>= 4.5:1`) on `input_bg` / `surface_card` while staying visibly softer
+    /// than active `text_primary` so placeholder prompts never look like typed input.
+    #[must_use]
+    pub fn placeholder_text_color(&self) -> Color32 {
+        match self.mode {
+            UiThemeMode::Light => self.text_muted.lerp_to_gamma(self.text_disabled, 0.62),
+            UiThemeMode::Dark => self.text_muted.lerp_to_gamma(self.text_disabled, 0.45),
+            UiThemeMode::HighContrast => self.text_muted,
+        }
+    }
+
+    /// Subtle visible border stroke for disabled checkboxes and radio indicators (`>= 2.0:1` on
+    /// `input_bg`/`surface_recessed` in Light and Dark, `>= 3.0:1` in HighContrast) so disabled
+    /// controls never disappear against white cards while remaining visibly softer than enabled
+    /// `input_border`.
+    #[must_use]
+    pub fn disabled_control_border(&self) -> Color32 {
+        match self.mode {
+            UiThemeMode::Light => self.divider.lerp_to_gamma(self.input_border, 0.60),
+            UiThemeMode::Dark => self.divider.lerp_to_gamma(self.input_border, 0.50),
+            UiThemeMode::HighContrast => self.text_disabled,
+        }
+    }
+
     /// Retrieve active [`Tokens`] cached in `ctx`, defaulting to [`UiThemeMode::Light`].
     #[must_use]
     pub fn get(ctx: &egui::Context) -> Self {
@@ -381,7 +407,7 @@ impl Tokens {
         let high_contrast = matches!(self.mode, UiThemeMode::HighContrast);
         visuals.dark_mode = self.dark;
         visuals.override_text_color = Some(self.text_primary);
-        visuals.weak_text_color = Some(self.text_muted);
+        visuals.weak_text_color = Some(self.placeholder_text_color());
         visuals.panel_fill = self.surface_backdrop;
         visuals.window_fill = self.surface_card;
         visuals.extreme_bg_color = self.input_bg;

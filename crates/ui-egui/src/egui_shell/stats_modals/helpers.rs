@@ -305,18 +305,18 @@ pub(in crate::egui_shell) fn render_tex_equation_preview(
     let segments = parse_equation_segments(tex);
     let avail_w = ui.available_width().max(120.0);
     let measured = if segments.is_empty() { None } else { Some(build_measured_equation_tree(ui, &segments, font_size, tokens.text_strong)) };
-    let eq_h = measured.as_ref().map_or(font_size * 1.15, |t| t.height);
-    let card_h = (eq_h + 16.0).clamp_or_lo(36.0, 92.0);
+    let eq_h = measured.as_ref().map_or(font_size * 1.2, MeasuredEqTree::height);
+    let card_h = (eq_h + 22.0).clamp_or_lo(44.0, 116.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(avail_w, card_h), Sense::hover());
     let r_md = CornerRadius::same(tokens.metrics.radius_md);
-    ui.painter().rect_filled(rect, r_md, tokens.panel_bg);
+    ui.painter().rect_filled(rect, r_md, tokens.surface_card);
     ui.painter().rect_stroke(rect, r_md, Stroke::new(1.0, tokens.border), StrokeKind::Inside);
 
     if let Some(tree) = measured {
-        let origin =
-            Pos2::new(rect.left() + ((rect.width() - tree.width.min(rect.width() - 16.0)) * 0.5).max(8.0), rect.center().y - tree.height * 0.5);
+        let origin_x = rect.left() + ((rect.width() - tree.width.min(rect.width() - 16.0)) * 0.5).max(8.0);
+        let cy = rect.center().y - (tree.descent - tree.ascent) * 0.5;
         let painter = ui.painter().with_clip_rect(rect.shrink(4.0));
-        paint_measured_equation_tree(&painter, origin, &tree, tokens.text_strong);
+        paint_measured_equation_tree(&painter, origin_x, cy, &tree, tokens.text_strong);
     } else {
         let mut job =
             egui::text::LayoutJob::single_section(tex.to_owned(), egui::TextFormat::simple(FontId::proportional(font_size), tokens.text_strong));
@@ -346,32 +346,40 @@ pub(in crate::egui_shell) fn render_tex_equation_preview(
 
 enum MeasuredEqItem {
     Span { galley: std::sync::Arc<egui::Galley>, dy: f32 },
-    Fraction { num: MeasuredEqTree, den: MeasuredEqTree, frac_w: f32 },
+    Fraction { num: MeasuredEqTree, den: MeasuredEqTree, frac_w: f32, bar_gap: f32 },
 }
 
 struct MeasuredEqTree {
     items: Vec<MeasuredEqItem>,
     width: f32,
-    height: f32,
+    ascent: f32,
+    descent: f32,
+}
+
+impl MeasuredEqTree {
+    fn height(&self) -> f32 {
+        self.ascent + self.descent
+    }
 }
 
 fn build_measured_equation_tree(ui: &Ui, segments: &[EquationSegment], font_size: f32, color: Color32) -> MeasuredEqTree {
     let mut items = Vec::new();
     let mut total_w = 0.0_f32;
-    let mut max_h = font_size * 1.15;
+    let mut ascent = font_size * 0.60;
+    let mut descent = font_size * 0.60;
     for seg in segments {
         match seg {
             EquationSegment::Inline(rich) => {
                 for span in &rich.spans {
                     let (scale, dy) = match span.script {
                         SpanScript::Baseline => (1.0, 0.0),
-                        SpanScript::Superscript => (0.72, -font_size * 0.28),
-                        SpanScript::Subscript => (0.72, font_size * 0.22),
+                        SpanScript::Superscript => (0.80, -font_size * 0.34),
+                        SpanScript::Subscript => (0.78, font_size * 0.24),
                     };
                     let mut job = egui::text::LayoutJob::single_section(
                         span.text.clone(),
                         egui::text::TextFormat {
-                            font_id: FontId::proportional((font_size * scale).max(7.0)),
+                            font_id: FontId::proportional((font_size * scale).max(9.0)),
                             color,
                             italics: span.slope == SpanSlope::Italic,
                             extra_letter_spacing: if span.weight == SpanWeight::Bold { 0.2 } else { 0.0 },
@@ -380,28 +388,31 @@ fn build_measured_equation_tree(ui: &Ui, segments: &[EquationSegment], font_size
                     );
                     job.wrap = egui::text::TextWrapping::no_max_width();
                     let galley = ui.fonts_mut(|f| f.layout_job(job));
+                    let h = galley.size().y;
                     total_w += galley.size().x;
-                    max_h = max_h.max(galley.size().y);
+                    ascent = ascent.max((h * 0.5 - dy).max(0.0));
+                    descent = descent.max((h * 0.5 + dy).max(0.0));
                     items.push(MeasuredEqItem::Span { galley, dy });
                 }
             }
             EquationSegment::Fraction { numerator, denominator } => {
-                let sub_size = (font_size * 0.85).max(7.0);
+                let sub_size = (font_size * 0.90).max(10.0);
+                let bar_gap = (font_size * 0.34).max(5.0);
                 let num = build_measured_equation_tree(ui, numerator, sub_size, color);
                 let den = build_measured_equation_tree(ui, denominator, sub_size, color);
-                let frac_w = num.width.max(den.width) + 6.0;
-                total_w += frac_w + 2.0;
-                max_h = max_h.max(num.height + den.height + 6.0);
-                items.push(MeasuredEqItem::Fraction { num, den, frac_w });
+                let frac_w = num.width.max(den.width) + 8.0;
+                total_w += frac_w + 4.0;
+                ascent = ascent.max(bar_gap + num.height());
+                descent = descent.max(bar_gap + den.height());
+                items.push(MeasuredEqItem::Fraction { num, den, frac_w, bar_gap });
             }
         }
     }
-    MeasuredEqTree { items, width: total_w, height: max_h }
+    MeasuredEqTree { items, width: total_w, ascent, descent }
 }
 
-fn paint_measured_equation_tree(painter: &egui::Painter, origin: Pos2, tree: &MeasuredEqTree, color: Color32) {
-    let cy = origin.y + tree.height * 0.5;
-    let mut cx = origin.x;
+fn paint_measured_equation_tree(painter: &egui::Painter, origin_x: f32, cy: f32, tree: &MeasuredEqTree, color: Color32) {
+    let mut cx = origin_x;
 
     for item in &tree.items {
         match item {
@@ -411,11 +422,13 @@ fn paint_measured_equation_tree(painter: &egui::Painter, origin: Pos2, tree: &Me
                 painter.galley(Pos2::new(cx, cy - h * 0.5 + *dy), std::sync::Arc::clone(galley), color);
                 cx += w;
             }
-            MeasuredEqItem::Fraction { num, den, frac_w } => {
-                paint_measured_equation_tree(painter, Pos2::new(cx + (*frac_w - num.width) * 0.5, cy - num.height - 2.0), num, color);
-                painter.line_segment([Pos2::new(cx + 1.0, cy), Pos2::new(cx + *frac_w - 1.0, cy)], Stroke::new(1.0, color));
-                paint_measured_equation_tree(painter, Pos2::new(cx + (*frac_w - den.width) * 0.5, cy + 2.0), den, color);
-                cx += *frac_w + 2.0;
+            MeasuredEqItem::Fraction { num, den, frac_w, bar_gap } => {
+                let num_cy = cy - *bar_gap - num.descent;
+                let den_cy = cy + *bar_gap + den.ascent;
+                paint_measured_equation_tree(painter, cx + (*frac_w - num.width) * 0.5, num_cy, num, color);
+                painter.line_segment([Pos2::new(cx + 1.0, cy), Pos2::new(cx + *frac_w - 1.0, cy)], Stroke::new(1.1, color));
+                paint_measured_equation_tree(painter, cx + (*frac_w - den.width) * 0.5, den_cy, den, color);
+                cx += *frac_w + 4.0;
             }
         }
     }

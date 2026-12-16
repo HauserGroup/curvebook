@@ -68,15 +68,25 @@ const fn uses_explicit_alternative_selector(method: TwoGroupMethod) -> bool {
 
 fn alternative_selector_labels(method: TwoGroupMethod) -> (&'static str, &'static str, &'static str, &'static str, &'static str, &'static str) {
     match method {
-        TwoGroupMethod::BrunnerMunzel => {
-            ("edit.tg.bm_alt.two_sided", "Two-sided (p != 0.5)", "edit.tg.bm_alt.greater", "Greater (B > A)", "edit.tg.bm_alt.less", "Less (B < A)")
-        }
-        TwoGroupMethod::OneSampleRatioT { .. } => {
-            ("edit.tg.alt.two_sided", "Two-sided (GM != hyp.)", "edit.tg.alt.greater", "Greater (GM > hyp.)", "edit.tg.alt.less", "Less (GM < hyp.)")
-        }
+        TwoGroupMethod::BrunnerMunzel => (
+            "edit.tg.bm_alt.two_sided",
+            "Two-sided (p \u{2260} 0.5)",
+            "edit.tg.bm_alt.greater",
+            "Greater (B > A)",
+            "edit.tg.bm_alt.less",
+            "Less (B < A)",
+        ),
+        TwoGroupMethod::OneSampleRatioT { .. } => (
+            "edit.tg.alt.two_sided",
+            "Two-sided (GM \u{2260} hyp.)",
+            "edit.tg.alt.greater",
+            "Greater (GM > hyp.)",
+            "edit.tg.alt.less",
+            "Less (GM < hyp.)",
+        ),
         TwoGroupMethod::OneSampleT { .. } => (
             "edit.tg.alt.two_sided",
-            "Two-sided (mean != hyp.)",
+            "Two-sided (mean \u{2260} hyp.)",
             "edit.tg.alt.greater",
             "Greater (mean > hyp.)",
             "edit.tg.alt.less",
@@ -84,13 +94,13 @@ fn alternative_selector_labels(method: TwoGroupMethod) -> (&'static str, &'stati
         ),
         TwoGroupMethod::OneSampleWilcoxon { .. } => (
             "edit.tg.alt.two_sided",
-            "Two-sided (median != hyp.)",
+            "Two-sided (median \u{2260} hyp.)",
             "edit.tg.alt.greater",
             "Greater (median > hyp.)",
             "edit.tg.alt.less",
             "Less (median < hyp.)",
         ),
-        _ => ("edit.tg.alt.two_sided", "Two-sided (A != B)", "edit.tg.alt.greater", "Greater (A > B)", "edit.tg.alt.less", "Less (A < B)"),
+        _ => ("edit.tg.alt.two_sided", "Two-sided (A \u{2260} B)", "edit.tg.alt.greater", "Greater (A > B)", "edit.tg.alt.less", "Less (A < B)"),
     }
 }
 
@@ -273,17 +283,22 @@ fn render_two_group_design_and_methods_card(
 
     render_two_group_hypothetical_row(&mut form, app, state, spec, t.method, locale, intents);
     render_brunner_munzel_permutation_controls(&mut form, state, spec, t, locale, intents);
-    let why_resp = egui::CollapsingHeader::new(tr(locale, "welch_default.why_title"))
-        .id_salt("two_group_why_welch_default")
-        .default_open(false)
-        .show(form.ui, |ui| {
-            ui.label(tr(locale, "welch_default.why_body"));
+    if form.modal_disclosure_with_tooltip(
+        "edit.tg.why_welch_toggle",
+        tr(locale, "welch_default.why_title"),
+        state.two_group_why_welch_open,
+        0,
+        "Why CurveBook defaults unpaired group comparisons to Welch's unequal-variance test.",
+    ) {
+        state.two_group_why_welch_open = !state.two_group_why_welch_open;
+    }
+    if state.two_group_why_welch_open {
+        let card_tokens = form.tokens;
+        crate::egui_shell::ui_kit::settings_card(form.ui, card_tokens, None, |ui| {
+            ui.label(egui::RichText::new(tr(locale, "welch_default.why_body")).small().color(card_tokens.text_primary));
             ui.add_space(2.0);
-            ui.label(tr(locale, "welch_default.fold_change_hint"));
+            ui.label(egui::RichText::new(tr(locale, "welch_default.fold_change_hint")).small().color(card_tokens.text_muted));
         });
-    let vis_clip = if form.meta.viewport_rect.is_positive() { form.ui.clip_rect().intersect(form.meta.viewport_rect) } else { form.ui.clip_rect() };
-    if !vis_clip.intersects(why_resp.header_response.rect) {
-        form.ui.ctx().accesskit_node_builder(why_resp.header_response.id, |node| node.set_hidden());
     }
 }
 

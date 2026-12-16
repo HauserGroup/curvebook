@@ -474,8 +474,7 @@ impl<'a> ModalShellSpec<'a> {
     /// Attach an optional status banner below the dialog header.
     #[must_use]
     pub(in crate::egui_shell) fn with_banner(mut self, banner: Option<&'a str>, widget_id: &'a str) -> Self {
-        self.banner = banner;
-        self.banner_widget_id = widget_id;
+        (self.banner, self.banner_widget_id) = (banner, widget_id);
         self
     }
 
@@ -494,6 +493,13 @@ impl<'a> ModalShellSpec<'a> {
     #[must_use]
     pub(in crate::egui_shell) fn with_footer_reserve(mut self, footer_reserve_pt: f32) -> Self {
         self.footer_reserve_pt = footer_reserve_pt.max(36.0);
+        self
+    }
+
+    /// Let the dialog shrink vertically to fit sparse tabs while still capping and scrolling at `max_size.y`.
+    #[must_use]
+    pub(in crate::egui_shell) fn with_auto_height(mut self) -> Self {
+        (self.min_size.y, self.fill_scroll_height) = (0.0, false);
         self
     }
 }
@@ -540,15 +546,18 @@ where
     let mut area = egui::Modal::default_area(area_id).fade_in(false);
     if spec.constrain_to_screen {
         area = area.constrain_to(ctx.content_rect());
-        if spec.min_size.x > 0.0 && spec.min_size.y > 0.0 {
+        let def_w = spec.min_size.x.max(spec.max_size.x);
+        let def_h = spec.min_size.y.max(spec.max_size.y);
+        if def_w > 0.0 && def_h > 0.0 {
             let pad = if use_window_frame { tokens.metrics.space_lg * 2.0 } else { 12.0 };
-            area = area.default_size(Vec2::new(spec.min_size.x + pad, spec.min_size.y + pad));
+            area = area.default_size(Vec2::new(def_w + pad, def_h + pad));
         }
     }
     modal = modal.area(area);
 
     let mut close_x_clicked = false;
     let modal_resp = modal.show(ctx, |ui| {
+        let content_top = ui.cursor().top();
         if spec.min_size.x > 0.0 {
             ui.set_min_width(spec.min_size.x);
         }
@@ -667,7 +676,10 @@ where
                 }
             }
             ModalScrollMode::Vertical { drag_scroll, gutter_pt, always_visible } => {
-                let body_h = spec.scroll_max_height.unwrap_or_else(|| (ui.available_height() - spec.footer_reserve_pt - 6.0).max(72.0));
+                let header_h = (ui.cursor().top() - content_top).max(0.0);
+                let max_avail =
+                    if !spec.fill_scroll_height && spec.max_size.y > 0.0 { (spec.max_size.y - header_h).max(0.0) } else { ui.available_height() };
+                let body_h = spec.scroll_max_height.unwrap_or_else(|| (max_avail - spec.footer_reserve_pt - 6.0).max(72.0));
                 let scroll_w = (inner_w - gutter_pt.max(0.0)).max(160.0);
                 let _ = spec.muted_scroll_visuals;
                 let saved_scroll = super::apply_muted_scroll_visuals(ui, tokens);
@@ -1062,138 +1074,66 @@ pub(in crate::egui_shell) fn render_analysis_param_footer(
         needed_w += measure_btn(method_ref_lbl, false) + gap;
     }
     let avail_w = ui.available_width();
+    let method_ref_btn = || AnalysisFooterButtonSpec {
+        widget_id: "dialog.button.method_ref",
+        label: method_ref_lbl,
+        tooltip: None,
+        primary: false,
+        selected: spec.method_reference_open,
+        enablement: &enabled,
+    };
+    let cancel_btn = || AnalysisFooterButtonSpec {
+        widget_id: "modal.cancel",
+        label: cancel_lbl,
+        tooltip: None,
+        primary: false,
+        selected: false,
+        enablement: &enabled,
+    };
+    let apply_btn = || AnalysisFooterButtonSpec {
+        widget_id: "modal.apply",
+        label: apply_lbl,
+        tooltip: None,
+        primary: false,
+        selected: false,
+        enablement: &spec.apply_enablement,
+    };
+    let ok_btn = || AnalysisFooterButtonSpec {
+        widget_id: "modal.ok",
+        label: primary_lbl,
+        tooltip: None,
+        primary: true,
+        selected: false,
+        enablement: &spec.ok_enablement,
+    };
     if avail_w < 640.0 || needed_w + 16.0 > avail_w {
         ui.horizontal_wrapped(|ui| {
-            if spec.show_method_reference
-                && render_analysis_footer_button(
-                    ui,
-                    tokens,
-                    meta,
-                    AnalysisFooterButtonSpec {
-                        widget_id: "dialog.button.method_ref",
-                        label: method_ref_lbl,
-                        tooltip: None,
-                        primary: false,
-                        selected: spec.method_reference_open,
-                        enablement: &enabled,
-                    },
-                )
-            {
+            if spec.show_method_reference && render_analysis_footer_button(ui, tokens, meta, method_ref_btn()) {
                 action = AnalysisParamFooterAction::ToggleMethodReference;
             }
-            if render_analysis_footer_button(
-                ui,
-                tokens,
-                meta,
-                AnalysisFooterButtonSpec {
-                    widget_id: "modal.cancel",
-                    label: cancel_lbl,
-                    tooltip: None,
-                    primary: false,
-                    selected: false,
-                    enablement: &enabled,
-                },
-            ) {
+            if render_analysis_footer_button(ui, tokens, meta, cancel_btn()) {
                 action = AnalysisParamFooterAction::Cancel;
             }
-            if !spec.is_create_mode
-                && render_analysis_footer_button(
-                    ui,
-                    tokens,
-                    meta,
-                    AnalysisFooterButtonSpec {
-                        widget_id: "modal.apply",
-                        label: apply_lbl,
-                        tooltip: None,
-                        primary: false,
-                        selected: false,
-                        enablement: &spec.apply_enablement,
-                    },
-                )
-            {
+            if !spec.is_create_mode && render_analysis_footer_button(ui, tokens, meta, apply_btn()) {
                 action = AnalysisParamFooterAction::Apply;
             }
-            if render_analysis_footer_button(
-                ui,
-                tokens,
-                meta,
-                AnalysisFooterButtonSpec {
-                    widget_id: "modal.ok",
-                    label: primary_lbl,
-                    tooltip: None,
-                    primary: true,
-                    selected: false,
-                    enablement: &spec.ok_enablement,
-                },
-            ) {
+            if render_analysis_footer_button(ui, tokens, meta, ok_btn()) {
                 action = AnalysisParamFooterAction::Commit;
             }
         });
     } else {
         ui.horizontal(|ui| {
-            if spec.show_method_reference
-                && render_analysis_footer_button(
-                    ui,
-                    tokens,
-                    meta,
-                    AnalysisFooterButtonSpec {
-                        widget_id: "dialog.button.method_ref",
-                        label: method_ref_lbl,
-                        tooltip: None,
-                        primary: false,
-                        selected: spec.method_reference_open,
-                        enablement: &enabled,
-                    },
-                )
-            {
+            if spec.show_method_reference && render_analysis_footer_button(ui, tokens, meta, method_ref_btn()) {
                 action = AnalysisParamFooterAction::ToggleMethodReference;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if render_analysis_footer_button(
-                    ui,
-                    tokens,
-                    meta,
-                    AnalysisFooterButtonSpec {
-                        widget_id: "modal.ok",
-                        label: primary_lbl,
-                        tooltip: None,
-                        primary: true,
-                        selected: false,
-                        enablement: &spec.ok_enablement,
-                    },
-                ) {
+                if render_analysis_footer_button(ui, tokens, meta, ok_btn()) {
                     action = AnalysisParamFooterAction::Commit;
                 }
-                if !spec.is_create_mode
-                    && render_analysis_footer_button(
-                        ui,
-                        tokens,
-                        meta,
-                        AnalysisFooterButtonSpec {
-                            widget_id: "modal.apply",
-                            label: apply_lbl,
-                            tooltip: None,
-                            primary: false,
-                            selected: false,
-                            enablement: &spec.apply_enablement,
-                        },
-                    )
-                {
+                if !spec.is_create_mode && render_analysis_footer_button(ui, tokens, meta, apply_btn()) {
                     action = AnalysisParamFooterAction::Apply;
                 }
-                if render_analysis_footer_button(
-                    ui,
-                    tokens,
-                    meta,
-                    AnalysisFooterButtonSpec {
-                        widget_id: "modal.cancel",
-                        label: cancel_lbl,
-                        tooltip: None,
-                        primary: false,
-                        selected: false,
-                        enablement: &enabled,
-                    },
-                ) {
+                if render_analysis_footer_button(ui, tokens, meta, cancel_btn()) {
                     action = AnalysisParamFooterAction::Cancel;
                 }
             });
