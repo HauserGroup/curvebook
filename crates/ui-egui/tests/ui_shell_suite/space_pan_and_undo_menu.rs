@@ -301,6 +301,9 @@ fn open_edit_menu_shows_action_labels_on_space_panned_canvas_and_inspect() -> Re
                     time: Some(t),
                     predicted_dt: 1.0 / 60.0,
                     events,
+                    viewports: [(egui::ViewportId::ROOT, egui::ViewportInfo { native_pixels_per_point: Some(2.0), ..Default::default() })]
+                        .into_iter()
+                        .collect(),
                     ..Default::default()
                 };
                 let full_output = cap_ctx.run_ui(raw, |ui| {
@@ -342,25 +345,46 @@ fn open_edit_menu_shows_action_labels_on_space_panned_canvas_and_inspect() -> Re
                 )
                 .map_err(|e| e.to_string())?;
             std::fs::write(dir.join(format!("r36_12_{tag}.png")), png).map_err(|e| e.to_string())?;
+            let cap_undo = meta_cap.entries.iter().find(|e| e.command_id.as_deref() == Some("edit.undo")).unwrap_or(undo_entry);
+            let cap_redo = meta_cap.entries.iter().find(|e| e.command_id.as_deref() == Some("edit.redo")).unwrap_or(redo_entry);
+            let widgets_json: Vec<serde_json::Value> = meta_cap
+                .entries
+                .iter()
+                .map(|e| {
+                    json!({
+                        "widget_id": e.widget_id,
+                        "role": e.role,
+                        "label": e.label,
+                        "command_id": e.command_id,
+                        "enabled": e.enabled,
+                        "disabled_reason": e.disabled_reason,
+                        "z_layer": format!("{:?}", e.z_layer),
+                        "rect": [e.clipped_rect.min.x, e.clipped_rect.min.y, e.clipped_rect.width(), e.clipped_rect.height()],
+                    })
+                })
+                .collect();
             let inspect_json = serde_json::to_string_pretty(&json!({
                 "tag": tag,
                 "locale": locale,
+                "pixels_per_point": 2.0,
+                "viewport_px": [2560, 1600],
                 "pan_pt": [app.canvas_dialogs.canvas.pan_pt.x, app.canvas_dialogs.canvas.pan_pt.y],
                 "undo_action_label": app.session().undo_action_label(),
                 "redo_action_label": app.session().redo_action_label(),
                 "edit_undo_widget": {
-                    "widget_id": undo_entry.widget_id,
-                    "label": undo_entry.label,
-                    "enabled": undo_entry.enabled,
-                    "rect": [undo_entry.clipped_rect.min.x, undo_entry.clipped_rect.min.y, undo_entry.clipped_rect.width(), undo_entry.clipped_rect.height()],
+                    "widget_id": cap_undo.widget_id,
+                    "label": cap_undo.label,
+                    "enabled": cap_undo.enabled,
+                    "rect": [cap_undo.clipped_rect.min.x, cap_undo.clipped_rect.min.y, cap_undo.clipped_rect.width(), cap_undo.clipped_rect.height()],
                 },
                 "edit_redo_widget": {
-                    "widget_id": redo_entry.widget_id,
-                    "label": redo_entry.label,
-                    "enabled": redo_entry.enabled,
-                    "rect": [redo_entry.clipped_rect.min.x, redo_entry.clipped_rect.min.y, redo_entry.clipped_rect.width(), redo_entry.clipped_rect.height()],
+                    "widget_id": cap_redo.widget_id,
+                    "label": cap_redo.label,
+                    "enabled": cap_redo.enabled,
+                    "rect": [cap_redo.clipped_rect.min.x, cap_redo.clipped_rect.min.y, cap_redo.clipped_rect.width(), cap_redo.clipped_rect.height()],
                 },
-                "widget_count": meta_cap.entries.len(),
+                "widget_count": widgets_json.len(),
+                "widgets": widgets_json,
             }))
             .map_err(|e| e.to_string())?;
             std::fs::write(dir.join(format!("r36_12_{tag}.inspect.json")), inspect_json).map_err(|e| e.to_string())?;

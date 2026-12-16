@@ -36,7 +36,7 @@ fn apply_menu_popup_style(ui: &mut egui::Ui, tokens: &crate::egui_shell::Tokens)
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
     let spacing = ui.spacing_mut();
     spacing.button_padding = Vec2::new(10.0, 4.0);
-    spacing.icon_spacing = 12.0;
+    spacing.icon_spacing = 20.0;
     spacing.item_spacing = Vec2::new(6.0, 2.0);
     ui.visuals_mut().widgets.noninteractive.bg_stroke = egui::Stroke::new(tokens.metrics.stroke_thin_pt, tokens.card_edge);
 }
