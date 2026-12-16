@@ -1366,3 +1366,24 @@ fn import_link_pipeline_preserves_blank_rows_before_window_and_promotes_post_tra
         (Some(10.0), Some(15.0), Some(20.0), Some(25.0))
     );
 }
+
+#[test]
+fn math_transform_rejects_invalid_preset_constants() {
+    let sheet = xy_single("math-preset-guard", &[1.0, 2.0], &[&[10.0, 20.0]]);
+    for preset in [
+        MathTransformPreset::LinearScale { slope: f64::NAN, intercept: 0.0 },
+        MathTransformPreset::LinearScale { slope: 1.0, intercept: f64::INFINITY },
+        MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 0.0 },
+        MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: -1e-6 },
+        MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: f64::NAN },
+    ] {
+        let op = MathTransformOp::Preset(preset);
+        assert!(
+            matches!(
+                execute_math_transform(&sheet, None, Some(&op), ErrorPropagationMode::FirstOrderDeltaMethod, &TransformContext::default()),
+                Err(TransformError::InvalidSpec { .. })
+            ),
+            "{preset:?}"
+        );
+    }
+}

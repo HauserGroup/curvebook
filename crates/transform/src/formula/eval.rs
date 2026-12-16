@@ -264,6 +264,11 @@ impl<'a> EvalRuntime<'a> {
         Self { rng_counter, col_cache: HashMap::new(), x_col_cache: None, budget, expr_charged_text_bytes: 0, cancelled }
     }
 
+    #[cfg(test)]
+    pub(super) fn new_for_test(budget: &'a mut FormulaEvalBudget) -> Self {
+        Self::new_with_rng(None, budget, 0)
+    }
+
     pub(super) fn remaining_ops(&self) -> usize {
         self.budget.remaining_ops()
     }
@@ -1032,5 +1037,20 @@ mod tests {
             let err = eval_column_expr_cancellable(&ast, &ctx, Some(&cancelled));
             assert!(matches!(err, Err(TransformError::Cancelled)), "{expr}: expected Cancelled, got {err:?}");
         }
+    }
+
+    #[test]
+    fn check_cancelled_periodic_fires_on_interval_boundaries() {
+        use std::sync::atomic::AtomicBool;
+
+        use super::{EvalRuntime, FORMULA_CANCEL_CHECK_INTERVAL, FormulaEvalBudget};
+
+        let cancelled = AtomicBool::new(true);
+        let mut budget = FormulaEvalBudget::default();
+        let rt = EvalRuntime::new_with_rng(Some(&cancelled), &mut budget, 0);
+
+        assert!(matches!(rt.check_cancelled_periodic(0), Err(TransformError::Cancelled)));
+        assert!(rt.check_cancelled_periodic(1).is_ok());
+        assert!(matches!(rt.check_cancelled_periodic(FORMULA_CANCEL_CHECK_INTERVAL), Err(TransformError::Cancelled)));
     }
 }

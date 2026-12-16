@@ -1820,3 +1820,27 @@ fn execute_grouped_pivot(
         warnings: prep.warnings,
     })
 }
+
+#[cfg(test)]
+mod guard_tests {
+    use curvebook_doc::MultipleVariablesTable;
+
+    use super::{MvPivotPlan, validate_plan_indices};
+    use crate::error::TransformError;
+
+    #[test]
+    fn validate_plan_indices_rejects_out_of_bounds_and_duplicate_roles() {
+        let mv = MultipleVariablesTable::new(2, 2).unwrap();
+        let oob = MvPivotPlan::Xy { x_col: 0, response_col: 2, group_col: None, replicate_col: None };
+        assert!(matches!(validate_plan_indices(&mv, &oob), Err(TransformError::InvalidSpec { .. })));
+
+        let dup = MvPivotPlan::Xy { x_col: 0, response_col: 0, group_col: None, replicate_col: None };
+        assert!(matches!(validate_plan_indices(&mv, &dup), Err(TransformError::InvalidSpec { .. })));
+
+        let bad_rtc = MvPivotPlan::Column { group_col: 0, response_col: 1, subject_col: None, row_title_col: Some(0) };
+        assert!(matches!(validate_plan_indices(&mv, &bad_rtc), Err(TransformError::InvalidSpec { .. })));
+
+        let ok = MvPivotPlan::Xy { x_col: 0, response_col: 1, group_col: None, replicate_col: None };
+        assert!(validate_plan_indices(&mv, &ok).is_ok());
+    }
+}

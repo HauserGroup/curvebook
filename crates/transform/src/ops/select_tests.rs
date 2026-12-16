@@ -161,3 +161,25 @@ fn aud04_51_transpose_all_archetypes_direct_construction_preserves_data() {
     let vals: Vec<_> = tr.data_sets[2].cells[1].iter().map(Cell::active_number).collect();
     assert_eq!((tr.data_sets.len(), tr.row_count(), vals), (3, 2, vec![Some(42.0), Some(3.5), Some(6.0)]));
 }
+
+#[test]
+fn validate_rearrange_column_indices_and_derived_column_growth_guards() {
+    use super::{SelectRearrangeOptions, validate_derived_column_growth, validate_rearrange_column_indices};
+
+    for bad in [
+        SelectRearrangeOptions { subject_column: Some(3), ..SelectRearrangeOptions::default() },
+        SelectRearrangeOptions { row_title_column: Some(3), ..SelectRearrangeOptions::default() },
+        SelectRearrangeOptions { contingency_count_column: Some(3), ..SelectRearrangeOptions::default() },
+    ] {
+        assert!(matches!(validate_rearrange_column_indices(&bad, 3), Err(TransformError::InvalidSpec { .. })));
+    }
+    assert!(validate_rearrange_column_indices(&SelectRearrangeOptions { subject_column: Some(2), ..SelectRearrangeOptions::default() }, 3).is_ok());
+
+    let sheet = th::mv_sheet("sel-growth", &[("A", None, th::nums(&[1.0, 2.0]))]);
+    assert!(matches!(
+        validate_derived_column_growth(&sheet.archetype, "NewCol", MAX_SHEET_CELLS + 1),
+        Err(TransformError::Doc(DocError::TooManyCells { .. }))
+    ));
+    assert!(validate_derived_column_growth(&sheet.archetype, "A", MAX_SHEET_CELLS + 1).is_ok());
+    assert!(validate_derived_column_growth(&sheet.archetype, "NewCol", 2).is_ok());
+}

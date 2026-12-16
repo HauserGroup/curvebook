@@ -141,3 +141,10 @@ fn aud04_48_baseline_percent_change_and_cv_avoid_premature_overflow() {
     let out_cv = norm(&cv_sheet, Na::FixedValue(0.0), Na::FixedValue(1e308), false, true).unwrap();
     th::assert_close(th::num(&th::as_xy(&out_cv.data_sheet).data_sets[0].cells[0][1]), 5.0, 1e-12);
 }
+
+#[test]
+fn validate_baseline_cols_rejects_empty_and_out_of_bounds() {
+    assert!(matches!(super::validate_baseline_cols(&[], 3), Err(TransformError::InvalidSpec { .. })));
+    assert!(matches!(super::validate_baseline_cols(&[0, 3], 3), Err(TransformError::InvalidSpec { .. })));
+    assert!(super::validate_baseline_cols(&[0, 2], 3).is_ok());
+}

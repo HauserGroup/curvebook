@@ -1048,3 +1048,41 @@ fn eval_rolling_partition(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod guard_tests {
+    use std::rc::Rc;
+
+    use super::{MAX_WINDOW_KEY_BYTES, ResolvedBound, WindowKeyBudget, validate_resolved_frame};
+    use crate::error::TransformError;
+    use crate::formula::context::{FormulaEvalBudget, FormulaValue};
+    use crate::formula::eval::EvalRuntime;
+
+    #[test]
+    fn window_key_budget_record_rejects_over_limit() {
+        let mut eval_budget = FormulaEvalBudget::default();
+        let rt = EvalRuntime::new_for_test(&mut eval_budget);
+        let mut budget = WindowKeyBudget { retained_bytes: MAX_WINDOW_KEY_BYTES, ..WindowKeyBudget::default() };
+        let rc = Rc::new(vec![FormulaValue::Number(1.0)]);
+        assert!(matches!(budget.record(&rc, &rt), Err(TransformError::InvalidSpec { .. })));
+    }
+
+    #[test]
+    fn validate_resolved_frame_rejects_inverted_and_invalid_bounds() {
+        let invalid = [
+            (ResolvedBound::UnboundedFollowing, ResolvedBound::UnboundedFollowing),
+            (ResolvedBound::UnboundedPreceding, ResolvedBound::UnboundedPreceding),
+            (ResolvedBound::CurrentRow, ResolvedBound::Preceding(1)),
+            (ResolvedBound::Following(1), ResolvedBound::Preceding(1)),
+            (ResolvedBound::Following(1), ResolvedBound::CurrentRow),
+            (ResolvedBound::Preceding(1), ResolvedBound::Preceding(3)),
+            (ResolvedBound::Following(3), ResolvedBound::Following(1)),
+        ];
+        for (start, end) in invalid {
+            assert!(matches!(validate_resolved_frame(start, end), Err(TransformError::InvalidSpec { .. })), "({start:?}, {end:?})");
+        }
+        assert!(validate_resolved_frame(ResolvedBound::UnboundedPreceding, ResolvedBound::CurrentRow).is_ok());
+        assert!(validate_resolved_frame(ResolvedBound::Preceding(3), ResolvedBound::Preceding(1)).is_ok());
+        assert!(validate_resolved_frame(ResolvedBound::Following(1), ResolvedBound::Following(3)).is_ok());
+    }
+}
