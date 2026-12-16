@@ -1012,9 +1012,12 @@ fn selective_raster_layer_marks_dense_scatter_only_and_preserves_vector_curves_a
     });
     let mut doc = doc_with_sheets(vec![ds], vec![fit_res])?;
 
-    // Threshold None and threshold > point count produce zero RasterLayers.
+    // Threshold None (for 60 points < 5,000) and threshold > point count produce zero RasterLayers,
+    // and Some(0) explicitly disables selective rasterization.
     assert!(compile_graph(&gs, &doc)?.raster_layers.is_empty());
     gs.spec.rasterize_dense_scatter_threshold = Some(100);
+    assert!(compile_graph(&gs, &doc)?.raster_layers.is_empty());
+    gs.spec.rasterize_dense_scatter_threshold = Some(0);
     assert!(compile_graph(&gs, &doc)?.raster_layers.is_empty());
 
     // Threshold <= point count marks ONLY the 60 scatter markers in `raster_layers`.
@@ -1086,5 +1089,37 @@ fn selective_raster_layer_marks_dense_scatter_only_and_preserves_vector_curves_a
     let mv_layer_range = mv_scene.raster_layers[0].primitive_range();
     assert!(!mv_scene.primitives[mv_layer_range.clone()].iter().any(|p| matches!(p, ScenePrimitive::Text(_))));
     assert!(mv_scene.primitives.iter().enumerate().any(|(i, p)| !mv_layer_range.contains(&i) && matches!(p, ScenePrimitive::Text(_))));
+    Ok(())
+}
+
+#[test]
+fn dense_scatter_uses_automatic_threshold_and_preserves_legacy_v1() -> TestResult {
+    let n = curvebook_chart::DEFAULT_DENSE_SCATTER_RASTER_THRESHOLD;
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, n)?;
+    for r in 0..n {
+        let x = (r as f64) * 0.01;
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = Cell::number((x * 0.5).sin());
+    }
+    let ds = DataSheet::new(SheetId::new("d-auto-rast"), "Auto Dense", TableArchetype::Xy(xy))?;
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-auto-rast"), &ds)?;
+    gs.initialized = true;
+    gs.spec.rasterize_dense_scatter_threshold = None;
+    let doc = doc_with_sheets(vec![ds], vec![])?;
+
+    // UnifiedV1 with None automatically triggers RasterLayer at >= 5,000 points.
+    let unified_scene = compile_graph(&gs, &doc)?;
+    assert_eq!(unified_scene.raster_layers.len(), 1, "expected automatic RasterLayer at 5,000 points");
+    assert_eq!(unified_scene.raster_layers[0].primitive_len(), n);
+
+    // Some(0) explicitly disables selective rasterization.
+    let mut disabled = gs.clone();
+    disabled.spec.rasterize_dense_scatter_threshold = Some(0);
+    assert!(compile_graph(&disabled, &doc)?.raster_layers.is_empty());
+
+    // LegacyV1 preserves F2.11 behavior with None.
+    let mut legacy = gs;
+    legacy.spec.figure_style.profile = curvebook_doc::FigureStyleProfile::LegacyV1;
+    assert!(compile_graph(&legacy, &doc)?.raster_layers.is_empty());
     Ok(())
 }

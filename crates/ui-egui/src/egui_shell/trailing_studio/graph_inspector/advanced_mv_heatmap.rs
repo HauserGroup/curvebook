@@ -271,6 +271,11 @@ pub(super) fn render_heatmap_advanced(
         );
     }
 
+    let mut hm_enc = build_heatmap_encoding(gs, cur_ramp.clone(), cur_clamp);
+    if super::colormap_controls::render_continuous_colormap_controls(ui, gs, &mut hm_enc, state, ctx_in, meta) {
+        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "multivariate": hm_enc }));
+    }
+
     // Heatmap Labels & Borders
     ui.add_space(tokens.metrics.space_sm);
     widgets::subheader_name(ui, tr(locale, "inspector.heatmap.labels_borders"));
@@ -877,6 +882,10 @@ pub(super) fn render_mv_advanced(
             }
         }
     });
+
+    if is_cont_now && super::colormap_controls::render_continuous_colormap_controls(ui, gs, &mut enc, state, ctx_in, meta) {
+        enc_changed = true;
+    }
 
     if enc_changed {
         intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "multivariate": enc }));

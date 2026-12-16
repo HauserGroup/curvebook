@@ -3,6 +3,7 @@
 
 mod advanced_mv_heatmap;
 mod axes_tab;
+mod colormap_controls;
 mod data_tab;
 mod legends_annotations_canvas;
 
@@ -36,6 +37,7 @@ pub enum GraphInspectorPopup {
     CategoricalTickSource,
     TickFormat,
     HeatmapColormap,
+    ColormapBins,
     LegendPosition,
     EstimationEffectSize,
     EstimationComparisonMode,
@@ -103,6 +105,9 @@ pub struct GraphInspectorEguiState {
     pub axis_stroke_spinner: ScrubUnitFieldState,
     pub axis_tick_font_spinner: ScrubUnitFieldState,
     pub axis_title_font_spinner: ScrubUnitFieldState,
+    pub axis_symlog_linthresh_spinner: ScrubUnitFieldState,
+    pub axis_asinh_scale_spinner: ScrubUnitFieldState,
+    pub colormap_linthresh_spinner: ScrubUnitFieldState,
 
     // Categorical axis guard confirmation state
     pub guard_pending_axis: Option<u8>,
@@ -194,6 +199,9 @@ impl Default for GraphInspectorEguiState {
             axis_stroke_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
             axis_tick_font_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
             axis_title_font_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
+            axis_symlog_linthresh_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
+            axis_asinh_scale_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
+            colormap_linthresh_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
             guard_pending_axis: None,
             guard_pending_scale: None,
             guard_pending_tick_format: None,

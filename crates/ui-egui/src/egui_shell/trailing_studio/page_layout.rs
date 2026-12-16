@@ -1,5 +1,8 @@
 //! Page Layout Composer studio surface.
 
+#[path = "page_layout_grid.rs"]
+mod grid;
+
 use std::collections::BTreeMap;
 
 use curvebook_doc::{LayoutItem, LayoutSheet, LayoutSpec, PageOrientation, PanelBadgeStyle, RectPt};
@@ -517,6 +520,9 @@ pub(super) fn render_page_layout_composer_studio(
         ) {
             intents.push_ui("ui.layout.equalizeScaling.open", json!({ "sheet_id": ls.id.as_str() }));
         }
+
+        ui.add_space(tokens.metrics.space_xs);
+        grid::render_protrusion_grid_and_shared_legend_controls(ui, ls, ctx_in, meta, intents);
     }
 
     ui.add_space(tokens.metrics.space_xs);

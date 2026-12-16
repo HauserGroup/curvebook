@@ -32,8 +32,10 @@ pub enum GraphPresetGdo {
     BeforeAfterLines,
     /// Tukey 1.5*IQR box-and-whisker distribution plot.
     BoxAndWhisker,
-    /// Clipped kernel-density violin (full or half-violin raincloud with points).
+    /// Clipped kernel-density violin (full or half-violin with points).
     Violin { half_with_points: bool },
+    /// Raincloud plot composing half-violin, compact quartile box/median, and raw points (`F4.1`).
+    Raincloud,
     /// Aligned/beeswarm dot plot with summary crossbar.
     AlignedDotPlot,
     /// Kaplan-Meier survival step curve.
@@ -268,7 +270,7 @@ pub mod presets {
         promotes_contingency: false,
         grouped_arrangement: None,
         histogram: None,
-        gdo: GraphPresetGdo::Violin { half_with_points: true },
+        gdo: GraphPresetGdo::Raincloud,
         error_bars: GraphPresetErrorBars::None,
         supports_summary_measure: false,
         supports_survival_options: false,
@@ -623,6 +625,13 @@ impl GraphPreset {
                 clip_to_observed_range: true,
                 show_median_and_quartiles: true,
                 half_violin_with_points: half_with_points,
+            },
+            GraphPresetGdo::Raincloud => GraphicalDataObject::Raincloud {
+                fill_color: color.with_alpha(190),
+                stroke_color: Rgba8::BLACK,
+                whiskers: WhiskerMethod::Tukey1_5Iqr,
+                clip_to_observed_range: true,
+                point_style: ReplicateOverlayStyle::DeterministicBeeswarm,
             },
             GraphPresetGdo::AlignedDotPlot => GraphicalDataObject::AlignedDotPlot { summary, marker, show_crossbar: true },
             GraphPresetGdo::KaplanMeierStep => {

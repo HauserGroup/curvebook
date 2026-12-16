@@ -15,6 +15,9 @@ use crate::scene::{ChartScene, RectPt};
 /// Default resolution in dots per inch used when rasterizing a [`RasterLayer`] for vector export.
 pub const DEFAULT_RASTER_LAYER_DPI: u16 = 300;
 
+/// Automatic dense-scatter threshold (`UnifiedV1` default when `rasterize_dense_scatter_threshold` is `None`).
+pub const DEFAULT_DENSE_SCATTER_RASTER_THRESHOLD: usize = 5_000;
+
 const fn default_raster_layer_dpi() -> u16 {
     DEFAULT_RASTER_LAYER_DPI
 }
@@ -78,8 +81,9 @@ impl ChartScene {
         self.raster_layers.push(RasterLayer::new(id, start, end, bounds_pt, clip, dpi));
     }
 
-    /// Record `[start..self.primitives.len())` as a selective [`RasterLayer`] when
-    /// `spec.rasterize_dense_scatter_threshold` is enabled and `point_count >= threshold`.
+    /// Record `[start..self.primitives.len())` as a selective [`RasterLayer`] when `point_count`
+    /// reaches the configured threshold (`Some(0)` disables; `None` defaults to
+    /// [`DEFAULT_DENSE_SCATTER_RASTER_THRESHOLD`] under `UnifiedV1` and stays off under `LegacyV1`).
     pub(crate) fn record_scatter_layer_if_dense(
         &mut self,
         spec: &GraphSpec,
@@ -89,8 +93,15 @@ impl ChartScene {
         bounds_pt: RectPt,
         clip: Option<RectPt>,
     ) {
-        let Some(threshold) = spec.rasterize_dense_scatter_threshold else {
-            return;
+        let threshold = match spec.rasterize_dense_scatter_threshold {
+            Some(0) => return,
+            Some(t) => t,
+            None => {
+                if matches!(spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1) {
+                    return;
+                }
+                DEFAULT_DENSE_SCATTER_RASTER_THRESHOLD
+            }
         };
         if point_count == 0 || point_count < threshold {
             return;
