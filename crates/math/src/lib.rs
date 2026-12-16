@@ -35,6 +35,7 @@ pub mod clamp;
 pub mod dist;
 pub mod error;
 pub mod format;
+pub mod invariant;
 pub mod linalg;
 pub mod normality;
 pub mod pvalue;

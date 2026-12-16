@@ -158,6 +158,7 @@ pub struct Session {
     record_undo: bool,
     wal_undo_depth: CloneableAtomicUsize,
     wal_redo_depth: CloneableAtomicUsize,
+    recalc_fingerprints: dag::RecalcFingerprintCache,
 }
 
 impl PartialEq for Session {
@@ -372,6 +373,7 @@ impl Session {
             record_undo: true,
             wal_undo_depth: CloneableAtomicUsize::new(0),
             wal_redo_depth: CloneableAtomicUsize::new(0),
+            recalc_fingerprints: dag::RecalcFingerprintCache::new(),
         }
     }
 
@@ -847,6 +849,7 @@ impl Session {
                 self.file_path = before_path;
                 self.dirty = before_dirty;
                 self.authorized_external_link_paths = before_authorized;
+                self.recalc_fingerprints.clear();
                 Err(err)
             }
         }
@@ -1053,11 +1056,19 @@ impl Session {
             }
             session.cached_cell_text_bytes = before_cached_text_bytes;
             session.dirty = before_dirty;
+            session.recalc_fingerprints.clear();
         };
 
         let outcome = if fast.has_dependents {
             match guard::run_guarded(spec.id, || {
-                dag::recalculate_dirty_with_links_report(&mut self.doc, std::slice::from_ref(&fast.sheet_id), None, Some(cancelled), true)
+                dag::recalculate_dirty_with_links_report_cached(
+                    &mut self.doc,
+                    std::slice::from_ref(&fast.sheet_id),
+                    None,
+                    Some(cancelled),
+                    true,
+                    &mut self.recalc_fingerprints,
+                )
             }) {
                 Ok((report, refreshed_links)) => {
                     if cancelled.load(Ordering::Relaxed) {
@@ -1179,6 +1190,9 @@ impl Session {
                 || matches!(&command, EngineCommand::TableImportPzfx(p) if !p.merge.unwrap_or(false))
                 || matches!(&command, EngineCommand::TableImportXlsx(p) if !p.merge.unwrap_or(false))
                 || (matches!(&command, EngineCommand::ProjectOpen(_)) && !opens_project_path);
+        let clears_fingerprints_on_mutate = clears_file_path_on_mutate
+            || opens_project_path
+            || matches!(&command, EngineCommand::ProjectMerge(_) | EngineCommand::ProjectRestoreCheckpoint(_));
         let may_modify_checkpoints = !self.baseline_verified || spec.effects.contains(cmd::Effects::MODIFIES_CHECKPOINTS);
         let omit_checkpoints = !spec.effects.contains(cmd::Effects::MODIFIES_CHECKPOINTS);
         let omit_image_assets = !spec.effects.contains(cmd::Effects::MODIFIES_IMAGE_ASSETS);
@@ -1215,6 +1229,7 @@ impl Session {
                 session.dirty = before_dirty;
                 session.authorized_external_link_paths = before_authorized;
                 session.cached_cell_text_bytes = before_cached_text_bytes;
+                session.recalc_fingerprints.clear();
             };
         let outcome = invoke_typed_command(self, command, caller, cancelled);
 
@@ -1244,6 +1259,9 @@ impl Session {
                     if clears_file_path_on_mutate {
                         self.file_path = None;
                         self.file_fingerprint = None;
+                    }
+                    if clears_fingerprints_on_mutate {
+                        self.recalc_fingerprints.clear();
                     }
                     if clears_file_path_on_mutate || opens_project_path {
                         self.authorized_external_link_paths.clear();
@@ -1294,6 +1312,7 @@ impl Session {
         self.redo_stack.push(redo_entry);
         self.baseline_verified = restored_verified;
         self.cached_cell_text_bytes = None;
+        self.recalc_fingerprints.clear();
         self.dirty = true;
         self.history_epoch = self.history_epoch.wrapping_add(1);
         Ok(true)
@@ -1309,6 +1328,7 @@ impl Session {
         self.push_undo_entry(undo_entry);
         self.baseline_verified = restored_verified;
         self.cached_cell_text_bytes = None;
+        self.recalc_fingerprints.clear();
         self.dirty = true;
         self.history_epoch = self.history_epoch.wrapping_add(1);
         Ok(true)
@@ -1323,7 +1343,7 @@ impl Session {
     /// leaving the document untouched (`CB-1117`).
     pub fn recalculate_all_with_report_cancellable(&mut self, cancelled: Option<&AtomicBool>) -> Result<dag::RecalcReport, EngineError> {
         let report = guard::run_guarded("project.recalculate", || {
-            let (report, _) = dag::recalculate_project_sanitized_with_report_cancellable(&mut self.doc, cancelled)?;
+            let (report, _) = dag::recalculate_project_sanitized_with_report_cached(&mut self.doc, cancelled, &mut self.recalc_fingerprints)?;
             Ok(report)
         })?;
         self.cached_cell_text_bytes = None;

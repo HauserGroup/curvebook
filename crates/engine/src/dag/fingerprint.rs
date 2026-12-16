@@ -1,0 +1,345 @@
+//! Deterministic 128-bit input fingerprinting for early-cutoff DAG recalculation (`R37.3`).
+//!
+//! Before re-running an eligible `UpToDate` [`ResultSheet`], `recalc.rs` computes an
+//! [`InputFingerprint`] covering every computational input that can affect its output
+//! (`AnalysisSpec`, scoped upstream table data, resolved `HookSource` values, bound `InfoSheet`
+//! constants, and control-normalisation provenance) while excluding purely non-computational
+//! metadata (`floating_notes`, `color_tag`, display-only grid flags, and unanalyzed columns when
+//! `selected_data_sets` restricts the analysis scope).
+
+use std::collections::HashMap;
+
+use curvebook_doc::analysis::AnalysisRecomputeStrategy;
+use curvebook_doc::{
+    ColumnTable, DataSetColumn, DataSheet, GroupedTable, HookSource, ProjectDocument, ResultSheet, SheetId, TableArchetype, XyTable,
+    analyzed_column_indices,
+};
+
+use super::recalc::{resolve_origin_info_sheet_id, source_traces_to_control_normalisation};
+
+/// 128-bit deterministic fingerprint of a [`ResultSheet`]'s computational inputs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct InputFingerprint([u64; 2]);
+
+/// Non-persisted per-session cache mapping [`SheetId`] to the last [`InputFingerprint`] that
+/// produced an [`curvebook_doc::ResultStatus::UpToDate`] [`ResultSheet`].
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RecalcFingerprintCache {
+    entries: HashMap<SheetId, InputFingerprint>,
+}
+
+impl RecalcFingerprintCache {
+    #[must_use]
+    pub(crate) fn new() -> Self {
+        Self { entries: HashMap::new() }
+    }
+
+    #[must_use]
+    pub(crate) fn get(&self, id: &SheetId) -> Option<InputFingerprint> {
+        self.entries.get(id).copied()
+    }
+
+    pub(crate) fn insert(&mut self, id: SheetId, fp: InputFingerprint) {
+        self.entries.insert(id, fp);
+    }
+
+    pub(crate) fn remove(&mut self, id: &SheetId) {
+        self.entries.remove(id);
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+/// Pure-Rust, zero-dependency 128-bit domain-separated FNV-1a + SplitMix64 hasher.
+struct FingerprintHasher {
+    lo: u64,
+    hi: u64,
+}
+
+impl FingerprintHasher {
+    const FNV_OFFSET_LO: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_OFFSET_HI: u64 = 0x8422_2325_cbf2_9ce4;
+    const FNV_PRIME_LO: u64 = 0x0000_0100_0000_01b3;
+    const FNV_PRIME_HI: u64 = 0x0000_0100_0000_01b3;
+
+    const fn new() -> Self {
+        Self { lo: Self::FNV_OFFSET_LO, hi: Self::FNV_OFFSET_HI }
+    }
+
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        self.write_u64(bytes.len() as u64);
+        for &b in bytes {
+            self.lo ^= u64::from(b);
+            self.lo = self.lo.wrapping_mul(Self::FNV_PRIME_LO);
+            self.hi ^= u64::from(b.wrapping_add(0x9e));
+            self.hi = self.hi.wrapping_mul(Self::FNV_PRIME_HI);
+        }
+    }
+
+    fn write_tag(&mut self, tag: u8) {
+        self.lo ^= u64::from(tag);
+        self.lo = self.lo.wrapping_mul(Self::FNV_PRIME_LO);
+        self.hi ^= u64::from(tag ^ 0xa5);
+        self.hi = self.hi.wrapping_mul(Self::FNV_PRIME_HI);
+    }
+
+    fn write_bool(&mut self, value: bool) {
+        self.write_tag(u8::from(value));
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        for b in value.to_le_bytes() {
+            self.lo ^= u64::from(b);
+            self.lo = self.lo.wrapping_mul(Self::FNV_PRIME_LO);
+            self.hi ^= u64::from(b.rotate_left(3));
+            self.hi = self.hi.wrapping_mul(Self::FNV_PRIME_HI);
+        }
+    }
+
+    fn write_str(&mut self, s: &str) {
+        self.write_bytes(s.as_bytes());
+    }
+
+    fn write_json<T: serde::Serialize>(&mut self, value: &T) -> Option<()> {
+        let bytes = serde_json::to_vec(value).ok()?;
+        self.write_bytes(&bytes);
+        Some(())
+    }
+
+    const fn splitmix64(mut x: u64) -> u64 {
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        x ^ (x >> 31)
+    }
+
+    const fn finish(self) -> InputFingerprint {
+        let a = Self::splitmix64(self.lo ^ self.hi.rotate_left(17));
+        let b = Self::splitmix64(self.hi ^ self.lo.rotate_right(23) ^ 0x9e37_79b9_7f4a_7c15);
+        InputFingerprint([a, b])
+    }
+}
+
+/// Return `true` when `strategy` is eligible for early-cutoff fingerprint caching.
+#[must_use]
+pub(crate) const fn strategy_supports_early_cutoff(strategy: AnalysisRecomputeStrategy) -> bool {
+    matches!(
+        strategy,
+        AnalysisRecomputeStrategy::Stats
+            | AnalysisRecomputeStrategy::Fit
+            | AnalysisRecomputeStrategy::Transform
+            | AnalysisRecomputeStrategy::PowerWithInfoHooks
+    )
+}
+
+fn hash_selected_columns(hasher: &mut FingerprintHasher, data_sets: &[DataSetColumn], indices: &[usize]) -> Option<()> {
+    hasher.write_u64(data_sets.len() as u64);
+    hasher.write_u64(indices.len() as u64);
+    for &idx in indices {
+        hasher.write_u64(idx as u64);
+        if let Some(col) = data_sets.get(idx) {
+            hasher.write_tag(1);
+            hasher.write_json(col)?;
+        } else {
+            hasher.write_tag(0);
+        }
+    }
+    Some(())
+}
+
+fn hash_source_table(
+    hasher: &mut FingerprintHasher,
+    source_ds: &DataSheet,
+    existing: &ResultSheet,
+    strategy: AnalysisRecomputeStrategy,
+) -> Option<()> {
+    hasher.write_str(&source_ds.title);
+    let include_transform_display_meta = matches!(strategy, AnalysisRecomputeStrategy::Transform);
+    let can_scope_columns =
+        matches!(strategy, AnalysisRecomputeStrategy::Stats | AnalysisRecomputeStrategy::Fit) && !existing.analysis.selected_data_sets.is_empty();
+
+    match &source_ds.archetype {
+        TableArchetype::Xy(xy) => {
+            hasher.write_tag(1);
+            let XyTable {
+                x_title,
+                x_subcolumn_titles,
+                x_display_decimals,
+                x_mode,
+                x_cells,
+                row_titles,
+                row_titles_expanded,
+                y_subcolumn_mode,
+                data_sets,
+            } = xy;
+            hasher.write_str(x_title);
+            hasher.write_json(x_subcolumn_titles)?;
+            if include_transform_display_meta {
+                hasher.write_json(x_display_decimals)?;
+                hasher.write_bool(*row_titles_expanded);
+            }
+            hasher.write_json(x_mode)?;
+            hasher.write_json(x_cells)?;
+            hasher.write_json(row_titles)?;
+            hasher.write_json(y_subcolumn_mode)?;
+            if can_scope_columns {
+                let cols = analyzed_column_indices(source_ds, &existing.analysis);
+                hash_selected_columns(hasher, data_sets, &cols)?;
+            } else {
+                hasher.write_json(data_sets)?;
+            }
+        }
+        TableArchetype::Column(col_table) => {
+            hasher.write_tag(2);
+            let ColumnTable { design_hint, subcolumn_mode, row_titles, row_titles_expanded, data_sets } = col_table;
+            hasher.write_json(design_hint)?;
+            hasher.write_json(subcolumn_mode)?;
+            hasher.write_json(row_titles)?;
+            if include_transform_display_meta {
+                hasher.write_bool(*row_titles_expanded);
+            }
+            if can_scope_columns {
+                let cols = analyzed_column_indices(source_ds, &existing.analysis);
+                hash_selected_columns(hasher, data_sets, &cols)?;
+            } else {
+                hasher.write_json(data_sets)?;
+            }
+        }
+        TableArchetype::Grouped(grouped) => {
+            hasher.write_tag(3);
+            let GroupedTable {
+                row_factor_title,
+                column_factor_title,
+                row_titles,
+                row_numeric_spacing,
+                subcolumn_mode,
+                replicate_stacking,
+                three_way_grouping,
+                data_sets,
+            } = grouped;
+            hasher.write_str(row_factor_title);
+            hasher.write_str(column_factor_title);
+            hasher.write_json(row_titles)?;
+            hasher.write_json(row_numeric_spacing)?;
+            hasher.write_json(subcolumn_mode)?;
+            if include_transform_display_meta {
+                hasher.write_json(replicate_stacking)?;
+            }
+            hasher.write_json(three_way_grouping)?;
+            if can_scope_columns {
+                let cols = analyzed_column_indices(source_ds, &existing.analysis);
+                hash_selected_columns(hasher, data_sets, &cols)?;
+            } else {
+                hasher.write_json(data_sets)?;
+            }
+        }
+        other => {
+            hasher.write_tag(4);
+            hasher.write_json(other)?;
+        }
+    }
+    Some(())
+}
+
+/// Compute a complete deterministic [`InputFingerprint`] for `existing` against `doc` and `source_ds`.
+///
+/// Returns `None` (fail-closed, forcing normal recomputation) if any input fails canonical
+/// serialization (for example, non-finite float payloads).
+pub(crate) fn compute_result_input_fingerprint(
+    doc: &ProjectDocument,
+    source_id: &SheetId,
+    source_ds: &DataSheet,
+    existing: &ResultSheet,
+    strategy: AnalysisRecomputeStrategy,
+) -> Option<InputFingerprint> {
+    if !strategy_supports_early_cutoff(strategy) {
+        return None;
+    }
+
+    let mut hasher = FingerprintHasher::new();
+    hasher.write_str("curvebook.dag.recalc.v1");
+    hasher.write_str(existing.id.as_str());
+    hasher.write_str(existing.title());
+    hasher.write_json(&existing.analysis)?;
+
+    hash_source_table(&mut hasher, source_ds, existing, strategy)?;
+
+    let primary_info_id = resolve_origin_info_sheet_id(doc, source_ds, &existing.analysis);
+    if matches!(strategy, AnalysisRecomputeStrategy::Transform | AnalysisRecomputeStrategy::Fit | AnalysisRecomputeStrategy::PowerWithInfoHooks) {
+        match primary_info_id.and_then(|id| doc.info_sheet(id)) {
+            Some(info) => {
+                hasher.write_tag(1);
+                hasher.write_str(info.id.as_str());
+                hasher.write_json(&info.constants)?;
+            }
+            None => hasher.write_tag(0),
+        }
+    }
+
+    for hook in existing.analysis.kind.hooked_sources() {
+        match hook {
+            HookSource::InfoConstant { info_sheet_id, constant_name } => {
+                hasher.write_tag(10);
+                hasher.write_str(&constant_name);
+                let target_id = info_sheet_id.as_ref().or(primary_info_id);
+                match target_id.and_then(|id| doc.info_sheet(id)) {
+                    Some(info) => {
+                        hasher.write_tag(1);
+                        hasher.write_str(info.id.as_str());
+                        hasher.write_json(&info.constants)?;
+                    }
+                    None => hasher.write_tag(0),
+                }
+            }
+            HookSource::ResultScalar { result_sheet_id, parameter_key, data_set_index } => {
+                hasher.write_tag(11);
+                hasher.write_str(result_sheet_id.as_str());
+                hasher.write_str(&parameter_key);
+                hasher.write_json(&data_set_index)?;
+                match doc.result_sheet(&result_sheet_id) {
+                    Some(rs) => {
+                        hasher.write_tag(1);
+                        hasher.write_json(&rs.status)?;
+                        match rs.lookup_scalar(&parameter_key, data_set_index) {
+                            Some(val) => {
+                                hasher.write_tag(1);
+                                hasher.write_u64(val.to_bits());
+                            }
+                            None => hasher.write_tag(0),
+                        }
+                    }
+                    None => hasher.write_tag(0),
+                }
+            }
+            HookSource::ColumnTitleValue { data_sheet_id, data_set_index } => {
+                hasher.write_tag(12);
+                hasher.write_str(data_sheet_id.as_str());
+                hasher.write_u64(data_set_index as u64);
+                let title = doc.data_sheet(&data_sheet_id).and_then(|ds| match &ds.archetype {
+                    TableArchetype::Xy(xy) => xy.data_sets.get(data_set_index).map(|c| c.title.as_str()),
+                    TableArchetype::Grouped(g) => g.data_sets.get(data_set_index).map(|c| c.title.as_str()),
+                    TableArchetype::Column(c) => c.data_sets.get(data_set_index).map(|col| col.title.as_str()),
+                    _ => None,
+                });
+                match title {
+                    Some(title) => {
+                        hasher.write_tag(1);
+                        hasher.write_str(title);
+                    }
+                    None => hasher.write_tag(0),
+                }
+            }
+        }
+    }
+
+    hasher.write_bool(source_traces_to_control_normalisation(doc, source_id));
+
+    Some(hasher.finish())
+}

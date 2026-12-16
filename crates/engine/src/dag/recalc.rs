@@ -14,6 +14,7 @@ use curvebook_transform::{
     execute_analysis_transform_cancellable,
 };
 
+use super::fingerprint::{RecalcFingerprintCache, compute_result_input_fingerprint};
 use super::links::{data_sheet_has_stale_cached_links, refresh_data_sheet_links};
 use super::topo::{DependentsMap, topological_order_with_dependents};
 use super::{ExternalLinkRefreshContext, RecalcReport, check_recalc_cancelled, data_sheet_has_calculated_variables};
@@ -26,10 +27,11 @@ pub(crate) fn affected_result_sheet_indices(doc: &ProjectDocument, seeds: &[Shee
     Ok(doc.result_sheets.iter().enumerate().filter(|(_, rs)| dirty.contains(&rs.id)).map(|(idx, _)| idx).collect())
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Default)]
 pub(super) struct RecalcSeedHints<'a> {
     pub(super) already_evaluated_formula_seed: Option<&'a SheetId>,
     pub(super) force_refresh_links_seed: Option<&'a SheetId>,
+    pub(super) fingerprint_cache: Option<&'a mut RecalcFingerprintCache>,
 }
 
 pub(super) fn recalculate_project_scoped(
@@ -74,7 +76,14 @@ pub(super) fn recalculate_project_scoped_with_hints(
         doc.data_sheets.iter().any(|ds| in_scope(&ds.id) && !ds.frozen && (!ds.linked_regions.is_empty() || data_sheet_has_calculated_variables(ds)));
     let multi_result_cancellable = cancelled.is_some() && doc.result_sheets.iter().filter(|rs| in_scope(&rs.id)).take(2).count() > 1;
 
-    let run_pass = |working: &mut ProjectDocument, allow_fallible_ds: bool| -> Result<(RecalcReport, usize), EngineError> {
+    let already_evaluated_formula_seed = hints.already_evaluated_formula_seed;
+    let force_refresh_links_seed = hints.force_refresh_links_seed;
+    let fingerprint_cache = hints.fingerprint_cache;
+
+    let run_pass = |working: &mut ProjectDocument,
+                    allow_fallible_ds: bool,
+                    mut pass_cache: Option<&mut RecalcFingerprintCache>|
+     -> Result<(RecalcReport, usize), EngineError> {
         let mut report = RecalcReport { evaluated_order: order.clone(), ..RecalcReport::default() };
         let mut refreshed_links = 0usize;
         let mut mutated_upstream: HashSet<SheetId> = HashSet::new();
@@ -97,9 +106,8 @@ pub(super) fn recalculate_project_scoped_with_hints(
                 if allow_fallible_ds {
                     let before_archetype =
                         imported_direct_sources.contains(sheet_id).then(|| working.data_sheets.get(ds_idx).map(|ds| ds.archetype.clone())).flatten();
-                    let skip_formulas = hints.already_evaluated_formula_seed.is_some_and(|s| s == sheet_id);
-                    let node_dirty_closure =
-                        if hints.force_refresh_links_seed.is_some_and(|s| s == sheet_id) { None } else { dirty_closure.as_ref() };
+                    let skip_formulas = already_evaluated_formula_seed.is_some_and(|s| s == sheet_id);
+                    let node_dirty_closure = if force_refresh_links_seed.is_some_and(|s| s == sheet_id) { None } else { dirty_closure.as_ref() };
                     let mut eval_ctx = EvalDataSheetCtx {
                         report: &mut report,
                         dirty_closure: node_dirty_closure,
@@ -120,7 +128,14 @@ pub(super) fn recalculate_project_scoped_with_hints(
                 }
             } else if let Some(res_idx) = working.result_sheets.iter().position(|s| s.id == *sheet_id) {
                 let before_rs = imported_direct_sources.contains(sheet_id).then(|| working.result_sheets.get(res_idx).cloned()).flatten();
-                match recompute_result_sheet(working, res_idx, upstream_edit_closure.as_ref(), &mutated_upstream, &stale_upstream, cancelled)? {
+                let mut recompute_ctx = RecomputeCtx {
+                    upstream_edit_closure: upstream_edit_closure.as_ref(),
+                    mutated_upstream: &mutated_upstream,
+                    stale_upstream: &stale_upstream,
+                    cancelled,
+                    fingerprint_cache: pass_cache.as_deref_mut(),
+                };
+                match recompute_result_sheet(working, res_idx, &mut recompute_ctx)? {
                     RecomputeOutcome::Updated => {
                         let changed = before_rs.as_ref().is_some_and(|prev| working.result_sheets.get(res_idx) != Some(prev));
                         if changed {
@@ -153,11 +168,11 @@ pub(super) fn recalculate_project_scoped_with_hints(
     };
 
     if !has_fallible_dirty_ds && (caller_handles_rollback || !multi_result_cancellable) {
-        return run_pass(doc, false);
+        return run_pass(doc, false, fingerprint_cache);
     }
 
     if caller_handles_rollback {
-        return run_pass(doc, true);
+        return run_pass(doc, true, fingerprint_cache);
     }
 
     let saved_checkpoints = std::mem::take(&mut doc.checkpoints);
@@ -165,10 +180,14 @@ pub(super) fn recalculate_project_scoped_with_hints(
     let mut working = doc.clone();
     doc.checkpoints = saved_checkpoints;
     doc.image_assets = saved_assets;
-    let (report, refreshed_links) = run_pass(&mut working, true)?;
+    let mut staged_cache = fingerprint_cache.as_deref().cloned();
+    let (report, refreshed_links) = run_pass(&mut working, true, staged_cache.as_mut())?;
     working.checkpoints = std::mem::take(&mut doc.checkpoints);
     working.image_assets = std::mem::take(&mut doc.image_assets);
     *doc = working;
+    if let (Some(dest), Some(committed)) = (fingerprint_cache, staged_cache) {
+        *dest = committed;
+    }
     Ok((report, refreshed_links))
 }
 
@@ -362,7 +381,7 @@ pub(crate) fn resolve_source_table<'a>(doc: &'a ProjectDocument, source_id: &She
     res.analyzable_data.as_ref().ok_or_else(|| (ErrorCode::NotFound, format!("upstream result sheet `{source_id}` has no analyzable table")))
 }
 
-fn source_traces_to_control_normalisation(doc: &ProjectDocument, source_id: &SheetId) -> bool {
+pub(super) fn source_traces_to_control_normalisation(doc: &ProjectDocument, source_id: &SheetId) -> bool {
     use curvebook_doc::{BaselineKind, BaselineOperation, NormalizeAnchor, TransformAnalysisSpec};
 
     let mut visited: HashSet<&SheetId> = HashSet::new();
@@ -501,7 +520,8 @@ pub(crate) fn recompute_result_sheet_by_id(doc: &mut ProjectDocument, id: &Sheet
         return Ok(false);
     };
     let empty = HashSet::new();
-    recompute_result_sheet(doc, res_idx, None, &empty, &empty, cancelled).map(|outcome| matches!(outcome, RecomputeOutcome::Updated))
+    let mut ctx = RecomputeCtx { upstream_edit_closure: None, mutated_upstream: &empty, stale_upstream: &empty, cancelled, fingerprint_cache: None };
+    recompute_result_sheet(doc, res_idx, &mut ctx).map(|outcome| matches!(outcome, RecomputeOutcome::Updated))
 }
 
 fn analysis_uses_stale_upstream(analysis: &AnalysisSpec, stale_upstream: &HashSet<SheetId>) -> bool {
@@ -518,18 +538,29 @@ fn analysis_uses_stale_upstream(analysis: &AnalysisSpec, stale_upstream: &HashSe
     })
 }
 
-fn recompute_result_sheet(
-    doc: &mut ProjectDocument,
-    res_idx: usize,
-    upstream_edit_closure: Option<&HashSet<SheetId>>,
-    mutated_upstream: &HashSet<SheetId>,
-    stale_upstream: &HashSet<SheetId>,
-    cancelled: Option<&AtomicBool>,
-) -> Result<RecomputeOutcome, EngineError> {
+struct RecomputeCtx<'a> {
+    upstream_edit_closure: Option<&'a HashSet<SheetId>>,
+    mutated_upstream: &'a HashSet<SheetId>,
+    stale_upstream: &'a HashSet<SheetId>,
+    cancelled: Option<&'a AtomicBool>,
+    fingerprint_cache: Option<&'a mut RecalcFingerprintCache>,
+}
+
+impl RecomputeCtx<'_> {
+    fn invalidate_fingerprint(&mut self, id: &SheetId) {
+        if let Some(cache) = self.fingerprint_cache.as_deref_mut() {
+            cache.remove(id);
+        }
+    }
+}
+
+fn recompute_result_sheet(doc: &mut ProjectDocument, res_idx: usize, ctx: &mut RecomputeCtx<'_>) -> Result<RecomputeOutcome, EngineError> {
+    let cancelled = ctx.cancelled;
     check_recalc_cancelled(cancelled)?;
     let Some(existing) = doc.result_sheets.get(res_idx) else {
         return Ok(RecomputeOutcome::Failed);
     };
+    let existing_id = existing.id.clone();
 
     // Handle preserved imported snapshots BEFORE resolving any upstream source table so deleted or
     // edited sources transition cleanly to `ImportedStale` without wiping tabs or becoming `Failed`.
@@ -539,11 +570,11 @@ fn recompute_result_sheet(
             None => false,
             Some(src_id) => {
                 let source_exists = doc.data_sheet(src_id).is_some() || doc.result_sheet(src_id).is_some();
-                if !source_exists || stale_upstream.contains(src_id) {
+                if !source_exists || ctx.stale_upstream.contains(src_id) {
                     true
                 } else {
-                    let edited_by_seed = upstream_edit_closure.is_some_and(|closure| closure.contains(src_id));
-                    let mutated_in_pass = mutated_upstream.contains(src_id);
+                    let edited_by_seed = ctx.upstream_edit_closure.is_some_and(|closure| closure.contains(src_id));
+                    let mutated_in_pass = ctx.mutated_upstream.contains(src_id);
                     edited_by_seed || mutated_in_pass
                 }
             }
@@ -558,7 +589,8 @@ fn recompute_result_sheet(
         return Ok(RecomputeOutcome::Unchanged);
     }
 
-    if analysis_uses_stale_upstream(&existing.analysis, stale_upstream) {
+    if analysis_uses_stale_upstream(&existing.analysis, ctx.stale_upstream) {
+        ctx.invalidate_fingerprint(&existing_id);
         if let Some(target) = doc.result_sheets.get_mut(res_idx) {
             target.status = ResultStatus::Dirty;
         }
@@ -566,6 +598,7 @@ fn recompute_result_sheet(
     }
 
     let Some(source_id) = existing.analysis.source_sheet_id.as_ref() else {
+        ctx.invalidate_fingerprint(&existing_id);
         if let Some(target) = doc.result_sheets.get_mut(res_idx) {
             clear_failed_result_sheet(target, ErrorCode::BadInput, String::from("analysis is missing required source_sheet_id"));
         }
@@ -574,6 +607,7 @@ fn recompute_result_sheet(
     let source_ds = match resolve_source_table(doc, source_id) {
         Ok(ds) => ds,
         Err((code, message)) => {
+            ctx.invalidate_fingerprint(&existing_id);
             if let Some(target) = doc.result_sheets.get_mut(res_idx) {
                 clear_failed_result_sheet(target, code, message);
             }
@@ -585,11 +619,21 @@ fn recompute_result_sheet(
             && let Some(res) = doc.result_sheet(&result_sheet_id)
             && let Err((code, message)) = check_upstream_result_status(res, &result_sheet_id)
         {
+            ctx.invalidate_fingerprint(&existing_id);
             if let Some(target) = doc.result_sheets.get_mut(res_idx) {
                 clear_failed_result_sheet(target, code, message);
             }
             return Ok(RecomputeOutcome::Failed);
         }
+    }
+
+    let input_fp =
+        ctx.fingerprint_cache.as_ref().and_then(|_| compute_result_input_fingerprint(doc, source_id, source_ds, existing, desc.recompute_strategy));
+    if existing.status == ResultStatus::UpToDate
+        && let (Some(cache), Some(fp)) = (ctx.fingerprint_cache.as_deref(), input_fp)
+        && cache.get(&existing_id) == Some(fp)
+    {
+        return Ok(RecomputeOutcome::Unchanged);
     }
 
     check_recalc_cancelled(cancelled)?;
@@ -714,9 +758,11 @@ fn recompute_result_sheet(
                 } else {
                     clear_failed_result_sheet(target, code, message);
                 }
+                ctx.invalidate_fingerprint(&existing_id);
                 return Ok(RecomputeOutcome::Failed);
             }
             if let Err(reason) = validate_result_sheet_finite(&computed, &existing.id) {
+                ctx.invalidate_fingerprint(&existing_id);
                 if let Some(target) = doc.result_sheets.get_mut(res_idx) {
                     clear_failed_result_sheet(target, ErrorCode::SolverFailed, reason);
                 }
@@ -758,9 +804,13 @@ fn recompute_result_sheet(
             computed.sort_cell_details();
             computed.status = ResultStatus::UpToDate;
             *target = computed;
+            if let (Some(cache), Some(fp)) = (ctx.fingerprint_cache.as_deref_mut(), input_fp) {
+                cache.insert(existing_id, fp);
+            }
             Ok(RecomputeOutcome::Updated)
         }
         Err((code, message)) => {
+            ctx.invalidate_fingerprint(&existing_id);
             let message = augment_xy_non_numeric_x_error(source_ds, code, message);
             if let Some(target) = doc.result_sheets.get_mut(res_idx) {
                 clear_failed_result_sheet(target, code, message);
@@ -1090,66 +1140,4 @@ fn first_non_finite_1d(cells: &[Cell], prefix: &str) -> Option<String> {
         }
     }
     None
-}
-
-#[cfg(test)]
-mod tests {
-    use curvebook_doc::{Cell, DataSheet, ErrorCode, MultipleVariablesTable, ProjectDocument, TableArchetype};
-
-    use crate::dag::recalculate_project_with_report;
-
-    #[test]
-    fn multi_sheet_recalc_shares_calculated_text_and_work_budgets_with_atomic_rollback() {
-        // 1. Shared 128 MiB calculated-text budget across multiple DataSheets:
-        //    3 sheets * (12,800 rows * 4,096 bytes = 50 MiB) = 150 MiB > 128 MiB (each sheet <= 64 MiB alone).
-        let rows_text = 12_800_usize;
-        let lit_4k = format!("=\"{}\"", "t".repeat(4_096));
-        let mut text_doc = ProjectDocument::new("MultiSheetTextBudget").unwrap();
-        for idx in 0..3 {
-            let mut mv = MultipleVariablesTable::new(2, rows_text).unwrap();
-            mv.variables[0].title = String::from("Seed");
-            mv.variables[1].title = String::from("CalcText");
-            mv.variables[1].cells[0] = Cell::text(format!("sentinel-sheet-{idx}"));
-            mv.variables[1].set_calculated_formula(&lit_4k);
-            text_doc
-                .add_data_sheet(DataSheet::new(format!("mv-t-{idx}"), format!("MV {idx}"), TableArchetype::MultipleVariables(mv)).unwrap())
-                .unwrap();
-        }
-        let before_text_doc = text_doc.clone();
-        let text_err =
-            recalculate_project_with_report(&mut text_doc).expect_err("150 MiB calculated text across 3 sheets must exceed 128 MiB budget");
-        assert_eq!(text_err.code, ErrorCode::BadInput);
-        assert_eq!(text_doc, before_text_doc, "failed multi-sheet recalculation must roll back all sheets");
-        drop(text_doc);
-        drop(before_text_doc);
-
-        // 2. Shared 100M row-operation budget across multiple DataSheets:
-        //    Each sheet has 300 `(-A)` terms over 40,000 rows (~35.96M static ops < 50M single-sheet cap;
-        //    24M dynamic ops charged per sheet), so 1 sheet succeeds alone while 4 sheets exceed 100M ops.
-        let rows_ops = 40_000_usize;
-        let terms: Vec<&str> = vec!["(-A)"; 300];
-        let flat_ops_formula = format!("={}", terms.join(" + "));
-        let mut ops_doc = ProjectDocument::new("MultiSheetOpsBudget").unwrap();
-        for idx in 0..4 {
-            let mut mv = MultipleVariablesTable::new(2, rows_ops).unwrap();
-            mv.variables[0].title = String::from("A");
-            for r in 0..rows_ops {
-                mv.variables[0].cells[r] = Cell::number(1.0);
-            }
-            mv.variables[1].title = String::from("CalcOps");
-            mv.variables[1].cells[0] = Cell::number(42.0);
-            mv.variables[1].set_calculated_formula(&flat_ops_formula);
-            ops_doc
-                .add_data_sheet(DataSheet::new(format!("mv-o-{idx}"), format!("Ops {idx}"), TableArchetype::MultipleVariables(mv)).unwrap())
-                .unwrap();
-        }
-        let mut single_sheet = ops_doc.data_sheets[0].clone();
-        assert_eq!(curvebook_transform::evaluate_data_sheet_calculated_variables(&mut single_sheet, None).unwrap(), vec![1]);
-        drop(single_sheet);
-
-        let before_ops_doc = ops_doc.clone();
-        let ops_err = recalculate_project_with_report(&mut ops_doc).expect_err("4 sheets * ~24M-36M ops must exceed 100M multi-sheet budget");
-        assert_eq!(ops_err.code, ErrorCode::ResourceLimit);
-        assert_eq!(ops_doc, before_ops_doc, "failed multi-sheet work limit must roll back earlier sheets");
-    }
 }

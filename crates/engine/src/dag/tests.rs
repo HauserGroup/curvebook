@@ -405,3 +405,183 @@ fn topological_order_with_dependents_matches_reference_kahn_on_450_sheet_project
     assert_eq!(err.code, ErrorCode::CycleDetected);
     assert_eq!(err.message(), "cyclic dependency detected across project sheets");
 }
+
+#[test]
+fn early_cutoff_skips_unchanged_and_out_of_scope_edits_but_recomputes_on_real_input_changes() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveSpec, FloatingNote, ProjectDocument, RectPt,
+        ResultSheet, TableArchetype,
+    };
+    use curvebook_palette::Rgba8;
+    use serde_json::json;
+
+    use crate::Session;
+    use crate::dag::{RecalcFingerprintCache, recalculate_dirty_with_links_report_cached};
+
+    let mut table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).expect("column table");
+    for (col_idx, vals) in [[10.0, 12.0, 14.0, 16.0], [20.0, 22.0, 24.0, 26.0], [100.0, 200.0, 300.0, 400.0]].into_iter().enumerate() {
+        for (row_idx, v) in vals.into_iter().enumerate() {
+            table.data_sets[col_idx].cells[row_idx][0] = Cell::number(v);
+        }
+    }
+
+    let ds_id = SheetId::new("data-early-cutoff");
+    let rs_id = SheetId::new("res-early-cutoff");
+    let ds = DataSheet::new(ds_id.clone(), "Dose Groups", TableArchetype::Column(table)).expect("data sheet");
+
+    let mut spec = AnalysisSpec::new(rs_id.clone(), ds_id.clone(), AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).expect("spec");
+    // Restrict analysis to columns 0 and 1; column 2 is out of scope.
+    spec.selected_data_sets = vec![0, 1];
+    let rs = ResultSheet::new(spec).expect("result sheet");
+
+    let mut doc = ProjectDocument::default();
+    doc.data_sheets.push(ds);
+    doc.result_sheets.push(rs);
+
+    let mut cache = RecalcFingerprintCache::new();
+    let (first, _) = recalculate_dirty_with_links_report_cached(&mut doc, std::slice::from_ref(&ds_id), None, None, false, &mut cache)
+        .expect("initial cached recalc");
+    assert_eq!(first.updated_result_sheets, vec![rs_id.clone()]);
+    assert_eq!(cache.len(), 1);
+
+    // 1. Non-computational edits (floating note, color tag, row_titles_expanded) must cut off cleanly.
+    doc.data_sheets[0].color_tag = Some(Rgba8::rgba(10, 20, 30, 255));
+    doc.data_sheets[0].floating_notes.push(FloatingNote::new("note-1", RectPt::new(0.0, 0.0, 120.0, 60.0), "Lab observation"));
+    if let TableArchetype::Column(ref mut ct) = doc.data_sheets[0].archetype {
+        ct.row_titles_expanded = true;
+    }
+    let (meta_pass, _) = recalculate_dirty_with_links_report_cached(&mut doc, std::slice::from_ref(&ds_id), None, None, false, &mut cache)
+        .expect("metadata-only recalc");
+    assert!(meta_pass.updated_result_sheets.is_empty(), "non-computational metadata edit must trigger early cutoff");
+
+    // 2. Editing an unanalyzed column (column 2, outside selected_data_sets = [0, 1]) must cut off cleanly.
+    if let TableArchetype::Column(ref mut ct) = doc.data_sheets[0].archetype {
+        ct.data_sets[2].cells[0][0] = Cell::number(999.0);
+    }
+    let (out_of_scope_pass, _) = recalculate_dirty_with_links_report_cached(&mut doc, std::slice::from_ref(&ds_id), None, None, false, &mut cache)
+        .expect("out-of-scope column recalc");
+    assert!(out_of_scope_pass.updated_result_sheets.is_empty(), "out-of-scope column edit must trigger early cutoff");
+
+    // 3. Editing an analyzed cell (column 0) must invalidate the fingerprint and recompute.
+    if let TableArchetype::Column(ref mut ct) = doc.data_sheets[0].archetype {
+        ct.data_sets[0].cells[0][0] = Cell::number(18.0);
+    }
+    let (in_scope_pass, _) = recalculate_dirty_with_links_report_cached(&mut doc, std::slice::from_ref(&ds_id), None, None, false, &mut cache)
+        .expect("in-scope cell recalc");
+    assert_eq!(in_scope_pass.updated_result_sheets, vec![rs_id.clone()]);
+
+    // 4. Toggling cell exclusion on an analyzed cell must invalidate and recompute.
+    if let TableArchetype::Column(ref mut ct) = doc.data_sheets[0].archetype {
+        ct.data_sets[0].cells[0][0].excluded = true;
+    }
+    let (exclude_pass, _) = recalculate_dirty_with_links_report_cached(&mut doc, std::slice::from_ref(&ds_id), None, None, false, &mut cache)
+        .expect("exclusion toggle recalc");
+    assert_eq!(exclude_pass.updated_result_sheets, vec![rs_id.clone()]);
+
+    // 5. Session end-to-end: fast table.setCell on out-of-scope column skips recompute,
+    //    and undo/redo clears cache cleanly without stale hits.
+    let mut session = Session::from_document(doc);
+    let initial_report = session.recalculate_all_with_report().expect("session initial recalc");
+    assert_eq!(initial_report.updated_result_sheets, vec![rs_id.clone()]);
+
+    let second_report = session.recalculate_all_with_report().expect("session second recalc");
+    assert!(second_report.updated_result_sheets.is_empty(), "unchanged session recalculate_all must hit early cutoff");
+
+    let out_of_scope_outcome = session
+        .execute("table.setCell", json!({ "sheet_id": "data-early-cutoff", "row": 1, "col": 2, "value": 777.0 }))
+        .expect("setCell on unanalyzed column");
+    assert_eq!(out_of_scope_outcome.payload["recalculated_sheets"], json!(0));
+
+    let in_scope_outcome = session
+        .execute("table.setCell", json!({ "sheet_id": "data-early-cutoff", "row": 1, "col": 0, "value": 42.0 }))
+        .expect("setCell on analyzed column");
+    assert_eq!(in_scope_outcome.payload["recalculated_sheets"], json!(1));
+
+    assert!(session.undo().expect("undo"));
+    let post_undo_report = session.recalculate_all_with_report().expect("recalc after undo");
+    assert_eq!(post_undo_report.updated_result_sheets, vec![rs_id]);
+
+    // 6. Transform analyses must recompute when display/shape metadata propagated into output changes.
+    let mut xy = curvebook_doc::XyTable::new(curvebook_doc::SubcolumnMode::Single, 1, 3).expect("xy");
+    xy.x_cells[0][0] = Cell::number(1.0);
+    xy.x_cells[1][0] = Cell::number(2.0);
+    xy.x_cells[2][0] = Cell::number(3.0);
+    xy.data_sets[0].cells[0][0] = Cell::number(10.0);
+    xy.data_sets[0].cells[1][0] = Cell::number(20.0);
+    xy.data_sets[0].cells[2][0] = Cell::number(30.0);
+    let xy_id = SheetId::new("xy-prune");
+    let tr_id = SheetId::new("res-prune");
+    let tr_spec = AnalysisSpec::new(
+        tr_id.clone(),
+        xy_id.clone(),
+        AnalysisKind::Transform(curvebook_doc::TransformAnalysisSpec::PruneRows { every_k_rows: 1, average_window: false }),
+    )
+    .expect("prune spec");
+    let mut tr_doc = ProjectDocument::default();
+    tr_doc.data_sheets.push(DataSheet::new(xy_id.clone(), "XY", TableArchetype::Xy(xy)).expect("ds"));
+    tr_doc.result_sheets.push(ResultSheet::new(tr_spec).expect("rs"));
+    let mut tr_cache = RecalcFingerprintCache::new();
+    let (tr1, _) = recalculate_dirty_with_links_report_cached(&mut tr_doc, std::slice::from_ref(&xy_id), None, None, false, &mut tr_cache)
+        .expect("initial transform");
+    assert_eq!(tr1.updated_result_sheets, vec![tr_id.clone()]);
+    if let TableArchetype::Xy(ref mut tbl) = tr_doc.data_sheets[0].archetype {
+        tbl.x_display_decimals = Some(4);
+    }
+    let (tr2, _) = recalculate_dirty_with_links_report_cached(&mut tr_doc, std::slice::from_ref(&xy_id), None, None, false, &mut tr_cache)
+        .expect("recompute after x_display_decimals edit");
+    assert_eq!(tr2.updated_result_sheets, vec![tr_id]);
+}
+
+#[test]
+fn multi_sheet_recalc_shares_calculated_text_and_work_budgets_with_atomic_rollback() {
+    use curvebook_doc::{Cell, DataSheet, ErrorCode, MultipleVariablesTable, ProjectDocument, TableArchetype};
+
+    use crate::dag::recalculate_project_with_report;
+
+    // 1. Shared 128 MiB calculated-text budget across multiple DataSheets:
+    //    3 sheets * (12,800 rows * 4,096 bytes = 50 MiB) = 150 MiB > 128 MiB (each sheet <= 64 MiB alone).
+    let rows_text = 12_800_usize;
+    let lit_4k = format!("=\"{}\"", "t".repeat(4_096));
+    let mut text_doc = ProjectDocument::new("MultiSheetTextBudget").unwrap();
+    for idx in 0..3 {
+        let mut mv = MultipleVariablesTable::new(2, rows_text).unwrap();
+        mv.variables[0].title = String::from("Seed");
+        mv.variables[1].title = String::from("CalcText");
+        mv.variables[1].cells[0] = Cell::text(format!("sentinel-sheet-{idx}"));
+        mv.variables[1].set_calculated_formula(&lit_4k);
+        text_doc.add_data_sheet(DataSheet::new(format!("mv-t-{idx}"), format!("MV {idx}"), TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
+    }
+    let before_text_doc = text_doc.clone();
+    let text_err = recalculate_project_with_report(&mut text_doc).expect_err("150 MiB calculated text across 3 sheets must exceed 128 MiB budget");
+    assert_eq!(text_err.code, ErrorCode::BadInput);
+    assert_eq!(text_doc, before_text_doc, "failed multi-sheet recalculation must roll back all sheets");
+    drop(text_doc);
+    drop(before_text_doc);
+
+    // 2. Shared 100M row-operation budget across multiple DataSheets:
+    //    Each sheet has 300 `(-A)` terms over 40,000 rows (~35.96M static ops < 50M single-sheet cap;
+    //    24M dynamic ops charged per sheet), so 1 sheet succeeds alone while 4 sheets exceed 100M ops.
+    let rows_ops = 40_000_usize;
+    let terms: Vec<&str> = vec!["(-A)"; 300];
+    let flat_ops_formula = format!("={}", terms.join(" + "));
+    let mut ops_doc = ProjectDocument::new("MultiSheetOpsBudget").unwrap();
+    for idx in 0..4 {
+        let mut mv = MultipleVariablesTable::new(2, rows_ops).unwrap();
+        mv.variables[0].title = String::from("A");
+        for r in 0..rows_ops {
+            mv.variables[0].cells[r] = Cell::number(1.0);
+        }
+        mv.variables[1].title = String::from("CalcOps");
+        mv.variables[1].cells[0] = Cell::number(42.0);
+        mv.variables[1].set_calculated_formula(&flat_ops_formula);
+        ops_doc.add_data_sheet(DataSheet::new(format!("mv-o-{idx}"), format!("Ops {idx}"), TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
+    }
+    let mut single_sheet = ops_doc.data_sheets[0].clone();
+    assert_eq!(curvebook_transform::evaluate_data_sheet_calculated_variables(&mut single_sheet, None).unwrap(), vec![1]);
+    drop(single_sheet);
+
+    let before_ops_doc = ops_doc.clone();
+    let ops_err = recalculate_project_with_report(&mut ops_doc).expect_err("4 sheets * ~24M-36M ops must exceed 100M multi-sheet budget");
+    assert_eq!(ops_err.code, ErrorCode::ResourceLimit);
+    assert_eq!(ops_doc, before_ops_doc, "failed multi-sheet work limit must roll back earlier sheets");
+}
