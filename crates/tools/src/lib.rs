@@ -158,4 +158,14 @@ mod tests {
         let canvas = CanvasToolState { mode: CanvasToolMode::Bracket, ..CanvasToolState::default() };
         assert_eq!(canvas.cursor(), Cursor::Crosshair);
     }
+
+    #[test]
+    fn finite_or_zero_preserves_finite_and_sanitizes_non_finite() {
+        assert_eq!(super::finite_or_zero(3.5), 3.5);
+        assert_eq!(super::finite_or_zero(-2.25), -2.25);
+        assert_eq!(super::finite_or_zero(0.0), 0.0);
+        assert_eq!(super::finite_or_zero(f64::NAN), 0.0);
+        assert_eq!(super::finite_or_zero(f64::INFINITY), 0.0);
+        assert_eq!(super::finite_or_zero(f64::NEG_INFINITY), 0.0);
+    }
 }

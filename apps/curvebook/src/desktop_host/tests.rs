@@ -715,4 +715,112 @@ mod sheet_delete_confirm_tests {
         let _ = std::fs::remove_dir_all(&temp_dir);
         Ok(())
     }
+
+    #[test]
+    fn remove_confined_export_backups_deletes_existing_and_reports_missing() -> Result<(), String> {
+        let temp_dir = std::env::temp_dir().join(format!("cb_remove_backups_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).map_err(|e| e.to_string())?;
+        let backup_path = temp_dir.join(".cb-export-bak.1.tmp");
+        std::fs::write(&backup_path, b"old-data").map_err(|e| e.to_string())?;
+
+        let confined = curvebook_platform::ConfinedDir::open_ambient(&temp_dir).map_err(|e| e.to_string())?;
+        let mut backups = vec![Some(String::from(".cb-export-bak.1.tmp")), None];
+        let problems = super::file_ops::remove_confined_export_backups(&confined, &mut backups);
+        assert!(problems.is_empty(), "expected no cleanup problems, got {problems:?}");
+        assert!(backups.iter().all(Option::is_none));
+        assert!(!backup_path.exists());
+
+        let mut missing = vec![Some(String::from(".cb-export-bak.missing.tmp"))];
+        let missing_problems = super::file_ops::remove_confined_export_backups(&confined, &mut missing);
+        assert_eq!(missing_problems.len(), 1);
+        assert!(missing_problems[0].contains(".cb-export-bak.missing.tmp"));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn canonicalize_or_abs_resolves_existing_and_relative_nonexistent_paths() -> Result<(), String> {
+        let temp_dir = std::env::temp_dir().join(format!("cb_canon_or_abs_{}", std::process::id()));
+        std::fs::create_dir_all(&temp_dir).map_err(|e| e.to_string())?;
+
+        let existing = super::runtime_events::canonicalize_or_abs(&temp_dir).ok_or("expected Some for existing dir")?;
+        assert!(existing.is_absolute());
+
+        let missing = super::runtime_events::canonicalize_or_abs(std::path::Path::new("cb_relative_nonexistent_probe"))
+            .ok_or("expected Some fallback via std::path::absolute")?;
+        assert!(missing.is_absolute());
+        assert!(missing.ends_with("cb_relative_nonexistent_probe"));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn session_file_identity_readonly_method_and_save_path_helpers() -> Result<(), String> {
+        let temp_dir = std::env::temp_dir().join(format!("cb_session_helpers_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).map_err(|e| e.to_string())?;
+        let file_path = temp_dir.join("sample.cbk");
+        std::fs::write(&file_path, b"probe").map_err(|e| e.to_string())?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let meta = std::fs::metadata(&file_path).map_err(|e| e.to_string())?;
+            let id = super::session::file_identity_for_path(&file_path).ok_or("expected Some FileIdentity on unix")?;
+            assert_eq!(id.dev, meta.dev());
+            assert_eq!(id.ino, meta.ino());
+            assert_ne!(id.ino, 0);
+        }
+        assert!(super::session::file_identity_for_path(&temp_dir.join("missing.cbk")).is_none());
+
+        assert!(super::session::is_readonly_control_method("app.quit"));
+        assert!(super::session::is_readonly_control_method("ping"));
+        assert!(super::session::is_readonly_control_method("ui.state"));
+        assert!(!super::session::is_readonly_control_method("command.execute"));
+        assert!(!super::session::is_readonly_control_method("project.save"));
+
+        assert_eq!(
+            super::session::extract_project_save_path(&json!({ "path": "  /tmp/study.cbk  " })),
+            Some(std::path::PathBuf::from("/tmp/study.cbk"))
+        );
+        assert_eq!(super::session::extract_project_save_path(&json!({ "filePath": "/tmp/alt.cbk" })), Some(std::path::PathBuf::from("/tmp/alt.cbk")));
+        assert_eq!(super::session::extract_project_save_path(&json!({ "path": "   " })), None);
+        assert_eq!(super::session::extract_project_save_path(&json!({})), None);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn sync_journal_document_path_updates_cached_identity_and_recovery_lease() -> Result<(), String> {
+        use curvebook_format::{DirectoryJournalBackend, JournalBackend};
+
+        let temp_dir = std::env::temp_dir().join(format!("cb_sync_journal_doc_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        let recovery_root = temp_dir.join("recovery");
+        std::fs::create_dir_all(&recovery_root).map_err(|e| e.to_string())?;
+        let doc_path = temp_dir.join("experiment.cbk");
+        std::fs::write(&doc_path, b"placeholder").map_err(|e| e.to_string())?;
+
+        let cfg = DesktopHostConfig { recovery_root: Some(recovery_root), ..DesktopHostConfig::default() };
+        let mut rt = DesktopHostRuntime::new(cfg);
+        let wid = rt.open_window_with_session(Session::new(), ViewportMetrics::new(1280.0, 800.0, 1.0), true)?;
+
+        let win = rt.window_mut(wid)?;
+        let recovery_dir = win.recovery_dir().ok_or("expected attached recovery dir")?.to_path_buf();
+        win.app_mut().session_mut().set_file_path(Some(doc_path.clone()), true);
+        win.sync_journal_document_path();
+
+        assert_eq!(win.cached_file_path.as_deref(), Some(doc_path.as_path()));
+        let backend = DirectoryJournalBackend::open_dir(&recovery_dir).map_err(|e| e.to_string())?;
+        let lease = backend.read_lease().map_err(|e| e.to_string())?.ok_or("expected active lease")?;
+        assert_eq!(lease.document_path.as_deref(), Some(doc_path.to_string_lossy().as_ref()));
+
+        let _ = rt.close_clean_windows_force();
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        Ok(())
+    }
 }

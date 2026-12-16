@@ -457,3 +457,76 @@ fn issue_cb960_visible_window_keeps_highlight_when_endpoint_is_out_of_bounds() -
     assert!(frame.cells.iter().any(|c| c.is_selected), "selection highlight vanished for out-of-bounds endpoint");
     Ok(())
 }
+
+#[test]
+fn canvas_viewport_transforms_pan_zoom_and_bracket_cancel() {
+    let mut canvas = CanvasToolState::default();
+    canvas.set_zoom(2.0);
+    canvas.pan_by(30.0, -15.0);
+    assert_eq!(canvas.pan_pt, PointPt::new(30.0, -15.0));
+
+    // Non-finite pan deltas are ignored.
+    canvas.pan_by(f64::NAN, f64::INFINITY);
+    assert_eq!(canvas.pan_pt, PointPt::new(30.0, -15.0));
+
+    // scene_to_screen and screen_to_scene are exact inverses.
+    let scene_pt = PointPt::new(12.5, 40.0);
+    let screen_pt = canvas.scene_to_screen(scene_pt);
+    assert!((screen_pt.x - 55.0).abs() < 1e-12);
+    assert!((screen_pt.y - 65.0).abs() < 1e-12);
+    let roundtrip = canvas.screen_to_scene(screen_pt);
+    assert!((roundtrip.x - scene_pt.x).abs() < 1e-12);
+    assert!((roundtrip.y - scene_pt.y).abs() < 1e-12);
+
+    // scene_rect_to_screen transforms origin and scales dimensions by zoom.
+    let rect_screen = canvas.scene_rect_to_screen(curvebook_chart::RectPt::new(10.0, 20.0, 50.0, 25.0));
+    assert!((rect_screen.x - 50.0).abs() < 1e-12);
+    assert!((rect_screen.y - 25.0).abs() < 1e-12);
+    assert!((rect_screen.width - 100.0).abs() < 1e-12);
+    assert!((rect_screen.height - 50.0).abs() < 1e-12);
+
+    // zoom_by_at scales zoom while pinning the anchor screen point to the same scene point.
+    let anchor = PointPt::new(100.0, 80.0);
+    let scene_before = canvas.screen_to_scene(anchor);
+    canvas.zoom_by_at(1.5, anchor);
+    assert!((canvas.zoom - 3.0).abs() < 1e-12);
+    let scene_after = canvas.screen_to_scene(anchor);
+    assert!((scene_before.x - scene_after.x).abs() < 1e-9);
+    assert!((scene_before.y - scene_after.y).abs() < 1e-9);
+
+    // Invalid zoom_by_at inputs leave state unchanged.
+    let prev_zoom = canvas.zoom;
+    let prev_pan = canvas.pan_pt;
+    canvas.zoom_by_at(0.0, anchor);
+    canvas.zoom_by_at(f64::NAN, anchor);
+    canvas.zoom_by_at(2.0, PointPt::new(f64::INFINITY, 10.0));
+    assert_eq!(canvas.zoom, prev_zoom);
+    assert_eq!(canvas.pan_pt, prev_pan);
+
+    // cancel_bracket clears an armed first-click anchor so the next click re-arms instead of committing.
+    let sheet_id = SheetId::new("g-1");
+    let first = BracketAnchor { pt: PointPt::new(20.0, 50.0), group_index: Some(0), data_value: None, result_sheet_id: Some(SheetId::new("r-1")) };
+    let second = BracketAnchor { pt: PointPt::new(80.0, 50.0), group_index: Some(1), data_value: None, result_sheet_id: Some(SheetId::new("r-1")) };
+    assert!(canvas.click_bracket(&sheet_id, first, BracketLabelMode::NumericPOrQ).is_none());
+    assert!(canvas.pending_bracket_start.is_some());
+    canvas.cancel_bracket();
+    assert!(canvas.pending_bracket_start.is_none());
+    assert!(canvas.click_bracket(&sheet_id, second, BracketLabelMode::NumericPOrQ).is_none());
+    assert!(canvas.pending_bracket_start.is_some());
+}
+
+#[test]
+fn grid_drain_intents_returns_queued_intents_in_fifo_order_and_empties_queue() -> TestRes {
+    let grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 2).map_err(|e| format!("{e}"))?;
+    let ds = DataSheet::new("grp-drain", "Grouped", TableArchetype::Grouped(grp)).map_err(|e| format!("{e}"))?;
+    let mut grid = GridToolState::default();
+    grid.select_single(GridCellCoord::new(0, 0, 0));
+    grid.extend_selection(GridCellCoord::new(0, 1, 1));
+    let emitted = grid.emit_exclude_selection_intents_for_sheet(&ds, true);
+    assert_eq!(emitted.len(), 2);
+
+    let drained = grid.drain_intents();
+    assert_eq!(drained, emitted);
+    assert!(grid.drain_intents().is_empty());
+    Ok(())
+}

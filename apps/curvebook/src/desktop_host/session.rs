@@ -29,14 +29,14 @@ use super::types::{
 };
 
 #[cfg(unix)]
-fn file_identity_for_path(path: &Path) -> Option<FileIdentity> {
+pub(super) fn file_identity_for_path(path: &Path) -> Option<FileIdentity> {
     use std::os::unix::fs::MetadataExt;
     let meta = std::fs::metadata(path).ok()?;
     Some(FileIdentity { dev: meta.dev(), ino: meta.ino() })
 }
 
 #[cfg(not(unix))]
-fn file_identity_for_path(_path: &Path) -> Option<FileIdentity> {
+pub(super) fn file_identity_for_path(_path: &Path) -> Option<FileIdentity> {
     None
 }
 
@@ -46,7 +46,7 @@ pub(super) fn resolve_path_identity(path: &Path) -> (Option<FileIdentity>, Optio
     (identity, canonical)
 }
 
-fn is_readonly_control_method(method: &str) -> bool {
+pub(super) fn is_readonly_control_method(method: &str) -> bool {
     is_read_only_control_method(method) || method == "app.quit"
 }
 
@@ -242,7 +242,7 @@ fn parse_auth_response_ok(response_bytes: &[u8]) -> bool {
     serde_json::from_slice::<Value>(response_bytes).ok().and_then(|val| val.get("ok").and_then(Value::as_bool)).unwrap_or(false)
 }
 
-fn extract_project_save_path(params: &Value) -> Option<PathBuf> {
+pub(super) fn extract_project_save_path(params: &Value) -> Option<PathBuf> {
     const PATH_KEYS: &[&str] = &[
         "path",
         "file_path",

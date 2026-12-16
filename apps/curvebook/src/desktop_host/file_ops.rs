@@ -978,7 +978,7 @@ fn create_confined_export_backup(
 
 /// Remove rollback backups inside `dir` that are no longer needed, returning a message for each one
 /// left behind.
-fn remove_confined_export_backups(dir: &curvebook_platform::ConfinedDir, backups: &mut [Option<String>]) -> Vec<String> {
+pub(super) fn remove_confined_export_backups(dir: &curvebook_platform::ConfinedDir, backups: &mut [Option<String>]) -> Vec<String> {
     let mut problems = Vec::new();
     for backup_name in backups.iter_mut().filter_map(Option::take) {
         if let Err(err) = dir.remove_file(Path::new(&backup_name)) {
