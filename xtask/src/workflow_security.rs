@@ -3,6 +3,7 @@
 //! Enforces least-privilege `permissions: contents: read`, environment/ref guards on write/secret
 //! jobs, SHA-pinned third-party actions, script-injection bans, and download-to-shell bans.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::rust_lex::is_ident_byte;
@@ -11,17 +12,45 @@ use crate::telemetry::{TelemetryViolation, contains_telemetry_term, push_v};
 
 // ---------- Check 4: GitHub Actions workflows & composite actions ----------
 
+/// Map of `<owner/repo[/subpath]>` (lowercased) -> `<40-hex-sha>` (lowercased) -> `[(file, line)]`.
+type ActionPinMap = BTreeMap<String, BTreeMap<String, Vec<(String, usize)>>>;
+
 pub(crate) fn check_workflow_security(root: &Path, violations: &mut Vec<TelemetryViolation>) -> Result<usize, String> {
     let workflows = collect_workflow_and_action_files(root)?;
     if workflows.is_empty() {
         push_v(violations, 4, ".github/workflows", 1, "no GitHub Actions workflow files found");
         return Ok(0);
     }
+    let mut action_pins = ActionPinMap::new();
     for rel in &workflows {
         let text = std::fs::read_to_string(root.join(rel)).map_err(|e| format!("{rel}: {e}"))?;
-        audit_workflow_yaml(rel, &text, !rel.starts_with(".github/actions/"), violations);
+        audit_workflow_yaml(rel, &text, !rel.starts_with(".github/actions/"), &mut action_pins, violations);
     }
+    check_action_pin_consistency(&action_pins, violations);
     Ok(workflows.len())
+}
+
+fn check_action_pin_consistency(action_pins: &ActionPinMap, violations: &mut Vec<TelemetryViolation>) {
+    for (action, shas) in action_pins {
+        if shas.len() <= 1 {
+            continue;
+        }
+        let mut entries: Vec<(&str, &str, usize)> =
+            shas.iter().filter_map(|(sha, locs)| locs.first().map(|(file, line)| (sha.as_str(), file.as_str(), *line))).collect();
+        entries.sort_by(|a, b| a.1.cmp(b.1).then_with(|| a.2.cmp(&b.2)).then_with(|| a.0.cmp(b.0)));
+        let Some(&(ref_sha, ref_file, ref_line)) = entries.first() else {
+            continue;
+        };
+        for &(other_sha, other_file, other_line) in entries.iter().skip(1) {
+            push_v(
+                violations,
+                4,
+                other_file,
+                other_line,
+                format!("GitHub Action `{action}` is pinned to inconsistent SHA `{other_sha}` (conflicts with `{ref_sha}` in {ref_file}:{ref_line})"),
+            );
+        }
+    }
 }
 
 #[derive(Default)]
@@ -262,20 +291,32 @@ fn split_yaml_key(trimmed: &str) -> Option<(&str, &str)> {
     None
 }
 
-fn check_workflow_uses_sha(rel: &str, line_no: usize, code: &str, violations: &mut Vec<TelemetryViolation>) {
+fn check_workflow_uses_sha(rel: &str, line_no: usize, code: &str, action_pins: &mut ActionPinMap, violations: &mut Vec<TelemetryViolation>) {
     let t = code.trim_start();
     if let Some(("uses", rhs)) = split_yaml_key(t.strip_prefix('-').map_or(t, str::trim_start)) {
         let spec = unquote_scalar(rhs.trim_end_matches([',', '}']).trim());
-        if !spec.starts_with("./")
-            && !spec.starts_with("../")
-            && !spec.split_once('@').is_some_and(|(_, sha)| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+        if spec.starts_with("./") || spec.starts_with("../") {
+            return;
+        }
+        if let Some((action, sha)) = spec.split_once('@')
+            && sha.len() == 40
+            && sha.bytes().all(|b| b.is_ascii_hexdigit())
         {
+            action_pins.entry(action.to_ascii_lowercase()).or_default().entry(sha.to_ascii_lowercase()).or_default().push((rel.to_owned(), line_no));
+        } else {
             push_v(violations, 4, rel, line_no, format!("GitHub Action `{spec}` must be pinned to a full 40-character commit SHA"));
         }
     }
 }
 
-fn handle_flow_steps_line(rel: &str, line_no: usize, trimmed: &str, st: &mut WorkflowState, violations: &mut Vec<TelemetryViolation>) -> bool {
+fn handle_flow_steps_line(
+    rel: &str,
+    line_no: usize,
+    trimmed: &str,
+    st: &mut WorkflowState,
+    action_pins: &mut ActionPinMap,
+    violations: &mut Vec<TelemetryViolation>,
+) -> bool {
     let flow_slice = if st.flow_step_brace_depth > 0 || st.flow_steps_bracket_depth > 0 {
         Some(trimmed)
     } else if let Some(("steps", rhs)) = split_yaml_key(trimmed)
@@ -296,11 +337,18 @@ fn handle_flow_steps_line(rel: &str, line_no: usize, trimmed: &str, st: &mut Wor
     let Some(slice) = flow_slice else {
         return false;
     };
-    audit_flow_step_chunk(rel, line_no, slice, st, violations);
+    audit_flow_step_chunk(rel, line_no, slice, st, action_pins, violations);
     true
 }
 
-fn audit_flow_step_chunk(rel: &str, line_no: usize, chunk: &str, st: &mut WorkflowState, violations: &mut Vec<TelemetryViolation>) {
+fn audit_flow_step_chunk(
+    rel: &str,
+    line_no: usize,
+    chunk: &str,
+    st: &mut WorkflowState,
+    action_pins: &mut ActionPinMap,
+    violations: &mut Vec<TelemetryViolation>,
+) {
     let bytes = chunk.as_bytes();
     let (mut quote, mut seg_start, mut i) = (0u8, (st.flow_step_brace_depth > 0).then_some(0usize), 0usize);
     while i < bytes.len() {
@@ -335,7 +383,7 @@ fn audit_flow_step_chunk(rel: &str, line_no: usize, chunk: &str, st: &mut Workfl
                 if st.flow_step_brace_depth == 0
                     && let Some(start) = seg_start.take()
                 {
-                    audit_flow_step_entries(rel, line_no, chunk.get(start..i).unwrap_or(""), violations);
+                    audit_flow_step_entries(rel, line_no, chunk.get(start..i).unwrap_or(""), action_pins, violations);
                 }
             }
             _ => {}
@@ -343,18 +391,18 @@ fn audit_flow_step_chunk(rel: &str, line_no: usize, chunk: &str, st: &mut Workfl
         i += 1;
     }
     if let Some(start) = seg_start {
-        audit_flow_step_entries(rel, line_no, chunk.get(start..).unwrap_or(""), violations);
+        audit_flow_step_entries(rel, line_no, chunk.get(start..).unwrap_or(""), action_pins, violations);
     }
 }
 
-fn audit_flow_step_entries(rel: &str, line_no: usize, inner: &str, violations: &mut Vec<TelemetryViolation>) {
+fn audit_flow_step_entries(rel: &str, line_no: usize, inner: &str, action_pins: &mut ActionPinMap, violations: &mut Vec<TelemetryViolation>) {
     for entry in split_yaml_flow_entries(inner) {
-        check_workflow_uses_sha(rel, line_no, entry, violations);
+        check_workflow_uses_sha(rel, line_no, entry, action_pins, violations);
         if let Some((key, rhs)) = split_yaml_key(entry.trim()) {
             if key == "with"
                 && let Some(nested) = rhs.trim().strip_prefix('{').and_then(|s| s.strip_suffix('}'))
             {
-                audit_flow_step_entries(rel, line_no, nested, violations);
+                audit_flow_step_entries(rel, line_no, nested, action_pins, violations);
             } else if matches!(key, "run" | "script" | "prepare") {
                 let val = unquote_scalar(rhs.trim_end_matches([']', '}', ',']).trim());
                 if !val.is_empty() {
@@ -407,7 +455,7 @@ fn split_yaml_flow_entries(inner: &str) -> Vec<&str> {
     out
 }
 
-fn audit_workflow_yaml(rel: &str, yaml: &str, require_permissions: bool, violations: &mut Vec<TelemetryViolation>) {
+fn audit_workflow_yaml(rel: &str, yaml: &str, require_permissions: bool, action_pins: &mut ActionPinMap, violations: &mut Vec<TelemetryViolation>) {
     let mut st = WorkflowState::default();
     for (idx, raw) in yaml.lines().enumerate() {
         let line_no = idx + 1;
@@ -476,10 +524,10 @@ fn audit_workflow_yaml(rel: &str, yaml: &str, require_permissions: bool, violati
         if handle_permissions_line(rel, line_no, indent, trimmed, &mut st, violations) {
             continue;
         }
-        if handle_flow_steps_line(rel, line_no, trimmed, &mut st, violations) {
+        if handle_flow_steps_line(rel, line_no, trimmed, &mut st, action_pins, violations) {
             continue;
         }
-        check_workflow_uses_sha(rel, line_no, code, violations);
+        check_workflow_uses_sha(rel, line_no, code, action_pins, violations);
         check_run_directive(rel, line_no, indent, code, &mut st, violations);
     }
     flush_run_block(rel, &mut st, violations);
@@ -714,4 +762,81 @@ pub(crate) fn collect_workflow_and_action_files(root: &Path) -> Result<Vec<Strin
 
 fn leading_spaces(s: &str) -> usize {
     s.bytes().take_while(|&b| b == b' ').count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_workflow_security;
+    use crate::scan_util::test_support::TestDir;
+
+    const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const SHA_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    #[test]
+    fn consistent_action_sha_pins_across_workflows_and_actions_pass() {
+        let dir = TestDir::new("wf-sha-consistent");
+        dir.write(
+            ".github/workflows/ci.yml",
+            &format!(
+                "name: CI\non: [push]\npermissions:\n  contents: read\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@{SHA_A}\n      - uses: actions/cache/restore@{SHA_B}\n      - uses: ./.github/actions/setup\n"
+            ),
+        );
+        dir.write(
+            ".github/workflows/release.yml",
+            &format!(
+                "name: Release\non: [push]\npermissions:\n  contents: read\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: Actions/Checkout@{}\n      - uses: actions/cache/save@{SHA_A}\n",
+                SHA_A.to_ascii_uppercase()
+            ),
+        );
+        dir.write(
+            ".github/actions/setup/action.yml",
+            &format!("name: Setup\nruns:\n  using: composite\n  steps:\n    - uses: actions/checkout@{SHA_A}\n"),
+        );
+
+        let mut violations = Vec::new();
+        let count = check_workflow_security(dir.path(), &mut violations).expect("workflow security scan should succeed");
+        assert_eq!(count, 3);
+        assert!(violations.is_empty(), "consistent SHA pins should pass: {violations:?}");
+    }
+
+    #[test]
+    fn drifted_action_sha_pins_across_workflows_and_composite_actions_are_flagged() {
+        let dir = TestDir::new("wf-sha-drifted");
+        dir.write(
+            ".github/workflows/a.yml",
+            &format!(
+                "name: A\non: [push]\npermissions:\n  contents: read\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@{SHA_A}\n      - uses: actions/cache/restore@{SHA_A}\n"
+            ),
+        );
+        dir.write(
+            ".github/workflows/b.yml",
+            &format!(
+                "name: B\non: [push]\npermissions:\n  contents: read\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@{SHA_B}\n"
+            ),
+        );
+        dir.write(
+            ".github/actions/setup/action.yml",
+            &format!("name: Setup\nruns:\n  using: composite\n  steps:\n    - uses: actions/cache/restore@{SHA_B}\n"),
+        );
+
+        let mut violations = Vec::new();
+        let count = check_workflow_security(dir.path(), &mut violations).expect("workflow security scan should succeed");
+        assert_eq!(count, 3);
+        assert!(
+            violations.iter().any(|v| v.check == 4
+                && v.path == ".github/workflows/b.yml"
+                && v.detail.contains("actions/checkout")
+                && v.detail.contains("inconsistent SHA")),
+            "expected checkout SHA drift violation: {violations:?}"
+        );
+        assert!(
+            violations.iter().any(|v| {
+                v.check == 4
+                    && v.path == ".github/workflows/a.yml"
+                    && v.detail.contains("actions/cache/restore")
+                    && v.detail.contains("inconsistent SHA")
+            }),
+            "expected cache/restore SHA drift violation: {violations:?}"
+        );
+    }
 }

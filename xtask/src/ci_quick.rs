@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::layers::Crate;
-use crate::{cargo_metadata_resolved, ci, has_cargo_nextest, layers, run_cargo, run_cargo_strs};
+use crate::slot_lock::{BuildSlotGuard, DEFAULT_SLOT_COUNT};
+use crate::{cargo_metadata_resolved, ci, has_cargo_nextest, layers, run_cargo_strs_with_target_dir, run_cargo_with_target_dir};
 
 const WORKSPACE_WIDE_FILES: &str = "Cargo.toml Cargo.lock rust-toolchain.toml rust-toolchain clippy.toml .clippy.toml .config/nextest.toml deny.toml docs/control-protocol.md docs/evidence/overview.md docs/release/github-pages.md docs/implementation/scripting-and-automation.md";
 const WORKSPACE_WIDE_DIRS: &[&str] = &[".cargo/", ".github/", "assets/app-icon/", "packaging/", "docs/schemas/", "corpus/nist-strd/"];
@@ -77,19 +78,24 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     if quick_plan.lint_selection.is_empty() && quick_plan.test_selection.is_empty() {
         println!("ci quick: no Rust package changed; skipping lint and tests");
     } else {
+        let slot_guard = BuildSlotGuard::acquire(DEFAULT_SLOT_COUNT)?;
+        let target_dir = slot_guard.target_dir();
+        if let Some(dir) = target_dir {
+            println!("ci quick: acquired build slot CARGO_TARGET_DIR={}", dir.display());
+        }
         if !quick_plan.lint_selection.is_empty() {
             let mut lint = vec![String::from("clippy"), String::from("--locked"), String::from("--all-targets")];
             lint.extend(quick_plan.lint_selection.cargo_scope());
             lint.extend([String::from("--"), String::from("-D"), String::from("warnings")]);
-            run_cargo(root, &lint)?;
+            run_cargo_with_target_dir(root, &lint, target_dir)?;
             if quick_plan.lint_selection.contains_package(XTASK_PACKAGE) {
-                run_cargo_strs(root, ci::DOCS_SITE_CLIPPY_ARGS)?;
+                run_cargo_strs_with_target_dir(root, ci::DOCS_SITE_CLIPPY_ARGS, target_dir)?;
             }
         }
         if !quick_plan.test_selection.is_empty() {
-            run_cargo(root, &test_args(root, &quick_plan.test_selection.cargo_scope()))?;
+            run_cargo_with_target_dir(root, &test_args(root, &quick_plan.test_selection.cargo_scope()), target_dir)?;
             if quick_plan.test_selection.contains_package(XTASK_PACKAGE) {
-                run_cargo(root, &ci::docs_site_test_args(has_cargo_nextest()))?;
+                run_cargo_with_target_dir(root, &ci::docs_site_test_args(has_cargo_nextest()), target_dir)?;
             }
         }
     }

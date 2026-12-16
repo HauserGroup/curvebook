@@ -35,8 +35,13 @@ pub struct HygieneViolation {
 
 impl std::fmt::Display for HygieneViolation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // `lint-policy` patterns other than `allow(...)` escapes name a required setting that is absent.
-        let verb = if self.rule == "lint-policy" && !self.pattern.starts_with("allow(") { "missing required" } else { "forbidden" };
+        let verb = if self.rule == "stale-baseline" {
+            "stale"
+        } else if self.rule == "lint-policy" && !self.pattern.starts_with("allow(") {
+            "missing required"
+        } else {
+            "forbidden"
+        };
         write!(f, "{}:{}: [{}] {verb} `{}`", self.path, self.line, self.rule, self.pattern)
     }
 }
