@@ -1,7 +1,9 @@
 //! Stable sheet/note identifiers, physical point geometry, collapsible `FloatingNote` callouts,
 //! and `HookSource` constant-hooking descriptors (`docs/implementation/data-tables-and-transforms.md` §3).
 
+use std::borrow::Borrow;
 use std::fmt;
+use std::sync::Arc;
 
 use curvebook_palette::Rgba8;
 
@@ -9,20 +11,22 @@ use crate::error::{DocError, MAX_SHEET_ID_BYTES, MAX_TITLE_BYTES, ValidationMode
 
 /// Stable project-unique identifier for a `DataSheet`, `InfoSheet`, `ResultSheet`, `GraphSheet`,
 /// or `LayoutSheet`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
-#[serde(transparent)]
-pub struct SheetId(String);
+///
+/// Backed by `Arc<str>` so cloning across DAG edges, reports, and UI caches is `O(1)` with zero
+/// heap allocations.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SheetId(Arc<str>);
 
 impl SheetId {
     /// Construct a `SheetId` from any string; callers parsing untrusted input should prefer [`Self::try_new`].
     #[must_use]
-    pub fn new(id: impl Into<String>) -> Self {
-        Self(id.into())
+    pub fn new(id: impl AsRef<str>) -> Self {
+        Self(Arc::from(id.as_ref()))
     }
 
     /// Construct a validated non-empty, hook-safe `SheetId`.
-    pub fn try_new(id: impl Into<String>) -> Result<Self, DocError> {
-        let id = Self(id.into());
+    pub fn try_new(id: impl AsRef<str>) -> Result<Self, DocError> {
+        let id = Self(Arc::from(id.as_ref()));
         id.validate()?;
         Ok(id)
     }
@@ -30,7 +34,7 @@ impl SheetId {
     /// Validate that this identifier is non-empty, at most [`MAX_SHEET_ID_BYTES`] UTF-8 bytes,
     /// free of whitespace/control characters, and free of hook delimiters (`:`, `{{`, `}}`).
     pub fn validate(&self) -> Result<(), DocError> {
-        let s = self.0.as_str();
+        let s = self.as_str();
         if s.trim().is_empty() {
             return Err(DocError::EmptyIdentifier);
         }
@@ -50,7 +54,7 @@ impl SheetId {
     /// delimiter tokens (`:`, ` `, `\t`, `{{`, `}}`) and long IDs up to `MAX_TITLE_BYTES`
     /// awaiting format-level sanitization/hashing before strict [`Self::validate`].
     pub fn validate_non_empty_bounded(&self) -> Result<(), DocError> {
-        let s = self.0.as_str();
+        let s = self.as_str();
         if s.trim().is_empty() {
             return Err(DocError::EmptyIdentifier);
         }
@@ -67,7 +71,7 @@ impl SheetId {
     /// up to `MAX_TITLE_BYTES` to preserve long-ID portable export compatibility).
     pub fn validate_hook_safe_bounded(&self) -> Result<(), DocError> {
         self.validate_non_empty_bounded()?;
-        let s = self.0.as_str();
+        let s = self.as_str();
         if s.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
             return Err(DocError::InvalidIdentifier { reason: "sheet_id must not contain whitespace or control characters" });
         }
@@ -84,13 +88,22 @@ impl SheetId {
     }
 }
 
+impl serde::Serialize for SheetId {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(&self.0)
+    }
+}
+
 impl<'de> serde::Deserialize<'de> for SheetId {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
         let raw = String::deserialize(deserializer)?;
-        let id = Self(raw);
+        let id = Self(Arc::from(raw));
         id.validate_non_empty_bounded().map_err(serde::de::Error::custom)?;
         Ok(id)
     }
@@ -99,6 +112,18 @@ impl<'de> serde::Deserialize<'de> for SheetId {
 impl fmt::Display for SheetId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+impl AsRef<str> for SheetId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Borrow<str> for SheetId {
+    fn borrow(&self) -> &str {
+        &self.0
     }
 }
 
@@ -111,6 +136,18 @@ impl From<&str> for SheetId {
 impl From<String> for SheetId {
     fn from(value: String) -> Self {
         Self::new(value)
+    }
+}
+
+impl From<&String> for SheetId {
+    fn from(value: &String) -> Self {
+        Self::new(value)
+    }
+}
+
+impl From<Arc<str>> for SheetId {
+    fn from(value: Arc<str>) -> Self {
+        Self(value)
     }
 }
 
@@ -553,5 +590,37 @@ impl SheetOrigin {
             validate_title_with_mode(&mut self.merged_at, "sheet origin merged_at", mode, warnings)?;
         }
         self.validate()
+    }
+}
+
+#[cfg(test)]
+mod sheet_id_tests {
+    use std::collections::{BTreeSet, HashMap};
+    use std::sync::Arc;
+
+    use super::SheetId;
+
+    #[test]
+    fn sheet_id_arc_str_clones_zero_copy_borrows_and_roundtrips_json() {
+        let shared: Arc<str> = Arc::from("data-1");
+        let id = SheetId::from(Arc::clone(&shared));
+        let cloned = id.clone();
+        assert_eq!(id, cloned);
+        assert_eq!(id.as_str(), "data-1");
+        assert_eq!(id.as_ref(), "data-1");
+        assert!(Arc::ptr_eq(&id.0, &cloned.0));
+
+        let mut map: HashMap<SheetId, usize> = HashMap::new();
+        map.insert(id.clone(), 42);
+        assert_eq!(map.get("data-1"), Some(&42));
+
+        let mut set: BTreeSet<SheetId> = BTreeSet::new();
+        set.insert(id.clone());
+        assert!(set.contains("data-1"));
+
+        let json = serde_json::to_string(&id).expect("serialize SheetId");
+        assert_eq!(json, "\"data-1\"");
+        let decoded: SheetId = serde_json::from_str(&json).expect("deserialize SheetId");
+        assert_eq!(decoded, id);
     }
 }

@@ -1,5 +1,6 @@
 //! Reactive `Data -> Analysis -> Graph -> Layout` topological DAG and deterministic recalculation.
 
+mod fingerprint;
 mod links;
 mod recalc;
 #[cfg(test)]
@@ -11,6 +12,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_doc::{DataSheet, ErrorCode, ProjectDocument, ResultStatus, SheetId, TableArchetype};
+
+pub(crate) use fingerprint::RecalcFingerprintCache;
 
 pub(crate) use links::{ResolvedInternalLinkSource, find_linked_mv_header_conflict, resolve_internal_link_source};
 pub use recalc::resolve_origin_info_sheet_id;
@@ -179,6 +182,33 @@ pub fn recalculate_project_sanitized_with_report_cancellable(
     Ok((report, diagnostics))
 }
 
+pub(crate) fn recalculate_project_sanitized_with_report_cached(
+    doc: &mut ProjectDocument,
+    cancelled: Option<&AtomicBool>,
+    fingerprint_cache: &mut RecalcFingerprintCache,
+) -> Result<(RecalcReport, Vec<String>), EngineError> {
+    let saved_checkpoints = std::mem::take(&mut doc.checkpoints);
+    let saved_assets = std::mem::take(&mut doc.image_assets);
+    let mut working = doc.clone();
+    doc.checkpoints = saved_checkpoints;
+    doc.image_assets = saved_assets;
+    let diagnostics = curvebook_format::sanitize_circular_hooks(&mut working);
+    let mut staged_cache = fingerprint_cache.clone();
+    let (report, _) = recalculate_project_scoped_with_hints(
+        &mut working,
+        None,
+        None,
+        cancelled,
+        true,
+        RecalcSeedHints { fingerprint_cache: Some(&mut staged_cache), ..RecalcSeedHints::default() },
+    )?;
+    working.checkpoints = std::mem::take(&mut doc.checkpoints);
+    working.image_assets = std::mem::take(&mut doc.image_assets);
+    *doc = working;
+    *fingerprint_cache = staged_cache;
+    Ok((report, diagnostics))
+}
+
 /// Sanitize circular `HookSource` loops on a staged copy of `doc` and recalculate the reactive DAG atomically.
 ///
 /// If a structural data-link, self-reference, or formula cycle remains after hook sanitization,
@@ -296,13 +326,13 @@ pub(crate) fn recalculate_dirty_with_links_report(
     recalculate_project_scoped(doc, external_links, Some(dirty_seeds), cancelled, caller_handles_rollback)
 }
 
-pub(crate) fn recalculate_dirty_with_links_report_evaluated_seed(
+pub(crate) fn recalculate_dirty_with_links_report_cached(
     doc: &mut ProjectDocument,
     dirty_seeds: &[SheetId],
-    already_evaluated_formula_seed: &SheetId,
     external_links: Option<ExternalLinkRefreshContext<'_>>,
     cancelled: Option<&AtomicBool>,
     caller_handles_rollback: bool,
+    fingerprint_cache: &mut RecalcFingerprintCache,
 ) -> Result<(RecalcReport, usize), EngineError> {
     recalculate_project_scoped_with_hints(
         doc,
@@ -310,7 +340,30 @@ pub(crate) fn recalculate_dirty_with_links_report_evaluated_seed(
         Some(dirty_seeds),
         cancelled,
         caller_handles_rollback,
-        RecalcSeedHints { already_evaluated_formula_seed: Some(already_evaluated_formula_seed), force_refresh_links_seed: None },
+        RecalcSeedHints { fingerprint_cache: Some(fingerprint_cache), ..RecalcSeedHints::default() },
+    )
+}
+
+pub(crate) fn recalculate_dirty_with_links_report_evaluated_seed_cached(
+    doc: &mut ProjectDocument,
+    dirty_seeds: &[SheetId],
+    already_evaluated_formula_seed: &SheetId,
+    external_links: Option<ExternalLinkRefreshContext<'_>>,
+    cancelled: Option<&AtomicBool>,
+    caller_handles_rollback: bool,
+    fingerprint_cache: &mut RecalcFingerprintCache,
+) -> Result<(RecalcReport, usize), EngineError> {
+    recalculate_project_scoped_with_hints(
+        doc,
+        external_links,
+        Some(dirty_seeds),
+        cancelled,
+        caller_handles_rollback,
+        RecalcSeedHints {
+            already_evaluated_formula_seed: Some(already_evaluated_formula_seed),
+            force_refresh_links_seed: None,
+            fingerprint_cache: Some(fingerprint_cache),
+        },
     )
 }
 
@@ -328,7 +381,7 @@ pub(crate) fn recalculate_dirty_with_links_report_force_seed_links(
         Some(dirty_seeds),
         cancelled,
         caller_handles_rollback,
-        RecalcSeedHints { already_evaluated_formula_seed: None, force_refresh_links_seed: Some(force_refresh_links_seed) },
+        RecalcSeedHints { already_evaluated_formula_seed: None, force_refresh_links_seed: Some(force_refresh_links_seed), fingerprint_cache: None },
     )
 }
 

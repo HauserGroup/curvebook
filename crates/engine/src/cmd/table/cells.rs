@@ -23,7 +23,7 @@ use crate::cmd::helpers::{
     bad_input, check_mcp_inline_return_budget, column_subcolumn_count, ensure_sheet_not_frozen, parse_sheet_id, prune_shortened_series_overrides,
     require_unfrozen_data_sheet_mut, snapshot_active_series_lengths, x_subcolumn_count,
 };
-use crate::cmd::project::{RecalcSummary, recalculate_dirty_with_links_and_warnings};
+use crate::cmd::project::RecalcSummary;
 use crate::{CommandOutcome, EngineError, ErrorCode};
 
 pub(super) fn validate_cell_range_bounds(ds: &DataSheet, range: SheetCellRange, target_x: bool) -> Result<(), EngineError> {
@@ -306,19 +306,26 @@ fn mutate_doc_data_sheet_and_recalc_inner<T>(
     f: impl FnOnce(&mut ProjectDocument, &SheetId) -> Result<T, EngineError>,
 ) -> Result<(SheetId, T, TableRecalcOutcome), EngineError> {
     let id = parse_sheet_id(raw_id)?;
-    let doc = &mut ctx.session.doc;
+    let (doc, fingerprints) = (&mut ctx.session.doc, &mut ctx.session.recalc_fingerprints);
     let before_active = prune_overrides.then(|| snapshot_active_series_lengths(doc, &id));
     let _ = require_unfrozen_data_sheet_mut(doc, &id)?;
     let out = f(doc, &id)?;
-    let (recalc, link_warnings) = if formulas_already_evaluated {
-        let (report, refreshed_links) =
-            crate::dag::recalculate_dirty_with_links_report_evaluated_seed(doc, std::slice::from_ref(&id), &id, None, Some(ctx.cancelled), true)?;
-        let warnings = report.warning_messages();
-        let failed = crate::dag::collect_failed_result_sheets_for_ids(doc, &report.failed_result_sheets);
-        (RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets: failed }, warnings)
+    let (report, refreshed_links) = if formulas_already_evaluated {
+        crate::dag::recalculate_dirty_with_links_report_evaluated_seed_cached(
+            doc,
+            std::slice::from_ref(&id),
+            &id,
+            None,
+            Some(ctx.cancelled),
+            true,
+            fingerprints,
+        )?
     } else {
-        recalculate_dirty_with_links_and_warnings(doc, std::slice::from_ref(&id), None, Some(ctx.cancelled))?
+        crate::dag::recalculate_dirty_with_links_report_cached(doc, std::slice::from_ref(&id), None, Some(ctx.cancelled), true, fingerprints)?
     };
+    let link_warnings = report.warning_messages();
+    let failed = crate::dag::collect_failed_result_sheets_for_ids(doc, &report.failed_result_sheets);
+    let recalc = RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets: failed };
     if let Some(before) = before_active.as_ref() {
         prune_shortened_series_overrides(doc, &id, before);
     }

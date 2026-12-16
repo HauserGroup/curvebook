@@ -30,6 +30,7 @@ Active tracks grouped by horizon.
 | **Spec-vs-code gap closure** | [`R34.1`](#r341-fix-broken-modal-presets-stubbed-controls-dead-checkboxes-and-picker-aliases)–[`R34.15`](#r3415-linear-replicatefitmode-contingency-ratios-and-safe-archive-live-recompute) | Independent (`R34.2` before `R34.5` style editors) | Post-Beta (non-blocking) |
 | **Audit systemic hardening & ratchet burn-down** | [`R35.1`](#r351-remove-crate-wide-indexing_slicing-allows-in-xtask-and-cratesfit)–[`R35.4`](#r354-burn-down-allowed_too_many_args_baseline-with-context-structs) | Independent (builds on PR `#423`) | Post-Beta (non-blocking) |
 | **Design Philosophy implementation** | [`R36.1`](#r361-instant-chrome-motion-unified-scrollbars-focus-rings-and-multi-pane-scroll-ownership) (Wave 1, paired with `R10.65`) → [`R36.2`](#r362-pinned-toolbar-outer-landmarks-and-bounded-per-sheet-middle-zone)–[`R36.5`](#r365-dialog-hygiene-i56i59-specialist-staging-and-slip-resistant-destructive-actions) (Wave 2) → [`R36.6`](#r366-bilingual-command-palette-aliases-full-analysisequation-search-and-persistent-descriptions)–[`R36.9`](#r369-cross-locale-en-vs-de-differential-layout-invariant-tests-and-localized-sanity-sweeps) (Wave 3) → [`R36.10`](#r3610-workspace-re-orientation-cues-and-welcome-hub-project-summaries)–[`R36.12`](#r3612-hold-to-engage-canvas-panning-space-drag-and-command-aware-undo-metadata) (Wave 4) | Paired with `R10.65`; [scope](design-philosophy-scope.md) | Post-Beta (non-blocking) |
+| **Engine ergonomics & compiler-grade patterns** | [`R37.1`](#r371-defensive-never-and-always-invariant-macros-in-curvebook-math)–[`R37.3`](#r373-early-cutoff-input-fingerprinting-in-reactive-dag-recalculation) · Deferred situational: [`R37.4`](#r374-coverage-mark-branch-assertions-for-subtle-regression-tests)–[`R37.6`](#r376-inline-snapshot-testing-expect-test-for-structured-text-outputs) | Independent | Post-Beta (non-blocking) |
 | **Curve comparison & independent-run pooling** | [`R26.17`](#r2617-two-stage-comparison-of-independent-experiment-curves) | Builds on `crates/fit` global fitting | Post-Beta (non-blocking) |
 | **GPCR pharmacology** | [`R26.18`](#r2618-gpcr-ligand-bias-workflow-iuphar-review-32) | Builds on `crates/fit` operational models; pairs with `R26.17` | Post-Beta (non-blocking) |
 | **Community translation sign-off** | [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review) (`es`, `da` reviewed; `12` `[Draft]` LTR/CJK locales remaining; `ar`/`he` RTL unlikely) | Native-speaker volunteers | Ongoing (non-blocking) |
@@ -521,6 +522,58 @@ Closes `DPD16` and the hold-to-engage half of `ID13` (`DP4.4`, `I4.8`).
 
 - [ ] **Hold-to-engage `Space`-drag panning (`I4.8`, `DP4.4`):** implement spring-loaded `Space`-drag (A–B–A) panning in `egui_shell/canvas_view.rs` gated behind `ActiveModalKind` and `!ctx.wants_keyboard_input()` ([`pitfalls.md` #21](pitfalls.md#21-egui-consume_key-modal-stealing-and-ovenabled-gating)), keeping view navigation off the document Undo stack and returning immediately to the previous tool on release.
 - [ ] **Command-aware Undo metadata (`DP4.4`):** extend `UndoEntryInner` (`crates/engine/src/undo.rs`) and `Session` commit paths (`crates/engine/src/lib.rs`) to store typed action labels and target sheet/object IDs on every undoable entry (preserving CoW sharing per [`pitfalls.md` #28](pitfalls.md#28-undobatch-snapshot-amplification-redundant-recovery-checkpoints-and-non-shared-buffers)), display the active action name in `Edit > Undo` / `Redo` (`crates/ui-egui/src/menus/menu_bar.rs` and macOS menu), and establish the metadata foundation for future object-scoped selective undo.
+
+---
+
+## Engine ergonomics & compiler-grade patterns (R37)
+
+Targeted workspace ergonomics, invariant-checking, and incremental-recalculation patterns inspired by `rust-lang/rust-analyzer` (MIT/Apache-2.0). `R37.1`–`R37.3` are immediate high-ROI improvements; `R37.4`–`R37.6` are situational patterns deferred until a concrete workflow justifies them.
+
+### R37.1 Defensive never! and always! invariant macros in curvebook-math
+Owner: agent · Status: done — branch feature/R37-rust-analyzer-patterns · Was: rust-analyzer pattern review 2026-12-16 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Add zero-dependency, OS-free `never!` and `always!` macros in `curvebook-math` (`L0`) that fail loudly via `debug_assert!` in debug/test/fuzz builds while evaluating to a plain `bool` in release builds so callers take safe non-panicking fallbacks.
+
+- [x] Add `crates/math/src/invariant.rs` exporting `never!` and `always!` (supporting bare conditions and formatted context messages) and wire it into `crates/math/src/lib.rs`.
+- [x] Add unit tests covering passing invariants and `#[cfg(debug_assertions)]` panic-on-violation checks; verify with `cargo test -p curvebook-math` and `cargo clippy -p curvebook-math --all-targets -- -D warnings`.
+
+### R37.2 Cheap-to-clone SheetId backed by Arc<str>
+Owner: agent · Status: done — branch feature/R37-rust-analyzer-patterns · Was: rust-analyzer pattern review 2026-12-16 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Replace `SheetId(String)` with `SheetId(Arc<str>)` in `crates/doc/src/ids.rs` so cloning IDs across DAG edges, `RecalcReport`, `LinkRefreshWarning`, and UI caches is `O(1)` with zero heap allocations, while keeping the JSON/serde wire format and `#![forbid(unsafe_code)]` unchanged.
+
+- [x] Switch `SheetId` to `Arc<str>` with manual `serde::Serialize` (avoiding `serde/rc`), `From<Arc<str>>`, `AsRef<str>`, and `Borrow<str>` for zero-allocation `&str` map/set lookups.
+- [x] Verify with `cargo test -p curvebook-doc`, `cargo xtask schemas --check`, and `cargo xtask layers`.
+
+### R37.3 Early-cutoff input fingerprinting in reactive DAG recalculation
+Owner: agent · Status: done — branch feature/R37-rust-analyzer-patterns · Was: rust-analyzer pattern review 2026-12-16 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Fingerprint the complete computational inputs of each `UpToDate` `ResultSheet` in a non-persisted `Session`-owned cache so upstream edits that do not alter resolved inputs (notes, color tags, formatting, unanalyzed columns) return `RecomputeOutcome::Unchanged` without re-running expensive fits, ANOVAs, or downstream cascades.
+
+- [x] Add `crates/engine/src/dag/fingerprint.rs` with a deterministic 128-bit input hasher covering `AnalysisSpec`, scoped `source_ds` data, resolved `HookSource` values, origin info constants, and control-normalisation provenance (excluding non-computational metadata).
+- [x] Thread `RecalcFingerprintCache` through `Session` and `crates/engine/src/dag/recalc.rs` (clearing on undo, redo, load, and document replace; never cutting off `Dirty`/`Failed`/`Imported`/`ImportedStale`/`MonteCarloEngine`).
+- [x] Add unit and integration tests proving early cutoff on non-computational and out-of-scope edits, full recomputation on analyzed-cell/spec/hook/exclusion edits, and clean invalidation across undo/redo.
+
+### R37.4 Coverage-mark branch assertions for subtle regression tests
+Owner: open · Status: deferred · Was: rust-analyzer pattern review 2026-12-16 (situational; Pitfall #25) · Depends on: none · Gate: deferred
+
+Opportunistically adopt lightweight coverage marks (`cov_mark` or an internal `curvebook-testkit` helper, zero-cost in release builds) when writing regression tests for subtle numerical guards, statistical fallbacks, or cache-invalidation branches where output assertions alone could pass via an unrelated error path.
+
+- [ ] Revisit when adding regression tests for non-trivial fallback/guard branches in `crates/{stats,fit,engine}`; do not retrofit existing suites.
+
+### R37.5 Resilient error-recovering parser for the equation DSL
+Owner: open · Status: deferred · Was: rust-analyzer pattern review 2026-12-16 (situational) · Depends on: none · Gate: deferred
+
+Extend `crates/fit/src/dsl/parser.rs` with recovery token sets and partial `Error` AST nodes so the parser yields a partial syntax tree plus multiple diagnostics on incomplete input instead of stopping at the first syntax error.
+
+- [ ] Trigger when investing in live-as-you-type equation-editor diagnostics, parameter highlighting, or inline autocomplete; preserve strict parser work/memory budgets ([`pitfalls.md` #12](pitfalls.md#12-unbounded-parser-solver-and-control-plane-budgets-and-shutdown-reply-races)).
+
+### R37.6 Inline snapshot testing (expect-test) for structured text outputs
+Owner: open · Status: deferred · Was: rust-analyzer pattern review 2026-12-16 (situational) · Depends on: none · Gate: deferred
+
+Adopt `expect-test` (`UPDATE_EXPECT=1`) for inline reviewable snapshots of DSL AST/diagnostic dumps, `methods_report` prose, CLI/MCP JSON envelopes, and `ui.inspect` accessibility trees while keeping all `D1` numerical oracles in pinned external R/Python JSON files.
+
+- [ ] Trigger if maintaining multi-line string assertions in `crates/{fit,engine,mcp,ui-egui}` becomes a recurring friction point in PR diffs.
 
 ---
 
