@@ -445,3 +445,26 @@ fn thin_colorbar_ticks(candidates: Vec<(f64, f64)>, y_for_t: &impl Fn(f64) -> f6
     kept.sort_by(|a, b| b.1.total_cmp(&a.1));
     kept
 }
+
+#[cfg(test)]
+mod tests {
+    use super::colorbar_tick_candidates;
+    use curvebook_doc::ColorScale;
+    use curvebook_math::AxisScale;
+
+    #[test]
+    fn symlog10_colorbar_ticks_match_axis_scale_normalized_positions() {
+        for (lo, hi, linthresh) in [(-100.0, 100.0, 1.0), (-10.0, 1000.0, 0.5), (-5.0, 5.0, 0.01)] {
+            let color_ticks = colorbar_tick_candidates(ColorScale::Symlog10 { linthresh }, lo, hi);
+            assert!(color_ticks.len() >= 3, "expected interior ticks for [{lo}, {hi}] linthresh={linthresh}");
+            let axis_scale = AxisScale::Symlog10 { linthresh };
+            for (val, t_color) in color_ticks {
+                let t_axis = axis_scale.normalize_in_domain(val, lo, hi).expect("axis normalize_in_domain");
+                assert!(
+                    (t_color - t_axis).abs() < 1e-14,
+                    "tick {val} on [{lo}, {hi}] linthresh={linthresh}: colorbar t={t_color} != axis t={t_axis}"
+                );
+            }
+        }
+    }
+}

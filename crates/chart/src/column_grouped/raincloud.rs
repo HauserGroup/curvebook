@@ -28,6 +28,7 @@ pub(crate) struct RaincloudRenderCfg<'a> {
     pub(crate) whiskers: WhiskerMethod,
     pub(crate) clip_to_observed_range: bool,
     pub(crate) point_style: ReplicateOverlayStyle,
+    pub(crate) marker: Option<MarkerStyle>,
     pub(crate) val_axis: &'a SegmentedAxis,
     pub(crate) series_label: &'a str,
     pub(crate) is_horizontal: bool,
@@ -44,7 +45,7 @@ pub(super) fn render_raincloud_item_oriented(
     flags: ItemRenderFlags,
 ) -> Option<f64> {
     let ItemRenderFlags { is_horizontal, legacy_v1 } = flags;
-    let GraphicalDataObject::Raincloud { fill_color, stroke_color, whiskers, clip_to_observed_range, point_style } = item.gdo else {
+    let GraphicalDataObject::Raincloud { fill_color, stroke_color, whiskers, clip_to_observed_range, point_style, marker } = item.gdo else {
         return None;
     };
     match &item.payload {
@@ -64,6 +65,7 @@ pub(super) fn render_raincloud_item_oriented(
                     whiskers,
                     clip_to_observed_range,
                     point_style,
+                    marker,
                     val_axis,
                     series_label: &item.match_label,
                     is_horizontal,
@@ -230,17 +232,23 @@ pub(crate) fn render_raincloud_obs(scene: &mut ChartScene, sorted_obs: &[RawObs]
     // 3. Deterministic beeswarm/aligned raw points ("rain") in `[-1.00, -0.24] * dir * half_w`.
     let dots_cx = cx - dir * 0.62 * half_w;
     let dots_band_half = 0.38 * half_w;
-    let dot_size_pt = 3.2_f64.min((dots_band_half * 1.5).max(1.2));
-    let dots_max_half_w = (dots_band_half - 0.5 * dot_size_pt).max(0.0);
-    let (dot_stroke_color, dot_stroke_width) = if cfg.legacy_v1 { (Rgba8::WHITE, 0.4) } else { (stroke_color, 0.0) };
-    let dot_style = MarkerStyle {
-        shape: MarkerShape::Circle,
-        fill_mode: MarkerFillMode::Filled,
-        size_pt: dot_size_pt,
-        fill_color: stroke_color,
-        stroke_color: dot_stroke_color,
-        stroke_width_pt: dot_stroke_width,
+    let max_dot_size_pt = (dots_band_half * 1.5).max(1.2);
+    let dot_style = if let Some(m) = cfg.marker {
+        let size_pt = if m.size_pt.is_finite() && m.size_pt > 0.0 { m.size_pt.min(max_dot_size_pt) } else { 3.2_f64.min(max_dot_size_pt) };
+        MarkerStyle { size_pt, ..m }
+    } else {
+        let dot_size_pt = 3.2_f64.min(max_dot_size_pt);
+        let (dot_stroke_color, dot_stroke_width) = if cfg.legacy_v1 { (Rgba8::WHITE, 0.4) } else { (stroke_color, 0.0) };
+        MarkerStyle {
+            shape: MarkerShape::Circle,
+            fill_mode: MarkerFillMode::Filled,
+            size_pt: dot_size_pt,
+            fill_color: cfg.fill_color.with_alpha(255),
+            stroke_color: dot_stroke_color,
+            stroke_width_pt: dot_stroke_width,
+        }
     };
+    let dots_max_half_w = (dots_band_half - 0.5 * dot_style.size_pt).max(0.0);
     let dot_ctx = ReplicateDotCtx {
         override_idx: cfg.override_idx,
         override_series_index: cfg.override_series_index,

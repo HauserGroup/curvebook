@@ -250,6 +250,7 @@ fn raincloud_gdo_vertical_and_horizontal_have_non_overlapping_bands_and_determin
                 whiskers: WhiskerMethod::Tukey1_5Iqr,
                 clip_to_observed_range: true,
                 point_style: style,
+                marker: None,
             };
         }
 
@@ -341,6 +342,7 @@ fn raincloud_gdo_supports_grouped_nested_multivariate_and_degenerate_inputs() {
             whiskers: WhiskerMethod::Tukey1_5Iqr,
             clip_to_observed_range: false,
             point_style: ReplicateOverlayStyle::DeterministicBeeswarm,
+            marker: None,
         };
     }
     let s_grp = compile_guarded(doc_grp, g_grp);
@@ -366,6 +368,7 @@ fn raincloud_gdo_supports_grouped_nested_multivariate_and_degenerate_inputs() {
             whiskers: WhiskerMethod::MinToMax,
             clip_to_observed_range: true,
             point_style: ReplicateOverlayStyle::DeterministicBeeswarm,
+            marker: None,
         };
     }
     let s_nest = compile_guarded(doc_nest, g_nest);
@@ -392,6 +395,7 @@ fn raincloud_gdo_supports_grouped_nested_multivariate_and_degenerate_inputs() {
                 whiskers: WhiskerMethod::Tukey1_5Iqr,
                 clip_to_observed_range: true,
                 point_style: ReplicateOverlayStyle::DeterministicBeeswarm,
+                marker: None,
             },
             y_error_bars: None,
         },
@@ -421,6 +425,7 @@ fn raincloud_gdo_supports_grouped_nested_multivariate_and_degenerate_inputs() {
             whiskers: WhiskerMethod::Tukey1_5Iqr,
             clip_to_observed_range: true,
             point_style: ReplicateOverlayStyle::DeterministicBeeswarm,
+            marker: None,
         };
     }
     let s_deg = compile_guarded(doc_deg, g_deg);
@@ -448,6 +453,7 @@ fn raincloud_gdo_supports_grouped_nested_multivariate_and_degenerate_inputs() {
         whiskers: WhiskerMethod::Tukey1_5Iqr,
         clip_to_observed_range: true,
         point_style: ReplicateOverlayStyle::DeterministicBeeswarm,
+        marker: None,
     };
     let s_ps = compile_guarded(doc_ps, g_ps);
     assert_all_primitives_finite(&s_ps);
@@ -456,4 +462,57 @@ fn raincloud_gdo_supports_grouped_nested_multivariate_and_degenerate_inputs() {
         "expected presummarized fallback warning, got {:?}",
         s_ps.warnings
     );
+}
+
+#[test]
+fn raincloud_draws_points_with_series_marker_shape_and_fill() {
+    use curvebook_palette::{MarkerFillMode, MarkerShape, MarkerStyle, PaletteId};
+
+    let (doc, _id) = column_doc(&[("GroupA", &[1.0, 2.0, 2.5, 3.0, 4.0, 5.0])]);
+    let mut gs = make_graph("g-rc-marker", &doc.data_sheets[0]);
+    let cloud_fill = PaletteId::OkabeIto.color_at(0).with_alpha(180);
+    let point_fill = Rgba8::rgb(204, 121, 167);
+    gs.spec.series[0].gdo = GraphicalDataObject::Raincloud {
+        fill_color: cloud_fill,
+        stroke_color: Rgba8::BLACK,
+        whiskers: WhiskerMethod::Tukey1_5Iqr,
+        clip_to_observed_range: true,
+        point_style: ReplicateOverlayStyle::DeterministicBeeswarm,
+        marker: Some(MarkerStyle {
+            shape: MarkerShape::TriangleUp,
+            fill_mode: MarkerFillMode::Filled,
+            size_pt: 4.0,
+            fill_color: point_fill,
+            stroke_color: Rgba8::BLACK,
+            stroke_width_pt: 0.6,
+        }),
+    };
+
+    let scene = compile_guarded(doc.clone(), gs.clone());
+    assert_eq!(scene.plotted_points.len(), 6);
+    // Every triangle marker is a closed 3-vertex polygon (MoveTo + 2 LineTo + Close = 4 cmds) filled with `point_fill`.
+    let tri_count = scene
+        .primitives
+        .iter()
+        .filter(|p| {
+            matches!(
+                p,
+                ScenePrimitive::Path { path, fill: Some(fill), clip: Some(_), .. }
+                    if fill.color == point_fill
+                        && path.commands.len() == 4
+                        && matches!(path.commands.first(), Some(PathCmd::MoveTo(_)))
+                        && matches!(path.commands.last(), Some(PathCmd::Close))
+            )
+        })
+        .count();
+    assert_eq!(tri_count, 6, "expected all 6 raincloud points to render as TriangleUp filled with series marker fill_color");
+
+    // Apply Graph Style palette switch carries over to both cloud fill and marker fill while preserving shape.
+    let mut donor = gs.spec.clone();
+    donor.palette = PaletteId::PaulTolBright;
+    gs.spec.apply_style_from(&donor);
+    let expected_swatch = PaletteId::PaulTolBright.color_at(0);
+    let m = gs.spec.series[0].gdo.marker_style().expect("raincloud marker style");
+    assert_eq!(m.shape, MarkerShape::TriangleUp);
+    assert_eq!(m.fill_color.with_alpha(255), expected_swatch.with_alpha(255));
 }

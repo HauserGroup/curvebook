@@ -183,13 +183,16 @@ fn continuous_color_mapping_serde_v13_compat_and_validation() {
 
 #[test]
 fn color_scale_bijection_covers_linear_log10_and_symlog10() {
-    use super::ColorScale;
+    use super::{AxisScale, ColorScale};
 
     for v in [-100.0, -1.0, -0.25, 0.0, 0.25, 1.0, 100.0] {
         let symlog = ColorScale::Symlog10 { linthresh: 0.5 };
+        let axis_symlog = AxisScale::Symlog10 { linthresh: 0.5 };
         let t = symlog.transform(v).expect("symlog transform");
+        assert_eq!(Some(t), axis_symlog.transform(v), "ColorScale::Symlog10 must match AxisScale::Symlog10 at {v}");
         let rt = symlog.inverse(t).expect("symlog inverse");
-        assert!((rt - v).abs() <= 1e-11 * v.abs().max(1.0), "symlog round-trip failed for {v}: got {rt}");
+        assert_eq!(Some(rt), axis_symlog.inverse(t), "ColorScale::Symlog10 inverse must match AxisScale::Symlog10 at {v}");
+        assert!((rt - v).abs() <= 1e-13 * v.abs().max(1.0), "symlog round-trip failed for {v}: got {rt}");
     }
     assert_eq!(ColorScale::Log10.transform(0.0), None);
     assert_eq!(ColorScale::Log10.transform(-5.0), None);
@@ -259,20 +262,26 @@ fn series_fill_pattern_v13_compat_and_raincloud_gdo_round_trip() {
         whiskers: WhiskerMethod::Tukey1_5Iqr,
         clip_to_observed_range: true,
         point_style: ReplicateOverlayStyle::DeterministicBeeswarm,
+        marker: None,
     };
     spec.series[0].gdo.set_marker_shape(MarkerShape::TriangleUp);
+    assert_eq!(spec.series[0].gdo.marker_style().map(|m| m.shape), Some(MarkerShape::TriangleUp));
     assert!(spec.validate().is_ok());
 
     let serialized = serde_json::to_value(&spec).expect("serialize GraphSpec");
     let decoded: GraphSpec = serde_json::from_value(serialized.clone()).expect("deserialize GraphSpec");
     assert_eq!(decoded, spec);
 
-    // Strip v14 optional fields (`palette_slot`, `fill_pattern`) to confirm v13 JSON compatibility.
+    // Strip optional fields (`palette_slot`, `fill_pattern`, `gdo.Raincloud.marker`) to confirm backward-compatible JSON deserialization.
     let mut legacy_series_json = serde_json::to_value(&spec.series[0]).expect("serialize SeriesSpec");
     let obj = legacy_series_json.as_object_mut().expect("series JSON object");
     obj.remove("palette_slot");
     obj.remove("fill_pattern");
+    if let Some(rc_obj) = obj.get_mut("gdo").and_then(|g| g.get_mut("Raincloud")).and_then(|r| r.as_object_mut()) {
+        rc_obj.remove("marker");
+    }
     let legacy_series: SeriesSpec = serde_json::from_value(legacy_series_json).expect("deserialize v13 SeriesSpec");
+    assert!(legacy_series.gdo.marker_style().is_none());
     assert_eq!(legacy_series.palette_slot, None);
     assert_eq!(legacy_series.fill_pattern, FillPattern::Solid);
 }

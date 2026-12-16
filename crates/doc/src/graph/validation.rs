@@ -419,10 +419,14 @@ fn validate_gdo_bounds(gdo: &GraphicalDataObject) -> Result<(), DocError> {
         GraphicalDataObject::KaplanMeierStep { stroke_width_pt, .. } if *stroke_width_pt < 0.0 => {
             return Err(invalid("spec.series.gdo kaplan_meier_step stroke_width_pt must be >= 0"));
         }
+        GraphicalDataObject::Raincloud { marker, .. } => {
+            if let Some(m) = marker {
+                validate_marker_bounds(m)?;
+            }
+        }
         GraphicalDataObject::BarWithReplicates { .. }
         | GraphicalDataObject::BoxAndWhisker { .. }
         | GraphicalDataObject::Violin { .. }
-        | GraphicalDataObject::Raincloud { .. }
         | GraphicalDataObject::FloatingBar { .. }
         | GraphicalDataObject::KaplanMeierStep { .. }
         | GraphicalDataObject::PartsOfWhole { .. } => {}
@@ -463,10 +467,8 @@ fn gdo_non_finite(gdo: &GraphicalDataObject) -> Option<&'static str> {
             (!stroke_width_pt.is_finite()).then_some("spec.series.stroke_width_pt")
         }
         GraphicalDataObject::KaplanMeierStep { stroke_width_pt, .. } => (!stroke_width_pt.is_finite()).then_some("spec.series.stroke_width_pt"),
-        GraphicalDataObject::BoxAndWhisker { .. }
-        | GraphicalDataObject::Violin { .. }
-        | GraphicalDataObject::Raincloud { .. }
-        | GraphicalDataObject::PartsOfWhole { .. } => None,
+        GraphicalDataObject::Raincloud { marker, .. } => marker.as_ref().and_then(marker_non_finite),
+        GraphicalDataObject::BoxAndWhisker { .. } | GraphicalDataObject::Violin { .. } | GraphicalDataObject::PartsOfWhole { .. } => None,
     }
 }
 

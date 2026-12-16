@@ -1,0 +1,629 @@
+{
+  "schema_version": 1,
+  "generator": "crates/math/tests/reference/axis_scales_oracles.py",
+  "versions": {
+    "mpmath": "1.4.1",
+    "python": "3.13.14"
+  },
+  "notes": "Independent 80-digit mpmath oracles for AxisScale::Symlog10 (Webber 2012) and AxisScale::Asinh (Burbidge, Magee & Robb 1988) forward and inverse transforms covering linear threshold, both signs, subnormals, and values near 1e308 (R24.10).",
+  "cases": [
+    {
+      "id": "symlog10_zero",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/axis_scales_oracles.py (80-digit mpmath Webber 2012)",
+      "inputs": {
+        "scale": "symlog10",
+        "u": 0.0,
+        "linthresh": 1.0
+      },
+      "assertions": [
+        {
+          "name": "forward",
+          "expected": 0,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0
+          }
+        },
+        {
+          "name": "inverse_of_forward",
+          "expected": 0,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "symlog10_at_pos_linthresh",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/axis_scales_oracles.py (80-digit mpmath Webber 2012)",
+      "inputs": {
+        "scale": "symlog10",
+        "u": 1.0,
+        "linthresh": 1.0
+      },
+      "assertions": [
+        {
+          "name": "forward",
+          "expected": 0.3010299956639812,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "inverse_of_forward",
+          "expected": 1,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        }
+      ]
+    },
+    {
+      "id": "symlog10_at_neg_linthresh",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/axis_scales_oracles.py (80-digit mpmath Webber 2012)",
+      "inputs": {
+        "scale": "symlog10",
+        "u": -0.05,
+        "linthresh": 0.05
+      },
+      "assertions": [
+        {
+          "name": "forward",
+          "expected": -0.3010299956639812,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "inverse_of_forward",
+          "expected": -0.050000000000000003,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        }
+      ]
+    },
+    {
+      "id": "symlog10_deep_linear_core_pos",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/axis_scales_oracles.py (80-digit mpmath Webber 2012)",
+      "inputs": {
+        "scale": "symlog10",
+        "u": 1e-12,
+        "linthresh": 1.0
+      },
+      "assertions": [
+        {
+          "name": "forward",
+          "expected": 4.3429448190303468e-13,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "inverse_of_forward",
+          "expected": 9.9999999999999998e-13,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        }
+      ]
+    },
+    {
+      "id": "symlog10_deep_linear_core_neg",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/axis_scales_oracles.py (80-digit mpmath Webber 2012)",
+      "inputs": {
+        "scale": "symlog10",
+        "u": -1e-09,
+        "linthresh": 2.5
+      },
+      "assertions": [
+        {
+          "name": "forward",
+          "expected": -1.7371779272655718e-10,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "inverse_of_forward",
+          "expected": -1.0000000000000001e-09,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        }
+      ]
+    },
+    {
+      "id": "symlog10_wide_neg",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/axis_scales_oracles.py (80-digit mpmath Webber 2012)",
+      "inputs": {
+        "scale": "symlog10",
+        "u": -250.0,
+        "linthresh": 1.0
+      },
+      "assertions": [
+        {
+          "name": "forward",
+          "expected": -2.399673721481038,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "inverse_of_forward",
+          "expected": -249.99999999999991,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        }
+      ]
+    },
+    {
+      "id": "symlog10_wide_pos_small_thresh",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/axis_scales_oracles.py (80-digit mpmath Webber 2012)",
+      "inputs": {
+        "scale": "symlog10",
+        "u": 100.0,
+        "linthresh": 0.01
+      },
+      "assertions": [
+        {
+          "name": "forward",
+          "expected": 4.0000434272768626,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "inverse_of_forward",
+          "expected": 100.00000000000007,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        }
+      ]
+    },
+    {
+      "id": "symlog10_subnormal_matched_thresh",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/axis_scales_oracles.py (80-digit mpmath Webber 2012)",
+      "inputs": {
+        "scale": "symlog10",
+        "u": 5e-324,
+        "linthresh": 5e-324
+      },
+      "assertions": [
+        {
+          "name": "forward",
+          "expected": 0.3010299956639812,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "inverse_of_forward",
+          "expected": 4.9406564584124654e-324,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-323
+          }
+        }
+      ]
+    },
+    {
+      "id": "symlog10_min_positive_unit_thresh",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/axis_scales_oracles.py (80-digit mpmath Webber 2012)",
+      "inputs": {
+        "scale": "symlog10",
+        "u": 2.2250738585072014e-308,
+        "linthresh": 1.0
+      },
+      "assertions": [
+        {
+          "name": "forward",
+          "expected": 9.6633729857685471e-309,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "inverse_of_forward",
+          "expected": 2.2250738585072019e-308,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        }
+      ]
+    },
+    {
+      "id": "symlog10_near_1e308_pos",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/axis_scales_oracles.py (80-digit mpmath Webber 2012)",
+      "inputs": {
+        "scale": "symlog10",
+        "u": 1e+308,
+        "linthresh": 1.0
+      },
+      "assertions": [
+        {
+          "name": "forward",
+          "expected": 308,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "inverse_of_forward",
+          "expected": 1e+308,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "symlog10_near_1e308_neg_small_thresh",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/axis_scales_oracles.py (80-digit mpmath Webber 2012)",
+      "inputs": {
+        "scale": "symlog10",
+        "u": -1e+308,
+        "linthresh": 0.01
+      },
+      "assertions": [
+        {
+          "name": "forward",
+          "expected": -310,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "inverse_of_forward",
+          "expected": -1e+308,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "symlog10_inverse_exact_decade",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/axis_scales_oracles.py (80-digit mpmath Webber 2012)",
+      "inputs": {
+        "scale": "symlog10_inverse",
+        "t": -3.0,
+        "linthresh": 0.5
+      },
+      "expected": -499.5,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    },
+    {
+      "id": "asinh_zero",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/axis_scales_oracles.py (80-digit mpmath Burbidge, Magee & Robb 1988)",
+      "inputs": {
+        "scale": "asinh",
+        "u": 0.0,
+        "param": 2.0
+      },
+      "assertions": [
+        {
+          "name": "forward",
+          "expected": 0,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0
+          }
+        },
+        {
+          "name": "inverse_of_forward",
+          "expected": 0,
+          "comparator": {
+            "kind": "abs",
+            "tol": 0.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "asinh_at_pos_scale",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/axis_scales_oracles.py (80-digit mpmath Burbidge, Magee & Robb 1988)",
+      "inputs": {
+        "scale": "asinh",
+        "u": 2.0,
+        "param": 2.0
+      },
+      "assertions": [
+        {
+          "name": "forward",
+          "expected": 0.88137358701954305,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "inverse_of_forward",
+          "expected": 2,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        }
+      ]
+    },
+    {
+      "id": "asinh_at_neg_scale",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/axis_scales_oracles.py (80-digit mpmath Burbidge, Magee & Robb 1988)",
+      "inputs": {
+        "scale": "asinh",
+        "u": -0.05,
+        "param": 0.05
+      },
+      "assertions": [
+        {
+          "name": "forward",
+          "expected": -0.88137358701954305,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "inverse_of_forward",
+          "expected": -0.049999999999999996,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        }
+      ]
+    },
+    {
+      "id": "asinh_deep_linear_core_pos",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/axis_scales_oracles.py (80-digit mpmath Burbidge, Magee & Robb 1988)",
+      "inputs": {
+        "scale": "asinh",
+        "u": 1e-12,
+        "param": 2.0
+      },
+      "assertions": [
+        {
+          "name": "forward",
+          "expected": 4.9999999999999999e-13,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "inverse_of_forward",
+          "expected": 9.9999999999999998e-13,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        }
+      ]
+    },
+    {
+      "id": "asinh_deep_linear_core_neg",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/axis_scales_oracles.py (80-digit mpmath Burbidge, Magee & Robb 1988)",
+      "inputs": {
+        "scale": "asinh",
+        "u": -1e-09,
+        "param": 1.5
+      },
+      "assertions": [
+        {
+          "name": "forward",
+          "expected": -6.6666666666666664e-10,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "inverse_of_forward",
+          "expected": -9.9999999999999986e-10,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        }
+      ]
+    },
+    {
+      "id": "asinh_wide_neg",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/axis_scales_oracles.py (80-digit mpmath Burbidge, Magee & Robb 1988)",
+      "inputs": {
+        "scale": "asinh",
+        "u": -150.0,
+        "param": 2.0
+      },
+      "assertions": [
+        {
+          "name": "forward",
+          "expected": -5.0106797355780301,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "inverse_of_forward",
+          "expected": -150.00000000000003,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        }
+      ]
+    },
+    {
+      "id": "asinh_subnormal_matched_scale",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/axis_scales_oracles.py (80-digit mpmath Burbidge, Magee & Robb 1988)",
+      "inputs": {
+        "scale": "asinh",
+        "u": 5e-324,
+        "param": 5e-324
+      },
+      "assertions": [
+        {
+          "name": "forward",
+          "expected": 0.88137358701954305,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "inverse_of_forward",
+          "expected": 4.9406564584124654e-324,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-323
+          }
+        }
+      ]
+    },
+    {
+      "id": "asinh_min_positive_unit_scale",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/axis_scales_oracles.py (80-digit mpmath Burbidge, Magee & Robb 1988)",
+      "inputs": {
+        "scale": "asinh",
+        "u": 2.2250738585072014e-308,
+        "param": 1.0
+      },
+      "assertions": [
+        {
+          "name": "forward",
+          "expected": 2.2250738585072014e-308,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "inverse_of_forward",
+          "expected": 2.2250738585072014e-308,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        }
+      ]
+    },
+    {
+      "id": "asinh_near_1e308_pos",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/axis_scales_oracles.py (80-digit mpmath Burbidge, Magee & Robb 1988)",
+      "inputs": {
+        "scale": "asinh",
+        "u": 1e+308,
+        "param": 1.0
+      },
+      "assertions": [
+        {
+          "name": "forward",
+          "expected": 709.88935582272597,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "inverse_of_forward",
+          "expected": 9.9999999999998404e+307,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "asinh_near_1e308_neg_small_scale",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/axis_scales_oracles.py (80-digit mpmath Burbidge, Magee & Robb 1988)",
+      "inputs": {
+        "scale": "asinh",
+        "u": -1e+308,
+        "param": 0.01
+      },
+      "assertions": [
+        {
+          "name": "forward",
+          "expected": -714.49452600871416,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-14
+          }
+        },
+        {
+          "name": "inverse_of_forward",
+          "expected": -1.0000000000000926e+308,
+          "comparator": {
+            "kind": "rel",
+            "tol": 1e-13
+          }
+        }
+      ]
+    },
+    {
+      "id": "asinh_inverse_exact_val",
+      "kind": "exact",
+      "source": "crates/math/tests/reference/axis_scales_oracles.py (80-digit mpmath Burbidge, Magee & Robb 1988)",
+      "inputs": {
+        "scale": "asinh_inverse",
+        "t": -4.5,
+        "param": 0.5
+      },
+      "expected": -22.501505575995893,
+      "comparator": {
+        "kind": "rel",
+        "tol": 1e-14
+      }
+    }
+  ]
+}

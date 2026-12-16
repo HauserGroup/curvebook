@@ -632,6 +632,7 @@ impl GraphPreset {
                 whiskers: WhiskerMethod::Tukey1_5Iqr,
                 clip_to_observed_range: true,
                 point_style: ReplicateOverlayStyle::DeterministicBeeswarm,
+                marker: Some(MarkerStyle { size_pt: 3.2, stroke_width_pt: 0.0, ..marker }),
             },
             GraphPresetGdo::AlignedDotPlot => GraphicalDataObject::AlignedDotPlot { summary, marker, show_crossbar: true },
             GraphPresetGdo::KaplanMeierStep => {

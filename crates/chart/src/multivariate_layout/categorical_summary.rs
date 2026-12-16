@@ -209,7 +209,15 @@ fn draw_categorical_summary_slot(scene: &mut ChartScene, slot: &CatSlotComputed,
                 top_data_val = max_v;
             }
         }
-        GraphicalDataObject::Raincloud { stroke_color, whiskers, clip_to_observed_range, point_style, .. } => {
+        GraphicalDataObject::Raincloud { fill_color: gdo_fill, stroke_color, whiskers, clip_to_observed_range, point_style, marker } => {
+            let slot_marker = marker.map(|m| {
+                let same_rgb = |a: Rgba8, b: Rgba8| a.r == b.r && a.g == b.g && a.b == b.b;
+                MarkerStyle {
+                    fill_color: if same_rgb(m.fill_color, *gdo_fill) { color.with_alpha(m.fill_color.a) } else { m.fill_color },
+                    stroke_color: if same_rgb(m.stroke_color, *gdo_fill) { color.with_alpha(m.stroke_color.a) } else { m.stroke_color },
+                    ..m
+                }
+            });
             let _ = render_raincloud_obs(
                 scene,
                 &slot.sorted_obs,
@@ -224,6 +232,7 @@ fn draw_categorical_summary_slot(scene: &mut ChartScene, slot: &CatSlotComputed,
                     whiskers: *whiskers,
                     clip_to_observed_range: *clip_to_observed_range,
                     point_style: *point_style,
+                    marker: slot_marker,
                     val_axis: y_axis,
                     series_label: draw.level_label,
                     is_horizontal: false,
