@@ -18,6 +18,7 @@ mod dialogs_canvas;
 mod duplicate_controls;
 mod feedback_github_issue;
 mod form_ctx_parity;
+mod frame_budget_bench;
 mod frequency_histogram_ui;
 mod graph_and_app_modals;
 mod graph_annotation_editing;

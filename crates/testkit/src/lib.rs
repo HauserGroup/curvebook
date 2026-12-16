@@ -30,6 +30,7 @@ pub mod nist_strd;
 pub mod null_oracle;
 pub mod oracle;
 pub mod relations;
+pub mod render_parity;
 pub mod sha256;
 pub mod skip;
 pub mod wf_datasets;
@@ -59,6 +60,7 @@ pub use relations::{
     NoncentralTBoundarySpec, assert_ci_pvalue_duality, assert_empirical_coverage_within, assert_equivalence_ci_pvalue_duality,
     assert_noncentral_t_equivalence_boundary_fpr, assert_permutation_invariant, assert_scale_invariant, assert_shift_invariant,
 };
+pub use render_parity::{RenderParityReport, RenderParityTolerance, compare_rgba8_renders, delta_e2000, srgb_u8_to_lab};
 pub use sha256::{CorpusError, CorpusManifestEntry, load_verified_corpus_file, sha256_bytes, sha256_hex, verify_blob};
 pub use skip::{Requirement, record_skip, running_in_ci};
 pub use xfail::{XfailEntry, XfailLedger, XfailOutcome, assert_strict_xfail, evaluate_strict_xfail, is_valid_ledger_id};
