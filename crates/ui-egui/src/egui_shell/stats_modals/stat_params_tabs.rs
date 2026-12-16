@@ -13,6 +13,7 @@ use crate::i18n::tr;
 use crate::modal_predicates::{ControlEnablement, r1b_post_hoc_option_enabled, r4_two_group_diagnostics};
 
 use super::super::helpers::render_pvalue_format_controls;
+use super::super::multiplicity_term_definition;
 
 pub(super) fn render_stat_options_tab(
     ui: &mut Ui,
@@ -321,6 +322,7 @@ pub(super) fn render_stat_multiplicity_tab(
             RadioItem::new(format!("edit.post_hoc.{slug}"), lbl, method)
                 .with_enablement(gate(method))
                 .with_tooltip(multiplicity_hover_help(locale, method))
+                .with_definition(multiplicity_term_definition(locale, method))
         });
         if let Some(method) = form.radio_grid(primary_items, method_eq) {
             apply_stat_multiplicity_method(spec, method, intents);
@@ -355,6 +357,7 @@ pub(super) fn render_stat_multiplicity_tab(
                 RadioItem::new(format!("edit.post_hoc.{slug}"), lbl, method)
                     .with_enablement(gate(method))
                     .with_tooltip(multiplicity_hover_help(locale, method))
+                    .with_definition(multiplicity_term_definition(locale, method))
             });
             if let Some(method) = form.radio_grid(fwer_items, method_eq) {
                 apply_stat_multiplicity_method(spec, method, intents);
@@ -375,6 +378,7 @@ pub(super) fn render_stat_multiplicity_tab(
                 RadioItem::new(format!("edit.post_hoc.{slug}"), lbl, method)
                     .with_enablement(gate(method))
                     .with_tooltip(multiplicity_hover_help(locale, method))
+                    .with_definition(multiplicity_term_definition(locale, method))
             });
             if let Some(method) = form.radio_grid(other_items, method_eq) {
                 apply_stat_multiplicity_method(spec, method, intents);

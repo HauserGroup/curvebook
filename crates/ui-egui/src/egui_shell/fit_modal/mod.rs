@@ -223,6 +223,8 @@ pub struct FitModalEguiState {
     pub saved_default_spec: Option<AnalysisSpec>,
     pub output_advanced_open: bool,
     pub weight_advanced_open: bool,
+    pub show_method_reference: bool,
+    pub method_reference_focus: Option<super::ui_kit::MethodReferenceDrillUp>,
     pub inline_hook_param: Option<String>,
     pub(crate) dose_response_x_scale_cache: DoseResponseXScaleCache,
     pub(crate) dsl_compile_cache: std::cell::RefCell<DslCompileCache>,
@@ -245,6 +247,8 @@ pub(crate) fn reset_session_drafts(state: &mut FitModalEguiState) {
     state.constant_drafts.clear();
     state.output_advanced_open = false;
     state.weight_advanced_open = false;
+    state.show_method_reference = false;
+    state.method_reference_focus = None;
     state.inline_hook_param = None;
     state.dose_response_x_scale_cache = None;
     state.initial_guess_cache = None;
@@ -278,18 +282,24 @@ pub fn render_fit_modal(
 ) -> ModalCaptureReport {
     let ActiveDialog::EditAnalysisParameters { result_sheet_id } = &app.canvas_dialogs.active_dialog else {
         reset_session_drafts(state);
+        super::ui_kit::dismiss_active_term_definition_popover(ctx);
         return ModalCaptureReport::default();
     };
     let doc = app.document();
     let Some(spec) = app.canvas_dialogs.edit_params.draft.as_ref().or_else(|| doc.result_sheet(result_sheet_id).map(|rs| &rs.analysis)) else {
         reset_session_drafts(state);
+        super::ui_kit::dismiss_active_term_definition_popover(ctx);
         return ModalCaptureReport::default();
     };
     let AnalysisKind::NonlinearRegression(nl) = &spec.kind else {
         reset_session_drafts(state);
+        super::ui_kit::dismiss_active_term_definition_popover(ctx);
         return ModalCaptureReport::default();
     };
 
+    if state.open_session_sheet_id.as_deref() != Some(result_sheet_id.as_str()) {
+        super::ui_kit::dismiss_active_term_definition_popover(ctx);
+    }
     sync_fit_modal_state(
         FitSyncCtx { result_sheet_id, doc, ep: &app.canvas_dialogs.edit_params, spec, nl, preset: &app.locale_preset },
         state,
@@ -426,6 +436,30 @@ pub fn render_fit_modal(
                     saved_scroll.restore(ui);
                     ui.set_width(scroll_w);
                     ui.set_max_width(scroll_w);
+                    if state.show_method_reference {
+                        let params_summary = if param_names.is_empty() {
+                            String::from("none")
+                        } else {
+                            param_names.join(", ")
+                        };
+                        let summary = format!(
+                            "Model: {eq_label} | Objective: {method_label} | Parameters: {params_summary}. Parameter estimates minimize the selected residual objective with Levenberg\u{2013}Marquardt optimization."
+                        );
+                        let focus = state.method_reference_focus.clone();
+                        super::stats_modals::render_method_reference_panel(
+                            ui,
+                            tokens,
+                            meta,
+                            locale,
+                            &summary,
+                            focus.as_ref(),
+                            &mut state.show_method_reference,
+                        );
+                        if !state.show_method_reference {
+                            state.method_reference_focus = None;
+                        }
+                        ui.add_space(tokens.metrics.space_sm);
+                    }
                     match state.active_tab {
                         FitModalTab::Data => render_fit_data_tab(ui, doc, spec, nl, tokens, meta, intents),
                         FitModalTab::Model => render_fit_model_tab(
@@ -462,8 +496,19 @@ pub fn render_fit_modal(
         },
     );
 
+    if let Some(drill_up) = super::ui_kit::take_method_reference_drill_up(ctx) {
+        state.show_method_reference = true;
+        state.method_reference_focus = Some(drill_up);
+        ctx.request_repaint();
+    }
+
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
-        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+        if state.show_method_reference {
+            state.show_method_reference = false;
+            state.method_reference_focus = None;
+        } else {
+            intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+        }
     } else if !wants_kb_before
         && !ctx.egui_wants_keyboard_input()
         && blocking_error.is_none()

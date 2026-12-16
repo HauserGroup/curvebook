@@ -6,6 +6,7 @@ use crate::i18n::tr;
 use crate::modal_predicates::{ControlEnablement, is_reml_mixed_effects_active, r1b_post_hoc_option_enabled, r3_control_column_picker};
 
 use super::super::form_ctx::{FormCtx, RadioItem, StepperRowSpec};
+use super::super::stats_modals::multiplicity_term_definition;
 use super::super::{PendingUiIntents, StatParamsIntent, UiIntent};
 use super::helpers::{column_titles_for_draft, modal_clipped_text, multiplicity_hover_help, post_hoc_banner_name};
 use super::{AnovaModalEguiState, SelectedPairsFilterCache, TabRenderCtx};
@@ -61,6 +62,7 @@ pub(super) fn render_tab_multiple_comparisons(
                 RadioItem::new(wid, post_hoc_banner_name(rc.locale, method), (method, pick))
                     .with_enablement(gate(method))
                     .with_tooltip(multiplicity_hover_help(rc.locale, method))
+                    .with_definition(multiplicity_term_definition(rc.locale, method))
             }),
             |(method, _)| std::mem::discriminant(&mult.method) == std::mem::discriminant(method),
         ) {
@@ -102,6 +104,7 @@ pub(super) fn render_tab_multiple_comparisons(
                     RadioItem::new(wid, post_hoc_banner_name(rc.locale, method), (method, slug))
                         .with_enablement(gate(method))
                         .with_tooltip(multiplicity_hover_help(rc.locale, method))
+                        .with_definition(multiplicity_term_definition(rc.locale, method))
                 }),
                 |(method, _)| mult.method == *method,
             ) {
@@ -123,6 +126,7 @@ pub(super) fn render_tab_multiple_comparisons(
                     RadioItem::new(wid, post_hoc_banner_name(rc.locale, method), (method, slug))
                         .with_enablement(gate(method))
                         .with_tooltip(multiplicity_hover_help(rc.locale, method))
+                        .with_definition(multiplicity_term_definition(rc.locale, method))
                 }),
                 |(method, _)| mult.method == *method,
             ) {

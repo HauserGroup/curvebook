@@ -131,6 +131,8 @@ pub(super) fn sync_fit_modal_state(sync_ctx: FitSyncCtx<'_>, state: &mut FitModa
     let is_create_mode = doc.result_sheet(result_sheet_id).is_none();
     if state.open_session_sheet_id.as_deref() != Some(result_sheet_id.as_str()) {
         state.open_session_sheet_id = Some(result_sheet_id.as_str().to_owned());
+        state.show_method_reference = false;
+        state.method_reference_focus = None;
         state.model_search.clear();
         state.hook_search_draft.clear();
         state.active_tab = FitModalTab::from_slug(&ep.active_tab).unwrap_or(FitModalTab::Model);

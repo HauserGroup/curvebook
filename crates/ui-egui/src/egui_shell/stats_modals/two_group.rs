@@ -21,6 +21,7 @@ use crate::egui_shell::{PendingUiIntents, UiIntent};
 
 use super::StatsModalsEguiState;
 use super::helpers::{render_dataset_checklist, render_mv_role_badge, resolve_source_data_sheet};
+use super::{TwoGroupOptionTerm, two_group_method_definition, two_group_option_definition};
 
 const TWO_GROUP_HYP_ERR_KEY: &str = "edit.two_group.hypothetical";
 const TWO_GROUP_BM_COUNT_ERR_KEY: &str = "edit.tg.bm_permutation_count";
@@ -201,20 +202,20 @@ fn render_two_group_design_and_methods_card(
     if let Some(method) = form.radio_grid(
         [
             RadioItem::new("edit.tg.welch_t", "Welch's t", TwoGroupMethod::WelchT)
-                .with_tooltip("Default unequal-variance two-sample t-test (no equal-SD assumption required)."),
+                .with_definition(two_group_method_definition(locale, TwoGroupMethod::WelchT)),
             RadioItem::new("edit.tg.unpaired_t", tr(locale, "two_group.method.unpaired_student_equal_var"), TwoGroupMethod::UnpairedT)
-                .with_tooltip("Pooled-variance Student t-test assuming identical population standard deviations."),
+                .with_definition(two_group_method_definition(locale, TwoGroupMethod::UnpairedT)),
             RadioItem::new("edit.tg.paired_t", "Paired Student t", TwoGroupMethod::PairedT)
                 .with_enablement(paired_en.clone())
-                .with_tooltip("Parametric t-test on within-subject paired differences."),
+                .with_definition(two_group_method_definition(locale, TwoGroupMethod::PairedT)),
             RadioItem::new("edit.tg.mann_whitney", "Mann\u{2013}Whitney U", TwoGroupMethod::MannWhitneyU)
                 .with_enablement(unpaired_nonparam_en.clone())
-                .with_tooltip("Rank-sum comparison of two independent groups without assuming normality."),
+                .with_definition(two_group_method_definition(locale, TwoGroupMethod::MannWhitneyU)),
             RadioItem::new("edit.tg.wilcoxon", "Wilcoxon signed-rank", TwoGroupMethod::WilcoxonSignedRank)
                 .with_enablement(paired_nonparam_en.clone())
-                .with_tooltip("Nonparametric signed-rank test on matched pairs."),
+                .with_definition(two_group_method_definition(locale, TwoGroupMethod::WilcoxonSignedRank)),
             RadioItem::new("edit.tg.one_sample_t", "One-sample t", TwoGroupMethod::OneSampleT { hypothetical: cur_hyp })
-                .with_tooltip("Compare each column's mean against a specified hypothetical value."),
+                .with_definition(two_group_method_definition(locale, TwoGroupMethod::OneSampleT { hypothetical: cur_hyp })),
         ],
         |cand| std::mem::discriminant(&t.method) == std::mem::discriminant(cand),
     ) {
@@ -244,15 +245,21 @@ fn render_two_group_design_and_methods_card(
             if let Some(method) = sub.radio_grid(
                 [
                     RadioItem::new("edit.tg.lognormal_welch", tr(locale, "two_group.method.lognormal_welch"), TwoGroupMethod::LognormalWelchT)
-                        .with_enablement(lognormal_en.clone()),
-                    RadioItem::new("edit.tg.lognormal", "Lognormal t", TwoGroupMethod::LognormalUnpairedT).with_enablement(lognormal_en.clone()),
-                    RadioItem::new("edit.tg.ratio_paired", "Ratio paired t", TwoGroupMethod::RatioPairedT).with_enablement(paired_en),
+                        .with_enablement(lognormal_en.clone())
+                        .with_definition(two_group_method_definition(locale, TwoGroupMethod::LognormalWelchT)),
+                    RadioItem::new("edit.tg.lognormal", "Lognormal t", TwoGroupMethod::LognormalUnpairedT)
+                        .with_enablement(lognormal_en.clone())
+                        .with_definition(two_group_method_definition(locale, TwoGroupMethod::LognormalUnpairedT)),
+                    RadioItem::new("edit.tg.ratio_paired", "Ratio paired t", TwoGroupMethod::RatioPairedT)
+                        .with_enablement(paired_en)
+                        .with_definition(two_group_method_definition(locale, TwoGroupMethod::RatioPairedT)),
                     RadioItem::new(
                         "edit.tg.one_sample_ratio_t",
                         tr(locale, "two_group.method.one_sample_ratio_t"),
                         TwoGroupMethod::OneSampleRatioT { hypothetical: cur_ratio_hyp },
                     )
-                    .with_enablement(lognormal_en),
+                    .with_enablement(lognormal_en)
+                    .with_definition(two_group_method_definition(locale, TwoGroupMethod::OneSampleRatioT { hypothetical: cur_ratio_hyp })),
                 ],
                 |cand| std::mem::discriminant(&t.method) == std::mem::discriminant(cand),
             ) {
@@ -267,12 +274,17 @@ fn render_two_group_design_and_methods_card(
             if let Some(method) = sub.radio_grid(
                 [
                     RadioItem::new("edit.tg.brunner_munzel", tr(locale, "two_group.method.brunner_munzel"), TwoGroupMethod::BrunnerMunzel)
-                        .with_enablement(unpaired_nonparam_en.clone()),
+                        .with_enablement(unpaired_nonparam_en.clone())
+                        .with_definition(two_group_method_definition(locale, TwoGroupMethod::BrunnerMunzel)),
                     RadioItem::new("edit.tg.one_sample_wilcoxon", "One-sample Wilcoxon", TwoGroupMethod::OneSampleWilcoxon { hypothetical: cur_hyp })
-                        .with_enablement(unpaired_nonparam_en.clone()),
+                        .with_enablement(unpaired_nonparam_en.clone())
+                        .with_definition(two_group_method_definition(locale, TwoGroupMethod::OneSampleWilcoxon { hypothetical: cur_hyp })),
                     RadioItem::new("edit.tg.ks", "Kolmogorov\u{2013}Smirnov", TwoGroupMethod::KolmogorovSmirnov)
-                        .with_enablement(unpaired_nonparam_en),
-                    RadioItem::new("edit.tg.sign", "Paired binomial sign", TwoGroupMethod::PairedSignTest).with_enablement(paired_nonparam_en),
+                        .with_enablement(unpaired_nonparam_en)
+                        .with_definition(two_group_method_definition(locale, TwoGroupMethod::KolmogorovSmirnov)),
+                    RadioItem::new("edit.tg.sign", "Paired binomial sign", TwoGroupMethod::PairedSignTest)
+                        .with_enablement(paired_nonparam_en)
+                        .with_definition(two_group_method_definition(locale, TwoGroupMethod::PairedSignTest)),
                 ],
                 |cand| std::mem::discriminant(&t.method) == std::mem::discriminant(cand),
             ) {
@@ -428,7 +440,13 @@ pub(super) fn render_two_group_design(
                 Some("Test whether the observed difference lies strictly inside pre-specified lower and upper equivalence bounds."),
                 true,
             );
-            if form.modal_checkbox("edit.tg.tost_enable", tr(locale, "two_group.tost.enable"), supports_tost && t.equivalence.is_some(), &tost_en) {
+            if form.modal_checkbox_with_definition(
+                "edit.tg.tost_enable",
+                tr(locale, "two_group.tost.enable"),
+                supports_tost && t.equivalence.is_some(),
+                &tost_en,
+                two_group_option_definition(locale, TwoGroupOptionTerm::Tost),
+            ) {
                 if t.equivalence.is_some() {
                     clear_tost_errors(state);
                     edit_two_group(spec, intents, |tg| tg.equivalence = None);
@@ -443,12 +461,12 @@ pub(super) fn render_two_group_design(
                 Some("Quantify evidence for the alternative vs. null hypothesis using the default JZS Cauchy prior."),
                 false,
             );
-            if form.modal_checkbox_with_tooltip(
+            if form.modal_checkbox_with_definition(
                 "edit.two_group.bayes_factor",
                 tr(locale, "two_group.bayes_factor"),
                 t.bayes_factor.is_some() && bf_en.enabled,
                 &bf_en,
-                "Computes the default JZS Bayes factor (BF\u{2081}\u{2080}) quantifying evidence for the alternative vs. null hypothesis.",
+                two_group_option_definition(locale, TwoGroupOptionTerm::BayesFactor),
             ) {
                 if t.bayes_factor.is_some() {
                     state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
@@ -473,7 +491,13 @@ pub(super) fn render_two_group_design(
                 Some("Estimate nonparametric BCa or percentile confidence intervals by deterministic bootstrap resampling."),
                 false,
             );
-            if form.modal_checkbox("edit.tg.bootstrap_ci", tr(locale, "bootstrap.enable"), supports_boot && t.bootstrap_ci.is_some(), &boot_en) {
+            if form.modal_checkbox_with_definition(
+                "edit.tg.bootstrap_ci",
+                tr(locale, "bootstrap.enable"),
+                supports_boot && t.bootstrap_ci.is_some(),
+                &boot_en,
+                two_group_option_definition(locale, TwoGroupOptionTerm::BootstrapCi),
+            ) {
                 if t.bootstrap_ci.is_some() {
                     clear_bootstrap_ci_errors(state, "edit.tg");
                     edit_two_group(spec, intents, |tg| tg.bootstrap_ci = None);

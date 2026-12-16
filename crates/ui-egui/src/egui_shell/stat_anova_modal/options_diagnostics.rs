@@ -7,6 +7,7 @@ use crate::i18n::tr;
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::{CheckItem, FormCtx, RadioItem};
+use super::super::stats_modals::{AnovaTerm, anova_term_definition};
 use super::super::{DiagToggleFlag, PendingUiIntents, StatParamsIntent, UiIntent};
 use super::helpers::{modal_clipped_text, render_alpha_stepper};
 use super::{AnovaModalEguiState, TabRenderCtx};
@@ -78,7 +79,8 @@ pub(super) fn render_tab_residuals(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>,
                 "Test homogeneity of variances (Brown\u{2013}Forsythe / Bartlett)",
                 st.diag_homoscedasticity,
                 DiagToggleFlag::Homoscedasticity,
-            ),
+            )
+            .with_definition(anova_term_definition(rc.locale, AnovaTerm::BrownForsythe)),
             CheckItem::new(
                 "edit.diag.assumption_checklist",
                 "Generate plain-language assumption diagnostic checklist",

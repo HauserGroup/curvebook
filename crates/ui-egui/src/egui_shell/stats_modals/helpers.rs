@@ -64,8 +64,10 @@ where
         },
     );
     if out.close_x_clicked {
+        crate::egui_shell::ui_kit::dismiss_active_term_definition_popover(ctx);
         shared.1.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     }
+    crate::egui_shell::ui_kit::render_active_term_definition_popover(ctx, tokens, meta);
     out.capture
 }
 

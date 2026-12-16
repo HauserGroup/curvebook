@@ -14,6 +14,7 @@ mod model_formula;
 mod nested_row_t;
 mod result_viewer;
 mod stat_params;
+mod term_glossary;
 mod two_group;
 
 #[cfg(test)]
@@ -32,6 +33,10 @@ pub(super) use helpers::{
 };
 pub use result_viewer::render_result_viewer_modal;
 pub use stat_params::{render_stat_params_modal, resolve_stat_params_banner};
+pub(in crate::egui_shell) use term_glossary::{
+    AnovaTerm, TwoGroupOptionTerm, anova_term_definition, fit_compare_definition, fit_method_definition, fit_weighting_definition,
+    multiplicity_term_definition, outlier_method_definition, render_method_reference_panel, two_group_method_definition, two_group_option_definition,
+};
 
 /// Canonical sub-variant key for `saved_defaults` lookup & retention (`AUD-10-48`).
 pub(crate) fn saved_default_kind_key(kind: &curvebook_doc::AnalysisKind) -> &'static str {
@@ -449,6 +454,7 @@ pub struct StatsModalsEguiState {
     pub analyze_focus_requested: bool,
     pub mv_var_search: String,
     pub show_method_reference: bool,
+    pub method_reference_focus: Option<crate::egui_shell::ui_kit::MethodReferenceDrillUp>,
     pub saved_defaults: Vec<AnalysisSpec>,
     pub last_resolved_banner: String,
     pub open_session_sheet_id: Option<String>,
