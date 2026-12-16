@@ -317,7 +317,7 @@ pub fn render_sheet_find_bar(
 
     let mut outcome = FindBarRowOutcome { replace_requested: false, query_or_toggle_changed: false };
     let area_id = Id::unique("egui_shell.sheet_find.area");
-    egui::Area::new(area_id).fixed_pos(pos2(pos_x, pos_y)).order(Order::Foreground).show(ctx, |ui| {
+    egui::Area::new(area_id).fixed_pos(pos2(pos_x, pos_y)).order(Order::Foreground).fade_in(false).show(ctx, |ui| {
         egui::Frame::popup(ui.style())
             .fill(tokens.panel_bg)
             .stroke(Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border))

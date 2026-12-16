@@ -250,7 +250,7 @@ pub(in crate::egui_shell) fn scroll_cell_into_view(
     let est_w = (viewport_w_pt - 500.0).max(240.0);
     let est_h = (viewport_h_pt - 140.0).max(200.0);
     let avail = if state.last_available_rect.is_positive() { state.last_available_rect } else { Rect::from_min_size(Pos2::ZERO, vec2(est_w, est_h)) };
-    let geom = compute_multi_geom(app, ds, state, metrics, metrics.scroll_bar_thickness, avail);
+    let geom = compute_multi_geom(app, ds, state, metrics, metrics.scroll_bar_hover_thickness + 4.0, avail);
     let flat_all = geom.coord_to_flat_all(is_x, col, subcol);
     #[allow(clippy::cast_precision_loss)]
     let target_x = (flat_all as f32) * geom.subcol_w - geom.body_inner_clip.width() * 0.4;
@@ -324,6 +324,10 @@ pub(in crate::egui_shell::data_grid) fn forward_frozen_wheel(ui: &mut Ui, geom: 
     let Some(pointer) = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos())) else {
         return;
     };
+    // I4.8 / ID13: never intercept wheel scroll when a FloatingNote overlay or popover sits above the grid.
+    if ui.ctx().layer_id_at(pointer).is_some_and(|top| top != ui.layer_id()) {
+        return;
+    }
     let delta = ui.input(|i| i.smooth_scroll_delta);
     if delta == Vec2::ZERO {
         return;
@@ -389,7 +393,17 @@ pub(in crate::egui_shell::data_grid) fn archetype_x_subcol_count(arch: &TableArc
 }
 
 pub(in crate::egui_shell::data_grid) fn any_pointer_click_in(ui: &Ui, rect: Rect) -> bool {
-    ui.input(|i| i.events.iter().any(|ev| matches!(ev, egui::Event::PointerButton { pos, pressed: false, .. } if rect.contains(*pos))))
+    let layer = ui.layer_id();
+    let released_positions: Vec<Pos2> = ui.input(|i| {
+        i.events
+            .iter()
+            .filter_map(|ev| match ev {
+                egui::Event::PointerButton { pos, pressed: false, .. } if rect.contains(*pos) => Some(*pos),
+                _ => None,
+            })
+            .collect()
+    });
+    released_positions.into_iter().any(|pos| ui.ctx().layer_id_at(pos).is_none_or(|top| top == layer))
 }
 
 pub(in crate::egui_shell::data_grid) fn alt_row_fill(surface: Color32, panel: Color32) -> Color32 {

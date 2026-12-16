@@ -296,46 +296,79 @@ pub(in crate::egui_shell) struct SavedScrollVisuals {
     inactive_bg: Color32,
     hovered_bg: Color32,
     active_bg: Color32,
-    foreground_color: bool,
+    scroll: egui::style::ScrollStyle,
 }
 
 impl SavedScrollVisuals {
-    /// Restore `ui`'s resting widget fills and scroll color mode inside and after a `ScrollArea`.
+    /// Restore `ui`'s resting widget fills and scroll style inside and after a `ScrollArea`.
     pub(in crate::egui_shell) fn restore(self, ui: &mut Ui) {
         let style = ui.style_mut();
         style.visuals.widgets.inactive.bg_fill = self.inactive_bg;
         style.visuals.widgets.hovered.bg_fill = self.hovered_bg;
         style.visuals.widgets.active.bg_fill = self.active_bg;
-        style.spacing.scroll.foreground_color = self.foreground_color;
+        style.spacing.scroll = self.scroll;
     }
 }
 
-/// Apply platform-native thin scrollbar styling to `ui` (`V4.9`).
+/// Apply platform-native thin scrollbar styling to `ui` (`V4.9`), preserving visible resting
+/// thumbs when `widgets.inactive.bg_fill` is transparent (`V3.6`).
 pub(in crate::egui_shell) fn apply_platform_scroll_style(ui: &mut Ui, tokens: &Tokens) {
-    ui.style_mut().spacing.scroll = tokens.platform_scroll_style();
+    let scroll = tokens.scroll_style_for_visuals(&ui.style().visuals, cfg!(target_os = "macos"));
+    ui.style_mut().spacing.scroll = scroll;
 }
 
-/// Apply slim muted neutral scrollbar visuals (`V4.9`: `divider` at rest in Light/Dark, `border` in
-/// `HighContrast`, `text_muted` on hover/drag) before constructing a `ScrollArea`.
+/// Apply slim muted neutral scrollbar visuals (`V4.9`: `border` at rest -> `text_muted` on hover ->
+/// `text_primary` while dragging, `foreground_color = false`, `9 pt` hover grab target) before
+/// constructing a `ScrollArea`.
 ///
 /// Call [`SavedScrollVisuals::restore`] at the top of the `ScrollArea`'s inner closure and again
-/// after the `ScrollArea` returns so inner widgets retain transparent resting visuals (`V3.6`).
+/// after the `ScrollArea` returns so inner widgets retain transparent resting visuals (`V3.6`) and
+/// any nested unwrapped `ScrollArea` keeps visible fallback thumbs.
 #[must_use]
 pub(in crate::egui_shell) fn apply_muted_scroll_visuals(ui: &mut Ui, tokens: &Tokens) -> SavedScrollVisuals {
     let saved = SavedScrollVisuals {
         inactive_bg: ui.style().visuals.widgets.inactive.bg_fill,
         hovered_bg: ui.style().visuals.widgets.hovered.bg_fill,
         active_bg: ui.style().visuals.widgets.active.bg_fill,
-        foreground_color: ui.style().spacing.scroll.foreground_color,
+        scroll: ui.style().spacing.scroll,
     };
     let style = ui.style_mut();
     style.spacing.scroll = tokens.platform_scroll_style();
     style.spacing.scroll.foreground_color = false;
-    let is_hc = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
-    style.visuals.widgets.inactive.bg_fill = if is_hc { tokens.border } else { tokens.divider };
+    style.visuals.widgets.inactive.bg_fill = tokens.border;
     style.visuals.widgets.hovered.bg_fill = tokens.text_muted;
-    style.visuals.widgets.active.bg_fill = tokens.text_muted;
+    style.visuals.widgets.active.bg_fill = tokens.text_primary;
     saved
+}
+
+/// Paint subtle non-intrusive edge overflow cues when clipped content continues below or right of
+/// `inner_rect` on platforms whose dormant overlay scrollbars hide at rest (`R10.65` #5.1, `V4.9`).
+pub fn paint_scroll_overflow_cue_for_platform(
+    ui: &Ui,
+    tokens: &Tokens,
+    inner_rect: Rect,
+    content_size: egui::Vec2,
+    offset: egui::Vec2,
+    is_macos: bool,
+) {
+    if !is_macos || !inner_rect.is_positive() {
+        return;
+    }
+    let cue_color = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.border } else { tokens.divider };
+    let stroke = Stroke::new(tokens.metrics.stroke_thin_pt, cue_color);
+    let clipped_bottom = content_size.y > inner_rect.height() + 1.0 && offset.y < content_size.y - inner_rect.height() - 1.0;
+    if clipped_bottom {
+        paint_hline_snapped(ui.painter(), inner_rect.left(), inner_rect.right(), inner_rect.bottom(), stroke);
+    }
+    let clipped_right = content_size.x > inner_rect.width() + 1.0 && offset.x < content_size.x - inner_rect.width() - 1.0;
+    if clipped_right {
+        paint_vline_snapped(ui.painter(), inner_rect.right(), inner_rect.top(), inner_rect.bottom(), stroke);
+    }
+}
+
+/// Paint macOS overlay overflow cues for the current host OS (`R10.65` #5.1, `V4.9`).
+pub(in crate::egui_shell) fn paint_scroll_overflow_cue(ui: &Ui, tokens: &Tokens, inner_rect: Rect, content_size: egui::Vec2, offset: egui::Vec2) {
+    paint_scroll_overflow_cue_for_platform(ui, tokens, inner_rect, content_size, offset, cfg!(target_os = "macos"));
 }
 
 /// Maximum readable prose wrap width in logical points (`design-language.md` §5 `V5.9`).

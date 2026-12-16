@@ -103,18 +103,11 @@ pub(super) fn render_multi_body(
 
     let scroll_out =
         ui.scope_builder(UiBuilder::new().id_salt(("r15_4_multi_grid_body", mctx.pane_salt, ds.id.as_str())).max_rect(b_rect), |body_parent| {
-            let style = body_parent.style_mut();
-            style.spacing.scroll.bar_width = 6.0;
-            style.spacing.scroll.bar_inner_margin = 2.0;
-            style.spacing.scroll.bar_outer_margin = 2.0;
-            style.spacing.scroll.foreground_color = false;
-            style.visuals.widgets.inactive.bg_fill = tokens.border;
-            style.visuals.widgets.hovered.bg_fill = tokens.text_muted;
-            style.visuals.widgets.active.bg_fill = tokens.text_primary;
+            let saved_scroll = crate::egui_shell::ui_kit::apply_muted_scroll_visuals(body_parent, tokens);
             if blocked {
                 body_parent.disable();
             }
-            egui::ScrollArea::new([geom.need_h, geom.need_v])
+            let sa_out = egui::ScrollArea::new([geom.need_h, geom.need_v])
                 .id_salt(("r15_4_multi_grid_scroll", mctx.pane_salt, ds.id.as_str()))
                 .scroll_offset(scroll_offset)
                 .animated(false)
@@ -126,6 +119,7 @@ pub(super) fn render_multi_body(
                 })
                 .auto_shrink([false, false])
                 .show_viewport(body_parent, |body_ui, viewport| {
+                    saved_scroll.restore(body_ui);
                     let origin = body_ui.min_rect().min;
                     body_ui.allocate_space(vec2(geom.content_w.max(geom.body_inner_clip.width()), geom.content_h.max(geom.body_inner_clip.height())));
                     out.used_scroll_offset = viewport.min.to_vec2();
@@ -217,7 +211,16 @@ pub(super) fn render_multi_body(
 
                     paint_multi_vertical_hairlines(body_ui, origin.x, geom, &vis_all_flat, tokens);
                     paint_selection_perimeter_overlay(body_ui, mctx, origin, &vis_rows, &vis_all_flat, sel, fstate.aux);
-                })
+                });
+            saved_scroll.restore(body_parent);
+            crate::egui_shell::ui_kit::paint_scroll_overflow_cue(
+                body_parent,
+                tokens,
+                sa_out.inner_rect,
+                sa_out.content_size,
+                sa_out.state.clamped_offset(),
+            );
+            sa_out
         });
     out.inner_rect = scroll_out.inner.inner_rect;
     out.new_scroll_offset = scroll_out.inner.state.clamped_offset();
