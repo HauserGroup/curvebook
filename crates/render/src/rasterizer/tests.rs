@@ -1131,3 +1131,33 @@ fn recommended_render_threads_caps_and_avoids_single_core_spin() {
     assert_eq!(recommended_render_threads(9), 8);
     assert_eq!(recommended_render_threads(24), 8);
 }
+
+#[test]
+fn thin_sigmoidal_cubic_stroke_has_zero_column_dropouts() {
+    let mut scene = ChartScene::new("thin-sigmoid", "Thin Sigmoid", 200.0, 100.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D {
+            commands: vec![
+                PathCmd::MoveTo(PointPt::new(10.0, 85.0)),
+                PathCmd::CubicTo { c1: PointPt::new(85.0, 85.0), c2: PointPt::new(115.0, 15.0), to: PointPt::new(190.0, 15.0) },
+            ],
+        },
+        fill: None,
+        stroke: Some(StrokePaint { color: Rgba8::BLACK, width_pt: 0.5, dash: LineDashStyle::Solid, cap: LineCap::Round, join: LineJoin::Round }),
+        clip: None,
+    });
+    let target = RenderTargetSpec { width_px: 200, height_px: 100, dpi: 72 };
+    let img = render_scene(&scene, target).expect("thin sigmoid render");
+
+    let mut missing_cols = Vec::new();
+    for x in 12..188u32 {
+        let has_ink = (0..100u32).any(|y| {
+            let idx = ((y * img.width_px + x) * 4) as usize;
+            img.rgba.get(idx).copied().unwrap_or(255) < 255
+        });
+        if !has_ink {
+            missing_cols.push(x);
+        }
+    }
+    assert!(missing_cols.is_empty(), "0.5 px curved sigmoidal stroke had dropout gaps at x-columns: {missing_cols:?}");
+}

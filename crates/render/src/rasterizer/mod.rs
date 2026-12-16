@@ -6,6 +6,7 @@ mod session;
 mod supersample;
 #[cfg(test)]
 mod tests;
+mod thin_stroke;
 mod vello_backend;
 
 pub(crate) use self::image::render_raster_image_with_bounds;

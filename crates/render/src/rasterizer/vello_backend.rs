@@ -1242,7 +1242,13 @@ fn draw_path(
         if mults.is_empty() {
             if has_bez {
                 ctx.set_stroke(base_stroke);
-                ctx.stroke_path(scratch_bez);
+                if width_px <= super::thin_stroke::THIN_CURVE_WIDTH_THRESHOLD_PX && path_has_curves(path) && !path_has_close(path) {
+                    let mut flat_bez = BezPath::new();
+                    super::thin_stroke::flatten_thin_curved_path(scratch_bez, width_px, &mut flat_bez);
+                    ctx.stroke_path(&flat_bez);
+                } else {
+                    ctx.stroke_path(scratch_bez);
+                }
             }
         } else if !path_has_curves(path) {
             // Clip straight dashed polylines analytically against the expanded clip rectangle so
