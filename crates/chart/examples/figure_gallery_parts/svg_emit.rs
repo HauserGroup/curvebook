@@ -49,6 +49,7 @@ pub(crate) fn scene_to_svg(scene: &ChartScene) -> Result<String, String> {
                     body.push_str("</g>\n");
                 }
             }
+            ScenePrimitive::PushGroup { .. } | ScenePrimitive::PopGroup => {}
         }
     }
     while clip_depth > 0 {

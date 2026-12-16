@@ -74,6 +74,8 @@ fn shift_primitive(prim: &ScenePrimitive, dx: f64, dy: f64) -> ScenePrimitive {
         }),
         ScenePrimitive::PushClip { rect } => ScenePrimitive::PushClip { rect: shift_rect(*rect, dx, dy) },
         ScenePrimitive::PopClip => ScenePrimitive::PopClip,
+        ScenePrimitive::PushGroup { id } => ScenePrimitive::PushGroup { id: id.clone() },
+        ScenePrimitive::PopGroup => ScenePrimitive::PopGroup,
     }
 }
 

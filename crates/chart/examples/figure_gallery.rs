@@ -92,7 +92,11 @@ fn count_primitives(scene: &ChartScene) -> (usize, usize) {
         match prim {
             ScenePrimitive::Path { .. } => paths += 1,
             ScenePrimitive::Text(_) => texts += 1,
-            ScenePrimitive::RasterImage(_) | ScenePrimitive::PushClip { .. } | ScenePrimitive::PopClip => {}
+            ScenePrimitive::RasterImage(_)
+            | ScenePrimitive::PushClip { .. }
+            | ScenePrimitive::PopClip
+            | ScenePrimitive::PushGroup { .. }
+            | ScenePrimitive::PopGroup => {}
         }
     }
     (paths, texts)
