@@ -1040,7 +1040,6 @@ mod linear_spec_tests {
     }
 
     #[test]
-<<<<<<< HEAD
     fn analysis_spec_optional_study_fields_defaults_aliases_and_bounds() {
         use super::{AnalysisSpec, StudyIntent, TwoGroupSpec};
 
@@ -1079,7 +1078,9 @@ mod linear_spec_tests {
         let oversized = "x".repeat(crate::error::MAX_TITLE_BYTES + 1);
         assert!(spec.set_experimental_unit(Some(oversized.clone())).is_err());
         assert!(spec.set_target_estimand(Some(oversized)).is_err());
-=======
+    }
+
+    #[test]
     fn analysis_spec_validate_enforces_structural_and_power_rules() {
         use super::{AnalysisSpec, PowerAnalysisSpec, PowerEffectSpec, PowerSolveTarget};
         use crate::error::DocError;
