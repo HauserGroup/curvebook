@@ -605,6 +605,7 @@ impl CurveBookNativeApp {
             || self.live.live_control.is_some()
             || self.live.pending_live_action.is_some()
             || !self.live.deferred_live_requests.is_empty();
+        self.frame.inspect_meta.set_recording(needs_inspect);
         ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("cb.interactive_accesskit_gated"), !needs_inspect));
         let report = if let Ok(win) = self.runtime.window_mut(input_window_id) {
             let mut views = std::mem::take(&mut win.app_mut().egui_views);

@@ -613,6 +613,90 @@ pub fn migrate_preferences_value_with_ui_scale(raw: &serde_json::Value) -> Resul
     Ok((serde_json::Value::Object(obj), scale))
 }
 
+/// Declarative specification for a boolean preference stored in `PreferencesFile.extra`.
+#[derive(Clone, Copy)]
+pub struct BoolPrefSpec {
+    /// JSON key inside `PreferencesFile.extra`.
+    pub key: &'static str,
+    /// Default value used when the key is absent or `null` (and omitted on save).
+    pub default: bool,
+    /// Read the live value from [`crate::UiApp`].
+    pub get: fn(&crate::UiApp) -> bool,
+    /// Apply a loaded value to [`crate::UiApp`].
+    pub set: fn(&mut crate::UiApp, bool),
+}
+
+impl std::fmt::Debug for BoolPrefSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BoolPrefSpec").field("key", &self.key).field("default", &self.default).finish_non_exhaustive()
+    }
+}
+
+const COMPACT_TOOLBAR_PREF_SPEC: BoolPrefSpec =
+    BoolPrefSpec { key: "compact_toolbar", default: false, get: |app| app.compact_toolbar, set: |app, value| app.compact_toolbar = value };
+
+/// Canonical declarative table of boolean `PreferencesFile.extra` preferences persisted by desktop hosts.
+pub const BOOL_PREF_SPECS: &[BoolPrefSpec] = &[COMPACT_TOOLBAR_PREF_SPEC];
+
+/// Extract a single boolean preference from `extra` according to `spec`.
+///
+/// Defaults to `spec.default` when absent or `null`.
+///
+/// # Errors
+/// Returns an error if a present entry is neither a boolean nor `null`.
+pub fn extract_bool_pref_from_preferences_extra(extra: &serde_json::Map<String, serde_json::Value>, spec: &BoolPrefSpec) -> Result<bool, String> {
+    let Some(val) = extra.get(spec.key) else {
+        return Ok(spec.default);
+    };
+    if val.is_null() {
+        return Ok(spec.default);
+    }
+    val.as_bool().ok_or_else(|| format!("`{}` preference must be a boolean", spec.key))
+}
+
+/// Write or clear a single boolean preference inside `extra` according to `spec`.
+///
+/// Values equal to `spec.default` are omitted so `preferences.json` stays minimal.
+pub fn write_bool_pref_to_preferences_extra(extra: &mut serde_json::Map<String, serde_json::Value>, spec: &BoolPrefSpec, value: bool) {
+    if value == spec.default {
+        extra.remove(spec.key);
+    } else {
+        extra.insert(spec.key.to_owned(), serde_json::Value::Bool(value));
+    }
+}
+
+/// Hydrate all [`BOOL_PREF_SPECS`] entries from `extra` into `app`, returning `(key, warning)`
+/// entries for any key whose JSON value has an invalid type (leaving that field unchanged).
+#[must_use]
+pub fn load_bool_pref_specs(app: &mut crate::UiApp, extra: &serde_json::Map<String, serde_json::Value>) -> Vec<(&'static str, String)> {
+    let mut warnings = Vec::new();
+    for spec in BOOL_PREF_SPECS {
+        match extract_bool_pref_from_preferences_extra(extra, spec) {
+            Ok(value) => (spec.set)(app, value),
+            Err(err) => warnings.push((spec.key, err)),
+        }
+    }
+    warnings
+}
+
+/// Persist every [`BOOL_PREF_SPECS`] entry whose value on `app` differs from `baseline` into `extra`.
+///
+/// Entries unchanged from `baseline` are left untouched in `extra` so concurrent writers or
+/// sibling windows do not overwrite each other's changes.
+pub fn write_changed_bool_pref_specs(
+    app: &crate::UiApp,
+    baseline: &std::collections::BTreeMap<&'static str, bool>,
+    extra: &mut serde_json::Map<String, serde_json::Value>,
+) {
+    for spec in BOOL_PREF_SPECS {
+        let current = (spec.get)(app);
+        let base = baseline.get(spec.key).copied().unwrap_or(spec.default);
+        if current != base {
+            write_bool_pref_to_preferences_extra(extra, spec, current);
+        }
+    }
+}
+
 /// Extract the persisted `compact_toolbar` preference from a `PreferencesFile.extra` map.
 ///
 /// Defaults to `false` when absent or `null`.
@@ -620,27 +704,23 @@ pub fn migrate_preferences_value_with_ui_scale(raw: &serde_json::Value) -> Resul
 /// # Errors
 /// Returns an error if a present `"compact_toolbar"` entry is neither a boolean nor `null`.
 pub fn extract_compact_toolbar_from_preferences_extra(extra: &serde_json::Map<String, serde_json::Value>) -> Result<bool, String> {
-    let Some(val) = extra.get("compact_toolbar") else {
-        return Ok(false);
-    };
-    if val.is_null() {
-        return Ok(false);
-    }
-    val.as_bool().ok_or_else(|| String::from("`compact_toolbar` preference must be a boolean"))
+    extract_bool_pref_from_preferences_extra(extra, &COMPACT_TOOLBAR_PREF_SPEC)
 }
 
 /// Store or clear the user's `compact_toolbar` preference inside a `PreferencesFile.extra` map.
 pub fn write_compact_toolbar_to_preferences_extra(extra: &mut serde_json::Map<String, serde_json::Value>, compact: bool) {
-    if compact {
-        extra.insert(String::from("compact_toolbar"), serde_json::Value::Bool(true));
-    } else {
-        extra.remove("compact_toolbar");
-    }
+    write_bool_pref_to_preferences_extra(extra, &COMPACT_TOOLBAR_PREF_SPEC, compact);
 }
 
 #[cfg(test)]
 mod compact_toolbar_tests {
-    use super::{extract_compact_toolbar_from_preferences_extra, write_compact_toolbar_to_preferences_extra};
+    use std::collections::BTreeMap;
+
+    use super::{
+        BOOL_PREF_SPECS, extract_compact_toolbar_from_preferences_extra, load_bool_pref_specs, write_changed_bool_pref_specs,
+        write_compact_toolbar_to_preferences_extra,
+    };
+    use crate::UiApp;
 
     #[test]
     fn compact_toolbar_preference_round_trips_and_validates() {
@@ -657,5 +737,47 @@ mod compact_toolbar_tests {
 
         extra.insert(String::from("compact_toolbar"), serde_json::json!("invalid"));
         assert!(extract_compact_toolbar_from_preferences_extra(&extra).is_err());
+    }
+
+    #[test]
+    fn bool_pref_specs_round_trip_default_omission_invalid_warning_and_baseline_preservation() {
+        let mut app = UiApp::new();
+        let mut extra = serde_json::Map::new();
+        let default_baseline: BTreeMap<&'static str, bool> = BOOL_PREF_SPECS.iter().map(|spec| (spec.key, spec.default)).collect();
+
+        // 1. Round-trip non-default value.
+        app.compact_toolbar = true;
+        write_changed_bool_pref_specs(&app, &default_baseline, &mut extra);
+        assert_eq!(extra.get("compact_toolbar"), Some(&serde_json::Value::Bool(true)));
+
+        let mut loaded = UiApp::new();
+        let warnings = load_bool_pref_specs(&mut loaded, &extra);
+        assert!(warnings.is_empty());
+        assert!(loaded.compact_toolbar);
+
+        // 2. Default omission when reset back to default from a non-default baseline.
+        let true_baseline: BTreeMap<&'static str, bool> = BOOL_PREF_SPECS.iter().map(|spec| (spec.key, true)).collect();
+        loaded.compact_toolbar = false;
+        write_changed_bool_pref_specs(&loaded, &true_baseline, &mut extra);
+        assert!(!extra.contains_key("compact_toolbar"), "default value must be omitted from preferences extra");
+
+        // 3. Invalid-type warning leaves existing field value intact.
+        loaded.compact_toolbar = true;
+        extra.insert(String::from("compact_toolbar"), serde_json::json!("not-a-bool"));
+        let warnings = load_bool_pref_specs(&mut loaded, &extra);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings.first().map(|(k, _)| *k), Some("compact_toolbar"));
+        assert!(loaded.compact_toolbar, "invalid-type entry must not clobber existing value");
+
+        // 4. Unchanged-baseline preservation does not overwrite disk state modified elsewhere.
+        let mut disk_extra = serde_json::Map::new();
+        disk_extra.insert(String::from("compact_toolbar"), serde_json::Value::Bool(true));
+        let unchanged_app = UiApp::new();
+        write_changed_bool_pref_specs(&unchanged_app, &default_baseline, &mut disk_extra);
+        assert_eq!(
+            disk_extra.get("compact_toolbar"),
+            Some(&serde_json::Value::Bool(true)),
+            "unchanged baseline must preserve value already present on disk"
+        );
     }
 }
