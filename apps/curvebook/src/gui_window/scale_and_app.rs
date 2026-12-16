@@ -99,11 +99,14 @@ impl eframe::App for CurveBookNativeApp {
         beacon.end_frame();
     }
 
+    #[cfg(target_os = "macos")]
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.run_exit_hook();
+    }
+
+    #[cfg(not(target_os = "macos"))]
     fn on_exit(&mut self) {
-        let beacon = crate::hang_watch::global_hang_beacon();
-        beacon.enter_phase(crate::hang_watch::HangPhase::Exit);
-        self.finish_exit();
-        beacon.end_frame();
+        self.run_exit_hook();
     }
 }
 
@@ -115,6 +118,12 @@ pub(super) enum UiScaleAdjust {
 }
 
 impl CurveBookNativeApp {
+    fn run_exit_hook(&mut self) {
+        let beacon = crate::hang_watch::global_hang_beacon();
+        beacon.enter_phase(crate::hang_watch::HangPhase::Exit);
+        self.finish_exit();
+        beacon.end_frame();
+    }
     pub(super) fn apply_ui_scale_adjustment(&mut self, ctx: &egui::Context, window_id: DesktopWindowId, adjust: UiScaleAdjust) {
         let mut applied_scale = None;
         let changed = if let Ok(win) = self.runtime.window_mut(window_id) {
