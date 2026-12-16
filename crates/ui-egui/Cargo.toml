@@ -13,7 +13,7 @@ workspace = true
 
 [features]
 default = ["bundled-fonts"]
-bundled-fonts = ["curvebook-engine/bundled-fonts", "curvebook-text/bundled-fonts"]
+bundled-fonts = ["curvebook-engine/bundled-fonts", "curvebook-text/bundled-fonts", "curvebook-ui-kit/bundled-fonts"]
 test-support = []
 
 [dependencies]
@@ -32,6 +32,7 @@ curvebook-svg = { workspace = true }
 curvebook-text = { workspace = true }
 curvebook-tools = { workspace = true }
 curvebook-transform = { workspace = true }
+curvebook-ui-kit = { workspace = true }
 egui = { workspace = true }
 fontdb = { workspace = true }
 frizbee = { workspace = true }

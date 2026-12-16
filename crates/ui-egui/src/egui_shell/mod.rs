@@ -25,7 +25,7 @@ pub mod import_wizard;
 pub mod info_view;
 pub mod inspect_bridge;
 pub mod intents;
-pub mod layout;
+pub use curvebook_ui_kit::layout;
 pub mod leading_dock;
 pub mod manage_vars_modal;
 pub mod plate_editor;

@@ -35,53 +35,55 @@ pub struct SidePaneSpec {
     pub default_collapsed_rail: bool,
 }
 
+const NAVIGATOR_PANE_SPEC: SidePaneSpec = SidePaneSpec {
+    id: SidePaneId::Navigator,
+    edge: PaneEdge::Leading,
+    default_w_pt: 240.0,
+    min_w_pt: 180.0,
+    max_w_pt: 380.0,
+    collapse_breakpoint_w_pt: Some(760.0),
+    closable: true,
+    collapsible_to_rail: true,
+    default_open: true,
+    default_collapsed_rail: false,
+};
+
+const FAMILY_PANE_SPEC: SidePaneSpec = SidePaneSpec {
+    id: SidePaneId::Family,
+    edge: PaneEdge::LeadingNested,
+    default_w_pt: 0.0,
+    min_w_pt: 0.0,
+    max_w_pt: 0.0,
+    collapse_breakpoint_w_pt: None,
+    closable: true,
+    collapsible_to_rail: false,
+    default_open: false,
+    default_collapsed_rail: false,
+};
+
+const INSPECTOR_PANE_SPEC: SidePaneSpec = SidePaneSpec {
+    id: SidePaneId::Inspector,
+    edge: PaneEdge::Trailing,
+    default_w_pt: 280.0,
+    min_w_pt: 220.0,
+    max_w_pt: 420.0,
+    collapse_breakpoint_w_pt: Some(960.0),
+    closable: true,
+    collapsible_to_rail: true,
+    default_open: true,
+    default_collapsed_rail: true,
+};
+
 /// Single source of truth for workspace side-pane geometry, collapse breakpoints, and defaults.
-pub const SIDE_PANES: &[SidePaneSpec] = &[
-    SidePaneSpec {
-        id: SidePaneId::Navigator,
-        edge: PaneEdge::Leading,
-        default_w_pt: 240.0,
-        min_w_pt: 180.0,
-        max_w_pt: 380.0,
-        collapse_breakpoint_w_pt: Some(760.0),
-        closable: true,
-        collapsible_to_rail: true,
-        default_open: true,
-        default_collapsed_rail: false,
-    },
-    SidePaneSpec {
-        id: SidePaneId::Family,
-        edge: PaneEdge::LeadingNested,
-        default_w_pt: 0.0,
-        min_w_pt: 0.0,
-        max_w_pt: 0.0,
-        collapse_breakpoint_w_pt: None,
-        closable: true,
-        collapsible_to_rail: false,
-        default_open: false,
-        default_collapsed_rail: false,
-    },
-    SidePaneSpec {
-        id: SidePaneId::Inspector,
-        edge: PaneEdge::Trailing,
-        default_w_pt: 280.0,
-        min_w_pt: 220.0,
-        max_w_pt: 420.0,
-        collapse_breakpoint_w_pt: Some(960.0),
-        closable: true,
-        collapsible_to_rail: true,
-        default_open: true,
-        default_collapsed_rail: true,
-    },
-];
+pub const SIDE_PANES: &[SidePaneSpec] = &[NAVIGATOR_PANE_SPEC, FAMILY_PANE_SPEC, INSPECTOR_PANE_SPEC];
 
 /// Look up the canonical [`SidePaneSpec`] for `id`.
 #[must_use]
 pub const fn pane_spec(id: SidePaneId) -> &'static SidePaneSpec {
     match id {
-        SidePaneId::Navigator => &SIDE_PANES[0],
-        SidePaneId::Family => &SIDE_PANES[1],
-        SidePaneId::Inspector => &SIDE_PANES[2],
+        SidePaneId::Navigator => &NAVIGATOR_PANE_SPEC,
+        SidePaneId::Family => &FAMILY_PANE_SPEC,
+        SidePaneId::Inspector => &INSPECTOR_PANE_SPEC,
     }
 }
 

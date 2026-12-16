@@ -1122,6 +1122,7 @@ dependencies = [
  "curvebook-tools",
  "curvebook-transform",
  "curvebook-ui-egui",
+ "curvebook-ui-kit",
  "egui",
  "egui_kittest",
  "fontdb",
@@ -1133,6 +1134,17 @@ dependencies = [
  "serde_json",
  "unicode-normalization",
  "zbus",
+]
+
+[[package]]
+name = "curvebook-ui-kit"
+version = "0.2.0"
+dependencies = [
+ "curvebook-math",
+ "curvebook-palette",
+ "curvebook-text",
+ "egui",
+ "serde",
 ]
 
 [[package]]
