@@ -1070,6 +1070,7 @@ dependencies = [
  "curvebook-math",
  "curvebook-palette",
  "curvebook-testkit",
+ "harfrust",
  "proptest",
  "read-fonts 0.47.0",
  "serde",

@@ -7,10 +7,12 @@
 
 mod export_typography;
 mod host_fonts;
+pub(crate) mod ot_shape;
 
 pub(crate) use export_typography::is_curvebook_symbol_fallback_face;
 pub use export_typography::{ExportFallbackEvent, ExportTypography, FontFallbackSource, MAX_FALLBACK_SAMPLE_CHARS, record_fallback_event};
 use host_fonts::{cached_host_system_faces, load_faces_from_dir};
+use ot_shape::SegmentShapeSink;
 
 use curvebook_math::SafeClamp;
 use std::borrow::Cow;
@@ -24,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::BUNDLED_FONTS;
 use crate::glyph_paths::{GlyphOutlineCmd, has_cleanroom_vector_outline, materialize_unit_em_outline, outline_ttf_glyph_unit_em_by_gid};
-use crate::markup::{RichText, SpanSlope, SpanWeight, TextDirection, contains_rtl_script, parse_markup, reorder_visual_bidi};
+use crate::markup::{RichText, SpanSlope, SpanWeight, TextDirection, parse_markup};
 use crate::metrics::{
     RICH_TEXT_LINE_HEIGHT_MULT, SfntFaceMeta, TrueTypeFaceHeader, TrueTypeFont, core14_advance_em, effective_span_scale, infer_base_direction,
     infer_text_direction, inspect_sfnt_face_meta, is_combining_mark, is_invisible_ignorable_char, is_wide_cjk, next_font_cache_id,
@@ -281,6 +283,7 @@ pub(super) struct LoadedFontFace {
     pub(super) face_index: Option<u32>,
     pub(super) header: TrueTypeFaceHeader,
     pub(super) ascii_lut: OnceLock<Box<AsciiGlyphLut>>,
+    pub(super) harf_font: OnceLock<Option<harfrust::Font>>,
     pub(super) source_tier: FontSourceTier,
     pub(super) family_kind: FontFamilyKind,
     pub(super) meta: SfntFaceMeta,
@@ -315,7 +318,7 @@ impl LoadedFontFace {
         Some(TrueTypeFont::from_font_ref_with_header(font_ref, self.header, self.face_uid))
     }
 
-    fn lookup_char(&self, ch: char) -> Option<(u16, f64)> {
+    pub(super) fn lookup_char(&self, ch: char) -> Option<(u16, f64)> {
         let code = ch as u32;
         if let Some(idx) = usize::try_from(code).ok().filter(|&i| i < 128) {
             let lut = self.ascii_lut.get_or_init(|| self.parsed().map_or_else(|| Box::new([None; 128]), |ttf| ttf.build_ascii_lut()));
@@ -705,30 +708,11 @@ impl SystemFontSet {
                     missing_glyph: false,
                 });
             }
-            let reordered;
-            let visual_line = if direction == TextDirection::Rtl || contains_rtl_script(clean_line) {
-                reordered = reorder_visual_bidi(clean_line, direction);
-                reordered.as_str()
-            } else {
-                clean_line
-            };
-            if collect_glyphs {
-                visual_text.push_str(visual_line);
-            }
-
             let y_line = (line_idx as f64) * line_height;
             let mut pen_x = 0.0_f64;
             let shape_ctx = ShapeCharCtx { style, weight: style.weight, slope: style.slope, glyph_px: eff_px, em, order };
-            for ch in visual_line.chars() {
-                let run = self.shape_single_char(&shape_ctx, ch, pen_x, y_line);
-                if run.missing_glyph {
-                    missing_count += 1;
-                }
-                pen_x += run.advance_px;
-                if collect_glyphs {
-                    glyphs.push(run);
-                }
-            }
+            let mut sink = SegmentShapeSink { pen_x: &mut pen_x, y_line, collect_glyphs, glyphs: &mut glyphs, missing_count: &mut missing_count };
+            self.shape_plain_line_into(&shape_ctx, clean_line, direction, &mut visual_text, &mut sink);
             prev_pen_x = pen_x;
             max_width = max_width.max(pen_x);
         }
@@ -805,19 +789,12 @@ impl SystemFontSet {
                 let y_span = y_line + script_baseline_offset_pt(span.script, eff_px);
                 let order = self.face_order(style.family, span.weight, span.slope);
                 let shape_ctx = ShapeCharCtx { style, weight: span.weight, slope: span.slope, glyph_px, em, order };
-                for ch in span.text.chars() {
-                    if collect_glyphs {
-                        visual_text.push(ch);
-                    }
-                    let run = self.shape_single_char(&shape_ctx, ch, pen_x, y_span);
-                    if run.missing_glyph {
-                        missing_count += 1;
-                    }
-                    pen_x += run.advance_px;
-                    if collect_glyphs {
-                        glyphs.push(run);
-                    }
+                if collect_glyphs {
+                    visual_text.push_str(&span.text);
                 }
+                let mut sink =
+                    SegmentShapeSink { pen_x: &mut pen_x, y_line: y_span, collect_glyphs, glyphs: &mut glyphs, missing_count: &mut missing_count };
+                self.shape_directed_segment_into(&shape_ctx, &span.text, TextDirection::Ltr, &mut sink);
             }
             prev_pen_x = pen_x;
             max_width = max_width.max(pen_x);
@@ -838,7 +815,7 @@ impl SystemFontSet {
         }
     }
 
-    fn shape_single_char(&self, ctx: &ShapeCharCtx<'_>, ch: char, x_px: f64, y_px: f64) -> ShapedGlyphRun {
+    pub(super) fn shape_single_char(&self, ctx: &ShapeCharCtx<'_>, ch: char, x_px: f64, y_px: f64) -> ShapedGlyphRun {
         let ShapeCharCtx { style, weight, slope, glyph_px, em, order } = *ctx;
         if ch == '\t' {
             let space_run = self.shape_single_char(ctx, ' ', x_px, y_px);
@@ -911,22 +888,22 @@ pub(crate) struct CharOutlineRequest {
 }
 
 #[derive(Clone, Copy)]
-struct ShapeCharCtx<'a> {
-    style: &'a UiTextStyle,
-    weight: SpanWeight,
-    slope: SpanSlope,
-    glyph_px: f64,
-    em: LineEmMetrics,
-    order: &'a [usize],
+pub(super) struct ShapeCharCtx<'a> {
+    pub(super) style: &'a UiTextStyle,
+    pub(super) weight: SpanWeight,
+    pub(super) slope: SpanSlope,
+    pub(super) glyph_px: f64,
+    pub(super) em: LineEmMetrics,
+    pub(super) order: &'a [usize],
 }
 
 #[derive(Debug, Clone, Copy)]
-struct LineEmMetrics {
-    ascent_em: f64,
-    descent_em: f64,
-    line_gap_em: f64,
-    tabular_digit_em: f64,
-    mono_cell_em: f64,
+pub(super) struct LineEmMetrics {
+    pub(super) ascent_em: f64,
+    pub(super) descent_em: f64,
+    pub(super) line_gap_em: f64,
+    pub(super) tabular_digit_em: f64,
+    pub(super) mono_cell_em: f64,
 }
 
 impl LineEmMetrics {
@@ -997,7 +974,7 @@ fn compute_styled_advance_em(
     natural
 }
 
-const fn is_tabular_numeral_char(ch: char) -> bool {
+pub(super) const fn is_tabular_numeral_char(ch: char) -> bool {
     matches!(ch, '0'..='9' | '.' | ',' | '-' | '+' | 'E' | 'e' | '\u{2212}')
 }
 
@@ -1133,6 +1110,7 @@ pub(super) fn build_loaded_face(
         face_index,
         header,
         ascii_lut: OnceLock::new(),
+        harf_font: OnceLock::new(),
         source_tier,
         family_kind,
         meta,

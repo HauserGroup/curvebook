@@ -486,13 +486,27 @@ fn edge_cases_trait_objects_combining_marks_and_measure_shape_parity() {
     assert_eq!(empty.width_px, 0.0);
     assert!(empty.ascent_px > 0.0 && empty.descent_px > 0.0 && empty.line_height_px > 0.0);
 
-    // Combining marks keep zero horizontal advance in both Latin and Hebrew.
+    // Combining marks keep zero horizontal advance in both Latin and Hebrew
+    // (OpenType NFC composition may fold `e + U+0301` into a single precomposed `é` glyph).
     let combined = set.shape_line(&style, "e\u{0301}", 96);
-    assert_eq!(combined.glyphs.len(), 2);
-    assert_eq!(combined.glyphs[1].advance_px, 0.0);
+    if combined.glyphs.len() == 2 {
+        assert_eq!(combined.glyphs[1].advance_px, 0.0);
+    } else {
+        assert_eq!(combined.glyphs.len(), 1);
+        let base_e = set.measure(&style, "e", 96).width_px;
+        assert_approx_eq(combined.metrics.width_px, base_e, 0.25, 0.05, "composed e-acute width");
+    }
+    let x_bar = set.shape_line(&style, "x\u{0304}", 96);
+    assert_eq!(x_bar.glyphs.len(), 2);
+    assert_eq!(x_bar.glyphs[1].advance_px, 0.0);
 
+    let he_plain = set.measure(&style, "שלום", 96).width_px;
     let he_combined = set.shape_line(&style, "ש\u{05BC}לום", 96);
-    assert!(he_combined.glyphs.iter().any(|g| g.ch == '\u{05BC}' && g.advance_px == 0.0));
+    let has_zero_adv_dagesh = he_combined.glyphs.iter().any(|g| g.ch == '\u{05BC}' && g.advance_px == 0.0);
+    assert!(
+        has_zero_adv_dagesh || (he_combined.metrics.width_px - he_plain).abs() <= 0.25,
+        "Hebrew dagesh must have zero advance or compose cleanly without widening the word"
+    );
 
     // Invalid size_px returns zero metrics cleanly without NaN or panic.
     for bad_size in [0.0_f32, -10.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
