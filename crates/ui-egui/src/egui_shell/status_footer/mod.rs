@@ -8,7 +8,7 @@
 //! Inspector toggle, with a deterministic width-collapse cascade down to `640 pt`.
 
 mod layout_fit;
-mod links;
+pub(crate) mod links;
 mod notices;
 mod perf_hud;
 mod popovers;

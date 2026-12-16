@@ -128,6 +128,11 @@ pub struct CenterStageEguiState {
     pub split_dragging: bool,
     /// Sheets whose bottom non-blocking diagnostic/clipping/linked banner was explicitly dismissed.
     pub dismissed_banner_sheets: Vec<SheetId>,
+    /// Armed when a project is reopened (`project.open` / `project.restoreCheckpoint`) so a quiet,
+    /// dismissible stale/linked-source rollup banner appears (`R36.10`, `DP6`). Strictly session-only.
+    pub reopen_rollup_armed: bool,
+    /// Whether the user explicitly dismissed the project reopen rollup banner in this session (`R36.10`).
+    pub reopen_rollup_dismissed: bool,
     /// Active drag state for a `FloatingNote` header move gesture.
     pub active_floating_note_drag: Option<(SheetId, usize)>,
     /// Most recent resolved [`CenterStageMode`] across settled frames.
@@ -224,6 +229,8 @@ impl Default for CenterStageEguiState {
         Self {
             split_dragging: false,
             dismissed_banner_sheets: Vec::new(),
+            reopen_rollup_armed: false,
+            reopen_rollup_dismissed: false,
             active_floating_note_drag: None,
             last_active_mode: CenterStageMode::default(),
             focused_split_pane: SplitPaneSlot::Primary,

@@ -51,4 +51,5 @@ mod studio_and_footer;
 mod toolbar_landmarks;
 mod ui_parity_ux;
 mod welcome_and_nav;
+mod workspace_reorientation;
 mod zz_overlap_probe;
