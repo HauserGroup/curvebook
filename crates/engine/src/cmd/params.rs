@@ -277,13 +277,20 @@ impl<'a> PointerPath<'a> {
 pub fn parse_params<T: DeserializeOwned>(schema: &Value, raw: Value) -> Result<T, EngineError> {
     let root_ptr = PointerPath::Root("");
     validate_value(schema, schema, &raw, root_ptr, 0)?;
-    let de = StrictValueDeserializer { value: &raw, pointer: root_ptr, field_name: None, allow_ignored_fields: is_open_catchall_schema(schema) };
+    let de = StrictValueDeserializer {
+        value: &raw,
+        pointer: root_ptr,
+        field_name: None,
+        expected_fields: None,
+        allow_ignored_fields: is_open_catchall_schema(schema),
+    };
     T::deserialize(de).map_err(StrictDeError::into_engine_error)
 }
 
 /// Strictly deserialize a JSON [`Value`] into `T`, rejecting unknown struct fields at any nesting depth.
 pub(super) fn deserialize_strict<T: DeserializeOwned>(value: &Value, pointer: &str) -> Result<T, EngineError> {
-    let de = StrictValueDeserializer { value, pointer: PointerPath::Root(pointer), field_name: None, allow_ignored_fields: false };
+    let de =
+        StrictValueDeserializer { value, pointer: PointerPath::Root(pointer), field_name: None, expected_fields: None, allow_ignored_fields: false };
     T::deserialize(de).map_err(StrictDeError::into_engine_error)
 }
 
@@ -308,10 +315,11 @@ impl StrictDeError {
         Self { pointer: pointer.format_rfc6901(), message: err.to_string(), is_unknown_field: false }
     }
 
-    fn unknown_field(pointer: PointerPath<'_>, field_name: Option<&str>) -> Self {
-        let message = match field_name {
-            Some(name) => format!("unknown field `{name}`"),
-            None => String::from("unexpected extra parameter"),
+    fn unknown_field(pointer: PointerPath<'_>, field_name: Option<&str>, expected: Option<&'static [&'static str]>) -> Self {
+        let message = match (field_name, expected) {
+            (Some(name), Some(fields)) => super::suggest::format_unknown("field", name, fields.iter().copied()),
+            (Some(name), None) => format!("unknown field `{name}`"),
+            (None, _) => String::from("unexpected extra parameter"),
         };
         Self { pointer: pointer.format_rfc6901(), message, is_unknown_field: true }
     }
@@ -344,6 +352,11 @@ impl serde::de::Error for StrictDeError {
     fn custom<T: std::fmt::Display>(msg: T) -> Self {
         Self { pointer: String::new(), message: msg.to_string(), is_unknown_field: false }
     }
+
+    fn unknown_field(field: &str, expected: &'static [&'static str]) -> Self {
+        let message = super::suggest::format_unknown("field", field, expected.iter().copied());
+        Self { pointer: String::new(), message, is_unknown_field: true }
+    }
 }
 
 macro_rules! forward_strict_scalar {
@@ -364,6 +377,7 @@ struct StrictValueDeserializer<'de, 'p> {
     value: &'de Value,
     pointer: PointerPath<'p>,
     field_name: Option<&'de str>,
+    expected_fields: Option<&'static [&'static str]>,
     allow_ignored_fields: bool,
 }
 
@@ -377,12 +391,18 @@ impl<'de> StrictValueDeserializer<'de, '_> {
         visitor.visit_seq(seq).map_err(|err| err.with_fallback_pointer(ptr))
     }
 
-    fn visit_object<V>(self, map: &'de Map<String, Value>, visitor: V) -> Result<V::Value, StrictDeError>
+    fn visit_object<V>(
+        self,
+        map: &'de Map<String, Value>,
+        expected_fields: Option<&'static [&'static str]>,
+        visitor: V,
+    ) -> Result<V::Value, StrictDeError>
     where
         V: serde::de::Visitor<'de>,
     {
         let ptr = self.pointer;
-        let access = StrictMapAccess { iter: map.iter(), pending: None, base_pointer: ptr, allow_ignored_fields: self.allow_ignored_fields };
+        let access =
+            StrictMapAccess { iter: map.iter(), pending: None, base_pointer: ptr, expected_fields, allow_ignored_fields: self.allow_ignored_fields };
         visitor.visit_map(access).map_err(|err| err.with_fallback_pointer(ptr))
     }
 }
@@ -396,7 +416,7 @@ impl<'de> serde::Deserializer<'de> for StrictValueDeserializer<'de, '_> {
     {
         match self.value {
             Value::Array(arr) => self.visit_array(arr, visitor),
-            Value::Object(map) => self.visit_object(map, visitor),
+            Value::Object(map) => self.visit_object(map, None, visitor),
             _ => {
                 let ptr = self.pointer;
                 serde::Deserializer::deserialize_any(self.value, visitor).map_err(|err| StrictDeError::from_serde(ptr, err))
@@ -499,7 +519,7 @@ impl<'de> serde::Deserializer<'de> for StrictValueDeserializer<'de, '_> {
         V: serde::de::Visitor<'de>,
     {
         match self.value {
-            Value::Object(map) => self.visit_object(map, visitor),
+            Value::Object(map) => self.visit_object(map, None, visitor),
             _ => {
                 let ptr = self.pointer;
                 serde::Deserializer::deserialize_map(self.value, visitor).map_err(|err| StrictDeError::from_serde(ptr, err))
@@ -513,7 +533,7 @@ impl<'de> serde::Deserializer<'de> for StrictValueDeserializer<'de, '_> {
     {
         match self.value {
             Value::Array(arr) => self.visit_array(arr, visitor),
-            Value::Object(map) => self.visit_object(map, visitor),
+            Value::Object(map) => self.visit_object(map, Some(fields), visitor),
             _ => {
                 let ptr = self.pointer;
                 serde::Deserializer::deserialize_struct(self.value, name, fields, visitor).map_err(|err| StrictDeError::from_serde(ptr, err))
@@ -556,7 +576,7 @@ impl<'de> serde::Deserializer<'de> for StrictValueDeserializer<'de, '_> {
             let ptr = self.pointer;
             serde::Deserializer::deserialize_ignored_any(self.value, visitor).map_err(|err| StrictDeError::from_serde(ptr, err))
         } else {
-            Err(StrictDeError::unknown_field(self.pointer, self.field_name))
+            Err(StrictDeError::unknown_field(self.pointer, self.field_name, self.expected_fields))
         }
     }
 }
@@ -581,7 +601,13 @@ where
             return Ok(None);
         };
         let child_ptr = PointerPath::Child { parent: &self.base_pointer, seg: PointerSeg::Index(idx) };
-        let de = StrictValueDeserializer { value: item, pointer: child_ptr, field_name: None, allow_ignored_fields: self.allow_ignored_fields };
+        let de = StrictValueDeserializer {
+            value: item,
+            pointer: child_ptr,
+            field_name: None,
+            expected_fields: None,
+            allow_ignored_fields: self.allow_ignored_fields,
+        };
         seed.deserialize(de).map(Some).map_err(|err| err.with_fallback_pointer(child_ptr))
     }
 }
@@ -590,6 +616,7 @@ struct StrictMapAccess<'de, 'p, I> {
     iter: I,
     pending: Option<(&'de String, &'de Value)>,
     base_pointer: PointerPath<'p>,
+    expected_fields: Option<&'static [&'static str]>,
     allow_ignored_fields: bool,
 }
 
@@ -624,6 +651,7 @@ where
             value: val,
             pointer: child_ptr,
             field_name: Some(key.as_str()),
+            expected_fields: self.expected_fields,
             allow_ignored_fields: self.allow_ignored_fields,
         };
         seed.deserialize(de).map_err(|err| err.with_fallback_pointer(child_ptr))
@@ -685,7 +713,13 @@ struct StrictEnumAccess<'de, 'p> {
 
 impl<'de, 'p> StrictEnumAccess<'de, 'p> {
     fn into_deserializer(self) -> StrictValueDeserializer<'de, 'p> {
-        StrictValueDeserializer { value: self.payload, pointer: self.pointer, field_name: None, allow_ignored_fields: self.allow_ignored_fields }
+        StrictValueDeserializer {
+            value: self.payload,
+            pointer: self.pointer,
+            field_name: None,
+            expected_fields: None,
+            allow_ignored_fields: self.allow_ignored_fields,
+        }
     }
 }
 
@@ -1028,7 +1062,11 @@ fn validate_object_keywords(
         } else if let Some(extra_rule) = additional {
             match extra_rule {
                 Value::Bool(false) => {
-                    return Err(path_error(child_ptr, format!("unknown field `{key}`")));
+                    let msg = match props {
+                        Some(p) => super::suggest::format_unknown("field", key, p.keys().map(String::as_str)),
+                        None => format!("unknown field `{key}`"),
+                    };
+                    return Err(path_error(child_ptr, msg));
                 }
                 Value::Bool(true) => {}
                 extra_schema => {
@@ -1081,235 +1119,5 @@ pub fn opt_finite_f64_or(obj: &Map<String, Value>, key: &str, default: f64) -> R
 }
 
 #[cfg(test)]
-mod tests {
-    use serde::Deserialize;
-    use serde_json::json;
-
-    use super::*;
-
-    #[derive(Debug, Deserialize, PartialEq)]
-    struct CellUpdate {
-        row: usize,
-        col: usize,
-        value: String,
-    }
-
-    #[derive(Debug, Deserialize, PartialEq)]
-    struct SetCellsParams {
-        sheet_id: String,
-        cells: Vec<CellUpdate>,
-    }
-
-    fn set_cells_schema() -> Value {
-        let cell_schema = obj_schema(
-            vec![
-                ("row", int_schema("Zero-based row index", Some(0), None)),
-                ("col", int_schema("Zero-based column index", Some(0), None)),
-                ("value", str_schema("Cell text or numeric string")),
-            ],
-            &["row", "col", "value"],
-            false,
-        );
-        obj_schema(
-            vec![("sheet_id", non_empty_str_schema("Target sheet id")), ("cells", array_schema("Cells to update", cell_schema, Some(1), None))],
-            &["sheet_id", "cells"],
-            false,
-        )
-    }
-
-    #[test]
-    fn reports_exact_json_pointer_for_missing_required_and_nested_array_errors() {
-        let schema = set_cells_schema();
-
-        let missing_sheet = parse_params::<SetCellsParams>(&schema, json!({ "cells": [] })).expect_err("missing sheet_id should fail");
-        assert_eq!(missing_sheet.code, ErrorCode::BadInput);
-        assert_eq!(missing_sheet.details.as_ref().and_then(|d| d.get("pointer")).and_then(Value::as_str), Some("/sheet_id"));
-
-        let bad_nested = parse_params::<SetCellsParams>(
-            &schema,
-            json!({
-                "sheet_id": "data_1",
-                "cells": [
-                    { "row": "bad", "col": 0, "value": "1.2" }
-                ]
-            }),
-        )
-        .expect_err("bad nested integer should fail");
-        assert_eq!(bad_nested.code, ErrorCode::BadInput);
-        assert_eq!(bad_nested.details.as_ref().and_then(|d| d.get("pointer")).and_then(Value::as_str), Some("/cells/0/row"));
-    }
-
-    #[test]
-    fn canonical_params_decode_and_retired_aliases_are_rejected() {
-        let schema = set_cells_schema();
-        assert!(schema.get("x-aliases").is_none(), "retired x-aliases key must not be emitted");
-        assert!(schema.get("x-deprecated-aliases").is_none(), "retired x-deprecated-aliases key must not be emitted");
-
-        let canonical_parsed = parse_params::<SetCellsParams>(
-            &schema,
-            json!({
-                "sheet_id": "data_1",
-                "cells": [{ "row": 0, "col": 1, "value": "42" }]
-            }),
-        )
-        .expect("canonical input should decode cleanly");
-        assert_eq!(
-            canonical_parsed,
-            SetCellsParams { sheet_id: String::from("data_1"), cells: vec![CellUpdate { row: 0, col: 1, value: String::from("42") }] }
-        );
-
-        let retired = parse_params::<SetCellsParams>(
-            &schema,
-            json!({
-                "sheetId": "data_1",
-                "cells": [{ "row": 0, "col": 1, "value": "42" }]
-            }),
-        )
-        .expect_err("retired alias must be rejected");
-        assert_eq!(retired.code, ErrorCode::BadInput);
-    }
-
-    #[test]
-    fn escapes_rfc6901_special_characters_and_handles_refs() {
-        let schema = json!({
-            "$defs": {
-                "positiveInt": { "type": "integer", "minimum": 1 }
-            },
-            "type": "object",
-            "properties": {
-                "a/b~c": { "$ref": "#/$defs/positiveInt" }
-            },
-            "required": ["a/b~c"]
-        });
-        let err = parse_params::<serde_json::Value>(&schema, json!({ "a/b~c": 0 })).expect_err("zero violates minimum 1");
-        assert_eq!(err.details.as_ref().and_then(|d| d.get("pointer")).and_then(Value::as_str), Some("/a~1b~0c"));
-    }
-
-    #[test]
-    fn rejects_unknown_fields_on_closed_structs_even_if_schema_was_permissive() {
-        #[derive(Debug, Deserialize, PartialEq)]
-        struct LooseSchemaClosedStruct {
-            #[serde(alias = "label")]
-            title: Option<String>,
-            nested: Option<CellUpdate>,
-        }
-
-        #[derive(Debug, Deserialize, PartialEq)]
-        struct OpenPatchStruct {
-            sheet_id: String,
-            #[serde(flatten)]
-            extra: Map<String, Value>,
-        }
-
-        #[derive(Debug, Deserialize, PartialEq)]
-        struct EmptyCatchAllStruct {}
-
-        let permissive_schema =
-            obj_schema(vec![("title", nullable_schema(str_schema("Title"))), ("nested", nullable_schema(json!({ "type": "object" })))], &[], true);
-
-        // Declared serde alias still works cleanly.
-        let ok = parse_params::<LooseSchemaClosedStruct>(&permissive_schema, json!({ "label": "Dose" })).expect("serde alias accepted");
-        assert_eq!(ok.title.as_deref(), Some("Dose"));
-
-        // Unknown top-level field is rejected with exact RFC-6901 pointer.
-        let top_err = parse_params::<LooseSchemaClosedStruct>(&permissive_schema, json!({ "title": "Dose", "titel": "Typo" }))
-            .expect_err("unknown top-level field must fail");
-        assert_eq!(top_err.code, ErrorCode::BadInput);
-        assert!(top_err.message.contains("unknown field `titel`"), "got: {}", top_err.message);
-        assert_eq!(top_err.details.as_ref().and_then(|d| d.get("pointer")).and_then(Value::as_str), Some("/titel"));
-
-        // Unknown nested struct field is rejected with exact nested RFC-6901 pointer.
-        let nested_err =
-            parse_params::<LooseSchemaClosedStruct>(&permissive_schema, json!({ "nested": { "row": 0, "col": 1, "value": "5", "bogus": true } }))
-                .expect_err("unknown nested field must fail");
-        assert_eq!(nested_err.code, ErrorCode::BadInput);
-        assert_eq!(nested_err.details.as_ref().and_then(|d| d.get("pointer")).and_then(Value::as_str), Some("/nested/bogus"));
-
-        // Explicit `#[serde(flatten)] Map<String, Value>` patch structs continue to collect extra keys.
-        let patch_schema = obj_schema(vec![("sheet_id", non_empty_str_schema("Sheet"))], &["sheet_id"], true);
-        let patch = parse_params::<OpenPatchStruct>(&patch_schema, json!({ "sheet_id": "g-1", "min": 0.0 })).expect("patch struct collects extra");
-        assert_eq!(patch.extra.get("min"), Some(&json!(0.0)));
-
-        // Explicit empty-properties catch-all schema (`{"properties": {}, "additionalProperties": true}`) stays permissive.
-        let catchall_schema = json!({ "type": "object", "properties": {}, "additionalProperties": true });
-        parse_params::<EmptyCatchAllStruct>(&catchall_schema, json!({ "sheet_id": "res-1" })).expect("catch-all schema allowed");
-    }
-
-    #[test]
-    fn command_schema_inlines_defs_and_enforces_closed_objects() {
-        #[derive(Debug, Deserialize, JsonSchema, PartialEq)]
-        #[serde(rename_all = "snake_case")]
-        enum Kind {
-            Xy,
-            Column,
-        }
-
-        #[derive(Debug, Deserialize, JsonSchema, PartialEq)]
-        struct NestedCrop {
-            #[schemars(range(min = 0.0))]
-            left_pt: Option<f64>,
-        }
-
-        #[derive(Debug, Deserialize, JsonSchema, PartialEq)]
-        #[serde(deny_unknown_fields)]
-        struct SampleCmd {
-            #[schemars(length(min = 1))]
-            sheet_id: String,
-            kind: Option<Kind>,
-            #[schemars(range(min = 0))]
-            row: Option<i64>,
-            crop: Option<NestedCrop>,
-        }
-
-        #[derive(Debug, Deserialize, JsonSchema, PartialEq)]
-        struct FlatTail {
-            title: Option<String>,
-        }
-
-        #[derive(Debug, Deserialize, JsonSchema, PartialEq)]
-        struct FlattenedCmd {
-            #[schemars(length(min = 1))]
-            sheet_id: String,
-            #[serde(flatten)]
-            tail: FlatTail,
-        }
-
-        #[derive(Debug, Deserialize, JsonSchema, PartialEq)]
-        #[serde(deny_unknown_fields)]
-        struct EmptyCmd {}
-
-        let schema = command_schema::<SampleCmd>();
-        assert!(schema.get("$defs").is_none(), "inlined schema must remove $defs: {schema}");
-        assert_eq!(schema.get("additionalProperties"), Some(&json!(false)));
-        assert!(schema.pointer("/properties/crop/anyOf/0/properties/left_pt").is_some(), "nested $ref must be inlined: {schema}");
-        assert_eq!(schema.pointer("/properties/crop/anyOf/0/additionalProperties"), Some(&json!(false)));
-
-        let ok = parse_params::<SampleCmd>(&schema, json!({ "sheet_id": "d1", "kind": null, "row": null, "crop": { "left_pt": 2.0 } }))
-            .expect("valid canonical input and nulls");
-        assert_eq!(ok.sheet_id, "d1");
-        assert_eq!(ok.kind, None);
-        assert_eq!(ok.row, None);
-
-        let neg_row = parse_params::<SampleCmd>(&schema, json!({ "sheet_id": "d1", "row": -1 })).expect_err("negative row rejected");
-        assert_eq!(neg_row.details.as_ref().and_then(|d| d.get("pointer")).and_then(Value::as_str), Some("/row"));
-
-        let flat_schema = command_schema::<FlattenedCmd>();
-        assert_eq!(flat_schema.get("additionalProperties"), Some(&json!(false)), "flattened fixed schema must be closed: {flat_schema}");
-        assert!(flat_schema.pointer("/properties/title").is_some(), "flattened field missing: {flat_schema}");
-
-        #[derive(Debug, Deserialize, JsonSchema, PartialEq)]
-        struct LocalOpenPatch {
-            #[schemars(length(min = 1))]
-            sheet_id: String,
-            #[serde(flatten)]
-            extra: Map<String, Value>,
-        }
-
-        let open_schema = command_schema::<LocalOpenPatch>();
-        assert_ne!(open_schema.get("additionalProperties"), Some(&json!(false)), "open flattened Map schema must stay open: {open_schema}");
-
-        let empty_schema = command_schema::<EmptyCmd>();
-        assert_eq!(empty_schema.get("additionalProperties"), Some(&json!(false)));
-        assert_eq!(empty_schema.get("properties"), Some(&json!({})));
-    }
-}
+#[path = "params_tests.rs"]
+mod tests;

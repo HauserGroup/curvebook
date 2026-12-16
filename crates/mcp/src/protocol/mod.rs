@@ -951,7 +951,14 @@ fn handle_tools_call(id: Value, params: Value, state: &mut McpServerState) -> Js
                     spec.id,
                 )
             } else {
-                format!("unknown tool: {unknown} (check `tools/list` or call `list_toolsets` / `command_list`)")
+                let tools = list_tools_for_state(state);
+                let names = tools.iter().map(|t| t.name.as_str());
+                match curvebook_engine::cmd::suggest::closest_match(&unknown, names) {
+                    Some(suggestion) => {
+                        format!("unknown tool: {unknown}; did you mean `{suggestion}`? (check `tools/list` or call `list_toolsets` / `command_list`)")
+                    }
+                    None => format!("unknown tool: {unknown} (check `tools/list` or call `list_toolsets` / `command_list`)"),
+                }
             };
             JsonRpcResponse::err(id, ERR_INVALID_PARAMS, hint, None)
         }

@@ -809,11 +809,7 @@ impl Session {
                 .with_details(json!({ "command_id": command_id })));
         }
 
-        let spec = cmd::registry().get(command_id).ok_or_else(|| {
-            EngineError::with_code(ErrorCode::NotFound, format!("unknown engine command `{command_id}`"))
-                .with_remediation("Inspect the command registry to discover valid command IDs.")
-                .with_details(json!({ "command_id": command_id }))
-        })?;
+        let spec = cmd::registry().get(command_id).ok_or_else(|| cmd::unknown_command_error(command_id))?;
         if !(spec.enabled)(self) {
             return Err(EngineError::with_code(ErrorCode::Conflict, format!("command `{}` is currently disabled", spec.id))
                 .with_details(json!({ "command_id": spec.id })));

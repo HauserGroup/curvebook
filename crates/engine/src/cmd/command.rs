@@ -243,11 +243,7 @@ macro_rules! define_engine_commands {
             /// Returns [`EngineError`] with [`ErrorCode::NotFound`] if `command_id` is unknown, or
             /// [`ErrorCode::BadInput`] if schema validation or deserialization fails.
             pub fn decode_wire(command_id: &str, raw: Value) -> Result<Self, EngineError> {
-                let spec = registry().get(command_id).ok_or_else(|| {
-                    EngineError::with_code(ErrorCode::NotFound, format!("unknown engine command `{command_id}`"))
-                        .with_remediation("Inspect the command registry to discover valid command IDs.")
-                        .with_details(serde_json::json!({ "command_id": command_id }))
-                })?;
+                let spec = registry().get(command_id).ok_or_else(|| super::unknown_command_error(command_id))?;
                 Self::decode_wire_with_spec(spec, raw)
             }
 
@@ -263,8 +259,7 @@ macro_rules! define_engine_commands {
                             }
                         )*
                     )*
-                    other => Err(EngineError::with_code(ErrorCode::NotFound, format!("unknown engine command `{other}`"))
-                        .with_details(serde_json::json!({ "command_id": other }))),
+                    other => Err(super::unknown_command_error(other)),
                 }
             }
 
