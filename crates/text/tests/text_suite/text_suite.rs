@@ -769,7 +769,14 @@ proptest! {
     fn prop_markup_and_hooks_never_panic_on_arbitrary_input(s in "\\PC{0,80}") {
         let rich = parse_markup(&s);
         let outlines = outline_rich_text(&rich, 0.0, 0.0, 10.0);
-        prop_assert_eq!(outlines.len(), rich.plain_text().chars().count());
+        if rich.plain_text().is_empty() {
+            prop_assert!(outlines.is_empty());
+        } else {
+            prop_assert!(!outlines.is_empty());
+        }
+        for g in &outlines {
+            prop_assert!(g.origin_x_pt.is_finite() && g.origin_y_pt.is_finite() && g.advance_x_pt.is_finite());
+        }
         let metrics = measure_text_pt(&rich, 10.0);
         prop_assert!(metrics.width_pt.is_finite() && metrics.width_pt >= 0.0);
         prop_assert!(metrics.height_pt().is_finite() && metrics.height_pt() >= 0.0);

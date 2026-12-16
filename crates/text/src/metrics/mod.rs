@@ -115,18 +115,16 @@ pub fn measure_text_pt_with_typography(
         max_ascent = max_ascent.max(-y_offset + asc_em * glyph_size);
         max_descent = max_descent.max(y_offset + desc_em * glyph_size);
 
-        for ch in span.text.chars() {
-            if ch == '\n' {
+        for (seg_idx, line_seg) in span.text.split('\n').enumerate() {
+            if seg_idx > 0 {
                 max_line_width = max_line_width.max(current_line_width);
                 current_line_width = 0.0;
                 line_count += 1;
-                continue;
             }
-            if ch == '\r' || is_invisible_ignorable_char(ch) {
-                continue;
+            if line_seg.chars().any(|ch| ch != '\r' && !is_invisible_ignorable_char(ch)) {
+                has_visible_chars = true;
             }
-            has_visible_chars = true;
-            let adv_em = char_advance_em_with_typography(ch, span.weight, span.slope, family, typography, &mut fallbacks);
+            let adv_em = typography.measure_span_line_em(family, span.weight, span.slope, line_seg, &mut fallbacks);
             current_line_width += glyph_size * adv_em;
         }
     }

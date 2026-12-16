@@ -291,6 +291,10 @@ impl ExportTypography {
         self.primary_loaded_face(weight, slope).is_some_and(|f| f.meta.is_italic)
     }
 
+    pub(super) fn primary_loaded_face_ref(&self, weight: SpanWeight, slope: SpanSlope) -> Option<&LoadedFontFace> {
+        self.primary_loaded_face(weight, slope)
+    }
+
     fn primary_loaded_face(&self, weight: SpanWeight, slope: SpanSlope) -> Option<&LoadedFontFace> {
         let slot = bundled_style_slot(weight, slope);
         let idx = (*self.primary_slots.get(slot)?)?;

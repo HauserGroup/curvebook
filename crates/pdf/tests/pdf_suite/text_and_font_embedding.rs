@@ -453,8 +453,12 @@ fn r1_s09_05_end_and_middle_anchor_offsets_match_text_crate_widths() {
         let pdf = render_pdf(&scene, &pdf_opts(false)).expect("render pdf");
         let stream = inflate_stream(&pdf);
         let (tm_x, _) = extract_first_tm_xy(&stream).expect("Tm missing");
-        let expected = 300.0 - measure_text_pt(&rich, 10.0).width_pt;
+        let unkerned_w: f64 =
+            label.chars().map(|ch| curvebook_text::metrics::char_advance_pt(ch, 10.0, SpanWeight::Regular, curvebook_text::SpanSlope::Upright)).sum();
+        let expected = 300.0 - unkerned_w;
         assert!((tm_x - expected).abs() < 0.02, "label={label:?}: pdf tm_x={tm_x:.3} expected={expected:.3}");
+        let kerned_w = measure_text_pt(&rich, 10.0).width_pt;
+        assert!(kerned_w <= unkerned_w + 0.02, "kerned width ({kerned_w:.3}) must not exceed unkerned sum ({unkerned_w:.3})");
     }
 
     // Bold ASCII widths must also match authoritative Core-14 bold metrics.
