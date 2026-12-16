@@ -548,8 +548,8 @@ impl HangWatchdog {
                             );
                         }
                     } else if stall_active {
-                        remove_hang_report_best_effort(&thread_logs_dir, &thread_file_name);
                         beacon.record_stall_recovery(last_stall_ms);
+                        remove_hang_report_best_effort(&thread_logs_dir, &thread_file_name);
                         crate::startup_log::log_line(
                             "hang_watch.recovered",
                             &format!("UI recovered after {}ms stall in phase={}", last_stall_ms, last_phase.label()),
