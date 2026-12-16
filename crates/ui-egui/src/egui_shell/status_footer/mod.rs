@@ -90,7 +90,7 @@ fn render_footer_navigation_cluster(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> Option<Rect> {
-    let FooterNavLayout { collapse, extra_eff_w } = nav_layout;
+    let FooterNavLayout { collapse, extra_eff_w, middle_empty } = nav_layout;
     let doc = app.document();
     let locale = &ctx_in.tokens.locale;
     let is_rtl = is_rtl_locale(locale);
@@ -194,8 +194,10 @@ fn render_footer_navigation_cluster(
         (44.0, 58.0)
     } else if collapse.truncate_sheet_selector {
         (60.0, 72.0)
+    } else if middle_empty {
+        (84.0, (140.0 + extra_eff_w * 0.85).min(480.0))
     } else {
-        (84.0, (140.0 + extra_eff_w * 0.5).min(230.0))
+        (84.0, (140.0 + extra_eff_w * 0.50).min(320.0))
     };
     let any_sheet = doc_has_any_sheet(doc);
     let sw_resp = draw_footer_chip(
@@ -823,10 +825,25 @@ pub fn render_status_footer(
                 FooterTrailingFlags { collapse, gallery_open, show_zoom, show_rulers, show_perf_telemetry, fit_zoom_active, focused_secondary };
             let right_budget = trailing_controls_budget_pt(ctx_in.tokens, trailing_flags, app.preview_filter, preview_label_eff_w);
 
+            let has_status_chips = !app.import_warnings.warnings.is_empty()
+                || (!app.host_draws_status_toast
+                    && (app.canvas_dialogs.figure_export_warning.is_some()
+                        || (!views.launcher_open && app.document().total_sheet_count() > 0 && app.canvas_dialogs.status_banner.is_some())));
+            let has_canvas_center_text = is_graph_or_layout && (ctx_in.hover_readout.is_some() || app.canvas_dialogs.rulers_visible);
+            let middle_empty = !has_quick_stats && !has_link && !gallery_open && !is_welcome && !has_status_chips && !has_canvas_center_text;
+
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0 * s;
                 let mut anchors = FooterAnchors {
-                    sheet: render_footer_navigation_cluster(ui, app, views, ctx_in, FooterNavLayout { collapse, extra_eff_w }, meta, intents),
+                    sheet: render_footer_navigation_cluster(
+                        ui,
+                        app,
+                        views,
+                        ctx_in,
+                        FooterNavLayout { collapse, extra_eff_w, middle_empty },
+                        meta,
+                        intents,
+                    ),
                     ..Default::default()
                 };
 

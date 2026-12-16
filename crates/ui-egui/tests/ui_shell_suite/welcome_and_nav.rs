@@ -357,14 +357,14 @@ fn welcome_hub_starter_templates_clone_options_and_open_file() -> BoxRes {
 fn leading_dock_rail_collapse_filters_nested_toggle_and_inline_new() -> BoxRes {
     let mut driver = ShellFixture::driver_at(create_pipeline_fixture_app()?, 1440.0, 760.0);
     assert_clean_parity(&driver, "expanded leading dock")?;
-    assert!((driver.state().leading_rect_pt.ok_or("dock missing")?.width() - 240.0).abs() <= 4.0);
+    assert!((driver.state().leading_rect_pt.ok_or("dock missing")?.width() - 256.0).abs() <= 4.0);
 
     driver.click_widget_id("nav.collapse_rail")?;
     assert!((driver.state().leading_rect_pt.ok_or("rail missing")?.width() - 36.0).abs() <= 2.0);
     assert_clean_parity(&driver, "collapsed 36pt rail")?;
 
     driver.press_egui_key(Key::B, Modifiers::COMMAND);
-    assert!((driver.state().leading_rect_pt.ok_or("restored missing")?.width() - 240.0).abs() <= 4.0);
+    assert!((driver.state().leading_rect_pt.ok_or("restored missing")?.width() - 256.0).abs() <= 4.0);
 
     assert!(driver.state().app.family_open);
     driver.press_egui_key(Key::L, Modifiers::COMMAND | Modifiers::SHIFT);

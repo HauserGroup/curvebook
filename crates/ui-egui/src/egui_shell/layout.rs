@@ -40,7 +40,7 @@ pub const SIDE_PANES: &[SidePaneSpec] = &[
     SidePaneSpec {
         id: SidePaneId::Navigator,
         edge: PaneEdge::Leading,
-        default_w_pt: 240.0,
+        default_w_pt: 256.0,
         min_w_pt: 180.0,
         max_w_pt: 380.0,
         collapse_breakpoint_w_pt: Some(760.0),

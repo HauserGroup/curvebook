@@ -535,11 +535,20 @@ fn family_default_open_auto_split_all_8_rows_and_narrow_height_floor() -> BoxRes
     let expected_family_ids: Vec<String> =
         driver.state().app.nav.family_nodes.iter().map(|n| format!("family.node.{}", n.sheet_id.as_str())).collect();
     assert_eq!(expected_family_ids.len(), 8);
+    let mut max_row_bottom = f32::NEG_INFINITY;
     for wid in &expected_family_ids {
         let entry = driver.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("clipped or missing Family row `{wid}`"))?;
         assert!(entry.clipped_rect.height() >= 23.0, "`{wid}` clipped vertically to {:.1} pt", entry.clipped_rect.height());
         assert!(fam_rect.expand(1.0).contains_rect(entry.clipped_rect), "`{wid}` ({:?}) escaped family_rect ({:?})", entry.clipped_rect, fam_rect);
+        max_row_bottom = max_row_bottom.max(entry.clipped_rect.bottom());
     }
+    assert!(
+        fam_rect.bottom() - max_row_bottom >= 4.0,
+        "last Family row sits too close to status bar divider (gap={:.1} pt < 4.0 pt)",
+        fam_rect.bottom() - max_row_bottom
+    );
+    let sw = driver.frame_meta().find_by_widget_id("status.sheet_switcher").ok_or("missing status.sheet_switcher")?;
+    assert!(!sw.ellipsized, "status.sheet_switcher must not prematurely truncate active layout sheet title when middle status bar is empty: {sw:?}");
     let ak = driver.accesskit_tree().ok_or("missing AccessKit tree")?;
     let fam_has_scrollbar = ak.nodes.iter().any(|(_, node)| {
         node.role() == egui::accesskit::Role::ScrollBar
@@ -625,14 +634,17 @@ fn family_splitter_pin_reset_focus_expand_and_compact_small_families() -> BoxRes
     small_driver.state_mut().app.sync_views();
     small_driver.run_settled();
     assert_clean_parity(&small_driver, "2-sheet compact family")?;
-    let pair_fam_h = family_pane_rect(&small_driver)?.height();
+    let pair_fam_rect = family_pane_rect(&small_driver)?;
+    let pair_fam_h = pair_fam_rect.height();
     let pair_dock_h = small_driver.state().leading_rect_pt.ok_or("missing 2-sheet dock_rect")?.height();
     assert!(
         pair_fam_h > solo_fam_h + 24.0 && pair_fam_h <= 130.0 && pair_fam_h < pair_dock_h * 0.22,
         "2-sheet Family must grow cleanly for 2 rows while staying compact (got {pair_fam_h:.1} pt on {pair_dock_h:.1} pt dock)"
     );
-    assert!(small_driver.frame_meta().find_by_widget_id("family.node.solo-1").is_some());
-    assert!(small_driver.frame_meta().find_by_widget_id("family.node.solo-g1").is_some());
+    let r1 = small_driver.frame_meta().find_by_widget_id("family.node.solo-1").ok_or("missing family.node.solo-1")?.clipped_rect;
+    let r2 = small_driver.frame_meta().find_by_widget_id("family.node.solo-g1").ok_or("missing family.node.solo-g1")?.clipped_rect;
+    let pair_bottom_gap = pair_fam_rect.bottom() - r1.bottom().max(r2.bottom());
+    assert!(pair_bottom_gap >= 4.0, "2-sheet Family last row needs >= 4 pt bottom breathing padding, got {pair_bottom_gap:.1} pt");
     Ok(())
 }
 
@@ -690,5 +702,22 @@ fn navigator_hierarchy_scene_capture_and_ui_inspect_smoke() -> BoxRes {
         std::fs::write(out_dir.join("nav-ui-inspect.json"), serde_json::to_string_pretty(&nav_snap)?)?;
     }
     let _ = SheetId::new("layout-1");
+    Ok(())
+}
+
+#[test]
+fn family_row_fits_endpoint_efficacy_at_100_nm_with_multisource_badge_without_mid_number_truncation() -> BoxRes {
+    let mut app = build_publication_figure_app()?;
+    app.execute_command("sheet.rename", json!({ "sheet_id": "layout-1", "title": "Endpoint Efficacy at 100 nM" }))?;
+    app.execute_command("sheet.select", json!({ "sheet_id": "data-2", "mode": "navigator" }))?;
+    app.family_open = true;
+    app.sync_views();
+
+    let (_shapes, meta, _tokens) = render_settled_shapes(&mut app, UiThemeMode::Light, vec2(1280.0, 800.0));
+    let entry = meta.find_by_widget_id("family.node.layout-1").ok_or("missing family.node.layout-1")?;
+    assert!(
+        !entry.ellipsized,
+        "Family row `Endpoint Efficacy at 100 nM` with 2→ badge must not truncate mid-number at default 240 pt Navigator width: {entry:?}"
+    );
     Ok(())
 }

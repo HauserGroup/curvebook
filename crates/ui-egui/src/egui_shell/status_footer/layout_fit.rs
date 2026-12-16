@@ -71,6 +71,7 @@ pub(super) struct FooterCollapseInputs {
 pub(super) struct FooterNavLayout {
     pub(super) collapse: FooterCollapseState,
     pub(super) extra_eff_w: f32,
+    pub(super) middle_empty: bool,
 }
 
 #[inline]
