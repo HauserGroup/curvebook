@@ -101,3 +101,103 @@ fn graph_spec_enforces_max_graph_annotations_in_validate_and_serde() {
     let err = serde_json::from_value::<GraphSpec>(over_limit_json).expect_err("over-limit annotations must be rejected on deserialize");
     assert!(err.to_string().contains(&MAX_GRAPH_ANNOTATIONS.to_string()), "unexpected error: {err}");
 }
+
+#[test]
+fn continuous_color_mapping_serde_v13_compat_and_validation() {
+    use super::{ColorChannelMapping, ColorScale, MultivariateGraphEncoding, MultivariatePlotMode, SizeChannelMapping};
+    use crate::MultipleVariablesTable;
+    use curvebook_palette::{ColorRamp, ColormapId};
+
+    // Legacy v13 JSON lacking scale / color_bins / lowclip / highclip / nan_color.
+    let v13_json = serde_json::json!({
+        "Continuous": {
+            "column": 2,
+            "ramp": { "Named": { "id": "Viridis", "reversed": false } },
+            "domain_clamp": [1.0, 100.0]
+        }
+    });
+    let decoded: ColorChannelMapping = serde_json::from_value(v13_json).expect("v13 Continuous must deserialize");
+    assert_eq!(
+        decoded,
+        ColorChannelMapping::continuous(2, ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, Some((1.0, 100.0)))
+    );
+
+    let full = ColorChannelMapping::Continuous {
+        column: 2,
+        ramp: ColorRamp::Named { id: ColormapId::Plasma, reversed: true },
+        domain_clamp: Some((-10.0, 10.0)),
+        scale: ColorScale::Symlog10 { linthresh: 0.5 },
+        color_bins: Some(6),
+        lowclip: Some(Rgba8::rgb(0, 0, 255)),
+        highclip: Some(Rgba8::rgb(255, 0, 0)),
+        nan_color: Some(Rgba8::rgb(140, 140, 140)),
+    };
+    let round_trip: ColorChannelMapping = serde_json::from_value(serde_json::to_value(&full).expect("serialize")).expect("round-trip");
+    assert_eq!(round_trip, full);
+
+    let mv = MultipleVariablesTable::new(3, 3).expect("mv table");
+    let ds = DataSheet::new(SheetId::new("mv_cc"), "MV", TableArchetype::MultipleVariables(mv)).expect("ds");
+    let mut spec = GraphSpec::default_for_data_sheet(&ds);
+    let make_mv = |color: ColorChannelMapping| MultivariateGraphEncoding {
+        plot_mode: MultivariatePlotMode::BubbleScatter,
+        x_column: 0,
+        y_column: 1,
+        color,
+        size: SizeChannelMapping::Constant { radius_pt: 4.0 },
+        label_column: None,
+        x_level_order_override: None,
+        show_convex_hulls: false,
+        show_confidence_ellipses: false,
+    };
+
+    spec.multivariate = Some(make_mv(full));
+    assert!(spec.validate().is_ok());
+
+    let with_scale = |scale| ColorChannelMapping::Continuous {
+        column: 2,
+        ramp: ColorRamp::default(),
+        domain_clamp: None,
+        scale,
+        color_bins: None,
+        lowclip: None,
+        highclip: None,
+        nan_color: None,
+    };
+    let with_bins = |color_bins| ColorChannelMapping::Continuous {
+        column: 2,
+        ramp: ColorRamp::default(),
+        domain_clamp: None,
+        scale: ColorScale::Linear,
+        color_bins,
+        lowclip: None,
+        highclip: None,
+        nan_color: None,
+    };
+    for bad in [
+        with_scale(ColorScale::Symlog10 { linthresh: 0.0 }),
+        with_scale(ColorScale::Symlog10 { linthresh: f64::NAN }),
+        with_bins(Some(1)),
+        with_bins(Some(0)),
+    ] {
+        spec.multivariate = Some(make_mv(bad));
+        assert!(spec.validate().is_err(), "expected validation failure for invalid color spec");
+    }
+}
+
+#[test]
+fn color_scale_bijection_covers_linear_log10_and_symlog10() {
+    use super::ColorScale;
+
+    for v in [-100.0, -1.0, -0.25, 0.0, 0.25, 1.0, 100.0] {
+        let symlog = ColorScale::Symlog10 { linthresh: 0.5 };
+        let t = symlog.transform(v).expect("symlog transform");
+        let rt = symlog.inverse(t).expect("symlog inverse");
+        assert!((rt - v).abs() <= 1e-11 * v.abs().max(1.0), "symlog round-trip failed for {v}: got {rt}");
+    }
+    assert_eq!(ColorScale::Log10.transform(0.0), None);
+    assert_eq!(ColorScale::Log10.transform(-5.0), None);
+    assert!((ColorScale::Log10.transform(1000.0).expect("log10(1000)") - 3.0).abs() < 1e-14);
+    assert!((ColorScale::Log10.inverse(3.0).expect("10^3") - 1000.0).abs() < 1e-12);
+    assert_eq!(ColorScale::Symlog10 { linthresh: 0.0 }.transform(1.0), None);
+    assert_eq!(ColorScale::Symlog10 { linthresh: f64::NAN }.transform(1.0), None);
+}

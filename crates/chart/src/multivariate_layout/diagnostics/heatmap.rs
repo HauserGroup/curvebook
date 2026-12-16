@@ -1,8 +1,8 @@
 //! Clustered heatmap diagnostic plot with perceptual colorbar and optional hierarchical dendrogram.
 
 use curvebook_doc::{
-    AnalysisKind, ClusterDistance, ClusterLinkage, DataSetColumn, GraphSheet, MultivariateSpec, ProjectDocument, ResultSheet, ResultStatus,
-    ResultTab, ResultTabKind, TableArchetype, VariableRole,
+    AnalysisKind, ClusterDistance, ClusterLinkage, ColorScale, DataSetColumn, GraphSheet, MultivariateSpec, ProjectDocument, ResultSheet,
+    ResultStatus, ResultTab, ResultTabKind, TableArchetype, VariableRole,
 };
 use curvebook_math::SafeClamp;
 use curvebook_palette::{ColorRamp, ColormapId, LineDashStyle, Rgba8};
@@ -12,7 +12,7 @@ use curvebook_text::RichText;
 use super::super::multivariate::cell_token;
 use super::heatmap_grid::{
     HeatmapCellTextStyle, HeatmapColorbarSpec, HeatmapGridSpec, cap_heatmap_dimensions, cap_matrix_dimensions, draw_heatmap_border_and_colorbar,
-    draw_heatmap_tiles_and_labels, measure_heatmap_labels, resolve_heatmap_ramp,
+    draw_heatmap_tiles_and_labels, measure_heatmap_labels, resolve_heatmap_color_spec,
 };
 use super::scatter_common::emit_empty_diagnostic;
 use super::{find_matching_result_where_checked, has_blocked_matching_result, resolve_source_data_sheet_checked, result_cell_num};
@@ -113,14 +113,25 @@ pub(in crate::multivariate_layout) fn compile_heatmap(
 
     let (min_v, max_v) = heatmap_min_max(&hm.values);
     let has_neg_and_pos = min_v < 0.0 && max_v > 0.0;
-    let (ramp, dom_lo, dom_hi) = resolve_heatmap_ramp(graph, (min_v, max_v), || {
-        if has_neg_and_pos {
-            let m = min_v.abs().max(max_v.abs()).max(1e-6);
-            (ColorRamp::Named { id: ColormapId::DivergingBlueRed, reversed: false }, -m, m)
-        } else {
-            (ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, min_v, max_v)
-        }
-    });
+    let color_spec = resolve_heatmap_color_spec(
+        graph,
+        |scale| {
+            if matches!(scale, ColorScale::Log10) {
+                heatmap_min_max_positive(&hm.values)
+            } else {
+                (min_v, max_v)
+            }
+        },
+        || {
+            if has_neg_and_pos {
+                let m = min_v.abs().max(max_v.abs()).max(1e-6);
+                (ColorRamp::Named { id: ColormapId::DivergingBlueRed, reversed: false }, -m, m)
+            } else {
+                (ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, min_v, max_v)
+            }
+        },
+        &mut scene.warnings,
+    );
 
     let lbl_spec = graph.spec.heatmap_labels;
     let total_cells = n_rows.saturating_mul(n_cols);
@@ -176,9 +187,7 @@ pub(in crate::multivariate_layout) fn compile_heatmap(
             resolved_col_labels: &label_metrics.resolved_col_labels,
             row_order: &row_order,
             col_order: &col_order,
-            ramp: &ramp,
-            dom_lo,
-            dom_hi,
+            color: &color_spec,
             lbl_spec,
             max_gap_frac: 0.4,
             cell_border_alpha: 160,
@@ -211,7 +220,7 @@ pub(in crate::multivariate_layout) fn compile_heatmap(
     draw_heatmap_border_and_colorbar(
         scene,
         grid,
-        &HeatmapColorbarSpec { ramp: &ramp, dom_lo, dom_hi, title: "", y_inset_pt: 4.0, height_inset_pt: 8.0 },
+        &HeatmapColorbarSpec { color: &color_spec, title: "", y_inset_pt: 4.0, height_inset_pt: 8.0 },
         &style,
     );
     Ok(())
@@ -512,6 +521,28 @@ fn heatmap_min_max(values: &[Vec<Option<f64>>]) -> (f64, f64) {
         .filter(|v| v.is_finite())
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
     sanitize_range(lo, hi, (0.0, 1.0))
+}
+
+fn heatmap_min_max_positive(values: &[Vec<Option<f64>>]) -> (f64, f64) {
+    let (lo, hi) = values
+        .iter()
+        .flat_map(|r| r.iter())
+        .flatten()
+        .copied()
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
+    if !lo.is_finite() || !hi.is_finite() {
+        return (1.0, 100.0);
+    }
+    if (hi.log10() - lo.log10()).abs() <= 1e-12 {
+        let e_lo = lo * 0.1;
+        let e_hi = lo * 10.0;
+        if e_lo.is_finite() && e_hi.is_finite() && e_lo > 0.0 && e_lo < e_hi {
+            return (e_lo, e_hi);
+        }
+        return (1.0, 100.0);
+    }
+    (lo, hi)
 }
 
 fn cluster_heatmap_rows(

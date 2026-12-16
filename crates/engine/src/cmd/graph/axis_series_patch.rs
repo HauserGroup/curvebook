@@ -692,22 +692,22 @@ fn parse_color_channel(val: &Value) -> Result<ColorChannelMapping, EngineError> 
     }
     if let Some(col) = val.as_u64() {
         let column = usize::try_from(col).map_err(|_| EngineError::with_code(ErrorCode::BadInput, "`multivariate.color` column out of range"))?;
-        return Ok(ColorChannelMapping::Continuous {
+        return Ok(ColorChannelMapping::continuous(
             column,
-            ramp: ColorRamp::Named { id: ColormapId::Viridis, reversed: false },
-            domain_clamp: None,
-        });
+            ColorRamp::Named { id: ColormapId::Viridis, reversed: false },
+            None,
+        ));
     }
     if val.as_object().is_some_and(|o| o.contains_key("column") || o.contains_key("categorical")) {
         let short: ColorChannelShorthand = deserialize_patch(val, "`multivariate.color`")?;
         if short.categorical {
             return Ok(ColorChannelMapping::Categorical { column: short.column, palette: PaletteId::OkabeIto, level_order_override: None });
         }
-        return Ok(ColorChannelMapping::Continuous {
-            column: short.column,
-            ramp: ColorRamp::Named { id: ColormapId::Viridis, reversed: false },
-            domain_clamp: None,
-        });
+        return Ok(ColorChannelMapping::continuous(
+            short.column,
+            ColorRamp::Named { id: ColormapId::Viridis, reversed: false },
+            None,
+        ));
     }
     Ok(ColorChannelMapping::Constant(parse_rgba8(val)?))
 }

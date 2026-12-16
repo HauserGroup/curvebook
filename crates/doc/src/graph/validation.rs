@@ -4,7 +4,9 @@ use curvebook_palette::{ColorRamp, MarkerStyle};
 
 use super::annotations::{GraphAnnotation, MAX_GRAPH_ANNOTATIONS};
 use super::axis::AxisSpec;
-use super::series::{ColorChannelMapping, ErrorBarSpec, GraphicalDataObject, MultivariateGraphEncoding, MultivariatePlotMode, SizeChannelMapping};
+use super::series::{
+    ColorChannelMapping, ColorScale, ErrorBarSpec, GraphicalDataObject, MultivariateGraphEncoding, MultivariatePlotMode, SizeChannelMapping,
+};
 use super::spec::{GraphSpec, MAX_VOLCANO_AUTO_LABELS, MAX_VOLCANO_PINNED_LABEL_BYTES, MAX_VOLCANO_PINNED_LABELS};
 use crate::error::{DocError, validate_title};
 
@@ -198,6 +200,16 @@ impl GraphSpec {
             }
         }
         if let Some(mv) = &self.multivariate {
+            if let ColorChannelMapping::Continuous { scale, color_bins, .. } = &mv.color {
+                if let ColorScale::Symlog10 { linthresh } = scale
+                    && *linthresh <= 0.0
+                {
+                    return Err(geom_err("spec.multivariate.color.scale.linthresh must be > 0"));
+                }
+                if color_bins.is_some_and(|n| n < 2) {
+                    return Err(geom_err("spec.multivariate.color.color_bins must be >= 2"));
+                }
+            }
             match mv.size {
                 SizeChannelMapping::Constant { radius_pt } if radius_pt <= 0.0 => {
                     return Err(geom_err("spec.multivariate.size.radius_pt must be > 0"));
@@ -445,9 +457,14 @@ fn gdo_non_finite(gdo: &GraphicalDataObject) -> Option<&'static str> {
 }
 
 fn multivariate_non_finite(mv: &MultivariateGraphEncoding) -> Option<&'static str> {
-    if let ColorChannelMapping::Continuous { ramp, domain_clamp, .. } = &mv.color {
+    if let ColorChannelMapping::Continuous { ramp, domain_clamp, scale, .. } = &mv.color {
         if domain_clamp.is_some_and(|(lo, hi)| !lo.is_finite() || !hi.is_finite()) {
             return Some("spec.multivariate.color.domain_clamp");
+        }
+        if let ColorScale::Symlog10 { linthresh } = scale
+            && !linthresh.is_finite()
+        {
+            return Some("spec.multivariate.color.scale.linthresh");
         }
         if let ColorRamp::Custom { stops } = ramp
             && stops.iter().any(|s| !s.position.is_finite())

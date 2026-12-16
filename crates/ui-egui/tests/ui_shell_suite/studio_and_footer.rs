@@ -3543,11 +3543,11 @@ fn r27_8_switch_away_and_back_restores_prior_styles() -> TestRes {
         },
         x_column: 0,
         y_column: 1,
-        color: curvebook_doc::ColorChannelMapping::Continuous {
-            column: 2,
-            ramp: curvebook_palette::ColorRamp::Named { id: curvebook_palette::ColormapId::Plasma, reversed: true },
-            domain_clamp: Some((2.0, 18.0)),
-        },
+        color: curvebook_doc::ColorChannelMapping::continuous(
+            2,
+            curvebook_palette::ColorRamp::Named { id: curvebook_palette::ColormapId::Plasma, reversed: true },
+            Some((2.0, 18.0)),
+        ),
         size: curvebook_doc::SizeChannelMapping::Variable { column: 2, min_radius_pt: 3.5, max_radius_pt: 19.0 },
         label_column: None,
         x_level_order_override: None,

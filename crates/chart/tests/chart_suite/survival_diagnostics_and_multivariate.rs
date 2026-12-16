@@ -1715,11 +1715,11 @@ fn heatmap_tiles_match_colorbar_across_small_and_wide_numeric_domains() -> TestR
             plot_mode: curvebook_doc::MultivariatePlotMode::BubbleScatter,
             x_column: 0,
             y_column: 0,
-            color: curvebook_doc::ColorChannelMapping::Continuous {
-                column: 0,
-                ramp: curvebook_palette::ColorRamp::Named { id: cmap, reversed: false },
-                domain_clamp: None,
-            },
+            color: curvebook_doc::ColorChannelMapping::continuous(
+                0,
+                curvebook_palette::ColorRamp::Named { id: cmap, reversed: false },
+                None,
+            ),
             size: curvebook_doc::SizeChannelMapping::Constant { radius_pt: 4.0 },
             label_column: None,
             x_level_order_override: None,
@@ -2089,11 +2089,11 @@ fn cb_745_bubble_scatter_missing_continuous_color_renders_as_unassigned() -> Tes
         plot_mode: MultivariatePlotMode::BubbleScatter,
         x_column: 0,
         y_column: 1,
-        color: ColorChannelMapping::Continuous {
-            column: 2,
-            ramp: curvebook_palette::ColorRamp::Named { id: curvebook_palette::ColormapId::Viridis, reversed: false },
-            domain_clamp: None,
-        },
+        color: ColorChannelMapping::continuous(
+            2,
+            curvebook_palette::ColorRamp::Named { id: curvebook_palette::ColormapId::Viridis, reversed: false },
+            None,
+        ),
         size: SizeChannelMapping::Constant { radius_pt: 4.5 },
         label_column: None,
         x_level_order_override: None,

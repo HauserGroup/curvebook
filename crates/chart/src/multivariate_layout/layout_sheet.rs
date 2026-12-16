@@ -1082,11 +1082,11 @@ mod tests {
             plot_mode: MultivariatePlotMode::BubbleScatter,
             x_column: 0,
             y_column: 1,
-            color: ColorChannelMapping::Continuous {
-                column: 2,
-                ramp: ColorRamp::Named { id: ColormapId::Viridis, reversed: false },
-                domain_clamp: None,
-            },
+            color: ColorChannelMapping::continuous(
+                2,
+                ColorRamp::Named { id: ColormapId::Viridis, reversed: false },
+                None,
+            ),
             size: SizeChannelMapping::Variable { column: 3, min_radius_pt: 3.0, max_radius_pt: 12.0 },
             label_column: Some(4),
             x_level_order_override: None,

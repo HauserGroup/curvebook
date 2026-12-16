@@ -4,24 +4,24 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use curvebook_doc::{
-    ColorChannelMapping, GraphSheet, LevelOrderSpec, MultivariateGraphEncoding, MultivariatePlotMode, ProjectDocument, SizeChannelMapping,
-    TableArchetype, VariableColumn, VariableRole,
+    ColorChannelMapping, ColorScale, GraphSheet, LevelOrderSpec, MultivariateGraphEncoding, MultivariatePlotMode, ProjectDocument,
+    SizeChannelMapping, TableArchetype, VariableColumn, VariableRole,
 };
 use curvebook_math::SafeClamp;
 use curvebook_math::dist::chi2_isf;
 use curvebook_math::sum::covariance;
-use curvebook_palette::{ColorRamp, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8};
+use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8};
 
 use crate::markers::{MarkerSizingMode, emit_marker, emit_marker_with_mode, rotated_ellipse_path};
 use crate::scales::label_layout::{LabelRepelConfig, RepelLabelInput, place_repelled_labels};
 use crate::scales::{
-    BubbleMarkKind, BubbleSizeScale, LegendEntry, LegendPlacement, NO_SIZE_STROKE_COLOR, bubble_size_guide_width_pt, draw_bubble_size_guide,
-    draw_colorbar, render_legend_with_placement,
+    BubbleMarkKind, BubbleSizeScale, ContinuousColorSpec, LegendEntry, LegendPlacement, NO_SIZE_STROKE_COLOR, bubble_size_guide_width_pt,
+    draw_bubble_size_guide, draw_colorbar, emit_non_positive_log_color_warning, evaluate_continuous_color, render_legend_with_placement,
+    sanitize_color_domain,
 };
 use crate::scene::{ChartError, ChartScene, ChartWarning, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, SourceCellId, TextAnchor};
 use crate::survival_cat::{
-    PlotMarginConfig, SegmentedFrameSpec, alpha_fill, draw_empty_open_frame, layout_and_render_segmented_chrome, normalize_domain_fraction,
-    polygon_path, sanitize_range, solid_stroke,
+    PlotMarginConfig, SegmentedFrameSpec, alpha_fill, draw_empty_open_frame, layout_and_render_segmented_chrome, polygon_path, solid_stroke,
 };
 use crate::xy::SegmentedAxis;
 
@@ -233,8 +233,7 @@ struct BubbleEmitCtx<'a> {
     y_col_title: &'a str,
     cat_levels: &'a [String],
     cat_palette: PaletteId,
-    continuous_ramp: Option<&'a ColorRamp>,
-    col_domain: (f64, f64),
+    color_spec: Option<&'a ContinuousColorSpec>,
     bubble_scale: Option<&'a BubbleSizeScale>,
     max_abs_s: f64,
     style: &'a crate::ResolvedFigureStyle,
@@ -248,17 +247,34 @@ fn emit_bubble_markers_and_labels(scene: &mut ChartScene, mapped_points: &[(f64,
     let mut rendered_centers: Vec<PointPt> = Vec::new();
     let mut pending_labels: Vec<(PointPt, &str, f64)> = Vec::new();
     let collect_centers = ctx.enc.label_column.is_some() && ctx.style.profile != curvebook_doc::FigureStyleProfile::LegacyV1;
+    let mut non_positive_log_count = 0_usize;
     for &(px, py, pt) in mapped_points {
-        let is_unassigned = (is_cat_color && pt.color_cat_idx.is_none()) || (ctx.continuous_ramp.is_some() && pt.color_scalar.is_none());
-        let fill = if is_unassigned {
-            UNASSIGNED_COLOR
-        } else {
-            match (ctx.continuous_ramp, pt.color_scalar) {
-                (Some(ramp), Some(v)) => ramp.sample(normalize_domain_fraction(v, ctx.col_domain.0, ctx.col_domain.1)),
-                _ => match ctx.enc.color {
-                    ColorChannelMapping::Constant(c) => c,
-                    _ => ctx.cat_palette.color_at(pt.color_cat_idx.unwrap_or(0)),
+        let (fill, is_missing_color, is_unassigned) = if let Some(color_spec) = ctx.color_spec {
+            match pt.color_scalar {
+                Some(v) => {
+                    let eval = evaluate_continuous_color(v, color_spec);
+                    if eval.non_positive_log {
+                        non_positive_log_count += 1;
+                    }
+                    match eval.color {
+                        Some(c) => (c, eval.non_positive_log, false),
+                        None => (UNASSIGNED_COLOR, true, true),
+                    }
+                }
+                None => match color_spec.nan_color {
+                    Some(nc) => (nc, true, false),
+                    None => (UNASSIGNED_COLOR, true, true),
                 },
+            }
+        } else if is_cat_color {
+            match pt.color_cat_idx {
+                Some(idx) => (ctx.cat_palette.color_at(idx), false, false),
+                None => (UNASSIGNED_COLOR, true, true),
+            }
+        } else {
+            match ctx.enc.color {
+                ColorChannelMapping::Constant(c) => (c, false, false),
+                _ => (ctx.cat_palette.color_at(pt.color_cat_idx.unwrap_or(0)), false, false),
             }
         };
         let (radius, shape, fill_mode, fill_color, stroke_color, stroke_width_pt) = bubble_mark_style(
@@ -279,7 +295,7 @@ fn emit_bubble_markers_and_labels(scene: &mut ChartScene, mapped_points: &[(f64,
         }
         emit_marker_with_mode(&mut scene.primitives, center_pt, &marker, Some(r), MarkerSizingMode::from_profile(ctx.style.profile));
         scene.push_plotted_point(center_pt, (marker.size_pt * 0.5).max(3.0), || {
-            let series_label = if is_unassigned {
+            let series_label = if is_missing_color {
                 String::from("Unassigned")
             } else {
                 pt.color_cat_idx.and_then(|idx| ctx.cat_levels.get(idx)).cloned().unwrap_or_else(|| ctx.y_col_title.to_owned())
@@ -319,6 +335,7 @@ fn emit_bubble_markers_and_labels(scene: &mut ChartScene, mapped_points: &[(f64,
     if !pending_labels.is_empty() {
         render_repelled_bubble_labels(scene, r, &pending_labels, &rendered_centers, ctx.style, ctx.typography);
     }
+    emit_non_positive_log_color_warning(non_positive_log_count, &mut scene.warnings);
 }
 
 struct BubbleGuidesCtx<'a> {
@@ -329,8 +346,7 @@ struct BubbleGuidesCtx<'a> {
     info_id: Option<&'a curvebook_doc::SheetId>,
     cat_levels: &'a [String],
     cat_palette: PaletteId,
-    continuous_ramp: Option<&'a ColorRamp>,
-    col_domain: (f64, f64),
+    color_spec: Option<&'a ContinuousColorSpec>,
     has_cat_legend: bool,
     unassigned_color_count: usize,
     bubble_scale: Option<&'a (BubbleSizeScale, String)>,
@@ -341,18 +357,16 @@ struct BubbleGuidesCtx<'a> {
 fn emit_bubble_guides(scene: &mut ChartScene, ctx: &BubbleGuidesCtx<'_>) {
     let r = scene.plot_rect_pt;
     let is_cat_color = matches!(ctx.enc.color, ColorChannelMapping::Categorical { .. });
-    let has_colorbar = ctx.continuous_ramp.is_some();
+    let has_colorbar = ctx.color_spec.is_some();
     let mut guide_x = r.right() + 10.0;
-    if let Some(ramp) = ctx.continuous_ramp {
+    if let Some(color_spec) = ctx.color_spec {
         let title = match &ctx.enc.color {
             ColorChannelMapping::Continuous { column, .. } => ctx.mv.variables.get(*column).map_or("", |v| v.title.as_str()),
             _ => "",
         };
         draw_colorbar(
             scene,
-            ramp,
-            ctx.col_domain.0,
-            ctx.col_domain.1,
+            color_spec,
             title,
             RectPt::new(r.right() + 10.0, r.y + 4.0, 11.0, (r.height - 8.0).max(24.0)),
             ctx.style,
@@ -407,7 +421,7 @@ fn compile_bubble_scatter(
 
     let x_is_cat = x_col.role == VariableRole::Categorical;
     let x_levels = if x_is_cat { column_categorical_levels(x_col, enc.x_level_order_override.as_ref()) } else { Vec::new() };
-    let (cat_levels, cat_palette, continuous_ramp, domain_clamp) = resolve_color_channel(mv, enc, graph.spec.palette);
+    let (cat_levels, cat_palette, color_spec_opt, domain_clamp) = resolve_color_channel(mv, enc, graph.spec.palette);
     let is_cat_color = matches!(enc.color, ColorChannelMapping::Categorical { .. });
     let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let draw_excluded = crate::should_draw_excluded_points(&graph.spec);
@@ -425,7 +439,7 @@ fn compile_bubble_scatter(
     let (y_min, y_max) = points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| (lo.min(p.y), hi.max(p.y)));
     let x_pad = if x_is_cat { 0.5 } else { (x_max - x_min).max(1.0) * 0.08 };
     let y_pad = (y_max - y_min).max(1.0) * 0.08;
-    let has_colorbar = continuous_ramp.is_some();
+    let has_colorbar = color_spec_opt.is_some();
     let x_cats_opt = x_is_cat.then(|| x_levels.iter().enumerate().map(|(i, lbl)| (i as f64, lbl.clone())).collect::<Vec<_>>());
     let info_id = doc.paired_info_sheet_id(&graph.spec.primary_source_sheet_id);
     let mut legend_labels: Vec<&str> = cat_levels.iter().map(String::as_str).collect();
@@ -461,7 +475,10 @@ fn compile_bubble_scatter(
     );
 
     let r = scene.plot_rect_pt;
-    let col_domain = resolve_continuous_color_domain(&points, domain_clamp);
+    let color_spec = color_spec_opt.map(|spec| {
+        let (lo, hi) = resolve_continuous_color_domain(&points, domain_clamp, spec.scale, &mut scene.warnings);
+        spec.with_domain(lo, hi)
+    });
     let max_abs_s = points.iter().map(|p| p.size_scalar.unwrap_or(1.0).abs()).fold(0.0_f64, f64::max);
 
     let mut grouped_screen: Vec<Vec<(f64, f64)>> = vec![Vec::new(); cat_levels.len().max(1)];
@@ -490,8 +507,7 @@ fn compile_bubble_scatter(
             y_col_title: &y_col.title,
             cat_levels: &cat_levels,
             cat_palette,
-            continuous_ramp: continuous_ramp.as_ref(),
-            col_domain,
+            color_spec: color_spec.as_ref(),
             bubble_scale: bubble_scale.as_ref().map(|(s, _)| s),
             max_abs_s,
             style: &style,
@@ -513,8 +529,7 @@ fn compile_bubble_scatter(
             info_id,
             cat_levels: &cat_levels,
             cat_palette,
-            continuous_ramp: continuous_ramp.as_ref(),
-            col_domain,
+            color_spec: color_spec.as_ref(),
             has_cat_legend,
             unassigned_color_count,
             bubble_scale: bubble_scale.as_ref(),
@@ -526,7 +541,7 @@ fn compile_bubble_scatter(
     Ok(())
 }
 
-type ColorChannelResolved = (Vec<String>, PaletteId, Option<ColorRamp>, Option<(f64, f64)>);
+type ColorChannelResolved = (Vec<String>, PaletteId, Option<ContinuousColorSpec>, Option<(f64, f64)>);
 
 fn resolve_color_channel(
     mv: &curvebook_doc::MultipleVariablesTable,
@@ -539,7 +554,9 @@ fn resolve_color_channel(
             let levels = mv.variables.get(*column).map_or_else(Vec::new, |c| column_categorical_levels(c, level_order_override.as_ref()));
             (levels, *palette, None, None)
         }
-        ColorChannelMapping::Continuous { ramp, domain_clamp, .. } => (Vec::new(), default_pal, Some(ramp.clone()), *domain_clamp),
+        ColorChannelMapping::Continuous { domain_clamp, .. } => {
+            (Vec::new(), default_pal, ContinuousColorSpec::from_channel(&enc.color), *domain_clamp)
+        }
     }
 }
 
@@ -570,12 +587,25 @@ fn extract_row_size(mv: &curvebook_doc::MultipleVariablesTable, size: SizeChanne
     }
 }
 
-fn resolve_continuous_color_domain(points: &[BubblePoint], clamp: Option<(f64, f64)>) -> (f64, f64) {
+fn resolve_continuous_color_domain(
+    points: &[BubblePoint],
+    clamp: Option<(f64, f64)>,
+    scale: ColorScale,
+    warnings: &mut Vec<ChartWarning>,
+) -> (f64, f64) {
     if let Some((lo, hi)) = clamp {
-        return sanitize_range(lo, hi, (0.0, 1.0));
+        return sanitize_color_domain(scale, lo, hi, (0.0, 1.0), warnings);
+    }
+    if matches!(scale, ColorScale::Log10) {
+        let (lo, hi) = points
+            .iter()
+            .filter_map(|p| p.color_scalar)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
+        return sanitize_color_domain(scale, lo, hi, (1.0, 100.0), warnings);
     }
     let (lo, hi) = points.iter().filter_map(|p| p.color_scalar).fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
-    sanitize_range(lo, hi, (0.0, 1.0))
+    sanitize_color_domain(scale, lo, hi, (0.0, 1.0), warnings)
 }
 
 fn bubble_radius_pt(size: SizeChannelMapping, scalar: f64, max_abs_s: f64) -> f64 {

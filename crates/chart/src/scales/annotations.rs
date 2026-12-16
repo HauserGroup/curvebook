@@ -3,16 +3,13 @@
 use curvebook_math::SafeClamp;
 use std::fmt::Write as FmtWrite;
 
-use curvebook_doc::{AnnotationShapeKind, GraphAnnotation, GraphSpec, LegendSpec, ProjectDocument, SheetId, TableArchetype, TickLabelFormat};
-use curvebook_math::AxisScale;
-use curvebook_palette::{ColorRamp, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
+use curvebook_doc::{AnnotationShapeKind, GraphAnnotation, GraphSpec, LegendSpec, ProjectDocument, SheetId, TableArchetype};
+use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
 use curvebook_text::{
-    ExportTypography, LocaleNumberPolicy, RichText, TextBoxAlign, measure_text_pt_with_typography, metrics::split_rich_text_lines, parse_markup,
-    parse_text_box_directives,
+    ExportTypography, RichText, TextBoxAlign, measure_text_pt_with_typography, metrics::split_rich_text_lines, parse_markup, parse_text_box_directives,
 };
 
-use super::segments::sanitize_linear_range;
-use super::ticks::{format_tick_markup, resolve_paired_info_id, resolve_template_hooks_with_info};
+use super::ticks::{resolve_paired_info_id, resolve_template_hooks_with_info};
 use crate::markers::ellipse_path;
 use crate::scene::{
     ChartError, ChartScene, ChartWarning, FillPaint, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive,
@@ -454,85 +451,6 @@ pub(crate) fn right_gutter_for_guides(
         canvas_width_pt * 0.34
     };
     (base + extra_right_pt.max(0.0)).min(max_right)
-}
-
-const COLORBAR_STEPS: usize = 48;
-
-/// Render a shared continuous colour-bar guide from `ramp` over `[min_v, max_v]` inside `bar_rect` (`F2.8`).
-pub(crate) fn draw_colorbar(
-    scene: &mut ChartScene,
-    ramp: &ColorRamp,
-    min_v: f64,
-    max_v: f64,
-    title: &str,
-    bar_rect: RectPt,
-    style: &crate::ResolvedFigureStyle,
-) {
-    let typography = ExportTypography::bundled_only();
-    let step_h = bar_rect.height / (COLORBAR_STEPS as f64);
-    for i in 0..COLORBAR_STEPS {
-        let color = ramp.sample(1.0 - ((i as f64) + 0.5) / (COLORBAR_STEPS as f64));
-        let y = bar_rect.y + (i as f64) * step_h;
-        scene.primitives.push(ScenePrimitive::Path {
-            path: Path2D::rect(RectPt::new(bar_rect.x, y, bar_rect.width, step_h + 0.5)),
-            fill: Some(FillPaint::solid(color)),
-            stroke: None,
-            clip: None,
-        });
-    }
-    let border_w = if style.reference_pt.is_finite() && style.reference_pt > 0.0 { style.reference_pt } else { 1.0 };
-    scene.primitives.push(ScenePrimitive::Path {
-        path: Path2D::rect(bar_rect),
-        fill: None,
-        stroke: Some(StrokePaint::solid(Rgba8::BLACK, border_w)),
-        clip: None,
-    });
-
-    if !title.trim().is_empty() {
-        let title_rich = if title.contains('<') { parse_markup(title) } else { RichText::plain(title) };
-        let tm = measure_text_pt_with_typography(&title_rich, style.colorbar_title_pt, typography, None);
-        let half_w = tm.width_pt * 0.5;
-        let tx = (bar_rect.x + bar_rect.width * 0.5).clamp_or_lo(half_w + 2.0, (scene.width_pt - half_w - 2.0).max(half_w + 2.0));
-        let min_ty = tm.ascent_pt.max(style.colorbar_title_pt * 0.85) + 1.0;
-        let ty = (bar_rect.y - 5.0).max(min_ty).min((scene.height_pt - 2.0).max(min_ty));
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: title_rich,
-            anchor_pt: PointPt::new(tx, ty),
-            anchor: TextAnchor::Middle,
-            font_size_pt: style.colorbar_title_pt,
-            rotation_deg: 0.0,
-            color: Rgba8::BLACK,
-        }));
-    }
-
-    let (lo, hi) = sanitize_linear_range(min_v, max_v, (0.0, 1.0));
-    let policy = LocaleNumberPolicy::default();
-    let tick_x = bar_rect.right() + 4.0;
-    let avail_tick_w = (scene.width_pt - tick_x - 2.0).max(8.0);
-    let fmt = |v: f64| if v.is_finite() { format_tick_markup(v, AxisScale::Linear, TickLabelFormat::Decimal, &policy) } else { String::new() };
-    let ticks_raw = [(fmt(hi), bar_rect.y + 4.0), (fmt(lo * 0.5 + hi * 0.5), bar_rect.y + bar_rect.height * 0.5 + 3.0), (fmt(lo), bar_rect.bottom())];
-    let max_tick_w = ticks_raw
-        .iter()
-        .map(|(lbl, _)| measure_text_pt_with_typography(&RichText::plain(lbl), style.colorbar_tick_pt, typography, None).width_pt)
-        .fold(0.0_f64, f64::max);
-    let tick_fs = if max_tick_w > avail_tick_w && max_tick_w > 0.0 {
-        (style.colorbar_tick_pt * (avail_tick_w / max_tick_w)).clamp_or_lo(5.5, style.colorbar_tick_pt)
-    } else {
-        style.colorbar_tick_pt
-    };
-    let min_y = tick_fs + 1.0;
-    let max_y = (scene.height_pt - 2.0).max(min_y);
-    for (lbl, y) in ticks_raw {
-        let fitted = super::truncate_plain_to_width_pt(&lbl, avail_tick_w, tick_fs, typography);
-        scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: RichText::plain(fitted),
-            anchor_pt: PointPt::new(tick_x.min((scene.width_pt - 2.0).max(0.0)), y.clamp_or_lo(min_y, max_y)),
-            anchor: TextAnchor::Start,
-            font_size_pt: tick_fs,
-            rotation_deg: 0.0,
-            color: Rgba8::BLACK,
-        }));
-    }
 }
 
 /// Render a figure legend from `legend` and `entries` into `scene`.

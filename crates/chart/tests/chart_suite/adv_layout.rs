@@ -269,11 +269,11 @@ fn multivariate_five_channel_bubble_area_proportional_and_categorical_summary_g7
     // 2. Continuous Viridis colorbar
     let mut gs_cont = gs.clone();
     if let Some(enc) = &mut gs_cont.spec.multivariate {
-        enc.color = ColorChannelMapping::Continuous {
-            column: 3,
-            ramp: ColorRamp::Named { id: ColormapId::Viridis, reversed: false },
-            domain_clamp: Some((0.0, 20.0)),
-        };
+        enc.color = ColorChannelMapping::continuous(
+            3,
+            ColorRamp::Named { id: ColormapId::Viridis, reversed: false },
+            Some((0.0, 20.0)),
+        );
     }
     let scene_cont = compile_graph(&gs_cont, &doc)?;
     assert!(scene_cont.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text() == "20")));

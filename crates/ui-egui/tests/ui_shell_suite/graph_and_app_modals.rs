@@ -1375,11 +1375,11 @@ fn build_rich_project_doc() -> Result<(ProjectDocument, SheetId, SheetId, SheetI
                 plot_mode: MultivariatePlotMode::BubbleScatter,
                 x_column: 0,
                 y_column: 2,
-                color: ColorChannelMapping::Continuous {
-                    column: 2,
-                    ramp: ColorRamp::Named { id: ColormapId::Viridis, reversed: false },
-                    domain_clamp: None,
-                },
+                color: ColorChannelMapping::continuous(
+                    2,
+                    ColorRamp::Named { id: ColormapId::Viridis, reversed: false },
+                    None,
+                ),
                 size: SizeChannelMapping::Constant { radius_pt: 6.0 },
                 label_column: None,
                 x_level_order_override: None,
@@ -2593,11 +2593,11 @@ fn build_heatmap_doc() -> Result<(ProjectDocument, SheetId), String> {
                 plot_mode: MultivariatePlotMode::BubbleScatter,
                 x_column: 0,
                 y_column: 1,
-                color: ColorChannelMapping::Continuous {
-                    column: 1,
-                    ramp: ColorRamp::Named { id: ColormapId::Plasma, reversed: true },
-                    domain_clamp: Some((2.0, 42.0)),
-                },
+                color: ColorChannelMapping::continuous(
+                    1,
+                    ColorRamp::Named { id: ColormapId::Plasma, reversed: true },
+                    Some((2.0, 42.0)),
+                ),
                 size: SizeChannelMapping::Constant { radius_pt: 5.0 },
                 label_column: None,
                 x_level_order_override: None,

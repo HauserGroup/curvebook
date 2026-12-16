@@ -3,6 +3,7 @@
 
 pub(crate) mod annotations;
 pub mod bubble;
+pub(crate) mod colorbar;
 pub(crate) mod direct_labels;
 pub(crate) mod label_layout;
 mod mapping;
@@ -14,8 +15,11 @@ use curvebook_palette::Rgba8;
 
 pub use crate::markers::ellipse_path;
 pub(crate) use annotations::{
-    AnnotationBudget, AutoLegendReserve, LegendPlacement, LegendReserveCanvas, auto_legend_box_width_pt, auto_legend_reserve, draw_colorbar,
-    parse_multiline_markup, render_annotations_with_budget, render_legend_with_placement, right_gutter_for_guides,
+    AnnotationBudget, AutoLegendReserve, LegendPlacement, LegendReserveCanvas, auto_legend_box_width_pt, auto_legend_reserve, parse_multiline_markup,
+    render_annotations_with_budget, render_legend_with_placement, right_gutter_for_guides,
+};
+pub(crate) use colorbar::{
+    ContinuousColorSpec, draw_colorbar, emit_non_positive_log_color_warning, evaluate_continuous_color, sanitize_color_domain,
 };
 pub use annotations::{LegendEntry, draw_arrow, legend_entries_from_graph_spec, render_annotations, render_legend, summarize_warnings};
 pub use bubble::{

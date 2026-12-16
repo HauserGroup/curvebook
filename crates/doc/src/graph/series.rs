@@ -404,6 +404,91 @@ pub struct PointStyleOverride {
     pub hidden: bool,
 }
 
+/// Nonlinear data-to-ramp scaling applied to quantitative values before sampling a continuous
+/// [`ColorRamp`], decoupled from the perceptual ramp (`F4.10`).
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub enum ColorScale {
+    /// Linear mapping over `[lo, hi]` (default).
+    #[default]
+    #[serde(alias = "linear")]
+    Linear,
+    /// Common (base-10) logarithmic mapping `log10(v)` over strictly positive `v > 0`.
+    #[serde(alias = "log10", alias = "log")]
+    Log10,
+    /// Symmetric logarithmic mapping linear on `[-linthresh, +linthresh]` and logarithmic
+    /// (`sign(v) * (1 + log10(|v| / linthresh))`) outside (`linthresh > 0`, finite).
+    #[serde(alias = "symlog10", alias = "symlog")]
+    Symlog10 {
+        /// Positive finite linear-threshold half-width around zero.
+        linthresh: f64,
+    },
+}
+
+impl ColorScale {
+    /// Guarded forward coordinate transform `g(v)` returning `None` when `v` is non-finite,
+    /// `<= 0` on [`Self::Log10`], or when [`Self::Symlog10`] has an invalid (`<= 0` / non-finite)
+    /// `linthresh`.
+    #[must_use]
+    pub fn transform(self, v: f64) -> Option<f64> {
+        if !v.is_finite() {
+            return None;
+        }
+        let out = match self {
+            Self::Linear => v,
+            Self::Log10 => {
+                if v <= 0.0 {
+                    return None;
+                }
+                v.log10()
+            }
+            Self::Symlog10 { linthresh } => {
+                if !linthresh.is_finite() || linthresh <= 0.0 {
+                    return None;
+                }
+                let abs_v = v.abs();
+                if abs_v <= linthresh {
+                    v / linthresh
+                } else {
+                    v.signum() * (1.0 + (abs_v / linthresh).log10())
+                }
+            }
+        };
+        out.is_finite().then_some(out)
+    }
+
+    /// Guarded inverse transform `g^{-1}(t)` mapping transformed coordinate `t` back to data space.
+    #[must_use]
+    pub fn inverse(self, t: f64) -> Option<f64> {
+        if !t.is_finite() {
+            return None;
+        }
+        let out = match self {
+            Self::Linear => t,
+            Self::Log10 => 10.0_f64.powf(t),
+            Self::Symlog10 { linthresh } => {
+                if !linthresh.is_finite() || linthresh <= 0.0 {
+                    return None;
+                }
+                let abs_t = t.abs();
+                if abs_t <= 1.0 {
+                    t * linthresh
+                } else {
+                    t.signum() * linthresh * 10.0_f64.powf(abs_t - 1.0)
+                }
+            }
+        };
+        let in_domain = match self {
+            Self::Linear | Self::Symlog10 { .. } => out.is_finite(),
+            Self::Log10 => out.is_finite() && out > 0.0,
+        };
+        in_domain.then_some(out)
+    }
+}
+
+const fn is_default_color_scale(scale: &ColorScale) -> bool {
+    matches!(scale, ColorScale::Linear)
+}
+
 /// Fill-colour visual channel in a five-channel `MultipleVariables` plot (`docs/implementation/graphing-and-layouts.md` §2.5).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ColorChannelMapping {
@@ -426,7 +511,39 @@ pub enum ColorChannelMapping {
         ramp: ColorRamp,
         /// Optional explicit `(min, max)` clamping interval in data units; `None` auto-scales to observed `[min, max]`.
         domain_clamp: Option<(f64, f64)>,
+        /// Nonlinear scaling function decoupled from the perceptual ramp (`Linear`, `Log10`, `Symlog10`).
+        #[serde(default, skip_serializing_if = "is_default_color_scale")]
+        scale: ColorScale,
+        /// Optional discrete bin count (`N >= 2`) quantizing the perceptual ramp into `N` crisp bands.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color_bins: Option<u8>,
+        /// Optional colour for finite values strictly below the lower domain bound (`v < lo`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lowclip: Option<Rgba8>,
+        /// Optional colour for finite values strictly above the upper domain bound (`v > hi`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        highclip: Option<Rgba8>,
+        /// Optional colour for missing, `NaN`, or out-of-scale-domain (e.g. `<= 0` on `Log10`) values.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nan_color: Option<Rgba8>,
     },
+}
+
+impl ColorChannelMapping {
+    /// Construct a default linear, unbinned continuous mapping with no clip or NaN colour overrides.
+    #[must_use]
+    pub const fn continuous(column: usize, ramp: ColorRamp, domain_clamp: Option<(f64, f64)>) -> Self {
+        Self::Continuous {
+            column,
+            ramp,
+            domain_clamp,
+            scale: ColorScale::Linear,
+            color_bins: None,
+            lowclip: None,
+            highclip: None,
+            nan_color: None,
+        }
+    }
 }
 
 /// Symbol-area / radius channel in a five-channel `MultipleVariables` bubble plot.
