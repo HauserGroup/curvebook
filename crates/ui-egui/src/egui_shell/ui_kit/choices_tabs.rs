@@ -1,10 +1,10 @@
 //! Choice rows, segmented controls, and underline tab bars.
 
 use super::{
-    CornerRadius, FontId, FrameInspectEntryInput, FrameInspectMeta, Pos2, Rect, Role, Sense, Stroke, StrokeKind, TermDefinitionSpec, Tokens,
-    TooltipMode, TooltipSpec, Ui, Value, Vec2, WidgetInfo, ZLayer, centered_singleline_text_y, elided_galley, json, nested_corner_radius,
-    paint_focus_ring_snapped, paint_hline_snapped, paint_rect_snapped, paint_term_scent_underline, record_visible_viewport, show_domain_help_tooltip,
-    show_resolved_tooltip, show_tooltip_for_control, snap_px, snap_rect_px, snap_stroke_px, term_definition_trigger,
+    CornerRadius, FontId, FrameInspectEntryInput, FrameInspectMeta, Pos2, Rect, Role, Sense, Stroke, StrokeKind, TermDefinitionSpec, TermTriggerSpec,
+    Tokens, TooltipMode, TooltipSpec, Ui, Value, Vec2, WidgetInfo, ZLayer, centered_singleline_text_y, elided_galley, json, nested_corner_radius,
+    paint_focus_ring_snapped, paint_hline_snapped, paint_rect_snapped, record_visible_viewport, show_domain_help_tooltip, show_resolved_tooltip,
+    show_tooltip_for_control, snap_px, snap_rect_px, snap_stroke_px, term_definition_trigger,
 };
 
 /// Configuration for [`choice_row`] (checkbox or radio button with elided label).
@@ -155,14 +155,8 @@ fn choice_row_inner(
         let text_x = bx.right() + 6.0;
         let text_rect = Rect::from_min_max(Pos2::new(text_x, rect.top()), rect.max);
         let text_y = centered_singleline_text_y(target_ui.painter(), rect, &galley);
-        let galley_w = galley.size().x;
-        let galley_h = galley.size().y;
         let text_painter = target_ui.painter().with_clip_rect(text_rect.intersect(target_ui.clip_rect()));
         text_painter.galley(Pos2::new(text_x, text_y), galley, fg);
-        if term_def.is_some() {
-            let underline_y = (text_y + galley_h).min(rect.bottom() - 2.0);
-            paint_term_scent_underline(&text_painter, tokens, text_x, (text_x + galley_w).min(rect.right()), underline_y);
-        }
 
         let ak_role = if spec.is_radio { Role::RadioButton } else { Role::CheckBox };
         let ak_name = spec.label.to_owned();
@@ -221,7 +215,12 @@ fn choice_row_inner(
             row_ui.spacing_mut().item_spacing.x = tokens.metrics.space_xxs;
             let (ctrl_rect, hit) = paint_control(row_ui, meta);
             clicked = hit;
-            let _ = term_definition_trigger(row_ui, tokens, meta, &trigger_wid, ctrl_rect, def, spec.z_layer);
+            let _ = term_definition_trigger(
+                row_ui,
+                tokens,
+                meta,
+                TermTriggerSpec { widget_id: &trigger_wid, control_rect: ctrl_rect, def, parent_enabled: spec.enabled, z_layer: spec.z_layer },
+            );
         });
         clicked
     } else {

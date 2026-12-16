@@ -480,5 +480,18 @@ pub struct StatsModalsEguiState {
     pub anova: crate::egui_shell::stat_anova_modal::AnovaModalEguiState,
 }
 
+impl StatsModalsEguiState {
+    /// Reset transient per-open-session disclosure and validation state when the dialog closes.
+    pub(super) fn reset_closed_session(&mut self) {
+        self.open_session_sheet_id = None;
+        self.method_reference_focus = None;
+        self.numeric_field_errors.clear();
+        self.two_group_more_methods_open = false;
+        self.two_group_why_welch_open = false;
+        self.two_group_advanced_open = false;
+        self.stat_more_post_hoc_open = false;
+    }
+}
+
 /// Compatibility alias retained for untouched sibling modules.
 pub type StatsModalFrameReport = ModalCaptureReport;

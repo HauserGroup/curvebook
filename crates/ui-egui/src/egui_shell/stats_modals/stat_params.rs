@@ -623,25 +623,13 @@ pub fn render_stat_params_modal(
     intents: &mut PendingUiIntents,
 ) -> ModalCaptureReport {
     let ActiveDialog::EditAnalysisParameters { result_sheet_id } = &app.canvas_dialogs.active_dialog else {
-        state.open_session_sheet_id = None;
-        state.method_reference_focus = None;
-        state.numeric_field_errors.clear();
-        state.two_group_more_methods_open = false;
-        state.two_group_advanced_open = false;
-        state.two_group_why_welch_open = false;
-        state.stat_more_post_hoc_open = false;
+        state.reset_closed_session();
         crate::egui_shell::ui_kit::dismiss_active_term_definition_popover(ctx);
         return ModalCaptureReport::default();
     };
     let doc = app.document();
     let Some(spec) = app.canvas_dialogs.edit_params.draft.as_ref().or_else(|| doc.result_sheet(result_sheet_id).map(|rs| &rs.analysis)) else {
-        state.open_session_sheet_id = None;
-        state.method_reference_focus = None;
-        state.numeric_field_errors.clear();
-        state.two_group_more_methods_open = false;
-        state.two_group_advanced_open = false;
-        state.two_group_why_welch_open = false;
-        state.stat_more_post_hoc_open = false;
+        state.reset_closed_session();
         crate::egui_shell::ui_kit::dismiss_active_term_definition_popover(ctx);
         return ModalCaptureReport::default();
     };

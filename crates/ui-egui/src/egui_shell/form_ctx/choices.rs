@@ -403,10 +403,21 @@ impl FormCtx<'_> {
         }
     }
 
-    /// Render a full-width chevron disclosure header (`▸ Label` / `▾ Label`) for progressive
-    /// disclosure inside modal dialogs with an explicit domain hover tooltip (`R31.10`), recording
-    /// `FrameInspectMeta` with `expanded` and `modified` state. Returns `true` when clicked.
+    /// Render a full-width chevron disclosure header (`>` / `v`) for progressive disclosure inside
+    /// modal dialogs with an explicit domain hover tooltip (`R31.10`), recording `FrameInspectMeta`
+    /// with `expanded` and `modified` state. Returns `true` when clicked.
     pub fn modal_disclosure_with_tooltip(&mut self, widget_id: &str, label: &str, open: bool, modified_count: usize, tooltip: &str) -> bool {
+        self.modal_disclosure_inner(widget_id, "button", label, open, modified_count, tooltip)
+    }
+
+    /// Render a full-width informational chevron disclosure header (`>` / `v`, `V8.3`) using the
+    /// exact same visual geometry and AccessKit `Role::DisclosureTriangle` as
+    /// [`Self::modal_disclosure_with_tooltip`], recording `FrameInspectMeta` with `role: "disclosure"`.
+    pub fn modal_info_disclosure_with_tooltip(&mut self, widget_id: &str, label: &str, open: bool, tooltip: &str) -> bool {
+        self.modal_disclosure_inner(widget_id, "disclosure", label, open, 0, tooltip)
+    }
+
+    fn modal_disclosure_inner(&mut self, widget_id: &str, inspect_role: &str, label: &str, open: bool, modified_count: usize, tooltip: &str) -> bool {
         let tooltip = Some(tooltip);
         let m = self.tokens.metrics;
         self.ui.add_space(m.space_xs);
@@ -472,7 +483,7 @@ impl FormCtx<'_> {
         }
         self.record_modal_entry(
             &resp,
-            FrameInspectEntryInput::new(widget_id, "button", &display_label)
+            FrameInspectEntryInput::new(widget_id, inspect_role, &display_label)
                 .value(Some(json!({ "expanded": open, "modified": modified_count })))
                 .ellipsized(ellipsized),
         );
@@ -748,7 +759,12 @@ fn render_segment_item<T>(form: &mut FormCtx<'_>, item: &SegmentItem<'_, T>, wid
             clicked = seg_clicked;
             let ctrl_rect =
                 seg_resp.map_or_else(|| egui::Rect::from_min_size(pair_ui.cursor().min, Vec2::splat(tokens.metrics.min_hit_target_pt)), |r| r.rect);
-            let _ = ui_kit::term_definition_trigger(pair_ui, tokens, meta, &trigger_wid, ctrl_rect, def, z_layer);
+            let _ = ui_kit::term_definition_trigger(
+                pair_ui,
+                tokens,
+                meta,
+                ui_kit::TermTriggerSpec { widget_id: &trigger_wid, control_rect: ctrl_rect, def, parent_enabled: item.enablement.enabled, z_layer },
+            );
         });
         return clicked;
     }

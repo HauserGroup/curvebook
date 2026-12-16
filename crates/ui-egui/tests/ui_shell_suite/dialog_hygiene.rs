@@ -272,7 +272,7 @@ fn two_group_modal_enforces_i5_6_to_i5_9_no_wrapping_clouds_and_specialist_stagi
     assert!(two_sided.label.contains("A \u{2260} B"), "Two-sided alternative must use Unicode ≠, got `{}`", two_sided.label);
     assert!(!two_sided.label.contains("!="), "Two-sided alternative must not use ASCII `!=`, got `{}`", two_sided.label);
     let why_welch = driver.frame_meta().find_by_widget_id("edit.tg.why_welch_toggle").ok_or("missing unified edit.tg.why_welch_toggle disclosure")?;
-    assert_eq!(why_welch.role, "button", "Why Welch disclosure must use unified modal_disclosure button");
+    assert_eq!(why_welch.role, "disclosure", "Why Welch disclosure must use unified modal_info_disclosure");
     if let Some(dlg_rect) = driver.state().dialog_rect_pt {
         assert!(
             dlg_rect.height() <= 640.0,

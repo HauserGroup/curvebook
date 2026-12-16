@@ -367,6 +367,7 @@ fn sync_modal_state_from_app(
         state.selected_pairs_cache = None;
         state.why_welch_open = false;
         super::ui_kit::dismiss_active_term_definition_popover(ctx);
+        state.why_welch_open = false;
         state.more_post_hoc_open = !is_create_mode
             && matches!(
                 &spec.kind,

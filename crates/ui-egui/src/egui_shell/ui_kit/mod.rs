@@ -21,9 +21,9 @@ use crate::modal_predicates::ControlEnablement;
 mod action_menu;
 mod controls;
 mod gallery;
-mod term_definitions;
 #[cfg(test)]
 mod surfaces_tests;
+mod term_definitions;
 #[cfg(test)]
 mod tests;
 mod tooltips;
@@ -46,13 +46,13 @@ pub(crate) use gallery::{
     GalleryItemSpec, GalleryMoreSpec, GalleryOutput, GalleryWellSpec, PopoverGallerySpec, measure_gallery_more_width, popover_gallery,
     render_gallery_well,
 };
-use term_definitions::paint_term_scent_underline;
 pub use term_definitions::{
     MethodReferenceDrillUp, TERM_DEF_BODY_WIDGET_ID, TERM_DEF_METHOD_REF_WIDGET_ID, TERM_DEF_POPOVER_WIDGET_ID, TERM_DEF_TITLE_WIDGET_ID,
     TermDefinitionSpec,
 };
 pub(in crate::egui_shell) use term_definitions::{
-    dismiss_active_term_definition_popover, render_active_term_definition_popover, take_method_reference_drill_up, term_definition_trigger,
+    TermTriggerSpec, dismiss_active_term_definition_popover, render_active_term_definition_popover, take_method_reference_drill_up,
+    term_definition_trigger,
 };
 pub use tooltips::{TooltipMode, TooltipSpec};
 #[allow(unused_imports)]

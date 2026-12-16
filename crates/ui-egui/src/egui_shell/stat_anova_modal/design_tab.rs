@@ -175,23 +175,28 @@ fn render_design_controls_left(
         intents.push(UiIntent::StatParams(StatParamsIntent::SetOneWayMethod { method: String::from(slug) }));
     }
 
-    form.ui.add_space(form.tokens.metrics.space_xs);
-    if form.modal_disclosure_with_tooltip(
+    if form.modal_info_disclosure_with_tooltip(
         "edit.anova.why_welch_toggle",
         tr(rc.locale, "welch_default.why_title"),
         state.why_welch_open,
-        0,
-        "Why CurveBook defaults unpaired group comparisons to Welch's unequal-variance test.",
+        "Explains why Welch's ANOVA is selected by default instead of equal-variance ordinary ANOVA.",
     ) {
         state.why_welch_open = !state.why_welch_open;
     }
     if state.why_welch_open {
-        let card_tokens = form.tokens;
-        super::super::ui_kit::settings_card(form.ui, card_tokens, None, |ui| {
-            ui.label(egui::RichText::new(tr(rc.locale, "welch_default.why_body")).small().color(card_tokens.text_primary));
-            ui.add_space(2.0);
-            ui.label(egui::RichText::new(tr(rc.locale, "welch_default.fold_change_hint")).small().color(card_tokens.text_muted));
-        });
+        let m = form.tokens.metrics;
+        form.ui.add_space(m.space_xs);
+        form.ui.add(
+            egui::Label::new(egui::RichText::new(tr(rc.locale, "welch_default.why_body")).size(m.font_ui_small_pt).color(form.tokens.text_muted))
+                .wrap(),
+        );
+        form.ui.add_space(m.space_xxs);
+        form.ui.add(
+            egui::Label::new(
+                egui::RichText::new(tr(rc.locale, "welch_default.fold_change_hint")).size(m.font_ui_small_pt).color(form.tokens.text_muted),
+            )
+            .wrap(),
+        );
     }
 
     form.ui.add_space(8.0);

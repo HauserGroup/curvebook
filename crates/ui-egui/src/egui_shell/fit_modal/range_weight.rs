@@ -198,16 +198,16 @@ pub(super) fn render_fit_weight_tab(
                 RadioItem::new("fit.wt.none", "No weighting (equal SD everywhere)", WeightingScheme::None)
                     .with_enablement(wt_en.clone())
                     .with_definition(fit_weighting_definition(locale, WeightingScheme::None)),
-                RadioItem::new("fit.wt.rel_sq", "Relative 1/Y^2 (constant %CV)", WeightingScheme::RelativeSquare)
+                RadioItem::new("fit.wt.rel_sq", "Relative 1/Y\u{00b2} (constant %CV)", WeightingScheme::RelativeSquare)
                     .with_enablement(wt_en.clone())
                     .with_definition(fit_weighting_definition(locale, WeightingScheme::RelativeSquare)),
                 RadioItem::new("fit.wt.rel", "Poisson-like 1/|Y|", WeightingScheme::Relative)
                     .with_enablement(wt_en.clone())
                     .with_definition(fit_weighting_definition(locale, WeightingScheme::Relative)),
-                RadioItem::new("fit.wt.inv_x2", "1/X^2", WeightingScheme::InverseX2)
+                RadioItem::new("fit.wt.inv_x2", "1/X\u{00b2}", WeightingScheme::InverseX2)
                     .with_enablement(wt_en.clone())
                     .with_definition(fit_weighting_definition(locale, WeightingScheme::InverseX2)),
-                RadioItem::new("fit.wt.obs_sd", "By 1/SD^2 of Y replicates", WeightingScheme::ObservedSd)
+                RadioItem::new("fit.wt.obs_sd", "By 1/SD\u{00b2} of Y replicates", WeightingScheme::ObservedSd)
                     .with_enablement(wt_en)
                     .with_definition(fit_weighting_definition(locale, WeightingScheme::ObservedSd)),
             ],
@@ -246,7 +246,7 @@ pub(super) fn render_fit_weight_tab(
             {
                 ControlEnablement::enabled()
             } else {
-                ControlEnablement::disabled("Applies to Y-dependent weighting schemes (1/Y^2, 1/|Y|, 1/|Y|^k).")
+                ControlEnablement::disabled("Applies to Y-dependent weighting schemes (1/Y\u{00b2}, 1/|Y|, 1/|Y|^k).")
             };
             form.disclosure_subgroup_title(
                 tr(locale, "fit.wt.src.title"),

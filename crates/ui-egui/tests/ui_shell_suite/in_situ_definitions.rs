@@ -128,6 +128,21 @@ fn assert_popover_open_non_occluding(driver: &EguiHumanPathDriver<'_, ShellTestS
         pop.unclipped_rect,
         avoid
     );
+    for entry in &driver.frame_meta().entries {
+        let is_selected_radio = entry.z_layer == curvebook_ui_egui::inspect::ZLayer::ModalDialog
+            && entry.role == "radio"
+            && (entry.value == Some(serde_json::json!(true))
+                || entry.value.as_ref().and_then(|v| v.get("selected")).and_then(serde_json::Value::as_bool) == Some(true));
+        if is_selected_radio {
+            assert!(
+                !pop.unclipped_rect.intersects(entry.unclipped_rect),
+                "I5.10 violation: definition popover {:?} occludes currently selected radio `{}` ({:?})",
+                pop.unclipped_rect,
+                entry.widget_id,
+                entry.unclipped_rect
+            );
+        }
+    }
     assert!(
         driver.viewport_rect().contains_rect(pop.unclipped_rect),
         "definition popover {:?} overflows viewport {:?}",
@@ -194,8 +209,20 @@ fn two_group_in_situ_definitions_hover_keyboard_and_drill_up() -> TestRes {
         assert_trigger_scent_and_a11y(&mut driver, id);
     }
 
-    // 2. Audit §9.1 on resting Two-Group modal before opening disclosures.
+    // 2. Audit §9.1 on resting Two-Group modal before opening disclosures + scientific typography & unified V8.3 disclosure.
     audit_dialog_inspect_sec91(&driver.state().app, "two_group_rest");
+    let two_sided = driver.frame_meta().find_by_widget_id("edit.tg.alt.two_sided").expect("two-sided alternative radio");
+    assert!(
+        two_sided.label.contains('\u{2260}') && !two_sided.label.contains("!="),
+        "expected proper Unicode inequality sign `≠` in `{}`",
+        two_sided.label
+    );
+    let why_welch = driver.frame_meta().find_by_widget_id("edit.tg.why_welch_toggle").expect("unified Why Welch disclosure");
+    assert_eq!(why_welch.value.as_ref().and_then(|v| v.get("expanded")).and_then(serde_json::Value::as_bool), Some(false));
+    driver.click_widget_id("edit.tg.why_welch_toggle")?;
+    let why_welch_open = driver.frame_meta().find_by_widget_id("edit.tg.why_welch_toggle").expect("expanded Why Welch disclosure");
+    assert_eq!(why_welch_open.value.as_ref().and_then(|v| v.get("expanded")).and_then(serde_json::Value::as_bool), Some(true));
+    driver.click_widget_id("edit.tg.why_welch_toggle")?;
 
     // 3. Keyboard Tab navigation from `edit.tg.welch_t` reaches `edit.tg.welch_t.info`.
     let welch_id = driver.frame_meta().find_by_widget_id("edit.tg.welch_t").expect("welch radio").egui_id;
@@ -285,6 +312,26 @@ fn stat_params_multiplicity_and_anova_in_situ_definitions() -> TestRes {
         false,
     );
     audit_dialog_inspect_sec91(&sp_drv.state().app, "stat_params_multiplicity_rest");
+    // Disabled options (Tukey HSD / Dunnett on Multiple Row t-Tests) keep enabled triggers with dimmed parent_enabled=false metadata,
+    // while active BH FDR stays visibly selected and unobstructed when Holm-Sidak's popover opens.
+    for disabled_id in ["edit.post_hoc.tukey.info", "edit.post_hoc.dunnett.info"] {
+        let info = sp_drv.frame_meta().find_by_widget_id(disabled_id).unwrap_or_else(|| panic!("missing `{disabled_id}`"));
+        assert!(info.enabled, "`{disabled_id}` trigger stays interactive");
+        assert_eq!(
+            info.value.as_ref().and_then(|v| v.get("parent_enabled")).and_then(serde_json::Value::as_bool),
+            Some(false),
+            "`{disabled_id}` should dim via parent_enabled=false"
+        );
+    }
+    let bh_radio = sp_drv.frame_meta().find_by_widget_id("edit.post_hoc.bh").expect("BH FDR radio");
+    assert_eq!(bh_radio.value, Some(serde_json::json!(true)), "BH FDR must be the active selected method");
+    sp_drv.click_widget_id("edit.post_hoc.holm_sidak.info")?;
+    assert_popover_open_non_occluding(&sp_drv, "edit.post_hoc.holm_sidak", "Holm");
+    sp_drv.press_egui_key(Key::Escape, Modifiers::NONE);
+    assert!(
+        sp_drv.frame_meta().find_by_widget_id(TERM_DEF_POPOVER_WIDGET_ID).is_none(),
+        "Esc must keep popover dismissed even while pointer remains over trigger"
+    );
     sp_drv.click_widget_id("edit.post_hoc.more_toggle")?;
     for id in [
         "edit.post_hoc.tukey",
@@ -331,6 +378,10 @@ fn stat_params_multiplicity_and_anova_in_situ_definitions() -> TestRes {
         assert_trigger_scent_and_a11y(&mut anova_drv, id);
     }
     audit_dialog_inspect_sec91(&anova_drv.state().app, "anova_design_rest");
+    assert!(
+        anova_drv.frame_meta().find_by_widget_id("edit.anova.why_welch_toggle").is_some(),
+        "One-Way ANOVA Design tab should use unified V8.3 Why Welch disclosure"
+    );
 
     // Repeated-Measures tab: Geisser-Greenhouse & Mixed-Effects REML.
     anova_drv.click_widget_id("edit.tab.repeated_measures")?;
@@ -425,6 +476,10 @@ fn fit_compare_weight_and_outlier_in_situ_definitions() -> TestRes {
         assert_trigger_scent_and_a11y(&mut fit_drv, id);
     }
     audit_dialog_inspect_sec91(&fit_drv.state().app, "fit_weight_rest");
+    for (wid, expected_sup) in [("fit.wt.rel_sq", "1/Y\u{00b2}"), ("fit.wt.inv_x2", "1/X\u{00b2}"), ("fit.wt.obs_sd", "1/SD\u{00b2}")] {
+        let entry = fit_drv.frame_meta().find_by_widget_id(wid).unwrap_or_else(|| panic!("missing `{wid}`"));
+        assert!(entry.label.contains(expected_sup) && !entry.label.contains("^2"), "expected superscript `{expected_sup}` in `{}`", entry.label);
+    }
     scroll_modal_until_visible(&mut fit_drv, "fit.method.rout.info");
     fit_drv.hover_widget_id("fit.method.rout.info")?;
     assert_popover_open_non_occluding(&fit_drv, "fit.method.rout", "ROUT");
@@ -552,7 +607,19 @@ fn capture_dialog_rest_and_popover_pngs(
     rasterizer.consume_textures_set(&mut out_click.textures_delta);
     rasterizer.consume_textures_free(&mut out_click.textures_delta);
     let (mut out_pop, meta_pop, regions_pop) = run_pass(&ctx, app, vec![egui::Event::PointerMoved(trig_pos)], &mut time_sec);
-    assert!(meta_pop.find_by_widget_id(TERM_DEF_POPOVER_WIDGET_ID).is_some(), "screenshot fixture expected open popover for `{trigger_widget_id}`");
+    let pop_entry = meta_pop
+        .find_by_widget_id(TERM_DEF_POPOVER_WIDGET_ID)
+        .unwrap_or_else(|| panic!("screenshot fixture expected open popover for `{trigger_widget_id}`"));
+    if stem == "multiplicity" {
+        let bh = meta_pop.find_by_widget_id("edit.post_hoc.bh").expect("multiplicity screenshot missing active BH FDR radio");
+        assert_eq!(bh.value, Some(serde_json::json!(true)), "multiplicity screenshot must show BH FDR selected");
+        assert!(
+            !pop_entry.unclipped_rect.intersects(bh.unclipped_rect),
+            "multiplicity popover {:?} must not cover selected BH FDR radio {:?}",
+            pop_entry.unclipped_rect,
+            bh.unclipped_rect
+        );
+    }
     let (png_pop, _, _) = rasterizer
         .render_egui_screenshot_png(&ctx, &mut out_pop, target, ScreenshotRegionTarget::FullWindow, regions_pop, clear_col)
         .map_err(|e| e.to_string())?;

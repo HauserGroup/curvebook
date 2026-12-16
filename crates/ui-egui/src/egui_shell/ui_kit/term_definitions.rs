@@ -1,4 +1,4 @@
-//! In-situ statistical term definitions with subtle visual scent, instant non-occluding
+//! In-situ statistical term definitions with quiet `ⓘ` visual scent, instant non-occluding
 //! popovers, and keyboard-reachable in-app Method Reference drill-up links (`DP5`, `I5.10`, `R36.7`).
 
 use curvebook_math::SafeClamp;
@@ -18,6 +18,7 @@ use crate::inspect::ZLayer;
 const ACTIVE_POPOVER_ID: &str = "cb_active_term_def_popover_v1";
 const PENDING_DRILL_UP_ID: &str = "cb_pending_term_def_drill_up_v1";
 const POPOVER_AREA_ID: &str = "cb_term_def_popover_area_v1";
+const SUPPRESSED_HOVER_TRIGGER_ID: &str = "cb_suppressed_term_def_hover_v1";
 
 /// Widget ID for the currently open in-situ term definition popover card.
 pub const TERM_DEF_POPOVER_WIDGET_ID: &str = "dialog.term_def.popover";
@@ -85,6 +86,7 @@ struct ActiveTermPopover {
 pub(in crate::egui_shell) fn dismiss_active_term_definition_popover(ctx: &Context) {
     ctx.data_mut(|d| {
         d.remove::<ActiveTermPopover>(Id::unique(ACTIVE_POPOVER_ID));
+        d.remove::<Id>(Id::unique(SUPPRESSED_HOVER_TRIGGER_ID));
     });
 }
 
@@ -108,23 +110,21 @@ fn request_method_reference_drill_up(ctx: &Context, term: String, detail: String
     ctx.request_repaint();
 }
 
-/// Paint a calm dotted hairline visual scent directly beneath a term label (`DP5`, `I5.10`).
-pub(super) fn paint_term_scent_underline(painter: &egui::Painter, tokens: &Tokens, x_start: f32, x_end: f32, y: f32) {
-    if x_end <= x_start {
-        return;
-    }
-    let ppp = painter.pixels_per_point();
-    let stroke_w = snap_stroke_px(tokens.metrics.stroke_thin_pt, ppp);
-    let col = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.text_muted } else { tokens.input_border };
-    let stroke = Stroke::new(stroke_w, col);
-    let ys = snap_px(y, ppp);
-    let dot_len = 1.25_f32;
-    let step = 3.25_f32;
-    let mut x = snap_px(x_start, ppp);
-    while x < x_end {
-        let x1 = (x + dot_len).min(x_end);
-        painter.line_segment([Pos2::new(x, ys), Pos2::new(x1, ys)], stroke);
-        x += step;
+/// Resolve the resting `(circle_stroke, glyph_fg)` colors for an in-situ `ⓘ` trigger.
+///
+/// When the explained control is disabled (`!parent_enabled`), the trigger itself stays interactive
+/// so scientists can still read *what* a gated option is, while its resting ink dims to match the
+/// disabled option label rather than flaring at full brightness beside dimmed text.
+#[must_use]
+pub(crate) fn term_trigger_resting_colors(tokens: &Tokens, parent_enabled: bool) -> (Color32, Color32) {
+    let is_hc = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
+    if !parent_enabled {
+        let stroke = if is_hc { tokens.text_disabled } else { tokens.divider.lerp_to_gamma(tokens.text_disabled, 0.72) };
+        (stroke, tokens.text_disabled)
+    } else if is_hc {
+        (tokens.text_primary, tokens.text_primary)
+    } else {
+        (tokens.text_muted, tokens.text_muted)
     }
 }
 
@@ -132,6 +132,16 @@ pub(super) fn paint_term_scent_underline(painter: &egui::Painter, tokens: &Token
 fn localized_trigger_label(locale: &str, term: &str) -> String {
     let tpl = tr(locale, "term_def.trigger_label");
     if tpl.contains("{term}") { tpl.replace("{term}", term) } else { format!("{tpl}: {term}") }
+}
+
+/// Configuration for [`term_definition_trigger`] (`DP5`, `I5.10`).
+#[derive(Debug, Clone, Copy)]
+pub(in crate::egui_shell) struct TermTriggerSpec<'a> {
+    pub widget_id: &'a str,
+    pub control_rect: Rect,
+    pub def: TermDefinitionSpec<'a>,
+    pub parent_enabled: bool,
+    pub z_layer: ZLayer,
 }
 
 /// Render a calm, keyboard-reachable `24×24 pt` circular `i` visual-scent trigger beside a
@@ -148,11 +158,9 @@ pub(in crate::egui_shell) fn term_definition_trigger(
     ui: &mut Ui,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
-    widget_id: &str,
-    control_rect: Rect,
-    def: TermDefinitionSpec<'_>,
-    z_layer: ZLayer,
+    spec: TermTriggerSpec<'_>,
 ) -> Response {
+    let TermTriggerSpec { widget_id, control_rect, def, parent_enabled, z_layer } = spec;
     let m = tokens.metrics;
     let side = m.min_hit_target_pt;
     let size = Vec2::splat(side);
@@ -169,6 +177,11 @@ pub(in crate::egui_shell) fn term_definition_trigger(
     let ctx = ui.ctx();
     let pass_nr = ctx.cumulative_pass_nr();
     let state_key = Id::unique(ACTIVE_POPOVER_ID);
+    let suppressed_key = Id::unique(SUPPRESSED_HOVER_TRIGGER_ID);
+    let hover_suppressed = ctx.data(|d| d.get_temp::<Id>(suppressed_key)) == Some(resp.id);
+    if hover_suppressed && !resp.hovered() {
+        ctx.data_mut(|d| d.remove::<Id>(suppressed_key));
+    }
     let existing = ctx.data(|d| d.get_temp::<ActiveTermPopover>(state_key)).filter(|p| pass_nr <= p.last_seen_pass.saturating_add(2));
     let is_this_open = existing.as_ref().is_some_and(|p| p.trigger_egui_id == resp.id);
     let is_this_pinned = existing.as_ref().is_some_and(|p| p.trigger_egui_id == resp.id && p.pinned);
@@ -181,7 +194,10 @@ pub(in crate::egui_shell) fn term_definition_trigger(
     let mut now_open = is_this_open;
     if activated {
         if is_this_pinned {
-            ctx.data_mut(|d| d.remove::<ActiveTermPopover>(state_key));
+            ctx.data_mut(|d| {
+                d.remove::<ActiveTermPopover>(state_key);
+                d.insert_temp(suppressed_key, resp.id);
+            });
             now_open = false;
         } else {
             let next = ActiveTermPopover {
@@ -201,11 +217,14 @@ pub(in crate::egui_shell) fn term_definition_trigger(
                 opened_pass: pass_nr,
                 locale: tokens.locale,
             };
-            ctx.data_mut(|d| d.insert_temp(state_key, next));
+            ctx.data_mut(|d| {
+                d.remove::<Id>(suppressed_key);
+                d.insert_temp(state_key, next);
+            });
             now_open = true;
         }
         ctx.request_repaint();
-    } else if resp.hovered() && !pointer_down {
+    } else if resp.hovered() && !pointer_down && !hover_suppressed {
         let other_pinned = existing.as_ref().is_some_and(|p| p.trigger_egui_id != resp.id && p.pinned);
         if !other_pinned {
             let preserve_pinned = is_this_pinned;
@@ -259,8 +278,8 @@ pub(in crate::egui_shell) fn term_definition_trigger(
         } else if hovered {
             (tokens.hover_bg, Stroke::new(stroke_w, if is_hc { tokens.text_primary } else { tokens.hover_border }), tokens.text_strong)
         } else {
-            let quiet_stroke = if is_hc { tokens.text_primary } else { tokens.text_muted };
-            (Color32::TRANSPARENT, Stroke::new(stroke_w, quiet_stroke), if is_hc { tokens.text_primary } else { tokens.text_muted })
+            let (quiet_stroke, quiet_glyph) = term_trigger_resting_colors(tokens, parent_enabled);
+            (Color32::TRANSPARENT, Stroke::new(stroke_w, quiet_stroke), quiet_glyph)
         };
 
         ui.painter().circle(center, radius, circle_fill, circle_stroke);
@@ -295,7 +314,7 @@ pub(in crate::egui_shell) fn term_definition_trigger(
             role: "button",
             label: &trigger_label,
             command_id: None,
-            value: Some(json!({ "open": now_open, "term": def.term })),
+            value: Some(json!({ "open": now_open, "term": def.term, "parent_enabled": parent_enabled })),
             enabled: true,
             disabled_reason: None,
             z_layer,
@@ -307,40 +326,67 @@ pub(in crate::egui_shell) fn term_definition_trigger(
 }
 
 /// Compute a non-occluding top-left position for a popover of size `(outer_w, est_h)` so it never
-/// overlaps `avoid_rect` (the union of the explained control and its `i` trigger).
+/// overlaps `avoid_rect` (the union of the explained control and its `i` trigger) and avoids
+/// covering any currently selected radio options (`selected_rects`), preferring placement beside/to
+/// the right of the trigger (or below the enclosing option card if right overflows).
 #[must_use]
-pub(crate) fn compute_non_occluding_popover_pos(avoid_rect: Rect, outer_w: f32, est_h: f32, safe_viewport: Rect, gap: f32) -> Pos2 {
+pub(crate) fn compute_non_occluding_popover_pos_avoiding(
+    avoid_rect: Rect,
+    selected_rects: &[Rect],
+    card_bottom: Option<f32>,
+    outer_w: f32,
+    est_h: f32,
+    safe_viewport: Rect,
+    gap: f32,
+) -> Pos2 {
     let max_x = (safe_viewport.right() - outer_w).max(safe_viewport.left());
-    let aligned_x = avoid_rect.left().clamp_or_lo(safe_viewport.left(), max_x);
-
-    // 1. Prefer directly below the explained control.
-    let below_y = avoid_rect.bottom() + gap;
-    if below_y + est_h <= safe_viewport.bottom() {
-        return Pos2::new(aligned_x.round(), below_y.round());
-    }
-    // 2. Flip cleanly above the explained control when near the bottom edge.
-    let above_y = avoid_rect.top() - gap - est_h;
-    if above_y >= safe_viewport.top() {
-        return Pos2::new(aligned_x.round(), above_y.round());
-    }
-    // 3. Place to the right of the control when vertical space is tight.
-    let right_x = avoid_rect.right() + gap;
     let max_y = (safe_viewport.bottom() - est_h).max(safe_viewport.top());
-    let clamped_y = avoid_rect.top().clamp_or_lo(safe_viewport.top(), max_y);
-    if right_x + outer_w <= safe_viewport.right() {
-        return Pos2::new(right_x.round(), clamped_y.round());
+    let aligned_x = avoid_rect.left().clamp_or_lo(safe_viewport.left(), max_x);
+    let aligned_y = avoid_rect.top().clamp_or_lo(safe_viewport.top(), max_y);
+
+    let fits = |pos: Pos2, avoid_selected: bool| -> bool {
+        let pop = Rect::from_min_size(pos, Vec2::new(outer_w, est_h));
+        safe_viewport.contains_rect(pop) && !pop.intersects(avoid_rect) && (!avoid_selected || !selected_rects.iter().any(|r| pop.intersects(*r)))
+    };
+
+    let right_pos = Pos2::new((avoid_rect.right() + gap).round(), aligned_y.round());
+    let below_pos = Pos2::new(aligned_x.round(), (avoid_rect.bottom() + gap).round());
+    let below_card_pos = card_bottom.map(|cb| Pos2::new(aligned_x.round(), (cb.max(avoid_rect.bottom()) + gap * 2.0).round()));
+    let above_pos = Pos2::new(aligned_x.round(), (avoid_rect.top() - gap - est_h).round());
+    let left_pos = Pos2::new((avoid_rect.left() - gap - outer_w).round(), aligned_y.round());
+
+    // Pass 1: strictly avoid both the explained control+trigger AND any selected radio options.
+    // Order: beside/right of trigger -> directly below -> below entire card -> above -> left.
+    for cand in [Some(right_pos), Some(below_pos), below_card_pos, Some(above_pos), Some(left_pos)].into_iter().flatten() {
+        if fits(cand, true) {
+            return cand;
+        }
     }
-    // 4. Place to the left of the control.
-    let left_x = avoid_rect.left() - gap - outer_w;
-    if left_x >= safe_viewport.left() {
-        return Pos2::new(left_x.round(), clamped_y.round());
+
+    // Pass 2: if viewport is too tight to clear distant selected radios, still strictly clear `avoid_rect`.
+    for cand in [right_pos, below_pos, above_pos, left_pos] {
+        if fits(cand, false) {
+            return cand;
+        }
     }
-    // 5. Fallback inside safe viewport preferring whichever vertical side has more clearance.
+
+    // Fallback inside safe viewport preferring whichever vertical side has more clearance.
     let room_below = (safe_viewport.bottom() - avoid_rect.bottom()).max(0.0);
     let room_above = (avoid_rect.top() - safe_viewport.top()).max(0.0);
-    let fallback_y =
-        if room_below >= room_above { below_y.clamp_or_lo(safe_viewport.top(), max_y) } else { above_y.clamp_or_lo(safe_viewport.top(), max_y) };
+    let fallback_y = if room_below >= room_above {
+        (avoid_rect.bottom() + gap).clamp_or_lo(safe_viewport.top(), max_y)
+    } else {
+        (avoid_rect.top() - gap - est_h).clamp_or_lo(safe_viewport.top(), max_y)
+    };
     Pos2::new(aligned_x.round(), fallback_y.round())
+}
+
+/// Compute a non-occluding top-left position for a popover of size `(outer_w, est_h)` so it never
+/// overlaps `avoid_rect` (the union of the explained control and its `i` trigger).
+#[must_use]
+#[allow(dead_code)]
+pub(crate) fn compute_non_occluding_popover_pos(avoid_rect: Rect, outer_w: f32, est_h: f32, safe_viewport: Rect, gap: f32) -> Pos2 {
+    compute_non_occluding_popover_pos_avoiding(avoid_rect, &[], None, outer_w, est_h, safe_viewport, gap)
 }
 
 fn pointer_in_hover_bridge(pointer: Pos2, anchor: Rect, popover: Rect, pad: f32) -> bool {
@@ -351,10 +397,43 @@ fn pointer_in_hover_bridge(pointer: Pos2, anchor: Rect, popover: Rect, pad: f32)
     let corridor_right = anchor.right().max(popover.right()) + pad;
     let corridor_top = anchor.top().min(popover.top()) - pad;
     let corridor_bottom = anchor.bottom().max(popover.bottom()) + pad;
+    if popover.left() >= anchor.right() || popover.right() <= anchor.left() {
+        let min_y = anchor.top().max(popover.top()).min(corridor_bottom) - pad * 2.0;
+        let max_y = anchor.bottom().min(popover.bottom()).max(corridor_top) + pad * 2.0;
+        let bridge = Rect::from_min_max(Pos2::new(corridor_left, min_y.max(corridor_top)), Pos2::new(corridor_right, max_y.min(corridor_bottom)));
+        return bridge.contains(pointer);
+    }
     let min_x = anchor.left().max(popover.left()).min(corridor_right) - pad * 2.0;
     let max_x = anchor.right().min(popover.right()).max(corridor_left) + pad * 2.0;
     let bridge = Rect::from_min_max(Pos2::new(min_x.max(corridor_left), corridor_top), Pos2::new(max_x.min(corridor_right), corridor_bottom));
     bridge.contains(pointer)
+}
+
+/// Estimate the bottom edge of the contiguous modal option group containing `avoid_rect` so a
+/// below-card fallback clears sibling options and disclosures in the same card.
+fn modal_option_group_bottom(meta: &FrameInspectMeta, avoid_rect: Rect) -> Option<f32> {
+    let mut rows: Vec<Rect> = meta
+        .entries
+        .iter()
+        .filter(|e| {
+            e.z_layer == ZLayer::ModalDialog
+                && matches!(e.role.as_str(), "radio" | "checkbox" | "button")
+                && !e.widget_id.starts_with("dialog.button.")
+                && !e.widget_id.ends_with(".info")
+                && e.unclipped_rect.top() >= avoid_rect.top() - 4.0
+        })
+        .map(|e| e.unclipped_rect)
+        .collect();
+    rows.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    let mut cur_bottom = avoid_rect.bottom();
+    let mut found = false;
+    for r in rows {
+        if r.top() <= cur_bottom + 24.0 && r.bottom() > cur_bottom {
+            cur_bottom = r.bottom();
+            found = true;
+        }
+    }
+    found.then_some(cur_bottom)
 }
 
 /// Render the currently open in-situ statistical term definition popover on top of the active modal
@@ -375,7 +454,10 @@ pub(in crate::egui_shell) fn render_active_term_definition_popover(ctx: &Context
     // `I3.3` / `I3.2`: `Esc` dismisses the innermost popover first and restores focus to its trigger.
     if consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         let trigger_id = active.trigger_egui_id;
-        ctx.data_mut(|d| d.remove::<ActiveTermPopover>(state_key));
+        ctx.data_mut(|d| {
+            d.remove::<ActiveTermPopover>(state_key);
+            d.insert_temp(Id::unique(SUPPRESSED_HOVER_TRIGGER_ID), trigger_id);
+        });
         ctx.memory_mut(|mem| mem.request_focus(trigger_id));
         ctx.request_repaint();
         return;
@@ -402,7 +484,7 @@ pub(in crate::egui_shell) fn render_active_term_definition_popover(ctx: &Context
     #[allow(clippy::cast_possible_truncation)]
     let pad_i8 = m.space_md.round() as i8;
     let frame_pad = (f32::from(pad_i8) + m.stroke_thin_pt) * 2.0;
-    let max_outer_w = (safe.width() - m.space_md).clamp_or_lo(200.0, 304.0);
+    let max_outer_w = (safe.width() - m.space_md).clamp_or_lo(200.0, 280.0);
     let inner_w = (max_outer_w - frame_pad).max(160.0);
 
     let title_font = crate::egui_shell::fonts::section_heading_font_id(ctx, tokens);
@@ -414,7 +496,19 @@ pub(in crate::egui_shell) fn render_active_term_definition_popover(ctx: &Context
     });
     let est_h = (frame_pad + title_h + m.space_xs + body_h + m.space_xs + m.min_hit_target_pt + m.space_xs).ceil();
     let avoid_rect = active.control_rect.union(active.anchor_rect);
-    let pos = compute_non_occluding_popover_pos(avoid_rect, max_outer_w, est_h, safe, m.space_xs);
+    let selected_radios: Vec<Rect> = meta
+        .entries
+        .iter()
+        .filter(|e| {
+            e.z_layer == ZLayer::ModalDialog
+                && e.role == "radio"
+                && (e.value == Some(json!(true))
+                    || e.value.as_ref().and_then(|v| v.get("selected")).and_then(serde_json::Value::as_bool) == Some(true))
+        })
+        .map(|e| e.unclipped_rect)
+        .collect();
+    let card_bottom = modal_option_group_bottom(meta, avoid_rect);
+    let pos = compute_non_occluding_popover_pos_avoiding(avoid_rect, &selected_radios, card_bottom, max_outer_w, est_h, safe, m.space_xs);
 
     let area_id = Id::unique(POPOVER_AREA_ID);
     ctx.move_to_top(LayerId::new(Order::Foreground, area_id));
@@ -574,26 +668,68 @@ pub(in crate::egui_shell) fn render_active_term_definition_popover(ctx: &Context
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::UiThemeMode;
 
     #[test]
     fn non_occluding_popover_never_intersects_control_rect() {
         let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0));
         let safe = viewport.shrink(8.0);
         let cases = [
-            // Normal mid-modal control -> opens cleanly below
+            // Normal mid-modal control -> opens cleanly beside/to the right of trigger
             Rect::from_min_size(Pos2::new(320.0, 260.0), Vec2::new(180.0, 24.0)),
-            // Near bottom edge -> flips cleanly above
+            // Near bottom edge -> opens cleanly to the right (or flips above when right overflows)
             Rect::from_min_size(Pos2::new(320.0, 720.0), Vec2::new(180.0, 24.0)),
-            // Near right edge -> clamps left while staying below
+            // Near right edge -> falls back below while staying inside safe viewport
             Rect::from_min_size(Pos2::new(1080.0, 260.0), Vec2::new(160.0, 24.0)),
-            // Near top edge -> opens cleanly below
+            // Near top edge -> opens cleanly to the right
             Rect::from_min_size(Pos2::new(120.0, 16.0), Vec2::new(180.0, 24.0)),
         ];
         for avoid in cases {
-            let pos = compute_non_occluding_popover_pos(avoid, 288.0, 120.0, safe, 4.0);
-            let pop = Rect::from_min_size(pos, Vec2::new(288.0, 120.0));
+            let pos = compute_non_occluding_popover_pos(avoid, 280.0, 120.0, safe, 4.0);
+            let pop = Rect::from_min_size(pos, Vec2::new(280.0, 120.0));
             assert!(!pop.intersects(avoid), "popover {pop:?} must never occlude control {avoid:?}");
             assert!(safe.contains_rect(pop), "popover {pop:?} must stay inside safe viewport {safe:?}");
         }
+    }
+
+    #[test]
+    fn popover_prefers_right_of_trigger_and_never_covers_selected_radio() {
+        let safe = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0)).shrink(8.0);
+        // Holm-Sidak in row 2 col 1, active selected BH FDR directly below in row 3 col 1.
+        let holm_avoid = Rect::from_min_size(Pos2::new(270.0, 234.0), Vec2::new(250.0, 24.0));
+        let bh_selected = Rect::from_min_size(Pos2::new(270.0, 262.0), Vec2::new(225.0, 24.0));
+        let pos = compute_non_occluding_popover_pos_avoiding(holm_avoid, &[bh_selected], Some(320.0), 280.0, 120.0, safe, 4.0);
+        let pop = Rect::from_min_size(pos, Vec2::new(280.0, 120.0));
+        assert!(pop.left() >= holm_avoid.right(), "expected popover beside/to the right of trigger, got {pop:?}");
+        assert!(!pop.intersects(holm_avoid), "popover must not occlude explained control");
+        assert!(!pop.intersects(bh_selected), "popover must not occlude active selected radio {bh_selected:?}");
+
+        // Narrower viewport where right placement overflows: drops cleanly below the entire card
+        // instead of covering the selected radio directly below.
+        let narrow_safe = Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 800.0)).shrink(8.0);
+        let pos_narrow = compute_non_occluding_popover_pos_avoiding(holm_avoid, &[bh_selected], Some(320.0), 280.0, 120.0, narrow_safe, 4.0);
+        let pop_narrow = Rect::from_min_size(pos_narrow, Vec2::new(280.0, 120.0));
+        assert!(pop_narrow.top() >= 320.0, "expected below-card fallback when right overflows, got {pop_narrow:?}");
+        assert!(!pop_narrow.intersects(bh_selected), "below-card fallback must clear selected radio");
+    }
+
+    #[test]
+    fn disabled_parent_dims_info_trigger_across_all_themes() {
+        for mode in [UiThemeMode::Light, UiThemeMode::Dark, UiThemeMode::HighContrast] {
+            let tokens = Tokens::for_mode(mode);
+            let (en_stroke, en_glyph) = term_trigger_resting_colors(&tokens, true);
+            let (dis_stroke, dis_glyph) = term_trigger_resting_colors(&tokens, false);
+            assert_ne!(en_stroke, dis_stroke, "{mode:?}: disabled row info stroke must dim compared to enabled row");
+            assert_ne!(en_glyph, dis_glyph, "{mode:?}: disabled row info glyph must dim compared to enabled row");
+        }
+    }
+
+    #[test]
+    fn hover_bridge_covers_horizontal_and_vertical_corridors() {
+        let anchor = Rect::from_min_size(Pos2::new(500.0, 234.0), Vec2::new(24.0, 24.0));
+        let right_pop = Rect::from_min_size(Pos2::new(528.0, 234.0), Vec2::new(280.0, 120.0));
+        assert!(pointer_in_hover_bridge(Pos2::new(526.0, 246.0), anchor, right_pop, 8.0));
+        let below_pop = Rect::from_min_size(Pos2::new(270.0, 328.0), Vec2::new(280.0, 120.0));
+        assert!(pointer_in_hover_bridge(Pos2::new(512.0, 290.0), anchor, below_pop, 8.0));
     }
 }
