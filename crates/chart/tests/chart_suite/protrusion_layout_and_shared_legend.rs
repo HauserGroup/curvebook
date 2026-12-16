@@ -8,11 +8,11 @@ use curvebook_chart::scales::LegendEntry;
 use curvebook_chart::scene::{ChartScene, PathCmd, ScenePrimitive};
 use curvebook_chart::{compile_graph, compile_layout, merge_and_dedupe_legend_entries, preflight_check_scene};
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, AxisSlot, AxisSpec, Cell, ColorChannelMapping, CurveSamplePoint, DataSheet, FigureStyleProfile, FittedCurveOverlay,
-    GraphSheet, GraphicalDataObject, GridPanelPlacement, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, LegendMode, LinearRegressionSpec,
-    MultipleVariablesTable, MultivariateGraphEncoding, MultivariatePlotMode, ProjectDocument, ProtrusionGridSpec, Protrusions, RectPt as DocRectPt,
-    RegressionOverlaySpec, ReplicateLineMode, ResultSheet, ResultStatus, SharedLegendPosition, SharedLegendSpec, SheetId, SizeChannelMapping,
-    SubcolumnMode, TableArchetype, XyTable,
+    AnalysisKind, AnalysisSpec, AspectMode, AxisSlot, AxisSpec, Cell, ColorChannelMapping, CurveSamplePoint, DataSheet, FigureStyleProfile,
+    FittedCurveOverlay, GraphSheet, GraphicalDataObject, GridPanelPlacement, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, LegendMode,
+    LinearRegressionSpec, MultipleVariablesTable, MultivariateGraphEncoding, MultivariatePlotMode, ProjectDocument, ProtrusionGridSpec, Protrusions,
+    RectPt as DocRectPt, RegressionOverlaySpec, ReplicateLineMode, ResultSheet, ResultStatus, SharedLegendPosition, SharedLegendSpec, SheetId,
+    SizeChannelMapping, SubcolumnMode, TableArchetype, XyTable,
 };
 use curvebook_palette::{ColorRamp, ColormapId, LineDashStyle, MarkerShape, MarkerStyle, Rgba8};
 use curvebook_text::SpanWeight;
@@ -646,5 +646,100 @@ fn embedded_image_in_protrusion_grid_preserves_aspect_when_locked() -> TestResul
         })
         .ok_or("missing RasterImage in unlocked grid")?;
     assert!(free_img.height > locked_img.height + 1.0, "unlocked image should fill tall cell ({free_img:?} vs {locked_img:?})");
+    Ok(())
+}
+
+fn live_graph(id: &str, graph: &GraphSheet, bounds: DocRectPt) -> LayoutItem {
+    LayoutItem::LiveGraph { id: id.to_owned(), graph_sheet_id: graph.id.clone(), bounds_pt: bounds, scale_percent: 100.0, badge_override: None }
+}
+
+fn grid_spec(placements: Vec<GridPanelPlacement>) -> ProtrusionGridSpec {
+    ProtrusionGridSpec {
+        enabled: true,
+        col_gap_pt: 12.0,
+        row_gap_pt: 8.0,
+        page_margins_pt: Protrusions::uniform(12.0),
+        default_tell_width: false,
+        default_tell_height: false,
+        tight_fit: false,
+        placements,
+    }
+}
+
+#[test]
+fn protrusion_grid_plot_rect_wins_over_panel_aspect_mode() -> TestResult {
+    let mut doc = ProjectDocument::default();
+    let (d0, g0, _) = make_xy_panel_doc("asp0", &["A"], 1.0, false)?;
+    let (d1, mut g1, _) = make_xy_panel_doc("asp1", &["A"], 1.0, false)?;
+    // A tall fixed aspect would shrink the pinned grid rectangle and break column/row alignment.
+    g1.spec.aspect_mode = AspectMode::Fixed(0.3);
+    for d in [d0, d1] {
+        doc.add_data_sheet(d)?;
+    }
+    for g in [&g0, &g1] {
+        doc.add_graph_sheet(g.clone())?;
+    }
+    let mut spec = LayoutSpec::from_preset(JournalWidthPreset::DoubleColumn174Mm);
+    spec.protrusion_grid = grid_spec(vec![
+        GridPanelPlacement::new("left", 0, 0).with_tell(false, false),
+        GridPanelPlacement::new("right", 0, 1).with_tell(false, false),
+    ]);
+    let b = DocRectPt::new(0.0, 0.0, 200.0, 140.0);
+    spec.items = vec![live_graph("left", &g0, b), live_graph("right", &g1, b)];
+    let page = compile_layout(&LayoutSheet::new(SheetId::new("lay-aspect"), "Aspect", spec)?, &doc)?;
+    let frames = find_plot_frames_in_layout(&page);
+    assert_eq!(frames.len(), 2, "expected 2 frames, got {frames:?}");
+    let (l, r) = (frames[0], frames[1]);
+    assert!((l.1 - r.1).abs() < 1e-4 && (l.3 - r.3).abs() < 1e-4, "row alignment broken by aspect mode: {frames:?}");
+    assert!((l.2 - r.2).abs() < 1e-4, "grid cell width must win over aspect shrink: {frames:?}");
+    Ok(())
+}
+
+#[test]
+fn protrusion_grid_auto_panels_skip_cells_claimed_by_explicit_placements() -> TestResult {
+    let mut doc = ProjectDocument::default();
+    let (d0, g0, _) = make_xy_panel_doc("col0", &["A"], 1.0, false)?;
+    let (d1, g1, _) = make_xy_panel_doc("col1", &["A"], 2.0, false)?;
+    for d in [d0, d1] {
+        doc.add_data_sheet(d)?;
+    }
+    for g in [&g0, &g1] {
+        doc.add_graph_sheet(g.clone())?;
+    }
+    let mut spec = LayoutSpec::from_preset(JournalWidthPreset::DoubleColumn174Mm);
+    // Only "a" is placed explicitly, onto column 1: the cell the bounds-derived bands give "b".
+    spec.protrusion_grid = grid_spec(vec![GridPanelPlacement::new("a", 0, 1).with_tell(false, false)]);
+    spec.items = vec![live_graph("a", &g0, DocRectPt::new(0.0, 0.0, 200.0, 140.0)), live_graph("b", &g1, DocRectPt::new(220.0, 0.0, 200.0, 140.0))];
+    let page = compile_layout(&LayoutSheet::new(SheetId::new("lay-collide"), "Collide", spec)?, &doc)?;
+    let frames = find_plot_frames_in_layout(&page);
+    assert_eq!(frames.len(), 2, "expected 2 frames, got {frames:?}");
+    let (a, b) = (frames[0], frames[1]);
+    let ow = (a.0 + a.2).min(b.0 + b.2) - a.0.max(b.0);
+    let oh = (a.1 + a.3).min(b.1 + b.3) - a.1.max(b.1);
+    assert!(ow <= 0.5 || oh <= 0.5, "auto-placed panel stacked onto an explicit placement: {frames:?}");
+    Ok(())
+}
+
+#[test]
+fn freeform_shared_legend_warns_when_it_must_cover_a_panel() -> TestResult {
+    let mut doc = ProjectDocument::default();
+    let (d, g, _) = make_xy_panel_doc("fl", &["Control", "Drug"], 1.0, false)?;
+    doc.add_data_sheet(d)?;
+    doc.add_graph_sheet(g.clone())?;
+    let compile_with_width = |id: &str, panel_w: f64| -> TestResult<ChartScene> {
+        let mut spec = LayoutSpec::from_preset(JournalWidthPreset::DoubleColumn174Mm);
+        spec.shared_legend = SharedLegendSpec { enabled: true, position: SharedLegendPosition::Right, ..SharedLegendSpec::default() };
+        spec.items = vec![live_graph("p", &g, DocRectPt::new(0.0, 0.0, panel_w, 160.0))];
+        Ok(compile_layout(&LayoutSheet::new(SheetId::new(id), "Freeform", spec)?, &doc)?)
+    };
+    let page_w = LayoutSpec::from_preset(JournalWidthPreset::DoubleColumn174Mm).page_size_pt().width;
+    let overlapping = |sc: &ChartScene| sc.warnings.iter().filter(|w| w.code == "shared_legend_overlaps_panel").count();
+
+    let full = compile_with_width("lay-full", page_w)?;
+    assert_eq!(overlapping(&full), 1, "full-width panel leaves no room, so the legend overlap must be reported");
+    assert!(preflight_check_scene(&full).iter().any(|i| i.code == "shared_legend_overlaps_panel"));
+
+    let roomy = compile_with_width("lay-roomy", 0.5 * page_w)?;
+    assert_eq!(overlapping(&roomy), 0, "legend beside a half-width panel must not warn");
     Ok(())
 }

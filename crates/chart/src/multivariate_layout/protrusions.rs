@@ -317,6 +317,35 @@ struct GridAssignment {
     tell_height: bool,
 }
 
+#[derive(Clone, Copy)]
+struct GridCellBlock {
+    row: usize,
+    col: usize,
+    row_span: usize,
+    col_span: usize,
+}
+
+impl GridCellBlock {
+    fn contains(self, row: usize, col: usize) -> bool {
+        row >= self.row && row - self.row < self.row_span && col >= self.col && col - self.col < self.col_span
+    }
+}
+
+/// First unoccupied cell at or after `(row, col)` in row-major reading order over `grid_cols` columns.
+///
+/// Rows below every occupied block are always free, so the scan ends within `max_row + item_count + 1` rows.
+fn first_free_cell(occupied: &[GridCellBlock], row: usize, col: usize, grid_cols: usize, item_count: usize) -> (usize, usize) {
+    let is_free = |r: usize, c: usize| !occupied.iter().any(|b| b.contains(r, c));
+    if is_free(row, col) {
+        return (row, col);
+    }
+    let max_row = occupied.iter().map(|b| b.row.saturating_add(b.row_span)).max().unwrap_or(0);
+    let row_limit = max_row.max(row).saturating_add(item_count).saturating_add(1);
+    let start = row.saturating_mul(grid_cols).saturating_add(col.min(grid_cols.saturating_sub(1)));
+    let end = row_limit.saturating_mul(grid_cols);
+    (start..end).map(|i| (i / grid_cols, i % grid_cols)).find(|&(r, c)| is_free(r, c)).unwrap_or((row_limit, 0))
+}
+
 fn resolve_grid_assignments(
     layout: &LayoutSheet,
     live_graph_metas: &[LiveGraphMeta<'_>],
@@ -334,7 +363,15 @@ fn resolve_grid_assignments(
     let mut panel_cols = Vec::with_capacity(live_graph_metas.len());
     let mut all_assignments = Vec::with_capacity(layout.spec.items.len());
     let mut panel_cursor = 0usize;
-    let mut next_free_row = 0usize;
+
+    // Cells claimed by explicit placements of items that exist, so auto-placed panels never land on them.
+    let mut occupied: Vec<GridCellBlock> = pg
+        .placements
+        .iter()
+        .filter(|p| layout.spec.items.iter().any(|item| item.id() == p.item_id))
+        .map(|p| GridCellBlock { row: p.row, col: p.col, row_span: p.row_span.max(1), col_span: p.col_span.max(1) })
+        .collect();
+    let grid_cols = occupied.iter().map(|b| b.col.saturating_add(b.col_span)).chain([tmpl_cols, distinct_cols]).max().unwrap_or(1).max(1);
 
     for item in &layout.spec.items {
         let explicit = pg.placements.iter().find(|p| p.item_id == item.id());
@@ -347,7 +384,6 @@ fn resolve_grid_assignments(
                 tell_width: p.tell_width,
                 tell_height: p.tell_height,
             };
-            next_free_row = next_free_row.max(assign.row + assign.row_span);
             if matches!(item, LayoutItem::LiveGraph { .. }) {
                 panel_rows.push(assign.row);
                 panel_cols.push(assign.col);
@@ -361,7 +397,8 @@ fn resolve_grid_assignments(
             } else {
                 (band_rows.get(panel_cursor).copied().unwrap_or(0), band_cols.get(panel_cursor).copied().unwrap_or(0))
             };
-            next_free_row = next_free_row.max(r + 1);
+            let (r, c) = first_free_cell(&occupied, r, c, grid_cols, layout.spec.items.len());
+            occupied.push(GridCellBlock { row: r, col: c, row_span: 1, col_span: 1 });
             panel_rows.push(r);
             panel_cols.push(c);
             panel_cursor += 1;
@@ -675,7 +712,10 @@ pub(super) fn compile_protrusion_grid_layout(
             };
             RectPt::new(x, cr.y, w, h)
         } else {
-            super::shared_legend::compute_freeform_shared_legend_rect(shared_spec, &prep, &panels, solved.page_width_pt, solved.page_height_pt)
+            let rect =
+                super::shared_legend::compute_freeform_shared_legend_rect(shared_spec, &prep, &panels, solved.page_width_pt, solved.page_height_pt);
+            super::shared_legend::warn_if_shared_legend_overlaps_panels(&mut scene, rect, &panels);
+            rect
         };
         (prep, lstyle, rect)
     });

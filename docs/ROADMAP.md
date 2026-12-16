@@ -749,6 +749,16 @@ Add direct line-end series labelling and dismissible advisory design warnings (e
 - [x] Add direct series labels at line ends for graphs with two to four line or curve series: nudge colliding labels apart vertically before falling back to the legend, and keep placed direct labels movable on the canvas (closes `FD7`).
 - [x] Add the advisory `ChartWarning` checks (more than `8` colour-coded categories or exceeding the active palette's distinct colour count, `3+` simultaneous non-positional encodings, overplotting, alphabetical ordering, angle encodings, one-sided diverging colour maps, box plots with `n < 5`, and bar charts on log or broken value axes; Krzywinski & Altman, 2014), shown apart from error warnings and dismissible per graph (closes `FD11`).
 
+### R24.10 Symlog/asinh scale verification and raincloud marker follow-ups
+Owner: open · Status: todo · Was: code review of `feature/makie-plotting-upgrades` 2026-12-16 · Depends on: none · Gate: post-Beta (non-blocking)
+
+Small follow-ups from reviewing the plotting upgrades branch (Raincloud, symlog/asinh scales, colour-scale bins). None blocks the branch; each is a test-rigour or consistency gap.
+
+- [ ] Restore the original absolute `< 1e-12` round-trip tolerance for the pre-existing axis scales in `crates/math/src/lib.rs`, and give `Symlog10`/`Asinh` their own documented relative tolerance, instead of loosening the shared check to `1e-11 * |u|.max(1)` for every scale (`AGENTS.md`: never loosen tolerances on existing tests).
+- [ ] Add an independent `D1` oracle under `tests/oracles/` for the `Symlog10` and `Asinh` forward and inverse transforms (pinned R or Python, not CurveBook's own formula), covering the linear threshold, both signs, subnormals, and values near `1e308`.
+- [ ] Draw Raincloud points with the series' marker shape and fill, rather than always `MarkerShape::Circle` in the stroke colour, so marker settings and Apply Graph Style carry over like they do for other column plots.
+- [ ] Make `ColorScale::Symlog10` (colour mapping, `crates/doc/src/graph/series.rs`) and `AxisScale::Symlog10` use the same transform: one is piecewise and the other is the smooth form, yet both are labelled "Symlog" with a linear threshold. Share one function, or name and document the two separately, and test that a colour bar and an axis with the same threshold put ticks at the same positions.
+
 ### Flow cytometry standard files (nice to have at some point)
 
 Read the two open ISAC standards — the FCS data file (3.1 and 3.2) and the Gating-ML 2.0 gating file — and turn a folder of gated samples into an ordinary CurveBook table: one row per sample, with population counts, percentages, and channel statistics next to sample and well metadata. Existing analyses, `.cbplate` layouts, and `R17.12` reshaping take over from there. Single events never become table rows: one file can approach `MAX_SHEET_CELLS` on its own, so FCS files stay outside the project and are referenced by path and fingerprint.

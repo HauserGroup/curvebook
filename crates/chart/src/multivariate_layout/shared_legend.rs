@@ -8,7 +8,7 @@ use crate::ResolvedFigureStyle;
 use crate::markers::MarkerSizingMode;
 use crate::scales::LegendEntry;
 use crate::scales::legend_merge::{PreparedSharedLegend, prepare_shared_legend, render_shared_legend_in_rect};
-use crate::scene::{ChartError, ChartScene, RectPt};
+use crate::scene::{ChartError, ChartScene, ChartWarning, RectPt};
 
 /// Collect raw [`LegendEntry`] rows from compiled panels in reading order (`F6.5`).
 pub(super) fn collect_panel_legend_entries(
@@ -89,6 +89,39 @@ pub(super) fn compute_freeform_shared_legend_rect(
     let x = crate::clamp_f64_safe(raw_x, 4.0, (page_w - w - 4.0).max(4.0));
     let y = crate::clamp_f64_safe(raw_y, 4.0, (page_h - h - 4.0).max(4.0));
     RectPt::new(x, y, w, h)
+}
+
+/// Warn when a freeform shared legend lands on a panel.
+///
+/// Freeform layouts keep every item where the user put it, so a legend that cannot fit beside the
+/// panels (for example when they fill the page width) is clamped onto them. Report that instead of
+/// silently covering data; the protrusion grid reserves the legend's space automatically.
+pub(super) fn warn_if_shared_legend_overlaps_panels(scene: &mut ChartScene, rect: RectPt, panels: &[PlacedPanel]) {
+    const MIN_OVERLAP_PT: f64 = 0.5;
+    let overlapped: Vec<String> = panels
+        .iter()
+        .filter(|p| {
+            let b = p.bounds;
+            let ow = rect.right().min(b.right()) - rect.x.max(b.x);
+            let oh = rect.bottom().min(b.bottom()) - rect.y.max(b.y);
+            ow > MIN_OVERLAP_PT && oh > MIN_OVERLAP_PT
+        })
+        .map(|p| (p.panel_idx + 1).to_string())
+        .collect();
+    if overlapped.is_empty() {
+        return;
+    }
+    scene.warnings.push(ChartWarning::new(
+        "shared_legend_overlaps_panel",
+        format!(
+            "shared legend ({:.1},{:.1} {:.1}x{:.1} pt) overlaps panel(s) {}; leave room beside the panels or enable the protrusion grid",
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+            overlapped.join(", ")
+        ),
+    ));
 }
 
 pub(super) fn emit_shared_legend_primitives(

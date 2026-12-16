@@ -11,7 +11,9 @@ use super::layout_vocab::{
     compute_reading_order_and_rows, suppression_key,
 };
 use super::protrusions::{ProtrusionCompileCtx, compile_protrusion_grid_layout};
-use super::shared_legend::{compute_freeform_shared_legend_rect, emit_shared_legend_primitives, prepare_layout_shared_legend};
+use super::shared_legend::{
+    compute_freeform_shared_legend_rect, emit_shared_legend_primitives, prepare_layout_shared_legend, warn_if_shared_legend_overlaps_panels,
+};
 use crate::ResolvedFigureStyle;
 use crate::scales::legend_merge::PreparedSharedLegend;
 use crate::scales::parse_multiline_markup;
@@ -307,6 +309,7 @@ pub(crate) fn compile_layout_scene_with_typography(
         prepare_layout_shared_legend(layout, doc, &panels, &compiled_graphs, &reading_order, Some((page_pt.width - 16.0).max(80.0)), typography).map(
             |(prep, lstyle)| {
                 let rect = compute_freeform_shared_legend_rect(&layout.spec.shared_legend, &prep, &panels, page_pt.width, page_pt.height);
+                warn_if_shared_legend_overlaps_panels(&mut scene, rect, &panels);
                 (prep, lstyle, rect)
             },
         )

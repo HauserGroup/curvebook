@@ -241,12 +241,14 @@ pub(super) fn parse_series_patch(val: &Value, allow_slot_keys: bool) -> Result<S
     Ok(patch)
 }
 
-pub(super) fn apply_single_series_patch(series: &mut SeriesSpec, val: &Value, allow_slot_keys: bool) -> Result<(), EngineError> {
+pub(super) fn apply_single_series_patch(series: &mut SeriesSpec, palette: PaletteId, val: &Value, allow_slot_keys: bool) -> Result<(), EngineError> {
     let patch = parse_series_patch(val, allow_slot_keys)?;
-    apply_parsed_series_patch(series, &patch)
+    apply_parsed_series_patch(series, palette, &patch)
 }
 
-pub(super) fn apply_parsed_series_patch(series: &mut SeriesSpec, patch: &SeriesPatch) -> Result<(), EngineError> {
+/// Apply a parsed series patch; `palette` is the owning graph's palette, used to recolour a series
+/// bound to a new `palette_slot` when the patch carries no explicit `color`.
+pub(super) fn apply_parsed_series_patch(series: &mut SeriesSpec, palette: PaletteId, patch: &SeriesPatch) -> Result<(), EngineError> {
     if let Some(ref src) = patch.source_sheet_id {
         series.source_sheet_id = parse_sheet_id(src)?;
     }
@@ -274,7 +276,11 @@ pub(super) fn apply_parsed_series_patch(series: &mut SeriesSpec, patch: &SeriesP
         series.set_custom_color(parse_rgba8(color_val)?);
     }
     if let Some(slot_opt) = patch.palette_slot {
-        series.palette_slot = slot_opt;
+        match slot_opt {
+            // An explicit colour already painted the series; only record the semantic binding.
+            Some(slot) if patch.color.is_none() => series.bind_palette_slot(palette, slot),
+            _ => series.palette_slot = slot_opt,
+        }
     }
     if let Some(ref pat_val) = patch.fill_pattern {
         series.fill_pattern = parse_serde_enum(pat_val, "`fill_pattern`")?;

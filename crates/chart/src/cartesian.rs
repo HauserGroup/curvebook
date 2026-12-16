@@ -588,7 +588,13 @@ pub(crate) fn axis_aspect_span(axis: &crate::xy::SegmentedAxis) -> Option<f64> {
 }
 
 /// Shrink `plot_rect` cleanly inside itself to satisfy `mode` without overflowing margins or collapsing tiny canvases.
+///
+/// A layout protrusion grid that pins this panel's plot rectangle (`plot_rect_override`) wins over the
+/// aspect mode: shrinking the pinned rectangle would break the axis alignment the grid exists to provide.
 pub(crate) fn apply_aspect_mode_to_plot_rect(plot_rect: RectPt, mode: AspectMode, x_span: Option<f64>, y_span: Option<f64>) -> RectPt {
+    if crate::scene::active_layout_overrides().plot_rect_override.is_some() {
+        return plot_rect;
+    }
     let w = plot_rect.width;
     let h = plot_rect.height;
     if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {

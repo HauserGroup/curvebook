@@ -415,6 +415,7 @@ fn preflight_check_scene_scaled(scene: &ChartScene, typography: &ExportTypograph
                 | "legend_overlaps_plot"
                 | "legend_layout_overflow"
                 | "layout_item_out_of_bounds"
+                | "shared_legend_overlaps_panel"
         ) {
             issues.push(PreflightIssue { code: w.code.clone(), severity: String::from("warn"), message: w.message.clone() });
         }
