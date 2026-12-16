@@ -336,14 +336,7 @@ impl LoadedFontFace {
         resolved
     }
 
-    pub(super) fn outline_char(
-        &self,
-        ch: char,
-        slope: SpanSlope,
-        origin_x_pt: f64,
-        origin_y_pt: f64,
-        font_size_pt: f64,
-    ) -> Option<(Vec<GlyphOutlineCmd>, f64)> {
+    pub(super) fn outline_char(&self, ch: char, slope: SpanSlope, origin_x_pt: f64, origin_y_pt: f64, font_size_pt: f64) -> Option<OutlinedSfntChar> {
         let (gid, face_adv_em) = self.lookup_char(ch)?;
         let unit_cmds = SystemFontSet::cached_unit_em_outline(gid, self)?;
         let visible = !ch.is_whitespace() && !ch.is_control() && !is_invisible_ignorable_char(ch);
@@ -353,7 +346,7 @@ impl LoadedFontFace {
         let slant = slope == SpanSlope::Italic && !self.meta.is_italic;
         let cmds = materialize_unit_em_outline(&unit_cmds, origin_x_pt, origin_y_pt, font_size_pt, slant)?;
         let adv_em = if is_combining_mark(ch) || is_invisible_ignorable_char(ch) || ch.is_control() { 0.0 } else { face_adv_em };
-        Some((cmds, adv_em))
+        Some(OutlinedSfntChar { commands: cmds, advance_em: adv_em, font_cache_id: self.face_uid, glyph_id: gid, synthetic_slant: slant })
     }
 }
 
@@ -591,7 +584,7 @@ impl SystemFontSet {
         face.parsed().and_then(|ttf| outline_ttf_glyph_unit_em_by_gid(&ttf, gid))
     }
 
-    pub(crate) fn outline_char_with_face_name(&self, req: CharOutlineRequest) -> Option<(Vec<GlyphOutlineCmd>, f64, String)> {
+    pub(crate) fn outline_char_with_face_name(&self, req: CharOutlineRequest) -> Option<(OutlinedSfntChar, String)> {
         let CharOutlineRequest { family, weight, slope, ch, origin_x_pt, origin_y_pt, font_size_pt } = req;
         let order = self.face_order(family, weight, slope);
         for &idx in order {
@@ -599,8 +592,8 @@ impl SystemFontSet {
             if is_curvebook_symbol_fallback_face(&face.name, &face.meta.family_name) {
                 continue;
             }
-            if let Some((cmds, adv_em)) = face.outline_char(ch, slope, origin_x_pt, origin_y_pt, font_size_pt) {
-                return Some((cmds, adv_em, face.name.clone()));
+            if let Some(outlined) = face.outline_char(ch, slope, origin_x_pt, origin_y_pt, font_size_pt) {
+                return Some((outlined, face.name.clone()));
             }
         }
         None
@@ -894,6 +887,15 @@ impl TextMeasurer for SystemFontSet {
     fn shape_line(&self, style: &UiTextStyle, text: &str, dpi: u16) -> ShapedTextLine {
         self.shape_internal(style, text, dpi, None, true)
     }
+}
+
+/// Outlined SFNT glyph commands paired with advance width and font/glyph identity for deduplication.
+pub(crate) struct OutlinedSfntChar {
+    pub commands: Vec<GlyphOutlineCmd>,
+    pub advance_em: f64,
+    pub font_cache_id: u64,
+    pub glyph_id: u16,
+    pub synthetic_slant: bool,
 }
 
 /// Parameters for outlining a single character with [`SystemFontSet`].

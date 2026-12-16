@@ -204,3 +204,39 @@ fn raw_stream_budget_aborts_incrementally_before_later_primitives() {
     let exact_len = text.get(stream_start..).and_then(|rest| rest.find("\nendstream")).expect("stream end");
     render_pdf_page_refs_with_limits(&[&small], &opts, exact_len, MAX_PDF_OUTPUT_BYTES).expect("exact raw_stream_limit boundary must succeed");
 }
+
+#[test]
+fn pdf_content_stream_trims_trailing_zeros_and_normalizes_negative_zero() {
+    use curvebook_chart::{ChartScene, Path2D, PointPt, PositionedText, ScenePrimitive, StrokePaint, TextAnchor};
+    use curvebook_palette::Rgba8;
+    use curvebook_text::RichText;
+
+    use crate::{PdfExportOptions, render_pdf};
+
+    let mut scene = ChartScene::new("pdf-trim", "Compact Numbers", 200.0, 100.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::line(PointPt::new(-0.0001, 25.5), PointPt::new(100.0, 50.0)),
+        fill: None,
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.5)),
+        clip: None,
+    });
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("Trim"),
+        anchor_pt: PointPt::new(10.0, 20.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let pdf = render_pdf(&scene, &PdfExportOptions { compress_streams: false, outline_text: false, ..PdfExportOptions::default() })
+        .expect("render compact pdf");
+    let raw = String::from_utf8_lossy(&pdf);
+    assert!(raw.contains("0 74.5 m\n"), "expected trimmed coordinates with -0 normalized to 0:\n{raw}");
+    assert!(raw.contains("100 50 l\n"), "expected integer coordinates without .000:\n{raw}");
+    assert!(raw.contains("1.5 w "), "expected trimmed stroke width 1.5:\n{raw}");
+    assert!(raw.contains("12 Tf\n"), "expected trimmed font size 12 Tf:\n{raw}");
+    assert!(!raw.contains("-0 "), "must not emit negative zero in PDF stream:\n{raw}");
+    assert!(!raw.contains(".000 m"), "must not emit trailing .000 on move coordinates:\n{raw}");
+    assert!(!raw.contains("12.00 Tf"), "must not emit trailing .00 on integer font size:\n{raw}");
+}

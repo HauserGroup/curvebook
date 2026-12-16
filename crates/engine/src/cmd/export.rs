@@ -1041,12 +1041,9 @@ mod tests {
         let svg_opaque_str = svg_opaque.payload["svg"].as_str().expect("opaque svg str");
         let svg_trans = session.execute("graph.exportSvg", json!({ "sheet_id": "g1", "transparent_bg": true })).expect("transparent svg");
         let svg_trans_str = svg_trans.payload["svg"].as_str().expect("transparent svg str");
+        assert!(svg_opaque_str.contains("d=\"M0 0 H252 V180 H0 Z\" fill=\"#FFFFFF\""), "opaque SVG must include white paper fill: {svg_opaque_str}");
         assert!(
-            svg_opaque_str.contains("d=\"M0 0 L252 0 L252 180 L0 180 Z\" fill=\"#FFFFFF\""),
-            "opaque SVG must include white paper fill: {svg_opaque_str}"
-        );
-        assert!(
-            !svg_trans_str.contains("d=\"M0 0 L252 0 L252 180 L0 180 Z\" fill=\"#FFFFFF\""),
+            !svg_trans_str.contains("d=\"M0 0 H252 V180 H0 Z\" fill=\"#FFFFFF\""),
             "transparent SVG must omit full-canvas white paper fill: {svg_trans_str}"
         );
 

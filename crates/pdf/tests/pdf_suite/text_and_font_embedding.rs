@@ -199,10 +199,10 @@ fn sec10_01_pdf_ttf_cmap_fallback_bold_italic_and_combining_context() {
     let subset_parsed = super::parse_pdf_strict(&subset_pdf, &[b"%PDF-1.7\n"], true).expect("parse subset pdf");
     let subset_stream = String::from_utf8(subset_parsed.page_content_streams()[0].2.clone()).expect("UTF-8 stream");
     let subset_decoded = subset_parsed.decode_page_text(0);
-    assert!(subset_stream.contains("/F6 12.00 Tf\n<0001> Tj"), "mapped 'A' (GID 1) should use /F6 Type0 hex GID:\n{subset_stream}");
+    assert!(subset_stream.contains("/F6 12 Tf\n<0001> Tj"), "mapped 'A' (GID 1) should use /F6 Type0 hex GID:\n{subset_stream}");
     assert!(subset_decoded.contains("A|"), "ToUnicode must decode GID 1 back to 'A': {subset_decoded}");
-    assert!(!subset_stream.contains("/F1 12.00 Tf"), "unmapped WinAnsi '€' must outline via typography fallback instead of unembedded /F1");
-    assert!(!subset_stream.contains("/F4 12.00 Tf"), "unmapped symbol '±' must outline via typography fallback instead of unembedded /F4");
+    assert!(!subset_stream.contains("/F1 12 Tf"), "unmapped WinAnsi '€' must outline via typography fallback instead of unembedded /F1");
+    assert!(!subset_stream.contains("/F4 12 Tf"), "unmapped symbol '±' must outline via typography fallback instead of unembedded /F4");
     assert!(subset_stream.contains(" m\n"), "unmapped '€' and '±' must emit vector outline paths");
 
     // 2. Bold + Italic + Combining-mark context on embedded Regular TTF.
@@ -231,10 +231,10 @@ fn sec10_01_pdf_ttf_cmap_fallback_bold_italic_and_combining_context() {
     let styled_decoded = styled_parsed.decode_page_text(0);
     assert!(styled_stream.contains("2 Tr\n"), "Bold on Regular TTF must emit fill+stroke text rendering mode 2 Tr");
     assert!(styled_stream.contains("0 Tr\n"), "Must reset 0 Tr after leaving Bold");
-    assert!(styled_stream.contains("0.212500"), "Italic on upright TTF must apply oblique shear Tm");
-    assert!(!styled_stream.contains("/F2 12.00 Tf"), "Mapped Bold TTF span must stay in /F6 instead of Core-14 Helvetica-Bold");
-    assert!(!styled_stream.contains("/F3 12.00 Tf"), "Mapped Italic TTF span must stay in /F6 instead of Core-14 Helvetica-Oblique");
-    assert!(styled_stream.contains("/F6 12.00 Tf\n<"), "Bold TTF text should emit under /F6 Type0 hex GID");
+    assert!(styled_stream.contains("0.2125"), "Italic on upright TTF must apply oblique shear Tm");
+    assert!(!styled_stream.contains("/F2 12 Tf"), "Mapped Bold TTF span must stay in /F6 instead of Core-14 Helvetica-Bold");
+    assert!(!styled_stream.contains("/F3 12 Tf"), "Mapped Italic TTF span must stay in /F6 instead of Core-14 Helvetica-Oblique");
+    assert!(styled_stream.contains("/F6 12 Tf\n<"), "Bold TTF text should emit under /F6 Type0 hex GID");
     assert!(styled_decoded.contains("Bold |"), "Bold TTF text must decode via ToUnicode: {styled_decoded}");
     assert!(styled_decoded.contains("Ital |"), "Italic TTF text must decode via ToUnicode: {styled_decoded}");
     // Non-composable `'q\u{0301}'` cluster is grouped cleanly into outlined vector fallback alongside selectable ` ok`.

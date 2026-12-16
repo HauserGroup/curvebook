@@ -6,12 +6,6 @@ use super::SvgError;
 #[cfg(test)]
 use super::{DEFAULT_FONT_FAMILY, face_allows_svg_embedding};
 
-pub(super) fn write_pt(dst: &mut String, pt: PointPt, prec: usize) -> Result<(), SvgError> {
-    write_scalar(dst, pt.x, prec)?;
-    dst.push(' ');
-    write_scalar(dst, pt.y, prec)
-}
-
 pub(super) fn write_opacity(dst: &mut String, alpha: u8, prec: usize) -> Result<(), SvgError> {
     write_scalar(dst, f64::from(alpha) / 255.0, prec)
 }
@@ -23,11 +17,11 @@ pub(super) fn write_opacity(dst: &mut String, alpha: u8, prec: usize) -> Result<
 /// Returns [`SvgError::InvalidScene`] when `value` is non-finite (`NaN` or `±Inf`).
 pub fn fmt_compact_f64(value: f64, prec: usize) -> Result<String, SvgError> {
     let mut s = String::with_capacity(16);
-    write_compact_f64(&mut s, value, prec)?;
+    write_scalar(&mut s, value, prec)?;
     Ok(s)
 }
 
-pub(super) fn write_compact_f64(dst: &mut String, value: f64, prec: usize) -> Result<(), SvgError> {
+pub(super) fn write_scalar(dst: &mut String, value: f64, prec: usize) -> Result<(), SvgError> {
     if !value.is_finite() {
         return Err(SvgError::InvalidScene { message: String::from("non-finite floating-point value in scene") });
     }
@@ -48,12 +42,8 @@ pub(super) fn write_compact_f64(dst: &mut String, value: f64, prec: usize) -> Re
     Ok(())
 }
 
-pub(super) fn write_scalar(dst: &mut String, value: f64, prec: usize) -> Result<(), SvgError> {
-    write_compact_f64(dst, value, prec)
-}
-
 pub(super) fn write_style_scalar(dst: &mut String, value: f64, prec: usize, style_prec: usize) -> Result<(), SvgError> {
-    write_compact_f64(dst, value, prec.max(style_prec))
+    write_scalar(dst, value, prec.max(style_prec))
 }
 
 pub(super) fn format_pt(pt: PointPt, prec: usize) -> Result<(String, String), SvgError> {

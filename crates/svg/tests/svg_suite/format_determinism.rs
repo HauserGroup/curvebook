@@ -373,8 +373,8 @@ fn r29_2_golden_dose_response_svg_unchanged_apart_from_labels() -> TestResult {
             "bundled export fonts must emit Liberation Sans font-family stack"
         );
     }
-    assert!(svg.contains("d=\"M56 216 L274 216\""), "expected compact X axis spine path in SVG");
-    assert!(svg.contains("d=\"M56 216 L56 32\""), "expected compact Y axis spine path in SVG");
+    assert!(svg.contains("d=\"M56 216 H274\""), "expected compact X axis spine path in SVG:\n{svg}");
+    assert!(svg.contains("d=\"M56 216 V32\""), "expected compact Y axis spine path in SVG:\n{svg}");
     assert!(svg.contains("<g id=\"axes\">"), "expected semantic axes group in SVG");
     assert!(svg.contains("<g id=\"ticks\">"), "expected semantic ticks group in SVG");
     assert!(svg.contains("<g id=\"titles\">"), "expected semantic titles group in SVG");

@@ -188,37 +188,37 @@ fn verify_page1_geometry_and_text(page1_stream: &str, decoded_p1: &str) {
     // C1=(143.333, 193.333)->y_pdf=146.667, C2=(206.667, 160.000)->y_pdf=180.000, P2=(260.000, 220.000)
     let has_primary = curvebook_text::ExportTypography::global_default().has_primary_face();
     let (reg, bold, ital, bi) = if has_primary { ("/F6", "/F7", "/F8", "/F9") } else { ("/F1", "/F2", "/F3", "/F5") };
-    let reg_12 = format!("{reg} 12.00 Tf");
-    let reg_84 = format!("{reg} 8.40 Tf");
+    let reg_12 = format!("{reg} 12 Tf");
+    let reg_84 = format!("{reg} 8.4 Tf");
 
     let common_checks: &[(&str, &str)] = &[
-        ("143.333 146.667 206.667 180.000 260.000 220.000 c", "exact quad-to-cubic elevation missing"),
+        ("143.333 146.667 206.667 180 260 220 c", "exact quad-to-cubic elevation missing"),
         ("/GSa076 gs", "translucent ribbon ExtGState missing"),
         ("/GSs255 gs", "opaque stroke ExtGState reset missing"),
         ("1 J 1 j", "round cap/join missing"),
-        ("[5.625 2.500 1.250 2.500] 0 d", "dash-dot pattern missing"),
+        ("[5.625 2.5 1.25 2.5] 0 d", "dash-dot pattern missing"),
         ("re W n", "rectangular clip operator missing"),
         (" rg\n", "sRGB fill operator missing"),
         (" RG ", "sRGB stroke operator missing"),
         ("BT\n", "PDF text block open missing"),
         ("ET\n", "PDF text block close missing"),
         (reg_12.as_str(), "Regular 12pt Tf missing"),
-        ("4.200 Ts", "superscript baseline shift missing"),
-        (reg_84.as_str(), "superscript Regular 8.40pt Tf missing"),
-        ("0.000 Ts", "baseline reset Ts missing"),
-        ("-2.200 Ts", "subscript baseline shift missing"),
+        ("4.2 Ts", "superscript baseline shift missing"),
+        (reg_84.as_str(), "superscript Regular 8.4pt Tf missing"),
+        ("0 Ts", "baseline reset Ts missing"),
+        ("-2.2 Ts", "subscript baseline shift missing"),
         ("0.707107 -0.707107 0.707107 0.707107 ", "45-degree rotation Tm missing"),
-        ("0.000000 -1.000000 1.000000 0.000000 ", "90-degree rotation Tm missing"),
+        ("0 -1 1 0 ", "90-degree rotation Tm missing"),
     ];
     for &(needle, msg) in common_checks {
         assert!(page1_stream.contains(needle), "{msg}: expected `{needle}`");
     }
 
     if has_primary {
-        assert!(page1_stream.contains(&format!("{bold} 10.00 Tf")), "Bold Type0 Tf missing");
-        assert!(page1_stream.contains(&format!("{ital} 10.00 Tf")), "Italic Type0 Tf missing");
-        assert!(page1_stream.contains(&format!("{bi} 10.00 Tf")), "BoldItalic Type0 Tf missing");
-        assert!(page1_stream.contains(&format!("-2.000 Ts\n{reg} 7.00 Tf")), "manual RichSpan subscript scale/rise missing");
+        assert!(page1_stream.contains(&format!("{bold} 10 Tf")), "Bold Type0 Tf missing");
+        assert!(page1_stream.contains(&format!("{ital} 10 Tf")), "Italic Type0 Tf missing");
+        assert!(page1_stream.contains(&format!("{bi} 10 Tf")), "BoldItalic Type0 Tf missing");
+        assert!(page1_stream.contains(&format!("-2 Ts\n{reg} 7 Tf")), "manual RichSpan subscript scale/rise missing");
         for expected in
             ["10", "−", "6", "mol·L", "50", "±", "µ", "α", "β", "γ", "Δ", "χ", "²", "≤", "≥", "×", "≈", "∞", "°", "p < 0.0001", "K", "V", "max"]
         {
@@ -227,7 +227,7 @@ fn verify_page1_geometry_and_text(page1_stream: &str, decoded_p1: &str) {
     } else {
         let core14_checks: &[(&str, &str)] = &[
             ("(10) Tj", "base mantissa `10` missing"),
-            ("/F4 8.40 Tf", "superscript Symbol switch for Unicode minus missing"),
+            ("/F4 8.4 Tf", "superscript Symbol switch for Unicode minus missing"),
             ("(-) Tj", "Symbol minus sign missing"),
             ("(6) Tj", "superscript exponent `6` missing"),
             ("( mol\\267L) Tj", "WinAnsi middle-dot escape missing"),
@@ -246,10 +246,10 @@ fn verify_page1_geometry_and_text(page1_stream: &str, decoded_p1: &str) {
             ("(\\273) Tj", "Symbol approx missing"),
             ("(\\245) Tj", "Symbol infinity missing"),
             ("(\\260) Tj", "Symbol degree missing"),
-            ("/F2 10.00 Tf\n(p < 0.0001) Tj", "Bold Helvetica p-value label missing"),
-            ("/F3 10.00 Tf\n(K) Tj", "Italic Helvetica K label missing"),
-            ("/F5 10.00 Tf\n(V) Tj", "BoldOblique Helvetica V label missing"),
-            ("-2.000 Ts\n/F1 7.00 Tf\n(max) Tj", "manual RichSpan subscript scale/rise missing"),
+            ("/F2 10 Tf\n(p < 0.0001) Tj", "Bold Helvetica p-value label missing"),
+            ("/F3 10 Tf\n(K) Tj", "Italic Helvetica K label missing"),
+            ("/F5 10 Tf\n(V) Tj", "BoldOblique Helvetica V label missing"),
+            ("-2 Ts\n/F1 7 Tf\n(max) Tj", "manual RichSpan subscript scale/rise missing"),
         ];
         for &(needle, msg) in core14_checks {
             assert!(page1_stream.contains(needle), "{msg}: expected `{needle}`");
@@ -287,7 +287,7 @@ fn spike_s2_selectable_vector_pdf_greek_super_sub_rotation_and_xref_fidelity() -
 
     verify_page1_geometry_and_text(&page1_stream, &parsed.decode_page_text(0));
 
-    assert!(page2_stream.contains("0.000000 1.000000 -1.000000 0.000000 "), "-90-degree rotation Tm missing");
+    assert!(page2_stream.contains("0 1 -1 0 "), "-90-degree rotation Tm missing");
     if curvebook_text::ExportTypography::global_default().has_primary_face() {
         let decoded_p2 = parsed.decode_page_text(1);
         assert!(decoded_p2.contains("ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩ"), "full uppercase Greek Type0 round-trip mismatch: {decoded_p2}");

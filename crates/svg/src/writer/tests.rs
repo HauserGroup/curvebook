@@ -350,3 +350,154 @@ fn unclosed_push_group_and_extra_pop_group_emit_well_formed_svg() {
     assert!(svg.contains("<g id=\"outer\">"));
     assert!(svg.contains("<g id=\"outer-2\">"));
 }
+
+#[test]
+fn svg_scalar_trims_trailing_zeros_and_normalizes_negative_zero() {
+    use super::format::format_scalar;
+
+    assert_eq!(format_scalar(10.0, 3).expect("10.0"), "10");
+    assert_eq!(format_scalar(1.5, 3).expect("1.5"), "1.5");
+    assert_eq!(format_scalar(1.25, 2).expect("1.25"), "1.25");
+    assert_eq!(format_scalar(-0.0, 3).expect("-0.0"), "0");
+    assert_eq!(format_scalar(-0.0001, 3).expect("-0.0001"), "0");
+    assert_eq!(format_scalar(-0.0001, 0).expect("-0.0001 prec 0"), "0");
+    assert_eq!(format_scalar(100.0, 0).expect("100.0 prec 0"), "100");
+    assert!(format_scalar(f64::NAN, 3).is_err());
+    assert!(format_scalar(f64::INFINITY, 3).is_err());
+}
+
+#[test]
+fn svg_path_elides_zero_delta_lineto_and_collapses_orthogonal_segments() {
+    use curvebook_chart::{ChartScene, Path2D, PathCmd, PointPt, ScenePrimitive, StrokePaint};
+    use curvebook_palette::Rgba8;
+
+    use crate::{SvgExportOptions, render_svg, validate_svg_structure};
+
+    let mut scene = ChartScene::new("svg-hv", "Orthogonal", 400.0, 300.0, None);
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D {
+            commands: vec![
+                PathCmd::MoveTo(PointPt::new(100.125, 200.25)),
+                // Zero-delta at prec=3 -> elided.
+                PathCmd::LineTo(PointPt::new(100.1251, 200.2501)),
+                // Horizontal with shorter relative delta (+5 vs 105.125) -> h5.
+                PathCmd::LineTo(PointPt::new(105.125, 200.25)),
+                // Vertical with shorter relative delta (-2 vs 198.25) -> v-2.
+                PathCmd::LineTo(PointPt::new(105.125, 198.25)),
+                // Horizontal back to 10 (abs "10" shorter than rel "-95.125") -> H10.
+                PathCmd::LineTo(PointPt::new(10.0, 198.25)),
+                // Vertical to 5 (abs "5" shorter than rel "-193.25") -> V5.
+                PathCmd::LineTo(PointPt::new(10.0, 5.0)),
+                PathCmd::Close,
+                // After Close, current point resets to subpath start (100.125, 200.25);
+                // a vertical move from subpath start must collapse to V/v.
+                PathCmd::LineTo(PointPt::new(100.125, 210.25)),
+            ],
+        },
+        fill: None,
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
+        clip: None,
+    });
+
+    let svg = render_svg(&scene, &SvgExportOptions { precision: 3, ..SvgExportOptions::default() }).expect("render orthogonal svg");
+    validate_svg_structure(&svg).expect("valid orthogonal svg");
+    assert!(svg.contains("d=\"M100.125 200.25 h5 v-2 H10 V5 Z v10\""), "expected compact H/V/h/v path with zero-delta LineTo elided:\n{svg}");
+}
+
+#[test]
+fn svg_outlined_glyphs_deduplicate_into_defs_and_use_with_group_rotation() {
+    use curvebook_chart::{ChartScene, PointPt, PositionedText, ScenePrimitive, TextAnchor};
+    use curvebook_palette::Rgba8;
+    use curvebook_text::{ExportTypography, RichText, build_minimal_truetype_font};
+
+    use crate::{SvgExportOptions, render_svg_with_typography, validate_svg_structure};
+
+    let ttf_bytes = build_minimal_truetype_font();
+    let typo = ExportTypography::with_custom_ttf(&ttf_bytes).expect("minimal ttf").without_fallbacks();
+
+    let mut single_scene = ChartScene::new("glyph-dedup-1", "Single", 300.0, 120.0, None);
+    single_scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("A"),
+        anchor_pt: PointPt::new(20.0, 60.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let mut repeat_scene = ChartScene::new("glyph-dedup-2", "Repeated", 300.0, 120.0, None);
+    repeat_scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("AAAAAAAAAA"),
+        anchor_pt: PointPt::new(20.0, 60.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    repeat_scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("AAAAA"),
+        anchor_pt: PointPt::new(20.0, 90.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: -45.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let opts = SvgExportOptions { outline_text: true, ..SvgExportOptions::default() };
+    let svg_single = render_svg_with_typography(&single_scene, &opts, &typo, None).expect("single glyph svg");
+    let svg_repeat = render_svg_with_typography(&repeat_scene, &opts, &typo, None).expect("repeated glyph svg");
+    validate_svg_structure(&svg_single).expect("valid single svg");
+    validate_svg_structure(&svg_repeat).expect("valid repeated svg");
+
+    // 15 occurrences of 'A' share a single `<path id="cb-<12hex>-g0" .../>` in `<defs>`.
+    assert!(svg_repeat.contains("xmlns:xlink=\"http://www.w3.org/1999/xlink\""), "outlined SVG with <use> defs must declare xmlns:xlink");
+    let (_, after_id) = svg_repeat.split_once("<path id=\"").unwrap_or(("", ""));
+    let (glyph_id, _) = after_id.split_once('"').unwrap_or(("", ""));
+    assert!(
+        glyph_id.starts_with("cb-") && glyph_id.ends_with("-g0") && glyph_id.len() == "cb-".len() + 12 + "-g0".len(),
+        "unexpected prefixed glyph id {glyph_id:?}"
+    );
+    assert_eq!(svg_repeat.matches("<path id=\"").count(), 1, "expected exactly 1 deduplicated glyph <path> def:\n{svg_repeat}");
+    let use_needle = format!("<use xlink:href=\"#{glyph_id}\" href=\"#{glyph_id}\"");
+    assert_eq!(svg_repeat.matches(&use_needle).count(), 15, "expected 15 <use> instances referencing #{glyph_id}:\n{svg_repeat}");
+    assert!(
+        svg_repeat.contains("<g transform=\"rotate(-45, 20, 90)\">"),
+        "expected single <g transform=\"rotate(...)\"> wrapper for rotated outlined text:\n{svg_repeat}"
+    );
+    // Size stays compact: 15 glyphs must be well under 10x a single glyph SVG.
+    assert!(
+        svg_repeat.len() < svg_single.len() * 10,
+        "deduplicated 15-glyph SVG ({} B) should be compact vs single-glyph ({} B)",
+        svg_repeat.len(),
+        svg_single.len()
+    );
+}
+
+#[test]
+fn svg_path_preserves_zero_length_stroked_subpath_dot() {
+    use curvebook_chart::{ChartScene, LineCap, Path2D, PathCmd, PointPt, ScenePrimitive, StrokePaint};
+    use curvebook_palette::Rgba8;
+
+    use crate::{SvgExportOptions, render_svg, validate_svg_structure};
+
+    let mut scene = ChartScene::new("svg-dot", "Stroked Dot", 100.0, 100.0, None);
+    let mut stroke = StrokePaint::solid(Rgba8::BLACK, 4.0);
+    stroke.cap = LineCap::Round;
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D {
+            commands: vec![
+                PathCmd::MoveTo(PointPt::new(10.0, 20.0)),
+                PathCmd::LineTo(PointPt::new(10.0, 20.0)),
+                PathCmd::MoveTo(PointPt::new(50.0, 60.0)),
+                PathCmd::LineTo(PointPt::new(50.0, 60.0)),
+            ],
+        },
+        fill: None,
+        stroke: Some(stroke),
+        clip: None,
+    });
+
+    let svg = render_svg(&scene, &SvgExportOptions::default()).expect("render zero-length stroked dots");
+    validate_svg_structure(&svg).expect("valid dot svg");
+    assert!(svg.contains("d=\"M10 20 h0 M50 60 h0\""), "zero-length stroked subpaths must retain segment for cap rendering:\n{svg}");
+}
