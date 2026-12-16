@@ -3,7 +3,8 @@
 
 use curvebook_testkit::assert_approx_eq;
 use curvebook_text::{
-    ExportTypography, RichText, SystemFontSet, TextMeasurer, UiTextStyle, measure_text_pt_with_typography, outline_rich_text_with_typography,
+    ExportTypography, RichText, SystemFontSet, TextLayoutContext, TextMeasurer, UiTextStyle, measure_text_pt_with_typography,
+    outline_rich_text_rotated_with_typography, outline_rich_text_rotated_with_typography_and_ctx, outline_rich_text_with_typography,
 };
 
 use super::sfnt_fixture::{
@@ -415,4 +416,44 @@ fn cleanroom_only_fallback_remains_deterministic_without_sfnt() {
     let out = outline_rich_text_with_typography(&RichText::plain("x\u{0304} y\u{0302}"), 0.0, 14.0, 12.0, &clean_typo, None);
     assert!(out.iter().any(|g| g.codepoint == '\u{0304}' && !g.commands.is_empty()));
     assert!(out.iter().any(|g| g.codepoint == '\u{0302}' && !g.commands.is_empty()));
+}
+
+#[test]
+fn text_layout_context_matches_stateless_shaping_and_caches_outlines() {
+    let (sfnt, _, _) = build_ot_test_sfnt();
+    let fonts = SystemFontSet::from_sfnt_bytes(&[("OtTest.ttf", &sfnt)]);
+    let mut ctx = TextLayoutContext::new();
+
+    let samples = ["AV To", "x\u{0304} y\u{0302}", "0123456789", "AV\nTo\nx\u{0304}"];
+    let styles = [UiTextStyle::ui_sans(16.0), UiTextStyle::grid_tabular(14.0), UiTextStyle::ui_sans(15.0).with_rich(true)];
+
+    for _round in 0..3 {
+        for style in &styles {
+            for sample in &samples {
+                let stateless_m = fonts.measure(style, sample, 144);
+                let ctx_m = fonts.measure_with_ctx(&mut ctx, style, sample, 144);
+                assert_eq!(stateless_m, ctx_m, "measure parity for {sample:?}");
+
+                let stateless_s = fonts.shape_line(style, sample, 144);
+                let ctx_s = fonts.shape_line_with_ctx(&mut ctx, style, sample, 144);
+                assert_eq!(stateless_s, ctx_s, "shape_line parity for {sample:?}");
+            }
+        }
+        ctx.clear_scratch();
+    }
+
+    // Context-owned outline cache populates and produces bit-identical outlines to stateless outlining.
+    let typo = ExportTypography::with_custom_ttf(&sfnt).expect("custom ttf").without_fallbacks();
+    let rich = RichText::plain("AV To x\u{0304} y\u{0302}");
+    assert_eq!(ctx.outline_cache_len(), 0);
+    let stateless_out = outline_rich_text_rotated_with_typography(&rich, 10.0, 20.0, 18.0, 15.0, &typo, None);
+    let ctx_out_1 = outline_rich_text_rotated_with_typography_and_ctx(&rich, (10.0, 20.0), 18.0, 15.0, &typo, None, &mut ctx);
+    assert_eq!(stateless_out, ctx_out_1);
+    assert!(ctx.outline_cache_len() > 0, "TextLayoutContext outline cache must populate");
+
+    let ctx_out_2 = outline_rich_text_rotated_with_typography_and_ctx(&rich, (10.0, 20.0), 18.0, 15.0, &typo, None, &mut ctx);
+    assert_eq!(stateless_out, ctx_out_2);
+
+    ctx.clear_outline_cache();
+    assert_eq!(ctx.outline_cache_len(), 0);
 }
