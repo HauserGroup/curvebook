@@ -158,19 +158,19 @@ impl CaptionedGroupId {
         }
     }
 
-    /// Flexoki landmark ink for a collapsed group picker (`docs/design-language.md` §2, §8):
-    /// 3 landmark tones (`Cyan` creation, `Purple` analysis, `Blue` export), everything else `Neutral`.
+    /// Flexoki landmark ink for a collapsed group picker (`docs/design-language.md` V2.2, §8):
+    /// 4 workflow landmark tones (`Cyan` create/import, `Purple` analysis/interpret, `Orange` change,
+    /// `Blue` export), everything else `Neutral`.
     #[must_use]
     pub const fn ink(self) -> super::icons::ToolbarIconInk {
         use super::icons::ToolbarIconInk as Ink;
         match self {
-            Self::File | Self::Sheet => Ink::Cyan,
+            Self::File | Self::Sheet | Self::Import => Ink::Cyan,
             Self::Analysis | Self::Interpret => Ink::Purple,
+            Self::Change => Ink::Orange,
             Self::Export => Ink::Blue,
-            Self::Import
-            | Self::Print
+            Self::Print
             | Self::Clipboard
-            | Self::Change
             | Self::Data
             | Self::Arrange
             | Self::Draw
@@ -251,6 +251,9 @@ pub struct CaptionedGroupSpec {
     pub collapsed_dropdown_w_pt: f32,
     pub compact_dropdown_w_pt: f32,
     pub compact_icon_dropdown_w_pt: f32,
+    /// True when this group carries at least one `PrimaryLabelled` item or primary anchor so
+    /// `PrimaryLabelOnly` should be preserved even when the caption already covers the button width.
+    pub has_primary_labels: bool,
 }
 
 impl CaptionedGroupSpec {
@@ -275,9 +278,13 @@ pub struct CaptionedToolbarFitInput<'a> {
     pub avail_width_pt: f32,
     pub compact_mode: bool,
     /// When `true` (viewport narrower than the full-anchor desktop tier), outer collapsible
-    /// landmarks (`File`, `Clipboard`) start in `IconOnly` uniformly across every sheet kind so
-    /// switching sheets never shifts `LeftGlobal` coordinates at laptop widths (`1024 pt`).
+    /// landmarks (`File`, `Clipboard`, `Export`) start in `IconOnly` uniformly across every sheet
+    /// kind so switching sheets never shifts outer landmark coordinates at laptop widths (`1024 pt`).
     pub compact_outer_anchors: bool,
+    /// When `true` (viewport narrower than `wide_desktop_breakpoint_w`, e.g. `1280 pt` laptop),
+    /// right-pinned global labels (`Export`) start in `IconOnly` uniformly across every sheet kind
+    /// so `MiddleContextual` keeps full laptop room without shifting `RightGlobal` landmarks.
+    pub compact_right_labels: bool,
     pub include_trailing_utility: bool,
     pub group_sep_w_pt: f32,
     pub more_btn_w_pt: f32,
@@ -374,10 +381,13 @@ fn reexpand_visible_collapsible_groups(
     search: SearchVisibility,
     avail: f32,
 ) {
-    for target_mode in [GroupDisplayMode::IconOnly, GroupDisplayMode::FullLabelled] {
+    for target_mode in [GroupDisplayMode::IconOnly, GroupDisplayMode::PrimaryLabelOnly, GroupDisplayMode::FullLabelled] {
         for &keep_idx in collapse_seq.iter().rev() {
             let prev = modes[keep_idx];
             if prev == GroupDisplayMode::InMoreMenu || prev == target_mode {
+                continue;
+            }
+            if target_mode == GroupDisplayMode::PrimaryLabelOnly && !input.groups[keep_idx].has_primary_labels {
                 continue;
             }
             modes[keep_idx] = target_mode;
@@ -537,8 +547,76 @@ fn try_fit_middle_uncollapsible(input: &CaptionedToolbarFitInput<'_>, st: &mut Z
 }
 
 fn try_fit_middle_zone(input: &CaptionedToolbarFitInput<'_>, middle_seq: &[usize], st: &mut ZoneCollapseState<'_>) -> Option<f32> {
+    // Stage 1a (`V7.7`, `V8.6`, `R36.3`): shed secondary labels first across MiddleContextual
+    // (preserving primary domain labels such as `Analyze`, `Parameters`, `Interpret`, `Graph Type`,
+    // `Format Axes`, `Palette`, `Pairwise`, `Transform`, `Convert`, `Exclude`, `Import`).
+    let mut any_primary_labelled = false;
     for &idx in middle_seq {
-        st.modes[idx] = GroupDisplayMode::IconOnly;
+        let spec = &input.groups[idx];
+        if spec.has_primary_labels {
+            st.modes[idx] = GroupDisplayMode::PrimaryLabelOnly;
+            any_primary_labelled = true;
+        } else {
+            st.modes[idx] = GroupDisplayMode::IconOnly;
+        }
+        let w = measure_captioned_band(input, st.modes, *st.show_more, st.search, true);
+        if w <= st.avail + 0.5 {
+            return Some(w);
+        }
+    }
+    for (idx, spec) in input.groups.iter().enumerate() {
+        if spec.id.zone() == ToolbarZone::MiddleContextual && !spec.id.is_collapsible() {
+            if spec.has_primary_labels {
+                st.modes[idx] = GroupDisplayMode::PrimaryLabelOnly;
+                any_primary_labelled = true;
+            } else if spec.primary_only_w_pt < spec.full_labelled_w_pt - 0.5 {
+                st.modes[idx] = GroupDisplayMode::PrimaryLabelOnly;
+            }
+        }
+    }
+    if any_primary_labelled {
+        let w_primary = measure_captioned_band(input, st.modes, *st.show_more, st.search, true);
+        if w_primary <= st.avail + 0.5 {
+            return Some(w_primary);
+        }
+        // Collapse low-priority utility middle groups (`Text`, `Sheet`, plus `Write` only on wide
+        // `>= 1440 pt` viewports such as German `2×` label expansion) to `CollapsedDropdown` before
+        // stripping primary domain labels (`Analyze`, `Parameters`, `Interpret`, `Graph Type`,
+        // `Format Axes`, `Palette`, `Pairwise`, `Convert`, `Exclude`), keeping `Write` expanded at `1280 pt`.
+        let mut collapsed_try = Vec::new();
+        let candidates: &[CaptionedGroupId] = if st.avail >= 1320.0 {
+            &[CaptionedGroupId::Text, CaptionedGroupId::Sheet, CaptionedGroupId::Write]
+        } else {
+            &[CaptionedGroupId::Text, CaptionedGroupId::Sheet]
+        };
+        for &target_id in candidates {
+            if let Some(&g_idx) = middle_seq.iter().find(|&&idx| input.groups[idx].id == target_id)
+                && input.groups[g_idx].collapsed_dropdown_w_pt < input.groups[g_idx].width_for(st.modes[g_idx])
+            {
+                collapsed_try.push((g_idx, st.modes[g_idx]));
+                st.modes[g_idx] = GroupDisplayMode::CollapsedDropdown;
+                let w_collapsed = measure_captioned_band(input, st.modes, *st.show_more, st.search, true);
+                if w_collapsed <= st.avail + 0.5 {
+                    return Some(w_collapsed);
+                }
+            }
+        }
+        for (g_idx, prev) in collapsed_try {
+            st.modes[g_idx] = prev;
+        }
+    }
+
+    // Stage 1b: drop collapsible middle groups to IconOnly (only when IconOnly actually saves width).
+    for &idx in middle_seq {
+        let spec = &input.groups[idx];
+        if st.modes[idx] != GroupDisplayMode::IconOnly && spec.icon_only_w_pt + 0.5 < spec.width_for(st.modes[idx]) {
+            st.modes[idx] = GroupDisplayMode::IconOnly;
+            let w = measure_captioned_band(input, st.modes, *st.show_more, st.search, true);
+            if w <= st.avail + 0.5 {
+                try_reexpand_analysis_anchor(input, st.modes, *st.show_more, st.search, st.avail);
+                return Some(measure_captioned_band(input, st.modes, *st.show_more, st.search, true));
+            }
+        }
     }
     if !middle_seq.is_empty() {
         let w_icon = measure_captioned_band(input, st.modes, *st.show_more, st.search, true);
@@ -589,6 +667,12 @@ pub fn fit_captioned_toolbar_groups(input: &CaptionedToolbarFitInput<'_>) -> Cap
     if input.compact_outer_anchors {
         for &idx in &outer_seq {
             modes[idx] = GroupDisplayMode::IconOnly;
+        }
+    } else if input.compact_right_labels {
+        for &idx in &outer_seq {
+            if input.groups[idx].id.zone() == ToolbarZone::RightGlobal {
+                modes[idx] = GroupDisplayMode::IconOnly;
+            }
         }
     }
     let w_full = measure_captioned_band(input, &modes, false, initial_search, true);
@@ -676,6 +760,7 @@ mod tests {
             collapsed_dropdown_w_pt: collapsed,
             compact_dropdown_w_pt: collapsed,
             compact_icon_dropdown_w_pt: 36.0,
+            has_primary_labels: false,
         };
         [
             grp(CaptionedGroupId::File, 130.0, 68.0, 56.0),
@@ -690,6 +775,7 @@ mod tests {
                 collapsed_dropdown_w_pt: 74.0,
                 compact_dropdown_w_pt: 74.0,
                 compact_icon_dropdown_w_pt: 36.0,
+                has_primary_labels: false,
             },
             CaptionedGroupSpec {
                 id: CaptionedGroupId::Change,
@@ -699,6 +785,7 @@ mod tests {
                 collapsed_dropdown_w_pt: 74.0,
                 compact_dropdown_w_pt: 74.0,
                 compact_icon_dropdown_w_pt: 36.0,
+                has_primary_labels: false,
             },
             grp(CaptionedGroupId::Draw, 110.0, 64.0, 56.0),
             grp(CaptionedGroupId::Write, 140.0, 92.0, 56.0),
@@ -713,6 +800,7 @@ mod tests {
             avail_width_pt,
             compact_mode,
             compact_outer_anchors: false,
+            compact_right_labels: false,
             include_trailing_utility: true,
             group_sep_w_pt: 9.0,
             more_btn_w_pt: 52.0,
@@ -816,6 +904,7 @@ mod tests {
                 collapsed_dropdown_w_pt: 36.0,
                 compact_dropdown_w_pt: 36.0,
                 compact_icon_dropdown_w_pt: 36.0,
+                has_primary_labels: false,
             },
             CaptionedGroupSpec {
                 id: CaptionedGroupId::Undo,
@@ -825,6 +914,7 @@ mod tests {
                 collapsed_dropdown_w_pt: 40.0,
                 compact_dropdown_w_pt: 36.0,
                 compact_icon_dropdown_w_pt: 36.0,
+                has_primary_labels: false,
             },
             CaptionedGroupSpec {
                 id: CaptionedGroupId::Clipboard,
@@ -834,6 +924,7 @@ mod tests {
                 collapsed_dropdown_w_pt: 60.0,
                 compact_dropdown_w_pt: 36.0,
                 compact_icon_dropdown_w_pt: 36.0,
+                has_primary_labels: false,
             },
             CaptionedGroupSpec {
                 id: CaptionedGroupId::Analysis,
@@ -843,6 +934,7 @@ mod tests {
                 collapsed_dropdown_w_pt: 56.0,
                 compact_dropdown_w_pt: 36.0,
                 compact_icon_dropdown_w_pt: 36.0,
+                has_primary_labels: true,
             },
             CaptionedGroupSpec {
                 id: CaptionedGroupId::Change,
@@ -852,6 +944,7 @@ mod tests {
                 collapsed_dropdown_w_pt: 54.0,
                 compact_dropdown_w_pt: 36.0,
                 compact_icon_dropdown_w_pt: 36.0,
+                has_primary_labels: false,
             },
         ];
         let fit_at = |avail: f32| {
@@ -859,6 +952,7 @@ mod tests {
                 avail_width_pt: avail,
                 compact_mode: false,
                 compact_outer_anchors: false,
+                compact_right_labels: false,
                 include_trailing_utility: true,
                 group_sep_w_pt: 12.0,
                 more_btn_w_pt: 36.0,
@@ -917,6 +1011,7 @@ mod tests {
             collapsed_dropdown_w_pt: collapsed,
             compact_dropdown_w_pt: 36.0,
             compact_icon_dropdown_w_pt: 36.0,
+            has_primary_labels: id == CaptionedGroupId::Analysis,
         };
         let groups = [
             grp(CaptionedGroupId::File, 140.0, 100.0, 56.0),
@@ -936,6 +1031,7 @@ mod tests {
             avail_width_pt: 956.0,
             compact_mode: false,
             compact_outer_anchors: false,
+            compact_right_labels: false,
             include_trailing_utility: true,
             group_sep_w_pt: 12.0,
             more_btn_w_pt: 44.0,

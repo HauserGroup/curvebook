@@ -1,7 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
-  <rect width="256" height="256" fill="none"/>
-  <polyline points="40,40 40,208 216,208" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
-  <rect x="72" y="128" width="28" height="80" rx="4" fill="currentColor"/>
-  <rect x="124" y="80" width="28" height="128" rx="4" fill="currentColor"/>
-  <rect x="176" y="104" width="28" height="104" rx="4" fill="currentColor"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+  <line x1="3" y1="20" x2="21" y2="20" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+  <rect x="4.2" y="11.5" width="4.4" height="8.5" rx="1.4" fill="currentColor"/>
+  <rect x="9.8" y="4.5" width="4.4" height="15.5" rx="1.4" fill="currentColor"/>
+  <rect x="15.4" y="8" width="4.4" height="12" rx="1.4" fill="currentColor"/>
 </svg>

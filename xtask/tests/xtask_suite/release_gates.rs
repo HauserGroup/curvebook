@@ -117,7 +117,7 @@ fn r026_clean_release_directory_passes_sha256_and_all_container_scanners() -> Re
     fs::create_dir_all(&rel_dir).unwrap();
 
     let icon_32 = read_repo(&root, "assets/app-icon/hicolor/32x32/apps/org.curvebook.CurveBook.png")?;
-    let icon_svg = read_repo(&root, "assets/ui/icons/table.svg")?;
+    let icon_svg = read_repo(&root, "assets/ui/icons/curve_fit.svg")?;
     let mime_xml = read_repo(&root, "packaging/linux/org.curvebook.CurveBook.mime.xml")?;
     let desktop_entry = read_repo(&root, "packaging/linux/org.curvebook.CurveBook.desktop")?;
     let assets_md = read_repo(&root, "ASSETS.md")?;

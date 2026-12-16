@@ -16,9 +16,8 @@ pub use cache::{
     snap_icon_rect, thumbnail_texture, try_paint_icon, try_paint_icon_with_palette, try_paint_thumbnail,
 };
 pub use catalog::{
-    ICON_BADGE_PT, ICON_INLINE_PT, ICON_REGISTRY, ICON_TEXT_PT, ICON_TOOLBAR_ANCHOR_PT, ICON_TOOLBAR_HERO_PT, ICON_TOOLBAR_PT, IconId, IconSpec,
-    IconWeight, THUMBNAIL_REGISTRY, TOOLBAR_DISABLED_ALPHA, ThumbnailSpec, ToolbarIconInk, graph_sheet_icon, sheet_section_icon, thumbnail_spec,
-    toolbar_disabled_alpha,
+    ICON_BADGE_PT, ICON_INLINE_PT, ICON_REGISTRY, ICON_TEXT_PT, ICON_TOOLBAR_PT, IconId, IconSpec, IconWeight, THUMBNAIL_REGISTRY,
+    TOOLBAR_DISABLED_ALPHA, ThumbnailSpec, ToolbarIconInk, graph_sheet_icon, sheet_section_icon, thumbnail_spec, toolbar_disabled_alpha,
 };
 pub use raster::{
     IconPalette, MAX_ICON_PX, rasterize_icon, rasterize_icon_colored, rasterize_svg_icon, rasterize_svg_icon_colored, rasterize_thumbnail,

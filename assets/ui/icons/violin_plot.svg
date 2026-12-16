@@ -1,6 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
-  <rect width="256" height="256" fill="none"/>
-  <polyline points="36,36 36,216 220,216" fill="none" stroke="var(--cb-muted, #8C96A5)" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M96,56 C116,80 128,104 128,132 C128,160 116,180 96,200 C76,180 64,160 64,132 C64,104 76,80 96,56 Z" fill="var(--cb-primary, #1F2937)" fill-opacity="0.30" stroke="var(--cb-primary, #1F2937)" stroke-width="14" stroke-linejoin="round"/>
-  <path d="M174,44 C194,68 206,92 206,120 C206,148 194,168 174,188 C154,168 142,148 142,120 C142,92 154,68 174,44 Z" fill="var(--cb-secondary, #0072B2)" fill-opacity="0.30" stroke="var(--cb-secondary, #0072B2)" stroke-width="14" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+  <polyline points="3.5,3.5 3.5,20 20.5,20" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M9.5 6.5C11.6 8.5 12.3 10.8 12.3 12.8C12.3 14.8 11.6 16.6 9.5 18C7.4 16.6 6.7 14.8 6.7 12.8C6.7 10.8 7.4 8.5 9.5 6.5Z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/>
+  <path d="M16.5 4.5C18.6 6.5 19.3 8.8 19.3 11C19.3 13.2 18.6 15.2 16.5 17C14.4 15.2 13.7 13.2 13.7 11C13.7 8.8 14.4 6.5 16.5 4.5Z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/>
 </svg>

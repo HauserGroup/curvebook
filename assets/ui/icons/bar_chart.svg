@@ -1,7 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
-  <rect width="256" height="256" fill="none"/>
-  <polyline points="36,36 36,216 220,216" fill="none" stroke="var(--cb-muted, #8C96A5)" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
-  <rect x="64" y="132" width="36" height="76" rx="6" fill="var(--cb-primary, #1F2937)"/>
-  <rect x="116" y="76" width="36" height="132" rx="6" fill="var(--cb-secondary, #0072B2)"/>
-  <rect x="168" y="106" width="36" height="102" rx="6" fill="var(--cb-primary, #1F2937)"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+  <line x1="3" y1="20" x2="21" y2="20" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+  <rect x="4.5" y="12" width="3.8" height="8" rx="1.2" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/>
+  <rect x="10.1" y="5" width="3.8" height="15" rx="1.2" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/>
+  <rect x="15.7" y="8.5" width="3.8" height="11.5" rx="1.2" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/>
 </svg>

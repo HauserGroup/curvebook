@@ -16,8 +16,9 @@ use crate::common::{ShellFixture, ShellTestState, TestRes};
 
 const LEFT_LANDMARK_CAPTIONS: [&str; 4] = ["toolbar.group.home", "toolbar.group.file", "toolbar.group.undo", "toolbar.group.clipboard"];
 
-const LEFT_LANDMARK_BUTTONS: [&str; 13] = [
+const LEFT_LANDMARK_BUTTONS: [&str; 16] = [
     "toolbar.home",
+    "toolbar.preferences",
     "toolbar.save",
     "toolbar.save.options",
     "toolbar.new",
@@ -28,20 +29,23 @@ const LEFT_LANDMARK_BUTTONS: [&str; 13] = [
     "toolbar.redo",
     "toolbar.paste",
     "toolbar.paste_special",
-    "toolbar.cut",
+    "toolbar.table_clear",
+    "toolbar.table_clear.options",
     "toolbar.copy",
+    "toolbar.cut",
 ];
 
 const RIGHT_LANDMARK_CAPTIONS: [&str; 3] = ["toolbar.group.export", "toolbar.group.pane", "toolbar.group.workspace"];
 
-const RIGHT_LANDMARK_STATIC_BUTTONS: [&str; 11] = [
+const RIGHT_LANDMARK_STATIC_BUTTONS: [&str; 12] = [
     "toolbar.preflight",
     "toolbar.print",
+    "toolbar.print.options",
     "toolbar.preview_filter",
     "toolbar.pane_navigator",
     "toolbar.pane_inspector",
-    "toolbar.split",
     "toolbar.pane_family",
+    "toolbar.split",
     "toolbar.command_palette",
     "toolbar.cite",
     "toolbar.help",
@@ -206,6 +210,7 @@ fn pinned_outer_landmarks_keep_exact_x_coordinates_across_all_sheet_contexts() -
         ("en", true, 1440.0, 900.0),
         ("de", false, 1440.0, 900.0),
         ("en", false, 1280.0, 800.0),
+        ("de", false, 1280.0, 800.0),
         ("en", false, 1024.0, 700.0),
     ] {
         let mut baseline_caps: Option<BTreeMap<&'static str, Rect>> = None;
@@ -352,10 +357,10 @@ fn middle_zone_swaps_as_bounded_unit_and_never_wraps_across_viewports() -> TestR
 fn collapsed_and_compact_group_pickers_paint_dropdown_chevron_and_pass_a11y() -> TestRes {
     let base = ShellFixture::rich_workspace_app();
 
-    // Standard collapsed pickers at narrow widths + compact pickers at 640×420.
+    // Standard collapsed pickers at narrow (< 1280 pt) widths + compact pickers at 640×420.
+    // (At 1440×900 and 1280×800 in en & de, zero groups collapse in the Uniform 2×N Swiss Grid!)
     let cases: &[(&str, &str, f64, f64, &[&str])] = &[
-        ("graph_1280_text_collapsed", "gs-xy", 1280.0, 800.0, &["toolbar.group.text"]),
-        ("graph_1024_sheet_collapsed", "gs-xy", 1024.0, 700.0, &["toolbar.group.sheet"]),
+        ("graph_1024_text_collapsed", "gs-xy", 1024.0, 700.0, &["toolbar.group.text"]),
         ("layout_900_sheet_collapsed", "ls-fig", 900.0, 700.0, &["toolbar.group.sheet"]),
         ("data_900_outer_collapsed", "ds-xy", 900.0, 700.0, &["toolbar.group.pane", "toolbar.group.export"]),
         (
@@ -567,5 +572,92 @@ fn ui_inspect_json_audit_covers_landmarks_and_collapsed_pickers() -> TestRes {
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn right_global_leading_divider_anchors_export_when_open_and_collapses_to_single_when_narrow() -> TestRes {
+    let base = ShellFixture::rich_workspace_app();
+
+    // 1. Wide viewports with an open elastic gap (> 2 pt): BOTH the trailing divider after
+    //    `MiddleContextual` (or `Clipboard`) AND a crisp leading divider on the left edge of
+    //    `Export` must be present (`docs/implementation/gui-layout-spec.md` §3.2).
+    for &(ctx_name, sheet_opt, vw, vh) in &[
+        ("EmptyWorkspace", None, 1440.0, 900.0),
+        ("DataStructured", Some("ds-xy"), 1440.0, 900.0),
+        ("GraphSheet", Some("gs-xy"), 1440.0, 900.0),
+        ("DataStructured", Some("ds-xy"), 1280.0, 800.0),
+    ] {
+        let tag = format!("leading_div_open {ctx_name} {vw}x{vh}");
+        let app = app_for_context(&base, sheet_opt, false)?;
+        let driver = ShellFixture::driver_for_locale(app, "en", 1.0, vw, vh);
+        let caps = caption_map(&driver);
+        let export_cap = *caps.get("toolbar.group.export").ok_or_else(|| format!("[{tag}] missing export caption"))?;
+        let prev_right = caps.values().filter(|r| r.right() <= export_cap.left() + 0.5).map(|r| r.right()).fold(0.0_f32, f32::max);
+        let between: Vec<Rect> = driver
+            .frame_meta()
+            .toolbar_grid
+            .iter()
+            .filter_map(|m| match m {
+                ToolbarGridMark::Divider { rect } if rect.left() >= prev_right - 0.6 && rect.right() <= export_cap.left() + 0.6 => Some(*rect),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(between.len(), 2, "[{tag}] expected trailing middle divider + leading Export divider, got {between:?}");
+        assert!(
+            (between[0].left() - prev_right).abs() <= 0.6,
+            "[{tag}] trailing middle divider drifted from prev group right ({prev_right}): {:?}",
+            between[0]
+        );
+        assert!(
+            (between[1].right() - export_cap.left()).abs() <= 0.6,
+            "[{tag}] leading Export divider must anchor on Export left edge ({}): {:?}",
+            export_cap.left(),
+            between[1]
+        );
+        assert!(
+            between[1].left() - between[0].right() > 2.0,
+            "[{tag}] elastic gap between trailing and leading dividers must exceed 2 pt: {between:?}"
+        );
+    }
+
+    // 2. Narrow viewports where the elastic gap collapses (e.g. tight widths around 870–900 pt):
+    //    NEVER paint a double vertical line before `Export` — strictly ONE divider when gap <= 2 pt.
+    let mut saw_collapsed = false;
+    for &(ctx_name, sheet_opt, vw, vh) in &[
+        ("GraphSheet", Some("gs-xy"), 900.0, 700.0),
+        ("GraphSheet", Some("gs-xy"), 870.0, 700.0),
+        ("DataStructured", Some("ds-xy"), 900.0, 700.0),
+        ("DataStructured", Some("ds-xy"), 870.0, 700.0),
+    ] {
+        let tag = format!("leading_div_narrow {ctx_name} {vw}x{vh}");
+        let app = app_for_context(&base, sheet_opt, false)?;
+        let driver = ShellFixture::driver_for_locale(app, "en", 1.0, vw, vh);
+        let caps = caption_map(&driver);
+        let export_cap = *caps.get("toolbar.group.export").ok_or_else(|| format!("[{tag}] missing export caption"))?;
+        let mut prev_right = caps.values().filter(|r| r.right() <= export_cap.left() + 0.5).map(|r| r.right()).fold(0.0_f32, f32::max);
+        if let Some(more) = driver.frame_meta().find_by_widget_id("toolbar.overflow")
+            && more.clipped_rect.right() <= export_cap.left() + 0.5
+        {
+            prev_right = prev_right.max(more.clipped_rect.right());
+        }
+        let between: Vec<Rect> = driver
+            .frame_meta()
+            .toolbar_grid
+            .iter()
+            .filter_map(|m| match m {
+                ToolbarGridMark::Divider { rect } if rect.left() >= prev_right - 0.6 && rect.right() <= export_cap.left() + 0.6 => Some(*rect),
+                _ => None,
+            })
+            .collect();
+        if export_cap.left() - prev_right < 48.0 {
+            saw_collapsed = true;
+            assert_eq!(between.len(), 1, "[{tag}] collapsed elastic gap must emit strictly ONE divider (no double line), got {between:?}");
+        } else {
+            assert_eq!(between.len(), 2, "[{tag}] open elastic gap must emit trailing + leading Export divider, got {between:?}");
+            assert!(between[1].left() - between[0].right() >= 23.5, "[{tag}] adjacent dividers too close (double line): {between:?}");
+        }
+    }
+    assert!(saw_collapsed, "narrow sweep must exercise at least one collapsed-gap single-divider case");
     Ok(())
 }

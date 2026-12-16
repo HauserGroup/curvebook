@@ -315,10 +315,123 @@ fn toolbar_glyphs_are_single_opaque_primary_silhouettes() {
     assert!(on.primary == on.secondary && on.secondary == on.muted, "toolbar palette must be single-colour");
 
     // Dark and HighContrast lift disabled alpha so dimmed icons remain distinguishable on dark/black chrome.
+    let dark_tokens = Tokens::for_mode(crate::theme::UiThemeMode::Dark);
+    let dark_off = IconPalette::toolbar_solid(&dark_tokens, ToolbarIconInk::Neutral, false, false);
+    assert_eq!(dark_off.primary, dark_tokens.icon_ink_neutral.gamma_multiply(toolbar_disabled_alpha(crate::theme::UiThemeMode::Dark)).to_array());
+    assert!(dark_off.primary[3] > off.primary[3], "Dark disabled alpha must exceed Light disabled alpha");
     let hc_tokens = Tokens::for_mode(crate::theme::UiThemeMode::HighContrast);
     let hc_off = IconPalette::toolbar_solid(&hc_tokens, ToolbarIconInk::Neutral, false, false);
     assert_eq!(hc_off.primary, hc_tokens.icon_ink_neutral.gamma_multiply(toolbar_disabled_alpha(crate::theme::UiThemeMode::HighContrast)).to_array());
-    assert!(hc_off.primary[3] > off.primary[3], "HighContrast disabled alpha must exceed Light disabled alpha");
+    assert!(hc_off.primary[3] > dark_off.primary[3], "HighContrast disabled alpha must exceed Dark disabled alpha");
+}
+
+#[test]
+fn v8_7_fill_variants_are_distinct_and_cover_toggleable_icons() {
+    // V8.7 (`docs/design-language.md`): filled `fill=1` variants are reserved for selected/open
+    // states and must never silently alias their `fill=0` regular SVG (e.g. upstream
+    // `content_paste.svg == content_paste-fill.svg`).
+    for &id in IconId::ALL {
+        let spec = id.spec();
+        if let Some(fill_svg) = spec.fill_svg {
+            let fill_path = spec.fill_asset_path.expect("fill_svg must carry fill_asset_path");
+            assert_ne!(fill_path, spec.regular_asset_path, "{id:?}: fill_asset_path aliases regular_asset_path");
+            assert_ne!(fill_svg.trim(), spec.regular_svg.trim(), "{id:?}: fill SVG is byte-identical to regular SVG ({fill_path})");
+            for px in [16_u16, 24_u16] {
+                let reg_img = rasterize_icon(id, IconWeight::Regular, px, px).expect("rasterize regular");
+                let fill_img = rasterize_icon(id, IconWeight::Fill, px, px).expect("rasterize fill");
+                assert_ne!(reg_img.pixels(), fill_img.pixels(), "{id:?}: fill=1 raster matches fill=0 at {px}px");
+            }
+        }
+    }
+
+    // Every toggleable/selectable icon across toolbar toggles, Navigator rows, Inspector tabs,
+    // floating-note actions, and status chips must carry a distinct `fill=1` variant.
+    let required_v8_7_toggles = [
+        IconId::SidebarSimple,
+        IconId::SidebarRight,
+        IconId::SquareSplitHorizontal,
+        IconId::TreeStructure,
+        IconId::Folder,
+        IconId::FolderOpen,
+        IconId::House,
+        IconId::Ruler,
+        IconId::Snowflake,
+        IconId::PushPin,
+        IconId::Funnel,
+        IconId::Crosshair,
+        IconId::SquaresFour,
+        IconId::GitFork,
+        IconId::Table,
+        IconId::InfoCircleDoc,
+        IconId::LayoutMosaic,
+        IconId::ScatterCurve,
+        IconId::Sigma,
+        IconId::BarChart,
+        IconId::BoxWhisker,
+        IconId::ChartDonut,
+        IconId::HeatmapGrid,
+        IconId::PcaBiplot,
+        IconId::PlateMap,
+        IconId::Palette,
+        IconId::Eye,
+        IconId::PencilSimple,
+        IconId::CheckCircle,
+        IconId::InfoCircle,
+        IconId::WarningTriangle,
+        IconId::XCircle,
+    ];
+    for id in required_v8_7_toggles {
+        assert!(id.has_fill(), "{id:?} is a V8.7 toggle/selection icon and must expose a distinct fill=1 variant");
+    }
+    // Upstream `content_paste.svg == content_paste-fill.svg`; clipboard paste must not claim a fake fill.
+    assert!(!IconId::ClipboardText.has_fill(), "ClipboardText must not register an identical fill=1 SVG");
+}
+
+#[test]
+fn unified_icon_family_retires_phosphor_base_and_solid_duplicates() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir.parent().and_then(|p| p.parent()).expect("ui-egui lives under crates/ui-egui");
+    let icons_root = repo_root.join("assets/ui/icons");
+
+    assert!(!icons_root.join("base").exists(), "Phosphor directory assets/ui/icons/base/ must be completely retired");
+
+    let mut referenced = BTreeSet::new();
+    for spec in ICON_REGISTRY {
+        assert!(!spec.regular_asset_path.contains("/base/"), "{} still points into retired base/", spec.name);
+        assert!(!spec.regular_asset_path.ends_with("_solid.svg"), "{} still points to retired *_solid.svg", spec.name);
+        assert!(!spec.regular_asset_path.contains("opsz20"), "{} uses forbidden opsz=20 asset", spec.name);
+        referenced.insert(spec.regular_asset_path.to_owned());
+
+        if let Some(fill_path) = spec.fill_asset_path {
+            assert!(!fill_path.contains("/base/"), "{} fill still points into retired base/", spec.name);
+            assert!(!fill_path.contains("opsz20"), "{} fill uses forbidden opsz=20 asset", spec.name);
+            referenced.insert(fill_path.to_owned());
+        }
+        if let Some(tb_path) = spec.toolbar_asset_path {
+            assert_eq!(
+                tb_path, spec.regular_asset_path,
+                "{}: toolbar_asset_path must share the unified fill=0 family with regular_asset_path",
+                spec.name
+            );
+            referenced.insert(tb_path.to_owned());
+        }
+    }
+
+    // Verify zero orphaned SVGs, zero `*_solid.svg`, and zero `opsz20` files remain under `assets/ui/icons/`.
+    let mut stack = vec![icons_root];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).expect("read icons dir") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("svg") {
+                let rel = path.strip_prefix(repo_root).expect("relative to repo root").to_string_lossy().replace('\\', "/");
+                assert!(!rel.ends_with("_solid.svg"), "retired solid duplicate remains on disk: {rel}");
+                assert!(!rel.contains("opsz20"), "forbidden opsz20 SVG remains on disk: {rel}");
+                assert!(referenced.contains(&rel), "unreferenced SVG on disk under assets/ui/icons/: {rel}");
+            }
+        }
+    }
 }
 
 proptest! {

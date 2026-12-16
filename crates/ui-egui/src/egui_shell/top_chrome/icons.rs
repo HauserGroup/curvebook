@@ -5,14 +5,14 @@ use egui::{Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use serde_json::json;
 
 use crate::UiApp;
-use crate::egui_shell::icons::{
-    ICON_INLINE_PT, ICON_TOOLBAR_ANCHOR_PT, ICON_TOOLBAR_PT, IconId, IconPalette, IconWeight, ToolbarIconInk, paint_icon_with_palette_at,
-};
+use crate::egui_shell::icons::{ICON_INLINE_PT, ICON_TOOLBAR_PT, IconId, IconPalette, IconWeight, ToolbarIconInk, paint_icon_with_palette_at};
 use crate::egui_shell::ui_kit::{InteractiveChromeSpec, TooltipSpec, paint_interactive_chrome_with_focus, show_tooltip};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, Tokens};
 use crate::inspect::ZLayer;
+use crate::menus::command_tooltip;
 use crate::tr;
 
+use super::dropdowns::{format_command_tooltip, resolve_command_shortcut_for_platform};
 use super::modal_reason;
 use super::right_group::localized_home_label;
 use super::tier2_ribbon::paint_toolbar_caption;
@@ -32,6 +32,18 @@ pub(super) fn paint_chevron_down(painter: &egui::Painter, center: Pos2, color: C
     let half_h = size * 0.28;
     painter.line_segment([Pos2::new(center.x - half_w, center.y - half_h), Pos2::new(center.x, center.y + half_h)], Stroke::new(1.3, color));
     painter.line_segment([Pos2::new(center.x, center.y + half_h), Pos2::new(center.x + half_w, center.y - half_h)], Stroke::new(1.3, color));
+}
+
+/// Crisp, zero-width bottom-right corner pip (`◢`) marking pure dropdown/picker cells in the
+/// Uniform 2×N Swiss Grid toolbar (`docs/design-language.md` V7.6, `R36.3`).
+pub(super) fn paint_corner_pip(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let inset = 3.0_f32;
+    let leg = 4.8_f32;
+    let x1 = rect.right() - inset;
+    let y1 = rect.bottom() - inset;
+    let x0 = x1 - leg;
+    let y0 = y1 - leg;
+    painter.add(egui::Shape::convex_polygon(vec![Pos2::new(x1, y0), Pos2::new(x1, y1), Pos2::new(x0, y1)], color, Stroke::NONE));
 }
 
 pub(super) fn paint_band_divider(ui: &mut egui::Ui, tokens: &Tokens, height: f32, _meta: &mut FrameInspectMeta) {
@@ -66,6 +78,7 @@ pub(super) fn paint_toolbar_divider(ui: &mut egui::Ui, tokens: &Tokens, height_p
 pub(super) enum BrandHomeGridAction {
     None,
     ToggleLauncher,
+    OpenPreferences,
 }
 
 pub(super) fn render_brand_mark_cell(ui: &mut egui::Ui, app: &UiApp, tokens: &Tokens, cell: f32, enabled: bool, meta: &mut FrameInspectMeta) -> bool {
@@ -164,54 +177,56 @@ pub(super) fn render_brand_home_grid_column(
         #[cfg(any(test, feature = "test-support"))]
         meta.toolbar_grid.push(crate::egui_shell::frame_meta::ToolbarGridMark::Caption { group_id: "toolbar.group.home", rect: cap_rect });
 
-        // Single tall House (`toolbar.home`) anchor spanning the 2-row grid body (#51). It is a two-row
-        // anchor like Save/Paste/Analyze, so it takes the anchor glyph size (`V8.1`), not the 22 pt grid size.
-        let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(cell, body_h), if enabled { Sense::click() } else { Sense::hover() });
-        resp = resp.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
+        // Uniform 1×2 Swiss Grid column (`V4.8`, `V8.1`, `R36.3`):
+        // Row 1: Home / Welcome Hub (`toolbar.home`, 22 pt neutral House)
+        // Row 2: Preferences / Settings (`toolbar.preferences`, 22 pt neutral Gear -> `app.preferences`)
         let radius = crate::egui_shell::ui_kit::nested_corner_radius(m.radius_lg, 2.0, tokens);
+        let (home_rect, mut home_resp) = ui.allocate_exact_size(Vec2::splat(cell), if enabled { Sense::click() } else { Sense::hover() });
+        home_resp = home_resp.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
         paint_interactive_chrome_with_focus(
             ui,
-            rect,
+            home_rect,
             tokens,
             InteractiveChromeSpec {
                 radius,
                 base_bg: Color32::TRANSPARENT,
                 base_border: None,
-                hovered: resp.hovered(),
+                hovered: home_resp.hovered(),
                 selected: launcher_open,
-                pressed: resp.is_pointer_button_down_on(),
+                pressed: home_resp.is_pointer_button_down_on(),
                 enabled,
             },
-            resp.has_focus(),
+            home_resp.has_focus(),
         );
-        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(ICON_TOOLBAR_ANCHOR_PT));
+        let home_icon_rect = Rect::from_center_size(home_rect.center(), Vec2::splat(ICON_TOOLBAR_PT));
         if let Some(egg) = active_easter_egg {
-            let cutout = if resp.is_pointer_button_down_on() {
+            let cutout = if home_resp.is_pointer_button_down_on() {
                 tokens.pressed_bg
-            } else if launcher_open && !resp.hovered() {
+            } else if launcher_open && !home_resp.hovered() {
                 tokens.active_bg
-            } else if resp.hovered() && enabled {
+            } else if home_resp.hovered() && enabled {
                 tokens.hover_bg
             } else {
                 tokens.surface_card
             };
-            paint_easter_egg_home_icon(ui.painter(), icon_rect.center(), icon_rect.width(), egg, enabled, cutout, tokens);
+            paint_easter_egg_home_icon(ui.painter(), home_icon_rect.center(), home_icon_rect.width(), egg, enabled, cutout, tokens);
         } else {
             let home_pal = IconPalette::toolbar_solid(tokens, ToolbarIconInk::Neutral, enabled, false);
-            paint_icon_with_palette_at(ui.painter(), icon_rect.center(), icon_rect.width(), IconId::House, IconWeight::Toolbar, home_pal);
+            let home_weight = if launcher_open && IconId::House.has_fill() { IconWeight::Fill } else { IconWeight::Toolbar };
+            paint_icon_with_palette_at(ui.painter(), home_icon_rect.center(), home_icon_rect.width(), IconId::House, home_weight, home_pal);
         }
         #[cfg(any(test, feature = "test-support"))]
         meta.toolbar_grid.push(crate::egui_shell::frame_meta::ToolbarGridMark::Cell {
             widget_id: String::from("toolbar.home"),
-            rect,
-            icon: icon_rect,
+            rect: home_rect,
+            icon: home_icon_rect,
             glyph: Some((IconId::House, ToolbarIconInk::Neutral)),
         });
 
         let ak_label = home_label.to_owned();
-        resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, enabled, launcher_open, ak_label.clone()));
-        resp = show_tooltip(
-            &resp,
+        home_resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, enabled, launcher_open, ak_label.clone()));
+        home_resp = show_tooltip(
+            &home_resp,
             tokens,
             TooltipSpec {
                 title: home_label,
@@ -220,10 +235,10 @@ pub(super) fn render_brand_home_grid_column(
                 disabled_reason: modal_reason(enabled),
             },
         );
-        if rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
+        if home_rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
             meta.record_response(
                 ui,
-                &resp,
+                &home_resp,
                 FrameInspectEntryInput {
                     widget_id: "toolbar.home",
                     role: "button",
@@ -238,8 +253,76 @@ pub(super) fn render_brand_home_grid_column(
                 },
             );
         }
-        if resp.clicked() && enabled {
+        if home_resp.clicked() && enabled {
             action = BrandHomeGridAction::ToggleLauncher;
+        }
+
+        let prefs_open = app.egui_views.app_modals.preferences_open;
+        let prefs_label = tr(&app.locale, "menu.edit.settings");
+        let prefs_tip = command_tooltip(app, "app.preferences");
+        let prefs_shortcut = resolve_command_shortcut_for_platform(app, "app.preferences", prefs_tip.as_ref());
+        let prefs_summary = format_command_tooltip(prefs_tip.as_ref());
+        let (prefs_rect, mut prefs_resp) = ui.allocate_exact_size(Vec2::splat(cell), if enabled { Sense::click() } else { Sense::hover() });
+        prefs_resp = prefs_resp.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
+        paint_interactive_chrome_with_focus(
+            ui,
+            prefs_rect,
+            tokens,
+            InteractiveChromeSpec {
+                radius,
+                base_bg: Color32::TRANSPARENT,
+                base_border: None,
+                hovered: prefs_resp.hovered(),
+                selected: prefs_open,
+                pressed: prefs_resp.is_pointer_button_down_on(),
+                enabled,
+            },
+            prefs_resp.has_focus(),
+        );
+        let prefs_icon_rect = Rect::from_center_size(prefs_rect.center(), Vec2::splat(ICON_TOOLBAR_PT));
+        let prefs_pal = IconPalette::toolbar_solid(tokens, ToolbarIconInk::Neutral, enabled, false);
+        let prefs_weight = if prefs_open && IconId::Gear.has_fill() { IconWeight::Fill } else { IconWeight::Toolbar };
+        paint_icon_with_palette_at(ui.painter(), prefs_icon_rect.center(), prefs_icon_rect.width(), IconId::Gear, prefs_weight, prefs_pal);
+        #[cfg(any(test, feature = "test-support"))]
+        meta.toolbar_grid.push(crate::egui_shell::frame_meta::ToolbarGridMark::Cell {
+            widget_id: String::from("toolbar.preferences"),
+            rect: prefs_rect,
+            icon: prefs_icon_rect,
+            glyph: Some((IconId::Gear, ToolbarIconInk::Neutral)),
+        });
+
+        let ak_prefs = prefs_label.to_owned();
+        prefs_resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, enabled, prefs_open, ak_prefs.clone()));
+        prefs_resp = show_tooltip(
+            &prefs_resp,
+            tokens,
+            TooltipSpec {
+                title: prefs_label,
+                shortcut: (!prefs_shortcut.is_empty()).then_some(prefs_shortcut.as_str()),
+                summary: (!prefs_summary.is_empty()).then_some(prefs_summary.as_str()),
+                disabled_reason: modal_reason(enabled),
+            },
+        );
+        if prefs_rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
+            meta.record_response(
+                ui,
+                &prefs_resp,
+                FrameInspectEntryInput {
+                    widget_id: "toolbar.preferences",
+                    role: "button",
+                    label: prefs_label,
+                    command_id: Some("app.preferences"),
+                    value: Some(json!(prefs_open)),
+                    enabled,
+                    disabled_reason: modal_reason(enabled),
+                    z_layer: ZLayer::Workspace,
+                    ellipsized: false,
+                    full_label: None,
+                },
+            );
+        }
+        if prefs_resp.clicked() && enabled {
+            action = BrandHomeGridAction::OpenPreferences;
         }
     });
     action
@@ -356,13 +439,15 @@ fn paint_grid_utility_icon(
     rect: Rect,
     _widget_id: &str,
     icon_id: IconId,
+    selected: bool,
     enabled: bool,
     _in_grid: bool,
     icon_size_pt: f32,
 ) {
     let icon = Rect::from_center_size(rect.center(), Vec2::splat(icon_size_pt));
     let palette = IconPalette::toolbar_solid(tokens, ToolbarIconInk::Neutral, enabled, false);
-    paint_icon_with_palette_at(ui.painter(), icon.center(), icon.width(), icon_id, IconWeight::Toolbar, palette);
+    let weight = if selected && icon_id.has_fill() { IconWeight::Fill } else { IconWeight::Toolbar };
+    paint_icon_with_palette_at(ui.painter(), icon.center(), icon.width(), icon_id, weight, palette);
     #[cfg(any(test, feature = "test-support"))]
     if _in_grid {
         _meta.toolbar_grid.push(crate::egui_shell::frame_meta::ToolbarGridMark::Cell {
@@ -399,7 +484,7 @@ pub(super) fn render_split_icon_button(ui: &mut egui::Ui, tokens: &Tokens, meta:
         resp.has_focus(),
     );
     let icon_pt = if in_grid { ICON_TOOLBAR_PT } else { ICON_INLINE_PT };
-    paint_grid_utility_icon(ui, tokens, meta, rect, "toolbar.split", IconId::SquareSplitHorizontal, enabled, in_grid, icon_pt);
+    paint_grid_utility_icon(ui, tokens, meta, rect, "toolbar.split", IconId::SquareSplitHorizontal, selected, enabled, in_grid, icon_pt);
 
     resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, label.to_owned()));
     let resp =
@@ -460,7 +545,7 @@ pub(super) fn render_command_palette_icon_button(
         resp.has_focus(),
     );
     let icon_pt = if in_grid { ICON_TOOLBAR_PT } else { ICON_INLINE_PT };
-    paint_grid_utility_icon(ui, tokens, meta, rect, "toolbar.command_palette", IconId::MagnifyingGlass, enabled, in_grid, icon_pt);
+    paint_grid_utility_icon(ui, tokens, meta, rect, "toolbar.command_palette", IconId::MagnifyingGlass, selected, enabled, in_grid, icon_pt);
 
     let ak_label = label.to_owned();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, ak_label.clone()));
