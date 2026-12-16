@@ -451,8 +451,8 @@ fn r15_5_gui_window_pure_egui_live_gesture_analyze_and_edit_params() -> Result<(
     assert!(h.app.runtime().window(h.win_id)?.app().document().result_sheet(&active_rs).is_some());
 
     let _ = h.step(vec![
-        key_evt(egui::Key::P, true, egui::Modifiers::COMMAND | egui::Modifiers::ALT),
-        key_evt(egui::Key::P, false, egui::Modifiers::COMMAND | egui::Modifiers::ALT),
+        key_evt(egui::Key::R, true, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT),
+        key_evt(egui::Key::R, false, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT),
     ]);
     let _ = h.step(Vec::new());
     assert!(matches!(h.app.runtime().window(h.win_id)?.app().canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));

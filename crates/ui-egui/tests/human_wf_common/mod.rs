@@ -447,14 +447,14 @@ impl EguiWfHarness {
         Ok(sid)
     }
 
-    /// Open `EditAnalysisParameters` via `Cmd+Alt+P` (no-op if already open, e.g. auto-opened after Nonlinear Fit creation).
+    /// Open `EditAnalysisParameters` via `Cmd+Shift+R` (no-op if already open, e.g. auto-opened after Nonlinear Fit creation).
     pub fn open_cmd_t(&mut self) -> TestRes {
         if matches!(self.app().canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }) {
             return Ok(());
         }
-        self.driver.press_key("P", KeyModifiers { meta: true, alt: true, ..Default::default() })?;
+        self.driver.press_key("R", KeyModifiers { meta: true, shift: true, ..Default::default() })?;
         if !matches!(self.app().canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }) {
-            return Err(format!("Cmd+Alt+P failed to open EditAnalysisParameters: {:?}", self.app().canvas_dialogs.active_dialog));
+            return Err(format!("Cmd+Shift+R failed to open EditAnalysisParameters: {:?}", self.app().canvas_dialogs.active_dialog));
         }
         Ok(())
     }

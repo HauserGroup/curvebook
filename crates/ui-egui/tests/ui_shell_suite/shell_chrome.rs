@@ -664,7 +664,7 @@ fn collect_menu_ids(sections: &[CuratedMenuSection]) -> Vec<&'static str> {
             match node {
                 CuratedMenuNode::Action(tip) => out.push(tip.command_id),
                 CuratedMenuNode::Submenu { children, .. } => visit(children, out),
-                CuratedMenuNode::Separator => {}
+                CuratedMenuNode::SectionHeader(_) | CuratedMenuNode::Separator => {}
             }
         }
     }
@@ -680,7 +680,7 @@ fn check_menu_container(nodes: &[CuratedMenuNode], locale: &str, path: &str, glo
     let mut labels = HashSet::new();
     for node in nodes {
         match node {
-            CuratedMenuNode::Separator => {}
+            CuratedMenuNode::SectionHeader(_) | CuratedMenuNode::Separator => {}
             CuratedMenuNode::Action(tip) => {
                 ensure(global_cmds.insert(tip.command_id), format!("dup command `{}` ({locale}) at `{path}`", tip.command_id))?;
                 ensure(labels.insert(tip.localized_label.to_owned()), format!("dup label `{}` in `{path}` ({locale})", tip.localized_label))?;
@@ -735,7 +735,7 @@ fn r15_8_curated_menu_bar_hygiene_and_parity() -> TestRes {
         assert_eq!(sections.iter().map(|s| s.menu_key).collect::<Vec<_>>(), EXPECTED_KEYS);
         let mut seen_cmds = HashSet::new();
         for sec in &sections {
-            assert!(sec.nodes.iter().filter(|n| !matches!(n, CuratedMenuNode::Separator)).count() <= 15);
+            assert!(sec.nodes.iter().filter(|n| !matches!(n, CuratedMenuNode::Separator | CuratedMenuNode::SectionHeader(_))).count() <= 15);
             check_menu_container(&sec.nodes, loc, sec.menu_key, &mut seen_cmds)?;
         }
         let flat = menu_bar_tooltips(&app);
@@ -1717,7 +1717,7 @@ fn human_path_edit_multiplicity_method_dropdown() -> TestRes {
     select_sheet(&mut app, "res-anova")?;
     app.sync_views();
     let mut driver = make_default_driver(app);
-    driver.press_key("P", KeyModifiers { meta: true, alt: true, ..Default::default() })?;
+    driver.press_key("R", KeyModifiers { meta: true, shift: true, ..Default::default() })?;
     assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
     let entry = settled_widget(&driver, "edit.multiplicity_method")?.clone();
     assert_eq!((entry.role.as_str(), entry.z_layer, entry.label.as_str()), ("combobox", ZLayer::ModalDialog, "Tukey HSD"));

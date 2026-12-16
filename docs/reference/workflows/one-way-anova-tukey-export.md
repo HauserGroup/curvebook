@@ -54,7 +54,7 @@ This guide uses the built-in **Cytokine Dose Screen** Column table (cytokine rel
 
 <!-- Verified GUI path (step 3): human_wf_19_24::wf24_human_significance_brackets_stars_and_axes, human_wf_44_50::wf50_human_compact_letter_display_piepho_svg_pdf_rgba -->
 
-1. With the results sheet open, choose **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Alt+P`).
+1. With the results sheet open, choose **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Shift+R`).
 2. On the **Multiple Comparisons** tab, choose **Tukey HSD**.
 3. Click **OK**.
 

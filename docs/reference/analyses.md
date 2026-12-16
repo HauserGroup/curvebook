@@ -26,7 +26,7 @@ Analyses are organized into focused category pages matching the **Analyze › An
 
 - **Confidence level and *P*-value formatting:** Every analysis stores a confidence level (default 95%; accepted range 1%–99.99% in commands so a fraction such as `0.95` is not mistaken for a percentage) and a *P*-value reporting style (see [Number and *P*-value formatting](concepts.md#number-and-pvalue-formatting)).
 - **Dataset selection and exclusions:** By default, an analysis includes every compatible column in the source table unless you select a subset. Excluded cells are always omitted before computation ([Cell exclusions](concepts.md#cell-exclusions)).
-- **Running and updating analyses:** Run analyses from **Analyze › Analyze…** (`Cmd/Ctrl+Shift+A`), modify parameters with **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Alt+P`), retarget data with **Analyze › Change Data Analyzed…**, or recalculate all pending sheets with **Analyze › Recalculate All**. For CLI and MCP parameter keys and error codes, see the [CLI and MCP command registry](registry/commands.html) and [Engine error codes](registry/tables.html#error-codes).
+- **Running and updating analyses:** Run analyses from **Analyze › Analyze…** (`Cmd/Ctrl+Shift+A`), modify parameters with **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Shift+R`), retarget data with **Analyze › Change Data Analyzed…**, or recalculate all pending sheets with **Analyze › Recalculate All**. For CLI and MCP parameter keys and error codes, see the [CLI and MCP command registry](registry/commands.html) and [Engine error codes](registry/tables.html#error-codes).
 
 ### Multiple-comparison procedures {#multiple-comparisons}
 

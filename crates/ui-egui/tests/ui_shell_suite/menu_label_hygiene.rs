@@ -82,6 +82,11 @@ fn check_menu_title_case(nodes: &[CuratedMenuNode], path: &str, errors: &mut Vec
     for node in nodes {
         match node {
             CuratedMenuNode::Separator => {}
+            CuratedMenuNode::SectionHeader(title) => {
+                if let Err(err) = validate_title_case_and_eponyms(&format!("section header at `{path}`"), title) {
+                    errors.push(err);
+                }
+            }
             CuratedMenuNode::Action(tip) => {
                 if let Err(err) = validate_title_case_and_eponyms(&format!("menu `{}` at `{path}`", tip.command_id), tip.localized_label) {
                     errors.push(err);

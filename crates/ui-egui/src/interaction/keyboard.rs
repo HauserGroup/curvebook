@@ -378,6 +378,18 @@ pub(crate) fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &s
                 }
                 continue;
             }
+            "edit.copy" => {
+                if !text_focused {
+                    if app.inline_editor.active {
+                        let _ = cancel_inline_edit(app);
+                    }
+                    if let Some(out) = try_handle_workspace_copy_shortcut(app, metrics)? {
+                        return Ok(out);
+                    }
+                }
+                continue;
+            }
+            "edit.cut" | "file.save_as" => continue,
             "edit.paste" => {
                 if !text_focused {
                     if app.inline_editor.active {

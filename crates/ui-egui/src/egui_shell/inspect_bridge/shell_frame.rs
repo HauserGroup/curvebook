@@ -548,6 +548,7 @@ fn handle_shell_global_shortcuts(
                 | "file.open"
                 | "file.save"
                 | "file.saveAs"
+                | "file.save_as"
                 | "window.new"
                 | "window.close"
                 | "app.quit"
@@ -555,7 +556,7 @@ fn handle_shell_global_shortcuts(
             return false;
         }
         if app.host_draws_menu_bar
-            && !matches!(cmd, "edit.copy" | "edit.paste" | "edit.pasteImage" | "table.paste" | "table.pasteTranspose")
+            && !matches!(cmd, "edit.copy" | "edit.cut" | "edit.paste" | "edit.pasteImage" | "table.paste" | "table.pasteTranspose")
             && (is_desktop_host_routed_command(cmd) || cmd == "app.preferences")
         {
             return false;
@@ -563,6 +564,7 @@ fn handle_shell_global_shortcuts(
         match cmd {
             "ui.editParams.open" => on_result_sheet,
             "ui.sheet.find" => on_searchable_sheet,
+            "edit.cut" => app.document().active_sheet_id.as_ref().and_then(|id| app.document().data_sheet(id)).is_some(),
             "edit.paste" | "edit.pasteImage" => active_canvas_target.is_some(),
             "table.paste" | "table.pasteTranspose" => {
                 app.document().active_sheet_id.as_ref().and_then(|id| app.document().data_sheet(id)).is_some_and(|ds| !ds.frozen)
@@ -620,6 +622,9 @@ fn handle_shell_global_shortcuts(
                 copy_handled = true;
                 intents.push(UiIntent::WorkspaceCopy { dpi: crate::FIGURE_CLIPBOARD_DPI });
             }
+            "edit.cut" => {
+                intents.push(UiIntent::GridCutSelection);
+            }
             "edit.paste" | "edit.pasteImage" => {
                 paste_handled = true;
                 if let Some(ref target_id) = active_canvas_target {
@@ -664,12 +669,11 @@ fn handle_shell_global_shortcuts(
         intents.push_engine("edit.redo", json!({}));
     }
 
-    let copy_key_unbound = !label_has_selection
-        && !copy_handled
-        && app.shortcuts.active_combo("edit.copy").is_none_or(|c| c == "Cmd+C")
+    let copy_default_bound = !label_has_selection && !copy_handled && app.shortcuts.active_combo("edit.copy").is_none_or(|c| c == "Cmd+C");
+    let copy_key_unbound = copy_default_bound
         && !has_registered_shortcut(app, on_result_sheet, Key::C, Modifiers::COMMAND)
         && !has_registered_shortcut(app, on_result_sheet, Key::C, Modifiers::CTRL);
-    if !label_has_selection && consume_clipboard_fallback(ctx, Key::C, copy_key_unbound, copy_key_unbound, copy_handled, false) {
+    if !label_has_selection && consume_clipboard_fallback(ctx, Key::C, copy_default_bound, copy_key_unbound, copy_handled, false) {
         intents.push(UiIntent::WorkspaceCopy { dpi: crate::FIGURE_CLIPBOARD_DPI });
     }
 

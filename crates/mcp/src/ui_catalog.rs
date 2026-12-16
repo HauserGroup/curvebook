@@ -218,7 +218,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     UiCommandSpec {
         id: "ui.editParams.open",
         label: "Change Analysis Parameters\u{2026}",
-        shortcut: "Cmd+Alt+P",
+        shortcut: "Cmd+Shift+R",
         params_doc: "{\"sheet_id\":\"optional ResultSheetId\"}",
         summary: "Open the Change Analysis Parameters dialog for the active or specified result sheet.",
         beginner: "Reopen and edit statistical or curve-fitting parameters for the active result sheet.",
@@ -228,7 +228,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     UiCommandSpec {
         id: "ui.changeGraphType.open",
         label: "Change Graph Type\u{2026}",
-        shortcut: "Cmd+Alt+G",
+        shortcut: "Cmd+Shift+C",
         params_doc: "{\"sheet_id\":\"optional GraphSheetId\"}",
         summary: "Open the dialog to switch chart style or summary error bars.",
         beginner: "Change the active graph's plot family, bar mode, scatter overlay, or SD/SEM/CI error-bar style.",
@@ -411,7 +411,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         shortcut: "",
         params_doc: "{\"result_sheet_id\":\"optional ResultSheetId\"}",
         summary: "Deprecated under diagnostics-only policy; does not create sibling analyses or mutate the project.",
-        beginner: "Diagnostics remain observational only. Inspect Residuals/Diagnostics tabs or press Cmd+Alt+P to change test parameters explicitly.",
+        beginner: "Diagnostics remain observational only. Inspect Residuals/Diagnostics tabs or press Cmd+Shift+R to change test parameters explicitly.",
         rank: ActionRank::Overflow,
         headless: HeadlessReach::NeedsWindow,
     },
@@ -508,7 +508,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     UiCommandSpec {
         id: "ui.import.data.open",
         label: "Import Data\u{2026}",
-        shortcut: "Cmd+Alt+I",
+        shortcut: "Cmd+Shift+D",
         params_doc: "{\"path\":\"optional string\"}",
         summary: "Import spreadsheet data (.xlsx, .csv, .tsv) with live table preview.",
         beginner: "Choose a spreadsheet file, adjust worksheet, skipped rows, headers, and table type in one preview before importing.",

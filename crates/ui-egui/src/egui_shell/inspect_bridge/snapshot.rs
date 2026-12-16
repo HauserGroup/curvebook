@@ -570,15 +570,24 @@ fn build_menus_snapshot(
                 .into_iter()
                 .map(|item| {
                     let widget_id = format!("menu.{}", item.command_id);
+                    let meta_entry = meta_index.get(widget_id.as_str()).copied();
                     let item_bounds = lookup_bounds_px_indexed(meta_index, scale_factor, &widget_id, include_bounds);
+                    let enabled = meta_entry.map_or(item.enabled, |e| e.enabled);
+                    let disabled_reason = if enabled {
+                        None
+                    } else {
+                        meta_entry
+                            .and_then(|e| e.disabled_reason.clone())
+                            .or_else(|| Some(crate::menus::command_disabled_reason_for_app(app, item.command_id).to_owned()))
+                    };
                     UiWidgetNode {
                         widget_id,
                         role: String::from("menuitem"),
                         label: item.localized_label.to_owned(),
                         command_id: Some(item.command_id.to_owned()),
                         value: None,
-                        enabled: item.enabled,
-                        disabled_reason: (!item.enabled).then_some(String::from("unavailable")),
+                        enabled,
+                        disabled_reason,
                         bounds: item_bounds,
                     }
                 })

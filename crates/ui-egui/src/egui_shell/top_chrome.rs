@@ -23,7 +23,7 @@ use crate::search_engine::SearchRecents;
 
 pub use menu_parity::{
     InWindowMenuItemParity, InWindowMenuNode, InWindowMenuSectionParity, collect_in_window_menu_sections, effective_menu_item_enabled,
-    is_menu_item_visible, submenu_variants_for_command,
+    flatten_nodes_for_overflow, is_menu_item_visible, max_menu_nesting_depth, submenu_variants_for_command,
 };
 #[allow(unused_imports)]
 pub(crate) use right_group::viewport_command_for_titlebar_double_click;

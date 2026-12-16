@@ -441,7 +441,7 @@ pub(super) fn render_results_view_for_sheet_with_options(
 
     // Same short label as the toolbar and inspector buttons for `ui.editParams.open`; this button stands in for the toolbar one (R27.2).
     let edit_lbl = tr(&app.locale, "results.parameters");
-    let edit_shortcut = crate::menus::format_shortcut_for_platform(app.shortcuts.active_combo("ui.editParams.open").unwrap_or("Cmd+Alt+P"));
+    let edit_shortcut = crate::menus::format_shortcut_for_platform(app.shortcuts.active_combo("ui.editParams.open").unwrap_or("Cmd+Shift+R"));
     let edit_summary = crate::menus::command_tooltip(app, "ui.editParams.open").map(|t| t.summary).unwrap_or("");
 
     let body_font = FontId::proportional(tokens.metrics.font_ui_body_pt);

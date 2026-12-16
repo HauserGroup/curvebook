@@ -1,0 +1,520 @@
+//! Regression tests for menu named sections, depth-<=2 narrow overflow,
+//! accurate `ui.inspect` menu disabled reasons, and shortcut registry / AltGr hygiene (`R36.4`).
+#![forbid(unsafe_code)]
+
+use std::path::PathBuf;
+
+use curvebook_render::RenderTargetSpec;
+use curvebook_ui_egui::egui_shell::driver::build_driver_font_definitions;
+use curvebook_ui_egui::egui_shell::inspect_bridge::{build_ui_tree_snapshot_from_egui, render_egui_shell_frame};
+use curvebook_ui_egui::egui_shell::rasterizer::{EguiScreenshotRegions, EguiSoftwareRasterizer};
+use curvebook_ui_egui::egui_shell::top_chrome::{
+    InWindowMenuNode, collect_in_window_menu_sections, flatten_nodes_for_overflow, max_menu_nesting_depth,
+};
+use curvebook_ui_egui::egui_shell::{EguiShellViewState, FrameInspectMeta, PendingUiIntents, Tokens};
+use curvebook_ui_egui::inspect::ScreenshotRegionTarget;
+use curvebook_ui_egui::menus::{CuratedMenuNode, ShortcutRegistry, UI_COMMANDS, curated_menu_bar, format_shortcut_for_os};
+use curvebook_ui_egui::{UiApp, ViewportMetrics};
+use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2, ViewportId, ViewportInfo};
+use serde_json::json;
+
+use crate::common::{ShellFixture, TestRes, ensure};
+use crate::helpers::exec;
+
+fn make_demo_app(locale: &str) -> Result<UiApp, String> {
+    let mut app = UiApp::new();
+    app.locale = locale.to_owned();
+    app.host_draws_menu_bar = false;
+    app.nav.welcome.open = false;
+    exec(&mut app, "sheet.createData", json!({ "sheet_id": "ds-1", "kind": "xy", "title": "Dose Response", "auto_graph": true }))?;
+    exec(&mut app, "layout.create", json!({ "sheet_id": "ls-1", "title": "Figure 1" }))?;
+    exec(&mut app, "sheet.select", json!({ "sheet_id": "ds-1" }))?;
+    app.sync_views();
+    Ok(app)
+}
+
+fn section_headers_in_curated(nodes: &[CuratedMenuNode]) -> Vec<&'static str> {
+    nodes
+        .iter()
+        .filter_map(|n| match n {
+            CuratedMenuNode::SectionHeader(title) => Some(*title),
+            _ => None,
+        })
+        .collect()
+}
+
+fn collect_in_window_action_ids(nodes: &[InWindowMenuNode], out: &mut Vec<String>) {
+    for node in nodes {
+        match node {
+            InWindowMenuNode::Action(item) => out.push(item.command_id.clone()),
+            InWindowMenuNode::SectionHeader(_) | InWindowMenuNode::Separator => {}
+            InWindowMenuNode::Submenu { children, .. } => collect_in_window_action_ids(children, out),
+        }
+    }
+}
+
+#[test]
+fn named_section_headers_render_cleanly_and_stay_non_interactive_in_inspect_and_accesskit() -> TestRes {
+    let app = make_demo_app("en")?;
+    let sections = curated_menu_bar(&app);
+    let find_sec = |key: &str| sections.iter().find(|s| s.menu_key == key).ok_or_else(|| format!("missing curated menu `{key}`"));
+
+    // 1. Named scientist-task section headers across File, Edit, Insert, and Change (Decision #5).
+    let file_sec = find_sec("menu.file")?;
+    assert_eq!(section_headers_in_curated(&file_sec.nodes), ["Project", "Save", "Import & Export", "Templates & Checkpoints", "Print"]);
+    let proj_idx = file_sec.nodes.iter().position(|n| matches!(n, CuratedMenuNode::SectionHeader("Project"))).ok_or("missing Project header")?;
+    let save_idx = file_sec.nodes.iter().position(|n| matches!(n, CuratedMenuNode::SectionHeader("Save"))).ok_or("missing Save header")?;
+    let unpacked_idx = file_sec
+        .nodes
+        .iter()
+        .position(|n| matches!(n, CuratedMenuNode::Action(tip) if tip.command_id == "file.open_unpacked_dir"))
+        .ok_or("missing file.open_unpacked_dir")?;
+    assert!(proj_idx < unpacked_idx && unpacked_idx < save_idx, "Open Unpacked Folder must live under Project section");
+
+    let edit_sec = find_sec("menu.edit")?;
+    assert_eq!(section_headers_in_curated(&edit_sec.nodes), ["History", "Clipboard", "Data & Exclusions", "Sheet"]);
+    let paste_special_children = edit_sec
+        .nodes
+        .iter()
+        .find_map(|n| match n {
+            CuratedMenuNode::Submenu { id, children, .. } if *id == "menu.edit.paste_special" => Some(children),
+            _ => None,
+        })
+        .ok_or("missing Paste Special submenu")?;
+    assert_eq!(section_headers_in_curated(paste_special_children), ["Linked Data"]);
+
+    let insert_sec = find_sec("menu.insert")?;
+    assert_eq!(section_headers_in_curated(&insert_sec.nodes), ["Sheets", "Duplicate & Reuse", "Data Table", "Graph & Canvas"]);
+    let data_tbl_hdr_idx =
+        insert_sec.nodes.iter().position(|n| matches!(n, CuratedMenuNode::SectionHeader("Data Table"))).ok_or("missing Data Table header")?;
+    let graph_canvas_hdr_idx =
+        insert_sec.nodes.iter().position(|n| matches!(n, CuratedMenuNode::SectionHeader("Graph & Canvas"))).ok_or("missing Graph & Canvas header")?;
+    let insert_col_idx = insert_sec
+        .nodes
+        .iter()
+        .position(|n| matches!(n, CuratedMenuNode::Action(tip) if tip.command_id == "ui.table.insertColumnOrRows.open"))
+        .ok_or("missing ui.table.insertColumnOrRows.open")?;
+    assert!(
+        data_tbl_hdr_idx < insert_col_idx && insert_col_idx < graph_canvas_hdr_idx,
+        "Insert Column or Rows must sit in Data Table section, not Duplicate & Reuse"
+    );
+    let insert_obj_children = insert_sec
+        .nodes
+        .iter()
+        .find_map(|n| match n {
+            CuratedMenuNode::Submenu { id, children, .. } if *id == "menu.insert.object" => Some(children),
+            _ => None,
+        })
+        .ok_or("missing Insert Object submenu")?;
+    assert_eq!(section_headers_in_curated(insert_obj_children), ["Graph Annotations", "Images", "Notes"]);
+
+    let change_sec = find_sec("menu.change")?;
+    assert_eq!(section_headers_in_curated(&change_sec.nodes), ["Data Table", "Graph", "Layout & Objects"]);
+
+    // 2. Render each menu in live EguiShellDriver and inspect FrameInspectMeta, ui.inspect, and AccessKit.
+    for (menu_key, expected_headers) in [
+        ("menu.file", &["Project", "Save", "Import & Export", "Templates & Checkpoints", "Print"][..]),
+        ("menu.edit", &["History", "Clipboard", "Data & Exclusions", "Sheet"][..]),
+        ("menu.insert", &["Sheets", "Duplicate & Reuse", "Data Table", "Graph & Canvas"][..]),
+        ("menu.change", &["Data Table", "Graph", "Layout & Objects"][..]),
+    ] {
+        let mut driver = ShellFixture::merge_driver_at(make_demo_app("en")?, 1280.0, 800.0);
+        driver.click_widget_id(menu_key)?;
+        let parity = driver.verify_pixel_to_hit_box_parity();
+        ensure(parity.violations.is_empty(), format!("menu `{menu_key}` parity violations: {:?}", parity.violations))?;
+
+        let snap = build_ui_tree_snapshot_from_egui(
+            &driver.state().app,
+            driver.frame_meta(),
+            driver.accesskit_tree(),
+            Some("menus"),
+            true,
+            ViewportMetrics::new(1280.0, 800.0, 1.0),
+        );
+        let ak_nodes = driver.accesskit_tree().ok_or("missing AccessKit tree")?.nodes.as_slice();
+        for (idx, &hdr_label) in expected_headers.iter().enumerate() {
+            let wid = format!("menu.section.{menu_key}.{idx}");
+            let meta_entry = driver
+                .frame_meta()
+                .find_by_widget_id(&wid)
+                .ok_or_else(|| format!("missing section header `{wid}` (`{hdr_label}`) in `{menu_key}`"))?;
+            assert_eq!(meta_entry.role, "label", "section header `{wid}` must have non-interactive role `label`");
+            assert_eq!(meta_entry.label, hdr_label);
+            assert_eq!(meta_entry.command_id, None, "section header `{wid}` must not bind a command_id");
+
+            assert!(
+                snap.find_widget(&wid).is_none(),
+                "non-interactive section header `{wid}` must not appear as an interactive menuitem in ui.inspect `menus`"
+            );
+
+            let (_, ak_node) =
+                ak_nodes.iter().find(|(id, _)| *id == meta_entry.accesskit_id).ok_or_else(|| format!("missing AccessKit node for `{wid}`"))?;
+            assert_eq!(ak_node.role(), egui::accesskit::Role::Label, "AccessKit role for `{wid}` must be Label");
+            assert!(!ak_node.supports_action(egui::accesskit::Action::Click), "section header `{wid}` must not be clickable");
+        }
+    }
+
+    // 3. Localized German section headers render cleanly with zero parity violations.
+    let mut de_driver = ShellFixture::merge_driver_at(make_demo_app("de")?, 1280.0, 800.0);
+    de_driver.click_widget_id("menu.change")?;
+    let de_parity = de_driver.verify_pixel_to_hit_box_parity();
+    ensure(de_parity.violations.is_empty(), format!("German Change menu parity violations: {:?}", de_parity.violations))?;
+    let de_hdr0 = de_driver.frame_meta().find_by_widget_id("menu.section.menu.change.0").ok_or("missing de Change header 0")?;
+    assert_eq!(de_hdr0.label, "Datentabelle");
+    Ok(())
+}
+
+#[test]
+fn narrow_overflow_flattens_submenus_to_max_depth_two() -> TestRes {
+    let app = make_demo_app("en")?;
+    let sections = collect_in_window_menu_sections(&app);
+    for sec in &sections {
+        let normal_depth = max_menu_nesting_depth(&sec.nodes, false);
+        let overflow_depth = max_menu_nesting_depth(&sec.nodes, true);
+        assert!(normal_depth <= 2, "`{}` normal menu depth {normal_depth} exceeds 2", sec.menu_key);
+        assert!(overflow_depth <= 2, "`{}` overflow menu depth {overflow_depth} exceeds 2", sec.menu_key);
+
+        let flattened = flatten_nodes_for_overflow(&sec.nodes);
+        assert!(
+            !flattened.iter().any(|n| matches!(n, InWindowMenuNode::Submenu { .. })),
+            "`{}` flattened overflow nodes still contain a nested submenu",
+            sec.menu_key
+        );
+        let mut orig_ids = Vec::new();
+        let mut flat_ids = Vec::new();
+        collect_in_window_action_ids(&sec.nodes, &mut orig_ids);
+        collect_in_window_action_ids(&flattened, &mut flat_ids);
+        assert_eq!(flat_ids, orig_ids, "`{}` overflow flattening must preserve all actions in order", sec.menu_key);
+    }
+
+    // Narrow 400x420 viewport overflows Arrange, Family, Window, Help into `menu.bar.overflow`.
+    let mut driver = ShellFixture::merge_driver_at(make_demo_app("en")?, 400.0, 420.0);
+    assert!(driver.frame_meta().find_by_widget_id("menu.bar.overflow").is_some(), "expected menu.bar.overflow at 400x420");
+    assert!(driver.frame_meta().find_by_widget_id("menu.arrange").is_none(), "expected Arrange to overflow at 400x420");
+    driver.click_widget_id("menu.bar.overflow")?;
+    assert!(driver.frame_meta().find_by_widget_id("menu.arrange").is_some(), "Arrange must appear inside overflow menu");
+    driver.hover_widget_id("menu.arrange")?;
+
+    // Order submenu inside overflowed Arrange MUST flatten under a non-interactive SectionHeader at depth 2.
+    assert!(
+        driver.frame_meta().find_by_widget_id("menu.arrange.order").is_none(),
+        "overflowed Arrange must not render a 3rd-level `Order` submenu trigger"
+    );
+    let order_hdr = driver
+        .frame_meta()
+        .entries
+        .iter()
+        .find(|e| e.widget_id.starts_with("menu.section.menu.arrange.") && e.label == "Order")
+        .ok_or("expected flattened `Order` section header inside overflowed Arrange")?;
+    assert_eq!(order_hdr.role, "label");
+    for cmd_wid in ["menu.ui.layout.bringToFront", "menu.ui.layout.bringForward", "menu.ui.layout.sendBackward", "menu.ui.layout.sendToBack"] {
+        assert!(driver.frame_meta().find_by_widget_id(cmd_wid).is_some(), "missing flattened Arrange > Order item `{cmd_wid}` at depth 2");
+    }
+
+    // Hover Window inside overflow: variant submenus (`Split Comparison`, `Workspace Presets`) must also flatten at depth 2.
+    driver.hover_widget_id("menu.window")?;
+    assert!(
+        driver.frame_meta().find_by_widget_id("menu.ui.split.toggle").is_none(),
+        "overflowed Window must flatten `Split Comparison` instead of opening a 3rd-level submenu"
+    );
+    assert!(
+        driver.frame_meta().find_by_widget_id("popup.menu.ui.split.toggle.opt.toggle").is_some(),
+        "Split Comparison variants must render directly at depth 2 in overflowed Window"
+    );
+    assert!(
+        driver.frame_meta().find_by_widget_id("popup.menu.ui.workspace.preset.opt.default").is_some(),
+        "Workspace Presets variants must render directly at depth 2 in overflowed Window"
+    );
+
+    // Narrow 640x420 German viewport (wider menu labels trigger overflow even at 640 pt!).
+    let mut de_narrow = ShellFixture::merge_driver_at(make_demo_app("de")?, 640.0, 420.0);
+    if de_narrow.frame_meta().find_by_widget_id("menu.bar.overflow").is_some() {
+        de_narrow.click_widget_id("menu.bar.overflow")?;
+        if de_narrow.frame_meta().find_by_widget_id("menu.window").is_some() {
+            de_narrow.hover_widget_id("menu.window")?;
+            assert!(
+                de_narrow.frame_meta().find_by_widget_id("popup.menu.ui.workspace.preset.opt.default").is_some(),
+                "640x420 German overflowed Window must flatten variants at depth 2"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn disabled_menu_items_report_real_disabled_reason_in_ui_inspect() -> TestRes {
+    // Empty workspace (no sheets, no undo stack, NO modal dialog active).
+    let mut app = UiApp::new();
+    app.locale = String::from("en");
+    app.host_draws_menu_bar = false;
+    app.nav.welcome.open = false;
+    app.sync_views();
+
+    let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 800.0);
+    driver.click_widget_id("menu.edit")?;
+    let edit_snap = build_ui_tree_snapshot_from_egui(
+        &driver.state().app,
+        driver.frame_meta(),
+        driver.accesskit_tree(),
+        Some("menus"),
+        true,
+        ViewportMetrics::new(1280.0, 800.0, 1.0),
+    );
+    let undo_node = edit_snap.find_widget("menu.edit.undo").ok_or("missing menu.edit.undo in ui.inspect")?;
+    assert!(!undo_node.enabled, "Undo must be disabled on an empty project");
+    let undo_reason = undo_node.disabled_reason.as_deref().ok_or("Undo must expose a disabled_reason")?;
+    assert_ne!(undo_reason, "modal dialog is active", "menu disabled_reason must not hardcode `modal dialog is active`");
+    assert_ne!(undo_reason, "unavailable", "menu disabled_reason must not hardcode generic `unavailable`");
+    assert_eq!(undo_reason, driver.state().app.tr("tooltip.disabled.nothing_undo"));
+
+    // Verify FrameInspectMeta and AccessKit node expose the real disabled reason (§9.1).
+    let undo_meta = driver.frame_meta().find_by_widget_id("menu.edit.undo").ok_or("missing undo meta")?;
+    assert_eq!(undo_meta.disabled_reason.as_deref(), Some(undo_reason));
+    let ak_nodes = driver.accesskit_tree().ok_or("missing AccessKit tree")?.nodes.as_slice();
+    let (_, undo_ak) = ak_nodes.iter().find(|(id, _)| *id == undo_meta.accesskit_id).ok_or("missing undo AccessKit node")?;
+    assert!(undo_ak.is_disabled(), "AccessKit must mark disabled menu item as disabled");
+    assert_eq!(undo_ak.description(), Some(undo_reason), "AccessKit description must expose the real disabled reason");
+
+    // Check Change menu on empty workspace: graph items must report need_graph, not modal_reason.
+    let mut app2 = UiApp::new();
+    app2.locale = String::from("en");
+    app2.host_draws_menu_bar = false;
+    app2.nav.welcome.open = false;
+    app2.sync_views();
+    let mut change_driver = ShellFixture::merge_driver_at(app2, 1280.0, 800.0);
+    change_driver.click_widget_id("menu.change")?;
+    let change_snap = build_ui_tree_snapshot_from_egui(
+        &change_driver.state().app,
+        change_driver.frame_meta(),
+        change_driver.accesskit_tree(),
+        Some("menus"),
+        true,
+        ViewportMetrics::new(1280.0, 800.0, 1.0),
+    );
+    let graph_type_node = change_snap.find_widget("menu.ui.changeGraphType.open").ok_or("missing menu.ui.changeGraphType.open in ui.inspect")?;
+    assert!(!graph_type_node.enabled);
+    assert_eq!(graph_type_node.disabled_reason.as_deref(), Some(change_driver.state().app.tr("tooltip.disabled.need_graph")));
+    for entry in &change_driver.frame_meta().entries {
+        if entry.widget_id.starts_with("menu.") && entry.role == "menuitem" && !entry.enabled {
+            assert_ne!(
+                entry.disabled_reason.as_deref(),
+                Some("modal dialog is active"),
+                "disabled menu item `{}` leaked hardcoded modal reason",
+                entry.widget_id
+            );
+            assert!(
+                entry.disabled_reason.as_deref().is_some_and(|s| !s.is_empty()),
+                "disabled menu item `{}` missing disabled_reason",
+                entry.widget_id
+            );
+        }
+    }
+    if let Some(menus) = &change_snap.menus {
+        for m in menus {
+            for w in &m.items {
+                if !w.enabled {
+                    assert_ne!(
+                        w.disabled_reason.as_deref(),
+                        Some("modal dialog is active"),
+                        "ui.inspect menu item `{}` leaked hardcoded modal reason",
+                        w.widget_id
+                    );
+                    assert_ne!(
+                        w.disabled_reason.as_deref(),
+                        Some("unavailable"),
+                        "ui.inspect menu item `{}` leaked generic unavailable reason",
+                        w.widget_id
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn shortcut_registry_seeds_host_shortcuts_and_has_zero_altgr_defaults() -> TestRes {
+    let mut reg = ShortcutRegistry::new();
+
+    // 1. Standard host shortcuts are seeded in ShortcutRegistry with zero conflicts (I2.1, I2.4).
+    for (cmd_id, expected_combo) in [("file.save_as", "Cmd+Shift+S"), ("edit.cut", "Cmd+X"), ("edit.copy", "Cmd+C")] {
+        assert_eq!(reg.active_combo(cmd_id), Some(expected_combo), "host command `{cmd_id}` must be seeded in ShortcutRegistry");
+        assert_eq!(reg.find_conflict(expected_combo, Some(cmd_id)), None, "seeded host shortcut `{cmd_id}` conflicts");
+        assert!(
+            reg.set_shortcut("ui.gallery.toggle", expected_combo).is_err(),
+            "conflict detector must reject rebinding onto seeded host shortcut `{expected_combo}`"
+        );
+    }
+
+    // Menu bar reads live registry values (rebind reflects directly, no hardcoded fallback).
+    let mut app = make_demo_app("en")?;
+    app.shortcuts.set_shortcut("file.save_as", "Cmd+Shift+F12")?;
+    let file_sec = curated_menu_bar(&app).into_iter().find(|s| s.menu_key == "menu.file").ok_or("missing menu.file")?;
+    let save_as = file_sec.flat_actions().into_iter().find(|t| t.command_id == "file.save_as").ok_or("missing file.save_as")?;
+    assert_eq!(save_as.shortcut, "Cmd+Shift+F12");
+
+    // 2. Updated AltGr-safe bindings replace Cmd+Alt+P/G/I and sync with UI_COMMANDS.
+    for (cmd_id, expected) in
+        [("ui.editParams.open", "Cmd+Shift+R"), ("ui.changeGraphType.open", "Cmd+Shift+C"), ("ui.import.data.open", "Cmd+Shift+D")]
+    {
+        assert_eq!(reg.active_combo(cmd_id), Some(expected));
+        assert!(UI_COMMANDS.iter().any(|c| c.id == cmd_id && c.shortcut == expected), "UI_COMMANDS `{cmd_id}` out of sync");
+    }
+
+    // 3. ZERO default bindings format as Windows/Linux Ctrl+Alt+<letter> (AltGr clash).
+    for binding in reg.bindings() {
+        let win_linux = format_shortcut_for_os(&binding.default_combo, false);
+        let has_ctrl_alt = win_linux.starts_with("Ctrl+Alt+");
+        let key_part = win_linux.rsplit('+').next().unwrap_or("");
+        let is_ascii_letter = key_part.len() == 1 && key_part.bytes().all(|b| b.is_ascii_alphabetic());
+        assert!(
+            !(has_ctrl_alt && is_ascii_letter),
+            "default shortcut for `{}` (`{}`) formats as `{win_linux}` on Windows/Linux (AltGr clash)",
+            binding.command_id,
+            binding.default_combo
+        );
+    }
+
+    // 4. All default bindings remain conflict-free.
+    for binding in reg.bindings() {
+        if !binding.active_combo.is_empty() {
+            assert_eq!(reg.find_conflict(&binding.active_combo, Some(&binding.command_id)), None, "conflict on `{}`", binding.command_id);
+        }
+    }
+    Ok(())
+}
+
+struct InteractiveShotHarness {
+    ctx: egui::Context,
+    rasterizer: EguiSoftwareRasterizer,
+    app: UiApp,
+    views: EguiShellViewState,
+    meta: FrameInspectMeta,
+    w_pt: f32,
+    h_pt: f32,
+    time_sec: f64,
+    last_output: Option<egui::FullOutput>,
+}
+
+impl InteractiveShotHarness {
+    fn new(app: UiApp, w_pt: f32, h_pt: f32) -> Self {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.set_fonts(build_driver_font_definitions());
+        let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+        tokens.apply_theme_to_ctx(&ctx);
+        ctx.all_styles_mut(|style| {
+            style.visuals.text_cursor.blink = false;
+            style.scroll_animation = egui::style::ScrollAnimation::none();
+            style.animation_time = 0.0;
+        });
+        let mut h = Self {
+            ctx,
+            rasterizer: EguiSoftwareRasterizer::new(),
+            app,
+            views: EguiShellViewState::default(),
+            meta: FrameInspectMeta::new(),
+            w_pt,
+            h_pt,
+            time_sec: 0.0,
+            last_output: None,
+        };
+        h.step(Vec::new());
+        h.step(Vec::new());
+        h
+    }
+
+    fn step(&mut self, events: Vec<Event>) {
+        if let Some(mut prev) = self.last_output.take() {
+            self.rasterizer.consume_textures_set(&mut prev.textures_delta);
+            self.rasterizer.consume_textures_free(&mut prev.textures_delta);
+        }
+        self.time_sec += 1.0 / 60.0;
+        let raw_input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(self.w_pt, self.h_pt))),
+            time: Some(self.time_sec),
+            events,
+            viewports: [(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(1.0), ..Default::default() })].into_iter().collect(),
+            ..Default::default()
+        };
+        let mut intents = PendingUiIntents::default();
+        let out = self.ctx.run_ui(raw_input, |ui| {
+            let _ = render_egui_shell_frame(ui, &self.app, &mut self.views, &mut self.meta, &mut intents);
+        });
+        if !intents.is_empty() {
+            let _ = intents.commit_all_if_settled(&mut self.app, false);
+        }
+        self.last_output = Some(out);
+    }
+
+    fn click_widget(&mut self, wid: &str) -> Result<(), String> {
+        let pos = self.meta.find_by_widget_id(wid).map(|e| e.clipped_rect.center()).ok_or_else(|| format!("widget `{wid}` not found in meta"))?;
+        self.step(vec![Event::PointerMoved(pos)]);
+        self.step(vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+        self.step(vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+        self.step(Vec::new());
+        self.step(Vec::new());
+        Ok(())
+    }
+
+    fn hover_widget(&mut self, wid: &str) -> Result<(), String> {
+        let pos = self.meta.find_by_widget_id(wid).map(|e| e.clipped_rect.center()).ok_or_else(|| format!("widget `{wid}` not found in meta"))?;
+        self.step(vec![Event::PointerMoved(pos)]);
+        self.step(Vec::new());
+        self.step(Vec::new());
+        Ok(())
+    }
+
+    fn save_png(&mut self, path: &PathBuf) -> Result<(), String> {
+        let mut out = self.last_output.take().ok_or("no frame output")?;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let target = RenderTargetSpec { width_px: self.w_pt as u32, height_px: self.h_pt as u32, dpi: 96 };
+        let tokens = Tokens::from_theme_spec(&self.app.theme, &self.app.locale);
+        let (png, _, _) = self
+            .rasterizer
+            .render_egui_screenshot_png(
+                &self.ctx,
+                &mut out,
+                target,
+                ScreenshotRegionTarget::FullWindow,
+                EguiScreenshotRegions::default(),
+                tokens.surface_bg,
+            )
+            .map_err(|e| e.to_string())?;
+        std::fs::write(path, png).map_err(|e| format!("write {}: {e}", path.display()))?;
+        self.last_output = Some(out);
+        Ok(())
+    }
+}
+
+#[test]
+fn capture_optional_menu_screenshots() -> TestRes {
+    let Ok(dir) = std::env::var("CB_CAPTURE_MENU_SHOTS_DIR") else {
+        return Ok(());
+    };
+    let prefix = std::env::var("CB_SHOT_PREFIX").unwrap_or_else(|_| String::from("shot"));
+    let out_dir = PathBuf::from(dir);
+
+    let mut h_change = InteractiveShotHarness::new(make_demo_app("en")?, 1280.0, 800.0);
+    h_change.click_widget("menu.change")?;
+    h_change.save_png(&out_dir.join(format!("{prefix}_change_menu.png")))?;
+
+    let mut h_file = InteractiveShotHarness::new(make_demo_app("en")?, 1280.0, 800.0);
+    h_file.click_widget("menu.file")?;
+    h_file.save_png(&out_dir.join(format!("{prefix}_file_menu.png")))?;
+
+    let mut h_narrow = InteractiveShotHarness::new(make_demo_app("en")?, 400.0, 420.0);
+    h_narrow.click_widget("menu.bar.overflow")?;
+    h_narrow.hover_widget("menu.arrange")?;
+    h_narrow.save_png(&out_dir.join(format!("{prefix}_narrow_overflow.png")))?;
+
+    let mut h_narrow_640 = InteractiveShotHarness::new(make_demo_app("de")?, 640.0, 420.0);
+    if h_narrow_640.meta.find_by_widget_id("menu.bar.overflow").is_some() {
+        h_narrow_640.click_widget("menu.bar.overflow")?;
+        if h_narrow_640.meta.find_by_widget_id("menu.window").is_some() {
+            h_narrow_640.hover_widget("menu.window")?;
+        }
+        h_narrow_640.save_png(&out_dir.join(format!("{prefix}_narrow_640_de_overflow.png")))?;
+    }
+    Ok(())
+}

@@ -60,7 +60,7 @@ Because **Treated** has visibly wider spread than **Control**, Welch's *t*-test 
 <!-- Verified GUI path (step 3): human_wf_07_12::wf09_human_mann_whitney_and_wilcoxon_rank_invariance -->
 
 1. Return to **Biomarker Two-Group Assay** and change the largest **Treated** value (24.5) to `60.0`. Notice the Welch *t*-test *P* value shifts immediately.
-2. Open the results sheet, choose **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Alt+P`), switch to **Nonparametric (Mann–Whitney U)**, and click **OK**.
+2. Open the results sheet, choose **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Shift+R`), switch to **Nonparametric (Mann–Whitney U)**, and click **OK**.
 3. Change `60.0` to `90.0` and notice the Mann–Whitney *P* value stays unchanged because rank tests depend only on ordering. Press `Cmd/Ctrl+Z` to restore `24.5`.
 
 ### 4. Inspect the column comparison graph {#tg-graph}

@@ -65,7 +65,7 @@ If your own data use raw molar concentrations (such as `1e-10` to `1e-4`), conve
 
 <!-- Verified GUI path (step 3): human_wf_51_58::wf51_human_nonlinear_rout_replicate_interp_compare_and_relative_ic50 -->
 
-1. Open the results sheet and choose **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Alt+P`).
+1. Open the results sheet and choose **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Shift+R`).
 2. On the **Compare** tab, choose **Extra sum-of-squares F test (nested models)** and select the five-parameter asymmetric alternative model.
 3. Click **OK**.
 

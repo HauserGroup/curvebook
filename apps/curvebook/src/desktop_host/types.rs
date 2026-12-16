@@ -81,6 +81,7 @@ pub struct DesktopMenuItem {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DesktopMenuNode {
     Action(DesktopMenuItem),
+    SectionHeader { title: String },
     Separator,
     Submenu { id: String, title: String, children: Vec<Self> },
 }
@@ -348,6 +349,7 @@ fn build_desktop_menu_nodes(nodes: Vec<CuratedMenuNode>, flat_items: &mut Vec<De
                 flat_items.push(desktop_item.clone());
                 DesktopMenuNode::Action(desktop_item)
             }
+            CuratedMenuNode::SectionHeader(title) => DesktopMenuNode::SectionHeader { title: title.to_owned() },
             CuratedMenuNode::Separator => DesktopMenuNode::Separator,
             CuratedMenuNode::Submenu { id, title, children, .. } => {
                 let child_nodes = build_desktop_menu_nodes(children, flat_items);

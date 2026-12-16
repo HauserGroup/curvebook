@@ -32,6 +32,7 @@ mod i18n_theme;
 mod inspector_alignment;
 mod interaction_hidpi_qol;
 mod manual_menu_paths;
+mod menu_and_shortcuts;
 mod menu_label_hygiene;
 mod modal_hover_help;
 mod popup_matrix;
