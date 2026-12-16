@@ -248,6 +248,8 @@ fn emit_bubble_markers_and_labels(scene: &mut ChartScene, mapped_points: &[(f64,
     let mut pending_labels: Vec<(PointPt, &str, f64)> = Vec::new();
     let collect_centers = ctx.enc.label_column.is_some() && ctx.style.profile != curvebook_doc::FigureStyleProfile::LegacyV1;
     let mut non_positive_log_count = 0_usize;
+    let scatter_start = scene.primitives.len();
+    let mut emitted_count = 0_usize;
     for &(px, py, pt) in mapped_points {
         let (fill, is_missing_color, is_unassigned) = if let Some(color_spec) = ctx.color_spec {
             match pt.color_scalar {
@@ -294,6 +296,7 @@ fn emit_bubble_markers_and_labels(scene: &mut ChartScene, mapped_points: &[(f64,
             rendered_centers.push(center_pt);
         }
         emit_marker_with_mode(&mut scene.primitives, center_pt, &marker, Some(r), MarkerSizingMode::from_profile(ctx.style.profile));
+        emitted_count += 1;
         scene.push_plotted_point(center_pt, (marker.size_pt * 0.5).max(3.0), || {
             let series_label = if is_missing_color {
                 String::from("Unassigned")
@@ -331,6 +334,9 @@ fn emit_bubble_markers_and_labels(scene: &mut ChartScene, mapped_points: &[(f64,
                 pending_labels.push((center_pt, lbl.as_str(), radius));
             }
         }
+    }
+    if ctx.style.profile != curvebook_doc::FigureStyleProfile::LegacyV1 {
+        scene.record_scatter_layer_if_dense(&ctx.graph.spec, "mv-scatter", scatter_start, emitted_count, r, Some(r));
     }
     if !pending_labels.is_empty() {
         render_repelled_bubble_labels(scene, r, &pending_labels, &rendered_centers, ctx.style, ctx.typography);

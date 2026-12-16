@@ -625,8 +625,10 @@ fn emit_placed_panel(
         if is_last_use {
             // Move primitives, raster buffers, hover metadata, and warnings in place (`CB-1163`).
             // Keep `sub.plot_rect_pt`, `width_pt`, `height_pt` intact for `emit_grid_edge_labels`.
+            let prim_base = scene.primitives.len();
             let sub_prims = std::mem::take(&mut sub.primitives);
             scene.primitives.reserve(sub_prims.len());
+            let mut skipped_any = false;
             for mut prim in sub_prims {
                 if let ScenePrimitive::RasterImage(ref img) = prim {
                     let declared_px = u64::from(img.pixel_size.0).saturating_mul(u64::from(img.pixel_size.1));
@@ -642,12 +644,16 @@ fn emit_placed_panel(
                                 img.asset_id
                             ),
                         ));
+                        skipped_any = true;
                         continue;
                     }
                     *image_pixels = next;
                 }
                 transform_primitive_in_place(&mut prim, panel.tx, panel.ty, panel.scale);
                 scene.primitives.push(prim);
+            }
+            if !skipped_any {
+                append_transformed_raster_layers(scene, &sub.raster_layers, panel.panel_idx, prim_base, (panel.tx, panel.ty, panel.scale), bounds);
             }
             let sub_points = std::mem::take(&mut sub.plotted_points);
             scene.plotted_points.reserve(sub_points.len());
@@ -661,7 +667,9 @@ fn emit_placed_panel(
             }
             scene.custom_bracket_labels.extend(std::mem::take(&mut sub.custom_bracket_labels));
         } else {
+            let prim_base = scene.primitives.len();
             scene.primitives.reserve(sub.primitives.len());
+            let mut skipped_any = false;
             for prim in &sub.primitives {
                 if let ScenePrimitive::RasterImage(img) = prim {
                     let declared_px = u64::from(img.pixel_size.0).saturating_mul(u64::from(img.pixel_size.1));
@@ -677,11 +685,15 @@ fn emit_placed_panel(
                                 img.asset_id
                             ),
                         ));
+                        skipped_any = true;
                         continue;
                     }
                     *image_pixels = next;
                 }
                 scene.primitives.push(transform_primitive(prim, panel.tx, panel.ty, panel.scale));
+            }
+            if !skipped_any {
+                append_transformed_raster_layers(scene, &sub.raster_layers, panel.panel_idx, prim_base, (panel.tx, panel.ty, panel.scale), bounds);
             }
             scene.plotted_points.reserve(sub.plotted_points.len());
             for p in &sub.plotted_points {
@@ -731,6 +743,24 @@ fn transform_point(p: PointPt, tx: f64, ty: f64, s: f64) -> PointPt {
 
 fn transform_rect(r: RectPt, tx: f64, ty: f64, s: f64) -> RectPt {
     RectPt::new(tx + r.x * s, ty + r.y * s, r.width * s, r.height * s)
+}
+
+fn append_transformed_raster_layers(
+    scene: &mut ChartScene,
+    layers: &[crate::raster_layer::RasterLayer],
+    panel_idx: usize,
+    prim_base: usize,
+    transform: (f64, f64, f64),
+    panel_bounds: RectPt,
+) {
+    let (tx, ty, scale) = transform;
+    for layer in layers {
+        let start = prim_base.saturating_add(layer.primitive_start);
+        let end = prim_base.saturating_add(layer.primitive_end);
+        let bounds_pt = transform_rect(layer.bounds_pt, tx, ty, scale);
+        let clip = Some(layer.clip.map_or(panel_bounds, |c| crate::markers::intersect_rects(transform_rect(c, tx, ty, scale), panel_bounds)));
+        scene.push_raster_layer(format!("p{}-{}", panel_idx + 1, layer.id), start, end, bounds_pt, clip, layer.dpi);
+    }
 }
 
 fn transform_primitive_in_place(prim: &mut ScenePrimitive, tx: f64, ty: f64, s: f64) {

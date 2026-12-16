@@ -1016,7 +1016,9 @@ fn render_xy_series(
             dx_pt,
             dy_pt,
         };
-        emit_xy_markers(scene, data, &summary_markers, &ctx);
+        let scatter_start = scene.primitives.len();
+        let emitted_count = emit_xy_markers(scene, data, &summary_markers, &ctx);
+        scene.record_scatter_layer_if_dense(graph_spec, format!("xy-scatter-{}", data.series_index), scatter_start, emitted_count, clip, Some(clip));
     } else if line_opt.is_some() && !is_spaghetti && !bars_emitted_points {
         for &(pt, row, vx, vy) in &summary_markers {
             push_xy_point_meta(scene, data, pt, 6.0, (row, 0, vx, vy));
@@ -1312,7 +1314,8 @@ fn push_xy_point_meta(
 /// Quantization threshold above which `emit_xy_markers` drops exact 0.25 pt duplicate markers (`CB-1159`).
 const XY_MARKER_DEDUP_THRESHOLD: usize = 16_384;
 
-fn emit_xy_markers(scene: &mut ChartScene, data: &ExtractedXySeries, summary_markers: &[(PointPt, usize, f64, f64)], ctx: &XyMarkerCtx<'_>) {
+fn emit_xy_markers(scene: &mut ChartScene, data: &ExtractedXySeries, summary_markers: &[(PointPt, usize, f64, f64)], ctx: &XyMarkerCtx<'_>) -> usize {
+    let mut emitted_count = 0_usize;
     if ctx.use_replicates {
         let dedup = data.replicates.len() > XY_MARKER_DEDUP_THRESHOLD;
         let mut seen_q: std::collections::HashSet<(i64, i64)> =
@@ -1334,6 +1337,7 @@ fn emit_xy_markers(scene: &mut ChartScene, data: &ExtractedXySeries, summary_mar
             }
             emit_marker_with_mode(&mut scene.primitives, pt, &marker, Some(ctx.clip), ctx.marker_sizing);
             push_xy_point_meta(scene, data, pt, marker.size_pt, (row, subcol, rx, ry));
+            emitted_count += 1;
         }
     } else {
         let dedup = summary_markers.len() > XY_MARKER_DEDUP_THRESHOLD;
@@ -1348,8 +1352,10 @@ fn emit_xy_markers(scene: &mut ChartScene, data: &ExtractedXySeries, summary_mar
             }
             emit_marker_with_mode(&mut scene.primitives, pt, &marker, Some(ctx.clip), ctx.marker_sizing);
             push_xy_point_meta(scene, data, pt, marker.size_pt, (row, 0, vx, vy));
+            emitted_count += 1;
         }
     }
+    emitted_count
 }
 
 fn is_out_of_axis_domain(axis: &SegmentedAxis, val: f64) -> bool {

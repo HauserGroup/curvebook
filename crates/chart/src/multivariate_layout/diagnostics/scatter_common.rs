@@ -101,13 +101,18 @@ pub(super) fn emit_diag_scatter_points(
     style: &DiagScatterStyle<'_>,
 ) {
     let override_idx = crate::PointOverrideIndex::new(spec);
+    let scatter_start = scene.primitives.len();
+    let mut emitted_count = 0_usize;
     for pt in pts {
-        if let (Some((_, px)), Some((_, py))) = (x_axis.map_value(pt.x), y_axis.map_value(pt.y)) {
-            emit_overridden_diag_point_lazy(scene, &override_idx, pt, PointPt::new(px, py), style.base_marker, || {
+        if let (Some((_, px)), Some((_, py))) = (x_axis.map_value(pt.x), y_axis.map_value(pt.y))
+            && emit_overridden_diag_point_lazy(scene, &override_idx, pt, PointPt::new(px, py), style.base_marker, || {
                 crate::xy::format_labeled_xy_summary(style.x_summary_label, pt.x, style.y_summary_label, pt.y)
-            });
+            })
+        {
+            emitted_count += 1;
         }
     }
+    scene.record_scatter_layer_if_dense(spec, "diag-scatter", scatter_start, emitted_count, scene.plot_rect_pt, Some(scene.plot_rect_pt));
 }
 
 pub(super) fn emit_horizontal_ref_line(scene: &mut ChartScene, y_axis: &SegmentedAxis, y_val: f64, stroke: StrokePaint) -> Option<f64> {

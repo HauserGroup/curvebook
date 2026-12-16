@@ -975,3 +975,82 @@ fn xy_graph_with_fit_legend_and_error_bars_exports_semantic_svg_groups_and_uniqu
     assert!(layout_svg.contains("<g id=\"panel-2\">"), "missing panel-2 group");
     assert!(layout_svg.contains("<g id=\"axes\">") && layout_svg.contains("<g id=\"axes-2\">"), "expected deduplicated axes IDs across panels");
 }
+
+#[test]
+fn selective_raster_layer_embeds_png_image_while_keeping_axes_text_and_curves_vector() {
+    use curvebook_chart::{ChartScene, RasterLayer};
+    use curvebook_doc::CurveSamplePoint;
+
+    let mut scene = ChartScene::new("svg-sel", "Selective SVG", 252.0, 180.0, Some(Rgba8::WHITE));
+    // Vector axis & fitted curve outside the raster layer.
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::line(PointPt::new(36.0, 148.0), PointPt::new(236.0, 148.0)),
+        fill: None,
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
+        clip: None,
+    });
+    let curve_pts: Vec<PointPt> = (0..10).map(|i| PointPt::new(40.0 + (i as f64) * 20.0, 140.0 - (i as f64) * 10.0)).collect();
+    let mut curve_cmds = vec![curvebook_chart::PathCmd::MoveTo(curve_pts[0])];
+    for &p in &curve_pts[1..] {
+        curve_cmds.push(curvebook_chart::PathCmd::LineTo(p));
+    }
+    let _ = CurveSamplePoint { x: 0.0, y: 0.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None };
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D { commands: curve_cmds },
+        fill: None,
+        stroke: Some(StrokePaint::solid(Rgba8::rgb(0, 114, 178), 1.5)),
+        clip: Some(RectPt::new(36.0, 20.0, 200.0, 128.0)),
+    });
+    // Dense scatter markers marked as a RasterLayer.
+    let layer_start = scene.primitives.len();
+    for i in 0..80_usize {
+        let x = 42.0 + ((i % 20) as f64) * 9.0;
+        let y = 30.0 + ((i / 20) as f64) * 25.0;
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::rect(RectPt::new(x - 1.5, y - 1.5, 3.0, 3.0)),
+            fill: Some(FillPaint::solid(Rgba8::rgb(213, 94, 0))),
+            stroke: None,
+            clip: Some(RectPt::new(36.0, 20.0, 200.0, 128.0)),
+        });
+    }
+    let layer_end = scene.primitives.len();
+    scene.raster_layers.push(RasterLayer::new(
+        "xy-scatter-0",
+        layer_start,
+        layer_end,
+        RectPt::new(36.0, 20.0, 200.0, 128.0),
+        Some(RectPt::new(36.0, 20.0, 200.0, 128.0)),
+        300,
+    ));
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("Concentration (uM)"),
+        anchor_pt: PointPt::new(136.0, 170.0),
+        anchor: TextAnchor::Middle,
+        font_size_pt: 10.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let svg_raster = render_svg(&scene, &SvgExportOptions::default()).expect("selective raster SVG");
+    validate_svg_structure(&svg_raster).expect("valid selective raster SVG");
+    assert!(svg_raster.contains("<image "), "expected embedded <image> PNG in SVG");
+    assert!(svg_raster.contains("data:image/png;base64,"), "expected base64 PNG data URI");
+    assert!(svg_raster.contains("<use "), "expected <use> referencing raster layer");
+    assert!(svg_raster.contains("Concentration (uM)"), "expected vector axis label text");
+    // Background + axis + fitted curve = 3 <path> elements (80 markers collapsed into 1 PNG image).
+    assert_eq!(svg_raster.matches("<path ").count(), 3, "only bg, axis, and fitted curve should be vector <path>:\n{svg_raster}");
+
+    // Disabling rasterize_layers emits pure vector paths and zero <image> elements.
+    let svg_vec = render_svg(&scene, &SvgExportOptions { rasterize_layers: false, ..SvgExportOptions::default() }).expect("pure vector SVG");
+    validate_svg_structure(&svg_vec).expect("valid pure vector SVG");
+    assert!(!svg_vec.contains("<image "), "rasterize_layers=false must not emit <image>");
+    assert_eq!(svg_vec.matches("<path ").count(), 83);
+
+    // Higher DPI produces a larger embedded PNG payload than lower DPI.
+    let svg_150 = render_svg(&scene, &SvgExportOptions { raster_layer_dpi: Some(150), ..SvgExportOptions::default() }).expect("150 dpi SVG");
+    let svg_300 = render_svg(&scene, &SvgExportOptions { raster_layer_dpi: Some(300), ..SvgExportOptions::default() }).expect("300 dpi SVG");
+    assert!(svg_300.len() > svg_150.len(), "300 DPI PNG layer should be larger than 150 DPI");
+
+    let err = render_svg(&scene, &SvgExportOptions { raster_layer_dpi: Some(0), ..SvgExportOptions::default() }).expect_err("zero DPI must error");
+    assert!(matches!(err, SvgError::InvalidScene { .. }));
+}

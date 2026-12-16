@@ -40,6 +40,10 @@ pub const MAX_SVG_PATH_COMMANDS: usize = 2_000_000;
 pub const MAX_SVG_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
 
 const MAX_PRECISION: u8 = 6;
+
+const fn default_true() -> bool {
+    true
+}
 pub(super) const DEFAULT_FONT_FAMILY: &str = "Helvetica, Arial, sans-serif";
 pub(super) const EXPORT_FONT_FAMILY: &str = "Liberation Sans, Arial, Helvetica, sans-serif";
 pub(super) const EXPORT_EMBEDDED_FAMILY_NAME: &str = "Liberation Sans";
@@ -56,6 +60,12 @@ pub struct SvgExportOptions {
     pub precision: u8,
     #[serde(default)]
     pub transparent_bg: bool,
+    /// Enable selective rasterization of `ChartScene::raster_layers` via `curvebook-render` (default `true`).
+    #[serde(default = "default_true")]
+    pub rasterize_layers: bool,
+    /// Optional DPI override for selectively rasterized layers (`None` uses each layer's DPI, default `300`).
+    #[serde(default)]
+    pub raster_layer_dpi: Option<u16>,
 }
 
 impl Default for SvgExportOptions {
@@ -68,6 +78,8 @@ impl Default for SvgExportOptions {
             outline_text: false,
             precision: 3,
             transparent_bg: false,
+            rasterize_layers: true,
+            raster_layer_dpi: None,
         }
     }
 }
@@ -606,20 +618,46 @@ fn render_svg_core(
     if !scene.width_pt.is_finite() || !scene.height_pt.is_finite() || scene.width_pt <= 0.0 || scene.height_pt <= 0.0 {
         return Err(SvgError::InvalidScene { message: String::from("scene dimensions must be finite and positive") });
     }
-    if scene.primitives.len() > MAX_SVG_PRIMITIVES {
+    if options.raster_layer_dpi == Some(0) {
+        return Err(SvgError::InvalidScene { message: String::from("SVG raster_layer_dpi must be positive") });
+    }
+    let resolved_layers = if options.rasterize_layers && !scene.raster_layers.is_empty() {
+        curvebook_render::resolve_selective_raster_layers(scene, options.raster_layer_dpi, typography).map_err(|err| match err {
+            curvebook_render::RenderError::InvalidTarget { message } => SvgError::InvalidScene { message },
+            curvebook_render::RenderError::BufferSizeMismatch { .. } | curvebook_render::RenderError::EncodingFailed { .. } => {
+                SvgError::EncodingFailed { message: err.to_string() }
+            }
+        })?
+    } else {
+        Vec::new()
+    };
+    let rasterized_prim_count: usize = resolved_layers.iter().map(|l| l.primitive_end.saturating_sub(l.primitive_start)).sum();
+    let effective_prim_count = scene.primitives.len().saturating_sub(rasterized_prim_count).saturating_add(resolved_layers.len());
+    if effective_prim_count > MAX_SVG_PRIMITIVES {
         return Err(SvgError::ResourceLimit {
-            message: format!("SVG scene primitive count {} exceeds maximum {MAX_SVG_PRIMITIVES}", scene.primitives.len()),
+            message: format!("SVG scene primitive count {effective_prim_count} exceeds maximum {MAX_SVG_PRIMITIVES}"),
         });
     }
     let prec = usize::from(options.precision.min(MAX_PRECISION));
     let w = format_scalar(scene.width_pt, prec)?;
     let h = format_scalar(scene.height_pt, prec)?;
 
-    let estimated_body_bytes = scene.primitives.len().saturating_mul(128);
+    let estimated_body_bytes = effective_prim_count.saturating_mul(128);
     let mut ctx =
         SvgRenderCtx::new(options, typography, fallbacks, editable_font_family, max_output_bytes, scene_id_prefix(scene), estimated_body_bytes);
     let start_idx = if options.transparent_bg { scene.background.map_or(0, |bg| scene.leading_full_bg_primitive_count(bg)) } else { 0 };
-    for prim in scene.primitives.iter().skip(start_idx) {
+    let mut idx = start_idx;
+    let mut layer_cursor = 0_usize;
+    while let Some(prim) = scene.primitives.get(idx) {
+        if let Some(layer) = resolved_layers.get(layer_cursor)
+            && idx == layer.primitive_start
+        {
+            write_raster_image_element(&mut ctx, &layer.image)?;
+            idx = layer.primitive_end;
+            layer_cursor += 1;
+            ctx.check_output_budget(0)?;
+            continue;
+        }
         match prim {
             ScenePrimitive::Path { path, fill, stroke, clip } => {
                 if !path.is_empty() {
@@ -661,6 +699,7 @@ fn render_svg_core(
             }
         }
         ctx.check_output_budget(0)?;
+        idx += 1;
     }
     while ctx.group_depth > 0 {
         ctx.group_depth -= 1;

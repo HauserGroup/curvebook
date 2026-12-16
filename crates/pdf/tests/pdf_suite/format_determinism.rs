@@ -398,3 +398,77 @@ fn r20_5_fit_summary_pdf_export_is_byte_deterministic() -> TestResult {
     assert!(text.contains("4PL") && text.contains("LogEC50"), "expected fit-summary text in PDF: {text}");
     Ok(())
 }
+
+#[test]
+fn selective_raster_layer_embeds_image_xobject_while_keeping_axes_text_and_curves_vector() -> TestResult {
+    use curvebook_chart::{
+        ChartScene, FillPaint, Path2D, PathCmd, PointPt, PositionedText, RasterLayer, RectPt, ScenePrimitive, StrokePaint, TextAnchor,
+    };
+    use curvebook_palette::Rgba8;
+    use curvebook_text::RichText;
+
+    let mut scene = ChartScene::new("pdf-sel", "Selective PDF", 252.0, 180.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::line(PointPt::new(36.0, 148.0), PointPt::new(236.0, 148.0)),
+        fill: None,
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
+        clip: None,
+    });
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D { commands: vec![PathCmd::MoveTo(PointPt::new(40.0, 140.0)), PathCmd::LineTo(PointPt::new(220.0, 35.0))] },
+        fill: None,
+        stroke: Some(StrokePaint::solid(Rgba8::rgb(0, 114, 178), 1.5)),
+        clip: Some(RectPt::new(36.0, 20.0, 200.0, 128.0)),
+    });
+    let layer_start = scene.primitives.len();
+    for i in 0..80_usize {
+        let x = 42.0 + ((i % 20) as f64) * 9.0;
+        let y = 30.0 + ((i / 20) as f64) * 25.0;
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::rect(RectPt::new(x - 1.5, y - 1.5, 3.0, 3.0)),
+            fill: Some(FillPaint::solid(Rgba8::rgb(213, 94, 0))),
+            stroke: None,
+            clip: Some(RectPt::new(36.0, 20.0, 200.0, 128.0)),
+        });
+    }
+    let layer_end = scene.primitives.len();
+    scene.raster_layers.push(RasterLayer::new(
+        "xy-scatter-0",
+        layer_start,
+        layer_end,
+        RectPt::new(36.0, 20.0, 200.0, 128.0),
+        Some(RectPt::new(36.0, 20.0, 200.0, 128.0)),
+        300,
+    ));
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("Concentration (uM)"),
+        anchor_pt: PointPt::new(136.0, 170.0),
+        anchor: TextAnchor::Middle,
+        font_size_pt: 10.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let pdf_raster = render_pdf(&scene, &PdfExportOptions::default())?;
+    let parsed_raster = parse_pdf17_strict(&pdf_raster)?;
+    let raw_text = String::from_utf8_lossy(&pdf_raster);
+    assert!(raw_text.contains("/Subtype /Image"), "expected embedded Image XObject in PDF");
+    assert!(raw_text.contains("/SMask "), "expected alpha SMask XObject for transparent scatter layer");
+    assert!(parsed_raster.page_streams[0].contains("/Im0 Do"), "expected /Im0 Do draw command in PDF stream");
+    assert!(parsed_raster.decoded_page_texts[0].contains("Concentration (uM)"), "expected selectable vector text in PDF");
+
+    let pdf_vec = render_pdf(&scene, &PdfExportOptions { rasterize_layers: false, ..PdfExportOptions::default() })?;
+    let parsed_vec = parse_pdf17_strict(&pdf_vec)?;
+    assert!(!String::from_utf8_lossy(&pdf_vec).contains("/Subtype /Image"), "rasterize_layers=false must stay pure vector");
+    assert!(
+        parsed_raster.page_streams[0].len() < parsed_vec.page_streams[0].len(),
+        "selective raster stream should be smaller than 80 vector markers"
+    );
+
+    let pdf_150 = render_pdf(&scene, &PdfExportOptions { raster_layer_dpi: Some(150), ..PdfExportOptions::default() })?;
+    assert!(pdf_raster.len() > pdf_150.len(), "300 DPI PDF image XObject should be larger than 150 DPI");
+
+    let err = render_pdf(&scene, &PdfExportOptions { raster_layer_dpi: Some(0), ..PdfExportOptions::default() }).expect_err("zero DPI must error");
+    assert!(matches!(err, curvebook_pdf::PdfError::InvalidScene { .. }));
+    Ok(())
+}

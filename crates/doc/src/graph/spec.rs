@@ -535,6 +535,11 @@ pub struct GraphSpec {
     /// Plot-box aspect ratio constraint (`Auto`, `DataAspect`, or `Fixed(ratio)`).
     #[serde(default, skip_serializing_if = "is_default")]
     pub aspect_mode: AspectMode,
+    /// Point-count threshold above which dense scatter/marker layers are marked for selective
+    /// rasterization during vector export (`PDF`/`SVG`), keeping axes, ticks, text, and fitted
+    /// curves pure vector (`None` disables automatic selective rasterization).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rasterize_dense_scatter_threshold: Option<usize>,
 }
 
 /// Return `true` only when `archetype` is a `MultipleVariables` study-level meta-analysis table
@@ -744,6 +749,7 @@ impl GraphSpec {
             custom_title: false,
             dismissed_advisories: Vec::new(),
             aspect_mode: AspectMode::Auto,
+            rasterize_dense_scatter_threshold: None,
         }
     }
 
@@ -833,6 +839,8 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             dismissed_advisories: Vec<String>,
             #[serde(default)]
             aspect_mode: AspectMode,
+            #[serde(default)]
+            rasterize_dense_scatter_threshold: Option<usize>,
         }
 
         let mut raw = RawGraphSpec::deserialize(deserializer)?;
@@ -873,6 +881,7 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             hide_excluded_points: raw.hide_excluded_points,
             dismissed_advisories: raw.dismissed_advisories,
             aspect_mode: raw.aspect_mode,
+            rasterize_dense_scatter_threshold: raw.rasterize_dense_scatter_threshold,
         };
         spec.validate_geometry_and_bounds().map_err(serde::de::Error::custom)?;
         Ok(spec)

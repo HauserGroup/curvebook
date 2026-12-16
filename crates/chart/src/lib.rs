@@ -18,6 +18,7 @@ pub mod histogram;
 pub mod image_decode;
 pub mod markers;
 pub mod multivariate_layout;
+pub mod raster_layer;
 pub mod scales;
 pub mod scene;
 pub mod survival_cat;
@@ -58,6 +59,7 @@ pub use fit_summary::{
     fit_summary_column_widths, measure_fit_summary_card, render_fit_summary_card,
 };
 pub use markers::{MarkerSizingMode, build_marker_path, build_marker_path_with_mode, emit_marker, emit_marker_with_mode, marker_effective_radius};
+pub use raster_layer::{DEFAULT_RASTER_LAYER_DPI, RasterLayer};
 pub use scales::merge_and_dedupe_legend_entries;
 pub use scene::{
     AnnotationPrimitiveSpan, ChartError, ChartScene, ChartWarning, ChartWarningSeverity, DirectLabelMeta, FillPaint, FillRule, LineCap, LineJoin,

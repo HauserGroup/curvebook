@@ -996,6 +996,7 @@ fn graph_spec_schema() -> SchemaNode {
             ("estimation", SchemaNode { schema_type: Some(SchemaTypeSpec::Single(SchemaType::Object)), ..SchemaNode::default() }),
             ("volcano", SchemaNode { schema_type: Some(SchemaTypeSpec::Single(SchemaType::Object)), ..SchemaNode::default() }),
             ("figure_style", ref_schema("FigureStyle")),
+            ("rasterize_dense_scatter_threshold", nullable_schema(integer_schema().with_minimum_i64(0))),
         ],
         &[
             "kind",

@@ -594,6 +594,10 @@ pub struct ChartScene {
     /// In-memory legend entries collected during graph compilation (for page-level shared/merged legends).
     #[serde(skip)]
     pub(crate) legend_entries: Vec<crate::scales::LegendEntry>,
+    /// Optional contiguous primitive ranges marked for selective rasterization in vector
+    /// exports (`PDF`/`SVG`) while preserving vector axes, ticks, text, and fitted curves.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub raster_layers: Vec<crate::raster_layer::RasterLayer>,
 }
 
 impl ChartScene {
@@ -631,6 +635,7 @@ impl ChartScene {
             direct_labels: Vec::new(),
             annotation_spans: Vec::new(),
             legend_entries: Vec::new(),
+            raster_layers: Vec::new(),
         }
     }
 

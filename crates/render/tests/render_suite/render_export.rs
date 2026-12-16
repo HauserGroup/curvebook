@@ -993,3 +993,51 @@ fn rasterizer_offscreen_and_extreme_bezier_coords_stay_safe_and_bounded() {
     let elapsed = t0.elapsed();
     assert!(elapsed.as_secs_f64() < 2.0, "extreme-coord bezier flattening must stay bounded, took {elapsed:?}");
 }
+
+#[test]
+fn selective_raster_layer_renders_transparent_layer_image_and_full_scene_still_renders_vector() {
+    use curvebook_chart::RasterLayer;
+    use curvebook_render::resolve_selective_raster_layers;
+    use curvebook_text::ExportTypography;
+
+    let mut scene = ChartScene::new("sel-layer", "Selective Layer", 120.0, 100.0, Some(Rgba8::WHITE));
+    // Axis line outside the raster layer (left of plot box).
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::line(PointPt::new(10.0, 10.0), PointPt::new(10.0, 90.0)),
+        fill: None,
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, 2.0)),
+        clip: None,
+    });
+    // Scatter square inside plot box [20..100, 10..90].
+    let layer_start = scene.primitives.len();
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::rect(RectPt::new(50.0, 40.0, 20.0, 20.0)),
+        fill: Some(FillPaint::solid(Rgba8::rgb(213, 94, 0))),
+        stroke: None,
+        clip: None,
+    });
+    let layer_end = scene.primitives.len();
+    scene.raster_layers.push(RasterLayer::new("scatter-0", layer_start, layer_end, RectPt::new(20.0, 10.0, 80.0, 80.0), None, 300));
+
+    // Full-scene render still renders both axis line and scatter marker cleanly.
+    let full_img = render_scene(&scene, RenderTargetSpec { width_px: 120, height_px: 100, dpi: 72 }).expect("full scene render");
+    assert_eq!(pixel_at(&full_img, 10, 50), Rgba8::BLACK);
+    assert_eq!(pixel_at(&full_img, 60, 50), Rgba8::rgb(213, 94, 0));
+
+    // Selective layer render rasterizes ONLY the layer at 144 dpi and 288 dpi with transparent background.
+    let resolved_144 = resolve_selective_raster_layers(&scene, Some(144), ExportTypography::global_default()).expect("resolve 144 dpi");
+    let resolved_288 = resolve_selective_raster_layers(&scene, Some(288), ExportTypography::global_default()).expect("resolve 288 dpi");
+    assert_eq!(resolved_144.len(), 1);
+    assert_eq!(resolved_144[0].image.pixel_size, (160, 160));
+    assert_eq!(resolved_288[0].image.pixel_size, (320, 320));
+
+    // Corner pixel of layer image is transparent (0 alpha), while marker center is opaque vermilion.
+    let rgba = &resolved_144[0].image.rgba;
+    assert_eq!(&rgba[0..4], &[0, 0, 0, 0]);
+    let center_off = (80 * 160 + 80) * 4;
+    assert_eq!(&rgba[center_off..center_off + 4], &[213, 94, 0, 255]);
+
+    // Invalid DPI=0 is rejected cleanly.
+    let err = resolve_selective_raster_layers(&scene, Some(0), ExportTypography::global_default()).expect_err("zero DPI must error");
+    assert!(matches!(err, curvebook_render::RenderError::InvalidTarget { .. }));
+}

@@ -660,6 +660,7 @@ mod tests {
             custom_bracket_labels: Vec::new(),
             direct_labels: Vec::new(),
             annotation_spans: Vec::new(),
+            raster_layers: Vec::new(),
         }
     }
 

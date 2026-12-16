@@ -276,3 +276,23 @@ fn series_fill_pattern_v13_compat_and_raincloud_gdo_round_trip() {
     assert_eq!(legacy_series.palette_slot, None);
     assert_eq!(legacy_series.fill_pattern, FillPattern::Solid);
 }
+
+#[test]
+fn graph_spec_rasterize_dense_scatter_threshold_v13_compat_and_roundtrip() {
+    use crate::{SubcolumnMode, XyTable};
+
+    let xy = XyTable::new(SubcolumnMode::Single, 1, 3).expect("xy table");
+    let ds = DataSheet::new(SheetId::new("xy_rast"), "Scatter", TableArchetype::Xy(xy)).expect("data sheet");
+    let mut spec = GraphSpec::default_for_data_sheet(&ds);
+    assert_eq!(spec.rasterize_dense_scatter_threshold, None);
+
+    spec.rasterize_dense_scatter_threshold = Some(2_500);
+    let mut json = serde_json::to_value(&spec).expect("serialize GraphSpec");
+    let roundtrip: GraphSpec = serde_json::from_value(json.clone()).expect("roundtrip GraphSpec");
+    assert_eq!(roundtrip.rasterize_dense_scatter_threshold, Some(2_500));
+
+    // Strip v14 optional field to verify v13 backward compatibility.
+    json.as_object_mut().expect("GraphSpec object").remove("rasterize_dense_scatter_threshold");
+    let legacy: GraphSpec = serde_json::from_value(json).expect("deserialize v13 GraphSpec");
+    assert_eq!(legacy.rasterize_dense_scatter_threshold, None);
+}

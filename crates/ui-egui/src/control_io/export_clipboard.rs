@@ -512,6 +512,16 @@ fn map_scene_geometry(
             })
             .collect(),
         annotation_spans: scene.annotation_spans.clone(),
+        raster_layers: scene
+            .raster_layers
+            .iter()
+            .map(|layer| {
+                let mut next = layer.clone();
+                next.bounds_pt = map_rect(layer.bounds_pt);
+                next.clip = layer.clip.map(&map_rect);
+                next
+            })
+            .collect(),
     }
 }
 
