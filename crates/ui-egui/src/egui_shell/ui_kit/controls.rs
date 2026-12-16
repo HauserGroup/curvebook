@@ -703,6 +703,8 @@ pub(in crate::egui_shell) fn paint_status_badge_in_rect(painter: &egui::Painter,
     let (fg, bg) = if spec.disabled {
         let dim_bg = if high_contrast { tokens.surface_bg } else { Color32::TRANSPARENT };
         (tokens.text_disabled, dim_bg)
+    } else if matches!(spec.tone, StatusBadgeTone::Neutral) && tokens.dark && !high_contrast {
+        (tokens.text_muted, tokens.header_bg)
     } else {
         spec.tone.colors(tokens)
     };
@@ -733,7 +735,9 @@ pub(in crate::egui_shell) fn paint_status_badge_in_rect(painter: &egui::Painter,
     } else if high_contrast {
         painter.rect_stroke(rect, radius, Stroke::new(tokens.metrics.stroke_thin_pt, fg), StrokeKind::Inside);
     } else if spec.disabled {
-        painter.rect_stroke(rect, radius, Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider), StrokeKind::Inside);
+        painter.rect_stroke(rect, radius, Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider.gamma_multiply(0.55)), StrokeKind::Inside);
+    } else if matches!(spec.tone, StatusBadgeTone::Neutral) {
+        painter.rect_stroke(rect, radius, Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border.gamma_multiply(0.75)), StrokeKind::Inside);
     }
 
     let content_w = cue_w + text_galley.size().x;

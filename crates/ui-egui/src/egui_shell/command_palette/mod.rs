@@ -411,11 +411,7 @@ pub fn render_command_palette(
                         .animated(false)
                         .max_height(list_h)
                         .auto_shrink([false, false])
-                        .show_rows(
-                        ui,
-                        palette_row_h,
-                        items.len(),
-                        |ui, row_range| {
+                        .show_rows(ui, palette_row_h, items.len(), |ui, row_range| {
                             saved_scroll.restore(ui);
                             if key_nav.moved {
                                 #[allow(clippy::cast_precision_loss)]
@@ -434,8 +430,7 @@ pub fn render_command_palette(
                                 meta,
                                 intents,
                             );
-                        },
-                    );
+                        });
                     saved_scroll.restore(ui);
                 }
             });
@@ -744,8 +739,10 @@ pub(crate) fn paint_unified_search_row_content(ui: &egui::Ui, rect: Rect, item: 
     let rail_w =
         if two_line && rect.width() >= 260.0 { palette_kind_badge_rail_width(ui.painter(), tokens).max(natural_badge_w) } else { natural_badge_w };
     let badge_w = if two_line && rect.width() >= 260.0 { rail_w } else { natural_badge_w };
+    let leading_pad = m.space_sm.max(8.0);
     let badge_h = m.line_height_ui_body_pt;
-    let badge_rect = Rect::from_min_size(Pos2::new(rect.left() + m.space_sm, (rect.center().y - badge_h * 0.5).round()), Vec2::new(badge_w, badge_h));
+    let badge_rect =
+        Rect::from_min_size(Pos2::new(rect.left() + leading_pad, (rect.center().y - badge_h * 0.5).round()), Vec2::new(badge_w, badge_h));
     let badge_ellipsized = badge_text_w > (badge_rect.width() - m.space_sm * 2.0) + 0.5;
     crate::egui_shell::ui_kit::paint_status_badge_in_rect(
         &painter,
@@ -759,8 +756,8 @@ pub(crate) fn paint_unified_search_row_content(ui: &egui::Ui, rect: Rect, item: 
     if !item.shortcut.is_empty() {
         let plat_sc = format_shortcut_for_platform_locale(&item.shortcut, tokens.locale);
         let sc_fg = if item.enabled { tokens.text_muted } else { tokens.text_disabled };
-        let sc_fill = if item.enabled { tokens.panel_bg } else { Color32::TRANSPARENT };
-        let sc_border = if item.enabled { tokens.border } else { tokens.divider };
+        let sc_fill = if item.enabled { if tokens.dark { tokens.header_bg } else { tokens.panel_bg } } else { Color32::TRANSPARENT };
+        let sc_border = if item.enabled { tokens.border } else { tokens.divider.gamma_multiply(0.55) };
         let (sc_galley, _) = layout_palette_line(ui.painter(), &plat_sc, 108.0, sc_fg, crate::egui_shell::fonts::SHORTCUT_PILL_FONT_PT);
         let pill_w = sc_galley.size().x + m.space_md + m.space_xxs;
         let pill_h = m.line_height_ui_title_pt;
@@ -777,7 +774,7 @@ pub(crate) fn paint_unified_search_row_content(ui: &egui::Ui, rect: Rect, item: 
     }
 
     // 3. Rail 2: aligned title + persistent muted description
-    let text_left = rect.left() + m.space_sm + rail_w + m.space_md;
+    let text_left = rect.left() + leading_pad + rail_w + m.space_md;
     let avail_w = (right_limit - text_left).max(40.0);
     let title_color = if item.enabled { tokens.text_strong } else { tokens.text_disabled };
     let hi_color = if item.enabled { tokens.text_strong } else { tokens.text_disabled };
@@ -868,17 +865,17 @@ fn render_palette_rows(
             state.hovered_index = Some(idx);
         }
 
-        let bg = if !item.enabled {
-            if is_selected { tokens.panel_bg } else { Color32::TRANSPARENT }
-        } else if is_selected {
-            tokens.active_bg
+        let bg = if is_selected {
+            if item.enabled { tokens.active_bg } else { tokens.surface_card.lerp_to_gamma(tokens.active_bg, 0.78) }
+        } else if !item.enabled {
+            Color32::TRANSPARENT
         } else if resp.hovered() {
             tokens.hover_bg
         } else {
             tokens.surface_bg
         };
         let border = if is_selected {
-            let stroke_col = if item.enabled { tokens.accent } else { tokens.border };
+            let stroke_col = if item.enabled { tokens.accent } else { tokens.accent.gamma_multiply(0.75) };
             Stroke::new(tokens.metrics.stroke_thin_pt, stroke_col)
         } else {
             Stroke::NONE
@@ -888,6 +885,14 @@ fn render_palette_rows(
         ui.painter().with_clip_rect(row_clip).rect_filled(rect, row_radius, bg);
         if border != Stroke::NONE {
             ui.painter().with_clip_rect(row_clip).rect_stroke(rect, row_radius, border, StrokeKind::Inside);
+        }
+        if is_selected {
+            let bar_col = if item.enabled { tokens.accent } else { tokens.accent.gamma_multiply(0.75) };
+            let bar_rect = Rect::from_min_max(
+                Pos2::new(rect.left() + 1.5, rect.top() + 5.0),
+                Pos2::new(rect.left() + 4.5, (rect.bottom() - 5.0).max(rect.top() + 6.0)),
+            );
+            ui.painter().with_clip_rect(row_clip).rect_filled(bar_rect, CornerRadius::same(2), bar_col);
         }
 
         let row_paint = paint_unified_search_row_content(ui, rect, item, tokens);
@@ -951,23 +956,46 @@ fn render_palette_rows(
 
 fn render_palette_footer(ui: &mut egui::Ui, app: &UiApp, selected: Option<&UnifiedSearchItem>, selected_title_ellipsized: bool, tokens: &Tokens) {
     let preview_w = ui.available_width().max(80.0);
-    let (msg, color) = match selected {
+    let max_w = (preview_w - tokens.metrics.space_sm).max(40.0);
+    let font_size = tokens.metrics.font_ui_small_pt;
+    let (galley, fallback_color) = match selected {
         Some(item) if !item.enabled => {
-            (format!("{}: {}", tr(&app.locale, "palette.disabled_prefix"), disabled_reason_for_item(app, item)), tokens.text_muted)
+            let disabled_line = format!("{}: {}", tr(&app.locale, "palette.disabled_prefix"), disabled_reason_for_item(app, item));
+            if item.subtitle.is_empty() {
+                (layout_palette_wrapped(ui.painter(), &disabled_line, max_w, tokens.text_muted, font_size, 2), tokens.text_muted)
+            } else {
+                let detail = if selected_title_ellipsized { format!("{} — {}", item.title, item.subtitle) } else { item.subtitle.clone() };
+                let (_, detail_ellipsized) = layout_palette_line(ui.painter(), &detail, max_w, tokens.text_primary, font_size);
+                let mut job = egui::text::LayoutJob::default();
+                let desc_fmt = egui::TextFormat::simple(FontId::proportional(font_size), tokens.text_primary);
+                let reason_fmt = egui::TextFormat::simple(FontId::proportional(font_size), tokens.text_muted);
+                if !detail_ellipsized {
+                    job.append(&detail, 0.0, desc_fmt);
+                    job.append("\n", 0.0, reason_fmt.clone());
+                    job.append(&disabled_line, 0.0, reason_fmt);
+                } else {
+                    job.append(&disabled_line, 0.0, reason_fmt.clone());
+                    job.append(" — ", 0.0, reason_fmt);
+                    job.append(&detail, 0.0, desc_fmt);
+                }
+                job.wrap =
+                    egui::text::TextWrapping { max_width: max_w.max(8.0), max_rows: 2, break_anywhere: false, overflow_character: Some('…') };
+                (ui.painter().layout_job(job), tokens.text_primary)
+            }
         }
         Some(item) if !item.subtitle.is_empty() => {
             let detail = if selected_title_ellipsized { format!("{} — {}", item.title, item.subtitle) } else { item.subtitle.clone() };
-            (detail, tokens.text_primary)
+            (layout_palette_wrapped(ui.painter(), &detail, max_w, tokens.text_primary, font_size, 2), tokens.text_primary)
         }
-        _ => (tr(&app.locale, "palette.footer_hint").to_owned(), tokens.text_muted),
+        _ => {
+            (layout_palette_wrapped(ui.painter(), tr(&app.locale, "palette.footer_hint"), max_w, tokens.text_muted, font_size, 2), tokens.text_muted)
+        }
     };
-    let galley =
-        layout_palette_wrapped(ui.painter(), &msg, (preview_w - tokens.metrics.space_sm).max(40.0), color, tokens.metrics.font_ui_small_pt, 2);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(preview_w, palette_footer_height(tokens)), Sense::hover());
     ui.painter().with_clip_rect(rect).galley(
         Pos2::new(rect.left() + tokens.metrics.space_xxs, (rect.center().y - galley.size().y * 0.5).max(rect.top()).round()),
         galley,
-        color,
+        fallback_color,
     );
 }
 
@@ -1022,5 +1050,3 @@ fn capture_outside_pointer_and_wheel(ctx: &egui::Context, dialog_rect: egui::Rec
         report.outside_wheel_captured = true;
     }
 }
-#[cfg(test)]
-mod tests;

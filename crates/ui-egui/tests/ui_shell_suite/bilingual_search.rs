@@ -438,6 +438,11 @@ fn ellipsized_palette_rows_keep_visible_subtitles_and_localized_disabled_reasons
         de_painted.iter().any(|t| t.contains(&expected_footer)),
         "expected localized German disabled footer `{expected_footer}`; painted={de_painted:?}"
     );
+    let expected_desc = item0.value.as_ref().and_then(serde_json::Value::as_str).ok_or("missing subtitle on palette.item.0")?;
+    assert!(
+        de_painted.iter().any(|t| t.contains(expected_desc) && t.contains(&expected_footer)),
+        "expected footer to show BOTH description `{expected_desc}` and `{expected_footer}`; painted={de_painted:?}"
+    );
 
     // 3. German locale with no DataSheet: disabled `=4PL` equation row uses localized German reason.
     de_disabled.open_palette_with_query("=4PL");
