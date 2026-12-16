@@ -63,6 +63,7 @@ pub mod ids;
 pub mod image;
 pub mod info;
 pub mod layout;
+pub(crate) mod layout_grid;
 pub mod links;
 pub mod param_spellings;
 pub mod plate;
@@ -151,8 +152,8 @@ pub use image::{
 };
 pub use info::{ConstantValue, InfoConstant, InfoSheet, STANDARD_INFO_KEYS};
 pub use layout::{
-    CanvasResizeMode, FigureCanvasPreset, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, MAX_LAYOUT_ITEMS, PageOrientation,
-    PanelBadgeStyle, PhysicalUnit,
+    CanvasResizeMode, FigureCanvasPreset, GridPanelPlacement, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, MAX_LAYOUT_ITEMS,
+    PageOrientation, PanelBadgeStyle, PhysicalUnit, ProtrusionGridSpec, Protrusions, SharedLegendPosition, SharedLegendSpec,
 };
 pub use links::{
     CellExclusionNote, CloneDataSheetOptions, ColumnEqualsFilter, DataSheet, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec,

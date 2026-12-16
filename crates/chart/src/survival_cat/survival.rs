@@ -167,15 +167,28 @@ pub(super) fn compile_survival(
                 user_offset_pt: graph.spec.series.get(idx).and_then(|s| s.direct_label_offset_pt),
             });
         }
-        legend_entries.push(LegendEntry::line(cohort.label.clone(), cohort.color, LineDashStyle::Solid));
+        let show_ci_band = match cohort.error_display {
+            Some(ErrorBarMetric::ConfidenceInterval95) => true,
+            Some(_) => false,
+            None => cohort.show_greenwood_ci,
+        };
+        let mut entry = LegendEntry::line(cohort.label.clone(), cohort.color, LineDashStyle::Solid);
+        if !legacy_v1 && show_ci_band {
+            let dash = cohort.ci_dashed.then_some(LineDashStyle::Dashed);
+            entry = entry.with_band(cohort.color.with_alpha(if cohort.ci_dashed { 28 } else { 52 }), dash);
+        }
+        legend_entries.push(entry);
     }
 
     if show_nar {
         draw_number_at_risk_table(scene, r, &cohorts, &x_axis, &style, typography);
     }
-    let direct_placed = direct_candidates.len() == cohorts.len()
+    scene.legend_entries = legend_entries.clone();
+    let suppress_panel_legend = crate::scene::active_layout_overrides().suppress_panel_legend;
+    let direct_placed = !suppress_panel_legend
+        && direct_candidates.len() == cohorts.len()
         && crate::scales::direct_labels::try_place_and_render_direct_labels(scene, &graph.spec, doc, info_id, &style, &direct_candidates, typography);
-    if !direct_placed {
+    if !direct_placed && !suppress_panel_legend {
         scene.with_group("legend", |scene| {
             let _ = render_legend_with_placement(
                 &graph.spec.legend,

@@ -260,7 +260,27 @@ pub(crate) fn configure_plot_rect_for_y_ticks(
     };
     let x_axis_h = base_no_title + title_h + rot_extra + extra_bottom_pt.max(0.0);
 
-    let left = measured_left.max(left_base.min(w * 0.28)).max(min_left_pt).min(w * 0.48);
+    let layout_ov = crate::scene::active_layout_overrides();
+    if let Some(override_rect) = layout_ov.plot_rect_override {
+        let cw = if w.is_finite() { w.max(0.0) } else { 0.0 };
+        let ch = if h.is_finite() { h.max(0.0) } else { 0.0 };
+        scene.plot_rect_pt = RectPt::new(
+            override_rect.x.max(0.0).min(cw),
+            override_rect.y.max(0.0).min(ch),
+            override_rect.width.max(0.0).min((cw - override_rect.x.max(0.0)).max(0.0)),
+            override_rect.height.max(0.0).min((ch - override_rect.y.max(0.0)).max(0.0)),
+        );
+        return;
+    }
+
+    let suppression = crate::scene::active_axis_label_suppression();
+    let suppress_left_protrusion = layout_ov.use_suppressed_protrusions && suppression.suppress_y_title && suppression.suppress_y_tick_labels;
+    let suppress_bottom_protrusion = layout_ov.use_suppressed_protrusions && suppression.suppress_x_title && suppression.suppress_x_tick_labels;
+
+    let mut left = measured_left.max(left_base.min(w * 0.28)).max(min_left_pt).min(w * 0.48);
+    if suppress_left_protrusion {
+        left = (style.tick_length_pt + 4.0).min(w * 0.48);
+    }
     let max_right = match (has_right_y2, right_gutter_w.is_some()) {
         (true, true) => w * 0.48,
         (false, true) => w * 0.45,
@@ -269,12 +289,15 @@ pub(crate) fn configure_plot_rect_for_y_ticks(
     let right = right_base.min(max_right);
     let top = top_base.min(h * 0.42);
     let max_x_axis_frac = if extra_bottom_pt > 0.0 || rot_extra > 0.0 { 0.52 } else { 0.30 };
-    let bottom = if bottom_legend_h > 0.0 {
+    let mut bottom = if bottom_legend_h > 0.0 {
         let max_bottom = (h - top - 40.0).max(x_axis_h.min(h * max_x_axis_frac));
         (x_axis_h + bottom_legend_h).min(max_bottom)
     } else {
         x_axis_h.min(h * max_x_axis_frac)
     };
+    if suppress_bottom_protrusion && bottom_legend_h <= 0.0 {
+        bottom = (style.tick_length_pt + 4.0).min(h * max_x_axis_frac);
+    }
 
     scene.plot_rect_pt = crate::cartesian::clamp_plot_rect(w, h, left, top, right, bottom);
 }

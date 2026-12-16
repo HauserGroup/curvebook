@@ -6,6 +6,7 @@ pub mod bubble;
 pub(crate) mod colorbar;
 pub(crate) mod direct_labels;
 pub(crate) mod label_layout;
+pub(crate) mod legend_merge;
 mod mapping;
 pub mod position;
 mod segments;
@@ -25,6 +26,7 @@ pub use bubble::{
 pub(crate) use colorbar::{
     ContinuousColorSpec, draw_colorbar, emit_non_positive_log_color_warning, evaluate_continuous_color, sanitize_color_domain,
 };
+pub use legend_merge::merge_and_dedupe_legend_entries;
 pub use mapping::{AxisMapping, ErrorBarMappedPt, ScaleDiagnostics, scale_inverse, scale_transform};
 pub use position::{DodgedSlot, deterministic_beeswarm_offsets, dodge_cluster_slots, dodge_contingency_bars, dodge_span_interval, stack_intervals};
 pub use segments::{

@@ -19,6 +19,7 @@ mod histogram_chart;
 mod legacy_scene_equivalence;
 mod nested_unit_summary;
 mod point_brushing_preflight;
+mod protrusion_layout_and_shared_legend;
 mod reference_renders;
 mod scales_axes;
 mod scene_fidelity;

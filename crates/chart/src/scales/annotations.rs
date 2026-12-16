@@ -32,6 +32,10 @@ pub struct LegendEntry {
     pub dash_style: Option<LineDashStyle>,
     pub is_box_swatch: bool,
     pub fill_pattern: FillPattern,
+    /// Optional translucent ribbon/CI-band fill rendered beneath line and marker layers.
+    pub band_color: Option<Rgba8>,
+    /// Optional dashed boundary lines along top/bottom edges of the CI band swatch.
+    pub band_border_dash: Option<LineDashStyle>,
 }
 
 impl LegendEntry {
@@ -47,6 +51,8 @@ impl LegendEntry {
             dash_style: Some(dash),
             is_box_swatch: false,
             fill_pattern: FillPattern::Solid,
+            band_color: None,
+            band_border_dash: None,
         }
     }
 
@@ -62,6 +68,8 @@ impl LegendEntry {
             dash_style: None,
             is_box_swatch: true,
             fill_pattern: FillPattern::Solid,
+            band_color: None,
+            band_border_dash: None,
         }
     }
 
@@ -83,6 +91,8 @@ impl LegendEntry {
             dash_style: None,
             is_box_swatch: false,
             fill_pattern: FillPattern::Solid,
+            band_color: None,
+            band_border_dash: None,
         }
     }
 
@@ -98,7 +108,34 @@ impl LegendEntry {
             dash_style: Some(dash),
             is_box_swatch: false,
             fill_pattern: FillPattern::Solid,
+            band_color: None,
+            band_border_dash: None,
         }
+    }
+
+    /// Construct a translucent band / confidence-interval ribbon legend swatch entry.
+    #[must_use]
+    pub fn ci_band(label: String, band_color: Rgba8, border_dash: Option<LineDashStyle>) -> Self {
+        Self {
+            label,
+            swatch_color: band_color,
+            stroke_color: None,
+            marker_shape: None,
+            marker_fill_mode: MarkerFillMode::Filled,
+            dash_style: None,
+            is_box_swatch: false,
+            fill_pattern: FillPattern::Solid,
+            band_color: Some(band_color),
+            band_border_dash: border_dash,
+        }
+    }
+
+    /// Attach a CI/prediction ribbon band layer to an existing swatch entry.
+    #[must_use]
+    pub fn with_band(mut self, band_color: Rgba8, border_dash: Option<LineDashStyle>) -> Self {
+        self.band_color = Some(band_color);
+        self.band_border_dash = border_dash;
+        self
     }
 }
 
@@ -288,7 +325,7 @@ pub(crate) fn auto_legend_box_width_pt<'a>(
     info_id: Option<&SheetId>,
     typography: &ExportTypography,
 ) -> Option<f64> {
-    if !legend.visible || legend.position_pt.is_some() {
+    if !legend.visible || legend.position_pt.is_some() || crate::scene::active_layout_overrides().suppress_panel_legend {
         return None;
     }
     let expanded = expand_nonempty_labels(labels, doc, info_id);
@@ -365,7 +402,7 @@ pub(crate) fn auto_legend_reserve<'a>(
     typography: &ExportTypography,
 ) -> Option<AutoLegendReserve> {
     let LegendReserveCanvas { canvas_w_pt, canvas_h_pt, has_y2 } = canvas;
-    if !legend.visible || legend.position_pt.is_some() {
+    if !legend.visible || legend.position_pt.is_some() || crate::scene::active_layout_overrides().suppress_panel_legend {
         return None;
     }
     let expanded = expand_nonempty_labels(labels, doc, info_id);
@@ -410,18 +447,18 @@ pub(crate) fn right_gutter_for_guides(
     has_colorbar: bool,
     extra_right_pt: f64,
 ) -> f64 {
+    let suppress_legend = crate::scene::active_layout_overrides().suppress_panel_legend;
+    let eff_has_legend = has_legend && !suppress_legend;
+    let eff_legend_w = if suppress_legend { None } else { legend_box_width_pt };
     let base: f64 = if has_colorbar {
         76.0
-    } else if has_legend && legend.visible && legend.position_pt.is_none() {
-        legend_box_width_pt.map_or(86.0, |box_w| (box_w + 12.0).max(86.0))
+    } else if eff_has_legend && legend.visible && legend.position_pt.is_none() {
+        eff_legend_w.map_or(86.0, |box_w| (box_w + 12.0).max(86.0))
     } else {
         18.0
     };
-    let max_right = if has_colorbar || extra_right_pt > 0.0 || legend_box_width_pt.is_some() {
-        canvas_width_pt * RIGHT_GUTTER_MAX_FRAC
-    } else {
-        canvas_width_pt * 0.34
-    };
+    let max_right =
+        if has_colorbar || extra_right_pt > 0.0 || eff_legend_w.is_some() { canvas_width_pt * RIGHT_GUTTER_MAX_FRAC } else { canvas_width_pt * 0.34 };
     (base + extra_right_pt.max(0.0)).min(max_right)
 }
 
@@ -456,7 +493,20 @@ pub(crate) fn render_legend_with_placement(
     scene: &mut ChartScene,
     typography: &ExportTypography,
 ) -> Option<RectPt> {
-    if !legend.visible || entries.is_empty() {
+    if !entries.is_empty() && scene.legend_entries.is_empty() {
+        scene.legend_entries = entries
+            .iter()
+            .map(|e| {
+                let mut cloned = e.clone();
+                let expanded = resolve_template_hooks_with_info(&e.label, doc, info_id);
+                if !expanded.trim().is_empty() {
+                    cloned.label = expanded;
+                }
+                cloned
+            })
+            .collect();
+    }
+    if !legend.visible || entries.is_empty() || crate::scene::active_layout_overrides().suppress_panel_legend {
         return None;
     }
     let mut active_entries: Vec<(&LegendEntry, String, curvebook_text::RichText)> = Vec::with_capacity(entries.len());
@@ -643,7 +693,38 @@ pub(crate) fn render_legend_with_placement(
     Some(box_rect)
 }
 
-fn emit_legend_swatch(entry: &LegendEntry, x0: f64, cy: f64, width: f64, marker_sizing: crate::markers::MarkerSizingMode, scene: &mut ChartScene) {
+pub(crate) fn emit_legend_swatch(
+    entry: &LegendEntry,
+    x0: f64,
+    cy: f64,
+    width: f64,
+    marker_sizing: crate::markers::MarkerSizingMode,
+    scene: &mut ChartScene,
+) {
+    let has_line_or_marker = entry.dash_style.is_some() || entry.marker_shape.is_some();
+
+    if let Some(band_col) = entry.band_color {
+        let band_rect = RectPt::new(x0, cy - 4.5, width.max(6.0), 9.0);
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::rect(band_rect),
+            fill: Some(FillPaint::solid(band_col)),
+            stroke: None,
+            clip: None,
+        });
+    }
+    if let Some(band_dash) = entry.band_border_dash {
+        let col = entry.stroke_color.or(entry.band_color).unwrap_or(entry.swatch_color).with_alpha(180);
+        let band_stroke = StrokePaint { color: col, width_pt: 0.75, dash: band_dash, cap: LineCap::Butt, join: LineJoin::Miter };
+        for y in [cy - 4.5, cy + 4.5] {
+            scene.primitives.push(ScenePrimitive::Path {
+                path: Path2D::line(PointPt::new(x0, y), PointPt::new(x0 + width, y)),
+                fill: None,
+                stroke: Some(band_stroke),
+                clip: None,
+            });
+        }
+    }
+
     if entry.is_box_swatch {
         let swatch_rect = RectPt::new(x0 + 2.0, cy - 4.0, (width - 4.0).max(6.0), 8.0);
         let stroke = entry.stroke_color.map(|c| StrokePaint::solid(c, 0.8));
@@ -656,7 +737,9 @@ fn emit_legend_swatch(entry: &LegendEntry, x0: f64, cy: f64, width: f64, marker_
             None,
             crate::hatching::HatchMetrics::SWATCH,
         );
-        return;
+        if !has_line_or_marker {
+            return;
+        }
     }
 
     if let Some(dash) = entry.dash_style {
@@ -670,7 +753,8 @@ fn emit_legend_swatch(entry: &LegendEntry, x0: f64, cy: f64, width: f64, marker_
         });
     }
 
-    if entry.marker_shape.is_some() || entry.dash_style.is_none() {
+    if entry.marker_shape.is_some() || (!has_line_or_marker && !entry.is_box_swatch && entry.band_color.is_none() && entry.band_border_dash.is_none())
+    {
         let cx = x0 + 0.5 * width;
         let shape = entry.marker_shape.unwrap_or(MarkerShape::Circle);
         let style = MarkerStyle {

@@ -702,7 +702,7 @@ impl JsonSchema for NamedCheckpoint {
     }
 }
 
-fn title_string_schema() -> SchemaNode {
+pub(crate) fn title_string_schema() -> SchemaNode {
     string_schema()
         .with_max_length(MAX_TITLE_BYTES as u64)
         .with_description(
@@ -1034,6 +1034,8 @@ fn layout_spec_schema() -> SchemaNode {
             ("row_labels", SchemaNode { max_items: Some(MAX_LAYOUT_ITEMS as u64), ..array_schema(title_string_schema()) }),
             ("col_labels", SchemaNode { max_items: Some(MAX_LAYOUT_ITEMS as u64), ..array_schema(title_string_schema()) }),
             ("keep_own_axis_label_panel_ids", SchemaNode { max_items: Some(MAX_LAYOUT_ITEMS as u64), ..array_schema(title_string_schema()) }),
+            ("protrusion_grid", crate::layout_grid::protrusion_grid_schema()),
+            ("shared_legend", crate::layout_grid::shared_legend_schema()),
         ],
         &["width", "height", "unit", "orientation", "grid_template", "align_plot_origins", "panel_badges", "background_fill", "items"],
         false,

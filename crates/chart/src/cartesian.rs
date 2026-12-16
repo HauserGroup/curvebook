@@ -479,16 +479,42 @@ pub(crate) fn update_plot_rect_for_labels_with_y_title(
     typography: &ExportTypography,
 ) -> f64 {
     let style = cfg.style_override.unwrap_or_else(|| resolve_style_for_spec(spec, None));
+    let layout_ov = crate::scene::active_layout_overrides();
+    if let Some(override_rect) = layout_ov.plot_rect_override {
+        let cw = if scene.width_pt.is_finite() { scene.width_pt.max(0.0) } else { 0.0 };
+        let ch = if scene.height_pt.is_finite() { scene.height_pt.max(0.0) } else { 0.0 };
+        scene.plot_rect_pt = RectPt::new(
+            override_rect.x.max(0.0).min(cw),
+            override_rect.y.max(0.0).min(ch),
+            override_rect.width.max(0.0).min((cw - override_rect.x.max(0.0)).max(0.0)),
+            override_rect.height.max(0.0).min((ch - override_rect.y.max(0.0)).max(0.0)),
+        );
+        return 0.0;
+    }
+
+    let suppression = crate::scene::active_axis_label_suppression();
+    let suppress_left_protrusion =
+        cfg.suppress_y_axis_labels || (layout_ov.use_suppressed_protrusions && suppression.suppress_y_title && suppression.suppress_y_tick_labels);
+    let suppress_bottom_protrusion = layout_ov.use_suppressed_protrusions && suppression.suppress_x_title && suppression.suppress_x_tick_labels;
+
     let (left_base, max_y_w) = compute_y_left_margin_pt_with_style(
         spec,
         &style,
         y_ticks,
         y_title_override,
         spec.y_axis.show_tick_labels,
-        cfg.suppress_y_axis_labels,
+        suppress_left_protrusion,
         typography,
     );
-    let left = (left_base + cfg.extra_left_pt).max(cfg.min_left_pt).min(scene.width_pt * 0.48);
+    let left = if layout_ov.use_suppressed_protrusions
+        && suppression.suppress_y_title
+        && suppression.suppress_y_tick_labels
+        && !cfg.suppress_y_axis_labels
+    {
+        (style.tick_length_pt + 4.0).min(scene.width_pt * 0.48)
+    } else {
+        (left_base + cfg.extra_left_pt).max(cfg.min_left_pt).min(scene.width_pt * 0.48)
+    };
 
     let title_lines = title_line_count(&spec.title);
     let top_base = if title_lines == 0 { 20.0 } else { (style.title_pt + 22.0) + ((title_lines - 1) as f64) * (style.title_pt * 1.20) };
@@ -507,7 +533,11 @@ pub(crate) fn update_plot_rect_for_labels_with_y_title(
     let x_title_space =
         if x_title_lines == 0 { 0.0 } else { (style.axis_title_pt + 5.0) + ((x_title_lines - 1) as f64) * (style.axis_title_pt * 1.20) };
     let rotated_tick_extra = if cfg.x_ticks_measured { 0.0 } else { fallback_rotated_x_tick_extra_pt(spec.x_axis.tick_angle_deg, style.tick_pt) };
-    let bottom = (24.0 + x_title_space + rotated_tick_extra + cfg.extra_bottom_pt).min(scene.height_pt * 0.52);
+    let bottom = if suppress_bottom_protrusion {
+        (style.tick_length_pt + 4.0).min(scene.height_pt * 0.52)
+    } else {
+        (24.0 + x_title_space + rotated_tick_extra + cfg.extra_bottom_pt).min(scene.height_pt * 0.52)
+    };
 
     scene.plot_rect_pt = clamp_plot_rect(scene.width_pt, scene.height_pt, left, top, right, bottom);
     max_y_w

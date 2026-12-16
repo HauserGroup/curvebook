@@ -208,8 +208,10 @@ pub(crate) fn compile_xy_graph_with_options_and_typography(
     }
 
     let legend_items = build_xy_legend_items(&graph.spec, &extracted);
+    scene.legend_entries = legend_items.clone();
     let style = crate::resolve_figure_style(doc, &graph.spec);
-    let direct_placed = if !has_y2 {
+    let suppress_panel_legend = crate::scene::active_layout_overrides().suppress_panel_legend;
+    let direct_placed = if !has_y2 && !suppress_panel_legend {
         collect_xy_direct_label_candidates(&graph.spec, &extracted, legend_items.len(), &x_axis, &y_axis, y2_axis.as_ref()).is_some_and(
             |candidates| {
                 crate::scales::direct_labels::try_place_and_render_direct_labels(scene, &graph.spec, doc, info_id, &style, &candidates, typography)
@@ -219,7 +221,7 @@ pub(crate) fn compile_xy_graph_with_options_and_typography(
         false
     };
 
-    let effective_legend_items: &[crate::scales::LegendEntry] = if direct_placed { &[] } else { &legend_items };
+    let effective_legend_items: &[crate::scales::LegendEntry] = if direct_placed || suppress_panel_legend { &[] } else { &legend_items };
     let legend_bounds = render_legend_and_annotations_with_offset(scene, graph, doc, effective_legend_items, 0.0, typography)?;
     if options.fit_summary.enabled {
         let entries = crate::fit_summary::extract_fit_summary_entries(graph, doc, options.fit_summary.max_metrics_per_series);
@@ -412,6 +414,20 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> V
         } else {
             crate::hatching::resolve_fill_pattern(series_spec.fill_pattern, spec.palette, slot_idx, series_count, legacy_v1)
         };
+        let (band_color, band_border_dash) = if !legacy_v1
+            && let Some(ov) = data.fitted_overlay.as_ref()
+            && (ov.spec.show_confidence_band || ov.spec.show_prediction_band)
+        {
+            if ov.spec.shaded_ribbon {
+                let alpha = if ov.spec.show_confidence_band { 68 } else { 38 };
+                (Some(curve_color.with_alpha(alpha)), None)
+            } else {
+                let dash = if ov.spec.show_confidence_band { LineDashStyle::Dashed } else { LineDashStyle::Dotted };
+                (Some(curve_color.with_alpha(28)), Some(dash))
+            }
+        } else {
+            (None, None)
+        };
         let entry = if let Some(fill) = swatch_fill {
             crate::scales::LegendEntry {
                 label: data.label.clone(),
@@ -422,6 +438,8 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> V
                 dash_style: None,
                 is_box_swatch: true,
                 fill_pattern: box_fill_pattern,
+                band_color,
+                band_border_dash,
             }
         } else {
             let swatch_color = marker.map_or_else(|| line_color.unwrap_or(Rgba8::BLACK), |m| m.fill_color);
@@ -435,6 +453,8 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> V
                 dash_style: line_color.map(|_| line_dash),
                 is_box_swatch: false,
                 fill_pattern: curvebook_palette::FillPattern::Solid,
+                band_color,
+                band_border_dash,
             }
         };
         legend_items.push(entry);
@@ -451,6 +471,8 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> V
                         dash_style: None,
                         is_box_swatch: true,
                         fill_pattern: curvebook_palette::FillPattern::Solid,
+                        band_color: None,
+                        band_border_dash: None,
                     });
                 }
             }

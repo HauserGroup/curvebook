@@ -347,6 +347,8 @@ fn build_histogram_legend_items(graph: &GraphSheet, data: &CompiledHistogramData
                     dash_style: None,
                     is_box_swatch: true,
                     fill_pattern: s.fill_pattern,
+                    band_color: None,
+                    band_border_dash: None,
                 });
             }
             HistogramDisplayStyle::XyCurve | HistogramDisplayStyle::StepOutline => {
@@ -360,6 +362,8 @@ fn build_histogram_legend_items(graph: &GraphSheet, data: &CompiledHistogramData
                     dash_style: Some(LineDashStyle::Solid),
                     is_box_swatch: false,
                     fill_pattern: FillPattern::Solid,
+                    band_color: None,
+                    band_border_dash: None,
                 });
             }
         }
@@ -374,6 +378,8 @@ fn build_histogram_legend_items(graph: &GraphSheet, data: &CompiledHistogramData
                 dash_style: Some(gaussian_overlay_dash(style)),
                 is_box_swatch: false,
                 fill_pattern: FillPattern::Solid,
+                band_color: None,
+                band_border_dash: None,
             });
         }
     }

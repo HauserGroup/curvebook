@@ -4,7 +4,10 @@
 mod categorical_summary;
 mod diagnostics;
 mod layout_sheet;
+mod layout_vocab;
 mod multivariate;
+mod protrusions;
+mod shared_legend;
 
 use curvebook_doc::{DiagnosticPlotKind, GraphKind, GraphSheet, ProjectDocument};
 use curvebook_text::ExportTypography;

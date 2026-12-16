@@ -489,6 +489,42 @@ pub(crate) fn with_axis_label_suppression<R>(suppression: AxisLabelSuppression, 
     f()
 }
 
+/// Internal compile-time overrides applied when compiling panels inside a layout sheet
+/// (suppressing duplicate legends onto a page-level shared legend, shrinking suppressed axis
+/// protrusions, and pinning solved core `plot_rect_pt` dimensions).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) struct LayoutCompileOverrides {
+    pub suppress_panel_legend: bool,
+    pub use_suppressed_protrusions: bool,
+    pub plot_rect_override: Option<RectPt>,
+}
+
+thread_local! {
+    static ACTIVE_LAYOUT_OVERRIDES: std::cell::Cell<LayoutCompileOverrides> = const {
+        std::cell::Cell::new(LayoutCompileOverrides {
+            suppress_panel_legend: false,
+            use_suppressed_protrusions: false,
+            plot_rect_override: None,
+        })
+    };
+}
+
+pub(crate) fn active_layout_overrides() -> LayoutCompileOverrides {
+    ACTIVE_LAYOUT_OVERRIDES.with(std::cell::Cell::get)
+}
+
+pub(crate) fn with_layout_overrides<R>(overrides: LayoutCompileOverrides, f: impl FnOnce() -> R) -> R {
+    struct Guard(LayoutCompileOverrides);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            ACTIVE_LAYOUT_OVERRIDES.with(|c| c.set(self.0));
+        }
+    }
+    let prev = ACTIVE_LAYOUT_OVERRIDES.with(|c| c.replace(overrides));
+    let _guard = Guard(prev);
+    f()
+}
+
 /// Controls how much per-point hover metadata is populated during graph compilation (`CB-1157`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum HoverMetaMode {
@@ -555,6 +591,9 @@ pub struct ChartScene {
     /// append-only after annotation rendering, so ranges stay valid for the compiled scene).
     #[serde(skip)]
     pub annotation_spans: Vec<AnnotationPrimitiveSpan>,
+    /// In-memory legend entries collected during graph compilation (for page-level shared/merged legends).
+    #[serde(skip)]
+    pub(crate) legend_entries: Vec<crate::scales::LegendEntry>,
 }
 
 impl ChartScene {
@@ -591,6 +630,7 @@ impl ChartScene {
             custom_bracket_labels: Vec::new(),
             direct_labels: Vec::new(),
             annotation_spans: Vec::new(),
+            legend_entries: Vec::new(),
         }
     }
 
