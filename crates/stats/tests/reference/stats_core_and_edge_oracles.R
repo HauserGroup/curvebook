@@ -503,6 +503,15 @@ cf_ct <- oracle_set_expected(cf_ct, "mendel_gof_and_binomial_sterne", unname(sta
 cf_ct <- oracle_set_expected(cf_ct, "mendel_gof_and_binomial_sterne", 2 * sum(obs_m * log(obs_m / exp_m)), "mendel_g2")
 cf_ct <- oracle_set_expected(cf_ct, "mendel_gof_and_binomial_sterne", unname(stats::binom.test(0, 10, 0.2)$p.value), "binom_0_10_02_sterne")
 
+m_r34 <- matrix(c(14, 6, 5, 15), nrow = 2, byrow = TRUE)
+cf_ct <- oracle_set_expected(cf_ct, "reciprocal_or_percentages_and_large_n_fallback", (m_r34[1, 2] * m_r34[2, 1]) / (m_r34[1, 1] * m_r34[2, 2]), "reciprocal_or")
+cf_ct <- oracle_set_expected(cf_ct, "reciprocal_or_percentages_and_large_n_fallback", (prop.table(m_r34, 1) * 100)[1, 1], "row_pct_00")
+cf_ct <- oracle_set_expected(cf_ct, "reciprocal_or_percentages_and_large_n_fallback", (prop.table(m_r34, 2) * 100)[1, 1], "col_pct_00")
+cf_ct <- oracle_set_expected(cf_ct, "reciprocal_or_percentages_and_large_n_fallback", (prop.table(m_r34) * 100)[2, 2], "total_pct_11")
+ct_big <- stats::chisq.test(matrix(c(300000, 200000, 299000, 201001), nrow = 2, byrow = TRUE), correct = FALSE)
+cf_ct <- oracle_set_expected(cf_ct, "reciprocal_or_percentages_and_large_n_fallback", unname(ct_big$statistic), "large_n_chi2")
+cf_ct <- oracle_set_expected(cf_ct, "reciprocal_or_percentages_and_large_n_fallback", unname(ct_big$p.value), "large_n_p")
+
 cf_ct$versions <- NULL
 cf_ct <- oracle_record_versions(cf_ct, packages = c("stats"))
 oracle_save_case_file(p_ct, cf_ct)

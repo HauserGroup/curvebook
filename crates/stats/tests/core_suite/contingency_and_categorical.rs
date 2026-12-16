@@ -131,7 +131,7 @@ fn audit_security_contingency_ratios_kappa_and_binomial_overflow_guards() {
 
     for (rows, method) in [
         (&[&[1_u64 << 63, 1_u64 << 63][..], &[0, 5], &[0, 0]][..], ContingencyMethod::PearsonChiSquare { yates_continuity: false }),
-        (&[&[10_000_000_u64, 10_000_000][..], &[10_000_000, 10_000_000]][..], ContingencyMethod::FisherExact),
+        (&[&[1_u64 << 63, 1_u64 << 63][..], &[0, 5]][..], ContingencyMethod::FisherExact),
         (&[&[0_u64, 10_000_000][..], &[10_000_000, 0]][..], ContingencyMethod::McNemarPaired),
         (&[&[1_u64 << 63, 1_u64 << 63][..]][..], ContingencyMethod::ExactBinomial),
         (&[&[3_000_000_u64, 3_000_000][..]][..], ContingencyMethod::ExactBinomial),
@@ -837,4 +837,91 @@ fn pillar2_exact_binomial_all_table_inputs_p_methods_and_cis() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn d1_contingency_reciprocal_or_percentages_and_large_n_fallback() {
+    use curvebook_doc::{CiBound, RuntimePValueMethod};
+    use curvebook_stats::categorical::analyze_2x2_ratios;
+
+    let oracles = contingency_oracles();
+    let conf = ConfidenceLevel::DEFAULT_95;
+
+    // 1. Reciprocal OR and inverted CI bounds on [[14, 6], [5, 15]].
+    let ratios = analyze_2x2_ratios(14, 6, 5, 15, conf).unwrap();
+    let rec_or = ratios.reciprocal_odds_ratio.unwrap();
+    let (or_lo, or_hi) = ratios.or_baptista_pike_ci.unwrap();
+    let (rec_lo, rec_hi) = ratios.reciprocal_or_ci.unwrap();
+    oracles.assert_assertion("reciprocal_or_percentages_and_large_n_fallback", "reciprocal_or", rec_or);
+    assert_close(rec_lo, 1.0 / or_hi, 1e-12, "1/OR CI lower");
+    assert_close(rec_hi, 1.0 / or_lo, 1e-12, "1/OR CI upper");
+
+    // Zero-cell edge cases: OR = 0 => 1/OR = +inf, CI upper = +inf; OR = +inf => 1/OR = 0, CI lower = 0.
+    let zero_a = analyze_2x2_ratios(0, 10, 5, 15, conf).unwrap();
+    assert_eq!(zero_a.odds_ratio, Some(0.0));
+    assert_eq!(zero_a.reciprocal_odds_ratio, Some(f64::INFINITY));
+    let (z_lo, z_hi) = zero_a.reciprocal_or_ci.unwrap();
+    assert!(z_lo.is_finite() && z_lo > 0.0 && z_hi.is_infinite() && z_hi.is_sign_positive());
+
+    let zero_b = analyze_2x2_ratios(10, 0, 5, 15, conf).unwrap();
+    assert_eq!(zero_b.odds_ratio, Some(f64::INFINITY));
+    assert_eq!(zero_b.reciprocal_odds_ratio, Some(0.0));
+    let (inf_lo, inf_hi) = zero_b.reciprocal_or_ci.unwrap();
+    assert_eq!(inf_lo, 0.0);
+    assert!(inf_hi.is_finite() && inf_hi > 0.0);
+
+    // 2. ResultSheet: 1/OR row + Row/Col/Total % sub-tables (including 0-denominator Empty guard).
+    let fisher_with_ratios = AnalysisKind::Contingency(ContingencySpec {
+        method: ContingencyMethod::FisherExact,
+        compute_odds_and_risk_ratios: true,
+        ..Default::default()
+    });
+    let sh = run_kind(&contingency_sheet("ct-r34", &[&[14, 6], &[5, 15]]), fisher_with_ratios.clone()).unwrap();
+    oracles.assert_assertion("reciprocal_or_percentages_and_large_n_fallback", "reciprocal_or", scalar(&sh, "Reciprocal odds ratio"));
+    let ratios_tab = tab_by_id(&sh, "contingency-ratios");
+    let rec_row_idx = ratios_tab.row_labels.iter().position(|l| l == "Reciprocal of odds ratio (1/OR)").unwrap();
+    match &ratios_tab.rows[rec_row_idx][0] {
+        ResultCell::Number { value, .. } => oracles.assert_assertion("reciprocal_or_percentages_and_large_n_fallback", "reciprocal_or", *value),
+        other => panic!("expected numeric 1/OR cell, got {other:?}"),
+    }
+    match &ratios_tab.rows[rec_row_idx][1] {
+        ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Finite(hi) } => {
+            assert_close(*lo, rec_lo, 1e-12, "sheet 1/OR CI lower");
+            assert_close(*hi, rec_hi, 1e-12, "sheet 1/OR CI upper");
+        }
+        other => panic!("expected finite CI for 1/OR, got {other:?}"),
+    }
+
+    let pct_row = tab_by_id(&sh, "contingency-pct-row");
+    let pct_col = tab_by_id(&sh, "contingency-pct-col");
+    let pct_tot = tab_by_id(&sh, "contingency-pct-total");
+    let cell_num = |c: &ResultCell| match c {
+        ResultCell::Number { value, .. } => *value,
+        other => panic!("expected number cell, got {other:?}"),
+    };
+    oracles.assert_assertion("reciprocal_or_percentages_and_large_n_fallback", "row_pct_00", cell_num(&pct_row.rows[0][0]));
+    oracles.assert_assertion("reciprocal_or_percentages_and_large_n_fallback", "col_pct_00", cell_num(&pct_col.rows[0][0]));
+    oracles.assert_assertion("reciprocal_or_percentages_and_large_n_fallback", "total_pct_11", cell_num(&pct_tot.rows[1][1]));
+
+    // Padded zero row/column produces Empty cells where denominator == 0 without failing float sanitization.
+    let sh_pad = run_kind(&contingency_sheet("ct-pad", &[&[10, 0, 5], &[0, 0, 0], &[4, 0, 6]]), ct_kind(ContingencyMethod::FisherExact)).unwrap();
+    assert_eq!(tab_by_id(&sh_pad, "contingency-pct-row").rows[1][0], ResultCell::Empty);
+    assert_eq!(tab_by_id(&sh_pad, "contingency-pct-col").rows[0][1], ResultCell::Empty);
+
+    // Zero-cell table sheet sanitization: +inf 1/OR renders as "∞" text and CI upper as CiBound::Open.
+    let sh_zero_a = run_kind(&contingency_sheet("ct-za", &[&[0, 10], &[5, 15]]), fisher_with_ratios).unwrap();
+    let rt_za = tab_by_id(&sh_zero_a, "contingency-ratios");
+    let rec_idx_za = rt_za.row_labels.iter().position(|l| l == "Reciprocal of odds ratio (1/OR)").unwrap();
+    assert_eq!(rt_za.rows[rec_idx_za][0], ResultCell::Text(String::from("∞")));
+    assert!(matches!(rt_za.rows[rec_idx_za][1], ResultCell::ConfidenceInterval { lower: CiBound::Finite(_), upper: CiBound::Open }));
+
+    // 3. Automatic Fisher-to-Chi-square fallback when N > 1_000_000.
+    let sh_big =
+        run_kind(&contingency_sheet("ct-big", &[&[300_000, 200_000], &[299_000, 201_001]]), ct_kind(ContingencyMethod::FisherExact)).unwrap();
+    assert_eq!(sh_big.p_value_method, Some(RuntimePValueMethod::AsymptoticChiSquare));
+    oracles.assert_assertion("reciprocal_or_percentages_and_large_n_fallback", "large_n_chi2", scalar(&sh_big, "Chi-square"));
+    oracles.assert_assertion("reciprocal_or_percentages_and_large_n_fallback", "large_n_p", scalar(&sh_big, "Chi-square P value"));
+    let main_tab = tab_by_id(&sh_big, "contingency-main");
+    assert!(main_tab.footnotes.iter().any(|f| f.contains("1,000,000")));
+    assert!(sh_big.checklist.iter().any(|c| c.assumption == "Fisher exact large-N fallback"));
 }

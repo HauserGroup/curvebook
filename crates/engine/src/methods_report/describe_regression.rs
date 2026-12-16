@@ -180,9 +180,14 @@ pub(super) fn describe_linear_regression(s: &LinearRegressionSpec) -> Vec<Report
     if s.extend_line_to_x_intercept {
         extras.push("fitted line extended to X-intercept");
     }
+    let replicate_mode = if s.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
+        " Replicates within each row were collapsed to unweighted row means (1 observation per row)."
+    } else {
+        ""
+    };
     let extra_str = if extras.is_empty() { String::new() } else { format!(" Enabled outputs: {}.", extras.join(", ")) };
     vec![ReportBlock::Paragraph(vec![plain(format!(
-        "Ordinary least-squares simple linear regression was fitted {constraint}, including a runs test for departure from linearity and ANCOVA comparison of slopes and intercepts when multiple datasets are present.{extra_str}{range}{plot_bounds}"
+        "Ordinary least-squares simple linear regression was fitted {constraint}, including a runs test for departure from linearity and ANCOVA comparison of slopes and intercepts when multiple datasets are present.{replicate_mode}{extra_str}{range}{plot_bounds}"
     ))])]
 }
 

@@ -473,6 +473,216 @@
           }
         }
       ]
+    },
+    {
+      "id": "linear_replicate_mode_individual",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/linear_deming.R §5 (R 4.6.1 lm(y ~ x) on unbalanced individual replicates)",
+      "inputs": {
+        "row": [0, 0, 0, 1, 1, 2, 2, 2, 2, 3, 3, 4, 4, 4],
+        "x": [1, 1, 1, 2, 2, 3, 3, 3, 3, 4, 4, 5, 5, 5],
+        "y": [2.1000000000000001, 2.5, 2.8999999999999999, 4.2000000000000002, 4.5999999999999996, 6.7999999999999998, 7.0999999999999996, 7.4000000000000004, 7.5, 8.5, 8.9000000000000004, 11, 11.4, 11.800000000000001]
+      },
+      "settings": {
+        "replicate_fit_mode": "IndividualReplicates"
+      },
+      "assertions": [
+        {
+          "name": "slope",
+          "expected": 2.2142857142857144,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "intercept",
+          "expected": 0.26428571428571446,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "se_slope",
+          "expected": 0.076834148622587223,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "se_intercept",
+          "expected": 0.25483004206752408,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "ci_slope_lo",
+          "expected": 2.0468784855102626,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "ci_slope_hi",
+          "expected": 2.3816929430611662,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "sy_x",
+          "expected": 0.40656809890548345,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "r_squared",
+          "expected": 0.98575729445011462,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "f_stat",
+          "expected": 830.53655023406577,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "p_value",
+          "expected": 1.8946752015184373e-12,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-14,
+            "rel_tol": 1.0000000000000001e-09
+          }
+        }
+      ]
+    },
+    {
+      "id": "linear_replicate_mode_row_means",
+      "kind": "tool",
+      "source": "crates/fit/tests/reference/linear_deming.R §5 (R 4.6.1 lm(y_mean ~ x_row) on collapsed row means)",
+      "inputs": {
+        "row": [0, 0, 0, 1, 1, 2, 2, 2, 2, 3, 3, 4, 4, 4],
+        "x": [1, 1, 1, 2, 2, 3, 3, 3, 3, 4, 4, 5, 5, 5],
+        "y": [2.1000000000000001, 2.5, 2.8999999999999999, 4.2000000000000002, 4.5999999999999996, 6.7999999999999998, 7.0999999999999996, 7.4000000000000004, 7.5, 8.5, 8.9000000000000004, 11, 11.4, 11.800000000000001]
+      },
+      "settings": {
+        "replicate_fit_mode": "RowMeansOnly"
+      },
+      "assertions": [
+        {
+          "name": "slope",
+          "expected": 2.21,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "intercept",
+          "expected": 0.2100000000000011,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "se_slope",
+          "expected": 0.10503967504392499,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "se_intercept",
+          "expected": 0.34837719022155694,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "ci_slope_lo",
+          "expected": 1.8757168742482597,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "ci_slope_hi",
+          "expected": 2.5442831257517402,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "sy_x",
+          "expected": 0.33216461782275009,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "r_squared",
+          "expected": 0.99326852680387201,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999998e-13,
+            "rel_tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "f_stat",
+          "expected": 442.66767371601088,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "p_value",
+          "expected": 0.00023487314517766126,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-14,
+            "rel_tol": 1.0000000000000001e-09
+          }
+        }
+      ]
     }
   ]
 }

@@ -41,7 +41,7 @@ fn styled_project() -> Result<ProjectDocument, Box<dyn std::error::Error>> {
 
 #[test]
 fn schema_v13_to_v14_backfills_figure_style_defaults_and_v14_round_trips() -> TestResult {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 14);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 15);
 
     // A v13 project carries none of the v14 fields; migration must open it with their defaults.
     let mut v13_doc = styled_project()?;
@@ -82,6 +82,49 @@ fn schema_v13_to_v14_backfills_figure_style_defaults_and_v14_round_trips() -> Te
     assert_eq!(reopened.layout_sheets[0].spec, v14_doc.layout_sheets[0].spec);
 
     // A schema newer than this release is refused cleanly rather than opened lossily.
+    let future = CURRENT_SCHEMA_VERSION + 1;
+    let mut future_val = serde_json::to_value(&reopened)?;
+    future_val["schema_version"] = json!(future);
+    let err = migrate_document_json(future_val, future).unwrap_err();
+    assert_eq!(err, FormatError::UnsupportedSchemaVersion { version: future, max_supported: CURRENT_SCHEMA_VERSION });
+    Ok(())
+}
+
+#[test]
+fn schema_v14_to_v15_linear_replicate_fit_mode_round_trip_and_forward_refusal() -> TestResult {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, LinearRegressionSpec, ReplicateFitMode, ResultSheet, SubcolumnMode, XyTable};
+
+    let mut doc = ProjectDocument::new("Linear Replicates")?;
+    let xy = XyTable::new(SubcolumnMode::RawReplicates(3), 1, 4)?;
+    let ds = DataSheet::new(SheetId::new("xy-1"), "Calibration", TableArchetype::Xy(xy))?;
+    doc.add_data_sheet(ds)?;
+    let lin = LinearRegressionSpec { replicate_fit_mode: ReplicateFitMode::RowMeansOnly, ..LinearRegressionSpec::default() };
+    let spec = AnalysisSpec::new("res-lin", "xy-1", AnalysisKind::LinearRegression(lin))?;
+    doc.add_result_sheet(ResultSheet::new(spec)?)?;
+
+    // 1. v14 archive omitting `replicate_fit_mode` migrates cleanly to v15 with default `IndividualReplicates`.
+    let mut v14_val = serde_json::to_value(&doc)?;
+    v14_val["schema_version"] = json!(14);
+    v14_val["result_sheets"][0]["analysis"]["kind"]["LinearRegression"]
+        .as_object_mut()
+        .ok_or("LinearRegression object")?
+        .remove("replicate_fit_mode");
+    let upgraded: ProjectDocument = serde_json::from_value(migrate_document_json(v14_val, 14)?)?;
+    assert_eq!(upgraded.schema_version, CURRENT_SCHEMA_VERSION);
+    let AnalysisKind::LinearRegression(migrated_lin) = &upgraded.result_sheets[0].analysis.kind else {
+        return Err("expected LinearRegression".into());
+    };
+    assert_eq!(migrated_lin.replicate_fit_mode, ReplicateFitMode::IndividualReplicates);
+
+    // 2. v15 archive with `RowMeansOnly` round-trips losslessly through save + reopen.
+    let reopened = open_project_bytes(&save_project_bytes(&doc)?)?;
+    assert_eq!(reopened.schema_version, CURRENT_SCHEMA_VERSION);
+    let AnalysisKind::LinearRegression(reopened_lin) = &reopened.result_sheets[0].analysis.kind else {
+        return Err("expected LinearRegression".into());
+    };
+    assert_eq!(reopened_lin.replicate_fit_mode, ReplicateFitMode::RowMeansOnly);
+
+    // 3. Forward refusal on v16 (CURRENT_SCHEMA_VERSION + 1).
     let future = CURRENT_SCHEMA_VERSION + 1;
     let mut future_val = serde_json::to_value(&reopened)?;
     future_val["schema_version"] = json!(future);

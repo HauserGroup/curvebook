@@ -118,7 +118,23 @@ fn resolve_contingency_primary(
             Ok(ContingencyPrimaryOutcome::plain("Likelihood-ratio G2", Some(res.g_squared), Some(res.df), res.g_squared_p))
         }
         ContingencyMethod::FisherExact => {
-            if n_rows == 2 && n_cols == 2 {
+            if res.total_count > super::contingency::FISHER_AUTO_CHI_SQUARE_FALLBACK_MAX_TOTAL {
+                out.p_value_method = Some(curvebook_doc::RuntimePValueMethod::AsymptoticChiSquare);
+                let note = "Total count N exceeds 1,000,000; Fisher's exact test automatically fell back to asymptotic Pearson chi-square.";
+                out.checklist.push(checklist_item(
+                    "Fisher exact large-N fallback",
+                    ChecklistStatus::Info,
+                    Some(format!("N = {} > 1,000,000 -> Pearson chi-square (df = {})", res.total_count, res.df)),
+                    note,
+                ));
+                Ok(ContingencyPrimaryOutcome {
+                    name: "Pearson chi-square (Fisher large-N fallback)",
+                    stat: Some(res.chi_square),
+                    df: Some(res.df),
+                    p_value: res.chi_square_p,
+                    footnote: Some(note),
+                })
+            } else if n_rows == 2 && n_cols == 2 {
                 let fp = res.fisher_exact_p.ok_or(StatsError::InvalidParameter { name: "fisher_exact_max_total", value: res.total_count as f64 })?;
                 out.p_value_method = Some(curvebook_doc::RuntimePValueMethod::ExactHypergeometric);
                 Ok(ContingencyPrimaryOutcome::plain("Fisher's exact test", None, None, fp))
@@ -276,6 +292,9 @@ fn append_2x2_ratios_tab(
     if let Some(or_val) = r2x2.odds_ratio {
         push_scalar(out, "Odds ratio", None, or_val);
     }
+    if let Some(rec_or_val) = r2x2.reciprocal_odds_ratio {
+        push_scalar(out, "Reciprocal odds ratio", None, rec_or_val);
+    }
     if let Some(rr_val) = r2x2.relative_risk {
         push_scalar(out, "Relative risk", None, rr_val);
     }
@@ -289,6 +308,7 @@ fn append_2x2_ratios_tab(
     if cont_spec.compute_odds_and_risk_ratios {
         tab.push_row("Odds ratio (Baptista-Pike CI)", [opt_ratio_cell(r2x2.odds_ratio), opt_ci_cell(r2x2.or_baptista_pike_ci)])
             .push_row("Relative risk (Koopman CI)", [opt_ratio_cell(r2x2.relative_risk), opt_ci_cell(r2x2.rr_koopman_ci)])
+            .push_row("Reciprocal of odds ratio (1/OR)", [opt_ratio_cell(r2x2.reciprocal_odds_ratio), opt_ci_cell(r2x2.reciprocal_or_ci)])
             .push_row("Risk difference (Newcombe CI)", [num_cell(r2x2.risk_difference), opt_ci_cell(r2x2.rd_newcombe_ci)])
             .push_row("Number needed to treat (NNT)", [text_cell(nnt_pt_label), text_cell(nnt_ci_label)])
             .push_row("NNT magnitude (1 / |RD|)", [opt_num_cell(nnt_val), opt_ci_cell(nnt_ci_bounds)])
@@ -301,6 +321,35 @@ fn append_2x2_ratios_tab(
             .push_row("NPV (Wilson CI)", [num_cell(r2x2.npv), ci_cell(r2x2.npv_wilson_ci.0, r2x2.npv_wilson_ci.1)]);
     }
     out.tabs.push(tab.build());
+    Ok(())
+}
+
+fn append_contingency_percentage_tabs(
+    out: &mut ResultSheet,
+    counts: &[Vec<u64>],
+    row_labels: &[String],
+    col_labels: &[String],
+) -> Result<(), StatsError> {
+    let (r_sums, c_sums, total_count) = checked_table_margins(counts)?;
+    let pct_cell = |num: u64, den: u64| -> ResultCell { if den > 0 { num_cell(100.0 * (num as f64) / (den as f64)) } else { ResultCell::Empty } };
+
+    let mut row_tab =
+        TabBuilder::new("contingency-pct-row", "Row percentages (%)", ResultTabKind::DescriptiveSummary).headers(col_labels.iter().cloned());
+    let mut col_tab =
+        TabBuilder::new("contingency-pct-col", "Column percentages (%)", ResultTabKind::DescriptiveSummary).headers(col_labels.iter().cloned());
+    let mut tot_tab =
+        TabBuilder::new("contingency-pct-total", "Total percentages (%)", ResultTabKind::DescriptiveSummary).headers(col_labels.iter().cloned());
+
+    for (r, row) in counts.iter().enumerate() {
+        let r_lbl = row_labels.get(r).map_or_else(|| format!("Row {}", r + 1), Clone::clone);
+        let r_den = r_sums.get(r).copied().unwrap_or(0);
+        row_tab.push_row(r_lbl.clone(), row.iter().map(|&v| pct_cell(v, r_den)));
+        col_tab.push_row(r_lbl.clone(), row.iter().enumerate().map(|(c, &v)| pct_cell(v, c_sums.get(c).copied().unwrap_or(0))));
+        tot_tab.push_row(r_lbl, row.iter().map(|&v| pct_cell(v, total_count)));
+    }
+    out.tabs.push(row_tab.build());
+    out.tabs.push(col_tab.build());
+    out.tabs.push(tot_tab.build());
     Ok(())
 }
 
@@ -417,6 +466,22 @@ fn run_contingency_analysis_inner(
             .map_or_else(|| format!("Column {}", c0_idx + 1), ToOwned::to_owned);
         append_2x2_ratios_tab(&mut out, &reduced.counts, cont_spec, confidence, &row0_lbl, &row1_lbl, &col0_lbl)?;
     }
+
+    let row_labels: Vec<String> = (0..n_rows)
+        .map(|r| table.row_titles.get(r).map(|s| s.trim()).filter(|s| !s.is_empty()).map_or_else(|| format!("Row {}", r + 1), ToOwned::to_owned))
+        .collect();
+    let col_labels: Vec<String> = selected_cols
+        .iter()
+        .map(|&c_src| {
+            table
+                .data_sets
+                .get(c_src)
+                .map(|c| c.title.trim())
+                .filter(|s| !s.is_empty())
+                .map_or_else(|| format!("Column {}", c_src + 1), ToOwned::to_owned)
+        })
+        .collect();
+    append_contingency_percentage_tabs(&mut out, &counts, &row_labels, &col_labels)?;
 
     if let Some(br) = &barnard_res {
         out.checklist.push(checklist_item(

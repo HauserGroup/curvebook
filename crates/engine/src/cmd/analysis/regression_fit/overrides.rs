@@ -269,6 +269,7 @@ fn suggest_analysis_kinds(raw: &str) -> Vec<String> {
 pub(in crate::cmd::analysis) fn apply_regression_fit_overrides(kind: &mut AnalysisKind, norm: &Value) -> Result<(), EngineError> {
     match kind {
         AnalysisKind::LinearRegression(spec) => {
+            apply_enum_field(norm, "replicate_fit_mode", &mut spec.replicate_fit_mode, "`replicate_fit_mode`")?;
             if let Some(v) = norm.get("x_range_filter") {
                 spec.x_range_filter = parse_opt_range_filter(v, "x_range_filter")?;
             }
