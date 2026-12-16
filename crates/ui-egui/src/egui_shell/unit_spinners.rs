@@ -552,6 +552,51 @@ fn render_scrub_unit_badge(
     converted
 }
 
+/// Shared horizontal gap between the label and control columns in 2-column Inspector rows (`V4.2`, `V4.11`).
+#[must_use]
+pub const fn studio_two_col_gap(tokens: &Tokens) -> f32 {
+    tokens.metrics.space_xs
+}
+
+/// Shared right-hand control-column width for 2-column Inspector property rows (`V4.11`, `R10.65`).
+///
+/// Used identically by [`render_scrub_unit_field`] and `trailing_studio::helpers::studio_two_col_widths`
+/// so sibling dropdowns, segmented pickers, and scrub-unit spinners share one vertical leading edge
+/// with zero horizontal jumps while giving 2–3-segment controls (`Orientation`, `Direction`) room to
+/// render without truncation at the default `280 pt` inspector width.
+#[must_use]
+pub fn studio_control_col_width(avail_w: f32, tokens: &Tokens) -> f32 {
+    let min_right = (tokens.metrics.min_hit_target_pt * 4.25).max(102.0);
+    (avail_w * 0.55).clamp_or_lo(min_right, 148.0)
+}
+
+/// Lay out a 2-column Inspector label in `label_w`, wrapping up to 2 lines before eliding (`V4.11`, `V5.7`).
+///
+/// Returns `(galley, ellipsized, row_height)` so normal labels stay `min_hit_target_pt` (`24 pt`)
+/// tall while longer labels (such as `Horizontal Nudge` or localized German labels) wrap cleanly
+/// without shifting the shared right-hand control rail.
+pub(crate) fn studio_label_galley(
+    painter: &egui::Painter,
+    label: &str,
+    fg: egui::Color32,
+    label_w: f32,
+    tokens: &Tokens,
+) -> (std::sync::Arc<egui::Galley>, bool, f32) {
+    let m = tokens.metrics;
+    let font = FontId::proportional(m.font_ui_body_pt);
+    let single = painter.layout_no_wrap(label.to_owned(), font.clone(), fg);
+    if single.size().x <= label_w + 0.5 {
+        return (single, false, m.min_hit_target_pt);
+    }
+    let wrapped = painter.layout(label.to_owned(), font.clone(), fg, label_w);
+    if wrapped.rows.len() <= 2 && wrapped.size().x <= label_w + 1.0 {
+        let row_h = m.min_hit_target_pt.max(wrapped.size().y + m.space_xs);
+        return (wrapped, false, row_h);
+    }
+    let (elided, was_elided) = super::ui_kit::elided_galley(painter, label, font, fg, label_w, false);
+    (elided, was_elided, m.min_hit_target_pt)
+}
+
 pub fn render_scrub_unit_field(
     ui: &mut Ui,
     value_in_unit: f64,
@@ -627,27 +672,42 @@ pub fn render_scrub_unit_field(
     let clean_label = cfg.label.trim_end_matches([':', '：', ' ']);
     let has_label = !clean_label.is_empty();
 
-    // Balanced two-column inspector grid (`V4.11`): give labels enough room (~54%) so
-    // standard field names never truncate while keeping numeric inputs aligned on a shared right column.
+    // Unified two-column inspector rail (`V4.11`, `R10.65`): shares `studio_control_col_width`
+    // and `studio_two_col_gap` with `studio_two_col_widths` so dropdowns, segmented pickers, and
+    // scrub-unit spinners align on one vertical leading edge without truncating labels.
+    let col_gap = studio_two_col_gap(tokens);
     let (label_w, chip_w) = if !has_label {
         (0.0, (avail_w - unit_slot).max(48.0))
     } else {
         let min_chip = 56.0_f32;
         let min_right = min_chip + unit_slot;
-        let shared_right = (avail_w * 0.44).clamp_or_lo(m.min_hit_target_pt * 3.5, 116.0).max(min_right);
-        let chosen_label = (avail_w - shared_right - m.space_sm).max(40.0);
-        let chosen_chip = (avail_w - chosen_label - m.space_sm - unit_slot).max(min_chip);
+        let shared_right = studio_control_col_width(avail_w, tokens).max(min_right);
+        let chosen_label = (avail_w - shared_right - col_gap).max(40.0);
+        let chosen_chip = (avail_w - chosen_label - col_gap - unit_slot).max(min_chip);
         (chosen_label, chosen_chip)
     };
     let bounds = ScrubChipBounds { min_val, max_val, active_display, clamped_in, decimals, chip_w, unit_w, focus_edit_flag, focus_chip_flag };
 
     let mut label_ellipsized = false;
+    let pre_lbl_fg = if !cfg.enabled {
+        tokens.text_disabled
+    } else if state.dragging {
+        tokens.text_primary
+    } else {
+        tokens.text_muted
+    };
+    let (pre_galley, pre_ellip, eff_row_h) = if has_label {
+        let (g, el, h) = studio_label_galley(ui.painter(), clean_label, pre_lbl_fg, label_w, tokens);
+        (Some(g), el, h)
+    } else {
+        (None, false, row_h)
+    };
     let resp = ui
-        .allocate_ui_with_layout(Vec2::new(avail_w, row_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        .allocate_ui_with_layout(Vec2::new(avail_w, eff_row_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
 
             if has_label {
-                let (lbl_rect, label_btn) = ui.allocate_exact_size(Vec2::new(label_w, row_h), Sense::click_and_drag());
+                let (lbl_rect, label_btn) = ui.allocate_exact_size(Vec2::new(label_w, eff_row_h), Sense::click_and_drag());
                 let lbl_fg = if !cfg.enabled {
                     tokens.text_disabled
                 } else if state.dragging || label_btn.hovered() {
@@ -655,8 +715,14 @@ pub fn render_scrub_unit_field(
                 } else {
                     tokens.text_muted
                 };
-                let (galley, ellipsized) =
-                    super::ui_kit::elided_galley(ui.painter(), clean_label, FontId::proportional(m.font_ui_body_pt), lbl_fg, label_w, false);
+                let (galley, ellipsized) = if lbl_fg == pre_lbl_fg
+                    && let Some(g) = pre_galley
+                {
+                    (g, pre_ellip)
+                } else {
+                    let (g, el, _) = studio_label_galley(ui.painter(), clean_label, lbl_fg, label_w, tokens);
+                    (g, el)
+                };
                 label_ellipsized = ellipsized;
                 ui.painter().with_clip_rect(lbl_rect).galley(Pos2::new(lbl_rect.left(), lbl_rect.center().y - galley.size().y * 0.5), galley, lbl_fg);
                 if ellipsized {
@@ -672,7 +738,7 @@ pub fn render_scrub_unit_field(
                     state.draft_text = format_display_number(bounds.active_display, bounds.decimals, &preset);
                     ui.ctx().data_mut(|d| d.insert_temp(bounds.focus_edit_flag, true));
                 }
-                ui.add_space(m.space_sm);
+                ui.add_space(col_gap);
             }
 
             if state.editing && cfg.enabled {

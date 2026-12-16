@@ -2,16 +2,17 @@
 
 use curvebook_doc::{ColorChannelMapping, GraphSheet};
 use curvebook_math::SafeClamp;
-use curvebook_palette::{CvdKind, PaletteId, Rgba8, simulate_cvd};
-use egui::{Color32, CornerRadius, Sense, Vec2};
+use curvebook_palette::{CanvasPreviewFilter, CvdKind, PaletteId, Rgba8, simulate_preview_filter};
+use egui::{Color32, CornerRadius, Sense, Stroke, StrokeKind, Vec2};
 use serde_json::{Map, Value, json};
 
-use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, rgba8_to_color32};
+use crate::UiApp;
+use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, UiIntent, rgba8_to_color32};
 use crate::i18n::tr;
 
 use super::super::super::helpers::{
     StudioCtx, StudioDropdownOption, StudioDropdownPopupSpec, StudioMenuPatchSpec, StudioPaletteTriggerSpec, show_studio_dropdown_popup,
-    studio_menu_patch_row, studio_palette_menu_trigger, studio_section_header,
+    studio_menu_patch_row, studio_palette_menu_trigger, studio_section_header, studio_two_col_row,
 };
 use super::super::super::{TrailingStudioContext, TrailingStudioEguiState};
 use super::super::{GraphInspectorPopup, set_series_primary_color};
@@ -222,6 +223,7 @@ pub(super) fn render_series_color_picker(
     // popup-size-exempt: fixed-width series color swatch popover with painted color circles
     let area_resp = egui::Area::new(popup_id)
         .order(egui::Order::Foreground)
+        .fade_in(false)
         .fixed_pos(egui::pos2(pos_x, pos_y))
         .show(ui.ctx(), |ui| {
             egui::Frame::NONE
@@ -332,8 +334,19 @@ pub(super) fn render_series_color_picker(
     }
 }
 
-pub(super) fn render_advanced_palette_and_cvd(
+const fn preview_filter_to_cvd_kind(filter: CanvasPreviewFilter) -> Option<CvdKind> {
+    match filter {
+        CanvasPreviewFilter::Normal => None,
+        CanvasPreviewFilter::Protanopia => Some(CvdKind::Protanopia),
+        CanvasPreviewFilter::Deuteranopia => Some(CvdKind::Deuteranopia),
+        CanvasPreviewFilter::Tritanopia => Some(CvdKind::Tritanopia),
+        CanvasPreviewFilter::GrayscalePrint => Some(CvdKind::Achromatopsia),
+    }
+}
+
+pub(super) fn render_cvd_preview_section(
     ui: &mut egui::Ui,
+    app: &UiApp,
     gs: &GraphSheet,
     state: &mut TrailingStudioEguiState,
     ctx_in: TrailingStudioContext<'_>,
@@ -342,87 +355,49 @@ pub(super) fn render_advanced_palette_and_cvd(
 ) {
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
-    let gap = tokens.metrics.space_xs;
-    studio_section_header(ui, tokens, tr(locale, "inspector.graph.all_palettes"), None, true);
-    let pal_wids: Vec<String> = PaletteId::ALL.iter().map(|pal| format!("inspector.graph.adv_palette.{pal:?}")).collect();
-    let pal_opts: Vec<StudioDropdownOption<'_, PaletteId>> = PaletteId::ALL
-        .iter()
-        .zip(pal_wids.iter())
-        .map(|(&pal, wid)| StudioDropdownOption::new(wid.as_str(), advanced_palette_label(locale, pal), gs.spec.palette == pal, pal))
-        .collect();
-    studio_menu_patch_row(
-        ui,
-        &mut StudioCtx::new(tokens, meta),
-        &mut state.graph_inspector.active_popup,
-        &StudioMenuPatchSpec {
-            popup_tag: GraphInspectorPopup::AdvPalette,
-            widget_id: "inspector.graph.adv_palette",
-            label: tr(locale, "inspector.graph.palette"),
-            value_text: common_palette_label(locale, gs.spec.palette),
-            is_mixed: false,
-            tooltip: gs.spec.palette.label(),
-            swatch: Some(rgba8_to_color32(gs.spec.palette.color_at(0))),
-            enabled: ctx_in.enabled,
-            command_id: Some("graph.setSpec"),
-            popup_id: egui::Id::unique(("inspector_graph_adv_palette_popup", gs.id.as_str())),
-            popup_widget_id: "popup.inspector.graph.adv_palette",
-            popup_title: tr(locale, "inspector.graph.all_palettes"),
-        },
-        &pal_opts,
-        |pal| apply_palette_intent(gs, pal, intents),
-    );
+    let cur_filter = app.preview_filter;
+    state.graph_inspector.cvd_preview = preview_filter_to_cvd_kind(cur_filter);
 
-    ui.add_space(gap);
-    let sw_w = tokens.metrics.space_xl;
-    let sw_h = tokens.metrics.space_md + tokens.metrics.space_xs;
-    ui.horizontal(|row| {
-        row.spacing_mut().item_spacing.x = tokens.metrics.space_xxs;
-        for idx in 0..gs.spec.palette.swatches().len().min(8) {
-            let base = gs.spec.palette.color_at(idx);
-            let shown = match state.graph_inspector.cvd_preview {
-                Some(kind) => simulate_cvd(base, kind, 1.0),
-                None => base,
-            };
-            let (r, _) = row.allocate_exact_size(Vec2::new(sw_w, sw_h), Sense::hover());
-            row.painter().rect_filled(r, CornerRadius::same(tokens.metrics.radius_sm), rgba8_to_color32(shown));
-        }
-    });
+    studio_section_header(ui, tokens, tr(locale, "cmd.ui.previewFilter.set"), None, true);
 
-    ui.add_space(tokens.metrics.space_sm);
     let cvd_tip = tr(locale, "studio.tip.cvd_sim");
-    let cur_cvd = state.graph_inspector.cvd_preview;
-    let cur_cvd_lbl = match cur_cvd {
-        None => tr(locale, "inspector.cvd.normal"),
-        Some(CvdKind::Protanopia) => tr(locale, "inspector.cvd.protan"),
-        Some(CvdKind::Deuteranopia) => tr(locale, "inspector.cvd.deutan"),
-        Some(CvdKind::Tritanopia) => tr(locale, "inspector.cvd.tritan"),
-        Some(CvdKind::Achromatopsia) => tr(locale, "inspector.cvd.grayscale"),
+    let cur_cvd_lbl = match cur_filter {
+        CanvasPreviewFilter::Normal => tr(locale, "inspector.cvd.normal"),
+        CanvasPreviewFilter::Protanopia => tr(locale, "inspector.cvd.protan"),
+        CanvasPreviewFilter::Deuteranopia => tr(locale, "inspector.cvd.deutan"),
+        CanvasPreviewFilter::Tritanopia => tr(locale, "inspector.cvd.tritan"),
+        CanvasPreviewFilter::GrayscalePrint => tr(locale, "inspector.cvd.grayscale"),
     };
     let cvd_opts = [
-        StudioDropdownOption::new("inspector.graph.cvd.none", tr(locale, "inspector.cvd.normal"), cur_cvd.is_none(), None),
+        StudioDropdownOption::new(
+            "inspector.graph.cvd.none",
+            tr(locale, "inspector.cvd.normal"),
+            cur_filter == CanvasPreviewFilter::Normal,
+            CanvasPreviewFilter::Normal,
+        ),
         StudioDropdownOption::new(
             "inspector.graph.cvd.protan",
             tr(locale, "inspector.cvd.protan"),
-            cur_cvd == Some(CvdKind::Protanopia),
-            Some(CvdKind::Protanopia),
+            cur_filter == CanvasPreviewFilter::Protanopia,
+            CanvasPreviewFilter::Protanopia,
         ),
         StudioDropdownOption::new(
             "inspector.graph.cvd.deutan",
             tr(locale, "inspector.cvd.deutan"),
-            cur_cvd == Some(CvdKind::Deuteranopia),
-            Some(CvdKind::Deuteranopia),
+            cur_filter == CanvasPreviewFilter::Deuteranopia,
+            CanvasPreviewFilter::Deuteranopia,
         ),
         StudioDropdownOption::new(
             "inspector.graph.cvd.tritan",
             tr(locale, "inspector.cvd.tritan"),
-            cur_cvd == Some(CvdKind::Tritanopia),
-            Some(CvdKind::Tritanopia),
+            cur_filter == CanvasPreviewFilter::Tritanopia,
+            CanvasPreviewFilter::Tritanopia,
         ),
         StudioDropdownOption::new(
             "inspector.graph.cvd.achroma",
             tr(locale, "inspector.cvd.grayscale"),
-            cur_cvd == Some(CvdKind::Achromatopsia),
-            Some(CvdKind::Achromatopsia),
+            cur_filter == CanvasPreviewFilter::GrayscalePrint,
+            CanvasPreviewFilter::GrayscalePrint,
         ),
     ];
     studio_menu_patch_row(
@@ -438,12 +413,34 @@ pub(super) fn render_advanced_palette_and_cvd(
             tooltip: cvd_tip,
             swatch: None,
             enabled: ctx_in.enabled,
-            command_id: None,
+            command_id: Some("ui.previewFilter.set"),
             popup_id: egui::Id::unique(("inspector_graph_cvd_preview_popup", gs.id.as_str())),
             popup_widget_id: "popup.inspector.graph.cvd_preview",
-            popup_title: tr(locale, "inspector.graph.cvd_preview"),
+            popup_title: tr(locale, "cmd.ui.previewFilter.set"),
         },
         &cvd_opts,
-        |cvd| state.graph_inspector.cvd_preview = cvd,
+        |picked| {
+            state.graph_inspector.cvd_preview = preview_filter_to_cvd_kind(picked);
+            if picked != cur_filter {
+                intents.push(UiIntent::SetPreviewFilter { filter: picked });
+            }
+        },
     );
+
+    let sw_count = gs.spec.palette.swatches().len().min(8);
+    let sw_gap = tokens.metrics.space_xxs;
+    let sw_h = tokens.metrics.space_md + tokens.metrics.space_xs;
+    let sw_r = CornerRadius::same(tokens.metrics.radius_sm);
+    let sw_stroke = Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider);
+    studio_two_col_row(ui, tokens, tr(locale, "inspector.graph.swatch"), ctx_in.enabled, |row, right_w| {
+        row.spacing_mut().item_spacing.x = sw_gap;
+        let sw_w = ((right_w - sw_gap * 7.0) / 8.0).clamp_or_lo(10.0, tokens.metrics.space_xl);
+        for idx in 0..sw_count {
+            let shown = simulate_preview_filter(gs.spec.palette.color_at(idx), cur_filter);
+            let (r, _) = row.allocate_exact_size(Vec2::new(sw_w, sw_h), Sense::hover());
+            if row.is_rect_visible(r) {
+                crate::egui_shell::ui_kit::paint_rect_snapped(row.painter(), r, sw_r, rgba8_to_color32(shown), sw_stroke, StrokeKind::Inside);
+            }
+        }
+    });
 }

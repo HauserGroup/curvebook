@@ -11,17 +11,21 @@ use curvebook_doc::{
     CartesianOrientation, ConnectingLineStyle, DiagnosticPlotKind, ErrorBarDirection, GraphKind, GraphSheet, GraphicalDataObject, GroupedArrangement,
     LineConnectionKind, ReplicateLineMode, SeriesSpec, SummaryMeasure,
 };
+use curvebook_math::SafeClamp;
 use curvebook_palette::{LineDashStyle, MarkerStyle, Rgba8};
-use egui::{Color32, CornerRadius, Sense, Vec2};
+use egui::{Color32, CornerRadius, Vec2};
 use serde_json::{Map, Value, json};
 
 use crate::UiApp;
+use crate::egui_shell::ui_kit::{TickSliderSpec, TickSliderStop, tick_slider};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, rgba8_to_color32, widgets};
 use crate::i18n::tr;
+use crate::inspect::ZLayer;
 
 use super::super::helpers::{
     SeriesChipSwatch, StudioButtonSpec, StudioCtx, StudioSegmentedOption, StudioSeriesChipSpec, StudioSwitchPatchSpec, studio_disclosure_button,
-    studio_full_button, studio_section_header, studio_segmented_patch_row, studio_series_chip, studio_sized_button, studio_switch_patch_row,
+    studio_field_label, studio_full_button, studio_section_header, studio_segmented_patch_row, studio_series_chip, studio_sized_button,
+    studio_switch_patch_row, studio_two_col_row,
 };
 use super::super::{TrailingStudioContext, TrailingStudioEguiState};
 use super::{push_per_series_patches, push_series_patch, series_primary_color};
@@ -278,8 +282,10 @@ pub(super) fn render_data_tab(
 ) {
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
-    let gap = tokens.metrics.space_xs;
-    let section_gap = tokens.metrics.space_lg;
+    // Enforce exact 4 pt (`space_xs`) intra-group rhythm across the Data tab (`V4.1`, `V4.3`)
+    // so sibling rows do not double-stack egui's default item spacing with manual gaps.
+    ui.spacing_mut().item_spacing.y = tokens.metrics.space_xs;
+    let inter_group_extra = tokens.metrics.space_md;
     let is_heatmap = gs.spec.kind == GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap);
     let is_mv = gs.spec.kind == GraphKind::MultipleVariables;
     let sel_idx = state.graph_series_index;
@@ -289,7 +295,7 @@ pub(super) fn render_data_tab(
         && !is_heatmap
         && !is_mv
     {
-        // 1. Series target, Color & Data points
+        // 1. Series target, Series Display, Color, Opacity & Data points
         let apply_all = state.graph_inspector.apply_all_series && gs.spec.series.len() > 1;
         render_series_section_header(ui, gs, sel_idx, apply_all, tokens);
         render_series_selector(ui, gs, state, tokens, ctx_in.enabled, meta);
@@ -298,11 +304,14 @@ pub(super) fn render_data_tab(
         let targets: &[SeriesSpec] = if apply_all { &gs.spec.series } else { std::slice::from_ref(series) };
         let target = SeriesTarget { gs, series, targets, sel_idx, apply_all };
 
-        ui.add_space(tokens.metrics.space_sm);
+        if matches!(gs.spec.kind, GraphKind::Xy | GraphKind::Column | GraphKind::Grouped) {
+            render_series_display_control(ui, target, state, ctx_in, meta, intents);
+        }
+
         render_series_color_picker(ui, target, state, ctx_in, meta, intents);
+        render_series_opacity_slider(ui, target, ctx_in, meta, intents);
 
         let all_raw_shown = targets.iter().all(|s| s.show_raw_data);
-        ui.add_space(gap);
         studio_switch_patch_row(
             ui,
             tokens,
@@ -321,6 +330,9 @@ pub(super) fn render_data_tab(
             render_line_controls(ui, app, target, state, ctx_in, meta, intents);
         }
 
+        // Regression Overlay (XY graphs with compatible fits) — paired beside Line controls above the fold
+        render_regression_overlay_controls(ui, app, target, ctx_in, meta, intents);
+
         // Bars (width + auto reset)
         if targets.iter().any(series_supports_bars) {
             render_bar_width_controls(ui, app, target, state, ctx_in, meta, intents);
@@ -328,15 +340,13 @@ pub(super) fn render_data_tab(
 
         // Error Bars (metric + direction)
         render_error_bar_controls(ui, target, state, ctx_in, meta, intents);
-
-        // Regression Overlay (XY graphs) — main Data tab
-        render_regression_overlay_controls(ui, app, target, ctx_in, meta, intents);
     }
 
-    // 2. Graph-wide styling (clearly separated from per-series controls).
+    // 2. Graph-wide styling (clearly separated from per-series controls by a `space_lg` divider gutter).
     if !is_heatmap {
         if !is_mv && !gs.spec.series.is_empty() {
-            let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(48.0), 10.0), Sense::hover());
+            let sep_h = (tokens.metrics.space_lg - 2.0 * ui.spacing().item_spacing.y).max(tokens.metrics.space_xs);
+            let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(48.0), sep_h), egui::Sense::hover());
             if ui.is_rect_visible(sep_rect) {
                 ui.painter().hline(sep_rect.x_range(), sep_rect.center().y, egui::Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider));
             }
@@ -344,15 +354,15 @@ pub(super) fn render_data_tab(
         render_palette_dropdown(ui, gs, state, ctx_in, meta, intents);
     }
 
+    render_graph_orientation_control(ui, gs, ctx_in, meta, intents);
+
     if gs.spec.kind == GraphKind::Grouped {
         studio_section_header(ui, tokens, tr(locale, "inspector.graph.grouped_arrangement"), None, true);
         render_grouped_arrangement_grid(ui, gs, ctx_in, meta, intents);
     }
 
-    render_graph_orientation_control(ui, gs, ctx_in, meta, intents);
-
     if gs.spec.kind == GraphKind::Survival {
-        ui.add_space(section_gap);
+        ui.add_space(inter_group_extra);
         studio_switch_patch_row(
             ui,
             tokens,
@@ -368,17 +378,15 @@ pub(super) fn render_data_tab(
     }
 
     if gs.spec.kind == GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot) {
-        ui.add_space(section_gap);
         render_estimation_plot_controls(ui, gs, state, ctx_in, meta, intents);
     }
 
     if gs.spec.kind == GraphKind::Diagnostic(DiagnosticPlotKind::Volcano) {
-        ui.add_space(section_gap);
         render_volcano_controls(ui, app, gs, state, ctx_in, meta, intents);
     }
 
-    // 3. Collapsible Advanced section
-    ui.add_space(section_gap);
+    // 3. Collapsible Advanced section (`space_md + item_spacing.y = 12 pt = space_lg`, `V4.3`).
+    ui.add_space(inter_group_extra);
     if studio_disclosure_button(
         ui,
         tokens,
@@ -392,14 +400,12 @@ pub(super) fn render_data_tab(
     }
 
     if state.graph_inspector.data_advanced_open {
-        ui.add_space(tokens.metrics.space_md);
         render_data_advanced_section(ui, app, gs, state, ctx_in, meta, intents);
     }
 
     // 4. Footer contextual utility triggers
-    ui.add_space(section_gap);
+    ui.add_space(inter_group_extra);
     widgets::divider(ui);
-    ui.add_space(gap);
     if is_mv
         && studio_full_button(
             ui,
@@ -561,8 +567,129 @@ fn render_grouped_arrangement_grid(
                 }
             }
         });
-        ui.add_space(gap);
     }
+}
+
+fn render_series_display_control(
+    ui: &mut egui::Ui,
+    target: SeriesTarget<'_>,
+    state: &mut TrailingStudioEguiState,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let SeriesTarget { gs, series, targets, sel_idx, apply_all } = target;
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
+    let all_scatter = targets.iter().all(|s| matches!(s.gdo, GraphicalDataObject::ScatterAndLine { .. }));
+    let all_bar = targets.iter().all(|s| matches!(s.gdo, GraphicalDataObject::BarWithReplicates { .. }));
+    let display_opts = [
+        StudioSegmentedOption::new("inspector.graph.series_gdo.scatter_line", tr(locale, "inspector.graph.display.scatter_line"), false),
+        StudioSegmentedOption::new("inspector.graph.series_gdo.bar_replicates", tr(locale, "inspector.graph.display.bar_replicates"), true),
+    ];
+    let cur_display = if all_scatter {
+        Some(false)
+    } else if all_bar {
+        Some(true)
+    } else {
+        None
+    };
+    studio_segmented_patch_row(
+        ui,
+        &mut StudioCtx::new(tokens, meta),
+        &display_opts,
+        cur_display,
+        Some(tr(locale, "studio.tip.switch_gdo")),
+        ctx_in.enabled,
+        |target_bar| {
+            if apply_all {
+                let patches: Vec<Value> = gs
+                    .spec
+                    .series
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| !series_matches_display(s, target_bar))
+                    .map(|(idx, s)| {
+                        let next_gdo = restore_or_build_display_gdo(&gs.id, idx, s, target_bar, state);
+                        json!({ "series_index": idx, "gdo": next_gdo })
+                    })
+                    .collect();
+                if !patches.is_empty() {
+                    push_per_series_patches(gs, patches, intents);
+                }
+            } else if !series_matches_display(series, target_bar) {
+                let next_gdo = restore_or_build_display_gdo(&gs.id, sel_idx, series, target_bar, state);
+                push_series_field(gs, sel_idx, false, "gdo", json!(next_gdo), intents);
+            }
+        },
+    );
+}
+
+fn render_series_opacity_slider(
+    ui: &mut egui::Ui,
+    target: SeriesTarget<'_>,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let SeriesTarget { gs, series, targets, sel_idx, apply_all } = target;
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
+    let uniform_alpha_pct = uniform_by(targets, |s| ((f64::from(extract_series_alpha_byte(&s.gdo)) / 255.0) * 100.0).round() as u8);
+    let cur_alpha_pct = uniform_alpha_pct.unwrap_or_else(|| ((f64::from(extract_series_alpha_byte(&series.gdo)) / 255.0) * 100.0).round() as u8);
+    let val_text = uniform_alpha_pct.map_or_else(|| tr(locale, "inspector.mixed").to_owned(), |pct| format!("{pct}%"));
+    let opacity_stops = [
+        TickSliderStop { value: 0.0, label: "0%", widget_id: Some("inspector.graph.alpha.0") },
+        TickSliderStop { value: 25.0, label: "25%", widget_id: Some("inspector.graph.alpha.25") },
+        TickSliderStop { value: 50.0, label: "50%", widget_id: Some("inspector.graph.alpha.50") },
+        TickSliderStop { value: 75.0, label: "75%", widget_id: Some("inspector.graph.alpha.75") },
+        TickSliderStop { value: 100.0, label: "100%", widget_id: Some("inspector.graph.alpha.100") },
+    ];
+    let val_fg = if !ctx_in.enabled {
+        tokens.text_disabled
+    } else if uniform_alpha_pct.is_none() {
+        tokens.text_muted
+    } else {
+        tokens.text_strong
+    };
+    let avail_w = ui.available_width().max(96.0);
+    ui.vertical(|col| {
+        col.spacing_mut().item_spacing.y = 0.0;
+        col.allocate_ui_with_layout(
+            Vec2::new(avail_w, tokens.metrics.line_height_ui_body_pt),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |hdr| {
+                studio_field_label(hdr, tokens, tr(locale, "fg.opacity"), ctx_in.enabled);
+                hdr.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
+                    r.label(egui::RichText::new(&val_text).size(tokens.metrics.font_ui_body_pt).color(val_fg));
+                });
+            },
+        );
+        if let Some(next_pct) = tick_slider(
+            col,
+            tokens,
+            meta,
+            &TickSliderSpec {
+                widget_id: "inspector.graph.alpha_slider",
+                label: tr(locale, "fg.opacity"),
+                value: f64::from(cur_alpha_pct),
+                min: 0.0,
+                max: 100.0,
+                step: 5.0,
+                value_text: "",
+                ticks: &opacity_stops,
+                width: None,
+                compact: false,
+                enabled: ctx_in.enabled,
+                disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+                tooltip: Some(tr(locale, "studio.tip.series_opacity")),
+                z_layer: ZLayer::Workspace,
+            },
+        ) {
+            let alpha_u8 = ((next_pct / 100.0) * 255.0).round().clamp_or_lo(0.0, 255.0) as u8;
+            push_series_field(gs, sel_idx, apply_all, "alpha", json!(alpha_u8), intents);
+        }
+    });
 }
 
 fn render_graph_orientation_control(
@@ -577,7 +704,6 @@ fn render_graph_orientation_control(
     }
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
-    studio_section_header(ui, tokens, tr(locale, "inspector.graph.orientation"), None, true);
     let opts = [
         StudioSegmentedOption::new("inspector.graph.orientation.vertical", tr(locale, "inspector.graph.orientation.vertical"), "vertical")
             .with_tooltip(tr(locale, "studio.tip.orient_vertical"))
@@ -587,8 +713,10 @@ fn render_graph_orientation_control(
             .with_inspect_value(json!("horizontal")),
     ];
     let cur_orient = if gs.spec.orientation == CartesianOrientation::Horizontal { "horizontal" } else { "vertical" };
-    studio_segmented_patch_row(ui, &mut StudioCtx::new(tokens, meta), &opts, Some(cur_orient), None, ctx_in.enabled, |slug| {
-        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "orientation": slug }));
+    studio_two_col_row(ui, tokens, tr(locale, "inspector.graph.orientation"), ctx_in.enabled, |right_ui, _| {
+        studio_segmented_patch_row(right_ui, &mut StudioCtx::new(tokens, meta), &opts, Some(cur_orient), None, ctx_in.enabled, |slug| {
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "orientation": slug }));
+        });
     });
 }
 

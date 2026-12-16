@@ -394,9 +394,8 @@ fn wf27_human_multi_panel_layout_drag_snap_and_style() -> TestRes {
     // Style donor graph with non-default palette, bordered legend, and PlainBoxed frame via Graph Inspector.
     run.select_sheet(&donor_g)?;
     run.open_menu_and_click("menu.change", &[], "menu.ui.inspector.open")?;
-    run.ensure_graph_inspector_advanced("data")?;
-    run.inspector_click("inspector.graph.adv_palette")?;
-    run.click("inspector.graph.adv_palette.PaulTolVibrant")?;
+    run.inspector_click("inspector.graph.palette")?;
+    run.click("inspector.graph.palette.PaulTolVibrant")?;
     run.click("inspector.graph.tab.legends")?;
     run.inspector_click("inspector.graph.legend_border")?;
     run.click("inspector.graph.tab.axes")?;
