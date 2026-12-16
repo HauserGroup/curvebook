@@ -223,6 +223,9 @@ pub enum UiIntent {
     SetCompactToolbar {
         compact: bool,
     },
+    SetAltSelectsMenuBar {
+        enabled: bool,
+    },
     SetPaletteOpen {
         open: bool,
     },
@@ -1003,6 +1006,7 @@ impl UiIntent {
             | Self::SwitchInspectorTarget { .. }
             | Self::SetPreviewFilter { .. }
             | Self::SetCompactToolbar { .. }
+            | Self::SetAltSelectsMenuBar { .. }
             | Self::SetPaletteOpen { .. }
             | Self::OpenCheckpointsDialog
             | Self::SetLauncherOpen { .. }

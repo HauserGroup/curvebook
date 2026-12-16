@@ -29,6 +29,7 @@ mod helpers;
 mod i18n_hidpi_a11y;
 mod i18n_theme;
 mod interaction_hidpi_qol;
+mod layout_invariants;
 mod manual_menu_paths;
 mod menu_label_hygiene;
 mod modal_hover_help;

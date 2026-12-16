@@ -469,10 +469,12 @@ pub(crate) fn consume_matching_shortcut<F>(
 where
     F: FnMut(&str) -> bool,
 {
+    let text_edit_focused = crate::egui_shell::ui_kit::is_text_edit_focused(ctx);
     ctx.input_mut(|i| {
         let mut matched: Option<(usize, crate::menus::ShortcutMatch)> = None;
         for (idx, ev) in i.events.iter().enumerate() {
             if let egui::Event::Key { key, pressed: true, modifiers, .. } = ev
+                && !crate::egui_shell::ui_kit::should_suppress_window_shortcut_for_focus(text_edit_focused, *modifiers, *key)
                 && let Some(key_name) = map_egui_key_to_shortcut_name(*key)
             {
                 let km = egui_mods_to_key_mods(*modifiers);
@@ -516,10 +518,9 @@ fn handle_shell_global_shortcuts(
     decision: &HybridCoexistenceDecision,
     intents: &mut PendingUiIntents,
 ) {
-    let nav_tree_focused = views.leading_dock.last_focused_tree_item_id.is_some_and(|id| ctx.memory(|m| m.has_focus(id)));
-    let egui_wants_kb =
-        (ctx.egui_wants_keyboard_input() && !nav_tree_focused) || views.column_grid.inline_edit.is_some() || is_inline_canvas_text_editing(views);
-    if decision.modal_backdrop_active || egui_wants_kb {
+    let text_edit_focused =
+        crate::egui_shell::ui_kit::is_text_edit_focused(ctx) || views.column_grid.inline_edit.is_some() || is_inline_canvas_text_editing(views);
+    if decision.modal_backdrop_active || text_edit_focused {
         return;
     }
 

@@ -32,7 +32,7 @@ use serde_json::{Map, Value, json};
 
 use crate::UiApp;
 use crate::egui_shell::form_ctx::FormCtx;
-use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, ResponsiveShellLayout, Tokens, UiIntent};
+use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, ResponsiveShellLayout, Tokens, UiIntent, inspect_bridge, ui_kit};
 use crate::i18n::{is_rtl_locale, tr};
 use crate::inspect::ZLayer;
 
@@ -1269,7 +1269,7 @@ pub(crate) fn render_trailing_studio_with_cache(
         referenced_by_count: 0,
     };
 
-    if ctx_in.enabled && !ui.ctx().egui_wants_keyboard_input() && !crate::egui_shell::inspect_bridge::is_inline_canvas_text_editing(&app.egui_views) {
+    if ctx_in.enabled && !ui_kit::is_text_edit_focused(ui.ctx()) && !inspect_bridge::is_inline_canvas_text_editing(&app.egui_views) {
         let on_result_sheet = crate::interaction::resolve_result_sheet_for_shortcut(app, true).is_some();
         if crate::egui_shell::inspect_bridge::consume_matching_shortcut(ui.ctx(), app, on_result_sheet, |cmd| cmd == "ui.inspector.toggle").is_some()
         {

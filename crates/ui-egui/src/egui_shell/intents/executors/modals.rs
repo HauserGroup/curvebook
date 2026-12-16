@@ -556,14 +556,15 @@ fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentO
     match intent {
         UiIntent::OpenPreferences { category } => {
             app.shell.egui_views.app_modals.open_preferences(&app.shell.shortcuts, category);
-            app.shell.egui_views.app_modals.preferences.capture_live_snapshot(
-                &app.shell.locale,
-                app.shell.theme.mode,
-                app.shell.theme.ui_scale,
-                app.shell.nav.nesting_mode,
-                app.shell.preview_filter,
-                app.shell.compact_toolbar,
-            );
+            app.shell.egui_views.app_modals.preferences.capture_live_snapshot(crate::egui_shell::app_modals::PreferencesSnapshot {
+                locale: app.shell.locale.clone(),
+                theme_mode: app.shell.theme.mode,
+                ui_scale: app.shell.theme.ui_scale,
+                nesting_mode: app.shell.nav.nesting_mode,
+                preview_filter: app.shell.preview_filter,
+                compact_toolbar: app.shell.compact_toolbar,
+                alt_selects_menu_bar: app.shell.alt_selects_menu_bar,
+            });
         }
         UiIntent::ClosePreferences { save } => {
             if save {
@@ -584,6 +585,7 @@ fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentO
                     app.nav.nesting_mode = snap.nesting_mode;
                     app.preview_filter = snap.preview_filter;
                     app.compact_toolbar = snap.compact_toolbar;
+                    app.alt_selects_menu_bar = snap.alt_selects_menu_bar;
                 }
                 app.egui_views.app_modals.preferences.reset_scale_spinner();
             }

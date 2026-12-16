@@ -20,6 +20,7 @@ use crate::modal_predicates::ControlEnablement;
 
 mod action_menu;
 mod controls;
+mod focus_shortcuts;
 mod gallery;
 #[cfg(test)]
 mod tests;
@@ -38,6 +39,7 @@ pub use controls::{
     StatusBadgeCue, StatusBadgeSpec, StatusBadgeTone, icon_button, icon_button_info, layout_button, orientation_button, paint_icon_button_named,
     paint_icon_button_state, paint_rail_toggle_button, status_badge,
 };
+pub use focus_shortcuts::{is_text_edit_focused, should_suppress_window_shortcut_for_focus};
 #[allow(unused_imports)]
 pub(crate) use gallery::{
     GalleryItemSpec, GalleryMoreSpec, GalleryOutput, GalleryWellSpec, PopoverGallerySpec, measure_gallery_more_width, popover_gallery,

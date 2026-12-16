@@ -125,6 +125,9 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
         UiIntent::SetCompactToolbar { compact } => {
             app.compact_toolbar = compact;
         }
+        UiIntent::SetAltSelectsMenuBar { enabled } => {
+            app.alt_selects_menu_bar = enabled;
+        }
         UiIntent::SetPaletteOpen { open } => {
             if open {
                 app.canvas_dialogs.open_command_palette();

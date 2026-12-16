@@ -635,8 +635,15 @@ impl std::fmt::Debug for BoolPrefSpec {
 const COMPACT_TOOLBAR_PREF_SPEC: BoolPrefSpec =
     BoolPrefSpec { key: "compact_toolbar", default: false, get: |app| app.compact_toolbar, set: |app, value| app.compact_toolbar = value };
 
+const ALT_SELECTS_MENU_BAR_PREF_SPEC: BoolPrefSpec = BoolPrefSpec {
+    key: "alt_selects_menu_bar",
+    default: false,
+    get: |app| app.alt_selects_menu_bar,
+    set: |app, value| app.alt_selects_menu_bar = value,
+};
+
 /// Canonical declarative table of boolean `PreferencesFile.extra` preferences persisted by desktop hosts.
-pub const BOOL_PREF_SPECS: &[BoolPrefSpec] = &[COMPACT_TOOLBAR_PREF_SPEC];
+pub const BOOL_PREF_SPECS: &[BoolPrefSpec] = &[COMPACT_TOOLBAR_PREF_SPEC, ALT_SELECTS_MENU_BAR_PREF_SPEC];
 
 /// Extract a single boolean preference from `extra` according to `spec`.
 ///
@@ -712,13 +719,29 @@ pub fn write_compact_toolbar_to_preferences_extra(extra: &mut serde_json::Map<St
     write_bool_pref_to_preferences_extra(extra, &COMPACT_TOOLBAR_PREF_SPEC, compact);
 }
 
+/// Extract the persisted `alt_selects_menu_bar` preference from a `PreferencesFile.extra` map.
+///
+/// Defaults to `false` when absent or `null` so lone `Alt` presses do not hijack focus into the
+/// in-window menu bar unless explicitly opted in.
+///
+/// # Errors
+/// Returns an error if a present `"alt_selects_menu_bar"` entry is neither a boolean nor `null`.
+pub fn extract_alt_selects_menu_bar_from_preferences_extra(extra: &serde_json::Map<String, serde_json::Value>) -> Result<bool, String> {
+    extract_bool_pref_from_preferences_extra(extra, &ALT_SELECTS_MENU_BAR_PREF_SPEC)
+}
+
+/// Store or clear the user's `alt_selects_menu_bar` preference inside a `PreferencesFile.extra` map.
+pub fn write_alt_selects_menu_bar_to_preferences_extra(extra: &mut serde_json::Map<String, serde_json::Value>, enabled: bool) {
+    write_bool_pref_to_preferences_extra(extra, &ALT_SELECTS_MENU_BAR_PREF_SPEC, enabled);
+}
+
 #[cfg(test)]
 mod compact_toolbar_tests {
     use std::collections::BTreeMap;
 
     use super::{
-        BOOL_PREF_SPECS, extract_compact_toolbar_from_preferences_extra, load_bool_pref_specs, write_changed_bool_pref_specs,
-        write_compact_toolbar_to_preferences_extra,
+        BOOL_PREF_SPECS, extract_alt_selects_menu_bar_from_preferences_extra, extract_compact_toolbar_from_preferences_extra, load_bool_pref_specs,
+        write_alt_selects_menu_bar_to_preferences_extra, write_changed_bool_pref_specs, write_compact_toolbar_to_preferences_extra,
     };
     use crate::UiApp;
 
@@ -779,5 +802,22 @@ mod compact_toolbar_tests {
             Some(&serde_json::Value::Bool(true)),
             "unchanged baseline must preserve value already present on disk"
         );
+    }
+
+    #[test]
+    fn alt_selects_menu_bar_preference_round_trips_and_validates() {
+        let mut extra = serde_json::Map::new();
+        assert_eq!(extract_alt_selects_menu_bar_from_preferences_extra(&extra), Ok(false));
+
+        write_alt_selects_menu_bar_to_preferences_extra(&mut extra, true);
+        assert_eq!(extra.get("alt_selects_menu_bar"), Some(&serde_json::Value::Bool(true)));
+        assert_eq!(extract_alt_selects_menu_bar_from_preferences_extra(&extra), Ok(true));
+
+        write_alt_selects_menu_bar_to_preferences_extra(&mut extra, false);
+        assert!(!extra.contains_key("alt_selects_menu_bar"));
+        assert_eq!(extract_alt_selects_menu_bar_from_preferences_extra(&extra), Ok(false));
+
+        extra.insert(String::from("alt_selects_menu_bar"), serde_json::json!(42));
+        assert!(extract_alt_selects_menu_bar_from_preferences_extra(&extra).is_err());
     }
 }

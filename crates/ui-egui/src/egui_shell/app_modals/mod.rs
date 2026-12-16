@@ -140,6 +140,7 @@ pub struct PreferencesSnapshot {
     pub nesting_mode: NavigatorNestingMode,
     pub preview_filter: CanvasPreviewFilter,
     pub compact_toolbar: bool,
+    pub alt_selects_menu_bar: bool,
 }
 
 /// Editable draft settings inside the 4-category `Preferences` modal.
@@ -177,18 +178,9 @@ impl Default for PreferencesModalState {
 }
 
 impl PreferencesModalState {
-    /// Capture live `locale`, `theme_mode`, `ui_scale`, `nesting_mode`, `preview_filter`, and `compact_toolbar` when opening Preferences.
-    pub fn capture_live_snapshot(
-        &mut self,
-        locale: &str,
-        theme_mode: UiThemeMode,
-        ui_scale: f32,
-        nesting_mode: NavigatorNestingMode,
-        preview_filter: CanvasPreviewFilter,
-        compact_toolbar: bool,
-    ) {
-        self.initial_snapshot =
-            Some(PreferencesSnapshot { locale: locale.to_owned(), theme_mode, ui_scale, nesting_mode, preview_filter, compact_toolbar });
+    /// Capture live preferences when opening Preferences so `Cancel` / `Escape` restores them.
+    pub fn capture_live_snapshot(&mut self, snapshot: PreferencesSnapshot) {
+        self.initial_snapshot = Some(snapshot);
     }
 
     /// Reset transient UI scale spinner state back to `ScrubUnitFieldState::new(Percent)`.
