@@ -8,6 +8,7 @@
 
 pub mod edit;
 pub mod glyph_paths;
+pub mod inline_box;
 pub mod markup;
 pub mod metrics;
 pub mod number;
@@ -16,10 +17,13 @@ pub mod shaping;
 use std::fmt;
 
 pub use edit::{
-    SpanStyle, StyleToggle, ceil_char, floor_char, insertion_style, line_at, line_col, line_end, line_start, next_char, next_line_offset, next_word,
-    normalize, paragraph_at, prev_char, prev_line_offset, prev_word, range_has_style, replace_range, replace_range_styled, rich_len,
-    serialize_markup, slice_spans, style_at, style_range, toggle_range_style, word_at,
+    ClusterCursor, SpanStyle, StyleRun, StyleToggle, StyledTextBuffer, TextAffinity, ceil_char, floor_char, floor_cluster, insertion_style, line_at,
+    line_col, line_end, line_start, next_char, next_cluster, next_line_offset, next_word, normalize, paragraph_at, prev_char, prev_cluster,
+    prev_line_offset, prev_word, range_has_style, replace_range, replace_range_styled, rich_len, serialize_markup, slice_spans, style_at,
+    style_range, toggle_range_style, word_at,
 };
+
+pub use inline_box::{InlineBox, InlineBoxLineLayout, ResolvedInlineBox, measure_rich_text_with_inline_boxes};
 
 pub use glyph_paths::{
     GlyphOutlineCmd, PositionedGlyphOutline, has_cleanroom_vector_outline, outline_rich_text, outline_rich_text_rotated_with_typography,

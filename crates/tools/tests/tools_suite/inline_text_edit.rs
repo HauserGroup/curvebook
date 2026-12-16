@@ -233,3 +233,21 @@ fn apply_style_patch_handles_selection_collapsed_caret_and_title_alignment() {
     assert_eq!(axis_session.align, None);
     assert!(!axis_session.is_dirty());
 }
+
+#[test]
+fn inline_text_session_cluster_cursor_moves_and_deletes_combining_marks_atomically() {
+    let target = InlineTextTarget::GraphTitle { sheet_id: SheetId::new("g-cluster") };
+    let mut session = InlineTextSession::start_at_caret(target, "x\u{0304} + y\u{0302}", 0);
+    let mods = InlineTextModifiers::default();
+
+    // Right moves across the entire `x̄` cluster (3 UTF-8 bytes) in one key press.
+    assert_eq!(session.handle_key(InlineTextKey::Right, mods), InlineTextOutcome::Continue);
+    assert_eq!(session.caret, "x\u{0304}".len());
+    assert_eq!(session.cursor.byte_offset, session.caret);
+
+    // Backspace deletes the entire `x̄` cluster cleanly without leaving an orphan combining mark.
+    assert_eq!(session.handle_key(InlineTextKey::Backspace, mods), InlineTextOutcome::Continue);
+    assert_eq!(session.plain_text(), " + y\u{0302}");
+    assert_eq!(session.buffer.text(), " + y\u{0302}");
+    assert_eq!(session.caret, 0);
+}
