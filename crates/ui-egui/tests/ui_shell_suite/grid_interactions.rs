@@ -3265,7 +3265,7 @@ fn r10_23_inline_edit_grid_x_row_header_sheet_title_escape_and_cmd_v_paste() -> 
     clip_stub.seed_text("555.25");
     h.click("grid.cell.4.0.0")?;
     let before_ctrl_v = cell_number(ds(h.app(), "xy-1")?, 4, 0);
-    h.driver.press_egui_key(Key::V, Modifiers::CTRL);
+    h.driver.press_key("v", KeyModifiers { ctrl: true, ..Default::default() })?;
     if cfg!(target_os = "macos") {
         // On macOS Cmd is the only primary modifier; Ctrl+V must not paste.
         assert_eq!(cell_number(ds(h.app(), "xy-1")?, 4, 0), before_ctrl_v);

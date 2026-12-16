@@ -1053,8 +1053,9 @@ fn aud_08_progress_modal_pointer_hover_crop_raster_and_rebound_copy_paste_guards
     assert_eq!(m1.find_by_widget_id("status.summary").ok_or("summary")?.label, "Welcome Hub");
 
     lv.launcher_open = false;
-    ctx_app.shortcuts.set_shortcut("ui.gallery.toggle", "Cmd+C")?;
-    ctx_app.shortcuts.set_shortcut("table.paste", "F8")?;
+    for (cmd, key) in [("edit.copy", "F7"), ("ui.gallery.toggle", "Cmd+C"), ("edit.paste", "F8"), ("table.paste", "F9")] {
+        ctx_app.shortcuts.set_shortcut(cmd, key)?;
+    }
     let (mut m2, mut i2) = (FrameInspectMeta::default(), PendingUiIntents::new());
     let copy_in = egui::RawInput { events: vec![egui::Event::Copy, egui::Event::Paste("99".into())], ..Default::default() };
     crate::helpers::run_egui_pass_with_ctx(&ctx, egui::vec2(1024.0, 640.0), copy_in, false, |_, ui| {
