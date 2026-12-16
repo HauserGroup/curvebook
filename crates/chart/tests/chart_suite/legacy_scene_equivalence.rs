@@ -75,14 +75,18 @@ fn assert_scene_near(name: &str, expected: &ChartScene, actual: &ChartScene) {
     assert_f64_near(expected.height_pt, actual.height_pt, &format!("{name}.height_pt"));
     assert_eq!(expected.background, actual.background, "{name}: background mismatch");
     assert_rect_near(expected.plot_rect_pt, actual.plot_rect_pt, &format!("{name}.plot_rect_pt"));
+    let expected_prims: Vec<&ScenePrimitive> =
+        expected.primitives.iter().filter(|p| !matches!(p, ScenePrimitive::PushGroup { .. } | ScenePrimitive::PopGroup)).collect();
+    let actual_prims: Vec<&ScenePrimitive> =
+        actual.primitives.iter().filter(|p| !matches!(p, ScenePrimitive::PushGroup { .. } | ScenePrimitive::PopGroup)).collect();
     assert_eq!(
-        expected.primitives.len(),
-        actual.primitives.len(),
+        expected_prims.len(),
+        actual_prims.len(),
         "{name}: primitive count mismatch (expected {}, got {})",
-        expected.primitives.len(),
-        actual.primitives.len()
+        expected_prims.len(),
+        actual_prims.len()
     );
-    for (idx, (pa, pb)) in expected.primitives.iter().zip(&actual.primitives).enumerate() {
+    for (idx, (&pa, &pb)) in expected_prims.iter().zip(&actual_prims).enumerate() {
         let loc = format!("{name}.prim[{idx}]");
         match (pa, pb) {
             (ScenePrimitive::Text(ta), ScenePrimitive::Text(tb)) => {

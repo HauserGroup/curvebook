@@ -134,9 +134,9 @@ fn svg11_root_metadata_and_path_geometry() {
     assert!(svg.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"));
     assert!(svg.contains(&format!("xmlns=\"{SVG_XMLNS}\"")));
     assert!(svg.contains("version=\"1.1\""));
-    assert!(svg.contains("width=\"200.00pt\" height=\"150.00pt\" viewBox=\"0 0 200.00 150.00\""));
+    assert!(svg.contains("width=\"200pt\" height=\"150pt\" viewBox=\"0 0 200 150\""));
     assert!(svg.contains("<title>Cubic &amp; Quad Curves</title>"));
-    assert!(svg.contains("d=\"M10.00 20.00 C40.00 10.00 80.00 90.00 120.00 50.00 Q150.00 20.00 180.00 80.00 Z\""));
+    assert!(svg.contains("d=\"M10 20 C40 10 80 90 120 50 Q150 20 180 80 Z\""));
     assert!(svg.contains("stroke-linecap=\"square\" stroke-linejoin=\"bevel\""));
     assert!(!svg.contains("stroke-dasharray="), "solid stroke must omit dasharray");
 
@@ -170,16 +170,16 @@ fn editable_text_supports_rich_tspans_greek_anchors_and_rotation() {
 
     assert!(svg.contains("<text "));
     assert!(svg.contains("text-anchor=\"end\""));
-    assert!(svg.contains("transform=\"rotate(45.000, 150.000, 100.000)\""));
+    assert!(svg.contains("transform=\"rotate(45, 150, 100)\""));
     assert!(svg.contains("font-weight=\"bold\""));
     assert!(svg.contains("font-style=\"italic\""));
     assert!(svg.contains("fill=\"#0072B2\""));
     assert!(svg.contains("µM α/β/γ/Δ/χ"));
-    assert!(svg.contains("font-size=\"8.400\""), "sub/sup scale 0.7 * 12 = 8.400");
-    assert!(svg.contains("dy=\"2.400\""), "subscript shifts down by 0.20 * 12 = 2.400");
-    assert!(svg.contains("dy=\"-2.400\""), "baseline span after subscript restores baseline with dy=-2.400");
-    assert!(svg.contains("dy=\"-4.200\""), "superscript shifts up by -0.35 * 12 = -4.200");
-    assert!(svg.contains("dy=\"4.200\""), "baseline span after superscript restores baseline with dy=+4.200");
+    assert!(svg.contains("font-size=\"8.4\""), "sub/sup scale 0.7 * 12 = 8.4");
+    assert!(svg.contains("dy=\"2.4\""), "subscript shifts down by 0.20 * 12 = 2.4");
+    assert!(svg.contains("dy=\"-2.4\""), "baseline span after subscript restores baseline with dy=-2.4");
+    assert!(svg.contains("dy=\"-4.2\""), "superscript shifts up by -0.35 * 12 = -4.2");
+    assert!(svg.contains("dy=\"4.2\""), "baseline span after superscript restores baseline with dy=+4.2");
     assert!(!svg.contains("</tspan>\n"), "must not inject whitespace between <tspan> elements");
     assert!(!svg.contains("</tspan> <tspan"), "must not inject spaces between <tspan> elements");
 }
@@ -635,7 +635,7 @@ fn svg_editable_tspan_overrides_parent_opacity_and_skips_orphan_clip_paths() {
     let svg = render_svg(&scene, &SvgExportOptions { outline_text: false, ..SvgExportOptions::default() }).expect("render editable svg");
     validate_svg_structure(&svg).expect("valid svg");
     assert!(
-        svg.contains("fill=\"#FF0000\" fill-opacity=\"1.000\">VisibleSpan</tspan>"),
+        svg.contains("fill=\"#FF0000\" fill-opacity=\"1\">VisibleSpan</tspan>"),
         "opaque tspan inside 0-alpha text must reset fill-opacity:\n{svg}"
     );
     assert!(!svg.contains("<clipPath"), "skipped invisible path must not leave an orphan <clipPath>:\n{svg}");
@@ -779,11 +779,11 @@ fn cb_082_svg_ids_are_per_document_unique_and_self_contained() {
     validate_svg_structure(&svg1).expect("valid svg1");
     validate_svg_structure(&svg2).expect("valid svg2");
 
-    let ids1 = extract_ids(&svg1);
-    let ids2 = extract_ids(&svg2);
-    assert!(ids1.len() >= 3 && ids2.len() >= 3, "expected clip + image IDs in both documents");
-    assert!(ids1.is_disjoint(&ids2), "SVG element IDs must be disjoint across scenes: {ids1:?} vs {ids2:?}");
-    for (label, svg, ids) in [("svg1", &svg1, &ids1), ("svg2", &svg2, &ids2)] {
+    let defs_ids1: std::collections::BTreeSet<String> = extract_ids(&svg1).into_iter().filter(|id| id.starts_with("cb-")).collect();
+    let defs_ids2: std::collections::BTreeSet<String> = extract_ids(&svg2).into_iter().filter(|id| id.starts_with("cb-")).collect();
+    assert!(defs_ids1.len() >= 3 && defs_ids2.len() >= 3, "expected clip + image IDs in both documents");
+    assert!(defs_ids1.is_disjoint(&defs_ids2), "SVG <defs> element IDs must be disjoint across scenes: {defs_ids1:?} vs {defs_ids2:?}");
+    for (label, svg, ids) in [("svg1", &svg1, &defs_ids1), ("svg2", &svg2, &defs_ids2)] {
         for r in extract_refs(svg) {
             assert!(ids.contains(&r), "{label} dangling reference #{r} not in {ids:?}");
         }
@@ -866,4 +866,112 @@ fn issue_cb955_outlined_text_skips_transparent_and_enforces_budgets() {
     let huge = "B".repeat(400_000);
     let err = render_svg(&make_scene(&huge, Rgba8::BLACK), &opts).expect_err("oversized outlined text must hit a budget mid-primitive");
     assert!(matches!(err, SvgError::ResourceLimit { .. }), "{err:?}");
+}
+
+#[test]
+fn xy_graph_with_fit_legend_and_error_bars_exports_semantic_svg_groups_and_unique_ids() {
+    use std::collections::HashSet;
+
+    use curvebook_chart::{compile_graph, compile_layout};
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, CurveSamplePoint, DataSheet, ErrorBarMetric, ErrorBarSpec, FittedCurveOverlay, GraphSheet,
+        JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, LinearRegressionSpec, ProjectDocument, RegressionOverlaySpec, ResultSheet,
+        ResultStatus, SheetId, SubcolumnMode, TableArchetype, XyTable,
+    };
+
+    let mut doc = ProjectDocument::new("Semantic SVG XY").expect("doc");
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(2), 1, 4).expect("xy");
+    xy.data_sets[0].title = String::from("Treated");
+    let rows: [(f64, [f64; 2]); 4] = [(0.0, [1.0, 1.4]), (2.0, [2.8, 3.4]), (5.0, [5.1, 5.9]), (10.0, [8.6, 9.4])];
+    for (r, (x, ys)) in rows.iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(*x)).expect("set x");
+        xy.data_sets[0].cells[r][0] = Cell::number(ys[0]);
+        xy.data_sets[0].cells[r][1] = Cell::number(ys[1]);
+    }
+    let ds = DataSheet::new("xy-1", "Dose Response", TableArchetype::Xy(xy)).expect("ds");
+    let data_id = ds.id.clone();
+    doc.add_data_sheet(ds).expect("add xy");
+
+    let analysis_spec = AnalysisSpec::new("fit-1", data_id.as_str(), AnalysisKind::LinearRegression(LinearRegressionSpec::default())).expect("spec");
+    let mut res = ResultSheet::new(analysis_spec).expect("res");
+    res.fitted_curves = vec![FittedCurveOverlay {
+        data_set_index: 0,
+        equation_id: String::from("linear"),
+        converged: true,
+        ambiguous: false,
+        points: vec![
+            CurveSamplePoint { x: 0.0, y: 1.2, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None },
+            CurveSamplePoint { x: 5.0, y: 5.4, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None },
+            CurveSamplePoint { x: 10.0, y: 9.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None },
+        ],
+    }]
+    .into();
+    res.status = ResultStatus::UpToDate;
+    let res_id = res.id.clone();
+    doc.add_result_sheet(res).expect("add result");
+
+    let mut graph = GraphSheet::new_uninitialized_for_data("g-xy", &doc.data_sheets[0]).expect("graph");
+    graph.initialized = true;
+    graph.spec.title = String::from("Dose Response");
+    graph.spec.legend.visible = true;
+    graph.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() });
+    graph.spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
+        result_sheet_id: res_id,
+        sample_segments: 64,
+        show_confidence_band: false,
+        show_prediction_band: false,
+        shaded_ribbon: false,
+    });
+    let graph_id = graph.id.clone();
+    doc.add_graph_sheet(graph).expect("add graph");
+
+    let scene = compile_graph(&doc.graph_sheets[0], &doc).expect("compile xy graph");
+    let svg = render_svg(&scene, &SvgExportOptions::default()).expect("render xy svg");
+    validate_svg_structure(&svg).expect("valid xy svg");
+
+    // Verify all `id="..."` attributes in the SVG are strictly unique.
+    let mut seen_ids = HashSet::new();
+    for chunk in svg.split(" id=\"").skip(1) {
+        let id = chunk.split('"').next().expect("closing quote");
+        assert!(seen_ids.insert(id.to_owned()), "duplicate SVG id `{id}` in:\n{svg}");
+    }
+    assert!(svg.contains("<g id=\"background\">"), "missing background group:\n{svg}");
+    assert!(svg.contains("<g id=\"axes\">"), "missing axes group:\n{svg}");
+    assert!(svg.contains("<g id=\"ticks\">"), "missing ticks group:\n{svg}");
+    assert!(svg.contains("<g id=\"titles\">"), "missing titles group:\n{svg}");
+    assert!(svg.contains("<g id=\"series-1"), "missing series group:\n{svg}");
+    assert!(svg.contains("<g id=\"error-bars\">"), "missing error-bars group:\n{svg}");
+    assert!(svg.contains("<g id=\"legend\">"), "missing legend group:\n{svg}");
+
+    // Multi-panel layout must emit panel-1 / panel-2 groups and deduplicate repeated inner IDs.
+    let mut layout_spec = LayoutSpec::from_preset(JournalWidthPreset::DoubleColumn174Mm);
+    layout_spec.items = vec![
+        LayoutItem::LiveGraph {
+            id: String::from("p1"),
+            graph_sheet_id: SheetId::new(graph_id.as_str()),
+            bounds_pt: curvebook_doc::RectPt::new(10.0, 10.0, 220.0, 160.0),
+            scale_percent: 100.0,
+            badge_override: None,
+        },
+        LayoutItem::LiveGraph {
+            id: String::from("p2"),
+            graph_sheet_id: SheetId::new(graph_id.as_str()),
+            bounds_pt: curvebook_doc::RectPt::new(240.0, 10.0, 220.0, 160.0),
+            scale_percent: 100.0,
+            badge_override: None,
+        },
+    ];
+    let layout = LayoutSheet::new(SheetId::new("lay-1"), "Two Panels", layout_spec).expect("layout");
+    let layout_scene = compile_layout(&layout, &doc).expect("compile layout");
+    let layout_svg = render_svg(&layout_scene, &SvgExportOptions::default()).expect("render layout svg");
+    validate_svg_structure(&layout_svg).expect("valid layout svg");
+
+    let mut layout_ids = HashSet::new();
+    for chunk in layout_svg.split(" id=\"").skip(1) {
+        let id = chunk.split('"').next().expect("closing quote");
+        assert!(layout_ids.insert(id.to_owned()), "duplicate layout SVG id `{id}`");
+    }
+    assert!(layout_svg.contains("<g id=\"panel-1\">"), "missing panel-1 group");
+    assert!(layout_svg.contains("<g id=\"panel-2\">"), "missing panel-2 group");
+    assert!(layout_svg.contains("<g id=\"axes\">") && layout_svg.contains("<g id=\"axes-2\">"), "expected deduplicated axes IDs across panels");
 }

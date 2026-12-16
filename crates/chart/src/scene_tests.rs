@@ -85,3 +85,33 @@ fn preflight_checks_paths_images_nonfinite_anchors_transparency_and_negative_cli
     s_neg_clip.primitives.push(ScenePrimitive::PopClip);
     assert!(preflight_check_scene(&s_neg_clip).is_empty());
 }
+
+#[test]
+fn with_group_elides_empty_groups_and_wraps_non_empty_groups() {
+    let mut scene = ChartScene::new("grp-test", "Groups", 200.0, 100.0, None);
+    assert!(scene.primitives.is_empty());
+
+    // Empty group must be completely elided.
+    scene.with_group("empty-section", |_scene| {});
+    assert!(scene.primitives.is_empty(), "empty with_group must emit zero primitives");
+
+    // Non-empty group wraps emitted primitives with balanced PushGroup / PopGroup.
+    scene.with_group("axes", |s| {
+        s.primitives.push(ScenePrimitive::Path {
+            path: Path2D::line(PointPt::new(10.0, 90.0), PointPt::new(190.0, 90.0)),
+            fill: None,
+            stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
+            clip: None,
+        });
+    });
+    assert_eq!(scene.primitives.len(), 3);
+    assert!(matches!(scene.primitives.first(), Some(ScenePrimitive::PushGroup { id }) if id == "axes"));
+    assert!(matches!(scene.primitives.get(1), Some(ScenePrimitive::Path { .. })));
+    assert!(matches!(scene.primitives.get(2), Some(ScenePrimitive::PopGroup)));
+
+    // ChartScene::new with a background wraps it in a "background" group and reports 3 leading bg primitives.
+    let bg_scene = ChartScene::new("grp-bg", "Bg", 200.0, 100.0, Some(Rgba8::WHITE));
+    assert_eq!(bg_scene.leading_full_bg_primitive_count(Rgba8::WHITE), 3);
+    assert!(bg_scene.has_matching_full_bg_rect(Rgba8::WHITE));
+    assert!(matches!(bg_scene.primitives.first(), Some(ScenePrimitive::PushGroup { id }) if id == "background"));
+}

@@ -142,18 +142,21 @@ pub(super) fn compile_survival(
     let mut direct_candidates = Vec::with_capacity(cohorts.len());
     for (idx, cohort) in cohorts.iter().enumerate() {
         let cohort_scale = km_cohort_y_scale(&graph.spec, cohort.display_metric);
-        draw_single_km_cohort(scene, cohort, &x_axis, &y_axis, cohort_scale, legacy_v1);
-        if draw_excluded && !cohort.excluded_times.is_empty() {
-            for &t in &cohort.excluded_times {
-                if !t.is_finite() {
-                    continue;
-                }
-                let y_val = transform_km_value(eval_km_at(&cohort.steps, t, cohort.staircase), cohort.display_metric, cohort_scale);
-                if let (Some((_, px)), Some((_, py))) = (x_axis.map_value(t), y_axis.map_value(y_val)) {
-                    crate::markers::emit_marker(&mut scene.primitives, PointPt::new(px, py), &excl_marker, Some(r));
+        let group_id = crate::cartesian::series_group_id(idx, &cohort.label);
+        scene.with_group(group_id, |scene| {
+            draw_single_km_cohort(scene, cohort, &x_axis, &y_axis, cohort_scale, legacy_v1);
+            if draw_excluded && !cohort.excluded_times.is_empty() {
+                for &t in &cohort.excluded_times {
+                    if !t.is_finite() {
+                        continue;
+                    }
+                    let y_val = transform_km_value(eval_km_at(&cohort.steps, t, cohort.staircase), cohort.display_metric, cohort_scale);
+                    if let (Some((_, px)), Some((_, py))) = (x_axis.map_value(t), y_axis.map_value(y_val)) {
+                        crate::markers::emit_marker(&mut scene.primitives, PointPt::new(px, py), &excl_marker, Some(r));
+                    }
                 }
             }
-        }
+        });
         if let Some(end_pt) = km_cohort_right_end_pt(cohort, &x_axis, &y_axis, cohort_scale) {
             direct_candidates.push(crate::scales::direct_labels::DirectLabelCandidate {
                 series_index: idx,
@@ -172,15 +175,17 @@ pub(super) fn compile_survival(
     let direct_placed = direct_candidates.len() == cohorts.len()
         && crate::scales::direct_labels::try_place_and_render_direct_labels(scene, &graph.spec, doc, info_id, &style, &direct_candidates, typography);
     if !direct_placed {
-        let _ = render_legend_with_placement(
-            &graph.spec.legend,
-            &legend_entries,
-            doc,
-            info_id,
-            LegendPlacement { outside_right: true, marker_sizing: MarkerSizingMode::from_profile(style.profile), ..Default::default() },
-            scene,
-            typography,
-        );
+        scene.with_group("legend", |scene| {
+            let _ = render_legend_with_placement(
+                &graph.spec.legend,
+                &legend_entries,
+                doc,
+                info_id,
+                LegendPlacement { outside_right: true, marker_sizing: MarkerSizingMode::from_profile(style.profile), ..Default::default() },
+                scene,
+                typography,
+            );
+        });
     }
     Ok(())
 }

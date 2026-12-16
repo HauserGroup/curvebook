@@ -563,6 +563,7 @@ fn assert_scene_backend_ready(scene: &ChartScene) {
                 assert!(clip_depth > 0, "unbalanced PopClip");
                 clip_depth -= 1;
             }
+            ScenePrimitive::PushGroup { .. } | ScenePrimitive::PopGroup => {}
         }
     }
     assert_eq!(clip_depth, 0, "unclosed PushClip");

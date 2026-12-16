@@ -327,6 +327,8 @@ pub enum ScenePrimitive {
     RasterImage(SceneRasterImage),
     PushClip { rect: RectPt },
     PopClip,
+    PushGroup { id: String },
+    PopGroup,
 }
 
 /// Severity tier of a [`ChartWarning`] (`F5.10`, `FD11`).
@@ -564,12 +566,14 @@ impl ChartScene {
         let plot_rect_pt = RectPt::new((w * 0.14).min(48.0), (h * 0.12).min(36.0), (w * 0.78).max(1.0), (h * 0.72).max(1.0));
         let mut primitives = Vec::new();
         if let Some(bg) = background {
+            primitives.push(ScenePrimitive::PushGroup { id: String::from("background") });
             primitives.push(ScenePrimitive::Path {
                 path: Path2D::rect(RectPt::new(0.0, 0.0, w, h)),
                 fill: Some(FillPaint::solid(bg)),
                 stroke: None,
                 clip: None,
             });
+            primitives.push(ScenePrimitive::PopGroup);
         }
         Self {
             sheet_id: sheet_id.into(),
@@ -590,16 +594,55 @@ impl ChartScene {
         }
     }
 
-    /// Returns `true` when the first primitive is an unclipped full-canvas filled rectangle
-    /// matching `bg` (as emitted by [`ChartScene::new`]).
+    /// Returns the number of leading primitives (`1` for a bare full-canvas background rect, `3`
+    /// when wrapped in a `PushGroup`/`PopGroup` pair, or `0` otherwise) that represent a
+    /// full-canvas filled rectangle matching `bg`.
+    #[must_use]
+    pub fn leading_full_bg_primitive_count(&self, bg: Rgba8) -> usize {
+        let expected_bg_path = Path2D::rect(RectPt::new(0.0, 0.0, self.width_pt, self.height_pt));
+        let is_bg_rect = |p: &ScenePrimitive| {
+            matches!(
+                p,
+                ScenePrimitive::Path { path, fill: Some(fill), stroke: None, clip: None }
+                    if fill.color == bg && *path == expected_bg_path
+            )
+        };
+        match self.primitives.as_slice() {
+            [ScenePrimitive::PushGroup { .. }, second, ScenePrimitive::PopGroup, ..] if is_bg_rect(second) => 3,
+            [first, ..] if is_bg_rect(first) => 1,
+            _ => 0,
+        }
+    }
+
+    /// Returns `true` when the leading primitives represent an unclipped full-canvas filled
+    /// rectangle matching `bg` (as emitted by [`ChartScene::new`]).
     #[must_use]
     pub fn has_matching_full_bg_rect(&self, bg: Rgba8) -> bool {
-        let expected_bg_path = Path2D::rect(RectPt::new(0.0, 0.0, self.width_pt, self.height_pt));
-        matches!(
-            self.primitives.first(),
-            Some(ScenePrimitive::Path { path, fill: Some(fill), stroke: None, clip: None })
-                if fill.color == bg && *path == expected_bg_path
-        )
+        self.leading_full_bg_primitive_count(bg) > 0
+    }
+
+    /// Begin a semantic drawing group with the given logical identifier.
+    pub fn push_group(&mut self, id: impl Into<String>) {
+        self.primitives.push(ScenePrimitive::PushGroup { id: id.into() });
+    }
+
+    /// End the most recently opened semantic drawing group.
+    pub fn pop_group(&mut self) {
+        self.primitives.push(ScenePrimitive::PopGroup);
+    }
+
+    /// Emit primitives inside a semantic group `id`, eliding the group wrapper when `build`
+    /// emits no primitives.
+    pub fn with_group<R>(&mut self, id: impl Into<String>, build: impl FnOnce(&mut Self) -> R) -> R {
+        let start = self.primitives.len();
+        self.primitives.push(ScenePrimitive::PushGroup { id: id.into() });
+        let out = build(self);
+        if self.primitives.len() == start + 1 {
+            self.primitives.pop();
+        } else {
+            self.primitives.push(ScenePrimitive::PopGroup);
+        }
+        out
     }
 
     /// Push a plotted-point metadata record, respecting the active [`HoverMetaMode`] (`CB-1157`).
@@ -1015,7 +1058,7 @@ fn preflight_check_scene_scaled(scene: &ChartScene, typography: &ExportTypograph
                     clipped_image_count += 1;
                 }
             }
-            ScenePrimitive::Text(_) => {}
+            ScenePrimitive::Text(_) | ScenePrimitive::PushGroup { .. } | ScenePrimitive::PopGroup => {}
         }
     }
 

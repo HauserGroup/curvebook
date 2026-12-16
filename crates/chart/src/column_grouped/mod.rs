@@ -327,12 +327,14 @@ fn render_non_connector_items(
     let r = scene.plot_rect_pt;
     let mut stacks = StackAccum::default();
     let default_val_ext = if flags.is_horizontal { r.x } else { r.bottom() };
-    for item in items {
+    for (idx, item) in items.iter_mut().enumerate() {
         if matches!(item.gdo, GraphicalDataObject::BeforeAfterLines { .. }) {
             continue;
         }
         let target_val = if !flags.is_horizontal && item.bind_to_right_y2 { axes.y2.unwrap_or(axes.y) } else { axes.y };
-        let val_ext = render_single_item_oriented(scene, override_idx, item, axes.x, target_val, &mut stacks, flags);
+        let group_id = crate::cartesian::series_group_id(idx, &item.match_label);
+        let val_ext =
+            scene.with_group(group_id, |scene| render_single_item_oriented(scene, override_idx, item, axes.x, target_val, &mut stacks, flags));
         if let Some((_, cat_pt)) = axes.x.map_value(item.x_pos) {
             bounds.push(RenderedSlotBound {
                 group_key: item.group_key,
