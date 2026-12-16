@@ -1,33 +1,30 @@
-//! Native `egui` `Cmd/Ctrl+K` Command Palette modal overlay (`docs/planning/gui-layout-spec.md` §3, `R15.3`).
+//! Native `egui` `Cmd/Ctrl+K` Command Palette modal overlay (`docs/planning/gui-layout-spec.md` §3, `R15.3`, `R36.6`).
 
 use curvebook_math::SafeClamp;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use curvebook_doc::{ProjectDocument, SheetId};
-use curvebook_engine::cmd as engine_cmd;
 use egui::{Color32, CornerRadius, FontId, Id, Key, Modifiers, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::UiApp;
-use crate::control_io::host_routing::{
-    build_brush_point_params, build_canvas_preset_params, build_shared_sheet_engine_params, build_sort_rows_params, cycling_ui_command_params,
-    resolve_data_sheet_id, resolve_graph_sheet_id, resolve_layout_sheet_id, resolve_mv_sheet_id, resolve_renderable_sheet_id,
-    resolve_result_sheet_id, resolve_sheet_target, shared_engine_to_ui_route, sheet_id_obj_or_empty as sheet_id_param, ui_command_sheet_target,
-};
 use crate::dialogs_canvas::{CommandOrigin, CommandPaletteEntry};
-use crate::egui_shell::app_modals::PreferencesCategory;
-use crate::egui_shell::transform_modals::TransformModalKind;
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, FrameInspectNodeMeta, PendingUiIntents, Tokens, UiIntent};
-use crate::grid_view::ImportOriginKind;
 use crate::inspect::ZLayer;
-use crate::menus::format_shortcut_for_platform;
+use crate::menus::format_shortcut_for_platform_locale;
 use crate::search_engine::{
     SearchRecents, SearchScopeFilter, UnifiedQueryCache, UnifiedSearchAction, UnifiedSearchItem, UnifiedSearchKind, compute_ghost_completion,
     parse_scoped_query,
 };
 use crate::tr;
+
+mod routing;
+#[cfg(test)]
+mod tests;
+
+use routing::resolve_palette_route;
+pub(crate) use routing::{PaletteCommandRoute, commit_unified_search_item, resolve_shell_command_route};
 
 /// Ten Monty Python-inspired empty-state quips rotated deterministically per normalized query.
 pub(crate) const SEARCH_EMPTY_QUIPS: [&str; 10] = [
@@ -45,6 +42,41 @@ pub(crate) const SEARCH_EMPTY_QUIPS: [&str; 10] = [
 
 /// Muted explanatory sub-line shown below the empty-state quip.
 pub(crate) const SEARCH_EMPTY_SUBTITLE: &str = "No matching results. Try rephrasing or a shorter term.";
+
+/// Layout outcome returned by [`paint_unified_search_row_content`] for accessibility and `ui_inspect`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PaintedSearchRow {
+    pub title_ellipsized: bool,
+    pub subtitle_visible: bool,
+    pub subtitle_ellipsized: bool,
+    pub badge_ellipsized: bool,
+}
+
+/// Canonical two-line Command Palette row height derived from design tokens (`I4.3`, `R36.6`).
+#[must_use]
+pub(crate) fn palette_two_line_row_height(tokens: &Tokens) -> f32 {
+    tokens.metrics.line_height_ui_body_pt + tokens.metrics.line_height_ui_small_pt + tokens.metrics.space_sm + tokens.metrics.space_xs
+}
+
+/// Canonical two-line detail footer height derived from design tokens (`R36.6`).
+#[must_use]
+pub(crate) fn palette_footer_height(tokens: &Tokens) -> f32 {
+    tokens.metrics.line_height_ui_small_pt * 2.0 + tokens.metrics.space_xs
+}
+
+/// Width required for Rail 1 so none of the six localized kind badges ever ellipsize (`R36.6`).
+#[must_use]
+pub(crate) fn palette_kind_badge_rail_width(painter: &egui::Painter, tokens: &Tokens) -> f32 {
+    let m = tokens.metrics;
+    let font_id = FontId::proportional(m.font_ui_small_pt);
+    let mut max_text_w = 0.0_f32;
+    for kind in UnifiedSearchKind::ALL {
+        let label = kind.localized_badge(tokens.locale);
+        let w = painter.layout_no_wrap(label.to_owned(), font_id.clone(), tokens.text_muted).size().x;
+        max_text_w = max_text_w.max(w);
+    }
+    (max_text_w + m.space_sm * 2.0 + m.space_xs).ceil().max(48.0)
+}
 
 /// Deterministically select one of [`SEARCH_EMPTY_QUIPS`] using a 64-bit FNV-1a hash over the
 /// normalized query so the quip never flickers across frames and is reproducible across runs.
@@ -85,7 +117,9 @@ fn render_search_empty_state_with_quip(ui: &mut egui::Ui, tokens: &Tokens, quip:
         ui.add_space(gap_logo);
         ui.add(egui::Label::new(egui::RichText::new(quip).size(tokens.metrics.font_ui_body_pt).color(tokens.text_primary)).wrap());
         ui.add_space(gap_text);
-        ui.add(egui::Label::new(egui::RichText::new(SEARCH_EMPTY_SUBTITLE).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted)).wrap());
+        let empty_sub = tr(tokens.locale, "palette.empty_subtitle");
+        let sub_text = if empty_sub.is_empty() { SEARCH_EMPTY_SUBTITLE } else { empty_sub };
+        ui.add(egui::Label::new(egui::RichText::new(sub_text).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted)).wrap());
         if compact {
             ui.add_space(4.0);
         }
@@ -134,19 +168,36 @@ fn curated_menu_labels(app: &UiApp) -> HashMap<&'static str, &'static str> {
     map
 }
 
+fn normalize_palette_title_key(label: &str) -> String {
+    label.trim().trim_end_matches('\u{2026}').trim_end_matches("...").trim().to_lowercase()
+}
+
+fn palette_entry_rank(entry: &CommandPaletteEntry, menu_labels: &HashMap<&'static str, &'static str>) -> (bool, bool, bool, bool, bool, i32) {
+    (
+        entry.enabled,
+        menu_labels.contains_key(entry.id),
+        matches!(entry.origin, CommandOrigin::Ui),
+        !entry.shortcut.is_empty(),
+        entry.label.ends_with('\u{2026}'),
+        entry.score,
+    )
+}
+
 /// Filter and rank live Engine + UI commands matching `query` via `app.canvas_dialogs.command_palette`.
 ///
 /// Every command surfaced in the curated menu bar displays its verbatim localized menu label
 /// (`docs/interface-design.md` I6.1). Parameterised commands that have a dialog or active-sheet
 /// route are retained and dispatched through that route; low-level parameterised commands that
-/// cannot run from `{}` without extra interactive arguments are hidden (`R15-GUI-18`).
+/// cannot run from `{}` without extra interactive arguments are hidden (`R15-GUI-18`). Near-duplicate
+/// Engine/UI twins sharing the same normalized display title (such as `analysis.updateParams` and
+/// `ui.editParams.open`) collapse into a single canonical row preserving the highest match score.
 #[must_use]
 pub fn filter_palette_commands(app: &UiApp, query: &str, max_rows: usize) -> Vec<CommandPaletteEntry> {
     let menu_labels = curated_menu_labels(app);
     let mut palette = app.canvas_dialogs.command_palette.clone();
     palette.sync_shortcuts(&app.shortcuts);
     palette.query = query.trim().to_owned();
-    let mut entries: Vec<CommandPaletteEntry> = palette
+    let raw_entries: Vec<CommandPaletteEntry> = palette
         .matches_with_menu_labels(Some(app.session()), &app.shortcuts, &menu_labels, &app.locale)
         .into_iter()
         .filter(|entry| entry.id == "sheet.delete" || resolve_palette_route(app, entry.id, matches!(entry.origin, CommandOrigin::Ui)).is_some())
@@ -155,14 +206,34 @@ pub fn filter_palette_commands(app: &UiApp, query: &str, max_rows: usize) -> Vec
             entry
         })
         .collect();
+
+    let mut dedup_idx: HashMap<String, usize> = HashMap::with_capacity(raw_entries.len());
+    let mut entries: Vec<CommandPaletteEntry> = Vec::with_capacity(raw_entries.len());
+    for entry in raw_entries {
+        let key = normalize_palette_title_key(entry.label);
+        if let Some(&slot) = dedup_idx.get(&key) {
+            let existing = &mut entries[slot];
+            let best_score = existing.score.max(entry.score);
+            let replace = palette_entry_rank(&entry, &menu_labels) > palette_entry_rank(existing, &menu_labels)
+                || (palette_entry_rank(&entry, &menu_labels) == palette_entry_rank(existing, &menu_labels) && entry.id < existing.id);
+            if replace {
+                *existing = entry;
+            }
+            existing.score = best_score;
+        } else {
+            dedup_idx.insert(key, entries.len());
+            entries.push(entry);
+        }
+    }
+    entries.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.id.cmp(b.id)));
     entries.truncate(max_rows.max(1));
     entries
 }
 
 /// Render the unified `Cmd/Ctrl+K` Command Palette overlay (`ZLayer::ModalDialog`) with `100%`
 /// `ZLayer::ModalBackdrop` click + wheel capture, scope filter pills, inline ghost-text `Tab`
-/// completion, category badges, match-span highlighting, and `ArrowUp`/`ArrowDown`/`Enter`/`Esc`
-/// keyboard navigation.
+/// completion, category badges, persistent two-line descriptions (`I4.3`), match-span highlighting,
+/// and `ArrowUp`/`ArrowDown`/`Enter`/`Esc` keyboard navigation.
 pub fn render_command_palette(
     ctx: &egui::Context,
     app: &UiApp,
@@ -240,7 +311,7 @@ pub fn render_command_palette(
 
     let top_offset = (screen_rect.height() * 0.10).clamp_or_lo(16.0, 56.0);
     let card_w = (screen_rect.width() - 32.0).clamp_or_lo(280.0, 600.0);
-    let card_h = (screen_rect.height() - top_offset - 16.0).clamp_or_lo(180.0, 420.0);
+    let max_card_h = (screen_rect.height() - top_offset - tokens.metrics.space_xl).clamp_or_lo(180.0, 460.0);
 
     let win_resp = egui::Window::new(tr(&app.locale, "inspector.command_palette"))
         .id(Id::unique("egui_shell.command_palette.window"))
@@ -249,7 +320,9 @@ pub fn render_command_palette(
         .title_bar(false)
         .fade_in(false)
         .anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, top_offset))
-        .fixed_size(Vec2::new(card_w, card_h))
+        .min_width(card_w)
+        .max_width(card_w)
+        .max_height(max_card_h)
         .order(Order::Foreground)
         .frame(
             egui::Frame::NONE
@@ -260,12 +333,16 @@ pub fn render_command_palette(
                 .inner_margin(egui::Margin::same(tokens.metrics.space_lg as i8)),
         )
         .show(ctx, |ui| {
+            ui.set_width((card_w - tokens.metrics.space_lg * 2.0).max(160.0));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let content_top = ui.cursor().top();
             let prev_query = query.clone();
-            let plat_shortcut = format_shortcut_for_platform(app.shortcuts.active_combo("ui.palette.open").unwrap_or("Cmd+K"));
-            let hint = format!("Search sheets, analyses, equations, commands ({plat_shortcut})");
-            let query_resp = super::ui_kit::input_border_scope(ui, tokens, |ui| {
-                ui.add(super::ui_kit::singleline_text_edit(&mut query).id(query_widget_id).hint_text(hint).desired_width(f32::INFINITY))
+            let plat_shortcut = format_shortcut_for_platform_locale(app.shortcuts.active_combo("ui.palette.open").unwrap_or("Cmd+K"), &app.locale);
+            let hint = tr(&app.locale, "palette.search_hint").replace("{shortcut}", &plat_shortcut);
+            let query_output = super::ui_kit::input_border_scope(ui, tokens, |ui| {
+                super::ui_kit::singleline_text_edit(&mut query).id(query_widget_id).hint_text(hint).desired_width(f32::INFINITY).show(ui)
             });
+            let query_resp = query_output.response.clone();
             if state.just_opened {
                 query_resp.request_focus();
                 state.just_opened = false;
@@ -277,7 +354,7 @@ pub fn render_command_palette(
                 selected_index = items.iter().position(|r| r.enabled).unwrap_or(0);
             }
             if let Some(suffix) = compute_ghost_completion(&query, ghost_target_item(&items, selected_index)) {
-                paint_inline_ghost_completion(ui, &query_resp, &query, &suffix, tokens);
+                paint_inline_ghost_completion(ui, &query_output, &query, &suffix, tokens);
             }
             meta.record_response(
                 ui,
@@ -285,7 +362,7 @@ pub fn render_command_palette(
                 FrameInspectEntryInput {
                     widget_id: "palette.query",
                     role: "textbox",
-                    label: "Search commands",
+                    label: tr(&app.locale, "palette.search_label"),
                     command_id: None,
                     value: Some(json!(query)),
                     enabled: true,
@@ -296,8 +373,8 @@ pub fn render_command_palette(
                 },
             );
 
-            ui.add_space(tokens.metrics.space_xs);
-            if render_palette_scope_pills(ui, &mut query, tokens, meta) {
+            ui.add_space(tokens.metrics.space_sm);
+            if render_palette_scope_pills(ui, &app.locale, &mut query, tokens, meta) {
                 push_palette_query_patch(&query, intents);
                 items = state.query_cache.query(app, &query, 24, recents);
                 report.match_count = items.len();
@@ -305,21 +382,36 @@ pub fn render_command_palette(
                 query_resp.request_focus();
             }
 
-            ui.separator();
-            let footer_h = tokens.metrics.panel_header_h + tokens.metrics.space_xxs;
-            let list_h = (ui.available_height() - footer_h).max(tokens.metrics.panel_header_h + tokens.metrics.space_xl + tokens.metrics.space_sm);
-            let palette_row_h = tokens.metrics.panel_header_h;
+            paint_palette_divider(ui, tokens);
+
+            let used_header_h = (ui.cursor().top() - content_top).max(0.0);
+            let card_pad_v = tokens.metrics.space_lg * 2.0;
+            let divider_h = palette_divider_height(tokens);
+            let footer_h = palette_footer_height(tokens);
+            let palette_row_h = palette_two_line_row_height(tokens);
+            let max_list_h = (max_card_h - card_pad_v - used_header_h - divider_h - footer_h).max(palette_row_h);
+            let whole_rows = (max_list_h / palette_row_h).floor().max(1.0);
+            let list_h = if items.is_empty() {
+                (whole_rows.min(5.0) * palette_row_h).max(140.0).min(max_list_h)
+            } else {
+                #[allow(clippy::cast_precision_loss)]
+                let visible_rows = whole_rows.min(items.len() as f32).max(1.0);
+                visible_rows * palette_row_h
+            };
+
+            let mut selected_title_ellipsized = false;
             ui.allocate_ui(Vec2::new(ui.available_width(), list_h), |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if items.is_empty() {
                     render_search_empty_state(ui, tokens, &query, false);
                 } else {
                     let saved_scroll = super::ui_kit::apply_muted_scroll_visuals(ui, tokens);
-                    egui::ScrollArea::vertical().id_salt("egui_shell.palette.scroll").animated(false).auto_shrink([false, false]).show_rows(
-                        ui,
-                        palette_row_h,
-                        items.len(),
-                        |ui, row_range| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("egui_shell.palette.scroll")
+                        .animated(false)
+                        .max_height(list_h)
+                        .auto_shrink([false, false])
+                        .show_rows(ui, palette_row_h, items.len(), |ui, row_range| {
                             saved_scroll.restore(ui);
                             if key_nav.moved {
                                 #[allow(clippy::cast_precision_loss)]
@@ -328,24 +420,23 @@ pub fn render_command_palette(
                                     egui::pos2(ui.min_rect().left(), y),
                                     Vec2::new(ui.available_width().max(1.0), palette_row_h),
                                 );
-                                ui.scroll_to_rect(target, Some(egui::Align::Center));
+                                ui.scroll_to_rect(target, None);
                             }
-                            render_palette_rows(
+                            selected_title_ellipsized = render_palette_rows(
                                 ui,
-                                PaletteRowsRenderCtx { app, items: &items, row_range, tokens },
+                                PaletteRowsRenderCtx { app, items: &items, row_range, row_h: palette_row_h, tokens },
                                 state,
                                 &mut selected_index,
                                 meta,
                                 intents,
                             );
-                        },
-                    );
+                        });
                     saved_scroll.restore(ui);
                 }
             });
 
-            ui.separator();
-            render_palette_footer(ui, app, items.get(selected_index), tokens);
+            paint_palette_divider(ui, tokens);
+            render_palette_footer(ui, app, items.get(selected_index), selected_title_ellipsized, tokens);
         });
 
     if selected_index != app.canvas_dialogs.command_palette.selected_index {
@@ -447,12 +538,28 @@ fn consume_palette_keys(
 }
 
 const SCOPE_PILLS: [(SearchScopeFilter, &str, &str); 5] = [
-    (SearchScopeFilter::All, "All", "palette.scope.all"),
-    (SearchScopeFilter::Sheets, "@ Sheets", "palette.scope.sheets"),
-    (SearchScopeFilter::AnalysesAndEquations, "= Analyses & Eq", "palette.scope.analyses"),
-    (SearchScopeFilter::Commands, "> Commands", "palette.scope.commands"),
-    (SearchScopeFilter::Columns, "# Columns", "palette.scope.columns"),
+    (SearchScopeFilter::All, "palette.scope.all", "palette.scope.all"),
+    (SearchScopeFilter::Sheets, "palette.scope.sheets", "palette.scope.sheets"),
+    (SearchScopeFilter::AnalysesAndEquations, "palette.scope.analyses", "palette.scope.analyses"),
+    (SearchScopeFilter::Commands, "palette.scope.commands", "palette.scope.commands"),
+    (SearchScopeFilter::Columns, "palette.scope.columns", "palette.scope.columns"),
 ];
+
+fn palette_divider_height(tokens: &Tokens) -> f32 {
+    tokens.metrics.space_md + tokens.metrics.stroke_thin_pt
+}
+
+fn paint_palette_divider(ui: &mut egui::Ui, tokens: &Tokens) {
+    let h = palette_divider_height(tokens);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(1.0), h), Sense::hover());
+    super::ui_kit::paint_hline_snapped(
+        ui.painter(),
+        rect.left(),
+        rect.right(),
+        rect.center().y,
+        Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border),
+    );
+}
 
 fn apply_scope_filter_prefix(query: &mut String, target: SearchScopeFilter) {
     let (_, effective) = parse_scoped_query(query);
@@ -469,12 +576,14 @@ fn apply_scope_filter_prefix(query: &mut String, target: SearchScopeFilter) {
     }
 }
 
-fn render_palette_scope_pills(ui: &mut egui::Ui, query: &mut String, tokens: &Tokens, meta: &mut FrameInspectMeta) -> bool {
+fn render_palette_scope_pills(ui: &mut egui::Ui, locale: &str, query: &mut String, tokens: &Tokens, meta: &mut FrameInspectMeta) -> bool {
     let (active_scope, _) = parse_scoped_query(query);
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        for (scope, label, wid) in SCOPE_PILLS {
+        ui.spacing_mut().item_spacing.x = tokens.metrics.space_xs;
+        ui.spacing_mut().item_spacing.y = tokens.metrics.space_xs;
+        for (scope, i18n_key, wid) in SCOPE_PILLS {
+            let label = tr(locale, i18n_key);
             let selected = active_scope == scope;
             let (_, clicked) = super::ui_kit::toggle_button(
                 ui,
@@ -504,22 +613,45 @@ fn render_palette_scope_pills(ui: &mut egui::Ui, query: &mut String, tokens: &To
     changed
 }
 
-/// Paint inline ghost-text completion suffix right after the typed characters in a `TextEdit`.
-pub(crate) fn paint_inline_ghost_completion(ui: &egui::Ui, text_edit_resp: &egui::Response, typed_query: &str, ghost_suffix: &str, tokens: &Tokens) {
+/// Paint inline ghost-text completion suffix right after the typed characters in a `TextEdit`,
+/// anchored to `text_edit_out.galley_pos` and preserving leading whitespace explicitly.
+pub(crate) fn paint_inline_ghost_completion(
+    ui: &egui::Ui,
+    text_edit_out: &egui::text_edit::TextEditOutput,
+    typed_query: &str,
+    ghost_suffix: &str,
+    tokens: &Tokens,
+) {
     if typed_query.is_empty() || ghost_suffix.is_empty() {
         return;
     }
     let font_id = ui.style().text_styles.get(&egui::TextStyle::Body).cloned().unwrap_or_else(|| FontId::proportional(tokens.metrics.font_ui_body_pt));
-    let typed_galley = ui.painter().layout_no_wrap(typed_query.to_owned(), font_id.clone(), tokens.text_primary);
+    let end_cursor = egui::text::CCursor::new(typed_query.chars().count());
+    let end_rect = text_edit_out.galley.pos_from_cursor(end_cursor);
+    let start_x = text_edit_out.galley_pos.x + end_rect.min.x;
+    let inner_clip = text_edit_out.response.rect.shrink2(Vec2::new(tokens.metrics.space_xs, tokens.metrics.space_xxs)).intersect(ui.clip_rect());
     let ghost_color = tokens.text_muted.gamma_multiply(0.65);
-    let inner_clip = text_edit_resp.rect.shrink2(Vec2::new(4.0, 2.0)).intersect(ui.clip_rect());
-    let start_x = text_edit_resp.rect.left() + 4.0 + typed_galley.size().x;
-    let avail_w = inner_clip.right() - start_x;
-    if avail_w < 10.0 {
+
+    // Measure any leading spaces explicitly via `"a<spaces>a" - "aa"` so `TextWrapping` never
+    // collapses the space between `typed_query` and `ghost_suffix`.
+    let trimmed_suffix = ghost_suffix.trim_start_matches(' ');
+    let leading_spaces = ghost_suffix.len().saturating_sub(trimmed_suffix.len());
+    let lead_w = if leading_spaces > 0 {
+        let spaces = " ".repeat(leading_spaces);
+        let pair_w = ui.painter().layout_no_wrap(format!("a{spaces}a"), font_id.clone(), ghost_color).size().x;
+        let aa_w = ui.painter().layout_no_wrap(String::from("aa"), font_id.clone(), ghost_color).size().x;
+        (pair_w - aa_w).max(0.0)
+    } else {
+        0.0
+    };
+
+    let draw_x = start_x + lead_w;
+    let avail_w = inner_clip.right() - draw_x;
+    if avail_w < tokens.metrics.space_md || trimmed_suffix.is_empty() {
         return;
     }
-    let (ghost_galley, _) = layout_palette_line(ui.painter(), ghost_suffix, avail_w, ghost_color, font_id.size);
-    let pos = Pos2::new(start_x, super::ui_kit::centered_singleline_text_y(ui.painter(), text_edit_resp.rect, &ghost_galley));
+    let (ghost_galley, _) = layout_palette_line(ui.painter(), trimmed_suffix, avail_w, ghost_color, font_id.size);
+    let pos = Pos2::new(draw_x, text_edit_out.galley_pos.y);
     ui.painter().with_clip_rect(inner_clip).galley(pos, ghost_galley, ghost_color);
 }
 
@@ -585,74 +717,124 @@ const fn category_badge_tone(kind: UnifiedSearchKind) -> crate::egui_shell::ui_k
     }
 }
 
-/// Paint a unified search item row (category badge + match-highlighted title + subtitle + shortcut
-/// pill) into `rect`, returning whether the title was ellipsized.
-pub(crate) fn paint_unified_search_row_content(ui: &egui::Ui, rect: Rect, item: &UnifiedSearchItem, tokens: &Tokens) -> bool {
-    let row_clip = rect.shrink2(Vec2::new(4.0, 2.0)).intersect(ui.clip_rect());
+/// Paint a unified search item row (category badge + match-highlighted title + persistent subtitle
+/// + shortcut pill) into `rect`, returning title/subtitle ellipsization and visibility flags.
+///
+/// In standard two-line Command Palette rows (`rect.height() >= 38.0`), the title occupies Line 1
+/// and the description (`item.subtitle`) always renders cleanly on Line 2 even when the title
+/// ellipsizes (`I4.3`, `R36.6`). In compact single-line dropdowns (`rect.height() < 38.0`), a long
+/// title reserves a trailing budget for the subtitle instead of silently dropping it.
+pub(crate) fn paint_unified_search_row_content(ui: &egui::Ui, rect: Rect, item: &UnifiedSearchItem, tokens: &Tokens) -> PaintedSearchRow {
+    let m = tokens.metrics;
+    let row_clip = rect.shrink2(Vec2::new(m.space_xs, m.space_xxs)).intersect(ui.clip_rect());
     let painter = ui.painter().with_clip_rect(row_clip);
+    let two_line = !item.subtitle.is_empty() && rect.height() >= 38.0;
 
-    // 1. Category badge on the left (canonical `status_badge` tint + HighContrast outline)
+    // 1. Category badge on Rail 1 (localized kind tag, dynamically sized so it never ellipsizes,
+    //    and proportionally dimmed on disabled rows).
     let badge_tone = category_badge_tone(item.kind);
-    let (badge_fg, _) = badge_tone.colors(tokens);
-    let (badge_galley, _) = layout_palette_line(ui.painter(), &item.category_badge, 66.0, badge_fg, tokens.metrics.font_ui_small_pt);
-    let badge_w = (badge_galley.size().x + tokens.metrics.space_sm * 2.0).clamp_or_lo(42.0, 72.0);
-    let badge_h = 18.0;
-    let badge_rect = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.center().y - badge_h * 0.5), Vec2::new(badge_w, badge_h));
+    let badge_font = FontId::proportional(m.font_ui_small_pt);
+    let badge_text_w = ui.painter().layout_no_wrap(item.category_badge.clone(), badge_font, tokens.text_muted).size().x;
+    let natural_badge_w = (badge_text_w + m.space_sm * 2.0 + m.space_xs).ceil().max(48.0);
+    let rail_w =
+        if two_line && rect.width() >= 260.0 { palette_kind_badge_rail_width(ui.painter(), tokens).max(natural_badge_w) } else { natural_badge_w };
+    let badge_w = if two_line && rect.width() >= 260.0 { rail_w } else { natural_badge_w };
+    let leading_pad = m.space_sm.max(8.0);
+    let badge_h = m.line_height_ui_body_pt;
+    let badge_rect =
+        Rect::from_min_size(Pos2::new(rect.left() + leading_pad, (rect.center().y - badge_h * 0.5).round()), Vec2::new(badge_w, badge_h));
+    let badge_ellipsized = badge_text_w > (badge_rect.width() - m.space_sm * 2.0) + 0.5;
     crate::egui_shell::ui_kit::paint_status_badge_in_rect(
         &painter,
         badge_rect,
         tokens,
-        crate::egui_shell::ui_kit::StatusBadgeSpec::new(&item.category_badge, badge_tone),
+        crate::egui_shell::ui_kit::StatusBadgeSpec::new(&item.category_badge, badge_tone).with_disabled(!item.enabled),
     );
 
-    // 2. Optional trailing shortcut pill on the right
-    let mut right_limit = rect.right() - 8.0;
+    // 2. Optional trailing shortcut pill on Rail 3 (dimmed proportionally on disabled rows)
+    let mut right_limit = rect.right() - m.space_md;
     if !item.shortcut.is_empty() {
-        let plat_sc = format_shortcut_for_platform(&item.shortcut);
-        let (sc_galley, _) = layout_palette_line(ui.painter(), &plat_sc, 96.0, tokens.text_muted, crate::egui_shell::fonts::SHORTCUT_PILL_FONT_PT);
-        let pill_w = sc_galley.size().x + 10.0;
-        let pill_h = 20.0;
+        let plat_sc = format_shortcut_for_platform_locale(&item.shortcut, tokens.locale);
+        let sc_fg = if item.enabled { tokens.text_muted } else { tokens.text_disabled };
+        let sc_fill = if item.enabled { if tokens.dark { tokens.header_bg } else { tokens.panel_bg } } else { Color32::TRANSPARENT };
+        let sc_border = if item.enabled { tokens.border } else { tokens.divider.gamma_multiply(0.55) };
+        let (sc_galley, _) = layout_palette_line(ui.painter(), &plat_sc, 108.0, sc_fg, crate::egui_shell::fonts::SHORTCUT_PILL_FONT_PT);
+        let pill_w = sc_galley.size().x + m.space_md + m.space_xxs;
+        let pill_h = m.line_height_ui_title_pt;
         let pill_rect = Rect::from_min_size(
-            Pos2::new((right_limit - pill_w).max(badge_rect.right() + 40.0), rect.center().y - pill_h * 0.5),
+            Pos2::new((right_limit - pill_w).max(badge_rect.right() + 40.0), (rect.center().y - pill_h * 0.5).round()),
             Vec2::new(pill_w, pill_h),
         );
-        painter.rect_filled(pill_rect, CornerRadius::same(4), tokens.panel_bg);
-        painter.rect_stroke(pill_rect, CornerRadius::same(4), Stroke::new(1.0, tokens.border), StrokeKind::Inside);
-        painter.galley(
-            Pos2::new(pill_rect.center().x - sc_galley.size().x * 0.5, pill_rect.center().y - sc_galley.size().y * 0.5),
-            sc_galley,
-            tokens.text_muted,
-        );
-        right_limit = pill_rect.left() - 8.0;
+        if sc_fill != Color32::TRANSPARENT {
+            painter.rect_filled(pill_rect, CornerRadius::same(m.radius_sm), sc_fill);
+        }
+        painter.rect_stroke(pill_rect, CornerRadius::same(m.radius_sm), Stroke::new(m.stroke_thin_pt, sc_border), StrokeKind::Inside);
+        painter.galley(Pos2::new(pill_rect.center().x - sc_galley.size().x * 0.5, pill_rect.center().y - sc_galley.size().y * 0.5), sc_galley, sc_fg);
+        right_limit = pill_rect.left() - m.space_md;
     }
 
-    // 3. Highlighted title + muted subtitle in the remaining middle budget
-    let text_left = badge_rect.right() + 8.0;
+    // 3. Rail 2: aligned title + persistent muted description
+    let text_left = rect.left() + leading_pad + rail_w + m.space_md;
     let avail_w = (right_limit - text_left).max(40.0);
     let title_color = if item.enabled { tokens.text_strong } else { tokens.text_disabled };
     let hi_color = if item.enabled { tokens.text_strong } else { tokens.text_disabled };
-    let (title_galley, ellipsized) =
-        layout_highlighted_search_title(ui.painter(), &item.title, &item.match_spans, avail_w, title_color, hi_color, tokens.metrics.font_ui_body_pt);
-    let title_w = title_galley.size().x;
-    painter.galley(Pos2::new(text_left, rect.center().y - title_galley.size().y * 0.5), title_galley, title_color);
+    let sub_color = if item.enabled { tokens.text_muted } else { tokens.text_disabled };
 
-    if !item.subtitle.is_empty() && !ellipsized {
-        let sub_left = text_left + title_w + 8.0;
-        let sub_avail = right_limit - sub_left;
-        if sub_avail >= 36.0 {
-            let sub_text = format!("· {}", item.subtitle);
-            let (sub_galley, _) = layout_palette_line(ui.painter(), &sub_text, sub_avail, tokens.text_muted, 11.0);
-            painter.galley(Pos2::new(sub_left, rect.center().y - sub_galley.size().y * 0.5), sub_galley, tokens.text_muted);
-        }
+    if two_line {
+        let (title_galley, title_ellipsized) =
+            layout_highlighted_search_title(ui.painter(), &item.title, &item.match_spans, avail_w, title_color, hi_color, m.font_ui_body_pt);
+        let (sub_galley, subtitle_ellipsized) = layout_palette_line(ui.painter(), &item.subtitle, avail_w, sub_color, m.font_ui_small_pt);
+        let line_gap = m.space_xxs;
+        let total_h = title_galley.size().y + line_gap + sub_galley.size().y;
+        let title_y = (rect.center().y - total_h * 0.5).max(rect.top() + m.space_xxs).round();
+        let sub_y = (title_y + title_galley.size().y + line_gap).round();
+        painter.galley(Pos2::new(text_left, title_y), title_galley, title_color);
+        painter.galley(Pos2::new(text_left, sub_y), sub_galley, sub_color);
+        return PaintedSearchRow { title_ellipsized, subtitle_visible: true, subtitle_ellipsized, badge_ellipsized };
     }
 
-    ellipsized
+    if item.subtitle.is_empty() {
+        let (title_galley, title_ellipsized) =
+            layout_highlighted_search_title(ui.painter(), &item.title, &item.match_spans, avail_w, title_color, hi_color, m.font_ui_body_pt);
+        painter.galley(Pos2::new(text_left, (rect.center().y - title_galley.size().y * 0.5).round()), title_galley, title_color);
+        return PaintedSearchRow { title_ellipsized, subtitle_visible: false, subtitle_ellipsized: false, badge_ellipsized };
+    }
+
+    // Compact single-line fallback: keep the brief description visible even when the title is long.
+    let (full_title_galley, full_ellipsized) =
+        layout_highlighted_search_title(ui.painter(), &item.title, &item.match_spans, avail_w, title_color, hi_color, m.font_ui_body_pt);
+    let natural_sub_left = text_left + full_title_galley.size().x + m.space_md;
+    let natural_sub_avail = right_limit - natural_sub_left;
+
+    if !full_ellipsized && natural_sub_avail >= 48.0 {
+        let sub_text = format!("· {}", item.subtitle);
+        let (sub_galley, subtitle_ellipsized) = layout_palette_line(ui.painter(), &sub_text, natural_sub_avail, sub_color, m.font_ui_small_pt);
+        painter.galley(Pos2::new(text_left, (rect.center().y - full_title_galley.size().y * 0.5).round()), full_title_galley, title_color);
+        painter.galley(Pos2::new(natural_sub_left, (rect.center().y - sub_galley.size().y * 0.5).round()), sub_galley, sub_color);
+        PaintedSearchRow { title_ellipsized: false, subtitle_visible: true, subtitle_ellipsized, badge_ellipsized }
+    } else if avail_w >= 110.0 {
+        let sub_budget = (avail_w * 0.36).clamp_or_lo(44.0, 140.0);
+        let title_budget = (avail_w - sub_budget - m.space_md).max(48.0);
+        let (title_galley, title_ellipsized) =
+            layout_highlighted_search_title(ui.painter(), &item.title, &item.match_spans, title_budget, title_color, hi_color, m.font_ui_body_pt);
+        let sub_left = text_left + title_galley.size().x.min(title_budget) + m.space_md;
+        let sub_avail = (right_limit - sub_left).max(36.0);
+        let sub_text = format!("· {}", item.subtitle);
+        let (sub_galley, subtitle_ellipsized) = layout_palette_line(ui.painter(), &sub_text, sub_avail, sub_color, m.font_ui_small_pt);
+        painter.galley(Pos2::new(text_left, (rect.center().y - title_galley.size().y * 0.5).round()), title_galley, title_color);
+        painter.galley(Pos2::new(sub_left, (rect.center().y - sub_galley.size().y * 0.5).round()), sub_galley, sub_color);
+        PaintedSearchRow { title_ellipsized, subtitle_visible: true, subtitle_ellipsized, badge_ellipsized }
+    } else {
+        painter.galley(Pos2::new(text_left, (rect.center().y - full_title_galley.size().y * 0.5).round()), full_title_galley, title_color);
+        PaintedSearchRow { title_ellipsized: full_ellipsized, subtitle_visible: false, subtitle_ellipsized: false, badge_ellipsized }
+    }
 }
 
 struct PaletteRowsRenderCtx<'a> {
     app: &'a UiApp,
     items: &'a [UnifiedSearchItem],
     row_range: std::ops::Range<usize>,
+    row_h: f32,
     tokens: &'a Tokens,
 }
 
@@ -663,17 +845,18 @@ fn render_palette_rows(
     selected_index: &mut usize,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
-) {
-    let PaletteRowsRenderCtx { app, items, row_range, tokens } = ctx;
+) -> bool {
+    let PaletteRowsRenderCtx { app, items, row_range, row_h, tokens } = ctx;
+    let mut selected_title_ellipsized = false;
     for idx in row_range {
         let Some(item) = items.get(idx) else {
             continue;
         };
         let is_selected = idx == *selected_index;
         let row_w = ui.available_width().max(120.0);
-        let (slot_rect, slot_resp) = ui.allocate_exact_size(Vec2::new(row_w, 32.0), Sense::hover());
+        let (slot_rect, slot_resp) = ui.allocate_exact_size(Vec2::new(row_w, row_h), Sense::hover());
         let visible_rect = slot_rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect);
-        if visible_rect.height() < 12.0 || visible_rect.width() < 12.0 {
+        if visible_rect.height() < row_h * 0.5 || visible_rect.width() < 12.0 {
             continue;
         }
         let rect = slot_rect.shrink2(Vec2::new(0.0, 1.0));
@@ -682,23 +865,40 @@ fn render_palette_rows(
             state.hovered_index = Some(idx);
         }
 
-        let bg = if !item.enabled {
-            if is_selected { tokens.panel_bg } else { Color32::TRANSPARENT }
-        } else if is_selected {
-            tokens.active_bg
+        let bg = if is_selected {
+            if item.enabled { tokens.active_bg } else { tokens.surface_card.lerp_to_gamma(tokens.active_bg, 0.78) }
+        } else if !item.enabled {
+            Color32::TRANSPARENT
         } else if resp.hovered() {
             tokens.hover_bg
         } else {
             tokens.surface_bg
         };
-        let border = if is_selected { Stroke::new(1.0, tokens.accent) } else { Stroke::NONE };
+        let border = if is_selected {
+            let stroke_col = if item.enabled { tokens.accent } else { tokens.accent.gamma_multiply(0.75) };
+            Stroke::new(tokens.metrics.stroke_thin_pt, stroke_col)
+        } else {
+            Stroke::NONE
+        };
         let row_clip = rect.intersect(ui.clip_rect());
-        ui.painter().with_clip_rect(row_clip).rect_filled(rect, CornerRadius::same(4), bg);
+        let row_radius = CornerRadius::same(tokens.metrics.radius_sm);
+        ui.painter().with_clip_rect(row_clip).rect_filled(rect, row_radius, bg);
         if border != Stroke::NONE {
-            ui.painter().with_clip_rect(row_clip).rect_stroke(rect, CornerRadius::same(4), border, StrokeKind::Inside);
+            ui.painter().with_clip_rect(row_clip).rect_stroke(rect, row_radius, border, StrokeKind::Inside);
+        }
+        if is_selected {
+            let bar_col = if item.enabled { tokens.accent } else { tokens.accent.gamma_multiply(0.75) };
+            let bar_rect = Rect::from_min_max(
+                Pos2::new(rect.left() + 1.5, rect.top() + 5.0),
+                Pos2::new(rect.left() + 4.5, (rect.bottom() - 5.0).max(rect.top() + 6.0)),
+            );
+            ui.painter().with_clip_rect(row_clip).rect_filled(bar_rect, CornerRadius::same(2), bar_col);
         }
 
-        let ellipsized = paint_unified_search_row_content(ui, rect, item, tokens);
+        let row_paint = paint_unified_search_row_content(ui, rect, item, tokens);
+        if is_selected {
+            selected_title_ellipsized = row_paint.title_ellipsized;
+        }
 
         let command_id_opt = match &item.action {
             UnifiedSearchAction::RunCommand { command_id, .. } => Some(command_id.as_str()),
@@ -707,6 +907,17 @@ fn render_palette_rows(
         let reason = (!item.enabled).then(|| disabled_reason_for_item(app, item));
         let ak_label = item.title.clone();
         resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, item.enabled, ak_label.clone()));
+        let ak_desc = match (reason, item.subtitle.is_empty()) {
+            (Some(rsn), false) => Some(format!("{} — {rsn}", item.subtitle)),
+            (Some(rsn), true) => Some(rsn.to_owned()),
+            (None, false) => Some(item.subtitle.clone()),
+            (None, true) => None,
+        };
+        if let Some(desc) = ak_desc {
+            ui.ctx().accesskit_node_builder(resp.id, |node| {
+                node.set_description(desc);
+            });
+        }
         let wid = format!("palette.item.{idx}");
         meta.record_ranked_response(
             ui,
@@ -716,124 +927,88 @@ fn render_palette_rows(
                 role: "button",
                 label: &item.title,
                 command_id: command_id_opt,
-                value: Some(json!(item.enabled)),
+                value: row_paint.subtitle_visible.then(|| json!(item.subtitle)),
                 enabled: item.enabled,
-                disabled_reason: reason.as_deref(),
+                disabled_reason: reason,
                 z_layer: ZLayer::ModalDialog,
-                ellipsized,
-                full_label: ellipsized.then_some(item.title.as_str()),
+                ellipsized: row_paint.title_ellipsized,
+                full_label: row_paint.title_ellipsized.then_some(item.title.as_str()),
             },
             crate::egui_shell::ActionRank::Secondary,
         );
-        if let Some(ref rsn) = reason {
-            resp.on_hover_text(rsn);
-        } else if resp.clicked() && item.enabled {
+        if reason.is_some() || row_paint.title_ellipsized || row_paint.subtitle_ellipsized {
+            let mut tip = super::ui_kit::TooltipSpec::new(&item.title);
+            if let Some(rsn) = reason {
+                tip = tip.with_disabled_reason(rsn);
+            } else if !item.subtitle.is_empty() {
+                tip = tip.with_summary(&item.subtitle);
+            }
+            let _ =
+                super::ui_kit::show_menu_item_tooltip(&resp, tokens, &item.title, row_paint.title_ellipsized || row_paint.subtitle_ellipsized, tip);
+        }
+        if resp.clicked() && item.enabled {
             *selected_index = idx;
             commit_unified_search_item(app, item, intents);
         }
     }
+    selected_title_ellipsized
 }
 
-fn render_palette_footer(ui: &mut egui::Ui, app: &UiApp, selected: Option<&UnifiedSearchItem>, tokens: &Tokens) {
+fn render_palette_footer(ui: &mut egui::Ui, app: &UiApp, selected: Option<&UnifiedSearchItem>, selected_title_ellipsized: bool, tokens: &Tokens) {
     let preview_w = ui.available_width().max(80.0);
-    let (msg, color) = match selected {
-        Some(item) if !item.enabled => (format!("Disabled: {}", disabled_reason_for_item(app, item)), tokens.text_muted),
-        Some(item) if !item.subtitle.is_empty() => (format!("[{}] {} — {}", item.category_badge, item.title, item.subtitle), tokens.text_primary),
-        _ => (String::from("↑↓ Navigate · Tab Autocomplete · Enter Execute · Esc Dismiss"), tokens.text_muted),
+    let max_w = (preview_w - tokens.metrics.space_sm).max(40.0);
+    let font_size = tokens.metrics.font_ui_small_pt;
+    let (galley, fallback_color) = match selected {
+        Some(item) if !item.enabled => {
+            let disabled_line = format!("{}: {}", tr(&app.locale, "palette.disabled_prefix"), disabled_reason_for_item(app, item));
+            if item.subtitle.is_empty() {
+                (layout_palette_wrapped(ui.painter(), &disabled_line, max_w, tokens.text_muted, font_size, 2), tokens.text_muted)
+            } else {
+                let detail = if selected_title_ellipsized { format!("{} — {}", item.title, item.subtitle) } else { item.subtitle.clone() };
+                let (_, detail_ellipsized) = layout_palette_line(ui.painter(), &detail, max_w, tokens.text_primary, font_size);
+                let mut job = egui::text::LayoutJob::default();
+                let desc_fmt = egui::TextFormat::simple(FontId::proportional(font_size), tokens.text_primary);
+                let reason_fmt = egui::TextFormat::simple(FontId::proportional(font_size), tokens.text_muted);
+                if !detail_ellipsized {
+                    job.append(&detail, 0.0, desc_fmt);
+                    job.append("\n", 0.0, reason_fmt.clone());
+                    job.append(&disabled_line, 0.0, reason_fmt);
+                } else {
+                    job.append(&disabled_line, 0.0, reason_fmt.clone());
+                    job.append(" — ", 0.0, reason_fmt);
+                    job.append(&detail, 0.0, desc_fmt);
+                }
+                job.wrap =
+                    egui::text::TextWrapping { max_width: max_w.max(8.0), max_rows: 2, break_anywhere: false, overflow_character: Some('…') };
+                (ui.painter().layout_job(job), tokens.text_primary)
+            }
+        }
+        Some(item) if !item.subtitle.is_empty() => {
+            let detail = if selected_title_ellipsized { format!("{} — {}", item.title, item.subtitle) } else { item.subtitle.clone() };
+            (layout_palette_wrapped(ui.painter(), &detail, max_w, tokens.text_primary, font_size, 2), tokens.text_primary)
+        }
+        _ => {
+            (layout_palette_wrapped(ui.painter(), tr(&app.locale, "palette.footer_hint"), max_w, tokens.text_muted, font_size, 2), tokens.text_muted)
+        }
     };
-    let (galley, _) = layout_palette_line(ui.painter(), &msg, (preview_w - 8.0).max(40.0), color, 11.5);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(preview_w, 20.0), Sense::hover());
-    ui.painter().with_clip_rect(rect).galley(Pos2::new(rect.left() + 2.0, rect.center().y - galley.size().y * 0.5), galley, color);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(preview_w, palette_footer_height(tokens)), Sense::hover());
+    ui.painter().with_clip_rect(rect).galley(
+        Pos2::new(rect.left() + tokens.metrics.space_xxs, (rect.center().y - galley.size().y * 0.5).max(rect.top()).round()),
+        galley,
+        fallback_color,
+    );
 }
 
-fn disabled_reason_for_item(app: &UiApp, item: &UnifiedSearchItem) -> String {
-    let doc = app.document();
+/// Resolve the localized actionable disabled reason for a [`UnifiedSearchItem`] in `app.locale`.
+///
+/// Routes every command through [`crate::menus::command_disabled_reason_for_app`] so menus and the
+/// Command Palette share a single localized source of truth (`I5.9`, `R36.6`).
+#[must_use]
+pub(crate) fn disabled_reason_for_item(app: &UiApp, item: &UnifiedSearchItem) -> &'static str {
     match &item.action {
-        UnifiedSearchAction::RunCommand { command_id, .. } => match command_id.as_str() {
-            "analysis.updateParams"
-            | "ui.editParams.open"
-            | "ui.result.copyMethodsReport"
-            | "ui.result.inspectDiagnostics"
-            | "ui.result.applyRemediation" => String::from("Open a Result sheet first"),
-            "ui.result.appendClusterColumn" => String::from("Requires a Clustering ResultSheet"),
-            "ui.table.openFormulaBar" => String::from("Requires a Multiple Variables table"),
-            "ui.layout.composer.open" | "ui.layout.equalizeScaling.open" => String::from("Open a LayoutSheet first"),
-            "ui.embeddedTable.format.open" => String::from("Paste a ResultSheet table onto a graph or layout first"),
-            "ui.image.format.open" => String::from("Insert or paste an image onto a graph or layout first"),
-            "ui.inspector.open" | "ui.changeGraphType.open" | "ui.formatPoints.open" => String::from("Requires at least one GraphSheet"),
-            "edit.undo" => String::from("Nothing to undo"),
-            "edit.redo" => String::from("Nothing to redo"),
-            "table.pasteTranspose" => {
-                if doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| ds.frozen) {
-                    String::from("Data sheet is frozen (read-only).")
-                } else {
-                    String::from("Select an unfrozen DataSheet first")
-                }
-            }
-            "sheet.addFloatingNote" => {
-                if doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| ds.frozen) {
-                    String::from("Data sheet is frozen (read-only).")
-                } else {
-                    String::from("Open or select a sheet first")
-                }
-            }
-            "sheet.delete" => String::from("Open or select a sheet first"),
-            "table.sortRows" | "ui.table.sortRowsAsc" | "ui.table.sortRowsDesc" | "ui.table.sortByRowTitles" => {
-                if doc.active_sheet_id.is_none() {
-                    String::from("Select a DataSheet first")
-                } else {
-                    crate::menus::tooltips::sort_rows_disabled_reason(doc).unwrap_or("Requires an unfrozen DataSheet with at least 2 rows").to_owned()
-                }
-            }
-            _ if doc.data_sheets.is_empty() => String::from("Requires a DataSheet in the active project"),
-            _ => String::from("Preconditions not met for active sheet"),
-        },
-        UnifiedSearchAction::OpenAnalysis { .. } | UnifiedSearchAction::OpenEquation { .. } => {
-            String::from("Requires at least one DataSheet in the active project")
-        }
-        _ => String::from("Unavailable for active project"),
-    }
-}
-
-pub(crate) enum PaletteCommandRoute {
-    UiCommand { command_id: String, params: Value },
-    EngineCommand { command_id: String, params: Value },
-    DirectIntent(UiIntent),
-}
-
-fn resolve_palette_ui_route(app: &UiApp, command_id: &str) -> Option<PaletteCommandRoute> {
-    let doc = app.document();
-    if let Some(params) = cycling_ui_command_params(app, command_id, None, false) {
-        return Some(PaletteCommandRoute::UiCommand { command_id: command_id.to_owned(), params });
-    }
-    if let Some(target_kind) = ui_command_sheet_target(command_id) {
-        let params = sheet_id_param(resolve_sheet_target(doc, target_kind));
-        return Some(PaletteCommandRoute::UiCommand { command_id: command_id.to_owned(), params });
-    }
-    match command_id {
-        "ui.event.dispatch" | "ui.screenshot" | "ui.result.applyRemediation" => None,
-        "ui.canvas.applyPreset" => Some(PaletteCommandRoute::UiCommand {
-            command_id: String::from("ui.canvas.applyPreset"),
-            params: build_canvas_preset_params(resolve_renderable_sheet_id(doc), None, "SingleColumn88mm"),
-        }),
-        "ui.shortcut.set" => {
-            Some(PaletteCommandRoute::DirectIntent(UiIntent::OpenPreferences { category: Some(PreferencesCategory::KeyboardShortcuts) }))
-        }
-        "app.preferences" => Some(PaletteCommandRoute::DirectIntent(UiIntent::OpenPreferences { category: None })),
-        "ui.brush.point" => {
-            Some(PaletteCommandRoute::UiCommand { command_id: String::from("ui.brush.point"), params: build_brush_point_params(app, false) })
-        }
-        "ui.table.sortRowsAsc" | "ui.table.sortRowsDesc" | "ui.table.sortByRowTitles" => {
-            Some(PaletteCommandRoute::UiCommand { command_id: command_id.to_owned(), params: build_sort_rows_params(app, command_id, None) })
-        }
-        "ui.import.data.open" => Some(PaletteCommandRoute::DirectIntent(UiIntent::RequestSpreadsheetImport(
-            crate::SpreadsheetImportRequest::choose_file(crate::SpreadsheetImportTrigger::CommandPalette),
-        ))),
-        "ui.sheet.find" => {
-            let searchable = doc.active_sheet_id.as_ref().is_some_and(|id| doc.data_sheet(id).is_some() || doc.result_sheet(id).is_some());
-            searchable.then(|| PaletteCommandRoute::UiCommand { command_id: String::from("ui.sheet.find"), params: json!({}) })
-        }
-        _ => Some(PaletteCommandRoute::UiCommand { command_id: command_id.to_owned(), params: json!({}) }),
+        UnifiedSearchAction::RunCommand { command_id, .. } => crate::menus::command_disabled_reason_for_app(app, command_id),
+        UnifiedSearchAction::OpenAnalysis { .. } | UnifiedSearchAction::OpenEquation { .. } => tr(&app.locale, "nav.disabled_need_data"),
+        _ => tr(&app.locale, "tooltip.disabled.select_command_sheet"),
     }
 }
 
@@ -845,198 +1020,18 @@ fn push_palette_query_patch(query: &str, intents: &mut PendingUiIntents) {
     intents.push(UiIntent::SetCommandPaletteQuery { query: query.to_owned() });
 }
 
-fn resolve_palette_dialog_engine_route(doc: &ProjectDocument, command_id: &str) -> Option<PaletteCommandRoute> {
-    let ui_route =
-        |ui_cmd: &str, sheet: Option<SheetId>| Some(PaletteCommandRoute::UiCommand { command_id: ui_cmd.to_owned(), params: sheet_id_param(sheet) });
-    if let Some((ui_cmd, params)) = shared_engine_to_ui_route(doc, command_id, None) {
-        return Some(PaletteCommandRoute::UiCommand { command_id: ui_cmd, params });
-    }
-    match command_id {
-        "transform.run" => match resolve_data_sheet_id(doc) {
-            Some(sheet_id) => {
-                Some(PaletteCommandRoute::DirectIntent(UiIntent::OpenTransformModal { sheet_id, kind: TransformModalKind::TransformValues }))
-            }
-            None => ui_route("ui.analyze.open", None),
-        },
-        "analysis.updateParams" => ui_route("ui.editParams.open", resolve_result_sheet_id(doc)),
-        "analysis.retargetData" => match resolve_result_sheet_id(doc) {
-            Some(result_sheet_id) => {
-                Some(PaletteCommandRoute::DirectIntent(UiIntent::OpenRetargetDialog { result_sheet_id, target_data_sheet_id: None }))
-            }
-            None => ui_route("ui.editParams.open", None),
-        },
-        "graph.applyStyleFrom" => ui_route("ui.applyStyleFrom.open", resolve_graph_sheet_id(doc)),
-        "sheet.applyPipeline" => ui_route("ui.applyPipeline.open", resolve_data_sheet_id(doc)),
-        "layout.equalizeScaling" => ui_route("ui.layout.equalizeScaling.open", resolve_layout_sheet_id(doc)),
-        "table.setVariableRole" | "table.recodeLevels" | "table.setCategoricalOrder" => match resolve_mv_sheet_id(doc) {
-            Some(sheet_id) => Some(PaletteCommandRoute::DirectIntent(UiIntent::OpenManageVariables { sheet_id, column: None })),
-            None => ui_route("ui.table.openFormulaBar", None),
-        },
-        "table.paste" => Some(PaletteCommandRoute::DirectIntent(UiIntent::OpenImportWizard {
-            origin: ImportOriginKind::Clipboard,
-            is_live_link: false,
-            target_sheet_id: resolve_data_sheet_id(doc),
-        })),
-        "table.pasteTranspose" => Some(PaletteCommandRoute::DirectIntent(UiIntent::GridPasteTransposeFromClipboard { start_coord: None })),
-        "table.sortRows" => Some(PaletteCommandRoute::UiCommand { command_id: String::from("ui.table.sortRowsAsc"), params: json!({}) }),
-        "table.pasteLink" => Some(PaletteCommandRoute::DirectIntent(UiIntent::OpenImportWizard {
-            origin: ImportOriginKind::Clipboard,
-            is_live_link: true,
-            target_sheet_id: resolve_data_sheet_id(doc),
-        })),
-        "ui.import.data.open" | "table.importCsv" | "table.importXlsx" => Some(PaletteCommandRoute::DirectIntent(
-            UiIntent::RequestSpreadsheetImport(crate::SpreadsheetImportRequest::choose_file(crate::SpreadsheetImportTrigger::CommandPalette)),
-        )),
-        "project.instantiateTemplate" | "sheet.createData" => Some(PaletteCommandRoute::DirectIntent(UiIntent::SetLauncherOpen { open: true })),
-        "project.createCheckpoint" | "project.listCheckpoints" | "project.restoreCheckpoint" | "project.deleteCheckpoint" => {
-            Some(PaletteCommandRoute::DirectIntent(UiIntent::OpenCheckpointsDialog))
-        }
-        "project.exportPzfx" => Some(PaletteCommandRoute::UiCommand { command_id: String::from("ui.export.pzfx.open"), params: json!({}) }),
-        "project.exportPrism" => Some(PaletteCommandRoute::UiCommand { command_id: String::from("ui.export.archive.open"), params: json!({}) }),
-        _ => None,
-    }
-}
-
-fn resolve_palette_sheet_engine_route(doc: &ProjectDocument, command_id: &str) -> Option<PaletteCommandRoute> {
-    if command_id == "sheet.delete" {
-        return doc.active_sheet_id.clone().map(|sheet_id| PaletteCommandRoute::DirectIntent(UiIntent::RequestDeleteSheet { sheet_id }));
-    }
-    if let Ok(Some(params)) = build_shared_sheet_engine_params(doc, command_id, false) {
-        return Some(PaletteCommandRoute::EngineCommand { command_id: command_id.to_owned(), params });
-    }
-    if crate::menus::is_desktop_host_routed_command(command_id) {
-        return Some(PaletteCommandRoute::UiCommand { command_id: command_id.to_owned(), params: json!({}) });
-    }
-    None
-}
-
-fn is_palette_hidden_engine_command(command_id: &str) -> bool {
-    matches!(
-        command_id,
-        "sheet.rename"
-            | "sheet.reorder"
-            | "project.saveTemplate"
-            | "table.setCell"
-            | "table.setCells"
-            | "table.setXCells"
-            | "table.clearCells"
-            | "table.excludeCells"
-            | "table.setRowTitles"
-            | "table.setGroupTitles"
-            | "table.setTitles"
-            | "table.setSubcolumnTitles"
-            | "info.setNote"
-            | "info.setConstant"
-            | "info.removeConstant"
-            | "edit.pasteImage"
-            | "edit.pasteResultTable"
-            | "graph.insertImage"
-            | "graph.updateImage"
-            | "layout.insertImage"
-            | "layout.updateImage"
-            | "layout.reorderPanel"
-    )
-}
-
-fn resolve_engine_route_with_policy(app: &UiApp, command_id: &str, allow_palette_hidden: bool) -> Option<PaletteCommandRoute> {
-    if !allow_palette_hidden && is_palette_hidden_engine_command(command_id) {
-        return None;
-    }
-    let doc = app.document();
-    if let Some(route) = resolve_palette_dialog_engine_route(doc, command_id) {
-        return Some(route);
-    }
-    if let Some(route) = resolve_palette_sheet_engine_route(doc, command_id) {
-        return Some(route);
-    }
-    if allow_palette_hidden {
-        let eng = |params: Value| Some(PaletteCommandRoute::EngineCommand { command_id: command_id.to_owned(), params });
-        match command_id {
-            "project.saveTemplate" => return eng(json!({ "return_bytes": true })),
-            "edit.pasteImage" => {
-                if let Some(sid) = resolve_renderable_sheet_id(doc) {
-                    return Some(PaletteCommandRoute::DirectIntent(UiIntent::PasteImageFromClipboard { target_sheet_id: sid, anchor_pt: None }));
-                }
-            }
-            "edit.pasteResultTable" => {
-                if let Some(gid) = resolve_graph_sheet_id(doc) {
-                    return Some(PaletteCommandRoute::DirectIntent(UiIntent::CanvasPaste { target_sheet_id: gid, anchor_pt: None }));
-                }
-            }
-            "graph.insertImage" => return eng(sheet_id_param(resolve_graph_sheet_id(doc))),
-            "layout.insertImage" => return eng(sheet_id_param(resolve_layout_sheet_id(doc))),
-            "table.clearCells" => {
-                let params = match resolve_data_sheet_id(doc) {
-                    Some(id) => json!({ "sheet_id": id.as_str(), "all": true }),
-                    None => json!({}),
-                };
-                return eng(params);
-            }
-            _ => {}
-        }
-    }
-    // Only surface remaining engine commands when their schema has no required parameters
-    // (so they can safely execute from `{}` without failing due to missing fields).
-    let spec = engine_cmd::registry().get(command_id)?;
-    let has_required = (spec.input_schema)().get("required").and_then(Value::as_array).is_some_and(|arr| !arr.is_empty());
-    if has_required { None } else { Some(PaletteCommandRoute::EngineCommand { command_id: command_id.to_owned(), params: json!({}) }) }
-}
-
-fn resolve_palette_route(app: &UiApp, command_id: &str, is_ui_command: bool) -> Option<PaletteCommandRoute> {
-    if is_ui_command { resolve_palette_ui_route(app, command_id) } else { resolve_engine_route_with_policy(app, command_id, false) }
-}
-
-/// Resolve a menu or shell command invocation into an interactive UI/dialog route or parameterized
-/// engine command payload (`R15-GUI-30`).
-pub(crate) fn resolve_shell_command_route(app: &UiApp, command_id: &str, is_ui_command: bool) -> Option<PaletteCommandRoute> {
-    if is_ui_command { resolve_palette_ui_route(app, command_id) } else { resolve_engine_route_with_policy(app, command_id, true) }
-}
-
-/// Route a selected [`UnifiedSearchItem`] to its corresponding sheet, column, analysis, equation,
-/// or command intent, record it in [`SearchRecents`], and close the Command Palette.
-pub(crate) fn commit_unified_search_item(app: &UiApp, item: &UnifiedSearchItem, intents: &mut PendingUiIntents) {
-    intents.push(UiIntent::SetPaletteOpen { open: false });
-    if !matches!(item.action, UnifiedSearchAction::EasterEgg(_)) {
-        intents.push(UiIntent::RecordSearchRecent(Box::new(item.clone())));
-    }
-    match &item.action {
-        UnifiedSearchAction::ActivateSheet(sheet_id) => {
-            intents.push(UiIntent::SetLauncherOpen { open: false });
-            intents.push_engine("sheet.select", json!({ "sheet_id": sheet_id.as_str() }));
-        }
-        UnifiedSearchAction::JumpToColumn { sheet_id, col } => {
-            intents.push(UiIntent::JumpToDataColumn { sheet_id: sheet_id.clone(), col: *col });
-        }
-        UnifiedSearchAction::OpenAnalysis { catalog_id } => {
-            intents.push(UiIntent::OpenAnalyzeWithCatalog { catalog_id: (*catalog_id).to_owned() });
-        }
-        UnifiedSearchAction::OpenEquation { equation_id } => {
-            intents.push(UiIntent::OpenFitWithEquation { equation_id: equation_id.clone() });
-        }
-        UnifiedSearchAction::RunCommand { command_id, is_ui_command } => {
-            commit_palette_command(app, command_id, *is_ui_command, intents);
-        }
-        UnifiedSearchAction::EasterEgg(egg) => {
-            intents.push(UiIntent::TriggerEasterEgg(*egg));
-        }
-    }
-}
-
-fn commit_palette_command(app: &UiApp, command_id: &str, is_ui_command: bool, intents: &mut PendingUiIntents) {
-    match resolve_palette_route(app, command_id, is_ui_command) {
-        Some(PaletteCommandRoute::UiCommand { command_id, params }) => intents.push_ui(command_id, params),
-        Some(PaletteCommandRoute::EngineCommand { command_id, params }) => intents.push_engine(command_id, params),
-        Some(PaletteCommandRoute::DirectIntent(intent)) => intents.push(intent),
-        None => {}
-    }
-}
-
 fn layout_palette_line(painter: &egui::Painter, text: &str, max_width: f32, color: Color32, font_size: f32) -> (Arc<egui::Galley>, bool) {
     let mut job = egui::text::LayoutJob::single_section(text.to_owned(), egui::TextFormat::simple(FontId::proportional(font_size), color));
     job.wrap = egui::text::TextWrapping { max_width: max_width.max(8.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
     let galley = painter.layout_job(job);
     let ellipsized = galley.elided;
     (galley, ellipsized)
+}
+
+fn layout_palette_wrapped(painter: &egui::Painter, text: &str, max_width: f32, color: Color32, font_size: f32, max_rows: usize) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), egui::TextFormat::simple(FontId::proportional(font_size), color));
+    job.wrap = egui::text::TextWrapping { max_width: max_width.max(8.0), max_rows, break_anywhere: false, overflow_character: Some('…') };
+    painter.layout_job(job)
 }
 
 fn capture_outside_pointer_and_wheel(ctx: &egui::Context, dialog_rect: egui::Rect, report: &mut CommandPaletteFrameReport) {
@@ -1055,6 +1050,3 @@ fn capture_outside_pointer_and_wheel(ctx: &egui::Context, dialog_rect: egui::Rec
         report.outside_wheel_captured = true;
     }
 }
-
-#[cfg(test)]
-mod tests;

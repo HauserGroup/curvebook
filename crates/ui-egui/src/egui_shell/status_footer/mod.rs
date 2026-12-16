@@ -98,14 +98,16 @@ fn render_footer_navigation_cluster(
     let is_welcome = (app.nav.welcome.open || views.launcher_open || ctx_in.focused_sheet_id.is_none()) && !gallery_open;
 
     // 1. Back, Forward history buttons
+    let back_tip = tr(locale, "status.history.back");
+    let no_back_reason = tr(locale, "status.history.no_back");
     let back_resp = draw_footer_chip(
         ui,
         ctx_in.tokens,
         FooterChipSpec {
             label: "",
             icon: Some(if is_rtl { IconId::CaretRight } else { IconId::CaretLeft }),
-            a11y_label: Some("Previous sheet in history"),
-            tooltip: "Previous sheet in history",
+            a11y_label: Some(back_tip),
+            tooltip: back_tip,
             max_w: 24.0,
             min_w: 24.0,
             monospace: false,
@@ -115,7 +117,7 @@ fn render_footer_navigation_cluster(
             widget_id: "status.history.back",
             role: "button",
             command_id: None,
-            disabled_reason: (!ctx_in.history_can_back).then_some("no back history"),
+            disabled_reason: (!ctx_in.history_can_back).then_some(no_back_reason),
         },
         meta,
     );
@@ -123,14 +125,16 @@ fn render_footer_navigation_cluster(
         intents.push(UiIntent::HistoryBack);
     }
 
+    let fwd_tip = tr(locale, "status.history.forward");
+    let no_fwd_reason = tr(locale, "status.history.no_forward");
     let fwd_resp = draw_footer_chip(
         ui,
         ctx_in.tokens,
         FooterChipSpec {
             label: "",
             icon: Some(if is_rtl { IconId::CaretLeft } else { IconId::CaretRight }),
-            a11y_label: Some("Next sheet in history"),
-            tooltip: "Next sheet in history",
+            a11y_label: Some(fwd_tip),
+            tooltip: fwd_tip,
             max_w: 24.0,
             min_w: 24.0,
             monospace: false,
@@ -140,7 +144,7 @@ fn render_footer_navigation_cluster(
             widget_id: "status.history.forward",
             role: "button",
             command_id: None,
-            disabled_reason: (!ctx_in.history_can_forward).then_some("no forward history"),
+            disabled_reason: (!ctx_in.history_can_forward).then_some(no_fwd_reason),
         },
         meta,
     );
@@ -181,14 +185,14 @@ fn render_footer_navigation_cluster(
     // 4. Permanent Sheet selector dropdown (always shown)
     draw_footer_divider(ui, ctx_in.tokens);
     let active_label = if gallery_open {
-        String::from("Gallery ▾")
+        format!("{} ▾", tr_or_fallback(locale, "w5.gallery.status_prefix", "Gallery"))
     } else if is_welcome {
-        String::from("Welcome ▾")
+        format!("{} ▾", tr(locale, "status.welcome"))
     } else if let Some(sid) = ctx_in.focused_sheet_id {
         let title = doc_sheet_title(doc, sid).unwrap_or_else(|| sid.as_str());
         format!("{title} ▾")
     } else {
-        String::from("Sheets ▾")
+        format!("{} ▾", tr(locale, "status.sheets"))
     };
     let (switcher_min_w, switcher_max_w) = if collapse.ultra_narrow {
         (44.0, 58.0)
@@ -200,6 +204,8 @@ fn render_footer_navigation_cluster(
         (84.0, (140.0 + extra_eff_w * 0.50).min(320.0))
     };
     let any_sheet = doc_has_any_sheet(doc);
+    let switch_tip = tr(locale, "status.switch_sheet_tip");
+    let no_sheets_reason = tr(locale, "status.no_sheets_disabled");
     let sw_resp = draw_footer_chip(
         ui,
         ctx_in.tokens,
@@ -207,7 +213,7 @@ fn render_footer_navigation_cluster(
             label: &active_label,
             icon: None,
             a11y_label: None,
-            tooltip: "Switch active sheet",
+            tooltip: switch_tip,
             max_w: switcher_max_w,
             min_w: switcher_min_w,
             monospace: false,
@@ -217,7 +223,7 @@ fn render_footer_navigation_cluster(
             widget_id: "status.sheet_switcher",
             role: "button",
             command_id: Some("sheet.select"),
-            disabled_reason: (!any_sheet).then_some("project has no sheets"),
+            disabled_reason: (!any_sheet).then_some(no_sheets_reason),
         },
         meta,
     );
@@ -353,13 +359,14 @@ fn render_footer_center_readout(
             format!("{prefix} · {shown_lbl}: {shown}")
         }
     } else if is_welcome {
-        String::from("Welcome Hub")
+        tr(locale, "status.welcome_hub").to_owned()
     } else if let Some(sid) = ctx_in.focused_sheet_id {
         let focused_view = crate::egui_shell::canvas_view::focused_canvas_view(app, views);
         if let Some([w_pt, h_pt]) = focused_view.last_scene_size_pt
             && (doc.graph_sheet(sid).is_some() || doc.layout_sheet(sid).is_some())
         {
-            let fit_tag = if focused_view.fit_zoom_active { "Fit" } else { "Manual" };
+            let fit_tag =
+                if focused_view.fit_zoom_active { tr_or_fallback(locale, "status.zoom.fit", "Fit") } else { tr(locale, "status.zoom.manual") };
             format!("{w_pt:.0} × {h_pt:.0} pt · {fit_tag}")
         } else {
             // The active sheet title is already displayed in `status.sheet_switcher`; avoid

@@ -113,7 +113,6 @@ crates/ui-egui/src/egui_shell/app_modals/shell_actions.rs	1343
 crates/ui-egui/src/egui_shell/canvas_view/async_raster.rs	1228
 crates/ui-egui/src/egui_shell/canvas_view/embedded_objects.rs	1395
 crates/ui-egui/src/egui_shell/canvas_view/layout_hud.rs	1369
-crates/ui-egui/src/egui_shell/command_palette.rs	1437
 crates/ui-egui/src/egui_shell/dialog_actions.rs	1614
 crates/ui-egui/src/egui_shell/icons/svg_parser.rs	1208
 crates/ui-egui/src/egui_shell/import_preview.rs	1224

@@ -206,8 +206,20 @@ fn cmp_prefixed_key(entry_key: &str, prefix: &str, suffix: &str) -> std::cmp::Or
     }
 }
 
+fn lookup_prefixed_entry(prefix: &str, suffix: &str) -> Option<&'static CatalogEntry> {
+    CATALOG.binary_search_by(|entry| cmp_prefixed_key(entry.key, prefix, suffix)).ok().and_then(|idx| CATALOG.get(idx))
+}
+
 fn lookup_command_entry(command_id: &str) -> Option<&'static CatalogEntry> {
-    CATALOG.binary_search_by(|entry| cmp_prefixed_key(entry.key, "cmd.", command_id)).ok().and_then(|idx| CATALOG.get(idx))
+    lookup_prefixed_entry("cmd.", command_id)
+}
+
+fn lookup_synonym_entry(synonym_id: &str) -> Option<&'static CatalogEntry> {
+    lookup_prefixed_entry("syn.", synonym_id)
+}
+
+fn try_tr_prefixed_by_index(idx: usize, prefix: &str, suffix: &str) -> Option<&'static str> {
+    lookup_prefixed_entry(prefix, suffix).and_then(|entry| entry.translations.get(idx).copied()).filter(|text| !text.trim().is_empty())
 }
 
 fn try_tr_in_entries<'a>(entries: impl Iterator<Item = &'a CatalogEntry>, locale: &str, key: &str) -> Option<&'static str> {
@@ -339,11 +351,75 @@ pub fn try_tr_command(locale: &str, command_id: &str) -> Option<&'static str> {
     try_tr_command_by_index(idx, command_id)
 }
 
+fn try_tr_synonym_by_index(idx: usize, synonym_id: &str) -> Option<&'static str> {
+    lookup_synonym_entry(synonym_id).and_then(|entry| entry.translations.get(idx).copied()).filter(|text| !text.trim().is_empty())
+}
+
+/// Look up localized search synonyms strictly for `(locale, synonym_id)` (`syn.<synonym_id>`).
+#[must_use]
+pub fn try_tr_synonym(locale: &str, synonym_id: &str) -> Option<&'static str> {
+    let idx = exact_locale_index(locale)?;
+    try_tr_synonym_by_index(idx, synonym_id)
+}
+
+/// Resolve localized search synonyms for `(locale, synonym_id)` (`syn.<synonym_id>`),
+/// normalizing regional BCP-47 tags without falling back to English when the key does not exist.
+#[must_use]
+pub fn synonym_for_locale(locale: &str, synonym_id: &str) -> Option<&'static str> {
+    let idx = normalized_locale_index(locale);
+    try_tr_synonym_by_index(idx, synonym_id).or_else(|| if idx == 0 { None } else { try_tr_synonym_by_index(0, synonym_id) })
+}
+
 /// Resolve the localized label for `command_id` in `locale`, falling back to `"en"` or `fallback`.
 #[must_use]
 pub fn command_label<'a>(locale: &str, command_id: &str, fallback: &'a str) -> &'a str {
     let idx = normalized_locale_index(locale);
     try_tr_command_by_index(idx, command_id).or_else(|| if idx == 0 { None } else { try_tr_command_by_index(0, command_id) }).unwrap_or(fallback)
+}
+
+/// Resolve the localized description for `command_id` (`cmd_desc.<command_id>`) in `locale`,
+/// falling back to `"en"` or `fallback`.
+#[must_use]
+pub fn command_summary<'a>(locale: &str, command_id: &str, fallback: &'a str) -> &'a str {
+    let idx = normalized_locale_index(locale);
+    try_tr_prefixed_by_index(idx, "cmd_desc.", command_id)
+        .or_else(|| if idx == 0 { None } else { try_tr_prefixed_by_index(0, "cmd_desc.", command_id) })
+        .unwrap_or(fallback)
+}
+
+/// Resolve the localized title for an analysis catalog item (`analysis.title.<catalog_id>`) in
+/// `locale`, falling back to `"en"` or `fallback`.
+#[must_use]
+pub fn analysis_title<'a>(locale: &str, catalog_id: &str, fallback: &'a str) -> &'a str {
+    let idx = normalized_locale_index(locale);
+    try_tr_prefixed_by_index(idx, "analysis.title.", catalog_id)
+        .or_else(|| if idx == 0 { None } else { try_tr_prefixed_by_index(0, "analysis.title.", catalog_id) })
+        .unwrap_or(fallback)
+}
+
+/// Resolve the localized description for an analysis catalog item (`analysis.summary.<catalog_id>`)
+/// in `locale`, falling back to `"en"` or `fallback`.
+#[must_use]
+pub fn analysis_summary<'a>(locale: &str, catalog_id: &str, fallback: &'a str) -> &'a str {
+    let idx = normalized_locale_index(locale);
+    try_tr_prefixed_by_index(idx, "analysis.summary.", catalog_id)
+        .or_else(|| if idx == 0 { None } else { try_tr_prefixed_by_index(0, "analysis.summary.", catalog_id) })
+        .unwrap_or(fallback)
+}
+
+/// Resolve the localized UI category label for an [`curvebook_doc::AnalysisUiCategory`].
+#[must_use]
+pub fn analysis_category_label(locale: &str, category: curvebook_doc::AnalysisUiCategory) -> &'static str {
+    let key = match category {
+        curvebook_doc::AnalysisUiCategory::Transform => "analysis.cat.transform",
+        curvebook_doc::AnalysisUiCategory::Column => "analysis.cat.column",
+        curvebook_doc::AnalysisUiCategory::Grouped => "analysis.cat.grouped",
+        curvebook_doc::AnalysisUiCategory::XyAndRegression => "analysis.cat.xy",
+        curvebook_doc::AnalysisUiCategory::Survival => "analysis.cat.survival",
+        curvebook_doc::AnalysisUiCategory::Contingency => "analysis.cat.contingency",
+        curvebook_doc::AnalysisUiCategory::Multivariate => "analysis.cat.multivariate",
+    };
+    tr(locale, key)
 }
 
 /// Translate an English command `label` across [`LOCALES`] using registered `cmd.*` entries.

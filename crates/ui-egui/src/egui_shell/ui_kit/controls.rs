@@ -637,13 +637,14 @@ pub struct StatusBadgeSpec<'a> {
     pub font_size: Option<f32>,
     pub tooltip: Option<&'a str>,
     pub dashed_border: bool,
+    pub disabled: bool,
 }
 
 impl<'a> StatusBadgeSpec<'a> {
     /// Construct a badge specification with the given `label` and semantic `tone`.
     #[must_use]
     pub const fn new(label: &'a str, tone: StatusBadgeTone) -> Self {
-        Self { label, tone, cue: StatusBadgeCue::None, font_size: None, tooltip: None, dashed_border: false }
+        Self { label, tone, cue: StatusBadgeCue::None, font_size: None, tooltip: None, dashed_border: false, disabled: false }
     }
 
     /// Attach a non-colour visual cue (`V2.5`).
@@ -657,6 +658,13 @@ impl<'a> StatusBadgeSpec<'a> {
     #[must_use]
     pub const fn with_dashed_border(mut self, dashed_border: bool) -> Self {
         self.dashed_border = dashed_border;
+        self
+    }
+
+    /// Dim the badge proportionally when rendered inside a disabled row (`R36.6`).
+    #[must_use]
+    pub const fn with_disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 }
@@ -691,7 +699,15 @@ fn paint_dashed_badge_outline(painter: &egui::Painter, rect: Rect, stroke: Strok
 /// data-grid role chips, and clipped header status pills) so every badge uses the same OKLCH tint
 /// fills, `HighContrast` 1 pt semantic outline, dashed border, and non-colour cues.
 pub(in crate::egui_shell) fn paint_status_badge_in_rect(painter: &egui::Painter, rect: Rect, tokens: &Tokens, spec: StatusBadgeSpec<'_>) {
-    let (fg, bg) = spec.tone.colors(tokens);
+    let high_contrast = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
+    let (fg, bg) = if spec.disabled {
+        let dim_bg = if high_contrast { tokens.surface_bg } else { Color32::TRANSPARENT };
+        (tokens.text_disabled, dim_bg)
+    } else if matches!(spec.tone, StatusBadgeTone::Neutral) && tokens.dark && !high_contrast {
+        (tokens.text_muted, tokens.header_bg)
+    } else {
+        spec.tone.colors(tokens)
+    };
     let font_pt = spec.font_size.unwrap_or(tokens.metrics.font_ui_small_pt);
     let font_id = FontId::proportional(font_pt);
     let pad_x = tokens.metrics.space_sm;
@@ -709,14 +725,19 @@ pub(in crate::egui_shell) fn paint_status_badge_in_rect(painter: &egui::Painter,
     let (text_galley, _) = elided_galley(painter, spec.label, font_id, fg, text_max_w, true);
 
     let radius = CornerRadius::same(tokens.metrics.radius_sm);
-    painter.rect_filled(rect, radius, bg);
+    if bg != Color32::TRANSPARENT {
+        painter.rect_filled(rect, radius, bg);
+    }
 
-    let high_contrast = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
     let use_dashed = spec.dashed_border;
     if use_dashed {
         paint_dashed_badge_outline(painter, rect.shrink(0.5), Stroke::new(tokens.metrics.stroke_thin_pt, fg));
     } else if high_contrast {
         painter.rect_stroke(rect, radius, Stroke::new(tokens.metrics.stroke_thin_pt, fg), StrokeKind::Inside);
+    } else if spec.disabled {
+        painter.rect_stroke(rect, radius, Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider.gamma_multiply(0.55)), StrokeKind::Inside);
+    } else if matches!(spec.tone, StatusBadgeTone::Neutral) {
+        painter.rect_stroke(rect, radius, Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border.gamma_multiply(0.75)), StrokeKind::Inside);
     }
 
     let content_w = cue_w + text_galley.size().x;

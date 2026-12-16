@@ -3,8 +3,9 @@
 //!
 //! Indexes five live sources in a single deterministic, OS-free pass:
 //! - Project sheets across all 5 folders (`Data`, `Info`, `Results`, `Graphs`, `Layouts`)
-//! - Scientific analyses (`ANALYSIS_CATALOG`)
-//! - Built-in nonlinear fit equations (`curvebook_fit::list_builtin_equations`, cached via `OnceLock`)
+//! - Scientific analyses (all 43 entries in `ANALYSIS_CATALOG`, bilingual English + active-locale)
+//! - Built-in nonlinear fit equations (all `curvebook_fit::list_builtin_equations()`, cached via
+//!   `OnceLock`, bilingual English + active-locale + parameter names)
 //! - DataSheet column headers (capped at top 3 in unfiltered `All` mode when query length >= 2;
 //!   unbounded under `#`)
 //! - Live Engine + UI commands via `CommandPaletteState` / `filter_palette_commands`
@@ -18,9 +19,19 @@ use curvebook_fit::{EquationCatalogEntry, EquationCategory};
 use serde::{Deserialize, Serialize};
 
 use crate::UiApp;
-use crate::dialogs_canvas::{ANALYSIS_CATALOG, AnalysisCatalogItem, data_column_title};
+use crate::dialogs_canvas::{ANALYSIS_CATALOG, data_column_title};
 use crate::menus::ShortcutRegistry;
 use crate::search_match::{WeightedField, match_field, match_multi_field};
+
+pub mod synonyms;
+#[cfg(test)]
+mod tests;
+
+pub(crate) use synonyms::split_synonym_phrases;
+pub use synonyms::{
+    analysis_english_aliases, analysis_localized_synonyms, equation_category_synonym_key, equation_english_aliases, equation_family_synonym_keys,
+    equation_localized_synonyms,
+};
 
 /// Maximum number of recent search selections retained in [`SearchRecents`].
 pub const MAX_SEARCH_RECENTS: usize = 8;
@@ -129,6 +140,9 @@ pub enum UnifiedSearchKind {
 }
 
 impl UnifiedSearchKind {
+    /// All six unified search result kinds in canonical priority order.
+    pub const ALL: [Self; 6] = [Self::Recent, Self::Sheet, Self::Analysis, Self::Equation, Self::Column, Self::Command];
+
     /// Deterministic tie-break priority when two results have equal relevance scores.
     #[must_use]
     pub const fn priority(self) -> u8 {
@@ -142,7 +156,7 @@ impl UnifiedSearchKind {
         }
     }
 
-    /// Short display badge for this result kind.
+    /// Short English display badge for this result kind.
     #[must_use]
     pub const fn badge(self) -> &'static str {
         match self {
@@ -153,6 +167,20 @@ impl UnifiedSearchKind {
             Self::Column => "Column",
             Self::Command => "Command",
         }
+    }
+
+    /// Concise localized kind badge for Rail 1 of the Command Palette (`R36.6`).
+    #[must_use]
+    pub fn localized_badge(self, locale: &str) -> &'static str {
+        let key = match self {
+            Self::Recent => "palette.badge.recent",
+            Self::Sheet => "palette.badge.sheet",
+            Self::Analysis => "palette.badge.analysis",
+            Self::Equation => "palette.badge.equation",
+            Self::Column => "palette.badge.column",
+            Self::Command => "palette.badge.command",
+        };
+        crate::i18n::tr(locale, key)
     }
 }
 
@@ -400,25 +428,25 @@ pub fn query_unified(app: &UiApp, raw_query: &str, max_rows: usize, recents: &Se
                     completion_text: String::from(msg),
                 });
             }
-            index_sheets(app.document(), query, &mut results);
+            index_sheets(app.document(), &app.locale, query, &mut results);
             index_analyses(app.document(), &app.locale, query, &mut results);
-            index_equations(app.document(), query, &mut results);
+            index_equations(app.document(), &app.locale, query, &mut results);
             if query.chars().count() >= MIN_UNFILTERED_COLUMN_QUERY_CHARS {
                 let mut col_hits = Vec::new();
-                index_columns(app.document(), query, &mut col_hits);
+                index_columns(app.document(), &app.locale, query, &mut col_hits);
                 sort_items(&mut col_hits);
                 col_hits.truncate(MAX_UNFILTERED_COLUMN_RESULTS);
                 results.extend(col_hits);
             }
             index_commands(app, query, &mut results);
         }
-        SearchScopeFilter::Sheets => index_sheets(app.document(), query, &mut results),
+        SearchScopeFilter::Sheets => index_sheets(app.document(), &app.locale, query, &mut results),
         SearchScopeFilter::AnalysesAndEquations => {
             index_analyses(app.document(), &app.locale, query, &mut results);
-            index_equations(app.document(), query, &mut results);
+            index_equations(app.document(), &app.locale, query, &mut results);
         }
         SearchScopeFilter::Commands => index_commands(app, query, &mut results),
-        SearchScopeFilter::Columns => index_columns(app.document(), query, &mut results),
+        SearchScopeFilter::Columns => index_columns(app.document(), &app.locale, query, &mut results),
     }
 
     sort_items(&mut results);
@@ -447,7 +475,7 @@ fn query_empty_default(app: &UiApp, max_rows: usize, recents: &SearchRecents) ->
             kind: UnifiedSearchKind::Recent,
             title: entry.title.clone(),
             subtitle: entry.subtitle.clone(),
-            category_badge: String::from("Recent"),
+            category_badge: UnifiedSearchKind::Recent.localized_badge(&app.locale).to_owned(),
             shortcut: entry.shortcut.clone(),
             match_spans: Vec::new(),
             enabled: recent_action_is_enabled(app, &entry.action),
@@ -472,7 +500,7 @@ fn query_empty_default(app: &UiApp, max_rows: usize, recents: &SearchRecents) ->
 
     if out.len() < max_rows {
         let mut default_sheets = Vec::new();
-        index_sheets(doc, "", &mut default_sheets);
+        index_sheets(doc, &app.locale, "", &mut default_sheets);
         for item in default_sheets {
             if out.len() >= max_rows {
                 break;
@@ -534,27 +562,45 @@ fn sort_items(items: &mut [UnifiedSearchItem]) {
 // Domain Indexers
 // ============================================================================
 
-fn index_sheets(doc: &ProjectDocument, query: &str, out: &mut Vec<UnifiedSearchItem>) {
+fn index_sheets(doc: &ProjectDocument, locale: &str, query: &str, out: &mut Vec<UnifiedSearchItem>) {
+    let sheet_badge = UnifiedSearchKind::Sheet.localized_badge(locale);
+    let data_sec = crate::i18n::tr(locale, "menu.data");
+    let info_sec = crate::i18n::tr(locale, "nav.info");
+    let res_sec = crate::i18n::tr(locale, "nav.results");
+    let graph_sec = crate::i18n::tr(locale, "nav.graphs");
+    let layout_sec = crate::i18n::tr(locale, "nav.layouts");
+
     for sheet in &doc.data_sheets {
-        let subtitle = format!("Data · {} ({} rows)", sheet.kind().label(), sheet.archetype.row_count());
-        push_sheet_candidate(query, &sheet.title, subtitle, "Data", sheet.id.clone(), out);
+        let kind_lbl = crate::i18n::table_kind_label(locale, sheet.kind());
+        let subtitle = crate::i18n::tr(locale, "palette.sheet.data_rows")
+            .replace("{section}", data_sec)
+            .replace("{kind}", kind_lbl)
+            .replace("{n}", &sheet.archetype.row_count().to_string());
+        push_sheet_candidate(query, &sheet.title, subtitle, sheet_badge, sheet.id.clone(), out);
     }
     for sheet in &doc.info_sheets {
-        let subtitle = format!("Info · {} constants", sheet.constants.len());
-        push_sheet_candidate(query, &sheet.title, subtitle, "Info", sheet.id.clone(), out);
+        let subtitle =
+            crate::i18n::tr(locale, "palette.sheet.info_constants").replace("{section}", info_sec).replace("{n}", &sheet.constants.len().to_string());
+        push_sheet_candidate(query, &sheet.title, subtitle, sheet_badge, sheet.id.clone(), out);
     }
     for sheet in &doc.result_sheets {
-        let subtitle = format!("Results · {} tabs", sheet.tabs.len());
-        push_sheet_candidate(query, sheet.title(), subtitle, "Results", sheet.id.clone(), out);
+        let subtitle =
+            crate::i18n::tr(locale, "palette.sheet.results_tabs").replace("{section}", res_sec).replace("{n}", &sheet.tabs.len().to_string());
+        push_sheet_candidate(query, sheet.title(), subtitle, sheet_badge, sheet.id.clone(), out);
     }
     for sheet in &doc.graph_sheets {
-        let subtitle =
-            if sheet.initialized { format!("Graph · {} series", sheet.spec.series.len()) } else { String::from("Graph · Uninitialized") };
-        push_sheet_candidate(query, &sheet.title, subtitle, "Graph", sheet.id.clone(), out);
+        let subtitle = if sheet.initialized {
+            crate::i18n::tr(locale, "palette.sheet.graph_series").replace("{section}", graph_sec).replace("{n}", &sheet.spec.series.len().to_string())
+        } else {
+            crate::i18n::tr(locale, "palette.sheet.graph_uninit").replace("{section}", graph_sec)
+        };
+        push_sheet_candidate(query, &sheet.title, subtitle, sheet_badge, sheet.id.clone(), out);
     }
     for sheet in &doc.layout_sheets {
-        let subtitle = format!("Layout · {} items", sheet.spec.items.len());
-        push_sheet_candidate(query, &sheet.title, subtitle, "Layout", sheet.id.clone(), out);
+        let subtitle = crate::i18n::tr(locale, "palette.sheet.layout_items")
+            .replace("{section}", layout_sec)
+            .replace("{n}", &sheet.spec.items.len().to_string());
+        push_sheet_candidate(query, &sheet.title, subtitle, sheet_badge, sheet.id.clone(), out);
     }
 }
 
@@ -583,34 +629,46 @@ fn push_sheet_candidate(query: &str, title: &str, subtitle: String, badge: &'sta
     });
 }
 
-fn localized_analysis_labels(locale: &str, entry: &AnalysisCatalogItem) -> Vec<&'static str> {
-    let keys: &[&str] = match entry.id {
-        "stats.one_way_anova" => &["analysis.one_way_anova"],
-        "stats.survival_km" => &["analysis.kaplan_meier"],
-        "fit.nonlinear" => &["analysis.nonlinear_regression", "analysis.dose_response"],
-        "transform.baseline" => &["analysis.remove_baseline"],
-        _ => &[],
-    };
-    keys.iter().filter_map(|k| crate::i18n::try_tr(locale, k)).filter(|&lbl| lbl != entry.label).collect()
-}
-
 fn index_analyses(doc: &ProjectDocument, locale: &str, query: &str, out: &mut Vec<UnifiedSearchItem>) {
     let has_data = !doc.data_sheets.is_empty();
     let active_table_kind = doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).map(curvebook_doc::DataSheet::kind);
+    let non_english = crate::i18n::normalize_locale(locale) != "en";
+    let kind_badge = UnifiedSearchKind::Analysis.localized_badge(locale);
+
     for entry in ANALYSIS_CATALOG {
-        let cat_label = entry.category().label();
+        let en_cat = entry.category().label();
+        let loc_cat = crate::i18n::analysis_category_label(locale, entry.category());
+        let loc_title = crate::i18n::analysis_title(locale, entry.id, entry.label);
+        let loc_summary = crate::i18n::analysis_summary(locale, entry.id, entry.summary);
         let (mut score, match_spans) = if query.is_empty() {
             (0, Vec::new())
         } else {
-            let loc_labels = localized_analysis_labels(locale, entry);
-            let mut fields = Vec::with_capacity(5 + loc_labels.len());
-            fields.push(WeightedField::primary(entry.label, 30));
+            let en_aliases = synonyms::analysis_english_aliases(entry.id);
+            let loc_synonyms = synonyms::analysis_localized_synonyms(locale, entry.id);
+            let en_synonyms = if non_english { synonyms::analysis_localized_synonyms("en", entry.id) } else { Vec::new() };
+            let mut fields = Vec::with_capacity(8 + en_aliases.len() + loc_synonyms.len() + en_synonyms.len());
+            fields.push(WeightedField::primary(loc_title, 30));
+            if loc_title != entry.label {
+                fields.push(WeightedField::secondary(entry.label, 30));
+            }
             fields.push(WeightedField::secondary(entry.id, 10));
             fields.push(WeightedField::secondary(entry.keywords, 0));
-            fields.push(WeightedField::secondary(cat_label, -50));
-            fields.push(WeightedField::secondary(entry.summary, -100));
-            for loc_lbl in loc_labels {
-                fields.push(WeightedField::secondary(loc_lbl, 25));
+            fields.push(WeightedField::secondary(loc_cat, -50));
+            if loc_cat != en_cat {
+                fields.push(WeightedField::secondary(en_cat, -50));
+            }
+            fields.push(WeightedField::secondary(loc_summary, -100));
+            if loc_summary != entry.summary {
+                fields.push(WeightedField::secondary(entry.summary, -100));
+            }
+            for &alias in en_aliases {
+                fields.push(WeightedField::secondary(alias, 15));
+            }
+            for syn in loc_synonyms {
+                fields.push(WeightedField::secondary(syn, 20));
+            }
+            for syn in en_synonyms {
+                fields.push(WeightedField::secondary(syn, 10));
             }
             let Some(hit) = match_multi_field(query, &fields) else {
                 continue;
@@ -624,15 +682,15 @@ fn index_analyses(doc: &ProjectDocument, locale: &str, query: &str, out: &mut Ve
 
         out.push(UnifiedSearchItem {
             kind: UnifiedSearchKind::Analysis,
-            title: entry.label.to_owned(),
-            subtitle: entry.summary.to_owned(),
-            category_badge: cat_label.to_owned(),
+            title: loc_title.to_owned(),
+            subtitle: format!("{loc_cat} · {loc_summary}"),
+            category_badge: kind_badge.to_owned(),
             shortcut: String::new(),
             match_spans,
             enabled: has_data || entry.id == "transform.simulate",
             score,
             action: UnifiedSearchAction::OpenAnalysis { catalog_id: entry.id },
-            completion_text: entry.label.to_owned(),
+            completion_text: loc_title.to_owned(),
         });
     }
 }
@@ -661,14 +719,92 @@ const fn equation_category_label(category: EquationCategory) -> &'static str {
     }
 }
 
-fn index_equations(doc: &ProjectDocument, query: &str, out: &mut Vec<UnifiedSearchItem>) {
+/// Resolve the localized display label for an [`EquationCategory`] via `catalog.tsv`.
+#[must_use]
+pub fn localized_equation_category_label(locale: &str, category: EquationCategory) -> &'static str {
+    let key = match category {
+        EquationCategory::DoseResponseStimulation => "eq.cat.dose_response_stimulation",
+        EquationCategory::DoseResponseInhibition => "eq.cat.dose_response_inhibition",
+        EquationCategory::ReceptorBinding => "eq.cat.receptor_binding",
+        EquationCategory::EnzymeKinetics => "eq.cat.enzyme_kinetics",
+        EquationCategory::Exponential => "eq.cat.exponential",
+        EquationCategory::Polynomial => "eq.cat.polynomial",
+        EquationCategory::Gaussian => "eq.cat.gaussian",
+        EquationCategory::SineWave => "eq.cat.sine_wave",
+        EquationCategory::Growth => "eq.cat.growth",
+        EquationCategory::Peak => "eq.cat.peak",
+        EquationCategory::StandardCurve => "eq.cat.standard_curve",
+        EquationCategory::Radiobiology => "eq.cat.radiobiology",
+        EquationCategory::NistBenchmark => "eq.cat.nist_benchmark",
+        EquationCategory::UserDefined => "eq.cat.user_defined",
+    };
+    crate::i18n::tr_or_fallback(locale, key, equation_category_label(category))
+}
+
+/// Format a human-readable equation subtitle (`<Category> · <Param1, Param2, ...>`) without exposing
+/// raw `snake_case` internal equation identifiers.
+#[must_use]
+pub(crate) fn format_equation_subtitle(locale: &str, eq: &EquationCatalogEntry) -> String {
+    let cat_label = localized_equation_category_label(locale, eq.category);
+    if eq.param_names.is_empty() {
+        return cat_label.to_owned();
+    }
+    let params: Vec<String> = eq.param_names.iter().map(|p| p.replace('_', " ")).collect();
+    format!("{cat_label} · {}", params.join(", "))
+}
+
+fn index_equations(doc: &ProjectDocument, locale: &str, query: &str, out: &mut Vec<UnifiedSearchItem>) {
     let has_data = !doc.data_sheets.is_empty();
+    let non_english = crate::i18n::normalize_locale(locale) != "en";
+    let kind_badge = UnifiedSearchKind::Equation.localized_badge(locale);
+
     for eq in cached_builtin_equations() {
-        let cat_label = equation_category_label(eq.category);
+        let en_cat = equation_category_label(eq.category);
+        let loc_cat = localized_equation_category_label(locale, eq.category);
         let (score, match_spans) = if query.is_empty() {
             (0, Vec::new())
         } else {
-            let fields = [WeightedField::primary(&eq.name, 30), WeightedField::secondary(&eq.id, 15), WeightedField::secondary(cat_label, -50)];
+            let specific_aliases = synonyms::equation_specific_english_aliases(&eq.id);
+            let cat_aliases = synonyms::equation_category_english_aliases(eq.category);
+            let (loc_fam, loc_cat_syns) = synonyms::equation_localized_synonyms(locale, &eq.id, eq.category);
+            let (en_fam, en_cat_syns) =
+                if non_english { synonyms::equation_localized_synonyms("en", &eq.id, eq.category) } else { (Vec::new(), Vec::new()) };
+            let mut fields = Vec::with_capacity(
+                4 + eq.param_names.len()
+                    + specific_aliases.len()
+                    + cat_aliases.len()
+                    + loc_fam.len()
+                    + loc_cat_syns.len()
+                    + en_fam.len()
+                    + en_cat_syns.len(),
+            );
+            fields.push(WeightedField::primary(&eq.name, 30));
+            fields.push(WeightedField::secondary(&eq.id, 15));
+            fields.push(WeightedField::secondary(loc_cat, -50));
+            if loc_cat != en_cat {
+                fields.push(WeightedField::secondary(en_cat, -50));
+            }
+            for param in &eq.param_names {
+                fields.push(WeightedField::secondary(param, 10));
+            }
+            for alias in specific_aliases {
+                fields.push(WeightedField::secondary(alias, 20));
+            }
+            for &alias in cat_aliases {
+                fields.push(WeightedField::secondary(alias, -10));
+            }
+            for syn in loc_fam {
+                fields.push(WeightedField::secondary(syn, 20));
+            }
+            for syn in loc_cat_syns {
+                fields.push(WeightedField::secondary(syn, 0));
+            }
+            for syn in en_fam {
+                fields.push(WeightedField::secondary(syn, 10));
+            }
+            for syn in en_cat_syns {
+                fields.push(WeightedField::secondary(syn, -15));
+            }
             let Some(hit) = match_multi_field(query, &fields) else {
                 continue;
             };
@@ -678,8 +814,8 @@ fn index_equations(doc: &ProjectDocument, query: &str, out: &mut Vec<UnifiedSear
         out.push(UnifiedSearchItem {
             kind: UnifiedSearchKind::Equation,
             title: eq.name.clone(),
-            subtitle: format!("{cat_label} · {}", eq.id),
-            category_badge: cat_label.to_owned(),
+            subtitle: format_equation_subtitle(locale, eq),
+            category_badge: kind_badge.to_owned(),
             shortcut: String::new(),
             match_spans,
             enabled: has_data,
@@ -690,14 +826,19 @@ fn index_equations(doc: &ProjectDocument, query: &str, out: &mut Vec<UnifiedSear
     }
 }
 
-fn index_columns(doc: &ProjectDocument, query: &str, out: &mut Vec<UnifiedSearchItem>) {
+fn index_columns(doc: &ProjectDocument, locale: &str, query: &str, out: &mut Vec<UnifiedSearchItem>) {
+    let col_badge = UnifiedSearchKind::Column.localized_badge(locale);
     for sheet in &doc.data_sheets {
         let col_count = sheet.archetype.column_count();
         for col in 0..col_count {
             let raw_title = data_column_title(sheet, col).unwrap_or("");
             let col_letter = curvebook_doc::default_column_label(col);
-            let title = if raw_title.trim().is_empty() { format!("Column {col_letter}") } else { raw_title.to_owned() };
-            let subtitle = format!("{} · Col {col_letter}", sheet.title);
+            let title = if raw_title.trim().is_empty() {
+                crate::i18n::tr(locale, "palette.col.title").replace("{col}", &col_letter)
+            } else {
+                raw_title.to_owned()
+            };
+            let subtitle = crate::i18n::tr(locale, "palette.col.subtitle").replace("{sheet}", &sheet.title).replace("{col}", &col_letter);
 
             let (score, match_spans) = if query.is_empty() {
                 (0, Vec::new())
@@ -714,7 +855,7 @@ fn index_columns(doc: &ProjectDocument, query: &str, out: &mut Vec<UnifiedSearch
                 kind: UnifiedSearchKind::Column,
                 title: title.clone(),
                 subtitle,
-                category_badge: String::from("Column"),
+                category_badge: col_badge.to_owned(),
                 shortcut: String::new(),
                 match_spans,
                 enabled: true,
@@ -726,16 +867,63 @@ fn index_columns(doc: &ProjectDocument, query: &str, out: &mut Vec<UnifiedSearch
     }
 }
 
+fn localize_menu_segment(locale: &str, segment: &str) -> &'static str {
+    match segment.trim() {
+        "File" => crate::i18n::tr(locale, "menu.file"),
+        "Edit" => crate::i18n::tr(locale, "menu.edit"),
+        "View" => crate::i18n::tr(locale, "menu.view"),
+        "Insert" => crate::i18n::tr(locale, "menu.insert"),
+        "Analyze" => crate::i18n::tr(locale, "menu.analyze"),
+        "Change" => crate::i18n::tr(locale, "menu.change"),
+        "Arrange" => crate::i18n::tr(locale, "menu.arrange"),
+        "Family" => crate::i18n::tr(locale, "menu.family"),
+        "Window" => crate::i18n::tr(locale, "menu.window"),
+        "Help" => crate::i18n::tr(locale, "menu.help"),
+        "Export" => crate::i18n::tr(locale, "menu.file.export"),
+        "Import" => crate::i18n::tr(locale, "menu.file.import"),
+        "Checkpoints" => crate::i18n::tr(locale, "menu.file.checkpoints"),
+        "Exclusions" => crate::i18n::tr(locale, "menu.edit.exclusions"),
+        "Paste Special" => crate::i18n::tr(locale, "menu.edit.paste_special"),
+        "Settings" => crate::i18n::tr(locale, "menu.edit.settings").trim_end_matches('\u{2026}'),
+        "Sort Rows" => crate::i18n::tr(locale, "menu.data.sort_rows"),
+        "Zoom" => crate::i18n::tr(locale, "menu.view.zoom"),
+        "Insert Object" => crate::i18n::tr(locale, "menu.insert.object"),
+        "Order" => crate::i18n::tr(locale, "menu.arrange.order"),
+        "Sheet" => crate::i18n::tr(locale, "palette.badge.sheet"),
+        "Tools" => crate::i18n::tr(locale, "palette.menu.tools"),
+        "User Equations" => crate::i18n::tr(locale, "palette.menu.user_equations"),
+        "Inspect" => crate::i18n::tr(locale, "palette.menu.inspect"),
+        _ => "",
+    }
+}
+
+/// Localize a slash- or `>`-delimited command menu path prefix (stripping the trailing leaf item
+/// that already appears as the command row title).
+#[must_use]
+pub(crate) fn localize_menu_path_prefix(locale: &str, raw_menu_path: &str) -> String {
+    let trimmed = raw_menu_path.trim();
+    if trimmed.is_empty() || trimmed == "UI" {
+        return String::new();
+    }
+    let parts: Vec<&str> = if trimmed.contains(" > ") { trimmed.split(" > ").collect() } else { trimmed.split('/').collect() };
+    let prefix_parts = if parts.len() > 1 { &parts[..parts.len() - 1] } else { &parts[..] };
+    let localized: Vec<&str> = prefix_parts.iter().map(|seg| localize_menu_segment(locale, seg)).filter(|s| !s.is_empty()).collect();
+    localized.join(" \u{203a} ")
+}
+
 fn index_commands(app: &UiApp, query: &str, out: &mut Vec<UnifiedSearchItem>) {
+    let cmd_badge = UnifiedSearchKind::Command.localized_badge(&app.locale);
     let entries = crate::egui_shell::command_palette::filter_palette_commands(app, query, 512);
     for entry in entries {
-        let subtitle = format_command_subtitle(entry.menu_path, entry.summary);
+        let loc_prefix = localize_menu_path_prefix(&app.locale, entry.menu_path);
+        let loc_summary = crate::i18n::command_summary(&app.locale, entry.id, entry.summary);
+        let subtitle = format_command_subtitle(&loc_prefix, loc_summary);
         let match_spans = if query.is_empty() { Vec::new() } else { match_field(query, entry.label).map_or_else(Vec::new, |(_, spans)| spans) };
         out.push(UnifiedSearchItem {
             kind: UnifiedSearchKind::Command,
             title: entry.label.to_owned(),
             subtitle,
-            category_badge: String::from("Command"),
+            category_badge: cmd_badge.to_owned(),
             shortcut: entry.shortcut,
             match_spans,
             enabled: entry.enabled,
@@ -751,7 +939,7 @@ fn index_commands(app: &UiApp, query: &str, out: &mut Vec<UnifiedSearchItem>) {
 
 fn format_command_subtitle(menu_path: &str, summary: &str) -> String {
     if !menu_path.is_empty() && !summary.is_empty() {
-        format!("{menu_path} — {summary}")
+        format!("{menu_path} · {summary}")
     } else if !summary.is_empty() {
         summary.to_owned()
     } else {
@@ -820,366 +1008,4 @@ pub fn compute_ghost_completion(raw_query: &str, top_item: Option<&UnifiedSearch
         return None;
     }
     item.completion_text.get(last_end..).map(str::to_owned)
-}
-
-// ============================================================================
-// Unit Tests
-// ============================================================================
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use curvebook_doc::{
-        DataSetColumn, DataSheet, GraphSheet, InfoSheet, LayoutSheet, LayoutSpec, ProjectDocument, SubcolumnMode, TableArchetype, XyTable,
-    };
-    use curvebook_engine::Session;
-
-    fn make_test_app_with_rich_doc() -> UiApp {
-        let mut xy = XyTable::new(SubcolumnMode::Single, 2, 4).expect("xy table");
-        xy.data_sets[0] = DataSetColumn::new("Control Buffer", 4, 1).expect("col 0");
-        xy.data_sets[1] = DataSetColumn::new("Drug Concentration (µM)", 4, 1).expect("col 1");
-        let mut extra_cols = vec![
-            DataSetColumn::new("Dose Alpha", 4, 1).expect("col 2"),
-            DataSetColumn::new("Dose Beta", 4, 1).expect("col 3"),
-            DataSetColumn::new("Dose Gamma", 4, 1).expect("col 4"),
-            DataSetColumn::new("Dose Delta", 4, 1).expect("col 5"),
-        ];
-        xy.data_sets.append(&mut extra_cols);
-        let data_sheet = DataSheet::new("data-1", "Enzyme Assay", TableArchetype::Xy(xy)).expect("data sheet");
-
-        let info_sheet = InfoSheet::new_preseeded("info-1", "Lab Notes").expect("info sheet");
-        let mut graph_sheet = GraphSheet::new_uninitialized_for_data("graph-1", &data_sheet).expect("graph sheet");
-        graph_sheet.title = String::from("Enzyme Kinetics Curve");
-        let layout_sheet = LayoutSheet::new("layout-1", "Figure 1 Panel", LayoutSpec::default()).expect("layout sheet");
-
-        let mut doc = ProjectDocument::default();
-        doc.data_sheets.push(data_sheet);
-        doc.info_sheets.push(info_sheet);
-        doc.graph_sheets.push(graph_sheet);
-        doc.layout_sheets.push(layout_sheet);
-        UiApp::from_session(Session::from_document(doc))
-    }
-
-    #[test]
-    fn parse_scoped_query_handles_all_prefixes_and_whitespace() {
-        assert_eq!(parse_scoped_query("  hello world  "), (SearchScopeFilter::All, "hello world"));
-        assert_eq!(parse_scoped_query("@Enzyme"), (SearchScopeFilter::Sheets, "Enzyme"));
-        assert_eq!(parse_scoped_query("  @  Enzyme  "), (SearchScopeFilter::Sheets, "Enzyme"));
-        assert_eq!(parse_scoped_query("=anova"), (SearchScopeFilter::AnalysesAndEquations, "anova"));
-        assert_eq!(parse_scoped_query(">undo"), (SearchScopeFilter::Commands, "undo"));
-        assert_eq!(parse_scoped_query("#Dose"), (SearchScopeFilter::Columns, "Dose"));
-        assert_eq!(parse_scoped_query("#"), (SearchScopeFilter::Columns, ""));
-    }
-
-    #[test]
-    fn fuzzy_match_scoring_hierarchy_and_valid_spans() {
-        let exact = fuzzy_match_with_spans("ANOVA", "ANOVA").expect("exact");
-        let prefix = fuzzy_match_with_spans("ANOVA", "ANOVA One-Way").expect("prefix");
-        let word_boundary = fuzzy_match_with_spans("ANOVA", "One-way ANOVA").expect("word boundary");
-        let mid_substring = fuzzy_match_with_spans("nova", "Supernova").expect("substring");
-        let fuzzy = fuzzy_match_with_spans("owa", "One-way ANOVA").expect("fuzzy");
-
-        assert_eq!(exact.0, 10_000);
-        assert_eq!(prefix.0, 5_000);
-        assert!(exact.0 > prefix.0);
-        assert!(prefix.0 > word_boundary.0);
-        assert!(word_boundary.0 > mid_substring.0);
-        assert!(mid_substring.0 > fuzzy.0);
-
-        assert_eq!(exact.1, vec![0..5]);
-        assert_eq!(prefix.1, vec![0..5]);
-        assert_eq!(word_boundary.1, vec![8..13]);
-        assert_eq!(mid_substring.1, vec![5..9]);
-        assert!(!fuzzy.1.is_empty());
-        for span in &fuzzy.1 {
-            assert!("One-way ANOVA".is_char_boundary(span.start));
-            assert!("One-way ANOVA".is_char_boundary(span.end));
-        }
-    }
-
-    #[test]
-    fn fuzzy_match_handles_arbitrary_unicode_without_panicking() {
-        // Multi-byte UTF-8 (µ, Ω, CJK, emoji) and case-expanding characters (İ -> i + combining dot).
-        let hay = "µM Concentration — İstanbul 🔬";
-        let (score, spans) = fuzzy_match_with_spans("µm", hay).expect("micro prefix");
-        assert_eq!(score, 5_000);
-        assert_eq!(spans, vec![0..3]);
-        assert_eq!(hay.get(spans[0].clone()), Some("µM"));
-
-        let (_, istanbul_spans) = fuzzy_match_with_spans("i\u{307}stanbul", hay).expect("dotted I");
-        for span in &istanbul_spans {
-            assert!(hay.is_char_boundary(span.start));
-            assert!(hay.is_char_boundary(span.end));
-            assert!(hay.get(span.clone()).is_some());
-        }
-
-        let (_, emoji_spans) = fuzzy_match_with_spans("🔬", hay).expect("emoji");
-        assert_eq!(hay.get(emoji_spans[0].clone()), Some("🔬"));
-
-        assert!(fuzzy_match_with_spans("xyz", hay).is_none());
-        assert!(fuzzy_match_with_spans("a", "").is_none());
-    }
-
-    #[test]
-    fn ghost_completion_handles_prefixes_case_insensitivity_and_unicode() {
-        let item = UnifiedSearchItem {
-            kind: UnifiedSearchKind::Equation,
-            title: String::from("Michaelis-Menten"),
-            subtitle: String::new(),
-            category_badge: String::from("Enzyme Kinetics"),
-            shortcut: String::new(),
-            match_spans: Vec::new(),
-            enabled: true,
-            score: 5_000,
-            action: UnifiedSearchAction::OpenEquation { equation_id: String::from("michaelis_menten") },
-            completion_text: String::from("Michaelis-Menten"),
-        };
-
-        assert_eq!(compute_ghost_completion("mic", Some(&item)).as_deref(), Some("haelis-Menten"));
-        assert_eq!(compute_ghost_completion("=MIC", Some(&item)).as_deref(), Some("haelis-Menten"));
-        assert_eq!(compute_ghost_completion("=  mic", Some(&item)).as_deref(), Some("haelis-Menten"));
-        assert_eq!(compute_ghost_completion("Michaelis-Menten", Some(&item)), None);
-        assert_eq!(compute_ghost_completion("mic ", Some(&item)), None);
-        assert_eq!(compute_ghost_completion("mm", Some(&item)), None);
-        assert_eq!(compute_ghost_completion("", Some(&item)), None);
-        assert_eq!(compute_ghost_completion("=", Some(&item)), None);
-        assert_eq!(compute_ghost_completion("mic", None), None);
-
-        let unicode_item = UnifiedSearchItem { completion_text: String::from("µM Dose Response"), ..item };
-        assert_eq!(compute_ghost_completion("#µm ", Some(&unicode_item)).as_deref(), Some("Dose Response"));
-    }
-
-    #[test]
-    fn search_recents_deduplicates_and_caps_at_eight() {
-        let mut recents = SearchRecents::new();
-        for idx in 0..10 {
-            let item = UnifiedSearchItem {
-                kind: UnifiedSearchKind::Command,
-                title: format!("Cmd {idx}"),
-                subtitle: String::new(),
-                category_badge: String::from("Command"),
-                shortcut: String::new(),
-                match_spans: Vec::new(),
-                enabled: true,
-                score: 100,
-                action: UnifiedSearchAction::RunCommand { command_id: format!("cmd.{idx}"), is_ui_command: true },
-                completion_text: format!("Cmd {idx}"),
-            };
-            recents.record(&item);
-        }
-        assert_eq!(recents.len(), MAX_SEARCH_RECENTS);
-        assert_eq!(recents.items()[0].title, "Cmd 9");
-        assert_eq!(recents.items()[7].title, "Cmd 2");
-
-        // Recording an existing item moves it to the front without increasing length.
-        let repeat = UnifiedSearchItem {
-            kind: UnifiedSearchKind::Command,
-            title: String::from("Cmd 4"),
-            subtitle: String::new(),
-            category_badge: String::from("Command"),
-            shortcut: String::new(),
-            match_spans: Vec::new(),
-            enabled: true,
-            score: 100,
-            action: UnifiedSearchAction::RunCommand { command_id: String::from("cmd.4"), is_ui_command: true },
-            completion_text: String::from("Cmd 4"),
-        };
-        recents.record(&repeat);
-        assert_eq!(recents.len(), MAX_SEARCH_RECENTS);
-        assert_eq!(recents.items()[0].title, "Cmd 4");
-        assert_eq!(recents.items().iter().filter(|e| e.title == "Cmd 4").count(), 1);
-    }
-
-    #[test]
-    fn query_unified_indexes_sheets_analyses_equations_columns_and_commands() {
-        let app = make_test_app_with_rich_doc();
-        let recents = SearchRecents::new();
-
-        // @ Sheets scope
-        let sheets = query_unified(&app, "@Enzyme", 20, &recents);
-        assert!(!sheets.is_empty());
-        assert!(sheets.iter().all(|i| i.kind == UnifiedSearchKind::Sheet));
-        assert!(sheets.iter().any(|i| i.title == "Enzyme Assay"));
-        assert!(sheets.iter().any(|i| i.title == "Enzyme Kinetics Curve"));
-
-        // = Analyses & Equations scope
-        let eqs = query_unified(&app, "=michaelis", 20, &recents);
-        assert!(!eqs.is_empty());
-        assert!(eqs.iter().all(|i| matches!(i.kind, UnifiedSearchKind::Analysis | UnifiedSearchKind::Equation)));
-        assert!(eqs.iter().any(|i| matches!(&i.action, UnifiedSearchAction::OpenEquation { equation_id } if equation_id == "michaelis_menten")));
-
-        let analyses = query_unified(&app, "=anova", 20, &recents);
-        assert!(analyses.iter().any(|i| matches!(i.action, UnifiedSearchAction::OpenAnalysis { catalog_id: "stats.one_way_anova" })));
-
-        // > Commands scope
-        let cmds = query_unified(&app, ">undo", 20, &recents);
-        assert!(!cmds.is_empty());
-        assert!(cmds.iter().all(|i| i.kind == UnifiedSearchKind::Command));
-        assert!(cmds.iter().any(|i| matches!(&i.action, UnifiedSearchAction::RunCommand { command_id, .. } if command_id == "edit.undo")));
-
-        // # Columns scope (uncapped: all 4 "Dose *" columns returned)
-        let cols = query_unified(&app, "#Dose", 20, &recents);
-        assert_eq!(cols.len(), 4);
-        assert!(cols.iter().all(|i| i.kind == UnifiedSearchKind::Column));
-    }
-
-    #[test]
-    fn query_unified_caps_columns_in_unfiltered_mode_and_requires_two_chars() {
-        let app = make_test_app_with_rich_doc();
-        let recents = SearchRecents::new();
-
-        // 1-char unfiltered query must not include columns.
-        let one_char = query_unified(&app, "D", 100, &recents);
-        assert!(one_char.iter().all(|i| i.kind != UnifiedSearchKind::Column));
-
-        // 2+ char unfiltered query caps column hits at MAX_UNFILTERED_COLUMN_RESULTS (3), even
-        // though 4 columns match "Dose".
-        let unfiltered = query_unified(&app, "Dose", 100, &recents);
-        let col_count = unfiltered.iter().filter(|i| i.kind == UnifiedSearchKind::Column).count();
-        assert_eq!(col_count, MAX_UNFILTERED_COLUMN_RESULTS);
-    }
-
-    #[test]
-    fn query_unified_empty_query_surfaces_recents_first_and_deduplicates() {
-        let app = make_test_app_with_rich_doc();
-        let mut recents = SearchRecents::new();
-
-        let sheet_hits = query_unified(&app, "@Lab Notes", 5, &recents);
-        let lab_notes = sheet_hits.first().expect("Lab Notes sheet");
-        recents.record(lab_notes);
-
-        let empty_hits = query_unified(&app, "", 12, &recents);
-        assert!(!empty_hits.is_empty());
-        assert_eq!(empty_hits[0].kind, UnifiedSearchKind::Recent);
-        assert_eq!(empty_hits[0].title, "Lab Notes");
-
-        // Ensure Lab Notes is not duplicated later in the default list.
-        let lab_count = empty_hits.iter().filter(|i| i.action == lab_notes.action).count();
-        assert_eq!(lab_count, 1);
-    }
-
-    #[test]
-    fn query_unified_surfaces_exact_aoe_easter_eggs_only_on_exact_match() {
-        let app = make_test_app_with_rich_doc();
-        let recents = SearchRecents::new();
-
-        for (query, expected_egg, expected_msg) in [
-            ("Cheese Steak Jimmy's", SearchEasterEgg::ConferencePizza, "+1000 conference pizza"),
-            ("robin hood", SearchEasterEgg::GrantFunding, "+1000 grant funding"),
-            ("  LUMBERJACK ", SearchEasterEgg::LogTransformedAxes, "+1000 log-transformed axes"),
-            ("rock on", SearchEasterEgg::DegreesOfFreedom, "+1000 degrees of freedom"),
-        ] {
-            let hits = query_unified(&app, query, 10, &recents);
-            assert!(!hits.is_empty(), "expected hit for `{query}`");
-            assert_eq!(hits[0].title, expected_msg);
-            assert_eq!(hits[0].action, UnifiedSearchAction::EasterEgg(expected_egg));
-        }
-
-        // Partial queries must never surface easter egg rows.
-        for partial in ["cheese", "robin", "lumber", "rock"] {
-            let hits = query_unified(&app, partial, 20, &recents);
-            assert!(hits.iter().all(|i| !matches!(i.action, UnifiedSearchAction::EasterEgg(_))), "partial `{partial}` should not match");
-        }
-    }
-
-    #[test]
-    fn ghost_completion_returns_none_on_typo_hits() {
-        let item = UnifiedSearchItem {
-            kind: UnifiedSearchKind::Analysis,
-            title: String::from("Kaplan–Meier Survival Analysis"),
-            subtitle: String::new(),
-            category_badge: String::from("Survival"),
-            shortcut: String::new(),
-            match_spans: Vec::new(),
-            enabled: true,
-            score: 200,
-            action: UnifiedSearchAction::OpenAnalysis { catalog_id: "stats.survival_km" },
-            completion_text: String::from("Kaplan–Meier Survival Analysis"),
-        };
-        assert_eq!(compute_ghost_completion("kaplen", Some(&item)), None);
-        assert_eq!(compute_ghost_completion("=kaplen", Some(&item)), None);
-        assert_eq!(compute_ghost_completion("kap", Some(&item)).as_deref(), Some("lan–Meier Survival Analysis"));
-    }
-
-    #[test]
-    fn query_unified_scientific_probes_active_sheet_boost_and_localized_zh() {
-        let mut app = make_test_app_with_rich_doc();
-        let recents = SearchRecents::new();
-
-        // Typo, diacritic, punctuation, and reordered/cross-field probes.
-        for (query, expected_id) in [
-            ("=kaplen", "stats.survival_km"),
-            ("=shapro", "stats.descriptive"),
-            ("=dagostino", "stats.descriptive"),
-            ("=anova repeated", "stats.one_way_anova"),
-            ("=paired t", "stats.two_group"),
-            ("=ttest", "stats.two_group"),
-            ("=ic50", "fit.nonlinear"),
-            ("=chi2", "stats.contingency"),
-        ] {
-            let hits = query_unified(&app, query, 20, &recents);
-            assert!(
-                hits.iter().any(|i| matches!(i.action, UnifiedSearchAction::OpenAnalysis { catalog_id } if catalog_id == expected_id)),
-                "expected analysis `{expected_id}` for `{query}`"
-            );
-        }
-
-        // Equation typo & cross-field probes.
-        let eq_typo = query_unified(&app, "=michelis", 20, &recents);
-        assert!(eq_typo.iter().any(|i| matches!(&i.action, UnifiedSearchAction::OpenEquation { equation_id } if equation_id == "michaelis_menten")));
-
-        let eq_cross = query_unified(&app, "=log inhibition", 20, &recents);
-        assert!(eq_cross.iter().any(|i| i.kind == UnifiedSearchKind::Equation));
-
-        // Active-sheet compatibility boost: active sheet is XY (`data-1`), so XY-compatible
-        // analyses get boosted while incompatible analyses (like Kaplan–Meier) remain searchable.
-        let km_hits = query_unified(&app, "=kaplan", 20, &recents);
-        assert!(km_hits.iter().any(|i| matches!(i.action, UnifiedSearchAction::OpenAnalysis { catalog_id: "stats.survival_km" })));
-
-        // Chinese localized analysis search + mixed English.
-        app.locale = String::from("zh-CN");
-        let zh_hits = query_unified(&app, "=方差分析", 20, &recents);
-        assert!(zh_hits.iter().any(|i| matches!(i.action, UnifiedSearchAction::OpenAnalysis { catalog_id: "stats.one_way_anova" })));
-        let mixed_hits = query_unified(&app, "=单因素 ANOVA", 20, &recents);
-        assert!(mixed_hits.iter().any(|i| matches!(i.action, UnifiedSearchAction::OpenAnalysis { catalog_id: "stats.one_way_anova" })));
-    }
-
-    #[test]
-    fn issue_cb868_unified_query_cache_recomputes_only_when_inputs_change() {
-        let mut app = make_test_app_with_rich_doc();
-        let recents = SearchRecents::new();
-        let mut cache = UnifiedQueryCache::default();
-        let first = cache.query(&app, "Enzyme", 10, &recents).to_vec();
-        let again = cache.query(&app, "Enzyme", 10, &recents).to_vec();
-        assert_eq!(first, again);
-        assert_eq!(cache.computations, 1, "identical frame inputs must hit the cache");
-        let _ = cache.query(&app, "Enzym", 10, &recents);
-        assert_eq!(cache.computations, 2, "a changed query must recompute");
-        app.locale = String::from("de");
-        let _ = cache.query(&app, "Enzym", 10, &recents);
-        assert_eq!(cache.computations, 3, "a changed locale must recompute");
-    }
-
-    #[test]
-    fn cb_1155_rebinding_a_shortcut_refreshes_cached_search_rows_without_a_document_edit() {
-        let mut app = make_test_app_with_rich_doc();
-        let recents = SearchRecents::new();
-        let mut cache = UnifiedQueryCache::default();
-        let undo_shortcut = |items: &[UnifiedSearchItem]| {
-            items
-                .iter()
-                .find(|i| matches!(&i.action, UnifiedSearchAction::RunCommand { command_id, .. } if command_id == "edit.undo"))
-                .map(|i| i.shortcut.clone())
-        };
-        let before = undo_shortcut(&cache.query(&app, ">undo", 10, &recents)).expect("undo row");
-        let seq = app.mutation_seq();
-        // Applying Preferences replaces the registry without a document mutation.
-        let mut staged = app.shortcuts.clone();
-        staged.set_shortcut("edit.undo", "Ctrl+Alt+Shift+F9").expect("rebind undo");
-        app.shortcuts = staged;
-        assert_eq!(app.mutation_seq(), seq);
-        let after = undo_shortcut(&cache.query(&app, ">undo", 10, &recents)).expect("undo row");
-        assert_ne!(after, before, "cached row must show the rebound shortcut, not `{before}`");
-        assert_eq!(Some(after), undo_shortcut(&query_unified(&app, ">undo", 10, &recents)), "cache must match an uncached query");
-    }
 }

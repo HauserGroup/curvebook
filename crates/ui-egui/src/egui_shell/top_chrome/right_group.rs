@@ -10,14 +10,14 @@ use serde_json::json;
 use crate::UiApp;
 use crate::dialogs_canvas::{ActiveDialog, SplitWorkspaceState};
 use crate::egui_shell::command_palette::{
-    SEARCH_EMPTY_SUBTITLE, commit_unified_search_item, paint_inline_ghost_completion, paint_unified_search_row_content, render_search_empty_state,
-    select_empty_search_quip,
+    SEARCH_EMPTY_SUBTITLE, commit_unified_search_item, disabled_reason_for_item, paint_inline_ghost_completion, paint_unified_search_row_content,
+    render_search_empty_state, select_empty_search_quip,
 };
 use crate::egui_shell::top_bar_fit::SearchVisibility;
 use crate::egui_shell::ui_kit::{InteractiveChromeSpec, LinkButtonSpec, TooltipSpec, link_button, paint_interactive_chrome_with_focus, show_tooltip};
 use crate::egui_shell::{ActionRank, FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::inspect::ZLayer;
-use crate::menus::{command_disabled_reason_for_app, command_tooltip, format_shortcut_for_platform};
+use crate::menus::{command_tooltip, format_shortcut_for_platform_locale};
 use crate::search_engine::{SearchRecents, UnifiedSearchAction, compute_ghost_completion};
 use crate::tr;
 
@@ -45,7 +45,7 @@ pub(super) fn render_unified_right_group(
     let tokens = ctx_in.tokens;
     if !matches!(search_vis, SearchVisibility::Hidden) {
         let base_label = tr(&app.locale, "toolbar.palette");
-        let plat_shortcut = format_shortcut_for_platform(app.shortcuts.active_combo("ui.palette.open").unwrap_or("Cmd+K"));
+        let plat_shortcut = format_shortcut_for_platform_locale(app.shortcuts.active_combo("ui.palette.open").unwrap_or("Cmd+K"), &app.locale);
         let selected = matches!(app.canvas_dialogs.active_dialog, ActiveDialog::CommandPalette);
         let tip_text = command_tooltip(app, "ui.palette.open").map(|t| t.summary).unwrap_or("");
         match search_vis {
@@ -87,7 +87,11 @@ pub(super) fn render_unified_right_group(
     }
 
     if split_toggle {
-        let split_sc = app.shortcuts.active_combo("ui.split.toggle").filter(|s| !s.trim().is_empty()).map(format_shortcut_for_platform);
+        let split_sc = app
+            .shortcuts
+            .active_combo("ui.split.toggle")
+            .filter(|s| !s.trim().is_empty())
+            .map(|combo| format_shortcut_for_platform_locale(combo, &app.locale));
         let split_enabled = enabled && app.document().total_sheet_count() > 0;
         let split_reason = if !enabled {
             Some("modal dialog is active")
@@ -170,15 +174,19 @@ fn render_inline_search_capsule(
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let prev_query = state.search_query.clone();
-                let edit_resp = ui.add_enabled(
-                    enabled,
-                    crate::egui_shell::ui_kit::singleline_text_edit(&mut state.search_query)
-                        .id(search_input_id)
-                        .frame(egui::Frame::NONE)
-                        .hint_text("Search sheets, analyses, commands")
-                        .desired_width(input_w)
-                        .min_size(Vec2::new(input_w, (capsule_h - 4.0).max(tokens.metrics.min_hit_target_pt))),
-                );
+                let search_hint = tr(&app.locale, "palette.inline_search_hint");
+                let edit_out = ui
+                    .add_enabled_ui(enabled, |ui| {
+                        crate::egui_shell::ui_kit::singleline_text_edit(&mut state.search_query)
+                            .id(search_input_id)
+                            .frame(egui::Frame::NONE)
+                            .hint_text(search_hint)
+                            .desired_width(input_w)
+                            .min_size(Vec2::new(input_w, (capsule_h - 4.0).max(tokens.metrics.min_hit_target_pt)))
+                            .show(ui)
+                    })
+                    .inner;
+                let edit_resp = edit_out.response.clone();
                 if enabled && (edit_resp.gained_focus() || edit_resp.changed() || edit_resp.clicked()) {
                     state.close_menus_keep_search();
                     state.search_dropdown_open = true;
@@ -189,7 +197,7 @@ fn render_inline_search_capsule(
                 if enabled && !state.search_query.is_empty() && (edit_resp.has_focus() || state.search_dropdown_open) {
                     let top_hits = state.query_cache.query(app, &state.search_query, 1, search_recents).to_vec();
                     if let Some(suffix) = compute_ghost_completion(&state.search_query, top_hits.first()) {
-                        paint_inline_ghost_completion(ui, &edit_resp, &state.search_query, &suffix, tokens);
+                        paint_inline_ghost_completion(ui, &edit_out, &state.search_query, &suffix, tokens);
                     }
                 }
                 meta.record_response(
@@ -198,7 +206,7 @@ fn render_inline_search_capsule(
                     FrameInspectEntryInput {
                         widget_id: "toolbar.search_input",
                         role: "textbox",
-                        label: "Search sheets, analyses, commands",
+                        label: search_hint,
                         command_id: None,
                         value: Some(json!(state.search_query)),
                         enabled,
@@ -350,8 +358,9 @@ pub(super) fn render_inline_search_dropdown(
 
     let screen = ctx.content_rect();
     let tokens = input.tokens;
-    let plat_shortcut = format_shortcut_for_platform(input.app.shortcuts.active_combo("ui.palette.open").unwrap_or("Cmd+K"));
-    let footer_label = format!("Open full search ({plat_shortcut})");
+    let plat_shortcut =
+        format_shortcut_for_platform_locale(input.app.shortcuts.active_combo("ui.palette.open").unwrap_or("Cmd+K"), &input.app.locale);
+    let footer_label = tr(&input.app.locale, "palette.open_full_search").replace("{shortcut}", &plat_shortcut);
     let measured_w = ctx.fonts_mut(|f| {
         let title_font = FontId::proportional(tokens.metrics.font_ui_body_pt);
         let small_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
@@ -359,12 +368,17 @@ pub(super) fn render_inline_search_dropdown(
         if items.is_empty() {
             let quip = select_empty_search_quip(&state.search_query);
             let head_w = f.layout_no_wrap(quip.to_owned(), title_font.clone(), tokens.text_primary).size().x.ceil() + 24.0;
-            let sub_w = f.layout_no_wrap(SEARCH_EMPTY_SUBTITLE.to_owned(), small_font.clone(), tokens.text_muted).size().x.ceil() + 24.0;
+            let empty_sub = tr(&input.app.locale, "palette.empty_subtitle");
+            let sub_str = if empty_sub.is_empty() { SEARCH_EMPTY_SUBTITLE } else { empty_sub };
+            let sub_w = f.layout_no_wrap(sub_str.to_owned(), small_font.clone(), tokens.text_muted).size().x.ceil() + 24.0;
             max_w = max_w.max(head_w).max(sub_w);
         } else {
             for item in &items {
-                let bw =
-                    (f.layout_no_wrap(item.category_badge.clone(), small_font.clone(), tokens.text_primary).size().x + 10.0).clamp_or_lo(42.0, 72.0);
+                let bw = (f.layout_no_wrap(item.category_badge.clone(), small_font.clone(), tokens.text_primary).size().x
+                    + tokens.metrics.space_sm * 2.0
+                    + tokens.metrics.space_xs)
+                    .ceil()
+                    .max(48.0);
                 let tw = f.layout_no_wrap(item.title.clone(), title_font.clone(), tokens.text_strong).size().x.ceil();
                 let sw = if item.subtitle.is_empty() {
                     0.0
@@ -374,7 +388,7 @@ pub(super) fn render_inline_search_dropdown(
                 let scw = if item.shortcut.is_empty() {
                     0.0
                 } else {
-                    let psc = format_shortcut_for_platform(&item.shortcut);
+                    let psc = format_shortcut_for_platform_locale(&item.shortcut, &input.app.locale);
                     f.layout_no_wrap(psc, small_font.clone(), tokens.text_muted).size().x.ceil() + 18.0
                 };
                 max_w = max_w.max(bw + tw + sw + scw + 36.0);
@@ -428,17 +442,13 @@ pub(super) fn render_inline_search_dropdown(
                             };
                             let border = if is_selected { Stroke::new(tokens.metrics.stroke_thin_pt, tokens.accent) } else { Stroke::NONE };
                             crate::egui_shell::ui_kit::paint_rect_snapped(ui.painter(), rect, row_radius, bg, border, StrokeKind::Inside);
-                            let ellipsized = paint_unified_search_row_content(ui, rect, item, tokens);
+                            let row_paint = paint_unified_search_row_content(ui, rect, item, tokens);
                             let command_id_opt = match &item.action {
                                 UnifiedSearchAction::RunCommand { command_id, .. } => Some(command_id.as_str()),
                                 _ => None,
                             };
                             let wid = format!("toolbar.search_item.{idx}");
-                            let disabled_reason = (!item.enabled).then(|| {
-                                command_id_opt
-                                    .map(|cid| command_disabled_reason_for_app(input.app, cid))
-                                    .unwrap_or_else(|| tr(&input.app.locale, "tooltip.disabled.select_command_sheet"))
-                            });
+                            let disabled_reason = (!item.enabled).then(|| disabled_reason_for_item(input.app, item));
                             meta.record_ranked_response(
                                 ui,
                                 &resp,
@@ -447,12 +457,12 @@ pub(super) fn render_inline_search_dropdown(
                                     role: "button",
                                     label: &item.title,
                                     command_id: command_id_opt,
-                                    value: Some(json!(item.enabled)),
+                                    value: row_paint.subtitle_visible.then(|| json!(item.subtitle)),
                                     enabled: item.enabled,
                                     disabled_reason,
                                     z_layer: ZLayer::DropdownMenu,
-                                    ellipsized,
-                                    full_label: ellipsized.then_some(item.title.as_str()),
+                                    ellipsized: row_paint.title_ellipsized,
+                                    full_label: row_paint.title_ellipsized.then_some(item.title.as_str()),
                                 },
                                 ActionRank::Secondary,
                             );

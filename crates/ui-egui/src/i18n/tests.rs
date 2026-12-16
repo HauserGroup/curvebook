@@ -4,7 +4,10 @@ use std::collections::HashSet;
 
 use curvebook_math::{AxisScale, PValueFormat};
 
-use super::{CATALOG, LOCALES, LocalePreset, all_keys, catalog_len, normalize_locale, tr, try_tr, try_tr_command, try_tr_in_slices};
+use super::{
+    CATALOG, LOCALES, LocalePreset, all_keys, catalog_len, normalize_locale, synonym_for_locale, tr, try_tr, try_tr_command, try_tr_in_slices,
+    try_tr_synonym,
+};
 
 #[test]
 fn untranslated_report() {
@@ -338,11 +341,17 @@ fn catalog_is_strictly_sorted_unique_and_matches_binary_search() {
             if let Some(cmd_id) = entry.key.strip_prefix("cmd.") {
                 assert_eq!(try_tr_command(locale, cmd_id), expected, "command binary-search mismatch for ({locale}, {cmd_id})");
             }
+            if let Some(syn_id) = entry.key.strip_prefix("syn.") {
+                assert_eq!(try_tr_synonym(locale, syn_id), expected, "synonym binary-search mismatch for ({locale}, {syn_id})");
+                assert_eq!(synonym_for_locale(locale, syn_id), expected, "normalized synonym mismatch for ({locale}, {syn_id})");
+            }
         }
     }
     assert_eq!(try_tr("en", ""), None);
     assert_eq!(try_tr("en", "zzz.nonexistent.key"), None);
     assert_eq!(try_tr_command("en", "nonexistent.command"), None);
+    assert_eq!(try_tr_synonym("en", "nonexistent.synonym"), None);
+    assert_eq!(synonym_for_locale("de-DE", "stats.one_way_anova"), try_tr_synonym("de", "stats.one_way_anova"));
 }
 
 #[test]
