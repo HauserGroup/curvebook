@@ -4,7 +4,50 @@ use curvebook_chart::RectPt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::canvas::PhysicalUnit;
+use crate::canvas::{CurveHit, PhysicalUnit};
+
+/// Snapped coordinate readout along a hit curve in physical canvas units (`pt`, `mm`, or `in`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CurveSnapReadout {
+    pub x_pt: f64,
+    pub y_pt: f64,
+    pub distance_pt: f64,
+}
+
+impl CurveSnapReadout {
+    /// Build a snapped curve readout from a [`CurveHit`].
+    #[must_use]
+    pub fn from_hit(hit: CurveHit) -> Self {
+        Self { x_pt: sanitize_zero(hit.nearest_pt.x), y_pt: sanitize_zero(hit.nearest_pt.y), distance_pt: sanitize_zero(hit.distance_pt.max(0.0)) }
+    }
+
+    /// Format as a compact point-unit HUD string (`x 12.5, y 34.0 pt`).
+    #[must_use]
+    pub fn format_compact(&self) -> String {
+        self.format_in_unit(PhysicalUnit::Points)
+    }
+
+    /// Format as a compact HUD string in `unit` (`pt`, `mm`, or `in`).
+    #[must_use]
+    pub fn format_in_unit(&self, unit: PhysicalUnit) -> String {
+        let suffix = unit_suffix(unit);
+        let decimals = unit_decimals(unit);
+        let x = sanitize_zero(unit.from_points(self.x_pt));
+        let y = sanitize_zero(unit.from_points(self.y_pt));
+        format!("x {x:.decimals$}, y {y:.decimals$} {suffix}")
+    }
+
+    /// Structured JSON representation for inspection and diagnostics.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        json!({
+            "kind": "curve_snap",
+            "x_pt": self.x_pt,
+            "y_pt": self.y_pt,
+            "distance_pt": self.distance_pt,
+        })
+    }
+}
 
 /// Live gesture readout payload emitted while moving, resizing, or rotating canvas objects.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

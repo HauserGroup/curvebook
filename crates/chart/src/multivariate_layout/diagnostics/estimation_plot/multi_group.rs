@@ -225,6 +225,7 @@ fn emit_cumming_contrasts(
                     fill: FillPaint::solid(c.color.with_alpha(95)),
                     stroke: Some(StrokePaint::solid(Rgba8::BLACK, 0.85)),
                     clip: eff_rect,
+                    legacy_v1: matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1),
                 },
             );
         }

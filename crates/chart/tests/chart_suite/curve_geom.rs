@@ -1,10 +1,13 @@
-use curvebook_chart::curve_geom::{bezpath_to_path, clip_cubic_to_rect, path_tight_bounds_pt, path_to_bezpath};
+use curvebook_chart::curve_geom::{
+    DEFAULT_CURVE_FIT_TOLERANCE_PT, bezpath_to_path, build_fitted_violin_path, clip_cubic_to_rect, fit_polyline_to_cubics, path_tight_bounds_pt,
+    path_to_bezpath,
+};
 use curvebook_chart::{ChartScene, Path2D, PathCmd, PointPt, RectPt, ScenePrimitive, compile_graph};
 use curvebook_doc::{
     AxisSegment, Cell, ConnectingLineStyle, DataSheet, GraphSheet, GraphicalDataObject, LineConnectionKind, ProjectDocument, SheetId, SubcolumnMode,
     TableArchetype, XyTable,
 };
-use curvebook_math::AxisScale;
+use curvebook_math::{AxisScale, SafeClamp};
 use curvebook_palette::{LineDashStyle, Rgba8};
 use proptest::prelude::*;
 
@@ -286,4 +289,185 @@ proptest! {
         prop_assert!(bounds.y >= hull_min_y - 1e-7);
         prop_assert!(bounds.bottom() <= hull_max_y + 1e-7);
     }
+
+    #[test]
+    fn prop_fit_polyline_preserves_endpoints_and_bounds_error(
+        amp in 5.0f64..60.0,
+        freq in 0.5f64..2.5,
+        phase in 0.0f64..std::f64::consts::TAU,
+    ) {
+        let n = 160usize;
+        let pts: Vec<PointPt> = (0..n)
+            .map(|i| {
+                let t = (i as f64) / ((n - 1) as f64);
+                let x = 20.0 + t * 240.0;
+                let y = 120.0 + amp * (t * freq * std::f64::consts::TAU + phase).sin();
+                PointPt::new(x, y)
+            })
+            .collect();
+
+        let fitted = fit_polyline_to_cubics(&pts, DEFAULT_CURVE_FIT_TOLERANCE_PT);
+        prop_assert!(fitted.commands.len() >= 2);
+        prop_assert!(fitted.commands.len() <= pts.len());
+
+        // Exact start and end preservation.
+        prop_assert_eq!(fitted.commands.first(), Some(&PathCmd::MoveTo(pts[0])));
+        let end_pt = match fitted.commands.last() {
+            Some(PathCmd::LineTo(p) | PathCmd::MoveTo(p)) => Some(*p),
+            Some(PathCmd::QuadTo { to, .. } | PathCmd::CubicTo { to, .. }) => Some(*to),
+            _ => None,
+        };
+        prop_assert_eq!(end_pt, pts.last().copied());
+
+        // Sample fitted path and verify every sample stays within 2x of the nominal tolerance
+        // (`kurbo::fit_to_bezpath` uses quadrature-estimated error on high-curvature sinusoids).
+        let fitted_samples = sample_path_dense(&fitted, 16);
+        for sp in fitted_samples {
+            let dist = min_dist_to_polyline(sp, &pts);
+            prop_assert!(
+                dist <= 2.0 * DEFAULT_CURVE_FIT_TOLERANCE_PT,
+                "fitted sample {:?} deviated by {} pt (> 0.30 pt)", sp, dist
+            );
+        }
+    }
+}
+
+fn sample_path_dense(path: &Path2D, steps_per_seg: usize) -> Vec<PointPt> {
+    let mut out = Vec::new();
+    let mut cur: Option<PointPt> = None;
+    for cmd in &path.commands {
+        match *cmd {
+            PathCmd::MoveTo(p) => {
+                out.push(p);
+                cur = Some(p);
+            }
+            PathCmd::LineTo(p) => {
+                if let Some(p0) = cur {
+                    for s in 1..=steps_per_seg {
+                        let t = (s as f64) / (steps_per_seg as f64);
+                        out.push(PointPt::new(p0.x + t * (p.x - p0.x), p0.y + t * (p.y - p0.y)));
+                    }
+                }
+                cur = Some(p);
+            }
+            PathCmd::CubicTo { c1, c2, to } => {
+                if let Some(p0) = cur {
+                    for s in 1..=steps_per_seg {
+                        let t = (s as f64) / (steps_per_seg as f64);
+                        out.push(eval_cubic_pt(p0, c1, c2, to, t));
+                    }
+                }
+                cur = Some(to);
+            }
+            PathCmd::QuadTo { control, to } => {
+                if let Some(p0) = cur {
+                    for s in 1..=steps_per_seg {
+                        let t = (s as f64) / (steps_per_seg as f64);
+                        let mt = 1.0 - t;
+                        out.push(PointPt::new(
+                            mt * mt * p0.x + 2.0 * mt * t * control.x + t * t * to.x,
+                            mt * mt * p0.y + 2.0 * mt * t * control.y + t * t * to.y,
+                        ));
+                    }
+                }
+                cur = Some(to);
+            }
+            PathCmd::Close => {}
+        }
+    }
+    out
+}
+
+fn dist_point_to_segment(p: PointPt, a: PointPt, b: PointPt) -> f64 {
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let len2 = dx * dx + dy * dy;
+    if len2 <= 1e-18 {
+        return (p.x - a.x).hypot(p.y - a.y);
+    }
+    let t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / len2).clamp_or_lo(0.0, 1.0);
+    let qx = a.x + t * dx;
+    let qy = a.y + t * dy;
+    (p.x - qx).hypot(p.y - qy)
+}
+
+fn min_dist_to_polyline(p: PointPt, poly: &[PointPt]) -> f64 {
+    poly.windows(2).map(|w| dist_point_to_segment(p, w[0], w[1])).fold(f64::INFINITY, f64::min)
+}
+
+#[test]
+fn fit_polyline_to_cubics_compresses_hill_and_kde_within_tolerance() {
+    // 256-point Hill / 4PL dose-response curve in plot coordinates.
+    let n = 256usize;
+    let hill: Vec<PointPt> = (0..n)
+        .map(|i| {
+            let u = (i as f64) / ((n - 1) as f64);
+            let log_x = -3.0 + 6.0 * u;
+            let y_val = 1.0 / (1.0 + 10.0_f64.powf(-1.4 * log_x));
+            PointPt::new(40.0 + u * 300.0, 220.0 - y_val * 160.0)
+        })
+        .collect();
+
+    let fitted = fit_polyline_to_cubics(&hill, DEFAULT_CURVE_FIT_TOLERANCE_PT);
+    let cubic_count = fitted.commands.iter().filter(|c| matches!(c, PathCmd::CubicTo { .. })).count();
+    assert!(cubic_count > 0, "expected native CubicTo segments for Hill curve");
+    assert!(
+        fitted.commands.len() * 5 <= hill.len(),
+        "expected >= 5x command reduction: {} commands vs {} input points",
+        fitted.commands.len(),
+        hill.len()
+    );
+
+    // Check bidirectional error between fitted path and input Hill polyline.
+    let dense = sample_path_dense(&fitted, 24);
+    let max_fit_to_poly = dense.iter().map(|&p| min_dist_to_polyline(p, &hill)).fold(0.0_f64, f64::max);
+    assert!(max_fit_to_poly <= DEFAULT_CURVE_FIT_TOLERANCE_PT + 1e-2, "Hill curve fit error {max_fit_to_poly:.4} pt exceeded tolerance");
+
+    // 128-point Gaussian KDE violin profile.
+    let kde_n = 128usize;
+    let mut right = Vec::with_capacity(kde_n);
+    let mut left = Vec::with_capacity(kde_n);
+    for i in 0..kde_n {
+        let u = (i as f64) / ((kde_n - 1) as f64);
+        let z = -3.0 + 6.0 * u;
+        let density = (-0.5 * z * z).exp();
+        let py = 40.0 + u * 180.0;
+        let half_w = density * 28.0;
+        right.push(PointPt::new(100.0 + half_w, py));
+        left.push(PointPt::new(100.0 - half_w, py));
+    }
+
+    let violin = build_fitted_violin_path(&right, &left, DEFAULT_CURVE_FIT_TOLERANCE_PT);
+    assert_eq!(violin.commands.last(), Some(&PathCmd::Close));
+    assert!(violin.commands.iter().any(|c| matches!(c, PathCmd::CubicTo { .. })), "violin contour should emit native CubicTo segments");
+    assert!(
+        violin.commands.len() * 5 <= right.len() + left.len(),
+        "expected >= 5x command reduction on KDE violin: {} commands vs {} input points",
+        violin.commands.len(),
+        right.len() + left.len()
+    );
+}
+
+#[test]
+fn fit_polyline_to_cubics_handles_degenerate_and_hostile_inputs() {
+    assert!(fit_polyline_to_cubics(&[], 0.15).is_empty());
+    assert_eq!(fit_polyline_to_cubics(&[PointPt::new(1.0, 2.0)], 0.15).commands.len(), 1);
+    assert_eq!(fit_polyline_to_cubics(&[PointPt::new(0.0, 0.0), PointPt::new(10.0, 10.0)], 0.15).commands.len(), 2);
+    // Duplicate points collapse cleanly without NaN or panic.
+    let dup = vec![PointPt::new(5.0, 5.0); 20];
+    let p_dup = fit_polyline_to_cubics(&dup, 0.15);
+    assert_eq!(p_dup.commands, vec![PathCmd::MoveTo(PointPt::new(5.0, 5.0))]);
+
+    // Hostile non-finite points and non-finite tolerance.
+    let hostile = vec![
+        PointPt::new(f64::NAN, 0.0),
+        PointPt::new(0.0, 0.0),
+        PointPt::new(10.0, 5.0),
+        PointPt::new(f64::INFINITY, 10.0),
+        PointPt::new(20.0, 15.0),
+        PointPt::new(30.0, 10.0),
+        PointPt::new(40.0, 0.0),
+    ];
+    let p_hostile = fit_polyline_to_cubics(&hostile, f64::NAN);
+    assert!(p_hostile.tight_bounds_pt().is_some());
 }

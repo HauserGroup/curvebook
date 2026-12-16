@@ -560,7 +560,10 @@ fn r26_7_bootstrap_half_violin_cumming_layouts_and_degenerate_guards() {
                 matches!(
                     p,
                     ScenePrimitive::Path { path, fill: Some(_), .. }
-                        if matches!(path.commands.last(), Some(PathCmd::Close)) && path.commands.len() >= 20
+                        if matches!(path.commands.last(), Some(PathCmd::Close))
+                            && (path.commands.len() >= 20
+                                || (path.commands.iter().any(|c| matches!(c, PathCmd::CubicTo { .. }))
+                                    && path.commands.iter().any(|c| matches!(c, PathCmd::LineTo(_)))))
                 )
             })
             .count()
