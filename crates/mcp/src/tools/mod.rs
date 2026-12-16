@@ -246,6 +246,7 @@ pub struct McpServerState {
     active_progress_token: Option<Value>,
     notification_sink: Option<NotificationSink>,
     initialized: bool,
+    v2_discovered: bool,
     require_initialize: bool,
     shutting_down: bool,
     cancellation: CancellationRegistry,
@@ -278,6 +279,7 @@ impl fmt::Debug for McpServerState {
             .field("has_active_progress_token", &self.active_progress_token.is_some())
             .field("has_notification_sink", &self.notification_sink.is_some())
             .field("initialized", &self.initialized)
+            .field("v2_discovered", &self.v2_discovered)
             .field("require_initialize", &self.require_initialize)
             .field("shutting_down", &self.shutting_down)
             .field("cancellation", &self.cancellation)
@@ -321,6 +323,7 @@ impl McpServerState {
             active_progress_token: None,
             notification_sink: None,
             initialized: false,
+            v2_discovered: false,
             require_initialize: false,
             shutting_down: false,
             cancellation: CancellationRegistry::new(),
@@ -896,6 +899,17 @@ impl McpServerState {
     /// Mark this server session as initialized.
     pub fn mark_initialized(&mut self) {
         self.initialized = true;
+    }
+
+    /// Return `true` after MCP 2.0 `server/discover` has been handled on this connection.
+    #[must_use]
+    pub const fn is_v2_discovered(&self) -> bool {
+        self.v2_discovered
+    }
+
+    /// Record that MCP 2.0 `server/discover` has been observed on this connection.
+    pub const fn mark_v2_discovered(&mut self) {
+        self.v2_discovered = true;
     }
 
     /// Fluent builder to enforce that `initialize` must precede operational requests on this session.
