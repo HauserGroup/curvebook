@@ -1569,7 +1569,11 @@ fn compute_embedded_col_xs(
         }
     }
     let total_desired: f64 = desired_widths.iter().sum::<f64>().max(1.0);
-    let col_widths: Vec<f64> = desired_widths.into_iter().map(|w| w * bounds.width / total_desired).collect();
+    let col_widths: Vec<f64> = if total_desired > bounds.width {
+        crate::table_layout::shrink_auto_columns(&desired_widths, bounds.width)
+    } else {
+        desired_widths.into_iter().map(|w| w * bounds.width / total_desired).collect()
+    };
     let mut col_xs = Vec::with_capacity(col_widths.len() + 1);
     let mut cur_x = bounds.x;
     col_xs.push(cur_x);
@@ -1680,18 +1684,19 @@ pub(crate) fn render_styled_embedded_table_with_typography(
         }
     }
 
+    let mut border_segments: Vec<crate::table_layout::TableBorderSegment> = Vec::new();
     for r in 0..max_data_rows {
         let row_idx_visual = r + usize::from(show_hdr_row);
         let y_top = bounds.y + (row_idx_visual as f64) * row_h;
         if let Some(gs) = grid_stroke
             && row_idx_visual > 0
         {
-            scene.primitives.push(ScenePrimitive::Path {
-                path: Path2D::line(PointPt::new(bounds.x, y_top), PointPt::new(bounds.right(), y_top)),
-                fill: None,
-                stroke: Some(gs),
-                clip: None,
-            });
+            let prio = if show_hdr_row && row_idx_visual == 1 {
+                crate::table_layout::StrokePriority::CellStroke
+            } else {
+                crate::table_layout::StrokePriority::GridStroke
+            };
+            border_segments.push(crate::table_layout::TableBorderSegment::horizontal(y_top, bounds.x, bounds.right(), gs, prio));
         }
         let baseline_y = y_top + font_pt + 2.0;
         if show_row_col && let Some(&first_x) = col_xs.first() {
@@ -1730,23 +1735,29 @@ pub(crate) fn render_styled_embedded_table_with_typography(
         let vis_rows_total = max_data_rows + usize::from(show_hdr_row);
         let table_h = ((vis_rows_total as f64) * row_h).min(bounds.height);
         for &vx in col_xs.iter().skip(1).take(col_widths.len().saturating_sub(1)) {
-            scene.primitives.push(ScenePrimitive::Path {
-                path: Path2D::line(PointPt::new(vx, bounds.y), PointPt::new(vx, bounds.y + table_h)),
-                fill: None,
-                stroke: Some(gs),
-                clip: None,
-            });
+            border_segments.push(crate::table_layout::TableBorderSegment::vertical(
+                vx,
+                bounds.y,
+                bounds.y + table_h,
+                gs,
+                crate::table_layout::StrokePriority::GridStroke,
+            ));
         }
+    }
+    if style.outer_border_width_pt.is_finite() && style.outer_border_width_pt > 0.0 {
+        let mut outer = StrokePaint::solid(style.border_color, style.outer_border_width_pt);
+        outer.cap = crate::scene::LineCap::Square;
+        border_segments.extend(crate::table_layout::TableBorderSegment::rect_frame(bounds, outer, crate::table_layout::StrokePriority::ExplicitLine));
+    }
+
+    let coalesced_borders = crate::table_layout::coalesce_table_borders(&border_segments);
+    for seg in coalesced_borders.iter().filter(|s| s.priority != crate::table_layout::StrokePriority::ExplicitLine) {
+        scene.primitives.push(seg.to_scene_primitive());
     }
     scene.primitives.push(ScenePrimitive::PopClip);
 
-    if style.outer_border_width_pt.is_finite() && style.outer_border_width_pt > 0.0 {
-        scene.primitives.push(ScenePrimitive::Path {
-            path: Path2D::rect(bounds),
-            fill: None,
-            stroke: Some(StrokePaint::solid(style.border_color, style.outer_border_width_pt)),
-            clip: None,
-        });
+    for seg in coalesced_borders.iter().filter(|s| s.priority == crate::table_layout::StrokePriority::ExplicitLine) {
+        scene.primitives.push(seg.to_scene_primitive());
     }
 
     if let Some(extra_work) = extra_table_work {

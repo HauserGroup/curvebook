@@ -924,3 +924,153 @@ fn layout_linked_grid_drops_inner_labels_preserves_plot_areas_opt_out_and_legacy
     assert_eq!(count_text(&sc_leg, "Response (AU)"), 4);
     Ok(())
 }
+
+#[test]
+fn live_table_water_filling_preserves_narrow_numeric_columns_and_coalesces_borders() -> TestResult {
+    use curvebook_chart::{PathCmd, RectPt, ScenePrimitive};
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, EmbeddedTableStyle, LayoutItem, LayoutSheet, LayoutSpec, OneWayAnovaSpec, ProjectDocument, RectPt as DocRectPt,
+        ResultCell, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetId,
+    };
+
+    let mut doc = ProjectDocument::default();
+    let mut res = ResultSheet::new(AnalysisSpec::new("r-tbl-layout", "d-1", AnalysisKind::OneWayAnova(OneWayAnovaSpec::default()))?)?;
+    res.status = ResultStatus::UpToDate;
+    res.tabs = vec![ResultTab {
+        id: String::from("summary"),
+        title: String::from("Summary"),
+        kind: ResultTabKind::AnovaTable,
+        column_headers: vec![String::from("Treatment Description"), String::from("N"), String::from("df"), String::from("P")],
+        row_labels: Vec::new(),
+        rows: vec![
+            vec![
+                ResultCell::Text(String::from("Long pharmacological treatment arm description with vehicle control")),
+                ResultCell::Number { value: 12.0, prefix: None, units: None },
+                ResultCell::Number { value: 11.0, prefix: None, units: None },
+                ResultCell::Number { value: 0.002, prefix: None, units: None },
+            ],
+            vec![
+                ResultCell::Text(String::from("High-dose combination therapy arm")),
+                ResultCell::Number { value: 10.0, prefix: None, units: None },
+                ResultCell::Number { value: 9.0, prefix: None, units: None },
+                ResultCell::Number { value: 0.041, prefix: None, units: None },
+            ],
+        ],
+        footnotes: Vec::new(),
+    }]
+    .into();
+    doc.add_result_sheet(res)?;
+
+    let mut l_spec = LayoutSpec::default();
+    l_spec.add_item(LayoutItem::LiveTable {
+        id: String::from("tbl-waterfill"),
+        source_sheet_id: SheetId::new("r-tbl-layout"),
+        tab_id: Some(String::from("summary")),
+        bounds_pt: DocRectPt::new(20.0, 20.0, 200.0, 80.0),
+        selected_rows: None,
+        selected_cols: None,
+        style: EmbeddedTableStyle { outer_border_width_pt: 1.0, gridline_width_pt: 0.5, show_row_titles: false, ..EmbeddedTableStyle::default() },
+    })?;
+
+    let layout = LayoutSheet::new(SheetId::new("lay-tbl"), "Table Layout", l_spec)?;
+    let scene = compile_layout(&layout, &doc)?;
+
+    let find_x = |needle: &str| -> Option<f64> {
+        scene.primitives.iter().find_map(|p| match p {
+            ScenePrimitive::Text(t) if t.rich.plain_text() == needle => Some(t.anchor_pt.x),
+            _ => None,
+        })
+    };
+    let x_n = find_x("N").ok_or("expected 'N' header")?;
+    let x_df = find_x("df").ok_or("expected 'df' header")?;
+    let x_p = find_x("P").ok_or("expected 'P' header")?;
+
+    // Under water-filling shrink, narrow numeric columns (N, df, P) preserve their full desired
+    // width (~18.3 pt for 2-digit numbers + 10 pt padding) rather than being proportionally crushed
+    // to ~10 pt by the wide description column.
+    let col_n_w = x_df - x_n;
+    let col_df_w = x_p - x_df;
+    assert!(col_n_w >= 18.0, "narrow column 'N' was crushed: width={col_n_w:.2}");
+    assert!(col_df_w >= 18.0, "narrow column 'df' was crushed: width={col_df_w:.2}");
+
+    // Verify no two emitted line border primitives overlap on the same horizontal/vertical line.
+    let bounds = RectPt::new(20.0, 20.0, 200.0, 80.0);
+    let mut lines: Vec<(bool, f64, f64, f64)> = Vec::new();
+    for prim in &scene.primitives {
+        if let ScenePrimitive::Path { path, fill: None, stroke: Some(_), .. } = prim
+            && path.commands.len() == 2
+            && let (Some(PathCmd::MoveTo(a)), Some(PathCmd::LineTo(b))) = (path.commands.first(), path.commands.get(1))
+        {
+            if (a.y - b.y).abs() < 1e-6 {
+                lines.push((true, a.y, a.x.min(b.x), a.x.max(b.x)));
+            } else if (a.x - b.x).abs() < 1e-6 {
+                lines.push((false, a.x, a.y.min(b.y), a.y.max(b.y)));
+            }
+        }
+    }
+    assert!(lines.len() >= 4, "expected outer border + interior gridlines, got {}", lines.len());
+    for i in 0..lines.len() {
+        for j in (i + 1)..lines.len() {
+            if let (Some(&(h1, f1, s1, e1)), Some(&(h2, f2, s2, e2))) = (lines.get(i), lines.get(j))
+                && h1 == h2
+                && (f1 - f2).abs() < 1e-6
+            {
+                let overlap = e1.min(e2) - s1.max(s2);
+                assert!(overlap <= 1e-6, "double-stroked border detected on line fixed={f1} inside bounds {bounds:?}: [{s1}..{e1}] vs [{s2}..{e2}]");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn fit_summary_multi_entry_emits_coalesced_dividers_and_balanced_columns() {
+    use curvebook_chart::{
+        ChartScene, FitSummaryEntry, FitSummaryMetric, PathCmd, RectPt, ScenePrimitive, fit_summary_column_widths, render_fit_summary_card,
+    };
+    use curvebook_palette::Rgba8;
+
+    let entries = vec![
+        FitSummaryEntry {
+            series_label: String::from("Drug A"),
+            equation_label: String::from("4PL"),
+            color: Rgba8::rgb(0, 114, 178),
+            converged: true,
+            ambiguous: false,
+            imported_label: None,
+            metrics: vec![
+                FitSummaryMetric { label: String::from("R²"), formatted_value: String::from("0.9987") },
+                FitSummaryMetric { label: String::from("EC50"), formatted_value: String::from("1.234e-7 mol/L (95% CI)") },
+            ],
+        },
+        FitSummaryEntry {
+            series_label: String::from("Drug B"),
+            equation_label: String::from("4PL"),
+            color: Rgba8::rgb(213, 94, 0),
+            converged: true,
+            ambiguous: false,
+            imported_label: None,
+            metrics: vec![FitSummaryMetric { label: String::from("R²"), formatted_value: String::from("0.9912") }],
+        },
+    ];
+
+    let cols = fit_summary_column_widths(&entries, 80.0, 8.0);
+    assert!(cols[0] > 10.0, "label column preserved: {cols:?}");
+    assert!((cols[0] + cols[1] - 80.0).abs() < 1e-6, "column widths fit budget: {cols:?}");
+
+    let mut scene = ChartScene::new("fs-test", "Fit Summary", 300.0, 200.0, Some(Rgba8::WHITE));
+    let card = RectPt::new(160.0, 20.0, 120.0, 90.0);
+    render_fit_summary_card(&mut scene, &entries, card, 8.0, true);
+
+    let divider_lines = scene
+        .primitives
+        .iter()
+        .filter(|p| match p {
+            ScenePrimitive::Path { path, fill: None, stroke: Some(_), .. } if path.commands.len() == 2 => {
+                matches!((path.commands.first(), path.commands.get(1)), (Some(PathCmd::MoveTo(a)), Some(PathCmd::LineTo(b))) if (a.y - b.y).abs() < 1e-6)
+            }
+            _ => false,
+        })
+        .count();
+    assert_eq!(divider_lines, 1, "expected 1 coalesced divider rule between 2 fit-summary entries");
+}
