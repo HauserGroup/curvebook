@@ -129,8 +129,9 @@ pub use figure_style::{
     UNIFIED_V1_DEFAULTS, figure_style_defaults,
 };
 pub use graph::{
-    AdditionalTick, AnnotationShapeKind, ApplyStyleOutcome, AreaFillSpec, AxisScale, AxisSegment, AxisSpec, AxisThreshold, BracketLabelMode,
-    BracketStyle, BreakOrnament, CartesianOrientation, CategoricalTickSource, CldOrdering, ColorChannelMapping, ColorScale, CompactLetterDisplaySpec,
+    AdditionalTick, AnnotationShapeKind, ApplyStyleOutcome, AreaFillSpec, AspectMode, AxisScale, AxisSegment, AxisSpec, AxisThreshold,
+    BracketLabelMode, BracketStyle, BreakOrnament, CartesianOrientation, CategoricalTickSource, CldOrdering, ColorChannelMapping, ColorScale,
+    CompactLetterDisplaySpec,
     ConnectingLineStyle, DiagnosticPlotKind, EmbeddedTableStyle, EquationDisplayMode, ErrorBarDirection, ErrorBarMetric, ErrorBarSpec,
     EstimationComparisonMode, EstimationEffectSize, EstimationPlotSpec, FramePreset, GraphAnnotation, GraphAxisScale, GraphKind, GraphSheet,
     GraphSpec, GraphicalDataObject, GroupedArrangement, HeatmapColumnLabelAngle, HeatmapColumnLabelMode, HeatmapLabelSpec, HeatmapRowLabelMode,

@@ -78,6 +78,8 @@ fn arb_axis_scale() -> impl Strategy<Value = AxisScale> {
         Just(AxisScale::Logit(LogitDomain::Proportion)),
         Just(AxisScale::Probit),
         Just(AxisScale::Reciprocal),
+        (1e-6_f64..1e6_f64).prop_map(|linthresh| AxisScale::Symlog10 { linthresh }),
+        (1e-6_f64..1e6_f64).prop_map(|scale| AxisScale::Asinh { scale }),
     ]
 }
 

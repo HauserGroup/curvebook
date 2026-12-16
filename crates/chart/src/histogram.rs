@@ -452,8 +452,6 @@ pub(crate) fn compile_histogram_graph_with_typography(
         &YTickMarginLayout { legend_reserve, y_ticks: &y_preview_ticks, ..Default::default() },
         typography,
     );
-    let r = scene.plot_rect_pt;
-
     let (e_first, e_last) = match (data.edges.first().copied(), data.edges.last().copied()) {
         (Some(lo), Some(hi)) if hi > lo => (lo, hi),
         _ => (0.0, 1.0),
@@ -461,6 +459,20 @@ pub(crate) fn compile_histogram_graph_with_typography(
     let span = e_last - e_first;
     let safe_bw = if data.bin_width.is_finite() && data.bin_width > 0.0 { data.bin_width } else { span * 0.02 };
     let x_pad = 0.15 * safe_bw.clamp_or_lo(span * 0.02, span.max(1e-12) * 2.0);
+    if graph.spec.aspect_mode != curvebook_doc::AspectMode::Auto {
+        let r0 = scene.plot_rect_pt;
+        let x_pre = SegmentedAxis::build_exact(
+            &graph.spec.x_axis,
+            crate::scales::AxisOrientation::Horizontal,
+            r0.x,
+            r0.right(),
+            (e_first - x_pad, e_last + x_pad),
+        );
+        let x_span = crate::cartesian::axis_aspect_span(&x_pre);
+        let y_span = crate::cartesian::axis_aspect_span(&y_preview_axis);
+        scene.plot_rect_pt = crate::cartesian::apply_aspect_mode_to_plot_rect(r0, graph.spec.aspect_mode, x_span, y_span);
+    }
+    let r = scene.plot_rect_pt;
     let x_axis =
         SegmentedAxis::build_exact(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, r.x, r.right(), (e_first - x_pad, e_last + x_pad));
     let y_axis = SegmentedAxis::build(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, r.bottom(), r.y, &y_samples, true, 0.08);

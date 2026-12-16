@@ -103,6 +103,11 @@ impl GraphSpec {
         if !self.volcano.ns_alpha.is_finite() {
             return Some("spec.volcano.ns_alpha");
         }
+        if let super::axis::AspectMode::Fixed(ratio) = self.aspect_mode
+            && !ratio.is_finite()
+        {
+            return Some("spec.aspect_mode");
+        }
         None
     }
 
@@ -122,6 +127,11 @@ impl GraphSpec {
         let geom_err = |reason: &'static str| DocError::InvalidGraphSpec { field: "graph.spec", reason };
         if self.canvas_size_pt.width <= 0.0 || self.canvas_size_pt.height <= 0.0 {
             return Err(geom_err("spec.canvas_size_pt width and height must be > 0"));
+        }
+        if let super::axis::AspectMode::Fixed(ratio) = self.aspect_mode
+            && ratio <= 0.0
+        {
+            return Err(geom_err("spec.aspect_mode fixed ratio must be finite and > 0"));
         }
         if !(0.0..=12.0).contains(&self.heatmap_labels.cell_gap_pt) {
             return Err(geom_err("spec.heatmap_labels.cell_gap_pt must lie in [0, 12]"));

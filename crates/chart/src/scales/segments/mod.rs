@@ -243,8 +243,8 @@ pub struct ResolvedAxis {
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum DomainResolveSource<'a> {
-    Bounds(Option<(f64, f64)>),
-    Samples { data_values: &'a [f64], include_zero_if_linear: bool, top_headroom_frac: f64 },
+    Bounds { data_bounds: Option<(f64, f64)>, autolimit_margin: Option<(f64, f64)> },
+    Samples { data_values: &'a [f64], include_zero_if_linear: bool, top_headroom_frac: f64, autolimit_margin: Option<(f64, f64)> },
 }
 
 impl ResolvedAxis {
@@ -262,7 +262,14 @@ impl ResolvedAxis {
             AxisOrientation::Horizontal => (plot_rect.x, plot_rect.right()),
             AxisOrientation::Vertical => (plot_rect.bottom(), plot_rect.y),
         };
-        Self::resolve_with_source(spec, orientation, axis_start_pt, axis_end_pt, DomainResolveSource::Bounds(data_bounds), warnings)
+        Self::resolve_with_source(
+            spec,
+            orientation,
+            axis_start_pt,
+            axis_end_pt,
+            DomainResolveSource::Bounds { data_bounds, autolimit_margin: spec.autolimit_margin },
+            warnings,
+        )
     }
 
     /// Resolve an [`AxisSpec`] over an explicit point span `span_pt = (start_pt, end_pt)` using exact domain bounds.
@@ -296,7 +303,14 @@ impl ResolvedAxis {
                 axis_end_pt: span_pt.1,
             }
         } else {
-            Self::resolve_with_source(spec, orientation, span_pt.0, span_pt.1, DomainResolveSource::Bounds(Some(exact_bounds)), warnings)
+            Self::resolve_with_source(
+                spec,
+                orientation,
+                span_pt.0,
+                span_pt.1,
+                DomainResolveSource::Bounds { data_bounds: Some(exact_bounds), autolimit_margin: spec.autolimit_margin },
+                warnings,
+            )
         }
     }
 
@@ -316,7 +330,12 @@ impl ResolvedAxis {
             orientation,
             span_pt.0,
             span_pt.1,
-            DomainResolveSource::Samples { data_values, include_zero_if_linear, top_headroom_frac },
+            DomainResolveSource::Samples {
+                data_values,
+                include_zero_if_linear,
+                top_headroom_frac,
+                autolimit_margin: spec.autolimit_margin,
+            },
             warnings,
         )
     }

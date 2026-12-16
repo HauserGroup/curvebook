@@ -1,0 +1,338 @@
+use curvebook_chart::scales::{
+    AxisMapping, AxisOrientation, ResolvedAxis, ScaleDiagnostics, TickComputeConfig, TickKind, compute_axis_ticks_with_warnings,
+};
+use curvebook_chart::{ChartScene, ScenePrimitive, TextAnchor, compile_graph};
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, AspectMode, AxisScale, AxisSegment, AxisSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, DiagnosticPlotKind,
+    FigureStyle, GraphKind, GraphSheet, GraphSpec, MultipleVariablesTable, ProjectDocument, RocCiMethod, RocSpec, SheetId, SizePt, SubcolumnMode,
+    SurvivalTable, TableArchetype, TickLabelFormat, XyTable,
+};
+use curvebook_stats::roc::roc_curve_analysis;
+use curvebook_math::ConfidenceLevel;
+use curvebook_text::LocaleNumberPolicy;
+
+use crate::common::{TestResult, assert_all_primitives_finite, scene_texts};
+
+#[test]
+fn symlog10_and_asinh_bijections_handle_zero_negatives_and_error_bars_without_log_warnings() -> TestResult {
+    let mut diag = ScaleDiagnostics::default();
+    let plot_span = (20.0, 220.0);
+    for scale in [AxisScale::Symlog10 { linthresh: 1.0 }, AxisScale::Symlog10 { linthresh: 0.05 }, AxisScale::Asinh { scale: 1.5 }] {
+        let mapping = AxisMapping { min: -1000.0, max: 1000.0, scale };
+        let samples = [-1000.0, -100.0, -10.0, -1.0, -0.1, 0.0, 0.1, 1.0, 10.0, 100.0, 1000.0];
+        let mut prev_pt = f64::NEG_INFINITY;
+        for &val in &samples {
+            let pt = mapping.map_value_tracked(val, plot_span.0, plot_span.1, &mut diag).expect("finite symlog/asinh point");
+            assert!(pt > prev_pt, "non-monotonic mapping at {val} for {scale:?}: {pt} <= {prev_pt}");
+            prev_pt = pt;
+            let roundtrip = mapping.unmap_coord(pt, plot_span.0, plot_span.1).expect("inverse map");
+            assert!((roundtrip - val).abs() <= 1e-9 * val.abs().max(1.0), "{scale:?}: {val} -> {pt} -> {roundtrip}");
+        }
+        let zero_pt = mapping.map_value(0.0, plot_span.0, plot_span.1).expect("map 0.0");
+        assert!((zero_pt - 120.0).abs() < 1e-9, "symmetric domain midpoint must map 0.0 to 120.0, got {zero_pt}");
+
+        let eb = mapping.map_error_bar(0.5, -2.5, 4.0, plot_span.0, plot_span.1, &mut diag).expect("error bar across zero");
+        assert!(!eb.lower_clipped && !eb.upper_clipped, "error bar across zero must not clamp on {scale:?}");
+        assert!(eb.lower_pt < zero_pt && eb.center_pt > zero_pt && eb.upper_pt > eb.center_pt);
+    }
+    assert!(diag.is_clean(), "zero and negative values on Symlog10/Asinh must not record diagnostics: {diag:?}");
+
+    // Non-finite values record non_finite_skipped (never non_positive_on_log_axis).
+    let mapping = AxisMapping { min: -100.0, max: 100.0, scale: AxisScale::Symlog10 { linthresh: 1.0 } };
+    assert!(mapping.map_value_tracked(f64::NAN, 0.0, 100.0, &mut diag).is_none());
+    assert!(mapping.map_value_tracked(f64::INFINITY, 0.0, 100.0, &mut diag).is_none());
+    let mut warnings = Vec::new();
+    diag.emit_warnings("Y", &mut warnings);
+    assert!(!warnings.iter().any(|w| w.code == "non_positive_on_log_axis"), "unexpected log warning: {warnings:?}");
+    assert!(warnings.iter().any(|w| w.code == "non_finite_axis_value"));
+
+    // Invalid parameters are rejected by AxisSpec validation and mapping.
+    for bad_scale in [
+        AxisScale::Symlog10 { linthresh: 0.0 },
+        AxisScale::Symlog10 { linthresh: -1.0 },
+        AxisScale::Symlog10 { linthresh: f64::NAN },
+        AxisScale::Symlog10 { linthresh: f64::INFINITY },
+        AxisScale::Asinh { scale: 0.0 },
+        AxisScale::Asinh { scale: -0.5 },
+        AxisScale::Asinh { scale: f64::NAN },
+    ] {
+        assert!(bad_scale.transform(1.0).is_none());
+        let mut ax = AxisSpec::linear("Bad");
+        ax.segments[0].scale = bad_scale;
+        assert!(ax.validate().is_err(), "{bad_scale:?} must fail AxisSpec::validate");
+    }
+    Ok(())
+}
+
+#[test]
+fn symlog10_and_asinh_nice_ticks_and_xy_compile_cleanly() -> TestResult {
+    let policy = LocaleNumberPolicy::publication();
+    let plot = curvebook_chart::RectPt::new(40.0, 20.0, 260.0, 160.0);
+
+    // 1. Wide symmetric [-1000, 1000] with linthresh=1 -> clean symmetric decades + 0.
+    let mut spec = AxisSpec::linear("Flux");
+    spec.segments[0] = AxisSegment {
+        min: Some(-1000.0),
+        max: Some(1000.0),
+        scale: AxisScale::Symlog10 { linthresh: 1.0 },
+        ..AxisSegment::default()
+    };
+    let mut w = Vec::new();
+    let ax = ResolvedAxis::resolve(&spec, AxisOrientation::Horizontal, plot, None, &mut w);
+    let ticks = compute_axis_ticks_with_warnings(
+        &ax,
+        TickComputeConfig { tick_format: TickLabelFormat::Decimal, policy: &policy, auto_log_minor_ticks: true, categorical_ticks: None },
+        &mut w,
+    );
+    let majors: Vec<f64> = ticks.iter().filter(|t| t.kind == TickKind::Major).map(|t| t.value).collect();
+    assert_eq!(majors, vec![-1000.0, -100.0, -10.0, -1.0, 0.0, 1.0, 10.0, 100.0, 1000.0]);
+    let minors: Vec<f64> = ticks.iter().filter(|t| t.kind == TickKind::Minor).map(|t| t.value).collect();
+    assert!(!minors.is_empty() && minors.iter().any(|&v| v < 0.0) && minors.iter().any(|&v| v > 0.0));
+    assert!(!w.iter().any(|item| item.code == "non_positive_on_log_axis"), "unexpected warning: {w:?}");
+
+    // 2. Small core [-1, 1] with linthresh=1 -> clean linear ticks around zero.
+    spec.segments[0].min = Some(-1.0);
+    spec.segments[0].max = Some(1.0);
+    let ax_small = ResolvedAxis::resolve(&spec, AxisOrientation::Vertical, plot, None, &mut w);
+    let small_ticks = compute_axis_ticks_with_warnings(
+        &ax_small,
+        TickComputeConfig { tick_format: TickLabelFormat::Decimal, policy: &policy, auto_log_minor_ticks: true, categorical_ticks: None },
+        &mut w,
+    );
+    let small_majors: Vec<f64> = small_ticks.iter().filter(|t| t.kind == TickKind::Major).map(|t| t.value).collect();
+    assert!(small_majors.contains(&0.0) && small_majors.contains(&-1.0) && small_majors.contains(&1.0), "got {small_majors:?}");
+
+    // 3. Extreme range [-1e20, 1e20] stays bounded and non-overlapping.
+    spec.segments[0].min = Some(-1e20);
+    spec.segments[0].max = Some(1e20);
+    let ax_ext = ResolvedAxis::resolve(&spec, AxisOrientation::Horizontal, plot, None, &mut w);
+    let ext_ticks = compute_axis_ticks_with_warnings(
+        &ax_ext,
+        TickComputeConfig { tick_format: TickLabelFormat::Decimal, policy: &policy, auto_log_minor_ticks: true, categorical_ticks: None },
+        &mut w,
+    );
+    let ext_majors: Vec<f64> = ext_ticks.iter().filter(|t| t.kind == TickKind::Major).map(|t| t.value).collect();
+    assert!(ext_majors.len() >= 3 && ext_majors.len() <= 16 && ext_majors.contains(&0.0), "ext_majors={ext_majors:?}");
+
+    // 4. End-to-end XY graph compile with negative, zero, and positive values on Symlog10 and Asinh.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 6)?;
+    for (r, (x, y)) in [(-500.0, -250.0), (-5.0, -2.0), (0.0, 0.0), (0.5, 0.3), (10.0, 15.0), (800.0, 900.0)].into_iter().enumerate() {
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let ds = DataSheet::new(SheetId::new("xy-symlog"), "SymlogXY", TableArchetype::Xy(xy))?;
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone())?;
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-symlog"), &ds)?;
+    gs.spec.x_axis.segments[0].scale = AxisScale::Symlog10 { linthresh: 1.0 };
+    gs.spec.y_axis.segments[0].scale = AxisScale::Asinh { scale: 1.0 };
+    let scene = compile_graph(&gs, &doc)?;
+    assert_all_primitives_finite(&scene);
+    assert!(!scene.warnings.iter().any(|item| item.code == "non_positive_on_log_axis"), "warnings={:?}", scene.warnings);
+    assert_eq!(scene.plotted_points.len(), 6, "all 6 negative/zero/positive points must plot");
+    assert!(scene_texts(&scene).iter().any(|t| t == "0"), "expected 0 tick label");
+    Ok(())
+}
+
+#[test]
+fn aspect_mode_shrinks_plot_box_cleanly_for_biplot_roc_avp_and_xy() -> TestResult {
+    // 1. XY DataAspect locks 1:1 data-to-point ratio inside margin rect.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 2)?;
+    xy.x_cells[0][0] = Cell::number(0.0);
+    xy.x_cells[1][0] = Cell::number(10.0);
+    xy.data_sets[0].cells[0][0] = Cell::number(0.0);
+    xy.data_sets[0].cells[1][0] = Cell::number(2.0);
+    let xy_ds = DataSheet::new(SheetId::new("xy-asp"), "AspectXY", TableArchetype::Xy(xy))?;
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(xy_ds.clone())?;
+
+    let mut gs_xy = GraphSheet::new_uninitialized_for_data(SheetId::new("g-xy-asp"), &xy_ds)?;
+    gs_xy.spec.canvas_size_pt = SizePt::new(252.0, 252.0);
+    gs_xy.spec.x_axis.segments[0].min = Some(0.0);
+    gs_xy.spec.x_axis.segments[0].max = Some(10.0);
+    gs_xy.spec.y_axis.segments[0].min = Some(0.0);
+    gs_xy.spec.y_axis.segments[0].max = Some(2.0);
+    gs_xy.spec.aspect_mode = AspectMode::DataAspect;
+    let sc_data_aspect = compile_graph(&gs_xy, &doc)?;
+    assert_all_primitives_finite(&sc_data_aspect);
+    let dx_per_pt = 10.0 / sc_data_aspect.plot_rect_pt.width;
+    let dy_per_pt = 2.0 / sc_data_aspect.plot_rect_pt.height;
+    assert!((dx_per_pt - dy_per_pt).abs() <= 1e-9, "DataAspect 1:1 mismatch: dx={dx_per_pt}, dy={dy_per_pt}");
+
+    gs_xy.spec.aspect_mode = AspectMode::Fixed(1.0);
+    let sc_fixed = compile_graph(&gs_xy, &doc)?;
+    assert!((sc_fixed.plot_rect_pt.width - sc_fixed.plot_rect_pt.height).abs() <= 1e-9, "Fixed(1.0) must make plot box square");
+
+    // 2. PCA Biplot under UnifiedV1 defaults to 1:1 DataAspect.
+    let mut mv = MultipleVariablesTable::new(3, 5)?;
+    for r in 0..5 {
+        mv.variables[0].cells[r] = Cell::number((r as f64) * 2.0 - 4.0);
+        mv.variables[1].cells[r] = Cell::number(((r * 3) % 5) as f64 * 0.5 - 1.0);
+        mv.variables[2].cells[r] = Cell::number(1.0 + (r as f64) * 0.4);
+    }
+    let mv_ds = DataSheet::new(SheetId::new("mv-pca"), "PCA", TableArchetype::MultipleVariables(mv))?;
+    doc.add_data_sheet(mv_ds.clone())?;
+    let mut gs_pca = GraphSheet::new_uninitialized_for_data(SheetId::new("g-pca"), &mv_ds)?;
+    gs_pca.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::PcaBiplot);
+    gs_pca.spec.canvas_size_pt = SizePt::new(320.0, 180.0);
+    let sc_pca = compile_graph(&gs_pca, &doc)?;
+    assert_all_primitives_finite(&sc_pca);
+    let (x_lo, x_hi) = sc_pca.resolved_x_domain.expect("pca x domain");
+    let (y_lo, y_hi) = sc_pca.resolved_y_domain.expect("pca y domain");
+    let pca_rx = (x_hi - x_lo) / sc_pca.plot_rect_pt.width;
+    let pca_ry = (y_hi - y_lo) / sc_pca.plot_rect_pt.height;
+    assert!((pca_rx - pca_ry).abs() <= 1e-9, "PCA biplot must lock 1:1 data scale: rx={pca_rx}, ry={pca_ry}");
+
+    // 3. ROC curve under UnifiedV1 defaults to square 1:1 plot box.
+    let mut roc_col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4)?;
+    for r in 0..4 {
+        roc_col.data_sets[0].cells[r][0] = Cell::number(r as f64);
+        roc_col.data_sets[1].cells[r][0] = Cell::number((r + 5) as f64);
+    }
+    let roc_ds = DataSheet::new(SheetId::new("roc-ds"), "ROC", TableArchetype::Column(roc_col))?;
+    doc.add_data_sheet(roc_ds.clone())?;
+    let roc_cfg = RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None };
+    let mut roc_spec = AnalysisSpec::new(SheetId::new("roc-res"), roc_ds.id.clone(), AnalysisKind::RocCurve(roc_cfg))?;
+    roc_spec.selected_data_sets = vec![0, 1];
+    let _ = roc_curve_analysis(&[0.0, 1.0, 2.0, 3.0], &[5.0, 6.0, 7.0, 8.0], RocCiMethod::DeLong, ConfidenceLevel::DEFAULT_95)?;
+    let _ = roc_spec;
+    let mut gs_roc = GraphSheet::new_uninitialized_for_data(SheetId::new("g-roc"), &roc_ds)?;
+    gs_roc.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::RocCurve);
+    gs_roc.spec.canvas_size_pt = SizePt::new(320.0, 180.0);
+    let sc_roc = compile_graph(&gs_roc, &doc)?;
+    assert!((sc_roc.plot_rect_pt.width - sc_roc.plot_rect_pt.height).abs() <= 1e-9, "ROC plot box must be 1:1 square");
+
+    // 4. ActualVsPredictedPlot under UnifiedV1 defaults to 1:1 DataAspect.
+    let mut gs_avp = GraphSheet::new_uninitialized_for_data(SheetId::new("g-avp"), &xy_ds)?;
+    gs_avp.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::ActualVsPredictedPlot);
+    gs_avp.spec.canvas_size_pt = SizePt::new(320.0, 180.0);
+    let sc_avp = compile_graph(&gs_avp, &doc)?;
+    assert!((sc_avp.plot_rect_pt.width - sc_avp.plot_rect_pt.height).abs() <= 1e-9, "ActualVsPredicted must lock 1:1");
+
+    // Invalid Fixed aspect ratios fail validation.
+    for bad in [0.0, -1.5, f64::NAN, f64::INFINITY] {
+        let mut bad_spec = gs_xy.spec.clone();
+        bad_spec.aspect_mode = AspectMode::Fixed(bad);
+        assert!(bad_spec.validate_geometry_and_bounds().is_err(), "Fixed({bad}) must be rejected");
+    }
+    Ok(())
+}
+
+#[test]
+fn autolimit_margin_pins_bar_and_survival_baselines_flush_at_zero() -> TestResult {
+    // 1. Column bar chart with asymmetric autolimit_margin: Some((0.0, 0.12)) -> flush 0.0 bottom + top headroom.
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3)?;
+    for (r, (a, b)) in [(18.0, 40.0), (22.0, 52.0), (20.0, 60.0)].into_iter().enumerate() {
+        col.data_sets[0].cells[r][0] = Cell::number(a);
+        col.data_sets[1].cells[r][0] = Cell::number(b);
+    }
+    let col_ds = DataSheet::new(SheetId::new("col-margin"), "Bars", TableArchetype::Column(col))?;
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(col_ds.clone())?;
+    let mut gs_col = GraphSheet::new_uninitialized_for_data(SheetId::new("g-col-margin"), &col_ds)?;
+    gs_col.spec.y_axis.autolimit_margin = Some((0.0, 0.12));
+    let sc_col = compile_graph(&gs_col, &doc)?;
+    let (y_lo, y_hi) = sc_col.resolved_y_domain.expect("col y domain");
+    assert_eq!(y_lo, 0.0, "bar baseline must pin flush at 0.0");
+    assert!(y_hi >= 65.0, "expected top headroom above 60, got {y_hi}");
+
+    // 2. XY line graph touching 0 with Some((0.0, 0.10)) pins lower bound flush at 0.0 (not negative).
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 3)?;
+    for (r, (x, y)) in [(0.0, 0.0), (5.0, 45.0), (10.0, 100.0)].into_iter().enumerate() {
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let xy_ds = DataSheet::new(SheetId::new("xy-margin"), "Curve", TableArchetype::Xy(xy))?;
+    doc.add_data_sheet(xy_ds.clone())?;
+    let mut gs_xy = GraphSheet::new_uninitialized_for_data(SheetId::new("g-xy-margin"), &xy_ds)?;
+    gs_xy.spec.y_axis.autolimit_margin = Some((0.0, 0.10));
+    gs_xy.spec.x_axis.autolimit_margin = Some((0.0, 0.0));
+    let sc_xy = compile_graph(&gs_xy, &doc)?;
+    assert_eq!(sc_xy.resolved_y_domain, Some((0.0, 120.0)));
+    assert_eq!(sc_xy.resolved_x_domain, Some((0.0, 10.0)));
+
+    // 3. Survival graph with asymmetric y_axis.autolimit_margin = Some((0.0, 0.08)) pins 0.0 and adds 8% top headroom.
+    let mut surv = SurvivalTable::new(1, 3)?;
+    for (r, (t, ev)) in [(2.0, 1.0), (6.0, 1.0), (10.0, 0.0)].into_iter().enumerate() {
+        surv.times[r] = Cell::number(t);
+        surv.cohorts[0].cells[r][0] = Cell::number(ev);
+    }
+    let surv_ds = DataSheet::new(SheetId::new("surv-margin"), "Surv", TableArchetype::Survival(surv))?;
+    doc.add_data_sheet(surv_ds.clone())?;
+    let mut gs_surv = GraphSheet::new_uninitialized_for_data(SheetId::new("g-surv-margin"), &surv_ds)?;
+    gs_surv.spec.x_axis.autolimit_margin = Some((0.0, 0.10));
+    gs_surv.spec.y_axis.autolimit_margin = Some((0.0, 0.08));
+    let sc_surv = compile_graph(&gs_surv, &doc)?;
+    let (sx_lo, sx_hi) = sc_surv.resolved_x_domain.expect("surv x domain");
+    let (sy_lo, sy_hi) = sc_surv.resolved_y_domain.expect("surv y domain");
+    assert_eq!(sx_lo, 0.0);
+    assert!((sx_hi - 11.0).abs() < 1e-9, "expected 10% headroom on max time 10 -> 11, got {sx_hi}");
+    assert_eq!(sy_lo, 0.0);
+    assert!((sy_hi - 1.08).abs() < 1e-9, "expected 8% headroom above 1.0 -> 1.08, got {sy_hi}");
+
+    // Negative or non-finite autolimit_margin fails validation.
+    let mut bad_ax = AxisSpec::linear("Bad");
+    bad_ax.autolimit_margin = Some((-0.05, 0.1));
+    assert!(bad_ax.validate().is_err());
+    bad_ax.autolimit_margin = Some((0.0, f64::NAN));
+    assert!(bad_ax.validate().is_err());
+    Ok(())
+}
+
+#[test]
+fn axis_end_scientific_multiplier_anchors_once_and_keeps_v13_compat() -> TestResult {
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 3)?;
+    for (r, (x, y)) in [(0.0, 0.0), (0.00005, 1_000_000.0), (0.00015, 2_000_000.0)].into_iter().enumerate() {
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let ds = DataSheet::new(SheetId::new("xy-sci-mult"), "SciMult", TableArchetype::Xy(xy))?;
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone())?;
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-sci-mult"), &ds)?;
+    gs.spec.x_axis.segments[0].min = Some(0.0);
+    gs.spec.x_axis.segments[0].max = Some(0.00015);
+    gs.spec.y_axis.segments[0].min = Some(0.0);
+    gs.spec.y_axis.segments[0].max = Some(2_000_000.0);
+
+    let sc: ChartScene = compile_graph(&gs, &doc)?;
+    assert_all_primitives_finite(&sc);
+    let texts = scene_texts(&sc);
+
+    let y_mult_count = texts.iter().filter(|t| t.as_str() == "\u{00D7}106").count();
+    let x_mult_count = texts.iter().filter(|t| t.as_str() == "\u{00D7}10-4").count();
+    assert_eq!(y_mult_count, 1, "expected exactly one Y-axis ×10^6 multiplier in {texts:?}");
+    assert_eq!(x_mult_count, 1, "expected exactly one X-axis ×10^-4 multiplier in {texts:?}");
+    assert!(!texts.iter().any(|t| t.contains("e6") || t.contains("e-4")), "tick labels should factor out 10^n: {texts:?}");
+
+    // Check superscript span formatting and axis-end placement.
+    let y_mult_prim = sc
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ScenePrimitive::Text(t) if t.rich.plain_text() == "\u{00D7}106" => Some(t),
+            _ => None,
+        })
+        .expect("Y multiplier primitive");
+    assert!(y_mult_prim.anchor_pt.y <= sc.plot_rect_pt.y, "Y multiplier must anchor above top of plot rect");
+    assert_eq!(y_mult_prim.anchor, TextAnchor::Start);
+
+    // LegacyV1 keeps pre-refactor ScientificE labels with no axis-end multiplier (F2.11).
+    let mut gs_legacy = gs.clone();
+    gs_legacy.spec.figure_style = FigureStyle::legacy_v1();
+    let sc_legacy = compile_graph(&gs_legacy, &doc)?;
+    let legacy_texts = scene_texts(&sc_legacy);
+    assert!(!legacy_texts.iter().any(|t| t.starts_with('\u{00D7}')), "LegacyV1 must not emit axis-end multipliers: {legacy_texts:?}");
+
+    // Backward-compatible v13 JSON deserialization without aspect_mode or autolimit_margin.
+    let mut json_val = serde_json::to_value(&gs.spec)?;
+    let obj = json_val.as_object_mut().expect("GraphSpec JSON object");
+    obj.remove("aspect_mode");
+    if let Some(y_obj) = obj.get_mut("y_axis").and_then(|v| v.as_object_mut()) {
+        y_obj.remove("autolimit_margin");
+    }
+    let decoded: GraphSpec = serde_json::from_value(json_val)?;
+    assert_eq!(decoded.aspect_mode, AspectMode::Auto);
+    assert_eq!(decoded.y_axis.autolimit_margin, None);
+    Ok(())
+}

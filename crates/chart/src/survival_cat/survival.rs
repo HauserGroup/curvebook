@@ -113,12 +113,13 @@ pub(super) fn compile_survival(
     let info_id = doc.paired_info_sheet_id(&graph.spec.primary_source_sheet_id);
     let legend_box_width_pt =
         crate::scales::auto_legend_box_width_pt(&graph.spec.legend, cohorts.iter().map(|c| c.label.as_str()), doc, info_id, typography);
+    let x_auto_max = if graph.spec.x_axis.autolimit_margin.is_some() { max_time } else { max_time * 1.05 };
     let (x_axis, y_axis, _) = layout_and_render_segmented_chrome(
         scene,
         graph,
         doc,
         &SegmentedFrameSpec {
-            x_bounds: (0.0, max_time * 1.05),
+            x_bounds: (0.0, x_auto_max),
             y_bounds: (0.0, y_auto_max),
             y2_bounds: None,
             cat_x: None,

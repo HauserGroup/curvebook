@@ -6,7 +6,7 @@ use super::annotations::{
     BracketLabelMode, CompactLetterDisplaySpec, GraphAnnotation, LegendSpec, PairwiseBracketSpec, PairwiseDisplayMode,
     deserialize_bounded_annotations,
 };
-use super::axis::{AxisSpec, CartesianOrientation, CategoricalTickSource, FramePreset, TickLabelFormat};
+use super::axis::{AspectMode, AxisSpec, CartesianOrientation, CategoricalTickSource, FramePreset, TickLabelFormat};
 use super::series::{
     ColorChannelMapping, ErrorBarSpec, GraphicalDataObject, GroupedArrangement, MultivariateGraphEncoding, MultivariatePlotMode, PointStyleOverride,
     ReplicateOverlayStyle, SeriesOffsetSpec, SeriesSpec, SizeChannelMapping, SummaryMeasure, default_gdo_for_archetype, default_marker_shape,
@@ -532,6 +532,9 @@ pub struct GraphSpec {
     /// Per-graph dismissed advisory `ChartWarning` codes (`F5.10`, `FD11`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dismissed_advisories: Vec<String>,
+    /// Plot-box aspect ratio constraint (`Auto`, `DataAspect`, or `Fixed(ratio)`).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub aspect_mode: AspectMode,
 }
 
 /// Return `true` only when `archetype` is a `MultipleVariables` study-level meta-analysis table
@@ -738,6 +741,7 @@ impl GraphSpec {
             hide_excluded_points: false,
             custom_title: false,
             dismissed_advisories: Vec::new(),
+            aspect_mode: AspectMode::Auto,
         }
     }
 
@@ -825,6 +829,8 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             hide_excluded_points: bool,
             #[serde(default)]
             dismissed_advisories: Vec<String>,
+            #[serde(default)]
+            aspect_mode: AspectMode,
         }
 
         let mut raw = RawGraphSpec::deserialize(deserializer)?;
@@ -864,6 +870,7 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             figure_style: raw.figure_style,
             hide_excluded_points: raw.hide_excluded_points,
             dismissed_advisories: raw.dismissed_advisories,
+            aspect_mode: raw.aspect_mode,
         };
         spec.validate_geometry_and_bounds().map_err(serde::de::Error::custom)?;
         Ok(spec)

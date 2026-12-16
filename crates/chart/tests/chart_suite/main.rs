@@ -5,6 +5,7 @@ mod common;
 
 mod adv_layout;
 mod annotations_and_layout;
+mod axes_scales_geometry;
 mod axes_ticks_equations_and_overlays;
 mod chart_v9_provenance_and_no_n;
 mod colorbar_and_colormaps;

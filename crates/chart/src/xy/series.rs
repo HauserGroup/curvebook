@@ -145,6 +145,13 @@ pub(crate) fn compile_xy_graph_with_options_and_typography(
         &YTickMarginLayout { has_y2, legend_reserve, fit_summary_w_pt: fit_summary_w, y_ticks: &y_preview_ticks, ..Default::default() },
         typography,
     );
+    if graph.spec.aspect_mode != curvebook_doc::AspectMode::Auto {
+        let r0 = scene.plot_rect_pt;
+        let x_pre = SegmentedAxis::build(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, r0.x, r0.right(), &x_vals, false, 0.0);
+        let x_span = crate::cartesian::axis_aspect_span(&x_pre);
+        let y_span = crate::cartesian::axis_aspect_span(&y_preview_axis);
+        scene.plot_rect_pt = crate::cartesian::apply_aspect_mode_to_plot_rect(r0, graph.spec.aspect_mode, x_span, y_span);
+    }
 
     let r = scene.plot_rect_pt;
     let x_axis = SegmentedAxis::build(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, r.x, r.right(), &x_vals, false, 0.0);
@@ -1323,7 +1330,7 @@ fn classify_axis_miss(axis: &SegmentedAxis, val: f64) -> AxisMissKind {
             AxisScale::Probit => "out_of_domain_probit",
             AxisScale::Logit(_) => "out_of_domain_logit",
             AxisScale::Reciprocal => "zero_on_reciprocal_axis",
-            AxisScale::Linear => "invalid_axis_coordinate",
+            AxisScale::Linear | AxisScale::Symlog10 { .. } | AxisScale::Asinh { .. } => "invalid_axis_coordinate",
         };
         AxisMissKind::DomainRejected(code, scale)
     } else if axis.segments.windows(2).any(|w| matches!(w, [a, b] if val > a.domain_min.max(a.domain_max) && val < b.domain_min.min(b.domain_max))) {

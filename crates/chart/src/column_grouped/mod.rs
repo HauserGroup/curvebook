@@ -482,6 +482,9 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
             typography,
         );
     }
+    if matches!(graph.spec.aspect_mode, curvebook_doc::AspectMode::Fixed(_)) {
+        scene.plot_rect_pt = crate::cartesian::apply_aspect_mode_to_plot_rect(scene.plot_rect_pt, graph.spec.aspect_mode, None, None);
+    }
     let r = scene.plot_rect_pt;
     let (x_axis, y_axis, y2_axis) = build_oriented_axes(
         graph,

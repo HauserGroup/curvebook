@@ -3,7 +3,10 @@
 //! Kept independent of `xy` and `survival_cat` so cartesian compilers share one acyclic
 //! margin/grid foundation without circular module imports.
 
-use curvebook_doc::{DataSheet, FramePreset, GraphSheet, GraphSpec, ProjectDocument, ResultCell, ResultTab, SheetId, TableArchetype};
+use curvebook_doc::{
+    AspectMode, DataSheet, DiagnosticPlotKind, FigureStyleProfile, FramePreset, GraphKind, GraphSheet, GraphSpec, ProjectDocument, ResultCell,
+    ResultTab, SheetId, TableArchetype,
+};
 use curvebook_math::AxisScale;
 use curvebook_text::{
     ExportTypography, LocaleNumberPolicy, RichText, format_axis_tick, measure_text_pt_with_typography, metrics::split_rich_text_lines, parse_markup,
@@ -508,6 +511,181 @@ pub(crate) fn update_plot_rect_for_labels_with_y_title(
 
     scene.plot_rect_pt = clamp_plot_rect(scene.width_pt, scene.height_pt, left, top, right, bottom);
     max_y_w
+}
+
+/// Resolve the effective [`AspectMode`] for `spec`, honoring `LegacyV1` (`F2.11`) and defaulting
+/// `AspectMode::Auto` to 1:1 scaling on `PcaBiplot`, `RocCurve`, and `ActualVsPredictedPlot` under `UnifiedV1`.
+pub(crate) fn effective_aspect_mode(
+    spec: &GraphSpec,
+    profile: FigureStyleProfile,
+    x_span_hint: Option<f64>,
+    y_span_hint: Option<f64>,
+) -> AspectMode {
+    if spec.aspect_mode != AspectMode::Auto {
+        return spec.aspect_mode;
+    }
+    if matches!(profile, FigureStyleProfile::LegacyV1) {
+        return AspectMode::Auto;
+    }
+    match spec.kind {
+        GraphKind::Diagnostic(DiagnosticPlotKind::PcaBiplot | DiagnosticPlotKind::ActualVsPredictedPlot) => {
+            if spec.x_axis.segments.len() == 1 && spec.y_axis.segments.len() == 1 { AspectMode::DataAspect } else { AspectMode::Auto }
+        }
+        GraphKind::Diagnostic(DiagnosticPlotKind::RocCurve) => {
+            if spec.x_axis.segments.len() == 1 && spec.y_axis.segments.len() == 1 {
+                match (x_span_hint, y_span_hint) {
+                    (Some(xs), Some(ys)) if xs > 0.0 && ys > 0.0 && (xs - ys).abs() > 1e-6 * xs.max(ys) => AspectMode::Fixed(1.0),
+                    _ => AspectMode::DataAspect,
+                }
+            } else {
+                AspectMode::Auto
+            }
+        }
+        _ => AspectMode::Auto,
+    }
+}
+
+/// Compute the continuous axis span in transformed axis coordinates for `DataAspect` locking.
+pub(crate) fn axis_aspect_span(axis: &crate::xy::SegmentedAxis) -> Option<f64> {
+    if axis.segments.len() != 1 {
+        return None;
+    }
+    let seg = axis.segments.first()?;
+    if seg.scale == AxisScale::Linear {
+        let span = (seg.domain_max - seg.domain_min).abs();
+        (span.is_finite() && span > 0.0).then_some(span)
+    } else {
+        let t0 = crate::scales::scale_transform(seg.scale, seg.domain_min)?;
+        let t1 = crate::scales::scale_transform(seg.scale, seg.domain_max)?;
+        let span = (t1 - t0).abs();
+        (span.is_finite() && span > 0.0).then_some(span)
+    }
+}
+
+/// Shrink `plot_rect` cleanly inside itself to satisfy `mode` without overflowing margins or collapsing tiny canvases.
+pub(crate) fn apply_aspect_mode_to_plot_rect(
+    plot_rect: RectPt,
+    mode: AspectMode,
+    x_span: Option<f64>,
+    y_span: Option<f64>,
+) -> RectPt {
+    let w = plot_rect.width;
+    let h = plot_rect.height;
+    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+        return plot_rect;
+    }
+    let target_ratio = match mode {
+        AspectMode::Auto => return plot_rect,
+        AspectMode::DataAspect => match (x_span, y_span) {
+            (Some(xs), Some(ys)) if xs.is_finite() && ys.is_finite() && xs > 0.0 && ys > 0.0 => {
+                let r = xs / ys;
+                if r.is_finite() && r > 0.0 { r } else { return plot_rect }
+            }
+            _ => return plot_rect,
+        },
+        AspectMode::Fixed(ratio) => {
+            if ratio.is_finite() && ratio > 0.0 {
+                ratio
+            } else {
+                return plot_rect;
+            }
+        }
+    };
+    let cur_ratio = w / h;
+    if !cur_ratio.is_finite() || (cur_ratio - target_ratio).abs() <= 1e-12 * cur_ratio.max(target_ratio) {
+        return plot_rect;
+    }
+    let (new_w, new_h) = if cur_ratio > target_ratio {
+        let cand_w = (h * target_ratio).min(w).max(1.0_f64.min(w));
+        (cand_w, h)
+    } else {
+        let cand_h = (w / target_ratio).min(h).max(1.0_f64.min(h));
+        (w, cand_h)
+    };
+    let new_x = plot_rect.x + 0.5 * (w - new_w);
+    let new_y = plot_rect.y + 0.5 * (h - new_h);
+    RectPt::new(new_x, new_y, new_w, new_h)
+}
+
+/// Anchor specification for placing an axis-end scientific multiplier (`× 10ⁿ`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AxisEndMultiplierLayout {
+    pub plot_rect: RectPt,
+    pub spine_coord_pt: f64,
+    pub is_horizontal: bool,
+    pub is_left: bool,
+    pub last_tick_right_pt: f64,
+    pub font_size_pt: f64,
+    pub canvas_size: (f64, f64),
+}
+
+/// Emit a single `× 10ⁿ` multiplier anchored at the end of an axis, returning extra bottom drop
+/// in points if an X-axis multiplier wrapped below the tick labels.
+pub(crate) fn emit_axis_end_scientific_multiplier(
+    primitives: &mut Vec<crate::scene::ScenePrimitive>,
+    rich: &RichText,
+    layout: AxisEndMultiplierLayout,
+    typography: &ExportTypography,
+) -> f64 {
+    use crate::scene::{PointPt, PositionedText, ScenePrimitive, TextAnchor};
+    let (cw, ch) = layout.canvas_size;
+    if !cw.is_finite() || !ch.is_finite() || cw <= 4.0 || ch <= 4.0 {
+        return 0.0;
+    }
+    let m = measure_text_pt_with_typography(rich, layout.font_size_pt, typography, None);
+    let r = layout.plot_rect;
+    let color = curvebook_palette::Rgba8::BLACK;
+    if layout.is_horizontal {
+        let inline_x = (layout.last_tick_right_pt + 5.0).max(r.right() + 4.0);
+        let inline_y = (layout.spine_coord_pt + 13.0).min((ch - m.descent_pt - 1.0).max(m.ascent_pt + 1.0));
+        if inline_x + m.width_pt <= cw - 2.0 {
+            primitives.push(ScenePrimitive::Text(PositionedText {
+                rich: rich.clone(),
+                anchor_pt: PointPt::new(inline_x, inline_y),
+                anchor: TextAnchor::Start,
+                font_size_pt: layout.font_size_pt,
+                rotation_deg: 0.0,
+                color,
+            }));
+            0.0
+        } else {
+            let below_x = r.right().min(cw - 2.0).max(m.width_pt + 2.0);
+            let below_y = (layout.spine_coord_pt + 13.0 + layout.font_size_pt * 1.15).min((ch - m.descent_pt - 1.0).max(m.ascent_pt + 1.0));
+            primitives.push(ScenePrimitive::Text(PositionedText {
+                rich: rich.clone(),
+                anchor_pt: PointPt::new(below_x, below_y),
+                anchor: TextAnchor::End,
+                font_size_pt: layout.font_size_pt,
+                rotation_deg: 0.0,
+                color,
+            }));
+            below_y - layout.spine_coord_pt + m.descent_pt
+        }
+    } else if layout.is_left {
+        let x = layout.spine_coord_pt.max(2.0).min((cw - m.width_pt - 2.0).max(2.0));
+        let y = (r.y - 4.0 - m.descent_pt).max(m.ascent_pt + 1.0).min((ch - 2.0).max(m.ascent_pt + 1.0));
+        primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: rich.clone(),
+            anchor_pt: PointPt::new(x, y),
+            anchor: TextAnchor::Start,
+            font_size_pt: layout.font_size_pt,
+            rotation_deg: 0.0,
+            color,
+        }));
+        0.0
+    } else {
+        let x = layout.spine_coord_pt.min(cw - 2.0).max(m.width_pt + 2.0);
+        let y = (r.y - 4.0 - m.descent_pt).max(m.ascent_pt + 1.0).min((ch - 2.0).max(m.ascent_pt + 1.0));
+        primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: rich.clone(),
+            anchor_pt: PointPt::new(x, y),
+            anchor: TextAnchor::End,
+            font_size_pt: layout.font_size_pt,
+            rotation_deg: 0.0,
+            color,
+        }));
+        0.0
+    }
 }
 
 pub(crate) fn format_result_cell(cell: &ResultCell) -> String {

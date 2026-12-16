@@ -4,7 +4,9 @@ use curvebook_math::{AxisScale, LogitDomain, SafeClamp};
 use super::super::MIN_FINITE_AXIS_SPAN;
 use super::super::mapping::{scale_inverse, scale_transform};
 use super::super::ticks::{clean_zero, nice_linear_step};
-use super::ticks::{compute_nice_bounds_for_scale, extend_lower_bound, extend_upper_bound, sample_auto_domain_max, sample_auto_domain_min};
+use super::ticks::{
+    compute_nice_bounds_for_scale, extend_lower_bound, extend_upper_bound, sample_auto_domain_max, sample_auto_domain_min, sanitize_autolimit_margin,
+};
 use super::{DomainResolveSource, MAX_SEGMENTS_PER_AXIS};
 use crate::scene::ChartWarning;
 
@@ -21,9 +23,11 @@ pub(super) fn resolve_all_segment_domains(
             return Vec::new();
         };
         let domain = match source {
-            DomainResolveSource::Bounds(data_bounds) => resolve_segment_domain(seg, data_bounds, None, axis_title, warnings),
-            DomainResolveSource::Samples { data_values, include_zero_if_linear, top_headroom_frac } => {
-                resolve_sample_segment_domain(seg, data_values, include_zero_if_linear, top_headroom_frac, warnings)
+            DomainResolveSource::Bounds { data_bounds, autolimit_margin } => {
+                resolve_segment_domain(seg, data_bounds, autolimit_margin, None, axis_title, warnings)
+            }
+            DomainResolveSource::Samples { data_values, include_zero_if_linear, top_headroom_frac, autolimit_margin } => {
+                resolve_sample_segment_domain_with_margin(seg, data_values, include_zero_if_linear, top_headroom_frac, autolimit_margin, warnings)
             }
         };
         return vec![domain];
@@ -72,7 +76,7 @@ fn compute_overall_multi_segment_bounds(
     let first_scale = first_seg.scale;
     let last_scale = last_seg.scale;
     match source {
-        DomainResolveSource::Bounds(data_bounds) => {
+        DomainResolveSource::Bounds { data_bounds, .. } => {
             let (d_lo, d_hi) = data_bounds?;
             if !d_lo.is_finite() || !d_hi.is_finite() {
                 return None;
@@ -89,7 +93,7 @@ fn compute_overall_multi_segment_bounds(
                 Some((ov_lo, lo_pair_hi))
             }
         }
-        DomainResolveSource::Samples { data_values, include_zero_if_linear, top_headroom_frac } => {
+        DomainResolveSource::Samples { data_values, include_zero_if_linear, top_headroom_frac, autolimit_margin } => {
             let valid_lo_raw: Vec<f64> =
                 data_values.iter().copied().filter(|&v| v.is_finite() && scale_transform(first_scale, v).is_some()).collect();
             let valid_lo = if first_scale == AxisScale::Reciprocal {
@@ -108,19 +112,27 @@ fn compute_overall_multi_segment_bounds(
                 return None;
             }
             let mut ov_lo = if !valid_lo.is_empty() {
-                sample_auto_domain_min(&valid_lo, first_scale, include_zero_if_linear)
+                sample_auto_domain_min(&valid_lo, first_scale, include_zero_if_linear, autolimit_margin)
             } else {
-                sample_auto_domain_min(&valid_hi, last_scale, include_zero_if_linear)
+                sample_auto_domain_min(&valid_hi, last_scale, include_zero_if_linear, autolimit_margin)
             };
             let mut ov_hi = if !valid_hi.is_empty() {
-                sample_auto_domain_max(&valid_hi, last_scale, top_headroom_frac)
+                sample_auto_domain_max(&valid_hi, last_scale, top_headroom_frac, autolimit_margin)
             } else {
-                sample_auto_domain_max(&valid_lo, first_scale, top_headroom_frac)
+                sample_auto_domain_max(&valid_lo, first_scale, top_headroom_frac, autolimit_margin)
             };
-            if matches!(first_scale, AxisScale::Linear) && include_zero_if_linear && ov_lo > 0.0 && ov_lo <= ov_hi {
+            if matches!(first_scale, AxisScale::Linear | AxisScale::Symlog10 { .. } | AxisScale::Asinh { .. })
+                && include_zero_if_linear
+                && ov_lo > 0.0
+                && ov_lo <= ov_hi
+            {
                 ov_lo = 0.0;
             }
-            if matches!(last_scale, AxisScale::Linear) && include_zero_if_linear && ov_hi < 0.0 && ov_lo <= ov_hi {
+            if matches!(last_scale, AxisScale::Linear | AxisScale::Symlog10 { .. } | AxisScale::Asinh { .. })
+                && include_zero_if_linear
+                && ov_hi < 0.0
+                && ov_lo <= ov_hi
+            {
                 ov_hi = 0.0;
             }
             if !ov_lo.is_finite() || !ov_hi.is_finite() || ov_lo >= ov_hi || is_degenerate_domain(ov_lo, ov_hi, first_scale) {
@@ -339,6 +351,14 @@ pub(super) fn default_domain_for_scale(scale: AxisScale, prev_hi: Option<f64>) -
             let lo = prev_hi.map_or(0.0, |p| p + 10.0);
             (lo, lo + 10.0)
         }
+        AxisScale::Symlog10 { linthresh } => {
+            let t = if linthresh.is_finite() && linthresh > 0.0 { linthresh } else { 1.0 };
+            prev_hi.map_or((-10.0 * t, 10.0 * t), |p| (p + t, p + 10.0 * t))
+        }
+        AxisScale::Asinh { scale } => {
+            let s = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+            prev_hi.map_or((-10.0 * s, 10.0 * s), |p| (p + s, p + 10.0 * s))
+        }
         AxisScale::Log10 | AxisScale::Log2 | AxisScale::Ln => {
             let lo = prev_hi.filter(|v| *v > 0.0).map_or(1.0, |p| p * 10.0);
             (lo, lo * 10.0)
@@ -421,6 +441,14 @@ pub(super) fn is_degenerate_domain(dmin: f64, dmax: f64, scale: AxisScale) -> bo
 pub(super) fn sample_default_domain(scale: AxisScale) -> (f64, f64) {
     match scale {
         AxisScale::Linear => (0.0, 1.0),
+        AxisScale::Symlog10 { linthresh } => {
+            let t = if linthresh.is_finite() && linthresh > 0.0 { linthresh } else { 1.0 };
+            (-10.0 * t, 10.0 * t)
+        }
+        AxisScale::Asinh { scale: s } => {
+            let sc = if s.is_finite() && s > 0.0 { s } else { 1.0 };
+            (-10.0 * sc, 10.0 * sc)
+        }
         AxisScale::Log10 | AxisScale::Ln | AxisScale::Reciprocal => (1.0, 100.0),
         AxisScale::Log2 => (1.0, 16.0),
         AxisScale::Logit(LogitDomain::Percent) | AxisScale::Probit => (1.0, 99.0),
@@ -445,7 +473,7 @@ fn expand_log_degenerate(center: f64, lo_mult: f64, hi_mult: f64, scale: AxisSca
 
 pub(super) fn expand_degenerate_domain(center: f64, scale: AxisScale) -> (f64, f64) {
     match scale {
-        AxisScale::Linear => {
+        AxisScale::Linear | AxisScale::Symlog10 { .. } | AxisScale::Asinh { .. } => {
             let safe_center = if center.is_finite() { center } else { 0.0 };
             let pad = linear_constant_pad(safe_center);
             let lo = if (safe_center - pad).is_finite() { safe_center - pad } else { -f64::MAX };
@@ -514,6 +542,7 @@ fn parse_explicit_bound(raw: Option<f64>, scale: AxisScale, label: &str, warning
 fn resolve_segment_domain(
     seg: &AxisSegment,
     data_bounds: Option<(f64, f64)>,
+    autolimit_margin: Option<(f64, f64)>,
     prev_hi: Option<f64>,
     axis_title: &str,
     warnings: &mut Vec<ChartWarning>,
@@ -521,7 +550,72 @@ fn resolve_segment_domain(
     let explicit_min = parse_explicit_bound(seg.min, seg.scale, "minimum", warnings);
     let explicit_max = parse_explicit_bound(seg.max, seg.scale, "maximum", warnings);
     let domain_spec = SegmentDomainSpec { explicit_min, explicit_max, axis_title, allow_reversed: true };
-    resolve_segment_domain_with_explicit(seg, &domain_spec, data_bounds, prev_hi, warnings)
+    let padded_bounds = apply_autolimit_to_bounds(data_bounds, seg.scale, explicit_min.is_none(), explicit_max.is_none(), autolimit_margin);
+    resolve_segment_domain_with_explicit(seg, &domain_spec, padded_bounds, prev_hi, warnings)
+}
+
+fn apply_autolimit_to_bounds(
+    bounds: Option<(f64, f64)>,
+    scale: AxisScale,
+    auto_min: bool,
+    auto_max: bool,
+    autolimit_margin: Option<(f64, f64)>,
+) -> Option<(f64, f64)> {
+    let (lo_raw, hi_raw) = bounds?;
+    let Some((lo_m, hi_m)) = sanitize_autolimit_margin(autolimit_margin) else {
+        return Some((lo_raw, hi_raw));
+    };
+    if !lo_raw.is_finite() || !hi_raw.is_finite() {
+        return Some((lo_raw, hi_raw));
+    }
+    let lo_in = lo_raw.min(hi_raw);
+    let hi_in = lo_raw.max(hi_raw);
+    let mut lo_out = lo_in;
+    let mut hi_out = hi_in;
+    match scale {
+        AxisScale::Linear => {
+            let span = (hi_in - lo_in).abs();
+            if auto_min {
+                lo_out = if lo_in == 0.0 && lo_m == 0.0 {
+                    0.0
+                } else if span.is_finite() {
+                    let cand = lo_in - lo_m * span;
+                    if cand.is_finite() { cand } else { lo_in }
+                } else {
+                    lo_in
+                };
+            }
+            if auto_max {
+                hi_out = if hi_in == 0.0 && hi_m == 0.0 {
+                    0.0
+                } else if span.is_finite() {
+                    let cand = hi_in + hi_m * span;
+                    if cand.is_finite() { cand } else { hi_in }
+                } else {
+                    hi_in
+                };
+            }
+        }
+        AxisScale::Symlog10 { .. } | AxisScale::Asinh { .. } => {
+            if let (Some(tl), Some(th)) = (scale_transform(scale, lo_in), scale_transform(scale, hi_in)) {
+                let t_span = (th - tl).abs().max(0.25);
+                if auto_min
+                    && !(lo_in == 0.0 && lo_m == 0.0)
+                    && let Some(v) = scale_inverse(scale, tl - lo_m * t_span)
+                {
+                    lo_out = v;
+                }
+                if auto_max
+                    && !(hi_in == 0.0 && hi_m == 0.0)
+                    && let Some(v) = scale_inverse(scale, th + hi_m * t_span)
+                {
+                    hi_out = v;
+                }
+            }
+        }
+        _ => {}
+    }
+    Some((clean_zero(lo_out), clean_zero(hi_out)))
 }
 
 #[derive(Clone, Copy)]
@@ -605,11 +699,23 @@ fn finalize_segment_domain(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn resolve_sample_segment_domain(
     seg: &AxisSegment,
     data_values: &[f64],
     include_zero_if_linear: bool,
     top_headroom_frac: f64,
+    warnings: &mut Vec<ChartWarning>,
+) -> (f64, f64) {
+    resolve_sample_segment_domain_with_margin(seg, data_values, include_zero_if_linear, top_headroom_frac, None, warnings)
+}
+
+pub(crate) fn resolve_sample_segment_domain_with_margin(
+    seg: &AxisSegment,
+    data_values: &[f64],
+    include_zero_if_linear: bool,
+    top_headroom_frac: f64,
+    autolimit_margin: Option<(f64, f64)>,
     warnings: &mut Vec<ChartWarning>,
 ) -> (f64, f64) {
     let scale = seg.scale;
@@ -619,13 +725,23 @@ pub(crate) fn resolve_sample_segment_domain(
     let explicit_min = parse_explicit_bound(seg.min, scale, "minimum", warnings);
     let explicit_max = parse_explicit_bound(seg.max, scale, "maximum", warnings);
 
-    let mut dmin = explicit_min.unwrap_or_else(|| sample_auto_domain_min(&seg_valid, scale, include_zero_if_linear));
-    let mut dmax = explicit_max.unwrap_or_else(|| sample_auto_domain_max(&seg_valid, scale, top_headroom_frac));
+    let mut dmin = explicit_min.unwrap_or_else(|| sample_auto_domain_min(&seg_valid, scale, include_zero_if_linear, autolimit_margin));
+    let mut dmax = explicit_max.unwrap_or_else(|| sample_auto_domain_max(&seg_valid, scale, top_headroom_frac, autolimit_margin));
 
-    if explicit_min.is_none() && matches!(scale, AxisScale::Linear) && include_zero_if_linear && dmin > 0.0 && dmin <= dmax {
+    if explicit_min.is_none()
+        && matches!(scale, AxisScale::Linear | AxisScale::Symlog10 { .. } | AxisScale::Asinh { .. })
+        && include_zero_if_linear
+        && dmin > 0.0
+        && dmin <= dmax
+    {
         dmin = 0.0;
     }
-    if explicit_max.is_none() && matches!(scale, AxisScale::Linear) && include_zero_if_linear && dmax < 0.0 && dmin <= dmax {
+    if explicit_max.is_none()
+        && matches!(scale, AxisScale::Linear | AxisScale::Symlog10 { .. } | AxisScale::Asinh { .. })
+        && include_zero_if_linear
+        && dmax < 0.0
+        && dmin <= dmax
+    {
         dmax = 0.0;
     }
     if explicit_min.is_some() && explicit_max.is_none() && dmax <= dmin {
@@ -654,8 +770,8 @@ pub(crate) fn resolve_sample_segment_domain(
         let neg: Vec<f64> = seg_valid.iter().copied().filter(|&v| v < 0.0).collect();
         let chosen = if !pos.is_empty() { &pos } else { &neg };
         if !chosen.is_empty() {
-            let mut rmin = sample_auto_domain_min(chosen, AxisScale::Reciprocal, false);
-            let mut rmax = sample_auto_domain_max(chosen, AxisScale::Reciprocal, top_headroom_frac);
+            let mut rmin = sample_auto_domain_min(chosen, AxisScale::Reciprocal, false, None);
+            let mut rmax = sample_auto_domain_max(chosen, AxisScale::Reciprocal, top_headroom_frac, None);
             if is_degenerate_domain(rmin, rmax, AxisScale::Reciprocal) {
                 (rmin, rmax) = expand_degenerate_domain(rmin, AxisScale::Reciprocal);
             }
@@ -834,7 +950,7 @@ pub(crate) fn resolve_exact_domain_with_warnings(axis: &AxisSpec, data_min: f64,
     let segs = normalize_segment_slice(&axis.segments, &axis.title, warnings);
     let seg = segs.first();
     let scale = seg.map_or(AxisScale::Linear, |s| s.scale);
-    let (raw_lo, raw_hi) = sanitize_linear_range(data_min, data_max, (0.0, 1.0));
+    let (raw_lo_in, raw_hi_in) = sanitize_linear_range(data_min, data_max, (0.0, 1.0));
 
     let explicit_min = match seg.and_then(|s| s.min) {
         Some(v) if v.is_finite() => Some(v),
@@ -852,6 +968,15 @@ pub(crate) fn resolve_exact_domain_with_warnings(axis: &AxisSpec, data_min: f64,
         }
         None => None,
     };
+
+    let (raw_lo, raw_hi) = apply_autolimit_to_bounds(
+        Some((raw_lo_in, raw_hi_in)),
+        scale,
+        explicit_min.is_none(),
+        explicit_max.is_none(),
+        axis.autolimit_margin,
+    )
+    .unwrap_or((raw_lo_in, raw_hi_in));
 
     let mut lo = explicit_min.unwrap_or(raw_lo);
     let mut hi = explicit_max.unwrap_or(raw_hi);
@@ -875,7 +1000,7 @@ pub(crate) fn resolve_exact_domain_with_warnings(axis: &AxisSpec, data_min: f64,
         AxisScale::Reciprocal => {
             (lo, hi) = repair_reciprocal_exact_domain(lo, hi, raw_lo, raw_hi, explicit_min, explicit_max, warnings);
         }
-        AxisScale::Linear => {}
+        AxisScale::Linear | AxisScale::Symlog10 { .. } | AxisScale::Asinh { .. } => {}
     }
 
     let valid_explicit_min = explicit_min.is_some_and(|v| scale_transform(scale, v).is_some());

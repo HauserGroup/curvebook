@@ -1,7 +1,7 @@
 use curvebook_doc::AxisSegment;
 use curvebook_math::{AxisScale, LogitDomain, SafeClamp};
 
-use super::super::mapping::scale_transform;
+use super::super::mapping::{scale_inverse, scale_transform};
 use super::super::ticks::{clean_zero, nice_linear_step};
 use super::super::{LOG_POSITIVE_FLOOR_DEFAULT, MIN_FINITE_AXIS_SPAN};
 use super::build::{linear_constant_pad, prob_auto_domain_max, prob_auto_domain_min, sample_default_domain};
@@ -59,6 +59,14 @@ fn sanitize_top_headroom_frac(top_headroom_frac: f64) -> f64 {
     if top_headroom_frac.is_finite() { top_headroom_frac.clamp_or_lo(0.0, DEFAULT_AUTORANGE_HEADROOM.max_extra_headroom_frac) } else { 0.0 }
 }
 
+pub(super) fn sanitize_autolimit_margin(margin: Option<(f64, f64)>) -> Option<(f64, f64)> {
+    let (lo, hi) = margin?;
+    if !lo.is_finite() || !hi.is_finite() || lo < 0.0 || hi < 0.0 {
+        return None;
+    }
+    Some((lo.clamp_or_lo(0.0, 2.0), hi.clamp_or_lo(0.0, 2.0)))
+}
+
 pub(super) fn log_auto_domain_max(raw_max: f64, scale: AxisScale, top_headroom_frac: f64) -> f64 {
     let headroom = sanitize_top_headroom_frac(top_headroom_frac);
     let padded = raw_max * (1.0 + headroom);
@@ -77,21 +85,50 @@ pub(super) fn log_auto_domain_max(raw_max: f64, scale: AxisScale, top_headroom_f
     }
 }
 
-pub(super) fn sample_auto_domain_min(valid: &[f64], scale: AxisScale, include_zero_if_linear: bool) -> f64 {
+fn symmetric_scale_pad_bound(
+    target: f64,
+    other: f64,
+    scale: AxisScale,
+    frac: f64,
+    is_upper: bool,
+) -> f64 {
+    if let (Some(t_target), Some(t_other)) = (scale_transform(scale, target), scale_transform(scale, other)) {
+        let t_span = (t_target - t_other).abs().max(0.25);
+        let t_padded = if is_upper { t_target + frac * t_span } else { t_target - frac * t_span };
+        if let Some(inv) = scale_inverse(scale, t_padded)
+            && inv.is_finite()
+        {
+            return clean_zero(inv);
+        }
+    }
+    clean_zero(target)
+}
+
+pub(super) fn sample_auto_domain_min(
+    valid: &[f64],
+    scale: AxisScale,
+    include_zero_if_linear: bool,
+    autolimit_margin: Option<(f64, f64)>,
+) -> f64 {
     let raw_min = valid.iter().copied().fold(f64::INFINITY, f64::min);
     let raw_max = valid.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     if !raw_min.is_finite() {
         return sample_default_domain(scale).0;
     }
+    let lo_margin = sanitize_autolimit_margin(autolimit_margin).map(|(l, _)| l);
     match scale {
         AxisScale::Linear => {
             let base = if include_zero_if_linear && raw_min > 0.0 { 0.0 } else { raw_min };
+            if base == 0.0 && lo_margin == Some(0.0) {
+                return 0.0;
+            }
             let raw_span = raw_max - base;
+            let eff_margin = lo_margin.unwrap_or(if !include_zero_if_linear || base < 0.0 { 0.06 } else { 0.0 });
             let (step, padded_base) = if raw_span.is_finite() {
                 let span = raw_span.max(base.abs() * 0.1);
                 let safe_span = if span.is_finite() && span > MIN_FINITE_AXIS_SPAN { span } else { 1.0 };
-                let adj = if !include_zero_if_linear || base < 0.0 {
-                    let b = base - 0.06 * safe_span;
+                let adj = if eff_margin > 0.0 {
+                    let b = base - eff_margin * safe_span;
                     if b.is_finite() { b } else { base }
                 } else {
                     base
@@ -101,8 +138,8 @@ pub(super) fn sample_auto_domain_min(valid: &[f64], scale: AxisScale, include_ze
                 let half_span = (0.5 * raw_max - 0.5 * base).max(MIN_FINITE_AXIS_SPAN);
                 let half_step = nice_linear_step(half_span / 5.0);
                 let full_step = if (2.0 * half_step).is_finite() { 2.0 * half_step } else { half_span };
-                let adj = if !include_zero_if_linear || base < 0.0 {
-                    let b = base - 0.12 * half_span;
+                let adj = if eff_margin > 0.0 {
+                    let b = base - (2.0 * eff_margin) * half_span;
                     if b.is_finite() { b } else { base }
                 } else {
                     base
@@ -110,7 +147,18 @@ pub(super) fn sample_auto_domain_min(valid: &[f64], scale: AxisScale, include_ze
                 (full_step, adj)
             };
             let snapped = (padded_base / step).floor() * step;
-            clean_zero(if snapped.is_finite() { snapped } else { base })
+            let out = if snapped.is_finite() { snapped } else { base };
+            if lo_margin == Some(0.0) && base >= 0.0 && out < 0.0 { 0.0 } else { clean_zero(out) }
+        }
+        AxisScale::Symlog10 { .. } | AxisScale::Asinh { .. } => {
+            if include_zero_if_linear && raw_min >= 0.0 {
+                return 0.0;
+            }
+            let eff_margin = lo_margin.unwrap_or(if raw_min == 0.0 && raw_max > 0.0 { 0.0 } else { 0.05 });
+            if eff_margin == 0.0 {
+                return clean_zero(raw_min);
+            }
+            symmetric_scale_pad_bound(raw_min, raw_max, scale, eff_margin, false)
         }
         AxisScale::Log10 | AxisScale::Log2 | AxisScale::Ln => log_auto_domain_min(raw_min, scale),
         AxisScale::Logit(LogitDomain::Percent) | AxisScale::Probit => prob_auto_domain_min(raw_min, 100.0, scale),
@@ -125,16 +173,25 @@ pub(super) fn sample_auto_domain_min(valid: &[f64], scale: AxisScale, include_ze
     }
 }
 
-pub(super) fn sample_auto_domain_max(valid: &[f64], scale: AxisScale, top_headroom_frac: f64) -> f64 {
+pub(super) fn sample_auto_domain_max(
+    valid: &[f64],
+    scale: AxisScale,
+    top_headroom_frac: f64,
+    autolimit_margin: Option<(f64, f64)>,
+) -> f64 {
     let raw_min = valid.iter().copied().fold(f64::INFINITY, f64::min);
     let raw_max = valid.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     if !raw_max.is_finite() {
         return sample_default_domain(scale).1;
     }
+    let hi_margin = sanitize_autolimit_margin(autolimit_margin).map(|(_, h)| h);
     match scale {
         AxisScale::Linear => {
+            if raw_max == 0.0 && hi_margin == Some(0.0) {
+                return 0.0;
+            }
             let raw_span = raw_max - raw_min;
-            let headroom = DEFAULT_AUTORANGE_HEADROOM.base_linear_headroom_frac + sanitize_top_headroom_frac(top_headroom_frac);
+            let headroom = hi_margin.unwrap_or_else(|| DEFAULT_AUTORANGE_HEADROOM.base_linear_headroom_frac + sanitize_top_headroom_frac(top_headroom_frac));
             let clamp_neg_to_zero = DEFAULT_AUTORANGE_HEADROOM.clamp_negative_max_at_zero && raw_max < 0.0 && raw_min < raw_max;
             let (step, padded) = if raw_span.is_finite() {
                 let span = raw_span.max(raw_max.abs() * 0.1);
@@ -153,7 +210,14 @@ pub(super) fn sample_auto_domain_max(valid: &[f64], scale: AxisScale, top_headro
             let snapped = (padded / step).ceil() * step;
             clean_zero(if snapped.is_finite() { snapped } else { raw_max })
         }
-        AxisScale::Log10 | AxisScale::Log2 | AxisScale::Ln => log_auto_domain_max(raw_max, scale, top_headroom_frac),
+        AxisScale::Symlog10 { .. } | AxisScale::Asinh { .. } => {
+            let eff_margin = hi_margin.unwrap_or_else(|| 0.05 + sanitize_top_headroom_frac(top_headroom_frac));
+            if eff_margin == 0.0 {
+                return clean_zero(raw_max);
+            }
+            symmetric_scale_pad_bound(raw_max, raw_min, scale, eff_margin, true)
+        }
+        AxisScale::Log10 | AxisScale::Log2 | AxisScale::Ln => log_auto_domain_max(raw_max, scale, hi_margin.unwrap_or(top_headroom_frac)),
         AxisScale::Logit(LogitDomain::Percent) | AxisScale::Probit => prob_auto_domain_max(raw_max, 100.0, scale),
         AxisScale::Logit(LogitDomain::Proportion) => prob_auto_domain_max(raw_max, 1.0, scale),
         AxisScale::Reciprocal => {
@@ -169,6 +233,21 @@ pub(super) fn sample_auto_domain_max(valid: &[f64], scale: AxisScale, top_headro
 pub(super) fn compute_nice_bounds_for_scale(lo: f64, hi: f64, scale: AxisScale) -> (f64, f64) {
     match scale {
         AxisScale::Linear => nice_linear_bounds(lo, hi),
+        AxisScale::Symlog10 { .. } | AxisScale::Asinh { .. } => {
+            if !lo.is_finite() || !hi.is_finite() {
+                return sample_default_domain(scale);
+            }
+            let (a, b) = (lo.min(hi), lo.max(hi));
+            if (b - a).abs() <= MIN_FINITE_AXIS_SPAN {
+                let pad = linear_constant_pad(a);
+                let out_lo = if (a - pad).is_finite() { a - pad } else { -f64::MAX };
+                let out_hi = if (b + pad).is_finite() { b + pad } else { f64::MAX };
+                return (clean_zero(out_lo), clean_zero(out_hi));
+            }
+            let out_lo = if a == 0.0 { 0.0 } else { clean_zero(a) };
+            let out_hi = if b == 0.0 { 0.0 } else { clean_zero(b) };
+            (out_lo, out_hi)
+        }
         AxisScale::Log10 => nice_log_bounds(lo, hi, 10.0, scale),
         AxisScale::Log2 => nice_log_bounds(lo, hi, 2.0, scale),
         AxisScale::Ln => nice_log_bounds(lo, hi, std::f64::consts::E, scale),
@@ -260,7 +339,7 @@ pub(super) fn extend_upper_bound(lo: f64, scale: AxisScale) -> f64 {
         }
         AxisScale::Logit(LogitDomain::Proportion) => prob_auto_domain_max(lo, 1.0, scale),
         AxisScale::Logit(LogitDomain::Percent) | AxisScale::Probit => prob_auto_domain_max(lo, 100.0, scale),
-        AxisScale::Linear => {
+        AxisScale::Linear | AxisScale::Symlog10 { .. } | AxisScale::Asinh { .. } => {
             let cand = lo + linear_constant_pad(lo);
             if cand.is_finite() { cand } else { f64::MAX }
         }
@@ -293,7 +372,7 @@ pub(super) fn extend_lower_bound(hi: f64, scale: AxisScale) -> f64 {
         }
         AxisScale::Logit(LogitDomain::Proportion) => prob_auto_domain_min(hi, 1.0, scale),
         AxisScale::Logit(LogitDomain::Percent) | AxisScale::Probit => prob_auto_domain_min(hi, 100.0, scale),
-        AxisScale::Linear => {
+        AxisScale::Linear | AxisScale::Symlog10 { .. } | AxisScale::Asinh { .. } => {
             let cand = hi - linear_constant_pad(hi);
             if cand.is_finite() { cand } else { -f64::MAX }
         }
