@@ -376,7 +376,8 @@ fn spike_s2_outline_text_mode_emits_vector_paths_without_text_operators() -> Res
 fn spike_s2_error_guards_and_unbalanced_clip_safety() -> Result<(), String> {
     assert_eq!(render_pdf_pages(&[], &PdfExportOptions::default()), Err(PdfError::EmptyDocument));
 
-    let bad_scene = ChartScene { width_pt: 0.0, ..ChartScene::new("bad", "Bad", 100.0, 100.0, None) };
+    let mut bad_scene = ChartScene::new("bad", "Bad", 100.0, 100.0, None);
+    bad_scene.width_pt = 0.0;
     assert!(matches!(render_pdf(&bad_scene, &PdfExportOptions::default()), Err(PdfError::InvalidScene { .. })));
 
     let bad_trim = PdfExportOptions { trim_pt: Some(RectPt::new(0.0, 0.0, 0.0, 100.0)), ..PdfExportOptions::default() };

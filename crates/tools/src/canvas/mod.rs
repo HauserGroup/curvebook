@@ -644,24 +644,9 @@ mod tests {
     }
 
     fn sample_scene() -> ChartScene {
-        ChartScene {
-            sheet_id: "g-1".into(),
-            title: "Sample".into(),
-            width_pt: 400.0,
-            height_pt: 300.0,
-            background: Some(Rgba8::WHITE),
-            plot_rect_pt: RectPt::new(60.0, 40.0, 280.0, 200.0),
-            primitives: Vec::new(),
-            warnings: Vec::new(),
-            plotted_points: Vec::new(),
-            text_hit_targets: Vec::new(),
-            resolved_x_domain: None,
-            resolved_y_domain: None,
-            custom_bracket_labels: Vec::new(),
-            direct_labels: Vec::new(),
-            annotation_spans: Vec::new(),
-            raster_layers: Vec::new(),
-        }
+        let mut scene = ChartScene::new("g-1", "Sample", 400.0, 300.0, Some(Rgba8::WHITE));
+        scene.plot_rect_pt = RectPt::new(60.0, 40.0, 280.0, 200.0);
+        scene
     }
 
     fn sample_data_sheet() -> DataSheet {

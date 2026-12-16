@@ -486,43 +486,38 @@ fn map_scene_geometry(
             next
         })
         .collect();
-    ChartScene {
-        sheet_id: scene.sheet_id.clone(),
-        title: scene.title.clone(),
-        width_pt,
-        height_pt,
-        background: scene.background,
-        plot_rect_pt: map_rect(scene.plot_rect_pt),
-        primitives,
-        warnings: scene.warnings.clone(),
-        plotted_points,
-        text_hit_targets,
-        resolved_x_domain: scene.resolved_x_domain,
-        resolved_y_domain: scene.resolved_y_domain,
-        custom_bracket_labels: scene.custom_bracket_labels.clone(),
-        direct_labels: scene
-            .direct_labels
-            .iter()
-            .map(|dl| {
-                let mut next = dl.clone();
-                next.default_anchor_pt = map_pt(dl.default_anchor_pt);
-                next.anchor_pt = map_pt(dl.anchor_pt);
-                next.bounds_pt = map_rect(dl.bounds_pt);
-                next
-            })
-            .collect(),
-        annotation_spans: scene.annotation_spans.clone(),
-        raster_layers: scene
-            .raster_layers
-            .iter()
-            .map(|layer| {
-                let mut next = layer.clone();
-                next.bounds_pt = map_rect(layer.bounds_pt);
-                next.clip = layer.clip.map(&map_rect);
-                next
-            })
-            .collect(),
-    }
+    let mut out = ChartScene::new(scene.sheet_id.clone(), scene.title.clone(), width_pt, height_pt, scene.background);
+    out.plot_rect_pt = map_rect(scene.plot_rect_pt);
+    out.primitives = primitives;
+    out.warnings = scene.warnings.clone();
+    out.plotted_points = plotted_points;
+    out.text_hit_targets = text_hit_targets;
+    out.resolved_x_domain = scene.resolved_x_domain;
+    out.resolved_y_domain = scene.resolved_y_domain;
+    out.custom_bracket_labels = scene.custom_bracket_labels.clone();
+    out.direct_labels = scene
+        .direct_labels
+        .iter()
+        .map(|dl| {
+            let mut next = dl.clone();
+            next.default_anchor_pt = map_pt(dl.default_anchor_pt);
+            next.anchor_pt = map_pt(dl.anchor_pt);
+            next.bounds_pt = map_rect(dl.bounds_pt);
+            next
+        })
+        .collect();
+    out.annotation_spans = scene.annotation_spans.clone();
+    out.raster_layers = scene
+        .raster_layers
+        .iter()
+        .map(|layer| {
+            let mut next = layer.clone();
+            next.bounds_pt = map_rect(layer.bounds_pt);
+            next.clip = layer.clip.map(&map_rect);
+            next
+        })
+        .collect();
+    out
 }
 
 fn scale_scene_for_print(scene: &ChartScene, factor: f64) -> ChartScene {
