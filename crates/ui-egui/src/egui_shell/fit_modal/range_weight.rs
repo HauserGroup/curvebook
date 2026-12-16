@@ -220,9 +220,10 @@ pub(super) fn render_fit_weight_tab(
         ui.add_space(m.space_xs);
         super::super::ui_kit::settings_card(ui, tokens, None, |ui| {
             let mut form = FormCtx::modal(ui, tokens, meta);
+            let mut first_group = true;
             if !rout_active {
                 render_fit_outlier_controls(&mut form, spec, nl, locale, intents);
-                form.ui.add_space(m.space_sm);
+                first_group = false;
             }
 
             let y_wt_en = if matches!(nl.weighting, WeightingScheme::RelativeSquare | WeightingScheme::Relative | WeightingScheme::GeneralPowerY(_))
@@ -232,9 +233,10 @@ pub(super) fn render_fit_weight_tab(
             } else {
                 ControlEnablement::disabled("Applies to Y-dependent weighting schemes (1/Y^2, 1/|Y|, 1/|Y|^k).")
             };
-            form.section_title_with_tooltip(
+            form.disclosure_subgroup_title(
                 tr(locale, "fit.wt.src.title"),
-                "Compute Y-dependent weights from observed Y values or iteratively from model-predicted Y values.",
+                Some("Compute Y-dependent weights from observed Y values or iteratively from model-predicted Y values."),
+                first_group,
             );
             if let Some(src) = form.segmented_row([
                 SegmentItem::new(
@@ -255,10 +257,10 @@ pub(super) fn render_fit_weight_tab(
                 edit_fit_draft(spec, intents, |fit| fit.weighting_source = src);
             }
 
-            form.ui.add_space(m.space_sm);
-            form.section_title_with_tooltip(
+            form.disclosure_subgroup_title(
                 tr(locale, "fit.rep.title"),
-                "Fit every individual replicate observation (preserving degrees of freedom) or fit only the mean of each row.",
+                Some("Fit every individual replicate observation (preserving degrees of freedom) or fit only the mean of each row."),
+                false,
             );
             if let Some(mode) = form.segmented_row([
                 SegmentItem::new(
@@ -277,10 +279,10 @@ pub(super) fn render_fit_weight_tab(
                 edit_fit_draft(spec, intents, |fit| fit.replicate_fit_mode = mode);
             }
 
-            form.ui.add_space(m.space_sm);
-            form.section_title_with_tooltip(
+            form.disclosure_subgroup_title(
                 tr(locale, "fit.conv.title"),
-                "Control optimizer iteration budget and stopping tolerance (stricter convergence takes slightly longer on stiff models).",
+                Some("Control optimizer iteration budget and stopping tolerance (stricter convergence takes slightly longer on stiff models)."),
+                false,
             );
             if let Some(strictness) = form.segmented_row([
                 SegmentItem::new(

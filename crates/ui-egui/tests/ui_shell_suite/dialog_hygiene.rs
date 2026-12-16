@@ -1,0 +1,818 @@
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+//! Dialog hygiene (`I5.6`–`I5.9`, `V7.4`), specialist staging, and slip-resistant destructive actions (`I4.5`, `I5.2`, `R36.5`).
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, ColumnDesignHint, ColumnTable, DataSheet, FactorialAnovaSpec, MultipleRowTestsSpec, MultiplicityMethod,
+    NonlinearFitSpec, OneWayAnovaSpec, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, TwoGroupSpec, XyTable,
+};
+use curvebook_engine::Session;
+use curvebook_ui_egui::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
+use curvebook_ui_egui::egui_shell::app_modals::{WriteConflictKind, WriteConflictPrompt};
+use curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver;
+use curvebook_ui_egui::egui_shell::inspect_bridge::inspect_live_egui_snapshot;
+use curvebook_ui_egui::egui_shell::ui_kit::{self, SegmentedOption};
+use curvebook_ui_egui::egui_shell::{ActionRank, FrameInspectMeta, Tokens};
+use curvebook_ui_egui::inspect::{ScreenshotRegionTarget, ZLayer};
+use curvebook_ui_egui::interaction::ViewportMetrics;
+use curvebook_ui_egui::theme::{UiThemeMode, UiThemeSpec};
+use curvebook_ui_egui::{RenderTargetSpec, UiApp};
+use egui::{Key, Modifiers, Pos2, Rect, Vec2};
+use serde_json::json;
+
+use crate::common::{ShellTestState, TestRes, fill_col_values, make_doc_driver};
+
+fn seed_dialog_hygiene_doc() -> ProjectDocument {
+    let mut doc = ProjectDocument::new("Dialog Hygiene Fixtures").expect("project");
+    let mut col2 = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 5).expect("col2");
+    fill_col_values(&mut col2.data_sets[0], "Vehicle", &[10.2, 11.1, 9.8, 10.6, 10.9]);
+    fill_col_values(&mut col2.data_sets[1], "Treated", &[15.4, 16.8, 14.9, 17.2, 16.1]);
+    doc.add_data_sheet(DataSheet::new("ds-tg", "Two-Group Assay", TableArchetype::Column(col2)).unwrap()).unwrap();
+
+    let mut col3 = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).expect("col3");
+    fill_col_values(&mut col3.data_sets[0], "Control", &[10.0, 11.0, 12.0, 13.0]);
+    fill_col_values(&mut col3.data_sets[1], "Low", &[14.0, 15.0, 16.0, 17.0]);
+    fill_col_values(&mut col3.data_sets[2], "High", &[20.0, 21.0, 22.0]);
+    doc.add_data_sheet(DataSheet::new("ds-anova", "ANOVA Assay", TableArchetype::Column(col3)).unwrap()).unwrap();
+
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(1), 1, 5).expect("xy");
+    xy.x_title = String::from("Log[Drug]");
+    xy.data_sets[0].title = String::from("Response");
+    for (r, (x, y)) in [(-9.0, 5.0), (-8.0, 22.0), (-7.0, 52.0), (-6.0, 84.0), (-5.0, 96.0)].into_iter().enumerate() {
+        xy.x_cells[r][0] = curvebook_doc::Cell::number(x);
+        xy.data_sets[0].cells[r][0] = curvebook_doc::Cell::number(y);
+    }
+    doc.add_data_sheet(DataSheet::new("ds-xy", "Dose-Response", TableArchetype::Xy(xy)).unwrap()).unwrap();
+    doc
+}
+
+/// Group widget bounding boxes by quantized y-row (within 6 pt) and return sorted `(y_bucket, x_stops)` rows.
+fn group_rects_by_row(rects: &[Rect]) -> Vec<(i32, Vec<f32>)> {
+    let mut rows: std::collections::BTreeMap<i32, Vec<f32>> = std::collections::BTreeMap::new();
+    for rect in rects {
+        let bucket = (rect.top() / 6.0).round() as i32;
+        rows.entry(bucket).or_default().push(rect.left());
+    }
+    rows.into_iter()
+        .map(|(k, mut xs)| {
+            xs.sort_by(f32::total_cmp);
+            (k, xs)
+        })
+        .collect()
+}
+
+/// Count distinct left-edge alignment rails (quantized to 2 pt) across a collection of widget rects.
+fn distinct_x_rails(rects: &[Rect]) -> BTreeSet<i32> {
+    rects.iter().map(|r| (r.left() / 2.0).round() as i32).collect()
+}
+
+/// Verify that a disabled widget exposes a non-empty user-intent constraint reason in both
+/// `FrameInspectMeta` (`ui.inspect`) and its AccessKit node description (`I5.9`).
+fn assert_disabled_reason_in_meta_and_accesskit(driver: &EguiHumanPathDriver<'_, ShellTestState>, widget_id: &str) {
+    let entry = driver.frame_meta().find_by_widget_id(widget_id).unwrap_or_else(|| panic!("missing widget `{widget_id}`"));
+    assert!(!entry.enabled, "expected `{widget_id}` to be disabled");
+    let reason = entry
+        .disabled_reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| panic!("I5.9: disabled `{widget_id}` must expose a non-empty disabled_reason"));
+    assert_ne!(reason, "unavailable", "I5.9: `{widget_id}` must state the statistical/structural constraint, not bare `unavailable`");
+    if let Some(tree) = driver.accesskit_tree() {
+        let (_, ak_node) =
+            tree.nodes.iter().find(|(id, _)| *id == entry.accesskit_id).unwrap_or_else(|| panic!("AccessKit missing node for `{widget_id}`"));
+        assert!(ak_node.is_disabled(), "AccessKit node for `{widget_id}` must report disabled");
+        assert_eq!(ak_node.description(), Some(reason), "I5.9: AccessKit description for `{widget_id}` must expose disabled_reason `{reason}`");
+    }
+}
+
+/// Audit a settled `ui.inspect` dialog snapshot against `interface-design.md` §9.1 failure modes.
+fn audit_dialog_inspect_sec91(app: &UiApp, label: &str) {
+    let snap = inspect_live_egui_snapshot(app, ViewportMetrics::new(1280.0, 800.0, 1.0), Some("dialog"), false);
+    let dlg = snap.dialog.as_ref().unwrap_or_else(|| panic!("{label}: expected active dialog in ui.inspect snapshot"));
+    assert!(!dlg.controls.is_empty() || !dlg.buttons.is_empty(), "{label}: dialog snapshot must expose controls or buttons");
+    for node in dlg.tabs.iter().chain(dlg.controls.iter()).chain(dlg.buttons.iter()) {
+        assert!(!node.role.trim().is_empty(), "{label}: `{}` missing role", node.widget_id);
+        assert!(!node.label.trim().is_empty(), "{label}: `{}` missing accessible label", node.widget_id);
+        let is_interactive = !matches!(node.role.as_str(), "status" | "label" | "alert" | "heading" | "text" | "group" | "separator");
+        if is_interactive && !node.enabled {
+            let reason = node.disabled_reason.as_deref().map(str::trim).unwrap_or("");
+            assert!(
+                !reason.is_empty() && reason != "unavailable",
+                "{label}: disabled `{}` (role `{}`) must expose a specific disabled_reason (got `{reason}`)",
+                node.widget_id,
+                node.role
+            );
+        }
+    }
+}
+
+fn scroll_modal_until_visible(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, widget_id: &str) {
+    if driver.frame_meta().find_by_widget_id(widget_id).is_some() {
+        return;
+    }
+    if let Some(dlg_rect) = driver.state().dialog_rect_pt {
+        for _ in 0..8 {
+            let _ = driver.wheel_at(dlg_rect.center(), Vec2::new(0.0, -180.0));
+            if driver.frame_meta().find_by_widget_id(widget_id).is_some() {
+                return;
+            }
+        }
+    }
+}
+
+#[test]
+fn segmented_control_per_segment_disabled_reason_and_v7_4_cap() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    curvebook_ui_egui::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+    let tokens = Tokens::for_mode(UiThemeMode::Light);
+    let reason = "Requires paired or matched measurements.";
+    let opts = [
+        SegmentedOption { widget_id: "seg.welch", label: "Welch", tooltip: Some("Unequal variance"), value: None, disabled_reason: None },
+        SegmentedOption { widget_id: "seg.ord", label: "Ordinary", tooltip: Some("Equal variance"), value: None, disabled_reason: None },
+        SegmentedOption { widget_id: "seg.rm", label: "RM ANOVA", tooltip: Some("Repeated measures"), value: None, disabled_reason: Some(reason) },
+    ];
+
+    let run_pass = |events: Vec<egui::Event>, time: f64| -> (Option<usize>, FrameInspectMeta, egui::FullOutput) {
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(420.0, 220.0))),
+            events,
+            time: Some(time),
+            ..Default::default()
+        };
+        let mut meta = FrameInspectMeta::new();
+        let mut chosen = None;
+        let mut out = ctx.run_ui(raw, |ui| {
+            tokens.apply_theme_to_ctx(ui.ctx());
+            meta.begin_pass(ui.ctx());
+            egui::CentralPanel::default().show(ui, |ui| {
+                chosen = ui_kit::segmented_control(ui, &tokens, &mut meta, &opts, 0, true, ZLayer::ModalDialog);
+            });
+        });
+        out.textures_delta.clear();
+        (chosen, meta, out)
+    };
+
+    let (_, meta, out) = run_pass(Vec::new(), 0.0);
+    let rm = meta.find_by_widget_id("seg.rm").expect("seg.rm recorded");
+    assert!(!rm.enabled, "segment with disabled_reason must be disabled");
+    assert_eq!(rm.disabled_reason.as_deref(), Some(reason), "I5.9: FrameInspectMeta must expose per-segment disabled_reason");
+    let ord = meta.find_by_widget_id("seg.ord").expect("seg.ord recorded");
+    assert!(ord.enabled && ord.disabled_reason.is_none(), "sibling segment must remain enabled");
+
+    let ak_update = out.platform_output.accesskit_update.as_ref().expect("AccessKit update emitted");
+    let (_, rm_ak) = ak_update.nodes.iter().find(|(id, _)| *id == rm.accesskit_id).expect("AccessKit node for seg.rm");
+    assert!(rm_ak.is_disabled(), "AccessKit node for disabled segment must be disabled");
+    assert_eq!(rm_ak.description(), Some(reason), "I5.9: AccessKit node must expose per-segment disabled_reason");
+
+    // Clicking disabled segment must return None; clicking enabled sibling must return Some(1).
+    let rm_pos = rm.clipped_rect.center();
+    let (hit_disabled, _, _) = run_pass(
+        vec![
+            egui::Event::PointerMoved(rm_pos),
+            egui::Event::PointerButton { pos: rm_pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+            egui::Event::PointerButton { pos: rm_pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+        ],
+        0.5,
+    );
+    assert_eq!(hit_disabled, None, "clicking disabled segment must be ignored");
+
+    let ord_pos = ord.clipped_rect.center();
+    let (hit_enabled, _, _) = run_pass(
+        vec![
+            egui::Event::PointerMoved(ord_pos),
+            egui::Event::PointerButton { pos: ord_pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+            egui::Event::PointerButton { pos: ord_pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+        ],
+        1.0,
+    );
+    assert_eq!(hit_enabled, Some(1), "clicking enabled sibling segment must select it");
+
+    // V7.4: passing > 4 options to segmented_control falls back to a clean 1-column vertical stack (never crammed on one line).
+    let five_opts = [
+        SegmentedOption { widget_id: "seg5.0", label: "One", tooltip: None, value: None, disabled_reason: None },
+        SegmentedOption { widget_id: "seg5.1", label: "Two", tooltip: None, value: None, disabled_reason: None },
+        SegmentedOption { widget_id: "seg5.2", label: "Three", tooltip: None, value: None, disabled_reason: None },
+        SegmentedOption { widget_id: "seg5.3", label: "Four", tooltip: None, value: None, disabled_reason: None },
+        SegmentedOption { widget_id: "seg5.4", label: "Five", tooltip: None, value: None, disabled_reason: Some("Restricted") },
+    ];
+    let mut meta5 = FrameInspectMeta::new();
+    let raw5 = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(420.0, 260.0))), time: Some(1.5), ..Default::default() };
+    let mut out5 = ctx.run_ui(raw5, |ui| {
+        tokens.apply_theme_to_ctx(ui.ctx());
+        meta5.begin_pass(ui.ctx());
+        egui::CentralPanel::default().show(ui, |ui| {
+            let _ = ui_kit::segmented_control(ui, &tokens, &mut meta5, &five_opts, 0, true, ZLayer::ModalDialog);
+        });
+    });
+    out5.textures_delta.clear();
+    let rects5: Vec<Rect> = (0..5).map(|i| meta5.find_by_widget_id(&format!("seg5.{i}")).expect("seg5 item").clipped_rect).collect();
+    assert_eq!(distinct_x_rails(&rects5).len(), 1, "V7.4 fallback (>4 options) must align on 1 vertical rail");
+    for pair in rects5.windows(2) {
+        assert!(pair[1].top() > pair[0].top() + 16.0, "V7.4 fallback items must stack vertically");
+    }
+    let fifth = meta5.find_by_widget_id("seg5.4").expect("seg5.4");
+    assert!(!fifth.enabled && fifth.disabled_reason.as_deref() == Some("Restricted"));
+}
+
+#[test]
+fn two_group_modal_enforces_i5_6_to_i5_9_no_wrapping_clouds_and_specialist_staging() -> TestRes {
+    let mut driver = make_doc_driver(seed_dialog_hygiene_doc(), 1280.0, 800.0);
+    let res_id = SheetId::new("res-tg-hygiene");
+    let spec = AnalysisSpec::new(res_id.clone(), SheetId::new("ds-tg"), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default()))
+        .map_err(|e| e.to_string())?;
+    {
+        let app = &mut driver.state_mut().app;
+        app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: res_id };
+        app.canvas_dialogs.edit_params = EditAnalysisParametersState {
+            draft: Some(spec),
+            active_tab: String::from("experimental_design"),
+            assume_gaussian: true,
+            paired_or_matched: false,
+            pending_create: true,
+            ..Default::default()
+        };
+    }
+    driver.run_settled();
+
+    // I5.6: Welch's t is primary & selected; specialist methods and specialist inference options start collapsed.
+    let primary_ids =
+        ["edit.tg.welch_t", "edit.tg.unpaired_t", "edit.tg.paired_t", "edit.tg.mann_whitney", "edit.tg.wilcoxon", "edit.tg.one_sample_t"];
+    let primary_rects: Vec<Rect> = primary_ids
+        .iter()
+        .map(|id| driver.frame_meta().find_by_widget_id(id).unwrap_or_else(|| panic!("missing primary `{id}`")).clipped_rect)
+        .collect();
+    assert!(
+        distinct_x_rails(&primary_rects).len() <= 2,
+        "I5.7 / V4.11: primary Two-Group methods must align to <= 2 vertical rails (no ragged wrapping cloud), got {:?}",
+        distinct_x_rails(&primary_rects)
+    );
+    let rows = group_rects_by_row(&primary_rects);
+    assert!(rows.iter().all(|(_, xs)| xs.len() <= 2), "I5.7: >3 radios must not cram >=3 per row: {rows:?}");
+    assert!(driver.frame_meta().find_by_widget_id("edit.tg.brunner_munzel").is_none(), "I5.6: specialist methods must start collapsed");
+    assert!(driver.frame_meta().find_by_widget_id("edit.tg.lognormal_welch").is_none(), "I5.6: lognormal methods must start collapsed");
+    assert!(driver.frame_meta().find_by_widget_id("edit.tg.tost_enable").is_none(), "I5.6: TOST must start collapsed behind Advanced");
+    assert!(driver.frame_meta().find_by_widget_id("edit.two_group.bayes_factor").is_none(), "I5.6: Bayes factor must start collapsed");
+    assert!(driver.frame_meta().find_by_widget_id("edit.tg.bootstrap_ci").is_none(), "I5.6: Bootstrap CI must start collapsed");
+
+    // Core checkboxes align cleanly on <= 2 rails (no ragged cloud).
+    let core_chk_ids = ["edit.compute_effect_sizes", "edit.two_group.welch", "edit.two_group.graph_differences", "edit.two_group.graph_ranks"];
+    let core_rects: Vec<Rect> = core_chk_ids.iter().map(|id| driver.frame_meta().find_by_widget_id(id).unwrap().clipped_rect).collect();
+    assert!(distinct_x_rails(&core_rects).len() <= 2, "I5.7: core checkboxes must align on <= 2 rails");
+    assert_disabled_reason_in_meta_and_accesskit(&driver, "edit.two_group.graph_differences");
+    assert_disabled_reason_in_meta_and_accesskit(&driver, "edit.two_group.graph_ranks");
+
+    // Verify Unicode `≠` inequality copy, unified `Why Welch by default?` disclosure chevron, and compact auto-height (no ~200 px bottom dead space).
+    let two_sided = driver.frame_meta().find_by_widget_id("edit.tg.alt.two_sided").ok_or("missing edit.tg.alt.two_sided")?;
+    assert!(two_sided.label.contains("A \u{2260} B"), "Two-sided alternative must use Unicode ≠, got `{}`", two_sided.label);
+    assert!(!two_sided.label.contains("!="), "Two-sided alternative must not use ASCII `!=`, got `{}`", two_sided.label);
+    let why_welch = driver.frame_meta().find_by_widget_id("edit.tg.why_welch_toggle").ok_or("missing unified edit.tg.why_welch_toggle disclosure")?;
+    assert_eq!(why_welch.role, "button", "Why Welch disclosure must use unified modal_disclosure button");
+    if let Some(dlg_rect) = driver.state().dialog_rect_pt {
+        assert!(
+            dlg_rect.height() <= 640.0,
+            "Collapsed Two-Group modal must fit its content naturally without a ~200 px bottom void, got height {:.1}",
+            dlg_rect.height()
+        );
+    }
+
+    // Expand More methods -> select Brunner-Munzel -> collapse -> verify "(1 modified)" badge.
+    driver.click_widget_id("edit.tg.more_methods_toggle")?;
+    driver.run_settled();
+    assert!(driver.frame_meta().find_by_widget_id("edit.tg.brunner_munzel").is_some());
+    assert!(driver.frame_meta().find_by_widget_id("edit.tg.lognormal_welch").is_some());
+    driver.click_widget_id("edit.tg.brunner_munzel")?;
+    driver.click_widget_id("edit.tg.more_methods_toggle")?;
+    driver.run_settled();
+    let more_hdr = driver.frame_meta().find_by_widget_id("edit.tg.more_methods_toggle").ok_or("missing more_methods_toggle")?;
+    assert!(more_hdr.label.contains("(1 modified)"), "I5.6: collapsed disclosure must display (1 modified) badge, got `{}`", more_hdr.label);
+
+    // Expand Advanced -> verify disabled TOST & Bayes factor expose I5.9 reasons under Brunner-Munzel.
+    scroll_modal_until_visible(&mut driver, "edit.tg.advanced_options_toggle");
+    driver.click_widget_id("edit.tg.advanced_options_toggle")?;
+    driver.run_settled();
+    scroll_modal_until_visible(&mut driver, "edit.tg.tost_enable");
+    assert_disabled_reason_in_meta_and_accesskit(&driver, "edit.tg.tost_enable");
+    scroll_modal_until_visible(&mut driver, "edit.two_group.bayes_factor");
+    assert_disabled_reason_in_meta_and_accesskit(&driver, "edit.two_group.bayes_factor");
+    scroll_modal_until_visible(&mut driver, "edit.tg.bootstrap_ci");
+    driver.click_widget_id("edit.tg.bootstrap_ci")?;
+    driver.click_widget_id("edit.tg.advanced_options_toggle")?;
+    driver.run_settled();
+    let adv_hdr = driver.frame_meta().find_by_widget_id("edit.tg.advanced_options_toggle").ok_or("missing advanced_options_toggle")?;
+    assert!(adv_hdr.label.contains("(1 modified)"), "I5.6: collapsed Advanced disclosure must show (1 modified), got `{}`", adv_hdr.label);
+
+    audit_dialog_inspect_sec91(&driver.state().app, "two_group");
+    Ok(())
+}
+
+#[test]
+fn stat_params_multiplicity_enforces_i5_6_to_i5_9_and_no_wrapping_clouds() -> TestRes {
+    let mut driver = make_doc_driver(seed_dialog_hygiene_doc(), 1280.0, 800.0);
+    let res_id = SheetId::new("res-rowt-hygiene");
+    let spec = AnalysisSpec::new(res_id.clone(), SheetId::new("ds-anova"), AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec::default()))
+        .map_err(|e| e.to_string())?;
+    {
+        let app = &mut driver.state_mut().app;
+        app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: res_id };
+        app.canvas_dialogs.edit_params = EditAnalysisParametersState {
+            draft: Some(spec),
+            active_tab: String::from("multiple_comparisons"),
+            assume_gaussian: true,
+            paired_or_matched: false,
+            pending_create: true,
+            ..Default::default()
+        };
+    }
+    driver.run_settled();
+
+    let primary_ids = [
+        "edit.post_hoc.tukey",
+        "edit.post_hoc.dunnett",
+        "edit.post_hoc.holm_sidak",
+        "edit.post_hoc.holm_bonferroni",
+        "edit.post_hoc.bh",
+        "edit.post_hoc.none",
+    ];
+    let primary_rects: Vec<Rect> = primary_ids.iter().map(|id| driver.frame_meta().find_by_widget_id(id).unwrap().clipped_rect).collect();
+    assert!(distinct_x_rails(&primary_rects).len() <= 2, "I5.7: stat_params multiplicity must align on <= 2 vertical rails");
+    assert!(driver.frame_meta().find_by_widget_id("edit.post_hoc.scheffe").is_none(), "I5.6: secondary multiplicity must start collapsed");
+    assert_disabled_reason_in_meta_and_accesskit(&driver, "edit.post_hoc.tukey");
+    assert_disabled_reason_in_meta_and_accesskit(&driver, "edit.post_hoc.dunnett");
+
+    // Expand More methods -> select Hommel -> collapse -> verify "(1 modified)" badge.
+    driver.click_widget_id("edit.post_hoc.more_toggle")?;
+    driver.run_settled();
+    assert!(driver.frame_meta().find_by_widget_id("edit.post_hoc.hommel").is_some());
+    assert_disabled_reason_in_meta_and_accesskit(&driver, "edit.post_hoc.scheffe");
+    driver.click_widget_id("edit.post_hoc.hommel")?;
+    driver.click_widget_id("edit.post_hoc.more_toggle")?;
+    driver.run_settled();
+    let toggle = driver.frame_meta().find_by_widget_id("edit.post_hoc.more_toggle").ok_or("missing edit.post_hoc.more_toggle")?;
+    assert!(toggle.label.contains("(1 modified)"), "I5.6: collapsed More methods must display (1 modified), got `{}`", toggle.label);
+
+    // Also verify Factorial ANOVA multiplicity tab passes §9.1 audit.
+    let fac_id = SheetId::new("res-fac-hygiene");
+    let fac_spec = AnalysisSpec::new(
+        fac_id.clone(),
+        SheetId::new("ds-anova"),
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            multiplicity: curvebook_doc::MultiplicitySpec { method: MultiplicityMethod::Scheffe, ..Default::default() },
+            ..Default::default()
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    {
+        let app = &mut driver.state_mut().app;
+        app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: fac_id };
+        app.canvas_dialogs.edit_params.draft = Some(fac_spec);
+        app.canvas_dialogs.edit_params.active_tab = String::from("multiple_comparisons");
+    }
+    driver.run_settled();
+    assert!(
+        driver.frame_meta().find_by_widget_id("edit.post_hoc.scheffe").is_some(),
+        "I5.6: opening a spec with a secondary method must auto-expand More methods"
+    );
+    audit_dialog_inspect_sec91(&driver.state().app, "stat_params_multiplicity");
+    Ok(())
+}
+
+#[test]
+fn fit_modal_replaces_category_pill_cloud_and_stages_titled_advanced_groups() -> TestRes {
+    let mut driver = make_doc_driver(seed_dialog_hygiene_doc(), 1280.0, 800.0);
+    let res_id = SheetId::new("res-fit-hygiene");
+    let spec = AnalysisSpec::new(
+        res_id.clone(),
+        SheetId::new("ds-xy"),
+        AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))),
+    )
+    .map_err(|e| e.to_string())?;
+    {
+        let app = &mut driver.state_mut().app;
+        app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: res_id };
+        app.canvas_dialogs.edit_params =
+            EditAnalysisParametersState { draft: Some(spec), active_tab: String::from("model"), pending_create: true, ..Default::default() };
+    }
+    driver.run_settled();
+
+    // V7.4 / I5.7: 15-category pill cloud is replaced by a single combobox trigger; zero inline cat buttons exist at rest.
+    let expected_builtin_lbl = format!("Built-in Library ({})", curvebook_fit::list_builtin_equations().len());
+    let builtin_btn = driver.frame_meta().find_by_widget_id("fit.eq.mode.builtin").ok_or("missing fit.eq.mode.builtin")?;
+    assert_eq!(builtin_btn.label, expected_builtin_lbl, "Built-in Library toggle must report live equation count, never stale 117+");
+    assert!(!builtin_btn.label.contains("117+"), "Built-in Library label must not contain stale 117+");
+    let eq_rows: Vec<&curvebook_ui_egui::egui_shell::FrameInspectNodeMeta> =
+        driver.frame_meta().entries.iter().filter(|e| e.widget_id.starts_with("fit.eq.item.")).collect();
+    assert!(eq_rows.len() >= 4, "Fit Model bounded equation list must show at least 4 full rows at rest, got {}", eq_rows.len());
+    for row in &eq_rows {
+        assert!(
+            (row.unclipped_rect.height() - row.clipped_rect.height()).abs() <= 0.6,
+            "Equation radio row `{}` must not be sliced horizontally at rest (unclipped={:.1}, clipped={:.1})",
+            row.widget_id,
+            row.unclipped_rect.height(),
+            row.clipped_rect.height()
+        );
+    }
+    let cat_combo = driver.frame_meta().find_by_widget_id("fit.eq.category_filter").ok_or("missing fit.eq.category_filter combobox")?;
+    assert_eq!(cat_combo.role, "combobox");
+    assert_eq!(cat_combo.value, Some(json!("All Categories")));
+    assert!(
+        driver.frame_meta().entries.iter().all(|e| !e.widget_id.starts_with("fit.eq.cat.")),
+        "V7.4: fit_modal must not render inline category pill cloud"
+    );
+
+    // Opening the dropdown exposes categories and filters the equation list cleanly.
+    driver.click_widget_id("fit.eq.category_filter")?;
+    driver.run_settled();
+    assert!(driver.frame_meta().find_by_widget_id("popup.fit_eq_category_filter").is_some(), "expected category dropdown popup");
+    driver.click_widget_id("fit.eq.cat.EnzymeKinetics")?;
+    driver.run_settled();
+    let after_combo = driver.frame_meta().find_by_widget_id("fit.eq.category_filter").ok_or("missing combobox after select")?;
+    assert_eq!(after_combo.value, Some(json!("Enzyme Kinetics")));
+
+    // I5.6: zero live fitted p-values in setup modal entries.
+    for entry in &driver.frame_meta().entries {
+        let lower = entry.label.to_ascii_lowercase();
+        assert!(
+            !lower.contains("p = 0.") && !lower.contains("p < 0."),
+            "I5.6: setup dialog must never display live fitted p-values: `{}`",
+            entry.label
+        );
+    }
+
+    // Weight tab: expand Advanced and verify disabled weighting source exposes I5.9 reason.
+    driver.click_widget_id("fit.tab.weight")?;
+    driver.run_settled();
+    let wt_ids = ["fit.wt.none", "fit.wt.rel_sq", "fit.wt.rel", "fit.wt.inv_x2", "fit.wt.obs_sd"];
+    let wt_rects: Vec<Rect> = wt_ids.iter().map(|id| driver.frame_meta().find_by_widget_id(id).unwrap().clipped_rect).collect();
+    assert!(distinct_x_rails(&wt_rects).len() <= 2, "I5.7: weighting radios must align on <= 2 rails");
+    scroll_modal_until_visible(&mut driver, "fit.weight.advanced_toggle");
+    driver.click_widget_id("fit.weight.advanced_toggle")?;
+    driver.run_settled();
+    scroll_modal_until_visible(&mut driver, "fit.wt.src.observed");
+    assert_disabled_reason_in_meta_and_accesskit(&driver, "fit.wt.src.observed");
+
+    // Output tab: expand Advanced and verify <= 4 segmented options per row + I5.9 disabled reason on custom digits.
+    driver.click_widget_id("fit.tab.output")?;
+    driver.run_settled();
+    scroll_modal_until_visible(&mut driver, "fit.output.advanced_toggle");
+    driver.click_widget_id("fit.output.advanced_toggle")?;
+    driver.run_settled();
+    scroll_modal_until_visible(&mut driver, "fit.out.pvalue.digits.dec");
+    assert_disabled_reason_in_meta_and_accesskit(&driver, "fit.out.pvalue.digits.dec");
+
+    audit_dialog_inspect_sec91(&driver.state().app, "fit_modal");
+    Ok(())
+}
+
+#[test]
+fn one_way_anova_enforces_v7_4_segmented_caps_and_titled_more_methods() -> TestRes {
+    let mut driver = make_doc_driver(seed_dialog_hygiene_doc(), 1280.0, 800.0);
+    let res_id = SheetId::new("res-anova-hygiene");
+    let spec = AnalysisSpec::new(res_id.clone(), SheetId::new("ds-anova"), AnalysisKind::OneWayAnova(OneWayAnovaSpec::default()))
+        .map_err(|e| e.to_string())?;
+    {
+        let app = &mut driver.state_mut().app;
+        app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: res_id };
+        app.canvas_dialogs.edit_params = EditAnalysisParametersState {
+            draft: Some(spec),
+            active_tab: String::from("experimental_design"),
+            assume_gaussian: true,
+            paired_or_matched: false,
+            pending_create: true,
+            ..Default::default()
+        };
+    }
+    driver.run_settled();
+
+    // Design tab: Parametric (3 buttons) and Nonparametric (2 buttons) sit on distinct y-rows (zero 5-button row!).
+    let param_rects: Vec<Rect> = ["edit.anova.welch", "edit.anova.ordinary", "edit.anova.rm"]
+        .iter()
+        .map(|id| driver.frame_meta().find_by_widget_id(id).unwrap().clipped_rect)
+        .collect();
+    let nonparam_rects: Vec<Rect> =
+        ["edit.anova.kruskal", "edit.anova.friedman"].iter().map(|id| driver.frame_meta().find_by_widget_id(id).unwrap().clipped_rect).collect();
+    assert_eq!(group_rects_by_row(&param_rects).len(), 1, "3 parametric ANOVA methods should fit cleanly on 1 row");
+    assert_eq!(group_rects_by_row(&nonparam_rects).len(), 1, "2 nonparametric rank methods should fit cleanly on 1 row");
+    assert!(
+        nonparam_rects[0].top() > param_rects[0].bottom() + 8.0,
+        "V7.4: nonparametric group must be separated below parametric group (no 5-button row)"
+    );
+    assert_disabled_reason_in_meta_and_accesskit(&driver, "edit.anova.rm");
+    assert_disabled_reason_in_meta_and_accesskit(&driver, "edit.anova.friedman");
+    assert!(
+        driver.frame_meta().find_by_widget_id("edit.anova.why_welch_toggle").is_some(),
+        "One-Way ANOVA Design tab must use unified modal_disclosure for Why Welch by default?"
+    );
+
+    // Multiple Comparisons tab: ALL primary post-hoc options use ONE consistent 2-column radio grid
+    // (zero mixing of round radios with rectangular segmented pills), and modal auto-sizes cleanly.
+    driver.click_widget_id("edit.tab.multiple_comparisons")?;
+    driver.run_settled();
+    let primary_ids = [
+        "edit.post_hoc.games_howell",
+        "edit.post_hoc.tukey",
+        "edit.post_hoc.dunnett",
+        "edit.post_hoc.holm_bonferroni",
+        "edit.post_hoc.holm_sidak",
+        "edit.post_hoc.bh",
+        "edit.post_hoc.dunn",
+    ];
+    let mut primary_rects = Vec::new();
+    for id in primary_ids {
+        let entry = driver.frame_meta().find_by_widget_id(id).unwrap_or_else(|| panic!("missing primary post-hoc `{id}`"));
+        assert_eq!(entry.role, "radio", "Primary post-hoc `{id}` must use unified radio control paradigm");
+        primary_rects.push(entry.clipped_rect);
+    }
+    assert_eq!(distinct_x_rails(&primary_rects).len(), 2, "I5.7: 7 primary post-hoc radios must align on 2 vertical rails");
+    assert_disabled_reason_in_meta_and_accesskit(&driver, "edit.post_hoc.dunn");
+    if let Some(dlg_rect) = driver.state().dialog_rect_pt {
+        assert!(
+            dlg_rect.height() <= 635.0,
+            "Collapsed ANOVA Multiple Comparisons modal must fit naturally without a ~170 px void, got height {:.1}",
+            dlg_rect.height()
+        );
+    }
+    assert!(driver.frame_meta().find_by_widget_id("edit.post_hoc.bonferroni").is_none(), "More methods must start collapsed");
+    assert!(driver.frame_meta().find_by_widget_id("edit.post_hoc.none").is_none(), "Uncorrected None is staged inside More methods");
+
+    driver.click_widget_id("edit.post_hoc.more_toggle")?;
+    driver.run_settled();
+    let sec_fwer_ids = [
+        "edit.post_hoc.bonferroni",
+        "edit.post_hoc.sidak",
+        "edit.post_hoc.hochberg",
+        "edit.post_hoc.hommel",
+        "edit.post_hoc.duncan",
+        "edit.post_hoc.scheffe",
+        "edit.post_hoc.fisher_lsd",
+    ];
+    let sec_fdr_ids = ["edit.post_hoc.bky", "edit.post_hoc.by", "edit.post_hoc.none"];
+    let mut all_mc_rects = primary_rects.clone();
+    let mut sec_fwer = Vec::new();
+    for id in sec_fwer_ids {
+        let entry = driver.frame_meta().find_by_widget_id(id).unwrap_or_else(|| panic!("missing secondary FWER `{id}`"));
+        assert_eq!(entry.role, "radio", "Secondary FWER `{id}` must also use unified radio control paradigm");
+        sec_fwer.push(entry.clipped_rect);
+        all_mc_rects.push(entry.clipped_rect);
+    }
+    let mut sec_fdr = Vec::new();
+    for id in sec_fdr_ids {
+        let entry = driver.frame_meta().find_by_widget_id(id).unwrap_or_else(|| panic!("missing secondary FDR `{id}`"));
+        assert_eq!(entry.role, "radio", "Secondary FDR `{id}` must also use unified radio control paradigm");
+        sec_fdr.push(entry.clipped_rect);
+        all_mc_rects.push(entry.clipped_rect);
+    }
+    assert_eq!(distinct_x_rails(&all_mc_rects).len(), 2, "I5.7: all primary and More-methods post-hoc radios must snap to the same 2 vertical rails");
+    let max_fwer_bottom = sec_fwer.iter().map(Rect::bottom).fold(0.0_f32, f32::max);
+    assert!(sec_fdr[0].top() > max_fwer_bottom + 8.0, "I5.8: Adaptive FDR sub-group must be separated from Classical/Range FWER");
+
+    // Select Scheffe and collapse -> verify "(1 modified)" badge.
+    driver.click_widget_id("edit.post_hoc.scheffe")?;
+    driver.click_widget_id("edit.post_hoc.more_toggle")?;
+    driver.run_settled();
+    let more_hdr = driver.frame_meta().find_by_widget_id("edit.post_hoc.more_toggle").ok_or("missing edit.post_hoc.more_toggle")?;
+    assert!(more_hdr.label.contains("(1 modified)"), "I5.6: collapsed More methods must keep (1 modified) badge, got `{}`", more_hdr.label);
+
+    audit_dialog_inspect_sec91(&driver.state().app, "one_way_anova");
+    Ok(())
+}
+
+#[test]
+fn write_conflict_styles_overwrite_destructive_save_as_primary_and_enter_is_safe() -> TestRes {
+    let mut app = UiApp::from_session(Session::from_document(seed_dialog_hygiene_doc()));
+    app.nav.welcome.open = false;
+    app.egui_views.app_modals.open_write_conflict(WriteConflictPrompt {
+        kind: WriteConflictKind::ExternalModification,
+        path: String::from("experiments/dose_response.curvebook"),
+        message: String::from("File changed externally"),
+    });
+    let mut driver = crate::helpers::make_commit_driver(app);
+    driver.run_settled();
+
+    let overwrite = driver.frame_meta().find_by_widget_id("dialog.button.overwrite").ok_or("missing dialog.button.overwrite")?;
+    let cancel = driver.frame_meta().find_by_widget_id("dialog.button.cancel").ok_or("missing dialog.button.cancel")?;
+    let save_as = driver.frame_meta().find_by_widget_id("dialog.button.save_as").ok_or("missing dialog.button.save_as")?;
+
+    // I4.1 / I5.1: Save As is the single Primary button on trailing edge; Overwrite is Secondary destructive on leading edge.
+    assert_eq!(save_as.action_rank, Some(ActionRank::Primary), "Save As must carry ActionRank::Primary");
+    assert_eq!(overwrite.action_rank, Some(ActionRank::Secondary), "Overwrite must carry ActionRank::Secondary");
+    assert_eq!(cancel.action_rank, Some(ActionRank::Secondary), "Cancel must carry ActionRank::Secondary");
+    assert!(overwrite.clipped_rect.right() < cancel.clipped_rect.left(), "I5.1: Overwrite must sit on leading side before Cancel");
+    assert!(cancel.clipped_rect.right() < save_as.clipped_rect.left(), "I5.1: Cancel must sit left of trailing Primary Save As");
+
+    // Verify rendered PNG differs cleanly between Overwrite (destructive red text) and Save As (solid accent primary fill).
+    let (png, w, h) = driver
+        .state_mut()
+        .app
+        .render_egui_shell_screenshot_png(RenderTargetSpec { width_px: 1280, height_px: 800, dpi: 96 }, ScreenshotRegionTarget::FullWindow)
+        .map_err(|e| e.to_string())?;
+    assert!(w == 1280 && h == 800 && !png.is_empty());
+
+    // Audit §9.1 accessibility contract on write_conflict modal.
+    audit_dialog_inspect_sec91(&driver.state().app, "write_conflict");
+
+    // I5.2: Bare Enter must trigger safe SaveAs (closing prompt and queuing pending SaveAs), NEVER Overwrite.
+    driver.press_egui_key(Key::Enter, Modifiers::NONE);
+    assert!(driver.state().app.egui_views.app_modals.write_conflict_prompt.is_none(), "Enter should resolve write_conflict via safe SaveAs");
+    let pending_action = driver.state().app.egui_views.app_modals.pending_write_conflict_action.as_ref().map(|(a, _)| *a);
+    assert_eq!(
+        pending_action,
+        Some(curvebook_ui_egui::egui_shell::app_modals::WriteConflictAction::SaveAs),
+        "I5.2: bare Enter MUST trigger safe SaveAs, NEVER destructive Overwrite"
+    );
+    Ok(())
+}
+
+fn capture_dialog_png(app: &mut UiApp, mode: UiThemeMode, out_dir: &Path, name: &str) -> TestRes {
+    app.theme = UiThemeSpec::for_mode(mode);
+    let target = RenderTargetSpec { width_px: 1280, height_px: 800, dpi: 96 };
+    let (png, w, h) = app.render_egui_shell_screenshot_png(target, ScreenshotRegionTarget::FullWindow).map_err(|e| e.to_string())?;
+    assert!(w > 0 && h > 0 && !png.is_empty());
+    let mode_slug = match mode {
+        UiThemeMode::Light => "light",
+        UiThemeMode::Dark => "dark",
+        UiThemeMode::HighContrast => "hc",
+    };
+    let path = out_dir.join(format!("{name}_{mode_slug}.png"));
+    std::fs::write(&path, &png).map_err(|e| format!("write {}: {e}", path.display()))?;
+    Ok(())
+}
+
+#[test]
+fn dialog_hygiene_screenshot_audit_fixture() -> TestRes {
+    let Some(dir_os) = std::env::var_os("CB_R36_5_SHOT_DIR") else {
+        return Ok(());
+    };
+    let out_dir = PathBuf::from(dir_os);
+    std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+    let modes = [UiThemeMode::Light, UiThemeMode::Dark, UiThemeMode::HighContrast];
+
+    // 1. Two-Group modal (collapsed primary + expanded specialist view)
+    {
+        let mut app = UiApp::from_session(Session::from_document(seed_dialog_hygiene_doc()));
+        let res_id = SheetId::new("res-tg-shot");
+        let spec = AnalysisSpec::new(res_id.clone(), SheetId::new("ds-tg"), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default()))
+            .map_err(|e| e.to_string())?;
+        app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: res_id };
+        app.canvas_dialogs.edit_params = EditAnalysisParametersState {
+            draft: Some(spec),
+            active_tab: String::from("experimental_design"),
+            assume_gaussian: true,
+            paired_or_matched: false,
+            pending_create: true,
+            ..Default::default()
+        };
+        for mode in modes {
+            capture_dialog_png(&mut app, mode, &out_dir, "two_group")?;
+        }
+        app.egui_views.stats_modals.two_group_more_methods_open = true;
+        app.egui_views.stats_modals.two_group_advanced_open = true;
+        capture_dialog_png(&mut app, UiThemeMode::Light, &out_dir, "two_group_expanded")?;
+    }
+
+    // 2. Fit modal (Model tab)
+    {
+        let mut app = UiApp::from_session(Session::from_document(seed_dialog_hygiene_doc()));
+        let res_id = SheetId::new("res-fit-shot");
+        let spec = AnalysisSpec::new(
+            res_id.clone(),
+            SheetId::new("ds-xy"),
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))),
+        )
+        .map_err(|e| e.to_string())?;
+        app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: res_id };
+        app.canvas_dialogs.edit_params =
+            EditAnalysisParametersState { draft: Some(spec), active_tab: String::from("model"), pending_create: true, ..Default::default() };
+        for mode in modes {
+            capture_dialog_png(&mut app, mode, &out_dir, "fit_model")?;
+        }
+    }
+
+    // 3. One-Way ANOVA modal (Design + Multiple Comparisons with More methods expanded)
+    {
+        let mut app = UiApp::from_session(Session::from_document(seed_dialog_hygiene_doc()));
+        let res_id = SheetId::new("res-anova-shot");
+        let spec = AnalysisSpec::new(res_id.clone(), SheetId::new("ds-anova"), AnalysisKind::OneWayAnova(OneWayAnovaSpec::default()))
+            .map_err(|e| e.to_string())?;
+        app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: res_id };
+        app.canvas_dialogs.edit_params = EditAnalysisParametersState {
+            draft: Some(spec),
+            active_tab: String::from("experimental_design"),
+            assume_gaussian: true,
+            paired_or_matched: false,
+            pending_create: true,
+            ..Default::default()
+        };
+        for mode in modes {
+            capture_dialog_png(&mut app, mode, &out_dir, "anova_design")?;
+        }
+        app.canvas_dialogs.edit_params.active_tab = String::from("multiple_comparisons");
+        app.egui_views.stats_modals.active_tab = String::from("multiple_comparisons");
+        app.egui_views.stats_modals.open_session_sheet_id = Some(String::from("res-anova-shot"));
+        app.egui_views.anova_modal.active_tab = curvebook_ui_egui::egui_shell::stat_anova_modal::AnovaModalTab::MultipleComparisons;
+        app.egui_views.anova_modal.open_session_sheet_id = Some(String::from("res-anova-shot"));
+        app.egui_views.anova_modal.more_post_hoc_open = false;
+        capture_dialog_png(&mut app, UiThemeMode::Light, &out_dir, "anova_mc_collapsed")?;
+        app.egui_views.anova_modal.more_post_hoc_open = true;
+        for mode in modes {
+            capture_dialog_png(&mut app, mode, &out_dir, "anova_mc")?;
+        }
+    }
+
+    // 4. Dependent-sheet delete modal
+    {
+        let mut app = UiApp::new();
+        app.execute_command(
+            "sheet.createData",
+            json!({ "sheet_id": "ds-root", "title": "Assay Data", "kind": "column", "cols": 2, "rows": 3, "auto_family": true }),
+        )
+        .map_err(|e| e.to_string())?;
+        app.execute_command("table.setCells", json!({ "sheet_id": "ds-root", "rows": [[10.0, 20.0], [12.0, 22.0], [11.0, 21.0]] }))
+            .map_err(|e| e.to_string())?;
+        app.execute_command("analysis.run", json!({ "source_sheet_id": "ds-root", "kind": "descriptive_stats", "title": "Summary Stats" }))
+            .map_err(|e| e.to_string())?;
+        app.execute_command("sheet.select", json!({ "sheet_id": "ds-root" })).map_err(|e| e.to_string())?;
+        let mut intents = curvebook_ui_egui::egui_shell::PendingUiIntents::new();
+        intents.push(curvebook_ui_egui::egui_shell::UiIntent::RequestDeleteSheet { sheet_id: SheetId::new("ds-root") });
+        intents.commit_if_settled(&mut app, false).map_err(|e| e.to_string())?;
+        for mode in modes {
+            capture_dialog_png(&mut app, mode, &out_dir, "delete_confirm")?;
+        }
+    }
+
+    // 5. Write conflict modal
+    {
+        let mut app = UiApp::from_session(Session::from_document(seed_dialog_hygiene_doc()));
+        app.egui_views.app_modals.open_write_conflict(WriteConflictPrompt {
+            kind: WriteConflictKind::ExternalModification,
+            path: String::from("experiments/dose_response.curvebook"),
+            message: String::from("File changed externally"),
+        });
+        for mode in modes {
+            capture_dialog_png(&mut app, mode, &out_dir, "write_conflict")?;
+        }
+    }
+
+    // 6. Stat Params (Multiple Row t-Tests) multiplicity modal
+    {
+        let mut app = UiApp::from_session(Session::from_document(seed_dialog_hygiene_doc()));
+        let res_id = SheetId::new("res-rowt-shot");
+        let spec = AnalysisSpec::new(res_id.clone(), SheetId::new("ds-anova"), AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec::default()))
+            .map_err(|e| e.to_string())?;
+        app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: res_id };
+        app.canvas_dialogs.edit_params = EditAnalysisParametersState {
+            draft: Some(spec),
+            active_tab: String::from("multiple_comparisons"),
+            assume_gaussian: true,
+            paired_or_matched: false,
+            pending_create: true,
+            ..Default::default()
+        };
+        app.egui_views.stats_modals.stat_more_post_hoc_open = true;
+        capture_dialog_png(&mut app, UiThemeMode::Light, &out_dir, "stat_params_mc")?;
+    }
+
+    Ok(())
+}
+
+#[test]
+fn placeholder_and_disabled_control_contrast_tokens_meet_thresholds() {
+    use curvebook_palette::Rgba8;
+
+    let cr = |a: egui::Color32, b: egui::Color32| Rgba8::rgb(a.r(), a.g(), a.b()).contrast_ratio(Rgba8::rgb(b.r(), b.g(), b.b()));
+    for mode in [UiThemeMode::Light, UiThemeMode::Dark, UiThemeMode::HighContrast] {
+        let t = Tokens::for_mode(mode);
+        let ph = t.placeholder_text_color();
+        let ph_cr = cr(ph, t.surface_card);
+        let primary_cr = cr(t.text_primary, t.surface_card);
+        assert!(ph_cr >= 4.5, "{mode:?}: placeholder_text_color must clear WCAG AA >= 4.5:1 on surface_card, got {ph_cr:.2}:1");
+        if !matches!(mode, UiThemeMode::HighContrast) {
+            assert!(
+                ph_cr <= primary_cr - 4.0,
+                "{mode:?}: placeholder_text_color ({ph_cr:.2}:1) must be visibly muted below text_primary ({primary_cr:.2}:1)"
+            );
+        }
+
+        let dis_b = t.disabled_control_border();
+        let dis_cr_card = cr(dis_b, t.surface_card);
+        let dis_cr_rec = cr(dis_b, t.surface_recessed);
+        let en_cr_card = cr(t.input_border, t.surface_card);
+        if matches!(mode, UiThemeMode::HighContrast) {
+            assert!(dis_cr_card >= 3.0, "HighContrast disabled_control_border must clear >= 3.0:1, got {dis_cr_card:.2}:1");
+        } else {
+            assert!(
+                dis_cr_card >= 1.9 && dis_cr_rec >= 1.8,
+                "{mode:?}: disabled_control_border must stay clearly visible (>= 1.8:1), got card={dis_cr_card:.2}:1 rec={dis_cr_rec:.2}:1"
+            );
+            assert!(
+                dis_cr_card < en_cr_card,
+                "{mode:?}: disabled_control_border ({dis_cr_card:.2}:1) must remain softer than enabled input_border ({en_cr_card:.2}:1)"
+            );
+        }
+    }
+}

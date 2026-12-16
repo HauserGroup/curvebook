@@ -343,7 +343,7 @@ pub fn render_fit_modal(
 
     let capture = show_analysis_modal(
         AnalysisModalHost { ctx, tokens, meta, intents, state },
-        ModalShellSpec::analysis_dialog(ctx, "dialog.nonlinear_fit", tr(locale, "fit.modal.title"), 820.0, 580.0)
+        ModalShellSpec::analysis_dialog(ctx, "dialog.nonlinear_fit", tr(locale, "fit.modal.title"), 820.0, 640.0)
             .with_banner(Some(&banner), "edit.resolved_test_banner")
             .with_body_scroll(false)
             .with_footer_reserve(if compact_footer { 78.0 } else { 42.0 }),
@@ -428,9 +428,15 @@ pub fn render_fit_modal(
                     ui.set_max_width(scroll_w);
                     match state.active_tab {
                         FitModalTab::Data => render_fit_data_tab(ui, doc, spec, nl, tokens, meta, intents),
-                        FitModalTab::Model => {
-                            render_fit_model_tab(ctx, ui, FitModelTabCtx { spec, nl, param_names: &param_names }, state, tokens, meta, intents)
-                        }
+                        FitModalTab::Model => render_fit_model_tab(
+                            ctx,
+                            ui,
+                            FitModelTabCtx { spec, nl, param_names: &param_names, avail_h },
+                            state,
+                            tokens,
+                            meta,
+                            intents,
+                        ),
                         FitModalTab::Compare => {
                             render_fit_compare_tab(ui, &FitCompareTabCtx { spec, nl, param_names: &param_names, locale }, tokens, meta, intents)
                         }

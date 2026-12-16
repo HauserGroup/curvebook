@@ -70,7 +70,9 @@ pub use buttons::{
 pub(crate) use buttons::{egui_button, role_colors};
 
 pub(super) use choices_tabs::{ChoiceRowSpec, choice_row, choice_row_with_tooltip};
-pub use choices_tabs::{ModalUnderlineTabSpec, SegmentedOption, UnderlineTabSpec, modal_underline_tab_bar, segmented_control, underline_tab_bar};
+pub use choices_tabs::{
+    MAX_SEGMENTED_OPTIONS, ModalUnderlineTabSpec, SegmentedOption, UnderlineTabSpec, modal_underline_tab_bar, segmented_control, underline_tab_bar,
+};
 
 use modal_kit::record_visible_viewport_ranked;
 pub(in crate::egui_shell) use modal_kit::{
@@ -197,6 +199,7 @@ pub(in crate::egui_shell) fn input_border_scope<R>(ui: &mut Ui, tokens: &Tokens,
         Stroke::new(thin, if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.hover_border } else { tokens.input_border });
     ui.scope(|ui| {
         let style = ui.style_mut();
+        style.visuals.weak_text_color = Some(tokens.placeholder_text_color());
         style.visuals.extreme_bg_color = tokens.surface_card;
         style.visuals.widgets.inactive.bg_fill = tokens.surface_card;
         style.visuals.widgets.inactive.weak_bg_fill = tokens.surface_card;

@@ -205,10 +205,10 @@ pub(super) fn render_fit_output_tab(
             let mut form = FormCtx::modal(ui, tokens, meta);
             render_fit_identifiability_and_flags_controls(&mut form, spec, nl, locale, state, intents);
 
-            form.ui.add_space(m.space_sm);
-            form.section_title_with_tooltip(
+            form.disclosure_subgroup_title(
                 "P-Value Display Formatting",
-                "Control how comparison p-values are rounded and formatted in fit result tables.",
+                Some("Control how comparison p-values are rounded and formatted in fit result tables."),
+                false,
             );
             if let Some(slug) = form.segmented_row([
                 SegmentItem::new("fit.out.pval.four_decimal", "0.0001", "four_decimal", matches!(spec.p_value_format, PValueFormat::FourDecimal)),
@@ -253,6 +253,11 @@ fn render_fit_identifiability_and_flags_controls(
     state: &mut FitModalEguiState,
     intents: &mut PendingUiIntents,
 ) {
+    form.disclosure_subgroup_title(
+        tr(locale, "fit.ident.heading"),
+        Some("Detect poorly constrained or redundant parameters whose confidence intervals are unreliably wide (ambiguous fits)."),
+        true,
+    );
     form.modal_textbox_row(
         intents,
         crate::egui_shell::form_ctx::ModalTextboxSpec {
@@ -263,11 +268,7 @@ fn render_fit_identifiability_and_flags_controls(
         },
         &mut state.r2_threshold_draft,
     );
-    form.ui.add_space(4.0);
-    form.section_title_with_tooltip(
-        tr(locale, "fit.ident.heading"),
-        "Detect poorly constrained or redundant parameters whose confidence intervals are unreliably wide (ambiguous fits).",
-    );
+    form.ui.add_space(form.tokens.metrics.space_xs);
     let eff_ident = nl.effective_identifiability_mode();
     if let Some(mode) = form.segmented_row([
         SegmentItem::new("fit.ident.off", tr(locale, "fit.ident.off"), None, eff_ident.is_none()),
@@ -296,6 +297,11 @@ fn render_fit_identifiability_and_flags_controls(
         });
     }
 
+    form.disclosure_subgroup_title(
+        "Diagnostics Tables & Output Precision",
+        Some("Emit covariance matrices, standard errors, automated quality flags, summary parameter graphs, and significant-digit overrides."),
+        false,
+    );
     let flags_enabled = nl.fit_flag_rules.as_ref().is_some_and(FitFlagRules::has_any_rule);
     form.check_list(
         [
@@ -343,17 +349,21 @@ fn render_fit_identifiability_and_flags_controls(
                 .as_deref()
                 .filter(|p| summary_params.iter().any(|cand| cand == p))
                 .or_else(|| summary_params.first().map(String::as_str));
-            let en = crate::modal_predicates::ControlEnablement::enabled();
-            form.horizontal_wrapped(|row| {
-                row.ui.label(egui::RichText::new("Summary Parameter:").size(row.tokens.metrics.font_ui_body_pt).color(row.tokens.text_muted));
-                for param in &summary_params {
-                    if row.modal_seg_btn(&format!("fit.out.summary_param.{param}"), param, active_summary_param == Some(param.as_str()), &en) {
-                        edit_fit_draft(spec, intents, |fit| fit.summary_parameter = Some(param.clone()));
-                    }
-                }
-            });
+            form.ui.add_space(form.tokens.metrics.space_xs);
+            form.ui.label(egui::RichText::new("Summary Parameter:").size(form.tokens.metrics.font_ui_body_pt).color(form.tokens.text_muted));
+            if let Some(chosen_param) = form.segmented_row(summary_params.iter().map(|param| {
+                SegmentItem::new(
+                    format!("fit.out.summary_param.{param}"),
+                    param.as_str(),
+                    param.clone(),
+                    active_summary_param == Some(param.as_str()),
+                )
+            })) {
+                edit_fit_draft(spec, intents, |fit| fit.summary_parameter = Some(chosen_param));
+            }
         }
     }
+    form.ui.add_space(form.tokens.metrics.space_xs);
     let sig_display = nl.output_significant_digits.map_or_else(|| String::from("Auto"), |d| d.to_string());
     let sig_step = form.stepper_row(StepperRowSpec::new("fit.out.sig_figs", tr(locale, "fit.out.sig_figs"), &sig_display));
     if sig_step != 0 {

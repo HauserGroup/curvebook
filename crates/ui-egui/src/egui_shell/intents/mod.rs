@@ -251,9 +251,15 @@ pub enum UiIntent {
     /// Hide the shell status-banner notice outside the Welcome hub (`R0.36`).
     DismissStatusBanner,
     /// Request deletion of `sheet_id`: opens the dependent-sheet confirmation modal when
-    /// cascading dependents exist, or executes `sheet.delete` with `cascade: false` for leaf sheets.
+    /// cascading dependents or affected surviving sheets exist, or executes `sheet.delete`
+    /// immediately (`cascade: false`, undoable via `Edit > Undo`) for leaf sheets (`I4.5`).
     RequestDeleteSheet {
         sheet_id: SheetId,
+    },
+    /// Request deletion of multiple sheets: opens the confirmation modal when any downstream
+    /// impact exists, or executes an atomic undoable `sheet.delete` group for leaf sheets (`I4.5`).
+    RequestDeleteSheets {
+        sheet_ids: Vec<SheetId>,
     },
     /// Open CurveBook's allowlisted citation URL (DOI or repository) in the OS browser (`R14.7`).
     OpenCitationUrl,
@@ -948,6 +954,7 @@ impl UiIntent {
             | Self::EngineCommandGroup { .. }
             | Self::UiCommand { .. }
             | Self::RequestDeleteSheet { .. }
+            | Self::RequestDeleteSheets { .. }
             | Self::RemoveGraphAnnotation { .. }
             | Self::SetConvertArchetypeTarget { .. }
             | Self::SetConvertArchetypeSubcolumnMode { .. }

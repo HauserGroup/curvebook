@@ -37,12 +37,19 @@ fn infer_slot_action_rank(widget_id: &str, role: &str, command_id: Option<&str>)
     match widget_id {
         "modal.ok"
         | "dialog.button.save"
+        | "dialog.button.save_as"
         | "welcome.clone_modal.apply"
         | "welcome.action.create"
         | "power.commit"
         | "import.commit"
         | "transform.commit" => return Some(ActionRank::Primary),
-        "modal.cancel" | "modal.apply" | "modal.close" | "dialog.button.cancel" | "dialog.button.dont_save" | "welcome.clone_modal.close" => {
+        "modal.cancel"
+        | "modal.apply"
+        | "modal.close"
+        | "dialog.button.cancel"
+        | "dialog.button.dont_save"
+        | "dialog.button.overwrite"
+        | "welcome.clone_modal.close" => {
             return Some(ActionRank::Secondary);
         }
         _ => {}
@@ -246,6 +253,15 @@ impl FrameInspectMeta {
         input: FrameInspectEntryInput<'_>,
         action_rank: Option<ActionRank>,
     ) {
+        if !input.enabled
+            && let Some(reason) = input.disabled_reason.map(str::trim).filter(|s| !s.is_empty())
+        {
+            ui.ctx().accesskit_node_builder(resp.id, |node| {
+                if node.description().is_none() {
+                    node.set_description(reason.to_owned());
+                }
+            });
+        }
         let clipped_rect = resp.interact_rect.intersect(ui.clip_rect());
         self.entries.push(FrameInspectNodeMeta {
             egui_id: resp.id,

@@ -231,7 +231,7 @@ pub(super) fn render_write_conflict_modal(
                 intents,
                 |ui, meta, intents| {
                     if allow_overwrite
-                        && app_button(
+                        && app_destructive_button(
                             ui,
                             meta,
                             AppBtn {

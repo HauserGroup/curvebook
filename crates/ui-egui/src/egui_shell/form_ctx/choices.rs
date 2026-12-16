@@ -1,0 +1,707 @@
+//! Choice controls (`radio_grid`, `check_list`, `segmented_row`, disclosures, and dropdowns)
+//! for [`FormCtx`], enforcing `I5.7` (`≤ 3` inline radio/checkbox) and `V7.4` (`≤ 4` single-line
+//! segmented controls) without ragged multi-row wrapping clouds (`R36.5`).
+
+use std::borrow::Cow;
+
+use curvebook_math::SafeClamp;
+use egui::{CornerRadius, FontId, Pos2, Sense, Stroke, StrokeKind, Ui, Vec2};
+use serde_json::json;
+
+use crate::egui_shell::ui_kit::{self, ButtonSpec, ButtonWidth, ChoiceRowSpec, TooltipMode};
+use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, Tokens};
+use crate::inspect::ZLayer;
+use crate::modal_predicates::ControlEnablement;
+
+use super::FormCtx;
+
+/// Maximum short options permitted on one inline horizontal radio or checkbox row (`I5.7`).
+pub(in crate::egui_shell) const MAX_INLINE_CHOICE_OPTIONS: usize = 3;
+
+/// Maximum short options permitted on one single-line segmented control (`V7.4`).
+pub(in crate::egui_shell) const MAX_SEGMENTED_OPTIONS: usize = 4;
+
+/// Declarative option item for [`FormCtx::radio_grid`].
+pub(in crate::egui_shell) struct RadioItem<'a, T> {
+    pub widget_id: Cow<'a, str>,
+    pub label: Cow<'a, str>,
+    pub value: T,
+    pub enablement: ControlEnablement,
+    pub tooltip: Option<&'a str>,
+}
+
+impl<'a, T> RadioItem<'a, T> {
+    /// Construct an enabled radio option.
+    #[must_use]
+    pub fn new(widget_id: impl Into<Cow<'a, str>>, label: impl Into<Cow<'a, str>>, value: T) -> Self {
+        Self { widget_id: widget_id.into(), label: label.into(), value, enablement: ControlEnablement::enabled(), tooltip: None }
+    }
+
+    /// Override the default enabled state with an explicit [`ControlEnablement`].
+    #[must_use]
+    pub fn with_enablement(mut self, enablement: ControlEnablement) -> Self {
+        self.enablement = enablement;
+        self
+    }
+
+    /// Attach an explicit hover tooltip.
+    #[must_use]
+    pub fn with_tooltip(mut self, tooltip: &'a str) -> Self {
+        self.tooltip = Some(tooltip);
+        self
+    }
+}
+
+/// Declarative button item for [`FormCtx::segmented_row`].
+pub(in crate::egui_shell) struct SegmentItem<'a, T> {
+    pub widget_id: Cow<'a, str>,
+    pub label: Cow<'a, str>,
+    pub value: T,
+    pub selected: bool,
+    pub enablement: ControlEnablement,
+    pub tooltip: Option<&'a str>,
+}
+
+impl<'a, T> SegmentItem<'a, T> {
+    /// Construct an enabled segmented button option.
+    #[must_use]
+    pub fn new(widget_id: impl Into<Cow<'a, str>>, label: impl Into<Cow<'a, str>>, value: T, selected: bool) -> Self {
+        Self { widget_id: widget_id.into(), label: label.into(), value, selected, enablement: ControlEnablement::enabled(), tooltip: None }
+    }
+
+    /// Override the default enabled state with an explicit [`ControlEnablement`].
+    #[must_use]
+    pub fn with_enablement(mut self, enablement: ControlEnablement) -> Self {
+        self.enablement = enablement;
+        self
+    }
+
+    /// Attach an explicit hover tooltip.
+    #[must_use]
+    pub fn with_tooltip(mut self, tooltip: &'a str) -> Self {
+        self.tooltip = Some(tooltip);
+        self
+    }
+}
+
+/// Declarative checkbox item for [`FormCtx::check_list`].
+pub(in crate::egui_shell) struct CheckItem<'a, T> {
+    pub widget_id: Cow<'a, str>,
+    pub label: Cow<'a, str>,
+    pub checked: bool,
+    pub tag: T,
+    pub enablement: ControlEnablement,
+    pub tooltip: Option<&'a str>,
+}
+
+impl<'a, T> CheckItem<'a, T> {
+    /// Construct an enabled checkbox item.
+    #[must_use]
+    pub fn new(widget_id: impl Into<Cow<'a, str>>, label: impl Into<Cow<'a, str>>, checked: bool, tag: T) -> Self {
+        Self { widget_id: widget_id.into(), label: label.into(), checked, tag, enablement: ControlEnablement::enabled(), tooltip: None }
+    }
+
+    /// Override the default enabled state with an explicit [`ControlEnablement`].
+    #[must_use]
+    pub fn with_enablement(mut self, enablement: ControlEnablement) -> Self {
+        self.enablement = enablement;
+        self
+    }
+
+    /// Attach an explicit hover tooltip.
+    #[must_use]
+    pub fn with_tooltip(mut self, tooltip: &'a str) -> Self {
+        self.tooltip = Some(tooltip);
+        self
+    }
+}
+
+/// Resolved non-wrapping layout mode for modal choice groups (`I5.7`, `V7.4`, `V4.11`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::egui_shell) enum ChoiceGroupLayout {
+    /// Single horizontal row (`<= cap` and total width fits within available width).
+    InlineRow,
+    /// Uniform two-column aligned grid (`col_w` per column, `col_gap` between columns).
+    AlignedTwoCol { col_w: f32, col_gap: f32 },
+    /// Single-column vertical stack aligned on the leading rail.
+    VerticalStack,
+}
+
+/// Resolve an `I5.7` / `V7.4` compliant layout for a group of choice items so dialog controls
+/// never degrade into ragged multi-row wrapping pill clouds.
+#[must_use]
+pub(in crate::egui_shell) fn resolve_choice_group_layout(
+    item_widths: &[f32],
+    avail_w: f32,
+    inline_cap: usize,
+    inline_gap: f32,
+    col_gap: f32,
+    min_two_col_avail_w: f32,
+) -> ChoiceGroupLayout {
+    let count = item_widths.len();
+    if count == 0 {
+        return ChoiceGroupLayout::InlineRow;
+    }
+    let total_inline_w = item_widths.iter().copied().sum::<f32>() + inline_gap * (count.saturating_sub(1) as f32);
+    if count <= inline_cap && total_inline_w <= avail_w {
+        return ChoiceGroupLayout::InlineRow;
+    }
+    let max_item_w = item_widths.iter().copied().fold(0.0_f32, f32::max);
+    let col_w = ((avail_w - col_gap) * 0.5).max(48.0);
+    let min_two_col_count = if inline_cap == 0 { 2 } else { 4 };
+    if count >= min_two_col_count && avail_w >= min_two_col_avail_w && max_item_w <= col_w {
+        ChoiceGroupLayout::AlignedTwoCol { col_w, col_gap }
+    } else {
+        ChoiceGroupLayout::VerticalStack
+    }
+}
+
+/// Private configuration for [`render_modal_choice_row`].
+struct ModalChoiceSpec<'a> {
+    widget_id: &'a str,
+    label: &'a str,
+    checked: bool,
+    is_radio: bool,
+    enablement: &'a ControlEnablement,
+    tooltip: Option<&'a str>,
+}
+
+/// Render one cell of a uniform multi-column choice grid inside an exact `col_w × row_h` box so
+/// every column shares a pixel-exact leading alignment rail (`V4.11`), regardless of label length.
+fn render_fixed_grid_cell(row_ui: &mut Ui, col_w: f32, row_h: f32, f: impl FnOnce(&mut Ui)) {
+    let (cell_rect, _) = row_ui.allocate_exact_size(Vec2::new(col_w, row_h), Sense::hover());
+    let mut cell = row_ui.new_child(egui::UiBuilder::new().max_rect(cell_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    cell.set_clip_rect(cell_rect.intersect(row_ui.clip_rect()));
+    f(&mut cell);
+}
+
+/// Render a self-recording modal checkbox or radio row.
+fn render_modal_choice_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ModalChoiceSpec<'_>) -> bool {
+    ui_kit::choice_row_with_tooltip(
+        ui,
+        tokens,
+        meta,
+        ChoiceRowSpec {
+            widget_id: spec.widget_id,
+            label: spec.label,
+            checked: spec.checked,
+            is_radio: spec.is_radio,
+            enabled: spec.enablement.enabled,
+            disabled_reason: spec.enablement.disabled_reason.as_deref(),
+            font_size: tokens.metrics.font_ui_body_pt,
+            row_height: tokens.metrics.min_hit_target_pt,
+            z_layer: ZLayer::ModalDialog,
+            value: json!(spec.checked),
+            tooltip_mode: TooltipMode::ModalAlwaysOpen,
+        },
+        spec.tooltip,
+    )
+}
+
+/// Render a self-recording modal segmented button with explicit width strategy.
+fn render_modal_seg_btn_sized(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ModalChoiceSpec<'_>, width: ButtonWidth) -> bool {
+    let ModalChoiceSpec { widget_id, label, checked: selected, enablement, tooltip, .. } = spec;
+    let role = if selected { ui_kit::ButtonRole::Toggle } else { ui_kit::ButtonRole::Secondary };
+    let (_, clicked) = ui_kit::button(
+        ui,
+        tokens,
+        Some(meta),
+        role,
+        ButtonSpec {
+            widget_id,
+            a11y_selectable: true,
+            tooltip,
+            width,
+            height: tokens.metrics.min_hit_target_pt,
+            font_size: tokens.metrics.font_ui_small_pt,
+            radius: Some(tokens.metrics.radius_md),
+            selected,
+            enabled: enablement.enabled,
+            value: Some(json!(selected)),
+            disabled_reason: enablement.disabled_reason.as_deref(),
+            z_layer: ZLayer::ModalDialog,
+            skip_offscreen: true,
+            tooltip_mode: TooltipMode::ModalAlwaysOpen,
+            domain_help: true,
+            ..ButtonSpec::new(label)
+        },
+    );
+    clicked
+}
+
+/// Render a self-recording modal segmented button sized to its label.
+fn render_modal_seg_btn_inner(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ModalChoiceSpec<'_>) -> bool {
+    let max_w = (ui.available_width() - 2.0).max(32.0);
+    render_modal_seg_btn_sized(ui, tokens, meta, spec, ButtonWidth::FitText { min_w: 24.0, max_w, pad_x: 14.0 })
+}
+
+fn measure_choice_row_width(ui: &Ui, tokens: &Tokens, label: &str) -> f32 {
+    let font = FontId::proportional(tokens.metrics.font_ui_body_pt);
+    let text_w = ui.painter().layout_no_wrap(label.to_owned(), font, tokens.text_primary).size().x;
+    24.0 + text_w
+}
+
+fn measure_seg_btn_width(ui: &Ui, tokens: &Tokens, label: &str) -> f32 {
+    let font = FontId::proportional(tokens.metrics.font_ui_small_pt);
+    let text_w = ui.painter().layout_no_wrap(label.to_owned(), font, tokens.text_primary).size().x;
+    (text_w + 14.0).max(tokens.metrics.min_hit_target_pt)
+}
+
+impl FormCtx<'_> {
+    /// Render a self-recording modal checkbox row.
+    pub fn modal_checkbox(&mut self, widget_id: &str, label: &str, checked: bool, enablement: &ControlEnablement) -> bool {
+        render_modal_choice_row(
+            self.ui,
+            self.tokens,
+            self.meta,
+            ModalChoiceSpec { widget_id, label, checked, is_radio: false, enablement, tooltip: None },
+        )
+    }
+
+    /// Render a self-recording modal checkbox row with an explicit domain hover tooltip (`R31.10`).
+    pub fn modal_checkbox_with_tooltip(
+        &mut self,
+        widget_id: &str,
+        label: &str,
+        checked: bool,
+        enablement: &ControlEnablement,
+        tooltip: &str,
+    ) -> bool {
+        render_modal_choice_row(
+            self.ui,
+            self.tokens,
+            self.meta,
+            ModalChoiceSpec { widget_id, label, checked, is_radio: false, enablement, tooltip: Some(tooltip) },
+        )
+    }
+
+    /// Render a self-recording modal radio row.
+    pub fn modal_radio(&mut self, widget_id: &str, label: &str, selected: bool, enablement: &ControlEnablement) -> bool {
+        render_modal_choice_row(
+            self.ui,
+            self.tokens,
+            self.meta,
+            ModalChoiceSpec { widget_id, label, checked: selected, is_radio: true, enablement, tooltip: None },
+        )
+    }
+
+    /// Render a self-recording modal radio row with an explicit domain hover tooltip (`R31.10`).
+    pub fn modal_radio_with_tooltip(&mut self, widget_id: &str, label: &str, selected: bool, enablement: &ControlEnablement, tooltip: &str) -> bool {
+        render_modal_choice_row(
+            self.ui,
+            self.tokens,
+            self.meta,
+            ModalChoiceSpec { widget_id, label, checked: selected, is_radio: true, enablement, tooltip: Some(tooltip) },
+        )
+    }
+
+    /// Render a self-recording modal segmented button.
+    pub fn modal_seg_btn(&mut self, widget_id: &str, label: &str, selected: bool, enablement: &ControlEnablement) -> bool {
+        render_modal_seg_btn_inner(
+            self.ui,
+            self.tokens,
+            self.meta,
+            ModalChoiceSpec { widget_id, label, checked: selected, is_radio: false, enablement, tooltip: None },
+        )
+    }
+
+    /// Render a titled sub-group header inside an expanded disclosure, separating sibling groups
+    /// with a quiet divider and compact caption typography (`I5.8`, `V3.1`).
+    pub fn disclosure_subgroup_title(&mut self, title: &str, tooltip: Option<&str>, is_first: bool) {
+        if !is_first {
+            ui_kit::settings_row_divider(self.ui, self.tokens);
+        }
+        let resp = self.ui.label(
+            egui::RichText::new(title).font(FontId::proportional(self.tokens.metrics.font_ui_small_pt)).strong().color(self.tokens.text_muted),
+        );
+        if let Some(tip) = tooltip {
+            let _ = ui_kit::show_tooltip(&resp, self.tokens, ui_kit::TooltipSpec::new(title).with_summary(tip));
+        }
+    }
+
+    /// Render a full-width chevron disclosure header (`▸ Label` / `▾ Label`) for progressive
+    /// disclosure inside modal dialogs with an explicit domain hover tooltip (`R31.10`), recording
+    /// `FrameInspectMeta` with `expanded` and `modified` state. Returns `true` when clicked.
+    pub fn modal_disclosure_with_tooltip(&mut self, widget_id: &str, label: &str, open: bool, modified_count: usize, tooltip: &str) -> bool {
+        let tooltip = Some(tooltip);
+        let m = self.tokens.metrics;
+        self.ui.add_space(m.space_xs);
+        let width = self.ui.available_width().max(48.0);
+        let height = m.min_hit_target_pt;
+        let vis_clip =
+            if self.meta.viewport_rect.is_positive() { self.ui.clip_rect().intersect(self.meta.viewport_rect) } else { self.ui.clip_rect() };
+        let row_top = self.ui.cursor().top();
+        if row_top > vis_clip.bottom() || row_top + height < vis_clip.top() {
+            self.ui.allocate_space(Vec2::new(width, height));
+            return false;
+        }
+        let (rect, resp) = self.ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+        let display_label: Cow<'_, str> =
+            if !open && modified_count > 0 { Cow::Owned(format!("{label} ({modified_count} modified)")) } else { Cow::Borrowed(label) };
+        let mut ellipsized = false;
+        if self.ui.is_rect_visible(rect) {
+            ui_kit::paint_hline_snapped(self.ui.painter(), rect.left(), rect.right(), rect.top(), Stroke::new(m.stroke_thin_pt, self.tokens.divider));
+            let high_contrast = matches!(self.tokens.mode, crate::theme::UiThemeMode::HighContrast);
+            let fill = if resp.hovered() { self.tokens.hover_bg } else { egui::Color32::TRANSPARENT };
+            let stroke = if high_contrast { Stroke::new(m.stroke_thin_pt, self.tokens.divider) } else { Stroke::NONE };
+            ui_kit::paint_rect_snapped(self.ui.painter(), rect, CornerRadius::same(m.radius_md), fill, stroke, StrokeKind::Inside);
+            if resp.has_focus() {
+                ui_kit::paint_focus_ring_snapped(self.ui.painter(), rect, CornerRadius::same(m.radius_md), self.tokens);
+            }
+
+            let chev_cx = rect.left() + m.space_md;
+            let chev_cy = rect.center().y;
+            let chev_stroke = Stroke::new(m.stroke_thin_pt * 1.5, self.tokens.text_muted);
+            if open {
+                let p0 = Pos2::new(chev_cx - 3.5, chev_cy - 2.0);
+                let p1 = Pos2::new(chev_cx, chev_cy + 2.0);
+                let p2 = Pos2::new(chev_cx + 3.5, chev_cy - 2.0);
+                self.ui.painter().line_segment([p0, p1], chev_stroke);
+                self.ui.painter().line_segment([p1, p2], chev_stroke);
+            } else {
+                let p0 = Pos2::new(chev_cx - 2.0, chev_cy - 3.5);
+                let p1 = Pos2::new(chev_cx + 2.0, chev_cy);
+                let p2 = Pos2::new(chev_cx - 2.0, chev_cy + 3.5);
+                self.ui.painter().line_segment([p0, p1], chev_stroke);
+                self.ui.painter().line_segment([p1, p2], chev_stroke);
+            }
+
+            let fg = self.tokens.text_strong;
+            let text_x = rect.left() + m.space_xl + m.space_xs;
+            let max_w = (rect.right() - text_x - m.space_sm).max(16.0);
+            let (galley, was_elided) =
+                ui_kit::elided_galley(self.ui.painter(), &display_label, FontId::proportional(m.font_ui_body_pt), fg, max_w, false);
+            ellipsized = was_elided;
+            self.ui.painter().with_clip_rect(rect).galley(Pos2::new(text_x, rect.center().y - galley.size().y * 0.5), galley, fg);
+        }
+
+        let acc_lbl = display_label.to_string();
+        resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, true, acc_lbl.clone()));
+        self.ui.ctx().accesskit_node_builder(resp.id, |node| node.set_expanded(open));
+        let tip = tooltip.map(str::trim).filter(|t| !t.is_empty());
+        if tip.is_some() || ellipsized {
+            let mut spec = ui_kit::TooltipSpec::new(&display_label);
+            if let Some(body) = tip {
+                spec = spec.with_summary(body);
+            }
+            let _ = ui_kit::show_tooltip_with_mode(&resp, self.tokens, spec, TooltipMode::ModalAlwaysOpen);
+        }
+        self.record_modal_entry(
+            &resp,
+            FrameInspectEntryInput::new(widget_id, "button", &display_label)
+                .value(Some(json!({ "expanded": open, "modified": modified_count })))
+                .ellipsized(ellipsized),
+        );
+        resp.clicked()
+    }
+
+    /// Render self-recording modal radio options with strict `I5.7` layout guards:
+    /// `<= 3` short options that fit on one line stay on one inline row; larger sets or long
+    /// translated labels switch automatically to an aligned 2-column grid or vertical stack
+    /// (never a ragged multi-row wrapping cloud).
+    pub fn radio_grid<'b, T>(&mut self, items: impl IntoIterator<Item = RadioItem<'b, T>>, is_selected: impl Fn(&T) -> bool) -> Option<T> {
+        self.radio_grid_inner(items, is_selected, MAX_INLINE_CHOICE_OPTIONS)
+    }
+
+    /// Render self-recording modal radio options directly in an aligned 2-column grid (or single
+    /// vertical stack on narrow viewports) so sibling subgroups snap to the exact same two
+    /// alignment rails even when a subgroup has `<= 3` items (`I5.7`).
+    pub fn radio_two_col<'b, T>(&mut self, items: impl IntoIterator<Item = RadioItem<'b, T>>, is_selected: impl Fn(&T) -> bool) -> Option<T> {
+        self.radio_grid_inner(items, is_selected, 0)
+    }
+
+    fn radio_grid_inner<'b, T>(
+        &mut self,
+        items: impl IntoIterator<Item = RadioItem<'b, T>>,
+        is_selected: impl Fn(&T) -> bool,
+        max_inline: usize,
+    ) -> Option<T> {
+        let items: Vec<RadioItem<'b, T>> = items.into_iter().collect();
+        if items.is_empty() {
+            return None;
+        }
+        let m = self.tokens.metrics;
+        let avail_w = self.ui.available_width().max(64.0);
+        let widths: Vec<f32> = items.iter().map(|it| measure_choice_row_width(self.ui, self.tokens, &it.label)).collect();
+        let layout = resolve_choice_group_layout(&widths, avail_w, max_inline, m.space_md, m.space_lg, 340.0);
+        let mut picked = None;
+        match layout {
+            ChoiceGroupLayout::InlineRow => {
+                self.horizontal(|form| {
+                    form.ui.spacing_mut().item_spacing.x = m.space_md;
+                    for item in items {
+                        if render_radio_item(form, &item, is_selected(&item.value)) {
+                            picked = Some(item.value);
+                        }
+                    }
+                });
+            }
+            ChoiceGroupLayout::AlignedTwoCol { col_w, col_gap } => {
+                let row_h = m.min_hit_target_pt;
+                let tokens = self.tokens;
+                let meta = &mut *self.meta;
+                let mut iter = items.into_iter();
+                while let Some(left) = iter.next() {
+                    let right = iter.next();
+                    self.ui.horizontal(|row_ui| {
+                        row_ui.spacing_mut().item_spacing.x = col_gap;
+                        render_fixed_grid_cell(row_ui, col_w, row_h, |cell| {
+                            let mut cell_form = FormCtx::modal(cell, tokens, meta);
+                            if render_radio_item(&mut cell_form, &left, is_selected(&left.value)) {
+                                picked = Some(left.value);
+                            }
+                        });
+                        if let Some(right_item) = right {
+                            render_fixed_grid_cell(row_ui, col_w, row_h, |cell| {
+                                let mut cell_form = FormCtx::modal(cell, tokens, meta);
+                                if render_radio_item(&mut cell_form, &right_item, is_selected(&right_item.value)) {
+                                    picked = Some(right_item.value);
+                                }
+                            });
+                        }
+                    });
+                }
+            }
+            ChoiceGroupLayout::VerticalStack => {
+                for item in items {
+                    if render_radio_item(self, &item, is_selected(&item.value)) {
+                        picked = Some(item.value);
+                    }
+                }
+            }
+        }
+        picked
+    }
+
+    /// Render self-recording modal segmented buttons with strict `V7.4` layout guards:
+    /// `<= 4` short options that fit on one line stay on one inline row; larger sets or long
+    /// translated labels switch automatically to a uniform aligned 2-column grid or vertical stack
+    /// (never a ragged multi-row wrapping pill cloud).
+    pub fn segmented_row<'b, T>(&mut self, items: impl IntoIterator<Item = SegmentItem<'b, T>>) -> Option<T> {
+        let items: Vec<SegmentItem<'b, T>> = items.into_iter().collect();
+        if items.is_empty() {
+            return None;
+        }
+        let m = self.tokens.metrics;
+        let avail_w = self.ui.available_width().max(64.0);
+        let widths: Vec<f32> = items.iter().map(|it| measure_seg_btn_width(self.ui, self.tokens, &it.label)).collect();
+        let layout = resolve_choice_group_layout(&widths, avail_w, MAX_SEGMENTED_OPTIONS, m.space_xs, m.space_md, 320.0);
+        let mut picked = None;
+        match layout {
+            ChoiceGroupLayout::InlineRow => {
+                self.horizontal(|form| {
+                    form.ui.spacing_mut().item_spacing.x = m.space_xs;
+                    for item in items {
+                        if render_segment_item(form, &item, None) {
+                            picked = Some(item.value);
+                        }
+                    }
+                });
+            }
+            ChoiceGroupLayout::AlignedTwoCol { col_w, col_gap } => {
+                let tokens = self.tokens;
+                let meta = &mut *self.meta;
+                let mut iter = items.into_iter();
+                while let Some(left) = iter.next() {
+                    let right = iter.next();
+                    self.ui.horizontal(|row_ui| {
+                        row_ui.spacing_mut().item_spacing.x = col_gap;
+                        let mut row_form = FormCtx::modal(row_ui, tokens, meta);
+                        if render_segment_item(&mut row_form, &left, Some(ButtonWidth::Fixed(col_w))) {
+                            picked = Some(left.value);
+                        }
+                        if let Some(right_item) = right
+                            && render_segment_item(&mut row_form, &right_item, Some(ButtonWidth::Fixed(col_w)))
+                        {
+                            picked = Some(right_item.value);
+                        }
+                    });
+                }
+            }
+            ChoiceGroupLayout::VerticalStack => {
+                let stack_w = (avail_w - 2.0).clamp_or_lo(m.min_hit_target_pt, avail_w);
+                for item in items {
+                    if render_segment_item(self, &item, Some(ButtonWidth::Fixed(stack_w))) {
+                        picked = Some(item.value);
+                    }
+                }
+            }
+        }
+        picked
+    }
+
+    /// Render self-recording modal checkboxes with strict `I5.7` layout guards:
+    /// `<= 3` short options that fit on one line stay on one inline row; larger sets or long
+    /// translated labels switch automatically to an aligned 2-column grid or vertical stack.
+    pub fn check_list<'b, T>(&mut self, items: impl IntoIterator<Item = CheckItem<'b, T>>, mut on_toggle: impl FnMut(T)) {
+        let items: Vec<CheckItem<'b, T>> = items.into_iter().collect();
+        if items.is_empty() {
+            return;
+        }
+        let m = self.tokens.metrics;
+        let avail_w = self.ui.available_width().max(64.0);
+        let widths: Vec<f32> = items.iter().map(|it| measure_choice_row_width(self.ui, self.tokens, &it.label)).collect();
+        let max_item_w = widths.iter().copied().fold(0.0_f32, f32::max);
+        let three_col_gap = m.space_md;
+        let three_col_w = ((avail_w - three_col_gap * 2.0) / 3.0).max(48.0);
+        if items.len() >= 7 && avail_w >= 500.0 && max_item_w <= three_col_w {
+            let row_h = m.min_hit_target_pt;
+            let tokens = self.tokens;
+            let meta = &mut *self.meta;
+            let mut iter = items.into_iter();
+            while let Some(c0) = iter.next() {
+                let c1 = iter.next();
+                let c2 = iter.next();
+                self.ui.horizontal(|row_ui| {
+                    row_ui.spacing_mut().item_spacing.x = three_col_gap;
+                    for item in [Some(c0), c1, c2].into_iter().flatten() {
+                        render_fixed_grid_cell(row_ui, three_col_w, row_h, |cell| {
+                            let mut cell_form = FormCtx::modal(cell, tokens, meta);
+                            if render_check_item(&mut cell_form, &item) {
+                                on_toggle(item.tag);
+                            }
+                        });
+                    }
+                });
+            }
+            return;
+        }
+        let layout = resolve_choice_group_layout(&widths, avail_w, MAX_INLINE_CHOICE_OPTIONS, m.space_md, m.space_lg, 360.0);
+        match layout {
+            ChoiceGroupLayout::InlineRow => {
+                self.horizontal(|form| {
+                    form.ui.spacing_mut().item_spacing.x = m.space_md;
+                    for item in items {
+                        if render_check_item(form, &item) {
+                            on_toggle(item.tag);
+                        }
+                    }
+                });
+            }
+            ChoiceGroupLayout::AlignedTwoCol { col_w, col_gap } => {
+                let row_h = m.min_hit_target_pt;
+                let tokens = self.tokens;
+                let meta = &mut *self.meta;
+                let mut iter = items.into_iter();
+                while let Some(left) = iter.next() {
+                    let right = iter.next();
+                    self.ui.horizontal(|row_ui| {
+                        row_ui.spacing_mut().item_spacing.x = col_gap;
+                        render_fixed_grid_cell(row_ui, col_w, row_h, |cell| {
+                            let mut cell_form = FormCtx::modal(cell, tokens, meta);
+                            if render_check_item(&mut cell_form, &left) {
+                                on_toggle(left.tag);
+                            }
+                        });
+                        if let Some(right_item) = right {
+                            render_fixed_grid_cell(row_ui, col_w, row_h, |cell| {
+                                let mut cell_form = FormCtx::modal(cell, tokens, meta);
+                                if render_check_item(&mut cell_form, &right_item) {
+                                    on_toggle(right_item.tag);
+                                }
+                            });
+                        }
+                    });
+                }
+            }
+            ChoiceGroupLayout::VerticalStack => {
+                for item in items {
+                    if render_check_item(self, &item) {
+                        on_toggle(item.tag);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn render_radio_item<T>(form: &mut FormCtx<'_>, item: &RadioItem<'_, T>, active: bool) -> bool {
+    match item.tooltip {
+        Some(tip) => render_modal_choice_row(
+            form.ui,
+            form.tokens,
+            form.meta,
+            ModalChoiceSpec {
+                widget_id: &item.widget_id,
+                label: &item.label,
+                checked: active,
+                is_radio: true,
+                enablement: &item.enablement,
+                tooltip: Some(tip),
+            },
+        ),
+        None => form.modal_radio(&item.widget_id, &item.label, active, &item.enablement),
+    }
+}
+
+fn render_segment_item<T>(form: &mut FormCtx<'_>, item: &SegmentItem<'_, T>, width_override: Option<ButtonWidth>) -> bool {
+    let spec = ModalChoiceSpec {
+        widget_id: &item.widget_id,
+        label: &item.label,
+        checked: item.selected,
+        is_radio: false,
+        enablement: &item.enablement,
+        tooltip: item.tooltip,
+    };
+    match width_override {
+        Some(width) => render_modal_seg_btn_sized(form.ui, form.tokens, form.meta, spec, width),
+        None => render_modal_seg_btn_inner(form.ui, form.tokens, form.meta, spec),
+    }
+}
+
+fn render_check_item<T>(form: &mut FormCtx<'_>, item: &CheckItem<'_, T>) -> bool {
+    match item.tooltip {
+        Some(tip) => render_modal_choice_row(
+            form.ui,
+            form.tokens,
+            form.meta,
+            ModalChoiceSpec {
+                widget_id: &item.widget_id,
+                label: &item.label,
+                checked: item.checked,
+                is_radio: false,
+                enablement: &item.enablement,
+                tooltip: Some(tip),
+            },
+        ),
+        None => form.modal_checkbox(&item.widget_id, &item.label, item.checked, &item.enablement),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ChoiceGroupLayout, MAX_INLINE_CHOICE_OPTIONS, MAX_SEGMENTED_OPTIONS, resolve_choice_group_layout};
+
+    #[test]
+    fn choice_group_layout_enforces_inline_caps_and_falls_back_cleanly() {
+        // <= 3 short radios/checkboxes stay on one inline row
+        assert_eq!(
+            resolve_choice_group_layout(&[90.0, 90.0, 90.0], 500.0, MAX_INLINE_CHOICE_OPTIONS, 8.0, 12.0, 340.0),
+            ChoiceGroupLayout::InlineRow
+        );
+        // 4 short radios/checkboxes MUST NOT stay inline (I5.7 cap <= 3): switches to aligned 2-col grid
+        assert!(matches!(
+            resolve_choice_group_layout(&[90.0, 90.0, 90.0, 90.0], 500.0, MAX_INLINE_CHOICE_OPTIONS, 8.0, 12.0, 340.0),
+            ChoiceGroupLayout::AlignedTwoCol { .. }
+        ));
+        // 3 long translated options exceeding width switch to a clean vertical stack (never ragged wrap)
+        assert_eq!(
+            resolve_choice_group_layout(&[220.0, 220.0, 220.0], 500.0, MAX_INLINE_CHOICE_OPTIONS, 8.0, 12.0, 340.0),
+            ChoiceGroupLayout::VerticalStack
+        );
+        // <= 4 short segmented options stay on one inline row (V7.4 cap <= 4)
+        assert_eq!(
+            resolve_choice_group_layout(&[80.0, 80.0, 80.0, 80.0], 500.0, MAX_SEGMENTED_OPTIONS, 4.0, 8.0, 320.0),
+            ChoiceGroupLayout::InlineRow
+        );
+        // 5 segmented options exceed V7.4 cap and switch to aligned 2-col grid (or vertical stack if wide)
+        assert!(matches!(
+            resolve_choice_group_layout(&[80.0, 80.0, 80.0, 80.0, 80.0], 500.0, MAX_SEGMENTED_OPTIONS, 4.0, 8.0, 320.0),
+            ChoiceGroupLayout::AlignedTwoCol { .. }
+        ));
+        assert_eq!(
+            resolve_choice_group_layout(&[260.0, 260.0, 260.0, 260.0, 260.0], 500.0, MAX_SEGMENTED_OPTIONS, 4.0, 8.0, 320.0),
+            ChoiceGroupLayout::VerticalStack
+        );
+    }
+}

@@ -102,6 +102,16 @@ fn push_nav_section_ctx_entries<'a>(
     }
 }
 
+fn sheet_kind_suffix(section: SheetSection) -> &'static str {
+    match section {
+        SheetSection::Data => "Data Table",
+        SheetSection::Info => "Info",
+        SheetSection::Analyses => "Result",
+        SheetSection::Graphs => "Graph",
+        SheetSection::Layouts => "Layout",
+    }
+}
+
 pub(in crate::egui_shell) fn build_delete_confirm_state(
     doc: &ProjectDocument,
     targets: &[SheetId],
@@ -113,8 +123,12 @@ pub(in crate::egui_shell) fn build_delete_confirm_state(
     let label_pairs = |ids: &[SheetId]| -> Vec<(SheetId, String)> {
         ids.iter()
             .map(|id| {
-                let title = doc_sheet_title(doc, id).unwrap_or(id.as_str()).to_owned();
-                (id.clone(), title)
+                let title = doc_sheet_title(doc, id).unwrap_or(id.as_str());
+                let label = match doc.sheet_section(id) {
+                    Some(section) => format!("{title} ({})", sheet_kind_suffix(section)),
+                    None => title.to_owned(),
+                };
+                (id.clone(), label)
             })
             .collect()
     };
@@ -273,8 +287,12 @@ pub(super) fn render_navigator_context_menu(
                 }
                 NavCtxAction::Delete => {
                     if let Some((_, confirm)) = build_delete_confirm_state(doc, &targets, app.mutation_seq(), locale) {
-                        state.delete_confirm = Some(confirm);
-                        ui.ctx().request_repaint();
+                        if !confirm.dependents.is_empty() || !confirm.affected_surviving.is_empty() {
+                            state.delete_confirm = Some(confirm);
+                            ui.ctx().request_repaint();
+                        } else {
+                            intents.push(UiIntent::RequestDeleteSheets { sheet_ids: confirm.sheet_ids });
+                        }
                     }
                 }
                 _ => {}
@@ -375,8 +393,12 @@ pub(super) fn render_navigator_context_menu(
             NavCtxAction::Print => intents.push_ui("ui.print.open", json!({ "sheet_id": sid })),
             NavCtxAction::Delete => {
                 if let Some((_, confirm)) = build_delete_confirm_state(doc, std::slice::from_ref(&menu.sheet_id), app.mutation_seq(), locale) {
-                    state.delete_confirm = Some(confirm);
-                    ui.ctx().request_repaint();
+                    if !confirm.dependents.is_empty() || !confirm.affected_surviving.is_empty() {
+                        state.delete_confirm = Some(confirm);
+                        ui.ctx().request_repaint();
+                    } else {
+                        intents.push(UiIntent::RequestDeleteSheet { sheet_id: confirm.sheet_id });
+                    }
                 }
             }
             NavCtxAction::CompareSplit | NavCtxAction::ExportBatchPdf | NavCtxAction::ExportPptx => {}
@@ -430,13 +452,15 @@ pub(crate) fn render_navigator_delete_confirm_modal(
     let delete_lbl = tr(locale, "cmd.sheet.delete");
     let cancel_lbl = tr(locale, "btn.cancel");
     let is_multi = confirm.titles.len() > 1;
+    let confirm_btn_lbl = if is_multi { format!("Delete {} Sheets", confirm.titles.len()) } else { delete_lbl.to_owned() };
     let heading = if is_multi { format!("{delete_lbl}: {}", confirm.title) } else { format!("{delete_lbl}: \"{}\"", confirm.title) };
-    let modal_w = (ctx.content_rect().width() - 48.0).clamp_or_lo(240.0, 400.0);
+    let modal_w = (ctx.content_rect().width() - 48.0).clamp_or_lo(260.0, 440.0);
 
     let mut spec = ModalShellSpec::new(Id::unique("nav_delete_confirm_modal"), "dialog.nav_delete_confirm", &heading);
     spec.min_size = egui::Vec2::new(modal_w, 0.0);
     spec.max_size = egui::Vec2::new(modal_w, 0.0);
-    spec.header_bottom_space = tokens.metrics.space_sm;
+    spec.header_bottom_space = tokens.metrics.space_md;
+    spec.footer_separator = true;
 
     let mut shared = (&mut close_confirm, &mut execute_delete);
     let out = show_modal_shell(
@@ -448,48 +472,41 @@ pub(crate) fn render_navigator_delete_confirm_modal(
         |_, _, _| {},
         |ui, _w, _h, _meta, _shared| {
             if is_multi {
-                ui.add(egui::Label::new(format!("Are you sure you want to delete these {} sheets?", confirm.titles.len())).wrap());
+                ui.add(egui::Label::new(format!("Deleting these {} sheets affects linked sheets in your project:", confirm.titles.len())).wrap());
+                ui.add_space(tokens.metrics.space_xs);
                 for item_title in confirm.titles.iter().take(6) {
                     ui.add(egui::Label::new(format!("• {item_title}")).wrap());
                 }
             } else {
-                ui.add(egui::Label::new(format!("Are you sure you want to delete \"{}\"?", confirm.title)).wrap());
+                ui.add(egui::Label::new(format!("Deleting \"{}\" affects linked sheets in your project:", confirm.title)).wrap());
             }
             if !confirm.dependents.is_empty() {
-                ui.add_space(tokens.metrics.space_sm);
-                ui.add(egui::Label::new("The following downstream dependent sheet(s) will also be deleted:").wrap());
+                ui.add_space(tokens.metrics.space_md);
+                ui.add(egui::Label::new("Downstream dependent sheets that will also be deleted:").wrap());
                 ui.add_space(tokens.metrics.space_xs);
                 for (_, dep_title) in &confirm.dependents {
                     ui.add(egui::Label::new(format!("• {dep_title}")).wrap());
                 }
             }
             if !confirm.affected_surviving.is_empty() {
-                ui.add_space(tokens.metrics.space_sm);
-                ui.add(egui::Label::new("The following surviving sheet(s) will have associations, panels, or references detached:").wrap());
+                ui.add_space(tokens.metrics.space_md);
+                ui.add(egui::Label::new("Surviving sheets that will have associations, panels, or references detached:").wrap());
                 ui.add_space(tokens.metrics.space_xs);
                 for (_, aff_title) in &confirm.affected_surviving {
                     ui.add(egui::Label::new(format!("• {aff_title}")).wrap());
                 }
             }
-            if confirm.dependents.is_empty() && confirm.affected_surviving.is_empty() {
-                ui.add_space(tokens.metrics.space_xs);
-                ui.add(
-                    egui::Label::new(egui::RichText::new("No downstream dependent sheets rely on this selection.").color(tokens.text_muted)).wrap(),
-                );
-            }
+            ui.add_space(tokens.metrics.space_md);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new("You can undo this deletion afterward with Edit \u{203a} Undo.").small().color(tokens.text_muted),
+                )
+                .wrap(),
+            );
         },
         |ui, meta, (close_ref, exec_ref)| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = tokens.metrics.space_sm;
-                let (_, cancel_clicked) = secondary_button(
-                    ui,
-                    tokens,
-                    Some(&mut *meta),
-                    ButtonSpec { widget_id: "nav.delete_confirm.cancel", z_layer: ZLayer::ModalDialog, ..ButtonSpec::new(cancel_lbl) },
-                );
-                if cancel_clicked {
-                    **close_ref = true;
-                }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = tokens.metrics.space_md;
                 let (_, delete_clicked) = button(
                     ui,
                     tokens,
@@ -501,11 +518,20 @@ pub(crate) fn render_navigator_delete_confirm_modal(
                         value: Some(json!({ "sheet_id": confirm.sheet_id.as_str(), "count": confirm.sheet_ids.len(), "cascade": true })),
                         strong_text: true,
                         z_layer: ZLayer::ModalDialog,
-                        ..ButtonSpec::new(delete_lbl)
+                        ..ButtonSpec::new(&confirm_btn_lbl)
                     },
                 );
                 if delete_clicked {
                     **exec_ref = true;
+                    **close_ref = true;
+                }
+                let (_, cancel_clicked) = secondary_button(
+                    ui,
+                    tokens,
+                    Some(&mut *meta),
+                    ButtonSpec { widget_id: "nav.delete_confirm.cancel", z_layer: ZLayer::ModalDialog, ..ButtonSpec::new(cancel_lbl) },
+                );
+                if cancel_clicked {
                     **close_ref = true;
                 }
             });
@@ -513,11 +539,8 @@ pub(crate) fn render_navigator_delete_confirm_modal(
     );
     let capture = out.capture;
 
-    if !ctx.egui_wants_keyboard_input() && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter) {
-        execute_delete = true;
-        close_confirm = true;
-    }
-
+    // `I4.5` / `I5.2`: Never bind bare `Enter` to confirm a destructive cascade; the scientist
+    // must explicitly activate the named destructive button.
     if execute_delete && !dependents_changed {
         let cmds: Vec<(String, serde_json::Value)> =
             confirm.sheet_ids.iter().map(|id| (String::from("sheet.delete"), json!({ "sheet_id": id.as_str(), "cascade": true }))).collect();

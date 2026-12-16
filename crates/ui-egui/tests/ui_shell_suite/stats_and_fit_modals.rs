@@ -1835,7 +1835,7 @@ mod analyze_picker_and_fit_defer_tests {
             ViewportMetrics::new(1280.0, 820.0, 1.0),
             tokens,
         );
-
+        drv.click_widget_id("edit.tg.more_methods_toggle").unwrap();
         drv.click_widget_id("edit.tg.lognormal_welch").unwrap();
         drv.run_settled();
         assert_eq!(draft_two_group_method(&drv), TwoGroupMethod::LognormalWelchT);

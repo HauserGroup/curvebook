@@ -66,9 +66,9 @@ fn v5_8_cap_height_text_y_is_invariant_across_strings_and_centered_at_1x_and_2x(
 fn v5_8_segmented_control_aligns_both_upper_lower_baseline_and_equal_widths() {
     let tokens = Tokens::for_mode(UiThemeMode::Light);
     let opts = [
-        SegmentedOption { widget_id: "eb.both", label: "Both", tooltip: None, value: None },
-        SegmentedOption { widget_id: "eb.upper", label: "Upper", tooltip: None, value: None },
-        SegmentedOption { widget_id: "eb.lower", label: "Lower", tooltip: None, value: None },
+        SegmentedOption { widget_id: "eb.both", label: "Both", tooltip: None, value: None, disabled_reason: None },
+        SegmentedOption { widget_id: "eb.upper", label: "Upper", tooltip: None, value: None, disabled_reason: None },
+        SegmentedOption { widget_id: "eb.lower", label: "Lower", tooltip: None, value: None, disabled_reason: None },
     ];
 
     for (avail_w, ppp) in [(156.0_f32, 1.0_f32), (128.0_f32, 1.0_f32), (156.0_f32, 2.0_f32), (128.0_f32, 2.0_f32)] {

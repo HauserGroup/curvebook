@@ -463,6 +463,10 @@ pub struct StatsModalsEguiState {
     pub target_estimand_draft: String,
     pub desc_prev_normality_flags: Option<(bool, bool)>,
     pub numeric_field_errors: std::collections::BTreeMap<String, String>,
+    pub two_group_more_methods_open: bool,
+    pub two_group_advanced_open: bool,
+    pub two_group_why_welch_open: bool,
+    pub stat_more_post_hoc_open: bool,
     pub(crate) dose_response_x_scale_cache: crate::egui_shell::fit_modal::DoseResponseXScaleCache,
     #[doc(hidden)]
     pub predicate_cache: StatsModalPredicateCache,

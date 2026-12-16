@@ -322,13 +322,60 @@ pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Resul
         }
         UiIntent::RequestDeleteSheet { sheet_id } => {
             let doc = app.session.document();
-            // Always confirm sheet deletion (including leaf sheets) to prevent single-click data loss (#18).
-            if let Some((_, confirm)) =
+            let Some((_, confirm)) =
                 super::super::leading_dock::build_delete_confirm_state(doc, std::slice::from_ref(&sheet_id), app.mutation_seq(), &app.locale)
-            {
+            else {
+                return Ok(UiIntentOutcome::ShellUpdated);
+            };
+            if !confirm.dependents.is_empty() || !confirm.affected_surviving.is_empty() {
                 app.egui_views.leading_dock.delete_confirm = Some(confirm);
+                Ok(UiIntentOutcome::ShellUpdated)
+            } else {
+                // `I4.5`: Leaf sheet with zero downstream dependents executes immediately with full Undo.
+                let deleted_title = confirm.title;
+                let target_id = confirm.sheet_id;
+                let outcome = app.execute_session_ui_cmd("sheet.delete", serde_json::json!({ "sheet_id": target_id.as_str(), "cascade": false }))?;
+                app.canvas_dialogs.publish_notice(
+                    crate::dialogs_canvas::NoticeSeverity::Info,
+                    format!("Deleted sheet \"{deleted_title}\"."),
+                    Some(String::from("Use Edit \u{203a} Undo to restore it.")),
+                    None,
+                );
+                Ok(UiIntentOutcome::Engine { command_id: String::from("sheet.delete"), outcome })
             }
-            Ok(UiIntentOutcome::ShellUpdated)
+        }
+        UiIntent::RequestDeleteSheets { sheet_ids } => {
+            let doc = app.session.document();
+            let Some((_, confirm)) = super::super::leading_dock::build_delete_confirm_state(doc, &sheet_ids, app.mutation_seq(), &app.locale) else {
+                return Ok(UiIntentOutcome::ShellUpdated);
+            };
+            if !confirm.dependents.is_empty() || !confirm.affected_surviving.is_empty() {
+                app.egui_views.leading_dock.delete_confirm = Some(confirm);
+                Ok(UiIntentOutcome::ShellUpdated)
+            } else {
+                let count = confirm.titles.len();
+                let single_title = confirm.title;
+                let roots = confirm.sheet_ids;
+                let last = app.execute_atomic_group(|app| {
+                    let mut last: Option<curvebook_engine::CommandOutcome> = None;
+                    for id in &roots {
+                        let outcome = app.execute_session_ui_cmd("sheet.delete", serde_json::json!({ "sheet_id": id.as_str(), "cascade": false }))?;
+                        last = Some(outcome);
+                    }
+                    Ok::<_, EngineError>(last)
+                })?;
+                let notice = if count <= 1 { format!("Deleted sheet \"{single_title}\".") } else { format!("Deleted {count} sheets.") };
+                app.canvas_dialogs.publish_notice(
+                    crate::dialogs_canvas::NoticeSeverity::Info,
+                    notice,
+                    Some(String::from("Use Edit \u{203a} Undo to restore.")),
+                    None,
+                );
+                Ok(match last {
+                    Some(outcome) => UiIntentOutcome::Engine { command_id: String::from("sheet.delete"), outcome },
+                    None => UiIntentOutcome::ShellUpdated,
+                })
+            }
         }
         UiIntent::ClearHookPickerSearch => {
             app.canvas_dialogs.hook_picker.search_query.clear();

@@ -375,6 +375,7 @@ pub(in crate::egui_shell::trailing_studio) fn studio_segmented_bar(
     if items.is_empty() {
         return None;
     }
+    let dis = tr(tokens.locale, "studio.disabled.modal_dialog_active");
     let seg_opts: Vec<crate::egui_shell::ui_kit::SegmentedOption<'_>> = items
         .iter()
         .map(|item| crate::egui_shell::ui_kit::SegmentedOption {
@@ -382,6 +383,7 @@ pub(in crate::egui_shell::trailing_studio) fn studio_segmented_bar(
             label: item.label,
             tooltip: (!item.tooltip.is_empty()).then_some(item.tooltip),
             value: None,
+            disabled_reason: (!item.enabled).then_some(dis),
         })
         .collect();
     let selected = items.iter().position(|item| item.selected).unwrap_or(usize::MAX);
@@ -574,6 +576,7 @@ pub(in crate::egui_shell::trailing_studio) fn studio_segmented_patch_row<T: Copy
     enabled: bool,
     on_select: impl FnOnce(T),
 ) {
+    let dis = (!enabled).then_some(tr(sctx.tokens.locale, "studio.disabled.modal_dialog_active"));
     let seg_opts: Vec<crate::egui_shell::ui_kit::SegmentedOption<'_>> = options
         .iter()
         .map(|opt| crate::egui_shell::ui_kit::SegmentedOption {
@@ -581,6 +584,7 @@ pub(in crate::egui_shell::trailing_studio) fn studio_segmented_patch_row<T: Copy
             label: opt.label,
             tooltip: opt.tooltip.or(default_tooltip),
             value: opt.inspect_value.clone(),
+            disabled_reason: dis,
         })
         .collect();
     let active_idx = current.and_then(|cur| options.iter().position(|opt| opt.value == cur)).unwrap_or(usize::MAX);

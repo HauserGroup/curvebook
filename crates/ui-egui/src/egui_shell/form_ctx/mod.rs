@@ -4,6 +4,8 @@
 //! token-backed controls and record exact `FrameInspectMeta` entries without repeating manual
 //! `FrameInspectEntryInput` boilerplate across nested layouts.
 
+mod choices;
+
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
@@ -12,113 +14,23 @@ use curvebook_math::SafeClamp;
 use egui::{CornerRadius, FontId, Id, Pos2, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::{Value, json};
 
-use crate::egui_shell::ui_kit::{self, ButtonSpec, ButtonWidth, ChoiceRowSpec, ClippedLabelSpec, ModalButtonSpec, SwitchRowSpec, TooltipMode};
+use crate::egui_shell::ui_kit::{self, ChoiceRowSpec, ClippedLabelSpec, ModalButtonSpec, SwitchRowSpec, TooltipMode};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::grid_view::{format_localized_draft_f64, parse_localized_number_input};
 use crate::i18n::LocalePreset;
 use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
+pub(super) use choices::{CheckItem, RadioItem, SegmentItem};
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(super) use choices::{ChoiceGroupLayout, MAX_INLINE_CHOICE_OPTIONS, MAX_SEGMENTED_OPTIONS, resolve_choice_group_layout};
+
 /// Clone `spec`, mutate its [`AnalysisKind`], and enqueue [`UiIntent::SetEditParamsDraft`].
 pub(super) fn edit_analysis_draft(spec: &AnalysisSpec, intents: &mut PendingUiIntents, mutate: impl FnOnce(&mut AnalysisKind)) {
     let mut next = spec.clone();
     mutate(&mut next.kind);
     intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
-}
-
-/// Declarative option item for [`FormCtx::radio_grid`].
-pub(super) struct RadioItem<'a, T> {
-    pub widget_id: Cow<'a, str>,
-    pub label: Cow<'a, str>,
-    pub value: T,
-    pub enablement: ControlEnablement,
-    pub tooltip: Option<&'a str>,
-}
-
-impl<'a, T> RadioItem<'a, T> {
-    /// Construct an enabled radio option.
-    #[must_use]
-    pub fn new(widget_id: impl Into<Cow<'a, str>>, label: impl Into<Cow<'a, str>>, value: T) -> Self {
-        Self { widget_id: widget_id.into(), label: label.into(), value, enablement: ControlEnablement::enabled(), tooltip: None }
-    }
-
-    /// Override the default enabled state with an explicit [`ControlEnablement`].
-    #[must_use]
-    pub fn with_enablement(mut self, enablement: ControlEnablement) -> Self {
-        self.enablement = enablement;
-        self
-    }
-
-    /// Attach an explicit hover tooltip.
-    #[must_use]
-    pub fn with_tooltip(mut self, tooltip: &'a str) -> Self {
-        self.tooltip = Some(tooltip);
-        self
-    }
-}
-
-/// Declarative button item for [`FormCtx::segmented_row`].
-pub(super) struct SegmentItem<'a, T> {
-    pub widget_id: Cow<'a, str>,
-    pub label: Cow<'a, str>,
-    pub value: T,
-    pub selected: bool,
-    pub enablement: ControlEnablement,
-    pub tooltip: Option<&'a str>,
-}
-
-impl<'a, T> SegmentItem<'a, T> {
-    /// Construct an enabled segmented button option.
-    #[must_use]
-    pub fn new(widget_id: impl Into<Cow<'a, str>>, label: impl Into<Cow<'a, str>>, value: T, selected: bool) -> Self {
-        Self { widget_id: widget_id.into(), label: label.into(), value, selected, enablement: ControlEnablement::enabled(), tooltip: None }
-    }
-
-    /// Override the default enabled state with an explicit [`ControlEnablement`].
-    #[must_use]
-    pub fn with_enablement(mut self, enablement: ControlEnablement) -> Self {
-        self.enablement = enablement;
-        self
-    }
-
-    /// Attach an explicit hover tooltip.
-    #[must_use]
-    pub fn with_tooltip(mut self, tooltip: &'a str) -> Self {
-        self.tooltip = Some(tooltip);
-        self
-    }
-}
-
-/// Declarative checkbox item for [`FormCtx::check_list`].
-pub(super) struct CheckItem<'a, T> {
-    pub widget_id: Cow<'a, str>,
-    pub label: Cow<'a, str>,
-    pub checked: bool,
-    pub tag: T,
-    pub enablement: ControlEnablement,
-    pub tooltip: Option<&'a str>,
-}
-
-impl<'a, T> CheckItem<'a, T> {
-    /// Construct an enabled checkbox item.
-    #[must_use]
-    pub fn new(widget_id: impl Into<Cow<'a, str>>, label: impl Into<Cow<'a, str>>, checked: bool, tag: T) -> Self {
-        Self { widget_id: widget_id.into(), label: label.into(), checked, tag, enablement: ControlEnablement::enabled(), tooltip: None }
-    }
-
-    /// Override the default enabled state with an explicit [`ControlEnablement`].
-    #[must_use]
-    pub fn with_enablement(mut self, enablement: ControlEnablement) -> Self {
-        self.enablement = enablement;
-        self
-    }
-
-    /// Attach an explicit hover tooltip.
-    #[must_use]
-    pub fn with_tooltip(mut self, tooltip: &'a str) -> Self {
-        self.tooltip = Some(tooltip);
-        self
-    }
 }
 
 /// Declarative validation bounds for [`FormCtx::f64_input`] and [`FormCtx::u32_input`].
@@ -381,63 +293,6 @@ impl<'a> FormCtx<'a> {
         ui_kit::modal_tab(self.ui, self.meta, widget_id, label, selected, self.tokens)
     }
 
-    /// Render a self-recording modal checkbox row.
-    pub fn modal_checkbox(&mut self, widget_id: &str, label: &str, checked: bool, enablement: &ControlEnablement) -> bool {
-        render_modal_choice_row(
-            self.ui,
-            self.tokens,
-            self.meta,
-            ModalChoiceSpec { widget_id, label, checked, is_radio: false, enablement, tooltip: None },
-        )
-    }
-
-    /// Render a self-recording modal checkbox row with an explicit domain hover tooltip (`R31.10`).
-    pub fn modal_checkbox_with_tooltip(
-        &mut self,
-        widget_id: &str,
-        label: &str,
-        checked: bool,
-        enablement: &ControlEnablement,
-        tooltip: &str,
-    ) -> bool {
-        render_modal_choice_row(
-            self.ui,
-            self.tokens,
-            self.meta,
-            ModalChoiceSpec { widget_id, label, checked, is_radio: false, enablement, tooltip: Some(tooltip) },
-        )
-    }
-
-    /// Render a self-recording modal radio row.
-    pub fn modal_radio(&mut self, widget_id: &str, label: &str, selected: bool, enablement: &ControlEnablement) -> bool {
-        render_modal_choice_row(
-            self.ui,
-            self.tokens,
-            self.meta,
-            ModalChoiceSpec { widget_id, label, checked: selected, is_radio: true, enablement, tooltip: None },
-        )
-    }
-
-    /// Render a self-recording modal radio row with an explicit domain hover tooltip (`R31.10`).
-    pub fn modal_radio_with_tooltip(&mut self, widget_id: &str, label: &str, selected: bool, enablement: &ControlEnablement, tooltip: &str) -> bool {
-        render_modal_choice_row(
-            self.ui,
-            self.tokens,
-            self.meta,
-            ModalChoiceSpec { widget_id, label, checked: selected, is_radio: true, enablement, tooltip: Some(tooltip) },
-        )
-    }
-
-    /// Render a self-recording modal segmented button.
-    pub fn modal_seg_btn(&mut self, widget_id: &str, label: &str, selected: bool, enablement: &ControlEnablement) -> bool {
-        render_modal_seg_btn_inner(
-            self.ui,
-            self.tokens,
-            self.meta,
-            ModalChoiceSpec { widget_id, label, checked: selected, is_radio: false, enablement, tooltip: None },
-        )
-    }
-
     /// Render a self-recording modal textbox row aligned to shared two-column lines (`V4.11`).
     pub fn modal_textbox_row(&mut self, intents: &mut PendingUiIntents, spec: ModalTextboxSpec<'_>, draft: &mut String) {
         let ModalTextboxSpec { widget_id, label, hint, width } = spec;
@@ -519,161 +374,6 @@ impl<'a> FormCtx<'a> {
             Some(tooltip),
             mode,
         );
-    }
-
-    /// Render a full-width chevron disclosure header (`▸ Label` / `▾ Label`) for progressive
-    /// disclosure inside modal dialogs with an explicit domain hover tooltip (`R31.10`), recording
-    /// `FrameInspectMeta` with `expanded` and `modified` state. Returns `true` when clicked.
-    pub fn modal_disclosure_with_tooltip(&mut self, widget_id: &str, label: &str, open: bool, modified_count: usize, tooltip: &str) -> bool {
-        let tooltip = Some(tooltip);
-        let m = self.tokens.metrics;
-        self.ui.add_space(m.space_xs);
-        let width = self.ui.available_width().max(48.0);
-        let height = m.min_hit_target_pt;
-        let (rect, resp) = self.ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
-        let display_label: Cow<'_, str> =
-            if !open && modified_count > 0 { Cow::Owned(format!("{label} ({modified_count} modified)")) } else { Cow::Borrowed(label) };
-        let mut ellipsized = false;
-        if self.ui.is_rect_visible(rect) {
-            ui_kit::paint_hline_snapped(self.ui.painter(), rect.left(), rect.right(), rect.top(), Stroke::new(m.stroke_thin_pt, self.tokens.divider));
-            let high_contrast = matches!(self.tokens.mode, crate::theme::UiThemeMode::HighContrast);
-            let fill = if resp.hovered() { self.tokens.hover_bg } else { egui::Color32::TRANSPARENT };
-            let stroke = if high_contrast { Stroke::new(m.stroke_thin_pt, self.tokens.divider) } else { Stroke::NONE };
-            ui_kit::paint_rect_snapped(self.ui.painter(), rect, CornerRadius::same(m.radius_md), fill, stroke, StrokeKind::Inside);
-            if resp.has_focus() {
-                ui_kit::paint_focus_ring_snapped(self.ui.painter(), rect, CornerRadius::same(m.radius_md), self.tokens);
-            }
-
-            let chev_cx = rect.left() + m.space_md;
-            let chev_cy = rect.center().y;
-            let chev_stroke = Stroke::new(m.stroke_thin_pt * 1.5, self.tokens.text_muted);
-            if open {
-                let p0 = Pos2::new(chev_cx - 3.5, chev_cy - 2.0);
-                let p1 = Pos2::new(chev_cx, chev_cy + 2.0);
-                let p2 = Pos2::new(chev_cx + 3.5, chev_cy - 2.0);
-                self.ui.painter().line_segment([p0, p1], chev_stroke);
-                self.ui.painter().line_segment([p1, p2], chev_stroke);
-            } else {
-                let p0 = Pos2::new(chev_cx - 2.0, chev_cy - 3.5);
-                let p1 = Pos2::new(chev_cx + 2.0, chev_cy);
-                let p2 = Pos2::new(chev_cx - 2.0, chev_cy + 3.5);
-                self.ui.painter().line_segment([p0, p1], chev_stroke);
-                self.ui.painter().line_segment([p1, p2], chev_stroke);
-            }
-
-            let fg = self.tokens.text_strong;
-            let text_x = rect.left() + m.space_xl + m.space_xs;
-            let max_w = (rect.right() - text_x - m.space_sm).max(16.0);
-            let (galley, was_elided) =
-                ui_kit::elided_galley(self.ui.painter(), &display_label, FontId::proportional(m.font_ui_body_pt), fg, max_w, false);
-            ellipsized = was_elided;
-            self.ui.painter().with_clip_rect(rect).galley(Pos2::new(text_x, rect.center().y - galley.size().y * 0.5), galley, fg);
-        }
-
-        let acc_lbl = display_label.to_string();
-        resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, true, acc_lbl.clone()));
-        self.ui.ctx().accesskit_node_builder(resp.id, |node| node.set_expanded(open));
-        let tip = tooltip.map(str::trim).filter(|t| !t.is_empty());
-        if tip.is_some() || ellipsized {
-            let mut spec = ui_kit::TooltipSpec::new(&display_label);
-            if let Some(body) = tip {
-                spec = spec.with_summary(body);
-            }
-            let _ = ui_kit::show_tooltip_with_mode(&resp, self.tokens, spec, TooltipMode::ModalAlwaysOpen);
-        }
-        self.record_modal_entry(
-            &resp,
-            FrameInspectEntryInput::new(widget_id, "button", &display_label)
-                .value(Some(json!({ "expanded": open, "modified": modified_count })))
-                .ellipsized(ellipsized),
-        );
-        resp.clicked()
-    }
-
-    /// Render a wrapped grid of self-recording modal radio options, returning the clicked item's value.
-    pub fn radio_grid<'b, T>(&mut self, items: impl IntoIterator<Item = RadioItem<'b, T>>, is_selected: impl Fn(&T) -> bool) -> Option<T> {
-        let mut picked = None;
-        self.horizontal_wrapped(|form| {
-            for item in items {
-                let active = is_selected(&item.value);
-                let clicked = match item.tooltip {
-                    Some(tip) => render_modal_choice_row(
-                        form.ui,
-                        form.tokens,
-                        form.meta,
-                        ModalChoiceSpec {
-                            widget_id: &item.widget_id,
-                            label: &item.label,
-                            checked: active,
-                            is_radio: true,
-                            enablement: &item.enablement,
-                            tooltip: Some(tip),
-                        },
-                    ),
-                    None => form.modal_radio(&item.widget_id, &item.label, active, &item.enablement),
-                };
-                if clicked {
-                    picked = Some(item.value);
-                }
-            }
-        });
-        picked
-    }
-
-    /// Render a wrapped row of self-recording modal segmented buttons, returning the clicked item's value.
-    pub fn segmented_row<'b, T>(&mut self, items: impl IntoIterator<Item = SegmentItem<'b, T>>) -> Option<T> {
-        let mut picked = None;
-        self.horizontal_wrapped(|form| {
-            for item in items {
-                let clicked = match item.tooltip {
-                    Some(tip) => render_modal_seg_btn_inner(
-                        form.ui,
-                        form.tokens,
-                        form.meta,
-                        ModalChoiceSpec {
-                            widget_id: &item.widget_id,
-                            label: &item.label,
-                            checked: item.selected,
-                            is_radio: false,
-                            enablement: &item.enablement,
-                            tooltip: Some(tip),
-                        },
-                    ),
-                    None => form.modal_seg_btn(&item.widget_id, &item.label, item.selected, &item.enablement),
-                };
-                if clicked {
-                    picked = Some(item.value);
-                }
-            }
-        });
-        picked
-    }
-
-    /// Render a wrapped list of self-recording modal checkboxes, invoking `on_toggle` for each clicked item.
-    pub fn check_list<'b, T>(&mut self, items: impl IntoIterator<Item = CheckItem<'b, T>>, mut on_toggle: impl FnMut(T)) {
-        self.horizontal_wrapped(|form| {
-            for item in items {
-                let clicked = match item.tooltip {
-                    Some(tip) => render_modal_choice_row(
-                        form.ui,
-                        form.tokens,
-                        form.meta,
-                        ModalChoiceSpec {
-                            widget_id: &item.widget_id,
-                            label: &item.label,
-                            checked: item.checked,
-                            is_radio: false,
-                            enablement: &item.enablement,
-                            tooltip: Some(tip),
-                        },
-                    ),
-                    None => form.modal_checkbox(&item.widget_id, &item.label, item.checked, &item.enablement),
-                };
-                if clicked {
-                    on_toggle(item.tag);
-                }
-            }
-        });
     }
 
     /// Render a self-recording modal `- [value] +` stepper row, returning `-1`, `0`, or `+1`.
@@ -1049,71 +749,6 @@ impl<'a> FormCtx<'a> {
             },
         )
     }
-}
-
-/// Private configuration for [`render_modal_choice_row`].
-struct ModalChoiceSpec<'a> {
-    widget_id: &'a str,
-    label: &'a str,
-    checked: bool,
-    is_radio: bool,
-    enablement: &'a ControlEnablement,
-    tooltip: Option<&'a str>,
-}
-
-/// Render a self-recording modal checkbox or radio row (private to [`FormCtx`]).
-fn render_modal_choice_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ModalChoiceSpec<'_>) -> bool {
-    ui_kit::choice_row_with_tooltip(
-        ui,
-        tokens,
-        meta,
-        ChoiceRowSpec {
-            widget_id: spec.widget_id,
-            label: spec.label,
-            checked: spec.checked,
-            is_radio: spec.is_radio,
-            enabled: spec.enablement.enabled,
-            disabled_reason: spec.enablement.disabled_reason.as_deref(),
-            font_size: tokens.metrics.font_ui_body_pt,
-            row_height: tokens.metrics.min_hit_target_pt,
-            z_layer: ZLayer::ModalDialog,
-            value: json!(spec.checked),
-            tooltip_mode: TooltipMode::ModalAlwaysOpen,
-        },
-        spec.tooltip,
-    )
-}
-
-/// Render a self-recording modal segmented button (private to [`FormCtx`]).
-fn render_modal_seg_btn_inner(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ModalChoiceSpec<'_>) -> bool {
-    let ModalChoiceSpec { widget_id, label, checked: selected, enablement, tooltip, .. } = spec;
-    let max_w = (ui.available_width() - 2.0).max(32.0);
-    let role = if selected { ui_kit::ButtonRole::Toggle } else { ui_kit::ButtonRole::Secondary };
-    let (_, clicked) = ui_kit::button(
-        ui,
-        tokens,
-        Some(meta),
-        role,
-        ButtonSpec {
-            widget_id,
-            a11y_selectable: true,
-            tooltip,
-            width: ButtonWidth::FitText { min_w: 24.0, max_w, pad_x: 14.0 },
-            height: tokens.metrics.min_hit_target_pt,
-            font_size: 11.5,
-            radius: Some(tokens.metrics.radius_md),
-            selected,
-            enabled: enablement.enabled,
-            value: Some(json!(selected)),
-            disabled_reason: enablement.disabled_reason.as_deref(),
-            z_layer: ZLayer::ModalDialog,
-            skip_offscreen: true,
-            tooltip_mode: TooltipMode::ModalAlwaysOpen,
-            domain_help: true,
-            ..ButtonSpec::new(label)
-        },
-    );
-    clicked
 }
 
 #[cfg(test)]

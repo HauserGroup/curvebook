@@ -85,6 +85,7 @@ fn dependent_sheet_delete_confirmation_across_menu_bar_and_command_palette() -> 
     let confirm = driver.state().app.egui_views.leading_dock.delete_confirm.clone().ok_or("expected delete_confirm modal from Menu Bar")?;
     let listed_ids: Vec<SheetId> = confirm.dependents.iter().map(|(id, _)| id.clone()).collect();
     assert_eq!(listed_ids, expected_deps, "modal dependents must exactly match engine cascade preview");
+    assert_dependent_kind_suffixes(&confirm.dependents, &graph_id, &result_id, &info_id);
     assert!(driver.state().app.document().data_sheet(&SheetId::new("ds-root")).is_some(), "document must not mutate before confirm");
     assert!(driver.frame_meta().find_by_widget_id("dialog.nav_delete_confirm").is_some());
 
@@ -95,7 +96,8 @@ fn dependent_sheet_delete_confirmation_across_menu_bar_and_command_palette() -> 
     assert!(driver.state().app.document().result_sheet(&result_id).is_some());
     assert!(driver.state().app.document().graph_sheet(&graph_id).is_some());
 
-    // (b) Command Palette "Delete Sheet" opens modal with exact list, and Confirm deletes exact listed set + root while keeping lay-keep & ds-leaf.
+    // (b) Command Palette "Delete Sheet" opens modal with exact list.
+    // I5.2 / I4.5: Bare Enter MUST NOT trigger destructive cascade deletion; explicit Confirm click deletes exact listed set + root while keeping lay-keep & ds-leaf.
     driver.click_widget_id("toolbar.command_palette")?;
     driver.type_text("sheet.delete")?;
     driver.press_egui_key(Key::Enter, Modifiers::NONE);
@@ -103,6 +105,19 @@ fn dependent_sheet_delete_confirmation_across_menu_bar_and_command_palette() -> 
         driver.state().app.egui_views.leading_dock.delete_confirm.clone().ok_or("expected delete_confirm modal from Command Palette")?;
     let pal_listed_ids: Vec<SheetId> = confirm_pal.dependents.iter().map(|(id, _)| id.clone()).collect();
     assert_eq!(pal_listed_ids, expected_deps);
+
+    driver.press_egui_key(Key::Enter, Modifiers::NONE);
+    assert!(
+        driver.state().app.egui_views.leading_dock.delete_confirm.is_some(),
+        "I5.2: bare Enter must NOT confirm dependent-sheet destructive deletion"
+    );
+    assert!(
+        driver.state().app.document().data_sheet(&SheetId::new("ds-root")).is_some(),
+        "I5.2: bare Enter must NOT delete ds-root or its dependents"
+    );
+
+    let confirm_btn = driver.frame_meta().find_by_widget_id("nav.delete_confirm.confirm").ok_or("missing nav.delete_confirm.confirm")?;
+    assert_eq!(confirm_btn.label, "Delete Sheet", "I4.5: single-sheet confirm button must use named destructive label");
 
     driver.click_widget_id("nav.delete_confirm.confirm")?;
     assert!(driver.state().app.egui_views.leading_dock.delete_confirm.is_none());
@@ -114,16 +129,8 @@ fn dependent_sheet_delete_confirmation_across_menu_bar_and_command_palette() -> 
     assert!(doc_after.layout_sheet(&SheetId::new("lay-keep")).is_some(), "surviving layout must remain");
     assert!(doc_after.data_sheet(&SheetId::new("ds-leaf")).is_some(), "unrelated leaf must remain");
 
-    // (c) Leaf delete also opens confirmation modal (#18) and deletes the leaf on confirm.
-    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "ds-leaf" })).map_err(|e| e.to_string())?;
-    driver.run_settled();
-    driver.click_widget_id("menu.edit")?;
-    driver.click_widget_id("menu.sheet.delete")?;
-    assert!(driver.state().app.egui_views.leading_dock.delete_confirm.is_some(), "leaf delete must open confirmation modal (#18)");
-    assert!(driver.state().app.document().data_sheet(&SheetId::new("ds-leaf")).is_some(), "leaf sheet must wait for confirmation");
-    driver.click_widget_id("nav.delete_confirm.confirm")?;
-    assert!(driver.state().app.egui_views.leading_dock.delete_confirm.is_none(), "confirm must close delete modal");
-    assert!(driver.state().app.document().data_sheet(&SheetId::new("ds-leaf")).is_none(), "leaf sheet must be deleted after confirmation");
+    // (c) I4.5: Leaf sheet with zero downstream dependents executes immediately via engine (NO modal) and is 100% undoable via Edit > Undo.
+    assert_immediate_undoable_leaf_delete(&mut driver)?;
 
     // (d) With no active sheet (even when lay-keep still exists), Menu Bar and Command Palette entries for sheet.delete are disabled.
     let mut no_active_doc = driver.state().app.document().clone();
@@ -139,6 +146,46 @@ fn dependent_sheet_delete_confirmation_across_menu_bar_and_command_palette() -> 
     let pal_del = pal_rows.iter().find(|r| r.id == "sheet.delete").ok_or("missing sheet.delete in palette rows")?;
     assert!(!pal_del.enabled, "palette sheet.delete must be disabled when active_sheet_id is None");
     assert!(driver.state().app.document().layout_sheet(&SheetId::new("lay-keep")).is_some(), "no fallback sheet may be deleted");
+    Ok(())
+}
+
+fn assert_dependent_kind_suffixes(dependents: &[(SheetId, String)], graph_id: &SheetId, result_id: &SheetId, info_id: &SheetId) {
+    let label_for = |target: &SheetId| -> Option<&str> { dependents.iter().find(|(id, _)| id == target).map(|(_, l)| l.as_str()) };
+    assert_eq!(label_for(graph_id), Some("Assay Data (Graph)"), "dependent graph must carry (Graph) kind suffix");
+    assert_eq!(label_for(result_id), Some("Summary Stats (Result)"), "dependent result must carry (Result) kind suffix");
+    assert!(
+        label_for(info_id).is_some_and(|lbl| lbl.ends_with(" (Info)")),
+        "dependent info sheet must carry (Info) kind suffix, got {:?}",
+        label_for(info_id)
+    );
+}
+
+fn assert_immediate_undoable_leaf_delete(driver: &mut EguiHumanPathDriver<'static, DeleteConfirmHarnessState>) -> TestRes {
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "ds-leaf" })).map_err(|e| e.to_string())?;
+    driver.run_settled();
+    driver.click_widget_id("menu.edit")?;
+    driver.click_widget_id("menu.sheet.delete")?;
+    assert!(
+        driver.state().app.egui_views.leading_dock.delete_confirm.is_none(),
+        "I4.5: zero-dependent leaf sheet delete must NOT pop a confirmation modal"
+    );
+    assert!(driver.state().app.document().data_sheet(&SheetId::new("ds-leaf")).is_none(), "I4.5: leaf sheet must be deleted immediately");
+    let notice = driver.state().app.canvas_dialogs.active_notice().ok_or("I4.5: immediate leaf delete must publish an Undo status notice")?;
+    assert!(notice.message.contains("Leaf Table"), "notice must name the deleted sheet: {:?}", notice.message);
+    assert!(notice.remediation.as_deref().unwrap_or("").contains("Undo"), "notice must remind the scientist of Undo: {:?}", notice.remediation);
+
+    driver.click_widget_id("menu.edit")?;
+    driver.click_widget_id("menu.edit.undo")?;
+    driver.run_settled();
+    assert!(
+        driver.state().app.document().data_sheet(&SheetId::new("ds-leaf")).is_some(),
+        "I4.5: Edit > Undo must restore immediately deleted leaf sheet"
+    );
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "ds-leaf" })).map_err(|e| e.to_string())?;
+    driver.run_settled();
+    driver.click_widget_id("menu.edit")?;
+    driver.click_widget_id("menu.sheet.delete")?;
+    assert!(driver.state().app.document().data_sheet(&SheetId::new("ds-leaf")).is_none(), "second leaf delete must also succeed immediately");
     Ok(())
 }
 
@@ -171,11 +218,16 @@ fn paired_info_delete_prompts_affected_surviving_and_batch_table_plus_layout_del
         driver.state().app.egui_views.leading_dock.delete_confirm.clone().ok_or("expected delete_confirm modal for paired Info sheet")?;
     assert!(confirm_info.dependents.is_empty(), "paired Info does not cascade-delete DataSheet");
     assert!(
-        confirm_info.affected_surviving.iter().any(|(id, _)| *id == SheetId::new("ds-pair")),
-        "paired DataSheet must appear in affected_surviving: {:?}",
+        confirm_info.affected_surviving.iter().any(|(id, lbl)| *id == SheetId::new("ds-pair") && lbl == "Paired Data (Data Table)"),
+        "paired DataSheet must appear in affected_surviving with (Data Table) kind suffix: {:?}",
         confirm_info.affected_surviving
     );
     assert!(driver.state().app.document().info_sheet(&info_id).is_some(), "Info sheet must remain before confirm");
+    driver.press_egui_key(Key::Enter, Modifiers::NONE);
+    assert!(
+        driver.state().app.egui_views.leading_dock.delete_confirm.is_some() && driver.state().app.document().info_sheet(&info_id).is_some(),
+        "I5.2: bare Enter must NOT confirm paired Info deletion"
+    );
     driver.click_widget_id("nav.delete_confirm.cancel")?;
     assert_eq!(
         driver.state().app.document().data_sheet(&SheetId::new("ds-pair")).and_then(|d| d.info_sheet_id.as_ref()),
@@ -196,6 +248,8 @@ fn paired_info_delete_prompts_affected_surviving_and_batch_table_plus_layout_del
         "batch delete roots must retain explicitly selected layout alongside data table: {:?}",
         confirm_batch.sheet_ids
     );
+    let batch_btn = driver.frame_meta().find_by_widget_id("nav.delete_confirm.confirm").ok_or("missing batch confirm button")?;
+    assert_eq!(batch_btn.label, "Delete 2 Sheets", "I4.5: multi-sheet confirm button must name sheet count");
     driver.click_widget_id("nav.delete_confirm.confirm")?;
 
     let doc_after = driver.state().app.document();
