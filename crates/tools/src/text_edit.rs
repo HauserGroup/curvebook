@@ -7,9 +7,8 @@
 use curvebook_doc::{GraphAnnotation, GraphSheet, SheetId};
 use curvebook_math::SafeClamp;
 use curvebook_text::edit::{
-    SpanStyle, StyleToggle, floor_char, line_col, line_end, line_start, next_char, next_line_offset, next_word, normalize, paragraph_at, prev_char,
-    prev_line_offset, prev_word, range_has_style, replace_range, replace_range_styled, rich_len, serialize_markup, style_range, toggle_range_style,
-    word_at,
+    ClusterCursor, SpanStyle, StyleToggle, StyledTextBuffer, TextAffinity, floor_char, floor_cluster, line_col, next_cluster, next_line_offset,
+    next_word, normalize, paragraph_at, prev_cluster, prev_line_offset, prev_word, serialize_markup, word_at,
 };
 use curvebook_text::{RichText, SpanScript, TextBoxAlign, TextBoxStylePatch, parse_explicit_text_align, parse_markup};
 use serde::{Deserialize, Serialize};
@@ -110,7 +109,10 @@ pub enum ImeEvent {
 pub struct InlineTextSession {
     pub target: InlineTextTarget,
     pub original_markup: String,
+    pub buffer: StyledTextBuffer,
     pub rich: RichText,
+    /// Cluster-aware caret with visual line-wrap / BiDi affinity.
+    pub cursor: ClusterCursor,
     /// Active caret byte offset into `self.rich.plain_text()`.
     pub caret: usize,
     /// Selection anchor byte offset into `self.rich.plain_text()`.
@@ -138,12 +140,16 @@ impl InlineTextSession {
         let align = parse_explicit_text_align(&original_markup);
         let mut rich = parse_markup(&original_markup);
         normalize(&mut rich);
-        let len = rich_len(&rich);
+        let buffer = StyledTextBuffer::from(&rich);
+        let rich = buffer.to_rich_text();
+        let len = buffer.len();
         let multiline = target.allows_multiline();
         Self {
             target,
             original_markup,
+            buffer,
             rich,
+            cursor: ClusterCursor::downstream(len),
             caret: len,
             anchor: 0,
             goal_col: None,
@@ -155,22 +161,30 @@ impl InlineTextSession {
         }
     }
 
-    /// Begin an inline editing session with a collapsed caret at `caret_byte` (clamped to a char
+    fn sync_from_buffer(&mut self) {
+        self.rich = self.buffer.to_rich_text();
+        let len = self.buffer.len();
+        self.caret = self.caret.min(len);
+        self.anchor = self.anchor.min(len);
+        self.cursor.byte_offset = self.caret;
+    }
+
+    /// Begin an inline editing session with a collapsed caret at `caret_byte` (clamped to a cluster
     /// boundary).
     #[must_use]
     pub fn start_at_caret(target: InlineTextTarget, initial_markup: impl Into<String>, caret_byte: usize) -> Self {
         let mut session = Self::start(target, initial_markup);
-        let plain = session.plain_text();
-        let clamped = floor_char(&plain, caret_byte);
+        let clamped = floor_cluster(session.buffer.text(), caret_byte);
         session.caret = clamped;
         session.anchor = clamped;
+        session.cursor = ClusterCursor::downstream(clamped);
         session
     }
 
     /// Ordered byte range `(start, end)` of the current selection.
     #[must_use]
     pub fn selection(&self) -> (usize, usize) {
-        let len = rich_len(&self.rich);
+        let len = self.buffer.len();
         let a = self.caret.min(len);
         let b = self.anchor.min(len);
         (a.min(b), a.max(b))
@@ -186,7 +200,7 @@ impl InlineTextSession {
     /// Current plain text across all rich spans.
     #[must_use]
     pub fn plain_text(&self) -> String {
-        self.rich.plain_text()
+        self.buffer.text().to_owned()
     }
 
     /// Plain text with any active IME `preedit_text` spliced inline at the current selection/caret
@@ -250,9 +264,11 @@ impl InlineTextSession {
         let (a, b) = self.selection();
         self.preedit_text = None;
         self.pending_style = None;
-        let next = replace_range(&mut self.rich, a, b, "");
+        let next = self.buffer.replace_range(a..b, "");
         self.caret = next;
         self.anchor = next;
+        self.cursor = ClusterCursor::downstream(next);
+        self.sync_from_buffer();
         self.goal_col = None;
         Some(copied)
     }
@@ -315,7 +331,7 @@ impl InlineTextSession {
                 SpanScript::Superscript | SpanScript::Subscript => 0.7,
             }
         }
-        let total_len = rich_len(&self.rich);
+        let total_len = self.buffer.len();
         let (sel_a, sel_b) = self.selection();
         let target_range = if sel_a < sel_b {
             Some((sel_a, sel_b))
@@ -337,7 +353,7 @@ impl InlineTextSession {
             }
             if let Some((a, b)) = target_range {
                 self.pending_style = None;
-                let _ = toggle_range_style(&mut self.rich, a, b, toggle);
+                let _ = self.buffer.toggle_range_style(a..b, toggle);
             } else {
                 let _ = self.toggle_style(toggle);
             }
@@ -345,11 +361,11 @@ impl InlineTextSession {
         if let Some(rgba) = patch.color {
             if let Some((a, b)) = target_range {
                 self.pending_style = None;
-                style_range(&mut self.rich, a, b, |span| {
-                    span.color = Some(rgba);
+                self.buffer.style_range(a..b, |style| {
+                    style.color = Some(rgba);
                 });
             } else {
-                let mut style = self.pending_style.clone().unwrap_or_else(|| curvebook_text::edit::style_at(&self.rich, sel_a));
+                let mut style = self.pending_style.clone().unwrap_or_else(|| self.buffer.style_at(sel_a));
                 style.color = Some(rgba);
                 self.pending_style = Some(style);
             }
@@ -359,11 +375,11 @@ impl InlineTextSession {
             let fam = if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) };
             if let Some((a, b)) = target_range {
                 self.pending_style = None;
-                style_range(&mut self.rich, a, b, |span| {
-                    span.font_family = fam.clone();
+                self.buffer.style_range(a..b, |style| {
+                    style.font_family = fam.clone();
                 });
             } else {
-                let mut style = self.pending_style.clone().unwrap_or_else(|| curvebook_text::edit::style_at(&self.rich, sel_a));
+                let mut style = self.pending_style.clone().unwrap_or_else(|| self.buffer.style_at(sel_a));
                 style.font_family = fam;
                 self.pending_style = Some(style);
             }
@@ -373,26 +389,26 @@ impl InlineTextSession {
             let next_base = (abs_pt.clamp_or_lo(4.0, 96.0) / base_pt).clamp_or_lo(0.25, 4.0);
             if let Some((a, b)) = target_range {
                 self.pending_style = None;
-                style_range(&mut self.rich, a, b, |span| {
-                    span.scale = next_base * script_scale(span.script);
+                self.buffer.style_range(a..b, |style| {
+                    style.scale = next_base * script_scale(style.script);
                 });
             } else {
-                let mut style = self.pending_style.clone().unwrap_or_else(|| curvebook_text::edit::style_at(&self.rich, sel_a));
+                let mut style = self.pending_style.clone().unwrap_or_else(|| self.buffer.style_at(sel_a));
                 style.scale = next_base * script_scale(style.script);
                 self.pending_style = Some(style);
             }
         } else if let Some(delta_pt) = patch.delta_size_pt.filter(|v| v.is_finite()) {
             if let Some((a, b)) = target_range {
                 self.pending_style = None;
-                style_range(&mut self.rich, a, b, |span| {
-                    let factor = script_scale(span.script);
-                    let cur_base = if span.scale.is_finite() && span.scale > 0.0 { span.scale / factor } else { 1.0 };
+                self.buffer.style_range(a..b, |style| {
+                    let factor = script_scale(style.script);
+                    let cur_base = if style.scale.is_finite() && style.scale > 0.0 { style.scale / factor } else { 1.0 };
                     let cur_pt = (base_pt * cur_base).clamp_or_lo(4.0, 96.0);
                     let next_pt = (cur_pt + delta_pt).clamp_or_lo(4.0, 96.0);
-                    span.scale = (next_pt / base_pt).clamp_or_lo(0.25, 4.0) * factor;
+                    style.scale = (next_pt / base_pt).clamp_or_lo(0.25, 4.0) * factor;
                 });
             } else {
-                let mut style = self.pending_style.clone().unwrap_or_else(|| curvebook_text::edit::style_at(&self.rich, sel_a));
+                let mut style = self.pending_style.clone().unwrap_or_else(|| self.buffer.style_at(sel_a));
                 let factor = script_scale(style.script);
                 let cur_base = if style.scale.is_finite() && style.scale > 0.0 { style.scale / factor } else { 1.0 };
                 let cur_pt = (base_pt * cur_base).clamp_or_lo(4.0, 96.0);
@@ -401,18 +417,20 @@ impl InlineTextSession {
                 self.pending_style = Some(style);
             }
         }
+        self.sync_from_buffer();
     }
 
     /// Return whether `toggle` is active across the current selection (or at the caret).
     #[must_use]
     pub fn has_style(&self, toggle: StyleToggle) -> bool {
         let (a, b) = self.selection();
-        if a == b
-            && let Some(pending) = &self.pending_style
-        {
-            return pending.has_toggle(toggle);
+        if a == b {
+            if let Some(pending) = &self.pending_style {
+                return pending.has_toggle(toggle);
+            }
+            return self.buffer.style_at(a).has_toggle(toggle);
         }
-        range_has_style(&self.rich, a, b, toggle)
+        self.buffer.range_has_style(a..b, toggle)
     }
 
     /// Toggle `toggle` on the current selection, or update `pending_style` when the caret is
@@ -421,9 +439,11 @@ impl InlineTextSession {
         let (a, b) = self.selection();
         if a < b {
             self.pending_style = None;
-            toggle_range_style(&mut self.rich, a, b, toggle)
+            let active = self.buffer.toggle_range_style(a..b, toggle);
+            self.sync_from_buffer();
+            active
         } else {
-            let mut style = self.pending_style.clone().unwrap_or_else(|| curvebook_text::edit::style_at(&self.rich, a));
+            let mut style = self.pending_style.clone().unwrap_or_else(|| self.buffer.style_at(a));
             let turn_on = !style.has_toggle(toggle);
             style.apply_toggle(toggle, turn_on);
             self.pending_style = Some(style);
@@ -435,7 +455,7 @@ impl InlineTextSession {
     /// `byte_offset`.
     pub fn click(&mut self, byte_offset: usize, click_count: u8, shift: bool) {
         let plain = self.plain_text();
-        let pos = floor_char(&plain, byte_offset);
+        let pos = floor_cluster(&plain, byte_offset);
         self.goal_col = None;
         self.pending_style = None;
         match click_count {
@@ -456,12 +476,14 @@ impl InlineTextSession {
                 self.caret = range.end;
             }
         }
+        self.cursor = ClusterCursor::downstream(self.caret);
     }
 
     /// Extend the active selection anchor..caret while pointer-dragging to `byte_offset`.
     pub fn drag_to(&mut self, byte_offset: usize) {
         let plain = self.plain_text();
-        self.caret = floor_char(&plain, byte_offset);
+        self.caret = floor_cluster(&plain, byte_offset);
+        self.cursor = ClusterCursor::downstream(self.caret);
         self.goal_col = None;
         self.pending_style = None;
     }
@@ -469,7 +491,8 @@ impl InlineTextSession {
     /// Select the entire text.
     pub fn select_all(&mut self) {
         self.anchor = 0;
-        self.caret = rich_len(&self.rich);
+        self.caret = self.buffer.len();
+        self.cursor = ClusterCursor::downstream(self.caret);
         self.goal_col = None;
         self.pending_style = None;
     }
@@ -483,6 +506,7 @@ impl InlineTextSession {
         if next_anchor != self.anchor || next_caret != self.caret {
             self.anchor = next_anchor;
             self.caret = next_caret;
+            self.cursor = ClusterCursor::downstream(next_caret);
             self.pending_style = None;
         }
     }
@@ -502,13 +526,15 @@ impl InlineTextSession {
         let next = if a == b
             && let Some(style) = self.pending_style.take()
         {
-            replace_range_styled(&mut self.rich, a, b, &[style.into_span(filtered)])
+            self.buffer.replace_range_styled(a..b, &filtered, Some(&style))
         } else {
             self.pending_style = None;
-            replace_range(&mut self.rich, a, b, &filtered)
+            self.buffer.replace_range(a..b, &filtered)
         };
         self.caret = next;
         self.anchor = next;
+        self.cursor = ClusterCursor::downstream(next);
+        self.sync_from_buffer();
         self.goal_col = None;
     }
 
@@ -528,13 +554,15 @@ impl InlineTextSession {
             && !inserted.is_empty()
             && let Some(style) = self.pending_style.take()
         {
-            replace_range_styled(&mut self.rich, prefix_bytes, old_end, &[style.into_span(inserted)])
+            self.buffer.replace_range_styled(prefix_bytes..old_end, inserted, Some(&style))
         } else {
             self.pending_style = None;
-            replace_range(&mut self.rich, prefix_bytes, old_end, inserted)
+            self.buffer.replace_range(prefix_bytes..old_end, inserted)
         };
         self.caret = next_caret;
         self.anchor = next_caret;
+        self.cursor = ClusterCursor::downstream(next_caret);
+        self.sync_from_buffer();
         self.goal_col = None;
     }
 
@@ -592,53 +620,64 @@ impl InlineTextSession {
             InlineTextKey::Left => {
                 let plain = self.plain_text();
                 let (a, _b) = self.selection();
-                let next = if !mods.shift && self.has_selection() && !mods.command && !mods.alt {
-                    a
+                let next_cursor = if !mods.shift && self.has_selection() && !mods.command && !mods.alt {
+                    ClusterCursor::downstream(a)
                 } else if mods.command || mods.alt {
-                    prev_word(&plain, self.caret)
+                    ClusterCursor::downstream(self.caret).move_word_left(&plain)
                 } else {
-                    prev_char(&plain, self.caret)
+                    ClusterCursor::downstream(self.caret).move_left(&plain)
                 };
-                self.move_caret(next, mods.shift);
+                self.cursor = next_cursor;
+                self.move_caret(next_cursor.byte_offset, mods.shift);
                 self.goal_col = None;
             }
             InlineTextKey::Right => {
                 let plain = self.plain_text();
                 let (_a, b) = self.selection();
-                let next = if !mods.shift && self.has_selection() && !mods.command && !mods.alt {
-                    b
+                let next_cursor = if !mods.shift && self.has_selection() && !mods.command && !mods.alt {
+                    ClusterCursor::downstream(b)
                 } else if mods.command || mods.alt {
-                    next_word(&plain, self.caret)
+                    ClusterCursor::downstream(self.caret).move_word_right(&plain)
                 } else {
-                    next_char(&plain, self.caret)
+                    ClusterCursor::downstream(self.caret).move_right(&plain)
                 };
-                self.move_caret(next, mods.shift);
+                self.cursor = next_cursor;
+                self.move_caret(next_cursor.byte_offset, mods.shift);
                 self.goal_col = None;
             }
             InlineTextKey::Up => {
                 let plain = self.plain_text();
                 let col = self.goal_col.unwrap_or_else(|| line_col(&plain, self.caret));
-                let next = prev_line_offset(&plain, self.caret, col);
+                let next = floor_cluster(&plain, prev_line_offset(&plain, self.caret, col));
+                self.cursor = ClusterCursor::downstream(next);
                 self.move_caret(next, mods.shift);
                 self.goal_col = Some(col);
             }
             InlineTextKey::Down => {
                 let plain = self.plain_text();
                 let col = self.goal_col.unwrap_or_else(|| line_col(&plain, self.caret));
-                let next = next_line_offset(&plain, self.caret, col);
+                let next = floor_cluster(&plain, next_line_offset(&plain, self.caret, col));
+                self.cursor = ClusterCursor::downstream(next);
                 self.move_caret(next, mods.shift);
                 self.goal_col = Some(col);
             }
             InlineTextKey::Home => {
                 let plain = self.plain_text();
-                let next = if mods.command { 0 } else { line_start(&plain, self.caret) };
-                self.move_caret(next, mods.shift);
+                let next_cursor =
+                    if mods.command { ClusterCursor::downstream(0) } else { ClusterCursor::downstream(self.caret).move_line_start(&plain) };
+                self.cursor = next_cursor;
+                self.move_caret(next_cursor.byte_offset, mods.shift);
                 self.goal_col = None;
             }
             InlineTextKey::End => {
                 let plain = self.plain_text();
-                let next = if mods.command { plain.len() } else { line_end(&plain, self.caret) };
-                self.move_caret(next, mods.shift);
+                let next_cursor = if mods.command {
+                    ClusterCursor { byte_offset: plain.len(), affinity: TextAffinity::Upstream }
+                } else {
+                    ClusterCursor::downstream(self.caret).move_line_end(&plain)
+                };
+                self.cursor = next_cursor;
+                self.move_caret(next_cursor.byte_offset, mods.shift);
                 self.goal_col = None;
             }
             InlineTextKey::Backspace => {
@@ -647,14 +686,16 @@ impl InlineTextSession {
                 let (del_start, del_end) = if a < b {
                     (a, b)
                 } else if a > 0 {
-                    let prev = if mods.command || mods.alt { prev_word(&plain, a) } else { prev_char(&plain, a) };
+                    let prev = if mods.command || mods.alt { prev_word(&plain, a) } else { prev_cluster(&plain, a) };
                     (prev, a)
                 } else {
                     return InlineTextOutcome::Continue;
                 };
-                let next = replace_range(&mut self.rich, del_start, del_end, "");
+                let next = self.buffer.replace_range(del_start..del_end, "");
                 self.caret = next;
                 self.anchor = next;
+                self.cursor = ClusterCursor::downstream(next);
+                self.sync_from_buffer();
                 self.goal_col = None;
                 self.pending_style = None;
             }
@@ -664,14 +705,16 @@ impl InlineTextSession {
                 let (del_start, del_end) = if a < b {
                     (a, b)
                 } else if a < plain.len() {
-                    let next_pos = if mods.command || mods.alt { next_word(&plain, a) } else { next_char(&plain, a) };
+                    let next_pos = if mods.command || mods.alt { next_word(&plain, a) } else { next_cluster(&plain, a) };
                     (a, next_pos)
                 } else {
                     return InlineTextOutcome::Continue;
                 };
-                let next = replace_range(&mut self.rich, del_start, del_end, "");
+                let next = self.buffer.replace_range(del_start..del_end, "");
                 self.caret = next;
                 self.anchor = next;
+                self.cursor = ClusterCursor::downstream(next);
+                self.sync_from_buffer();
                 self.goal_col = None;
                 self.pending_style = None;
             }

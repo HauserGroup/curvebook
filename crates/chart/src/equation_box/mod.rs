@@ -39,6 +39,8 @@ use curvebook_doc::{
 use curvebook_fit::tex_format::{
     format_linear_regression_equation_tex, format_model_equation_tex_for_dataset, format_number_sig_figs, format_polynomial_equation_tex,
 };
+use curvebook_palette::Rgba8;
+use curvebook_text::{ExportTypography, InlineBox};
 
 pub(crate) use render::render_model_equation_annotation_with_typography;
 pub use render::{render_model_equation_annotation, render_tex_equation_box, resolve_model_equation_hit_bounds};
@@ -137,6 +139,33 @@ fn has_all_polynomial_coeffs(params: &[(String, f64)], order: usize, through_ori
                 || (power == 1 && key == "slope")
         })
     })
+}
+
+/// Measure a TeX math expression as an [`InlineBox`] using Knuth Appendix G text-style metrics
+/// (`width_pt`, `height_pt = ascent + descent`, `baseline_offset_pt = -descent`), enabling inline
+/// equation embedding inside multi-line text boxes.
+///
+/// Returns `None` when `tex` is blank, `font_size_pt` is non-finite/non-positive, or layout
+/// produces non-finite bounds.
+#[must_use]
+pub fn measure_tex_inline_box(id: u64, byte_index: usize, tex: &str, font_size_pt: f64, typography: &ExportTypography) -> Option<InlineBox> {
+    let trimmed = tex.trim();
+    if trimmed.is_empty() || !font_size_pt.is_finite() || font_size_pt <= 0.0 {
+        return None;
+    }
+    let nodes = parser::parse_math_nodes(trimmed);
+    if nodes.is_empty() {
+        return None;
+    }
+    let ctx = layout::LayoutCtx { style: layout::MathStyle::Text, base_font: font_size_pt, color: Rgba8::BLACK, depth: 0, typography };
+    let laid = layout::layout_nodes(&nodes, ctx);
+    if !laid.width.is_finite() || !laid.height.is_finite() || !laid.depth.is_finite() {
+        return None;
+    }
+    let width_pt = laid.width.max(0.0);
+    let height_pt = (laid.height + laid.depth).max(0.0);
+    let baseline_offset_pt = -laid.depth.max(0.0);
+    Some(InlineBox { id, byte_index, width_pt, height_pt, baseline_offset_pt })
 }
 
 /// Return `true` when `kind` represents a parametric regression analysis with a closed-form model
@@ -764,6 +793,27 @@ mod tests {
         let joined = collect_text_strings(&scene).join("");
         assert!(!joined.contains("textless") && !joined.contains("textgreater") && !joined.contains("textbackslash"), "joined={joined}");
         assert!(joined.contains('<') && joined.contains('>') && joined.contains('\\') && joined.contains('*'), "joined={joined}");
+    }
+
+    #[test]
+    fn measure_tex_inline_box_computes_knuth_metrics_and_integrates_with_inline_layout() {
+        let typo = curvebook_text::ExportTypography::bundled_only();
+        assert!(super::measure_tex_inline_box(1, 0, "   ", 10.0, typo).is_none());
+        assert!(super::measure_tex_inline_box(1, 0, "y = x", f64::NAN, typo).is_none());
+        assert!(super::measure_tex_inline_box(1, 0, "y = x", 0.0, typo).is_none());
+
+        let frac_box = super::measure_tex_inline_box(42, 6, r"\frac{V_{\max}[S]}{K_m + [S]}", 10.0, typo).expect("valid tex inline box");
+        assert_eq!(frac_box.id, 42);
+        assert_eq!(frac_box.byte_index, 6);
+        assert!(frac_box.width_pt > 10.0);
+        assert!(frac_box.height_pt > 10.0, "stacked fraction must be taller than single line");
+        assert!(frac_box.baseline_offset_pt < 0.0, "fraction denominator descends below baseline");
+
+        let rich = curvebook_text::RichText::plain("Rate:  (mol/s)");
+        let layout = curvebook_text::measure_rich_text_with_inline_boxes(&rich, 10.0, &[frac_box], typo);
+        assert_eq!(layout.placements.len(), 1);
+        assert_eq!(layout.placements[0].id, 42);
+        assert!(layout.width_pt > frac_box.width_pt);
     }
 
     #[test]
