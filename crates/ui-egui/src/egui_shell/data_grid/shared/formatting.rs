@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use curvebook_doc::{Cell, CellCoord, CellValue, DataSheet, LinkedDataRegion, ProjectDocument, ResultStatus, TableArchetype};
+use curvebook_doc::{Cell, CellCoord, CellParseMode, CellValue, DataSheet, LinkedDataRegion, ProjectDocument, ResultStatus, TableArchetype};
 use curvebook_tools::GridCellCoord;
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{Align, Color32, CornerRadius, FontId, Pos2, Rect, Response, Stroke, Ui, pos2, vec2};
@@ -228,10 +228,13 @@ pub(in crate::egui_shell::data_grid) struct ParsedInlineCell {
     pub(in crate::egui_shell::data_grid) excluded: bool,
 }
 
-pub(in crate::egui_shell::data_grid) fn parse_inline_cell_with_exclusion(app: &UiApp, draft: &str) -> ParsedInlineCell {
+pub(in crate::egui_shell::data_grid) fn parse_inline_cell_with_exclusion(app: &UiApp, draft: &str, mode: CellParseMode) -> ParsedInlineCell {
     let trimmed = draft.trim();
     if trimmed.is_empty() {
         return ParsedInlineCell { value: serde_json::Value::Null, excluded: false };
+    }
+    if mode == CellParseMode::LiteralText {
+        return ParsedInlineCell { value: serde_json::Value::String(draft.to_owned()), excluded: false };
     }
     if trimmed.starts_with('=') {
         return ParsedInlineCell { value: serde_json::Value::String(trimmed.to_owned()), excluded: false };

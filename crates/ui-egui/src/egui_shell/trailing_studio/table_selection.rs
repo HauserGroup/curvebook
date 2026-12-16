@@ -1,12 +1,13 @@
 //! Structured Table & Selection studio surface.
 
-use curvebook_doc::{DataSheet, MAX_SUBCOLUMNS, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, TableKind};
+use curvebook_doc::{DataSheet, MAX_SUBCOLUMNS, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, TableKind, default_column_label};
 use curvebook_math::SafeClamp;
 use egui::{CornerRadius, FontId, Sense, Stroke, StrokeKind, Vec2, vec2};
 use serde_json::json;
 
 use crate::UiApp;
 use crate::dialogs_canvas::{SUMMARY_SUBCOLUMN_MODES, sheet_subcolumn_mode, subcolumn_mode_label, subcolumn_mode_slug};
+use crate::egui_shell::column_profile::{StudioCaches, render_column_profile_card};
 use crate::egui_shell::data_grid::ResolvedGridSelection;
 use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::ui_kit::{TooltipSpec, show_tooltip};
@@ -103,12 +104,88 @@ fn find_downstream_graph_for_data(doc: &ProjectDocument, ds_id: &SheetId) -> Opt
     doc.graph_sheets.iter().find(|g| &g.spec.primary_source_sheet_id == ds_id).map(|g| g.id.clone())
 }
 
+fn active_selected_data_column_for_sheet(app: &UiApp, ds: &DataSheet) -> Option<usize> {
+    let max_col = ds.archetype.column_count();
+    if let Some(active) = app.grid.active_cell_for_sheet(&ds.id)
+        && active.col < max_col
+    {
+        return Some(active.col);
+    }
+    selected_data_columns_for_sheet(app, ds).into_iter().next()
+}
+
+fn data_column_title_for_profile(ds: &DataSheet, col: usize) -> String {
+    let raw = match &ds.archetype {
+        TableArchetype::Column(t) => t.data_sets.get(col).map_or("", |d| d.title.as_str()),
+        TableArchetype::Xy(t) => t.data_sets.get(col).map_or("", |d| d.title.as_str()),
+        TableArchetype::Grouped(t) => t.data_sets.get(col).map_or("", |d| d.title.as_str()),
+        TableArchetype::Contingency(t) => t.data_sets.get(col).map_or("", |d| d.title.as_str()),
+        TableArchetype::Survival(t) => t.cohorts.get(col).map_or("", |d| d.title.as_str()),
+        TableArchetype::PartsOfWhole(t) => t.data_sets.get(col).map_or("", |d| d.title.as_str()),
+        TableArchetype::MultipleVariables(t) => t.variables.get(col).map_or("", |v| v.title.as_str()),
+        TableArchetype::Nested(t) => t.groups.get(col).map_or("", |g| g.title.as_str()),
+    };
+    if raw.trim().is_empty() { default_column_label(col) } else { raw.to_owned() }
+}
+
+fn x_column_title_for_profile(ds: &DataSheet, subcol: usize) -> String {
+    match &ds.archetype {
+        TableArchetype::Xy(xy) => {
+            if subcol >= 1 {
+                String::from("±X Error")
+            } else if xy.x_title.trim().is_empty() {
+                String::from("X")
+            } else {
+                xy.x_title.clone()
+            }
+        }
+        TableArchetype::Survival(s) => {
+            if s.time_title.trim().is_empty() {
+                String::from("Time")
+            } else {
+                s.time_title.clone()
+            }
+        }
+        _ => String::from("X"),
+    }
+}
+
+fn render_table_column_profile_section(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    ds: &DataSheet,
+    profile_cache: &mut crate::egui_shell::ColumnProfileCache,
+    tokens: &crate::egui_shell::Tokens,
+    meta: &mut FrameInspectMeta,
+) {
+    let target = if matches!(ds.archetype, TableArchetype::Xy(_) | TableArchetype::Survival(_))
+        && let Some((_, sx)) = app.grid.active_x_cell_for_sheet(&ds.id)
+    {
+        Some((true, sx, x_column_title_for_profile(ds, sx)))
+    } else {
+        active_selected_data_column_for_sheet(app, ds).map(|col| (false, col, data_column_title_for_profile(ds, col)))
+    };
+    let Some((is_x, idx, col_title)) = target else {
+        return;
+    };
+    let profile = if is_x {
+        profile_cache.x_column_profile(ds, app.mutation_seq(), idx)
+    } else {
+        profile_cache.data_column_profile(ds, app.mutation_seq(), idx)
+    };
+    let Some(profile) = profile else {
+        return;
+    };
+    studio_section_header(ui, tokens, tr(tokens.locale, "inspector.table.profile.section"), None, true);
+    render_column_profile_card(ui, tokens, &col_title, &profile, meta, "inspector.table.column_profile");
+}
+
 pub(super) fn render_table_selection_studio(
     ui: &mut egui::Ui,
     rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     ds: Option<&DataSheet>,
     state: &mut TrailingStudioEguiState,
-    excluded_cache: &mut ExcludedCellCountCache,
+    caches: &mut StudioCaches<'_>,
     ctx_in: TrailingStudioContext<'_>,
 ) {
     let app = rcx.app;
@@ -141,7 +218,8 @@ pub(super) fn render_table_selection_studio(
         return;
     };
 
-    render_table_summary_and_excluded_pill(ui, app, ds, excluded_cache, tokens, meta);
+    render_table_summary_and_excluded_pill(ui, app, ds, caches.excluded, tokens, meta);
+    render_table_column_profile_section(ui, app, ds, caches.column_profiles, tokens, meta);
     render_table_display_decimals_section(ui, app, ds, state, &ctx_in, meta, intents);
 
     if let Some(current_mode) = sheet_subcolumn_mode(ds) {

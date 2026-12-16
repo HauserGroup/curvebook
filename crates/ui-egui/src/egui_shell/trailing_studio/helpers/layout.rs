@@ -415,6 +415,9 @@ pub(in crate::egui_shell::trailing_studio) fn studio_stepper(
     let h = m.min_hit_target_pt;
     let btn_w = 26.0_f32;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return (false, false);
+    }
     let dec_rect = egui::Rect::from_min_size(rect.min, Vec2::new(btn_w, h));
     let inc_rect = egui::Rect::from_min_size(Pos2::new(rect.right() - btn_w, rect.top()), Vec2::new(btn_w, h));
     let val_rect = egui::Rect::from_min_max(Pos2::new(dec_rect.right(), rect.top()), Pos2::new(inc_rect.left(), rect.bottom()));
@@ -430,43 +433,34 @@ pub(in crate::egui_shell::trailing_studio) fn studio_stepper(
         if spec.can_inc { Sense::click() } else { Sense::hover() },
     );
 
-    if ui.is_rect_visible(rect) {
-        let r = egui::CornerRadius::same(m.radius_md);
-        let any_enabled = spec.can_dec || spec.can_inc;
-        let outer_fill = if any_enabled { tokens.input_bg } else { tokens.panel_bg };
-        let outer_border =
-            if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) && any_enabled { tokens.input_border } else { tokens.divider };
-        crate::egui_shell::ui_kit::paint_rect_snapped(
-            ui.painter(),
-            rect,
-            r,
-            outer_fill,
-            Stroke::new(m.stroke_thin_pt, outer_border),
-            StrokeKind::Inside,
-        );
-        let dec_bg = if spec.can_dec && dec_resp.hovered() { tokens.hover_bg } else { tokens.panel_bg };
-        let inc_bg = if spec.can_inc && inc_resp.hovered() { tokens.hover_bg } else { tokens.panel_bg };
-        ui.painter().rect_filled(
-            dec_rect.shrink(1.0),
-            egui::CornerRadius { nw: m.radius_md.saturating_sub(1), sw: m.radius_md.saturating_sub(1), ne: 0, se: 0 },
-            dec_bg,
-        );
-        ui.painter().rect_filled(
-            inc_rect.shrink(1.0),
-            egui::CornerRadius { nw: 0, sw: 0, ne: m.radius_md.saturating_sub(1), se: m.radius_md.saturating_sub(1) },
-            inc_bg,
-        );
-        let sep = Stroke::new(m.stroke_thin_pt, tokens.divider);
-        ui.painter().line_segment([Pos2::new(dec_rect.right(), rect.top() + 1.0), Pos2::new(dec_rect.right(), rect.bottom() - 1.0)], sep);
-        ui.painter().line_segment([Pos2::new(inc_rect.left(), rect.top() + 1.0), Pos2::new(inc_rect.left(), rect.bottom() - 1.0)], sep);
+    let r = egui::CornerRadius::same(m.radius_md);
+    let any_enabled = spec.can_dec || spec.can_inc;
+    let outer_fill = if any_enabled { tokens.input_bg } else { tokens.panel_bg };
+    let outer_border =
+        if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) && any_enabled { tokens.input_border } else { tokens.divider };
+    crate::egui_shell::ui_kit::paint_rect_snapped(ui.painter(), rect, r, outer_fill, Stroke::new(m.stroke_thin_pt, outer_border), StrokeKind::Inside);
+    let dec_bg = if spec.can_dec && dec_resp.hovered() { tokens.hover_bg } else { tokens.panel_bg };
+    let inc_bg = if spec.can_inc && inc_resp.hovered() { tokens.hover_bg } else { tokens.panel_bg };
+    ui.painter().rect_filled(
+        dec_rect.shrink(1.0),
+        egui::CornerRadius { nw: m.radius_md.saturating_sub(1), sw: m.radius_md.saturating_sub(1), ne: 0, se: 0 },
+        dec_bg,
+    );
+    ui.painter().rect_filled(
+        inc_rect.shrink(1.0),
+        egui::CornerRadius { nw: 0, sw: 0, ne: m.radius_md.saturating_sub(1), se: m.radius_md.saturating_sub(1) },
+        inc_bg,
+    );
+    let sep = Stroke::new(m.stroke_thin_pt, tokens.divider);
+    ui.painter().line_segment([Pos2::new(dec_rect.right(), rect.top() + 1.0), Pos2::new(dec_rect.right(), rect.bottom() - 1.0)], sep);
+    ui.painter().line_segment([Pos2::new(inc_rect.left(), rect.top() + 1.0), Pos2::new(inc_rect.left(), rect.bottom() - 1.0)], sep);
 
-        let dec_fg = if spec.can_dec { tokens.text_primary } else { tokens.text_disabled };
-        let inc_fg = if spec.can_inc { tokens.text_primary } else { tokens.text_disabled };
-        let val_fg = if any_enabled { tokens.text_strong } else { tokens.text_disabled };
-        ui.painter().text(dec_rect.center(), egui::Align2::CENTER_CENTER, "−", egui::FontId::proportional(m.font_ui_body_pt + 1.0), dec_fg);
-        ui.painter().text(inc_rect.center(), egui::Align2::CENTER_CENTER, "+", egui::FontId::proportional(m.font_ui_body_pt + 1.0), inc_fg);
-        ui.painter().text(val_rect.center(), egui::Align2::CENTER_CENTER, spec.value_text, egui::FontId::proportional(m.font_ui_body_pt), val_fg);
-    }
+    let dec_fg = if spec.can_dec { tokens.text_primary } else { tokens.text_disabled };
+    let inc_fg = if spec.can_inc { tokens.text_primary } else { tokens.text_disabled };
+    let val_fg = if any_enabled { tokens.text_strong } else { tokens.text_disabled };
+    ui.painter().text(dec_rect.center(), egui::Align2::CENTER_CENTER, "−", egui::FontId::proportional(m.font_ui_body_pt + 1.0), dec_fg);
+    ui.painter().text(inc_rect.center(), egui::Align2::CENTER_CENTER, "+", egui::FontId::proportional(m.font_ui_body_pt + 1.0), inc_fg);
+    ui.painter().text(val_rect.center(), egui::Align2::CENTER_CENTER, spec.value_text, egui::FontId::proportional(m.font_ui_body_pt), val_fg);
 
     let can_dec = spec.can_dec;
     dec_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, can_dec, String::from("-")));

@@ -2,8 +2,8 @@ use std::collections::HashSet;
 
 use curvebook_doc::error::{MAX_SHEET_ID_BYTES, MAX_TITLE_BYTES};
 use curvebook_doc::{
-    Cell, DataSheet, DocError, ImportFilterSpec, InfoSheet, MAX_DATA_SETS, MAX_ROWS, MAX_SUBCOLUMNS, SheetId, SubcolumnMode, TableKind,
-    validate_title,
+    Cell, CellParseMode, DataSheet, DocError, ImportFilterSpec, InfoSheet, MAX_DATA_SETS, MAX_ROWS, MAX_SUBCOLUMNS, SheetId, SubcolumnMode,
+    TableKind, validate_title,
 };
 
 use crate::error::{FormatError, ImportWarning};
@@ -12,7 +12,7 @@ use crate::import_common::{
 };
 
 use super::{
-    CsvOptions, MAX_IMPORT_CELLS, ParsedCsvField, collect_xy_temporal_x_warnings, parse_csv_field_cell,
+    CsvOptions, MAX_IMPORT_CELLS, ParsedCsvField, collect_xy_temporal_x_warnings, parse_csv_field_cell, parse_csv_field_cell_with_mode,
     parse_delimited_records_with_quotes_and_limits, strip_csv_formula_guard_str,
 };
 
@@ -541,6 +541,17 @@ impl TabularGridSource for CsvGridSource<'_> {
 
     fn cell_at(&self, row: usize, col: usize) -> Option<Cell> {
         self.data_rows.get(row.saturating_mul(self.step)).and_then(|rec| rec.get(col)).map(|tok| parse_csv_field_cell(tok, self.opts))
+    }
+
+    fn supports_literal_text_reparse(&self) -> bool {
+        true
+    }
+
+    fn cell_at_literal_text(&self, row: usize, col: usize) -> Option<Cell> {
+        self.data_rows
+            .get(row.saturating_mul(self.step))
+            .and_then(|rec| rec.get(col))
+            .map(|tok| parse_csv_field_cell_with_mode(tok, self.opts, CellParseMode::LiteralText))
     }
 
     fn label_at(&self, row: usize, col: usize) -> Option<String> {

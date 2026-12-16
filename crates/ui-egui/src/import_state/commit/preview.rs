@@ -80,16 +80,58 @@ pub(super) fn compute_reshape_preview(app: &UiApp, state: &ImportState) -> Resha
     };
     let (_, detected_thousands) = infer_number_separators(records.iter().flatten().map(String::as_str), delim);
     let thousands_sep = crate::i18n::effective_thousands_separator(dec, detected_thousands);
+    let target_ds = state
+        .target_existing_sheet
+        .then(|| state.target_sheet_id.as_ref().or(app.document().active_sheet_id.as_ref()).and_then(|id| app.document().data_sheet(id)))
+        .flatten();
+    let use_target_modes = target_ds.is_some()
+        && !state.placement.transpose
+        && state.placement.mode != curvebook_doc::PlacementMode::AppendColumns
+        && state.filter.col_window.is_none();
     let mut row_labels = Vec::new();
+    let mut raw_data_rows: Vec<Vec<String>> = Vec::with_capacity(records.len());
     let mut grid: Vec<Vec<Cell>> = Vec::with_capacity(records.len());
     for row in records {
         let mut iter = row.into_iter();
         if state.has_row_titles {
             row_labels.push(iter.next().unwrap_or_default());
         }
-        let cells: Vec<Cell> =
-            iter.map(|tok| Cell::parse_import_token_with_thousands(&tok, dec, thousands_sep, state.filter.parse_asterisk_exclusions)).collect();
+        let raw_cols: Vec<String> = iter.collect();
+        let cells: Vec<Cell> = raw_cols
+            .iter()
+            .enumerate()
+            .map(|(c_idx, tok)| {
+                let mode = if use_target_modes && let Some(ds) = target_ds {
+                    ds.column_parse_mode(state.placement.anchor.col.saturating_add(c_idx))
+                } else {
+                    curvebook_doc::CellParseMode::Numeric
+                };
+                Cell::parse_import_token_with_mode(tok, dec, thousands_sep, state.filter.parse_asterisk_exclusions, mode)
+            })
+            .collect();
+        raw_data_rows.push(raw_cols);
         grid.push(cells);
+    }
+    if !state.target_existing_sheet && app.grid.import_reshape.target_kind == curvebook_doc::TableKind::MultipleVariables {
+        let max_cols = grid.iter().map(Vec::len).max().unwrap_or(0);
+        for c_idx in 0..max_cols {
+            let has_text = grid.iter().any(|row| row.get(c_idx).is_some_and(|c| matches!(c.value, CellValue::Text(_))));
+            if has_text {
+                for (r_idx, row) in grid.iter_mut().enumerate() {
+                    if let Some(slot) = row.get_mut(c_idx)
+                        && let Some(raw_tok) = raw_data_rows.get(r_idx).and_then(|r| r.get(c_idx))
+                    {
+                        *slot = Cell::parse_import_token_with_mode(
+                            raw_tok,
+                            dec,
+                            thousands_sep,
+                            state.filter.parse_asterisk_exclusions,
+                            curvebook_doc::CellParseMode::LiteralText,
+                        );
+                    }
+                }
+            }
+        }
     }
     if state.has_row_titles && !headers.is_empty() {
         let _ = headers.remove(0);

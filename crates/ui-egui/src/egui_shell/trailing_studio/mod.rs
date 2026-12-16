@@ -31,8 +31,9 @@ use egui::{Color32, Pos2, Sense, Stroke, Vec2};
 use serde_json::{Map, Value, json};
 
 use crate::UiApp;
+use crate::egui_shell::column_profile::StudioCaches;
 use crate::egui_shell::form_ctx::FormCtx;
-use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, ResponsiveShellLayout, Tokens, UiIntent};
+use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, ResponsiveShellLayout, ShellRenderCtx, Tokens, UiIntent};
 use crate::i18n::{is_rtl_locale, tr};
 use crate::inspect::ZLayer;
 
@@ -1151,17 +1152,15 @@ pub fn render_trailing_studio(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> TrailingStudioFrameReport {
-    let mut local_cache = crate::egui_shell::ExcludedCellCountCache::default();
-    render_trailing_studio_with_cache(ui, app, state, &mut local_cache, ctx_in, meta, intents)
+    StudioCaches::with_fresh(|c| render_trailing_studio_with_cache(ui, app, state, c, ctx_in, meta, intents))
 }
 
-/// Render the `280 pt -> 36 pt` 7-context Trailing Studio Dock using the shared per-sheet
-/// [`crate::egui_shell::ExcludedCellCountCache`] owned by [`crate::egui_shell::EguiShellViewState`].
+/// Render the `280 pt -> 36 pt` 7-context Trailing Studio Dock using shared per-sheet caches.
 pub(crate) fn render_trailing_studio_with_cache(
     ui: &mut egui::Ui,
     app: &UiApp,
     state: &mut TrailingStudioEguiState,
-    excluded_cache: &mut crate::egui_shell::ExcludedCellCountCache,
+    caches: &mut StudioCaches<'_>,
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
@@ -1502,14 +1501,14 @@ pub(crate) fn render_trailing_studio_with_cache(
                                     if let Some(ds) = active_id.and_then(|id| doc.data_sheet(id))
                                         && let TableArchetype::MultipleVariables(mv) = &ds.archetype
                                     {
-                                        render_mv_formula_studio(ui, ds, mv, state, ctx_in, meta, intents);
+                                        let mut rcx = ShellRenderCtx::new(app, ctx_in.tokens, meta, intents, ZLayer::Workspace);
+                                        render_mv_formula_studio(ui, &mut rcx, ds, mv, state, caches, ctx_in);
                                         report.operand_highlight_count = state.mv.operand_highlights.len();
                                     }
                                 }
                                 StudioContextSurface::TableSelection => {
-                                    let ds = active_id.and_then(|id| doc.data_sheet(id));
-                                    let mut tbl_rcx = crate::egui_shell::ShellRenderCtx::new(app, ctx_in.tokens, meta, intents, ZLayer::Workspace);
-                                    render_table_selection_studio(ui, &mut tbl_rcx, ds, state, excluded_cache, ctx_in);
+                                    let mut rcx = ShellRenderCtx::new(app, ctx_in.tokens, meta, intents, ZLayer::Workspace);
+                                    render_table_selection_studio(ui, &mut rcx, active_id.and_then(|id| doc.data_sheet(id)), state, caches, ctx_in);
                                 }
                                 StudioContextSurface::MetadataHooks => {
                                     if let Some(info) = active_id.and_then(|id| doc.info_sheet(id)) {

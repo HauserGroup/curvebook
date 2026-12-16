@@ -401,6 +401,15 @@ pub(crate) trait TabularGridSource {
     fn format_header_title(&self, col: usize, strip_subcol_suffix: bool) -> Result<Option<String>, FormatError>;
     fn format_title_text(&self, raw: &str) -> Result<String, FormatError>;
     fn cell_at(&self, row: usize, col: usize) -> Option<Cell>;
+    /// Whether this source retains raw delimited fields that can be re-parsed non-destructively
+    /// under [`curvebook_doc::CellParseMode::LiteralText`] once a column is recognized as text/categorical.
+    fn supports_literal_text_reparse(&self) -> bool {
+        false
+    }
+    /// Parse `(row, col)` strictly as literal text without numeric, missing-sentinel, or `*` exclusion coercion.
+    fn cell_at_literal_text(&self, _row: usize, _col: usize) -> Option<Cell> {
+        None
+    }
     fn label_at(&self, row: usize, col: usize) -> Option<String>;
     fn check_cell_budget(&self, total_cells: usize) -> Result<(), FormatError>;
     fn overflow_error(&self) -> FormatError;
@@ -550,6 +559,15 @@ pub(crate) fn assemble_tabular_datasheet<S: TabularGridSource>(
                     }
                 }
                 var.refresh_inferred_role();
+                if src.supports_literal_text_reparse() && matches!(var.role, VariableRole::Categorical | VariableRole::Label) {
+                    for r in 0..row_count {
+                        if let Some(cell) = src.cell_at_literal_text(r, c)
+                            && let Some(slot) = var.cells.get_mut(r)
+                        {
+                            *slot = cell;
+                        }
+                    }
+                }
             }
             TableArchetype::MultipleVariables(mv)
         }

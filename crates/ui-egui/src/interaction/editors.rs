@@ -87,7 +87,8 @@ impl InlineEditorState {
 
         match target {
             InlineEditorTarget::GridCell { sheet_id, coord } => {
-                let value = parse_inline_cell_input(app, text);
+                let mode = app.document().data_sheet(&sheet_id).map_or(curvebook_doc::CellParseMode::Numeric, |ds| ds.column_parse_mode(coord.col));
+                let value = parse_inline_cell_input_with_mode(app, text, mode);
                 Some(ToolCommandIntent::new(
                     "table.setCell",
                     json!({
@@ -101,7 +102,7 @@ impl InlineEditorState {
                 ))
             }
             InlineEditorTarget::GridXCell { sheet_id, row, subcol } => {
-                let value = parse_inline_cell_input(app, text);
+                let value = parse_inline_cell_input_with_mode(app, text, curvebook_doc::CellParseMode::Numeric);
                 Some(ToolCommandIntent::new(
                     "table.setXCells",
                     json!({
@@ -160,8 +161,8 @@ impl InlineEditorState {
     }
 }
 
-fn parse_inline_cell_input(app: &UiApp, text: String) -> Value {
-    crate::grid_view::parse_grid_scalar_value(&text, &app.locale_preset)
+fn parse_inline_cell_input_with_mode(app: &UiApp, text: String, mode: curvebook_doc::CellParseMode) -> Value {
+    crate::grid_view::parse_grid_scalar_value_with_mode(&text, &app.locale_preset, mode)
 }
 
 /// Interactive single/multi-line text editing buffer (caret, selection, clipboard, IME preedit).

@@ -7,8 +7,9 @@ use curvebook_transform::{DependencyTarget, extract_dependencies, parse_formula,
 use egui::{Stroke, Vec2};
 use serde_json::json;
 
+use crate::egui_shell::column_profile::{StudioCaches, render_column_profile_card};
 use crate::egui_shell::form_ctx::FormCtx;
-use crate::egui_shell::{FrameInspectMeta, OKABE_ITO_SERIES_PALETTE, PendingUiIntents, widgets};
+use crate::egui_shell::{FrameInspectMeta, OKABE_ITO_SERIES_PALETTE, PendingUiIntents, ShellRenderCtx, widgets};
 use crate::i18n::tr;
 
 use super::helpers::{
@@ -430,15 +431,40 @@ fn render_mv_function_reference(
     }
 }
 
+fn render_mv_active_column_profile(
+    ui: &mut egui::Ui,
+    tokens: &crate::egui_shell::Tokens,
+    ds: &DataSheet,
+    active_col: usize,
+    mutation_seq: u64,
+    profile_cache: &mut crate::egui_shell::ColumnProfileCache,
+    meta: &mut FrameInspectMeta,
+) {
+    let curvebook_doc::TableArchetype::MultipleVariables(mv) = &ds.archetype else {
+        return;
+    };
+    let Some(var) = mv.variables.get(active_col) else {
+        return;
+    };
+    if let Some(profile) = profile_cache.data_column_profile(ds, mutation_seq, active_col) {
+        ui.add_space(4.0);
+        render_column_profile_card(ui, tokens, &var.title, &profile, meta, "inspector.table.column_profile");
+    }
+}
+
 pub(super) fn render_mv_formula_studio(
     ui: &mut egui::Ui,
+    rcx: &mut ShellRenderCtx<'_>,
     ds: &DataSheet,
     mv: &MultipleVariablesTable,
     state: &mut TrailingStudioEguiState,
+    caches: &mut StudioCaches<'_>,
     ctx_in: TrailingStudioContext<'_>,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) {
+    let mutation_seq = rcx.app.mutation_seq();
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
+    let profile_cache = &mut *caches.column_profiles;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let editable = ctx_in.enabled && !ds.frozen;
@@ -468,6 +494,8 @@ pub(super) fn render_mv_formula_studio(
     render_mv_variable_selector(ui, ds, mv, active_col, state, ctx_in, meta);
     let active_col = state.mv.selected_col.min(col_count);
     let creating_new_col = active_col == col_count;
+
+    render_mv_active_column_profile(ui, tokens, ds, active_col, mutation_seq, profile_cache, meta);
 
     ui.add_space(4.0);
     let tab_specs = [

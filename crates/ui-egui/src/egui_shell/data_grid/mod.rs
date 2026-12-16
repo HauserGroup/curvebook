@@ -98,6 +98,9 @@ pub struct ColumnGridEguiState {
     pub last_available_rect: Rect,
     pub active_find_matches: Option<Arc<DataGridFindHighlight>>,
     pub pending_scroll_target: Option<DataGridScrollTarget>,
+    /// Fallback per-sheet column profiling cache used when [`render_data_grid`] is invoked standalone
+    /// outside [`super::EguiShellViewState`] (the shell shares `views.column_profiles`).
+    pub fallback_column_profiles: super::ColumnProfileCache,
 }
 
 impl Default for ColumnGridEguiState {
@@ -115,6 +118,7 @@ impl Default for ColumnGridEguiState {
             last_available_rect: Rect::NOTHING,
             active_find_matches: None,
             pending_scroll_target: None,
+            fallback_column_profiles: super::ColumnProfileCache::default(),
         }
     }
 }
@@ -238,7 +242,15 @@ pub fn render_column_grid(
             ..ColumnGridFrameReport::default()
         };
     }
-    multi_archetype::render_multi_archetype_grid(ui, app, app.document().active_sheet_id.as_ref(), state, render_ctx, meta, intents)
+    multi_archetype::render_multi_archetype_grid(
+        ui,
+        app,
+        GridProfileTarget { sheet_id: app.document().active_sheet_id.as_ref(), profile_cache: None },
+        state,
+        render_ctx,
+        meta,
+        intents,
+    )
 }
 
 /// Render the active `DataSheet` natively for all 8 table archetypes (`Column`, `XY`, `Grouped`,
@@ -255,6 +267,12 @@ pub fn render_data_grid(
     render_data_grid_for_sheet(ui, app, app.document().active_sheet_id.as_ref(), state, render_ctx, meta, intents)
 }
 
+/// Target sheet and optional shared revision-cached column profiler passed to grid rendering (`R36.8`).
+pub struct GridProfileTarget<'a> {
+    pub sheet_id: Option<&'a SheetId>,
+    pub profile_cache: Option<&'a mut super::ColumnProfileCache>,
+}
+
 /// Render an explicit `sheet_id` `DataSheet` using the unified virtualized grid renderer (`R20.3`).
 pub fn render_data_grid_for_sheet(
     ui: &mut Ui,
@@ -265,5 +283,19 @@ pub fn render_data_grid_for_sheet(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> DataGridFrameReport {
-    multi_archetype::render_multi_archetype_grid(ui, app, sheet_id, state, render_ctx, meta, intents)
+    render_data_grid_for_sheet_with_profiles(ui, app, GridProfileTarget { sheet_id, profile_cache: None }, state, render_ctx, meta, intents)
+}
+
+/// Render an explicit `sheet_id` `DataSheet`, sharing the caller's revision-cached
+/// [`super::ColumnProfileCache`] when supplied (`R36.8`).
+pub fn render_data_grid_for_sheet_with_profiles(
+    ui: &mut Ui,
+    app: &UiApp,
+    target: GridProfileTarget<'_>,
+    state: &mut DataGridEguiState,
+    render_ctx: DataGridRenderContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) -> DataGridFrameReport {
+    multi_archetype::render_multi_archetype_grid(ui, app, target, state, render_ctx, meta, intents)
 }

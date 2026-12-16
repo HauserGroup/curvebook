@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 
 use curvebook_doc::{
-    BaselineOperation, Cell, CellCoord, ColumnEqualsFilter, DataSheet, ImportFilterSpec, LinkedDataRegion, PlacementMode, ProjectDocument,
-    SheetCellRange, SheetId, validate_project_cells,
+    BaselineOperation, Cell, CellCoord, CellParseMode, ColumnEqualsFilter, DataSheet, ImportFilterSpec, LinkedDataRegion, PlacementMode,
+    ProjectDocument, SheetCellRange, SheetId, validate_project_cells,
 };
 use curvebook_format::CsvOptions;
 use curvebook_transform::TargetArchetypeKind;
@@ -165,9 +165,13 @@ pub struct CellPayloadFields {
 
 impl CellPayloadFields {
     pub(super) fn into_cell(self) -> Result<Cell, EngineError> {
+        self.into_cell_with_mode(CellParseMode::Numeric)
+    }
+
+    pub(super) fn into_cell_with_mode(self, mode: CellParseMode) -> Result<Cell, EngineError> {
         let dec = parse_explicit_decimal_opt(self.decimal_separator.as_deref())?.unwrap_or('.');
         let parse_asterisk = self.parse_asterisk_exclusion.unwrap_or(true);
-        let mut cell = parse_cell_value_with_options(&self.value, dec, parse_asterisk)?;
+        let mut cell = parse_cell_value_with_mode(&self.value, dec, parse_asterisk, mode)?;
         if let Some(ex) = self.excluded {
             cell.excluded = ex;
         }
@@ -175,7 +179,7 @@ impl CellPayloadFields {
     }
 }
 
-pub(super) fn parse_cell_value_with_options(val: &Value, dec: char, parse_asterisk: bool) -> Result<Cell, EngineError> {
+pub(super) fn parse_cell_value_with_mode(val: &Value, dec: char, parse_asterisk: bool, mode: CellParseMode) -> Result<Cell, EngineError> {
     match val {
         Value::Null => Ok(Cell::empty()),
         Value::Bool(b) => Ok(Cell::text(if *b { "true" } else { "false" })),
@@ -186,10 +190,13 @@ pub(super) fn parse_cell_value_with_options(val: &Value, dec: char, parse_asteri
             })?;
             Ok(Cell::number(f))
         }
-        Value::String(s) => Ok(Cell::parse_import_token_with_thousands(s, dec, (dec == ',').then_some('.'), parse_asterisk)),
+        Value::String(s) => match mode {
+            CellParseMode::Numeric => Ok(Cell::parse_import_token_with_thousands(s, dec, (dec == ',').then_some('.'), parse_asterisk)),
+            CellParseMode::LiteralText => Ok(Cell::parse_inline_text_literal(s)),
+        },
         Value::Object(_) => {
             let nested: CellPayloadFields = deserialize_strict(val, "/value")?;
-            nested.into_cell()
+            nested.into_cell_with_mode(mode)
         }
         Value::Array(_) => Err(EngineError::with_code(ErrorCode::BadInput, "cell value cannot be a JSON array")
             .with_remediation("Provide a scalar number, string, boolean, or null.")),
@@ -197,7 +204,11 @@ pub(super) fn parse_cell_value_with_options(val: &Value, dec: char, parse_asteri
 }
 
 pub(super) fn parse_cell_from_grid_value(val: &Value) -> Result<Cell, EngineError> {
-    parse_cell_value_with_options(val, '.', true)
+    parse_cell_value_with_mode(val, '.', true, CellParseMode::Numeric)
+}
+
+pub(super) fn parse_cell_from_grid_value_with_mode(val: &Value, mode: CellParseMode) -> Result<Cell, EngineError> {
+    parse_cell_value_with_mode(val, '.', true, mode)
 }
 
 pub(super) fn parse_explicit_decimal_opt(raw: Option<&str>) -> Result<Option<char>, EngineError> {

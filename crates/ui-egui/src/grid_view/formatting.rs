@@ -611,9 +611,16 @@ pub(crate) fn cell_existing_text(cell: Option<&Cell>, preset: &LocalePreset) -> 
 }
 
 pub(crate) fn parse_grid_scalar_value(final_text: &str, preset: &LocalePreset) -> Value {
+    parse_grid_scalar_value_with_mode(final_text, preset, curvebook_doc::CellParseMode::Numeric)
+}
+
+pub(crate) fn parse_grid_scalar_value_with_mode(final_text: &str, preset: &LocalePreset, mode: curvebook_doc::CellParseMode) -> Value {
     let trimmed = final_text.trim();
     if trimmed.is_empty() {
         return Value::Null;
+    }
+    if mode == curvebook_doc::CellParseMode::LiteralText {
+        return Value::String(final_text.to_owned());
     }
     if trimmed.starts_with('=') {
         return Value::String(trimmed.to_owned());

@@ -265,11 +265,13 @@ pub fn render_egui_shell_frame_with_host(
     };
     let (selected_panel_index, selected_graph_annotation) = inspector_canvas_view.selection_for_sheet(inspector_target_sheet);
 
+    let mut studio_caches =
+        crate::egui_shell::column_profile::StudioCaches { excluded: &mut views.excluded_cell_counts, column_profiles: &mut views.column_profiles };
     let trail_rep = render_trailing_studio_with_cache(
         ui,
         app,
         &mut views.trailing_studio,
-        &mut views.excluded_cell_counts,
+        &mut studio_caches,
         TrailingStudioContext {
             tokens: &tokens,
             layout,

@@ -16,6 +16,7 @@ mod canvas_spatial_a11y;
 mod chrome_motion_scroll;
 mod cjk_rtl_hidpi_desktop_qa;
 mod control_auth_and_panic;
+mod data_table_integrity;
 mod descriptive_custom_percentile_ui;
 mod dialog_hygiene;
 mod dialogs_canvas;

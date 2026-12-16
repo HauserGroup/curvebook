@@ -9,6 +9,7 @@ pub mod app_modals;
 pub mod brand;
 pub mod canvas_view;
 pub mod center_stage;
+pub mod column_profile;
 pub mod command_palette;
 pub mod control_bridge;
 pub mod data_grid;
@@ -49,6 +50,7 @@ pub mod unit_spinners;
 pub mod welcome_hub;
 pub mod widgets;
 
+pub use column_profile::ColumnProfileCache;
 pub use frame_meta::{FrameInspectEntryInput, FrameInspectMeta, FrameInspectNodeMeta, GeometryStamp, MODAL_INSPECT_MIN_CLIP_EXTENT_PT};
 pub use intents::{
     AnalyzePickerIntent, BatchErrorSummary, ContingencyCiTarget, DiagToggleFlag, PendingUiIntents, StatParamsIntent, UiIntent, UiIntentBatchResult,
@@ -125,6 +127,7 @@ pub struct EguiShellViewState {
     pub kind_mru_sheets: [Option<SheetId>; 5],
     pub quick_stats_cache: status_footer::QuickStatsCache,
     pub excluded_cell_counts: ExcludedCellCountCache,
+    pub column_profiles: ColumnProfileCache,
     pub progress_modal: Option<center_stage::ProgressModalState>,
     pub last_shell_layout: Option<ResponsiveShellLayout>,
     pub active_easter_egg: Option<crate::search_engine::SearchEasterEgg>,
@@ -168,6 +171,7 @@ impl Default for EguiShellViewState {
             kind_mru_sheets: Default::default(),
             quick_stats_cache: Default::default(),
             excluded_cell_counts: Default::default(),
+            column_profiles: Default::default(),
             progress_modal: None,
             last_shell_layout: None,
             active_easter_egg: None,

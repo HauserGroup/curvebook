@@ -3,13 +3,14 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
-use curvebook_doc::{ColumnDesignHint, DataSheet, SheetId, SubcolumnMode, TableArchetype, XColumnMode, default_column_label};
+use curvebook_doc::{ColumnDesignHint, ColumnProfile, DataSheet, SheetId, SubcolumnMode, TableArchetype, XColumnMode, default_column_label};
 use egui::{Align, CornerRadius, FontId, Key, Modifiers, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use serde_json::json;
 
 use crate::grid_view::grid_tr;
 use crate::inspect::ZLayer;
 
+use super::super::column_profile::{CachedSheetColumnProfiles, HEADER_PROFILE_CUE_SLOT_W_PT, HeaderProfileCueSpec, paint_header_profile_cue};
 use super::super::{FrameInspectEntryInput, UiIntent};
 use super::GridInlineEditTarget;
 use super::inline_edit::begin_inline_edit;
@@ -359,6 +360,7 @@ pub(super) struct MultiColHeaderView<'a> {
     pub(super) active_mv_operands: &'a HashSet<usize>,
     pub(super) sel: &'a SelectionFastLookup<'a>,
     pub(super) drag_outcome: &'a GridDragOutcome,
+    pub(super) profiles: &'a CachedSheetColumnProfiles,
 }
 
 pub(super) fn render_multi_column_headers(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &mut MultiGridFrameState<'_>, view: &MultiColHeaderView<'_>) {
@@ -383,7 +385,7 @@ pub(super) fn render_multi_column_headers(ui: &mut Ui, mctx: &MultiGridCtx<'_>, 
         let y3 = hdr_rect.max.y;
 
         if geom.x_subcols > 0 && vis_flat.start < geom.x_subcols {
-            render_multi_x_headers(hdr_ui, mctx, fstate, &vis_flat, view.scroll_x, view.drag_outcome);
+            render_multi_x_headers(hdr_ui, mctx, fstate, &vis_flat, view.scroll_x, view.drag_outcome, view.profiles);
         }
 
         let vis_data_start = vis_flat.start.saturating_sub(geom.x_subcols);
@@ -406,6 +408,7 @@ fn render_multi_x_headers(
     vis_flat: &Range<usize>,
     scroll_x: f32,
     drag_outcome: &GridDragOutcome,
+    profiles: &CachedSheetColumnProfiles,
 ) {
     let ds = mctx.ds;
     let geom = mctx.geom;
@@ -436,7 +439,15 @@ fn render_multi_x_headers(
         if t1_r.width() > 2.0 && !editing_x_title {
             let wid = format!("grid.x_title.{sx}");
             let x_title_editable = !blocked && !ds.frozen && sx == 0;
-            let resp = hdr_ui.interact(t1_r, hdr_ui.make_persistent_id(&wid), if blocked { Sense::hover() } else { Sense::click_and_drag() });
+            let x_profile = profiles.x_column(sx);
+            let show_x_cue = x_profile.is_some_and(ColumnProfile::has_notable_cue) && t1_r.width() >= 36.0;
+            let (title_r, cue_r) = if show_x_cue {
+                let split_x = (t1_r.max.x - HEADER_PROFILE_CUE_SLOT_W_PT).max(t1_r.min.x + 8.0);
+                (Rect::from_min_max(t1_r.min, pos2(split_x, t1_r.max.y)), Some(Rect::from_min_max(pos2(split_x, t1_r.min.y), t1_r.max)))
+            } else {
+                (t1_r, None)
+            };
+            let resp = hdr_ui.interact(title_r, hdr_ui.make_persistent_id(&wid), if blocked { Sense::hover() } else { Sense::click_and_drag() });
             let x_sentinel = crate::egui_shell::sheet_find_bar::X_OR_TIME_COL_SENTINEL;
             let x_find_active = sx == 0 && fstate.state.active_find_matches.as_ref().is_some_and(|h| h.active_col_title == Some(x_sentinel));
             let x_find_match =
@@ -451,10 +462,27 @@ fn render_multi_x_headers(
             }
             render_ellipsized_text(
                 hdr_ui,
-                t1_r.shrink2(vec2(4.0, 1.0)),
+                title_r.shrink2(vec2(4.0, 1.0)),
                 &x_title,
                 CellTextStyle::plain(FontId::proportional(tokens.metrics.font_ui_body_pt), tokens.text_strong, Align::Center),
             );
+            if let (Some(cr), Some(prof)) = (cue_r, x_profile) {
+                let cwid = format!("grid.x_profile_cue.{sx}");
+                let cue_title = if x_title.trim().is_empty() { super_x } else { x_title.as_str() };
+                paint_header_profile_cue(
+                    hdr_ui,
+                    tokens,
+                    &HeaderProfileCueSpec {
+                        cue_rect: cr,
+                        locale: mctx.locale,
+                        wid: &cwid,
+                        col_title: cue_title,
+                        profile: prof,
+                        record_meta: fstate.state.record_inspect_meta,
+                    },
+                    fstate.meta,
+                );
+            }
             let acc = format!("X Title: {x_title}");
             resp.widget_info(move || WidgetInfo::labeled(egui::Role::Button, x_title_editable, acc.clone()));
             record_meta_with_unclipped_if_enabled(
@@ -609,7 +637,14 @@ fn render_multi_data_col_headers(
         }
 
         if t1_r.width() > 4.0 && fstate.state.inline_edit.as_ref().is_none_or(|e| e.target != GridInlineEditTarget::ColumnTitle { col }) {
-            render_data_col_tier1_title(hdr_ui, mctx, fstate, ColTier1Slot { col, span_subs, t1_r, t1_raw }, view.drag_outcome);
+            render_data_col_tier1_title(
+                hdr_ui,
+                mctx,
+                fstate,
+                ColTier1Slot { col, span_subs, t1_r, t1_raw },
+                view.drag_outcome,
+                view.profiles.data_column(col),
+            );
         }
 
         if geom.h_tier2 > 0.0 {
@@ -647,6 +682,7 @@ fn render_data_col_tier1_title(
     fstate: &mut MultiGridFrameState<'_>,
     slot: ColTier1Slot,
     drag_outcome: &GridDragOutcome,
+    profile: Option<&ColumnProfile>,
 ) {
     let ColTier1Slot { col, span_subs, t1_r, t1_raw } = slot;
     let ds = mctx.ds;
@@ -657,7 +693,19 @@ fn render_data_col_tier1_title(
     let col_title = data_column_title(&ds.archetype, col);
     let wid = format!("grid.col_title.{col}");
     let col_editable = !blocked && !ds.frozen;
-    let resp = hdr_ui.interact(t1_r, hdr_ui.make_persistent_id(&wid), if blocked { Sense::hover() } else { Sense::click_and_drag() });
+    let show_cue = profile.is_some_and(ColumnProfile::has_notable_cue) && t1_r.width() >= 36.0;
+    let (title_r, title_raw, cue_r) = if show_cue {
+        let split_x = (t1_r.max.x - HEADER_PROFILE_CUE_SLOT_W_PT).max(t1_r.min.x + 8.0);
+        let raw_split_x = (t1_raw.max.x - HEADER_PROFILE_CUE_SLOT_W_PT).max(t1_raw.min.x + 8.0);
+        (
+            Rect::from_min_max(t1_r.min, pos2(split_x, t1_r.max.y)),
+            Rect::from_min_max(t1_raw.min, pos2(raw_split_x, t1_raw.max.y)),
+            Some(Rect::from_min_max(pos2(split_x, t1_r.min.y), t1_r.max)),
+        )
+    } else {
+        (t1_r, t1_raw, None)
+    };
+    let resp = hdr_ui.interact(title_r, hdr_ui.make_persistent_id(&wid), if blocked { Sense::hover() } else { Sense::click_and_drag() });
     let col_find_active = fstate.state.active_find_matches.as_ref().is_some_and(|h| h.active_col_title == Some(col));
     let col_find_match = col_find_active || fstate.state.active_find_matches.as_ref().is_some_and(|h| h.matching_col_titles.contains(&col));
     if col_find_match {
@@ -667,7 +715,7 @@ fn render_data_col_tier1_title(
     }
     let (ellip, _) = render_ellipsized_text(
         hdr_ui,
-        t1_r.shrink2(vec2(4.0, 1.0)),
+        title_r.shrink2(vec2(4.0, 1.0)),
         &col_title,
         CellTextStyle::plain(FontId::proportional(tokens.metrics.font_ui_body_pt), tokens.text_strong, Align::Center),
     );
@@ -684,7 +732,7 @@ fn render_data_col_tier1_title(
         fstate.meta,
         fstate.state.record_inspect_meta,
         &resp,
-        t1_raw,
+        title_raw,
         FrameInspectEntryInput {
             widget_id: &wid,
             role: "button",
@@ -704,6 +752,23 @@ fn render_data_col_tier1_title(
             full_label: ellip.then_some(col_title.as_str()),
         },
     );
+    if let (Some(cr), Some(prof)) = (cue_r, profile) {
+        let cwid = format!("grid.col_profile_cue.{col}");
+        let cue_title = if col_title.trim().is_empty() { default_column_label(col) } else { col_title.clone() };
+        paint_header_profile_cue(
+            hdr_ui,
+            tokens,
+            &HeaderProfileCueSpec {
+                cue_rect: cr,
+                locale: mctx.locale,
+                wid: &cwid,
+                col_title: &cue_title,
+                profile: prof,
+                record_meta: fstate.state.record_inspect_meta,
+            },
+            fstate.meta,
+        );
+    }
     if !drag_outcome.suppress_click_this_frame && resp.clicked() {
         if col_editable {
             fstate.aux.aux_edit = None;

@@ -23,11 +23,13 @@ use serde::{Deserialize, Serialize};
 pub(crate) use crate::i18n::{format_localized_draft_f64, localize_decimal_str};
 #[cfg(any(test, feature = "test-support"))]
 pub use formatting::biological_unit_label;
+#[cfg(test)]
+pub(crate) use formatting::parse_grid_scalar_value;
 pub use formatting::{
     CellVisualStyle, FormattedGridCell, GridVisibleFrame, LeadingRowData, Tier1GroupHeader, Tier2SubcolumnHeader, VisibleGridRow,
     effective_x_or_time_cell, format_cell_display, grid_tr, parse_localized_number_input, provenance_border_rgba, subcolumn_header_labels,
 };
-pub(crate) use formatting::{build_grid_paste_params, parse_grid_cell_widget_id, parse_grid_scalar_value, parse_x_cell_widget_id};
+pub(crate) use formatting::{build_grid_paste_params, parse_grid_cell_widget_id, parse_grid_scalar_value_with_mode, parse_x_cell_widget_id};
 #[cfg(test)]
 use formula_bar::FORMULA_BUILTINS;
 pub use formula_bar::{FormulaAutocompleteItem, FormulaAutocompleteKind, FormulaBarState};

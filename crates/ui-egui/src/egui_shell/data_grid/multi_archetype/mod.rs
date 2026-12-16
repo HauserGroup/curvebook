@@ -25,7 +25,7 @@ use super::shared::{
     record_meta_if_enabled, record_meta_with_unclipped_if_enabled, render_ellipsized_text, set_grid_focus_active,
 };
 use super::shortcuts::handle_multi_keyboard_shortcuts;
-use super::{DataGridEguiState, DataGridFrameReport, DataGridRenderContext, GridInlineEditTarget};
+use super::{DataGridEguiState, DataGridFrameReport, DataGridRenderContext, GridInlineEditTarget, GridProfileTarget};
 
 use body::render_multi_body;
 use context_menus::render_row_context_menu_popup;
@@ -35,12 +35,13 @@ pub use context_menus::build_duplicate_column_intent_for_col;
 pub(super) fn render_multi_archetype_grid(
     ui: &mut Ui,
     app: &UiApp,
-    target_sheet_id: Option<&SheetId>,
+    target: GridProfileTarget<'_>,
     state: &mut DataGridEguiState,
     render_ctx: DataGridRenderContext<'_>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> DataGridFrameReport {
+    let GridProfileTarget { sheet_id: target_sheet_id, profile_cache: external_profiles } = target;
     let available = ui.available_rect_before_wrap();
     state.ellipsized_headers = 0;
 
@@ -158,6 +159,25 @@ pub(super) fn render_multi_archetype_grid(
         let body_out = render_multi_body(ui, &mctx, &mut fstate, &drag_outcome, &frame_sel);
         render_multi_corner(ui, &mctx, &mut fstate);
         let active_mv_operands = active_mv_formula_operands(app, ds);
+        let vis_flat = if body_out.vis_all_flat.is_empty() {
+            super::shared::compute_visible_range(body_out.used_scroll_offset.x, geom.col_header_rect.width(), geom.subcol_w, geom.total_flat_cols)
+        } else {
+            body_out.vis_all_flat.clone()
+        };
+        let vis_x_count = if geom.x_subcols > 0 && vis_flat.start < geom.x_subcols { geom.x_subcols } else { 0 };
+        let vis_data_start = vis_flat.start.saturating_sub(geom.x_subcols);
+        let vis_data_end = vis_flat.end.saturating_sub(geom.x_subcols);
+        let vis_cols = if vis_data_start < vis_data_end && geom.col_count > 0 {
+            let first_col = geom.flat_data_to_coord(vis_data_start).map_or(0, |(c, _)| c);
+            let last_col = geom.flat_data_to_coord(vis_data_end.saturating_sub(1)).map_or(geom.col_count - 1, |(c, _)| c);
+            first_col..last_col.min(geom.col_count.saturating_sub(1)).saturating_add(1)
+        } else {
+            0..0
+        };
+        let sheet_profiles = match external_profiles {
+            Some(cache) => cache.ensure_visible_columns(ds, app.mutation_seq(), vis_x_count, vis_cols),
+            None => fstate.state.fallback_column_profiles.ensure_visible_columns(ds, app.mutation_seq(), vis_x_count, vis_cols),
+        };
         render_multi_column_headers(
             ui,
             &mctx,
@@ -168,6 +188,7 @@ pub(super) fn render_multi_archetype_grid(
                 active_mv_operands: &active_mv_operands,
                 sel: &frame_sel,
                 drag_outcome: &drag_outcome,
+                profiles: &sheet_profiles,
             },
         );
         render_multi_gutter_body(ui, &mctx, &mut fstate, body_out.used_scroll_offset.y, &body_out.vis_rows, &frame_sel, &drag_outcome);

@@ -191,6 +191,25 @@ impl TableArchetype {
         }
     }
 
+    /// Resolve the [`crate::CellParseMode`] for newly entered, pasted, or imported cells in
+    /// column `col` (`docs/design-philosophy.md` §1.1, `DP4`, `R36.8`).
+    ///
+    /// `MultipleVariables` columns with [`VariableRole::Categorical`] or [`VariableRole::Label`]
+    /// preserve entered/pasted/imported text verbatim (`LiteralText`); numeric/continuous/count/
+    /// survival/calculated columns parse numbers and `*` exclusions (`Numeric`).
+    #[must_use]
+    pub fn column_parse_mode(&self, col: usize) -> crate::cell::CellParseMode {
+        match self {
+            Self::MultipleVariables(mv) => mv.variables.get(col).map_or(crate::cell::CellParseMode::Numeric, |v| match v.role {
+                VariableRole::Categorical | VariableRole::Label => crate::cell::CellParseMode::LiteralText,
+                VariableRole::Continuous | VariableRole::Calculated => crate::cell::CellParseMode::Numeric,
+            }),
+            Self::Xy(_) | Self::Column(_) | Self::Grouped(_) | Self::Contingency(_) | Self::Survival(_) | Self::PartsOfWhole(_) | Self::Nested(_) => {
+                crate::cell::CellParseMode::Numeric
+            }
+        }
+    }
+
     /// Read a data-set / variable cell by `(row, col, subcol)`.
     #[must_use]
     pub fn data_cell(&self, coord: CellCoord) -> Option<&Cell> {

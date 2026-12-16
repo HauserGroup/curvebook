@@ -4,28 +4,24 @@
 
 mod clipboard;
 mod quick_stats;
-
-use crate::{finite_non_neg, finite_or_zero};
+use crate::{Cursor, canvas::ToolCommandIntent, finite_non_neg, finite_or_zero};
 use clipboard::{build_exclude_box_intent, format_cell_display, validate_tsv_clipboard};
-pub use clipboard::{format_cell_tsv_token, format_grid_tsv, format_selection_tsv, parse_tsv_clipboard};
-pub use quick_stats::SelectionQuickStats;
-
-use curvebook_math::SafeClamp;
-#[cfg(test)]
-use std::cmp::Ordering;
-use std::fmt;
-
+pub use clipboard::{
+    format_cell_tsv_token, format_grid_tsv, format_selection_tsv, parse_tsv_clipboard, parse_tsv_clipboard_for_sheet, parse_tsv_clipboard_with_modes,
+};
 use curvebook_doc::{
     Cell, CellCoord, CellValue, DataSheet, ImportLinkSpec, LinkBorderColor, LinkedDataRegion, MAX_SUBCOLUMNS, SheetCellRange, SheetId, SubcolumnMode,
     TableArchetype, XColumnMode,
 };
 #[cfg(test)]
 use curvebook_doc::{MAX_DATA_SETS, MAX_ROWS};
+use curvebook_math::SafeClamp;
+pub use quick_stats::SelectionQuickStats;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-
-use crate::Cursor;
-use crate::canvas::ToolCommandIntent;
+#[cfg(test)]
+use std::cmp::Ordering;
+use std::fmt;
 
 const DEFAULT_ROW_HEIGHT_PX: f64 = 24.0;
 const DEFAULT_COL_WIDTH_PX: f64 = 96.0;
