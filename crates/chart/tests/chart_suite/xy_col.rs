@@ -115,17 +115,16 @@ fn slice_0_xy_dose_response_replicates_and_4pl_overlay() {
     let scene = compile_graph(&graph, &doc).unwrap();
     assert!(all_points_finite(&scene));
 
-    // Verify adaptive curve resampling emitted ~384 polyline points (within 256..=512)
-    let curve_segments: usize = scene
+    // Verify modern regression curve fitting emits compact native CubicTo segments
+    let curve_path = scene
         .primitives
         .iter()
-        .filter_map(|p| match p {
-            ScenePrimitive::Path { path, fill: None, stroke: Some(s), .. } if s.width_pt >= 1.7 => Some(path.commands.len()),
+        .find_map(|p| match p {
+            ScenePrimitive::Path { path, fill: None, stroke: Some(s), .. } if s.width_pt >= 1.7 => Some(path),
             _ => None,
         })
-        .max()
-        .unwrap_or(0);
-    assert!((256..=512).contains(&curve_segments), "expected adaptive 256..=512 curve points, got {curve_segments}");
+        .expect("expected fitted 4PL curve path");
+    assert!(curve_path.commands.iter().any(|c| matches!(c, PathCmd::CubicTo { .. })) && (2..=128).contains(&curve_path.commands.len()), "expected compact cubic-fitted 4PL curve, got {}", curve_path.commands.len());
 
     // Verify shaded CI and prediction ribbons emitted closed filled paths
     let shaded_bands = scene
@@ -1702,7 +1701,7 @@ fn default_model_ii_deming_overlay_renders_cleanly() {
                 matches!(
                     p,
                     ScenePrimitive::Path { path, fill: None, stroke: Some(st), clip: Some(_) }
-                        if (st.width_pt - 1.75).abs() < 1e-6 && path.commands.len() >= 16
+                        if (st.width_pt - 1.75).abs() < 1e-6 && path.commands.len() >= 2
                 )
             })
             .count();
@@ -1982,11 +1981,11 @@ fn xy_offsets_bars_hide_raw_and_spaghetti_trajectories() {
     });
     let scene_fit_only = compile_graph(&gs_fit_only, &doc).expect("compile fit-only");
     assert!(scene_fit_only.plotted_points.is_empty(), "raw points must be hidden when show_raw_data=false");
-    let has_fit_polyline = scene_fit_only
+    let has_fit_curve = scene_fit_only
         .primitives
         .iter()
-        .any(|p| matches!(p, ScenePrimitive::Path { path, stroke: Some(_), clip: Some(_), .. } if path.commands.len() >= 10));
-    assert!(has_fit_polyline, "regression overlay must remain visible when show_raw_data=false");
+        .any(|p| matches!(p, ScenePrimitive::Path { path, stroke: Some(st), clip: Some(_), .. } if (st.width_pt - 1.75).abs() < 1e-6 && path.commands.len() >= 2));
+    assert!(has_fit_curve, "regression overlay must remain visible when show_raw_data=false");
 
     // 2. Spaghetti IndividualReplicateTrajectories with marker: None and blank middle subcell break
     let mut sp2 = XyTable::new(SubcolumnMode::RawReplicates(2), 1, 5).expect("sp2");

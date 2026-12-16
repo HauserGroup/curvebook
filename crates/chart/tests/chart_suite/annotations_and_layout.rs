@@ -623,11 +623,11 @@ fn fa_sec09_12_budgets_finite_guards_rounded_rect_and_curve_segments() -> TestRe
     });
     assert!(has_placeholder_rect, "missing embedded table should draw placeholder rect at bounds_pt");
 
-    let has_dense_overlay = scene
-        .primitives
-        .iter()
-        .any(|p| matches!(p, ScenePrimitive::Path { path, fill: None, stroke: Some(_), clip: Some(_) } if path.commands.len() == 900));
-    assert!(has_dense_overlay, "sample_segments=900 should emit 900-vertex polyline (>512 cap)");
+    assert!(scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Path { path, fill: None, stroke: Some(st), clip: Some(_) } if (st.width_pt - 1.75).abs() < 1e-6 && (2..900).contains(&path.commands.len()))), "modern sample_segments=900 overlay should compress below 900 commands");
+    let mut gs_legacy = gs.clone();
+    gs_legacy.spec.figure_style.profile = curvebook_doc::FigureStyleProfile::LegacyV1;
+    let legacy_scene = compile_graph(&gs_legacy, &doc)?;
+    assert!(legacy_scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Path { path, fill: None, stroke: Some(_), clip: Some(_) } if path.commands.len() == 900)), "legacy_v1 sample_segments=900 should emit 900-vertex polyline (>512 cap)");
 
     // Cumulative table cell budget across multiple large tables returns ChartError::ResourceLimit cleanly without OOM.
     let mut gs_many = GraphSheet::new_uninitialized_for_data(SheetId::new("g-many"), &ds)?;
