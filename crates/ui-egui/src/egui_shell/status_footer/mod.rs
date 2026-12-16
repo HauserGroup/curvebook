@@ -981,13 +981,18 @@ pub fn render_status_footer(
                         app.canvas_dialogs.status_banner_remediation.as_deref(),
                         &app.canvas_dialogs.recent_status_notices,
                     );
+                    let (banner_icon, banner_accent) = match app.canvas_dialogs.active_notice().map(|n| n.severity) {
+                        Some(crate::dialogs_canvas::NoticeSeverity::Info) => (IconId::CheckCircle, None),
+                        Some(crate::dialogs_canvas::NoticeSeverity::Warning) => (IconId::WarningTriangle, Some(ctx_in.tokens.warning)),
+                        Some(crate::dialogs_canvas::NoticeSeverity::Error) | None => (IconId::XCircle, Some(ctx_in.tokens.error)),
+                    };
                     let remaining_w = ((ui.available_width() - right_budget - 8.0 * s) / s.max(0.5)).max(44.0);
                     let banner_resp = draw_footer_chip(
                         ui,
                         ctx_in.tokens,
                         FooterChipSpec {
                             label: banner,
-                            icon: Some(IconId::XCircle),
+                            icon: Some(banner_icon),
                             a11y_label: None,
                             tooltip: &banner_tooltip,
                             max_w: remaining_w.min(if collapse.truncate_sheet_selector { 120.0 } else { 260.0 }),
@@ -995,7 +1000,7 @@ pub fn render_status_footer(
                             monospace: false,
                             selected: false,
                             enabled: ctx_in.enabled,
-                            accent_override: Some(ctx_in.tokens.error),
+                            accent_override: banner_accent,
                             widget_id: "status.banner_notice",
                             role: "button",
                             command_id: None,
@@ -1039,7 +1044,7 @@ pub fn render_status_footer(
                                 monospace: false,
                                 selected: false,
                                 enabled: ctx_in.enabled,
-                                accent_override: Some(ctx_in.tokens.error),
+                                accent_override: banner_accent,
                                 widget_id: "status.banner_notice.copy",
                                 role: "button",
                                 command_id: None,

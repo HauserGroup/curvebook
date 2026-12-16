@@ -284,6 +284,7 @@ pub(super) fn render_layout_context_menu_popup(
                 intents.push_engine("layout.reorderPanel", json!({ "sheet_id": ls.id.as_str(), "panel_index": panel_idx, "action": action_str }));
                 super::a11y_spatial::announce_layout_panel(
                     &mut state.live_announcements,
+                    ov.app.document(),
                     &ov.app.locale,
                     ls,
                     panel_idx,
@@ -304,6 +305,7 @@ pub(super) fn render_layout_context_menu_popup(
                 intents.push_engine("layout.removePanel", json!({ "sheet_id": ls.id.as_str(), "panel_index": panel_idx }));
                 super::a11y_spatial::announce_layout_panel(
                     &mut state.live_announcements,
+                    ov.app.document(),
                     &ov.app.locale,
                     ls,
                     panel_idx,

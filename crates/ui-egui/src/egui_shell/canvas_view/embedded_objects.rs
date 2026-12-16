@@ -395,10 +395,11 @@ pub(super) fn render_graph_embedded_objects(
             let raw_r = doc_rect_to_screen(ov.paper_rect, ov.sx, ov.sy, disp_bounds);
             (disp_bounds, None, raw_r, raw_r)
         };
+        let acc_name = a11y_spatial::graph_annotation_accessible_name(ann);
         spatial_items.push(SpatialCanvasItem {
             source_index: ann_idx,
             widget_id: format!("canvas.graph_ann.{ann_idx}"),
-            label: kind.label().to_owned(),
+            label: acc_name,
             bounds_pt: RectPt::from(bounds),
         });
         candidates.push((ann_idx, ann, init_bounds, kind, bounds, line_disp, r, r_hit));
@@ -464,7 +465,7 @@ pub(super) fn render_graph_embedded_objects(
 
         let wid = format!("canvas.graph_ann.{ann_idx}");
         let base_lbl = kind.label();
-        let ak_lbl = cues.format_accessible_label(base_lbl);
+        let ak_lbl = cues.format_accessible_label(&spatial_items[pos_idx].label);
         let ann_enabled = ov.enabled;
         resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, ann_enabled, ak_lbl.clone()));
         let value_json = if let Some((disp_start, disp_end, _)) = line_disp {

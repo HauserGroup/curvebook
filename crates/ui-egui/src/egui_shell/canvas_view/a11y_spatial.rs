@@ -380,40 +380,155 @@ fn fmt_pt(v: f64) -> String {
     if (rounded - rounded.round()).abs() < 1e-6 { format!("{rounded:.0}") } else { format!("{rounded:.1}") }
 }
 
-/// Build spatial reading order and cues for a [`curvebook_doc::LayoutSheet`]'s panels.
+fn compact_text_excerpt(raw: &str, max_chars: usize) -> String {
+    let collapsed: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = collapsed.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() { format!("{head}…") } else { head }
+}
+
+fn layout_item_hosted_title(doc: &curvebook_doc::ProjectDocument, item: &curvebook_doc::LayoutItem) -> Option<String> {
+    match item {
+        curvebook_doc::LayoutItem::LiveGraph { graph_sheet_id, .. } => doc.graph_sheet(graph_sheet_id).map(|g| g.title.clone()),
+        curvebook_doc::LayoutItem::LiveTable { source_sheet_id, .. } => {
+            doc.result_sheet(source_sheet_id).map(|r| r.title().to_owned()).or_else(|| doc.data_sheet(source_sheet_id).map(|d| d.title.clone()))
+        }
+        curvebook_doc::LayoutItem::TextCallout { markdown, .. } => {
+            let ex = compact_text_excerpt(markdown, 36);
+            (!ex.is_empty()).then(|| format!("\"{ex}\""))
+        }
+        curvebook_doc::LayoutItem::EmbeddedImage { .. } => Some(String::from("Image")),
+    }
+}
+
+fn layout_item_badge_override(item: &curvebook_doc::LayoutItem) -> Option<&str> {
+    match item {
+        curvebook_doc::LayoutItem::LiveGraph { badge_override, .. } | curvebook_doc::LayoutItem::EmbeddedImage { badge_override, .. } => {
+            badge_override.as_deref()
+        }
+        curvebook_doc::LayoutItem::LiveTable { .. } | curvebook_doc::LayoutItem::TextCallout { .. } => None,
+    }
+}
+
+fn resolve_layout_visual_badges(ls: &curvebook_doc::LayoutSheet, ordered_indices: &[usize]) -> Vec<String> {
+    let mut badges = vec![String::new(); ls.spec.items.len()];
+    let mut live_graph_rank = 0usize;
+    for (spatial_rank, &idx) in ordered_indices.iter().enumerate() {
+        let Some(item) = ls.spec.items.get(idx) else {
+            continue;
+        };
+        let auto_rank = if matches!(item, curvebook_doc::LayoutItem::LiveGraph { .. }) {
+            let r = live_graph_rank;
+            live_graph_rank += 1;
+            r
+        } else {
+            spatial_rank
+        };
+        let badge = layout_item_badge_override(item)
+            .map(str::to_owned)
+            .or_else(|| ls.spec.panel_badges.badge_for(auto_rank))
+            .unwrap_or_else(|| format!("P{}", spatial_rank + 1));
+        if let Some(slot) = badges.get_mut(idx) {
+            *slot = badge;
+        }
+    }
+    badges
+}
+
+fn format_layout_panel_base_label(doc: &curvebook_doc::ProjectDocument, ls: &curvebook_doc::LayoutSheet, idx: usize, badge: &str) -> String {
+    match ls.spec.items.get(idx).and_then(|item| layout_item_hosted_title(doc, item)) {
+        Some(title) if !title.trim().is_empty() => format!("Layout Panel {badge} ({title})"),
+        _ => format!("Layout Panel {badge}"),
+    }
+}
+
+/// Build spatial reading order, visual-matching panel badges, hosted-title base labels, and cues
+/// for a [`curvebook_doc::LayoutSheet`]'s panels (`I9.6`).
 #[must_use]
 pub fn order_layout_panels(
+    doc: &curvebook_doc::ProjectDocument,
     ls: &curvebook_doc::LayoutSheet,
     bounds_list: &[curvebook_doc::RectPt],
     locale: &str,
-) -> Vec<(usize, String, SpatialNodeCues)> {
-    let mut items = Vec::with_capacity(bounds_list.len());
-    let mut badges = Vec::with_capacity(bounds_list.len());
-    for (idx, b) in bounds_list.iter().enumerate() {
-        let badge = ls.spec.panel_badges.badge_for(idx).unwrap_or_else(|| format!("P{}", idx + 1));
-        items.push(SpatialCanvasItem {
+) -> Vec<(usize, String, String, SpatialNodeCues)> {
+    let mut items: Vec<SpatialCanvasItem> = bounds_list
+        .iter()
+        .enumerate()
+        .map(|(idx, b)| SpatialCanvasItem {
             source_index: idx,
             widget_id: format!("canvas.layout_panel.{idx}"),
-            label: format!("Layout Panel {badge}"),
+            label: format!("Layout Panel P{}", idx + 1),
             bounds_pt: RectPt::from(*b),
-        });
-        badges.push(badge);
+        })
+        .collect();
+    let ordered = spatial_reading_order(&items, SPATIAL_ROW_BAND_TOLERANCE_PT);
+    let badges = resolve_layout_visual_badges(ls, &ordered);
+    let mut labels = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter_mut().enumerate() {
+        let lbl = format_layout_panel_base_label(doc, ls, idx, badges.get(idx).map_or("", String::as_str));
+        item.label = lbl.clone();
+        labels.push(lbl);
     }
     let page = ls.spec.page_size_pt();
-    order_with_cues(&items, [page.width, page.height], locale).into_iter().map(|(i, cues)| (i, badges[i].clone(), cues)).collect()
+    let cues = compute_spatial_cues(&items, &ordered, [page.width, page.height], locale);
+    ordered.into_iter().zip(cues).map(|(i, c)| (i, badges[i].clone(), labels[i].clone(), c)).collect()
 }
 
-/// Record a localized `Live::Polite` announcement for a layout panel edit.
+/// Record a localized `Live::Polite` announcement for a layout panel edit using its visual badge
+/// and hosted sheet title.
 pub fn announce_layout_panel(
     queue: &mut LiveRegionQueue,
+    doc: &curvebook_doc::ProjectDocument,
     locale: &str,
     ls: &curvebook_doc::LayoutSheet,
     panel_idx: usize,
     msg: impl FnOnce(&str, &str) -> String,
 ) {
-    let badge = ls.spec.panel_badges.badge_for(panel_idx).unwrap_or_else(|| format!("P{}", panel_idx + 1));
-    let label = format!("Layout Panel {badge}");
+    let items: Vec<SpatialCanvasItem> = ls
+        .spec
+        .items
+        .iter()
+        .enumerate()
+        .map(|(idx, it)| SpatialCanvasItem {
+            source_index: idx,
+            widget_id: format!("canvas.layout_panel.{idx}"),
+            label: String::new(),
+            bounds_pt: RectPt::from(it.bounds_pt()),
+        })
+        .collect();
+    let ordered = spatial_reading_order(&items, SPATIAL_ROW_BAND_TOLERANCE_PT);
+    let badges = resolve_layout_visual_badges(ls, &ordered);
+    let badge = badges.get(panel_idx).map(String::as_str).filter(|s| !s.is_empty()).unwrap_or("P1");
+    let label = format_layout_panel_base_label(doc, ls, panel_idx, badge);
     queue.push_polite("canvas", msg(locale, &label), Some(format!("canvas.layout_panel.{panel_idx}")));
+}
+
+/// Build a descriptive AccessKit base name for a [`curvebook_doc::GraphAnnotation`], naming
+/// specific shape/line kinds (`Rectangle`, `Ellipse`, `Arrow`, `Line`) and including a concise
+/// text excerpt for `TextBox` annotations (`I9.6`).
+#[must_use]
+pub fn graph_annotation_accessible_name(ann: &curvebook_doc::GraphAnnotation) -> String {
+    match ann {
+        curvebook_doc::GraphAnnotation::EmbeddedImage { .. } => String::from("Embedded Image"),
+        curvebook_doc::GraphAnnotation::EmbeddedResultTable { .. } => String::from("Embedded Result Table"),
+        curvebook_doc::GraphAnnotation::TextBox { markdown, .. } => {
+            let ex = compact_text_excerpt(markdown, 48);
+            if ex.is_empty() { String::from("Text Box") } else { format!("Text Box \"{ex}\"") }
+        }
+        curvebook_doc::GraphAnnotation::Shape { kind, .. } => match kind {
+            curvebook_doc::AnnotationShapeKind::Rectangle => String::from("Rectangle"),
+            curvebook_doc::AnnotationShapeKind::RoundedRectangle => String::from("Rounded Rectangle"),
+            curvebook_doc::AnnotationShapeKind::Ellipse => String::from("Ellipse"),
+        },
+        curvebook_doc::GraphAnnotation::LineOrArrow { arrowhead, .. } => {
+            if *arrowhead {
+                String::from("Arrow")
+            } else {
+                String::from("Line")
+            }
+        }
+        curvebook_doc::GraphAnnotation::ModelEquation { .. } => String::from("Model Equation"),
+    }
 }
 
 /// Format a localized `Live::Polite` announcement for moving a canvas object.

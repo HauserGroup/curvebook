@@ -141,7 +141,7 @@ pub(super) fn render_layout_hud_overlays(
         panel_bounds.push(bounds);
         panel_rects.push((idx, item, bounds, doc_rect_to_screen(paper_rect, sx, sy, bounds)));
     }
-    let ordered_panels = a11y_spatial::order_layout_panels(ls, &panel_bounds, &app.locale);
+    let ordered_panels = a11y_spatial::order_layout_panels(doc, ls, &panel_bounds, &app.locale);
 
     let z_hit_rects: Vec<(usize, Rect)> = panel_rects.iter().map(|&(idx, _, _, r)| (idx, r.intersect(mat_rect).intersect(ui.clip_rect()))).collect();
     let plot_origins = collect_layout_snap_plot_origins(ui.ctx(), app, ls, state);
@@ -149,7 +149,7 @@ pub(super) fn render_layout_hud_overlays(
     let mut panel_opened_ctx_menu = false;
     let mut any_panel_clicked = false;
     let mut inline_edit_claimed = false;
-    for (pos_idx, badge, cues) in ordered_panels {
+    for (pos_idx, badge, base_lbl, cues) in ordered_panels {
         let (idx, item, bounds, r) = panel_rects[pos_idx];
         let is_editing_this = matches!(item, LayoutItem::TextCallout { .. })
             && state.editing_textbox.as_ref().is_some_and(|e| e.sheet_id == ls.id && e.annotation_index == idx);
@@ -201,7 +201,6 @@ pub(super) fn render_layout_hud_overlays(
         }
 
         let wid = format!("canvas.layout_panel.{idx}");
-        let base_lbl = format!("Layout Panel {badge}");
         let ak_clone = cues.format_accessible_label(&base_lbl);
         let panel_enabled = ctx_in.enabled;
         p_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, panel_enabled, ak_clone.clone()));
@@ -331,7 +330,7 @@ pub(super) fn render_layout_hud_overlays(
                         set_layout_item_bounds_doc(target_item, drag.current_bounds_pt);
                         intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "items": updated_items } }));
                         let b = drag.current_bounds_pt;
-                        a11y_spatial::announce_layout_panel(&mut state.live_announcements, &app.locale, ls, idx, |loc, obj| {
+                        a11y_spatial::announce_layout_panel(&mut state.live_announcements, doc, &app.locale, ls, idx, |loc, obj| {
                             a11y_spatial::format_canvas_moved(loc, obj, b.x, b.y)
                         });
                     }
@@ -493,7 +492,14 @@ fn handle_layout_canvas_deselect_and_delete(
         {
             state.selected_panel_index = None;
             intents.push_engine("layout.removePanel", json!({ "sheet_id": ls.id.as_str(), "panel_index": sel_idx }));
-            a11y_spatial::announce_layout_panel(&mut state.live_announcements, &ov.app.locale, ls, sel_idx, a11y_spatial::format_canvas_removed);
+            a11y_spatial::announce_layout_panel(
+                &mut state.live_announcements,
+                ov.app.document(),
+                &ov.app.locale,
+                ls,
+                sel_idx,
+                a11y_spatial::format_canvas_removed,
+            );
         }
     }
 }
@@ -1173,7 +1179,7 @@ fn render_layout_panel_resize_handles(
                     set_layout_item_bounds_doc(target_item, drag.current_bounds_pt);
                     intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "items": updated_items } }));
                     let b = drag.current_bounds_pt;
-                    a11y_spatial::announce_layout_panel(&mut state.live_announcements, &ov.app.locale, ls, sel_idx, |loc, obj| {
+                    a11y_spatial::announce_layout_panel(&mut state.live_announcements, ov.app.document(), &ov.app.locale, ls, sel_idx, |loc, obj| {
                         a11y_spatial::format_canvas_resized(loc, obj, b.width, b.height)
                     });
                 }
@@ -1345,6 +1351,7 @@ fn render_layout_inline_callout_editor(
                 intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "items": updated_items } }));
                 a11y_spatial::announce_layout_panel(
                     &mut state.live_announcements,
+                    ov.app.document(),
                     &ov.app.locale,
                     ls,
                     panel_idx,
