@@ -93,14 +93,15 @@
           <h1 id="page-title">Releases</h1>
           <p class="lead"><strong>CurveBook</strong> is free, open-source software for biostatistics, curve fitting, and scientific graphs. Everything runs on your own computer with zero telemetry. Because CurveBook never connects to the internet, updates are manual.</p>
           <div class="action-row">
-            <a class="button primary" href="./#downloads">Download latest Beta <span aria-hidden="true">→</span></a>
+            <a class="button primary" href="./#downloads">Download latest release <span aria-hidden="true">→</span></a>
             <a class="button secondary" href="https://github.com/HauserGroup/curvebook/releases">All GitHub Releases and checksums <span aria-hidden="true">↗</span></a>
           </div>
           <nav class="toc" aria-label="On this page">
             <p class="toc-title">On this page</p>
             <ul>
-              <li><a href="#v0-1-0-beta-5">v0.1.0-beta.5 (Current release)</a></li>
-              <li><a href="#v0-1-0-beta-4">v0.1.0-beta.4 (Previous release)</a></li>
+              <li><a href="#v0-2-0">v0.2.0 (Current release)</a></li>
+              <li><a href="#v0-1-0-beta-5">v0.1.0-beta.5 (Previous release)</a></li>
+              <li><a href="#v0-1-0-beta-4">v0.1.0-beta.4 (Earlier release)</a></li>
               <li><a href="#v0-1-0-beta-3">v0.1.0-beta.3 (Earlier release)</a></li>
               <li><a href="#v0-1-0-beta-1">v0.1.0-beta.1 (Earlier release)</a></li>
             </ul>
@@ -109,8 +110,53 @@
 
         <hr>
 
+        <section id="v0-2-0" aria-labelledby="v0-2-0-title" tabindex="-1">
+          <p class="eyebrow">Current release · 2026-12-16</p>
+          <h2 id="v0-2-0-title">CurveBook v0.2.0</h2>
+          <p>CurveBook’s first 0.2 release brings honest statistical defaults and study provenance, higher-fidelity supersampled publication exports with searchable PDF text, cancellable background computations, embedded project thumbnails, split read/write AI-assistant permissions, and major desktop reliability improvements.</p>
+
+          <h3>Action needed</h3>
+          <ul>
+            <li><strong>Project schema v13:</strong> CurveBook 0.2.0 opens all earlier <code>.curvebook</code> files transparently, while older <code>0.1.0-beta.*</code> releases refuse to overwrite v13 files to protect your data. Update shared installations to 0.2.0 or keep a backup copy before sharing v13 files with earlier versions.</li>
+            <li><strong>Updated defaults for new analyses:</strong> New unpaired comparisons default to Welch’s <em>t</em>-test, new follow-up comparisons default to family-wise error rate (FWER) control, new group plots default to points with 95% confidence intervals (omitting bars at <em>n</em> ≤ 3), and equivalence tests and RMST analyses ask for explicit bounds or time horizons. Existing saved analyses keep their recorded parameters unchanged.</li>
+          </ul>
+
+          <h3>Highlights</h3>
+          <ul>
+            <li><strong>Honest statistical defaults &amp; study provenance:</strong> Welch-first unpaired comparisons, FWER-by-default follow-ups, 95% CI point plots, uncertainty-driven rounding with adaptive <em>P</em>-value display, optional study unit/estimand/intent fields, pre-specified ROC cutpoints, per-group exclusion reasons, run-blocked comparisons with singular REML flags, effect-size confidence intervals, and quiet dismissible result notes.</li>
+            <li><strong>Higher-fidelity exports &amp; searchable PDFs:</strong> Publication PNG, TIFF, JPEG, and Office figure exports now use high-precision 2× supersampled rendering with image mipmaps and pixel-snapped small text; PDF 1.7 exports tag outlined text with <code>/ActualText</code> so exported figures stay searchable and copyable; and multi-threaded canvas rendering keeps panning and zooming smooth.</li>
+            <li><strong>Embedded thumbnails &amp; runnable examples:</strong> Extract project previews with <code>curvebook-cli thumbnail</code> (plus Linux file-manager thumbnailer support) without loading full workspaces, and explore ready-to-run <code>.curvebook</code> example projects.</li>
+            <li><strong>Cancellable background tasks:</strong> Long desktop runs execute on a cancellable background worker with a calm Ribbon Trace working indicator, a status-bar notice history tooltip, and an opt-in frame-timing HUD.</li>
+            <li><strong>Split read/write MCP permissions:</strong> Pass repeatable <code>--automation-read-root</code> and <code>--automation-write-root</code> flags to <code>curvebook-cli mcp</code> so AI assistants can read raw data from one folder while writing outputs only to another.</li>
+          </ul>
+
+          <h3>Improvements</h3>
+          <ul>
+            <li><strong>Desktop stability &amp; GPU fallback:</strong> Single-instance file handoff reuses your open window, smarter GPU ranking and software-OpenGL fallback cover Windows, Wayland/DRM Linux, and macOS, a hang watchdog and unread crash-log notice pair with a new Copy Troubleshooting Info command, and Linux adds a dedicated clipboard worker and Flatpak cursor support.</li>
+            <li><strong>Clearer scientist documentation:</strong> Rewritten website, manual start page, analysis pages, and workflow guides in plain scientist language, with descriptive statistics separated from column group comparisons and new format-selection and settings-migration guides.</li>
+          </ul>
+
+          <h3>Fixes</h3>
+          <ul>
+            <li><strong>Interactive Results tables &amp; handles:</strong> Normal desktop sessions now render Results tables, Command Palette rows, graph and layout drag handles, direct labels, and dock resize splitters cleanly instead of clipping them under accessibility gating.</li>
+          </ul>
+
+          <h3>Known issues</h3>
+          <ul>
+            <li><strong>Draft translations:</strong> Interface languages other than English, Spanish, and Danish carry a Draft label until native scientific review finishes.</li>
+            <li><strong>FreeBSD scope:</strong> The FreeBSD archive includes the command-line tool and MCP server without the desktop GUI.</li>
+          </ul>
+
+          <div class="action-row">
+            <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/tag/v0.2.0">View v0.2.0 assets on GitHub <span aria-hidden="true">↗</span></a>
+            <a class="button secondary" href="manual/latest/get-started.html#verifying-downloads">Install and verify downloads <span aria-hidden="true">→</span></a>
+          </div>
+        </section>
+
+        <hr>
+
         <section id="v0-1-0-beta-5" aria-labelledby="beta-5-title" tabindex="-1">
-          <p class="eyebrow">Current release · 2026-12-15</p>
+          <p class="eyebrow">Previous release · 2026-12-15</p>
           <h2 id="beta-5-title">CurveBook Beta v0.1.0-beta.5</h2>
           <p>Built for real experiments, multi-panel figures, and large datasets: apply a finished analysis and figure onto a new replicate table in one click, lay out publication panels directly on the canvas, keep nested and multivariate plots honest, and enjoy noticeably faster performance across large projects.</p>
 
@@ -156,7 +202,7 @@
         <hr>
 
         <section id="v0-1-0-beta-4" aria-labelledby="beta-4-title" tabindex="-1">
-          <p class="eyebrow">Previous release · 2026-12-11</p>
+          <p class="eyebrow">Earlier release · 2026-12-11</p>
           <h2 id="beta-4-title">CurveBook Beta v0.1.0-beta.4</h2>
           <p>This release adds offline Word and PowerPoint export, unified publication figure styling, cross-platform Liberation Sans export typography with full Unicode PDF support, an upgraded local MCP server, signed Windows <code>.msi</code> installers, and FUSE-free Linux archives.</p>
 

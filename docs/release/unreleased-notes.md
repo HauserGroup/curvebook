@@ -4,19 +4,25 @@
 
 ## Action needed
 
-*(None yet since `v0.1.0-beta.5`.)*
+- **Project files saved in `0.2.0` use schema v13** — CurveBook `0.2.0` opens all earlier `.curvebook` files transparently, while older `0.1.0-beta.*` releases refuse to overwrite v13 files to protect your data. Update shared lab installations to `0.2.0` or keep a backup copy before sharing v13 files with earlier versions. See [Files, import and export](https://curvebook.org/manual/latest/files.html).
+- **Updated statistical defaults for newly created analyses** — New unpaired two-group comparisons now default to Welch's *t*-test, new multiple-comparison follow-ups default to family-wise error rate (FWER) control, new group plots default to individual points with 95% confidence intervals (omitting bars when *n* ≤ 3), and equivalence tests and RMST analyses now ask you to enter explicit bounds or time horizons. Existing saved analyses keep their recorded parameters unchanged. See [Interpreting results](https://curvebook.org/manual/latest/interpreting-results.html).
 
 ## Highlights
 
-*(None yet since `v0.1.0-beta.5`.)*
+- **Honest statistical defaults and study provenance.** You can now rely on Welch-first unpaired comparisons, FWER-by-default multiple comparisons, 95% CI point plots (with bars omitted at *n* ≤ 3), explicit user-set equivalence bounds and RMST horizons, paired median survival summaries, and uncertainty-driven rounding with adaptive *P*-value formatting. Analyses also record optional study unit, estimand, and exploratory/confirmatory intent, pre-specified ROC cutpoints with exploratory Youden labels, per-group exclusion reasons, normalisation provenance, run-blocked comparisons with singular REML flags, effect-size confidence intervals with explicit standardiser labels, uncheckable-assumptions checklists, and quiet, persistently dismissible notes. See [Interpreting results](https://curvebook.org/manual/latest/interpreting-results.html) and [Analyses](https://curvebook.org/manual/latest/analyses.html). (#464, #465, #466)
+- **Higher-fidelity publication figures and searchable PDFs.** Publication PNG, TIFF, JPEG, and Word/PowerPoint figure exports now render with high-precision `f32` pipelines, 2× supersampling, box-filtered image mipmaps, and crisp pixel-snapped small text. PDF 1.7 exports tag outlined text with `/ActualText` so exported figures stay searchable and copyable, while multi-threaded canvas rendering keeps zooming and panning smooth. See [Graphs and export](https://curvebook.org/manual/latest/graphs.html). (#434, #458)
+- **Embedded `.curvebook` thumbnails and runnable examples.** You can now extract embedded PNG previews from `.curvebook` projects with `curvebook-cli thumbnail` (and browse project thumbnails in Linux file managers) without loading the full workspace, or open runnable `.curvebook` example projects directly to explore common workflows. See [CLI reference](https://curvebook.org/manual/latest/automation/cli.html). (#457, #459)
+- **Cancellable background tasks with a calm working indicator.** Long-running desktop computations now execute on a cancellable background worker paired with a subtle Ribbon Trace working indicator, a status-bar notice history tooltip, and an opt-in frame-timing HUD. See [Using the app](https://curvebook.org/manual/latest/using-the-app.html). (#459, #468)
+- **Split read/write filesystem confinement for AI assistants.** `curvebook-cli mcp` now supports repeatable `--automation-read-root` and `--automation-write-root` flags so an AI assistant can read raw data from one directory while writing outputs only to a separate destination folder. See [MCP server reference](https://curvebook.org/manual/latest/automation/mcp.html). (#471)
 
 ## Improvements
 
-*(None yet since `v0.1.0-beta.5`.)*
+- **More resilient desktop startup, GPU fallback, and single-instance handoff.** Opening a `.curvebook` file hands off to your running desktop window instead of spawning a duplicate session, GPU selection and automatic software-OpenGL fallback handle mixed-GPU Windows, Wayland/DRM Linux, and macOS setups cleanly, a UI hang watchdog and unread crash-log notice aid diagnostics alongside a new **Copy Troubleshooting Info** command, and Linux gains a dedicated clipboard worker and Flatpak cursor support. See [Troubleshooting](https://curvebook.org/manual/latest/troubleshooting.html). (#455, #460, #461, #462)
+- **Clearer scientist documentation and workflow guides.** The website, manual start page, analysis pages, and workflow guides are rewritten in plain scientist language, with descriptive statistics separated from column group comparisons and new decision matrices for choosing file formats and moving settings between computers. See [Documentation](https://curvebook.org/manual/latest/index.html). (#472)
 
 ## Fixes
 
-*(None yet since `v0.1.0-beta.5`.)*
+- **Results tables, command palette, and interactive handles.** Normal desktop sessions without `--control` now render Results tables, Command Palette rows, graph and layout drag handles, direct labels, and dock resize splitters cleanly instead of clipping them under accessibility gating. (#473)
 
 ## Known issues
 

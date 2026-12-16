@@ -343,11 +343,12 @@ fn looks_like_machine_token(token: &str) -> bool {
             return true;
         }
     }
-    // Unresolved i18n keys like `menu.file.open` (3+ lowercase dot segments, excluding .curvebook.d / URLs / decimals)
+    // Unresolved i18n keys like `menu.file.open` (3+ lowercase dot segments, excluding .curvebook.d / URLs / numeric versions)
     if !t.starts_with('.') && !t.contains('@') && !t.contains("curvebook.org") && !t.contains("hausergroup.org") {
         let dot_parts: Vec<&str> = t.split('.').collect();
         if dot_parts.len() >= 3
             && dot_parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))
+            && dot_parts.iter().any(|p| p.chars().any(|c| c.is_ascii_lowercase()))
         {
             return true;
         }
