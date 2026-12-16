@@ -609,28 +609,22 @@ fn fa_sec09_12_budgets_finite_guards_rounded_rect_and_curve_segments() -> TestRe
     assert!(scene.warnings.iter().any(|w| w.code == "non_finite_annotation"));
     assert!(scene.warnings.iter().any(|w| w.code == "non_finite_legend_position"));
 
-    let has_quad = scene
-        .primitives
-        .iter()
-        .any(|p| matches!(p, ScenePrimitive::Path { path, .. } if path.commands.iter().any(|c| matches!(c, PathCmd::QuadTo { .. }))));
-    assert!(has_quad, "RoundedRectangle annotation should emit QuadTo rounded corners");
+    let is_quad =
+        |p: &ScenePrimitive| matches!(p, ScenePrimitive::Path { path, .. } if path.commands.iter().any(|c| matches!(c, PathCmd::QuadTo { .. })));
+    assert!(scene.primitives.iter().any(is_quad), "RoundedRectangle annotation should emit QuadTo rounded corners");
 
-    let has_placeholder_rect = scene.primitives.iter().any(|p| match p {
-        ScenePrimitive::Path { path, fill: None, stroke: Some(_), clip: None } if path.commands.len() == 5 => {
-            matches!(path.commands.first(), Some(PathCmd::MoveTo(pt)) if (pt.x - 260.0).abs() < 1e-6 && (pt.y - 80.0).abs() < 1e-6)
-        }
-        _ => false,
-    });
-    assert!(has_placeholder_rect, "missing embedded table should draw placeholder rect at bounds_pt");
+    let is_ph = |p: &ScenePrimitive| matches!(p, ScenePrimitive::Path { path, fill: None, stroke: Some(_), clip: None } if path.commands.len() == 5 && matches!(path.commands.first(), Some(PathCmd::MoveTo(pt)) if (pt.x - 260.0).abs() < 1e-6 && (pt.y - 80.0).abs() < 1e-6));
+    assert!(scene.primitives.iter().any(is_ph), "missing embedded table should draw placeholder rect at bounds_pt");
 
-    let has_seg_path = |sc: &ChartScene, n: usize| {
-        sc.primitives
-            .iter()
-            .any(|p| matches!(p, ScenePrimitive::Path { path, fill: None, stroke: Some(_), clip: Some(_) } if path.commands.len() == n))
-    };
     assert!(scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Path { path, fill: None, stroke: Some(st), clip: Some(_) } if (st.width_pt - 1.75).abs() < 1e-6 && (2..900).contains(&path.commands.len()))), "modern sample_segments=900 overlay should compress");
     gs.spec.figure_style.profile = curvebook_doc::FigureStyleProfile::LegacyV1;
-    assert!(has_seg_path(&compile_graph(&gs, &doc)?, 900), "legacy_v1 should emit 900-vertex polyline");
+    assert!(
+        compile_graph(&gs, &doc)?
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ScenePrimitive::Path { path, fill: None, stroke: Some(_), clip: Some(_) } if path.commands.len() == 900)),
+        "legacy_v1 should emit 900-vertex polyline"
+    );
 
     // Cumulative table cell budget across multiple large tables returns ChartError::ResourceLimit cleanly without OOM.
     let mut gs_many = GraphSheet::new_uninitialized_for_data(SheetId::new("g-many"), &ds)?;
