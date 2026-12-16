@@ -897,3 +897,34 @@ pub(crate) fn resolve_exact_domain_with_warnings(axis: &AxisSpec, data_min: f64,
     }
     (lo, hi)
 }
+
+#[cfg(test)]
+mod tests {
+    use curvebook_math::{AxisScale, LogitDomain};
+
+    use super::repair_prob_bound;
+
+    #[test]
+    fn repair_prob_bound_preserves_valid_and_repairs_out_of_domain_bounds() {
+        let mut warnings = Vec::new();
+        let kept = repair_prob_bound(50.0, true, true, 10.0, 100.0, AxisScale::Probit, &mut warnings);
+        assert!((kept - 50.0).abs() < 1e-12);
+        assert!(warnings.is_empty());
+
+        let repaired_min = repair_prob_bound(0.0, true, true, 10.0, 100.0, AxisScale::Probit, &mut warnings);
+        assert!((repaired_min - 0.01).abs() < 1e-12);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].code, "invalid_axis_domain");
+
+        let repaired_max = repair_prob_bound(100.0, false, true, 90.0, 100.0, AxisScale::Probit, &mut warnings);
+        assert!((repaired_max - 99.99).abs() < 1e-12);
+        assert_eq!(warnings.len(), 2);
+
+        let prop_max = repair_prob_bound(f64::NAN, false, false, f64::NAN, 1.0, AxisScale::Logit(LogitDomain::Proportion), &mut warnings);
+        assert!((prop_max - 0.9999).abs() < 1e-12);
+        assert_eq!(warnings.len(), 2, "non-explicit repair should not emit a warning");
+
+        let fallback = repair_prob_bound(0.0, true, false, 20.0, 100.0, AxisScale::Probit, &mut warnings);
+        assert!(fallback > 0.0 && fallback < 20.0, "expected auto-domain min below fallback 20.0, got {fallback}");
+    }
+}

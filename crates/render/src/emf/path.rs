@@ -325,3 +325,30 @@ fn path_bbox_pt(path: &Path2D) -> Option<RectPt> {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use curvebook_chart::{Path2D, PathCmd, PointPt, RectPt};
+
+    use super::path_bbox_pt;
+
+    #[test]
+    fn path_bbox_pt_computes_bounds_and_returns_none_when_empty_or_nonfinite() {
+        assert_eq!(path_bbox_pt(&Path2D::new()), None);
+
+        let mut nonfinite = Path2D::new();
+        nonfinite.commands.push(PathCmd::MoveTo(PointPt::new(f64::NAN, 1.0)));
+        nonfinite.commands.push(PathCmd::LineTo(PointPt::new(2.0, f64::INFINITY)));
+        assert_eq!(path_bbox_pt(&nonfinite), None);
+
+        let mut path = Path2D::new();
+        path.commands.push(PathCmd::MoveTo(PointPt::new(10.0, 20.0)));
+        path.commands.push(PathCmd::LineTo(PointPt::new(30.0, 15.0)));
+        path.commands.push(PathCmd::QuadTo { control: PointPt::new(5.0, 50.0), to: PointPt::new(40.0, 25.0) });
+        path.commands.push(PathCmd::CubicTo { c1: PointPt::new(45.0, 10.0), c2: PointPt::new(12.0, 60.0), to: PointPt::new(20.0, 30.0) });
+        path.commands.push(PathCmd::Close);
+
+        let bbox = path_bbox_pt(&path).expect("finite path bbox");
+        assert_eq!(bbox, RectPt::new(5.0, 10.0, 40.0, 50.0));
+    }
+}

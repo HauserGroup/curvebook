@@ -992,4 +992,24 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn forest_x_bounds_pads_linear_and_log_ranges() {
+        use curvebook_doc::{DataSheet, GraphSheet, GroupedTable, SheetId, SubcolumnMode, TableArchetype};
+
+        let grp = GroupedTable::new(SubcolumnMode::UpperLowerLimits, 1, 1).expect("grp");
+        let ds = DataSheet::new(SheetId::new("fe-bounds"), "FeBounds", TableArchetype::Grouped(grp)).expect("ds");
+        let gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-fe-bounds"), &ds).expect("gs");
+
+        let entries = [entry("A", 2.0, 1.0, 3.0)];
+        let (lin_lo, lin_hi) = super::forest_x_bounds(&entries, &gs, 0.0, false);
+        assert!((lin_lo - (-0.3)).abs() < 1e-12 && (lin_hi - 3.3).abs() < 1e-12, "linear bounds: ({lin_lo}, {lin_hi})");
+
+        let log_entries = [entry("A", 2.0, 1.0, 4.0)];
+        let (log_lo, log_hi) = super::forest_x_bounds(&log_entries, &gs, 1.0, true);
+        assert!((log_lo - 0.8).abs() < 1e-12 && (log_hi - 5.0).abs() < 1e-12, "log bounds: ({log_lo}, {log_hi})");
+
+        let (fb_lo, fb_hi) = super::forest_x_bounds(&[], &gs, f64::NAN, true);
+        assert!((fb_lo - 0.4).abs() < 1e-12 && (fb_hi - 2.5).abs() < 1e-12, "fallback log bounds: ({fb_lo}, {fb_hi})");
+    }
 }

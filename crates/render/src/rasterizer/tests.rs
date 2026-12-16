@@ -1131,3 +1131,20 @@ fn recommended_render_threads_caps_and_avoids_single_core_spin() {
     assert_eq!(recommended_render_threads(9), 8);
     assert_eq!(recommended_render_threads(24), 8);
 }
+
+#[test]
+fn vello_point_finite_and_curve_bound_guards() {
+    use super::vello_backend::{MAX_CURVE_COORD_PX, PointPx, point_within_curve_bound};
+    use vello_cpu::kurbo::Point;
+
+    assert!(PointPx::new(0.0, -42.5).is_finite());
+    assert!(!PointPx::new(f64::NAN, 1.0).is_finite());
+    assert!(!PointPx::new(1.0, f64::INFINITY).is_finite());
+    assert!(!PointPx::new(f64::NEG_INFINITY, 0.0).is_finite());
+
+    assert!(point_within_curve_bound(Point::new(0.0, 0.0)));
+    assert!(point_within_curve_bound(Point::new(MAX_CURVE_COORD_PX, -MAX_CURVE_COORD_PX)));
+    assert!(!point_within_curve_bound(Point::new(MAX_CURVE_COORD_PX + 1.0, 0.0)));
+    assert!(!point_within_curve_bound(Point::new(0.0, -(MAX_CURVE_COORD_PX + 1.0))));
+    assert!(!point_within_curve_bound(Point::new(f64::NAN, 0.0)));
+}

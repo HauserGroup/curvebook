@@ -190,3 +190,30 @@ fn emf_underline_alpha_blend_nonfinite_clip_and_handle_cache_invariants() {
     assert_eq!(created_fonts, 1, "expected 1 cached font");
     assert_eq!(deleted_objs, created_brushes + created_pens + created_fonts, "all cached handles must be deleted");
 }
+
+#[test]
+fn bounds_rect_and_point_is_finite_guards() {
+    use super::{BoundsRect, point_is_finite};
+
+    let mut b = BoundsRect::empty();
+    assert_eq!(b.as_ltrb(50, 60), [0, 0, 50, 60]);
+
+    b.include_pt(10, 20);
+    assert_eq!(b.as_ltrb(50, 60), [10, 20, 10, 20]);
+    b.include_pt(-5, 40);
+    assert_eq!(b.as_ltrb(50, 60), [-5, 20, 10, 40]);
+
+    let mut other = BoundsRect::empty();
+    b.include_rect(other);
+    assert_eq!(b.as_ltrb(50, 60), [-5, 20, 10, 40]);
+
+    other.include_pt(-12, 5);
+    other.include_pt(25, 45);
+    b.include_rect(other);
+    assert_eq!(b.as_ltrb(50, 60), [-12, 5, 25, 45]);
+
+    assert!(point_is_finite(PointPt::new(0.0, -12.5)));
+    assert!(!point_is_finite(PointPt::new(f64::NAN, 0.0)));
+    assert!(!point_is_finite(PointPt::new(0.0, f64::INFINITY)));
+    assert!(!point_is_finite(PointPt::new(f64::NEG_INFINITY, 1.0)));
+}

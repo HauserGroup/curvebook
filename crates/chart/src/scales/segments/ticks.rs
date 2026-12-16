@@ -308,3 +308,42 @@ pub(super) fn extend_lower_bound(hi: f64, scale: AxisScale) -> f64 {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::AxisSegment;
+    use curvebook_math::AxisScale;
+
+    use super::{nice_log_bounds, segment_has_manual_limits};
+
+    #[test]
+    fn segment_has_manual_limits_reflects_min_or_max_presence() {
+        let mut seg = AxisSegment { min: None, max: None, ..AxisSegment::default() };
+        assert!(!segment_has_manual_limits(&seg));
+
+        seg.min = Some(1.0);
+        assert!(segment_has_manual_limits(&seg));
+
+        seg.min = None;
+        seg.max = Some(10.0);
+        assert!(segment_has_manual_limits(&seg));
+
+        seg.min = Some(1.0);
+        assert!(segment_has_manual_limits(&seg));
+    }
+
+    #[test]
+    fn nice_log_bounds_snaps_positive_and_repairs_nonpositive_inputs() {
+        let (lo, hi) = nice_log_bounds(3.0, 70.0, 10.0, AxisScale::Log10);
+        assert!((lo - 1.0).abs() < 1e-12 && (hi - 100.0).abs() < 1e-12, "got ({lo}, {hi})");
+
+        let (lo2, hi2) = nice_log_bounds(1.5, 6.0, 2.0, AxisScale::Log2);
+        assert!(lo2 > 0.0 && lo2 <= 1.5 && hi2 >= 6.0 && lo2 < hi2, "got ({lo2}, {hi2})");
+
+        let (lo_rep, hi_rep) = nice_log_bounds(-5.0, 50.0, 10.0, AxisScale::Log10);
+        assert!(lo_rep > 0.0 && hi_rep >= 50.0 && lo_rep < hi_rep, "got ({lo_rep}, {hi_rep})");
+
+        let (lo_fb, hi_fb) = nice_log_bounds(-5.0, -1.0, 10.0, AxisScale::Log10);
+        assert!((lo_fb - 1.0).abs() < 1e-12 && (hi_fb - 10.0).abs() < 1e-12, "got ({lo_fb}, {hi_fb})");
+    }
+}

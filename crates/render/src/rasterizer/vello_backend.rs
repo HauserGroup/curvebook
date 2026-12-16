@@ -22,23 +22,23 @@ use super::{ClipRectPx, RasterImage, RenderError, RenderOptions, initial_backgro
 
 const MITER_LIMIT: f64 = 4.0;
 const MAX_GLYPH_COORD_PX: f64 = 1.0e6;
-const MAX_CURVE_COORD_PX: f64 = 1.0e6;
+pub(super) const MAX_CURVE_COORD_PX: f64 = 1.0e6;
 pub(super) const MAX_SNAP_TEXT_PX: f64 = 24.0;
 
 #[derive(Debug, Clone, Copy)]
-struct PointPx {
+pub(super) struct PointPx {
     x: f64,
     y: f64,
 }
 
 impl PointPx {
     #[inline]
-    fn new(x: f64, y: f64) -> Self {
+    pub(super) fn new(x: f64, y: f64) -> Self {
         Self { x, y }
     }
 
     #[inline]
-    fn is_finite(self) -> bool {
+    pub(super) fn is_finite(self) -> bool {
         self.x.is_finite() && self.y.is_finite()
     }
 }
@@ -547,7 +547,7 @@ pub(super) fn fill_clipped_polyline_px_into(path: &Path2D, view: Affine, clip: C
 }
 
 #[inline]
-fn point_within_curve_bound(pt: Point) -> bool {
+pub(super) fn point_within_curve_bound(pt: Point) -> bool {
     pt.x.abs() <= MAX_CURVE_COORD_PX && pt.y.abs() <= MAX_CURVE_COORD_PX
 }
 
