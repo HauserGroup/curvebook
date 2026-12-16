@@ -337,3 +337,72 @@ fn sanitize_metadata_text_strips_directives_markup_controls_and_ignorables() {
     assert_eq!(sanitize_metadata_text("\x00\x07\u{200B}Dose\r\n\tResponse\x1F\u{FEFF}"), "Dose Response");
     assert_eq!(sanitize_metadata_text("  \n\t\r  "), "");
 }
+
+#[test]
+fn parse_markup_adversarial_unclosed_delimiters_complete_in_linear_time() {
+    fn repeat_to_len(pattern: &str, target_len: usize) -> String {
+        let reps = (target_len / pattern.len().max(1)).max(1);
+        pattern.repeat(reps)
+    }
+
+    fn min_secs(f: impl Fn()) -> f64 {
+        let mut best = f64::INFINITY;
+        for _ in 0..3 {
+            let t0 = std::time::Instant::now();
+            f();
+            best = best.min(t0.elapsed().as_secs_f64());
+        }
+        best
+    }
+
+    // Deeply nested unclosed `*`, `**`, `_`, `$`, `$$`, `\frac`, and mixed delimiters at
+    // lengths 1,000 and 8,000 (8x growth). Must complete quickly with linear scaling and zero panics.
+    let patterns: &[(&str, &str)] = &[
+        ("unclosed_single_star", "*a"),
+        ("unclosed_double_star", "**a"),
+        ("unclosed_mixed_stars", "**a *b "),
+        ("unclosed_sub_braces", "_{"),
+        ("unclosed_sub_nested", "a_{b"),
+        ("unclosed_sub_bare", "_a"),
+        ("unclosed_dollar_math", "$a{"),
+        ("unclosed_dollar_currency", "$1 + "),
+        ("unclosed_double_dollar", "$$a "),
+        ("unclosed_frac_open", r"\frac{"),
+        ("unclosed_frac_second_arg", r"\frac{a}{"),
+        ("unclosed_frac_missing_second", r"\frac{a}"),
+        ("unclosed_mixed_all", r"*$**\frac{_{"),
+    ];
+
+    for &(label, pat) in patterns {
+        let s1k = repeat_to_len(pat, 1_000);
+        let s8k = repeat_to_len(pat, 8_000);
+
+        let dt_1k = min_secs(|| {
+            let out = parse_markup(&s1k);
+            assert!(!out.spans.is_empty(), "{label} 1k produced empty spans");
+        });
+        let dt_8k = min_secs(|| {
+            let out = parse_markup(&s8k);
+            assert!(!out.spans.is_empty(), "{label} 8k produced empty spans");
+        });
+        assert!(dt_8k < 0.15, "parse_markup({label}, 8k) took {dt_8k:.4}s (> 150ms)");
+        // 8x input length should stay well below quadratic (64x); allow 25x headroom for jitter.
+        let ratio = dt_8k / dt_1k.max(2e-4);
+        assert!(ratio < 25.0, "super-linear growth in parse_markup({label}): 1k={dt_1k:.6}s, 8k={dt_8k:.6}s (ratio={ratio:.1}x)");
+
+        let eq_t0 = std::time::Instant::now();
+        let segs = parse_equation_segments(&s8k);
+        let eq_elapsed = eq_t0.elapsed();
+        assert!(!segs.is_empty(), "parse_equation_segments({label}, 8k) produced empty segments");
+        assert!(eq_elapsed.as_millis() < 200, "parse_equation_segments({label}, 8k) took {eq_elapsed:?}");
+    }
+
+    // Single unclosed `$$` followed by thousands of `$a` and unclosed `\frac{` tail.
+    let mut hybrid = String::from("$$");
+    hybrid.push_str(&"$a".repeat(2_000));
+    hybrid.push_str(&r"\frac{".repeat(500));
+    let t0 = std::time::Instant::now();
+    let out = parse_markup(&hybrid);
+    assert!(!out.spans.is_empty());
+    assert!(t0.elapsed().as_millis() < 150, "hybrid adversarial parse took {:?}", t0.elapsed());
+}
