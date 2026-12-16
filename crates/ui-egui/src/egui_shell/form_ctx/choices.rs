@@ -148,7 +148,8 @@ pub(in crate::egui_shell) fn resolve_choice_group_layout(
     }
     let max_item_w = item_widths.iter().copied().fold(0.0_f32, f32::max);
     let col_w = ((avail_w - col_gap) * 0.5).max(48.0);
-    if count >= 4 && avail_w >= min_two_col_avail_w && max_item_w <= col_w {
+    let min_two_col_count = if inline_cap == 0 { 2 } else { 4 };
+    if count >= min_two_col_count && avail_w >= min_two_col_avail_w && max_item_w <= col_w {
         ChoiceGroupLayout::AlignedTwoCol { col_w, col_gap }
     } else {
         ChoiceGroupLayout::VerticalStack
