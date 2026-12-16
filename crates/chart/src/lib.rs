@@ -20,6 +20,7 @@ pub mod multivariate_layout;
 pub mod scales;
 pub mod scene;
 pub mod survival_cat;
+pub mod table_layout;
 pub mod xy;
 
 use curvebook_doc::{GraphKind, GraphSheet, GraphSpec, LayoutSheet, ProjectDocument};
@@ -53,7 +54,7 @@ pub use figure_style::{ResolvedFigureStyle, UNIFIED_V1_STYLE, legacy_figure_styl
 pub use fit_summary::{
     DEFAULT_FIGURE_TYPOGRAPHY, FigureTypography, FitSummaryEntry, FitSummaryMetric, FitSummaryPlacement, FitSummarySpec, InsetCorner,
     PlacementCandidateScore, PlacementEvaluation, PlacementStrategy, evaluate_fit_summary_placement, extract_fit_summary_entries,
-    measure_fit_summary_card, render_fit_summary_card,
+    fit_summary_column_widths, measure_fit_summary_card, render_fit_summary_card,
 };
 pub use markers::{MarkerSizingMode, build_marker_path, build_marker_path_with_mode, emit_marker, emit_marker_with_mode, marker_effective_radius};
 pub use scene::{
@@ -61,6 +62,7 @@ pub use scene::{
     Path2D, PathCmd, PlottedPointMeta, PointPt, PositionedText, PreflightIssue, RectPt, ScenePrimitive, SceneRasterImage, SourceCellId, StrokePaint,
     TextAnchor, TextHitKind, TextHitTarget, preflight_check_scene, preflight_check_scene_for_raster,
 };
+pub use table_layout::{BorderOrientation, StrokePriority, TableBorderSegment, coalesce_table_borders, shrink_auto_columns};
 
 use serde::{Deserialize, Serialize};
 

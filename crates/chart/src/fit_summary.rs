@@ -735,6 +735,27 @@ pub(crate) fn evaluate_fit_summary_placement_with_typography(
     Some(PlacementEvaluation { adjacent, inset_candidates, best_inset, chosen })
 }
 
+/// Compute balanced `(label_col_pt, value_col_pt)` widths for a two-column fit-summary metric
+/// layout using water-filling fair shrink ([`crate::table_layout::shrink_auto_columns`]) so narrow
+/// metric labels (such as `R²` or `K`) are not crushed next to wide scientific values.
+#[must_use]
+pub fn fit_summary_column_widths(entries: &[FitSummaryEntry], max_inner_width_pt: f64, font_size_pt: f64) -> [f64; 2] {
+    let fs = if font_size_pt.is_finite() && font_size_pt > 0.0 { font_size_pt } else { DEFAULT_FIGURE_TYPOGRAPHY.fit_summary_pt };
+    let typography = ExportTypography::bundled_only();
+    let mut max_label_w = 0.0_f64;
+    let mut max_val_w = 0.0_f64;
+    for entry in entries {
+        for m in &entry.metrics {
+            let lw = measure_text_pt_with_typography(&RichText::plain(&m.label), fs, typography, None).width_pt + 6.0;
+            let vw = measure_text_pt_with_typography(&RichText::plain(&m.formatted_value), fs, typography, None).width_pt;
+            max_label_w = max_label_w.max(lw);
+            max_val_w = max_val_w.max(vw);
+        }
+    }
+    let shrunk = crate::table_layout::shrink_auto_columns(&[max_label_w, max_val_w], max_inner_width_pt);
+    [shrunk.first().copied().unwrap_or(0.0), shrunk.get(1).copied().unwrap_or(0.0)]
+}
+
 /// Emit vector primitives for a fit-summary card into `scene` at `bounds_pt`.
 pub fn render_fit_summary_card(scene: &mut ChartScene, entries: &[FitSummaryEntry], bounds_pt: RectPt, font_size_pt: f64, bordered: bool) {
     if entries.is_empty() || bounds_pt.width <= 0.0 || bounds_pt.height <= 0.0 {
@@ -757,9 +778,23 @@ pub fn render_fit_summary_card(scene: &mut ChartScene, entries: &[FitSummaryEntr
     let text_x = bounds_pt.x + CARD_PAD_X_PT;
     let body_color = Rgba8::rgb(30, 34, 42);
     let warn_color = Rgba8::rgb(176, 68, 24);
+    let mut divider_segments: Vec<crate::table_layout::TableBorderSegment> = Vec::new();
+    let divider_stroke = StrokePaint::solid(Rgba8::rgb(214, 218, 224), 0.5);
 
     for (entry_idx, entry) in entries.iter().enumerate() {
         if entry_idx > 0 {
+            if bordered && bounds_pt.width > CARD_PAD_X_PT * 2.0 {
+                let rule_y = cursor_y + 0.5 * CARD_ENTRY_GAP_PT;
+                if rule_y > bounds_pt.y && rule_y < bounds_pt.bottom() {
+                    divider_segments.push(crate::table_layout::TableBorderSegment::horizontal(
+                        rule_y,
+                        bounds_pt.x + CARD_PAD_X_PT,
+                        bounds_pt.right() - CARD_PAD_X_PT,
+                        divider_stroke,
+                        crate::table_layout::StrokePriority::GridStroke,
+                    ));
+                }
+            }
             cursor_y += CARD_ENTRY_GAP_PT;
         }
         if cursor_y >= bounds_pt.bottom() {
@@ -817,6 +852,9 @@ pub fn render_fit_summary_card(scene: &mut ChartScene, entries: &[FitSummaryEntr
             }));
             cursor_y += line_h;
         }
+    }
+    for seg in crate::table_layout::coalesce_table_borders(&divider_segments) {
+        scene.primitives.push(seg.to_scene_primitive());
     }
     scene.primitives.push(ScenePrimitive::PopClip);
 }
