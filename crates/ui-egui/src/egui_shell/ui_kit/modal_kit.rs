@@ -716,6 +716,16 @@ where
         footer_fn(ui, meta, shared);
     });
 
+    if !spec.fill_scroll_height {
+        let size_key = area_id.with("auto_height_last_size");
+        let current_size = modal_resp.response.rect.size();
+        let prev_size: Option<Vec2> = ctx.data(|d| d.get_temp(size_key));
+        if prev_size.is_none_or(|p| (p.x - current_size.x).abs() > 0.5 || (p.y - current_size.y).abs() > 0.5) {
+            ctx.data_mut(|d| d.insert_temp(size_key, current_size));
+            ctx.request_repaint();
+        }
+    }
+
     let title_for_ak = spec.title.to_owned();
     modal_resp.response.widget_info(move || WidgetInfo::labeled(Role::Dialog, true, title_for_ak.clone()));
     let backdrop_clicked = modal_resp.backdrop_response.clicked();

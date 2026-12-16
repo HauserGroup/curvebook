@@ -1085,8 +1085,12 @@ fn issue_76_one_way_anova_selected_pairs_human_workflow() -> TestRes {
     run.click("edit.tab.multiple_comparisons")?;
     run.click("edit.post_hoc.more_toggle")?;
     run.click("edit.post_hoc.sidak")?;
+    let scroll_pos = run.widget_center("edit.post_hoc.sidak")?;
+    run.wheel_until_visible(scroll_pos, egui::vec2(0.0, -180.0), "edit.compare_selected_pairs", 8)?;
     run.click("edit.compare_selected_pairs")?;
     // Default seeded pair is (0, 1); add pair (0, 3) ("Ctrl vs. High") for a 2-pair planned family.
+    let pair_scroll_pos = run.widget_center("edit.compare_selected_pairs")?;
+    run.wheel_until_visible(pair_scroll_pos, egui::vec2(0.0, -180.0), "edit.selected_pair.0.3", 8)?;
     run.click("edit.selected_pair.0.3")?;
     run.commit_modal_ok()?;
 
