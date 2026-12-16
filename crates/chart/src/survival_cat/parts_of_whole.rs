@@ -55,15 +55,17 @@ pub(super) fn compile_parts_of_whole(
         PartsOfWholeLayout::StackedFractionBar => render_stacked_fraction_bar(scene, &graph.spec, &style, &slices),
     }
 
-    let _ = render_legend_with_placement(
-        &graph.spec.legend,
-        &legend_entries,
-        doc,
-        info_id,
-        LegendPlacement { outside_right: true, marker_sizing: MarkerSizingMode::from_profile(style.profile), ..Default::default() },
-        scene,
-        typography,
-    );
+    scene.with_group("legend", |scene| {
+        let _ = render_legend_with_placement(
+            &graph.spec.legend,
+            &legend_entries,
+            doc,
+            info_id,
+            LegendPlacement { outside_right: true, marker_sizing: MarkerSizingMode::from_profile(style.profile), ..Default::default() },
+            scene,
+            typography,
+        );
+    });
     Ok(())
 }
 
@@ -133,7 +135,10 @@ fn render_pie_or_donut(
         let end_angle = angle + sweep;
         let path = wedge_path(cx, cy, r_outer, r_inner, angle, end_angle);
         let fill = FillPaint::solid(spec.palette.color_at(idx));
-        scene.primitives.push(ScenePrimitive::Path { path, fill: Some(fill), stroke: Some(border), clip: None });
+        let group_id = crate::cartesian::series_group_id(idx, &slice.label);
+        scene.with_group(group_id, |scene| {
+            scene.primitives.push(ScenePrimitive::Path { path, fill: Some(fill), stroke: Some(border), clip: None });
+        });
         angle = end_angle;
     }
 

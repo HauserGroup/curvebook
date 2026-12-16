@@ -739,7 +739,7 @@ fn emit_placed_panel(
 ) -> Result<(), ChartError> {
     let badge_prims = usize::from(panel.badge.is_some());
     let content_prims = sub_scene.as_deref().map_or(1, |sub| usize::from(sub.background.is_some()).saturating_add(sub.primitives.len()));
-    let added_prims = 2_usize.saturating_add(content_prims).saturating_add(badge_prims);
+    let added_prims = 4_usize.saturating_add(content_prims).saturating_add(badge_prims);
     check_layout_primitive_budget(scene.primitives.len(), added_prims, "layout panel")?;
 
     if let Some(sub) = sub_scene.as_deref() {
@@ -752,6 +752,8 @@ fn emit_placed_panel(
     }
 
     let bounds = panel.bounds;
+    let panel_group_id = format!("panel-{}", panel.panel_idx + 1);
+    scene.push_group(panel_group_id);
     scene.primitives.push(ScenePrimitive::PushClip { rect: bounds });
 
     if let Some(sub) = sub_scene {
@@ -861,6 +863,7 @@ fn emit_placed_panel(
             color: Rgba8::BLACK,
         }));
     }
+    scene.pop_group();
     Ok(())
 }
 
@@ -914,7 +917,7 @@ fn transform_primitive_in_place(prim: &mut ScenePrimitive, tx: f64, ty: f64, s: 
         ScenePrimitive::PushClip { rect } => {
             *rect = transform_rect(*rect, tx, ty, s);
         }
-        ScenePrimitive::PopClip => {}
+        ScenePrimitive::PopClip | ScenePrimitive::PushGroup { .. } | ScenePrimitive::PopGroup => {}
     }
 }
 
@@ -974,6 +977,8 @@ fn transform_primitive(prim: &ScenePrimitive, tx: f64, ty: f64, s: f64) -> Scene
         }),
         ScenePrimitive::PushClip { rect } => ScenePrimitive::PushClip { rect: transform_rect(*rect, tx, ty, s) },
         ScenePrimitive::PopClip => ScenePrimitive::PopClip,
+        ScenePrimitive::PushGroup { id } => ScenePrimitive::PushGroup { id: id.clone() },
+        ScenePrimitive::PopGroup => ScenePrimitive::PopGroup,
     }
 }
 

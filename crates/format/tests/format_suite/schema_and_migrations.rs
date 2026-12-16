@@ -1781,12 +1781,12 @@ fn schema_v11_to_v12_multi_family_and_layout_scene_equivalence() -> TestResult {
                     }
                 }
                 (ScenePrimitive::PushClip { rect: r1 }, ScenePrimitive::PushClip { rect: r2 }) => {
-                    assert_near(r1.x, r2.x, &format!("{label}[{i}].clip.x"));
-                    assert_near(r1.y, r2.y, &format!("{label}[{i}].clip.y"));
-                    assert_near(r1.width, r2.width, &format!("{label}[{i}].clip.w"));
-                    assert_near(r1.height, r2.height, &format!("{label}[{i}].clip.h"));
+                    for (k, a, b) in [("x", r1.x, r2.x), ("y", r1.y, r2.y), ("w", r1.width, r2.width), ("h", r1.height, r2.height)] {
+                        assert_near(a, b, &format!("{label}[{i}].clip.{k}"));
+                    }
                 }
-                (ScenePrimitive::PopClip, ScenePrimitive::PopClip) => {}
+                (ScenePrimitive::PopClip, ScenePrimitive::PopClip) | (ScenePrimitive::PopGroup, ScenePrimitive::PopGroup) => {}
+                (ScenePrimitive::PushGroup { id: a }, ScenePrimitive::PushGroup { id: b }) if a == b => {}
                 _ => panic!("{label}[{i}]: primitive variant mismatch"),
             }
         }

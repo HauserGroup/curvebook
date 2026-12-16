@@ -16,38 +16,44 @@ pub(super) fn write_opacity(dst: &mut String, alpha: u8, prec: usize) -> Result<
     write_scalar(dst, f64::from(alpha) / 255.0, prec)
 }
 
-pub(super) fn write_scalar(dst: &mut String, value: f64, prec: usize) -> Result<(), SvgError> {
+/// Format a finite `f64` with up to `prec` fractional digits, trimming redundant trailing zeros
+/// and normalizing `-0` to `0`.
+///
+/// # Errors
+/// Returns [`SvgError::InvalidScene`] when `value` is non-finite (`NaN` or `±Inf`).
+pub fn fmt_compact_f64(value: f64, prec: usize) -> Result<String, SvgError> {
+    let mut s = String::with_capacity(16);
+    write_compact_f64(&mut s, value, prec)?;
+    Ok(s)
+}
+
+pub(super) fn write_compact_f64(dst: &mut String, value: f64, prec: usize) -> Result<(), SvgError> {
     if !value.is_finite() {
         return Err(SvgError::InvalidScene { message: String::from("non-finite floating-point value in scene") });
     }
     let clean = if value == 0.0 { 0.0 } else { value };
     let start = dst.len();
     let _ = write!(dst, "{clean:.prec$}");
-    if let Some(slice) = dst.get(start..)
-        && let Some(rest) = slice.strip_prefix('-')
-        && rest.bytes().all(|b| b == b'0' || b == b'.')
-    {
-        dst.remove(start);
-    }
-    Ok(())
-}
-
-pub(super) fn write_style_scalar(dst: &mut String, value: f64, prec: usize, style_prec: usize) -> Result<(), SvgError> {
-    if prec >= style_prec {
-        return write_scalar(dst, value, prec);
-    }
-    let start = dst.len();
-    write_scalar(dst, value, style_prec)?;
-    if let Some(rel_dot) = dst.get(start..).and_then(|s| s.find('.')) {
-        let min_len = start + rel_dot + 1 + prec;
-        while dst.len() > min_len && dst.ends_with('0') {
+    if prec > 0 && dst.get(start..).is_some_and(|s| s.contains('.')) {
+        while dst.ends_with('0') {
             dst.pop();
         }
         if dst.ends_with('.') {
             dst.pop();
         }
     }
+    if dst.get(start..) == Some("-0") {
+        dst.remove(start);
+    }
     Ok(())
+}
+
+pub(super) fn write_scalar(dst: &mut String, value: f64, prec: usize) -> Result<(), SvgError> {
+    write_compact_f64(dst, value, prec)
+}
+
+pub(super) fn write_style_scalar(dst: &mut String, value: f64, prec: usize, style_prec: usize) -> Result<(), SvgError> {
+    write_compact_f64(dst, value, prec.max(style_prec))
 }
 
 pub(super) fn format_pt(pt: PointPt, prec: usize) -> Result<(String, String), SvgError> {

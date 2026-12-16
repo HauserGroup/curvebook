@@ -99,12 +99,12 @@ pub(super) fn render_scene_pixmap_with_affine<'r>(
         });
     }
 
-    let (initial_bg, skip_first_bg) = if options.transparent_bg {
-        let skip = scene.background.is_some_and(|bg| scene.has_matching_full_bg_rect(bg));
+    let (initial_bg, skip_bg_count) = if options.transparent_bg {
+        let skip = scene.background.map_or(0, |bg| scene.leading_full_bg_primitive_count(bg));
         (Rgba8::TRANSPARENT, skip)
     } else {
         let bg = initial_background_fill(scene);
-        let skip = bg.a == u8::MAX && scene.has_matching_full_bg_rect(bg);
+        let skip = if bg.a == u8::MAX { scene.leading_full_bg_primitive_count(bg) } else { 0 };
         (bg, skip)
     };
 
@@ -124,8 +124,7 @@ pub(super) fn render_scene_pixmap_with_affine<'r>(
     let mut active_vello_clip: Option<ClipRectPx> = None;
     let mut circle_batch = OpaqueCircleBatch::default();
 
-    let start_idx = usize::from(skip_first_bg);
-    for prim in scene.primitives.iter().skip(start_idx) {
+    for prim in scene.primitives.iter().skip(skip_bg_count) {
         let active_clip = clip_stack.last().copied().unwrap_or(canvas_clip);
         match prim {
             ScenePrimitive::Path { path, fill, stroke, clip } => {
@@ -179,6 +178,7 @@ pub(super) fn render_scene_pixmap_with_affine<'r>(
                     let _ = clip_stack.pop();
                 }
             }
+            ScenePrimitive::PushGroup { .. } | ScenePrimitive::PopGroup => {}
         }
     }
 

@@ -367,6 +367,7 @@ impl EmfWriter {
             ScenePrimitive::RasterImage(raster) => self.emit_raster_image(raster),
             ScenePrimitive::PushClip { rect } => self.push_clip(*rect),
             ScenePrimitive::PopClip => self.pop_clip(),
+            ScenePrimitive::PushGroup { .. } | ScenePrimitive::PopGroup => Ok(()),
         }
     }
 

@@ -8,8 +8,8 @@
 pub mod writer;
 
 pub use writer::{
-    MAX_SVG_OUTPUT_BYTES, MAX_SVG_PATH_COMMANDS, MAX_SVG_PRIMITIVES, SvgError, SvgExportOptions, has_embeddable_bundled_fonts, render_svg,
-    render_svg_with_typography, svg_embed_fonts_warning_for_faces, validate_svg_structure,
+    MAX_SVG_OUTPUT_BYTES, MAX_SVG_PATH_COMMANDS, MAX_SVG_PRIMITIVES, SvgError, SvgExportOptions, fmt_compact_f64, has_embeddable_bundled_fonts,
+    render_svg, render_svg_with_typography, sanitize_svg_id, svg_embed_fonts_warning_for_faces, unique_group_id, validate_svg_structure,
 };
 
 /// Default SVG XML namespace URI.

@@ -588,6 +588,8 @@ where
         }
         ScenePrimitive::PushClip { rect } => ScenePrimitive::PushClip { rect: map_rect(*rect) },
         ScenePrimitive::PopClip => ScenePrimitive::PopClip,
+        ScenePrimitive::PushGroup { id } => ScenePrimitive::PushGroup { id: id.clone() },
+        ScenePrimitive::PopGroup => ScenePrimitive::PopGroup,
     }
 }
 
