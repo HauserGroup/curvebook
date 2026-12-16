@@ -1577,8 +1577,7 @@ mod tests {
             &mut app,
             "ui.inspector.open",
             &json!({ "sheet_id": gs_id.as_str(), "tab": "axes", "axis": "y2" }),
-        )
-        .map_err(|e| e.to_string())?
+        )?
         .ok_or("missing inspector open payload")?;
         assert_eq!(insp["inspector_open"], json!(true));
         assert_eq!(insp["tab"], json!("axes"));

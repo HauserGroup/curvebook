@@ -1111,8 +1111,8 @@ fn pvalue_stack_analyze_handoff_and_edit_params_commits_existing_result() -> Tes
     {
         let rs = h.app().document().result_sheet(&rs_id).ok_or("missing created ResultSheet")?;
         ensure(rs.status == ResultStatus::UpToDate, format!("expected UpToDate, got {:?}", rs.status))?;
-        ensure((result_scalar(rs, "TotalInputCount").map_err(|e| e.to_string())? - 3.0).abs() < 1e-9, "expected initial TotalInputCount == 3")?;
-        ensure((result_scalar(rs, "TotalDiscoveries").map_err(|e| e.to_string())? - 2.0).abs() < 1e-9, "expected initial TotalDiscoveries == 2")?;
+        ensure((result_scalar(rs, "TotalInputCount")? - 3.0).abs() < 1e-9, "expected initial TotalInputCount == 3")?;
+        ensure((result_scalar(rs, "TotalDiscoveries")? - 2.0).abs() < 1e-9, "expected initial TotalDiscoveries == 2")?;
     }
 
     // 4) Reopen Edit Parameters on the existing ResultSheet -> change method, threshold, and column.
@@ -1168,8 +1168,8 @@ fn pvalue_stack_analyze_handoff_and_edit_params_commits_existing_result() -> Tes
         ),
         format!("unexpected updated PValueStackSpec: {:?}", rs_after.analysis.kind),
     )?;
-    let input_after = result_scalar(rs_after, "TotalInputCount").map_err(|e| e.to_string())?;
-    let disc_after = result_scalar(rs_after, "TotalDiscoveries").map_err(|e| e.to_string())?;
+    let input_after = result_scalar(rs_after, "TotalInputCount")?;
+    let disc_after = result_scalar(rs_after, "TotalDiscoveries")?;
     ensure((input_after - 5.0).abs() < 1e-9, format!("expected recomputed TotalInputCount == 5, got {input_after}"))?;
     ensure((disc_after - 3.0).abs() < 1e-9, format!("expected recomputed TotalDiscoveries == 3, got {disc_after}"))?;
     Ok(())

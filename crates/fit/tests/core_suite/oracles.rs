@@ -1340,7 +1340,7 @@ fn cb177_raw_polynomial_translation_invariance_and_r_oracles() {
     // Higher-order polynomial_4..6 also stay invariant on large offsets.
     for deg in 4..=6 {
         let model = get_builtin_model(&format!("polynomial_{deg}")).unwrap();
-        let xs0: Vec<f64> = t.to_vec();
+        let xs0: Vec<f64> = t.clone();
         let xs1: Vec<f64> = t.iter().map(|&ti| ti + 1e6).collect();
         let fit0 = fit_default(model.as_ref(), &[series_xy(0, "Base", &xs0, &ys)]);
         let fit1 = fit_default(model.as_ref(), &[series_xy(0, "Shift", &xs1, &ys)]);
