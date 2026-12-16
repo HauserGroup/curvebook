@@ -265,7 +265,8 @@ pub(super) fn render_series_color_picker(
                                 max_lbl_w,
                                 false,
                             );
-                            ui.painter().with_clip_rect(row_rect).galley(egui::pos2(text_x, row_rect.center().y - galley.size().y * 0.5), galley, fg);
+                            let text_y = crate::egui_shell::ui_kit::centered_singleline_text_y(ui.painter(), row_rect, &galley);
+                            ui.painter().with_clip_rect(row_rect).galley(egui::pos2(text_x, text_y), galley, fg);
                             if is_selected {
                                 ui.painter().text(
                                     egui::pos2(row_rect.right() - 10.0, row_rect.center().y),

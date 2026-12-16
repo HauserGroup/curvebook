@@ -239,7 +239,7 @@ fn render_inline_search_capsule(
                     tokens.text_muted
                 };
                 let (pill_galley, _) = layout_single_line_job(ui.painter(), plat_shortcut, (kbd_btn_w - 6.0).max(16.0), pill_fg, sc_font_pt);
-                let pill_y = crate::egui_shell::ui_kit::centered_singleline_text_y(pal_rect, &pill_galley);
+                let pill_y = crate::egui_shell::ui_kit::centered_singleline_text_y(ui.painter(), pal_rect, &pill_galley);
                 ui.painter().with_clip_rect(pal_rect.shrink(1.0)).galley(
                     Pos2::new(pal_rect.center().x - pill_galley.size().x * 0.5, pill_y),
                     pill_galley,
@@ -572,12 +572,12 @@ fn render_macos_top_strip_title(
     let slot_rect = Rect::from_min_size(Pos2::new(left, top), Vec2::new(slot_w, slot_h));
 
     let resp = ui.interact(slot_rect, Id::unique("egui_shell.toolbar.project_title"), Sense::hover());
-    let title_y = crate::egui_shell::ui_kit::centered_singleline_text_y(slot_rect, &title_galley);
+    let title_y = crate::egui_shell::ui_kit::centered_singleline_text_y(ui.painter(), slot_rect, &title_galley);
     let text_x = slot_rect.left() + pad_x;
     let title_draw_w = title_galley.size().x;
     ui.painter().with_clip_rect(slot_rect.shrink(m.space_xxs)).galley(Pos2::new(text_x, title_y), title_galley, tokens.text_strong);
     if dirty {
-        let dot_y = crate::egui_shell::ui_kit::centered_singleline_text_y(slot_rect, &dot_galley);
+        let dot_y = crate::egui_shell::ui_kit::centered_singleline_text_y(ui.painter(), slot_rect, &dot_galley);
         ui.painter().with_clip_rect(slot_rect.shrink(m.space_xxs)).galley(Pos2::new(text_x + title_draw_w, dot_y), dot_galley, tokens.text_strong);
     }
 
@@ -676,7 +676,7 @@ pub(super) fn render_single_line_title_badge(
     let w = (slot_galley.size().x + 8.0).min(max_w).max(24.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::hover());
     ui.painter().with_clip_rect(rect.shrink(2.0)).galley(
-        Pos2::new(rect.left() + 4.0, rect.center().y - galley.size().y * 0.5),
+        Pos2::new(rect.left() + 4.0, crate::egui_shell::ui_kit::centered_singleline_text_y(ui.painter(), rect, &galley)),
         galley,
         tokens.text_strong,
     );

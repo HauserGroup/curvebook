@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::unit_spinners::{studio_control_col_width, studio_label_galley, studio_two_col_gap};
-use crate::egui_shell::{FrameInspectMeta, Tokens};
+use crate::egui_shell::{FrameInspectMeta, Tokens, ui_kit};
 use crate::grid_view::parse_localized_number_input;
 use crate::i18n::{LocalePreset, tr};
 use crate::inspect::ZLayer;
@@ -68,9 +68,9 @@ pub(in crate::egui_shell::trailing_studio) fn studio_disclosure_button(
         let fg = if enabled { tokens.text_strong } else { tokens.text_disabled };
         let text_x = rect.left() + m.space_xl + m.space_xs;
         let max_w = (rect.right() - text_x - m.space_xs).max(16.0);
-        let (galley, _) =
-            crate::egui_shell::ui_kit::elided_galley(ui.painter(), label, egui::FontId::proportional(m.font_ui_body_pt), fg, max_w, false);
-        ui.painter().with_clip_rect(rect).galley(Pos2::new(text_x, rect.center().y - galley.size().y * 0.5), galley, fg);
+        let (galley, _) = ui_kit::elided_galley(ui.painter(), label, egui::FontId::proportional(m.font_ui_body_pt), fg, max_w, false);
+        let text_y = ui_kit::centered_singleline_text_y(ui.painter(), rect, &galley);
+        ui.painter().with_clip_rect(rect).galley(Pos2::new(text_x, text_y), galley, fg);
     }
 
     let acc_lbl = label.to_owned();
@@ -186,7 +186,8 @@ pub(in crate::egui_shell::trailing_studio) fn studio_series_chip(
         }
 
         let text_x = rect.left() + pad_l + dot_area_w;
-        ui.painter().with_clip_rect(rect.shrink(m.space_xxs)).galley(Pos2::new(text_x, cy - galley.size().y * 0.5), galley, fg);
+        let text_y = ui_kit::centered_singleline_text_y(ui.painter(), rect, &galley);
+        ui.painter().with_clip_rect(rect.shrink(m.space_xxs)).galley(Pos2::new(text_x, text_y), galley, fg);
     }
 
     let acc_lbl = spec.label.to_owned();
@@ -328,18 +329,31 @@ pub(in crate::egui_shell::trailing_studio) fn studio_two_col_row(
     let (galley, ellipsized, row_h) = studio_label_galley(ui.painter(), clean_label, fg, label_w, tokens);
     ui.allocate_ui_with_layout(Vec2::new(avail_w, row_h), egui::Layout::left_to_right(egui::Align::Center), |row| {
         row.spacing_mut().item_spacing.x = 0.0;
-        let (lbl_rect, lbl_resp) = row.allocate_exact_size(Vec2::new(label_w, row_h), Sense::hover());
+        let (lbl_slot, lbl_resp) = row.allocate_exact_size(Vec2::new(label_w, row_h), Sense::hover());
+        row.add_space(gap);
+        let right_resp = row
+            .allocate_ui_with_layout(Vec2::new(right_w, ctrl_h), egui::Layout::left_to_right(egui::Align::Center), |right_ui| {
+                right_ui.set_width(right_w);
+                add_right(right_ui, right_w);
+            })
+            .response;
+        let single_line = galley.rows.len() <= 1;
+        let lbl_rect = if single_line {
+            egui::Rect::from_min_max(Pos2::new(lbl_slot.left(), right_resp.rect.top()), Pos2::new(lbl_slot.right(), right_resp.rect.bottom()))
+        } else {
+            lbl_slot
+        };
         if row.is_rect_visible(lbl_rect) {
-            row.painter().with_clip_rect(lbl_rect).galley(Pos2::new(lbl_rect.left(), lbl_rect.center().y - galley.size().y * 0.5), galley, fg);
+            let y = if single_line {
+                ui_kit::centered_singleline_text_y(row.painter(), lbl_rect, &galley)
+            } else {
+                lbl_rect.center().y - galley.size().y * 0.5
+            };
+            row.painter().with_clip_rect(lbl_rect.intersect(row.clip_rect())).galley(Pos2::new(lbl_rect.left(), y), galley, fg);
             if ellipsized {
-                let _ = crate::egui_shell::ui_kit::show_tooltip(&lbl_resp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(clean_label));
+                let _ = ui_kit::show_tooltip(&lbl_resp, tokens, ui_kit::TooltipSpec::new(clean_label));
             }
         }
-        row.add_space(gap);
-        row.allocate_ui_with_layout(Vec2::new(right_w, ctrl_h), egui::Layout::left_to_right(egui::Align::Center), |right_ui| {
-            right_ui.set_width(right_w);
-            add_right(right_ui, right_w);
-        });
     });
 }
 

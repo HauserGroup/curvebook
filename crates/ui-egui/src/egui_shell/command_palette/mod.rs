@@ -515,7 +515,7 @@ pub(crate) fn paint_inline_ghost_completion(ui: &egui::Ui, text_edit_resp: &egui
         return;
     }
     let (ghost_galley, _) = layout_palette_line(ui.painter(), ghost_suffix, avail_w, ghost_color, font_id.size);
-    let pos = Pos2::new(start_x, super::ui_kit::centered_singleline_text_y(text_edit_resp.rect, &ghost_galley));
+    let pos = Pos2::new(start_x, super::ui_kit::centered_singleline_text_y(ui.painter(), text_edit_resp.rect, &ghost_galley));
     ui.painter().with_clip_rect(inner_clip).galley(pos, ghost_galley, ghost_color);
 }
 

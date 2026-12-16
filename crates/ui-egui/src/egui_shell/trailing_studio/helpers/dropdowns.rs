@@ -8,7 +8,7 @@ use serde_json::json;
 
 use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::unit_spinners::{ScrubUnitFieldConfig, ScrubUnitFieldState, ScrubUnitKind, render_scrub_unit_field, studio_label_galley};
-use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
+use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, ui_kit};
 use crate::i18n::tr;
 use crate::inspect::ZLayer;
 
@@ -78,11 +78,12 @@ fn studio_trigger_shell(
     if ui.is_rect_visible(row_rect) {
         if let Some(lbl_galley) = lbl_galley_opt {
             let lbl_rect = egui::Rect::from_min_size(row_rect.min, Vec2::new(label_w, row_h));
-            ui.painter().with_clip_rect(lbl_rect).galley(
-                Pos2::new(lbl_rect.left(), lbl_rect.center().y - lbl_galley.size().y * 0.5),
-                lbl_galley,
-                lbl_fg,
-            );
+            let lbl_y = if lbl_galley.rows.len() <= 1 {
+                ui_kit::centered_singleline_text_y(ui.painter(), trigger_rect, &lbl_galley)
+            } else {
+                lbl_rect.center().y - lbl_galley.size().y * 0.5
+            };
+            ui.painter().with_clip_rect(lbl_rect).galley(Pos2::new(lbl_rect.left(), lbl_y), lbl_galley, lbl_fg);
         }
 
         let fill = if !spec.enabled {
@@ -106,7 +107,7 @@ fn studio_trigger_shell(
             tokens.divider
         };
         let r = egui::CornerRadius::same(m.radius_md);
-        ui.painter().rect(trigger_rect, r, fill, Stroke::new(m.stroke_thin_pt, border_col), StrokeKind::Inside);
+        ui_kit::paint_rect_snapped(ui.painter(), trigger_rect, r, fill, Stroke::new(m.stroke_thin_pt, border_col), StrokeKind::Inside);
 
         let mut cursor_x = trigger_rect.left() + m.space_sm;
         match spec.swatch {
@@ -159,16 +160,11 @@ fn studio_trigger_shell(
             tokens.text_primary
         };
         let text_max_w = (chev_x - m.space_sm - cursor_x).max(m.space_xl);
-        let (galley, elided) = crate::egui_shell::ui_kit::elided_galley(
-            ui.painter(),
-            spec.value_text,
-            egui::FontId::proportional(m.font_ui_body_pt),
-            fg,
-            text_max_w,
-            false,
-        );
+        let (galley, elided) =
+            ui_kit::elided_galley(ui.painter(), spec.value_text, egui::FontId::proportional(m.font_ui_body_pt), fg, text_max_w, false);
         val_ellipsized = elided;
-        ui.painter().with_clip_rect(trigger_rect).galley(Pos2::new(cursor_x, trigger_rect.center().y - galley.size().y * 0.5), galley, fg);
+        let text_y = ui_kit::centered_singleline_text_y(ui.painter(), trigger_rect, &galley);
+        ui.painter().with_clip_rect(trigger_rect).galley(Pos2::new(cursor_x, text_y), galley, fg);
     }
 
     let any_ellipsized = lbl_ellipsized || val_ellipsized;

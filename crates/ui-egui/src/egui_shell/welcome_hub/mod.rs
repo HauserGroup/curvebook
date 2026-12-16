@@ -902,7 +902,7 @@ fn render_glyph_row_button(
 
     let text_rect = Rect::from_min_max(Pos2::new(rect.left() + 22.0, rect.top() + 2.0), Pos2::new(rect.right() - 4.0, rect.bottom() - 2.0));
     ui.painter().with_clip_rect(text_rect.intersect(ui.clip_rect())).galley(
-        Pos2::new(text_rect.left(), super::ui_kit::centered_singleline_text_y(rect, &galley)),
+        Pos2::new(text_rect.left(), super::ui_kit::centered_singleline_text_y(ui.painter(), rect, &galley)),
         galley,
         fg,
     );
@@ -977,7 +977,7 @@ fn render_disclosure_button(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut Frame
         super::ui_kit::elided_galley(ui.painter(), label, FontId::proportional(tokens.metrics.font_ui_body_pt), fg, text_max_w, false);
     let text_rect = Rect::from_min_max(Pos2::new(rect.left() + 20.0, rect.top() + 2.0), Pos2::new(rect.right() - 4.0, rect.bottom() - 2.0));
     ui.painter().with_clip_rect(text_rect.intersect(ui.clip_rect())).galley(
-        Pos2::new(text_rect.left(), rect.center().y - galley.size().y * 0.5),
+        Pos2::new(text_rect.left(), super::ui_kit::centered_singleline_text_y(ui.painter(), rect, &galley)),
         galley,
         fg,
     );

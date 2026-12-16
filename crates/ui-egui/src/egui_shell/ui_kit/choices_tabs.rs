@@ -136,7 +136,11 @@ fn choice_row_inner(
 
     let text_x = bx.right() + 6.0;
     let text_rect = Rect::from_min_max(Pos2::new(text_x, rect.top()), rect.max);
-    ui.painter().with_clip_rect(text_rect.intersect(ui.clip_rect())).galley(Pos2::new(text_x, centered_singleline_text_y(rect, &galley)), galley, fg);
+    ui.painter().with_clip_rect(text_rect.intersect(ui.clip_rect())).galley(
+        Pos2::new(text_x, centered_singleline_text_y(ui.painter(), rect, &galley)),
+        galley,
+        fg,
+    );
 
     let ak_role = if spec.is_radio { Role::RadioButton } else { Role::CheckBox };
     let ak_name = spec.label.to_owned();
@@ -211,29 +215,47 @@ pub fn segmented_control(
     let inner = track_rect.shrink(m.space_xxs);
     let eq_seg_w = (inner.width() / (count as f32)).max(m.min_hit_target_pt);
     let seg_pad = m.space_sm;
-    let label_font = FontId::proportional(m.font_ui_body_pt);
-    let nat_widths: Vec<f32> = options
-        .iter()
-        .map(|opt| {
-            let text_w = ui.painter().layout_no_wrap(opt.label.to_owned(), label_font.clone(), tokens.text_primary).size().x;
-            (text_w + seg_pad).max(m.min_hit_target_pt)
-        })
-        .collect();
-    let max_nat = nat_widths.iter().copied().fold(0.0_f32, f32::max);
-    let sum_nat: f32 = nat_widths.iter().sum();
-    let seg_widths: Vec<f32> = if max_nat <= eq_seg_w || sum_nat > inner.width() {
-        vec![eq_seg_w; count]
-    } else {
-        let extra = (inner.width() - sum_nat) / (count as f32);
-        nat_widths.iter().map(|&w| w + extra).collect()
+    let body_font = FontId::proportional(m.font_ui_body_pt);
+    let measure_nat = |font: &FontId| -> Vec<f32> {
+        options
+            .iter()
+            .map(|opt| {
+                let text_w = ui.painter().layout_no_wrap(opt.label.to_owned(), font.clone(), tokens.text_primary).size().x;
+                (text_w + seg_pad).max(m.min_hit_target_pt)
+            })
+            .collect()
     };
+    let nat_body = measure_nat(&body_font);
+    let max_nat_body = nat_body.iter().copied().fold(0.0_f32, f32::max);
+    let sum_nat_body: f32 = nat_body.iter().sum();
+    let (label_font, seg_widths) = if max_nat_body <= eq_seg_w {
+        (body_font, vec![eq_seg_w; count])
+    } else {
+        let small_font = FontId::proportional(m.font_ui_small_pt);
+        let nat_small = measure_nat(&small_font);
+        let max_nat_small = nat_small.iter().copied().fold(0.0_f32, f32::max);
+        let sum_nat_small: f32 = nat_small.iter().sum();
+        if max_nat_small <= eq_seg_w {
+            (small_font, vec![eq_seg_w; count])
+        } else if sum_nat_body <= inner.width() {
+            let extra = (inner.width() - sum_nat_body) / (count as f32);
+            (body_font, nat_body.iter().map(|&w| w + extra).collect())
+        } else if sum_nat_small <= inner.width() {
+            let extra = (inner.width() - sum_nat_small) / (count as f32);
+            (small_font, nat_small.iter().map(|&w| w + extra).collect())
+        } else {
+            (small_font, vec![eq_seg_w; count])
+        }
+    };
+    let ppp = ui.painter().pixels_per_point();
     let seg_r = nested_corner_radius(m.radius_md, m.space_xxs, tokens);
     let mut clicked = None;
     let mut cursor_x = inner.left();
     for (idx, opt) in options.iter().enumerate() {
         let seg_w = seg_widths[idx];
-        let seg_rect = Rect::from_min_size(Pos2::new(cursor_x, inner.top()), Vec2::new(seg_w, inner.height()));
-        cursor_x += seg_w;
+        let seg_right = if idx + 1 == count { inner.right().max(cursor_x + seg_w) } else { cursor_x + seg_w };
+        let seg_rect = Rect::from_min_max(Pos2::new(cursor_x, inner.top()), Pos2::new(seg_right, inner.bottom()));
+        cursor_x = seg_right;
         let mut resp =
             ui.interact(seg_rect, ui.make_persistent_id(("egui_shell.seg", opt.widget_id)), if enabled { Sense::click() } else { Sense::hover() });
         let is_sel = idx == selected;
@@ -255,12 +277,11 @@ pub fn segmented_control(
         } else {
             tokens.text_primary
         };
-        let (galley, ellipsized) = elided_galley(ui.painter(), opt.label, label_font.clone(), fg, (seg_w - seg_pad).max(8.0), false);
-        ui.painter().with_clip_rect(seg_rect.shrink(m.space_xxs)).galley(
-            Pos2::new(seg_rect.center().x - galley.size().x * 0.5, centered_singleline_text_y(seg_rect, &galley)),
-            galley,
-            fg,
-        );
+        let snapped_seg = snap_rect_px(seg_rect, ppp);
+        let (galley, ellipsized) = elided_galley(ui.painter(), opt.label, label_font.clone(), fg, (snapped_seg.width() - seg_pad).max(8.0), false);
+        let text_x = snap_px(snapped_seg.center().x - galley.size().x * 0.5, ppp);
+        let text_y = centered_singleline_text_y(ui.painter(), snapped_seg, &galley);
+        ui.painter().with_clip_rect(snapped_seg.shrink(m.space_xxs).intersect(ui.clip_rect())).galley(Pos2::new(text_x, text_y), galley, fg);
         let a11y_label = opt.label.to_owned();
         resp.widget_info(move || WidgetInfo::selected(Role::RadioButton, enabled, is_sel, a11y_label.clone()));
         resp = show_resolved_tooltip(ui, tokens, resp, enabled, None, ellipsized, opt.label, opt.tooltip, TooltipMode::Standard);
@@ -459,11 +480,10 @@ fn underline_tab_bar_inner(
                 }
                 let text_budget = (w - m.space_xs).max(m.space_md);
                 let (galley, ellipsized) = elided_galley(ui.painter(), tab.label, FontId::proportional(font_pt), fg, text_budget, false);
-                ui.painter().with_clip_rect(rect).galley(
-                    Pos2::new(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5 - 1.0),
-                    galley,
-                    fg,
-                );
+                let text_rect = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.bottom() - m.stroke_focus_pt));
+                let text_x = snap_px(rect.center().x - galley.size().x * 0.5, ui.painter().pixels_per_point());
+                let text_y = centered_singleline_text_y(ui.painter(), text_rect, &galley);
+                ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley(Pos2::new(text_x, text_y), galley, fg);
                 if sel && tab.enabled {
                     let bar_rect = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - m.stroke_focus_pt), rect.right_bottom());
                     paint_rect_snapped(ui.painter(), bar_rect, CornerRadius::ZERO, tokens.accent, Stroke::NONE, StrokeKind::Inside);

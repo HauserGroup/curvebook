@@ -248,7 +248,7 @@ fn render_gallery_card(
 
     if let (Some((c_rect, fg)), Some(galley)) = (caption_rect, caption_galley) {
         let tx = c_rect.center().x - galley.size().x * 0.5;
-        let ty = centered_singleline_text_y(c_rect, &galley);
+        let ty = centered_singleline_text_y(grid_ui.painter(), c_rect, &galley);
         grid_ui.painter().with_clip_rect(c_rect.intersect(grid_ui.clip_rect())).galley(Pos2::new(tx, ty), galley, fg);
     }
     if item.enabled && resp.has_focus() {
@@ -324,7 +324,7 @@ fn render_gallery_more_button(
         false,
     );
     let tx = more_rect.center().x - galley.size().x * 0.5;
-    let ty = centered_singleline_text_y(more_rect, &galley);
+    let ty = centered_singleline_text_y(grid_ui.painter(), more_rect, &galley);
     grid_ui.painter().with_clip_rect(more_rect.intersect(grid_ui.clip_rect())).galley(Pos2::new(tx, ty), galley, fg);
 
     if more.enabled && resp.has_focus() {

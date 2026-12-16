@@ -341,12 +341,13 @@ fn render_scrub_value_chip(
         ui.painter().rect_filled(bar, CornerRadius::same(1), tokens.accent);
     }
 
-    ui.painter().with_clip_rect(chip_rect.shrink(m.space_xxs)).text(
-        Pos2::new(chip_rect.left() + m.space_sm, chip_rect.center().y),
-        Align2::LEFT_CENTER,
-        &formatted,
-        FontId::proportional(m.font_ui_body_pt),
-        if cfg.enabled { tokens.text_primary } else { tokens.text_disabled },
+    let val_fg = if cfg.enabled { tokens.text_primary } else { tokens.text_disabled };
+    let val_galley = ui.painter().layout_no_wrap(formatted.clone(), FontId::proportional(m.font_ui_body_pt), val_fg);
+    let val_y = super::ui_kit::centered_singleline_text_y(ui.painter(), chip_rect, &val_galley);
+    ui.painter().with_clip_rect(chip_rect.shrink(m.space_xxs).intersect(ui.clip_rect())).galley(
+        Pos2::new(chip_rect.left() + m.space_sm, val_y),
+        val_galley,
+        val_fg,
     );
 
     if cfg.enabled {
@@ -513,13 +514,11 @@ fn render_scrub_unit_badge(
             super::ui_kit::control_stroke(tokens, cfg.enabled, false, unit_btn.hovered()),
             egui::StrokeKind::Inside,
         );
-        ui.painter().text(
-            u_rect.center(),
-            Align2::CENTER_CENTER,
-            unit_lbl,
-            FontId::proportional(m.font_ui_small_pt),
-            if cfg.enabled { tokens.text_primary } else { tokens.text_disabled },
-        );
+        let unit_fg = if cfg.enabled { tokens.text_primary } else { tokens.text_disabled };
+        let unit_galley = ui.painter().layout_no_wrap(unit_lbl.to_owned(), FontId::proportional(m.font_ui_small_pt), unit_fg);
+        let unit_x = super::ui_kit::snap_px(u_rect.center().x - unit_galley.size().x * 0.5, ui.painter().pixels_per_point());
+        let unit_y = super::ui_kit::centered_singleline_text_y(ui.painter(), u_rect, &unit_galley);
+        ui.painter().with_clip_rect(u_rect.intersect(ui.clip_rect())).galley(Pos2::new(unit_x, unit_y), unit_galley, unit_fg);
         if cfg.enabled && unit_btn.clicked() {
             let prev = state.unit;
             let next = prev.next_length_unit();
@@ -724,7 +723,12 @@ pub fn render_scrub_unit_field(
                     (g, el)
                 };
                 label_ellipsized = ellipsized;
-                ui.painter().with_clip_rect(lbl_rect).galley(Pos2::new(lbl_rect.left(), lbl_rect.center().y - galley.size().y * 0.5), galley, lbl_fg);
+                let lbl_y = if galley.rows.len() <= 1 {
+                    super::ui_kit::centered_singleline_text_y(ui.painter(), lbl_rect, &galley)
+                } else {
+                    lbl_rect.center().y - galley.size().y * 0.5
+                };
+                ui.painter().with_clip_rect(lbl_rect).galley(Pos2::new(lbl_rect.left(), lbl_y), galley, lbl_fg);
                 if ellipsized {
                     let _ = super::ui_kit::show_tooltip(&label_btn, tokens, super::ui_kit::TooltipSpec::new(clean_label));
                 }

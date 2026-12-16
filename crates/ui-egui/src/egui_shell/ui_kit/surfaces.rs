@@ -19,19 +19,83 @@ pub(in crate::egui_shell) fn elided_galley(
     (galley, elided)
 }
 
-/// Compute the top-left `y` coordinate to vertically centre a single-line [`Galley`]
-/// inside `rect` (`R10.62b`).
-///
-/// Uses the galley's tight painted `mesh_bounds` when finite and positive so compact
-/// pills, shortcut keycaps (`⌘K`), and small buttons (`Folders`, `«`) sit optically
-/// centred on the control's height rather than drifting inside the ascender/descender box.
-#[must_use]
-pub(in crate::egui_shell) fn centered_singleline_text_y(rect: Rect, galley: &Galley) -> f32 {
-    if galley.mesh_bounds.is_finite() && galley.mesh_bounds.height() > 0.0 {
-        rect.center().y - galley.mesh_bounds.center().y
-    } else {
-        rect.center().y - galley.size().y * 0.5
+/// Cached cap-height midpoint (in galley-local logical points, measured from `"H"`) for
+/// `font_id`, `line_height`, `valign`, `first_row_min_height`, and `pixels_per_point` (`V5.8`).
+fn cap_height_center_y(
+    painter: &egui::Painter,
+    font_id: &FontId,
+    line_height: Option<f32>,
+    valign: egui::Align,
+    first_row_min_height: f32,
+    round_output_to_gui: bool,
+) -> Option<f32> {
+    if !font_id.size.is_finite() || font_id.size <= 0.0 {
+        return None;
     }
+    let norm_line_h = line_height.filter(|h| h.is_finite() && *h > 0.0);
+    let norm_min_h = if first_row_min_height.is_finite() && first_row_min_height > 0.0 { first_row_min_height } else { 0.0 };
+    let valign_tag = match valign {
+        egui::Align::Min => 0_u8,
+        egui::Align::Center => 1_u8,
+        egui::Align::Max => 2_u8,
+    };
+    let ppp = painter.pixels_per_point();
+    let pass_nr = painter.ctx().cumulative_pass_nr();
+    let cache_id = egui::Id::unique((
+        "curvebook.ui_kit.cap_height_center_y",
+        &font_id.family,
+        font_id.size.to_bits(),
+        norm_line_h.map(f32::to_bits),
+        valign_tag,
+        norm_min_h.to_bits(),
+        round_output_to_gui,
+        ppp.to_bits(),
+    ));
+    if let Some((cached_pass, cached_val)) = painter.ctx().data(|d| d.get_temp::<(u64, Option<f32>)>(cache_id))
+        && cached_pass == pass_nr
+    {
+        return cached_val;
+    }
+
+    let fmt = egui::TextFormat { font_id: font_id.clone(), line_height: norm_line_h, valign, ..Default::default() };
+    let mut job = egui::text::LayoutJob::single_section(String::from("H"), fmt);
+    job.first_row_min_height = norm_min_h;
+    job.round_output_to_gui = round_output_to_gui;
+    let ref_galley = painter.layout_job(job);
+    let bounds = ref_galley.mesh_bounds;
+    let measured = (bounds.is_finite() && bounds.height() > 0.0).then(|| bounds.center().y);
+    painter.ctx().data_mut(|d| d.insert_temp(cache_id, (pass_nr, measured)));
+    measured
+}
+
+/// Compute the top-left `y` coordinate to vertically centre a single-line [`Galley`]
+/// inside `rect` on the active font's fixed cap height (`V5.8`, `V4.11`, `V6.7`).
+///
+/// Measures a fixed capital reference (`"H"`) for the galley's `FontId` (cached per pass
+/// and scale factor on the `egui::Context`) instead of per-string `mesh_bounds` or the full
+/// line box, so sibling labels with and without descenders (`Both` / `Upper` / `Lower`,
+/// `px` / `mm` / `in`) share an identical baseline and capitals sit centred on the control.
+/// Falls back to `galley.size().y * 0.5` only when `"H"` has empty or non-finite bounds.
+#[must_use]
+pub(in crate::egui_shell) fn centered_singleline_text_y(painter: &egui::Painter, rect: Rect, galley: &Galley) -> f32 {
+    let ppp = painter.pixels_per_point();
+    let snapped_rect = snap_rect_px(rect, ppp);
+    let center_offset = galley
+        .job
+        .sections
+        .first()
+        .and_then(|sec| {
+            cap_height_center_y(
+                painter,
+                &sec.format.font_id,
+                sec.format.line_height,
+                sec.format.valign,
+                galley.job.first_row_min_height,
+                galley.job.round_output_to_gui,
+            )
+        })
+        .unwrap_or_else(|| galley.size().y * 0.5);
+    snap_px(snapped_rect.center().y - center_offset, ppp)
 }
 
 /// Snap a coordinate in logical points to the nearest physical pixel boundary (`V6.7`).

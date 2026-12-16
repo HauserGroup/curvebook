@@ -72,7 +72,7 @@ fn choice_row(ui: &mut Ui, text: &str, enabled: bool) -> (Rect, Response) {
     let bx =
         super::ui_kit::snap_rect_px(Rect::from_min_size(pos2(bx_left, rect.center().y - indicator_size * 0.5), Vec2::splat(indicator_size)), ppp);
     if !text.is_empty() {
-        let text_y = super::ui_kit::centered_singleline_text_y(rect, &galley);
+        let text_y = super::ui_kit::centered_singleline_text_y(ui.painter(), rect, &galley);
         ui.painter().galley(pos2(bx.right() + label_gap, text_y), galley, fg);
     }
     (bx, resp)
@@ -399,7 +399,7 @@ pub fn label_row(ui: &mut Ui, label: &str, label_width: f32, add: impl FnOnce(&m
     ui.horizontal(|ui| {
         let (r, resp) = ui.allocate_exact_size(vec2(capped_w, t.metrics.min_hit_target_pt), super::ui_kit::static_text_sense(ui));
         let galley = ui.painter().layout_no_wrap(shown.clone(), egui::FontId::proportional(t.metrics.font_ui_body_pt), t.text_primary);
-        let text_pos = egui::pos2(r.left(), r.center().y - galley.size().y * 0.5);
+        let text_pos = egui::pos2(r.left(), super::ui_kit::centered_singleline_text_y(ui.painter(), r, &galley));
         super::ui_kit::paint_static_text(ui, &resp, text_pos, galley, t.text_primary);
         let accessible = shown.clone();
         let ui_enabled = ui.is_enabled();
@@ -795,7 +795,7 @@ fn paint_dropdown_trigger(
     };
     let text_right = (rect.right() - pad_x - icon_size - icon_gap).max(rect.left() + pad_x + 4.0);
     let text_clip = Rect::from_min_max(pos2(rect.left() + pad_x, rect.top() + 1.0), pos2(text_right, rect.bottom() - 1.0));
-    let text_pos = pos2(rect.left() + pad_x, super::ui_kit::centered_singleline_text_y(rect, &galley));
+    let text_pos = pos2(rect.left() + pad_x, super::ui_kit::centered_singleline_text_y(ui.painter(), rect, &galley));
     ui.painter().with_clip_rect(text_clip).galley(text_pos, galley, text_color);
 
     let chevron_rect = Rect::from_center_size(pos2(rect.right() - pad_x - icon_size * 0.5, rect.center().y), Vec2::splat(icon_size));
