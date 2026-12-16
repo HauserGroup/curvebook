@@ -11,6 +11,7 @@ pub mod glyph_paths;
 pub mod markup;
 pub mod metrics;
 pub mod number;
+pub mod opentype;
 pub mod shaping;
 
 use std::fmt;
@@ -33,14 +34,17 @@ pub use markup::{
     shape_bidi_runs, unwrap_outer_math_delimiters,
 };
 pub use metrics::{
-    RICH_TEXT_LINE_HEIGHT_MULT, SfntVariationAxis, SfntVerticalMetricsEm, TextMetricsPt, TrueTypeFont, TrueTypeFontInfo, build_minimal_truetype_font,
-    char_advance_pt_with_typography, effective_span_scale, has_bundled_or_ttf_font, is_invisible_ignorable_char, measure_text_pt,
-    measure_text_pt_with_typography, parse_truetype_font_info, script_baseline_offset_pt, sfnt_variation_axes, sfnt_vertical_metrics_em,
-    strip_invisible_chars, system_cjk_font_candidates,
+    RICH_TEXT_LINE_HEIGHT_MULT, ScriptMetrics, SfntVariationAxis, SfntVerticalMetricsEm, TextMetricsPt, TrueTypeFont, TrueTypeFontInfo,
+    build_minimal_truetype_font, char_advance_pt_with_typography, effective_span_scale, has_bundled_or_ttf_font, is_invisible_ignorable_char,
+    measure_text_pt, measure_text_pt_with_typography, parse_truetype_font_info, script_baseline_offset_pt, sfnt_variation_axes,
+    sfnt_vertical_metrics_em, strip_invisible_chars, system_cjk_font_candidates,
 };
 pub use number::{
     LocaleNumberPolicy, format_axis_tick, format_axis_tick_fixed, format_axis_tick_series, format_axis_tick_series_with_options,
     format_axis_ticks_with_step, format_pvalue_label, format_pvalue_label_at_alpha, shared_tick_decimals,
+};
+pub use opentype::{
+    GlyphId, ScriptRunResolution, TAG_SUBS, TAG_SUPS, TAG_TNUM, Tag, resolve_script_run, substitute_single, substitute_tabular_numerals,
 };
 pub use shaping::{
     ExportFallbackEvent, ExportTypography, FontFallbackSource, FontFamilyKind, MAX_FALLBACK_SAMPLE_CHARS, MeasuredTextMetrics, ShapedGlyphRun,

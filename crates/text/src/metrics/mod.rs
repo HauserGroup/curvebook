@@ -12,10 +12,11 @@ mod sfnt_parse;
 pub use core14::core14_advance_em;
 pub(crate) use core14::is_wide_cjk;
 pub use sfnt_builder::{build_minimal_truetype_font, build_symbol_fallback_truetype_font};
-pub(crate) use sfnt_parse::{SfntFaceMeta, TrueTypeFaceHeader, bundled_style_slot, inspect_sfnt_face_meta, next_font_cache_id};
 pub use sfnt_parse::{
-    SfntVariationAxis, SfntVerticalMetricsEm, TrueTypeFont, TrueTypeFontInfo, parse_truetype_font_info, sfnt_variation_axes, sfnt_vertical_metrics_em,
+    ScriptMetrics, SfntVariationAxis, SfntVerticalMetricsEm, TrueTypeFont, TrueTypeFontInfo, parse_truetype_font_info, sfnt_variation_axes,
+    sfnt_vertical_metrics_em,
 };
+pub(crate) use sfnt_parse::{SfntFaceMeta, TrueTypeFaceHeader, bundled_style_slot, inspect_sfnt_face_meta, next_font_cache_id};
 
 use serde::{Deserialize, Serialize};
 
