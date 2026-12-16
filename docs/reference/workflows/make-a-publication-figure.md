@@ -1,234 +1,104 @@
 # Make a publication figure
 
-<!-- Audience: Tier 2 Technical Reference (how-to) — step-by-step workflow guide with desktop app and CLI/MCP paths. Writing rules: docs/documentation-design.md "Tutorial rules (T1–T11)" (T4, T7, T10 apply to how-to guides). -->
-<!-- Verified GUI paths: human_wf_19_24::wf24_human_significance_brackets_stars_and_axes, human_wf_25_31::wf25_human_violin_boxplot_bars_and_error_bars, human_wf_25_31::wf27_human_multi_panel_layout_drag_snap_and_style, human_wf_25_31::wf28_human_canvas_preset_cvd_print_export_and_themes -->
+<!-- Audience: Tier 1 Scientist Guide (how-to) — keep sentences short and plain; put batch JSON manifests, layout presets, and export options in ../automation/batch-recipes.md or ../graphs.md. Writing rules: docs/documentation-design.md (T4, T7, T10). -->
+<!-- Verified GUI paths (steps 1–4): human_wf_19_24::wf24_human_significance_brackets_stars_and_axes, human_wf_25_31::wf25_human_violin_boxplot_bars_and_error_bars, human_wf_25_31::wf27_human_multi_panel_layout_drag_snap_and_style, human_wf_25_31::wf28_human_canvas_preset_cvd_print_export_and_themes -->
 
 ## Goal {#goal}
 
-Turn two finished graphs into one two-panel figure for a manuscript. By the end you will have chosen an honest graph type and error bars, applied a colour-blind-safe palette, laid out panels A and B with aligned axes, checked the figure for print problems, and exported it.
+Combine two finished graphs into one manuscript-ready two-panel figure. By the end you will pick a clear graph type and error bars, apply a colorblind-safe palette, align panels A and B on a shared page layout, run preflight checks, and export at print quality.
 
-**You need:** the ANOVA graph from [One-way ANOVA with Tukey](one-way-anova-tukey-export.md) and the dose-response graph from [Fit a dose-response curve and find the EC50](dose-response-curve-ec50.md), in one project.
+**You need:** CurveBook installed and the basics from [Your first curve fit](../desktop-gui.md).
 
-> **Open the matching built-in project:** On **Welcome to CurveBook**, select **Sample Data** › **Open Example** › **Multi-Panel Publication Figure**. Choose **Starter Data Only** to load both source tables (`Inhibitor Dose-Response` and `Endpoint Efficacy Summary`), or **Finished Example** to open the completed two-panel layout directly.
+> **Open the matching built-in project:** On **Welcome to CurveBook**, click **Sample Data**, then **Open Example**, and choose **Multi-Panel Publication Figure**. Pick **Starter Data Only** to load both source tables, or **Finished Example** to inspect the completed two-panel layout right away.
+
+---
+
+## Example datasets {#dataset}
+
+The built-in project pairs two tables in one file:
+
+- **Panel A (Inhibitor Dose-Response, XY table):** Nine log10 concentrations for **Compound A** and **Compound B** in triplicate (the same table used in [Fit a dose-response curve and find the EC50](dose-response-curve-ec50.md)), plotted with a 4PL curve fit and 95% confidence ribbons.
+- **Panel B (Endpoint Efficacy Summary, Column table):** Residual activity (%) at 100 nM (*n* = 6 per group), analyzed with one-way ANOVA and Tukey brackets:
+
+| Vehicle | Compound A | Compound B |
+|---:|---:|---:|
+| 99.2 | 18.4 | 48.2 |
+| 101.5 | 21.2 | 51.6 |
+| 97.8 | 19.6 | 46.9 |
+| 100.4 | 17.9 | 50.1 |
+| 98.6 | 20.5 | 49.4 |
+| 102.1 | 19.1 | 47.8 |
 
 ![Source dose-response table paired with the endpoint efficacy table for the two-panel figure](../../images/workflows/wf-publication-figure-layout-table.png)
 
-![Two-panel LayoutSheet combining the fitted 4PL curve in Panel A and the bracketed efficacy graph in Panel B](../../images/workflows/wf-publication-figure-layout-figure.png)
-
 ---
 
-## Example dataset {#dataset}
+## Steps in the desktop app {#desktop-steps}
 
-This guide reuses the two clean-room synthetic datasets from the previous guides inside one project:
+### 1. Choose the graph type and error bars for Panel B {#fig-type}
 
-- **Panel A (`Cytokine Assay`, Column table):** `Vehicle`, `Low Dose`, and `High Dose` (`n = 6` replicates per group) with Tukey significance brackets and Piepho CLD letters.
-- **Panel B (`Agonist Dose-Response`, XY table):** $\log_{10}(\text{Conc})$ vs. duplicate responses with a 4PL curve fit and 95% confidence band.
+<!-- Verified GUI path (step 1): human_wf_25_31::wf25_human_violin_boxplot_bars_and_error_bars, human_wf_59_65::r29_13_human_graph_type_and_palette_galleries -->
 
----
+1. Open the **Endpoint Efficacy at 100 nM** graph (from **Finished Example**, or after running one-way ANOVA on **Endpoint Efficacy Summary**).
+2. Click a thumbnail in the graph-type gallery on the toolbar, or click **More…** (or **Change › Change Graph Type…**).
+3. With six replicates per group, pick a type that shows every point: **Bar with Individual Points**, **Box and Whiskers (Tukey / Min-Max)**, or **Violin Plot**.
+4. Choose **SD** error bars to show data spread, or **95% CI** to show uncertainty in the mean. Click **OK**.
 
-## Desktop app steps {#desktop-steps}
+**You should see:** the efficacy graph redrawn with all individual points visible.
 
-### 1. Choose the graph type and error bars for panel A {#fig-type}
+### 2. Apply a colorblind-safe palette and match both panels {#fig-palette}
 
-<!-- Verified GUI path: human_wf_25_31::wf25_human_violin_boxplot_bars_and_error_bars, human_wf_59_65::r29_13_human_graph_type_and_palette_galleries -->
+<!-- Verified GUI path (step 2): human_wf_25_31::wf28_human_canvas_preset_cvd_print_export_and_themes, human_wf_25_31::wf27_human_multi_panel_layout_drag_snap_and_style, human_wf_59_65::r29_13_human_graph_type_and_palette_galleries -->
 
-1. Open the ANOVA graph. Click a thumbnail in the graph-type gallery on the toolbar to switch directly, or click **More…** (or choose **Change › Change Graph Type…**) to set error bars as well.
-2. With six replicates per group, pick a type that shows every point: **Bar with Individual Points**, **Box and Whiskers (Tukey / Min-Max)**, or **Violin Plot**.
-3. For error bars, choose **SD** to show the spread of the data or **95% CI** to show how precisely the mean is known.
-4. Click **OK** if you opened the dialog.
+1. Click **Palette** on the toolbar (or open the **Format Inspector** on the **Data** tab) and choose **Okabe-Ito** or **Tol Bright**.
+2. Check readability with **View › Color Vision Preview** (**Deuteranopia**, **Protanopia**, **Tritanopia**, and **Grayscale Print**). Choose **Normal Vision** when done. The preview never alters your saved colors.
+3. Open **Dose-Response 4PL Inhibition** and choose **Change › Apply Style From…**. Pick the efficacy graph as the source and click **OK**.
 
-**You should see:** the graph redrawn with individual points visible.
+**You should see:** both graphs share the same palette and remain distinguishable in grayscale and color-vision previews.
 
-### 2. Use a colour-blind-safe palette {#fig-palette}
+### 3. Compose the two-panel page layout {#fig-layout}
 
-<!-- Verified GUI path: human_wf_25_31::wf28_human_canvas_preset_cvd_print_export_and_themes (preview filter), human_wf_25_31::wf27_human_multi_panel_layout_drag_snap_and_style (palette, Apply Style From), human_wf_59_65::r29_13_human_graph_type_and_palette_galleries -->
-
-1. Click **Palette** on the toolbar (or click **Format** and open the **Data** tab) and choose **Okabe-Ito** or **Tol Bright**.
-2. To check, choose **View › Color Vision Preview** and try **Deuteranopia**, **Protanopia**, **Tritanopia**, and **Grayscale Print**. Choose **Normal Vision** when done. The preview never changes your saved colours.
-3. To give the dose-response graph the same look, open it and choose **Change › Apply Style From…**. Pick the ANOVA graph as the source and click **OK**. Data are not changed.
-
-**You should see:** both graphs in the same palette, still distinguishable in every preview mode.
-
-### 3. Lay out the two panels {#fig-layout}
-
-<!-- Verified GUI path: human_wf_25_31::wf27_human_multi_panel_layout_drag_snap_and_style -->
+<!-- Verified GUI path (step 3): human_wf_25_31::wf27_human_multi_panel_layout_drag_snap_and_style -->
 
 1. Choose **Insert › New Page Layout**.
-2. In the layout inspector, under **Add Graph Panel**, click the ANOVA graph and then the dose-response graph.
-3. Set the panel badges to **A, B**.
+2. In the layout inspector under **Add Graph Panel**, click **Dose-Response 4PL Inhibition** (Panel A) and then **Endpoint Efficacy at 100 nM** (Panel B).
+3. Set panel badges to **A, B**.
 4. Click **Align Plot Origins**.
 
-**You should see:** two panels labelled A and B with their axes on a shared baseline. To size the page to a journal column, see [Page layouts](../graphs.md#page-layouts).
+**You should see:** a two-panel layout with panels A and B aligned on a shared baseline.
 
-### 4. Check and export {#fig-export}
+![Two-panel LayoutSheet combining the fitted 4PL curve in Panel A and the bracketed efficacy graph in Panel B](../../images/workflows/wf-publication-figure-layout-figure.png)
 
-<!-- Verified GUI path: human_wf_25_31::wf27_human_multi_panel_layout_drag_snap_and_style (preflight), human_wf_25_31::wf28_human_canvas_preset_cvd_print_export_and_themes (Export Figure) -->
+### 4. Run preflight and export {#fig-export}
 
-1. Choose **File › Export › Check Before Export** and fix anything it reports, such as text that is too small or lines that are too thin to print.
+<!-- Verified GUI path (step 4): human_wf_25_31::wf27_human_multi_panel_layout_drag_snap_and_style, human_wf_25_31::wf28_human_canvas_preset_cvd_print_export_and_themes -->
+
+1. Choose **File › Export › Check Before Export** and fix any warnings, such as clipped labels, sub-5 pt text, or overly thin hairlines.
 2. Choose **File › Export › Figure…**.
-3. Pick **PDF (Vector)** for journal upload or LaTeX, **SVG (Vector)** for further editing, or **PNG (Raster)** / **TIFF (Deflate)** (or **TIFF (LZW)** / **TIFF (None)**) with **Resolution (DPI)** set to 300–600 for Word or slides. Click **Export**.
+3. Pick **PDF (Vector)** for journal submission or LaTeX, **SVG (Vector)** for vector editing, or **PNG (Raster)** / **TIFF (Deflate)** at 300–600 DPI for Word or slides. Click **Export**.
 
-**You should see:** a file at the final print size, ready to submit.
-
----
-
-## CLI and MCP steps {#cli-mcp-steps}
-
-With `cytokine.csv` and `dose-response.csv` in the working directory, run this `curvebook.batch.v1` manifest (`publication-figure.json`):
-
-```json
-{
-  "schema": "curvebook.batch.v1",
-  "inputs": [
-    {
-      "path": "cytokine.csv",
-      "sheet": "data-anova",
-      "kind": "column"
-    },
-    {
-      "path": "dose-response.csv",
-      "sheet": "data-dose",
-      "kind": "xy",
-      "subcolumn_mode": "raw_replicates"
-    }
-  ],
-  "commands": [
-    {
-      "cmd": "stats.run",
-      "params": {
-        "sheet_id": "res-anova",
-        "source_sheet_id": "data-anova",
-        "kind": "one_way_anova",
-        "multiplicity": "tukey"
-      }
-    },
-    {
-      "cmd": "transform.run",
-      "params": {
-        "sheet_id": "res-log-x",
-        "source_sheet_id": "data-dose",
-        "kind": "transform.math",
-        "x_transform": "log10",
-        "y_transform": null
-      }
-    },
-    {
-      "cmd": "fit.run",
-      "params": {
-        "sheet_id": "res-4pl",
-        "source_sheet_id": "res-log-x",
-        "equation_id": "log_agonist_vs_response_4pl",
-        "method": "rout"
-      }
-    },
-    {
-      "cmd": "graph.create",
-      "params": {
-        "sheet_id": "graph-panel-a",
-        "data_sheet_id": "data-anova",
-        "kind": "column",
-        "title": "Cytokine response"
-      }
-    },
-    {
-      "cmd": "graph.addComparisonBrackets",
-      "params": {
-        "sheet_id": "graph-panel-a",
-        "result_sheet_id": "res-anova",
-        "significant_only": true
-      }
-    },
-    {
-      "cmd": "graph.create",
-      "params": {
-        "sheet_id": "graph-panel-b",
-        "data_sheet_id": "res-log-x",
-        "kind": "xy",
-        "title": "Agonist 4PL fit"
-      }
-    },
-    {
-      "cmd": "graph.setRegressionOverlay",
-      "params": {
-        "sheet_id": "graph-panel-b",
-        "result_sheet_id": "res-4pl",
-        "show_confidence_band": true
-      }
-    },
-    {
-      "cmd": "layout.create",
-      "params": {
-        "sheet_id": "layout-fig1",
-        "title": "Figure 1",
-        "preset": "double_column",
-        "align_plot_origins": true
-      }
-    },
-    {
-      "cmd": "layout.addPanel",
-      "params": {
-        "sheet_id": "layout-fig1",
-        "kind": "graph",
-        "graph_sheet_id": "graph-panel-a",
-        "bounds_pt": [18, 24, 232, 190]
-      }
-    },
-    {
-      "cmd": "layout.addPanel",
-      "params": {
-        "sheet_id": "layout-fig1",
-        "kind": "graph",
-        "graph_sheet_id": "graph-panel-b",
-        "bounds_pt": [262, 24, 232, 190]
-      }
-    },
-    {
-      "cmd": "layout.alignOrigins",
-      "params": {
-        "sheet_id": "layout-fig1",
-        "align": true
-      }
-    },
-    {
-      "cmd": "graph.preflightCheck",
-      "params": {
-        "sheet_id": "layout-fig1"
-      }
-    }
-  ],
-  "exports": [
-    { "out": "figure-1.curvebook", "format": "curvebook" },
-    { "sheet": "layout-fig1", "out": "figure-1.svg", "format": "svg" },
-    { "sheet": "layout-fig1", "out": "figure-1.pdf", "format": "pdf" },
-    { "sheet": "layout-fig1", "out": "figure-1.png", "format": "png", "dpi": 300 }
-  ]
-}
-```
-
-Run the manifest:
-
-```sh
-curvebook-cli batch publication-figure.json --workdir . --json
-```
-
-In an MCP client, call the same commands via `command_run` and inspect preflight diagnostics returned by `graph.preflightCheck` before exporting.
+**You should see:** a print-sized figure file ready for your manuscript.
 
 ---
 
-## Reading the results {#reading-results}
+## Reading the results & exporting {#reading-results}
 
-- **Error-bar choice:** Use **SD** to describe biological variation, **95% CI** to show uncertainty in the mean, and **median with IQR** (box or violin plot) for skewed distributions.
-- **Color accessibility:** Categorical groups use Okabe–Ito or Paul Tol palettes; pair color with distinct marker shapes or line dashes so panels remain readable in grayscale print.
-- **Preflight check:** `graph.preflightCheck` reports clipped labels, sub-5 pt typography, and thin hairlines so you can adjust panel sizes before exporting.
-- For all graph families, palettes, page layouts, and export limits, see [Graphs and page layouts](../graphs.md#page-layouts) and [Export capabilities](../graphs.md#export-capabilities).
+- **Error-bar choice:** Use **SD** for biological variation, **95% CI** for precision of the mean, and **median with IQR** for skewed data.
+- **Color accessibility:** Pair Okabe–Ito or Paul Tol palettes with distinct marker shapes or line dashes so panels stay clear in grayscale print.
+- **Export formats {#exporting}:**
+
+| Format | Best for |
+|---|---|
+| **PDF (Vector)** | Direct journal upload and LaTeX manuscripts |
+| **SVG (Vector)** | Further editing in Inkscape or Illustrator |
+| **PNG / TIFF (300–600 DPI)** | Word, PowerPoint, and journals requesting raster artwork |
+| **EMF** | Native vector paste on Windows |
+
+- **Automate this workflow {#cli-mcp-steps}:** To assemble and export this two-panel layout from a script, see the [publication-figure batch recipe](../automation/batch-recipes.md#publication-figure). In an AI assistant connected via MCP, use the built-in `publication_figure_checklist` prompt.
 
 ---
 
-## Exporting {#exporting}
+## What you learned & where next {#next}
 
-| Format | Recommended use | CLI / Export option |
-|---|---|---|
-| **SVG** | Vector editing, web, Inkscape / Illustrator | `format: "svg"` (optional transparent background) |
-| **PDF 1.7** | Direct journal upload, LaTeX (`\includegraphics`) | `format: "pdf"` (`--pdf-version 1.7`, optional `--ttf-font`) |
-| **PNG / TIFF** | Word, PowerPoint, journals requiring raster artwork | `format: "png"` or `"tiff"`, `dpi: 300` or `600` |
-| **EMF** | Native vector paste on Windows | `format: "emf"` |
+- You styled two graphs with a colorblind-safe palette, aligned them in a two-panel page layout, ran preflight checks, and exported at print quality.
+- Next: see journal column presets, font options, and export limits in [Graphs and page layouts](../graphs.md#page-layouts).

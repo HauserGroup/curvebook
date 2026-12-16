@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <a href="https://curvebook.org/releases.html"><img src="https://img.shields.io/github/v/release/HauserGroup/curvebook?include_prereleases&style=flat-square&label=beta&color=D96240" alt="Latest beta release" /></a>
+  <a href="https://curvebook.org/releases.html"><img src="https://img.shields.io/github/v/release/HauserGroup/curvebook?style=flat-square&label=release&color=D96240" alt="Latest release" /></a>
   <img src="https://img.shields.io/badge/pure-Rust-B83A24?style=flat-square&logo=rust&logoColor=white" alt="Written in pure Rust" />
   <img src="https://img.shields.io/badge/runs%20on-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-555555?style=flat-square" alt="Runs on macOS, Windows, and Linux" />
   <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-555555?style=flat-square" alt="License: MIT or Apache-2.0" /></a>
@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <a href="#downloads"><img src="https://img.shields.io/badge/Download%20the%20Beta-D96240?style=for-the-badge" alt="Download the Beta" height="36" /></a>
+  <a href="#downloads"><img src="https://img.shields.io/badge/Download%20CurveBook-D96240?style=for-the-badge" alt="Download CurveBook" height="36" /></a>
 </p>
 
 <p align="center">
@@ -43,7 +43,7 @@
 </p>
 
 > [!NOTE]
-> **CurveBook is in Beta.** The core app is ready for real analyses. If a result looks wrong, a file will not open, or something is unclear, please [open an issue](https://github.com/HauserGroup/curvebook/issues) with a screenshot or small example file.
+> **Pre-1.0 release (`v0.2.0`).** The core app is ready for real analyses. If a result looks wrong, a file will not open, or something is unclear, please [open an issue](https://github.com/HauserGroup/curvebook/issues) with a screenshot or small example file.
 
 <p align="center">
   <a href="#a-look-around">A look around</a> ·
@@ -76,10 +76,10 @@
 - **Opinionated, and we show our work.** CurveBook takes positions on statistics, figure design, and the interface instead of offering every option equally. Every position states its reason and cites published evidence wherever it exists. Defaults stay visible, and you can usually depart from them.
 - **Verified.** Every statistical and fitting method cites its published source and is tested against reference datasets (including NIST StRD) and independent R and SciPy results.
 - **Live.** Tables, analyses, graphs, and layouts stay linked. Fix a typo in your data and every dependent result and figure updates.
-- **Compatible.** Open `.pzfx` and `.prism` files directly alongside `.csv`, `.tsv`, and `.xlsx`. Export figures as SVG, PDF, PNG, TIFF, or EMF.
-- **Everywhere.** One native desktop app on macOS, Windows, and Linux, plus a command-line tool (`curvebook-cli`) and an optional MCP server for AI assistants.
+- **Compatible.** Open `.pzfx` and `.prism` files directly alongside `.csv`, `.tsv`, and `.xlsx`. Export figures as SVG, PDF, PNG, TIFF, JPEG, EMF, Word (`.docx`), or PowerPoint (`.pptx`).
+- **Everywhere.** One native desktop app on macOS, Windows, and Linux, plus a command-line tool (`curvebook-cli`) and an optional Model Context Protocol (MCP) server for AI assistants.
 
-See the [User Manual](https://curvebook.org/manual/latest/index.html) for every supported test, curve-fitting model, and graph type, [Open `.pzfx` files](https://curvebook.org/open-pzfx-files.html) for lab file migration, or the [MCP beginner's guide](docs/mcp-for-beginners.md) to pair CurveBook with an AI assistant.
+See the [User Manual](https://curvebook.org/manual/latest/index.html) for every supported test, curve-fitting model, and graph type, [Open `.pzfx` files](https://curvebook.org/open-pzfx-files.html) for lab file migration, or the [MCP beginner's guide](https://curvebook.org/manual/latest/mcp-for-beginners.html) to pair CurveBook with an AI assistant.
 
 ## Downloads
 
@@ -109,7 +109,7 @@ Each desktop package includes `curvebook-cli`.
 
 1. **Add data.** Open CurveBook and pick a table layout, paste from a spreadsheet, drag in a `.pzfx`/`.prism`/`.csv` file, or open a sample on the start screen.
 2. **Analyze.** Click **Analyze…** and choose a test or curve fit. CurveBook creates a linked results sheet, flags assumption checks, and draws a matching graph.
-3. **Export.** Style the graph, combine panels on a page layout if needed, and export SVG, PDF, PNG, or TIFF.
+3. **Export.** Style the graph, combine panels on a page layout if needed, and export SVG, PDF, PNG, TIFF, Word (`.docx`), or PowerPoint (`.pptx`).
 
 For a guided walkthrough, see the [Get Started guide](https://curvebook.org/manual/latest/get-started.html) and [Tutorials](https://curvebook.org/tutorials.html).
 
@@ -122,7 +122,7 @@ cargo run --release -p curvebook        # desktop app
 cargo build --release -p curvebook-cli  # CLI and MCP server
 ```
 
-Start with [CONTRIBUTING.md](CONTRIBUTING.md), then see the [Development Guide](docs/development.md), [Architecture](docs/architecture.md), [Roadmap](docs/ROADMAP.md), and [CLI](docs/reference/automation/cli.md) / [MCP](docs/mcp.md) references.
+Start with [CONTRIBUTING.md](CONTRIBUTING.md), then see the [Development Guide](docs/development.md), [Architecture](docs/architecture.md), [Roadmap](docs/ROADMAP.md), and [CLI](docs/reference/automation/cli.md) / [MCP](docs/reference/automation/mcp.md) references.
 
 ## Citing CurveBook
 

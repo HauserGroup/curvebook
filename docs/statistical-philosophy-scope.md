@@ -6,7 +6,7 @@ CurveBook already ships much of the foundation: numeric *P* values, opt-in signi
 
 ```mermaid
 flowchart LR
-    W1["Wave 1: Honesty & missing CIs"]
+    W1["Wave 1: Honesty & missing CIs (landed)"]
     W2["Wave 2: New defaults"]
     W3["Wave 3: Design provenance"]
     W4["Wave 4: Curve fitting (parked)"]
@@ -21,7 +21,7 @@ flowchart LR
 ## Guardrails
 
 - **Where each disclosure lives (`SP10`):** the result sheet carries only actionable, one-sentence, dismissible notes; routine caveats go in the details drawer (`Assumptions` tab); full provenance goes in the methods report.
-- **Saved projects never shift (`SP4.3`, `SP8.1`, decisions 15–16):** saved files already store the analysis method, multiplicity correction, and error-bar metric explicitly, so a new default reaches only new analyses and graphs. CLI, MCP, and batch calls that omit those parameters follow the new defaults (one source of truth with the GUI), accompanied by release notes, regenerated [`commands.md`](commands.md), and explicit echoing of the resolved settings; `R33.9` pins both guarantees before any default changes.
+- **Saved projects never shift (`SP4.3`, `SP8.1`, decisions 15–16):** saved files already store the analysis method, multiplicity correction, and error-bar metric explicitly, so a new default reaches only new analyses and graphs. CLI, MCP, and batch calls that omit those parameters follow the new defaults (one source of truth with the GUI), accompanied by release notes, regenerated [`commands.md`](commands.md), and explicit echoing of the resolved settings; `R33.9` (landed) pins both guarantees before any default changes.
 - **One schema bump per release:** the first Wave 2 or 3 item that persists a new field or enum variant raises the document schema to v13 so older releases refuse those files cleanly ([`file-formats.md`](file-formats.md)); later items in the same release extend that migration.
 
 ## Open calls
@@ -32,9 +32,9 @@ flowchart LR
 
 ## Features by wave
 
-### Wave 1: Honesty, wording, and missing CIs (no schema change)
+### Wave 1: Honesty, wording, and missing CIs (no schema change — landed)
 
-Stored numbers and executed methods never change; newly computed sheets gain the additions.
+Landed (`R33.1`–`R33.8`, plus the `R33.9` default-change guard in Wave 2). Stored numbers and executed methods did not change; newly computed sheets gain the additions below.
 
 | Feature | Users get | IDs | Roadmap |
 |---|---|---|---|
@@ -51,7 +51,7 @@ Stored numbers and executed methods never change; newly computed sheets gain the
 
 | Feature | Users get | IDs | Roadmap |
 |---|---|---|---|
-| Default-change guard | Proof that older projects reopen and rerun unchanged; scripts omitting parameters follow the new defaults | `SP4.3`, `SP8.1` | `R33.9` |
+| Default-change guard *(landed)* | Proof that older projects reopen and rerun unchanged; scripts omitting parameters follow the new defaults | `SP4.3`, `SP8.1` | `R33.9` |
 | Welch-first unpaired comparisons | Welch's *t* and a single Welch ANOVA by default; equal-variance tests one choice away; fold-change methods suggested for positive multiplicative data | `SPD14`, `SPD16` | `R33.10` |
 | Family-wise follow-up defaults | The question and variance model determine the correction. Reports show the full family and identify interval coverage. | `SPD15`, `SPD17`, `SP8.6` | `R33.11` |
 | Points + 95 % CI graphs | New group graphs show points with a 95 % CI; no bar at *n* ≤ 3 | `SPD13` | `R33.12` |

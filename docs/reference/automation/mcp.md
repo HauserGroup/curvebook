@@ -4,7 +4,52 @@
 
 CurveBook's MCP server lets an MCP client, such as an AI assistant, run calculations, build graphs, inspect projects, and automate the user interface through the Model Context Protocol (MCP, JSON-RPC 2.0). The server communicates over stdio. It can work on files without a desktop window, or attach to a running desktop window that was started with `--control <port>`.
 
-For client setup snippets and checks, see [Using CurveBook with your AI assistant](../../mcp-for-beginners.md). The generated [MCP Tools & Surface Registry](../registry/mcp-tools.html) and [Engine Command Registry](../registry/commands.html) contain the complete tool schemas, annotations, prompts, and resources.
+For one-click Claude Desktop setup and example prompts, see [Using CurveBook with your AI assistant](../../mcp-for-beginners.md). The generated [MCP Tools & Surface Registry](../registry/mcp-tools.html) and [Engine Command Registry](../registry/commands.html) contain the complete tool schemas, annotations, prompts, and resources.
+
+## Manual client setup {#manual-setup}
+
+To configure an MCP client manually, point it at `curvebook-cli mcp` with `--workdir` set to your data folder.
+
+### Claude Desktop, Cursor, and Windsurf (JSON)
+
+In Claude Desktop, open **Settings**, choose **Developer**, and click **Edit Config**. In Cursor, Windsurf, or other MCP apps, open the app's MCP settings (`mcp.json`). Add this entry, replacing `YOURNAME` and the folder path with your own:
+
+```json
+{
+  "mcpServers": {
+    "curvebook": {
+      "command": "/Applications/CurveBook.app/Contents/MacOS/curvebook-cli",
+      "args": ["mcp", "--workdir", "/Users/YOURNAME/Documents/MyResearchData"]
+    }
+  }
+}
+```
+
+Use the `command` path for your operating system:
+
+```text
+macOS:   /Applications/CurveBook.app/Contents/MacOS/curvebook-cli
+Windows: C:\Users\YOURNAME\AppData\Local\Programs\CurveBook\curvebook-cli.exe
+Linux:   /home/YOURNAME/.local/bin/curvebook-cli
+```
+
+- **Windows:** Write each backslash twice (`\\`) in JSON, and type your real username instead of environment variables.
+- **Linux:** Run `./install.sh` from the unpacked `.tar.gz` archive (or point `command` directly at `<unpacked-folder>/bin/curvebook-cli`; see [CLI install locations](cli.md#install-locations)).
+- **FreeBSD or source builds:** See [CLI install locations](cli.md#install-locations) or the [developer MCP guide](../../mcp.md).
+
+Save the file, then fully quit and reopen your AI app.
+
+### ChatGPT and Codex {#chatgpt-work-and-codex}
+
+Add CurveBook in the ChatGPT desktop app's MCP settings, or add this block to `~/.codex/config.toml` (on Windows, `%USERPROFILE%\.codex\config.toml`):
+
+```toml
+[mcp_servers.curvebook]
+command = "/Applications/CurveBook.app/Contents/MacOS/curvebook-cli"
+args = ["mcp", "--workdir", "/Users/YOURNAME/Documents/MyResearchData"]
+```
+
+Use the path for your operating system from above. On Windows, single quotes like `'C:\Users\YOURNAME\...'` let you write single backslashes. Save and restart the app.
 
 ## Transports and wire framing
 
@@ -17,7 +62,9 @@ The server detects the framing mode of each incoming request automatically. A me
 
 The server supports these JSON-RPC methods: `server/discover`, `initialize`, `shutdown`, `ping`, `notifications/initialized`, `notifications/cancelled`, `tools/list`, `tools/call`, `tasks/get`, `tasks/cancel`, `resources/list`, `resources/templates/list`, `resources/read`, `prompts/list`, `prompts/get`, `completions/complete`, and `logging/setLevel`. The server also emits `notifications/tools/list_changed`, `notifications/resources/list_changed`, `notifications/progress`, and `notifications/message`. After `shutdown`, further operational requests return `-32600` and any active async tasks are cooperatively cancelled. In stdio mode, `notifications/cancelled` cancels requests that are queued later in the same batch and signals operations that are already running in the process.
 
-Stateless `2026-07-28` clients may call `server/discover` without a prior `initialize` handshake to inspect `supportedVersions`, `capabilities` (including the opt-in `io.modelcontextprotocol/tasks` extension), `serverInfo`, `_meta["io.modelcontextprotocol/serverInfo"]`, `instructions`, `ttlMs`, and `cacheScope`. Opt-in async task execution is available in headless mode for `command_batch` and statistical/fitting/transform/analysis commands (a batch with a step that writes files or launches a process, such as `project.save` or `export.*`, runs synchronously instead, because cancelling a task cannot undo a written file) when a `tools/call` request declares `_meta["io.modelcontextprotocol/clientCapabilities"]["extensions"]["io.modelcontextprotocol/tasks"]` (or a `task` object): the server returns `CreateTaskResult` (`resultType: "task"`, `taskId`, `status: "working"`, `ttlMs`, `pollIntervalMs`), which clients poll with `tasks/get` and can cancel cooperatively with `tasks/cancel`. Synchronous `tools/call` and mid-flight `notifications/progress` remain the default when the tasks extension is not requested.
+Stateless `2026-07-28` clients may call `server/discover` without a prior `initialize` handshake to inspect `supportedVersions`, `capabilities` (including the opt-in `io.modelcontextprotocol/tasks` extension), `serverInfo`, `_meta["io.modelcontextprotocol/serverInfo"]`, `instructions`, `ttlMs`, and `cacheScope`.
+
+Opt-in async task execution is available in headless mode for `command_batch` and statistical, fitting, transform, and analysis commands when a `tools/call` request declares `_meta["io.modelcontextprotocol/clientCapabilities"]["extensions"]["io.modelcontextprotocol/tasks"]` (or a `task` object). A batch that includes a file-writing or process-launching step (such as `project.save` or `export.*`) runs synchronously instead, because cancelling a task cannot undo a written file. When async execution runs, the server returns `CreateTaskResult` (`resultType: "task"`, `taskId`, `status: "working"`, `ttlMs`, `pollIntervalMs`), which clients poll with `tasks/get` and can cancel cooperatively with `tasks/cancel`. Synchronous `tools/call` and mid-flight `notifications/progress` remain the default when the tasks extension is not requested.
 
 An example `initialize` request and its response:
 
@@ -35,12 +82,12 @@ An example `initialize` request and its response:
 
 | Mode | Command syntax | Session backing |
 |---|---|---|
-| Headless stdio | `curvebook-cli mcp [--workdir <dir>]` | In-process engine session |
+| Headless stdio | `curvebook-cli mcp [--workdir <dir>] [--automation-read-root <dir>]... [--automation-write-root <dir>]...` | In-process engine session |
 | Live-attach stdio | `curvebook-cli mcp --control-port <port>` | Attached desktop on `127.0.0.1:<port>` |
 
-In headless mode, pass `--workdir <dir>` to keep all reads, saves, exports, and links to external delimited files inside `<dir>`. Any path that leads outside `<dir>` fails with `path_escape`.
+In headless mode, pass `--workdir <dir>` to keep all reads, saves, exports, and links to external delimited files inside `<dir>`. For finer permissions, pass repeatable `--automation-read-root <dir>` and `--automation-write-root <dir>` flags instead (for example, granting read-only access to raw data while confining saves and exports to a separate output folder; passing only `--automation-read-root` makes the session read-only). Any path outside the configured roots fails with `path_escape`.
 
-Do not combine `--workdir` with `--control-port` (or `CURVEBOOK_CONTROL_PORT`). `--workdir` cannot restrict the file operations of a live-attached desktop process, so the combination exits immediately with code 2.
+Do not combine `--workdir` with `--automation-*-root`, or combine any filesystem-root flag with `--control-port` (or `CURVEBOOK_CONTROL_PORT`). CLI root flags cannot restrict file operations inside a live-attached desktop process, so invalid combinations exit immediately with code 2.
 
 Live-attach mode uses these flags and environment variables:
 
@@ -67,7 +114,7 @@ An example `tools/call` request for `doc_inspect` and its response:
 ```
 
 ```json
-{"id":2,"jsonrpc":"2.0","result":{"content":[{"text":"{\"analyses\":[],\"dirty\":false,\"file_path\":null,\"graphs\":[],\"layouts\":[],\"schema_version\":11,\"sheets\":{\"data\":[],\"info\":[]},\"title\":\"Untitled Project\",\"total_sheet_count\":0,\"variables\":{\"result_scalars\":[]}}","type":"text"}],"isError":false,"structuredContent":{"analyses":[],"dirty":false,"file_path":null,"graphs":[],"layouts":[],"schema_version":11,"sheets":{"data":[],"info":[]},"title":"Untitled Project","total_sheet_count":0,"variables":{"result_scalars":[]}}}}
+{"id":2,"jsonrpc":"2.0","result":{"content":[{"text":"{\"analyses\":[],\"dirty\":false,\"file_path\":null,\"graphs\":[],\"layouts\":[],\"schema_version\":13,\"sheets\":{\"data\":[],\"info\":[]},\"title\":\"Untitled Project\",\"total_sheet_count\":0,\"variables\":{\"result_scalars\":[]}}","type":"text"}],"isError":false,"structuredContent":{"analyses":[],"dirty":false,"file_path":null,"graphs":[],"layouts":[],"schema_version":13,"sheets":{"data":[],"info":[]},"title":"Untitled Project","total_sheet_count":0,"variables":{"result_scalars":[]}}}}
 ```
 
 In `--control-port` live-attach mode, `doc_inspect` without a `sheet_id` returns `mode: "live_attach"`, `control_port`, a `snapshot` of the live desktop, and the project summary fields. This response ignores `include_cells`. With a `sheet_id`, `doc_inspect` returns the details of that sheet, including optional `include_cells` previews, together with `mode` and `control_port`.
@@ -76,11 +123,11 @@ The [MCP Tools & Surface Registry](../registry/mcp-tools.html) lists the exact s
 
 ## Files: open, save, and export
 
-- `open_file` opens or imports `.curvebook`, `.curvebook.d`, `.cbtemplate`, `.pzfx files`, `.prism files`, `.xlsx`, `.csv`, and `.tsv`. By default it replaces the open project. Pass `append: true` to merge the incoming sheets into the open project instead; this is the same merge as **File › Merge Project…**.
+- `open_file` opens or imports `.curvebook`, `.curvebook.d`, `.cbtemplate`, `.pzfx` files, `.prism` files, `.xlsx`, `.csv`, and `.tsv`. By default it replaces the open project. Pass `append: true` to merge the incoming sheets into the open project instead; this is the same merge as **File › Merge Project…**.
 - `save_file` writes `.curvebook`, `.curvebook.d`, or `.cbtemplate`. It can also write a data-only `.pzfx` file (`format: "pzfx"`, which requires `path`), or a data-only `.prism` file (which requires `path`). Writing a `.pzfx` or `.prism` file does not change the project's own file path or its unsaved-changes state.
 - `export` writes a sheet or the whole project as `svg`, `pdf`, `emf`, `png`, `tiff`, `jpg`, `pptx`, `docx`, `csv`, `tsv`, or `json`, either to disk or inline in the response. It offers the same data-only `.pzfx` and `.prism` options as `save_file`.
 
-A `.pzfx` or `.prism` export contains only data tables and info sheets (plus data-sheet floating notes for `.prism`); analyses, graphs, and layouts stay in the `.curvebook` project. `.pzfx` export follows the structure of real `.pzfx files`, but it has not been tested in other applications.
+A `.pzfx` or `.prism` export contains only data tables and info sheets (plus data-sheet floating notes for `.prism`); analyses, graphs, and layouts stay in the `.curvebook` project. `.pzfx` export follows the structure of real `.pzfx` files, but it has not been tested in other applications.
 
 ## Resources, prompts, completions, and notifications
 

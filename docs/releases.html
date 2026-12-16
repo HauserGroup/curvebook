@@ -23,7 +23,7 @@
   <link rel="stylesheet" href="site.css">
 </head>
 <body>
-  <!-- Audience: Tier 2 Reference (reference) — user-facing release notes for scientists; keep prose plain-language and free of internal roadmap IDs or crate paths. -->
+  <!-- Audience: Tier 2 Technical Reference (reference) — user-facing release notes for scientists; keep prose plain-language and free of internal roadmap IDs or crate paths. -->
   <a class="skip-link" href="#main">Skip to content</a>
   <div class="site-shell" itemscope itemtype="https://schema.org/SoftwareApplication">
     <meta itemprop="name" content="CurveBook">
@@ -102,7 +102,7 @@
               <li><a href="#v0-2-0">v0.2.0 (Current release)</a></li>
               <li><a href="#v0-1-0-beta-5">v0.1.0-beta.5 (Previous release)</a></li>
               <li><a href="#v0-1-0-beta-4">v0.1.0-beta.4 (Earlier release)</a></li>
-              <li><a href="#v0-1-0-beta-3">v0.1.0-beta.3 (Earlier release)</a></li>
+              <li><a href="#v0-1-0-beta-3">v0.1.0-beta.3 (Earlier release; includes beta.2 hotfix notes)</a></li>
               <li><a href="#v0-1-0-beta-1">v0.1.0-beta.1 (Earlier release)</a></li>
             </ul>
           </nav>
@@ -176,7 +176,7 @@
             <li><strong>Axis font-size controls:</strong> Adjust axis title and tick-label font sizes directly in the Graph Inspector with live preview.</li>
             <li><strong>Clearer statistical wording:</strong> Non-rejecting assumption checks appear as informational notes rather than “passed” claims, AICc comparisons avoid hypothesis-testing phrasing, and linearising transforms clearly note their caveats.</li>
             <li><strong>Calmer Light &amp; Dark workspace:</strong> Cleaner inspectors, dialogs, Project Navigator, and Dark mode menus, plus fast fuzzy search across analyses, equations, and commands.</li>
-            <li><strong>Expanded scripted &amp; AI workflows:</strong> Adds trimmed means, robust spread, design analysis, and curve contrasts in <code>curvebook-cli</code> and MCP, alongside MCP 2.0 readiness and refined interface translations.</li>
+            <li><strong>Expanded scripted &amp; AI workflows:</strong> Adds trimmed means, robust spread, design analysis, and curve contrasts in <code>curvebook-cli</code> and local AI assistant workflows, alongside updated client compatibility and refined interface translations.</li>
           </ul>
 
           <h3>Fixes</h3>
@@ -184,7 +184,7 @@
             <li><strong>Word &amp; PowerPoint export dialog:</strong> Exporting to <code>.docx</code> or <code>.pptx</code> from the desktop app opens the native Save dialog as expected.</li>
             <li><strong>No more clipped labels or elements:</strong> Rotated X-axis labels, legends, equations, and annotations stay cleanly inside figure bounds across charts and exports, with live drag previews and margin warnings.</li>
             <li><strong>Smoother interaction &amp; platform polish:</strong> Dragged annotations follow your cursor continuously, Linux and Windows scrollbars match the active theme, and dense dashed lines, broken axes, and PDF font fallbacks render accurately.</li>
-            <li><strong>Safer tables, fits &amp; reliability:</strong> Generated-X columns, curve-fit initial guesses, notes, and search shortcuts stay in sync; mixed numeric/text factor columns refuse silent coercion on conversion; and statistical, file I/O, and cross-platform edge cases are hardened.</li>
+            <li><strong>Safer tables, fits &amp; reliability:</strong> Generated-X columns, curve-fit initial guesses, notes, and search shortcuts stay in sync; columns mixing numbers and text warn clearly instead of silently converting values; and edge cases across statistical tests, file saving, and all platforms are fixed.</li>
           </ul>
 
           <h3>Known issues</h3>
@@ -204,13 +204,13 @@
         <section id="v0-1-0-beta-4" aria-labelledby="beta-4-title" tabindex="-1">
           <p class="eyebrow">Earlier release · 2026-12-11</p>
           <h2 id="beta-4-title">CurveBook Beta v0.1.0-beta.4</h2>
-          <p>This release adds offline Word and PowerPoint export, unified publication figure styling, cross-platform Liberation Sans export typography with full Unicode PDF support, an upgraded local MCP server, signed Windows <code>.msi</code> installers, and FUSE-free Linux archives.</p>
+          <p>This release adds offline Word and PowerPoint export, unified publication figure styling, cross-platform Liberation Sans export typography with full Unicode PDF support, an upgraded local AI assistant server, signed Windows <code>.msi</code> installers, and self-contained Linux archives.</p>
 
           <h3>Highlights</h3>
           <ul>
             <li><strong>Word (<code>.docx</code>) and PowerPoint (<code>.pptx</code>) export:</strong> Export publication figures, tables, and layouts directly to <code>.docx</code> and <code>.pptx</code> files offline without external office software or converters.</li>
             <li><strong>Unified figure styling &amp; 4-group Apply Graph Style:</strong> New figures share a consistent publication visual design, and Apply Graph Style lets you copy Typography, Palette &amp; Fills, Geometry &amp; Strokes, and Axes &amp; Grid independently across graphs while preserving existing projects unchanged.</li>
-            <li><strong>Upgraded local MCP server:</strong> Built-in guided workflow prompts, <code>graph://</code> rendered figure resources, structured tool outputs, live progress/log updates, and argument completions for AI assistants.</li>
+            <li><strong>Upgraded local AI assistant server:</strong> Built-in guided workflow prompts, rendered figure previews, structured results, and live progress updates for AI assistants.</li>
             <li><strong>Interactive graph annotation editing:</strong> Move, resize, and edit text inline directly on graph annotations on the canvas.</li>
             <li><strong>Exact <em>p</em>-values by default:</strong> Analyses and comparison brackets foreground exact <em>p</em>-values, with opt-in significance stars when desired.</li>
             <li><strong>Actionable error messages &amp; one-click Copy:</strong> Error diagnostics explain concrete next steps with a one-click Copy button on alerts.</li>
@@ -218,19 +218,19 @@
 
           <h3>Improvements &amp; platform packaging</h3>
           <ul>
-            <li><strong>Consistent figure typography &amp; Unicode PDFs:</strong> Every release bundles Liberation Sans 2.1.5 (SIL OFL 1.1) with embedded Unicode Type0 PDF fonts so Greek letters, math symbols, and figures render identically across macOS, Windows, Linux, and FreeBSD.</li>
-            <li><strong>Signed Windows <code>.msi</code> installers:</strong> Standalone Windows <code>x64</code> and <code>arm64</code> <code>.msi</code> installers and bundled executables are now Authenticode-signed with RFC 3161 timestamps, alongside the Microsoft Store package.</li>
-            <li><strong>Simpler Linux installs without FUSE:</strong> Linux ships as self-contained <code>.tar.gz</code> archives (<code>x86_64</code> and <code>aarch64</code>) bundling both <code>curvebook</code> and <code>curvebook-cli</code> with zero-root <code>install.sh</code> and <code>uninstall.sh</code> scripts.</li>
-            <li><strong>Calmer analysis &amp; export dialogs:</strong> Parameter and export modals use progressive disclosure to keep common choices front and center.</li>
-            <li><strong>Exact Welch <em>t</em>-test power &amp; expanded verification:</strong> Unequal-variance Welch power calculations use the exact Jan &amp; Shieh (2011) method, backed by expanded independent R/Python reference oracles.</li>
-            <li><strong>Faster workflows &amp; stronger safeguards:</strong> Faster project saves, linear large-project recalculation, crisper default outlines, hardened streaming ZIP I/O, and stricter workspace isolation and resource budgets.</li>
+            <li><strong>Consistent figure typography &amp; Unicode PDFs:</strong> Every release bundles Liberation Sans 2.1.5 with embedded Unicode PDF fonts so Greek letters, math symbols, and figures render identically across macOS, Windows, Linux, and FreeBSD.</li>
+            <li><strong>Signed Windows <code>.msi</code> installers:</strong> Standalone Windows <code>x64</code> and <code>ARM64</code> <code>.msi</code> installers and bundled executables are now digitally signed, alongside the Microsoft Store package.</li>
+            <li><strong>Simpler Linux installs:</strong> Linux ships as self-contained <code>.tar.gz</code> archives (<code>x86_64</code> and <code>aarch64</code>) bundling both the desktop app and command-line tool with local user install and uninstall scripts.</li>
+            <li><strong>Calmer analysis &amp; export dialogs:</strong> Parameter and export dialogs use clean expandable sections so common choices stay front and center.</li>
+            <li><strong>Exact Welch <em>t</em>-test power &amp; expanded verification:</strong> Unequal-variance Welch power calculations use the exact Jan &amp; Shieh (2011) method, backed by expanded independent R and Python reference checks.</li>
+            <li><strong>Faster workflows &amp; stronger safeguards:</strong> Faster project saves and large-project recalculation, crisper default outlines, and stronger safeguards when opening or saving large files.</li>
           </ul>
 
           <h3>Fixes</h3>
           <ul>
-            <li><strong>Windows desktop startup &amp; graphics fallback:</strong> Windows desktop launches default to DirectX 12 to avoid Intel Vulkan driver crashes and report clearer diagnostics if GPU initialization fails.</li>
-            <li><strong>Model comparisons, <code>.xlsx</code> caches &amp; save state:</strong> Extra sum-of-squares <em>F</em>-tests and likelihood-ratio tests verify model nesting explicitly, <code>.xlsx</code> imports warn on empty numeric formula caches, and failed atomic batches preserve unsaved-changes state accurately.</li>
-            <li><strong>macOS Home toolbar group:</strong> The Home toolbar group displays consistently in the macOS top chrome.</li>
+            <li><strong>Windows desktop startup &amp; graphics fallback:</strong> Windows desktop launches default to DirectX 12 to avoid graphics driver crashes on Intel hardware, with clearer messages if graphics setup fails.</li>
+            <li><strong>Model comparisons, Excel caches &amp; save state:</strong> Extra sum-of-squares <em>F</em>-tests and likelihood-ratio tests verify model nesting explicitly, <code>.xlsx</code> imports warn on empty numeric formula caches, and failed batch operations keep your unsaved-changes indicator accurate.</li>
+            <li><strong>macOS Home toolbar group:</strong> The Home toolbar group displays consistently in the macOS window toolbar.</li>
           </ul>
 
           <h3>Known issues</h3>
@@ -249,10 +249,13 @@
 
         <section id="v0-1-0-beta-3" aria-labelledby="beta-3-title" tabindex="-1">
           <p class="eyebrow">Earlier release · 2026-12-08</p>
-          <h2 id="beta-3-title">CurveBook Beta v0.1.0-beta.3</h2>
+          <h2 id="beta-3-title">CurveBook Beta v0.1.0-beta.3 (and v0.1.0-beta.2)</h2>
           <p>This release brings a calmer desktop workspace, 10 built-in workflow examples with matching tutorials, modern statistical and plotting methods, and native-reviewed Spanish and Danish translations.</p>
 
-          <h3>Action needed (CLI &amp; MCP automation users)</h3>
+          <details>
+            <summary>Read full v0.1.0-beta.3 &amp; beta.2 release notes</summary>
+
+            <h3>Action needed (CLI &amp; MCP automation users)</h3>
           <ul>
             <li><strong>Legacy parameter aliases removed:</strong> Live CLI, MCP, and control calls now require canonical parameter names instead of the deprecated aliases that warned in v0.1.0-beta.1. Saved project files, crash-recovery journals, and batch scripts continue to work unchanged.</li>
           </ul>
@@ -316,26 +319,30 @@
             <li><strong>macOS &amp; desktop startup recovery:</strong> If an unreadable or newer-schema file exists in the crash-recovery folder, CurveBook preserves it untouched, starts normally in an isolated recovery directory, and shows a plain-language warning instead of failing to open.</li>
           </ul>
 
-          <div class="action-row">
-            <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/tag/v0.1.0-beta.3">View v0.1.0-beta.3 assets on GitHub <span aria-hidden="true">↗</span></a>
-            <a class="button secondary" href="manual/latest/get-started.html#verifying-downloads">Install and verify downloads <span aria-hidden="true">→</span></a>
-          </div>
+            <div class="action-row">
+              <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/tag/v0.1.0-beta.3">View v0.1.0-beta.3 assets on GitHub <span aria-hidden="true">↗</span></a>
+              <a class="button secondary" href="manual/latest/get-started.html#verifying-downloads">Install and verify downloads <span aria-hidden="true">→</span></a>
+            </div>
+          </details>
         </section>
 
         <hr>
 
         <section id="v0-1-0-beta-1" aria-labelledby="beta-1-title" tabindex="-1">
-          <p class="eyebrow">Previous release · 2026-11-30</p>
+          <p class="eyebrow">Earlier release · 2026-11-30</p>
           <h2 id="beta-1-title">CurveBook Beta v0.1.0-beta.1</h2>
           <p>The first public Beta of CurveBook for macOS, Windows, and Linux, plus a command-line archive for FreeBSD.</p>
-          <ul>
-            <li><strong>Full linked desktop workspace:</strong> Enter data in tables, run statistical analyses, fit curves, build publication graphs and multi-panel layouts, and export SVG, PDF, PNG, TIFF, and EMF files. Edits recalculate downstream results and graphs automatically.</li>
-            <li><strong>Open existing lab files:</strong> Import <code>.pzfx</code> and <code>.prism</code> files with tables, replicates, and exclusions intact. Common analysis designs recalculate live, while other saved results open as read-only snapshots.</li>
-            <li><strong>Curve fitting and biostatistics:</strong> Shipped 170 built-in fit equations plus custom, implicit, and ODE models with fit diagnostics and ROUT outlier marking, alongside <em>t</em>-tests, ANOVA, ANCOVA, mixed models, survival and Cox regression, contingency tables, ROC curves, and PCA.</li>
-            <li><strong>Notarized macOS and verifiable builds:</strong> Signed and notarized universal macOS installer, Windows and Linux desktop packages, SHA-256 checksums, CycloneDX SBOM, and GitHub build attestations.</li>
-            <li><strong>Automation and website:</strong> Bundled command-line tool and MCP server for AI assistants, 14 draft interface languages, and the launch of the online manual.</li>
-          </ul>
-          <p><a href="https://github.com/HauserGroup/curvebook/releases/tag/v0.1.0-beta.1">View v0.1.0-beta.1 on GitHub <span aria-hidden="true">↗</span></a></p>
+          <details>
+            <summary>Read full v0.1.0-beta.1 release notes</summary>
+            <ul>
+              <li><strong>Full linked desktop workspace:</strong> Enter data in tables, run statistical analyses, fit curves, build publication graphs and multi-panel layouts, and export SVG, PDF, PNG, TIFF, and EMF files. Edits recalculate downstream results and graphs automatically.</li>
+              <li><strong>Open existing lab files:</strong> Import <code>.pzfx</code> and <code>.prism</code> files with tables, replicates, and exclusions intact. Common analysis designs recalculate live, while other saved results open as read-only snapshots.</li>
+              <li><strong>Curve fitting and biostatistics:</strong> Shipped 170 built-in fit equations plus custom, implicit, and ODE models with fit diagnostics and ROUT outlier marking, alongside <em>t</em>-tests, ANOVA, ANCOVA, mixed models, survival and Cox regression, contingency tables, ROC curves, and PCA.</li>
+              <li><strong>Notarized macOS and verifiable builds:</strong> Signed and notarized universal macOS installer, Windows and Linux desktop packages, SHA-256 checksums, CycloneDX SBOM, and GitHub build attestations.</li>
+              <li><strong>Automation and website:</strong> Bundled command-line tool and MCP server for AI assistants, 14 draft interface languages, and the launch of the online manual.</li>
+            </ul>
+            <p><a href="https://github.com/HauserGroup/curvebook/releases/tag/v0.1.0-beta.1">View v0.1.0-beta.1 on GitHub <span aria-hidden="true">↗</span></a></p>
+          </details>
         </section>
       </div>
     </main>
@@ -345,6 +352,7 @@
       <p><strong>Licence:</strong> <a href="https://github.com/HauserGroup/curvebook/blob/main/LICENSE-MIT">MIT</a> OR <a href="https://github.com/HauserGroup/curvebook/blob/main/LICENSE-APACHE">Apache-2.0</a>. CurveBook is a clean-room implementation built from published scientific references, without commercial software or copied proprietary assets. It runs locally and sends no telemetry. This site is hosted on GitHub Pages, which logs visitor IP addresses for security.</p>
       <p class="footer-links">
         <a href="./">CurveBook home</a>
+        <a href="verification.html">Verification</a>
         <a href="faq.html">FAQ</a>
         <a href="privacy.html">Privacy Policy</a>
         <a href="https://github.com/HauserGroup/curvebook">Source code and credits <span aria-hidden="true">↗</span></a>

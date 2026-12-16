@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Frequently asked questions and quick facts about CurveBook: free, open-source (MIT OR Apache-2.0) biostatistics, nonlinear regression, and scientific graphing in pure Rust.">
+  <meta name="description" content="Frequently asked questions and quick facts about CurveBook: free, open-source (MIT OR Apache-2.0) biostatistics, nonlinear regression, and scientific graphing for macOS, Windows, and Linux.">
   <meta name="referrer" content="no-referrer">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action https://search.curvebook.org; connect-src 'none'">
   <meta name="color-scheme" content="light">
@@ -12,7 +12,7 @@
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="CurveBook">
   <meta property="og:title" content="FAQ and quick facts — CurveBook">
-  <meta property="og:description" content="Frequently asked questions and quick facts about CurveBook: free, open-source (MIT OR Apache-2.0) biostatistics, nonlinear regression, and scientific graphing in pure Rust.">
+  <meta property="og:description" content="Frequently asked questions and quick facts about CurveBook: free, open-source (MIT OR Apache-2.0) biostatistics, nonlinear regression, and scientific graphing for macOS, Windows, and Linux.">
   <meta property="og:url" content="https://curvebook.org/faq.html">
   <meta property="og:image" content="https://curvebook.org/images/workspace-layout-dark.png">
   <meta property="og:image:alt" content="CurveBook dark-theme Page Layout Composer showing a two-panel publication figure with a 4PL dose-response curve, potency bar chart with significance brackets, embedded summary table, and millimeter rulers.">
@@ -77,6 +77,7 @@
           <meta itemprop="isAccessibleForFree" content="true">
           <meta itemprop="url" content="https://curvebook.org/">
           <meta itemprop="downloadUrl" content="https://github.com/HauserGroup/curvebook/releases">
+          <meta itemprop="codeRepository" content="https://github.com/HauserGroup/curvebook">
           <meta itemprop="sameAs" content="https://github.com/HauserGroup/curvebook">
           <meta itemprop="sameAs" content="https://doi.org/10.5281/zenodo.24687273">
           <meta itemprop="sameAs" content="https://apps.microsoft.com/detail/9PJ2H7W5LDWJ">
@@ -128,24 +129,8 @@
                   <td itemprop="operatingSystem">macOS, Windows, Linux, FreeBSD (CLI)</td>
                 </tr>
                 <tr>
-                  <th scope="row">Telemetry and network</th>
-                  <td>Zero telemetry, offline-first (<a href="privacy.html">Privacy Policy</a>)</td>
-                </tr>
-                <tr>
-                  <th scope="row">Formats read</th>
-                  <td><code>.curvebook</code>, <code>.curvebook.d/</code>, <code>.cbtemplate</code>, <code>.pzfx</code> (XML; not legacy binary <code>.pzf</code>/<code>PCFF</code>), <code>.prism</code>, <code>.csv</code>/<code>.tsv</code>, <code>.xlsx</code></td>
-                </tr>
-                <tr>
-                  <th scope="row">Formats written</th>
-                  <td><code>.curvebook</code>, <code>.curvebook.d/</code>, <code>.cbtemplate</code>, <code>.pzfx</code> and <code>.prism</code> (data tables and info sheets only), <code>.csv</code>/<code>.tsv</code>, SVG, PDF, PNG, TIFF, EMF, <code>.docx</code>, <code>.pptx</code></td>
-                </tr>
-                <tr>
-                  <th scope="row">Interfaces</th>
-                  <td>Desktop app, command-line tool (<code>curvebook-cli</code>), local MCP server</td>
-                </tr>
-                <tr>
-                  <th scope="row">Source code</th>
-                  <td><a itemprop="codeRepository" href="https://github.com/HauserGroup/curvebook">https://github.com/HauserGroup/curvebook</a></td>
+                  <th scope="row">Privacy</th>
+                  <td>Offline-first, zero telemetry (<a href="privacy.html">Privacy Policy</a>)</td>
                 </tr>
               </tbody>
             </table>
@@ -168,8 +153,8 @@
             <h3 itemprop="name">Can I open or export <code>.pzfx</code> and <code>.prism</code> files on Linux, macOS, or Windows?</h3>
             <div itemscope itemprop="acceptedAnswer" itemtype="https://schema.org/Answer">
               <div itemprop="text">
-                <p><strong>Opening files:</strong> Yes. On macOS, Windows, Linux, and FreeBSD, CurveBook opens data tables, exclusions, rich text, and info sheets from XML <code>.pzfx</code> and <code>.prism</code> files offline. Verified <code>.prism</code> analyses recompute live on open (showing a warning and keeping CurveBook's live result if a value differs from the stored cache), while other analyses open as read-only snapshots alongside graph previews when available. Legacy binary <code>.pzf</code> files—including binary <code>PCFF</code> files named <code>.pzfx</code>—are refused; re-save them as XML <code>.pzfx</code> or <code>.prism</code> first.</p>
-                <p><strong>Exporting files:</strong> <code>.pzfx</code> export saves your data tables and info sheets only. Analyses, graphs and layouts stay in your <code>.curvebook</code> project. Written to match the <code>.pzfx</code> structure of real files; not tested in other applications. <code>.prism</code> export likewise saves all data-table types, info sheets, and data-sheet floating notes (analyses, graphs, and layouts stay in <code>.curvebook</code> because graphs and layouts require proprietary binary blobs). See the <a href="open-pzfx-files.html">.pzfx and .prism guide</a>, the <a href="pzfx-format-specification.html">format specification</a>, and the <a href="manual/latest/files.html">files reference</a>.</p>
+                <p><strong>Opening files:</strong> Yes. On macOS, Windows, Linux, and FreeBSD, CurveBook opens data tables, exclusions, rich text, and info sheets from XML <code>.pzfx</code> and <code>.prism</code> files offline. Verified <code>.prism</code> analyses recompute live when you open the file. If a recomputed value differs from the stored result, CurveBook shows a warning and keeps its live result. Other analyses open as read-only snapshots alongside graph previews when available. Older binary <code>.pzf</code> files (including <code>PCFF</code>-prefixed files) are not supported, so re-save them as XML <code>.pzfx</code> or <code>.prism</code> first.</p>
+                <p><strong>Exporting files:</strong> <code>.pzfx</code> export saves your data tables and info sheets only. Analyses, graphs and layouts stay in your <code>.curvebook</code> project. Written to match the <code>.pzfx</code> structure of real files; not tested in other applications. Exporting to <code>.prism</code> likewise saves data tables, info sheets, and floating notes, because editable graphs and layouts use an undocumented binary format. See the <a href="open-pzfx-files.html">.pzfx and .prism guide</a>, the <a href="pzfx-format-specification.html">format specification</a>, and the <a href="manual/latest/files.html">files reference</a>.</p>
               </div>
             </div>
           </article>
@@ -177,21 +162,21 @@
           <article id="faq-offline-telemetry" itemscope itemprop="mainEntity" itemtype="https://schema.org/Question">
             <h3 itemprop="name">Does CurveBook work offline? Does it collect telemetry?</h3>
             <div itemscope itemprop="acceptedAnswer" itemtype="https://schema.org/Answer">
-              <p itemprop="text">CurveBook works completely offline and collects no telemetry, analytics, or crash reports. It makes no network calls and has no auto-updater. Automated checks confirm this on every change. For details of local storage, see the <a href="privacy.html">Privacy Policy</a> and the <a href="manual/latest/privacy-security.html">privacy and security reference</a>.</p>
+              <p itemprop="text">CurveBook works completely offline and collects no telemetry, analytics, or crash reports. It makes no network calls and has no auto-updater. For details of what CurveBook stores on your computer, see the <a href="privacy.html">Privacy Policy</a> and the <a href="manual/latest/privacy-security.html">privacy and security reference</a>.</p>
             </div>
           </article>
 
           <article id="faq-operating-systems" itemscope itemprop="mainEntity" itemtype="https://schema.org/Question">
             <h3 itemprop="name">Which operating systems does CurveBook support?</h3>
             <div itemscope itemprop="acceptedAnswer" itemtype="https://schema.org/Answer">
-              <p itemprop="text">Beta releases support macOS (signed universal <code>.dmg</code> or Homebrew cask), Windows (<a href="https://apps.microsoft.com/detail/9PJ2H7W5LDWJ">Microsoft Store</a> or signed x64 and ARM64 <code>.msi</code> installers), and Linux (x86_64 and ARM64 <code>.tar.gz</code> archives with a local installer script). FreeBSD x86_64 has a CLI-only <code>.tar.gz</code> archive. Every desktop package includes <code>curvebook-cli</code>, with checksums and build attestations. See the <a href="manual/latest/get-started.html">get started guide</a> for install steps.</p>
+              <p itemprop="text">CurveBook runs natively on macOS (Apple Silicon and Intel, via a signed installer or Homebrew), Windows (via the <a href="https://apps.microsoft.com/detail/9PJ2H7W5LDWJ">Microsoft Store</a> or signed installers), and Linux (self-contained archives with a local installer). FreeBSD has a command-line archive. Every desktop download includes the command-line tool and checksums for verifying your download. See the <a href="manual/latest/get-started.html">get started guide</a> for install steps.</p>
             </div>
           </article>
 
           <article id="faq-analyses-fitting" itemscope itemprop="mainEntity" itemtype="https://schema.org/Question">
-            <h3 itemprop="name">What statistical analyses and nonlinear curve-fitting methods does CurveBook include?</h3>
+            <h3 itemprop="name">What statistical analyses, curve fits, and export formats does CurveBook include?</h3>
             <div itemscope itemprop="acceptedAnswer" itemtype="https://schema.org/Answer">
-              <p itemprop="text">CurveBook includes descriptive statistics, <em>t</em>-tests, nonparametric tests, and ordinary, repeated-measures, and mixed-effects ANOVA with multiple comparisons. It also supports contingency tables, ROC curves, Kaplan–Meier and Cox survival models, GLMs, PCA, clustering, and power planning. Nonlinear regression offers built-in equations, custom formulas, outlier detection, confidence intervals, and model comparison. See the <a href="manual/latest/analyses.html">analyses reference</a> and the <a href="manual/latest/fitting.html">curve-fitting reference</a>.</p>
+              <p itemprop="text">CurveBook includes descriptive statistics, <em>t</em>-tests, nonparametric tests, and ordinary, repeated-measures, and mixed-effects ANOVA with multiple comparisons. It also supports contingency tables, ROC curves, Kaplan–Meier and Cox survival models, GLMs, PCA, clustering, and power planning. Nonlinear regression offers built-in equations, custom formulas, outlier detection, confidence intervals, and model comparison. Figures export to SVG, PDF, EMF, PNG, TIFF, JPEG (<code>.jpg</code>), Word (<code>.docx</code>), and PowerPoint (<code>.pptx</code>). See the <a href="manual/latest/analyses.html">analyses reference</a> and <a href="manual/latest/fitting.html">curve-fitting reference</a>.</p>
             </div>
           </article>
 
@@ -205,21 +190,21 @@
           <article id="faq-ai-assistants" itemscope itemprop="mainEntity" itemtype="https://schema.org/Question">
             <h3 itemprop="name">Can AI assistants use CurveBook?</h3>
             <div itemscope itemprop="acceptedAnswer" itemtype="https://schema.org/Answer">
-              <p itemprop="text">Yes. CurveBook includes a local Model Context Protocol (MCP) server, which you start with <code>curvebook-cli mcp</code>. Through it, you can build tables, run analyses, fit curves, and export graphs from an AI chat, and the work is saved as standard <code>.curvebook</code> files. CurveBook runs offline and reads and writes only inside the folder you choose. You can inspect every project in the desktop app. See the <a href="manual/latest/mcp-for-beginners.html">beginner's MCP guide</a> and <a href="manual/latest/automation/mcp.html">MCP reference</a>.</p>
+              <p itemprop="text">Yes. CurveBook includes a local Model Context Protocol (MCP) server that connects AI assistants like Claude or ChatGPT to your local files. You can build tables, run analyses, fit curves, and export graphs from chat, and everything saves as standard <code>.curvebook</code> files. CurveBook runs offline and reads and writes only inside the folder you choose. You can inspect every project in the desktop app. See the <a href="manual/latest/mcp-for-beginners.html">beginner's MCP guide</a> and <a href="manual/latest/automation/mcp.html">MCP reference</a>.</p>
             </div>
           </article>
 
           <article id="faq-clean-room" itemscope itemprop="mainEntity" itemtype="https://schema.org/Question">
             <h3 itemprop="name">How is CurveBook developed?</h3>
             <div itemscope itemprop="acceptedAnswer" itemtype="https://schema.org/Answer">
-              <p itemprop="text">CurveBook is an independent open-source project, written from scratch in Rust and based on published scientific literature. No commercial statistical software is used during development, and no proprietary code or assets are copied. Automated checks enforce these clean-room rules on every change. See our <a href="manual/latest/privacy-security.html#clean-room">clean-room policy</a>.</p>
+              <p itemprop="text">CurveBook is an independent open-source project written from scratch and based on published scientific literature. No commercial statistical software is used during development, and no proprietary code or assets are copied. See our <a href="manual/latest/privacy-security.html#clean-room">clean-room policy</a>.</p>
             </div>
           </article>
 
           <article id="faq-cite" itemscope itemprop="mainEntity" itemtype="https://schema.org/Question">
             <h3 itemprop="name">How do I cite CurveBook in a paper?</h3>
             <div itemscope itemprop="acceptedAnswer" itemtype="https://schema.org/Answer">
-              <p itemprop="text">Include the exact CurveBook version you used. You can copy it from <strong>Help › Cite CurveBook</strong>, <strong>About CurveBook</strong>, the <strong>Methods</strong> panel of a result, or the output of <code>curvebook-cli --version</code>. Ready-to-paste plain-text and BibTeX references are in <a href="manual/latest/get-started.html#how-to-cite">How to cite CurveBook</a> and <a href="https://github.com/HauserGroup/curvebook/blob/main/CITATION.cff">CITATION.cff</a>.</p>
+              <p itemprop="text">Include the exact CurveBook version you used. You can copy it from <strong>Help › Cite CurveBook</strong>, <strong>About CurveBook</strong>, or the <strong>Methods</strong> panel of a result. Ready-to-paste plain-text and BibTeX references are in <a href="manual/latest/get-started.html#how-to-cite">How to cite CurveBook</a> and <a href="https://github.com/HauserGroup/curvebook/blob/main/CITATION.cff">CITATION.cff</a>.</p>
             </div>
           </article>
         </section>
@@ -246,6 +231,7 @@
       <p><strong>Licence:</strong> <a href="https://github.com/HauserGroup/curvebook/blob/main/LICENSE-MIT">MIT</a> OR <a href="https://github.com/HauserGroup/curvebook/blob/main/LICENSE-APACHE">Apache-2.0</a>. CurveBook is a clean-room implementation built from published scientific references, without commercial software or copied proprietary assets. It runs locally and sends no telemetry. This site is hosted on GitHub Pages, which logs visitor IP addresses for security.</p>
       <p class="footer-links">
         <a href="./">CurveBook home</a>
+        <a href="verification.html">Verification</a>
         <a href="faq.html" aria-current="page">FAQ</a>
         <a href="privacy.html">Privacy Policy</a>
         <a href="https://github.com/HauserGroup/curvebook">Source code and credits <span aria-hidden="true">↗</span></a>

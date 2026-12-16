@@ -167,18 +167,18 @@
                 </tr>
                 <tr>
                   <th scope="row">Files</th>
-                  <td>Opens and writes <code>.prism</code> and <code>.pzfx</code> files offline with tables, replicates, and excluded outliers. Fully open <code>.curvebook</code> format</td>
+                  <td>Opens <code>.prism</code> and <code>.pzfx</code> files offline (tables, replicates, exclusions) and exports data-only copies. Open <code>.curvebook</code> format</td>
                   <td>Proprietary formats tied to licensed desktop installations</td>
                 </tr>
                 <tr>
                   <th scope="row">Verified statistics</th>
-                  <td>Open-source biostatistics and curve fitting validated against NIST StRD benchmarks and independent R reference oracles</td>
+                  <td>Open-source biostatistics and curve fitting validated against NIST StRD benchmarks and independent R and Python reference runs</td>
                   <td>Closed-source statistical routines that cannot be audited directly</td>
                 </tr>
                 <tr>
-                  <th scope="row">AI agents (MCP)</th>
-                  <td>Built-in local MCP server for Claude and ChatGPT, plus a CLI for repeatable batch analyses</td>
-                  <td>No native MCP agent integration; limited local automation</td>
+                  <th scope="row">AI assistants &amp; scripts</th>
+                  <td>Connect Claude or ChatGPT directly to your local files, or run repeatable batch scripts from the command line</td>
+                  <td>No built-in AI assistant integration; limited local automation</td>
                 </tr>
               </tbody>
             </table>
@@ -188,7 +188,7 @@
             <div class="download-links">
               <a href="open-pzfx-files.html">Opening .pzfx &amp; .prism files</a>
               <a href="statistical-methods.html">Statistical methods</a>
-              <a href="manual/latest/mcp-for-beginners.html">MCP setup guide</a>
+              <a href="manual/latest/mcp-for-beginners.html">AI assistant setup guide</a>
             </div>
           </div>
         </section>
@@ -209,13 +209,13 @@
               <h3>Windows</h3>
               <a class="button primary" href="https://apps.microsoft.com/detail/9PJ2H7W5LDWJ">Download for Windows</a>
               <p class="platform-meta">Microsoft Store · Windows 10 and 11</p>
-              <p class="platform-alt">Or the .msi installer: <a href="https://github.com/HauserGroup/curvebook/releases/download/v0.2.0/curvebook-0.2.0-windows-x64.msi">x64</a> · <a href="https://github.com/HauserGroup/curvebook/releases/download/v0.2.0/curvebook-0.2.0-windows-arm64.msi">Arm64</a></p>
+              <p class="platform-alt">Or the .msi installer: <a href="https://github.com/HauserGroup/curvebook/releases/download/v0.2.0/curvebook-0.2.0-windows-x64.msi">x64</a> · <a href="https://github.com/HauserGroup/curvebook/releases/download/v0.2.0/curvebook-0.2.0-windows-arm64.msi">ARM64</a></p>
             </article>
             <article class="platform-card">
               <h3>Linux</h3>
               <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/download/v0.2.0/curvebook-0.2.0-linux-x86_64.tar.gz">Download for Linux</a>
               <p class="platform-meta">x86_64 archive</p>
-              <p class="platform-alt">Or <a href="https://github.com/HauserGroup/curvebook/releases/download/v0.2.0/curvebook-0.2.0-linux-aarch64.tar.gz">Arm64</a> · <a href="linux.html">Linux guide</a></p>
+              <p class="platform-alt">Or <a href="https://github.com/HauserGroup/curvebook/releases/download/v0.2.0/curvebook-0.2.0-linux-aarch64.tar.gz">ARM64</a> · <a href="linux.html">Linux guide</a></p>
             </article>
           </div>
           <div id="homebrew-popover" class="cite-popover homebrew-popover" popover role="dialog" aria-labelledby="homebrew-popover-title" aria-describedby="homebrew-popover-hint">
@@ -232,7 +232,7 @@
               </p>
             </div>
           </div>
-          <p class="download-footnote">Every download includes the CLI and MCP server. <a href="releases.html">Release notes</a> · <a href="manual/latest/get-started.html">Install guide</a> · <a href="manual/latest/troubleshooting.html#known-issues">Known issues</a> · <a href="https://github.com/HauserGroup/curvebook/releases">FreeBSD, checksums and older releases <span aria-hidden="true">↗</span></a></p>
+          <p class="download-footnote">Every download includes the command-line tool and local AI assistant server. <a href="releases.html">Release notes</a> · <a href="manual/latest/get-started.html">Install guide</a> · <a href="manual/latest/troubleshooting.html#known-issues">Known issues</a> · <a href="https://github.com/HauserGroup/curvebook/releases">FreeBSD, checksums and older releases <span aria-hidden="true">↗</span></a></p>
         </section>
 
         <section id="features" class="home-section features-section" aria-labelledby="features-title" tabindex="-1">
@@ -242,10 +242,10 @@
           <ul class="capability-list">
             <li><a href="manual/latest/analyses.html">Biostatistics:</a> <em>t</em>-tests, ANOVA, nested models, survival, contingency, and ROC curves.</li>
             <li><a href="manual/latest/fitting.html">Curve fitting:</a> dose-response, enzyme kinetics, binding, or custom equations.</li>
-            <li><a href="manual/latest/graphs.html#graph-families">Publication figures:</a> vector PDF/SVG, significance brackets, and multi-panel layouts.</li>
-            <li><a href="open-pzfx-files.html">File compatibility:</a> import and export <code>.pzfx</code>, <code>.prism</code>, and CSV offline.</li>
-            <li><a href="manual/latest/mcp-for-beginners.html">AI assistants (MCP):</a> connect Claude or ChatGPT to your local workspace.</li>
-            <li><a href="manual/latest/automation/cli.html">CLI automation:</a> re-run saved analyses and batch workflows from scripts.</li>
+            <li><a href="manual/latest/graphs.html#graph-families">Publication figures:</a> vector PDF/SVG, significance brackets, multi-panel layouts, and Word (<code>.docx</code>) or PowerPoint (<code>.pptx</code>) export.</li>
+            <li><a href="open-pzfx-files.html">File compatibility:</a> import Excel (<code>.xlsx</code>), CSV, <code>.pzfx</code>, and <code>.prism</code> offline, and export data-only <code>.pzfx</code> and <code>.prism</code> copies.</li>
+            <li><a href="manual/latest/mcp-for-beginners.html">AI assistants:</a> connect Claude or ChatGPT to your local files.</li>
+            <li><a href="manual/latest/automation/cli.html">Command-line automation:</a> run repeatable batch analyses from scripts.</li>
           </ul>
         </section>
       </div>
@@ -257,12 +257,8 @@
       <p id="trademark-disclaimer" class="footer-disclaimer" tabindex="-1">CurveBook is an independent open-source project and is not affiliated with GraphPad Prism, GraphPad Software, or Dotmatics. All trademarks are the property of their respective owners.</p>
       <p class="footer-links">
         <a href="./" aria-current="page">CurveBook home</a>
-        <a href="compare.html">Compare</a>
-        <a href="statistical-methods.html">Statistical methods</a>
         <a href="verification.html">Verification</a>
         <a href="faq.html">FAQ</a>
-        <a href="agents.md">Agent setup</a>
-        <a href="llms.txt">llms.txt</a>
         <a href="privacy.html">Privacy Policy</a>
         <a href="https://github.com/HauserGroup/curvebook">Source code and credits <span aria-hidden="true">↗</span></a>
       </p>

@@ -1,4 +1,4 @@
-# Your first curve fit in the desktop app (Beta)
+# Your first curve fit in the desktop app
 
 <!-- Audience: Tier 1 Scientist Guide (tutorial) — one task, one dataset, one path; keep sentences short and plain; put detailed options and schemas in tables.md, analyses.md, fitting.md, graphs.md, or files.md. Tutorial rules: docs/documentation-design.md §3 "Tutorial rules (T1–T11)". -->
 <!-- Verified GUI path (steps 1–7): human_wf_import_export::desktop_tutorial_dose_response_exclude_export_and_file_save -->
@@ -8,7 +8,9 @@ In this tutorial you will analyze one small experiment from start to finish. You
 
 It takes about 15 minutes. You only need CurveBook installed ([Install CurveBook](get-started.md)).
 
-![The finished result: a dose-response table beside its fitted curve with a confidence band](../images/workspace-split-fit.png)
+By the end, you will have made this figure:
+
+![The fitted 4PL curve for Agonist assay passes smoothly through all seven concentrations from −10 to −4, with the excluded 98.5 replicate shown as an open grey circle above the curve at −7](../images/tutorial-step5-fitted-graph.png)
 
 ---
 
@@ -38,7 +40,7 @@ An XY table holds one X value per row and several Y values beside it. That fits 
 2. Click **New Data Table**, then click **XY**.
 3. Next to **Data Sets**, click **−** until it shows 1. You have one agonist, so you need one data set.
 4. Under **Y Values & Error Format**, choose **Replicates**. Leave **Replicates (k)** at 3.
-5. In **Sheet Title**, type a name such as Agonist assay.
+5. In **Sheet Title**, type a name such as `Agonist assay`.
 6. Click **Create Table**.
 
 ![New Data Table screen with XY, 1 data set, 3 replicates, and title Agonist assay](../images/tutorial-step1-new-table.png)
@@ -72,7 +74,7 @@ CurveBook adds a results sheet under **Results** in the Navigator on the left, a
 Check your numbers:
 
 - On the **Best-fit values & confidence intervals** tab, **LogEC50** is about −7.28.
-- On the **Goodness of Fit** tab, **R squared** is about 0.954.
+- On the **Goodness of Fit** tab, **R squared** (*R*²) is about 0.954.
 
 ---
 
@@ -80,7 +82,7 @@ Check your numbers:
 
 <!-- Verified GUI path: human_wf_07_12::wf07_human_unpaired_student_and_welch_t_test_with_predicates (Cmd+E on one cell), human_wf_01_06::wf01_human_xy_dose_response_format_exclude_with_reason (4PL fit updates after a data edit) -->
 
-An R squared of 0.954 is low for a clean assay. Something in the data is off.
+An *R*² of 0.954 is low for a clean assay. Something in the data is off.
 
 Look at the row where X is −7. Two replicates read about 51, but one reads 98.5. That is most likely a pipetting error.
 
@@ -95,7 +97,7 @@ The value now shows struck through. It stays in your table, but analyses ignore 
 Now open the results sheet again. You did not need to rerun anything: the fit updated by itself.
 
 - **LogEC50** is now about −7.00.
-- **R squared** is now about 0.9998.
+- **R squared** (*R*²) is now about 0.9998.
 - On the **Derived values & confidence intervals** tab, **EC50** is about 9.9 × 10⁻⁸ M, roughly 100 nM.
 
 In a real study, record why you excluded a value. See [Cell exclusions](concepts.md#cell-exclusions).
@@ -108,7 +110,7 @@ In a real study, record why you excluded a value. See [Cell exclusions](concepts
 
 1. In the Navigator, under **Graphs**, click the graph CurveBook made in step 1.
 
-![Linked graph showing the fitted 4PL curve and 95% confidence band](../images/tutorial-step5-fitted-graph.png)
+![The fitted 4PL curve and 95% confidence band pass smoothly through all included points while the excluded 98.5 replicate appears as an open grey circle at −7](../images/tutorial-step5-fitted-graph.png)
 
 You should see the fitted curve and its confidence band already drawn through your points.
 

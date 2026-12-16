@@ -889,6 +889,20 @@ const TIER1_MD_GUIDES: &[(&str, &str)] = &[
     ("docs/reference/get-started.md", "docs/reference/files.md or docs/reference/troubleshooting.md"),
     ("docs/reference/desktop-gui.md", "docs/reference/tables.md, analyses.md, or graphs.md"),
     ("docs/mcp-for-beginners.md", "docs/reference/automation/mcp.md"),
+    ("docs/reference/workflows/convert-pzfx-files-to-csv.md", "docs/reference/automation/cli.md or docs/reference/files.md"),
+    ("docs/reference/workflows/one-way-anova-tukey-export.md", "docs/reference/automation/batch-recipes.md or docs/reference/analyses/column.md"),
+    ("docs/reference/workflows/dose-response-curve-ec50.md", "docs/reference/automation/batch-recipes.md or docs/reference/fitting.md"),
+    (
+        "docs/reference/workflows/kaplan-meier-survival-log-rank.md",
+        "docs/reference/automation/batch-recipes.md or docs/reference/analyses/survival.md",
+    ),
+    ("docs/reference/workflows/make-a-publication-figure.md", "docs/reference/automation/batch-recipes.md or docs/reference/graphs.md"),
+    ("docs/reference/workflows/two-group-comparisons.md", "docs/reference/analyses/column.md"),
+    ("docs/reference/workflows/two-way-anova-interaction.md", "docs/reference/analyses/grouped.md"),
+    ("docs/reference/workflows/qpcr-tidy-calculated-variables.md", "docs/reference/tables.md"),
+    ("docs/reference/workflows/linear-regression-equation.md", "docs/reference/analyses/xy-regression.md or docs/reference/fitting.md"),
+    ("docs/reference/workflows/contingency-and-roc-curve.md", "docs/reference/analyses/contingency.md or docs/reference/analyses/column.md"),
+    ("docs/reference/workflows/nested-t-test-pseudoreplication.md", "docs/reference/analyses/column.md"),
 ];
 
 const TIER1_HTML_GUIDES: &[(&str, &str)] = &[
@@ -1197,230 +1211,5 @@ fn compute_guide_readability_stats(raw: &str) -> (f64, f64, usize) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::template::{PageSpec, SiteMeta, render_page};
-    use super::*;
-    use crate::scan_util::test_support::TestDir;
-
-    fn test_meta() -> SiteMeta {
-        SiteMeta {
-            version_label: "v0.1.0-test".into(),
-            commit_sha: Some("0123456789abcdef0123456789abcdef01234567".into()),
-            release_date: Some("2026-11-18".into()),
-            is_release_snapshot: false,
-            is_tagged_release: false,
-        }
-    }
-    fn render_test_page(rel_path: &str, title: &str, body_html: &str) -> String {
-        let meta = test_meta();
-        render_page(&PageSpec {
-            title,
-            description: title,
-            rel_path,
-            section_title: "Concepts",
-            section_rel_path: None,
-            nav_group: Some(super::super::sitemap::NavGroup::Reference),
-            active_section_id: Some("concepts"),
-            sidebar_groups: &[],
-            h1: title,
-            toc_headings: &[],
-            body_html,
-            body_has_h1: false,
-            prev: None,
-            next: None,
-            meta: &meta,
-        })
-    }
-
-    #[test]
-    fn html_csp_uri_obfuscation_and_links() {
-        let good = render_test_page("index.html", "Test", "<p>Clean body.</p>");
-        assert!(audit_single_html("index.html", &good).is_ok());
-        for bad in [
-            "<script>alert(1)</script>",
-            "<script/src=\"https://evil.example/x.js\"></script>",
-            "<form action=\"/x\"></form>",
-            "<div style=\"color:red\">x</div>",
-            "<p onclick=\"x()\">x</p>",
-            "<link rel=\"stylesheet\" href=\"https://evil.example/a.css\">",
-            "<img src=\"https://evil.example/a.png\" alt=\"\">",
-            "<a href=\"&#x6a;avascript:alert(1)\">x</a>",
-            "<a href=\" java\tscript:alert(1)\">x</a>",
-            "<meta http-equiv=\"refresh\" content=\"0; url=https://evil.example/\">",
-            "<meta http-equiv=\"refresh\" content=\"0; url=index.html\">",
-            "<meta http-equiv=\"REFRESH\" content=\"0\">",
-            "<a title=\"unclosed><script>x()</script>",
-            "<!-- unclosed <script>x()</script>",
-            "<p title=x\"><script>alert(1)</script><b z=1\">",
-            "<!--><script>alert(1)</script><!-- -->",
-            "<title><!--</title><script>alert(1)</script><!-- -->",
-            "<p>Raw \\frac{1}{2}</p>",
-            "<p>[!CAUTION] oops</p>",
-        ] {
-            assert!(audit_single_html("bad.html", &good.replace("<p>Clean body.</p>", bad)).is_err(), "{bad}");
-        }
-        assert!(audit_single_html("ok.html", &good.replace("<p>Clean body.</p>", "<p><code>\\frac{1}{2}</code> <code>[!NOTE]</code></p>")).is_ok());
-        for f in ["ROADMAP.html", "contribute/agents.html"] {
-            assert!(
-                check_exclusions(&GeneratedSite {
-                    html_pages: BTreeMap::from([(f.into(), "<h1>x</h1>".into())]),
-                    expected_coverage: Default::default(),
-                    meta: test_meta()
-                })
-                .is_err()
-            );
-        }
-        let (pa, pb) =
-            (render_test_page("a.html", "A", "<p><a href=\"b.html#missing\">x</a></p>"), render_test_page("b.html", "B", "<h2 id=\"ok\">Ok</h2>"));
-        let facts = BTreeMap::from([
-            ("a.html".into(), audit_single_html("a.html", &pa).unwrap()),
-            ("b.html".into(), audit_single_html("b.html", &pb).unwrap()),
-        ]);
-        let mut cache = BTreeMap::new();
-        assert!(verify_target_with_cache(Path::new("."), Path::new("."), false, &facts, "a.html", "b.html#missing", &mut cache).is_err());
-        assert!(verify_target_with_cache(Path::new("."), Path::new("."), false, &facts, "a.html", "b.html#ok", &mut cache).is_ok());
-        assert!(verify_target_with_cache(Path::new("."), Path::new("."), false, &facts, "a.html", "/privacy.html", &mut cache).is_err());
-        assert!(verify_target_with_cache(Path::new("."), Path::new("."), false, &facts, "a.html", "#", &mut cache).is_ok());
-    }
-
-    #[test]
-    fn search_form_is_the_only_allowed_form() {
-        let form = super::super::template::SEARCH_FORM_HTML;
-        let good = render_test_page("index.html", "Test", "<p>Clean body.</p>");
-        let with = |html: &str| good.replace("<p>Clean body.</p>", html);
-        assert!(audit_single_html("ok.html", &with(form)).is_ok());
-        // Historical release snapshots without a search form may carry the stricter `form-action 'none'` CSP,
-        // but a page that renders a search `<form>` must use `STRICT_CSP`.
-        let legacy_no_forms = good.replace(STRICT_CSP, STRICT_CSP_NO_FORMS);
-        assert!(audit_single_html("v0.1/index.html", &legacy_no_forms).is_ok());
-        assert!(
-            audit_single_html("v0.1/bad.html", &legacy_no_forms.replace("<p>Clean body.</p>", form)).unwrap_err().contains("conflicts with search")
-        );
-        let published = super::super::template::render_manual_versions_index("latest", "v0.1.0", &[]);
-        assert_eq!(published.matches("<form ").count(), 1);
-        assert!(audit_single_html("manual/index.html", &published).is_ok());
-        assert!(audit_single_html("bad.html", &with(&format!("{form}{form}"))).unwrap_err().contains("more than one"));
-        let action = "action=\"https://search.curvebook.org/search\"";
-        for bad in [
-            form.replace(action, "action=\"https://evil.example/search\""),
-            form.replace(action, "action=\"/search\""),
-            form.replace(action, "action=\"https://search.curvebook.org/search?x=1\""),
-            form.replace("method=\"get\"", "method=\"post\""),
-            form.replace("<form ", "<form target=\"_blank\" "),
-            form.replace("<form ", "<form autocomplete=\"off\" "),
-            form.replace(" role=\"search\"", ""),
-            form.replace("class=\"site-search\"", "class=\"other\""),
-            form.replace("<button type=\"submit\">", "<button type=\"submit\" formaction=\"https://evil.example/\">"),
-            form.replace("<button type=\"submit\">", "<button type=\"submit\" formaction=\"index.html\">"),
-            form.replace("<button type=\"submit\">", "<button type=\"submit\" formmethod=\"post\">"),
-            form.replace("<button type=\"submit\">", "<button type=\"submit\" formtarget=\"_blank\">"),
-            form.replace("<button type=\"submit\">", "<button type=\"submit\" formenctype=\"text/plain\">"),
-            form.replace("<input ", "<input src=\"https://evil.example/a.png\" "),
-            format!("{form}<link rel=\"stylesheet\" href=\"https://search.curvebook.org/a.css\">"),
-            format!("{form}<script>x()</script>"),
-            "<form action=\"https://search.curvebook.org/search\"></form>".to_owned(),
-        ] {
-            assert!(audit_single_html("bad.html", &with(&bad)).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn snapshots_and_readability() {
-        let dir = TestDir::new("docs-snap-root");
-        let rel_manifest = "{\"version\":\"0.1.0\",\"source\":\"release\",\"commit\":\"0123456789abcdef0123456789abcdef01234567\"}\n";
-        let ws_manifest = "{\"version\":\"0.1.0\",\"source\":\"workspace\",\"commit\":\"fedcba9876543210fedcba9876543210fedcba98\"}\n";
-        let minimal_snap = format!(
-            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"description\" content=\"Snap desc\"><meta name=\"referrer\" content=\"no-referrer\"><meta http-equiv=\"Content-Security-Policy\" content=\"{STRICT_CSP_NO_FORMS}\"><title>Snap</title><link rel=\"stylesheet\" href=\"../../site.css\"></head><body><a class=\"skip-link\" href=\"#main\">Skip</a><main id=\"main\"><h1>Snap</h1><a href=\"#\">Top</a></main></body></html>"
-        );
-        let dev_latest = minimal_snap.replace(STRICT_CSP_NO_FORMS, STRICT_CSP).replace("<h1>Snap</h1>", "<h1>Development build</h1>");
-        let index_ok = super::super::template::render_manual_versions_index(
-            "latest",
-            "main — development build",
-            &[super::super::template::ManualSnapshotEntry { dir: String::from("v0.1"), label: String::from("v0.1 — v0.1.0") }],
-        );
-        dir.write("docs/site.css", "body{}\n");
-        dir.write_bytes("docs/images/curvebook.png", b"png");
-        for (rel, body) in [
-            ("target/docs-manual/v0.1/manifest.json", rel_manifest),
-            ("target/docs-manual/v0.1/index.html", &minimal_snap),
-            ("target/docs-manual/latest/manifest.json", ws_manifest),
-            ("target/docs-manual/latest/index.html", &dev_latest),
-            ("target/docs-manual/index.html", &index_ok),
-        ] {
-            dir.write(rel, body);
-        }
-        let manual = dir.join("target/docs-manual");
-        assert!(check_no_committed_manual_html(dir.path()).is_ok() && check_manual_snapshots(dir.path(), &manual).is_ok());
-        dir.write(
-            "target/docs-manual/index.html",
-            &index_ok.replace("</head>", "<meta http-equiv=\"refresh\" content=\"0; url=latest/index.html\"></head>"),
-        );
-        assert!(check_manual_snapshots(dir.path(), &manual).unwrap_err().contains("refresh"));
-        dir.write("target/docs-manual/index.html", &index_ok.replace("href=\"v0.1/index.html\"", "href=\"latest/index.html\""));
-        assert!(check_manual_snapshots(dir.path(), &manual).unwrap_err().contains("v0.1/index.html"));
-        dir.write("target/docs-manual/index.html", &index_ok);
-        dir.write("docs/manual/latest/index.html", "<html></html>");
-        assert!(check_no_committed_manual_html(dir.path()).is_err());
-        assert_eq!(
-            (find_forbidden_guide_id("Added in R12.11 and QOL-7."), find_forbidden_guide_id("Fitted $R^2$ with R 4.5.2.")),
-            (Some("R12.11"), None)
-        );
-        assert_eq!(compute_guide_readability_stats("# H\n\nUse `a.rs`.\n```rust\n// b.rs\n```\n| `c.rs` |\n").2, 2);
-        let html_ok = "<main><!-- R12.8 ok --><h1>Title</h1><p>Short plain sentence. Another clear line.</p><pre><code>a.rs</code></pre></main>";
-        let s = compute_html_readability_stats(html_ok);
-        assert!(s.words == 6 && s.avg_sentence <= 4.0 && s.code_per_100w == 0.0 && s.rs_refs == 0 && s.forbidden_id.is_none());
-        assert_eq!(compute_html_readability_stats("<header>R12.8</header><main><p>Ok.</p></main>").forbidden_id.as_deref(), Some("R12.8"));
-        assert_eq!(compute_html_readability_stats("<main><h1>R12.8</h1></main><footer>foo.rs</footer>").forbidden_id.as_deref(), Some("R12.8"));
-        assert_eq!(compute_html_readability_stats("<main><table><td>foo.rs</td></table></main>").rs_refs, 1);
-        assert_eq!(compute_html_readability_stats("<main><p>Ok.</p>R12.8").forbidden_id.as_deref(), Some("R12.8"));
-        let mut tier_v = Vec::new();
-        enforce_tier1_ceilings("docs/open-pzfx-files.html", Some(1200), 25.0, 12.0, 1, "docs/pzfx-format-specification.html", &mut tier_v);
-        check_audience_banner("docs/a.md", "# Title\n\n<!-- Audience: Tier 1 Scientist Guide (tutorial) -->\n", true, &mut tier_v);
-        check_audience_banner("docs/b.md", "# Title\n\nNo banner\n", false, &mut tier_v);
-        check_audience_banner("docs/c.md", "# Title\n\n<!-- Audience: Tier 1 Scientist Guide -->\n", true, &mut tier_v);
-        assert!(
-            tier_v.len() == 3
-                && tier_v[0].contains("Tier 1 scientist guide")
-                && tier_v[0].contains("pzfx-format-specification.html")
-                && tier_v[1].contains("<!-- Audience: Tier 2")
-                && tier_v[2].contains("must declare page type")
-        );
-
-        let t2 = TestDir::new("docs-tier2-repo-paths");
-        // CB-1142: every guide source must exist; seed the real (passing) guides, then drop one.
-        let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        for g in super::super::sitemap::MANUAL_GUIDES {
-            t2.write_bytes(g.repo_path, &std::fs::read(workspace.join(g.repo_path)).unwrap());
-        }
-        std::fs::remove_file(t2.join("docs/reference/fitting.md")).unwrap();
-        assert!(super::check_guide_readability(t2.path()).unwrap_err().contains("docs/reference/fitting.md: guide source missing"));
-        t2.write_bytes("docs/reference/fitting.md", &std::fs::read(workspace.join("docs/reference/fitting.md")).unwrap());
-        t2.write(
-            "docs/reference/analyses.md",
-            "# Analyses\n\n<!-- Audience: Tier 2 Technical Reference (reference) -->\n\nSafe `subcrates/demo` and `web-apps/demo` prose describing statistical computation details cleanly for scientists.\n",
-        );
-        t2.write(
-            "docs/privacy.html",
-            "<!doctype html>\n<!-- Audience: Tier 2 Technical Reference (explanation) -->\n<html lang=\"en\"><body><main><p>Safe desktop-apps/demo text describing privacy handling clearly.</p></main></body></html>\n",
-        );
-        assert!(super::check_guide_readability(t2.path()).is_ok());
-
-        t2.write(
-            "docs/reference/analyses.md",
-            "# Analyses\n\n<!-- Audience: Tier 2 Technical Reference (reference) -->\n\nOracles live in `crates/stats/tests/reference/r23_stats_oracles.json`.\n",
-        );
-        let err_md = super::check_guide_readability(t2.path()).unwrap_err();
-        assert!(err_md.contains("Tier 2 user reference contains repo-internal path `crates/`"), "{err_md}");
-
-        t2.write(
-            "docs/reference/analyses.md",
-            "# Analyses\n\n<!-- Audience: Tier 2 Technical Reference (reference) -->\n\nClean technical reference paragraph explaining curve fitting calculations clearly.\n",
-        );
-        t2.write(
-            "docs/privacy.html",
-            "<!doctype html>\n<!-- Audience: Tier 2 Technical Reference (explanation) -->\n<html lang=\"en\"><body><main><p>See apps/curvebook/src/main.</p></main></body></html>\n",
-        );
-        let err_html = super::check_guide_readability(t2.path()).unwrap_err();
-        assert!(err_html.contains("Tier 2 user reference contains repo-internal path `apps/`"), "{err_html}");
-    }
-}
+#[path = "verify_tests.rs"]
+mod tests;

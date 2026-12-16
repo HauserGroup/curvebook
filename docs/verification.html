@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="How CurveBook validates biostatistics and nonlinear regression against NIST StRD benchmarks, independent R reference oracles, and peer-reviewed statistical literature.">
+  <meta name="description" content="How CurveBook validates biostatistics and nonlinear regression against NIST StRD benchmarks, independent R and Python (SciPy, statsmodels) reference runs, and peer-reviewed literature.">
   <meta name="referrer" content="no-referrer">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action https://search.curvebook.org; connect-src 'none'">
   <meta name="color-scheme" content="light">
@@ -12,7 +12,7 @@
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="CurveBook">
   <meta property="og:title" content="Statistical verification and NIST StRD validation — CurveBook">
-  <meta property="og:description" content="How CurveBook validates biostatistics and nonlinear regression against NIST StRD benchmarks, independent R reference oracles, and peer-reviewed statistical literature.">
+  <meta property="og:description" content="How CurveBook validates biostatistics and nonlinear regression against NIST StRD benchmarks, independent R and Python (SciPy, statsmodels) reference runs, and peer-reviewed literature.">
   <meta property="og:url" content="https://curvebook.org/verification.html">
   <meta property="og:image" content="https://curvebook.org/images/workspace-layout-dark.png">
   <meta property="og:image:alt" content="CurveBook dark-theme Page Layout Composer showing a two-panel publication figure with a 4PL dose-response curve, potency bar chart with significance brackets, embedded summary table, and millimeter rulers.">
@@ -64,7 +64,7 @@
             <p class="toc-title">On this page</p>
             <ul>
               <li><a href="#nist-strd">NIST StRD certified datasets</a></li>
-              <li><a href="#oracles">Independent R and high-precision oracles</a></li>
+              <li><a href="#oracles">Independent R, Python, and high-precision checks</a></li>
               <li><a href="#edge-cases">Edge cases and numerical stability</a></li>
               <li><a href="#audit">Inspect and rerun the checks yourself</a></li>
             </ul>
@@ -75,23 +75,23 @@
 
         <section id="nist-strd" aria-labelledby="nist-strd-title" tabindex="-1">
           <h2 id="nist-strd-title">NIST StRD benchmarks</h2>
-          <p>CurveBook validates its univariate statistics, one-way ANOVA, linear regression, and nonlinear regression solvers against the <a href="https://www.itl.nist.gov/div898/strd/">NIST Statistical Reference Datasets (StRD)</a>. These datasets include ill-conditioned and stiff problems designed to expose floating-point cancellation and premature solver convergence.</p>
+          <p>CurveBook validates its summary statistics, one-way ANOVA, linear regression, and nonlinear curve fitting against the <a href="https://www.itl.nist.gov/div898/strd/">NIST Statistical Reference Datasets (StRD)</a>. These certified datasets include difficult test cases designed to catch rounding errors and curve fits that stop too early.</p>
           <ul>
             <li><strong>Nonlinear regression:</strong> Best-fit parameters, standard errors, and residual sums of squares are checked against NIST certified values across lower, average, and higher difficulty problems.</li>
-            <li><strong>Linear regression and ANOVA:</strong> QR-based least squares and Welford/compensated variance routines avoid catastrophic cancellation on datasets with large means and tiny spreads.</li>
-            <li><strong>Documented tolerances:</strong> Every benchmark records its exact numerical tolerance and runs in continuous integration on every change.</li>
+            <li><strong>Linear regression and ANOVA:</strong> Numerically stable algorithms preserve accuracy even when data have large means and tiny differences between values.</li>
+            <li><strong>Documented tolerances:</strong> Every benchmark records its exact numerical tolerance and is re-checked before every release.</li>
           </ul>
         </section>
 
         <hr>
 
         <section id="oracles" aria-labelledby="oracles-title" tabindex="-1">
-          <h2 id="oracles-title">Independent R and high-precision oracles</h2>
-          <p>For biostatistical tests beyond NIST StRD, CurveBook compares outputs against independent reference runs in R and arbitrary-precision decimal arithmetic. Each routine also cites its primary peer-reviewed paper or textbook.</p>
+          <h2 id="oracles-title">Independent R, Python, and high-precision checks</h2>
+          <p>For biostatistical tests beyond NIST StRD, CurveBook compares outputs against independent reference runs in R, Python (SciPy and statsmodels), and high-precision arithmetic. Each method also cites its primary peer-reviewed paper or textbook.</p>
           <ul>
-            <li><strong>Hypothesis tests and ANOVA:</strong> Two-group tests, repeated-measures sphericity corrections, REML mixed-effects models, multiplicity adjustments, contingency tests, and survival analyses are cross-checked against R reference outputs.</li>
+            <li><strong>Hypothesis tests and ANOVA:</strong> Two-group tests, repeated-measures sphericity corrections, mixed-effects models, multiplicity adjustments, contingency tests, and survival analyses are cross-checked against R and Python reference outputs.</li>
             <li><strong>Dose-response and kinetics:</strong> Four- and five-parameter logistic fits, confidence intervals, model comparisons (AICc and extra sum-of-squares <em>F</em>-tests), and outlier detection follow published biostatistical specifications.</li>
-            <li><strong>Desktop GUI parity:</strong> End-to-end desktop workflow tests verify that numbers shown in the graphical interface match the headless statistical engine on the same data.</li>
+            <li><strong>Desktop accuracy:</strong> End-to-end desktop workflow tests confirm that numbers displayed in the app match the underlying statistical routines on the same data.</li>
           </ul>
         </section>
 
@@ -99,11 +99,11 @@
 
         <section id="edge-cases" aria-labelledby="edge-cases-title" tabindex="-1">
           <h2 id="edge-cases-title">Edge cases and clean-room guarantees</h2>
-          <p>Real lab tables contain missing replicates, tied ranks, zero-variance groups, and extreme concentrations. CurveBook tests degenerate inputs with automated property testing so analyses return clear diagnostic messages instead of silent errors or crashes.</p>
+          <p>Real lab tables contain missing replicates, tied ranks, zero-variance groups, and extreme concentrations. CurveBook checks these difficult inputs across hundreds of automated edge-case tests so analyses return clear warnings instead of silent errors or crashes.</p>
           <ul>
-            <li><strong>Memory-safe pure Rust:</strong> Shipped code forbids unsafe memory blocks and rejects panicking code paths at compile time.</li>
+            <li><strong>Built for reliability:</strong> CurveBook is engineered to handle unexpected inputs safely, reporting clear diagnostics instead of crashing or silently dropping data.</li>
             <li><strong>Reproducible offline runs:</strong> Because CurveBook never phones home or pulls remote scripts, the same project file produces the same results across macOS, Windows, and Linux.</li>
-            <li><strong>Full method references:</strong> Browse exact formulas and options in the <a href="statistical-methods.html">statistical methods matrix</a>, <a href="manual/latest/analyses.html">analyses reference</a>, and <a href="manual/latest/fitting.html">curve-fitting reference</a>.</li>
+            <li><strong>Full method references:</strong> Browse exact formulas and options in the <a href="statistical-methods.html">statistical methods overview</a>, <a href="manual/latest/analyses.html">analyses reference</a>, and <a href="manual/latest/fitting.html">curve-fitting reference</a>.</li>
           </ul>
         </section>
 
@@ -125,7 +125,7 @@
       <p><strong>Licence:</strong> <a href="https://github.com/HauserGroup/curvebook/blob/main/LICENSE-MIT">MIT</a> OR <a href="https://github.com/HauserGroup/curvebook/blob/main/LICENSE-APACHE">Apache-2.0</a>. CurveBook is a clean-room implementation built from published scientific references, without commercial software or copied proprietary assets. It runs locally and sends no telemetry. This site is hosted on GitHub Pages, which logs visitor IP addresses for security.</p>
       <p class="footer-links">
         <a href="./">CurveBook home</a>
-        <a href="statistical-methods.html">Statistical methods</a>
+        <a href="verification.html" aria-current="page">Verification</a>
         <a href="faq.html">FAQ</a>
         <a href="privacy.html">Privacy Policy</a>
         <a href="https://github.com/HauserGroup/curvebook">Source code and credits <span aria-hidden="true">↗</span></a>
