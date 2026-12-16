@@ -11,6 +11,7 @@
 //!
 //! Bypasses (`from_app`, `app_mut`, `state_mut`, `dispatch_gui_action`) are intentionally absent.
 
+use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Once;
@@ -386,6 +387,8 @@ pub struct WorkflowRun {
     stages: WorkflowStages,
     reference_verified: bool,
     bg_panics_at_start: usize,
+    completed: bool,
+    failure_dir_override: Option<PathBuf>,
 }
 
 impl WorkflowRun {
@@ -418,7 +421,21 @@ impl WorkflowRun {
             stages: WorkflowStages::default(),
             reference_verified: false,
             bg_panics_at_start,
+            completed: false,
+            failure_dir_override: None,
         }
+    }
+
+    /// Self-test seam: override the failure PNG output directory for [`Drop`] verification.
+    #[must_use]
+    pub fn with_failure_dir_for_self_test(mut self, dir: PathBuf) -> Self {
+        self.failure_dir_override = Some(dir);
+        self
+    }
+
+    /// Self-test seam: mark this run completed as if [`Self::finish`] succeeded.
+    pub fn mark_completed_for_self_test(&mut self) {
+        self.completed = true;
     }
 
     /// Workflow identifier passed to [`WorkflowRun::start`].
@@ -1111,6 +1128,7 @@ impl WorkflowRun {
 
         self.assert_no_intent_errors("finish post-locale sweep")?;
         self.assert_no_bg_panics("finish post-locale sweep")?;
+        self.completed = true;
         Ok(())
     }
 
@@ -1210,6 +1228,46 @@ impl WorkflowRun {
             now == self.bg_panics_at_start,
             format!("{}: `{caller}` detected {} background-thread panic(s)", self.wf_id, now.saturating_sub(self.bg_panics_at_start)),
         )
+    }
+}
+
+/// Resolve the failure screenshot output directory from `CURVEBOOK_WF_FAILURE_DIR` / `CI` env values.
+#[must_use]
+pub fn resolve_failure_dump_dir(wf_dir: Option<&OsStr>, ci: Option<&OsStr>) -> Option<PathBuf> {
+    if let Some(dir) = wf_dir {
+        return (!dir.is_empty()).then(|| PathBuf::from(dir));
+    }
+    ci.is_some_and(|v| !v.is_empty() && v != "0" && v != "false").then(|| PathBuf::from("target/workflow-failures"))
+}
+
+/// Sanitize a workflow ID into a safe single-component filename stem.
+#[must_use]
+pub fn sanitize_wf_id(wf_id: &str) -> String {
+    let s: String = wf_id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+    if s.is_empty() { String::from("workflow") } else { s }
+}
+
+impl Drop for WorkflowRun {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
+        let dir = self.failure_dir_override.clone().or_else(|| {
+            let wf = std::env::var_os("CURVEBOOK_WF_FAILURE_DIR");
+            let ci = std::env::var_os("CI");
+            resolve_failure_dump_dir(wf.as_deref(), ci.as_deref())
+        });
+        let Some(dir) = dir else { return };
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Ok(png) = self.screenshot_png(ScreenshotRegionTarget::FullWindow)
+                && std::fs::create_dir_all(&dir).is_ok()
+            {
+                let path = dir.join(format!("{}.failure.png", sanitize_wf_id(&self.wf_id)));
+                if std::fs::write(&path, &png).is_ok() {
+                    eprintln!("WorkflowRun `{}` failure screenshot saved to {}", self.wf_id, path.display());
+                }
+            }
+        }));
     }
 }
 
