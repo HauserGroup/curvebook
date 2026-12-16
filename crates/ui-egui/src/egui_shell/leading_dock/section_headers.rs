@@ -184,12 +184,12 @@ pub(super) fn render_folder_header(
         true,
     );
     ui.painter().with_clip_rect(header_rect.shrink(tokens.metrics.space_xxs)).galley(
-        Pos2::new(text_x, crate::egui_shell::ui_kit::centered_singleline_text_y(header_rect, &galley)),
+        Pos2::new(text_x, crate::egui_shell::ui_kit::centered_singleline_text_y(ui.painter(), header_rect, &galley)),
         galley,
         header_fg,
     );
     ui.painter().galley(
-        Pos2::new(count_right - count_w, crate::egui_shell::ui_kit::centered_singleline_text_y(header_rect, &count_galley)),
+        Pos2::new(count_right - count_w, crate::egui_shell::ui_kit::centered_singleline_text_y(ui.painter(), header_rect, &count_galley)),
         count_galley,
         count_fg,
     );

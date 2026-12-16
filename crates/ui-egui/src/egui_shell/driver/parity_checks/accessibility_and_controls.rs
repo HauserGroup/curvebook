@@ -87,6 +87,26 @@ pub fn check_accesskit_scrollbar_non_overlap_with_meta(nodes: &[(AccessKitNodeId
         .collect();
 
     let node_map: std::collections::HashMap<AccessKitNodeId, &AccessKitNode> = nodes.iter().map(|(id, n)| (*id, n)).collect();
+    let mut parent_of: std::collections::HashMap<AccessKitNodeId, AccessKitNodeId> = std::collections::HashMap::with_capacity(nodes.len());
+    for (pid, node) in nodes {
+        for &cid in node.children() {
+            parent_of.insert(cid, *pid);
+        }
+    }
+    let area_container_of = |mut cur: AccessKitNodeId| -> Option<AccessKitNodeId> {
+        let mut hops = 0usize;
+        while let Some(&parent) = parent_of.get(&cur) {
+            hops += 1;
+            if hops > nodes.len() {
+                return None;
+            }
+            if node_map.get(&parent).is_some_and(|n| n.role() == AccessKitRole::Window) || !parent_of.contains_key(&parent) {
+                return Some(cur);
+            }
+            cur = parent;
+        }
+        None
+    };
     let collect_subtree = |seed_ids: Vec<AccessKitNodeId>| -> std::collections::HashSet<AccessKitNodeId> {
         let mut set: std::collections::HashSet<AccessKitNodeId> = seed_ids.iter().copied().collect();
         let mut queue = seed_ids;
@@ -117,13 +137,20 @@ pub fn check_accesskit_scrollbar_non_overlap_with_meta(nodes: &[(AccessKitNodeId
 
     let popup_seeds: Vec<AccessKitNodeId> =
         meta.entries.iter().filter(|e| matches!(e.z_layer, ZLayer::DropdownMenu | ZLayer::ContextMenu)).map(|e| e.accesskit_id).collect();
+    let popup_containers: std::collections::HashSet<AccessKitNodeId> = popup_seeds.iter().filter_map(|&id| area_container_of(id)).collect();
+    let workspace_containers: std::collections::HashSet<AccessKitNodeId> =
+        meta.entries.iter().filter(|e| e.z_layer == ZLayer::Workspace).filter_map(|e| area_container_of(e.accesskit_id)).collect();
     let popup_subtree_ids = collect_subtree(popup_seeds);
 
+    let is_rtl = meta.locale.as_deref().is_some_and(crate::i18n::is_rtl_locale);
     let is_popup_edge_scrollbar = |popup: Rect, sb: Rect| -> bool {
+        if !popup.expand(0.5).contains_rect(sb) {
+            return false;
+        }
         if sb.height() >= sb.width() {
-            (popup.right() - sb.right()).abs() <= 20.0 || (sb.left() - popup.left()).abs() <= 20.0
+            if is_rtl { (sb.left() - popup.left()).abs() <= 16.0 } else { (popup.right() - sb.right()).abs() <= 16.0 }
         } else {
-            (popup.bottom() - sb.bottom()).abs() <= 20.0
+            (popup.bottom() - sb.bottom()).abs() <= 16.0
         }
     };
 
@@ -143,10 +170,15 @@ pub fn check_accesskit_scrollbar_non_overlap_with_meta(nodes: &[(AccessKitNodeId
         let rect = accesskit_rect_to_egui(bounds);
         let item = AccessKitRoleBounds { id: *id, role: node.role(), label: accesskit_accessible_name(node).unwrap_or("<unnamed>").to_owned(), rect };
         let meta_entry = meta.find_by_accesskit_id(*id);
+        let sb_container = (item.role == AccessKitRole::ScrollBar).then(|| area_container_of(*id)).flatten();
+        let workspace_only_sb = sb_container.is_some_and(|c| workspace_containers.contains(&c) && !popup_containers.contains(&c));
+        let popup_owned_sb = sb_container.is_some_and(|c| popup_containers.contains(&c) && !workspace_containers.contains(&c));
 
         let in_popup = popup_subtree_ids.contains(id)
             || meta_entry.is_some_and(|e| matches!(e.z_layer, ZLayer::DropdownMenu | ZLayer::ContextMenu))
+            || popup_owned_sb
             || (meta_entry.is_none()
+                && !workspace_only_sb
                 && item.role != AccessKitRole::Label
                 && !node.is_disabled()
                 && popup_rects
@@ -157,6 +189,7 @@ pub fn check_accesskit_scrollbar_non_overlap_with_meta(nodes: &[(AccessKitNodeId
             && (modal_subtree_ids.contains(id)
                 || meta_entry.is_some_and(|e| matches!(e.z_layer, ZLayer::ModalBackdrop | ZLayer::ModalDialog | ZLayer::ModalDropdown))
                 || (meta_entry.is_none()
+                    && !workspace_only_sb
                     && item.role != AccessKitRole::Label
                     && !node.is_disabled()
                     && dialog_rects

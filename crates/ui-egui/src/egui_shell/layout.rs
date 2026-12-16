@@ -58,7 +58,7 @@ pub const SIDE_PANES: &[SidePaneSpec] = &[
         collapse_breakpoint_w_pt: None,
         closable: true,
         collapsible_to_rail: false,
-        default_open: false,
+        default_open: true,
         default_collapsed_rail: false,
     },
     SidePaneSpec {
@@ -512,7 +512,7 @@ impl LayoutMetrics {
             leading_collapsed_to_rail: lead_collapsed,
             leading_visible: lead_w > 0.0,
             leading_splitter_w_pt: lead_split,
-            family_visible: !lead_collapsed && input.family_open,
+            family_visible: !lead_collapsed && input.family_open && h >= self.min_window_h_pt,
             trailing_dock_w_pt: trail_w,
             trailing_collapsed_to_rail: trail_collapsed,
             trailing_visible: trail_w > 0.0,
@@ -634,7 +634,7 @@ mod tests {
             empty_workspace: false,
             navigator_open: true,
             inspector_open: true,
-            family_open: false,
+            family_open: pane_spec(SidePaneId::Family).default_open,
             leading_user_collapsed: false,
             trailing_user_collapsed: false,
             leading_width_override_pt: None,
@@ -643,6 +643,7 @@ mod tests {
             is_rtl: false,
         };
 
+        assert!(pane_spec(SidePaneId::Family).default_open);
         let rtl_wide = metrics.solve_shell_layout(ShellLayoutInput { is_rtl: true, ..base_in });
         assert!(rtl_wide.rtl_mirrored);
         let wide = metrics.solve_shell_layout(base_in);
@@ -650,12 +651,16 @@ mod tests {
         assert_eq!(wide.tier, ViewportTier::WideDesktop);
         assert!(!wide.leading_collapsed_to_rail);
         assert!(!wide.trailing_collapsed_to_rail);
-        assert!(!wide.family_visible);
+        assert!(wide.family_visible);
         assert!(wide.center_stage_w_pt >= 900.0);
         assert_eq!(wide.split_orientation, SplitOrientation::Horizontal);
 
-        let wide_with_family = metrics.solve_shell_layout(ShellLayoutInput { family_open: true, ..base_in });
-        assert!(wide_with_family.family_visible);
+        let wide_family_closed = metrics.solve_shell_layout(ShellLayoutInput { family_open: false, ..base_in });
+        assert!(!wide_family_closed.family_visible);
+        let narrow_h = metrics.solve_shell_layout(ShellLayoutInput { viewport_h_pt: 419.0, ..base_in });
+        assert!(!narrow_h.family_visible);
+        let floor_h = metrics.solve_shell_layout(ShellLayoutInput { viewport_h_pt: 420.0, ..base_in });
+        assert!(floor_h.family_visible);
 
         let laptop = metrics.solve_shell_layout(ShellLayoutInput { viewport_w_pt: 960.0, ..base_in });
         assert_eq!(laptop.tier, ViewportTier::StandardLaptop);
@@ -686,7 +691,7 @@ mod tests {
             empty_workspace: false,
             navigator_open: true,
             inspector_open: true,
-            family_open: false,
+            family_open: true,
             leading_user_collapsed: false,
             trailing_user_collapsed: false,
             leading_width_override_pt: None,

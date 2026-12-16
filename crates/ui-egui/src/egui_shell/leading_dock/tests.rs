@@ -183,8 +183,8 @@ fn r20_21_navigator_family_multi_source_tooltips_and_actionable_disabled_reasons
     let _ = run_pass(&mut state, Vec::new(), 2.50, true, false);
     let (fam_tips, _, _, _) = run_pass(&mut state, Vec::new(), 2.55, true, false);
     assert!(
-        fam_tips.iter().any(|t| t.contains("Dose Curve A") && t.contains("Dose Curve B")),
-        "Family multi-source badge tooltip missing upstream tables: {fam_tips:?}"
+        fam_tips.iter().any(|t| t.contains("2 upstream sources") && t.contains("Dose Curve A") && t.contains("Dose Curve B")),
+        "Family multi-source badge tooltip missing upstream phrase/tables: {fam_tips:?}"
     );
 }
 
@@ -387,4 +387,38 @@ fn localize_nav_subtitle_translates_german_graph_kinds_and_preserves_english() {
     assert_eq!(tree_rows::localize_nav_subtitle("de", "Bar"), "Balken");
     assert_eq!(tree_rows::localize_nav_subtitle("en", "Bar + One-Way ANOVA"), "Bar + One-Way ANOVA");
     assert_eq!(tree_rows::localize_nav_subtitle("de", "From Cohort A"), "Aus Cohort A");
+}
+
+#[test]
+fn solve_family_pane_height_handles_standalone_auto_overflow_pinned_and_focus_modes() {
+    let mut state = LeadingDockEguiState::default();
+    let inner_h = 732.0;
+    let splitter_h = 4.0;
+
+    // 1. Standalone single-sheet stays compact (~54–60 pt).
+    let solo = state::solve_family_pane_height(inner_h, splitter_h, 240.0, 55.0, 1, &state);
+    assert!((solo - 55.0).abs() <= 0.5, "solo={solo}");
+
+    // 2. Both panes fit -> Family gets exact natural height (8-sheet example: 260 pt).
+    let fit8 = state::solve_family_pane_height(inner_h, splitter_h, 468.0, 260.0, 8, &state);
+    assert!((fit8 - 260.0).abs() <= 0.5, "fit8={fit8}");
+
+    // 3. Large Navigator + small 2-sheet Family -> Family stays compact without dead whitespace.
+    let small_on_big = state::solve_family_pane_height(inner_h, splitter_h, 1000.0, 104.0, 2, &state);
+    assert!((small_on_big - 104.0).abs() <= 0.5, "small_on_big={small_on_big}");
+
+    // 4. Both panes overflow -> balanced ~55 / 45 split (42%..=48% for Family).
+    let both_full = state::solve_family_pane_height(inner_h, splitter_h, 900.0, 500.0, 15, &state);
+    assert!(both_full >= inner_h * 0.42 && both_full <= inner_h * 0.48 + 0.5, "both_full={both_full}");
+
+    // 5. User-pinned splitter ratio honored.
+    state.family_split_user_pinned = true;
+    state.nav_split_fraction = 0.40;
+    let pinned = state::solve_family_pane_height(inner_h, splitter_h, 468.0, 260.0, 8, &state);
+    assert!((pinned - inner_h * 0.60).abs() <= 0.5, "pinned={pinned}");
+
+    // 6. Focus-expanded mode allocates ~70% height.
+    state.family_focused_expanded = true;
+    let focused = state::solve_family_pane_height(inner_h, splitter_h, 468.0, 260.0, 8, &state);
+    assert!((focused - inner_h * 0.70).abs() <= 0.5, "focused={focused}");
 }

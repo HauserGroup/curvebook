@@ -695,7 +695,11 @@ fn render_navigator_row(
     let line1_top = rect.top() + tokens.metrics.space_xxs;
     let line1_bot = if show_two_line { rect.top() + 22.0 } else { rect.bottom() - tokens.metrics.space_xxs };
     let title_clip = Rect::from_min_max(Pos2::new(x_cur, line1_top), Pos2::new(x_cur + title_max_w, line1_bot));
-    let title_y = if show_two_line { line1_y - galley.size().y * 0.5 } else { crate::egui_shell::ui_kit::centered_singleline_text_y(rect, &galley) };
+    let title_y = if show_two_line {
+        line1_y - galley.size().y * 0.5
+    } else {
+        crate::egui_shell::ui_kit::centered_singleline_text_y(ui.painter(), rect, &galley)
+    };
     ui.painter().with_clip_rect(title_clip).galley(Pos2::new(x_cur, title_y), galley, fg);
 
     paint_row_badges(ui.painter(), rect, line1_y, entry, tokens, &app.locale);

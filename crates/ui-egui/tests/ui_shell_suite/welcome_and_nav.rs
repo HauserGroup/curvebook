@@ -355,7 +355,7 @@ fn welcome_hub_starter_templates_clone_options_and_open_file() -> BoxRes {
 
 #[test]
 fn leading_dock_rail_collapse_filters_nested_toggle_and_inline_new() -> BoxRes {
-    let mut driver = ShellFixture::driver_at(create_pipeline_fixture_app()?, 1440.0, 600.0);
+    let mut driver = ShellFixture::driver_at(create_pipeline_fixture_app()?, 1440.0, 760.0);
     assert_clean_parity(&driver, "expanded leading dock")?;
     assert!((driver.state().leading_rect_pt.ok_or("dock missing")?.width() - 240.0).abs() <= 4.0);
 
@@ -366,11 +366,11 @@ fn leading_dock_rail_collapse_filters_nested_toggle_and_inline_new() -> BoxRes {
     driver.press_egui_key(Key::B, Modifiers::COMMAND);
     assert!((driver.state().leading_rect_pt.ok_or("restored missing")?.width() - 240.0).abs() <= 4.0);
 
-    assert!(!driver.state().app.family_open);
-    driver.press_egui_key(Key::L, Modifiers::COMMAND | Modifiers::SHIFT);
     assert!(driver.state().app.family_open);
     driver.press_egui_key(Key::L, Modifiers::COMMAND | Modifiers::SHIFT);
     assert!(!driver.state().app.family_open);
+    driver.press_egui_key(Key::L, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert!(driver.state().app.family_open);
 
     select_nav_kind_filter(&mut driver, "nav.chip.results")?;
     assert_eq!(driver.state().views.leading_dock.kind_chip, NavigatorKindChip::Results);
@@ -404,7 +404,7 @@ fn leading_dock_rail_collapse_filters_nested_toggle_and_inline_new() -> BoxRes {
 
 #[test]
 fn leading_dock_f2_inline_rename_drag_reorder_and_result_to_data_retarget() -> BoxRes {
-    let mut driver = ShellFixture::driver_at(create_pipeline_fixture_app()?, 1440.0, 600.0);
+    let mut driver = ShellFixture::driver_at(create_pipeline_fixture_app()?, 1440.0, 760.0);
 
     driver.click_widget_id("nav.sheet.data-1")?;
     assert_eq!(driver.state().app.nav.active_pane, ActiveWorkspacePane::Navigator);
@@ -447,8 +447,9 @@ fn leading_dock_f2_inline_rename_drag_reorder_and_result_to_data_retarget() -> B
 #[test]
 fn family_lineage_active_chain_navigation_and_hover_preview_450ms() -> BoxRes {
     let mut driver = ShellFixture::driver_at(create_pipeline_fixture_app()?, 1440.0, 600.0);
-    assert!(!driver.state().app.family_open);
-    assert!(driver.frame_meta().find_by_widget_id("family.node.data-1").is_none());
+    assert!(driver.state().app.family_open && driver.frame_meta().find_by_widget_id("family.node.data-1").is_some());
+    driver.click_widget_id("family.header.toggle")?;
+    assert!(!driver.state().app.family_open && driver.frame_meta().find_by_widget_id("family.node.data-1").is_none());
     driver.click_widget_id("family.header.toggle")?;
     assert!(driver.state().app.family_open);
 
@@ -873,8 +874,6 @@ fn r10_41_navigator_and_family_previews_use_shared_table_kind_labels_including_p
 
     let mut driver = ShellFixture::driver_at(app, 1440.0, 720.0);
     assert_clean_parity(&driver, "parts_of_whole navigator default")?;
-
-    driver.click_widget_id("family.header.toggle")?;
     assert!(driver.state().app.family_open);
     for (wid, expected_prefix) in [("family.node.pow-1", "Data (Parts of Whole)"), ("family.node.g-pow", "Graph (Parts of Whole)")] {
         driver.hover_widget_id(wid)?;
