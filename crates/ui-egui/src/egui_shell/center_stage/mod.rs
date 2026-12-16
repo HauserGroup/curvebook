@@ -200,6 +200,12 @@ pub struct CenterStageEguiState {
     pub gallery_cards_cache: Option<(GalleryCardsCacheKey, Vec<crate::workspace_nav::PortfolioCard>)>,
     /// `true` when workspace focus entered via keyboard navigation (`F6`/`Tab`), cleared on mouse clicks (`V2.6`, `V7.3`).
     pub keyboard_focus_visible: bool,
+    /// Bounded queue of `Live::Polite` AccessKit announcements for async completions and workspace status notices (`I9.4`, `R36.11`).
+    pub live_announcements: super::canvas_view::a11y_spatial::LiveRegionQueue,
+    /// Most recent `StatusNotice::event_id` announced via the center-stage live region.
+    pub last_announced_notice_event_id: Option<u64>,
+    /// Most recent `status_banner` text announced via the center-stage live region.
+    pub last_announced_status_banner: Option<String>,
 }
 
 /// Cache key for memoizing `PortfolioCard` builds in [`CenterStageEguiState`] (`CB-464`).
@@ -254,6 +260,9 @@ impl Default for CenterStageEguiState {
             gallery_renaming: None,
             gallery_cards_cache: None,
             keyboard_focus_visible: false,
+            live_announcements: super::canvas_view::a11y_spatial::LiveRegionQueue::default(),
+            last_announced_notice_event_id: None,
+            last_announced_status_banner: None,
         }
     }
 }
@@ -532,8 +541,34 @@ pub fn render_center_stage(
         }
     }
 
+    sync_and_emit_center_stage_live_region(ui, app, views);
     render_progress_modal_if_open(ui, app, views, ctx_in.tokens, meta);
     report
+}
+
+fn sync_and_emit_center_stage_live_region(ui: &mut egui::Ui, app: &UiApp, views: &mut EguiShellViewState) {
+    if let Some(notice) = app.canvas_dialogs.active_notice() {
+        if views.center_stage.last_announced_notice_event_id != Some(notice.event_id) {
+            views.center_stage.last_announced_notice_event_id = Some(notice.event_id);
+            views.center_stage.last_announced_status_banner = Some(notice.message.clone());
+            views.center_stage.live_announcements.push_polite("center_stage", notice.copy_text(), None);
+        }
+    } else if let Some(banner) = app.canvas_dialogs.status_banner.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && views.center_stage.last_announced_status_banner.as_deref() != Some(banner)
+    {
+        views.center_stage.last_announced_status_banner = Some(banner.to_owned());
+        views.center_stage.live_announcements.push_polite("center_stage", banner, None);
+    }
+    let desktop_host_owns_status_live =
+        ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::NULL.with("cb.desktop_host_owns_status_live_region")).unwrap_or(false));
+    let has_active_unannounced_status = app.canvas_dialogs.active_notice().is_some_and(|n| !n.announced)
+        || (app.canvas_dialogs.active_notice().is_none() && app.canvas_dialogs.status_banner.as_deref().is_some_and(|s| !s.trim().is_empty()));
+    let live_msg = if !desktop_host_owns_status_live && has_active_unannounced_status {
+        views.center_stage.live_announcements.latest().map(|a| a.message.as_str())
+    } else {
+        None
+    };
+    super::canvas_view::a11y_spatial::emit_polite_live_region(ui, "center_stage_status", crate::tr(&app.locale, "a11y.live_region.status"), live_msg);
 }
 
 fn sync_sheet_find_before_stage(
