@@ -4,7 +4,8 @@ use crate::egui_shell::data_grid::DataGridScrollTarget;
 use crate::egui_shell::inspect_bridge::inspect_live_egui_snapshot;
 use crate::interaction::ViewportMetrics;
 use crate::search_engine::{SearchRecents, UnifiedSearchAction, UnifiedSearchItem, UnifiedSearchKind, query_unified};
-use curvebook_doc::{Cell, CellCoord, CellValue, TableArchetype};
+use curvebook_doc::{Cell, CellCoord, CellValue, SheetId, TableArchetype};
+use serde_json::Value;
 
 fn app_with_populated_data_sheet() -> Result<(UiApp, SheetId), String> {
     let mut app = UiApp::new();
@@ -196,7 +197,7 @@ fn r20_13_shortcut_pills_render_at_least_11_5_pt_in_search_capsule_and_palette()
     );
     out.textures_delta.clear();
 
-    let expected_palette_sc = format_shortcut_for_platform(app.shortcuts.active_combo("ui.palette.open").unwrap_or("Cmd+K"));
+    let expected_palette_sc = format_shortcut_for_platform_locale(app.shortcuts.active_combo("ui.palette.open").unwrap_or("Cmd+K"), &app.locale);
     let mut found_capsule_sc = false;
     fn walk_shapes(shapes: &[egui::Shape], target: &str, found: &mut bool) {
         for shape in shapes {
@@ -230,7 +231,7 @@ fn r20_13_shortcut_pills_render_at_least_11_5_pt_in_search_capsule_and_palette()
         action: UnifiedSearchAction::RunCommand { command_id: String::from("ui.palette.open"), is_ui_command: true },
         completion_text: String::from("Command Palette"),
     };
-    let expected_row_sc = format_shortcut_for_platform("Cmd+Shift+P");
+    let expected_row_sc = format_shortcut_for_platform_locale("Cmd+Shift+P", tokens.locale);
     let mut row_out = ctx.run_ui(
         egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 100.0))), ..Default::default() },
         |ui| {
@@ -255,8 +256,8 @@ fn ellipsized_search_rows_retain_visible_subtitle_in_two_line_and_compact_modes(
     let item = UnifiedSearchItem {
         kind: UnifiedSearchKind::Equation,
         title: String::from("log(agonist) vs. response, variable Hill slope (four parameters) with very long title"),
-        subtitle: String::from("Dose-Response (Stimulation) · log_agonist_vs_response_4pl"),
-        category_badge: String::from("Dose-Response (Stimulation)"),
+        subtitle: String::from("Dose-Response (Stimulation) · Bottom, Top, LogEC50, HillSlope"),
+        category_badge: String::from("Equation"),
         shortcut: String::new(),
         match_spans: Vec::new(),
         enabled: true,
@@ -286,15 +287,126 @@ fn ellipsized_search_rows_retain_visible_subtitle_in_two_line_and_compact_modes(
         out.textures_delta.clear();
         assert!(paint_report.title_ellipsized, "{mode}: expected long title to ellipsize inside {rect:?}");
         assert!(paint_report.subtitle_visible, "{mode}: subtitle MUST remain visible when title ellipsizes");
+        assert!(!paint_report.badge_ellipsized, "{mode}: kind badge must never ellipsize");
         let mut texts = Vec::new();
         for clipped in &out.shapes {
             collect_texts(std::slice::from_ref(&clipped.shape), &mut texts);
         }
         assert!(
-            texts.iter().any(|t| t.contains("log_agonist_vs_response_4pl")),
-            "{mode}: expected painted subtitle text alongside ellipsized title; got {texts:?}"
+            texts.iter().any(|t| t.contains("Bottom, Top, LogEC50, HillSlope") || t.contains("Dose-Response (Stimulation)")),
+            "{mode}: expected human-readable subtitle text alongside ellipsized title; got {texts:?}"
         );
     }
+}
+
+#[test]
+fn disabled_search_row_dims_category_badge_and_shortcut_pill_in_light_and_dark() {
+    let ctx = egui::Context::default();
+    crate::egui_shell::fonts::install_egui_fonts(&ctx);
+
+    let mk_item = |enabled: bool| UnifiedSearchItem {
+        kind: UnifiedSearchKind::Command,
+        title: String::from("Analyseparameter bearbeiten\u{2026}"),
+        subtitle: String::from("Analysieren · Dialog öffnen."),
+        category_badge: String::from("Befehl"),
+        shortcut: String::from("Cmd+Shift+R"),
+        match_spans: Vec::new(),
+        enabled,
+        score: 5_000,
+        action: UnifiedSearchAction::RunCommand { command_id: String::from("ui.editParams.open"), is_ui_command: true },
+        completion_text: String::from("Analyseparameter bearbeiten\u{2026}"),
+    };
+
+    fn text_color_for(shapes: &[egui::Shape], needle: &str) -> Option<Color32> {
+        for shape in shapes {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == needle => {
+                    return t.galley.job.sections.first().map(|s| s.format.color);
+                }
+                egui::Shape::Vec(v) => {
+                    if let Some(c) = text_color_for(v, needle) {
+                        return Some(c);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    for mode in [crate::theme::UiThemeMode::Light, crate::theme::UiThemeMode::Dark] {
+        let tokens = Tokens::from_theme_spec(&crate::theme::UiThemeSpec::for_mode(mode), "de");
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(560.0, palette_two_line_row_height(&tokens)));
+        let expected_sc = format_shortcut_for_platform_locale("Cmd+Shift+R", "de");
+
+        let mut en_out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+            let _ = paint_unified_search_row_content(ui, rect, &mk_item(true), &tokens);
+        });
+        en_out.textures_delta.clear();
+        let mut dis_out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+            let _ = paint_unified_search_row_content(ui, rect, &mk_item(false), &tokens);
+        });
+        dis_out.textures_delta.clear();
+
+        let en_badge_col = en_out.shapes.iter().find_map(|c| text_color_for(std::slice::from_ref(&c.shape), "Befehl"));
+        let dis_badge_col = dis_out.shapes.iter().find_map(|c| text_color_for(std::slice::from_ref(&c.shape), "Befehl"));
+        let en_sc_col = en_out.shapes.iter().find_map(|c| text_color_for(std::slice::from_ref(&c.shape), &expected_sc));
+        let dis_sc_col = dis_out.shapes.iter().find_map(|c| text_color_for(std::slice::from_ref(&c.shape), &expected_sc));
+
+        assert_eq!(en_badge_col, Some(tokens.text_muted), "{mode:?}: enabled neutral badge uses text_muted");
+        assert_eq!(dis_badge_col, Some(tokens.text_disabled), "{mode:?}: disabled badge must dim to text_disabled");
+        assert_eq!(en_sc_col, Some(tokens.text_muted), "{mode:?}: enabled shortcut pill uses text_muted");
+        assert_eq!(dis_sc_col, Some(tokens.text_disabled), "{mode:?}: disabled shortcut pill must dim to text_disabled");
+        assert_ne!(en_badge_col, dis_badge_col, "{mode:?}: disabled badge must recede behind enabled badge");
+        assert_ne!(en_sc_col, dis_sc_col, "{mode:?}: disabled shortcut pill must recede behind enabled shortcut pill");
+    }
+}
+
+#[test]
+fn inline_ghost_completion_preserves_leading_space_without_collision() {
+    let tokens = Tokens::default();
+    let ctx = egui::Context::default();
+    crate::egui_shell::fonts::install_egui_fonts(&ctx);
+
+    let mut typed = String::from("Multiple Regression");
+    let suffix = " (Linear / Logistic / Poisson / Negative Binomial)";
+    let mut typed_right_x = 0.0_f32;
+    let mut ghost_left_x = 0.0_f32;
+
+    let mut out =
+        ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 80.0))), ..Default::default() }, |ui| {
+            let edit_out = crate::egui_shell::ui_kit::singleline_text_edit(&mut typed).desired_width(560.0).show(ui);
+            let end_rect = edit_out.galley.pos_from_cursor(egui::text::CCursor::new(typed.chars().count()));
+            typed_right_x = edit_out.galley_pos.x + end_rect.min.x;
+            paint_inline_ghost_completion(ui, &edit_out, &typed, suffix, &tokens);
+        });
+    out.textures_delta.clear();
+
+    fn find_text_min_x(shapes: &[egui::Shape], prefix: &str) -> Option<f32> {
+        for shape in shapes {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with(prefix) => return Some(t.pos.x),
+                egui::Shape::Vec(v) => {
+                    if let Some(x) = find_text_min_x(v, prefix) {
+                        return Some(x);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    for clipped in &out.shapes {
+        if let Some(x) = find_text_min_x(std::slice::from_ref(&clipped.shape), "(Linear") {
+            ghost_left_x = x;
+        }
+    }
+    let gap = ghost_left_x - typed_right_x;
+    assert!(
+        gap >= 2.5,
+        "ghost completion `(Linear...` collided with `Multiple Regression`: typed_right_x={typed_right_x}, ghost_left_x={ghost_left_x}, gap={gap}"
+    );
 }
 
 #[test]

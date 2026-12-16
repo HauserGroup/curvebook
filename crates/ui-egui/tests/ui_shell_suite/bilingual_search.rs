@@ -167,6 +167,14 @@ impl PaletteShotHarness {
     }
 }
 
+impl Drop for PaletteShotHarness {
+    fn drop(&mut self) {
+        if let Some(mut out) = self.last_output.take() {
+            out.textures_delta.clear();
+        }
+    }
+}
+
 #[test]
 fn canonical_english_queries_in_de_ja_fr_return_exact_command_analysis_and_equation_hits() -> TestRes {
     let recents = SearchRecents::new();
@@ -396,8 +404,12 @@ fn ellipsized_palette_rows_keep_visible_subtitles_and_localized_disabled_reasons
 
     let painted = narrow.painted_texts();
     assert!(
-        painted.iter().any(|t| t.contains("log_agonist_vs_response_4pl") || t.contains("Dose-Response (Stimulation) ·")),
-        "expected painted subtitle text alongside ellipsized title; painted={painted:?}"
+        painted.iter().any(|t| t.contains("Bottom, Top, LogEC50, HillSlope") || t.contains("Dose-Response (Stimulation) ·")),
+        "expected human-readable painted subtitle text alongside ellipsized title; painted={painted:?}"
+    );
+    assert!(
+        !subtitle_val.contains("log_agonist_vs_response_4pl") && !subtitle_val.contains('_'),
+        "equation subtitle must not expose raw snake_case IDs: `{subtitle_val}`"
     );
     let ak_desc = narrow.accesskit_description_for_widget(&ellipsized_wid).ok_or("expected AccessKit description on ellipsized palette row")?;
     assert!(ak_desc.contains("Dose-Response"), "AccessKit description `{ak_desc}` must include visible subtitle");
@@ -445,6 +457,135 @@ fn ellipsized_palette_rows_keep_visible_subtitles_and_localized_disabled_reasons
     Ok(())
 }
 
+fn assert_rendered_palette_qa_case(label: &str, locale: &str, dark: bool, with_data: bool, w: f32, h: f32, query: &str) -> TestRes {
+    let mut harn = PaletteShotHarness::new(make_palette_app(locale, dark, with_data)?, w, h);
+    harn.open_palette_with_query(query);
+
+    // Zero half-sliced bottom row: every recorded visible palette row must be unclipped vertically.
+    let visible_rows: Vec<_> = harn.meta.entries.iter().filter(|e| e.widget_id.starts_with("palette.item.")).collect();
+    assert!(!visible_rows.is_empty(), "{label}: expected visible palette rows");
+    for row in &visible_rows {
+        let unclipped_h = row.unclipped_rect.height();
+        let clipped_h = row.clipped_rect.height();
+        assert!(
+            clipped_h >= unclipped_h - 1.0,
+            "{label}: row `{}` (`{}`) vertically sliced: clipped_h={clipped_h:.1} < unclipped_h={unclipped_h:.1}",
+            row.widget_id,
+            row.label
+        );
+    }
+
+    // Zero ellipsized painted category badges.
+    let painted = harn.painted_texts();
+    for bad_pill in ["Multivar…", "Groupe…", "XY & Re…", "Dose-Re…", "Column …"] {
+        assert!(!painted.iter().any(|t| t == bad_pill), "{label}: found truncated badge `{bad_pill}` in painted={painted:?}");
+    }
+
+    if locale == "de" {
+        for expected_tab in [
+            tr("de", "palette.scope.all"),
+            tr("de", "palette.scope.sheets"),
+            tr("de", "palette.scope.analyses"),
+            tr("de", "palette.scope.commands"),
+            tr("de", "palette.scope.columns"),
+        ] {
+            assert!(painted.iter().any(|t| t == expected_tab), "{label}: missing German tab `{expected_tab}` in {painted:?}");
+        }
+        for en_leak in ["@ Sheets", "= Analyses & Eq", "> Commands", "# Columns", "Welcome ▾", "Welcome Hub"] {
+            assert!(!painted.iter().any(|t| t == en_leak), "{label}: untranslated English `{en_leak}` leaked into German UI");
+        }
+        for txt in &painted {
+            assert!(!txt.starts_with("Analyze/") && !txt.starts_with("Change/"), "{label}: untranslated English menu prefix `{txt}`");
+        }
+    }
+
+    if label == "de_disabled_dark" {
+        assert!(
+            painted.iter().any(|t| t.contains(tr("de", "status.welcome"))),
+            "expected localized German Welcome chip in status bar; painted={painted:?}"
+        );
+        assert!(
+            painted.iter().any(|t| t == tr("de", "status.welcome_hub")),
+            "expected localized German Welcome Hub in status bar; painted={painted:?}"
+        );
+        let param_rows: Vec<_> = visible_rows.iter().filter(|r| r.label.contains("Analyseparameter bearbeiten")).collect();
+        assert_eq!(param_rows.len(), 1, "expected single deduplicated Analyseparameter bearbeiten row, got: {param_rows:?}");
+    }
+
+    if label == "en_long_desktop" {
+        assert!(
+            painted.iter().any(|t| t.contains("continuous and categorical predictors.")),
+            "expected complete Multiple Regression description in footer; painted={painted:?}"
+        );
+        assert!(!painted.iter().any(|t| t.contains("— Mult")), "footer must not chop mid-word: {painted:?}");
+    }
+
+    Ok(())
+}
+
+#[test]
+fn qa_palette_invariants_zero_truncation_localization_dedup_equations_and_snapped_rows() -> TestRes {
+    use curvebook_ui_egui::egui_shell::command_palette::filter_palette_commands;
+
+    let recents = SearchRecents::new();
+
+    // 1. Every palette-visible command has a localized `cmd_desc.*` entry in catalog.tsv and zero
+    //    duplicate normalized titles in English or German.
+    for locale in ["en", "de"] {
+        let app = make_palette_app(locale, false, true)?;
+        let cmds = filter_palette_commands(&app, "", 512);
+        assert!(!cmds.is_empty());
+        let mut seen_titles = HashSet::new();
+        for cmd in &cmds {
+            let norm = cmd.label.trim().trim_end_matches('\u{2026}').trim_end_matches("...").trim().to_lowercase();
+            assert!(seen_titles.insert(norm.clone()), "[{locale}] duplicate palette command title `{}` (cmd `{}`)", cmd.label, cmd.id);
+            assert!(
+                curvebook_ui_egui::i18n::try_tr(locale, &format!("cmd_desc.{}", cmd.id)).is_some(),
+                "[{locale}] palette-visible command `{}` missing `cmd_desc.{}` in catalog.tsv",
+                cmd.id,
+                cmd.id
+            );
+        }
+    }
+
+    // 2. Zero raw snake_case equation IDs in ANY built-in equation subtitle (en & de), and zero
+    //    truncated category badges across all 5 domains.
+    for locale in ["en", "de"] {
+        let app = make_palette_app(locale, false, true)?;
+        let all_ae = query_unified(&app, "=", 512, &recents);
+        for item in &all_ae {
+            assert!(
+                !item.category_badge.contains("...") && !item.category_badge.contains('\u{2026}'),
+                "[{locale}] truncated category badge: `{}`",
+                item.category_badge
+            );
+            if item.kind == UnifiedSearchKind::Equation {
+                assert!(!item.subtitle.contains('_'), "[{locale}] equation `{}` subtitle contains raw snake_case: `{}`", item.title, item.subtitle);
+            }
+        }
+        let eq_4pl = query_unified(&app, "=4PL", 16, &recents);
+        let first_eq = eq_4pl.iter().find(|i| i.kind == UnifiedSearchKind::Equation).ok_or("missing 4PL equation hit")?;
+        assert!(
+            first_eq.subtitle.contains("Bottom") && first_eq.subtitle.contains("HillSlope"),
+            "[{locale}] expected human-readable parameter summary in 4PL subtitle, got `{}`",
+            first_eq.subtitle
+        );
+    }
+
+    // 3. Rendered Command Palette invariants across desktop & narrow viewports, en/de, light/dark.
+    for (label, locale, dark, with_data, w, h, query) in [
+        ("en_long_desktop", "en", false, true, 1280.0, 800.0, "Multiple Regression"),
+        ("de_4pl_light", "de", false, true, 1280.0, 800.0, "4PL"),
+        ("de_anova_dark", "de", true, true, 1280.0, 800.0, "ANOVA"),
+        ("de_disabled_dark", "de", true, false, 1280.0, 800.0, "Change Analysis Parameters"),
+        ("en_narrow_compact", "en", false, true, 440.0, 420.0, "log(agonist) vs. response, variable Hill slope"),
+    ] {
+        assert_rendered_palette_qa_case(label, locale, dark, with_data, w, h, query)?;
+    }
+
+    Ok(())
+}
+
 #[test]
 fn capture_optional_palette_screenshots() -> TestRes {
     let Ok(dir) = std::env::var("CB_CAPTURE_PALETTE_SHOTS_DIR") else {
@@ -463,6 +604,7 @@ fn capture_optional_palette_screenshots() -> TestRes {
         ("light_de_welch", "de", false, true, 1280.0, 800.0, "Welch"),
         ("light_de_varianzanalyse", "de", false, true, 1280.0, 800.0, "Varianzanalyse"),
         ("dark_de_disabled", "de", true, false, 1280.0, 800.0, "Change Analysis Parameters"),
+        ("light_de_disabled", "de", false, false, 1280.0, 800.0, "Change Analysis Parameters"),
     ];
 
     for &(slug, locale, dark, with_data, w, h, query) in cases {

@@ -10,7 +10,7 @@ pub use command_aliases::{COMMAND_ALIASES, CommandAliasSpec, command_aliases, lo
 pub use menu_bar::{CuratedMenuNode, CuratedMenuSection, curated_menu_bar};
 pub use shortcuts::{
     ShortcutBinding, ShortcutExecution, ShortcutMatch, ShortcutRegistry, ShortcutScope, format_shortcut_for_os, format_shortcut_for_platform,
-    normalize_shortcut_combo,
+    format_shortcut_for_platform_locale, normalize_shortcut_combo,
 };
 pub(crate) use tooltips::command_disabled_reason_for_app;
 pub use tooltips::{

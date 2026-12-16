@@ -407,12 +407,16 @@ fn score_command(query: &str, spec: &PaletteCandidate<'_>, resolved_label: &str,
         return Some(0);
     }
     let aliases = crate::menus::command_aliases::command_aliases(spec.id);
-    let mut fields = Vec::with_capacity(7 + aliases.len() + 8);
+    let loc_summary = crate::i18n::command_summary(locale, spec.id, spec.summary);
+    let mut fields = Vec::with_capacity(8 + aliases.len() + 8);
     fields.push(WeightedField::primary(resolved_label, 25));
     fields.push(WeightedField::secondary(spec.id, 20));
     fields.push(WeightedField::secondary(menu_path, 0));
     fields.push(WeightedField::secondary(shortcut, 0));
     fields.push(WeightedField::secondary(spec.summary, -100));
+    if loc_summary != spec.summary {
+        fields.push(WeightedField::secondary(loc_summary, -100));
+    }
     fields.push(WeightedField::secondary(spec.beginner, -150));
     if resolved_label != spec.label {
         fields.push(WeightedField::secondary(spec.label, 25));

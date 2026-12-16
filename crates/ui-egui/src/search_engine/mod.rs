@@ -140,6 +140,9 @@ pub enum UnifiedSearchKind {
 }
 
 impl UnifiedSearchKind {
+    /// All six unified search result kinds in canonical priority order.
+    pub const ALL: [Self; 6] = [Self::Recent, Self::Sheet, Self::Analysis, Self::Equation, Self::Column, Self::Command];
+
     /// Deterministic tie-break priority when two results have equal relevance scores.
     #[must_use]
     pub const fn priority(self) -> u8 {
@@ -153,7 +156,7 @@ impl UnifiedSearchKind {
         }
     }
 
-    /// Short display badge for this result kind.
+    /// Short English display badge for this result kind.
     #[must_use]
     pub const fn badge(self) -> &'static str {
         match self {
@@ -164,6 +167,20 @@ impl UnifiedSearchKind {
             Self::Column => "Column",
             Self::Command => "Command",
         }
+    }
+
+    /// Concise localized kind badge for Rail 1 of the Command Palette (`R36.6`).
+    #[must_use]
+    pub fn localized_badge(self, locale: &str) -> &'static str {
+        let key = match self {
+            Self::Recent => "palette.badge.recent",
+            Self::Sheet => "palette.badge.sheet",
+            Self::Analysis => "palette.badge.analysis",
+            Self::Equation => "palette.badge.equation",
+            Self::Column => "palette.badge.column",
+            Self::Command => "palette.badge.command",
+        };
+        crate::i18n::tr(locale, key)
     }
 }
 
@@ -411,25 +428,25 @@ pub fn query_unified(app: &UiApp, raw_query: &str, max_rows: usize, recents: &Se
                     completion_text: String::from(msg),
                 });
             }
-            index_sheets(app.document(), query, &mut results);
+            index_sheets(app.document(), &app.locale, query, &mut results);
             index_analyses(app.document(), &app.locale, query, &mut results);
             index_equations(app.document(), &app.locale, query, &mut results);
             if query.chars().count() >= MIN_UNFILTERED_COLUMN_QUERY_CHARS {
                 let mut col_hits = Vec::new();
-                index_columns(app.document(), query, &mut col_hits);
+                index_columns(app.document(), &app.locale, query, &mut col_hits);
                 sort_items(&mut col_hits);
                 col_hits.truncate(MAX_UNFILTERED_COLUMN_RESULTS);
                 results.extend(col_hits);
             }
             index_commands(app, query, &mut results);
         }
-        SearchScopeFilter::Sheets => index_sheets(app.document(), query, &mut results),
+        SearchScopeFilter::Sheets => index_sheets(app.document(), &app.locale, query, &mut results),
         SearchScopeFilter::AnalysesAndEquations => {
             index_analyses(app.document(), &app.locale, query, &mut results);
             index_equations(app.document(), &app.locale, query, &mut results);
         }
         SearchScopeFilter::Commands => index_commands(app, query, &mut results),
-        SearchScopeFilter::Columns => index_columns(app.document(), query, &mut results),
+        SearchScopeFilter::Columns => index_columns(app.document(), &app.locale, query, &mut results),
     }
 
     sort_items(&mut results);
@@ -458,7 +475,7 @@ fn query_empty_default(app: &UiApp, max_rows: usize, recents: &SearchRecents) ->
             kind: UnifiedSearchKind::Recent,
             title: entry.title.clone(),
             subtitle: entry.subtitle.clone(),
-            category_badge: String::from("Recent"),
+            category_badge: UnifiedSearchKind::Recent.localized_badge(&app.locale).to_owned(),
             shortcut: entry.shortcut.clone(),
             match_spans: Vec::new(),
             enabled: recent_action_is_enabled(app, &entry.action),
@@ -483,7 +500,7 @@ fn query_empty_default(app: &UiApp, max_rows: usize, recents: &SearchRecents) ->
 
     if out.len() < max_rows {
         let mut default_sheets = Vec::new();
-        index_sheets(doc, "", &mut default_sheets);
+        index_sheets(doc, &app.locale, "", &mut default_sheets);
         for item in default_sheets {
             if out.len() >= max_rows {
                 break;
@@ -545,27 +562,45 @@ fn sort_items(items: &mut [UnifiedSearchItem]) {
 // Domain Indexers
 // ============================================================================
 
-fn index_sheets(doc: &ProjectDocument, query: &str, out: &mut Vec<UnifiedSearchItem>) {
+fn index_sheets(doc: &ProjectDocument, locale: &str, query: &str, out: &mut Vec<UnifiedSearchItem>) {
+    let sheet_badge = UnifiedSearchKind::Sheet.localized_badge(locale);
+    let data_sec = crate::i18n::tr(locale, "menu.data");
+    let info_sec = crate::i18n::tr(locale, "nav.info");
+    let res_sec = crate::i18n::tr(locale, "nav.results");
+    let graph_sec = crate::i18n::tr(locale, "nav.graphs");
+    let layout_sec = crate::i18n::tr(locale, "nav.layouts");
+
     for sheet in &doc.data_sheets {
-        let subtitle = format!("Data · {} ({} rows)", sheet.kind().label(), sheet.archetype.row_count());
-        push_sheet_candidate(query, &sheet.title, subtitle, "Data", sheet.id.clone(), out);
+        let kind_lbl = crate::i18n::table_kind_label(locale, sheet.kind());
+        let subtitle = crate::i18n::tr(locale, "palette.sheet.data_rows")
+            .replace("{section}", data_sec)
+            .replace("{kind}", kind_lbl)
+            .replace("{n}", &sheet.archetype.row_count().to_string());
+        push_sheet_candidate(query, &sheet.title, subtitle, sheet_badge, sheet.id.clone(), out);
     }
     for sheet in &doc.info_sheets {
-        let subtitle = format!("Info · {} constants", sheet.constants.len());
-        push_sheet_candidate(query, &sheet.title, subtitle, "Info", sheet.id.clone(), out);
+        let subtitle =
+            crate::i18n::tr(locale, "palette.sheet.info_constants").replace("{section}", info_sec).replace("{n}", &sheet.constants.len().to_string());
+        push_sheet_candidate(query, &sheet.title, subtitle, sheet_badge, sheet.id.clone(), out);
     }
     for sheet in &doc.result_sheets {
-        let subtitle = format!("Results · {} tabs", sheet.tabs.len());
-        push_sheet_candidate(query, sheet.title(), subtitle, "Results", sheet.id.clone(), out);
+        let subtitle =
+            crate::i18n::tr(locale, "palette.sheet.results_tabs").replace("{section}", res_sec).replace("{n}", &sheet.tabs.len().to_string());
+        push_sheet_candidate(query, sheet.title(), subtitle, sheet_badge, sheet.id.clone(), out);
     }
     for sheet in &doc.graph_sheets {
-        let subtitle =
-            if sheet.initialized { format!("Graph · {} series", sheet.spec.series.len()) } else { String::from("Graph · Uninitialized") };
-        push_sheet_candidate(query, &sheet.title, subtitle, "Graph", sheet.id.clone(), out);
+        let subtitle = if sheet.initialized {
+            crate::i18n::tr(locale, "palette.sheet.graph_series").replace("{section}", graph_sec).replace("{n}", &sheet.spec.series.len().to_string())
+        } else {
+            crate::i18n::tr(locale, "palette.sheet.graph_uninit").replace("{section}", graph_sec)
+        };
+        push_sheet_candidate(query, &sheet.title, subtitle, sheet_badge, sheet.id.clone(), out);
     }
     for sheet in &doc.layout_sheets {
-        let subtitle = format!("Layout · {} items", sheet.spec.items.len());
-        push_sheet_candidate(query, &sheet.title, subtitle, "Layout", sheet.id.clone(), out);
+        let subtitle = crate::i18n::tr(locale, "palette.sheet.layout_items")
+            .replace("{section}", layout_sec)
+            .replace("{n}", &sheet.spec.items.len().to_string());
+        push_sheet_candidate(query, &sheet.title, subtitle, sheet_badge, sheet.id.clone(), out);
     }
 }
 
@@ -598,20 +633,34 @@ fn index_analyses(doc: &ProjectDocument, locale: &str, query: &str, out: &mut Ve
     let has_data = !doc.data_sheets.is_empty();
     let active_table_kind = doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).map(curvebook_doc::DataSheet::kind);
     let non_english = crate::i18n::normalize_locale(locale) != "en";
+    let kind_badge = UnifiedSearchKind::Analysis.localized_badge(locale);
+
     for entry in ANALYSIS_CATALOG {
-        let cat_label = entry.category().label();
+        let en_cat = entry.category().label();
+        let loc_cat = crate::i18n::analysis_category_label(locale, entry.category());
+        let loc_title = crate::i18n::analysis_title(locale, entry.id, entry.label);
+        let loc_summary = crate::i18n::analysis_summary(locale, entry.id, entry.summary);
         let (mut score, match_spans) = if query.is_empty() {
             (0, Vec::new())
         } else {
             let en_aliases = synonyms::analysis_english_aliases(entry.id);
             let loc_synonyms = synonyms::analysis_localized_synonyms(locale, entry.id);
             let en_synonyms = if non_english { synonyms::analysis_localized_synonyms("en", entry.id) } else { Vec::new() };
-            let mut fields = Vec::with_capacity(5 + en_aliases.len() + loc_synonyms.len() + en_synonyms.len());
-            fields.push(WeightedField::primary(entry.label, 30));
+            let mut fields = Vec::with_capacity(8 + en_aliases.len() + loc_synonyms.len() + en_synonyms.len());
+            fields.push(WeightedField::primary(loc_title, 30));
+            if loc_title != entry.label {
+                fields.push(WeightedField::secondary(entry.label, 30));
+            }
             fields.push(WeightedField::secondary(entry.id, 10));
             fields.push(WeightedField::secondary(entry.keywords, 0));
-            fields.push(WeightedField::secondary(cat_label, -50));
-            fields.push(WeightedField::secondary(entry.summary, -100));
+            fields.push(WeightedField::secondary(loc_cat, -50));
+            if loc_cat != en_cat {
+                fields.push(WeightedField::secondary(en_cat, -50));
+            }
+            fields.push(WeightedField::secondary(loc_summary, -100));
+            if loc_summary != entry.summary {
+                fields.push(WeightedField::secondary(entry.summary, -100));
+            }
             for &alias in en_aliases {
                 fields.push(WeightedField::secondary(alias, 15));
             }
@@ -633,15 +682,15 @@ fn index_analyses(doc: &ProjectDocument, locale: &str, query: &str, out: &mut Ve
 
         out.push(UnifiedSearchItem {
             kind: UnifiedSearchKind::Analysis,
-            title: entry.label.to_owned(),
-            subtitle: entry.summary.to_owned(),
-            category_badge: cat_label.to_owned(),
+            title: loc_title.to_owned(),
+            subtitle: format!("{loc_cat} · {loc_summary}"),
+            category_badge: kind_badge.to_owned(),
             shortcut: String::new(),
             match_spans,
             enabled: has_data || entry.id == "transform.simulate",
             score,
             action: UnifiedSearchAction::OpenAnalysis { catalog_id: entry.id },
-            completion_text: entry.label.to_owned(),
+            completion_text: loc_title.to_owned(),
         });
     }
 }
@@ -670,25 +719,71 @@ const fn equation_category_label(category: EquationCategory) -> &'static str {
     }
 }
 
+/// Resolve the localized display label for an [`EquationCategory`] via `catalog.tsv`.
+#[must_use]
+pub fn localized_equation_category_label(locale: &str, category: EquationCategory) -> &'static str {
+    let key = match category {
+        EquationCategory::DoseResponseStimulation => "eq.cat.dose_response_stimulation",
+        EquationCategory::DoseResponseInhibition => "eq.cat.dose_response_inhibition",
+        EquationCategory::ReceptorBinding => "eq.cat.receptor_binding",
+        EquationCategory::EnzymeKinetics => "eq.cat.enzyme_kinetics",
+        EquationCategory::Exponential => "eq.cat.exponential",
+        EquationCategory::Polynomial => "eq.cat.polynomial",
+        EquationCategory::Gaussian => "eq.cat.gaussian",
+        EquationCategory::SineWave => "eq.cat.sine_wave",
+        EquationCategory::Growth => "eq.cat.growth",
+        EquationCategory::Peak => "eq.cat.peak",
+        EquationCategory::StandardCurve => "eq.cat.standard_curve",
+        EquationCategory::Radiobiology => "eq.cat.radiobiology",
+        EquationCategory::NistBenchmark => "eq.cat.nist_benchmark",
+        EquationCategory::UserDefined => "eq.cat.user_defined",
+    };
+    crate::i18n::tr_or_fallback(locale, key, equation_category_label(category))
+}
+
+/// Format a human-readable equation subtitle (`<Category> · <Param1, Param2, ...>`) without exposing
+/// raw `snake_case` internal equation identifiers.
+#[must_use]
+pub(crate) fn format_equation_subtitle(locale: &str, eq: &EquationCatalogEntry) -> String {
+    let cat_label = localized_equation_category_label(locale, eq.category);
+    if eq.param_names.is_empty() {
+        return cat_label.to_owned();
+    }
+    let params: Vec<String> = eq.param_names.iter().map(|p| p.replace('_', " ")).collect();
+    format!("{cat_label} · {}", params.join(", "))
+}
+
 fn index_equations(doc: &ProjectDocument, locale: &str, query: &str, out: &mut Vec<UnifiedSearchItem>) {
     let has_data = !doc.data_sheets.is_empty();
     let non_english = crate::i18n::normalize_locale(locale) != "en";
+    let kind_badge = UnifiedSearchKind::Equation.localized_badge(locale);
+
     for eq in cached_builtin_equations() {
-        let cat_label = equation_category_label(eq.category);
+        let en_cat = equation_category_label(eq.category);
+        let loc_cat = localized_equation_category_label(locale, eq.category);
         let (score, match_spans) = if query.is_empty() {
             (0, Vec::new())
         } else {
             let specific_aliases = synonyms::equation_specific_english_aliases(&eq.id);
             let cat_aliases = synonyms::equation_category_english_aliases(eq.category);
-            let (loc_fam, loc_cat) = synonyms::equation_localized_synonyms(locale, &eq.id, eq.category);
-            let (en_fam, en_cat) =
+            let (loc_fam, loc_cat_syns) = synonyms::equation_localized_synonyms(locale, &eq.id, eq.category);
+            let (en_fam, en_cat_syns) =
                 if non_english { synonyms::equation_localized_synonyms("en", &eq.id, eq.category) } else { (Vec::new(), Vec::new()) };
             let mut fields = Vec::with_capacity(
-                3 + eq.param_names.len() + specific_aliases.len() + cat_aliases.len() + loc_fam.len() + loc_cat.len() + en_fam.len() + en_cat.len(),
+                4 + eq.param_names.len()
+                    + specific_aliases.len()
+                    + cat_aliases.len()
+                    + loc_fam.len()
+                    + loc_cat_syns.len()
+                    + en_fam.len()
+                    + en_cat_syns.len(),
             );
             fields.push(WeightedField::primary(&eq.name, 30));
             fields.push(WeightedField::secondary(&eq.id, 15));
-            fields.push(WeightedField::secondary(cat_label, -50));
+            fields.push(WeightedField::secondary(loc_cat, -50));
+            if loc_cat != en_cat {
+                fields.push(WeightedField::secondary(en_cat, -50));
+            }
             for param in &eq.param_names {
                 fields.push(WeightedField::secondary(param, 10));
             }
@@ -701,13 +796,13 @@ fn index_equations(doc: &ProjectDocument, locale: &str, query: &str, out: &mut V
             for syn in loc_fam {
                 fields.push(WeightedField::secondary(syn, 20));
             }
-            for syn in loc_cat {
+            for syn in loc_cat_syns {
                 fields.push(WeightedField::secondary(syn, 0));
             }
             for syn in en_fam {
                 fields.push(WeightedField::secondary(syn, 10));
             }
-            for syn in en_cat {
+            for syn in en_cat_syns {
                 fields.push(WeightedField::secondary(syn, -15));
             }
             let Some(hit) = match_multi_field(query, &fields) else {
@@ -719,8 +814,8 @@ fn index_equations(doc: &ProjectDocument, locale: &str, query: &str, out: &mut V
         out.push(UnifiedSearchItem {
             kind: UnifiedSearchKind::Equation,
             title: eq.name.clone(),
-            subtitle: format!("{cat_label} · {}", eq.id),
-            category_badge: cat_label.to_owned(),
+            subtitle: format_equation_subtitle(locale, eq),
+            category_badge: kind_badge.to_owned(),
             shortcut: String::new(),
             match_spans,
             enabled: has_data,
@@ -731,14 +826,19 @@ fn index_equations(doc: &ProjectDocument, locale: &str, query: &str, out: &mut V
     }
 }
 
-fn index_columns(doc: &ProjectDocument, query: &str, out: &mut Vec<UnifiedSearchItem>) {
+fn index_columns(doc: &ProjectDocument, locale: &str, query: &str, out: &mut Vec<UnifiedSearchItem>) {
+    let col_badge = UnifiedSearchKind::Column.localized_badge(locale);
     for sheet in &doc.data_sheets {
         let col_count = sheet.archetype.column_count();
         for col in 0..col_count {
             let raw_title = data_column_title(sheet, col).unwrap_or("");
             let col_letter = curvebook_doc::default_column_label(col);
-            let title = if raw_title.trim().is_empty() { format!("Column {col_letter}") } else { raw_title.to_owned() };
-            let subtitle = format!("{} · Col {col_letter}", sheet.title);
+            let title = if raw_title.trim().is_empty() {
+                crate::i18n::tr(locale, "palette.col.title").replace("{col}", &col_letter)
+            } else {
+                raw_title.to_owned()
+            };
+            let subtitle = crate::i18n::tr(locale, "palette.col.subtitle").replace("{sheet}", &sheet.title).replace("{col}", &col_letter);
 
             let (score, match_spans) = if query.is_empty() {
                 (0, Vec::new())
@@ -755,7 +855,7 @@ fn index_columns(doc: &ProjectDocument, query: &str, out: &mut Vec<UnifiedSearch
                 kind: UnifiedSearchKind::Column,
                 title: title.clone(),
                 subtitle,
-                category_badge: String::from("Column"),
+                category_badge: col_badge.to_owned(),
                 shortcut: String::new(),
                 match_spans,
                 enabled: true,
@@ -767,16 +867,63 @@ fn index_columns(doc: &ProjectDocument, query: &str, out: &mut Vec<UnifiedSearch
     }
 }
 
+fn localize_menu_segment(locale: &str, segment: &str) -> &'static str {
+    match segment.trim() {
+        "File" => crate::i18n::tr(locale, "menu.file"),
+        "Edit" => crate::i18n::tr(locale, "menu.edit"),
+        "View" => crate::i18n::tr(locale, "menu.view"),
+        "Insert" => crate::i18n::tr(locale, "menu.insert"),
+        "Analyze" => crate::i18n::tr(locale, "menu.analyze"),
+        "Change" => crate::i18n::tr(locale, "menu.change"),
+        "Arrange" => crate::i18n::tr(locale, "menu.arrange"),
+        "Family" => crate::i18n::tr(locale, "menu.family"),
+        "Window" => crate::i18n::tr(locale, "menu.window"),
+        "Help" => crate::i18n::tr(locale, "menu.help"),
+        "Export" => crate::i18n::tr(locale, "menu.file.export"),
+        "Import" => crate::i18n::tr(locale, "menu.file.import"),
+        "Checkpoints" => crate::i18n::tr(locale, "menu.file.checkpoints"),
+        "Exclusions" => crate::i18n::tr(locale, "menu.edit.exclusions"),
+        "Paste Special" => crate::i18n::tr(locale, "menu.edit.paste_special"),
+        "Settings" => crate::i18n::tr(locale, "menu.edit.settings").trim_end_matches('\u{2026}'),
+        "Sort Rows" => crate::i18n::tr(locale, "menu.data.sort_rows"),
+        "Zoom" => crate::i18n::tr(locale, "menu.view.zoom"),
+        "Insert Object" => crate::i18n::tr(locale, "menu.insert.object"),
+        "Order" => crate::i18n::tr(locale, "menu.arrange.order"),
+        "Sheet" => crate::i18n::tr(locale, "palette.badge.sheet"),
+        "Tools" => crate::i18n::tr(locale, "palette.menu.tools"),
+        "User Equations" => crate::i18n::tr(locale, "palette.menu.user_equations"),
+        "Inspect" => crate::i18n::tr(locale, "palette.menu.inspect"),
+        _ => "",
+    }
+}
+
+/// Localize a slash- or `>`-delimited command menu path prefix (stripping the trailing leaf item
+/// that already appears as the command row title).
+#[must_use]
+pub(crate) fn localize_menu_path_prefix(locale: &str, raw_menu_path: &str) -> String {
+    let trimmed = raw_menu_path.trim();
+    if trimmed.is_empty() || trimmed == "UI" {
+        return String::new();
+    }
+    let parts: Vec<&str> = if trimmed.contains(" > ") { trimmed.split(" > ").collect() } else { trimmed.split('/').collect() };
+    let prefix_parts = if parts.len() > 1 { &parts[..parts.len() - 1] } else { &parts[..] };
+    let localized: Vec<&str> = prefix_parts.iter().map(|seg| localize_menu_segment(locale, seg)).filter(|s| !s.is_empty()).collect();
+    localized.join(" \u{203a} ")
+}
+
 fn index_commands(app: &UiApp, query: &str, out: &mut Vec<UnifiedSearchItem>) {
+    let cmd_badge = UnifiedSearchKind::Command.localized_badge(&app.locale);
     let entries = crate::egui_shell::command_palette::filter_palette_commands(app, query, 512);
     for entry in entries {
-        let subtitle = format_command_subtitle(entry.menu_path, entry.summary);
+        let loc_prefix = localize_menu_path_prefix(&app.locale, entry.menu_path);
+        let loc_summary = crate::i18n::command_summary(&app.locale, entry.id, entry.summary);
+        let subtitle = format_command_subtitle(&loc_prefix, loc_summary);
         let match_spans = if query.is_empty() { Vec::new() } else { match_field(query, entry.label).map_or_else(Vec::new, |(_, spans)| spans) };
         out.push(UnifiedSearchItem {
             kind: UnifiedSearchKind::Command,
             title: entry.label.to_owned(),
             subtitle,
-            category_badge: String::from("Command"),
+            category_badge: cmd_badge.to_owned(),
             shortcut: entry.shortcut,
             match_spans,
             enabled: entry.enabled,
@@ -792,7 +939,7 @@ fn index_commands(app: &UiApp, query: &str, out: &mut Vec<UnifiedSearchItem>) {
 
 fn format_command_subtitle(menu_path: &str, summary: &str) -> String {
     if !menu_path.is_empty() && !summary.is_empty() {
-        format!("{menu_path} — {summary}")
+        format!("{menu_path} · {summary}")
     } else if !summary.is_empty() {
         summary.to_owned()
     } else {
