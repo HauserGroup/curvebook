@@ -400,12 +400,12 @@ Replace the remaining raw `.on_hover_text(` and `.on_disabled_hover_text(` calls
 - [ ] Lower `MAX_RAW_HOVER_TOOLTIPS` in `xtask/src/design_tokens.rs` to `0` and verify with `cargo xtask design-tokens`, `cargo xtask i18n-report`, and `cargo test -p curvebook-ui-egui --lib`.
 
 ### R35.3 Replace production document clones in crates/ui-egui with split-field borrows
-Owner: open · Status: todo · Was: audit systemic-guards follow-up 2026-12-15 (Pitfall #20 follow-up) · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: open · Status: done — branch refactor/R35.3-remove-document-clone · Was: audit systemic-guards follow-up 2026-12-15 (Pitfall #20 follow-up) · Depends on: none · Gate: post-Beta (non-blocking)
 
 Eliminate remaining production `app.document().clone()` / `app.session.document().clone()` calls in `crates/ui-egui/src/` (especially `control_io/ui_commands/sheet_dialogs.rs` and `host_routing/command_routes.rs`) so interactive and control-driven UI actions do not deep-clone `ProjectDocument` on large workbooks.
 
-- [ ] Audit production `.document().clone()` call sites in `crates/ui-egui/src/` and refactor them to borrow `app.session.document()` alongside disjoint mutable UI fields (or read only the needed sheet IDs/scalars).
-- [ ] Verify with `cargo test -p curvebook-ui-egui --lib` and `cargo test -p curvebook-ui-egui --test ui_shell_suite`.
+- [x] Audit production `.document().clone()` call sites in `crates/ui-egui/src/` and refactor them to borrow `app.session.document()` alongside disjoint mutable UI fields (or read only the needed sheet IDs/scalars).
+- [x] Verify with `cargo test -p curvebook-ui-egui --lib` and `cargo test -p curvebook-ui-egui --test ui_shell_suite`.
 
 ### R35.4 Burn down ALLOWED_TOO_MANY_ARGS_BASELINE with context structs
 Owner: open · Status: todo · Was: audit systemic-guards follow-up 2026-12-15 (burns down `ALLOWED_TOO_MANY_ARGS_BASELINE` from PR `#423`) · Depends on: none · Gate: post-Beta (non-blocking)
