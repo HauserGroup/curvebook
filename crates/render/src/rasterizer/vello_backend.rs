@@ -10,7 +10,10 @@ use curvebook_chart::{
 use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
 use curvebook_text::metrics::split_rich_text_lines;
-use curvebook_text::{ExportFallbackEvent, ExportTypography, GlyphOutlineCmd, RICH_TEXT_LINE_HEIGHT_MULT, outline_rich_text_rotated_with_typography};
+use curvebook_text::{
+    ExportFallbackEvent, ExportTypography, GlyphOutlineCmd, RICH_TEXT_LINE_HEIGHT_MULT, TextLayoutContext,
+    outline_rich_text_rotated_with_typography_and_ctx,
+};
 use vello_cpu::color::{AlphaColor, PremulRgba8, Srgb};
 use vello_cpu::kurbo::{Affine, BezPath, Cap, Join, Point, Rect, Stroke};
 use vello_cpu::peniko::{Extend, Fill, ImageAlphaType, ImageQuality, ImageSampler};
@@ -108,7 +111,7 @@ pub(super) fn render_scene_pixmap_with_affine<'r>(
         (bg, skip)
     };
 
-    let (ctx, resources, pixmap, scratch_bez) = renderer.prepare(width_u16, height_u16);
+    let (ctx, resources, pixmap, scratch_bez, text_ctx) = renderer.prepare(width_u16, height_u16);
     ctx.set_aliasing_threshold(aliasing_threshold);
 
     if initial_bg.a > 0 {
@@ -152,7 +155,7 @@ pub(super) fn render_scene_pixmap_with_affine<'r>(
                 if !active_clip.is_empty() && text_intersects_clip(text, view, active_clip) {
                     circle_batch.flush(ctx, &mut active_vello_clip, canvas_clip);
                     sync_vello_clip(ctx, &mut active_vello_clip, active_clip, canvas_clip);
-                    draw_text(ctx, text, view, options.snap_small_text, typography, fallbacks.as_deref_mut());
+                    draw_text(ctx, text, view, options.snap_small_text, typography, fallbacks.as_deref_mut(), text_ctx);
                 }
             }
             ScenePrimitive::RasterImage(raster) => {
@@ -1295,6 +1298,7 @@ fn draw_text(
     snap_small_text: bool,
     typography: &ExportTypography,
     mut fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
+    text_ctx: &mut TextLayoutContext,
 ) {
     if !text.font_size_pt.is_finite() || text.font_size_pt <= 0.0 || !text.anchor_pt.x.is_finite() || !text.anchor_pt.y.is_finite() {
         return;
@@ -1316,7 +1320,15 @@ fn draw_text(
     for (line_idx, line) in lines.iter().enumerate() {
         #[allow(clippy::cast_precision_loss)]
         let y_line = (line_idx as f64) * line_step;
-        let outlines = outline_rich_text_rotated_with_typography(line, 0.0, 0.0, text.font_size_pt, angle_deg, typography, fallbacks.as_deref_mut());
+        let outlines = outline_rich_text_rotated_with_typography_and_ctx(
+            line,
+            (0.0, 0.0),
+            text.font_size_pt,
+            angle_deg,
+            typography,
+            fallbacks.as_deref_mut(),
+            text_ctx,
+        );
         if outlines.is_empty() {
             continue;
         }

@@ -13,6 +13,7 @@ use crate::glyph_paths::{GlyphOutlineCmd, has_cleanroom_vector_outline, material
 use crate::markup::{SpanSlope, SpanWeight, TextDirection, shape_bidi_runs};
 use crate::metrics::{is_combining_mark, is_invisible_ignorable_char, is_wide_cjk};
 
+use super::layout_ctx::TextLayoutContext;
 use super::{
     ExportFallbackEvent, ExportTypography, FontBytes, FontFallbackSource, FontFamilyKind, LoadedFontFace, ShapeCharCtx, ShapedGlyphRun,
     SystemFontSet, is_curvebook_symbol_fallback_face, is_tabular_numeral_char, record_fallback_event,
@@ -52,6 +53,17 @@ pub(crate) fn with_thread_harf_buf<R>(f: impl FnOnce(&mut Buffer) -> R) -> R {
     })
 }
 
+/// Parameters for materializing a shaped glyph outline by `gid`.
+#[derive(Clone, Copy)]
+pub(crate) struct GidOutlineRequest {
+    pub gid: u16,
+    pub ch: char,
+    pub slope: SpanSlope,
+    pub origin_x_pt: f64,
+    pub origin_y_pt: f64,
+    pub font_size_pt: f64,
+}
+
 impl LoadedFontFace {
     /// Lazily build and cache the `harfrust::Font` for this SFNT face (zero-copy over `FontBytes`).
     pub(crate) fn harf_font(&self) -> Option<&HarfFont> {
@@ -70,23 +82,26 @@ impl LoadedFontFace {
             .as_ref()
     }
 
-    /// Materialize a glyph outline by `gid` at `(origin_x_pt, origin_y_pt)` with optional synthetic italic slant.
-    pub(crate) fn outline_gid(
-        &self,
-        gid: u16,
-        ch: char,
-        slope: SpanSlope,
-        origin_x_pt: f64,
-        origin_y_pt: f64,
-        font_size_pt: f64,
-    ) -> Option<Vec<GlyphOutlineCmd>> {
-        let unit_cmds = SystemFontSet::cached_unit_em_outline(gid, self)?;
-        let visible = !ch.is_whitespace() && !ch.is_control() && !is_invisible_ignorable_char(ch);
+    /// Materialize a glyph outline by `gid` using an explicit [`TextLayoutContext`] outline cache.
+    pub(crate) fn outline_gid_with_ctx(&self, req: GidOutlineRequest, ctx: &mut TextLayoutContext) -> Option<Vec<GlyphOutlineCmd>> {
+        let unit_cmds = ctx.cached_unit_em_outline(req.gid, self)?;
+        let visible = !req.ch.is_whitespace() && !req.ch.is_control() && !is_invisible_ignorable_char(req.ch);
         if visible && unit_cmds.is_empty() {
             return None;
         }
-        let slant = slope == SpanSlope::Italic && !self.meta.is_italic;
-        materialize_unit_em_outline(&unit_cmds, origin_x_pt, origin_y_pt, font_size_pt, slant)
+        let slant = req.slope == SpanSlope::Italic && !self.meta.is_italic;
+        materialize_unit_em_outline(&unit_cmds, req.origin_x_pt, req.origin_y_pt, req.font_size_pt, slant)
+    }
+
+    /// Materialize a glyph outline by `gid` at `(origin_x_pt, origin_y_pt)` with optional synthetic italic slant.
+    pub(crate) fn outline_gid(&self, req: GidOutlineRequest) -> Option<Vec<GlyphOutlineCmd>> {
+        let unit_cmds = SystemFontSet::cached_unit_em_outline(req.gid, self)?;
+        let visible = !req.ch.is_whitespace() && !req.ch.is_control() && !is_invisible_ignorable_char(req.ch);
+        if visible && unit_cmds.is_empty() {
+            return None;
+        }
+        let slant = req.slope == SpanSlope::Italic && !self.meta.is_italic;
+        materialize_unit_em_outline(&unit_cmds, req.origin_x_pt, req.origin_y_pt, req.font_size_pt, slant)
     }
 
     /// Unique monotonic cache ID for this loaded SFNT face (`#492` SVG glyph deduplication).
@@ -168,9 +183,9 @@ fn is_run_breaking_char(ch: char) -> bool {
     ch == '\t' || ch.is_control() || is_invisible_ignorable_char(ch)
 }
 
-/// Split `segment` into contiguous `(byte_start, byte_end, Option<face_idx>)` sub-runs.
-fn itemize_sfnt_runs(faces: &[Arc<LoadedFontFace>], order: &[usize], segment: &str) -> Vec<(usize, usize, Option<usize>)> {
-    let mut runs: Vec<(usize, usize, Option<usize>)> = Vec::new();
+/// Split `segment` into contiguous `(byte_start, byte_end, Option<face_idx>)` sub-runs inside `out`.
+fn itemize_sfnt_runs_into(faces: &[Arc<LoadedFontFace>], order: &[usize], segment: &str, out: &mut Vec<(usize, usize, Option<usize>)>) {
+    out.clear();
     let mut prev_face: Option<usize> = None;
 
     for (byte_idx, ch) in segment.char_indices() {
@@ -186,17 +201,16 @@ fn itemize_sfnt_runs(faces: &[Arc<LoadedFontFace>], order: &[usize], segment: &s
             resolved
         };
 
-        if let Some(last) = runs.last_mut()
+        if let Some(last) = out.last_mut()
             && last.2 == face_idx
             && face_idx.is_some()
             && last.1 == byte_idx
         {
             last.1 = char_end;
         } else {
-            runs.push((byte_idx, char_end, face_idx));
+            out.push((byte_idx, char_end, face_idx));
         }
     }
-    runs
 }
 
 /// Accumulator passed into [`shape_text_segment_into`] to avoid extra allocations or >7 args.
@@ -213,6 +227,7 @@ impl SystemFontSet {
     /// and append positioned glyphs into `sink` and visual text into `visual_text`.
     pub(super) fn shape_plain_line_into(
         &self,
+        layout_ctx: &mut TextLayoutContext,
         ctx: &ShapeCharCtx<'_>,
         clean_line: &str,
         direction: TextDirection,
@@ -224,7 +239,7 @@ impl SystemFontSet {
             if sink.collect_glyphs {
                 visual_text.push_str(clean_line);
             }
-            self.shape_directed_segment_into(ctx, clean_line, TextDirection::Ltr, sink);
+            self.shape_directed_segment_into(layout_ctx, ctx, clean_line, TextDirection::Ltr, sink);
             return;
         }
 
@@ -237,32 +252,40 @@ impl SystemFontSet {
                 && !self.faces.is_empty()
                 && let Some(logical_slice) = clean_line.get(bidi_run.start_byte..bidi_run.end_byte)
             {
-                self.shape_rtl_bidi_run_into(ctx, logical_slice, &bidi_run.text, sink);
+                self.shape_rtl_bidi_run_into(layout_ctx, ctx, logical_slice, &bidi_run.text, sink);
             } else {
-                self.shape_directed_segment_into(ctx, &bidi_run.text, TextDirection::Ltr, sink);
+                self.shape_directed_segment_into(layout_ctx, ctx, &bidi_run.text, TextDirection::Ltr, sink);
             }
         }
     }
 
-    fn shape_rtl_bidi_run_into(&self, ctx: &ShapeCharCtx<'_>, logical_slice: &str, visual_fallback: &str, sink: &mut SegmentShapeSink<'_>) {
+    fn shape_rtl_bidi_run_into(
+        &self,
+        layout_ctx: &mut TextLayoutContext,
+        ctx: &ShapeCharCtx<'_>,
+        logical_slice: &str,
+        visual_fallback: &str,
+        sink: &mut SegmentShapeSink<'_>,
+    ) {
         // Shape the whole RTL run with harfrust when a single SFNT face covers every non-control
         // character; otherwise fall back to visual-order shaping so mixed-font runs never invert.
-        let runs = itemize_sfnt_runs(&self.faces, ctx.order, logical_slice);
-        if runs.len() == 1
-            && let Some(&(start, end, Some(face_idx))) = runs.first()
+        itemize_sfnt_runs_into(&self.faces, ctx.order, logical_slice, &mut layout_ctx.run_scratch);
+        if layout_ctx.run_scratch.len() == 1
+            && let Some(&(start, end, Some(face_idx))) = layout_ctx.run_scratch.first()
             && let Some(face) = self.faces.get(face_idx)
             && let Some(slice) = logical_slice.get(start..end)
-            && self.try_emit_ot_run(ctx, face, slice, TextDirection::Rtl, sink)
+            && self.try_emit_ot_run(layout_ctx, ctx, face, slice, TextDirection::Rtl, sink)
         {
             return;
         }
-        self.shape_directed_segment_into(ctx, visual_fallback, TextDirection::Ltr, sink);
+        self.shape_directed_segment_into(layout_ctx, ctx, visual_fallback, TextDirection::Ltr, sink);
     }
 
     /// Shape a visually left-to-right segment (plain LTR line or visually ordered rich span)
     /// using `harfrust` for contiguous SFNT runs and cleanroom fallback for uncovered characters.
     pub(super) fn shape_directed_segment_into(
         &self,
+        layout_ctx: &mut TextLayoutContext,
         ctx: &ShapeCharCtx<'_>,
         segment: &str,
         direction: TextDirection,
@@ -275,14 +298,18 @@ impl SystemFontSet {
             return;
         }
 
-        let runs = itemize_sfnt_runs(&self.faces, ctx.order, segment);
-        for (start, end, face_opt) in runs {
+        itemize_sfnt_runs_into(&self.faces, ctx.order, segment, &mut layout_ctx.run_scratch);
+        let run_count = layout_ctx.run_scratch.len();
+        for run_idx in 0..run_count {
+            let Some(&(start, end, face_opt)) = layout_ctx.run_scratch.get(run_idx) else {
+                break;
+            };
             let Some(slice) = segment.get(start..end) else {
                 continue;
             };
             if let Some(face_idx) = face_opt
                 && let Some(face) = self.faces.get(face_idx)
-                && self.try_emit_ot_run(ctx, face, slice, direction, sink)
+                && self.try_emit_ot_run(layout_ctx, ctx, face, slice, direction, sink)
             {
                 continue;
             }
@@ -294,6 +321,7 @@ impl SystemFontSet {
 
     fn try_emit_ot_run(
         &self,
+        layout_ctx: &mut TextLayoutContext,
         ctx: &ShapeCharCtx<'_>,
         face: &LoadedFontFace,
         slice: &str,
@@ -303,7 +331,7 @@ impl SystemFontSet {
         let is_mono = ctx.style.family == FontFamilyKind::UiMono;
         let use_tabular = ctx.style.tabular_nums || ctx.style.family == FontFamilyKind::GridTabular;
         let opts = OtRunOptions { direction, tabular_nums: use_tabular, kerning: !is_mono };
-        let Some(ot_glyphs) = with_thread_harf_buf(|buf| shape_sfnt_run(face, slice, opts, buf)) else {
+        let Some(ot_glyphs) = shape_sfnt_run(face, slice, opts, &mut layout_ctx.harf_buf) else {
             return false;
         };
 

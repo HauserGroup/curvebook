@@ -24,7 +24,8 @@ pub use edit::{
 
 pub use glyph_paths::{
     GlyphOutlineCmd, PositionedGlyphOutline, has_cleanroom_vector_outline, outline_rich_text, outline_rich_text_rotated_with_typography,
-    outline_rich_text_with_typography, outline_visual_rich_text_rotated_with_typography,
+    outline_rich_text_rotated_with_typography_and_ctx, outline_rich_text_with_typography, outline_visual_rich_text_rotated_with_typography,
+    outline_visual_rich_text_rotated_with_typography_and_ctx,
 };
 pub use markup::{
     BidiRun, EquationSegment, RichSpan, RichText, SpanScript, SpanSlope, SpanWeight, TexDelimiter, TextBoxAlign, TextBoxStylePatch, TextDirection,
@@ -48,7 +49,7 @@ pub use opentype::{
 };
 pub use shaping::{
     ExportFallbackEvent, ExportTypography, FontFallbackSource, FontFamilyKind, MAX_FALLBACK_SAMPLE_CHARS, MeasuredTextMetrics, ShapedGlyphRun,
-    ShapedTextLine, SystemFontSet, TextMeasurer, UiTextStyle, record_fallback_event,
+    ShapedTextLine, SystemFontSet, TextLayoutContext, TextMeasurer, UiTextStyle, record_fallback_event,
 };
 
 /// Errors produced when inspecting or validating SFNT / TrueType font binaries.

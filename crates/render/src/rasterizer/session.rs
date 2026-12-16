@@ -6,7 +6,7 @@
 use curvebook_chart::ChartScene;
 use curvebook_math::SafeClamp;
 use curvebook_palette::CanvasPreviewFilter;
-use curvebook_text::{ExportFallbackEvent, ExportTypography};
+use curvebook_text::{ExportFallbackEvent, ExportTypography, TextLayoutContext};
 use vello_cpu::kurbo::BezPath;
 use vello_cpu::{Level, Pixmap, RenderContext, RenderSettings, Resources};
 
@@ -41,6 +41,7 @@ pub struct SceneRenderer {
     resources: Resources,
     pixmap: Option<Pixmap>,
     pub(super) scratch_bez: BezPath,
+    pub(super) text_ctx: TextLayoutContext,
     num_threads: u16,
 }
 
@@ -61,7 +62,7 @@ impl SceneRenderer {
     /// (`0` renders synchronously on the calling thread).
     #[must_use]
     pub fn with_threads(num_threads: u16) -> Self {
-        Self { ctx: None, resources: Resources::new(), pixmap: None, scratch_bez: BezPath::new(), num_threads }
+        Self { ctx: None, resources: Resources::new(), pixmap: None, scratch_bez: BezPath::new(), text_ctx: TextLayoutContext::new(), num_threads }
     }
 
     /// Configured `vello_cpu` worker thread count (`0` = single-threaded).
@@ -70,8 +71,12 @@ impl SceneRenderer {
         self.num_threads
     }
 
-    /// Prepare and return reusable `(RenderContext, Resources, Pixmap, BezPath)` sized to `(width, height)`.
-    pub(super) fn prepare(&mut self, width: u16, height: u16) -> (&mut RenderContext, &mut Resources, &mut Pixmap, &mut BezPath) {
+    /// Prepare and return reusable `(RenderContext, Resources, Pixmap, BezPath, TextLayoutContext)` sized to `(width, height)`.
+    pub(super) fn prepare(
+        &mut self,
+        width: u16,
+        height: u16,
+    ) -> (&mut RenderContext, &mut Resources, &mut Pixmap, &mut BezPath, &mut TextLayoutContext) {
         let num_threads = self.num_threads;
         if let Some(existing) = self.ctx.as_mut() {
             if existing.width() == width && existing.height() == height {
@@ -89,7 +94,7 @@ impl SceneRenderer {
             self.pixmap = Some(Pixmap::new(width, height));
         }
         let pixmap = self.pixmap.get_or_insert_with(|| Pixmap::new(width, height));
-        (ctx, &mut self.resources, pixmap, &mut self.scratch_bez)
+        (ctx, &mut self.resources, pixmap, &mut self.scratch_bez, &mut self.text_ctx)
     }
 
     /// Rasterize `scene` onto `target` using `options` and `typography`, reusing internal buffers.
