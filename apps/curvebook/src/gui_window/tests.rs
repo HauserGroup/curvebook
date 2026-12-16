@@ -1577,16 +1577,7 @@ fn sync_window_title_updates_viewport_title_when_dirty_toggles() -> Result<(), S
 
 #[test]
 fn step_logic_runs_once_per_frame_and_independently_of_ui_pass() -> Result<(), String> {
-    let vp = ViewportMetrics::new(1024.0, 640.0, 1.0);
-    let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
-        in_window_menus: true,
-        new_instance: true,
-        recovery_root: None,
-        initial_viewport: vp,
-        ..DesktopHostConfig::default()
-    });
-    let outcome = rt.dispatch(DesktopHostEvent::WindowOpened { initial_file: None, viewport: vp })?;
-    let win_id = outcome.window_id.ok_or_else(|| String::from("missing opened window id"))?;
+    let (rt, win_id) = test_runtime(ViewportMetrics::new(1024.0, 640.0, 1.0))?;
     let device_lost = std::sync::Arc::new(curvebook_platform::sync::Mutex::new(Some(String::from("GPU device lost test"))));
     let mut app = CurveBookNativeApp::new(rt, win_id, None).with_device_lost_slot(std::sync::Arc::clone(&device_lost), false);
     let ctx = egui::Context::default();
@@ -1638,14 +1629,7 @@ fn write_test_curvebook_project(path: &std::path::Path, sheet_id: &str, title: &
     curvebook_format::save_project_file(path, session.document()).map_err(|err| err.to_string())
 }
 
-#[test]
-fn os_open_file_cold_launch_loads_in_place_and_splits_multi_project_batch() -> Result<(), String> {
-    let temp = OsOpenTestDir::new("cb-os-open-cold")?;
-    let proj_a = temp.path().join("alpha assay.curvebook");
-    let proj_b = temp.path().join("beta assay.curvebook");
-    write_test_curvebook_project(&proj_a, "ds-alpha", "Alpha")?;
-    write_test_curvebook_project(&proj_b, "ds-beta", "Beta")?;
-
+fn test_os_open_app(initial_file: Option<PathBuf>) -> Result<(CurveBookNativeApp, DesktopWindowId), String> {
     let vp = ViewportMetrics::new(1024.0, 640.0, 1.0);
     let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
         in_window_menus: true,
@@ -1654,9 +1638,20 @@ fn os_open_file_cold_launch_loads_in_place_and_splits_multi_project_batch() -> R
         initial_viewport: vp,
         ..DesktopHostConfig::default()
     });
-    let outcome = rt.dispatch(DesktopHostEvent::WindowOpened { initial_file: None, viewport: vp })?;
+    let outcome = rt.dispatch(DesktopHostEvent::WindowOpened { initial_file, viewport: vp })?;
     let win_id = outcome.window_id.ok_or_else(|| String::from("missing opened window id"))?;
-    let mut app = CurveBookNativeApp::new(rt, win_id, None);
+    Ok((CurveBookNativeApp::new(rt, win_id, None), win_id))
+}
+
+#[test]
+fn os_open_file_cold_launch_loads_in_place_and_splits_multi_project_batch() -> Result<(), String> {
+    let temp = OsOpenTestDir::new("cb-os-open-cold")?;
+    let proj_a = temp.path().join("alpha assay.curvebook");
+    let proj_b = temp.path().join("beta assay.curvebook");
+    write_test_curvebook_project(&proj_a, "ds-alpha", "Alpha")?;
+    write_test_curvebook_project(&proj_b, "ds-beta", "Beta")?;
+
+    let (mut app, win_id) = test_os_open_app(None)?;
     let ctx = egui::Context::default();
 
     // Cold launch: two `.curvebook` files queued (with percent-encoded space in `file://` URL).
@@ -1682,17 +1677,7 @@ fn os_open_file_warm_launch_clean_replaces_and_focuses_already_open() -> Result<
     write_test_curvebook_project(&proj_a, "ds-clean-a", "Clean A")?;
     write_test_curvebook_project(&proj_b, "ds-clean-b", "Clean B")?;
 
-    let vp = ViewportMetrics::new(1024.0, 640.0, 1.0);
-    let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
-        in_window_menus: true,
-        new_instance: false,
-        recovery_root: None,
-        initial_viewport: vp,
-        ..DesktopHostConfig::default()
-    });
-    let outcome = rt.dispatch(DesktopHostEvent::WindowOpened { initial_file: Some(proj_a.clone()), viewport: vp })?;
-    let win_id = outcome.window_id.ok_or_else(|| String::from("missing opened window id"))?;
-    let mut app = CurveBookNativeApp::new(rt, win_id, None);
+    let (mut app, win_id) = test_os_open_app(Some(proj_a))?;
     let ctx = egui::Context::default();
 
     assert!(!app.runtime().window(win_id)?.has_unsaved_changes());
@@ -1723,20 +1708,11 @@ fn os_open_file_warm_launch_dirty_and_modal_preserve_unsaved_edits() -> Result<(
     write_test_curvebook_project(&proj_c, "ds-dirty-c", "Dirty C")?;
     std::fs::write(&csv_path, "X,Y\n1,2\n3,4\n").map_err(|err| err.to_string())?;
 
-    let vp = ViewportMetrics::new(1024.0, 640.0, 1.0);
-    let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
-        in_window_menus: true,
-        new_instance: false,
-        recovery_root: None,
-        initial_viewport: vp,
-        ..DesktopHostConfig::default()
-    });
-    let outcome = rt.dispatch(DesktopHostEvent::WindowOpened { initial_file: Some(proj_a), viewport: vp })?;
-    let win_a = outcome.window_id.ok_or_else(|| String::from("missing opened window id"))?;
-    rt.window_mut(win_a)?.execute_and_journal("sheet.createData", json!({ "sheet_id": "ds-unsaved", "title": "Unsaved", "kind": "column" }))?;
-    assert!(rt.window(win_a)?.has_unsaved_changes());
-
-    let mut app = CurveBookNativeApp::new(rt, win_a, None);
+    let (mut app, win_a) = test_os_open_app(Some(proj_a))?;
+    app.runtime_mut()
+        .window_mut(win_a)?
+        .execute_and_journal("sheet.createData", json!({ "sheet_id": "ds-unsaved", "title": "Unsaved", "kind": "column" }))?;
+    assert!(app.runtime().window(win_a)?.has_unsaved_changes());
     let ctx = egui::Context::default();
 
     // 1. Warm launch `.curvebook` on a dirty window opens a new window and preserves dirty edits.
@@ -1775,17 +1751,7 @@ fn os_open_file_macos_delegate_seam_drains_through_step_logic() -> Result<(), St
     let proj = temp.path().join("finder_clicked.curvebook");
     write_test_curvebook_project(&proj, "ds-finder", "Finder Clicked")?;
 
-    let vp = ViewportMetrics::new(1024.0, 640.0, 1.0);
-    let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
-        in_window_menus: true,
-        new_instance: false,
-        recovery_root: None,
-        initial_viewport: vp,
-        ..DesktopHostConfig::default()
-    });
-    let outcome = rt.dispatch(DesktopHostEvent::WindowOpened { initial_file: None, viewport: vp })?;
-    let win_id = outcome.window_id.ok_or_else(|| String::from("missing opened window id"))?;
-    let mut app = CurveBookNativeApp::new(rt, win_id, None);
+    let (mut app, win_id) = test_os_open_app(None)?;
     let ctx = egui::Context::default();
 
     crate::os_open_file::install_os_open_file_repaint_ctx(ctx.clone());
@@ -1797,5 +1763,37 @@ fn os_open_file_macos_delegate_seam_drains_through_step_logic() -> Result<(), St
 
     assert!(app.runtime().window(win_id)?.app().document().data_sheet(&SheetId::new("ds-finder")).is_some());
     assert_eq!(app.runtime().window_count(), 1);
+    Ok(())
+}
+
+#[test]
+fn device_loss_flushes_dirty_recovery_journal_and_bypasses_close_prompt() -> Result<(), String> {
+    use curvebook_format::{CrashRecoveryJournal, DirectoryJournalBackend, JournalBackend};
+    let temp = OsOpenTestDir::new("cb-device-loss-close")?;
+    let (mut rt, win_id) = test_runtime(ViewportMetrics::new(960.0, 640.0, 1.0))?;
+    rt.window_mut(win_id)?.execute_and_journal("table.importCsv", json!({ "csv": "X,Y\n1,2\n" }))?;
+    let backend = DirectoryJournalBackend::open_dir(temp.path()).map_err(|e| e.to_string())?;
+    let (journal, _) = CrashRecoveryJournal::open_or_recover(backend, "device-loss-test", 60_000, 1_000).map_err(|e| e.to_string())?;
+    rt.window_mut(win_id)?.attach_recovery_journal(journal);
+    assert!(rt.window(win_id)?.has_unsaved_changes());
+    let read_snap = || DirectoryJournalBackend::open_dir(temp.path()).and_then(|b| b.read_snapshot()).map_err(|e| e.to_string());
+    assert!(read_snap()?.is_none(), "fresh recovery journal must not have a snapshot before device loss");
+    let device_lost = Arc::new(curvebook_platform::sync::Mutex::new(Some(String::from("GPU device lost: driver reset"))));
+    let mut app = CurveBookNativeApp::new(rt, win_id, None).with_device_lost_slot(Arc::clone(&device_lost), false);
+    assert!(!app.graphics.device_lost_recovered);
+    let ctx = egui::Context::default();
+    app.step_logic(&ctx);
+    assert!(app.graphics.device_lost_recovered, "device loss must set device_lost_recovered");
+    assert!(app.graphics_device_notice().is_some_and(|n| n.message.contains("driver reset")));
+    assert!(read_snap()?.as_ref().is_some_and(|bytes| !bytes.is_empty()), "device loss must flush recovery snapshot for dirty window");
+    let mut raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 640.0))), ..Default::default() };
+    raw.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+    let mut out = ctx.run_ui(raw, |ui| app.handle_close_request(ui.ctx(), win_id));
+    out.textures_delta.clear();
+    assert!(app.lifecycle.close_confirmed && !app.lifecycle.close_dialog_open, "close_requested after device loss must confirm close cleanly");
+    assert!(
+        !out.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(&egui::ViewportCommand::CancelClose)),
+        "close_requested after device loss must not send CancelClose"
+    );
     Ok(())
 }

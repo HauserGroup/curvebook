@@ -125,6 +125,7 @@ pub(crate) struct NativeGraphicsState {
     pub(super) first_frame_seq: Option<Arc<std::sync::atomic::AtomicU64>>,
     pub(super) window_minimized: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub(super) interactive_graphics_dialogs: bool,
+    pub(super) device_lost_recovered: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -322,6 +323,23 @@ impl CurveBookNativeApp {
     fn poll_pending_device_lost(&mut self) {
         let diagnostic = self.graphics.pending_device_lost.as_ref().and_then(|slot| slot.lock().ok().and_then(|mut guard| guard.take()));
         if let Some(msg) = diagnostic {
+            let mut flushed = 0usize;
+            let mut failed = 0usize;
+            for win_id in self.runtime.window_ids() {
+                if let Ok(win) = self.runtime.window_mut(win_id)
+                    && win.has_unsaved_changes()
+                {
+                    match win.checkpoint_recovery_journal() {
+                        Ok(()) => flushed += 1,
+                        Err(err) => {
+                            failed += 1;
+                            crate::startup_log::log_line("wgpu.device_lost_recovery_error", &format!("window {}: {err}", win_id.0));
+                        }
+                    }
+                }
+            }
+            crate::startup_log::log_line("wgpu.device_lost_recovery_flushed", &format!("flushed={flushed} failed={failed}"));
+            self.graphics.device_lost_recovered = true;
             self.graphics.graphics_device_notice =
                 Some(StatusNotice::new(NoticeSeverity::Error, msg.clone(), None, Some(NoticeKey::Operation(String::from("graphics.device_lost")))));
             if self.graphics.interactive_graphics_dialogs {
@@ -866,6 +884,12 @@ impl CurveBookNativeApp {
 
     fn handle_close_request(&mut self, ctx: &egui::Context, window_id: DesktopWindowId) {
         if !ctx.input(|i| i.viewport().close_requested()) || self.lifecycle.close_confirmed {
+            return;
+        }
+        if self.graphics.device_lost_recovered {
+            self.lifecycle.close_dialog_open = false;
+            self.lifecycle.quit_in_progress = false;
+            self.lifecycle.close_confirmed = true;
             return;
         }
         self.lifecycle.quit_in_progress = false;
