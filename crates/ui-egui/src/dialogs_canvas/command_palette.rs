@@ -202,7 +202,8 @@ impl CommandPaletteState {
         let shortcut = self.resolve_shortcut(shortcuts, spec.id, spec.default_shortcut);
         let resolved_label = menu_labels
             .map_or(spec.label, |(map, loc)| map.get(spec.id).copied().unwrap_or_else(|| crate::i18n::command_label(loc, spec.id, spec.label)));
-        let score = score_command(q, &spec, resolved_label, search_menu, &shortcut)?;
+        let locale = menu_labels.map_or("en", |(_, loc)| loc);
+        let score = score_command(q, &spec, resolved_label, search_menu, &shortcut, locale)?;
         Some(CommandPaletteEntry {
             id: spec.id,
             label: resolved_label,
@@ -399,22 +400,37 @@ fn build_default_params(command_id: &str, session: Option<&Session>) -> Value {
     Value::Object(obj)
 }
 
-fn score_command(query: &str, spec: &PaletteCandidate<'_>, resolved_label: &str, menu_path: &str, shortcut: &str) -> Option<i32> {
+fn score_command(query: &str, spec: &PaletteCandidate<'_>, resolved_label: &str, menu_path: &str, shortcut: &str, locale: &str) -> Option<i32> {
     use crate::search_match::{WeightedField, match_multi_field};
 
     if query.is_empty() {
         return Some(0);
     }
-    let mut fields = vec![
-        WeightedField::primary(resolved_label, 25),
-        WeightedField::secondary(spec.id, 20),
-        WeightedField::secondary(menu_path, 0),
-        WeightedField::secondary(shortcut, 0),
-        WeightedField::secondary(spec.summary, -100),
-        WeightedField::secondary(spec.beginner, -150),
-    ];
+    let aliases = crate::menus::command_aliases::command_aliases(spec.id);
+    let mut fields = Vec::with_capacity(7 + aliases.len() + 8);
+    fields.push(WeightedField::primary(resolved_label, 25));
+    fields.push(WeightedField::secondary(spec.id, 20));
+    fields.push(WeightedField::secondary(menu_path, 0));
+    fields.push(WeightedField::secondary(shortcut, 0));
+    fields.push(WeightedField::secondary(spec.summary, -100));
+    fields.push(WeightedField::secondary(spec.beginner, -150));
     if resolved_label != spec.label {
         fields.push(WeightedField::secondary(spec.label, 25));
+    }
+    for &alias in aliases {
+        fields.push(WeightedField::secondary(alias, 15));
+    }
+    if let Some(loc_syn) = crate::menus::command_aliases::localized_command_synonyms(locale, spec.id) {
+        for phrase in crate::search_engine::split_synonym_phrases(loc_syn) {
+            fields.push(WeightedField::secondary(phrase, 15));
+        }
+    }
+    if crate::i18n::normalize_locale(locale) != "en"
+        && let Some(en_syn) = crate::menus::command_aliases::localized_command_synonyms("en", spec.id)
+    {
+        for phrase in crate::search_engine::split_synonym_phrases(en_syn) {
+            fields.push(WeightedField::secondary(phrase, 10));
+        }
     }
     match_multi_field(query, &fields).map(|(score, _)| score)
 }

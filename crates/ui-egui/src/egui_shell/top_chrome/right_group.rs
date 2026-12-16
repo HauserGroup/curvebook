@@ -10,14 +10,14 @@ use serde_json::json;
 use crate::UiApp;
 use crate::dialogs_canvas::{ActiveDialog, SplitWorkspaceState};
 use crate::egui_shell::command_palette::{
-    SEARCH_EMPTY_SUBTITLE, commit_unified_search_item, paint_inline_ghost_completion, paint_unified_search_row_content, render_search_empty_state,
-    select_empty_search_quip,
+    SEARCH_EMPTY_SUBTITLE, commit_unified_search_item, disabled_reason_for_item, paint_inline_ghost_completion, paint_unified_search_row_content,
+    render_search_empty_state, select_empty_search_quip,
 };
 use crate::egui_shell::top_bar_fit::SearchVisibility;
 use crate::egui_shell::ui_kit::{InteractiveChromeSpec, LinkButtonSpec, TooltipSpec, link_button, paint_interactive_chrome_with_focus, show_tooltip};
 use crate::egui_shell::{ActionRank, FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::inspect::ZLayer;
-use crate::menus::{command_disabled_reason_for_app, command_tooltip, format_shortcut_for_platform};
+use crate::menus::{command_tooltip, format_shortcut_for_platform};
 use crate::search_engine::{SearchRecents, UnifiedSearchAction, compute_ghost_completion};
 use crate::tr;
 
@@ -428,17 +428,13 @@ pub(super) fn render_inline_search_dropdown(
                             };
                             let border = if is_selected { Stroke::new(tokens.metrics.stroke_thin_pt, tokens.accent) } else { Stroke::NONE };
                             crate::egui_shell::ui_kit::paint_rect_snapped(ui.painter(), rect, row_radius, bg, border, StrokeKind::Inside);
-                            let ellipsized = paint_unified_search_row_content(ui, rect, item, tokens);
+                            let row_paint = paint_unified_search_row_content(ui, rect, item, tokens);
                             let command_id_opt = match &item.action {
                                 UnifiedSearchAction::RunCommand { command_id, .. } => Some(command_id.as_str()),
                                 _ => None,
                             };
                             let wid = format!("toolbar.search_item.{idx}");
-                            let disabled_reason = (!item.enabled).then(|| {
-                                command_id_opt
-                                    .map(|cid| command_disabled_reason_for_app(input.app, cid))
-                                    .unwrap_or_else(|| tr(&input.app.locale, "tooltip.disabled.select_command_sheet"))
-                            });
+                            let disabled_reason = (!item.enabled).then(|| disabled_reason_for_item(input.app, item));
                             meta.record_ranked_response(
                                 ui,
                                 &resp,
@@ -447,12 +443,12 @@ pub(super) fn render_inline_search_dropdown(
                                     role: "button",
                                     label: &item.title,
                                     command_id: command_id_opt,
-                                    value: Some(json!(item.enabled)),
+                                    value: row_paint.subtitle_visible.then(|| json!(item.subtitle)),
                                     enabled: item.enabled,
                                     disabled_reason,
                                     z_layer: ZLayer::DropdownMenu,
-                                    ellipsized,
-                                    full_label: ellipsized.then_some(item.title.as_str()),
+                                    ellipsized: row_paint.title_ellipsized,
+                                    full_label: row_paint.title_ellipsized.then_some(item.title.as_str()),
                                 },
                                 ActionRank::Secondary,
                             );

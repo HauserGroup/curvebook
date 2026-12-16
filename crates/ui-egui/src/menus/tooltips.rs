@@ -519,7 +519,12 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
     match command_id {
         "edit.undo" => i18n::tr(loc, "tooltip.disabled.nothing_undo"),
         "edit.redo" => i18n::tr(loc, "tooltip.disabled.nothing_redo"),
-        "ui.editParams.open"
+        "analysis.updateParams"
+        | "analysis.retargetData"
+        | "analysis.exportCsv"
+        | "analysis.exportJson"
+        | "result.generateReport"
+        | "ui.editParams.open"
         | "ui.result.copyMethodsReport"
         | "ui.result.applyRemediation"
         | "ui.result.inspectDiagnostics"
@@ -532,7 +537,7 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         }
         "ui.result.appendClusterColumn" => i18n::tr(loc, "tooltip.disabled.need_clustering"),
         "ui.table.openFormulaBar" => i18n::tr(loc, "tooltip.disabled.need_mv"),
-        "table.pasteTranspose" => {
+        "table.paste" | "table.pasteTranspose" | "ui.table.clear" | "ui.table.insertColumnOrRows.open" => {
             if doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| ds.frozen) {
                 i18n::tr(loc, "tooltip.disabled.sheet_frozen")
             } else {
@@ -555,6 +560,8 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         }
         "table.sortRows" | "ui.table.sortRowsAsc" | "ui.table.sortRowsDesc" | "ui.table.sortByRowTitles" => sort_rows_disabled_reason_tr(doc, loc),
         "ui.analyze.open" | "ui.analyze.quick" => i18n::tr(loc, "nav.disabled_need_data"),
+        "ui.embeddedTable.format.open" => i18n::tr(loc, "tooltip.disabled.need_embedded_table"),
+        "ui.image.format.open" => i18n::tr(loc, "tooltip.disabled.need_embedded_image"),
         "ui.formatPoints.open" => {
             if doc.graph_sheets.is_empty() {
                 i18n::tr(loc, "tooltip.disabled.need_graph")
@@ -571,14 +578,30 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         | "ui.graph.goToSourceData"
         | "ui.graph.compactLetterDisplay"
         | "ui.applyStyleFrom.open"
-        | "ui.graph.updateFigureStyle" => i18n::tr(loc, "tooltip.disabled.need_graph"),
+        | "ui.graph.updateFigureStyle"
+        | "graph.updateFigureStyle"
+        | "graph.setAxes"
+        | "graph.setKind"
+        | "graph.setSeries"
+        | "graph.setSpec"
+        | "graph.addAnnotation"
+        | "graph.addComparisonBrackets"
+        | "graph.setCompactLetterDisplay"
+        | "graph.applyStyleFrom"
+        | "graph.formatSelectedPoints"
+        | "graph.setRegressionOverlay" => i18n::tr(loc, "tooltip.disabled.need_graph"),
         "ui.applyPipeline.open" => i18n::tr(loc, "tooltip.disabled.need_data_table"),
         "ui.layout.composer.open"
         | "ui.layout.equalizeScaling.open"
         | "ui.layout.bringToFront"
         | "ui.layout.bringForward"
         | "ui.layout.sendBackward"
-        | "ui.layout.sendToBack" => i18n::tr(loc, "tooltip.disabled.need_layout"),
+        | "ui.layout.sendToBack"
+        | "layout.setSpec"
+        | "layout.addPanel"
+        | "layout.alignOrigins"
+        | "layout.equalizeScaling"
+        | "layout.removePanel" => i18n::tr(loc, "tooltip.disabled.need_layout"),
         "ui.text.setFont"
         | "ui.text.setSize"
         | "ui.text.larger"

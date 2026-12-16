@@ -210,6 +210,10 @@ fn lookup_command_entry(command_id: &str) -> Option<&'static CatalogEntry> {
     CATALOG.binary_search_by(|entry| cmp_prefixed_key(entry.key, "cmd.", command_id)).ok().and_then(|idx| CATALOG.get(idx))
 }
 
+fn lookup_synonym_entry(synonym_id: &str) -> Option<&'static CatalogEntry> {
+    CATALOG.binary_search_by(|entry| cmp_prefixed_key(entry.key, "syn.", synonym_id)).ok().and_then(|idx| CATALOG.get(idx))
+}
+
 fn try_tr_in_entries<'a>(entries: impl Iterator<Item = &'a CatalogEntry>, locale: &str, key: &str) -> Option<&'static str> {
     let idx = exact_locale_index(locale)?;
     entries.filter(|entry| entry.key == key).filter_map(|entry| entry.translations.get(idx).copied()).find(|text| !text.trim().is_empty())
@@ -337,6 +341,25 @@ fn try_tr_command_by_index(idx: usize, command_id: &str) -> Option<&'static str>
 pub fn try_tr_command(locale: &str, command_id: &str) -> Option<&'static str> {
     let idx = exact_locale_index(locale)?;
     try_tr_command_by_index(idx, command_id)
+}
+
+fn try_tr_synonym_by_index(idx: usize, synonym_id: &str) -> Option<&'static str> {
+    lookup_synonym_entry(synonym_id).and_then(|entry| entry.translations.get(idx).copied()).filter(|text| !text.trim().is_empty())
+}
+
+/// Look up localized search synonyms strictly for `(locale, synonym_id)` (`syn.<synonym_id>`).
+#[must_use]
+pub fn try_tr_synonym(locale: &str, synonym_id: &str) -> Option<&'static str> {
+    let idx = exact_locale_index(locale)?;
+    try_tr_synonym_by_index(idx, synonym_id)
+}
+
+/// Resolve localized search synonyms for `(locale, synonym_id)` (`syn.<synonym_id>`),
+/// normalizing regional BCP-47 tags without falling back to English when the key does not exist.
+#[must_use]
+pub fn synonym_for_locale(locale: &str, synonym_id: &str) -> Option<&'static str> {
+    let idx = normalized_locale_index(locale);
+    try_tr_synonym_by_index(idx, synonym_id).or_else(|| if idx == 0 { None } else { try_tr_synonym_by_index(0, synonym_id) })
 }
 
 /// Resolve the localized label for `command_id` in `locale`, falling back to `"en"` or `fallback`.

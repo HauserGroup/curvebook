@@ -10,6 +10,7 @@ mod advanced_stats_ui;
 mod analysis_param_footers;
 mod analyze_settings_first;
 mod ancova_multivariate_ui;
+mod bilingual_search;
 mod buffered_studio_edits;
 mod canvas_spatial_a11y;
 mod chrome_motion_scroll;
