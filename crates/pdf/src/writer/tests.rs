@@ -123,3 +123,84 @@ fn outlined_pdf17_emits_actual_text_utf16be_and_pdf14_omits_it() {
     let text14 = String::from_utf8_lossy(&pdf14);
     assert!(!text14.contains("/ActualText"), "PDF 1.4 must not emit PDF 1.5+ /ActualText spans");
 }
+
+#[test]
+fn check_finite_rect_rejects_non_finite_raster_bounds_even_when_fully_cropped() {
+    use super::{check_finite_rect, render_pdf};
+
+    check_finite_rect(RectPt::new(1.0, 2.0, 3.0, 4.0), "finite").expect("finite rect must succeed");
+
+    let bad_rects = [
+        RectPt { x: f64::NAN, y: 0.0, width: 20.0, height: 20.0 },
+        RectPt { x: 0.0, y: f64::INFINITY, width: 20.0, height: 20.0 },
+        RectPt { x: 0.0, y: 0.0, width: f64::NAN, height: 20.0 },
+        RectPt { x: 0.0, y: 0.0, width: 20.0, height: f64::NEG_INFINITY },
+    ];
+    let opts = PdfExportOptions::default();
+
+    for rect in bad_rects {
+        let direct_err = check_finite_rect(rect, "test").expect_err("check_finite_rect must reject non-finite rect");
+        assert!(matches!(direct_err, PdfError::InvalidScene { .. }));
+
+        // Fully cropped raster image (crop.left_pt > width) returns early after check_finite_rect
+        // unless check_finite_rect rejects the non-finite bounds first.
+        let mut scene = ChartScene::new("pdf-nan-raster", "NaN Raster", 100.0, 100.0, None);
+        scene.primitives.push(ScenePrimitive::RasterImage(SceneRasterImage {
+            asset_id: String::from("img"),
+            media_type: ImageMimeKind::Png,
+            pixel_size: (1, 1),
+            rgba: vec![255, 0, 0, 255],
+            bounds_pt: rect,
+            crop: CropInsetsPt { left_pt: 100.0, right_pt: 0.0, top_pt: 0.0, bottom_pt: 0.0 },
+            rotation_deg: 0.0,
+            clip: None,
+        }));
+        let err = render_pdf(&scene, &opts).expect_err("fully cropped raster with non-finite bounds must fail");
+        assert!(matches!(err, PdfError::InvalidScene { .. }), "expected InvalidScene for {rect:?}, got {err:?}");
+    }
+}
+
+#[test]
+fn raw_stream_budget_aborts_incrementally_before_later_primitives() {
+    // First primitive exceeds the 256-byte raw-stream budget; trailing primitive has a NaN
+    // coordinate that would return InvalidScene if StreamCtx::check_raw_stream_budget did not
+    // abort incrementally after primitive 0.
+    let mut big_path = Path2D::new();
+    big_path.commands.push(PathCmd::MoveTo(PointPt::new(10.0, 10.0)));
+    for i in 0..40u32 {
+        big_path.commands.push(PathCmd::LineTo(PointPt::new(20.0 + f64::from(i), 20.0)));
+    }
+    let mut scene = ChartScene::new("pdf-inc-budget", "Inc Budget", 100.0, 100.0, None);
+    scene.primitives.push(ScenePrimitive::Path { path: big_path, fill: None, stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)), clip: None });
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::line(PointPt::new(f64::NAN, 0.0), PointPt::new(10.0, 10.0)),
+        fill: None,
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
+        clip: None,
+    });
+
+    let opts = PdfExportOptions { compress_streams: true, ..PdfExportOptions::default() };
+    let err =
+        render_pdf_page_refs_with_limits(&[&scene], &opts, 256, MAX_PDF_OUTPUT_BYTES).expect_err("must abort incrementally on raw stream budget");
+    assert!(matches!(err, PdfError::ResourceLimit { .. }), "expected ResourceLimit before trailing NaN path, got {err:?}");
+
+    // Exact raw-stream boundary must succeed (projected == raw_stream_limit is allowed).
+    let mut small = ChartScene::new("pdf-exact-budget", "Exact Budget", 100.0, 100.0, None);
+    small.primitives.push(ScenePrimitive::Path {
+        path: Path2D::line(PointPt::new(10.0, 10.0), PointPt::new(20.0, 20.0)),
+        fill: None,
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
+        clip: None,
+    });
+    let uncompressed = render_pdf_page_refs_with_limits(
+        &[&small],
+        &PdfExportOptions { compress_streams: false, ..PdfExportOptions::default() },
+        MAX_PDF_OUTPUT_BYTES,
+        MAX_PDF_OUTPUT_BYTES,
+    )
+    .expect("uncompressed render");
+    let text = String::from_utf8_lossy(&uncompressed);
+    let stream_start = text.find("stream\n").expect("stream start") + "stream\n".len();
+    let exact_len = text.get(stream_start..).and_then(|rest| rest.find("\nendstream")).expect("stream end");
+    render_pdf_page_refs_with_limits(&[&small], &opts, exact_len, MAX_PDF_OUTPUT_BYTES).expect("exact raw_stream_limit boundary must succeed");
+}

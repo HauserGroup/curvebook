@@ -479,3 +479,45 @@ pub const fn figure_style_defaults(profile: FigureStyleProfile, kind: GraphKind)
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn figure_stroke_roles_validate_and_first_non_finite_float() {
+        let valid = FigureStrokeRoles { axis_pt: Some(1.0), grid_pt: Some(0.5), leader_pt: Some(0.75), ..FigureStrokeRoles::default() };
+        assert!(FigureStrokeRoles::default().validate().is_ok());
+        assert!(valid.validate().is_ok());
+        assert_eq!(valid.first_non_finite_float(), None);
+
+        let zero_axis = FigureStrokeRoles { axis_pt: Some(0.0), ..FigureStrokeRoles::default() };
+        assert!(matches!(zero_axis.validate(), Err(DocError::InvalidGraphSpec { field: "figure_style.stroke_roles.axis_pt", .. })));
+
+        let neg_leader = FigureStrokeRoles { leader_pt: Some(-0.25), ..FigureStrokeRoles::default() };
+        assert!(matches!(neg_leader.validate(), Err(DocError::InvalidGraphSpec { field: "figure_style.stroke_roles.leader_pt", .. })));
+
+        let nan_axis = FigureStrokeRoles { axis_pt: Some(f64::NAN), ..FigureStrokeRoles::default() };
+        assert_eq!(nan_axis.first_non_finite_float(), Some("figure_style.stroke_roles.axis_pt"));
+        assert!(matches!(nan_axis.validate(), Err(DocError::InvalidGraphSpec { field: "figure_style.stroke_roles.axis_pt", .. })));
+
+        let inf_grid = FigureStrokeRoles { grid_pt: Some(f64::INFINITY), ..FigureStrokeRoles::default() };
+        assert_eq!(inf_grid.first_non_finite_float(), Some("figure_style.stroke_roles.grid_pt"));
+        assert!(matches!(inf_grid.validate(), Err(DocError::InvalidGraphSpec { field: "figure_style.stroke_roles.grid_pt", .. })));
+    }
+
+    #[test]
+    fn figure_marker_role_validate_rejects_non_positive_and_non_finite() {
+        assert!(FigureMarkerRole::default().validate().is_ok());
+        assert!(FigureMarkerRole { diameter_pt: Some(5.0), outline_pt: Some(1.0) }.validate().is_ok());
+
+        let zero_diameter = FigureMarkerRole { diameter_pt: Some(0.0), outline_pt: Some(1.0) };
+        assert!(matches!(zero_diameter.validate(), Err(DocError::InvalidGraphSpec { field: "figure_style.marker_role.diameter_pt", .. })));
+
+        let neg_outline = FigureMarkerRole { diameter_pt: Some(4.0), outline_pt: Some(-0.5) };
+        assert!(matches!(neg_outline.validate(), Err(DocError::InvalidGraphSpec { field: "figure_style.marker_role.outline_pt", .. })));
+
+        let nan_outline = FigureMarkerRole { diameter_pt: Some(4.0), outline_pt: Some(f64::NAN) };
+        assert!(matches!(nan_outline.validate(), Err(DocError::InvalidGraphSpec { field: "figure_style.marker_role.outline_pt", .. })));
+    }
+}

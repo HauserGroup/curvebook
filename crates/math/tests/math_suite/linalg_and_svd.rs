@@ -677,3 +677,28 @@ fn svd_subnormal_column_returns_finite_singular_values() {
     let s3 = svd(&m3).unwrap();
     assert!(s3.singular_values.iter().all(|v| v.is_finite()), "s3={:?}", s3.singular_values);
 }
+
+#[test]
+fn pivoted_qr_default_tol_matches_lapack_scale_and_rank_cutoff() {
+    // 4 x 3 full-rank matrix scaled by 10 so |R_00| is known and default_tol lies strictly in (0, 1).
+    let a = DenseMatrix::from_row_major(4, 3, vec![10.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0]).unwrap();
+    let qr = qr_col_pivoted(&a).unwrap();
+    let expected_tol = f64::EPSILON * 4.0 * 10.0;
+    assert!((qr.default_tol() - expected_tol).abs() <= 1e-15 * expected_tol, "default_tol={} expected={}", qr.default_tol(), expected_tol);
+    assert_eq!(qr.rank(), 3);
+    assert_eq!(qr.rank_with_tol(qr.default_tol()), qr.rank());
+
+    // Rank-deficient 4 x 3 matrix whose 3rd column is collinear with column 0 up to 1e-16 noise.
+    let b = DenseMatrix::from_row_major(4, 3, vec![5.0, 1.0, 10.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1e-16, 0.0, 0.0, 0.0]).unwrap();
+    let qr_def = qr_col_pivoted(&b).unwrap();
+    assert!(qr_def.default_tol() > 1e-16 && qr_def.default_tol() < 1e-12, "default_tol={}", qr_def.default_tol());
+    assert_eq!(qr_def.rank(), 2);
+    assert!(!qr_def.is_full_rank());
+    assert_eq!(qr_def.rank_with_tol(qr_def.default_tol()), 2);
+
+    // Zero matrix has default_tol == 0.0 and rank 0.
+    let z = DenseMatrix::zeros(3, 2).unwrap();
+    let qr_z = qr_col_pivoted(&z).unwrap();
+    assert_eq!(qr_z.default_tol(), 0.0);
+    assert_eq!(qr_z.rank(), 0);
+}

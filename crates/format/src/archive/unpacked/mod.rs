@@ -513,3 +513,64 @@ pub(super) fn check_subdir_symlinks_contained(root: &ConfinedDir, subdir: &str) 
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod guard_tests {
+    use std::path::Path;
+
+    use curvebook_platform::confined_fs::ConfinedDir;
+
+    use super::{check_subdir_symlinks_contained, validate_unpacked_relative_path, verify_contained_entry};
+    use crate::FormatError;
+
+    #[test]
+    fn validate_unpacked_relative_path_rejects_trailing_slash_and_traversal() {
+        validate_unpacked_relative_path("manifest.json").expect("file path");
+        validate_unpacked_relative_path("sheets/data.csv").expect("nested file path");
+        for bad in ["sheets/", "../secret.json", "/etc/passwd", ""] {
+            assert!(matches!(validate_unpacked_relative_path(bad), Err(FormatError::UnsafePath { .. })), "expected UnsafePath for `{bad}`");
+        }
+    }
+
+    #[test]
+    fn verify_contained_entry_and_subdir_symlinks_enforce_containment() {
+        let base = std::env::temp_dir().join(format!("cb_unpacked_guards_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root_dir = base.join("proj.curvebook.d");
+        let outside_dir = base.join("outside");
+        std::fs::create_dir_all(root_dir.join("sheets")).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        std::fs::write(root_dir.join("sheets/a.csv"), b"x,y\n1,2\n").unwrap();
+        std::fs::write(outside_dir.join("secret.csv"), b"secret").unwrap();
+
+        let confined = ConfinedDir::open_ambient(&root_dir).unwrap();
+        verify_contained_entry(&confined, "sheets/a.csv", true).expect("existing regular file");
+        verify_contained_entry(&confined, "sheets/new.csv", false).expect("missing file allowed when !must_exist");
+        assert!(matches!(verify_contained_entry(&confined, "sheets/missing.csv", true), Err(FormatError::MissingArchiveEntry { .. })));
+        assert!(matches!(verify_contained_entry(&confined, "sheets", false), Err(FormatError::Io(_))));
+        assert!(matches!(verify_contained_entry(&confined, "sheets/a.csv/child", true), Err(FormatError::MissingArchiveEntry { .. })));
+        assert!(matches!(verify_contained_entry(&confined, "sheets/a.csv/child", false), Err(FormatError::Io(_))));
+        assert!(matches!(verify_contained_entry(&confined, "../outside/secret.csv", true), Err(FormatError::UnsafePath { .. })));
+
+        check_subdir_symlinks_contained(&confined, "assets").expect("missing subdir is ok");
+        check_subdir_symlinks_contained(&confined, "sheets").expect("clean subdir is ok");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            symlink(Path::new("a.csv"), root_dir.join("sheets/in_tree.csv")).unwrap();
+            verify_contained_entry(&confined, "sheets/in_tree.csv", true).expect("in-tree symlink ok");
+            check_subdir_symlinks_contained(&confined, "sheets").expect("in-tree subdir symlink ok");
+
+            symlink(outside_dir.join("secret.csv"), root_dir.join("sheets/escape.csv")).unwrap();
+            assert!(matches!(verify_contained_entry(&confined, "sheets/escape.csv", true), Err(FormatError::UnsafePath { .. })));
+            assert!(matches!(check_subdir_symlinks_contained(&confined, "sheets"), Err(FormatError::UnsafePath { .. })));
+
+            symlink(&outside_dir, root_dir.join("assets")).unwrap();
+            assert!(matches!(check_subdir_symlinks_contained(&confined, "assets"), Err(FormatError::UnsafePath { .. })));
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

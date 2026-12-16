@@ -64,7 +64,6 @@ crates/format/src/xlsx/mod.rs	1230
 crates/format/tests/format_suite/external_archive_interop.rs	3658
 crates/format/tests/format_suite/schema_and_migrations.rs	2072
 crates/format/tests/format_suite/xlsx_and_delimited.rs	1691
-crates/math/src/dist/core.rs	1223
 crates/math/src/dist/noncentral.rs	1393
 crates/math/src/dist/studentized_range.rs	1758
 crates/math/src/linalg/qr.rs	1413

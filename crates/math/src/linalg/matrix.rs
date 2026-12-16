@@ -382,4 +382,17 @@ mod tests {
         assert!(matches!(DenseMatrix::zeros(side, side), Err(MathError::InvalidParameter { name: "matrix_elements", .. })));
         assert!(matches!(DenseMatrix::from_row_major(side, side, Vec::new()), Err(MathError::InvalidParameter { name: "matrix_elements", .. })));
     }
+
+    #[test]
+    fn column_vec_copies_in_bounds_columns_and_rejects_out_of_bounds() {
+        let m = DenseMatrix::from_row_major(3, 2, vec![1.5, -2.5, 3.0, 4.25, -5.5, 6.75]).unwrap();
+        assert_eq!(m.column_vec(0), Some(vec![1.5, 3.0, -5.5]));
+        assert_eq!(m.column_vec(1), Some(vec![-2.5, 4.25, 6.75]));
+        assert_eq!(m.column_vec(2), None);
+        assert_eq!(m.column_vec(99), None);
+
+        let empty = DenseMatrix::zeros(0, 3).unwrap();
+        assert_eq!(empty.column_vec(0), Some(vec![]));
+        assert_eq!(empty.column_vec(3), None);
+    }
 }

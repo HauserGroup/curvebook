@@ -468,3 +468,48 @@ impl From<LayoutItemLimitError> for DocError {
         Self::TooManyLayoutItems { count: err.count, max: err.max }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_title_with_mode_enforces_strict_and_normalizes_oversized() {
+        let mut warnings = Vec::new();
+        let mut exact = "a".repeat(MAX_TITLE_BYTES);
+        assert!(validate_title_with_mode(&mut exact, "sheet title", ValidationMode::Strict, &mut warnings).is_ok());
+        assert!(warnings.is_empty());
+
+        let mut too_long = "a".repeat(MAX_TITLE_BYTES + 1);
+        assert_eq!(
+            validate_title_with_mode(&mut too_long, "sheet title", ValidationMode::Strict, &mut warnings),
+            Err(DocError::TitleTooLong { byte_len: MAX_TITLE_BYTES + 1, max: MAX_TITLE_BYTES })
+        );
+        assert_eq!(too_long.len(), MAX_TITLE_BYTES + 1);
+        assert!(warnings.is_empty());
+
+        let mut multibyte = "é".repeat(MAX_TITLE_BYTES);
+        assert!(validate_title_with_mode(&mut multibyte, "axis title", ValidationMode::Normalize, &mut warnings).is_ok());
+        assert!(multibyte.len() <= MAX_TITLE_BYTES);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("axis title"));
+    }
+
+    #[test]
+    fn validate_data_sets_and_sheet_cells_enforce_upper_bounds() {
+        assert!(validate_data_sets(0).is_ok());
+        assert!(validate_data_sets(MAX_DATA_SETS).is_ok());
+        assert_eq!(validate_data_sets(MAX_DATA_SETS + 1), Err(DocError::TooManyDataSets { count: MAX_DATA_SETS + 1, max: MAX_DATA_SETS }));
+
+        assert!(validate_sheet_cells(0).is_ok());
+        assert!(validate_sheet_cells(MAX_SHEET_CELLS).is_ok());
+        assert_eq!(validate_sheet_cells(MAX_SHEET_CELLS + 1), Err(DocError::TooManyCells { count: MAX_SHEET_CELLS + 1, max: MAX_SHEET_CELLS }));
+    }
+
+    #[test]
+    fn validate_cell_grid_computes_total_and_rejects_budget_or_overflow() {
+        assert_eq!(validate_cell_grid(10, 4, 3, 2), Ok(140));
+        assert_eq!(validate_cell_grid(MAX_ROWS, 31, 1, 0), Err(DocError::TooManyCells { count: 31_000_000, max: MAX_SHEET_CELLS }));
+        assert_eq!(validate_cell_grid(usize::MAX, 2, 2, 0), Err(DocError::TooManyCells { count: usize::MAX, max: MAX_SHEET_CELLS }));
+    }
+}

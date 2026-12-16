@@ -237,3 +237,70 @@ pub(super) fn guard_non_project_write_target(
     let dest_str = dest.to_string_lossy();
     policy.guard_non_project_write_target(&dest_str, kind, active).map_err(|err| errors::result_from_engine_error(&err))
 }
+
+#[cfg(test)]
+mod guard_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    use curvebook_engine::ExternalPathPolicy;
+    use curvebook_platform::WorkdirGuard;
+    use serde_json::json;
+
+    use super::{check_not_cancelled, guard_non_project_write_target, validate_inferred_save_extension};
+    use crate::tools::{McpServerState, ToolCallError};
+
+    #[test]
+    fn check_not_cancelled_reports_cancelled_token() {
+        let mut state = McpServerState::new();
+        assert!(check_not_cancelled(&state, "save_file").is_none());
+
+        state.set_active_cancel_token(Some(Arc::new(AtomicBool::new(true))));
+        let res = check_not_cancelled(&state, "save_file").expect("cancelled token must return error result");
+        assert!(res.is_error);
+        assert_eq!(res.structured_content.as_ref().and_then(|v| v.get("code")), Some(&json!("cancelled")));
+    }
+
+    #[test]
+    fn validate_inferred_save_extension_rejects_non_project_and_escaping_paths() {
+        let dir = std::env::temp_dir().join(format!("cb_mcp_save_ext_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let policy = ExternalPathPolicy::from_guard(WorkdirGuard::new(&dir).unwrap());
+
+        assert!(validate_inferred_save_extension(&policy, &dir.join("ok.curvebook")).unwrap().is_ok());
+        assert!(validate_inferred_save_extension(&policy, &dir.join("ok.cbtemplate")).unwrap().is_ok());
+        assert!(validate_inferred_save_extension(&policy, &dir.join("ok.curvebook.d")).unwrap().is_ok());
+
+        let bad_ext = validate_inferred_save_extension(&policy, &dir.join("data.csv")).expect_err("non-project extension must fail");
+        assert!(matches!(bad_ext, ToolCallError::InvalidParams(_)));
+
+        let escaped = validate_inferred_save_extension(&policy, &dir.join("../escape.curvebook")).expect("policy error returns ToolCallResult");
+        let err_res = escaped.expect_err("escaping path must be rejected");
+        assert!(err_res.is_error);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn guard_non_project_write_target_blocks_overwriting_active_project() {
+        let dir = std::env::temp_dir().join(format!("cb_mcp_write_guard_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let active_project = dir.join("study.curvebook");
+        std::fs::write(&active_project, b"placeholder").unwrap();
+
+        let state = McpServerState::new();
+        guard_non_project_write_target(&state, &dir.join("export.csv"), "csv", Some(&active_project)).expect("distinct export target allowed");
+
+        let blocked = guard_non_project_write_target(&state, &active_project, "csv", Some(&active_project))
+            .expect_err("export must not overwrite active project");
+        assert!(blocked.is_error);
+
+        let blocked_tpl = guard_non_project_write_target(&state, &active_project, "cbtemplate", Some(&active_project))
+            .expect_err("template save must not overwrite active project");
+        assert!(blocked_tpl.is_error);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
