@@ -347,4 +347,87 @@ fn discover_host_system_faces() -> Vec<Arc<LoadedFontFace>> {
     out
 }
 
+#[cfg(test)]
+mod tests {
+    use curvebook_testkit::TempDirGuard;
+
+    use super::*;
+
+    #[test]
+    fn is_safe_relative_manifest_path_accepts_relative_and_rejects_traversal_and_absolute() {
+        assert!(is_safe_relative_manifest_path("Regular.ttf"));
+        assert!(is_safe_relative_manifest_path("fonts/Sans-Regular.otf"));
+
+        assert!(!is_safe_relative_manifest_path(""));
+        assert!(!is_safe_relative_manifest_path("/etc/passwd"));
+        assert!(!is_safe_relative_manifest_path("../escape.ttf"));
+        assert!(!is_safe_relative_manifest_path("sub/../escape.ttf"));
+        assert!(!is_safe_relative_manifest_path("C:font.ttf"));
+        assert!(!is_safe_relative_manifest_path("C:\\Windows\\Fonts\\font.ttf"));
+        assert!(!is_safe_relative_manifest_path("sub\\..\\escape.ttf"));
+        assert!(!is_safe_relative_manifest_path("\\leading.ttf"));
+        assert!(!is_safe_relative_manifest_path("."));
+        assert!(!is_safe_relative_manifest_path("./Regular.ttf"));
+    }
+
+    #[test]
+    fn collect_font_files_bounded_respects_extension_depth_symlink_and_count_caps() {
+        let guard = TempDirGuard::new("text-collect-fonts-bounded").expect("create temp dir");
+        let root = guard.path();
+
+        std::fs::write(root.join("a.ttf"), b"font").expect("write a.ttf");
+        std::fs::write(root.join("b.OTF"), b"font").expect("write b.OTF");
+        std::fs::write(root.join("c.ttc"), b"font").expect("write c.ttc");
+        std::fs::write(root.join("notes.txt"), b"ignore").expect("write notes.txt");
+
+        let depth3 = root.join("d1").join("d2").join("d3");
+        let depth4 = depth3.join("d4");
+        std::fs::create_dir_all(&depth4).expect("create nested dirs");
+        std::fs::write(depth3.join("ok.ttf"), b"font").expect("write depth3 ok.ttf");
+        std::fs::write(depth4.join("too_deep.ttf"), b"font").expect("write depth4 too_deep.ttf");
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("a.ttf"), root.join("link.ttf")).expect("create symlink");
+        }
+
+        let mut found = Vec::new();
+        collect_font_files_bounded(root, 0, &mut found);
+        assert_eq!(found, vec![root.join("a.ttf"), root.join("b.OTF"), root.join("c.ttc"), depth3.join("ok.ttf")]);
+
+        let cap_guard = TempDirGuard::new("text-collect-fonts-cap").expect("create cap temp dir");
+        for i in 0..(MAX_DIR_FONTS + 8) {
+            std::fs::write(cap_guard.path().join(format!("f_{i:03}.ttf")), b"font").expect("write font");
+        }
+        let mut capped = Vec::new();
+        collect_font_files_bounded(cap_guard.path(), 0, &mut capped);
+        assert_eq!(capped.len(), MAX_DIR_FONTS);
+    }
+
+    #[test]
+    fn read_regular_text_no_symlink_reads_bounded_utf8_and_rejects_oversized_invalid_and_symlinks() {
+        let guard = TempDirGuard::new("text-read-regular-no-symlink").expect("create temp dir");
+        let root = guard.path();
+
+        let manifest = root.join("manifest.txt");
+        std::fs::write(&manifest, "ui Regular.ttf\n").expect("write manifest");
+        assert_eq!(read_regular_text_no_symlink(&manifest, 64), Ok(String::from("ui Regular.ttf\n")));
+        assert_eq!(read_regular_text_no_symlink(&manifest, 4), Err(()));
+
+        let invalid_utf8 = root.join("invalid.txt");
+        std::fs::write(&invalid_utf8, [0xFFu8, 0xFEu8]).expect("write invalid utf8");
+        assert_eq!(read_regular_text_no_symlink(&invalid_utf8, 64), Err(()));
+
+        assert_eq!(read_regular_text_no_symlink(root, 64), Err(()));
+        assert_eq!(read_regular_text_no_symlink(&root.join("missing.txt"), 64), Err(()));
+
+        #[cfg(unix)]
+        {
+            let link = root.join("manifest_link.txt");
+            std::os::unix::fs::symlink(&manifest, &link).expect("create symlink");
+            assert_eq!(read_regular_text_no_symlink(&link, 64), Err(()));
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------

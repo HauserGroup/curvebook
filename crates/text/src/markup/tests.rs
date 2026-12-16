@@ -315,3 +315,25 @@ fn shape_bidi_runs_fast_path_and_rtl_combining_mirroring() {
     let visual = reorder_visual_bidi(hebrew_with_mark, TextDirection::Rtl);
     assert_eq!(visual, "\u{05D1}\u{05D0}\u{05B8}");
 }
+
+#[test]
+fn unwrap_outer_math_delimiters_matches_only_full_balanced_wrappers() {
+    use super::unwrap_outer_math_delimiters;
+
+    assert_eq!(unwrap_outer_math_delimiters("$x + y$"), Some("x + y"));
+    assert_eq!(unwrap_outer_math_delimiters(r"$$\frac{a}{b}$$"), Some(r"\frac{a}{b}"));
+    assert_eq!(unwrap_outer_math_delimiters("$a$ + $b$"), None);
+    assert_eq!(unwrap_outer_math_delimiters("$$a$$ extra"), None);
+    assert_eq!(unwrap_outer_math_delimiters("$100"), None);
+    assert_eq!(unwrap_outer_math_delimiters("plain text"), None);
+    assert_eq!(unwrap_outer_math_delimiters(""), None);
+}
+
+#[test]
+fn sanitize_metadata_text_strips_directives_markup_controls_and_ignorables() {
+    use super::sanitize_metadata_text;
+
+    assert_eq!(sanitize_metadata_text("<align=\"center\"><size=\"14\">CO<sub>2</sub>\n\t<b>Flux</b></size></align>"), "CO2 Flux");
+    assert_eq!(sanitize_metadata_text("\x00\x07\u{200B}Dose\r\n\tResponse\x1F\u{FEFF}"), "Dose Response");
+    assert_eq!(sanitize_metadata_text("  \n\t\r  "), "");
+}

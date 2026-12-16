@@ -443,3 +443,46 @@ impl OutlinePen for GlyphOutlinePen<'_> {
         self.out.push(GlyphOutlineCmd::Close);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glyf_budget_state_enforces_component_and_point_limits() {
+        let mut comp_budget = GlyfBudgetState::new();
+        for _ in 0..MAX_TTF_TOTAL_COMPONENTS {
+            assert_eq!(comp_budget.consume_component(), Some(()));
+        }
+        assert_eq!(comp_budget.remaining_components, 0);
+        assert_eq!(comp_budget.consume_component(), None);
+
+        let mut pt_budget = GlyfBudgetState::new();
+        assert_eq!(pt_budget.consume_points(MAX_TTF_TOTAL_POINTS - 10), Some(()));
+        assert_eq!(pt_budget.remaining_points, 10);
+        assert_eq!(pt_budget.consume_points(11), None);
+        assert_eq!(pt_budget.consume_points(10), Some(()));
+        assert_eq!(pt_budget.remaining_points, 0);
+        assert_eq!(pt_budget.consume_points(1), None);
+    }
+
+    #[test]
+    fn bounded_charstring_context_enforces_call_and_byte_limits() {
+        let empty = Index::Empty;
+
+        let byte_limited =
+            BoundedCharstringContext { inner: (&[], &empty, &empty, &empty), remaining_calls: Cell::new(10), remaining_bytes: Cell::new(8) };
+        assert_eq!(byte_limited.consume_call(5), Ok(()));
+        assert_eq!(byte_limited.remaining_calls.get(), 9);
+        assert_eq!(byte_limited.remaining_bytes.get(), 3);
+        assert!(matches!(byte_limited.consume_call(4), Err(FontModelError::LimitExceeded)));
+        assert_eq!(byte_limited.consume_call(3), Ok(()));
+        assert_eq!(byte_limited.remaining_bytes.get(), 0);
+
+        let call_limited =
+            BoundedCharstringContext { inner: (&[], &empty, &empty, &empty), remaining_calls: Cell::new(2), remaining_bytes: Cell::new(1024) };
+        assert_eq!(call_limited.consume_call(1), Ok(()));
+        assert_eq!(call_limited.consume_call(1), Ok(()));
+        assert!(matches!(call_limited.consume_call(0), Err(FontModelError::LimitExceeded)));
+    }
+}
