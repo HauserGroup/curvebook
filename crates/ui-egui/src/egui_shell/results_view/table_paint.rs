@@ -602,7 +602,7 @@ fn paint_result_cell_text_and_tooltip(ui: &mut egui::Ui, ctx: &ResultCellPaintCt
         return (false, None);
     }
     let col = if fmt.is_ambiguous {
-        tokens.role_cat
+        tokens.warning
     } else if fmt.is_muted {
         tokens.text_muted
     } else if fmt.is_significant {
