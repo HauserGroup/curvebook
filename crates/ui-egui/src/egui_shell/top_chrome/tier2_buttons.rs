@@ -558,7 +558,7 @@ pub(super) fn render_anchor_split_button(
     let chev_size = 4.5_f32;
     let content_w = galley.size().x + chev_gap + chev_size;
     let start_x = bot_rect.center().x - content_w * 0.5;
-    let text_y = crate::egui_shell::ui_kit::centered_singleline_text_y(bot_rect, &galley);
+    let text_y = crate::egui_shell::ui_kit::centered_singleline_text_y(ui.painter(), bot_rect, &galley);
     let text_w = galley.size().x;
     ui.painter().with_clip_rect(bot_rect).galley(Pos2::new(start_x, text_y), galley, label_fg);
     let chev_center = Pos2::new(start_x + text_w + chev_gap + chev_size * 0.5, bot_rect.center().y + 0.5);
@@ -640,7 +640,7 @@ pub(super) fn render_anchor_button(
     };
     let galley = ui.painter().layout_no_wrap(act.label.clone(), FontId::proportional(m.font_ui_small_pt), label_fg);
     let text_x = bot_rect.center().x - galley.size().x * 0.5;
-    let text_y = crate::egui_shell::ui_kit::centered_singleline_text_y(bot_rect, &galley);
+    let text_y = crate::egui_shell::ui_kit::centered_singleline_text_y(ui.painter(), bot_rect, &galley);
     ui.painter().with_clip_rect(bot_rect).galley(Pos2::new(text_x, text_y), galley, label_fg);
 
     #[cfg(any(test, feature = "test-support"))]

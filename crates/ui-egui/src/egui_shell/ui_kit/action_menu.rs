@@ -460,7 +460,7 @@ fn render_action_menu_item_row(
         let sc_color = if item.enabled { tokens.text_muted } else { tokens.text_disabled };
         let sc_galley = ui.painter().layout_no_wrap(sc.to_owned(), FontId::proportional(m.font_ui_small_pt), sc_color);
         let sc_w = sc_galley.size().x;
-        let sc_pos = Pos2::new(rect.right() - m.space_md - sc_w, rect.center().y - sc_galley.size().y * 0.5);
+        let sc_pos = Pos2::new(rect.right() - m.space_md - sc_w, super::centered_singleline_text_y(ui.painter(), rect, &sc_galley));
         ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley(sc_pos, sc_galley, sc_color);
         m.space_xl + sc_w.ceil()
     } else {
@@ -472,7 +472,7 @@ fn render_action_menu_item_row(
     let text_max_w = (text_right - text_left).max(m.space_xl);
     let (galley, ellipsized) = elided_galley(ui.painter(), item.label, FontId::proportional(layout.font_size), fg, text_max_w, true);
     let text_clip = Rect::from_min_max(Pos2::new(text_left - 1.0, rect.top()), Pos2::new(text_right + 1.0, rect.bottom())).intersect(ui.clip_rect());
-    ui.painter().with_clip_rect(text_clip).galley(Pos2::new(text_left, rect.center().y - galley.size().y * 0.5), galley, fg);
+    ui.painter().with_clip_rect(text_clip).galley(Pos2::new(text_left, super::centered_singleline_text_y(ui.painter(), rect, &galley)), galley, fg);
 
     let ak_label = item.label.to_owned();
     let ak_role = item.a11y_role;
@@ -538,7 +538,7 @@ fn render_action_menu_entries(
                     let hdr_font = FontId::proportional((m.font_ui_small_pt - 1.0).max(10.0));
                     let (galley, _) = elided_galley(ui.painter(), title, hdr_font, tokens.text_muted, text_max_w, true);
                     ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley(
-                        Pos2::new(text_left, rect.center().y - galley.size().y * 0.5),
+                        Pos2::new(text_left, super::centered_singleline_text_y(ui.painter(), rect, &galley)),
                         galley,
                         tokens.text_muted,
                     );

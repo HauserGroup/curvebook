@@ -209,7 +209,7 @@ fn render_group_caption_row(ui: &mut egui::Ui, tokens: &Tokens, group: &Captione
 
 pub(super) fn paint_toolbar_caption(ui: &egui::Ui, tokens: &Tokens, caption: &str, rect: Rect) {
     let galley = ui.painter().layout_no_wrap(caption.to_owned(), FontId::proportional(tokens.metrics.font_ui_small_pt), tokens.text_muted);
-    let pos = Pos2::new(rect.center().x - galley.size().x * 0.5, crate::egui_shell::ui_kit::centered_singleline_text_y(rect, &galley));
+    let pos = Pos2::new(rect.center().x - galley.size().x * 0.5, crate::egui_shell::ui_kit::centered_singleline_text_y(ui.painter(), rect, &galley));
     ui.painter().with_clip_rect(rect).galley(pos, galley, tokens.text_muted);
 }
 
@@ -995,7 +995,10 @@ fn render_trailing_utilities_section(
                 IconWeight::Toolbar,
                 icon_pal,
             );
-            let text_pos = Pos2::new(start_x + icon_sz + inner_gap, crate::egui_shell::ui_kit::centered_singleline_text_y(pill_rect, &text_galley));
+            let text_pos = Pos2::new(
+                start_x + icon_sz + inner_gap,
+                crate::egui_shell::ui_kit::centered_singleline_text_y(ui.painter(), pill_rect, &text_galley),
+            );
             clip.galley(text_pos, text_galley, text_fg);
 
             let search_title = tr(&app.locale, "toolbar.palette");

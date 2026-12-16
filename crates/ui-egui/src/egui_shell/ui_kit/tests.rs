@@ -462,24 +462,21 @@ fn r20_14_link_button_uses_text_link_pointing_hand_hover_underline_min_24pt_and_
 }
 
 #[test]
-fn centered_singleline_text_y_aligns_painted_glyph_bounds_to_rect_center() {
+fn centered_singleline_text_y_aligns_fixed_cap_height_across_sibling_labels() {
     let ctx = egui::Context::default();
     crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
     let tokens = Tokens::for_mode(UiThemeMode::Light);
-    let rect = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(64.0, 20.0));
+    let rect = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(120.0, 24.0));
     ctx.run_ui(egui::RawInput::default(), |ui| {
-        let font = FontId::proportional(tokens.metrics.font_ui_small_pt);
-        for label in ["Folders", "«", "⌘K"] {
-            let (galley, _) = elided_galley(ui.painter(), label, font.clone(), tokens.text_primary, 60.0, false);
-            let y = centered_singleline_text_y(rect, &galley);
-            if galley.mesh_bounds.is_finite() && galley.mesh_bounds.height() > 0.0 {
-                let painted_center = y + galley.mesh_bounds.center().y;
-                assert!(
-                    (painted_center - rect.center().y).abs() < 0.01,
-                    "label `{label}` painted center {painted_center} drifted from rect center {}",
-                    rect.center().y
-                );
-            }
+        let font = FontId::proportional(tokens.metrics.font_ui_body_pt);
+        let (h_galley, _) = elided_galley(ui.painter(), "H", font.clone(), tokens.text_primary, 120.0, false);
+        let h_y = centered_singleline_text_y(ui.painter(), rect, &h_galley);
+        let tol = 0.5 / ui.painter().pixels_per_point() + 1e-4;
+        assert!((h_y + h_galley.mesh_bounds.center().y - rect.center().y).abs() <= tol);
+        for label in ["Both", "Upper", "Lower", "Apply Style From", "SD", "Okabe-Ito", "px", "mm", "in"] {
+            let (galley, _) = elided_galley(ui.painter(), label, font.clone(), tokens.text_primary, 120.0, false);
+            let y = centered_singleline_text_y(ui.painter(), rect, &galley);
+            assert!((y - h_y).abs() < 0.01, "label `{label}` text_y {y} drifted from `H` {h_y}");
         }
     })
     .drop_without_applying_deltas();

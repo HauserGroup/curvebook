@@ -22,6 +22,8 @@ mod action_menu;
 mod controls;
 mod gallery;
 #[cfg(test)]
+mod surfaces_tests;
+#[cfg(test)]
 mod tests;
 mod tooltips;
 
@@ -297,7 +299,7 @@ pub(super) fn plain_clipped_label_with_tooltip(
     let has_tip = tooltip.is_some_and(|t| !t.trim().is_empty());
     let sense = if has_tip { static_text_sense(ui).union(Sense::hover()) } else { static_text_sense(ui) };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
-    paint_static_text(ui, &resp, Pos2::new(rect.left(), rect.center().y - galley.size().y * 0.5), galley, color);
+    paint_static_text(ui, &resp, Pos2::new(rect.left(), centered_singleline_text_y(ui.painter(), rect, &galley)), galley, color);
     if has_tip || elided {
         let tokens = Tokens::get(ui.ctx());
         let _ = show_domain_help_tooltip(ui, &tokens, resp, true, None, elided, text, tooltip, tooltip_mode);
@@ -333,7 +335,7 @@ pub(super) fn clipped_label(ui: &mut Ui, meta: &mut FrameInspectMeta, spec: Clip
         return None;
     }
     let (rect, resp) = ui.allocate_exact_size(size, static_text_sense(ui));
-    paint_static_text(ui, &resp, Pos2::new(rect.left(), rect.center().y - galley.size().y * 0.5), galley, spec.color);
+    paint_static_text(ui, &resp, Pos2::new(rect.left(), centered_singleline_text_y(ui.painter(), rect, &galley)), galley, spec.color);
     let full = spec.text.to_owned();
     let enabled = ui.is_enabled();
     resp.widget_info(move || WidgetInfo::labeled(Role::Label, enabled, full.clone()));

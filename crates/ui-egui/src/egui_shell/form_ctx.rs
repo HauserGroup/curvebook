@@ -733,7 +733,8 @@ impl<'a> FormCtx<'a> {
                 StrokeKind::Inside,
             );
             let (galley, ellipsized) = ui_kit::elided_galley(row.ui.painter(), spec.value_text, val_font, text_col, (val_w - 6.0).max(16.0), true);
-            let text_pos = Pos2::new(val_rect.center().x - galley.size().x * 0.5, ui_kit::centered_singleline_text_y(val_rect, &galley));
+            let text_pos =
+                Pos2::new(val_rect.center().x - galley.size().x * 0.5, ui_kit::centered_singleline_text_y(row.ui.painter(), val_rect, &galley));
             row.ui.painter().with_clip_rect(val_rect.shrink(2.0)).galley(text_pos, galley, text_col);
             let val_name = format!("{}: {}", spec.label, spec.value_text);
             val_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, enabled, val_name.clone()));

@@ -204,9 +204,9 @@ fn paint_script_glyph(ui: &egui::Ui, rect: Rect, tokens: &Tokens, is_superscript
     let kern = 0.5_f32;
     let total_w = base_galley.size().x + kern + script_galley.size().x;
     let start_x = rect.center().x - 0.5 * total_w;
-    let base_y = centered_singleline_text_y(rect, &base_galley);
+    let base_y = centered_singleline_text_y(ui.painter(), rect, &base_galley);
     let script_shift = if is_superscript { -m.space_xs } else { m.space_xs };
-    let script_y = centered_singleline_text_y(rect, &script_galley) + script_shift;
+    let script_y = centered_singleline_text_y(ui.painter(), rect, &script_galley) + script_shift;
 
     ui.painter().galley(pos2(start_x, base_y), base_galley.clone(), fg);
     ui.painter().galley(pos2(start_x + base_galley.size().x + kern, script_y), script_galley, fg);
@@ -216,7 +216,7 @@ fn paint_script_glyph(ui: &egui::Ui, rect: Rect, tokens: &Tokens, is_superscript
 fn paint_centered_glyph(ui: &egui::Ui, rect: Rect, glyph: &str, font_size: f32, fg: Color32) {
     let galley = ui.painter().layout_no_wrap(glyph.to_owned(), FontId::proportional(font_size), fg);
     let x = rect.center().x - 0.5 * galley.size().x;
-    let y = centered_singleline_text_y(rect, &galley);
+    let y = centered_singleline_text_y(ui.painter(), rect, &galley);
     ui.painter().galley(pos2(x, y), galley, fg);
 }
 

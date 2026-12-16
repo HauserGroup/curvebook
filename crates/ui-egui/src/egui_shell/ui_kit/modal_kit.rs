@@ -188,7 +188,7 @@ pub(in crate::egui_shell) fn underline_tab_button(
         let pad_x = tokens.metrics.space_sm.max(8.0);
         let max_text_w = (rect.width() - pad_x * 2.0).max(8.0);
         let (galley, elided) = elided_galley(ui.painter(), label, font_id, text_color, max_text_w, false);
-        let text_pos = egui::Pos2::new(rect.left() + pad_x, rect.center().y - galley.size().y * 0.5);
+        let text_pos = egui::Pos2::new(rect.left() + pad_x, super::centered_singleline_text_y(ui.painter(), rect, &galley));
         ui.painter().galley(text_pos, galley, text_color);
         if selected {
             let line_h = tokens.metrics.stroke_focus_pt;
@@ -905,7 +905,7 @@ pub(crate) fn link_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectM
     resp = if spec.enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp.on_hover_cursor(egui::CursorIcon::Default) };
 
     let text_x = if spec.center_text { rect.left() + ((rect.width() - galley.size().x) * 0.5).max(pad_x) } else { rect.left() + pad_x };
-    let text_y = rect.center().y - galley.size().y * 0.5;
+    let text_y = super::centered_singleline_text_y(ui.painter(), rect, &galley);
     let text_pos = Pos2::new(text_x, text_y);
     let visible = rect.intersect(ui.clip_rect());
     if visible.is_positive() {

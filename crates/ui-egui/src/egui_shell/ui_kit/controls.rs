@@ -56,7 +56,7 @@ pub(in crate::egui_shell) fn switch_row(ui: &mut Ui, tokens: &Tokens, meta: &mut
     if ui.is_rect_visible(rect) {
         let ppp = ui.painter().pixels_per_point();
         let label_rect = Rect::from_min_max(rect.min, Pos2::new((rect.right() - track_w - m.space_md).max(rect.left()), rect.bottom()));
-        let text_y = centered_singleline_text_y(label_rect, &galley);
+        let text_y = centered_singleline_text_y(ui.painter(), label_rect, &galley);
         ui.painter().with_clip_rect(label_rect.intersect(ui.clip_rect())).galley(Pos2::new(label_rect.left(), text_y), galley, fg);
 
         let track_rect =
@@ -320,7 +320,7 @@ pub(in crate::egui_shell) fn tick_slider(ui: &mut Ui, tokens: &Tokens, meta: &mu
                 // Visible value readout beside the slider.
                 if !spec.value_text.is_empty() {
                     let val_x = row_rect.right() - val_galley.size().x;
-                    let val_y = centered_singleline_text_y(row_rect, &val_galley);
+                    let val_y = centered_singleline_text_y(ui.painter(), row_rect, &val_galley);
                     ui.painter().galley(Pos2::new(val_x, val_y), val_galley, val_fg);
                 }
             }
@@ -450,7 +450,7 @@ fn render_tick_slider_stops(
                 );
             }
             let text_x = cell_rect.center().x - galley.size().x * 0.5;
-            let text_y = centered_singleline_text_y(cell_rect, &galley);
+            let text_y = centered_singleline_text_y(ui.painter(), cell_rect, &galley);
             ui.painter().with_clip_rect(cell_rect).galley(Pos2::new(text_x, text_y), galley, tick_fg);
         }
         let stop_lbl = stop.label.to_owned();
@@ -730,7 +730,7 @@ pub(in crate::egui_shell) fn paint_status_badge_in_rect(painter: &egui::Painter,
         clipped.circle_filled(egui::pos2(cursor_x + 3.0, rect.center().y), 3.0, fg);
         cursor_x += cue_w;
     }
-    let text_pos = egui::pos2(cursor_x, rect.center().y - text_galley.size().y * 0.5);
+    let text_pos = egui::pos2(cursor_x, centered_singleline_text_y(painter, rect, &text_galley));
     clipped.galley(text_pos, text_galley, fg);
 }
 

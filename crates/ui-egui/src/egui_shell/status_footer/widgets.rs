@@ -253,7 +253,7 @@ fn paint_footer_chip_visuals(ui: &egui::Ui, tokens: &Tokens, resp: &Response, v:
         paint_icon_with_palette_at(&painter, Pos2::new(start_x + v.icon_sz * 0.5, v.rect.center().y), v.icon_sz, icon_id, icon_weight, icon_palette);
         text_x += v.icon_sz + v.icon_gap;
     }
-    let text_pos = Pos2::new(text_x, v.rect.center().y - v.galley.size().y * 0.5);
+    let text_pos = Pos2::new(text_x, crate::egui_shell::ui_kit::centered_singleline_text_y(ui.painter(), v.rect, &v.galley));
     painter.galley(text_pos, v.galley, v.text_color);
 }
 
@@ -291,7 +291,7 @@ pub(super) fn draw_footer_summary_label(ui: &mut egui::Ui, tokens: &Tokens, spec
             let hover_rect = Rect::from_min_size(rect.min, Vec2::new((galley.size().x + 8.0).min(rect.width()), rect.height()));
             ui.painter().rect_filled(hover_rect, 4.0, tokens.hover_bg);
         }
-        let text_pos = Pos2::new(rect.min.x + 4.0, rect.center().y - galley.size().y * 0.5);
+        let text_pos = Pos2::new(rect.min.x + 4.0, crate::egui_shell::ui_kit::centered_singleline_text_y(ui.painter(), rect, &galley));
         let painter = ui.painter().with_clip_rect(rect.shrink2(Vec2::new(2.0, 1.0)));
         painter.galley(text_pos, galley, text_color);
     }

@@ -464,7 +464,7 @@ fn button_impl(
     }
 
     let clip_inner = if spec.clip_interact_to_viewport { visible } else { rect.shrink(3.0).intersect(ui.clip_rect()) };
-    let text_y = centered_singleline_text_y(rect, &galley);
+    let text_y = centered_singleline_text_y(ui.painter(), rect, &galley);
     let text_pos = match spec.text_align {
         ButtonTextAlign::Center => {
             let base = if spec.clip_interact_to_viewport { visible } else { rect };
