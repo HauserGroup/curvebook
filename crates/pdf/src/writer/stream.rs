@@ -185,7 +185,7 @@ impl<'a> StreamCtx<'a, '_> {
         self.buf.push_str("q\n");
         if let Some(c) = raster.clip {
             let [llx, lly, _, _] = validate_clip_rect(c, self.page_h, "raster image clip")?;
-            let _ = writeln!(self.buf, "{llx:.3} {lly:.3} {:.3} {:.3} re W n", norm_zero(c.width), norm_zero(c.height));
+            let _ = writeln!(self.buf, "{} {} {} {} re W n", f3(llx), f3(lly), f3(norm_zero(c.width)), f3(norm_zero(c.height)));
         }
 
         if raster.rotation_deg.abs() > 1e-9 {
@@ -193,9 +193,9 @@ impl<'a> StreamCtx<'a, '_> {
             let cy_scene = checked_pdf_scalar(b.y + 0.5 * b.height, "raster rotation center y")?;
             let cy_pdf = self.y_pdf(cy_scene)?;
             let (sin_t, cos_t) = raster.rotation_deg.to_radians().sin_cos();
-            let _ = writeln!(self.buf, "1 0 0 1 {cx:.3} {cy_pdf:.3} cm");
-            let _ = writeln!(self.buf, "{cos_t:.6} {:.6} {sin_t:.6} {cos_t:.6} 0 0 cm", norm_tiny(-sin_t));
-            let _ = writeln!(self.buf, "1 0 0 1 {:.3} {:.3} cm", norm_zero(-cx), norm_zero(-cy_pdf));
+            let _ = writeln!(self.buf, "1 0 0 1 {} {} cm", f3(cx), f3(cy_pdf));
+            let _ = writeln!(self.buf, "{} {} {} {} 0 0 cm", f6(cos_t), f6(norm_tiny(-sin_t)), f6(sin_t), f6(cos_t));
+            let _ = writeln!(self.buf, "1 0 0 1 {} {} cm", f3(norm_zero(-cx)), f3(norm_zero(-cy_pdf)));
         }
 
         let is_cropped = raster.crop.left_pt > 0.0 || raster.crop.right_pt > 0.0 || raster.crop.top_pt > 0.0 || raster.crop.bottom_pt > 0.0;
@@ -203,13 +203,13 @@ impl<'a> StreamCtx<'a, '_> {
             let [vx, vy, _, _] = rect_to_pdf_box(vis, self.page_h, "raster image crop")?;
             let vw = checked_pdf_scalar(vis.width, "raster image crop width")?;
             let vh = checked_pdf_scalar(vis.height, "raster image crop height")?;
-            let _ = writeln!(self.buf, "{vx:.3} {vy:.3} {vw:.3} {vh:.3} re W n");
+            let _ = writeln!(self.buf, "{} {} {} {} re W n", f3(vx), f3(vy), f3(vw), f3(vh));
         }
 
         let [bx, by, _, _] = rect_to_pdf_box(b, self.page_h, "raster image bounds")?;
         let bw = checked_pdf_scalar(b.width, "raster image width")?;
         let bh = checked_pdf_scalar(b.height, "raster image height")?;
-        let _ = writeln!(self.buf, "{bw:.3} 0 0 {bh:.3} {bx:.3} {by:.3} cm");
+        let _ = writeln!(self.buf, "{} 0 0 {} {} {} cm", f3(bw), f3(bh), f3(bx), f3(by));
         let _ = writeln!(self.buf, "/Im{im_idx} Do");
         self.buf.push_str("Q\n");
         Ok(())
@@ -220,7 +220,7 @@ impl<'a> StreamCtx<'a, '_> {
         self.buf.push_str("q\n");
         let w = norm_zero(rect.width);
         let h = norm_zero(rect.height);
-        let _ = writeln!(self.buf, "{llx:.3} {lly:.3} {w:.3} {h:.3} re W n");
+        let _ = writeln!(self.buf, "{} {} {} {} re W n", f3(llx), f3(lly), f3(w), f3(h));
         Ok(())
     }
 
@@ -250,7 +250,7 @@ impl<'a> StreamCtx<'a, '_> {
                 let [llx, lly, _, _] = validate_clip_rect(r, self.page_h, "path clip rect")?;
                 let w = norm_zero(r.width);
                 let h = norm_zero(r.height);
-                let _ = writeln!(self.buf, "{llx:.3} {lly:.3} {w:.3} {h:.3} re W n");
+                let _ = writeln!(self.buf, "{} {} {} {} re W n", f3(llx), f3(lly), f3(w), f3(h));
             }
             self.path_group_open = true;
             self.path_group_clip = clip;
@@ -338,7 +338,7 @@ impl<'a> StreamCtx<'a, '_> {
                 if wrote_any {
                     self.buf.push(' ');
                 }
-                let _ = write!(self.buf, "{stroke_w:.3} w");
+                let _ = write!(self.buf, "{} w", f3(stroke_w));
                 self.path_state.line_width_bits = Some(w_bits);
                 wrote_any = true;
             }
@@ -382,7 +382,7 @@ impl<'a> StreamCtx<'a, '_> {
                         self.buf.push(' ');
                     }
                     let dash_len = checked_pdf_scalar((m * st.width_pt).max(0.1), "stroke dash length")?;
-                    let _ = write!(self.buf, "{dash_len:.3}");
+                    let _ = write!(self.buf, "{}", f3(dash_len));
                 }
                 self.buf.push_str("] 0 d\n");
             }
@@ -400,7 +400,7 @@ impl<'a> StreamCtx<'a, '_> {
                     check_finite_pt(pt, "MoveTo")?;
                     let x = checked_pdf_scalar(pt.x, "MoveTo.x")?;
                     let y = self.y_pdf(pt.y)?;
-                    let _ = writeln!(self.buf, "{x:.3} {y:.3} m");
+                    let _ = writeln!(self.buf, "{} {} m", f3(x), f3(y));
                     cur = pt;
                     start = pt;
                 }
@@ -408,7 +408,7 @@ impl<'a> StreamCtx<'a, '_> {
                     check_finite_pt(pt, "LineTo")?;
                     let x = checked_pdf_scalar(pt.x, "LineTo.x")?;
                     let y = self.y_pdf(pt.y)?;
-                    let _ = writeln!(self.buf, "{x:.3} {y:.3} l");
+                    let _ = writeln!(self.buf, "{} {} l", f3(x), f3(y));
                     cur = pt;
                 }
                 PathCmd::QuadTo { control, to } => {
@@ -422,7 +422,7 @@ impl<'a> StreamCtx<'a, '_> {
                     let c2y = self.y_pdf((1.0 / 3.0) * to.y + (2.0 / 3.0) * control.y)?;
                     let tx = checked_pdf_scalar(to.x, "QuadTo.to.x")?;
                     let ty = self.y_pdf(to.y)?;
-                    let _ = writeln!(self.buf, "{c1x:.3} {c1y:.3} {c2x:.3} {c2y:.3} {tx:.3} {ty:.3} c");
+                    let _ = writeln!(self.buf, "{} {} {} {} {} {} c", f3(c1x), f3(c1y), f3(c2x), f3(c2y), f3(tx), f3(ty));
                     cur = to;
                 }
                 PathCmd::CubicTo { c1, c2, to } => {
@@ -435,7 +435,7 @@ impl<'a> StreamCtx<'a, '_> {
                     let c2y = self.y_pdf(c2.y)?;
                     let tx = checked_pdf_scalar(to.x, "CubicTo.to.x")?;
                     let ty = self.y_pdf(to.y)?;
-                    let _ = writeln!(self.buf, "{c1x:.3} {c1y:.3} {c2x:.3} {c2y:.3} {tx:.3} {ty:.3} c");
+                    let _ = writeln!(self.buf, "{} {} {} {} {} {} c", f3(c1x), f3(c1y), f3(c2x), f3(c2y), f3(tx), f3(ty));
                     cur = to;
                 }
                 PathCmd::Close => {
@@ -553,7 +553,7 @@ impl<'a> StreamCtx<'a, '_> {
             state.active_stroke_color = None;
         }
         if state.active_rise.abs() > 1e-4 {
-            self.buf.push_str("0.000 Ts\n");
+            self.buf.push_str("0 Ts\n");
             state.active_rise = 0.0;
         }
         self.buf.push_str("ET\nQ\n");
@@ -656,7 +656,7 @@ impl<'a> StreamCtx<'a, '_> {
                 state.active_stroke_color = Some(style.color);
             }
             if (stroke_w - state.active_bold_width).abs() > 1e-4 {
-                let _ = writeln!(self.buf, "{stroke_w:.3} w 1 J 1 j");
+                let _ = writeln!(self.buf, "{} w 1 J 1 j", f3(stroke_w));
                 state.active_bold_width = stroke_w;
             }
         } else if state.active_bold_stroke {
@@ -665,14 +665,14 @@ impl<'a> StreamCtx<'a, '_> {
         }
         if (style.rise_pt - state.active_rise).abs() > 1e-4 {
             let rise = checked_pdf_scalar(style.rise_pt, "text rise")?;
-            let _ = writeln!(self.buf, "{rise:.3} Ts");
+            let _ = writeln!(self.buf, "{} Ts", f3(rise));
             state.active_rise = style.rise_pt;
         }
         let size_pt = checked_pdf_scalar(style.size_pt, "text font size")?;
         let size_key = (size_pt * 100.0).round();
         let need_tf = state.active_font.is_none_or(|(pf, ps)| pf != font || (ps - size_key).abs() > 0.5);
         if need_tf {
-            let _ = writeln!(self.buf, "/{} {size_pt:.2} Tf", font.tag());
+            let _ = writeln!(self.buf, "/{} {} Tf", font.tag(), f2(size_pt));
             state.active_font = Some((font, size_key));
         }
         match encoding {
@@ -738,7 +738,7 @@ impl<'a> StreamCtx<'a, '_> {
         if !cos_a.is_finite() || !sin_a.is_finite() || !c.is_finite() || !d.is_finite() {
             return Err(PdfError::InvalidScene { message: String::from("non-finite PDF text matrix component") });
         }
-        let _ = writeln!(self.buf, "{cos_a:.6} {:.6} {c:.6} {d:.6} {tx:.3} {ty:.3} Tm", norm_tiny(-sin_a));
+        let _ = writeln!(self.buf, "{} {} {} {} {} {} Tm", f6(cos_a), f6(norm_tiny(-sin_a)), f6(c), f6(d), f3(tx), f3(ty));
         Ok(())
     }
 
@@ -825,7 +825,7 @@ impl<'a> StreamCtx<'a, '_> {
         } else {
             let stroke_w = checked_pdf_scalar((font_size_pt * 0.08).max(0.4), "outlined glyph stroke width")?;
             write_stroke_color(&mut self.buf, color, self.color_space);
-            let _ = writeln!(self.buf, " {stroke_w:.3} w 1 J 1 j");
+            let _ = writeln!(self.buf, " {} w 1 J 1 j", f3(stroke_w));
         }
 
         let mut cur_scene = PointPt::new(0.0, 0.0);
@@ -834,13 +834,13 @@ impl<'a> StreamCtx<'a, '_> {
             match *cmd {
                 GlyphOutlineCmd::MoveTo { x_pt, y_pt } => {
                     let p = xform.to_pdf(x_pt, y_pt)?;
-                    let _ = writeln!(self.buf, "{:.3} {:.3} m", norm_zero(p.x), norm_zero(p.y));
+                    let _ = writeln!(self.buf, "{} {} m", f3(norm_zero(p.x)), f3(norm_zero(p.y)));
                     cur_scene = PointPt::new(x_pt, y_pt);
                     start_scene = cur_scene;
                 }
                 GlyphOutlineCmd::LineTo { x_pt, y_pt } => {
                     let p = xform.to_pdf(x_pt, y_pt)?;
-                    let _ = writeln!(self.buf, "{:.3} {:.3} l", norm_zero(p.x), norm_zero(p.y));
+                    let _ = writeln!(self.buf, "{} {} l", f3(norm_zero(p.x)), f3(norm_zero(p.y)));
                     cur_scene = PointPt::new(x_pt, y_pt);
                 }
                 GlyphOutlineCmd::QuadTo { cx_pt, cy_pt, x_pt, y_pt } => {
@@ -853,13 +853,13 @@ impl<'a> StreamCtx<'a, '_> {
                     let p3 = xform.to_pdf(x_pt, y_pt)?;
                     let _ = writeln!(
                         self.buf,
-                        "{:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c",
-                        norm_zero(p1.x),
-                        norm_zero(p1.y),
-                        norm_zero(p2.x),
-                        norm_zero(p2.y),
-                        norm_zero(p3.x),
-                        norm_zero(p3.y),
+                        "{} {} {} {} {} {} c",
+                        f3(norm_zero(p1.x)),
+                        f3(norm_zero(p1.y)),
+                        f3(norm_zero(p2.x)),
+                        f3(norm_zero(p2.y)),
+                        f3(norm_zero(p3.x)),
+                        f3(norm_zero(p3.y)),
                     );
                     cur_scene = PointPt::new(x_pt, y_pt);
                 }
@@ -869,13 +869,13 @@ impl<'a> StreamCtx<'a, '_> {
                     let p3 = xform.to_pdf(x_pt, y_pt)?;
                     let _ = writeln!(
                         self.buf,
-                        "{:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c",
-                        norm_zero(p1.x),
-                        norm_zero(p1.y),
-                        norm_zero(p2.x),
-                        norm_zero(p2.y),
-                        norm_zero(p3.x),
-                        norm_zero(p3.y),
+                        "{} {} {} {} {} {} c",
+                        f3(norm_zero(p1.x)),
+                        f3(norm_zero(p1.y)),
+                        f3(norm_zero(p2.x)),
+                        f3(norm_zero(p2.y)),
+                        f3(norm_zero(p3.x)),
+                        f3(norm_zero(p3.y)),
                     );
                     cur_scene = PointPt::new(x_pt, y_pt);
                 }
@@ -919,10 +919,10 @@ impl<'a> StreamCtx<'a, '_> {
             }
             write_fill_color(&mut self.buf, ul.color, self.color_space);
             self.buf.push('\n');
-            let _ = writeln!(self.buf, "{:.3} {:.3} m", p0.x, p0.y);
-            let _ = writeln!(self.buf, "{:.3} {:.3} l", p1.x, p1.y);
-            let _ = writeln!(self.buf, "{:.3} {:.3} l", p2.x, p2.y);
-            let _ = writeln!(self.buf, "{:.3} {:.3} l", p3.x, p3.y);
+            let _ = writeln!(self.buf, "{} {} m", f3(p0.x), f3(p0.y));
+            let _ = writeln!(self.buf, "{} {} l", f3(p1.x), f3(p1.y));
+            let _ = writeln!(self.buf, "{} {} l", f3(p2.x), f3(p2.y));
+            let _ = writeln!(self.buf, "{} {} l", f3(p3.x), f3(p3.y));
             self.buf.push_str("h\nf\nQ\n");
             self.check_raw_stream_budget()?;
         }
@@ -1014,7 +1014,7 @@ fn write_pdf_color(dst: &mut String, color: Rgba8, space: PdfColorSpace, is_stro
             let g = norm_zero(f64::from(color.g) / 255.0);
             let b = norm_zero(f64::from(color.b) / 255.0);
             let op = if is_stroke { "RG" } else { "rg" };
-            let _ = write!(dst, "{r:.3} {g:.3} {b:.3} {op}");
+            let _ = write!(dst, "{} {} {} {op}", f3(r), f3(g), f3(b));
         }
         PdfColorSpace::Grayscale => {
             let r = f64::from(color.r) / 255.0;
@@ -1022,14 +1022,86 @@ fn write_pdf_color(dst: &mut String, color: Rgba8, space: PdfColorSpace, is_stro
             let b = f64::from(color.b) / 255.0;
             let luma = norm_zero((0.2126 * r + 0.7152 * g + 0.0722 * b).clamp_or_lo(0.0, 1.0));
             let op = if is_stroke { "G" } else { "g" };
-            let _ = write!(dst, "{luma:.3} {op}");
+            let _ = write!(dst, "{} {op}", f3(luma));
         }
         PdfColorSpace::Cmyk => {
             let cmyk = color.to_cmyk();
             let op = if is_stroke { "K" } else { "k" };
-            let _ = write!(dst, "{:.3} {:.3} {:.3} {:.3} {op}", norm_zero(cmyk.c), norm_zero(cmyk.m), norm_zero(cmyk.y), norm_zero(cmyk.k));
+            let _ = write!(dst, "{} {} {} {} {op}", f3(norm_zero(cmyk.c)), f3(norm_zero(cmyk.m)), f3(norm_zero(cmyk.y)), f3(norm_zero(cmyk.k)));
         }
     }
+}
+
+struct StackFmtBuf {
+    buf: [u8; 64],
+    len: usize,
+}
+
+impl StackFmtBuf {
+    const fn new() -> Self {
+        Self { buf: [0; 64], len: 0 }
+    }
+
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(self.buf.get(..self.len).unwrap_or(&[])).unwrap_or("")
+    }
+}
+
+impl FmtWrite for StackFmtBuf {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let bytes = s.as_bytes();
+        let Some(end) = self.len.checked_add(bytes.len()) else {
+            return Err(std::fmt::Error);
+        };
+        let Some(dst) = self.buf.get_mut(self.len..end) else {
+            return Err(std::fmt::Error);
+        };
+        dst.copy_from_slice(bytes);
+        self.len = end;
+        Ok(())
+    }
+}
+
+struct PdfNum {
+    value: f64,
+    prec: usize,
+}
+
+#[inline]
+const fn f2(value: f64) -> PdfNum {
+    PdfNum { value, prec: 2 }
+}
+
+#[inline]
+const fn f3(value: f64) -> PdfNum {
+    PdfNum { value, prec: 3 }
+}
+
+#[inline]
+const fn f6(value: f64) -> PdfNum {
+    PdfNum { value, prec: 6 }
+}
+
+impl std::fmt::Display for PdfNum {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let clean = if self.value == 0.0 { 0.0 } else { self.value };
+        let mut stack = StackFmtBuf::new();
+        if write!(stack, "{clean:.*}", self.prec).is_ok() {
+            return f.write_str(trim_pdf_num(stack.as_str(), self.prec));
+        }
+        let mut heap = String::with_capacity(32);
+        let _ = write!(heap, "{clean:.*}", self.prec);
+        f.write_str(trim_pdf_num(&heap, self.prec))
+    }
+}
+
+fn trim_pdf_num(raw: &str, prec: usize) -> &str {
+    let mut s = raw;
+    if prec > 0 && s.contains('.') {
+        s = s.trim_end_matches('0');
+        s = s.strip_suffix('.').unwrap_or(s);
+    }
+    if s == "-0" { "0" } else { s }
 }
 
 fn write_fill_color(dst: &mut String, color: Rgba8, space: PdfColorSpace) {

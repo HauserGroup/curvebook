@@ -208,11 +208,26 @@ fn outlined_glyph_mode_emits_paths_without_text_elements_and_honors_anchor_and_r
         validate_svg_structure(svg).expect("valid outlined SVG");
         assert!(!svg.contains("<text"), "outlined mode must not emit <text>");
         assert!(!svg.contains("<tspan"), "outlined mode must not emit <tspan>");
-        assert!(svg.contains("<path d=\""), "outlined mode must emit <path> glyph outlines");
+        assert!(svg.contains("xmlns:xlink=\"http://www.w3.org/1999/xlink\""), "outlined SVG with <use> defs must declare xmlns:xlink");
+        let (_, after_id) = svg.split_once("<path id=\"").unwrap_or(("", ""));
+        let (glyph_id, _) = after_id.split_once('"').unwrap_or(("", ""));
+        assert!(
+            glyph_id.starts_with("cb-") && glyph_id.ends_with("-g0") && glyph_id.len() == "cb-".len() + 12 + "-g0".len(),
+            "unexpected glyph id {glyph_id:?}"
+        );
+        assert!(svg.contains("<defs>") && svg.contains(&format!("<path id=\"{glyph_id}\" d=\"")));
+        assert!(
+            svg.contains(&format!("<use xlink:href=\"#{glyph_id}\" href=\"#{glyph_id}\"")),
+            "outlined mode must emit <use> glyph instances with xlink:href and href"
+        );
         assert!(svg.contains("fill=\"#0A141E\" fill-opacity=\"0.784\" fill-rule=\"nonzero\" stroke=\"none\""));
     }
+    assert!(
+        svg_rot.contains("<g transform=\"rotate(90, 120, 90)\">"),
+        "rotated outlined text must wrap glyph <use>s in <g transform=\"rotate(...)\">"
+    );
     assert_ne!(svg_start, svg_end, "TextAnchor::End must shift glyph positions relative to Start");
-    assert_ne!(svg_start, svg_rot, "90 deg rotation must transform glyph path coordinates");
+    assert_ne!(svg_start, svg_rot, "90 deg rotation must transform glyph group");
 }
 
 #[test]

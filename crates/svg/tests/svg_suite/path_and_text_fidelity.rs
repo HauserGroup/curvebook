@@ -134,8 +134,23 @@ fn r1_s09_08_svg_outlined_text_applies_bidi_order() {
     let digits_svg = render_svg(&digits_scene, &opts).expect("render digits svg");
     validate_svg_structure(&bidi_svg).expect("valid bidi svg");
 
-    let first_digit_path = digits_svg.lines().find(|l| l.trim_start().starts_with("<path ")).expect("digit path");
-    assert!(bidi_svg.contains(first_digit_path.trim()), "visual LTR digit path must appear identically at start of outlined RTL string");
+    let first_use_def_and_coords = |svg: &str| -> (String, String) {
+        let use_line = svg.lines().find(|l| l.trim_start().starts_with("<use ")).expect("glyph <use> instance").trim();
+        let (_, after_href) = use_line.split_once(" href=\"#").expect("href attr");
+        let (glyph_id, _) = after_href.split_once('"').expect("closing href quote");
+        let (_, after_coords) = use_line.split_once(" x=\"").expect("x attr");
+        let (coords, _) = after_coords.split_once("\" fill=").expect("coords end");
+        let needle = format!("<path id=\"{glyph_id}\" ");
+        let def_line = svg.lines().find(|l| l.trim_start().starts_with(&needle)).expect("glyph <path> def").trim();
+        let (_, after_d) = def_line.split_once(" d=\"").expect("d attr");
+        let (d, _) = after_d.split_once('"').expect("closing d quote");
+        (d.to_owned(), coords.to_owned())
+    };
+    assert_eq!(
+        first_use_def_and_coords(&bidi_svg),
+        first_use_def_and_coords(&digits_svg),
+        "visual LTR digit glyph path and placement must appear identically at start of outlined RTL string"
+    );
 }
 
 #[test]

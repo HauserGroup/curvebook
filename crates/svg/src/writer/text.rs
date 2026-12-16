@@ -3,12 +3,13 @@ use std::fmt::Write;
 use curvebook_chart::{PointPt, PositionedText, TextAnchor};
 use curvebook_text::metrics::split_rich_text_lines;
 use curvebook_text::{
-    FontFallbackSource, GlyphOutlineCmd, RICH_TEXT_LINE_HEIGHT_MULT, RichText, SpanSlope, SpanWeight, effective_span_scale,
+    FontFallbackSource, GlyphOutlineCmd, PositionedGlyphOutline, RICH_TEXT_LINE_HEIGHT_MULT, RichText, SpanSlope, SpanWeight, effective_span_scale,
     outline_rich_text_with_typography, record_fallback_event, script_baseline_offset_pt, strip_invisible_chars,
 };
 
 use super::format::{escape_xml, format_opacity, format_pt, format_scalar, format_style_scalar, is_formatted_zero, write_opacity, write_scalar};
-use super::{MAX_SVG_PATH_COMMANDS, SvgError, SvgRenderCtx};
+use super::path::CompactPathWriter;
+use super::{MAX_SVG_GLYPH_USES, MAX_SVG_PATH_COMMANDS, OutlinedGlyphKey, SvgError, SvgRenderCtx};
 
 pub(super) fn write_text_element(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Result<(), SvgError> {
     if !text.anchor_pt.x.is_finite() || !text.anchor_pt.y.is_finite() || !text.font_size_pt.is_finite() || !text.rotation_deg.is_finite() {
@@ -150,12 +151,6 @@ fn write_editable_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
 fn write_outlined_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Result<(), SvgError> {
     let lines = split_rich_text_lines(&text.rich);
     let line_step = text.font_size_pt * RICH_TEXT_LINE_HEIGHT_MULT;
-    let cos_sin = if text.rotation_deg != 0.0 {
-        let rad = text.rotation_deg.to_radians();
-        Some((rad.cos(), rad.sin()))
-    } else {
-        None
-    };
 
     let mut line_glyphs = Vec::with_capacity(lines.len());
     let mut has_any_glyph = false;
@@ -164,7 +159,7 @@ fn write_outlined_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
         let glyphs = outline_rich_text_with_typography(line, 0.0, y_line, text.font_size_pt, ctx.typography, ctx.fallbacks.as_deref_mut());
         let total_width: f64 = glyphs.iter().map(|g| if g.advance_x_pt.is_finite() { g.advance_x_pt } else { 0.0 }).sum();
         let dx_anchor = text.anchor.horizontal_offset_pt(total_width);
-        if glyphs.iter().any(|g| !g.commands.is_empty()) {
+        if glyphs.iter().any(|g| !g.commands.is_empty() && g.color.unwrap_or(text.color).a > 0) {
             has_any_glyph = true;
         }
         line_glyphs.push((dx_anchor, glyphs));
@@ -173,29 +168,44 @@ fn write_outlined_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
         return Ok(());
     }
 
+    let deg_str = format_scalar(text.rotation_deg, ctx.prec)?;
     ctx.push_indent(0);
-    ctx.body.push_str("<g>");
+    if !is_formatted_zero(&deg_str) {
+        let (ax_str, ay_str) = format_pt(text.anchor_pt, ctx.prec)?;
+        let _ = write!(ctx.body, "<g transform=\"rotate({deg_str}, {ax_str}, {ay_str})\">");
+    } else {
+        ctx.body.push_str("<g>");
+    }
     ctx.push_newline();
+
     for (dx_anchor, glyphs) in &line_glyphs {
         for glyph in glyphs {
             let color = glyph.color.unwrap_or(text.color);
             if glyph.commands.is_empty() || color.a == 0 {
                 continue;
             }
-            ctx.total_path_commands = ctx
-                .total_path_commands
-                .checked_add(glyph.commands.len())
-                .ok_or_else(|| SvgError::ResourceLimit { message: format!("SVG path command count overflows maximum {MAX_SVG_PATH_COMMANDS}") })?;
-            if ctx.total_path_commands > MAX_SVG_PATH_COMMANDS {
+            if !glyph.origin_x_pt.is_finite() || !glyph.origin_y_pt.is_finite() {
+                return Err(SvgError::InvalidScene { message: String::from("glyph outline origin must be finite") });
+            }
+            let glyph_id = register_outlined_glyph_def(ctx, glyph)?;
+            ctx.total_glyph_uses = ctx
+                .total_glyph_uses
+                .checked_add(1)
+                .ok_or_else(|| SvgError::ResourceLimit { message: format!("SVG glyph <use> count overflows maximum {MAX_SVG_GLYPH_USES}") })?;
+            if ctx.total_glyph_uses > MAX_SVG_GLYPH_USES {
                 return Err(SvgError::ResourceLimit {
-                    message: format!("SVG cumulative path command count {} exceeds maximum {MAX_SVG_PATH_COMMANDS}", ctx.total_path_commands),
+                    message: format!("SVG glyph <use> count {} exceeds maximum {MAX_SVG_GLYPH_USES}", ctx.total_glyph_uses),
                 });
             }
-            // Conservative per-glyph byte estimate (`<path d="..." fill=... />` plus ~24 bytes per command).
-            ctx.check_output_budget(glyph.commands.len().saturating_mul(24).saturating_add(128))?;
+            ctx.check_output_budget(128)?;
+
+            let use_x = text.anchor_pt.x + *dx_anchor + glyph.origin_x_pt;
+            let use_y = text.anchor_pt.y + glyph.origin_y_pt;
             ctx.push_indent(1);
-            ctx.body.push_str("<path d=\"");
-            write_glyph_path_d_into(&mut ctx.body, &glyph.commands, *dx_anchor, text.anchor_pt, cos_sin, ctx.prec)?;
+            let _ = write!(ctx.body, "<use xlink:href=\"#{glyph_id}\" href=\"#{glyph_id}\" x=\"");
+            write_scalar(&mut ctx.body, use_x, ctx.prec)?;
+            ctx.body.push_str("\" y=\"");
+            write_scalar(&mut ctx.body, use_y, ctx.prec)?;
             let fill_hex = color.to_hex_rgb();
             let _ = write!(ctx.body, "\" fill=\"{fill_hex}\"");
             if color.a < u8::MAX {
@@ -214,68 +224,83 @@ fn write_outlined_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
     Ok(())
 }
 
-fn write_glyph_path_d_into(
-    dst: &mut String,
-    commands: &[GlyphOutlineCmd],
-    dx_anchor: f64,
-    anchor: PointPt,
-    cos_sin: Option<(f64, f64)>,
-    prec: usize,
-) -> Result<(), SvgError> {
-    for (idx, cmd) in commands.iter().enumerate() {
-        if idx > 0 {
-            dst.push(' ');
+fn register_outlined_glyph_def(ctx: &mut SvgRenderCtx<'_>, glyph: &PositionedGlyphOutline) -> Result<String, SvgError> {
+    if glyph.font_cache_id != 0 && glyph.glyph_id != 0 && !glyph.underlined && glyph.font_size_pt.is_finite() {
+        let size_norm = if glyph.font_size_pt == 0.0 { 0.0 } else { glyph.font_size_pt };
+        let key = OutlinedGlyphKey::Sfnt {
+            font_cache_id: glyph.font_cache_id,
+            glyph_id: glyph.glyph_id,
+            font_size_bits: size_norm.to_bits(),
+            synthetic_slant: glyph.synthetic_slant,
+        };
+        if let Some(id) = ctx.glyph_defs.lookup(&key) {
+            return Ok(id.to_owned());
         }
-        match *cmd {
-            GlyphOutlineCmd::MoveTo { x_pt, y_pt } => {
-                dst.push('M');
-                write_transformed_pt(dst, x_pt, y_pt, dx_anchor, anchor, cos_sin, prec)?;
-            }
-            GlyphOutlineCmd::LineTo { x_pt, y_pt } => {
-                dst.push('L');
-                write_transformed_pt(dst, x_pt, y_pt, dx_anchor, anchor, cos_sin, prec)?;
-            }
-            GlyphOutlineCmd::QuadTo { cx_pt, cy_pt, x_pt, y_pt } => {
-                dst.push('Q');
-                write_transformed_pt(dst, cx_pt, cy_pt, dx_anchor, anchor, cos_sin, prec)?;
-                dst.push(' ');
-                write_transformed_pt(dst, x_pt, y_pt, dx_anchor, anchor, cos_sin, prec)?;
-            }
-            GlyphOutlineCmd::CubicTo { c1x_pt, c1y_pt, c2x_pt, c2y_pt, x_pt, y_pt } => {
-                dst.push('C');
-                write_transformed_pt(dst, c1x_pt, c1y_pt, dx_anchor, anchor, cos_sin, prec)?;
-                dst.push(' ');
-                write_transformed_pt(dst, c2x_pt, c2y_pt, dx_anchor, anchor, cos_sin, prec)?;
-                dst.push(' ');
-                write_transformed_pt(dst, x_pt, y_pt, dx_anchor, anchor, cos_sin, prec)?;
-            }
-            GlyphOutlineCmd::Close => dst.push('Z'),
-        }
+        return insert_glyph_def(ctx, key, glyph);
     }
-    Ok(())
+
+    let d = format_local_glyph_path_d(&glyph.commands, glyph.origin_x_pt, glyph.origin_y_pt, ctx.prec)?;
+    let key = OutlinedGlyphKey::PathData(d.clone());
+    if let Some(id) = ctx.glyph_defs.lookup(&key) {
+        return Ok(id.to_owned());
+    }
+    insert_glyph_def_with_d(ctx, key, d, glyph.commands.len())
 }
 
-fn write_transformed_pt(
-    dst: &mut String,
-    lx: f64,
-    ly: f64,
-    dx_anchor: f64,
-    anchor: PointPt,
-    cos_sin: Option<(f64, f64)>,
-    prec: usize,
-) -> Result<(), SvgError> {
-    if !lx.is_finite() || !ly.is_finite() {
-        return Err(SvgError::InvalidScene { message: String::from("glyph outline point must be finite") });
+fn insert_glyph_def(ctx: &mut SvgRenderCtx<'_>, key: OutlinedGlyphKey, glyph: &PositionedGlyphOutline) -> Result<String, SvgError> {
+    let d = format_local_glyph_path_d(&glyph.commands, glyph.origin_x_pt, glyph.origin_y_pt, ctx.prec)?;
+    insert_glyph_def_with_d(ctx, key, d, glyph.commands.len())
+}
+
+fn insert_glyph_def_with_d(ctx: &mut SvgRenderCtx<'_>, key: OutlinedGlyphKey, d: String, command_count: usize) -> Result<String, SvgError> {
+    ctx.total_path_commands = ctx
+        .total_path_commands
+        .checked_add(command_count)
+        .ok_or_else(|| SvgError::ResourceLimit { message: format!("SVG path command count overflows maximum {MAX_SVG_PATH_COMMANDS}") })?;
+    if ctx.total_path_commands > MAX_SVG_PATH_COMMANDS {
+        return Err(SvgError::ResourceLimit {
+            message: format!("SVG cumulative path command count {} exceeds maximum {MAX_SVG_PATH_COMMANDS}", ctx.total_path_commands),
+        });
     }
-    let sx = lx + dx_anchor;
-    let sy = ly;
-    let (rx, ry) = match cos_sin {
-        Some((cos_a, sin_a)) => (sx * cos_a - sy * sin_a, sx * sin_a + sy * cos_a),
-        None => (sx, sy),
-    };
-    write_scalar(dst, anchor.x + rx, prec)?;
-    dst.push(' ');
-    write_scalar(dst, anchor.y + ry, prec)
+    let def_bytes = d.len().saturating_add(40);
+    ctx.check_output_budget(def_bytes)?;
+    ctx.defs_estimated_bytes = ctx.defs_estimated_bytes.saturating_add(def_bytes);
+    Ok(ctx.glyph_defs.insert(key, d).to_owned())
+}
+
+fn format_local_glyph_path_d(commands: &[GlyphOutlineCmd], origin_x_pt: f64, origin_y_pt: f64, prec: usize) -> Result<String, SvgError> {
+    let mut dst = String::with_capacity(commands.len().saturating_mul(16));
+    let mut writer = CompactPathWriter::new();
+    for cmd in commands {
+        match *cmd {
+            GlyphOutlineCmd::MoveTo { x_pt, y_pt } => {
+                writer.move_to(&mut dst, PointPt::new(x_pt - origin_x_pt, y_pt - origin_y_pt), prec)?;
+            }
+            GlyphOutlineCmd::LineTo { x_pt, y_pt } => {
+                writer.line_to(&mut dst, PointPt::new(x_pt - origin_x_pt, y_pt - origin_y_pt), prec)?;
+            }
+            GlyphOutlineCmd::QuadTo { cx_pt, cy_pt, x_pt, y_pt } => {
+                writer.quad_to(
+                    &mut dst,
+                    PointPt::new(cx_pt - origin_x_pt, cy_pt - origin_y_pt),
+                    PointPt::new(x_pt - origin_x_pt, y_pt - origin_y_pt),
+                    prec,
+                )?;
+            }
+            GlyphOutlineCmd::CubicTo { c1x_pt, c1y_pt, c2x_pt, c2y_pt, x_pt, y_pt } => {
+                writer.cubic_to(
+                    &mut dst,
+                    PointPt::new(c1x_pt - origin_x_pt, c1y_pt - origin_y_pt),
+                    PointPt::new(c2x_pt - origin_x_pt, c2y_pt - origin_y_pt),
+                    PointPt::new(x_pt - origin_x_pt, y_pt - origin_y_pt),
+                    prec,
+                )?;
+            }
+            GlyphOutlineCmd::Close => writer.close(&mut dst),
+        }
+    }
+    writer.finish(&mut dst);
+    Ok(dst)
 }
 
 fn needs_xml_space_preserve_lines(lines: &[RichText]) -> bool {

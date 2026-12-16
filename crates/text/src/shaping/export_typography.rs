@@ -5,11 +5,10 @@ use read_fonts::{CollectionRef, FontData, FontRead, FontRef, TTCHeader};
 use serde::{Deserialize, Serialize};
 
 use crate::EXPORT_FONTS;
-use crate::glyph_paths::GlyphOutlineCmd;
 use crate::markup::{SpanSlope, SpanWeight};
 use crate::metrics::{TrueTypeFont, bundled_style_slot, core14_advance_em, inspect_sfnt_face_meta};
 
-use super::{FontBytes, FontFamilyKind, FontSourceTier, LoadedFontFace, SystemFontSet, append_faces_from_bytes, build_loaded_face};
+use super::{FontBytes, FontFamilyKind, FontSourceTier, LoadedFontFace, OutlinedSfntChar, SystemFontSet, append_faces_from_bytes, build_loaded_face};
 
 // Export Typography & Fallback Tracking (R32.1)
 // ---------------------------------------------------------------------------
@@ -338,7 +337,7 @@ impl ExportTypography {
         origin_x_pt: f64,
         origin_y_pt: f64,
         font_size_pt: f64,
-    ) -> Option<(Vec<GlyphOutlineCmd>, f64)> {
+    ) -> Option<OutlinedSfntChar> {
         self.primary_loaded_face(weight, slope)?.outline_char(ch, slope, origin_x_pt, origin_y_pt, font_size_pt)
     }
 

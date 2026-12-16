@@ -7,6 +7,7 @@ mod path;
 #[cfg(test)]
 mod tests;
 mod text;
+mod validate;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
@@ -15,8 +16,6 @@ use curvebook_chart::{ChartScene, FillRule, PathCmd, RectPt, ScenePrimitive, Sce
 use curvebook_doc::{MAX_IMAGE_DIM_PX, MAX_IMAGE_PIXELS};
 use curvebook_platform::base64::encode as encode_base64;
 use curvebook_text::{EXPORT_FONTS, ExportFallbackEvent, ExportTypography, SpanSlope, SpanWeight, parse_truetype_font_info, sanitize_metadata_text};
-use quick_xml::events::{BytesEnd, BytesRef, BytesStart, Event};
-use quick_xml::{Reader as XmlReader, XmlVersion};
 use serde::{Deserialize, Serialize};
 
 use crate::SVG_XMLNS;
@@ -24,17 +23,21 @@ use crate::SVG_XMLNS;
 #[cfg(test)]
 use self::format::build_editable_font_family;
 pub use self::format::fmt_compact_f64;
-use self::format::{escape_cdata_text, escape_css_string, escape_xml, format_scalar, is_valid_xml_char, write_scalar};
+use self::format::{escape_cdata_text, escape_css_string, escape_xml, format_scalar, write_scalar};
 pub use self::ids::{sanitize_svg_id, unique_group_id};
 use self::image::{encode_rgba_png, write_raster_image_element};
 use self::path::write_path_element;
 use self::text::write_text_element;
+pub use self::validate::validate_svg_structure;
 
 /// Hard ceiling on scene primitives serialized into a single SVG document.
 pub const MAX_SVG_PRIMITIVES: usize = 500_000;
 
 /// Hard ceiling on cumulative path commands serialized across all paths in a single SVG document.
 pub const MAX_SVG_PATH_COMMANDS: usize = 2_000_000;
+
+/// Hard ceiling on outlined glyph `<use>` instances emitted in a single SVG document.
+pub const MAX_SVG_GLYPH_USES: usize = 500_000;
 
 /// Hard ceiling on emitted SVG byte length (32 MiB).
 pub const MAX_SVG_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
@@ -167,6 +170,46 @@ impl ClipRegistry {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum OutlinedGlyphKey {
+    /// SFNT glyph uniquely identified by face cache ID, glyph ID, quantized font size, and synthetic slant.
+    Sfnt { font_cache_id: u64, glyph_id: u16, font_size_bits: u64, synthetic_slant: bool },
+    /// Fallback key by exact local-origin SVG path `d` string (cleanroom strokes, underlined glyphs, combining marks).
+    PathData(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct GlyphDefEntry {
+    pub(super) id: String,
+    pub(super) d: String,
+}
+
+#[derive(Default)]
+pub(super) struct GlyphDefRegistry {
+    id_prefix: String,
+    pub(super) entries: Vec<GlyphDefEntry>,
+    pub(super) index: BTreeMap<OutlinedGlyphKey, usize>,
+}
+
+impl GlyphDefRegistry {
+    pub(super) fn with_prefix(id_prefix: String) -> Self {
+        Self { id_prefix, entries: Vec::new(), index: BTreeMap::new() }
+    }
+
+    pub(super) fn lookup(&self, key: &OutlinedGlyphKey) -> Option<&str> {
+        let &idx = self.index.get(key)?;
+        self.entries.get(idx).map(|e| e.id.as_str())
+    }
+
+    pub(super) fn insert(&mut self, key: OutlinedGlyphKey, d: String) -> &str {
+        let idx = self.entries.len();
+        let id = if self.id_prefix.is_empty() { format!("g{idx}") } else { format!("{}-g{idx}", self.id_prefix) };
+        self.entries.push(GlyphDefEntry { id, d });
+        self.index.insert(key, idx);
+        self.entries.get(idx).map_or("", |e| e.id.as_str())
+    }
+}
+
 pub(super) struct SvgImageAsset<'a> {
     pub(super) id: String,
     pub(super) asset_id: &'a str,
@@ -188,6 +231,7 @@ pub(super) struct SvgRenderCtx<'a> {
     pub(super) opacity_prec: usize,
     pub(super) id_prefix: String,
     pub(super) clips: ClipRegistry,
+    pub(super) glyph_defs: GlyphDefRegistry,
     pub(super) image_assets: Vec<SvgImageAsset<'a>>,
     pub(super) image_buckets: BTreeMap<(u32, u32, u32), Vec<usize>>,
     pub(super) has_images: bool,
@@ -196,6 +240,7 @@ pub(super) struct SvgRenderCtx<'a> {
     pub(super) group_depth: usize,
     pub(super) used_group_ids: HashSet<String>,
     pub(super) total_path_commands: usize,
+    pub(super) total_glyph_uses: usize,
     pub(super) defs_estimated_bytes: usize,
     pub(super) max_output_bytes: usize,
 }
@@ -223,6 +268,7 @@ impl<'a> SvgRenderCtx<'a> {
             style_prec: prec.max(3),
             opacity_prec: prec.max(3),
             clips: ClipRegistry::with_prefix(id_prefix.clone()),
+            glyph_defs: GlyphDefRegistry::with_prefix(id_prefix.clone()),
             id_prefix,
             image_assets: Vec::new(),
             image_buckets: BTreeMap::new(),
@@ -232,6 +278,7 @@ impl<'a> SvgRenderCtx<'a> {
             group_depth: 0,
             used_group_ids: HashSet::new(),
             total_path_commands: 0,
+            total_glyph_uses: 0,
             defs_estimated_bytes: 0,
             max_output_bytes,
         }
@@ -694,7 +741,7 @@ fn render_svg_core(
     if options.include_xml_declaration {
         out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     }
-    if ctx.has_images {
+    if ctx.has_images || !ctx.glyph_defs.entries.is_empty() {
         let _ = write!(
             out,
             "<svg xmlns=\"{SVG_XMLNS}\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" version=\"1.1\" width=\"{w}pt\" height=\"{h}pt\" viewBox=\"0 0 {w} {h}\">"
@@ -722,12 +769,15 @@ fn render_svg_core(
 
     write_defs(
         &mut out,
-        &ctx.clips.entries,
-        &ctx.image_assets,
-        options,
-        &embedded_faces,
-        ctx.body.len().saturating_add("</svg>\n".len()),
-        max_output_bytes,
+        DefsInput {
+            clips: &ctx.clips.entries,
+            glyph_defs: &ctx.glyph_defs.entries,
+            images: &ctx.image_assets,
+            options,
+            embedded_faces: &embedded_faces,
+            trailing_bytes: ctx.body.len().saturating_add("</svg>\n".len()),
+            max_output_bytes,
+        },
     )?;
     let final_len = out.len().saturating_add(ctx.body.len()).saturating_add("</svg>\n".len());
     if final_len > max_output_bytes {
@@ -769,16 +819,19 @@ pub fn svg_embed_fonts_warning_for_faces(options: &SvgExportOptions, bundled_fon
     }
 }
 
-fn write_defs(
-    out: &mut String,
-    clips: &[ClipEntry],
-    images: &[SvgImageAsset<'_>],
-    options: &SvgExportOptions,
-    embedded_faces: &[EmbeddedSvgFontFace<'_>],
+struct DefsInput<'a> {
+    clips: &'a [ClipEntry],
+    glyph_defs: &'a [GlyphDefEntry],
+    images: &'a [SvgImageAsset<'a>],
+    options: &'a SvgExportOptions,
+    embedded_faces: &'a [EmbeddedSvgFontFace<'a>],
     trailing_bytes: usize,
     max_output_bytes: usize,
-) -> Result<(), SvgError> {
-    if clips.is_empty() && images.is_empty() && embedded_faces.is_empty() {
+}
+
+fn write_defs(out: &mut String, input: DefsInput<'_>) -> Result<(), SvgError> {
+    let DefsInput { clips, glyph_defs, images, options, embedded_faces, trailing_bytes, max_output_bytes } = input;
+    if clips.is_empty() && glyph_defs.is_empty() && images.is_empty() && embedded_faces.is_empty() {
         return Ok(());
     }
 
@@ -792,6 +845,9 @@ fn write_defs(
         let _ = write!(out, "{indent2}<clipPath id=\"{}\">{nl}", clip.id);
         let _ = write!(out, "{indent3}<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"/>{nl}", clip.x, clip.y, clip.width, clip.height);
         let _ = write!(out, "{indent2}</clipPath>{nl}");
+    }
+    for glyph in glyph_defs {
+        let _ = write!(out, "{indent2}<path id=\"{}\" d=\"{}\"/>{nl}", glyph.id, glyph.d);
     }
     for asset in images {
         let _ = write!(out, "{indent2}<symbol id=\"{}\" viewBox=\"0 0 1 1\" preserveAspectRatio=\"none\">{nl}", asset.id);
@@ -826,323 +882,4 @@ fn write_defs(
     }
     let _ = write!(out, "{indent1}</defs>{nl}");
     Ok(())
-}
-
-#[derive(Default)]
-struct TagValidationState {
-    root_seen: bool,
-    root_closed: bool,
-    has_xmlns: bool,
-    has_viewbox: bool,
-    depth: usize,
-}
-
-/// Verify well-formed SVG XML structure: balanced tags, `<svg>` root with standard `xmlns` and
-/// `viewBox`, valid XML entities, and finite numeric SVG attributes.
-///
-/// # Errors
-/// Returns [`SvgError::ValidationFailed`] on structural, namespace, balance, or non-finite
-/// attribute errors.
-pub fn validate_svg_structure(svg: &str) -> Result<(), SvgError> {
-    if svg.trim().is_empty() {
-        return Err(SvgError::ValidationFailed { message: String::from("SVG content is empty") });
-    }
-    if let Some(bad_ch) = svg.chars().find(|&c| !is_valid_xml_char(c)) {
-        return Err(SvgError::ValidationFailed { message: format!("forbidden XML 1.0 character U+{:04X} in SVG content", bad_ch as u32) });
-    }
-
-    let mut reader = XmlReader::from_str(svg);
-    reader.config_mut().enable_all_checks(true);
-
-    let mut state = TagValidationState::default();
-    loop {
-        let event = reader.read_event().map_err(|err| SvgError::ValidationFailed { message: format!("malformed SVG XML: {err}") })?;
-        match event {
-            Event::Start(start) => validate_start_tag(&start, false, &mut state)?,
-            Event::Empty(empty) => validate_start_tag(&empty, true, &mut state)?,
-            Event::End(end) => validate_end_tag(&end, &mut state)?,
-            Event::Text(text) => {
-                let decoded: &str = text.as_ref();
-                if (!state.root_seen || state.root_closed) && !decoded.trim().is_empty() {
-                    return Err(SvgError::ValidationFailed { message: String::from("unexpected character data outside <svg> root") });
-                }
-            }
-            Event::GeneralRef(entity) => validate_general_ref(&entity, &state)?,
-            Event::CData(_) => {
-                if !state.root_seen || state.root_closed {
-                    return Err(SvgError::ValidationFailed { message: String::from("CDATA outside <svg> root") });
-                }
-            }
-            Event::Comment(_) | Event::Decl(_) | Event::PI(_) | Event::DocType(_) => {}
-            Event::Eof => break,
-        }
-    }
-
-    if !state.root_seen || !state.root_closed || state.depth != 0 {
-        return Err(SvgError::ValidationFailed { message: String::from("unclosed or missing <svg> root element") });
-    }
-    if !state.has_xmlns {
-        return Err(SvgError::ValidationFailed { message: String::from("missing standard SVG XML namespace") });
-    }
-    if !state.has_viewbox {
-        return Err(SvgError::ValidationFailed { message: String::from("missing viewBox attribute") });
-    }
-    Ok(())
-}
-
-fn validate_start_tag(start: &BytesStart<'_>, self_closing: bool, state: &mut TagValidationState) -> Result<(), SvgError> {
-    if state.root_closed {
-        return Err(SvgError::ValidationFailed { message: String::from("unexpected element after closing </svg>") });
-    }
-    let qname = start.name();
-    let tag_name: &str = qname.as_ref();
-    if !is_valid_xml_name(tag_name) {
-        return Err(SvgError::ValidationFailed { message: format!("invalid XML tag name `{tag_name}`") });
-    }
-    let is_root = if !state.root_seen {
-        if tag_name != "svg" {
-            return Err(SvgError::ValidationFailed { message: format!("missing <svg> root element (found <{tag_name}>)") });
-        }
-        state.root_seen = true;
-        true
-    } else {
-        false
-    };
-
-    validate_tag_attributes(start, is_root, state)?;
-
-    if !self_closing {
-        state.depth = state.depth.saturating_add(1);
-    } else if is_root {
-        state.root_closed = true;
-    }
-    Ok(())
-}
-
-fn validate_end_tag(end: &BytesEnd<'_>, state: &mut TagValidationState) -> Result<(), SvgError> {
-    let qname = end.name();
-    let name: &str = qname.as_ref();
-    if !is_valid_xml_name(name) {
-        return Err(SvgError::ValidationFailed { message: format!("invalid closing tag name `{name}`") });
-    }
-    let Some(next_depth) = state.depth.checked_sub(1) else {
-        return Err(SvgError::ValidationFailed { message: format!("mismatched closing tag </{name}>") });
-    };
-    state.depth = next_depth;
-    if state.depth == 0 {
-        state.root_closed = true;
-    }
-    Ok(())
-}
-
-fn validate_general_ref(entity: &BytesRef<'_>, state: &TagValidationState) -> Result<(), SvgError> {
-    if !state.root_seen || state.root_closed {
-        return Err(SvgError::ValidationFailed { message: String::from("unexpected character data outside <svg> root") });
-    }
-    match entity.resolve_char_ref() {
-        Ok(Some(ch)) => {
-            if !is_valid_xml_char(ch) {
-                return Err(SvgError::ValidationFailed { message: format!("invalid XML numeric character reference U+{:04X}", ch as u32) });
-            }
-            Ok(())
-        }
-        Ok(None) => {
-            let name: &str = entity.as_ref();
-            if name.is_empty() || name.chars().any(|c| c.is_ascii_whitespace() || c == '&' || c == '<') {
-                return Err(SvgError::ValidationFailed { message: String::from("malformed XML entity reference") });
-            }
-            Ok(())
-        }
-        Err(err) => Err(SvgError::ValidationFailed { message: format!("invalid XML numeric character reference: {err}") }),
-    }
-}
-
-fn validate_tag_attributes(start: &BytesStart<'_>, is_root: bool, state: &mut TagValidationState) -> Result<(), SvgError> {
-    for raw_attr in start.attributes().with_checks(true) {
-        let attr = raw_attr.map_err(|err| SvgError::ValidationFailed { message: format!("malformed XML attribute: {err}") })?;
-        let name: &str = attr.key.as_ref();
-        if !is_valid_xml_name(name) {
-            return Err(SvgError::ValidationFailed { message: format!("invalid XML attribute name `{name}`") });
-        }
-        if attr.value.contains('<') {
-            return Err(SvgError::ValidationFailed { message: String::from("unescaped '<' inside attribute value") });
-        }
-        let val = attr
-            .normalized_value(XmlVersion::Implicit1_0)
-            .map_err(|err| SvgError::ValidationFailed { message: format!("invalid XML attribute `{name}`: {err}") })?;
-        if let Some(bad_ch) = val.chars().find(|&c| !is_valid_xml_char(c)) {
-            return Err(SvgError::ValidationFailed {
-                message: format!("invalid XML numeric character reference U+{:04X} in attribute `{name}`", bad_ch as u32),
-            });
-        }
-        if is_root {
-            if name == "xmlns" {
-                if val.as_ref() != SVG_XMLNS {
-                    return Err(SvgError::ValidationFailed { message: String::from("missing standard SVG XML namespace") });
-                }
-                state.has_xmlns = true;
-            } else if name == "viewBox" {
-                state.has_viewbox = true;
-            }
-        }
-        validate_attribute_value(name, val.as_ref())?;
-    }
-    Ok(())
-}
-
-fn validate_attribute_value(name: &str, val: &str) -> Result<(), SvgError> {
-    match name {
-        "viewBox" => validate_viewbox_attr(val),
-        "width" | "height" | "font-size" | "stroke-width" | "r" | "rx" | "ry" => validate_length_list(val, false, name),
-        "x" | "y" | "dx" | "dy" | "x1" | "y1" | "x2" | "y2" | "cx" | "cy" => validate_length_list(val, true, name),
-        "fill-opacity" | "stroke-opacity" | "opacity" => validate_finite_number_list(val, false, name),
-        "stroke-dasharray" => {
-            if val.trim() == "none" {
-                Ok(())
-            } else {
-                validate_finite_number_list(val, false, name)
-            }
-        }
-        "d" => validate_path_data(val),
-        "transform" => validate_transform_attr(val),
-        _ => Ok(()),
-    }
-}
-
-fn validate_viewbox_attr(val: &str) -> Result<(), SvgError> {
-    let nums = parse_number_tokens(val, "viewBox")?;
-    if nums.len() != 4 {
-        return Err(SvgError::ValidationFailed { message: String::from("viewBox must contain 4 finite numbers") });
-    }
-    let w = nums.get(2).copied().unwrap_or(-1.0);
-    let h = nums.get(3).copied().unwrap_or(-1.0);
-    if w < 0.0 || h < 0.0 {
-        return Err(SvgError::ValidationFailed { message: String::from("viewBox width and height must be non-negative") });
-    }
-    Ok(())
-}
-
-fn validate_length_list(val: &str, allow_negative: bool, attr: &str) -> Result<(), SvgError> {
-    let mut found = false;
-    for raw in val.split(|c: char| c.is_ascii_whitespace() || c == ',') {
-        let token = raw.trim();
-        if token.is_empty() {
-            continue;
-        }
-        found = true;
-        let num_part = strip_svg_unit(token);
-        let parsed: f64 =
-            num_part.parse().map_err(|_| SvgError::ValidationFailed { message: format!("invalid numeric `{attr}` attribute `{val}`") })?;
-        if !parsed.is_finite() || (!allow_negative && parsed < 0.0) {
-            return Err(SvgError::ValidationFailed { message: format!("non-finite or negative `{attr}` attribute `{val}`") });
-        }
-    }
-    if !found {
-        return Err(SvgError::ValidationFailed { message: format!("empty `{attr}` attribute") });
-    }
-    Ok(())
-}
-
-fn validate_finite_number_list(val: &str, allow_negative: bool, attr: &str) -> Result<(), SvgError> {
-    let nums = parse_number_tokens(val, attr)?;
-    if nums.is_empty() {
-        return Err(SvgError::ValidationFailed { message: format!("empty numeric `{attr}` attribute") });
-    }
-    if !allow_negative && nums.iter().any(|&v| v < 0.0) {
-        return Err(SvgError::ValidationFailed { message: format!("negative `{attr}` attribute `{val}`") });
-    }
-    Ok(())
-}
-
-fn parse_number_tokens(val: &str, attr: &str) -> Result<Vec<f64>, SvgError> {
-    let mut nums = Vec::new();
-    for raw in val.split(|c: char| c.is_ascii_whitespace() || c == ',') {
-        let token = raw.trim();
-        if token.is_empty() {
-            continue;
-        }
-        let parsed: f64 = token.parse().map_err(|_| SvgError::ValidationFailed { message: format!("invalid numeric `{attr}` value `{token}`") })?;
-        if !parsed.is_finite() {
-            return Err(SvgError::ValidationFailed { message: format!("non-finite `{attr}` value `{token}`") });
-        }
-        nums.push(parsed);
-    }
-    Ok(nums)
-}
-
-fn validate_path_data(d: &str) -> Result<(), SvgError> {
-    let is_cmd =
-        |c: char| matches!(c, 'M' | 'm' | 'L' | 'l' | 'H' | 'h' | 'V' | 'v' | 'C' | 'c' | 'S' | 's' | 'Q' | 'q' | 'T' | 't' | 'A' | 'a' | 'Z' | 'z');
-    for raw in d.split(|c: char| c.is_ascii_whitespace() || c == ',' || is_cmd(c)) {
-        if raw.is_empty() {
-            continue;
-        }
-        validate_compact_number_run(raw, "d")?;
-    }
-    Ok(())
-}
-
-fn validate_compact_number_run(run: &str, attr: &str) -> Result<(), SvgError> {
-    let bytes = run.as_bytes();
-    let mut start = 0usize;
-    for i in 1..bytes.len() {
-        let b = bytes.get(i).copied().unwrap_or_default();
-        let prev = bytes.get(i - 1).copied().unwrap_or_default();
-        if (b == b'+' || b == b'-') && prev != b'e' && prev != b'E' {
-            let part = run.get(start..i).ok_or_else(|| SvgError::ValidationFailed { message: format!("invalid `{attr}` slice") })?;
-            parse_finite_f64(part, attr)?;
-            start = i;
-        }
-    }
-    let tail = run.get(start..).ok_or_else(|| SvgError::ValidationFailed { message: format!("invalid `{attr}` tail") })?;
-    parse_finite_f64(tail, attr)?;
-    Ok(())
-}
-
-fn parse_finite_f64(token: &str, attr: &str) -> Result<f64, SvgError> {
-    let parsed: f64 = token.parse().map_err(|_| SvgError::ValidationFailed { message: format!("invalid `{attr}` token `{token}`") })?;
-    if !parsed.is_finite() {
-        return Err(SvgError::ValidationFailed { message: format!("non-finite `{attr}` value `{token}`") });
-    }
-    Ok(parsed)
-}
-
-fn validate_transform_attr(t: &str) -> Result<(), SvgError> {
-    let mut rest = t.trim();
-    while !rest.is_empty() {
-        let open = rest.find('(').ok_or_else(|| SvgError::ValidationFailed { message: format!("malformed transform `{t}`") })?;
-        let fname = rest.get(..open).map_or("", str::trim);
-        if fname.is_empty() || !fname.chars().all(|c| c.is_ascii_alphanumeric()) {
-            return Err(SvgError::ValidationFailed { message: format!("invalid transform function `{fname}`") });
-        }
-        let after_open = rest.get(open + 1..).ok_or_else(|| SvgError::ValidationFailed { message: format!("malformed transform `{t}`") })?;
-        let close = after_open.find(')').ok_or_else(|| SvgError::ValidationFailed { message: format!("unclosed transform `{t}`") })?;
-        let args = after_open.get(..close).unwrap_or_default();
-        let nums = parse_number_tokens(args, "transform")?;
-        if nums.is_empty() {
-            return Err(SvgError::ValidationFailed { message: format!("empty transform arguments in `{t}`") });
-        }
-        rest = after_open.get(close + 1..).unwrap_or_default().trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
-    }
-    Ok(())
-}
-
-fn strip_svg_unit(token: &str) -> &str {
-    for unit in ["pt", "px", "mm", "cm", "in", "pc", "em", "ex", "%"] {
-        if let Some(prefix) = token.strip_suffix(unit) {
-            return prefix;
-        }
-    }
-    token
-}
-
-fn is_valid_xml_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !(first.is_ascii_alphabetic() || first == '_' || first == ':') {
-        return false;
-    }
-    chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
 }
