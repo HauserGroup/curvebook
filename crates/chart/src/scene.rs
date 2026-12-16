@@ -194,6 +194,15 @@ impl Path2D {
     pub fn is_empty(&self) -> bool {
         self.commands.is_empty()
     }
+
+    /// Exact tight axis-aligned bounding box of this path in PostScript points, using analytic
+    /// Bézier curve extrema rather than control-point hulls.
+    ///
+    /// Returns `None` if the path is empty or contains any non-finite coordinates.
+    #[must_use]
+    pub fn tight_bounds_pt(&self) -> Option<RectPt> {
+        crate::curve_geom::path_tight_bounds_pt(self)
+    }
 }
 
 /// Polygon winding rule used when rasterizing a filled [`ScenePrimitive::Path`].
