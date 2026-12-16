@@ -28,7 +28,6 @@ crates/doc/src/param_spellings.rs	1590
 crates/doc/src/project.rs	1486
 crates/doc/src/schema.rs	1433
 crates/engine/src/cmd/command.rs	2058
-crates/engine/src/cmd/params.rs	1315
 crates/engine/src/cmd/table/structure.rs	1343
 crates/engine/src/examples.rs	1477
 crates/engine/src/lib.rs	1633

@@ -126,7 +126,10 @@ fn dispatch(args: &[String]) -> Result<(), CliError> {
                     return cmd_commands::run_direct_command(spec, tail);
                 }
                 let usage = cli_catalog::format_usage();
-                Err(CliError::Usage(format!("unknown command `{other}`\n\n{usage}")))
+                let builtins = cli_catalog::CLI_COMMANDS.iter().map(|spec| spec.id).filter(|&id| id != "direct-command").chain(["help", "version"]);
+                let candidates = builtins.chain(curvebook_engine::cmd::registry().specs().map(|s| s.id));
+                let msg = curvebook_engine::cmd::suggest::format_unknown("command", other, candidates);
+                Err(CliError::Usage(format!("{msg}\n\n{usage}")))
             }
         }
     })
@@ -536,5 +539,14 @@ mod tests {
             let err = super::collect_utf8_args(&[OsString::from("--json"), bad]).unwrap_err();
             assert!(matches!(err, CliError::Usage(_)));
         }
+    }
+
+    #[test]
+    fn unknown_subcommand_suggests_thumbnail_and_catalog_builtins() {
+        let err = super::dispatch(&[String::from("thumbnal")]).unwrap_err();
+        let CliError::Usage(msg) = err else {
+            panic!("expected Usage error, got {err:?}");
+        };
+        assert!(msg.contains("did you mean `thumbnail`?"), "unexpected message: {msg}");
     }
 }
