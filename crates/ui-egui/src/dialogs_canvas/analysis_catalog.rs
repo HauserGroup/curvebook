@@ -343,7 +343,7 @@ pub const ANALYSIS_CATALOG: &[AnalysisCatalogItem] = &[
         kind_id: AnalysisKindId::PValueStack,
         label: "Multiple Testing p-Value Adjustment",
         keywords: "p-value p value p-values p values stack multiplicity fdr bonferroni holm sidak benjamini hochberg bky yekutieli q-value discovery",
-        summary: "Adjust a column stack of raw p-values across 7 FWER/FDR procedures and flag discoveries.",
+        summary: "Adjust a column stack of raw p-values across 9 FWER/FDR procedures and flag discoveries.",
     },
     AnalysisCatalogItem {
         id: "fit.spline_lowess",

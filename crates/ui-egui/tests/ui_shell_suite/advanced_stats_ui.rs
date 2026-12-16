@@ -118,3 +118,78 @@ fn cmh_analyze_picker_and_scheffe_anova_post_hoc_ui_flow() {
         AnalysisKind::OneWayAnova(ref a) if a.multiplicity.method == MultiplicityMethod::Scheffe
     ));
 }
+
+#[test]
+fn custom_dsl_preset_buttons_compile_and_fit_cleanly() {
+    use curvebook_doc::{CellCoord, NonlinearFitSpec, ResultStatus, SubcolumnMode, XyTable};
+    use curvebook_fit::ParametricModel;
+
+    let preset_cases: [(&str, Vec<(f64, f64)>); 3] = [
+        ("fit.eq.dsl.explicit", vec![(0.5, 20.0), (1.0, 33.33), (2.0, 50.0), (5.0, 71.43), (10.0, 83.33), (20.0, 90.91)]),
+        (
+            "fit.eq.dsl.implicit",
+            [9.0_f64, 7.0, 5.0, 3.0, 2.0, 1.0]
+                .into_iter()
+                .map(|y| {
+                    let x = 10.0 - y - 2.0 * (y / 10.0).ln();
+                    (x, y)
+                })
+                .collect(),
+        ),
+        ("fit.eq.dsl.ode", [0.0_f64, 1.0, 2.0, 4.0, 6.0, 8.0].into_iter().map(|t| (t, 100.0 * (-0.3 * t).exp())).collect()),
+    ];
+
+    for (preset_wid, points) in preset_cases {
+        let mut doc = ProjectDocument::new("DSL Preset Fit").unwrap();
+        let ds_id = SheetId::new("xy-dsl");
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, points.len()).unwrap();
+        for (r, (x, y)) in points.into_iter().enumerate() {
+            xy.x_cells[r][0] = Cell::number(x);
+            xy.data_sets[0].cells[r][0] = Cell::number(y);
+        }
+        let ds = DataSheet::new(ds_id.clone(), "Curve", TableArchetype::Xy(xy)).unwrap();
+        let _ = ds.cell(CellCoord::new(0, 0, 0));
+        doc.add_data_sheet(ds).unwrap();
+        let mut app = UiApp::from_session(Session::from_document(doc));
+        let fit_kind = AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("michaelis_menten")));
+        app.execute_command("analysis.run", serde_json::json!({ "source_sheet_id": ds_id.as_str(), "kind": fit_kind })).unwrap();
+        let rs_id = app.document().result_sheets[0].id.clone();
+        let snap = app.document().clone();
+        assert!(app.canvas_dialogs.open_edit_parameters(&snap, &rs_id));
+        app.sync_views();
+
+        let mut driver = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+        driver.click_widget_id("fit.eq.custom_toggle").unwrap();
+        driver.click_widget_id(preset_wid).unwrap();
+        driver.run_settled();
+
+        let custom_src = match &driver.state().app.canvas_dialogs.edit_params.draft.as_ref().unwrap().kind {
+            AnalysisKind::NonlinearRegression(nl) => nl.custom_dsl.clone().expect("custom DSL populated by preset"),
+            other => panic!("expected NonlinearRegression, got {other:?}"),
+        };
+        let compiled = curvebook_fit::dsl::CompiledDslModel::compile(preset_wid, &custom_src)
+            .unwrap_or_else(|e| panic!("preset `{preset_wid}` failed to compile (`{custom_src}`): {e}"));
+        assert!(!compiled.param_names().is_empty(), "preset `{preset_wid}` must expose parameters");
+
+        driver.click_widget_id("modal.ok").unwrap();
+        driver.run_settled();
+        let rs = driver.state().app.document().result_sheet(&rs_id).expect("updated fit result sheet");
+        assert_eq!(rs.status, ResultStatus::UpToDate, "preset `{preset_wid}` must fit cleanly without error");
+        assert!(!rs.tabs.is_empty(), "preset `{preset_wid}` must emit result tabs");
+    }
+}
+
+#[test]
+fn welcome_hub_grouped_omits_unselectable_single_radio() {
+    let mut app = UiApp::new();
+    app.sync_views();
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+    driver.click_widget_id("welcome.arch.xy").unwrap();
+    driver.run_settled();
+    assert!(driver.frame_meta().find_by_widget_id("welcome.subcol.single").is_some(), "XY must show Single Y option");
+
+    driver.click_widget_id("welcome.arch.grouped").unwrap();
+    driver.run_settled();
+    assert!(driver.frame_meta().find_by_widget_id("welcome.subcol.single").is_none(), "Grouped must omit unselectable Single Y option");
+    assert!(driver.frame_meta().find_by_widget_id("welcome.subcol.raw").is_some(), "Grouped must show Raw Replicates option");
+}

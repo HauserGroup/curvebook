@@ -60,6 +60,7 @@ impl<'a, T> RadioItem<'a, T> {
     }
 
     /// Attach an in-situ statistical term definition visual scent and drill-up popover (`DP5`, `I5.10`).
+    #[allow(dead_code)]
     #[must_use]
     pub fn with_definition(mut self, definition: TermDefinitionSpec<'a>) -> Self {
         self.term_definition = Some(definition);
@@ -108,6 +109,7 @@ impl<'a, T> SegmentItem<'a, T> {
     }
 
     /// Attach an in-situ statistical term definition visual scent and drill-up popover (`DP5`, `I5.10`).
+    #[allow(dead_code)]
     #[must_use]
     pub fn with_definition(mut self, definition: TermDefinitionSpec<'a>) -> Self {
         self.term_definition = Some(definition);
@@ -156,6 +158,7 @@ impl<'a, T> CheckItem<'a, T> {
     }
 
     /// Attach an in-situ statistical term definition visual scent and drill-up popover (`DP5`, `I5.10`).
+    #[allow(dead_code)]
     #[must_use]
     pub fn with_definition(mut self, definition: TermDefinitionSpec<'a>) -> Self {
         self.term_definition = Some(definition);

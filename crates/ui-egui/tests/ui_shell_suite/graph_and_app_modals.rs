@@ -1459,7 +1459,7 @@ fn fa_sec18_06_save_as_default_applies_clears_and_diagnostics_note() -> TestRes 
     driver.click_widget_id("edit.tab.experimental_design")?;
     driver.click_widget_id("edit.assume_gaussian")?;
     driver.click_widget_id("edit.tab.diagnostics")?;
-    assert!(has_widget(&driver, "edit.diag.qq_plot"));
+    assert!(has_widget(&driver, "edit.diag.auto_note") && !has_widget(&driver, "edit.diag.qq_plot"));
     driver.click_widget_id("modal.cancel")?;
 
     open_edit_params_driver(&mut driver, &fit_id)?;

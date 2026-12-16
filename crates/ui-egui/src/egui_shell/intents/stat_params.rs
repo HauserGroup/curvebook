@@ -466,19 +466,21 @@ fn cycle_contingency_ci(app: &mut UiApp, which: ContingencyCiTarget) -> Result<(
         return Err(conflict(gate.disabled_reason.unwrap_or_default()));
     }
     let ep = &mut app.canvas_dialogs.edit_params;
+    // Engine currently computes only the canonical 2x2 CI estimator per slot;
+    // keep the indicator pinned to the supported method so dispatching this
+    // intent can never block OK/Apply with an unsupported CI method.
     match which {
         ContingencyCiTarget::OddsRatio => {
-            ep.contingency_or_ci_method = String::from(if ep.contingency_or_ci_method == "Baptista-Pike" { "Woolf" } else { "Baptista-Pike" });
+            ep.contingency_or_ci_method = String::from("Baptista-Pike");
         }
         ContingencyCiTarget::RelativeRisk => {
-            ep.contingency_rr_ci_method = String::from(if ep.contingency_rr_ci_method == "Koopman" { "Katz" } else { "Koopman" });
+            ep.contingency_rr_ci_method = String::from("Koopman");
         }
         ContingencyCiTarget::AttributableRisk => {
-            ep.contingency_arr_ci_method = String::from(if ep.contingency_arr_ci_method == "Newcombe-Wilson" { "Wald" } else { "Newcombe-Wilson" });
+            ep.contingency_arr_ci_method = String::from("Newcombe-Wilson");
         }
         ContingencyCiTarget::Diagnostic => {
-            ep.contingency_diag_ci_method =
-                String::from(if ep.contingency_diag_ci_method == "Wilson-Brown" { "Clopper-Pearson" } else { "Wilson-Brown" });
+            ep.contingency_diag_ci_method = String::from("Wilson-Brown");
         }
     }
     Ok(())

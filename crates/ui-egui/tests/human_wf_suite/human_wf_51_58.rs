@@ -730,7 +730,7 @@ fn wf55_human_grouped_transpose_batch_graphs_and_gallery_apply_style() -> TestRe
     let mut run = WorkflowRun::start("WF-55");
     run.set_viewport(ViewportMetrics::new(1600.0, 900.0, 1.0));
     let fx = wf55_multisite_grouped_cohort();
-    let sid = run.create_table_via_welcome("welcome.arch.grouped", fx.title, &["welcome.subcol.single", "welcome.stepper.cols.inc"])?;
+    let sid = run.create_table_via_welcome("welcome.arch.grouped", fx.title, &["welcome.stepper.cols.inc"])?;
 
     for (r, &rt) in fx.row_titles.iter().enumerate() {
         run.enter_row_title(r, rt)?;

@@ -24,6 +24,7 @@ pub(in crate::egui_shell) enum AnovaTerm {
     RepeatedMeasures,
     KruskalWallis,
     Friedman,
+    #[allow(dead_code)]
     BrownForsythe,
     GeisserGreenhouse,
     HuynhFeldt,

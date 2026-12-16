@@ -333,8 +333,7 @@ fn one_way_anova_modal_settled_meta_and_accesskit_parity() -> TestRes {
     // Diagnostics / Residuals tab
     driver.click_widget_id("edit.tab.diagnostics")?;
     driver.run_settled();
-    assert_entry_contract(&driver, "edit.diag.qq_plot", "checkbox", true, None);
-    assert_entry_contract(&driver, "edit.diag.residuals_table", "checkbox", true, None);
+    assert_entry_contract(&driver, "edit.diag.auto_note", "status", true, None);
     assert_entry_contract(&driver, "edit.diag.schematic", "image", true, None);
     assert_entry_contract(&driver, "edit.diag.tabs_preview", "label", true, None);
     Ok(())

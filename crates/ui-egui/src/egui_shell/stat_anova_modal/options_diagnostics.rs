@@ -3,12 +3,10 @@
 use curvebook_math::SafeClamp;
 use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
-use crate::i18n::tr;
 use crate::modal_predicates::ControlEnablement;
 
-use super::super::form_ctx::{CheckItem, FormCtx, RadioItem};
-use super::super::stats_modals::{AnovaTerm, anova_term_definition};
-use super::super::{DiagToggleFlag, PendingUiIntents, StatParamsIntent, UiIntent};
+use super::super::form_ctx::{FormCtx, RadioItem};
+use super::super::{PendingUiIntents, StatParamsIntent, UiIntent};
 use super::helpers::{modal_clipped_text, render_alpha_stepper};
 use super::{AnovaModalEguiState, TabRenderCtx};
 
@@ -52,44 +50,19 @@ pub(super) fn render_tab_options(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, _
     });
 }
 
-pub(super) fn render_tab_residuals(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, intents: &mut PendingUiIntents) {
-    let st = &rc.app.canvas_dialogs.edit_params;
+pub(super) fn render_tab_residuals(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>) {
     form.section_title_with_tooltip(
         "Residual, Q-Q & Assumption Diagnostics",
-        "Generate residual plots, normality checks, and homoscedasticity tests to verify model assumptions.",
+        "Residual plots, normality checks, and homoscedasticity tests are generated automatically to verify model assumptions.",
     );
-    form.ui.label(
-        egui::RichText::new("Client preview toggles: ResultSheet diagnostics tabs are generated automatically by the engine.")
-            .small()
-            .color(form.tokens.text_muted),
-    );
-    form.ui.add_space(4.0);
-
-    form.check_list(
-        [
-            CheckItem::new("edit.diag.qq_plot", tr(rc.locale, "stat_params.label.qq_diagnostics"), st.diag_qq_plot, DiagToggleFlag::QqPlot),
-            CheckItem::new(
-                "edit.diag.residuals_table",
-                tr(rc.locale, "stat_params.label.residuals_table"),
-                st.diag_residuals_plot,
-                DiagToggleFlag::Residuals,
-            ),
-            CheckItem::new(
-                "edit.diag.homoscedasticity",
-                "Test homogeneity of variances (Brown\u{2013}Forsythe / Bartlett)",
-                st.diag_homoscedasticity,
-                DiagToggleFlag::Homoscedasticity,
-            )
-            .with_definition(anova_term_definition(rc.locale, AnovaTerm::BrownForsythe)),
-            CheckItem::new(
-                "edit.diag.assumption_checklist",
-                "Generate plain-language assumption diagnostic checklist",
-                st.diag_assumption_checklist,
-                DiagToggleFlag::Checklist,
-            ),
-            CheckItem::new("edit.diag.influence_leverage", "Leverage & influence diagnostics", st.diag_influence_leverage, DiagToggleFlag::Influence),
-        ],
-        |flag| intents.push(UiIntent::StatParams(StatParamsIntent::ToggleDiag { flag })),
+    modal_clipped_text(
+        form,
+        "edit.diag.auto_note",
+        "status",
+        "Residual plots, Q-Q normality checks, homogeneity of variance tests, and assumption diagnostics are generated automatically on ResultSheet tabs.",
+        form.tokens.metrics.font_ui_small_pt,
+        form.tokens.text_muted,
+        true,
     );
 
     form.ui.add_space(6.0);

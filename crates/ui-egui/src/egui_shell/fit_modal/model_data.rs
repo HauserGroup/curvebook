@@ -208,7 +208,7 @@ pub(super) fn render_fit_model_tab(
         if let Some(preset_src) = form.segmented_row([
             SegmentItem::new("fit.eq.dsl.explicit", "Explicit Example", "Y = Top * X / (Kd + X)", false),
             SegmentItem::new("fit.eq.dsl.implicit", "Implicit F(X,Y)=0", "Y + Km * ln(Y / Y0) - Y0 + Vmax * X = 0", false),
-            SegmentItem::new("fit.eq.dsl.ode", "ODE System d[A]/dt", "d[A]/dt = -k_el * [A]\nY = [A]", false),
+            SegmentItem::new("fit.eq.dsl.ode", "ODE Decay dy/dt", "dy/dt = -k_el * Y\ny(0) = Y0", false),
         ]) {
             state.custom_equation_draft = String::from(preset_src);
             edit_fit_draft(spec, intents, |fit| {

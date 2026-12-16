@@ -438,8 +438,11 @@ pub(super) fn parse_math_slug(slug: &str) -> Option<MathTransformPreset> {
         "square" => Some(MathTransformPreset::Square),
         "logit" => Some(MathTransformPreset::Logit),
         "probit" => Some(MathTransformPreset::Probit),
+        "arcsin_sqrt" => Some(MathTransformPreset::ArcsinSqrt),
+        "neg_log_m_mm" => Some(MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 1e-3 }),
         "neg_log_m_um" => Some(MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 1e-6 }),
         "neg_log_m_nm" => Some(MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 1e-9 }),
+        "neg_log_m_pm" => Some(MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 1e-12 }),
         _ => None,
     }
 }
@@ -458,6 +461,16 @@ pub(super) fn math_preset_to_slug(preset: MathTransformPreset) -> String {
         MathTransformPreset::Probit => "probit",
         MathTransformPreset::ArcsinSqrt => "arcsin_sqrt",
         MathTransformPreset::LinearScale { .. } => "affine_k",
-        MathTransformPreset::ConcentrationToNegativeLogM { .. } => "neg_log_m_um",
+        MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor } => {
+            if (molar_unit_factor - 1e-3).abs() <= 1e-6 {
+                "neg_log_m_mm"
+            } else if (molar_unit_factor - 1e-9).abs() <= 1e-12 {
+                "neg_log_m_nm"
+            } else if (molar_unit_factor - 1e-12).abs() <= 1e-15 {
+                "neg_log_m_pm"
+            } else {
+                "neg_log_m_um"
+            }
+        }
     })
 }
