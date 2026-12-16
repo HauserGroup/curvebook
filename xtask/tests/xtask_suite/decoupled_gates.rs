@@ -195,11 +195,9 @@ fn r032_release_scan_fixture_parity_across_feature_modes() -> Result<(), String>
     fs::create_dir_all(&clean_dir).map_err(|e| e.to_string())?;
     let notice = fs::read(root.join("NOTICE")).map_err(|e| e.to_string())?;
     let mut clean_zw = ZipWriter::new();
-    clean_zw
-        .add_file("curvebook-demo-0.1.0/index.html", b"<!doctype html><title>CurveBook</title><p>Clean fixture.</p>".to_vec())
-        .map_err(|e| e.to_string())?;
-    clean_zw.add_file("curvebook-demo-0.1.0/NOTICE", notice).map_err(|e| e.to_string())?;
-    fs::write(clean_dir.join("curvebook-demo-0.1.0.zip"), clean_zw.finish().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    clean_zw.add_file("curvebook-demo-0.1.0/index.html", b"<!doctype html><title>CurveBook</title><p>Clean fixture.</p>".to_vec())?;
+    clean_zw.add_file("curvebook-demo-0.1.0/NOTICE", notice)?;
+    fs::write(clean_dir.join("curvebook-demo-0.1.0.zip"), clean_zw.finish()?).map_err(|e| e.to_string())?;
 
     let report_path = fx.path.join("report.json");
     let clean_out =
@@ -220,8 +218,8 @@ fn r032_release_scan_fixture_parity_across_feature_modes() -> Result<(), String>
     fs::create_dir_all(&dirty_dir).map_err(|e| e.to_string())?;
     let leak_brand = ["Gr", "aph", "Pad"].concat();
     let mut dirty_zw = ZipWriter::new();
-    dirty_zw.add_file("curvebook-demo/README.md", format!("Imported from {leak_brand}\n").into_bytes()).map_err(|e| e.to_string())?;
-    fs::write(dirty_dir.join("curvebook-demo.zip"), dirty_zw.finish().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    dirty_zw.add_file("curvebook-demo/README.md", format!("Imported from {leak_brand}\n").into_bytes())?;
+    fs::write(dirty_dir.join("curvebook-demo.zip"), dirty_zw.finish()?).map_err(|e| e.to_string())?;
 
     let dirty_out = run_xtask(&["release-scan", "--no-checksums", dirty_dir.to_str().ok_or("bad path")?])?;
     assert!(!dirty_out.status.success(), "planted brand violation must fail closed");

@@ -34,7 +34,7 @@ fn default_alt_equation_id(nl: &NonlinearFitSpec, method: ModelComparisonMethod,
     }
     // `CB-616`: Avoid self-comparison (e.g. `straight_line` vs. `straight_line`) by picking the
     // first distinct builtin catalog equation.
-    builtin_catalog().iter().find(|entry| entry.id != nl.equation_id).map_or_else(|| current_alt.to_owned(), |entry| entry.id.to_owned())
+    builtin_catalog().iter().find(|entry| entry.id != nl.equation_id).map_or_else(|| current_alt.to_owned(), |entry| entry.id.clone())
 }
 
 pub(super) struct FitCompareTabCtx<'a> {

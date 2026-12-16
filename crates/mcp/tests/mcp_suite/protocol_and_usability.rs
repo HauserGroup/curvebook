@@ -538,7 +538,7 @@ fn resources_read_supports_compact_query_controls() -> TestResult {
         "tabs": [{ "id": "summary", "title": "Summary", "column_headers": ["V"], "row_labels": ["R1", "R2", "R3"], "rows": [[1], [2], [3]], "footnotes": [] }, { "id": "residuals", "title": "Residuals", "column_headers": ["Res"], "row_labels": ["R1"], "rows": [[0.1]], "footnotes": [] }],
         "fitted_curves": [{ "data_set_index": 0, "equation_id": "linear", "converged": true, "ambiguous": false, "points": [{ "x": 0.0, "y": 1.0 }, { "x": 1.0, "y": 2.0 }] }]
     })).map_err(|e| e.to_string())?.as_bytes());
-    let mut live = McpServerState::with_control_port(49808).map_err(|e| e.to_string())?.with_control_handler(move |method, params| match method {
+    let mut live = McpServerState::with_control_port(49808)?.with_control_handler(move |method, params| match method {
         "state.snapshot" => Ok(json!({ "active_sheet_id": "d1" })),
         "doc.inspect" => match params.get("sheet_id").and_then(Value::as_str) {
             None => Ok(json!({ "title": "Live", "counts": { "total": 2 }, "data_sheets": [{ "id": "d1" }], "result_sheets": [{ "id": "r1", "scalars": [{ "key": "a" }] }], "graph_sheets": [{ "id": "g1", "spec": { "heavy": true } }] })),
@@ -1260,7 +1260,7 @@ fn bounded_tool_results_command_batch_and_resources_enforce_mcp_budgets() -> Tes
     // enforce byte budgets and return structured ResourceLimit errors instead of transport -32603 overflow.
     let huge_str = "x".repeat(curvebook_engine::services::MAX_BATCH_OUTCOME_BYTES + 1024);
     let huge_run = huge_str.clone();
-    let mut live_cmd = McpServerState::with_control_port(49872).map_err(|e| e.to_string())?.with_control_handler(move |method, _params| {
+    let mut live_cmd = McpServerState::with_control_port(49872)?.with_control_handler(move |method, _params| {
         if method == "command.batch" {
             Ok(json!({ "results": [{ "index": 0, "command": "project.inspect", "result": { "blob": huge_run } }] }))
         } else {
@@ -1324,15 +1324,14 @@ fn bounded_tool_results_command_batch_and_resources_enforce_mcp_budgets() -> Tes
 
     // 4. CB-309: live result:// and graph:// reject oversized data_base64 BEFORE decoding.
     let bad_oversized_b64 = "!".repeat((curvebook_mcp::MAX_INLINE_EXPORT_BYTES / 3 + 3) * 4);
-    let mut live_res =
-        McpServerState::with_control_port(49873).map_err(|e| e.to_string())?.with_control_handler(move |method, params| match method {
-            "doc.inspect" => {
-                let sec = if params["sheet_id"] == "g1" { "graphs" } else { "results" };
-                Ok(json!({ "section": sec }))
-            }
-            "doc.export" => Ok(json!({ "data_base64": bad_oversized_b64 })),
-            other => panic!("unexpected live control method: {other}"),
-        });
+    let mut live_res = McpServerState::with_control_port(49873)?.with_control_handler(move |method, params| match method {
+        "doc.inspect" => {
+            let sec = if params["sheet_id"] == "g1" { "graphs" } else { "results" };
+            Ok(json!({ "section": sec }))
+        }
+        "doc.export" => Ok(json!({ "data_base64": bad_oversized_b64 })),
+        other => panic!("unexpected live control method: {other}"),
+    });
     let _ = dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }), &mut live_res);
 
     for (uri, hint) in [("result://r1", "include_curves=false"), ("graph://g1?format=png", "dpi"), ("graph://g1?format=svg", "output_path")] {
@@ -1396,7 +1395,7 @@ fn live_single_roundtrip_resources_live_list_changed_and_streaming_atomic_progre
     let res_b64 = encode_base64(br#"{"id":"r1","title":"Result 1","status":"UpToDate","tabs":[],"scalars":[]}"#);
     let svg_b64 = encode_base64(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
 
-    let mut live = McpServerState::with_control_port(49875).map_err(|e| e.to_string())?.with_control_handler(move |method, params| {
+    let mut live = McpServerState::with_control_port(49875)?.with_control_handler(move |method, params| {
         calls_c.lock().expect("lock").push(method.to_owned());
         match method {
             "doc.inspect" => {

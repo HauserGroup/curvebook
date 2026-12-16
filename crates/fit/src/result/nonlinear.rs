@@ -338,13 +338,13 @@ pub fn execute_nonlinear_analysis_cancellable(
                 .sum()
         };
         if config.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
-            let mut collapsed = datasets.to_vec();
+            let mut collapsed = datasets.clone();
             collapse_datasets_to_row_means(&mut collapsed);
             let before = count_obs(&collapsed);
             filter_datasets_by_range(&mut collapsed, config.x_range_filter, config.y_range_filter);
             range_excluded = before.saturating_sub(count_obs(&collapsed));
         }
-        let mut copy = datasets.to_vec();
+        let mut copy = datasets.clone();
         let before = count_obs(&copy);
         filter_datasets_by_range(&mut copy, config.x_range_filter, config.y_range_filter);
         if config.replicate_fit_mode != ReplicateFitMode::RowMeansOnly {

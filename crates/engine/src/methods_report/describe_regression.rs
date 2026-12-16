@@ -224,7 +224,7 @@ fn partition_parameter_rules<'a>(rules: &'a [ParameterRule], known_params: &'a [
             if seen_canonical.iter().any(|prev| prev.eq_ignore_ascii_case(&rule.name)) {
                 ignored_duplicate += 1;
             } else {
-                seen_canonical.push(rule.name.to_owned());
+                seen_canonical.push(rule.name.clone());
                 applied.push((rule.name.as_str(), rule));
             }
         }

@@ -304,19 +304,19 @@ fn rv79_edit_params_open_resets_stale_fields_across_reopens() -> TestRes {
 #[test]
 fn r8_shortcuts_plus_shift_f6_ctrl_cmd_and_multiline_x_paste() -> TestRes {
     for (raw, expected) in [("+", "+"), ("Cmd++", "Cmd++"), ("Ctrl + Shift + +", "Ctrl+Shift++")] {
-        assert_eq!(normalize_shortcut_combo(raw).map_err(|e| e.to_string())?, expected);
+        assert_eq!(normalize_shortcut_combo(raw)?, expected);
     }
     assert!(normalize_shortcut_combo("Cmd+").is_err() && normalize_shortcut_combo("++").is_err());
 
     let mut reg = ShortcutRegistry::new();
-    reg.set_shortcut("ui.gallery.toggle", "Cmd++").map_err(|e| e.to_string())?;
+    reg.set_shortcut("ui.gallery.toggle", "Cmd++")?;
     assert_eq!(reg.handle_key_combo("Cmd++").map(|m| m.command_id).as_deref(), Some("ui.gallery.toggle"));
     assert_eq!(reg.find_conflict("Shift+F6", Some("ui.gallery.toggle")), Some("ui.pane.cycle"));
     assert!(reg.set_shortcut("ui.gallery.toggle", "Shift+F6").is_err());
 
     let mut app = UiApp::new();
     exec(&mut app, "sheet.createData", json!({ "sheet_id": "xy-paste", "kind": "xy", "cols": 2, "rows": 4 }))?;
-    app.shortcuts.set_shortcut("ui.gallery.toggle", "Ctrl+Cmd+B").map_err(|e| e.to_string())?;
+    app.shortcuts.set_shortcut("ui.gallery.toggle", "Ctrl+Cmd+B")?;
     let dual = KeyModifiers { ctrl: true, meta: true, ..Default::default() };
     assert_eq!(key_down(&mut app, "b", dual)?.command_id.as_deref(), Some("ui.gallery.toggle"));
     assert!(app.nav.gallery.open);

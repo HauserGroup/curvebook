@@ -98,6 +98,9 @@ needless_range_loop = "allow"
 imprecise_flops = "warn"
 lossy_float_literal = "warn"
 suspicious_xor_used_as_pow = "warn"
+# Anti-clone lints: catch hidden allocations and unnecessary clones on Copy items.
+cloned_instead_of_copied = "warn"
+implicit_clone = "warn"
 
 # Workspace crates keep line tables, so panics and backtraces name file and line; dependencies
 # carry no debug info. Full debug info would make the dev target dir several times larger.

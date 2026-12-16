@@ -1086,7 +1086,7 @@ fn fa_sec14_11_power_wizard_create_collapses_into_single_undo_entry() -> TestRes
     for _ in 0..3 {
         gui(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "dialog.button.next" }))?;
     }
-    app.canvas_dialogs.power_wizard.recalculate().map_err(|e| e.to_string())?;
+    app.canvas_dialogs.power_wizard.recalculate()?;
     gui(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "dialog.button.create" }))?;
     assert_eq!(app.session().undo_depth(), before_undo + 1);
     assert!(!app.document().data_sheets.is_empty() && !app.document().result_sheets.is_empty());
@@ -1097,7 +1097,7 @@ fn fa_sec14_11_power_wizard_create_collapses_into_single_undo_entry() -> TestRes
     let mut session = Session::new();
     let base_depth = session.undo_depth();
     let mut wizard = curvebook_ui_egui::power_wizard::PowerWizardState::default();
-    wizard.recalculate().map_err(|e| e.to_string())?;
+    wizard.recalculate()?;
     wizard.execute_create(&mut session).map_err(|e| e.to_string())?;
     assert_eq!(session.undo_depth(), base_depth + 1);
     session.undo().map_err(|e| e.to_string())?;
