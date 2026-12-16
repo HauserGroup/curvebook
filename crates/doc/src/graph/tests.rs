@@ -117,10 +117,7 @@ fn continuous_color_mapping_serde_v13_compat_and_validation() {
         }
     });
     let decoded: ColorChannelMapping = serde_json::from_value(v13_json).expect("v13 Continuous must deserialize");
-    assert_eq!(
-        decoded,
-        ColorChannelMapping::continuous(2, ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, Some((1.0, 100.0)))
-    );
+    assert_eq!(decoded, ColorChannelMapping::continuous(2, ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, Some((1.0, 100.0))));
 
     let full = ColorChannelMapping::Continuous {
         column: 2,

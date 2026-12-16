@@ -131,10 +131,9 @@ pub use figure_style::{
 pub use graph::{
     AdditionalTick, AnnotationShapeKind, ApplyStyleOutcome, AreaFillSpec, AspectMode, AxisScale, AxisSegment, AxisSpec, AxisThreshold,
     BracketLabelMode, BracketStyle, BreakOrnament, CartesianOrientation, CategoricalTickSource, CldOrdering, ColorChannelMapping, ColorScale,
-    CompactLetterDisplaySpec,
-    ConnectingLineStyle, DiagnosticPlotKind, EmbeddedTableStyle, EquationDisplayMode, ErrorBarDirection, ErrorBarMetric, ErrorBarSpec,
-    EstimationComparisonMode, EstimationEffectSize, EstimationPlotSpec, FillPattern, FramePreset, GraphAnnotation, GraphAxisScale, GraphKind,
-    GraphSheet, GraphSpec, GraphicalDataObject, GroupedArrangement, HeatmapColumnLabelAngle, HeatmapColumnLabelMode, HeatmapLabelSpec,
+    CompactLetterDisplaySpec, ConnectingLineStyle, DiagnosticPlotKind, EmbeddedTableStyle, EquationDisplayMode, ErrorBarDirection, ErrorBarMetric,
+    ErrorBarSpec, EstimationComparisonMode, EstimationEffectSize, EstimationPlotSpec, FillPattern, FramePreset, GraphAnnotation, GraphAxisScale,
+    GraphKind, GraphSheet, GraphSpec, GraphicalDataObject, GroupedArrangement, HeatmapColumnLabelAngle, HeatmapColumnLabelMode, HeatmapLabelSpec,
     HeatmapRowLabelMode, HistogramBinAlignment, HistogramDisplayStyle, HistogramMultiSeriesMode, HistogramSpec, LegendMode, LegendSpec,
     LineConnectionKind, LogitDomain, MAX_VOLCANO_AUTO_LABELS, MAX_VOLCANO_PINNED_LABEL_BYTES, MAX_VOLCANO_PINNED_LABELS, MultivariateGraphEncoding,
     MultivariatePlotMode, PairwiseBracketSpec, PairwiseDisplayMode, PartsOfWholeLayout, PointStyleOverride, RegressionOverlaySpec, ReplicateLineMode,

@@ -935,7 +935,11 @@ fn emit_cartesian_axis_titles(scene: &mut ChartScene, graph: &GraphSheet, doc: &
             let policy = LocaleNumberPolicy::default();
             let y_lbls: Vec<(f64, String)> = ctx
                 .y_axis
-                .preview_tick_labels_with_multiplier(&policy, !matches!(ctx.style.profile, curvebook_doc::FigureStyleProfile::LegacyV1), ctx.typography)
+                .preview_tick_labels_with_multiplier(
+                    &policy,
+                    !matches!(ctx.style.profile, curvebook_doc::FigureStyleProfile::LegacyV1),
+                    ctx.typography,
+                )
                 .into_iter()
                 .enumerate()
                 .map(|(i, s)| (i as f64, s))

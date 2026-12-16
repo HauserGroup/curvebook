@@ -225,11 +225,7 @@ fn all_eight_advisory_warnings_trigger_and_can_be_dismissed_per_graph() {
         plot_mode: MultivariatePlotMode::BubbleScatter,
         x_column: 0,
         y_column: 1,
-        color: ColorChannelMapping::continuous(
-            2,
-            ColorRamp::Named { id: ColormapId::DivergingBlueRed, reversed: false },
-            None,
-        ),
+        color: ColorChannelMapping::continuous(2, ColorRamp::Named { id: ColormapId::DivergingBlueRed, reversed: false }, None),
         size: SizeChannelMapping::Constant { radius_pt: 4.0 },
         label_column: None,
         x_level_order_override: None,

@@ -969,14 +969,9 @@ pub(crate) fn resolve_exact_domain_with_warnings(axis: &AxisSpec, data_min: f64,
         None => None,
     };
 
-    let (raw_lo, raw_hi) = apply_autolimit_to_bounds(
-        Some((raw_lo_in, raw_hi_in)),
-        scale,
-        explicit_min.is_none(),
-        explicit_max.is_none(),
-        axis.autolimit_margin,
-    )
-    .unwrap_or((raw_lo_in, raw_hi_in));
+    let (raw_lo, raw_hi) =
+        apply_autolimit_to_bounds(Some((raw_lo_in, raw_hi_in)), scale, explicit_min.is_none(), explicit_max.is_none(), axis.autolimit_margin)
+            .unwrap_or((raw_lo_in, raw_hi_in));
 
     let mut lo = explicit_min.unwrap_or(raw_lo);
     let mut hi = explicit_max.unwrap_or(raw_hi);

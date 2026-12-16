@@ -85,10 +85,7 @@ fn heatmap_tile_fills(scene: &ChartScene) -> Vec<Rgba8> {
 }
 
 fn is_triangle_path(path: &Path2D) -> bool {
-    matches!(
-        path.commands.as_slice(),
-        [PathCmd::MoveTo(_), PathCmd::LineTo(_), PathCmd::LineTo(_), PathCmd::Close]
-    )
+    matches!(path.commands.as_slice(), [PathCmd::MoveTo(_), PathCmd::LineTo(_), PathCmd::LineTo(_), PathCmd::Close])
 }
 
 fn triangle_caps(scene: &ChartScene) -> Vec<(Rgba8, [f64; 3])> {
@@ -198,7 +195,8 @@ fn heatmap_clip_nan_colors_and_colorbar_triangular_caps() -> TestResult {
     assert_eq!(heatmap_tile_fills(&scene_low), vec![low, ramp.sample(0.5), ramp.sample(1.0)]);
 
     // Default (no clips, no nan_color) emits 0 triangular caps and clamps out-of-range to ramp endpoints.
-    let (doc_def, gs_def) = build_heatmap_doc(&[Some(-1.0), Some(5.0), Some(15.0), None], ColorChannelMapping::continuous(0, ramp.clone(), Some((0.0, 10.0))))?;
+    let (doc_def, gs_def) =
+        build_heatmap_doc(&[Some(-1.0), Some(5.0), Some(15.0), None], ColorChannelMapping::continuous(0, ramp.clone(), Some((0.0, 10.0))))?;
     let scene_def = compile_graph(&gs_def, &doc_def)?;
     assert!(triangle_caps(&scene_def).is_empty());
     assert_eq!(heatmap_tile_fills(&scene_def), vec![ramp.sample(0.0), ramp.sample(0.5), ramp.sample(1.0)]);
@@ -260,15 +258,13 @@ fn stepped_color_bins_discretize_both_heatmap_scatter_and_colorbar() -> TestResu
         highclip: Some(high),
         nan_color: None,
     };
-    let (doc_hm, gs_hm) = build_heatmap_doc(&[Some(-1.0), Some(10.0), Some(24.9), Some(25.0), Some(60.0), Some(80.0), Some(100.0), Some(105.0)], hm_color)?;
+    let (doc_hm, gs_hm) =
+        build_heatmap_doc(&[Some(-1.0), Some(10.0), Some(24.9), Some(25.0), Some(60.0), Some(80.0), Some(100.0), Some(105.0)], hm_color)?;
     let scene_hm = compile_graph(&gs_hm, &doc_hm)?;
 
     let expected_bins = [ramp.sample(0.0), ramp.sample(1.0 / 3.0), ramp.sample(2.0 / 3.0), ramp.sample(1.0)];
     let tiles = heatmap_tile_fills(&scene_hm);
-    assert_eq!(
-        tiles,
-        vec![low, expected_bins[0], expected_bins[0], expected_bins[1], expected_bins[2], expected_bins[3], expected_bins[3], high]
-    );
+    assert_eq!(tiles, vec![low, expected_bins[0], expected_bins[0], expected_bins[1], expected_bins[2], expected_bins[3], expected_bins[3], high]);
 
     let cb_bands = colorbar_band_fills(&scene_hm);
     assert_eq!(cb_bands.len(), 4, "binned colorbar must emit exactly N=4 crisp bands, got {}", cb_bands.len());
@@ -335,10 +331,7 @@ fn nonlinear_color_scale_log10_and_symlog10_decoupled_from_ramp() -> TestResult 
     let scene_log = compile_graph(&gs_log, &doc_log)?;
 
     let tiles_log = heatmap_tile_fills(&scene_log);
-    assert_eq!(
-        tiles_log,
-        vec![low, plasma.sample(0.0), plasma.sample(1.0 / 3.0), plasma.sample(2.0 / 3.0), plasma.sample(1.0), nan_c, nan_c]
-    );
+    assert_eq!(tiles_log, vec![low, plasma.sample(0.0), plasma.sample(1.0 / 3.0), plasma.sample(2.0 / 3.0), plasma.sample(1.0), nan_c, nan_c]);
     assert!(
         scene_log.warnings.iter().any(|w| w.code == "non_positive_on_log_color_scale"),
         "expected F4.3 warning for <= 0 on Log10 color scale, got {:?}",

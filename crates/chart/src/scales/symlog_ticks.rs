@@ -61,11 +61,7 @@ pub(super) fn symlog_or_asinh_major_minor(
     let total_decades = pos_count + neg_count + i32::from(spans_zero);
 
     let max_desired = (target_major.max(9).clamp_or_lo(9, MAX_TICKS_PER_SEGMENT.saturating_sub(2))) as i32;
-    let stride = if total_decades > max_desired {
-        ((f64::from(total_decades) / f64::from(max_desired)).ceil() as i32).max(1)
-    } else {
-        1
-    };
+    let stride = if total_decades > max_desired { ((f64::from(total_decades) / f64::from(max_desired)).ceil() as i32).max(1) } else { 1 };
 
     let span = SymlogSpan { lo, hi, eps, k_base, k_neg_max, k_pos_max, spans_zero };
     let mut majors = collect_symlog_decades(span, stride);

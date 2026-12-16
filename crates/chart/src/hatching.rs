@@ -18,9 +18,15 @@ pub(crate) struct HatchMetrics {
 
 impl HatchMetrics {
     /// Standard metrics for plot bars, boxes, violins, and slices.
-    pub(crate) const PLOT: Self = Self { spacing_pt: 4.5, stroke_width_pt: 0.75 };
+    pub(crate) const PLOT: Self = Self {
+        spacing_pt: 4.5,
+        stroke_width_pt: 0.75, // design-token-exempt: vector hatch line stroke width for plot bars and boxes
+    };
     /// Compact metrics for legend box swatches.
-    pub(crate) const SWATCH: Self = Self { spacing_pt: 3.0, stroke_width_pt: 0.6 };
+    pub(crate) const SWATCH: Self = Self {
+        spacing_pt: 3.0,
+        stroke_width_pt: 0.6, // design-token-exempt: vector hatch line stroke width for compact legend swatches
+    };
 }
 
 const MAX_HATCH_LINES_PER_DIR: usize = 2_048;

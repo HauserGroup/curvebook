@@ -293,11 +293,8 @@ impl AxisScale {
                 } else {
                     let abs_u = u.abs();
                     let ratio = abs_u / linthresh;
-                    let mag = if ratio.is_finite() && ratio <= 1e15 {
-                        ratio.ln_1p() / std::f64::consts::LN_10
-                    } else {
-                        abs_u.log10() - linthresh.log10()
-                    };
+                    let mag =
+                        if ratio.is_finite() && ratio <= 1e15 { ratio.ln_1p() / std::f64::consts::LN_10 } else { abs_u.log10() - linthresh.log10() };
                     normalize_zero(u.signum() * mag)
                 }
             }
@@ -310,11 +307,7 @@ impl AxisScale {
                 } else {
                     let abs_u = u.abs();
                     let ratio = abs_u / scale;
-                    let mag = if ratio.is_finite() && ratio <= 1e150 {
-                        ratio.asinh()
-                    } else {
-                        std::f64::consts::LN_2 + abs_u.ln() - scale.ln()
-                    };
+                    let mag = if ratio.is_finite() && ratio <= 1e150 { ratio.asinh() } else { std::f64::consts::LN_2 + abs_u.ln() - scale.ln() };
                     normalize_zero(u.signum() * mag)
                 }
             }

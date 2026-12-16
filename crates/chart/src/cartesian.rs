@@ -515,12 +515,7 @@ pub(crate) fn update_plot_rect_for_labels_with_y_title(
 
 /// Resolve the effective [`AspectMode`] for `spec`, honoring `LegacyV1` (`F2.11`) and defaulting
 /// `AspectMode::Auto` to 1:1 scaling on `PcaBiplot`, `RocCurve`, and `ActualVsPredictedPlot` under `UnifiedV1`.
-pub(crate) fn effective_aspect_mode(
-    spec: &GraphSpec,
-    profile: FigureStyleProfile,
-    x_span_hint: Option<f64>,
-    y_span_hint: Option<f64>,
-) -> AspectMode {
+pub(crate) fn effective_aspect_mode(spec: &GraphSpec, profile: FigureStyleProfile, x_span_hint: Option<f64>, y_span_hint: Option<f64>) -> AspectMode {
     if spec.aspect_mode != AspectMode::Auto {
         return spec.aspect_mode;
     }
@@ -563,12 +558,7 @@ pub(crate) fn axis_aspect_span(axis: &crate::xy::SegmentedAxis) -> Option<f64> {
 }
 
 /// Shrink `plot_rect` cleanly inside itself to satisfy `mode` without overflowing margins or collapsing tiny canvases.
-pub(crate) fn apply_aspect_mode_to_plot_rect(
-    plot_rect: RectPt,
-    mode: AspectMode,
-    x_span: Option<f64>,
-    y_span: Option<f64>,
-) -> RectPt {
+pub(crate) fn apply_aspect_mode_to_plot_rect(plot_rect: RectPt, mode: AspectMode, x_span: Option<f64>, y_span: Option<f64>) -> RectPt {
     let w = plot_rect.width;
     let h = plot_rect.height;
     if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {

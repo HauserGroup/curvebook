@@ -153,9 +153,7 @@ pub(crate) fn compute_segment_tick_values_with_step(
                 (majors, minors, None)
             }
         }
-        AxisScale::Symlog10 { linthresh } => {
-            symlog_ticks::symlog_or_asinh_major_minor(seg, linthresh, target_major, auto_log_minor_ticks, warnings)
-        }
+        AxisScale::Symlog10 { linthresh } => symlog_ticks::symlog_or_asinh_major_minor(seg, linthresh, target_major, auto_log_minor_ticks, warnings),
         AxisScale::Asinh { scale } => symlog_ticks::symlog_or_asinh_major_minor(seg, scale, target_major, false, warnings),
     }
 }

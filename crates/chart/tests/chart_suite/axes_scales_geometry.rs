@@ -7,8 +7,8 @@ use curvebook_doc::{
     FigureStyle, GraphKind, GraphSheet, GraphSpec, MultipleVariablesTable, ProjectDocument, RocCiMethod, RocSpec, SheetId, SizePt, SubcolumnMode,
     SurvivalTable, TableArchetype, TickLabelFormat, XyTable,
 };
-use curvebook_stats::roc::roc_curve_analysis;
 use curvebook_math::ConfidenceLevel;
+use curvebook_stats::roc::roc_curve_analysis;
 use curvebook_text::LocaleNumberPolicy;
 
 use crate::common::{TestResult, assert_all_primitives_finite, scene_texts};
@@ -71,12 +71,7 @@ fn symlog10_and_asinh_nice_ticks_and_xy_compile_cleanly() -> TestResult {
 
     // 1. Wide symmetric [-1000, 1000] with linthresh=1 -> clean symmetric decades + 0.
     let mut spec = AxisSpec::linear("Flux");
-    spec.segments[0] = AxisSegment {
-        min: Some(-1000.0),
-        max: Some(1000.0),
-        scale: AxisScale::Symlog10 { linthresh: 1.0 },
-        ..AxisSegment::default()
-    };
+    spec.segments[0] = AxisSegment { min: Some(-1000.0), max: Some(1000.0), scale: AxisScale::Symlog10 { linthresh: 1.0 }, ..AxisSegment::default() };
     let mut w = Vec::new();
     let ax = ResolvedAxis::resolve(&spec, AxisOrientation::Horizontal, plot, None, &mut w);
     let ticks = compute_axis_ticks_with_warnings(

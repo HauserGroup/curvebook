@@ -358,10 +358,7 @@ impl AxisSpec {
         if let Some((lo_m, hi_m)) = self.autolimit_margin
             && (lo_m < 0.0 || hi_m < 0.0)
         {
-            return Err(DocError::InvalidGraphSpec {
-                field: "axis.autolimit_margin",
-                reason: "axis.autolimit_margin fractions must be >= 0",
-            });
+            return Err(DocError::InvalidGraphSpec { field: "axis.autolimit_margin", reason: "axis.autolimit_margin fractions must be >= 0" });
         }
         for seg in &self.segments {
             if let AxisScale::Symlog10 { linthresh } = seg.scale

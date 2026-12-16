@@ -32,16 +32,7 @@ impl ContinuousColorSpec {
     /// Construct a default linear unbinned spec over `[dom_lo, dom_hi]` with no clip/NaN overrides.
     #[must_use]
     pub(crate) fn linear_default(ramp: ColorRamp, dom_lo: f64, dom_hi: f64) -> Self {
-        Self {
-            ramp,
-            dom_lo,
-            dom_hi,
-            scale: ColorScale::Linear,
-            color_bins: None,
-            lowclip: None,
-            highclip: None,
-            nan_color: None,
-        }
+        Self { ramp, dom_lo, dom_hi, scale: ColorScale::Linear, color_bins: None, lowclip: None, highclip: None, nan_color: None }
     }
 
     /// Extract a [`ContinuousColorSpec`] from a [`ColorChannelMapping::Continuous`] with placeholder
@@ -83,13 +74,7 @@ pub(crate) struct ColorEvalResult {
 
 /// Sanitize a `(min_v, max_v)` domain pair for `scale`, recording an advisory warning when a
 /// `Log10` or `Symlog10` domain parameter is invalid and must fall back.
-pub(crate) fn sanitize_color_domain(
-    scale: ColorScale,
-    min_v: f64,
-    max_v: f64,
-    fallback: (f64, f64),
-    warnings: &mut Vec<ChartWarning>,
-) -> (f64, f64) {
+pub(crate) fn sanitize_color_domain(scale: ColorScale, min_v: f64, max_v: f64, fallback: (f64, f64), warnings: &mut Vec<ChartWarning>) -> (f64, f64) {
     match scale {
         ColorScale::Linear => sanitize_linear_range(min_v, max_v, fallback),
         ColorScale::Symlog10 { linthresh } => {
@@ -106,11 +91,8 @@ pub(crate) fn sanitize_color_domain(
 }
 
 fn sanitize_log10_color_domain(min_v: f64, max_v: f64, fallback: (f64, f64), warnings: &mut Vec<ChartWarning>) -> (f64, f64) {
-    let valid_fallback = if fallback.0.is_finite() && fallback.1.is_finite() && fallback.0 > 0.0 && fallback.1 > fallback.0 {
-        fallback
-    } else {
-        (1.0, 100.0)
-    };
+    let valid_fallback =
+        if fallback.0.is_finite() && fallback.1.is_finite() && fallback.0 > 0.0 && fallback.1 > fallback.0 { fallback } else { (1.0, 100.0) };
     if !min_v.is_finite() || !max_v.is_finite() {
         return valid_fallback;
     }
@@ -191,22 +173,13 @@ pub(crate) fn evaluate_continuous_color(val: f64, spec: &ContinuousColorSpec) ->
 /// Emit a single summary `ChartWarning` when non-positive values are skipped/masked on a `Log10` color scale (`F4.3`).
 pub(crate) fn emit_non_positive_log_color_warning(count: usize, warnings: &mut Vec<ChartWarning>) {
     if count > 0 {
-        warnings.push(ChartWarning::new(
-            "non_positive_on_log_color_scale",
-            format!("masked {count} non-positive value(s) on Log10 colour scale"),
-        ));
+        warnings.push(ChartWarning::new("non_positive_on_log_color_scale", format!("masked {count} non-positive value(s) on Log10 colour scale")));
     }
 }
 
 /// Render a colour-bar guide for `spec` inside `bar_rect` (`F2.8`), supporting stepped `color_bins`,
 /// nonlinear `ColorScale` ticks, and triangular `lowclip` / `highclip` end-caps.
-pub(crate) fn draw_colorbar(
-    scene: &mut ChartScene,
-    spec: &ContinuousColorSpec,
-    title: &str,
-    bar_rect: RectPt,
-    style: &crate::ResolvedFigureStyle,
-) {
+pub(crate) fn draw_colorbar(scene: &mut ChartScene, spec: &ContinuousColorSpec, title: &str, bar_rect: RectPt, style: &crate::ResolvedFigureStyle) {
     let typography = ExportTypography::bundled_only();
     let cap_h_raw = (bar_rect.width * 0.8).clamp_or_lo(4.5, (bar_rect.height * 0.16).max(4.5));
     let n_caps = usize::from(spec.highclip.is_some()) + usize::from(spec.lowclip.is_some());
@@ -262,12 +235,7 @@ pub(crate) fn draw_colorbar(
 
     let border_w = if style.reference_pt.is_finite() && style.reference_pt > 0.0 { style.reference_pt } else { 1.0 };
     let border_stroke = Some(StrokePaint::solid(Rgba8::BLACK, border_w));
-    scene.primitives.push(ScenePrimitive::Path {
-        path: Path2D::rect(grad_rect),
-        fill: None,
-        stroke: border_stroke,
-        clip: None,
-    });
+    scene.primitives.push(ScenePrimitive::Path { path: Path2D::rect(grad_rect), fill: None, stroke: border_stroke, clip: None });
 
     if let Some(hc) = spec.highclip
         && top_cap_h > 0.0
@@ -280,12 +248,7 @@ pub(crate) fn draw_colorbar(
                 PathCmd::Close,
             ],
         };
-        scene.primitives.push(ScenePrimitive::Path {
-            path: tri,
-            fill: Some(FillPaint::solid(hc)),
-            stroke: border_stroke,
-            clip: None,
-        });
+        scene.primitives.push(ScenePrimitive::Path { path: tri, fill: Some(FillPaint::solid(hc)), stroke: border_stroke, clip: None });
     }
 
     if let Some(lc) = spec.lowclip
@@ -299,12 +262,7 @@ pub(crate) fn draw_colorbar(
                 PathCmd::Close,
             ],
         };
-        scene.primitives.push(ScenePrimitive::Path {
-            path: tri,
-            fill: Some(FillPaint::solid(lc)),
-            stroke: border_stroke,
-            clip: None,
-        });
+        scene.primitives.push(ScenePrimitive::Path { path: tri, fill: Some(FillPaint::solid(lc)), stroke: border_stroke, clip: None });
     }
 
     if !title.trim().is_empty() {
@@ -426,7 +384,8 @@ fn colorbar_tick_candidates(scale: ColorScale, lo: f64, hi: f64) -> Vec<(f64, f6
                     break;
                 }
                 for signed in [mag, -mag] {
-                    if signed > lo && signed < hi
+                    if signed > lo
+                        && signed < hi
                         && let Some(g_v) = eff.transform(signed)
                     {
                         let t = (g_v - g_lo) / span;
@@ -468,10 +427,8 @@ fn thin_colorbar_ticks(candidates: Vec<(f64, f64)>, y_for_t: &impl Fn(f64) -> f6
     let mut kept = vec![top];
     let interior = candidates.get(1..candidates.len().saturating_sub(1)).unwrap_or(&[]);
     // Preserve exact 0.0 on Symlog10 if present and non-overlapping with ends.
-    let zero_opt = interior
-        .iter()
-        .copied()
-        .find(|&(v, t)| v == 0.0 && (y_for_t(t) - y_top).abs() >= min_gap && (y_bot - y_for_t(t)).abs() >= min_gap);
+    let zero_opt =
+        interior.iter().copied().find(|&(v, t)| v == 0.0 && (y_for_t(t) - y_top).abs() >= min_gap && (y_bot - y_for_t(t)).abs() >= min_gap);
     if let Some(z) = zero_opt {
         kept.push(z);
     }

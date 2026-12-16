@@ -116,11 +116,7 @@ pub(in crate::multivariate_layout) fn compile_heatmap(
     let color_spec = resolve_heatmap_color_spec(
         graph,
         |scale| {
-            if matches!(scale, ColorScale::Log10) {
-                heatmap_min_max_positive(&hm.values)
-            } else {
-                (min_v, max_v)
-            }
+            if matches!(scale, ColorScale::Log10) { heatmap_min_max_positive(&hm.values) } else { (min_v, max_v) }
         },
         || {
             if has_neg_and_pos {

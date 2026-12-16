@@ -330,12 +330,7 @@ impl ResolvedAxis {
             orientation,
             span_pt.0,
             span_pt.1,
-            DomainResolveSource::Samples {
-                data_values,
-                include_zero_if_linear,
-                top_headroom_frac,
-                autolimit_margin: spec.autolimit_margin,
-            },
+            DomainResolveSource::Samples { data_values, include_zero_if_linear, top_headroom_frac, autolimit_margin: spec.autolimit_margin },
             warnings,
         )
     }

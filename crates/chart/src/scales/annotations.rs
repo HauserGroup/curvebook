@@ -6,7 +6,8 @@ use std::fmt::Write as FmtWrite;
 use curvebook_doc::{AnnotationShapeKind, GraphAnnotation, GraphSpec, LegendSpec, ProjectDocument, SheetId, TableArchetype};
 use curvebook_palette::{FillPattern, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
 use curvebook_text::{
-    ExportTypography, RichText, TextBoxAlign, measure_text_pt_with_typography, metrics::split_rich_text_lines, parse_markup, parse_text_box_directives,
+    ExportTypography, RichText, TextBoxAlign, measure_text_pt_with_typography, metrics::split_rich_text_lines, parse_markup,
+    parse_text_box_directives,
 };
 
 use super::ticks::{resolve_paired_info_id, resolve_template_hooks_with_info};

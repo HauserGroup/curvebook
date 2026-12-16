@@ -81,16 +81,7 @@ fn build_heatmap_encoding(gs: &GraphSheet, ramp: ColorRamp, clamp: Option<(f64, 
         ColorChannelMapping::Categorical { column, .. } => (column, Default::default(), None, None, None, None),
         ColorChannelMapping::Constant(_) => (enc.y_column, Default::default(), None, None, None, None),
     };
-    enc.color = ColorChannelMapping::Continuous {
-        column: col,
-        ramp,
-        domain_clamp: clamp,
-        scale,
-        color_bins,
-        lowclip,
-        highclip,
-        nan_color,
-    };
+    enc.color = ColorChannelMapping::Continuous { column: col, ramp, domain_clamp: clamp, scale, color_bins, lowclip, highclip, nan_color };
     enc
 }
 
@@ -1260,10 +1251,7 @@ mod tests {
 
         // Explicit palette switch replaces the ramp with the selected named preset.
         let named = build_heatmap_encoding(&gs, ColorRamp::Named { id: ColormapId::Plasma, reversed: false }, None);
-        assert_eq!(
-            named.color,
-            ColorChannelMapping::continuous(0, ColorRamp::Named { id: ColormapId::Plasma, reversed: false }, None)
-        );
+        assert_eq!(named.color, ColorChannelMapping::continuous(0, ColorRamp::Named { id: ColormapId::Plasma, reversed: false }, None));
 
         // Reversing a custom ramp reverses its stops without replacing it with Viridis.
         let rev = reverse_color_ramp(&custom_ramp);

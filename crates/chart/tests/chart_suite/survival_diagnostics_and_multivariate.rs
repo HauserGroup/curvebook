@@ -1715,11 +1715,7 @@ fn heatmap_tiles_match_colorbar_across_small_and_wide_numeric_domains() -> TestR
             plot_mode: curvebook_doc::MultivariatePlotMode::BubbleScatter,
             x_column: 0,
             y_column: 0,
-            color: curvebook_doc::ColorChannelMapping::continuous(
-                0,
-                curvebook_palette::ColorRamp::Named { id: cmap, reversed: false },
-                None,
-            ),
+            color: curvebook_doc::ColorChannelMapping::continuous(0, curvebook_palette::ColorRamp::Named { id: cmap, reversed: false }, None),
             size: curvebook_doc::SizeChannelMapping::Constant { radius_pt: 4.0 },
             label_column: None,
             x_level_order_override: None,

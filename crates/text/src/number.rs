@@ -231,7 +231,13 @@ pub fn shared_tick_decimals(values: &[f64], scale: AxisScale, step: Option<f64>)
     if !has_explicit_step
         && matches!(
             scale,
-            AxisScale::Log10 | AxisScale::Log2 | AxisScale::Ln | AxisScale::Logit(_) | AxisScale::Probit | AxisScale::Symlog10 { .. } | AxisScale::Asinh { .. }
+            AxisScale::Log10
+                | AxisScale::Log2
+                | AxisScale::Ln
+                | AxisScale::Logit(_)
+                | AxisScale::Probit
+                | AxisScale::Symlog10 { .. }
+                | AxisScale::Asinh { .. }
         )
     {
         return None;

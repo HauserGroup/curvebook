@@ -39,11 +39,7 @@ fn scale_down_pow10(v: f64, exp: i32) -> f64 {
 
 /// Determine whether `majors` on a linear decimal axis warrant factoring out a shared `10^n`
 /// axis-end multiplier, returning `Some(n)` when `n != 0`.
-pub(crate) fn detect_linear_scientific_multiplier_exponent(
-    majors: &[f64],
-    scale: AxisScale,
-    tick_format: TickLabelFormat,
-) -> Option<i32> {
+pub(crate) fn detect_linear_scientific_multiplier_exponent(majors: &[f64], scale: AxisScale, tick_format: TickLabelFormat) -> Option<i32> {
     if scale != AxisScale::Linear || !matches!(tick_format, TickLabelFormat::Decimal | TickLabelFormat::AbsoluteDecimal) {
         return None;
     }
@@ -79,9 +75,7 @@ pub(crate) fn compute_segment_major_ticks_with_multiplier(
     let SegmentTickLabelSpec { is_horizontal, tick_angle_deg, tick_format, policy, auto_log_minor_ticks } = *spec;
     let (majors, minors, step) = compute_segment_tick_values_with_step(seg, None, auto_log_minor_ticks, warnings);
 
-    let (labels, multiplier) = if allow_multiplier
-        && let Some(exp) = detect_linear_scientific_multiplier_exponent(&majors, seg.scale, tick_format)
-    {
+    let (labels, multiplier) = if allow_multiplier && let Some(exp) = detect_linear_scientific_multiplier_exponent(&majors, seg.scale, tick_format) {
         let scaled_step = step.map(|s| scale_down_pow10(s, exp).abs()).filter(|s| s.is_finite() && *s > 0.0);
         let scaled_majors: Vec<f64> = majors
             .iter()

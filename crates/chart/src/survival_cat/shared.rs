@@ -136,9 +136,8 @@ pub(crate) fn layout_and_render_segmented_chrome(
         }
         margins.x_ticks_measured = true;
     }
-    let x_preview_for_ticks = (frame.cat_x.is_none() && graph.spec.x_axis.show_tick_labels).then(|| {
-        SegmentedAxis::build_exact(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, 0.0, est_plot_w, frame.x_bounds)
-    });
+    let x_preview_for_ticks = (frame.cat_x.is_none() && graph.spec.x_axis.show_tick_labels)
+        .then(|| SegmentedAxis::build_exact(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, 0.0, est_plot_w, frame.x_bounds));
     if let Some(x_preview_axis) = &x_preview_for_ticks {
         let x_labels = x_preview_axis.preview_tick_labels_with_multiplier(&policy, !legacy_v1, typography);
         if !x_labels.is_empty() {

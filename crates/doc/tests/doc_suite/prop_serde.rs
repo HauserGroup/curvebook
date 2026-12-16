@@ -375,9 +375,7 @@ fn fixture_graph_sheet(xy_sheet: &DataSheet) -> GraphSheet {
         y_column: 1,
         color: ColorChannelMapping::continuous(
             1,
-            ColorRamp::Custom {
-                stops: vec![ColorStop { position: 0.0, color: Rgba8::BLACK }, ColorStop { position: 1.0, color: Rgba8::WHITE }],
-            },
+            ColorRamp::Custom { stops: vec![ColorStop { position: 0.0, color: Rgba8::BLACK }, ColorStop { position: 1.0, color: Rgba8::WHITE }] },
             Some((0.0, 1.0)),
         ),
         size: SizeChannelMapping::Variable { column: 1, min_radius_pt: 2.0, max_radius_pt: 8.0 },

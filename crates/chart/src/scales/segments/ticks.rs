@@ -85,13 +85,7 @@ pub(super) fn log_auto_domain_max(raw_max: f64, scale: AxisScale, top_headroom_f
     }
 }
 
-fn symmetric_scale_pad_bound(
-    target: f64,
-    other: f64,
-    scale: AxisScale,
-    frac: f64,
-    is_upper: bool,
-) -> f64 {
+fn symmetric_scale_pad_bound(target: f64, other: f64, scale: AxisScale, frac: f64, is_upper: bool) -> f64 {
     if let (Some(t_target), Some(t_other)) = (scale_transform(scale, target), scale_transform(scale, other)) {
         let t_span = (t_target - t_other).abs().max(0.25);
         let t_padded = if is_upper { t_target + frac * t_span } else { t_target - frac * t_span };
@@ -104,12 +98,7 @@ fn symmetric_scale_pad_bound(
     clean_zero(target)
 }
 
-pub(super) fn sample_auto_domain_min(
-    valid: &[f64],
-    scale: AxisScale,
-    include_zero_if_linear: bool,
-    autolimit_margin: Option<(f64, f64)>,
-) -> f64 {
+pub(super) fn sample_auto_domain_min(valid: &[f64], scale: AxisScale, include_zero_if_linear: bool, autolimit_margin: Option<(f64, f64)>) -> f64 {
     let raw_min = valid.iter().copied().fold(f64::INFINITY, f64::min);
     let raw_max = valid.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     if !raw_min.is_finite() {
@@ -173,12 +162,7 @@ pub(super) fn sample_auto_domain_min(
     }
 }
 
-pub(super) fn sample_auto_domain_max(
-    valid: &[f64],
-    scale: AxisScale,
-    top_headroom_frac: f64,
-    autolimit_margin: Option<(f64, f64)>,
-) -> f64 {
+pub(super) fn sample_auto_domain_max(valid: &[f64], scale: AxisScale, top_headroom_frac: f64, autolimit_margin: Option<(f64, f64)>) -> f64 {
     let raw_min = valid.iter().copied().fold(f64::INFINITY, f64::min);
     let raw_max = valid.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     if !raw_max.is_finite() {
@@ -191,7 +175,8 @@ pub(super) fn sample_auto_domain_max(
                 return 0.0;
             }
             let raw_span = raw_max - raw_min;
-            let headroom = hi_margin.unwrap_or_else(|| DEFAULT_AUTORANGE_HEADROOM.base_linear_headroom_frac + sanitize_top_headroom_frac(top_headroom_frac));
+            let headroom =
+                hi_margin.unwrap_or_else(|| DEFAULT_AUTORANGE_HEADROOM.base_linear_headroom_frac + sanitize_top_headroom_frac(top_headroom_frac));
             let clamp_neg_to_zero = DEFAULT_AUTORANGE_HEADROOM.clamp_negative_max_at_zero && raw_max < 0.0 && raw_min < raw_max;
             let (step, padded) = if raw_span.is_finite() {
                 let span = raw_span.max(raw_max.abs() * 0.1);

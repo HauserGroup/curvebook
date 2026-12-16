@@ -471,11 +471,7 @@ impl ColorScale {
                     return None;
                 }
                 let abs_v = v.abs();
-                if abs_v <= linthresh {
-                    v / linthresh
-                } else {
-                    v.signum() * (1.0 + (abs_v / linthresh).log10())
-                }
+                if abs_v <= linthresh { v / linthresh } else { v.signum() * (1.0 + (abs_v / linthresh).log10()) }
             }
         };
         out.is_finite().then_some(out)
@@ -495,11 +491,7 @@ impl ColorScale {
                     return None;
                 }
                 let abs_t = t.abs();
-                if abs_t <= 1.0 {
-                    t * linthresh
-                } else {
-                    t.signum() * linthresh * 10.0_f64.powf(abs_t - 1.0)
-                }
+                if abs_t <= 1.0 { t * linthresh } else { t.signum() * linthresh * 10.0_f64.powf(abs_t - 1.0) }
             }
         };
         let in_domain = match self {
@@ -558,16 +550,7 @@ impl ColorChannelMapping {
     /// Construct a default linear, unbinned continuous mapping with no clip or NaN colour overrides.
     #[must_use]
     pub const fn continuous(column: usize, ramp: ColorRamp, domain_clamp: Option<(f64, f64)>) -> Self {
-        Self::Continuous {
-            column,
-            ramp,
-            domain_clamp,
-            scale: ColorScale::Linear,
-            color_bins: None,
-            lowclip: None,
-            highclip: None,
-            nan_color: None,
-        }
+        Self::Continuous { column, ramp, domain_clamp, scale: ColorScale::Linear, color_bins: None, lowclip: None, highclip: None, nan_color: None }
     }
 }
 

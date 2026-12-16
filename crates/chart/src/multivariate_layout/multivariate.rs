@@ -364,13 +364,7 @@ fn emit_bubble_guides(scene: &mut ChartScene, ctx: &BubbleGuidesCtx<'_>) {
             ColorChannelMapping::Continuous { column, .. } => ctx.mv.variables.get(*column).map_or("", |v| v.title.as_str()),
             _ => "",
         };
-        draw_colorbar(
-            scene,
-            color_spec,
-            title,
-            RectPt::new(r.right() + 10.0, r.y + 4.0, 11.0, (r.height - 8.0).max(24.0)),
-            ctx.style,
-        );
+        draw_colorbar(scene, color_spec, title, RectPt::new(r.right() + 10.0, r.y + 4.0, 11.0, (r.height - 8.0).max(24.0)), ctx.style);
         guide_x = r.right() + 48.0;
     } else if ctx.has_cat_legend {
         let entries = categorical_legend_entries(ctx.cat_levels, ctx.cat_palette, is_cat_color && ctx.unassigned_color_count > 0);

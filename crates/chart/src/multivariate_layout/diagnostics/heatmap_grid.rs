@@ -1,7 +1,9 @@
 //! Shared heatmap grid dimension capping, label measurement, tile/annotation rendering,
 //! outer border, and colorbar helpers for [`super::heatmap`] and [`super::param_corr_heatmap`].
 
-use curvebook_doc::{ColorChannelMapping, ColorScale, GraphSheet, HeatmapColumnLabelAngle, HeatmapColumnLabelMode, HeatmapLabelSpec, HeatmapRowLabelMode};
+use curvebook_doc::{
+    ColorChannelMapping, ColorScale, GraphSheet, HeatmapColumnLabelAngle, HeatmapColumnLabelMode, HeatmapLabelSpec, HeatmapRowLabelMode,
+};
 use curvebook_math::SafeClamp;
 use curvebook_palette::{ColorRamp, LineDashStyle, Rgba8};
 use curvebook_text::RichText;
