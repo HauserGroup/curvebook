@@ -299,7 +299,7 @@ pub fn graph_sheet_icon(gs: &curvebook_doc::GraphSheet) -> IconId {
         },
         GraphKind::Column => match first_gdo {
             Some(GraphicalDataObject::BoxAndWhisker { .. }) => IconId::BoxWhisker,
-            Some(GraphicalDataObject::Violin { .. }) => IconId::ViolinPlot,
+            Some(GraphicalDataObject::Violin { .. }) | Some(GraphicalDataObject::Raincloud { .. }) => IconId::ViolinPlot,
             Some(GraphicalDataObject::AlignedDotPlot { .. }) => IconId::ScatterDots,
             Some(GraphicalDataObject::BeforeAfterLines { .. }) => IconId::ScatterCurve,
             _ => IconId::BarChart,

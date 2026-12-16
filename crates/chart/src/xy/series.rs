@@ -19,7 +19,7 @@ use super::{
 use crate::markers::{MarkerSizingMode, emit_marker, emit_marker_with_mode};
 use crate::scales::scale_transform;
 use crate::scene::{
-    ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PathCmd, PlottedPointMeta, PointPt, RectPt, ScenePrimitive, SourceCellId, StrokePaint,
+    ChartError, ChartScene, ChartWarning, FillPaint, PathCmd, PlottedPointMeta, PointPt, RectPt, ScenePrimitive, SourceCellId, StrokePaint,
 };
 
 // ============================================================================
@@ -345,7 +345,9 @@ fn collect_xy_legend_labels(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -
 
 fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> Vec<crate::scales::LegendEntry> {
     let mut legend_items = Vec::new();
-    for (series_spec, data) in spec.series.iter().zip(extracted.iter()) {
+    let legacy_v1 = matches!(spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let series_count = spec.series.len();
+    for (idx, (series_spec, data)) in spec.series.iter().zip(extracted.iter()).enumerate() {
         if !xy_series_shows_in_legend(series_spec, data) {
             continue;
         }
@@ -404,6 +406,12 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> V
                 _ => None,
             }
         };
+        let slot_idx = series_spec.palette_slot.unwrap_or(idx);
+        let box_fill_pattern = if shade_swatch_color.is_some() {
+            curvebook_palette::FillPattern::Solid
+        } else {
+            crate::hatching::resolve_fill_pattern(series_spec.fill_pattern, spec.palette, slot_idx, series_count, legacy_v1)
+        };
         let entry = if let Some(fill) = swatch_fill {
             crate::scales::LegendEntry {
                 label: data.label.clone(),
@@ -413,6 +421,7 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> V
                 marker_fill_mode: marker.map_or(curvebook_palette::MarkerFillMode::Filled, |m| m.fill_mode),
                 dash_style: None,
                 is_box_swatch: true,
+                fill_pattern: box_fill_pattern,
             }
         } else {
             let swatch_color = marker.map_or_else(|| line_color.unwrap_or(Rgba8::BLACK), |m| m.fill_color);
@@ -425,6 +434,7 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> V
                 marker_fill_mode: marker.map_or(curvebook_palette::MarkerFillMode::Filled, |m| m.fill_mode),
                 dash_style: line_color.map(|_| line_dash),
                 is_box_swatch: false,
+                fill_pattern: curvebook_palette::FillPattern::Solid,
             }
         };
         legend_items.push(entry);
@@ -440,6 +450,7 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> V
                         marker_fill_mode: curvebook_palette::MarkerFillMode::Filled,
                         dash_style: None,
                         is_box_swatch: true,
+                        fill_pattern: curvebook_palette::FillPattern::Solid,
                     });
                 }
             }
@@ -924,7 +935,11 @@ fn render_xy_series(
     // 2b. Vertical bars when series GDO is `BarWithReplicates`
     let mut bars_emitted_points = false;
     if is_bar {
-        bars_emitted_points = render_xy_bars(scene, data, &summary_markers, &XyBarRenderCtx { override_idx, spec, y_axis, dy_pt, clip, legacy_v1 });
+        let series_pos = graph_spec.series.iter().position(|s| std::ptr::eq(s, spec)).unwrap_or(spec.data_set_index);
+        let slot_idx = spec.palette_slot.unwrap_or(series_pos);
+        let fill_pattern = crate::hatching::resolve_fill_pattern(spec.fill_pattern, graph_spec.palette, slot_idx, graph_spec.series.len(), legacy_v1);
+        bars_emitted_points =
+            render_xy_bars(scene, data, &summary_markers, &XyBarRenderCtx { override_idx, spec, y_axis, dy_pt, clip, legacy_v1, fill_pattern });
     }
 
     // 3. Area fill under connecting lines
@@ -1004,6 +1019,7 @@ struct XyBarRenderCtx<'a> {
     dy_pt: f64,
     clip: RectPt,
     legacy_v1: bool,
+    fill_pattern: curvebook_palette::FillPattern,
 }
 
 fn render_xy_bars(
@@ -1012,7 +1028,7 @@ fn render_xy_bars(
     summary_markers: &[(PointPt, usize, f64, f64)],
     ctx: &XyBarRenderCtx<'_>,
 ) -> bool {
-    let &XyBarRenderCtx { override_idx, spec, y_axis, dy_pt, clip, legacy_v1 } = ctx;
+    let &XyBarRenderCtx { override_idx, spec, y_axis, dy_pt, clip, legacy_v1, fill_pattern } = ctx;
     let GraphicalDataObject::BarWithReplicates { fill_color, border_color, border_width_pt, replicate_overlay, .. } = spec.gdo else {
         return false;
     };
@@ -1049,12 +1065,15 @@ fn render_xy_bars(
         let y0 = base_py.min(pt.y);
         let y1 = base_py.max(pt.y);
         let bar_rect = RectPt::new(pt.x - 0.5 * bar_w_pt, y0, bar_w_pt, (y1 - y0).max(0.5));
-        scene.primitives.push(ScenePrimitive::Path {
-            path: Path2D::rect(bar_rect),
-            fill: Some(FillPaint::solid(fill_color)),
-            stroke: border,
-            clip: Some(clip),
-        });
+        crate::hatching::emit_patterned_rect(
+            &mut scene.primitives,
+            bar_rect,
+            fill_color,
+            fill_pattern,
+            border,
+            Some(clip),
+            crate::hatching::HatchMetrics::PLOT,
+        );
         push_xy_point_meta(scene, data, pt, bar_w_pt.min(8.0), (row, 0, vx, vy));
     }
 

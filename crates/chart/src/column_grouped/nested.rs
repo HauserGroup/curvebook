@@ -77,7 +77,7 @@ pub(super) fn extract_nested_items(
     let mut low_n_dist_groups: Vec<String> = Vec::new();
 
     for (g_idx, group) in table.groups.iter().enumerate() {
-        let style = resolve_series_style(graph, g_idx);
+        let style = resolve_series_style(graph, g_idx, table.groups.len());
         let x_pos = (g_idx as f64) + 0.5;
         let label = match cat_axis.tick_format {
             TickLabelFormat::Categorical(CategoricalTickSource::RowNumbers) => format!("{}", g_idx + 1),
@@ -117,8 +117,9 @@ pub(super) fn extract_nested_items(
             }
         }
 
-        if let GraphicalDataObject::BoxAndWhisker { fill_color, stroke_color, .. } | GraphicalDataObject::Violin { fill_color, stroke_color, .. } =
-            gdo
+        if let GraphicalDataObject::BoxAndWhisker { fill_color, stroke_color, .. }
+        | GraphicalDataObject::Violin { fill_color, stroke_color, .. }
+        | GraphicalDataObject::Raincloud { fill_color, stroke_color, .. } = gdo
         {
             has_distribution_series = true;
             if n_units < NESTED_DISTRIBUTION_MIN_UNITS {
@@ -149,6 +150,7 @@ pub(super) fn extract_nested_items(
             slot_width_data: 0.68,
             bar_width_override_pt: style.bar_width_override_pt,
             gdo,
+            fill_pattern: style.fill_pattern,
             y_error_bars,
             default_color: style.default_color,
             bind_to_right_y2: style.bind_to_right_y2,
@@ -298,7 +300,7 @@ pub fn nested_graph_unit_summary(graph: &GraphSheet, table: &NestedTable) -> Opt
         unit_counts.push(n_units);
         total_units = total_units.saturating_add(n_units);
 
-        let style = resolve_series_style(graph, g_idx);
+        let style = resolve_series_style(graph, g_idx, table.groups.len());
         let mut effective_err = style.y_error_bars;
         if n_units == 1 {
             if effective_err.is_some_and(|eb| is_inferential_error_bar(eb.metric)) {
@@ -316,7 +318,7 @@ pub fn nested_graph_unit_summary(graph: &GraphSheet, table: &NestedTable) -> Opt
             GraphicalDataObject::AlignedDotPlot { .. } | GraphicalDataObject::BeforeAfterLines { .. } => {
                 shows_points = true;
             }
-            GraphicalDataObject::BoxAndWhisker { .. } | GraphicalDataObject::Violin { .. } => {
+            GraphicalDataObject::BoxAndWhisker { .. } | GraphicalDataObject::Violin { .. } | GraphicalDataObject::Raincloud { .. } => {
                 if n_units < NESTED_DISTRIBUTION_MIN_UNITS {
                     shows_points = true;
                     has_dist_fallback = true;

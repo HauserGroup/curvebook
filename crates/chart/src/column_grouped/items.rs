@@ -11,17 +11,16 @@
 use std::collections::BTreeMap;
 
 use curvebook_doc::{ErrorBarDirection, GraphicalDataObject, ReplicateOverlayStyle, SubcolumnMode, SummaryMeasure, TableArchetype, WhiskerMethod};
-use curvebook_math::{quantile_type6_sorted, sorted_finite};
-use curvebook_palette::{LineDashStyle, MarkerShape, MarkerStyle, Rgba8};
+use curvebook_math::quantile_type6_sorted;
+use curvebook_palette::{FillPattern, LineDashStyle, MarkerShape, MarkerStyle, Rgba8};
 use curvebook_stats::common::quartiles_hinge;
 
-use super::summary_bars::{emit_center_crossbar, resolve_summary_and_eb};
+use super::summary_bars::{emit_center_crossbar, render_floating_bar_item_oriented, resolve_summary_and_eb};
 use super::{CategorySlotItem, ConnectorAxes, ExtractedKind, RawObs, RenderedSlotBound, SlotGeom, StackAccum, raw_values, sorted_finite_obs};
+use crate::hatching::{HatchMetrics, emit_patterned_path, emit_patterned_rect};
 use crate::markers::emit_marker;
 use crate::scene::{ChartScene, ChartWarning, FillPaint, Path2D, PathCmd, PointPt, RectPt, ScenePrimitive, SourceCellId, StrokePaint};
-use crate::xy::{
-    AxisErrorTarget, SegmentedAxis, compute_central_tendency, emit_directional_error_bar, format_point_value, is_log_like, stroke_with_dash,
-};
+use crate::xy::{AxisErrorTarget, SegmentedAxis, emit_directional_error_bar, format_point_value, is_log_like, stroke_with_dash};
 
 pub(crate) const KDE_SAMPLES: usize = 65;
 
@@ -299,6 +298,7 @@ pub(super) fn render_single_item_oriented(
         }
         GraphicalDataObject::BoxAndWhisker { .. } => render_box_whisker_item_oriented(scene, override_idx, item, slot, val_axis, flags.is_horizontal),
         GraphicalDataObject::Violin { .. } => render_violin_item_oriented(scene, override_idx, item, slot, val_axis, flags),
+        GraphicalDataObject::Raincloud { .. } => super::raincloud::render_raincloud_item_oriented(scene, override_idx, item, slot, val_axis, flags),
         GraphicalDataObject::FloatingBar { .. } => render_floating_bar_item_oriented(scene, item, slot, val_axis, flags.is_horizontal),
         GraphicalDataObject::KaplanMeierStep { .. } | GraphicalDataObject::PartsOfWhole { .. } => None,
     }
@@ -382,12 +382,7 @@ fn render_bar_item_oriented(
         emit_center_crossbar(scene, cx, tip_pv, bar_w_pt, is_horizontal, clip);
     } else {
         let border = (border_width_pt > 0.0).then(|| StrokePaint::solid(border_color, border_width_pt));
-        scene.primitives.push(ScenePrimitive::Path {
-            path: Path2D::rect(bar_rect),
-            fill: Some(FillPaint::solid(fill_color)),
-            stroke: border,
-            clip: Some(clip),
-        });
+        emit_patterned_rect(&mut scene.primitives, bar_rect, fill_color, item.fill_pattern, border, Some(clip), HatchMetrics::PLOT);
     }
 
     let mut extent_pt = if small_n_points_only {
@@ -515,21 +510,22 @@ fn render_aligned_dot_item_oriented(
     Some(extent_pt)
 }
 
-struct PresumIntervalCfg<'a> {
-    override_idx: &'a crate::PointOverrideIndex<'a>,
-    override_series_index: Option<usize>,
-    slot: SlotGeom,
-    val_axis: &'a SegmentedAxis,
-    series_label: &'a str,
-    is_horizontal: bool,
-    fill_color: Rgba8,
-    stroke_color: Rgba8,
+pub(super) struct PresumIntervalCfg<'a> {
+    pub(super) override_idx: &'a crate::PointOverrideIndex<'a>,
+    pub(super) override_series_index: Option<usize>,
+    pub(super) slot: SlotGeom,
+    pub(super) val_axis: &'a SegmentedAxis,
+    pub(super) series_label: &'a str,
+    pub(super) is_horizontal: bool,
+    pub(super) fill_color: Rgba8,
+    pub(super) stroke_color: Rgba8,
+    pub(super) fill_pattern: FillPattern,
 }
 
 /// Render an honest summary marker + error interval for pre-summarized data whenever a raw
 /// distribution plot (KDE violin or non-IQR box-and-whisker) cannot be legitimately synthesized
 /// from summary columns (`GAP-02-09`).
-fn render_presummarized_summary_interval(
+pub(super) fn render_presummarized_summary_interval(
     scene: &mut ChartScene,
     center: f64,
     lower: f64,
@@ -597,7 +593,13 @@ fn render_presummarized_summary_interval(
 
 /// Render an honest `[lower, upper]` filled range bar with a center rule for non-parametric
 /// pre-summarized range columns (`MedianIqr` quartiles or explicit `UpperLowerLimits`).
-fn render_presummarized_range_box(scene: &mut ChartScene, lower: f64, center: f64, upper: f64, cfg: &PresumIntervalCfg<'_>) -> Option<f64> {
+pub(super) fn render_presummarized_range_box(
+    scene: &mut ChartScene,
+    lower: f64,
+    center: f64,
+    upper: f64,
+    cfg: &PresumIntervalCfg<'_>,
+) -> Option<f64> {
     if !lower.is_finite() || !center.is_finite() || !upper.is_finite() {
         return None;
     }
@@ -614,12 +616,7 @@ fn render_presummarized_range_box(scene: &mut ChartScene, lower: f64, center: f6
     }
     let stroke = StrokePaint::solid(cfg.stroke_color, 1.1);
     let box_rect = oriented_span_rect(cx, is_horizontal, 0.5 * box_w, py_lo, py_hi);
-    scene.primitives.push(ScenePrimitive::Path {
-        path: Path2D::rect(box_rect),
-        fill: Some(FillPaint::solid(cfg.fill_color)),
-        stroke: Some(stroke),
-        clip: Some(clip),
-    });
+    emit_patterned_rect(&mut scene.primitives, box_rect, cfg.fill_color, cfg.fill_pattern, Some(stroke), Some(clip), HatchMetrics::PLOT);
     scene.primitives.push(ScenePrimitive::Path {
         path: Path2D::line(oriented_pt(cx, is_horizontal, -0.5 * box_w, py_center), oriented_pt(cx, is_horizontal, 0.5 * box_w, py_center)),
         fill: None,
@@ -629,7 +626,7 @@ fn render_presummarized_range_box(scene: &mut ChartScene, lower: f64, center: f6
     Some(if is_horizontal { box_rect.right() } else { box_rect.y })
 }
 
-fn emit_clipped_domain_warning(warnings: &mut Vec<ChartWarning>, axis: &SegmentedAxis, vals: &[f64]) {
+pub(super) fn emit_clipped_domain_warning(warnings: &mut Vec<ChartWarning>, axis: &SegmentedAxis, vals: &[f64]) {
     let has_log = axis.segments.iter().any(|s| is_log_like(s.scale));
     if has_log && vals.iter().any(|&v| v <= 0.0) {
         warnings.push(ChartWarning::new("log_axis_floor_clip", "clipped non-positive quantile/bound to lower floor on logarithmic axis"));
@@ -638,11 +635,11 @@ fn emit_clipped_domain_warning(warnings: &mut Vec<ChartWarning>, axis: &Segmente
     }
 }
 
-fn oriented_pt(cx: f64, is_horizontal: bool, cat_off: f64, val_pt: f64) -> PointPt {
+pub(super) fn oriented_pt(cx: f64, is_horizontal: bool, cat_off: f64, val_pt: f64) -> PointPt {
     if is_horizontal { PointPt::new(val_pt, cx + cat_off) } else { PointPt::new(cx + cat_off, val_pt) }
 }
 
-fn oriented_span_rect(cx: f64, is_horizontal: bool, half_cat_w: f64, v0_pt: f64, v1_pt: f64) -> RectPt {
+pub(super) fn oriented_span_rect(cx: f64, is_horizontal: bool, half_cat_w: f64, v0_pt: f64, v1_pt: f64) -> RectPt {
     let lo = v0_pt.min(v1_pt);
     let len = (v1_pt - v0_pt).abs();
     if is_horizontal {
@@ -662,6 +659,7 @@ pub(crate) struct BoxWhiskerRenderCfg<'a> {
     pub(crate) whiskers: WhiskerMethod,
     pub(crate) fill_color: Rgba8,
     pub(crate) stroke_color: Rgba8,
+    pub(crate) fill_pattern: FillPattern,
     pub(crate) show_outliers: bool,
     pub(crate) show_all_points: bool,
     pub(crate) val_axis: &'a SegmentedAxis,
@@ -694,6 +692,7 @@ fn render_box_whisker_item_oriented(
                     whiskers,
                     fill_color,
                     stroke_color,
+                    fill_pattern: item.fill_pattern,
                     show_outliers,
                     show_all_points,
                     val_axis,
@@ -712,6 +711,7 @@ fn render_box_whisker_item_oriented(
                 is_horizontal,
                 fill_color,
                 stroke_color,
+                fill_pattern: item.fill_pattern,
             };
             if *mode == SubcolumnMode::MedianIqr {
                 render_presummarized_range_box(scene, *lower, *center, *upper, &cfg)
@@ -793,12 +793,7 @@ pub(crate) fn render_box_whisker_obs(scene: &mut ChartScene, sorted_obs: &[RawOb
 
     // Interquartile box & median line
     let box_rect = oriented_span_rect(cx, is_horizontal, 0.5 * box_w, py_q1, py_q3);
-    scene.primitives.push(ScenePrimitive::Path {
-        path: Path2D::rect(box_rect),
-        fill: Some(FillPaint::solid(cfg.fill_color)),
-        stroke: Some(stroke),
-        clip: Some(clip),
-    });
+    emit_patterned_rect(&mut scene.primitives, box_rect, cfg.fill_color, cfg.fill_pattern, Some(stroke), Some(clip), HatchMetrics::PLOT);
     scene.primitives.push(ScenePrimitive::Path {
         path: Path2D::line(oriented_pt(cx, is_horizontal, -0.5 * box_w, py_med), oriented_pt(cx, is_horizontal, 0.5 * box_w, py_med)),
         fill: None,
@@ -852,7 +847,7 @@ pub(crate) fn render_box_whisker_obs(scene: &mut ChartScene, sorted_obs: &[RawOb
     Some(extent_pt)
 }
 
-fn compute_box_whiskers(sorted: &[f64], q1: f64, q3: f64, method: WhiskerMethod) -> (f64, f64, Vec<usize>) {
+pub(super) fn compute_box_whiskers(sorted: &[f64], q1: f64, q3: f64, method: WhiskerMethod) -> (f64, f64, Vec<usize>) {
     let min_v = sorted.first().copied().unwrap_or(q1);
     let max_v = sorted.last().copied().unwrap_or(q3);
     match method {
@@ -889,6 +884,7 @@ pub(crate) struct ViolinRenderCfg<'a> {
     pub(crate) half_max_w: f64,
     pub(crate) fill_color: Rgba8,
     pub(crate) stroke_color: Rgba8,
+    pub(crate) fill_pattern: FillPattern,
     pub(crate) clip_to_observed_range: bool,
     pub(crate) show_median_and_quartiles: bool,
     pub(crate) half_violin_with_points: bool,
@@ -926,6 +922,7 @@ fn render_violin_item_oriented(
                     half_max_w: slot.width_pt * 0.45,
                     fill_color,
                     stroke_color,
+                    fill_pattern: item.fill_pattern,
                     clip_to_observed_range,
                     show_median_and_quartiles,
                     half_violin_with_points,
@@ -955,6 +952,7 @@ fn render_violin_item_oriented(
                 is_horizontal,
                 fill_color,
                 stroke_color,
+                fill_pattern: item.fill_pattern,
             };
             if matches!(*mode, SubcolumnMode::UpperLowerLimits | SubcolumnMode::MedianIqr) {
                 render_presummarized_range_box(scene, *lower, *center, *upper, &cfg)
@@ -1026,12 +1024,15 @@ pub(crate) fn render_violin_obs(scene: &mut ChartScene, sorted_obs: &[RawObs], c
         for &lp in left_pts.iter().rev() {
             contour.push(lp);
         }
-        scene.primitives.push(ScenePrimitive::Path {
-            path: Path2D::polygon(&contour),
-            fill: Some(FillPaint::solid(cfg.fill_color)),
-            stroke: Some(StrokePaint::solid(stroke_color, 1.0)),
-            clip: Some(clip),
-        });
+        emit_patterned_path(
+            &mut scene.primitives,
+            Path2D::polygon(&contour),
+            cfg.fill_color,
+            cfg.fill_pattern,
+            Some(StrokePaint::solid(stroke_color, 1.0)),
+            Some(clip),
+            HatchMetrics::PLOT,
+        );
     }
 
     if cfg.show_median_and_quartiles {
@@ -1118,7 +1119,7 @@ pub(crate) fn emit_half_violin_polygon(scene: &mut ChartScene, spec: &HalfViolin
 
 type KdeProfileWithBounds<'a> = (std::borrow::Cow<'a, [(f64, f64)]>, Option<(f64, f64)>);
 
-fn build_kde_profile<'a>(
+pub(super) fn build_kde_profile<'a>(
     sorted: &[f64],
     clip_to_observed: bool,
     y_axis: &SegmentedAxis,
@@ -1201,82 +1202,6 @@ fn interpolate_profile_width(profile: &[(f64, f64)], target_y: f64) -> f64 {
     let span = y1 - y0;
     let w = if span.abs() > 1e-12 { crate::clamp_f64_safe((target_y - y0) / span, 0.0, 1.0) } else { 0.0 };
     d0 + w * (d1 - d0)
-}
-
-/// Orientation-parameterized floating-bar configuration shared across column, grouped, and
-/// multivariate categorical summary renderers.
-pub(crate) struct FloatingBarRenderCfg<'a> {
-    pub(crate) cx: f64,
-    pub(crate) slot_w_pt: f64,
-    pub(crate) fill_color: Rgba8,
-    pub(crate) border_color: Rgba8,
-    pub(crate) border_width_pt: f64,
-    pub(crate) val_axis: &'a SegmentedAxis,
-    pub(crate) is_horizontal: bool,
-}
-
-fn render_floating_bar_item_oriented(
-    scene: &mut ChartScene,
-    item: &CategorySlotItem,
-    slot: SlotGeom,
-    val_axis: &SegmentedAxis,
-    is_horizontal: bool,
-) -> Option<f64> {
-    let GraphicalDataObject::FloatingBar { summary, fill_color, border_color, border_width_pt } = item.gdo else {
-        return None;
-    };
-    let (lo, hi, mid) = match &item.payload {
-        ExtractedKind::PreSummarized { center, lower, upper, .. } => (lower.min(*upper), lower.max(*upper), summary.map(|_| *center)),
-        ExtractedKind::Raw(obs) => {
-            let vals = raw_values(obs);
-            let sorted = sorted_finite(&vals);
-            let (Some(&min_v), Some(&max_v)) = (sorted.first(), sorted.last()) else {
-                return None;
-            };
-            let mid_v = summary.and_then(|s| compute_central_tendency(&sorted, s, &mut scene.warnings));
-            (min_v, max_v, mid_v)
-        }
-    };
-    let bar_w_pt = item.bar_width_override_pt.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(slot.width_pt);
-    render_floating_bar_bounds(
-        scene,
-        lo,
-        hi,
-        mid,
-        &FloatingBarRenderCfg { cx: slot.cx, slot_w_pt: bar_w_pt, fill_color, border_color, border_width_pt, val_axis, is_horizontal },
-    )
-}
-
-pub(crate) fn render_floating_bar_bounds(scene: &mut ChartScene, lo: f64, hi: f64, mid: Option<f64>, cfg: &FloatingBarRenderCfg<'_>) -> Option<f64> {
-    let clip = scene.plot_rect_pt;
-    let (_, py_lo, c_lo) = cfg.val_axis.map_clamped_to_nearest(lo);
-    let (_, py_hi, c_hi) = cfg.val_axis.map_clamped_to_nearest(hi);
-    if c_lo || c_hi {
-        emit_clipped_domain_warning(&mut scene.warnings, cfg.val_axis, &[lo, hi]);
-    }
-    let rect = oriented_span_rect(cfg.cx, cfg.is_horizontal, 0.5 * cfg.slot_w_pt, py_lo, py_hi);
-    let border = (cfg.border_width_pt > 0.0).then(|| StrokePaint::solid(cfg.border_color, cfg.border_width_pt));
-    scene.primitives.push(ScenePrimitive::Path {
-        path: Path2D::rect(rect),
-        fill: Some(FillPaint::solid(cfg.fill_color)),
-        stroke: border,
-        clip: Some(clip),
-    });
-
-    if let Some(m) = mid
-        && let Some((_, pv_m)) = cfg.val_axis.map_value(m)
-    {
-        scene.primitives.push(ScenePrimitive::Path {
-            path: Path2D::line(
-                oriented_pt(cfg.cx, cfg.is_horizontal, -0.5 * cfg.slot_w_pt, pv_m),
-                oriented_pt(cfg.cx, cfg.is_horizontal, 0.5 * cfg.slot_w_pt, pv_m),
-            ),
-            fill: None,
-            stroke: Some(StrokePaint::solid(cfg.border_color, cfg.border_width_pt.max(1.2))),
-            clip: Some(clip),
-        });
-    }
-    Some(if cfg.is_horizontal { rect.right() } else { rect.y })
 }
 
 pub(crate) struct ReplicateDotCtx<'a> {

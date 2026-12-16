@@ -422,6 +422,7 @@ fn validate_gdo_bounds(gdo: &GraphicalDataObject) -> Result<(), DocError> {
         GraphicalDataObject::BarWithReplicates { .. }
         | GraphicalDataObject::BoxAndWhisker { .. }
         | GraphicalDataObject::Violin { .. }
+        | GraphicalDataObject::Raincloud { .. }
         | GraphicalDataObject::FloatingBar { .. }
         | GraphicalDataObject::KaplanMeierStep { .. }
         | GraphicalDataObject::PartsOfWhole { .. } => {}
@@ -462,7 +463,10 @@ fn gdo_non_finite(gdo: &GraphicalDataObject) -> Option<&'static str> {
             (!stroke_width_pt.is_finite()).then_some("spec.series.stroke_width_pt")
         }
         GraphicalDataObject::KaplanMeierStep { stroke_width_pt, .. } => (!stroke_width_pt.is_finite()).then_some("spec.series.stroke_width_pt"),
-        GraphicalDataObject::BoxAndWhisker { .. } | GraphicalDataObject::Violin { .. } | GraphicalDataObject::PartsOfWhole { .. } => None,
+        GraphicalDataObject::BoxAndWhisker { .. }
+        | GraphicalDataObject::Violin { .. }
+        | GraphicalDataObject::Raincloud { .. }
+        | GraphicalDataObject::PartsOfWhole { .. } => None,
     }
 }
 

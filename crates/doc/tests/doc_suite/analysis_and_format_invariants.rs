@@ -272,6 +272,8 @@ fn axis_graph_and_layout_validate_reject_nonfinite_floats() -> Result<(), DocErr
         bar_width_override_pt: None,
         show_raw_data: true,
         direct_label_offset_pt: None,
+        palette_slot: None,
+        fill_pattern: curvebook_palette::FillPattern::Solid,
     });
     assert!(g.spec.validate().is_err());
 

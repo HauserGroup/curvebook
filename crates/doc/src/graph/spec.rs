@@ -647,6 +647,8 @@ impl GraphSpec {
                 bar_width_override_pt: None,
                 show_raw_data: true,
                 direct_label_offset_pt: None,
+                palette_slot: Some(idx),
+                fill_pattern: curvebook_palette::FillPattern::Solid,
             });
         }
 

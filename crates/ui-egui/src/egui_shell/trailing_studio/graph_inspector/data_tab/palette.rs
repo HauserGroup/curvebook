@@ -15,8 +15,8 @@ use super::super::super::helpers::{
     studio_menu_patch_row, studio_palette_menu_trigger, studio_section_header, studio_two_col_row,
 };
 use super::super::super::{TrailingStudioContext, TrailingStudioEguiState};
-use super::super::{GraphInspectorPopup, set_series_primary_color};
-use super::{SeriesTarget, push_series_field, uniform_rgb};
+use super::super::{GraphInspectorPopup, push_series_patch};
+use super::{SeriesTarget, uniform_rgb};
 
 pub(in crate::egui_shell) fn common_palette_label(locale: &str, pal: PaletteId) -> &'static str {
     match pal {
@@ -44,16 +44,14 @@ fn advanced_palette_label(locale: &str, pal: PaletteId) -> &'static str {
 }
 
 pub(in crate::egui_shell) fn apply_palette_intent(gs: &GraphSheet, pal: PaletteId, intents: &mut PendingUiIntents) {
+    let mut next_spec = gs.spec.clone();
+    next_spec.set_palette(pal);
     let mut spec_patch = Map::new();
     spec_patch.insert(String::from("palette"), json!(pal));
-    if !gs.spec.series.is_empty() {
-        let mut next_series = gs.spec.series.clone();
-        for (i, s) in next_series.iter_mut().enumerate() {
-            set_series_primary_color(s, pal.color_at(i));
-        }
-        spec_patch.insert(String::from("series"), json!(next_series));
+    if !next_spec.series.is_empty() {
+        spec_patch.insert(String::from("series"), json!(next_spec.series));
     }
-    if let Some(mut enc) = gs.spec.multivariate.clone()
+    if let Some(mut enc) = next_spec.multivariate
         && let ColorChannelMapping::Categorical { palette, .. } = &mut enc.color
     {
         *palette = pal;
@@ -166,7 +164,7 @@ pub(super) fn render_series_color_picker(
     let value_text = uniform.map_or_else(|| tr(locale, "inspector.mixed").to_owned(), |c| human_series_color_name(locale, c));
     let swatch = uniform.map(|c| rgba8_to_color32(c.with_alpha(255)));
 
-    let mut choices: Vec<(String, String, Rgba8)> = Vec::with_capacity(10);
+    let mut choices: Vec<(String, String, Rgba8, Option<usize>)> = Vec::with_capacity(10);
     let mut has_black = false;
     let mut has_gray = false;
     for (i, &c) in gs.spec.palette.swatches().iter().take(8).enumerate() {
@@ -176,13 +174,13 @@ pub(super) fn render_series_color_picker(
         if c.r == 119 && c.g == 119 && c.b == 119 {
             has_gray = true;
         }
-        choices.push((format!("inspector.graph.color.{i}"), human_series_color_name(locale, c), c));
+        choices.push((format!("inspector.graph.color.{i}"), human_series_color_name(locale, c), c, Some(i)));
     }
     if !has_black {
-        choices.push((String::from("inspector.graph.color.black"), tr(locale, "inspector.color.black").to_owned(), Rgba8::BLACK));
+        choices.push((String::from("inspector.graph.color.black"), tr(locale, "inspector.color.black").to_owned(), Rgba8::BLACK, None));
     }
     if !has_gray {
-        choices.push((String::from("inspector.graph.color.gray"), tr(locale, "inspector.color.gray").to_owned(), Rgba8::rgb(119, 119, 119)));
+        choices.push((String::from("inspector.graph.color.gray"), tr(locale, "inspector.color.gray").to_owned(), Rgba8::rgb(119, 119, 119), None));
     }
 
     let is_open = state.graph_inspector.active_popup == Some(GraphInspectorPopup::SeriesColor);
@@ -219,7 +217,7 @@ pub(super) fn render_series_color_picker(
     let below_y = trig_resp.rect.bottom() + 2.0;
     let pos_y = if below_y + total_h <= screen.bottom() - 4.0 { below_y } else { (trig_resp.rect.top() - total_h - 2.0).max(screen.top() + 4.0) };
 
-    let mut picked: Option<Rgba8> = None;
+    let mut picked: Option<(Rgba8, Option<usize>)> = None;
     // popup-size-exempt: fixed-width series color swatch popover with painted color circles
     let area_resp = egui::Area::new(popup_id)
         .order(egui::Order::Foreground)
@@ -236,7 +234,7 @@ pub(super) fn render_series_color_picker(
                     ui.set_min_width(popup_w - pad * 2.0);
                     ui.set_max_width(popup_w - pad * 2.0);
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    for (wid, lbl, col) in &choices {
+                    for (wid, lbl, col, slot_opt) in &choices {
                         let is_selected = uniform.is_some_and(|cur| col.r == cur.r && col.g == cur.g && col.b == cur.b);
                         let (row_rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::click());
                         if ui.is_rect_visible(row_rect) {
@@ -295,7 +293,7 @@ pub(super) fn render_series_color_picker(
                             },
                         );
                         if resp.clicked() {
-                            picked = Some(*col);
+                            picked = Some((*col, *slot_opt));
                         }
                     }
                 });
@@ -319,9 +317,12 @@ pub(super) fn render_series_color_picker(
         },
     );
 
-    if let Some(color) = picked {
+    if let Some((color, slot_opt)) = picked {
         state.graph_inspector.active_popup = None;
-        push_series_field(gs, sel_idx, apply_all, "color", json!(color), intents);
+        let mut fields = Map::new();
+        fields.insert(String::from("color"), json!(color));
+        fields.insert(String::from("palette_slot"), json!(slot_opt));
+        push_series_patch(gs, sel_idx, apply_all, fields, intents);
         return;
     }
 

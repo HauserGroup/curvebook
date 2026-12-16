@@ -83,3 +83,43 @@ impl LineDashStyle {
         }
     }
 }
+
+/// Interior vector fill pattern for bars, boxes, and slices supporting monochrome print and
+/// colour-vision-deficiency distinguishability (`F4.7`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum FillPattern {
+    /// Solid interior fill with no hatching strokes (default).
+    #[default]
+    #[serde(alias = "solid")]
+    Solid,
+    /// Forward diagonal (`/` in screen coordinates, bottom-left to top-right) vector hatching.
+    #[serde(alias = "forward_diagonal", alias = "forward-diagonal", alias = "slash")]
+    ForwardDiagonal,
+    /// Backward diagonal (`\` in screen coordinates, top-left to bottom-right) vector hatching.
+    #[serde(alias = "backward_diagonal", alias = "backward-diagonal", alias = "backslash")]
+    BackwardDiagonal,
+    /// Horizontal (`-`) vector hatching.
+    #[serde(alias = "horizontal", alias = "horiz")]
+    Horizontal,
+    /// Vertical (`|`) vector hatching.
+    #[serde(alias = "vertical", alias = "vert")]
+    Vertical,
+    /// Diagonal cross-hatch (`/` + `\`) combining forward and backward diagonals.
+    #[serde(alias = "cross", alias = "diagonal_cross")]
+    Cross,
+    /// Orthogonal grid hatch (`-` + `|`) combining horizontal and vertical strokes.
+    #[serde(alias = "plus", alias = "grid")]
+    Plus,
+}
+
+impl FillPattern {
+    /// Canonical ordered cycle of all 7 fill patterns for monochrome print / CVD series separation (`F4.7`).
+    pub const ALL: [Self; 7] =
+        [Self::Solid, Self::ForwardDiagonal, Self::BackwardDiagonal, Self::Horizontal, Self::Vertical, Self::Cross, Self::Plus];
+
+    /// Deterministically pick a fill pattern by cyclic zero-based index (`F4.7`).
+    #[must_use]
+    pub fn for_index(index: usize) -> Self {
+        Self::ALL.get(index % Self::ALL.len()).copied().unwrap_or(Self::Solid)
+    }
+}

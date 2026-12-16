@@ -452,12 +452,15 @@ fn emit_discrete_pmf_points(
                 let y0 = base_py.min(y_pt);
                 let y1 = base_py.max(y_pt);
                 let rect = RectPt::new(x_pt - 0.5 * bar_w, y0, bar_w, (y1 - y0).max(0.5));
-                primitives.push(ScenePrimitive::Path {
-                    path: Path2D::rect(rect),
-                    fill: Some(FillPaint::solid(eff_fill)),
-                    stroke: border,
-                    clip: Some(target.clip),
-                });
+                crate::hatching::emit_patterned_rect(
+                    primitives,
+                    rect,
+                    eff_fill,
+                    spec.fill_pattern,
+                    border,
+                    Some(target.clip),
+                    crate::hatching::HatchMetrics::PLOT,
+                );
             }
         }
         return;

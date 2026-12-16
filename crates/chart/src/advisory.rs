@@ -161,6 +161,7 @@ fn series_primary_color(gdo: &GraphicalDataObject) -> Option<curvebook_palette::
         GraphicalDataObject::BarWithReplicates { fill_color, .. }
         | GraphicalDataObject::BoxAndWhisker { fill_color, .. }
         | GraphicalDataObject::Violin { fill_color, .. }
+        | GraphicalDataObject::Raincloud { fill_color, .. }
         | GraphicalDataObject::FloatingBar { fill_color, .. } => Some(*fill_color),
         GraphicalDataObject::AlignedDotPlot { marker, .. } => Some(marker.fill_color),
         GraphicalDataObject::BeforeAfterLines { line_color, .. } | GraphicalDataObject::KaplanMeierStep { line_color, .. } => Some(*line_color),

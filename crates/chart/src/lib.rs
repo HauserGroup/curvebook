@@ -13,6 +13,7 @@ pub mod column_grouped;
 pub mod equation_box;
 pub mod figure_style;
 pub mod fit_summary;
+pub(crate) mod hatching;
 pub mod histogram;
 pub mod image_decode;
 pub mod markers;

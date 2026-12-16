@@ -1,6 +1,6 @@
 //! Series specifications, graphical data objects (GDOs), error bars, point overrides, and multivariate encodings.
 
-use curvebook_palette::{ColorRamp, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8};
+use curvebook_palette::{ColorRamp, FillPattern, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8};
 
 use super::spec::SurvivalDisplayMetric;
 use crate::archetypes::{ColumnDesignHint, LevelOrderSpec, TableArchetype};
@@ -189,6 +189,23 @@ pub enum GraphicalDataObject {
         /// When `true`, renders a raincloud-style one-sided half-violin paired with individual points on the opposite half.
         half_violin_with_points: bool,
     },
+    /// Raincloud plot composing a half-violin density cloud, compact quartile box/median, and
+    /// deterministic non-overlapping raw replicate points (`F4.1`).
+    Raincloud {
+        /// Half-violin and compact box interior fill color.
+        fill_color: Rgba8,
+        /// Density contour, box, whisker, median, and point stroke color.
+        stroke_color: Rgba8,
+        /// Rule determining lower and upper whisker endpoints on the compact box.
+        #[serde(default)]
+        whiskers: WhiskerMethod,
+        /// When `true` (default), truncates kernel density tails strictly at observed `[min, max]`.
+        #[serde(default = "default_true")]
+        clip_to_observed_range: bool,
+        /// Raw replicate point placement rule (`DeterministicBeeswarm` or `AlignedColumn`).
+        #[serde(default)]
+        point_style: ReplicateOverlayStyle,
+    },
     /// Min-to-max floating range bar spanning `[min(y), max(y)]` with optional summary line.
     FloatingBar {
         /// Optional central tendency line drawn inside the `[min, max]` bar; `None` omits the internal line.
@@ -355,6 +372,14 @@ pub struct SeriesSpec {
     /// User-dragged `(dx_pt, dy_pt)` offset for a direct line-end series label relative to its automatic anchor (`F5.8`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direct_label_offset_pt: Option<(f64, f64)>,
+    /// Optional zero-based semantic palette slot binding this series's primary colour to
+    /// `graph.palette.color_at(slot)` so manually matched series stay theme-relative (`F2.7`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palette_slot: Option<usize>,
+    /// Interior vector hatching pattern for bars, boxes, and slices supporting Monochrome Print / CVD
+    /// distinguishability (`F4.7`).
+    #[serde(default, skip_serializing_if = "crate::is_default")]
+    pub fill_pattern: FillPattern,
 }
 
 /// Horizontal cluster arrangement for `Grouped` and `Contingency` graphs (`docs/implementation/graphing-and-layouts.md` §2.2).
@@ -664,7 +689,9 @@ pub(super) fn recolor_gdo(gdo: &mut GraphicalDataObject, swatch: Rgba8) {
             marker.fill_color = swatch;
             marker.stroke_color = swatch;
         }
-        GraphicalDataObject::BoxAndWhisker { fill_color, .. } | GraphicalDataObject::Violin { fill_color, .. } => {
+        GraphicalDataObject::BoxAndWhisker { fill_color, .. }
+        | GraphicalDataObject::Violin { fill_color, .. }
+        | GraphicalDataObject::Raincloud { fill_color, .. } => {
             *fill_color = swatch.with_alpha(fill_color.a);
         }
         GraphicalDataObject::BeforeAfterLines { marker, line_color, .. } => {

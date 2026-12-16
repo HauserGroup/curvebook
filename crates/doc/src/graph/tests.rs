@@ -201,3 +201,81 @@ fn color_scale_bijection_covers_linear_log10_and_symlog10() {
     assert_eq!(ColorScale::Symlog10 { linthresh: 0.0 }.transform(1.0), None);
     assert_eq!(ColorScale::Symlog10 { linthresh: f64::NAN }.transform(1.0), None);
 }
+
+#[test]
+fn palette_slot_binding_persists_across_palette_switches_and_preserves_custom_overrides() {
+    use super::GraphicalDataObject;
+    use curvebook_palette::PaletteId;
+
+    let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).expect("column table");
+    let ds = DataSheet::new(SheetId::new("col_pal"), "Palette Slot", TableArchetype::Column(col)).expect("data sheet");
+    let mut spec = GraphSpec::default_for_data_sheet(&ds);
+    assert_eq!(spec.palette, PaletteId::OkabeIto);
+    assert_eq!(spec.series.len(), 3);
+    assert_eq!(spec.series[0].palette_slot, Some(0));
+    assert_eq!(spec.series[1].palette_slot, Some(1));
+    assert_eq!(spec.series[2].palette_slot, Some(2));
+
+    // Manually bind series 1 to palette slot 4 (theme-relative) and series 2 to a custom RGB color.
+    spec.series[1].bind_palette_slot(PaletteId::OkabeIto, 4);
+    let custom = Rgba8::rgb(12, 34, 56);
+    spec.series[2].set_custom_color(custom);
+    assert_eq!(spec.series[1].palette_slot, Some(4));
+    assert_eq!(spec.series[2].palette_slot, None);
+
+    spec.set_palette(PaletteId::MonochromePrint);
+    assert_eq!(spec.palette, PaletteId::MonochromePrint);
+    let swatch = |gdo: &GraphicalDataObject| match gdo {
+        GraphicalDataObject::BarWithReplicates { fill_color, .. } => *fill_color,
+        other => panic!("expected BarWithReplicates, got {other:?}"),
+    };
+    assert_eq!(swatch(&spec.series[0].gdo).with_alpha(255), PaletteId::MonochromePrint.color_at(0).with_alpha(255));
+    assert_eq!(swatch(&spec.series[1].gdo).with_alpha(255), PaletteId::MonochromePrint.color_at(4).with_alpha(255));
+    assert_eq!(spec.series[1].palette_slot, Some(4));
+    assert_eq!(swatch(&spec.series[2].gdo).with_alpha(255), custom.with_alpha(255));
+    assert_eq!(spec.series[2].palette_slot, None);
+
+    spec.set_palette(PaletteId::PaulTolBright);
+    assert_eq!(swatch(&spec.series[1].gdo).with_alpha(255), PaletteId::PaulTolBright.color_at(4).with_alpha(255));
+    assert_eq!(swatch(&spec.series[2].gdo).with_alpha(255), custom.with_alpha(255));
+}
+
+#[test]
+fn series_fill_pattern_v13_compat_and_raincloud_gdo_round_trip() {
+    use super::{GraphicalDataObject, ReplicateOverlayStyle, SeriesSpec, WhiskerMethod};
+    use curvebook_palette::FillPattern;
+
+    for (idx, &pat) in FillPattern::ALL.iter().enumerate() {
+        assert_eq!(FillPattern::for_index(idx), pat);
+        let json = serde_json::to_value(pat).expect("serialize fill pattern");
+        let back: FillPattern = serde_json::from_value(json).expect("deserialize fill pattern");
+        assert_eq!(back, pat);
+    }
+
+    let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 3).expect("column table");
+    let ds = DataSheet::new(SheetId::new("col_rc"), "Raincloud", TableArchetype::Column(col)).expect("data sheet");
+    let mut spec = GraphSpec::default_for_data_sheet(&ds);
+    spec.series[0].fill_pattern = FillPattern::Cross;
+    spec.series[0].gdo = GraphicalDataObject::Raincloud {
+        fill_color: Rgba8::rgba(86, 180, 233, 180),
+        stroke_color: Rgba8::BLACK,
+        whiskers: WhiskerMethod::Tukey1_5Iqr,
+        clip_to_observed_range: true,
+        point_style: ReplicateOverlayStyle::DeterministicBeeswarm,
+    };
+    spec.series[0].gdo.set_marker_shape(MarkerShape::TriangleUp);
+    assert!(spec.validate().is_ok());
+
+    let serialized = serde_json::to_value(&spec).expect("serialize GraphSpec");
+    let decoded: GraphSpec = serde_json::from_value(serialized.clone()).expect("deserialize GraphSpec");
+    assert_eq!(decoded, spec);
+
+    // Strip v14 optional fields (`palette_slot`, `fill_pattern`) to confirm v13 JSON compatibility.
+    let mut legacy_series_json = serde_json::to_value(&spec.series[0]).expect("serialize SeriesSpec");
+    let obj = legacy_series_json.as_object_mut().expect("series JSON object");
+    obj.remove("palette_slot");
+    obj.remove("fill_pattern");
+    let legacy_series: SeriesSpec = serde_json::from_value(legacy_series_json).expect("deserialize v13 SeriesSpec");
+    assert_eq!(legacy_series.palette_slot, None);
+    assert_eq!(legacy_series.fill_pattern, FillPattern::Solid);
+}

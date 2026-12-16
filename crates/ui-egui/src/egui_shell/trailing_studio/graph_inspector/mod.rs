@@ -301,43 +301,11 @@ pub(crate) fn series_primary_color(series: &SeriesSpec) -> Rgba8 {
         GraphicalDataObject::BarWithReplicates { fill_color, .. }
         | GraphicalDataObject::BoxAndWhisker { fill_color, .. }
         | GraphicalDataObject::Violin { fill_color, .. }
+        | GraphicalDataObject::Raincloud { fill_color, .. }
         | GraphicalDataObject::FloatingBar { fill_color, .. } => *fill_color,
         GraphicalDataObject::AlignedDotPlot { marker, .. } => marker.fill_color,
         GraphicalDataObject::BeforeAfterLines { line_color, .. } | GraphicalDataObject::KaplanMeierStep { line_color, .. } => *line_color,
         GraphicalDataObject::PartsOfWhole { .. } => Rgba8::BLACK,
-    }
-}
-
-pub(super) fn set_series_primary_color(series: &mut SeriesSpec, color: Rgba8) {
-    match &mut series.gdo {
-        GraphicalDataObject::ScatterAndLine { marker, line, .. } => {
-            if let Some(m) = marker {
-                m.fill_color = color;
-                m.stroke_color = color;
-            }
-            if let Some(l) = line {
-                l.color = color;
-            }
-        }
-        GraphicalDataObject::BarWithReplicates { fill_color, .. } | GraphicalDataObject::FloatingBar { fill_color, .. } => {
-            *fill_color = color.with_alpha(200);
-        }
-        GraphicalDataObject::BoxAndWhisker { fill_color, .. } | GraphicalDataObject::Violin { fill_color, .. } => {
-            *fill_color = color.with_alpha(180);
-        }
-        GraphicalDataObject::AlignedDotPlot { marker, .. } => {
-            marker.fill_color = color;
-            marker.stroke_color = color;
-        }
-        GraphicalDataObject::BeforeAfterLines { marker, line_color, .. } => {
-            *line_color = color;
-            if let Some(m) = marker {
-                m.fill_color = color;
-                m.stroke_color = color;
-            }
-        }
-        GraphicalDataObject::KaplanMeierStep { line_color, .. } => *line_color = color,
-        GraphicalDataObject::PartsOfWhole { .. } => {}
     }
 }
 

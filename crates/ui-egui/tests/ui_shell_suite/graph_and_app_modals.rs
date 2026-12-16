@@ -4005,15 +4005,14 @@ fn build_r13_p1_seeded_project() -> Result<UiApp, String> {
 }
 
 fn series_alpha(gdo: &GraphicalDataObject) -> u8 {
+    use GraphicalDataObject as G;
     match gdo {
-        GraphicalDataObject::ScatterAndLine { marker, line, .. } => marker.map(|m| m.fill_color.a).or_else(|| line.map(|l| l.color.a)).unwrap_or(255),
-        GraphicalDataObject::BarWithReplicates { fill_color, .. }
-        | GraphicalDataObject::BoxAndWhisker { fill_color, .. }
-        | GraphicalDataObject::Violin { fill_color, .. }
-        | GraphicalDataObject::FloatingBar { fill_color, .. } => fill_color.a,
-        GraphicalDataObject::AlignedDotPlot { marker, .. } => marker.fill_color.a,
-        GraphicalDataObject::BeforeAfterLines { line_color, .. } | GraphicalDataObject::KaplanMeierStep { line_color, .. } => line_color.a,
-        GraphicalDataObject::PartsOfWhole { .. } => 255,
+        G::ScatterAndLine { marker, line, .. } => marker.map(|m| m.fill_color.a).or_else(|| line.map(|l| l.color.a)).unwrap_or(255),
+        G::BarWithReplicates { fill_color: c, .. } | G::BoxAndWhisker { fill_color: c, .. } | G::Violin { fill_color: c, .. } => c.a,
+        G::Raincloud { fill_color: c, .. } | G::FloatingBar { fill_color: c, .. } => c.a,
+        G::AlignedDotPlot { marker, .. } => marker.fill_color.a,
+        G::BeforeAfterLines { line_color, .. } | G::KaplanMeierStep { line_color, .. } => line_color.a,
+        G::PartsOfWhole { .. } => 255,
     }
 }
 

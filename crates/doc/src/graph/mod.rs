@@ -21,6 +21,7 @@ pub use axis::{
     AdditionalTick, AspectMode, AxisScale, AxisSegment, AxisSpec, AxisThreshold, BreakOrnament, CartesianOrientation, CategoricalTickSource,
     FramePreset, GraphAxisScale, LogitDomain, TickDirection, TickLabelFormat,
 };
+pub use curvebook_palette::FillPattern;
 pub use series::{
     AreaFillSpec, ColorChannelMapping, ColorScale, ConnectingLineStyle, ErrorBarDirection, ErrorBarMetric, ErrorBarSpec, GraphicalDataObject,
     GroupedArrangement, LineConnectionKind, MultivariateGraphEncoding, MultivariatePlotMode, PartsOfWholeLayout, PointStyleOverride,

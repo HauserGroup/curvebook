@@ -785,17 +785,13 @@ fn thresholds_shaded_zones_legends_and_all_graph_annotations_compile() {
 
     // Custom LegendEntry variants
     let mut s_leg = ChartScene::new("leg", "Leg", 360.0, 260.0, None);
+    let mut leg_entry = LegendEntry::line(String::from("Group A"), Rgba8::rgb(0x00, 0x72, 0xB2), LineDashStyle::Dashed);
+    leg_entry.stroke_color = Some(Rgba8::BLACK);
+    leg_entry.marker_shape = Some(MarkerShape::Diamond);
+    leg_entry.marker_fill_mode = MarkerFillMode::Open;
     render_legend(
         &LegendSpec { visible: true, position_pt: Some((20.0, 20.0)), bordered: true, ..LegendSpec::default() },
-        &[LegendEntry {
-            label: String::from("Group A"),
-            swatch_color: Rgba8::rgb(0x00, 0x72, 0xB2),
-            stroke_color: Some(Rgba8::BLACK),
-            marker_shape: Some(MarkerShape::Diamond),
-            marker_fill_mode: MarkerFillMode::Open,
-            dash_style: Some(LineDashStyle::Dashed),
-            is_box_swatch: false,
-        }],
+        &[leg_entry],
         &doc,
         None,
         &mut s_leg,

@@ -461,6 +461,8 @@ pub(crate) fn exec_graph_set_spec(ctx: &mut Ctx<'_>, params: GraphSetSpecParams)
             }
         } else if new_spec.series != current_spec.series {
             reconcile_point_overrides_on_series_change(doc, &current_spec.series, &mut new_spec);
+        } else if patch.get("palette").is_some() && patch.get("series").is_none() && new_spec.palette != current_spec.palette {
+            new_spec.recolor_palette_bound_series(current_spec.palette);
         }
         *current_spec = new_spec;
         Ok((current_spec.kind, current_spec.series.len()))

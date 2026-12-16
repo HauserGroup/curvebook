@@ -209,8 +209,12 @@ fn apply_layout_visual_vocabulary(gs: &GraphSheet, doc: &ProjectDocument, vocab:
     for (s_idx, series) in effective.spec.series.iter_mut().enumerate() {
         let Some(label) = resolve_series_trimmed_label(doc, series) else { continue };
         let Some(&(vocab_color, vocab_shape)) = vocab.get(&label) else { continue };
-        let is_default_color = series.gdo.matches_palette_swatch(graph_palette.color_at(s_idx))
-            || series.gdo.matches_palette_swatch(graph_palette.color_at(series.data_set_index));
+        let is_default_color = series
+            .palette_slot
+            .is_some_and(|slot| (slot == s_idx || slot == series.data_set_index) && series.gdo.matches_palette_swatch(graph_palette.color_at(slot)))
+            || (series.palette_slot.is_none()
+                && (series.gdo.matches_palette_swatch(graph_palette.color_at(s_idx))
+                    || series.gdo.matches_palette_swatch(graph_palette.color_at(series.data_set_index))));
         if is_default_color {
             series.gdo.recolor(vocab_color);
         }
