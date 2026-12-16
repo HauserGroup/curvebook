@@ -76,17 +76,17 @@ fn wave3_shortcuts_gallery_rulers_and_pane_cycle() -> Result<(), Box<dyn std::er
     assert_eq!(rulers_reply["result"]["rulers_visible"], json!(true));
     assert_eq!(rulers_reply["result"]["unit"], json!("mm"));
 
-    // Family starts collapsed (R10.41), so reverse pane cycle skips FamilyStrip and lands on Navigator.
+    // Family starts open by default (R31.9), so reverse pane cycle from MainCanvasOrGrid lands on FamilyStrip.
     let pane_reply = dispatch_json(&mut app, &json!({"id": 6, "method": "ui.pane.cycle", "params": {"reverse": true}}))?;
     assert_eq!(pane_reply["ok"], json!(true));
-    assert_eq!(pane_reply["result"]["active_pane"], json!("Navigator"));
+    assert_eq!(pane_reply["result"]["active_pane"], json!("FamilyStrip"));
 
     let state = dispatch_json(&mut app, &json!({"id": 7, "method": "ui.state"}))?;
     assert_eq!(state["result"]["gallery_open"], json!(true));
     assert_eq!(state["result"]["rulers_visible"], json!(true));
     assert_eq!(state["result"]["ruler_unit"], json!("mm"));
-    assert_eq!(state["result"]["active_pane"], json!("Navigator"));
-    assert_eq!(state["result"]["family_open"], json!(false));
+    assert_eq!(state["result"]["active_pane"], json!("FamilyStrip"));
+    assert_eq!(state["result"]["family_open"], json!(true));
 
     Ok(())
 }
@@ -99,14 +99,14 @@ fn r10_41_family_toggle_and_workspace_reset_control_dispatch() -> Result<(), Box
 
     let mut app = UiApp::new();
     let fam_reply = dispatch_json(&mut app, &json!({"id": 1, "method": "ui.family.toggle"}))?;
-    assert_eq!(fam_reply["result"]["family_open"], json!(true));
-    let fam_cycle = dispatch_json(&mut app, &json!({"id": 2, "method": "ui.pane.cycle", "params": {"reverse": true}}))?;
-    assert_eq!(fam_cycle["result"]["active_pane"], json!("FamilyStrip"));
+    assert_eq!(fam_reply["result"]["family_open"], json!(false));
+    let nav_cycle = dispatch_json(&mut app, &json!({"id": 2, "method": "ui.pane.cycle", "params": {"reverse": true}}))?;
+    assert_eq!(nav_cycle["result"]["active_pane"], json!("Navigator"));
     let reset_ws = dispatch_json(&mut app, &json!({"id": 3, "method": "ui.workspace.reset"}))?;
     assert_eq!(reset_ws["ok"], json!(true));
     assert_eq!(
         (&reset_ws["result"]["navigator_open"], &reset_ws["result"]["family_open"], &reset_ws["result"]["inspector_open"]),
-        (&json!(true), &json!(false), &json!(true))
+        (&json!(true), &json!(true), &json!(true))
     );
     Ok(())
 }

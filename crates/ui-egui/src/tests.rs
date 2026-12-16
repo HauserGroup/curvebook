@@ -175,7 +175,7 @@ fn control_commands_ui_parity_clipboard_and_print_spool() -> Result<(), Box<dyn 
     let ui_state: Value = serde_json::from_str(lines[20])?;
     assert_eq!(ui_state["result"]["locale"], json!("de"));
     assert_eq!(ui_state["result"]["theme_mode"], json!("dark"));
-    assert_eq!(ui_state["result"]["family_open"], json!(true));
+    assert_eq!(ui_state["result"]["family_open"], json!(false));
 
     // Hardware payloads
     let graph_id = app.document().graph_sheets.first().map(|g| g.id.clone()).ok_or("missing auto graph")?;

@@ -5,6 +5,7 @@
 mod context_menu;
 mod drag_drop;
 mod family_pane;
+mod section_headers;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -36,10 +37,11 @@ pub use state::{NavigatorContextMenuState, NavigatorDeleteConfirmState, Navigato
 
 use context_menu::render_navigator_context_menu;
 use drag_drop::finalize_drag_state;
-use family_pane::{render_family_collapsed_strip, render_family_pane, update_family_hover_preview_timer};
+use family_pane::{estimate_family_needed_height, render_family_collapsed_strip, render_family_pane, update_family_hover_preview_timer};
 use state::{
-    FamilyHoverPreviewInput, NavFrameSignals, NavigatorTreeCtx, RailIconButtonSpec, RailIconKind, begin_inline_rename, clear_inline_rename,
-    collect_visible_nav_nodes, handle_navigator_keyboard, is_sheet_frozen, sync_navigator_selection,
+    FamilyHoverPreviewInput, NavFrameSignals, NavigatorTreeCtx, RailIconButtonSpec, RailIconKind, VisibleNavNode, begin_inline_rename,
+    clear_inline_rename, collect_visible_nav_nodes, estimate_navigator_needed_height, handle_navigator_keyboard, is_sheet_frozen,
+    solve_family_pane_height, sync_navigator_selection,
 };
 use tree_rows::{render_clipped_label, render_folder_navigator_tree, render_nested_navigator_tree};
 
@@ -50,6 +52,8 @@ pub struct LeadingDockEguiState {
     pub last_synced_query: String,
     pub kind_chip: NavigatorKindChip,
     pub nav_split_fraction: f32,
+    pub family_split_user_pinned: bool,
+    pub family_focused_expanded: bool,
     pub selected_sheet_ids: BTreeSet<SheetId>,
     pub selection_anchor_sheet_id: Option<SheetId>,
     pub last_synced_active_sheet_id: Option<SheetId>,
@@ -80,6 +84,8 @@ impl Default for LeadingDockEguiState {
             last_synced_query: String::new(),
             kind_chip: NavigatorKindChip::All,
             nav_split_fraction: 0.65,
+            family_split_user_pinned: false,
+            family_focused_expanded: false,
             selected_sheet_ids: BTreeSet::new(),
             selection_anchor_sheet_id: None,
             last_synced_active_sheet_id: None,
@@ -179,12 +185,22 @@ pub fn render_leading_dock(
         let full_rect = ui.available_rect_before_wrap();
         let inner_h = full_rect.height().max(120.0);
         state.nav_split_fraction = state.nav_split_fraction.clamp_or_lo(0.30, 0.85);
+        if state.last_synced_query != app.nav.search_query {
+            state.search_draft = app.nav.search_query.clone();
+            state.last_synced_query = app.nav.search_query.clone();
+        }
+        let visible_nodes = collect_visible_nav_nodes(Some(ui.ctx()), app, state);
 
         let show_family_body = ctx_in.layout.family_visible && app.family_open && inner_h >= 220.0;
-        let family_bar_h = 26.0 + tokens.metrics.space_xs * 2.0 + 1.0;
-        let splitter_h = if show_family_body { 6.0 } else { 0.0 };
-        let family_h =
-            if show_family_body { (inner_h * (1.0 - state.nav_split_fraction)).clamp_or_lo(84.0, (inner_h - 116.0).max(84.0)) } else { family_bar_h };
+        let family_bar_h = tokens.metrics.min_hit_target_pt + tokens.metrics.space_xs + tokens.metrics.stroke_thin_pt;
+        let splitter_h = if show_family_body { tokens.metrics.splitter_visual_w } else { 0.0 };
+        let family_h = if show_family_body {
+            let nav_needed_h = estimate_navigator_needed_height(app, state, &visible_nodes, tokens);
+            let family_needed_h = estimate_family_needed_height(app, tokens);
+            solve_family_pane_height(inner_h, splitter_h, nav_needed_h, family_needed_h, app.nav.family_nodes.len(), state)
+        } else {
+            family_bar_h
+        };
         let nav_h = (inner_h - family_h - splitter_h).max(60.0);
 
         let nav_rect = Rect::from_min_size(full_rect.min, Vec2::new(full_rect.width(), nav_h));
@@ -193,16 +209,19 @@ pub fn render_leading_dock(
 
         let mut nav_ui = ui.new_child(egui::UiBuilder::new().max_rect(nav_rect).layout(Layout::top_down(Align::Min)));
         nav_ui.set_clip_rect(nav_rect);
-        render_navigator_pane(&mut nav_ui, app, state, ctx_in, &mut signals, meta, intents);
+        render_navigator_pane(&mut nav_ui, app, state, (ctx_in, &visible_nodes), &mut signals, meta, intents);
 
         if show_family_body {
             let split_rect = Rect::from_min_size(Pos2::new(full_rect.left(), nav_rect.bottom()), Vec2::new(full_rect.width(), splitter_h));
             report.splitter_rect_pt = Some(split_rect);
-            let split_hit = split_rect.expand2(Vec2::new(0.0, 2.0));
-            let split_sense = if ctx_in.enabled { Sense::drag() } else { Sense::hover() };
+            let split_hit = split_rect.expand2(Vec2::new(0.0, tokens.metrics.space_xxs));
+            let split_sense = if ctx_in.enabled { Sense::click_and_drag() } else { Sense::hover() };
             let split_resp = ui.interact(split_hit, ui.scope_id().with("nav_family_splitter"), split_sense);
             let split_enabled = ctx_in.enabled;
             split_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Splitter, split_enabled, "Navigator / Family Split"));
+            if ctx_in.enabled && (split_resp.hovered() || split_resp.dragged()) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            }
             crate::egui_shell::ui_kit::paint_splitter_gutter(
                 ui.painter(),
                 tokens,
@@ -212,13 +231,20 @@ pub fn render_leading_dock(
                 split_resp.hovered(),
                 split_resp.dragged(),
             );
-            if split_resp.dragged()
-                && ctx_in.enabled
-                && let Some(pos) = ui.ctx().input(|i| i.pointer.interact_pos())
-            {
-                let frac = ((pos.y - full_rect.top()) / inner_h.max(1.0)).clamp_or_lo(0.30, 0.85);
-                state.nav_split_fraction = frac;
+            if ctx_in.enabled {
+                if split_resp.double_clicked() {
+                    state.family_split_user_pinned = false;
+                    state.family_focused_expanded = false;
+                } else if split_resp.dragged()
+                    && let Some(pos) = ui.ctx().input(|i| i.pointer.interact_pos())
+                {
+                    let frac = ((pos.y - full_rect.top()) / inner_h.max(1.0)).clamp_or_lo(0.30, 0.85);
+                    state.nav_split_fraction = frac;
+                    state.family_split_user_pinned = true;
+                    state.family_focused_expanded = false;
+                }
             }
+            let effective_frac = (nav_h / inner_h.max(1.0)).clamp_or_lo(0.0, 1.0);
             meta.record_response(
                 ui,
                 &split_resp,
@@ -227,7 +253,11 @@ pub fn render_leading_dock(
                     role: "separator",
                     label: "Navigator / Family Split",
                     command_id: None,
-                    value: Some(json!({ "fraction": state.nav_split_fraction })),
+                    value: Some(json!({
+                        "fraction": effective_frac,
+                        "user_pinned": state.family_split_user_pinned,
+                        "focused_expanded": state.family_focused_expanded,
+                    })),
                     enabled: ctx_in.enabled,
                     disabled_reason: None,
                     z_layer: ZLayer::Workspace,
@@ -240,13 +270,13 @@ pub fn render_leading_dock(
             report.family_rect_pt = Some(fam_rect);
             let mut fam_ui = ui.new_child(egui::UiBuilder::new().max_rect(fam_rect).layout(Layout::top_down(Align::Min)));
             fam_ui.set_clip_rect(fam_rect);
-            render_family_pane(&mut fam_ui, app, &ctx_in, &mut signals, meta, intents);
+            render_family_pane(&mut fam_ui, app, state, &ctx_in, &mut signals, meta, intents);
         } else {
             let fam_bar_rect = Rect::from_min_size(Pos2::new(full_rect.left(), nav_rect.bottom()), Vec2::new(full_rect.width(), family_bar_h));
             report.family_rect_pt = Some(fam_bar_rect);
             let mut fam_bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(fam_bar_rect).layout(Layout::top_down(Align::Min)));
             fam_bar_ui.set_clip_rect(fam_bar_rect);
-            render_family_collapsed_strip(&mut fam_bar_ui, app, tokens, ctx_in.enabled, meta, intents);
+            render_family_collapsed_strip(&mut fam_bar_ui, app, state, &ctx_in, meta, intents);
         }
 
         // Advance parent UI cursor cleanly over allocated dock body.
@@ -443,8 +473,8 @@ fn render_rail_icon_button(ui: &mut egui::Ui, app: &UiApp, spec: RailIconButtonS
         tokens,
         crate::egui_shell::ui_kit::InteractiveChromeSpec {
             radius: CornerRadius::same(tokens.metrics.radius_md),
-            base_bg: if is_expand_toggle { tokens.surface_card } else { Color32::TRANSPARENT },
-            base_border: is_expand_toggle.then_some(tokens.button_border),
+            base_bg: Color32::TRANSPARENT,
+            base_border: None,
             hovered: resp.hovered(),
             selected,
             pressed: resp.is_pointer_button_down_on(),
@@ -465,10 +495,10 @@ fn render_rail_icon_button(ui: &mut egui::Ui, app: &UiApp, spec: RailIconButtonS
     }
     let fg = if !enabled {
         tokens.text_disabled
-    } else if is_expand_toggle {
-        tokens.text_primary
     } else if selected {
         tokens.selected_accent_text()
+    } else if resp.hovered() {
+        tokens.text_strong
     } else {
         tokens.icon
     };
@@ -481,13 +511,24 @@ fn render_rail_icon_button(ui: &mut egui::Ui, app: &UiApp, spec: RailIconButtonS
         RailIconKind::Section(section) => {
             let id = sheet_section_icon(section);
             let weight = if selected && id.has_fill() { IconWeight::Fill } else { IconWeight::Toolbar };
-            let palette = IconPalette::toolbar_solid(tokens, section_toolbar_ink(section), enabled, false);
+            // Guarantee >= 4.5:1 (Light/Dark) and >= 7:1 (HighContrast) contrast over `active_bg` (`#2.8`).
+            let palette = if selected && enabled {
+                let sel = tokens.selected_accent_text();
+                IconPalette::from_colors(sel, sel, sel)
+            } else {
+                IconPalette::toolbar_solid(tokens, section_toolbar_ink(section), enabled, false)
+            };
             paint_icon_with_palette_at(ui.painter(), rect.center(), icon_sz, id, weight, palette);
         }
         RailIconKind::FamilyTree => {
             let id = IconId::GitFork;
             let weight = if selected && id.has_fill() { IconWeight::Fill } else { IconWeight::Toolbar };
-            let palette = IconPalette::toolbar_solid(tokens, ToolbarIconInk::Purple, enabled, false);
+            let palette = if selected && enabled {
+                let sel = tokens.selected_accent_text();
+                IconPalette::from_colors(sel, sel, sel)
+            } else {
+                IconPalette::toolbar_solid(tokens, ToolbarIconInk::Purple, enabled, false)
+            };
             paint_icon_with_palette_at(ui.painter(), rect.center(), icon_sz, id, weight, palette);
         }
     }
@@ -524,7 +565,7 @@ fn render_navigator_pane(
     ui: &mut egui::Ui,
     app: &UiApp,
     state: &mut LeadingDockEguiState,
-    ctx_in: LeadingDockContext<'_>,
+    (ctx_in, visible_nodes): (LeadingDockContext<'_>, &[VisibleNavNode]),
     signals: &mut NavFrameSignals,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
@@ -533,6 +574,7 @@ fn render_navigator_pane(
     let enabled = ctx_in.enabled;
     let locale = &app.locale;
     let avail_w = ui.available_width().max(120.0);
+    ui.spacing_mut().item_spacing.y = 0.0;
 
     // Shared 32 pt Panel Header (aligned flush with Center Split panes and Trailing Studio).
     let header_h = tokens.metrics.panel_header_h;
@@ -582,7 +624,7 @@ fn render_navigator_pane(
     let view_tip = if is_nested { "Nested view — switch to Folders" } else { "Folders view — switch to Nested" };
     let view_icon = if is_nested { IconId::TreeStructure } else { IconId::Folder };
     let (_, view_alloc) = hdr_ui.allocate_exact_size(Vec2::splat(icon_btn_sz), if enabled { Sense::click() } else { Sense::hover() });
-    let view_resp = crate::egui_shell::ui_kit::paint_icon_button_named(&mut hdr_ui, view_alloc, view_icon, view_lbl, view_tip, is_nested);
+    let view_resp = crate::egui_shell::ui_kit::paint_icon_button_state(&mut hdr_ui, view_alloc, view_icon, view_lbl, view_tip, is_nested, enabled);
     meta.record_response(
         &hdr_ui,
         &view_resp,
@@ -608,7 +650,9 @@ fn render_navigator_pane(
     let collapse_tip = tr(locale, "menu.view.navigator");
     let (_, col_alloc) =
         hdr_ui.allocate_exact_size(Vec2::splat(tokens.metrics.min_hit_target_pt), if enabled { Sense::click() } else { Sense::hover() });
-    let col_resp = crate::egui_shell::ui_kit::paint_rail_toggle_button(&mut hdr_ui, col_alloc, collapse_icon, collapse_tip, collapse_tip, enabled);
+    // Consistent borderless ghost icon beside the view-mode toggle (`#2.7`, `V3.6`).
+    let col_resp =
+        crate::egui_shell::ui_kit::paint_icon_button_state(&mut hdr_ui, col_alloc, collapse_icon, collapse_tip, collapse_tip, false, enabled);
     meta.record_response(
         &hdr_ui,
         &col_resp,
@@ -628,20 +672,18 @@ fn render_navigator_pane(
     if col_resp.clicked() && enabled {
         intents.push(UiIntent::ToggleLeadingCollapsedRail);
     }
-    ui.add_space(tokens.metrics.space_sm);
-    let pad_x = tokens.metrics.space_sm;
+    ui.add_space(tokens.metrics.space_xs);
+    let pad_x = tokens.metrics.space_md;
     let inner_w = (avail_w - pad_x * 2.0).max(80.0);
 
-    // Search filter box + clear X
-    if state.last_synced_query != app.nav.search_query {
-        state.search_draft = app.nav.search_query.clone();
-        state.last_synced_query = app.nav.search_query.clone();
-    }
+    // Combined single-row Search + Kind Filter bar (`#2.7`): keeps top chrome to two rows
+    // (32 pt panel header + 24 pt search/filter row) before the first section.
+    let filter_btn_w = tokens.metrics.min_hit_target_pt + tokens.metrics.space_md + tokens.metrics.space_xxs;
     ui.horizontal(|ui| {
         ui.add_space(pad_x);
-        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.spacing_mut().item_spacing.x = tokens.metrics.space_xs;
         let clear_w = if state.search_draft.is_empty() { 0.0 } else { tokens.metrics.min_hit_target_pt + tokens.metrics.space_xs };
-        let search_w = (inner_w - clear_w).max(60.0);
+        let search_w = (inner_w - clear_w - filter_btn_w - tokens.metrics.space_xs).max(60.0);
         let search_resp = ui
             .scope(|ui| {
                 let border_col = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.input_border } else { tokens.divider };
@@ -671,7 +713,7 @@ fn render_navigator_pane(
                 command_id: None,
                 value: Some(json!(state.search_draft)),
                 enabled,
-                disabled_reason: None,
+                disabled_reason: (!enabled).then(|| tr(locale, "tooltip.disabled.close_dialog")),
                 z_layer: ZLayer::Workspace,
                 ellipsized: false,
                 full_label: None,
@@ -681,7 +723,7 @@ fn render_navigator_pane(
             let clear_lbl = tr(locale, "nav.search_clear");
             let (_, clr_alloc) =
                 ui.allocate_exact_size(Vec2::splat(tokens.metrics.min_hit_target_pt), if enabled { Sense::click() } else { Sense::hover() });
-            let clr_resp = crate::egui_shell::ui_kit::paint_icon_button_named(ui, clr_alloc, IconId::X, clear_lbl, clear_lbl, false);
+            let clr_resp = crate::egui_shell::ui_kit::paint_icon_button_state(ui, clr_alloc, IconId::X, clear_lbl, clear_lbl, false, enabled);
             meta.record_response(
                 ui,
                 &clr_resp,
@@ -704,14 +746,9 @@ fn render_navigator_pane(
                 intents.push(UiIntent::SetNavigatorSearch { query: String::new() });
             }
         }
+        render_kind_filter_button(ui, app, state, tokens, filter_btn_w, ctx_in.layout.rtl_mirrored, enabled, meta);
     });
     ui.add_space(tokens.metrics.space_xs);
-
-    ui.horizontal(|ui| {
-        ui.add_space(pad_x);
-        render_kind_filter_dropdown(ui, app, state, tokens, inner_w, enabled, meta);
-    });
-    ui.add_space(tokens.metrics.space_sm);
     let strip_rect = ui.available_rect_before_wrap();
     crate::egui_shell::ui_kit::paint_hline_snapped(
         ui.painter(),
@@ -720,9 +757,8 @@ fn render_navigator_pane(
         ui.cursor().top(),
         Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
     );
-    ui.add_space(tokens.metrics.space_xs);
+    ui.add_space(tokens.metrics.space_xxs);
 
-    let visible_nodes = collect_visible_nav_nodes(Some(ui.ctx()), app, state);
     let visible_ids: Vec<SheetId> = visible_nodes
         .iter()
         .filter_map(|n| match &n.node {
@@ -735,11 +771,12 @@ fn render_navigator_pane(
     {
         clear_inline_rename(state);
     }
-    handle_navigator_keyboard(ui, app, state, &ctx_in, &visible_nodes, intents);
+    handle_navigator_keyboard(ui, app, state, &ctx_in, visible_nodes, intents);
 
     let saved_scroll = crate::egui_shell::ui_kit::apply_muted_scroll_visuals(ui, tokens);
     let nav_scroll = egui::ScrollArea::vertical().id_salt("leading_nav_scroll").animated(false).auto_shrink([false, false]).show(ui, |ui| {
         saved_scroll.restore(ui);
+        ui.spacing_mut().item_spacing.y = 0.0;
         let row_w = (ui.available_width() - pad_x * 2.0 - 4.0).max(96.0);
         let q = state.search_draft.trim().to_lowercase();
         let nested_mode = matches!(app.nav.nesting_mode, NavigatorNestingMode::NestedResultsUnderData);
@@ -785,190 +822,229 @@ fn section_count_for_chip(app: &UiApp, chip: NavigatorKindChip) -> usize {
     }
 }
 
-fn render_kind_filter_dropdown(
+#[allow(clippy::too_many_arguments)]
+fn render_kind_filter_button(
     ui: &mut egui::Ui,
     app: &UiApp,
     state: &mut LeadingDockEguiState,
     tokens: &Tokens,
-    avail_w: f32,
+    btn_w: f32,
+    rtl_mirrored: bool,
     enabled: bool,
     meta: &mut FrameInspectMeta,
 ) {
     let locale = app.locale.as_str();
     let cur_count = section_count_for_chip(app, state.kind_chip);
     let active_label = format!("{} ({cur_count})", state.kind_chip.label(locale));
+    let is_filtered = state.kind_chip != NavigatorKindChip::All;
+    let btn_h = tokens.metrics.min_hit_target_pt;
+
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(btn_w, btn_h), if enabled { Sense::click() } else { Sense::hover() });
+    if enabled {
+        resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    let popup_id = egui::Popup::default_response_id(&resp);
+    if !enabled {
+        egui::Popup::close_id(ui.ctx(), popup_id);
+    }
+    let is_open = enabled && egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let selected = is_filtered || is_open;
+
+    let radius = CornerRadius::same(tokens.metrics.radius_md);
+    crate::egui_shell::ui_kit::paint_interactive_chrome(
+        ui,
+        rect,
+        tokens,
+        crate::egui_shell::ui_kit::InteractiveChromeSpec {
+            radius,
+            base_bg: Color32::TRANSPARENT,
+            base_border: None,
+            hovered: enabled && resp.hovered(),
+            selected,
+            pressed: enabled && resp.is_pointer_button_down_on(),
+            enabled,
+        },
+    );
+    if selected && enabled {
+        crate::egui_shell::ui_kit::paint_rect_snapped(
+            ui.painter(),
+            rect,
+            radius,
+            Color32::TRANSPARENT,
+            Stroke::new(tokens.metrics.stroke_thin_pt, tokens.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if enabled && resp.has_focus() {
+        crate::egui_shell::ui_kit::paint_focus_ring_snapped(ui.painter(), rect, radius, tokens);
+    }
+
+    let glyph_fg = if !enabled {
+        tokens.text_disabled
+    } else if selected {
+        tokens.selected_accent_text()
+    } else if resp.hovered() {
+        tokens.text_strong
+    } else {
+        tokens.icon
+    };
+    let trigger_icon = chip_section(state.kind_chip).map_or(IconId::Funnel, sheet_section_icon);
+    let trigger_weight = if selected && trigger_icon.has_fill() { IconWeight::Fill } else { IconWeight::Regular };
+    let icon_rect =
+        Rect::from_min_size(Pos2::new(rect.left() + tokens.metrics.space_xs + 1.0, rect.center().y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
+    let trigger_pal = IconPalette::from_colors(glyph_fg, glyph_fg, glyph_fg);
+    paint_icon_with_palette(ui.painter(), icon_rect, trigger_icon, trigger_weight, trigger_pal);
+
+    let chevron_sz = tokens.metrics.space_md + tokens.metrics.space_xxs;
+    let chevron_rect =
+        Rect::from_center_size(Pos2::new(rect.right() - tokens.metrics.space_xs - chevron_sz * 0.5, rect.center().y), Vec2::splat(chevron_sz));
+    section_headers::draw_disclosure_triangle(ui.painter(), chevron_rect.center(), false, glyph_fg);
+
+    let disabled_reason = (!enabled).then(|| tr(locale, "tooltip.disabled.close_dialog"));
+    resp = show_tooltip(
+        &resp,
+        tokens,
+        TooltipSpec { title: &active_label, shortcut: None, summary: Some("Filter sheets by category"), disabled_reason },
+    );
+    let a11y_trigger = active_label.clone();
+    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, a11y_trigger.clone()));
+    ui.ctx().accesskit_node_builder(resp.id, |node| node.set_expanded(is_open));
+
     let mut chosen_chip = None;
-    let clear_btn_sz = tokens.metrics.min_hit_target_pt;
-    let gap = tokens.metrics.space_xs;
-    let combo_w = (avail_w - clear_btn_sz - gap).max(80.0);
+    if enabled {
+        let screen = ui.ctx().content_rect();
+        let max_popup_w = (screen.width() - tokens.metrics.space_xxl).max(160.0);
+        let min_popup_w = 176.0_f32.min(max_popup_w);
+        let popup_frame = egui::Frame::popup(ui.style())
+            .fill(tokens.surface_card)
+            .stroke(Stroke::new(tokens.metrics.stroke_thin_pt, crate::egui_shell::ui_kit::float_edge_color(tokens)))
+            .corner_radius(CornerRadius::same(tokens.metrics.radius_lg))
+            .shadow(tokens.elevation_float.ambient)
+            .inner_margin(egui::Margin::same(tokens.metrics.space_xs as i8));
+        let popup = egui::Popup::from_toggle_button_response(&resp)
+            .align(if rtl_mirrored { egui::RectAlign::BOTTOM_START } else { egui::RectAlign::BOTTOM_END })
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+            .frame(popup_frame);
 
-    let (combo, clear_clicked) = ui
-        .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            let combo = ui
-                .scope(|ui| {
-                    let border_col =
-                        if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.input_border } else { tokens.divider };
-                    let visuals = &mut ui.style_mut().visuals;
-                    visuals.widgets.inactive.bg_stroke = Stroke::new(tokens.metrics.stroke_thin_pt, border_col);
-                    visuals.widgets.hovered.bg_stroke = Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border);
-                    super::widgets::dropdown("nav.kind_filter", egui::RichText::new(&active_label).size(tokens.metrics.font_ui_body_pt))
-                        .width(combo_w)
-                        .height(tokens.metrics.min_hit_target_pt)
-                        .enabled(enabled)
-                        .accessible_name(active_label.clone())
-                        .show_ui(ui, |popup_ui| {
-                            let row_font = FontId::proportional(tokens.metrics.font_ui_body_pt);
-                            let icon_w = tokens.metrics.space_lg + tokens.metrics.space_xxs;
-                            let gap = tokens.metrics.space_sm;
-                            let pad_x = tokens.metrics.space_md;
-                            let row_h = tokens.metrics.min_hit_target_pt;
-                            let mut max_w = (combo_w - tokens.metrics.space_sm).max(80.0);
-                            let mut rows = Vec::with_capacity(NavigatorKindChip::ALL.len());
-                            for chip in NavigatorKindChip::ALL {
-                                let lbl = chip.label(locale).to_owned();
-                                let count_str = format!("({})", section_count_for_chip(app, chip));
-                                let lbl_w = popup_ui.painter().layout_no_wrap(lbl.clone(), row_font.clone(), tokens.text_primary).size().x;
-                                let cnt_w = popup_ui.painter().layout_no_wrap(count_str.clone(), row_font.clone(), tokens.text_muted).size().x;
-                                max_w = max_w.max(pad_x * 2.0 + icon_w + gap * 2.0 + lbl_w + cnt_w + tokens.metrics.space_md);
-                                rows.push((chip, lbl, count_str));
-                            }
-                            let row_w = max_w.ceil().min(popup_ui.max_rect().width().max(combo_w));
-                            for (chip, lbl, count_str) in rows {
-                                let is_selected = state.kind_chip == chip;
-                                let (row_rect, row_resp) =
-                                    popup_ui.allocate_exact_size(Vec2::new(row_w, row_h), if enabled { Sense::click() } else { Sense::hover() });
-                                super::widgets::paint_hover_row(
-                                    popup_ui,
-                                    row_rect,
-                                    CornerRadius::same(tokens.metrics.radius_md),
-                                    row_resp.hovered(),
-                                    is_selected,
-                                    tokens,
-                                );
-                                let fg = if !enabled {
-                                    tokens.text_disabled
-                                } else if is_selected {
-                                    tokens.selected_accent_text()
-                                } else {
-                                    tokens.text_primary
-                                };
-                                let icon_id = chip_section(chip).map_or(IconId::SquaresFour, sheet_section_icon);
-                                let icon_weight = if is_selected && icon_id.has_fill() { IconWeight::Fill } else { IconWeight::Toolbar };
-                                let icon_ink = chip_section(chip).map_or(ToolbarIconInk::Neutral, section_toolbar_ink);
-                                let icon_pal = IconPalette::toolbar_solid(tokens, icon_ink, enabled, false);
-                                let icon_rect = Rect::from_min_size(
-                                    Pos2::new(row_rect.left() + pad_x, row_rect.center().y - ICON_TEXT_PT * 0.5),
-                                    Vec2::splat(ICON_TEXT_PT),
-                                );
-                                paint_icon_with_palette(popup_ui.painter(), icon_rect, icon_id, icon_weight, icon_pal);
-                                let text_x = icon_rect.right() + gap;
-                                let cnt_galley = popup_ui.painter().layout_no_wrap(
-                                    count_str.clone(),
-                                    row_font.clone(),
-                                    if is_selected { fg } else { tokens.text_muted },
-                                );
-                                let lbl_max_w = (row_rect.right() - pad_x - cnt_galley.size().x - gap - text_x).max(20.0);
-                                let (lbl_galley, elided) =
-                                    crate::egui_shell::ui_kit::elided_galley(popup_ui.painter(), &lbl, row_font.clone(), fg, lbl_max_w, false);
-                                popup_ui.painter().with_clip_rect(row_rect.shrink(tokens.metrics.space_xxs)).galley(
-                                    Pos2::new(text_x, row_rect.center().y - lbl_galley.size().y * 0.5),
-                                    lbl_galley,
-                                    fg,
-                                );
-                                popup_ui.painter().galley(
-                                    Pos2::new(row_rect.right() - pad_x - cnt_galley.size().x, row_rect.center().y - cnt_galley.size().y * 0.5),
-                                    cnt_galley,
-                                    if is_selected { fg } else { tokens.text_muted },
-                                );
+        let _ = popup.show(|popup_ui| {
+            crate::egui_shell::ui_kit::apply_platform_scroll_style(popup_ui, tokens);
+            popup_ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            popup_ui.set_min_width(min_popup_w);
+            popup_ui.set_max_width(max_popup_w);
 
-                                let full_item_lbl = format!("{lbl} {count_str}");
-                                let a11y = full_item_lbl.clone();
-                                row_resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::MenuItem, enabled, is_selected, a11y.clone()));
-                                meta.record_response(
-                                    popup_ui,
-                                    &row_resp,
-                                    FrameInspectEntryInput {
-                                        widget_id: chip.widget_id(),
-                                        role: "menuitem",
-                                        label: &full_item_lbl,
-                                        command_id: None,
-                                        value: Some(json!({ "selected": is_selected, "kind": chip.widget_id() })),
-                                        enabled,
-                                        disabled_reason: (!enabled).then(|| tr(&app.locale, "tooltip.disabled.close_dialog")),
-                                        z_layer: ZLayer::DropdownMenu,
-                                        ellipsized: elided,
-                                        full_label: elided.then_some(full_item_lbl.as_str()),
-                                    },
-                                );
-                                if row_resp.clicked() && enabled {
-                                    chosen_chip = Some(chip);
-                                }
-                            }
-                        })
-                })
-                .inner;
+            let row_font = FontId::proportional(tokens.metrics.font_ui_body_pt);
+            let icon_w = ICON_TEXT_PT;
+            let gap = tokens.metrics.space_md;
+            let pad_x = tokens.metrics.space_md;
+            let row_h = tokens.metrics.min_hit_target_pt;
+            let mut max_w = min_popup_w;
+            let mut rows = Vec::with_capacity(NavigatorKindChip::ALL.len());
+            for chip in NavigatorKindChip::ALL {
+                let lbl = chip.label(locale).to_owned();
+                let count_str = format!("({})", section_count_for_chip(app, chip));
+                let lbl_w = popup_ui.painter().layout_no_wrap(lbl.clone(), row_font.clone(), tokens.text_primary).size().x;
+                let cnt_w = popup_ui.painter().layout_no_wrap(count_str.clone(), row_font.clone(), tokens.text_muted).size().x;
+                max_w = max_w.max(pad_x * 2.0 + icon_w + gap * 2.0 + lbl_w + cnt_w + tokens.metrics.space_md);
+                rows.push((chip, lbl, count_str));
+            }
+            let row_w = max_w.ceil().min(max_popup_w);
+            for (chip, lbl, count_str) in rows {
+                let is_selected = state.kind_chip == chip;
+                let (row_rect, row_resp) =
+                    popup_ui.allocate_exact_size(Vec2::new(row_w, row_h), if enabled { Sense::click() } else { Sense::hover() });
+                super::widgets::paint_hover_row(
+                    popup_ui,
+                    row_rect,
+                    CornerRadius::same(tokens.metrics.radius_md),
+                    row_resp.hovered(),
+                    is_selected,
+                    tokens,
+                );
+                let fg = if !enabled {
+                    tokens.text_disabled
+                } else if is_selected {
+                    tokens.selected_accent_text()
+                } else {
+                    tokens.text_primary
+                };
+                let icon_id = chip_section(chip).map_or(IconId::SquaresFour, sheet_section_icon);
+                let icon_weight = if is_selected && icon_id.has_fill() { IconWeight::Fill } else { IconWeight::Toolbar };
+                // Keep selected dropdown row icon at >= 4.5:1 (Light/Dark) and >= 7:1 (HighContrast) on `active_bg` (`#2.8`).
+                let icon_pal = if !enabled {
+                    let ink = chip_section(chip).map_or(ToolbarIconInk::Neutral, section_toolbar_ink);
+                    IconPalette::toolbar_solid(tokens, ink, false, false)
+                } else if is_selected {
+                    let sel = tokens.selected_accent_text();
+                    IconPalette::from_colors(sel, sel, sel)
+                } else {
+                    let ink = chip_section(chip).map_or(ToolbarIconInk::Neutral, section_toolbar_ink);
+                    IconPalette::toolbar_solid(tokens, ink, true, false)
+                };
+                let item_icon_rect =
+                    Rect::from_min_size(Pos2::new(row_rect.left() + pad_x, row_rect.center().y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
+                paint_icon_with_palette(popup_ui.painter(), item_icon_rect, icon_id, icon_weight, icon_pal);
+                let text_x = item_icon_rect.right() + gap;
+                let cnt_galley =
+                    popup_ui.painter().layout_no_wrap(count_str.clone(), row_font.clone(), if is_selected { fg } else { tokens.text_muted });
+                let lbl_max_w = (row_rect.right() - pad_x - cnt_galley.size().x - gap - text_x).max(tokens.metrics.space_xl);
+                let (lbl_galley, elided) = crate::egui_shell::ui_kit::elided_galley(popup_ui.painter(), &lbl, row_font.clone(), fg, lbl_max_w, true);
+                popup_ui.painter().with_clip_rect(row_rect.shrink(tokens.metrics.space_xxs)).galley(
+                    Pos2::new(text_x, crate::egui_shell::ui_kit::centered_singleline_text_y(popup_ui.painter(), row_rect, &lbl_galley)),
+                    lbl_galley,
+                    fg,
+                );
+                popup_ui.painter().galley(
+                    Pos2::new(
+                        row_rect.right() - pad_x - cnt_galley.size().x,
+                        crate::egui_shell::ui_kit::centered_singleline_text_y(popup_ui.painter(), row_rect, &cnt_galley),
+                    ),
+                    cnt_galley,
+                    if is_selected { fg } else { tokens.text_muted },
+                );
 
-            // Always-visible 1-click button to return to `All sheets` (#38).
-            let is_filtered = state.kind_chip != NavigatorKindChip::All;
-            let clear_enabled = enabled && is_filtered;
-            let clear_reason = if !enabled {
-                Some(tr(locale, "tooltip.disabled.close_dialog"))
-            } else if !is_filtered {
-                Some("Already showing all sheets")
-            } else {
-                None
-            };
-            let (_, clear_alloc) = ui.allocate_exact_size(Vec2::splat(clear_btn_sz), if clear_enabled { Sense::click() } else { Sense::hover() });
-            let clear_resp = crate::egui_shell::ui_kit::paint_icon_button_state(
-                ui,
-                clear_alloc,
-                IconId::SquaresFour,
-                "All sheets",
-                "Show all sheets",
-                false,
-                clear_enabled,
-            );
-            let clear_resp = if let Some(reason) = clear_reason { clear_resp.on_disabled_hover_text(reason) } else { clear_resp };
-            meta.record_response(
-                ui,
-                &clear_resp,
-                FrameInspectEntryInput {
-                    widget_id: "nav.kind_filter.all",
-                    role: "button",
-                    label: "All sheets",
-                    command_id: None,
-                    value: Some(json!({ "active": !is_filtered })),
-                    enabled: clear_enabled,
-                    disabled_reason: clear_reason,
-                    z_layer: ZLayer::Workspace,
-                    ellipsized: false,
-                    full_label: None,
-                },
-            );
-            (combo, clear_resp.clicked() && clear_enabled)
-        })
-        .inner;
+                let full_item_lbl = format!("{lbl} {count_str}");
+                let a11y = full_item_lbl.clone();
+                row_resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::MenuItem, enabled, is_selected, a11y.clone()));
+                meta.record_response(
+                    popup_ui,
+                    &row_resp,
+                    FrameInspectEntryInput {
+                        widget_id: chip.widget_id(),
+                        role: "menuitem",
+                        label: &full_item_lbl,
+                        command_id: None,
+                        value: Some(json!({ "selected": is_selected, "kind": chip.widget_id() })),
+                        enabled,
+                        disabled_reason,
+                        z_layer: ZLayer::DropdownMenu,
+                        ellipsized: elided,
+                        full_label: elided.then_some(full_item_lbl.as_str()),
+                    },
+                );
+                if row_resp.clicked() && enabled {
+                    chosen_chip = Some(chip);
+                }
+            }
+        });
+    }
 
-    if clear_clicked {
-        state.kind_chip = NavigatorKindChip::All;
-    } else if let Some(chip) = chosen_chip {
+    if let Some(chip) = chosen_chip {
         state.kind_chip = chip;
     }
     meta.record_response(
         ui,
-        &combo.response,
+        &resp,
         FrameInspectEntryInput {
             widget_id: "nav.kind_filter",
             role: "combobox",
             label: &active_label,
             command_id: None,
-            value: Some(json!({ "selected_kind": state.kind_chip.widget_id(), "count": cur_count })),
+            value: Some(json!({ "selected_kind": state.kind_chip.widget_id(), "count": cur_count, "filtered": is_filtered })),
             enabled,
-            disabled_reason: (!enabled).then(|| tr(&app.locale, "tooltip.disabled.close_dialog")),
+            disabled_reason,
             z_layer: ZLayer::Workspace,
-            ellipsized: combo.ellipsized,
-            full_label: combo.ellipsized.then_some(active_label.as_str()),
+            ellipsized: false,
+            full_label: None,
         },
     );
 }

@@ -130,7 +130,7 @@ const fn default_true() -> bool {
 pub struct WorkspaceLayoutPreferences {
     #[serde(default = "default_true")]
     pub navigator_open: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub family_open: bool,
     #[serde(default = "default_true")]
     pub inspector_open: bool,

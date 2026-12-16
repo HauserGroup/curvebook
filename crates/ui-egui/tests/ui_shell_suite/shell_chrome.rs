@@ -438,7 +438,7 @@ fn top_chrome_split_presets_and_reset_workspace() -> TestRes {
     let mut driver = make_top_driver(state, ViewportMetrics::new(1440.0, 600.0, 1.0), "en");
     assert!(!has_widget(&driver, "toolbar.preset"));
     assert_eq!(driver.state().app.workspace_layout_preferences(), WorkspaceLayoutPreferences::default());
-    assert!(driver.state().app.nav.navigator_open && !driver.state().app.family_open && driver.state().app.nav.inspector_open);
+    assert!(driver.state().app.nav.navigator_open && driver.state().app.family_open && driver.state().app.nav.inspector_open);
     driver.click_widget_id("nav.collapse_rail")?;
     driver.press_egui_key(Key::L, Modifiers::COMMAND | Modifiers::SHIFT);
     driver.press_egui_key(Key::I, Modifiers::COMMAND | Modifiers::SHIFT);
@@ -447,14 +447,14 @@ fn top_chrome_split_presets_and_reset_workspace() -> TestRes {
     driver.state_mut().app.apply_workspace_layout_preferences(custom_prefs);
     driver.run_settled();
     let app = &driver.state().app;
-    assert!(app.family_open && app.egui_views.leading_collapsed_rail && !app.egui_views.trailing_collapsed_rail);
+    assert!(!app.family_open && app.egui_views.leading_collapsed_rail && !app.egui_views.trailing_collapsed_rail);
     driver.click_widget_id("menu.window")?;
     assert!(has_widget(&driver, "menu.ui.workspace.preset"));
     let reset_entry = settled_widget(&driver, "menu.ui.workspace.reset")?;
     assert_eq!((reset_entry.label.as_str(), reset_entry.z_layer, reset_entry.enabled), ("Reset Workspace", ZLayer::DropdownMenu, true));
     driver.click_widget_id("menu.ui.workspace.reset")?;
     assert_eq!(driver.state().app.workspace_layout_preferences(), WorkspaceLayoutPreferences::default());
-    assert!(driver.state().app.nav.navigator_open && !driver.state().app.family_open && driver.state().app.nav.inspector_open);
+    assert!(driver.state().app.nav.navigator_open && driver.state().app.family_open && driver.state().app.nav.inspector_open);
     driver.click_widget_id("toolbar.split")?;
     let dg = settled_widget(&driver, "toolbar.split.preset.data_graph")?;
     assert!(dg.enabled && dg.z_layer == ZLayer::DropdownMenu);
@@ -2357,11 +2357,11 @@ fn r15_4_r10_23_egui_pane_toggle_shortcuts_and_rtl_hidpi() -> TestRes {
     assert!(driver.state().views.trailing_collapsed_rail && driver.state().trailing_rect_pt.ok_or("collapsed trail")?.width() <= 38.0);
     driver.press_egui_key(Key::I, ctrl_s);
     assert!(!driver.state().views.trailing_collapsed_rail && driver.state().trailing_rect_pt.ok_or("restored trail")?.width() >= 200.0);
-    assert!(!driver.state().app.family_open);
-    driver.press_egui_key(Key::L, cmd_s);
     assert!(driver.state().app.family_open);
-    driver.press_egui_key(Key::L, ctrl_s);
+    driver.press_egui_key(Key::L, cmd_s);
     assert!(!driver.state().app.family_open);
+    driver.press_egui_key(Key::L, ctrl_s);
+    assert!(driver.state().app.family_open);
     assert_eq!(driver.state_mut().app.set_locale("ar"), "ar");
     driver.set_viewport(ViewportMetrics::new(1440.0, 900.0, 1.5));
     assert!(driver.state().leading_rect_pt.is_some() && driver.state().trailing_rect_pt.is_some());
@@ -2405,12 +2405,6 @@ fn r15_4_r10_23_egui_portfolio_gallery_f6_cycling_and_quick_stats_footer() -> Te
     assert_eq!(active_id(&driver.state().app), Some("col-1"));
     driver.state_mut().app.nav.active_pane = ActiveWorkspacePane::MainCanvasOrGrid;
     driver.run_settled();
-    assert!(!driver.state().app.family_open);
-    for _ in 0..5 {
-        driver.press_egui_key(Key::F6, Modifiers::NONE);
-        assert_ne!(driver.state().app.nav.active_pane, ActiveWorkspacePane::FamilyStrip);
-    }
-    driver.press_egui_key(Key::L, Modifiers::COMMAND | Modifiers::SHIFT);
     assert!(driver.state().app.family_open);
     let visited: Vec<_> = (0..5)
         .map(|_| {
@@ -3294,11 +3288,11 @@ fn r10_23_pane_toggle_shortcuts_navigator_inspector_family_human_path() -> TestR
     h.driver.press_egui_key(Key::I, cmd_s);
     assert!(h.driver.state().views.trailing_collapsed_rail && h.screenshot_png(ScreenshotRegionTarget::FullWindow)? != open_png);
     h.driver.press_egui_key(Key::I, ctrl_s);
-    assert!(!h.driver.state().views.trailing_collapsed_rail && !h.app().family_open);
+    assert!(!h.driver.state().views.trailing_collapsed_rail && h.app().family_open);
     h.driver.press_egui_key(Key::L, cmd_s);
-    assert!(h.app().family_open);
-    h.driver.press_egui_key(Key::L, ctrl_s);
     assert!(!h.app().family_open);
+    h.driver.press_egui_key(Key::L, ctrl_s);
+    assert!(h.app().family_open);
     assert_eq!(h.app_mut().set_locale("ar"), "ar");
     h.driver.set_viewport(ViewportMetrics::new(1440.0, 900.0, 1.5));
     for (nav_mods, insp_mods, lbl) in [(Modifiers::COMMAND, cmd_s, "ar closed panes 1.5x"), (Modifiers::CTRL, ctrl_s, "ar restored panes 1.5x")] {

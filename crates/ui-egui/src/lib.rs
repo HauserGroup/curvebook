@@ -287,7 +287,7 @@ impl Default for UiShellState {
             canvas_dialogs: CanvasDialogState::default(),
             import_warnings: ImportWarningsState::default(),
             shortcuts: ShortcutRegistry::new(),
-            family_open: false,
+            family_open: egui_shell::layout::pane_spec(egui_shell::layout::SidePaneId::Family).default_open,
             locale: String::from("en"),
             locale_preset: i18n::LocalePreset::default(),
             split: SplitWorkspaceState::default(),
@@ -1204,6 +1204,8 @@ impl UiApp {
     pub fn apply_workspace_preset(&mut self, preset: WorkspacePreset) {
         self.apply_workspace_layout_preferences(preset.preferences());
         self.egui_views.leading_dock.nav_split_fraction = preset.nav_split_fraction();
+        self.egui_views.leading_dock.family_split_user_pinned = false;
+        self.egui_views.leading_dock.family_focused_expanded = false;
         self.egui_views.leading_flyout_open = false;
         self.egui_views.trailing_flyout_open = false;
     }
@@ -1220,8 +1222,8 @@ impl UiApp {
         self.active_workspace_preset().map_or(WorkspacePreset::Default, WorkspacePreset::next)
     }
 
-    /// Restore the default workspace layout (Navigator shown, Family collapsed, Inspector collapsed to rail,
-    /// default pane widths; `R10.41`, `I4.6`).
+    /// Restore the default workspace layout (Navigator shown, Family open, Inspector collapsed to rail,
+    /// default pane widths; `R10.41`, `R31.9`, `I4.6`).
     pub fn reset_workspace_layout(&mut self) {
         self.apply_workspace_preset(WorkspacePreset::Default);
     }
