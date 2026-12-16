@@ -1,5 +1,7 @@
 //! Bottom diagnostic, graph-clipping, and linked-region banners for `CenterStage`.
 
+use crate::egui_shell::status_footer::links::{ProjectReopenRollup, collect_project_reopen_rollup};
+
 use super::{
     AssumptionDiagnosticBanner, CornerRadius, EguiShellViewState, FrameInspectMeta, GraphSheet, Id, Order, PendingUiIntents, Rect,
     ResponsiveShellLayout, RichText, Sense, SheetId, Stroke, StrokeKind, Tokens, UiApp, UiIntent, ZLayer, inspect_input, json, pos2,
@@ -25,6 +27,7 @@ pub(super) enum BottomBannerKind {
     GraphClipping { sheet_id: SheetId, count: usize, notices: Vec<GraphBannerNotice>, show_fit_range: bool },
     GraphAdvisory { sheet_id: SheetId, advisories: Vec<GraphAdvisoryNotice> },
     DataLinkedRegion { sheet_id: SheetId, region_count: usize, upstream_id: Option<SheetId> },
+    ProjectReopenRollup { sheet_id: SheetId, rollup: ProjectReopenRollup },
 }
 
 fn interpret_shows_banner_warning(
@@ -64,38 +67,47 @@ pub(super) fn detect_bottom_banner(
     active_sheet_id: Option<&SheetId>,
 ) -> Option<BottomBannerKind> {
     let sheet_id = active_sheet_id?;
-    if views.center_stage.dismissed_banner_sheets.contains(sheet_id) || app.egui_views.center_stage.dismissed_banner_sheets.contains(sheet_id) {
-        return None;
-    }
     let doc = app.document();
+    let sheet_dismissed =
+        views.center_stage.dismissed_banner_sheets.contains(sheet_id) || app.egui_views.center_stage.dismissed_banner_sheets.contains(sheet_id);
 
-    if let Some(rs) = doc.result_sheet(sheet_id)
-        && let Some(banner) = AssumptionDiagnosticBanner::from_result_localized(rs, app.locale.as_str())
-    {
-        if interpret_shows_banner_warning(app, views, layout, sheet_id, rs, &banner) {
-            return None;
+    if !sheet_dismissed {
+        if let Some(rs) = doc.result_sheet(sheet_id)
+            && let Some(banner) = AssumptionDiagnosticBanner::from_result_localized(rs, app.locale.as_str())
+            && !interpret_shows_banner_warning(app, views, layout, sheet_id, rs, &banner)
+        {
+            return Some(BottomBannerKind::ResultDiagnostic { sheet_id: sheet_id.clone(), banner });
         }
-        return Some(BottomBannerKind::ResultDiagnostic { sheet_id: sheet_id.clone(), banner });
+
+        if let Some(gs) = doc.graph_sheet(sheet_id) {
+            let (count, notices, advisories, show_fit_range) = collect_graph_clipping_warnings(ctx, app, gs);
+            if count > 0 {
+                return Some(BottomBannerKind::GraphClipping { sheet_id: sheet_id.clone(), count, notices, show_fit_range });
+            }
+            if !advisories.is_empty() {
+                return Some(BottomBannerKind::GraphAdvisory { sheet_id: sheet_id.clone(), advisories });
+            }
+        }
+
+        if let Some(ls) = doc.layout_sheet(sheet_id) {
+            let (count, notices) = collect_layout_clipping_warnings(ctx, app, ls);
+            if count > 0 {
+                return Some(BottomBannerKind::GraphClipping { sheet_id: sheet_id.clone(), count, notices, show_fit_range: false });
+            }
+        }
     }
 
-    if let Some(gs) = doc.graph_sheet(sheet_id) {
-        let (count, notices, advisories, show_fit_range) = collect_graph_clipping_warnings(ctx, app, gs);
-        if count > 0 {
-            return Some(BottomBannerKind::GraphClipping { sheet_id: sheet_id.clone(), count, notices, show_fit_range });
-        }
-        if !advisories.is_empty() {
-            return Some(BottomBannerKind::GraphAdvisory { sheet_id: sheet_id.clone(), advisories });
-        }
-    }
-
-    if let Some(ls) = doc.layout_sheet(sheet_id) {
-        let (count, notices) = collect_layout_clipping_warnings(ctx, app, ls);
-        if count > 0 {
-            return Some(BottomBannerKind::GraphClipping { sheet_id: sheet_id.clone(), count, notices, show_fit_range: false });
+    let reopen_armed = views.center_stage.reopen_rollup_armed || app.egui_views.center_stage.reopen_rollup_armed;
+    let reopen_dismissed = views.center_stage.reopen_rollup_dismissed || app.egui_views.center_stage.reopen_rollup_dismissed;
+    if reopen_armed && !reopen_dismissed {
+        let rollup = collect_project_reopen_rollup(doc);
+        if !rollup.is_empty() {
+            return Some(BottomBannerKind::ProjectReopenRollup { sheet_id: sheet_id.clone(), rollup });
         }
     }
 
-    if let Some(ds) = doc.data_sheet(sheet_id)
+    if !sheet_dismissed
+        && let Some(ds) = doc.data_sheet(sheet_id)
         && !ds.linked_regions.is_empty()
     {
         let active_regions: Vec<_> = ds
@@ -338,6 +350,13 @@ pub(super) fn render_bottom_banner(
         BottomBannerKind::GraphClipping { .. } => (warn_bg, tokens.warning, tokens.text_primary, true),
         BottomBannerKind::GraphAdvisory { .. } => (tokens.active_bg, tokens.accent, tokens.text_primary, false),
         BottomBannerKind::DataLinkedRegion { .. } => (tokens.active_bg, tokens.accent, tokens.text_primary, false),
+        BottomBannerKind::ProjectReopenRollup { rollup, .. } => {
+            if !rollup.stale_results.is_empty() {
+                (warn_bg, tokens.warning, tokens.text_primary, true)
+            } else {
+                (tokens.active_bg, tokens.accent, tokens.text_primary, false)
+            }
+        }
     };
 
     let stroke_color = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { border } else { tokens.divider };
@@ -405,6 +424,9 @@ pub(super) fn render_bottom_banner(
             format!("{region_count} {}", tr(locale, "banner.live_linked_readonly")),
             Some(tr(locale, "banner.live_linked_hint").to_owned()),
         ),
+        BottomBannerKind::ProjectReopenRollup { sheet_id, rollup } => {
+            (sheet_id, "project.reopen_banner", rollup.format_summary(locale), Some(rollup.format_details(locale)))
+        }
     };
 
     let inner = Rect::from_min_max(pos2(rect.left() + 10.0, rect.top() + 3.0), pos2(rect.right() - 8.0, rect.bottom() - 3.0));
@@ -436,7 +458,13 @@ pub(super) fn render_bottom_banner(
         _ => false,
     };
 
-    let text_reserve = if is_nl_result { 345.0 } else { 195.0 };
+    let text_reserve = if is_nl_result {
+        345.0
+    } else if matches!(kind, BottomBannerKind::ProjectReopenRollup { .. }) {
+        330.0
+    } else {
+        195.0
+    };
     let text_budget = (inner.width() - 22.0 - text_reserve).max(90.0);
     let lbl_resp = bar_ui.add_sized(
         [text_budget, inner.height()],
@@ -455,22 +483,7 @@ pub(super) fn render_bottom_banner(
         };
         let dismiss_wid = format!("{wid_prefix}.dismiss");
         if render_banner_icon_btn(btns, meta, &dismiss_wid, crate::egui_shell::icons::IconId::X, dismiss_lbl, false, enabled) {
-            if views.center_stage.banner_details_open.as_ref() == Some(sheet_id) {
-                views.center_stage.banner_details_open = None;
-            }
-            if views.results_view.compare_horizontal_open_sheet.as_ref() == Some(sheet_id) {
-                views.results_view.compare_horizontal_open_sheet = None;
-            }
-            if let BottomBannerKind::GraphAdvisory { sheet_id: adv_sheet, advisories } = kind {
-                if let Some(first) = advisories.first() {
-                    intents.push_engine("graph.dismissAdvisory", json!({ "sheet_id": adv_sheet.as_str(), "code": first.code }));
-                }
-            } else {
-                if !views.center_stage.dismissed_banner_sheets.contains(sheet_id) {
-                    views.center_stage.dismissed_banner_sheets.push(sheet_id.clone());
-                }
-                intents.push(UiIntent::DismissDiagnosticBanner { sheet_id: sheet_id.clone() });
-            }
+            dismiss_bottom_banner(views, kind, sheet_id, intents);
         }
 
         if why_text.is_some() && !has_interpret_entry {
@@ -620,6 +633,9 @@ pub(super) fn render_bottom_banner(
                     }
                 }
             }
+            BottomBannerKind::ProjectReopenRollup { rollup, .. } => {
+                render_reopen_rollup_actions(btns, tokens, meta, locale, rollup, enabled, intents);
+            }
         }
     });
 
@@ -657,6 +673,70 @@ pub(super) fn render_bottom_banner(
     }
     if is_nl_result {
         render_horizontal_line_comparison_popup(ui, tokens, rect, (true, enabled), sheet_id, &mut views.results_view, meta);
+    }
+}
+
+fn dismiss_bottom_banner(views: &mut EguiShellViewState, kind: &BottomBannerKind, sheet_id: &SheetId, intents: &mut PendingUiIntents) {
+    if views.center_stage.banner_details_open.as_ref() == Some(sheet_id) {
+        views.center_stage.banner_details_open = None;
+    }
+    if views.results_view.compare_horizontal_open_sheet.as_ref() == Some(sheet_id) {
+        views.results_view.compare_horizontal_open_sheet = None;
+    }
+    if let BottomBannerKind::GraphAdvisory { sheet_id: adv_sheet, advisories } = kind {
+        if let Some(first) = advisories.first() {
+            intents.push_engine("graph.dismissAdvisory", json!({ "sheet_id": adv_sheet.as_str(), "code": first.code }));
+        }
+    } else if matches!(kind, BottomBannerKind::ProjectReopenRollup { .. }) {
+        views.center_stage.reopen_rollup_dismissed = true;
+        intents.push(UiIntent::DismissReopenRollup);
+    } else {
+        if !views.center_stage.dismissed_banner_sheets.contains(sheet_id) {
+            views.center_stage.dismissed_banner_sheets.push(sheet_id.clone());
+        }
+        intents.push(UiIntent::DismissDiagnosticBanner { sheet_id: sheet_id.clone() });
+    }
+}
+
+fn render_reopen_rollup_actions(
+    btns: &mut egui::Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    locale: &str,
+    rollup: &ProjectReopenRollup,
+    enabled: bool,
+    intents: &mut PendingUiIntents,
+) {
+    if !rollup.stale_results.is_empty() {
+        let recalc_lbl = tr(locale, "banner.reopen.recalculate_all");
+        if render_banner_action_btn(
+            btns,
+            tokens,
+            meta,
+            BannerBtnSpec {
+                widget_id: "project.reopen_banner.recalculate",
+                label: recalc_lbl,
+                command_id: Some("project.recalculate"),
+                min_w: 112.0,
+                rank: Some(crate::menus::ActionRank::Primary),
+            },
+            enabled,
+        ) {
+            intents.push_engine("project.recalculate", json!({}));
+        }
+    }
+    if let Some(target_id) = rollup.primary_jump_target() {
+        let jump_lbl =
+            if !rollup.stale_results.is_empty() { tr(locale, "banner.reopen.jump_to_stale") } else { tr(locale, "banner.reopen.jump_to_link") };
+        if render_banner_action_btn(
+            btns,
+            tokens,
+            meta,
+            BannerBtnSpec { widget_id: "project.reopen_banner.jump", label: jump_lbl, command_id: Some("sheet.select"), min_w: 88.0, rank: None },
+            enabled,
+        ) {
+            intents.push_engine("sheet.select", json!({ "sheet_id": target_id.as_str() }));
+        }
     }
 }
 

@@ -62,6 +62,11 @@ pub(crate) fn finish_engine_intent_side_effects(
     if matches!(command_id, "project.new" | "file.new" | "project.open" | "project.restoreCheckpoint" | "edit.undo" | "edit.redo") {
         app.reset_ephemeral_project_state();
     }
+    if matches!(command_id, "project.open" | "project.restoreCheckpoint") {
+        app.arm_reopen_rollup_if_needed();
+    } else if matches!(command_id, "project.new" | "file.new" | "project.instantiateTemplate") {
+        app.clear_reopen_rollup();
+    }
     super::finish_incremental_engine_side_effects(app, command_id, prev_active_id);
     if !matches!(command_id, "sheet.select" | "sheet.delete")
         && let Some(created_id) = created_sheet_id_from_outcome(command_id, &outcome.payload)

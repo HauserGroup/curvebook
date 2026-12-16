@@ -244,6 +244,8 @@ pub enum UiIntent {
     DismissDiagnosticBanner {
         sheet_id: SheetId,
     },
+    /// Hide the quiet project-wide reopen stale/change rollup banner for this session (`R36.10`, `DP6`).
+    DismissReopenRollup,
     /// Hide the figure-export warning notice in the status footer (`R0.36`).
     DismissFigureExportWarning,
     /// Hide the shell status-banner notice outside the Welcome hub (`R0.36`).
@@ -1012,6 +1014,7 @@ impl UiIntent {
             | Self::ToggleTrailingCollapsedRail
             | Self::OpenInspector
             | Self::DismissDiagnosticBanner { .. }
+            | Self::DismissReopenRollup
             | Self::DismissFigureExportWarning
             | Self::DismissStatusBanner
             | Self::OpenCitationUrl

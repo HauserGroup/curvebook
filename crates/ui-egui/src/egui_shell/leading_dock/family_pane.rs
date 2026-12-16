@@ -16,6 +16,7 @@ use crate::inspect::ZLayer;
 use crate::tr;
 use crate::workspace_nav::{FamilyPaneNode, FamilyRelation};
 
+use super::family_info_cue::{render_situated_info_cue, resolve_paired_info_sheet, summarize_info_sheet};
 use super::section_headers::draw_disclosure_triangle;
 use super::state::{FamilyHoverPreviewInput, NavFrameSignals};
 use super::tree_rows::{NavIconTone, allocate_visible_slot, paint_nav_sheet_icon};
@@ -59,6 +60,13 @@ fn estimate_family_scroll_content_height(app: &UiApp, tokens: &Tokens) -> f32 {
             extra_h += m.space_xs;
         }
         extra_h += group_heading_h;
+        item_count += 1;
+    }
+    let doc = app.document();
+    let has_info_cue =
+        resolve_paired_info_sheet(doc, doc.active_sheet_id.as_ref()).and_then(|info| summarize_info_sheet(info, &app.locale)).is_some();
+    if has_info_cue {
+        extra_h += 38.0 + 2.0;
         item_count += 1;
     }
     let gaps_h = (item_count as f32) * row_gap;
@@ -375,6 +383,7 @@ pub(super) fn render_family_pane(
     let show_group_headers = groups.len() > 1;
     let active_chain = compute_active_chain(app.document());
     let doc = app.document();
+    let situated_info = resolve_paired_info_sheet(doc, doc.active_sheet_id.as_ref()).and_then(|info| summarize_info_sheet(info, locale));
 
     let needs_vscroll = estimate_family_scroll_content_height(app, tokens) > ui.available_height() + 1.0;
     let row_pad_left = tokens.metrics.space_sm;
@@ -388,6 +397,10 @@ pub(super) fn render_family_pane(
             ui.add_space(row_pad_left);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = tokens.metrics.space_xxs;
+                if let Some(info_summary) = situated_info.as_ref() {
+                    render_situated_info_cue(ui, row_w, info_summary, locale, ctx_in, meta, intents);
+                    ui.add_space(2.0);
+                }
                 let mut row_idx = 0usize;
                 for (group_idx, (group_kind, group_nodes)) in groups.iter().enumerate() {
                     if *group_kind != FamilyGroupKind::Anchor {
@@ -731,6 +744,9 @@ pub(super) fn build_sheet_hover_summary(doc: &ProjectDocument, sheet_id: &SheetI
         };
     }
     if let Some(info) = doc.info_sheet(sheet_id) {
+        if let Some(summary) = summarize_info_sheet(info, locale) {
+            return format!("Info • {}", summary.snippet);
+        }
         return format!("Info • {} constants", info.constants.len());
     }
     if let Some(rs) = doc.result_sheet(sheet_id) {

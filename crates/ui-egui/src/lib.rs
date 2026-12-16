@@ -1446,6 +1446,30 @@ impl UiApp {
         self.shell.split.sync_pin_invariants(self.session.document());
     }
 
+    /// Arm the quiet, dismissible project-wide reopen stale/change rollup banner (and record
+    /// a concise summary in `#459` notice history) when reopening a project with stale results
+    /// or linked-source updates (`R36.10`, `DP6`). Strictly ephemeral session state.
+    pub fn arm_reopen_rollup_if_needed(&mut self) {
+        let rollup = egui_shell::status_footer::links::collect_project_reopen_rollup(self.session.document());
+        if rollup.is_empty() {
+            self.egui_views.center_stage.reopen_rollup_armed = false;
+            self.egui_views.center_stage.reopen_rollup_dismissed = false;
+        } else {
+            self.egui_views.center_stage.reopen_rollup_armed = true;
+            self.egui_views.center_stage.reopen_rollup_dismissed = false;
+            let summary = rollup.format_summary(self.locale.as_str());
+            if !summary.is_empty() {
+                self.shell.canvas_dialogs.push_status_notice(summary);
+            }
+        }
+    }
+
+    /// Clear the project reopen rollup flags (e.g., on `project.new` / `file.new`).
+    pub(crate) fn clear_reopen_rollup(&mut self) {
+        self.egui_views.center_stage.reopen_rollup_armed = false;
+        self.egui_views.center_stage.reopen_rollup_dismissed = false;
+    }
+
     fn finish_ui_command_execution(
         &mut self,
         command_id: &str,
@@ -1459,6 +1483,11 @@ impl UiApp {
         }
         if matches!(command_id, "project.new" | "file.new" | "project.open" | "project.restoreCheckpoint" | "edit.undo" | "edit.redo") {
             self.reset_ephemeral_project_state();
+        }
+        if matches!(command_id, "project.open" | "project.restoreCheckpoint") {
+            self.arm_reopen_rollup_if_needed();
+        } else if matches!(command_id, "project.new" | "file.new" | "project.instantiateTemplate") {
+            self.clear_reopen_rollup();
         }
         self.surface_figure_export_warnings(command_id, &outcome.warnings);
         self.surface_pzfx_export_status(command_id, &outcome);

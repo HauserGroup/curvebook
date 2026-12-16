@@ -1,10 +1,114 @@
-//! Active sheet provenance and [`LinkedDataRegion`] health summaries for footer telemetry.
+//! Active sheet provenance, [`LinkedDataRegion`] health summaries, and project-wide
+//! reopen stale/change rollups for footer telemetry and banners (`R36.10`, `DP6`).
 
-use curvebook_doc::{DataSheet, LinkBorderColor, LinkedDataRegion, ProjectDocument, ResultStatus, SheetId};
+use curvebook_doc::{DataSheet, LinkBorderColor, LinkSource, LinkedDataRegion, ProjectDocument, ResultStatus, SheetId};
 use egui::Color32;
 
 use crate::UiApp;
 use crate::egui_shell::{Tokens, doc_sheet_title};
+use crate::tr;
+
+/// Project-wide stale-result and linked-source change rollup surfaced on project reopen (`R36.10`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ProjectReopenRollup {
+    /// Stale (`Dirty` or `ImportedStale`) result sheets: `(sheet_id, title)`.
+    pub stale_results: Vec<(SheetId, String)>,
+    /// Data sheets with linked-source conflicts, broken upstreams, or external file links: `(sheet_id, title)`.
+    pub linked_changes: Vec<(SheetId, String)>,
+}
+
+impl ProjectReopenRollup {
+    /// Whether there are neither stale results nor linked-source updates to report.
+    #[must_use]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.stale_results.is_empty() && self.linked_changes.is_empty()
+    }
+
+    /// Primary target sheet for the banner's Jump action (stale result first, then linked data sheet).
+    #[must_use]
+    pub(crate) fn primary_jump_target(&self) -> Option<&SheetId> {
+        self.stale_results.first().or_else(|| self.linked_changes.first()).map(|(id, _)| id)
+    }
+
+    /// Format a quiet, localized one-line rollup summary for the bottom banner and `#459` notice history.
+    #[must_use]
+    pub(crate) fn format_summary(&self, locale: &str) -> String {
+        let stale = self.stale_results.len();
+        let links = self.linked_changes.len();
+        let mut parts = Vec::with_capacity(2);
+        if stale == 1 {
+            parts.push(tr(locale, "banner.reopen.stale_one").to_owned());
+        } else if stale > 1 {
+            parts.push(tr(locale, "banner.reopen.stale_many").replace("{n}", &stale.to_string()));
+        }
+        if links == 1 {
+            parts.push(tr(locale, "banner.reopen.links_one").to_owned());
+        } else if links > 1 {
+            parts.push(tr(locale, "banner.reopen.links_many").replace("{n}", &links.to_string()));
+        }
+        if parts.is_empty() {
+            return String::new();
+        }
+        tr(locale, "banner.reopen.prefix").replace("{details}", &parts.join(", "))
+    }
+
+    /// Format the expandable `[?]` details list naming affected sheets.
+    #[must_use]
+    pub(crate) fn format_details(&self, locale: &str) -> String {
+        let mut sections = Vec::with_capacity(2);
+        if !self.stale_results.is_empty() {
+            let mut lines = Vec::with_capacity(self.stale_results.len() + 1);
+            lines.push(tr(locale, "banner.reopen.details_stale_heading").to_owned());
+            for (_, title) in self.stale_results.iter().take(8) {
+                lines.push(format!("• {title}"));
+            }
+            if let Some(extra) = self.stale_results.len().checked_sub(8)
+                && extra > 0
+            {
+                lines.push(format!("+{extra}"));
+            }
+            sections.push(lines.join("\n"));
+        }
+        if !self.linked_changes.is_empty() {
+            let mut lines = Vec::with_capacity(self.linked_changes.len() + 1);
+            lines.push(tr(locale, "banner.reopen.details_links_heading").to_owned());
+            for (_, title) in self.linked_changes.iter().take(8) {
+                lines.push(format!("• {title}"));
+            }
+            if let Some(extra) = self.linked_changes.len().checked_sub(8)
+                && extra > 0
+            {
+                lines.push(format!("+{extra}"));
+            }
+            sections.push(lines.join("\n"));
+        }
+        sections.join("\n\n")
+    }
+}
+
+/// Collect project-wide stale result sheets and data sheets with linked-source updates/issues.
+#[must_use]
+pub(crate) fn collect_project_reopen_rollup(doc: &ProjectDocument) -> ProjectReopenRollup {
+    let stale_results = doc
+        .result_sheets
+        .iter()
+        .filter(|rs| matches!(rs.status, ResultStatus::Dirty | ResultStatus::ImportedStale))
+        .map(|rs| (rs.id.clone(), rs.title().to_owned()))
+        .collect();
+
+    let mut linked_changes = Vec::new();
+    for ds in &doc.data_sheets {
+        let has_notable_link = ds.linked_regions.iter().any(|reg| {
+            crate::egui_shell::data_grid::linked_region_issue(doc, reg).is_some()
+                || !matches!(reg.spec.source, LinkSource::Clipboard | LinkSource::InternalSheet { .. })
+        });
+        if has_notable_link {
+            linked_changes.push((ds.id.clone(), ds.title.clone()));
+        }
+    }
+
+    ProjectReopenRollup { stale_results, linked_changes }
+}
 
 /// Inspect active sheet provenance / [`LinkedDataRegion`] health for footer telemetry.
 #[derive(Debug, Clone, PartialEq, Eq)]

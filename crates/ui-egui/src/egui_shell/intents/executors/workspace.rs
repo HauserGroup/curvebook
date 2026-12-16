@@ -179,6 +179,9 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
                 app.egui_views.center_stage.dismissed_banner_sheets.push(sheet_id);
             }
         }
+        UiIntent::DismissReopenRollup => {
+            app.egui_views.center_stage.reopen_rollup_dismissed = true;
+        }
         UiIntent::DismissFigureExportWarning => {
             app.canvas_dialogs.figure_export_warning = None;
             app.canvas_dialogs.clear_notice_if_key(&crate::dialogs_canvas::NoticeKey::FigureExport);
