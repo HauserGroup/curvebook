@@ -807,3 +807,33 @@ pub(super) fn ensure_scalar_only_expr(expr: &Expr, ctx: &dyn FormulaContext) -> 
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod guard_tests {
+    use curvebook_doc::{Cell, MultipleVariablesTable};
+
+    use super::{FormulaContext, MultipleVariablesContext, is_scalar_disallowed_column_ident};
+    use crate::error::TransformError;
+
+    #[test]
+    fn mv_context_validate_context_rejects_ragged_table() {
+        let mut mv = MultipleVariablesTable::new(2, 2).unwrap();
+        mv.variables[0].title = String::from("A");
+        mv.variables[1].title = String::from("B");
+        mv.variables[1].cells = vec![Cell::number(1.0)].into();
+        let ctx = MultipleVariablesContext { table: &mv, info_sheet: None };
+        assert!(matches!(ctx.validate_context(), Err(TransformError::Doc(_))));
+    }
+
+    #[test]
+    fn is_scalar_disallowed_column_ident_allows_constants_and_rejects_columns() {
+        let mut mv = MultipleVariablesTable::new(1, 2).unwrap();
+        mv.variables[0].title = String::from("Dose");
+        let ctx = MultipleVariablesContext { table: &mv, info_sheet: None };
+
+        assert!(!is_scalar_disallowed_column_ident("true", &ctx));
+        assert!(!is_scalar_disallowed_column_ident("pi", &ctx));
+        assert!(!is_scalar_disallowed_column_ident("UnknownScalar", &ctx));
+        assert!(is_scalar_disallowed_column_ident("Dose", &ctx));
+    }
+}

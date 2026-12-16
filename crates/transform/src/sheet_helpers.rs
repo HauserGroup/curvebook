@@ -375,3 +375,20 @@ pub(crate) fn find_directed_cycle(num_nodes: usize, adj: &[Vec<usize>], candidat
     }
     None
 }
+
+#[cfg(test)]
+mod guard_tests {
+    use curvebook_doc::MAX_TITLE_BYTES;
+
+    use super::validate_title_slice;
+    use crate::error::TransformError;
+
+    #[test]
+    fn validate_title_slice_rejects_oversized_title() {
+        let ok = vec![String::from("Group A"), String::from("Group B")];
+        assert!(validate_title_slice(&ok).is_ok());
+
+        let bad = vec![String::from("Group A"), "T".repeat(MAX_TITLE_BYTES + 1)];
+        assert!(matches!(validate_title_slice(&bad), Err(TransformError::Doc(_))));
+    }
+}

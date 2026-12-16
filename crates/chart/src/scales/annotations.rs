@@ -800,7 +800,7 @@ pub(crate) struct AnnotationBudget {
     pub image_cache: crate::image_decode::DecodedImageCache,
 }
 
-fn rect_is_finite_nonneg(rect: RectPt) -> bool {
+pub(super) fn rect_is_finite_nonneg(rect: RectPt) -> bool {
     rect.x.is_finite() && rect.y.is_finite() && rect.width.is_finite() && rect.height.is_finite() && rect.width >= 0.0 && rect.height >= 0.0
 }
 

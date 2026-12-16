@@ -1105,3 +1105,7 @@ fn char_to_win1252_byte(ch: char) -> Option<u8> {
     }
     None
 }
+
+#[cfg(test)]
+#[path = "sfnt_parse_tests.rs"]
+mod tests;

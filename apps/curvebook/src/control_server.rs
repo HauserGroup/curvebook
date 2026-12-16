@@ -219,3 +219,56 @@ fn drain_oversized_tcp_stream(tcp: &mut TcpStream) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    use std::time::Duration;
+
+    use super::{drain_oversized_tcp_stream, reject_busy_control_tcp_stream};
+
+    #[test]
+    fn reject_busy_control_tcp_stream_writes_busy_error_and_closes() -> Result<(), String> {
+        let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+        let addr = listener.local_addr().map_err(|e| e.to_string())?;
+        let mut client = TcpStream::connect(addr).map_err(|e| e.to_string())?;
+        client.set_read_timeout(Some(Duration::from_millis(500))).map_err(|e| e.to_string())?;
+        let (server, _) = listener.accept().map_err(|e| e.to_string())?;
+
+        reject_busy_control_tcp_stream(server);
+
+        let mut response = String::new();
+        client.read_to_string(&mut response).map_err(|e| e.to_string())?;
+        assert!(!response.trim().is_empty(), "expected busy JSON error response, got empty stream");
+        let parsed: serde_json::Value = serde_json::from_str(response.trim()).map_err(|e| e.to_string())?;
+        assert_eq!(parsed.get("ok").and_then(serde_json::Value::as_bool), Some(false));
+        Ok(())
+    }
+
+    #[test]
+    fn drain_oversized_tcp_stream_shuts_down_write_and_drains_buffered_bytes() -> Result<(), String> {
+        let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+        let addr = listener.local_addr().map_err(|e| e.to_string())?;
+        let mut client = TcpStream::connect(addr).map_err(|e| e.to_string())?;
+        client.set_read_timeout(Some(Duration::from_millis(300))).map_err(|e| e.to_string())?;
+        let (mut server, _) = listener.accept().map_err(|e| e.to_string())?;
+
+        client.write_all(&vec![b'x'; 4096]).map_err(|e| e.to_string())?;
+        client.shutdown(Shutdown::Write).map_err(|e| e.to_string())?;
+
+        drain_oversized_tcp_stream(&mut server);
+
+        // Server must have sent FIN on its write half so client observes EOF immediately.
+        let mut client_buf = [0u8; 16];
+        let client_read = client.read(&mut client_buf).map_err(|e| format!("expected EOF on client after write shutdown: {e}"))?;
+        assert_eq!(client_read, 0);
+
+        // Trailing bytes sent by the client must have been drained from the server's receive buffer.
+        server.set_read_timeout(Some(Duration::from_millis(100))).map_err(|e| e.to_string())?;
+        let mut server_buf = [0u8; 16];
+        let remaining = server.read(&mut server_buf).map_err(|e| e.to_string())?;
+        assert_eq!(remaining, 0, "expected trailing bytes to be drained");
+        Ok(())
+    }
+}

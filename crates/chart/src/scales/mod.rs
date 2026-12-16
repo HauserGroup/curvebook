@@ -489,4 +489,37 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn rect_is_finite_nonneg_rejects_nonfinite_and_negative_dims() {
+        use crate::scene::RectPt;
+
+        assert!(super::annotations::rect_is_finite_nonneg(RectPt { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }));
+        assert!(super::annotations::rect_is_finite_nonneg(RectPt { x: -10.0, y: 5.0, width: 20.0, height: 12.0 }));
+        assert!(!super::annotations::rect_is_finite_nonneg(RectPt { x: f64::NAN, y: 0.0, width: 10.0, height: 10.0 }));
+        assert!(!super::annotations::rect_is_finite_nonneg(RectPt { x: 0.0, y: f64::INFINITY, width: 10.0, height: 10.0 }));
+        assert!(!super::annotations::rect_is_finite_nonneg(RectPt { x: 0.0, y: 0.0, width: f64::NEG_INFINITY, height: 10.0 }));
+        assert!(!super::annotations::rect_is_finite_nonneg(RectPt { x: 0.0, y: 0.0, width: 10.0, height: f64::NAN }));
+        assert!(!super::annotations::rect_is_finite_nonneg(RectPt { x: 0.0, y: 0.0, width: -1.0, height: 10.0 }));
+        assert!(!super::annotations::rect_is_finite_nonneg(RectPt { x: 0.0, y: 0.0, width: 10.0, height: -0.5 }));
+    }
+
+    #[test]
+    fn wrap_plain_lines_bounded_wraps_and_ellipsizes_within_width() {
+        let typo = curvebook_text::ExportTypography::bundled_only();
+        let short = super::wrap_plain_lines_bounded("Alpha", 200.0, 2, 10.0, typo);
+        assert_eq!(short, vec![String::from("Alpha")]);
+
+        let unclipped = super::wrap_plain_lines_bounded("Alpha Beta", 0.0, 2, 10.0, typo);
+        assert_eq!(unclipped, vec![String::from("Alpha Beta")]);
+
+        let wrapped = super::wrap_plain_lines_bounded("Alpha Beta Gamma Delta Epsilon", 55.0, 2, 10.0, typo);
+        assert_eq!(wrapped.len(), 2, "expected 2 wrapped lines, got {wrapped:?}");
+        assert!(wrapped[0].starts_with("Alpha"));
+        assert!(wrapped[1].ends_with('\u{2026}'), "expected ellipsis on overflow line: {wrapped:?}");
+        for line in &wrapped {
+            let w = curvebook_text::measure_text_pt_with_typography(&curvebook_text::RichText::plain(line), 10.0, typo, None).width_pt;
+            assert!(w <= 55.0 + 1e-6, "line '{line}' exceeded width 55.0: {w}");
+        }
+    }
 }

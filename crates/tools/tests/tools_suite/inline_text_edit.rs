@@ -233,3 +233,13 @@ fn apply_style_patch_handles_selection_collapsed_caret_and_title_alignment() {
     assert_eq!(axis_session.align, None);
     assert!(!axis_session.is_dirty());
 }
+
+#[test]
+fn inline_text_target_allows_multiline_only_for_text_box_annotations() {
+    let sheet_id = SheetId::new("g-1");
+    assert!(!InlineTextTarget::GraphTitle { sheet_id: sheet_id.clone() }.allows_multiline());
+    assert!(!InlineTextTarget::AxisTitle { sheet_id: sheet_id.clone(), axis: AxisKind::X }.allows_multiline());
+    assert!(!InlineTextTarget::AxisTitle { sheet_id: sheet_id.clone(), axis: AxisKind::Y }.allows_multiline());
+    assert!(!InlineTextTarget::AxisTitle { sheet_id: sheet_id.clone(), axis: AxisKind::Y2 }.allows_multiline());
+    assert!(InlineTextTarget::TextBoxAnnotation { sheet_id, annotation_index: 0 }.allows_multiline());
+}

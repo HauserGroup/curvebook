@@ -204,3 +204,22 @@ fn apply_grid_baseline_handles_extreme_magnitude_percent_and_fractional_change()
     let CellValue::Number(frac) = grid_frac[0][1].value else { panic!("expected finite fractional change") };
     assert!((frac - (-2.0)).abs() <= 1e-12, "got {frac}");
 }
+
+#[test]
+fn validate_internal_data_extract_budget_rejects_oversized_range() {
+    use curvebook_doc::{DataSheet, SequenceProgression, SheetCellRange, SubcolumnMode, TableArchetype, XColumnMode, XyTable};
+
+    let xy = XyTable::new_with_x_mode(
+        XColumnMode::GeneratedSequence { start: 0.0, step: 1.0, progression: SequenceProgression::Arithmetic },
+        SubcolumnMode::RawReplicates(300),
+        1,
+        100_000,
+    )
+    .unwrap();
+    let sheet = DataSheet::new("big-import", "Big", TableArchetype::Xy(xy)).unwrap();
+    let range = SheetCellRange { start: Cc::new(0, 0, 0), end: Cc::new(99_999, 0, 299) };
+    assert!(matches!(super::validate_internal_data_extract_budget(&sheet, range), Err(TransformError::InvalidSpec { .. })));
+
+    let small_range = SheetCellRange { start: Cc::new(0, 0, 0), end: Cc::new(9, 0, 2) };
+    assert!(super::validate_internal_data_extract_budget(&sheet, small_range).is_ok());
+}

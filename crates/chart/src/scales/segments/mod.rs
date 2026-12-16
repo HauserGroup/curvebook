@@ -971,3 +971,70 @@ fn collect_non_empty_cell_paths(x_axis: &ResolvedAxis, y_axis: &ResolvedAxis, ce
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use curvebook_math::AxisScale;
+
+    use super::{AxisOrientation, ResolvedAxis, ResolvedSegment, ScaleDiagnostics, crossing_t_safe, validate_pair_domains};
+
+    fn single_seg_axis(orientation: AxisOrientation, scale: AxisScale, domain_min: f64, domain_max: f64) -> ResolvedAxis {
+        ResolvedAxis {
+            orientation,
+            segments: vec![ResolvedSegment {
+                segment_index: 0,
+                domain_min,
+                domain_max,
+                scale,
+                length_fraction: 1.0,
+                span_start_pt: 0.0,
+                span_end_pt: 100.0,
+                major_tick_interval: None,
+                minor_ticks_per_interval: 0,
+                auto_log_minor_ticks: false,
+            }],
+            breaks: Vec::new(),
+            axis_start_pt: 0.0,
+            axis_end_pt: 100.0,
+        }
+    }
+
+    #[test]
+    fn validate_pair_domains_rejects_out_of_domain_endpoints_and_records_diagnostics() {
+        let x_log = single_seg_axis(AxisOrientation::Horizontal, AxisScale::Log10, 1.0, 100.0);
+        let y_log = single_seg_axis(AxisOrientation::Vertical, AxisScale::Log10, 1.0, 100.0);
+
+        let mut diag_ok = ScaleDiagnostics::default();
+        assert!(validate_pair_domains(2.0, 5.0, 20.0, 50.0, &x_log, &y_log, &mut diag_ok));
+        let mut w_ok = Vec::new();
+        diag_ok.emit_warnings("XY", &mut w_ok);
+        assert!(w_ok.is_empty());
+
+        let mut diag_bad_x = ScaleDiagnostics::default();
+        assert!(!validate_pair_domains(-1.0, 5.0, 20.0, 50.0, &x_log, &y_log, &mut diag_bad_x));
+        let mut w_bad_x = Vec::new();
+        diag_bad_x.emit_warnings("X", &mut w_bad_x);
+        assert!(!w_bad_x.is_empty());
+
+        let mut diag_bad_y = ScaleDiagnostics::default();
+        assert!(!validate_pair_domains(2.0, 5.0, 20.0, 0.0, &x_log, &y_log, &mut diag_bad_y));
+        let mut w_bad_y = Vec::new();
+        diag_bad_y.emit_warnings("Y", &mut w_bad_y);
+        assert!(!w_bad_y.is_empty());
+    }
+
+    #[test]
+    fn crossing_t_safe_computes_exact_fraction_and_handles_large_spans() {
+        assert_eq!(crossing_t_safe(1.0, 5.0, 0.0), None);
+        assert_eq!(crossing_t_safe(1.0, 5.0, 1.0), None);
+
+        let t = crossing_t_safe(0.0, 10.0, 2.5).expect("crossing in (0, 1)");
+        assert!((t - 0.25).abs() < 1e-12, "expected 0.25, got {t}");
+
+        let t_rev = crossing_t_safe(10.0, 0.0, 2.5).expect("reverse crossing");
+        assert!((t_rev - 0.75).abs() < 1e-12, "expected 0.75, got {t_rev}");
+
+        let t_huge = crossing_t_safe(-1.0e308, 1.0e308, 0.0).expect("overflow-safe crossing");
+        assert!((t_huge - 0.5).abs() < 1e-12, "expected 0.5, got {t_huge}");
+    }
+}

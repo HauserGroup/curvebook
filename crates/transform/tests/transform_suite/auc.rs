@@ -622,3 +622,24 @@ fn auc_rejects_malformed_summary_rows_per_series_without_aborting_siblings() {
     );
     eq_tol(res.lookup_scalar("NetArea", Some(1)).unwrap(), 12.0, "series B unaffected");
 }
+
+#[test]
+fn auc_window_boundary_tolerance_rejects_sub_unit_coverage_gap() {
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 4).unwrap();
+    xy.data_sets[0].title = String::from("Series");
+    for (r, (x, y)) in [(0.5, 1.0), (1.0, 2.0), (2.0, 2.0), (3.5, 1.0)].into_iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(x)).unwrap();
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let sheet = DataSheet::new("auc-tol", "AUC Tol", TableArchetype::Xy(xy)).unwrap();
+
+    // Lower coverage gap of 0.5 (> 1e-12, < 1.0) must fail coverage check.
+    let spec_lo = AreaUnderCurveSpec { x_min: Some(0.0), x_max: Some(3.0), ..AreaUnderCurveSpec::default() };
+    let err_lo = execute_area_under_curve(&sheet, &auc_spec(sheet.id.as_str(), spec_lo.clone()).unwrap(), &spec_lo).unwrap_err();
+    assert!(matches!(err_lo, TransformError::InvalidInput { ref message } if message.contains("lower X coverage failed")), "got {err_lo:?}");
+
+    // Upper coverage gap of 0.5 (> 1e-12, < 1.0) must also fail coverage check.
+    let spec_hi = AreaUnderCurveSpec { x_min: Some(1.0), x_max: Some(4.0), ..AreaUnderCurveSpec::default() };
+    let err_hi = execute_area_under_curve(&sheet, &auc_spec(sheet.id.as_str(), spec_hi.clone()).unwrap(), &spec_hi).unwrap_err();
+    assert!(matches!(err_hi, TransformError::InvalidInput { ref message } if message.contains("upper X coverage failed")), "got {err_hi:?}");
+}

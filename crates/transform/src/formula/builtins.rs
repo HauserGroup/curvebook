@@ -1004,3 +1004,36 @@ fn eval_unary_math(lower: &str, x: f64) -> f64 {
         _ => f64::NAN,
     }
 }
+
+#[cfg(test)]
+mod arity_tests {
+    use super::{Expr, check_arity, check_min_arity};
+    use crate::error::TransformError;
+
+    #[test]
+    fn check_arity_and_check_min_arity_enforce_bounds() {
+        let one = [Expr::Number(1.0)];
+        let two = [Expr::Number(1.0), Expr::Number(2.0)];
+
+        assert!(check_arity("abs", &one, 1).is_ok());
+        assert!(matches!(
+            check_arity("abs", &[], 1),
+            Err(TransformError::ArityMismatch { ref function, actual: 0, .. }) if function == "abs"
+        ));
+        assert!(matches!(
+            check_arity("abs", &two, 1),
+            Err(TransformError::ArityMismatch { ref function, actual: 2, .. }) if function == "abs"
+        ));
+
+        assert!(check_min_arity("min", &one, 1).is_ok());
+        assert!(check_min_arity("min", &two, 1).is_ok());
+        assert!(matches!(
+            check_min_arity("min", &[], 1),
+            Err(TransformError::ArityMismatch { ref function, actual: 0, .. }) if function == "min"
+        ));
+        assert!(matches!(
+            check_min_arity("coalesce", &one, 2),
+            Err(TransformError::ArityMismatch { ref function, actual: 1, .. }) if function == "coalesce"
+        ));
+    }
+}

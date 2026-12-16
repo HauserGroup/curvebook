@@ -65,7 +65,7 @@ fn lock_file_stamp(lock_path: &Path) -> Option<LockFileStamp> {
     Some(LockFileStamp { identity, len: meta.len(), modified: meta.modified().ok() })
 }
 
-fn canonicalize_or_abs(path: &Path) -> Option<PathBuf> {
+pub(super) fn canonicalize_or_abs(path: &Path) -> Option<PathBuf> {
     std::fs::canonicalize(path).or_else(|_| std::path::absolute(path)).ok()
 }
 

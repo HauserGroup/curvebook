@@ -660,3 +660,20 @@ pub(super) fn render_distribution_overlay(
         emit_continuous_curve_stroke(primitives, &src, target.color, target);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::DistributionTailShade;
+
+    use super::cutoff_bounds_for_slot;
+
+    #[test]
+    fn cutoff_bounds_for_slot_maps_all_tail_shade_modes() {
+        assert_eq!(cutoff_bounds_for_slot(DistributionTailShade::None, None), None);
+        assert_eq!(cutoff_bounds_for_slot(DistributionTailShade::LowerTail { cutoff: 1.5 }, None), Some((f64::NEG_INFINITY, 1.5)));
+        assert_eq!(cutoff_bounds_for_slot(DistributionTailShade::UpperTail { cutoff: 2.5 }, None), Some((2.5, f64::INFINITY)));
+        assert_eq!(cutoff_bounds_for_slot(DistributionTailShade::Between { lower: -1.0, upper: 2.0 }, None), Some((-1.0, 2.0)));
+        assert_eq!(cutoff_bounds_for_slot(DistributionTailShade::TwoTailed { lower: -1.96, upper: 1.96 }, Some(1)), Some((f64::NEG_INFINITY, -1.96)));
+        assert_eq!(cutoff_bounds_for_slot(DistributionTailShade::TwoTailed { lower: -1.96, upper: 1.96 }, Some(2)), Some((1.96, f64::INFINITY)));
+    }
+}
