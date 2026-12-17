@@ -112,7 +112,7 @@ pub use archetypes::{
 };
 pub use cell::{
     Cell, CellParseMode, CellValue, ExplicitErrorBounds, ReplicateStacking, SubcolumnMode, SubcolumnRole, SummarizedPoint, infer_number_separators,
-    parse_import_number, strip_thousands_grouping,
+    parse_import_number, parse_numeric_text_cell, strip_thousands_grouping,
 };
 pub use citation::{CURVEBOOK_CITATION, SoftwareAuthor, SoftwareCitation};
 pub use delimited::{

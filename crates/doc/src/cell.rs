@@ -272,6 +272,25 @@ pub fn parse_import_number(raw: &str, decimal_separator: char, thousands_separat
     num.is_finite().then_some(num)
 }
 
+/// Parse a literal text cell into `(finite_number, starred_exclusion)` without coercing
+/// non-numeric strings or missing-value sentinels (`"Na"`, `"NA"`, `"N/A"`, `"nan"`, `"*tag"`)
+/// into `Empty`. Used when a `Categorical`/`Label` column is switched to `Continuous` (`R36.8`).
+#[must_use]
+pub fn parse_numeric_text_cell(raw: &str) -> Option<(f64, bool)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(num) = parse_import_number(trimmed, '.', None) {
+        return Some((num, false));
+    }
+    let core = trimmed.strip_suffix('*').or_else(|| trimmed.strip_prefix('*')).map(str::trim)?;
+    if core.is_empty() {
+        return None;
+    }
+    parse_import_number(core, '.', None).map(|num| (num, true))
+}
+
 /// Infer `(decimal_separator, thousands_separator)` from a sample of trimmed cell tokens under
 /// an active column delimiter.
 #[must_use]

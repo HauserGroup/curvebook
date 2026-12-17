@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 
 use curvebook_doc::{
-    AnalysisKind, CellCoord, DataSheet, LevelOrderKind, LevelOrderSpec, MultipleVariablesTable, ProjectDocument, ResultSheet, SheetCellRange,
-    SheetId, SurvivalAnalysisSpec, TableArchetype, TransformAnalysisSpec, VariableColumn, VariableRole, VariableSource, validate_project_cells,
-    validate_title,
+    AnalysisKind, CellCoord, CellValue, DataSheet, LevelOrderKind, LevelOrderSpec, MultipleVariablesTable, ProjectDocument, ResultSheet,
+    SheetCellRange, SheetId, SurvivalAnalysisSpec, TableArchetype, TransformAnalysisSpec, VariableColumn, VariableRole, VariableSource,
+    parse_numeric_text_cell, validate_project_cells, validate_title,
 };
 use curvebook_transform::{evaluate_data_sheet_calculated_variables_cancellable, unlink_calculated_variable, validate_no_formula_cycle};
 use schemars::JsonSchema;
@@ -105,10 +105,24 @@ pub(crate) fn exec_set_variable_role(ctx: &mut Ctx<'_>, p: SetVariableRoleParams
         let mv = ds_mv_table_mut(ds)?;
         let var = mv.variables.get_mut(col_idx).ok_or_else(|| bad_input(format!("variable column {col_idx} out of range")))?;
 
+        let prev_role = var.role;
         if let Some(role) = requested_role {
             var.lock_role(role);
+            if role == VariableRole::Continuous && matches!(prev_role, VariableRole::Categorical | VariableRole::Label) {
+                var.reparse_numeric_text_cells();
+            }
         } else {
             var.role_inferred = true;
+            if matches!(prev_role, VariableRole::Categorical | VariableRole::Label) {
+                let all_non_empty_numeric = var.cells.iter().filter(|c| !c.is_empty()).all(|c| match &c.value {
+                    CellValue::Number(_) => true,
+                    CellValue::Text(raw) => parse_numeric_text_cell(raw).is_some(),
+                    CellValue::Empty => true,
+                });
+                if all_non_empty_numeric {
+                    var.reparse_numeric_text_cells();
+                }
+            }
             var.refresh_inferred_role();
         }
         Ok((col_idx, var.role, var.role_inferred))

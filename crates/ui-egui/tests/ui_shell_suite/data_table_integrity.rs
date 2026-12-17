@@ -501,6 +501,66 @@ fn header_cues_and_studio_column_profiles_pass_geometry_a11y_and_locale_checks()
 }
 
 #[test]
+fn switching_mv_role_to_continuous_reparses_numeric_text_without_coercing_tokens() -> TestRes {
+    let mut mv = MultipleVariablesTable::new(1, 8).unwrap();
+    mv.variables[0].title = String::from("Mixed");
+    mv.variables[0].lock_role(VariableRole::Categorical);
+    let mut doc = ProjectDocument::new("RoleSwitch").unwrap();
+    let sid = SheetId::new("mv-role");
+    doc.data_sheets.push(DataSheet::new(sid.clone(), "MV", TableArchetype::MultipleVariables(mv)).unwrap());
+    doc.active_sheet_id = Some(sid.clone());
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    app.sync_views();
+
+    exec(
+        &mut app,
+        "table.paste",
+        json!({
+            "sheet_id": "mv-role",
+            "text": "10\n-9\n1e2\n45.6*\nNa\nNA\n*tag\noops",
+            "start_row": 0,
+            "start_col": 0,
+            "delimiter": "\t",
+            "decimal_separator": ".",
+            "propagate_title_header": false,
+        }),
+    )?;
+
+    exec(&mut app, "table.setVariableRole", json!({ "sheet_id": "mv-role", "col": 0, "role": "continuous" }))?;
+    let ds_after = app.document().data_sheet(&sid).unwrap();
+    let expected_after = [
+        Cell::number(10.0),
+        Cell::number(-9.0),
+        Cell::number(100.0),
+        Cell::excluded_number(45.6),
+        Cell::text("Na"),
+        Cell::text("NA"),
+        Cell::text("*tag"),
+        Cell::text("oops"),
+    ];
+    for (r, exp) in expected_after.iter().enumerate() {
+        ensure(
+            ds_after.cell(CellCoord::new(r, 0, 0)) == Some(exp),
+            format!("row {r} after role switch expected {exp:?}, got {:?}", ds_after.cell(CellCoord::new(r, 0, 0))),
+        )?;
+    }
+
+    exec(&mut app, "edit.undo", json!({}))?;
+    let ds_undone = app.document().data_sheet(&sid).unwrap();
+    let TableArchetype::MultipleVariables(ref mv_undone) = ds_undone.archetype else {
+        return Err("expected MV after undo".into());
+    };
+    ensure(mv_undone.variables[0].role == VariableRole::Categorical, "undo must restore Categorical role")?;
+    for (r, raw) in ["10", "-9", "1e2", "45.6*", "Na", "NA", "*tag", "oops"].iter().enumerate() {
+        ensure(
+            ds_undone.cell(CellCoord::new(r, 0, 0)) == Some(&Cell::text(*raw)),
+            format!("row {r} after undo expected literal text `{raw}`, got {:?}", ds_undone.cell(CellCoord::new(r, 0, 0))),
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
 fn capture_data_table_integrity_screenshots_when_env_set() -> Result<(), Box<dyn std::error::Error>> {
     let Ok(out_dir) = std::env::var("CURVEBOOK_R36_8_DUMP_DIR") else {
         return Ok(());
