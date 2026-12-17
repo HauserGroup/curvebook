@@ -15,9 +15,9 @@ pub(crate) use import::{detect_xy_x_subcolumn_header, import_csv_to_datasheet_wi
 use std::fmt::Write as _;
 
 use curvebook_doc::{
-    Cell, CellValue, DataSheet, DelimitedScanError, DelimitedScanOptions, DelimitedVisitorError, MAX_DATA_SETS, MAX_ROWS, MAX_SUBCOLUMNS,
-    TableArchetype, default_missing_sentinels, encode_quoted_excluded_text, escape_quoted_active_text, infer_number_separators,
-    is_delimited_missing_sentinel, parse_delimited_field_cell, parse_delimited_token, parse_import_number, scan_delimited,
+    Cell, CellParseMode, CellValue, DataSheet, DelimitedScanError, DelimitedScanOptions, DelimitedVisitorError, MAX_DATA_SETS, MAX_ROWS,
+    MAX_SUBCOLUMNS, TableArchetype, default_missing_sentinels, encode_quoted_excluded_text, escape_quoted_active_text, infer_number_separators,
+    is_delimited_missing_sentinel, parse_delimited_field_cell_with_mode, parse_delimited_token, parse_import_number, scan_delimited,
 };
 
 use crate::error::{FormatError, ImportWarning, ImportWarningKind};
@@ -382,13 +382,18 @@ pub fn format_cell_token(cell: &Cell, opts: &CsvOptions) -> String {
 }
 
 pub(super) fn parse_csv_field_cell(field: &ParsedCsvField, opts: &CsvOptions) -> Cell {
-    let mut cell = parse_delimited_field_cell(
+    parse_csv_field_cell_with_mode(field, opts, CellParseMode::Numeric)
+}
+
+pub(super) fn parse_csv_field_cell_with_mode(field: &ParsedCsvField, opts: &CsvOptions, mode: CellParseMode) -> Cell {
+    let mut cell = parse_delimited_field_cell_with_mode(
         &field.text,
         field.quoted,
         opts.decimal_separator,
         opts.thousands_separator,
         opts.parse_asterisk_exclusions,
         &opts.missing_sentinels,
+        mode,
     );
     strip_csv_formula_guard_cell(&mut cell);
     cell

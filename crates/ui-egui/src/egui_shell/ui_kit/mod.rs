@@ -198,6 +198,13 @@ pub(in crate::egui_shell) fn show_why_explanation_popup(ctx: &Context, tokens: &
     dismissed
 }
 
+/// Muted placeholder hint ink for empty editable inputs (`V2.8`: `>= 4.5:1` on `surface_card`
+/// while visually distinct from full-contrast `text_primary` entered values).
+#[must_use]
+pub fn placeholder_text_color(tokens: &Tokens) -> Color32 {
+    tokens.placeholder_text_color()
+}
+
 /// Scope that temporarily restores `1 pt` `input_border` and `surface_card` fill for editable
 /// [`egui::TextEdit`] / [`egui::DragValue`] controls (`V3.6`, `V6.3`).
 pub(in crate::egui_shell) fn input_border_scope<R>(ui: &mut Ui, tokens: &Tokens, add: impl FnOnce(&mut Ui) -> R) -> R {

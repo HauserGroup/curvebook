@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use curvebook_doc::{Cell, CellCoord, CellValue, DataSheet, LinkedDataRegion, ProjectDocument, ResultStatus, TableArchetype};
+use curvebook_doc::{Cell, CellCoord, CellParseMode, CellValue, DataSheet, LinkedDataRegion, ProjectDocument, ResultStatus, TableArchetype};
 use curvebook_tools::GridCellCoord;
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{Align, Color32, CornerRadius, FontId, Pos2, Rect, Response, Stroke, Ui, pos2, vec2};
@@ -228,10 +228,13 @@ pub(in crate::egui_shell::data_grid) struct ParsedInlineCell {
     pub(in crate::egui_shell::data_grid) excluded: bool,
 }
 
-pub(in crate::egui_shell::data_grid) fn parse_inline_cell_with_exclusion(app: &UiApp, draft: &str) -> ParsedInlineCell {
+pub(in crate::egui_shell::data_grid) fn parse_inline_cell_with_exclusion(app: &UiApp, draft: &str, mode: CellParseMode) -> ParsedInlineCell {
     let trimmed = draft.trim();
     if trimmed.is_empty() {
         return ParsedInlineCell { value: serde_json::Value::Null, excluded: false };
+    }
+    if mode == CellParseMode::LiteralText {
+        return ParsedInlineCell { value: serde_json::Value::String(draft.to_owned()), excluded: false };
     }
     if trimmed.starts_with('=') {
         return ParsedInlineCell { value: serde_json::Value::String(trimmed.to_owned()), excluded: false };
@@ -447,8 +450,10 @@ pub(in crate::egui_shell::data_grid) fn paint_exclusion_corner_marker(
     }
     let has_note = !ds.exclusion_notes.is_empty() && ds.exclusion_note(CellCoord::from(coord)).is_some();
     let tag_color = if has_note { tokens.warning } else { tokens.excluded_cell_text };
-    let rt = cell_rect.right_top();
-    let tri = vec![rt, rt - vec2(7.0, 0.0), rt + vec2(0.0, 7.0)];
+    // Inset slightly from the top-right cell border so an excluded cell's dog-ear triangle never
+    // fuses visually with the bottom-right corner of an active blue selection above it.
+    let rt = cell_rect.right_top() + vec2(-1.5, 2.0);
+    let tri = vec![rt, rt - vec2(5.5, 0.0), rt + vec2(0.0, 5.5)];
     ui.painter().with_clip_rect(clipped).add(egui::Shape::convex_polygon(tri, tag_color, Stroke::NONE));
 }
 

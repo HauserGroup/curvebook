@@ -65,6 +65,22 @@ impl CellValue {
     }
 }
 
+/// Parsing policy controlling how newly entered, pasted, or imported cell text is converted
+/// into a [`Cell`] (`docs/design-philosophy.md` §1.1, `DP4`, `R36.8`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CellParseMode {
+    /// Numeric/continuous column: parse numbers (honoring decimal/thousands separators),
+    /// missing sentinels (`NA`, `NaN`, etc.), and optional `*` exclusions.
+    #[default]
+    Numeric,
+    /// Literal text / categorical / identifier column (`VariableRole::Categorical`,
+    /// `VariableRole::Label`, row titles, slice labels): preserve non-empty strings verbatim
+    /// as [`CellValue::Text`] without coercing `"Na"`, `"NA"`, `"N/A"`, `"nan"`, `"1e2"`,
+    /// `"1.5"`, `"2024-01-02"`, `"MARCH1"`, `"OCT4"`, `"SEPT2"`, or `"*tag"` into `Empty`,
+    /// `Number`, dates, or excluded cells. Empty / whitespace-only text clears to [`Cell::empty`].
+    LiteralText,
+}
+
 /// Grid cell pairing a [`CellValue`] with a non-destructive exclusion mask (`excluded: bool`).
 ///
 /// Excluded cells remain visible in the spreadsheet (rendered in blue italics with an `*` badge)
@@ -154,6 +170,35 @@ impl Cell {
         Self::parse_import_token_with_thousands(raw, decimal_separator, None, parse_asterisk_exclusion)
     }
 
+    /// Parse an imported token with explicit decimal, optional thousands-grouping separators,
+    /// and column [`CellParseMode`] (`R36.8`).
+    ///
+    /// Under [`CellParseMode::LiteralText`], non-empty tokens stay verbatim [`CellValue::Text`]
+    /// with `excluded = false` and are never coerced into `Empty`, `Number`, dates, or exclusions.
+    #[must_use]
+    pub fn parse_import_token_with_mode(
+        raw: &str,
+        decimal_separator: char,
+        thousands_separator: Option<char>,
+        parse_asterisk_exclusion: bool,
+        mode: CellParseMode,
+    ) -> Self {
+        match mode {
+            CellParseMode::Numeric => Self::parse_import_token_with_thousands(raw, decimal_separator, thousands_separator, parse_asterisk_exclusion),
+            CellParseMode::LiteralText => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() { Self::empty() } else { Self::text(trimmed) }
+            }
+        }
+    }
+
+    /// Parse an inline-edited text literal for a [`CellParseMode::LiteralText`] column, preserving
+    /// non-empty text verbatim while mapping empty/whitespace-only drafts to [`Self::empty`].
+    #[must_use]
+    pub fn parse_inline_text_literal(draft: &str) -> Self {
+        if draft.trim().is_empty() { Self::empty() } else { Self::text(draft.to_owned()) }
+    }
+
     /// Parse an imported token with explicit decimal and optional thousands-grouping separators.
     #[must_use]
     pub fn parse_import_token_with_thousands(
@@ -225,6 +270,25 @@ pub fn parse_import_number(raw: &str, decimal_separator: char, thousands_separat
 
     let num = assembled.parse::<f64>().ok()?;
     num.is_finite().then_some(num)
+}
+
+/// Parse a literal text cell into `(finite_number, starred_exclusion)` without coercing
+/// non-numeric strings or missing-value sentinels (`"Na"`, `"NA"`, `"N/A"`, `"nan"`, `"*tag"`)
+/// into `Empty`. Used when a `Categorical`/`Label` column is switched to `Continuous` (`R36.8`).
+#[must_use]
+pub fn parse_numeric_text_cell(raw: &str) -> Option<(f64, bool)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(num) = parse_import_number(trimmed, '.', None) {
+        return Some((num, false));
+    }
+    let core = trimmed.strip_suffix('*').or_else(|| trimmed.strip_prefix('*')).map(str::trim)?;
+    if core.is_empty() {
+        return None;
+    }
+    parse_import_number(core, '.', None).map(|num| (num, true))
 }
 
 /// Infer `(decimal_separator, thousands_separator)` from a sample of trimmed cell tokens under

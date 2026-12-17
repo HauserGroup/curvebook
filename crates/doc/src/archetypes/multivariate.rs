@@ -181,6 +181,25 @@ impl VariableColumn {
         }
     }
 
+    /// Re-parse [`CellValue::Text`] cells that contain valid finite numbers (or inline `*`-excluded
+    /// finite numbers such as `"45.6*"` / `"*12.5"`) into [`CellValue::Number`] while preserving
+    /// existing `excluded` flags and leaving non-numeric text (`"Na"`, `"NA"`, `"*tag"`, free-form
+    /// notes) untouched (`R36.8`).
+    pub fn reparse_numeric_text_cells(&mut self) -> usize {
+        let mut converted = 0usize;
+        for cell in &mut self.cells {
+            let CellValue::Text(raw) = &cell.value else {
+                continue;
+            };
+            if let Some((num, starred)) = crate::cell::parse_numeric_text_cell(raw) {
+                cell.value = CellValue::Number(num);
+                cell.excluded |= starred;
+                converted += 1;
+            }
+        }
+        converted
+    }
+
     /// Atomically recode categorical tokens across both included and excluded cells
     /// (`table.recodeLevels`; `docs/implementation/data-tables-and-transforms.md` §2.3), returning the number of
     /// rewritten cells.

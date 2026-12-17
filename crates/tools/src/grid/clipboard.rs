@@ -1,4 +1,4 @@
-use curvebook_doc::{Cell, CellCoord, CellValue, DataSheet, SheetId};
+use curvebook_doc::{Cell, CellCoord, CellParseMode, CellValue, DataSheet, SheetId};
 use serde_json::json;
 
 use crate::canvas::ToolCommandIntent;
@@ -142,6 +142,19 @@ pub(super) fn validate_tsv_clipboard(raw: &str) -> Result<(), GridToolError> {
 /// Parse TSV clipboard text (supporting RFC-4180 quotes, CRLF/CR/LF, regional decimals,
 /// thousands grouping, ragged rows, and `*` exclusions).
 pub fn parse_tsv_clipboard(raw: &str, decimal_separator: char, parse_asterisk_exclusions: bool) -> Result<Vec<Vec<Cell>>, GridToolError> {
+    parse_tsv_clipboard_with_modes(raw, decimal_separator, parse_asterisk_exclusions, |_| CellParseMode::Numeric)
+}
+
+/// Parse TSV clipboard text honoring per-column [`CellParseMode`] (`R36.8`).
+///
+/// Columns mapped to [`CellParseMode::LiteralText`] preserve non-empty strings verbatim as
+/// [`CellValue::Text`] without numeric, missing-sentinel, date, or `*` exclusion coercion.
+pub fn parse_tsv_clipboard_with_modes(
+    raw: &str,
+    decimal_separator: char,
+    parse_asterisk_exclusions: bool,
+    column_mode: impl Fn(usize) -> CellParseMode,
+) -> Result<Vec<Vec<Cell>>, GridToolError> {
     if raw.len() > MAX_CLIPBOARD_BYTES {
         return Err(GridToolError::ClipboardBytesTooLarge { byte_len: raw.len(), max_bytes: MAX_CLIPBOARD_BYTES });
     }
@@ -159,11 +172,28 @@ pub fn parse_tsv_clipboard(raw: &str, decimal_separator: char, parse_asterisk_ex
         .map(|raw_row| {
             raw_row
                 .into_iter()
-                .map(|tok| Cell::parse_import_token_with_thousands(&tok, decimal_separator, thousands, parse_asterisk_exclusions))
+                .enumerate()
+                .map(|(col_offset, tok)| {
+                    Cell::parse_import_token_with_mode(&tok, decimal_separator, thousands, parse_asterisk_exclusions, column_mode(col_offset))
+                })
                 .collect()
         })
         .collect();
     Ok(rows)
+}
+
+/// Parse TSV clipboard text targeted at `sheet` starting at data column `start_col`, honoring
+/// each destination column's [`CellParseMode`] (`R36.8`).
+pub fn parse_tsv_clipboard_for_sheet(
+    sheet: &DataSheet,
+    start_col: usize,
+    raw: &str,
+    decimal_separator: char,
+    parse_asterisk_exclusions: bool,
+) -> Result<Vec<Vec<Cell>>, GridToolError> {
+    parse_tsv_clipboard_with_modes(raw, decimal_separator, parse_asterisk_exclusions, |col_offset| {
+        sheet.column_parse_mode(start_col.saturating_add(col_offset))
+    })
 }
 
 fn push_bounded_cell(current_row: &mut Vec<String>, field: &mut String, cell_count: &mut usize, max_cells: usize) -> Result<(), GridToolError> {

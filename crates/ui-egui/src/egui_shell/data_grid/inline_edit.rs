@@ -364,7 +364,7 @@ fn cell_value_matches_parsed(cell: Option<&curvebook_doc::Cell>, parsed: &Parsed
 pub fn commit_standard_inline_edit(app: &UiApp, ds: &DataSheet, target: GridInlineEditTarget, draft: String, intents: &mut PendingUiIntents) {
     match target {
         GridInlineEditTarget::Cell(coord) => {
-            let parsed = parse_inline_cell_with_exclusion(app, &draft);
+            let parsed = parse_inline_cell_with_exclusion(app, &draft, ds.column_parse_mode(coord.col));
             if cell_value_matches_parsed(ds.cell(curvebook_doc::CellCoord::new(coord.row, coord.col, coord.subcol)), &parsed) {
                 return;
             }
@@ -404,7 +404,7 @@ fn commit_aux_inline_edit(
             if draft.contains('\t') || draft.contains('\n') || draft.contains('\r') {
                 push_x_cell_text_paste_intents(app, ds, row, subcol, &draft, intents);
             } else {
-                let parsed = parse_inline_cell_with_exclusion(app, &draft);
+                let parsed = parse_inline_cell_with_exclusion(app, &draft, curvebook_doc::CellParseMode::Numeric);
                 if !cell_value_matches_parsed(ds.archetype.x_or_time_cell(row, subcol), &parsed) {
                     intents.push_engine(
                         "table.setXCells",

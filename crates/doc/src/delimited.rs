@@ -550,6 +550,30 @@ pub fn decode_quoted_excluded_or_escaped_text(text: &str) -> Option<Cell> {
     None
 }
 
+/// Parse an unquoted delimited cell token into a typed [`Cell`], honoring column [`crate::CellParseMode`] (`R36.8`).
+///
+/// Under [`crate::CellParseMode::LiteralText`], non-empty strings stay verbatim [`CellValue::Text`]
+/// with `excluded = false` (no missing-sentinel, numeric, date, or `*` exclusion coercion).
+#[must_use]
+pub fn parse_delimited_token_with_mode(
+    raw: &str,
+    decimal_separator: char,
+    thousands_separator: Option<char>,
+    parse_asterisk_exclusions: bool,
+    missing_sentinels: &[String],
+    mode: crate::cell::CellParseMode,
+) -> Cell {
+    match mode {
+        crate::cell::CellParseMode::Numeric => {
+            parse_delimited_token(raw, decimal_separator, thousands_separator, parse_asterisk_exclusions, missing_sentinels)
+        }
+        crate::cell::CellParseMode::LiteralText => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() { Cell::empty() } else { Cell::text(trimmed.to_owned()) }
+        }
+    }
+}
+
 /// Parse an unquoted delimited cell token into a typed [`Cell`], honoring missing sentinels,
 /// regional decimal/thousands separators, and inline `*` exclusions.
 #[must_use]
@@ -592,6 +616,42 @@ pub fn parse_delimited_token(
     }
 
     Cell { value: CellValue::Text(core.to_owned()), excluded }
+}
+
+/// Parse a scanned delimited field into a typed [`Cell`], honoring column [`crate::CellParseMode`] (`R36.8`).
+///
+/// Under [`crate::CellParseMode::LiteralText`]:
+/// - Explicit CurveBook round-trip envelopes (`[excluded]:...` / `[text]:...`) inside quoted
+///   fields still decode when `parse_asterisk_exclusions` is enabled so exported excluded text
+///   round-trips losslessly.
+/// - Every other non-empty quoted or unquoted field stays verbatim [`CellValue::Text`] with
+///   `excluded = false` (never coerced to `Empty`, `Number`, date, or excluded cell).
+#[must_use]
+pub fn parse_delimited_field_cell_with_mode(
+    text: &str,
+    quoted: bool,
+    decimal_separator: char,
+    thousands_separator: Option<char>,
+    parse_asterisk_exclusions: bool,
+    missing_sentinels: &[String],
+    mode: crate::cell::CellParseMode,
+) -> Cell {
+    match mode {
+        crate::cell::CellParseMode::Numeric => {
+            parse_delimited_field_cell(text, quoted, decimal_separator, thousands_separator, parse_asterisk_exclusions, missing_sentinels)
+        }
+        crate::cell::CellParseMode::LiteralText => {
+            if quoted {
+                if parse_asterisk_exclusions && let Some(cell) = decode_quoted_excluded_or_escaped_text(text) {
+                    return cell;
+                }
+                if text.trim().is_empty() { Cell::empty() } else { Cell::text(text.to_owned()) }
+            } else {
+                let trimmed = text.trim();
+                if trimmed.is_empty() { Cell::empty() } else { Cell::text(trimmed.to_owned()) }
+            }
+        }
+    }
 }
 
 /// Parse a scanned delimited field into a typed [`Cell`].

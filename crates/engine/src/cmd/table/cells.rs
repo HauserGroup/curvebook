@@ -1,9 +1,9 @@
 //! Data-table cell mutation, X-cell mutation, paste/transpose, and CSV export commands.
 
 use curvebook_doc::{
-    Cell, CellCoord, CellValue, DataSheet, DocError, GraphKind, GraphSpec, ImportLinkSpec, ImportPlacementSpec, LinkSource, MAX_PROJECT_CELLS,
-    MAX_SHEET_CELLS, PlacementMode, ProjectDocument, SheetCellRange, SheetId, TableArchetype, TableKind, VariableSource, XColumnMode,
-    validate_project_cells,
+    Cell, CellCoord, CellParseMode, CellValue, DataSheet, DocError, GraphKind, GraphSpec, ImportLinkSpec, ImportPlacementSpec, LinkSource,
+    MAX_PROJECT_CELLS, MAX_SHEET_CELLS, PlacementMode, ProjectDocument, SheetCellRange, SheetId, TableArchetype, TableKind, VariableSource,
+    XColumnMode, validate_project_cells,
 };
 use curvebook_format::{CsvOptions, export_datasheet_to_csv_with_neutralization, try_export_result_sheet_tidy_csv_with_warnings_and_neutralization};
 use curvebook_transform::{ImportPipelineOptions, ImportPipelineReport, ImportSourcePayload, apply_import_link_pipeline};
@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use super::schema::{
     CellPayloadFields, CellValueSchema, CoordInput, FlexibleCoordInput, ImportFilterSchema, ensure_coord_outside_linked_regions,
     ensure_coords_outside_linked_regions, ensure_insert_rows_does_not_split_linked_regions, ensure_range_outside_linked_regions,
-    parse_cell_from_grid_value, parse_cell_value_with_options, parse_delimiter_char, parse_explicit_decimal_opt, parse_import_filter_val,
-    parse_placement_mode, resolve_decimal_char, resolve_delimiter,
+    parse_cell_from_grid_value, parse_cell_from_grid_value_with_mode, parse_cell_value_with_mode, parse_delimiter_char, parse_explicit_decimal_opt,
+    parse_import_filter_val, parse_placement_mode, resolve_decimal_char, resolve_delimiter,
 };
 use super::structure::{remap_after_insert_rows, validate_outbound_live_links_on_insert_rows};
 use crate::cmd::Ctx;
@@ -164,11 +164,12 @@ pub(crate) fn prepare_fast_set_cell_typed(doc: &ProjectDocument, p: &SetCellPara
         return Ok(None);
     }
     let coord = p.coord.resolve()?;
-    let cell = p.cell.clone().into_cell()?;
+    let ds = doc.data_sheet(&sheet_id).ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("data sheet `{sheet_id}` not found")))?;
+    let parse_mode = ds.column_parse_mode(coord.col);
+    let cell = p.cell.clone().into_cell_with_mode(parse_mode)?;
     if matches!(cell.value, CellValue::Number(v) if !v.is_finite()) {
         return Ok(None);
     }
-    let ds = doc.data_sheet(&sheet_id).ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("data sheet `{sheet_id}` not found")))?;
     ensure_sheet_not_frozen(ds)?;
     ensure_mv_columns_editable(ds, std::iter::once(coord.col))?;
     ensure_coord_outside_linked_regions(ds, coord, "edit")?;
@@ -346,8 +347,9 @@ pub(super) fn mutate_data_sheet_and_recalc<T>(
 
 pub(crate) fn exec_set_cell(ctx: &mut Ctx<'_>, p: SetCellParams) -> Result<CommandOutcome, EngineError> {
     let coord = p.coord.resolve()?;
-    let cell = p.cell.into_cell()?;
+    let cell_fields = p.cell;
     let (id, (), recalc) = mutate_data_sheet_and_recalc(ctx, &p.sheet_id, true, |ds| {
+        let cell = cell_fields.into_cell_with_mode(ds.column_parse_mode(coord.col))?;
         ensure_mv_columns_editable(ds, std::iter::once(coord.col))?;
         ensure_coord_outside_linked_regions(ds, coord, "edit")?;
         ds.set_cell(coord, cell)?;
@@ -401,11 +403,13 @@ pub struct SetCellsParams {
     pub start_subcol: Option<usize>,
 }
 
-fn collect_set_cells_edits(p: SetCellsParams) -> Result<Vec<(CellCoord, Cell)>, EngineError> {
+fn collect_set_cells_edits(ds: &DataSheet, p: SetCellsParams) -> Result<Vec<(CellCoord, Cell)>, EngineError> {
     if let Some(items) = p.edits {
         let mut out = Vec::with_capacity(items.len());
         for item in items {
-            out.push((item.coord.resolve()?, item.cell.into_cell()?));
+            let coord = item.coord.resolve()?;
+            let cell = item.cell.into_cell_with_mode(ds.column_parse_mode(coord.col))?;
+            out.push((coord, cell));
         }
         return Ok(out);
     }
@@ -418,7 +422,8 @@ fn collect_set_cells_edits(p: SetCellsParams) -> Result<Vec<(CellCoord, Cell)>, 
             let row = start_row.checked_add(r_off).ok_or_else(|| bad_input("row index overflow"))?;
             for (c_off, cell_val) in row_cells.iter().enumerate() {
                 let col = start_col.checked_add(c_off).ok_or_else(|| bad_input("column index overflow"))?;
-                out.push((CellCoord::new(row, col, start_subcol), parse_cell_from_grid_value(cell_val)?));
+                let mode = ds.column_parse_mode(col);
+                out.push((CellCoord::new(row, col, start_subcol), parse_cell_from_grid_value_with_mode(cell_val, mode)?));
             }
         }
         return Ok(out);
@@ -428,8 +433,8 @@ fn collect_set_cells_edits(p: SetCellsParams) -> Result<Vec<(CellCoord, Cell)>, 
 
 pub(crate) fn exec_set_cells(ctx: &mut Ctx<'_>, p: SetCellsParams) -> Result<CommandOutcome, EngineError> {
     let raw_id = p.sheet_id.clone();
-    let edits = collect_set_cells_edits(p)?;
     let (id, edited_count, recalc) = mutate_data_sheet_and_recalc(ctx, &raw_id, true, |ds| {
+        let edits = collect_set_cells_edits(ds, p)?;
         ensure_mv_columns_editable(ds, edits.iter().map(|(c, _)| c.col))?;
         ensure_coords_outside_linked_regions(ds, edits.iter().map(|(c, _)| *c), "edit")?;
         Ok(ds.set_cells_batch(edits)?)
@@ -692,12 +697,35 @@ pub struct PasteParams {
     pub placement: PlacementFields,
 }
 
-fn parse_2d_rows_as_grid(rows_arr: &[Vec<Value>], decimal_separator: char, parse_asterisk_exclusions: bool) -> Result<Vec<Vec<Cell>>, EngineError> {
+fn parse_2d_rows_as_grid_for_target(
+    ds: &DataSheet,
+    spec: &ImportLinkSpec,
+    rows_arr: &[Vec<Value>],
+    decimal_separator: char,
+    parse_asterisk_exclusions: bool,
+) -> Result<Vec<Vec<Cell>>, EngineError> {
+    let resolve_direct_mv_cols = matches!(ds.archetype, TableArchetype::MultipleVariables(_))
+        && spec.placement.mode != PlacementMode::AppendColumns
+        && spec.placement.reshape.is_none()
+        && spec.filter.unstack_group_column.is_none()
+        && spec.filter.row_match.as_ref().is_none_or(|rm| !rm.drop_column);
+    let col_win_start = spec.filter.col_window.map_or(0, |(c0, _)| c0);
+    let row_win_start = spec.filter.row_window.map_or(0, |(r0, _)| r0);
     let mut grid = Vec::with_capacity(rows_arr.len());
-    for row_cells in rows_arr {
+    for (r_idx, row_cells) in rows_arr.iter().enumerate() {
         let mut row = Vec::with_capacity(row_cells.len());
-        for cell_val in row_cells {
-            row.push(parse_cell_value_with_options(cell_val, decimal_separator, parse_asterisk_exclusions)?);
+        for (c_idx, cell_val) in row_cells.iter().enumerate() {
+            let mode = if resolve_direct_mv_cols {
+                let dst_col_opt = if spec.placement.transpose {
+                    r_idx.checked_sub(row_win_start).map(|off| spec.placement.anchor.col.saturating_add(off))
+                } else {
+                    c_idx.checked_sub(col_win_start).map(|off| spec.placement.anchor.col.saturating_add(off))
+                };
+                dst_col_opt.map_or(CellParseMode::Numeric, |col| ds.column_parse_mode(col))
+            } else {
+                CellParseMode::Numeric
+            };
+            row.push(parse_cell_value_with_mode(cell_val, decimal_separator, parse_asterisk_exclusions, mode)?);
         }
         grid.push(row);
     }
@@ -839,7 +867,7 @@ fn run_paste_common(ctx: &mut Ctx<'_>, command_id: &'static str, p: PasteParams,
             apply_paste_payload(ds, &spec, payload, &opts, other_project_cells)?
         } else if let Some(rows_arr) = p.rows.as_ref() {
             let dec = parse_explicit_decimal_opt(p.decimal_separator.as_deref())?.unwrap_or('.');
-            let grid = parse_2d_rows_as_grid(rows_arr, dec, spec.filter.parse_asterisk_exclusions)?;
+            let grid = parse_2d_rows_as_grid_for_target(ds, &spec, rows_arr, dec, spec.filter.parse_asterisk_exclusions)?;
             let payload = ImportSourcePayload::TypedGrid(&grid);
             apply_paste_payload(ds, &spec, payload, &opts, other_project_cells)?
         } else {

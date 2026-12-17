@@ -631,6 +631,13 @@ impl DataSheet {
         Ok(())
     }
 
+    /// Resolve the non-coercion [`crate::CellParseMode`] for newly entered, pasted, or imported
+    /// cells targeting data column `col` (`R36.8`).
+    #[must_use]
+    pub fn column_parse_mode(&self, col: usize) -> crate::cell::CellParseMode {
+        self.archetype.column_parse_mode(col)
+    }
+
     /// Read a data cell at `coord`.
     #[must_use]
     pub fn cell(&self, coord: CellCoord) -> Option<&Cell> {

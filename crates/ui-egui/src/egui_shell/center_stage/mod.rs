@@ -16,7 +16,9 @@ use serde_json::json;
 use crate::UiApp;
 use crate::dialogs_canvas::AssumptionDiagnosticBanner;
 use crate::egui_shell::canvas_view::{CanvasViewContext, CanvasViewEguiState, render_canvas_view_for_sheet};
-use crate::egui_shell::data_grid::{ColumnGridEguiState, ColumnGridRenderContext, DataGridScrollTarget, render_data_grid_for_sheet};
+use crate::egui_shell::data_grid::{
+    ColumnGridEguiState, ColumnGridRenderContext, DataGridScrollTarget, GridProfileTarget, render_data_grid_for_sheet_with_profiles,
+};
 use crate::egui_shell::info_view::{InfoViewEguiState, render_info_view_for_sheet};
 use crate::egui_shell::inspect_bridge::HybridCoexistenceDecision;
 use crate::egui_shell::results_view::{
@@ -832,10 +834,10 @@ fn render_single_pane_mode(
                 SplitPaneSlot::Primary => (&mut views.column_grid, "primary"),
                 SplitPaneSlot::Secondary => (&mut views.center_stage.secondary_column_grid, "secondary"),
             };
-            let grid_rep = render_data_grid_for_sheet(
+            let grid_rep = render_data_grid_for_sheet_with_profiles(
                 ui,
                 app,
-                sheet_id,
+                GridProfileTarget { sheet_id, profile_cache: Some(&mut views.column_profiles) },
                 grid_state,
                 ColumnGridRenderContext::new(ctx_in.tokens, !enabled || ctx_in.decision.blocks_egui_grid)
                     .with_pane_salt(pane_salt)

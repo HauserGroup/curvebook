@@ -67,6 +67,7 @@ pub(crate) mod layout_grid;
 pub mod links;
 pub mod param_spellings;
 pub mod plate;
+pub mod profile;
 pub mod project;
 pub mod remap;
 pub mod result;
@@ -110,14 +111,15 @@ pub use archetypes::{
     default_column_label,
 };
 pub use cell::{
-    Cell, CellValue, ExplicitErrorBounds, ReplicateStacking, SubcolumnMode, SubcolumnRole, SummarizedPoint, infer_number_separators,
-    parse_import_number, strip_thousands_grouping,
+    Cell, CellParseMode, CellValue, ExplicitErrorBounds, ReplicateStacking, SubcolumnMode, SubcolumnRole, SummarizedPoint, infer_number_separators,
+    parse_import_number, parse_numeric_text_cell, strip_thousands_grouping,
 };
 pub use citation::{CURVEBOOK_CITATION, SoftwareAuthor, SoftwareCitation};
 pub use delimited::{
     BorrowedDelimitedField, DelimitedField, DelimitedScanError, DelimitedScanOptions, DelimitedVisitorError, decode_quoted_excluded_or_escaped_text,
     default_missing_sentinels, encode_quoted_excluded_text, escape_quoted_active_text, format_linked_paste_tsv_cell, is_delimited_missing_sentinel,
-    parse_delimited_field_cell, parse_delimited_token, scan_delimited, scan_delimited_borrowed,
+    parse_delimited_field_cell, parse_delimited_field_cell_with_mode, parse_delimited_token, parse_delimited_token_with_mode, scan_delimited,
+    scan_delimited_borrowed,
 };
 pub use error::{
     CURRENT_SCHEMA_VERSION, ConfidenceLevel, DocError, MAX_DATA_SETS, MAX_DISPLAY_DECIMALS, MAX_PROJECT_CELL_TEXT_BYTES, MAX_PROJECT_CELLS,
@@ -161,6 +163,10 @@ pub use links::{
     transpose_cell_grid,
 };
 pub use plate::{MAX_PLATE_WELLS, PlateGeometry, PlateWellRole};
+pub use profile::{
+    ColumnProfile, ColumnProfileKind, ColumnProfileSeverity, SheetColumnProfiles, profile_data_column, profile_data_sheet, profile_x_column,
+    sheet_populated_row_count,
+};
 pub use project::{AxisLinkGroup, AxisSlot, LegacyLinkRef, MAX_AXIS_LINK_GROUPS, NamedCheckpoint, ProjectDocument, SheetFolderKind, SheetIndex};
 pub use remap::{
     pin_unscoped_info_hooks_in_document, remap_analysis_kind_references, remap_document_sheet_ids, remap_document_sheet_references,
