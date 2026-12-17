@@ -91,7 +91,8 @@ impl DataPoint {
 
 /// Validate optional summarized-point replicate count (`n`) and sample `sd`, returning
 /// `(n_f64, n_usize, (n - 1) * sd^2)` or defaulting to `(1.0, 1, 0.0)` for single raw points.
-pub(crate) fn validated_replicate_moments(pt: &DataPoint) -> Result<(f64, usize, f64), FitError> {
+#[doc(hidden)]
+pub fn validated_replicate_moments(pt: &DataPoint) -> Result<(f64, usize, f64), FitError> {
     let Some(n_raw) = pt.n else {
         return Ok((1.0, 1, 0.0));
     };
@@ -294,7 +295,8 @@ pub fn parse_leading_number(text: &str) -> Option<f64> {
 /// `data_set_index` is the zero-based source column index, shown one-based. Fixed-constant names,
 /// published scalar keys, and equation-annotation lookups all use this key, so it must stay
 /// independent of column titles. Result tables show titles through their own display labels.
-pub(crate) fn per_dataset_parameter_key(name: &str, data_set_index: usize) -> String {
+#[doc(hidden)]
+pub fn per_dataset_parameter_key(name: &str, data_set_index: usize) -> String {
     format!("{name} [DS{}]", data_set_index.saturating_add(1))
 }
 
@@ -336,11 +338,16 @@ pub fn extract_datasets_from_sheet_with_options(
 
 /// Extracted regression datasets together with structured observation accounting and per-column
 /// ignored non-numeric cell summaries.
-pub(crate) struct ExtractedFitData {
-    pub(crate) datasets: Vec<DatasetSeries>,
-    pub(crate) mv_y_col_map: Option<HashMap<usize, usize>>,
-    pub(crate) accounting: ObservationAccounting,
-    pub(crate) ignored_non_numeric: Vec<(String, usize)>,
+#[doc(hidden)]
+pub struct ExtractedFitData {
+    /// Extracted per-dataset series.
+    pub datasets: Vec<DatasetSeries>,
+    /// Mapping from dataset index to `MultipleVariables` Y column index, if applicable.
+    pub mv_y_col_map: Option<HashMap<usize, usize>>,
+    /// Structured observation accounting for the extracted sheet.
+    pub accounting: ObservationAccounting,
+    /// Per-column counts of ignored non-numeric cells.
+    pub ignored_non_numeric: Vec<(String, usize)>,
 }
 
 fn cell_has_entry(cell: Option<&Cell>) -> bool {
@@ -349,7 +356,8 @@ fn cell_has_entry(cell: Option<&Cell>) -> bool {
 
 /// Extract regression datasets from a [`DataSheet`] (`Xy`, `Grouped`, or `MultipleVariables`)
 /// together with structured [`ObservationAccounting`].
-pub(crate) fn extract_fit_data(
+#[doc(hidden)]
+pub fn extract_fit_data(
     sheet: &DataSheet,
     selected_data_sets: &[usize],
     group_columns: &[usize],
@@ -399,7 +407,8 @@ pub fn collapse_datasets_to_row_means(datasets: &mut [DatasetSeries]) {
 /// domain validation before aggregation (CB-232) and preserves exact individual-observation
 /// deviance, Pearson dispersion, and AICc/BIC (CB-231). Pre-summarized datasets retain their
 /// grouped counts `n` and drop `sd`.
-pub(crate) fn collapse_datasets_to_row_means_preserving_n(datasets: &mut [DatasetSeries]) {
+#[doc(hidden)]
+pub fn collapse_datasets_to_row_means_preserving_n(datasets: &mut [DatasetSeries]) {
     for ds in datasets.iter_mut() {
         if ds.is_pre_summarized {
             for pt in &mut ds.points {
@@ -1321,76 +1330,5 @@ pub(crate) fn extract_from_multivar_multi_with_accounting(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use curvebook_doc::{Cell, DataSheet, MultipleVariablesTable, SheetId, TableArchetype, VariableRole};
-
-    #[test]
-    fn resolve_mv_columns_excludes_label_and_categorical_from_x_and_y() {
-        let mut mv = MultipleVariablesTable::new(4, 6).unwrap();
-        mv.variables[0].title = String::from("Well");
-        mv.variables[0].lock_role(VariableRole::Label);
-        mv.variables[1].title = String::from("Compound");
-        mv.variables[1].lock_role(VariableRole::Categorical);
-        mv.variables[2].title = String::from("LogConcM");
-        mv.variables[2].lock_role(VariableRole::Continuous);
-        mv.variables[3].title = String::from("Response");
-        mv.variables[3].lock_role(VariableRole::Continuous);
-
-        let rows = [
-            ("A1", "InhibitorA", -9.0, 98.0),
-            ("A2", "InhibitorA", -7.0, 50.0),
-            ("A3", "InhibitorA", -5.0, 2.0),
-            ("B1", "InhibitorB", -9.0, 99.0),
-            ("B2", "InhibitorB", -6.0, 76.0),
-            ("B3", "InhibitorB", -4.0, 3.0),
-        ];
-        for (r, &(well, cmpd, x, y)) in rows.iter().enumerate() {
-            mv.variables[0].cells[r] = Cell::text(well);
-            mv.variables[1].cells[r] = Cell::text(cmpd);
-            mv.variables[2].cells[r] = Cell::number(x);
-            mv.variables[3].cells[r] = Cell::number(y);
-        }
-
-        let (x_cols, y_col, group_cols) = resolve_mv_columns(&mv, &[], &MultivarExtractionSpec::default()).unwrap();
-        assert_eq!(x_cols, vec![2]);
-        assert_eq!(y_col, 3);
-        assert_eq!(group_cols, vec![1]);
-
-        let ds = DataSheet::new(SheetId::new("mv-4pl"), "MV 4PL", TableArchetype::MultipleVariables(mv.clone())).unwrap();
-        let series = extract_datasets_from_sheet(&ds, &[]).unwrap();
-        assert_eq!(series.len(), 2);
-        assert_eq!(series[0].label, "InhibitorA");
-        assert_eq!(series[1].label, "InhibitorB");
-        assert_eq!(series[0].points.len(), 3);
-        assert_eq!(series[0].points[1].x, vec![-7.0]);
-        assert_eq!(series[0].points[1].y, 50.0);
-
-        // Even when selected_data_sets includes Label + Categorical indices, numeric X/Y + grouping still resolve cleanly.
-        let (x_all, y_all, g_all) = resolve_mv_columns(&mv, &[0, 1, 2, 3], &MultivarExtractionSpec::default()).unwrap();
-        assert_eq!(x_all, vec![2]);
-        assert_eq!(y_all, 3);
-        assert_eq!(g_all, vec![1]);
-
-        // Trailing Label column and numeric Label tokens must also be excluded.
-        let mut mv_trailing = MultipleVariablesTable::new(5, 6).unwrap();
-        for c in 0..4 {
-            mv_trailing.variables[c] = mv.variables[c].clone();
-        }
-        mv_trailing.variables[0].cells = (0..6).map(|i| Cell::number((100 + i) as f64)).collect();
-        mv_trailing.variables[4].title = String::from("Notes");
-        mv_trailing.variables[4].lock_role(VariableRole::Label);
-        mv_trailing.variables[4].cells = (0..6).map(|i| Cell::number((900 + i) as f64)).collect();
-
-        let (xt, yt, gt) = resolve_mv_columns(&mv_trailing, &[], &MultivarExtractionSpec::default()).unwrap();
-        assert_eq!(xt, vec![2]);
-        assert_eq!(yt, 3);
-        assert_eq!(gt, vec![1]);
-
-        // Explicit 2-column numeric subset remains ungrouped.
-        let (x_sub, y_sub, g_sub) = resolve_mv_columns(&mv, &[2, 3], &MultivarExtractionSpec::default()).unwrap();
-        assert_eq!(x_sub, vec![2]);
-        assert_eq!(y_sub, 3);
-        assert!(g_sub.is_empty());
-    }
-}
+#[path = "types_tests.rs"]
+mod tests;

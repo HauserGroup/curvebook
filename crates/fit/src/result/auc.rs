@@ -9,9 +9,9 @@ use curvebook_math::SafeClamp;
 use curvebook_math::sum::NeumaierSum;
 
 use super::canonical_zero;
-use crate::library::ParametricModel;
 use crate::solver::NonlinearFitResult;
-use crate::types::{DataPoint, DatasetSeries};
+use curvebook_fit_models::library::ParametricModel;
+use curvebook_fit_models::types::{DataPoint, DatasetSeries};
 
 fn collapse_duplicate_x(sorted_pts: &[(f64, f64)], out: &mut Vec<(f64, f64)>) {
     out.clear();

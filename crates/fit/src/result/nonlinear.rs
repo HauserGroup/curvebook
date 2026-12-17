@@ -22,15 +22,15 @@ use super::checklist::{append_midpoint_extrapolation_checks, append_nonlinear_ch
 use super::scale_checks::{append_log_x_scale_warning_check, detect_log_x_scale_mismatch_datasets};
 use super::tabs::{append_nonlinear_gof_tab, append_nonlinear_parameter_tab, nonlinear_uses_weighted_objective, validate_fit_flag_rules};
 use crate::distribution_plot::{evaluate_theoretical_distribution, populate_distribution_plot_result};
-use crate::dsl::CompiledDslModel;
-use crate::error::{FitError, FitStatus};
-use crate::library::{ParametricModel, get_builtin_model};
 use crate::solver::{
     CurveParameterContrastReport, HorizontalLineComparisonReport, ModelComparisonQuestionRequest, NonlinearFitResult, SolverConfig,
     compare_models_question_cancellable, compare_vs_horizontal_line, compute_curve_parameter_contrasts_cancellable, evaluate_fit_flags,
     fit_nonlinear, fit_nonlinear_cancellable,
 };
-use crate::types::{
+use curvebook_fit_models::dsl::CompiledDslModel;
+use curvebook_fit_models::error::{FitError, FitStatus};
+use curvebook_fit_models::library::{ParametricModel, get_builtin_model};
+use curvebook_fit_models::types::{
     DatasetSeries, HookContext, collapse_datasets_to_row_means, enforce_summary_mode_matrix, extract_fit_data, filter_datasets_by_range,
 };
 

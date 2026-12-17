@@ -26,7 +26,7 @@ mod equations_and_dsl_blocks;
 mod library_and_equations;
 mod linear_and_deming;
 mod oracles;
-mod pharma_binding_and_dsl;
+mod pharma_binding_fit;
 mod prop_fit;
 mod solver;
 mod summary_mode_matrix_oracles;

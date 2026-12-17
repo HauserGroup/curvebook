@@ -14,11 +14,11 @@ use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::roots::{RootOptions, brent_root};
 use curvebook_math::sum::NeumaierSum;
 
-use crate::library::ParametricModel;
 use crate::solver::layout::{ParamBinding, ParameterLayout};
 use crate::solver::lm::{fd_step_size, mat_get};
 use crate::solver::results::{InferenceAvailability, InterpolatedUnknown, SolverConfig};
-use crate::types::{DatasetSeries, UnknownResponse};
+use curvebook_fit_models::library::ParametricModel;
+use curvebook_fit_models::types::{DatasetSeries, UnknownResponse};
 
 pub(in crate::solver) struct CurveOverlayContext<'a> {
     pub(in crate::solver) model: &'a dyn ParametricModel,

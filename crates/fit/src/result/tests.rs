@@ -7,8 +7,8 @@ use curvebook_math::ConfidenceLevel;
 use super::auc::compute_curve_overlay_auc;
 use super::execute_analysis;
 use super::tabs::append_nonlinear_parameter_tab;
-use crate::library::get_builtin_model;
-use crate::types::HookContext;
+use curvebook_fit_models::library::get_builtin_model;
+use curvebook_fit_models::types::HookContext;
 
 fn hill_4pl(log_x: f64, bottom: f64, top: f64, log_ec50: f64, slope: f64) -> f64 {
     bottom + (top - bottom) / (1.0 + 10_f64.powf((log_ec50 - log_x) * slope))
@@ -577,8 +577,8 @@ fn r19_6_append_nonlinear_parameter_tab_applies_abs_and_empty_for_nan_across_all
     use curvebook_doc::{IdentifiabilityMode, ResultSheet};
 
     use crate::diagnostics::CovarianceDiagnostics;
-    use crate::error::{FitIdentifiability, FitStatus, ParameterNote};
     use crate::solver::{FittedParameterSummary, InferenceAvailability, LikelihoodCriteriaAvailability, NonlinearFitResult};
+    use curvebook_fit_models::error::{FitIdentifiability, FitStatus, ParameterNote};
 
     let make_param = |slot_index: usize, name: &str, hougaard_g1: f64, notes: Vec<ParameterNote>| FittedParameterSummary {
         slot_index,
@@ -814,7 +814,7 @@ fn partial_independent_convergence_quarantines_summary_residuals_cov_unknowns_an
 
 #[test]
 fn partial_independent_convergence_handles_weights_diverged_rout_and_all_failed() {
-    use crate::error::FitError;
+    use curvebook_fit_models::error::FitError;
 
     // 1. Hard ImpossibleWeights (Y = 0 under 1/Y^2) on 1 of 3 datasets leaves the other 2 converged.
     let mut xy_w = XyTable::new(SubcolumnMode::Single, 3, 5).unwrap();

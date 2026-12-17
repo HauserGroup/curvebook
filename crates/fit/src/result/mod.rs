@@ -36,8 +36,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_doc::{AnalysisKind, AnalysisSpec, CiBound, DataSheet, ResultCell, ResultSheet};
 
-use crate::error::FitError;
-use crate::types::HookContext;
+use curvebook_fit_models::error::FitError;
+use curvebook_fit_models::types::HookContext;
 
 pub(super) fn ci_bounds_cell(lower: CiBound, upper: CiBound) -> ResultCell {
     let sanitize = |bound: CiBound| match bound {

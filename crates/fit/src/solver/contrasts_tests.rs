@@ -2,8 +2,8 @@ use super::*;
 use crate::solver::irls::{poisson_deviance, poisson_deviance_step_halving_reduced};
 use crate::solver::layout::build_observations;
 use crate::solver::lm::eval_residuals_with_domain_ordered;
-use crate::types::{DataPoint, DatasetSeries, EquationCategory};
 use curvebook_doc::{ParameterRule, ParameterScope, WeightingScheme};
+use curvebook_fit_models::types::{DataPoint, DatasetSeries, EquationCategory};
 
 /// Two-dataset exponential mean `mu = exp(a + b * x)` with per-dataset `a` and shared `b`,
 /// used to verify contrast Poisson step-halving enforces `theta[slot_b] == theta[slot_a] + delta`
@@ -130,7 +130,7 @@ fn contrast_poisson_step_halving_enforces_delta_and_slot_b_bounds_before_devianc
 
 #[test]
 fn separable_block_contrast_profile_matches_full_objective_on_four_curves() {
-    let model = crate::library::get_builtin_model("straight_line").expect("straight_line model");
+    let model = curvebook_fit_models::library::get_builtin_model("straight_line").expect("straight_line model");
     let make_ds = |idx: usize, slope: f64, intercept: f64| DatasetSeries {
         data_set_index: idx,
         label: format!("Curve {idx}"),

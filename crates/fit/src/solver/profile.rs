@@ -7,7 +7,6 @@
 use curvebook_math::linalg::DenseMatrix;
 
 use crate::diagnostics::ProfileStep;
-use crate::error::FitStatus;
 use crate::solver::inference::obs_y_ss;
 use crate::solver::irls::{PoissonStepHalvingSpec, assign_poisson_irls_weights, poisson_deviance, poisson_deviance_step_halving_reduced};
 use crate::solver::layout::{ObsRecord, ParameterLayout, SolverEvalCtx, is_cancelled, project_theta};
@@ -16,6 +15,7 @@ use crate::solver::lm::{
     eval_residuals_with_domain_ordered, project_tr_trial, quadratic_pred_num, scaled_l2_norm, stalled_lm_status, update_lm_diag_and_projected_grad,
     update_lm_diag_and_projected_grad_with_layout, update_tr_radius_more,
 };
+use curvebook_fit_models::error::FitStatus;
 
 pub(in crate::solver) struct ReducedLmState {
     pub(in crate::solver) y_hat: Vec<f64>,
@@ -506,10 +506,10 @@ pub(in crate::solver) fn solve_profile_subproblem_poisson(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::ParametricModel;
     use crate::solver::layout::build_observations;
-    use crate::types::{DataPoint, DatasetSeries, EquationCategory, HookContext};
     use curvebook_doc::WeightingScheme;
+    use curvebook_fit_models::library::ParametricModel;
+    use curvebook_fit_models::types::{DataPoint, DatasetSeries, EquationCategory, HookContext};
 
     /// Toy 2-parameter model `y = p0 + p1 * x` with an implicit domain wall `p1 > 0.0` (returns
     /// `None` when `p1 <= 0.0`), while the data has a strong negative slope so the unconstrained

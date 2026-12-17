@@ -21,12 +21,12 @@ use crate::diagnostics::{
     RoutDetectionResult, RunsTestResult, anderson_darling_test_at_alpha, combine_runs_tests, dagostino_pearson_test_at_alpha,
     homoscedasticity_spearman_test, lilliefors_ks_test_at_alpha, rout_detect_outliers_core, shapiro_wilk_test_at_alpha,
 };
-use crate::error::FitError;
 use crate::solver::irls::compute_unscaled_cov;
 use crate::solver::layout::ObsRecord;
 use crate::solver::lm::{mat_get, mat_set};
 use crate::solver::results::{FittedDatasetResult, PoissonNonlinearGof, SolverConfig};
-use crate::types::DataPoint;
+use curvebook_fit_models::error::FitError;
+use curvebook_fit_models::types::DataPoint;
 
 pub(in crate::solver) fn obs_y_ss(obs: &[ObsRecord]) -> f64 {
     let mut acc = NeumaierSum::new();

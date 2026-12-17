@@ -13,9 +13,9 @@ use curvebook_math::PValueFormat;
 
 use super::ci_bounds_cell;
 use crate::diagnostics::{HomoscedasticityResult, NormalityTestResult, RunsTestResult};
-use crate::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
 use crate::solver::{FitFlagOutcome, FittedDatasetResult, FittedParameterSummary, NonlinearFitResult, PoissonNonlinearGof};
-use crate::types::per_dataset_parameter_key;
+use curvebook_fit_models::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
+use curvebook_fit_models::types::per_dataset_parameter_key;
 
 /// Display names for the fitted datasets, keyed by zero-based source column index.
 ///
@@ -526,7 +526,7 @@ pub(super) fn append_nonlinear_derived_tab(
     result.tabs.push(dtab.build());
 }
 
-pub(super) fn derived_scalar_ci_cell(d: &crate::types::DerivedScalar, ci_unavail: bool) -> ResultCell {
+pub(super) fn derived_scalar_ci_cell(d: &curvebook_fit_models::types::DerivedScalar, ci_unavail: bool) -> ResultCell {
     if ci_unavail {
         return ci_bounds_cell(CiBound::Unavailable, CiBound::Unavailable);
     }

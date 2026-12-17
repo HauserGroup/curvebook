@@ -69,7 +69,9 @@ pub(crate) fn enter_explicit_fit_budget(limit: usize) -> ExplicitFitBudgetGuard 
     ExplicitFitBudgetGuard { _inner: EXPLICIT_BUDGET.enter(limit) }
 }
 
-pub(crate) fn explicit_fit_budget_exceeded() -> Option<usize> {
+/// Return the configured explicit VM step budget if exceeded on the current thread.
+#[doc(hidden)]
+pub fn explicit_fit_budget_exceeded() -> Option<usize> {
     EXPLICIT_BUDGET.exceeded()
 }
 

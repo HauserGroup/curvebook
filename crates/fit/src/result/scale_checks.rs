@@ -5,8 +5,8 @@
 
 use curvebook_doc::{ChecklistItem, ChecklistStatus, ResultSheet, format_significant_digits};
 
-use crate::library::{canonical_builtin_equation_id, get_builtin_model};
-use crate::types::{DataPoint, DatasetSeries};
+use curvebook_fit_models::library::{canonical_builtin_equation_id, get_builtin_model};
+use curvebook_fit_models::types::{DataPoint, DatasetSeries};
 
 /// Diagnostic warning emitted when a `log10(X)` dose–response or pharmacological equation is
 /// applied to X values that appear to be raw (non-log10) concentrations (`EXT-01`).

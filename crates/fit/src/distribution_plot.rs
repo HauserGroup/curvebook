@@ -28,8 +28,8 @@ use curvebook_math::dist::{
 };
 use curvebook_math::special::{ln_choose, ln_factorial, reg_beta, reg_gamma_p, reg_gamma_q};
 
-use crate::error::FitError;
-use crate::types::HookContext;
+use curvebook_fit_models::error::FitError;
+use curvebook_fit_models::types::HookContext;
 
 /// Hard cap on generated grid points (continuous or discrete) for safety against pathological ranges.
 const MAX_DISTRIBUTION_GRID_POINTS: usize = 100_001;

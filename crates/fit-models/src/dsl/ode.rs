@@ -42,7 +42,9 @@ pub(crate) fn enter_ode_fit_budget(max_steps: usize) -> OdeFitBudgetGuard {
     OdeFitBudgetGuard { _inner: ODE_BUDGET.enter_with_limits([effective_steps, effective_vm_ops], effective_steps) }
 }
 
-pub(crate) fn ode_fit_budget_exceeded() -> Option<usize> {
+/// Return the configured ODE RK45 step budget if exceeded on the current thread.
+#[doc(hidden)]
+pub fn ode_fit_budget_exceeded() -> Option<usize> {
     ODE_BUDGET.exceeded()
 }
 
