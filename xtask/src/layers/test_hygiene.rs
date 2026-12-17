@@ -23,14 +23,19 @@ const ALLOWED_UNREACHED_RS: &[&str] = &[];
 #[must_use]
 pub fn check_test_hygiene(root: &Path) -> Vec<HygieneViolation> {
     let mut cache = WorkspaceRsCache::collect(root);
+    let mut cfg_test_cache = CfgTestSubmoduleCache::default();
     let mut violations = cache.walk_violations.clone();
-    check_test_hygiene_cached(root, &mut cache, &mut violations);
+    check_test_hygiene_cached(root, &mut cache, &mut cfg_test_cache, &mut violations);
     sort_dedup_hygiene(&mut violations);
     violations
 }
 
-pub(super) fn check_test_hygiene_cached(root: &Path, cache: &mut WorkspaceRsCache, violations: &mut Vec<HygieneViolation>) {
-    let mut cfg_test_cache = CfgTestSubmoduleCache::default();
+pub(super) fn check_test_hygiene_cached(
+    root: &Path,
+    cache: &mut WorkspaceRsCache,
+    cfg_test_cache: &mut CfgTestSubmoduleCache,
+    violations: &mut Vec<HygieneViolation>,
+) {
     let files = cache.files.clone();
     for rel in &files {
         let is_platform_src = rel.starts_with("crates/platform/src/");
@@ -38,6 +43,7 @@ pub(super) fn check_test_hygiene_cached(root: &Path, cache: &mut WorkspaceRsCach
         let is_crate_or_app_src = matches!(rel.split('/').collect::<Vec<_>>().as_slice(), ["crates" | "apps", _, "src", ..]);
         let is_test_submod = is_crate_or_app_src && cfg_test_cache.is_cfg_test_only_submodule(root, rel);
         let Some(file) = cache.get_mut(root, rel) else {
+            push_hyg(violations, rel, 1, "io-error", "unreadable source file");
             continue;
         };
         check_ignore_without_reason(rel, &file.src, violations);
@@ -214,37 +220,118 @@ fn is_unix_only_pred(pred: &str) -> bool {
     false
 }
 
+fn is_decl_item_at(blank_bytes: &[u8], mut pos: usize, lim: usize) -> bool {
+    loop {
+        while blank_bytes.get(pos).is_some_and(u8::is_ascii_whitespace) && pos < lim {
+            pos += 1;
+        }
+        let Some(slice) = blank_bytes.get(pos..lim) else { return false };
+        let word_len = slice.iter().position(|&b| !is_ident_byte(b)).unwrap_or(slice.len());
+        if word_len == 0 {
+            return false;
+        }
+        let word = slice.get(..word_len).unwrap_or(&[]);
+        pos += word_len;
+        match word {
+            b"pub" => {
+                while pos < lim && blank_bytes.get(pos).is_some_and(u8::is_ascii_whitespace) {
+                    pos += 1;
+                }
+                if blank_bytes.get(pos) == Some(&b'(') {
+                    let Some(close) = find_matching_delim(blank_bytes, pos, b'(', b')') else {
+                        return false;
+                    };
+                    pos = close + 1;
+                }
+            }
+            b"async" | b"unsafe" | b"const" | b"default" => {}
+            b"extern" => {
+                while pos < lim && blank_bytes.get(pos).is_some_and(u8::is_ascii_whitespace) {
+                    pos += 1;
+                }
+                if blank_bytes.get(pos) == Some(&b'"') {
+                    pos += 1;
+                    while pos < lim && blank_bytes.get(pos) != Some(&b'"') {
+                        pos += 1;
+                    }
+                    pos = (pos + 1).min(lim);
+                }
+            }
+            b"fn" | b"struct" | b"enum" | b"union" | b"trait" | b"impl" | b"type" | b"mod" | b"use" | b"static" | b"let" | b"macro_rules" => {
+                return true;
+            }
+            _ => return false,
+        }
+    }
+}
+
 fn skip_unix_cfg_item(blank_bytes: &[u8], mut pos: usize, limit: usize) -> usize {
     let lim = limit.min(blank_bytes.len());
-    let (mut brace, mut paren, mut bracket, mut saw_brace) = (0usize, 0usize, 0usize, false);
+    let (mut brace, mut paren, mut bracket, mut angle) = (0usize, 0usize, 0usize, 0usize);
+    let (mut saw_brace, mut saw_token, mut decl_item) = (false, false, false);
     while pos < lim {
-        if brace == 0
-            && paren == 0
-            && bracket == 0
+        let flat = brace == 0 && paren == 0 && bracket == 0;
+        if flat
             && blank_bytes.get(pos..pos + 2) == Some(b"#[")
             && let Some(c) = find_matching_delim(blank_bytes, pos + 1, b'[', b']')
         {
+            if saw_token {
+                return pos;
+            }
             pos = c + 1;
             continue;
         }
-        match blank_bytes[pos] {
+        let Some(&b) = blank_bytes.get(pos) else { break };
+        if !saw_token && !b.is_ascii_whitespace() {
+            saw_token = true;
+            decl_item = is_decl_item_at(blank_bytes, pos, lim);
+        }
+        match b {
             b'{' => {
                 if paren == 0 && bracket == 0 {
                     saw_brace = true;
+                    angle = 0;
                 }
                 brace += 1;
             }
-            b'}' if brace > 0 => {
-                brace -= 1;
+            b'}' => {
+                let Some(next) = brace.checked_sub(1) else { return pos };
+                brace = next;
                 if brace == 0 && paren == 0 && bracket == 0 && saw_brace {
                     return pos + 1;
                 }
             }
             b'(' => paren += 1,
-            b')' if paren > 0 => paren -= 1,
+            b')' => {
+                let Some(next) = paren.checked_sub(1) else { return pos };
+                paren = next;
+            }
             b'[' => bracket += 1,
-            b']' if bracket > 0 => bracket -= 1,
-            b';' if brace == 0 && paren == 0 && bracket == 0 && !saw_brace => return pos + 1,
+            b']' => {
+                let Some(next) = bracket.checked_sub(1) else { return pos };
+                bracket = next;
+            }
+            b'=' if flat && blank_bytes.get(pos + 1) == Some(&b'>') => {
+                angle = 0;
+                pos += 2;
+                continue;
+            }
+            b'-' if flat && blank_bytes.get(pos + 1) == Some(&b'>') => {
+                pos += 2;
+                continue;
+            }
+            b'<' if flat && matches!(blank_bytes.get(pos + 1), Some(b'<' | b'=')) => {
+                pos += 2;
+                continue;
+            }
+            b'>' if flat && blank_bytes.get(pos + 1) == Some(&b'=') => {
+                pos += 2;
+                continue;
+            }
+            b'<' if flat => angle += 1,
+            b'>' if flat && angle > 0 => angle -= 1,
+            b';' if flat && !saw_brace => return pos + 1,
+            b',' if flat && !saw_brace && !decl_item && angle == 0 => return pos + 1,
             _ => {}
         }
         pos += 1;
@@ -275,6 +362,7 @@ fn check_unreached_src_rs(root: &Path, cache: &mut WorkspaceRsCache, files: &[St
             continue;
         }
         let Some(src) = cache.get_mut(root, &rel).map(|f| f.src.clone()) else {
+            push_hyg(violations, rel, 1, "io-error", "unreadable source file");
             continue;
         };
         for cand in discover_referenced_rs(&rel, &src) {
@@ -293,24 +381,27 @@ fn check_unreached_src_rs(root: &Path, cache: &mut WorkspaceRsCache, files: &[St
 fn discover_referenced_rs(rel: &str, src: &str) -> Vec<String> {
     let file_dir = rel.rsplit_once('/').map_or("", |(d, _)| d);
     let file_name = rel.rsplit_once('/').map_or(rel, |(_, f)| f);
-    let base_mod_dir = if matches!(file_name, "lib.rs" | "main.rs" | "mod.rs") {
+    let parts: Vec<&str> = rel.split('/').collect();
+    let is_bin_root = matches!(parts.as_slice(), ["crates" | "apps", _, "src", "bin", _]);
+    let base_mod_dir = if is_bin_root || matches!(file_name, "lib.rs" | "main.rs" | "mod.rs") {
         file_dir.to_owned()
     } else {
         join_posix(file_dir, file_name.strip_suffix(".rs").unwrap_or(file_name))
     };
 
     let mut out = Vec::new();
-    let mut pending_path: Option<String> = None;
+    let mut pending_paths: Vec<String> = Vec::new();
+    let mut has_unconditional_path = false;
     let mut brace_depth = 0usize;
-    let mut inline_mods: Vec<(usize, String)> = Vec::new();
+    let mut inline_mods: Vec<(usize, Vec<String>)> = Vec::new();
     let mut lex = RustLexer::new(src);
     while !lex.is_eof() {
         if lex.skip_whitespace() || lex.try_read_comment().is_some() || lex.try_skip_string_or_char().is_some() {
             continue;
         }
         if let Some((is_inner, inside)) = lex.try_read_attribute() {
-            if !is_inner && let Some(p) = parse_path_attr(inside) {
-                pending_path = Some(p);
+            if !is_inner {
+                collect_path_attrs(inside, &mut pending_paths, &mut has_unconditional_path);
             }
             continue;
         }
@@ -329,7 +420,8 @@ fn discover_referenced_rs(rel: &str, src: &str) -> Vec<String> {
                 continue;
             }
             Some(b';') => {
-                pending_path = None;
+                pending_paths.clear();
+                has_unconditional_path = false;
                 lex.advance_one();
                 continue;
             }
@@ -343,21 +435,31 @@ fn discover_referenced_rs(rel: &str, src: &str) -> Vec<String> {
             skip_ws_and_comments(&mut lex);
             if let Some((_, mod_name)) = lex.try_read_identifier() {
                 skip_ws_and_comments(&mut lex);
-                let cur_mod_dir = current_mod_dir(&base_mod_dir, &inline_mods);
+                let cur_mod_dirs = current_mod_dirs(&base_mod_dir, &inline_mods);
                 if lex.peek() == Some(b';') {
                     lex.advance_one();
-                    if let Some(p) = pending_path.take() {
-                        out.push(join_posix(file_dir, &p));
-                        out.push(join_posix(&cur_mod_dir, &p));
-                    } else {
-                        out.push(join_posix(&cur_mod_dir, &format!("{mod_name}.rs")));
-                        out.push(join_posix(&cur_mod_dir, &format!("{mod_name}/mod.rs")));
+                    if !has_unconditional_path {
+                        for dir in &cur_mod_dirs {
+                            out.push(join_posix(dir, &format!("{mod_name}.rs")));
+                            out.push(join_posix(dir, &format!("{mod_name}/mod.rs")));
+                        }
                     }
+                    for p in pending_paths.drain(..) {
+                        out.push(join_posix(file_dir, &p));
+                        for dir in &cur_mod_dirs {
+                            out.push(join_posix(dir, &p));
+                        }
+                    }
+                    has_unconditional_path = false;
                 } else if lex.peek() == Some(b'{') {
                     lex.advance_one();
                     brace_depth += 1;
-                    let seg = pending_path.take().unwrap_or_else(|| mod_name.to_owned());
-                    inline_mods.push((brace_depth, seg));
+                    let mut segs = std::mem::take(&mut pending_paths);
+                    if !has_unconditional_path {
+                        segs.push(mod_name.to_owned());
+                    }
+                    has_unconditional_path = false;
+                    inline_mods.push((brace_depth, segs));
                 }
             }
         } else if ident == "include" {
@@ -374,7 +476,8 @@ fn discover_referenced_rs(rel: &str, src: &str) -> Vec<String> {
                 }
             }
         } else if !matches!(ident, "pub" | "crate" | "super" | "self" | "in") {
-            pending_path = None;
+            pending_paths.clear();
+            has_unconditional_path = false;
         }
     }
     out
@@ -384,7 +487,32 @@ fn skip_ws_and_comments(lex: &mut RustLexer<'_>) {
     while lex.skip_whitespace() || lex.try_read_comment().is_some() {}
 }
 
-fn parse_path_attr(inside: &str) -> Option<String> {
+fn collect_path_attrs(inside: &str, out: &mut Vec<String>, has_unconditional: &mut bool) {
+    let t = inside.trim();
+    if let Some(p) = parse_single_path_attr(t) {
+        out.push(p);
+        *has_unconditional = true;
+        return;
+    }
+    collect_cfg_attr_paths(t, out);
+}
+
+fn collect_cfg_attr_paths(attr: &str, out: &mut Vec<String>) {
+    if let Some(rest) = attr.strip_prefix("cfg_attr")
+        && let Some(inner) = rest.trim_start().strip_prefix('(').and_then(|s| s.strip_suffix(')'))
+    {
+        for arg in split_top_level_commas(inner).into_iter().skip(1) {
+            let trimmed = arg.trim();
+            if let Some(p) = parse_single_path_attr(trimmed) {
+                out.push(p);
+            } else {
+                collect_cfg_attr_paths(trimmed, out);
+            }
+        }
+    }
+}
+
+fn parse_single_path_attr(inside: &str) -> Option<String> {
     let rest = inside.trim().strip_prefix("path")?;
     if rest.as_bytes().first().is_some_and(|&b| is_ident_byte(b)) {
         return None;
@@ -393,12 +521,18 @@ fn parse_path_attr(inside: &str) -> Option<String> {
     parse_string_literal(rhs)
 }
 
-fn current_mod_dir(base: &str, inline_mods: &[(usize, String)]) -> String {
-    let mut dir = base.to_owned();
-    for (_, seg) in inline_mods {
-        dir = join_posix(&dir, seg);
+fn current_mod_dirs(base: &str, inline_mods: &[(usize, Vec<String>)]) -> Vec<String> {
+    let mut dirs = vec![base.to_owned()];
+    for (_, segs) in inline_mods {
+        let mut next = Vec::with_capacity(dirs.len().saturating_mul(segs.len()));
+        for d in &dirs {
+            for s in segs {
+                next.push(join_posix(d, s));
+            }
+        }
+        dirs = next;
     }
-    dir
+    dirs
 }
 
 fn join_posix(base: &str, rel: &str) -> String {
@@ -493,5 +627,78 @@ mod tests {
         dir.write("apps/app/src/stale.rs", "pub fn dead2() {}\n");
         let orphans: Vec<String> = check_test_hygiene(dir.path()).into_iter().filter(|v| v.rule == "unreached-rs").map(|v| v.path).collect();
         assert_eq!(orphans, vec!["apps/app/src/stale.rs", "crates/a/src/orphan.rs"]);
+    }
+
+    #[test]
+    fn cb1260_skip_unix_cfg_item_stops_on_tail_expr_match_arm_and_closing_brace() {
+        let dir = TestDir::new("hyg-cb1260");
+        dir.write(
+            "crates/platform/src/lib.rs",
+            concat!(
+                "pub fn tail_expr(p: &std::path::Path) -> String {\n",
+                "    #[cfg(unix)]\n",
+                "    format!(\"{}/a\", p.display())\n",
+                "    #[cfg(not(unix))]\n",
+                "    format!(\"{}/b\", p.display())\n",
+                "}\n",
+                "pub fn match_arm(k: u8, p: &std::path::Path) -> String {\n",
+                "    match k {\n",
+                "        #[cfg(unix)]\n",
+                "        0 => format!(\"{}/u\", p.display()),\n",
+                "        #[cfg(not(unix))]\n",
+                "        0 => format!(\"{}/w\", p.display()),\n",
+                "        _ => String::new(),\n",
+                "    }\n",
+                "}\n",
+                "pub fn inner_block(p: &std::path::Path) -> String {\n",
+                "    {\n",
+                "        #[cfg(unix)]\n",
+                "        return format!(\"{}/u\", p.display())\n",
+                "    }\n",
+                "    format!(\"{}/after\", p.display())\n",
+                "}\n",
+                "#[cfg(unix)]\n",
+                "pub fn generic_where<A, B>(p: &std::path::Path) -> String\n",
+                "where\n",
+                "    A: Clone,\n",
+                "    B: Copy,\n",
+                "{\n",
+                "    format!(\"{}/gen\", p.display())\n",
+                "}\n",
+            ),
+        );
+        let hits: Vec<usize> = check_test_hygiene(dir.path()).into_iter().filter(|v| v.rule == "path-format").map(|v| v.line).collect();
+        assert_eq!(hits, vec![5, 12, 21], "expected non-unix tail/arm/after lines to be flagged, got {hits:?}");
+    }
+
+    #[test]
+    fn cb1264_unreached_rs_handles_src_bin_roots_and_cfg_attr_paths() {
+        let dir = TestDir::new("hyg-cb1264");
+        dir.write(
+            "crates/a/src/bin/tool.rs",
+            concat!(
+                "mod helper;\n",
+                "#[cfg_attr(unix, path = \"os_unix.rs\")]\n",
+                "#[cfg_attr(windows, path = \"os_win.rs\")]\n",
+                "mod os;\n",
+                "fn main() {}\n",
+            ),
+        );
+        dir.write("crates/a/src/bin/helper/mod.rs", "pub fn help() {}\n");
+        dir.write("crates/a/src/bin/os_unix.rs", "pub fn os() {}\n");
+        dir.write("crates/a/src/bin/os_win.rs", "pub fn os() {}\n");
+        let orphans: Vec<String> = check_test_hygiene(dir.path()).into_iter().filter(|v| v.rule == "unreached-rs").map(|v| v.path).collect();
+        assert!(orphans.is_empty(), "expected no orphans under src/bin, got {orphans:?}");
+    }
+
+    #[test]
+    fn cb1270_unreadable_or_non_utf8_test_and_root_files_emit_io_error() {
+        let dir = TestDir::new("hyg-cb1270");
+        std::fs::create_dir_all(dir.join("crates/a/tests/suite")).unwrap();
+        std::fs::write(dir.join("crates/a/tests/suite/bad.rs"), [0xFF, 0xFE, 0xFD]).unwrap();
+        std::fs::create_dir_all(dir.join("crates/a/src")).unwrap();
+        std::fs::write(dir.join("crates/a/src/lib.rs"), [0xFF, 0xFE, 0xFD]).unwrap();
+        let io_errs: Vec<String> = check_test_hygiene(dir.path()).into_iter().filter(|v| v.rule == "io-error").map(|v| v.path).collect();
+        assert_eq!(io_errs, vec!["crates/a/src/lib.rs", "crates/a/tests/suite/bad.rs"]);
     }
 }

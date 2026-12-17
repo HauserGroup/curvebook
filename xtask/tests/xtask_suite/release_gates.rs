@@ -1152,6 +1152,19 @@ fn assert_linux_install_escapes_special_desktop_chars(archive_root: &Path, fx_pa
         "expected Desktop Entry string-escaped TryExec= without \\b mangling in:\n{special_text}"
     );
     assert!(!special_text.contains('\x08'), "awk must not interpret \\b in binary paths");
+    let special_thumbnailer = special_prefix.join("share/thumbnailers/org.curvebook.CurveBook.thumbnailer");
+    let special_thumb_text = fs::read_to_string(&special_thumbnailer).map_err(|e| e.to_string())?;
+    assert!(
+        special_thumb_text.contains(r#"my \\$lab \\`b\\` \\\\b \\"q\\" 100%%/bin/curvebook-cli" thumbnail --size %s %i %o"#),
+        "expected Desktop Entry Spec v1.5 double-escaped thumbnailer Exec= in:\n{special_thumb_text}"
+    );
+    assert!(
+        special_thumb_text.contains(r#"my $lab `b` \\b "q" 100%/bin/curvebook-cli"#),
+        "expected string-escaped thumbnailer TryExec= without \\b mangling in:\n{special_thumb_text}"
+    );
+    assert!(!special_thumb_text.contains('\x08'), "awk must not interpret \\b in thumbnailer paths");
+    let install_sh_src = fs::read_to_string(archive_root.join("install.sh")).map_err(|e| e.to_string())?;
+    assert_eq!(install_sh_src.matches("function escape_exec(").count(), 1, "install.sh must define escape_exec once via shared helper (CB-1298)");
     if let Ok(val) = Command::new("desktop-file-validate").arg(&special_desktop).output() {
         assert!(
             val.status.success(),

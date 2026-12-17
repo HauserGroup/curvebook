@@ -244,6 +244,11 @@ enum ParentModState {
 }
 
 impl CfgTestSubmoduleCache {
+    #[cfg(test)]
+    pub(crate) fn cached_parent_count(&self) -> usize {
+        self.parents.len()
+    }
+
     fn parent_state(&mut self, full: &std::path::Path) -> &ParentModState {
         self.parents.entry(full.to_path_buf()).or_insert_with(|| {
             if !crate::scan_util::is_regular_file(full) {

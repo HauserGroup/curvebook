@@ -540,6 +540,13 @@ mod tests {
                 && ci_yml.contains("github.event.pull_request.draft == false"),
             "ci.yml must skip draft PRs, run on ready_for_review, and not subscribe to labeled/unlabeled"
         );
+        let windows_paths_yml = include_str!("../../.github/workflows/windows-paths.yml");
+        assert!(
+            windows_paths_yml.contains("branches: [main]")
+                && windows_paths_yml.contains("types: [opened, synchronize, reopened, ready_for_review]")
+                && windows_paths_yml.contains("github.event.pull_request.draft == false"),
+            "windows-paths.yml must scope pull_request to branches: [main], standard PR types, and skip draft PRs (CB-1285)"
+        );
         assert!(
             release_perf_yml.contains("types: [labeled]") && release_perf_yml.contains("github.event.label.name == 'perf'"),
             "release-perf.yml must trigger release-performance gates when the `perf` label is added"
