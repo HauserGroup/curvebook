@@ -1063,7 +1063,7 @@ impl DesktopHostRuntime {
                     win.deferred_journal_seed = true;
                     win.last_checkpoint_mutation_seq = None;
                 } else {
-                    win.checkpoint_recovery_journal()?;
+                    let _ = win.checkpoint_recovery_journal()?;
                 }
                 win.refresh_cached_file_identity();
                 win.sync_journal_document_path();

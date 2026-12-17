@@ -219,6 +219,73 @@ where
     write_reply(&mut stream, &HandoffReply { ok: true, error: None });
 }
 
+const ACCEPT_TRANSIENT_BACKOFF: Duration = Duration::from_millis(50);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AcceptErrorAction {
+    Backoff(Duration),
+    Break,
+}
+
+fn classify_accept_error(err: &std::io::Error) -> AcceptErrorAction {
+    use std::io::ErrorKind;
+    match err.kind() {
+        ErrorKind::InvalidInput
+        | ErrorKind::BrokenPipe
+        | ErrorKind::NotConnected
+        | ErrorKind::PermissionDenied
+        | ErrorKind::AddrNotAvailable
+        | ErrorKind::AddrInUse
+        | ErrorKind::Unsupported => AcceptErrorAction::Break,
+        ErrorKind::Interrupted
+        | ErrorKind::WouldBlock
+        | ErrorKind::TimedOut
+        | ErrorKind::ConnectionAborted
+        | ErrorKind::ConnectionReset
+        | ErrorKind::OutOfMemory
+        | ErrorKind::ResourceBusy => AcceptErrorAction::Backoff(ACCEPT_TRANSIENT_BACKOFF),
+        _ => {
+            #[cfg(unix)]
+            if matches!(err.raw_os_error(), Some(9 | 22 | 38 | 45 | 88 | 95)) {
+                return AcceptErrorAction::Break;
+            }
+            AcceptErrorAction::Backoff(ACCEPT_TRANSIENT_BACKOFF)
+        }
+    }
+}
+
+fn run_accept_loop_with<F, H>(stop_flag: &AtomicBool, mut accept_next: F, mut on_stream: H)
+where
+    F: FnMut() -> std::io::Result<LoopbackStream>,
+    H: FnMut(LoopbackStream),
+{
+    loop {
+        if stop_flag.load(Ordering::Acquire) {
+            break;
+        }
+        match accept_next() {
+            Ok(stream) => {
+                if stop_flag.load(Ordering::Acquire) {
+                    break;
+                }
+                on_stream(stream);
+            }
+            Err(err) => {
+                if stop_flag.load(Ordering::Acquire) {
+                    break;
+                }
+                match classify_accept_error(&err) {
+                    AcceptErrorAction::Backoff(delay) => std::thread::sleep(delay),
+                    AcceptErrorAction::Break => {
+                        crate::startup_log::log_line("single_instance", &format!("stopping listener on non-recoverable accept error: {err}"));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Active loopback single-instance listener guard; stops the listener thread and removes its own
 /// `instance.json` cleanly on [`Drop`].
 pub struct PrimaryInstanceGuard {
@@ -271,18 +338,7 @@ impl PrimaryInstanceGuard {
         let join = std::thread::Builder::new()
             .name(String::from("curvebook-single-instance"))
             .spawn(move || {
-                loop {
-                    if thread_stop.load(Ordering::Acquire) {
-                        break;
-                    }
-                    let Ok(stream) = listener.accept_stream() else {
-                        continue;
-                    };
-                    if thread_stop.load(Ordering::Acquire) {
-                        break;
-                    }
-                    handle_handoff_connection(stream, &auth, &on_paths);
-                }
+                run_accept_loop_with(&thread_stop, || listener.accept_stream(), |stream| handle_handoff_connection(stream, &auth, &on_paths));
             })
             .map_err(|err| format!("failed to spawn single-instance listener thread: {err}"))?;
 
@@ -403,5 +459,35 @@ mod tests {
 
         drop(guard);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cb_1275_accept_loop_backs_off_on_transient_errors_and_breaks_on_fatal_error() {
+        let stop = AtomicBool::new(false);
+        let mut calls = 0usize;
+        let started = std::time::Instant::now();
+        run_accept_loop_with(
+            &stop,
+            || {
+                calls += 1;
+                match calls {
+                    1 => Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "would block")),
+                    2 => Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "eintr")),
+                    3 => Err(std::io::Error::other("emfile")),
+                    _ => Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "bad socket")),
+                }
+            },
+            |_| panic!("no stream expected"),
+        );
+        let elapsed = started.elapsed();
+        assert_eq!(calls, 4, "3 transient errors should back off and 4th fatal error must break immediately");
+        assert!(elapsed >= Duration::from_millis(120), "CB-1275: transient errors must sleep backoff instead of busy-spinning (elapsed={elapsed:?})");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cb_1275_accept_loop_treats_ebadf_as_fatal() {
+        let err = std::io::Error::from_raw_os_error(9);
+        assert_eq!(classify_accept_error(&err), AcceptErrorAction::Break);
     }
 }

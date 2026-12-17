@@ -1460,3 +1460,40 @@ fn install_window_session_preserves_preference_baseline_for_three_way_merge_on_f
     );
     Ok(())
 }
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[test]
+fn cb_1317_software_gl_reexec_runs_before_single_instance_and_control_guards() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TestDir::new("cb1317-reexec-order")?;
+    let app_paths = super::resolve_app_paths(None, Some(dir.path()))?;
+    std::fs::create_dir_all(&app_paths.data_dir)?;
+    let state_path = app_paths.data_dir.join("gpu-startup-state.json");
+    let crashed_gl = serde_json::json!({
+        "format_version": 1, "app_version": env!("CARGO_PKG_VERSION"),
+        "in_progress": true, "active_rung": "gl", "last_good_rung": null, "consecutive_failures": 1,
+    });
+    std::fs::write(&state_path, serde_json::to_vec(&crashed_gl)?)?;
+
+    let token_dir = dir.path().join("tokens");
+    let cfg = LaunchConfig { portable_dir: Some(dir.path().to_path_buf()), control_port: Some(0), window: true, ..LaunchConfig::default() };
+    let mut hook_ran = false;
+    let res = super::launch_application_with_env_and_reexec(
+        &cfg,
+        &|k| (k == "CURVEBOOK_CONTROL_TOKEN_DIR").then(|| token_dir.as_os_str().to_os_string()),
+        |data_dir, env_get| {
+            hook_ran = true;
+            assert!(curvebook::gui_window::should_reexec_software_gl_at_path(
+                data_dir.map(|d| d.join("gpu-startup-state.json")),
+                std::env::consts::OS,
+                env!("CARGO_PKG_VERSION"),
+                false,
+                env_get,
+            ));
+            assert!(!app_paths.data_dir.join("instance.json").exists(), "CB-1317: instance.json must not exist before SoftwareGl re-exec");
+            assert!(!token_dir.exists(), "CB-1317: control token dir must not exist before SoftwareGl re-exec");
+            Err(curvebook::gui_window::NativeDesktopLaunchError { message: String::from("simulated-reexec"), dialog_shown: false })
+        },
+    );
+    assert!(hook_ran && res.is_err_and(|e| e.message.contains("simulated-reexec")));
+    Ok(())
+}

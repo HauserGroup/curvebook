@@ -160,6 +160,7 @@ pub struct Session {
     wal_undo_depth: CloneableAtomicUsize,
     wal_redo_depth: CloneableAtomicUsize,
     recalc_fingerprints: dag::RecalcFingerprintCache,
+    detached_history: bool,
 }
 
 impl PartialEq for Session {
@@ -376,7 +377,14 @@ impl Session {
             wal_undo_depth: CloneableAtomicUsize::new(0),
             wal_redo_depth: CloneableAtomicUsize::new(0),
             recalc_fingerprints: dag::RecalcFingerprintCache::new(),
+            detached_history: false,
         }
+    }
+
+    /// Unique runtime identifier for this [`Session`] instance.
+    #[must_use]
+    pub const fn session_id(&self) -> u64 {
+        self.session_id
     }
 
     /// Create an empty session that skips undo snapshot cloning during one-shot or bulk construction.

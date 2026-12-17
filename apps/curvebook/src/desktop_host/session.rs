@@ -80,12 +80,18 @@ fn push_bounded_dirty_command(dirty_commands: &mut Vec<String>, label: String) {
 
 /// Return `true` when `ui_command_id` is guaranteed to touch only UI shell state and never mutate
 /// `Session` (`CB-1208`).
-pub(super) fn is_pure_ui_command(ui_command_id: &str) -> bool {
+pub(crate) fn is_pure_ui_command(ui_command_id: &str) -> bool {
     (is_read_only_ui_command(ui_command_id) && ui_command_id != "ui.result.applyRemediation")
         || matches!(ui_command_id, "ui.print.open" | "file.print" | "ui.screenshot")
 }
 
-fn intent_may_mutate_session_for_host(intent: &UiIntent) -> bool {
+pub(crate) fn command_may_mutate_for_background_guard(command_id: &str) -> bool {
+    command_may_journal(command_id)
+        || matches!(command_id, "project.open" | "project.save" | "project.saveAs" | "file.new" | "edit.cut" | "edit.paste")
+        || command_id.starts_with("table.import")
+}
+
+pub(crate) fn intent_may_mutate_session_for_host(intent: &UiIntent) -> bool {
     if !intent.may_mutate_session() {
         return false;
     }
@@ -510,8 +516,8 @@ impl DesktopWindowSession {
         push_bounded_dirty_command(&mut self.dirty_commands, label);
     }
 
-    pub(super) fn is_journal_checkpoint_current(&self) -> bool {
-        !self.deferred_journal_seed && self.last_checkpoint_mutation_seq == Some(self.app.mutation_seq())
+    pub(crate) fn is_journal_checkpoint_current(&self) -> bool {
+        self.recovery_journal.is_some() && !self.deferred_journal_seed && self.last_checkpoint_mutation_seq == Some(self.app.mutation_seq())
     }
 
     pub(super) fn ensure_journal_seeded(&mut self) -> Result<(), DesktopHostError> {
@@ -677,15 +683,10 @@ impl DesktopWindowSession {
     /// WAL lease-renewal, journal-recording, and desktop bookkeeping path as synchronous commands.
     pub(crate) fn commit_background_command_outcome(
         &mut self,
-        updated_session: Session,
-        command_id: &str,
-        params: &Value,
-        outcome: CommandOutcome,
-        prev_active: Option<curvebook_doc::SheetId>,
+        commit: curvebook_ui_egui::BackgroundCommandCommit<'_>,
     ) -> Result<CommandOutcome, curvebook_engine::EngineError> {
-        self.execute_journaled_with(command_id, |app, journal| {
-            app.commit_background_command_outcome(journal, updated_session, command_id, params, outcome, prev_active)
-        })
+        let command_id = commit.command_id;
+        self.execute_journaled_with(command_id, |app, journal| app.commit_background_command_outcome(journal, commit))
     }
 
     /// Execute a typed [`curvebook_engine::EngineCommand`] through
@@ -805,9 +806,12 @@ impl DesktopWindowSession {
 
     /// Persist a full `.curvebook` recovery snapshot and truncate replayed WAL entries.
     ///
+    /// Returns `Ok(true)` if a recovery journal was attached and checkpointed, or `Ok(false)` when
+    /// no recovery journal is attached (`CB-1256`).
+    ///
     /// # Errors
     /// Returns [`DesktopHostError`] if writing or publishing the snapshot fails before recovery recognizes it.
-    pub fn checkpoint_recovery_journal(&mut self) -> Result<(), DesktopHostError> {
+    pub fn checkpoint_recovery_journal(&mut self) -> Result<bool, DesktopHostError> {
         let file_path = self.app.session().file_path().map(Path::to_path_buf);
         let session = self.app.session();
         if let Some(journal) = &mut self.recovery_journal {
@@ -816,8 +820,9 @@ impl DesktopWindowSession {
             sync_journal_document_path(journal, file_path.as_deref());
             self.last_checkpoint_mutation_seq = Some(self.app.mutation_seq());
             self.deferred_journal_seed = false;
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Checkpoint the recovery journal after a clean `project.save`, reusing the just-written
@@ -839,7 +844,8 @@ impl DesktopWindowSession {
             }
             return Ok(());
         }
-        self.checkpoint_recovery_journal()
+        let _ = self.checkpoint_recovery_journal()?;
+        Ok(())
     }
 
     pub(super) fn with_rollback_checkpoint<T, E>(
@@ -952,7 +958,7 @@ impl DesktopWindowSession {
         let stack_changed = self.app.session().undo_depth() != prev_undo || self.app.session().redo_depth() != prev_redo;
         let became_dirty = !prev_dirty && now_dirty;
         if mutated || stack_changed || became_dirty {
-            self.checkpoint_recovery_journal()?;
+            let _ = self.checkpoint_recovery_journal()?;
             if now_dirty {
                 let label = command_id.unwrap_or("ui.edit").to_owned();
                 self.push_dirty_command(label);
@@ -962,7 +968,7 @@ impl DesktopWindowSession {
             }
         } else if !now_dirty && (prev_dirty || !self.dirty_commands.is_empty()) {
             if (prev_dirty || command_id == Some("project.save")) && !self.is_journal_checkpoint_current() {
-                self.checkpoint_recovery_journal()?;
+                let _ = self.checkpoint_recovery_journal()?;
             }
             self.dirty_commands.clear();
             self.recovered_unsaved_checkpoint = false;

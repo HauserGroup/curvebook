@@ -1004,41 +1004,29 @@ fn gpu_startup_sentinel_steps_down_ladder_disarms_and_resets_on_upgrade() -> Res
 #[test]
 fn runtime_gpu_errors_queue_once_and_surface_as_graphics_device_notice() -> Result<(), String> {
     let mut h = GuiHarness::new(960.0, 640.0, false, |_, _| Ok(()))?;
-    let slot = Arc::new(curvebook_platform::sync::Mutex::new(None));
-    h.app = h.app.with_device_lost_slot(Arc::clone(&slot), false);
+    let lost_slot = Arc::new(curvebook_platform::sync::Mutex::new(None));
+    let uncaptured_slot = Arc::new(curvebook_platform::sync::Mutex::new(None));
+    h.app = h.app.with_device_lost_slot(Arc::clone(&lost_slot), false).with_uncaptured_gpu_error_slot(Arc::clone(&uncaptured_slot));
+    let queue = |rep: &AtomicBool, slot: &Arc<_>, cat, ev, det| super::queue_runtime_graphics_error(rep, slot, &h.ctx, cat, ev, det);
 
-    // 1. Uncaptured GPU error queues once and surfaces as `graphics_device_notice` on `step_logic`.
+    // 1. Uncaptured GPU error queues once, surfaces notice, and must NOT set `device_lost_recovered`.
     let uncaptured_reported = AtomicBool::new(false);
-    super::queue_runtime_graphics_error(
-        &uncaptured_reported,
-        &slot,
-        &h.ctx,
-        "wgpu.uncaptured_error",
-        "uncaptured GPU error",
-        "DX12 validation error: invalid swapchain state",
-    );
-    // Second uncaptured error is suppressed by `uncaptured_reported`.
-    super::queue_runtime_graphics_error(&uncaptured_reported, &slot, &h.ctx, "wgpu.uncaptured_error", "uncaptured GPU error", "secondary noise");
+    queue(&uncaptured_reported, &uncaptured_slot, "wgpu.uncaptured_error", "uncaptured GPU error", "DX12 validation error: invalid swapchain state");
+    queue(&uncaptured_reported, &uncaptured_slot, "wgpu.uncaptured_error", "uncaptured GPU error", "secondary noise");
     h.app.step_logic(&h.ctx);
     let notice = h.app.graphics_device_notice().ok_or("expected graphics_device_notice for uncaptured GPU error")?;
-    assert_eq!(notice.severity, NoticeSeverity::Error);
-    assert!(notice.message.contains("uncaptured GPU error") && notice.message.contains("DX12 validation error"));
-    assert!(!notice.message.contains("secondary noise"));
-
-    // 2. Subsequent GPU device-lost event also surfaces cleanly after the prior notice was polled.
-    let device_lost_reported = AtomicBool::new(false);
-    super::queue_runtime_graphics_error(
-        &device_lost_reported,
-        &slot,
-        &h.ctx,
-        "wgpu.device_lost",
-        "GPU device lost",
-        "Unknown: DXGI_ERROR_DEVICE_REMOVED",
+    assert!(
+        notice.severity == NoticeSeverity::Error && notice.message.contains("DX12 validation error") && !notice.message.contains("secondary noise")
     );
+    assert!(!h.app.graphics.device_lost_recovered, "CB-1256: non-fatal uncaptured error must not set device_lost_recovered");
+
+    // 2. Subsequent GPU device-lost event surfaces cleanly and sets `device_lost_recovered` on clean window.
+    let device_lost_reported = AtomicBool::new(false);
+    queue(&device_lost_reported, &lost_slot, "wgpu.device_lost", "GPU device lost", "Unknown: DXGI_ERROR_DEVICE_REMOVED");
     h.app.step_logic(&h.ctx);
     let lost_notice = h.app.graphics_device_notice().ok_or("expected graphics_device_notice for device lost")?;
-    assert_eq!(lost_notice.severity, NoticeSeverity::Error);
-    assert!(lost_notice.message.contains("GPU device lost") && lost_notice.message.contains("DXGI_ERROR_DEVICE_REMOVED"));
+    assert!(lost_notice.severity == NoticeSeverity::Error && lost_notice.message.contains("DXGI_ERROR_DEVICE_REMOVED"));
+    assert!(h.app.graphics.device_lost_recovered);
     Ok(())
 }
 

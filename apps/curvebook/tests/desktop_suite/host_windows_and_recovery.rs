@@ -372,3 +372,110 @@ fn unified_zoom_dirty_policy_and_localized_submenu_checks() -> Result<(), Box<dy
     }
     Ok(())
 }
+
+#[test]
+fn cb_1256_uncaptured_gpu_error_and_missing_journal_preserve_unsaved_close_prompt() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook::gui_window::CurveBookNativeApp;
+
+    let viewport = ViewportMetrics::new(960.0, 640.0, 1.0);
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+        in_window_menus: true,
+        new_instance: true,
+        recovery_root: None,
+        initial_viewport: viewport,
+        ..DesktopHostConfig::default()
+    });
+    let wid = rt.open_window_with_session(Session::new(), viewport, false)?;
+    rt.window_mut(wid)?.execute_and_journal("table.importCsv", json!({ "csv": "X,Y\n1,2\n" }))?;
+    assert!(rt.window(wid)?.has_unsaved_changes());
+    // Without an attached recovery journal, checkpoint_recovery_journal must report Ok(false).
+    assert!(!rt.window_mut(wid)?.checkpoint_recovery_journal()?);
+
+    let lost_slot = Arc::new(curvebook_platform::sync::Mutex::new(None));
+    let uncaptured_slot = Arc::new(curvebook_platform::sync::Mutex::new(Some(String::from("uncaptured GPU error: validation warning"))));
+    let mut app = CurveBookNativeApp::new(rt, wid, None)
+        .with_device_lost_slot(Arc::clone(&lost_slot), false)
+        .with_uncaptured_gpu_error_slot(Arc::clone(&uncaptured_slot));
+    let ctx = eframe::egui::Context::default();
+
+    // 1. Non-fatal uncaptured error surfaces a notice but must NOT set device_lost_recovered.
+    app.step_logic(&ctx);
+    assert!(!app.is_device_lost_recovered(), "CB-1256: non-fatal uncaptured GPU error must not bypass close prompt");
+    assert!(app.graphics_device_notice().is_some_and(|n| n.message.contains("validation warning")));
+
+    // 2. Fatal device loss on a dirty window WITHOUT a recovery journal must NOT set device_lost_recovered.
+    if let Ok(mut guard) = lost_slot.lock() {
+        *guard = Some(String::from("GPU device lost: Unknown"));
+    }
+    app.step_logic(&ctx);
+    assert!(
+        !app.is_device_lost_recovered(),
+        "CB-1256: device loss without an active recovery journal on a dirty window must keep unsaved close prompt"
+    );
+
+    // Closing the dirty window without a journal must open the unsaved-changes prompt, not bypass it.
+    let mut raw = eframe::egui::RawInput {
+        screen_rect: Some(eframe::egui::Rect::from_min_size(eframe::egui::Pos2::ZERO, eframe::egui::vec2(960.0, 640.0))),
+        ..Default::default()
+    };
+    raw.viewports.entry(eframe::egui::ViewportId::ROOT).or_default().events.push(eframe::egui::ViewportEvent::Close);
+    let mut out = ctx.run_ui(raw, |ui| {
+        app.step_logic(ui.ctx());
+        app.step_ui(ui);
+    });
+    out.textures_delta.clear();
+    assert!(
+        out.viewport_output.get(&eframe::egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(&eframe::egui::ViewportCommand::CancelClose)),
+        "CB-1256: dirty window without recovery journal must prompt/CancelClose instead of silently closing"
+    );
+    Ok(())
+}
+
+#[test]
+fn cb_1256_post_device_loss_edits_recheckpoint_or_prompt_before_close() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook::gui_window::CurveBookNativeApp;
+    use curvebook_format::{CrashRecoveryJournal, DirectoryJournalBackend, JournalBackend};
+
+    let tmp = TempDirGuard::new("cb1256-post-loss-edit")?;
+    let viewport = ViewportMetrics::new(960.0, 640.0, 1.0);
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+        in_window_menus: true,
+        new_instance: true,
+        recovery_root: None,
+        initial_viewport: viewport,
+        ..DesktopHostConfig::default()
+    });
+    let wid = rt.open_window_with_session(Session::new(), viewport, false)?;
+    rt.window_mut(wid)?.execute_and_journal("table.importCsv", json!({ "csv": "X,Y\n1,2\n" }))?;
+    let backend = DirectoryJournalBackend::open_dir(tmp.path())?;
+    let (journal, _) = CrashRecoveryJournal::open_or_recover(backend, "cb1256-post-edit", 60_000, 1_000)?;
+    rt.window_mut(wid)?.attach_recovery_journal(journal);
+
+    let lost_slot = Arc::new(curvebook_platform::sync::Mutex::new(Some(String::from("GPU device lost: reset"))));
+    let mut app = CurveBookNativeApp::new(rt, wid, None).with_device_lost_slot(lost_slot, false);
+    let ctx = eframe::egui::Context::default();
+    app.step_logic(&ctx);
+    assert!(app.is_device_lost_recovered());
+
+    // Make another edit AFTER device loss (without saving).
+    app.runtime_mut()
+        .window_mut(wid)?
+        .execute_and_journal("sheet.createData", json!({ "sheet_id": "ds-after-loss", "kind": "column", "cols": 1, "rows": 2 }))?;
+    let snap_before_close = DirectoryJournalBackend::open_dir(tmp.path())?.read_snapshot()?.ok_or("missing snapshot")?;
+
+    // Request close: close must re-checkpoint the post-loss edit so recovery preserves `ds-after-loss`.
+    let mut raw = eframe::egui::RawInput {
+        screen_rect: Some(eframe::egui::Rect::from_min_size(eframe::egui::Pos2::ZERO, eframe::egui::vec2(960.0, 640.0))),
+        ..Default::default()
+    };
+    raw.viewports.entry(eframe::egui::ViewportId::ROOT).or_default().events.push(eframe::egui::ViewportEvent::Close);
+    let mut out = ctx.run_ui(raw, |ui| {
+        app.step_logic(ui.ctx());
+        app.step_ui(ui);
+    });
+    out.textures_delta.clear();
+
+    let snap_after_close = DirectoryJournalBackend::open_dir(tmp.path())?.read_snapshot()?.ok_or("missing snapshot after close")?;
+    assert_ne!(snap_before_close, snap_after_close, "CB-1256: post-device-loss edit must be checkpointed before close");
+    Ok(())
+}

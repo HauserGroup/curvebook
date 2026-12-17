@@ -281,18 +281,36 @@ fn merge_startup_files(cli_files: &[PathBuf], queued_os_files: Vec<PathBuf>) -> 
 }
 
 fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Option<OsString>) -> Result<(), StartupError> {
+    launch_application_with_env_and_reexec(cfg, &env_get, default_software_gl_reexec)
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn default_software_gl_reexec(data_dir: Option<&Path>, env_get: &dyn Fn(&str) -> Option<OsString>) -> Result<(), NativeDesktopLaunchError> {
+    curvebook::gui_window::maybe_reexec_for_software_gl_before_guards(data_dir, &env_get)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+fn default_software_gl_reexec(_data_dir: Option<&Path>, _env_get: &dyn Fn(&str) -> Option<OsString>) -> Result<(), NativeDesktopLaunchError> {
+    Ok(())
+}
+
+fn launch_application_with_env_and_reexec(
+    cfg: &LaunchConfig,
+    env_get: &impl Fn(&str) -> Option<OsString>,
+    reexec_before_guards: impl FnOnce(Option<&Path>, &dyn Fn(&str) -> Option<OsString>) -> Result<(), NativeDesktopLaunchError>,
+) -> Result<(), StartupError> {
     validate_launch_config(cfg)?;
     let _loaded_fonts = install_fonts();
     let _ = curvebook_ui_egui::bundled_fonts_enabled();
     let _ = curvebook_format::EXTENSION;
 
     let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
-    let no_prefs = is_no_prefs_enabled(&env_get);
-    let app_paths = resolve_app_paths_with_env(exe_dir.as_deref(), cfg.portable_dir.as_deref(), &env_get)?;
+    let no_prefs = is_no_prefs_enabled(env_get);
+    let app_paths = resolve_app_paths_with_env(exe_dir.as_deref(), cfg.portable_dir.as_deref(), env_get)?;
     if !no_prefs && !cfg.headless_once {
         curvebook::startup_log::init_startup_log(app_paths.data_dir.join("startup.log"));
     }
-    let control_token_dir = if cfg.control_port.is_some() { Some(resolve_control_token_dir_with_env(&env_get)?) } else { None };
+    let control_token_dir = if cfg.control_port.is_some() { Some(resolve_control_token_dir_with_env(env_get)?) } else { None };
     let validated_font = cfg.ttf_font.as_deref().map(load_validated_ttf_font).transpose()?;
 
     let launch_window = should_launch_window(cfg);
@@ -307,6 +325,10 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
     if single_instance_enabled && !cfg.files.is_empty() && curvebook::single_instance::try_handoff_to_primary(&app_paths.data_dir, &cfg.files) {
         curvebook::startup_log::log_line("single_instance", "handed off startup files to existing primary instance");
         return Ok(());
+    }
+    if launch_window {
+        let state_dir = (!no_prefs).then_some(app_paths.data_dir.as_path());
+        reexec_before_guards(state_dir, env_get).map_err(StartupError::from)?;
     }
     let enable_recovery = !no_prefs && (app_paths.portable || !cfg.headless_once);
     let initial_viewport = if launch_window { ViewportMetrics::new(1280.0, 800.0, 2.0) } else { ViewportMetrics::new(400.0, 260.0, 2.0) };

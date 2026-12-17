@@ -887,7 +887,7 @@ impl DesktopHostRuntime {
         win.dirty_commands.clear();
         win.recovered_unsaved_checkpoint = false;
         if !already_checkpointed {
-            win.checkpoint_recovery_journal()?;
+            let _ = win.checkpoint_recovery_journal()?;
         }
         self.record_local_lease_update(window_id, false);
         self.notify_preferences_changed(window_id);

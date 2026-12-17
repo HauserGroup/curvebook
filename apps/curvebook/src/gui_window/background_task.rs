@@ -113,6 +113,8 @@ enum BackgroundTaskResult {
 
 pub(crate) struct ActiveBackgroundTask {
     pub(crate) window_id: DesktopWindowId,
+    pub(crate) spawn_mutation_seq: u64,
+    pub(crate) spawn_session_id: u64,
     pub(crate) command_id: String,
     pub(crate) params: serde_json::Value,
     pub(crate) title: String,
@@ -228,6 +230,22 @@ impl CurveBookNativeApp {
         self.background.active.is_some()
     }
 
+    /// Returns `true` when a background desktop task is currently running for `window_id`.
+    #[must_use]
+    pub(super) fn has_active_background_task_on(&self, window_id: DesktopWindowId) -> bool {
+        self.background.active.as_ref().is_some_and(|task| task.window_id == window_id)
+    }
+
+    pub(super) fn notify_background_task_busy(&mut self, window_id: DesktopWindowId) {
+        self.set_window_notice(
+            window_id,
+            NoticeSeverity::Warning,
+            "A background operation is still running.",
+            Some(String::from("Cancel it or wait for it to finish before modifying or saving this project.")),
+            Some(NoticeKey::Operation(String::from("background.busy"))),
+        );
+    }
+
     /// Request cooperative cancellation of the currently running background task, if any.
     pub fn cancel_active_background_task(&mut self) -> bool {
         if let Some(task) = self.background.active.as_mut() {
@@ -253,7 +271,9 @@ impl CurveBookNativeApp {
         let Ok(win) = self.runtime.window(window_id) else {
             return false;
         };
-        let mut worker_session = win.app().session().clone();
+        let spawn_mutation_seq = win.app().mutation_seq();
+        let spawn_session_id = win.app().session().session_id();
+        let mut worker_session = win.app().session().clone_without_history();
         let prev_active_id = win.app().document().active_sheet_id.clone();
         let title = busy_title_for_command(&command_id, &params).to_owned();
         let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -284,6 +304,8 @@ impl CurveBookNativeApp {
             Ok(join_handle) => {
                 self.background.active = Some(ActiveBackgroundTask {
                     window_id,
+                    spawn_mutation_seq,
+                    spawn_session_id,
                     command_id,
                     params,
                     title,
@@ -326,6 +348,7 @@ impl CurveBookNativeApp {
             }
             Err(TryRecvError::Disconnected) => {
                 if let Some(task) = self.background.active.take() {
+                    self.clear_window_notice_if_key(task.window_id, &NoticeKey::Operation(String::from("background.busy")));
                     let key = notice_key_for_command(&task.command_id);
                     self.set_window_notice(
                         task.window_id,
@@ -344,32 +367,63 @@ impl CurveBookNativeApp {
                 if let Some(handle) = task.join_handle.take() {
                     let _ = handle.join();
                 }
+                self.clear_window_notice_if_key(task.window_id, &NoticeKey::Operation(String::from("background.busy")));
                 match result {
                     BackgroundTaskResult::Completed { updated_session, outcome } => {
                         let cmd_id = task.command_id.clone();
-                        let commit_res = self.runtime.window_mut(task.window_id).ok().map(|win| {
-                            let res =
-                                win.commit_background_command_outcome(*updated_session, &cmd_id, &task.params, outcome, task.prev_active_id.clone());
-                            if res.is_ok() && !task.post_intents.is_empty() {
-                                let _ = task.post_intents.commit_all_if_settled(win.app_mut(), false);
-                            }
-                            res
-                        });
-                        match commit_res {
-                            Some(Ok(_)) => {
-                                self.clear_window_notice_if_key(task.window_id, &NoticeKey::RecoveryJournal);
-                                self.clear_window_notice_if_key(task.window_id, &notice_key_for_command(&cmd_id));
-                            }
-                            Some(Err(err)) => {
+                        if task.cancelling {
+                            self.set_window_notice(
+                                task.window_id,
+                                NoticeSeverity::Info,
+                                "Operation cancelled.",
+                                None,
+                                Some(notice_key_for_command(&cmd_id)),
+                            );
+                        } else {
+                            let diverged = self.runtime.window(task.window_id).ok().is_some_and(|win| {
+                                win.app().mutation_seq() != task.spawn_mutation_seq || win.app().session().session_id() != task.spawn_session_id
+                            });
+                            if diverged {
                                 self.set_window_notice(
                                     task.window_id,
-                                    NoticeSeverity::Error,
-                                    err.to_string(),
-                                    err.remediation,
+                                    NoticeSeverity::Warning,
+                                    "Discarded stale background operation result because the document changed while it was running.",
+                                    Some(String::from("Re-run the operation against the updated document if needed.")),
                                     Some(notice_key_for_command(&cmd_id)),
                                 );
+                            } else {
+                                let commit_res = self.runtime.window_mut(task.window_id).ok().map(|win| {
+                                    let res = win.commit_background_command_outcome(curvebook_ui_egui::BackgroundCommandCommit {
+                                        updated_session: *updated_session,
+                                        expected_mutation_seq: task.spawn_mutation_seq,
+                                        expected_session_id: task.spawn_session_id,
+                                        command_id: &cmd_id,
+                                        params: &task.params,
+                                        outcome,
+                                        prev_active: task.prev_active_id.clone(),
+                                    });
+                                    if res.is_ok() && !task.post_intents.is_empty() {
+                                        let _ = task.post_intents.commit_all_if_settled(win.app_mut(), false);
+                                    }
+                                    res
+                                });
+                                match commit_res {
+                                    Some(Ok(_)) => {
+                                        self.clear_window_notice_if_key(task.window_id, &NoticeKey::RecoveryJournal);
+                                        self.clear_window_notice_if_key(task.window_id, &notice_key_for_command(&cmd_id));
+                                    }
+                                    Some(Err(err)) => {
+                                        self.set_window_notice(
+                                            task.window_id,
+                                            NoticeSeverity::Error,
+                                            err.to_string(),
+                                            err.remediation,
+                                            Some(notice_key_for_command(&cmd_id)),
+                                        );
+                                    }
+                                    None => {}
+                                }
                             }
-                            None => {}
                         }
                     }
                     BackgroundTaskResult::Cancelled => {
@@ -552,6 +606,184 @@ mod tests {
         assert!(!app.has_active_background_task());
         let after_results = app.runtime.window(win_id)?.app().document().result_sheets.len();
         assert_eq!(before_results, after_results, "cancelled background task must not mutate live document");
+        Ok(())
+    }
+
+    #[test]
+    fn cb_1288_worker_session_skips_history_cloning_and_preserves_prior_undo_stack() -> Result<(), Box<dyn std::error::Error>> {
+        let mut session = Session::new();
+        session.execute("sheet.createData", json!({ "sheet_id": "ds-hist", "title": "Assay", "kind": "column", "cols": 2, "rows": 4 }))?;
+        session.execute("table.setCells", json!({ "sheet_id": "ds-hist", "rows": [[10.0, 14.0], [11.0, 15.0], [12.0, 16.0], [13.0, 17.0]] }))?;
+        session.execute("sheet.rename", json!({ "sheet_id": "ds-hist", "title": "Assay Renamed" }))?;
+        assert_eq!(session.undo_depth(), 3);
+        session.execute("edit.undo", json!({}))?;
+        assert_eq!(session.undo_depth(), 2);
+        assert_eq!(session.redo_depth(), 1);
+
+        let worker_clone = session.clone_without_history();
+        assert_eq!(worker_clone.undo_depth(), 0, "CB-1288: worker clone must not copy undo_stack");
+        assert_eq!(worker_clone.redo_depth(), 0, "CB-1288: worker clone must not copy redo_stack");
+        assert_eq!(worker_clone.session_id(), session.session_id());
+        assert_eq!(worker_clone.is_dirty(), session.is_dirty());
+
+        let viewport = ViewportMetrics::new(1024.0, 720.0, 1.0);
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+            in_window_menus: true,
+            new_instance: true,
+            initial_viewport: viewport,
+            ..DesktopHostConfig::default()
+        });
+        let win_id = rt.open_window_with_session(session, viewport, false)?;
+        let ctx = egui::Context::default();
+        let mut app = CurveBookNativeApp::new(rt, win_id, None).with_async_background_tasks(true).with_busy_card_delay_ms(0);
+
+        assert!(app.spawn_background_command(
+            &ctx,
+            win_id,
+            String::from("stats.run"),
+            json!({ "source_sheet_id": "ds-hist", "sheet_id": "res-hist", "kind": "unpaired_t" }),
+            PendingUiIntents::default(),
+        ));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.has_active_background_task() && Instant::now() < deadline {
+            run_frame(&ctx, &mut app);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!app.has_active_background_task());
+
+        {
+            let win = app.runtime.window(win_id)?;
+            let live = win.app().session();
+            assert!(live.document().result_sheet(&curvebook_doc::SheetId::from("res-hist")).is_some());
+            assert_eq!(live.undo_depth(), 3, "CB-1288: prior 2 undo entries must remain plus 1 background entry");
+            assert_eq!(live.redo_depth(), 0, "committing background mutation must clear redo_stack");
+        }
+
+        // Undo the background stats.run, then undo the prior table.setCells.
+        app.runtime.window_mut(win_id)?.execute_and_journal("edit.undo", json!({}))?;
+        assert!(app.runtime.window(win_id)?.app().document().result_sheet(&curvebook_doc::SheetId::from("res-hist")).is_none());
+        assert_eq!(app.runtime.window(win_id)?.app().session().undo_depth(), 2);
+        app.runtime.window_mut(win_id)?.execute_and_journal("edit.undo", json!({}))?;
+        assert_eq!(app.runtime.window(win_id)?.app().session().undo_depth(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn cb_1255_concurrent_mutation_discards_stale_worker_without_journaling() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_format::{CrashRecoveryJournal, DirectoryJournalBackend, JournalBackend as _};
+
+        let temp_dir = std::env::temp_dir().join(format!("cb_1255_stale_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir)?;
+
+        let mut session = Session::new();
+        session.execute("sheet.createData", json!({ "sheet_id": "ds-1255", "title": "Assay", "kind": "column", "cols": 2, "rows": 4 }))?;
+        session.execute("table.setCells", json!({ "sheet_id": "ds-1255", "rows": [[10.0, 14.0], [11.0, 15.0], [12.0, 16.0], [13.0, 17.0]] }))?;
+
+        let viewport = ViewportMetrics::new(1024.0, 720.0, 1.0);
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+            in_window_menus: true,
+            new_instance: true,
+            initial_viewport: viewport,
+            ..DesktopHostConfig::default()
+        });
+        let win_id = rt.open_window_with_session(session, viewport, false)?;
+        let backend = DirectoryJournalBackend::open_dir(&temp_dir)?;
+        let (journal, _) = CrashRecoveryJournal::open_or_recover(backend, "cb-1255-test", 60_000, 1_000)?;
+        rt.window_mut(win_id)?.attach_recovery_journal(journal);
+
+        let ctx = egui::Context::default();
+        let mut app = CurveBookNativeApp::new(rt, win_id, None).with_async_background_tasks(true).with_busy_card_delay_ms(0);
+
+        assert!(app.spawn_background_command(
+            &ctx,
+            win_id,
+            String::from("stats.run"),
+            json!({ "source_sheet_id": "ds-1255", "sheet_id": "res-stale", "kind": "unpaired_t" }),
+            PendingUiIntents::default(),
+        ));
+
+        // Mutate the live window concurrently while the worker is running.
+        app.runtime.window_mut(win_id)?.execute_and_journal(
+            "sheet.createData",
+            json!({ "sheet_id": "ds-concurrent", "title": "Concurrent", "kind": "column", "cols": 1, "rows": 2 }),
+        )?;
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.has_active_background_task() && Instant::now() < deadline {
+            run_frame(&ctx, &mut app);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!app.has_active_background_task());
+
+        {
+            let win = app.runtime.window(win_id)?;
+            assert!(
+                win.app().document().data_sheet(&curvebook_doc::SheetId::from("ds-concurrent")).is_some(),
+                "CB-1255: concurrent live edit must not be overwritten by stale worker"
+            );
+            assert!(
+                win.app().document().result_sheet(&curvebook_doc::SheetId::from("res-stale")).is_none(),
+                "CB-1255: stale worker result must not be committed after divergence"
+            );
+            let notice = win.app().canvas_dialogs.active_notice().ok_or("expected stale-result warning notice")?;
+            assert!(notice.message.contains("changed") || notice.message.contains("stale"), "unexpected notice: {}", notice.message);
+        }
+
+        let wal_bytes = DirectoryJournalBackend::open_dir(&temp_dir)?.read_journal_bytes()?;
+        let wal_text = String::from_utf8_lossy(&wal_bytes);
+        assert!(!wal_text.contains("res-stale"), "CB-1255: stale background command must not be journaled: {wal_text}");
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn cb_1255_mutating_intents_and_save_are_blocked_while_background_task_active() -> Result<(), Box<dyn std::error::Error>> {
+        let mut session = Session::new();
+        session.execute("sheet.createData", json!({ "sheet_id": "ds-guard", "title": "Assay", "kind": "column", "cols": 2, "rows": 4 }))?;
+        session.execute("table.setCells", json!({ "sheet_id": "ds-guard", "rows": [[1.0, 2.0], [2.0, 3.0], [3.0, 4.0], [4.0, 5.0]] }))?;
+
+        let viewport = ViewportMetrics::new(1024.0, 720.0, 1.0);
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+            in_window_menus: true,
+            new_instance: true,
+            initial_viewport: viewport,
+            ..DesktopHostConfig::default()
+        });
+        let win_id = rt.open_window_with_session(session, viewport, false)?;
+        let ctx = egui::Context::default();
+        let mut app = CurveBookNativeApp::new(rt, win_id, None).with_async_background_tasks(true).with_busy_card_delay_ms(0);
+
+        assert!(app.spawn_background_command(
+            &ctx,
+            win_id,
+            String::from("stats.run"),
+            json!({ "source_sheet_id": "ds-guard", "sheet_id": "res-guard", "kind": "unpaired_t" }),
+            PendingUiIntents::default(),
+        ));
+
+        // Attempt a mutating intent and a save command while background task is active.
+        app.live.pending_intents.push(curvebook_ui_egui::egui_shell::UiIntent::EngineCommand {
+            command_id: String::from("sheet.createData"),
+            params: json!({ "sheet_id": "ds-blocked", "title": "Blocked", "kind": "column", "cols": 1, "rows": 1 }),
+        });
+        app.commit_pending_intents(&ctx, win_id, false);
+        assert!(app.runtime.window(win_id)?.app().document().data_sheet(&curvebook_doc::SheetId::from("ds-blocked")).is_none());
+        assert!(
+            app.runtime.window(win_id)?.app().canvas_dialogs.active_notice().is_some_and(|n| n.message.contains("background operation")),
+            "expected busy notice when mutating intent is blocked"
+        );
+        assert!(!app.execute_menu_command_with_params(Some(&ctx), win_id, "project.save", &json!({})));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.has_active_background_task() && Instant::now() < deadline {
+            run_frame(&ctx, &mut app);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!app.has_active_background_task());
+        assert!(app.runtime.window(win_id)?.app().document().result_sheet(&curvebook_doc::SheetId::from("res-guard")).is_some());
         Ok(())
     }
 }

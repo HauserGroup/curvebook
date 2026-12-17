@@ -481,6 +481,18 @@ impl Default for UiApp {
     }
 }
 
+/// Result bundle produced by an off-thread desktop command worker for
+/// [`UiApp::commit_background_command_outcome`].
+pub struct BackgroundCommandCommit<'a> {
+    pub updated_session: Session,
+    pub expected_mutation_seq: u64,
+    pub expected_session_id: u64,
+    pub command_id: &'a str,
+    pub params: &'a serde_json::Value,
+    pub outcome: CommandOutcome,
+    pub prev_active: Option<SheetId>,
+}
+
 impl UiApp {
     /// Construct a new UI application facade with an empty project session.
     #[must_use]
@@ -1399,25 +1411,29 @@ impl UiApp {
 
     /// Commit a [`Session`] and [`CommandOutcome`] produced by a background desktop worker thread.
     ///
-    /// Persists the completed command to `journal` (when attached) **before** replacing the live
-    /// session so journal I/O failures leave the document, undo history, and `mutation_seq`
-    /// untouched (`R17.11`), then runs the same post-command UI bookkeeping and side effects
-    /// (navigating to newly created result/transform/simulated sheets, clearing caches, syncing
-    /// views) as synchronous intent execution.
+    /// Verifies that the live session has not diverged (`expected_mutation_seq` and
+    /// `expected_session_id`, `CB-1255`), persists the completed command to `journal` (when
+    /// attached) **before** updating the live session so journal I/O failures leave the document,
+    /// undo history, and `mutation_seq` untouched (`R17.11`), preserves prior undo history when the
+    /// worker was cloned without history (`CB-1288`), and runs the same post-command UI
+    /// bookkeeping and side effects as synchronous intent execution.
     pub fn commit_background_command_outcome<B: curvebook_format::JournalBackend>(
         &mut self,
         journal: Option<&mut curvebook_format::CrashRecoveryJournal<B>>,
-        updated_session: Session,
-        command_id: &str,
-        params: &serde_json::Value,
-        outcome: CommandOutcome,
-        prev_active: Option<SheetId>,
+        commit: BackgroundCommandCommit<'_>,
     ) -> Result<CommandOutcome, EngineError> {
-        if let Some(j) = journal {
-            updated_session.record_outcome_to_journal(j, command_id, params, outcome.mutated)?;
+        let BackgroundCommandCommit { updated_session, expected_mutation_seq, expected_session_id, command_id, params, outcome, prev_active } =
+            commit;
+        if self.shell.mutation_seq.0 != expected_mutation_seq || self.session.session_id() != expected_session_id {
+            return Err(EngineError::with_code(
+                curvebook_doc::ErrorCode::Conflict,
+                "Document changed while background operation was running; discarding stale result.",
+            )
+            .with_remediation("Re-run the operation against the updated document if needed."));
         }
-        self.session = updated_session;
-        if outcome.mutated {
+        let mutated = outcome.mutated;
+        self.session.commit_worker_session_with_journal(updated_session, journal, command_id, params, mutated)?;
+        if mutated {
             *self.shell.mutation_seq = self.shell.mutation_seq.saturating_add(1);
         }
         let outcome = self.finish_ui_command_execution(command_id, None, true, prev_active.clone(), outcome);

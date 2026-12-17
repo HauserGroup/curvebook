@@ -523,7 +523,7 @@ fn recovery_enabled_large_workbook_cell_edits_use_incremental_wal_and_recover() 
     {
         let win = app.runtime_mut().window_mut(win_id)?;
         win.attach_recovery_journal(journal);
-        win.checkpoint_recovery_journal()?;
+        let _ = win.checkpoint_recovery_journal()?;
     }
     assert_eq!(snapshots.load(Ordering::Acquire), 1);
     renews.store(0, Ordering::Release);

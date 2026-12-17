@@ -3,18 +3,19 @@
 
 //! Lock-free UI hang watchdog, privacy-clean stall reporting, and troubleshooting diagnostics.
 //!
-//! Tracks active UI frame phases via atomics (`SystemTime::UNIX_EPOCH` timestamps) alongside
-//! bounded ring buffers of recent command IDs (last 8) and frame durations (last 16). A low-cost
+//! Tracks active UI frame phases via atomics (monotonic [`Instant`] offsets) alongside bounded
+//! ring buffers of recent command IDs (last 8) and frame durations (last 16). A low-cost
 //! background thread polls every 500 ms and writes an atomic, privacy-clean `hang-report-<pid>.txt`
 //! under `<data_dir>/logs/` if an unpaused frame exceeds 3,000 ms, removing it upon recovery.
-//! Stale reports left by force-killed sessions are detected and rotated on startup.
+//! Active hang reports are guarded by a per-PID advisory lock (`hang-report-<pid>.lock`) so
+//! live peer instances are never mistaken for force-killed sessions during startup rotation.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use curvebook_platform::ConfinedDir;
 use curvebook_platform::fs::AtomicWriteGuard;
@@ -37,6 +38,7 @@ const MAX_COMMAND_ID_LEN: usize = 64;
 
 const HANG_REPORT_PREFIX: &str = "hang-report-";
 const HANG_REPORT_SUFFIX: &str = ".txt";
+const HANG_REPORT_LOCK_SUFFIX: &str = ".lock";
 
 /// Coarse UI execution phase tracked lock-free on [`HangBeacon`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,7 +125,8 @@ fn sanitize_single_line(input: &str, max_len: usize) -> String {
 
 /// Lock-free UI liveness beacon paired with bounded diagnostic ring buffers.
 pub struct HangBeacon {
-    frame_start_epoch_ms: AtomicU64,
+    origin: Instant,
+    frame_start_mono_ms: AtomicU64,
     phase: AtomicU8,
     paused: AtomicBool,
     pause_depth: AtomicU32,
@@ -146,7 +149,8 @@ impl HangBeacon {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            frame_start_epoch_ms: AtomicU64::new(0),
+            origin: Instant::now(),
+            frame_start_mono_ms: AtomicU64::new(0),
             phase: AtomicU8::new(HangPhase::Idle as u8),
             paused: AtomicBool::new(false),
             pause_depth: AtomicU32::new(0),
@@ -159,32 +163,39 @@ impl HangBeacon {
         }
     }
 
-    /// Begin or advance a UI frame phase at the current wall-clock epoch millisecond.
-    pub fn enter_phase(&self, phase: HangPhase) {
-        self.enter_phase_at(phase, now_epoch_ms());
+    /// Monotonic millisecond offset (>= 1) relative to this beacon's creation [`Instant`].
+    #[must_use]
+    pub fn monotonic_ms(&self) -> u64 {
+        let elapsed = u64::try_from(self.origin.elapsed().as_millis()).unwrap_or(u64::MAX);
+        elapsed.saturating_add(1)
     }
 
-    /// Begin or advance a UI frame phase at an explicit epoch millisecond (deterministic for tests).
-    pub fn enter_phase_at(&self, phase: HangPhase, epoch_ms: u64) {
+    /// Begin or advance a UI frame phase using this beacon's monotonic clock (`CB-1308`).
+    pub fn enter_phase(&self, phase: HangPhase) {
+        self.enter_phase_at(phase, self.monotonic_ms());
+    }
+
+    /// Begin or advance a UI frame phase at an explicit monotonic millisecond offset (`>= 1`).
+    pub fn enter_phase_at(&self, phase: HangPhase, mono_ms: u64) {
         self.phase.store(phase as u8, Ordering::Release);
         if phase == HangPhase::Idle {
-            self.frame_start_epoch_ms.store(0, Ordering::Release);
-        } else if self.frame_start_epoch_ms.load(Ordering::Acquire) == 0 {
-            self.frame_start_epoch_ms.store(epoch_ms.max(1), Ordering::Release);
+            self.frame_start_mono_ms.store(0, Ordering::Release);
+        } else if self.frame_start_mono_ms.load(Ordering::Acquire) == 0 {
+            self.frame_start_mono_ms.store(mono_ms.max(1), Ordering::Release);
         }
     }
 
-    /// Mark the active UI frame finished, recording its elapsed duration in the ring buffer.
+    /// Mark the active UI frame finished, recording its elapsed monotonic duration in the ring buffer.
     pub fn end_frame(&self) {
-        self.end_frame_at(now_epoch_ms());
+        self.end_frame_at(self.monotonic_ms());
     }
 
-    /// Mark the active UI frame finished at an explicit epoch millisecond.
-    pub fn end_frame_at(&self, epoch_ms: u64) {
-        let start = self.frame_start_epoch_ms.swap(0, Ordering::AcqRel);
+    /// Mark the active UI frame finished at an explicit monotonic millisecond offset.
+    pub fn end_frame_at(&self, mono_ms: u64) {
+        let start = self.frame_start_mono_ms.swap(0, Ordering::AcqRel);
         self.phase.store(HangPhase::Idle as u8, Ordering::Release);
         if start > 0 {
-            let elapsed = epoch_ms.saturating_sub(start);
+            let elapsed = mono_ms.saturating_sub(start);
             let elapsed_u32 = u32::try_from(elapsed).unwrap_or(u32::MAX);
             self.record_frame_duration_ms(elapsed_u32);
         }
@@ -214,13 +225,14 @@ impl HangBeacon {
         HangPhase::from_u8(self.phase.load(Ordering::Acquire))
     }
 
-    /// Compute the active unpaused stall duration in milliseconds, or `None` when idle or paused.
+    /// Compute the active unpaused stall duration in milliseconds using monotonic offsets, or
+    /// `None` when idle or paused.
     #[must_use]
-    pub fn elapsed_stall_ms(&self, now_ms: u64) -> Option<(HangPhase, u64)> {
+    pub fn elapsed_stall_ms(&self, now_mono_ms: u64) -> Option<(HangPhase, u64)> {
         if self.is_paused() {
             return None;
         }
-        let start = self.frame_start_epoch_ms.load(Ordering::Acquire);
+        let start = self.frame_start_mono_ms.load(Ordering::Acquire);
         if start == 0 {
             return None;
         }
@@ -228,7 +240,7 @@ impl HangBeacon {
         if phase == HangPhase::Idle {
             return None;
         }
-        Some((phase, now_ms.saturating_sub(start)))
+        Some((phase, now_mono_ms.saturating_sub(start)))
     }
 
     /// Record a sanitized command ID into the bounded ring buffer (last 8 commands).
@@ -395,16 +407,67 @@ pub fn hang_report_filename(pid: u32) -> String {
     format!("{HANG_REPORT_PREFIX}{pid}{HANG_REPORT_SUFFIX}")
 }
 
+fn hang_report_lock_filename(pid: u32) -> String {
+    format!("{HANG_REPORT_PREFIX}{pid}{HANG_REPORT_LOCK_SUFFIX}")
+}
+
 fn rotated_hang_report_filename(index: usize) -> String {
     format!("hang-report.{index}.txt")
 }
 
-fn parse_active_hang_report_pid(file_name: &str) -> Option<u32> {
-    let middle = file_name.strip_prefix(HANG_REPORT_PREFIX)?.strip_suffix(HANG_REPORT_SUFFIX)?;
+fn parse_pid_between(file_name: &str, prefix: &str, suffix: &str) -> Option<u32> {
+    let middle = file_name.strip_prefix(prefix)?.strip_suffix(suffix)?;
     if middle.is_empty() || !middle.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     middle.parse::<u32>().ok()
+}
+
+fn parse_active_hang_report_pid(file_name: &str) -> Option<u32> {
+    parse_pid_between(file_name, HANG_REPORT_PREFIX, HANG_REPORT_SUFFIX)
+}
+
+fn parse_hang_report_lock_pid(file_name: &str) -> Option<u32> {
+    parse_pid_between(file_name, HANG_REPORT_PREFIX, HANG_REPORT_LOCK_SUFFIX)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PeerLockStatus {
+    Unlocked,
+    LockedByLivePeer,
+    Unavailable,
+}
+
+fn try_acquire_hang_report_lock(logs_dir: &Path, lock_file_name: &str) -> Option<std::fs::File> {
+    let dir = ConfinedDir::create_ambient_dir_all_and_open(logs_dir).ok()?;
+    let file = dir.open_regular_file_append(Path::new(lock_file_name)).ok()?;
+    match file.try_lock() {
+        Ok(()) => Some(file),
+        Err(_) => None,
+    }
+}
+
+fn check_peer_hang_report_lock(dir: &ConfinedDir, pid: u32) -> PeerLockStatus {
+    let lock_name = hang_report_lock_filename(pid);
+    let lock_rel = Path::new(&lock_name);
+    match dir.symlink_metadata_if_exists(lock_rel) {
+        Ok(None) => PeerLockStatus::Unlocked,
+        Ok(Some(meta)) if !meta.is_symlink && meta.is_file => {
+            let Ok(file) = dir.open_regular_file_append(lock_rel) else {
+                return PeerLockStatus::Unavailable;
+            };
+            match file.try_lock() {
+                Ok(()) => {
+                    drop(file);
+                    let _ = dir.remove_file(lock_rel);
+                    PeerLockStatus::Unlocked
+                }
+                Err(std::fs::TryLockError::WouldBlock) => PeerLockStatus::LockedByLivePeer,
+                Err(std::fs::TryLockError::Error(_)) => PeerLockStatus::Unavailable,
+            }
+        }
+        Ok(Some(_)) | Err(_) => PeerLockStatus::Unavailable,
+    }
 }
 
 fn write_hang_report_atomic(logs_dir: &Path, file_name: &str, content: &str) -> Result<(), String> {
@@ -455,18 +518,32 @@ pub fn inspect_and_rotate_stale_hang_reports(logs_dir: &Path, current_pid: u32) 
     let dir = ConfinedDir::open_ambient(logs_dir).ok()?;
     let entries = dir.list_entry_names().ok()?;
     let mut stale: Vec<(u32, String)> = Vec::new();
+    let mut lock_pids: Vec<u32> = Vec::new();
     for entry in entries {
         let Some(name) = entry.to_str() else {
             continue;
         };
+        if let Some(lock_pid) = parse_hang_report_lock_pid(name) {
+            if lock_pid != current_pid {
+                lock_pids.push(lock_pid);
+            }
+            continue;
+        }
         let Some(pid) = parse_active_hang_report_pid(name) else {
             continue;
         };
         if pid == current_pid {
             continue;
         }
-        if matches!(dir.symlink_metadata_if_exists(Path::new(name)), Ok(Some(meta)) if !meta.is_symlink && meta.is_file) {
+        if matches!(dir.symlink_metadata_if_exists(Path::new(name)), Ok(Some(meta)) if !meta.is_symlink && meta.is_file)
+            && check_peer_hang_report_lock(&dir, pid) == PeerLockStatus::Unlocked
+        {
             stale.push((pid, name.to_owned()));
+        }
+    }
+    for lock_pid in lock_pids {
+        if !stale.iter().any(|(pid, _)| *pid == lock_pid) {
+            let _ = check_peer_hang_report_lock(&dir, lock_pid);
         }
     }
     if stale.is_empty() {
@@ -503,6 +580,8 @@ pub struct HangWatchdog {
     join: Option<JoinHandle<()>>,
     logs_dir: PathBuf,
     report_file_name: String,
+    lock_file_name: String,
+    lock_file: Option<std::fs::File>,
 }
 
 impl HangWatchdog {
@@ -517,6 +596,8 @@ impl HangWatchdog {
     pub fn spawn_with_config(beacon: Arc<HangBeacon>, logs_dir: PathBuf, poll_interval: Duration, threshold_ms: u64, pid: u32) -> Option<Self> {
         let (stop_tx, stop_rx) = mpsc::channel();
         let report_file_name = hang_report_filename(pid);
+        let lock_file_name = hang_report_lock_filename(pid);
+        let lock_file = try_acquire_hang_report_lock(&logs_dir, &lock_file_name);
         let thread_logs_dir = logs_dir.clone();
         let thread_file_name = report_file_name.clone();
 
@@ -524,6 +605,7 @@ impl HangWatchdog {
             .name(String::from("curvebook-hang-watch"))
             .spawn(move || {
                 let mut stall_active = false;
+                let mut report_written = false;
                 let mut last_stall_ms = 0u64;
                 let mut last_phase = HangPhase::Idle;
                 loop {
@@ -531,16 +613,22 @@ impl HangWatchdog {
                         Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
                     }
-                    let now_ms = now_epoch_ms();
-                    if let Some((phase, elapsed_ms)) = beacon.elapsed_stall_ms(now_ms)
+                    if let Some((phase, elapsed_ms)) = beacon.elapsed_stall_ms(beacon.monotonic_ms())
                         && elapsed_ms >= threshold_ms
                     {
                         last_stall_ms = elapsed_ms;
                         last_phase = phase;
                         if !stall_active {
-                            let report = beacon.format_hang_report(elapsed_ms, phase, pid, now_ms);
-                            if write_hang_report_atomic(&thread_logs_dir, &thread_file_name, &report).is_ok() {
-                                stall_active = true;
+                            stall_active = true;
+                            let report = beacon.format_hang_report(elapsed_ms, phase, pid, now_epoch_ms());
+                            match write_hang_report_atomic(&thread_logs_dir, &thread_file_name, &report) {
+                                Ok(()) => report_written = true,
+                                Err(err) => {
+                                    crate::startup_log::log_line(
+                                        "hang_watch.report_error",
+                                        &format!("failed to write hang report `{thread_file_name}`: {err}"),
+                                    );
+                                }
                             }
                             crate::startup_log::log_line(
                                 "hang_watch.stall",
@@ -549,7 +637,10 @@ impl HangWatchdog {
                         }
                     } else if stall_active {
                         beacon.record_stall_recovery(last_stall_ms);
-                        remove_hang_report_best_effort(&thread_logs_dir, &thread_file_name);
+                        if report_written {
+                            remove_hang_report_best_effort(&thread_logs_dir, &thread_file_name);
+                            report_written = false;
+                        }
                         crate::startup_log::log_line(
                             "hang_watch.recovered",
                             &format!("UI recovered after {}ms stall in phase={}", last_stall_ms, last_phase.label()),
@@ -558,13 +649,13 @@ impl HangWatchdog {
                         last_stall_ms = 0;
                     }
                 }
-                if stall_active {
+                if report_written {
                     remove_hang_report_best_effort(&thread_logs_dir, &thread_file_name);
                 }
             })
             .ok()?;
 
-        Some(Self { stop_tx: Some(stop_tx), join: Some(join), logs_dir, report_file_name })
+        Some(Self { stop_tx: Some(stop_tx), join: Some(join), logs_dir, report_file_name, lock_file_name, lock_file })
     }
 }
 
@@ -576,7 +667,9 @@ impl Drop for HangWatchdog {
         if let Some(handle) = self.join.take() {
             let _ = handle.join();
         }
+        drop(self.lock_file.take());
         remove_hang_report_best_effort(&self.logs_dir, &self.report_file_name);
+        remove_hang_report_best_effort(&self.logs_dir, &self.lock_file_name);
     }
 }
 
@@ -714,6 +807,96 @@ mod tests {
         assert_eq!(std::fs::read_to_string(logs_dir.join("hang-report.2.txt")).expect("read .2"), "old-1");
         assert_eq!(std::fs::read_to_string(logs_dir.join("hang-report.3.txt")).expect("read .3"), "old-2");
         assert!(!logs_dir.join("hang-report.4.txt").exists(), "rotated history must stay bounded");
+
+        let _ = std::fs::remove_dir_all(&logs_dir);
+    }
+
+    #[test]
+    fn cb_1307_watchdog_tracks_stall_and_recovery_when_report_write_fails() {
+        let base_dir = fresh_temp_dir("cb1307_unwritable");
+        let blocking_file = base_dir.join("not_a_dir");
+        std::fs::write(&blocking_file, b"blocker").expect("create regular file");
+        let unwritable_logs = blocking_file.join("logs");
+
+        let beacon = Arc::new(HangBeacon::new());
+        let watchdog =
+            HangWatchdog::spawn_with_config(Arc::clone(&beacon), unwritable_logs, Duration::from_millis(10), 25, 777_777).expect("spawn watchdog");
+
+        beacon.enter_phase(HangPhase::Ui);
+        std::thread::sleep(Duration::from_millis(80));
+        beacon.end_frame();
+
+        let mut recovered = false;
+        for _ in 0..40 {
+            let (stalls, max_ms) = beacon.stall_stats();
+            if stalls == 1 && max_ms >= 25 {
+                recovered = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(recovered, "CB-1307: stall_active and recovery metrics must still work when report write fails");
+
+        drop(watchdog);
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn cb_1308_hang_beacon_uses_monotonic_clock_for_live_durations() {
+        let beacon = HangBeacon::new();
+        let t0 = beacon.monotonic_ms();
+        beacon.enter_phase(HangPhase::Logic);
+        std::thread::sleep(Duration::from_millis(15));
+        let (phase, elapsed) = beacon.elapsed_stall_ms(beacon.monotonic_ms()).expect("active stall");
+        assert_eq!(phase, HangPhase::Logic);
+        assert!((10..5_000).contains(&elapsed), "CB-1308: elapsed must come from monotonic Instant, got {elapsed}ms");
+
+        beacon.end_frame();
+        assert_eq!(beacon.elapsed_stall_ms(beacon.monotonic_ms()), None);
+        let frames = beacon.recent_frame_ms_snapshot();
+        assert_eq!(frames.len(), 1);
+        assert!(frames.first().copied().is_some_and(|ms| (10..5_000).contains(&ms)));
+        assert!(beacon.monotonic_ms() >= t0);
+    }
+
+    #[test]
+    fn cb_1266_live_peer_advisory_lock_prevents_rotation_until_peer_dies() {
+        let logs_dir = fresh_temp_dir("cb1266_peer_lock");
+        let beacon = Arc::new(HangBeacon::new());
+        let peer_pid = 888_888;
+        let report_path = logs_dir.join(hang_report_filename(peer_pid));
+        let lock_path = logs_dir.join(hang_report_lock_filename(peer_pid));
+
+        let peer_watchdog =
+            HangWatchdog::spawn_with_config(Arc::clone(&beacon), logs_dir.clone(), Duration::from_millis(15), 30, peer_pid).expect("spawn peer");
+        assert!(lock_path.is_file(), "watchdog must hold peer advisory lockfile");
+
+        beacon.enter_phase(HangPhase::Ui);
+        let mut wrote = false;
+        for _ in 0..40 {
+            if report_path.is_file() {
+                wrote = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert!(wrote, "peer watchdog must write active hang report");
+
+        // While peer_watchdog is alive and holding its lock, another instance must NOT steal/rotate its report.
+        assert_eq!(inspect_and_rotate_stale_hang_reports(&logs_dir, std::process::id()), None);
+        assert!(report_path.is_file(), "CB-1266: live peer hang report must remain untouched");
+        assert!(!logs_dir.join("hang-report.1.txt").exists());
+
+        // Simulate a force-killed peer: write an unlocked stale report + stale lockfile (no open lock holder).
+        drop(peer_watchdog);
+        std::fs::write(&report_path, "CurveBook UI Hang Report\nphase: logic\nstall_ms: 5100\n").expect("write crashed report");
+        std::fs::write(&lock_path, b"").expect("write unlocked stale lockfile");
+
+        let notice = inspect_and_rotate_stale_hang_reports(&logs_dir, std::process::id()).expect("unlocked crashed report must rotate");
+        assert!(notice.contains("pid=888888"));
+        assert!(!report_path.exists());
+        assert!(!lock_path.exists(), "stale unlocked lockfile should be cleaned up");
+        assert!(logs_dir.join("hang-report.1.txt").is_file());
 
         let _ = std::fs::remove_dir_all(&logs_dir);
     }
