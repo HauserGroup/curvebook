@@ -755,6 +755,12 @@ impl AnalysisSpec {
         if let Some(estimand) = &self.target_estimand {
             validate_title(estimand)?;
         }
+        if let AnalysisKind::TwoGroupComparison(ref tg) = self.kind
+            && let Some(ref eq) = tg.equivalence
+            && let Some(ref reason) = eq.reason
+        {
+            validate_title(reason)?;
+        }
         if self.first_non_finite_float().is_some() {
             return Err(DocError::InvalidAnalysisSpec { reason: "analysis specification contains a non-finite float" });
         }
@@ -1110,5 +1116,22 @@ mod linear_spec_tests {
             .expect("valid linear regression spec");
         missing_source.source_sheet_id = None;
         assert!(matches!(missing_source.validate(), Err(DocError::InvalidAnalysisSpec { .. })));
+
+        // Oversized EquivalenceSpec::reason fails validate_structural with TitleTooLong.
+        let oversized_reason = "r".repeat(crate::error::MAX_TITLE_BYTES + 1);
+        let eq_spec = super::TwoGroupSpec {
+            equivalence: Some(super::EquivalenceSpec {
+                lower: -1.0,
+                upper: 1.0,
+                unit: super::EquivalenceBoundsUnit::Raw,
+                reason: Some(oversized_reason),
+            }),
+            ..super::TwoGroupSpec::default()
+        };
+        let eq_analysis = AnalysisSpec::new("analysis_eq", "table_1", AnalysisKind::TwoGroupComparison(eq_spec));
+        assert!(matches!(
+            eq_analysis,
+            Err(DocError::TitleTooLong { max, .. }) if max == crate::error::MAX_TITLE_BYTES
+        ));
     }
 }

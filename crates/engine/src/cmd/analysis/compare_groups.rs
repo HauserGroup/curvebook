@@ -107,6 +107,9 @@ fn validate_two_group_spec_semantics(spec: &TwoGroupSpec) -> Result<(), EngineEr
         if !curvebook_stats::two_group::two_group_method_supports_tost(spec.method) {
             return Err(bad_input("`equivalence` (TOST) is only supported for UnpairedT, WelchT, PairedT, and OneSampleT"));
         }
+        if let Some(ref reason) = eq.reason {
+            curvebook_doc::validate_title(reason)?;
+        }
     }
     if let Some(boot) = spec.bootstrap_ci {
         validate_bootstrap_ci_spec(boot)?;

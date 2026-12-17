@@ -123,6 +123,31 @@ fn d1_oracle_general_ancova_type1_type3_emms_homogeneity_and_pairwise_match_r_4_
             ("type1_resid_ss", cell_num(&tbl1.rows[3][0]).into()),
         ],
     );
+
+    // CB-1303: ANCOVA with unadjusted Fisher's LSD must label Marginal CI, Unadjusted P, and SP8.6 footnote.
+    let spec_lsd = AnalysisSpec::new(
+        SheetId::new("res-anc-lsd"),
+        sheet.id.clone(),
+        AnalysisKind::Ancova(AncovaSpec {
+            response_column: 3,
+            group_column: 0,
+            covariate_columns: vec![1, 2],
+            ss_type: SumOfSquaresType::TypeIII,
+            test_homogeneity_of_slopes: false,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::FisherLsd, threshold: 0.05, ..MultiplicitySpec::default() },
+            ..AncovaSpec::default()
+        }),
+    )
+    .unwrap();
+    let rs_lsd = run_anova_analysis(&sheet, &spec_lsd).unwrap();
+    let lsd_tab = rs_lsd.tabs.iter().find(|t| t.id == "ancova-posthoc").unwrap();
+    assert!(lsd_tab.column_headers.iter().any(|h| h == "Unadjusted P"), "headers={:?}", lsd_tab.column_headers);
+    assert!(lsd_tab.column_headers.iter().any(|h| h == "95% Marginal CI of Diff."), "headers={:?}", lsd_tab.column_headers);
+    let lsd_notes = lsd_tab.footnotes.join(" ");
+    assert!(
+        lsd_notes.contains("Expected false positives under the universal null"),
+        "expected SP8.6 family footnote on ANCOVA FisherLsd tab: {lsd_notes}"
+    );
 }
 
 #[test]

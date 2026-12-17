@@ -546,6 +546,120 @@
           }
         }
       ]
+    },
+    {
+      "id": "trimmed_means_posthoc_holm_20pct",
+      "kind": "tool",
+      "source": "SciPy 1.18.1 scipy.stats.ttest_ind(..., equal_var=False, trim=0.20) + Holm (1979) step-down adjustment",
+      "inputs": {
+        "g1": [
+          1.0,
+          2.0,
+          2.5,
+          3.0,
+          3.2,
+          3.8,
+          4.0,
+          4.5,
+          5.0,
+          22.0
+        ],
+        "g2": [
+          3.1,
+          3.5,
+          4.0,
+          4.4,
+          4.9,
+          5.2,
+          5.8,
+          6.1,
+          6.9,
+          7.5,
+          35.0
+        ],
+        "g3": [
+          5.0,
+          5.5,
+          6.0,
+          6.8,
+          7.2,
+          7.9,
+          8.5,
+          9.0,
+          9.8,
+          10.5,
+          11.2,
+          50.0
+        ],
+        "trim_proportion": 0.2
+      },
+      "assertions": [
+        {
+          "name": "pair_diff",
+          "expected": [
+            -1.8285714285714283,
+            -4.7124999999999986,
+            -2.8839285714285703
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "pair_t",
+          "expected": [
+            -2.4233275146775939,
+            -5.0280417181597032,
+            -2.8803751055000157
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "pair_df",
+          "expected": [
+            10.824104591498944,
+            10.815118808340635,
+            12.335741481961639
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-11,
+            "rel_tol": 1e-11
+          }
+        },
+        {
+          "name": "pair_raw_p",
+          "expected": [
+            0.03413815844861802,
+            0.0004056522996955886,
+            0.013486506949756944
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        },
+        {
+          "name": "pair_holm_p",
+          "expected": [
+            0.03413815844861802,
+            0.0012169568990867659,
+            0.026973013899513888
+          ],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-09,
+            "rel_tol": 1e-09
+          }
+        }
+      ]
     }
   ],
   "versions": {

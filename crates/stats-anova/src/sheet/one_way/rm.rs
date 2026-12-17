@@ -583,10 +583,7 @@ fn run_grouped_run_blocked_anova_sheet(
         }
         runs.push(RunBlockInput { run_label, condition_replicates: cond_reps });
     }
-    let ref_cond = match anova_spec.multiplicity.method {
-        MultiplicityMethod::Dunnett { control_column } => indices.iter().position(|&idx| idx == control_column).unwrap_or(0),
-        _ => 0,
-    };
+    let ref_cond = anova_spec.multiplicity.effective_control_column().and_then(|cc| indices.iter().position(|&idx| idx == cc)).unwrap_or(0);
     let rb = run_blocked_comparison(&cond_labels, &runs, ref_cond, confidence)?;
     let geisser_greenhouse = matches!(anova_spec.method, OneWayMethod::RepeatedMeasures { geisser_greenhouse: true });
     let p_eff = if geisser_greenhouse { rb.anova.p_greenhouse_geisser } else { rb.anova.p_uncorrected };
@@ -709,6 +706,11 @@ fn run_grouped_run_blocked_anova_sheet(
             rb.contributing_runs.join(", ")
         ),
     ));
+    if non_numeric_cells > 0 {
+        append_ignored_text_checklist_and_footnote(out, "Run-blocked one-way ANOVA", &[(String::from("Selected columns"), non_numeric_cells)]);
+    }
+    append_small_sample_note(&mut out.checklist, &[rb.n_runs], "runs");
+    append_uncheckable_assumptions(&mut out.checklist, None);
     sanitize_result_sheet_floats(out)?;
     Ok(out.clone())
 }

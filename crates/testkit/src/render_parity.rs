@@ -128,8 +128,7 @@ pub fn delta_e2000(lab1: [f64; 3], lab2: [f64; 3]) -> f64 {
     let c1_ab = a1.hypot(b1);
     let c2_ab = a2.hypot(b2);
     let c_bar_ab = 0.5 * (c1_ab + c2_ab);
-    let c_bar_ab7 = c_bar_ab.powi(7);
-    let g = 0.5 * (1.0 - (c_bar_ab7 / (c_bar_ab7 + POW_25_7)).sqrt());
+    let g = 0.5 * (1.0 - c7_ratio(c_bar_ab).sqrt());
 
     let a1_prime = (1.0 + g) * a1;
     let a2_prime = (1.0 + g) * a2;
@@ -183,8 +182,7 @@ pub fn delta_e2000(lab1: [f64; 3], lab2: [f64; 3]) -> f64 {
     let theta_arg = (h_bar_prime_deg - 275.0) / 25.0;
     let delta_theta = 30.0 * (-(theta_arg * theta_arg)).exp();
 
-    let c_bar_prime7 = c_bar_prime.powi(7);
-    let r_c = 2.0 * (c_bar_prime7 / (c_bar_prime7 + POW_25_7)).sqrt();
+    let r_c = 2.0 * c7_ratio(c_bar_prime).sqrt();
 
     let l_minus_50_sq = (l_bar_prime - 50.0) * (l_bar_prime - 50.0);
     let s_l = 1.0 + (0.015 * l_minus_50_sq) / (20.0 + l_minus_50_sq).sqrt();
@@ -198,6 +196,18 @@ pub fn delta_e2000(lab1: [f64; 3], lab2: [f64; 3]) -> f64 {
 
     let radicand = term_l * term_l + term_c * term_c + term_h * term_h + r_t * term_c * term_h;
     if radicand <= 0.0 { 0.0 } else { radicand.sqrt() }
+}
+
+/// Evaluate $C^7 / (C^7 + 25^7)$ without `f64` overflow at large chroma $C > 25$.
+#[inline]
+fn c7_ratio(c: f64) -> f64 {
+    if c > 25.0 {
+        let r = 25.0 / c;
+        1.0 / (1.0 + r.powi(7))
+    } else {
+        let c7 = c.powi(7);
+        c7 / (c7 + POW_25_7)
+    }
 }
 
 /// Hue angle $h' \in [0^\circ, 360^\circ)$ per Sharma et al. (2005) Eq. (7).
@@ -367,6 +377,14 @@ mod tests {
             assert!(delta_e2000(bad, valid).is_nan(), "expected NaN for bad left input {bad:?}");
             assert!(delta_e2000(valid, bad).is_nan(), "expected NaN for bad right input {bad:?}");
         }
+    }
+
+    #[test]
+    fn delta_e2000_large_finite_chroma_does_not_overflow_to_nan() {
+        let same = delta_e2000([50.0, 1e50, 0.0], [50.0, 1e50, 0.0]);
+        assert!(same.is_finite() && same == 0.0, "expected 0.0 for identical large finite Lab, got {same}");
+        let shifted = delta_e2000([50.0, 1e50, 0.0], [51.0, 1e50, 0.0]);
+        assert!(shifted.is_finite() && shifted > 0.0, "expected positive finite delta E, got {shifted}");
     }
 
     #[test]

@@ -813,6 +813,85 @@ pub(crate) fn append_one_way_checklist(
     curvebook_stats_core::common::append_small_sample_note(&mut out.checklist, &group_ns, "per group");
 }
 
+/// Pairwise Yuen (1974) trimmed-mean contrasts with Welch-type degrees of freedom
+/// (Wilcox, 2017, §5.3 & §7.6) and requested multiplicity adjustment.
+pub(super) fn append_trimmed_means_multiplicity(
+    out: &mut ResultSheet,
+    inputs: &[GroupComparisonInput],
+    tr: &crate::results::TrimmedMeansAnovaResult,
+    mult: &MultiplicitySpec,
+    p_fmt: PValueFormat,
+    confidence: ConfidenceLevel,
+) -> Result<(), StatsError> {
+    let family = curvebook_stats_core::multiplicity::validate_multiplicity_family_spec(mult)?;
+    let proc_req = MultiplicityProcedure::from(mult.method);
+    if proc_req == MultiplicityProcedure::None {
+        return Ok(());
+    }
+    if matches!(proc_req, MultiplicityProcedure::DunnRankSum | MultiplicityProcedure::LinearTrend) {
+        return Err(StatsError::IncompatibleAnalysisSpec {
+            expected: "parametric or FDR post-hoc procedure on trimmed-mean contrasts (None, HolmBonferroni, Bonferroni, Sidak, Hochberg, Hommel, HolmSidak, FisherLsd, Scheffe, GamesHowell, TamhaneT2, DunnettT3, Dunnett, or FDR)",
+        });
+    }
+    let pair_indices = resolve_family_pair_positions(inputs, &family)?;
+    let mut entries = Vec::with_capacity(pair_indices.len());
+    for (i, j) in pair_indices {
+        let (Some(ga), Some(gb), Some(ta), Some(tb)) = (inputs.get(i), inputs.get(j), tr.groups.get(i), tr.groups.get(j)) else {
+            return Err(StatsError::DimensionMismatch { expected: inputs.len(), actual: tr.groups.len() });
+        };
+        let se = ta.trimmed_se.hypot(tb.trimmed_se);
+        // Scale-invariant Welch-Yuen df using normalized SE ratios (Yuen 1974; Wilcox 2017, §5.3).
+        let max_se = ta.trimmed_se.max(tb.trimmed_se);
+        let (sa, sb) = (ta.trimmed_se / max_se, tb.trimmed_se / max_se);
+        let s_norm = sa.hypot(sb);
+        let (r_a, r_b) = (sa / s_norm, sb / s_norm);
+        let (r_a2, r_b2) = (r_a * r_a, r_b * r_b);
+        let df_denom = (r_a2 * r_a2) / ((ta.effective_n - 1) as f64) + (r_b2 * r_b2) / ((tb.effective_n - 1) as f64);
+        let df = if df_denom.is_finite() && df_denom > 0.0 { 1.0 / df_denom } else { 1.0 };
+        entries.push(NamedSliceContrast {
+            id_a: ga.index,
+            id_b: gb.index,
+            label_a: ga.label.as_str(),
+            label_b: gb.label.as_str(),
+            diff: ta.trimmed_mean - tb.trimmed_mean,
+            se,
+            df,
+        });
+    }
+    let sig_alpha = mult.effective_significance_alpha(confidence.alpha());
+    let (title, details) = if proc_req == MultiplicityProcedure::Scheffe {
+        (
+            "Multiple comparisons (Yuen trimmed-mean Scheffe)",
+            crate::posthoc::eval_scheffe_contrast_entries(
+                &entries,
+                1,
+                inputs.len(),
+                sig_alpha,
+                confidence.alpha(),
+                mult.report_confidence_intervals,
+            )?,
+        )
+    } else {
+        (
+            "Multiple comparisons (Yuen trimmed-mean t tests)",
+            compare_independent_contrast_family(&entries, proc_req, sig_alpha, confidence.alpha(), mult.report_confidence_intervals)?,
+        )
+    };
+    let trim_pct = tr.trim_proportion * 100.0;
+    push_pairwise_outputs_with_footnote(
+        out,
+        &details,
+        "multiple-comparisons",
+        title,
+        p_fmt,
+        confidence,
+        Some(format!(
+            "Pairwise Yuen (1974) trimmed-mean contrasts with Welch-type degrees of freedom (Wilcox 2017, §7.6; {trim_pct:.1}% trimmed per tail) and requested multiplicity adjustment."
+        )),
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]

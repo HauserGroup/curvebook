@@ -32,8 +32,8 @@ mod tests;
 
 pub(crate) use factorial_families::{FactorialMultiplicityOpts, run_factorial_multiplicity_with_options};
 pub(crate) use families::{
-    ContrastFamilyEval, collect_factor_pairs, compare_contrast_family, compare_independent_contrast_family, mark_pair_significance,
-    push_pairwise_outputs_with_footnote, zero_se_pair,
+    ContrastFamilyEval, collect_factor_pairs, compare_contrast_family, compare_independent_contrast_family, eval_scheffe_contrast_entries,
+    mark_pair_significance, push_pairwise_outputs_with_footnote, zero_se_pair,
 };
 
 #[derive(Debug, Clone)]

@@ -566,6 +566,10 @@ mod tests {
             (AxisScale::Symlog10 { linthresh: 1.0 }, -1e308),
             (AxisScale::Symlog10 { linthresh: 0.01 }, 1e308),
             (AxisScale::Symlog10 { linthresh: 0.01 }, -1e308),
+            (AxisScale::Symlog10 { linthresh: 1e-200 }, 1e200),
+            (AxisScale::Symlog10 { linthresh: 1e-200 }, -1e200),
+            (AxisScale::Symlog10 { linthresh: 1e200 }, 1e300),
+            (AxisScale::Symlog10 { linthresh: 1e200 }, -1e300),
             // Asinh: standard, linear core (`|u| << scale`), subnormals, and near-`1e308`.
             (AxisScale::Asinh { scale: 2.0 }, -150.0),
             (AxisScale::Asinh { scale: 2.0 }, 150.0),
@@ -582,6 +586,10 @@ mod tests {
             (AxisScale::Asinh { scale: 1.0 }, -1e308),
             (AxisScale::Asinh { scale: 0.01 }, 1e308),
             (AxisScale::Asinh { scale: 0.01 }, -1e308),
+            (AxisScale::Asinh { scale: 1e-200 }, 1e200),
+            (AxisScale::Asinh { scale: 1e-200 }, -1e200),
+            (AxisScale::Asinh { scale: 1e200 }, 1e300),
+            (AxisScale::Asinh { scale: 1e200 }, -1e300),
         ];
         for (scale, u) in cases {
             let t = scale.transform(u).unwrap();

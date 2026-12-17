@@ -306,8 +306,29 @@ fn kruskal_wallis_spearman_and_roc_sheets_emit_unreachable_alpha_note() {
     assert_diagnostics_only(&res_sp4, "spearman_n4");
 
     let sheet_sp5 = col_sheet("sp5", &[("X1", &[1.0, 2.0, 3.0, 4.0, 5.0]), ("X2", &[2.0, 4.0, 6.0, 8.0, 10.0]), ("X3", &[5.0, 4.0, 3.0, 2.0, 1.0])]);
-    let res_sp5 = run_kind(&sheet_sp5, kind_sp).unwrap();
+    let res_sp5 = run_kind(&sheet_sp5, kind_sp.clone()).unwrap();
     assert!(!has_unreachable_checklist_note(&res_sp5));
+
+    // CB-1316: Mixed exact (n = 4) and asymptotic (n = 15) Spearman matrix must NOT claim
+    // all-pairs significance could not be reached across the entire matrix.
+    let mut x1 = Vec::with_capacity(15);
+    let mut x2 = Vec::with_capacity(15);
+    for i in 1..=15 {
+        x1.push(i as f64);
+        x2.push((i as f64) * 2.0);
+    }
+    let sheet_sp_mixed = col_sheet("sp-mixed", &[("X1", &x1), ("X2", &x2), ("X3", &[4.0, 3.0, 2.0, 1.0])]);
+    let res_sp_mixed = run_kind(&sheet_sp_mixed, kind_sp).unwrap();
+    let p_tab = res_sp_mixed.tabs.iter().find(|t| t.id == "corr-matrix-p").expect("corr-matrix-p tab");
+    let p_notes = p_tab.footnotes.join(" ");
+    assert!(
+        !p_notes.contains("At these sample sizes after Benjamini-Hochberg FDR adjustment, the smallest attainable exact P value"),
+        "mixed Spearman matrix must not emit all-pairs unreachable note: {p_notes}"
+    );
+    assert!(
+        p_notes.contains("2 of 3 exact test(s) have a smallest attainable P value exceeding alpha"),
+        "expected partial unreachable note for 2 exact n=4 pairs out of 3: {p_notes}"
+    );
 
     // ROC exact Mann-Whitney rank test (complete separation zero-SE fallback: n=(3, 3) -> p_min = 0.10 > 0.05)
     let sheet_roc = col_sheet("roc33", &[("Controls", &[1.0, 2.0, 3.0]), ("Cases", &[5.0, 6.0, 7.0])]);

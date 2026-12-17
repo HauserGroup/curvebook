@@ -168,7 +168,7 @@ pub(super) fn eval_tukey_contrast_entries(
     Ok(out)
 }
 
-pub(super) fn eval_scheffe_contrast_entries(
+pub(crate) fn eval_scheffe_contrast_entries(
     entries: &[NamedSliceContrast<'_>],
     n_slices: usize,
     k_means: usize,
