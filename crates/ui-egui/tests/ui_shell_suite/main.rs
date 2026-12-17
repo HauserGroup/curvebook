@@ -32,6 +32,7 @@ mod gui_sanity_sweeps;
 mod helpers;
 mod i18n_hidpi_a11y;
 mod i18n_theme;
+mod in_situ_definitions;
 mod inspector_alignment;
 mod interaction_hidpi_qol;
 mod makie_inspector_wiring;

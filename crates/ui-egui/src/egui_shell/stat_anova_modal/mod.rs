@@ -18,7 +18,7 @@ use curvebook_doc::{
     AnalysisKind, AnalysisSpec, MixedModelDfMethod, MultiplicityMethod, OneWayAnovaSpec, OneWayMethod, PValueFormat, ProjectDocument,
     ResidualCovariance, SheetId,
 };
-use egui::{Context, CornerRadius, Id, Key, Modifiers, Rect, Stroke, Vec2};
+use egui::{Context, Id, Key, Modifiers, Rect, Stroke, Vec2};
 
 use crate::UiApp;
 use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
@@ -34,7 +34,7 @@ pub use helpers::multiplicity_hover_help;
 pub(super) use helpers::{ClippedTextSpec, column_titles_for_draft, render_clipped_text, render_selectable_status_text};
 
 use design_tab::{render_tab_experimental_design, render_tab_repeated_measures};
-use helpers::{localized_modal_title, modal_clipped_text, post_hoc_banner_name, tab_label};
+use helpers::{localized_modal_title, post_hoc_banner_name, tab_label};
 use multiple_comparisons::{is_non_default_secondary_post_hoc_method, render_tab_multiple_comparisons};
 use options_diagnostics::{render_tab_options, render_tab_residuals};
 
@@ -107,6 +107,7 @@ pub struct SelectedPairsFilterCache {
 pub struct AnovaModalEguiState {
     pub active_tab: AnovaModalTab,
     pub show_method_reference: bool,
+    pub method_reference_focus: Option<super::ui_kit::MethodReferenceDrillUp>,
     pub last_resolved_banner: String,
     pub saved_default_spec: Option<AnalysisSpec>,
     pub open_session_sheet_id: Option<String>,
@@ -121,6 +122,7 @@ impl Default for AnovaModalEguiState {
         Self {
             active_tab: AnovaModalTab::ExperimentalDesign,
             show_method_reference: false,
+            method_reference_focus: None,
             last_resolved_banner: String::new(),
             saved_default_spec: None,
             open_session_sheet_id: None,
@@ -210,26 +212,32 @@ pub fn render_one_way_anova_modal(
 
     let ActiveDialog::EditAnalysisParameters { result_sheet_id } = &app.canvas_dialogs.active_dialog else {
         state.open_session_sheet_id = None;
+        state.method_reference_focus = None;
         state.selected_pairs_filter.clear();
         state.selected_pairs_cache = None;
         state.more_post_hoc_open = false;
         state.why_welch_open = false;
+        super::ui_kit::dismiss_active_term_definition_popover(ctx);
         return ModalCaptureReport { resolved_test_banner: banner, ..ModalCaptureReport::default() };
     };
     let Some(spec) = app.canvas_dialogs.edit_params.draft.as_ref() else {
         state.open_session_sheet_id = None;
+        state.method_reference_focus = None;
         state.selected_pairs_filter.clear();
         state.selected_pairs_cache = None;
         state.more_post_hoc_open = false;
         state.why_welch_open = false;
+        super::ui_kit::dismiss_active_term_definition_popover(ctx);
         return ModalCaptureReport { resolved_test_banner: banner, ..ModalCaptureReport::default() };
     };
     let AnalysisKind::OneWayAnova(anova) = &spec.kind else {
         state.open_session_sheet_id = None;
+        state.method_reference_focus = None;
         state.selected_pairs_filter.clear();
         state.selected_pairs_cache = None;
         state.more_post_hoc_open = false;
         state.why_welch_open = false;
+        super::ui_kit::dismiss_active_term_definition_popover(ctx);
         return ModalCaptureReport { resolved_test_banner: banner, ..ModalCaptureReport::default() };
     };
 
@@ -315,7 +323,15 @@ pub fn render_one_way_anova_modal(
 
     let (state, intents) = shared;
     if out.close_x_clicked {
+        super::ui_kit::dismiss_active_term_definition_popover(ctx);
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+    } else {
+        super::ui_kit::render_active_term_definition_popover(ctx, tokens, meta);
+        if let Some(drill_up) = super::ui_kit::take_method_reference_drill_up(ctx) {
+            state.show_method_reference = true;
+            state.method_reference_focus = Some(drill_up);
+            ctx.request_repaint();
+        }
     }
     let mut report = out.capture;
     report.resolved_test_banner = banner;
@@ -346,8 +362,11 @@ fn sync_modal_state_from_app(
     if state.open_session_sheet_id.as_deref() != Some(result_sheet_id.as_str()) {
         state.open_session_sheet_id = Some(result_sheet_id.as_str().to_owned());
         state.show_method_reference = false;
+        state.method_reference_focus = None;
         state.selected_pairs_filter.clear();
         state.selected_pairs_cache = None;
+        state.why_welch_open = false;
+        super::ui_kit::dismiss_active_term_definition_popover(ctx);
         state.why_welch_open = false;
         state.more_post_hoc_open = !is_create_mode
             && matches!(
@@ -390,6 +409,7 @@ fn handle_modal_keyboard(
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         if state.show_method_reference {
             state.show_method_reference = false;
+            state.method_reference_focus = None;
         } else {
             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
         }
@@ -494,45 +514,50 @@ fn render_tab_contents(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, state: &mut
 }
 
 fn render_method_reference_card(form: &mut FormCtx<'_>, locale: &str, state: &mut AnovaModalEguiState, anova: &OneWayAnovaSpec) {
-    let card_frame = egui::Frame::NONE
-        .fill(form.tokens.panel_bg)
-        .stroke(Stroke::new(1.0, form.tokens.border))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(egui::Margin::same(8));
-    let tokens = form.tokens;
-    let meta = &mut *form.meta;
-    card_frame.show(form.ui, |ui| {
-        let mut card = FormCtx::modal(ui, tokens, meta);
-        card.horizontal(|row| {
-            let ref_hdr = tr(locale, "dialog.analysis.method_ref");
-            modal_clipped_text(row, "edit.method_ref.title", "label", ref_hdr, 12.0, tokens.text_strong, false);
-            row.ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if super::ui_kit::icon_button(ui, super::icons::IconId::X, tr(locale, "btn.close"), false, tokens.metrics.min_hit_target_pt).clicked() {
-                    state.show_method_reference = false;
-                }
-            });
-        });
-        let summary = match anova.method {
-            OneWayMethod::OrdinaryAnova => "Ordinary ANOVA partitions total SS = SS_between + SS_within under Gaussian equal-variance assumptions.",
-            OneWayMethod::WelchAnova => "Welch's ANOVA compares independent group means without assuming equal variances (Welch, 1951; Delacre et al., 2019).",
-            OneWayMethod::BrownForsytheAndWelch => "Welch / Brown\u{2013}Forsythe ANOVA adjusts denominator df for unequal group variances without pooling SD.",
-            OneWayMethod::RepeatedMeasures { .. } => {
-                "Repeated-Measures ANOVA removes between-subject variability; Greenhouse\u{2013}Geisser corrects for sphericity violations, or REML fits incomplete blocks."
-            }
-            OneWayMethod::KruskalWallis => "Kruskal\u{2013}Wallis compares rank sums across independent columns; pair with Dunn's test + Bonferroni/\u{0160}\u{00ed}d\u{00e1}k multiplicity.",
-            OneWayMethod::Friedman => "Friedman's test ranks observations within matched subject rows across >= 2 treatments.",
-            OneWayMethod::LognormalOrdinary => "Lognormal ordinary ANOVA analyzes natural-log-transformed positive data and back-transforms geometric mean ratios.",
-            OneWayMethod::LognormalWelch => "Lognormal Welch's ANOVA compares natural-log-transformed positive groups without assuming equal log-scale variances and back-transforms geometric mean ratios.",
-            OneWayMethod::LognormalWelchBf => "Lognormal Welch / Brown\u{2013}Forsythe ANOVA compares natural-log-transformed positive groups without assuming equal log-scale variances.",
-            OneWayMethod::LognormalRepeatedMeasures { .. } => {
-                "Lognormal repeated-measures ANOVA analyzes natural-log-transformed positive matched subjects and back-transforms geometric mean ratios."
-            }
-            OneWayMethod::TrimmedMeansAnova => {
-                "Heteroscedastic one-way ANOVA on trimmed means compares trimmed population means across independent groups using Winsorized variances (Wilcox, 2017)."
-            }
-        };
-        modal_clipped_text(&mut card, "edit.method_ref.body", "label", summary, tokens.metrics.font_ui_body_pt, tokens.text_primary, false);
-    });
+    let summary = match anova.method {
+        OneWayMethod::OrdinaryAnova => "Ordinary ANOVA partitions total SS = SS_between + SS_within under Gaussian equal-variance assumptions.",
+        OneWayMethod::WelchAnova => {
+            "Welch's ANOVA compares independent group means without assuming equal variances (Welch, 1951; Delacre et al., 2019)."
+        }
+        OneWayMethod::BrownForsytheAndWelch => {
+            "Welch / Brown\u{2013}Forsythe ANOVA adjusts denominator df for unequal group variances without pooling SD."
+        }
+        OneWayMethod::RepeatedMeasures { .. } => {
+            "Repeated-Measures ANOVA removes between-subject variability; Greenhouse\u{2013}Geisser corrects for sphericity violations, or REML fits incomplete blocks."
+        }
+        OneWayMethod::KruskalWallis => {
+            "Kruskal\u{2013}Wallis compares rank sums across independent columns; pair with Dunn's test + Bonferroni/\u{0160}\u{00ed}d\u{00e1}k multiplicity."
+        }
+        OneWayMethod::Friedman => "Friedman's test ranks observations within matched subject rows across >= 2 treatments.",
+        OneWayMethod::LognormalOrdinary => {
+            "Lognormal ordinary ANOVA analyzes natural-log-transformed positive data and back-transforms geometric mean ratios."
+        }
+        OneWayMethod::LognormalWelch => {
+            "Lognormal Welch's ANOVA compares natural-log-transformed positive groups without assuming equal log-scale variances and back-transforms geometric mean ratios."
+        }
+        OneWayMethod::LognormalWelchBf => {
+            "Lognormal Welch / Brown\u{2013}Forsythe ANOVA compares natural-log-transformed positive groups without assuming equal log-scale variances."
+        }
+        OneWayMethod::LognormalRepeatedMeasures { .. } => {
+            "Lognormal repeated-measures ANOVA analyzes natural-log-transformed positive matched subjects and back-transforms geometric mean ratios."
+        }
+        OneWayMethod::TrimmedMeansAnova => {
+            "Heteroscedastic one-way ANOVA on trimmed means compares trimmed population means across independent groups using Winsorized variances (Wilcox, 2017)."
+        }
+    };
+    let focus = state.method_reference_focus.clone();
+    super::stats_modals::render_method_reference_panel(
+        form.ui,
+        form.tokens,
+        form.meta,
+        locale,
+        summary,
+        focus.as_ref(),
+        &mut state.show_method_reference,
+    );
+    if !state.show_method_reference {
+        state.method_reference_focus = None;
+    }
 }
 
 struct ModalFooterCtx<'a> {

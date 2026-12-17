@@ -19,6 +19,7 @@ use super::linear_regression::{
     NumericBounds, NumericInputSpec, OptionalNumericInputSpec, render_linear_numeric_input, render_numeric_field_errors,
     render_optional_numeric_input,
 };
+use super::outlier_method_definition;
 
 pub(super) fn render_descriptive_design(
     ui: &mut Ui,
@@ -232,11 +233,12 @@ pub(super) fn render_outlier_design(
         "Outlier Algorithm",
         "Choose ROUT (false discovery rate Q for multiple outliers) or Grubbs (alpha for a single extreme value).",
     );
+    let locale = tokens.locale;
     let is_rout = matches!(out, OutlierSpec::Rout { .. });
     if let Some(pick_rout) = form.radio_grid(
         [
-            RadioItem::new("edit.outlier.rout", "ROUT (Robust regression + FDR Q)", true),
-            RadioItem::new("edit.outlier.grubbs", "Grubbs' ESD test (Alpha)", false),
+            RadioItem::new("edit.outlier.rout", "ROUT (Robust regression + FDR Q)", true).with_definition(outlier_method_definition(locale, true)),
+            RadioItem::new("edit.outlier.grubbs", "Grubbs' ESD test (Alpha)", false).with_definition(outlier_method_definition(locale, false)),
         ],
         |&v| is_rout == v,
     ) && pick_rout != is_rout

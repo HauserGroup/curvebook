@@ -7,7 +7,7 @@ use curvebook_doc::{
     AnalysisKind, FractionDenominator, GlmFamily, MultivariateSpec, OutlierSpec, ProportionCiMethod, RepeatedMeasuresDesign, RmSphericityCorrection,
     RowSummaryKind, SumOfSquaresType, SurvivalAnalysisSpec, TableArchetype, TwoGroupMethod,
 };
-use egui::{Context, CornerRadius, Key, Modifiers, Stroke, Ui, Vec2};
+use egui::{Context, Key, Modifiers, Ui};
 
 use crate::UiApp;
 use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
@@ -623,22 +623,14 @@ pub fn render_stat_params_modal(
     intents: &mut PendingUiIntents,
 ) -> ModalCaptureReport {
     let ActiveDialog::EditAnalysisParameters { result_sheet_id } = &app.canvas_dialogs.active_dialog else {
-        state.open_session_sheet_id = None;
-        state.numeric_field_errors.clear();
-        state.two_group_more_methods_open = false;
-        state.two_group_advanced_open = false;
-        state.two_group_why_welch_open = false;
-        state.stat_more_post_hoc_open = false;
+        state.reset_closed_session();
+        crate::egui_shell::ui_kit::dismiss_active_term_definition_popover(ctx);
         return ModalCaptureReport::default();
     };
     let doc = app.document();
     let Some(spec) = app.canvas_dialogs.edit_params.draft.as_ref().or_else(|| doc.result_sheet(result_sheet_id).map(|rs| &rs.analysis)) else {
-        state.open_session_sheet_id = None;
-        state.numeric_field_errors.clear();
-        state.two_group_more_methods_open = false;
-        state.two_group_advanced_open = false;
-        state.two_group_why_welch_open = false;
-        state.stat_more_post_hoc_open = false;
+        state.reset_closed_session();
+        crate::egui_shell::ui_kit::dismiss_active_term_definition_popover(ctx);
         return ModalCaptureReport::default();
     };
 
@@ -648,6 +640,9 @@ pub fn render_stat_params_modal(
         state.anova.active_tab = crate::egui_shell::stat_anova_modal::AnovaModalTab::from_slug(&state.active_tab).unwrap_or_default();
         state.anova.open_session_sheet_id = state.open_session_sheet_id.clone();
         state.anova.show_method_reference = state.show_method_reference;
+        if !state.show_method_reference {
+            state.anova.method_reference_focus = None;
+        }
         let rep = crate::egui_shell::stat_anova_modal::render_one_way_anova_modal(ctx, app, &mut state.anova, tokens, meta, intents);
         state.active_tab = state.anova.active_tab.slug().to_owned();
         state.open_session_sheet_id = state.anova.open_session_sheet_id.clone();
@@ -673,7 +668,9 @@ pub fn render_stat_params_modal(
             tabs.iter().find(|t| t.slug == ep.active_tab && evaluate_edit_params_tab(ep, t.slug).enabled).map_or(first_enabled_tab, |t| t.slug);
         state.active_tab = initial_tab.to_owned();
         state.show_method_reference = false;
+        state.method_reference_focus = None;
         state.desc_prev_normality_flags = None;
+        crate::egui_shell::ui_kit::dismiss_active_term_definition_popover(ctx);
         let is_create_session = doc.result_sheet(result_sheet_id).is_none();
         let mut effective_spec = spec.clone();
         if is_create_session && let Some(saved) = state.saved_defaults.iter().find(|d| super::saved_default_kind_key(&d.kind) == spec_key) {
@@ -814,21 +811,20 @@ pub fn render_stat_params_modal(
         },
         |ui, state, _w, _h, meta, intents| {
             if state.show_method_reference {
-                egui::Frame::NONE
-                    .fill(tokens.panel_bg)
-                    .stroke(Stroke::new(1.0, tokens.border))
-                    .corner_radius(CornerRadius::same(4))
-                    .inner_margin(Vec2::new(8.0, 6.0))
-                    .show(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new("Method Reference & Citations")
-                                .font(crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens))
-                                .strong()
-                                .color(tokens.text_strong),
-                        );
-                        ui.label(egui::RichText::new(method_reference_text(spec)).small().color(tokens.text_primary));
-                    });
-                ui.add_space(6.0);
+                let focus = state.method_reference_focus.clone();
+                super::render_method_reference_panel(
+                    ui,
+                    tokens,
+                    meta,
+                    locale,
+                    method_reference_text(spec),
+                    focus.as_ref(),
+                    &mut state.show_method_reference,
+                );
+                if !state.show_method_reference {
+                    state.method_reference_focus = None;
+                }
+                ui.add_space(tokens.metrics.space_sm);
             }
             let tab_slug = state.active_tab.clone();
             render_stat_params_tab_body(ui, state, StatTabBodyCtx { app, ep, spec, tab_slug: &tab_slug }, tokens, meta, intents);
@@ -861,11 +857,18 @@ pub fn render_stat_params_modal(
         },
     );
 
+    if let Some(drill_up) = crate::egui_shell::ui_kit::take_method_reference_drill_up(ctx) {
+        state.show_method_reference = true;
+        state.method_reference_focus = Some(drill_up);
+        ctx.request_repaint();
+    }
+
     // Keyboard navigation: Ctrl+Tab/Ctrl+PageDown/Up between enabled tabs, Escape/Enter
     let enter_ok_enabled = base_ok_en.enabled && state.numeric_field_errors.is_empty();
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         if state.show_method_reference {
             state.show_method_reference = false;
+            state.method_reference_focus = None;
         } else {
             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
         }
@@ -1125,13 +1128,15 @@ fn render_stat_rm_tab(
                         tr(form.tokens.locale, "stat_params.fac.sphericity.gg"),
                         RmSphericityCorrection::GreenhouseGeisser,
                     )
-                    .with_enablement(sph_en.clone()),
+                    .with_enablement(sph_en.clone())
+                    .with_definition(super::anova_term_definition(form.tokens.locale, super::AnovaTerm::GeisserGreenhouse)),
                     RadioItem::new(
                         "edit.fac.sphericity.hf",
                         tr(form.tokens.locale, "stat_params.fac.sphericity.hf"),
                         RmSphericityCorrection::HuynhFeldt,
                     )
-                    .with_enablement(sph_en),
+                    .with_enablement(sph_en)
+                    .with_definition(super::anova_term_definition(form.tokens.locale, super::AnovaTerm::HuynhFeldt)),
                 ],
                 |&c| f.sphericity_correction == c,
             ) {
@@ -1149,11 +1154,12 @@ fn render_stat_rm_tab(
             } else {
                 fac_reml_ctrl_en.clone()
             };
-            if form.modal_checkbox(
+            if form.modal_checkbox_with_definition(
                 "edit.rm.mixed_effects_reml",
                 "Fit Mixed-Effects REML (handles missing cells)",
                 f.mixed_effects_reml || reml_active,
                 &reml_chk_en,
+                super::anova_term_definition(form.tokens.locale, super::AnovaTerm::MixedEffectsReml),
             ) {
                 edit_analysis_draft(spec, intents, |kind| {
                     if let AnalysisKind::FactorialAnova(fa) = kind {

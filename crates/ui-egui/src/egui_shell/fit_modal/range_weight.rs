@@ -8,6 +8,7 @@ use crate::i18n::tr;
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::{FormCtx, RadioItem, SegmentItem, StepperRowSpec};
+use super::super::stats_modals::{fit_method_definition, fit_weighting_definition};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
 use super::helpers::{edit_fit_draft, format_fit_number, parse_fit_number, seed_x_domain_bounds};
 use super::{FitModalEguiState, FitTabCtx};
@@ -164,10 +165,14 @@ pub(super) fn render_fit_weight_tab(
         let mut form = FormCtx::modal(ui, tokens, meta);
         if let Some(method) = form.radio_grid(
             [
-                RadioItem::new("fit.method.ls", "Ordinary / Weighted Least Squares", FitMethod::LeastSquares),
-                RadioItem::new("fit.method.poisson", "Poisson Count Regression (Deviance)", FitMethod::PoissonDeviance),
-                RadioItem::new("fit.method.robust", "Robust Regression (Cauchy M-estimator)", FitMethod::RobustCauchy),
-                RadioItem::new("fit.method.rout", "ROUT Outlier Detection + Refit", FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 }),
+                RadioItem::new("fit.method.ls", "Ordinary / Weighted Least Squares", FitMethod::LeastSquares)
+                    .with_definition(fit_method_definition(locale, FitMethod::LeastSquares)),
+                RadioItem::new("fit.method.poisson", "Poisson Count Regression (Deviance)", FitMethod::PoissonDeviance)
+                    .with_definition(fit_method_definition(locale, FitMethod::PoissonDeviance)),
+                RadioItem::new("fit.method.robust", "Robust Regression (Cauchy M-estimator)", FitMethod::RobustCauchy)
+                    .with_definition(fit_method_definition(locale, FitMethod::RobustCauchy)),
+                RadioItem::new("fit.method.rout", "ROUT Outlier Detection + Refit", FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 })
+                    .with_definition(fit_method_definition(locale, FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 })),
             ],
             |m| std::mem::discriminant(&nl.method) == std::mem::discriminant(m),
         ) {
@@ -190,11 +195,21 @@ pub(super) fn render_fit_weight_tab(
         };
         if let Some(w) = form.radio_grid(
             [
-                RadioItem::new("fit.wt.none", "No weighting (equal SD everywhere)", WeightingScheme::None).with_enablement(wt_en.clone()),
-                RadioItem::new("fit.wt.rel_sq", "Relative 1/Y^2 (constant %CV)", WeightingScheme::RelativeSquare).with_enablement(wt_en.clone()),
-                RadioItem::new("fit.wt.rel", "Poisson-like 1/|Y|", WeightingScheme::Relative).with_enablement(wt_en.clone()),
-                RadioItem::new("fit.wt.inv_x2", "1/X^2", WeightingScheme::InverseX2).with_enablement(wt_en.clone()),
-                RadioItem::new("fit.wt.obs_sd", "By 1/SD^2 of Y replicates", WeightingScheme::ObservedSd).with_enablement(wt_en),
+                RadioItem::new("fit.wt.none", "No weighting (equal SD everywhere)", WeightingScheme::None)
+                    .with_enablement(wt_en.clone())
+                    .with_definition(fit_weighting_definition(locale, WeightingScheme::None)),
+                RadioItem::new("fit.wt.rel_sq", "Relative 1/Y\u{00b2} (constant %CV)", WeightingScheme::RelativeSquare)
+                    .with_enablement(wt_en.clone())
+                    .with_definition(fit_weighting_definition(locale, WeightingScheme::RelativeSquare)),
+                RadioItem::new("fit.wt.rel", "Poisson-like 1/|Y|", WeightingScheme::Relative)
+                    .with_enablement(wt_en.clone())
+                    .with_definition(fit_weighting_definition(locale, WeightingScheme::Relative)),
+                RadioItem::new("fit.wt.inv_x2", "1/X\u{00b2}", WeightingScheme::InverseX2)
+                    .with_enablement(wt_en.clone())
+                    .with_definition(fit_weighting_definition(locale, WeightingScheme::InverseX2)),
+                RadioItem::new("fit.wt.obs_sd", "By 1/SD\u{00b2} of Y replicates", WeightingScheme::ObservedSd)
+                    .with_enablement(wt_en)
+                    .with_definition(fit_weighting_definition(locale, WeightingScheme::ObservedSd)),
             ],
             |&w| nl.weighting == w,
         ) {
@@ -231,7 +246,7 @@ pub(super) fn render_fit_weight_tab(
             {
                 ControlEnablement::enabled()
             } else {
-                ControlEnablement::disabled("Applies to Y-dependent weighting schemes (1/Y^2, 1/|Y|, 1/|Y|^k).")
+                ControlEnablement::disabled("Applies to Y-dependent weighting schemes (1/Y\u{00b2}, 1/|Y|, 1/|Y|^k).")
             };
             form.disclosure_subgroup_title(
                 tr(locale, "fit.wt.src.title"),

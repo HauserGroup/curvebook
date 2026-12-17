@@ -8,7 +8,7 @@ use curvebook_math::SafeClamp;
 use egui::{CornerRadius, FontId, Pos2, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::json;
 
-use crate::egui_shell::ui_kit::{self, ButtonSpec, ButtonWidth, ChoiceRowSpec, TooltipMode};
+use crate::egui_shell::ui_kit::{self, ButtonSpec, ButtonWidth, ChoiceRowSpec, TermDefinitionSpec, TooltipMode};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, Tokens};
 use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
@@ -28,13 +28,21 @@ pub(in crate::egui_shell) struct RadioItem<'a, T> {
     pub value: T,
     pub enablement: ControlEnablement,
     pub tooltip: Option<&'a str>,
+    pub term_definition: Option<TermDefinitionSpec<'a>>,
 }
 
 impl<'a, T> RadioItem<'a, T> {
     /// Construct an enabled radio option.
     #[must_use]
     pub fn new(widget_id: impl Into<Cow<'a, str>>, label: impl Into<Cow<'a, str>>, value: T) -> Self {
-        Self { widget_id: widget_id.into(), label: label.into(), value, enablement: ControlEnablement::enabled(), tooltip: None }
+        Self {
+            widget_id: widget_id.into(),
+            label: label.into(),
+            value,
+            enablement: ControlEnablement::enabled(),
+            tooltip: None,
+            term_definition: None,
+        }
     }
 
     /// Override the default enabled state with an explicit [`ControlEnablement`].
@@ -48,6 +56,13 @@ impl<'a, T> RadioItem<'a, T> {
     #[must_use]
     pub fn with_tooltip(mut self, tooltip: &'a str) -> Self {
         self.tooltip = Some(tooltip);
+        self
+    }
+
+    /// Attach an in-situ statistical term definition visual scent and drill-up popover (`DP5`, `I5.10`).
+    #[must_use]
+    pub fn with_definition(mut self, definition: TermDefinitionSpec<'a>) -> Self {
+        self.term_definition = Some(definition);
         self
     }
 }
@@ -60,13 +75,22 @@ pub(in crate::egui_shell) struct SegmentItem<'a, T> {
     pub selected: bool,
     pub enablement: ControlEnablement,
     pub tooltip: Option<&'a str>,
+    pub term_definition: Option<TermDefinitionSpec<'a>>,
 }
 
 impl<'a, T> SegmentItem<'a, T> {
     /// Construct an enabled segmented button option.
     #[must_use]
     pub fn new(widget_id: impl Into<Cow<'a, str>>, label: impl Into<Cow<'a, str>>, value: T, selected: bool) -> Self {
-        Self { widget_id: widget_id.into(), label: label.into(), value, selected, enablement: ControlEnablement::enabled(), tooltip: None }
+        Self {
+            widget_id: widget_id.into(),
+            label: label.into(),
+            value,
+            selected,
+            enablement: ControlEnablement::enabled(),
+            tooltip: None,
+            term_definition: None,
+        }
     }
 
     /// Override the default enabled state with an explicit [`ControlEnablement`].
@@ -80,6 +104,13 @@ impl<'a, T> SegmentItem<'a, T> {
     #[must_use]
     pub fn with_tooltip(mut self, tooltip: &'a str) -> Self {
         self.tooltip = Some(tooltip);
+        self
+    }
+
+    /// Attach an in-situ statistical term definition visual scent and drill-up popover (`DP5`, `I5.10`).
+    #[must_use]
+    pub fn with_definition(mut self, definition: TermDefinitionSpec<'a>) -> Self {
+        self.term_definition = Some(definition);
         self
     }
 }
@@ -92,13 +123,22 @@ pub(in crate::egui_shell) struct CheckItem<'a, T> {
     pub tag: T,
     pub enablement: ControlEnablement,
     pub tooltip: Option<&'a str>,
+    pub term_definition: Option<TermDefinitionSpec<'a>>,
 }
 
 impl<'a, T> CheckItem<'a, T> {
     /// Construct an enabled checkbox item.
     #[must_use]
     pub fn new(widget_id: impl Into<Cow<'a, str>>, label: impl Into<Cow<'a, str>>, checked: bool, tag: T) -> Self {
-        Self { widget_id: widget_id.into(), label: label.into(), checked, tag, enablement: ControlEnablement::enabled(), tooltip: None }
+        Self {
+            widget_id: widget_id.into(),
+            label: label.into(),
+            checked,
+            tag,
+            enablement: ControlEnablement::enabled(),
+            tooltip: None,
+            term_definition: None,
+        }
     }
 
     /// Override the default enabled state with an explicit [`ControlEnablement`].
@@ -112,6 +152,13 @@ impl<'a, T> CheckItem<'a, T> {
     #[must_use]
     pub fn with_tooltip(mut self, tooltip: &'a str) -> Self {
         self.tooltip = Some(tooltip);
+        self
+    }
+
+    /// Attach an in-situ statistical term definition visual scent and drill-up popover (`DP5`, `I5.10`).
+    #[must_use]
+    pub fn with_definition(mut self, definition: TermDefinitionSpec<'a>) -> Self {
+        self.term_definition = Some(definition);
         self
     }
 }
@@ -164,6 +211,7 @@ struct ModalChoiceSpec<'a> {
     is_radio: bool,
     enablement: &'a ControlEnablement,
     tooltip: Option<&'a str>,
+    term_definition: Option<TermDefinitionSpec<'a>>,
 }
 
 /// Render one cell of a uniform multi-column choice grid inside an exact `col_w × row_h` box so
@@ -177,7 +225,7 @@ fn render_fixed_grid_cell(row_ui: &mut Ui, col_w: f32, row_h: f32, f: impl FnOnc
 
 /// Render a self-recording modal checkbox or radio row.
 fn render_modal_choice_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ModalChoiceSpec<'_>) -> bool {
-    ui_kit::choice_row_with_tooltip(
+    ui_kit::choice_row_with_definition(
         ui,
         tokens,
         meta,
@@ -195,14 +243,22 @@ fn render_modal_choice_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspect
             tooltip_mode: TooltipMode::ModalAlwaysOpen,
         },
         spec.tooltip,
+        spec.term_definition,
     )
 }
 
 /// Render a self-recording modal segmented button with explicit width strategy.
-fn render_modal_seg_btn_sized(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ModalChoiceSpec<'_>, width: ButtonWidth) -> bool {
-    let ModalChoiceSpec { widget_id, label, checked: selected, enablement, tooltip, .. } = spec;
+fn render_modal_seg_btn_sized(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: ModalChoiceSpec<'_>,
+    width: ButtonWidth,
+) -> (Option<egui::Response>, bool) {
+    let ModalChoiceSpec { widget_id, label, checked: selected, enablement, tooltip, term_definition, .. } = spec;
     let role = if selected { ui_kit::ButtonRole::Toggle } else { ui_kit::ButtonRole::Secondary };
-    let (_, clicked) = ui_kit::button(
+    let effective_tip = tooltip.or_else(|| term_definition.map(|d| d.definition));
+    ui_kit::button(
         ui,
         tokens,
         Some(meta),
@@ -210,7 +266,7 @@ fn render_modal_seg_btn_sized(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInsp
         ButtonSpec {
             widget_id,
             a11y_selectable: true,
-            tooltip,
+            tooltip: effective_tip,
             width,
             height: tokens.metrics.min_hit_target_pt,
             font_size: tokens.metrics.font_ui_small_pt,
@@ -225,26 +281,33 @@ fn render_modal_seg_btn_sized(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInsp
             domain_help: true,
             ..ButtonSpec::new(label)
         },
-    );
-    clicked
+    )
 }
 
 /// Render a self-recording modal segmented button sized to its label.
-fn render_modal_seg_btn_inner(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ModalChoiceSpec<'_>) -> bool {
-    let max_w = (ui.available_width() - 2.0).max(32.0);
+fn render_modal_seg_btn_inner(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: ModalChoiceSpec<'_>,
+    reserve_w: f32,
+) -> (Option<egui::Response>, bool) {
+    let max_w = (ui.available_width() - reserve_w - 2.0).max(32.0);
     render_modal_seg_btn_sized(ui, tokens, meta, spec, ButtonWidth::FitText { min_w: 24.0, max_w, pad_x: 14.0 })
 }
 
-fn measure_choice_row_width(ui: &Ui, tokens: &Tokens, label: &str) -> f32 {
+fn measure_choice_row_width(ui: &Ui, tokens: &Tokens, label: &str, has_definition: bool) -> f32 {
     let font = FontId::proportional(tokens.metrics.font_ui_body_pt);
     let text_w = ui.painter().layout_no_wrap(label.to_owned(), font, tokens.text_primary).size().x;
-    24.0 + text_w
+    let scent_w = if has_definition { tokens.metrics.min_hit_target_pt + tokens.metrics.space_xxs } else { 0.0 };
+    24.0 + text_w + scent_w
 }
 
-fn measure_seg_btn_width(ui: &Ui, tokens: &Tokens, label: &str) -> f32 {
+fn measure_seg_btn_width(ui: &Ui, tokens: &Tokens, label: &str, has_definition: bool) -> f32 {
     let font = FontId::proportional(tokens.metrics.font_ui_small_pt);
     let text_w = ui.painter().layout_no_wrap(label.to_owned(), font, tokens.text_primary).size().x;
-    (text_w + 14.0).max(tokens.metrics.min_hit_target_pt)
+    let scent_w = if has_definition { tokens.metrics.min_hit_target_pt + tokens.metrics.space_xxs } else { 0.0 };
+    (text_w + 14.0).max(tokens.metrics.min_hit_target_pt) + scent_w
 }
 
 impl FormCtx<'_> {
@@ -254,11 +317,29 @@ impl FormCtx<'_> {
             self.ui,
             self.tokens,
             self.meta,
-            ModalChoiceSpec { widget_id, label, checked, is_radio: false, enablement, tooltip: None },
+            ModalChoiceSpec { widget_id, label, checked, is_radio: false, enablement, tooltip: None, term_definition: None },
+        )
+    }
+
+    /// Render a self-recording modal checkbox row with an in-situ term definition scent (`DP5`, `I5.10`).
+    pub fn modal_checkbox_with_definition(
+        &mut self,
+        widget_id: &str,
+        label: &str,
+        checked: bool,
+        enablement: &ControlEnablement,
+        definition: TermDefinitionSpec<'_>,
+    ) -> bool {
+        render_modal_choice_row(
+            self.ui,
+            self.tokens,
+            self.meta,
+            ModalChoiceSpec { widget_id, label, checked, is_radio: false, enablement, tooltip: None, term_definition: Some(definition) },
         )
     }
 
     /// Render a self-recording modal checkbox row with an explicit domain hover tooltip (`R31.10`).
+    #[allow(dead_code)]
     pub fn modal_checkbox_with_tooltip(
         &mut self,
         widget_id: &str,
@@ -271,7 +352,7 @@ impl FormCtx<'_> {
             self.ui,
             self.tokens,
             self.meta,
-            ModalChoiceSpec { widget_id, label, checked, is_radio: false, enablement, tooltip: Some(tooltip) },
+            ModalChoiceSpec { widget_id, label, checked, is_radio: false, enablement, tooltip: Some(tooltip), term_definition: None },
         )
     }
 
@@ -281,17 +362,18 @@ impl FormCtx<'_> {
             self.ui,
             self.tokens,
             self.meta,
-            ModalChoiceSpec { widget_id, label, checked: selected, is_radio: true, enablement, tooltip: None },
+            ModalChoiceSpec { widget_id, label, checked: selected, is_radio: true, enablement, tooltip: None, term_definition: None },
         )
     }
 
     /// Render a self-recording modal radio row with an explicit domain hover tooltip (`R31.10`).
+    #[allow(dead_code)]
     pub fn modal_radio_with_tooltip(&mut self, widget_id: &str, label: &str, selected: bool, enablement: &ControlEnablement, tooltip: &str) -> bool {
         render_modal_choice_row(
             self.ui,
             self.tokens,
             self.meta,
-            ModalChoiceSpec { widget_id, label, checked: selected, is_radio: true, enablement, tooltip: Some(tooltip) },
+            ModalChoiceSpec { widget_id, label, checked: selected, is_radio: true, enablement, tooltip: Some(tooltip), term_definition: None },
         )
     }
 
@@ -301,8 +383,10 @@ impl FormCtx<'_> {
             self.ui,
             self.tokens,
             self.meta,
-            ModalChoiceSpec { widget_id, label, checked: selected, is_radio: false, enablement, tooltip: None },
+            ModalChoiceSpec { widget_id, label, checked: selected, is_radio: false, enablement, tooltip: None, term_definition: None },
+            0.0,
         )
+        .1
     }
 
     /// Render a titled sub-group header inside an expanded disclosure, separating sibling groups
@@ -319,10 +403,21 @@ impl FormCtx<'_> {
         }
     }
 
-    /// Render a full-width chevron disclosure header (`▸ Label` / `▾ Label`) for progressive
-    /// disclosure inside modal dialogs with an explicit domain hover tooltip (`R31.10`), recording
-    /// `FrameInspectMeta` with `expanded` and `modified` state. Returns `true` when clicked.
+    /// Render a full-width chevron disclosure header (`>` / `v`) for progressive disclosure inside
+    /// modal dialogs with an explicit domain hover tooltip (`R31.10`), recording `FrameInspectMeta`
+    /// with `expanded` and `modified` state. Returns `true` when clicked.
     pub fn modal_disclosure_with_tooltip(&mut self, widget_id: &str, label: &str, open: bool, modified_count: usize, tooltip: &str) -> bool {
+        self.modal_disclosure_inner(widget_id, "button", label, open, modified_count, tooltip)
+    }
+
+    /// Render a full-width informational chevron disclosure header (`>` / `v`, `V8.3`) using the
+    /// exact same visual geometry and AccessKit `Role::DisclosureTriangle` as
+    /// [`Self::modal_disclosure_with_tooltip`], recording `FrameInspectMeta` with `role: "disclosure"`.
+    pub fn modal_info_disclosure_with_tooltip(&mut self, widget_id: &str, label: &str, open: bool, tooltip: &str) -> bool {
+        self.modal_disclosure_inner(widget_id, "disclosure", label, open, 0, tooltip)
+    }
+
+    fn modal_disclosure_inner(&mut self, widget_id: &str, inspect_role: &str, label: &str, open: bool, modified_count: usize, tooltip: &str) -> bool {
         let tooltip = Some(tooltip);
         let m = self.tokens.metrics;
         self.ui.add_space(m.space_xs);
@@ -388,7 +483,7 @@ impl FormCtx<'_> {
         }
         self.record_modal_entry(
             &resp,
-            FrameInspectEntryInput::new(widget_id, "button", &display_label)
+            FrameInspectEntryInput::new(widget_id, inspect_role, &display_label)
                 .value(Some(json!({ "expanded": open, "modified": modified_count })))
                 .ellipsized(ellipsized),
         );
@@ -422,7 +517,8 @@ impl FormCtx<'_> {
         }
         let m = self.tokens.metrics;
         let avail_w = self.ui.available_width().max(64.0);
-        let widths: Vec<f32> = items.iter().map(|it| measure_choice_row_width(self.ui, self.tokens, &it.label)).collect();
+        let widths: Vec<f32> =
+            items.iter().map(|it| measure_choice_row_width(self.ui, self.tokens, &it.label, it.term_definition.is_some())).collect();
         let layout = resolve_choice_group_layout(&widths, avail_w, max_inline, m.space_md, m.space_lg, 340.0);
         let mut picked = None;
         match layout {
@@ -484,7 +580,7 @@ impl FormCtx<'_> {
         }
         let m = self.tokens.metrics;
         let avail_w = self.ui.available_width().max(64.0);
-        let widths: Vec<f32> = items.iter().map(|it| measure_seg_btn_width(self.ui, self.tokens, &it.label)).collect();
+        let widths: Vec<f32> = items.iter().map(|it| measure_seg_btn_width(self.ui, self.tokens, &it.label, it.term_definition.is_some())).collect();
         let layout = resolve_choice_group_layout(&widths, avail_w, MAX_SEGMENTED_OPTIONS, m.space_xs, m.space_md, 320.0);
         let mut picked = None;
         match layout {
@@ -540,7 +636,8 @@ impl FormCtx<'_> {
         }
         let m = self.tokens.metrics;
         let avail_w = self.ui.available_width().max(64.0);
-        let widths: Vec<f32> = items.iter().map(|it| measure_choice_row_width(self.ui, self.tokens, &it.label)).collect();
+        let widths: Vec<f32> =
+            items.iter().map(|it| measure_choice_row_width(self.ui, self.tokens, &it.label, it.term_definition.is_some())).collect();
         let max_item_w = widths.iter().copied().fold(0.0_f32, f32::max);
         let three_col_gap = m.space_md;
         let three_col_w = ((avail_w - three_col_gap * 2.0) / 3.0).max(48.0);
@@ -616,22 +713,20 @@ impl FormCtx<'_> {
 }
 
 fn render_radio_item<T>(form: &mut FormCtx<'_>, item: &RadioItem<'_, T>, active: bool) -> bool {
-    match item.tooltip {
-        Some(tip) => render_modal_choice_row(
-            form.ui,
-            form.tokens,
-            form.meta,
-            ModalChoiceSpec {
-                widget_id: &item.widget_id,
-                label: &item.label,
-                checked: active,
-                is_radio: true,
-                enablement: &item.enablement,
-                tooltip: Some(tip),
-            },
-        ),
-        None => form.modal_radio(&item.widget_id, &item.label, active, &item.enablement),
-    }
+    render_modal_choice_row(
+        form.ui,
+        form.tokens,
+        form.meta,
+        ModalChoiceSpec {
+            widget_id: &item.widget_id,
+            label: &item.label,
+            checked: active,
+            is_radio: true,
+            enablement: &item.enablement,
+            tooltip: item.tooltip,
+            term_definition: item.term_definition,
+        },
+    )
 }
 
 fn render_segment_item<T>(form: &mut FormCtx<'_>, item: &SegmentItem<'_, T>, width_override: Option<ButtonWidth>) -> bool {
@@ -642,30 +737,58 @@ fn render_segment_item<T>(form: &mut FormCtx<'_>, item: &SegmentItem<'_, T>, wid
         is_radio: false,
         enablement: &item.enablement,
         tooltip: item.tooltip,
+        term_definition: item.term_definition,
     };
+    if let Some(def) = item.term_definition {
+        let scent_w = form.tokens.metrics.min_hit_target_pt + form.tokens.metrics.space_xxs;
+        let adj_width = width_override.map(|w| match w {
+            ButtonWidth::Fixed(fw) => ButtonWidth::Fixed((fw - scent_w).max(form.tokens.metrics.min_hit_target_pt)),
+            ButtonWidth::FitText { min_w, max_w, pad_x } => ButtonWidth::FitText { min_w, max_w: (max_w - scent_w).max(min_w), pad_x },
+        });
+        let tokens = form.tokens;
+        let meta = &mut *form.meta;
+        let z_layer = form.z_layer;
+        let trigger_wid = format!("{}.info", item.widget_id);
+        let mut clicked = false;
+        form.ui.horizontal(|pair_ui| {
+            pair_ui.spacing_mut().item_spacing.x = tokens.metrics.space_xxs;
+            let (seg_resp, seg_clicked) = match adj_width {
+                Some(width) => render_modal_seg_btn_sized(pair_ui, tokens, meta, spec, width),
+                None => render_modal_seg_btn_inner(pair_ui, tokens, meta, spec, scent_w),
+            };
+            clicked = seg_clicked;
+            let ctrl_rect =
+                seg_resp.map_or_else(|| egui::Rect::from_min_size(pair_ui.cursor().min, Vec2::splat(tokens.metrics.min_hit_target_pt)), |r| r.rect);
+            let _ = ui_kit::term_definition_trigger(
+                pair_ui,
+                tokens,
+                meta,
+                ui_kit::TermTriggerSpec { widget_id: &trigger_wid, control_rect: ctrl_rect, def, parent_enabled: item.enablement.enabled, z_layer },
+            );
+        });
+        return clicked;
+    }
     match width_override {
-        Some(width) => render_modal_seg_btn_sized(form.ui, form.tokens, form.meta, spec, width),
-        None => render_modal_seg_btn_inner(form.ui, form.tokens, form.meta, spec),
+        Some(width) => render_modal_seg_btn_sized(form.ui, form.tokens, form.meta, spec, width).1,
+        None => render_modal_seg_btn_inner(form.ui, form.tokens, form.meta, spec, 0.0).1,
     }
 }
 
 fn render_check_item<T>(form: &mut FormCtx<'_>, item: &CheckItem<'_, T>) -> bool {
-    match item.tooltip {
-        Some(tip) => render_modal_choice_row(
-            form.ui,
-            form.tokens,
-            form.meta,
-            ModalChoiceSpec {
-                widget_id: &item.widget_id,
-                label: &item.label,
-                checked: item.checked,
-                is_radio: false,
-                enablement: &item.enablement,
-                tooltip: Some(tip),
-            },
-        ),
-        None => form.modal_checkbox(&item.widget_id, &item.label, item.checked, &item.enablement),
-    }
+    render_modal_choice_row(
+        form.ui,
+        form.tokens,
+        form.meta,
+        ModalChoiceSpec {
+            widget_id: &item.widget_id,
+            label: &item.label,
+            checked: item.checked,
+            is_radio: false,
+            enablement: &item.enablement,
+            tooltip: item.tooltip,
+            term_definition: item.term_definition,
+        },
+    )
 }
 
 #[cfg(test)]

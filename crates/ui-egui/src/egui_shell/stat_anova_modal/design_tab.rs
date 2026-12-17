@@ -12,6 +12,7 @@ use crate::modal_predicates::{
 };
 
 use super::super::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem};
+use super::super::stats_modals::{AnovaTerm, anova_term_definition, multiplicity_term_definition};
 use super::super::{PendingUiIntents, StatParamsIntent, UiIntent};
 use super::helpers::{modal_clipped_text, multiplicity_hover_help, post_hoc_banner_name, render_alpha_stepper, render_multiplicity_dropdown};
 use super::{AnovaModalEguiState, TabRenderCtx};
@@ -135,14 +136,16 @@ fn render_design_controls_left(
                 OneWayMethod::WelchAnova | OneWayMethod::LognormalWelch | OneWayMethod::BrownForsytheAndWelch | OneWayMethod::LognormalWelchBf
             ),
         )
-        .with_tooltip("Default unequal-variance one-way ANOVA (no homoscedasticity assumption required)."),
+        .with_tooltip("Default unequal-variance one-way ANOVA (no homoscedasticity assumption required).")
+        .with_definition(anova_term_definition(rc.locale, AnovaTerm::Welch)),
         SegmentItem::new(
             "edit.anova.ordinary",
             "Ordinary",
             if is_lognormal { "lognormal_ordinary" } else { "ordinary" },
             matches!(rc.anova.method, OneWayMethod::OrdinaryAnova | OneWayMethod::LognormalOrdinary),
         )
-        .with_tooltip("Classical pooled-variance one-way ANOVA assuming equal group standard deviations."),
+        .with_tooltip("Classical pooled-variance one-way ANOVA assuming equal group standard deviations.")
+        .with_definition(anova_term_definition(rc.locale, AnovaTerm::Ordinary)),
         SegmentItem::new(
             "edit.anova.rm",
             "RM ANOVA",
@@ -150,7 +153,8 @@ fn render_design_controls_left(
             matches!(rc.anova.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. }),
         )
         .with_enablement(paired_en.clone())
-        .with_tooltip("Repeated-measures ANOVA or Mixed-Effects REML for matched subject blocks."),
+        .with_tooltip("Repeated-measures ANOVA or Mixed-Effects REML for matched subject blocks.")
+        .with_definition(anova_term_definition(rc.locale, AnovaTerm::RepeatedMeasures)),
     ]) {
         intents.push(UiIntent::StatParams(StatParamsIntent::SetOneWayMethod { method: String::from(slug) }));
     }
@@ -161,31 +165,38 @@ fn render_design_controls_left(
     if let Some(slug) = form.segmented_row([
         SegmentItem::new("edit.anova.kruskal", "Kruskal\u{2013}Wallis", "kruskal", rc.anova.method == OneWayMethod::KruskalWallis)
             .with_enablement(assume_en.clone())
-            .with_tooltip("Nonparametric rank test comparing three or more independent groups."),
+            .with_tooltip("Nonparametric rank test comparing three or more independent groups.")
+            .with_definition(anova_term_definition(rc.locale, AnovaTerm::KruskalWallis)),
         SegmentItem::new("edit.anova.friedman", "Friedman", "friedman", rc.anova.method == OneWayMethod::Friedman)
             .with_enablement(friedman_en)
-            .with_tooltip("Nonparametric rank test comparing matched repeated-measures blocks."),
+            .with_tooltip("Nonparametric rank test comparing matched repeated-measures blocks.")
+            .with_definition(anova_term_definition(rc.locale, AnovaTerm::Friedman)),
     ]) {
         intents.push(UiIntent::StatParams(StatParamsIntent::SetOneWayMethod { method: String::from(slug) }));
     }
 
-    form.ui.add_space(form.tokens.metrics.space_xs);
-    if form.modal_disclosure_with_tooltip(
+    if form.modal_info_disclosure_with_tooltip(
         "edit.anova.why_welch_toggle",
         tr(rc.locale, "welch_default.why_title"),
         state.why_welch_open,
-        0,
-        "Why CurveBook defaults unpaired group comparisons to Welch's unequal-variance test.",
+        "Explains why Welch's ANOVA is selected by default instead of equal-variance ordinary ANOVA.",
     ) {
         state.why_welch_open = !state.why_welch_open;
     }
     if state.why_welch_open {
-        let card_tokens = form.tokens;
-        super::super::ui_kit::settings_card(form.ui, card_tokens, None, |ui| {
-            ui.label(egui::RichText::new(tr(rc.locale, "welch_default.why_body")).small().color(card_tokens.text_primary));
-            ui.add_space(2.0);
-            ui.label(egui::RichText::new(tr(rc.locale, "welch_default.fold_change_hint")).small().color(card_tokens.text_muted));
-        });
+        let m = form.tokens.metrics;
+        form.ui.add_space(m.space_xs);
+        form.ui.add(
+            egui::Label::new(egui::RichText::new(tr(rc.locale, "welch_default.why_body")).size(m.font_ui_small_pt).color(form.tokens.text_muted))
+                .wrap(),
+        );
+        form.ui.add_space(m.space_xxs);
+        form.ui.add(
+            egui::Label::new(
+                egui::RichText::new(tr(rc.locale, "welch_default.fold_change_hint")).size(m.font_ui_small_pt).color(form.tokens.text_muted),
+            )
+            .wrap(),
+        );
     }
 
     form.ui.add_space(8.0);
@@ -201,6 +212,7 @@ fn render_design_controls_left(
                 RadioItem::new(wid, post_hoc_banner_name(rc.locale, method), (method, wid))
                     .with_enablement(r1b_post_hoc_option_enabled(rc.ep.assume_gaussian, reml_active, method))
                     .with_tooltip(multiplicity_hover_help(rc.locale, method))
+                    .with_definition(multiplicity_term_definition(rc.locale, method))
             },
         ),
         |(method, _)| rc.anova.multiplicity.method == *method,
@@ -317,18 +329,25 @@ pub(super) fn render_tab_repeated_measures(form: &mut FormCtx<'_>, rc: TabRender
         "Repeated-Measures Sphericity & Mixed-Effects REML",
         "Control sphericity correction (Geisser-Greenhouse) or REML mixed-effects modeling for repeated measures and missing values.",
     );
-    if form.modal_checkbox(
+    if form.modal_checkbox_with_definition(
         "edit.sphericity.geisser_greenhouse",
         "Apply Greenhouse\u{2013}Geisser sphericity correction (epsilon)",
         gg_checked,
         &sph_en,
+        anova_term_definition(rc.locale, AnovaTerm::GeisserGreenhouse),
     ) {
         intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.sphericity.geisser_greenhouse") });
     }
     if form.modal_radio("edit.rm.assume_sphericity", "Assume sphericity (unadjusted df)", !gg_checked && !reml_active, &sph_en) && gg_checked {
         intents.push(UiIntent::StatParams(StatParamsIntent::ToggleGeisserGreenhouse));
     }
-    if form.modal_checkbox("edit.rm.mixed_effects_reml", tr(rc.locale, "stat_params.rm.mixed_effects_reml"), rc.anova.mixed_effects_reml, &reml_en) {
+    if form.modal_checkbox_with_definition(
+        "edit.rm.mixed_effects_reml",
+        tr(rc.locale, "stat_params.rm.mixed_effects_reml"),
+        rc.anova.mixed_effects_reml,
+        &reml_en,
+        anova_term_definition(rc.locale, AnovaTerm::MixedEffectsReml),
+    ) {
         intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.rm.mixed_effects_reml") });
     }
 

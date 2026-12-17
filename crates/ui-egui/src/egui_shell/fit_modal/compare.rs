@@ -8,6 +8,7 @@ use crate::i18n::tr;
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::{FormCtx, RadioItem};
+use super::super::stats_modals::fit_compare_definition;
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
 use super::builtin_catalog;
 use super::helpers::{edit_fit_draft, uses_predicted_y_irls};
@@ -88,15 +89,18 @@ pub(super) fn render_fit_compare_tab(
         [
             RadioItem::new("fit.cmp.none", "Fit one model only (no comparison)", None),
             RadioItem::new("fit.cmp.extra_f", "Extra sum-of-squares F test (nested models)", Some(ModelComparisonMethod::ExtraSumOfSquaresF))
-                .with_enablement(cmp_en.clone()),
+                .with_enablement(cmp_en.clone())
+                .with_definition(fit_compare_definition(locale, ModelComparisonMethod::ExtraSumOfSquaresF)),
             RadioItem::new("fit.cmp.aicc", "Compare AICc evidence ratio (nested or non-nested)", Some(ModelComparisonMethod::Aicc))
-                .with_enablement(cmp_en.clone()),
+                .with_enablement(cmp_en.clone())
+                .with_definition(fit_compare_definition(locale, ModelComparisonMethod::Aicc)),
             RadioItem::new(
                 "fit.cmp.lrt",
                 "Likelihood Ratio Test (nested models / Poisson Deviance)",
                 Some(ModelComparisonMethod::LikelihoodRatioTest),
             )
-            .with_enablement(cmp_en.clone()),
+            .with_enablement(cmp_en.clone())
+            .with_definition(fit_compare_definition(locale, ModelComparisonMethod::LikelihoodRatioTest)),
         ],
         |&m| eff_method == m,
     ) {

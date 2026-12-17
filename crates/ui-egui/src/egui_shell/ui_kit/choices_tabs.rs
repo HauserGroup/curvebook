@@ -1,10 +1,10 @@
 //! Choice rows, segmented controls, and underline tab bars.
 
 use super::{
-    CornerRadius, FontId, FrameInspectEntryInput, FrameInspectMeta, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Tokens, TooltipMode, TooltipSpec,
-    Ui, Value, Vec2, WidgetInfo, ZLayer, centered_singleline_text_y, elided_galley, json, nested_corner_radius, paint_focus_ring_snapped,
-    paint_hline_snapped, paint_rect_snapped, record_visible_viewport, show_domain_help_tooltip, show_resolved_tooltip, show_tooltip_for_control,
-    snap_px, snap_rect_px, snap_stroke_px,
+    CornerRadius, FontId, FrameInspectEntryInput, FrameInspectMeta, Pos2, Rect, Role, Sense, Stroke, StrokeKind, TermDefinitionSpec, TermTriggerSpec,
+    Tokens, TooltipMode, TooltipSpec, Ui, Value, Vec2, WidgetInfo, ZLayer, centered_singleline_text_y, elided_galley, json, nested_corner_radius,
+    paint_focus_ring_snapped, paint_hline_snapped, paint_rect_snapped, record_visible_viewport, show_domain_help_tooltip, show_resolved_tooltip,
+    show_tooltip_for_control, snap_px, snap_rect_px, snap_stroke_px, term_definition_trigger,
 };
 
 /// Configuration for [`choice_row`] (checkbox or radio button with elided label).
@@ -25,13 +25,13 @@ pub(in crate::egui_shell) struct ChoiceRowSpec<'a> {
 impl<'a> ChoiceRowSpec<'a> {
     /// Render this choice row as an indeterminate (mixed / partial) checkbox (`—`).
     pub(in crate::egui_shell) fn show_indeterminate(self, ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta) -> bool {
-        choice_row_inner(ui, tokens, meta, self, None, true)
+        choice_row_inner(ui, tokens, meta, self, None, None, true)
     }
 }
 
 /// Render a token-styled checkbox or radio choice row with elided label, AccessKit metadata, and `FrameInspectMeta`.
 pub(in crate::egui_shell) fn choice_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ChoiceRowSpec<'_>) -> bool {
-    choice_row_with_tooltip(ui, tokens, meta, spec, None)
+    choice_row_with_definition(ui, tokens, meta, spec, None, None)
 }
 
 /// Render a token-styled checkbox or radio choice row with an optional concise hover-help tooltip.
@@ -42,7 +42,20 @@ pub(in crate::egui_shell) fn choice_row_with_tooltip(
     spec: ChoiceRowSpec<'_>,
     custom_tip: Option<&str>,
 ) -> bool {
-    choice_row_inner(ui, tokens, meta, spec, custom_tip, false)
+    choice_row_with_definition(ui, tokens, meta, spec, custom_tip, None)
+}
+
+/// Render a token-styled checkbox or radio choice row with an optional concise hover tooltip and an
+/// optional in-situ statistical term definition visual scent + popover trigger (`DP5`, `I5.10`).
+pub(in crate::egui_shell) fn choice_row_with_definition(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: ChoiceRowSpec<'_>,
+    custom_tip: Option<&str>,
+    term_def: Option<TermDefinitionSpec<'_>>,
+) -> bool {
+    choice_row_inner(ui, tokens, meta, spec, custom_tip, term_def, false)
 }
 
 fn choice_row_inner(
@@ -51,134 +64,168 @@ fn choice_row_inner(
     meta: &mut FrameInspectMeta,
     spec: ChoiceRowSpec<'_>,
     custom_tip: Option<&str>,
+    term_def: Option<TermDefinitionSpec<'_>>,
     indeterminate: bool,
 ) -> bool {
     let row_height = spec.row_height.max(tokens.metrics.min_hit_target_pt);
     let avail_w = ui.available_width().max(48.0);
+    let scent_w = if term_def.is_some() { tokens.metrics.min_hit_target_pt + tokens.metrics.space_xxs } else { 0.0 };
     let fg = if spec.enabled { tokens.text_primary } else { tokens.text_disabled };
     let indicator_size = 15.0_f32;
     let lead_w = 24.0_f32;
-    let (galley, ellipsized) = elided_galley(ui.painter(), spec.label, FontId::proportional(spec.font_size), fg, (avail_w - lead_w).max(16.0), false);
-    let row_w = (lead_w + galley.size().x).min(avail_w);
+    let (galley, ellipsized) =
+        elided_galley(ui.painter(), spec.label, FontId::proportional(spec.font_size), fg, (avail_w - lead_w - scent_w).max(16.0), false);
+    let row_w = (lead_w + galley.size().x).min((avail_w - scent_w).max(lead_w + 16.0));
+    let total_w = (row_w + scent_w).min(avail_w);
     let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
     let row_top = ui.cursor().top();
     let row_bot = row_top + row_height;
     if row_top > vis_clip.bottom() || row_bot < vis_clip.top() {
-        ui.allocate_space(Vec2::new(row_w, row_height));
+        ui.allocate_space(Vec2::new(total_w, row_height));
         return false;
     }
 
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, row_height), if spec.enabled { Sense::click() } else { Sense::hover() });
-    let resp = if spec.enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp.on_hover_cursor(egui::CursorIcon::Default) };
-    let ppp = ui.painter().pixels_per_point();
-    let bx =
-        snap_rect_px(Rect::from_min_size(Pos2::new(rect.left() + 1.0, rect.center().y - indicator_size * 0.5), Vec2::splat(indicator_size)), ppp);
-    let hovered = spec.enabled && resp.hovered();
-    let pressed = spec.enabled && resp.is_pointer_button_down_on();
-    let active = spec.checked || (!spec.is_radio && indeterminate);
-    let is_hc = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
+    let paint_control = |target_ui: &mut Ui, meta: &mut FrameInspectMeta| -> (Rect, bool) {
+        let (rect, resp) = target_ui.allocate_exact_size(Vec2::new(row_w, row_height), if spec.enabled { Sense::click() } else { Sense::hover() });
+        let resp = if spec.enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp.on_hover_cursor(egui::CursorIcon::Default) };
+        let ppp = target_ui.painter().pixels_per_point();
+        let bx =
+            snap_rect_px(Rect::from_min_size(Pos2::new(rect.left() + 1.0, rect.center().y - indicator_size * 0.5), Vec2::splat(indicator_size)), ppp);
+        let hovered = spec.enabled && resp.hovered();
+        let pressed = spec.enabled && resp.is_pointer_button_down_on();
+        let active = spec.checked || (!spec.is_radio && indeterminate);
+        let is_hc = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
 
-    let fill = if !spec.enabled {
-        tokens.surface_recessed
-    } else if active && pressed {
-        tokens.accent_pressed
-    } else if active && hovered {
-        tokens.accent_hover
-    } else if active {
-        tokens.accent_strong
-    } else if pressed {
-        tokens.pressed_bg
-    } else if hovered {
-        tokens.hover_bg
-    } else {
-        tokens.input_bg
-    };
-    let border = if !spec.enabled {
-        tokens.disabled_control_border()
-    } else if active && (hovered || pressed) {
-        tokens.accent_hover
-    } else if active {
-        tokens.accent
-    } else if hovered || pressed {
-        if is_hc { tokens.text_primary } else { tokens.hover_border }
-    } else {
-        tokens.input_border
-    };
-
-    if spec.is_radio {
-        let c = Pos2::new(snap_px(bx.center().x, ppp), snap_px(bx.center().y, ppp));
-        let r = 7.0_f32;
-        ui.painter().circle(c, r, fill, Stroke::new(snap_stroke_px(tokens.metrics.stroke_thin_pt, ppp), border));
-        if spec.checked {
-            ui.painter().circle_filled(c, 3.0, if spec.enabled { tokens.on_accent } else { tokens.text_disabled });
-        }
-        if spec.enabled && resp.has_focus() {
-            ui.painter().circle_stroke(c, r + 2.5, Stroke::new(snap_stroke_px(tokens.metrics.stroke_focus_pt, ppp), tokens.focus_ring));
-        }
-    } else {
-        let radius = CornerRadius::same(tokens.metrics.radius_sm);
-        paint_rect_snapped(ui.painter(), bx, radius, fill, Stroke::new(tokens.metrics.stroke_thin_pt, border), StrokeKind::Inside);
-        if spec.checked {
-            let ck = if spec.enabled { tokens.on_accent } else { tokens.text_disabled };
-            let p0 = Pos2::new(bx.left() + 3.5, bx.center().y + 0.25);
-            let p1 = Pos2::new(bx.center().x - 1.0, bx.bottom() - 3.75);
-            let p2 = Pos2::new(bx.right() - 3.25, bx.top() + 3.75);
-            ui.painter().line_segment([p0, p1], Stroke::new(1.75, ck));
-            ui.painter().line_segment([p1, p2], Stroke::new(1.75, ck));
-        } else if indeterminate {
-            let dash = if spec.enabled { tokens.on_accent } else { tokens.text_disabled };
-            paint_hline_snapped(ui.painter(), bx.left() + 3.5, bx.right() - 3.5, bx.center().y, Stroke::new(1.75, dash));
-        }
-        if spec.enabled && resp.has_focus() {
-            paint_focus_ring_snapped(ui.painter(), bx.expand(2.0), CornerRadius::same(tokens.metrics.radius_sm.saturating_add(2)), tokens);
-        }
-    }
-
-    let text_x = bx.right() + 6.0;
-    let text_rect = Rect::from_min_max(Pos2::new(text_x, rect.top()), rect.max);
-    ui.painter().with_clip_rect(text_rect.intersect(ui.clip_rect())).galley(
-        Pos2::new(text_x, centered_singleline_text_y(ui.painter(), rect, &galley)),
-        galley,
-        fg,
-    );
-
-    let ak_role = if spec.is_radio { Role::RadioButton } else { Role::CheckBox };
-    let ak_name = spec.label.to_owned();
-    let enabled = spec.enabled;
-    let checked = spec.checked;
-    resp.widget_info(move || {
-        if !spec.is_radio && indeterminate {
-            WidgetInfo::labeled(ak_role, enabled, ak_name.clone())
+        let fill = if !spec.enabled {
+            tokens.surface_recessed
+        } else if active && pressed {
+            tokens.accent_pressed
+        } else if active && hovered {
+            tokens.accent_hover
+        } else if active {
+            tokens.accent_strong
+        } else if pressed {
+            tokens.pressed_bg
+        } else if hovered {
+            tokens.hover_bg
         } else {
-            WidgetInfo::selected(ak_role, enabled, checked, ak_name.clone())
+            tokens.input_bg
+        };
+        let border = if !spec.enabled {
+            tokens.disabled_control_border()
+        } else if active && (hovered || pressed) {
+            tokens.accent_hover
+        } else if active {
+            tokens.accent
+        } else if hovered || pressed {
+            if is_hc { tokens.text_primary } else { tokens.hover_border }
+        } else {
+            tokens.input_border
+        };
+
+        if spec.is_radio {
+            let c = Pos2::new(snap_px(bx.center().x, ppp), snap_px(bx.center().y, ppp));
+            let r = 7.0_f32;
+            target_ui.painter().circle(c, r, fill, Stroke::new(snap_stroke_px(tokens.metrics.stroke_thin_pt, ppp), border));
+            if spec.checked {
+                target_ui.painter().circle_filled(c, 3.0, if spec.enabled { tokens.on_accent } else { tokens.text_disabled });
+            }
+            if spec.enabled && resp.has_focus() {
+                target_ui.painter().circle_stroke(c, r + 2.5, Stroke::new(snap_stroke_px(tokens.metrics.stroke_focus_pt, ppp), tokens.focus_ring));
+            }
+        } else {
+            let radius = CornerRadius::same(tokens.metrics.radius_sm);
+            paint_rect_snapped(target_ui.painter(), bx, radius, fill, Stroke::new(tokens.metrics.stroke_thin_pt, border), StrokeKind::Inside);
+            if spec.checked {
+                let ck = if spec.enabled { tokens.on_accent } else { tokens.text_disabled };
+                let p0 = Pos2::new(bx.left() + 3.5, bx.center().y + 0.25);
+                let p1 = Pos2::new(bx.center().x - 1.0, bx.bottom() - 3.75);
+                let p2 = Pos2::new(bx.right() - 3.25, bx.top() + 3.75);
+                target_ui.painter().line_segment([p0, p1], Stroke::new(1.75, ck));
+                target_ui.painter().line_segment([p1, p2], Stroke::new(1.75, ck));
+            } else if indeterminate {
+                let dash = if spec.enabled { tokens.on_accent } else { tokens.text_disabled };
+                paint_hline_snapped(target_ui.painter(), bx.left() + 3.5, bx.right() - 3.5, bx.center().y, Stroke::new(1.75, dash));
+            }
+            if spec.enabled && resp.has_focus() {
+                paint_focus_ring_snapped(target_ui.painter(), bx.expand(2.0), CornerRadius::same(tokens.metrics.radius_sm.saturating_add(2)), tokens);
+            }
         }
-    });
-    if !spec.enabled
-        && let Some(reason) = spec.disabled_reason.map(str::trim).filter(|s| !s.is_empty())
-    {
-        ui.ctx().accesskit_node_builder(resp.id, |node| node.set_description(reason.to_owned()));
-    }
 
-    let resp = show_domain_help_tooltip(ui, tokens, resp, spec.enabled, spec.disabled_reason, ellipsized, spec.label, custom_tip, spec.tooltip_mode);
+        let text_x = bx.right() + 6.0;
+        let text_rect = Rect::from_min_max(Pos2::new(text_x, rect.top()), rect.max);
+        let text_y = centered_singleline_text_y(target_ui.painter(), rect, &galley);
+        let text_painter = target_ui.painter().with_clip_rect(text_rect.intersect(target_ui.clip_rect()));
+        text_painter.galley(Pos2::new(text_x, text_y), galley, fg);
 
-    record_visible_viewport(
-        ui,
-        meta,
-        &resp,
-        FrameInspectEntryInput {
-            widget_id: spec.widget_id,
-            role: if spec.is_radio { "radio" } else { "checkbox" },
-            label: spec.label,
-            command_id: None,
-            value: Some(spec.value),
-            enabled: spec.enabled,
-            disabled_reason: spec.disabled_reason,
-            z_layer: spec.z_layer,
+        let ak_role = if spec.is_radio { Role::RadioButton } else { Role::CheckBox };
+        let ak_name = spec.label.to_owned();
+        let enabled = spec.enabled;
+        let checked = spec.checked;
+        resp.widget_info(move || {
+            if !spec.is_radio && indeterminate {
+                WidgetInfo::labeled(ak_role, enabled, ak_name.clone())
+            } else {
+                WidgetInfo::selected(ak_role, enabled, checked, ak_name.clone())
+            }
+        });
+        if !spec.enabled
+            && let Some(reason) = spec.disabled_reason.map(str::trim).filter(|s| !s.is_empty())
+        {
+            target_ui.ctx().accesskit_node_builder(resp.id, |node| node.set_description(reason.to_owned()));
+        }
+
+        let effective_tip = custom_tip.or_else(|| term_def.map(|d| d.definition));
+        let resp = show_domain_help_tooltip(
+            target_ui,
+            tokens,
+            resp,
+            spec.enabled,
+            spec.disabled_reason,
             ellipsized,
-            full_label: ellipsized.then_some(spec.label),
-        },
-    );
-    spec.enabled && resp.clicked()
+            spec.label,
+            effective_tip,
+            spec.tooltip_mode,
+        );
+
+        record_visible_viewport(
+            target_ui,
+            meta,
+            &resp,
+            FrameInspectEntryInput {
+                widget_id: spec.widget_id,
+                role: if spec.is_radio { "radio" } else { "checkbox" },
+                label: spec.label,
+                command_id: None,
+                value: Some(spec.value),
+                enabled: spec.enabled,
+                disabled_reason: spec.disabled_reason,
+                z_layer: spec.z_layer,
+                ellipsized,
+                full_label: ellipsized.then_some(spec.label),
+            },
+        );
+        (rect, spec.enabled && resp.clicked())
+    };
+
+    if let Some(def) = term_def {
+        let mut clicked = false;
+        let trigger_wid = format!("{}.info", spec.widget_id);
+        ui.horizontal(|row_ui| {
+            row_ui.spacing_mut().item_spacing.x = tokens.metrics.space_xxs;
+            let (ctrl_rect, hit) = paint_control(row_ui, meta);
+            clicked = hit;
+            let _ = term_definition_trigger(
+                row_ui,
+                tokens,
+                meta,
+                TermTriggerSpec { widget_id: &trigger_wid, control_rect: ctrl_rect, def, parent_enabled: spec.enabled, z_layer: spec.z_layer },
+            );
+        });
+        clicked
+    } else {
+        paint_control(ui, meta).1
+    }
 }
 
 /// Maximum short options permitted on a single-line [`segmented_control`] (`V7.4`).

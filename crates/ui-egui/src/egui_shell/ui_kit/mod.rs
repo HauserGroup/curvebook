@@ -23,6 +23,7 @@ mod controls;
 mod gallery;
 #[cfg(test)]
 mod surfaces_tests;
+mod term_definitions;
 #[cfg(test)]
 mod tests;
 mod tooltips;
@@ -44,6 +45,14 @@ pub use controls::{
 pub(crate) use gallery::{
     GalleryItemSpec, GalleryMoreSpec, GalleryOutput, GalleryWellSpec, PopoverGallerySpec, measure_gallery_more_width, popover_gallery,
     render_gallery_well,
+};
+pub use term_definitions::{
+    MethodReferenceDrillUp, TERM_DEF_BODY_WIDGET_ID, TERM_DEF_METHOD_REF_WIDGET_ID, TERM_DEF_POPOVER_WIDGET_ID, TERM_DEF_TITLE_WIDGET_ID,
+    TermDefinitionSpec,
+};
+pub(in crate::egui_shell) use term_definitions::{
+    TermTriggerSpec, dismiss_active_term_definition_popover, render_active_term_definition_popover, take_method_reference_drill_up,
+    term_definition_trigger,
 };
 pub use tooltips::{TooltipMode, TooltipSpec};
 #[allow(unused_imports)]
@@ -69,7 +78,7 @@ pub use buttons::{
 };
 pub(crate) use buttons::{egui_button, role_colors};
 
-pub(super) use choices_tabs::{ChoiceRowSpec, choice_row, choice_row_with_tooltip};
+pub(super) use choices_tabs::{ChoiceRowSpec, choice_row, choice_row_with_definition};
 pub use choices_tabs::{
     MAX_SEGMENTED_OPTIONS, ModalUnderlineTabSpec, SegmentedOption, UnderlineTabSpec, modal_underline_tab_bar, segmented_control, underline_tab_bar,
 };
