@@ -784,3 +784,26 @@ fn confluent_u_asymptotic_ln(a: f64, b: f64, x: f64) -> Result<Option<f64>, Math
     }
     Ok(None)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{confluent_u, confluent_u_asymptotic_ln};
+
+    #[test]
+    fn confluent_u_asymptotic_ln_matches_exact_identities_for_large_x() {
+        // Exact identity U(a, a + 1, x) = x^{-a} => ln U(a, a + 1, x) = -a * ln(x) (DLMF §13.6.4).
+        let ln_u = confluent_u_asymptotic_ln(1.5, 2.5, 200.0).unwrap().expect("asymptotic series must converge for x=200");
+        let expected = -1.5 * 200.0_f64.ln();
+        assert!((ln_u - expected).abs() < 1e-13, "ln_u={ln_u} vs {expected}");
+
+        // Non-trivial U(1, 1, 200) = e^{200} E_1(200) matches direct evaluation and leading asymptotic terms.
+        let ln_u_11 = confluent_u_asymptotic_ln(1.0, 1.0, 200.0).unwrap().expect("asymptotic series must converge for U(1,1,200)");
+        let direct_ln = confluent_u(1.0, 1.0, 200.0).unwrap().ln();
+        assert!((ln_u_11 - direct_ln).abs() < 1e-13);
+        let asymp_4 = -200.0_f64.ln() + (1.0 - 1.0 / 200.0 + 2.0 / 200.0_f64.powi(2) - 6.0 / 200.0_f64.powi(3) + 24.0 / 200.0_f64.powi(4)).ln();
+        assert!((ln_u_11 - asymp_4).abs() < 1e-9, "ln_u_11={ln_u_11} vs {asymp_4}");
+
+        // Small x where asymptotic series diverges returns Ok(None).
+        assert!(confluent_u_asymptotic_ln(5.0, 1.0, 1.0).unwrap().is_none());
+    }
+}

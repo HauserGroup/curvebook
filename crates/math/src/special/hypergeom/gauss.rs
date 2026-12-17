@@ -711,3 +711,22 @@ fn hyp2f1_euler_integral_scaled(a: f64, b: f64, c: f64, x: f64, one_minus_x: f64
     )?;
     Ok(signed_exp(ln_int, 1.0))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{hyp2f1, hyp2f1_polynomial_dd};
+
+    #[test]
+    fn hyp2f1_polynomial_dd_resolves_severe_cancellation_against_closed_form() {
+        // Closed-form identity: 2F1(-n, 2; 1; x) = d/dx [x (1 - x)^n] = (1 - x)^{n - 1} (1 - (n + 1) x).
+        // For n = 12, x = 0.9, max term ~ 3.4e3 while the true value is -1.07e-10 (cancellation ~ 3e13 > CANC_F64_SWITCH),
+        // so hyp2f1 must invoke hyp2f1_polynomial_dd and recover full double-precision accuracy.
+        let n = 12_usize;
+        let x = 0.9_f64;
+        let expected = (1.0 - x).powi((n - 1) as i32) * (1.0 - ((n + 1) as f64) * x);
+        let via_public = hyp2f1(-(n as f64), 2.0, 1.0, x).unwrap();
+        assert!((via_public - expected).abs() <= 1e-12 * expected.abs(), "hyp2f1(-12, 2; 1; 0.9): got {via_public:e} vs {expected:e}");
+        let via_dd = hyp2f1_polynomial_dd(n, 2.0, 1.0, x, 0.0).unwrap().expect("dd polynomial must succeed");
+        assert!((via_dd - expected).abs() <= 1e-13 * expected.abs(), "hyp2f1_polynomial_dd: got {via_dd:e} vs {expected:e}");
+    }
+}

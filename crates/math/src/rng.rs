@@ -229,4 +229,44 @@ mod tests {
         assert!((mp.mean - 64.0).abs() < 0.3);
         assert!((mp.sample_variance().unwrap() - 64.0).abs() < 1.8);
     }
+
+    #[test]
+    fn shuffle_permutes_deterministically_and_preserves_multiset() {
+        let orig: Vec<usize> = (0..32).collect();
+        let mut a = orig.clone();
+        let mut b = orig.clone();
+        DeterministicRng::from_seed(12345).shuffle(&mut a);
+        DeterministicRng::from_seed(12345).shuffle(&mut b);
+        assert_eq!(a, b, "same seed must yield identical permutation");
+        assert_ne!(a, orig, "shuffle of 32 elements must permute order");
+        a.sort_unstable();
+        assert_eq!(a, orig, "shuffle must preserve exact multiset");
+
+        // Edge cases: empty and 1-element slices do not panic.
+        let mut empty: [usize; 0] = [];
+        let mut single = [7usize];
+        let mut rng = DeterministicRng::from_seed(99);
+        rng.shuffle(&mut empty);
+        rng.shuffle(&mut single);
+        assert_eq!(single, [7]);
+    }
+
+    #[test]
+    fn normal_matches_location_scale_and_rejects_invalid_params() {
+        let mut rng = DeterministicRng::from_seed(777);
+        let samples: Vec<f64> = (0..20_000).map(|_| rng.normal(10.0, 2.5).unwrap()).collect();
+        let m = SummaryMoments::from_slice(&samples).unwrap();
+        assert!((m.mean - 10.0).abs() < 0.08, "mean={}", m.mean);
+        assert!((m.sample_sd().unwrap() - 2.5).abs() < 0.08, "sd={}", m.sample_sd().unwrap());
+
+        // Degenerate zero-variance Gaussian returns exact mean.
+        assert_eq!(rng.normal(7.5, 0.0).unwrap(), 7.5);
+
+        // Invalid mean or sd must return InvalidParameter.
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(matches!(rng.normal(bad, 1.0), Err(crate::error::MathError::InvalidParameter { name: "mean", .. })));
+            assert!(matches!(rng.normal(0.0, bad), Err(crate::error::MathError::InvalidParameter { name: "sd", .. })));
+        }
+        assert!(matches!(rng.normal(0.0, -0.5), Err(crate::error::MathError::InvalidParameter { name: "sd", .. })));
+    }
 }

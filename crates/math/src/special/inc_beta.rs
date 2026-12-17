@@ -541,7 +541,8 @@ fn solve_beta_log_space(a: f64, b: f64, w_guess: f64, target: BetaTarget) -> Res
 
 #[cfg(test)]
 mod tests {
-    use super::{ln_reg_beta_xy, reg_beta, reg_beta_c_inv, reg_beta_inv, reg_beta_inv_pair, reg_beta_xy};
+    use super::{initial_beta_w_guess, ln_reg_beta_xy, reg_beta, reg_beta_c_inv, reg_beta_inv, reg_beta_inv_pair, reg_beta_xy, validate_beta_params};
+    use crate::error::MathError;
 
     #[test]
     fn analytical_beta_identities_and_symmetry() {
@@ -590,5 +591,43 @@ mod tests {
             let x_up = reg_beta_c_inv(a, b, 0.95).unwrap();
             assert!((x_low - x_up).abs() < 1e-14);
         }
+    }
+
+    #[test]
+    fn validate_beta_params_rejects_nonpositive_and_nonfinite() {
+        for bad in [0.0, -0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(
+                matches!(validate_beta_params(bad, 1.0), Err(MathError::InvalidParameter { name: "a", .. })),
+                "expected InvalidParameter(a) for a={bad}"
+            );
+            assert!(matches!(reg_beta(0.5, bad, 1.0), Err(MathError::InvalidParameter { name: "a", .. })), "reg_beta must reject a={bad}");
+            assert!(
+                matches!(validate_beta_params(1.0, bad), Err(MathError::InvalidParameter { name: "b", .. })),
+                "expected InvalidParameter(b) for b={bad}"
+            );
+            assert!(matches!(reg_beta(0.5, 1.0, bad), Err(MathError::InvalidParameter { name: "b", .. })), "reg_beta must reject b={bad}");
+        }
+        assert!(validate_beta_params(f64::MIN_POSITIVE, 1.0).is_ok());
+    }
+
+    #[test]
+    fn initial_beta_w_guess_approximates_log_quantile_across_regimes() {
+        // Gamma-tail regime (solve_for_y = true, a >= 2, b < 1): true y is small, ln(y) << -1.
+        let (a, b, p) = (25.0, 0.5, 0.02);
+        let (_, y_true) = reg_beta_inv_pair(a, b, p, 1.0 - p).unwrap();
+        let w_gamma = initial_beta_w_guess(a, b, p, 1.0 - p, true).unwrap();
+        assert!((w_gamma - y_true.ln()).abs() < 0.25, "gamma-tail guess {w_gamma} too far from ln(y)={}", y_true.ln());
+
+        // Carter / Cran-Martin-Thomas normal-F regime (a >= 1, b >= 1, p >= 1e-12, x < 0.5).
+        let (a, b, p) = (10.0, 200.0, 0.25);
+        let (x_true, _) = reg_beta_inv_pair(a, b, p, 1.0 - p).unwrap();
+        let w_cmt = initial_beta_w_guess(a, b, p, 1.0 - p, false).unwrap();
+        assert!((w_cmt - x_true.ln()).abs() < 0.5, "CMT guess {w_cmt} too far from ln(x)={}", x_true.ln());
+
+        // Deep-tail power asymptotic regime (p < 1e-12): ln(x) ~ (ln(p) + ln(a) + ln B(a,b)) / a.
+        let (a, b, p) = (2.0, 5.0, 1e-20);
+        let (x_true, _) = reg_beta_inv_pair(a, b, p, 1.0 - p).unwrap();
+        let w_deep = initial_beta_w_guess(a, b, p, 1.0 - p, false).unwrap();
+        assert!((w_deep - x_true.ln()).abs() < 1e-3, "deep-tail guess {w_deep} too far from ln(x)={}", x_true.ln());
     }
 }

@@ -204,7 +204,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{confluent_u, hyp1f1, hyp2f1};
+    use super::{LN_SCALE, confluent_u, hyp1f1, hyp2f1, rescale_pair};
 
     #[test]
     fn hyp1f1_matches_exact_analytical_identities() {
@@ -362,5 +362,24 @@ mod tests {
         let expected_lag = 1.367_161_731_532_384_6e-16;
         let got_lag = hyp1f1(-2.0, 1.0, x_root).unwrap();
         assert!((got_lag - expected_lag).abs() <= 1e-13 * expected_lag, "hyp1f1(-2, 1, 2-sqrt(2)): got {got_lag:e} vs {expected_lag:e}");
+    }
+
+    #[test]
+    fn rescale_pair_preserves_log_value_across_overflow_and_underflow() {
+        let (orig_a, orig_b) = (4.0e200_f64, -1.5e199_f64);
+        let (mut a, mut b, mut ln_scale) = (orig_a, orig_b, 0.0_f64);
+        rescale_pair(&mut a, &mut b, &mut ln_scale);
+        assert!((ln_scale - LN_SCALE).abs() < 1e-14);
+        assert!(a.abs() < 1e150 && a.abs() > 1.0);
+        assert!((a.ln() + ln_scale - orig_a.ln()).abs() < 1e-13);
+        assert!(((-b).ln() + ln_scale - (-orig_b).ln()).abs() < 1e-13);
+
+        let (small_a, small_b) = (2.5e-200_f64, 7.5e-202_f64);
+        let (mut a, mut b, mut ln_scale) = (small_a, small_b, 0.0_f64);
+        rescale_pair(&mut a, &mut b, &mut ln_scale);
+        assert!((ln_scale + LN_SCALE).abs() < 1e-14);
+        assert!(a.abs() > 1e-150 && a.abs() < 1.0);
+        assert!((a.ln() + ln_scale - small_a.ln()).abs() < 1e-13);
+        assert!((b.ln() + ln_scale - small_b.ln()).abs() < 1e-13);
     }
 }
