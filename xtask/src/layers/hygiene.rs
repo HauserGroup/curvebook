@@ -28,14 +28,19 @@ const UI_IO_PREFILTER: &[&str] = &["fs", "os", "process", "OpenOptions", "Comman
 #[must_use]
 pub fn check_source_hygiene(root: &Path) -> Vec<HygieneViolation> {
     let mut cache = WorkspaceRsCache::collect(root);
+    let mut cfg_test_cache = CfgTestSubmoduleCache::default();
     let mut violations = cache.walk_violations.clone();
-    check_source_hygiene_cached(root, &mut cache, &mut violations);
+    check_source_hygiene_cached(root, &mut cache, &mut cfg_test_cache, &mut violations);
     sort_dedup_hygiene(&mut violations);
     violations
 }
 
-pub(super) fn check_source_hygiene_cached(root: &Path, cache: &mut WorkspaceRsCache, violations: &mut Vec<HygieneViolation>) {
-    let mut cfg_test_cache = CfgTestSubmoduleCache::default();
+pub(super) fn check_source_hygiene_cached(
+    root: &Path,
+    cache: &mut WorkspaceRsCache,
+    cfg_test_cache: &mut CfgTestSubmoduleCache,
+    violations: &mut Vec<HygieneViolation>,
+) {
     let files = cache.files.clone();
     for rel in files {
         let in_ui_path = rel.starts_with("crates/ui-egui/src/") || rel.starts_with("crates/ui-kit/src/");

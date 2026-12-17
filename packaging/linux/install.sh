@@ -128,93 +128,70 @@ install -d \
 install -m 755 "$SCRIPT_DIR/bin/curvebook" "$BIN_DIR/curvebook"
 install -m 755 "$SCRIPT_DIR/bin/curvebook-cli" "$BIN_DIR/curvebook-cli"
 
-DESKTOP_TMP="$DATA_DIR/applications/$APP_ID.desktop.tmp.$$"
-trap 'rm -f "$DESKTOP_TMP"' EXIT
-EXEC_BIN="$BIN_DIR/curvebook" awk '
-  function escape_tryexec(s,    i, c, out) {
-    out = ""
-    for (i = 1; i <= length(s); i++) {
-      c = substr(s, i, 1)
-      if (c == "\\") out = out "\\\\"
-      else if (c == "\t") out = out "\\t"
-      else out = out c
+ENTRY_TMP=""
+install_escaped_entry() {
+  entry_mode="$1"
+  exec_path="$2"
+  src_file="$3"
+  dst_file="$4"
+  ENTRY_TMP="$dst_file.tmp.$$"
+  trap 'rm -f "$ENTRY_TMP"' EXIT
+  ENTRY_MODE="$entry_mode" EXEC_PATH="$exec_path" awk '
+    function escape_tryexec(s,    i, c, out) {
+      out = ""
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (c == "\\") out = out "\\\\"
+        else if (c == "\t") out = out "\\t"
+        else out = out c
+      }
+      return out
     }
-    return out
-  }
-  function escape_exec(s,    i, c, out) {
-    if (s !~ /[ \t"'\''\\><~|&;$*?#()%`]/) {
-      return s
+    function escape_exec(s,    i, c, out) {
+      if (s !~ /[ \t"'\''\\><~|&;$*?#()%`]/) {
+        return s
+      }
+      out = ""
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (c == "\\") out = out "\\\\\\\\"
+        else if (c == "\"") out = out "\\\\\""
+        else if (c == "`") out = out "\\\\`"
+        else if (c == "$") out = out "\\\\$"
+        else if (c == "%") out = out "%%"
+        else out = out c
+      }
+      return "\"" out "\""
     }
-    out = ""
-    for (i = 1; i <= length(s); i++) {
-      c = substr(s, i, 1)
-      if (c == "\\") out = out "\\\\\\\\"
-      else if (c == "\"") out = out "\\\\\""
-      else if (c == "`") out = out "\\\\`"
-      else if (c == "$") out = out "\\\\$"
-      else if (c == "%") out = out "%%"
-      else out = out c
+    BEGIN {
+      mode = ENVIRON["ENTRY_MODE"]
+      exec_path = ENVIRON["EXEC_PATH"]
+      eb = escape_exec(exec_path)
+      tb = escape_tryexec(exec_path)
     }
-    return "\"" out "\""
-  }
-  BEGIN {
-    exec_bin = ENVIRON["EXEC_BIN"]
-    eb = escape_exec(exec_bin)
-    tb = escape_tryexec(exec_bin)
-  }
-  $0 == "Exec=curvebook -- %F" || $0 == "Exec=curvebook %F" { print "Exec=" eb " -- %F"; next }
-  $0 == "TryExec=curvebook" { print "TryExec=" tb; next }
-  $0 == "Exec=curvebook --new-instance" { print "Exec=" eb " --new-instance"; next }
-  { print }
-' "$SCRIPT_DIR/share/applications/$APP_ID.desktop" >"$DESKTOP_TMP"
-chmod 644 "$DESKTOP_TMP"
-mv -f "$DESKTOP_TMP" "$DATA_DIR/applications/$APP_ID.desktop"
-trap - EXIT
+    mode == "desktop" && ($0 == "Exec=curvebook -- %F" || $0 == "Exec=curvebook %F") { print "Exec=" eb " -- %F"; next }
+    mode == "desktop" && $0 == "TryExec=curvebook" { print "TryExec=" tb; next }
+    mode == "desktop" && $0 == "Exec=curvebook --new-instance" { print "Exec=" eb " --new-instance"; next }
+    mode == "thumbnailer" && $0 == "Exec=curvebook-cli thumbnail --size %s %i %o" { print "Exec=" eb " thumbnail --size %s %i %o"; next }
+    mode == "thumbnailer" && $0 == "TryExec=curvebook-cli" { print "TryExec=" tb; next }
+    { print }
+  ' "$src_file" >"$ENTRY_TMP"
+  chmod 644 "$ENTRY_TMP"
+  mv -f "$ENTRY_TMP" "$dst_file"
+  ENTRY_TMP=""
+  trap - EXIT
+}
+
+install_escaped_entry desktop "$BIN_DIR/curvebook" \
+  "$SCRIPT_DIR/share/applications/$APP_ID.desktop" \
+  "$DATA_DIR/applications/$APP_ID.desktop"
 
 install -m 644 "$SCRIPT_DIR/share/metainfo/$APP_ID.metainfo.xml" "$DATA_DIR/metainfo/$APP_ID.metainfo.xml"
 install -m 644 "$SCRIPT_DIR/share/mime/packages/$APP_ID.xml" "$DATA_DIR/mime/packages/$APP_ID.xml"
 
-THUMB_TMP="$DATA_DIR/thumbnailers/$APP_ID.thumbnailer.tmp.$$"
-trap 'rm -f "$THUMB_TMP"' EXIT
-EXEC_CLI="$BIN_DIR/curvebook-cli" awk '
-  function escape_tryexec(s,    i, c, out) {
-    out = ""
-    for (i = 1; i <= length(s); i++) {
-      c = substr(s, i, 1)
-      if (c == "\\") out = out "\\\\"
-      else if (c == "\t") out = out "\\t"
-      else out = out c
-    }
-    return out
-  }
-  function escape_exec(s,    i, c, out) {
-    if (s !~ /[ \t"'\''\\><~|&;$*?#()%`]/) {
-      return s
-    }
-    out = ""
-    for (i = 1; i <= length(s); i++) {
-      c = substr(s, i, 1)
-      if (c == "\\") out = out "\\\\\\\\"
-      else if (c == "\"") out = out "\\\\\""
-      else if (c == "`") out = out "\\\\`"
-      else if (c == "$") out = out "\\\\$"
-      else if (c == "%") out = out "%%"
-      else out = out c
-    }
-    return "\"" out "\""
-  }
-  BEGIN {
-    exec_cli = ENVIRON["EXEC_CLI"]
-    eb = escape_exec(exec_cli)
-    tb = escape_tryexec(exec_cli)
-  }
-  $0 == "Exec=curvebook-cli thumbnail --size %s %i %o" { print "Exec=" eb " thumbnail --size %s %i %o"; next }
-  $0 == "TryExec=curvebook-cli" { print "TryExec=" tb; next }
-  { print }
-' "$SCRIPT_DIR/share/thumbnailers/$APP_ID.thumbnailer" >"$THUMB_TMP"
-chmod 644 "$THUMB_TMP"
-mv -f "$THUMB_TMP" "$DATA_DIR/thumbnailers/$APP_ID.thumbnailer"
-trap - EXIT
+install_escaped_entry thumbnailer "$BIN_DIR/curvebook-cli" \
+  "$SCRIPT_DIR/share/thumbnailers/$APP_ID.thumbnailer" \
+  "$DATA_DIR/thumbnailers/$APP_ID.thumbnailer"
 
 if [ -d "$SCRIPT_DIR/share/icons/hicolor" ]; then
   for size_dir in "$SCRIPT_DIR/share/icons/hicolor"/*; do

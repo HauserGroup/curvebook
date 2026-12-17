@@ -10,7 +10,7 @@ mod test_hygiene;
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::rust_lex::{blank_comments_and_literals, strip_cfg_test_items, strip_non_prod_rust_both};
+use crate::rust_lex::{CfgTestSubmoduleCache, blank_comments_and_literals, strip_cfg_test_items, strip_non_prod_rust_both};
 use crate::scan_util::{has_ext_ci, read_dir_paths_sorted, rel_slash};
 
 #[cfg(test)]
@@ -151,11 +151,12 @@ fn walk_rs_fail_closed(root: &Path, dir: &Path, out: &mut Vec<String>, violation
 #[must_use]
 pub fn check_all_hygiene_and_sizes(root: &Path) -> (Vec<HygieneViolation>, Vec<FileSizeViolation>) {
     let mut cache = WorkspaceRsCache::collect(root);
+    let mut cfg_test_cache = CfgTestSubmoduleCache::default();
     let mut violations = cache.walk_violations.clone();
-    hygiene::check_source_hygiene_cached(root, &mut cache, &mut violations);
-    lint_policy::check_lint_policy_cached(root, &mut cache, &mut violations);
+    hygiene::check_source_hygiene_cached(root, &mut cache, &mut cfg_test_cache, &mut violations);
+    lint_policy::check_lint_policy_cached(root, &mut cache, &mut cfg_test_cache, &mut violations);
     lint_policy::check_integration_test_binaries_cached(root, &mut cache, &mut violations);
-    test_hygiene::check_test_hygiene_cached(root, &mut cache, &mut violations);
+    test_hygiene::check_test_hygiene_cached(root, &mut cache, &mut cfg_test_cache, &mut violations);
     sort_dedup_hygiene(&mut violations);
     let baseline = file_size::parse_baseline_tsv(file_size::BASELINE_TSV);
     let sizes = file_size::check_file_sizes_cached(root, &mut cache, &baseline);
@@ -317,6 +318,33 @@ mod tests {
                 ("crates/engine/src/too_big.rs", SRC_MAX_LINES + 1, SRC_MAX_LINES, false),
                 ("crates/engine/tests/core_suite/big_test_bad.rs", TEST_MAX_LINES + 1, TEST_MAX_LINES, false),
             ]
+        );
+    }
+
+    #[test]
+    fn cb1293_shared_cfg_test_submodule_cache_avoids_rereading_parent_modules() {
+        let dir = TestDir::new("layers-cb1293");
+        dir.write("crates/a/src/lib.rs", "#[cfg(test)]\nmod test_sub;\n");
+        dir.write("crates/a/src/test_sub.rs", "pub fn bad_fmt(p: &std::path::Path) -> String { format!(\"{}/x\", p.display()) }\n");
+
+        let mut cache = WorkspaceRsCache::collect(dir.path());
+        let mut cfg_test_cache = CfgTestSubmoduleCache::default();
+        let mut violations = Vec::new();
+        assert!(cache.get_mut(dir.path(), "crates/a/src/lib.rs").is_some());
+
+        hygiene::check_source_hygiene_cached(dir.path(), &mut cache, &mut cfg_test_cache, &mut violations);
+        let count_after_hygiene = cfg_test_cache.cached_parent_count();
+        assert!(count_after_hygiene >= 1, "expected parent lib.rs to be cached during hygiene pass");
+
+        // Remove lib.rs on disk; subsequent passes sharing cfg_test_cache must not re-read it.
+        std::fs::remove_file(dir.join("crates/a/src/lib.rs")).unwrap();
+        lint_policy::check_lint_policy_cached(dir.path(), &mut cache, &mut cfg_test_cache, &mut violations);
+        test_hygiene::check_test_hygiene_cached(dir.path(), &mut cache, &mut cfg_test_cache, &mut violations);
+
+        assert_eq!(cfg_test_cache.cached_parent_count(), count_after_hygiene);
+        assert!(
+            violations.iter().any(|v| v.rule == "path-format" && v.path == "crates/a/src/test_sub.rs"),
+            "test_hygiene must reuse cached #[cfg(test)] mod status without re-reading lib.rs: {violations:?}"
         );
     }
 }

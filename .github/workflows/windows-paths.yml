@@ -4,6 +4,8 @@ name: Windows path coverage
 
 on:
   pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - Cargo.toml
       - Cargo.lock
@@ -34,6 +36,7 @@ env:
 jobs:
   windows-paths:
     name: Windows path & platform tests
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: windows-latest
     timeout-minutes: 30
     steps:

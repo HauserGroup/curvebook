@@ -288,19 +288,26 @@ pub fn check_lint_policy(root: &Path) -> Vec<HygieneViolation> {
 #[must_use]
 pub fn check_lint_policy_with_baseline(root: &Path, too_many_args_baseline: &[&str]) -> Vec<HygieneViolation> {
     let mut cache = WorkspaceRsCache::collect(root);
+    let mut cfg_test_cache = CfgTestSubmoduleCache::default();
     let mut violations = cache.walk_violations.clone();
-    check_lint_policy_cached_with_baseline(root, &mut cache, too_many_args_baseline, &mut violations);
+    check_lint_policy_cached_with_baseline(root, &mut cache, &mut cfg_test_cache, too_many_args_baseline, &mut violations);
     sort_dedup_hygiene(&mut violations);
     violations
 }
 
-pub(super) fn check_lint_policy_cached(root: &Path, cache: &mut WorkspaceRsCache, violations: &mut Vec<HygieneViolation>) {
-    check_lint_policy_cached_with_baseline(root, cache, ALLOWED_TOO_MANY_ARGS_BASELINE, violations);
+pub(super) fn check_lint_policy_cached(
+    root: &Path,
+    cache: &mut WorkspaceRsCache,
+    cfg_test_cache: &mut CfgTestSubmoduleCache,
+    violations: &mut Vec<HygieneViolation>,
+) {
+    check_lint_policy_cached_with_baseline(root, cache, cfg_test_cache, ALLOWED_TOO_MANY_ARGS_BASELINE, violations);
 }
 
 fn check_lint_policy_cached_with_baseline(
     root: &Path,
     cache: &mut WorkspaceRsCache,
+    cfg_test_cache: &mut CfgTestSubmoduleCache,
     too_many_args_baseline: &[&str],
     violations: &mut Vec<HygieneViolation>,
 ) {
@@ -359,7 +366,6 @@ fn check_lint_policy_cached_with_baseline(
     if std::fs::symlink_metadata(root.join(DOC_SCREENSHOTS_REL)).is_ok() || root.join("crates/ui-egui").is_dir() {
         require_indexing_slicing_deny(root, DOC_SCREENSHOTS_REL, cache, violations);
     }
-    let mut cfg_test_cache = CfgTestSubmoduleCache::default();
     let mut used_too_many_args_baseline: BTreeSet<String> = BTreeSet::new();
     let files = cache.files.clone();
     for rel in files {
