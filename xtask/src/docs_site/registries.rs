@@ -208,6 +208,7 @@ fn build_shortcuts_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) 
     let engine_with_shortcut: Vec<_> = curvebook_engine::cmd::registry().specs().filter(|s| !s.shortcut.trim().is_empty()).collect();
     let host_app_shortcuts: Vec<_> = ["app.preferences", "window.close", "app.quit"]
         .into_iter()
+        .filter(|id| !ui_with_shortcut.iter().any(|u| u.id == *id) && !engine_with_shortcut.iter().any(|s| s.id == *id))
         .filter_map(|id| reg.get(id).filter(|b| !b.default_combo.trim().is_empty()))
         .collect();
     let total_shortcuts = ui_with_shortcut.len() + engine_with_shortcut.len() + host_app_shortcuts.len();
