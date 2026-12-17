@@ -665,29 +665,14 @@ mod tests {
         assert!(validate_mi_model_indices(None, &[0, 2], 3).is_ok());
         assert!(validate_mi_model_indices(None, &[], 0).is_ok());
 
-        assert!(matches!(
-            validate_mi_model_indices(Some(3), &[0, 1], 3),
-            Err(StatsError::MissingColumn { index: 3 })
-        ));
-        assert!(matches!(
-            validate_mi_model_indices(Some(0), &[1, 4], 3),
-            Err(StatsError::MissingColumn { index: 4 })
-        ));
-        assert!(matches!(
-            validate_mi_model_indices(Some(0), &[], 0),
-            Err(StatsError::MissingColumn { index: 0 })
-        ));
+        assert!(matches!(validate_mi_model_indices(Some(3), &[0, 1], 3), Err(StatsError::MissingColumn { index: 3 })));
+        assert!(matches!(validate_mi_model_indices(Some(0), &[1, 4], 3), Err(StatsError::MissingColumn { index: 4 })));
+        assert!(matches!(validate_mi_model_indices(Some(0), &[], 0), Err(StatsError::MissingColumn { index: 0 })));
     }
 
     #[test]
     fn initialize_missing_cells_fills_missing_from_observed_donors_and_preserves_observed() {
-        let mut rows = vec![
-            vec![10.0, 100.0],
-            vec![f64::NAN, 200.0],
-            vec![30.0, f64::NAN],
-            vec![50.0, 300.0],
-            vec![f64::NAN, f64::NAN],
-        ];
+        let mut rows = vec![vec![10.0, 100.0], vec![f64::NAN, 200.0], vec![30.0, f64::NAN], vec![50.0, 300.0], vec![f64::NAN, f64::NAN]];
         let obs_indices = vec![vec![0, 2, 3], vec![0, 1, 3]];
         let mis_indices = vec![vec![1, 4], vec![2, 4]];
         let mut rng = DeterministicRng::from_seed(42);
@@ -732,14 +717,8 @@ mod tests {
             let expected_mean = df as f64;
             let expected_var = 2.0 * expected_mean;
             let se_mean = (expected_var / (n as f64)).sqrt();
-            assert!(
-                (mean - expected_mean).abs() < 4.5 * se_mean,
-                "df={df}: sample mean {mean} too far from {expected_mean} (SE={se_mean})"
-            );
-            assert!(
-                (var - expected_var).abs() < 0.25 * expected_var,
-                "df={df}: sample variance {var} too far from {expected_var}"
-            );
+            assert!((mean - expected_mean).abs() < 4.5 * se_mean, "df={df}: sample mean {mean} too far from {expected_mean} (SE={se_mean})");
+            assert!((var - expected_var).abs() < 0.25 * expected_var, "df={df}: sample variance {var} too far from {expected_var}");
         }
 
         // Degenerate df = 0 is clamped internally to df = 1 and stays strictly positive.

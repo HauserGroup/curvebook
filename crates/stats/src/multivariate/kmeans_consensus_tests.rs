@@ -53,16 +53,8 @@ fn is_cancelled_observes_atomic_cancel_flag() {
 
 #[test]
 fn run_macqueen_recovers_separated_two_cluster_partition_and_centroids() {
-    let rows = vec![
-        vec![-0.5, 0.0],
-        vec![0.5, 0.0],
-        vec![0.0, -0.5],
-        vec![0.0, 0.5],
-        vec![9.5, 10.0],
-        vec![10.5, 10.0],
-        vec![10.0, 9.5],
-        vec![10.0, 10.5],
-    ];
+    let rows =
+        vec![vec![-0.5, 0.0], vec![0.5, 0.0], vec![0.0, -0.5], vec![0.0, 0.5], vec![9.5, 10.0], vec![10.5, 10.0], vec![10.0, 9.5], vec![10.0, 10.5]];
     let init_centers = vec![vec![1.0, 1.0], vec![9.0, 9.0]];
     let (assignments, centroids) = run_macqueen(&rows, &init_centers, 50);
 

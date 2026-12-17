@@ -950,10 +950,8 @@ mod tests {
         let x_collinear = [5.0, 7.0, 9.0, 11.0, 13.0]; // 2 * x1 + 3
         let zeros = [0.0; 5];
 
-        let full_preds = [
-            FormulaPredictorColumn::Continuous { name: "x1", values: &x1 },
-            FormulaPredictorColumn::Continuous { name: "x2", values: &x2 },
-        ];
+        let full_preds =
+            [FormulaPredictorColumn::Continuous { name: "x1", values: &x1 }, FormulaPredictorColumn::Continuous { name: "x2", values: &x2 }];
         let full_formula = ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(0), FormulaTerm::Main(1)] };
         let full = compile_formula_design(&full_preds, &full_formula, CategoricalCoding::ReferenceFirst).expect("full rank compile");
         assert_eq!(full.matrix.ncols(), 3);
@@ -1011,10 +1009,8 @@ mod tests {
             FormulaPredictorColumn::Continuous { name: "x", values: &vals },
         ];
         // Intercept (1) + g (3) + x (1) + g:x (3*1) = 8 columns.
-        let formula = ModelFormulaSpec {
-            include_intercept: true,
-            terms: vec![FormulaTerm::Main(0), FormulaTerm::Main(1), FormulaTerm::Interaction2(0, 1)],
-        };
+        let formula =
+            ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(0), FormulaTerm::Main(1), FormulaTerm::Interaction2(0, 1)] };
         assert_eq!(validate_formula_design_budget(&preds, &formula, CategoricalCoding::ReferenceFirst, 4).expect("valid budget"), 8);
 
         // Exact cap: MAX_FORMULA_DESIGN_COLS + 1 levels -> MAX_FORMULA_DESIGN_COLS reference columns.
@@ -1039,15 +1035,12 @@ mod tests {
 
         // Empty formula (0 columns) must fail with EmptyInput.
         let empty = ModelFormulaSpec { include_intercept: false, terms: Vec::new() };
-        assert!(matches!(
-            validate_formula_design_budget(&preds, &empty, CategoricalCoding::ReferenceFirst, 4),
-            Err(StatsError::EmptyInput)
-        ));
+        assert!(matches!(validate_formula_design_budget(&preds, &empty, CategoricalCoding::ReferenceFirst, 4), Err(StatsError::EmptyInput)));
 
         // Duplicate interaction column must fail with interaction_duplicate_column.
         let dup_inter = ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Interaction2(0, 0)] };
-        let dup_err = validate_formula_design_budget(&preds, &dup_inter, CategoricalCoding::ReferenceFirst, 4)
-            .expect_err("duplicate interaction must fail");
+        let dup_err =
+            validate_formula_design_budget(&preds, &dup_inter, CategoricalCoding::ReferenceFirst, 4).expect_err("duplicate interaction must fail");
         assert!(matches!(dup_err, StatsError::InvalidParameter { name: "interaction_duplicate_column", .. }));
     }
 }

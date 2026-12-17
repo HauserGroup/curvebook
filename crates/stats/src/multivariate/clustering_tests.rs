@@ -15,10 +15,7 @@ fn pick_unassigned_furthest_point_selects_furthest_non_singleton_donor() {
     let all_singletons = [1, 1];
     let single_rows = vec![vec![0.0, 0.0], vec![10.0, 0.0]];
     let single_assign = [0, 1];
-    assert_eq!(
-        pick_unassigned_furthest_point(&single_rows, &single_assign, &all_singletons, &centroids, ClusterDistance::Euclidean),
-        None
-    );
+    assert_eq!(pick_unassigned_furthest_point(&single_rows, &single_assign, &all_singletons, &centroids, ClusterDistance::Euclidean), None);
 }
 
 #[test]
@@ -77,10 +74,7 @@ fn pairwise_distance_value_computes_exact_metrics_and_rejects_invalid_inputs() {
         pairwise_distance_value(&[1.0, 2.0], &[1.0], ClusterDistance::Euclidean),
         Err(StatsError::DimensionMismatch { expected: 2, actual: 1 })
     ));
-    assert!(matches!(
-        pairwise_distance_value(&[], &[], ClusterDistance::Euclidean),
-        Err(StatsError::EmptyInput)
-    ));
+    assert!(matches!(pairwise_distance_value(&[], &[], ClusterDistance::Euclidean), Err(StatsError::EmptyInput)));
     assert!(pairwise_distance_value(&[f64::NAN, 1.0], &[0.0, 1.0], ClusterDistance::Euclidean).is_err());
     assert!(pairwise_distance_value(&[0.0, 1.0], &[f64::INFINITY, 1.0], ClusterDistance::Euclidean).is_err());
 }
