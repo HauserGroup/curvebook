@@ -6,6 +6,8 @@ use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, 
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::{FormCtx, RadioItem};
+use super::super::stats_modals::{AnovaTerm, anova_term_definition};
+use super::super::ui_kit::{TermTriggerSpec, term_definition_trigger};
 use super::super::{PendingUiIntents, StatParamsIntent, UiIntent};
 use super::helpers::{modal_clipped_text, render_alpha_stepper};
 use super::{AnovaModalEguiState, TabRenderCtx};
@@ -64,6 +66,28 @@ pub(super) fn render_tab_residuals(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>)
         form.tokens.text_muted,
         true,
     );
+
+    form.ui.add_space(4.0);
+    let tokens = form.tokens;
+    let z_layer = form.z_layer;
+    let scent_w = tokens.metrics.min_hit_target_pt + tokens.metrics.space_xxs;
+    let def = anova_term_definition(rc.locale, AnovaTerm::BrownForsythe);
+    let label = "Homogeneity of variances (Brown\u{2013}Forsythe / Bartlett) \u{2014} computed automatically";
+    form.horizontal(|row| {
+        row.ui.spacing_mut().item_spacing.x = tokens.metrics.space_xxs;
+        let max_text_w = (row.ui.available_width() - scent_w).max(80.0);
+        let lbl_inner = row.ui.allocate_ui(Vec2::new(max_text_w, tokens.metrics.min_hit_target_pt), |text_ui| {
+            text_ui.add(egui::Label::new(egui::RichText::new(label).small().color(tokens.text_muted)).wrap())
+        });
+        let lbl_resp = lbl_inner.inner;
+        row.record_modal(&lbl_resp, "edit.diag.homoscedasticity", "status", label, None, true);
+        let _ = term_definition_trigger(
+            row.ui,
+            tokens,
+            row.meta,
+            TermTriggerSpec { widget_id: "edit.diag.homoscedasticity.info", control_rect: lbl_resp.rect, def, parent_enabled: true, z_layer },
+        );
+    });
 
     form.ui.add_space(6.0);
     draw_residual_qq_schematic(form, &rc);
