@@ -220,21 +220,29 @@ pub struct PairwiseComparisonDetail {
 }
 
 /// Numeric payload fields shared across pairwise comparison constructors.
-pub(crate) struct ContrastDetailFields {
-    pub(crate) mean_diff: f64,
-    pub(crate) se_diff: f64,
-    pub(crate) statistic: f64,
-    pub(crate) df: f64,
-    pub(crate) raw_p: f64,
-    pub(crate) adjusted_p_or_q: f64,
-    pub(crate) is_fdr_q: bool,
-    pub(crate) ci: Option<(f64, f64)>,
+pub struct ContrastDetailFields {
+    /// Difference between group means (`mean_a - mean_b`).
+    pub mean_diff: f64,
+    /// Standard error of the mean difference.
+    pub se_diff: f64,
+    /// Test statistic (`t`, `q`, or `z`).
+    pub statistic: f64,
+    /// Degrees of freedom (`INFINITY` for normal approximations).
+    pub df: f64,
+    /// Unadjusted two-sided *P* value.
+    pub raw_p: f64,
+    /// Multiplicity-adjusted *P* value or FDR *q* value.
+    pub adjusted_p_or_q: f64,
+    /// True when `adjusted_p_or_q` is an FDR *q* value rather than an FWER-adjusted *P* value.
+    pub is_fdr_q: bool,
+    /// Optional confidence interval `(lower, upper)` for `mean_diff`.
+    pub ci: Option<(f64, f64)>,
 }
 
 impl PairwiseComparisonDetail {
     /// Construct a [`PairwiseComparisonDetail`] with `significant` evaluated against `threshold`.
     #[must_use]
-    pub(crate) fn from_contrast(
+    pub fn from_contrast(
         group_a: usize,
         group_b: usize,
         label_a: impl Into<String>,
@@ -815,7 +823,7 @@ pub fn try_adjust_p_values(raw_p: &[f64], procedure: MultiplicityProcedure, thre
 
 /// Validated pairwise comparison family selection extracted from [`MultiplicitySpec`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MultiplicityFamilySelection<'a> {
+pub enum MultiplicityFamilySelection<'a> {
     /// All `k * (k - 1) / 2` distinct pairs.
     AllPairs,
     /// Many-to-one comparisons of every non-control group against the zero-based control index.
@@ -827,7 +835,7 @@ pub(crate) enum MultiplicityFamilySelection<'a> {
 /// Validate that `spec.control_column` and `spec.selected_pairs` are mutually exclusive,
 /// compatible with `spec.method`, non-empty, free of self-pairs, and free of duplicate unordered
 /// pairs, returning the active [`MultiplicityFamilySelection`].
-pub(crate) fn validate_multiplicity_family_spec(spec: &MultiplicitySpec) -> Result<MultiplicityFamilySelection<'_>, StatsError> {
+pub fn validate_multiplicity_family_spec(spec: &MultiplicitySpec) -> Result<MultiplicityFamilySelection<'_>, StatsError> {
     if let Some(pairs) = spec.selected_pairs.as_deref() {
         if spec.effective_control_column().is_some() {
             return Err(StatsError::IncompatibleAnalysisSpec { expected: "either control_column (or Dunnett) or selected_pairs, not both" });
@@ -860,7 +868,7 @@ pub(crate) fn validate_multiplicity_family_spec(spec: &MultiplicitySpec) -> Resu
 
 /// Map a validated slice of external group-index pairs onto slice positions using `find_pos`,
 /// rejecting any member absent from the analysed groups or collapsing onto the same position.
-pub(crate) fn resolve_selected_pair_positions<F>(pairs: &[(usize, usize)], mut find_pos: F) -> Result<Vec<(usize, usize)>, StatsError>
+pub fn resolve_selected_pair_positions<F>(pairs: &[(usize, usize)], mut find_pos: F) -> Result<Vec<(usize, usize)>, StatsError>
 where
     F: FnMut(usize) -> Option<usize>,
 {
@@ -878,7 +886,7 @@ where
 
 /// Validate that `spec.control_column` is compatible with `spec.method` and return the effective
 /// zero-based control index when a many-to-one control-versus-all family is requested.
-pub(crate) fn validate_multiplicity_control_spec(spec: &MultiplicitySpec) -> Result<Option<usize>, StatsError> {
+pub fn validate_multiplicity_control_spec(spec: &MultiplicitySpec) -> Result<Option<usize>, StatsError> {
     match spec.method {
         MultiplicityMethod::Dunnett { control_column } => {
             if let Some(extra) = spec.control_column
@@ -1141,7 +1149,8 @@ fn compare_groups_impl(
     }
 }
 
-pub(crate) fn zero_se_stat_p(diff: f64, signed: bool) -> (f64, f64) {
+/// Degenerate zero-SE contrast statistic and *P* value (`(|diff| > 0) -> (Inf, 0)`, `0 -> (0, 1)`).
+pub fn zero_se_stat_p(diff: f64, signed: bool) -> (f64, f64) {
     if diff != 0.0 {
         let stat = if signed { diff.signum() * f64::INFINITY } else { f64::INFINITY };
         (stat, 0.0)
@@ -1331,7 +1340,7 @@ fn compare_tukey_kramer(
 /// Satisfies `p_duncan <= alpha` if and only if `p_range <= 1 - (1 - alpha)^(span - 1)` for every
 /// `alpha in (0, 1)` and `span >= 2`.
 #[must_use]
-pub(crate) fn duncan_range_adjusted_p(p_range: f64, span: usize) -> f64 {
+pub fn duncan_range_adjusted_p(p_range: f64, span: usize) -> f64 {
     if !p_range.is_finite() {
         return f64::NAN;
     }
@@ -1522,7 +1531,7 @@ fn compare_dunnett(
 /// Scales group standard deviations by `s_max = max(s_a, s_b)` (and variance terms by their
 /// maximum) before squaring so neither `se` nor `df` can overflow or underflow to `NaN` across
 /// the full finite `f64` range. Returns `(NaN, NaN)` if either group has `n <= 1.0` or invalid SD.
-pub(crate) fn welch_pair_se_df(ga: &GroupComparisonInput, gb: &GroupComparisonInput) -> (f64, f64) {
+pub fn welch_pair_se_df(ga: &GroupComparisonInput, gb: &GroupComparisonInput) -> (f64, f64) {
     if !ga.n.is_finite() || !gb.n.is_finite() || ga.n <= 1.0 || gb.n <= 1.0 || !ga.sd.is_finite() || !gb.sd.is_finite() || ga.sd < 0.0 || gb.sd < 0.0
     {
         return (f64::NAN, f64::NAN);
@@ -1860,9 +1869,11 @@ pub fn build_multiplicity_tab_with_options(
     multiplicity_tab::build_multiplicity_tab_with_options(details, title, p_fmt, confidence, show_significance_stars)
 }
 
-pub(crate) use multiplicity_tab::{adjusted_p_column_header, format_sp8_6_family_footnote};
+pub use multiplicity_tab::{adjusted_p_column_header, format_sp8_6_family_footnote};
 
-pub(crate) fn build_multiplicity_tab_with_spec(
+/// Convert pairwise details into a [`curvebook_doc::ResultTab`] using `spec` for family footnotes
+/// and CI-coverage headers, gating the `"Significant"` column and stars on `show_significance_stars`.
+pub fn build_multiplicity_tab_with_spec(
     details: &[PairwiseComparisonDetail],
     title: &str,
     p_fmt: curvebook_doc::PValueFormat,

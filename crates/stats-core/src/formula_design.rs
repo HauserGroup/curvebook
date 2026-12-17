@@ -585,7 +585,7 @@ pub fn resolve_factorial_formula_subsets(
 }
 
 /// Validate that every column referenced by `formula` appears in `allowed_columns` before solving.
-pub(crate) fn validate_formula_predictor_columns(formula: &ModelFormulaSpec, allowed_columns: &[usize]) -> Result<(), StatsError> {
+pub fn validate_formula_predictor_columns(formula: &ModelFormulaSpec, allowed_columns: &[usize]) -> Result<(), StatsError> {
     for c in collect_formula_columns(formula) {
         if !allowed_columns.contains(&c) {
             return Err(StatsError::InvalidParameter { name: "formula_predictor_column", value: c as f64 });
@@ -755,7 +755,7 @@ pub fn encode_binary_outcome_column(var: &VariableColumn, row_count: usize) -> R
 
 /// Shared retained cell value extracted from a `MultipleVariablesTable` predictor column
 /// during complete-case GLM or Cox proportional hazards row collection.
-pub(crate) enum RetainedMvPred {
+pub enum RetainedMvPred {
     /// Trimmed non-empty categorical level token.
     Categorical(String),
     /// Finite numeric predictor observation.
@@ -763,16 +763,28 @@ pub(crate) enum RetainedMvPred {
 }
 
 /// Owned predictor column buffer adapted to [`FormulaPredictorColumn`] for formula compilation.
-pub(crate) enum OwnedFormulaPred {
+pub enum OwnedFormulaPred {
     /// Continuous numeric column (`values.len() == n_obs`).
-    Continuous { name: String, values: Vec<f64> },
+    Continuous {
+        /// Predictor column title.
+        name: String,
+        /// Per-row finite observations.
+        values: Vec<f64>,
+    },
     /// Categorical factor column with ordered `levels` and per-row indices (`level_indices.len() == n_obs`).
-    Categorical { name: String, levels: Vec<String>, level_indices: Vec<usize> },
+    Categorical {
+        /// Predictor column title.
+        name: String,
+        /// Distinct ordered category labels (level `0` is reference).
+        levels: Vec<String>,
+        /// Zero-based level index per row (`0..levels.len()`).
+        level_indices: Vec<usize>,
+    },
 }
 
 impl OwnedFormulaPred {
     /// Borrow this owned column as a [`FormulaPredictorColumn`] for [`compile_formula_design`].
-    pub(crate) fn as_col(&self) -> FormulaPredictorColumn<'_> {
+    pub fn as_col(&self) -> FormulaPredictorColumn<'_> {
         match self {
             Self::Continuous { name, values } => FormulaPredictorColumn::Continuous { name: name.as_str(), values: values.as_slice() },
             Self::Categorical { name, levels, level_indices } => {
@@ -783,17 +795,17 @@ impl OwnedFormulaPred {
 }
 
 /// Assembled owned predictor columns plus auxiliary continuous metadata shared by GLM and Cox builders.
-pub(crate) struct AssembledMvPredictors {
+pub struct AssembledMvPredictors {
     /// One [`OwnedFormulaPred`] per entry in `pred_cols`.
-    pub(crate) owned_preds: Vec<OwnedFormulaPred>,
+    pub owned_preds: Vec<OwnedFormulaPred>,
     /// Index in `pred_cols` of the first required continuous predictor (used by GLM `1/X` weighting).
-    pub(crate) first_cont_idx: Option<usize>,
+    pub first_cont_idx: Option<usize>,
     /// Mean of each required continuous predictor (`0.0` for non-required or categorical slots; used by Cox profiles).
-    pub(crate) cont_means: Vec<f64>,
+    pub cont_means: Vec<f64>,
 }
 
 /// Build an `O(1)` label-to-index lookup map preserving first-match order of `levels`.
-pub(crate) fn build_level_index_map(levels: &[String]) -> HashMap<&str, usize> {
+pub fn build_level_index_map(levels: &[String]) -> HashMap<&str, usize> {
     let mut map = HashMap::with_capacity(levels.len());
     for (idx, lvl) in levels.iter().enumerate() {
         map.entry(lvl.as_str()).or_insert(idx);
@@ -802,7 +814,7 @@ pub(crate) fn build_level_index_map(levels: &[String]) -> HashMap<&str, usize> {
 }
 
 /// Extract a [`RetainedMvPred`] from a single cell of a `MultipleVariablesTable` predictor column.
-pub(crate) fn extract_mv_pred_cell(cell: &Cell, is_cat: bool) -> Option<RetainedMvPred> {
+pub fn extract_mv_pred_cell(cell: &Cell, is_cat: bool) -> Option<RetainedMvPred> {
     if cell.excluded {
         return None;
     }
@@ -825,7 +837,7 @@ pub(crate) fn extract_mv_pred_cell(cell: &Cell, is_cat: bool) -> Option<Retained
 
 /// Resolve ordered categorical levels and promote explicit or default reference levels to index `0`
 /// strictly from retained complete-case rows.
-pub(crate) fn resolve_mv_categorical_levels<R>(
+pub fn resolve_mv_categorical_levels<R>(
     mv: &MultipleVariablesTable,
     pred_cols: &[usize],
     required_mask: &[bool],
@@ -887,7 +899,7 @@ pub(crate) fn resolve_mv_categorical_levels<R>(
 
 /// Assemble column-major [`OwnedFormulaPred`] buffers from retained rows using `O(1)` per-row
 /// `HashMap` categorical level indexing.
-pub(crate) fn assemble_mv_owned_predictors<R>(
+pub fn assemble_mv_owned_predictors<R>(
     mv: &MultipleVariablesTable,
     pred_cols: &[usize],
     required_mask: &[bool],
@@ -953,6 +965,7 @@ mod tests {
         let full_preds =
             [FormulaPredictorColumn::Continuous { name: "x1", values: &x1 }, FormulaPredictorColumn::Continuous { name: "x2", values: &x2 }];
         let full_formula = ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(0), FormulaTerm::Main(1)] };
+        // oracle: exact linear-algebraic rank of full-rank, collinear, intercept-only, and zero design matrices
         let full = compile_formula_design(&full_preds, &full_formula, CategoricalCoding::ReferenceFirst).expect("full rank compile");
         assert_eq!(full.matrix.ncols(), 3);
         assert_eq!(full.numerical_rank().expect("full rank svd"), 3);

@@ -23,30 +23,30 @@ use curvebook_doc::{ChecklistItem, ChecklistStatus};
 use crate::common::checklist_item;
 
 /// Canonical `ChecklistItem.assumption` title for uncheckable study-design assumptions (`SP8.3`).
-pub(crate) const UNCHECKABLE_ASSUMPTIONS_TITLE: &str = "Uncheckable assumptions";
+pub const UNCHECKABLE_ASSUMPTIONS_TITLE: &str = "Uncheckable assumptions";
 
 /// Canonical `ChecklistItem.assumption` title for the shared small-sample (`n <= 5`) note (`SP7.5`).
-pub(crate) const SMALL_SAMPLE_NOTE_TITLE: &str = "Small-sample note (n <= 5)";
+pub const SMALL_SAMPLE_NOTE_TITLE: &str = "Small-sample note (n <= 5)";
 
 /// Inclusive group-size threshold at or below which the shared small-sample note is emitted (`SP7.5`).
-pub(crate) const SMALL_SAMPLE_THRESHOLD: usize = 5;
+pub const SMALL_SAMPLE_THRESHOLD: usize = 5;
 
 /// Follow-up summary attached to [`UNCHECKABLE_ASSUMPTIONS_TITLE`] for time-to-event analyses
 /// (`SP8.3`; Pocock, Clayton, & Altman 2002).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct SurvivalFollowupSummary {
+pub struct SurvivalFollowupSummary {
     /// Total subjects at risk at baseline (`t = 0` or earliest follow-up time).
-    pub(crate) n_at_risk_start: usize,
+    pub n_at_risk_start: usize,
     /// Median observed follow-up time across analyzed subjects, if defined and finite.
-    pub(crate) median_followup: Option<f64>,
+    pub median_followup: Option<f64>,
     /// Maximum observed follow-up time across analyzed subjects, if finite.
-    pub(crate) max_followup: Option<f64>,
+    pub max_followup: Option<f64>,
 }
 
 impl SurvivalFollowupSummary {
     /// Summarize observed follow-up times (finite values) and baseline count at risk.
     #[must_use]
-    pub(crate) fn from_times(times: &[f64]) -> Self {
+    pub fn from_times(times: &[f64]) -> Self {
         let sorted = crate::common::sorted_finite(times);
         let n_at_risk_start = sorted.len();
         let median_followup = crate::common::quantile_sorted(&sorted, 0.5);
@@ -60,7 +60,7 @@ impl SurvivalFollowupSummary {
 ///
 /// Always uses `ChecklistStatus::Info` so the UI displays it in the `Assumptions` details drawer
 /// and methods report without raising a result-sheet banner (`SP10.1`).
-pub(crate) fn append_uncheckable_assumptions(checklist: &mut Vec<ChecklistItem>, survival_followup: Option<SurvivalFollowupSummary>) {
+pub fn append_uncheckable_assumptions(checklist: &mut Vec<ChecklistItem>, survival_followup: Option<SurvivalFollowupSummary>) {
     if checklist.iter().any(|c| c.assumption == UNCHECKABLE_ASSUMPTIONS_TITLE) {
         return;
     }
@@ -94,7 +94,7 @@ pub(crate) fn append_uncheckable_assumptions(checklist: &mut Vec<ChecklistItem>,
 /// Emits at most one item per checklist and always uses `ChecklistStatus::Info` so it stays in the
 /// `Assumptions` details drawer and methods report rather than raising a result-sheet banner
 /// (`SP10.1`).
-pub(crate) fn append_small_sample_note(checklist: &mut Vec<ChecklistItem>, group_ns: &[usize], unit_label: &str) {
+pub fn append_small_sample_note(checklist: &mut Vec<ChecklistItem>, group_ns: &[usize], unit_label: &str) {
     let Some(min_n) = group_ns.iter().copied().filter(|&n| n > 0).min() else {
         return;
     };
@@ -112,12 +112,7 @@ pub(crate) fn append_small_sample_note(checklist: &mut Vec<ChecklistItem>, group
 
 /// Append both [`SMALL_SAMPLE_NOTE_TITLE`] (when any group has `n <= 5`) and survival
 /// [`UNCHECKABLE_ASSUMPTIONS_TITLE`] (including follow-up extent and non-informative censoring).
-pub(crate) fn append_survival_assumptions_and_small_n(
-    checklist: &mut Vec<ChecklistItem>,
-    group_ns: &[usize],
-    unit_label: &str,
-    followup_times: &[f64],
-) {
+pub fn append_survival_assumptions_and_small_n(checklist: &mut Vec<ChecklistItem>, group_ns: &[usize], unit_label: &str, followup_times: &[f64]) {
     append_small_sample_note(checklist, group_ns, unit_label);
     append_uncheckable_assumptions(checklist, Some(SurvivalFollowupSummary::from_times(followup_times)));
 }

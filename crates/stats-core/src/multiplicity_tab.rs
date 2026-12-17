@@ -7,7 +7,7 @@ use super::PairwiseComparisonDetail;
 
 /// Column header for the adjusted *P* / FDR *q* column (`SP8.6`).
 #[must_use]
-pub(crate) fn adjusted_p_column_header(method: Option<MultiplicityMethod>, is_fdr_q: bool) -> &'static str {
+pub fn adjusted_p_column_header(method: Option<MultiplicityMethod>, is_fdr_q: bool) -> &'static str {
     if is_fdr_q || method.is_some_and(MultiplicityMethod::is_fdr) {
         "FDR q value"
     } else if method.is_some_and(MultiplicityMethod::is_unadjusted) {
@@ -19,7 +19,7 @@ pub(crate) fn adjusted_p_column_header(method: Option<MultiplicityMethod>, is_fd
 
 /// Column header for the difference CI column, explicitly distinguishing simultaneous vs. marginal coverage (`SP8.6`).
 #[must_use]
-pub(crate) fn difference_ci_column_header(confidence: ConfidenceLevel, coverage: IntervalCoverage) -> String {
+pub fn difference_ci_column_header(confidence: ConfidenceLevel, coverage: IntervalCoverage) -> String {
     match coverage {
         IntervalCoverage::Simultaneous => format!("{}% Simultaneous CI of Diff.", confidence.percent()),
         IntervalCoverage::Marginal => format!("{}% Marginal CI of Diff.", confidence.percent()),
@@ -30,7 +30,7 @@ pub(crate) fn difference_ci_column_header(confidence: ConfidenceLevel, coverage:
 /// Format the canonical `SP8.6` family-size, correction/error-rate, interval-coverage, and
 /// unadjusted expected-false-positive footnote for any multiple-comparisons result tab.
 #[must_use]
-pub(crate) fn format_sp8_6_family_footnote(
+pub fn format_sp8_6_family_footnote(
     spec: &MultiplicitySpec,
     m: usize,
     confidence: ConfidenceLevel,

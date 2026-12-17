@@ -32,25 +32,17 @@ use crate::anova::{
     OneWayAnovaResult, RmOneWayAnovaResult, UnequalVarianceAnovaResult, ordinary_one_way_anova, rm_one_way_anova, unequal_variance_one_way_anova,
 };
 use crate::column::{alternative_from_two_tailed, one_sample_t_test_with_alternative};
-use crate::common::{exp_ratio_ci, t_ci_for_alternative, validate_finite_slice};
+use crate::common::{exp_ratio_ci, t_ci_for_alternative};
 use crate::error::StatsError;
 use crate::multiplicity::{GroupComparisonInput, MultiplicityProcedure, PairwiseComparisonDetail, try_adjust_p_values};
 use crate::two_group::{UnpairedTResult, lognormal_unpaired_t_test, welch_t_test_with_alternative};
+
+pub use curvebook_stats_core::primitives::summary::validate_and_ln_transform;
 
 /// Count finite values that are impossible under a strictly positive lognormal model (`x <= 0.0`).
 #[must_use]
 pub fn count_impossible_nonpositive(values: &[f64]) -> usize {
     values.iter().filter(|&&v| v.is_finite() && v <= 0.0).count()
-}
-
-/// Validate that every entry in `values` is finite and strictly positive (`> 0.0`), returning
-/// the natural-logarithm transformed vector `ln(y_i)` (Bland & Altman 1996).
-pub fn validate_and_ln_transform(values: &[f64], param_name: &'static str) -> Result<Vec<f64>, StatsError> {
-    validate_finite_slice(values)?;
-    if let Some(&bad) = values.iter().find(|&&v| v <= 0.0) {
-        return Err(StatsError::InvalidParameter { name: param_name, value: bad });
-    }
-    Ok(values.iter().map(|v| v.ln()).collect())
 }
 
 /// Complete output of a one-sample lognormal / ratio *t*-test comparing a strictly positive sample's

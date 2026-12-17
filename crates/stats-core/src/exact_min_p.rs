@@ -386,7 +386,7 @@ pub fn build_family_unreachable_alpha_note(exact_adj_p_mins: &[f64], alpha: f64,
 
 /// Attach a factual unreachable-alpha footnote and details-drawer checklist item to `tab` and
 /// `checklist` when `p_min` is `Some(v)` and exceeds `alpha`.
-pub(crate) fn attach_kv_unreachable_alpha_note(tab: &mut KvTabBuilder, checklist: &mut Vec<ChecklistItem>, p_min: Option<f64>, alpha: f64) {
+pub fn attach_kv_unreachable_alpha_note(tab: &mut KvTabBuilder, checklist: &mut Vec<ChecklistItem>, p_min: Option<f64>, alpha: f64) {
     if let Some(p) = p_min
         && let Some((footnote, item)) = build_unreachable_alpha_note(p, alpha)
     {
@@ -406,7 +406,7 @@ mod tests {
         assert_eq!(exact_binom_u128(5, 5), Some(1));
         assert_eq!(exact_binom_u128(10, 3), Some(120));
         assert_eq!(exact_binom_u128(52, 5), Some(2_598_960));
-        // Symmetry C(n, k) == C(n, n - k) and Pascal's identity C(n, k) == C(n-1, k-1) + C(n-1, k).
+        // oracle: exact combinatorial Pascal identity C(n, k) == C(n-1, k-1) + C(n-1, k) and symmetry C(n, k) == C(n, n - k).
         assert_eq!(exact_binom_u128(20, 7), Some(77_520));
         assert_eq!(exact_binom_u128(20, 13), exact_binom_u128(20, 7));
         assert_eq!(exact_binom_u128(15, 6), Some(exact_binom_u128(14, 5).expect("C(14,5)") + exact_binom_u128(14, 6).expect("C(14,6)")));

@@ -27,7 +27,7 @@ pub use curvebook_doc::{
 use curvebook_math::sum::NeumaierSum;
 use curvebook_math::{ConfidenceLevel, SafeClamp, normalize_zero};
 
-pub(crate) use crate::assumptions::{SurvivalFollowupSummary, append_small_sample_note, append_uncheckable_assumptions};
+pub use crate::assumptions::{SurvivalFollowupSummary, append_small_sample_note, append_uncheckable_assumptions};
 use crate::error::StatsError;
 
 /// Validate that `values` is non-empty and every entry is finite.
@@ -138,7 +138,7 @@ pub fn push_scalar(sheet: &mut ResultSheet, key: impl Into<String>, data_set_ind
 }
 
 /// Push an optional named scalar into `ResultSheet` when `Some` and finite.
-pub(crate) fn push_opt_scalar(sheet: &mut ResultSheet, key: impl Into<String>, data_set_index: Option<usize>, value: Option<f64>) {
+pub fn push_opt_scalar(sheet: &mut ResultSheet, key: impl Into<String>, data_set_index: Option<usize>, value: Option<f64>) {
     if let Some(v) = value {
         push_scalar(sheet, key, data_set_index, v);
     }
@@ -379,7 +379,7 @@ pub fn t_crit_two_sided(confidence: ConfidenceLevel, df: f64) -> Result<f64, Sta
 /// - `TwoSided`: `estimate ± t_{1 - alpha/2, df} * se`
 /// - `Greater` (`H1: delta > 0`): `[estimate - t_{1 - alpha, df} * se, +∞)` (`lower > 0` iff `P < alpha`)
 /// - `Less` (`H1: delta < 0`): `(-∞, estimate + t_{1 - alpha, df} * se]` (`upper < 0` iff `P < alpha`)
-pub(crate) fn t_ci_for_alternative(
+pub fn t_ci_for_alternative(
     estimate: f64,
     se: f64,
     df: f64,
@@ -406,7 +406,7 @@ pub(crate) fn t_ci_for_alternative(
 ///
 /// Maps `(-∞, hi)` to `(0.0, exp(hi))` and `(lo, +∞)` to `(exp(lo), +∞)`.
 #[must_use]
-pub(crate) fn exp_ratio_ci(ci_ln: (f64, f64)) -> (f64, f64) {
+pub fn exp_ratio_ci(ci_ln: (f64, f64)) -> (f64, f64) {
     (ci_ln.0.exp(), ci_ln.1.exp())
 }
 
@@ -580,12 +580,9 @@ impl MonotoneMatrixState {
     }
 }
 
-pub(crate) fn select_kth_monotone_matrix<F: Fn(usize, usize) -> f64>(
-    init_left: &[usize],
-    n_cols: usize,
-    k_target: u64,
-    eval: F,
-) -> Result<f64, StatsError> {
+/// Select the `k`-th smallest entry (0-based) of an implicit row/column-monotone matrix via
+/// Johnson & Mizoguchi (1978) weighted binary search.
+pub fn select_kth_monotone_matrix<F: Fn(usize, usize) -> f64>(init_left: &[usize], n_cols: usize, k_target: u64, eval: F) -> Result<f64, StatsError> {
     let mut state = MonotoneMatrixState::new(init_left, n_cols);
     if k_target >= state.rem {
         return Err(StatsError::InvalidParameter { name: "k_target", value: k_target as f64 });
@@ -671,13 +668,13 @@ pub fn select_kth_upper_triangle_half_sum(sorted_x: &[f64], k: u64) -> Result<f6
 ///
 /// At `N = 250`, `C(250, 125) ~= 1.15e74 << f64::MAX`, so non-negative `f64` permutation counts
 /// never overflow and relative rounding error stays bounded by `O(N * eps) < 1e-13`.
-pub(crate) const EXACT_TWO_GROUP_RANK_MAX_N: usize = 250;
+pub const EXACT_TWO_GROUP_RANK_MAX_N: usize = 250;
 
 /// Maximum `f64` DP table cells `(k + 1) * (cap + 1)` allocated per tail pass (~32 MiB cap).
-pub(crate) const EXACT_TWO_GROUP_RANK_MAX_CELLS: usize = 4_000_000;
+pub const EXACT_TWO_GROUP_RANK_MAX_CELLS: usize = 4_000_000;
 
 /// Greatest common divisor of two `usize` integers via Euclid's algorithm.
-pub(crate) const fn gcd_usize(mut a: usize, mut b: usize) -> usize {
+pub const fn gcd_usize(mut a: usize, mut b: usize) -> usize {
     while b != 0 {
         let r = a % b;
         a = b;
@@ -687,7 +684,7 @@ pub(crate) const fn gcd_usize(mut a: usize, mut b: usize) -> usize {
 }
 
 /// Binomial coefficient `C(n, k)` accumulated stably in `f64`.
-pub(crate) fn binom_f64(n: usize, k: usize) -> f64 {
+pub fn binom_f64(n: usize, k: usize) -> f64 {
     let k_eff = k.min(n.saturating_sub(k));
     let mut acc = 1.0_f64;
     for j in 1..=k_eff {
@@ -699,7 +696,7 @@ pub(crate) fn binom_f64(n: usize, k: usize) -> f64 {
 /// Count subsets of size `k` from non-negative integer `weights` whose sum is at most `cap`,
 /// using the Streitberg & Röhmel (1986) shift algorithm with GCD scaling and sorted suffix-minimum
 /// pruning. Returns `None` if the DP table exceeds `max_cells`.
-pub(crate) fn count_subsets_sum_le(weights: &[usize], k: usize, cap: usize, max_cells: usize) -> Option<f64> {
+pub fn count_subsets_sum_le(weights: &[usize], k: usize, cap: usize, max_cells: usize) -> Option<f64> {
     let n = weights.len();
     if k == 0 {
         return Some(1.0);
@@ -808,7 +805,7 @@ pub(crate) fn count_subsets_sum_le(weights: &[usize], k: usize, cap: usize, max_
 /// - [`AlternativeHypothesis::TwoSided`] sums both disjoint tails `P(|S - E[S]| >= |S_obs - E[S]|)`.
 /// - [`AlternativeHypothesis::Greater`] returns `P(S_A >= S_A_obs)` (group A tends to larger ranks).
 /// - [`AlternativeHypothesis::Less`] returns `P(S_A <= S_A_obs)` (group A tends to smaller ranks).
-pub(crate) fn exact_two_group_rank_sum_p(
+pub fn exact_two_group_rank_sum_p(
     two_ranks: &[usize],
     na: usize,
     nb: usize,
@@ -904,7 +901,7 @@ pub(crate) fn exact_two_group_rank_sum_p(
 }
 
 /// Validate that every selected dataset index is within `0..total` and contains no duplicates.
-pub(crate) fn validate_selected_data_sets(selected: &[usize], total: usize) -> Result<(), StatsError> {
+pub fn validate_selected_data_sets(selected: &[usize], total: usize) -> Result<(), StatsError> {
     try_resolve_selected_indices(selected, total).map(|_| ())
 }
 
@@ -917,7 +914,7 @@ pub(crate) fn validate_selected_data_sets(selected: &[usize], total: usize) -> R
 /// `(0.0, max df_i)`. Non-finite terms are never masked as zero (pitfall #22): a `+Inf` term (an overflowed
 /// variance) gives `se = +Inf` with `df` the smallest `df_i` among the infinite terms, and a `NaN` or
 /// `-Inf` term gives `(NaN, NaN)`.
-pub(crate) fn welch_satterthwaite_terms(terms: &[(f64, f64)]) -> (f64, f64) {
+pub fn welch_satterthwaite_terms(terms: &[(f64, f64)]) -> (f64, f64) {
     scaled_satterthwaite(terms).unwrap_or_else(|| (0.0, terms.iter().map(|&(_, df)| df).fold(0.0_f64, f64::max).max(1.0)))
 }
 
@@ -953,7 +950,7 @@ fn scaled_satterthwaite(terms: &[(f64, f64)]) -> Option<(f64, f64)> {
 /// sample SDs and sizes; scales by `max(sd_a, sd_b)` before squaring. `None` only when both SDs are zero.
 /// An overflowed (`+Inf`) SD gives `se = +Inf` (df of the infinite group) and a `NaN` SD gives
 /// `(NaN, NaN)`, so a non-finite spread never reads as zero variance (pitfall #22).
-pub(crate) fn welch_se_and_df_from_sds(sd_a: f64, na: f64, sd_b: f64, nb: f64) -> Option<(f64, f64)> {
+pub fn welch_se_and_df_from_sds(sd_a: f64, na: f64, sd_b: f64, nb: f64) -> Option<(f64, f64)> {
     if sd_a.is_nan() || sd_b.is_nan() {
         return Some((f64::NAN, f64::NAN));
     }
@@ -971,14 +968,14 @@ pub(crate) fn welch_se_and_df_from_sds(sd_a: f64, na: f64, sd_b: f64, nb: f64) -
 }
 
 /// Owned canonical categorical level token of a [`Cell`] (see `Cell::categorical_token`).
-pub(crate) fn mv_cell_token(cell: &Cell) -> Option<String> {
+pub fn mv_cell_token(cell: &Cell) -> Option<String> {
     cell.categorical_token().map(std::borrow::Cow::into_owned)
 }
 
 /// Advance sorted combination `idx` (strictly increasing indices in `0..n`) to the next
 /// lexicographic combination. Returns `false` when `idx` is already the final combination or
 /// `idx.len() > n`.
-pub(crate) fn next_combination(idx: &mut [usize], n: usize) -> bool {
+pub fn next_combination(idx: &mut [usize], n: usize) -> bool {
     let k = idx.len();
     if k > n {
         return false;
@@ -1034,7 +1031,7 @@ mod tests {
             assert!(se.is_nan() && df.is_nan(), "{bad} term: se={se}, df={df}");
         }
         assert_eq!(welch_satterthwaite_terms(&[(-1.0, 4.0), (0.0, 9.0)]), (0.0, 9.0));
-        // Two equal terms (v, df): se = sqrt(2v), df = (2v)^2 / (2 v^2 / df) = 2 df.
+        // oracle: analytical Welch-Satterthwaite identity for equal terms (v, df): se = sqrt(2v), df = 2*df.
         let (se, df) = welch_satterthwaite_terms(&[(2.0, 5.0), (2.0, 5.0)]);
         assert!((se - 2.0).abs() < 1e-12 && (df - 10.0).abs() < 1e-12, "equal terms: se={se}, df={df}");
 
