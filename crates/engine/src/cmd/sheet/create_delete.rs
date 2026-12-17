@@ -600,8 +600,14 @@ pub(crate) fn exec_sheet_rename(ctx: &mut Ctx<'_>, parsed: RenameSheetParams) ->
                 prev
             };
             cascaded_sheet_ids = propagate_auto_titles_on_rename(&mut ctx.session.doc, &id, &old_title, &title);
-            recalc_result =
-                Some(recalculate_dirty_with_links_and_warnings(&mut ctx.session.doc, std::slice::from_ref(&id), None, Some(ctx.cancelled))?);
+            let session = &mut *ctx.session;
+            recalc_result = Some(recalculate_dirty_with_links_and_warnings(
+                &mut session.doc,
+                std::slice::from_ref(&id),
+                None,
+                Some(ctx.cancelled),
+                &mut session.recalc_fingerprints,
+            )?);
         }
         SheetSection::Info => {
             let info = ctx
@@ -1013,9 +1019,16 @@ pub(crate) fn exec_sheet_delete(ctx: &mut Ctx<'_>, parsed: DeleteSheetParams) ->
         .filter(|sid| ctx.session.doc.upstream_dependencies(sid).iter().any(|up| to_delete.contains(up)))
         .cloned()
         .collect();
-    let deleted_ids = prune_deleted_sheets(&mut ctx.session.doc, &to_delete);
+    let session = &mut *ctx.session;
+    let deleted_ids = prune_deleted_sheets(&mut session.doc, &to_delete);
     let recalc_result = if deleted_any_info || matches!(section, SheetSection::Data | SheetSection::Analyses) {
-        Some(recalculate_dirty_with_links_and_warnings(&mut ctx.session.doc, &surviving_dependents, None, Some(ctx.cancelled))?)
+        Some(recalculate_dirty_with_links_and_warnings(
+            &mut session.doc,
+            &surviving_dependents,
+            None,
+            Some(ctx.cancelled),
+            &mut session.recalc_fingerprints,
+        )?)
     } else {
         None
     };

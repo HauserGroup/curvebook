@@ -91,7 +91,8 @@ pub(crate) fn exec_convert_archetype(ctx: &mut Ctx<'_>, p: ConvertArchetypeParam
     let allow_lossy = p.allow_lossy.unwrap_or(false);
     let preview_only = p.preview_only.unwrap_or(false);
 
-    let doc = &mut ctx.session.doc;
+    let session = &mut *ctx.session;
+    let doc = &mut session.doc;
     let idx = doc
         .data_sheets
         .iter()
@@ -154,7 +155,8 @@ pub(crate) fn exec_convert_archetype(ctx: &mut Ctx<'_>, p: ConvertArchetypeParam
         *slot = converted;
     }
     apply_conversion_dependents(doc, &sheet_id, &impact);
-    let (mut recalc, link_warnings) = recalculate_dirty_with_links_and_warnings(doc, std::slice::from_ref(&sheet_id), None, Some(ctx.cancelled))?;
+    let (mut recalc, link_warnings) =
+        recalculate_dirty_with_links_and_warnings(doc, std::slice::from_ref(&sheet_id), None, Some(ctx.cancelled), &mut session.recalc_fingerprints)?;
     finalize_broken_dependents(doc, &impact, &mut recalc);
     let (preview_val, mut all_warnings) = build_enriched_conversion_preview(&base_preview, &impact);
     let mut outcome = CommandOutcome::mutated(

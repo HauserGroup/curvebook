@@ -241,7 +241,8 @@ pub(super) fn build_paste_link_spec(
 pub(crate) fn exec_paste_link(ctx: &mut Ctx<'_>, p: PasteLinkParams) -> Result<CommandOutcome, EngineError> {
     let target_id = parse_sheet_id(&p.target_sheet_id)?;
     let policy = ctx.session.path_policy.clone();
-    let doc = &mut ctx.session.doc;
+    let session = &mut *ctx.session;
+    let doc = &mut session.doc;
 
     let (info_id, existing_rows_before) = {
         let target_ds = require_data_sheet(doc, &target_id)?;
@@ -347,7 +348,8 @@ pub(crate) fn exec_paste_link(ctx: &mut Ctx<'_>, p: PasteLinkParams) -> Result<C
     {
         dirty_seeds.push(iid.clone());
     }
-    let (recalc, mut link_warnings) = recalculate_dirty_with_links_and_warnings(doc, &dirty_seeds, None, Some(ctx.cancelled))?;
+    let (recalc, mut link_warnings) =
+        recalculate_dirty_with_links_and_warnings(doc, &dirty_seeds, None, Some(ctx.cancelled), &mut session.recalc_fingerprints)?;
     prune_shortened_series_overrides(doc, &target_id, &before_active);
     let failed_count = recalc.failed_result_sheets.len();
     let failed_json = recalc.failed_json();

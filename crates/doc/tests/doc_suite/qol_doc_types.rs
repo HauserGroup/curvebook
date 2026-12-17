@@ -312,5 +312,15 @@ fn excluded_cell_count_all_archetypes_and_analysis_scoped_resolution() -> Result
     rs.status = ResultStatus::Dirty;
     assert_eq!(resolve_result_excluded_cell_count(&col_ds, &rs), 1);
 
+    // 4. analyzed_column_indices unions spec-referenced columns even when selected_data_sets is non-empty (CB-1253).
+    let mut ba_spec = AnalysisSpec::new(
+        "res-ba-scoped",
+        "col-ex",
+        AnalysisKind::BlandAltman(curvebook_doc::BlandAltmanSpec { column_a: 0, column_b: 2, ..Default::default() }),
+    )?;
+    ba_spec.selected_data_sets = vec![0];
+    assert_eq!(analyzed_column_indices(&col_ds, &ba_spec), vec![0, 2]);
+    assert_eq!(count_excluded_cells_scoped(&col_ds, &ba_spec, &analyzed_column_indices(&col_ds, &ba_spec)), 2);
+
     Ok(())
 }

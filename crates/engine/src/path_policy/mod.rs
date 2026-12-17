@@ -303,14 +303,6 @@ impl ExternalPathPolicy {
         }
     }
 
-    /// Resolve and sanitize an optional typed filesystem path field in place.
-    pub(crate) fn enforce_opt_path_string(&self, key: &str, raw: &mut Option<String>) -> Result<(), EngineError> {
-        if let Some(s) = raw.as_mut() {
-            self.enforce_path_string(key, s)?;
-        }
-        Ok(())
-    }
-
     /// Resolve and sanitize any path-valued keys inside an open parameter map or nested JSON value
     /// (such as `RunAnalysisParams::extra`, `AnalysisUpdateParams::params`, or `PasteLinkParams::link_spec`).
     pub(crate) fn enforce_open_map_paths(&self, map: &mut serde_json::Map<String, Value>) -> Result<(), EngineError> {
@@ -426,10 +418,7 @@ impl ExternalPathPolicy {
     /// external access is disabled, or [`ErrorCode::BadInput`] for empty or NUL-containing paths.
     pub fn is_dir(&self, raw_path: &str) -> Result<bool, EngineError> {
         validate_raw_path(raw_path, "path")?;
-        match self.guard_for_read(raw_path)? {
-            Some(guard) => guard.is_dir(raw_path).map_err(EngineError::from),
-            None => Ok(Path::new(raw_path).is_dir()),
-        }
+        Self::probe_is_dir_via_guard(self.guard_for_read(raw_path)?, raw_path)
     }
 
     /// Return `Ok(true)` when `raw_path` names an existing unpacked `.curvebook.d` directory
@@ -443,14 +432,7 @@ impl ExternalPathPolicy {
     /// external access is disabled, or [`ErrorCode::BadInput`] for empty or NUL-containing paths.
     pub fn is_unpacked_project_dir(&self, raw_path: &str) -> Result<bool, EngineError> {
         validate_raw_path(raw_path, "path")?;
-        match self.guard_for_read(raw_path)? {
-            Some(guard) => match guard.open_dir(raw_path) {
-                Ok(dir) => Ok(is_unpacked_project_dir_in(&dir)),
-                Err(err @ PlatformError::PathEscape { .. }) => Err(EngineError::from(err)),
-                Err(_) => Ok(false),
-            },
-            None => Ok(is_unpacked_project_dir(Path::new(raw_path))),
-        }
+        Self::probe_unpacked_dir_via_guard(self.guard_for_read(raw_path)?, raw_path)
     }
 
     /// Return `Ok(true)` when `raw_path` refers to an unpacked `.curvebook.d` project (either as an
@@ -847,7 +829,7 @@ impl ExternalPathPolicy {
 
     /// Resolve a `project.save` target path and determine whether it targets an unpacked directory.
     pub(crate) fn resolve_project_save_target(&self, raw_path: &str, explicit_unpacked: bool) -> Result<(PathBuf, bool), EngineError> {
-        let resolved = self.resolve_target_path(raw_path, "output path")?;
+        let resolved = self.resolve_write_path(raw_path, "output path")?;
         let use_unpacked = explicit_unpacked || has_unpacked_dir_suffix(&resolved) || curvebook_format::is_unpacked_project_dir(&resolved);
         if use_unpacked {
             ensure_unpacked_dir_if_present(&resolved, raw_path)?;
@@ -888,7 +870,7 @@ fn absolutize_unconstrained_path(raw_path: &str) -> Result<PathBuf, EngineError>
         .map_err(|err| EngineError::with_code(ErrorCode::IoError, format!("failed normalizing external link path `{raw_path}`: {err}")))
 }
 
-fn validate_raw_path(raw_path: &str, label: &str) -> Result<(), EngineError> {
+pub(super) fn validate_raw_path(raw_path: &str, label: &str) -> Result<(), EngineError> {
     if raw_path.trim().is_empty() {
         return Err(EngineError::with_code(ErrorCode::BadInput, format!("{label} path must not be empty")));
     }
@@ -900,7 +882,7 @@ fn validate_raw_path(raw_path: &str, label: &str) -> Result<(), EngineError> {
     Ok(())
 }
 
-fn reject_external_err(raw_path: &str) -> EngineError {
+pub(super) fn reject_external_err(raw_path: &str) -> EngineError {
     EngineError::with_code(ErrorCode::PathEscape, format!("external filesystem path `{raw_path}` is disabled by engine path policy"))
         .with_remediation("Supply inline data/bytes or run with an unconstrained or workdir-confined filesystem session.")
         .with_details(json!({ "path": raw_path }))

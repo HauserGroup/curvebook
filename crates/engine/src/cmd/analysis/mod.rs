@@ -271,7 +271,9 @@ pub struct RetargetDataParams {
 // ---------------------------------------------------------------------------
 
 pub(crate) fn exec_analyze_run(ctx: &mut Ctx<'_>, _parsed: AnalyzeRunParams) -> Result<CommandOutcome, EngineError> {
-    let (report, _) = dag::recalculate_project_with_links_report(&mut ctx.session.doc, None, Some(ctx.cancelled), true)?;
+    let session = &mut *ctx.session;
+    let (report, _) =
+        dag::recalculate_project_with_links_report_cached(&mut session.doc, None, Some(ctx.cancelled), true, &mut session.recalc_fingerprints)?;
     let recalculated = report.total_updated();
     Ok(CommandOutcome::mutated("analyze.run", "ran analysis pipeline", json!({ "recalculated_sheets": recalculated })))
 }
@@ -436,8 +438,10 @@ fn recalculate_and_summarize_result(
     sheet_id: &SheetId,
     allow_failed: bool,
     cancelled: &std::sync::atomic::AtomicBool,
+    recalc_fingerprints: &mut dag::RecalcFingerprintCache,
 ) -> Result<RecalcSummary, EngineError> {
-    let (report, _) = dag::recalculate_dirty_with_links_report(doc, std::slice::from_ref(sheet_id), None, Some(cancelled), true)?;
+    let (report, _) =
+        dag::recalculate_dirty_with_links_report_cached(doc, std::slice::from_ref(sheet_id), None, Some(cancelled), true, recalc_fingerprints)?;
     let recalculated = report.total_updated();
     let link_warnings = report.warning_messages();
     let res = require_result_sheet(doc, sheet_id)?;
@@ -466,7 +470,9 @@ fn exec_analysis_with_domain(
     parsed: RunAnalysisParams,
     domain: AnalysisDomain,
 ) -> Result<CommandOutcome, EngineError> {
-    let doc = &mut ctx.session.doc;
+    let path_policy = ctx.session.path_policy.clone();
+    let session = &mut *ctx.session;
+    let doc = &mut session.doc;
 
     let allow_failed = parsed.allow_failed.unwrap_or(false);
     if command_id == "analysis.run" && !has_creation_fields(&parsed) {
@@ -474,12 +480,18 @@ fn exec_analysis_with_domain(
             validate_confidence_percent(pct)?;
         }
         reject_extra_keys_without_creation(&parsed)?;
-        return run_existing_or_project_analysis(doc, command_id, parsed.sheet_id.as_deref(), allow_failed, ctx.cancelled);
+        return run_existing_or_project_analysis(
+            doc,
+            command_id,
+            parsed.sheet_id.as_deref(),
+            allow_failed,
+            ctx.cancelled,
+            &mut session.recalc_fingerprints,
+        );
     }
 
     validate_transform_graph_params(command_id, &parsed)?;
     let combined = params_to_combined_value(&parsed);
-    let path_policy = ctx.session.path_policy.clone();
     let spec = build_analysis_spec(doc, &path_policy, &parsed, &combined, domain)?;
     let sheet_id = spec.id.clone();
     let overwrite = parsed.overwrite.unwrap_or(false);
@@ -533,7 +545,7 @@ fn exec_analysis_with_domain(
         doc.add_result_sheet(ResultSheet::new(spec)?)?;
     }
 
-    let mut summary = recalculate_and_summarize_result(doc, &sheet_id, allow_failed, ctx.cancelled)?;
+    let mut summary = recalculate_and_summarize_result(doc, &sheet_id, allow_failed, ctx.cancelled, &mut session.recalc_fingerprints)?;
     if wants_create_graph && !summary.failed {
         let graph_id = create_linked_graph_for_result(doc, &sheet_id, explicit_graph_id, summary.eff_title.clone(), |_| {})?;
         set_payload_str(&mut summary.payload, "graph_sheet_id", graph_id.as_str());
@@ -562,6 +574,7 @@ fn run_existing_or_project_analysis(
     raw_id: Option<&str>,
     allow_failed: bool,
     cancelled: &std::sync::atomic::AtomicBool,
+    recalc_fingerprints: &mut dag::RecalcFingerprintCache,
 ) -> Result<CommandOutcome, EngineError> {
     if let Some(id_str) = raw_id {
         let id = parse_sheet_id(id_str)?;
@@ -573,12 +586,12 @@ fn run_existing_or_project_analysis(
             .with_remediation("Supply `source_sheet_id` and `kind` to create a new result sheet, or verify the existing `sheet_id`.")
             .with_details(json!({ "sheet_id": id.as_str() })));
         }
-        let summary = recalculate_and_summarize_result(doc, &id, allow_failed, cancelled)?;
+        let summary = recalculate_and_summarize_result(doc, &id, allow_failed, cancelled, recalc_fingerprints)?;
         let mut outcome = CommandOutcome::mutated(command_id, "recalculated result sheet", summary.payload);
         outcome.warnings = summary.warnings;
         return Ok(outcome);
     }
-    let (report, _) = dag::recalculate_project_with_links_report(doc, None, Some(cancelled), true)?;
+    let (report, _) = dag::recalculate_project_with_links_report_cached(doc, None, Some(cancelled), true, recalc_fingerprints)?;
     let recalculated = report.total_updated();
     let failed_sheets = dag::collect_failed_result_sheets_for_ids(doc, &report.failed_result_sheets);
     let failed_json: Vec<Value> = failed_sheets.iter().map(dag::FailedResultSheet::to_json).collect();
@@ -620,7 +633,9 @@ fn run_existing_or_project_analysis(
 }
 
 pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpdateParams) -> Result<CommandOutcome, EngineError> {
-    let doc = &mut ctx.session.doc;
+    let path_policy = ctx.session.path_policy.clone();
+    let session = &mut *ctx.session;
+    let doc = &mut session.doc;
     let id = parse_sheet_id(&parsed.sheet_id)?;
     let existing_rs = require_result_sheet(doc, &id)?;
     if existing_rs.is_imported() {
@@ -674,7 +689,7 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
             deserialize_strict(kind_val, "/kind")?
         } else {
             let name = kind_val.as_str().ok_or_else(|| bad_input("`kind` must be string or object"))?.trim().to_ascii_lowercase();
-            resolve_kind_shorthand(&name, &combined, Some(source_ds_initial), &ctx.session.path_policy)?
+            resolve_kind_shorthand(&name, &combined, Some(source_ds_initial), &path_policy)?
         }
     } else {
         updated.kind.clone()
@@ -683,12 +698,7 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
     if let Some(ref patch_val) = cleaned_patch_val {
         apply_kind_patch_and_overrides(&mut next_kind, patch_val)?;
     }
-    regression_fit::reconcile_updated_nonlinear_equation_id(
-        &mut next_kind,
-        explicit_eq_id_patch,
-        explicit_custom_dsl_patch,
-        &ctx.session.path_policy,
-    );
+    regression_fit::reconcile_updated_nonlinear_equation_id(&mut next_kind, explicit_eq_id_patch, explicit_custom_dsl_patch, &path_policy);
     updated.update_kind(next_kind);
     if let AnalysisKind::PValueStack(ref mut ps) = updated.kind {
         if explicit_sel && !explicit_col && !updated.selected_data_sets.is_empty() {
@@ -731,7 +741,8 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
     if let Some(res) = doc.result_sheet_mut(&id) {
         res.analysis = updated;
     }
-    let mut summary = recalculate_and_summarize_result(doc, &id, parsed.allow_failed.unwrap_or(false), ctx.cancelled)?;
+    let mut summary =
+        recalculate_and_summarize_result(doc, &id, parsed.allow_failed.unwrap_or(false), ctx.cancelled, &mut session.recalc_fingerprints)?;
     regression_fit::maybe_create_summary_graph_for_update(
         doc,
         &id,
@@ -775,7 +786,8 @@ fn update_params_to_value(parsed: &AnalysisUpdateParams) -> Value {
 }
 
 pub(crate) fn exec_analysis_retarget_data(ctx: &mut Ctx<'_>, parsed: RetargetDataParams) -> Result<CommandOutcome, EngineError> {
-    let doc = &mut ctx.session.doc;
+    let session = &mut *ctx.session;
+    let doc = &mut session.doc;
     let id = parse_sheet_id(&parsed.sheet_id)?;
     let new_source = parse_sheet_id(&parsed.source_sheet_id)?;
     let new_table_kind = require_analyzable_data_sheet(doc, &new_source)?.kind();
@@ -806,7 +818,7 @@ pub(crate) fn exec_analysis_retarget_data(ctx: &mut Ctx<'_>, parsed: RetargetDat
     if let Some(res) = doc.result_sheet_mut(&id) {
         res.analysis = updated;
     }
-    let summary = recalculate_and_summarize_result(doc, &id, parsed.allow_failed.unwrap_or(false), ctx.cancelled)?;
+    let summary = recalculate_and_summarize_result(doc, &id, parsed.allow_failed.unwrap_or(false), ctx.cancelled, &mut session.recalc_fingerprints)?;
     let mut outcome = CommandOutcome::mutated("analysis.retargetData", format!("retargeted analysis `{id}` to `{new_source}`"), summary.payload);
     outcome.warnings = summary.warnings;
     if source_changed {

@@ -57,13 +57,15 @@ fn set_sheet_frozen_typed(ctx: &mut Ctx<'_>, command_id: &str, parsed: SheetIdPa
     let (recalc, link_warnings) = if frozen {
         (RecalcSummary::default(), Vec::new())
     } else {
+        let session = &mut *ctx.session;
         let (report, refreshed_links) = crate::dag::recalculate_dirty_with_links_report_force_seed_links(
-            &mut ctx.session.doc,
+            &mut session.doc,
             std::slice::from_ref(&id),
             &id,
             None,
             Some(ctx.cancelled),
             true,
+            &mut session.recalc_fingerprints,
         )?;
         let warnings = report.warning_messages();
         let failed = crate::dag::collect_failed_result_sheets_for_ids(&ctx.session.doc, &report.failed_result_sheets);

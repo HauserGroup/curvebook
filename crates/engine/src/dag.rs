@@ -309,6 +309,23 @@ pub(crate) fn recalculate_project_with_links_report(
     recalculate_project_scoped(doc, external_links, None, cancelled, caller_handles_rollback)
 }
 
+pub(crate) fn recalculate_project_with_links_report_cached(
+    doc: &mut ProjectDocument,
+    external_links: Option<ExternalLinkRefreshContext<'_>>,
+    cancelled: Option<&AtomicBool>,
+    caller_handles_rollback: bool,
+    fingerprint_cache: &mut RecalcFingerprintCache,
+) -> Result<(RecalcReport, usize), EngineError> {
+    recalculate_project_scoped_with_hints(
+        doc,
+        external_links,
+        None,
+        cancelled,
+        caller_handles_rollback,
+        RecalcSeedHints { fingerprint_cache: Some(fingerprint_cache), ..RecalcSeedHints::default() },
+    )
+}
+
 /// Incrementally recalculate the dirty transitive closure of `dirty_seeds` (plus any [`ResultStatus::Dirty`]
 /// sheets and external-link sheets when `external_links` is `Some`), optionally refreshing authorized
 /// external delimited file links under `external_links`.
@@ -374,6 +391,7 @@ pub(crate) fn recalculate_dirty_with_links_report_force_seed_links(
     external_links: Option<ExternalLinkRefreshContext<'_>>,
     cancelled: Option<&AtomicBool>,
     caller_handles_rollback: bool,
+    fingerprint_cache: &mut RecalcFingerprintCache,
 ) -> Result<(RecalcReport, usize), EngineError> {
     recalculate_project_scoped_with_hints(
         doc,
@@ -381,7 +399,11 @@ pub(crate) fn recalculate_dirty_with_links_report_force_seed_links(
         Some(dirty_seeds),
         cancelled,
         caller_handles_rollback,
-        RecalcSeedHints { already_evaluated_formula_seed: None, force_refresh_links_seed: Some(force_refresh_links_seed), fingerprint_cache: None },
+        RecalcSeedHints {
+            already_evaluated_formula_seed: None,
+            force_refresh_links_seed: Some(force_refresh_links_seed),
+            fingerprint_cache: Some(fingerprint_cache),
+        },
     )
 }
 

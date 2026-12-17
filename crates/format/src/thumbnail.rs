@@ -296,9 +296,8 @@ pub fn extract_embedded_preview_png_file_with_limits(
     target_size: u32,
     max_archive_bytes: usize,
 ) -> Result<Option<Vec<u8>>, FormatError> {
-    let _ = validate_regular_input_file(path, max_archive_bytes)?;
     let limits = external_archive_zip_limits();
-    let mut index = ZipFileIndex::open_path_with_options(path, limits, max_archive_bytes, ZipReadOptions::external_interop(), false)?;
+    let mut index = ZipFileIndex::open_path_no_follow_with_options(path, limits, max_archive_bytes, ZipReadOptions::external_interop(), false)?;
     let Some(preview_path) = select_preview_entry(index.entry_names()) else {
         return Ok(None);
     };
@@ -427,13 +426,19 @@ mod tests {
         let too_large = extract_embedded_preview_png_file_with_limits(&file_path, 32, 16).unwrap_err();
         assert!(matches!(too_large, FormatError::FileTooLarge { .. }), "got {too_large:?}");
 
-        // Symlink is rejected before opening.
+        // Symlink (live or dangling) and empty path are rejected without following.
+        assert!(matches!(extract_embedded_preview_png_file(std::path::Path::new(""), 32), Err(FormatError::UnsafePath { .. })));
         #[cfg(unix)]
         {
             let link_path = dir.join("link.curvebook");
             std::os::unix::fs::symlink(&file_path, &link_path).unwrap();
             let sym_err = extract_embedded_preview_png_file(&link_path, 32).unwrap_err();
             assert!(matches!(sym_err, FormatError::UnsafePath { .. }), "got {sym_err:?}");
+
+            let dangling_path = dir.join("dangling.curvebook");
+            std::os::unix::fs::symlink(dir.join("missing.curvebook"), &dangling_path).unwrap();
+            let dangling_err = extract_embedded_preview_png_file(&dangling_path, 32).unwrap_err();
+            assert!(matches!(dangling_err, FormatError::UnsafePath { .. }), "got {dangling_err:?}");
         }
 
         let _ = std::fs::remove_dir_all(&dir);

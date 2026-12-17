@@ -51,14 +51,6 @@ pub const MAX_INLINE_EXPORT_BYTES: usize = 6 * 1024 * 1024;
 pub(super) const MAX_LIVE_INLINE_ARCHIVE_BYTES: usize = ((crate::tools::MAX_CONTROL_RESPONSE_BYTES - 65_536) / 4) * 3;
 pub(super) const MAX_LIVE_INLINE_CSV_BYTES: usize = 8 * 1024 * 1024;
 
-fn reject_external_err(raw_path: &str) -> EngineError {
-    EngineError::with_code(
-        ErrorCode::PathEscape,
-        format!("external filesystem access to `{raw_path}` is disabled by ExternalPathPolicy::RejectExternal"),
-    )
-    .with_remediation("Supply inline payload bytes or remove RejectExternal policy.")
-}
-
 /// Resolve `raw_path` against the active filesystem trust boundary on `state`.
 ///
 /// - When [`McpServerState::workdir_guard`] is configured (`--workdir <dir>`), `raw_path` is
@@ -101,51 +93,9 @@ fn resolve_mcp_path_directional(state: &McpServerState, raw_path: &str, is_write
 }
 
 /// Sanitize recursive path keys inside engine command JSON payloads under active `WorkdirGuard`,
-/// `SplitRoots`, or `ExternalPathPolicy::RejectExternal` (`AUD-13-03`, `AUD-13-23`).
+/// `SplitRoots`, or `ExternalPathPolicy::RejectExternal` (`CB-1296`, `CB-1252`).
 pub(crate) fn sanitize_command_params(state: &McpServerState, params: &mut Value) -> Result<(), EngineError> {
-    match state.effective_path_policy() {
-        ExternalPathPolicy::Unconstrained => Ok(()),
-        ExternalPathPolicy::RejectExternal => curvebook_platform::path_guard::reject_external_path_params(params).map_err(|err| match err {
-            curvebook_platform::PlatformError::PathEscape { path, .. } => reject_external_err(&path),
-            other => EngineError::from(other),
-        }),
-        ExternalPathPolicy::Workdir(ref guard) => {
-            curvebook_platform::PathResolver::Sandboxed(guard.clone()).sanitize_params(params).map_err(EngineError::from)
-        }
-        ExternalPathPolicy::SplitRoots(ref roots) => sanitize_split_root_params(roots, params),
-    }
-}
-
-fn sanitize_split_root_params(roots: &curvebook_engine::SplitRootGuards, val: &mut Value) -> Result<(), EngineError> {
-    match val {
-        Value::Object(map) => {
-            for (key, child) in map.iter_mut() {
-                if curvebook_engine::PATH_PARAM_KEYS.contains(&key.as_str()) {
-                    match child {
-                        Value::Null => {}
-                        Value::String(raw) => {
-                            if raw.trim().is_empty() || raw.contains('\0') {
-                                return Err(EngineError::with_code(ErrorCode::BadInput, format!("parameter `{key}` must be a non-empty valid path")));
-                            }
-                            let resolved = roots.resolve_param_key(key, raw)?;
-                            *raw = resolved.to_string_lossy().into_owned();
-                        }
-                        _ => return Err(EngineError::with_code(ErrorCode::BadInput, format!("parameter `{key}` must be a string path"))),
-                    }
-                } else {
-                    sanitize_split_root_params(roots, child)?;
-                }
-            }
-            Ok(())
-        }
-        Value::Array(items) => {
-            for item in items {
-                sanitize_split_root_params(roots, item)?;
-            }
-            Ok(())
-        }
-        _ => Ok(()),
-    }
+    state.effective_path_policy().sanitize_json_params(params)
 }
 
 pub(super) fn check_not_cancelled(state: &McpServerState, tool_name: &str) -> Option<ToolCallResult> {
@@ -209,7 +159,7 @@ pub(super) fn validate_extension_matches_format(op: &str, path: &Path, format_id
 
 pub(super) fn validate_inferred_save_extension(policy: &ExternalPathPolicy, path: &Path) -> Result<Result<(), ToolCallResult>, ToolCallError> {
     let raw = path.to_string_lossy();
-    match policy.is_unpacked_project_path(&raw) {
+    match policy.is_unpacked_write_project_path(&raw) {
         Ok(true) => return Ok(Ok(())),
         Ok(false) => {}
         Err(err) => return Ok(Err(errors::result_from_engine_error(&err))),

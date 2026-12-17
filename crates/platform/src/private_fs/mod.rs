@@ -16,8 +16,6 @@ mod unix;
 mod windows;
 
 use std::ffi::OsString;
-#[cfg(any(windows, not(feature = "confined-fs")))]
-use std::fs::Metadata;
 #[cfg(not(feature = "confined-fs"))]
 use std::fs::OpenOptions;
 #[cfg(any(unix, windows, not(feature = "confined-fs"), not(any(unix, windows))))]
@@ -467,8 +465,7 @@ pub(super) fn io_err(context: &str, err: &std::io::Error) -> PlatformError {
     PlatformError::Io { context: context.to_owned(), message: err.to_string() }
 }
 
-#[cfg(any(windows, not(feature = "confined-fs")))]
-pub(crate) fn is_unsafe_symlink_or_reparse(meta: &Metadata) -> bool {
+pub(crate) fn is_unsafe_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0

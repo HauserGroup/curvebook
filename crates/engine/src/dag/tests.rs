@@ -585,3 +585,62 @@ fn multi_sheet_recalc_shares_calculated_text_and_work_budgets_with_atomic_rollba
     assert_eq!(ops_err.code, ErrorCode::ResourceLimit);
     assert_eq!(ops_doc, before_ops_doc, "failed multi-sheet work limit must roll back earlier sheets");
 }
+
+#[test]
+fn binary_streaming_fingerprint_covers_all_archetypes_and_fails_closed_on_non_finite() {
+    use curvebook_doc::analysis::AnalysisRecomputeStrategy;
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, CellValue, ContingencyTable, DataSheet, DescriptiveSpec, MultipleVariablesTable, NestedTable,
+        PartsOfWholeTable, ProjectDocument, ResultSheet, SheetId, SurvivalTable, TableArchetype,
+    };
+
+    use super::fingerprint::compute_result_input_fingerprint;
+
+    let doc = ProjectDocument::new("Fingerprints").unwrap();
+
+    // Verify MultipleVariables, Nested, Survival, Contingency, and PartsOfWhole hash deterministically
+    // and change when cell payloads mutate.
+    let mut mv = MultipleVariablesTable::new(2, 2).unwrap();
+    mv.variables[0].cells[0] = Cell::number(1.25);
+    let mut mv_ds = DataSheet::new("mv1", "MV", TableArchetype::MultipleVariables(mv)).unwrap();
+    let rs_mv = ResultSheet::new(AnalysisSpec::new("res-mv", "mv1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap()).unwrap();
+    let fp1 = compute_result_input_fingerprint(&doc, &SheetId::new("mv1"), &mv_ds, &rs_mv, AnalysisRecomputeStrategy::Stats).expect("mv fp");
+    if let TableArchetype::MultipleVariables(ref mut m) = mv_ds.archetype {
+        m.variables[0].cells[0] = Cell::number(1.26);
+    }
+    let fp2 = compute_result_input_fingerprint(&doc, &SheetId::new("mv1"), &mv_ds, &rs_mv, AnalysisRecomputeStrategy::Stats).expect("mv fp2");
+    assert_ne!(fp1, fp2);
+
+    // Non-finite float cell fails closed (returns None).
+    if let TableArchetype::MultipleVariables(ref mut m) = mv_ds.archetype {
+        m.variables[0].cells[0].value = CellValue::Number(f64::NAN);
+    }
+    assert!(compute_result_input_fingerprint(&doc, &SheetId::new("mv1"), &mv_ds, &rs_mv, AnalysisRecomputeStrategy::Stats).is_none());
+
+    // Nested, Survival, Contingency, PartsOfWhole also produce distinct fingerprints on cell edits.
+    let mut nested = NestedTable::new(2, 2, 2).unwrap();
+    nested.groups[0].cells[0][0] = Cell::number(4.0);
+    let mut nested_ds = DataSheet::new("n1", "Nested", TableArchetype::Nested(nested)).unwrap();
+    let rs_n = ResultSheet::new(AnalysisSpec::new("res-n", "n1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap()).unwrap();
+    let n_fp1 = compute_result_input_fingerprint(&doc, &SheetId::new("n1"), &nested_ds, &rs_n, AnalysisRecomputeStrategy::Stats).unwrap();
+    if let TableArchetype::Nested(ref mut n) = nested_ds.archetype {
+        n.groups[0].cells[0][0].excluded = true;
+    }
+    let n_fp2 = compute_result_input_fingerprint(&doc, &SheetId::new("n1"), &nested_ds, &rs_n, AnalysisRecomputeStrategy::Stats).unwrap();
+    assert_ne!(n_fp1, n_fp2);
+
+    let surv = SurvivalTable::new(2, 2).unwrap();
+    let surv_ds = DataSheet::new("s1", "Surv", TableArchetype::Survival(surv)).unwrap();
+    let rs_s = ResultSheet::new(AnalysisSpec::new("res-s", "s1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap()).unwrap();
+    assert!(compute_result_input_fingerprint(&doc, &SheetId::new("s1"), &surv_ds, &rs_s, AnalysisRecomputeStrategy::Stats).is_some());
+
+    let cont = ContingencyTable::new(2, 2).unwrap();
+    let cont_ds = DataSheet::new("c1", "Cont", TableArchetype::Contingency(cont)).unwrap();
+    let rs_c = ResultSheet::new(AnalysisSpec::new("res-c", "c1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap()).unwrap();
+    assert!(compute_result_input_fingerprint(&doc, &SheetId::new("c1"), &cont_ds, &rs_c, AnalysisRecomputeStrategy::Stats).is_some());
+
+    let pow = PartsOfWholeTable::new(1, 2).unwrap();
+    let pow_ds = DataSheet::new("p1", "PoW", TableArchetype::PartsOfWhole(pow)).unwrap();
+    let rs_p = ResultSheet::new(AnalysisSpec::new("res-p", "p1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap()).unwrap();
+    assert!(compute_result_input_fingerprint(&doc, &SheetId::new("p1"), &pow_ds, &rs_p, AnalysisRecomputeStrategy::Stats).is_some());
+}

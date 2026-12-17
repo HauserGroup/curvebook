@@ -316,7 +316,8 @@ pub(crate) fn exec_set_subcolumn_mode(ctx: &mut Ctx<'_>, p: SetSubcolumnModePara
             .with_remediation("Specify a target `subcolumn_mode` (e.g. `raw_replicates`, `mean_sd_n`) and/or `replicates` count."));
     }
 
-    let doc = &mut ctx.session.doc;
+    let session = &mut *ctx.session;
+    let doc = &mut session.doc;
     let idx = doc
         .data_sheets
         .iter()
@@ -460,7 +461,8 @@ pub(crate) fn exec_set_subcolumn_mode(ctx: &mut Ctx<'_>, p: SetSubcolumnModePara
     }
 
     prune_out_of_bounds_point_overrides(doc);
-    let (recalc, link_warnings) = recalculate_dirty_with_links_and_warnings(doc, std::slice::from_ref(&sheet_id), None, Some(ctx.cancelled))?;
+    let (recalc, link_warnings) =
+        recalculate_dirty_with_links_and_warnings(doc, std::slice::from_ref(&sheet_id), None, Some(ctx.cancelled), &mut session.recalc_fingerprints)?;
     let mut warnings = preview.warnings;
     warnings.extend(link_warnings);
 

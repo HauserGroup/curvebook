@@ -86,9 +86,10 @@ pub(super) fn recalculate_with_links_under_policy_and_warnings(
     policy: &ExternalPathPolicy,
     authorized_paths: &BTreeSet<PathBuf>,
     cancelled: Option<&AtomicBool>,
+    recalc_fingerprints: &mut dag::RecalcFingerprintCache,
 ) -> Result<(RecalcSummary, Vec<String>), EngineError> {
     let external_links = include_external_links.then_some(dag::ExternalLinkRefreshContext { policy, authorized_paths });
-    let (report, refreshed_links) = dag::recalculate_project_with_links_report(doc, external_links, cancelled, true)?;
+    let (report, refreshed_links) = dag::recalculate_project_with_links_report_cached(doc, external_links, cancelled, true, recalc_fingerprints)?;
     let link_warnings = report.warning_messages();
     let failed_result_sheets = dag::collect_failed_result_sheets_for_ids(doc, &report.failed_result_sheets);
     Ok((RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets }, link_warnings))
@@ -104,8 +105,10 @@ pub(super) fn recalculate_dirty_with_links_and_warnings(
     dirty_seeds: &[SheetId],
     external_links: Option<dag::ExternalLinkRefreshContext<'_>>,
     cancelled: Option<&AtomicBool>,
+    recalc_fingerprints: &mut dag::RecalcFingerprintCache,
 ) -> Result<(RecalcSummary, Vec<String>), EngineError> {
-    let (report, refreshed_links) = dag::recalculate_dirty_with_links_report(doc, dirty_seeds, external_links, cancelled, true)?;
+    let (report, refreshed_links) =
+        dag::recalculate_dirty_with_links_report_cached(doc, dirty_seeds, external_links, cancelled, true, recalc_fingerprints)?;
     let link_warnings = report.warning_messages();
     let failed_result_sheets = dag::collect_failed_result_sheets_for_ids(doc, &report.failed_result_sheets);
     Ok((RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets }, link_warnings))

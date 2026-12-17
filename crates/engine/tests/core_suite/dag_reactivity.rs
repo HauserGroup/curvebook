@@ -1076,3 +1076,74 @@ fn cb159_failed_recompute_clears_bootstrap_distributions_across_save_reopen() {
     assert!(matches!(reopened_res.status, ResultStatus::Failed { .. }));
     assert!(reopened_res.bootstrap_distributions.is_empty());
 }
+
+#[test]
+fn cb1253_bland_altman_with_selected_data_sets_recomputes_when_column_b_changes() {
+    let mut session = session_with(
+        "CB-1253 BlandAltman Fingerprint",
+        vec![col_sheet(
+            "c1",
+            "Methods",
+            &[("MethodA", &[10.0, 12.0, 14.0, 16.0]), ("MethodB", &[11.0, 13.0, 15.0, 17.0]), ("Unused", &[99.0, 99.0, 99.0, 99.0])],
+        )],
+    );
+    ok_cmd(
+        &mut session,
+        "analysis.run",
+        json!({
+            "sheet_id": "res-ba",
+            "source_sheet_id": "c1",
+            "kind": "bland_altman",
+            "column_a": 0,
+            "column_b": 1,
+            "selected_data_sets": [0]
+        }),
+    );
+    let initial_bias = rs(&session, "res-ba").lookup_scalar("bias", None).expect("initial bias");
+
+    // Editing unused column 2 must early-cut off.
+    let unused_out = ok_cmd(&mut session, "table.setCell", json!({ "sheet_id": "c1", "row": 0, "col": 2, "value": 500.0 }));
+    assert_eq!(unused_out.payload["recalculated_sheets"], json!(0));
+
+    // Editing column_b (col 1) must invalidate the fingerprint and recompute bias.
+    let col_b_out = ok_cmd(&mut session, "table.setCell", json!({ "sheet_id": "c1", "row": 0, "col": 1, "value": 31.0 }));
+    assert_eq!(col_b_out.payload["recalculated_sheets"], json!(1));
+    let updated_bias = rs(&session, "res-ba").lookup_scalar("bias", None).expect("updated bias");
+    assert_ne!(updated_bias, initial_bias);
+}
+
+#[test]
+fn cb1301_non_cached_recalc_commands_keep_recalc_fingerprints_synchronized() {
+    let mut session = session_with("CB-1301 Stale Fingerprints", vec![col_sheet("ds1", "Data", &[("A", &[10.0, 20.0, 30.0])])]);
+    ok_cmd(
+        &mut session,
+        "stats.run",
+        json!({
+            "sheet_id": "res1",
+            "source_sheet_id": "ds1",
+            "kind": "descriptive_stats"
+        }),
+    );
+
+    // Populate recalc_fingerprints with state [10, 20, 30] (mean = 20).
+    ok_cmd(&mut session, "table.setCell", json!({ "sheet_id": "ds1", "row": 0, "col": 0, "value": 10.0 }));
+    assert!((rs(&session, "res1").lookup_scalar("mean", Some(0)).unwrap() - 20.0).abs() < 1e-12);
+
+    // Mutate cell via table.importCsv (non-setCell recalc path) to overwrite (0, 0) to 100.0 -> mean = 50.0.
+    ok_cmd(
+        &mut session,
+        "table.importCsv",
+        json!({
+            "sheet_id": "ds1",
+            "csv": "A\n100\n20\n30\n",
+            "has_header": true,
+            "mode": "overwrite"
+        }),
+    );
+    assert!((rs(&session, "res1").lookup_scalar("mean", Some(0)).unwrap() - 50.0).abs() < 1e-12);
+
+    // Now restore (0, 0) back to 10.0 via table.setCell: must NOT hit stale fingerprint FP([10, 20, 30]) and stay at 50.0!
+    let restore_out = ok_cmd(&mut session, "table.setCell", json!({ "sheet_id": "ds1", "row": 0, "col": 0, "value": 10.0 }));
+    assert_eq!(restore_out.payload["recalculated_sheets"], json!(1));
+    assert!((rs(&session, "res1").lookup_scalar("mean", Some(0)).unwrap() - 20.0).abs() < 1e-12);
+}

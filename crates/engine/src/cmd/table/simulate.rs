@@ -145,7 +145,8 @@ pub(crate) fn exec_simulate_xy(ctx: &mut Ctx<'_>, p: SimulateXyParams) -> Result
     let x_max = p.x_max.unwrap_or(10.0);
     let equation_id = p.equation_id.as_deref().unwrap_or("hill_4pl");
 
-    let doc = &mut ctx.session.doc;
+    let session = &mut *ctx.session;
+    let doc = &mut session.doc;
     let id = match p.sheet_id.as_deref() {
         Some(raw_id) => parse_sheet_id(raw_id)?,
         None => next_unique_sheet_id(doc, "data")?,
@@ -198,7 +199,8 @@ pub(crate) fn exec_simulate_xy(ctx: &mut Ctx<'_>, p: SimulateXyParams) -> Result
         doc.select_in_navigator(&id)?;
     }
 
-    let (recalc, link_warnings) = recalculate_dirty_with_links_and_warnings(doc, std::slice::from_ref(&id), None, Some(ctx.cancelled))?;
+    let (recalc, link_warnings) =
+        recalculate_dirty_with_links_and_warnings(doc, std::slice::from_ref(&id), None, Some(ctx.cancelled), &mut session.recalc_fingerprints)?;
     let mut outcome = CommandOutcome::mutated(
         "table.simulateXy",
         "simulated XY data sheet",
@@ -380,7 +382,8 @@ pub(crate) fn exec_randomize_groups(ctx: &mut Ctx<'_>, p: RandomizeGroupsParams)
         }
     };
 
-    let doc = &mut ctx.session.doc;
+    let session = &mut *ctx.session;
+    let doc = &mut session.doc;
     let id = resolve_new_data_sheet_id(doc, p.sheet_id.as_deref(), "data")?;
     let title = p.title.unwrap_or_else(|| String::from("Randomization Schedule"));
     let seed = p.seed.unwrap_or(1);
@@ -416,7 +419,8 @@ pub(crate) fn exec_randomize_groups(ctx: &mut Ctx<'_>, p: RandomizeGroupsParams)
     let rand_out = randomize_subjects_to_groups(&config)?;
     let info_id = upsert_info_constants(doc, p.info_sheet_id.as_deref(), None, true, &format!("{title} Info"), &rand_out.arrive_constants)?
         .ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, "failed resolving InfoSheet for ARRIVE constants"))?;
-    let (recalc, link_warnings) = register_generated_data_sheet(doc, rand_out.data_sheet, Some(&info_id), ctx.cancelled)?;
+    let (recalc, link_warnings) =
+        register_generated_data_sheet(doc, rand_out.data_sheet, Some(&info_id), ctx.cancelled, &mut session.recalc_fingerprints)?;
 
     let constants_map: serde_json::Map<String, Value> = rand_out.arrive_constants.into_iter().map(|(k, v)| (k, Value::String(v))).collect();
     let mut outcome = CommandOutcome::mutated(
@@ -472,7 +476,8 @@ pub(crate) fn exec_random_sample_rows(ctx: &mut Ctx<'_>, p: RandomSampleRowsPara
     let seed = p.seed.unwrap_or(42);
     let proportional = p.proportional_allocation.unwrap_or(true);
 
-    let doc = &mut ctx.session.doc;
+    let session = &mut *ctx.session;
+    let doc = &mut session.doc;
     let id = resolve_new_data_sheet_id(doc, p.sheet_id.as_deref(), "data")?;
     let (sampled, population_size, src_info_id, title) = {
         let src = require_analyzable_data_sheet(doc, &src_id)?;
@@ -515,7 +520,7 @@ pub(crate) fn exec_random_sample_rows(ctx: &mut Ctx<'_>, p: RandomSampleRowsPara
         doc.info_sheet(iid).is_some_and(|info| !info.constants.iter().any(|c| c.name.starts_with("sample.") || c.name.starts_with("randomization.")))
     });
     let info_id = upsert_info_constants(doc, p.info_sheet_id.as_deref(), reusable_src_info_id.as_ref(), true, &format!("{title} Info"), &provenance)?;
-    let (recalc, link_warnings) = register_generated_data_sheet(doc, sampled, info_id.as_ref(), ctx.cancelled)?;
+    let (recalc, link_warnings) = register_generated_data_sheet(doc, sampled, info_id.as_ref(), ctx.cancelled, &mut session.recalc_fingerprints)?;
 
     let mut outcome = CommandOutcome::mutated(
         "table.randomSampleRows",
@@ -599,6 +604,7 @@ fn register_generated_data_sheet(
     mut sheet: curvebook_doc::DataSheet,
     info_id: Option<&SheetId>,
     cancelled: &std::sync::atomic::AtomicBool,
+    recalc_fingerprints: &mut crate::dag::RecalcFingerprintCache,
 ) -> Result<(super::super::project::RecalcSummary, Vec<String>), EngineError> {
     let sheet_id = sheet.id.clone();
     validate_project_cell_budget_after_change(doc, None, sheet.archetype.allocated_cell_slots())?;
@@ -611,7 +617,7 @@ fn register_generated_data_sheet(
         link_data_sheet_to_info(doc, iid, &sheet_id);
         dirty_seeds.push(iid.clone());
     }
-    recalculate_dirty_with_links_and_warnings(doc, &dirty_seeds, None, Some(cancelled))
+    recalculate_dirty_with_links_and_warnings(doc, &dirty_seeds, None, Some(cancelled), recalc_fingerprints)
 }
 
 fn find_dist_field<T>(
@@ -703,7 +709,8 @@ pub(crate) fn exec_simulate_distributions(ctx: &mut Ctx<'_>, p: SimulateDistribu
     let use_mv = p.use_multiple_variables.unwrap_or(false);
     let title = p.title.unwrap_or_else(|| String::from("Simulated Distributions"));
 
-    let doc = &mut ctx.session.doc;
+    let session = &mut *ctx.session;
+    let doc = &mut session.doc;
     let id = resolve_new_data_sheet_id(doc, p.sheet_id.as_deref(), "data")?;
     let col_count = columns.len();
     let projected = p
@@ -721,7 +728,7 @@ pub(crate) fn exec_simulate_distributions(ctx: &mut Ctx<'_>, p: SimulateDistribu
     };
     let sheet = simulate_distribution_columns(&cfg)?;
     let kind = sheet.archetype.kind();
-    let (recalc, link_warnings) = register_generated_data_sheet(doc, sheet, None, ctx.cancelled)?;
+    let (recalc, link_warnings) = register_generated_data_sheet(doc, sheet, None, ctx.cancelled, &mut session.recalc_fingerprints)?;
 
     let mut outcome = CommandOutcome::mutated(
         "table.simulateDistributions",

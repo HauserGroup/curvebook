@@ -501,7 +501,7 @@ fn dispatch_method(req_id: Option<Value>, method: &str, params: Value, state: &m
     }
     if method == "shutdown" {
         state.mark_shutting_down();
-        return Some(JsonRpcResponse::ok(id, json!({})));
+        return Some(stamp_v2_result_type(JsonRpcResponse::ok(id, json!({})), use_v2_result_envelope));
     }
     let is_stateless_v2 = request_protocol_version == Some(MCP_PROTOCOL_VERSION);
     if state.requires_initialize() && !state.is_initialized() && !is_stateless_v2 {

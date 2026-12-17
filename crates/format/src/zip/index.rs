@@ -469,6 +469,33 @@ impl ZipFileIndex {
         enforce_total_budget: bool,
     ) -> Result<Self, FormatError> {
         let (file, file_len) = curvebook_platform::fs::open_regular_file_bounded(path, max_file_bytes)?;
+        Self::from_bounded_file(file, file_len, limits, options, enforce_total_budget)
+    }
+
+    /// Open `path` as a bounded regular file without following symbolic links or reparse points
+    /// (`CB-1269`), index its central directory under explicit [`ZipReadOptions`], and defer entry
+    /// decompression to [`Self::read_entry`] / [`Self::read_entry_bounded`].
+    pub(crate) fn open_path_no_follow_with_options(
+        path: &Path,
+        limits: ZipLimits,
+        max_file_bytes: usize,
+        options: ZipReadOptions,
+        enforce_total_budget: bool,
+    ) -> Result<Self, FormatError> {
+        let (file, file_len) = curvebook_platform::fs::open_regular_file_bounded_no_follow(path, max_file_bytes).map_err(|err| match err {
+            curvebook_platform::PlatformError::InvalidPath { .. } => FormatError::UnsafePath { path: path.display().to_string() },
+            other => FormatError::from(other),
+        })?;
+        Self::from_bounded_file(file, file_len, limits, options, enforce_total_budget)
+    }
+
+    fn from_bounded_file(
+        file: std::fs::File,
+        file_len: u64,
+        limits: ZipLimits,
+        options: ZipReadOptions,
+        enforce_total_budget: bool,
+    ) -> Result<Self, FormatError> {
         let mut buf = vec![0_u8; RECOMMENDED_BUFFER_SIZE];
         let archive = open_raw_file_archive_with_comment_fallback(file, file_len, &mut buf, Some(limits.max_entries))?;
         let cd_entries = parse_file_central_directory(&archive, &mut buf, limits, options, enforce_total_budget)?;
