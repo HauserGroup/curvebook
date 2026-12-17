@@ -14,10 +14,26 @@ use crate::scan_util::{format_error_list, is_real_dir, is_regular_file, read_dir
 pub use doc_parse::cites_published_reference;
 pub use doc_parse::scan_module_source;
 
-pub const NUMERICAL_SRC_DIRS: &[&str] =
-    &["crates/math/src", "crates/stats-core/src", "crates/stats-anova/src", "crates/stats/src", "crates/fit/src", "crates/transform/src"];
-pub(super) const ORACLE_CRATE_DIRS: &[&str] =
-    &["crates/math", "crates/stats-core", "crates/stats-anova", "crates/stats", "crates/fit", "crates/transform", "crates/chart", "crates/engine"];
+pub const NUMERICAL_SRC_DIRS: &[&str] = &[
+    "crates/math/src",
+    "crates/stats-core/src",
+    "crates/stats-anova/src",
+    "crates/stats-categorical/src",
+    "crates/stats/src",
+    "crates/fit/src",
+    "crates/transform/src",
+];
+pub(super) const ORACLE_CRATE_DIRS: &[&str] = &[
+    "crates/math",
+    "crates/stats-core",
+    "crates/stats-anova",
+    "crates/stats-categorical",
+    "crates/stats",
+    "crates/fit",
+    "crates/transform",
+    "crates/chart",
+    "crates/engine",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AllowlistedModule {
@@ -40,7 +56,9 @@ pub const ALLOWLIST: &[AllowlistedModule] = &[
     allow("crates/stats-core/src/lib.rs", "Crate-root module declarations and public re-exports only"),
     allow("crates/stats-core/src/error.rs", "Structured StatsError enum and Display/Error trait implementations only"),
     allow("crates/stats-core/src/primitives/mod.rs", "Primitives submodule declarations and re-exports only"),
+    allow("crates/stats-core/src/series_extract.rs", "DataSheet series extraction plumbing for descriptive and frequency analyses"),
     allow("crates/stats-anova/src/lib.rs", "Crate-root module declarations, public re-exports, and AnalysisKind dispatch to cited submodules"),
+    allow("crates/stats-categorical/src/lib.rs", "Crate-root module declarations, public re-exports, and AnalysisKind dispatch to cited submodules"),
     allow("crates/stats/src/lib.rs", "Crate-root module declarations, re-exports, and AnalysisKind dispatch to cited submodules"),
     allow("crates/fit/src/lib.rs", "Crate-root module declarations and public re-exports only"),
     allow("crates/fit/src/error.rs", "Structured FitError, FitStatus, and ParameterStatus types without numerical routines"),
@@ -80,7 +98,7 @@ pub const ORACLE_COVERAGE_ALLOWLIST: &[AllowlistedModule] = &[
         "ResultSheet wrapper delegating one-way ANOVA computation to oracle-verified stats-anova submodules",
     ),
     allow(
-        "crates/stats/src/categorical/sheet.rs",
+        "crates/stats-categorical/src/categorical/sheet.rs",
         "ResultSheet wrapper delegating numerical computation to oracle-verified categorical submodules via run_analysis",
     ),
     allow(
@@ -323,6 +341,7 @@ mod tests {
             ("crates/math/src/lib.rs", "//! Abramowitz & Stegun\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
             ("crates/stats-core/src/lib.rs", "//! Holm (1979).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
             ("crates/stats-anova/src/lib.rs", "//! Zar (2010).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
+            ("crates/stats-categorical/src/lib.rs", "//! Zar (2010).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
             ("crates/stats/src/lib.rs", "//! Zar (2010).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
             ("crates/fit/src/lib.rs", "//! Marquardt (1963).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
             ("crates/transform/src/lib.rs", "//! Savitzky & Golay (1964).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),

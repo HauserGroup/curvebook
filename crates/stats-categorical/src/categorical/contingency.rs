@@ -39,7 +39,8 @@ use curvebook_math::sum::NeumaierSum;
 
 use super::binomial::clopper_pearson_ci;
 use super::types::{BarnardExactResult, BarnardOrdering, ContingencyResult, McNemarResult};
-use crate::error::StatsError;
+use curvebook_stats_core::CancellableStatsError;
+use curvebook_stats_core::error::StatsError;
 
 const FISHER_2X2_MAX_TOTAL: u64 = 5_000_000;
 pub(super) const FISHER_AUTO_CHI_SQUARE_FALLBACK_MAX_TOTAL: u64 = 1_000_000;
@@ -616,18 +617,15 @@ pub const FISHER_RXC_MONTE_CARLO_DRAWS: usize = 10_000;
 pub fn fisher_exact_rxc(counts: &[Vec<u64>]) -> Result<f64, StatsError> {
     match fisher_exact_rxc_cancellable(counts, None) {
         Ok(p) => Ok(p),
-        Err(crate::CancellableStatsError::Stats(e)) => Err(e),
-        Err(crate::CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "fisher_exact_rxc_cancelled" }),
+        Err(CancellableStatsError::Stats(e)) => Err(e),
+        Err(CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "fisher_exact_rxc_cancelled" }),
     }
 }
 
 /// Cooperative-cancellation variant of [`fisher_exact_rxc`].
-pub fn fisher_exact_rxc_cancellable(
-    counts: &[Vec<u64>],
-    cancelled: Option<&std::sync::atomic::AtomicBool>,
-) -> Result<f64, crate::CancellableStatsError> {
+pub fn fisher_exact_rxc_cancellable(counts: &[Vec<u64>], cancelled: Option<&std::sync::atomic::AtomicBool>) -> Result<f64, CancellableStatsError> {
     if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
-        return Err(crate::CancellableStatsError::Cancelled);
+        return Err(CancellableStatsError::Cancelled);
     }
     let n_rows = counts.len();
     let n_cols = counts.first().map_or(0, Vec::len);
@@ -667,7 +665,7 @@ pub fn fisher_exact_rxc_cancellable(
 
     for sim_idx in 0..n_sims {
         if (sim_idx & 63) == 0 && cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
-            return Err(crate::CancellableStatsError::Cancelled);
+            return Err(CancellableStatsError::Cancelled);
         }
         rng.shuffle(&mut col_pool);
         touched.clear();
@@ -973,8 +971,8 @@ pub(super) fn analyze_reduced_contingency(
 ) -> Result<ContingencyResult, StatsError> {
     match analyze_reduced_contingency_cancellable(reduced, yates_continuity, confidence, None) {
         Ok(res) => Ok(res),
-        Err(crate::CancellableStatsError::Stats(e)) => Err(e),
-        Err(crate::CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "contingency_cancelled" }),
+        Err(CancellableStatsError::Stats(e)) => Err(e),
+        Err(CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "contingency_cancelled" }),
     }
 }
 
@@ -983,7 +981,7 @@ pub(super) fn analyze_reduced_contingency_cancellable(
     yates_continuity: bool,
     confidence: ConfidenceLevel,
     cancelled: Option<&std::sync::atomic::AtomicBool>,
-) -> Result<ContingencyResult, crate::CancellableStatsError> {
+) -> Result<ContingencyResult, CancellableStatsError> {
     let counts = &reduced.counts;
     let r_sums = &reduced.r_sums;
     let c_sums = &reduced.c_sums;

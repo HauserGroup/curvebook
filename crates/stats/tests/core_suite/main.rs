@@ -6,7 +6,6 @@ mod common;
 
 mod assumptions_and_small_n;
 mod cld_published_oracles;
-mod contingency_and_categorical;
 mod contracts_and_guards;
 mod d1_core_gap_oracles;
 mod d1_edge_matrix;
@@ -18,7 +17,6 @@ mod descriptive_and_outliers;
 mod effect_size_cis;
 mod engine_smoke;
 mod exact_min_p;
-mod frequency_distribution;
 mod glm_cox_r23_5_oracles;
 mod lognormal_anova_kmeans_oracles;
 mod manova_cif_cmh_scheffe_oracles;

@@ -23,6 +23,7 @@ const SPECIAL_INTEGRATION_BINARIES: &[(&str, &str)] = &[
 const LEGACY_INDEXING_ALLOWLIST: &[&str] = &[
     "crates/stats-core",
     "crates/stats-anova",
+    "crates/stats-categorical",
     "crates/stats",
     "crates/fit",
     "crates/transform",

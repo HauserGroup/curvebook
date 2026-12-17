@@ -34,12 +34,14 @@ use curvebook_math::dist::{norm_two_sided_isf, norm_two_sided_p};
 use curvebook_math::roots::{RootOptions, brent_root};
 use serde::{Deserialize, Serialize};
 
-use crate::common::{
+use curvebook_stats_core::common::{
     append_ignored_text_checklist_and_footnote, build_tab, checklist_item, ci_cell, enforce_summary_mode_matrix, extract_numeric_columns,
     init_result_sheet, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats, text_cell, try_resolve_selected_indices,
     validate_finite_slice,
 };
-use crate::error::StatsError;
+use curvebook_stats_core::error::StatsError;
+use curvebook_stats_core::exact_min_p;
+use curvebook_stats_core::primitives::mann_whitney_two_sided_p;
 
 // ============================================================================
 // Typed Outputs
@@ -450,8 +452,8 @@ pub fn roc_curve_analysis(controls: &[f64], cases: &[f64], ci_method: RocCiMetho
         (1.0, method)
     } else {
         // Exact / tie-adjusted two-sided Mann-Whitney P against H0: AUC = 0.5 under separation.
-        let mw = crate::two_group::mann_whitney_u(controls, cases, true, confidence)?;
-        (mw.p_value, if mw.exact_p_used { RocPValueMethod::ExactMannWhitneyRankTest } else { RocPValueMethod::AsymptoticMannWhitneyRankTest })
+        let (p_val, exact_p_used) = mann_whitney_two_sided_p(controls, cases)?;
+        (p_val, if exact_p_used { RocPValueMethod::ExactMannWhitneyRankTest } else { RocPValueMethod::AsymptoticMannWhitneyRankTest })
     };
 
     let optimal_cutoff = points.iter().skip(1).max_by(|a, b| a.youden_j.total_cmp(&b.youden_j)).cloned().unwrap_or_else(|| points[0].clone());
@@ -741,8 +743,8 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
     summary_tab.footnotes.push(format!("CI estimator: {ci_method_label}; P value (vs. 0.5): {}.", res.p_value_method.label()));
     if res.p_value_method == RocPValueMethod::ExactMannWhitneyRankTest
         && let Some(p_min) =
-            crate::exact_min_p::exact_min_p_mann_whitney(res.n_controls, res.n_cases, curvebook_doc::analysis::AlternativeHypothesis::TwoSided)
-        && let Some((footnote, item)) = crate::exact_min_p::build_unreachable_alpha_note(p_min, confidence.alpha())
+            exact_min_p::exact_min_p_mann_whitney(res.n_controls, res.n_cases, curvebook_doc::analysis::AlternativeHypothesis::TwoSided)
+        && let Some((footnote, item)) = exact_min_p::build_unreachable_alpha_note(p_min, confidence.alpha())
     {
         summary_tab.footnotes.push(footnote);
         out.checklist.push(item);

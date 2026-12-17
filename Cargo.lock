@@ -1032,6 +1032,7 @@ dependencies = [
  "curvebook-doc",
  "curvebook-math",
  "curvebook-stats-anova",
+ "curvebook-stats-categorical",
  "curvebook-stats-core",
  "curvebook-testkit",
  "proptest",
@@ -1040,6 +1041,18 @@ dependencies = [
 
 [[package]]
 name = "curvebook-stats-anova"
+version = "0.2.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-math",
+ "curvebook-stats-core",
+ "curvebook-testkit",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "curvebook-stats-categorical"
 version = "0.2.0"
 dependencies = [
  "curvebook-doc",

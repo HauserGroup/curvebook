@@ -27,12 +27,12 @@ use curvebook_math::sum::NeumaierSum;
 use serde::{Deserialize, Serialize};
 
 use super::sheet::validate_integer_count;
-use crate::common::{
+use curvebook_stats_core::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, init_result_sheet,
     is_ignored_non_numeric_cell, mv_cell_token, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason,
     sanitize_result_sheet_floats, try_resolve_selected_indices, u64_count_cell,
 };
-use crate::error::StatsError;
+use curvebook_stats_core::error::StatsError;
 
 /// Single `2 × 2` contingency table stratum `[a, b; c, d]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

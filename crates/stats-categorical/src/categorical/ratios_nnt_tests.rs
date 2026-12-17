@@ -70,9 +70,11 @@ fn koopman_extreme_boundary_cases_bracket_and_solve_score_to_zero() {
 
 #[test]
 fn koopman_published_reference_and_zero_cell_values() {
-    let oracles =
-        curvebook_testkit::oracle::CaseFile::from_json_str("ratios_nnt_exact.json", include_str!("../../tests/oracles/ratios_nnt_exact.json"))
-            .unwrap();
+    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
+        "ratios_nnt_exact.json",
+        include_str!("../../../stats/tests/oracles/ratios_nnt_exact.json"),
+    )
+    .unwrap();
     let conf_95 = ConfidenceLevel::DEFAULT_95;
     let conf_99 = ConfidenceLevel::PERCENT_99;
     let conf_9999 = ConfidenceLevel::from_percent(99.99).unwrap();
@@ -342,9 +344,11 @@ fn baptista_pike_windowed_matches_unwindowed_and_handles_large_spans_and_totals(
 
 #[test]
 fn noncentral_hypergeom_extreme_tail_uses_relative_log_space_tolerance() {
-    let oracles =
-        curvebook_testkit::oracle::CaseFile::from_json_str("ratios_nnt_exact.json", include_str!("../../tests/oracles/ratios_nnt_exact.json"))
-            .unwrap();
+    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
+        "ratios_nnt_exact.json",
+        include_str!("../../../stats/tests/oracles/ratios_nnt_exact.json"),
+    )
+    .unwrap();
     let windowed_cases = [
         (40_u64, 40_u64, 40_u64, 40_u64, 1.0_f64, "p_40_or1_pub", "p_40_or1_win"),
         (35, 35, 35, 35, 0.5, "p_35_or05_pub", "p_35_or05_win"),

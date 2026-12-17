@@ -12,8 +12,8 @@ use curvebook_doc::{
 use curvebook_math::dist::norm_sf;
 use curvebook_math::rng::DeterministicRng;
 use curvebook_math::{ConfidenceLevel, SafeClamp};
-use curvebook_stats::StatsError;
-use curvebook_stats::categorical::{
+use curvebook_stats_categorical::StatsError;
+use curvebook_stats_categorical::categorical::{
     BarnardOrdering, NntKind, agresti_coull_ci, altman_nnt_from_rd, analyze_2x2_ratios, analyze_contingency, baptista_pike_or_ci,
     barnard_exact_2x2_with_ordering, clopper_pearson_ci, cochran_armitage_trend, cohens_kappa, exact_binomial_test, fisher_exact_2x2,
     fisher_exact_rxc, fleiss_kappa, mcnemar_detailed, mcnemar_test, wilson_score_ci,
@@ -24,7 +24,7 @@ use std::time::Duration;
 
 fn contingency_oracles() -> &'static curvebook_testkit::oracle::CaseFile {
     static ORACLES: LazyLock<curvebook_testkit::oracle::CaseFile> = LazyLock::new(|| {
-        curvebook_testkit::oracle::CaseFile::from_json_str("contingency.json", include_str!("../oracles/contingency.json"))
+        curvebook_testkit::oracle::CaseFile::from_json_str("contingency.json", include_str!("../../../stats/tests/oracles/contingency.json"))
             .expect("valid contingency.json")
     });
     &ORACLES
@@ -842,7 +842,7 @@ fn pillar2_exact_binomial_all_table_inputs_p_methods_and_cis() {
 #[test]
 fn d1_contingency_reciprocal_or_percentages_and_large_n_fallback() {
     use curvebook_doc::{CiBound, RuntimePValueMethod};
-    use curvebook_stats::categorical::analyze_2x2_ratios;
+    use curvebook_stats_categorical::categorical::analyze_2x2_ratios;
 
     let oracles = contingency_oracles();
     let conf = ConfidenceLevel::DEFAULT_95;

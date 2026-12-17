@@ -29,6 +29,10 @@ use curvebook_math::{ConfidenceLevel, SafeClamp, normalize_zero};
 
 pub use crate::assumptions::{SurvivalFollowupSummary, append_small_sample_note, append_uncheckable_assumptions};
 use crate::error::StatsError;
+pub use crate::series_extract::{
+    DescriptiveSeriesExtraction, IndexedIntervalSummarySeries, IndexedPooledSeries, IndexedRawSeries, IndexedSpreadOnlySeries,
+    extract_indexed_series_for_descriptive,
+};
 
 /// Validate that `values` is non-empty and every entry is finite.
 pub fn validate_finite_slice(values: &[f64]) -> Result<(), StatsError> {
