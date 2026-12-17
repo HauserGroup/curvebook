@@ -1150,6 +1150,7 @@ pub const ALL_ANALYSIS_DESCRIPTORS: [AnalysisKindDescriptor; AnalysisKindId::COU
             "plot_x_min",
             "plot_x_max",
             "plot_segments",
+            "replicate_fit_mode",
         ],
         supports_multiplicity: false,
         supports_info_hooks: false,
@@ -1909,7 +1910,6 @@ const fn verify_pairwise_uniqueness(a: &AnalysisKindDescriptor, b: &AnalysisKind
     assert!(!const_str_eq(a.slug, b.slug));
     assert!(!const_str_eq(a.serde_variant, b.serde_variant));
     assert!(!const_str_eq(a.docs_anchor, b.docs_anchor));
-
     let mut sa_rest = a.shorthands;
     while let [sa, sa_tail @ ..] = sa_rest {
         assert!(!sa.is_empty());
@@ -1920,7 +1920,6 @@ const fn verify_pairwise_uniqueness(a: &AnalysisKindDescriptor, b: &AnalysisKind
         }
         sa_rest = sa_tail;
     }
-
     let mut ca_rest = a.ui_catalog_ids;
     while let [ca, ca_tail @ ..] = ca_rest {
         assert!(!ca.is_empty());

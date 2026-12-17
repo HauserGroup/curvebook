@@ -144,14 +144,16 @@ pub(super) fn describe_contingency(s: &ContingencySpec, spec: &AnalysisSpec, sou
         }
         ContingencyMethod::PearsonChiSquare { yates_continuity: false } => String::from("Pearson's chi-square contingency test"),
         ContingencyMethod::LikelihoodRatioG2 => String::from("Likelihood-ratio G-squared contingency test"),
-        ContingencyMethod::FisherExact => {
-            if let Some(curvebook_doc::RuntimePValueMethod::MonteCarloPermutation { evaluations, seed }) = res.runtime_p_value_method() {
+        ContingencyMethod::FisherExact => match res.runtime_p_value_method() {
+            Some(curvebook_doc::RuntimePValueMethod::MonteCarloPermutation { evaluations, seed }) => {
                 let seed_clause = seed.map_or_else(String::new, |val| format!(", seed = {val}"));
                 format!("Fisher's exact test evaluated by deterministic Monte Carlo permutation ({evaluations} draws{seed_clause})")
-            } else {
-                String::from("Fisher's exact conditional hypergeometric test")
             }
-        }
+            Some(curvebook_doc::RuntimePValueMethod::AsymptoticChiSquare) => {
+                String::from("asymptotic Pearson's chi-square contingency test (automatic fallback from Fisher's exact test because N > 1,000,000)")
+            }
+            _ => String::from("Fisher's exact conditional hypergeometric test"),
+        },
         ContingencyMethod::BarnardExact => {
             String::from("Barnard's unconditional exact score test maximizing nuisance probability across pi in [0, 1] without fixing both margins")
         }
@@ -170,7 +172,7 @@ pub(super) fn describe_contingency(s: &ContingencySpec, spec: &AnalysisSpec, sou
     let is_2x2 = contingency_table_is_2x2(spec, source_ds, res);
     if s.compute_odds_and_risk_ratios && is_2x2 {
         runs.push(plain(
-            " For 2x2 tables, effect sizes included the odds ratio (Baptista-Pike exact CI), relative risk (Koopman asymptotic score CI), risk difference (Newcombe score CI), and number needed to treat (NNT).",
+            " For 2x2 tables, effect sizes included the odds ratio and reciprocal odds ratio (1/OR, Baptista-Pike exact CI), relative risk (Koopman asymptotic score CI), risk difference (Newcombe score CI), and number needed to treat (NNT).",
         ));
     }
     if s.compute_sensitivity_specificity && is_2x2 {

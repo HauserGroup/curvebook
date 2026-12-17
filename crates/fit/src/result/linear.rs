@@ -8,7 +8,7 @@ use curvebook_doc::result_builder::{
 };
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, ChecklistItem, ChecklistStatus, CiBound, CurveSamplePoint, DataSheet, DemingErrorSpec, FittedCurveOverlay,
-    LinearRegressionSpec, ObservationAccounting, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTabKind,
+    LinearRegressionSpec, ObservationAccounting, ReplicateFitMode, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTabKind,
 };
 
 use super::auc::append_auc_scalars_and_tab;
@@ -18,7 +18,7 @@ use crate::linear::{
     DemingOptions, InverseIntervalSet, SimpleLinearOptions, SimpleLinearResult, compare_linear_lines_at_alpha, deming_regression, fit_linear_points,
     linear_grid, prepare_linear_points, resolve_linear_grid_bounds,
 };
-use crate::types::{DataPoint, DatasetSeries, ExtractedFitData, enforce_summary_mode_matrix, extract_fit_data};
+use crate::types::{DataPoint, DatasetSeries, ExtractedFitData, collapse_datasets_to_row_means, enforce_summary_mode_matrix, extract_fit_data};
 
 /// Execute linear regression (OLS, origin-forced, ANCOVA line comparison, or Model II Deming)
 /// and populate a [`ResultSheet`].
@@ -30,15 +30,8 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
     let p_fmt = spec.p_value_format;
     let alpha = spec.confidence_level.alpha();
     let show_stars = spec.show_significance_stars;
-    let mut excluded = vec![0; datasets.len()];
     let x_filter = lin_spec.x_range_filter.filter(|(min, max)| min.is_some() || max.is_some());
-    if let Some(bounds) = x_filter {
-        for (ds, n_excluded) in datasets.iter_mut().zip(&mut excluded) {
-            let (points, count) = prepare_linear_points(&ds.points, bounds, !lin_spec.deming_model_ii)?;
-            ds.points = points.into_owned();
-            *n_excluded = count;
-        }
-    }
+    let excluded = prepare_linear_datasets(&mut datasets, lin_spec, x_filter)?;
     accounting.omitted_out_of_range = excluded.iter().sum();
 
     let segments = lin_spec.plot_segments.unwrap_or(LinearRegressionSpec::DEFAULT_PLOT_SEGMENTS);
@@ -58,6 +51,7 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
         band_grid_points: segments + 1,
         x_range_filter: x_filter,
         plot_x_range: Some((lin_spec.plot_x_min, lin_spec.plot_x_max)),
+        replicate_fit_mode: lin_spec.replicate_fit_mode,
         ..SimpleLinearOptions::default()
     };
     if lin_spec.deming_model_ii {
@@ -177,6 +171,9 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
     if x_filter.is_some() {
         append_linear_observation_counts(&mut summary_tab, fits.iter().map(|(_, _, f)| [f.n, f.n_excluded_by_range, f.df_residual]));
     }
+    if lin_spec.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
+        summary_tab.push_footnote("Replicates within each row were collapsed to unweighted row means (1 observation per row).");
+    }
     result.tabs.push(summary_tab.build());
 
     // Multi-line ANCOVA comparison if >1 dataset (for unconstrained or origin-forced models).
@@ -258,6 +255,31 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
     result.observation_accounting = Some(accounting);
     result.status = ResultStatus::UpToDate;
     Ok(result)
+}
+
+fn prepare_linear_datasets(
+    datasets: &mut [DatasetSeries],
+    lin_spec: &LinearRegressionSpec,
+    x_filter: Option<(Option<f64>, Option<f64>)>,
+) -> Result<Vec<usize>, FitError> {
+    if lin_spec.deming_model_ii && lin_spec.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
+        return Err(FitError::InvalidParameter {
+            name: "replicate_fit_mode",
+            reason: String::from("Model II Deming regression does not support row-means-only replicate collapsing"),
+        });
+    }
+    if lin_spec.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
+        collapse_datasets_to_row_means(datasets);
+    }
+    let mut excluded = vec![0; datasets.len()];
+    if let Some(bounds) = x_filter {
+        for (ds, n_excluded) in datasets.iter_mut().zip(&mut excluded) {
+            let (points, count) = prepare_linear_points(&ds.points, bounds, !lin_spec.deming_model_ii)?;
+            ds.points = points.into_owned();
+            *n_excluded = count;
+        }
+    }
+    Ok(excluded)
 }
 
 fn append_linear_observation_counts(tab: &mut TabBuilder, counts: impl Iterator<Item = [usize; 3]>) {

@@ -97,6 +97,9 @@ pub struct LinearRegressionSpec {
     /// Number of curve segments, or the default when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plot_segments: Option<usize>,
+    /// Whether replicate subcolumns enter individually (`IndividualReplicates`) or collapse to unweighted row means (`RowMeansOnly`).
+    #[serde(default, skip_serializing_if = "ReplicateFitMode::is_default")]
+    pub replicate_fit_mode: ReplicateFitMode,
 }
 
 impl LinearRegressionSpec {
@@ -134,6 +137,7 @@ impl Default for LinearRegressionSpec {
             plot_x_min: None,
             plot_x_max: None,
             plot_segments: None,
+            replicate_fit_mode: ReplicateFitMode::IndividualReplicates,
         }
     }
 }
@@ -248,7 +252,7 @@ pub enum OutlierHandling {
     Eliminate,
 }
 
-/// How replicate observations within each table row enter the nonlinear regression objective.
+/// How replicate observations within each table row enter the linear or nonlinear regression objective.
 ///
 /// Reference: Motulsky, H. & Christopoulos, A. (2004). *Fitting Models to Biological Data Using Linear and Nonlinear Regression*. Oxford University Press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
@@ -260,6 +264,14 @@ pub enum ReplicateFitMode {
     /// Collapse each row's active replicates to its unweighted sample mean with `1` observation per row (for technical replicates sharing one biological unit).
     #[serde(alias = "row_means_only", alias = "row_means", alias = "means_only", alias = "means")]
     RowMeansOnly,
+}
+
+impl ReplicateFitMode {
+    /// Returns `true` when this mode is the default [`Self::IndividualReplicates`].
+    #[must_use]
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::IndividualReplicates)
+    }
 }
 
 /// Convergence strictness preset controlling the Levenberg–Marquardt stopping criterion.

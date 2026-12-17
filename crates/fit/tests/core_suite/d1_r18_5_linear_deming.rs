@@ -349,3 +349,87 @@ fn d1_compare_linear_lines_ancova_matches_r_4_5_2_lm_anova() {
     );
     assert!(cmp_orig.f_intercepts.is_none());
 }
+
+#[test]
+fn d1_linear_replicate_fit_mode_oracles() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, DataSheet, LinearRegressionSpec, ReplicateFitMode, SubcolumnMode, TableArchetype, XyTable,
+    };
+    use curvebook_fit::{FitError, execute_linear_analysis};
+
+    let oracles = load_linear_r452();
+    let case_ind = oracles.case("linear_replicate_mode_individual").unwrap();
+    let rows = case_ind.input_f64_vec(&oracles.file, "row").unwrap();
+    let xs = case_ind.input_f64_vec(&oracles.file, "x").unwrap();
+    let ys = case_ind.input_f64_vec(&oracles.file, "y").unwrap();
+
+    let pts: Vec<DataPoint> = rows
+        .iter()
+        .zip(xs.iter().zip(ys.iter()))
+        .enumerate()
+        .map(|(idx, (&row, (&x, &y)))| DataPoint {
+            x: vec![x],
+            y,
+            sd: None,
+            n: None,
+            explicit_weight: None,
+            source_subcolumn: idx,
+            data_set_index: 0,
+            row: row as usize,
+        })
+        .collect();
+
+    for (cid, mode, exp_n, exp_df) in [
+        ("linear_replicate_mode_individual", ReplicateFitMode::IndividualReplicates, 14_usize, 12_usize),
+        ("linear_replicate_mode_row_means", ReplicateFitMode::RowMeansOnly, 5_usize, 3_usize),
+    ] {
+        let opts = SimpleLinearOptions { replicate_fit_mode: mode, ..SimpleLinearOptions::default() };
+        let res = simple_linear_regression(&pts, &opts).unwrap();
+        assert_eq!(res.n, exp_n);
+        assert_eq!(res.df_residual, exp_df);
+        oracles.assert_case(
+            cid,
+            &[
+                ("slope", ActualValue::from(res.slope)),
+                ("intercept", ActualValue::from(res.intercept)),
+                ("se_slope", ActualValue::from(res.se_slope)),
+                ("se_intercept", ActualValue::from(res.se_intercept)),
+                ("ci_slope_lo", ActualValue::from(res.ci_slope.0)),
+                ("ci_slope_hi", ActualValue::from(res.ci_slope.1)),
+                ("sy_x", ActualValue::from(res.sy_x)),
+                ("r_squared", ActualValue::from(res.r_squared)),
+                ("f_stat", ActualValue::from(res.f_stat)),
+                ("p_value", ActualValue::from(res.p_value)),
+            ],
+        );
+    }
+
+    // End-to-end ResultSheet verification on an XY table with unbalanced replicates + Deming guard.
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(4), 1, 5).unwrap();
+    let row_data: [(f64, &[f64]); 5] =
+        [(1.0, &[2.1, 2.5, 2.9]), (2.0, &[4.2, 4.6]), (3.0, &[6.8, 7.1, 7.4, 7.5]), (4.0, &[8.5, 8.9]), (5.0, &[11.0, 11.4, 11.8])];
+    for (r, &(x, reps)) in row_data.iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(x)).unwrap();
+        for (s, &y) in reps.iter().enumerate() {
+            *xy.data_sets[0].cell_mut(r, s).unwrap() = Cell::number(y);
+        }
+    }
+    let ds = DataSheet::new("xy-rep", "Replicates", TableArchetype::Xy(xy)).unwrap();
+
+    let lin_means = LinearRegressionSpec { replicate_fit_mode: ReplicateFitMode::RowMeansOnly, ..LinearRegressionSpec::default() };
+    let spec_means = AnalysisSpec::new("res-means", "xy-rep", AnalysisKind::LinearRegression(lin_means)).unwrap();
+    let rs_means = execute_linear_analysis(&spec_means, &lin_means, &ds).unwrap();
+    assert_eq!(rs_means.observation_accounting.as_ref().unwrap().analyzed, 5);
+    let slope_scalar = rs_means.scalars.iter().find(|s| s.key == "Slope").unwrap().value;
+    let res_direct =
+        simple_linear_regression(&pts, &SimpleLinearOptions { replicate_fit_mode: ReplicateFitMode::RowMeansOnly, ..SimpleLinearOptions::default() })
+            .unwrap();
+    assert!((slope_scalar - res_direct.slope).abs() < 1e-12);
+
+    // Deming explicitly rejects RowMeansOnly.
+    let lin_deming =
+        LinearRegressionSpec { deming_model_ii: true, replicate_fit_mode: ReplicateFitMode::RowMeansOnly, ..LinearRegressionSpec::default() };
+    let spec_deming = AnalysisSpec::new("res-dem", "xy-rep", AnalysisKind::LinearRegression(lin_deming)).unwrap();
+    let err = execute_linear_analysis(&spec_deming, &lin_deming, &ds).unwrap_err();
+    assert!(matches!(err, FitError::InvalidParameter { name: "replicate_fit_mode", .. }), "expected InvalidParameter, got {err:?}");
+}

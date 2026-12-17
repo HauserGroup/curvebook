@@ -94,6 +94,12 @@ pub struct TwoByTwoRatiosResult {
     pub odds_ratio: Option<f64>,
     /// Two-sided Baptista–Pike (1977) conditional/exact mid-P / Fisher odds-ratio CI at configured `ConfidenceLevel` (`None` if both ends undefined).
     pub or_baptista_pike_ci: Option<(f64, f64)>,
+    /// Reciprocal of sample odds ratio `1 / OR = (b * c) / (a * d)` (`None` when `0 / 0`, `Some(f64::INFINITY)` when `OR == 0.0`, `Some(0.0)` when `OR == +inf`).
+    #[serde(default)]
+    pub reciprocal_odds_ratio: Option<f64>,
+    /// Two-sided reciprocal Baptista–Pike odds-ratio CI `(1 / hi, 1 / lo)` (`(0.0, 1 / lo)` when `hi == +inf`, `(1 / hi, +inf)` when `lo == 0.0`, `None` when `or_baptista_pike_ci` is `None`).
+    #[serde(default)]
+    pub reciprocal_or_ci: Option<(f64, f64)>,
     /// Sample relative risk / risk ratio `(a / (a + b)) / (c / (c + d))` (`None` when `a == 0 && c == 0`, `Some(f64::INFINITY)` when `a > 0 && c == 0`).
     pub relative_risk: Option<f64>,
     /// Two-sided Koopman (1984) asymptotic score CI for relative risk (`None` if non-estimable).

@@ -42,6 +42,7 @@ use super::types::{BarnardExactResult, BarnardOrdering, ContingencyResult, McNem
 use crate::error::StatsError;
 
 const FISHER_2X2_MAX_TOTAL: u64 = 5_000_000;
+pub(super) const FISHER_AUTO_CHI_SQUARE_FALLBACK_MAX_TOTAL: u64 = 1_000_000;
 const FISHER_RXC_MAX_TOTAL: u64 = 50_000;
 const FISHER_RXC_MAX_CELLS: usize = 4_096;
 const FISHER_RXC_ANALYZE_MAX_TOTAL: u64 = 20_000;
@@ -1008,7 +1009,11 @@ pub(super) fn analyze_reduced_contingency_cancellable(
     let cells_lt5_fraction = (lt5 as f64) / ((n_rows * n_cols) as f64);
 
     let fisher_exact_p = if n_rows == 2 && n_cols == 2 {
-        if total_count <= FISHER_2X2_MAX_TOTAL { Some(fisher_exact_2x2(counts[0][0], counts[0][1], counts[1][0], counts[1][1])?) } else { None }
+        if total_count <= FISHER_AUTO_CHI_SQUARE_FALLBACK_MAX_TOTAL {
+            Some(fisher_exact_2x2(counts[0][0], counts[0][1], counts[1][0], counts[1][1])?)
+        } else {
+            None
+        }
     } else if n_rows <= 6 && n_cols <= 6 && total_count <= FISHER_RXC_ANALYZE_MAX_TOTAL {
         Some(fisher_exact_rxc_cancellable(counts, cancelled)?)
     } else {

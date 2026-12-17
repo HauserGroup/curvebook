@@ -1,6 +1,6 @@
 //! Linear / Deming Regression, Simple Logistic Regression, and shared numeric input helpers.
 
-use curvebook_doc::{AnalysisKind, AnalysisSpec, DemingErrorSpec, SheetId};
+use curvebook_doc::{AnalysisKind, AnalysisSpec, DemingErrorSpec, ReplicateFitMode, SheetId};
 use egui::{Id, Ui};
 
 use crate::UiApp;
@@ -9,7 +9,7 @@ use crate::modal_predicates::ControlEnablement;
 
 use crate::egui_shell::PendingUiIntents;
 pub(super) use crate::egui_shell::form_ctx::NumericBounds;
-use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, edit_analysis_draft};
+use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, edit_analysis_draft};
 
 use super::StatsModalsEguiState;
 use super::helpers::render_dataset_checklist;
@@ -118,6 +118,7 @@ pub(super) fn render_linear_regression_design(
                     l.force_through_origin = false;
                     l.fixed_point = None;
                     l.standard_addition = false;
+                    l.replicate_fit_mode = ReplicateFitMode::IndividualReplicates;
                 }
             }
         });
@@ -200,7 +201,7 @@ pub(super) fn render_linear_regression_design(
     form.check_list(
         [
             CheckItem::new("edit.lin.standard_addition", tr(locale, "linear.standard_addition"), lin.standard_addition, true)
-                .with_enablement(ols_only_en),
+                .with_enablement(ols_only_en.clone()),
             CheckItem::new("edit.lin.extend_x_int", tr(locale, "linear.extend_x_int"), lin.extend_line_to_x_intercept, false),
         ],
         |is_std_add| {
@@ -215,6 +216,32 @@ pub(super) fn render_linear_regression_design(
             });
         },
     );
+    form.section_title_with_tooltip(
+        tr(locale, "fit.rep.title"),
+        "Fit every individual replicate observation (preserving degrees of freedom) or fit only the mean of each row.",
+    );
+    if let Some(mode) = form.segmented_row([
+        SegmentItem::new(
+            "edit.lin.rep.individual",
+            tr(locale, "fit.rep.individual"),
+            ReplicateFitMode::IndividualReplicates,
+            lin.replicate_fit_mode == ReplicateFitMode::IndividualReplicates,
+        )
+        .with_enablement(ols_only_en.clone()),
+        SegmentItem::new(
+            "edit.lin.rep.row_means",
+            tr(locale, "fit.rep.row_means"),
+            ReplicateFitMode::RowMeansOnly,
+            lin.replicate_fit_mode == ReplicateFitMode::RowMeansOnly,
+        )
+        .with_enablement(ols_only_en),
+    ]) {
+        edit_analysis_draft(spec, intents, |kind| {
+            if let AnalysisKind::LinearRegression(l) = kind {
+                l.replicate_fit_mode = mode;
+            }
+        });
+    }
     if lin.deming_model_ii {
         render_deming_error_controls(&mut form, app, state, spec, lin, intents);
     } else {
