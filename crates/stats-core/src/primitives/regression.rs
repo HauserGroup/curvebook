@@ -1,0 +1,176 @@
+//! Pure collinearity (VIF) and profile-likelihood confidence bound primitives shared across
+//! regression and survival engines.
+//!
+//! # References
+//!
+//! - Fox, J., & Monette, G. (1992). Generalized collinearity diagnostics. *Journal of the
+//!   American Statistical Association*, 87(417), 178–183. `doi:10.2307/2290467`.
+//! - Kutner, M. H., Nachtsheim, C. J., Neter, J., & Li, W. (2005). *Applied Linear Statistical
+//!   Models* (5th ed.). McGraw-Hill/Irwin.
+//! - Venzon, D. J., & Moolgavkar, S. H. (1988). A method for computing profile-likelihood-based
+//!   confidence intervals. *Journal of the Royal Statistical Society, Series C (Applied
+//!   Statistics)*, 37(1), 87–94. `doi:10.2307/2347496`.
+
+use curvebook_math::SafeClamp;
+use curvebook_math::linalg::{DenseMatrix, solve_linear_least_squares};
+use curvebook_math::roots::{RootOptions, brent_root};
+use curvebook_math::sum::SummaryMoments;
+
+/// Compute Variance Inflation Factors $\text{VIF}_j = 1 / (1 - R_j^2)$ for each column of design
+/// matrix `x`, optionally using observation weights `weights` and skipping `aliased` columns
+/// (Fox & Monette 1992; Kutner et al. 2005).
+#[must_use]
+pub fn compute_vifs(x: &DenseMatrix, weights: Option<&[f64]>, has_intercept: bool, aliased: &[bool]) -> Vec<Option<f64>> {
+    let n = x.nrows();
+    let p = x.ncols();
+    let mut vifs = vec![None; p];
+    let start = usize::from(has_intercept);
+    let active_preds = (start..p).filter(|&c| !aliased.get(c).copied().unwrap_or(false)).count();
+    if active_preds <= 1 {
+        return vifs;
+    }
+    let weighted = match weights {
+        Some(w) => {
+            let w_sum: f64 = w.iter().sum();
+            if !w_sum.is_finite() || w_sum <= 0.0 {
+                return vifs;
+            }
+            let sw: Vec<f64> = w.iter().map(|&wi| wi.sqrt()).collect();
+            Some((w, sw, w_sum))
+        }
+        None => None,
+    };
+    for (j, slot) in vifs.iter_mut().enumerate().skip(start) {
+        if aliased.get(j).copied().unwrap_or(false) {
+            continue;
+        }
+        let retained_cols: Vec<usize> = (0..p).filter(|&c| c != j && !aliased.get(c).copied().unwrap_or(false)).collect();
+        if retained_cols.len() <= start {
+            continue;
+        }
+        let extra_intercept = usize::from(!has_intercept);
+        let xm_ncols = retained_cols.len() + extra_intercept;
+        let mut target = Vec::with_capacity(n);
+        let mut pred_cols = Vec::with_capacity(n * xm_ncols);
+        let css = if let Some((w, ref sw, w_sum)) = weighted {
+            let mean_j = w.iter().enumerate().map(|(r, &wr)| wr * x.get(r, j).unwrap_or(0.0)).sum::<f64>() / w_sum;
+            let mut css_w = 0.0_f64;
+            for r in 0..n {
+                let xrj = x.get(r, j).unwrap_or(0.0);
+                css_w += w[r] * (xrj - mean_j).powi(2);
+                target.push(sw[r] * xrj);
+                if !has_intercept {
+                    pred_cols.push(sw[r]);
+                }
+                for &c in &retained_cols {
+                    pred_cols.push(sw[r] * x.get(r, c).unwrap_or(0.0));
+                }
+            }
+            css_w
+        } else {
+            for r in 0..n {
+                target.push(x.get(r, j).unwrap_or(0.0));
+                if !has_intercept {
+                    pred_cols.push(1.0);
+                }
+                for &c in &retained_cols {
+                    pred_cols.push(x.get(r, c).unwrap_or(0.0));
+                }
+            }
+            let Ok(tm) = SummaryMoments::from_slice(&target) else { continue };
+            tm.css
+        };
+        if css <= 0.0 {
+            continue;
+        }
+        let Ok(xm) = DenseMatrix::from_row_major(n, xm_ncols, pred_cols) else { continue };
+        if let Ok((sol, _)) = solve_linear_least_squares(&xm, &target) {
+            let r2 = (1.0 - sol.rss / css).clamp_or_lo(0.0, 0.999_999_999);
+            *slot = Some(1.0 / (1.0 - r2));
+        }
+    }
+    vifs
+}
+
+/// Bracket and refine one endpoint (`dir = -1.0` for lower, `dir = 1.0` for upper) of a
+/// Venzon–Moolgavkar (1988) profile-likelihood confidence interval via geometric step expansion
+/// and bounded Brent root-finding.
+pub fn solve_profile_ci_bound<F: FnMut(f64) -> Option<f64>>(
+    b0: f64,
+    se: f64,
+    step_mult: f64,
+    ll_max: f64,
+    thresh: f64,
+    dir: f64,
+    mut eval_diff: F,
+) -> f64 {
+    let mut prev_x = b0;
+    let mut prev_f = ll_max - thresh;
+    let base_step = (step_mult * se).max(1e-12 * (1.0 + b0.abs()));
+    let mut cur_step = base_step;
+    let max_dist = (50.0 * se).max(20.0 * base_step);
+    let brent_tol = 1e-10 * (se + b0.abs()).max(1e-12);
+    for _ in 0..32 {
+        let cand = prev_x + dir * cur_step;
+        if (cand - b0).abs() > max_dist {
+            return if dir < 0.0 { f64::NEG_INFINITY } else { f64::INFINITY };
+        }
+        let Some(fc) = eval_diff(cand) else {
+            cur_step *= 0.5;
+            if cur_step < 1e-10 * base_step {
+                return f64::NAN;
+            }
+            continue;
+        };
+        if fc <= 0.0 {
+            let (a, fa, b, fb) = if dir < 0.0 { (cand, fc, prev_x, prev_f) } else { (prev_x, prev_f, cand, fc) };
+            let opts = RootOptions { rel_tol: 4.0 * f64::EPSILON, abs_tol: brent_tol, max_iters: 128 };
+            return brent_root(
+                |x| {
+                    if x == a {
+                        fa
+                    } else if x == b {
+                        fb
+                    } else {
+                        eval_diff(x).unwrap_or(f64::NAN)
+                    }
+                },
+                a,
+                b,
+                opts,
+            )
+            .unwrap_or(f64::NAN);
+        }
+        prev_x = cand;
+        prev_f = fc;
+        cur_step *= 1.6;
+    }
+    if dir < 0.0 { f64::NEG_INFINITY } else { f64::INFINITY }
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_math::linalg::DenseMatrix;
+
+    use super::{compute_vifs, solve_profile_ci_bound};
+
+    #[test]
+    fn compute_vifs_and_solve_profile_ci_bound_match_analytical_identities() {
+        // oracle: analytical orthogonal design matrix gives R_j^2 = 0 -> VIF = 1.0
+        let x_orth = DenseMatrix::from_row_major(4, 3, vec![1.0, -1.0, -1.0, 1.0, -1.0, 1.0, 1.0, 1.0, -1.0, 1.0, 1.0, 1.0]).unwrap();
+        let vifs = compute_vifs(&x_orth, None, true, &[false; 3]);
+        assert_eq!(vifs[0], None);
+        assert!((vifs[1].expect("vif1") - 1.0).abs() < 1e-12);
+        assert!((vifs[2].expect("vif2") - 1.0).abs() < 1e-12);
+
+        // oracle: analytical quadratic log-likelihood ll(x) = -0.5 * ((x - b0) / se)^2
+        // crosses ll_max - 0.5 * z^2 at b0 +/- z * se.
+        let (b0, se, z, ll_max) = (2.5, 0.4, 1.959_963_984_540_054, 0.0);
+        let thresh = ll_max - 0.5 * z * z;
+        let eval_diff = |x: f64| Some(-0.5 * ((x - b0) / se).powi(2) - thresh);
+        let lo = solve_profile_ci_bound(b0, se, z, ll_max, thresh, -1.0, eval_diff);
+        let hi = solve_profile_ci_bound(b0, se, z, ll_max, thresh, 1.0, eval_diff);
+        assert!((lo - (b0 - z * se)).abs() < 1e-9);
+        assert!((hi - (b0 + z * se)).abs() < 1e-9);
+    }
+}

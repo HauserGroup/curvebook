@@ -35,11 +35,11 @@ use curvebook_math::linalg::{DenseMatrix, cholesky, solve_linear_least_squares};
 use serde::{Deserialize, Serialize};
 
 use crate::error::StatsError;
-use crate::glm_ext::{compute_vifs, solve_profile_ci_bound};
 use crate::survival::{
     CoxBaselinePoint, CoxSubject, KaplanMeierCohortResult, OrderedCoxSubject, PreparedCoxOrder, cox_eval_ordered_with_offset, kaplan_meier_curve,
     prepare_cox_ordered,
 };
+use curvebook_stats_core::primitives::regression::{compute_vifs, solve_profile_ci_bound};
 
 /// Two-arm ratio of Kaplan–Meier median survival times with reciprocal and log-scale CI.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

@@ -22,6 +22,7 @@ curvebook-transform = { path = "crates/transform" }
 curvebook-stats-core = { path = "crates/stats-core" }
 curvebook-stats-anova = { path = "crates/stats-anova" }
 curvebook-stats-categorical = { path = "crates/stats-categorical" }
+curvebook-stats-regression = { path = "crates/stats-regression" }
 curvebook-stats = { path = "crates/stats" }
 curvebook-fit = { path = "crates/fit" }
 # Without their default `bundled-fonts`: binaries opt in via `features = ["bundled-fonts"]`,

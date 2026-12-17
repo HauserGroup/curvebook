@@ -3,15 +3,15 @@ use curvebook_doc::{
     ObservationAccountingKind, TableArchetype, VariableColumn, VariableRole, WeightingScheme, XColumnMode,
 };
 
-use crate::common::{is_ignored_non_numeric_cell, record_omitted_row_reason, validate_selected_data_sets};
-use crate::error::StatsError;
-use crate::formula_design::{
+use crate::glm_ext::resolve_glm_weights;
+use curvebook_math::linalg::DenseMatrix;
+use curvebook_stats_core::common::{is_ignored_non_numeric_cell, record_omitted_row_reason, validate_selected_data_sets};
+use curvebook_stats_core::error::StatsError;
+use curvebook_stats_core::formula_design::{
     AssembledMvPredictors, CategoricalCoding, FormulaPredictorColumn, OwnedFormulaPred, RetainedMvPred, assemble_mv_owned_predictors,
     build_level_index_map, collect_formula_columns, compile_formula_design, encode_binary_outcome_column, extract_mv_pred_cell,
     remap_formula_columns, resolve_mv_categorical_levels, validate_formula_predictor_columns,
 };
-use crate::glm_ext::resolve_glm_weights;
-use curvebook_math::linalg::DenseMatrix;
 
 // ============================================================================
 // Design Matrix Builder & ResultSheet Builder

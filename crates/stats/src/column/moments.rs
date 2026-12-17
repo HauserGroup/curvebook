@@ -47,7 +47,7 @@ use curvebook_math::quantile::quantile_harrell_davis_sorted;
 use curvebook_math::special::inc_beta::reg_beta;
 use curvebook_math::sum::{NeumaierSum, SummaryMoments, lag1_autocorrelation};
 use curvebook_math::{ConfidenceLevel, MathError, SafeClamp};
-pub use curvebook_stats_core::primitives::normality::{NormalityTestOutcome, shapiro_wilk};
+pub use curvebook_stats_core::primitives::normality::{NormalityTestOutcome, dagostino_pearson_k2, shapiro_wilk};
 pub use curvebook_stats_core::primitives::summary::{
     PooledSummaryResult, TrimmedMeanSummary, summarize_pre_summarized_points, summarize_trimmed_mean, trimmed_count_per_tail,
     validate_trim_proportion,
@@ -582,29 +582,6 @@ pub struct NormalityBatteryResult {
     pub prob_lognormal: Option<f64>,
     /// Preferred parametric distribution (`Normal` if `log_lr >= 0.0`, `Lognormal` otherwise).
     pub preferred_distribution: Option<PreferredDistribution>,
-}
-
-/// D'Agostino–Pearson omnibus `K^2` normality test (`n >= 8`).
-///
-/// `K^2 = Z(sqrt b1)^2 + Z(b2)^2` referred to chi-square on 2 df (D'Agostino, Belanger &
-/// D'Agostino 1990), using the skewness transform of D'Agostino (1970) and the kurtosis transform of
-/// Anscombe & Glynn (1983).
-pub fn dagostino_pearson_k2(values: &[f64], alpha: f64) -> Result<NormalityTestOutcome, StatsError> {
-    validate_finite_slice(values)?;
-    let n = values.len();
-    if n < 8 {
-        return Err(StatsError::InsufficientSampleSize { context: "D'Agostino-Pearson K^2", required: 8, actual: n });
-    }
-    let res = curvebook_math::normality::dagostino_pearson(values).map_err(|err| match err {
-        MathError::DomainError { name: "variance", .. } => StatsError::ZeroVariance { context: "D'Agostino-Pearson K^2" },
-        other => StatsError::Math(other),
-    })?;
-    Ok(NormalityTestOutcome {
-        test_name: String::from("D'Agostino-Pearson K2"),
-        statistic: res.statistic,
-        p_value: res.p_value,
-        passed: res.p_value > alpha,
-    })
 }
 
 /// Anderson–Darling normality test (`n >= 8`) with Stephens small-sample modification `A^{*2}`.

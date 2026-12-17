@@ -18,13 +18,12 @@ use curvebook_math::{ConfidenceLevel, SafeClamp};
 use serde::{Deserialize, Serialize};
 
 use super::design::cell_has_entry;
-use crate::CancellableStatsError;
-use crate::common::{
+use curvebook_stats_core::common::{
     KvTabBuilder, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, ci_cell,
     enforce_summary_mode_matrix, init_result_sheet, is_ignored_non_numeric_cell, num_cell, push_scalar, sanitize_result_sheet_floats, text_cell,
     validate_finite_slice, validate_selected_data_sets,
 };
-use crate::error::StatsError;
+use curvebook_stats_core::error::{CancellableStatsError, StatsError};
 
 /// Complete Passing–Bablok (1983) nonparametric method-comparison regression output.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

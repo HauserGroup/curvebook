@@ -11,9 +11,10 @@ use curvebook_math::sum::{NeumaierSum, SummaryMoments};
 use curvebook_math::{ConfidenceLevel, SafeClamp};
 
 use super::MultipleLinearResult;
-use crate::common::validate_finite_slice;
-use crate::error::StatsError;
-use crate::glm_ext::{LinearTermsContext, LinearTermsData, build_linear_terms, compute_glm_sandwich_cov, compute_vifs};
+use crate::glm_ext::{LinearTermsContext, LinearTermsData, build_linear_terms, compute_glm_sandwich_cov};
+use curvebook_stats_core::common::validate_finite_slice;
+use curvebook_stats_core::error::StatsError;
+use curvebook_stats_core::primitives::regression::compute_vifs;
 
 // ============================================================================
 // Multiple Linear Regression (OLS via QR/SVD)

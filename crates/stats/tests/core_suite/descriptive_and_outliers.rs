@@ -3,7 +3,7 @@
 
 use crate::common::{
     assert_close, assert_close as assert_approx, cell_ci_finite, cell_num, col_sheet, grouped_sheet, mv_cells_sheet, presum_col_sheet, row_cell,
-    run_kind, run_kind_sel, scalar_ds, scalar_opt, spec_for, tab_by_id, tab_by_kind, xy_sheet,
+    run_kind, run_kind_sel, scalar_ds, scalar_opt, spec_for, tab_by_id, tab_by_kind, xy_rep_sheet, xy_sheet,
 };
 use curvebook_doc::{
     AnalysisKind, Cell, ChecklistStatus, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveSpec, GroupedTable, LeveneCenter, LeveneTestSpec,
@@ -723,4 +723,35 @@ fn levene_sheet_api_rejects_incompatible_and_invalid_inputs() {
     let summary_sheet =
         DataSheet::new("src", "src", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::PrecomputedError, 2, 2).unwrap())).unwrap();
     assert!(matches!(run_kind_sel(&summary_sheet, kind, Vec::new()), Err(StatsError::RequiresRawReplicates)));
+}
+
+#[test]
+fn wf43_xy_trapezoidal_auc_raw_and_presummarized() {
+    let desc = AnalysisKind::DescriptiveStats(DescriptiveSpec::default());
+    // 1. Unsorted XY table with 2 datasets: ds0 has 2 replicates, ds1 has 1 excluded cell.
+    let mut sheet = xy_rep_sheet(
+        "xy-auc",
+        SubcolumnMode::RawReplicates(2),
+        &[2.0, 0.0, 6.0, 4.0],
+        &[("DS0", &[&[3.0, 5.0], &[-1.0, 1.0], &[-2.0, 2.0], &[2.0, 6.0]]), ("DS1", &[&[4.0], &[2.0], &[8.0], &[999.0]])],
+    );
+    if let TableArchetype::Xy(xy) = &mut sheet.archetype {
+        xy.data_sets[1].cells[3][0].excluded = true;
+    }
+    let res = run_kind(&sheet, desc.clone()).unwrap();
+    assert_approx(scalar_ds(&res, "Trapezoidal AUC", Some(0)), 16.0, 1e-12, "XY AUC ds0 replicate mean");
+    assert_approx(scalar_ds(&res, "Trapezoidal AUC", Some(1)), 30.0, 1e-12, "XY AUC ds1 skipping excluded");
+
+    // 2. Pre-summarized MeanSdN XY table also emits Trapezoidal AUC.
+    let pre_sheet =
+        xy_rep_sheet("xy-pre", SubcolumnMode::MeanSdN, &[0.0, 2.0, 5.0], &[("Y", &[&[1.0, 0.5, 4.0], &[3.0, 0.5, 4.0], &[9.0, 0.5, 4.0]])]);
+    let pre_res = run_kind(&pre_sheet, desc.clone()).unwrap();
+    assert_approx(scalar_ds(&pre_res, "Trapezoidal AUC", Some(0)), 22.0, 1e-12, "Pre-summarized XY AUC");
+
+    // 3. Fewer than 2 XY points does NOT emit Trapezoidal AUC.
+    let mut xy_one = XyTable::new(SubcolumnMode::Single, 1, 2).unwrap();
+    xy_one.x_cells[0][0] = Cell::number(1.0);
+    xy_one.data_sets[0].cells[0][0] = Cell::number(5.0);
+    let one_sheet = DataSheet::new(SheetId::new("xy-1"), "XY 1pt", TableArchetype::Xy(xy_one)).unwrap();
+    assert!(!run_kind(&one_sheet, desc).unwrap().scalars.iter().any(|s| s.key == "Trapezoidal AUC"));
 }

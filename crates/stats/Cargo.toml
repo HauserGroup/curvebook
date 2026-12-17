@@ -17,6 +17,7 @@ curvebook-doc = { workspace = true }
 curvebook-stats-core = { workspace = true }
 curvebook-stats-anova = { workspace = true }
 curvebook-stats-categorical = { workspace = true }
+curvebook-stats-regression = { workspace = true }
 serde = { workspace = true }
 
 [dev-dependencies]

@@ -14,13 +14,13 @@ use curvebook_math::linalg::{DenseMatrix, cholesky, solve_linear_least_squares, 
 use curvebook_math::sum::{NeumaierSum, SummaryMoments};
 
 use super::{GlmFitOpts, GlmTermEstimate, MultipleLogisticResult};
-use crate::CancellableStatsError;
-use crate::error::StatsError;
 use crate::glm_ext::{
-    HosmerLemeshowBin, accumulate_glm_grad_and_info, accumulate_weighted_xtx, compute_glm_sandwich_cov, compute_hosmer_lemeshow_bins, compute_vifs,
+    HosmerLemeshowBin, accumulate_glm_grad_and_info, accumulate_weighted_xtx, compute_glm_sandwich_cov, compute_hosmer_lemeshow_bins,
     profile_ci_logistic_cancellable,
 };
-use crate::roc::{RocCiMethod, RocResult, roc_curve_analysis};
+use curvebook_stats_categorical::roc::{RocCiMethod, RocResult, roc_curve_analysis};
+use curvebook_stats_core::error::{CancellableStatsError, StatsError};
+use curvebook_stats_core::primitives::regression::compute_vifs;
 
 // ============================================================================
 // Multiple Logistic Regression (IRLS + Separation Safeguard)

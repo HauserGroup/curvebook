@@ -21,9 +21,9 @@ use super::logistic::{
 };
 use super::poisson::{PoissonIrlsSolution, run_count_glm_irls_loop, run_poisson_irls_loop};
 use super::{GlmFitOpts, MultipleNegBinResult};
-use crate::CancellableStatsError;
-use crate::error::StatsError;
-use crate::glm_ext::{accumulate_weighted_xtx, compute_glm_sandwich_cov, compute_vifs, profile_ci_negbin_cancellable};
+use crate::glm_ext::{accumulate_weighted_xtx, compute_glm_sandwich_cov, profile_ci_negbin_cancellable};
+use curvebook_stats_core::error::{CancellableStatsError, StatsError};
+use curvebook_stats_core::primitives::regression::compute_vifs;
 
 // ============================================================================
 // Multiple Negative Binomial (NB2) Regression (Log-Link Alternating IRLS + Theta MLE)
