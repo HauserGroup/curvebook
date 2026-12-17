@@ -540,7 +540,8 @@ fn render_family_node_row(
     let icon_tone = if node.is_active { NavIconTone::CurrentFocus } else { NavIconTone::Neutral };
     paint_nav_sheet_icon(ui.painter(), icon_rect, doc, node.section, &node.sheet_id, tokens, enabled, icon_tone);
 
-    let source_count = direct_upstream_sources(doc, &node.sheet_id).len();
+    let upstream_sources = direct_upstream_sources(doc, &node.sheet_id);
+    let source_count = upstream_sources.len();
     // Compact multi-source badge (`2→`, ~15–18 pt) with tight right-margin reserve so long
     // titles like `Endpoint Efficacy at 100 nM` do not clip mid-number while exposing full
     // wording in tooltips and AccessKit.
@@ -604,33 +605,36 @@ fn render_family_node_row(
             .galley(Pos2::new(text_x, rect.top() + 20.0), sub_galley, sub_fg);
     }
 
-    let mut fam_summary = build_sheet_hover_summary(doc, &node.sheet_id, node.subtitle.as_deref(), &app.locale);
-    if source_count > 1 {
-        let old_tag = format!("Sources ({source_count}):");
-        let new_tag = format!("{source_count} upstream sources:");
-        if fam_summary.contains(&old_tag) {
-            fam_summary = fam_summary.replace(&old_tag, &new_tag);
-        } else if fam_summary.is_empty() {
-            fam_summary = format!("{source_count} upstream sources");
-        } else {
-            fam_summary = format!("{fam_summary} • {source_count} upstream sources");
-        }
-    }
-    if node.is_active {
-        fam_summary = if fam_summary.is_empty() { String::from("Current sheet") } else { format!("Current sheet • {fam_summary}") };
-    }
     let fam_disabled_reason = (!enabled).then(|| tr(&app.locale, "tooltip.disabled.close_dialog"));
-    let fam_spec = TooltipSpec {
-        title: &node.title,
-        shortcut: None,
-        summary: (!fam_summary.is_empty()).then_some(fam_summary.as_str()),
-        disabled_reason: fam_disabled_reason,
-    };
-    resp = if source_count > 1 || node.is_active {
-        show_domain_tooltip(&resp, tokens, &node.title, elided, fam_spec)
-    } else {
-        show_tooltip_for_control(&resp, tokens, &node.title, elided, fam_spec)
-    };
+    if resp.hovered() || resp.contains_pointer() || resp.has_focus() {
+        let mut fam_summary =
+            build_sheet_hover_summary_with_sources(doc, &node.sheet_id, node.subtitle.as_deref(), &app.locale, Some(&upstream_sources));
+        if source_count > 1 {
+            let old_tag = format!("Sources ({source_count}):");
+            let new_tag = format!("{source_count} upstream sources:");
+            if fam_summary.contains(&old_tag) {
+                fam_summary = fam_summary.replace(&old_tag, &new_tag);
+            } else if fam_summary.is_empty() {
+                fam_summary = format!("{source_count} upstream sources");
+            } else {
+                fam_summary = format!("{fam_summary} • {source_count} upstream sources");
+            }
+        }
+        if node.is_active {
+            fam_summary = if fam_summary.is_empty() { String::from("Current sheet") } else { format!("Current sheet • {fam_summary}") };
+        }
+        let fam_spec = TooltipSpec {
+            title: &node.title,
+            shortcut: None,
+            summary: (!fam_summary.is_empty()).then_some(fam_summary.as_str()),
+            disabled_reason: fam_disabled_reason,
+        };
+        resp = if source_count > 1 || node.is_active {
+            show_domain_tooltip(&resp, tokens, &node.title, elided, fam_spec)
+        } else {
+            show_tooltip_for_control(&resp, tokens, &node.title, elided, fam_spec)
+        };
+    }
 
     if resp.hovered() {
         signals.any_row_hovered_family = Some(node.sheet_id.clone());
@@ -727,6 +731,16 @@ fn push_unique_source_title(doc: &ProjectDocument, sheet_id: &SheetId, seen: &mu
 }
 
 pub(super) fn build_sheet_hover_summary(doc: &ProjectDocument, sheet_id: &SheetId, fallback_sub: Option<&str>, locale: &str) -> String {
+    build_sheet_hover_summary_with_sources(doc, sheet_id, fallback_sub, locale, None)
+}
+
+fn build_sheet_hover_summary_with_sources(
+    doc: &ProjectDocument,
+    sheet_id: &SheetId,
+    fallback_sub: Option<&str>,
+    locale: &str,
+    upstream_sources: Option<&[SheetId]>,
+) -> String {
     if let Some(ds) = doc.data_sheet(sheet_id) {
         let arch = crate::i18n::table_kind_label(locale, ds.kind());
         let dims = format!("{}×{}", ds.archetype.row_count(), ds.archetype.column_count());
@@ -756,10 +770,20 @@ pub(super) fn build_sheet_hover_summary(doc: &ProjectDocument, sheet_id: &SheetI
         }
         return String::from("Result • Imported");
     }
+    let resolve_source_titles = || -> Vec<String> {
+        let owned;
+        let ids = match upstream_sources {
+            Some(ids) => ids,
+            None => {
+                owned = direct_upstream_sources(doc, sheet_id);
+                &owned
+            }
+        };
+        ids.iter().map(|id| doc_sheet_title(doc, id).unwrap_or(id.as_str()).to_owned()).collect()
+    };
     if let Some(gs) = doc.graph_sheet(sheet_id) {
         let kind_lbl = crate::workspace_nav::graph_kind_label(&gs.spec);
-        let srcs: Vec<String> =
-            direct_upstream_sources(doc, sheet_id).into_iter().map(|id| doc_sheet_title(doc, &id).unwrap_or(id.as_str()).to_owned()).collect();
+        let srcs = resolve_source_titles();
         return if srcs.is_empty() {
             format!("Graph ({kind_lbl}) • {} series", gs.spec.series.len())
         } else {
@@ -767,8 +791,7 @@ pub(super) fn build_sheet_hover_summary(doc: &ProjectDocument, sheet_id: &SheetI
         };
     }
     if let Some(ls) = doc.layout_sheet(sheet_id) {
-        let srcs: Vec<String> =
-            direct_upstream_sources(doc, sheet_id).into_iter().map(|id| doc_sheet_title(doc, &id).unwrap_or(id.as_str()).to_owned()).collect();
+        let srcs = resolve_source_titles();
         return if srcs.is_empty() {
             format!("Page Layout • {} panels", ls.spec.items.len())
         } else {

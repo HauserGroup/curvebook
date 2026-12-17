@@ -1081,3 +1081,41 @@ fn studio_inspector_de_renders_zero_tr_or_misses_and_translates_all_surfaces() {
         "rendered German hover tooltip must not retain English text: {visible_tips:?}"
     );
 }
+
+#[test]
+fn cb_1321_preferences_general_and_disclosure_modified_count_are_localized() {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, MultiplicityMethod, OneWayAnovaSpec, SheetId};
+    use curvebook_ui_egui::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
+
+    let mut app = UiApp::new();
+    app.set_locale("de");
+    let shortcuts = app.shortcuts.clone();
+    app.egui_views.app_modals.open_preferences(&shortcuts, None);
+    let mut driver = crate::common::make_default_driver(app);
+    driver.run_settled();
+    let alt_chk = driver.frame_meta().find_by_widget_id("prefs.general.alt_selects_menu_bar").expect("missing alt checkbox");
+    assert_ne!(alt_chk.label, "Alt key focuses the menu bar", "CB-1321: Preferences checkbox must be localized in de");
+    assert!(alt_chk.label.contains("Alt-Taste"), "unexpected de label: `{}`", alt_chk.label);
+
+    let mut app2 = UiApp::new();
+    app2.set_locale("de");
+    app2.execute_command("sheet.createData", serde_json::json!({ "sheet_id": "ds-1", "kind": "column", "cols": 3, "rows": 3 })).expect("create data");
+    let mut anova = OneWayAnovaSpec::default();
+    anova.multiplicity.method = MultiplicityMethod::Hommel;
+    let spec = AnalysisSpec::new(SheetId::new("res-1"), SheetId::new("ds-1"), AnalysisKind::OneWayAnova(anova)).expect("spec");
+    app2.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-1") };
+    app2.canvas_dialogs.edit_params = EditAnalysisParametersState {
+        draft: Some(spec),
+        active_tab: String::from("multiple_comparisons"),
+        pending_create: true,
+        ..Default::default()
+    };
+    let mut drv2 = crate::common::make_default_driver(app2);
+    drv2.run_settled();
+    let more_hdr = drv2.frame_meta().find_by_widget_id("edit.post_hoc.more_toggle").expect("missing more_toggle");
+    assert!(
+        more_hdr.label.contains("1 geändert") && !more_hdr.label.contains("modified"),
+        "CB-1321: collapsed disclosure modified suffix must be localized in de, got `{}`",
+        more_hdr.label
+    );
+}

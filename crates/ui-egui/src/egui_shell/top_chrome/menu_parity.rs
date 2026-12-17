@@ -71,8 +71,10 @@ pub(super) fn render_tier1_menu_bar(
             fn apply_live_item_override(app: &UiApp, has_pending_edit: bool, live: super::TopChromeLiveViews, item: &mut InWindowMenuItemParity) {
                 if has_pending_edit && item.command_id == "edit.undo" {
                     item.enabled = true;
+                    item.label = app.tr("menu.edit.undo").to_owned();
                 } else if has_pending_edit && item.command_id == "edit.redo" {
                     item.enabled = false;
+                    item.label = app.tr("menu.edit.redo").to_owned();
                 } else if item.command_id.starts_with("ui.text.")
                     || matches!(
                         item.command_id.as_str(),
@@ -91,11 +93,12 @@ pub(super) fn render_tier1_menu_bar(
                     }
                 }
             }
+            let effective_pending = ctx_in.has_pending_edit || app.egui_views.trailing_studio.has_effective_pending_edit(app.document());
             for sec in &mut built {
                 for item in &mut sec.items {
-                    apply_live_item_override(app, ctx_in.has_pending_edit, ctx_in.live, item);
+                    apply_live_item_override(app, effective_pending, ctx_in.live, item);
                 }
-                apply_live_menu_overrides(app, ctx_in.has_pending_edit, ctx_in.live, &mut sec.nodes);
+                apply_live_menu_overrides(app, effective_pending, ctx_in.live, &mut sec.nodes);
             }
             let arc = Arc::new(built);
             d.insert_temp(menu_cache_id, CachedMenuBarSections { key: menu_cache_key, sections: Arc::clone(&arc) });

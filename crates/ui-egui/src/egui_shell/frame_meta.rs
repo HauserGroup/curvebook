@@ -263,6 +263,7 @@ impl FrameInspectMeta {
     /// Record inspection metadata from an `egui::Response`, clipping its interaction rect to `ui.clip_rect()`.
     pub fn record_response(&mut self, ui: &egui::Ui, resp: &egui::Response, input: FrameInspectEntryInput<'_>) {
         Self::attach_accesskit_disabled_reason(ui, resp, input.enabled, input.disabled_reason);
+        crate::egui_shell::ui_kit::record_modal_option_placement_hint(ui.ctx(), resp.rect, &input);
         if !self.recording {
             return;
         }
@@ -273,6 +274,7 @@ impl FrameInspectMeta {
     /// Record inspection metadata with an explicit unclipped logical rect (for virtualized scroll bands).
     pub fn record_response_with_unclipped(&mut self, ui: &egui::Ui, resp: &egui::Response, unclipped_rect: Rect, input: FrameInspectEntryInput<'_>) {
         Self::attach_accesskit_disabled_reason(ui, resp, input.enabled, input.disabled_reason);
+        crate::egui_shell::ui_kit::record_modal_option_placement_hint(ui.ctx(), unclipped_rect, &input);
         if !self.recording {
             return;
         }
@@ -283,6 +285,7 @@ impl FrameInspectMeta {
     /// Record inspection metadata with an explicit per-slot [`ActionRank`].
     pub fn record_ranked_response(&mut self, ui: &egui::Ui, resp: &egui::Response, input: FrameInspectEntryInput<'_>, rank: ActionRank) {
         Self::attach_accesskit_disabled_reason(ui, resp, input.enabled, input.disabled_reason);
+        crate::egui_shell::ui_kit::record_modal_option_placement_hint(ui.ctx(), resp.rect, &input);
         if !self.recording {
             return;
         }
@@ -324,9 +327,6 @@ impl FrameInspectMeta {
     /// exceeds [`MODAL_INSPECT_MIN_CLIP_EXTENT_PT`] in both axes, enforcing [`ZLayer::ModalDialog`]
     /// and a default `"unavailable"` disabled reason when `input.enabled` is `false`.
     pub fn record_modal_response(&mut self, ui: &egui::Ui, resp: &egui::Response, mut input: FrameInspectEntryInput<'_>) {
-        if !self.recording {
-            return;
-        }
         let clipped = resp.interact_rect.intersect(ui.clip_rect());
         if clipped.width() <= MODAL_INSPECT_MIN_CLIP_EXTENT_PT || clipped.height() <= MODAL_INSPECT_MIN_CLIP_EXTENT_PT {
             return;

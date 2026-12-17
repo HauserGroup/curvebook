@@ -1,5 +1,7 @@
 //! Bottom diagnostic, graph-clipping, and linked-region banners for `CenterStage`.
 
+use std::sync::Arc;
+
 use crate::egui_shell::status_footer::links::{ProjectReopenRollup, collect_project_reopen_rollup};
 
 use super::{
@@ -27,7 +29,7 @@ pub(super) enum BottomBannerKind {
     GraphClipping { sheet_id: SheetId, count: usize, notices: Vec<GraphBannerNotice>, show_fit_range: bool },
     GraphAdvisory { sheet_id: SheetId, advisories: Vec<GraphAdvisoryNotice> },
     DataLinkedRegion { sheet_id: SheetId, region_count: usize, upstream_id: Option<SheetId> },
-    ProjectReopenRollup { sheet_id: SheetId, rollup: ProjectReopenRollup },
+    ProjectReopenRollup { sheet_id: SheetId, rollup: Arc<ProjectReopenRollup> },
 }
 
 fn interpret_shows_banner_warning(
@@ -100,7 +102,7 @@ pub(super) fn detect_bottom_banner(
     let reopen_armed = views.center_stage.reopen_rollup_armed || app.egui_views.center_stage.reopen_rollup_armed;
     let reopen_dismissed = views.center_stage.reopen_rollup_dismissed || app.egui_views.center_stage.reopen_rollup_dismissed;
     if reopen_armed && !reopen_dismissed {
-        let rollup = collect_project_reopen_rollup(doc);
+        let rollup = cached_project_reopen_rollup(ctx, app);
         if !rollup.is_empty() {
             return Some(BottomBannerKind::ProjectReopenRollup { sheet_id: sheet_id.clone(), rollup });
         }
@@ -137,6 +139,27 @@ struct CachedGraphClipWarnings {
     notices: Vec<GraphBannerNotice>,
     advisories: Vec<GraphAdvisoryNotice>,
     show_fit_range: bool,
+}
+
+#[derive(Clone)]
+struct CachedProjectReopenRollup {
+    mutation_seq: u64,
+    rollup: Arc<ProjectReopenRollup>,
+}
+
+fn cached_project_reopen_rollup(ctx: &egui::Context, app: &UiApp) -> Arc<ProjectReopenRollup> {
+    let seq = app.mutation_seq();
+    let cache_id = egui::Id::unique("egui_shell.project_reopen_rollup");
+    if let Some(cached) = ctx.data(|d| d.get_temp::<CachedProjectReopenRollup>(cache_id))
+        && cached.mutation_seq == seq
+    {
+        return cached.rollup;
+    }
+    let rollup = Arc::new(collect_project_reopen_rollup(app.document()));
+    ctx.data_mut(|d| {
+        d.insert_temp(cache_id, CachedProjectReopenRollup { mutation_seq: seq, rollup: Arc::clone(&rollup) });
+    });
+    rollup
 }
 
 fn has_manual_axis_bounds(gs: &GraphSheet) -> bool {
@@ -770,5 +793,33 @@ mod tests {
                 "lecturing/prescriptive text leaked: {out}"
             );
         }
+    }
+
+    #[test]
+    fn cb_1330_reopen_rollup_cache_reuses_arc_and_invalidates_on_mutation_seq() {
+        use std::sync::Arc;
+
+        let mut app = super::UiApp::new();
+        let ctx = egui::Context::default();
+        let mut r1 = Arc::new(super::ProjectReopenRollup::default());
+        let mut r2 = Arc::clone(&r1);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_ui| {
+            r1 = super::cached_project_reopen_rollup(&ctx, &app);
+            r2 = super::cached_project_reopen_rollup(&ctx, &app);
+        });
+        out.textures_delta.clear();
+        assert!(Arc::ptr_eq(&r1, &r2), "steady frames must reuse cached Arc<ProjectReopenRollup>");
+
+        let seq_before = app.mutation_seq();
+        let res = app
+            .execute_command("sheet.createData", serde_json::json!({ "sheet_id": "added-1", "title": "Added", "kind": "xy", "rows": 3, "cols": 1 }));
+        assert!(res.is_ok(), "sheet.createData failed: {res:?}");
+        assert_ne!(seq_before, app.mutation_seq());
+        let mut r3 = Arc::clone(&r2);
+        let mut out2 = ctx.run_ui(egui::RawInput::default(), |_ui| {
+            r3 = super::cached_project_reopen_rollup(&ctx, &app);
+        });
+        out2.textures_delta.clear();
+        assert!(!Arc::ptr_eq(&r2, &r3), "mutation_seq change must invalidate CachedProjectReopenRollup");
     }
 }

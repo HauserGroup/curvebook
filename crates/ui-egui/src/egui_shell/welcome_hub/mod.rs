@@ -13,7 +13,7 @@ use curvebook_math::SafeClamp;
 
 mod gallery;
 mod hero_recent;
-pub(crate) mod recent_summary;
+pub mod recent_summary;
 #[cfg(test)]
 mod tests;
 pub use gallery::{build_sample_creation_intent, build_sample_creation_intent_with_options};

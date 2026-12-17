@@ -5,10 +5,11 @@
 //! cache epoch (e.g., Welcome Hub open or document mutation), and archive
 //! bytes are only re-read when the file's `(byte_len, mtime)` fingerprint changes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::UNIX_EPOCH;
 
 use curvebook_doc::{ResultStatus, SheetSection};
@@ -16,6 +17,8 @@ use curvebook_engine::ExternalPathPolicy;
 use curvebook_format::thumbnail::{MAX_THUMBNAIL_ARCHIVE_BYTES, extract_embedded_preview_png_bytes, extract_embedded_preview_png_file};
 use curvebook_format::zip::{ZipIndex, ZipReadOptions};
 use curvebook_format::{ArchiveManifest, MAX_MANIFEST_BYTES, is_unpacked_project_dir, native_archive_zip_limits};
+use curvebook_platform::PlatformError;
+use curvebook_platform::sync::RwLock;
 use serde::Deserialize;
 
 use crate::tr;
@@ -33,10 +36,12 @@ pub(super) const RECENT_THUMBNAIL_PX: u32 = 96;
 const MAX_CACHED_ENTRIES: usize = 32;
 
 /// Cheap OS metadata fingerprint used to avoid re-reading unchanged archives.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub(crate) struct RecentFileFingerprint {
     pub byte_len: u64,
     pub modified_nanos: Option<u128>,
+    pub doc_byte_len: Option<u64>,
+    pub doc_modified_nanos: Option<u128>,
 }
 
 /// Concise sheet and stale-result counts extracted from a recent `.curvebook` project.
@@ -156,7 +161,194 @@ fn unreachable_fallback() -> &'static RecentProjectSummary {
     &FALLBACK
 }
 
+enum RecentProbeOutcome {
+    Probed { raw_path: String, summary: RecentProjectSummary },
+    Unchanged { raw_path: String, epoch: u64 },
+}
+
+struct PendingProbeGuard(Arc<AtomicUsize>);
+
+impl PendingProbeGuard {
+    fn acquire(counter: &Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::AcqRel);
+        Self(Arc::clone(counter))
+    }
+}
+
+impl Drop for PendingProbeGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
+struct RecentProbeRequest {
+    raw_path: String,
+    resolved_path: PathBuf,
+    epoch: u64,
+    prev_fp: Option<RecentFileFingerprint>,
+    prev_available: Option<bool>,
+    ctx_wake: egui::Context,
+    _job_guard: PendingProbeGuard,
+}
+
+#[derive(Default)]
+struct RecentProbeWorkerResults {
+    completed: Vec<RecentProbeOutcome>,
+    in_flight: HashSet<(String, u64)>,
+}
+
+struct RecentProbeWorkerOwner {
+    tx: RwLock<Option<mpsc::SyncSender<RecentProbeRequest>>>,
+    results: Arc<RwLock<RecentProbeWorkerResults>>,
+    pending_jobs: Arc<AtomicUsize>,
+    join: RwLock<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl Drop for RecentProbeWorkerOwner {
+    fn drop(&mut self) {
+        if let Ok(mut tx_guard) = self.tx.write_or_recover() {
+            let _ = tx_guard.take();
+        }
+        let handle = self.join.write_or_recover().ok().and_then(|mut guard| guard.take());
+        if let Some(join_handle) = handle
+            && join_handle.thread().id() != std::thread::current().id()
+        {
+            let _ = join_handle.join();
+        }
+    }
+}
+
+#[derive(Clone)]
+struct RecentProbeWorkerHandle {
+    owner: Arc<RecentProbeWorkerOwner>,
+}
+
+impl RecentProbeWorkerHandle {
+    fn try_get(ctx: &egui::Context) -> Option<Self> {
+        ctx.data(|d| d.get_temp::<Self>(egui::Id::unique("egui_shell.welcome_recent_probe_worker")))
+    }
+
+    fn get_or_spawn(ctx: &egui::Context) -> Option<Self> {
+        let worker_id = egui::Id::unique("egui_shell.welcome_recent_probe_worker");
+        if let Some(existing) = ctx.data(|d| d.get_temp::<Self>(worker_id)) {
+            return Some(existing);
+        }
+        let (tx, rx) = mpsc::sync_channel::<RecentProbeRequest>(MAX_CACHED_ENTRIES);
+        let results = Arc::new(RwLock::named("welcome_recent_probe_results", RecentProbeWorkerResults::default()));
+        let results_bg = Arc::clone(&results);
+        let pending_jobs = Arc::new(AtomicUsize::new(0));
+        let join_handle = std::thread::Builder::new()
+            .name(String::from("cb-welcome-recent-probe"))
+            .spawn(move || {
+                while let Ok(req) = rx.recv() {
+                    let key = (req.raw_path.clone(), req.epoch);
+                    let current_fp = stat_fingerprint(&req.resolved_path);
+                    let unchanged = req.prev_fp.is_some() && req.prev_fp == current_fp && req.prev_available == Some(current_fp.is_some());
+                    let outcome = if unchanged {
+                        RecentProbeOutcome::Unchanged { raw_path: req.raw_path, epoch: req.epoch }
+                    } else {
+                        let summary = probe_recent_project_summary(&req.resolved_path, current_fp, req.epoch);
+                        RecentProbeOutcome::Probed { raw_path: req.raw_path, summary }
+                    };
+                    if let Ok(mut guard) = results_bg.write_or_recover() {
+                        guard.in_flight.remove(&key);
+                        if guard.completed.len() >= MAX_CACHED_ENTRIES {
+                            guard.completed.remove(0);
+                        }
+                        guard.completed.push(outcome);
+                    }
+                    req.ctx_wake.request_repaint();
+                }
+            })
+            .ok()?;
+        let handle = Self {
+            owner: Arc::new(RecentProbeWorkerOwner {
+                tx: RwLock::named("welcome_recent_probe_tx", Some(tx)),
+                results,
+                pending_jobs,
+                join: RwLock::named("welcome_recent_probe_join", Some(join_handle)),
+            }),
+        };
+        ctx.data_mut(|d| d.insert_temp(worker_id, handle.clone()));
+        Some(handle)
+    }
+
+    fn drain_completed(&self, cache: &mut RecentSummaryCache) {
+        let Ok(mut guard) = self.owner.results.write_or_recover() else {
+            return;
+        };
+        if guard.completed.is_empty() {
+            return;
+        }
+        for outcome in guard.completed.drain(..) {
+            if cache.entries.len() >= MAX_CACHED_ENTRIES {
+                cache.entries.clear();
+                cache.textures.clear();
+            }
+            match outcome {
+                RecentProbeOutcome::Probed { raw_path, summary } => {
+                    cache.entries.insert(raw_path, summary);
+                }
+                RecentProbeOutcome::Unchanged { raw_path, epoch } => {
+                    if let Some(existing) = cache.entries.get_mut(&raw_path) {
+                        existing.checked_epoch = epoch;
+                    }
+                }
+            }
+        }
+    }
+
+    fn enqueue_if_idle(
+        &self,
+        raw_path: &str,
+        resolved_path: PathBuf,
+        epoch: u64,
+        prev_fp: Option<RecentFileFingerprint>,
+        prev_available: Option<bool>,
+        ctx: &egui::Context,
+    ) {
+        let key = (raw_path.to_owned(), epoch);
+        {
+            let Ok(mut guard) = self.owner.results.write_or_recover() else {
+                return;
+            };
+            if guard.in_flight.contains(&key) || guard.in_flight.len() >= MAX_CACHED_ENTRIES {
+                return;
+            }
+            guard.in_flight.insert(key.clone());
+        }
+        let req = RecentProbeRequest {
+            raw_path: raw_path.to_owned(),
+            resolved_path,
+            epoch,
+            prev_fp,
+            prev_available,
+            ctx_wake: ctx.clone(),
+            _job_guard: PendingProbeGuard::acquire(&self.owner.pending_jobs),
+        };
+        let sent = self.owner.tx.read_or_recover().ok().and_then(|tx| tx.as_ref().map(|sender| sender.try_send(req).is_ok())).unwrap_or(false);
+        if !sent && let Ok(mut guard) = self.owner.results.write_or_recover() {
+            guard.in_flight.remove(&key);
+        }
+    }
+}
+
+/// Return `true` when any Welcome Hub recent-project background probe is in flight or awaiting UI drain.
+#[must_use]
+pub fn welcome_recent_probe_busy(ctx: &egui::Context) -> bool {
+    let Some(worker) = RecentProbeWorkerHandle::try_get(ctx) else {
+        return false;
+    };
+    if worker.owner.pending_jobs.load(Ordering::Acquire) > 0 {
+        return true;
+    }
+    worker.owner.results.read_or_recover().is_ok_and(|g| !g.in_flight.is_empty() || !g.completed.is_empty())
+}
+
 /// Fetch, update, and return the cached summary + optional thumbnail texture from `ctx` temp data.
+///
+/// Offloads filesystem metadata/archive probing to a bounded background worker thread (`CB-1287`)
+/// unless synchronous probing is explicitly requested for deterministic headless screenshots.
 pub(super) fn resolve_recent_card_data(
     ctx: &egui::Context,
     raw_path: &str,
@@ -165,7 +357,43 @@ pub(super) fn resolve_recent_card_data(
 ) -> (RecentProjectSummary, Option<egui::TextureHandle>) {
     let cache_id = egui::Id::unique("egui_shell.welcome_recent_summary_cache");
     let mut cache = ctx.data_mut(|d| d.remove_temp::<RecentSummaryCache>(cache_id)).unwrap_or_default();
-    let summary = cache.get_or_probe(raw_path, epoch, policy).clone();
+    let sync_probe = ctx.data(|d| d.get_temp::<bool>(egui::Id::NULL.with("cb.welcome_sync_probe"))).unwrap_or(false);
+    let summary = if sync_probe {
+        cache.get_or_probe(raw_path, epoch, policy).clone()
+    } else {
+        let worker = RecentProbeWorkerHandle::get_or_spawn(ctx);
+        if let Some(ref w) = worker {
+            w.drain_completed(&mut cache);
+        }
+        if let Some(existing) = cache.entries.get(raw_path)
+            && existing.checked_epoch == epoch
+        {
+            existing.clone()
+        } else if let Some(resolved_path) = resolve_readable_path(raw_path, policy) {
+            let prev = cache.entries.get(raw_path).cloned();
+            if let Some(ref w) = worker {
+                w.enqueue_if_idle(
+                    raw_path,
+                    resolved_path,
+                    epoch,
+                    prev.as_ref().and_then(|p| p.fingerprint),
+                    prev.as_ref().map(|p| p.file_available),
+                    ctx,
+                );
+                prev.unwrap_or_else(|| RecentProjectSummary::fallback(true, epoch))
+            } else {
+                cache.get_or_probe(raw_path, epoch, policy).clone()
+            }
+        } else {
+            let entry = RecentProjectSummary::fallback(true, epoch);
+            if cache.entries.len() >= MAX_CACHED_ENTRIES && !cache.entries.contains_key(raw_path) {
+                cache.entries.clear();
+                cache.textures.clear();
+            }
+            cache.entries.insert(raw_path.to_owned(), entry.clone());
+            entry
+        }
+    };
     let texture = cache.texture_for(ctx, raw_path);
     ctx.data_mut(|d| d.insert_temp(cache_id, cache));
     (summary, texture)
@@ -192,7 +420,7 @@ fn stat_fingerprint(path: &Path) -> Option<RecentFileFingerprint> {
     }
     if ft.is_file() {
         let modified_nanos = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos());
-        return Some(RecentFileFingerprint { byte_len: meta.len(), modified_nanos });
+        return Some(RecentFileFingerprint { byte_len: meta.len(), modified_nanos, doc_byte_len: None, doc_modified_nanos: None });
     }
     if ft.is_dir() && is_unpacked_project_dir(path) {
         let manifest_meta = std::fs::symlink_metadata(path.join("manifest.json")).ok()?;
@@ -200,7 +428,19 @@ fn stat_fingerprint(path: &Path) -> Option<RecentFileFingerprint> {
             return None;
         }
         let modified_nanos = manifest_meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos());
-        return Some(RecentFileFingerprint { byte_len: manifest_meta.len(), modified_nanos });
+        let (doc_byte_len, doc_modified_nanos) = match std::fs::symlink_metadata(path.join("document.json")) {
+            Ok(doc_meta) => {
+                let dft = doc_meta.file_type();
+                if dft.is_symlink() || !dft.is_file() {
+                    return None;
+                }
+                let doc_mod = doc_meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos());
+                (Some(doc_meta.len()), doc_mod)
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => (None, None),
+            Err(_) => return None,
+        };
+        return Some(RecentFileFingerprint { byte_len: manifest_meta.len(), modified_nanos, doc_byte_len, doc_modified_nanos });
     }
     None
 }
@@ -295,11 +535,18 @@ pub(crate) fn probe_recent_project_summary(path: &Path, fingerprint: Option<Rece
     }
 
     if is_native_archive_extension(path) && fp.byte_len <= MAX_RECENT_ARCHIVE_PROBE_BYTES {
-        if let Ok(bytes) = std::fs::read(path) {
-            let (counts, thumbnail) = probe_native_archive_bytes(&bytes);
-            return RecentProjectSummary { fingerprint: Some(fp), counts, thumbnail, file_available: true, checked_epoch };
+        match curvebook_platform::fs::read_regular_file_bytes_no_symlink_if_exists(path, MAX_RECENT_ARCHIVE_PROBE_BYTES as usize) {
+            Ok(Some(bytes)) => {
+                let (counts, thumbnail) = probe_native_archive_bytes(&bytes);
+                return RecentProjectSummary { fingerprint: Some(fp), counts, thumbnail, file_available: true, checked_epoch };
+            }
+            Err(PlatformError::FileTooLarge { .. }) => {
+                return RecentProjectSummary { fingerprint: Some(fp), counts: None, thumbnail: None, file_available: true, checked_epoch };
+            }
+            Ok(None) | Err(_) => {
+                return RecentProjectSummary::fallback(false, checked_epoch);
+            }
         }
-        return RecentProjectSummary::fallback(false, checked_epoch);
     }
 
     let thumbnail = if is_thumbnail_archive_extension(path) && fp.byte_len <= MAX_THUMBNAIL_ARCHIVE_BYTES as u64 {
@@ -529,5 +776,108 @@ mod tests {
         let guarded = guarded_cache.get_or_probe(missing, 1, &ExternalPathPolicy::RejectExternal).clone();
         assert_eq!(guarded_cache.fs_probe_count(), 0);
         assert_eq!(format_recent_summary_line(&guarded, Some("folder"), "en"), "folder");
+    }
+
+    #[test]
+    fn cb_1318_unpacked_dir_fingerprint_tracks_document_json() {
+        let dir = std::env::temp_dir().join(format!("cb_1318_unpacked_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let proj_dir = dir.join("study.curvebook.d");
+        let _ = std::fs::create_dir_all(&proj_dir);
+
+        let mut session = Session::new();
+        let _ = session
+            .execute(
+                "sheet.createData",
+                json!({ "sheet_id": "data-1", "title": "Data", "kind": "xy", "cols": 1, "rows": 3, "auto_graph": false, "auto_info": false }),
+            )
+            .expect("create data");
+        let _ = session.execute("table.setXCells", json!({ "sheet_id": "data-1", "values": [1.0, 2.0, 3.0] })).expect("set x");
+        let _ = session.execute("table.setCells", json!({ "sheet_id": "data-1", "rows": [[2.0], [4.0], [6.0]] })).expect("set y");
+        let _ = session
+            .execute("analysis.run", json!({ "source_sheet_id": "data-1", "sheet_id": "res-1", "kind": "linear_regression" }))
+            .expect("run analysis");
+
+        let mut doc = session.document().clone();
+        if let Some(rs) = doc.result_sheets.first_mut() {
+            rs.status = ResultStatus::Dirty;
+        }
+        curvebook_format::save_project_unpacked_dir(&doc, &proj_dir).expect("save unpacked dir");
+
+        let path_str = proj_dir.to_string_lossy().into_owned();
+        let mut cache = RecentSummaryCache::default();
+        let policy = ExternalPathPolicy::Unconstrained;
+
+        let first = cache.get_or_probe(&path_str, 1, &policy).clone();
+        assert_eq!(first.counts.expect("counts").stale, 1);
+
+        // Update only document.json to UpToDate without modifying manifest.json.
+        if let Some(rs) = doc.result_sheets.first_mut() {
+            rs.status = ResultStatus::UpToDate;
+        }
+        let doc_json = serde_json::to_vec(&doc).expect("serialize doc");
+        std::fs::write(proj_dir.join("document.json"), doc_json).expect("overwrite document.json");
+
+        let second = cache.get_or_probe(&path_str, 2, &policy).clone();
+        assert_eq!(second.counts.expect("counts").stale, 0, "CB-1318: document.json update must invalidate unpacked-dir fingerprint");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cb_1281_probe_rejects_toctou_symlink_swap() {
+        let dir = std::env::temp_dir().join(format!("cb_1281_toctou_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let target_archive = dir.join("real.curvebook");
+        let symlink_path = dir.join("swapped.curvebook");
+
+        let mut session = Session::new();
+        let _ =
+            session.execute("sheet.createData", json!({ "sheet_id": "d1", "title": "D1", "kind": "xy", "cols": 1, "rows": 2 })).expect("create data");
+        curvebook_format::save_project_file(&target_archive, session.document()).expect("save archive");
+        std::os::unix::fs::symlink(&target_archive, &symlink_path).expect("symlink");
+
+        // Simulate TOCTOU: fingerprint was captured before the path was swapped to a symlink.
+        let fake_fp = super::RecentFileFingerprint { byte_len: 128, ..Default::default() };
+        let summary = super::probe_recent_project_summary(&symlink_path, Some(fake_fp), 1);
+        assert!(!summary.file_available, "CB-1281: probe must reject symlinked archive without following it");
+        assert!(summary.counts.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cb_1287_resolve_recent_card_data_offloads_to_background_worker() {
+        let dir = std::env::temp_dir().join(format!("cb_1287_async_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("bg_probe.curvebook");
+
+        let mut session = Session::new();
+        let _ =
+            session.execute("sheet.createData", json!({ "sheet_id": "d1", "title": "D1", "kind": "xy", "cols": 1, "rows": 2 })).expect("create data");
+        let png = tiny_valid_png();
+        save_project_file_with_preview(&path, session.document(), Some(&png)).expect("save archive");
+
+        let path_str = path.to_string_lossy().into_owned();
+        let ctx = egui::Context::default();
+        let policy = ExternalPathPolicy::Unconstrained;
+
+        // First call returns immediately with placeholder (never blocks UI thread on ZIP/PNG decode) and starts worker.
+        let (initial, _) = super::resolve_recent_card_data(&ctx, &path_str, 1, &policy);
+        assert!(initial.file_available);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while super::welcome_recent_probe_busy(&ctx) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let _ = super::resolve_recent_card_data(&ctx, &path_str, 1, &policy);
+        }
+        let (ready, tex) = super::resolve_recent_card_data(&ctx, &path_str, 1, &policy);
+        assert_eq!(ready.counts.expect("counts").data, 1);
+        assert!(tex.is_some(), "CB-1287: background probe must deliver decoded thumbnail");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

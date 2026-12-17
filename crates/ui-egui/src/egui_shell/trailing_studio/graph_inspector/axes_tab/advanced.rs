@@ -124,13 +124,19 @@ fn render_specialized_scales_and_categorical(
             "inspector.graph.scale.Symlog10",
             tr(locale, "inspector.axes.scale.symlog10"),
             matches!(cur_scale, GraphAxisScale::Symlog10 { .. }),
-            GraphAxisScale::Symlog10 { linthresh: 1.0 },
+            match cur_scale {
+                GraphAxisScale::Symlog10 { linthresh } => GraphAxisScale::Symlog10 { linthresh },
+                _ => GraphAxisScale::Symlog10 { linthresh: 1.0 },
+            },
         ),
         StudioDropdownOption::new(
             "inspector.graph.scale.Asinh",
             tr(locale, "inspector.axes.scale.asinh"),
             matches!(cur_scale, GraphAxisScale::Asinh { .. }),
-            GraphAxisScale::Asinh { scale: 1.0 },
+            match cur_scale {
+                GraphAxisScale::Asinh { scale } => GraphAxisScale::Asinh { scale },
+                _ => GraphAxisScale::Asinh { scale: 1.0 },
+            },
         ),
     ];
     let mut picked_spec_scale = None;

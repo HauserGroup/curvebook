@@ -707,19 +707,21 @@ fn render_navigator_row(
     if show_two_line && let Some(sub) = entry.subtitle.as_deref() {
         paint_navigator_row_subtitle(ui, rect, x_cur, sub, &app.locale, tokens, enabled);
     }
-    let sheet_summary = build_navigator_row_tooltip_summary(doc, entry, &app.locale);
     let row_disabled_reason = (!enabled).then(|| tr(&app.locale, "tooltip.disabled.close_dialog"));
-    let row_spec = TooltipSpec {
-        title,
-        shortcut: None,
-        summary: (!sheet_summary.is_empty()).then_some(sheet_summary.as_str()),
-        disabled_reason: row_disabled_reason,
-    };
-    resp = if entry.origin.is_some() || sheet_summary.contains("Sources (") {
-        show_domain_tooltip(&resp, tokens, title, ellipsized, row_spec)
-    } else {
-        show_tooltip_for_control(&resp, tokens, title, ellipsized, row_spec)
-    };
+    if resp.hovered() || resp.contains_pointer() || resp.has_focus() {
+        let sheet_summary = build_navigator_row_tooltip_summary(doc, entry, &app.locale);
+        let row_spec = TooltipSpec {
+            title,
+            shortcut: None,
+            summary: (!sheet_summary.is_empty()).then_some(sheet_summary.as_str()),
+            disabled_reason: row_disabled_reason,
+        };
+        resp = if entry.origin.is_some() || sheet_summary.contains("Sources (") {
+            show_domain_tooltip(&resp, tokens, title, ellipsized, row_spec)
+        } else {
+            show_tooltip_for_control(&resp, tokens, title, ellipsized, row_spec)
+        };
+    }
 
     if !tri_clicked {
         handle_navigator_row_interaction(

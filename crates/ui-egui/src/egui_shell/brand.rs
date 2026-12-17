@@ -303,8 +303,10 @@ pub fn decode_brand_mark() -> ColorImage {
 fn texture_for_size(ctx: &Context, phys_w: usize, phys_h: usize) -> TextureHandle {
     let key = (phys_w.clamp_or_lo(1, MAX_BRAND_RENDER_DIM_PX), phys_h.clamp_or_lo(1, MAX_BRAND_RENDER_DIM_PX));
     let cache_id = Id::unique("curvebook-brand-mark-cache");
-    let mut cache = ctx.data(|d| d.get_temp::<TexCache<(usize, usize)>>(cache_id)).unwrap_or_else(|| TexCache::new(MAX_CACHED_BRAND_TEXTURES));
-    if let Some(tex) = cache.get(ctx, &key) {
+    let ctx_tag = super::tex_cache::context_tag(ctx);
+    if let Some(tex) =
+        ctx.data_mut(|d| d.get_temp_mut_or_insert_with(cache_id, || TexCache::new(MAX_CACHED_BRAND_TEXTURES)).get_with_tag(ctx_tag, &key))
+    {
         return tex;
     }
 
@@ -317,8 +319,9 @@ fn texture_for_size(ctx: &Context, phys_w: usize, phys_h: usize) -> TextureHandl
         mipmap_mode: None,
     };
     let tex = ctx.load_texture(format!("curvebook-brand-mark-{}x{}", key.0, key.1), img, options);
-    cache.insert(ctx, key, tex.clone());
-    ctx.data_mut(|d| d.insert_temp(cache_id, cache));
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_insert_with(cache_id, || TexCache::new(MAX_CACHED_BRAND_TEXTURES)).insert_with_tag(ctx_tag, key, tex.clone());
+    });
     tex
 }
 

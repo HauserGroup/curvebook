@@ -146,6 +146,11 @@ pub(super) fn can_engage_space_pan(app: &UiApp, ctx: &egui::Context, state: &Can
         && !ctx.egui_wants_keyboard_input()
         && state.editing_textbox.is_none()
         && state.inline_text_session.is_none()
+        && (state.space_pan_dragging
+            || (state.image_gesture.is_none()
+                && state.layout_drag.is_none()
+                && state.direct_label_drag.is_none()
+                && state.dragging_user_guide.is_none()))
 }
 
 /// Update `state.space_pan_active` / `state.space_pan_dragging` for this frame and return whether
@@ -153,7 +158,9 @@ pub(super) fn can_engage_space_pan(app: &UiApp, ctx: &egui::Context, state: &Can
 #[must_use]
 pub(super) fn sync_space_pan_engaged(ui: &egui::Ui, app: &UiApp, state: &mut CanvasViewEguiState, viewport_enabled: bool, over_canvas: bool) -> bool {
     let space_held = can_engage_space_pan(app, ui.ctx(), state, viewport_enabled)
-        && ui.input(|i| i.key_down(egui::Key::Space) && !i.modifiers.ctrl && !i.modifiers.command && !i.modifiers.mac_cmd && !i.modifiers.alt);
+        && ui.input(|i| {
+            i.focused && i.key_down(egui::Key::Space) && !i.modifiers.ctrl && !i.modifiers.command && !i.modifiers.mac_cmd && !i.modifiers.alt
+        });
     let engaged = space_held && (over_canvas || state.space_pan_dragging);
     state.space_pan_active = engaged;
     if !engaged {

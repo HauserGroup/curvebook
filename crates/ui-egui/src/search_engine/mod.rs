@@ -540,7 +540,7 @@ fn recent_action_is_enabled(app: &UiApp, action: &UnifiedSearchAction) -> bool {
             } else if command_id == "edit.redo" {
                 !app.egui_views.trailing_studio.has_effective_pending_edit(doc) && app.session().redo_depth() > 0
             } else if let Some(spec) = curvebook_engine::cmd::registry().get(command_id.as_str()) {
-                (spec.enabled)(app.session())
+                (spec.enabled)(app.session()) && crate::menus::tooltips::engine_command_ui_enabled(doc, command_id)
             } else {
                 crate::menus::ui_command_enabled_for_doc(doc, command_id)
             }

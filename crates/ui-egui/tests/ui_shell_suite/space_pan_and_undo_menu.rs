@@ -392,3 +392,142 @@ fn open_edit_menu_shows_action_labels_on_space_panned_canvas_and_inspect() -> Re
     }
     Ok(())
 }
+
+#[test]
+fn cb_1309_live_buffered_edit_overrides_edit_menu_undo_redo_labels() -> Result<(), String> {
+    let mut app = ShellFixture::rich_workspace_app();
+    app.host_draws_menu_bar = false;
+    app.execute_command("sheet.select", json!({ "sheet_id": "gs-xy" })).map_err(|e| e.to_string())?;
+    app.execute_command("sheet.rename", json!({ "sheet_id": "gs-xy", "title": "Curve A" })).map_err(|e| e.to_string())?;
+    app.execute_command("sheet.rename", json!({ "sheet_id": "gs-xy", "title": "Curve B" })).map_err(|e| e.to_string())?;
+    app.execute_command("edit.undo", json!({})).map_err(|e| e.to_string())?;
+    app.egui_views.trailing_collapsed_rail = false;
+    app.sync_views();
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_driver_font_definitions());
+    let vp = vec2(1280.0, 800.0);
+    let (_, meta0) = settle_shell_raw_frames(&ctx, &mut app, vp, 0.05);
+
+    // Trigger a live buffered Trailing Studio edit (as on desktop frames where views are moved out via std::mem::take).
+    let mut cur_t = 0.08_f64;
+    let mut click_id = |app: &mut UiApp, wid: &str| -> Result<(), String> {
+        for _ in 0..8 {
+            cur_t += 0.02;
+            let (_, m) = settle_shell_raw_frames(&ctx, app, vp, cur_t);
+            cur_t += 0.08;
+            if let Some(entry) = m.find_by_widget_id(wid) {
+                let pos = entry.clipped_rect.center();
+                cur_t += 0.02;
+                let _ = run_shell_raw_frame(&ctx, app, vp, drag_step(pos, Some(true)), cur_t);
+                cur_t += 0.02;
+                let _ = run_shell_raw_frame(&ctx, app, vp, drag_step(pos, Some(false)), cur_t);
+                return Ok(());
+            }
+            if let Some(tab) = m.find_by_widget_id("inspector.graph.tab.axes") {
+                let scroll_pt = pos2(tab.clipped_rect.center().x, tab.clipped_rect.bottom() + 80.0);
+                cur_t += 0.02;
+                let _ = run_shell_raw_frame(
+                    &ctx,
+                    app,
+                    vp,
+                    vec![
+                        egui::Event::PointerMoved(scroll_pt),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: vec2(0.0, -180.0),
+                            modifiers: Modifiers::NONE,
+                            phase: egui::TouchPhase::Move,
+                            source: egui::MouseWheelSource::Wheel,
+                        },
+                    ],
+                    cur_t,
+                );
+            }
+        }
+        Err(format!("missing `{wid}`"))
+    };
+    click_id(&mut app, "inspector.graph.tab.axes")?;
+    click_id(&mut app, "inspector.graph.axes.target.Y")?;
+    click_id(&mut app, "inspector.graph.axes.advanced_toggle")?;
+    click_id(&mut app, "inspector.graph.axes.minor_ticks.plus")?;
+    assert!(
+        app.egui_views.trailing_studio.has_effective_pending_edit(app.document()),
+        "expected live buffered studio edit after clicking minor_ticks.plus"
+    );
+
+    let edit_btn = meta0.find_by_widget_id("menu.edit").ok_or("missing menu.edit")?.clipped_rect.center();
+    cur_t += 0.02;
+    let _ = run_shell_raw_frame(&ctx, &mut app, vp, drag_step(edit_btn, Some(true)), cur_t);
+    cur_t += 0.02;
+    let _ = run_shell_raw_frame(&ctx, &mut app, vp, drag_step(edit_btn, Some(false)), cur_t);
+    cur_t += 0.02;
+    let (_, meta_open) = settle_shell_raw_frames(&ctx, &mut app, vp, cur_t);
+
+    let undo_entry = meta_open.entries.iter().find(|e| e.command_id.as_deref() == Some("edit.undo")).ok_or("missing edit.undo")?;
+    let redo_entry = meta_open.entries.iter().find(|e| e.command_id.as_deref() == Some("edit.redo")).ok_or("missing edit.redo")?;
+    assert_eq!(undo_entry.label, "Undo", "CB-1309: live buffered studio edit must reset Edit > Undo label to plain Undo");
+    assert!(undo_entry.enabled);
+    assert_eq!(redo_entry.label, "Redo", "CB-1309: live buffered studio edit must reset Edit > Redo label to plain Redo");
+    assert!(!redo_entry.enabled);
+    Ok(())
+}
+
+#[test]
+fn cb_1310_space_pan_ignores_unfocused_window_and_preserves_active_annotation_drag() -> Result<(), String> {
+    use curvebook_doc::{AnnotationShapeKind, GraphAnnotation, RectPt};
+
+    let mut app = ShellFixture::rich_workspace_app();
+    app.execute_command(
+        "graph.setSpec",
+        json!({
+            "sheet_id": "gs-xy",
+            "spec": {
+                "annotations": [
+                    GraphAnnotation::Shape {
+                        kind: AnnotationShapeKind::Rectangle,
+                        bounds_pt: RectPt { x: 80.0, y: 80.0, width: 120.0, height: 80.0 },
+                        stroke_color: curvebook_palette::Rgba8::rgba(20, 40, 80, 255),
+                        fill_color: None,
+                        stroke_width_pt: 1.5,
+                        dash: curvebook_palette::LineDashStyle::Solid,
+                    }
+                ]
+            }
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    app.execute_command("sheet.select", json!({ "sheet_id": "gs-xy" })).map_err(|e| e.to_string())?;
+    app.egui_views.trailing_collapsed_rail = true;
+    app.sync_views();
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_driver_font_definitions());
+    let vp = vec2(1280.0, 800.0);
+    let (_, meta0) = settle_shell_raw_frames(&ctx, &mut app, vp, 0.05);
+    let canvas_center = meta0.find_by_widget_id("canvas.viewport").ok_or("missing canvas.viewport")?.clipped_rect.center();
+    let ann_center = meta0.find_by_widget_id("canvas.graph_ann.0").ok_or("missing canvas.graph_ann.0")?.clipped_rect.center();
+
+    // 1. Mid-drag annotation gesture: start real pointer drag on annotation, then press Space mid-drag.
+    let _ = run_shell_raw_frame(&ctx, &mut app, vp, drag_step(ann_center, Some(true)), 0.08);
+    let _ = run_shell_raw_frame(&ctx, &mut app, vp, drag_step(pos2(ann_center.x + 18.0, ann_center.y + 12.0), None), 0.10);
+    assert!(app.egui_views.canvas_view.image_gesture.is_some(), "expected active image_gesture during annotation drag");
+    let _ = run_shell_raw_frame(
+        &ctx,
+        &mut app,
+        vp,
+        vec![egui::Event::PointerMoved(pos2(ann_center.x + 24.0, ann_center.y + 16.0)), key_event(Key::Space, true)],
+        0.12,
+    );
+    assert!(!app.egui_views.canvas_view.space_pan_active, "CB-1310: Space must not engage space-pan during active annotation drag");
+    assert!(app.egui_views.canvas_view.image_gesture.is_some(), "CB-1310: active annotation drag must survive Space press");
+    let _ = run_shell_raw_frame(&ctx, &mut app, vp, drag_step(pos2(ann_center.x + 24.0, ann_center.y + 16.0), Some(false)), 0.14);
+    let _ = run_shell_raw_frame(&ctx, &mut app, vp, vec![key_event(Key::Space, false)], 0.16);
+
+    // 2. Unfocused window: WindowFocused(false) must disengage space_pan_active even while Space key_down is true.
+    let _ = run_shell_raw_frame(&ctx, &mut app, vp, vec![egui::Event::PointerMoved(canvas_center), key_event(Key::Space, true)], 0.18);
+    assert!(app.egui_views.canvas_view.space_pan_active);
+    let _ = run_shell_raw_frame(&ctx, &mut app, vp, vec![egui::Event::WindowFocused(false)], 0.20);
+    assert!(!app.egui_views.canvas_view.space_pan_active, "CB-1310: WindowFocused(false) must disengage space-pan");
+    Ok(())
+}

@@ -153,6 +153,13 @@ fn welcome_hub_recent_project_cards_show_summary_stale_badge_and_thumbnail() -> 
 
         let mut driver = make_default_driver(app);
         driver.step_single_frame();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while curvebook_ui_egui::egui_shell::welcome_hub::recent_summary::welcome_recent_probe_busy(driver.ctx())
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            driver.step_single_frame();
+        }
         driver.step_single_frame();
 
         let card0 = driver.frame_meta().find_by_widget_id("welcome.open.recent_file.0").ok_or("missing welcome.open.recent_file.0 card")?;
@@ -210,6 +217,13 @@ fn reopened_project_shows_dismissible_stale_rollup_situated_info_cue_and_privacy
 
         let mut driver = make_default_driver(app);
         driver.step_single_frame();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while curvebook_ui_egui::egui_shell::welcome_hub::recent_summary::welcome_recent_probe_busy(driver.ctx())
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            driver.step_single_frame();
+        }
         driver.step_single_frame();
 
         let banner = driver.frame_meta().find_by_widget_id("project.reopen_banner").ok_or("missing project.reopen_banner")?;
