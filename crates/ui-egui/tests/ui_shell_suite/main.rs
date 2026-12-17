@@ -7,6 +7,7 @@ mod common;
 mod human_wf_common;
 
 mod advanced_stats_ui;
+mod adversarial_sweeps;
 mod analysis_param_footers;
 mod analyze_settings_first;
 mod ancova_multivariate_ui;
