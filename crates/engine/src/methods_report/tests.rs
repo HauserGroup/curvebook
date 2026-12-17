@@ -831,15 +831,15 @@ fn cld_methods_report_explains_letters_test_and_alpha() -> Result<(), Box<dyn st
     )?;
 
     let res_id = SheetId::new("res-cld");
-    for (scope, fmt, expected_alpha) in [
-        (ReportScope::Methods, ReportFormat::PlainText, "\u{03b1} = 0.01"),
-        (ReportScope::FullReport, ReportFormat::Markdown, "\u{03b1} = 0.01"),
-        (ReportScope::Methods, ReportFormat::Latex, "\\alpha = 0.01"),
+    for (scope, fmt, expected_alpha, expected_test) in [
+        (ReportScope::Methods, ReportFormat::PlainText, "\u{03b1} = 0.01", "Games\u{2013}Howell test"),
+        (ReportScope::FullReport, ReportFormat::Markdown, "\u{03b1} = 0.01", "Games\u{2013}Howell test"),
+        (ReportScope::Methods, ReportFormat::Latex, "\\alpha = 0.01", "Games--Howell test"),
     ] {
         let report = generate_methods_report_with_scope(session.document(), &res_id, fmt, scope)?;
         assert!(report.contains("Compact letter display"), "missing CLD sentence in {scope:?}/{fmt:?}:\n{report}");
         assert!(report.contains("sharing at least one letter are not significantly different"), "missing Piepho rule:\n{report}");
-        assert!(report.contains("Tukey's HSD"), "missing executed test name:\n{report}");
+        assert!(report.contains(expected_test), "missing executed test name:\n{report}");
         assert!(report.contains(expected_alpha), "missing alpha ({expected_alpha}):\n{report}");
         assert!(report.contains("sharing a letter does not prove equality"), "missing equality caveat:\n{report}");
     }

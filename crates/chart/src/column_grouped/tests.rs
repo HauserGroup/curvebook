@@ -243,7 +243,7 @@ fn cld_display_modes_avoid_bracket_and_title_collisions_across_bar_and_box() {
         .find(|(_, _, s)| s.contains("sharing at least one letter are not significantly different"))
         .expect("CLD graph must render a self-explaining caption");
     assert!(
-        caption.2.contains("Tukey's HSD") && caption.2.contains("\u{03b1} = 0.05"),
+        caption.2.contains("Games\u{2013}Howell test") && caption.2.contains("\u{03b1} = 0.05"),
         "CLD caption must name the executed test and alpha, got: {}",
         caption.2
     );
