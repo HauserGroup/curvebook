@@ -188,3 +188,24 @@ fn forward_version_save_commands_refuse_to_overwrite_existing_targets() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn project_open_example_loads_complete_and_starter_and_validates_inputs() {
+    let mut session = new_session("Initial");
+    let complete = exec_cmd(&mut session, "project.openExample", Caller::Mcp, json!({})).unwrap();
+    assert_eq!(complete.payload["example_id"], "dose-response-4pl");
+    assert_eq!(complete.payload["mode"], "complete");
+    assert!(!session.document().graph_sheets.is_empty());
+
+    let starter =
+        exec_cmd(&mut session, "project.openExample", Caller::Cli, json!({ "example_id": "one-way-anova-tukey", "mode": "starter" })).unwrap();
+    assert_eq!(starter.payload["example_id"], "one-way-anova-tukey");
+    assert_eq!(starter.payload["mode"], "starter");
+    assert!(!session.document().data_sheets.is_empty());
+
+    let bad_slug = exec_cmd(&mut session, "project.openExample", Caller::Mcp, json!({ "example_id": "no-such-example" })).unwrap_err();
+    assert_eq!(bad_slug.code, ErrorCode::NotFound);
+
+    let bad_mode = exec_cmd(&mut session, "project.openExample", Caller::Mcp, json!({ "mode": "invalid" })).unwrap_err();
+    assert_eq!(bad_mode.code, ErrorCode::BadInput);
+}

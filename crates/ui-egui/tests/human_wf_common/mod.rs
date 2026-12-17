@@ -615,6 +615,7 @@ fn is_intercepted_host_file_command(command_id: &str, params: &Value) -> bool {
         | "file.save"
         | "project.saveAs"
         | "file.save_as"
+        | "file.saveAs"
         | "project.exportPzfx"
         | "project.exportPrism"
         | "table.exportCsv"
@@ -882,8 +883,8 @@ fn execute_intercepted_host_file_command(
             let out = commit_single_engine_command(app, "project.open", json!({ "path": path.to_string_lossy() }))?;
             Ok(vec![out])
         }
-        "project.save" | "file.save" | "project.saveAs" | "file.save_as" => {
-            let force_dialog = matches!(command_id, "project.saveAs" | "file.save_as");
+        "project.save" | "file.save" | "project.saveAs" | "file.save_as" | "file.saveAs" => {
+            let force_dialog = matches!(command_id, "project.saveAs" | "file.save_as" | "file.saveAs");
             let target_path = if !force_dialog && let Some(existing) = app.session().file_path() {
                 existing.to_path_buf()
             } else {

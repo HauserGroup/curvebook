@@ -400,6 +400,7 @@ fn sweep_valid_export_and_project_commands(s: &mut Session, covered: &mut BTreeS
             ("project.open", json!({ "bytes_base64": saved_b64 })),
             ("project.merge", json!({ "bytes_base64": saved_b64, "merged_at": "unix:1700000000" })),
             ("project.new", json!({ "title": "Reset Project" })),
+            ("project.openExample", json!({ "example_id": "dose-response-4pl", "mode": "starter" })),
             ("project.instantiateTemplate", json!({ "bytes_base64": tpl_b64, "title": "Template Instance" })),
         ],
     )

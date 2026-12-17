@@ -2,11 +2,8 @@
 //! Generated from `crates/ui-egui/src/menus/ui_commands.rs` by `cargo xtask ui-commands`.
 //! Do not edit by hand; re-run the xtask when that table changes.
 
-/// Structural importance tier for a UI action slot or command (`docs/interface-design.md` I4.1–I4.2).
-///
-/// Toolbars shrink deterministically by dropping [`Self::Overflow`] slots into `"⋯"` first, then
-/// [`Self::Secondary`] slots, while preserving [`Self::Primary`] until last. Each panel or modal
-/// dialog exposes at most one [`Self::Primary`] action.
+/// Structural importance tier for a UI action (`docs/interface-design.md` I4.1–I4.2).
+/// Toolbars drop `Overflow` -> `"⋯"` first, then `Secondary`, keeping `Primary` last.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ActionRank {
     /// Main action on a surface (at most one per panel or modal dialog).
@@ -35,26 +32,18 @@ impl ActionRank {
     }
 }
 
-/// Whether a front-end `UI_COMMANDS` action is reachable headlessly via CLI / MCP
-/// (`curvebook_engine::cmd::registry()`), and why if not.
-///
-/// Verified by `crates/mcp` tests: every command ID listed in [`Self::Engine`] or
-/// [`Self::Partial`] must be registered in `curvebook_engine::cmd::registry()`.
+/// Whether a `UI_COMMANDS` action is reachable headlessly via CLI/MCP (`cmd::registry()`), and why if not.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum HeadlessReach {
-    /// Fully reachable headlessly via the listed engine command ID(s) in `cmd::registry()`
-    /// (the UI command is a dialog launcher, menu shortcut, or thin front-end wrapper).
+    /// Fully reachable via the listed engine command ID(s) in `cmd::registry()`.
     Engine(&'static [&'static str]),
-    /// Partially reachable headlessly: the listed engine command(s) cover the core document or
-    /// export primitives, while the UI command adds front-end orchestration or OS integration.
+    /// Core primitives are in `cmd::registry()`; UI command adds modal or OS orchestration.
     Partial(&'static [&'static str]),
-    /// Not reachable headlessly because the action operates strictly on window, viewport, focus,
-    /// layout-chrome, or interactive UI-only state.
+    /// Window, viewport, focus, or interactive chrome state only.
     NeedsWindow,
-    /// Not reachable headlessly because the action requires an OS service (system clipboard,
-    /// native print spooler/dialog, or default web browser).
+    /// Requires an OS service (clipboard, print spooler, or browser).
     NeedsOsService,
-    /// Not reachable headlessly yet: candidate capability to expose in `curvebook_engine::cmd`.
+    /// Candidate capability not yet exposed in `curvebook_engine::cmd`.
     EngineGap,
 }
 
@@ -503,7 +492,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         summary: "Open a complete, editable example project on its finished figure.",
         beginner: "Loads an untitled 4PL dose-response project with data, fit results, and a styled curve plot so you can edit values and watch them update.",
         rank: ActionRank::Secondary,
-        headless: HeadlessReach::EngineGap,
+        headless: HeadlessReach::Engine(&["project.openExample"]),
     },
     UiCommandSpec {
         id: "ui.import.data.open",
@@ -1154,5 +1143,55 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         beginner: "Opens the built-in scientist guide covering tables, analyses, graphs, and keyboard shortcuts.",
         rank: ActionRank::Overflow,
         headless: HeadlessReach::NeedsWindow,
+    },
+    UiCommandSpec {
+        id: "app.preferences",
+        label: "Settings\u{2026}",
+        shortcut: "Cmd+,",
+        params_doc: "{}",
+        summary: "Open the application Settings and Preferences dialog.",
+        beginner: "Opens Settings to configure language, theme, keyboard shortcuts, and default figure styling.",
+        rank: ActionRank::Overflow,
+        headless: HeadlessReach::NeedsWindow,
+    },
+    UiCommandSpec {
+        id: "app.quit",
+        label: "Quit",
+        shortcut: "Cmd+Q",
+        params_doc: "{}",
+        summary: "Quit CurveBook, prompting to save unsaved changes if needed.",
+        beginner: "Closes all CurveBook windows and exits the desktop application.",
+        rank: ActionRank::Overflow,
+        headless: HeadlessReach::NeedsWindow,
+    },
+    UiCommandSpec {
+        id: "file.open",
+        label: "Open\u{2026}",
+        shortcut: "",
+        params_doc: "{}",
+        summary: "Open an existing CurveBook project, template, or supported data file via the native file dialog.",
+        beginner: "Opens a system file picker to load a `.curvebook`, `.cbtemplate`, `.pzfx`, `.prism`, `.xlsx`, `.csv`, or `.tsv` file.",
+        rank: ActionRank::Primary,
+        headless: HeadlessReach::Partial(&["project.open"]),
+    },
+    UiCommandSpec {
+        id: "file.saveAs",
+        label: "Save As\u{2026}",
+        shortcut: "",
+        params_doc: "{}",
+        summary: "Save a copy of the active project to a new path via the native save dialog.",
+        beginner: "Opens a system save dialog to write the active project to a chosen `.curvebook` file path.",
+        rank: ActionRank::Secondary,
+        headless: HeadlessReach::Partial(&["project.save"]),
+    },
+    UiCommandSpec {
+        id: "file.openUnpackedDir",
+        label: "Open Unpacked Folder\u{2026}",
+        shortcut: "",
+        params_doc: "{}",
+        summary: "Open an unpacked `.curvebook.d/` project directory via the native folder picker.",
+        beginner: "Opens a system folder picker to load a version-control-friendly `.curvebook.d/` project directory.",
+        rank: ActionRank::Overflow,
+        headless: HeadlessReach::Partial(&["project.open"]),
     },
 ];

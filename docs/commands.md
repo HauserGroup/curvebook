@@ -1,6 +1,6 @@
 # CurveBook Command Reference
 
-Registered commands: 137
+Registered commands: 138
 
 ## Project & Files (`project`)
 
@@ -92,6 +92,14 @@ Registered commands: 137
 - **Summary:** Load a `.curvebook` archive or unpacked `.curvebook.d/` directory.
 - **Beginner note:** Opens a project from a filesystem path or base64 archive payload and replaces the current session document.
 - **Parameters:** `bytes_base64` (string|null), `path` (string|null), `unpacked` (boolean|null)
+
+### `project.openExample` — Open Example
+
+- **Effects:** `MUTATES_DOCUMENT | MAY_DISCARD_DATA | MODIFIES_CHECKPOINTS | MODIFIES_IMAGE_ASSETS`
+- **Menu:** `File/Open Example`
+- **Summary:** Load one of the built-in scientific example projects into the active session.
+- **Beginner note:** Replaces the active workspace with a built-in example project (either the finished analysis and figure or its starter data table).
+- **Parameters:** `example_id` (string|null), `mode` (string|null)
 
 ### `project.recalculate` — Recalculate All
 

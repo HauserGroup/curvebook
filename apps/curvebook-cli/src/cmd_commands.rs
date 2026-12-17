@@ -667,6 +667,7 @@ fn persist_session_output(session: &Session, out_path: &Path, format: ExportForm
             pdf_version: curvebook_pdf::PdfVersion::default(),
             embedded_truetype_font: None,
             experimental: false,
+            advanced: crate::cmd_convert::AdvancedExportOptions::default(),
         },
         session.path_policy(),
     )?;

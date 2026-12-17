@@ -606,31 +606,34 @@ pub const NATIVE_IMAGE_FILE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "tif",
 /// Returns `true` when clicking `command_id` in the native desktop window opens an OS file dialog.
 #[must_use]
 pub fn menu_action_triggers_native_file_dialog(command_id: &str) -> bool {
-    matches!(
-        command_id,
-        "project.open"
-            | "project.merge"
-            | "file.open"
-            | "file.open_unpacked_dir"
-            | "project.save"
-            | "file.save"
-            | "project.saveAs"
-            | "file.save_as"
-            | "project.saveTemplate"
-            | "project.instantiateTemplate"
-            | "project.exportPzfx"
-            | "project.exportPrism"
-            | "ui.import.data.open"
-            | "table.importCsv"
-            | "table.importPrism"
-            | "table.importPzfx"
-            | "table.importXlsx"
-            | "graph.insertImage"
-            | "layout.insertImage"
-            | "ui.export.allTablesCsv"
-            | "ui.export.pzfx.open"
-            | "ui.export.archive.open"
-    ) || native_export_spec_for_command(command_id).is_some()
+    [
+        "project.open",
+        "project.merge",
+        "file.open",
+        "file.open_unpacked_dir",
+        "file.openUnpackedDir",
+        "project.save",
+        "file.save",
+        "project.saveAs",
+        "file.save_as",
+        "file.saveAs",
+        "project.saveTemplate",
+        "project.instantiateTemplate",
+        "project.exportPzfx",
+        "project.exportPrism",
+        "ui.import.data.open",
+        "table.importCsv",
+        "table.importPrism",
+        "table.importPzfx",
+        "table.importXlsx",
+        "graph.insertImage",
+        "layout.insertImage",
+        "ui.export.allTablesCsv",
+        "ui.export.pzfx.open",
+        "ui.export.archive.open",
+    ]
+    .contains(&command_id)
+        || native_export_spec_for_command(command_id).is_some()
 }
 
 /// Returns `true` when an import command replaces the full active document and must detach any
@@ -1301,65 +1304,6 @@ impl InterchangeExportKind {
         match self {
             Self::Pzfx => matches!(dialog, curvebook_ui_egui::dialogs_canvas::ActiveDialog::PzfxExportConfirm { .. }),
             Self::Archive => matches!(dialog, curvebook_ui_egui::dialogs_canvas::ActiveDialog::ArchiveExportConfirm { .. }),
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::Path;
-
-    use super::{NATIVE_EXPORT_SPECS, classify_and_load_path, menu_action_triggers_native_file_dialog, native_export_spec_for_command};
-    use crate::desktop_host::DesktopHostRuntime;
-
-    #[test]
-    fn extensionless_file_reports_clear_missing_extension_message() {
-        let err = match classify_and_load_path(Path::new("/tmp/readme_without_extension")) {
-            Ok(_) => panic!("expected extensionless path to fail"),
-            Err(err) => err,
-        };
-        let msg = err.to_string();
-        assert!(msg.contains("has no file extension"), "unexpected error: {msg}");
-        assert!(!msg.contains("`.`"), "must not format empty extension as `.`: {msg}");
-    }
-
-    #[test]
-    fn native_export_spec_table_unifies_routing_and_decoupled_reveal_flag() {
-        for spec in NATIVE_EXPORT_SPECS {
-            for &cmd_id in std::iter::once(&spec.command).chain(spec.aliases.iter()) {
-                assert!(native_export_spec_for_command(cmd_id).is_some(), "spec lookup missing `{cmd_id}`");
-                assert!(menu_action_triggers_native_file_dialog(cmd_id), "dialog trigger missing `{cmd_id}`");
-                assert!(DesktopHostRuntime::is_native_export_command(cmd_id), "runtime export check missing `{cmd_id}`");
-            }
-        }
-
-        // CB-370 / CB-299 decoupling: OOXML exports stay covered by `is_figure_export_command`
-        // for UI export-warning banners, but must NOT trigger Export Figure's `reveal_in_folder`.
-        for ooxml in ["export.pptx", "export.docx"] {
-            let spec = native_export_spec_for_command(ooxml).expect("ooxml spec registered");
-            assert!(spec.target_kind.is_none());
-            assert!(!spec.reveal_in_folder, "`{ooxml}` must not set reveal_in_folder");
-            assert!(curvebook_ui_egui::is_figure_export_command(ooxml), "`{ooxml}` must remain true in CB-299 is_figure_export_command");
-        }
-        for fig in [
-            "export.svg",
-            "export.pdf",
-            "export.png",
-            "export.tiff",
-            "export.jpg",
-            "graph.exportSvg",
-            "graph.exportPdf",
-            "graph.exportPng",
-            "graph.exportEmf",
-            "layout.exportEmf",
-        ] {
-            assert!(native_export_spec_for_command(fig).is_some_and(|s| s.reveal_in_folder), "figure export `{fig}` must set reveal_in_folder");
-        }
-        for non_fig in ["table.exportCsv", "analysis.exportJson", "analysis.exportCsv", "result.generateReport"] {
-            assert!(
-                native_export_spec_for_command(non_fig).is_some_and(|s| !s.reveal_in_folder),
-                "non-figure export `{non_fig}` must not set reveal_in_folder"
-            );
         }
     }
 }

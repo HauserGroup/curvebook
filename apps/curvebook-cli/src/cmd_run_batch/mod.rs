@@ -19,7 +19,7 @@ use curvebook_pdf::PdfVersion;
 use curvebook_platform::PlatformError;
 use serde_json::{Value, json};
 
-use crate::cmd_convert::ExportFormat;
+use crate::cmd_convert::{AdvancedExportOptions, ExportFormat};
 use crate::error::CliError;
 use crate::sandbox::{PathResolver, WorkdirGuard};
 
@@ -75,6 +75,7 @@ pub(super) struct BatchExportSpec {
     pub(super) tab_index: Option<usize>,
     pub(super) pdf_version: PdfVersion,
     pub(super) ttf_font_path: Option<PathBuf>,
+    pub(super) advanced: AdvancedExportOptions,
 }
 
 pub(super) struct ParsedManifest {

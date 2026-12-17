@@ -355,7 +355,7 @@ fn build_edit_menu(app: &UiApp) -> CuratedMenuSection {
     push_action(&mut nodes, app, "ui.sheet.rename.open", None);
     push_action(&mut nodes, app, "ui.sheet.reorder.open", None);
     push_action(&mut nodes, app, "sheet.delete", None);
-    push_os_adaptive_app_item(&mut nodes, app, "app.preferences", None, true);
+    push_os_adaptive_app_item(&mut nodes, app, "app.preferences", Some("menu.edit.settings"), true);
     CuratedMenuSection { menu_key: "menu.edit", title: app.tr("menu.edit"), nodes }
 }
 

@@ -14,8 +14,8 @@ pub(crate) use curvebook_engine::services::{MAX_RASTER_DPI, MIN_RASTER_DPI};
 use curvebook_engine::{ExternalPathPolicy, WriteGuardContext, WriteTargetKind};
 use curvebook_format::registry::{DESC_PRISM, FormatRegistry};
 use curvebook_format::{XlsxImportOptions, export_prism_bytes, export_pzfx_bytes};
-use curvebook_pdf::PdfVersion;
-use curvebook_render::TiffCompression;
+use curvebook_pdf::{PdfColorSpace, PdfVersion};
+use curvebook_render::{MAX_RASTER_DIM_PX, TiffCompression};
 use serde_json::json;
 
 use crate::error::CliError;
@@ -52,6 +52,22 @@ impl ExportFormat {
     }
 }
 
+/// Advanced figure and tabular export options shared by CLI `convert`/`export` and batch manifests.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AdvancedExportOptions {
+    pub transparent_bg: bool,
+    pub grayscale: bool,
+    pub jpeg_quality: Option<u8>,
+    pub tiff_compression: Option<TiffCompression>,
+    pub width_px: Option<u32>,
+    pub height_px: Option<u32>,
+    pub pdf_color_space: Option<PdfColorSpace>,
+    pub svg_precision: Option<u8>,
+    pub svg_outline_text: bool,
+    pub pdf_outline_text: bool,
+    pub tidy: Option<bool>,
+}
+
 /// Export configuration shared by `convert` and `batch`.
 pub struct ExportRequest<'a> {
     pub doc: &'a ProjectDocument,
@@ -64,6 +80,7 @@ pub struct ExportRequest<'a> {
     pub pdf_version: PdfVersion,
     pub embedded_truetype_font: Option<&'a [u8]>,
     pub experimental: bool,
+    pub advanced: AdvancedExportOptions,
 }
 
 /// Summary metadata produced after writing an export artifact.
@@ -98,6 +115,7 @@ struct ConvertArgs {
     pdf_version: PdfVersion,
     ttf_font: Option<String>,
     experimental: bool,
+    advanced: AdvancedExportOptions,
     json: bool,
 }
 
@@ -212,6 +230,7 @@ fn run_convert_or_export(args: &[String], command_name: &str, verb: &str) -> Res
             pdf_version: parsed.pdf_version,
             embedded_truetype_font: font_bytes.as_deref(),
             experimental: parsed.experimental,
+            advanced: parsed.advanced.clone(),
         })?;
 
         if parsed.json {
@@ -330,6 +349,18 @@ fn dirty_upstream_result_sheets_for_target(doc: &ProjectDocument, target_id: &Sh
 /// Parse a PDF specification version string (`1.4` or `1.7`).
 pub fn parse_pdf_version(raw: &str) -> Result<PdfVersion, CliError> {
     services::parse_pdf_version(raw).map_err(|_| CliError::Usage(format!("invalid --pdf-version `{}` (expected `1.4` or `1.7`)", raw.trim())))
+}
+
+/// Parse a PDF color space token (`srgb`, `rgb`, `cmyk`, `grayscale`, `gray`).
+pub fn parse_pdf_color_space(raw: &str) -> Result<PdfColorSpace, CliError> {
+    services::parse_pdf_color_space(raw)
+        .map_err(|_| CliError::Usage(format!("invalid --pdf-color-space `{}` (expected `srgb`, `rgb`, `cmyk`, `grayscale`, or `gray`)", raw.trim())))
+}
+
+/// Parse a TIFF compression codec token (`none`, `deflate`, `lzw`).
+pub fn parse_tiff_compression(raw: &str) -> Result<TiffCompression, CliError> {
+    services::parse_tiff_compression(raw)
+        .map_err(|_| CliError::Usage(format!("invalid --tiff-compression `{}` (expected `none`, `deflate`, or `lzw`)", raw.trim())))
 }
 
 /// Read and validate TrueType SFNT bytes from `path`.
@@ -583,15 +614,36 @@ fn build_cli_export_request(req: &ExportRequest<'_>) -> Result<(ExportArtifactRe
     let ExportFormat::Document(doc_format) = req.format else {
         return Err(CliError::Runtime(format!("format `{}` is exported directly", req.format.as_str())));
     };
+    if req.advanced.transparent_bg && !matches!(doc_format, DocumentExportFormat::Svg | DocumentExportFormat::Png | DocumentExportFormat::Tiff) {
+        return Err(CliError::Usage(format!(
+            "`transparent_bg` is not supported for `{}` exports (only `svg`, `png`, and `tiff` support transparent backgrounds)",
+            doc_format.as_str()
+        )));
+    }
+    if req.advanced.grayscale && !matches!(doc_format, DocumentExportFormat::Png | DocumentExportFormat::Tiff | DocumentExportFormat::Jpg) {
+        return Err(CliError::Usage(format!(
+            "`grayscale` is not supported for `{}` exports (only `png`, `tiff`, and `jpg` support raster grayscale)",
+            doc_format.as_str()
+        )));
+    }
     let mut spec = ExportOptionsSpec::new(doc_format);
     spec.pretty = req.pretty;
     spec.dpi = Some(req.dpi.unwrap_or(DEFAULT_EXPORT_DPI));
     spec.sizing = RasterSizingPolicy::StrictLimits;
-    spec.tiff_compression = TiffCompression::Deflate;
+    spec.transparent_bg = req.advanced.transparent_bg;
+    spec.grayscale = req.advanced.grayscale;
+    spec.jpeg_quality = req.advanced.jpeg_quality;
+    spec.tiff_compression = req.advanced.tiff_compression.unwrap_or(TiffCompression::Deflate);
+    spec.width_px = req.advanced.width_px;
+    spec.height_px = req.advanced.height_px;
+    spec.pdf_color_space = req.advanced.pdf_color_space.unwrap_or(PdfColorSpace::Srgb);
+    spec.svg_precision = req.advanced.svg_precision;
+    spec.svg_outline_text = req.advanced.svg_outline_text;
+    spec.pdf_outline_text = req.advanced.pdf_outline_text;
     spec.pdf_version = req.pdf_version;
     spec.embedded_ttf_font = req.embedded_truetype_font.map(<[u8]>::to_vec);
     spec.tab_index = req.tab_index;
-    spec.tidy = req.tab_index.is_none();
+    spec.tidy = req.advanced.tidy.unwrap_or(req.tab_index.is_none());
 
     let sheet_label = match doc_format {
         DocumentExportFormat::Svg
@@ -670,6 +722,7 @@ fn parse_export_or_convert_args(args: &[String], cmd_name: &str) -> Result<Conve
     let mut pdf_version = PdfVersion::Pdf17;
     let mut ttf_font = None;
     let mut experimental = false;
+    let mut advanced = AdvancedExportOptions::default();
     let mut json = false;
     let mut cursor = crate::FlagCursor::new(args);
 
@@ -678,6 +731,7 @@ fn parse_export_or_convert_args(args: &[String], cmd_name: &str) -> Result<Conve
             json = true;
         } else if cursor.take_bool("--experimental") {
             experimental = true;
+        } else if try_take_advanced_export_flag(&mut cursor, &mut advanced)? {
         } else if cursor.take_bool("--xlsx-fill-merged") {
             xlsx_fill_merged = true;
         } else if cursor.take_bool("--xlsx-extract-preamble") {
@@ -759,6 +813,7 @@ fn parse_export_or_convert_args(args: &[String], cmd_name: &str) -> Result<Conve
         pdf_version,
         ttf_font,
         experimental,
+        advanced,
         json,
     })
 }
@@ -792,6 +847,61 @@ fn resolve_io_positionals(positionals: &mut Vec<String>, explicit_out: Option<St
 
 fn parse_dpi_value(raw: &str) -> Result<u16, CliError> {
     services::parse_dpi_str(raw).map_err(|err| CliError::Usage(err.message().to_owned()))
+}
+
+fn try_take_advanced_export_flag(cursor: &mut crate::FlagCursor<'_>, advanced: &mut AdvancedExportOptions) -> Result<bool, CliError> {
+    if cursor.take_bool("--transparent-bg") {
+        advanced.transparent_bg = true;
+    } else if cursor.take_bool("--grayscale") {
+        advanced.grayscale = true;
+    } else if cursor.take_bool("--svg-outline-text") {
+        advanced.svg_outline_text = true;
+    } else if cursor.take_bool("--pdf-outline-text") {
+        advanced.pdf_outline_text = true;
+    } else if cursor.take_bool("--tidy") {
+        advanced.tidy = Some(true);
+    } else if cursor.take_bool("--no-tidy") {
+        advanced.tidy = Some(false);
+    } else if let Some(val) = cursor.take_value("--jpeg-quality", "--jpeg-quality requires an integer in 1..=100")? {
+        let q = val
+            .trim()
+            .parse::<u8>()
+            .ok()
+            .filter(|&v| (1..=100).contains(&v))
+            .ok_or_else(|| CliError::Usage(format!("invalid --jpeg-quality `{val}` (expected an integer in 1..=100)")))?;
+        advanced.jpeg_quality = Some(q);
+    } else if let Some(val) = cursor.take_value("--tiff-compression", "--tiff-compression requires `none`, `deflate`, or `lzw`")? {
+        advanced.tiff_compression = Some(parse_tiff_compression(val)?);
+    } else if let Some(val) = cursor.take_value("--width-px", "--width-px requires a positive integer pixel width")? {
+        let w = val
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|&v| (1..=MAX_RASTER_DIM_PX).contains(&v))
+            .ok_or_else(|| CliError::Usage(format!("invalid --width-px `{val}` (expected an integer in 1..={MAX_RASTER_DIM_PX})")))?;
+        advanced.width_px = Some(w);
+    } else if let Some(val) = cursor.take_value("--height-px", "--height-px requires a positive integer pixel height")? {
+        let h = val
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|&v| (1..=MAX_RASTER_DIM_PX).contains(&v))
+            .ok_or_else(|| CliError::Usage(format!("invalid --height-px `{val}` (expected an integer in 1..={MAX_RASTER_DIM_PX})")))?;
+        advanced.height_px = Some(h);
+    } else if let Some(val) = cursor.take_value("--pdf-color-space", "--pdf-color-space requires `srgb`, `rgb`, `cmyk`, `grayscale`, or `gray`")? {
+        advanced.pdf_color_space = Some(parse_pdf_color_space(val)?);
+    } else if let Some(val) = cursor.take_value("--svg-precision", "--svg-precision requires an integer in 1..=8")? {
+        let p = val
+            .trim()
+            .parse::<u8>()
+            .ok()
+            .filter(|&v| (1..=8).contains(&v))
+            .ok_or_else(|| CliError::Usage(format!("invalid --svg-precision `{val}` (expected an integer in 1..=8)")))?;
+        advanced.svg_precision = Some(p);
+    } else {
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 #[cfg(test)]

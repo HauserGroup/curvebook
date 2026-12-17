@@ -470,6 +470,104 @@ impl TaskRegistry {
         entry.outcome = TaskOutcome::Cancelled { message: String::from("task cancelled") };
         Ok(json!({}))
     }
+
+    /// List active and retained terminal tasks via `tasks/list`.
+    pub(crate) fn list_tasks(&self) -> Result<Value, (i64, String)> {
+        let now = Instant::now();
+        let Ok(mut guard) = self.inner.lock() else {
+            return Err((ERR_INTERNAL_ERROR, String::from("task registry lock unavailable")));
+        };
+        guard.prune_expired(now);
+        let tasks: Vec<Value> = guard
+            .tasks
+            .iter()
+            .map(|entry| match &entry.outcome {
+                TaskOutcome::Working => json!({
+                    "taskId": entry.id,
+                    "status": TaskStatus::Working.as_str(),
+                    "ttlMs": entry.ttl_ms,
+                    "pollIntervalMs": entry.poll_interval_ms,
+                }),
+                TaskOutcome::Completed { .. } => json!({
+                    "taskId": entry.id,
+                    "status": TaskStatus::Completed.as_str(),
+                    "ttlMs": entry.ttl_ms,
+                }),
+                TaskOutcome::Cancelled { message } => json!({
+                    "taskId": entry.id,
+                    "status": TaskStatus::Cancelled.as_str(),
+                    "statusMessage": message,
+                    "ttlMs": entry.ttl_ms,
+                }),
+                TaskOutcome::Failed { message, .. } => json!({
+                    "taskId": entry.id,
+                    "status": TaskStatus::Failed.as_str(),
+                    "statusMessage": message,
+                    "ttlMs": entry.ttl_ms,
+                }),
+            })
+            .collect();
+        Ok(json!({ "tasks": tasks }))
+    }
+
+    /// Return the underlying tool result payload for a completed task via `tasks/result`,
+    /// committing its updated headless [`Session`] if it has not been committed yet.
+    pub(crate) fn get_task_result(&self, task_id: &str, state: &mut McpServerState) -> Result<Value, (i64, String)> {
+        enum PendingCommit {
+            None,
+            Install { session: Box<Session>, sheet_inventory_changed: bool },
+        }
+
+        let current_generation = state.session_mutation_generation();
+        let now = Instant::now();
+        let (outcome_res, commit) = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return Err((ERR_INTERNAL_ERROR, String::from("task registry lock unavailable")));
+            };
+            guard.prune_expired(now);
+            let Some(entry) = guard.tasks.iter_mut().find(|entry| entry.id == task_id) else {
+                return Err((ERR_INVALID_PARAMS, format!("unknown or expired taskId: {task_id}")));
+            };
+
+            let mut conflict_failure: Option<(String, StructuredErrorPayload)> = None;
+            let mut commit = PendingCommit::None;
+
+            let res = match &mut entry.outcome {
+                TaskOutcome::Working => Err((ERR_INVALID_PARAMS, format!("taskId {task_id} is still working; poll tasks/get until completed"))),
+                TaskOutcome::Completed { result, updated_session, sheet_inventory_changed } => {
+                    if let Some(session) = updated_session.take() {
+                        if current_generation == entry.base_session_generation {
+                            commit = PendingCommit::Install { session, sheet_inventory_changed: *sheet_inventory_changed };
+                        } else {
+                            conflict_failure = Some(conflict_failure_parts());
+                        }
+                    }
+                    if let Some((ref message, _)) = conflict_failure {
+                        Err((ERR_INTERNAL_ERROR, message.clone()))
+                    } else {
+                        Ok(result.clone().into_value())
+                    }
+                }
+                TaskOutcome::Cancelled { message } => Err((ERR_INVALID_PARAMS, format!("taskId {task_id} was cancelled: {message}"))),
+                TaskOutcome::Failed { message, .. } => Err((ERR_INTERNAL_ERROR, message.clone())),
+            };
+
+            if let Some((message, error_payload)) = conflict_failure {
+                entry.outcome = TaskOutcome::Failed { message, error_payload };
+            }
+
+            (res, commit)
+        };
+
+        if let PendingCommit::Install { session, sheet_inventory_changed } = commit {
+            state.install_session(*session);
+            if sheet_inventory_changed {
+                state.queue_resources_list_changed();
+            }
+        }
+
+        outcome_res
+    }
 }
 
 /// Detect whether a `tools/call` request opted into the `io.modelcontextprotocol/tasks` extension

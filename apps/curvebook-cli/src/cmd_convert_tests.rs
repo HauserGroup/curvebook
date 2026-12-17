@@ -94,6 +94,7 @@ fn export_reports_pending_fit_as_figure_warning() {
         pdf_version: PdfVersion::default(),
         embedded_truetype_font: None,
         experimental: false,
+        advanced: super::AdvancedExportOptions::default(),
     })
     .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
@@ -298,6 +299,7 @@ fn gap_01_03_cli_convert_recalculates_dirty_analysis_and_warns_on_direct_dirty_t
         pdf_version: PdfVersion::default(),
         embedded_truetype_font: None,
         experimental: false,
+        advanced: super::AdvancedExportOptions::default(),
     })
     .unwrap();
     assert!(svg_summary.warnings.iter().any(|w| w.starts_with("pending_embedded_result_table: ")), "warnings: {:?}", svg_summary.warnings);
@@ -316,6 +318,7 @@ fn gap_01_03_cli_convert_recalculates_dirty_analysis_and_warns_on_direct_dirty_t
         pdf_version: PdfVersion::default(),
         embedded_truetype_font: None,
         experimental: false,
+        advanced: super::AdvancedExportOptions::default(),
     })
     .unwrap();
     assert!(csv_summary.warnings.iter().any(|w| w.starts_with("pending_result_sheet: ")), "csv warnings: {:?}", csv_summary.warnings);
@@ -398,4 +401,50 @@ fn confined_detect_export_format_and_load_project_reject_escapes_and_allow_unpac
     }
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn parse_convert_args_supports_advanced_export_flags() {
+    use curvebook_pdf::PdfColorSpace;
+    use curvebook_render::TiffCompression;
+
+    let args: Vec<String> = [
+        "in.curvebook",
+        "out.png",
+        "--transparent-bg",
+        "--grayscale",
+        "--jpeg-quality",
+        "85",
+        "--tiff-compression",
+        "lzw",
+        "--width-px",
+        "1200",
+        "--height-px",
+        "800",
+        "--pdf-color-space",
+        "cmyk",
+        "--svg-precision",
+        "4",
+        "--svg-outline-text",
+        "--pdf-outline-text",
+        "--no-tidy",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let parsed = super::parse_convert_args(&args).unwrap();
+    assert!(parsed.advanced.transparent_bg);
+    assert!(parsed.advanced.grayscale);
+    assert_eq!(parsed.advanced.jpeg_quality, Some(85));
+    assert_eq!(parsed.advanced.tiff_compression, Some(TiffCompression::Lzw));
+    assert_eq!(parsed.advanced.width_px, Some(1200));
+    assert_eq!(parsed.advanced.height_px, Some(800));
+    assert_eq!(parsed.advanced.pdf_color_space, Some(PdfColorSpace::Cmyk));
+    assert_eq!(parsed.advanced.svg_precision, Some(4));
+    assert!(parsed.advanced.svg_outline_text);
+    assert!(parsed.advanced.pdf_outline_text);
+    assert_eq!(parsed.advanced.tidy, Some(false));
+
+    let tidy_args: Vec<String> = ["in.curvebook", "out.csv", "--tidy"].into_iter().map(String::from).collect();
+    assert_eq!(super::parse_convert_args(&tidy_args).unwrap().advanced.tidy, Some(true));
 }

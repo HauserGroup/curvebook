@@ -100,8 +100,8 @@ pub use recovery::{
     find_concurrent_document_leases, is_isolated_journal_dir_name, is_lease_contention_error, open_or_fallback_isolated_dir, scan_recovery_root,
 };
 pub use registry::{
-    DESC_DOCX, DESC_PLATE_MAP, DESC_PPTX, ExportOptions, ExportSource, Exporter, FormatDescriptor, FormatKind, FormatRegistry, ImportOptions,
-    ImportPayload, Importer,
+    DESC_DOCX, DESC_JPG, DESC_PLATE_MAP, DESC_PPTX, ExportOptions, ExportSource, Exporter, FormatDescriptor, FormatKind, FormatRegistry,
+    ImportOptions, ImportPayload, Importer,
 };
 pub use schemas::{
     all_persisted_schemas, archive_manifest_schema, batch_v1_schema, document_schema, journal_record_schema, plate_map_schema, preferences_schema,

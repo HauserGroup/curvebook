@@ -396,11 +396,13 @@ impl DesktopHostRuntime {
         }
         let win_locale = self.window(window_id).map(|w| w.app().locale.clone()).unwrap_or_else(|_| String::from("en"));
         let outcome = match command_id {
-            "project.open" | "file.open" | "project.merge" | "file.open_unpacked_dir" => {
+            "project.open" | "file.open" | "project.merge" | "file.open_unpacked_dir" | "file.openUnpackedDir" => {
                 self.dispatch_native_open_or_merge_dialog(window_id, command_id, params, &win_locale, adapter.as_ref())?
             }
             "project.save" | "file.save" => self.execute_native_save_with_adapter(window_id, command_id, false, adapter.as_ref())?,
-            "project.saveAs" | "file.save_as" => self.execute_native_save_with_adapter(window_id, command_id, true, adapter.as_ref())?,
+            "project.saveAs" | "file.save_as" | "file.saveAs" => {
+                self.execute_native_save_with_adapter(window_id, command_id, true, adapter.as_ref())?
+            }
             "project.saveTemplate" => self.dispatch_native_save_template_dialog(window_id, &win_locale, adapter.as_ref())?,
             "ui.export.pzfx.open" => self.dispatch_interchange_export_open(window_id, InterchangeExportKind::Pzfx, &win_locale, adapter.as_ref())?,
             "project.exportPzfx" => self.dispatch_interchange_export_direct(window_id, InterchangeExportKind::Pzfx, &win_locale, adapter.as_ref())?,

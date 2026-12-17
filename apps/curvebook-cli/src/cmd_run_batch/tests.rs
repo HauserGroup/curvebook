@@ -399,3 +399,84 @@ fn deadline_watchdog_sets_cancelled_without_a_check_and_stops_on_drop() {
     std::thread::sleep(Duration::from_millis(20));
     assert!(!generous.cancelled.load(std::sync::atomic::Ordering::Relaxed), "dropping the watchdog must not cancel the run");
 }
+
+#[test]
+fn batch_exports_accept_jpg_jpeg_cbtemplate_and_advanced_options() {
+    use std::path::PathBuf;
+
+    use curvebook_engine::services::DocumentExportFormat;
+    use curvebook_pdf::PdfColorSpace;
+    use curvebook_render::TiffCompression;
+
+    use crate::cmd_convert::ExportFormat;
+
+    let resolver = PathResolver::Unconstrained { base_dir: PathBuf::from(".") };
+    let raw = json!([
+        {
+            "out": "fig.jpeg",
+            "format": "jpeg",
+            "grayscale": true,
+            "jpeg_quality": 88,
+            "width_px": 1024,
+            "height_px": 768
+        },
+        {
+            "out": "fig.svg",
+            "format": "svg",
+            "transparent_bg": true,
+            "svg_precision": 5,
+            "svg_outline_text": true
+        },
+        {
+            "out": "fig.pdf",
+            "format": "pdf",
+            "pdf_color_space": "cmyk",
+            "pdf_outline_text": true
+        },
+        {
+            "out": "fig.tiff",
+            "format": "tiff",
+            "tiff_compression": "lzw"
+        },
+        {
+            "out": "table.csv",
+            "format": "csv",
+            "tidy": false
+        },
+        {
+            "out": "study.cbtemplate",
+            "format": "cbtemplate"
+        }
+    ]);
+    let exports = super::parse_manifest_exports(Some(&raw), &resolver).unwrap();
+    assert_eq!(exports.len(), 6);
+    assert_eq!(exports[0].format, ExportFormat::Document(DocumentExportFormat::Jpg));
+    assert!(exports[0].advanced.grayscale);
+    assert_eq!(exports[0].advanced.jpeg_quality, Some(88));
+    assert_eq!(exports[0].advanced.width_px, Some(1024));
+    assert_eq!(exports[0].advanced.height_px, Some(768));
+    assert!(exports[1].advanced.transparent_bg);
+    assert_eq!(exports[1].advanced.svg_precision, Some(5));
+    assert!(exports[1].advanced.svg_outline_text);
+    assert_eq!(exports[2].advanced.pdf_color_space, Some(PdfColorSpace::Cmyk));
+    assert!(exports[2].advanced.pdf_outline_text);
+    assert_eq!(exports[3].advanced.tiff_compression, Some(TiffCompression::Lzw));
+    assert_eq!(exports[4].advanced.tidy, Some(false));
+    assert_eq!(exports[5].format, ExportFormat::Cbtemplate);
+}
+
+#[test]
+fn batch_info_set_note_uses_single_info_sheet_default() {
+    use curvebook_doc::{InfoSheet, ProjectDocument};
+    use curvebook_engine::Session;
+
+    let mut doc = ProjectDocument::new("Batch Notes").unwrap();
+    doc.add_info_sheet(InfoSheet::new_preseeded("info-1", "Study Notes").unwrap()).unwrap();
+    let mut session = Session::from_document(doc);
+    let commands =
+        vec![super::ParsedCommand { index: 0, id: None, cmd: String::from("info.setNote"), params: json!({ "text": "Batch note content" }) }];
+    let budget = super::RunBudget::default_budget();
+    let executed = super::execute_commands_with_budget(&mut session, commands, false, &budget).unwrap();
+    assert_eq!(executed.commands_executed, 1);
+    assert_eq!(session.document().info_sheets[0].notes_markdown, "Batch note content");
+}

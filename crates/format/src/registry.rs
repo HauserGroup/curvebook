@@ -206,6 +206,7 @@ impl FormatRegistry {
         reg.register_importer(Arc::new(CurveBookArchiveAdapter));
         reg.register_importer(Arc::new(UnpackedProjectDirAdapter));
         reg.register_importer(Arc::new(CbtemplateAdapter));
+        reg.register_importer(Arc::new(PlateMapPlaceholderAdapter));
         reg.register_importer(Arc::new(PrismAdapter));
         reg.register_importer(Arc::new(PzfxAdapter));
         reg.register_importer(Arc::new(XlsxAdapter));
@@ -215,6 +216,7 @@ impl FormatRegistry {
         reg.register_exporter(Arc::new(CurveBookArchiveAdapter));
         reg.register_exporter(Arc::new(UnpackedProjectDirAdapter));
         reg.register_exporter(Arc::new(CbtemplateAdapter));
+        reg.register_exporter(Arc::new(PlateMapPlaceholderAdapter));
         reg.register_exporter(Arc::new(PrismAdapter));
         reg.register_exporter(Arc::new(PzfxAdapter));
         reg.register_exporter(Arc::new(CsvAdapter));
@@ -223,6 +225,7 @@ impl FormatRegistry {
         reg.register_exporter(Arc::new(FigurePlaceholderExporter::new(DESC_SVG)));
         reg.register_exporter(Arc::new(FigurePlaceholderExporter::new(DESC_PDF)));
         reg.register_exporter(Arc::new(FigurePlaceholderExporter::new(DESC_PNG)));
+        reg.register_exporter(Arc::new(FigurePlaceholderExporter::new(DESC_JPG)));
         reg.register_exporter(Arc::new(FigurePlaceholderExporter::new(DESC_TIFF)));
         reg.register_exporter(Arc::new(FigurePlaceholderExporter::new(DESC_EMF)));
         reg.register_exporter(Arc::new(FigurePlaceholderExporter::new(DESC_PPTX)));
@@ -423,6 +426,9 @@ const DESC_PDF: FormatDescriptor =
     FormatDescriptor { id: "pdf", label: "Portable Document Format", extensions: &["pdf"], kind: FormatKind::FigureVector };
 const DESC_PNG: FormatDescriptor =
     FormatDescriptor { id: "png", label: "Portable Network Graphics", extensions: &["png"], kind: FormatKind::FigureRaster };
+/// Static format descriptor for JPEG raster figure exports.
+pub const DESC_JPG: FormatDescriptor =
+    FormatDescriptor { id: "jpg", label: "JPEG Image", extensions: &["jpg", "jpeg"], kind: FormatKind::FigureRaster };
 const DESC_TIFF: FormatDescriptor =
     FormatDescriptor { id: "tiff", label: "Tagged Image File Format", extensions: &["tiff", "tif"], kind: FormatKind::FigureRaster };
 const DESC_EMF: FormatDescriptor = FormatDescriptor { id: "emf", label: "Enhanced Metafile", extensions: &["emf"], kind: FormatKind::FigureVector };
@@ -726,6 +732,32 @@ impl Exporter for FigurePlaceholderExporter {
 
     fn export_bytes(&self, _source: ExportSource<'_>, _opts: &ExportOptions) -> Result<Vec<u8>, FormatError> {
         Err(FormatError::UnsupportedFormat { reason: format!("figure exporter `{}` requires a host rendering adapter", self.desc.id) })
+    }
+}
+
+struct PlateMapPlaceholderAdapter;
+
+impl Importer for PlateMapPlaceholderAdapter {
+    fn descriptor(&self) -> FormatDescriptor {
+        DESC_PLATE_MAP
+    }
+
+    fn import_bytes(&self, _bytes: &[u8], _opts: &ImportOptions) -> Result<ImportPayload, FormatError> {
+        Err(FormatError::UnsupportedFormat {
+            reason: String::from("plate map format `cbplate` requires `load_cbplate_file` rather than document import"),
+        })
+    }
+}
+
+impl Exporter for PlateMapPlaceholderAdapter {
+    fn descriptor(&self) -> FormatDescriptor {
+        DESC_PLATE_MAP
+    }
+
+    fn export_bytes(&self, _source: ExportSource<'_>, _opts: &ExportOptions) -> Result<Vec<u8>, FormatError> {
+        Err(FormatError::UnsupportedFormat {
+            reason: String::from("plate map format `cbplate` requires `save_cbplate_file` rather than document export"),
+        })
     }
 }
 
