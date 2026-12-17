@@ -7,14 +7,14 @@ use curvebook_doc::{
     NestedTable, OneWayAnovaSpec, OneWayMethod, RepeatedMeasuresDesign, ResultCell, SubcolumnMode, TableArchetype,
 };
 use curvebook_math::ConfidenceLevel;
-use curvebook_stats::anova::{RunBlockInput, run_blocked_comparison};
-use curvebook_stats::error::StatsError;
+use curvebook_stats_anova::{RunBlockInput, run_blocked_comparison};
+use curvebook_stats_core::error::StatsError;
 use curvebook_testkit::oracle::CaseFile;
 
 use crate::common::{run_kind, tab_by_id};
 
 fn load_two_group_oracles() -> CaseFile {
-    CaseFile::from_json_str("two_group.json", include_str!("../oracles/two_group.json")).expect("load two_group.json")
+    CaseFile::from_json_str("two_group.json", include_str!("../../../stats/tests/oracles/two_group.json")).expect("load two_group.json")
 }
 
 #[test]

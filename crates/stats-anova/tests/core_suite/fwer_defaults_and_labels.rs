@@ -1,12 +1,10 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 //! Earned tests for R33.11: family-wise follow-up defaults (`SP8.4`, `SPD15`)
 //! and interval/family labels (`SP8.6`, `SPD17`).
 
 use curvebook_doc::{
     AnalysisKind, IntervalCoverage, MultipleRowTestsSpec, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod, PValueStackSpec,
 };
-use curvebook_stats::anova::run_one_way_anova;
+use curvebook_stats_anova::run_one_way_anova;
 
 use crate::common::{col_sheet, run_kind, tab_by_id};
 

@@ -547,7 +547,12 @@ pub(super) fn check_oracle_case_files(
     cache: &mut CitationWorkspaceCache,
     violations: &mut Vec<CitationViolation>,
 ) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
-    let (mut oracle_kinds, mut referenced_generators) = (BTreeMap::new(), BTreeSet::new());
+    let (mut oracle_kinds, mut referenced_generators, mut all_included) = (BTreeMap::new(), BTreeSet::new(), BTreeSet::new());
+    for &crate_rel in ORACLE_CRATE_DIRS {
+        if is_real_dir(&root.join(crate_rel)) {
+            all_included.extend(collect_crate_included_paths(root, crate_rel, cache, violations)?);
+        }
+    }
     for &crate_rel in ORACLE_CRATE_DIRS {
         let oracles_dir = root.join(crate_rel).join("tests/oracles");
         if !is_real_dir(&oracles_dir) {
@@ -558,15 +563,14 @@ pub(super) fn check_oracle_case_files(
         if json_paths.is_empty() {
             continue;
         }
-        let included = collect_crate_included_paths(root, crate_rel, cache, violations)?;
         for path in json_paths {
             let rel = rel_slash(root, &path)?;
             if !is_regular_file(&path) {
                 push_cit(violations, &rel, 1, "oracle case file must be a regular file (symlinks are forbidden)");
                 continue;
             }
-            if !included.contains(&rel) {
-                push_cit(violations, &rel, 1, format!("orphan oracle case file: no `include_str!` in `{crate_rel}` resolves to `{rel}`"));
+            if !all_included.contains(&rel) {
+                push_cit(violations, &rel, 1, format!("orphan oracle case file: no `include_str!` in governed crates resolves to `{rel}`"));
             }
             let kinds = check_oracle_case_file_tools(root, &path, &rel, &mut referenced_generators, violations)?;
             oracle_kinds.insert(rel, kinds);

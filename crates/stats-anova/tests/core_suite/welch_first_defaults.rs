@@ -1,7 +1,7 @@
 //! Welch-first default and single-omnibus `WelchAnova` / `LognormalWelch` tests (`R33.10`, `SP4.2`).
 
 use curvebook_doc::{AnalysisKind, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod, TwoGroupMethod, TwoGroupSpec};
-use curvebook_stats::anova::unequal_variance_one_way_anova;
+use curvebook_stats_anova::unequal_variance_one_way_anova;
 
 use crate::common::{assert_close, col_sheet, group_input_slice, run_kind, scalar, tab_by_id};
 

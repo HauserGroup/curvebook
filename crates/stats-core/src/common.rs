@@ -16,8 +16,8 @@ use std::collections::HashSet;
 
 use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_doc::{
-    AnalysisSpec, Cell, CiBound, DataSheet, ObservationAccounting, PairedObservationAccounting, ResultCell, ResultScalarEntry, ResultSheet,
-    ResultStatus, ResultTab, ResultTabKind, SubcolumnMode, TableArchetype, VariableRole,
+    AnalysisKind, AnalysisSpec, Cell, ChecklistStatus, CiBound, DataSheet, ObservationAccounting, PairedObservationAccounting, ResultCell,
+    ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SubcolumnMode, TableArchetype, VariableRole,
 };
 pub use curvebook_doc::{
     KvTabBuilder, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, bool_cell, checklist_item,
@@ -999,6 +999,49 @@ pub fn next_combination(idx: &mut [usize], n: usize) -> bool {
         }
     }
     false
+}
+
+/// Attach shared post-analysis notes and assumption disclosures to a computed [`ResultSheet`].
+pub fn finalize_result_sheet(out: &mut ResultSheet, kind: &AnalysisKind) {
+    attach_positive_dependence_note(out, kind);
+    if !matches!(kind, AnalysisKind::PowerAnalysis(_) | AnalysisKind::PValueStack(_)) {
+        crate::assumptions::append_uncheckable_assumptions(&mut out.checklist, None);
+    }
+    attach_stated_null_and_assumptions(out, kind);
+}
+
+fn attach_stated_null_and_assumptions(out: &mut ResultSheet, kind: &AnalysisKind) {
+    let Some(spec) = curvebook_doc::test_assumptions_for_kind(kind) else {
+        return;
+    };
+    const TITLE: &str = "Null hypothesis and supporting assumptions";
+    if out.checklist.iter().any(|c| c.assumption == TITLE) {
+        return;
+    }
+    out.checklist.push(checklist_item(TITLE, ChecklistStatus::Info, Some(String::from(spec.test_label)), spec.format_summary()));
+}
+
+fn attach_positive_dependence_note(out: &mut ResultSheet, kind: &AnalysisKind) {
+    let procedure = match kind {
+        AnalysisKind::OneWayAnova(a) => Some(crate::multiplicity::MultiplicityProcedure::from(a.multiplicity.method)),
+        AnalysisKind::FactorialAnova(f) => Some(crate::multiplicity::MultiplicityProcedure::from(f.multiplicity.method)),
+        AnalysisKind::NestedComparison(n) => Some(crate::multiplicity::MultiplicityProcedure::from(n.multiplicity.method)),
+        AnalysisKind::Ancova(a) => Some(crate::multiplicity::MultiplicityProcedure::from(a.multiplicity.method)),
+        AnalysisKind::MultipleRowTTests(m) => Some(crate::multiplicity::MultiplicityProcedure::from(m.multiplicity.method)),
+        AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
+            Some(crate::multiplicity::MultiplicityProcedure::from(multiplicity.method))
+        }
+        _ => None,
+    };
+    if let Some(proc) = procedure
+        && let Some(note) = crate::multiplicity::positive_dependence_note(proc)
+    {
+        for tab in &mut out.tabs {
+            if tab.kind == ResultTabKind::MultipleComparisons && !tab.footnotes.iter().any(|f| f == note) {
+                tab.footnotes.push(String::from(note));
+            }
+        }
+    }
 }
 
 #[cfg(test)]

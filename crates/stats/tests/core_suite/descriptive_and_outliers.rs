@@ -3,12 +3,12 @@
 
 use crate::common::{
     assert_close, assert_close as assert_approx, cell_ci_finite, cell_num, col_sheet, grouped_sheet, mv_cells_sheet, presum_col_sheet, row_cell,
-    run_kind, scalar_ds, scalar_opt, spec_for, tab_by_id, tab_by_kind, xy_sheet,
+    run_kind, run_kind_sel, scalar_ds, scalar_opt, spec_for, tab_by_id, tab_by_kind, xy_sheet,
 };
 use curvebook_doc::{
-    AnalysisKind, Cell, ChecklistStatus, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveSpec, MultipleVariablesTable, OutlierSpec, ResultCell,
-    ResultTabKind, SheetId, SubcolumnAggregation, SubcolumnMode, SummarizedPoint, TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableColumn,
-    VariableRole, XyTable,
+    AnalysisKind, Cell, ChecklistStatus, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveSpec, GroupedTable, LeveneCenter, LeveneTestSpec,
+    MultipleVariablesTable, OutlierSpec, ResultCell, ResultTabKind, SheetId, SubcolumnAggregation, SubcolumnMode, SummarizedPoint, TableArchetype,
+    TableKind, TwoGroupMethod, TwoGroupSpec, VariableColumn, VariableRole, XyTable,
 };
 use curvebook_math::dist::{lilliefors_d_from_sorted, lilliefors_p_value, norm_cdf};
 use curvebook_math::sum::SummaryMoments;
@@ -23,6 +23,7 @@ use curvebook_stats::multiplicity::MultiplicityProcedure;
 use curvebook_stats::two_group::{
     levene_variance_test, mann_whitney_u, multiple_row_t_tests, unpaired_t_test, welch_t_test, welch_t_test_from_summary,
 };
+use curvebook_stats::variance_homogeneity::levene_test_groups;
 
 #[test]
 fn audit_67_68_69_93_100_descriptive_normality_outliers_and_empty_guards() {
@@ -664,4 +665,62 @@ fn cb016_bca_median_interval_is_translation_invariant_under_large_offset() {
         1e-9,
         "CB-016 descriptive BootstrapMedianUpper",
     );
+}
+
+fn levene_groups<'a>(gs: &'a [&'a [f64]]) -> Vec<(usize, &'a str, &'a [f64])> {
+    gs.iter().enumerate().map(|(i, g)| (i, "g", *g)).collect()
+}
+
+#[test]
+fn levene_slice_api_rejects_degenerate_inputs_with_typed_errors() {
+    for center in LeveneCenter::ALL {
+        assert!(matches!(
+            levene_test_groups(&levene_groups(&[&[1.0, 2.0, 3.0]]), center),
+            Err(StatsError::InsufficientSampleSize { context: "Levene test", required: 2, actual: 1 })
+        ));
+        assert!(matches!(levene_test_groups(&[], center), Err(StatsError::InsufficientSampleSize { actual: 0, .. })));
+        assert!(matches!(
+            levene_test_groups(&levene_groups(&[&[1.0, 2.0, 3.0], &[4.0]]), center),
+            Err(StatsError::InsufficientSampleSize { context: "Levene group", required: 2, actual: 1 })
+        ));
+        assert!(matches!(levene_test_groups(&levene_groups(&[&[1.0, 2.0, 3.0], &[]]), center), Err(StatsError::EmptyInput)));
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(matches!(levene_test_groups(&levene_groups(&[&[1.0, 2.0, 3.0], &[4.0, bad, 6.0]]), center), Err(StatsError::Math(_))));
+        }
+        for zero_spread in
+            [&[&[5.0, 5.0, 5.0][..], &[7.0, 7.0]][..], &[&[1.0, 3.0], &[2.0, 8.0], &[4.0, 4.5]], &[&[0.1, 0.3], &[1e6 + 0.1, 1e6 + 0.3]]]
+        {
+            assert!(matches!(levene_test_groups(&levene_groups(zero_spread), center), Err(StatsError::ZeroVariance { .. })));
+        }
+    }
+}
+
+#[test]
+fn levene_slice_api_matches_legacy_routine_on_regular_data() {
+    let a = [23.1, 25.4, 21.8, 24.0, 26.2, 22.7];
+    let b = [18.5, 20.1, 17.9, 21.3, 19.2, 18.8, 20.6];
+    for (center, use_median) in [(LeveneCenter::Median, true), (LeveneCenter::Mean, false)] {
+        let new = levene_test_groups(&levene_groups(&[&a, &b]), center).unwrap();
+        let old = levene_variance_test(&[&a, &b], use_median).unwrap();
+        assert_eq!((new.test, new.groups.len(), new.groups[1].n), (old, 2, 7));
+    }
+    let legacy = levene_variance_test(&[&[5.0, 5.0, 5.0], &[7.0, 7.0]], true).unwrap();
+    assert_eq!((legacy.f_statistic, legacy.p_value), (0.0, 1.0));
+}
+
+#[test]
+fn levene_sheet_api_rejects_incompatible_and_invalid_inputs() {
+    let kind = AnalysisKind::LeveneTest(LeveneTestSpec::default());
+    let het = col_sheet("src", &[("A", &[1.0, 2.0, 4.0]), ("B", &[2.0, 5.0, 9.0, 1.0]), ("C", &[3.0, 3.5, 2.5])]);
+    assert!(run_kind_sel(&het, kind.clone(), Vec::new()).is_ok());
+    assert!(matches!(run_kind_sel(&het, kind.clone(), vec![1]), Err(StatsError::InsufficientSampleSize { actual: 1, .. })));
+    assert!(matches!(run_kind_sel(&het, kind.clone(), vec![0, 7]), Err(StatsError::MissingColumn { index: 7 })));
+    assert!(matches!(run_kind_sel(&het, kind.clone(), vec![0, 0]), Err(StatsError::InvalidParameter { name: "selected_data_sets", .. })));
+
+    let grouped = DataSheet::new("src", "src", TableArchetype::Grouped(GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 2).unwrap())).unwrap();
+    assert!(matches!(run_kind_sel(&grouped, kind.clone(), Vec::new()), Err(StatsError::IncompatibleTable { actual: TableKind::Grouped, .. })));
+
+    let summary_sheet =
+        DataSheet::new("src", "src", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::PrecomputedError, 2, 2).unwrap())).unwrap();
+    assert!(matches!(run_kind_sel(&summary_sheet, kind, Vec::new()), Err(StatsError::RequiresRawReplicates)));
 }

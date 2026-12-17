@@ -925,3 +925,13 @@ fn d1_contingency_reciprocal_or_percentages_and_large_n_fallback() {
     assert!(main_tab.footnotes.iter().any(|f| f.contains("1,000,000")));
     assert!(sh_big.checklist.iter().any(|c| c.assumption == "Fisher exact large-N fallback"));
 }
+
+#[test]
+fn contingency_selected_data_sets_skips_unselected_column() {
+    let ct_full = contingency_sheet("ctf", &[&[30, 999, 12], &[10, 1, 28]]);
+    let ct_ref = contingency_sheet("ctr", &[&[30, 12], &[10, 28]]);
+    assert_eq!(
+        scalar(&run_kind_sel(&ct_full, AnalysisKind::Contingency(ContingencySpec::default()), vec![0, 2]).unwrap(), "Chi-square"),
+        scalar(&run_kind(&ct_ref, AnalysisKind::Contingency(ContingencySpec::default())).unwrap(), "Chi-square")
+    );
+}

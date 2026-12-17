@@ -15,4 +15,4 @@ pub mod formula_design;
 pub mod multiplicity;
 pub mod primitives;
 
-pub use error::StatsError;
+pub use error::{CancellableStatsError, StatsError};
