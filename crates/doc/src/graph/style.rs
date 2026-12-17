@@ -1,6 +1,6 @@
 //! Selective style cloning (`graph.applyStyleFrom`) and graphical data object style helpers.
 
-use curvebook_palette::{FillPattern, MarkerShape, MarkerStyle, PaletteId, Rgba8};
+use curvebook_palette::{FillPattern, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8};
 
 use super::annotations::GraphAnnotation;
 use super::series::{ColorChannelMapping, GraphicalDataObject, MultivariatePlotMode, SeriesSpec, default_marker_shape, recolor_gdo};
@@ -80,13 +80,14 @@ fn gdo_matches_palette_swatch(gdo: &GraphicalDataObject, swatch: Rgba8) -> bool 
 
 fn gdo_marker(gdo: &GraphicalDataObject) -> Option<&MarkerStyle> {
     match gdo {
-        GraphicalDataObject::ScatterAndLine { marker, .. } | GraphicalDataObject::BeforeAfterLines { marker, .. } => marker.as_ref(),
+        GraphicalDataObject::ScatterAndLine { marker, .. }
+        | GraphicalDataObject::BeforeAfterLines { marker, .. }
+        | GraphicalDataObject::Raincloud { marker, .. } => marker.as_ref(),
         GraphicalDataObject::AlignedDotPlot { marker, .. } => Some(marker),
         GraphicalDataObject::BarWithReplicates { .. }
         | GraphicalDataObject::FloatingBar { .. }
         | GraphicalDataObject::BoxAndWhisker { .. }
         | GraphicalDataObject::Violin { .. }
-        | GraphicalDataObject::Raincloud { .. }
         | GraphicalDataObject::KaplanMeierStep { .. }
         | GraphicalDataObject::PartsOfWhole { .. } => None,
     }
@@ -121,11 +122,24 @@ impl GraphicalDataObject {
             Self::AlignedDotPlot { marker, .. } => {
                 marker.shape = shape;
             }
+            Self::Raincloud { fill_color, stroke_color, marker, .. } => {
+                if let Some(m) = marker {
+                    m.shape = shape;
+                } else {
+                    *marker = Some(MarkerStyle {
+                        shape,
+                        fill_mode: MarkerFillMode::Filled,
+                        size_pt: 3.2,
+                        fill_color: fill_color.with_alpha(255),
+                        stroke_color: *stroke_color,
+                        stroke_width_pt: 0.0,
+                    });
+                }
+            }
             Self::BarWithReplicates { .. }
             | Self::FloatingBar { .. }
             | Self::BoxAndWhisker { .. }
             | Self::Violin { .. }
-            | Self::Raincloud { .. }
             | Self::KaplanMeierStep { .. }
             | Self::PartsOfWhole { .. } => {}
         }

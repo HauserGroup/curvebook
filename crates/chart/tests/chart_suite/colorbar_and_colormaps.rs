@@ -343,8 +343,8 @@ fn nonlinear_color_scale_log10_and_symlog10_decoupled_from_ramp() -> TestResult 
         "expected Log10 decade ticks 10 and 100 on colorbar, got {texts_log:?}"
     );
 
-    // 2. Symlog10 { linthresh: 1.0 } across [-100, 100] on DivergingBlueRed + 6 bins.
-    // Transformed coordinates: -100 -> -3, -10 -> -2, -1 -> -1, 0 -> 0, 0.5 -> 0.5, 1 -> 1, 10 -> 2, 100 -> 3.
+    // 2. Symlog10 { linthresh: 1.0 } across [-100, 100] on DivergingBlueRed using the unified smooth
+    //    `sgn(u) * log10(1 + |u| / linthresh)` transform shared with `AxisScale::Symlog10`.
     let div = ColorRamp::Named { id: ColormapId::DivergingBlueRed, reversed: false };
     let symlog_color = ColorChannelMapping::Continuous {
         column: 2,
@@ -369,10 +369,12 @@ fn nonlinear_color_scale_log10_and_symlog10_decoupled_from_ramp() -> TestResult 
     let (doc_sym, gs_sym) = build_bubble_doc(&symlog_pts, symlog_color)?;
     let scene_sym = compile_graph(&gs_sym, &doc_sym)?;
     let fills_sym = bubble_marker_fills(&scene_sym);
-    let expected_ts = [0.0, 1.0 / 6.0, 2.0 / 6.0, 0.5, 3.5 / 6.0, 4.0 / 6.0, 5.0 / 6.0, 1.0];
-    for (i, (fill, &t)) in fills_sym.iter().zip(expected_ts.iter()).enumerate() {
+    let axis_symlog = curvebook_math::AxisScale::Symlog10 { linthresh: 1.0 };
+    for (i, (fill, &(_, _, z))) in fills_sym.iter().zip(symlog_pts.iter()).enumerate() {
+        let v = z.expect("finite symlog z");
+        let t = axis_symlog.normalize_in_domain(v, -100.0, 100.0).expect("axis symlog normalize");
         let exp = div.sample(t);
-        assert_eq!((fill.r, fill.g, fill.b), (exp.r, exp.g, exp.b), "symlog bubble {i} at t={t}");
+        assert_eq!((fill.r, fill.g, fill.b), (exp.r, exp.g, exp.b), "symlog bubble {i} (v={v}) at t={t}");
     }
     let texts_sym = scene_texts(&scene_sym);
     assert!(texts_sym.iter().any(|t| t == "0"), "expected 0 tick on symlog colorbar, got {texts_sym:?}");
@@ -407,5 +409,76 @@ fn nonlinear_color_scale_log10_and_symlog10_decoupled_from_ramp() -> TestResult 
     let scene_bad = compile_graph(&gs_bad, &doc_bad)?;
     assert!(scene_bad.warnings.iter().any(|w| w.code == "invalid_symlog_linthresh"));
     assert_eq!(heatmap_tile_fills(&scene_bad).len(), 3);
+    Ok(())
+}
+
+#[test]
+fn symlog10_colorbar_and_axis_place_ticks_at_identical_normalized_positions() -> TestResult {
+    let linthresh = 1.0;
+    let lo = -100.0;
+    let hi = 100.0;
+
+    // 1. Compile a bubble graph with a Symlog10 colorbar over [-100, 100].
+    let color = ColorChannelMapping::Continuous {
+        column: 2,
+        ramp: ColorRamp::Named { id: ColormapId::DivergingBlueRed, reversed: false },
+        domain_clamp: Some((lo, hi)),
+        scale: ColorScale::Symlog10 { linthresh },
+        color_bins: None,
+        lowclip: None,
+        highclip: None,
+        nan_color: None,
+    };
+    let pts = [(1.0, -100.0, Some(-100.0)), (2.0, 0.0, Some(0.0)), (3.0, 100.0, Some(100.0))];
+    let (doc, mut gs) = build_bubble_doc(&pts, color)?;
+    gs.spec.y_axis.segments[0].scale = curvebook_math::AxisScale::Symlog10 { linthresh };
+    gs.spec.y_axis.segments[0].min = Some(lo);
+    gs.spec.y_axis.segments[0].max = Some(hi);
+    let scene = compile_graph(&gs, &doc)?;
+
+    // Locate the colorbar gradient border rect (right of the plot area, stroked black, no fill).
+    let plot_r = scene.plot_rect_pt;
+    let grad_rect = scene
+        .primitives
+        .iter()
+        .find_map(|p| {
+            if let ScenePrimitive::Path { path, fill: None, stroke: Some(_), clip: None } = p
+                && path.commands.len() == 5
+                && let (Some(PathCmd::MoveTo(p0)), Some(PathCmd::LineTo(p1)), Some(PathCmd::LineTo(p2))) =
+                    (path.commands.first(), path.commands.get(1), path.commands.get(2))
+                && p0.x > plot_r.right()
+            {
+                let w = (p1.x - p0.x).abs();
+                let h = (p2.y - p1.y).abs();
+                if w >= 6.0 && h >= 20.0 {
+                    return Some((p0.x, p0.y, w, h));
+                }
+            }
+            None
+        })
+        .expect("expected colorbar border rect right of plot area");
+    let (bar_x, bar_y, bar_w, bar_h) = grad_rect;
+    let bar_bottom = bar_y + bar_h;
+
+    // Collect numeric tick labels positioned to the right of the colorbar.
+    let axis_scale = curvebook_math::AxisScale::Symlog10 { linthresh };
+    let mut matched_ticks = 0usize;
+    for prim in &scene.primitives {
+        if let ScenePrimitive::Text(t) = prim
+            && t.anchor_pt.x > bar_x + bar_w
+            && let Ok(val) = t.rich.plain_text().trim().replace('\u{2212}', "-").parse::<f64>()
+        {
+            let t_axis = axis_scale.normalize_in_domain(val, lo, hi).expect("axis normalize_in_domain");
+            // Invert colorbar's baseline vertical offset `offset = 4 * tc * (2 - tc)` in `draw_colorbar`.
+            let expected_y = bar_bottom - t_axis * bar_h + 4.0 * t_axis * (2.0 - t_axis);
+            assert!(
+                (t.anchor_pt.y - expected_y).abs() < 1e-6,
+                "colorbar tick {val}: rendered y={} != axis-derived expected y={expected_y}",
+                t.anchor_pt.y
+            );
+            matched_ticks += 1;
+        }
+    }
+    assert!(matched_ticks >= 3, "expected at least 3 matched numeric colorbar ticks (including 0), got {matched_ticks}");
     Ok(())
 }

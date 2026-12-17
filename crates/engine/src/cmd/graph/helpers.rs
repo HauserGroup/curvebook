@@ -434,10 +434,12 @@ fn resize_gdo(gdo: &mut GraphicalDataObject, mode: CanvasResizeMode, scale_1d: f
         GraphicalDataObject::KaplanMeierStep { stroke_width_pt, .. } => {
             scale_stroke_or_clamp(stroke_width_pt, mode, scale_1d, "km.stroke_width_pt")?;
         }
-        GraphicalDataObject::BoxAndWhisker { .. }
-        | GraphicalDataObject::Violin { .. }
-        | GraphicalDataObject::Raincloud { .. }
-        | GraphicalDataObject::PartsOfWhole { .. } => {}
+        GraphicalDataObject::Raincloud { marker, .. } => {
+            if let Some(m) = marker {
+                resize_marker_style(m, mode, scale_1d)?;
+            }
+        }
+        GraphicalDataObject::BoxAndWhisker { .. } | GraphicalDataObject::Violin { .. } | GraphicalDataObject::PartsOfWhole { .. } => {}
     }
     Ok(())
 }

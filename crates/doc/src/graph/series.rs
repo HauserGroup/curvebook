@@ -205,6 +205,10 @@ pub enum GraphicalDataObject {
         /// Raw replicate point placement rule (`DeterministicBeeswarm` or `AlignedColumn`).
         #[serde(default)]
         point_style: ReplicateOverlayStyle,
+        /// Optional marker shape, fill mode, size, and colours for raw replicate points; `None`
+        /// defaults to filled circles using the series `fill_color`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        marker: Option<MarkerStyle>,
     },
     /// Min-to-max floating range bar spanning `[min(y), max(y)]` with optional summary line.
     FloatingBar {
@@ -440,8 +444,9 @@ pub enum ColorScale {
     /// Common (base-10) logarithmic mapping `log10(v)` over strictly positive `v > 0`.
     #[serde(alias = "log10", alias = "log")]
     Log10,
-    /// Symmetric logarithmic mapping linear on `[-linthresh, +linthresh]` and logarithmic
-    /// (`sign(v) * (1 + log10(|v| / linthresh))`) outside (`linthresh > 0`, finite).
+    /// Smooth bi-symmetric base-10 logarithmic mapping `sgn(v) * log10(1 + |v| / linthresh)`
+    /// (`linthresh > 0`, finite; Webber 2012), shared with [`crate::AxisScale::Symlog10`] so
+    /// colour bars and axes with the same threshold place ticks at identical normalized positions.
     #[serde(alias = "symlog10", alias = "symlog")]
     Symlog10 {
         /// Positive finite linear-threshold half-width around zero.
@@ -466,13 +471,7 @@ impl ColorScale {
                 }
                 v.log10()
             }
-            Self::Symlog10 { linthresh } => {
-                if !linthresh.is_finite() || linthresh <= 0.0 {
-                    return None;
-                }
-                let abs_v = v.abs();
-                if abs_v <= linthresh { v / linthresh } else { v.signum() * (1.0 + (abs_v / linthresh).log10()) }
-            }
+            Self::Symlog10 { linthresh } => return curvebook_math::symlog10_transform(v, linthresh),
         };
         out.is_finite().then_some(out)
     }
@@ -486,13 +485,7 @@ impl ColorScale {
         let out = match self {
             Self::Linear => t,
             Self::Log10 => 10.0_f64.powf(t),
-            Self::Symlog10 { linthresh } => {
-                if !linthresh.is_finite() || linthresh <= 0.0 {
-                    return None;
-                }
-                let abs_t = t.abs();
-                if abs_t <= 1.0 { t * linthresh } else { t.signum() * linthresh * 10.0_f64.powf(abs_t - 1.0) }
-            }
+            Self::Symlog10 { linthresh } => return curvebook_math::symlog10_inverse(t, linthresh),
         };
         let in_domain = match self {
             Self::Linear | Self::Symlog10 { .. } => out.is_finite(),
@@ -672,10 +665,15 @@ pub(super) fn recolor_gdo(gdo: &mut GraphicalDataObject, swatch: Rgba8) {
             marker.fill_color = swatch;
             marker.stroke_color = swatch;
         }
-        GraphicalDataObject::BoxAndWhisker { fill_color, .. }
-        | GraphicalDataObject::Violin { fill_color, .. }
-        | GraphicalDataObject::Raincloud { fill_color, .. } => {
+        GraphicalDataObject::BoxAndWhisker { fill_color, .. } | GraphicalDataObject::Violin { fill_color, .. } => {
             *fill_color = swatch.with_alpha(fill_color.a);
+        }
+        GraphicalDataObject::Raincloud { fill_color, marker, .. } => {
+            *fill_color = swatch.with_alpha(fill_color.a);
+            if let Some(m) = marker {
+                m.fill_color = swatch.with_alpha(m.fill_color.a);
+                m.stroke_color = swatch;
+            }
         }
         GraphicalDataObject::BeforeAfterLines { marker, line_color, .. } => {
             *line_color = swatch;

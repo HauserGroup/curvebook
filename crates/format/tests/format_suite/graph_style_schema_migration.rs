@@ -27,6 +27,7 @@ fn styled_project() -> Result<ProjectDocument, Box<dyn std::error::Error>> {
         whiskers: WhiskerMethod::Tukey1_5Iqr,
         clip_to_observed_range: true,
         point_style: ReplicateOverlayStyle::DeterministicBeeswarm,
+        marker: None,
     };
     gs.spec.series[1].fill_pattern = FillPattern::Cross;
     doc.add_data_sheet(ds)?;
