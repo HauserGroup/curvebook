@@ -31,7 +31,7 @@
 // Legacy dense matrix/solver indexing (FA-SEC23-03); string_slice remains denied and all 14 I/O/boundary/app crates enforce workspace indexing_slicing = "deny".
 #![deny(missing_docs)]
 
-pub mod anova;
+pub use curvebook_stats_anova as anova;
 pub use curvebook_stats_core::{assumptions, common, error, exact_min_p, formula_design, multiplicity};
 pub mod bootstrap;
 pub mod categorical;
