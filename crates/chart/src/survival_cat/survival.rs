@@ -141,11 +141,14 @@ pub(super) fn compile_survival(
     let draw_excluded = crate::should_draw_excluded_points(&graph.spec);
     let excl_marker = crate::excluded_point_marker_style(style.marker_diameter_pt);
     let mut direct_candidates = Vec::with_capacity(cohorts.len());
+    let cohort_count = cohorts.len();
     for (idx, cohort) in cohorts.iter().enumerate() {
         let cohort_scale = km_cohort_y_scale(&graph.spec, cohort.display_metric);
+        let slot_idx = graph.spec.series.get(idx).and_then(|s| s.palette_slot).unwrap_or(idx);
+        let step_dash = crate::hatching::resolve_line_dash_style(LineDashStyle::Solid, graph.spec.palette, slot_idx, cohort_count, legacy_v1);
         let group_id = crate::cartesian::series_group_id(idx, &cohort.label);
         scene.with_group(group_id, |scene| {
-            draw_single_km_cohort(scene, cohort, &x_axis, &y_axis, cohort_scale, legacy_v1);
+            draw_single_km_cohort(scene, cohort, &x_axis, &y_axis, cohort_scale, step_dash, legacy_v1);
             if draw_excluded && !cohort.excluded_times.is_empty() {
                 for &t in &cohort.excluded_times {
                     if !t.is_finite() {
@@ -172,7 +175,7 @@ pub(super) fn compile_survival(
             Some(_) => false,
             None => cohort.show_greenwood_ci,
         };
-        let mut entry = LegendEntry::line(cohort.label.clone(), cohort.color, LineDashStyle::Solid);
+        let mut entry = LegendEntry::line(cohort.label.clone(), cohort.color, step_dash);
         if !legacy_v1 && show_ci_band {
             let dash = cohort.ci_dashed.then_some(LineDashStyle::Dashed);
             entry = entry.with_band(cohort.color.with_alpha(if cohort.ci_dashed { 28 } else { 52 }), dash);
@@ -916,6 +919,7 @@ fn draw_single_km_cohort(
     x_axis: &SegmentedAxis,
     y_axis: &SegmentedAxis,
     scale_pct: f64,
+    step_dash: LineDashStyle,
     legacy_v1: bool,
 ) {
     let r = scene.plot_rect_pt;
@@ -937,7 +941,7 @@ fn draw_single_km_cohort(
     scene.primitives.push(ScenePrimitive::Path {
         path: step_path,
         fill: None,
-        stroke: Some(solid_stroke(cohort.color, cohort.stroke_width_pt, LineDashStyle::Solid)),
+        stroke: Some(solid_stroke(cohort.color, cohort.stroke_width_pt, step_dash)),
         clip: Some(stroke_clip),
     });
 

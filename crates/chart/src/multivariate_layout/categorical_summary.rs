@@ -307,14 +307,16 @@ fn draw_categorical_summary_slot(scene: &mut ChartScene, slot: &CatSlotComputed,
     }
 
     if let (Some(eb), Some(center_y), Some((err_lo, err_hi))) = (draw.y_error_bars, slot.center_opt, slot.err_bounds) {
-        emit_directional_error_bar(
-            scene,
-            cx,
-            center_y,
-            err_lo,
-            err_hi,
-            AxisErrorTarget { axis: draw.y_axis, is_vertical: true, spec: &eb, default_color: Rgba8::BLACK, clip: r },
-        );
+        scene.with_group("error-bars", |scene| {
+            emit_directional_error_bar(
+                scene,
+                cx,
+                center_y,
+                err_lo,
+                err_hi,
+                AxisErrorTarget { axis: draw.y_axis, is_vertical: true, spec: &eb, default_color: Rgba8::BLACK, clip: r },
+            );
+        });
         if !matches!(eb.direction, ErrorBarDirection::LowerOnly) {
             top_data_val = top_data_val.max(err_hi);
         }

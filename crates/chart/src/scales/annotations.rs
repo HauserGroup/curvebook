@@ -162,6 +162,10 @@ pub fn legend_entries_from_graph_spec(graph: &GraphSpec, doc: &ProjectDocument) 
         let slot_idx = series.palette_slot.unwrap_or(idx);
         if entry.is_box_swatch {
             entry.fill_pattern = crate::hatching::resolve_fill_pattern(series.fill_pattern, graph.palette, slot_idx, series_count, legacy_v1);
+        } else if let Some(dash) = entry.dash_style
+            && !matches!(series.gdo, curvebook_doc::GraphicalDataObject::BeforeAfterLines { .. })
+        {
+            entry.dash_style = Some(crate::hatching::resolve_line_dash_style(dash, graph.palette, slot_idx, series_count, legacy_v1));
         }
         entries.push(entry);
     }

@@ -904,3 +904,54 @@ fn nested_methods_report_states_unit_count_and_linked_graph_summary() -> Result<
     );
     Ok(())
 }
+
+#[test]
+fn f45_manuscript_methods_report_emits_linked_figure_error_bar_and_whisker_metrics() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, ErrorBarMetric, ErrorBarSpec, GraphSheet, GraphicalDataObject, WhiskerMethod};
+    use curvebook_palette::Rgba8;
+
+    let mut doc = ProjectDocument::default();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 5)?;
+    col.data_sets[0].title = String::from("Ctrl");
+    col.data_sets[1].title = String::from("Tx");
+    for (c, vals) in [[1.0, 2.0, 3.0, 4.0, 5.0], [5.0, 6.0, 7.0, 8.0, 9.0]].into_iter().enumerate() {
+        for (r, v) in vals.into_iter().enumerate() {
+            col.data_sets[c].cells[r][0] = Cell::number(v);
+        }
+    }
+    let ds = DataSheet::new(SheetId::new("f45-ds"), "Groups", TableArchetype::Column(col))?;
+    doc.add_data_sheet(ds.clone())?;
+
+    let mut eb_graph = GraphSheet::new_uninitialized_for_data(SheetId::new("f45-g-eb"), &ds)?;
+    eb_graph.title = String::from("Bar Summary");
+    for s in &mut eb_graph.spec.series {
+        s.y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sem, ..ErrorBarSpec::default() });
+    }
+    doc.add_graph_sheet(eb_graph)?;
+
+    let mut box_graph = GraphSheet::new_uninitialized_for_data(SheetId::new("f45-g-box"), &ds)?;
+    box_graph.title = String::from("Box Summary");
+    for s in &mut box_graph.spec.series {
+        s.y_error_bars = None;
+        s.gdo = GraphicalDataObject::BoxAndWhisker {
+            whiskers: WhiskerMethod::Percentile10To90,
+            fill_color: Rgba8::rgb(180, 190, 200),
+            stroke_color: Rgba8::BLACK,
+            show_outliers: true,
+            show_all_points: false,
+        };
+    }
+    doc.add_graph_sheet(box_graph)?;
+
+    let spec = AnalysisSpec::new(SheetId::new("f45-res"), ds.id.clone(), AnalysisKind::DescriptiveStats(Default::default()))?;
+    let res = curvebook_stats::run_analysis(&ds, &spec)?;
+    doc.add_result_sheet(res)?;
+
+    let report = generate_methods_report_with_scope(&doc, &SheetId::new("f45-res"), ReportFormat::PlainText, ReportScope::Methods)?;
+    assert!(report.contains("error bars represent SEM"), "expected SEM error-bar disclosure in manuscript methods report:\n{report}");
+    assert!(
+        report.contains("box-plot whiskers represent 10\u{2013}90th percentile"),
+        "expected box-plot whisker disclosure in manuscript methods report:\n{report}"
+    );
+    Ok(())
+}

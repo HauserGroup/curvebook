@@ -387,10 +387,12 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> V
                 _ => None,
             }
         };
-        let line_dash = match &series_spec.gdo {
+        let slot_idx = series_spec.palette_slot.unwrap_or(idx);
+        let raw_line_dash = match &series_spec.gdo {
             GraphicalDataObject::ScatterAndLine { line: Some(l), .. } => l.dash_style,
             _ => LineDashStyle::Solid,
         };
+        let line_dash = crate::hatching::resolve_line_dash_style(raw_line_dash, spec.palette, slot_idx, series_count, legacy_v1);
         let swatch_fill = if let Some(sc) = shade_swatch_color {
             Some(sc.with_alpha(120))
         } else {
@@ -408,7 +410,6 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> V
                 _ => None,
             }
         };
-        let slot_idx = series_spec.palette_slot.unwrap_or(idx);
         let box_fill_pattern = if shade_swatch_color.is_some() {
             curvebook_palette::FillPattern::Solid
         } else {
@@ -955,11 +956,12 @@ fn render_xy_series(
     );
 
     // 2b. Vertical bars when series GDO is `BarWithReplicates`
+    let series_pos = graph_spec.series.iter().position(|s| std::ptr::eq(s, spec)).unwrap_or(spec.data_set_index);
+    let slot_idx = spec.palette_slot.unwrap_or(series_pos);
+    let series_count = graph_spec.series.len();
     let mut bars_emitted_points = false;
     if is_bar {
-        let series_pos = graph_spec.series.iter().position(|s| std::ptr::eq(s, spec)).unwrap_or(spec.data_set_index);
-        let slot_idx = spec.palette_slot.unwrap_or(series_pos);
-        let fill_pattern = crate::hatching::resolve_fill_pattern(spec.fill_pattern, graph_spec.palette, slot_idx, graph_spec.series.len(), legacy_v1);
+        let fill_pattern = crate::hatching::resolve_fill_pattern(spec.fill_pattern, graph_spec.palette, slot_idx, series_count, legacy_v1);
         bars_emitted_points =
             render_xy_bars(scene, data, &summary_markers, &XyBarRenderCtx { override_idx, spec, y_axis, dy_pt, clip, legacy_v1, fill_pattern });
     }
@@ -971,12 +973,14 @@ fn render_xy_series(
 
     // 4. Connecting lines (either per-replicate longitudinal trajectories or summary-center polyline)
     if is_spaghetti && !data.replicates.is_empty() {
-        let line_style = line_opt.unwrap_or(curvebook_doc::ConnectingLineStyle {
+        let mut line_style = line_opt.unwrap_or(curvebook_doc::ConnectingLineStyle {
             kind: LineConnectionKind::PointToPoint,
             dash_style: LineDashStyle::Solid,
             stroke_width_pt: 1.25,
             color: data.default_color,
         });
+        line_style.dash_style =
+            crate::hatching::resolve_line_dash_style(line_style.dash_style, graph_spec.palette, slot_idx, series_count, legacy_v1);
         render_replicate_trajectories(
             scene,
             override_idx,
@@ -991,7 +995,8 @@ fn render_xy_series(
             },
         );
     } else if let Some(line_style) = line_opt {
-        let stroke = stroke_with_dash(line_style.color, line_style.stroke_width_pt, line_style.dash_style);
+        let dash = crate::hatching::resolve_line_dash_style(line_style.dash_style, graph_spec.palette, slot_idx, series_count, legacy_v1);
+        let stroke = stroke_with_dash(line_style.color, line_style.stroke_width_pt, dash);
         let cell_paths = build_clipped_xy_cell_paths(&data_runs, x_axis, y_axis, line_style.kind, (dx_pt, dy_pt), clip);
         for (_, cell_clip, path) in cell_paths {
             scene.primitives.push(ScenePrimitive::Path { path, fill: None, stroke: Some(stroke), clip: Some(cell_clip) });

@@ -450,6 +450,9 @@ fn graph_create_one_per_data_set_y_title_atomic_cap_and_undo() {
     for (idx, v) in ids.iter().enumerate() {
         let g = gs(&session, v.as_str().unwrap());
         assert_eq!((g.spec.series.len(), g.spec.series[0].data_set_index, g.spec.y_axis.title.as_str()), (1, idx, "Normalized Signal"));
+        assert!(!g.title.is_empty(), "navigator graph.title should be populated");
+        assert!(g.spec.title.is_empty(), "figure paper spec.title must stay empty when params.title is None (§2.1)");
+        assert!(!g.spec.custom_title);
     }
     assert_eq!(session.document().graph_sheets.len(), 3);
     ok_typed(&mut session, undo_cmd());

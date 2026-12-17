@@ -189,6 +189,40 @@ impl BubbleSizeScale {
     }
 }
 
+/// Compute evenly spaced discrete bubble radius in `[min_radius_pt, max_radius_pt]` for
+/// a categorical level at zero-based index `level_idx` out of `level_count`.
+#[must_use]
+pub fn categorical_bubble_radius(level_idx: usize, level_count: usize, min_radius_pt: f64, max_radius_pt: f64) -> f64 {
+    let lo_raw = if min_radius_pt.is_finite() { min_radius_pt } else { 2.0 };
+    let hi_raw = if max_radius_pt.is_finite() { max_radius_pt } else { 12.0 };
+    let lo = lo_raw.min(hi_raw).max(1.2);
+    let hi = hi_raw.max(lo_raw).max(lo);
+    if level_count <= 1 {
+        return 0.5 * (lo + hi);
+    }
+    let t = (level_idx.min(level_count - 1) as f64) / ((level_count - 1) as f64);
+    lo + (hi - lo) * t
+}
+
+fn build_guide_rows_with_categories(scale: &BubbleSizeScale, categories: Option<&[(String, f64)]>) -> Vec<GuideRow> {
+    if let Some(cats) = categories
+        && !cats.is_empty()
+    {
+        let mut rows: Vec<GuideRow> = cats
+            .iter()
+            .map(|(label, radius_pt)| GuideRow {
+                mark: BubbleMarkKind::Positive { radius_pt: *radius_pt, clamped_to_min: false },
+                label: label.clone(),
+            })
+            .collect();
+        if scale.missing_count > 0 {
+            rows.push(GuideRow { mark: scale.map(None), label: String::from("No size") });
+        }
+        return rows;
+    }
+    build_guide_rows(scale)
+}
+
 fn build_guide_rows(scale: &BubbleSizeScale) -> Vec<GuideRow> {
     let mut rows: Vec<GuideRow> = Vec::new();
     if scale.max_abs > 0.0 {
@@ -231,10 +265,16 @@ fn build_guide_rows(scale: &BubbleSizeScale) -> Vec<GuideRow> {
 /// Reserve width in points for the bubble size guide in the right gutter.
 #[must_use]
 pub fn bubble_size_guide_width_pt(scale: &BubbleSizeScale, title: &str) -> f64 {
+    bubble_size_guide_width_pt_with_categories(scale, title, None)
+}
+
+/// Reserve width in points for a continuous or categorical bubble size guide in the right gutter.
+#[must_use]
+pub fn bubble_size_guide_width_pt_with_categories(scale: &BubbleSizeScale, title: &str, categories: Option<&[(String, f64)]>) -> f64 {
     let typography = curvebook_text::ExportTypography::bundled_only();
     let heading = if title.trim().is_empty() { "Size" } else { title.trim() };
     let title_w = curvebook_text::measure_text_pt_with_typography(&RichText::plain(heading), 8.5, typography, None).width_pt;
-    let rows = build_guide_rows(scale);
+    let rows = build_guide_rows_with_categories(scale, categories);
     let max_mark_r = rows.iter().map(|row| row.mark.radius_pt()).fold(scale.max_radius_pt.max(2.0), f64::max);
     let max_label_w = rows
         .iter()
@@ -251,7 +291,19 @@ struct GuideRow {
 
 /// Draw the bubble size guide using the exact same [`BubbleSizeScale::map`] function as plot marks (`F5.1`).
 pub fn draw_bubble_size_guide(scene: &mut ChartScene, scale: &BubbleSizeScale, title: &str, rect: RectPt, style: &ResolvedFigureStyle) {
-    let rows = build_guide_rows(scale);
+    draw_bubble_size_guide_with_categories(scene, scale, title, None, rect, style);
+}
+
+/// Draw a continuous or discrete categorical bubble size guide (`F5.1`).
+pub fn draw_bubble_size_guide_with_categories(
+    scene: &mut ChartScene,
+    scale: &BubbleSizeScale,
+    title: &str,
+    categories: Option<&[(String, f64)]>,
+    rect: RectPt,
+    style: &ResolvedFigureStyle,
+) {
+    let rows = build_guide_rows_with_categories(scale, categories);
     if rows.is_empty() {
         return;
     }

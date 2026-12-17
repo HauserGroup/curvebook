@@ -19,6 +19,8 @@ pub(crate) use results_hooks::format_compact_f64;
 mod workspace_dialogs;
 
 #[cfg(test)]
+mod preflight_tests;
+#[cfg(test)]
 mod tests;
 
 use curvebook_chart::{ChartScene, PreflightIssue};
@@ -692,9 +694,20 @@ impl CanvasDialogState {
         )
     }
 
-    /// Refresh [`Self::preflight_issues`] directly from a compiled [`ChartScene`] (`QOL-8`).
+    /// Refresh [`Self::preflight_issues`] directly from a compiled [`ChartScene`] (`QOL-8`, `FD12`).
     pub fn refresh_preflight(&mut self, scene: &ChartScene) {
-        self.preflight_issues = curvebook_chart::preflight_check_scene(scene);
+        self.preflight_issues = if self.export_figure.format.is_vector() {
+            curvebook_chart::preflight_check_scene(scene)
+        } else {
+            let typography = curvebook_text::ExportTypography::default();
+            curvebook_chart::preflight_check_scene_for_raster(
+                scene,
+                &typography,
+                self.export_figure.width_px,
+                self.export_figure.height_px,
+                self.export_figure.dpi,
+            )
+        };
     }
 
     /// Synchronize inspector/dialog state when navigating to `sheet_id`.

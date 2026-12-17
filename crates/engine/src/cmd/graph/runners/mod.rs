@@ -142,7 +142,7 @@ pub(crate) fn exec_graph_create(ctx: &mut Ctx<'_>, params: GraphCreateParams) ->
             let mut graph = proto.clone();
             graph.id = gid;
             graph.title = title.clone();
-            graph.spec.title = title;
+            graph.spec.title = if params.title.is_some() { title } else { String::new() };
             graph.spec.custom_title = params.title.is_some();
             graph.spec.primary_source_sheet_id = data_id.clone();
             let mut single_series = proto_series.clone();
@@ -214,7 +214,7 @@ pub(crate) fn exec_graph_create(ctx: &mut Ctx<'_>, params: GraphCreateParams) ->
         && let Some(ref res_title) = res_title_opt
     {
         graph.title = res_title.clone();
-        graph.spec.title = res_title.clone();
+        graph.spec.title.clear();
     }
     graph.spec.primary_source_sheet_id = data_id.clone();
     for series in &mut graph.spec.series {
