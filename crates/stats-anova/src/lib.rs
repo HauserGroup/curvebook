@@ -148,3 +148,24 @@ pub use run_blocked::{RunBlockInput, RunBlockedComparisonResult, RunBlockedContr
 pub use sheet::factorial::{grouped_rm_has_incomplete_subjects, run_factorial_anova};
 pub use sheet::nested::run_nested_analysis;
 pub use sheet::one_way::run_one_way_anova;
+
+use curvebook_doc::{AnalysisKind, AnalysisSpec, DataSheet, ResultSheet};
+use curvebook_stats_core::common;
+use curvebook_stats_core::error::StatsError;
+
+/// Dispatch any ANOVA, ANCOVA, or nested-comparison [`AnalysisSpec`] handled by
+/// `curvebook-stats-anova` against a [`DataSheet`] and produce a finalized [`ResultSheet`].
+pub fn run_anova_analysis(sheet: &DataSheet, spec: &AnalysisSpec) -> Result<ResultSheet, StatsError> {
+    common::enforce_summary_mode_matrix(sheet, &spec.kind)?;
+    let mut out = match &spec.kind {
+        AnalysisKind::OneWayAnova(a) => run_one_way_anova(sheet, spec, a)?,
+        AnalysisKind::FactorialAnova(f) => run_factorial_anova(sheet, spec, f)?,
+        AnalysisKind::NestedComparison(n) => run_nested_analysis(sheet, spec, n)?,
+        AnalysisKind::Ancova(anc) => run_ancova_analysis(sheet, spec, anc)?,
+        _ => {
+            return Err(StatsError::IncompatibleAnalysisSpec { expected: "one-way, factorial, nested, or ANCOVA analysis" });
+        }
+    };
+    common::finalize_result_sheet(&mut out, &spec.kind);
+    Ok(out)
+}

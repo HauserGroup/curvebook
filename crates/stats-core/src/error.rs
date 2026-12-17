@@ -159,3 +159,60 @@ impl From<SummaryModeViolation> for StatsError {
         }
     }
 }
+
+/// Error returned by cooperatively cancellable statistical dispatch entry points.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CancellableStatsError {
+    /// Computation stopped cleanly because the caller's cancellation flag was set.
+    Cancelled,
+    /// Underlying statistical validation or computation failure.
+    Stats(StatsError),
+}
+
+impl fmt::Display for CancellableStatsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cancelled => f.write_str("statistical analysis cancelled by caller"),
+            Self::Stats(err) => fmt::Display::fmt(err, f),
+        }
+    }
+}
+
+impl std::error::Error for CancellableStatsError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Cancelled => None,
+            Self::Stats(err) => Some(err),
+        }
+    }
+}
+
+impl From<StatsError> for CancellableStatsError {
+    fn from(value: StatsError) -> Self {
+        Self::Stats(value)
+    }
+}
+
+impl From<MathError> for CancellableStatsError {
+    fn from(value: MathError) -> Self {
+        Self::Stats(StatsError::from(value))
+    }
+}
+
+impl From<DocError> for CancellableStatsError {
+    fn from(value: DocError) -> Self {
+        Self::Stats(StatsError::from(value))
+    }
+}
+
+impl From<SummaryPointError> for CancellableStatsError {
+    fn from(value: SummaryPointError) -> Self {
+        Self::Stats(StatsError::from(value))
+    }
+}
+
+impl From<SummaryModeViolation> for CancellableStatsError {
+    fn from(value: SummaryModeViolation) -> Self {
+        Self::Stats(StatsError::from(value))
+    }
+}

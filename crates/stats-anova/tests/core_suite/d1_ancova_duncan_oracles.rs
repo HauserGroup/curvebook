@@ -5,12 +5,15 @@ use curvebook_doc::{
     AnalysisKind, AnalysisSpec, AncovaSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, MultipleVariablesTable, MultiplicityMethod,
     MultiplicitySpec, OneWayAnovaSpec, OneWayMethod, ResultCell, SheetId, SumOfSquaresType, TableArchetype, VariableRole,
 };
-use curvebook_stats::run_analysis;
+use curvebook_stats_anova::run_anova_analysis;
 use curvebook_testkit::oracle::CaseFile;
 
 fn load_ancova_posthoc_oracles() -> CaseFile {
-    CaseFile::from_json_str("crates/stats/tests/oracles/ancova_posthoc_oracles.json", include_str!("../oracles/ancova_posthoc_oracles.json"))
-        .expect("valid R 4.6.1 ANCOVA/post-hoc oracle case file")
+    CaseFile::from_json_str(
+        "crates/stats/tests/oracles/ancova_posthoc_oracles.json",
+        include_str!("../../../stats/tests/oracles/ancova_posthoc_oracles.json"),
+    )
+    .expect("valid R 4.6.1 ANCOVA/post-hoc oracle case file")
 }
 
 fn cell_num(cell: &ResultCell) -> f64 {
@@ -64,7 +67,7 @@ fn d1_oracle_general_ancova_type1_type3_emms_homogeneity_and_pairwise_match_r_4_
         }),
     )
     .unwrap();
-    let rs3 = run_analysis(&sheet, &spec_t3).unwrap();
+    let rs3 = run_anova_analysis(&sheet, &spec_t3).unwrap();
 
     let slopes_tab = rs3.tabs.iter().find(|t| t.id == "ancova-covariate-slopes").unwrap();
     let emm_tab = rs3.tabs.iter().find(|t| t.id == "ancova-adjusted-means").unwrap();
@@ -91,7 +94,7 @@ fn d1_oracle_general_ancova_type1_type3_emms_homogeneity_and_pairwise_match_r_4_
         }),
     )
     .unwrap();
-    let rs1 = run_analysis(&sheet, &spec_t1).unwrap();
+    let rs1 = run_anova_analysis(&sheet, &spec_t1).unwrap();
     let tbl1 = rs1.tabs.iter().find(|t| t.id == "ancova-table").unwrap();
 
     oracles.assert_case(
@@ -143,7 +146,7 @@ fn d1_oracle_one_way_anova_duncan_and_holm_bonferroni_match_r_4_5_2() {
     let sheet = DataSheet::new(SheetId::new("col-dunc"), "Duncan & Holm", TableArchetype::Column(ct)).unwrap();
 
     // 1. Holm-Bonferroni full One-Way ANOVA pipeline
-    let res_holm = run_analysis(
+    let res_holm = run_anova_analysis(
         &sheet,
         &AnalysisSpec::new(
             SheetId::new("res-holm"),
@@ -160,7 +163,7 @@ fn d1_oracle_one_way_anova_duncan_and_holm_bonferroni_match_r_4_5_2() {
     let actual_holm: Vec<f64> = res_holm.pairwise_comparisons.iter().map(|p| p.raw_p_or_q).collect();
 
     // 2. Duncan multiple-range test full One-Way ANOVA pipeline
-    let res_dunc = run_analysis(
+    let res_dunc = run_anova_analysis(
         &sheet,
         &AnalysisSpec::new(
             SheetId::new("res-dunc"),

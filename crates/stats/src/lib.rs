@@ -54,12 +54,11 @@ pub mod survival;
 pub mod two_group;
 pub mod variance_homogeneity;
 
-use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_doc::{AnalysisKind, AnalysisSpec, DataSheet, ResultSheet};
 
-pub use curvebook_stats_core::error::StatsError;
+pub use curvebook_stats_core::error::{CancellableStatsError, StatsError};
 pub use power::{
     CorrelationPowerMethod, OneSidedDirection, PowerAnalysisRequest, PowerAnalysisResult, PowerCurvePoint, PowerEffectSpec, PowerSolveTarget,
     PowerTestFamily, SensitivityCell, SurvivalPowerMethod, TailMode, TwoProportionsMethod, compute_power_curve, compute_sensitivity_table,
@@ -69,64 +68,6 @@ pub use retrodesign::{
     DEFAULT_RANGE_SWEEP_POINTS, DesignAnalysisOutcome, DesignAnalysisSummary, DesignCurvePoint, MAX_RANGE_SWEEP_POINTS, RetrodesignPoint,
     design_analysis_supports_family, retrodesign, retrodesign_range,
 };
-
-/// Error returned by cooperatively cancellable statistical dispatch entry points such as
-/// [`run_analysis_cancellable`] and [`two_group::brunner_munzel_with_options`].
-#[derive(Debug, Clone, PartialEq)]
-pub enum CancellableStatsError {
-    /// Computation stopped cleanly because the caller's cancellation flag was set.
-    Cancelled,
-    /// Underlying statistical validation or computation failure.
-    Stats(StatsError),
-}
-
-impl fmt::Display for CancellableStatsError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Cancelled => f.write_str("statistical analysis cancelled by caller"),
-            Self::Stats(err) => fmt::Display::fmt(err, f),
-        }
-    }
-}
-
-impl std::error::Error for CancellableStatsError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Cancelled => None,
-            Self::Stats(err) => Some(err),
-        }
-    }
-}
-
-impl From<StatsError> for CancellableStatsError {
-    fn from(value: StatsError) -> Self {
-        Self::Stats(value)
-    }
-}
-
-impl From<curvebook_math::MathError> for CancellableStatsError {
-    fn from(value: curvebook_math::MathError) -> Self {
-        Self::Stats(StatsError::from(value))
-    }
-}
-
-impl From<curvebook_doc::DocError> for CancellableStatsError {
-    fn from(value: curvebook_doc::DocError) -> Self {
-        Self::Stats(StatsError::from(value))
-    }
-}
-
-impl From<curvebook_doc::SummaryPointError> for CancellableStatsError {
-    fn from(value: curvebook_doc::SummaryPointError) -> Self {
-        Self::Stats(StatsError::from(value))
-    }
-}
-
-impl From<curvebook_doc::SummaryModeViolation> for CancellableStatsError {
-    fn from(value: curvebook_doc::SummaryModeViolation) -> Self {
-        Self::Stats(StatsError::from(value))
-    }
-}
 
 /// High-level families of statistical analyses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,49 +183,6 @@ pub fn run_analysis_cancellable(
             Err(CancellableStatsError::Stats(StatsError::IncompatibleAnalysisSpec { expected: "computed statistical analysis (imported snapshot)" }))
         }
     }?;
-    attach_positive_dependence_note(&mut out, &spec.kind);
-    if !matches!(spec.kind, AnalysisKind::PowerAnalysis(_) | AnalysisKind::PValueStack(_)) {
-        assumptions::append_uncheckable_assumptions(&mut out.checklist, None);
-    }
-    attach_stated_null_and_assumptions(&mut out, &spec.kind);
+    common::finalize_result_sheet(&mut out, &spec.kind);
     Ok(out)
-}
-
-fn attach_stated_null_and_assumptions(out: &mut ResultSheet, kind: &AnalysisKind) {
-    let Some(spec) = curvebook_doc::test_assumptions_for_kind(kind) else {
-        return;
-    };
-    const TITLE: &str = "Null hypothesis and supporting assumptions";
-    if out.checklist.iter().any(|c| c.assumption == TITLE) {
-        return;
-    }
-    out.checklist.push(common::checklist_item(
-        TITLE,
-        curvebook_doc::ChecklistStatus::Info,
-        Some(String::from(spec.test_label)),
-        spec.format_summary(),
-    ));
-}
-
-fn attach_positive_dependence_note(out: &mut ResultSheet, kind: &AnalysisKind) {
-    let procedure = match kind {
-        AnalysisKind::OneWayAnova(a) => Some(multiplicity::MultiplicityProcedure::from(a.multiplicity.method)),
-        AnalysisKind::FactorialAnova(f) => Some(multiplicity::MultiplicityProcedure::from(f.multiplicity.method)),
-        AnalysisKind::NestedComparison(n) => Some(multiplicity::MultiplicityProcedure::from(n.multiplicity.method)),
-        AnalysisKind::Ancova(a) => Some(multiplicity::MultiplicityProcedure::from(a.multiplicity.method)),
-        AnalysisKind::MultipleRowTTests(m) => Some(multiplicity::MultiplicityProcedure::from(m.multiplicity.method)),
-        AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
-            Some(multiplicity::MultiplicityProcedure::from(multiplicity.method))
-        }
-        _ => None,
-    };
-    if let Some(proc) = procedure
-        && let Some(note) = multiplicity::positive_dependence_note(proc)
-    {
-        for tab in &mut out.tabs {
-            if tab.kind == curvebook_doc::ResultTabKind::MultipleComparisons && !tab.footnotes.iter().any(|f| f == note) {
-                tab.footnotes.push(String::from(note));
-            }
-        }
-    }
 }

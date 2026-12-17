@@ -13,10 +13,6 @@ use curvebook_stats::categorical::fisher_exact_2x2;
 use curvebook_stats::column::{normality_battery, one_sample_t_test, one_sample_wilcoxon, summarize_column};
 use curvebook_stats::glm_ext::multiple_linear_regression_weighted;
 use curvebook_stats::lognormal::{lognormal_one_way_ordinary, lognormal_welch_t_test, one_sample_ratio_t_test};
-use curvebook_stats::multiplicity::{
-    adjust_benjamini_hochberg, adjust_benjamini_yekutieli, adjust_bonferroni, adjust_hochberg, adjust_holm_bonferroni, adjust_holm_sidak,
-    adjust_hommel, adjust_sidak, adjust_two_stage_bky,
-};
 use curvebook_stats::multivariate::{consensus_optimal_k, pca_analysis, pearson_correlation, spearman_correlation};
 use curvebook_stats::power::{PowerAnalysisRequest, solve_power};
 use curvebook_stats::regression::{multiple_linear_regression, multiple_logistic_regression, multiple_poisson_regression};
@@ -99,48 +95,6 @@ proptest! {
         assert_approx_eq(mw_raw.u_a, mw_exp.u_a, 1e-12, 1e-12, "Mann-Whitney U_a monotone invariance");
         assert_approx_eq(mw_raw.p_value, mw_exp.p_value, 1e-12, 1e-12, "Mann-Whitney p monotone invariance");
         assert!((0.0..=1.0).contains(&mw_raw.p_value));
-    }
-
-    #[test]
-    fn prop_multiplicity_monotone_and_bounded(
-        raw_p in prop::collection::vec(0.0_f64..=1.0_f64, 1..=30),
-    ) {
-        let holm = adjust_holm_bonferroni(&raw_p);
-        let hochberg = adjust_hochberg(&raw_p);
-        let hommel = adjust_hommel(&raw_p);
-        let bonf = adjust_bonferroni(&raw_p);
-        for ((&hm, &hb), (&hl, &bf)) in hommel.iter().zip(&hochberg).zip(holm.iter().zip(&bonf)) {
-            prop_assert!(hm <= hb + 1e-12, "Hommel {hm} > Hochberg {hb}");
-            prop_assert!(hb <= hl + 1e-12, "Hochberg {hb} > Holm {hl}");
-            prop_assert!(hl <= bf + 1e-12, "Holm {hl} > Bonferroni {bf}");
-        }
-        let adjusted_sets = [
-            (bonf, true),
-            (adjust_sidak(&raw_p), true),
-            (holm, true),
-            (hochberg, true),
-            (hommel, true),
-            (adjust_holm_sidak(&raw_p), true),
-            (adjust_benjamini_hochberg(&raw_p), true),
-            (adjust_benjamini_yekutieli(&raw_p), true),
-            (adjust_two_stage_bky(&raw_p, 0.05), false),
-        ];
-        for (adj, enforce_ge_raw) in &adjusted_sets {
-            prop_assert_eq!(adj.len(), raw_p.len());
-            for (&r, &a) in raw_p.iter().zip(adj.iter()) {
-                prop_assert!((0.0..=1.0).contains(&a), "adjusted p out of [0,1]: {a}");
-                if *enforce_ge_raw {
-                    prop_assert!(a + 1e-15 >= r, "adjusted p {a} < raw p {r}");
-                }
-            }
-            for i in 0..raw_p.len() {
-                for j in 0..raw_p.len() {
-                    if raw_p[i] <= raw_p[j] {
-                        prop_assert!(adj[i] <= adj[j] + 1e-12, "monotonicity violated: p[i]={}<=p[j]={}, adj[i]={}>adj[j]={}", raw_p[i], raw_p[j], adj[i], adj[j]);
-                    }
-                }
-            }
-        }
     }
 
     #[test]

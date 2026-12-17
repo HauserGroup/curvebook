@@ -4,13 +4,10 @@
 #[path = "../common/mod.rs"]
 mod common;
 
-mod anova;
-mod anova_reml;
 mod assumptions_and_small_n;
 mod cld_published_oracles;
 mod contingency_and_categorical;
 mod contracts_and_guards;
-mod d1_ancova_duncan_oracles;
 mod d1_core_gap_oracles;
 mod d1_edge_matrix;
 mod d1_extended_stats_oracles;
@@ -22,7 +19,6 @@ mod effect_size_cis;
 mod engine_smoke;
 mod exact_min_p;
 mod frequency_distribution;
-mod fwer_defaults_and_labels;
 mod glm_cox_r23_5_oracles;
 mod lognormal_anova_kmeans_oracles;
 mod manova_cif_cmh_scheffe_oracles;
@@ -37,7 +33,6 @@ mod prop_stats;
 mod regression;
 mod relations;
 mod robust_spread_and_shift;
-mod run_blocked_and_singular_reml;
 mod seeded_stats;
 mod stated_nulls_and_defaults;
 mod stats_v9_no_n_modes;
@@ -45,4 +40,3 @@ mod summary_mode_matrix_oracles;
 mod survival;
 mod trimmed_yuen;
 mod two_group_and_nonparametric;
-mod welch_first_defaults;

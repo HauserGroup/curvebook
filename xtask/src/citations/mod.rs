@@ -40,7 +40,7 @@ pub const ALLOWLIST: &[AllowlistedModule] = &[
     allow("crates/stats-core/src/lib.rs", "Crate-root module declarations and public re-exports only"),
     allow("crates/stats-core/src/error.rs", "Structured StatsError enum and Display/Error trait implementations only"),
     allow("crates/stats-core/src/primitives/mod.rs", "Primitives submodule declarations and re-exports only"),
-    allow("crates/stats-anova/src/lib.rs", "Crate-root module declarations and public re-exports only"),
+    allow("crates/stats-anova/src/lib.rs", "Crate-root module declarations, public re-exports, and AnalysisKind dispatch to cited submodules"),
     allow("crates/stats/src/lib.rs", "Crate-root module declarations, re-exports, and AnalysisKind dispatch to cited submodules"),
     allow("crates/fit/src/lib.rs", "Crate-root module declarations and public re-exports only"),
     allow("crates/fit/src/error.rs", "Structured FitError, FitStatus, and ParameterStatus types without numerical routines"),
@@ -69,40 +69,7 @@ pub const ALLOWLIST: &[AllowlistedModule] = &[
 pub const ORACLE_COVERAGE_ALLOWLIST: &[AllowlistedModule] = &[
     allow("crates/math/src/format.rs", "Decimal/significant-figure string formatting primitives verified by exact unit tests"),
     allow("crates/stats-core/src/assumptions.rs", "ResultSheet checklist plumbing for uncheckable study-design assumptions and small-sample notes"),
-    allow(
-        "crates/stats-core/src/multiplicity.rs",
-        "Oracle-verified by sibling submodule crates/stats-core/src/multiplicity_tests.rs (unit_oracles.json) and crates/stats/tests/core_suite/multiplicity.rs",
-    ),
     allow("crates/stats-core/src/multiplicity_tab.rs", "ResultTab formatting plumbing for pairwise multiplicity tables"),
-    allow(
-        "crates/stats-anova/src/effect_sizes.rs",
-        "Oracle-verified in crates/stats/tests/core_suite/{anova.rs,effect_size_cis.rs,d1_reference_oracles.rs}",
-    ),
-    allow(
-        "crates/stats-anova/src/factorial.rs",
-        "Oracle-verified in crates/stats/tests/core_suite/{anova.rs,d1_reference_oracles.rs} and mixed_reml_and_anova.json",
-    ),
-    allow("crates/stats-anova/src/nested.rs", "Oracle-verified in crates/stats/tests/core_suite/{anova.rs,anova_reml.rs,d1_reference_oracles.rs}"),
-    allow(
-        "crates/stats-anova/src/nonparametric.rs",
-        "Oracle-verified in crates/stats/tests/core_suite/{anova.rs,d1_reference_oracles.rs,d1_extended_stats_oracles.rs}",
-    ),
-    allow(
-        "crates/stats-anova/src/one_way.rs",
-        "Oracle-verified in crates/stats/tests/nist_strd.rs and crates/stats/tests/core_suite/{anova.rs,trimmed_yuen.rs,d1_reference_oracles.rs}",
-    ),
-    allow("crates/stats-anova/src/reml/ar1.rs", "Oracle-verified in crates/stats/tests/core_suite/anova_reml.rs and mixed_reml_and_anova.json"),
-    allow("crates/stats-anova/src/reml/multi_vc.rs", "Oracle-verified in crates/stats/tests/core_suite/anova_reml.rs and mixed_reml_and_anova.json"),
-    allow(
-        "crates/stats-anova/src/reml/random_intercept.rs",
-        "Oracle-verified in crates/stats/tests/core_suite/{anova_reml.rs,run_blocked_and_singular_reml.rs} and mixed_reml_and_anova.json",
-    ),
-    allow(
-        "crates/stats-anova/src/reml_unstructured.rs",
-        "Oracle-verified in crates/stats/tests/core_suite/anova_reml.rs and mixed_reml_and_anova.json",
-    ),
-    allow("crates/stats-anova/src/rm_two_way.rs", "Oracle-verified in crates/stats/tests/core_suite/{anova.rs,d1_reference_oracles.rs}"),
-    allow("crates/stats-anova/src/run_blocked.rs", "Oracle-verified in crates/stats/tests/core_suite/run_blocked_and_singular_reml.rs"),
     allow(
         "crates/stats-anova/src/sheet/factorial/mod.rs",
         "ResultSheet wrapper delegating factorial/REML computation to oracle-verified stats-anova submodules",
