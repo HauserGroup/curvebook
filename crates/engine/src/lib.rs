@@ -20,7 +20,7 @@ pub use error::EngineError;
 pub mod examples;
 pub use examples::{EXAMPLE_PROJECTS, ExampleOpenMode, ExampleProjectId, ExampleProjectSpec, build_example_session, build_example_session_with_mode};
 pub mod guard;
-pub mod methods_report;
+pub use curvebook_methods_report as methods_report;
 pub mod monte_carlo;
 pub mod path_policy;
 pub use path_policy::{ExternalPathPolicy, PATH_PARAM_KEYS, SplitRootGuards, WriteGuardContext, WriteTargetKind, capture_project_fingerprint};

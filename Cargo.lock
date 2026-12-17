@@ -899,6 +899,7 @@ dependencies = [
  "curvebook-fit",
  "curvebook-format",
  "curvebook-math",
+ "curvebook-methods-report",
  "curvebook-palette",
  "curvebook-pdf",
  "curvebook-platform",
@@ -1059,6 +1060,19 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "curvebook-methods-report"
+version = "0.2.0"
+dependencies = [
+ "curvebook-chart",
+ "curvebook-doc",
+ "curvebook-fit",
+ "curvebook-math",
+ "curvebook-palette",
+ "curvebook-stats",
+ "curvebook-testkit",
 ]
 
 [[package]]

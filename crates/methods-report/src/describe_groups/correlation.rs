@@ -9,7 +9,7 @@ use super::super::{
     ReportBlock, TextRun, code, column_title_at, format_exact_float, multiplicity_adjustment_clause, para, plain, push_code_list, push_labeled_code,
 };
 
-pub(in crate::methods_report) fn describe_bland_altman(s: &BlandAltmanSpec, source_ds: Option<&DataSheet>, conf_percent: f64) -> Vec<ReportBlock> {
+pub(crate) fn describe_bland_altman(s: &BlandAltmanSpec, source_ds: Option<&DataSheet>, conf_percent: f64) -> Vec<ReportBlock> {
     let (col_a, col_b) = match source_ds.map(|ds| &ds.archetype) {
         Some(TableArchetype::Xy(xy)) if s.xy_compare_x_vs_y.unwrap_or(xy.data_sets.len() == 1) => {
             let a = if xy.x_title.trim().is_empty() { String::from("X") } else { xy.x_title.clone() };
@@ -36,7 +36,7 @@ pub(in crate::methods_report) fn describe_bland_altman(s: &BlandAltmanSpec, sour
     ])]
 }
 
-pub(in crate::methods_report) fn describe_pvalue_stack(s: &PValueStackSpec, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
+pub(crate) fn describe_pvalue_stack(s: &PValueStackSpec, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
     let (threshold_sym, control, citation) = match s.method {
         PValueStackMethod::Bonferroni => ("alpha", "family-wise error rate (FWER)", "Dunn 1961; review: Shaffer 1995"),
         PValueStackMethod::HolmBonferroni => ("alpha", "family-wise error rate (FWER) step-down", "Holm 1979; review: Shaffer 1995"),
@@ -77,7 +77,7 @@ pub(in crate::methods_report) fn describe_pvalue_stack(s: &PValueStackSpec, sour
     vec![ReportBlock::Paragraph(runs)]
 }
 
-pub(in crate::methods_report) fn describe_levene_test(s: &LeveneTestSpec) -> Vec<ReportBlock> {
+pub(crate) fn describe_levene_test(s: &LeveneTestSpec) -> Vec<ReportBlock> {
     let text = match s.center {
         LeveneCenter::Median => {
             "Homogeneity of variances across the selected columns was assessed with the Brown-Forsythe test, a one-way ANOVA F test on absolute deviations from each group's median (Brown & Forsythe 1974), with DFn = k - 1 and DFd = N - k."
@@ -89,7 +89,7 @@ pub(in crate::methods_report) fn describe_levene_test(s: &LeveneTestSpec) -> Vec
     vec![ReportBlock::Paragraph(vec![plain(text)])]
 }
 
-pub(in crate::methods_report) fn describe_manova(s: &ManovaSpec, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
+pub(crate) fn describe_manova(s: &ManovaSpec, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
     let mut runs = vec![plain(
         "Joint differences in group mean vectors across multiple numeric responses were evaluated using one-way multivariate analysis of variance (MANOVA), computing Hypothesis (H) and Error (E) SSCP matrices and all four classical multivariate test criteria—Pillai's trace (Pillai 1955), Wilks' Lambda with Rao's F approximation (Wilks 1932; Rao 1951), Hotelling-Lawley trace, and Roy's largest root (Rencher 2002)—alongside follow-up univariate one-way ANOVA F tests for each response.",
     )];
@@ -115,7 +115,7 @@ pub(super) fn result_has_posthoc_ci(res: &ResultSheet) -> bool {
     mc_tabs.iter().any(|tab| tab.rows.iter().any(|row| row.iter().any(|cell| matches!(cell, ResultCell::ConfidenceInterval { .. }))))
 }
 
-pub(in crate::methods_report) fn describe_multiplicity_runs(mult: &MultiplicitySpec, ci_available: bool) -> Vec<TextRun> {
+pub(crate) fn describe_multiplicity_runs(mult: &MultiplicitySpec, ci_available: bool) -> Vec<TextRun> {
     let thresh = format_exact_float(mult.threshold);
     let ci_note = if mult.report_confidence_intervals && ci_available {
         match mult.method {
@@ -215,11 +215,7 @@ fn dunn_adjustment_desc(method: MultiplicityMethod) -> (&'static str, bool) {
     }
 }
 
-pub(in crate::methods_report) fn describe_dunn_multiplicity_runs(
-    mult: &MultiplicitySpec,
-    source_ds: Option<&DataSheet>,
-    rank_scope: &str,
-) -> Vec<TextRun> {
+pub(crate) fn describe_dunn_multiplicity_runs(mult: &MultiplicitySpec, source_ds: Option<&DataSheet>, rank_scope: &str) -> Vec<TextRun> {
     let thresh = format_exact_float(mult.threshold);
     let (mut runs, lead_prefix, scope_suffix) = if let Some(pairs) = mult.selected_pairs.as_deref() {
         (Vec::new(), "", format!(" across {} selected pair(s)", pairs.len()))

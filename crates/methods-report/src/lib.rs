@@ -3,6 +3,11 @@
 //! Produces deterministic [`ReportFormat::PlainText`], [`ReportFormat::Markdown`], and
 //! [`ReportFormat::Latex`] narratives directly from stored [`curvebook_doc::AnalysisSpec`], [`DataSheet`],
 //! and [`ResultSheet`] records without mutating any stored numbers.
+//!
+//! Layer L3 OS-free reporting crate.
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
+#![deny(clippy::indexing_slicing)]
 
 mod accounting;
 mod describe;
@@ -17,12 +22,10 @@ mod tests;
 use std::fmt::Write as _;
 
 use curvebook_doc::{
-    AnalysisKind, CURVEBOOK_CITATION, DataSheet, FitMethod, PValueFormat, ProjectDocument, ResultSheet, ResultStatus, SheetId, StudyIntent,
-    TableArchetype,
+    AnalysisKind, CURVEBOOK_CITATION, DataSheet, ErrorCode, FitMethod, PValueFormat, ProjectDocument, ResultSheet, ResultStatus, SheetId,
+    StudyIntent, TableArchetype,
 };
 use curvebook_math::{SafeClamp, format_exact_float};
-
-use crate::EngineError;
 
 pub use describe::describe_power_analysis_spec;
 
@@ -121,12 +124,43 @@ impl ReportScope {
     }
 }
 
+/// Errors returned when generating a methods report for a result sheet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MethodsReportError {
+    /// Provided result sheet identifier was empty or whitespace-only.
+    EmptyResultId,
+    /// Result sheet identifier did not match any [`ResultSheet`] in the document.
+    ResultSheetNotFound(SheetId),
+}
+
+impl MethodsReportError {
+    /// Structured [`ErrorCode`] corresponding to this error.
+    #[must_use]
+    pub const fn code(&self) -> ErrorCode {
+        match self {
+            Self::EmptyResultId => ErrorCode::BadInput,
+            Self::ResultSheetNotFound(_) => ErrorCode::NotFound,
+        }
+    }
+}
+
+impl std::fmt::Display for MethodsReportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EmptyResultId => f.write_str("result sheet identifier must not be empty"),
+            Self::ResultSheetNotFound(id) => write!(f, "result sheet `{id}` not found"),
+        }
+    }
+}
+
+impl std::error::Error for MethodsReportError {}
+
 /// Generate a deterministic, clean-room ICMJE/ARRIVE statistical methods and summary report
 /// (full four-section audit scope) for `result_sheet_id` inside `doc` in the requested [`ReportFormat`].
 ///
 /// # Errors
-/// Returns [`EngineError`] if `result_sheet_id` is empty or does not match a [`ResultSheet`] in `doc`.
-pub fn generate_methods_report(doc: &ProjectDocument, result_sheet_id: &SheetId, format: ReportFormat) -> Result<String, EngineError> {
+/// Returns [`MethodsReportError`] if `result_sheet_id` is empty or does not match a [`ResultSheet`] in `doc`.
+pub fn generate_methods_report(doc: &ProjectDocument, result_sheet_id: &SheetId, format: ReportFormat) -> Result<String, MethodsReportError> {
     generate_methods_report_with_scope(doc, result_sheet_id, format, ReportScope::FullReport)
 }
 
@@ -135,13 +169,13 @@ pub fn generate_methods_report(doc: &ProjectDocument, result_sheet_id: &SheetId,
 /// [`SoftwareAttribution::running`].
 ///
 /// # Errors
-/// Returns [`EngineError`] if `result_sheet_id` is empty or does not match a [`ResultSheet`] in `doc`.
+/// Returns [`MethodsReportError`] if `result_sheet_id` is empty or does not match a [`ResultSheet`] in `doc`.
 pub fn generate_methods_report_with_scope(
     doc: &ProjectDocument,
     result_sheet_id: &SheetId,
     format: ReportFormat,
     scope: ReportScope,
-) -> Result<String, EngineError> {
+) -> Result<String, MethodsReportError> {
     generate_methods_report_for_software(doc, result_sheet_id, format, scope, SoftwareAttribution::running())
 }
 
@@ -149,19 +183,17 @@ pub fn generate_methods_report_with_scope(
 /// [`SoftwareAttribution`], shared across PlainText, Markdown, LaTeX, and Word (`.docx`) exporters.
 ///
 /// # Errors
-/// Returns [`EngineError`] if `result_sheet_id` is empty or does not match a [`ResultSheet`] in `doc`.
+/// Returns [`MethodsReportError`] if `result_sheet_id` is empty or does not match a [`ResultSheet`] in `doc`.
 pub fn build_methods_report_blocks(
     doc: &ProjectDocument,
     result_sheet_id: &SheetId,
     scope: ReportScope,
     software: SoftwareAttribution<'_>,
-) -> Result<Vec<ReportBlock>, EngineError> {
+) -> Result<Vec<ReportBlock>, MethodsReportError> {
     if result_sheet_id.as_str().trim().is_empty() {
-        return Err(EngineError::new("result sheet identifier must not be empty"));
+        return Err(MethodsReportError::EmptyResultId);
     }
-    let res = doc
-        .result_sheet(result_sheet_id)
-        .ok_or_else(|| EngineError::with_code(curvebook_doc::ErrorCode::NotFound, format!("result sheet `{result_sheet_id}` not found")))?;
+    let res = doc.result_sheet(result_sheet_id).ok_or_else(|| MethodsReportError::ResultSheetNotFound(result_sheet_id.clone()))?;
     let source_ds = res.analysis.source_sheet_id.as_ref().and_then(|sid| resolve_source_data_sheet(doc, sid));
     let blocks = match scope {
         ReportScope::Methods => build_manuscript_methods_blocks(doc, res, source_ds, software),
@@ -175,20 +207,35 @@ pub fn build_methods_report_blocks(
 /// compile-time package versions when callers supply a fixed version.
 ///
 /// # Errors
-/// Returns [`EngineError`] if `result_sheet_id` is empty or does not match a [`ResultSheet`] in `doc`.
+/// Returns [`MethodsReportError`] if `result_sheet_id` is empty or does not match a [`ResultSheet`] in `doc`.
 pub fn generate_methods_report_for_software(
     doc: &ProjectDocument,
     result_sheet_id: &SheetId,
     format: ReportFormat,
     scope: ReportScope,
     software: SoftwareAttribution<'_>,
-) -> Result<String, EngineError> {
+) -> Result<String, MethodsReportError> {
     let blocks = build_methods_report_blocks(doc, result_sheet_id, scope, software)?;
     Ok(render_blocks(&blocks, format))
 }
 
 fn resolve_source_data_sheet<'a>(doc: &'a ProjectDocument, source_id: &SheetId) -> Option<&'a DataSheet> {
-    crate::cmd::graph::resolve_source_data_sheet(doc, source_id)
+    let mut cursor = source_id;
+    let mut visited = std::collections::HashSet::new();
+    while visited.insert(cursor) {
+        if let Some(ds) = doc.data_sheet(cursor) {
+            return Some(ds);
+        }
+        let res = doc.result_sheet(cursor)?;
+        if matches!(res.status, ResultStatus::Failed { .. }) {
+            return None;
+        }
+        if let Some(ref analyzable) = res.analyzable_data {
+            return Some(analyzable);
+        }
+        cursor = res.analysis.source_sheet_id.as_ref()?;
+    }
+    None
 }
 
 // ---------------------------------------------------------------------------
@@ -223,41 +270,41 @@ pub enum ReportBlock {
     Table(TableBlock),
 }
 
-pub(super) fn plain(s: impl Into<String>) -> TextRun {
+pub(crate) fn plain(s: impl Into<String>) -> TextRun {
     TextRun::Plain(s.into())
 }
 
-pub(super) fn bold(s: impl Into<String>) -> TextRun {
+pub(crate) fn bold(s: impl Into<String>) -> TextRun {
     TextRun::Bold(s.into())
 }
 
-pub(super) fn code(s: impl Into<String>) -> TextRun {
+pub(crate) fn code(s: impl Into<String>) -> TextRun {
     TextRun::Code(s.into())
 }
 
-pub(super) fn math_pm(plain_md: impl Into<String>, tex_s: impl Into<String>) -> TextRun {
+pub(crate) fn math_pm(plain_md: impl Into<String>, tex_s: impl Into<String>) -> TextRun {
     let s = plain_md.into();
     TextRun::Math { plain: s.clone(), markdown: s, latex: tex_s.into() }
 }
 
-pub(super) fn math_same(s: impl Into<String>) -> TextRun {
+pub(crate) fn math_same(s: impl Into<String>) -> TextRun {
     let s = s.into();
     TextRun::Math { plain: s.clone(), markdown: s.clone(), latex: s }
 }
 
-pub(super) fn pct_math(pct: &str) -> TextRun {
+pub(crate) fn pct_math(pct: &str) -> TextRun {
     math_pm(format!("{pct}%"), format!("{pct}\\%"))
 }
 
-pub(super) fn para(runs: Vec<TextRun>) -> Vec<ReportBlock> {
+pub(crate) fn para(runs: Vec<TextRun>) -> Vec<ReportBlock> {
     vec![ReportBlock::Paragraph(runs)]
 }
 
-pub(super) fn plain_para(s: impl Into<String>) -> Vec<ReportBlock> {
+pub(crate) fn plain_para(s: impl Into<String>) -> Vec<ReportBlock> {
     para(vec![plain(s)])
 }
 
-pub(super) fn push_labeled_code(runs: &mut Vec<TextRun>, prefix: &str, value: impl Into<String>, suffix: &str) {
+pub(crate) fn push_labeled_code(runs: &mut Vec<TextRun>, prefix: &str, value: impl Into<String>, suffix: &str) {
     runs.push(plain(prefix));
     runs.push(code(value));
     if !suffix.is_empty() {
@@ -265,7 +312,7 @@ pub(super) fn push_labeled_code(runs: &mut Vec<TextRun>, prefix: &str, value: im
     }
 }
 
-pub(super) fn push_selected_pairs_clause(runs: &mut Vec<TextRun>, lead: String, pairs: &[(usize, usize)], mut label_at: impl FnMut(usize) -> String) {
+pub(crate) fn push_selected_pairs_clause(runs: &mut Vec<TextRun>, lead: String, pairs: &[(usize, usize)], mut label_at: impl FnMut(usize) -> String) {
     runs.push(plain(lead));
     for (idx, &(a, b)) in pairs.iter().enumerate() {
         if idx > 0 {
@@ -278,19 +325,19 @@ pub(super) fn push_selected_pairs_clause(runs: &mut Vec<TextRun>, lead: String, 
     runs.push(plain("."));
 }
 
-pub(super) fn fwer_math(thresh: &str) -> TextRun {
+pub(crate) fn fwer_math(thresh: &str) -> TextRun {
     math_pm(format!("familywise alpha = {thresh}"), format!("\\textrm{{familywise }}\\alpha = {thresh}"))
 }
 
-pub(super) fn fdr_math(thresh: &str) -> TextRun {
+pub(crate) fn fdr_math(thresh: &str) -> TextRun {
     math_same(format!("Q = {thresh}"))
 }
 
-pub(super) fn multiplicity_adjustment_clause(lead: impl Into<String>, is_fdr: bool, thresh: &str, suffix: impl Into<String>) -> [TextRun; 3] {
+pub(crate) fn multiplicity_adjustment_clause(lead: impl Into<String>, is_fdr: bool, thresh: &str, suffix: impl Into<String>) -> [TextRun; 3] {
     [plain(lead), if is_fdr { fdr_math(thresh) } else { fwer_math(thresh) }, plain(suffix)]
 }
 
-pub(super) fn bullet_kv<I>(label: &str, value: I) -> Vec<TextRun>
+pub(crate) fn bullet_kv<I>(label: &str, value: I) -> Vec<TextRun>
 where
     I: IntoIterator<Item = TextRun>,
 {
@@ -299,7 +346,7 @@ where
     runs
 }
 
-pub(super) fn push_code_list<I>(runs: &mut Vec<TextRun>, items: I)
+pub(crate) fn push_code_list<I>(runs: &mut Vec<TextRun>, items: I)
 where
     I: IntoIterator<Item = String>,
 {
@@ -747,7 +794,7 @@ fn clean_alpha_cutoff(v: f64) -> f64 {
     (v * 1e12).round() / 1e12
 }
 
-pub(super) fn effective_report_alpha(doc: &ProjectDocument, res: &ResultSheet) -> (f64, f64) {
+pub(crate) fn effective_report_alpha(doc: &ProjectDocument, res: &ResultSheet) -> (f64, f64) {
     if let AnalysisKind::PowerAnalysis(p_spec) = &res.analysis.kind {
         let eff = resolve_effective_power_spec(doc, res, p_spec);
         let alpha = clean_alpha_cutoff(eff.alpha);
@@ -906,13 +953,13 @@ fn build_analysis_lead_runs(
     }
 }
 
-pub(super) fn selected_column_labels(ds: &DataSheet, selected: &[usize]) -> Vec<String> {
+pub(crate) fn selected_column_labels(ds: &DataSheet, selected: &[usize]) -> Vec<String> {
     let total = ds.archetype.column_count();
     let indices: Vec<usize> = if selected.is_empty() { (0..total).collect() } else { selected.iter().copied().filter(|&i| i < total).collect() };
     indices.into_iter().map(|idx| column_title_at(Some(ds), idx)).collect()
 }
 
-pub(super) fn column_title_at(source_ds: Option<&DataSheet>, col_idx: usize) -> String {
+pub(crate) fn column_title_at(source_ds: Option<&DataSheet>, col_idx: usize) -> String {
     let Some(ds) = source_ds else {
         return format!("Column {}", col_idx + 1);
     };
@@ -932,7 +979,7 @@ pub(super) fn column_title_at(source_ds: Option<&DataSheet>, col_idx: usize) -> 
     }
 }
 
-pub(super) fn p_format_label(fmt: PValueFormat) -> String {
+pub(crate) fn p_format_label(fmt: PValueFormat) -> String {
     match fmt {
         PValueFormat::FourDecimal => String::from("0.0001 style (4 decimals)"),
         PValueFormat::Apa => String::from("APA style (3 decimals, no leading zero)"),
@@ -947,7 +994,7 @@ pub(super) fn p_format_label(fmt: PValueFormat) -> String {
     }
 }
 
-pub(super) fn format_stat_value(v: f64) -> String {
+pub(crate) fn format_stat_value(v: f64) -> String {
     let exact = format_exact_float(v);
     if !v.is_finite() || (v.fract() == 0.0 && v.abs() < 1e12) {
         return exact;

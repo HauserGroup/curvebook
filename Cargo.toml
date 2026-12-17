@@ -42,6 +42,7 @@ curvebook-format-xlsx = { path = "crates/format-xlsx" }
 curvebook-format = { path = "crates/format" }
 curvebook-svg = { path = "crates/svg" }
 curvebook-pdf = { path = "crates/pdf" }
+curvebook-methods-report = { path = "crates/methods-report" }
 curvebook-tools = { path = "crates/tools" }
 curvebook-i18n = { path = "crates/i18n" }
 curvebook-engine = { path = "crates/engine", default-features = false }
