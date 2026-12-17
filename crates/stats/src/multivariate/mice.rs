@@ -654,3 +654,105 @@ fn pool_imputed_regression(
     }
     Ok(Some(pooled))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_mi_model_indices_accepts_in_bounds_and_rejects_out_of_bounds() {
+        assert!(validate_mi_model_indices(Some(0), &[1, 2], 3).is_ok());
+        assert!(validate_mi_model_indices(None, &[0, 2], 3).is_ok());
+        assert!(validate_mi_model_indices(None, &[], 0).is_ok());
+
+        assert!(matches!(
+            validate_mi_model_indices(Some(3), &[0, 1], 3),
+            Err(StatsError::MissingColumn { index: 3 })
+        ));
+        assert!(matches!(
+            validate_mi_model_indices(Some(0), &[1, 4], 3),
+            Err(StatsError::MissingColumn { index: 4 })
+        ));
+        assert!(matches!(
+            validate_mi_model_indices(Some(0), &[], 0),
+            Err(StatsError::MissingColumn { index: 0 })
+        ));
+    }
+
+    #[test]
+    fn initialize_missing_cells_fills_missing_from_observed_donors_and_preserves_observed() {
+        let mut rows = vec![
+            vec![10.0, 100.0],
+            vec![f64::NAN, 200.0],
+            vec![30.0, f64::NAN],
+            vec![50.0, 300.0],
+            vec![f64::NAN, f64::NAN],
+        ];
+        let obs_indices = vec![vec![0, 2, 3], vec![0, 1, 3]];
+        let mis_indices = vec![vec![1, 4], vec![2, 4]];
+        let mut rng = DeterministicRng::from_seed(42);
+
+        initialize_missing_cells(&mut rows, &obs_indices, &mis_indices, &mut rng);
+
+        // Observed entries must be untouched.
+        assert_eq!(rows[0], vec![10.0, 100.0]);
+        assert_eq!(rows[1][1], 200.0);
+        assert_eq!(rows[2][0], 30.0);
+        assert_eq!(rows[3], vec![50.0, 300.0]);
+
+        // Missing entries must be replaced with finite donor values from the same column.
+        let col0_donors = [10.0, 30.0, 50.0];
+        let col1_donors = [100.0, 200.0, 300.0];
+        for &r in &[1, 4] {
+            assert!(rows[r][0].is_finite());
+            assert!(col0_donors.contains(&rows[r][0]), "col 0 row {r} got unexpected {}", rows[r][0]);
+        }
+        for &r in &[2, 4] {
+            assert!(rows[r][1].is_finite());
+            assert!(col1_donors.contains(&rows[r][1]), "col 1 row {r} got unexpected {}", rows[r][1]);
+        }
+    }
+
+    #[test]
+    fn chi2_draw_produces_positive_finite_draws_with_expected_mean_and_variance() {
+        let mut rng = DeterministicRng::from_seed(12345);
+        // Test both small-df (sum of squared normals) and large-df (Marsaglia-Tsang) branches.
+        for df in [5_usize, 50_usize] {
+            let n = 2_000_usize;
+            let mut sum = 0.0_f64;
+            let mut sum_sq = 0.0_f64;
+            for _ in 0..n {
+                let x = chi2_draw(df, &mut rng);
+                assert!(x.is_finite() && x > 0.0, "chi2_draw({df}) must be finite and > 0, got {x}");
+                sum += x;
+                sum_sq += x * x;
+            }
+            let mean = sum / (n as f64);
+            let var = (sum_sq / (n as f64)) - mean * mean;
+            let expected_mean = df as f64;
+            let expected_var = 2.0 * expected_mean;
+            let se_mean = (expected_var / (n as f64)).sqrt();
+            assert!(
+                (mean - expected_mean).abs() < 4.5 * se_mean,
+                "df={df}: sample mean {mean} too far from {expected_mean} (SE={se_mean})"
+            );
+            assert!(
+                (var - expected_var).abs() < 0.25 * expected_var,
+                "df={df}: sample variance {var} too far from {expected_var}"
+            );
+        }
+
+        // Degenerate df = 0 is clamped internally to df = 1 and stays strictly positive.
+        let d0 = chi2_draw(0, &mut rng);
+        assert!(d0.is_finite() && d0 > 0.0);
+    }
+
+    #[test]
+    fn is_cancelled_observes_atomic_cancel_flag() {
+        assert!(!is_cancelled(None));
+        let flag = AtomicBool::new(false);
+        assert!(!is_cancelled(Some(&flag)));
+        flag.store(true, Ordering::Relaxed);
+        assert!(is_cancelled(Some(&flag)));
+    }
+}

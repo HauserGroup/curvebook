@@ -1161,3 +1161,7 @@ pub fn cut_dendrogram_at_height(n: usize, merges: &[DendrogramMerge], cut_height
     }
     Ok(assignments)
 }
+
+#[cfg(test)]
+#[path = "clustering_tests.rs"]
+mod clustering_tests;

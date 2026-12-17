@@ -41,3 +41,40 @@ fn consensus_hartigan_uses_raw_space_wcss_for_non_euclidean_distances() {
         assert!(fits.iter().all(|f| f.mean_silhouette.is_finite()));
     }
 }
+
+#[test]
+fn is_cancelled_observes_atomic_cancel_flag() {
+    assert!(!is_cancelled(None));
+    let flag = AtomicBool::new(false);
+    assert!(!is_cancelled(Some(&flag)));
+    flag.store(true, Ordering::Relaxed);
+    assert!(is_cancelled(Some(&flag)));
+}
+
+#[test]
+fn run_macqueen_recovers_separated_two_cluster_partition_and_centroids() {
+    let rows = vec![
+        vec![-0.5, 0.0],
+        vec![0.5, 0.0],
+        vec![0.0, -0.5],
+        vec![0.0, 0.5],
+        vec![9.5, 10.0],
+        vec![10.5, 10.0],
+        vec![10.0, 9.5],
+        vec![10.0, 10.5],
+    ];
+    let init_centers = vec![vec![1.0, 1.0], vec![9.0, 9.0]];
+    let (assignments, centroids) = run_macqueen(&rows, &init_centers, 50);
+
+    assert_eq!(assignments.len(), 8);
+    assert_eq!(centroids.len(), 2);
+
+    let c_low = assignments[0];
+    let c_high = assignments[4];
+    assert_ne!(c_low, c_high, "separated clusters must receive distinct labels");
+    assert!(assignments[..4].iter().all(|&c| c == c_low));
+    assert!(assignments[4..].iter().all(|&c| c == c_high));
+
+    assert!((centroids[c_low][0] - 0.0).abs() < 1e-12 && (centroids[c_low][1] - 0.0).abs() < 1e-12);
+    assert!((centroids[c_high][0] - 10.0).abs() < 1e-12 && (centroids[c_high][1] - 10.0).abs() < 1e-12);
+}

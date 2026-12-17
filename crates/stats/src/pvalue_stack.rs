@@ -688,3 +688,44 @@ fn build_pvalue_stack_detail_tab(
     }
     detail_tab
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_nonfinite_token_recognizes_nan_and_infinities_and_rejects_regular_tokens() {
+        for tok in ["NaN", "nan", "NAN"] {
+            let parsed = parse_nonfinite_token(tok).expect("NaN token must parse");
+            assert!(parsed.is_nan(), "expected NaN for {tok:?}, got {parsed}");
+        }
+        for tok in ["Inf", "+Inf", "infinity", "+INFINITY"] {
+            let parsed = parse_nonfinite_token(tok).expect("positive Inf token must parse");
+            assert!(parsed.is_infinite() && parsed.is_sign_positive(), "expected +Inf for {tok:?}, got {parsed}");
+        }
+        for tok in ["-Inf", "-inf", "-Infinity", "-INFINITY"] {
+            let parsed = parse_nonfinite_token(tok).expect("negative Inf token must parse");
+            assert!(parsed.is_infinite() && parsed.is_sign_negative(), "expected -Inf for {tok:?}, got {parsed}");
+        }
+        for tok in ["0.05", "0", "-1", "1e-5", "abc", "", "NaN1"] {
+            assert_eq!(parse_nonfinite_token(tok), None, "token {tok:?} must not parse as non-finite");
+        }
+    }
+
+    #[test]
+    fn column_source_is_categorical_reflects_source_flag_for_grid_and_single_col() {
+        let row_titles: Vec<String> = Vec::new();
+        let grid_cells: Vec<Vec<Cell>> = Vec::new();
+        let single_cells: Vec<Cell> = Vec::new();
+
+        let grid_cat = ColumnSource::Grid { label: String::from("Group"), row_titles: &row_titles, cells: &grid_cells, is_categorical: true };
+        let grid_num = ColumnSource::Grid { label: String::from("P"), row_titles: &row_titles, cells: &grid_cells, is_categorical: false };
+        assert!(grid_cat.is_categorical());
+        assert!(!grid_num.is_categorical());
+
+        let single_cat = ColumnSource::SingleCol { label: String::from("Arm"), row_titles: &row_titles, cells: &single_cells, is_categorical: true };
+        let single_num = ColumnSource::SingleCol { label: String::from("P2"), row_titles: &row_titles, cells: &single_cells, is_categorical: false };
+        assert!(single_cat.is_categorical());
+        assert!(!single_num.is_categorical());
+    }
+}
