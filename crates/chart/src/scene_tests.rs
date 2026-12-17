@@ -35,6 +35,7 @@ fn preflight_checks_paths_images_nonfinite_anchors_transparency_and_negative_cli
         crop: CropInsetsPt::default(),
         rotation_deg: 45.0,
         clip: None,
+        content_hash: Default::default(),
     }));
     let img_issues = preflight_check_scene(&s_img);
     assert!(img_issues.iter().any(|i| i.code == "image_outside_canvas"), "expected image_outside_canvas: {img_issues:?}");

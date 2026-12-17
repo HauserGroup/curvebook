@@ -35,12 +35,23 @@ pub const fn recommended_render_threads(usable_cores: usize) -> u16 {
     capped
 }
 
+/// Borrowed reusable buffers returned by [`SceneRenderer::prepare`].
+pub(super) struct PreparedSession<'a> {
+    pub(super) ctx: &'a mut RenderContext,
+    pub(super) resources: &'a mut Resources,
+    pub(super) pixmap: &'a mut Pixmap,
+    pub(super) scratch_bez: &'a mut BezPath,
+    pub(super) scratch_flat_bez: &'a mut BezPath,
+    pub(super) text_ctx: &'a mut TextLayoutContext,
+}
+
 /// Persistent `vello_cpu` rasterizer state reusable across frames and viewport strips.
 pub struct SceneRenderer {
     ctx: Option<RenderContext>,
     resources: Resources,
     pixmap: Option<Pixmap>,
     pub(super) scratch_bez: BezPath,
+    pub(super) scratch_flat_bez: BezPath,
     pub(super) text_ctx: TextLayoutContext,
     num_threads: u16,
 }
@@ -62,7 +73,15 @@ impl SceneRenderer {
     /// (`0` renders synchronously on the calling thread).
     #[must_use]
     pub fn with_threads(num_threads: u16) -> Self {
-        Self { ctx: None, resources: Resources::new(), pixmap: None, scratch_bez: BezPath::new(), text_ctx: TextLayoutContext::new(), num_threads }
+        Self {
+            ctx: None,
+            resources: Resources::new(),
+            pixmap: None,
+            scratch_bez: BezPath::new(),
+            scratch_flat_bez: BezPath::new(),
+            text_ctx: TextLayoutContext::new(),
+            num_threads,
+        }
     }
 
     /// Configured `vello_cpu` worker thread count (`0` = single-threaded).
@@ -71,12 +90,8 @@ impl SceneRenderer {
         self.num_threads
     }
 
-    /// Prepare and return reusable `(RenderContext, Resources, Pixmap, BezPath, TextLayoutContext)` sized to `(width, height)`.
-    pub(super) fn prepare(
-        &mut self,
-        width: u16,
-        height: u16,
-    ) -> (&mut RenderContext, &mut Resources, &mut Pixmap, &mut BezPath, &mut TextLayoutContext) {
+    /// Prepare and return reusable [`PreparedSession`] buffers sized to `(width, height)`.
+    pub(super) fn prepare(&mut self, width: u16, height: u16) -> PreparedSession<'_> {
         let num_threads = self.num_threads;
         if let Some(existing) = self.ctx.as_mut() {
             if existing.width() == width && existing.height() == height {
@@ -94,7 +109,14 @@ impl SceneRenderer {
             self.pixmap = Some(Pixmap::new(width, height));
         }
         let pixmap = self.pixmap.get_or_insert_with(|| Pixmap::new(width, height));
-        (ctx, &mut self.resources, pixmap, &mut self.scratch_bez, &mut self.text_ctx)
+        PreparedSession {
+            ctx,
+            resources: &mut self.resources,
+            pixmap,
+            scratch_bez: &mut self.scratch_bez,
+            scratch_flat_bez: &mut self.scratch_flat_bez,
+            text_ctx: &mut self.text_ctx,
+        }
     }
 
     /// Rasterize `scene` onto `target` using `options` and `typography`, reusing internal buffers.

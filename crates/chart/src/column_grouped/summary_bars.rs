@@ -13,14 +13,23 @@ pub(super) type SummaryEb<'a> = (f64, f64, f64, Vec<RawObs>, Option<&'a ErrorBar
 
 /// Omit the default 95% CI error bar at `n <= 3` in the default group-graph view (`F4.1`, `SP2.2`),
 /// without overriding user-chosen error bars or saved `LegacyV1` figures.
+pub(super) fn should_omit_default_small_n_error_bar(
+    gdo: &GraphicalDataObject,
+    eb: &ErrorBarSpec,
+    n: usize,
+    has_stack_group: bool,
+    legacy_v1: bool,
+) -> bool {
+    !legacy_v1
+        && n <= 3
+        && !has_stack_group
+        && *eb == ErrorBarSpec::default()
+        && matches!(gdo, GraphicalDataObject::BarWithReplicates { replicate_overlay: Some(_), .. } | GraphicalDataObject::AlignedDotPlot { .. })
+}
+
 pub(super) fn effective_raw_error_bars(item: &CategorySlotItem, n: usize, legacy_v1: bool) -> Option<&ErrorBarSpec> {
     let eb = item.y_error_bars.as_ref()?;
-    let omit = !legacy_v1
-        && n <= 3
-        && item.stack_group.is_none()
-        && *eb == ErrorBarSpec::default()
-        && matches!(item.gdo, GraphicalDataObject::BarWithReplicates { replicate_overlay: Some(_), .. } | GraphicalDataObject::AlignedDotPlot { .. });
-    (!omit).then_some(eb)
+    (!should_omit_default_small_n_error_bar(&item.gdo, eb, n, item.stack_group.is_some(), legacy_v1)).then_some(eb)
 }
 
 pub(super) fn effective_raw_error_bars_for_graph<'a>(

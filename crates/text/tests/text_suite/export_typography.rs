@@ -297,3 +297,23 @@ fn issue_cb910_measure_and_outline_share_fallback_without_primary_face() {
     let last = outlines.last().expect("glyphs");
     assert!((last.origin_x_pt - 11.0).abs() < 1e-9, "outline pen of 2nd A must follow host advances, got {}", last.origin_x_pt);
 }
+
+#[test]
+fn measure_and_outline_emit_identical_fallback_events_without_primary_face() {
+    // Host font covers 'A' (0x41) and combining acute (0x301); no primary export face is loaded.
+    let host_bytes = build_custom_width_glyf_font("HostFallback", "HostFallback-Regular", &[(0x0041, 800), (0x0301, 0)]);
+    let host_set = SystemFontSet::from_host_sfnt_bytes(&[("HostFallback-Regular.ttf", &host_bytes)]);
+    let typo = ExportTypography::from_export_faces(&[]).with_fallbacks(SystemFontSet::from_sfnt_bytes(&[]), host_set);
+    assert!(!typo.has_primary_face());
+
+    let rich = RichText::plain("A\u{0301}");
+    let mut measure_fb = Vec::new();
+    let _ = measure_text_pt_with_typography(&rich, 10.0, &typo, Some(&mut measure_fb));
+    let mut outline_fb = Vec::new();
+    let _ = outline_rich_text_with_typography(&rich, 0.0, 10.0, 10.0, &typo, Some(&mut outline_fb));
+
+    assert_eq!(
+        outline_fb, measure_fb,
+        "measurement and outlining must emit identical fallback events without primary face (no duplicate HostSystemFont or combining-mark count)"
+    );
+}

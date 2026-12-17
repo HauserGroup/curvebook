@@ -9,13 +9,16 @@ mod tests;
 mod text;
 mod validate;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 
 use curvebook_chart::{ChartScene, FillRule, PathCmd, RectPt, ScenePrimitive, SceneRasterImage};
 use curvebook_doc::{MAX_IMAGE_DIM_PX, MAX_IMAGE_PIXELS};
 use curvebook_platform::base64::encode as encode_base64;
-use curvebook_text::{EXPORT_FONTS, ExportFallbackEvent, ExportTypography, SpanSlope, SpanWeight, parse_truetype_font_info, sanitize_metadata_text};
+use curvebook_text::{
+    EXPORT_FONTS, ExportFallbackEvent, ExportTypography, SpanSlope, SpanWeight, TextLayoutContext, parse_truetype_font_info, sanitize_metadata_text,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::SVG_XMLNS;
@@ -26,7 +29,7 @@ pub use self::format::fmt_compact_f64;
 use self::format::{escape_cdata_text, escape_css_string, escape_xml, format_scalar, write_scalar};
 pub use self::ids::{sanitize_svg_id, unique_group_id};
 use self::image::{encode_rgba_png, write_raster_image_element};
-use self::path::write_path_element;
+use self::path::{CompactPathWriter, write_path_element};
 use self::text::write_text_element;
 pub use self::validate::validate_svg_structure;
 
@@ -255,6 +258,8 @@ pub(super) struct SvgRenderCtx<'a> {
     pub(super) total_glyph_uses: usize,
     pub(super) defs_estimated_bytes: usize,
     pub(super) max_output_bytes: usize,
+    pub(in crate::writer) path_writer: CompactPathWriter,
+    pub(in crate::writer) text_ctx: TextLayoutContext,
 }
 
 impl<'a> SvgRenderCtx<'a> {
@@ -293,6 +298,8 @@ impl<'a> SvgRenderCtx<'a> {
             total_glyph_uses: 0,
             defs_estimated_bytes: 0,
             max_output_bytes,
+            path_writer: CompactPathWriter::new(),
+            text_ctx: TextLayoutContext::new(),
         }
     }
 
@@ -668,18 +675,43 @@ fn render_svg_core(
     if options.raster_layer_dpi == Some(0) {
         return Err(SvgError::InvalidScene { message: String::from("SVG raster_layer_dpi must be positive") });
     }
+    let start_idx = if options.transparent_bg { scene.background.map_or(0, |bg| scene.leading_full_bg_primitive_count(bg)) } else { 0 };
     let resolved_layers = if options.rasterize_layers && !scene.raster_layers.is_empty() {
-        curvebook_render::resolve_selective_raster_layers(scene, options.raster_layer_dpi, typography).map_err(|err| match err {
+        let map_render_err = |err: curvebook_render::RenderError| match err {
             curvebook_render::RenderError::InvalidTarget { message } => SvgError::InvalidScene { message },
             curvebook_render::RenderError::BufferSizeMismatch { .. } | curvebook_render::RenderError::EncodingFailed { .. } => {
                 SvgError::EncodingFailed { message: err.to_string() }
             }
-        })?
+        };
+        let layer_scene: Cow<'_, ChartScene> = if start_idx > 0 && scene.raster_layers.iter().any(|l| l.primitive_start < start_idx) {
+            let _ = curvebook_render::validate_selective_raster_layers(scene, options.raster_layer_dpi).map_err(map_render_err)?;
+            let mut cloned = scene.clone();
+            cloned.raster_layers = cloned
+                .raster_layers
+                .into_iter()
+                .filter_map(|mut l| {
+                    if l.primitive_end <= start_idx {
+                        None
+                    } else {
+                        if l.primitive_start < start_idx {
+                            l.primitive_start = start_idx;
+                        }
+                        Some(l)
+                    }
+                })
+                .collect();
+            Cow::Owned(cloned)
+        } else {
+            Cow::Borrowed(scene)
+        };
+        curvebook_render::resolve_selective_raster_layers(&layer_scene, options.raster_layer_dpi, typography).map_err(map_render_err)?
     } else {
         Vec::new()
     };
-    let rasterized_prim_count: usize = resolved_layers.iter().map(|l| l.primitive_end.saturating_sub(l.primitive_start)).sum();
-    let effective_prim_count = scene.primitives.len().saturating_sub(rasterized_prim_count).saturating_add(resolved_layers.len());
+    let rasterized_prim_count: usize =
+        resolved_layers.iter().filter(|l| l.primitive_start >= start_idx).map(|l| l.primitive_end.saturating_sub(l.primitive_start)).sum();
+    let effective_prim_count =
+        scene.primitives.len().saturating_sub(start_idx).saturating_sub(rasterized_prim_count).saturating_add(resolved_layers.len());
     if effective_prim_count > MAX_SVG_PRIMITIVES {
         return Err(SvgError::ResourceLimit {
             message: format!("SVG scene primitive count {effective_prim_count} exceeds maximum {MAX_SVG_PRIMITIVES}"),
@@ -692,10 +724,14 @@ fn render_svg_core(
     let estimated_body_bytes = effective_prim_count.saturating_mul(128);
     let mut ctx =
         SvgRenderCtx::new(options, typography, fallbacks, editable_font_family, max_output_bytes, scene_id_prefix(scene), estimated_body_bytes);
-    let start_idx = if options.transparent_bg { scene.background.map_or(0, |bg| scene.leading_full_bg_primitive_count(bg)) } else { 0 };
     let mut idx = start_idx;
     let mut layer_cursor = 0_usize;
     while let Some(prim) = scene.primitives.get(idx) {
+        while let Some(layer) = resolved_layers.get(layer_cursor)
+            && layer.primitive_start < idx
+        {
+            layer_cursor += 1;
+        }
         if let Some(layer) = resolved_layers.get(layer_cursor)
             && idx == layer.primitive_start
         {

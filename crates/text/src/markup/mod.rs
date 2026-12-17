@@ -8,7 +8,7 @@ mod parser;
 mod tests;
 mod textbox;
 
-pub use bidi::{BidiRun, TextDirection, contains_rtl_script, is_rtl_locale, reorder_visual_bidi, shape_bidi_runs};
+pub use bidi::{BidiRun, TextDirection, contains_rtl_script, is_rtl_locale, logical_rtl_slice, reorder_visual_bidi, shape_bidi_runs};
 pub use entities::{lookup_greek_escape, lookup_latex_escape, lookup_math_escape, lookup_roman_operator};
 pub use equation::{EquationSegment, parse_equation_segments, unwrap_outer_math_delimiters};
 pub use parser::{

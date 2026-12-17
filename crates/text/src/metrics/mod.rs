@@ -22,7 +22,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::BUNDLED_FONTS;
 use crate::markup::{RichSpan, RichText, SpanScript, SpanSlope, SpanWeight, TextDirection, contains_rtl_script, shape_bidi_runs};
-use crate::shaping::{ExportFallbackEvent, ExportTypography, FontFallbackSource, FontFamilyKind, record_fallback_event};
+use crate::shaping::{
+    ExportFallbackEvent, ExportTypography, FontFallbackSource, FontFamilyKind, TextLayoutContext, record_fallback_event, with_thread_layout_ctx,
+};
 
 /// Bounding box and vertical font metrics measured in PostScript points (`pt`).
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
@@ -90,7 +92,19 @@ pub fn measure_text_pt_with_typography(
     rich: &RichText,
     font_size_pt: f64,
     typography: &ExportTypography,
+    fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
+) -> TextMetricsPt {
+    with_thread_layout_ctx(|ctx| measure_text_pt_with_typography_and_ctx(rich, font_size_pt, typography, fallbacks, ctx))
+}
+
+/// Like [`measure_text_pt_with_typography`], reusing a caller-owned [`TextLayoutContext`].
+#[must_use]
+pub fn measure_text_pt_with_typography_and_ctx(
+    rich: &RichText,
+    font_size_pt: f64,
+    typography: &ExportTypography,
     mut fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
+    layout_ctx: &mut TextLayoutContext,
 ) -> TextMetricsPt {
     let base_size = if font_size_pt.is_finite() && font_size_pt > 0.0 { font_size_pt } else { 0.0 };
     if base_size == 0.0 || rich.is_empty() {
@@ -125,7 +139,7 @@ pub fn measure_text_pt_with_typography(
             if line_seg.chars().any(|ch| ch != '\r' && !is_invisible_ignorable_char(ch)) {
                 has_visible_chars = true;
             }
-            let adv_em = typography.measure_span_line_em(family, span.weight, span.slope, line_seg, &mut fallbacks);
+            let adv_em = typography.measure_span_line_em_with_ctx(family, span.weight, span.slope, line_seg, &mut fallbacks, layout_ctx);
             current_line_width += glyph_size * adv_em;
         }
     }
@@ -299,15 +313,41 @@ pub fn reorder_rich_text_bidi(rich: &RichText) -> RichText {
     reorder_rich_text_bidi_with_direction(rich, infer_base_direction(rich))
 }
 
+/// A visually-ordered BiDi span paired with its pre-BiDi logical text and run direction
+/// (`CB-1313` PDF `/ActualText` logical-order preservation).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VisualBidiSpan {
+    pub span: RichSpan,
+    pub logical_text: String,
+    pub is_rtl: bool,
+}
+
+/// Reorder `rich` into visual left-to-right spans while retaining each span's pre-BiDi logical text
+/// and RTL direction flag.
+#[must_use]
+pub fn reorder_rich_text_bidi_with_logical(rich: &RichText) -> Vec<VisualBidiSpan> {
+    reorder_rich_text_bidi_inner(rich, infer_base_direction(rich))
+}
+
 /// Reorder `rich` into visual left-to-right span order under an explicit paragraph `base_dir`
 /// while preserving span styles and character count across multi-span runs.
 #[must_use]
 pub fn reorder_rich_text_bidi_with_direction(rich: &RichText, base_dir: TextDirection) -> RichText {
+    RichText::new(reorder_rich_text_bidi_inner(rich, base_dir).into_iter().map(|v| v.span).collect())
+}
+
+fn reorder_rich_text_bidi_inner(rich: &RichText, base_dir: TextDirection) -> Vec<VisualBidiSpan> {
     if rich.spans.len() == 1
         && let Some(span) = rich.spans.first()
     {
-        let visual_spans = shape_bidi_runs(&span.text, base_dir).into_iter().map(|run| RichSpan { text: run.text, ..span.clone() }).collect();
-        return RichText::new(visual_spans);
+        return shape_bidi_runs(&span.text, base_dir)
+            .into_iter()
+            .map(|run| {
+                let logical_text = span.text.get(run.start_byte..run.end_byte).unwrap_or(run.text.as_str()).to_owned();
+                let is_rtl = run.direction == TextDirection::Rtl;
+                VisualBidiSpan { span: RichSpan { text: run.text, ..span.clone() }, logical_text, is_rtl }
+            })
+            .collect();
     }
 
     let mut plain = String::new();
@@ -321,17 +361,19 @@ pub fn reorder_rich_text_bidi_with_direction(rich: &RichText, base_dir: TextDire
         span_ranges.push((start, plain.len(), span));
     }
     if plain.is_empty() {
-        return rich.clone();
+        return rich.spans.iter().map(|s| VisualBidiSpan { span: s.clone(), logical_text: s.text.clone(), is_rtl: false }).collect();
     }
 
-    let mut visual_spans = Vec::new();
+    let mut visual_spans: Vec<VisualBidiSpan> = Vec::new();
     for run in shape_bidi_runs(&plain, base_dir) {
+        let is_rtl = run.direction == TextDirection::Rtl;
         if let Some(&(_, _, single_span)) = span_ranges.iter().find(|&&(s, e, _)| s <= run.start_byte && run.end_byte <= e) {
-            visual_spans.push(RichSpan { text: run.text, ..single_span.clone() });
+            let logical_text = plain.get(run.start_byte..run.end_byte).unwrap_or(run.text.as_str()).to_owned();
+            visual_spans.push(VisualBidiSpan { span: RichSpan { text: run.text, ..single_span.clone() }, logical_text, is_rtl });
             continue;
         }
         let mut cursor = 0usize;
-        let push_slice = |s_start: usize, s_end: usize, span: &RichSpan, cursor: &mut usize, dst: &mut Vec<RichSpan>| {
+        let push_slice = |s_start: usize, s_end: usize, span: &RichSpan, cursor: &mut usize, dst: &mut Vec<VisualBidiSpan>| {
             let o_start = run.start_byte.max(s_start);
             let o_end = run.end_byte.min(s_end);
             if o_start < o_end
@@ -339,7 +381,7 @@ pub fn reorder_rich_text_bidi_with_direction(rich: &RichText, base_dir: TextDire
             {
                 let piece = consume_chars_prefix(&run.text, cursor, slice.chars().count());
                 if !piece.is_empty() {
-                    dst.push(RichSpan { text: piece, ..span.clone() });
+                    dst.push(VisualBidiSpan { span: RichSpan { text: piece, ..span.clone() }, logical_text: slice.to_owned(), is_rtl });
                 }
             }
         };
@@ -359,10 +401,10 @@ pub fn reorder_rich_text_bidi_with_direction(rich: &RichText, base_dir: TextDire
             && let Some(tail) = run.text.get(cursor..)
             && let Some(last) = visual_spans.last_mut()
         {
-            last.text.push_str(tail);
+            last.span.text.push_str(tail);
         }
     }
-    RichText::new(visual_spans)
+    visual_spans
 }
 
 /// Return `true` when at least one valid bundled TrueType/OpenType font is compiled into

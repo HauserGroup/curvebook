@@ -24,12 +24,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::markup::{RichSpan, RichText, SpanSlope, SpanWeight, TextDirection};
 use crate::metrics::{
-    RICH_TEXT_LINE_HEIGHT_MULT, core14_advance_em, effective_span_scale, is_combining_mark, measure_text_pt_with_typography, reorder_rich_text_bidi,
-    rich_contains_rtl, script_baseline_offset_pt,
+    RICH_TEXT_LINE_HEIGHT_MULT, core14_advance_em, effective_span_scale, is_combining_mark, measure_text_pt_with_typography_and_ctx,
+    reorder_rich_text_bidi, rich_contains_rtl, script_baseline_offset_pt,
 };
-use crate::shaping::ot_shape::{ExportFaceTier, GidOutlineRequest, OtRunOptions, cluster_char, shape_sfnt_run, with_thread_harf_buf};
+use crate::shaping::ot_shape::{ExportFaceTier, GidOutlineRequest, OtRunOptions, cluster_char, shape_sfnt_run_into};
 use crate::shaping::{
     ExportFallbackEvent, ExportTypography, FontFallbackSource, FontFamilyKind, LoadedFontFace, TextLayoutContext, record_fallback_event,
+    with_thread_layout_ctx,
 };
 
 /// Vector path command representing a glyph contour in PostScript points (`pt`).
@@ -78,6 +79,20 @@ pub fn outline_rich_text(rich: &RichText, origin_x_pt: f64, origin_y_pt: f64, fo
     outline_rich_text_rotated(rich, origin_x_pt, origin_y_pt, font_size_pt, 0.0)
 }
 
+/// Position [`RichText`] runs starting at `(origin_x_pt, origin_y_pt)` using `typography`
+/// and a caller-owned [`TextLayoutContext`], optionally recording fallback events.
+#[must_use]
+pub fn outline_rich_text_with_typography_and_ctx(
+    rich: &RichText,
+    origin_pt: (f64, f64),
+    font_size_pt: f64,
+    typography: &ExportTypography,
+    fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
+    layout_ctx: &mut TextLayoutContext,
+) -> Vec<PositionedGlyphOutline> {
+    outline_rich_text_rotated_with_typography_and_ctx(rich, origin_pt, font_size_pt, 0.0, typography, fallbacks, layout_ctx)
+}
+
 /// Position [`RichText`] runs starting at `(origin_x_pt, origin_y_pt)` using `typography`,
 /// optionally recording any fallback events into `fallbacks`.
 #[must_use]
@@ -118,8 +133,9 @@ pub fn outline_rich_text_rotated_with_typography(
     typography: &ExportTypography,
     fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
 ) -> Vec<PositionedGlyphOutline> {
-    let visual: Cow<'_, RichText> = if rich_contains_rtl(rich) { Cow::Owned(reorder_rich_text_bidi(rich)) } else { Cow::Borrowed(rich) };
-    outline_visual_rich_text_rotated_with_typography(&visual, origin_x_pt, origin_y_pt, font_size_pt, angle_deg, typography, fallbacks)
+    with_thread_layout_ctx(|ctx| {
+        outline_rich_text_rotated_with_typography_and_ctx(rich, (origin_x_pt, origin_y_pt), font_size_pt, angle_deg, typography, fallbacks, ctx)
+    })
 }
 
 /// Position an already visually ordered [`RichText`] starting at `(origin_x_pt, origin_y_pt)`
@@ -171,7 +187,7 @@ pub fn outline_visual_rich_text_rotated_with_typography_and_ctx(
     fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
     layout_ctx: &mut TextLayoutContext,
 ) -> Vec<PositionedGlyphOutline> {
-    let mut resolver = ExportTypographyResolver { typography, fallbacks, layout_ctx: Some(layout_ctx) };
+    let mut resolver = ExportTypographyResolver { typography, fallbacks, layout_ctx, use_ctx_outline_cache: true };
     outline_visual_rich_text_rotated_inner(rich, origin_pt.0, origin_pt.1, font_size_pt, angle_deg, &mut resolver)
 }
 
@@ -187,8 +203,10 @@ pub fn outline_visual_rich_text_rotated_with_typography(
     typography: &ExportTypography,
     fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
 ) -> Vec<PositionedGlyphOutline> {
-    let mut resolver = ExportTypographyResolver { typography, fallbacks, layout_ctx: None };
-    outline_visual_rich_text_rotated_inner(rich, origin_x_pt, origin_y_pt, font_size_pt, angle_deg, &mut resolver)
+    with_thread_layout_ctx(|ctx| {
+        let mut resolver = ExportTypographyResolver { typography, fallbacks, layout_ctx: ctx, use_ctx_outline_cache: false };
+        outline_visual_rich_text_rotated_inner(rich, origin_x_pt, origin_y_pt, font_size_pt, angle_deg, &mut resolver)
+    })
 }
 
 fn outline_visual_rich_text_rotated_inner(
@@ -212,7 +230,7 @@ fn outline_visual_rich_text_rotated_inner(
     let mut pen_x = origin_x_pt;
     let mut line_y = origin_y_pt;
     let line_step = if rich.spans.iter().any(|s| s.text.contains('\n')) {
-        let measured_lh = measure_text_pt_with_typography(rich, base_size, resolver.typography, None).line_height_pt;
+        let measured_lh = measure_text_pt_with_typography_and_ctx(rich, base_size, resolver.typography, None, resolver.layout_ctx).line_height_pt;
         if measured_lh > 0.0 { measured_lh } else { base_size * RICH_TEXT_LINE_HEIGHT_MULT }
     } else {
         base_size * RICH_TEXT_LINE_HEIGHT_MULT
@@ -271,14 +289,18 @@ fn outline_visual_rich_text_rotated_inner(
                 line_seg
             };
 
-            let runs = resolver.typography.itemize_export_runs(family, span.weight, span.slope, clean_seg);
-            for (start, end, tier_opt) in runs {
+            resolver.typography.itemize_export_runs_into(family, span.weight, span.slope, clean_seg, &mut resolver.layout_ctx.export_run_scratch);
+            let run_count = resolver.layout_ctx.export_run_scratch.len();
+            for run_idx in 0..run_count {
+                let Some(&(start, end, tier_opt)) = resolver.layout_ctx.export_run_scratch.get(run_idx) else {
+                    break;
+                };
                 let Some(slice) = clean_seg.get(start..end) else {
                     continue;
                 };
                 if let Some(tier) = tier_opt
                     && let Some(face) = resolver.typography.export_face_for_tier(span.weight, span.slope, tier)
-                    && let Some(ot_glyphs) = resolver.shape_export_run(face, slice)
+                    && resolver.shape_export_run(face, slice)
                 {
                     let mut state = OtOutlineEmitState {
                         span,
@@ -290,7 +312,7 @@ fn outline_visual_rich_text_rotated_inner(
                         last_base: &mut last_base,
                         out: &mut out,
                     };
-                    resolver.emit_ot_run_outlines(tier, face, slice, &ot_glyphs, &mut state);
+                    resolver.emit_ot_run_outlines(tier, face, slice, &mut state);
                     continue;
                 }
                 for ch in slice.chars() {
@@ -369,33 +391,28 @@ struct ResolvedCombiningMark {
 struct ExportTypographyResolver<'a, 'b, 'c> {
     typography: &'a ExportTypography,
     fallbacks: Option<&'b mut Vec<ExportFallbackEvent>>,
-    layout_ctx: Option<&'c mut TextLayoutContext>,
+    layout_ctx: &'c mut TextLayoutContext,
+    use_ctx_outline_cache: bool,
 }
 
 impl ExportTypographyResolver<'_, '_, '_> {
-    fn shape_export_run(&mut self, face: &LoadedFontFace, slice: &str) -> Option<Vec<crate::shaping::ot_shape::OtShapedGlyph>> {
+    fn shape_export_run(&mut self, face: &LoadedFontFace, slice: &str) -> bool {
         let opts = OtRunOptions { direction: TextDirection::Ltr, tabular_nums: false, kerning: true };
-        if let Some(ctx) = self.layout_ctx.as_deref_mut() {
-            shape_sfnt_run(face, slice, opts, &mut ctx.harf_buf)
-        } else {
-            with_thread_harf_buf(|buf| shape_sfnt_run(face, slice, opts, buf))
-        }
+        shape_sfnt_run_into(face, slice, opts, &mut self.layout_ctx.harf_buf, &mut self.layout_ctx.ot_glyph_scratch)
     }
 
     fn outline_face_gid(&mut self, face: &LoadedFontFace, req: GidOutlineRequest) -> Option<Vec<GlyphOutlineCmd>> {
-        if let Some(ctx) = self.layout_ctx.as_deref_mut() { face.outline_gid_with_ctx(req, ctx) } else { face.outline_gid(req) }
+        let cache = self.use_ctx_outline_cache.then_some(&mut self.layout_ctx.outline_cache);
+        face.outline_gid_in_cache(req, cache)
     }
 
-    fn emit_ot_run_outlines(
-        &mut self,
-        tier: ExportFaceTier,
-        face: &LoadedFontFace,
-        slice: &str,
-        ot_glyphs: &[crate::shaping::ot_shape::OtShapedGlyph],
-        state: &mut OtOutlineEmitState<'_>,
-    ) {
+    fn emit_ot_run_outlines(&mut self, tier: ExportFaceTier, face: &LoadedFontFace, slice: &str, state: &mut OtOutlineEmitState<'_>) {
         let rot = state.rot;
-        for ot in ot_glyphs {
+        let ot_len = self.layout_ctx.ot_glyph_scratch.len();
+        for ot_idx in 0..ot_len {
+            let Some(&ot) = self.layout_ctx.ot_glyph_scratch.get(ot_idx) else {
+                break;
+            };
             let ch = cluster_char(slice, ot.cluster);
             let glyph_x = *state.pen_x + ot.x_offset_em * state.glyph_size;
             let glyph_y = state.glyph_origin_y - ot.y_offset_em * state.glyph_size;
@@ -444,7 +461,7 @@ impl ExportTypographyResolver<'_, '_, '_> {
                 None
             };
             if let Some(mut commands) = outlined {
-                self.record_tier_fallback_char(tier, face, ch);
+                self.typography.record_tier_fallback_char(tier, face, ch, &mut self.fallbacks);
                 let is_mark = is_combining_mark(ch);
                 let advance = if is_mark { 0.0 } else { state.glyph_size * ot.x_advance_em };
                 if !is_mark {
@@ -483,27 +500,6 @@ impl ExportTypographyResolver<'_, '_, '_> {
                     GlyphPlacement { pen_x: *state.pen_x, origin_y: state.glyph_origin_y, size_pt: state.glyph_size, family: state.family };
                 let adv = self.emit_fallback_char_outline(ch, placement, state.span, rot, state.last_base, state.out);
                 *state.pen_x += adv;
-            }
-        }
-    }
-
-    fn record_tier_fallback_char(&mut self, tier: ExportFaceTier, face: &LoadedFontFace, ch: char) {
-        let Some(events) = self.fallbacks.as_deref_mut() else {
-            return;
-        };
-        match tier {
-            ExportFaceTier::Primary => {}
-            ExportFaceTier::RuntimeDir(_) => {
-                if !self.typography.has_primary_face() {
-                    record_fallback_event(events, FontFallbackSource::MissingExportFont, ch);
-                }
-                record_fallback_event(events, FontFallbackSource::RuntimeFontsDir { face_name: face.name.clone() }, ch);
-            }
-            ExportFaceTier::Host(_) => {
-                if !self.typography.has_primary_face() {
-                    record_fallback_event(events, FontFallbackSource::MissingExportFont, ch);
-                }
-                record_fallback_event(events, FontFallbackSource::HostSystemFont { face_name: face.name.clone() }, ch);
             }
         }
     }

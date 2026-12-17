@@ -154,13 +154,14 @@ fn shape_bidi_line(line: &str, base_offset: usize, base_dir: TextDirection, out:
     }
 }
 
-fn reverse_rtl_run_with_combining_and_mirroring(slice: &str, original_classes: &[unicode_bidi::BidiClass], run_start_byte: usize) -> String {
+fn reverse_clusters_and_mirror(slice: &str, is_nsm: impl Fn(usize, char) -> bool) -> String {
     // Store byte spans per grapheme/combining cluster rather than allocating a `String` per char (`CB-562`).
     let mut clusters: Vec<(usize, usize)> = Vec::new();
     for (rel_idx, ch) in slice.char_indices() {
         let end = rel_idx + ch.len_utf8();
-        let is_nsm = original_classes.get(run_start_byte + rel_idx) == Some(&unicode_bidi::BidiClass::NSM);
-        if is_nsm && let Some(prev) = clusters.last_mut() {
+        if is_nsm(rel_idx, ch)
+            && let Some(prev) = clusters.last_mut()
+        {
             prev.1 = end;
         } else {
             clusters.push((rel_idx, end));
@@ -175,6 +176,16 @@ fn reverse_rtl_run_with_combining_and_mirroring(slice: &str, original_classes: &
         }
     }
     out
+}
+
+fn reverse_rtl_run_with_combining_and_mirroring(slice: &str, original_classes: &[unicode_bidi::BidiClass], run_start_byte: usize) -> String {
+    reverse_clusters_and_mirror(slice, |rel_idx, _| original_classes.get(run_start_byte + rel_idx) == Some(&unicode_bidi::BidiClass::NSM))
+}
+
+/// Recover the logical UTF-8 text of a visual RTL sub-slice produced by [`shape_bidi_runs`] (`CB-1313`).
+#[must_use]
+pub fn logical_rtl_slice(visual_sub: &str) -> String {
+    reverse_clusters_and_mirror(visual_sub, |_, ch| unicode_bidi::bidi_class(ch) == unicode_bidi::BidiClass::NSM)
 }
 
 fn push_merged_run(runs: &mut Vec<BidiRun>, next: BidiRun) {

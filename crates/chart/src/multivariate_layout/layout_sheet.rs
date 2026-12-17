@@ -187,6 +187,9 @@ pub(crate) fn compile_layout_scene_with_typography(
     typography: &ExportTypography,
 ) -> Result<ChartScene, ChartError> {
     layout.spec.validate_item_count().map_err(|err| ChartError::ResourceLimit { message: err.to_string() })?;
+    if !matches!(layout.spec.style_profile, FigureStyleProfile::LegacyV1) && layout.spec.protrusion_grid.enabled {
+        layout.spec.protrusion_grid.validate().map_err(|err| ChartError::InvalidSpec { message: err.to_string() })?;
+    }
 
     let page_pt = layout.spec.page_size_pt();
     let mut scene = ChartScene::new(layout.id.as_str(), layout.title.clone(), page_pt.width, page_pt.height, layout.spec.background_fill);
@@ -865,6 +868,7 @@ fn transform_primitive(prim: &ScenePrimitive, tx: f64, ty: f64, s: f64) -> Scene
             },
             rotation_deg: img.rotation_deg,
             clip: img.clip.map(|c| transform_rect(c, tx, ty, s)),
+            content_hash: img.content_hash.clone(),
         }),
         ScenePrimitive::PushClip { rect } => ScenePrimitive::PushClip { rect: transform_rect(*rect, tx, ty, s) },
         ScenePrimitive::PopClip => ScenePrimitive::PopClip,

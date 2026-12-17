@@ -166,32 +166,10 @@ fn premultiply_rgba8(r: u8, g: u8, b: u8, a: u8) -> PremulRgba8 {
     }
 }
 
-/// Deterministic 64-bit content hash over asset metadata and raw RGBA bytes.
+/// Deterministic 64-bit content hash over asset metadata and raw RGBA bytes (`O(1)` on cached hits).
 #[must_use]
 pub(super) fn hash_raster_image(prim: &SceneRasterImage) -> u64 {
-    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-
-    let mut hash = FNV_OFFSET;
-    let mix = |h: &mut u64, word: u64| {
-        *h ^= word;
-        *h = h.wrapping_mul(FNV_PRIME);
-    };
-
-    mix(&mut hash, u64::from(prim.pixel_size.0));
-    mix(&mut hash, u64::from(prim.pixel_size.1));
-    mix(&mut hash, prim.asset_id.len() as u64);
-    for &byte in prim.asset_id.as_bytes() {
-        mix(&mut hash, u64::from(byte));
-    }
-    let (chunks, remainder) = prim.rgba.as_chunks::<8>();
-    for &chunk in chunks {
-        mix(&mut hash, u64::from_le_bytes(chunk));
-    }
-    for &byte in remainder {
-        mix(&mut hash, u64::from(byte));
-    }
-    hash
+    prim.content_hash()
 }
 
 fn pixmap_byte_len(pixmap: &Pixmap) -> usize {

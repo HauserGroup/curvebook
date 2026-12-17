@@ -606,6 +606,7 @@ fn svg_interop_emits_xlink_and_suppresses_degenerate_strokes_and_alpha() {
         crop: CropInsetsPt::default(),
         rotation_deg: 0.0,
         clip: None,
+        content_hash: Default::default(),
     }));
 
     for outline_text in [false, true] {
@@ -666,6 +667,7 @@ fn raster_prim(asset_id: &str, pixel_size: (u32, u32), rgba: Vec<u8>, bounds_pt:
         crop: CropInsetsPt::default(),
         rotation_deg: 0.0,
         clip: None,
+        content_hash: Default::default(),
     })
 }
 
@@ -1068,4 +1070,30 @@ fn selective_raster_layer_embeds_png_image_while_keeping_axes_text_and_curves_ve
 
     let err = render_svg(&scene, &SvgExportOptions { raster_layer_dpi: Some(0), ..SvgExportOptions::default() }).expect_err("zero DPI must error");
     assert!(matches!(err, SvgError::InvalidScene { .. }));
+}
+
+#[test]
+fn svg_transparent_bg_does_not_stall_layer_cursor_when_layer_starts_before_start_idx() {
+    use curvebook_chart::RasterLayer;
+
+    let mut scene = ChartScene::new("cb1262", "TransparentBgLayer", 120.0, 100.0, Some(Rgba8::WHITE));
+    // Layer 0 covers only the background rect (0..1), which `transparent_bg` skips (`start_idx = 1`).
+    scene.raster_layers.push(RasterLayer::new("bg-layer", 0, 1, RectPt::new(0.0, 0.0, 120.0, 100.0), None, 72));
+    // Layer 1 covers 3 scatter markers (1..4).
+    let s1 = scene.primitives.len();
+    for x in [20.0, 40.0, 60.0] {
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::rect(RectPt::new(x, 40.0, 4.0, 4.0)),
+            fill: Some(FillPaint::solid(Rgba8::rgb(200, 30, 30))),
+            stroke: None,
+            clip: None,
+        });
+    }
+    let e1 = scene.primitives.len();
+    scene.raster_layers.push(RasterLayer::new("scatter-layer", s1, e1, RectPt::new(10.0, 10.0, 100.0, 80.0), None, 144));
+
+    let svg = render_svg(&scene, &SvgExportOptions { transparent_bg: true, ..SvgExportOptions::default() }).expect("transparent_bg SVG");
+    validate_svg_structure(&svg).expect("valid SVG");
+    assert!(svg.contains("<image "), "subsequent raster layer must still be rasterized: {svg}");
+    assert_eq!(svg.matches("<path ").count(), 0, "skipped bg + rasterized markers must emit 0 vector <path>s: {svg}");
 }

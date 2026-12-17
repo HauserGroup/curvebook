@@ -207,6 +207,7 @@ pub(crate) fn emit_embedded_image_primitive_cached(
         crop: spec.crop,
         rotation_deg: spec.rotation_deg,
         clip: spec.clip,
+        content_hash: Default::default(),
     }));
 
     if let Some(border) = spec.border

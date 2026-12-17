@@ -27,7 +27,10 @@ pub use rasterizer::{
     apply_canvas_preview_filter, recommended_render_threads, render_scene, render_scene_viewport, render_scene_with_options,
     render_scene_with_options_and_typography,
 };
-pub use selective_layer::{ResolvedRasterLayer, rasterize_layer_with_renderer, resolve_selective_raster_layers};
+pub use selective_layer::{
+    MAX_SELECTIVE_RASTER_LAYERS, MAX_SELECTIVE_RASTER_TOTAL_PIXELS, ResolvedRasterLayer, rasterize_layer_with_renderer,
+    resolve_selective_raster_layers, resolve_selective_raster_layers_with_renderer, validate_selective_raster_layers,
+};
 pub use tiff::{TiffCompression, encode_tiff};
 
 /// Output pixel dimensions and dots-per-inch metadata for rendered scientific figures.

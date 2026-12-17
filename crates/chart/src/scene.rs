@@ -310,6 +310,44 @@ pub struct PositionedText {
     pub color: Rgba8,
 }
 
+/// Lazy thread-safe FNV-1a content-hash cache for [`SceneRasterImage`], transparent to
+/// equality and serialization (`CB-1289`).
+#[derive(Debug, Default, Clone)]
+pub struct RasterContentHash(std::sync::OnceLock<u64>);
+
+impl RasterContentHash {
+    /// Create an unpopulated lazy hash cache.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(std::sync::OnceLock::new())
+    }
+
+    /// Create a pre-populated hash cache.
+    #[must_use]
+    pub fn with_value(hash: u64) -> Self {
+        let lock = std::sync::OnceLock::new();
+        let _ = lock.set(hash);
+        Self(lock)
+    }
+
+    /// Return the cached hash if already computed.
+    #[must_use]
+    pub fn get(&self) -> Option<u64> {
+        self.0.get().copied()
+    }
+
+    /// Populate or return the cached hash.
+    pub fn get_or_init(&self, compute: impl FnOnce() -> u64) -> u64 {
+        *self.0.get_or_init(compute)
+    }
+}
+
+impl PartialEq for RasterContentHash {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
 /// Positioned straight-alpha RGBA8 raster image primitive emitted for embedded PNG/JPEG/TIFF images.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SceneRasterImage {
@@ -324,6 +362,38 @@ pub struct SceneRasterImage {
     pub rotation_deg: f64,
     #[serde(default)]
     pub clip: Option<RectPt>,
+    #[serde(skip)]
+    pub content_hash: RasterContentHash,
+}
+
+impl SceneRasterImage {
+    /// Return the cached deterministic 64-bit FNV-1a content hash over `pixel_size`, `asset_id`, and `rgba`.
+    #[must_use]
+    pub fn content_hash(&self) -> u64 {
+        self.content_hash.get_or_init(|| {
+            const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+            const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+            let mut hash = FNV_OFFSET;
+            let mix = |h: &mut u64, word: u64| {
+                *h ^= word;
+                *h = h.wrapping_mul(FNV_PRIME);
+            };
+            mix(&mut hash, u64::from(self.pixel_size.0));
+            mix(&mut hash, u64::from(self.pixel_size.1));
+            mix(&mut hash, self.asset_id.len() as u64);
+            for &byte in self.asset_id.as_bytes() {
+                mix(&mut hash, u64::from(byte));
+            }
+            let (chunks, remainder) = self.rgba.as_chunks::<8>();
+            for &chunk in chunks {
+                mix(&mut hash, u64::from_le_bytes(chunk));
+            }
+            for &byte in remainder {
+                mix(&mut hash, u64::from(byte));
+            }
+            hash
+        })
+    }
 }
 
 /// Individual drawing operation inside a compiled [`ChartScene`].

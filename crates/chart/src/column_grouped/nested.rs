@@ -3,7 +3,6 @@
 use curvebook_doc::{
     CategoricalTickSource, ErrorBarMetric, GraphSheet, GraphicalDataObject, NestedGroupColumn, NestedTable, SheetId, SummaryMeasure, TickLabelFormat,
 };
-use curvebook_math::SafeClamp;
 use curvebook_math::sum::SummaryMoments;
 use curvebook_palette::{MarkerStyle, Rgba8};
 use curvebook_text::{ExportTypography, RichText};
@@ -301,8 +300,14 @@ pub fn nested_graph_unit_summary(graph: &GraphSheet, table: &NestedTable) -> Opt
         total_units = total_units.saturating_add(n_units);
 
         let style = resolve_series_style(graph, g_idx, table.groups.len());
+        let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
         let mut effective_err = style.y_error_bars;
-        if n_units == 1 {
+        let small_n_omitted = effective_err
+            .as_ref()
+            .is_some_and(|eb| super::summary_bars::should_omit_default_small_n_error_bar(&style.gdo, eb, n_units, false, legacy_v1));
+        if small_n_omitted {
+            effective_err = None;
+        } else if n_units == 1 {
             if effective_err.is_some_and(|eb| is_inferential_error_bar(eb.metric)) {
                 single_unit_omitted_err = true;
             }
@@ -310,7 +315,9 @@ pub fn nested_graph_unit_summary(graph: &GraphSheet, table: &NestedTable) -> Opt
         }
         match style.gdo {
             GraphicalDataObject::BarWithReplicates { replicate_overlay, .. } => {
-                shows_bars = true;
+                if !small_n_omitted {
+                    shows_bars = true;
+                }
                 if replicate_overlay.is_some() {
                     shows_points = true;
                 }
@@ -385,16 +392,11 @@ pub fn nested_graph_unit_summary(graph: &GraphSheet, table: &NestedTable) -> Opt
 
 /// Render the generated nested unit-count caption centered along the bottom margin of `scene`,
 /// scaling font size cleanly on narrow single-column canvases so it never clips outside canvas bounds.
-pub(super) fn render_nested_unit_caption(scene: &mut ChartScene, caption: &str, typography: &ExportTypography) {
-    let mut font_size_pt = 7.0_f64;
+pub(super) fn render_nested_unit_caption(scene: &mut ChartScene, caption: &str, bottom_offset_pt: f64, typography: &ExportTypography) {
     let rich = RichText::plain(caption);
-    let max_width_pt = (scene.width_pt - 12.0).max(40.0);
-    let measured = curvebook_text::measure_text_pt_with_typography(&rich, font_size_pt, typography, None);
-    if measured.width_pt > max_width_pt && measured.width_pt.is_finite() && measured.width_pt > 0.0 {
-        font_size_pt = (font_size_pt * (max_width_pt / measured.width_pt)).clamp_or_lo(4.0, font_size_pt);
-    }
+    let font_size_pt = super::brackets_cld::fit_bottom_caption_font_size_pt(&rich, 7.0, scene.width_pt, typography);
     let x = 0.5 * scene.width_pt;
-    let y = (scene.height_pt - 5.0).max(scene.plot_rect_pt.bottom() + 9.0);
+    let y = (scene.height_pt - 5.0 - bottom_offset_pt.max(0.0)).max(scene.plot_rect_pt.bottom() + 9.0);
     scene.primitives.push(ScenePrimitive::Text(PositionedText {
         rich,
         anchor_pt: PointPt { x, y },

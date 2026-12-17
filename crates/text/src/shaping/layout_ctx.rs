@@ -13,11 +13,11 @@ use harfrust::Buffer;
 
 use crate::glyph_paths::{GlyphOutlineCmd, outline_ttf_glyph_unit_em_by_gid};
 
-use super::ot_shape::ExportFaceTier;
-use super::{LoadedFontFace, MAX_OUTLINE_CACHE_ENTRIES, OutlineCacheKey, ShapedGlyphRun};
+use super::ot_shape::{ExportFaceTier, OtShapedGlyph};
+use super::{LoadedFontFace, MAX_OUTLINE_CACHE_ENTRIES, OutlineCacheKey};
 
 #[derive(Debug)]
-pub(super) struct BoundedFifoCache<K, V, const CAP: usize> {
+pub(crate) struct BoundedFifoCache<K, V, const CAP: usize> {
     entries: HashMap<K, V>,
     order: VecDeque<K>,
 }
@@ -72,8 +72,8 @@ pub struct TextLayoutContext {
     pub(crate) harf_buf: Buffer,
     pub(crate) run_scratch: Vec<(usize, usize, Option<usize>)>,
     pub(crate) export_run_scratch: Vec<(usize, usize, Option<ExportFaceTier>)>,
-    pub(crate) glyph_scratch: Vec<ShapedGlyphRun>,
-    outline_cache: BoundedFifoCache<OutlineCacheKey, Option<Arc<[GlyphOutlineCmd]>>, MAX_OUTLINE_CACHE_ENTRIES>,
+    pub(crate) ot_glyph_scratch: Vec<OtShapedGlyph>,
+    pub(crate) outline_cache: BoundedFifoCache<OutlineCacheKey, Option<Arc<[GlyphOutlineCmd]>>, MAX_OUTLINE_CACHE_ENTRIES>,
 }
 
 impl std::fmt::Debug for TextLayoutContext {
@@ -81,7 +81,7 @@ impl std::fmt::Debug for TextLayoutContext {
         f.debug_struct("TextLayoutContext")
             .field("run_scratch_cap", &self.run_scratch.capacity())
             .field("export_run_scratch_cap", &self.export_run_scratch.capacity())
-            .field("glyph_scratch_cap", &self.glyph_scratch.capacity())
+            .field("ot_glyph_scratch_cap", &self.ot_glyph_scratch.capacity())
             .field("outline_cache_len", &self.outline_cache.len())
             .finish_non_exhaustive()
     }
@@ -101,7 +101,7 @@ impl TextLayoutContext {
             harf_buf: Buffer::new(),
             run_scratch: Vec::new(),
             export_run_scratch: Vec::new(),
-            glyph_scratch: Vec::new(),
+            ot_glyph_scratch: Vec::new(),
             outline_cache: BoundedFifoCache::default(),
         }
     }
@@ -111,7 +111,7 @@ impl TextLayoutContext {
         self.harf_buf.clear();
         self.run_scratch.clear();
         self.export_run_scratch.clear();
-        self.glyph_scratch.clear();
+        self.ot_glyph_scratch.clear();
     }
 
     /// Clear all cached unit-em glyph outlines owned by this context.
@@ -125,16 +125,19 @@ impl TextLayoutContext {
         self.outline_cache.len()
     }
 
-    /// Look up or decode the unit-em outline for `(face.face_uid, gid)` in this context's
-    /// bounded cache (without touching thread-local `RefCell` state).
-    pub(crate) fn cached_unit_em_outline(&mut self, gid: u16, face: &LoadedFontFace) -> Option<Arc<[GlyphOutlineCmd]>> {
+    /// Look up or decode the unit-em outline for `(face.face_uid, gid)` in `cache`.
+    pub(crate) fn cached_unit_em_outline_in(
+        cache: &mut BoundedFifoCache<OutlineCacheKey, Option<Arc<[GlyphOutlineCmd]>>, MAX_OUTLINE_CACHE_ENTRIES>,
+        gid: u16,
+        face: &LoadedFontFace,
+    ) -> Option<Arc<[GlyphOutlineCmd]>> {
         if face.face_uid != 0 {
             let key = (face.face_uid, gid);
-            if let Some(hit) = self.outline_cache.get(key) {
+            if let Some(hit) = cache.get(key) {
                 return hit;
             }
             let unit = face.parsed().and_then(|ttf| outline_ttf_glyph_unit_em_by_gid(&ttf, gid));
-            self.outline_cache.insert(key, unit.clone());
+            cache.insert(key, unit.clone());
             return unit;
         }
         face.parsed().and_then(|ttf| outline_ttf_glyph_unit_em_by_gid(&ttf, gid))

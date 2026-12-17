@@ -41,10 +41,18 @@ pub fn floor_cluster(s: &str, byte: usize) -> usize {
         let Some(ch) = s.get(pos..).and_then(|rest| rest.chars().next()) else {
             break;
         };
-        if !is_cluster_extender(ch) {
+        let Some(prefix) = s.get(..pos) else {
+            break;
+        };
+        if ch == '\n' && prefix.ends_with('\r') {
+            pos -= 1;
             break;
         }
-        let Some((prev_idx, _)) = s.get(..pos).and_then(|prefix| prefix.char_indices().next_back()) else {
+        let preceded_by_zwj = prefix.ends_with('\u{200D}');
+        if !is_cluster_extender(ch) && !preceded_by_zwj {
+            break;
+        }
+        let Some((prev_idx, _)) = prefix.char_indices().next_back() else {
             break;
         };
         pos = prev_idx;

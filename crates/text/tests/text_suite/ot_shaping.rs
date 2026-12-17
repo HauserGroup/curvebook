@@ -9,6 +9,7 @@ use curvebook_text::{
 
 use super::sfnt_fixture::{
     assemble_sfnt, build_cmap4_subtable, build_head, build_hhea, build_maxp_v10, build_name_table, build_post_v3, push_i16, push_u16, push_u32,
+    wrap_cmap_subtables,
 };
 
 /// Build a simple 1-contour square TrueType glyph outline for `glyf`.
@@ -456,4 +457,97 @@ fn text_layout_context_matches_stateless_shaping_and_caches_outlines() {
 
     ctx.clear_outline_cache();
     assert_eq!(ctx.outline_cache_len(), 0);
+}
+
+#[test]
+fn crafted_gsub_aliasing_explosion_completes_within_step_budget() {
+    use curvebook_text::opentype::{TAG_TNUM, substitute_single};
+    use read_fonts::types::GlyphId;
+
+    // Build a crafted SFNT with an aliased GSUB table:
+    // 500 `tnum` FeatureRecords pointing to 1 Feature containing 500 lookup indices pointing to
+    // 1 SingleSubst Lookup containing 500 subtable offsets pointing to 1 Format1 subtable (500^3 = 1.25e8 iterations if unbounded).
+    let num_glyphs = 4u16;
+    let mut hmtx = Vec::new();
+    for _ in 0..num_glyphs {
+        push_u16(&mut hmtx, 500);
+        push_i16(&mut hmtx, 0);
+    }
+    let segments = vec![(0x0030, 0x0030, 1 - 0x0030_i32 as i16, 0u16), (0xFFFF, 0xFFFF, 1, 0)];
+
+    // Construct GSUB table bytes manually.
+    // Header (10 bytes): major=1, minor=0, scriptListOffset=10, featureListOffset=14, lookupListOffset=...
+    let n_feats: u16 = 500;
+    let n_lookups: u16 = 500;
+    let n_subtables: u16 = 500;
+    let mut gsub = Vec::new();
+    let feat_list_off = 14u16;
+    let feat_records_bytes = 2 + usize::from(n_feats) * 6;
+    let feat_table_off = feat_records_bytes; // relative to FeatureList
+    let feat_table_bytes = 4 + usize::from(n_lookups) * 2;
+    let lookup_list_off = usize::from(feat_list_off) + feat_records_bytes + feat_table_bytes;
+    let lookup_list_header_bytes = 4; // count=1, offset[0]=4
+    let lookup_table_bytes = 6 + usize::from(n_subtables) * 2;
+    let subtable_off_rel_lookup = lookup_table_bytes;
+
+    // GSUB header
+    push_u16(&mut gsub, 1);
+    push_u16(&mut gsub, 0);
+    push_u16(&mut gsub, 10); // scriptListOffset (empty ScriptList of 2 bytes at offset 10..12, padded to 14)
+    push_u16(&mut gsub, feat_list_off);
+    push_u16(&mut gsub, u16::try_from(lookup_list_off).expect("lookup list off"));
+    // Empty ScriptList (4 bytes at 10..14)
+    push_u16(&mut gsub, 0);
+    push_u16(&mut gsub, 0);
+    // FeatureList at feat_list_off
+    push_u16(&mut gsub, n_feats);
+    for _ in 0..n_feats {
+        gsub.extend_from_slice(b"tnum");
+        push_u16(&mut gsub, u16::try_from(feat_table_off).expect("feat table off"));
+    }
+    // Single shared Feature table
+    push_u16(&mut gsub, 0); // featureParamsOffset
+    push_u16(&mut gsub, n_lookups);
+    for _ in 0..n_lookups {
+        push_u16(&mut gsub, 0); // lookup index 0
+    }
+    // LookupList
+    push_u16(&mut gsub, 1); // lookupCount
+    push_u16(&mut gsub, u16::try_from(lookup_list_header_bytes).expect("lookup[0] off"));
+    // Lookup[0] (Type 1 Single, flag=0, n_subtables)
+    push_u16(&mut gsub, 1);
+    push_u16(&mut gsub, 0);
+    push_u16(&mut gsub, n_subtables);
+    for _ in 0..n_subtables {
+        push_u16(&mut gsub, u16::try_from(subtable_off_rel_lookup).expect("subtable off"));
+    }
+    // SingleSubst Format 1 (never matches GID 1 because coverage only maps GID 2 -> GID 3)
+    push_u16(&mut gsub, 1); // format=1
+    push_u16(&mut gsub, 6); // coverageOffset
+    push_i16(&mut gsub, 1); // deltaGlyphID
+    // Coverage Format 1: glyphCount=1, glyphArray=[2]
+    push_u16(&mut gsub, 1);
+    push_u16(&mut gsub, 1);
+    push_u16(&mut gsub, 2);
+
+    let sfnt = assemble_sfnt(
+        0x0001_0000,
+        vec![
+            (*b"cmap", wrap_cmap_subtables(&[(3, 1, build_cmap4_subtable(&segments, &[]))])),
+            (*b"GSUB", gsub),
+            (*b"head", build_head(0)),
+            (*b"hhea", build_hhea(800, -200, 90, num_glyphs)),
+            (*b"hmtx", hmtx),
+            (*b"maxp", build_maxp_v10(num_glyphs, 0, 0)),
+            (*b"name", build_name_table("CraftedGsub", "CraftedGsub-Regular")),
+            (*b"post", build_post_v3()),
+        ],
+    );
+    let ttf = curvebook_text::metrics::TrueTypeFont::parse(&sfnt).expect("valid crafted SFNT");
+
+    let t0 = std::time::Instant::now();
+    let res = substitute_single(&ttf, TAG_TNUM, GlyphId::from(1u16));
+    let elapsed = t0.elapsed();
+    assert_eq!(res, None);
+    assert!(elapsed < std::time::Duration::from_millis(200), "bounded GSUB probe took {elapsed:?} on aliased explosion");
 }

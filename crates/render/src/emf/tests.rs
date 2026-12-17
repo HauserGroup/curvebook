@@ -93,6 +93,7 @@ fn emf_underline_alpha_blend_nonfinite_clip_and_handle_cache_invariants() {
             crop: curvebook_doc::CropInsetsPt::default(),
             rotation_deg: 0.0,
             clip: None,
+            content_hash: Default::default(),
         })
     };
 

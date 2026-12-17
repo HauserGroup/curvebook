@@ -31,6 +31,7 @@ fn aud11_15_pdf_image_registry_verifies_byte_equality_on_hash_bucket_collision()
         crop: CropInsetsPt::default(),
         rotation_deg: 0.0,
         clip: None,
+        content_hash: Default::default(),
     };
     let img_b = SceneRasterImage { rgba: vec![10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255], ..img_a.clone() };
     let opts = PdfExportOptions { compress_streams: false, ..PdfExportOptions::default() };
@@ -154,6 +155,7 @@ fn check_finite_rect_rejects_non_finite_raster_bounds_even_when_fully_cropped() 
             crop: CropInsetsPt { left_pt: 100.0, right_pt: 0.0, top_pt: 0.0, bottom_pt: 0.0 },
             rotation_deg: 0.0,
             clip: None,
+            content_hash: Default::default(),
         }));
         let err = render_pdf(&scene, &opts).expect_err("fully cropped raster with non-finite bounds must fail");
         assert!(matches!(err, PdfError::InvalidScene { .. }), "expected InvalidScene for {rect:?}, got {err:?}");

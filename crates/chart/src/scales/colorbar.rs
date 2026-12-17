@@ -219,12 +219,14 @@ pub(crate) fn draw_colorbar(scene: &mut ChartScene, spec: &ContinuousColorSpec, 
             });
         }
         _ => {
+            let clamp_last_slice = !matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
             let step_h = grad_rect.height / (COLORBAR_STEPS as f64);
             for i in 0..COLORBAR_STEPS {
                 let color = spec.ramp.sample(1.0 - ((i as f64) + 0.5) / (COLORBAR_STEPS as f64));
                 let y = grad_rect.y + (i as f64) * step_h;
+                let h = if clamp_last_slice && i + 1 == COLORBAR_STEPS { (grad_rect.bottom() - y).max(0.5) } else { step_h + 0.5 };
                 scene.primitives.push(ScenePrimitive::Path {
-                    path: Path2D::rect(RectPt::new(grad_rect.x, y, grad_rect.width, step_h + 0.5)),
+                    path: Path2D::rect(RectPt::new(grad_rect.x, y, grad_rect.width, h)),
                     fill: Some(FillPaint::solid(color)),
                     stroke: None,
                     clip: None,

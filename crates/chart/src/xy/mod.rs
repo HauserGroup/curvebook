@@ -1338,6 +1338,7 @@ fn emit_x_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
                 is_horizontal: true,
                 is_left: true,
                 last_tick_right_pt: max_tick_right_pt,
+                tick_drop_pt: max_num_drop.max(13.0),
                 font_size_pt: style.tick_pt,
                 canvas_size,
             },
@@ -1457,6 +1458,7 @@ fn emit_y_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
                 is_horizontal: false,
                 is_left,
                 last_tick_right_pt: 0.0,
+                tick_drop_pt: 0.0,
                 font_size_pt: ctx.style.tick_pt,
                 canvas_size: ctx.canvas_size,
             },
@@ -1899,9 +1901,12 @@ pub(crate) fn render_styled_embedded_table_with_typography(
             ));
         }
     }
-    if style.outer_border_width_pt.is_finite() && style.outer_border_width_pt > 0.0 {
+    let outer_stroke = (style.outer_border_width_pt.is_finite() && style.outer_border_width_pt > 0.0).then(|| {
         let mut outer = StrokePaint::solid(style.border_color, style.outer_border_width_pt);
         outer.cap = crate::scene::LineCap::Square;
+        outer
+    });
+    if let Some(outer) = outer_stroke {
         border_segments.extend(crate::table_layout::TableBorderSegment::rect_frame(bounds, outer, crate::table_layout::StrokePriority::ExplicitLine));
     }
 
@@ -1911,8 +1916,21 @@ pub(crate) fn render_styled_embedded_table_with_typography(
     }
     scene.primitives.push(ScenePrimitive::PopClip);
 
-    for seg in coalesced_borders.iter().filter(|s| s.priority == crate::table_layout::StrokePriority::ExplicitLine) {
-        scene.primitives.push(seg.to_scene_primitive());
+    let explicit: Vec<crate::table_layout::TableBorderSegment> =
+        coalesced_borders.iter().filter(|s| s.priority == crate::table_layout::StrokePriority::ExplicitLine).copied().collect();
+    if let Some(outer) = outer_stroke
+        && explicit_matches_outer_frame(&explicit, bounds, outer)
+    {
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::rect(bounds),
+            fill: None,
+            stroke: Some(StrokePaint::solid(style.border_color, style.outer_border_width_pt)),
+            clip: None,
+        });
+    } else {
+        for seg in explicit {
+            scene.primitives.push(seg.to_scene_primitive());
+        }
     }
 
     if let Some(extra_work) = extra_table_work {
@@ -1921,6 +1939,22 @@ pub(crate) fn render_styled_embedded_table_with_typography(
         crate::multivariate_layout::check_layout_primitive_budget(scene.primitives.len().saturating_add(*extra_work), 0, "layout table")?;
     }
     Ok(())
+}
+
+fn explicit_matches_outer_frame(explicit: &[crate::table_layout::TableBorderSegment], bounds: RectPt, outer: StrokePaint) -> bool {
+    if explicit.len() != 4 {
+        return false;
+    }
+    let expected = crate::table_layout::TableBorderSegment::rect_frame(bounds, outer, crate::table_layout::StrokePriority::ExplicitLine);
+    expected.iter().all(|exp| {
+        explicit.iter().any(|got| {
+            got.orientation == exp.orientation
+                && (got.fixed_pt - exp.fixed_pt).abs() <= 1e-9
+                && (got.start_pt - exp.start_pt).abs() <= 1e-9
+                && (got.end_pt - exp.end_pt).abs() <= 1e-9
+                && got.stroke == exp.stroke
+        })
+    })
 }
 
 #[cfg(test)]

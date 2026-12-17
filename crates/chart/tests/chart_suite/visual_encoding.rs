@@ -275,7 +275,7 @@ fn raincloud_gdo_vertical_and_horizontal_have_non_overlapping_bands_and_determin
                 && y1 <= plot.bottom() + 1.0
             {
                 let has_curves = path.commands.iter().any(|c| matches!(c, PathCmd::CubicTo { .. } | PathCmd::QuadTo { .. }));
-                if path.commands.len() > 20 {
+                if path.commands.len() > 20 || (has_curves && path.commands.len() > 6) {
                     violin_polys.push((x0, y0, x1, y1));
                 } else if !has_curves && path.commands.len() <= 6 && (x1 - x0) > 1.5 && (y1 - y0) > 1.5 {
                     box_rects.push((x0, y0, x1, y1));

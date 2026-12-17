@@ -471,3 +471,35 @@ fn fit_polyline_to_cubics_handles_degenerate_and_hostile_inputs() {
     let p_hostile = fit_polyline_to_cubics(&hostile, f64::NAN);
     assert!(p_hostile.tight_bounds_pt().is_some());
 }
+
+#[test]
+fn fit_polyline_to_cubics_does_not_collapse_backtracking_collinear_polyline() {
+    // Collinear excursion goes out to x=200 before backtracking to x=10; collapsing directly
+    // from (0,0) to (10,0) would silently drop (100,0), (200,0), and (50,0).
+    let backtrack =
+        vec![PointPt::new(0.0, 0.0), PointPt::new(100.0, 0.0), PointPt::new(200.0, 0.0), PointPt::new(50.0, 0.0), PointPt::new(10.0, 0.0)];
+    let fitted = fit_polyline_to_cubics(&backtrack, DEFAULT_CURVE_FIT_TOLERANCE_PT);
+    let bounds = fitted.tight_bounds_pt().expect("non-empty bounds");
+    assert!(
+        fitted.commands.len() > 2 && bounds.right() >= 199.5,
+        "backtracking collinear polyline must not collapse to 2-point chord: cmds={:?}, bounds={bounds:?}",
+        fitted.commands
+    );
+}
+
+#[test]
+fn fit_polyline_to_cubics_large_dense_sawtooth_bounds_fit_error() {
+    let n = 2_400usize;
+    let pts: Vec<PointPt> = (0..n)
+        .map(|i| {
+            let x = (i as f64) * 0.25;
+            let phase = (i % 16) as f64;
+            let y = if phase < 8.0 { phase * 3.0 } else { (16.0 - phase) * 3.0 };
+            PointPt::new(x, y)
+        })
+        .collect();
+    let fitted = fit_polyline_to_cubics(&pts, DEFAULT_CURVE_FIT_TOLERANCE_PT);
+    let dense = sample_path_dense(&fitted, 16);
+    let max_err = dense.iter().map(|&p| min_dist_to_polyline(p, &pts)).fold(0.0_f64, f64::max);
+    assert!(max_err <= 1.5 * DEFAULT_CURVE_FIT_TOLERANCE_PT + 1e-2, "fitted dense sawtooth error {max_err:.4} exceeded 1.5x tolerance");
+}
