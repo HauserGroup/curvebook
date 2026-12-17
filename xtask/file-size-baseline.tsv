@@ -68,13 +68,13 @@ crates/mcp/tests/mcp_suite/protocol_and_usability.rs	1646
 crates/pdf/tests/pdf_suite/pdf17_truetype_embed.rs	1778
 crates/platform/src/process.rs	1528
 crates/render/src/rasterizer/vello_backend.rs	1525
+crates/stats-core/src/multiplicity.rs	1915
 crates/stats/src/anova/ancova.rs	1405
 crates/stats/src/anova/reml_unstructured.rs	1345
 crates/stats/src/bootstrap.rs	2014
 crates/stats/src/column/sheet.rs	1723
 crates/stats/src/competing_risks.rs	1216
 crates/stats/src/glm_ext.rs	1669
-crates/stats/src/multiplicity.rs	1915
 crates/stats/src/multivariate/kmeans_consensus.rs	1732
 crates/stats/src/regression/sheet.rs	1387
 crates/stats/src/simple_logistic.rs	1466

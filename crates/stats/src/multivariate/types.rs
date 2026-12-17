@@ -26,28 +26,7 @@ use curvebook_doc::CorrelationMethod;
 use curvebook_math::ConfidenceLevel;
 use serde::{Deserialize, Serialize};
 
-/// Single pairwise correlation summary (Pearson, Spearman, or Kendall tau-b).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CorrelationPairResult {
-    /// Sample correlation coefficient (`r`, Spearman `rho`, or Kendall `tau_b`) in `[-1, 1]`.
-    pub r: f64,
-    /// Squared coefficient `r^2` in `[0, 1]` representing shared linear variance (Pearson) or squared rank association.
-    pub r_squared: f64,
-    /// Two-sided Fisher *z*-transformed asymptotic confidence interval `(lower, upper)` clamped to `[-1, 1]` (`None` when `n < 4`, degenerate, or for Kendall tau-b).
-    pub ci: Option<(f64, f64)>,
-    /// Test statistic (`t = r sqrt((n - 2) / (1 - r^2))` for Pearson/Spearman or normal `z` for Kendall tau-b).
-    pub statistic: f64,
-    /// Student *t* degrees of freedom `n - 2` for Pearson/Spearman (`None` for asymptotic normal Kendall tau-b).
-    pub df: Option<f64>,
-    /// Two-sided *P* value testing zero correlation ($H_0: \rho = 0$ or $\tau = 0$).
-    pub p_value: f64,
-    /// Number of complete finite `(x, y)` pairs included in this pairwise estimate.
-    pub n: usize,
-    /// For Spearman correlation, `Some(true)` when exact permutation *P* was evaluated and
-    /// `Some(false)` when the Student-*t* approximation was used; `None` for fixed-method correlations.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exact_p_used: Option<bool>,
-}
+pub use curvebook_stats_core::primitives::correlation::CorrelationPairResult;
 
 /// Correlation matrix output across `p` variables with BH-FDR *q*-values.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

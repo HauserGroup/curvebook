@@ -32,22 +32,17 @@
 #![deny(missing_docs)]
 
 pub mod anova;
-mod assumptions;
+pub use curvebook_stats_core::{assumptions, common, error, exact_min_p, formula_design, multiplicity};
 pub mod bootstrap;
 pub mod categorical;
 pub mod cld;
 pub mod column;
-pub mod common;
 pub mod competing_risks;
 pub mod cox_ext;
-pub mod error;
-pub mod exact_min_p;
-pub mod formula_design;
 pub mod frequency;
 pub mod glm_ext;
 pub mod lognormal;
 pub mod manova;
-pub mod multiplicity;
 pub mod multivariate;
 pub mod power;
 pub mod pvalue_stack;
@@ -64,7 +59,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_doc::{AnalysisKind, AnalysisSpec, DataSheet, ResultSheet};
 
-pub use error::StatsError;
+pub use curvebook_stats_core::error::StatsError;
 pub use power::{
     CorrelationPowerMethod, OneSidedDirection, PowerAnalysisRequest, PowerAnalysisResult, PowerCurvePoint, PowerEffectSpec, PowerSolveTarget,
     PowerTestFamily, SensitivityCell, SurvivalPowerMethod, TailMode, TwoProportionsMethod, compute_power_curve, compute_sensitivity_table,

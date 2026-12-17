@@ -41,12 +41,18 @@
 //! - Wilcox, R. R. (2017). *Introduction to Robust Estimation and Hypothesis Testing* (4th ed.).
 //!   Academic Press. Ch. 3, Ch. 5, Ch. 7.
 
-use curvebook_doc::{QuantileEstimator, SummarizedPoint};
-use curvebook_math::dist::{chi2_isf, chi2_ppf, lilliefors_d_from_sorted, lilliefors_p_value, norm_ppf};
+use curvebook_doc::QuantileEstimator;
+use curvebook_math::dist::{lilliefors_d_from_sorted, lilliefors_p_value, norm_ppf};
 use curvebook_math::quantile::quantile_harrell_davis_sorted;
 use curvebook_math::special::inc_beta::reg_beta;
 use curvebook_math::sum::{NeumaierSum, SummaryMoments, lag1_autocorrelation};
 use curvebook_math::{ConfidenceLevel, MathError, SafeClamp};
+pub use curvebook_stats_core::primitives::normality::{NormalityTestOutcome, shapiro_wilk};
+pub(crate) use curvebook_stats_core::primitives::summary::{compute_sd_ci, summarize_trimmed_mean_sorted};
+pub use curvebook_stats_core::primitives::summary::{
+    PooledSummaryResult, TrimmedMeanSummary, summarize_pre_summarized_points, summarize_trimmed_mean, trimmed_count_per_tail,
+    validate_trim_proportion,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::bootstrap::BootstrapCiResult;
@@ -245,173 +251,6 @@ pub struct DescriptiveSummary {
     pub trimmed_mean_summary: Option<TrimmedMeanSummary>,
 }
 
-/// Trimmed mean, Winsorized variance, and Tukey–McLaughlin standard error for a single sample
-/// (Tukey & McLaughlin 1963; Yuen 1974; Wilcox 2017, §3.3).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct TrimmedMeanSummary {
-    /// Trimming proportion per tail in `[0.0, 0.5)`.
-    pub trim_proportion: f64,
-    /// Original sample size `n`.
-    pub n: usize,
-    /// Number of observations trimmed from each tail: `g = floor(trim_proportion * n)`.
-    pub trimmed_per_tail: usize,
-    /// Remaining effective sample size after trimming both tails: `h = n - 2 * g`.
-    pub effective_n: usize,
-    /// Symmetric trimmed mean `(1 / h) * sum_{i = g + 1}^{n - g} x_{(i)}`.
-    pub trimmed_mean: f64,
-    /// Winsorized sample mean `(1 / n) * sum_{i = 1}^{n} w_i`.
-    pub winsorized_mean: f64,
-    /// Winsorized sum of squared deviations `SSD_w = sum_{i = 1}^{n} (w_i - x_bar_w)^2`.
-    pub winsorized_ssd: f64,
-    /// Winsorized sample variance `s_w^2 = SSD_w / (n - 1)` (`None` when `n < 2`).
-    pub winsorized_variance: Option<f64>,
-    /// Winsorized sample standard deviation `sqrt(s_w^2)` (`None` when `n < 2`).
-    pub winsorized_sd: Option<f64>,
-    /// Tukey & McLaughlin (1963) standard error of the trimmed mean `sqrt(SSD_w / (h * (h - 1)))` (`None` when `h < 2`).
-    pub trimmed_se: Option<f64>,
-    /// Two-sided Student *t* confidence interval `trimmed_mean +/- t_{1 - alpha/2, h - 1} * trimmed_se` on `df = h - 1` (`None` when `h < 2`).
-    pub trimmed_mean_ci: Option<(f64, f64)>,
-}
-
-/// Validate that a two-sided trimming proportion lies in `[0.0, 0.5)` and is finite.
-pub fn validate_trim_proportion(trim_proportion: f64) -> Result<(), StatsError> {
-    if !trim_proportion.is_finite() || !(0.0..0.5).contains(&trim_proportion) {
-        return Err(StatsError::InvalidParameter { name: "trim_proportion", value: trim_proportion });
-    }
-    Ok(())
-}
-
-/// Compute the count `g = floor(trim_proportion * n)` trimmed from each tail, bounded so `2 * g < n`.
-#[must_use]
-pub fn trimmed_count_per_tail(n: usize, trim_proportion: f64) -> usize {
-    if n == 0 || trim_proportion <= 0.0 {
-        return 0;
-    }
-    let raw = (trim_proportion * (n as f64)).floor();
-    let max_g = (n - 1) / 2;
-    if !raw.is_finite() || raw <= 0.0 { 0 } else { (raw as usize).min(max_g) }
-}
-
-/// Compute the symmetric trimmed mean, Winsorized variance, and Tukey & McLaughlin (1963)
-/// standard error and confidence interval from a finite slice.
-///
-/// # References
-/// - Tukey, J. W., & McLaughlin, D. H. (1963). *Sankhyā Series A*, 25(3), 331–352.
-/// - Yuen, K. K. (1974). *Biometrika*, 61(1), 165–170.
-/// - Wilcox, R. R. (2017). *Introduction to Robust Estimation and Hypothesis Testing* (4th ed.), §3.3.
-pub fn summarize_trimmed_mean(values: &[f64], trim_proportion: f64, confidence: ConfidenceLevel) -> Result<TrimmedMeanSummary, StatsError> {
-    validate_trim_proportion(trim_proportion)?;
-    validate_finite_slice(values)?;
-    let sorted = sorted_finite(values);
-    summarize_trimmed_mean_sorted(&sorted, trim_proportion, confidence)
-}
-
-/// Compute [`TrimmedMeanSummary`] from an already-sorted finite slice.
-pub(crate) fn summarize_trimmed_mean_sorted(
-    sorted: &[f64],
-    trim_proportion: f64,
-    confidence: ConfidenceLevel,
-) -> Result<TrimmedMeanSummary, StatsError> {
-    let n = sorted.len();
-    if n == 0 {
-        return Err(StatsError::EmptyInput);
-    }
-    let g = trimmed_count_per_tail(n, trim_proportion);
-    let h = n - 2 * g;
-    let trimmed_slice = &sorted[g..n - g];
-    let trimmed_mean = SummaryMoments::from_slice(trimmed_slice)?.mean;
-
-    let lo = sorted[g];
-    let hi = sorted[n - 1 - g];
-    let span = hi - lo;
-    let (winsorized_mean, winsorized_ssd, winsorized_variance, winsorized_sd, trimmed_se, trimmed_mean_ci) = if span <= 0.0 {
-        let w_var = if n >= 2 { Some(0.0) } else { None };
-        let w_sd = if n >= 2 { Some(0.0) } else { None };
-        let (se, ci) = if h >= 2 { (Some(0.0), Some((trimmed_mean, trimmed_mean))) } else { (None, None) };
-        (lo, 0.0, w_var, w_sd, se, ci)
-    } else {
-        // Scale by `span = hi - lo` (or `half_span = 0.5 * hi - 0.5 * lo` when `hi - lo` overflows)
-        // so Winsorized dispersion never underflows at ~1e-200 or overflows at ~1e308 (CB-699).
-        let mut u = Vec::with_capacity(n);
-        if span.is_finite() {
-            let inv_span = 1.0 / span;
-            let use_inv = inv_span.is_finite();
-            for (idx, &v) in sorted.iter().enumerate() {
-                if idx < g {
-                    u.push(0.0);
-                } else if idx >= n - g {
-                    u.push(1.0);
-                } else {
-                    u.push(if use_inv { (v - lo) * inv_span } else { (v - lo) / span });
-                }
-            }
-        } else {
-            let half_lo = 0.5 * lo;
-            let half_span = 0.5 * hi - half_lo;
-            for (idx, &v) in sorted.iter().enumerate() {
-                if idx < g {
-                    u.push(0.0);
-                } else if idx >= n - g {
-                    u.push(1.0);
-                } else {
-                    u.push((0.5 * v - half_lo) / half_span);
-                }
-            }
-        }
-        let um = SummaryMoments::from_slice(&u)?;
-        let css_u = um.css.max(0.0);
-        let (w_mean, w_ssd, w_var, w_sd, se_opt) = if span.is_finite() {
-            let w_mean = lo + span * um.mean;
-            let w_ssd = css_u * span * span;
-            let (w_var, w_sd) = if n >= 2 {
-                let sd_u = (css_u / ((n - 1) as f64)).sqrt();
-                let sd = span * sd_u;
-                (Some(sd * sd), Some(sd))
-            } else {
-                (None, None)
-            };
-            let se_opt = if h >= 2 { Some(span * (css_u / ((h as f64) * ((h - 1) as f64))).sqrt()) } else { None };
-            (w_mean, w_ssd, w_var, w_sd, se_opt)
-        } else {
-            let half_lo = 0.5 * lo;
-            let half_span = 0.5 * hi - half_lo;
-            let w_mean = 2.0 * (half_lo + half_span * um.mean);
-            let w_ssd = (2.0 * half_span) * (2.0 * half_span) * css_u;
-            let (w_var, w_sd) = if n >= 2 {
-                let sd_u = (css_u / ((n - 1) as f64)).sqrt();
-                let sd = 2.0 * (half_span * sd_u);
-                (Some(sd * sd), Some(sd))
-            } else {
-                (None, None)
-            };
-            let se_opt = if h >= 2 { Some(2.0 * (half_span * (css_u / ((h as f64) * ((h - 1) as f64))).sqrt())) } else { None };
-            (w_mean, w_ssd, w_var, w_sd, se_opt)
-        };
-        let (se, ci) = if let Some(se_val) = se_opt {
-            let t_crit = t_crit_two_sided(confidence, (h - 1) as f64)?;
-            let half = t_crit * se_val;
-            (Some(se_val), Some((trimmed_mean - half, trimmed_mean + half)))
-        } else {
-            (None, None)
-        };
-        (w_mean, w_ssd, w_var, w_sd, se, ci)
-    };
-
-    Ok(TrimmedMeanSummary {
-        trim_proportion,
-        n,
-        trimmed_per_tail: g,
-        effective_n: h,
-        trimmed_mean,
-        winsorized_mean,
-        winsorized_ssd,
-        winsorized_variance,
-        winsorized_sd,
-        trimmed_se,
-        trimmed_mean_ci,
-    })
-}
-
 /// Compute comprehensive descriptive statistics on raw finite observations.
 ///
 /// Moments use the compensated pairwise algorithm of Chan, Golub & LeVeque (1983); quartiles
@@ -571,29 +410,6 @@ fn compute_mean_ci(mean: f64, sem: Option<f64>, n: usize, confidence: Confidence
     Ok(Some((mean - half, mean + half)))
 }
 
-fn compute_sd_ci(sd: Option<f64>, n: usize, confidence: ConfidenceLevel) -> Result<Option<(f64, f64)>, StatsError> {
-    if n < 2 {
-        return Ok(None);
-    }
-    compute_sd_ci_df(sd, (n - 1) as f64, confidence)
-}
-
-fn compute_sd_ci_df(sd: Option<f64>, df: f64, confidence: ConfidenceLevel) -> Result<Option<(f64, f64)>, StatsError> {
-    if !df.is_finite() || df < 1.0 {
-        return Ok(None);
-    }
-    let Some(s) = sd else {
-        return Ok(None);
-    };
-    if !s.is_finite() || s <= 0.0 {
-        return Ok(None);
-    }
-    let half_alpha = 0.5 * confidence.alpha();
-    let upper_chi2 = chi2_isf(half_alpha, df)?;
-    let lower_chi2 = chi2_ppf(half_alpha, df)?;
-    if upper_chi2 > 0.0 && lower_chi2 > 0.0 { Ok(Some((s * (df / upper_chi2).sqrt(), s * (df / lower_chi2).sqrt()))) } else { Ok(None) }
-}
-
 type GeomStats = (Option<f64>, Option<f64>, Option<(f64, f64)>);
 
 /// Geometric mean, geometric SD factor `exp(sd(ln x))` (Kirkwood 1979), and the geometric-mean CI
@@ -703,84 +519,9 @@ fn compute_skewness_kurtosis(values: &[f64], mean: f64, sd: Option<f64>) -> (Opt
     (Some(skew), kurt)
 }
 
-/// Pool pre-summarized `(Mean, SD, N)` points into exact combined `(total_n, mean, sd, sem, ci)`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PooledSummaryResult {
-    /// Column or dataset title label.
-    pub label: String,
-    /// Number of input summarized rows (`points`) pooled together.
-    pub point_count: usize,
-    /// Exact grand replicate count $\sum_i n_i$ reconstructed across all summarized rows.
-    pub total_n: f64,
-    /// Pooled weighted grand mean $\sum_i n_i \bar{x}_i / \sum_i n_i$.
-    pub mean: f64,
-    /// Exact pooled sample SD combining within-point (`(n_i - 1) SD_i^2`) and between-point (`n_i (mean_i - grand)^2`) sums of squares (`None` when `total_n <= 1.0`).
-    pub sd: Option<f64>,
-    /// Two-sided chi-square confidence interval for population SD on `total_n - 1` df at configured `ConfidenceLevel` (`None` when `total_n <= 1.0` or zero variance).
-    #[serde(default)]
-    pub sd_ci: Option<(f64, f64)>,
-    /// Standard error of the pooled mean `sd / sqrt(total_n)` (`None` when `total_n <= 1.0`).
-    pub sem: Option<f64>,
-    /// Two-sided Student *t* confidence interval on `total_n - 1` df (`None` when `total_n <= 1.0`).
-    pub mean_ci: Option<(f64, f64)>,
-}
-
-/// Reconstruct pooled descriptive moments from pre-summarized points (`MeanSdN`, `MeanSemN`, `MeanCvN`).
-pub fn summarize_pre_summarized_points(
-    label: impl Into<String>,
-    points: &[SummarizedPoint],
-    confidence: ConfidenceLevel,
-) -> Result<PooledSummaryResult, StatsError> {
-    if points.is_empty() {
-        return Err(StatsError::EmptyInput);
-    }
-    let mut total_n_acc = NeumaierSum::new();
-    let mut weighted_sum_acc = NeumaierSum::new();
-    for pt in points {
-        total_n_acc.add(pt.n);
-        weighted_sum_acc.add(pt.n * pt.mean);
-    }
-    let total_n = total_n_acc.total();
-    if total_n <= 0.0 {
-        return Err(StatsError::EmptyInput);
-    }
-    let grand_mean = weighted_sum_acc.total() / total_n;
-    let mut ss_within_acc = NeumaierSum::new();
-    let mut ss_between_acc = NeumaierSum::new();
-    for pt in points {
-        ss_within_acc.add(pt.ss_within);
-        let d = pt.mean - grand_mean;
-        ss_between_acc.add(pt.n * d * d);
-    }
-    let ss_total = (ss_within_acc.total() + ss_between_acc.total()).max(0.0);
-    let (sd, sd_ci, sem, mean_ci) = if total_n > 1.0 {
-        let s = (ss_total / (total_n - 1.0)).sqrt();
-        let se = s / total_n.sqrt();
-        let t_crit = t_crit_two_sided(confidence, total_n - 1.0)?;
-        let s_ci = compute_sd_ci_df(Some(s), total_n - 1.0, confidence)?;
-        (Some(s), s_ci, Some(se), Some((grand_mean - t_crit * se, grand_mean + t_crit * se)))
-    } else {
-        (None, None, None, None)
-    };
-    Ok(PooledSummaryResult { label: label.into(), point_count: points.len(), total_n, mean: grand_mean, sd, sd_ci, sem, mean_ci })
-}
-
 // ============================================================================
 // Normality & Lognormality Battery
 // ============================================================================
-
-/// Result of a single normality test.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct NormalityTestOutcome {
-    /// Human-readable test name (e.g. `"D'Agostino-Pearson"`, `"Shapiro-Wilk"`, `"Anderson-Darling"`, `"Kolmogorov-Smirnov (Lilliefors)"`).
-    pub test_name: String,
-    /// Computed test statistic (`K^2`, `W`, adjusted `A^2*`, or `D`).
-    pub statistic: f64,
-    /// Test *P* value testing the null hypothesis of Gaussian (or lognormal when on log data) distribution.
-    pub p_value: f64,
-    /// True when `p_value > alpha` at the caller-supplied significance level `alpha` (does not reject normality).
-    pub passed: bool,
-}
 
 /// Preferred parametric distribution indicated by the Normal vs. Lognormal relative likelihood.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -860,29 +601,6 @@ pub fn dagostino_pearson_k2(values: &[f64], alpha: f64) -> Result<NormalityTestO
     })?;
     Ok(NormalityTestOutcome {
         test_name: String::from("D'Agostino-Pearson K2"),
-        statistic: res.statistic,
-        p_value: res.p_value,
-        passed: res.p_value > alpha,
-    })
-}
-
-/// Shapiro–Wilk `W` normality test (`3 <= n <= 5000`) using Shapiro & Wilk (1965) and
-/// Royston (1992; 1995 AS R94).
-pub fn shapiro_wilk(values: &[f64], alpha: f64) -> Result<NormalityTestOutcome, StatsError> {
-    validate_finite_slice(values)?;
-    let n = values.len();
-    if n < 3 {
-        return Err(StatsError::InsufficientSampleSize { context: "Shapiro-Wilk", required: 3, actual: n });
-    }
-    if n > 5000 {
-        return Err(StatsError::InvalidParameter { name: "n", value: n as f64 });
-    }
-    let res = curvebook_math::normality::shapiro_wilk(values).map_err(|err| match err {
-        MathError::DomainError { name: "variance", .. } => StatsError::ZeroVariance { context: "Shapiro-Wilk" },
-        other => StatsError::Math(other),
-    })?;
-    Ok(NormalityTestOutcome {
-        test_name: String::from("Shapiro-Wilk W"),
         statistic: res.statistic,
         p_value: res.p_value,
         passed: res.p_value > alpha,

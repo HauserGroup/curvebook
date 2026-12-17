@@ -1,0 +1,21 @@
+[package]
+name = "curvebook-stats-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "CurveBook shared statistical core types, errors, multiplicity, formula compilation, and pure primitives"
+
+[lints]
+workspace = true
+
+[dependencies]
+curvebook-math = { workspace = true }
+curvebook-doc = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+curvebook-testkit = { workspace = true }
+proptest = { workspace = true }

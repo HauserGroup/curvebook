@@ -1031,6 +1031,18 @@ version = "0.2.0"
 dependencies = [
  "curvebook-doc",
  "curvebook-math",
+ "curvebook-stats-core",
+ "curvebook-testkit",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "curvebook-stats-core"
+version = "0.2.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-math",
  "curvebook-testkit",
  "proptest",
  "serde",
