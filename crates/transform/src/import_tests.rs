@@ -1,10 +1,13 @@
 use curvebook_doc::{
-    Cell, CellCoord as Cc, CellValue, ColumnDesignHint, ColumnTable, DataSheet, DocError, GroupedTable, ImportFilterSpec as Ifs, ImportLinkSpec,
-    ImportPlacementSpec as Ips, LinkSource, LinkedDataRegion, MAX_TITLE_BYTES, NestedTable, PlacementMode, SequenceProgression, SheetCellRange,
-    SubcolumnMode, TableArchetype,
+    BaselineOperation, Cell, CellCoord as Cc, CellValue, ColumnDesignHint, ColumnEqualsFilter, ColumnTable, DataSheet, DocError, GroupedTable,
+    ImportFilterSpec as Ifs, ImportLinkSpec, ImportPlacementSpec as Ips, ImportReshapeMode, LinkSource, LinkedDataRegion, MAX_TITLE_BYTES,
+    MultipleVariablesTable, NestedTable, PlacementMode, SequenceProgression, SheetCellRange, SubcolumnMode, TableArchetype, VariableRole,
 };
 
-use super::{ImportPipelineOptions, ImportPipelineReport, ImportSourcePayload, apply_import_link_pipeline, parse_delimited_text};
+use super::{
+    ImportPipelineOptions, ImportPipelineReport, ImportSourcePayload, Stage2TargetContext, apply_import_link_pipeline, apply_stage2_filter,
+    extract_stage1, parse_delimited_text, target_needs_literal_reparse,
+};
 use crate::error::TransformError;
 use crate::test_helpers as th;
 
@@ -222,4 +225,207 @@ fn validate_internal_data_extract_budget_rejects_oversized_range() {
 
     let small_range = SheetCellRange { start: Cc::new(0, 0, 0), end: Cc::new(9, 0, 2) };
     assert!(super::validate_internal_data_extract_budget(&sheet, small_range).is_ok());
+}
+
+fn mv_dst(id: &str, roles: &[VariableRole], rows: usize) -> DataSheet {
+    let mut mv = MultipleVariablesTable::new(roles.len(), rows).unwrap();
+    for (idx, role) in roles.iter().enumerate() {
+        mv.variables[idx].lock_role(*role);
+    }
+    DataSheet::new(id, "MV Target", TableArchetype::MultipleVariables(mv)).unwrap()
+}
+
+#[test]
+fn cb_1277_skip_contiguous_blanks_preserves_literal_text_missing_sentinels() {
+    let mut target = mv_dst("mv-blanks", &[VariableRole::Categorical], 1);
+    let spec = clip(Ifs::default(), Ips { skip_contiguous_blanks: true, ..Default::default() });
+    let rep = csv(&mut target, &spec, "\n\nNa\nNA\nN/A\nnan\n\n\nCtrl\n").unwrap();
+    assert_eq!(rep.rows_placed, 7);
+    let expected = [Cell::empty(), Cell::text("Na"), Cell::text("NA"), Cell::text("N/A"), Cell::text("nan"), Cell::empty(), Cell::text("Ctrl")];
+    for (r, exp) in expected.iter().enumerate() {
+        assert_eq!(target.cell(Cc::new(r, 0, 0)).unwrap(), exp, "row {r}");
+    }
+
+    // Numeric column still collapses contiguous blanks including missing-sentinel tokens.
+    let mut num_target = mv_dst("mv-num-blanks", &[VariableRole::Continuous], 1);
+    let num_rep = csv(&mut num_target, &spec, "\n\nNa\nNA\n10\n").unwrap();
+    assert_eq!(num_rep.rows_placed, 2);
+    assert_eq!(num_target.cell(Cc::new(0, 0, 0)).unwrap(), &Cell::empty());
+    assert_eq!(num_target.cell(Cc::new(1, 0, 0)).unwrap(), &Cell::number(10.0));
+
+    // Transposed import into LiteralText destination columns also preserves "Na"/"NA" rows.
+    let mut tx_target = mv_dst("mv-tx-blanks", &[VariableRole::Categorical, VariableRole::Categorical, VariableRole::Categorical], 1);
+    let tx_spec = clip(Ifs::default(), Ips { skip_contiguous_blanks: true, transpose: true, ..Default::default() });
+    let tx_rep = csv(&mut tx_target, &tx_spec, "\n\nNa\nNA\n").unwrap();
+    assert_eq!(tx_rep.cols_placed, 3);
+    assert_eq!(tx_target.cell(Cc::new(0, 0, 0)).unwrap(), &Cell::empty());
+    assert_eq!(tx_target.cell(Cc::new(0, 1, 0)).unwrap(), &Cell::text("Na"));
+    assert_eq!(tx_target.cell(Cc::new(0, 2, 0)).unwrap(), &Cell::text("NA"));
+}
+
+#[test]
+fn cb_1305_stage2_filters_and_asterisk_flags_preserve_literal_text_columns() {
+    // 1. Unrelated filter_pattern / exclude_row_predicate must NOT leak Stage-1 asterisk exclusion onto "123*",
+    //    and filter_pattern / exclude_row_predicate must match literal "Na" and "007".
+    let mut target = mv_dst("mv-s2", &[VariableRole::Categorical, VariableRole::Continuous], 1);
+    let spec = clip(
+        Ifs {
+            parse_asterisk_exclusions: true,
+            filter_pattern: Some(String::from("Na")),
+            exclude_row_predicate: Some(String::from("A == \"007\"")),
+            ..Default::default()
+        },
+        Ips::default(),
+    );
+    csv(&mut target, &spec, "123*,10*\nNa,20\n007,30\n\"[excluded]:ok\",40\n").unwrap();
+
+    // Row 0: "123*" in LiteralText stays active Text("123*"); "10*" in Numeric stays excluded Number(10.0).
+    assert_eq!(target.cell(Cc::new(0, 0, 0)).unwrap(), &Cell::text("123*"));
+    assert_eq!(target.cell(Cc::new(0, 1, 0)).unwrap(), &Cell { value: CellValue::Number(10.0), excluded: true });
+
+    // Row 1: "Na" reparsed as Text("Na") before filter_pattern, so filter_pattern="Na" matches & excludes it.
+    assert_eq!(target.cell(Cc::new(1, 0, 0)).unwrap(), &Cell { value: CellValue::Text(String::from("Na")), excluded: true });
+    assert_eq!(target.cell(Cc::new(1, 1, 0)).unwrap(), &Cell::number(20.0));
+
+    // Row 2: "007" reparsed as Text("007") before exclude_row_predicate, so A == "007" matches & excludes the row.
+    assert_eq!(target.cell(Cc::new(2, 0, 0)).unwrap(), &Cell { value: CellValue::Text(String::from("007")), excluded: true });
+    assert_eq!(target.cell(Cc::new(2, 1, 0)).unwrap(), &Cell { value: CellValue::Number(30.0), excluded: true });
+
+    // Row 3: explicit quoted [excluded]: envelope preserved under LiteralText.
+    assert_eq!(target.cell(Cc::new(3, 0, 0)).unwrap(), &Cell { value: CellValue::Text(String::from("ok")), excluded: true });
+
+    // 2. Transposed path separates Stage-2 exclusions from Stage-1 numeric asterisk flags.
+    let mut tx_target = mv_dst("mv-tx-s2", &[VariableRole::Categorical, VariableRole::Continuous], 1);
+    let tx_spec = clip(
+        Ifs { parse_asterisk_exclusions: true, filter_pattern: Some(String::from("drop")), ..Default::default() },
+        Ips { transpose: true, ..Default::default() },
+    );
+    csv(&mut tx_target, &tx_spec, "123*,drop\n55*,99\n").unwrap();
+    assert_eq!(tx_target.cell(Cc::new(0, 0, 0)).unwrap(), &Cell::text("123*"));
+    assert_eq!(tx_target.cell(Cc::new(1, 0, 0)).unwrap(), &Cell { value: CellValue::Text(String::from("drop")), excluded: true });
+    assert_eq!(tx_target.cell(Cc::new(0, 1, 0)).unwrap(), &Cell { value: CellValue::Number(55.0), excluded: true });
+    assert_eq!(tx_target.cell(Cc::new(1, 1, 0)).unwrap(), &Cell::number(99.0));
+
+    // 3. Transposed path preserves exclude_coords / exclude_row_predicate without leaking Stage-1 asterisk flags.
+    let mut tx_pred_target = mv_dst("mv-tx-pred", &[VariableRole::Categorical, VariableRole::Continuous], 1);
+    let tx_pred_spec = clip(
+        Ifs { parse_asterisk_exclusions: true, exclude_row_predicate: Some(String::from("A == \"mark\"")), ..Default::default() },
+        Ips { transpose: true, ..Default::default() },
+    );
+    let tx_opts = ImportPipelineOptions { exclude_coords: vec![(0, 1)], ..Default::default() };
+    let p = ImportSourcePayload::DelimitedText { text: "123*,keep,coord\nmark,10,20\n", delimiter: ',', decimal_separator: '.' };
+    apply_import_link_pipeline(&mut tx_pred_target, &tx_pred_spec, p, &tx_opts, None).unwrap();
+    assert_eq!(tx_pred_target.cell(Cc::new(0, 0, 0)).unwrap(), &Cell::text("123*"));
+    assert_eq!(tx_pred_target.cell(Cc::new(1, 0, 0)).unwrap(), &Cell { value: CellValue::Text(String::from("keep")), excluded: true });
+    assert_eq!(tx_pred_target.cell(Cc::new(2, 0, 0)).unwrap(), &Cell::text("coord"));
+    assert_eq!(tx_pred_target.cell(Cc::new(0, 1, 0)).unwrap(), &Cell { value: CellValue::Text(String::from("mark")), excluded: true });
+
+    // 4. row_match with drop_column shifts columns before LiteralText reparse and Stage-2 filters.
+    let mut rm_target = mv_dst("mv-rm", &[VariableRole::Categorical, VariableRole::Continuous], 1);
+    let rm_spec = clip(
+        Ifs {
+            row_match: Some(ColumnEqualsFilter { column: 0, equals: String::from("01"), drop_column: true }),
+            parse_asterisk_exclusions: true,
+            filter_pattern: Some(String::from("Na")),
+            ..Default::default()
+        },
+        Ips { skip_contiguous_blanks: true, ..Default::default() },
+    );
+    csv(&mut rm_target, &rm_spec, "01,123*,10\n02,skip,20\n01,Na,30\n01,,\n01,,\n01,N/A,40\n").unwrap();
+    assert_eq!(rm_target.cell(Cc::new(0, 0, 0)).unwrap(), &Cell::text("123*"));
+    assert_eq!(rm_target.cell(Cc::new(1, 0, 0)).unwrap(), &Cell { value: CellValue::Text(String::from("Na")), excluded: true });
+    assert_eq!(rm_target.cell(Cc::new(2, 0, 0)).unwrap(), &Cell::empty());
+    assert_eq!(rm_target.cell(Cc::new(3, 0, 0)).unwrap(), &Cell::text("N/A"));
+}
+
+#[test]
+fn cb_1284_raw_fields_retention_drop_and_move_semantics() {
+    let opts = ImportPipelineOptions::default();
+    let mv_cat = mv_dst("mv-cat", &[VariableRole::Categorical, VariableRole::Continuous], 1);
+    let mv_num = mv_dst("mv-num", &[VariableRole::Continuous, VariableRole::Calculated], 1);
+    let col = col_dst("col", 2, 1);
+
+    assert!(target_needs_literal_reparse(&mv_cat, &clip(Ifs::default(), Ips::default()), &opts));
+    assert!(!target_needs_literal_reparse(&mv_cat, &clip(Ifs::default(), Ips { anchor: Cc::new(0, 1, 0), ..Default::default() }), &opts));
+    assert!(!target_needs_literal_reparse(&mv_cat, &clip(Ifs::default(), Ips { mode: PlacementMode::AppendColumns, ..Default::default() }), &opts));
+    assert!(!target_needs_literal_reparse(&mv_cat, &clip(Ifs { unstack_group_column: Some(0), ..Default::default() }, Ips::default()), &opts));
+    assert!(!target_needs_literal_reparse(
+        &mv_cat,
+        &clip(Ifs::default(), Ips::default()),
+        &ImportPipelineOptions { baseline: Some((0, BaselineOperation::Difference)), ..Default::default() }
+    ));
+    assert!(!target_needs_literal_reparse(
+        &mv_cat,
+        &clip(Ifs::default(), Ips { reshape: ImportReshapeMode::ByColumns { values_per_col: None }, ..Default::default() }),
+        &opts,
+    ));
+    assert!(!target_needs_literal_reparse(&mv_num, &clip(Ifs::default(), Ips::default()), &opts));
+    assert!(!target_needs_literal_reparse(&col, &clip(Ifs::default(), Ips::default()), &opts));
+
+    // Stage 1 skips raw_fields when retain_raw = false.
+    let payload = ImportSourcePayload::DelimitedText { text: "01,10\n02,20\n", delimiter: ',', decimal_separator: '.' };
+    let no_raw = extract_stage1(&LinkSource::Clipboard, &Ifs::default(), payload.clone(), false).unwrap();
+    assert!(no_raw.raw_fields.is_empty());
+    let with_raw = extract_stage1(&LinkSource::Clipboard, &Ifs::default(), payload, true).unwrap();
+    assert_eq!(with_raw.raw_fields.len(), 2);
+
+    // Stage 2 drops raw_fields immediately after row_match when needs_literal_reparse = false.
+    let rm_filter = Ifs { row_match: Some(ColumnEqualsFilter { column: 0, equals: String::from("01"), drop_column: true }), ..Default::default() };
+    let mut header_row = Vec::new();
+    let mut row_headers = Vec::new();
+    let ctx_no_reparse = Stage2TargetContext {
+        target: &col,
+        placement: &Ips::default(),
+        needs_literal_reparse: false,
+        promote_first_row_header: false,
+        track_stage2_exclusions: false,
+    };
+    let s2_no_reparse = apply_stage2_filter(
+        with_raw.grid.clone(),
+        with_raw.raw_fields.clone(),
+        &rm_filter,
+        &opts,
+        &mut header_row,
+        &mut row_headers,
+        &ctx_no_reparse,
+        None,
+    )
+    .unwrap();
+    assert_eq!(s2_no_reparse.grid, vec![vec![Cell::number(10.0)]]);
+    assert!(s2_no_reparse.raw_fields.is_empty());
+    assert!(s2_no_reparse.stage2_excluded.is_empty());
+
+    // Stage 2 reparses & drops raw_fields early for non-transposed MultipleVariables LiteralText imports.
+    let ctx_reparse = Stage2TargetContext {
+        target: &mv_cat,
+        placement: &Ips::default(),
+        needs_literal_reparse: true,
+        promote_first_row_header: false,
+        track_stage2_exclusions: false,
+    };
+    let s2_reparse =
+        apply_stage2_filter(with_raw.grid, with_raw.raw_fields, &Ifs::default(), &opts, &mut header_row, &mut row_headers, &ctx_reparse, None)
+            .unwrap();
+    assert_eq!(s2_reparse.grid[0][0], Cell::text("01"));
+    assert!(s2_reparse.raw_fields.is_empty());
+}
+
+#[test]
+fn transform_dialect_parses_quoted_numbers_skips_blank_lines_and_keeps_quoted_empty_row() {
+    let rows = parse_delimited_text("\u{FEFF}\"42.5\",10*\r\n\r\n\"\"\n\"a\"\"b\nc\",\n", ',', '.', true).unwrap();
+    let exp = vec![
+        vec![Cell::number(42.5), Cell { value: CellValue::Number(10.0), excluded: true }],
+        vec![Cell::text("")],
+        vec![Cell::text("a\"b\nc"), Cell::empty()],
+    ];
+    assert_eq!(rows, exp);
+}
+
+#[test]
+fn transform_dialect_handles_quote_as_delimiter_and_maps_syntax_errors() {
+    let rows = parse_delimited_text("1\"2\"3\n4\"5", '"', '.', true).unwrap();
+    assert_eq!(rows, vec![vec![Cell::number(1.0), Cell::number(2.0), Cell::number(3.0)], vec![Cell::number(4.0), Cell::number(5.0)]]);
+    for bad in ["a\"b,1", "\"a\"x,1", "\"unclosed"] {
+        assert!(matches!(parse_delimited_text(bad, ',', '.', true), Err(TransformError::InvalidInput { .. })));
+    }
 }
