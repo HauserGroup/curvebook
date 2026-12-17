@@ -251,9 +251,7 @@ impl FrameInspectMeta {
     }
 
     fn attach_accesskit_disabled_reason(ui: &egui::Ui, resp: &egui::Response, enabled: bool, disabled_reason: Option<&str>) {
-        if !enabled
-            && let Some(reason) = disabled_reason.map(str::trim).filter(|s| !s.is_empty())
-        {
+        if !enabled && let Some(reason) = disabled_reason.map(str::trim).filter(|s| !s.is_empty()) {
             ui.ctx().accesskit_node_builder(resp.id, |node| {
                 if node.description().is_none() {
                     node.set_description(reason.to_owned());
