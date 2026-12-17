@@ -6,7 +6,8 @@ use super::{GroupComparisonInput, compare_groups_pairwise};
 /// `1 - (1 - ptukey(q, span, df, lower.tail = FALSE))^(1 / (span - 1))` with step-down monotonicity).
 #[test]
 fn d1_oracle_holm_bonferroni_and_duncan_match_r_4_5_2() -> Result<(), Box<dyn std::error::Error>> {
-    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str("unit_oracles.json", include_str!("../../stats/tests/oracles/unit_oracles.json"))?;
+    let oracles =
+        curvebook_testkit::oracle::CaseFile::from_json_str("unit_oracles.json", include_str!("../../stats/tests/oracles/unit_oracles.json"))?;
     let groups = vec![
         GroupComparisonInput { index: 0, label: String::from("A"), n: 5.0, mean: 10.4, sd: 0.45 },
         GroupComparisonInput { index: 1, label: String::from("B"), n: 5.0, mean: 12.2, sd: 0.32 },

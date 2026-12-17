@@ -112,12 +112,7 @@ pub fn append_small_sample_note(checklist: &mut Vec<ChecklistItem>, group_ns: &[
 
 /// Append both [`SMALL_SAMPLE_NOTE_TITLE`] (when any group has `n <= 5`) and survival
 /// [`UNCHECKABLE_ASSUMPTIONS_TITLE`] (including follow-up extent and non-informative censoring).
-pub fn append_survival_assumptions_and_small_n(
-    checklist: &mut Vec<ChecklistItem>,
-    group_ns: &[usize],
-    unit_label: &str,
-    followup_times: &[f64],
-) {
+pub fn append_survival_assumptions_and_small_n(checklist: &mut Vec<ChecklistItem>, group_ns: &[usize], unit_label: &str, followup_times: &[f64]) {
     append_small_sample_note(checklist, group_ns, unit_label);
     append_uncheckable_assumptions(checklist, Some(SurvivalFollowupSummary::from_times(followup_times)));
 }

@@ -582,12 +582,7 @@ impl MonotoneMatrixState {
 
 /// Select the `k`-th smallest entry (0-based) of an implicit row/column-monotone matrix via
 /// Johnson & Mizoguchi (1978) weighted binary search.
-pub fn select_kth_monotone_matrix<F: Fn(usize, usize) -> f64>(
-    init_left: &[usize],
-    n_cols: usize,
-    k_target: u64,
-    eval: F,
-) -> Result<f64, StatsError> {
+pub fn select_kth_monotone_matrix<F: Fn(usize, usize) -> f64>(init_left: &[usize], n_cols: usize, k_target: u64, eval: F) -> Result<f64, StatsError> {
     let mut state = MonotoneMatrixState::new(init_left, n_cols);
     if k_target >= state.rem {
         return Err(StatsError::InvalidParameter { name: "k_target", value: k_target as f64 });

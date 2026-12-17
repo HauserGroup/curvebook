@@ -12,8 +12,8 @@
 
 use curvebook_math::dist::{f_cdf, f_sf};
 use curvebook_math::sum::SummaryMoments;
-pub(crate) use curvebook_stats_core::primitives::variance::levene_variance_core;
 pub use curvebook_stats_core::primitives::variance::LeveneTestResult;
+pub(crate) use curvebook_stats_core::primitives::variance::levene_variance_core;
 use serde::{Deserialize, Serialize};
 
 use crate::common::validate_finite_slice;

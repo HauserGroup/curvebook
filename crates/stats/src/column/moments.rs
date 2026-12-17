@@ -48,11 +48,11 @@ use curvebook_math::special::inc_beta::reg_beta;
 use curvebook_math::sum::{NeumaierSum, SummaryMoments, lag1_autocorrelation};
 use curvebook_math::{ConfidenceLevel, MathError, SafeClamp};
 pub use curvebook_stats_core::primitives::normality::{NormalityTestOutcome, shapiro_wilk};
-pub(crate) use curvebook_stats_core::primitives::summary::{compute_sd_ci, summarize_trimmed_mean_sorted};
 pub use curvebook_stats_core::primitives::summary::{
     PooledSummaryResult, TrimmedMeanSummary, summarize_pre_summarized_points, summarize_trimmed_mean, trimmed_count_per_tail,
     validate_trim_proportion,
 };
+pub(crate) use curvebook_stats_core::primitives::summary::{compute_sd_ci, summarize_trimmed_mean_sorted};
 use serde::{Deserialize, Serialize};
 
 use crate::bootstrap::BootstrapCiResult;
