@@ -4,8 +4,8 @@ use curvebook_math::dist::norm_two_sided_isf;
 use super::super::contingency::{checked_table_margins, fisher_exact_2x2};
 use super::{
     HypergeomMargins, NoncentralHypergeomCtx, StatsError, baptista_pike_or_ci, koopman_chi2_score, koopman_rr_ci, koopman_solve_lower,
-    koopman_solve_lower_c_zero, koopman_solve_upper, koopman_solve_upper_a_zero, noncentral_hypergeom_p, noncentral_hypergeom_p_and_mean_log_or,
-    noncentral_hypergeom_p_and_mean_windowed,
+    koopman_solve_lower_c_zero, koopman_solve_upper, koopman_solve_upper_a_zero, noncentral_hypergeom_lprime, noncentral_hypergeom_p,
+    noncentral_hypergeom_p_and_mean_log_or, noncentral_hypergeom_p_and_mean_windowed, rd_lo_abs,
 };
 
 #[test]
@@ -377,7 +377,6 @@ fn noncentral_hypergeom_extreme_tail_uses_relative_log_space_tolerance() {
     let p_nchg_40 = noncentral_hypergeom_p(40, 40, 40, 40, 1.0).unwrap();
     assert!((p_nchg_40 - p_fisher_40).abs() <= 1e-11 * p_fisher_40, "nchg={p_nchg_40} fisher={p_fisher_40}");
 }
-
 
 #[test]
 fn noncentral_hypergeom_lprime_matches_exact_harmonic_identities_and_monotonicity() {
