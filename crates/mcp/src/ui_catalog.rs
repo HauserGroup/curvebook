@@ -1146,7 +1146,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "app.preferences",
-        label: "Settings",
+        label: "Settings\u{2026}",
         shortcut: "Cmd+,",
         params_doc: "{}",
         summary: "Open the application Settings and Preferences dialog.",
