@@ -51,30 +51,31 @@ pub use crate::error::{DslDiagnostic, DslSpan};
 pub use ast::{BinaryKind, BuiltinFn, DatasetFilter, DslCompileWarning, DslEquationKind, DslWarningKind, OpCode, UnaryKind};
 pub(crate) use ast::{BinaryOp, Expr, UnaryOp};
 pub use compile::{check_duplicate_definitions, diagnose_expression};
+pub(crate) use implicit::enter_implicit_fit_budget;
 #[doc(hidden)]
-pub use implicit::{ImplicitFitBudgetOverrideGuard, enter_implicit_fit_budget_override};
-pub(crate) use implicit::{enter_implicit_fit_budget, implicit_fit_budget_exceeded};
+pub use implicit::{ImplicitFitBudgetOverrideGuard, enter_implicit_fit_budget_override, implicit_fit_budget_exceeded};
 pub use limits::MAX_DSL_PARAMETERS;
 pub(crate) use limits::{
     DEFAULT_MAX_EXPLICIT_VM_OPS_PER_FIT, DEFAULT_MAX_IMPLICIT_VM_OPS_PER_FIT, DEFAULT_MAX_ODE_STEPS_PER_FIT, MAX_DSL_SOURCE_BYTES,
 };
 pub use model::CompiledDslModel;
+pub(crate) use ode::enter_ode_fit_budget;
 pub use ode::integrate_rk45;
 #[doc(hidden)]
-pub use ode::{OdeFitBudgetOverrideGuard, enter_ode_fit_budget_override};
-pub(crate) use ode::{enter_ode_fit_budget, ode_fit_budget_exceeded};
+pub use ode::{OdeFitBudgetOverrideGuard, enter_ode_fit_budget_override, ode_fit_budget_exceeded};
 pub(crate) use parser::parse_expr_collecting_locs;
 pub(crate) use statements::{
     DslSection, OdeDerivativeLhs, classify_ode_derivative_lhs, expr_references_y, is_valid_ident, preprocess_dsl_source, split_top_level_assignment,
 };
+pub(crate) use vm::enter_explicit_fit_budget;
 #[doc(hidden)]
-pub use vm::{ExplicitFitBudgetOverrideGuard, enter_explicit_fit_budget_override};
-pub(crate) use vm::{enter_explicit_fit_budget, explicit_fit_budget_exceeded};
+pub use vm::{ExplicitFitBudgetOverrideGuard, enter_explicit_fit_budget_override, explicit_fit_budget_exceeded};
 
 use crate::error::FitError;
 
 /// Unscaled fit-wide DSL evaluation budget shared across all datasets and solver stages of one fit.
-pub(crate) struct SharedFitBudget {
+#[doc(hidden)]
+pub struct SharedFitBudget {
     _ode: ode::OdeFitBudgetGuard,
     _implicit: implicit::ImplicitFitBudgetGuard,
     _explicit: vm::ExplicitFitBudgetGuard,
@@ -82,7 +83,8 @@ pub(crate) struct SharedFitBudget {
 
 impl SharedFitBudget {
     /// Enter one fit-wide scope for ODE, implicit, and explicit DSL budgets invariant to dataset count.
-    pub(crate) fn enter_default() -> Self {
+    #[doc(hidden)]
+    pub fn enter_default() -> Self {
         Self {
             _ode: enter_ode_fit_budget(DEFAULT_MAX_ODE_STEPS_PER_FIT),
             _implicit: enter_implicit_fit_budget(DEFAULT_MAX_IMPLICIT_VM_OPS_PER_FIT),
@@ -91,7 +93,8 @@ impl SharedFitBudget {
     }
 
     /// Return the structured [`FitError`] immediately if any fit-wide DSL evaluation budget was exhausted.
-    pub(crate) fn check_exceeded(&self) -> Result<(), FitError> {
+    #[doc(hidden)]
+    pub fn check_exceeded(&self) -> Result<(), FitError> {
         if let Some(max_steps) = ode_fit_budget_exceeded() {
             return Err(FitError::OdeIntegrationFailed {
                 reason: format!("ODE integration step budget exceeded ({max_steps} adaptive RK45 steps per fit)"),

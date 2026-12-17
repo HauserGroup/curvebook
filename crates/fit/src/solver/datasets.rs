@@ -10,9 +10,6 @@ use curvebook_doc::{CiBound, FitMethod, FittedCurveOverlay, IdentifiabilityMode,
 use curvebook_math::sum::NeumaierSum;
 
 use crate::diagnostics::{CovarianceDiagnostics, RoutDetectionResult, compute_information_criteria, compute_rsdr};
-use crate::dsl::SharedFitBudget;
-use crate::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
-use crate::library::ParametricModel;
 use crate::solver::assembly::{
     AssembledDatasets, DatasetAssemblyConfig, ParamSummaryInputs, assemble_dataset_results, build_fitted_parameter_summaries,
 };
@@ -34,7 +31,10 @@ use crate::solver::poly::PreparedCenteredPoly;
 use crate::solver::results::{
     FittedDatasetResult, FittedParameterSummary, InferenceAvailability, InterpolatedUnknown, NonlinearFitResult, SolverConfig,
 };
-use crate::types::{DatasetSeries, DerivedScalar, HookContext, UnknownResponse, per_dataset_parameter_key};
+use curvebook_fit_models::dsl::SharedFitBudget;
+use curvebook_fit_models::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
+use curvebook_fit_models::library::ParametricModel;
+use curvebook_fit_models::types::{DatasetSeries, DerivedScalar, HookContext, UnknownResponse, per_dataset_parameter_key};
 
 struct FinalizedSolvedUnit {
     rel_bound_hits: Vec<bool>,

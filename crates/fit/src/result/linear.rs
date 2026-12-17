@@ -13,12 +13,14 @@ use curvebook_doc::{
 
 use super::auc::append_auc_scalars_and_tab;
 use super::{ci_bounds_cell, format_percent_label};
-use crate::error::FitError;
 use crate::linear::{
     DemingOptions, InverseIntervalSet, SimpleLinearOptions, SimpleLinearResult, compare_linear_lines_at_alpha, deming_regression, fit_linear_points,
     linear_grid, prepare_linear_points, resolve_linear_grid_bounds,
 };
-use crate::types::{DataPoint, DatasetSeries, ExtractedFitData, collapse_datasets_to_row_means, enforce_summary_mode_matrix, extract_fit_data};
+use curvebook_fit_models::error::FitError;
+use curvebook_fit_models::types::{
+    DataPoint, DatasetSeries, ExtractedFitData, collapse_datasets_to_row_means, enforce_summary_mode_matrix, extract_fit_data,
+};
 
 /// Execute linear regression (OLS, origin-forced, ANCOVA line comparison, or Model II Deming)
 /// and populate a [`ResultSheet`].
@@ -178,7 +180,7 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
 
     // Multi-line ANCOVA comparison if >1 dataset (for unconstrained or origin-forced models).
     if datasets.len() >= 2 && lin_spec.fixed_point.is_none_or(|pt| pt == (0.0, 0.0)) {
-        let grouped_slices: Vec<&[crate::types::DataPoint]> = datasets.iter().map(|d| d.points.as_slice()).collect();
+        let grouped_slices: Vec<&[curvebook_fit_models::types::DataPoint]> = datasets.iter().map(|d| d.points.as_slice()).collect();
         let origin_only = lin_spec.effective_fixed_point() == Some((0.0, 0.0));
         if let Ok(cmp) = compare_linear_lines_at_alpha(&grouped_slices, origin_only, alpha) {
             let mut headers = vec!["F", "DFn, DFd", "P value"];

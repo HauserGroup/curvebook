@@ -38,8 +38,8 @@ use curvebook_math::dist::{f_sf, student_t_two_sided_isf};
 use curvebook_math::sum::{NeumaierSum, SummaryMoments};
 
 use crate::diagnostics::{LackOfFitResult, RunsTestResult, replicates_lack_of_fit_at_alpha, runs_test_at_alpha};
-use crate::error::FitError;
-use crate::types::{DataPoint, DatasetSeries, collapse_datasets_to_row_means, validated_replicate_moments};
+use curvebook_fit_models::error::FitError;
+use curvebook_fit_models::types::{DataPoint, DatasetSeries, collapse_datasets_to_row_means, validated_replicate_moments};
 
 /// Configuration for `simple_linear_regression`.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]

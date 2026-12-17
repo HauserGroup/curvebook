@@ -4,7 +4,7 @@ use std::sync::atomic::AtomicBool;
 
 use super::super::layout::{ObsRecord, ParameterLayout, dsl_budget_error, is_cancelled, project_theta};
 use super::{compute_sweep_order, eval_residuals_with_domain_ordered};
-use crate::library::ParametricModel;
+use curvebook_fit_models::library::ParametricModel;
 
 /// Nelder–Mead simplex warm-start / local rescue for difficult starts or non-finite initial points.
 ///

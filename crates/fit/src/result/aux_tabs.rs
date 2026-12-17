@@ -23,7 +23,7 @@ use crate::solver::{
     ContrastCiMethod, CurveParameterContrastReport, FittedDatasetResult, InterpolatedUnknown, ModelComparisonOutcome, ModelComparisonQuestionResult,
     NonlinearFitResult, ordered_nested_roles,
 };
-use crate::types::DatasetSeries;
+use curvebook_fit_models::types::DatasetSeries;
 
 pub(super) fn append_parameter_contrasts_tab(result: &mut ResultSheet, report: &CurveParameterContrastReport, p_fmt: PValueFormat) {
     if report.contrasts.is_empty() {

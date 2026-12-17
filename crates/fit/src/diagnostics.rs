@@ -80,9 +80,9 @@ use curvebook_math::rout::{compute_rsdr as math_compute_rsdr, rout_detect_outlie
 use curvebook_math::special::ln_choose;
 use curvebook_math::sum::{NeumaierSum, pearson_r};
 
-use crate::error::FitError;
 use crate::solver::{MAX_FIT_FREE_PARAMETERS, try_alloc_square_f64_matrix};
-use crate::types::{DataPoint, validated_replicate_moments};
+use curvebook_fit_models::error::FitError;
+use curvebook_fit_models::types::{DataPoint, validated_replicate_moments};
 
 /// Asymptotic covariance, standard errors, symmetric CIs, correlation matrix, and parameter dependency
 /// (Bates & Watts 1988, §2.1; Motulsky & Christopoulos 2004).
@@ -1773,7 +1773,7 @@ pub(crate) fn rout_detect_outliers_core(
 
 #[cfg(test)]
 mod tests {
-    use crate::types::DataPoint;
+    use curvebook_fit_models::types::DataPoint;
 
     use super::replicates_lack_of_fit;
 

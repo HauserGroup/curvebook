@@ -21,6 +21,7 @@ pub const NUMERICAL_SRC_DIRS: &[&str] = &[
     "crates/stats-categorical/src",
     "crates/stats-regression/src",
     "crates/stats/src",
+    "crates/fit-models/src",
     "crates/fit/src",
     "crates/transform-core/src",
     "crates/transform-curve/src",
@@ -34,6 +35,7 @@ pub(super) const ORACLE_CRATE_DIRS: &[&str] = &[
     "crates/stats-categorical",
     "crates/stats-regression",
     "crates/stats",
+    "crates/fit-models",
     "crates/fit",
     "crates/transform-core",
     "crates/transform-curve",
@@ -69,10 +71,11 @@ pub const ALLOWLIST: &[AllowlistedModule] = &[
     allow("crates/stats-categorical/src/lib.rs", "Crate-root module declarations, public re-exports, and AnalysisKind dispatch to cited submodules"),
     allow("crates/stats-regression/src/lib.rs", "Crate-root module declarations, public re-exports, and AnalysisKind dispatch to cited submodules"),
     allow("crates/stats/src/lib.rs", "Crate-root module declarations, re-exports, and AnalysisKind dispatch to cited submodules"),
+    allow("crates/fit-models/src/lib.rs", "Crate-root module declarations and public re-exports only"),
+    allow("crates/fit-models/src/error.rs", "Structured FitError, FitStatus, and ParameterStatus types without numerical routines"),
+    allow("crates/fit-models/src/types.rs", "Regression input/output data structures, HookSource lookup, and sheet-to-series plumbing"),
+    allow("crates/fit-models/src/tex_format.rs", "Canonical TeX-subset string formatting for equations and numeric coefficients"),
     allow("crates/fit/src/lib.rs", "Crate-root module declarations and public re-exports only"),
-    allow("crates/fit/src/error.rs", "Structured FitError, FitStatus, and ParameterStatus types without numerical routines"),
-    allow("crates/fit/src/types.rs", "Regression input/output data structures, HookSource lookup, and sheet-to-series plumbing"),
-    allow("crates/fit/src/tex_format.rs", "Canonical TeX-subset string formatting for equations and numeric coefficients"),
     allow("crates/transform-core/src/lib.rs", "Crate-root module declarations and public re-exports only"),
     allow("crates/transform-core/src/error.rs", "Structured TransformError enum and Display/Error trait implementations only"),
     allow(
@@ -132,13 +135,16 @@ pub const ORACLE_COVERAGE_ALLOWLIST: &[AllowlistedModule] = &[
         "crates/stats/src/two_group/sheet/mod.rs",
         "ResultSheet wrapper delegating numerical computation to oracle-verified two_group submodules via run_analysis",
     ),
-    allow("crates/fit/src/library/curves.rs", "Model-library lookup table exercised through library::resolve_model by oracle-verified fit suites"),
     allow(
-        "crates/fit/src/library/nist.rs",
+        "crates/fit-models/src/library/curves.rs",
+        "Model-library lookup table exercised through library::resolve_model by oracle-verified fit suites",
+    ),
+    allow(
+        "crates/fit-models/src/library/nist.rs",
         "NIST StRD model-library lookup table exercised through library::resolve_model by crates/fit/tests/nist_strd.rs",
     ),
     allow(
-        "crates/fit/src/dsl/compile.rs",
+        "crates/fit-models/src/dsl/compile.rs",
         "Non-numerical DSL compiler frontend and span/suggestion diagnostics; expression evaluation is exercised by dsl::eval and curve-fit oracles",
     ),
 ];
@@ -359,6 +365,7 @@ mod tests {
             ("crates/stats-categorical/src/lib.rs", "//! Zar (2010).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
             ("crates/stats-regression/src/lib.rs", "//! Zar (2010).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
             ("crates/stats/src/lib.rs", "//! Zar (2010).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
+            ("crates/fit-models/src/lib.rs", "//! Marquardt (1963).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
             ("crates/fit/src/lib.rs", "//! Marquardt (1963).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
             (
                 "crates/transform-core/src/lib.rs",

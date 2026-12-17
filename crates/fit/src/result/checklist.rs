@@ -6,8 +6,8 @@ use curvebook_doc::{ChecklistItem, ChecklistStatus, DataSheet, ResultSheet, Tabl
 
 use super::format_percent_label;
 use super::tabs::{dataset_display_names, dataset_failure_short_status};
-use crate::error::{FitIdentifiability, FitStatus, ParameterNote};
 use crate::solver::{FittedDatasetResult, NonlinearFitResult};
+use curvebook_fit_models::error::{FitIdentifiability, FitStatus, ParameterNote};
 
 pub(super) fn expand_row_outlier_subcolumns(sheet: &DataSheet, col: usize, row: usize) -> Vec<usize> {
     let subcols: Vec<usize> = match &sheet.archetype {

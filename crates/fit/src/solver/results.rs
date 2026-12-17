@@ -17,8 +17,8 @@ use crate::diagnostics::{
     AiccComparisonResult, CovarianceDiagnostics, ExtraSumOfSquaresResult, HomoscedasticityResult, LackOfFitResult, LikelihoodRatioResult,
     NormalityTestResult, RoutDetectionResult, RunsTestResult,
 };
-use crate::error::{FitIdentifiability, FitStatus, ParameterNote};
-use crate::types::DerivedScalar;
+use curvebook_fit_models::error::{FitIdentifiability, FitStatus, ParameterNote};
+use curvebook_fit_models::types::DerivedScalar;
 
 /// Configuration for executing nonlinear regression via [`fit_nonlinear`](crate::solver::fit_nonlinear).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]

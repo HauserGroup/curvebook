@@ -36,7 +36,9 @@ pub(crate) fn enter_implicit_fit_budget(max_vm_ops: usize) -> ImplicitFitBudgetG
     ImplicitFitBudgetGuard { _inner: IMPLICIT_BUDGET.enter(max_vm_ops) }
 }
 
-pub(crate) fn implicit_fit_budget_exceeded() -> Option<usize> {
+/// Return the configured implicit VM step budget if exceeded on the current thread.
+#[doc(hidden)]
+pub fn implicit_fit_budget_exceeded() -> Option<usize> {
     IMPLICIT_BUDGET.exceeded()
 }
 
