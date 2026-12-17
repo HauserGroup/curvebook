@@ -198,8 +198,7 @@ pub fn open_graph_inspector_driver(driver: &mut EguiHumanPathDriver<'_, ShellTes
         &mut driver.state_mut().app,
         "ui.inspector.open",
         &serde_json::json!({ "sheet_id": sheet_id.as_str(), "tab": tab }),
-    )
-    .map_err(|e| e.to_string())?;
+    )?;
     crate::common::sync_app_to_driver(driver);
     Ok(())
 }

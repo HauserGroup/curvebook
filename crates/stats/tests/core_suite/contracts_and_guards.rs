@@ -1061,7 +1061,7 @@ fn cb_877_cmh_count_rejects_two_pow_64() {
             ("exp", Some(VariableRole::Categorical), &[t("a"), t("b")]),
             ("out", Some(VariableRole::Categorical), &[t("y"), t("n")]),
             ("str", Some(VariableRole::Categorical), &[t("s"), t("s")]),
-            ("n", None, &[Cell::number(18_446_744_073_709_551_616.0), Cell::number(1.0)]),
+            ("n", None, &[Cell::number((1_u128 << 64) as f64), Cell::number(1.0)]),
         ],
     );
     let spec = CmhSpec { exposure_column: Some(0), outcome_column: Some(1), stratum_column: Some(2), count_column: Some(3), ..CmhSpec::default() };

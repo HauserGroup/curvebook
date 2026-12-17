@@ -484,7 +484,7 @@ pub(in crate::solver) fn cauchy_marginal_nll(obs: &[ObsRecord], y_hat: &[f64], k
         .iter()
         .map(|&r| {
             let z = r / s;
-            (1.0 + z * z).ln()
+            (z * z).ln_1p()
         })
         .sum();
     (obs.len() as f64) * s.ln() + penalty

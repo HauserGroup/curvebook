@@ -5,7 +5,7 @@ use curvebook_doc::SheetId;
 use curvebook_math::SafeClamp;
 use curvebook_palette::CanvasPreviewFilter;
 use curvebook_render::{RenderTargetSpec, apply_canvas_preview_filter, render_scene};
-use egui::{Color32, CornerRadius, Id, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
+use egui::{CornerRadius, Id, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 
 use crate::UiApp;
 use crate::egui_shell::{Tokens, rgba8_to_color32};
@@ -287,7 +287,7 @@ pub(in crate::egui_shell) fn paint_chart_scene_vector_preview(painter: &egui::Pa
     if scene.primitives.len() > SYNC_FAST_PATH_MAX_PRIMITIVES {
         let inset = paper_rect.shrink((paper_rect.width().min(paper_rect.height()) * 0.14).clamp_or_lo(4.0, 24.0));
         if inset.is_positive() {
-            let axis_stroke = Stroke::new(1.0, Color32::from_gray(205));
+            let axis_stroke = Stroke::new(1.0, Tokens::default().graph_thumb_muted);
             painter.line_segment([pos2(inset.left(), inset.top()), pos2(inset.left(), inset.bottom())], axis_stroke);
             painter.line_segment([pos2(inset.left(), inset.bottom()), pos2(inset.right(), inset.bottom())], axis_stroke);
         }

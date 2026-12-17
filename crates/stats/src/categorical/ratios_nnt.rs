@@ -869,8 +869,8 @@ pub fn analyze_2x2_ratios(a: u64, b: u64, c: u64, d: u64, confidence: Confidence
 
     let (l1, u1) = wilson_score_ci(a, r1, confidence);
     let (l2, u2) = wilson_score_ci(c, r2, confidence);
-    let rd_lo = (rd - ((p1 - l1).powi(2) + (u2 - p2).powi(2)).sqrt()).clamp_or_lo(-1.0, 1.0);
-    let rd_hi = (rd + ((u1 - p1).powi(2) + (p2 - l2).powi(2)).sqrt()).clamp_or_lo(-1.0, 1.0);
+    let rd_lo = (rd - (p1 - l1).hypot(u2 - p2)).clamp_or_lo(-1.0, 1.0);
+    let rd_hi = (rd + (u1 - p1).hypot(p2 - l2)).clamp_or_lo(-1.0, 1.0);
     let (nnt_kind, nnt_value, nnt_point_label, nnt_ci_label, nnt_ci_bounds) = altman_nnt_from_rd(rd, rd_lo, rd_hi);
 
     // Standard diagnostic 2x2 orientation: Rows = Test +/-, Cols = Disease +/- (TP=a, FP=b, FN=c, TN=d).

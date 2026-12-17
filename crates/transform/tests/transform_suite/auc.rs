@@ -114,7 +114,7 @@ fn unit_width_constant_curve_knot_weights_sum_to_one() {
     eq_tol(res_single.knot_weights.iter().map(|&(_, w)| w).sum(), 1.0, "single-segment unit-width weight sum must equal 1.0");
     assert_weights(&res_single.knot_weights, &[0.65, 0.35], "single-segment knot weight");
     eq_tol(res_single.auc.net_area, 5.0, "single-segment constant area");
-    let exp_single_se = ((0.65_f64 * 0.4).powi(2) + (0.35_f64 * 0.6).powi(2)).sqrt();
+    let exp_single_se = (0.65_f64 * 0.4).hypot(0.35_f64 * 0.6);
     eq_tol(res_single.auc.standard_error.unwrap(), exp_single_se, "single-segment Bailer SE");
 }
 

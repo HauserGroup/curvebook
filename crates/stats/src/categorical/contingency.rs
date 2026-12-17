@@ -98,7 +98,7 @@ pub fn fisher_exact_2x2(a: u64, b: u64, c: u64, d: u64) -> Result<f64, StatsErro
     let hi = r1.min(c1);
     let log_const = ln_factorial(r1) + ln_factorial(r2) + ln_factorial(c1) + ln_factorial(total - c1) - ln_factorial(total);
     let obs_log = log_const - (ln_factorial(a) + ln_factorial(b) + ln_factorial(c) + ln_factorial(d));
-    let log_rel_tol = (1.0_f64 + 1e-7).ln();
+    let log_rel_tol = 1e-7_f64.ln_1p();
 
     let mut tail_sum = NeumaierSum::new();
     let mut total_sum = NeumaierSum::new();
@@ -656,7 +656,7 @@ pub fn fisher_exact_rxc_cancellable(
     let total_usize = usize::try_from(total).map_err(|_| StatsError::InvalidParameter { name: "fisher_exact_max_total", value: total as f64 })?;
     let ln_fact = build_ln_factorials(total_usize)?;
     let obs_den: f64 = counts.iter().flat_map(|row| row.iter()).map(|&v| ln_fact[v as usize]).sum();
-    let log_rel_tol = (1.0_f64 + 1e-7).ln();
+    let log_rel_tol = 1e-7_f64.ln_1p();
     let mut col_pool = build_fisher_rxc_pool(&c_sums, total)?;
     let n_sims = FISHER_RXC_MONTE_CARLO_DRAWS;
     let mut rng = DeterministicRng::from_seed(FISHER_RXC_MONTE_CARLO_SEED);

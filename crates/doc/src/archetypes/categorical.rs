@@ -59,7 +59,7 @@ impl ContingencyTable {
         }
         match &cell.value {
             CellValue::Empty => Ok(None),
-            CellValue::Number(v) if v.is_finite() && *v >= 0.0 && v.fract() == 0.0 && *v < 18_446_744_073_709_551_616.0 => Ok(Some(*v as u64)),
+            CellValue::Number(v) if v.is_finite() && *v >= 0.0 && v.fract() == 0.0 && *v < ((1_u128 << 64) as f64) => Ok(Some(*v as u64)),
             _ => Err(DocError::InvalidCellValue {
                 archetype: TableKind::Contingency,
                 row,
@@ -231,7 +231,7 @@ impl SurvivalTable {
                     reason: "survival status code must be an integer matching event_code or censored_code",
                 });
             };
-            if code_f.fract() != 0.0 || code_f < (i64::MIN as f64) || code_f >= 9_223_372_036_854_775_808.0 {
+            if code_f.fract() != 0.0 || code_f < (i64::MIN as f64) || code_f >= ((1_u128 << 63) as f64) {
                 return Err(DocError::InvalidCellValue {
                     archetype: TableKind::Survival,
                     row,

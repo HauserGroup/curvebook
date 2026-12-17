@@ -499,7 +499,7 @@ fn open_file_subcolumn_schema_xlsx_title_append_and_live_csv_escape_fallback() -
 
     let seen = Arc::new(curvebook_platform::sync::Mutex::named("test.open_file_live", Vec::<Value>::new()));
     let seen_c = Arc::clone(&seen);
-    let mut live = McpServerState::with_control_port(49814).map_err(|e| e.to_string())?.with_control_handler(move |method, params| match method {
+    let mut live = McpServerState::with_control_port(49814)?.with_control_handler(move |method, params| match method {
         "command.batch" => {
             if let Ok(mut g) = seen_c.lock() {
                 g.push(params.clone());
@@ -1166,7 +1166,7 @@ fn foreign_project_export_enforces_inline_budget_in_live_and_headless_modes() ->
     let invalid_oversized_b64 = "!".repeat(oversized_b64_len);
     for (fmt, expected_cmd) in [("pzfx", "project.exportPzfx"), ("prism", "project.exportPrism")] {
         let payload_b64 = invalid_oversized_b64.clone();
-        let mut live = McpServerState::with_control_port(49871).map_err(|e| e.to_string())?.with_control_handler(move |method, params| {
+        let mut live = McpServerState::with_control_port(49871)?.with_control_handler(move |method, params| {
             assert_eq!(method, "engine.execute");
             assert_eq!(params["command_id"], expected_cmd);
             Ok(json!({

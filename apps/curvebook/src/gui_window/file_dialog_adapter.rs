@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use curvebook_ui_egui::egui_shell::{PendingUiIntents, UiIntent};
+use curvebook_ui_egui::egui_shell::{PendingUiIntents, Tokens, UiIntent};
 use curvebook_ui_egui::{NoticeKey, NoticeSeverity, notice_key_for_command};
 use eframe::egui;
 
@@ -426,22 +426,21 @@ impl CurveBookNativeApp {
         } else {
             format!("Drop to open or import: {}", hovered_names.join(", "))
         };
+        let tokens = self
+            .runtime
+            .window(self.active_window_id())
+            .ok()
+            .map_or_else(Tokens::default, |w| Tokens::from_theme_spec(&w.app().theme, &w.app().locale));
         egui::Area::new(egui::Id::unique("desktop.dnd_hover_overlay")).order(egui::Order::Foreground).interactable(false).fixed_pos(rect.min).show(
             ctx,
             |area_ui| {
                 area_ui.set_min_size(rect.size());
                 let painter = area_ui.painter();
-                painter.rect_filled(rect, 0.0, egui::Color32::from_rgba_unmultiplied(15, 23, 42, 110));
+                painter.rect_filled(rect, 0.0, tokens.scrim);
                 let card_rect = rect.shrink2(egui::vec2((rect.width() * 0.15).min(80.0), (rect.height() * 0.25).min(100.0)));
-                painter.rect_filled(card_rect, 12.0, egui::Color32::from_rgba_unmultiplied(248, 250, 252, 240));
-                painter.rect_stroke(card_rect, 12.0, egui::Stroke::new(2.0, egui::Color32::from_rgb(37, 99, 235)), egui::StrokeKind::Inside);
-                painter.text(
-                    card_rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    detail,
-                    egui::FontId::proportional(15.0),
-                    egui::Color32::from_rgb(15, 23, 42),
-                );
+                painter.rect_filled(card_rect, 12.0, tokens.surface_card);
+                painter.rect_stroke(card_rect, 12.0, egui::Stroke::new(2.0, tokens.accent), egui::StrokeKind::Inside);
+                painter.text(card_rect.center(), egui::Align2::CENTER_CENTER, detail, egui::FontId::proportional(15.0), tokens.text_primary);
             },
         );
     }

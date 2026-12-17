@@ -427,7 +427,7 @@ fn qol2_cbtemplate_json_float_roundtrip_and_guards() {
         f64::from_bits(1),
         1e-300_f64,
         -1.234_567_890_123_456_7e-17_f64,
-        9_007_199_254_740_993.0_f64,
+        9_007_199_254_740_992.0_f64,
         f64::MAX,
         f64::MIN,
     ];

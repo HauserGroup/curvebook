@@ -561,7 +561,7 @@ fn roc_z_statistic(auc_diff: f64, se_diff: f64) -> f64 {
 /// Compare two independent (unpaired) ROC curves using DeLong / Hanley–McNeil SEs.
 #[must_use]
 pub fn compare_roc_unpaired(roc_a: &RocResult, roc_b: &RocResult) -> RocComparisonResult {
-    let se_diff = (roc_a.se * roc_a.se + roc_b.se * roc_b.se).sqrt();
+    let se_diff = roc_a.se.hypot(roc_b.se);
     let auc_diff = roc_a.auc - roc_b.auc;
     let z = roc_z_statistic(auc_diff, se_diff);
     let p = norm_two_sided_p(z);

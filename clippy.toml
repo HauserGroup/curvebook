@@ -29,5 +29,10 @@ disallowed-methods = [
   { path = "egui::TextEdit::singleline", reason = "use `ui_kit::singleline_text_edit` inside `ui_kit::input_border_scope` so V3.6 cap-height centering and resting borders are preserved" },
   { path = "egui::TextEdit::multiline", reason = "use `ui_kit::multiline_text_edit` inside `ui_kit::input_border_scope` so V3.6 resting borders are preserved" },
   { path = "egui::InputState::consume_key", reason = "background widgets render before modals and steal Escape/Enter if enabled is unchecked; use ui_kit::consume_key_if(ui, enabled, mods, key) instead" },
+  { path = "std::time::Duration::from_secs_f32", reason = "panics on NaN/Inf/negative; use `Duration::try_from_secs_f32`" },
+  { path = "std::time::Duration::from_secs_f64", reason = "panics on NaN/Inf/negative; use `Duration::try_from_secs_f64`" },
+]
+disallowed-macros = [
+  { path = "egui::hex_color", reason = "use `Tokens` design tokens instead of hardcoded hex colour macros", allow-invalid = true },
 ]
 cognitive-complexity-threshold = 30
