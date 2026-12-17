@@ -6,6 +6,7 @@ mod common;
 #[path = "../human_wf_common/mod.rs"]
 mod human_wf_common;
 
+mod adversarial_sweeps;
 mod advanced_stats_ui;
 mod analysis_param_footers;
 mod analyze_settings_first;

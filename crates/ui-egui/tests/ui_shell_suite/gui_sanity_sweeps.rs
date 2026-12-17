@@ -1367,3 +1367,82 @@ fn deterministic_gui_chaos_monkey() -> TestRes {
     }
     Ok(())
 }
+
+#[test]
+fn vision_qa_capture_pack() -> TestRes {
+    use curvebook_engine::ExampleProjectId;
+    use curvebook_render::RenderTargetSpec;
+    use curvebook_ui_egui::ScreenshotRegionTarget;
+    use curvebook_ui_egui::theme::UiThemeMode;
+
+    let out_dir = std::env::var("CURVEBOOK_QA_SCREENSHOT_DIR").ok();
+    if let Some(dir) = &out_dir {
+        std::fs::create_dir_all(dir).map_err(|e| format!("create_dir_all({dir}): {e}"))?;
+    }
+
+    let mut cases: Vec<(&str, UiApp, u32, u32)> = Vec::new();
+    cases.push(("01_welcome_light", UiApp::new(), 1280, 800));
+
+    let example_app = |id: ExampleProjectId, pick_graph: bool, pick_result: bool| -> Result<UiApp, String> {
+        let mut session = build_example_session_with_mode(id, ExampleOpenMode::CompleteProject).map_err(|e| e.to_string())?;
+        let target_sid = if pick_graph {
+            session.document().graph_sheets.first().map(|g| g.id.clone())
+        } else if pick_result {
+            session.document().result_sheets.first().map(|r| r.id.clone())
+        } else {
+            session.document().layout_sheets.first().map(|l| l.id.clone())
+        };
+        if let Some(sid) = target_sid {
+            let _ = session.execute("sheet.select", json!({ "sheet_id": sid.as_str() }));
+        }
+        Ok(UiApp::from_session(session))
+    };
+
+    cases.push(("02_dose_response_graph", example_app(ExampleProjectId::DoseResponse4pl, true, false)?, 1280, 800));
+    cases.push(("03_two_way_anova_result", example_app(ExampleProjectId::TwoWayAnovaInteraction, false, true)?, 1280, 800));
+    cases.push(("04_kaplan_meier_graph", example_app(ExampleProjectId::KaplanMeierSurvival, true, false)?, 1280, 800));
+    cases.push(("05_contingency_roc_graph", example_app(ExampleProjectId::ContingencyAndRoc, true, false)?, 1280, 800));
+    cases.push(("06_publication_layout", example_app(ExampleProjectId::PublicationFigureLayout, false, false)?, 1280, 800));
+
+    let mut split_app = example_app(ExampleProjectId::TwoWayAnovaInteraction, true, false)?;
+    let _ = curvebook_ui_egui::dispatch_ui_command(&mut split_app, "ui.view.split_horizontal", &json!({}));
+    cases.push(("07_split_view_data_graph", split_app, 1280, 800));
+
+    let mut dark_app = example_app(ExampleProjectId::DoseResponse4pl, true, false)?;
+    dark_app.theme.mode = UiThemeMode::Dark;
+    cases.push(("08_dark_mode_graph", dark_app, 1280, 800));
+
+    let mut de_app = example_app(ExampleProjectId::OneWayAnovaTukey, true, false)?;
+    de_app.locale = "de".to_owned();
+    cases.push(("09_german_locale_960", de_app, 960, 640));
+
+    let base = ShellFixture::rich_workspace_app();
+    let doc = base.document().clone();
+    let gs_id = SheetId::try_new("gs-xy").map_err(|e| e.to_string())?;
+
+    let mut analyze_app = base.clone();
+    let _ = curvebook_ui_egui::dispatch_ui_command(&mut analyze_app, "ui.analyze.open", &json!({}));
+    cases.push(("10_modal_analyze_picker", analyze_app, 1280, 800));
+
+    let mut export_app = base.clone();
+    export_app.canvas_dialogs.open_export_figure_for_doc(&doc, &gs_id);
+    cases.push(("11_modal_export_figure", export_app, 1280, 800));
+
+    let mut hc_app = example_app(ExampleProjectId::TwoGroupComparison, true, false)?;
+    hc_app.theme.mode = UiThemeMode::HighContrast;
+    cases.push(("12_high_contrast_graph", hc_app, 1280, 800));
+
+    for (name, mut app, w, h) in cases {
+        let (png, rw, rh) = app
+            .render_egui_shell_screenshot_png(RenderTargetSpec { width_px: w, height_px: h, dpi: 96 }, ScreenshotRegionTarget::FullWindow)
+            .map_err(|e| format!("[{name}] screenshot render failed: {e}"))?;
+        if png.is_empty() || rw == 0 || rh == 0 {
+            return Err(format!("[{name}] empty screenshot ({rw}x{rh})"));
+        }
+        if let Some(dir) = &out_dir {
+            let path = std::path::Path::new(dir).join(format!("{name}.png"));
+            std::fs::write(&path, &png).map_err(|e| format!("write {}: {e}", path.display()))?;
+        }
+    }
+    Ok(())
+}
