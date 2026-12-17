@@ -17,7 +17,7 @@ use curvebook_math::dist::{self, norm_two_sided_isf};
 use curvebook_math::special::ln_choose;
 
 use super::types::ExactBinomialResult;
-use crate::error::StatsError;
+use curvebook_stats_core::error::StatsError;
 
 const EXACT_BINOMIAL_MAX_TOTAL: u64 = 5_000_000;
 

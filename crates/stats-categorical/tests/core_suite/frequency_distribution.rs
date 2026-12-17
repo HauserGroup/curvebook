@@ -1,21 +1,22 @@
 //! D1 reference oracles (R 4.5.2 `hist()`, `nclass.Sturges`, `nclass.scott`, `nclass.FD`, `ecdf`,
 //! `dnorm`, `pnorm`) and degenerate edge-case coverage for standalone Frequency Distribution &
-//! Histogram binning (`curvebook_stats::frequency`).
+//! Histogram binning (`curvebook_stats_categorical::frequency`).
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, CellCoord, ColumnDesignHint, ColumnTable, DataSheet, FrequencyBinningRule, FrequencyDistributionSpec,
     FrequencyOutputMode, GroupedTable, ResultStatus, SubcolumnAggregation, SubcolumnMode, TableArchetype,
 };
-use curvebook_stats::frequency::{
+use curvebook_stats_categorical::frequency::{
     MAX_HISTOGRAM_BINS, compute_frequency_distribution, compute_histogram, nclass_freedman_diaconis, nclass_scott, nclass_sturges,
 };
-use curvebook_stats::{StatsError, run_analysis};
+use curvebook_stats_categorical::{StatsError, run_categorical_analysis as run_analysis};
 use curvebook_testkit::assert_close;
 use curvebook_testkit::oracle::CaseFile;
 
 #[test]
 fn d1_r452_bin_counts_edges_densities_and_ecdf_oracles() {
-    let oracles = CaseFile::from_json_str("frequency_distribution.json", include_str!("../oracles/frequency_distribution.json")).unwrap();
+    let oracles =
+        CaseFile::from_json_str("frequency_distribution.json", include_str!("../../../stats/tests/oracles/frequency_distribution.json")).unwrap();
     let x1 = oracles.case("x1_freedman_diaconis_and_explicit").unwrap().input_f64_vec(&oracles.file, "x1").unwrap();
     assert_eq!(nclass_sturges(x1.len()), 6);
 
@@ -78,7 +79,7 @@ fn d1_r452_bin_counts_edges_densities_and_ecdf_oracles() {
     assert_eq!(res_scott.series[0].bins.len(), 4);
     let gauss = res_scott.series[0].gaussian_overlay.as_ref().expect("Gaussian overlay present");
     assert_eq!(gauss.len(), 201);
-    let eval_at_zero = curvebook_stats::frequency::evaluate_gaussian_overlay(
+    let eval_at_zero = curvebook_stats_categorical::frequency::evaluate_gaussian_overlay(
         res_scott.series[0].mean,
         res_scott.series[0].sd.unwrap(),
         x2.len(),
@@ -88,7 +89,7 @@ fn d1_r452_bin_counts_edges_densities_and_ecdf_oracles() {
         2,
     )
     .unwrap();
-    let eval_cdf_zero = curvebook_stats::frequency::evaluate_gaussian_overlay(
+    let eval_cdf_zero = curvebook_stats_categorical::frequency::evaluate_gaussian_overlay(
         res_scott.series[0].mean,
         res_scott.series[0].sd.unwrap(),
         x2.len(),

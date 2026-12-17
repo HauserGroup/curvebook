@@ -27,7 +27,7 @@ use curvebook_math::sum::NeumaierSum;
 
 use super::contingency::{checked_sum_u64, checked_table_margins};
 use super::types::KappaResult;
-use crate::error::StatsError;
+use curvebook_stats_core::error::StatsError;
 
 /// Cohen's kappa (unweighted, linear-weighted, or quadratic-weighted) on a square `K x K` matrix.
 ///

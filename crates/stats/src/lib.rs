@@ -32,14 +32,13 @@
 #![deny(missing_docs)]
 
 pub use curvebook_stats_anova as anova;
+pub use curvebook_stats_categorical::{categorical, frequency, roc};
 pub use curvebook_stats_core::{assumptions, common, error, exact_min_p, formula_design, multiplicity};
 pub mod bootstrap;
-pub mod categorical;
 pub mod cld;
 pub mod column;
 pub mod competing_risks;
 pub mod cox_ext;
-pub mod frequency;
 pub mod glm_ext;
 pub mod lognormal;
 pub mod manova;
@@ -48,7 +47,6 @@ pub mod power;
 pub mod pvalue_stack;
 pub mod regression;
 pub mod retrodesign;
-pub mod roc;
 pub mod simple_logistic;
 pub mod survival;
 pub mod two_group;

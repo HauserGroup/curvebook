@@ -44,12 +44,12 @@ use curvebook_math::dist::{norm_cdf, norm_pdf};
 use curvebook_math::sum::SummaryMoments;
 use serde::{Deserialize, Serialize};
 
-use crate::column::extract_indexed_series_for_descriptive;
-use crate::common::{
-    TabBuilder, append_ignored_text_checklist_and_footnote, checklist_item, count_cell, enforce_summary_mode_matrix, init_result_sheet, num_cell,
-    opt_num_cell, push_scalar, quantile_sorted, sanitize_result_sheet_floats, sorted_finite, unpaired_observation_accounting, validate_finite_slice,
+use curvebook_stats_core::common::{
+    TabBuilder, append_ignored_text_checklist_and_footnote, checklist_item, count_cell, enforce_summary_mode_matrix,
+    extract_indexed_series_for_descriptive, init_result_sheet, num_cell, opt_num_cell, push_scalar, quantile_sorted, sanitize_result_sheet_floats,
+    sorted_finite, unpaired_observation_accounting, validate_finite_slice,
 };
-use crate::error::StatsError;
+use curvebook_stats_core::error::StatsError;
 
 /// Upper safety ceiling on the number of histogram bins generated from any input or explicit width.
 pub const MAX_HISTOGRAM_BINS: usize = 10_000;

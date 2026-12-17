@@ -52,10 +52,11 @@ use std::sync::atomic::AtomicBool;
 use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
-use curvebook_math::dist::{norm_sf, norm_two_sided_isf, student_t_cdf, student_t_sf, student_t_two_sided_isf, student_t_two_sided_p};
+use curvebook_math::dist::{norm_two_sided_isf, student_t_cdf, student_t_sf, student_t_two_sided_isf, student_t_two_sided_p};
 use curvebook_math::rng::DeterministicRng;
 use curvebook_math::special::inc_beta::reg_beta;
 use curvebook_math::sum::NeumaierSum;
+use curvebook_stats_core::primitives::mann_whitney_rank_p;
 use serde::{Deserialize, Serialize};
 
 use super::cliff::cliffs_delta_ci_from_sorted;
@@ -63,8 +64,7 @@ use crate::CancellableStatsError;
 
 use crate::column::{exact_binomial_median_ci, hodges_lehmann_one_sample_with_coverage, ks_asymptotic_p, wilcoxon_asymptotic_p, wilcoxon_exact_p};
 use crate::common::{
-    EXACT_TWO_GROUP_RANK_MAX_CELLS, EXACT_TWO_GROUP_RANK_MAX_N, binom_f64, exact_two_group_rank_sum_p, next_combination, quantile_type6_sorted,
-    quartiles_hinge, rank_with_ties, select_kth_pairwise_sum, sorted_finite, validate_finite_slice,
+    next_combination, quantile_type6_sorted, quartiles_hinge, rank_with_ties, select_kth_pairwise_sum, sorted_finite, validate_finite_slice,
 };
 use crate::error::StatsError;
 
@@ -124,134 +124,6 @@ pub struct MannWhitneyResult {
     pub rank_biserial_r: f64,
 }
 
-/// Exact DP distribution of untied Mann–Whitney `U` under [`AlternativeHypothesis`].
-///
-/// Counts arrangements by the Mann & Whitney (1947) recurrence `c(i, j; u) = c(i-1, j; u-j) + c(i, j-1; u)`
-/// for `n1 + n2 <= EXACT_TWO_GROUP_RANK_MAX_N` within `EXACT_TWO_GROUP_RANK_MAX_CELLS`. Because the
-/// untied null distribution is symmetric around `n1 * n2 / 2`, any tail `P(U <= u_tail)` with
-/// `u_tail > max_u / 2` reduces via `1 - P(U <= max_u - u_tail - 1)`, keeping the DP width `<= max_u / 2`.
-fn mann_whitney_exact_untied_p(na: usize, nb: usize, u_a: usize, alternative: AlternativeHypothesis) -> Option<f64> {
-    let n = na.checked_add(nb)?;
-    if n > EXACT_TWO_GROUP_RANK_MAX_N || na == 0 || nb == 0 {
-        return None;
-    }
-    let (n1, n2) = if na <= nb { (na, nb) } else { (nb, na) };
-    let max_u = n1.checked_mul(n2)?;
-    let (u_cap, complement, is_two_sided) = match alternative {
-        AlternativeHypothesis::TwoSided => {
-            let u_min = u_a.min(max_u.saturating_sub(u_a));
-            if u_min.saturating_mul(2) >= max_u {
-                return Some(1.0);
-            }
-            (u_min, false, true)
-        }
-        AlternativeHypothesis::Greater => {
-            let u_tail = max_u.saturating_sub(u_a);
-            if u_tail >= max_u {
-                return Some(1.0);
-            }
-            if u_tail.saturating_mul(2) > max_u { (max_u - u_tail - 1, true, false) } else { (u_tail, false, false) }
-        }
-        AlternativeHypothesis::Less => {
-            let u_tail = u_a.min(max_u);
-            if u_tail >= max_u {
-                return Some(1.0);
-            }
-            if u_tail.saturating_mul(2) > max_u { (max_u - u_tail - 1, true, false) } else { (u_tail, false, false) }
-        }
-    };
-    let total_ways = binom_f64(n, n1);
-    if !total_ways.is_finite() || total_ways <= 0.0 {
-        return None;
-    }
-    let stride = u_cap.checked_add(1)?;
-    let cells = n1.checked_add(1)?.checked_mul(stride)?;
-    if cells > EXACT_TWO_GROUP_RANK_MAX_CELLS {
-        return None;
-    }
-
-    let mut dp = vec![0.0_f64; cells];
-    if let Some(first) = dp.first_mut() {
-        *first = 1.0;
-    }
-    for total in 1..=n {
-        let i_min = total.saturating_sub(n2).max(1);
-        let i_max = total.min(n1);
-        for i in (i_min..=i_max).rev() {
-            let j = total - i;
-            if j > u_cap {
-                continue;
-            }
-            let split_at = i * stride;
-            let (before, after) = dp.split_at_mut(split_at);
-            let prev_start = (i - 1) * stride;
-            let prev_row = before.get(prev_start..split_at)?;
-            let cur_row = after.get_mut(..stride)?;
-            if let (Some(dst), Some(src)) = (cur_row.get_mut(j..=u_cap), prev_row.get(..=u_cap - j)) {
-                for (d, &s) in dst.iter_mut().zip(src.iter()) {
-                    *d += s;
-                }
-            }
-        }
-    }
-    let mut tail_sum = NeumaierSum::new();
-    if let Some(final_row) = dp.get(n1 * stride..(n1 + 1) * stride) {
-        for &c in final_row {
-            tail_sum.add(c);
-        }
-    }
-    let lower_tail = tail_sum.total() / total_ways;
-    let p = if is_two_sided {
-        2.0 * lower_tail
-    } else if complement {
-        1.0 - lower_tail
-    } else {
-        lower_tail
-    };
-    Some(p.clamp_or_lo(0.0, 1.0))
-}
-
-/// Exact conditional permutation DP for Mann–Whitney with tied ranks via the Streitberg & Röhmel
-/// (1986) shift algorithm over doubled integer mid-ranks `2 * r_i`.
-fn mann_whitney_exact_ties_p(ranks: &[f64], na: usize, alternative: AlternativeHypothesis) -> Option<f64> {
-    let nb = ranks.len().checked_sub(na)?;
-    if ranks.len() > EXACT_TWO_GROUP_RANK_MAX_N || na == 0 || nb == 0 {
-        return None;
-    }
-    let two_ranks: Vec<usize> = ranks.iter().map(|&r| (2.0 * r).round() as usize).collect();
-    exact_two_group_rank_sum_p(&two_ranks, na, nb, alternative, EXACT_TWO_GROUP_RANK_MAX_N, EXACT_TWO_GROUP_RANK_MAX_CELLS)
-}
-
-/// Tie- and 0.5-continuity-corrected normal approximation to the Mann–Whitney *U* *p*-value
-/// (Hollander, Wolfe & Chicken 2014, ch. 4) under [`AlternativeHypothesis`].
-fn mann_whitney_asymptotic_p(
-    na: usize,
-    nb: usize,
-    u_a: f64,
-    tie_counts: &[usize],
-    tie_sum_t3_minus_t: f64,
-    alternative: AlternativeHypothesis,
-) -> f64 {
-    let naf = na as f64;
-    let nbf = nb as f64;
-    let nf = (na + nb) as f64;
-    let mean_u = 0.5 * naf * nbf;
-    let var_u = (naf * nbf / 12.0) * (nf + 1.0 - tie_sum_t3_minus_t / (nf * (nf - 1.0)));
-    if tie_counts == [na + nb] || var_u <= 0.0 {
-        return if (u_a - mean_u).abs() <= 1e-12 { 1.0 } else { 0.0 };
-    }
-    let sd_u = var_u.sqrt();
-    let p = match alternative {
-        AlternativeHypothesis::TwoSided => {
-            let cc = (u_a - mean_u).abs() - 0.5;
-            if cc <= 0.0 { 1.0 } else { (2.0 * norm_sf(cc / sd_u)).min(1.0) }
-        }
-        AlternativeHypothesis::Greater => norm_sf((u_a - mean_u - 0.5) / sd_u),
-        AlternativeHypothesis::Less => norm_sf((mean_u - u_a - 0.5) / sd_u),
-    };
-    p.clamp_or_lo(0.0, 1.0)
-}
-
 /// Mann–Whitney *U* test comparing `a` and `b`, with exact permutation DP *p*-values (Mann &
 /// Whitney 1947 recurrence when untied; Streitberg & Röhmel 1986 shift algorithm when ties are
 /// present) for `n_a + n_b <= 250` within bounded DP memory, exact Hodges–Lehmann median
@@ -295,41 +167,21 @@ pub fn mann_whitney_u_with_alternative(
     confidence: ConfidenceLevel,
     p_method: MannWhitneyPMethod,
 ) -> Result<MannWhitneyResult, StatsError> {
-    validate_finite_slice(a)?;
-    validate_finite_slice(b)?;
     let na = a.len();
     let nb = b.len();
+    let rank_res = mann_whitney_rank_p(a, b, alternative, matches!(p_method, MannWhitneyPMethod::Auto))?;
     let sa = sorted_finite(a);
     let sb = sorted_finite(b);
     let median_a = quantile_type6_sorted(&sa, 0.5).or_else(|| sa.first().copied()).ok_or(StatsError::EmptyInput)?;
     let median_b = quantile_type6_sorted(&sb, 0.5).or_else(|| sb.first().copied()).ok_or(StatsError::EmptyInput)?;
 
-    let mut combined = Vec::with_capacity(na + nb);
-    combined.extend_from_slice(a);
-    combined.extend_from_slice(b);
-    let ranked = rank_with_ties(&combined)?;
-    let r1: f64 = ranked.ranks.iter().take(na).sum();
     let naf = na as f64;
     let nbf = nb as f64;
-
-    let u_a = r1 - 0.5 * naf * (naf + 1.0);
-    let u_b = naf * nbf - u_a;
+    let u_a = rank_res.u_a;
+    let u_b = rank_res.u_b;
     let u_min = u_a.min(u_b);
-
-    let exact_opt = match p_method {
-        MannWhitneyPMethod::Auto => {
-            if ranked.tie_counts.is_empty() {
-                mann_whitney_exact_untied_p(na, nb, u_a.round() as usize, alternative)
-            } else {
-                mann_whitney_exact_ties_p(&ranked.ranks, na, alternative)
-            }
-        }
-        MannWhitneyPMethod::Asymptotic => None,
-    };
-    let (p_value, exact_p_used) = match exact_opt {
-        Some(p) => (p, true),
-        None => (mann_whitney_asymptotic_p(na, nb, u_a, &ranked.tie_counts, ranked.tie_sum_t3_minus_t, alternative), false),
-    };
+    let p_value = rank_res.p_value;
+    let exact_p_used = rank_res.exact_p_used;
 
     let (hodges_lehmann_diff, hodges_lehmann_ci, ci_actual_confidence_percent) = hodges_lehmann_two_sample(a, b, confidence)?;
     let cliffs_delta = (u_a - u_b) / (naf * nbf);

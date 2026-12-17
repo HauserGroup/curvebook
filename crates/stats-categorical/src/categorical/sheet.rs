@@ -36,11 +36,12 @@ use super::contingency::{
 use super::kappa::{cohens_kappa, fleiss_kappa};
 use super::ratios_nnt::{analyze_2x2_ratios, format_2x2_nnt_with_orientation};
 use super::types::{BarnardExactResult, ContingencyResult, KappaResult};
-use crate::common::{
+use curvebook_stats_core::CancellableStatsError;
+use curvebook_stats_core::common::{
     KvTabBuilder, TabBuilder, checklist_item, ci_cell, enforce_summary_mode_matrix, init_result_sheet, num_cell, opt_ci_cell, opt_num_cell,
     p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats, text_cell, try_resolve_selected_indices, u64_count_cell,
 };
-use crate::error::StatsError;
+use curvebook_stats_core::error::StatsError;
 
 fn validate_and_run_barnard_if_requested(counts: &[Vec<u64>], method: ContingencyMethod) -> Result<Option<BarnardExactResult>, StatsError> {
     let n_rows = counts.len();
@@ -100,7 +101,7 @@ fn resolve_contingency_primary(
     barnard_res: Option<&BarnardExactResult>,
     method: ContingencyMethod,
     cancelled: Option<&std::sync::atomic::AtomicBool>,
-) -> Result<ContingencyPrimaryOutcome, crate::CancellableStatsError> {
+) -> Result<ContingencyPrimaryOutcome, CancellableStatsError> {
     let n_rows = counts.len();
     let n_cols = counts.first().map_or(0, Vec::len);
     match method {
@@ -185,8 +186,8 @@ fn resolve_contingency_primary(
 pub fn run_contingency_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cont_spec: &ContingencySpec) -> Result<ResultSheet, StatsError> {
     match run_contingency_analysis_cancellable(sheet, spec, cont_spec, None) {
         Ok(res) => Ok(res),
-        Err(crate::CancellableStatsError::Stats(e)) => Err(e),
-        Err(crate::CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "contingency_cancelled" }),
+        Err(CancellableStatsError::Stats(e)) => Err(e),
+        Err(CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "contingency_cancelled" }),
     }
 }
 
@@ -196,7 +197,7 @@ pub fn run_contingency_analysis_cancellable(
     spec: &AnalysisSpec,
     cont_spec: &ContingencySpec,
     cancelled: Option<&std::sync::atomic::AtomicBool>,
-) -> Result<ResultSheet, crate::CancellableStatsError> {
+) -> Result<ResultSheet, CancellableStatsError> {
     enforce_summary_mode_matrix(sheet, &AnalysisKind::Contingency(cont_spec.clone()))?;
     let mut result = run_contingency_analysis_inner(sheet, spec, cont_spec, cancelled)?;
     sanitize_result_sheet_floats(&mut result)?;
@@ -358,7 +359,7 @@ fn run_contingency_analysis_inner(
     spec: &AnalysisSpec,
     cont_spec: &ContingencySpec,
     cancelled: Option<&std::sync::atomic::AtomicBool>,
-) -> Result<ResultSheet, crate::CancellableStatsError> {
+) -> Result<ResultSheet, CancellableStatsError> {
     let mut out = init_result_sheet(spec)?;
     let confidence = spec.confidence_level;
     let p_fmt = spec.p_value_format;

@@ -23,7 +23,7 @@ use curvebook_math::sum::NeumaierSum;
 
 use super::binomial::wilson_score_ci;
 use super::types::{NntKind, TwoByTwoRatiosResult};
-use crate::error::StatsError;
+use curvebook_stats_core::error::StatsError;
 
 const NONCENTRAL_HYPERGEOM_MAX_TOTAL: u64 = 5_000_000;
 const NONCENTRAL_HYPERGEOM_MAX_SPAN: u64 = 100_000;

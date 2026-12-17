@@ -21,6 +21,7 @@ mod robust_spread;
 mod sheet;
 mod wilcoxon;
 
+pub use curvebook_stats_core::common::extract_indexed_series_for_descriptive;
 pub use moments::{
     DescriptiveSummary, MedianCi, NormalityBatteryResult, NormalityTestOutcome, PooledSummaryResult, PreferredDistribution, TrimmedMeanSummary,
     anderson_darling, dagostino_pearson_k2, exact_binomial_median_ci, lilliefors_ks, normality_battery, qq_expected_quantiles, shapiro_wilk,
@@ -32,7 +33,6 @@ pub use robust_spread::{
     MAD_NORMAL_CONSISTENCY_FACTOR, MAX_ROBUST_SPREAD_SAMPLE_SIZE, QN_NORMAL_CONSISTENCY_FACTOR, RobustSpreadSummary, SN_NORMAL_CONSISTENCY_FACTOR,
     mad_scaled, mad_unscaled, qn_finite_sample_factor, qn_scale, robust_spread_summary, sn_finite_sample_factor, sn_scale,
 };
-pub(crate) use sheet::extract_indexed_series_for_descriptive;
 pub use sheet::{extract_series_for_descriptive, run_descriptive_analysis, run_outlier_analysis};
 pub use wilcoxon::{
     OneSampleTResult, OneSampleWilcoxonResult, one_sample_ks_normal, one_sample_ks_normal_at_alpha, one_sample_t_test,
