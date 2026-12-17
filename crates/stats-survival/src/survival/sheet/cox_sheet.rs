@@ -7,13 +7,13 @@ use curvebook_math::{ConfidenceLevel, SafeClamp};
 
 use super::super::{CoxBaselinePoint, CoxPhResult, CoxSubject};
 use super::SurvivalStatusCoding;
-use crate::common::{
+use crate::cox_ext::{compute_cox_snell_rows, cox_aic_and_aicc_by_events, parse_survival_status_with_policy, predict_cox_profile_survival};
+use curvebook_stats_core::common::{
     KvTabBuilder, TabBuilder, checklist_item, ci_cell, finite_ci_cell, is_ignored_non_numeric_cell, num_cell, opt_num_cell, p_cell_at_alpha,
     push_scalar, record_omitted_row_reason, text_cell,
 };
-use crate::cox_ext::{compute_cox_snell_rows, cox_aic_and_aicc_by_events, parse_survival_status_with_policy, predict_cox_profile_survival};
-use crate::error::StatsError;
-use crate::formula_design::{
+use curvebook_stats_core::error::StatsError;
+use curvebook_stats_core::formula_design::{
     AssembledMvPredictors, CategoricalCoding, FormulaPredictorColumn, OwnedFormulaPred, RetainedMvPred, assemble_mv_owned_predictors,
     build_level_index_map, collect_formula_columns, compile_formula_design, extract_mv_pred_cell, remap_formula_columns,
     resolve_mv_categorical_levels, validate_formula_predictor_columns,

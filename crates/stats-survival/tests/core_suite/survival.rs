@@ -11,22 +11,22 @@ use curvebook_doc::{
     VariableRole,
 };
 use curvebook_math::SafeClamp;
-use curvebook_stats::multiplicity::{adjust_holm_sidak, adjust_sidak};
-use curvebook_stats::survival::{
+use curvebook_stats_core::multiplicity::{adjust_holm_sidak, adjust_sidak};
+use curvebook_stats_survival::survival::{
     CoxSubject, compare_rmst_groups, compare_survival_curves, cox_ph_regression, kaplan_meier_curve, kaplan_meier_rmst_group, log_rank_trend_test,
     two_cohort_hazard_ratio,
 };
-use curvebook_stats::{StatsError, run_analysis};
+use curvebook_stats_survival::{StatsError, run_survival_and_cif_analysis as run_analysis};
 use curvebook_testkit::oracle::CaseFile;
 use curvebook_testkit::{assert_approx_eq, assert_rel_close};
 
 fn load_survival_oracles() -> CaseFile {
-    CaseFile::from_json_str("crates/stats/tests/oracles/survival_and_cox.json", include_str!("../oracles/survival_and_cox.json"))
+    CaseFile::from_json_str("crates/stats/tests/oracles/survival_and_cox.json", include_str!("../../../stats/tests/oracles/survival_and_cox.json"))
         .expect("valid survival_and_cox oracle case file")
 }
 
 fn load_legacy_survival_oracles() -> CaseFile {
-    CaseFile::from_json_str("crates/stats/tests/oracles/survival.json", include_str!("../oracles/survival.json"))
+    CaseFile::from_json_str("crates/stats/tests/oracles/survival.json", include_str!("../../../stats/tests/oracles/survival.json"))
         .expect("valid survival_legacy_r452 oracle case file")
 }
 
@@ -931,7 +931,7 @@ fn wf39_cox_categorical_reference_levels_aic_covariance_and_breslow_overlays() {
 
 #[test]
 fn kaplan_meier_rmst_degenerate_and_edge_cases() {
-    use curvebook_stats::survival::{kaplan_meier_curve, kaplan_meier_rmst};
+    use curvebook_stats_survival::survival::{kaplan_meier_curve, kaplan_meier_rmst};
 
     let obs_censored = [
         SurvivalObservation { row: 0, time: 2.0, status: SurvivalStatus::Censored },
@@ -1002,7 +1002,7 @@ fn kaplan_meier_rmst_degenerate_and_edge_cases() {
 
 #[test]
 fn cb020_rmst_scaling_avoids_intermediate_variance_overflow_and_underflow() {
-    use curvebook_stats::survival::{kaplan_meier_curve, kaplan_meier_rmst};
+    use curvebook_stats_survival::survival::{kaplan_meier_curve, kaplan_meier_rmst};
 
     let build_cohorts = |scale: f64| {
         let obs_a = [
@@ -1047,7 +1047,7 @@ fn cb020_rmst_scaling_avoids_intermediate_variance_overflow_and_underflow() {
 
 #[test]
 fn cb085_schoenfeld_exact_score_test_matches_survival_3_km_and_rank() {
-    use curvebook_stats::survival::{SchoenfeldTimeTransform, cox_ph_regression_with_schoenfeld_transform};
+    use curvebook_stats_survival::survival::{SchoenfeldTimeTransform, cox_ph_regression_with_schoenfeld_transform};
 
     let conf = ConfidenceLevel::DEFAULT_95;
     let oracles = load_survival_oracles();

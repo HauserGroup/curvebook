@@ -10,14 +10,14 @@ use super::super::km::{
 use super::super::{KaplanMeierCohortResult, SurvivalComparisonResult, compare_rmst_groups, kaplan_meier_rmst_group, resolve_rmst_horizon};
 use super::SurvivalStatusCoding;
 use super::cox_sheet::cell_has_entry;
-use crate::common::{
+use crate::cox_ext::{median_survival_ratio_ci, parse_survival_status_with_policy};
+use curvebook_stats_core::common::{
     TabBuilder, checklist_item, ci_cell, is_ignored_non_numeric_cell, mv_cell_token, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha,
     push_scalar, record_omitted_row_reason, try_resolve_selected_indices,
 };
-use crate::cox_ext::{median_survival_ratio_ci, parse_survival_status_with_policy};
-use crate::error::StatsError;
-use crate::formula_design::build_level_index_map;
-use crate::multiplicity::{MultiplicityProcedure, adjust_p_values, adjust_sidak};
+use curvebook_stats_core::error::StatsError;
+use curvebook_stats_core::formula_design::build_level_index_map;
+use curvebook_stats_core::multiplicity::{MultiplicityProcedure, adjust_p_values, adjust_sidak};
 
 pub(super) struct MvKmSpec<'a> {
     pub(super) selected: &'a [usize],
@@ -562,12 +562,12 @@ pub(super) fn append_km_rmst_tab(
 }
 
 fn validate_multi_status_family_selection(
-    mult_family: &crate::multiplicity::MultiplicityFamilySelection,
+    mult_family: &curvebook_stats_core::multiplicity::MultiplicityFamilySelection,
     indices: &[usize],
     endpoint_groups: &[(Option<String>, Vec<usize>)],
 ) -> Result<(), StatsError> {
     match mult_family {
-        crate::multiplicity::MultiplicityFamilySelection::SelectedPairs(pairs) => {
+        curvebook_stats_core::multiplicity::MultiplicityFamilySelection::SelectedPairs(pairs) => {
             for &(a, b) in pairs.iter() {
                 let Some(pos_a) = indices.iter().position(|&idx| idx == a) else {
                     return Err(StatsError::InvalidParameter { name: "selected_pairs", value: a as f64 });
@@ -582,12 +582,12 @@ fn validate_multi_status_family_selection(
                 }
             }
         }
-        crate::multiplicity::MultiplicityFamilySelection::ControlVsAll(ctrl) => {
+        curvebook_stats_core::multiplicity::MultiplicityFamilySelection::ControlVsAll(ctrl) => {
             if !indices.contains(ctrl) {
                 return Err(StatsError::InvalidParameter { name: "control_column", value: *ctrl as f64 });
             }
         }
-        crate::multiplicity::MultiplicityFamilySelection::AllPairs => {}
+        curvebook_stats_core::multiplicity::MultiplicityFamilySelection::AllPairs => {}
     }
     Ok(())
 }
@@ -670,7 +670,7 @@ pub(super) fn append_km_endpoint_comparisons(
         .headers([String::from("Ratio"), format!("{}% CI", confidence.percent())]);
     let mut mr_rows = 0_usize;
 
-    let pw_adj_hdr = crate::multiplicity::adjusted_p_column_header(Some(multiplicity.method), multiplicity.method.is_fdr());
+    let pw_adj_hdr = curvebook_stats_core::multiplicity::adjusted_p_column_header(Some(multiplicity.method), multiplicity.method.is_fdr());
     let mut pw_headers = vec![
         String::from("Chi-square"),
         String::from("Raw P"),
@@ -690,7 +690,7 @@ pub(super) fn append_km_endpoint_comparisons(
     let mut pw_non_estimable = Vec::new();
     let mut pw_notes = Vec::new();
 
-    let mult_family = crate::multiplicity::validate_multiplicity_family_spec(multiplicity)?;
+    let mult_family = curvebook_stats_core::multiplicity::validate_multiplicity_family_spec(multiplicity)?;
     if multi_status {
         validate_multi_status_family_selection(&mult_family, indices, endpoint_groups)?;
     }
@@ -776,7 +776,7 @@ pub(super) fn append_km_endpoint_comparisons(
             let ep_km: Vec<KaplanMeierCohortResult> = positions.iter().map(|&p| km_results[p].clone()).collect();
             let ep_sorted: Vec<&[(f64, SurvivalStatus)]> = positions.iter().map(|&p| sorted_cohorts[p].as_slice()).collect();
             let ep_mult = match &mult_family {
-                crate::multiplicity::MultiplicityFamilySelection::SelectedPairs(pairs) if multi_status => {
+                curvebook_stats_core::multiplicity::MultiplicityFamilySelection::SelectedPairs(pairs) if multi_status => {
                     let filtered: Vec<(usize, usize)> =
                         pairs.iter().copied().filter(|(a, b)| ep_indices.contains(a) && ep_indices.contains(b)).collect();
                     if filtered.is_empty() {
@@ -786,7 +786,7 @@ pub(super) fn append_km_endpoint_comparisons(
                     m.selected_pairs = Some(filtered);
                     std::borrow::Cow::Owned(m)
                 }
-                crate::multiplicity::MultiplicityFamilySelection::ControlVsAll(ctrl) if multi_status => {
+                curvebook_stats_core::multiplicity::MultiplicityFamilySelection::ControlVsAll(ctrl) if multi_status => {
                     if !ep_indices.contains(ctrl) {
                         continue;
                     }
@@ -836,7 +836,7 @@ pub(super) fn append_km_endpoint_comparisons(
         out.tabs.push(mr_tab.build());
     }
     if pw_rows > 0 {
-        pw_tab.push_footnote(crate::multiplicity::format_sp8_6_family_footnote(
+        pw_tab.push_footnote(curvebook_stats_core::multiplicity::format_sp8_6_family_footnote(
             multiplicity,
             pw_rows,
             confidence,
@@ -876,11 +876,12 @@ fn resolve_survival_pairwise_plan(
 ) -> Result<SurvivalPairwisePlan, StatsError> {
     let k = indices.len();
     let all_pairs = || -> Vec<(usize, usize)> { (0..k).flat_map(|i| ((i + 1)..k).map(move |j| (i, j))).collect() };
-    let family = crate::multiplicity::validate_multiplicity_family_spec(mult)?;
+    let family = curvebook_stats_core::multiplicity::validate_multiplicity_family_spec(mult)?;
 
     let requested = MultiplicityProcedure::from(mult.method);
-    if let crate::multiplicity::MultiplicityFamilySelection::SelectedPairs(pairs) = family {
-        let pair_indices = crate::multiplicity::resolve_selected_pair_positions(pairs, |target| indices.iter().position(|&idx| idx == target))?;
+    if let curvebook_stats_core::multiplicity::MultiplicityFamilySelection::SelectedPairs(pairs) = family {
+        let pair_indices =
+            curvebook_stats_core::multiplicity::resolve_selected_pair_positions(pairs, |target| indices.iter().position(|&idx| idx == target))?;
         let m = pair_indices.len();
         let (procedure, note) = match requested {
             MultiplicityProcedure::FisherLsd => (
@@ -915,7 +916,7 @@ fn resolve_survival_pairwise_plan(
         };
         return Ok(SurvivalPairwisePlan { pair_indices, procedure, note });
     }
-    if let crate::multiplicity::MultiplicityFamilySelection::ControlVsAll(ctrl) = family {
+    if let curvebook_stats_core::multiplicity::MultiplicityFamilySelection::ControlVsAll(ctrl) = family {
         let ctrl_pos =
             indices.iter().position(|&idx| idx == ctrl).ok_or(StatsError::InvalidParameter { name: "control_column", value: ctrl as f64 })?;
         let pair_indices: Vec<(usize, usize)> = (0..k).filter(|&i| i != ctrl_pos).map(|i| (i, ctrl_pos)).collect();
@@ -985,7 +986,7 @@ fn resolve_survival_pairwise_plan(
         | MultiplicityProcedure::TwoStageBkyFdr => Ok(SurvivalPairwisePlan {
             pair_indices: all_pairs(),
             procedure: requested,
-            note: crate::multiplicity::positive_dependence_note(requested).map(str::to_owned),
+            note: curvebook_stats_core::multiplicity::positive_dependence_note(requested).map(str::to_owned),
         }),
         other => {
             let name = match other {

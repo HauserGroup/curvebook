@@ -71,11 +71,11 @@ crates/render/src/rasterizer/vello_backend.rs	1525
 crates/stats-core/src/multiplicity.rs	1915
 crates/stats-anova/src/ancova.rs	1405
 crates/stats-anova/src/reml_unstructured.rs	1345
+crates/stats-survival/src/competing_risks.rs	1216
+crates/stats-survival/src/survival/cox.rs	1332
 crates/stats/src/bootstrap.rs	2014
 crates/stats/src/column/sheet.rs	1723
-crates/stats/src/competing_risks.rs	1216
 crates/stats/src/multivariate/kmeans_consensus.rs	1732
-crates/stats/src/survival/cox.rs	1332
 crates/stats/src/two_group/nonparametric.rs	1369
 crates/stats/tests/core_suite/d1_reference_oracles.rs	3392
 crates/stats/tests/core_suite/lognormal_anova_kmeans_oracles.rs	2281

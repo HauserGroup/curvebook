@@ -24,7 +24,7 @@ use curvebook_math::{ConfidenceLevel, SafeClamp, normalize_zero};
 use super::{
     HazardRatioResult, KaplanMeierCohortResult, KaplanMeierStep, RmstAnalysisResult, RmstComparisonResult, RmstGroupResult, SurvivalComparisonResult,
 };
-use crate::error::StatsError;
+use curvebook_stats_core::error::StatsError;
 
 // ============================================================================
 // Kaplan–Meier, Brookmeyer–Crowley Median CI, Log-Rank & Wilcoxon
