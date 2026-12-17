@@ -1323,7 +1323,9 @@ fn build_legend_items(graph: &GraphSheet, sheet: &curvebook_doc::DataSheet) -> V
                 let style = resolve_series_style(graph, c, group_count);
                 let mut entry = crate::scales::annotations::entry_from_gdo(label, &style.gdo, graph.spec.palette.color_at(c));
                 entry.fill_pattern = style.fill_pattern;
-                if let Some(dash) = entry.dash_style {
+                if let Some(dash) = entry.dash_style
+                    && !matches!(style.gdo, GraphicalDataObject::BeforeAfterLines { .. })
+                {
                     let slot_idx = series_spec.and_then(|s| s.palette_slot).unwrap_or(c);
                     entry.dash_style = Some(crate::hatching::resolve_line_dash_style(dash, graph.spec.palette, slot_idx, group_count, legacy_v1));
                 }
@@ -1354,7 +1356,9 @@ fn build_legend_items(graph: &GraphSheet, sheet: &curvebook_doc::DataSheet) -> V
             let mut entry = crate::scales::annotations::entry_from_gdo(label, &s.gdo, graph.spec.palette.color_at(idx));
             let slot_idx = s.palette_slot.unwrap_or(idx);
             entry.fill_pattern = crate::hatching::resolve_fill_pattern(s.fill_pattern, graph.spec.palette, slot_idx, series_count, legacy_v1);
-            if let Some(dash) = entry.dash_style {
+            if let Some(dash) = entry.dash_style
+                && !matches!(s.gdo, GraphicalDataObject::BeforeAfterLines { .. })
+            {
                 entry.dash_style = Some(crate::hatching::resolve_line_dash_style(dash, graph.spec.palette, slot_idx, series_count, legacy_v1));
             }
             Some(entry)

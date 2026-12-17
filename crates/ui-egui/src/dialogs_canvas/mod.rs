@@ -19,6 +19,8 @@ pub(crate) use results_hooks::format_compact_f64;
 mod workspace_dialogs;
 
 #[cfg(test)]
+mod preflight_tests;
+#[cfg(test)]
 mod tests;
 
 use curvebook_chart::{ChartScene, PreflightIssue};
