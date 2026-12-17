@@ -1255,7 +1255,16 @@ impl Drop for WorkflowRun {
         let dir = self.failure_dir_override.clone().or_else(|| {
             let wf = std::env::var_os("CURVEBOOK_WF_FAILURE_DIR");
             let ci = std::env::var_os("CI");
-            resolve_failure_dump_dir(wf.as_deref(), ci.as_deref())
+            let resolved = resolve_failure_dump_dir(wf.as_deref(), ci.as_deref())?;
+            if resolved.is_relative() && wf.is_none() {
+                if let Some(target_dir) = std::env::var_os("CARGO_TARGET_DIR").filter(|v| !v.is_empty()) {
+                    return Some(PathBuf::from(target_dir).join("workflow-failures"));
+                }
+                if let Some(ws_root) = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().and_then(std::path::Path::parent) {
+                    return Some(ws_root.join(resolved));
+                }
+            }
+            Some(resolved)
         });
         let Some(dir) = dir else { return };
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
