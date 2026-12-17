@@ -38,7 +38,7 @@ pub(super) fn check_source_hygiene_cached(root: &Path, cache: &mut WorkspaceRsCa
     let mut cfg_test_cache = CfgTestSubmoduleCache::default();
     let files = cache.files.clone();
     for rel in files {
-        let in_ui_path = rel.starts_with("crates/ui-egui/src/");
+        let in_ui_path = rel.starts_with("crates/ui-egui/src/") || rel.starts_with("crates/ui-kit/src/");
         let exempt_by_path = rel.starts_with("crates/platform/src/")
             || rel.starts_with("xtask/")
             || rel.starts_with("tools/")
@@ -59,6 +59,7 @@ pub(super) fn check_source_hygiene_cached(root: &Path, cache: &mut WorkspaceRsCa
         };
         let in_ambient_fs_scope = !exempt_process
             && (rel.starts_with("crates/ui-egui/src/")
+                || rel.starts_with("crates/ui-kit/src/")
                 || rel.starts_with("crates/engine/src/")
                 || rel.starts_with("crates/mcp/src/")
                 || rel.starts_with("crates/format/src/")
