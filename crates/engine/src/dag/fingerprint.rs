@@ -11,7 +11,8 @@ use std::collections::HashMap;
 
 use curvebook_doc::analysis::AnalysisRecomputeStrategy;
 use curvebook_doc::{
-    ColumnTable, DataSetColumn, DataSheet, GroupedTable, HookSource, ProjectDocument, ResultSheet, SheetId, TableArchetype, XyTable,
+    AnalysisKind, Cell, CellValue, ColumnTable, ContingencyTable, DataSetColumn, DataSheet, GroupedTable, HookSource, MultipleVariablesTable,
+    NestedGroupColumn, NestedTable, PartsOfWholeTable, ProjectDocument, ResultSheet, SheetId, SurvivalTable, TableArchetype, VariableColumn, XyTable,
     analyzed_column_indices,
 };
 
@@ -74,14 +75,18 @@ impl FingerprintHasher {
         Self { lo: Self::FNV_OFFSET_LO, hi: Self::FNV_OFFSET_HI }
     }
 
-    fn write_bytes(&mut self, bytes: &[u8]) {
-        self.write_u64(bytes.len() as u64);
+    fn write_raw_bytes(&mut self, bytes: &[u8]) {
         for &b in bytes {
             self.lo ^= u64::from(b);
             self.lo = self.lo.wrapping_mul(Self::FNV_PRIME_LO);
             self.hi ^= u64::from(b.wrapping_add(0x9e));
             self.hi = self.hi.wrapping_mul(Self::FNV_PRIME_HI);
         }
+    }
+
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        self.write_u64(bytes.len() as u64);
+        self.write_raw_bytes(bytes);
     }
 
     fn write_tag(&mut self, tag: u8) {
@@ -104,13 +109,87 @@ impl FingerprintHasher {
         }
     }
 
+    fn write_i64(&mut self, value: i64) {
+        self.write_u64(value.cast_unsigned());
+    }
+
+    fn write_opt_u8(&mut self, value: Option<u8>) {
+        match value {
+            Some(v) => {
+                self.write_tag(1);
+                self.write_tag(v);
+            }
+            None => self.write_tag(0),
+        }
+    }
+
     fn write_str(&mut self, s: &str) {
         self.write_bytes(s.as_bytes());
     }
 
+    fn write_str_slice(&mut self, items: &[String]) {
+        self.write_u64(items.len() as u64);
+        for s in items {
+            self.write_str(s);
+        }
+    }
+
+    fn write_cell(&mut self, cell: &Cell) -> Option<()> {
+        match &cell.value {
+            CellValue::Empty => self.write_tag(0),
+            CellValue::Number(v) => {
+                if !v.is_finite() {
+                    return None;
+                }
+                self.write_tag(1);
+                self.write_u64(v.to_bits());
+            }
+            CellValue::Text(s) => {
+                self.write_tag(2);
+                self.write_str(s);
+            }
+        }
+        self.write_bool(cell.excluded);
+        Some(())
+    }
+
+    fn write_cell_slice(&mut self, cells: &[Cell]) -> Option<()> {
+        self.write_u64(cells.len() as u64);
+        for cell in cells {
+            self.write_cell(cell)?;
+        }
+        Some(())
+    }
+
+    fn write_cell_grid(&mut self, rows: &[Vec<Cell>]) -> Option<()> {
+        self.write_u64(rows.len() as u64);
+        for row in rows {
+            self.write_cell_slice(row)?;
+        }
+        Some(())
+    }
+
+    fn write_dataset_column(&mut self, col: &DataSetColumn) -> Option<()> {
+        let DataSetColumn { title, subcolumn_titles, display_decimals, cells } = col;
+        self.write_str(title);
+        self.write_str_slice(subcolumn_titles);
+        self.write_opt_u8(*display_decimals);
+        self.write_cell_grid(cells)?;
+        Some(())
+    }
+
+    fn write_dataset_columns(&mut self, cols: &[DataSetColumn]) -> Option<()> {
+        self.write_u64(cols.len() as u64);
+        for col in cols {
+            self.write_dataset_column(col)?;
+        }
+        Some(())
+    }
+
     fn write_json<T: serde::Serialize>(&mut self, value: &T) -> Option<()> {
-        let bytes = serde_json::to_vec(value).ok()?;
-        self.write_bytes(&bytes);
+        self.write_tag(0x4a);
+        serde_json::to_writer(&mut *self, value).ok()?;
+        self.write_tag(0x4b);
         Some(())
     }
 
@@ -124,6 +203,17 @@ impl FingerprintHasher {
         let a = Self::splitmix64(self.lo ^ self.hi.rotate_left(17));
         let b = Self::splitmix64(self.hi ^ self.lo.rotate_right(23) ^ 0x9e37_79b9_7f4a_7c15);
         InputFingerprint([a, b])
+    }
+}
+
+impl std::io::Write for FingerprintHasher {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.write_raw_bytes(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 
@@ -146,7 +236,7 @@ fn hash_selected_columns(hasher: &mut FingerprintHasher, data_sets: &[DataSetCol
         hasher.write_u64(idx as u64);
         if let Some(col) = data_sets.get(idx) {
             hasher.write_tag(1);
-            hasher.write_json(col)?;
+            hasher.write_dataset_column(col)?;
         } else {
             hasher.write_tag(0);
         }
@@ -180,20 +270,20 @@ fn hash_source_table(
                 data_sets,
             } = xy;
             hasher.write_str(x_title);
-            hasher.write_json(x_subcolumn_titles)?;
+            hasher.write_str_slice(x_subcolumn_titles);
             if include_transform_display_meta {
-                hasher.write_json(x_display_decimals)?;
+                hasher.write_opt_u8(*x_display_decimals);
                 hasher.write_bool(*row_titles_expanded);
             }
             hasher.write_json(x_mode)?;
-            hasher.write_json(x_cells)?;
-            hasher.write_json(row_titles)?;
+            hasher.write_cell_grid(x_cells)?;
+            hasher.write_str_slice(row_titles);
             hasher.write_json(y_subcolumn_mode)?;
             if can_scope_columns {
                 let cols = analyzed_column_indices(source_ds, &existing.analysis);
                 hash_selected_columns(hasher, data_sets, &cols)?;
             } else {
-                hasher.write_json(data_sets)?;
+                hasher.write_dataset_columns(data_sets)?;
             }
         }
         TableArchetype::Column(col_table) => {
@@ -201,7 +291,7 @@ fn hash_source_table(
             let ColumnTable { design_hint, subcolumn_mode, row_titles, row_titles_expanded, data_sets } = col_table;
             hasher.write_json(design_hint)?;
             hasher.write_json(subcolumn_mode)?;
-            hasher.write_json(row_titles)?;
+            hasher.write_str_slice(row_titles);
             if include_transform_display_meta {
                 hasher.write_bool(*row_titles_expanded);
             }
@@ -209,7 +299,7 @@ fn hash_source_table(
                 let cols = analyzed_column_indices(source_ds, &existing.analysis);
                 hash_selected_columns(hasher, data_sets, &cols)?;
             } else {
-                hasher.write_json(data_sets)?;
+                hasher.write_dataset_columns(data_sets)?;
             }
         }
         TableArchetype::Grouped(grouped) => {
@@ -226,7 +316,7 @@ fn hash_source_table(
             } = grouped;
             hasher.write_str(row_factor_title);
             hasher.write_str(column_factor_title);
-            hasher.write_json(row_titles)?;
+            hasher.write_str_slice(row_titles);
             hasher.write_json(row_numeric_spacing)?;
             hasher.write_json(subcolumn_mode)?;
             if include_transform_display_meta {
@@ -237,12 +327,69 @@ fn hash_source_table(
                 let cols = analyzed_column_indices(source_ds, &existing.analysis);
                 hash_selected_columns(hasher, data_sets, &cols)?;
             } else {
-                hasher.write_json(data_sets)?;
+                hasher.write_dataset_columns(data_sets)?;
             }
         }
-        other => {
+        TableArchetype::Contingency(cont) => {
             hasher.write_tag(4);
-            hasher.write_json(other)?;
+            let ContingencyTable { row_factor_title, column_factor_title, row_titles, data_sets } = cont;
+            hasher.write_str(row_factor_title);
+            hasher.write_str(column_factor_title);
+            hasher.write_str_slice(row_titles);
+            hasher.write_dataset_columns(data_sets)?;
+        }
+        TableArchetype::Survival(surv) => {
+            hasher.write_tag(5);
+            let SurvivalTable { time_title, times, event_code, censored_code, row_titles, row_titles_expanded, cohorts } = surv;
+            hasher.write_str(time_title);
+            hasher.write_cell_slice(times)?;
+            hasher.write_i64(*event_code);
+            hasher.write_i64(*censored_code);
+            hasher.write_str_slice(row_titles);
+            if include_transform_display_meta {
+                hasher.write_bool(*row_titles_expanded);
+            }
+            hasher.write_dataset_columns(cohorts)?;
+        }
+        TableArchetype::PartsOfWhole(pow) => {
+            hasher.write_tag(6);
+            let PartsOfWholeTable { slice_labels, data_sets } = pow;
+            hasher.write_str_slice(slice_labels);
+            hasher.write_dataset_columns(data_sets)?;
+        }
+        TableArchetype::MultipleVariables(mv) => {
+            hasher.write_tag(7);
+            let MultipleVariablesTable { row_titles, row_titles_expanded, variables } = mv;
+            hasher.write_str_slice(row_titles);
+            if include_transform_display_meta {
+                hasher.write_bool(*row_titles_expanded);
+            }
+            hasher.write_u64(variables.len() as u64);
+            for var in variables {
+                let VariableColumn { title, role, role_inferred, source, level_order, display_decimals, cells } = var;
+                hasher.write_str(title);
+                hasher.write_json(role)?;
+                hasher.write_bool(*role_inferred);
+                hasher.write_json(source)?;
+                hasher.write_json(level_order)?;
+                hasher.write_opt_u8(*display_decimals);
+                hasher.write_cell_slice(cells)?;
+            }
+        }
+        TableArchetype::Nested(nested) => {
+            hasher.write_tag(8);
+            let NestedTable { row_titles, row_titles_expanded, groups } = nested;
+            hasher.write_str_slice(row_titles);
+            if include_transform_display_meta {
+                hasher.write_bool(*row_titles_expanded);
+            }
+            hasher.write_u64(groups.len() as u64);
+            for group in groups {
+                let NestedGroupColumn { title, subcolumn_titles, cells } = group;
+                hasher.write_str(title);
+                hasher.write_str_slice(subcolumn_titles);
+                hasher.write_cell_grid(cells)?;
+            }
         }
     }
     Some(())
@@ -272,8 +419,15 @@ pub(crate) fn compute_result_input_fingerprint(
     hash_source_table(&mut hasher, source_ds, existing, strategy)?;
 
     let primary_info_id = resolve_origin_info_sheet_id(doc, source_ds, &existing.analysis);
+    let strategy_info_id = if strategy == AnalysisRecomputeStrategy::PowerWithInfoHooks
+        && let AnalysisKind::PowerAnalysis(p_spec) = &existing.analysis.kind
+    {
+        p_spec.info_sheet_id.as_ref()
+    } else {
+        primary_info_id
+    };
     if matches!(strategy, AnalysisRecomputeStrategy::Transform | AnalysisRecomputeStrategy::Fit | AnalysisRecomputeStrategy::PowerWithInfoHooks) {
-        match primary_info_id.and_then(|id| doc.info_sheet(id)) {
+        match strategy_info_id.and_then(|id| doc.info_sheet(id)) {
             Some(info) => {
                 hasher.write_tag(1);
                 hasher.write_str(info.id.as_str());

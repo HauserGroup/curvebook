@@ -150,9 +150,15 @@ pub(super) fn import_prism_with_params(ctx: &mut Ctx<'_>, p: ImportPrismParams) 
     let mut refreshed_links = 0_usize;
     let mut failed_ids: Vec<SheetId> = Vec::new();
 
-    if let Some(promoted_report) =
-        finalize_promoted_imported_analyses_with_rollback(&mut ctx.session.doc, &promoted, &mut report.warnings, Some(ctx.cancelled), true)?
-    {
+    let session = &mut *ctx.session;
+    if let Some(promoted_report) = finalize_promoted_imported_analyses_with_rollback(
+        &mut session.doc,
+        &promoted,
+        &mut report.warnings,
+        Some(ctx.cancelled),
+        true,
+        Some(&mut session.recalc_fingerprints),
+    )? {
         any_recalc = true;
         recalculated_sheets = recalculated_sheets.saturating_add(promoted_report.total_updated());
         for id in &promoted_report.updated_result_sheets {
@@ -177,8 +183,14 @@ pub(super) fn import_prism_with_params(ctx: &mut Ctx<'_>, p: ImportPrismParams) 
         .collect();
     let mut recalc_link_warnings: Vec<String> = Vec::new();
     if !remaining_live_ids.is_empty() {
-        let (recalc, link_warnings) =
-            recalculate_dirty_with_links_and_warnings(&mut ctx.session.doc, &remaining_live_ids, None, Some(ctx.cancelled))?;
+        let session = &mut *ctx.session;
+        let (recalc, link_warnings) = recalculate_dirty_with_links_and_warnings(
+            &mut session.doc,
+            &remaining_live_ids,
+            None,
+            Some(ctx.cancelled),
+            &mut session.recalc_fingerprints,
+        )?;
         any_recalc = true;
         recalculated_sheets = recalculated_sheets.saturating_add(recalc.recalculated_sheets);
         refreshed_links = refreshed_links.saturating_add(recalc.refreshed_links);

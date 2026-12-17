@@ -864,12 +864,14 @@ pub(crate) fn exec_project_recalculate(ctx: &mut Ctx<'_>, parsed: RecalculatePar
     let include_external = parsed.include_external_links.unwrap_or(true);
     let recalc_policy = ctx.session.path_policy.clone();
     let authorized_paths = ctx.session.authorized_external_link_paths.clone();
+    let session = &mut *ctx.session;
     let (summary, link_warnings) = recalculate_with_links_under_policy_and_warnings(
-        &mut ctx.session.doc,
+        &mut session.doc,
         include_external,
         &recalc_policy,
         &authorized_paths,
         Some(ctx.cancelled),
+        &mut session.recalc_fingerprints,
     )?;
     let message = match summary.failure_note() {
         Some(note) => format!("recalculated project{note}"),

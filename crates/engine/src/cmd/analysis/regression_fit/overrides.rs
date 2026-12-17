@@ -21,7 +21,7 @@ use crate::services::UserEquationEntry;
 use crate::{EngineError, ExternalPathPolicy};
 
 #[allow(dead_code)]
-use super::resolve_user_equation_library;
+use super::resolve_user_equation_library_for_read;
 
 fn is_key_allowed_for_transform(tr: &TransformAnalysisSpec, key: &str) -> bool {
     match tr {
@@ -208,7 +208,7 @@ pub(in crate::cmd::analysis) fn resolve_fit_shorthand(
     let explicit_eq = opt_str_checked(params, "equation_id")?;
     let explicit_dsl = opt_str_checked(params, "custom_dsl")?;
     let lookup_user_eq = |eq_id: &str| -> Result<Option<UserEquationEntry>, EngineError> {
-        let lib = resolve_user_equation_library(path_policy, None)?;
+        let lib = resolve_user_equation_library_for_read(path_policy, None)?;
         lib.get(eq_id)
     };
     let eq_id = match name {

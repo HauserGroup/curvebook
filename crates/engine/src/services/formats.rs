@@ -225,8 +225,8 @@ pub fn resolve_project_save_exporter_with_policy<'a>(
             .exporter_by_format(fmt)
             .ok_or_else(|| EngineError::with_code(ErrorCode::UnsupportedFormat, format!("unsupported save format '{fmt}'")));
     }
-    let is_unpacked_dir = policy.is_unpacked_project_dir(raw_path)?;
-    let is_dir = if is_unpacked_dir { true } else { policy.is_dir(raw_path)? };
+    let is_unpacked_dir = policy.is_unpacked_write_project_dir(raw_path)?;
+    let is_dir = if is_unpacked_dir { true } else { policy.is_write_dir(raw_path)? };
     let path = Path::new(raw_path);
     let allow_unpacked = has_unpacked_dir_suffix(path) || is_unpacked_dir;
     if !allow_unpacked && is_dir {
@@ -617,7 +617,7 @@ pub fn finalize_promoted_imported_analyses(
     warnings: &mut Vec<ImportWarning>,
     cancelled: Option<&AtomicBool>,
 ) -> Result<Option<dag::RecalcReport>, EngineError> {
-    finalize_promoted_imported_analyses_with_rollback(doc, promoted, warnings, cancelled, false)
+    finalize_promoted_imported_analyses_with_rollback(doc, promoted, warnings, cancelled, false, None)
 }
 
 pub(crate) fn finalize_promoted_imported_analyses_with_rollback(
@@ -626,6 +626,7 @@ pub(crate) fn finalize_promoted_imported_analyses_with_rollback(
     warnings: &mut Vec<ImportWarning>,
     cancelled: Option<&AtomicBool>,
     caller_handles_rollback: bool,
+    fingerprint_cache: Option<&mut dag::RecalcFingerprintCache>,
 ) -> Result<Option<dag::RecalcReport>, EngineError> {
     let live_ids: Vec<SheetId> = promoted
         .iter()
@@ -640,7 +641,10 @@ pub(crate) fn finalize_promoted_imported_analyses_with_rollback(
     }
 
     let live_id_set: HashSet<SheetId> = live_ids.iter().cloned().collect();
-    let (mut recalc_report, _refreshed_links) = dag::recalculate_dirty_with_links_report(doc, &live_ids, None, cancelled, caller_handles_rollback)?;
+    let (mut recalc_report, _refreshed_links) = match fingerprint_cache {
+        Some(cache) => dag::recalculate_dirty_with_links_report_cached(doc, &live_ids, None, cancelled, caller_handles_rollback, cache)?,
+        None => dag::recalculate_dirty_with_links_report(doc, &live_ids, None, cancelled, caller_handles_rollback)?,
+    };
     for pref in promoted {
         if !live_id_set.contains(&pref.sheet_id) {
             continue;

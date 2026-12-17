@@ -256,7 +256,8 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
         return Err(bad_input("at least one of `apply_analyses`, `apply_graphs`, or `apply_layouts` must be true"));
     }
 
-    let doc = &mut ctx.session.doc;
+    let session = &mut *ctx.session;
+    let doc = &mut session.doc;
     let raw_donor_id = parse_sheet_id(&parsed.donor_sheet_id)?;
     let donor_data_id = resolve_family_root_data_id(doc, &raw_donor_id)?;
     let donor_ds: DataSheet = doc
@@ -507,7 +508,8 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
         }));
     }
 
-    let (recalc, link_warnings) = recalculate_dirty_with_links_and_warnings(doc, &all_dirty_seeds, None, Some(ctx.cancelled))?;
+    let (recalc, link_warnings) =
+        recalculate_dirty_with_links_and_warnings(doc, &all_dirty_seeds, None, Some(ctx.cancelled), &mut session.recalc_fingerprints)?;
 
     if let Some(focus_id_str) = all_created_graphs.first().or_else(|| all_created_results.first()).or_else(|| all_created_layouts.first()) {
         let focus_id = SheetId::new(focus_id_str.as_str());

@@ -468,7 +468,8 @@ pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<C
     let filter = parse_import_filter_val(p.filter.as_ref())?;
     let convert_unit = p.convert_x_time_unit.as_deref().map(parse_x_time_unit).transpose()?;
     let policy = ctx.session.path_policy.clone();
-    let doc = &mut ctx.session.doc;
+    let session = &mut *ctx.session;
+    let doc = &mut session.doc;
     let id = match p.sheet_id.as_deref() {
         Some(raw_id) => parse_sheet_id(raw_id)?,
         None => next_unique_sheet_id(doc, "data")?,
@@ -641,7 +642,8 @@ pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<C
         (primary.0, primary.1, None)
     };
 
-    let (recalc, link_warnings) = recalculate_dirty_with_links_and_warnings(doc, &dirty_seeds, None, Some(ctx.cancelled))?;
+    let (recalc, link_warnings) =
+        recalculate_dirty_with_links_and_warnings(doc, &dirty_seeds, None, Some(ctx.cancelled), &mut session.recalc_fingerprints)?;
     import_warnings.extend(link_warnings);
     if let Some(before) = before_active.as_deref() {
         prune_shortened_series_overrides(doc, &primary_id, before);

@@ -439,3 +439,62 @@ fn set_series_palette_slot_without_color_recolors_series_to_slot_swatch() {
     let painted = &session.document().graph_sheets[0].spec.series[0];
     assert_eq!((painted.palette_slot, &painted.gdo), (Some(1), &custom.gdo));
 }
+
+#[test]
+fn split_roots_enforce_directional_host_writes_save_exporter_and_user_equations() {
+    use curvebook_engine::{ErrorCode, ExternalPathPolicy, Session};
+    use curvebook_format::registry::FormatRegistry;
+
+    let base = std::env::temp_dir().join(format!("cb-split-roots-engine-suite-{}", std::process::id()));
+    let read_dir = base.join("raw");
+    let write_dir = base.join("out");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&read_dir).unwrap();
+    std::fs::create_dir_all(&write_dir).unwrap();
+
+    let policy = ExternalPathPolicy::split_roots(std::slice::from_ref(&read_dir), std::slice::from_ref(&write_dir)).unwrap();
+    let mut session = Session::new().with_path_policy(policy.clone());
+
+    // CB-1252: validate_host_write_path must reject read-root paths and accept relative/write-root paths.
+    let read_target = read_dir.join("bad.png");
+    let err = session.validate_host_write_path(&read_target.to_string_lossy()).unwrap_err();
+    assert_eq!(err.code, ErrorCode::PathEscape);
+    let ro_session = Session::new().with_path_policy(ExternalPathPolicy::split_roots(std::slice::from_ref(&read_dir), &[]).unwrap());
+    assert_eq!(ro_session.validate_host_write_path("rel.png").unwrap_err().code, ErrorCode::PathEscape);
+    let ok_write = session.validate_host_write_path("rel.png").unwrap();
+    assert!(std::path::Path::new(&ok_write).starts_with(write_dir.canonicalize().unwrap()));
+
+    // CB-1302: resolve_project_save_exporter_with_policy must accept write-root paths without explicit format.
+    let reg = FormatRegistry::default_registry();
+    let abs_save = write_dir.join("study.curvebook");
+    let exp = curvebook_engine::services::resolve_project_save_exporter_with_policy(&policy, &reg, None, &abs_save.to_string_lossy())
+        .expect("write-root save path without explicit format must resolve");
+    assert_eq!(exp.descriptor().id, "curvebook");
+    let bad_exp =
+        curvebook_engine::services::resolve_project_save_exporter_with_policy(&policy, &reg, None, &read_dir.join("bad.curvebook").to_string_lossy())
+            .err()
+            .expect("read-root save path must fail");
+    assert_eq!(bad_exp.code, ErrorCode::PathEscape);
+
+    // CB-1259: UserEquationLibrary list/get use read root and save/delete use write root under disjoint SplitRoots.
+    let list_out = session.execute("fit.listUserEquations", json!({})).expect("listUserEquations under disjoint split roots");
+    assert_eq!(list_out.payload["count"], json!(0));
+    let save_out = session
+        .execute(
+            "fit.saveUserEquation",
+            json!({
+                "id": "custom_split_eq",
+                "name": "Custom Split Eq",
+                "dsl_source": "Y = M * X + B"
+            }),
+        )
+        .expect("saveUserEquation under disjoint split roots");
+    assert_eq!(save_out.payload["equation"]["id"], json!("custom_split_eq"));
+    assert!(write_dir.join("user_equations.json").is_file());
+    assert!(!read_dir.join("user_equations.json").exists());
+    let del_out =
+        session.execute("fit.deleteUserEquation", json!({ "id": "custom_split_eq" })).expect("deleteUserEquation under disjoint split roots");
+    assert_eq!(del_out.payload["deleted"], json!(true));
+
+    let _ = std::fs::remove_dir_all(&base);
+}

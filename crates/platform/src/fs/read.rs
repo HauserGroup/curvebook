@@ -94,6 +94,25 @@ pub fn open_regular_file_bounded(path: &Path, max_bytes: usize) -> Result<(File,
     Ok((file, fd_meta.len()))
 }
 
+/// Open an existing regular file for reading while enforcing a hard `max_bytes` cap and rejecting
+/// symbolic links / reparse points (`CB-1269`).
+///
+/// Inspects `symlink_metadata` before opening, opens with `O_NONBLOCK | O_NOFOLLOW` on Unix
+/// (`ELOOP` maps to [`PlatformError::PathEscape`]) and `FILE_FLAG_OPEN_REPARSE_POINT` on Windows,
+/// re-validates the open descriptor's metadata (`fstat`), and returns `(file, byte_len)`.
+///
+/// # Errors
+/// Returns [`PlatformError::PathEscape`] when `path` is a symbolic link or reparse point,
+/// [`PlatformError::InvalidPath`] when `path` is empty or does not refer to a regular file,
+/// [`PlatformError::FileTooLarge`] when the file size exceeds `max_bytes`, or
+/// [`PlatformError::Io`] on OS inspection or open failure.
+pub fn open_regular_file_bounded_no_follow(path: &Path, max_bytes: usize) -> Result<(File, u64), PlatformError> {
+    let Some((file, fd_meta)) = open_no_follow_regular_file(path, max_bytes, false)? else {
+        return Err(PlatformError::Io { context: format!("inspect file `{}`", path.display()), message: String::from("file not found") });
+    };
+    Ok((file, fd_meta.len()))
+}
+
 /// Read all bytes from `path` if it exists, enforcing regular-file and `max_bytes` checks.
 ///
 /// Returns `Ok(None)` when `path` does not exist. Non-regular files (directories, FIFOs,
@@ -122,6 +141,14 @@ pub fn read_regular_file_bytes_if_exists(path: &Path, max_bytes: usize) -> Resul
 /// [`PlatformError::FileTooLarge`] when size exceeds `max_bytes`, or [`PlatformError::Io`] on
 /// non-`NotFound` OS failures.
 pub fn read_regular_file_bytes_no_symlink_if_exists(path: &Path, max_bytes: usize) -> Result<Option<Vec<u8>>, PlatformError> {
+    let Some((file, fd_meta)) = open_no_follow_regular_file(path, max_bytes, true)? else {
+        return Ok(None);
+    };
+    let bytes = read_bounded_to_end(file, path, Some(fd_meta.len()), max_bytes, "file")?;
+    Ok(Some(bytes))
+}
+
+fn open_no_follow_regular_file(path: &Path, max_bytes: usize, allow_missing: bool) -> Result<Option<(File, Metadata)>, PlatformError> {
     if path.as_os_str().is_empty() {
         return Err(PlatformError::InvalidPath { reason: String::from("file path must not be empty") });
     }
@@ -131,10 +158,10 @@ pub fn read_regular_file_bytes_no_symlink_if_exists(path: &Path, max_bytes: usiz
     };
     let pre_meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) if allow_missing && err.kind() == ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(io_err(&format!("inspect file `{}`", path.display()), &err)),
     };
-    if pre_meta.file_type().is_symlink() {
+    if crate::private_fs::is_unsafe_symlink_or_reparse(&pre_meta) {
         return Err(symlink_err());
     }
     validate_regular_file_meta(path, &pre_meta, max_bytes)?;
@@ -148,17 +175,24 @@ pub fn read_regular_file_bytes_no_symlink_if_exists(path: &Path, max_bytes: usiz
             opts.custom_flags(flags);
         }
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
     let file = match opts.open(path) {
         Ok(file) => file,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) if allow_missing && err.kind() == ErrorKind::NotFound => return Ok(None),
         Err(err) if is_unix_eloop(&err) => return Err(symlink_err()),
         Err(err) => return Err(io_err(&format!("open file `{}`", path.display()), &err)),
     };
     let fd_meta = file.metadata().map_err(|err| io_err(&format!("inspect open file `{}`", path.display()), &err))?;
+    if crate::private_fs::is_unsafe_symlink_or_reparse(&fd_meta) {
+        return Err(symlink_err());
+    }
     validate_regular_file_meta(path, &fd_meta, max_bytes)?;
-
-    let bytes = read_bounded_to_end(file, path, Some(fd_meta.len()), max_bytes, "file")?;
-    Ok(Some(bytes))
+    Ok(Some((file, fd_meta)))
 }
 
 /// Read valid UTF-8 text from an existing regular file at `path`, bounded by `max_bytes`.

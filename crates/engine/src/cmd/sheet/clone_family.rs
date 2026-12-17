@@ -83,8 +83,14 @@ pub(crate) fn exec_sheet_duplicate(ctx: &mut Ctx<'_>, parsed: DuplicateSheetPara
             if let Some(ref iid) = linked_info {
                 link_data_sheet_to_info(&mut ctx.session.doc, iid, &new_id);
             }
-            recalc_result =
-                Some(recalculate_dirty_with_links_and_warnings(&mut ctx.session.doc, std::slice::from_ref(&new_id), None, Some(ctx.cancelled))?);
+            let session = &mut *ctx.session;
+            recalc_result = Some(recalculate_dirty_with_links_and_warnings(
+                &mut session.doc,
+                std::slice::from_ref(&new_id),
+                None,
+                Some(ctx.cancelled),
+                &mut session.recalc_fingerprints,
+            )?);
         }
         SheetSection::Info => {
             let mut copy = ctx
@@ -371,6 +377,7 @@ fn clone_family_into_doc(
     doc: &mut ProjectDocument,
     req: &FamilyCloneOptions<'_>,
     cancelled: &std::sync::atomic::AtomicBool,
+    recalc_fingerprints: &mut crate::dag::RecalcFingerprintCache,
 ) -> Result<CommandOutcome, EngineError> {
     let raw_id = parse_sheet_id(req.raw_sheet_id)?;
     let root_data_id = resolve_family_root_data_id(doc, &raw_id)?;
@@ -437,7 +444,7 @@ fn clone_family_into_doc(
 
     let recalc_result = if !req.clear_results {
         let dirty_seeds: Vec<SheetId> = id_map.values().cloned().collect();
-        Some(recalculate_dirty_with_links_and_warnings(doc, &dirty_seeds, None, Some(cancelled))?)
+        Some(recalculate_dirty_with_links_and_warnings(doc, &dirty_seeds, None, Some(cancelled), recalc_fingerprints)?)
     } else {
         None
     };
@@ -794,7 +801,8 @@ pub(crate) fn exec_sheet_duplicate_family(ctx: &mut Ctx<'_>, parsed: DuplicateFa
         clone_layouts: true,
         clear_results: clear_data,
     };
-    clone_family_into_doc(&mut ctx.session.doc, &req, ctx.cancelled)
+    let session = &mut *ctx.session;
+    clone_family_into_doc(&mut session.doc, &req, ctx.cancelled, &mut session.recalc_fingerprints)
 }
 
 pub(crate) fn exec_sheet_clone_pipeline(ctx: &mut Ctx<'_>, parsed: ClonePipelineParams) -> Result<CommandOutcome, EngineError> {
@@ -819,5 +827,6 @@ pub(crate) fn exec_sheet_clone_pipeline(ctx: &mut Ctx<'_>, parsed: ClonePipeline
         clone_layouts: parsed.clone_layouts.unwrap_or(true),
         clear_results: parsed.clear_results.unwrap_or(clear_y),
     };
-    clone_family_into_doc(&mut ctx.session.doc, &req, ctx.cancelled)
+    let session = &mut *ctx.session;
+    clone_family_into_doc(&mut session.doc, &req, ctx.cancelled, &mut session.recalc_fingerprints)
 }

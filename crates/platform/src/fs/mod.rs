@@ -24,9 +24,9 @@ pub(crate) use self::read::read_bounded_to_end;
 #[cfg(any(test, feature = "confined-fs"))]
 pub(crate) use self::read::validate_regular_file_meta;
 pub use self::read::{
-    open_regular_file_bounded, open_regular_file_readonly, read_regular_file_bytes, read_regular_file_bytes_if_exists,
-    read_regular_file_bytes_no_symlink_if_exists, read_regular_file_bytes_with_fingerprint, read_regular_file_bytes_with_fingerprint_if_exists,
-    read_regular_file_utf8,
+    open_regular_file_bounded, open_regular_file_bounded_no_follow, open_regular_file_readonly, read_regular_file_bytes,
+    read_regular_file_bytes_if_exists, read_regular_file_bytes_no_symlink_if_exists, read_regular_file_bytes_with_fingerprint,
+    read_regular_file_bytes_with_fingerprint_if_exists, read_regular_file_utf8,
 };
 #[cfg(unix)]
 pub use self::read::{unix_o_nofollow, unix_o_nonblock};

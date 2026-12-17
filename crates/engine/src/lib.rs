@@ -462,9 +462,8 @@ impl Session {
     /// Returns [`EngineError`] with [`ErrorCode::PathEscape`] on policy/escape violation or
     /// [`ErrorCode::BadInput`] if `raw_path` is blank or contains NUL bytes.
     pub fn validate_host_write_path(&self, raw_path: &str) -> Result<String, EngineError> {
-        let mut resolved = raw_path.to_owned();
-        self.path_policy.enforce_path_string("path", &mut resolved)?;
-        Ok(resolved)
+        let resolved = self.path_policy.resolve_write_path(raw_path, "path")?;
+        Ok(resolved.to_string_lossy().into_owned())
     }
 
     /// Atomically write `bytes` to `raw_path`, enforcing this session's [`ExternalPathPolicy`]

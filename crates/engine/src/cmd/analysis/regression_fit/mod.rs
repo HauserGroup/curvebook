@@ -228,9 +228,31 @@ pub struct UserEquationCloneBuiltinParams {
     pub dir: Option<String>,
 }
 
-pub(super) fn resolve_user_equation_library(policy: &ExternalPathPolicy, dir_override: Option<&str>) -> Result<UserEquationLibrary, EngineError> {
+pub(super) fn resolve_user_equation_library_for_read(
+    policy: &ExternalPathPolicy,
+    dir_override: Option<&str>,
+) -> Result<UserEquationLibrary, EngineError> {
+    resolve_user_equation_library_with_direction(policy, dir_override, false)
+}
+
+pub(super) fn resolve_user_equation_library_for_write(
+    policy: &ExternalPathPolicy,
+    dir_override: Option<&str>,
+) -> Result<UserEquationLibrary, EngineError> {
+    resolve_user_equation_library_with_direction(policy, dir_override, true)
+}
+
+fn resolve_user_equation_library_with_direction(
+    policy: &ExternalPathPolicy,
+    dir_override: Option<&str>,
+    is_write: bool,
+) -> Result<UserEquationLibrary, EngineError> {
     let lib = if let Some(raw_dir) = dir_override {
-        let resolved = policy.resolve_target_path(raw_dir, "user equation library directory")?;
+        let resolved = if is_write {
+            policy.resolve_write_path(raw_dir, "user equation library directory")?
+        } else {
+            policy.resolve_read_path(raw_dir, "user equation library directory")?
+        };
         UserEquationLibrary::new(resolved).with_path_policy(policy.clone())
     } else {
         match policy {
@@ -242,23 +264,32 @@ pub(super) fn resolve_user_equation_library(policy: &ExternalPathPolicy, dir_ove
             }
             ExternalPathPolicy::Workdir(guard) => UserEquationLibrary::new(guard.canonical_root().to_path_buf()).with_path_policy(policy.clone()),
             ExternalPathPolicy::SplitRoots(roots) => {
-                let base = roots.write.first().or_else(|| roots.read.first()).ok_or_else(|| {
-                    EngineError::with_code(
-                        ErrorCode::PathEscape,
-                        "external filesystem access to the user equation library is disabled (no automation root configured)",
-                    )
-                })?;
+                let base = if is_write {
+                    roots.write.first().ok_or_else(|| {
+                        EngineError::with_code(
+                            ErrorCode::PathEscape,
+                            "external filesystem write to the user equation library is disabled (no --automation-write-root configured)",
+                        )
+                    })?
+                } else {
+                    roots.read.first().ok_or_else(|| {
+                        EngineError::with_code(
+                            ErrorCode::PathEscape,
+                            "external filesystem read of the user equation library is disabled (no --automation-read-root configured)",
+                        )
+                    })?
+                };
                 UserEquationLibrary::new(base.canonical_root().to_path_buf()).with_path_policy(policy.clone())
             }
             ExternalPathPolicy::Unconstrained => UserEquationLibrary::open_default()?,
         }
     };
-    let _ = lib.validate_store_path()?;
+    let _ = lib.validate_store_path_for_direction(is_write)?;
     Ok(lib)
 }
 
 pub(crate) fn exec_fit_list_user_equations(ctx: &mut Ctx<'_>, params: UserEquationListParams) -> Result<CommandOutcome, EngineError> {
-    let lib = resolve_user_equation_library(&ctx.session.path_policy, params.dir.as_deref())?;
+    let lib = resolve_user_equation_library_for_read(&ctx.session.path_policy, params.dir.as_deref())?;
     let equations = lib.list()?;
     Ok(CommandOutcome::read_only(
         "fit.listUserEquations",
@@ -272,7 +303,7 @@ pub(crate) fn exec_fit_list_user_equations(ctx: &mut Ctx<'_>, params: UserEquati
 }
 
 pub(crate) fn exec_fit_get_user_equation(ctx: &mut Ctx<'_>, params: UserEquationIdParams) -> Result<CommandOutcome, EngineError> {
-    let lib = resolve_user_equation_library(&ctx.session.path_policy, params.dir.as_deref())?;
+    let lib = resolve_user_equation_library_for_read(&ctx.session.path_policy, params.dir.as_deref())?;
     let entry = lib.get(&params.id)?.ok_or_else(|| {
         EngineError::with_code(ErrorCode::NotFound, format!("user equation `{}` not found", params.id))
             .with_remediation("List saved equations with `fit.listUserEquations` or save one with `fit.saveUserEquation`.")
@@ -288,7 +319,7 @@ pub(crate) fn exec_fit_get_user_equation(ctx: &mut Ctx<'_>, params: UserEquation
 }
 
 pub(crate) fn exec_fit_save_user_equation(ctx: &mut Ctx<'_>, params: UserEquationSaveParams) -> Result<CommandOutcome, EngineError> {
-    let lib = resolve_user_equation_library(&ctx.session.path_policy, params.dir.as_deref())?;
+    let lib = resolve_user_equation_library_for_write(&ctx.session.path_policy, params.dir.as_deref())?;
     let entry = lib.save(SaveUserEquationRequest {
         id: params.id,
         name: params.name,
@@ -309,7 +340,7 @@ pub(crate) fn exec_fit_save_user_equation(ctx: &mut Ctx<'_>, params: UserEquatio
 }
 
 pub(crate) fn exec_fit_delete_user_equation(ctx: &mut Ctx<'_>, params: UserEquationIdParams) -> Result<CommandOutcome, EngineError> {
-    let lib = resolve_user_equation_library(&ctx.session.path_policy, params.dir.as_deref())?;
+    let lib = resolve_user_equation_library_for_write(&ctx.session.path_policy, params.dir.as_deref())?;
     let deleted = lib.delete(&params.id)?;
     Ok(CommandOutcome::read_only(
         "fit.deleteUserEquation",
@@ -325,7 +356,7 @@ pub(crate) fn exec_fit_delete_user_equation(ctx: &mut Ctx<'_>, params: UserEquat
 pub(crate) fn exec_fit_clone_builtin_equation(ctx: &mut Ctx<'_>, params: UserEquationCloneBuiltinParams) -> Result<CommandOutcome, EngineError> {
     let should_save = params.save.unwrap_or(true);
     if should_save {
-        let lib = resolve_user_equation_library(&ctx.session.path_policy, params.dir.as_deref())?;
+        let lib = resolve_user_equation_library_for_write(&ctx.session.path_policy, params.dir.as_deref())?;
         let entry =
             lib.clone_builtin_and_save(&params.builtin_id, params.new_id.as_deref(), params.new_name.as_deref(), params.overwrite.unwrap_or(false))?;
         Ok(CommandOutcome::read_only(
@@ -396,7 +427,9 @@ pub(super) fn reconcile_updated_nonlinear_equation_id(
     };
     if get_builtin_model(&nl.equation_id).is_some() {
         nl.custom_dsl = None;
-    } else if let Some(user_eq) = resolve_user_equation_library(path_policy, None).ok().and_then(|lib| lib.get(&nl.equation_id).ok()).flatten() {
+    } else if let Some(user_eq) =
+        resolve_user_equation_library_for_read(path_policy, None).ok().and_then(|lib| lib.get(&nl.equation_id).ok()).flatten()
+    {
         nl.equation_id = user_eq.id;
         nl.custom_dsl = Some(user_eq.dsl_source);
     } else {

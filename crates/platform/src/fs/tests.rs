@@ -772,3 +772,32 @@ fn read_regular_file_bytes_no_symlink_if_exists_handles_missing_regular_oversize
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn open_regular_file_bounded_no_follow_rejects_symlinks_non_regular_and_oversized() {
+    let dir = temp_dir("open-bounded-no-follow");
+    let real = dir.join("archive.curvebook");
+    std::fs::write(&real, b"0123456789").unwrap();
+
+    let (file, len) = super::open_regular_file_bounded_no_follow(&real, 1024).expect("regular file opens");
+    assert_eq!(len, 10);
+    drop(file);
+
+    assert!(matches!(super::open_regular_file_bounded_no_follow(Path::new(""), 1024), Err(PlatformError::InvalidPath { .. })));
+    assert!(matches!(super::open_regular_file_bounded_no_follow(&dir, 1024), Err(PlatformError::InvalidPath { .. })));
+    assert!(matches!(super::open_regular_file_bounded_no_follow(&real, 4), Err(PlatformError::FileTooLarge { .. })));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let link = dir.join("link.curvebook");
+        symlink(&real, &link).unwrap();
+        assert!(matches!(super::open_regular_file_bounded_no_follow(&link, 1024), Err(PlatformError::PathEscape { .. })));
+
+        let dangling = dir.join("dangling.curvebook");
+        symlink(dir.join("missing.curvebook"), &dangling).unwrap();
+        assert!(matches!(super::open_regular_file_bounded_no_follow(&dangling, 1024), Err(PlatformError::PathEscape { .. })));
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

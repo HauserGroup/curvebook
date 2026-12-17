@@ -17,8 +17,8 @@ pub(crate) trait CommandPathAccess {
 
 impl CommandPathAccess for table::PasteLinkParams {
     fn enforce_path_policy(&mut self, policy: &ExternalPathPolicy, _doc: &ProjectDocument) -> Result<(), EngineError> {
-        policy.enforce_opt_path_string("source_path", &mut self.source_path)?;
-        policy.enforce_opt_value_paths(&mut self.link_spec)
+        policy.enforce_opt_path_string_read("source_path", &mut self.source_path)?;
+        policy.enforce_opt_value_paths_read(&mut self.link_spec)
     }
 }
 
@@ -26,7 +26,7 @@ impl CommandPathAccess for project::RecalculateParams {
     fn enforce_path_policy(&mut self, policy: &ExternalPathPolicy, _doc: &ProjectDocument) -> Result<(), EngineError> {
         if let Some(paths) = self.authorized_external_paths.as_mut() {
             for p in paths.iter_mut() {
-                policy.enforce_path_string("authorized_external_paths", p)?;
+                policy.enforce_path_string_read("authorized_external_paths", p)?;
             }
         }
         Ok(())

@@ -804,8 +804,12 @@ fn recompute_result_sheet(doc: &mut ProjectDocument, res_idx: usize, ctx: &mut R
             computed.sort_cell_details();
             computed.status = ResultStatus::UpToDate;
             *target = computed;
-            if let (Some(cache), Some(fp)) = (ctx.fingerprint_cache.as_deref_mut(), input_fp) {
-                cache.insert(existing_id, fp);
+            if let Some(cache) = ctx.fingerprint_cache.as_deref_mut() {
+                if let Some(fp) = input_fp {
+                    cache.insert(existing_id, fp);
+                } else {
+                    cache.remove(&existing_id);
+                }
             }
             Ok(RecomputeOutcome::Updated)
         }

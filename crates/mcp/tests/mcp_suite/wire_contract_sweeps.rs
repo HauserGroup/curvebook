@@ -406,6 +406,7 @@ fn mcp_v2_post_discover_requests_without_meta_include_result_type_complete() -> 
         ("tools/call", json!({ "name": "doc_inspect", "arguments": {} })),
         ("resources/list", json!({})),
         ("prompts/list", json!({})),
+        ("shutdown", json!({})),
     ]
     .into_iter()
     .enumerate()
@@ -419,6 +420,34 @@ fn mcp_v2_post_discover_requests_without_meta_include_result_type_complete() -> 
             "{method} after server/discover must include resultType='complete' even without per-request _meta: {resp}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn mcp_v2_shutdown_with_meta_includes_result_type_complete_and_legacy_omits_it() -> TestResult {
+    let mut v2_state = make_full_surface_state()?;
+    let v2_resp = dispatch_json_value(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "shutdown",
+            "params": { "_meta": { META_PROTOCOL_VERSION: MCP_PROTOCOL_VERSION } }
+        }),
+        &mut v2_state,
+    )
+    .ok_or("missing v2 shutdown response")?;
+    assert!(v2_resp.get("error").is_none(), "v2 shutdown failed: {v2_resp}");
+    assert_eq!(v2_resp["result"]["resultType"], json!("complete"), "v2 shutdown must include resultType='complete': {v2_resp}");
+
+    let mut legacy_state = McpServerState::new();
+    let _ = dispatch_json_value(
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-11-25" } }),
+        &mut legacy_state,
+    );
+    let legacy_resp = dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": {} }), &mut legacy_state)
+        .ok_or("missing legacy shutdown response")?;
+    assert!(legacy_resp.get("error").is_none(), "legacy shutdown failed: {legacy_resp}");
+    assert!(legacy_resp["result"].get("resultType").is_none(), "legacy shutdown must omit resultType: {legacy_resp}");
     Ok(())
 }
 

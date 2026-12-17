@@ -214,7 +214,15 @@ impl UserEquationLibrary {
         self.resolve_store_path()
     }
 
+    pub(crate) fn validate_store_path_for_direction(&self, is_write: bool) -> Result<PathBuf, EngineError> {
+        self.resolve_store_path_with_direction(Some(is_write))
+    }
+
     fn resolve_store_path(&self) -> Result<PathBuf, EngineError> {
+        self.resolve_store_path_with_direction(None)
+    }
+
+    fn resolve_store_path_with_direction(&self, is_write: Option<bool>) -> Result<PathBuf, EngineError> {
         let candidate = self.store_path();
         let raw = candidate.to_str().ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "user equation library path must be valid UTF-8"))?;
         match &self.path_policy {
@@ -230,7 +238,11 @@ impl UserEquationLibrary {
             }
             ExternalPathPolicy::SplitRoots(roots) => {
                 reject_symlink_store_file(&candidate)?;
-                let resolved = roots.resolve_read(raw).or_else(|_| roots.resolve_write(raw))?;
+                let resolved = match is_write {
+                    Some(true) => roots.resolve_write(raw)?,
+                    Some(false) => roots.resolve_read(raw)?,
+                    None => roots.resolve_read(raw).or_else(|_| roots.resolve_write(raw))?,
+                };
                 reject_symlink_store_file(&resolved)?;
                 Ok(resolved)
             }
@@ -247,9 +259,14 @@ impl UserEquationLibrary {
     /// Returns [`EngineError`] on path-policy/symlink violation, I/O error, oversized file,
     /// invalid JSON, or unsupported version.
     pub fn load_store(&self) -> Result<UserEquationStoreFile, EngineError> {
-        let path = self.resolve_store_path()?;
+        self.load_store_with_direction(false)
+    }
+
+    fn load_store_with_direction(&self, for_write_update: bool) -> Result<UserEquationStoreFile, EngineError> {
+        let path = self.resolve_store_path_with_direction(Some(for_write_update))?;
         let raw = path.to_str().ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "user equation library path must be valid UTF-8"))?;
-        let bytes_opt = match self.path_policy.guard_for_read(raw)? {
+        let guard_opt = if for_write_update { self.path_policy.guard_for_write(raw)? } else { self.path_policy.guard_for_read(raw)? };
+        let bytes_opt = match guard_opt {
             Some(guard) => {
                 let rel = guard.relative_path(raw)?;
                 if let Some(meta) = guard.root_dir().symlink_metadata_if_exists(&rel)?
@@ -300,7 +317,7 @@ impl UserEquationLibrary {
             )
             .with_remediation("Remove unused user equations or shorten equation DSL/descriptions before saving."));
         }
-        let path = self.resolve_store_path()?;
+        let path = self.resolve_store_path_with_direction(Some(true))?;
         let raw = path.to_str().ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "user equation library path must be valid UTF-8"))?;
         match self.path_policy.guard_for_write(raw)? {
             Some(guard) => {
@@ -322,7 +339,7 @@ impl UserEquationLibrary {
                         EngineError::with_code(ErrorCode::IoError, format!("failed creating config dir `{}`: {err}", parent.display()))
                     })?;
                 }
-                let path = self.resolve_store_path()?;
+                let path = self.resolve_store_path_with_direction(Some(true))?;
                 write_atomic(&path, &bytes)?;
                 Ok(())
             }
@@ -413,7 +430,7 @@ impl UserEquationLibrary {
             transforms_count: validated.transforms_count,
         };
 
-        let mut store = self.load_store()?;
+        let mut store = self.load_store_with_direction(true)?;
         if let Some(slot) = store.equations.iter_mut().find(|e| e.id == id) {
             if !req.overwrite {
                 return Err(EngineError::with_code(
@@ -443,7 +460,7 @@ impl UserEquationLibrary {
     /// Returns [`EngineError`] on invalid ID or I/O failure.
     pub fn delete(&self, raw_id: &str) -> Result<bool, EngineError> {
         let id = validate_user_equation_id(raw_id)?;
-        let mut store = self.load_store()?;
+        let mut store = self.load_store_with_direction(true)?;
         let before = store.equations.len();
         store.equations.retain(|e| e.id != id);
         let removed = store.equations.len() < before;
