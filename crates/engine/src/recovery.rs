@@ -1,5 +1,6 @@
 //! Crash-recovery journal opening, WAL command recording, checkpointing, and replay.
 
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
@@ -9,7 +10,7 @@ use curvebook_format::recovery::{CrashRecoveryJournal, JournalBackend, JournalRe
 use curvebook_format::{FormatError, normalize_command_params_in_place};
 use serde_json::{Value, json};
 
-use crate::{Caller, CommandOutcome, EngineCommand, EngineError, ExternalPathPolicy, Session, cmd, normalize_loaded_document};
+use crate::{Caller, CloneableAtomicUsize, CommandOutcome, EngineCommand, EngineError, ExternalPathPolicy, Session, cmd, normalize_loaded_document};
 
 impl Session {
     /// Open or crash-recover a [`Session`] from `backend`, sanitizing any circular hooks and
@@ -184,8 +185,19 @@ impl Session {
         params: &serde_json::Value,
         mutated: bool,
     ) -> Result<(), EngineError> {
+        let _checkpointed = self.record_outcome_to_journal_inner(journal, command_id, params, mutated)?;
+        Ok(())
+    }
+
+    fn record_outcome_to_journal_inner<B: JournalBackend>(
+        &self,
+        journal: &mut CrashRecoveryJournal<B>,
+        command_id: &str,
+        params: &serde_json::Value,
+        mutated: bool,
+    ) -> Result<bool, EngineError> {
         if !mutated {
-            return Ok(());
+            return Ok(false);
         }
         let can_wal_replay = if command_id == "edit.undo" {
             self.wal_undo_depth.load() > 0
@@ -197,7 +209,8 @@ impl Session {
             !Self::command_requires_wal_checkpoint(command_id)
         };
         if !can_wal_replay {
-            return self.checkpoint_journal(journal);
+            self.checkpoint_journal(journal)?;
+            return Ok(true);
         }
         let mut journal_params = params.clone();
         let _ = normalize_command_params_in_place(command_id, &mut journal_params);
@@ -216,11 +229,103 @@ impl Session {
                     self.wal_undo_depth.store(self.wal_undo_depth.load().saturating_add(1).min(self.undo_stack.len()));
                     self.wal_redo_depth.store(0);
                 }
-                Ok(())
+                Ok(false)
             }
-            Err(FormatError::JournalLimitExceeded { .. }) => self.checkpoint_journal(journal),
+            Err(FormatError::JournalLimitExceeded { .. }) => {
+                self.checkpoint_journal(journal)?;
+                Ok(true)
+            }
             Err(err) => Err(err.into()),
         }
+    }
+
+    /// Clone this [`Session`] for isolated background execution without copying retained undo or
+    /// redo history snapshots (`CB-1288`).
+    ///
+    /// The returned worker session starts with empty `undo_stack` and `redo_stack`, preserves
+    /// document content, path/fingerprint, dirty flag, security policies, authorized external link
+    /// paths, and recalculation caches, and records at most a single undo entry for a background
+    /// mutation that can be committed back via [`Self::commit_worker_session_with_journal`].
+    #[must_use]
+    pub fn clone_without_history(&self) -> Self {
+        Self {
+            doc: self.doc.clone(),
+            file_path: self.file_path.clone(),
+            file_fingerprint: self.file_fingerprint.clone(),
+            dirty: self.dirty,
+            path_policy: self.path_policy.clone(),
+            authorized_external_link_paths: self.authorized_external_link_paths.clone(),
+            undo_stack: VecDeque::new(),
+            redo_stack: Vec::new(),
+            session_id: self.session_id,
+            mutation_epoch: self.mutation_epoch,
+            history_epoch: self.history_epoch,
+            clean_epoch: self.clean_epoch,
+            baseline_verified: self.baseline_verified,
+            cached_cell_text_bytes: self.cached_cell_text_bytes,
+            record_undo: self.record_undo,
+            pending_group_metadata: None,
+            wal_undo_depth: CloneableAtomicUsize::new(self.wal_undo_depth.load()),
+            wal_redo_depth: CloneableAtomicUsize::new(self.wal_redo_depth.load()),
+            recalc_fingerprints: self.recalc_fingerprints.clone(),
+            detached_history: true,
+        }
+    }
+
+    /// Commit a completed worker [`Session`] back onto `self`, persisting to `journal` before
+    /// mutating `self` so journal I/O failures leave `self` untouched (`R17.11`, `CB-1288`).
+    ///
+    /// When `worker` was constructed with [`Self::clone_without_history`], `self`'s existing
+    /// `undo_stack` is preserved and any undo entry produced by the worker is appended.
+    ///
+    /// # Errors
+    /// Returns [`EngineError`] if persisting the command outcome to `journal` fails.
+    pub fn commit_worker_session_with_journal<B: JournalBackend>(
+        &mut self,
+        mut worker: Self,
+        journal: Option<&mut CrashRecoveryJournal<B>>,
+        command_id: &str,
+        params: &serde_json::Value,
+        mutated: bool,
+    ) -> Result<(), EngineError> {
+        if !worker.detached_history {
+            if let Some(j) = journal {
+                worker.record_outcome_to_journal(j, command_id, params, mutated)?;
+            }
+            *self = worker;
+            return Ok(());
+        }
+        let has_journal = journal.is_some();
+        let checkpointed = match journal {
+            Some(j) => worker.record_outcome_to_journal_inner(j, command_id, params, mutated)?,
+            None => false,
+        };
+        self.doc = worker.doc;
+        self.file_path = worker.file_path;
+        self.file_fingerprint = worker.file_fingerprint;
+        self.dirty = worker.dirty;
+        self.authorized_external_link_paths = worker.authorized_external_link_paths;
+        self.baseline_verified = worker.baseline_verified;
+        self.cached_cell_text_bytes = worker.cached_cell_text_bytes;
+        self.mutation_epoch = worker.mutation_epoch;
+        self.clean_epoch = worker.clean_epoch;
+        self.recalc_fingerprints = worker.recalc_fingerprints;
+        if mutated {
+            while let Some(entry) = worker.undo_stack.pop_front() {
+                self.push_undo_entry(entry);
+            }
+            self.redo_stack.clear();
+            if has_journal {
+                if checkpointed {
+                    self.wal_undo_depth.store(0);
+                    self.wal_redo_depth.store(0);
+                } else {
+                    self.wal_undo_depth.store(self.wal_undo_depth.load().saturating_add(1).min(self.undo_stack.len()));
+                    self.wal_redo_depth.store(0);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Execute `command_id` transactionally and persist its effect to `journal` only when the

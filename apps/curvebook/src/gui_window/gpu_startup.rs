@@ -41,9 +41,9 @@ pub(super) const FIRST_FRAME_TIMEOUT_MS: u64 = 20_000;
 /// Maximum `/sys/class/drm` directory entries inspected during Linux adapter ranking.
 #[cfg(any(target_os = "linux", target_os = "freebsd", test))]
 const MAX_DRM_SYSFS_ENTRIES: usize = 128;
-/// Maximum bytes read from a single Linux sysfs attribute file (`8 KiB`; sysfs reports `4096`).
+/// Maximum bytes read from a single Linux sysfs attribute file (`64 KiB`; sysfs reports `PAGE_SIZE`, up to 64 KiB on ARM64).
 #[cfg(any(target_os = "linux", target_os = "freebsd", test))]
-const MAX_DRM_SYSFS_FILE_BYTES: usize = 8 * 1024;
+const MAX_DRM_SYSFS_FILE_BYTES: usize = 64 * 1024;
 
 /// Ordered graphics backend rungs tried across launches if startup crashes or fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -510,8 +510,8 @@ fn write_state_atomic(path: &Path, state: &GpuStartupState) -> Result<(), String
     curvebook_platform::fs::write_atomic(path, &bytes).map_err(|err| err.to_string())
 }
 
-/// Connected Linux DRM display device discovered via `/sys/class/drm/card*-*/status`
-/// and `device/{vendor,device}`.
+/// Connected Linux DRM display device discovered via `/sys/class/drm/cardN-*/status`
+/// and `/sys/class/drm/cardN/device/{vendor,device}`.
 #[cfg(any(target_os = "linux", target_os = "freebsd", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct LinuxDrmDisplayDevice {
@@ -527,13 +527,13 @@ fn is_builtin_drm_connector(connector_suffix: &str) -> bool {
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd", test))]
-fn parse_drm_connector_suffix(entry_name: &str) -> Option<&str> {
+fn parse_drm_connector(entry_name: &str) -> Option<(&str, &str)> {
     let rest = entry_name.strip_prefix("card")?;
     let (card_digits, suffix) = rest.split_once('-')?;
     if card_digits.is_empty() || !card_digits.bytes().all(|b| b.is_ascii_digit()) || suffix.is_empty() {
         return None;
     }
-    Some(suffix)
+    Some((card_digits, suffix))
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd", test))]
@@ -560,7 +560,7 @@ pub(super) fn read_linux_drm_connected_devices(drm_root: &Path) -> Vec<LinuxDrmD
         let Some(name) = name_os.to_str() else {
             continue;
         };
-        let Some(connector_suffix) = parse_drm_connector_suffix(name) else {
+        let Some((card_digits, connector_suffix)) = parse_drm_connector(name) else {
             continue;
         };
         let entry_path = entry.path();
@@ -570,7 +570,9 @@ pub(super) fn read_linux_drm_connected_devices(drm_root: &Path) -> Vec<LinuxDrmD
         if status.trim() != "connected" {
             continue;
         }
-        let device_dir = entry_path.join("device");
+        // On real Linux sysfs, `cardN-CONN/device` points to `cardN` (the DRM card), whereas PCI
+        // `vendor`/`device` attributes live at `cardN/device/{vendor,device}` (`CB-1304`).
+        let device_dir = drm_root.join(format!("card{card_digits}")).join("device");
         let Ok(vendor_raw) = curvebook_platform::fs::read_regular_file_utf8(&device_dir.join("vendor"), MAX_DRM_SYSFS_FILE_BYTES) else {
             continue;
         };
@@ -594,13 +596,52 @@ pub(super) fn read_linux_drm_connected_devices(drm_root: &Path) -> Vec<LinuxDrmD
 /// `LIBGL_ALWAYS_SOFTWARE=1` (avoiding `unsafe` in-process `set_var` under Rust 2024).
 #[cfg(any(target_os = "linux", target_os = "freebsd", test))]
 #[must_use]
-pub(super) fn should_reexec_for_software_gl(rung: GpuFallbackRung, env_get: &impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+pub(super) fn should_reexec_for_software_gl(rung: GpuFallbackRung, env_get: &(impl Fn(&str) -> Option<std::ffi::OsString> + ?Sized)) -> bool {
     if !rung.prefers_software_gl() {
         return false;
     }
     let already_software = env_get("LIBGL_ALWAYS_SOFTWARE").and_then(|v| v.into_string().ok()).is_some_and(|s| s.trim() == "1");
     let already_reexeced = env_get("CURVEBOOK_SOFTWARE_GL_REEXEC").and_then(|v| v.into_string().ok()).is_some_and(|s| s.trim() == "1");
     !already_software && !already_reexeced
+}
+
+/// Evaluate whether `SoftwareGl` re-exec is needed from `state_path` without leaving the
+/// advisory startup lock held (`CB-1317`).
+#[cfg(any(target_os = "linux", target_os = "freebsd", test))]
+#[must_use]
+pub fn should_reexec_software_gl_at_path(
+    state_path: Option<PathBuf>,
+    target_os: &str,
+    app_version: &str,
+    has_valid_env_override: bool,
+    env_get: &(impl Fn(&str) -> Option<std::ffi::OsString> + ?Sized),
+) -> bool {
+    let sentinel = GpuStartupSentinel::from_state_path(state_path, target_os, app_version, has_valid_env_override);
+    should_reexec_for_software_gl(sentinel.active_rung(), env_get)
+}
+
+/// Re-exec with `LIBGL_ALWAYS_SOFTWARE=1` before starting `PrimaryInstanceGuard` or control-server
+/// guards on Linux/FreeBSD when the `SoftwareGl` fallback rung is active (`CB-1317`).
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+pub fn maybe_reexec_for_software_gl_before_guards(
+    data_dir: Option<&Path>,
+    env_get: &(impl Fn(&str) -> Option<std::ffi::OsString> + ?Sized),
+) -> Result<(), super::NativeDesktopLaunchError> {
+    let env_backends_override = eframe::egui_wgpu::wgpu::Backends::from_env();
+    let has_valid_env_override = env_backends_override.is_some_and(|b| !b.is_empty());
+    let state_path = data_dir.map(|dir| dir.join(GPU_STARTUP_STATE_FILE));
+    if should_reexec_software_gl_at_path(state_path, std::env::consts::OS, env!("CARGO_PKG_VERSION"), has_valid_env_override, env_get) {
+        crate::startup_log::log_line(
+            "wgpu.sentinel",
+            "re-execing with LIBGL_ALWAYS_SOFTWARE=1 before starting host guards for SoftwareGl fallback rung",
+        );
+        let Err(err) = curvebook_platform::reexec_current_exe_with_env(&[("LIBGL_ALWAYS_SOFTWARE", "1"), ("CURVEBOOK_SOFTWARE_GL_REEXEC", "1")]);
+        return Err(super::NativeDesktopLaunchError {
+            message: format!("failed to re-exec CurveBook with LIBGL_ALWAYS_SOFTWARE=1: {err}"),
+            dialog_shown: false,
+        });
+    }
+    Ok(())
 }
 
 /// Background guard that detects if `frame_seq` stays at `0` for longer than `timeout` while the
@@ -711,26 +752,39 @@ mod phase3_gpu_tests {
     #[test]
     fn linux_drm_sysfs_parser_ranks_builtin_and_connected_devices() {
         let drm = fresh_temp_dir("drm");
-        // Connected built-in eDP panel on Intel iGPU (0x8086:0x9a49)
+        // Real Linux sysfs layout (`CB-1304`):
+        // - `cardN/device/{vendor,device}` holds the PCI vendor/device IDs.
+        // - `cardN-CONN/status` holds `connected` / `disconnected`, while `cardN-CONN/device`
+        //   points to `cardN` (which does NOT directly contain `vendor` / `device`).
+        let card0_dev = drm.join("card0").join("device");
+        std::fs::create_dir_all(&card0_dev).expect("mkdir card0/device");
+        std::fs::write(card0_dev.join("vendor"), "0x8086\n").expect("write vendor");
+        std::fs::write(card0_dev.join("device"), "0x9a49\n").expect("write device");
         let edp = drm.join("card0-eDP-1");
-        std::fs::create_dir_all(edp.join("device")).expect("mkdir edp");
+        std::fs::create_dir_all(&edp).expect("mkdir edp");
         std::fs::write(edp.join("status"), "connected\n").expect("write status");
-        std::fs::write(edp.join("device/vendor"), "0x8086\n").expect("write vendor");
-        std::fs::write(edp.join("device/device"), "0x9a49\n").expect("write device");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(drm.join("card0"), edp.join("device")).expect("symlink card0-eDP-1/device");
 
         // Connected external HDMI monitor on AMD dGPU (0x1002:0x73df)
+        let card1_dev = drm.join("card1").join("device");
+        std::fs::create_dir_all(&card1_dev).expect("mkdir card1/device");
+        std::fs::write(card1_dev.join("vendor"), "0x1002\n").expect("write vendor");
+        std::fs::write(card1_dev.join("device"), "0x73df\n").expect("write device");
         let hdmi = drm.join("card1-HDMI-A-1");
-        std::fs::create_dir_all(hdmi.join("device")).expect("mkdir hdmi");
+        std::fs::create_dir_all(&hdmi).expect("mkdir hdmi");
         std::fs::write(hdmi.join("status"), "connected\n").expect("write status");
-        std::fs::write(hdmi.join("device/vendor"), "0x1002\n").expect("write vendor");
-        std::fs::write(hdmi.join("device/device"), "0x73df\n").expect("write device");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(drm.join("card1"), hdmi.join("device")).expect("symlink card1-HDMI-A-1/device");
 
         // Disconnected DP port on NVIDIA GPU (must be ignored)
+        let card2_dev = drm.join("card2").join("device");
+        std::fs::create_dir_all(&card2_dev).expect("mkdir card2/device");
+        std::fs::write(card2_dev.join("vendor"), "0x10de\n").expect("write vendor");
+        std::fs::write(card2_dev.join("device"), "0x2484\n").expect("write device");
         let dp = drm.join("card2-DP-1");
-        std::fs::create_dir_all(dp.join("device")).expect("mkdir dp");
+        std::fs::create_dir_all(&dp).expect("mkdir dp");
         std::fs::write(dp.join("status"), "disconnected\n").expect("write status");
-        std::fs::write(dp.join("device/vendor"), "0x10de\n").expect("write vendor");
-        std::fs::write(dp.join("device/device"), "0x2484\n").expect("write device");
 
         // Unrelated directory entry (must be ignored)
         std::fs::create_dir_all(drm.join("renderD128")).expect("mkdir renderD128");

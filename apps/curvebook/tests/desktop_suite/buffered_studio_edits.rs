@@ -305,7 +305,7 @@ fn spinner_buffered_edit_stays_pending_on_journal_failure_and_commits_on_recover
     {
         let win = app.runtime_mut().window_mut(win_id)?;
         win.attach_recovery_journal(journal);
-        win.checkpoint_recovery_journal()?;
+        let _ = win.checkpoint_recovery_journal()?;
         win.app_mut().nav.inspector_open = true;
         win.app_mut().egui_views.trailing_collapsed_rail = false;
         win.app_mut().sync_views();

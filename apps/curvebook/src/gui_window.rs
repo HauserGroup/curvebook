@@ -37,6 +37,10 @@ mod scale_and_app;
 mod windows_display_gpu;
 
 pub use file_dialog_adapter::RfdNativeFileDialogAdapter;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+pub use gpu_startup::maybe_reexec_for_software_gl_before_guards;
+#[cfg(any(target_os = "linux", target_os = "freebsd", test))]
+pub use gpu_startup::should_reexec_software_gl_at_path;
 #[cfg(test)]
 use gpu_startup::{
     CURRENT_GPU_STARTUP_STATE_VERSION, GPU_STARTUP_STATE_FILE, GpuFallbackRung, GpuStartupLoadOutcome, GpuStartupSentinel, GpuStartupState,
@@ -44,7 +48,6 @@ use gpu_startup::{
 };
 #[cfg(test)]
 pub(crate) use scale_and_app::configure_native_viewport_builder;
-use scale_and_app::show_native_graphics_error_dialog;
 #[cfg(test)]
 use scale_and_app::{
     AdapterCandidate, app_icon, build_wgpu_configuration, classify_wgpu_surface_status, format_graphics_init_diagnostic_for_platform,
@@ -121,6 +124,7 @@ pub(crate) struct NativeLiveControlState {
 pub(crate) struct NativeGraphicsState {
     pub(super) graphics_device_notice: Option<StatusNotice>,
     pub(super) pending_device_lost: Option<Arc<curvebook_platform::sync::Mutex<Option<String>>>>,
+    pub(super) pending_uncaptured_gpu_error: Option<Arc<curvebook_platform::sync::Mutex<Option<String>>>>,
     gpu_startup_sentinel: Option<Arc<gpu_startup::GpuStartupSentinel>>,
     pub(super) first_frame_seq: Option<Arc<std::sync::atomic::AtomicU64>>,
     pub(super) window_minimized: Option<Arc<std::sync::atomic::AtomicBool>>,
@@ -278,10 +282,25 @@ impl CurveBookNativeApp {
         self
     }
 
-    fn with_device_lost_slot(mut self, slot: Arc<curvebook_platform::sync::Mutex<Option<String>>>, interactive_dialogs: bool) -> Self {
+    /// Attach the fatal GPU device-lost diagnostic slot (and native dialog toggle).
+    #[must_use]
+    pub fn with_device_lost_slot(mut self, slot: Arc<curvebook_platform::sync::Mutex<Option<String>>>, interactive_dialogs: bool) -> Self {
         self.graphics.pending_device_lost = Some(slot);
         self.graphics.interactive_graphics_dialogs = interactive_dialogs;
         self
+    }
+
+    /// Attach the non-fatal uncaptured GPU error slot (`CB-1256`).
+    #[must_use]
+    pub fn with_uncaptured_gpu_error_slot(mut self, slot: Arc<curvebook_platform::sync::Mutex<Option<String>>>) -> Self {
+        self.graphics.pending_uncaptured_gpu_error = Some(slot);
+        self
+    }
+
+    /// Whether a fatal GPU device-loss event flushed recovery checkpoints cleanly.
+    #[must_use]
+    pub const fn is_device_lost_recovered(&self) -> bool {
+        self.graphics.device_lost_recovered
     }
 
     fn with_gpu_startup_sentinel(mut self, sentinel: Arc<gpu_startup::GpuStartupSentinel>) -> Self {
@@ -317,39 +336,6 @@ impl CurveBookNativeApp {
     pub(crate) fn queue_unread_crash_notice(&mut self, data_dir: &std::path::Path) {
         if let Some(notice) = crate::crash_notice::check_and_consume_unread_notice(data_dir) {
             self.set_window_notice(self.primary_window_id, notice.severity, notice.message, notice.remediation, notice.key);
-        }
-    }
-
-    fn poll_pending_device_lost(&mut self) {
-        let diagnostic = self.graphics.pending_device_lost.as_ref().and_then(|slot| slot.lock().ok().and_then(|mut guard| guard.take()));
-        if let Some(msg) = diagnostic {
-            let mut flushed = 0usize;
-            let mut failed = 0usize;
-            for win_id in self.runtime.window_ids() {
-                if self.flush_pending_studio_edit(win_id).is_err() {
-                    failed += 1;
-                }
-                if let Ok(win) = self.runtime.window_mut(win_id)
-                    && win.has_unsaved_changes()
-                {
-                    match win.checkpoint_recovery_journal() {
-                        Ok(()) => flushed += 1,
-                        Err(err) => {
-                            failed += 1;
-                            crate::startup_log::log_line("wgpu.device_lost_recovery_error", &format!("window {}: {err}", win_id.0));
-                        }
-                    }
-                }
-            }
-            crate::startup_log::log_line("wgpu.device_lost_recovery_flushed", &format!("flushed={flushed} failed={failed}"));
-            if failed == 0 {
-                self.graphics.device_lost_recovered = true;
-            }
-            self.graphics.graphics_device_notice =
-                Some(StatusNotice::new(NoticeSeverity::Error, msg.clone(), None, Some(NoticeKey::Operation(String::from("graphics.device_lost")))));
-            if self.graphics.interactive_graphics_dialogs {
-                show_native_graphics_error_dialog("CurveBook Graphics Device Lost", &msg);
-            }
         }
     }
 
@@ -523,7 +509,7 @@ impl CurveBookNativeApp {
     /// persistence). Called by [`eframe::App::logic`] before `ui()` (and even when minimized).
     pub fn step_logic(&mut self, ctx: &egui::Context) {
         self.frame.frame_seq = self.frame.frame_seq.wrapping_add(1);
-        self.poll_pending_device_lost();
+        self.poll_pending_graphics_errors();
         self.poll_background_task(ctx);
         let _ = self.poll_live_control(ctx);
         let initial_window_id = self.active_window_id();
@@ -898,10 +884,20 @@ impl CurveBookNativeApp {
             return;
         }
         if self.graphics.device_lost_recovered {
-            self.lifecycle.close_dialog_open = false;
-            self.lifecycle.quit_in_progress = false;
-            self.lifecycle.close_confirmed = true;
-            return;
+            if self.flush_pending_studio_edit(window_id).is_err() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                return;
+            }
+            let still_recovered = self.runtime.window_mut(window_id).is_ok_and(|win| {
+                !win.has_unsaved_changes() || win.is_journal_checkpoint_current() || matches!(win.checkpoint_recovery_journal(), Ok(true))
+            });
+            if still_recovered {
+                self.lifecycle.close_dialog_open = false;
+                self.lifecycle.quit_in_progress = false;
+                self.lifecycle.close_confirmed = true;
+                return;
+            }
+            self.graphics.device_lost_recovered = false;
         }
         self.lifecycle.quit_in_progress = false;
         if self.flush_pending_studio_edit(window_id).is_err() {

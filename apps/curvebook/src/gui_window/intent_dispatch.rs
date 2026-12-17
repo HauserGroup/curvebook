@@ -20,6 +20,109 @@ struct RemainingUiIntentOutcome {
         Option<(curvebook_ui_egui::egui_shell::app_modals::WriteConflictAction, curvebook_ui_egui::egui_shell::app_modals::WriteConflictPrompt)>,
 }
 
+#[derive(Default)]
+struct PartitionedPendingIntents {
+    remaining_intents: PendingUiIntents,
+    host_commands: Vec<(String, serde_json::Value)>,
+    spreadsheet_import_requests: Vec<curvebook_ui_egui::SpreadsheetImportRequest>,
+    after_host_intents: PendingUiIntents,
+    host_copy: bool,
+    host_cut: bool,
+    host_paste: bool,
+    blocked_by_background: bool,
+}
+
+fn intent_is_blocked_while_background_active(intent: &UiIntent) -> bool {
+    match intent {
+        UiIntent::RequestSpreadsheetImport(_)
+        | UiIntent::OpenProjectFile { .. }
+        | UiIntent::GridCutSelection
+        | UiIntent::GridPasteFromClipboard { .. } => true,
+        UiIntent::Exec(cmd) => crate::desktop_host::command_may_mutate_for_background_guard(cmd.command_id()),
+        UiIntent::UiCommand { command_id, .. } | UiIntent::EngineCommand { command_id, .. } => {
+            crate::desktop_host::command_may_mutate_for_background_guard(command_id)
+                || crate::desktop_host::intent_may_mutate_session_for_host(intent)
+        }
+        _ => crate::desktop_host::intent_may_mutate_session_for_host(intent),
+    }
+}
+
+fn partition_pending_intents(raw_intents: PendingUiIntents, active_is_result: bool, bg_active_on_window: bool) -> PartitionedPendingIntents {
+    let mut out = PartitionedPendingIntents::default();
+    for intent in raw_intents.intents().iter().cloned() {
+        if bg_active_on_window && intent_is_blocked_while_background_active(&intent) {
+            out.blocked_by_background = true;
+            continue;
+        }
+        match &intent {
+            UiIntent::RequestSpreadsheetImport(req) => {
+                out.spreadsheet_import_requests.push(req.clone());
+            }
+            UiIntent::Exec(cmd)
+                if is_desktop_host_routed_command(cmd.command_id())
+                    && cmd.to_wire_json().ok().is_some_and(|p| !should_bypass_native_file_picker(cmd.command_id(), &p)) =>
+            {
+                if let Ok(params) = cmd.to_wire_json() {
+                    out.host_commands.push((cmd.command_id().to_owned(), params));
+                }
+            }
+            UiIntent::Exec(cmd)
+                if matches!(
+                    cmd.as_ref(),
+                    curvebook_engine::EngineCommand::GraphInsertImage(p)
+                        if p.path.is_none() && p.bytes_base64.is_none() && p.asset_id.is_none()
+                ) || matches!(
+                    cmd.as_ref(),
+                    curvebook_engine::EngineCommand::LayoutInsertImage(p)
+                        if p.path.is_none() && p.bytes_base64.is_none() && p.asset_id.is_none()
+                ) =>
+            {
+                if let Ok(params) = cmd.to_wire_json() {
+                    out.host_commands.push((cmd.command_id().to_owned(), params));
+                }
+            }
+            UiIntent::UiCommand { command_id, params } | UiIntent::EngineCommand { command_id, params }
+                if is_desktop_host_routed_command(command_id) && !should_bypass_native_file_picker(command_id, params) =>
+            {
+                out.host_commands.push((command_id.clone(), params.clone()));
+            }
+            UiIntent::EngineCommand { command_id, params }
+                if (command_id == "graph.insertImage" || command_id == "layout.insertImage")
+                    && params.get("path").is_none()
+                    && params.get("bytes_base64").is_none()
+                    && params.get("asset_id").is_none() =>
+            {
+                out.host_commands.push((command_id.clone(), params.clone()));
+            }
+            UiIntent::SaveExportFigureDefault | UiIntent::CloseAllModals if !out.host_commands.is_empty() => {
+                // Keep the draft and persisted defaults intact if a native picker is cancelled or the export fails.
+                out.after_host_intents.push(intent);
+            }
+            UiIntent::OpenProjectFile { initial_directory } => {
+                let params = match initial_directory {
+                    Some(dir) if !dir.trim().is_empty() => serde_json::json!({ "directory": dir }),
+                    _ => serde_json::json!({}),
+                };
+                out.host_commands.push((String::from("project.open"), params));
+            }
+            UiIntent::WorkspaceCopy { .. } if !active_is_result => {
+                out.host_copy = true;
+            }
+            UiIntent::GridCopySelection => {
+                out.host_copy = true;
+            }
+            UiIntent::GridCutSelection => {
+                out.host_cut = true;
+            }
+            UiIntent::GridPasteFromClipboard { .. } => {
+                out.host_paste = true;
+            }
+            _ => out.remaining_intents.push(intent),
+        }
+    }
+    out
+}
+
 impl CurveBookNativeApp {
     fn dispatch_spreadsheet_import_requests(&mut self, window_id: DesktopWindowId, requests: Vec<curvebook_ui_egui::SpreadsheetImportRequest>) {
         for req in requests {
@@ -161,94 +264,35 @@ impl CurveBookNativeApp {
             return false;
         }
         let now_secs = ctx.input(|i| i.time);
-        let staged_this_frame =
-            self.runtime.window_mut(window_id).ok().is_some_and(|win| win.app_mut().egui_views.trailing_studio.take_staged_this_frame());
-        if self.flush_studio_edits_at(window_id, Some(now_secs), staged_this_frame).is_err() {
-            if let Ok(win) = self.runtime.window_mut(window_id) {
-                win.app_mut().egui_views.trailing_studio.restore_failed_flush(Some(now_secs));
+        let bg_active_on_window = self.has_active_background_task_on(window_id);
+        if !bg_active_on_window {
+            let staged_this_frame =
+                self.runtime.window_mut(window_id).ok().is_some_and(|win| win.app_mut().egui_views.trailing_studio.take_staged_this_frame());
+            if self.flush_studio_edits_at(window_id, Some(now_secs), staged_this_frame).is_err() {
+                if let Ok(win) = self.runtime.window_mut(window_id) {
+                    win.app_mut().egui_views.trailing_studio.restore_failed_flush(Some(now_secs));
+                }
+                self.live.pending_intents = PendingUiIntents::default();
+                return true;
             }
-            self.live.pending_intents = PendingUiIntents::default();
-            return true;
         }
         let raw_intents = std::mem::take(&mut self.live.pending_intents);
-
-        let mut remaining_intents = PendingUiIntents::default();
-        let mut host_commands: Vec<(String, serde_json::Value)> = Vec::new();
-        let mut spreadsheet_import_requests: Vec<curvebook_ui_egui::SpreadsheetImportRequest> = Vec::new();
-        let mut after_host_intents = PendingUiIntents::default();
-        let mut host_copy = false;
-        let mut host_cut = false;
-        let mut host_paste = false;
         let active_is_result = self.runtime.window(window_id).ok().is_some_and(|w| {
             let doc = w.app().document();
             doc.active_sheet_id.as_ref().is_some_and(|id| doc.result_sheet(id).is_some())
         });
-        for intent in raw_intents.intents().iter().cloned() {
-            match &intent {
-                UiIntent::RequestSpreadsheetImport(req) => {
-                    spreadsheet_import_requests.push(req.clone());
-                }
-                UiIntent::Exec(cmd)
-                    if is_desktop_host_routed_command(cmd.command_id())
-                        && cmd.to_wire_json().ok().is_some_and(|p| !should_bypass_native_file_picker(cmd.command_id(), &p)) =>
-                {
-                    if let Ok(params) = cmd.to_wire_json() {
-                        host_commands.push((cmd.command_id().to_owned(), params));
-                    }
-                }
-                UiIntent::Exec(cmd)
-                    if matches!(
-                        cmd.as_ref(),
-                        curvebook_engine::EngineCommand::GraphInsertImage(p)
-                            if p.path.is_none() && p.bytes_base64.is_none() && p.asset_id.is_none()
-                    ) || matches!(
-                        cmd.as_ref(),
-                        curvebook_engine::EngineCommand::LayoutInsertImage(p)
-                            if p.path.is_none() && p.bytes_base64.is_none() && p.asset_id.is_none()
-                    ) =>
-                {
-                    if let Ok(params) = cmd.to_wire_json() {
-                        host_commands.push((cmd.command_id().to_owned(), params));
-                    }
-                }
-                UiIntent::UiCommand { command_id, params } | UiIntent::EngineCommand { command_id, params }
-                    if is_desktop_host_routed_command(command_id) && !should_bypass_native_file_picker(command_id, params) =>
-                {
-                    host_commands.push((command_id.clone(), params.clone()));
-                }
-                UiIntent::EngineCommand { command_id, params }
-                    if (command_id == "graph.insertImage" || command_id == "layout.insertImage")
-                        && params.get("path").is_none()
-                        && params.get("bytes_base64").is_none()
-                        && params.get("asset_id").is_none() =>
-                {
-                    host_commands.push((command_id.clone(), params.clone()));
-                }
-                UiIntent::SaveExportFigureDefault | UiIntent::CloseAllModals if !host_commands.is_empty() => {
-                    // Keep the draft and persisted defaults intact if a native picker is cancelled or the export fails.
-                    after_host_intents.push(intent);
-                }
-                UiIntent::OpenProjectFile { initial_directory } => {
-                    let params = match initial_directory {
-                        Some(dir) if !dir.trim().is_empty() => serde_json::json!({ "directory": dir }),
-                        _ => serde_json::json!({}),
-                    };
-                    host_commands.push((String::from("project.open"), params));
-                }
-                UiIntent::WorkspaceCopy { .. } if !active_is_result => {
-                    host_copy = true;
-                }
-                UiIntent::GridCopySelection => {
-                    host_copy = true;
-                }
-                UiIntent::GridCutSelection => {
-                    host_cut = true;
-                }
-                UiIntent::GridPasteFromClipboard { .. } => {
-                    host_paste = true;
-                }
-                _ => remaining_intents.push(intent),
-            }
+        let PartitionedPendingIntents {
+            remaining_intents,
+            host_commands,
+            spreadsheet_import_requests,
+            mut after_host_intents,
+            host_copy,
+            host_cut,
+            host_paste,
+            blocked_by_background,
+        } = partition_pending_intents(raw_intents, active_is_result, bg_active_on_window);
+        if blocked_by_background {
+            self.notify_background_task_busy(window_id);
         }
 
         let prev_prefs = self.runtime.window(window_id).ok().map(|w| {
@@ -395,6 +439,17 @@ impl CurveBookNativeApp {
             self.live.pending_synthetic_egui_batches.push_back(vec![egui::Event::Copy]);
             ctx_ref.request_repaint();
             return true;
+        }
+        if self.has_active_background_task_on(window_id)
+            && !matches!(
+                command_id,
+                "app.quit" | "file.quit" | "window.close" | "file.close" | "help.copy_troubleshooting_info" | "edit.copy" | "app.preferences"
+            )
+            && !crate::desktop_host::is_pure_ui_command(command_id)
+            && crate::desktop_host::command_may_mutate_for_background_guard(command_id)
+        {
+            self.notify_background_task_busy(window_id);
+            return false;
         }
         if self.flush_pending_studio_edit(window_id).is_err() {
             return false;

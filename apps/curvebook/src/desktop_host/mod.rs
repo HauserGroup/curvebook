@@ -39,6 +39,7 @@ pub use recovery::{
 };
 pub use runtime::DesktopHostRuntime;
 pub use session::DesktopWindowSession;
+pub(crate) use session::{command_may_mutate_for_background_guard, intent_may_mutate_session_for_host, is_pure_ui_command};
 pub use types::{
     CloseDisposition, ControlFrameKind, DesktopEventOutcome, DesktopFrameOutput, DesktopHostConfig, DesktopHostEvent, DesktopMenuChromeState,
     DesktopMenuItem, DesktopMenuNode, DesktopMenuSection, DesktopPrefFingerprint, DesktopWindowId, LiveControlFrameOutput, MenuChromeMode,
