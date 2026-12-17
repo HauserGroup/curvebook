@@ -102,6 +102,54 @@ fn run_blocked_lew2007_matches_r_oracle_and_surfaces_per_run_contrasts_on_sheet(
     // Edge cases: < 2 complete runs rejected cleanly.
     let err = run_blocked_comparison(&labels, &runs[..1], 0, ConfidenceLevel::DEFAULT_95).expect_err("1 run rejected");
     assert!(matches!(err, StatsError::InsufficientSampleSize { required: 2, actual: 1, .. }));
+
+    // CB-1258: GroupedTable run-blocked ANOVA honors MultiplicitySpec.control_column,
+    // small-sample note (n_runs <= 5), and ignored non-numeric cell notes.
+    let mut gt_small = GroupedTable::new(SubcolumnMode::RawReplicates(2), 3, 5).expect("small grouped table");
+    gt_small.data_sets[0].title = String::from("Ctrl");
+    gt_small.data_sets[1].title = String::from("Ref");
+    gt_small.data_sets[2].title = String::from("High");
+    for r in 0..4 {
+        gt_small.row_titles[r] = format!("Run {}", r + 1);
+        for s in 0..2 {
+            let jitter = if s == 0 { -0.2 } else { 0.2 };
+            gt_small.data_sets[0].cells[r][s] = Cell::number(10.0 + (r as f64) + jitter);
+            gt_small.data_sets[1].cells[r][s] = Cell::number(12.0 + (r as f64) + jitter);
+            gt_small.data_sets[2].cells[r][s] = Cell::number(16.0 + (r as f64) + jitter);
+        }
+    }
+    // Add an extra incomplete run row containing non-numeric text.
+    gt_small.row_titles[4] = String::from("Run 5");
+    gt_small.data_sets[0].cells[4][0] = Cell::text("qc-fail");
+    let sheet_small = DataSheet::new("rb-cb1258", "RB CB1258", TableArchetype::Grouped(gt_small)).expect("sheet_small");
+    let rs_small = run_kind(
+        &sheet_small,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+            multiplicity: curvebook_doc::MultiplicitySpec {
+                method: curvebook_doc::MultiplicityMethod::HolmBonferroni,
+                control_column: Some(1),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+    )
+    .expect("run-blocked small sheet");
+    let ctab_small = tab_by_id(&rs_small, "run-blocked-contrasts");
+    assert_eq!(ctab_small.row_labels, vec!["Ctrl - Ref", "High - Ref"]);
+    assert!(
+        rs_small.checklist.iter().any(|c| c.assumption == "Small-sample note (n <= 5)" && c.diagnostic_metric.as_deref() == Some("min n = 4 (runs)")),
+        "expected small-sample checklist note for 4 runs: {:?}",
+        rs_small.checklist
+    );
+    assert!(
+        rs_small
+            .checklist
+            .iter()
+            .any(|c| c.assumption == "Numeric input validation" && c.diagnostic_metric.as_deref() == Some("1 non-numeric cell(s) ignored")),
+        "expected ignored non-numeric checklist note: {:?}",
+        rs_small.checklist
+    );
 }
 
 #[test]

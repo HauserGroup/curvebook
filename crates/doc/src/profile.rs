@@ -216,6 +216,7 @@ fn accumulate_cell(profile: &mut ColumnProfile, cell: &Cell, rule: CellDomainRul
 fn finalize_categorical_mixed(profile: &mut ColumnProfile) {
     if profile.kind == ColumnProfileKind::Categorical && profile.numeric_count > 0 && profile.text_count > 0 {
         profile.mixed_type_count = profile.numeric_count;
+        profile.valid_count = profile.valid_count.saturating_sub(profile.numeric_count);
     }
 }
 
@@ -540,5 +541,22 @@ mod tests {
         assert_eq!(ss.x_columns[0].anomaly_count, 1);
         assert_eq!(ss.data_columns[0].valid_count, 2);
         assert_eq!(ss.data_columns[0].anomaly_count, 1);
+    }
+
+    #[test]
+    fn mixed_categorical_column_excludes_numeric_cells_from_valid_count() {
+        let mut mv = MultipleVariablesTable::new(1, 4).unwrap();
+        mv.variables[0].lock_role(VariableRole::Categorical);
+        mv.variables[0].cells[0] = Cell::text("Ctrl");
+        mv.variables[0].cells[1] = Cell::text("Treat");
+        mv.variables[0].cells[2] = Cell::number(1.0);
+        mv.variables[0].cells[3] = Cell::number(2.0);
+        let ds = DataSheet::new(SheetId::new("mv-mix"), "Mix", TableArchetype::MultipleVariables(mv)).unwrap();
+        let snap = profile_data_sheet(&ds);
+        let p = &snap.data_columns[0];
+        assert_eq!(p.total_slots, 4);
+        assert_eq!(p.mixed_type_count, 2);
+        assert_eq!(p.valid_count, 2, "numeric cells in mixed categorical column must not double-count as valid");
+        assert_eq!(p.valid_count + p.mixed_type_count, p.total_slots);
     }
 }

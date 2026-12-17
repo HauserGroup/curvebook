@@ -42,7 +42,7 @@ use curvebook_stats_core::common::{
     p_cell_at_alpha, push_scalar, record_omitted_row_reason, sanitize_result_sheet_floats, t_crit_two_sided, try_resolve_selected_indices,
 };
 use curvebook_stats_core::error::StatsError;
-use curvebook_stats_core::multiplicity::{PairwiseComparisonDetail, build_multiplicity_tab_with_options};
+use curvebook_stats_core::multiplicity::{PairwiseComparisonDetail, build_multiplicity_tab_with_spec};
 
 /// Structured complete-case observations for general one-way ANCOVA (`k >= 2` groups, `q >= 1` covariates).
 #[derive(Debug, Clone)]
@@ -1085,12 +1085,13 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
 
     // 5. Covariate-adjusted pairwise comparisons tab.
     if !res.pairwise_comparisons.is_empty() {
-        let mut mc_tab = build_multiplicity_tab_with_options(
+        let mut mc_tab = build_multiplicity_tab_with_spec(
             &res.pairwise_comparisons,
             "Covariate-adjusted pairwise comparisons (EMMs)",
             p_fmt,
             spec.confidence_level,
             spec.show_significance_stars,
+            Some(&ancova_spec.multiplicity),
         );
         mc_tab.id = String::from("ancova-posthoc");
         if let Some(ref note) = res.pairwise_note {

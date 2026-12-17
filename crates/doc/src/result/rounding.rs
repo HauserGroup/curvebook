@@ -42,9 +42,11 @@ fn format_ci_bound_with_decimals(bound: CiBound, decimals: Option<usize>) -> Str
 /// that exact decimal precision (`SP1.6`, Cole 2015).
 #[derive(Debug, Clone, Default)]
 pub struct ResultTabSeContext {
-    /// Row-major `decimals[row][col]` when a cell is paired with a valid SE; empty when the tab
-    /// has no paired SE columns or rows.
-    decimals: Vec<Vec<Option<usize>>>,
+    /// Number of columns per row in the flat [`Self::decimals`] buffer.
+    num_cols: usize,
+    /// Row-major flat `decimals[row * num_cols + col]` when a cell is paired with a valid SE;
+    /// empty when the tab has no paired SE columns or rows.
+    decimals: Vec<Option<usize>>,
 }
 
 impl ResultTabSeContext {
@@ -65,7 +67,10 @@ impl ResultTabSeContext {
             return Self::default();
         }
 
-        let mut decimals = vec![vec![None; num_cols]; num_rows];
+        let Some(total_cells) = num_rows.checked_mul(num_cols) else {
+            return Self::default();
+        };
+        let mut decimals = vec![None; total_cells];
 
         // 1. Multi-column layout: pair SE columns with estimate and CI columns in the same row.
         if !se_cols.is_empty() {
@@ -83,13 +88,14 @@ impl ResultTabSeContext {
                 .collect();
 
             for (r_idx, row) in tab.rows.iter().enumerate() {
+                let row_offset = r_idx * num_cols;
                 for (c_idx, se_col_opt) in col_se_source.iter().enumerate() {
                     let Some(se_col) = *se_col_opt else {
                         continue;
                     };
                     if let Some(ResultCell::Number { value, .. }) = row.get(se_col)
                         && let Some(d) = se_decimal_places(*value)
-                        && let Some(slot) = decimals.get_mut(r_idx).and_then(|r| r.get_mut(c_idx))
+                        && let Some(slot) = decimals.get_mut(row_offset + c_idx)
                     {
                         *slot = Some(d);
                     }
@@ -102,13 +108,16 @@ impl ResultTabSeContext {
             apply_kv_se_pairing(tab, num_cols, &mut decimals);
         }
 
-        Self { decimals }
+        Self { num_cols, decimals }
     }
 
     /// Return the SE-derived decimal places for `(row, col)` if that cell is paired with a valid SE.
     #[must_use]
     pub fn decimals_for_cell(&self, row: usize, col: usize) -> Option<usize> {
-        self.decimals.get(row).and_then(|r| r.get(col)).copied().flatten()
+        if col >= self.num_cols {
+            return None;
+        }
+        row.checked_mul(self.num_cols).and_then(|offset| self.decimals.get(offset + col)).copied().flatten()
     }
 }
 
@@ -210,7 +219,10 @@ enum KvSeGroup {
 }
 
 fn classify_kv_se_row(label: &str) -> Option<KvSeGroup> {
-    let lower = label.trim().to_ascii_lowercase();
+    classify_kv_se_row_lower(&label.trim().to_ascii_lowercase())
+}
+
+fn classify_kv_se_row_lower(lower: &str) -> Option<KvSeGroup> {
     if lower.is_empty() {
         return None;
     }
@@ -253,20 +265,19 @@ fn is_effect_size_ci_label(lower: &str) -> bool {
         || lower.contains("r^2")
 }
 
-fn kv_row_matches_group(label: &str, group: KvSeGroup) -> bool {
-    let lower = label.trim().to_ascii_lowercase();
-    if lower.is_empty() || is_excluded_diagnostic_label(&lower) {
+fn kv_row_matches_group_lower(lower: &str, group: KvSeGroup) -> bool {
+    if lower.is_empty() || is_excluded_diagnostic_label(lower) {
         return false;
     }
     match group {
         KvSeGroup::Difference => {
-            if is_effect_size_ci_label(&lower) {
+            if is_effect_size_ci_label(lower) {
                 return false;
             }
             lower.contains("difference") || lower.contains("discrepancy") || lower.contains("confidence interval") || lower.contains("% ci")
         }
         KvSeGroup::Mean => {
-            if is_effect_size_ci_label(&lower) || lower.contains("difference") {
+            if is_effect_size_ci_label(lower) || lower.contains("difference") {
                 return false;
             }
             lower == "mean"
@@ -280,7 +291,7 @@ fn kv_row_matches_group(label: &str, group: KvSeGroup) -> bool {
         KvSeGroup::Slope => lower == "slope" || lower.contains("slope") && (lower.contains("ci") || lower.contains("confidence")),
         KvSeGroup::Intercept => lower == "intercept" || lower.contains("intercept") && (lower.contains("ci") || lower.contains("confidence")),
         KvSeGroup::Generic => {
-            if is_effect_size_ci_label(&lower) {
+            if is_effect_size_ci_label(lower) {
                 return false;
             }
             lower == "estimate" || lower == "best-fit value" || lower == "value" || lower.contains("confidence interval") || lower.contains("% ci")
@@ -288,14 +299,27 @@ fn kv_row_matches_group(label: &str, group: KvSeGroup) -> bool {
     }
 }
 
-fn apply_kv_se_pairing(tab: &ResultTab, num_cols: usize, decimals: &mut [Vec<Option<usize>>]) {
-    let se_rows: Vec<(usize, KvSeGroup)> =
-        tab.row_labels.iter().enumerate().filter_map(|(r_idx, lbl)| classify_kv_se_row(lbl).map(|g| (r_idx, g))).collect();
+fn apply_kv_se_pairing(tab: &ResultTab, num_cols: usize, decimals: &mut [Option<usize>]) {
+    let lower_labels: Vec<String> = tab.row_labels.iter().map(|lbl| lbl.trim().to_ascii_lowercase()).collect();
+    let se_rows: Vec<(usize, Vec<usize>)> = lower_labels
+        .iter()
+        .enumerate()
+        .filter_map(|(se_row_idx, lower)| {
+            let group = classify_kv_se_row_lower(lower)?;
+            let matched: Vec<usize> = lower_labels
+                .iter()
+                .enumerate()
+                .filter_map(|(r_idx, r_lower)| (r_idx != se_row_idx && kv_row_matches_group_lower(r_lower, group)).then_some(r_idx))
+                .collect();
+            Some((se_row_idx, matched))
+        })
+        .collect();
 
-    for &(se_row_idx, group) in &se_rows {
-        let Some(se_row) = tab.rows.get(se_row_idx) else {
+    for (se_row_idx, matched_rows) in &se_rows {
+        let Some(se_row) = tab.rows.get(*se_row_idx) else {
             continue;
         };
+        let se_row_offset = *se_row_idx * num_cols;
         for c_idx in 0..num_cols {
             let Some(ResultCell::Number { value, .. }) = se_row.get(c_idx) else {
                 continue;
@@ -303,14 +327,12 @@ fn apply_kv_se_pairing(tab: &ResultTab, num_cols: usize, decimals: &mut [Vec<Opt
             let Some(d) = se_decimal_places(*value) else {
                 continue;
             };
-            if let Some(slot) = decimals.get_mut(se_row_idx).and_then(|r| r.get_mut(c_idx)) {
+            if let Some(slot) = decimals.get_mut(se_row_offset + c_idx) {
                 *slot = Some(d);
             }
-            for (r_idx, lbl) in tab.row_labels.iter().enumerate() {
-                if r_idx == se_row_idx || !kv_row_matches_group(lbl, group) {
-                    continue;
-                }
-                if let Some(slot) = decimals.get_mut(r_idx).and_then(|r| r.get_mut(c_idx))
+            for &r_idx in matched_rows {
+                if let Some(offset) = r_idx.checked_mul(num_cols)
+                    && let Some(slot) = decimals.get_mut(offset + c_idx)
                     && slot.is_none()
                 {
                     *slot = Some(d);
@@ -423,5 +445,35 @@ mod tests {
         let (lo_open, hi_unavail) = format_ci_bounds_with_se(CiBound::Open, CiBound::Unavailable, Some(0.1));
         assert_eq!(lo_open, "unbounded");
         assert_eq!(hi_unavail, "Unavailable");
+    }
+
+    #[test]
+    fn wide_kv_tab_pairs_each_column_independently_in_flat_buffer() {
+        let tab = ResultTab {
+            id: String::from("wide-kv"),
+            title: String::from("Wide KV"),
+            kind: ResultTabKind::DescriptiveSummary,
+            column_headers: vec![String::from("Col A"), String::from("Col B")],
+            row_labels: vec![String::from("Mean"), String::from("SEM"), String::from("95% CI of mean")],
+            rows: vec![
+                vec![
+                    ResultCell::Number { value: 1.2345, prefix: None, units: None },
+                    ResultCell::Number { value: 12.345, prefix: None, units: None },
+                ],
+                vec![ResultCell::Number { value: 0.023, prefix: None, units: None }, ResultCell::Number { value: 1.45, prefix: None, units: None }],
+                vec![
+                    ResultCell::ConfidenceInterval { lower: CiBound::Finite(1.18), upper: CiBound::Finite(1.28) },
+                    ResultCell::ConfidenceInterval { lower: CiBound::Finite(9.5), upper: CiBound::Finite(15.2) },
+                ],
+            ],
+            footnotes: Vec::new(),
+        };
+        let ctx = ResultTabSeContext::from_tab(&tab);
+        for r in 0..3 {
+            assert_eq!(ctx.decimals_for_cell(r, 0), Some(3));
+            assert_eq!(ctx.decimals_for_cell(r, 1), Some(1));
+        }
+        assert_eq!(ctx.decimals_for_cell(0, 2), None);
+        assert_eq!(ctx.decimals_for_cell(3, 0), None);
     }
 }

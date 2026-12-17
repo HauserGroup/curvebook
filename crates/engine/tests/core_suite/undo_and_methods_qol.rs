@@ -638,6 +638,28 @@ fn equivalence_reason_flows_into_result_and_methods_report_and_new_rmst_requires
     assert!(report.contains("raw equivalence bounds [-1.5, 1.5]"), "expected bounds and unit in report: {report}");
     assert!(report.contains(reason), "expected user-specified rationale in report: {report}");
 
+    // Oversized equivalence.reason is rejected at command boundary (CB-1274).
+    let oversized_err = session
+        .execute(
+            "analysis.run",
+            json!({
+                "source_sheet_id": "ds-eq",
+                "sheet_id": "res-tost-oversized-reason",
+                "kind": AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                    method: TwoGroupMethod::UnpairedT,
+                    equivalence: Some(EquivalenceSpec {
+                        lower: -1.5,
+                        upper: 1.5,
+                        unit: EquivalenceBoundsUnit::Raw,
+                        reason: Some("x".repeat(curvebook_doc::MAX_TITLE_BYTES + 1)),
+                    }),
+                    ..Default::default()
+                }),
+            }),
+        )
+        .expect_err("oversized equivalence.reason must fail");
+    assert_eq!(oversized_err.code, curvebook_engine::ErrorCode::ResourceLimit);
+
     // 3. New Kaplan-Meier analysis with compute_rmst = true and rmst_horizon = None is rejected.
     let err = session
         .execute(

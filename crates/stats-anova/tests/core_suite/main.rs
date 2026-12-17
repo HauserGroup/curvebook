@@ -12,4 +12,5 @@ mod anova_strata_and_lsmeans;
 mod d1_ancova_duncan_oracles;
 mod fwer_defaults_and_labels;
 mod run_blocked_and_singular_reml;
+mod trimmed_yuen_posthoc;
 mod welch_first_defaults;

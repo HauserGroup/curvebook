@@ -167,6 +167,29 @@ def main() -> None:
     df2_t = (J * J - 1) / (3 * B_sum)
     p_t1way = mp_f_sf(F_t, df1_t, df2_t)
 
+    # Case 7: Pairwise Yuen trimmed-mean contrasts + Holm-Bonferroni adjustment (SciPy 1.18.1 ttest_ind)
+    pairs = [(0, 1), (0, 2), (1, 2)]
+    pair_diffs = []
+    pair_ts = []
+    pair_dfs = []
+    pair_raw_ps = []
+    for i, j in pairs:
+        ga, gb = groups_raw[i], groups_raw[j]
+        res_ij = stats.ttest_ind(ga, gb, equal_var=False, trim=0.20)
+        diff_ij = float(stats.trim_mean(ga, 0.20) - stats.trim_mean(gb, 0.20))
+        pair_diffs.append(diff_ij)
+        pair_ts.append(float(res_ij.statistic))
+        pair_dfs.append(float(res_ij.df))
+        pair_raw_ps.append(float(res_ij.pvalue))
+    # Holm (1979) step-down adjusted p-values:
+    m_pairs = len(pair_raw_ps)
+    order = sorted(range(m_pairs), key=lambda idx: pair_raw_ps[idx])
+    pair_holm_ps = [1.0] * m_pairs
+    running = 0.0
+    for rank, orig_idx in enumerate(order):
+        running = min(1.0, max(running, (m_pairs - rank) * pair_raw_ps[orig_idx]))
+        pair_holm_ps[orig_idx] = running
+
     tol_tight = {"kind": "approx", "abs_tol": 1e-11, "rel_tol": 1e-11}
     tol_med = {"kind": "approx", "abs_tol": 1e-9, "rel_tol": 1e-9}
 
@@ -258,6 +281,19 @@ def main() -> None:
                     {"name": "df2", "expected": float(df2_t), "comparator": tol_tight},
                     {"name": "p_value", "expected": float(p_t1way), "comparator": tol_med},
                     {"name": "grand_weighted_trimmed_mean", "expected": float(x_tilde), "comparator": tol_tight},
+                ],
+            },
+            {
+                "id": "trimmed_means_posthoc_holm_20pct",
+                "kind": "tool",
+                "source": "SciPy 1.18.1 scipy.stats.ttest_ind(..., equal_var=False, trim=0.20) + Holm (1979) step-down adjustment",
+                "inputs": {"g1": g1, "g2": g2, "g3": g3, "trim_proportion": 0.20},
+                "assertions": [
+                    {"name": "pair_diff", "expected": pair_diffs, "comparator": tol_tight},
+                    {"name": "pair_t", "expected": pair_ts, "comparator": tol_tight},
+                    {"name": "pair_df", "expected": pair_dfs, "comparator": tol_tight},
+                    {"name": "pair_raw_p", "expected": pair_raw_ps, "comparator": tol_med},
+                    {"name": "pair_holm_p", "expected": pair_holm_ps, "comparator": tol_med},
                 ],
             },
         ],

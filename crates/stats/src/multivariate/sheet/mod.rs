@@ -139,24 +139,20 @@ fn run_correlation_matrix_branch(
     }
     if method == CorrelationMethod::Spearman {
         let mut defined_raw_mins = Vec::new();
-        let mut defined_is_exact = Vec::new();
         for i in 0..p_vars {
             for j in (i + 1)..p_vars {
                 if res.r_matrix[i][j].is_finite() {
                     let n_ij = res.n_matrix[i][j];
-                    let is_exact = n_ij <= 9;
-                    let raw_min = if is_exact { exact_min_p_spearman(n_ij).unwrap_or(1.0) } else { 0.0 };
+                    let raw_min = if n_ij <= 9 { exact_min_p_spearman(n_ij).unwrap_or(1.0) } else { 0.0 };
                     defined_raw_mins.push(raw_min);
-                    defined_is_exact.push(is_exact);
                 }
             }
         }
         let adj_mins = exact_min_p_family_after_multiplicity(&defined_raw_mins, MultiplicityProcedure::BenjaminiHochbergFdr, alpha);
-        let exact_adj_mins: Vec<f64> = adj_mins.iter().zip(defined_is_exact.iter()).filter_map(|(&p, &ex)| ex.then_some(p)).collect();
-        let unreachable_note = if defined_raw_mins.len() == 1 && exact_adj_mins.len() == 1 {
-            build_unreachable_alpha_note(exact_adj_mins[0], alpha)
+        let unreachable_note = if adj_mins.len() == 1 {
+            build_unreachable_alpha_note(adj_mins[0], alpha)
         } else {
-            build_family_unreachable_alpha_note(&exact_adj_mins, alpha, "Benjamini-Hochberg FDR adjustment")
+            build_family_unreachable_alpha_note(&adj_mins, alpha, "Benjamini-Hochberg FDR adjustment")
         };
         if let Some((footnote, item)) = unreachable_note {
             tab_p.footnotes.push(footnote.clone());
