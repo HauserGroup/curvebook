@@ -22,75 +22,26 @@ use super::icons::{
     BrandHomeGridAction, paint_band_divider, paint_toolbar_divider, render_brand_home_button, render_brand_home_grid_column, render_brand_mark_cell,
 };
 use super::right_group::{UnifiedRightGroupSpec, render_unified_right_group};
-use super::tier2_buttons::{
-    SPLIT_CHEVRON_W_PT, render_anchor_button, render_anchor_split_button, render_band_item_button, render_band_item_button_sized,
-    render_split_band_button,
-};
+pub(super) use super::tier2_buttons::{BandItemSpec, DropdownOptionSpec, band_item_to_dropdown_opt};
+use super::tier2_buttons::{DropdownIndicator, SPLIT_TOTAL_W_PT, render_band_item_button, render_band_item_button_sized, render_split_band_button};
 use super::tier2_groups::{RibbonZonesInput, Tier2RibbonZones, collect_ribbon_zones};
 use super::{ActiveDropdownState, Tier1Anchors, Tier1BarInput, Tier2ActionSpec, Tier2OverflowState, TopChromeEguiState, modal_reason};
 
-#[derive(Clone, Debug)]
-pub(super) struct DropdownOptionSpec {
-    pub(super) widget_id: String,
-    pub(super) label: String,
-    pub(super) command_id: String,
-    pub(super) variant: Option<String>,
-    pub(super) params: Value,
-    pub(super) is_engine: bool,
-    pub(super) enabled: bool,
-    pub(super) disabled_reason: Option<String>,
-    pub(super) tooltip: String,
-    pub(super) shortcut: String,
-    pub(super) retarget_sheet_id: Option<SheetId>,
-}
-
-#[derive(Clone, Debug)]
-pub(super) struct BandItemSpec {
-    pub(super) action: Tier2ActionSpec,
-    pub(super) dropdown_items: Vec<DropdownOptionSpec>,
-    pub(super) split_trigger: Option<Tier2ActionSpec>,
-    pub(super) opens_graph_type_gallery: bool,
-    pub(super) opens_palette_gallery: bool,
-    pub(super) opens_split_menu: bool,
-}
-
-impl BandItemSpec {
-    pub(super) fn flat(action: Tier2ActionSpec) -> Self {
-        Self {
-            action,
-            dropdown_items: Vec::new(),
-            split_trigger: None,
-            opens_graph_type_gallery: false,
-            opens_palette_gallery: false,
-            opens_split_menu: false,
-        }
-    }
-
-    pub(super) const fn with_active_fill(mut self, active_fill: bool) -> Self {
-        self.action.active_fill = active_fill;
-        self
-    }
-
-    pub(super) fn with_dropdown(mut self, items: Vec<DropdownOptionSpec>) -> Self {
-        self.dropdown_items = items;
-        self
-    }
-
-    pub(super) fn split_with(mut self, trigger: BandItemSpec) -> Self {
-        self.dropdown_items = trigger.dropdown_items;
-        self.split_trigger = Some(trigger.action);
-        self
-    }
-}
-
-/// 3-tone landmark ink assignment for the captioned toolbar band (`docs/design-language.md` §2, §8):
-/// ~80% neutral ground with `Cyan` (Create), `Purple` (Analysis), and `Blue` (Export) landmarks.
+/// 4-role landmark ink assignment for the Uniform 2×N Swiss Grid toolbar (`docs/design-language.md` V2.2, §8):
+/// ~80% neutral ground (100% neutral utility groups: `Home`, `Undo`, `Clipboard`, `Pane`, `Help`, `Insert`, `Text`),
+/// with Flexoki ink strictly on the 4 scientific workflow landmark roles:
+/// - `Cyan`: Create / Import (`New`, `+Sheet`, `Import`)
+/// - `Purple`: Analysis / Interpret (`Analyze`, `Interpret`)
+/// - `Orange`: Primary per-sheet `Change` (`Exclude`, `Graph Type`, `Extract Table`, `Layout Composer`, `+ Constant`)
+/// - `Blue`: Export (`Export`, `Export Figure`)
 pub(super) fn landmark_ink_for_widget(widget_id: &str) -> ToolbarIconInk {
     match widget_id {
-        "toolbar.new" | "toolbar.info_add_constant" => ToolbarIconInk::Cyan,
+        "toolbar.new" | "toolbar.new_sheet" | "toolbar.import" => ToolbarIconInk::Cyan,
         "toolbar.analyze" | "toolbar.interpret" => ToolbarIconInk::Purple,
+        "toolbar.exclude" | "toolbar.graph_type" | "toolbar.table_from_tab" | "toolbar.layout_composer" | "toolbar.info_add_constant" => {
+            ToolbarIconInk::Orange
+        }
         "toolbar.export_figure" | "toolbar.export" => ToolbarIconInk::Blue,
-        "toolbar.text_color" => ToolbarIconInk::Red,
         _ => ToolbarIconInk::Neutral,
     }
 }
@@ -101,50 +52,18 @@ pub(super) struct CaptionedGroupDef {
     pub(super) widget_id: &'static str,
     pub(super) caption: String,
     pub(super) icon: IconId,
-    /// Optional `60 × 76 pt` two-row labelled anchor button rendered on the leading side of the
-    /// group (`Save` in `File`, `Paste` in `Clipboard`, `Analyze` in `Analysis`; `R31.7`, `D17`).
-    pub(super) anchor: Option<BandItemSpec>,
     pub(super) rows: [Vec<BandItemSpec>; 2],
-    /// Compact two-row icon-only fallback used when `GroupDisplayMode::IconOnly` drops the anchor
-    /// label before collapsing whole groups (`R31.7`).
-    pub(super) icon_only_rows: [Vec<BandItemSpec>; 2],
 }
 
 impl CaptionedGroupDef {
     pub(super) fn grid(id: CaptionedGroupId, widget_id: &'static str, caption: String, icon: IconId, rows: [Vec<BandItemSpec>; 2]) -> Self {
-        Self { id, widget_id, caption, icon, anchor: None, rows, icon_only_rows: [Vec::new(), Vec::new()] }
-    }
-
-    pub(super) fn with_anchor(mut self, anchor: BandItemSpec, icon_only_rows: [Vec<BandItemSpec>; 2]) -> Self {
-        self.anchor = Some(anchor);
-        self.icon_only_rows = icon_only_rows;
-        self
-    }
-
-    fn effective_icon_only_rows(&self) -> &[Vec<BandItemSpec>; 2] {
-        if self.icon_only_rows.iter().any(|r| !r.is_empty()) { &self.icon_only_rows } else { &self.rows }
-    }
-}
-
-pub(super) fn band_item_to_dropdown_opt(item: &BandItemSpec) -> DropdownOptionSpec {
-    DropdownOptionSpec {
-        widget_id: item.action.widget_id.clone(),
-        label: item.action.label.clone(),
-        command_id: item.action.command_id.clone(),
-        variant: None,
-        params: item.action.params.clone(),
-        is_engine: item.action.is_engine,
-        enabled: item.action.enabled,
-        disabled_reason: item.action.disabled_reason.clone(),
-        tooltip: item.action.tooltip.clone(),
-        shortcut: item.action.shortcut.clone(),
-        retarget_sheet_id: item.action.retarget_sheet_id.clone(),
+        Self { id, widget_id, caption, icon, rows }
     }
 }
 
 pub(super) fn collect_group_dropdown_options(group: &CaptionedGroupDef) -> Vec<DropdownOptionSpec> {
     let mut out = Vec::new();
-    for item in group.anchor.iter().chain(group.rows.iter().flatten()) {
+    for item in group.rows.iter().flatten() {
         if item.dropdown_items.is_empty() || item.split_trigger.is_some() {
             out.push(band_item_to_dropdown_opt(item));
         }
@@ -153,15 +72,8 @@ pub(super) fn collect_group_dropdown_options(group: &CaptionedGroupDef) -> Vec<D
     out
 }
 
-fn measure_anchor_button_width(painter: &egui::Painter, tokens: &Tokens, item: &BandItemSpec) -> f32 {
-    let m = tokens.metrics;
-    let label_w = painter.layout_no_wrap(item.action.label.clone(), FontId::proportional(m.font_ui_small_pt), tokens.text_primary).size().x.ceil();
-    let chevron_w = if item.split_trigger.is_some() { m.space_md + m.space_xxs } else { 0.0 };
-    m.toolbar_anchor_w_pt().max(label_w + chevron_w + m.space_xs * 2.0)
-}
-
 fn band_item_width(item: &BandItemSpec, cell: f32) -> f32 {
-    if item.split_trigger.is_some() { cell + SPLIT_CHEVRON_W_PT } else { cell }
+    if item.split_trigger.is_some() { SPLIT_TOTAL_W_PT } else { cell }
 }
 
 fn band_row_width(items: &[BandItemSpec], cell: f32, gap: f32) -> f32 {
@@ -172,30 +84,27 @@ fn band_row_width(items: &[BandItemSpec], cell: f32, gap: f32) -> f32 {
     sum + gap * items.len().saturating_sub(1) as f32
 }
 
+fn measure_group_body_width(tokens: &Tokens, group: &CaptionedGroupDef) -> f32 {
+    let m = tokens.metrics;
+    let cell = m.toolbar_cell_pt();
+    group.rows.iter().fold(0.0_f32, |w, row| w.max(band_row_width(row, cell, m.space_xs)))
+}
+
 fn measure_captioned_group(painter: &egui::Painter, tokens: &Tokens, group: &CaptionedGroupDef) -> CaptionedGroupSpec {
     let m = tokens.metrics;
     let cell = m.toolbar_cell_pt();
     let caption_w =
         painter.layout_no_wrap(group.caption.clone(), FontId::proportional(m.font_ui_small_pt), tokens.text_muted).size().x.ceil() + m.space_xs * 2.0;
-    let side_rows_w = group.rows.iter().fold(0.0_f32, |w, row| w.max(band_row_width(row, cell, m.space_xs)));
-    let full_body_w = if let Some(anchor) = &group.anchor {
-        let anchor_w = measure_anchor_button_width(painter, tokens, anchor);
-        if side_rows_w > 0.0 { anchor_w + m.space_xs + side_rows_w } else { anchor_w }
-    } else {
-        side_rows_w
-    };
-    let full_w = caption_w.max(full_body_w);
-    let icon_rows_w = group.effective_icon_only_rows().iter().fold(0.0_f32, |w, row| w.max(band_row_width(row, cell, m.space_xs)));
-    let icon_only_w = caption_w.max(icon_rows_w);
-    let primary_only_w = if group.id == CaptionedGroupId::Analysis { full_w } else { icon_only_w };
+    let expanded_w = caption_w.max(measure_group_body_width(tokens, group));
     CaptionedGroupSpec {
         id: group.id,
-        full_labelled_w_pt: full_w,
-        icon_only_w_pt: icon_only_w,
-        primary_only_w_pt: primary_only_w,
+        full_labelled_w_pt: expanded_w,
+        icon_only_w_pt: expanded_w,
+        primary_only_w_pt: expanded_w,
         collapsed_dropdown_w_pt: cell.max(caption_w),
         compact_dropdown_w_pt: cell,
         compact_icon_dropdown_w_pt: cell,
+        has_primary_labels: false,
     }
 }
 
@@ -226,41 +135,6 @@ fn toggle_band_dropdown(clicked: bool, widget_id: &str, state: &mut TopChromeEgu
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_anchor_slot(
-    ui: &mut egui::Ui,
-    tokens: &Tokens,
-    item: &BandItemSpec,
-    anchor_w: f32,
-    state: &mut TopChromeEguiState,
-    anchors: &mut Tier1Anchors,
-    active_dropdown: &mut Option<ActiveDropdownState>,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
-    let act = &item.action;
-    if let Some(trigger) = &item.split_trigger {
-        let trig_open = state.open_dropdown_id.as_deref() == Some(trigger.widget_id.as_str());
-        let (clicked, outer_rect, opt_activated) = render_anchor_split_button(ui, tokens, meta, act, trigger, act.active_fill, trig_open, anchor_w);
-        if clicked {
-            state.close_all_popups();
-            emit_tier2_action_intent(act, intents);
-        }
-        if toggle_band_dropdown(opt_activated, &trigger.widget_id, state) {
-            anchors.dropdown_trigger = Some(outer_rect);
-            *active_dropdown =
-                Some(ActiveDropdownState { id: trigger.widget_id.clone(), title: trigger.label.clone(), items: item.dropdown_items.clone() });
-        }
-        return;
-    }
-
-    let (_, clicked) = render_anchor_button(ui, tokens, meta, act, act.active_fill, anchor_w);
-    if clicked {
-        state.close_all_popups();
-        emit_tier2_action_intent(act, intents);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
 fn render_band_slot(
     ui: &mut egui::Ui,
     tokens: &Tokens,
@@ -275,7 +149,7 @@ fn render_band_slot(
 ) {
     let act = &item.action;
     let normal_dropdown = item.split_trigger.is_none() && !item.dropdown_items.is_empty();
-    let has_indicator = normal_dropdown || item.opens_graph_type_gallery || item.opens_palette_gallery || item.opens_split_menu;
+    let indicator = if item.has_dropdown_indicator() { DropdownIndicator::CornerPip } else { DropdownIndicator::None };
     let selected = if item.opens_palette_gallery {
         state.palette_gallery_open
     } else if item.opens_graph_type_gallery {
@@ -288,7 +162,7 @@ fn render_band_slot(
 
     if let Some(trigger) = &item.split_trigger {
         let trig_open = state.open_dropdown_id.as_deref() == Some(trigger.widget_id.as_str());
-        let (clicked, outer_rect, opt_activated) = render_split_band_button(ui, tokens, meta, act, trigger, selected, trig_open, size, icon_pt);
+        let (clicked, outer_rect, opt_activated) = render_split_band_button(ui, tokens, meta, act, trigger, selected, trig_open, size.y, icon_pt);
         if clicked {
             state.close_all_popups();
             emit_tier2_action_intent(act, intents);
@@ -301,7 +175,7 @@ fn render_band_slot(
         return;
     }
 
-    let (resp, clicked) = render_band_item_button_sized(ui, tokens, meta, act, selected, false, has_indicator, size, icon_pt);
+    let (resp, clicked) = render_band_item_button_sized(ui, tokens, meta, act, selected, false, indicator, size, icon_pt);
     let alt_down = resp.has_focus() && act.enabled && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::ALT, egui::Key::ArrowDown);
 
     if item.opens_split_menu {
@@ -378,8 +252,9 @@ fn render_captioned_group_box(
         let open = state.open_dropdown_id.as_deref() == Some(group.widget_id);
         let mut render_picker = |ui: &mut egui::Ui, meta: &mut FrameInspectMeta| {
             // D19 / V4.6 / V4.8 / V7.7: every collapsed or compact group picker renders a visible
-            // dropdown chevron (`has_dropdown_indicator = true`) inside the `36 × 36 pt` target.
-            let (response, clicked) = render_band_item_button_sized(ui, tokens, meta, &act, open, false, true, Vec2::splat(cell), ICON_TOOLBAR_PT);
+            // dropdown chevron (`DropdownIndicator::Chevron`) inside the `36 × 36 pt` target.
+            let (response, clicked) =
+                render_band_item_button_sized(ui, tokens, meta, &act, open, false, DropdownIndicator::Chevron, Vec2::splat(cell), ICON_TOOLBAR_PT);
             let alt_down = response.has_focus()
                 && act.enabled
                 && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::ALT, egui::Key::ArrowDown);
@@ -405,60 +280,15 @@ fn render_captioned_group_box(
         return;
     }
     if matches!(mode, GroupDisplayMode::FullLabelled | GroupDisplayMode::IconOnly | GroupDisplayMode::PrimaryLabelOnly) {
-        let use_anchor = group.anchor.is_some()
-            && (mode == GroupDisplayMode::FullLabelled || (mode == GroupDisplayMode::PrimaryLabelOnly && group.id == CaptionedGroupId::Analysis));
-        let body_h = m.toolbar_anchor_h_pt();
-        if use_anchor && let Some(anchor_item) = &group.anchor {
-            let width = measured.full_labelled_w_pt;
-            let anchor_w = measure_anchor_button_width(ui.painter(), tokens, anchor_item);
-            let rows_w = group.rows.iter().map(|row| band_row_width(row, cell, m.space_xs)).fold(0.0, f32::max);
-            let body_w = if rows_w > 0.0 { anchor_w + m.space_xs + rows_w } else { anchor_w };
-            ui.allocate_ui_with_layout(Vec2::new(width, full_h), egui::Layout::top_down(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.y = m.space_xs;
-                render_group_caption_row(ui, tokens, group, width, meta);
-                ui.allocate_ui_with_layout(Vec2::new(body_w, body_h), egui::Layout::left_to_right(egui::Align::Min), |ui| {
-                    ui.spacing_mut().item_spacing.x = m.space_xs;
-                    render_anchor_slot(ui, tokens, anchor_item, anchor_w, state, anchors, active_dropdown, meta, intents);
-                    if rows_w > 0.0 {
-                        ui.allocate_ui_with_layout(Vec2::new(rows_w, body_h), egui::Layout::top_down(egui::Align::Min), |ui| {
-                            ui.spacing_mut().item_spacing.y = m.space_xs;
-                            for row in &group.rows {
-                                if row.is_empty() {
-                                    continue;
-                                }
-                                ui.allocate_ui_with_layout(Vec2::new(rows_w, cell), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                    ui.spacing_mut().item_spacing.x = m.space_xs;
-                                    for item in row {
-                                        render_band_slot(
-                                            ui,
-                                            tokens,
-                                            item,
-                                            Vec2::splat(cell),
-                                            ICON_TOOLBAR_PT,
-                                            state,
-                                            anchors,
-                                            active_dropdown,
-                                            meta,
-                                            intents,
-                                        );
-                                    }
-                                });
-                            }
-                        });
-                    }
-                });
-            });
-            return;
-        }
-        let active_rows = if group.anchor.is_some() { group.effective_icon_only_rows() } else { &group.rows };
-        let width = measured.icon_only_w_pt;
-        let rows_w = active_rows.iter().map(|row| band_row_width(row, cell, m.space_xs)).fold(0.0, f32::max);
+        let body_h = m.toolbar_grid_body_h_pt();
+        let width = measured.width_for(mode);
+        let rows_w = measure_group_body_width(tokens, group);
         ui.allocate_ui_with_layout(Vec2::new(width, full_h), egui::Layout::top_down(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.y = m.space_xs;
             render_group_caption_row(ui, tokens, group, width, meta);
             ui.allocate_ui_with_layout(Vec2::new(rows_w, body_h), egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.y = m.space_xs;
-                for row in active_rows {
+                for row in &group.rows {
                     if row.is_empty() {
                         continue;
                     }
@@ -494,10 +324,12 @@ struct RibbonGroupsCacheKey {
     inspector_open: bool,
     gallery_open: bool,
     welcome_open: bool,
+    preferences_open: bool,
     family_open: bool,
     split_enabled: bool,
     split_secondary: Option<SheetId>,
     rulers_visible: bool,
+    grid_overlay_visible: bool,
     canvas_mode: curvebook_tools::CanvasToolMode,
     zoom_bits: u64,
     preview_filter: crate::CanvasPreviewFilter,
@@ -548,10 +380,12 @@ impl RibbonGroupsCacheKey {
             inspector_open: app.nav.inspector_open,
             gallery_open: app.nav.gallery.open,
             welcome_open: app.nav.welcome.open,
+            preferences_open: app.egui_views.app_modals.preferences_open,
             family_open: app.family_open,
             split_enabled: app.split.enabled,
             split_secondary: app.split.secondary_sheet_id.clone(),
             rulers_visible: app.canvas_dialogs.rulers_visible,
+            grid_overlay_visible: app.canvas_dialogs.grid_overlay_visible,
             canvas_mode: app.canvas_dialogs.canvas.mode,
             zoom_bits: app.canvas_dialogs.canvas.zoom.to_bits(),
             preview_filter: app.preview_filter,
@@ -664,13 +498,17 @@ pub(super) fn render_captioned_toolbar(
             }
             paint_toolbar_divider(ui, tokens, band_h);
         } else {
-            if matches!(
-                render_brand_home_grid_column(ui, app, tokens, ctx_in.launcher_open, enabled, ctx_in.live.active_easter_egg, meta),
-                BrandHomeGridAction::ToggleLauncher
-            ) && enabled
-            {
-                state.close_all_popups();
-                intents.push(UiIntent::SetLauncherOpen { open: !ctx_in.launcher_open });
+            match render_brand_home_grid_column(ui, app, tokens, ctx_in.launcher_open, enabled, ctx_in.live.active_easter_egg, meta) {
+                BrandHomeGridAction::None => {}
+                BrandHomeGridAction::ToggleLauncher if enabled => {
+                    state.close_all_popups();
+                    intents.push(UiIntent::SetLauncherOpen { open: !ctx_in.launcher_open });
+                }
+                BrandHomeGridAction::OpenPreferences if enabled => {
+                    state.close_all_popups();
+                    intents.push(UiIntent::OpenPreferences { category: None });
+                }
+                BrandHomeGridAction::ToggleLauncher | BrandHomeGridAction::OpenPreferences => {}
             }
             paint_band_divider(ui, tokens, band_h, meta);
         }
@@ -678,22 +516,11 @@ pub(super) fn render_captioned_toolbar(
         let avail_width_pt = ui.available_width().max(cell);
         let left_len = zones.left_global.len();
         let mid_end = left_len + zones.middle_contextual.len();
-        // Reserve a sheet-independent middle-zone floor (`380 pt`) before expanding outer anchors
-        // (`Save`/`Paste`) so `LeftGlobal` & `RightGlobal` never jump across sheet switches at `1024 pt`.
-        let full_outer_floor_pt = if compact_mode {
-            0.0
-        } else {
-            let left_w: f32 = specs.get(..left_len).unwrap_or(&[]).iter().map(|s| s.full_labelled_w_pt).sum();
-            let right_w: f32 = specs.get(mid_end..).unwrap_or(&[]).iter().map(|s| s.full_labelled_w_pt).sum();
-            let outer_seps = (left_len.saturating_sub(1) + zones.right_global.len() + 2) as f32 * sep_w;
-            let middle_floor = cell * 10.0 + sep_w * 2.0;
-            left_w + right_w + utilities_width + outer_seps + middle_floor
-        };
-        let compact_outer_anchors = !compact_mode && avail_width_pt < full_outer_floor_pt;
         let fit = fit_captioned_toolbar_groups(&CaptionedToolbarFitInput {
             avail_width_pt,
             compact_mode,
-            compact_outer_anchors,
+            compact_outer_anchors: false,
+            compact_right_labels: false,
             include_trailing_utility,
             group_sep_w_pt: sep_w,
             more_btn_w_pt: cell + (sep_w - gap).max(0.0),
@@ -781,22 +608,31 @@ pub(super) fn render_captioned_toolbar(
             });
         }
 
-        // Elastic filler between `MiddleContextual` and `RightGlobal` (`V4.8`, `V7.7`, `R36.2`)
-        // so `Export`, `Pane`, and `Help`/`Search` anchor as one spatially stable trailing cluster.
+        // Elastic filler strictly AFTER `MiddleContextual`'s trailing divider (`V4.8`, `R36.3`, `#505`)
+        // so the last contextual group (`Import` on Data, `Text` on Graph, etc.) never traps an empty
+        // void while `Export`, `Pane`, and `Help`/`Search` anchor as one stable trailing cluster.
+        // Whenever a clear elastic gap (`>= 2 * sep_w`) opens between `MiddleContextual` and
+        // `RightGlobal`, paint a crisp `1 pt` leading vertical divider on the left edge of `Export`
+        // so `| Export | Pane | Help` is cleanly anchored; when the toolbar narrows and the gap
+        // collapses, emit strictly ONE single `1 pt` divider (never a double line or narrow slit).
         let show_trailing_utility =
             include_trailing_utility && (fit.search != crate::egui_shell::top_bar_fit::SearchVisibility::Hidden || fit.split_toggle);
         let has_right_cluster = visible_right_count > 0 || show_trailing_utility;
         if has_right_cluster {
             let right_inner_seps = visible_right_count.saturating_sub(1) as f32 * sep_w;
             let util_block_w = if show_trailing_utility { (if visible_right_count > 0 { sep_w } else { 0.0 }) + utilities_width } else { 0.0 };
-            let leading_right_sep = if any_left_or_mid { sep_w } else { 0.0 };
-            let right_cluster_total_w = leading_right_sep + right_groups_w + right_inner_seps + util_block_w;
-            let filler = (ui.available_width() - right_cluster_total_w).max(0.0);
-            if filler > 0.0 {
-                ui.add_space(filler);
-            }
+            let trailing_mid_sep = if any_left_or_mid { sep_w } else { 0.0 };
+            let right_cluster_total_w = right_groups_w + right_inner_seps + util_block_w;
+            let raw_filler = (ui.available_width() - trailing_mid_sep - right_cluster_total_w).max(0.0);
+            let open_gap = raw_filler - sep_w;
             if any_left_or_mid {
                 paint_sep(ui, meta);
+            }
+            if open_gap >= sep_w * 2.0 {
+                ui.add_space(open_gap);
+                paint_sep(ui, meta);
+            } else if raw_filler > 0.0 {
+                ui.add_space(raw_filler);
             }
         }
 

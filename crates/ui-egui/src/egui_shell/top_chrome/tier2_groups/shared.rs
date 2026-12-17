@@ -1,11 +1,13 @@
-//! Pinned outer-landmark toolbar groups (`LeftGlobal`: `File`, `Undo`, `Clipboard`;
-//! `RightGlobal`: `Export`, `Pane`, compact `Help`) and shared dropdown helpers (`V4.8`, `V7.7`, `R36.2`).
+//! Pinned outer-landmark Uniform 2×N Swiss Grid toolbar groups (`LeftGlobal`: `File`, `Undo`,
+//! `Clipboard`; `RightGlobal`: `Export`, `Pane`, compact `Help`) and shared dropdown helpers
+//! (`V4.8`, `V7.6`, `V7.7`, `R36.2`, `R36.3`).
 
 use serde_json::json;
 
 use crate::egui_shell::ActionRank;
 use crate::egui_shell::icons::IconId;
 use crate::egui_shell::top_bar_fit::CaptionedGroupId;
+use crate::menus::command_disabled_reason_for_app;
 use crate::tr;
 
 use super::super::dropdowns::{make_engine_action, make_ui_action};
@@ -16,9 +18,9 @@ use super::{EngActOpts, GroupBuildCtx, UiActOpts};
 
 /// Build the left-pinned global landmark groups (`File`, `Undo`, `Clipboard`; preceded by `Home`).
 ///
-/// Present in identical order and identical geometry across all seven sheet contexts; actions
-/// that do not apply on `EmptyWorkspace` disable in place with a localized `disabled_reason`
-/// (`I4.7`, `V4.8`, `R36.2`).
+/// Present in identical order and identical 2×N geometry across all seven sheet contexts; actions
+/// that do not apply on the active context disable in place with a localized `disabled_reason`
+/// (`I4.7`, `V4.8`, `R36.2`, `R36.3`).
 pub(super) fn build_left_global_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
     vec![file_group(ctx), undo_group(ctx), clipboard_group(ctx)]
 }
@@ -26,8 +28,9 @@ pub(super) fn build_left_global_groups(ctx: &GroupBuildCtx<'_>) -> Vec<Captioned
 /// Build the right-pinned global landmark groups (`Export`, `Pane`, plus `Help` in compact mode;
 /// followed by the trailing `Help`/`Search` utility block).
 ///
-/// `Export` keeps an identical 2×2 grid footprint and localized `"Export"` caption across every
-/// sheet context so `Export`, `Pane`, and `Help`/`Search` never shift horizontally (`V4.8`, `R36.2`).
+/// `Export` keeps an identical 2×2 paired-split footprint (`44 + 4 + 36 = 84 pt`) and localized
+/// `"Export"` caption across every sheet context so `Export`, `Pane`, and `Help`/`Search` never
+/// shift horizontally (`V4.8`, `R36.2`, `R36.3`).
 pub(super) fn build_right_global_groups(ctx: &GroupBuildCtx<'_>, include_compact_help: bool) -> Vec<CaptionedGroupDef> {
     let mut groups = vec![export_group(ctx), pane_group(ctx)];
     if include_compact_help {
@@ -36,40 +39,63 @@ pub(super) fn build_right_global_groups(ctx: &GroupBuildCtx<'_>, include_compact
     groups
 }
 
+/// `File` (`2×2`, Col 0 paired splits):
+/// - Row 0: `Save ▾` (Neutral), `Open`
+/// - Row 1: `New ▾` (Cyan), `Examples ▾` (pure corner-pip picker)
 fn file_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
     let b = &ctx.b;
     let locale = ctx.locale;
-    let new_btn = b.eng_act(
-        "toolbar.new",
-        IconId::FilePlus,
-        tr(locale, "toolbar.new"),
-        "project.new",
-        EngActOpts::new(true, json!({})).primary(matches!(ctx.context, Tier2SheetContext::EmptyWorkspace)),
-    );
-    let new_options = b.ui_act("toolbar.new.options", IconId::FilePlus, tr(locale, "toolbar.new_options"), "", true, false).with_dropdown(vec![
-        b.cmd_opt("toolbar.new.project", tr(locale, "toolbar.new"), "project.new", true, json!({}), None),
-        b.cmd_opt("toolbar.new.template", tr(locale, "menu.file.new_from_template"), "project.instantiateTemplate", true, json!({}), None),
-        b.cmd_opt("toolbar.new.example", tr(locale, "menu.file.open_example"), "ui.project.openExample", false, json!({}), None),
-    ]);
-    let open_btn = b.ui_act("toolbar.open", IconId::FolderOpen, tr(locale, "toolbar.open"), "project.open", true, false);
     let save_options = b.ui_act("toolbar.save.options", IconId::FloppyDisk, tr(locale, "toolbar.save_options"), "", true, false).with_dropdown(vec![
         b.cmd_opt("toolbar.save.default", tr(locale, "toolbar.save"), "project.save", false, json!({}), None),
         b.cmd_opt("toolbar.save_as", tr(locale, "menu.file.save_as"), "file.save_as", false, json!({}), None),
         b.cmd_opt("toolbar.save_template", tr(locale, "menu.file.save_template"), "project.saveTemplate", false, json!({}), None),
     ]);
-    let save_btn = b.ui_act("toolbar.save", IconId::FloppyDisk, tr(locale, "toolbar.save"), "project.save", true, false).split_with(save_options);
-    let example_btn = b.ui_act("toolbar.open_example", IconId::BookOpen, tr(locale, "menu.file.open_example"), "ui.project.openExample", true, false);
-    let new_split = new_btn.split_with(new_options);
+    let save_split = b.ui_act("toolbar.save", IconId::FloppyDisk, tr(locale, "toolbar.save"), "project.save", true, false).split_with(save_options);
+    let open_btn = b.ui_act("toolbar.open", IconId::FolderOpen, tr(locale, "toolbar.open"), "project.open", true, false);
+
+    let new_options = b.ui_act("toolbar.new.options", IconId::FilePlus, tr(locale, "toolbar.new_options"), "", true, false).with_dropdown(vec![
+        b.cmd_opt("toolbar.new.project", tr(locale, "toolbar.new"), "project.new", true, json!({}), None),
+        b.cmd_opt("toolbar.new.template", tr(locale, "menu.file.new_from_template"), "project.instantiateTemplate", true, json!({}), None),
+        b.cmd_opt("toolbar.new.example", tr(locale, "menu.file.open_example"), "ui.project.openExample", false, json!({}), None),
+    ]);
+    let new_split = b
+        .eng_act(
+            "toolbar.new",
+            IconId::FilePlus,
+            tr(locale, "toolbar.new"),
+            "project.new",
+            EngActOpts::new(true, json!({})).primary(matches!(ctx.context, Tier2SheetContext::EmptyWorkspace)),
+        )
+        .split_with(new_options);
+
+    let example_opts = curvebook_engine::EXAMPLE_PROJECTS
+        .iter()
+        .map(|spec| {
+            b.cmd_opt(
+                &format!("toolbar.open_example.{}", spec.slug),
+                spec.title,
+                "ui.project.openExample",
+                false,
+                json!({ "example_id": spec.slug }),
+                None,
+            )
+        })
+        .collect();
+    let example_btn =
+        b.ui_act("toolbar.open_example", IconId::BookOpen, tr(locale, "menu.file.open_example"), "", true, false).with_dropdown(example_opts);
+
     CaptionedGroupDef::grid(
         CaptionedGroupId::File,
         "toolbar.group.file",
         tr(locale, "menu.file").to_owned(),
         IconId::FolderOpen,
-        [vec![new_split.clone()], vec![open_btn.clone(), example_btn.clone()]],
+        [vec![save_split, open_btn], vec![new_split, example_btn]],
     )
-    .with_anchor(save_btn.clone(), [vec![new_split, open_btn], vec![save_btn, example_btn]])
 }
 
+/// `Undo` (`1×2`, Neutral):
+/// - Row 0: `Undo`
+/// - Row 1: `Redo`
 fn undo_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
     let locale = ctx.locale;
     let mut undo_spec = make_engine_action(
@@ -103,22 +129,17 @@ fn undo_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
     )
 }
 
+/// `Clipboard` (`2×2`, Neutral, Col 0 paired splits):
+/// - Row 0: `Paste ▾`, `Copy`
+/// - Row 1: `Clear ▾`, `Cut`
 fn clipboard_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
     let b = &ctx.b;
     let locale = ctx.locale;
     let has_sheet = !matches!(ctx.context, Tier2SheetContext::EmptyWorkspace);
     let need_sheet = (!has_sheet).then_some(tr(locale, "tooltip.disabled.need_sheet"));
-    let cut_btn =
-        b.ui_act_with("toolbar.cut", IconId::Scissors, tr(locale, "menu.edit.cut"), "edit.cut", UiActOpts::enabled(has_sheet).reason(need_sheet));
-    let copy_btn =
-        b.ui_act_with("toolbar.copy", IconId::Copy, tr(locale, "menu.edit.copy"), "edit.copy", UiActOpts::enabled(has_sheet).reason(need_sheet));
-    let paste_btn = b.ui_act_with(
-        "toolbar.paste",
-        IconId::ClipboardText,
-        tr(locale, "menu.edit.paste"),
-        "edit.paste",
-        UiActOpts::enabled(has_sheet).reason(need_sheet),
-    );
+    let is_data = matches!(ctx.context, Tier2SheetContext::DataStructured | Tier2SheetContext::DataMultipleVariables);
+    let clear_reason = (!is_data).then(|| command_disabled_reason_for_app(ctx.app, "ui.table.clear"));
+
     let paste_sp_btn = b
         .ui_act_with(
             "toolbar.paste_special",
@@ -135,23 +156,65 @@ fn clipboard_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
             b.cmd_opt("toolbar.paste_special.result", "Paste Result Table", "edit.pasteResultTable", true, json!({}), None),
             b.cmd_opt("toolbar.paste_special.image", "Paste Image", "edit.pasteImage", true, json!({}), None),
         ]);
-    let paste_split = paste_btn.split_with(paste_sp_btn);
+    let paste_split = b
+        .ui_act_with(
+            "toolbar.paste",
+            IconId::ClipboardText,
+            tr(locale, "menu.edit.paste"),
+            "edit.paste",
+            UiActOpts::enabled(has_sheet).reason(need_sheet),
+        )
+        .split_with(paste_sp_btn);
+    let copy_btn =
+        b.ui_act_with("toolbar.copy", IconId::Copy, tr(locale, "menu.edit.copy"), "edit.copy", UiActOpts::enabled(has_sheet).reason(need_sheet));
+
+    let clear_options = b
+        .ui_act_with(
+            "toolbar.table_clear.options",
+            IconId::MinusCircle,
+            tr(locale, "toolbar.clear_cells"),
+            "",
+            UiActOpts::enabled(is_data && !ctx.active_id_str.is_empty()).reason(clear_reason),
+        )
+        .with_dropdown(vec![
+            b.cmd_opt("toolbar.table_clear.values", tr(locale, "toolbar.clear_cells"), "ui.table.clear", false, json!({}), None),
+            b.cmd_opt(
+                "toolbar.table_clear.exclude",
+                "Exclude Selected Cells",
+                "table.excludeCells",
+                true,
+                json!({ "sheet_id": ctx.active_id_str }),
+                None,
+            ),
+            b.cmd_opt("toolbar.table_clear.exclude_reason", "Exclude with Reason…", "ui.grid.excludeWithReason", false, json!({}), None),
+        ]);
+    let clear_split = b
+        .ui_act_with(
+            "toolbar.table_clear",
+            IconId::MinusCircle,
+            tr(locale, "toolbar.clear_cells"),
+            "ui.table.clear",
+            UiActOpts::enabled(is_data && !ctx.active_id_str.is_empty()).reason(clear_reason),
+        )
+        .split_with(clear_options);
+    let cut_btn =
+        b.ui_act_with("toolbar.cut", IconId::Scissors, tr(locale, "menu.edit.cut"), "edit.cut", UiActOpts::enabled(has_sheet).reason(need_sheet));
+
     CaptionedGroupDef::grid(
         CaptionedGroupId::Clipboard,
         "toolbar.group.clipboard",
         tr(locale, "toolbar.group.clipboard").to_owned(),
         IconId::ClipboardText,
-        [vec![cut_btn.clone()], vec![copy_btn.clone()]],
+        [vec![paste_split, copy_btn], vec![clear_split, cut_btn]],
     )
-    .with_anchor(paste_split.clone(), [vec![cut_btn, copy_btn], vec![paste_split]])
 }
 
-/// Uniform 2×2 `Export` landmark group across all sheet contexts (`V4.8`, `I4.7`, `R36.2`).
+/// Uniform 2×2 `Export` landmark group across all sheet contexts (`V4.8`, `I4.7`, `R36.2`, `R36.3`).
 ///
-/// - Top-left: `Export Figure` (Graph/Layout) or `Export ▾` (Data/Results enabled; Info/Empty disabled in place).
-/// - Top-right: `Preflight` (enabled on Graph/Layout; disabled in place elsewhere).
-/// - Bottom-left: `Print` (enabled on Data/Results/Graph/Layout; disabled in place on Empty/Info).
-/// - Bottom-right: `Color Vision Preview` (enabled on Graph/Layout; disabled in place elsewhere).
+/// Col 0 holds paired split buttons (`44 × 36 pt`) on every sheet kind so `RightGlobal` keeps an
+/// exact pixel-identical width across all seven contexts:
+/// - Row 0: `Export ▾` (Blue split: `toolbar.export_figure` on Graph/Layout, `toolbar.export` elsewhere), `Preflight`
+/// - Row 1: `Print ▾` (Neutral split), `Vision ▾` (Neutral pure corner-pip picker)
 fn export_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
     let b = &ctx.b;
     let locale = ctx.locale;
@@ -159,6 +222,21 @@ fn export_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
     let need_canvas = (!is_canvas).then_some(tr(locale, "nav.disabled_need_graph_or_layout"));
 
     let primary_export = if is_canvas {
+        let fig_opts =
+            b.ui_act("toolbar.export_figure.options", IconId::Export, tr(locale, "menu.file.export"), "", true, false).with_dropdown(vec![
+                b.cmd_opt(
+                    "toolbar.export.figure",
+                    tr(locale, "toolbar.export_svg"),
+                    "ui.export.figure.open",
+                    false,
+                    json!({ "dpi": ctx.layout_dpi }),
+                    None,
+                ),
+                b.cmd_opt("toolbar.export.pptx", tr(locale, "cmd.ui.export.pptx.open"), "ui.export.pptx.open", false, json!({}), None),
+                b.cmd_opt("toolbar.export.docx", tr(locale, "cmd.ui.export.docx.open"), "ui.export.docx.open", false, json!({}), None),
+                b.cmd_opt("toolbar.export.pzfx", ".pzfx file…", "ui.export.pzfx.open", false, json!({}), None),
+                b.cmd_opt("toolbar.export.prism", ".prism file…", "ui.export.archive.open", false, json!({}), None),
+            ]);
         BandItemSpec::flat(make_ui_action(
             ctx.app,
             Tier2ActionInput::new(
@@ -171,9 +249,10 @@ fn export_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
             .params(json!({ "dpi": ctx.layout_dpi }))
             .primary(true),
         ))
+        .split_with(fig_opts)
     } else {
         let mut opts = Vec::new();
-        if matches!(ctx.context, Tier2SheetContext::ResultSheet) {
+        let default_cmd = if matches!(ctx.context, Tier2SheetContext::ResultSheet) {
             opts.push(b.cmd_opt(
                 "toolbar.export.res_csv",
                 tr(locale, "menu.file.export_results_csv"),
@@ -198,6 +277,7 @@ fn export_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
                 json!({}),
                 None,
             ));
+            "ui.export.resultsCsv.open"
         } else {
             opts.push(b.cmd_opt(
                 "toolbar.export.csv",
@@ -207,7 +287,12 @@ fn export_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
                 json!({}),
                 None,
             ));
-        }
+            if matches!(ctx.context, Tier2SheetContext::DataStructured | Tier2SheetContext::DataMultipleVariables) {
+                "ui.export.tableCsv.open"
+            } else {
+                ""
+            }
+        };
         opts.push(b.cmd_opt(
             "toolbar.export.all_csv",
             tr(locale, "menu.file.export_all_tables_csv"),
@@ -224,32 +309,85 @@ fn export_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
             Tier2SheetContext::InfoSheet => (false, Some(tr(locale, "tooltip.disabled.select_command_sheet"))),
             _ => (true, None),
         };
+        let export_opts = b
+            .ui_act_with(
+                "toolbar.export.options",
+                IconId::ExportTable,
+                tr(locale, "menu.file.export"),
+                "",
+                UiActOpts::enabled(export_enabled).reason(export_reason),
+            )
+            .with_dropdown(opts);
         b.ui_act_with(
             "toolbar.export",
             IconId::ExportTable,
             tr(locale, "menu.file.export"),
-            "",
+            default_cmd,
             UiActOpts::enabled(export_enabled).reason(export_reason),
         )
-        .with_dropdown(opts)
+        .split_with(export_opts)
     };
 
-    let preflight =
-        b.ui_act_with("toolbar.preflight", IconId::SealCheck, "Preflight", "ui.canvas.preflight", UiActOpts::enabled(is_canvas).reason(need_canvas));
+    let preflight = b.ui_act_with(
+        "toolbar.preflight",
+        IconId::SealCheck,
+        tr(locale, "toolbar.preflight"),
+        "ui.canvas.preflight",
+        UiActOpts::enabled(is_canvas).reason(need_canvas),
+    );
     let (print_enabled, print_reason) = match ctx.context {
         Tier2SheetContext::EmptyWorkspace => (false, Some(tr(locale, "tooltip.disabled.need_sheet"))),
         Tier2SheetContext::InfoSheet => (false, Some(tr(locale, "tooltip.disabled.select_command_sheet"))),
         _ => (true, None),
     };
-    let print_btn = b.ui_act_with(
-        "toolbar.print",
-        IconId::Printer,
-        tr(locale, "toolbar.print"),
-        "ui.print.open",
-        UiActOpts::enabled(print_enabled).reason(print_reason),
-    );
+    let mut print_opts = vec![b.cmd_opt("toolbar.print.dialog", tr(locale, "toolbar.print"), "ui.print.open", false, json!({}), None)];
+    if is_canvas {
+        print_opts.push(b.cmd_opt("toolbar.print.preflight", tr(locale, "toolbar.preflight"), "ui.canvas.preflight", false, json!({}), None));
+        print_opts.push(b.cmd_opt(
+            "toolbar.print.export_pdf",
+            tr(locale, "toolbar.export_svg"),
+            "ui.export.figure.open",
+            false,
+            json!({ "dpi": ctx.layout_dpi }),
+            None,
+        ));
+    } else if matches!(ctx.context, Tier2SheetContext::ResultSheet) {
+        print_opts.push(b.cmd_opt(
+            "toolbar.print.report",
+            tr(locale, "menu.file.save_methods_report"),
+            "result.generateReport",
+            false,
+            json!({}),
+            None,
+        ));
+    }
+    let print_trigger = b
+        .ui_act_with(
+            "toolbar.print.options",
+            IconId::Printer,
+            tr(locale, "toolbar.print"),
+            "",
+            UiActOpts::enabled(print_enabled).reason(print_reason),
+        )
+        .with_dropdown(print_opts);
+    let print_split = b
+        .ui_act_with(
+            "toolbar.print",
+            IconId::Printer,
+            tr(locale, "toolbar.print"),
+            "ui.print.open",
+            UiActOpts::enabled(print_enabled).reason(print_reason),
+        )
+        .split_with(print_trigger);
+
     let cvd_btn = b
-        .ui_act_with("toolbar.preview_filter", IconId::Eye, "Color Vision Preview", "", UiActOpts::enabled(is_canvas).reason(need_canvas))
+        .ui_act_with(
+            "toolbar.preview_filter",
+            IconId::Eye,
+            tr(locale, "toolbar.preview_filter"),
+            "",
+            UiActOpts::enabled(is_canvas).reason(need_canvas),
+        )
         .with_dropdown(vec![
             b.cmd_opt("toolbar.cvd.normal", "Normal Vision", "ui.previewFilter.set", false, json!({ "filter": "normal" }), None),
             b.cmd_opt("toolbar.cvd.deut", "Deuteranopia", "ui.previewFilter.set", false, json!({ "filter": "deuteranopia" }), None),
@@ -263,10 +401,13 @@ fn export_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
         "toolbar.group.export",
         tr(locale, "menu.file.export").to_owned(),
         group_icon,
-        [vec![primary_export, preflight], vec![print_btn, cvd_btn]],
+        [vec![primary_export, preflight], vec![print_split, cvd_btn]],
     )
 }
 
+/// `Pane` (`2×2`, Neutral):
+/// - Row 0: `Navigator`, `Inspector`
+/// - Row 1: `Family`, `Split ▾`
 fn pane_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
     let b = &ctx.b;
     let locale = ctx.locale;
@@ -281,6 +422,9 @@ fn pane_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
     let insp_btn = b
         .ui_act("toolbar.pane_inspector", IconId::SidebarRight, tr(locale, "cmd.ui.inspector.toggle"), "ui.inspector.toggle", true, false)
         .with_active_fill(insp_open);
+    let family_btn = b
+        .ui_act("toolbar.pane_family", IconId::TreeStructure, tr(locale, "cmd.ui.family.toggle"), "ui.family.toggle", true, false)
+        .with_active_fill(family_open);
     let split_enabled = doc.total_sheet_count() > 0;
     let split_reason = (!split_enabled).then_some("Open or create a sheet to split the workspace");
     let mut split_btn = b
@@ -293,15 +437,12 @@ fn pane_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
         )
         .with_active_fill(app.split.enabled);
     split_btn.opens_split_menu = true;
-    let family_btn = b
-        .ui_act("toolbar.pane_family", IconId::TreeStructure, tr(locale, "cmd.ui.family.toggle"), "ui.family.toggle", true, false)
-        .with_active_fill(family_open);
     CaptionedGroupDef::grid(
         CaptionedGroupId::Pane,
         "toolbar.group.pane",
         tr(locale, "toolbar.group.pane").to_owned(),
         IconId::SquareSplitHorizontal,
-        [vec![nav_btn, insp_btn], vec![split_btn, family_btn]],
+        [vec![nav_btn, insp_btn], vec![family_btn, split_btn]],
     )
 }
 
@@ -337,12 +478,13 @@ pub(super) fn size_dropdown_btn(ctx: &GroupBuildCtx<'_>) -> BandItemSpec {
             b.cmd_opt(&format!("toolbar.canvas_size.{var}"), lbl, "ui.canvas.applyPreset", false, json!({}), Some(var))
         })
         .collect();
-    b.ui_act("toolbar.canvas_size", IconId::Ruler, "Size", "", true, false).with_dropdown(preset_opts)
+    b.ui_act("toolbar.canvas_size", IconId::Ruler, tr(locale, "toolbar.size"), "", true, false).with_dropdown(preset_opts)
 }
 
 pub(super) fn sort_dropdown_btn(ctx: &GroupBuildCtx<'_>) -> BandItemSpec {
     let b = &ctx.b;
-    b.ui_act("toolbar.sort", IconId::SortAz, "Sort", "", true, false).with_dropdown(vec![
+    let locale = ctx.locale;
+    b.ui_act("toolbar.sort", IconId::SortAz, tr(locale, "toolbar.sort"), "", true, false).with_dropdown(vec![
         b.cmd_opt("toolbar.sort.asc", "Sort Rows Ascending", "ui.table.sortRowsAsc", false, json!({}), None),
         b.cmd_opt("toolbar.sort.desc", "Sort Rows Descending", "ui.table.sortRowsDesc", false, json!({}), None),
         b.cmd_opt("toolbar.sort.titles", "Sort by Row Titles", "ui.table.sortByRowTitles", false, json!({}), None),

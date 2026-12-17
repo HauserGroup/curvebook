@@ -260,8 +260,7 @@ pub(super) fn render_graph_hud_overlays(
     let ov = GraphOverlayCtx { gs, doc, scene, mat_rect, paper_rect, tokens, locale: &app.locale, locale_preset: &app.locale_preset };
 
     // 3. Pairwise Significance Brackets & Compact Letter Display (CLD) HUD
-    let has_pairwise_results = doc.result_sheets.iter().any(|r| !r.pairwise_comparisons.is_empty());
-    if !gs.spec.comparisons.is_empty() || gs.spec.compact_letter_display.is_some() || has_pairwise_results {
+    if should_show_pairwise_cld_hud(gs, doc) {
         render_pairwise_cld_hud(ui, &ov, ctx_in.enabled, meta, intents);
     }
 
@@ -280,8 +279,22 @@ pub(super) fn render_graph_hud_overlays(
     render_graph_context_menu(ui, &canvas_ov, gs, state, meta, intents);
 }
 
+/// Return `true` when the Pairwise/CLD quick-action HUD pill should be rendered outside the
+/// figure paper on a graph canvas (`R36.3`).
+pub(super) fn should_show_pairwise_cld_hud(gs: &GraphSheet, doc: &ProjectDocument) -> bool {
+    let supports_categorical_pairwise =
+        matches!(gs.spec.kind, curvebook_doc::GraphKind::Column | curvebook_doc::GraphKind::Grouped | curvebook_doc::GraphKind::Contingency);
+    let has_pairwise_results = supports_categorical_pairwise && doc.result_sheets.iter().any(|r| !r.pairwise_comparisons.is_empty());
+    !gs.spec.comparisons.is_empty() || gs.spec.compact_letter_display.is_some() || has_pairwise_results
+}
+
+/// Top mat gutter clearance (in points) reserved for the Pairwise/CLD HUD on fit-to-window canvases.
+pub(super) fn pairwise_hud_clearance_pt(gs_opt: Option<&GraphSheet>, doc: &ProjectDocument, mat_rect: Rect) -> f32 {
+    if mat_rect.height() >= 180.0 && gs_opt.is_some_and(|gs| should_show_pairwise_cld_hud(gs, doc)) { 36.0 } else { 0.0 }
+}
+
 fn render_pairwise_cld_hud(ui: &mut egui::Ui, ov: &GraphOverlayCtx<'_>, enabled: bool, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
-    let GraphOverlayCtx { gs, doc, mat_rect, tokens, .. } = *ov;
+    let GraphOverlayCtx { gs, doc, mat_rect, paper_rect, tokens, .. } = *ov;
     let brackets_lbl = crate::i18n::tr(tokens.locale, "inspector.annotations.pw.brackets");
     let has_custom_brackets = gs.spec.comparisons.iter().any(|b| matches!(b.label_mode, curvebook_doc::BracketLabelMode::Custom(_)));
     let mode_lbl = match (gs.spec.comparisons.is_empty(), gs.spec.compact_letter_display.is_some()) {
@@ -290,17 +303,51 @@ fn render_pairwise_cld_hud(ui: &mut egui::Ui, ov: &GraphOverlayCtx<'_>, enabled:
         (true, true) => String::from("Letters Active"),
         (false, false) if has_custom_brackets => format!("{brackets_lbl} ({}, Typed text (custom))", gs.spec.comparisons.len()),
         (false, false) => format!("{brackets_lbl} ({})", gs.spec.comparisons.len()),
-        (true, false) => String::from("Pairwise / Letters"),
+        (true, false) => crate::i18n::tr(tokens.locale, "canvas.pairwise_letters").to_owned(),
     };
     let margin_x = tokens.metrics.space_sm;
-    let margin_y = 6.0_f32;
+    let pad = tokens.metrics.space_xs;
     let hud_h = 28.0_f32;
     let avail_w = mat_rect.width() - margin_x * 2.0;
-    if avail_w < 80.0 || mat_rect.height() < hud_h + margin_y * 2.0 {
+    if avail_w < 80.0 || mat_rect.height() < hud_h + pad * 2.0 {
         return;
     }
-    let hud_w = avail_w.min(320.0);
-    let hud_rect = Rect::from_min_size(pos2(mat_rect.right() - hud_w - margin_x, mat_rect.top() + margin_y), vec2(hud_w, hud_h));
+    let font_pt = tokens.metrics.font_ui_small_pt;
+    let mode_w = ui.painter().layout_no_wrap(mode_lbl.clone(), egui::FontId::proportional(font_pt), tokens.text_primary).size().x.ceil();
+    let cld_extra_w = if gs.spec.comparisons.len() > 6 && gs.spec.compact_letter_display.is_none() { 132.0 } else { 0.0 };
+    let est_pill_w = (mode_w + cld_extra_w + 32.0).min(avail_w).min(360.0);
+
+    // Place strictly in a clear mat gutter outside `paper_rect` so an interactive UI button is
+    // NEVER stamped inside white figure paper (`P2 #1`). If zoomed past all mat gutters, omit the
+    // floating pill — pairwise controls remain reachable via Insert > Pairwise Comparisons and the
+    // Inspector.
+    let top_gutter = paper_rect.top() - mat_rect.top();
+    let bot_gutter = mat_rect.bottom() - paper_rect.bottom();
+    let right_gutter = mat_rect.right() - paper_rect.right();
+    let left_gutter = paper_rect.left() - mat_rect.left();
+    let hud_rect = if top_gutter >= hud_h + pad * 2.0 {
+        let y = mat_rect.top() + ((top_gutter - hud_h) * 0.5).max(pad);
+        let right_edge = paper_rect.right().min(mat_rect.right() - margin_x);
+        let left_edge = (right_edge - est_pill_w).max(mat_rect.left() + margin_x);
+        Rect::from_min_max(pos2(left_edge, y), pos2(right_edge.max(left_edge + 80.0), y + hud_h))
+    } else if bot_gutter >= hud_h + pad * 2.0 {
+        let y = paper_rect.bottom() + ((bot_gutter - hud_h) * 0.5).max(pad);
+        let right_edge = paper_rect.right().min(mat_rect.right() - margin_x);
+        let left_edge = (right_edge - est_pill_w).max(mat_rect.left() + margin_x);
+        Rect::from_min_max(pos2(left_edge, y), pos2(right_edge.max(left_edge + 80.0), y + hud_h))
+    } else if right_gutter >= est_pill_w + pad * 2.0 {
+        let left_edge = paper_rect.right() + pad;
+        let right_edge = (left_edge + est_pill_w).min(mat_rect.right() - pad);
+        let y = paper_rect.top().max(mat_rect.top() + pad);
+        Rect::from_min_max(pos2(left_edge, y), pos2(right_edge, y + hud_h))
+    } else if left_gutter >= est_pill_w + pad * 2.0 {
+        let right_edge = paper_rect.left() - pad;
+        let left_edge = (right_edge - est_pill_w).max(mat_rect.left() + pad);
+        let y = paper_rect.top().max(mat_rect.top() + pad);
+        Rect::from_min_max(pos2(left_edge, y), pos2(right_edge, y + hud_h))
+    } else {
+        return;
+    };
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(hud_rect), |ui| {
         ui.set_clip_rect(mat_rect);
@@ -317,7 +364,7 @@ fn render_pairwise_cld_hud(ui: &mut egui::Ui, ov: &GraphOverlayCtx<'_>, enabled:
                             enabled,
                             crate::egui_shell::ui_kit::egui_button(
                                 ui,
-                                egui::RichText::new(&mode_lbl).size(tokens.metrics.font_ui_body_pt),
+                                egui::RichText::new(&mode_lbl).size(font_pt),
                                 crate::egui_shell::ui_kit::ButtonRole::Ghost,
                                 false,
                             ),

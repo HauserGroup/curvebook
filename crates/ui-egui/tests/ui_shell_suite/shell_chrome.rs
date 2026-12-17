@@ -331,11 +331,17 @@ fn r20_18_and_r20_9_logo_home_button_and_icon_only_undo_redo_tooltips() -> TestR
         assert_eq!(home.label, "Start");
         assert!(home.clipped_rect.width() >= 36.0 && home.clipped_rect.height() >= 24.0);
         let brand = settled_widget(&driver, "toolbar.brand_mark")?.clone();
+        let prefs = settled_widget(&driver, "toolbar.preferences")?.clone();
         let redo = settled_widget(&driver, "toolbar.redo")?.clone();
-        // #51: `toolbar.brand_mark` (About) lives in the right-hand Help group Row 2 while `toolbar.home`
-        // is a full-height anchor on the far left.
+        // Uniform 2×N Swiss Grid: `Home` is a 1×2 column (`toolbar.home` above `toolbar.preferences`) on
+        // the far left while `toolbar.brand_mark` (About) lives in the right-hand Help group Row 2.
         assert!(brand.clipped_rect.left() > redo.clipped_rect.right(), "brand_mark must sit in the right-hand Help group");
-        assert!(home.clipped_rect.height() >= 70.0 && home.clipped_rect.left() < redo.clipped_rect.left());
+        assert!(
+            home.clipped_rect.height() == 36.0
+                && prefs.clipped_rect.height() == 36.0
+                && (home.clipped_rect.left() - prefs.clipped_rect.left()).abs() <= 0.5
+                && home.clipped_rect.left() < redo.clipped_rect.left()
+        );
         driver.hover_widget_id("toolbar.home")?;
         assert!(driver.visible_tooltip_texts().iter().any(|t| t == "Start"));
         for (wid, key, sc) in [("toolbar.undo", "toolbar.undo", undo_sc), ("toolbar.redo", "toolbar.redo", redo_sc)] {
@@ -3599,9 +3605,10 @@ fn r29_9_action_strip_fixed_height_all_contexts_windows_linux_and_hidpi() -> Tes
         select_sheet(&mut driver.state_mut().app, "gs-r29")?;
         check_ctx(&mut driver, "graph")?;
         let export_rect = settled_widget(&driver, "toolbar.export_figure")?.clipped_rect;
+        let export_opts_rect = settled_widget(&driver, "toolbar.export_figure.options")?.clipped_rect;
         let gtype_rect = settled_widget(&driver, "toolbar.graph_type")?.clipped_rect;
-        assert_eq!(export_rect.size(), Vec2::splat(36.0));
-        assert_eq!(gtype_rect.size(), export_rect.size());
+        assert!((export_rect.union(export_opts_rect).width() - 44.0).abs() <= 0.6 && (export_rect.height() - 36.0).abs() <= 0.5);
+        assert!((gtype_rect.width() - 36.0).abs() <= 0.6 && (gtype_rect.height() - 36.0).abs() <= 0.5);
         let has_resting_bg_in = |drv: &EguiHumanPathDriver<'_, TopChromeHarnessState>, rect: egui::Rect| -> bool {
             fn walk(s: &egui::Shape, rect: egui::Rect) -> bool {
                 match s {
@@ -3658,7 +3665,8 @@ fn r29_9_action_strip_fixed_height_all_contexts_windows_linux_and_hidpi() -> Tes
         driver.set_viewport(ViewportMetrics::new(1024.0, 640.0, 1.0));
         driver.run_settled();
         assert_tier_heights(&driver, host_menu, "narrow_graph")?;
-        assert_eq!(settled_widget(&driver, "toolbar.export_figure")?.clipped_rect.size(), Vec2::splat(36.0));
+        assert_eq!(settled_widget(&driver, "toolbar.export_figure")?.clipped_rect.size(), Vec2::new(28.0, 36.0));
+        assert_eq!(settled_widget(&driver, "toolbar.export_figure.options")?.clipped_rect.size(), Vec2::new(16.0, 36.0));
         driver.hover_widget_id("toolbar.export_figure")?;
         assert!(!driver.visible_tooltip_texts().is_empty(), "icon-only toolbar action must expose a tooltip");
 
@@ -4105,10 +4113,10 @@ fn r31_3_compact_toolbar_auto_and_preferences_rollback_and_platform_delta() -> T
     Ok(())
 }
 
-/// 3-tone landmark inks (`Cyan` create, `Purple` analysis, `Blue` export) on ~80% neutral ground
-/// (`docs/design-language.md` §2, §8): only `toolbar.text_color` keeps resting `Red`, and every
-/// toolbar glyph has a solid toolbar SVG.
-fn assert_three_tone_toolbar_landmarks(
+/// 4-role workflow landmark inks (`Cyan` create/import, `Purple` analysis/interpret, `Orange`
+/// primary `Change`, `Blue` export) on ~80% neutral ground (`docs/design-language.md` V2.2, §8):
+/// utility groups stay 100% neutral monochrome, and every toolbar glyph has a toolbar SVG.
+fn assert_four_role_toolbar_landmarks(
     marks: &[curvebook_ui_egui::egui_shell::frame_meta::ToolbarGridMark],
     captions: &[(&str, egui::Rect)],
     ctx: &str,
@@ -4126,16 +4134,32 @@ fn assert_three_tone_toolbar_landmarks(
     for (id, _, icon, ink) in &glyphs {
         assert!(icon.has_toolbar(), "{id} paints {icon:?} without a solid toolbar glyph ({ctx})");
         let expected = match *id {
-            "toolbar.new" | "toolbar.info_add_constant" | "toolbar.group.file" | "toolbar.group.sheet" => Ink::Cyan,
+            "toolbar.new" | "toolbar.new_sheet" | "toolbar.import" | "toolbar.group.file" | "toolbar.group.sheet" | "toolbar.group.import" => {
+                Ink::Cyan
+            }
             "toolbar.analyze" | "toolbar.interpret" | "toolbar.group.analysis" | "toolbar.group.interpret" => Ink::Purple,
+            "toolbar.exclude"
+            | "toolbar.graph_type"
+            | "toolbar.table_from_tab"
+            | "toolbar.layout_composer"
+            | "toolbar.info_add_constant"
+            | "toolbar.group.change" => Ink::Orange,
             "toolbar.export_figure" | "toolbar.export" | "toolbar.group.export" => Ink::Blue,
-            "toolbar.text_color" => Ink::Red,
             _ => Ink::Neutral,
         };
         assert_eq!(*ink, expected, "{id} uses unexpected toolbar ink ({ctx})");
     }
     for (group_id, caption) in captions {
-        if matches!(*group_id, "toolbar.group.home" | "toolbar.group.workspace") {
+        if matches!(
+            *group_id,
+            "toolbar.group.home"
+                | "toolbar.group.undo"
+                | "toolbar.group.clipboard"
+                | "toolbar.group.pane"
+                | "toolbar.group.workspace"
+                | "toolbar.group.write"
+                | "toolbar.group.text"
+        ) {
             for (id, _, _, ink) in glyphs.iter().filter(|(_, rect, ..)| caption.x_range().contains(rect.center().x)) {
                 assert_eq!(*ink, Ink::Neutral, "{id} in {group_id} must stay neutral ({ctx})");
             }
@@ -4143,101 +4167,38 @@ fn assert_three_tone_toolbar_landmarks(
     }
 }
 
-fn assert_toolbar_grid_cells_and_splits(
-    cells: &[(&str, egui::Rect, egui::Rect)],
-    split_cells: &[egui::Rect],
-    upper: f32,
-    locale: &str,
-    width: f64,
-) -> TestRes {
+fn assert_toolbar_grid_cells_and_splits(cells: &[(&str, egui::Rect, egui::Rect)], split_cells: &[egui::Rect], upper: f32) -> TestRes {
     let near = |a: f32, b: f32| (a - b).abs() <= 0.6;
     let lower = upper + 40.0;
-    let full_anchors = width >= 1200.0;
-    let is_en = locale == "en";
-    let anchor_w_ok = |w: f32| if is_en { near(w, 60.0) } else { w >= 59.4 };
-    let is_h_split_trigger =
-        |id: &str| id == "toolbar.new.options" || (!full_anchors && matches!(id, "toolbar.save.options" | "toolbar.paste_special"));
-    let is_v_anchor_main = |id: &str| full_anchors && matches!(id, "toolbar.save" | "toolbar.paste");
-    let is_v_anchor_trig = |id: &str| full_anchors && matches!(id, "toolbar.save.options" | "toolbar.paste_special");
-    let is_landmark_hero = |id: &str| {
-        matches!(
-            id,
-            "toolbar.new"
-                | "toolbar.info_add_constant"
-                | "toolbar.group.file"
-                | "toolbar.group.sheet"
-                | "toolbar.interpret"
-                | "toolbar.group.analysis"
-                | "toolbar.group.interpret"
-                | "toolbar.export_figure"
-                | "toolbar.export"
-                | "toolbar.group.export"
-        )
-    };
     for &(id, rect, icon) in cells {
-        if id == "toolbar.analyze" && near(rect.height(), 76.0) {
-            assert!(anchor_w_ok(rect.width()) && near(rect.top(), upper), "{id} anchor rect mismatch ({locale} {width}): {rect:?}");
-            assert!(
-                near(icon.width(), 32.0)
-                    && near(icon.height(), 32.0)
-                    && near(icon.center().x, rect.center().x)
-                    && near(icon.center().y, upper + 24.0),
-                "{id} anchor glyph mismatch ({locale} {width}): {icon:?} in {rect:?}"
-            );
-        } else if id == "toolbar.home" {
-            // #51: Home is a single-column full-height anchor (36x76 pt) after moving About to Help Row 2.
-            assert!(near(rect.width(), 36.0) && near(rect.height(), 76.0) && near(rect.top(), upper), "{id} tall home anchor mismatch: {rect:?}");
-            // A two-row anchor takes the anchor glyph size (`V8.1`), matching Save/Paste/Analyze.
-            assert!(
-                near(icon.width(), 32.0)
-                    && near(icon.height(), 32.0)
-                    && near(icon.center().x, rect.center().x)
-                    && near(icon.center().y, rect.center().y),
-                "{id} home anchor glyph mismatch: {icon:?} in {rect:?}"
-            );
-        } else if is_v_anchor_main(id) {
-            assert!(anchor_w_ok(rect.width()) && near(rect.height(), 48.0) && near(rect.top(), upper), "{id} split anchor top mismatch: {rect:?}");
-            assert!(
-                near(icon.width(), 32.0)
-                    && near(icon.height(), 32.0)
-                    && near(icon.center().x, rect.center().x)
-                    && near(icon.center().y, upper + 24.0),
-                "{id} split anchor glyph mismatch: {icon:?} in {rect:?}"
-            );
-        } else if is_v_anchor_trig(id) {
-            assert!(
-                anchor_w_ok(rect.width()) && near(rect.height(), 28.0) && near(rect.top(), upper + 48.0),
-                "{id} split anchor bottom mismatch: {rect:?}"
-            );
+        let is_split_trig = id.ends_with(".options") || id == "toolbar.paste_special";
+        let is_split_main = !is_split_trig && split_cells.iter().any(|sr| sr.contains_rect(rect.shrink(0.5)));
+        let expected_w = if is_split_trig {
+            16.0
+        } else if is_split_main {
+            28.0
         } else {
-            let expected_w = if is_h_split_trigger(id) { 24.0 } else { 36.0 };
-            assert!(near(rect.width(), expected_w) && near(rect.height(), 36.0), "{id} has an unexpected grid cell size: {rect:?}");
-            assert!(near(rect.top(), upper) || near(rect.top(), lower), "{id} falls between rows: {rect:?}");
-            let expected_icon = if is_landmark_hero(id) || id == "toolbar.analyze" { 24.0 } else { 22.0 };
-            let dx = (icon.center().x - rect.center().x).abs();
-            let dy = (icon.center().y - rect.center().y).abs();
-            assert!(
-                near(icon.width(), expected_icon) && near(icon.height(), expected_icon) && dy <= 0.6 && (dx <= 0.6 || (dx - 3.0).abs() <= 0.6),
-                "{id} uses a different glyph size or alignment: {icon:?} in {rect:?}"
-            );
-        }
+            36.0
+        };
+        assert!(near(rect.width(), expected_w) && near(rect.height(), 36.0), "{id} unexpected Uniform 2×N cell size: {rect:?}");
+        assert!(near(rect.top(), upper) || near(rect.top(), lower), "{id} falls between rows: {rect:?}");
+        assert!(
+            near(icon.width(), 22.0) && near(icon.height(), 22.0) && (icon.center().y - rect.center().y).abs() <= 0.6,
+            "{id} must use single uniform 22 pt icon size: {icon:?} in {rect:?}"
+        );
     }
-    assert_eq!(split_cells.len(), 3);
     let locate = |id| cells.iter().find(|(widget, ..)| *widget == id).map(|(_, rect, _)| *rect);
-    let left = locate("toolbar.new").ok_or("toolbar.new")?;
-    let right = locate("toolbar.new.options").ok_or("toolbar.new.options")?;
-    assert!(near(left.top(), right.top()) && near(right.left() - left.right(), 0.0));
-    assert!(split_cells.iter().any(|rect| *rect == left.union(right) && near(rect.width(), 60.0) && near(rect.height(), 36.0)));
-    for (main, options) in [("toolbar.save", "toolbar.save.options"), ("toolbar.paste", "toolbar.paste_special")] {
-        let first = locate(main).ok_or(main)?;
-        let second = locate(options).ok_or(options)?;
-        if full_anchors {
-            assert!(near(first.left(), second.left()) && near(second.top() - first.bottom(), 0.0));
-            assert!(split_cells.iter().any(|rect| *rect == first.union(second) && anchor_w_ok(rect.width()) && near(rect.height(), 76.0)));
-        } else {
-            assert!(near(first.top(), second.top()) && near(second.left() - first.right(), 0.0));
-            assert!(split_cells.iter().any(|rect| *rect == first.union(second) && near(rect.width(), 60.0) && near(rect.height(), 36.0)));
-        }
+    for (main, options) in [
+        ("toolbar.save", "toolbar.save.options"),
+        ("toolbar.new", "toolbar.new.options"),
+        ("toolbar.paste", "toolbar.paste_special"),
+        ("toolbar.table_clear", "toolbar.table_clear.options"),
+        ("toolbar.print", "toolbar.print.options"),
+    ] {
+        let left = locate(main).ok_or(main)?;
+        let right = locate(options).ok_or(options)?;
+        assert!(near(left.top(), right.top()) && near(right.left() - left.right(), 0.0));
+        assert!(split_cells.iter().any(|rect| *rect == left.union(right) && near(rect.width(), 44.0) && near(rect.height(), 36.0)));
     }
     Ok(())
 }
@@ -4258,7 +4219,7 @@ fn captioned_toolbar_all_four_views_share_one_rendered_grid() -> TestRes {
         ("grid-layout", &["sheet", "change", "arrange", "write", "text"]),
     ];
     let near = |a: f32, b: f32| (a - b).abs() <= 0.6;
-    for (locale, scale, width) in [("en", 1.0, 1440.0), ("de", 1.5, 1440.0), ("en", 1.0, 1024.0)] {
+    for (locale, scale, width) in [("en", 1.0, 1440.0), ("de", 1.5, 1440.0), ("de", 1.0, 1280.0), ("en", 1.0, 1024.0)] {
         let mut driver = ShellFixture::driver_for_locale(app.clone(), locale, scale, width, 900.0);
         let mut shared_anchors = None;
         for (sheet_id, contextual) in views {
@@ -4280,7 +4241,7 @@ fn captioned_toolbar_all_four_views_share_one_rendered_grid() -> TestRes {
             }
             let names: Vec<_> = captions.iter().map(|(id, _)| id.trim_start_matches("toolbar.group.")).collect();
             let (left_names, right_names) = (["home", "file", "undo", "clipboard"], ["export", "pane", "workspace"]);
-            if width >= 1440.0 {
+            if width >= 1280.0 {
                 let want: Vec<_> = left_names.into_iter().chain(contextual.iter().copied()).chain(right_names).collect();
                 assert_eq!(names, want, "{sheet_id} {locale} {width}");
             } else {
@@ -4289,42 +4250,24 @@ fn captioned_toolbar_all_four_views_share_one_rendered_grid() -> TestRes {
             let (_, caption) = captions.first().ok_or("missing toolbar caption")?;
             assert!(captions.iter().all(|(_, rect)| near(rect.top(), caption.top()) && near(rect.height(), 18.0)));
             let upper = caption.bottom() + 4.0;
-            assert_toolbar_grid_cells_and_splits(&cells, &split_cells, upper, locale, width)?;
-            for (group_id, caption) in &captions {
-                let group_cells: Vec<_> = cells.iter().filter(|(_, rect, _)| caption.x_range().contains(rect.center().x)).collect();
-                let left = group_cells.iter().map(|(_, rect, _)| rect.left()).fold(f32::INFINITY, f32::min);
-                assert!(left.is_finite(), "{group_id} has no controls");
-                if matches!(*group_id, "toolbar.group.file" | "toolbar.group.clipboard") {
-                    continue;
-                }
-                let is_tall_analyze = |id: &str, r: egui::Rect| id == "toolbar.analyze" && near(r.height(), 76.0);
-                let grid_left = if *group_id == "toolbar.group.analysis" {
-                    group_cells.iter().filter(|(id, r, _)| !is_tall_analyze(id, *r)).map(|(_, r, _)| r.left()).fold(f32::INFINITY, f32::min)
-                } else {
-                    left
-                };
-                for (id, rect, _) in group_cells {
-                    if is_tall_analyze(id, *rect) {
-                        continue;
-                    }
-                    let col = ((rect.left() - grid_left) / 40.0).round();
-                    assert!(near(rect.left(), grid_left + col * 40.0), "{id} falls between columns: {rect:?}");
-                }
-            }
-            assert_three_tone_toolbar_landmarks(marks, &captions, &format!("{sheet_id} {locale} {width}"));
-            if width >= 1440.0 {
-                assert_eq!(dividers.len(), captions.len() - 1);
-                for (divider, pair) in dividers.iter().zip(captions.windows(2)) {
+            assert_toolbar_grid_cells_and_splits(&cells, &split_cells, upper)?;
+            assert_four_role_toolbar_landmarks(marks, &captions, &format!("{sheet_id} {locale} {width}"));
+            if width >= 1280.0 {
+                let mut div_iter = dividers.iter();
+                for pair in captions.windows(2) {
                     let [(_, before), (after_id, after)] = pair else { continue };
+                    let divider = div_iter.next().ok_or("missing inter-group divider")?;
                     assert!(near(divider.width(), 12.0) && near(divider.top(), caption.top()));
-                    if *after_id == "toolbar.group.export" {
-                        assert!(divider.left() >= before.right() - 0.6 && near(divider.right(), after.left()));
-                    } else {
-                        assert!(near(before.right(), divider.left()) && divider.right() <= after.left() + 0.6);
+                    assert!(near(before.right(), divider.left()) && divider.right() <= after.left() + 0.6);
+                    if *after_id == "toolbar.group.export" && after.left() - divider.right() >= 36.0 {
+                        let leading = div_iter.next().ok_or("missing leading divider on left edge of Export")?;
+                        assert!(near(leading.width(), 12.0) && near(leading.top(), caption.top()));
+                        assert!(leading.left() >= divider.right() + 23.5 && near(leading.right(), after.left()));
                     }
                 }
+                assert!(div_iter.next().is_none(), "unexpected extra toolbar divider on {sheet_id} ({locale} {width})");
             }
-            let anchors: Vec<_> = cells.iter().take(13).map(|(id, rect, icon)| ((*id).to_owned(), *rect, *icon)).collect();
+            let anchors: Vec<_> = cells.iter().take(16).map(|(id, rect, icon)| ((*id).to_owned(), *rect, *icon)).collect();
             if let Some(previous) = &shared_anchors {
                 assert_eq!(&anchors, previous, "left landmark controls moved on {sheet_id} ({locale} {width})");
             } else {
@@ -4434,7 +4377,7 @@ fn r31_5_toolbar_wired_controls_and_contextual_text_selection() -> TestRes {
     driver.click_widget_id("toolbar.graph_options")?;
     assert_present(&driver, &["toolbar.go_to_source_data"], "graph options");
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
-    driver.click_widget_id("toolbar.draw_shape")?;
+    driver.click_widget_id("toolbar.draw_shape.options")?;
     assert_present(&driver, &["toolbar.compact_letter_display"], "draw options");
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
     assert!(check_duplicate_workspace_controls(driver.frame_meta()).is_empty());
@@ -4500,13 +4443,28 @@ fn split_and_menu_buttons_open_on_alt_down_and_meet_wcag_target_size() -> TestRe
     select_sheet(&mut driver.state_mut().app, "ds-col13")?;
     driver.run_settled();
 
-    // 1. Both halves of every split button meet WCAG 2.5.8 (>= 24x24 pt).
-    for id in ["toolbar.new", "toolbar.new.options", "toolbar.save", "toolbar.save.options", "toolbar.paste", "toolbar.paste_special"] {
-        let entry = driver.frame_meta().entries.iter().find(|e| e.widget_id == id).ok_or_else(|| format!("missing split half `{id}`"))?;
+    // 1. Mode 2 paired split geometry (`28 × 36 pt` primary half + `16 × 36 pt` compact chevron,
+    // WCAG 2.2 SC 2.5.8 Equivalent via right-click on primary half + Alt+Down + menus/Ctrl+K).
+    for (main_id, trig_id) in [
+        ("toolbar.new", "toolbar.new.options"),
+        ("toolbar.save", "toolbar.save.options"),
+        ("toolbar.paste", "toolbar.paste_special"),
+        ("toolbar.table_clear", "toolbar.table_clear.options"),
+        ("toolbar.analyze", "toolbar.analyze.options"),
+        ("toolbar.export", "toolbar.export.options"),
+        ("toolbar.print", "toolbar.print.options"),
+    ] {
+        let main = driver.frame_meta().entries.iter().find(|e| e.widget_id == main_id).ok_or_else(|| format!("missing split main `{main_id}`"))?;
+        let trig = driver.frame_meta().entries.iter().find(|e| e.widget_id == trig_id).ok_or_else(|| format!("missing split trigger `{trig_id}`"))?;
         assert!(
-            entry.unclipped_rect.width() >= 24.0 && entry.unclipped_rect.height() >= 24.0,
-            "split half `{id}` below WCAG 2.5.8 24x24 pt minimum: {:?}",
-            entry.unclipped_rect
+            main.unclipped_rect.width() >= 27.5 && main.unclipped_rect.height() >= 35.5,
+            "split main `{main_id}` below 28x36 pt minimum: {:?}",
+            main.unclipped_rect
+        );
+        assert!(
+            trig.unclipped_rect.width() >= 15.5 && trig.unclipped_rect.height() >= 35.5,
+            "split chevron `{trig_id}` below 16x36 pt minimum: {:?}",
+            trig.unclipped_rect
         );
     }
 
@@ -4521,7 +4479,7 @@ fn split_and_menu_buttons_open_on_alt_down_and_meet_wcag_target_size() -> TestRe
         driver.press_egui_key(Key::Escape, Modifiers::NONE);
     }
 
-    // 3. Alt+Down on both horizontal split (`toolbar.new`) and vertical anchor split (`toolbar.save`) opens their dropdown menu.
+    // 3. Alt+Down AND right-click on primary half open split dropdowns (V7.6 + WCAG 2.5.8 Equivalent).
     for (focus_id, expected_a, expected_b) in
         [("toolbar.new", "toolbar.new.project", "toolbar.new.template"), ("toolbar.save", "toolbar.save.default", "toolbar.save_as")]
     {
@@ -4530,6 +4488,15 @@ fn split_and_menu_buttons_open_on_alt_down_and_meet_wcag_target_size() -> TestRe
         driver.run_settled();
         driver.press_egui_key(Key::ArrowDown, Modifiers::ALT);
         assert!(has_widget(&driver, expected_a) && has_widget(&driver, expected_b), "Alt+Down on focused {focus_id} should open its split dropdown");
+        driver.press_egui_key(Key::Escape, Modifiers::NONE);
+
+        let main_center = driver.frame_meta().find_by_widget_id(focus_id).ok_or(focus_id)?.clipped_rect.center();
+        driver.click_at_button(
+            main_center,
+            curvebook_ui_egui::interaction::PointerButton::Secondary,
+            curvebook_ui_egui::interaction::KeyModifiers::default(),
+        )?;
+        assert!(has_widget(&driver, expected_a) && has_widget(&driver, expected_b), "Right-click on {focus_id} should open its split dropdown");
         driver.press_egui_key(Key::Escape, Modifiers::NONE);
     }
     Ok(())

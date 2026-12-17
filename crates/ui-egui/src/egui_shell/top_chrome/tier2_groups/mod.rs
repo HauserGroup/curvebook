@@ -285,11 +285,12 @@ pub(super) fn collect_ribbon_zones(input: RibbonZonesInput<'_>) -> Tier2RibbonZo
     Tier2RibbonZones { left_global, middle_contextual, right_global }
 }
 
-/// Assign 3-tone landmark inks (`Cyan` create, `Purple` analysis, `Blue` export) across the
-/// captioned toolbar band, leaving ~80% of glyphs `Neutral` (`docs/design-language.md` §2, §8).
+/// Assign 4-role landmark inks (`Cyan` create/import, `Purple` analysis/interpret, `Orange` primary
+/// per-sheet `Change`, `Blue` export) across the Uniform 2×N Swiss Grid toolbar band, keeping ~80% of
+/// glyphs and 100% of utility groups `Neutral` (`docs/design-language.md` V2.2, §8).
 pub(super) fn apply_landmark_inks(groups: &mut [CaptionedGroupDef]) {
     for group in groups {
-        for item in group.anchor.iter_mut().chain(group.rows.iter_mut().flatten()).chain(group.icon_only_rows.iter_mut().flatten()) {
+        for item in group.rows.iter_mut().flatten() {
             for act in std::iter::once(&mut item.action).chain(item.split_trigger.as_mut()) {
                 act.ink = landmark_ink_for_widget(&act.widget_id);
             }

@@ -583,12 +583,18 @@ pub(super) fn emit_action_fields(
         }
         return;
     }
-    if matches!(widget_id, "toolbar.extract_rearrange" | "toolbar.transform_run") {
+    let transform_kind = match widget_id {
+        "toolbar.extract_rearrange" | "toolbar.transform_run" => Some(crate::egui_shell::transform_modals::TransformModalKind::ExtractAndRearrange),
+        "toolbar.sheet_transpose" => Some(crate::egui_shell::transform_modals::TransformModalKind::Transpose),
+        "toolbar.normalize_simulate.normalize" => Some(crate::egui_shell::transform_modals::TransformModalKind::Normalize),
+        "toolbar.normalize_simulate.baseline" => Some(crate::egui_shell::transform_modals::TransformModalKind::RemoveBaseline),
+        "toolbar.normalize_simulate.transform" => Some(crate::egui_shell::transform_modals::TransformModalKind::TransformValues),
+        "toolbar.sample.prune" => Some(crate::egui_shell::transform_modals::TransformModalKind::PruneRows),
+        _ => None,
+    };
+    if let Some(kind) = transform_kind {
         if let Some(sid) = params.get("sheet_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-            intents.push(UiIntent::OpenTransformModal {
-                sheet_id: curvebook_doc::SheetId::new(sid),
-                kind: crate::egui_shell::transform_modals::TransformModalKind::ExtractAndRearrange,
-            });
+            intents.push(UiIntent::OpenTransformModal { sheet_id: curvebook_doc::SheetId::new(sid), kind });
         }
         return;
     }

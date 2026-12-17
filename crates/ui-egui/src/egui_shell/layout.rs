@@ -254,28 +254,16 @@ impl LayoutMetrics {
         Self::CANONICAL
     }
 
-    /// Square cell used by the toolbar grid (`36 pt`: `28 pt` min target + `8 pt` `space_md`; `R31.7`).
+    /// Square cell used by the Uniform 2×N Swiss Grid toolbar (`36 pt`: `28 pt` min target + `8 pt` `space_md`; `V4.8`, `R36.3`).
     #[must_use]
     pub const fn toolbar_cell_pt(self) -> f32 {
         self.min_toolbar_target_pt + self.space_md
     }
 
-    /// Minimum width of a labelled two-row toolbar anchor button (`60 pt`; `R31.7`, `D17`).
+    /// Total height of the two-row toolbar icon body (`76 pt`: two `36 pt` rows + `4 pt` gap; `V4.8`, `R36.3`).
     #[must_use]
-    pub const fn toolbar_anchor_w_pt(self) -> f32 {
-        self.toolbar_cell_pt() + self.space_xxl
-    }
-
-    /// Height of a labelled two-row toolbar anchor button (`76 pt`: two `36 pt` rows + `4 pt` gap; `R31.7`, `D17`).
-    #[must_use]
-    pub const fn toolbar_anchor_h_pt(self) -> f32 {
+    pub const fn toolbar_grid_body_h_pt(self) -> f32 {
         self.toolbar_cell_pt() * 2.0 + self.space_xs
-    }
-
-    /// Upper icon-segment height inside a two-row toolbar anchor button (`48 pt`, leaving a `28 pt` label/dropdown half; `R31.7`, `V7.6`).
-    #[must_use]
-    pub const fn toolbar_anchor_icon_h_pt(self) -> f32 {
-        self.toolbar_anchor_h_pt() - self.min_toolbar_target_pt
     }
 
     /// Shared caption lane above both rows of toolbar controls.
@@ -700,7 +688,7 @@ mod tests {
             is_rtl: false,
         };
         assert_eq!(metrics.toolbar_cell_pt(), 36.0);
-        assert_eq!((metrics.toolbar_anchor_w_pt(), metrics.toolbar_anchor_h_pt(), metrics.toolbar_anchor_icon_h_pt()), (60.0, 76.0, 48.0));
+        assert_eq!(metrics.toolbar_grid_body_h_pt(), 76.0);
         assert_eq!(metrics.top_chrome_height_for_host(false), 142.0);
         assert_eq!(metrics.top_chrome_height_for_host(true), 152.0);
         assert_eq!(metrics.top_chrome_height_for_mode(false, true), 80.0);

@@ -86,7 +86,7 @@ fn textbox_markdown(driver: &EguiHumanPathDriver<'_, ShellTestState>, gs_id: &Sh
 }
 
 fn insert_draw_item(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, item_wid: &str) -> TestRes {
-    driver.click_widget_id("toolbar.draw_shape")?;
+    driver.click_widget_id("toolbar.draw_shape.options")?;
     driver.click_widget_id(item_wid)?;
     ensure(driver.state().last_intent_error.is_none(), format!("intent error inserting `{item_wid}`: {:?}", driver.state().last_intent_error))
 }

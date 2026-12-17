@@ -288,7 +288,22 @@ fn is_target_size_exempt_entry(entry: &FrameInspectNodeMeta) -> bool {
     if matches!(entry.role.to_ascii_lowercase().as_str(), "gridcell" | "splitter") {
         return true;
     }
-    is_canvas_manipulation_handle(entry.widget_id.as_str())
+    if is_canvas_manipulation_handle(entry.widget_id.as_str()) {
+        return true;
+    }
+    is_compact_toolbar_split_chevron(entry)
+}
+
+/// Narrow WCAG 2.2 SC 2.5.8 **Equivalent** exception strictly for compact `16 × 36 pt` Mode 2
+/// paired split-button chevrons inside the Tier-2 Uniform 2×N Swiss Grid toolbar (`V7.6`, `R36.3`).
+///
+/// The same dropdown menu is reachable via right-click on the adjacent `28 × 36 pt` primary half,
+/// `Alt+Down` keyboard activation, the Tier-1 menu bar, and the `Ctrl+K` command palette. Any
+/// split chevron narrower than `15.5 pt` or shorter than `27.5 pt` still fails the gate.
+fn is_compact_toolbar_split_chevron(entry: &FrameInspectNodeMeta) -> bool {
+    let id = entry.widget_id.as_str();
+    let is_split_trigger = id.starts_with("toolbar.") && (id.ends_with(".options") || id == "toolbar.paste_special");
+    is_split_trigger && entry.unclipped_rect.width() >= 15.5 && entry.unclipped_rect.height() >= 27.5
 }
 
 fn is_canvas_manipulation_handle(id: &str) -> bool {
@@ -619,6 +634,9 @@ fn duplicate_control_option_key(entry: &FrameInspectNodeMeta, command_id: &str) 
     }
     if command_id == "ui.analyze.quick" {
         return entry.label.trim().to_ascii_lowercase();
+    }
+    if matches!(command_id, "transform.run" | "graph.addAnnotation") && entry.widget_id.starts_with("toolbar.") {
+        return entry.widget_id.clone();
     }
     String::new()
 }

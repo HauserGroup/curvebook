@@ -2,12 +2,11 @@
 
 use egui::Color32;
 
-/// Canonical logical-point icon sizes (`docs/design-language.md` V8.1, `R31.7`).
+/// Canonical logical-point icon sizes (`docs/design-language.md` V8.1, Uniform 2×N Swiss Grid).
+///
+/// Every standard Tier-2 toolbar action renders at this single uniform size (`22.0 pt`); double-height
+/// `32 pt` anchor icons and `14 pt` inline-label toolbar buttons are permanently retired.
 pub const ICON_TOOLBAR_PT: f32 = 22.0;
-/// Slightly heavier optical size for non-anchor 3-tone toolbar landmark heroes (`New`, `+ Constant`, `Interpret`, `Export`).
-pub const ICON_TOOLBAR_HERO_PT: f32 = 24.0;
-/// Large glyph size for two-row `60 × 76 pt` labelled toolbar anchor buttons (`Save`, `Paste`, `Analyze`; `V8.1`, `D17`).
-pub const ICON_TOOLBAR_ANCHOR_PT: f32 = 32.0;
 pub const ICON_INLINE_PT: f32 = 16.0;
 pub const ICON_TEXT_PT: f32 = 14.0;
 pub const ICON_BADGE_PT: f32 = 12.0;
@@ -21,27 +20,31 @@ pub const TOOLBAR_DISABLED_ALPHA: f32 = 0.35;
 pub const fn toolbar_disabled_alpha(mode: crate::theme::UiThemeMode) -> f32 {
     match mode {
         crate::theme::UiThemeMode::Light => TOOLBAR_DISABLED_ALPHA,
-        crate::theme::UiThemeMode::Dark => 0.52,
-        crate::theme::UiThemeMode::HighContrast => 0.65,
+        crate::theme::UiThemeMode::Dark => 0.60,
+        crate::theme::UiThemeMode::HighContrast => 0.74,
     }
 }
 
-/// Icon weight (`docs/design-language.md` §8, V8.7).
+/// Icon weight (`docs/design-language.md` §8, V8.2, V8.7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum IconWeight {
-    /// Outline weight used at rest on actions, badges, rails, and tabs.
+    /// Outlined (`fill=0`) Material Symbols Rounded `wght=500` (or standardized `24×24`
+    /// CurveBook scientific) glyph used at rest across actions, badges, rails, and tabs.
     Regular,
-    /// Filled weight used strictly for selected/open rails, tabs, and toggles (V8.7).
+    /// Filled (`fill=1`) weight used strictly for selected/open rails, tabs, and toggles (V8.7).
     Fill,
-    /// Solid single-colour Material Symbols Rounded (or CurveBook-own solid) glyph for chrome and toolbar (§8, V8.2).
+    /// Single-colour toolbar-band glyph sharing the unified `fill=0` Material Symbols Rounded
+    /// `wght=500` family so toolbar and chrome never morph between incompatible icon sets (§8, V8.2).
     Toolbar,
 }
 
-/// Flexoki accent ink for toolbar and chrome icons (`docs/design-language.md` §2, §8).
+/// Flexoki accent ink for toolbar and chrome icons (`docs/design-language.md` §2, V2.2, §8).
 ///
-/// The captioned toolbar band keeps ~80% of glyphs `Neutral` and uses 3 landmark tones (`Cyan` for
-/// creation, `Purple` for analysis, `Blue` for export) without resting button backgrounds; `Red` is
-/// reserved for font colour and hover/press destructive feedback.
+/// The captioned Uniform 2×N Swiss Grid toolbar keeps ~80% of glyphs `Neutral` (including 100% of
+/// utility groups `Home`, `Undo`, `Clipboard`, `Pane`, `Help`, `Insert`, `Text`) and reserves Flexoki
+/// ink strictly for the 4 scientific workflow landmark roles (`Cyan` create/import, `Purple` analysis/
+/// interpret, `Orange` primary per-sheet `Change`, `Blue` export); `Red` is reserved for hover/press
+/// destructive feedback only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ToolbarIconInk {
     #[default]
@@ -83,9 +86,9 @@ pub struct IconSpec {
     pub fill_asset_path: Option<&'static str>,
     /// Optional embedded fill-weight SVG source (V8.7).
     pub fill_svg: Option<&'static str>,
-    /// Optional repository-relative path to the solid toolbar-band glyph (§8, V8.2).
+    /// Optional repository-relative path to the toolbar-band glyph (§8, V8.2).
     pub toolbar_asset_path: Option<&'static str>,
-    /// Optional embedded solid toolbar-band glyph (§8, V8.2).
+    /// Optional embedded toolbar-band glyph (§8, V8.2).
     pub toolbar_svg: Option<&'static str>,
 }
 
@@ -148,130 +151,130 @@ const fn matches_icon_id(a: IconId, b: IconId) -> bool {
 }
 
 define_icon_registry! {
-    AlignLeft => ("align_left", "base/align-left.svg", None, ("material/align_horizontal_left-fill.svg")),
-    ArrowUUpLeft => ("arrow_u_up_left", "base/arrow-u-up-left.svg", None, ("material/undo-fill.svg")),
-    ArrowUUpRight => ("arrow_u_up_right", "base/arrow-u-up-right.svg", None, ("material/redo-fill.svg")),
-    ArrowsClockwise => ("arrows_clockwise", "base/arrows-clockwise.svg", None, ("material/sync-fill.svg")),
-    Axes => ("axes", "axes.svg", None, ("axes_solid.svg")),
-    BarChart => ("bar_chart", "bar_chart.svg", ("bar_chart_fill.svg"), ("material/bar_chart-fill.svg")),
-    Bolt => ("bolt", "material/bolt-fill.svg", None, ("material/bolt-fill.svg")),
-    BookOpen => ("book_open", "base/book-open.svg", None, ("material/menu_book-fill.svg")),
-    BoxWhisker => ("box_whisker", "box_whisker.svg", None, ("material/candlestick_chart-fill.svg")),
-    CaretDoubleLeft => ("caret_double_left", "base/caret-double-left.svg", None, None),
-    CaretDoubleRight => ("caret_double_right", "base/caret-double-right.svg", None, None),
-    CaretLeft => ("caret_left", "base/caret-left.svg", None, None),
-    CaretRight => ("caret_right", "base/caret-right.svg", None, None),
-    ChartDonut => ("chart_donut", "base/chart-donut.svg", None, None),
-    ChartLineUp => ("chart_line_up", "base/chart-line-up.svg", None, ("material/show_chart-fill.svg")),
-    Check => ("check", "base/check.svg", None, None),
-    CheckCircle => ("check_circle", "base/check-circle.svg", ("base/check-circle-fill.svg"), None),
-    CirclesThreePlus => ("circles_three_plus", "base/circles-three-plus.svg", None, ("material/workspaces-fill.svg")),
-    ClipboardText => ("clipboard_text", "base/clipboard-text.svg", None, ("material/content_paste-fill.svg")),
-    Code => ("code", "base/code.svg", None, None),
-    ColumnsPlusRight => ("columns_plus_right", "base/columns-plus-right.svg", None, ("material/add_column_right-fill.svg")),
-    ContingencyGrid => ("contingency_grid", "contingency_grid.svg", None, ("material/table_view-fill.svg")),
-    Copy => ("copy", "base/copy.svg", None, ("material/content_copy-fill.svg")),
-    CopySimple => ("copy_simple", "base/copy-simple.svg", None, None),
-    Crop => ("crop", "base/crop.svg", None, ("material/crop-fill.svg")),
-    Crosshair => ("crosshair", "base/crosshair.svg", ("base/crosshair-fill.svg"), None),
+    AlignLeft => ("align_left", "material/align_horizontal_left.svg", None, ("material/align_horizontal_left.svg")),
+    ArrowUUpLeft => ("arrow_u_up_left", "material/undo.svg", None, ("material/undo.svg")),
+    ArrowUUpRight => ("arrow_u_up_right", "material/redo.svg", None, ("material/redo.svg")),
+    ArrowsClockwise => ("arrows_clockwise", "material/sync.svg", None, ("material/sync.svg")),
+    Axes => ("axes", "axes.svg", None, ("axes.svg")),
+    BarChart => ("bar_chart", "bar_chart.svg", ("bar_chart_fill.svg"), ("bar_chart.svg")),
+    Bolt => ("bolt", "material/bolt.svg", ("material/bolt-fill.svg"), ("material/bolt.svg")),
+    BookOpen => ("book_open", "material/menu_book.svg", ("material/menu_book-fill.svg"), ("material/menu_book.svg")),
+    BoxWhisker => ("box_whisker", "material/candlestick_chart.svg", ("material/candlestick_chart-fill.svg"), ("material/candlestick_chart.svg")),
+    CaretDoubleLeft => ("caret_double_left", "material/keyboard_double_arrow_left-opsz24.svg", None, None),
+    CaretDoubleRight => ("caret_double_right", "material/keyboard_double_arrow_right-opsz24.svg", None, None),
+    CaretLeft => ("caret_left", "material/chevron_left-opsz24.svg", None, None),
+    CaretRight => ("caret_right", "material/chevron_right-opsz24.svg", None, None),
+    ChartDonut => ("chart_donut", "material/donut_small.svg", ("material/donut_small-fill.svg"), None),
+    ChartLineUp => ("chart_line_up", "material/show_chart.svg", None, ("material/show_chart.svg")),
+    Check => ("check", "material/check-opsz24.svg", None, None),
+    CheckCircle => ("check_circle", "material/check_circle.svg", ("material/check_circle-fill.svg"), None),
+    CirclesThreePlus => ("circles_three_plus", "material/workspaces.svg", ("material/workspaces-fill.svg"), ("material/workspaces.svg")),
+    ClipboardText => ("clipboard_text", "material/content_paste.svg", None, ("material/content_paste.svg")),
+    Code => ("code", "material/code.svg", None, None),
+    ColumnsPlusRight => ("columns_plus_right", "material/add_column_right.svg", ("material/add_column_right-fill.svg"), ("material/add_column_right.svg")),
+    ContingencyGrid => ("contingency_grid", "material/table_view.svg", ("material/table_view-fill.svg"), ("material/table_view.svg")),
+    Copy => ("copy", "material/content_copy.svg", ("material/content_copy-fill.svg"), ("material/content_copy.svg")),
+    CopySimple => ("copy_simple", "material/file_copy.svg", ("material/file_copy-fill.svg"), ("material/file_copy.svg")),
+    Crop => ("crop", "material/crop.svg", None, ("material/crop.svg")),
+    Crosshair => ("crosshair", "material/my_location.svg", ("material/my_location-fill.svg"), None),
     CurveBookMark => ("curvebook_mark", "curvebook_mark_duotone.svg", None, None),
-    CurveFit => ("curve_fit", "curve_fit.svg", None, ("curve_fit_solid.svg")),
-    CurvePlus => ("curve_plus", "analyze.svg", None, ("material/query_stats-fill.svg")),
-    DecimalZero => ("decimal_zero", "decimal_zero.svg", None, ("material/decimal_increase-fill.svg")),
+    CurveFit => ("curve_fit", "curve_fit.svg", None, ("curve_fit.svg")),
+    CurvePlus => ("curve_plus", "material/query_stats.svg", None, ("material/query_stats.svg")),
+    DecimalZero => ("decimal_zero", "material/decimal_increase.svg", None, ("material/decimal_increase.svg")),
     DiagnosticPlot => ("diagnostic_plot", "diagnostic_plot.svg", None, None),
-    Dice => ("dice", "material/casino-fill.svg", None, ("material/casino-fill.svg")),
-    DotsThree => ("dots_three", "base/dots-three.svg", None, ("material/more_horiz-fill.svg")),
-    DotsThreeCircle => ("dots_three_circle", "base/dots-three-circle.svg", None, None),
-    DownloadSimple => ("download_simple", "base/download-simple.svg", None, None),
-    ExcludeCell => ("exclude_cell", "exclude_cell.svg", None, ("material/grid_off-fill.svg")),
-    Export => ("export", "base/export.svg", None, ("material/ios_share-fill.svg")),
-    ExportTable => ("export_table", "export_table.svg", None, ("material/output-fill.svg")),
-    Eye => ("eye", "material/visibility-fill.svg", None, ("material/visibility-fill.svg")),
-    FilePlus => ("file_plus", "base/file-plus.svg", None, ("material/note_add-fill.svg")),
-    FileText => ("file_text", "base/file-text.svg", None, ("material/description-fill.svg")),
-    FloppyDisk => ("floppy_disk", "base/floppy-disk.svg", None, ("material/save-fill.svg")),
-    FlowArrow => ("flow_arrow", "base/flow-arrow.svg", None, ("material/schema-fill.svg")),
-    Folder => ("folder", "base/folder.svg", ("base/folder-fill.svg"), None),
-    FolderOpen => ("folder_open", "base/folder-open.svg", None, ("material/folder_open-fill.svg")),
-    Function => ("function", "base/function.svg", ("base/function-fill.svg"), ("material/function-fill.svg")),
-    Funnel => ("funnel", "base/funnel.svg", ("base/funnel-fill.svg"), ("material/filter_alt-fill.svg")),
-    Gear => ("gear", "base/gear.svg", None, None),
-    GitFork => ("git_fork", "base/git-fork.svg", ("base/git-fork-fill.svg"), ("material/alt_route-fill.svg")),
-    GithubLogo => ("github_logo", "base/github-logo.svg", None, None),
-    Globe => ("globe", "globe.svg", None, None),
-    HeatmapGrid => ("heatmap_grid", "heatmap_grid.svg", None, ("material/grid_on-fill.svg")),
-    Histogram => ("histogram", "histogram.svg", None, ("histogram_solid.svg")),
-    House => ("house", "base/house.svg", ("base/house-fill.svg"), ("material/home-fill.svg")),
-    Image => ("image", "base/image.svg", None, ("material/image-fill.svg")),
-    ImportTable => ("import_table", "import_table.svg", None, ("material/input-fill.svg")),
-    InfoCircle => ("info_circle", "base/info.svg", ("base/info-fill.svg"), None),
-    InfoCircleDoc => ("info_circle_doc", "info_sheet.svg", ("info_sheet_fill.svg"), ("material/description-fill.svg")),
-    LayoutMosaic => ("layout_mosaic", "layout_mosaic.svg", ("layout_mosaic_fill.svg"), ("material/dashboard-fill.svg")),
-    LettersAbc => ("letters_abc", "material/abc-fill.svg", None, ("material/abc-fill.svg")),
-    Link => ("link", "base/link.svg", None, ("material/link-fill.svg")),
-    LinkBreak => ("link_break", "base/link-break.svg", None, None),
-    ListBullets => ("list_bullets", "base/list-bullets.svg", None, None),
-    ListChecks => ("list_checks", "interpret.svg", None, ("material/checklist-fill.svg")),
-    ListNumbers => ("list_numbers", "base/list-numbers.svg", None, None),
-    MagnifyingGlass => ("magnifying_glass", "base/magnifying-glass.svg", ("base/magnifying-glass-fill.svg"), ("material/search-fill.svg")),
-    Minus => ("minus", "base/minus.svg", None, None),
-    MinusCircle => ("minus_circle", "base/minus-circle.svg", None, ("material/do_not_disturb_on-fill.svg")),
-    Note => ("note", "base/note.svg", None, None),
-    PairwiseBrackets => ("pairwise_brackets", "pairwise_brackets.svg", None, ("pairwise_brackets_solid.svg")),
-    Palette => ("palette", "base/palette.svg", None, ("material/palette-fill.svg")),
-    PcaBiplot => ("pca_biplot", "pca_biplot.svg", None, ("material/bubble_chart-fill.svg")),
-    PencilSimple => ("pencil_simple", "base/pencil-simple.svg", None, ("material/edit-fill.svg")),
+    Dice => ("dice", "material/casino.svg", ("material/casino-fill.svg"), ("material/casino.svg")),
+    DotsThree => ("dots_three", "material/more_horiz.svg", None, ("material/more_horiz.svg")),
+    DotsThreeCircle => ("dots_three_circle", "material/pending.svg", ("material/pending-fill.svg"), None),
+    DownloadSimple => ("download_simple", "material/download.svg", None, None),
+    ExcludeCell => ("exclude_cell", "material/grid_off.svg", ("material/grid_off-fill.svg"), ("material/grid_off.svg")),
+    Export => ("export", "material/ios_share.svg", None, ("material/ios_share.svg")),
+    ExportTable => ("export_table", "material/output.svg", None, ("material/output.svg")),
+    Eye => ("eye", "material/visibility.svg", ("material/visibility-fill.svg"), ("material/visibility.svg")),
+    FilePlus => ("file_plus", "material/note_add.svg", ("material/note_add-fill.svg"), ("material/note_add.svg")),
+    FileText => ("file_text", "material/article.svg", ("material/article-fill.svg"), ("material/article.svg")),
+    FloppyDisk => ("floppy_disk", "material/save.svg", ("material/save-fill.svg"), ("material/save.svg")),
+    FlowArrow => ("flow_arrow", "material/schema.svg", ("material/schema-fill.svg"), ("material/schema.svg")),
+    Folder => ("folder", "material/folder.svg", ("material/folder-fill.svg"), None),
+    FolderOpen => ("folder_open", "material/folder_open.svg", ("material/folder_open-fill.svg"), ("material/folder_open.svg")),
+    Function => ("function", "material/function.svg", None, ("material/function.svg")),
+    Funnel => ("funnel", "material/filter_alt.svg", ("material/filter_alt-fill.svg"), ("material/filter_alt.svg")),
+    Gear => ("gear", "material/settings.svg", ("material/settings-fill.svg"), ("material/settings.svg")),
+    GitFork => ("git_fork", "material/hub.svg", ("material/hub-fill.svg"), ("material/hub.svg")),
+    GithubLogo => ("github_logo", "brand/github-logo.svg", None, None),
+    Globe => ("globe", "material/language.svg", None, None),
+    HeatmapGrid => ("heatmap_grid", "material/grid_on.svg", ("material/grid_on-fill.svg"), ("material/grid_on.svg")),
+    Histogram => ("histogram", "histogram.svg", None, ("histogram.svg")),
+    House => ("house", "material/home.svg", ("material/home-fill.svg"), ("material/home.svg")),
+    Image => ("image", "material/image.svg", ("material/image-fill.svg"), ("material/image.svg")),
+    ImportTable => ("import_table", "material/input.svg", None, ("material/input.svg")),
+    InfoCircle => ("info_circle", "material/info.svg", ("material/info-fill.svg"), None),
+    InfoCircleDoc => ("info_circle_doc", "material/description.svg", ("material/description-fill.svg"), ("material/description.svg")),
+    LayoutMosaic => ("layout_mosaic", "material/dashboard.svg", ("material/dashboard-fill.svg"), ("material/dashboard.svg")),
+    LettersAbc => ("letters_abc", "material/abc.svg", None, ("material/abc.svg")),
+    Link => ("link", "material/link.svg", None, ("material/link.svg")),
+    LinkBreak => ("link_break", "material/link_off.svg", None, None),
+    ListBullets => ("list_bullets", "material/format_list_bulleted.svg", None, None),
+    ListChecks => ("list_checks", "material/checklist.svg", None, ("material/checklist.svg")),
+    ListNumbers => ("list_numbers", "material/format_list_numbered.svg", None, None),
+    MagnifyingGlass => ("magnifying_glass", "material/search.svg", None, ("material/search.svg")),
+    Minus => ("minus", "material/remove-opsz24.svg", None, None),
+    MinusCircle => ("minus_circle", "material/do_not_disturb_on.svg", ("material/do_not_disturb_on-fill.svg"), ("material/do_not_disturb_on.svg")),
+    Note => ("note", "material/sticky_note.svg", ("material/sticky_note-fill.svg"), None),
+    PairwiseBrackets => ("pairwise_brackets", "pairwise_brackets.svg", None, ("pairwise_brackets.svg")),
+    Palette => ("palette", "material/palette.svg", ("material/palette-fill.svg"), ("material/palette.svg")),
+    PcaBiplot => ("pca_biplot", "material/bubble_chart.svg", ("material/bubble_chart-fill.svg"), ("material/bubble_chart.svg")),
+    PencilSimple => ("pencil_simple", "material/edit.svg", ("material/edit-fill.svg"), ("material/edit.svg")),
     PlateMap => ("plate_map", "plate_map.svg", ("plate_map_fill.svg"), None),
-    Plus => ("plus", "base/plus.svg", None, None),
-    PlusCircle => ("plus_circle", "base/plus-circle.svg", None, ("material/add_circle-fill.svg")),
-    Printer => ("printer", "base/printer.svg", None, ("material/print-fill.svg")),
-    Prohibit => ("prohibit", "base/prohibit.svg", None, None),
-    PushPin => ("push_pin", "base/push-pin.svg", ("base/push-pin-fill.svg"), None),
-    Question => ("question", "base/question.svg", None, ("material/help-fill.svg")),
-    Quotes => ("quotes", "quotes.svg", None, ("material/format_quote-fill.svg")),
-    Ruler => ("ruler", "base/ruler.svg", ("base/ruler-fill.svg"), ("material/straighten-fill.svg")),
-    Scales => ("scales", "base/scales.svg", None, ("material/balance-fill.svg")),
-    ScatterCurve => ("scatter_curve", "scatter_curve.svg", ("scatter_curve_fill.svg"), ("material/scatter_plot-fill.svg")),
-    ScatterDots => ("scatter_dots", "scatter_dots.svg", None, ("material/grain-fill.svg")),
-    Scissors => ("scissors", "base/scissors.svg", None, ("material/content_cut-fill.svg")),
-    SealCheck => ("seal_check", "base/seal-check.svg", None, ("material/verified-fill.svg")),
-    Shapes => ("shapes", "base/shapes.svg", None, ("material/category-fill.svg")),
-    Shuffle => ("shuffle", "base/shuffle.svg", None, ("material/shuffle-fill.svg")),
-    SidebarRight => ("sidebar_right", "sidebar_right.svg", ("sidebar_right_fill.svg"), ("material/right_panel_open-fill.svg")),
-    SidebarSimple => ("sidebar_simple", "base/sidebar-simple.svg", ("base/sidebar-simple-fill.svg"), ("material/left_panel_open-fill.svg")),
-    Sigma => ("sigma", "sigma.svg", ("sigma_fill.svg"), ("material/functions-fill.svg")),
-    Sliders => ("sliders", "parameters.svg", None, ("material/tune-fill.svg")),
-    SlidersHorizontal => ("sliders_horizontal", "base/sliders-horizontal.svg", None, ("material/format_paint-fill.svg")),
-    Snowflake => ("snowflake", "base/snowflake.svg", ("base/snowflake-fill.svg"), ("material/ac_unit-fill.svg")),
-    SortAscending => ("sort_ascending", "base/sort-ascending.svg", None, None),
-    SortAz => ("sort_az", "sort_az.svg", None, ("material/sort_by_alpha-fill.svg")),
-    SquareSplitHorizontal => ("square_split_horizontal", "base/square-split-horizontal.svg", ("base/square-split-horizontal-fill.svg"), ("material/vertical_split-fill.svg")),
-    SquaresFour => ("squares_four", "base/squares-four.svg", ("base/squares-four-fill.svg"), None),
-    Stack => ("stack", "base/stack.svg", None, ("material/flip_to_front-fill.svg")),
-    StackPlus => ("stack_plus", "base/stack-plus.svg", None, ("material/library_add-fill.svg")),
-    Sticker => ("sticker", "base/sticker.svg", None, ("material/sticky_note_2-fill.svg")),
-    SurvivalSteps => ("survival_steps", "survival_steps.svg", None, ("survival_steps_solid.svg")),
-    Swap => ("swap", "base/swap.svg", None, ("material/swap_horiz-fill.svg")),
-    SwapVertical => ("swap_vertical", "material/swap_vert-fill.svg", None, ("material/swap_vert-fill.svg")),
-    Table => ("table", "table.svg", ("table_fill.svg"), ("material/table-fill.svg")),
-    Tag => ("tag", "base/tag.svg", None, ("material/sell-fill.svg")),
-    TextAa => ("text_aa", "base/text-aa.svg", None, ("material/match_case-fill.svg")),
-    TextAlignLeft => ("text_align_left", "base/text-align-left.svg", None, ("material/format_align_left-fill.svg")),
-    TextB => ("text_b", "base/text-b.svg", None, ("material/format_bold-fill.svg")),
-    TextColor => ("text_color", "material/format_color_text-fill.svg", None, ("material/format_color_text-fill.svg")),
-    TextDecrease => ("text_decrease", "material/text_decrease-fill.svg", None, ("material/text_decrease-fill.svg")),
-    TextH => ("text_h", "base/text-h.svg", None, None),
-    TextIncrease => ("text_increase", "material/text_increase-fill.svg", None, ("material/text_increase-fill.svg")),
-    TextItalic => ("text_italic", "base/text-italic.svg", None, ("material/format_italic-fill.svg")),
-    TextUnderline => ("text_underline", "base/text-underline.svg", None, ("material/format_underlined-fill.svg")),
-    Textbox => ("textbox", "base/textbox.svg", None, ("material/text_fields-fill.svg")),
-    Trash => ("trash", "base/trash.svg", None, ("material/delete-fill.svg")),
-    TreeStructure => ("tree_structure", "base/tree-structure.svg", ("base/tree-structure-fill.svg"), ("material/account_tree-fill.svg")),
+    Plus => ("plus", "material/add-opsz24.svg", None, None),
+    PlusCircle => ("plus_circle", "material/add_circle.svg", ("material/add_circle-fill.svg"), ("material/add_circle.svg")),
+    Printer => ("printer", "material/print.svg", ("material/print-fill.svg"), ("material/print.svg")),
+    Prohibit => ("prohibit", "material/block.svg", ("material/block-fill.svg"), None),
+    PushPin => ("push_pin", "material/keep.svg", ("material/keep-fill.svg"), None),
+    Question => ("question", "material/help.svg", ("material/help-fill.svg"), ("material/help.svg")),
+    Quotes => ("quotes", "material/history_edu.svg", None, ("material/history_edu.svg")),
+    Ruler => ("ruler", "material/straighten.svg", ("material/straighten-fill.svg"), ("material/straighten.svg")),
+    Scales => ("scales", "material/balance.svg", None, ("material/balance.svg")),
+    ScatterCurve => ("scatter_curve", "material/scatter_plot.svg", ("material/scatter_plot-fill.svg"), ("material/scatter_plot.svg")),
+    ScatterDots => ("scatter_dots", "material/grain.svg", None, ("material/grain.svg")),
+    Scissors => ("scissors", "material/content_cut.svg", None, ("material/content_cut.svg")),
+    SealCheck => ("seal_check", "material/verified.svg", ("material/verified-fill.svg"), ("material/verified.svg")),
+    Shapes => ("shapes", "material/category.svg", ("material/category-fill.svg"), ("material/category.svg")),
+    Shuffle => ("shuffle", "material/shuffle.svg", None, ("material/shuffle.svg")),
+    SidebarRight => ("sidebar_right", "material/right_panel_open.svg", ("material/right_panel_open-fill.svg"), ("material/right_panel_open.svg")),
+    SidebarSimple => ("sidebar_simple", "material/left_panel_open.svg", ("material/left_panel_open-fill.svg"), ("material/left_panel_open.svg")),
+    Sigma => ("sigma", "material/functions.svg", ("sigma_fill.svg"), ("material/functions.svg")),
+    Sliders => ("sliders", "material/tune.svg", None, ("material/tune.svg")),
+    SlidersHorizontal => ("sliders_horizontal", "material/format_paint.svg", ("material/format_paint-fill.svg"), ("material/format_paint.svg")),
+    Snowflake => ("snowflake", "material/ac_unit.svg", ("snowflake_fill.svg"), ("material/ac_unit.svg")),
+    SortAscending => ("sort_ascending", "material/sort.svg", None, None),
+    SortAz => ("sort_az", "material/sort_by_alpha.svg", None, ("material/sort_by_alpha.svg")),
+    SquareSplitHorizontal => ("square_split_horizontal", "material/vertical_split.svg", ("material/vertical_split-fill.svg"), ("material/vertical_split.svg")),
+    SquaresFour => ("squares_four", "material/grid_view.svg", ("material/grid_view-fill.svg"), None),
+    Stack => ("stack", "material/flip_to_front.svg", None, ("material/flip_to_front.svg")),
+    StackPlus => ("stack_plus", "material/library_add.svg", ("material/library_add-fill.svg"), ("material/library_add.svg")),
+    Sticker => ("sticker", "material/sticky_note_2.svg", ("material/sticky_note_2-fill.svg"), ("material/sticky_note_2.svg")),
+    SurvivalSteps => ("survival_steps", "survival_steps.svg", None, ("survival_steps.svg")),
+    Swap => ("swap", "material/swap_horiz.svg", None, ("material/swap_horiz.svg")),
+    SwapVertical => ("swap_vertical", "material/swap_vert.svg", None, ("material/swap_vert.svg")),
+    Table => ("table", "material/table.svg", ("material/table-fill.svg"), ("material/table.svg")),
+    Tag => ("tag", "material/sell.svg", ("material/sell-fill.svg"), ("material/sell.svg")),
+    TextAa => ("text_aa", "material/match_case.svg", None, ("material/match_case.svg")),
+    TextAlignLeft => ("text_align_left", "material/format_align_left.svg", None, ("material/format_align_left.svg")),
+    TextB => ("text_b", "material/format_bold.svg", None, ("material/format_bold.svg")),
+    TextColor => ("text_color", "material/format_color_text.svg", None, ("material/format_color_text.svg")),
+    TextDecrease => ("text_decrease", "material/text_decrease.svg", None, ("material/text_decrease.svg")),
+    TextH => ("text_h", "material/format_h1.svg", ("material/format_h1-fill.svg"), None),
+    TextIncrease => ("text_increase", "material/text_increase.svg", None, ("material/text_increase.svg")),
+    TextItalic => ("text_italic", "material/format_italic.svg", None, ("material/format_italic.svg")),
+    TextUnderline => ("text_underline", "material/format_underlined.svg", None, ("material/format_underlined.svg")),
+    Textbox => ("textbox", "material/text_fields.svg", None, ("material/text_fields.svg")),
+    Trash => ("trash", "material/delete.svg", ("material/delete-fill.svg"), ("material/delete.svg")),
+    TreeStructure => ("tree_structure", "material/account_tree.svg", ("material/account_tree-fill.svg"), ("material/account_tree.svg")),
     ViolinPlot => ("violin_plot", "violin_plot.svg", None, None),
-    WarningTriangle => ("warning_triangle", "base/warning.svg", ("base/warning-fill.svg"), None),
-    WizardHat => ("wizard_hat", "wizard_hat_solid.svg", None, ("wizard_hat_solid.svg")),
-    X => ("x", "base/x.svg", None, None),
-    XCircle => ("x_circle", "base/x-circle.svg", ("base/x-circle-fill.svg"), None),
+    WarningTriangle => ("warning_triangle", "material/warning.svg", ("material/warning-fill.svg"), None),
+    WizardHat => ("wizard_hat", "wizard_hat.svg", None, ("wizard_hat.svg")),
+    X => ("x", "material/close-opsz24.svg", None, None),
+    XCircle => ("x_circle", "material/cancel.svg", ("material/cancel-fill.svg"), None),
 }
 
 /// Canonical sheet-section icon (`docs/design-language.md` V8.2).
@@ -414,7 +417,7 @@ impl IconId {
         self.spec().fill_svg.is_some()
     }
 
-    /// Whether this icon provides a solid toolbar-band glyph (§8, V8.2).
+    /// Whether this icon provides a toolbar-band glyph (§8, V8.2).
     #[must_use]
     pub const fn has_toolbar(self) -> bool {
         self.spec().toolbar_svg.is_some()

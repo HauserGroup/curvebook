@@ -238,6 +238,7 @@ btn.import	Import	Importieren	Importar	Importer	インポート	가져오기	Imp
 btn.insert	Insert	Einfügen	Insertar	Insérer	挿入	삽입	Inserir	插入	插入	Inserisci	Invoegen	Wstaw	Вставить	Ekle	Indsæt	إدراج	הוסף
 btn.ok	OK	OK	Aceptar	OK	OK	확인	OK	确定	確定	OK	OK	OK	ОК	Tamam	OK	موافق	אישור
 btn.reset	Reset	Zurücksetzen	Restablecer	Réinitialiser	リセット	재설정	Redefinir	重置	重設	Ripristina	Opnieuw instellen	Przywróć domyślne	Сбросить	Sıfırla	Nulstil	إعادة تعيين	איפוס
+canvas.pairwise_letters	Pairwise / Letters	Paarweise / Buchstaben	Por pares / Letras	Par paires / Lettres	対比較 / 文字	쌍별 비교 / 문자	Par a par / Letras	两两比较 / 字母	成對比較 / 字母	A coppie / Lettere	Paarsgewijs / Letters	Parami / Litery	Попарно / Буквы	İkili / Harfler	Parvis / Bogstaver	زوجي / حروف	זוגי / אותיות
 cgt.hint.compatible	Compatible with the active data table's structure.	Kompatibel mit aktiver Datentabelle.	Compatible con la estructura de la tabla de datos activa.	Compatible avec la table active.	選択したデータテーブルと互換性があります。	활성 데이터 표 구조와 호환됩니다.	Compatível com a estrutura da tabela ativa.	与当前数据表结构兼容。	與目前資料表結構相容。	Compatibile con la tabella attiva.	Compatibel met actieve datatabel.	Zgodny z aktywną tabelą danych.	Совместимо с активной таблицей данных.	Etkin veri tablosu yapısıyla uyumlu.	Kompatibel med den aktive datatabels struktur.	متوافق مع بنية جدول البيانات النشط.	תואם למבנה טבלת הנתונים הפעילה.
 cgt.hint.cross_table	Cross-table option: check variable roles before applying	Tabellenübergreifend: Variablenrollen prüfen	Opción entre tablas: revisa los roles antes de aplicar	Option multi-tables : vérifier les rôles avant d'appliquer	他テーブル形式のグラフ: 変数ロールを確認してください	교차 테이블 옵션: 적용 전 변수 역할 확인	Opção entre tabelas: verifique os papéis antes de aplicar	跨表型图表：应用前请确认变量角色	跨表型圖表：套用前請確認變數角色	Opzione multi-tabella: verificare i ruoli delle variabili	Tabeloverschrijdend: controleer variabele rollen	Opcja międzytabelowa: sprawdź role zmiennych	Кросс-табличный тип: проверьте роли переменных	Tablolar arası seçenek: uygulamadan önce değişken rollerini kontrol edin	Mulighed på tværs af tabeller: kontrollér variabelroller før anvendelse	خيار عبر الجداول: تحقق من أدوار المتغيرات قبل التطبيق	אפשרות חוצת-טבלאות: בדוק תפקידי משתנים לפני החלה
 cgt.hint.paired	Paired/Repeated Measures detected: Before-After Paired Lines prioritized.	Gepaarte Messungen erkannt: Vorher-Nachher-Linien priorisiert.	Medidas pareadas detectadas: líneas pareadas priorizadas.	Mesures appariées détectées : courbes avant-après priorisées.	対応ありデータを検出: 前後ペア線を優先表示。	짝지은 측정 감지: 전후 대응선 우선.	Medidas pareadas detectadas: linhas pareadas priorizadas.	检测到配对/重复测量：优先显示前后配对线图。	偵測到配對/重複測量：優先顯示前後配對線圖。	Misure appaiate rilevate: linee prima-dopo prioritarie.	Gepaarde metingen gedetecteerd: voor-na-lijnen vooraan.	Wykryto pomiary parowane: linie przed-po na górze.	Обнаружены парные данные: показаны парные линии.	Eşleştirilmiş ölçümler saptandı: öncesi-sonrası çizgiler önde.	Parrede/gentagne målinger fundet: Parrede før-efter-linjer prioriteres.	تم اكتشاف قياسات مقترنة: أولوية لخطوط قبل وبعد.	זוהו מדידות מזווגות: עדיפות לקווי לפני-אחרי.
@@ -2474,13 +2475,25 @@ term_def.two_group.wilcoxon	Nonparametric signed-rank test for matched pairs com
 theme.dark	Dark	Dunkel	Oscuro	Sombre	ダーク	다크	Escuro	深色	深色	Scuro	Donker	Ciemny	Тёмная	Koyu	Mørk	داكن	כהה
 theme.high_contrast	High Contrast	Hoher Kontrast	Alto contraste	Contraste élevé	ハイコントラスト	고대비	Alto contraste	高对比度	高對比	Contrasto elevato	Hoog contrast	Wysoki kontrast	Высокая контрастность	Yüksek Karşıtlık	Høj kontrast	تباين عالٍ	ניגודיות גבוהה
 theme.light	Light	Hell	Claro	Clair	ライト	라이트	Claro	浅色	淺色	Chiaro	Licht	Jasny	Светлая	Açık	Lys	فاتح	בהיר
+toolbar.add_constant	+ Constant	+ Konstante	+ Constante	+ Constante	+ 定数	+ 상수	+ Constante	+ 常数	+ 常數	+ Costante	+ Constante	+ Stała	+ Константа	+ Sabit	+ Konstant	+ ثابت	+ קבוע
 toolbar.add_note	+ Note	+ Notiz	+ Nota	+ Note	+ ノート	+ 노트	+ Nota	+ 注释	+ 備註	+ Nota	+ Notitie	+ Notatka	+ Заметка	+ Not	+ Note	+ ملاحظة	+ הערה
+toolbar.align	Align	Ausrichten	Alinear	Aligner	整列	정렬	Alinhar	对齐	對齊	Allinea	Uitlijnen	Wyrównaj	Выровнять	Hizala	Juster	محاذاة	יישור
 toolbar.apply_pipeline	Apply	Anwenden	Aplicar	Appliquer	適用	적용	Aplicar	应用	套用	Applica	Toepassen	Zastosuj	Применить	Uygula	Anvend	تطبيق	החל
 toolbar.axes	Axes	Achsen	Ejes	Axes	軸	축	Eixos	坐标轴	座標軸	Assi	Assen	Osie	Оси	Eksenler	Akser	المحاور	צירים
+toolbar.clear_cells	Clear Cells	Zellen leeren	Borrar celdas	Effacer cellules	セルを消去	셀 지우기	Limpar células	清除单元格	清除儲存格	Cancella celle	Cellen wissen	Wyczyść komórki	Очистить ячейки	Hücreleri Temizle	Ryd celler	مسح الخلايا	נקה תאים
+toolbar.clone	Clone	Klonen	Clonar	Cloner	複製	복제	Clonar	克隆	複製	Clona	Klonen	Klonuj	Клонировать	Klonla	Klon	استنساخ	שכפול
+toolbar.convert	Convert	Umwandeln	Convertir	Convertir	変換	변환	Converter	转换	轉換	Converti	Converteren	Konwertuj	Преобразовать	Dönüştür	Konverter	تحويل	המרה
 toolbar.data_analyzed	Data Analyzed	Datenquelle	Datos analizados	Données analysées	解析データ	분석 데이터	Dados analisados	数据源	資料來源	Dati analizzati	Geanalyseerde gegevens	Analizowane dane	Данные	Veri Kaynağı	Analyserede data	البيانات	נתונים
+toolbar.decimals	Decimals	Dezimalen	Decimales	Décimales	小数桁	소수점	Decimais	小数位	小數位	Decimali	Decimalen	Miejsca dzies.	Знаки	Ondalık	Decimaler	عشرية	עשרוניות
+toolbar.equalize	Equalize	Abgleichen	Igualar	Égaliser	均一化	균등화	Igualar	统一缩放	統一縮放	Uniforma	Gelijkstellen	Wyrównaj skale	Выровнять	Eşitle	Udlign	موازنة	השוואה
+toolbar.equation	Equation	Gleichung	Ecuación	Équation	数式	수식	Equação	公式	公式	Equazione	Vergelijking	Równanie	Уравнение	Denklem	Ligning	معادلة	משוואה
+toolbar.exclude	Exclude	Ausschluss	Excluir	Exclure	除外	제외	Excluir	排除	排除	Escludi	Uitsluiten	Wyklucz	Исключить	Hariç Tut	Udelad	استبعاد	החרגה
 toolbar.export_svg	Export	Exportieren	Exportar	Exporter	書き出し	내보내기	Exportar	导出	匯出	Esporta	Exporteren	Eksportuj	Экспорт	Dışa Aktar	Eksportér	تصدير	ייצוא
 toolbar.extract_rearrange	Extract & Rearrange	Extrahieren & umordnen	Extraer y reorganizar	Extraire et réorganiser	抽出と並べ替え	추출 및 재배열	Extrair e reorganizar	提取与重排	擷取與重排	Estrai e riordina	Extraheren en herschikken	Wyodrębnij i zmień układ	Извлечь и перестроить	Ayıkla ve Yeniden Düzenle	Udtræk og omarranger	استخراج وإعادة ترتيب	חילוץ וסידור מחדש
+toolbar.extract_tab	Extract Tab	Tab extrahieren	Extraer pestaña	Extraire onglet	タブ抽出	탭 추출	Extrair aba	提取表格	擷取表格	Estrai scheda	Tab extraheren	Wyodrębnij	Извлечь лист	Sekme Çıkar	Udtræk fane	استخراج جدول	חלץ טבלה
 toolbar.format	Format	Formatieren	Formato	Formater	書式	서식	Formatar	格式	格式	Formato	Opmaak	Formatuj	Формат	Biçim	Format	تنسيق	עיצוב
+toolbar.format_axes	Format Axes	Achsen	Ejes	Axes	軸の書式	축 서식	Eixos	坐标轴	座標軸	Assi	Assen	Osie	Оси	Eksenler	Akser	تنسيق المحاور	עיצוב צירים
+toolbar.freeze	Freeze	Einfrieren	Congelar	Figer	固定	고정	Congelar	冻结	凍結	Blocca	Vastzetten	Zamróź	Заморозить	Dondur	Frys	تجميد	הקפאה
 toolbar.graph_type	Graph Type	Diagrammtyp	Tipo de gráfico	Type de graphique	グラフ種類	그래프 유형	Tipo de gráfico	图表类型	圖表類型	Tipo grafico	Grafiektype	Typ wykresu	Тип графика	Grafik Türü	Graftype	نوع الرسم	סוג גרף
 toolbar.group.analysis	Analysis	Analyse	Análisis	Analyse	解析	분석	Análise	分析	分析	Analisi	Analyse	Analiza	Анализ	Analiz	Analyse	التحليل	ניתוח
 toolbar.group.clipboard	Clipboard	Zwischenablage	Portapapeles	Presse-papiers	クリップボード	클립보드	Área de transferência	剪贴板	剪貼簿	Appunti	Klembord	Schowek	Буфер обмена	Pano	Udklipsholder	الحافظة	לוח
@@ -2490,20 +2503,54 @@ toolbar.group.sheet	Sheet	Blatt	Hoja	Feuille	シート	시트	Folha	工作表	�
 toolbar.group.text	Text	Text	Texto	Texte	テキスト	텍스트	Texto	文本	文字	Testo	Tekst	Tekst	Текст	Metin	Tekst	النص	טקסט
 toolbar.group.workspace	Workspace	Arbeitsbereich	Espacio de trabajo	Espace de travail	ワークスペース	작업 공간	Área de trabalho	工作区	工作區	Area di lavoro	Werkruimte	Obszar roboczy	Рабочая область	Çalışma alanı	Arbejdsområde	مساحة العمل	סביבת עבודה
 toolbar.group.write	Insert	Einfügen	Insertar	Insérer	挿入	삽입	Inserir	插入	插入	Inserisci	Invoegen	Wstaw	Вставка	Ekle	Indsæt	إدراج	הוספה
+toolbar.image	Image	Bild	Imagen	Image	画像	이미지	Imagem	图像	影像	Immagine	Afbeelding	Obraz	Изображение	Görsel	Billede	صورة	תמונה
+toolbar.insert	Insert	Einfügen	Insertar	Insérer	挿入	삽입	Inserir	插入	插入	Inserisci	Invoegen	Wstaw	Вставить	Ekle	Indsæt	إدراج	הוספה
+toolbar.link_const	Link Const	Konstante	Enlazar const.	Lier const.	定数リンク	상수 연결	Vincular const.	关联常数	關聯常數	Collega cost.	Koppel const.	Połącz stałą	Связать конст.	Sabit Bağla	Kobl konstant	ربط ثابت	קישור קבוע
 toolbar.more_ellipsis	More…	Mehr…	Más…	Plus…	その他…	더보기…	Mais…	更多…	更多…	Altro…	Meer…	Więcej…	Ещё…	Diğer…	Mere…	المزيد…	עוד…
 toolbar.new	New	Neu	Nuevo	Nouveau	新規	새로 만들기	Novo	新建	新增	Nuovo	Nieuw	Nowy	Создать	Yeni	Ny	جديد	חדש
 toolbar.new_ellipsis	New…	Neu…	Nuevo…	Nouveau…	新規…	새로 만들기…	Novo…	新建…	新增…	Nuovo…	Nieuw…	Nowy…	Создать…	Yeni…	Ny…	جديد…	חדש…
 toolbar.new_options	New Options	Optionen für neue Projekte	Opciones de creación	Options de création	新規作成オプション	새 프로젝트 옵션	Opções de criação	新建选项	新增選項	Opzioni di creazione	Opties voor nieuw project	Opcje tworzenia	Параметры создания	Yeni proje seçenekleri	Indstillinger for nyt projekt	خيارات الإنشاء	אפשרויות יצירה
+toolbar.note	Note	Notiz	Nota	Note	メモ	메모	Nota	批注	註記	Nota	Notitie	Notatka	Заметка	Not	Note	ملاحظة	הערה
 toolbar.open	Open	Öffnen	Abrir	Ouvrir	開く	열기	Abrir	打开	開啟	Apri	Openen	Otwórz	Открыть	Aç	Åbn	فتح	פתח
+toolbar.order	Order	Reihenfolge	Orden	Ordre	重ね順	순서	Ordem	叠放顺序	疊放順序	Ordine	Volgorde	Kolejność	Порядок	Sırala	Rækkefølge	ترتيب	סדר
 toolbar.overflow	More	Mehr	Más	Plus	その他	더보기	Mais	更多	更多	Altro	Meer	Więcej	Ещё	Diğer	Mere	المزيد	עוד
+toolbar.pairwise	Pairwise	Paarweise	Por pares	Par paires	対比較	쌍별 비교	Par a par	两两比较	成對比較	A coppie	Paarsgewijs	Parami	Попарно	İkili	Parvis	زوجي	זוגי
 toolbar.palette	Commands	Befehle	Comandos	Commandes	コマンド	명령	Comandos	命令	命令	Comandi	Opdrachten	Polecenia	Команды	Komutlar	Kommandoer	الأوامر	פקודות
 toolbar.parameters	Parameters…	Parameter…	Parámetros…	Paramètres…	パラメータ…	매개변수…	Parâmetros…	参数…	參數…	Parametri…	Parameters…	Parametry…	Параметры…	Parametreler…	Parametre…	المعاملات…	פרמטרים…
+toolbar.parameters_short	Parameters	Parameter	Parámetros	Paramètres	パラメータ	매개변수	Parâmetros	参数	參數	Parametri	Parameters	Parametry	Параметры	Parametreler	Parametre	المعاملات	פרמטרים
+toolbar.points	Points	Punkte	Puntos	Points	データ点	점	Pontos	数据点	資料點	Punti	Punten	Punkty	Точки	Noktalar	Punkter	نقاط	נקודות
+toolbar.preflight	Preflight	Prüfung	Revisión	Vérifier	事前検証	사전 검사	Verificação	预检	預檢	Verifica	Controle	Kontrola	Проверка	Ön Kontrol	Kontrol	فحص	בדיקה
+toolbar.preview_filter	Color Vision Preview	Farbsehen-Vorschau	Vista daltonismo	Aperçu daltonisme	色覚プレビュー	색각 미리보기	Prévia de cores	色觉预览	色覺預覽	Anteprima colori	Kleurenzicht	Podgląd barw	Цветовосприятие	Renk Görme Önizleme	Farvesyn	معاينة الرؤية اللونية	תצוגת ראיית צבעים
 toolbar.print	Print	Drucken	Imprimir	Imprimer	印刷	인쇄	Imprimir	打印	列印	Stampa	Afdrukken	Drukuj	Печать	Yazdır	Udskriv	طباعة	הדפס
+toolbar.quick.anova	ANOVA	ANOVA	ANOVA	ANOVA	分散分析	분산분석	ANOVA	方差分析	變異數分析	ANOVA	ANOVA	ANOVA	Дисп. анализ	ANOVA	ANOVA	تحليل التباين	ניתוח שונות
+toolbar.quick.chi_sq	Chi-Sq	Chi²	Chi²	Khi²	カイ二乗	카이제곱	Qui²	卡方	卡方	Chi²	Chi²	Chi²	Хи-квадрат	Ki-Kare	Chi²	مربع كاي	חי-בריבוע
+toolbar.quick.corr	Corr	Korr.	Corr.	Corr.	相関	상관	Corr.	相关	相關	Corr.	Corr.	Kor.	Корр.	Kor.	Korr.	ارتباط	מתאם
+toolbar.quick.desc	Desc	Desk.	Desc.	Desc.	要約	요약	Desc.	描述	描述	Desc.	Beschr.	Opis	Опис.	Tanıml.	Beskr.	وصفي	תיאורי
+toolbar.quick.fit	Fit	Kurve	Ajuste	Ajuster	当てはめ	피팅	Ajuste	拟合	擬合	Adatta	Fit	Dopasuj	Аппрокс.	Uydur	Tilpas	توفيق	התאמה
+toolbar.quick.linear	Linear	Linear	Lineal	Linéaire	線形	선형	Linear	线性	線性	Lineare	Lineair	Liniowa	Линейная	Doğrusal	Lineær	خطي	לינארי
+toolbar.quick.nested	Nested	Geschacht.	Anidado	Imbriqué	ネスト	중첩	Aninhado	嵌套	巢狀	Nidificato	Genest	Zagnieżdż.	Вложен.	İç İçe	Indlejret	متداخل	מקונן
+toolbar.quick.nested_t	Nested t	Gesch. t	t anidada	t imbriqué	ネスト t	중첩 t	t aninhado	嵌套 t	巢狀 t	t nidif.	Geneste t	Zagnieżdż. t	Вложен. t	İç İçe t	Indlejret t	اختبار t متداخل	מבחן t מקונן
+toolbar.quick.paired_t	Paired t	Gepaart t	t pareada	t apparié	対応 t	대응 t	t pareado	配对 t	成對 t	t appaiato	Gepaard t	t zależne	Парный t	Eşli t	Parret t	اختبار t مقترن	מבחן t מזווג
+toolbar.quick.pca	PCA	PCA	PCA	ACP	主成分	주성분	PCA	主成分	主成分	PCA	PCA	PCA	МГК (PCA)	PCA	PCA	تحليل PCA	ניתוח PCA
+toolbar.quick.survival	Survival	Überleben	Superviv.	Survie	生存	생존	Sobreviv.	生存	存活	Sopravv.	Overleving	Przeżycie	Выжив.	Sağkalım	Overlevelse	البقاء	הישרדות
+toolbar.quick.two_way	2-Way	2-Faktor	2 vías	2 facteurs	二元	이원	2 vias	双因素	雙因子	2 vie	2-weg	2-czyn.	2-факт.	2-Yönlü	2-vejs	ثنائي	דו-גורמי
+toolbar.quick.unpaired_t	Unpaired t	Ungepaart t	t indep.	t indép.	非対応 t	독립 t	t não par.	独立 t	獨立 t	t indip.	Ongepaard t	t niezależ.	Непарн. t	Bağımsız t	Uparret t	اختبار t مستقل	מבחן t בלתי תלוי
+toolbar.recode	Recode	Umkodieren	Recodif.	Recoder	再コード	재코딩	Recodif.	重编码	重編碼	Ricodifica	Hercoderen	Przekoduj	Перекод.	Yeniden Kodla	Omkod	إعادة ترميز	קידוד מחדש
 toolbar.redo	Redo	Wiederholen	Rehacer	Rétablir	やり直す	다시 실행	Refazer	重做	重做	Ripeti	Opnieuw	Ponów	Повторить	Yinele	Gentag	إعادة	בצע שוב
+toolbar.remove_constant	- Constant	- Konstante	- Constante	- Constante	- 定数	- 상수	- Constante	- 常数	- 常數	- Costante	- Constante	- Stała	- Константа	- Sabit	- Konstant	- ثابت	- קבוע
+toolbar.rename	Rename	Umbenennen	Renombrar	Renommer	名前変更	이름 변경	Renomear	重命名	重新命名	Rinomina	Hernoemen	Zmień nazwę	Переим.	Yeniden Adl.	Omdøb	إعادة تسمية	שינוי שם
 toolbar.rulers	Rulers	Lineale	Reglas	Règles	定規	눈금자	Réguas	标尺	尺規	Righelli	Linialen	Linijki	Линейки	Cetveller	Linealer	المساطر	סרגלים
+toolbar.sample	Sample	Stichprobe	Muestreo	Échant.	抽出	표본	Amostra	抽样	抽樣	Campione	Steekproef	Próba	Выборка	Örneklem	Stikprøve	عينة	דגימה
 toolbar.save	Save	Speichern	Guardar	Enregistrer	保存	저장	Salvar	保存	儲存	Salva	Opslaan	Zapisz	Сохранить	Kaydet	Gem	حفظ	שמור
 toolbar.save_options	Save Options	Speicheroptionen	Opciones de guardado	Options d’enregistrement	保存オプション	저장 옵션	Opções de salvamento	保存选项	儲存選項	Opzioni di salvataggio	Opslagopties	Opcje zapisu	Параметры сохранения	Kaydetme seçenekleri	Indstillinger for lagring	خيارات الحفظ	אפשרויות שמירה
+toolbar.simulate	Simulate	Simulieren	Simular	Simuler	模擬	시뮬레이션	Simular	模拟	模擬	Simula	Simuleren	Symuluj	Симуляция	Simüle Et	Simuler	محاكاة	סימולציה
+toolbar.size	Size	Größe	Tamaño	Taille	サイズ	크기	Tamanho	尺寸	尺寸	Dimensione	Grootte	Rozmiar	Размер	Boyut	Størrelse	الحجم	גודל
+toolbar.sort	Sort	Sortieren	Ordenar	Trier	並替	정렬	Ordenar	排序	排序	Ordina	Sorteren	Sortuj	Сортировка	Sırala	Sorter	فرز	מיון
+toolbar.source_data	Source Data	Quelldaten	Datos fuente	Données source	元データ	원본 데이터	Dados fonte	源数据	來源資料	Dati origine	Brongegevens	Dane źródłowe	Исходные данные	Kaynak Veri	Kildedata	البيانات المصدر	נתוני מקור
+toolbar.text_box	Text Box	Textfeld	Cuadro texto	Zone texte	テキスト	텍스트 상자	Caixa texto	文本框	文字方塊	Casella testo	Tekstvak	Pole tekst.	Текст	Metin Kutusu	Tekstboks	مربع نص	תיבת טקסט
+toolbar.transform	Transform	Transform.	Transformar	Transformer	変換	변환	Transformar	变换	轉換	Trasforma	Transform.	Przekształć	Преобразов.	Dönüştür	Transformer	تحويل	התמרה
 toolbar.undo	Undo	Rückgängig	Deshacer	Annuler	元に戻す	실행 취소	Desfazer	撤销	復原	Annulla	Ongedaan	Cofnij	Отменить	Geri Al	Fortryd	تراجع	בטל
+toolbar.unfreeze	Unfreeze	Auftauen	Descongelar	Défiger	固定解除	고정 해제	Descongelar	解冻	解除凍結	Sblocca	Vrijgeven	Odmróź	Разморозить	Çöz	Optø	إلغاء التجميد	ביטול הקפאה
 tooltip.disabled.close_dialog	Close the active modal dialog first	Schließen Sie zuerst den aktiven Dialog	Cierre primero el cuadro de diálogo activo	Fermez d'abord la boîte de dialogue active	先に表示中のダイアログを閉じてください	먼저 열려 있는 대화 상자를 닫으세요	Feche primeiro a caixa de diálogo ativa	请先关闭当前模态对话框	請先關閉目前的對話框	Chiudi prima la finestra di dialogo attiva	Sluit eerst het actieve dialoogvenster	Najpierw zamknij aktywne okno dialogowe	Сначала закройте активное диалоговое окно	Önce etkin iletişim kutusunu kapatın	Luk først den aktive dialogboks	أغلق مربع الحوار النشط أولاً	סגור תחילה את תיבת הדו-שיח הפעילה
 tooltip.disabled.need_clustering	Run a Clustering analysis first	Führen Sie zuerst eine Clusteranalyse aus	Ejecute primero un análisis de conglomerados	Exécutez d'abord une analyse de clustering	先にクラスター分析を実行してください	먼저 군집 분석을 실행하세요	Execute primeiro uma análise de agrupamento	请先运行聚类分析	請先執行分群分析	Esegui prima un'analisi di clustering	Voer eerst een clusteranalyse uit	Najpierw uruchom analizę skupień	Сначала выполните кластерный анализ	Önce bir kümeleme analizi çalıştırın	Kør først en klyngeanalyse	قم بتشغيل تحليل التجميع أولاً	הפעל תחילה ניתוח אשכולות
 tooltip.disabled.need_data_table	Select a Data table first	Wählen Sie zuerst eine Datentabelle aus	Seleccione primero una tabla de datos	Sélectionnez d'abord un tableau de données	先にデータテーブルを選択してください	먼저 데이터 테이블을 선택하세요	Selecione primeiro uma tabela de dados	请先选择一个数据表	請先選取資料表	Seleziona prima una tabella dati	Selecteer eerst een gegevenstabel	Najpierw wybierz tabelę danych	Сначала выберите таблицу данных	Önce bir veri tablosu seçin	Vælg først en datatabel	حدد جدول بيانات أولاً	בחר תחילה טבלת נתונים
