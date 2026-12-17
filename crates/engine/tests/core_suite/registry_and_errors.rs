@@ -76,7 +76,12 @@ fn registry_matches_command_id_category_effect_and_schema_spec() {
     assert!(markdown.starts_with("# CurveBook Command Reference\n"));
 
     for spec in reg.specs() {
-        assert!(!spec.label.trim().is_empty() && !spec.menu_path.trim().is_empty() && !spec.summary.trim().is_empty(), "{}", spec.id);
+        assert!(!spec.label.trim().is_empty() && !spec.summary.trim().is_empty(), "{}", spec.id);
+        if spec.id == "project.inspect" {
+            assert!(spec.menu_path.is_empty(), "headless-only `project.inspect` must not advertise a non-existent menu path");
+        } else {
+            assert!(!spec.menu_path.trim().is_empty(), "{}", spec.id);
+        }
         assert!(is_valid_command_id_format(spec.id), "command `{}` violates docs/command-ids.md canonical syntax", spec.id);
         assert_eq!(spec.effects.bits(), Effects::from_bits_truncate(spec.effects.bits()).bits(), "{}", spec.id);
         assert_eq!(spec.effects.flag_names().len() as u32, spec.effects.bits().count_ones(), "{}", spec.id);

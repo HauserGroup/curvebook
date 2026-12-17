@@ -54,7 +54,7 @@ The manifest has these top-level keys:
 
 - `schema`: Required. Must be the constant `"curvebook.batch.v1"`.
 - `project` / `template`: Optional. The path of a source project or `.cbtemplate` template. Use at most one of these two keys. If you omit both, the batch starts from a blank session.
-- `inputs`: Optional. An ordered list of delimited-file imports. Each import names a file with `path` or `file`, or gives the data inline with `csv` or `tsv`. It can also set `sheet`, `kind`, `subcolumn_mode`, `delimiter`, and `decimal_separator`.
+- `inputs`: Optional. An ordered list of delimited-file imports. Each import names a delimited file path with `csv`, `tsv`, `path`, or `file`. It can also set `sheet`, `kind`, `subcolumn_mode`, `delimiter`, and `decimal_separator`.
 - `commands`: Optional. An ordered list of steps. Each step names its command in `cmd` (or the aliases `command` and `method`), and can include an `id` and a `params` object with `snake_case` keys.
 - `exports`: Optional. An ordered list of project saves or table and figure exports. Each entry names its output file with `out` or `path`, and can also set `format`, `sheet`, `dpi`, `pretty`, `tab_index`, `pdf_version`, and `ttf_font`. To save the resulting project, use `format: "curvebook"` or `"curvebook.d"`.
 
