@@ -995,3 +995,71 @@ fn append_design_analysis_tabs(res: &mut ResultSheet, summary: &DesignAnalysisSu
         ));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::f64::consts::FRAC_PI_3;
+
+    use super::{
+        CorrelationPowerMethod, PowerSolveTarget, PowerTestFamily, ResolvedContext, ResolvedEffect, SurvivalPowerMethod, TailMode,
+        TwoProportionsMethod, derive_p1_from_p2_and_h, min_group2_integer_n,
+    };
+
+    fn dummy_ctx(family: PowerTestFamily, effect: ResolvedEffect) -> ResolvedContext {
+        ResolvedContext {
+            family,
+            solve_target: PowerSolveTarget::SampleSize,
+            tail_mode: TailMode::TwoSided,
+            alpha: 0.05,
+            target_power: Some(0.8),
+            allocation_ratio: 1.0,
+            fixed_n2: None,
+            two_proportions_mode: TwoProportionsMethod::default(),
+            continuity_correction: false,
+            correlation_method: CorrelationPowerMethod::FisherZ,
+            survival_method: SurvivalPowerMethod::Schoenfeld,
+            target_events: None,
+            effect,
+        }
+    }
+
+    #[test]
+    fn min_group2_integer_n_requires_two_for_welch_and_one_otherwise() {
+        let welch = dummy_ctx(
+            PowerTestFamily::TwoSampleUnpairedT,
+            ResolvedEffect::UnpairedT { d: 0.5, raw_scale_sd: Some(1.0), welch_sds: Some((0.5, 1.0, 2.0)) },
+        );
+        assert_eq!(min_group2_integer_n(&welch), 2);
+
+        let pooled = dummy_ctx(PowerTestFamily::TwoSampleUnpairedT, ResolvedEffect::UnpairedT { d: 0.5, raw_scale_sd: None, welch_sds: None });
+        assert_eq!(min_group2_integer_n(&pooled), 1);
+
+        let props =
+            dummy_ctx(PowerTestFamily::TwoProportions, ResolvedEffect::TwoProportions { p1: Some(0.6), p2: Some(0.4), h: 0.402_715_841_580_661_54 });
+        assert_eq!(min_group2_integer_n(&props), 1);
+    }
+
+    #[test]
+    fn derive_p1_from_p2_and_h_inverts_cohens_h_exactly_and_clamps_extremes() {
+        // Exact analytical pair: p2 = 0.25 -> arcsin(0.5) = pi/6; p1 = 0.75 -> arcsin(sqrt(3)/2) = pi/3;
+        // Cohen's h = 2*(pi/3 - pi/6) = pi/3.
+        assert!((derive_p1_from_p2_and_h(0.25, FRAC_PI_3) - 0.75).abs() < 1e-12);
+        assert!((derive_p1_from_p2_and_h(0.75, -FRAC_PI_3) - 0.25).abs() < 1e-12);
+
+        // Zero effect size is the identity p1 == p2.
+        for p2 in [0.05, 0.3, 0.5, 0.85] {
+            assert!((derive_p1_from_p2_and_h(p2, 0.0) - p2).abs() < 1e-12, "p2={p2}");
+        }
+
+        // Round-trip consistency with Cohen's h = 2*(asin(sqrt(p1)) - asin(sqrt(p2))).
+        for &(p1, p2) in &[(0.15_f64, 0.45_f64), (0.62, 0.28), (0.91, 0.12)] {
+            let h = 2.0 * (p1.sqrt().asin() - p2.sqrt().asin());
+            let recovered = derive_p1_from_p2_and_h(p2, h);
+            assert!((recovered - p1).abs() < 1e-12, "p1={p1}, p2={p2}, recovered={recovered}");
+        }
+
+        // Extreme positive/negative h saturate cleanly to [0, 1].
+        assert_eq!(derive_p1_from_p2_and_h(0.5, 10.0), 1.0);
+        assert_eq!(derive_p1_from_p2_and_h(0.5, -10.0), 0.0);
+    }
+}

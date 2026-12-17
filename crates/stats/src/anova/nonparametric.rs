@@ -989,3 +989,58 @@ pub fn friedman_test(blocks: &[Vec<f64>]) -> Result<FriedmanResult, StatsError> 
         condition_mean_ranks: mean_ranks,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{count_multiset_k4_splits, estimate_kge4_splits, estimate_kge4_splits_untied};
+
+    #[test]
+    fn count_multiset_k4_splits_matches_exact_generating_function_counts() {
+        // Untied multiset [1; 6], m_a = 3: C(6, 3) = 20 unsym; no self-conjugate split -> 10 sym.
+        let untied6 = [1_usize; 6];
+        assert_eq!(count_multiset_k4_splits(&untied6, 3, false), Some(20));
+        assert_eq!(count_multiset_k4_splits(&untied6, 3, true), Some(10));
+
+        // All-even multiplicities [2, 2, 2], m_a = 3: [x^3](1 + x + x^2)^3 = 7;
+        // (1,1,1) is self-conjugate so symmetric count is (7 + 1) / 2 = 4.
+        assert_eq!(count_multiset_k4_splits(&[2, 2, 2], 3, false), Some(7));
+        assert_eq!(count_multiset_k4_splits(&[2, 2, 2], 3, true), Some(4));
+
+        // Mixed multiplicities [3, 2, 1], m_a = 3: 6 splits, no self-conjugate -> 3 sym.
+        assert_eq!(count_multiset_k4_splits(&[3, 2, 1], 3, false), Some(6));
+        assert_eq!(count_multiset_k4_splits(&[3, 2, 1], 3, true), Some(3));
+
+        // Boundary cases: m_a = 0 has 1 empty split; m_a > total elements has 0 splits.
+        assert_eq!(count_multiset_k4_splits(&[2, 2], 0, false), Some(1));
+        assert_eq!(count_multiset_k4_splits(&[2, 2], 5, false), Some(0));
+    }
+
+    #[test]
+    fn estimate_kge4_splits_untied_matches_combinatorial_identities() {
+        // k = 4 asymmetric [1, 2, 3, 4]: C(10, 3) = 120.
+        assert_eq!(estimate_kge4_splits_untied(&[1, 2, 3, 4]), Some(120));
+        // k = 4 symmetric [2, 2, 2, 2]: C(8, 4) / 2 = 35.
+        assert_eq!(estimate_kge4_splits_untied(&[2, 2, 2, 2]), Some(35));
+        // k = 4 symmetric pair [2, 3, 2, 3]: C(10, 5) / 2 = 126.
+        assert_eq!(estimate_kge4_splits_untied(&[2, 3, 2, 3]), Some(126));
+
+        // k = 5 all-equal [2, 2, 2, 2, 2]: C(9, 1) * (C(8, 4) / 2) = 9 * 35 = 315.
+        assert_eq!(estimate_kge4_splits_untied(&[2, 2, 2, 2, 2]), Some(315));
+        // k = 5 unequal [1, 1, 2, 3, 4]: C(11, 1) * C(10, 3) = 11 * 120 = 1320.
+        assert_eq!(estimate_kge4_splits_untied(&[1, 1, 2, 3, 4]), Some(1320));
+    }
+
+    #[test]
+    fn estimate_kge4_splits_accounts_for_ties_at_k4_and_recurses_for_k5() {
+        // k = 4 untied matches estimate_kge4_splits_untied exactly.
+        assert_eq!(estimate_kge4_splits(&[2, 2, 2, 2], &[1; 8]), Some(35));
+        // k = 4 tied [2, 2, 2, 2] with mults [2, 2, 2, 2]: [x^4](1+x+x^2)^4 = 19, self-conj -> 10.
+        assert_eq!(estimate_kge4_splits(&[2, 2, 2, 2], &[2, 2, 2, 2]), Some(10));
+        // k = 4 asymmetric tied [1, 1, 2, 2], m_a = 2, mults [2, 2, 2]: [x^2](1+x+x^2)^3 = 6.
+        assert_eq!(estimate_kge4_splits(&[1, 1, 2, 2], &[2, 2, 2]), Some(6));
+
+        // k = 5 delegates branching and matches combinatorial recursion.
+        assert_eq!(estimate_kge4_splits(&[2, 2, 2, 2, 2], &[1; 10]), Some(315));
+        assert_eq!(estimate_kge4_splits(&[1, 1, 2, 3, 4], &[1; 11]), Some(1320));
+    }
+}

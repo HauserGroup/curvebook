@@ -1304,13 +1304,13 @@ pub(in crate::anova) fn fit_unstructured_rm_reml_with_method_and_core(
     };
     Ok((res, core))
 }
-
+#[cfg(test)]
+#[path = "reml_unstructured_tests.rs"]
+mod reml_unstructured_tests;
 #[cfg(test)]
 mod tests {
-    use curvebook_math::linalg::DenseMatrix;
-
     use super::{UnstructuredClusterBlock, unstructured_eval_ll_only, unstructured_eval_state};
-
+    use curvebook_math::linalg::DenseMatrix;
     #[test]
     fn unstructured_eval_ll_only_matches_full_eval_state_across_missingness_patterns() {
         // 3x3 SPD covariance matrix with non-trivial off-diagonal correlations.
