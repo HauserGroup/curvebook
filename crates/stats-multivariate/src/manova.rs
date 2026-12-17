@@ -34,12 +34,12 @@ use curvebook_math::linalg::{DenseMatrix, cholesky, sym_eigen};
 use curvebook_math::sum::NeumaierSum;
 use serde::{Deserialize, Serialize};
 
-use crate::common::{
+use curvebook_stats_core::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, count_cell,
     init_result_sheet, is_ignored_non_numeric_cell, mv_cell_token, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason,
     sanitize_result_sheet_floats, text_cell,
 };
-use crate::error::StatsError;
+use curvebook_stats_core::error::StatsError;
 
 /// One of the four classical MANOVA test statistics and its *F*-approximation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

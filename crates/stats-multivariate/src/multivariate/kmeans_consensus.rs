@@ -63,9 +63,8 @@ use super::clustering::{
     pairwise_distance_matrix, pairwise_distance_unchecked, repair_empty_clusters, seed_kmeans_pp_centroids,
 };
 use super::types::KMeansResult;
-use crate::CancellableStatsError;
-use crate::common::validate_finite_slice;
-use crate::error::StatsError;
+use curvebook_stats_core::common::validate_finite_slice;
+use curvebook_stats_core::error::{CancellableStatsError, StatsError};
 
 #[inline]
 fn is_cancelled(flag: Option<&AtomicBool>) -> bool {

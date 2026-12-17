@@ -8,8 +8,8 @@ use super::super::clustering::{
     cut_dendrogram_at_height, hierarchical_clustering_from_dist, pairwise_distance_matrix,
 };
 use super::super::kmeans_consensus::ConsensusOptimalKResult;
-use crate::common::{build_tab, checklist_item, count_cell, int_cell, num_cell, opt_num_cell, push_scalar};
-use crate::error::StatsError;
+use curvebook_stats_core::common::{build_tab, checklist_item, count_cell, int_cell, num_cell, opt_num_cell, push_scalar};
+use curvebook_stats_core::error::StatsError;
 
 pub(super) fn append_consensus_clustering_tabs(out: &mut ResultSheet, cons: &ConsensusOptimalKResult) {
     let m_headers = vec![

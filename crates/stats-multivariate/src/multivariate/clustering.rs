@@ -31,8 +31,8 @@ use curvebook_math::rng::DeterministicRng;
 use curvebook_math::sum::pearson_r;
 
 use super::types::{DendrogramMerge, KMeansResult, LinkageMethod};
-use crate::common::{quantile_sorted, validate_finite_slice};
-use crate::error::StatsError;
+use curvebook_stats_core::common::{quantile_sorted, validate_finite_slice};
+use curvebook_stats_core::error::StatsError;
 
 pub(super) fn count_distinct_rows(rows: &[Vec<f64>]) -> usize {
     let mut keys: Vec<Vec<u64>> = rows.iter().map(|row| row.iter().map(|&v| (if v == 0.0 { 0.0 } else { v }).to_bits()).collect()).collect();
