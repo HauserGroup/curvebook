@@ -260,13 +260,7 @@ pub(super) fn render_graph_hud_overlays(
     let ov = GraphOverlayCtx { gs, doc, scene, mat_rect, paper_rect, tokens, locale: &app.locale, locale_preset: &app.locale_preset };
 
     // 3. Pairwise Significance Brackets & Compact Letter Display (CLD) HUD
-    // Only offer the pairwise/CLD quick-action HUD on categorical/grouped graphs (or when brackets
-    // or CLD are already attached), never on continuous XY scatter/curve-fit plots where categorical
-    // pairwise letters do not apply.
-    let supports_categorical_pairwise =
-        matches!(gs.spec.kind, curvebook_doc::GraphKind::Column | curvebook_doc::GraphKind::Grouped | curvebook_doc::GraphKind::Contingency);
-    let has_pairwise_results = supports_categorical_pairwise && doc.result_sheets.iter().any(|r| !r.pairwise_comparisons.is_empty());
-    if !gs.spec.comparisons.is_empty() || gs.spec.compact_letter_display.is_some() || has_pairwise_results {
+    if should_show_pairwise_cld_hud(gs, doc) {
         render_pairwise_cld_hud(ui, &ov, ctx_in.enabled, meta, intents);
     }
 
@@ -283,6 +277,20 @@ pub(super) fn render_graph_hud_overlays(
     report.tex_equation_rects_pt = eq_rects;
 
     render_graph_context_menu(ui, &canvas_ov, gs, state, meta, intents);
+}
+
+/// Return `true` when the Pairwise/CLD quick-action HUD pill should be rendered outside the
+/// figure paper on a graph canvas (`R36.3`).
+pub(super) fn should_show_pairwise_cld_hud(gs: &GraphSheet, doc: &ProjectDocument) -> bool {
+    let supports_categorical_pairwise =
+        matches!(gs.spec.kind, curvebook_doc::GraphKind::Column | curvebook_doc::GraphKind::Grouped | curvebook_doc::GraphKind::Contingency);
+    let has_pairwise_results = supports_categorical_pairwise && doc.result_sheets.iter().any(|r| !r.pairwise_comparisons.is_empty());
+    !gs.spec.comparisons.is_empty() || gs.spec.compact_letter_display.is_some() || has_pairwise_results
+}
+
+/// Top mat gutter clearance (in points) reserved for the Pairwise/CLD HUD on fit-to-window canvases.
+pub(super) fn pairwise_hud_clearance_pt(gs_opt: Option<&GraphSheet>, doc: &ProjectDocument, mat_rect: Rect) -> f32 {
+    if mat_rect.height() >= 180.0 && gs_opt.is_some_and(|gs| should_show_pairwise_cld_hud(gs, doc)) { 36.0 } else { 0.0 }
 }
 
 fn render_pairwise_cld_hud(ui: &mut egui::Ui, ov: &GraphOverlayCtx<'_>, enabled: bool, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
@@ -306,8 +314,8 @@ fn render_pairwise_cld_hud(ui: &mut egui::Ui, ov: &GraphOverlayCtx<'_>, enabled:
     }
     let font_pt = tokens.metrics.font_ui_small_pt;
     let mode_w = ui.painter().layout_no_wrap(mode_lbl.clone(), egui::FontId::proportional(font_pt), tokens.text_primary).size().x.ceil();
-    let cld_extra_w = if gs.spec.comparisons.len() > 6 && gs.spec.compact_letter_display.is_none() { 110.0 } else { 0.0 };
-    let est_pill_w = (mode_w + cld_extra_w + 32.0).min(avail_w).min(320.0);
+    let cld_extra_w = if gs.spec.comparisons.len() > 6 && gs.spec.compact_letter_display.is_none() { 132.0 } else { 0.0 };
+    let est_pill_w = (mode_w + cld_extra_w + 32.0).min(avail_w).min(360.0);
 
     // Place strictly in a clear mat gutter outside `paper_rect` so an interactive UI button is
     // NEVER stamped inside white figure paper (`P2 #1`). If zoomed past all mat gutters, omit the

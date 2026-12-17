@@ -432,7 +432,10 @@ pub fn render_canvas_view_for_sheet(
 
     #[allow(clippy::cast_possible_truncation)]
     let zoom = (state.manual_zoom as f32).clamp_or_lo(MIN_ZOOM as f32, MAX_ZOOM as f32);
-    let fit_scale = ((mat_rect.width() - 28.0).max(40.0) / scene_w_pt).min((mat_rect.height() - 28.0).max(40.0) / scene_h_pt).clamp_or_lo(0.05, 4.0);
+    let pairwise_hud_clearance = graph_overlays::pairwise_hud_clearance_pt(gs_opt, doc, mat_rect);
+    let fit_scale = ((mat_rect.width() - 28.0).max(40.0) / scene_w_pt)
+        .min((mat_rect.height() - 28.0 - pairwise_hud_clearance).max(40.0) / scene_h_pt)
+        .clamp_or_lo(0.05, 4.0);
     if state.fit_zoom_active {
         state.last_fit_scale = fit_scale;
     }
@@ -443,7 +446,8 @@ pub fn render_canvas_view_for_sheet(
     state.last_effective_scale = eff_scale;
     let paper_size = vec2(scene_w_pt * eff_scale, scene_h_pt * eff_scale);
     let pan = resolve_canvas_pan(app, state, ctx_in.is_secondary_split, paper_size, mat_rect);
-    let unpanned_paper_center = mat_rect.center();
+    let unpanned_paper_center =
+        pos2(mat_rect.center().x, mat_rect.top() + pairwise_hud_clearance + (mat_rect.height() - pairwise_hud_clearance) * 0.5);
     let paper_center = unpanned_paper_center + pan;
     let paper_rect = Rect::from_center_size(paper_center, paper_size);
     report.paper_rect_pt = Some(paper_rect);
