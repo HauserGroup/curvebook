@@ -36,16 +36,14 @@ pub use curvebook_stats_categorical::{categorical, frequency, roc};
 pub use curvebook_stats_core::{assumptions, common, error, exact_min_p, formula_design, multiplicity};
 pub use curvebook_stats_multivariate::{manova, multivariate};
 pub use curvebook_stats_regression::{glm_ext, regression, simple_logistic};
+pub use curvebook_stats_survival::{competing_risks, cox_ext, survival};
 pub mod bootstrap;
 pub mod cld;
 pub mod column;
-pub mod competing_risks;
-pub mod cox_ext;
 pub mod lognormal;
 pub mod power;
 pub mod pvalue_stack;
 pub mod retrodesign;
-pub mod survival;
 pub mod two_group;
 pub mod variance_homogeneity;
 

@@ -13,14 +13,14 @@ use curvebook_doc::{
 use curvebook_math::dist::norm_two_sided_isf;
 
 use super::{cox_ph_regression, kaplan_meier_curve};
-use crate::common::{
+use crate::cox_ext::{compute_cox_vifs, cox_profile_likelihood_ci, parse_survival_status_with_policy};
+use curvebook_stats_core::common::{
     SurvivalFollowupSummary, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote,
     append_small_sample_note, append_uncheckable_assumptions, checklist_item, ci_cell, count_cell, init_result_sheet, is_ignored_non_numeric_cell,
     num_cell, opt_num_cell, push_scalar, record_omitted_row_reason, sanitize_result_sheet_floats, text_cell, try_resolve_selected_indices,
     validate_selected_data_sets,
 };
-use crate::cox_ext::{compute_cox_vifs, cox_profile_likelihood_ci, parse_survival_status_with_policy};
-use crate::error::StatsError;
+use curvebook_stats_core::error::StatsError;
 
 use cox_sheet::{
     CoxDesignSpec, CoxSheetFormatOpts, append_cox_nested_comparison, append_cox_ph_diagnostics, append_cox_ph_scalars_and_tabs,

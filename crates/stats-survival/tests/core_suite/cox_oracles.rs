@@ -17,9 +17,9 @@ use curvebook_doc::{
     SurvivalObservation, SurvivalOtherValuePolicy, SurvivalStatus, TableArchetype, VariableRole,
 };
 use curvebook_math::ConfidenceLevel;
-use curvebook_stats::StatsError;
-use curvebook_stats::cox_ext::{compute_cox_snell_rows, compute_cox_vifs, cox_profile_likelihood_ci, median_survival_ratio_ci};
-use curvebook_stats::survival::{CoxSubject, kaplan_meier_curve};
+use curvebook_stats_survival::StatsError;
+use curvebook_stats_survival::cox_ext::{compute_cox_snell_rows, compute_cox_vifs, cox_profile_likelihood_ci, median_survival_ratio_ci};
+use curvebook_stats_survival::survival::{CoxSubject, kaplan_meier_curve};
 use curvebook_testkit::assert_approx_eq;
 use curvebook_testkit::oracle::CaseFile;
 
@@ -29,12 +29,12 @@ use crate::common::{
 };
 
 fn load_survival_oracles() -> CaseFile {
-    CaseFile::from_json_str("crates/stats/tests/oracles/survival_and_cox.json", include_str!("../oracles/survival_and_cox.json"))
+    CaseFile::from_json_str("crates/stats/tests/oracles/survival_and_cox.json", include_str!("../../../stats/tests/oracles/survival_and_cox.json"))
         .expect("valid survival_and_cox oracle case file")
 }
 
 fn load_legacy_survival_oracles() -> CaseFile {
-    CaseFile::from_json_str("crates/stats/tests/oracles/survival.json", include_str!("../oracles/survival.json"))
+    CaseFile::from_json_str("crates/stats/tests/oracles/survival.json", include_str!("../../../stats/tests/oracles/survival.json"))
         .expect("valid survival_legacy_r452 oracle case file")
 }
 
@@ -612,12 +612,20 @@ fn regression_w1c_cox_profile_ci_shift_and_median_ratio() {
         (0..ctimes.len()).map(|i| CoxSubject { time: ctimes[i], event: cstat[i] == 1.0, x: vec![cbio[i], cage[i]] }).collect();
     let subs_shift: Vec<CoxSubject> =
         (0..ctimes.len()).map(|i| CoxSubject { time: ctimes[i], event: cstat[i] == 1.0, x: vec![cbio[i] + 1e9, cage[i]] }).collect();
-    let fit_c_base =
-        curvebook_stats::survival::cox_ph_regression(&subs_base, &["bio".into(), "age".into()], CoxTieMethod::Efron, ConfidenceLevel::DEFAULT_95)
-            .unwrap();
-    let fit_c_shift =
-        curvebook_stats::survival::cox_ph_regression(&subs_shift, &["bio".into(), "age".into()], CoxTieMethod::Efron, ConfidenceLevel::DEFAULT_95)
-            .unwrap();
+    let fit_c_base = curvebook_stats_survival::survival::cox_ph_regression(
+        &subs_base,
+        &["bio".into(), "age".into()],
+        CoxTieMethod::Efron,
+        ConfidenceLevel::DEFAULT_95,
+    )
+    .unwrap();
+    let fit_c_shift = curvebook_stats_survival::survival::cox_ph_regression(
+        &subs_shift,
+        &["bio".into(), "age".into()],
+        CoxTieMethod::Efron,
+        ConfidenceLevel::DEFAULT_95,
+    )
+    .unwrap();
     let prof_c_base = cox_profile_likelihood_ci(
         &subs_base,
         &fit_c_base.covariates.iter().map(|t| t.beta).collect::<Vec<_>>(),

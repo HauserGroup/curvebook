@@ -22,7 +22,7 @@ use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, ChecklistStatus, CiBound, CoxTieMethod, DataSheet, MultipleVariablesTable, ResultCell, ResultSheet,
     ResultStatus, ResultTab, ResultTabKind, SheetId, SurvivalAnalysisSpec, TableArchetype, VariableRole,
 };
-use curvebook_stats::run_analysis;
+use curvebook_stats_survival::run_survival_and_cif_analysis as run_analysis;
 use curvebook_testkit::assert_approx_eq;
 use curvebook_testkit::oracle::CaseFile;
 
@@ -63,8 +63,11 @@ fn cell_ci(cell: &ResultCell, label: &str) -> (f64, f64) {
 
 #[test]
 fn cox_ph_result_sheets_match_r_across_tie_methods_and_efron_baseline() {
-    let oracles = CaseFile::from_json_str("crates/stats/tests/oracles/survival_and_cox.json", include_str!("../oracles/survival_and_cox.json"))
-        .expect("valid survival_and_cox oracle case file");
+    let oracles = CaseFile::from_json_str(
+        "crates/stats/tests/oracles/survival_and_cox.json",
+        include_str!("../../../stats/tests/oracles/survival_and_cox.json"),
+    )
+    .expect("valid survival_and_cox oracle case file");
     let cid = "cox_result_sheet_ties_and_efron_baseline";
     let case = oracles.case(cid).unwrap();
     let times = case.input_f64_vec(&oracles.file, "time").unwrap();

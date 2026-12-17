@@ -35,12 +35,12 @@ use curvebook_math::linalg::{DenseMatrix, sym_eigen};
 use curvebook_math::{ConfidenceLevel, SafeClamp, normalize_zero};
 use serde::{Deserialize, Serialize};
 
-use crate::common::{
+use curvebook_stats_core::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, ci_cell, count_cell,
     init_result_sheet, is_ignored_non_numeric_cell, mv_cell_token, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason,
     sanitize_result_sheet_floats, text_cell, try_resolve_selected_indices,
 };
-use crate::error::StatsError;
+use curvebook_stats_core::error::StatsError;
 
 /// Event classification for a subject in a competing-risks time-to-event analysis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1193,7 +1193,7 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
     append_ignored_text_checklist_and_footnote(&mut out, "Competing-risks CIF", &extraction.ignored_non_numeric);
     let cr_ns: Vec<usize> = extraction.groups.iter().map(|g| g.observations.len()).collect();
     let cr_times: Vec<f64> = extraction.groups.iter().flat_map(|g| g.observations.iter().map(|o| o.time)).collect();
-    crate::assumptions::append_survival_assumptions_and_small_n(&mut out.checklist, &cr_ns, "per group", &cr_times);
+    curvebook_stats_core::assumptions::append_survival_assumptions_and_small_n(&mut out.checklist, &cr_ns, "per group", &cr_times);
     sanitize_result_sheet_floats(&mut out)?;
     Ok(out)
 }

@@ -1141,6 +1141,7 @@ dependencies = [
  "curvebook-stats-core",
  "curvebook-stats-multivariate",
  "curvebook-stats-regression",
+ "curvebook-stats-survival",
  "curvebook-testkit",
  "proptest",
  "serde",
@@ -1201,6 +1202,18 @@ dependencies = [
  "curvebook-doc",
  "curvebook-math",
  "curvebook-stats-categorical",
+ "curvebook-stats-core",
+ "curvebook-testkit",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "curvebook-stats-survival"
+version = "0.2.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-math",
  "curvebook-stats-core",
  "curvebook-testkit",
  "proptest",

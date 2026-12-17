@@ -21,7 +21,7 @@ use curvebook_math::{ConfidenceLevel, SafeClamp, normalize_zero};
 use serde::{Deserialize, Serialize};
 
 use super::{CoxBaselinePoint, CoxCovariateResult, CoxPhResult};
-use crate::error::StatsError;
+use curvebook_stats_core::error::StatsError;
 
 // ============================================================================
 // Cox Proportional Hazards Regression (Breslow & Efron Ties + Schoenfeld PH)
