@@ -1182,18 +1182,18 @@ fn build_ancova_residual_normality_checklist(residuals: &[f64], alpha: f64) -> c
         ),
     }
 }
-
+#[cfg(test)]
+#[path = "ancova_tests.rs"]
+mod ancova_tests;
 #[cfg(test)]
 mod tests {
+    use super::{AncovaObservations, fit_general_ancova, run_ancova_analysis};
+    use crate::error::StatsError;
     use curvebook_doc::{
         AnalysisKind, AnalysisSpec, AncovaSpec, Cell, DataSheet, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, SheetId,
         SubcolumnMode, SumOfSquaresType, TableArchetype, VariableRole, XyTable,
     };
     use curvebook_math::ConfidenceLevel;
-
-    use super::{AncovaObservations, fit_general_ancova, run_ancova_analysis};
-    use crate::error::StatsError;
-
     /// Cross-validated against R 4.5.2 (`lm(y ~ g + x)`, `drop1(..., test="F")`, `anova(lm(y ~ x + g))`,
     /// `anova(lm(y ~ g + x), lm(y ~ g * x))`, `predict(..., se.fit=TRUE)`, and `p.adjust(..., "holm")`).
     #[test]

@@ -1276,7 +1276,9 @@ fn bjorck_refined_qr_solve(x_pow2: &DenseMatrix, y: &[f64], scales: &[ColScale],
     let beta_final: Vec<f64> = gamma_final.iter().zip(scales.iter()).map(|(&gj, &sj)| scale_pow2(gj, y_exp2 - sj.exp2)).collect();
     Ok((beta_final, rss))
 }
-
+#[cfg(test)]
+#[path = "qr_tests.rs"]
+mod qr_tests;
 #[cfg(test)]
 mod tests {
     use super::{parameter_dependencies, qr, qr_col_pivoted, solve_linear_least_squares};
@@ -1392,22 +1394,6 @@ mod tests {
             for (&got, &exp) in out.iter().zip(expected.iter()) {
                 assert!((got - exp).abs() <= 1e-14, "got={got} vs exp={exp}");
             }
-        }
-    }
-
-    #[test]
-    fn pivoted_qr_workspace_with_capacity_clamps_extreme_dimensions() {
-        for (rows, cols) in [(usize::MAX, 1), (1, usize::MAX), (usize::MAX, usize::MAX)] {
-            let mut ws = super::PivotedQrWorkspace::with_capacity(rows, cols);
-            assert_eq!(ws.nrows(), 0);
-            assert_eq!(ws.ncols(), 0);
-            // Workspace remains usable after clamping hostile pre-allocation hints.
-            super::qr_col_pivoted_into(2, 2, &[1.0, 0.0, 0.0, 2.0], &mut ws).unwrap();
-            assert_eq!(ws.rank(), 2);
-            let mut out = Vec::new();
-            ws.solve_basic_into(&[3.0, 8.0], &mut out).unwrap();
-            assert!((out[0] - 3.0).abs() < 1e-14);
-            assert!((out[1] - 4.0).abs() < 1e-14);
         }
     }
 }

@@ -129,3 +129,55 @@ pub(super) fn rescale_dd_pair(a: &mut Dd, b: &mut Dd, ln_scale: &mut f64) {
         *ln_scale -= LN_SCALE;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Dd, LN_SCALE, rescale_dd_pair};
+
+    #[test]
+    fn dd_is_finite_rejects_nonfinite_hi_or_lo() {
+        assert!(Dd::ZERO.is_finite());
+        assert!(Dd::from_f64(1.5).is_finite());
+        assert!(Dd { hi: 1.0, lo: 1e-20 }.is_finite());
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(!Dd { hi: bad, lo: 0.0 }.is_finite());
+            assert!(!Dd { hi: 1.0, lo: bad }.is_finite());
+        }
+    }
+
+    #[test]
+    fn rescale_dd_pair_scales_overflow_and_underflow_preserving_value() {
+        // Overflow regime: peak > 1e150 scales down by 2^-512 and adds LN_SCALE.
+        let orig_a = 1.5e200_f64;
+        let orig_b = -2.25e199_f64;
+        let mut a = Dd::from_f64(orig_a);
+        let mut b = Dd::from_f64(orig_b);
+        let mut ln_scale = 0.0_f64;
+        rescale_dd_pair(&mut a, &mut b, &mut ln_scale);
+        assert!((ln_scale - LN_SCALE).abs() < 1e-14);
+        assert!(a.abs_hi() < 1e150 && a.abs_hi() > 1.0);
+        assert!((a.hi.ln() + ln_scale - orig_a.ln()).abs() < 1e-13);
+        assert!(((-b.hi).ln() + ln_scale - (-orig_b).ln()).abs() < 1e-13);
+
+        // Underflow regime: 0 < peak < 1e-150 scales up by 2^512 and subtracts LN_SCALE.
+        let small_a = 3.0e-200_f64;
+        let small_b = 1.25e-201_f64;
+        let mut a = Dd::from_f64(small_a);
+        let mut b = Dd::from_f64(small_b);
+        let mut ln_scale = 0.0_f64;
+        rescale_dd_pair(&mut a, &mut b, &mut ln_scale);
+        assert!((ln_scale + LN_SCALE).abs() < 1e-14);
+        assert!(a.abs_hi() > 1e-150 && a.abs_hi() < 1.0);
+        assert!((a.hi.ln() + ln_scale - small_a.ln()).abs() < 1e-13);
+        assert!((b.hi.ln() + ln_scale - small_b.ln()).abs() < 1e-13);
+
+        // Normal range is untouched.
+        let mut a = Dd::from_f64(2.0);
+        let mut b = Dd::from_f64(3.0);
+        let mut ln_scale = 0.0_f64;
+        rescale_dd_pair(&mut a, &mut b, &mut ln_scale);
+        assert_eq!(a.hi, 2.0);
+        assert_eq!(b.hi, 3.0);
+        assert_eq!(ln_scale, 0.0);
+    }
+}

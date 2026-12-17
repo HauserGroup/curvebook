@@ -675,3 +675,32 @@ fn sample_custom_stops_unsorted(stops: &[ColorStop], t: f64) -> Rgba8 {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{ColorStop, is_normalized_stops};
+    use crate::space::Rgba8;
+
+    fn stop(position: f64) -> ColorStop {
+        ColorStop { position, color: Rgba8::BLACK }
+    }
+
+    #[test]
+    fn is_normalized_stops_accepts_sorted_unit_stops_and_rejects_invalid() {
+        assert!(is_normalized_stops(&[]));
+        assert!(is_normalized_stops(&[stop(0.0)]));
+        assert!(is_normalized_stops(&[stop(0.0), stop(0.5), stop(0.5), stop(1.0)]));
+
+        // Unsorted stops
+        assert!(!is_normalized_stops(&[stop(0.6), stop(0.4)]));
+        // Out of [0, 1] range
+        assert!(!is_normalized_stops(&[stop(-0.01), stop(0.5)]));
+        assert!(!is_normalized_stops(&[stop(0.5), stop(1.01)]));
+        // Negative zero is non-canonical
+        assert!(!is_normalized_stops(&[stop(-0.0), stop(1.0)]));
+        // Non-finite positions
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(!is_normalized_stops(&[stop(0.0), stop(bad)]));
+        }
+    }
+}

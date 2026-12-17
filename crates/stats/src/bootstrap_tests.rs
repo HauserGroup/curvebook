@@ -196,3 +196,163 @@ fn multi_quantile_harrell_davis_bootstrap_is_bit_identical_to_single_calls() {
         }
     }
 }
+
+#[test]
+fn min_valid_bootstrap_replicates_enforces_floor_fraction_and_cap() {
+    assert_eq!(min_valid_bootstrap_replicates(0), 0);
+    assert_eq!(min_valid_bootstrap_replicates(1), 1);
+    assert_eq!(min_valid_bootstrap_replicates(10), 10);
+    assert_eq!(min_valid_bootstrap_replicates(20), 20);
+    assert_eq!(min_valid_bootstrap_replicates(21), 20);
+    assert_eq!(min_valid_bootstrap_replicates(80), 20);
+    assert_eq!(min_valid_bootstrap_replicates(84), 21);
+    assert_eq!(min_valid_bootstrap_replicates(200), 50);
+    assert_eq!(min_valid_bootstrap_replicates(1_000), 250);
+    assert_eq!(min_valid_bootstrap_replicates(10_000), 2_500);
+
+    let mut prev = 0;
+    for req in [0, 1, 5, 19, 20, 40, 80, 100, 500, 2_000] {
+        let cur = min_valid_bootstrap_replicates(req);
+        assert!(cur >= prev, "must be monotone non-decreasing: req={req}, cur={cur}, prev={prev}");
+        assert!(cur <= req, "must never exceed requested: req={req}, cur={cur}");
+        prev = cur;
+    }
+}
+
+#[test]
+fn bca_one_and_two_sample_acceleration_partial_match_closed_form_and_edge_cases() {
+    // For jack = [0, 0, 0, 4]: mean = 1, d = [1, 1, 1, -3], sum(d^2) = 12, sum(d^3) = -24,
+    // so a = -24 / (6 * 12^(3/2)) = -1 / (6 * sqrt(3)) (Efron & Tibshirani 1993, eq. 14.15).
+    let skewed = [0.0, 0.0, 0.0, 4.0];
+    let expected_one = -1.0 / (6.0 * 3.0_f64.sqrt());
+    let a_one = bca_one_sample_acceleration_partial(&skewed).unwrap();
+    assert!((a_one - expected_one).abs() < 1e-14, "got {a_one}, expected {expected_one}");
+    assert!(a_one < -0.05, "skewed sample must yield non-zero acceleration");
+
+    // Sign-flip antisymmetry and positive affine invariance.
+    let neg_skewed: Vec<f64> = skewed.iter().map(|&v| -v).collect();
+    let a_neg = bca_one_sample_acceleration_partial(&neg_skewed).unwrap();
+    assert!((a_neg + a_one).abs() < 1e-14);
+    let shifted_scaled: Vec<f64> = skewed.iter().map(|&v| 100.0 + 3.5 * v).collect();
+    let a_affine = bca_one_sample_acceleration_partial(&shifted_scaled).unwrap();
+    assert!((a_affine - a_one).abs() < 1e-13);
+
+    // Symmetric, constant, and n < 2 inputs yield 0.0; non-finite input errors.
+    assert_eq!(bca_one_sample_acceleration_partial(&[]).unwrap(), 0.0);
+    assert_eq!(bca_one_sample_acceleration_partial(&[7.0]).unwrap(), 0.0);
+    assert_eq!(bca_one_sample_acceleration_partial(&[3.0, 3.0, 3.0]).unwrap(), 0.0);
+    assert!(bca_one_sample_acceleration_partial(&[1.0, 2.0, 3.0, 4.0]).unwrap().abs() < 1e-14);
+    assert!(bca_one_sample_acceleration_partial(&[1.0, f64::NAN, 3.0]).is_err());
+
+    // Two-sample partial acceleration: when jack_a == jack_b (equal n), s2 and s3 both double,
+    // so a_two = (2 * s3) / (6 * (2 * s2)^(3/2)) = a_one / sqrt(2) = -1 / (6 * sqrt(6)).
+    let expected_two = expected_one / 2.0_f64.sqrt();
+    let a_two = bca_two_sample_acceleration_partial(&skewed, &skewed).unwrap();
+    assert!((a_two - expected_two).abs() < 1e-14, "got {a_two}, expected {expected_two}");
+    assert!(a_two < -0.05, "two-sample skewed input must yield non-zero acceleration");
+
+    // Partial fallback branches when one or both groups have < 2 replicates.
+    let a_only_a = bca_two_sample_acceleration_partial(&skewed, &[2.0]).unwrap();
+    assert!((a_only_a - expected_one).abs() < 1e-14);
+    let a_only_b = bca_two_sample_acceleration_partial(&[], &skewed).unwrap();
+    assert!((a_only_b - expected_one).abs() < 1e-14);
+    assert_eq!(bca_two_sample_acceleration_partial(&[1.0], &[2.0]).unwrap(), 0.0);
+    assert!(bca_two_sample_acceleration_partial(&skewed, &[1.0, f64::INFINITY]).is_err());
+}
+
+#[test]
+fn jackknife_one_sample_medians_matches_exact_leave_one_out_odd_and_even() {
+    // Odd n = 5, sorted = [1, 2, 8, 10, 20]: LOO medians are [9, 9, 6, 5, 5].
+    let odd = [10.0, 2.0, 8.0, 1.0, 20.0];
+    let j_odd = jackknife_one_sample_medians(&odd);
+    assert_eq!(j_odd, vec![9.0, 9.0, 6.0, 5.0, 5.0]);
+
+    // Even n = 4, sorted = [1, 2, 10, 20]: LOO medians are [10, 10, 2, 2].
+    let even = [10.0, 2.0, 1.0, 20.0];
+    let j_even = jackknife_one_sample_medians(&even);
+    assert_eq!(j_even, vec![10.0, 10.0, 2.0, 2.0]);
+
+    // Cross-check against direct brute-force leave-one-out sample_median_stat on sorted values.
+    let sorted = sorted_finite(&odd);
+    for (i, &got) in j_odd.iter().enumerate() {
+        let loo: Vec<f64> = sorted.iter().enumerate().filter(|&(idx, _)| idx != i).map(|(_, &v)| v).collect();
+        let exact = sample_median_stat(&loo).unwrap();
+        assert!((got - exact).abs() < 1e-14, "odd idx={i}: got={got}, exact={exact}");
+    }
+}
+
+#[test]
+fn jackknife_one_sample_harrell_davis_sorted_matches_direct_loo_and_invariants() {
+    let sorted = [1.0, 2.0, 3.5, 6.0, 11.0, 25.0];
+    for p in [0.25, 0.5, 0.75] {
+        let jack = jackknife_one_sample_harrell_davis_sorted(&sorted, p).unwrap();
+        assert_eq!(jack.len(), sorted.len());
+
+        let w_nm1 = harrell_davis_weights(sorted.len() - 1, p).unwrap();
+        for (i, &got) in jack.iter().enumerate() {
+            let loo: Vec<f64> = sorted.iter().enumerate().filter(|&(idx, _)| idx != i).map(|(_, &v)| v).collect();
+            let direct: f64 = loo.iter().zip(w_nm1.iter()).map(|(&x, &w)| x * w).sum();
+            assert!((got - direct).abs() < 1e-12, "p={p}, idx={i}: got={got}, direct={direct}");
+            assert!(got >= sorted[0] && got <= sorted[sorted.len() - 1]);
+        }
+        // Omitting a larger sorted value can never increase the quantile estimate.
+        for pair in jack.windows(2) {
+            assert!(pair[0] >= pair[1] - 1e-12, "p={p}: expected non-increasing jackknife, got {:?}", jack);
+        }
+    }
+
+    // Constant input and insufficient sample size.
+    assert_eq!(jackknife_one_sample_harrell_davis_sorted(&[7.5, 7.5, 7.5, 7.5], 0.5).unwrap(), vec![7.5; 4]);
+    assert!(matches!(jackknife_one_sample_harrell_davis_sorted(&[3.0], 0.5), Err(StatsError::InsufficientSampleSize { required: 2, actual: 1, .. })));
+}
+
+#[test]
+fn jackknife_paired_hedges_gz_accel_matches_brute_force_loo_on_skewed_diffs() {
+    let diffs = [0.5, 0.8, 1.1, 1.4, 2.0, 8.5];
+    let fast_a = jackknife_paired_hedges_gz_accel(&diffs).unwrap();
+
+    // Direct brute-force leave-one-out paired Hedges' gz + BCa acceleration.
+    let mut loo_gz = Vec::with_capacity(diffs.len());
+    for i in 0..diffs.len() {
+        let sub: Vec<f64> = diffs.iter().enumerate().filter(|&(idx, _)| idx != i).map(|(_, &v)| v).collect();
+        loo_gz.push(paired_hedges_gz_from_diffs(&sub).unwrap());
+    }
+    let brute_a = bca_jackknife_acceleration(&loo_gz).unwrap();
+    assert!(fast_a.abs() > 1e-2, "skewed differences must have non-zero acceleration, got {fast_a}");
+    assert!((fast_a - brute_a).abs() < 1e-12, "fast={fast_a}, brute={brute_a}");
+
+    // n < 4 falls back to 0.0; non-finite errors.
+    assert_eq!(jackknife_paired_hedges_gz_accel(&[1.0, 2.0, 4.0]).unwrap(), 0.0);
+    assert!(jackknife_paired_hedges_gz_accel(&[1.0, f64::NAN, 2.0, 3.0]).is_err());
+}
+
+#[test]
+fn two_group_median_diff_and_paired_hedges_gz_match_closed_form_and_reject_degenerate() {
+    // two_group_median_diff_stat: median([10, 2, 6]) = 6, median([1, 3, 5, 7]) = 4 => diff = 2.0.
+    let a = [10.0, 2.0, 6.0];
+    let b = [1.0, 3.0, 5.0, 7.0];
+    let diff = two_group_median_diff_stat(&a, &b).unwrap();
+    assert!((diff - 2.0).abs() < 1e-14, "got {diff}");
+    // Antisymmetry and shift equivariance.
+    assert!((two_group_median_diff_stat(&b, &a).unwrap() + diff).abs() < 1e-14);
+    let a_shifted = [15.5, 7.5, 11.5];
+    assert!((two_group_median_diff_stat(&a_shifted, &b).unwrap() - (diff + 5.5)).abs() < 1e-14);
+    assert!(matches!(two_group_median_diff_stat(&[], &b), Err(StatsError::EmptyInput)));
+    assert!(matches!(two_group_median_diff_stat(&[f64::NAN, f64::INFINITY], &b), Err(StatsError::EmptyInput)));
+
+    // paired_hedges_gz_stat: diffs = [2, 4, 6, 8], n = 4, df = 3, mean = 5, sd = sqrt(20/3),
+    // J(3) = Gamma(3/2) / (sqrt(3/2) * Gamma(1)) = sqrt(pi / 6),
+    // exact g_z = sqrt(pi / 6) * 5 / sqrt(20 / 3) = sqrt(5 * pi / 8).
+    let pa = [12.0, 14.0, 16.0, 18.0];
+    let pb = [10.0, 10.0, 10.0, 10.0];
+    let expected_gz = (5.0 * std::f64::consts::PI / 8.0).sqrt();
+    let gz = paired_hedges_gz_stat(&pa, &pb).unwrap();
+    assert!((gz - expected_gz).abs() < 1e-13, "got {gz}, expected {expected_gz}");
+    assert!((paired_hedges_gz_stat(&pb, &pa).unwrap() + gz).abs() < 1e-13);
+
+    // Degenerate edge cases: length mismatch, n < 3, zero-variance diffs, non-finite.
+    assert!(matches!(paired_hedges_gz_stat(&pa, &[10.0, 10.0, 10.0]), Err(StatsError::DimensionMismatch { expected: 4, actual: 3 })));
+    assert!(matches!(paired_hedges_gz_stat(&[1.0, 2.0], &[0.0, 0.5]), Err(StatsError::InsufficientSampleSize { required: 3, actual: 2, .. })));
+    assert!(matches!(paired_hedges_gz_stat(&[5.0, 6.0, 7.0], &[3.0, 4.0, 5.0]), Err(StatsError::ZeroVariance { .. })));
+    assert!(paired_hedges_gz_stat(&[1.0, f64::INFINITY, 3.0], &[0.0, 1.0, 2.0]).is_err());
+}

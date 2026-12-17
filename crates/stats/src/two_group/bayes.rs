@@ -381,4 +381,32 @@ mod tests {
         let big_t = jzs_t_bayes_factor(25.0, 30.0, 29.0, JZS_DEFAULT_PRIOR_SCALE_R).unwrap();
         oracles.assert_case("jzs_small_df_and_big_t", &[("small_df_bf10", small_df.bf10.into()), ("big_t_log_bf10", big_t.log_bf10.into())]);
     }
+
+    #[test]
+    fn two_group_method_supports_jzs_bayes_factor_classifies_parametric_t_vs_other_methods() {
+        let supported = [
+            TwoGroupMethod::UnpairedT,
+            TwoGroupMethod::PairedT,
+            TwoGroupMethod::OneSampleT { hypothetical: 0.0 },
+            TwoGroupMethod::LognormalUnpairedT,
+            TwoGroupMethod::RatioPairedT,
+            TwoGroupMethod::OneSampleRatioT { hypothetical: 1.0 },
+        ];
+        for method in supported {
+            assert!(two_group_method_supports_jzs_bayes_factor(method), "expected JZS support for {method:?}");
+        }
+
+        let unsupported = [
+            TwoGroupMethod::WelchT,
+            TwoGroupMethod::MannWhitneyU,
+            TwoGroupMethod::BrunnerMunzel,
+            TwoGroupMethod::WilcoxonSignedRank,
+            TwoGroupMethod::KolmogorovSmirnov,
+            TwoGroupMethod::OneSampleWilcoxon { hypothetical: 0.0 },
+            TwoGroupMethod::PairedSignTest,
+        ];
+        for method in unsupported {
+            assert!(!two_group_method_supports_jzs_bayes_factor(method), "expected no JZS support for {method:?}");
+        }
+    }
 }

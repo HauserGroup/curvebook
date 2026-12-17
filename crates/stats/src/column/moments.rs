@@ -1078,3 +1078,46 @@ pub fn qq_expected_quantiles(values: &[f64], lognormal: bool) -> Result<Vec<(f64
     let blom_z = blom_normal_quantiles(sorted.len())?;
     qq_pairs_from_sorted_and_z(&sorted, &blom_z)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::compute_skewness_kurtosis;
+
+    #[test]
+    fn compute_skewness_kurtosis_matches_exact_joanes_gill_type2_moments() {
+        // Symmetric 4-point sample [-2, -1, 1, 2]: mean = 0, sd = sqrt(10/3).
+        // G1 = 0 by exact symmetry; G2 = (20/6) * (306/100) - 27/2 = 10.2 - 13.5 = -3.3.
+        let sym = [-2.0, -1.0, 1.0, 2.0];
+        let (skew_sym, kurt_sym) = compute_skewness_kurtosis(&sym, 0.0, Some((10.0_f64 / 3.0).sqrt()));
+        assert!(skew_sym.is_some_and(|g1| g1.abs() < 1e-12), "got {skew_sym:?}");
+        assert!(kurt_sym.is_some_and(|g2| (g2 - (-3.3)).abs() < 1e-12), "got {kurt_sym:?}");
+
+        // Right-skewed 4-point sample [0, 0, 0, 4]: mean = 1, sd = 2.
+        // z = [-0.5, -0.5, -0.5, 1.5] -> sum(z^3) = 3, G1 = (4/6)*3 = 2.0;
+        // sum(z^4) = 5.25, G2 = (20/6)*5.25 - 27/2 = 17.5 - 13.5 = 4.0.
+        let skewed = [0.0, 0.0, 0.0, 4.0];
+        let (skew_r, kurt_r) = compute_skewness_kurtosis(&skewed, 1.0, Some(2.0));
+        assert!(skew_r.is_some_and(|g1| (g1 - 2.0).abs() < 1e-12), "got {skew_r:?}");
+        assert!(kurt_r.is_some_and(|g2| (g2 - 4.0).abs() < 1e-12), "got {kurt_r:?}");
+
+        // Negating reverses skewness sign and preserves excess kurtosis.
+        let neg_skewed = [0.0, 0.0, 0.0, -4.0];
+        let (skew_l, kurt_l) = compute_skewness_kurtosis(&neg_skewed, -1.0, Some(2.0));
+        assert!(skew_l.is_some_and(|g1| (g1 + 2.0).abs() < 1e-12), "got {skew_l:?}");
+        assert!(kurt_l.is_some_and(|g2| (g2 - 4.0).abs() < 1e-12), "got {kurt_l:?}");
+    }
+
+    #[test]
+    fn compute_skewness_kurtosis_enforces_sample_size_and_zero_sd_boundaries() {
+        // n = 3: skewness G1 is defined (= sqrt(3) for [0, 0, 3]), excess kurtosis is None (requires n >= 4).
+        let n3 = [0.0, 0.0, 3.0];
+        let (skew3, kurt3) = compute_skewness_kurtosis(&n3, 1.0, Some(3.0_f64.sqrt()));
+        assert!(skew3.is_some_and(|g1| (g1 - 3.0_f64.sqrt()).abs() < 1e-12), "got {skew3:?}");
+        assert_eq!(kurt3, None);
+
+        // n < 3, missing SD, or zero SD -> (None, None).
+        assert_eq!(compute_skewness_kurtosis(&[1.0, 2.0], 1.5, Some(std::f64::consts::FRAC_1_SQRT_2)), (None, None));
+        assert_eq!(compute_skewness_kurtosis(&[1.0, 2.0, 3.0, 4.0], 2.5, None), (None, None));
+        assert_eq!(compute_skewness_kurtosis(&[2.0, 2.0, 2.0, 2.0], 2.0, Some(0.0)), (None, None));
+    }
+}

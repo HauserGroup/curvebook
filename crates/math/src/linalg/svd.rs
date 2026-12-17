@@ -464,4 +464,37 @@ mod tests {
         assert_svd_invariants(&rank1);
         assert_eq!(svd(&rank1).unwrap().rank(), 1);
     }
+
+    #[test]
+    fn svd_solve_least_squares_recovers_overdetermined_and_min_norm_solutions() {
+        // Overdetermined full-rank linear regression: y = 2 + 3 t + orthogonal residual r.
+        // t = [-3, -1, 1, 3], r = [1, -1, -1, 1] satisfies sum(r) = 0 and sum(t * r) = 0.
+        let a = DenseMatrix::from_row_major(4, 2, vec![1.0, -3.0, 1.0, -1.0, 1.0, 1.0, 1.0, 3.0]).unwrap();
+        let b = [-6.0, -2.0, 4.0, 12.0];
+        let s = svd(&a).unwrap();
+        let x = s.solve_least_squares(&b, None).unwrap();
+        assert_eq!(x.len(), 2);
+        assert!((x[0] - 2.0).abs() < 1e-13, "intercept={}", x[0]);
+        assert!((x[1] - 3.0).abs() < 1e-13, "slope={}", x[1]);
+
+        // Normal equations: A^T (b - A x) == 0.
+        let ax = a.matvec(&x).unwrap();
+        let res: Vec<f64> = b.iter().zip(ax.iter()).map(|(&bi, &axi)| bi - axi).collect();
+        let at_res = a.t_matvec(&res).unwrap();
+        for &v in &at_res {
+            assert!(v.abs() < 1e-13, "normal eq residual {v}");
+        }
+
+        // Rank-deficient system: A = [[1, 1], [2, 2], [3, 3]], b = [2, 4, 6].
+        // Exact solutions satisfy x0 + x1 = 2; minimum-norm solution is uniquely [1, 1].
+        let sing = DenseMatrix::from_row_major(3, 2, vec![1.0, 1.0, 2.0, 2.0, 3.0, 3.0]).unwrap();
+        let s_sing = svd(&sing).unwrap();
+        let x_min = s_sing.solve_least_squares(&[2.0, 4.0, 6.0], None).unwrap();
+        assert_eq!(x_min.len(), 2);
+        assert!((x_min[0] - 1.0).abs() < 1e-13, "x_min[0]={}", x_min[0]);
+        assert!((x_min[1] - 1.0).abs() < 1e-13, "x_min[1]={}", x_min[1]);
+
+        // Dimension mismatch must return DimensionMismatch.
+        assert!(matches!(s.solve_least_squares(&[1.0, 2.0], None), Err(crate::error::MathError::DimensionMismatch { expected: 4, actual: 2 })));
+    }
 }

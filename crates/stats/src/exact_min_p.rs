@@ -394,3 +394,73 @@ pub(crate) fn attach_kv_unreachable_alpha_note(tab: &mut KvTabBuilder, checklist
         checklist.push(item);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_binom_u128_matches_combinatorial_identities_and_detects_overflow() {
+        assert_eq!(exact_binom_u128(0, 0), Some(1));
+        assert_eq!(exact_binom_u128(5, 0), Some(1));
+        assert_eq!(exact_binom_u128(5, 5), Some(1));
+        assert_eq!(exact_binom_u128(10, 3), Some(120));
+        assert_eq!(exact_binom_u128(52, 5), Some(2_598_960));
+        // Symmetry C(n, k) == C(n, n - k) and Pascal's identity C(n, k) == C(n-1, k-1) + C(n-1, k).
+        assert_eq!(exact_binom_u128(20, 7), Some(77_520));
+        assert_eq!(exact_binom_u128(20, 13), exact_binom_u128(20, 7));
+        assert_eq!(exact_binom_u128(15, 6), Some(exact_binom_u128(14, 5).expect("C(14,5)") + exact_binom_u128(14, 6).expect("C(14,6)")));
+        // Invalid k > n and u128 overflow return None.
+        assert_eq!(exact_binom_u128(3, 4), None);
+        assert_eq!(exact_binom_u128(140, 70), None);
+    }
+
+    #[test]
+    fn exact_factorial_u128_matches_known_values_and_overflows_above_34() {
+        assert_eq!(exact_factorial_u128(0), Some(1));
+        assert_eq!(exact_factorial_u128(1), Some(1));
+        assert_eq!(exact_factorial_u128(5), Some(120));
+        assert_eq!(exact_factorial_u128(12), Some(479_001_600));
+        assert_eq!(exact_factorial_u128(20), Some(2_432_902_008_176_640_000));
+        assert_eq!(exact_factorial_u128(34), Some(295_232_799_039_604_140_847_618_609_643_520_000_000));
+        assert_eq!(exact_factorial_u128(35), None);
+        assert_eq!(exact_factorial_u128(100), None);
+    }
+
+    #[test]
+    fn exact_min_p_brunner_munzel_permutation_matches_combinatorial_and_mc_floors() {
+        // Exact balanced (3, 3): C(6, 3) = 20 -> two-sided 2/20 = 0.1, one-sided 1/20 = 0.05.
+        let p_bal_two = exact_min_p_brunner_munzel_permutation(3, 3, AlternativeHypothesis::TwoSided, true, 20).expect("balanced two-sided");
+        assert!((p_bal_two - 0.1).abs() < 1e-15);
+        let p_bal_one = exact_min_p_brunner_munzel_permutation(3, 3, AlternativeHypothesis::Greater, true, 20).expect("balanced one-sided");
+        assert!((p_bal_one - 0.05).abs() < 1e-15);
+
+        // Exact unbalanced (4, 2): C(6, 4) = 15 -> two-sided 2/15, one-sided 1/15.
+        let p_unbal_two = exact_min_p_brunner_munzel_permutation(4, 2, AlternativeHypothesis::TwoSided, true, 15).expect("unbalanced two-sided");
+        assert!((p_unbal_two - 2.0 / 15.0).abs() < 1e-15);
+        let p_unbal_one = exact_min_p_brunner_munzel_permutation(4, 2, AlternativeHypothesis::Less, true, 15).expect("unbalanced one-sided");
+        assert!((p_unbal_one - 1.0 / 15.0).abs() < 1e-15);
+
+        // Empty group returns None.
+        assert_eq!(exact_min_p_brunner_munzel_permutation(0, 4, AlternativeHypothesis::TwoSided, true, 0), None);
+
+        // Monte Carlo mode (Phipson & Smyth 2010): floor is 1 / (B + 1); B = 0 returns None.
+        let p_mc = exact_min_p_brunner_munzel_permutation(5, 5, AlternativeHypothesis::TwoSided, false, 99).expect("mc floor");
+        assert!((p_mc - 0.01).abs() < 1e-15);
+        assert_eq!(exact_min_p_brunner_munzel_permutation(5, 5, AlternativeHypothesis::TwoSided, false, 0), None);
+    }
+
+    #[test]
+    fn format_p_threshold_formats_standard_scientific_and_nonfinite_values() {
+        assert_eq!(format_p_threshold(0.05), "0.05");
+        assert_eq!(format_p_threshold(0.001), "0.001");
+        assert_eq!(format_p_threshold(0.1), "0.1");
+        assert_eq!(format_p_threshold(1.0), "1");
+        assert_eq!(format_p_threshold(0.0), "0");
+        assert_eq!(format_p_threshold(5.0e-5), "5.00e-5");
+        assert_eq!(format_p_threshold(1.23e-12), "1.23e-12");
+        assert_eq!(format_p_threshold(f64::NAN), "NaN");
+        assert_eq!(format_p_threshold(f64::INFINITY), "NaN");
+        assert_eq!(format_p_threshold(f64::NEG_INFINITY), "NaN");
+    }
+}

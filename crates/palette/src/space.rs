@@ -500,3 +500,54 @@ fn unit_to_u8(unit: f64) -> u8 {
     let scaled = (sanitize_unit(unit) * 255.0).round();
     scaled.clamp_or_lo(0.0, 255.0) as u8
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Oklab, Rgba8};
+
+    #[test]
+    fn wcag_aa_and_aa_large_thresholds_and_symmetry() {
+        // High contrast (21:1): passes both AA (4.5:1) and AA Large (3.0:1).
+        assert!(Rgba8::BLACK.meets_wcag_aa(Rgba8::WHITE));
+        assert!(Rgba8::WHITE.meets_wcag_aa(Rgba8::BLACK));
+        assert!(Rgba8::BLACK.meets_wcag_aa_large(Rgba8::WHITE));
+        assert!(Rgba8::WHITE.meets_wcag_aa_large(Rgba8::BLACK));
+
+        // Low contrast (1:1 and ~1.6:1): fails both AA and AA Large.
+        let light_gray = Rgba8::rgb(200, 200, 200);
+        assert!(!Rgba8::WHITE.meets_wcag_aa(Rgba8::WHITE));
+        assert!(!Rgba8::WHITE.meets_wcag_aa_large(Rgba8::WHITE));
+        assert!(!light_gray.meets_wcag_aa(Rgba8::WHITE));
+        assert!(!light_gray.meets_wcag_aa_large(Rgba8::WHITE));
+
+        // Intermediate contrast (~3.36:1): passes AA Large (>= 3.0) but fails normal AA (< 4.5).
+        let mid_gray = Rgba8::rgb(140, 140, 140);
+        let ratio = mid_gray.contrast_ratio(Rgba8::WHITE);
+        assert!((3.0..4.5).contains(&ratio), "expected ratio in [3.0, 4.5), got {ratio}");
+        assert!(mid_gray.meets_wcag_aa_large(Rgba8::WHITE));
+        assert!(Rgba8::WHITE.meets_wcag_aa_large(mid_gray));
+        assert!(!mid_gray.meets_wcag_aa(Rgba8::WHITE));
+        assert!(!Rgba8::WHITE.meets_wcag_aa(mid_gray));
+    }
+
+    #[test]
+    fn oklab_distance_is_euclidean_metric_and_sanitizes_nonfinite() {
+        let p = Oklab { l: 0.2, a: -0.1, b: 0.05, alpha: 1.0 };
+        assert_eq!(p.distance(p), 0.0);
+
+        // 3-4-5 right triangle in (L, a) with distinct alpha (alpha does not contribute to Delta E_OK).
+        let q1 = Oklab { l: 0.2, a: 0.0, b: 0.0, alpha: 1.0 };
+        let q2 = Oklab { l: 0.5, a: 0.4, b: 0.0, alpha: 0.25 };
+        assert!((q1.distance(q2) - 0.5).abs() < 1e-15);
+        assert!((q2.distance(q1) - 0.5).abs() < 1e-15);
+
+        // 3D Euclidean distance across all three axes.
+        let r1 = Oklab { l: 0.0, a: 0.0, b: 0.0, alpha: 1.0 };
+        let r2 = Oklab { l: 0.2, a: 0.3, b: 0.6, alpha: 1.0 };
+        assert!((r1.distance(r2) - 0.7).abs() < 1e-15);
+
+        // Non-finite coordinates sanitize to 0.0.
+        let nonfinite = Oklab { l: f64::NAN, a: f64::INFINITY, b: f64::NEG_INFINITY, alpha: f64::NAN };
+        assert_eq!(nonfinite.distance(r1), 0.0);
+    }
+}

@@ -630,4 +630,33 @@ mod tests {
         assert!((covariance(&x, &x).unwrap() - (1.0 / 3.0)).abs() <= 1e-12);
         assert!((lag1_autocorrelation(&x).unwrap() - (-1.0 / 6.0)).abs() <= 1e-12);
     }
+
+    #[test]
+    fn neumaier_merge_preserves_catastrophic_cancellation_and_count() {
+        let mut a = NeumaierSum::new();
+        a.extend_iter([1e16, 1.0]);
+        let mut b = NeumaierSum::new();
+        b.extend_iter([-1e16, 2.0]);
+        a.merge(b);
+        assert_eq!(a.count(), 4);
+        assert_eq!(a.total(), 3.0);
+
+        // Merging an empty accumulator is a no-op; merging into an empty accumulator adopts values.
+        let empty = NeumaierSum::new();
+        a.merge(empty);
+        assert_eq!(a.count(), 4);
+        assert_eq!(a.total(), 3.0);
+
+        let mut dst = NeumaierSum::new();
+        dst.merge(a);
+        assert_eq!(dst.count(), 4);
+        assert_eq!(dst.total(), 3.0);
+
+        // Non-finite merge propagates NaN.
+        let mut nan_acc = NeumaierSum::new();
+        nan_acc.add(f64::NAN);
+        dst.merge(nan_acc);
+        assert_eq!(dst.count(), 5);
+        assert!(dst.total().is_nan());
+    }
 }

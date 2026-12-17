@@ -565,7 +565,11 @@ fn solve_gamma_lin_space(a: f64, u_guess: f64, target: GammaTarget) -> Result<f6
 
 #[cfg(test)]
 mod tests {
-    use super::{ln_reg_gamma_q, reg_gamma_p, reg_gamma_p_inv, reg_gamma_q, reg_gamma_q_inv, temme_uniform_pq};
+    use super::{
+        initial_gamma_quantile_guess_ln, ln_gamma_1p_small, ln_reg_gamma_p, ln_reg_gamma_q, reg_gamma_p, reg_gamma_p_inv, reg_gamma_q,
+        reg_gamma_q_inv, temme_uniform_pq,
+    };
+    use crate::special::gamma::ln_gamma;
 
     #[test]
     fn exponential_and_half_integer_analytical_identities() {
@@ -648,5 +652,52 @@ mod tests {
                 assert!((p_back - p).abs() <= 1e-12 * p, "a={a}, p={p}: x={x}, p_back={p_back}");
             }
         }
+    }
+
+    #[test]
+    fn ln_gamma_1p_small_matches_ln_gamma_and_maclaurin_slope() {
+        // Direct agreement with ln_gamma(1 + a) on (0, 0.05].
+        for &a in &[1e-4, 1e-3, 0.01, 0.05] {
+            let small = ln_gamma_1p_small(a);
+            let full = ln_gamma(1.0 + a).unwrap();
+            assert!((small - full).abs() < 1e-14, "a={a}: small={small} vs full={full}");
+        }
+        // Cancellation-free first-order Maclaurin slope: ln Gamma(1 + a) / a -> -gamma as a -> 0+.
+        let a_tiny = 1e-8_f64;
+        let slope = ln_gamma_1p_small(a_tiny) / a_tiny;
+        let expected_slope = -std::f64::consts::EULER_GAMMA + (std::f64::consts::PI.powi(2) / 12.0) * a_tiny;
+        assert!((slope - expected_slope).abs() < 1e-13, "slope={slope} vs {expected_slope}");
+
+        // Small-a incomplete gamma uses ln_gamma_1p_small: P(a, x) = 1 - Q(a, x) and ln P(a, x) matches.
+        let a = 0.02;
+        let x = 0.1;
+        let p = reg_gamma_p(a, x).unwrap();
+        let ln_p = ln_reg_gamma_p(a, x).unwrap();
+        assert!((p.ln() - ln_p).abs() < 1e-14);
+        // Leading terms x^a / Gamma(1 + a) * (1 - a*x/(a+1) + a*x^2/(2*(a+2)) - a*x^3/(6*(a+3)))
+        let approx = x.powf(a) / ln_gamma(1.0 + a).unwrap().exp()
+            * (1.0 - a * x / (a + 1.0) + a * x * x / (2.0 * (a + 2.0)) - a * x.powi(3) / (6.0 * (a + 3.0)));
+        assert!((p - approx).abs() < 1e-7, "p={p} vs approx={approx}");
+    }
+
+    #[test]
+    fn initial_gamma_quantile_guess_ln_tracks_exact_log_quantile() {
+        // Small-x asymptotic branch: P(a, x) ~ x^a / Gamma(a + 1), ln(x) << -1.
+        let (a, p) = (2.0, 1e-12);
+        let x_true = reg_gamma_p_inv(a, p).unwrap();
+        let u_small = initial_gamma_quantile_guess_ln(a, p, 1.0 - p).unwrap();
+        assert!((u_small - x_true.ln()).abs() < 1e-3, "small-x guess {u_small} vs ln(x)={}", x_true.ln());
+
+        // Large-x small-a asymptotic branch: a = 1 => Q(1, x) = e^{-x} => x = -ln(q).
+        let (a, q) = (1.0_f64, 1e-20_f64);
+        let x_exact = -q.ln();
+        let u_large = initial_gamma_quantile_guess_ln(a, 1.0 - q, q).unwrap();
+        assert!((u_large - x_exact.ln()).abs() < 1e-12, "large-x guess {u_large} vs ln(x)={}", x_exact.ln());
+
+        // Wilson-Hilferty cube-root normal branch: a = 50, q = 0.05 -> x > 60, ln(x) > 4.
+        let (a, q) = (50.0, 0.05);
+        let x_true = reg_gamma_q_inv(a, q).unwrap();
+        let u_wh = initial_gamma_quantile_guess_ln(a, 1.0 - q, q).unwrap();
+        assert!((u_wh - x_true.ln()).abs() < 0.05, "Wilson-Hilferty guess {u_wh} vs ln(x)={}", x_true.ln());
     }
 }
