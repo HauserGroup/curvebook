@@ -2,8 +2,10 @@
 
 use curvebook_doc::{DataSheet, ObservationAccounting, ObservationAccountingKind, SubcolumnMode, TableArchetype, VariableRole, XColumnMode};
 
-use crate::common::{is_ignored_non_numeric_cell, record_omitted_row_reason, try_resolve_selected_indices, validate_selected_data_sets};
-use crate::error::StatsError;
+use curvebook_stats_core::common::{
+    is_ignored_non_numeric_cell, record_omitted_row_reason, try_resolve_selected_indices, validate_selected_data_sets,
+};
+use curvebook_stats_core::error::StatsError;
 
 pub(super) struct ExtractedMiData {
     pub(super) labels: Vec<String>,

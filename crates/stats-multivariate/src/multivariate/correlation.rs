@@ -31,10 +31,9 @@ pub use curvebook_stats_core::primitives::correlation::spearman_correlation;
 use curvebook_stats_core::primitives::correlation::spearman_from_ranks;
 
 use super::types::{CorrelationMatrixResult, CorrelationPairResult};
-use crate::CancellableStatsError;
-use crate::common::{rank_with_ties, validate_finite_slice};
-use crate::error::StatsError;
-use crate::multiplicity::adjust_benjamini_hochberg;
+use curvebook_stats_core::common::{rank_with_ties, validate_finite_slice};
+use curvebook_stats_core::error::{CancellableStatsError, StatsError};
+use curvebook_stats_core::multiplicity::adjust_benjamini_hochberg;
 
 /// Pearson product-moment correlation with Fisher-*z* confidence interval and exact *t*-test *p*.
 ///
@@ -332,12 +331,13 @@ mod tests {
     use curvebook_doc::CorrelationMethod;
 
     use super::{correlation_matrix_with_method, kendall_tau_b};
-    use crate::error::StatsError;
+    use curvebook_stats_core::error::StatsError;
 
     /// Cross-validated against R 4.5.2 `cor.test(x, y, method = "kendall", exact = FALSE)`.
     #[test]
     fn d1_oracle_kendall_tau_b_and_matrix_match_r_4_5_2() -> Result<(), Box<dyn std::error::Error>> {
-        let oracles = curvebook_testkit::oracle::CaseFile::from_json_str("unit_oracles.json", include_str!("../../tests/oracles/unit_oracles.json"))?;
+        let oracles =
+            curvebook_testkit::oracle::CaseFile::from_json_str("unit_oracles.json", include_str!("../../../stats/tests/oracles/unit_oracles.json"))?;
         let c1_case = oracles.case("kendall_tau_b_tied")?;
         let kx = c1_case.input_f64_vec(&oracles.file, "x")?;
         let ky = c1_case.input_f64_vec(&oracles.file, "y")?;

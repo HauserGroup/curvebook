@@ -10,12 +10,12 @@ use curvebook_math::sum::SummaryMoments;
 use super::super::pca::{compute_pca_extra_matrices, select_pca_retained_components};
 use super::super::types::PcaResult;
 use super::extract::{extract_complete_matrix_rows_with_accounting, extract_raw_optional_columns};
-use crate::common::{
+use curvebook_stats_core::common::{
     append_ignored_text_checklist_and_footnote, build_tab, checklist_item, count_cell, finite_ci_cell, init_result_sheet, num_cell, opt_num_cell,
     p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats, t_crit_two_sided,
 };
-use crate::error::StatsError;
-use crate::regression::multiple_linear_regression;
+use curvebook_stats_core::error::{CancellableStatsError, StatsError};
+use curvebook_stats_regression::regression::multiple_linear_regression;
 
 fn append_pca_extra_matrix_tabs(
     out: &mut ResultSheet,
@@ -79,7 +79,7 @@ pub(super) fn run_unsupervised_pca_branch(
     sheet: &DataSheet,
     spec: &AnalysisSpec,
     opts: PcaBranchOpts<'_>,
-) -> Result<(), crate::CancellableStatsError> {
+) -> Result<(), CancellableStatsError> {
     let PcaBranchOpts { standardize, parallel_analysis_seed, retention_rule, emit_extra_matrices, cancelled } = opts;
     let extracted = extract_complete_matrix_rows_with_accounting(sheet, &spec.selected_data_sets)?;
     let (labels, obs_labels, rows) = (extracted.labels, extracted.obs_labels, extracted.rows);
@@ -211,7 +211,7 @@ pub(super) fn run_pcr_branch(
     spec: &AnalysisSpec,
     outcome_col: usize,
     opts: PcaBranchOpts<'_>,
-) -> Result<ResultSheet, crate::CancellableStatsError> {
+) -> Result<ResultSheet, CancellableStatsError> {
     let PcaBranchOpts { standardize, parallel_analysis_seed, retention_rule, emit_extra_matrices, cancelled } = opts;
     let pred_indices = validate_pcr_column_indices(sheet, &spec.selected_data_sets, outcome_col)?;
     let p = pred_indices.len();

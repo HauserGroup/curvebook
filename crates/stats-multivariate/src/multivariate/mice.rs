@@ -22,10 +22,9 @@ use curvebook_math::rng::DeterministicRng;
 use curvebook_math::sum::{NeumaierSum, SummaryMoments, pearson_r};
 
 use super::types::{MultipleImputationConfig, MultipleImputationResult, RubinPooledEstimate};
-use crate::CancellableStatsError;
-use crate::common::{t_crit_two_sided, validate_finite_slice};
-use crate::error::StatsError;
-use crate::regression::multiple_linear_regression;
+use curvebook_stats_core::common::{t_crit_two_sided, validate_finite_slice};
+use curvebook_stats_core::error::{CancellableStatsError, StatsError};
+use curvebook_stats_regression::regression::multiple_linear_regression;
 
 /// Maximum total retained imputed cells (`m * n_rows * p`) allowed in MICE PMM (CB-789).
 const MAX_MICE_RETAINED_CELLS: usize = 5_000_000;

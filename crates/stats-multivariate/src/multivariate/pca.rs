@@ -16,8 +16,8 @@ use curvebook_math::rng::DeterministicRng;
 use curvebook_math::sum::SummaryMoments;
 
 use super::types::PcaResult;
-use crate::common::quantile_sorted;
-use crate::error::StatsError;
+use curvebook_stats_core::common::quantile_sorted;
+use curvebook_stats_core::error::{CancellableStatsError, StatsError};
 
 /// Determine the number of retained principal components according to [`PcaRetentionRule`]
 /// (Jolliffe 2002; Horn 1965).
@@ -140,8 +140,8 @@ pub fn pca_analysis(
 ) -> Result<PcaResult, StatsError> {
     match pca_analysis_cancellable(data, variable_labels, standardize, parallel_analysis_seed, None) {
         Ok(res) => Ok(res),
-        Err(crate::CancellableStatsError::Stats(e)) => Err(e),
-        Err(crate::CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "pca_cancelled" }),
+        Err(CancellableStatsError::Stats(e)) => Err(e),
+        Err(CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "pca_cancelled" }),
     }
 }
 
@@ -152,9 +152,9 @@ pub fn pca_analysis_cancellable(
     standardize: bool,
     parallel_analysis_seed: Option<u64>,
     cancelled: Option<&std::sync::atomic::AtomicBool>,
-) -> Result<PcaResult, crate::CancellableStatsError> {
+) -> Result<PcaResult, CancellableStatsError> {
     if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
-        return Err(crate::CancellableStatsError::Cancelled);
+        return Err(CancellableStatsError::Cancelled);
     }
     let n = data.nrows();
     let p = data.ncols();
@@ -301,7 +301,7 @@ fn horn_parallel_analysis(
     col_sds: &[f64],
     seed: u64,
     cancelled: Option<&std::sync::atomic::AtomicBool>,
-) -> Result<Vec<f64>, crate::CancellableStatsError> {
+) -> Result<Vec<f64>, CancellableStatsError> {
     let n_iter = 40_usize;
     let mut rng = DeterministicRng::from_seed(seed);
     let mut sim_eigs = vec![Vec::with_capacity(n_iter); k_comp];
@@ -309,7 +309,7 @@ fn horn_parallel_analysis(
 
     for _ in 0..n_iter {
         if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
-            return Err(crate::CancellableStatsError::Cancelled);
+            return Err(CancellableStatsError::Cancelled);
         }
         let mut mat_data = vec![0.0_f64; n * p];
         for c in 0..p {

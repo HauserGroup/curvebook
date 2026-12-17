@@ -41,16 +41,15 @@ use super::clustering::{
 use super::correlation::correlation_matrix_with_method_cancellable;
 use super::kmeans_consensus::{kmeans_feature_anova, kmeans_with_algorithm_from_dist};
 use super::types::{KMeansResult, MultipleImputationConfig, MultipleImputationResult};
-use crate::CancellableStatsError;
-use crate::common::{
+use curvebook_stats_core::common::{
     append_ignored_text_checklist_and_footnote, build_tab, checklist_item, count_cell, enforce_summary_mode_matrix, finite_ci_cell,
     init_result_sheet, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats, unpaired_observation_accounting,
 };
-use crate::error::StatsError;
-use crate::exact_min_p::{
+use curvebook_stats_core::error::{CancellableStatsError, StatsError};
+use curvebook_stats_core::exact_min_p::{
     build_family_unreachable_alpha_note, build_unreachable_alpha_note, exact_min_p_family_after_multiplicity, exact_min_p_spearman,
 };
-use crate::multiplicity::MultiplicityProcedure;
+use curvebook_stats_core::multiplicity::MultiplicityProcedure;
 
 use clustering::{
     HierarchicalTabMeta, append_column_hierarchical_tabs, append_consensus_clustering_tabs, append_row_hierarchical_tabs, cluster_distance_label,
