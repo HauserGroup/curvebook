@@ -897,3 +897,23 @@ fn cancellation_for_clustering_mice_pca_and_fisher_rxc() {
     };
     assert!(matches!(mice_predictive_mean_matching_cancellable(&labels, &cols, &cfg, Some(&cancel)), Err(CancellableStatsError::Cancelled)));
 }
+
+#[test]
+fn multiple_imputation_marks_aliased_regression_predictors() {
+    let x1 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let y_a = [3.0, 5.0, 7.0, 9.0, 11.0, 13.0];
+    let y_mi: Vec<Option<f64>> = y_a.iter().enumerate().map(|(i, &v)| if i == 3 { None } else { Some(v) }).collect();
+    let x_mi: Vec<Option<f64>> = x1.iter().copied().map(Some).collect();
+    let r_mi = run_kind(
+        &mv_opt_sheet("mial", &[("Y", &y_mi), ("X1", &x_mi), ("X2", &x_mi)]),
+        AnalysisKind::Multivariate(MultivariateSpec::MultipleImputation {
+            imputations_m: 3,
+            max_iters: 5,
+            seed: 19,
+            response_column: Some(0),
+            predictor_columns: vec![1, 2],
+        }),
+    )
+    .unwrap();
+    assert!(tab_by_id(&r_mi, "mi-pooled-regression").rows.iter().any(|r| matches!(&r[0], ResultCell::Text(s) if s == "Aliased")));
+}

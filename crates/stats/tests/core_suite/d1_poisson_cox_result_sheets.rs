@@ -19,17 +19,12 @@
 //!   baseline `H_0(t)` / `S_0(t)` from `survfit` evaluated at retained design-column means.
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, ChecklistStatus, CiBound, CoxTieMethod, DataSheet, GlmFamily, GlmSpec, MultipleVariablesTable, ResultCell,
-    ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetId, SurvivalAnalysisSpec, TableArchetype, VariableRole,
+    AnalysisKind, AnalysisSpec, Cell, ChecklistStatus, CiBound, CoxTieMethod, DataSheet, MultipleVariablesTable, ResultCell, ResultSheet,
+    ResultStatus, ResultTab, ResultTabKind, SheetId, SurvivalAnalysisSpec, TableArchetype, VariableRole,
 };
 use curvebook_stats::run_analysis;
 use curvebook_testkit::assert_approx_eq;
 use curvebook_testkit::oracle::CaseFile;
-
-fn load_poisson_oracles() -> CaseFile {
-    CaseFile::from_json_str("crates/stats/tests/oracles/glm_and_nb_oracles.json", include_str!("../oracles/glm_and_nb_oracles.json"))
-        .expect("valid R 4.6.1 GLM/NB oracle case file")
-}
 
 fn tab_by_id<'a>(sheet: &'a ResultSheet, id: &str) -> Option<&'a ResultTab> {
     sheet.tabs.iter().find(|t| t.id == id)
@@ -64,120 +59,6 @@ fn cell_ci(cell: &ResultCell, label: &str) -> (f64, f64) {
         return (f64::NAN, f64::NAN);
     };
     (*lo, *hi)
-}
-
-#[test]
-fn poisson_glm_result_sheet_matches_r_with_explicit_reference_and_zeros() {
-    let oracles = load_poisson_oracles();
-    let case_id = "glm_poisson_result_sheet_explicit_ref_zeros";
-    let case = oracles.case(case_id).unwrap();
-    let events = case.input_f64_vec(&oracles.file, "events").unwrap();
-    let programs = case.input_str_vec(&oracles.file, "programs").unwrap();
-    let scores = case.input_f64_vec(&oracles.file, "scores").unwrap();
-
-    let n = events.len();
-    let mut mv = MultipleVariablesTable::new(3, n).unwrap();
-    mv.variables[0].title = String::from("Events");
-    mv.variables[1].title = String::from("Program");
-    mv.variables[1].lock_role(VariableRole::Categorical);
-    mv.variables[2].title = String::from("Score");
-
-    for r in 0..n {
-        mv.variables[0].cells[r] = Cell::number(events[r]);
-        mv.variables[1].cells[r] = Cell::text(&programs[r]);
-        mv.variables[2].cells[r] = Cell::number(scores[r]);
-    }
-    assert_eq!(mv.variables[1].ordered_levels().first().map(|s| s.level.as_str()), Some("Control"), "Focused must be a non-default reference level");
-
-    let sheet = DataSheet::new(SheetId::new("pois-oracle-data"), "Poisson oracle data", TableArchetype::MultipleVariables(mv)).unwrap();
-    let spec = AnalysisSpec::new(
-        SheetId::new("pois-oracle-res"),
-        SheetId::new("pois-oracle-data"),
-        AnalysisKind::GeneralizedLinearModel(GlmSpec {
-            family: GlmFamily::Poisson,
-            response_column: 0,
-            predictor_columns: vec![1, 2],
-            reference_levels: vec![(1, String::from("Focused"))],
-            compute_vif: false,
-            ..Default::default()
-        }),
-    )
-    .unwrap();
-
-    let result = run_analysis(&sheet, &spec).unwrap();
-    assert_eq!(result.status, ResultStatus::UpToDate);
-    let eq_chk =
-        result.checklist.iter().find(|c| c.assumption == "Equidispersion assumption (Poisson)").expect("missing equidispersion checklist item");
-    assert_eq!(eq_chk.status, ChecklistStatus::Info);
-
-    // Parameter estimates, model-based SEs (dispersion = 1), Wald z/p, RRs, and 95% Wald CIs.
-    let params_tab = tab_by_id(&result, "glm-poisson-params").unwrap();
-    assert_eq!(params_tab.kind, ResultTabKind::ParametersAndConfidenceIntervals);
-    assert_eq!(params_tab.column_headers, vec!["beta", "SE", "Wald z", "P value", "Rate Ratio", "95% CI (RR)"]);
-    let row_labels = vec![
-        String::from("Intercept"),
-        String::from("Program[Control vs Focused]"),
-        String::from("Program[Intensive vs Focused]"),
-        String::from("Score"),
-    ];
-    assert_eq!(params_tab.row_labels, row_labels);
-    assert_eq!(params_tab.rows.len(), row_labels.len());
-
-    let mut beta = Vec::with_capacity(row_labels.len());
-    let mut se = Vec::with_capacity(row_labels.len());
-    let mut wald_z = Vec::with_capacity(row_labels.len());
-    let mut p_value = Vec::with_capacity(row_labels.len());
-    let mut rate_ratio = Vec::with_capacity(row_labels.len());
-    let mut rr_ci_lo = Vec::with_capacity(row_labels.len());
-    let mut rr_ci_hi = Vec::with_capacity(row_labels.len());
-    for (row, label) in params_tab.rows.iter().zip(&row_labels) {
-        beta.push(cell_num(&row[0], label));
-        se.push(cell_num(&row[1], label));
-        wald_z.push(cell_num(&row[2], label));
-        p_value.push(cell_p_val(&row[3], label));
-        rate_ratio.push(cell_num(&row[4], label));
-        let (lo, hi) = cell_ci(&row[5], label);
-        rr_ci_lo.push(lo);
-        rr_ci_hi.push(hi);
-    }
-
-    // Fitted counts, Pearson residuals, deviance residuals, and row order preservation.
-    let resid_tab = tab_by_id(&result, "glm-poisson-residuals").unwrap();
-    assert_eq!(resid_tab.kind, ResultTabKind::Residuals);
-    assert_eq!(resid_tab.column_headers, vec!["Observed Y", "Predicted count", "Pearson residual", "Deviance residual"]);
-    let expected_row_labels: Vec<String> = (1..=n).map(|r| format!("Row {r}")).collect();
-    assert_eq!(resid_tab.row_labels, expected_row_labels);
-    assert_eq!(resid_tab.rows.len(), n);
-
-    let mut fitted_counts = Vec::with_capacity(n);
-    let mut pearson_residuals = Vec::with_capacity(n);
-    let mut deviance_residuals = Vec::with_capacity(n);
-    for (i, row) in resid_tab.rows.iter().enumerate() {
-        let label = format!("Row {}", i + 1);
-        assert_approx_eq(cell_num(&row[0], &label), events[i], 0.0, 0.0, &format!("{label} observed count"));
-        fitted_counts.push(cell_num(&row[1], &label));
-        pearson_residuals.push(cell_num(&row[2], &label));
-        deviance_residuals.push(cell_num(&row[3], &label));
-    }
-
-    oracles.assert_case(
-        case_id,
-        &[
-            ("beta", beta.into()),
-            ("se", se.into()),
-            ("wald_z", wald_z.into()),
-            ("p_value", p_value.into()),
-            ("rate_ratio", rate_ratio.into()),
-            ("rr_ci_lo", rr_ci_lo.into()),
-            ("rr_ci_hi", rr_ci_hi.into()),
-            ("residual_deviance", scalar_val(&result, "Residual deviance").unwrap().into()),
-            ("pearson_dispersion", scalar_val(&result, "Pearson dispersion").unwrap().into()),
-            ("aic", scalar_val(&result, "AIC").unwrap().into()),
-            ("fitted_counts", fitted_counts.into()),
-            ("pearson_residuals", pearson_residuals.into()),
-            ("deviance_residuals", deviance_residuals.into()),
-        ],
-    );
 }
 
 #[test]

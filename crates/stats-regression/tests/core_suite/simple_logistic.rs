@@ -15,15 +15,15 @@ use curvebook_doc::{
     TableArchetype, TableKind, XColumnMode, XyTable,
 };
 use curvebook_math::ConfidenceLevel;
-use curvebook_stats::simple_logistic::{SimpleLogisticSeparation, run_simple_logistic_analysis, simple_logistic_regression};
-use curvebook_stats::{StatsError, run_analysis};
+use curvebook_stats_regression::simple_logistic::{SimpleLogisticSeparation, run_simple_logistic_analysis, simple_logistic_regression};
+use curvebook_stats_regression::{StatsError, run_regression_analysis as run_analysis};
 use curvebook_testkit::oracle::CaseFile;
 use curvebook_testkit::{assert_close, assert_rel_close};
 
 use crate::common::{run_kind, xy_multi_sheet};
 
 fn load_legacy_glm_oracles() -> CaseFile {
-    CaseFile::from_json_str("crates/stats/tests/oracles/glm_and_nb.json", include_str!("../oracles/glm_and_nb.json"))
+    CaseFile::from_json_str("crates/stats/tests/oracles/glm_and_nb.json", include_str!("../../../stats/tests/oracles/glm_and_nb.json"))
         .expect("valid legacy R 4.5.2 GLM oracle case file")
 }
 

@@ -868,6 +868,10 @@ fn wf39_cox_categorical_reference_levels_aic_covariance_and_breslow_overlays() {
             treat_other_as: Default::default(),
         })
     };
+    assert!(matches!(
+        run_kind(&sheet, cox_kind(vec![(2, String::from("MissingLevel"))])),
+        Err(StatsError::InvalidParameter { name: "reference_levels", .. })
+    ));
     let res_low = run_kind(&sheet, cox_kind(vec![(2, String::from("LowDose"))])).unwrap();
     assert_diagnostics_only(&res_low, "Cox categorical");
 

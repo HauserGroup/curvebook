@@ -6,33 +6,35 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::common::{
     assert_close, assert_close as assert_approx, assert_diagnostics_only, cell_num, cell_p, cell_p as cell_p_val, mv_cells_sheet, mv_num_sheet,
-    mv_opt_sheet, run_kind, run_kind_sel, scalar, scalar_ds as scalar_value, scalar_opt, tab_by_id, xy_multi_sheet, xy_rep_sheet, xy_sheet,
+    run_kind, run_kind_sel, scalar, scalar_ds as scalar_value, scalar_opt, tab_by_id, xy_multi_sheet, xy_sheet,
 };
-use crate::survival::cox_kind;
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, ChecklistStatus, ColumnDesignHint, ColumnTable, CoxTieMethod, DataSheet, DescriptiveSpec, GlmFamily, GlmSpec,
-    MultivariateSpec, PassingBablokSpec, ResultCell, ResultTabKind, SheetId, SubcolumnMode, TableArchetype, VariableRole, XyTable,
+    AnalysisKind, AnalysisSpec, Cell, ChecklistStatus, ColumnDesignHint, ColumnTable, DataSheet, GlmFamily, GlmSpec, PassingBablokSpec, ResultCell,
+    ResultTabKind, SheetId, SubcolumnMode, TableArchetype, VariableRole, XyTable,
 };
 use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::rng::DeterministicRng;
 use curvebook_math::{ConfidenceLevel, MathError, SafeClamp};
-use curvebook_stats::glm_ext::{compute_negbin_diagnostics, profile_ci_negbin};
-use curvebook_stats::regression::{
+use curvebook_stats_regression::glm_ext::{compute_negbin_diagnostics, profile_ci_negbin};
+use curvebook_stats_regression::regression::{
     PASSING_BABLOK_CANCEL_CHECK_INTERVAL, PASSING_BABLOK_MAX_N, PASSING_BABLOK_MAX_PAIRS, PASSING_BABLOK_MAX_SLOPE_BYTES, multiple_linear_regression,
     multiple_logistic_regression, multiple_negbin_regression, multiple_poisson_regression, passing_bablok_regression,
     passing_bablok_regression_cancellable,
 };
-use curvebook_stats::{CancellableStatsError, StatsError, run_analysis_cancellable};
+use curvebook_stats_regression::{CancellableStatsError, StatsError, run_regression_analysis_cancellable as run_analysis_cancellable};
 use curvebook_testkit::assert_approx_eq;
 use curvebook_testkit::oracle::CaseFile;
 
 fn load_glm_nb_oracles() -> CaseFile {
-    CaseFile::from_json_str("crates/stats/tests/oracles/glm_and_nb_oracles.json", include_str!("../oracles/glm_and_nb_oracles.json"))
-        .expect("valid R 4.6.1 GLM/NB oracle case file")
+    CaseFile::from_json_str(
+        "crates/stats/tests/oracles/glm_and_nb_oracles.json",
+        include_str!("../../../stats/tests/oracles/glm_and_nb_oracles.json"),
+    )
+    .expect("valid R 4.6.1 GLM/NB oracle case file")
 }
 
 fn load_glm_nb_legacy_oracles() -> CaseFile {
-    CaseFile::from_json_str("crates/stats/tests/oracles/glm_and_nb.json", include_str!("../oracles/glm_and_nb.json"))
+    CaseFile::from_json_str("crates/stats/tests/oracles/glm_and_nb.json", include_str!("../../../stats/tests/oracles/glm_and_nb.json"))
         .expect("valid legacy R 4.5.2 GLM/NB oracle case file")
 }
 
@@ -159,20 +161,6 @@ fn audit_64_86_96_glm_aliased_exact_fit_reference_levels_and_wampler() {
     let sh_al = mv_num_sheet("al", &[("Y", &y_a), ("X1", &x1), ("X2", &x1)]);
     let r_al = run_kind(&sh_al, glm_kind(GlmFamily::Linear, 0, vec![1, 2], vec![], true)).unwrap();
     assert!(matches!(&tab_by_id(&r_al, "glm-linear-params").rows[ai][0], ResultCell::Text(s) if s == "Aliased"));
-    let y_mi: Vec<Option<f64>> = y_a.iter().enumerate().map(|(i, &v)| if i == 3 { None } else { Some(v) }).collect();
-    let x_mi: Vec<Option<f64>> = x1.iter().copied().map(Some).collect();
-    let r_mi = run_kind(
-        &mv_opt_sheet("mial", &[("Y", &y_mi), ("X1", &x_mi), ("X2", &x_mi)]),
-        AnalysisKind::Multivariate(MultivariateSpec::MultipleImputation {
-            imputations_m: 3,
-            max_iters: 5,
-            seed: 19,
-            response_column: Some(0),
-            predictor_columns: vec![1, 2],
-        }),
-    )
-    .unwrap();
-    assert!(tab_by_id(&r_mi, "mi-pooled-regression").rows.iter().any(|r| matches!(&r[0], ResultCell::Text(s) if s == "Aliased")));
 
     let ey: Vec<f64> = xs6.iter().map(|&x| 1.0 + 2.0 * x).collect();
     let ex = multiple_linear_regression(
@@ -200,10 +188,6 @@ fn audit_64_86_96_glm_aliased_exact_fit_reference_levels_and_wampler() {
     );
     assert!(matches!(
         run_kind(&sh_ref, glm_kind(GlmFamily::Linear, 0, vec![2, 3], vec![(3, "ctrl".into())], false)),
-        Err(StatsError::InvalidParameter { name: "reference_levels", .. })
-    ));
-    assert!(matches!(
-        run_kind(&sh_ref, cox_kind(0, 1, vec![2, 3], vec![(3, "ctrl".into())], CoxTieMethod::Breslow)),
         Err(StatsError::InvalidParameter { name: "reference_levels", .. })
     ));
     assert!(matches!(
@@ -767,37 +751,6 @@ fn wf42_poisson_glm_vif_aic_mcfadden_and_residuals() {
     assert_approx(sum_p2, oracle.pearson_chi2, 1e-10, "Sum(Pearson^2) == Pearson chi2");
     assert_approx(sum_d2, oracle.deviance_residual, 1e-10, "Sum(Deviance^2) == Residual deviance");
 }
-#[test]
-fn wf43_xy_trapezoidal_auc_raw_and_presummarized() {
-    let desc = AnalysisKind::DescriptiveStats(DescriptiveSpec::default());
-    // 1. Unsorted XY table with 2 datasets: ds0 has 2 replicates, ds1 has 1 excluded cell.
-    let mut sheet = xy_rep_sheet(
-        "xy-auc",
-        SubcolumnMode::RawReplicates(2),
-        &[2.0, 0.0, 6.0, 4.0],
-        &[("DS0", &[&[3.0, 5.0], &[-1.0, 1.0], &[-2.0, 2.0], &[2.0, 6.0]]), ("DS1", &[&[4.0], &[2.0], &[8.0], &[999.0]])],
-    );
-    if let TableArchetype::Xy(xy) = &mut sheet.archetype {
-        xy.data_sets[1].cells[3][0].excluded = true;
-    }
-    let res = run_kind(&sheet, desc.clone()).unwrap();
-    assert_approx(scalar_value(&res, "Trapezoidal AUC", Some(0)), 16.0, 1e-12, "XY AUC ds0 replicate mean");
-    assert_approx(scalar_value(&res, "Trapezoidal AUC", Some(1)), 30.0, 1e-12, "XY AUC ds1 skipping excluded");
-
-    // 2. Pre-summarized MeanSdN XY table also emits Trapezoidal AUC.
-    let pre_sheet =
-        xy_rep_sheet("xy-pre", SubcolumnMode::MeanSdN, &[0.0, 2.0, 5.0], &[("Y", &[&[1.0, 0.5, 4.0], &[3.0, 0.5, 4.0], &[9.0, 0.5, 4.0]])]);
-    let pre_res = run_kind(&pre_sheet, desc.clone()).unwrap();
-    assert_approx(scalar_value(&pre_res, "Trapezoidal AUC", Some(0)), 22.0, 1e-12, "Pre-summarized XY AUC");
-
-    // 3. Fewer than 2 XY points does NOT emit Trapezoidal AUC.
-    let mut xy_one = XyTable::new(SubcolumnMode::Single, 1, 2).unwrap();
-    xy_one.x_cells[0][0] = Cell::number(1.0);
-    xy_one.data_sets[0].cells[0][0] = Cell::number(5.0);
-    let one_sheet = DataSheet::new(SheetId::new("xy-1"), "XY 1pt", TableArchetype::Xy(xy_one)).unwrap();
-    assert!(!run_kind(&one_sheet, desc).unwrap().scalars.iter().any(|s| s.key == "Trapezoidal AUC"));
-}
-
 #[test]
 fn cb012_negbin_omnibus_lrt_fits_null_dispersion_freely() {
     use curvebook_doc::{GlmFamily, GlmSpec, ModelFormulaSpec};

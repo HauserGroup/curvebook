@@ -15,9 +15,9 @@ use super::logistic::{
     transform_cov_from_standardized, uncenter_beta,
 };
 use super::{GlmFitOpts, MultiplePoissonResult};
-use crate::CancellableStatsError;
-use crate::error::StatsError;
-use crate::glm_ext::{accumulate_glm_grad_and_info, accumulate_weighted_xtx, compute_glm_sandwich_cov, compute_vifs, profile_ci_poisson_cancellable};
+use crate::glm_ext::{accumulate_glm_grad_and_info, accumulate_weighted_xtx, compute_glm_sandwich_cov, profile_ci_poisson_cancellable};
+use curvebook_stats_core::error::{CancellableStatsError, StatsError};
+use curvebook_stats_core::primitives::regression::compute_vifs;
 
 // ============================================================================
 // Multiple Poisson Regression (Log-Link IRLS)

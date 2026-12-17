@@ -1,4 +1,4 @@
-//! Pure normality test primitives (`Shapiro–Wilk W`).
+//! Pure normality test primitives (`Shapiro–Wilk W`, `D'Agostino–Pearson K^2`).
 //!
 //! # References
 //!
@@ -9,6 +9,13 @@
 //! - Royston, P. (1995). Remark AS R94: A remark on Algorithm AS 181: The W-test for normality.
 //!   *Journal of the Royal Statistical Society, Series C (Applied Statistics)*, 44(4), 547–551.
 //!   `doi:10.2307/2986146`.
+//! - D'Agostino, R. B. (1970). Transformation to normality of the null distribution of `g1`.
+//!   *Biometrika*, 57(3), 679–681. `doi:10.1093/biomet/57.3.679`.
+//! - Anscombe, F. J., & Glynn, W. J. (1983). Distribution of the kurtosis statistic `b2` for
+//!   normal samples. *Biometrika*, 70(1), 227–234. `doi:10.1093/biomet/70.1.227`.
+//! - D'Agostino, R. B., Belanger, A., & D'Agostino, R. B., Jr. (1990). A suggestion for using
+//!   powerful and informative tests of normality. *The American Statistician*, 44(4), 316–321.
+//!   `doi:10.1080/00031305.1990.10475751`.
 
 use curvebook_math::MathError;
 use serde::{Deserialize, Serialize};
@@ -27,6 +34,29 @@ pub struct NormalityTestOutcome {
     pub p_value: f64,
     /// True when `p_value > alpha` at the caller-supplied significance level `alpha` (does not reject normality).
     pub passed: bool,
+}
+
+/// D'Agostino–Pearson omnibus `K^2` normality test (`n >= 8`).
+///
+/// `K^2 = Z(sqrt b1)^2 + Z(b2)^2` referred to chi-square on 2 df (D'Agostino, Belanger &
+/// D'Agostino 1990), using the skewness transform of D'Agostino (1970) and the kurtosis transform of
+/// Anscombe & Glynn (1983).
+pub fn dagostino_pearson_k2(values: &[f64], alpha: f64) -> Result<NormalityTestOutcome, StatsError> {
+    validate_finite_slice(values)?;
+    let n = values.len();
+    if n < 8 {
+        return Err(StatsError::InsufficientSampleSize { context: "D'Agostino-Pearson K^2", required: 8, actual: n });
+    }
+    let res = curvebook_math::normality::dagostino_pearson(values).map_err(|err| match err {
+        MathError::DomainError { name: "variance", .. } => StatsError::ZeroVariance { context: "D'Agostino-Pearson K^2" },
+        other => StatsError::Math(other),
+    })?;
+    Ok(NormalityTestOutcome {
+        test_name: String::from("D'Agostino-Pearson K2"),
+        statistic: res.statistic,
+        p_value: res.p_value,
+        passed: res.p_value > alpha,
+    })
 }
 
 /// Shapiro–Wilk `W` normality test (`3 <= n <= 5000`) using Shapiro & Wilk (1965) and
@@ -54,7 +84,7 @@ pub fn shapiro_wilk(values: &[f64], alpha: f64) -> Result<NormalityTestOutcome, 
 
 #[cfg(test)]
 mod tests {
-    use super::shapiro_wilk;
+    use super::{dagostino_pearson_k2, shapiro_wilk};
     use crate::error::StatsError;
 
     #[test]
@@ -68,5 +98,21 @@ mod tests {
         assert!((res_base.p_value - res_scaled.p_value).abs() < 1e-12);
         assert!(matches!(shapiro_wilk(&[1.0, 2.0], 0.05), Err(StatsError::InsufficientSampleSize { required: 3, actual: 2, .. })));
         assert!(matches!(shapiro_wilk(&[4.0, 4.0, 4.0], 0.05), Err(StatsError::ZeroVariance { .. })));
+    }
+
+    #[test]
+    fn dagostino_pearson_k2_preserves_affine_invariance_and_rejects_boundaries() {
+        // oracle: analytical location-scale invariance of K^2 = Z(g1)^2 + Z(b2)^2
+        let base = [1.0, 2.1, 2.9, 3.5, 4.2, 5.0, 6.1, 7.2];
+        let res_base = dagostino_pearson_k2(&base, 0.05).expect("n = 8 valid");
+        let scaled: Vec<f64> = base.iter().map(|&x| -2.5 * x + 17.0).collect();
+        let res_scaled = dagostino_pearson_k2(&scaled, 0.05).expect("affine transform valid");
+        assert!((res_base.statistic - res_scaled.statistic).abs() < 1e-12);
+        assert!((res_base.p_value - res_scaled.p_value).abs() < 1e-12);
+        assert!(matches!(
+            dagostino_pearson_k2(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0], 0.05),
+            Err(StatsError::InsufficientSampleSize { required: 8, actual: 7, .. })
+        ));
+        assert!(matches!(dagostino_pearson_k2(&[3.0; 8], 0.05), Err(StatsError::ZeroVariance { .. })));
     }
 }
