@@ -258,3 +258,74 @@ fn paired_info_delete_prompts_affected_surviving_and_batch_table_plus_layout_del
     assert!(doc_after.layout_sheet(&SheetId::new("lay-pair")).is_none(), "explicitly selected layout must ALSO be deleted");
     Ok(())
 }
+
+#[test]
+fn cb_1276_multi_select_delete_parent_and_dependents_succeeds_without_redundant_modal_or_orphans() -> TestRes {
+    use curvebook_ui_egui::interaction::PointerButton;
+
+    let mut app = UiApp::new();
+    app.host_draws_menu_bar = false;
+    assert_eq!(app.set_locale("en"), "en");
+
+    // Case A: DataSheet + GraphSheet both selected in Navigator -> delete via context menu must delete BOTH with zero conflict or redundant modal.
+    app.execute_command(
+        "sheet.createData",
+        json!({ "sheet_id": "ds-a", "title": "Assay A", "kind": "xy", "cols": 1, "rows": 2, "auto_graph": true, "auto_info": false }),
+    )
+    .map_err(|e| e.to_string())?;
+    let gs_a = app.document().graph_sheets.first().map(|g| g.id.clone()).ok_or("missing gs_a")?;
+
+    // Case B: DataSheet + paired InfoSheet (no Graph) both selected -> RequestDeleteSheets must delete BOTH (no orphan Info).
+    app.execute_command(
+        "sheet.createData",
+        json!({ "sheet_id": "ds-b", "title": "Assay B", "kind": "column", "cols": 1, "rows": 2, "auto_graph": false, "auto_info": true }),
+    )
+    .map_err(|e| e.to_string())?;
+    let info_b = app.document().data_sheet(&SheetId::new("ds-b")).and_then(|d| d.info_sheet_id.clone()).ok_or("missing info_b")?;
+
+    // Case C: DataSheet + GraphSheet both selected in Portfolio Gallery -> delete must delete BOTH with zero redundant modal.
+    app.execute_command(
+        "sheet.createData",
+        json!({ "sheet_id": "ds-c", "title": "Assay C", "kind": "xy", "cols": 1, "rows": 2, "auto_graph": true, "auto_info": false }),
+    )
+    .map_err(|e| e.to_string())?;
+    let gs_c = app.document().graph_sheets.iter().find(|g| g.id != gs_a).map(|g| g.id.clone()).ok_or("missing gs_c")?;
+
+    let mut driver = make_driver(app);
+
+    // (A) Navigator multi-select [ds-a, gs-a] -> context menu Delete.
+    driver.state_mut().app.egui_views.leading_dock.selected_sheet_ids = [SheetId::new("ds-a"), gs_a.clone()].into_iter().collect();
+    driver.run_settled();
+    let ds_a_pos = driver.frame_meta().find_by_widget_id("nav.sheet.ds-a").ok_or("missing nav.sheet.ds-a")?.clipped_rect.center();
+    driver.click_at_button(ds_a_pos, PointerButton::Secondary, curvebook_ui_egui::interaction::KeyModifiers::default())?;
+    driver.click_widget_id("nav.ctx.delete")?;
+    assert!(
+        driver.state().app.egui_views.leading_dock.delete_confirm.is_none(),
+        "CB-1276: selecting parent + all dependents must not pop redundant delete_confirm modal"
+    );
+    assert!(driver.state().app.document().data_sheet(&SheetId::new("ds-a")).is_none(), "CB-1276: ds-a must be deleted");
+    assert!(driver.state().app.document().graph_sheet(&gs_a).is_none(), "CB-1276: gs_a must be deleted");
+
+    // (B) Direct RequestDeleteSheets on [ds-b, info-b].
+    let mut intents = curvebook_ui_egui::egui_shell::PendingUiIntents::new();
+    intents.push(curvebook_ui_egui::egui_shell::UiIntent::RequestDeleteSheets { sheet_ids: vec![SheetId::new("ds-b"), info_b.clone()] });
+    let _ = intents.commit_if_settled(&mut driver.state_mut().app, false).map_err(|e| e.to_string())?;
+    driver.run_settled();
+    assert!(driver.state().app.egui_views.leading_dock.delete_confirm.is_none(), "CB-1276: [ds-b, info-b] must execute immediately without modal");
+    assert!(driver.state().app.document().data_sheet(&SheetId::new("ds-b")).is_none(), "CB-1276: ds-b must be deleted");
+    assert!(driver.state().app.document().info_sheet(&info_b).is_none(), "CB-1276: paired info_b must NOT be left orphaned");
+
+    // (C) Portfolio Gallery multi-select [ds-c, gs-c] -> delete.
+    driver.state_mut().app.nav.gallery.open = true;
+    driver.state_mut().app.nav.gallery.selected_ids = [SheetId::new("ds-c"), gs_c.clone()].into_iter().collect();
+    driver.run_settled();
+    driver.click_widget_id("gallery.batch.delete")?;
+    assert!(
+        driver.state().app.egui_views.leading_dock.delete_confirm.is_none(),
+        "CB-1276: gallery delete of parent + all dependents must not pop redundant modal"
+    );
+    assert!(driver.state().app.document().data_sheet(&SheetId::new("ds-c")).is_none(), "CB-1276: ds-c must be deleted");
+    assert!(driver.state().app.document().graph_sheet(&gs_c).is_none(), "CB-1276: gs_c must be deleted");
+
+    Ok(())
+}

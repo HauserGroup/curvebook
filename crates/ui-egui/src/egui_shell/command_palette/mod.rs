@@ -64,10 +64,35 @@ pub(crate) fn palette_footer_height(tokens: &Tokens) -> f32 {
     tokens.metrics.line_height_ui_small_pt * 2.0 + tokens.metrics.space_xs
 }
 
+#[derive(Clone)]
+struct CachedBadgeRailWidth {
+    locale: String,
+    font_pt_bits: u32,
+    space_sm_bits: u32,
+    space_xs_bits: u32,
+    ppp_bits: u32,
+    width: f32,
+}
+
 /// Width required for Rail 1 so none of the six localized kind badges ever ellipsize (`R36.6`).
 #[must_use]
 pub(crate) fn palette_kind_badge_rail_width(painter: &egui::Painter, tokens: &Tokens) -> f32 {
     let m = tokens.metrics;
+    let font_pt_bits = m.font_ui_small_pt.to_bits();
+    let space_sm_bits = m.space_sm.to_bits();
+    let space_xs_bits = m.space_xs.to_bits();
+    let ppp_bits = painter.pixels_per_point().to_bits();
+    let cache_id = Id::unique("cb_palette_kind_badge_rail_width");
+    if let Some(cached) = painter.ctx().data(|d| d.get_temp::<CachedBadgeRailWidth>(cache_id))
+        && cached.locale == tokens.locale
+        && cached.font_pt_bits == font_pt_bits
+        && cached.space_sm_bits == space_sm_bits
+        && cached.space_xs_bits == space_xs_bits
+        && cached.ppp_bits == ppp_bits
+    {
+        return cached.width;
+    }
+
     let font_id = FontId::proportional(m.font_ui_small_pt);
     let mut max_text_w = 0.0_f32;
     for kind in UnifiedSearchKind::ALL {
@@ -75,7 +100,14 @@ pub(crate) fn palette_kind_badge_rail_width(painter: &egui::Painter, tokens: &To
         let w = painter.layout_no_wrap(label.to_owned(), font_id.clone(), tokens.text_muted).size().x;
         max_text_w = max_text_w.max(w);
     }
-    (max_text_w + m.space_sm * 2.0 + m.space_xs).ceil().max(48.0)
+    let width = (max_text_w + m.space_sm * 2.0 + m.space_xs).ceil().max(48.0);
+    painter.ctx().data_mut(|d| {
+        d.insert_temp(
+            cache_id,
+            CachedBadgeRailWidth { locale: tokens.locale.to_owned(), font_pt_bits, space_sm_bits, space_xs_bits, ppp_bits, width },
+        );
+    });
+    width
 }
 
 /// Deterministically select one of [`SEARCH_EMPTY_QUIPS`] using a 64-bit FNV-1a hash over the

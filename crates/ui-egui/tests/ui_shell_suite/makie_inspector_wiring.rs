@@ -74,6 +74,45 @@ fn axes_advanced_wires_symlog_asinh_and_data_aspect_lock() -> TestRes {
 }
 
 #[test]
+fn cb_1320_reselecting_active_symlog_or_asinh_preserves_parameter() -> TestRes {
+    let (mut app, xy_id) = seed_xy_app(&[-10.0, -1.0, 0.0, 1.0, 10.0], &[-5.0, -0.5, 0.0, 0.5, 5.0]);
+    exec(&mut app, "graph.create", json!({ "sheet_id": "g-1", "data_sheet_id": xy_id.as_str(), "title": "Symlog XY", "kind": "xy" }))?;
+    // Re-selecting already-active Symlog10 must preserve linthresh = 2.5.
+    exec(
+        &mut app,
+        "graph.setAxes",
+        json!({ "sheet_id": "g-1", "y_axis": { "segments": [{ "scale": serde_json::to_value(GraphAxisScale::Symlog10 { linthresh: 2.5 }).map_err(|e| e.to_string())? }] } }),
+    )?;
+    select_sheet_app_synced(&mut app, "g-1")?;
+    app.egui_views.trailing_collapsed_rail = false;
+    let mut driver = make_sync_driver(app, 1440.0, 860.0);
+
+    driver.click_widget_id("inspector.graph.tab.axes")?;
+    scroll_inspector_to(&mut driver, "inspector.graph.axes.advanced_toggle")?;
+    driver.click_widget_id("inspector.graph.axes.advanced_toggle")?;
+
+    scroll_inspector_to(&mut driver, "inspector.graph.axes.specialized_scale")?;
+    driver.click_widget_id("inspector.graph.axes.specialized_scale")?;
+    driver.click_widget_id("inspector.graph.scale.Symlog10")?;
+    let gs_symlog = driver.state().app.document().graph_sheet(&SheetId::new("g-1")).ok_or("missing g-1")?;
+    assert_eq!(gs_symlog.spec.y_axis.segments[0].scale, GraphAxisScale::Symlog10 { linthresh: 2.5 });
+
+    // Switch to Asinh with custom scale 3.5, then re-select Asinh -> scale 3.5 preserved.
+    exec(
+        &mut driver.state_mut().app,
+        "graph.setAxes",
+        json!({ "sheet_id": "g-1", "y_axis": { "segments": [{ "scale": serde_json::to_value(GraphAxisScale::Asinh { scale: 3.5 }).map_err(|e| e.to_string())? }] } }),
+    )?;
+    driver.run_settled();
+    scroll_inspector_to(&mut driver, "inspector.graph.axes.specialized_scale")?;
+    driver.click_widget_id("inspector.graph.axes.specialized_scale")?;
+    driver.click_widget_id("inspector.graph.scale.Asinh")?;
+    let gs_asinh = driver.state().app.document().graph_sheet(&SheetId::new("g-1")).ok_or("missing g-1")?;
+    assert_eq!(gs_asinh.spec.y_axis.segments[0].scale, GraphAxisScale::Asinh { scale: 3.5 });
+    Ok(())
+}
+
+#[test]
 fn heatmap_advanced_wires_colorscale_bins_clip_caps_and_nan_color() -> TestRes {
     let (mut app, col_id) = seed_column_app(&[("A", &[1.0, 10.0, 100.0]), ("B", &[2.0, 20.0, 200.0])], ColumnDesignHint::UnpairedReplicates);
     exec(&mut app, "graph.create", json!({ "sheet_id": "g-hm", "data_sheet_id": col_id.as_str(), "title": "Heat", "kind": "heatmap" }))?;

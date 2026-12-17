@@ -863,7 +863,7 @@ pub(super) fn render_result_tab_table(
         let spacer_h = ((start_d as f32) * row_stride - spacing_y).max(0.0);
         ui.allocate_space(vec2(layout.total_w, spacer_h));
     }
-    let se_ctx = curvebook_doc::ResultTabSeContext::from_tab(tab);
+    let se_ctx = super::table_layout::cached_result_se_context(ui.ctx(), &rs.id, active_tab_idx, app.mutation_seq(), tab);
     for (offset, vr) in visible_rows.rows()[start_d..end_d].iter().enumerate() {
         let vis_row_idx = start_d + offset;
         let r_idx = vr.raw_row;
@@ -1025,12 +1025,13 @@ pub(super) fn render_focused_cell_full_value_readout(
         return;
     };
     let sig_figs = rs.analysis.kind.output_significant_digits();
+    let se_ctx = super::table_layout::cached_result_se_context(ui.ctx(), &rs.id, active_tab_idx, rcx.app.mutation_seq(), tab);
     let fmt = format_result_cell_semantic_with_se(
         cell,
         rs.analysis.p_value_format,
         is_survival_summary,
         sig_figs,
-        curvebook_doc::ResultTabSeContext::from_tab(tab).decimals_for_cell(*r_idx, *c_idx),
+        se_ctx.decimals_for_cell(*r_idx, *c_idx),
         tokens.locale,
     );
     if fmt.text.is_empty() {

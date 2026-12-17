@@ -59,14 +59,6 @@ pub(crate) fn finish_engine_intent_side_effects(
     outcome: &curvebook_engine::CommandOutcome,
     prev_active_id: Option<&SheetId>,
 ) {
-    if matches!(command_id, "project.new" | "file.new" | "project.open" | "project.restoreCheckpoint" | "edit.undo" | "edit.redo") {
-        app.reset_ephemeral_project_state();
-    }
-    if matches!(command_id, "project.open" | "project.restoreCheckpoint") {
-        app.arm_reopen_rollup_if_needed();
-    } else if matches!(command_id, "project.new" | "file.new" | "project.instantiateTemplate") {
-        app.clear_reopen_rollup();
-    }
     super::finish_incremental_engine_side_effects(app, command_id, prev_active_id);
     if !matches!(command_id, "sheet.select" | "sheet.delete")
         && let Some(created_id) = created_sheet_id_from_outcome(command_id, &outcome.payload)
@@ -346,20 +338,21 @@ pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Resul
         }
         UiIntent::RequestDeleteSheets { sheet_ids } => {
             let doc = app.session.document();
-            let Some((_, confirm)) = super::super::leading_dock::build_delete_confirm_state(doc, &sheet_ids, app.mutation_seq(), &app.locale) else {
+            let Some((plan, confirm)) = super::super::leading_dock::build_delete_confirm_state(doc, &sheet_ids, app.mutation_seq(), &app.locale)
+            else {
                 return Ok(UiIntentOutcome::ShellUpdated);
             };
             if !confirm.dependents.is_empty() || !confirm.affected_surviving.is_empty() {
                 app.egui_views.leading_dock.delete_confirm = Some(confirm);
                 Ok(UiIntentOutcome::ShellUpdated)
             } else {
-                let count = confirm.titles.len();
+                let count = plan.deleted_sheets.len();
                 let single_title = confirm.title;
                 let roots = confirm.sheet_ids;
                 let last = app.execute_atomic_group(|app| {
                     let mut last: Option<curvebook_engine::CommandOutcome> = None;
                     for id in &roots {
-                        let outcome = app.execute_session_ui_cmd("sheet.delete", serde_json::json!({ "sheet_id": id.as_str(), "cascade": false }))?;
+                        let outcome = app.execute_session_ui_cmd("sheet.delete", serde_json::json!({ "sheet_id": id.as_str(), "cascade": true }))?;
                         last = Some(outcome);
                     }
                     Ok::<_, EngineError>(last)

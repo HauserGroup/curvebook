@@ -257,6 +257,7 @@ pub(super) struct VisibleNavNode {
     pub(super) can_collapse: bool,
     pub(super) collapsed: bool,
     pub(super) first_child: Option<NavigatorTreeNode>,
+    pub(super) is_two_line: bool,
 }
 
 pub(super) fn collect_visible_nav_nodes(ctx: Option<&egui::Context>, app: &UiApp, state: &LeadingDockEguiState) -> Vec<VisibleNavNode> {
@@ -300,6 +301,7 @@ pub(super) fn collect_visible_nav_nodes(ctx: Option<&egui::Context>, app: &UiApp
                     can_collapse: has_children,
                     collapsed,
                     first_child,
+                    is_two_line: data_entry.has_duplicate_title && data_entry.subtitle.is_some(),
                 });
                 for child in &matching_children {
                     placed.insert(child.sheet_id.clone());
@@ -312,6 +314,7 @@ pub(super) fn collect_visible_nav_nodes(ctx: Option<&egui::Context>, app: &UiApp
                             can_collapse: false,
                             collapsed: false,
                             first_child: None,
+                            is_two_line: child.has_duplicate_title && child.subtitle.is_some(),
                         });
                     }
                 }
@@ -329,6 +332,7 @@ pub(super) fn collect_visible_nav_nodes(ctx: Option<&egui::Context>, app: &UiApp
                         can_collapse: false,
                         collapsed: false,
                         first_child: None,
+                        is_two_line: entry.has_duplicate_title && entry.subtitle.is_some(),
                     });
                 }
             }
@@ -342,7 +346,14 @@ pub(super) fn collect_visible_nav_nodes(ctx: Option<&egui::Context>, app: &UiApp
         let filtered: Vec<&NavigatorEntry> = folder.entries.iter().filter(|e| entry_matches_query(e, &q)).collect();
         let collapsed = app.nav.is_section_collapsed(folder.section);
         let first_child = filtered.first().map(|e| NavigatorTreeNode::Sheet(e.sheet_id.clone()));
-        nodes.push(VisibleNavNode { node: NavigatorTreeNode::Section(folder.section), parent: None, can_collapse: true, collapsed, first_child });
+        nodes.push(VisibleNavNode {
+            node: NavigatorTreeNode::Section(folder.section),
+            parent: None,
+            can_collapse: true,
+            collapsed,
+            first_child,
+            is_two_line: false,
+        });
         if !collapsed {
             for entry in filtered {
                 nodes.push(VisibleNavNode {
@@ -351,6 +362,7 @@ pub(super) fn collect_visible_nav_nodes(ctx: Option<&egui::Context>, app: &UiApp
                     can_collapse: false,
                     collapsed: false,
                     first_child: None,
+                    is_two_line: entry.has_duplicate_title && entry.subtitle.is_some(),
                 });
             }
         }
@@ -574,9 +586,8 @@ pub(super) fn estimate_navigator_needed_height(app: &UiApp, state: &LeadingDockE
         let mut content_h = 0.0_f32;
         let mut count = 0usize;
         for node in visible_nodes {
-            if let NavigatorTreeNode::Sheet(id) = &node.node {
-                let two_line = app.nav.all_entries.iter().find(|e| &e.sheet_id == id).is_some_and(|e| e.has_duplicate_title && e.subtitle.is_some());
-                content_h += if two_line { two_line_row_h } else { single_row_h };
+            if matches!(node.node, NavigatorTreeNode::Sheet(_)) {
+                content_h += if node.is_two_line { two_line_row_h } else { single_row_h };
                 count += 1;
             }
         }

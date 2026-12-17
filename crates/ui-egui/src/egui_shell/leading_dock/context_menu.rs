@@ -290,8 +290,10 @@ pub(super) fn render_navigator_context_menu(
                         if !confirm.dependents.is_empty() || !confirm.affected_surviving.is_empty() {
                             state.delete_confirm = Some(confirm);
                             ui.ctx().request_repaint();
+                        } else if confirm.selected_targets.len() == 1 {
+                            intents.push(UiIntent::RequestDeleteSheet { sheet_id: confirm.sheet_id });
                         } else {
-                            intents.push(UiIntent::RequestDeleteSheets { sheet_ids: confirm.sheet_ids });
+                            intents.push(UiIntent::RequestDeleteSheets { sheet_ids: confirm.selected_targets });
                         }
                     }
                 }

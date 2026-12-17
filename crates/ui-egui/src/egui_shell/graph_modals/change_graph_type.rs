@@ -486,9 +486,15 @@ pub(super) fn paint_cached_preview_scene(ui_painter: &egui::Painter, state: &mut
         height_px,
     });
 
-    let mut tex_cache =
-        ctx.data(|d| d.get_temp::<TexCache<CgtPreviewTexKey>>(cache_id)).unwrap_or_else(|| TexCache::new(MAX_CACHED_CGT_PREVIEW_TEXTURES));
-    let mut cached_tex = tex_key.as_ref().and_then(|key| tex_cache.get(ctx, key));
+    crate::egui_shell::keep_alive_in_ctx(ctx, cache_id, move |c| {
+        c.data_mut(|d| {
+            d.remove_temp::<TexCache<CgtPreviewTexKey>>(cache_id);
+        });
+    });
+    let ctx_tag = crate::egui_shell::tex_cache::context_tag(ctx);
+    let mut cached_tex = tex_key.as_ref().and_then(|key| {
+        ctx.data_mut(|d| d.get_temp_mut_or_insert_with(cache_id, || TexCache::new(MAX_CACHED_CGT_PREVIEW_TEXTURES)).get_with_tag(ctx_tag, key))
+    });
 
     let needs_build = state.graph_type_preview_cache.as_ref().is_some_and(|c| {
         c.compiled.is_ok() && (cached_tex.is_none() || c.mesh_cache.as_ref().is_none_or(|m| m.paper_w_q != paper_w_q || m.paper_h_q != paper_h_q))
@@ -508,8 +514,13 @@ pub(super) fn paint_cached_preview_scene(ui_painter: &egui::Painter, state: &mut
                 egui::ColorImage::from_rgba_unmultiplied(size, &raster.rgba)
             };
             let texture = ctx.load_texture("cb_cgt_preview_tex", color_img, egui::TextureOptions::LINEAR);
-            tex_cache.insert(ctx, key, texture.clone());
-            ctx.data_mut(|d| d.insert_temp(cache_id, tex_cache));
+            ctx.data_mut(|d| {
+                d.get_temp_mut_or_insert_with(cache_id, || TexCache::new(MAX_CACHED_CGT_PREVIEW_TEXTURES)).insert_with_tag(
+                    ctx_tag,
+                    key,
+                    texture.clone(),
+                );
+            });
             cached_tex = Some(texture);
         }
         cache.mesh_cache = Some(CachedPreviewScenePolys { paper_w_q, paper_h_q, primitives: Vec::new() });
@@ -766,4 +777,64 @@ pub(super) fn triangulate_polygon_ear_clip(pts: &[Pos2]) -> (Vec<Pos2>, Vec<[u32
         tris.push([i0, i1, i2]);
     }
     (verts, tris)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cb_1332_change_graph_type_preview_texture_cache_is_evicted_by_memory_gc() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_doc::{DataSheet, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, XyTable};
+
+        let mut doc = ProjectDocument::default();
+        let xy = XyTable::new(SubcolumnMode::Single, 1, 3)?;
+        let ds = DataSheet::new(SheetId::new("ds-1"), "Data 1", TableArchetype::Xy(xy))?;
+        let gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-1"), &ds)?;
+        doc.data_sheets.push(ds);
+        let compiled = compile_graph(&gs, &doc).map_err(|e| e.to_string());
+        assert!(compiled.is_ok(), "compile_graph failed: {compiled:?}");
+
+        let ctx = egui::Context::default();
+        let cache_id = egui::Id::unique("cb_cgt_preview_raster_tex");
+        let mut state = GraphModalEguiState {
+            graph_type_preview_cache: Some(GraphTypePreviewCache {
+                graph_sheet_id: gs.id,
+                selected_option_id: String::from("xy_scatter"),
+                summary_measure: SummaryMeasure::Mean,
+                error_bar_metric: ErrorBarMetric::Sd,
+                survival_metric: Default::default(),
+                survival_staircase: Default::default(),
+                survival_error_display: Default::default(),
+                source_spec: gs.spec,
+                undo_depth: 0,
+                redo_depth: 0,
+                sheet_counts: (1, 0, 1),
+                compiled,
+                mesh_cache: None,
+            }),
+            ..Default::default()
+        };
+
+        let paper = Rect::from_min_size(Pos2::ZERO, Vec2::new(64.0, 64.0));
+        let mut out1 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            paint_cached_preview_scene(ui.painter(), &mut state, paper);
+        });
+        out1.textures_delta.clear();
+        assert!(
+            ctx.data(|d| d.get_temp::<TexCache<CgtPreviewTexKey>>(cache_id)).is_some_and(|c| !c.is_empty()),
+            "painting change-graph-type preview must populate TexCache"
+        );
+
+        // Two omitted frames trigger EguiMemoryGc eviction when the modal closes.
+        let mut out2 = ctx.run_ui(egui::RawInput::default(), |_ui| {});
+        out2.textures_delta.clear();
+        let mut out3 = ctx.run_ui(egui::RawInput::default(), |_ui| {});
+        out3.textures_delta.clear();
+        assert!(
+            ctx.data(|d| d.get_temp::<TexCache<CgtPreviewTexKey>>(cache_id)).is_none(),
+            "EguiMemoryGc must evict cb_cgt_preview_raster_tex after the dialog stops rendering"
+        );
+        Ok(())
+    }
 }

@@ -176,11 +176,11 @@ pub(in crate::egui_shell) fn two_group_method_definition(locale: &str, method: T
             .with_reference_detail("Kolmogorov (1933); Smirnov (1939): Two-sample supremum distance D = sup |F₁(x) − F₂(x)| detecting location, spread, or shape differences."),
         TwoGroupMethod::PairedSignTest => TermDefinitionSpec::new("Paired binomial sign", tr(locale, "term_def.two_group.sign"))
             .with_reference_detail("Exact two-sided binomial test on counts of positive vs. negative paired differences; requires no symmetry assumption."),
-        TwoGroupMethod::YuenT => TermDefinitionSpec::new("Yuen's trimmed t", tr(locale, "term_def.two_group.welch_t"))
+        TwoGroupMethod::YuenT => TermDefinitionSpec::new("Yuen's trimmed t", tr(locale, "term_def.two_group.yuen_t"))
             .with_reference_detail("Yuen (1974): Heteroscedastic t-test on trimmed means using Winsorized variances for robustness to heavy tails and outliers."),
-        TwoGroupMethod::PairedYuenT => TermDefinitionSpec::new("Paired Yuen trimmed t", tr(locale, "term_def.two_group.paired_t"))
+        TwoGroupMethod::PairedYuenT => TermDefinitionSpec::new("Paired Yuen trimmed t", tr(locale, "term_def.two_group.paired_yuen_t"))
             .with_reference_detail("Yuen (1974); Wilcox (2017): Trimmed-mean paired comparison using Winsorized covariance for skewed or heavy-tailed matched differences."),
-        TwoGroupMethod::ShiftFunction => TermDefinitionSpec::new("Shift function", tr(locale, "term_def.two_group.ks"))
+        TwoGroupMethod::ShiftFunction => TermDefinitionSpec::new("Shift function", tr(locale, "term_def.two_group.shift_function"))
             .with_reference_detail("Doksum (1974); Wilcox (2017): Compares Harrell–Davis deciles across two independent distributions with simultaneous confidence bands."),
     }
 }
@@ -236,13 +236,13 @@ pub(in crate::egui_shell) fn fit_weighting_definition(locale: &str, scheme: Weig
             .with_reference_detail("Minimizes squared relative residuals Σ ((y_i − ŷ_i) / Y_i)²; optimal when measurement SD scales proportionally with Y (constant %CV)."),
         WeightingScheme::Relative => TermDefinitionSpec::new("Poisson-like 1/|Y|", tr(locale, "term_def.fit.weight.rel"))
             .with_reference_detail("Weighted least squares with w_i = 1 / |Y_i|; appropriate when variance grows linearly with the signal magnitude (Poisson-like scatter)."),
-        WeightingScheme::InverseX => TermDefinitionSpec::new("1/X", tr(locale, "term_def.fit.weight.inv_x2"))
+        WeightingScheme::InverseX => TermDefinitionSpec::new("1/X", tr(locale, "term_def.fit.weight.inv_x"))
             .with_reference_detail("Calibration-curve weighting w_i = 1 / |X_i| giving moderate priority to low-concentration standards."),
         WeightingScheme::InverseX2 => TermDefinitionSpec::new("1/X\u{00b2}", tr(locale, "term_def.fit.weight.inv_x2"))
             .with_reference_detail("Calibration-curve weighting w_i = 1 / X_i² emphasizing accuracy at low concentrations where assay SD scales with X."),
         WeightingScheme::ObservedSd => TermDefinitionSpec::new("1/SD\u{00b2} of replicates", tr(locale, "term_def.fit.weight.obs_sd"))
             .with_reference_detail("Inverse-variance weighting w_i = 1 / SD_i² giving higher weight to rows with tighter replicate precision."),
-        WeightingScheme::GeneralPowerY(_) => TermDefinitionSpec::new("Relative 1/Y\u{00b2}", tr(locale, "term_def.fit.weight.rel_sq"))
+        WeightingScheme::GeneralPowerY(_) => TermDefinitionSpec::new("General power 1/|Y|^k", tr(locale, "term_def.fit.weight.gen_power_y"))
             .with_reference_detail("Power-of-Y variance weighting w_i = 1 / |Y_i|^k accommodating heteroscedastic assay variance."),
     }
 }
@@ -350,4 +350,36 @@ pub(in crate::egui_shell) fn render_method_reference_panel(
                 },
             );
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cb_1319_distinct_term_definitions_for_yuen_shift_and_weighting_schemes() {
+        let welch = two_group_method_definition("en", TwoGroupMethod::WelchT);
+        let paired = two_group_method_definition("en", TwoGroupMethod::PairedT);
+        let ks = two_group_method_definition("en", TwoGroupMethod::KolmogorovSmirnov);
+        let yuen = two_group_method_definition("en", TwoGroupMethod::YuenT);
+        let paired_yuen = two_group_method_definition("en", TwoGroupMethod::PairedYuenT);
+        let shift = two_group_method_definition("en", TwoGroupMethod::ShiftFunction);
+
+        assert_ne!(yuen.definition, welch.definition);
+        assert!(yuen.definition.contains("trimmed"));
+        assert_ne!(paired_yuen.definition, paired.definition);
+        assert!(paired_yuen.definition.contains("trimmed"));
+        assert_ne!(shift.definition, ks.definition);
+        assert!(shift.definition.contains("Harrell"));
+
+        let inv_x2 = fit_weighting_definition("en", WeightingScheme::InverseX2);
+        let inv_x = fit_weighting_definition("en", WeightingScheme::InverseX);
+        let rel_sq = fit_weighting_definition("en", WeightingScheme::RelativeSquare);
+        let gen_pow = fit_weighting_definition("en", WeightingScheme::GeneralPowerY(1.5));
+
+        assert_ne!(inv_x.definition, inv_x2.definition);
+        assert!(inv_x.definition.contains("1/|X|"));
+        assert_ne!(gen_pow.definition, rel_sq.definition);
+        assert_eq!(gen_pow.term, "General power 1/|Y|^k");
+    }
 }

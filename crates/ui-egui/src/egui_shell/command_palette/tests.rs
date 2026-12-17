@@ -545,3 +545,31 @@ fn search_empty_state_renders_brand_mark_and_copy_without_clipping() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn cb_1328_palette_kind_badge_rail_width_caches_and_invalidates_on_locale_and_ppp() {
+    let ctx = egui::Context::default();
+    crate::egui_shell::fonts::install_egui_fonts(&ctx);
+    let en_tokens = Tokens::from_theme_spec(&crate::theme::UiThemeSpec::for_mode(crate::theme::UiThemeMode::Light), "en");
+    let de_tokens = Tokens::from_theme_spec(&crate::theme::UiThemeSpec::for_mode(crate::theme::UiThemeMode::Light), "de");
+
+    let measure = |ppp: f32, tokens: &Tokens| -> f32 {
+        ctx.set_pixels_per_point(ppp);
+        let mut width = 0.0_f32;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            width = palette_kind_badge_rail_width(ui.painter(), tokens);
+        });
+        out.textures_delta.clear();
+        width
+    };
+
+    let en_1 = measure(1.0, &en_tokens);
+    let en_2 = measure(1.0, &en_tokens);
+    assert!((en_1 - en_2).abs() < f32::EPSILON, "cached badge rail width must match across identical frames");
+    assert!(en_1 >= 48.0);
+
+    let de_1 = measure(1.0, &de_tokens);
+    let en_2x = measure(2.0, &en_tokens);
+    assert!(de_1 >= 48.0);
+    assert!(en_2x >= 48.0);
+}

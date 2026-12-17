@@ -1,6 +1,7 @@
 //! Column tier classification and cached table-width layout for results tables.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use curvebook_doc::{ResultCell, ResultSheet, ResultTab, SheetId};
 use curvebook_math::SafeClamp;
@@ -182,6 +183,60 @@ pub(super) struct TableLayoutInput<'a> {
     pub(super) manual_col_widths_rev: u64,
 }
 
+#[derive(Clone)]
+struct CachedResultSeContext {
+    sheet_id: SheetId,
+    tab_idx: usize,
+    mutation_seq: u64,
+    tab_id: String,
+    row_count: usize,
+    col_count: usize,
+    se_ctx: Arc<curvebook_doc::ResultTabSeContext>,
+}
+
+pub(super) fn cached_result_se_context(
+    ctx: &egui::Context,
+    sheet_id: &SheetId,
+    tab_idx: usize,
+    mutation_seq: u64,
+    tab: &ResultTab,
+) -> Arc<curvebook_doc::ResultTabSeContext> {
+    let cache_id = Id::unique(("cb_results_se_ctx", sheet_id.as_str(), tab_idx));
+    crate::egui_shell::keep_alive_in_ctx(ctx, cache_id, move |c| {
+        c.data_mut(|d| {
+            d.remove_temp::<Option<CachedResultSeContext>>(cache_id);
+        });
+    });
+    let row_count = tab.rows.len();
+    let col_count = tab.column_headers.len();
+    if let Some(cached) = ctx.data(|d| d.get_temp::<Option<CachedResultSeContext>>(cache_id)).flatten()
+        && cached.sheet_id == *sheet_id
+        && cached.tab_idx == tab_idx
+        && cached.mutation_seq == mutation_seq
+        && cached.tab_id == tab.id
+        && cached.row_count == row_count
+        && cached.col_count == col_count
+    {
+        return cached.se_ctx;
+    }
+    let se_ctx = Arc::new(curvebook_doc::ResultTabSeContext::from_tab(tab));
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            cache_id,
+            Some(CachedResultSeContext {
+                sheet_id: sheet_id.clone(),
+                tab_idx,
+                mutation_seq,
+                tab_id: tab.id.clone(),
+                row_count,
+                col_count,
+                se_ctx: Arc::clone(&se_ctx),
+            }),
+        );
+    });
+    se_ctx
+}
+
 pub(super) fn compute_or_reuse_table_layout(
     ui: &egui::Ui,
     input: &TableLayoutInput<'_>,
@@ -296,7 +351,7 @@ pub(super) fn compute_or_reuse_table_layout(
     max_ws.push(stub_max);
     natural_ws.push(natural_stub_w);
 
-    let se_ctx = curvebook_doc::ResultTabSeContext::from_tab(tab);
+    let se_ctx = cached_result_se_context(ui.ctx(), &rs.id, active_tab_idx, app.mutation_seq(), tab);
     for c_idx in 0..num_cols {
         let h_txt = tab.column_headers.get(c_idx).map_or("", String::as_str);
         let fallback_col = format!("Col {}", c_idx + 1);

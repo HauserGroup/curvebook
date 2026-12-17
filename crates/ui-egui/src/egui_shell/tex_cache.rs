@@ -40,6 +40,12 @@ pub struct TexCache<K: Eq + PartialEq> {
     entries: Vec<(K, TextureHandle)>,
 }
 
+impl<K: Eq + PartialEq> Default for TexCache<K> {
+    fn default() -> Self {
+        Self::new(1)
+    }
+}
+
 impl<K: Eq + PartialEq> TexCache<K> {
     /// Create an empty cache retaining at most `capacity` entries (clamped to at least `1`).
     #[must_use]
@@ -48,7 +54,10 @@ impl<K: Eq + PartialEq> TexCache<K> {
     }
 
     fn sync_context(&mut self, ctx: &Context) {
-        let tag = context_tag(ctx);
+        self.sync_context_tag(context_tag(ctx));
+    }
+
+    fn sync_context_tag(&mut self, tag: u64) {
         if self.owner_tag != Some(tag) {
             self.entries.clear();
             self.owner_tag = Some(tag);
@@ -62,10 +71,23 @@ impl<K: Eq + PartialEq> TexCache<K> {
         self.entries.iter().find(|(k, _)| k == key).map(|(_, tex)| tex.clone())
     }
 
+    /// Look up `key` using a precomputed [`context_tag`] so callers can mutate the cache inside
+    /// `ctx.data_mut` without nested context borrows.
+    #[must_use]
+    pub fn get_with_tag(&mut self, ctx_tag: u64, key: &K) -> Option<TextureHandle> {
+        self.sync_context_tag(ctx_tag);
+        self.entries.iter().find(|(k, _)| k == key).map(|(_, tex)| tex.clone())
+    }
+
     /// Insert `(key, handle)` for `ctx`, replacing any existing entry for `key` and evicting the
     /// oldest entry when at capacity.
     pub fn insert(&mut self, ctx: &Context, key: K, handle: TextureHandle) {
-        self.sync_context(ctx);
+        self.insert_with_tag(context_tag(ctx), key, handle);
+    }
+
+    /// Insert `(key, handle)` using a precomputed [`context_tag`] inside `ctx.data_mut`.
+    pub fn insert_with_tag(&mut self, ctx_tag: u64, key: K, handle: TextureHandle) {
+        self.sync_context_tag(ctx_tag);
         if let Some(pos) = self.entries.iter().position(|(k, _)| *k == key) {
             let _ = self.entries.remove(pos);
         } else {
@@ -178,5 +200,24 @@ mod tests {
         assert!(cache.get(&ctx, &1).is_none());
         assert!(cache.get(&ctx, &2).is_some());
         assert!(cache.get(&ctx, &3).is_some());
+    }
+
+    #[test]
+    fn cb_1329_in_place_tag_lookup_and_insert_avoid_reentrancy_and_evict_across_contexts() {
+        let ctx_a = Context::default();
+        let ctx_b = Context::default();
+        let cache_id = egui::Id::unique("cb_1329_tex_cache_test");
+
+        let tex_a = load_solid(&ctx_a, "in_place_a", Color32::RED);
+        let tag_a = context_tag(&ctx_a);
+        ctx_a.data_mut(|d| {
+            d.get_temp_mut_or_insert_with(cache_id, || TexCache::new(4)).insert_with_tag(tag_a, "logo", tex_a.clone());
+        });
+        let hit = ctx_a.data_mut(|d| d.get_temp_mut_or_insert_with(cache_id, || TexCache::<&'static str>::new(4)).get_with_tag(tag_a, &"logo"));
+        assert_eq!(hit.map(|h| h.id()), Some(tex_a.id()));
+
+        let tag_b = context_tag(&ctx_b);
+        let miss = ctx_a.data_mut(|d| d.get_temp_mut_or_insert_with(cache_id, || TexCache::<&'static str>::new(4)).get_with_tag(tag_b, &"logo"));
+        assert!(miss.is_none(), "different context tag must evict stale handles in-place");
     }
 }

@@ -434,8 +434,15 @@ impl FormCtx<'_> {
             return false;
         }
         let (rect, resp) = self.ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
-        let display_label: Cow<'_, str> =
-            if !open && modified_count > 0 { Cow::Owned(format!("{label} ({modified_count} modified)")) } else { Cow::Borrowed(label) };
+        let display_label: Cow<'_, str> = if !open && modified_count > 0 {
+            Cow::Owned(
+                crate::i18n::tr(self.tokens.locale, "form.disclosure.modified_label")
+                    .replace("{label}", label)
+                    .replace("{n}", &modified_count.to_string()),
+            )
+        } else {
+            Cow::Borrowed(label)
+        };
         let mut ellipsized = false;
         if self.ui.is_rect_visible(rect) {
             ui_kit::paint_hline_snapped(self.ui.painter(), rect.left(), rect.right(), rect.top(), Stroke::new(m.stroke_thin_pt, self.tokens.divider));

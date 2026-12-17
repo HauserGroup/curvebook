@@ -92,6 +92,9 @@ impl ColumnProfileCache {
         vis_x_count: usize,
         vis_data_cols: Range<usize>,
     ) -> Arc<CachedSheetColumnProfiles> {
+        let vis_x_count = vis_x_count.min(x_subcolumn_count(ds));
+        let data_col_count = ds.archetype.column_count();
+        let vis_data_cols = vis_data_cols.start.min(data_col_count)..vis_data_cols.end.min(data_col_count);
         let _ = self.entry_mut(ds, mutation_seq);
         let col_scans = &mut self.column_scan_count;
         let Some(entry_arc) = self.per_sheet.get_mut(&ds.id) else {
@@ -135,6 +138,9 @@ impl ColumnProfileCache {
     /// Return the cached profile for a single X/time subcolumn `subcol`, scanning only `subcol` on miss.
     #[must_use]
     pub fn x_column_profile(&mut self, ds: &DataSheet, mutation_seq: u64, subcol: usize) -> Option<ColumnProfile> {
+        if subcol >= x_subcolumn_count(ds) {
+            return None;
+        }
         let snap = self.ensure_visible_columns(ds, mutation_seq, subcol.saturating_add(1), 0..0);
         snap.x_column(subcol).cloned()
     }
@@ -142,12 +148,16 @@ impl ColumnProfileCache {
     /// Compute and cache profiles for all columns of `ds` at `mutation_seq` (used by unit tests).
     #[must_use]
     pub fn profiles_for_sheet(&mut self, ds: &DataSheet, mutation_seq: u64) -> Arc<CachedSheetColumnProfiles> {
-        let x_count = match &ds.archetype {
-            curvebook_doc::TableArchetype::Xy(xy) => xy.x_mode.subcolumn_count(),
-            curvebook_doc::TableArchetype::Survival(_) => 1,
-            _ => 0,
-        };
+        let x_count = x_subcolumn_count(ds);
         self.ensure_visible_columns(ds, mutation_seq, x_count, 0..ds.archetype.column_count())
+    }
+}
+
+fn x_subcolumn_count(ds: &DataSheet) -> usize {
+    match &ds.archetype {
+        curvebook_doc::TableArchetype::Xy(xy) => xy.x_mode.subcolumn_count(),
+        curvebook_doc::TableArchetype::Survival(_) => 1,
+        _ => 0,
     }
 }
 
@@ -570,5 +580,27 @@ mod tests {
         let _ = cache.profiles_for_sheet(&ds, 3);
         let _ = cache.profiles_for_sheet(&ds2, 3);
         assert_eq!(cache.recompute_count, 4);
+    }
+
+    #[test]
+    fn cb_1279_x_column_profile_returns_none_for_out_of_bounds_subcol_and_clamps_cache() {
+        let mut cache = ColumnProfileCache::default();
+
+        // Non-XY/Survival sheet has 0 X subcolumns.
+        let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 3).unwrap();
+        let ds_col = DataSheet::new(SheetId::new("col-x"), "Col", TableArchetype::Column(col)).unwrap();
+        assert!(cache.x_column_profile(&ds_col, 1, 0).is_none(), "Column table must have no X profile");
+        let snap_col = cache.ensure_visible_columns(&ds_col, 1, 3, 0..5);
+        assert!(snap_col.x_columns.is_empty(), "ensure_visible_columns must clamp vis_x_count to 0");
+        assert_eq!(snap_col.data_columns.len(), 1, "ensure_visible_columns must clamp vis_data_cols to column_count");
+
+        // XY sheet with Numbers mode has 1 X subcolumn (subcol 0 valid, subcol >= 1 None).
+        let mut xy = curvebook_doc::XyTable::new(curvebook_doc::SubcolumnMode::RawReplicates(1), 1, 3).unwrap();
+        xy.x_cells[0][0] = Cell::number(1.0);
+        let ds_xy = DataSheet::new(SheetId::new("xy-x"), "XY", TableArchetype::Xy(xy)).unwrap();
+        assert!(cache.x_column_profile(&ds_xy, 1, 0).is_some(), "XY Numbers mode subcol 0 must exist");
+        assert!(cache.x_column_profile(&ds_xy, 1, 1).is_none(), "XY Numbers mode subcol 1 must return None");
+        let snap_xy = cache.ensure_visible_columns(&ds_xy, 1, 4, 0..4);
+        assert_eq!(snap_xy.x_columns.len(), 1);
     }
 }

@@ -1190,3 +1190,40 @@ fn interactive_accesskit_gated_frame_populates_viewport_rect_and_paints_results_
     assert!(!collect_text_colors(&output.shapes, "LogIC50").is_empty(), "results table row label must paint under interactive AccessKit gating");
     assert!(!collect_text_colors(&output.shapes, "Unstable").is_empty(), "results table cell text must paint under interactive AccessKit gating");
 }
+
+#[test]
+fn cb_1286_and_cb_1332_se_context_reuses_cached_arc_and_gc_evicts_when_omitted() -> Result<(), &'static str> {
+    use std::sync::Arc;
+
+    let (doc, sid) = make_nl_test_sheet();
+    let rs = doc.result_sheet(&sid).ok_or("missing NL result sheet")?;
+    let tab = &rs.tabs[0];
+    let ctx = egui::Context::default();
+
+    let mut first = Arc::new(curvebook_doc::ResultTabSeContext::from_tab(tab));
+    let mut second = Arc::clone(&first);
+    let mut out = ctx.run_ui(egui::RawInput::default(), |_ui| {
+        first = super::table_layout::cached_result_se_context(&ctx, &sid, 0, 10, tab);
+        second = super::table_layout::cached_result_se_context(&ctx, &sid, 0, 10, tab);
+    });
+    out.textures_delta.clear();
+    assert!(Arc::ptr_eq(&first, &second), "same mutation_seq must reuse cached Arc<ResultTabSeContext>");
+
+    let mut mutated = Arc::clone(&first);
+    let mut out2 = ctx.run_ui(egui::RawInput::default(), |_ui| {
+        mutated = super::table_layout::cached_result_se_context(&ctx, &sid, 0, 11, tab);
+    });
+    out2.textures_delta.clear();
+    assert!(!Arc::ptr_eq(&first, &mutated), "mutation_seq bump must rebuild CachedResultSeContext");
+
+    // Frame N+1 omits cached_result_se_context -> EguiMemoryGc sweeps the cached entry on pass end.
+    let mut out3 = ctx.run_ui(egui::RawInput::default(), |_ui| {});
+    out3.textures_delta.clear();
+    let mut rebuilt = Arc::clone(&mutated);
+    let mut out4 = ctx.run_ui(egui::RawInput::default(), |_ui| {
+        rebuilt = super::table_layout::cached_result_se_context(&ctx, &sid, 0, 11, tab);
+    });
+    out4.textures_delta.clear();
+    assert!(!Arc::ptr_eq(&mutated, &rebuilt), "EguiMemoryGc must evict CachedResultSeContext after an omitted frame");
+    Ok(())
+}

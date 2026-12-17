@@ -619,3 +619,48 @@ fn capture_optional_palette_screenshots() -> TestRes {
     }
     Ok(())
 }
+
+#[test]
+fn cb_1312_recent_action_respects_engine_command_ui_enabled() -> TestRes {
+    use curvebook_ui_egui::search_engine::UnifiedSearchItem;
+
+    let mut app = make_palette_app("en", false, true)?;
+    let ds_id = app.document().data_sheets.first().map(|d| d.id.as_str().to_owned()).ok_or("missing data sheet")?;
+    app.execute_command("sheet.freeze", json!({ "sheet_id": ds_id })).map_err(|e| e.to_string())?;
+
+    let mut recents = SearchRecents::default();
+    recents.record(&UnifiedSearchItem {
+        kind: UnifiedSearchKind::Command,
+        title: String::from("Paste"),
+        subtitle: String::new(),
+        category_badge: String::from("Command"),
+        shortcut: String::new(),
+        match_spans: Vec::new(),
+        enabled: true,
+        score: 100,
+        action: UnifiedSearchAction::RunCommand { command_id: String::from("table.paste"), is_ui_command: false },
+        completion_text: String::from("Paste"),
+    });
+    recents.record(&UnifiedSearchItem {
+        kind: UnifiedSearchKind::Command,
+        title: String::from("Freeze Sheet"),
+        subtitle: String::new(),
+        category_badge: String::from("Command"),
+        shortcut: String::new(),
+        match_spans: Vec::new(),
+        enabled: true,
+        score: 100,
+        action: UnifiedSearchAction::RunCommand { command_id: String::from("sheet.freeze"), is_ui_command: false },
+        completion_text: String::from("Freeze Sheet"),
+    });
+
+    let results = query_unified(&app, "", 20, &recents);
+    for cmd_id in ["table.paste", "sheet.freeze"] {
+        let hit = results
+            .iter()
+            .find(|item| matches!(&item.action, UnifiedSearchAction::RunCommand { command_id, .. } if command_id == cmd_id))
+            .ok_or_else(|| format!("missing recent `{cmd_id}` in empty query results"))?;
+        assert!(!hit.enabled, "CB-1312: recent `{cmd_id}` must be disabled on a frozen DataSheet");
+    }
+    Ok(())
+}

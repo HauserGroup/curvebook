@@ -744,3 +744,92 @@ fn in_situ_definitions_screenshot_audit_fixture() -> TestRes {
 
     Ok(())
 }
+
+#[test]
+fn cb_1311_popover_avoids_selected_radio_and_card_when_inspect_meta_recording_is_false() -> TestRes {
+    use curvebook_ui_egui::egui_shell::ui_kit::active_term_popover_rect;
+
+    let mut app = UiApp::from_session(Session::from_document(seed_term_def_doc()));
+    let res_id = SheetId::new("res-cb1311");
+    let tg = TwoGroupSpec { method: curvebook_doc::TwoGroupMethod::PairedT, ..TwoGroupSpec::default() };
+    let spec = AnalysisSpec::new(res_id.clone(), SheetId::new("ds-tg"), AnalysisKind::TwoGroupComparison(tg)).map_err(|e| e.to_string())?;
+    app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: res_id };
+    app.canvas_dialogs.edit_params = EditAnalysisParametersState {
+        draft: Some(spec),
+        active_tab: String::from("experimental_design"),
+        assume_gaussian: true,
+        paired_or_matched: true,
+        pending_create: true,
+        ..Default::default()
+    };
+
+    // Narrow viewport (520x800) forces popover right-side overflow, so `welch_t.info` must avoid
+    // the selected `paired_t` radio below it and fall back below the option group even when `meta.recording == false`.
+    let vp = Vec2::new(520.0, 800.0);
+    let ctx_rec = egui::Context::default();
+    curvebook_ui_egui::egui_shell::fonts::install_default_egui_fonts_cached(&ctx_rec);
+    let mut time_sec = 0.0_f64;
+
+    let run_with_recording =
+        |ctx: &egui::Context, app: &mut UiApp, events: Vec<egui::Event>, recording: bool, time_sec: &mut f64| -> FrameInspectMeta {
+            *time_sec += 1.0 / 60.0;
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vp)), events, time: Some(*time_sec), ..Default::default() };
+            let mut meta = FrameInspectMeta::new();
+            meta.set_recording(recording);
+            let mut intents = PendingUiIntents::new();
+            let mut out = ctx.run_ui(raw, |ui| {
+                let mut views = std::mem::take(&mut app.egui_views);
+                let _ = render_egui_shell_frame(ui, app, &mut views, &mut meta, &mut intents);
+                app.egui_views = views;
+            });
+            out.textures_delta.clear();
+            let _ = intents.commit_if_settled(app, false);
+            meta
+        };
+
+    // Probe geometry with recording=true first to locate the selected radio and welch_t trigger.
+    let mut app_rec = app.clone();
+    let mut meta_probe = FrameInspectMeta::new();
+    for _ in 0..4 {
+        meta_probe = run_with_recording(&ctx_rec, &mut app_rec, Vec::new(), true, &mut time_sec);
+    }
+    let selected_paired_rect = meta_probe.find_by_widget_id("edit.tg.paired_t").ok_or("missing edit.tg.paired_t")?.unclipped_rect;
+    let trigger_pos = meta_probe.find_by_widget_id("edit.tg.welch_t.info").ok_or("missing edit.tg.welch_t.info")?.clipped_rect.center();
+
+    // Run desktop-mode frames with `meta.recording = false`, click the trigger, and verify placement.
+    let ctx_desktop = egui::Context::default();
+    curvebook_ui_egui::egui_shell::fonts::install_default_egui_fonts_cached(&ctx_desktop);
+    let mut t_desk = 0.0_f64;
+    for _ in 0..4 {
+        let _ = run_with_recording(&ctx_desktop, &mut app, Vec::new(), false, &mut t_desk);
+    }
+    let click_evs = vec![
+        egui::Event::PointerMoved(trigger_pos),
+        egui::Event::PointerButton { pos: trigger_pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+        egui::Event::PointerButton { pos: trigger_pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+    ];
+    let _ = run_with_recording(&ctx_desktop, &mut app, click_evs, false, &mut t_desk);
+    let _ = run_with_recording(&ctx_desktop, &mut app, Vec::new(), false, &mut t_desk);
+    let pop_rect = active_term_popover_rect(&ctx_desktop).ok_or("expected active popover rect in desktop mode")?;
+
+    // Compare against recording=true placement on the same click.
+    let mut t_rec2 = time_sec;
+    let click_evs2 = vec![
+        egui::Event::PointerMoved(trigger_pos),
+        egui::Event::PointerButton { pos: trigger_pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+        egui::Event::PointerButton { pos: trigger_pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+    ];
+    let _ = run_with_recording(&ctx_rec, &mut app_rec, click_evs2, true, &mut t_rec2);
+    let _ = run_with_recording(&ctx_rec, &mut app_rec, Vec::new(), true, &mut t_rec2);
+    let expected_rect = active_term_popover_rect(&ctx_rec).ok_or("expected active popover rect in recording mode")?;
+
+    assert!(
+        !pop_rect.intersects(selected_paired_rect),
+        "CB-1311: popover {pop_rect:?} must not intersect selected paired_t radio {selected_paired_rect:?} when meta.recording=false"
+    );
+    assert!(
+        (pop_rect.min.x - expected_rect.min.x).abs() <= 1.0 && (pop_rect.min.y - expected_rect.min.y).abs() <= 1.0,
+        "CB-1311: desktop placement {pop_rect:?} diverged from recording=true placement {expected_rect:?}"
+    );
+    Ok(())
+}

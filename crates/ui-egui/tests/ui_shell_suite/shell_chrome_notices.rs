@@ -73,3 +73,38 @@ fn perf_telemetry_chip_is_hidden_by_default_and_renders_when_opted_in() -> TestR
 
     Ok(())
 }
+
+#[test]
+fn cb_1333_project_open_arms_reopen_rollup_once_without_duplicate_notice() -> TestRes {
+    let tmp = crate::common::temp_dir("cb1333_reopen_once")?;
+    let archive_path = tmp.path().join("reopen.curvebook");
+
+    let mut seed = curvebook_engine::Session::new();
+    seed.execute("sheet.createData", json!({ "sheet_id": "ds-1", "title": "Data", "kind": "xy", "cols": 1, "rows": 3 }))
+        .map_err(|e| e.to_string())?;
+    seed.execute("table.setXCells", json!({ "sheet_id": "ds-1", "values": [1.0, 2.0, 3.0] })).map_err(|e| e.to_string())?;
+    seed.execute("table.setCells", json!({ "sheet_id": "ds-1", "rows": [[10.0], [20.0], [30.0]] })).map_err(|e| e.to_string())?;
+    seed.execute("analysis.run", json!({ "source_sheet_id": "ds-1", "sheet_id": "res-1", "kind": "linear_regression" }))
+        .map_err(|e| e.to_string())?;
+    let mut doc = seed.document().clone();
+    if let Some(rs) = doc.result_sheets.first_mut() {
+        rs.status = curvebook_doc::ResultStatus::Dirty;
+    }
+    curvebook_format::save_project_file(&archive_path, &doc).map_err(|e| e.to_string())?;
+
+    let mut app = UiApp::new();
+    let mut intents = curvebook_ui_egui::egui_shell::PendingUiIntents::new();
+    intents.push(curvebook_ui_egui::egui_shell::UiIntent::EngineCommand {
+        command_id: String::from("project.open"),
+        params: json!({ "path": archive_path.to_string_lossy() }),
+    });
+    let _ = intents.commit_if_settled(&mut app, false).map_err(|e| e.to_string())?;
+
+    assert_eq!(
+        app.canvas_dialogs.recent_status_notices.len(),
+        1,
+        "CB-1333: project.open via UiIntent must record exactly one reopen rollup notice, got {:?}",
+        app.canvas_dialogs.recent_status_notices
+    );
+    Ok(())
+}

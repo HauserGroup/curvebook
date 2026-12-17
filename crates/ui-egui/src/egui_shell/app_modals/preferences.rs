@@ -241,8 +241,8 @@ fn render_prefs_general(
             tokens,
             meta,
             SettingsRowSpec {
-                title: "Menu bar access",
-                description: Some("Pressing F10 always focuses the in-window menu bar. Enable this to also focus the menu bar on a lone Alt tap."),
+                title: tr(locale, "prefs.general.menu_bar_access"),
+                description: Some(tr(locale, "prefs.general.menu_bar_access_desc")),
                 tooltip: None,
                 enabled: true,
                 compact: false,
@@ -251,7 +251,7 @@ fn render_prefs_general(
                 let alt_menu = app.alt_selects_menu_bar;
                 if FormCtx::modal(ui, tokens, meta).modal_checkbox(
                     "prefs.general.alt_selects_menu_bar",
-                    "Alt key focuses the menu bar",
+                    tr(locale, "prefs.general.alt_selects_menu_bar"),
                     alt_menu,
                     &ControlEnablement::enabled(),
                 ) {

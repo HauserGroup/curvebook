@@ -19,6 +19,48 @@ const ACTIVE_POPOVER_ID: &str = "cb_active_term_def_popover_v1";
 const PENDING_DRILL_UP_ID: &str = "cb_pending_term_def_drill_up_v1";
 const POPOVER_AREA_ID: &str = "cb_term_def_popover_area_v1";
 const SUPPRESSED_HOVER_TRIGGER_ID: &str = "cb_suppressed_term_def_hover_v1";
+const MODAL_OPTION_HINTS_ID: &str = "cb_modal_option_placement_hints_v1";
+
+#[derive(Clone, Default)]
+struct ModalOptionPlacementHints {
+    pass_nr: u64,
+    selected_radios: Vec<Rect>,
+    option_rects: Vec<Rect>,
+}
+
+/// Record modal option / selected-radio placement hints per pass in `ctx.data` so term popovers
+/// avoid selected options and option cards even on desktop frames where `FrameInspectMeta::recording`
+/// is disabled (`CB-1311`).
+pub(in crate::egui_shell) fn record_modal_option_placement_hint(ctx: &Context, unclipped_rect: Rect, input: &FrameInspectEntryInput<'_>) {
+    if input.z_layer != ZLayer::ModalDialog || !matches!(input.role, "radio" | "checkbox" | "button") {
+        return;
+    }
+    let is_option = !input.widget_id.starts_with("dialog.button.") && !input.widget_id.ends_with(".info");
+    let is_selected_radio = input.role == "radio"
+        && input
+            .value
+            .as_ref()
+            .is_some_and(|v| *v == serde_json::Value::Bool(true) || v.get("selected").and_then(serde_json::Value::as_bool) == Some(true));
+    if !is_option && !is_selected_radio {
+        return;
+    }
+    let pass_nr = ctx.cumulative_pass_nr();
+    let hints_id = Id::unique(MODAL_OPTION_HINTS_ID);
+    ctx.data_mut(|d| {
+        let hints = d.get_temp_mut_or_default::<ModalOptionPlacementHints>(hints_id);
+        if hints.pass_nr != pass_nr {
+            hints.pass_nr = pass_nr;
+            hints.selected_radios.clear();
+            hints.option_rects.clear();
+        }
+        if is_option {
+            hints.option_rects.push(unclipped_rect);
+        }
+        if is_selected_radio {
+            hints.selected_radios.push(unclipped_rect);
+        }
+    });
+}
 
 /// Widget ID for the currently open in-situ term definition popover card.
 pub const TERM_DEF_POPOVER_WIDGET_ID: &str = "dialog.term_def.popover";
@@ -88,6 +130,13 @@ pub(in crate::egui_shell) fn dismiss_active_term_definition_popover(ctx: &Contex
         d.remove::<ActiveTermPopover>(Id::unique(ACTIVE_POPOVER_ID));
         d.remove::<Id>(Id::unique(SUPPRESSED_HOVER_TRIGGER_ID));
     });
+}
+
+/// Return the most recently rendered bounding rectangle of the active term definition popover, if open.
+#[doc(hidden)]
+#[must_use]
+pub fn active_term_popover_rect(ctx: &Context) -> Option<Rect> {
+    ctx.data(|d| d.get_temp::<ActiveTermPopover>(Id::unique(ACTIVE_POPOVER_ID))).and_then(|p| p.last_popover_rect)
 }
 
 /// Take any pending in-app Method Reference drill-up request emitted by the open definition popover.
@@ -409,10 +458,24 @@ fn pointer_in_hover_bridge(pointer: Pos2, anchor: Rect, popover: Rect, pad: f32)
     bridge.contains(pointer)
 }
 
+fn modal_option_group_bottom_from_rects(mut rows: Vec<Rect>, avoid_rect: Rect) -> Option<f32> {
+    rows.retain(|r| r.top() >= avoid_rect.top() - 4.0);
+    rows.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    let mut cur_bottom = avoid_rect.bottom();
+    let mut found = false;
+    for r in rows {
+        if r.top() <= cur_bottom + 24.0 && r.bottom() > cur_bottom {
+            cur_bottom = r.bottom();
+            found = true;
+        }
+    }
+    found.then_some(cur_bottom)
+}
+
 /// Estimate the bottom edge of the contiguous modal option group containing `avoid_rect` so a
 /// below-card fallback clears sibling options and disclosures in the same card.
 fn modal_option_group_bottom(meta: &FrameInspectMeta, avoid_rect: Rect) -> Option<f32> {
-    let mut rows: Vec<Rect> = meta
+    let rows: Vec<Rect> = meta
         .entries
         .iter()
         .filter(|e| {
@@ -424,16 +487,7 @@ fn modal_option_group_bottom(meta: &FrameInspectMeta, avoid_rect: Rect) -> Optio
         })
         .map(|e| e.unclipped_rect)
         .collect();
-    rows.sort_by(|a, b| a.top().total_cmp(&b.top()));
-    let mut cur_bottom = avoid_rect.bottom();
-    let mut found = false;
-    for r in rows {
-        if r.top() <= cur_bottom + 24.0 && r.bottom() > cur_bottom {
-            cur_bottom = r.bottom();
-            found = true;
-        }
-    }
-    found.then_some(cur_bottom)
+    modal_option_group_bottom_from_rects(rows, avoid_rect)
 }
 
 /// Render the currently open in-situ statistical term definition popover on top of the active modal
@@ -496,18 +550,26 @@ pub(in crate::egui_shell) fn render_active_term_definition_popover(ctx: &Context
     });
     let est_h = (frame_pad + title_h + m.space_xs + body_h + m.space_xs + m.min_hit_target_pt + m.space_xs).ceil();
     let avoid_rect = active.control_rect.union(active.anchor_rect);
-    let selected_radios: Vec<Rect> = meta
-        .entries
-        .iter()
-        .filter(|e| {
-            e.z_layer == ZLayer::ModalDialog
-                && e.role == "radio"
-                && (e.value == Some(json!(true))
-                    || e.value.as_ref().and_then(|v| v.get("selected")).and_then(serde_json::Value::as_bool) == Some(true))
-        })
-        .map(|e| e.unclipped_rect)
-        .collect();
-    let card_bottom = modal_option_group_bottom(meta, avoid_rect);
+    let pass_hints = ctx
+        .data(|d| d.get_temp::<ModalOptionPlacementHints>(Id::unique(MODAL_OPTION_HINTS_ID)))
+        .filter(|h| h.pass_nr == pass_nr && (!h.selected_radios.is_empty() || !h.option_rects.is_empty()));
+    let (selected_radios, card_bottom) = if let Some(hints) = pass_hints {
+        let bottom = modal_option_group_bottom_from_rects(hints.option_rects, avoid_rect);
+        (hints.selected_radios, bottom)
+    } else {
+        let radios: Vec<Rect> = meta
+            .entries
+            .iter()
+            .filter(|e| {
+                e.z_layer == ZLayer::ModalDialog
+                    && e.role == "radio"
+                    && (e.value == Some(json!(true))
+                        || e.value.as_ref().and_then(|v| v.get("selected")).and_then(serde_json::Value::as_bool) == Some(true))
+            })
+            .map(|e| e.unclipped_rect)
+            .collect();
+        (radios, modal_option_group_bottom(meta, avoid_rect))
+    };
     let pos = compute_non_occluding_popover_pos_avoiding(avoid_rect, &selected_radios, card_bottom, max_outer_w, est_h, safe, m.space_xs);
 
     let area_id = Id::unique(POPOVER_AREA_ID);

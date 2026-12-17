@@ -422,3 +422,106 @@ fn solve_family_pane_height_handles_standalone_auto_overflow_pinned_and_focus_mo
     let focused = state::solve_family_pane_height(inner_h, splitter_h, 468.0, 260.0, 8, &state);
     assert!((focused - inner_h * 0.70).abs() <= 0.5, "focused={focused}");
 }
+
+#[test]
+fn cb_1294_nested_height_reads_is_two_line_from_visible_nodes_without_scanning_all_entries() {
+    let mut app = crate::UiApp::new();
+    app.nav.nesting_mode = crate::workspace_nav::NavigatorNestingMode::NestedResultsUnderData;
+    app.nav.all_entries.clear();
+    let state = LeadingDockEguiState::default();
+    let tokens = Tokens::default();
+
+    let single_nodes = vec![VisibleNavNode {
+        node: NavigatorTreeNode::Sheet(curvebook_doc::SheetId::new("orphan-sheet")),
+        parent: None,
+        can_collapse: false,
+        collapsed: false,
+        first_child: None,
+        is_two_line: false,
+    }];
+    let two_line_nodes = vec![VisibleNavNode {
+        node: NavigatorTreeNode::Sheet(curvebook_doc::SheetId::new("orphan-sheet")),
+        parent: None,
+        can_collapse: false,
+        collapsed: false,
+        first_child: None,
+        is_two_line: true,
+    }];
+
+    let h_single = state::estimate_navigator_needed_height(&app, &state, &single_nodes, &tokens);
+    let h_two = state::estimate_navigator_needed_height(&app, &state, &two_line_nodes, &tokens);
+    assert!(
+        (h_two - h_single - tokens.metrics.space_lg).abs() <= 1.0,
+        "two-line VisibleNavNode must add space_lg without consulting app.nav.all_entries: single={h_single}, two={h_two}"
+    );
+}
+
+#[test]
+fn cb_1327_family_row_skips_tooltip_popup_when_unhovered_and_builds_hover_summary() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{DataSheet, GraphSheet, SubcolumnMode, TableArchetype, XyTable};
+
+    let mut doc = ProjectDocument::new("FamilyPerf")?;
+    let (t1, t2) = (XyTable::new(SubcolumnMode::Single, 1, 4)?, XyTable::new(SubcolumnMode::Single, 1, 4)?);
+    let (ds1, ds2) = (
+        DataSheet::new(SheetId::new("ds-1"), "Alpha", TableArchetype::Xy(t1))?,
+        DataSheet::new(SheetId::new("ds-2"), "Beta", TableArchetype::Xy(t2))?,
+    );
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-multi"), &ds1)?;
+    gs.title = String::from("Combined Graph");
+    let mut extra = gs.spec.series[0].clone();
+    extra.source_sheet_id = ds2.id.clone();
+    gs.spec.series.push(extra);
+    doc.data_sheets.push(ds1);
+    doc.data_sheets.push(ds2);
+    doc.graph_sheets.push(gs.clone());
+    doc.active_sheet_id = Some(gs.id.clone());
+
+    let summary = family_pane::build_sheet_hover_summary(&doc, &gs.id, None, "en");
+    assert!(summary.contains("Sources (2): Alpha, Beta"), "expected graph hover summary: {summary}");
+
+    let mut app = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    let _ = app.execute_command("sheet.select", json!({ "sheet_id": "g-multi" }));
+    app.family_open = true;
+    app.sync_views();
+    let ctx = egui::Context::default();
+    let tokens = Tokens::default();
+    ctx.all_styles_mut(|s| tokens.configure_style(s));
+    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+
+    let mut state = LeadingDockEguiState::default();
+    let mut meta = FrameInspectMeta::new();
+    let mut intents = PendingUiIntents::new();
+    let mut out =
+        ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))), ..Default::default() }, |ui| {
+            meta.begin_pass(ui.ctx());
+            let layout = tokens.metrics.solve_shell_layout(crate::egui_shell::layout::ShellLayoutInput {
+                viewport_w_pt: 1280.0,
+                viewport_h_pt: 720.0,
+                empty_workspace: false,
+                navigator_open: true,
+                inspector_open: true,
+                family_open: true,
+                leading_user_collapsed: false,
+                trailing_user_collapsed: false,
+                leading_width_override_pt: None,
+                trailing_width_override_pt: None,
+                host_draws_menu_bar: false,
+                is_rtl: false,
+            });
+            let _ = render_leading_dock(
+                ui,
+                &app,
+                &mut state,
+                LeadingDockContext { tokens: &tokens, layout, enabled: true, focused: true },
+                &mut meta,
+                &mut intents,
+            );
+        });
+    out.textures_delta.clear();
+    let fam = meta.find_by_widget_id("family.node.g-multi");
+    assert!(
+        fam.is_some_and(|e| e.label.contains("Combined Graph (current, 2 upstream sources)")),
+        "expected full family AccessKit label when unhovered"
+    );
+    Ok(())
+}
