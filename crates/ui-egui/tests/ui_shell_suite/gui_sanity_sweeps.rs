@@ -1170,7 +1170,7 @@ fn every_next_control_has_a_previous() -> TestRes {
 
     let mut surfaces = canonical_surfaces()?;
     let mut find_app = base.clone();
-    let _ = curvebook_ui_egui::dispatch_ui_command(&mut find_app, "ui.edit.find", &json!({}));
+    curvebook_ui_egui::dispatch_ui_command(&mut find_app, "ui.sheet.find", &json!({}))?.ok_or("unknown command ui.sheet.find")?;
     surfaces.push(("modal_find", find_app));
 
     let mut bubble_app = base.clone();
@@ -1405,7 +1405,7 @@ fn vision_qa_capture_pack() -> TestRes {
     cases.push(("06_publication_layout", example_app(ExampleProjectId::PublicationFigureLayout, false, false)?, 1280, 800));
 
     let mut split_app = example_app(ExampleProjectId::TwoWayAnovaInteraction, true, false)?;
-    let _ = curvebook_ui_egui::dispatch_ui_command(&mut split_app, "ui.view.split_horizontal", &json!({}));
+    curvebook_ui_egui::dispatch_ui_command(&mut split_app, "ui.split.toggle", &json!({}))?.ok_or("unknown command ui.split.toggle")?;
     cases.push(("07_split_view_data_graph", split_app, 1280, 800));
 
     let mut dark_app = example_app(ExampleProjectId::DoseResponse4pl, true, false)?;
@@ -1421,7 +1421,7 @@ fn vision_qa_capture_pack() -> TestRes {
     let gs_id = SheetId::try_new("gs-xy").map_err(|e| e.to_string())?;
 
     let mut analyze_app = base.clone();
-    let _ = curvebook_ui_egui::dispatch_ui_command(&mut analyze_app, "ui.analyze.open", &json!({}));
+    curvebook_ui_egui::dispatch_ui_command(&mut analyze_app, "ui.analyze.open", &json!({}))?.ok_or("unknown command ui.analyze.open")?;
     cases.push(("10_modal_analyze_picker", analyze_app, 1280, 800));
 
     let mut export_app = base.clone();

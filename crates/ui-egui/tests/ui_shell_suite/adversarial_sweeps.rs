@@ -476,7 +476,7 @@ fn adversarial_keyboard_focus_trap_and_shortcut_leak() -> TestRes {
         (
             "find_replace",
             Box::new(|a| {
-                let _ = curvebook_ui_egui::dispatch_ui_command(a, "ui.edit.find", &json!({}));
+                a.egui_views.app_modals.find_replace_open = true;
             }),
         ),
     ];
@@ -516,7 +516,9 @@ fn adversarial_keyboard_focus_trap_and_shortcut_leak() -> TestRes {
             if drv.state().app.document().active_sheet_id != active_before {
                 findings.push(format!("[kbd:{name}] typing in textbox changed active_sheet_id!"));
             }
-            if drv.state().app.canvas_dialogs.active_dialog == ActiveDialog::None {
+            if drv.state().dialog_rect_pt.is_none()
+                || (drv.state().app.canvas_dialogs.active_dialog == ActiveDialog::None && !drv.state().views.app_modals.find_replace_open)
+            {
                 findings.push(format!("[kbd:{name}] typing in textbox unexpectedly dismissed modal!"));
             }
         }
@@ -737,7 +739,10 @@ fn adversarial_modal_tab_escape_and_enter_audit() -> TestRes {
         (
             "analyze_picker",
             Box::new(|a| {
-                let _ = curvebook_ui_egui::dispatch_ui_command(a, "ui.analyze.open", &json!({}));
+                assert!(
+                    matches!(curvebook_ui_egui::dispatch_ui_command(a, "ui.analyze.open", &json!({})), Ok(Some(_))),
+                    "ui.analyze.open must open Analyze picker"
+                );
             }),
         ),
         (
