@@ -1,11 +1,8 @@
 //! UI-only commands handled by the front-end shell (`curvebook-ui-egui`) rather than the headless
 //! document engine. Mirrored to `crates/mcp/src/ui_catalog.rs` by `cargo xtask ui-commands`.
 
-/// Structural importance tier for a UI action slot or command (`docs/interface-design.md` I4.1–I4.2).
-///
-/// Toolbars shrink deterministically by dropping [`Self::Overflow`] slots into `"⋯"` first, then
-/// [`Self::Secondary`] slots, while preserving [`Self::Primary`] until last. Each panel or modal
-/// dialog exposes at most one [`Self::Primary`] action.
+/// Structural importance tier for a UI action (`docs/interface-design.md` I4.1–I4.2).
+/// Toolbars drop `Overflow` -> `"⋯"` first, then `Secondary`, keeping `Primary` last.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ActionRank {
     /// Main action on a surface (at most one per panel or modal dialog).
@@ -34,26 +31,18 @@ impl ActionRank {
     }
 }
 
-/// Whether a front-end `UI_COMMANDS` action is reachable headlessly via CLI / MCP
-/// (`curvebook_engine::cmd::registry()`), and why if not.
-///
-/// Verified by `crates/mcp` tests: every command ID listed in [`Self::Engine`] or
-/// [`Self::Partial`] must be registered in `curvebook_engine::cmd::registry()`.
+/// Whether a `UI_COMMANDS` action is reachable headlessly via CLI/MCP (`cmd::registry()`), and why if not.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum HeadlessReach {
-    /// Fully reachable headlessly via the listed engine command ID(s) in `cmd::registry()`
-    /// (the UI command is a dialog launcher, menu shortcut, or thin front-end wrapper).
+    /// Fully reachable via the listed engine command ID(s) in `cmd::registry()`.
     Engine(&'static [&'static str]),
-    /// Partially reachable headlessly: the listed engine command(s) cover the core document or
-    /// export primitives, while the UI command adds front-end orchestration or OS integration.
+    /// Core primitives are in `cmd::registry()`; UI command adds modal or OS orchestration.
     Partial(&'static [&'static str]),
-    /// Not reachable headlessly because the action operates strictly on window, viewport, focus,
-    /// layout-chrome, or interactive UI-only state.
+    /// Window, viewport, focus, or interactive chrome state only.
     NeedsWindow,
-    /// Not reachable headlessly because the action requires an OS service (system clipboard,
-    /// native print spooler/dialog, or default web browser).
+    /// Requires an OS service (clipboard, print spooler, or browser).
     NeedsOsService,
-    /// Not reachable headlessly yet: candidate capability to expose in `curvebook_engine::cmd`.
+    /// Candidate capability not yet exposed in `curvebook_engine::cmd`.
     EngineGap,
 }
 

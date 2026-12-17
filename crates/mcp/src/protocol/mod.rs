@@ -8,6 +8,8 @@ mod live_resources;
 mod queue;
 pub(crate) mod tasks;
 #[cfg(test)]
+mod tasks_tests;
+#[cfg(test)]
 mod tests;
 
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
