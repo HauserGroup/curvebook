@@ -718,52 +718,7 @@ fn apply_stage2_filter(
     }
 
     if let Some(ref row_match) = filter.row_match {
-        let max_width = grid.iter().map(Vec::len).max().unwrap_or(0);
-        if !grid.is_empty() && row_match.column >= max_width {
-            return Err(TransformError::InvalidSpec {
-                message: format!("row_match.column {} out of bounds for grid with {max_width} column(s)", row_match.column),
-            });
-        }
-        let needle = row_match.equals.trim();
-        let has_raw = !raw_fields.is_empty();
-        let has_row_headers = !row_headers.is_empty();
-        let mut kept = Vec::with_capacity(grid.len());
-        let mut kept_raw = if has_raw { Vec::with_capacity(raw_fields.len()) } else { Vec::new() };
-        let mut kept_row_headers = if has_row_headers { Vec::with_capacity(row_headers.len()) } else { Vec::new() };
-        let mut raw_iter = raw_fields.into_iter();
-        let mut hdr_iter = std::mem::take(row_headers).into_iter();
-        for mut row in grid {
-            let raw_row_opt = raw_iter.next();
-            let hdr_opt = hdr_iter.next();
-            let matches = raw_row_opt
-                .as_ref()
-                .and_then(|r| r.get(row_match.column))
-                .map_or_else(|| row.get(row_match.column).is_some_and(|cell| cell_display_trimmed(cell) == needle), |(raw, _)| raw.trim() == needle);
-            if !matches {
-                continue;
-            }
-            if row_match.drop_column && row_match.column < row.len() {
-                row.remove(row_match.column);
-            }
-            kept.push(row);
-            if let Some(mut raw_row) = raw_row_opt {
-                if row_match.drop_column && row_match.column < raw_row.len() {
-                    raw_row.remove(row_match.column);
-                }
-                kept_raw.push(raw_row);
-            }
-            if let Some(hdr) = hdr_opt {
-                kept_row_headers.push(hdr);
-            }
-        }
-        grid = kept;
-        raw_fields = if has_raw { kept_raw } else { Vec::new() };
-        if has_row_headers {
-            *row_headers = kept_row_headers;
-        }
-        if row_match.drop_column && row_match.column < header_row.len() {
-            header_row.remove(row_match.column);
-        }
+        (grid, raw_fields) = apply_stage2_row_match(grid, raw_fields, row_match, header_row, row_headers)?;
     }
 
     if !ctx.needs_literal_reparse {
@@ -820,6 +775,60 @@ fn apply_stage2_filter(
     }
 
     Ok(Stage2Output { grid, raw_fields, stage2_excluded })
+}
+
+fn apply_stage2_row_match(
+    grid: Vec<Vec<Cell>>,
+    raw_fields: Vec<Vec<(String, bool)>>,
+    row_match: &curvebook_doc::ColumnEqualsFilter,
+    header_row: &mut Vec<Cell>,
+    row_headers: &mut Vec<Cell>,
+) -> Result<ParsedGridWithRaw, TransformError> {
+    let max_width = grid.iter().map(Vec::len).max().unwrap_or(0);
+    if !grid.is_empty() && row_match.column >= max_width {
+        return Err(TransformError::InvalidSpec {
+            message: format!("row_match.column {} out of bounds for grid with {max_width} column(s)", row_match.column),
+        });
+    }
+    let needle = row_match.equals.trim();
+    let has_raw = !raw_fields.is_empty();
+    let has_row_headers = !row_headers.is_empty();
+    let mut kept = Vec::with_capacity(grid.len());
+    let mut kept_raw = if has_raw { Vec::with_capacity(raw_fields.len()) } else { Vec::new() };
+    let mut kept_row_headers = if has_row_headers { Vec::with_capacity(row_headers.len()) } else { Vec::new() };
+    let mut raw_iter = raw_fields.into_iter();
+    let mut hdr_iter = std::mem::take(row_headers).into_iter();
+    for mut row in grid {
+        let raw_row_opt = raw_iter.next();
+        let hdr_opt = hdr_iter.next();
+        let matches = raw_row_opt
+            .as_ref()
+            .and_then(|r| r.get(row_match.column))
+            .map_or_else(|| row.get(row_match.column).is_some_and(|cell| cell_display_trimmed(cell) == needle), |(raw, _)| raw.trim() == needle);
+        if !matches {
+            continue;
+        }
+        if row_match.drop_column && row_match.column < row.len() {
+            row.remove(row_match.column);
+        }
+        kept.push(row);
+        if let Some(mut raw_row) = raw_row_opt {
+            if row_match.drop_column && row_match.column < raw_row.len() {
+                raw_row.remove(row_match.column);
+            }
+            kept_raw.push(raw_row);
+        }
+        if let Some(hdr) = hdr_opt {
+            kept_row_headers.push(hdr);
+        }
+    }
+    if has_row_headers {
+        *row_headers = kept_row_headers;
+    }
+    if row_match.drop_column && row_match.column < header_row.len() {
+        header_row.remove(row_match.column);
+    }
+    Ok((kept, if has_raw { kept_raw } else { Vec::new() }))
 }
 
 fn contains_ignore_ascii_case(haystack: &str, needle_bytes: &[u8]) -> bool {
