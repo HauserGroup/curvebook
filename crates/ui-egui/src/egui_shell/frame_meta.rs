@@ -160,6 +160,9 @@ pub struct FrameInspectMeta {
     pub scale_factor: f32,
     pub viewport_rect: Rect,
     pub locale: Option<String>,
+    /// When `false`, all `record*` methods short-circuit immediately without allocating.
+    /// Defaults to `true` so headless tests and `--control` sessions record identically.
+    pub recording: bool,
     pub entries: Vec<FrameInspectNodeMeta>,
     #[cfg(any(test, feature = "test-support"))]
     pub toolbar_grid: Vec<ToolbarGridMark>,
@@ -182,6 +185,7 @@ impl Default for FrameInspectMeta {
             scale_factor: 1.0,
             viewport_rect: Rect::NOTHING,
             locale: None,
+            recording: true,
             entries: Vec::new(),
             #[cfg(any(test, feature = "test-support"))]
             toolbar_grid: Vec::new(),
@@ -223,25 +227,65 @@ impl FrameInspectMeta {
         self.entries.is_empty()
     }
 
+    /// Returns `true` when widget inspection entries are being recorded for this frame.
+    #[inline]
+    #[must_use]
+    pub const fn is_recording(&self) -> bool {
+        self.recording
+    }
+
+    /// Enable or disable per-widget inspection recording.
+    ///
+    /// When `false`, all `record*` methods return immediately without allocating.
+    #[inline]
+    pub fn set_recording(&mut self, recording: bool) {
+        self.recording = recording;
+    }
+
     /// Record a pre-built [`FrameInspectNodeMeta`] entry.
     pub fn record(&mut self, entry: FrameInspectNodeMeta) {
+        if !self.recording {
+            return;
+        }
         self.entries.push(entry);
+    }
+
+    fn attach_accesskit_disabled_reason(ui: &egui::Ui, resp: &egui::Response, enabled: bool, disabled_reason: Option<&str>) {
+        if !enabled && let Some(reason) = disabled_reason.map(str::trim).filter(|s| !s.is_empty()) {
+            ui.ctx().accesskit_node_builder(resp.id, |node| {
+                if node.description().is_none() {
+                    node.set_description(reason.to_owned());
+                }
+            });
+        }
     }
 
     /// Record inspection metadata from an `egui::Response`, clipping its interaction rect to `ui.clip_rect()`.
     pub fn record_response(&mut self, ui: &egui::Ui, resp: &egui::Response, input: FrameInspectEntryInput<'_>) {
+        Self::attach_accesskit_disabled_reason(ui, resp, input.enabled, input.disabled_reason);
+        if !self.recording {
+            return;
+        }
         let inferred = infer_slot_action_rank(input.widget_id, input.role, input.command_id);
         self.record_response_inner(ui, resp, resp.rect, input, inferred);
     }
 
     /// Record inspection metadata with an explicit unclipped logical rect (for virtualized scroll bands).
     pub fn record_response_with_unclipped(&mut self, ui: &egui::Ui, resp: &egui::Response, unclipped_rect: Rect, input: FrameInspectEntryInput<'_>) {
+        Self::attach_accesskit_disabled_reason(ui, resp, input.enabled, input.disabled_reason);
+        if !self.recording {
+            return;
+        }
         let inferred = infer_slot_action_rank(input.widget_id, input.role, input.command_id);
         self.record_response_inner(ui, resp, unclipped_rect, input, inferred);
     }
 
     /// Record inspection metadata with an explicit per-slot [`ActionRank`].
     pub fn record_ranked_response(&mut self, ui: &egui::Ui, resp: &egui::Response, input: FrameInspectEntryInput<'_>, rank: ActionRank) {
+        Self::attach_accesskit_disabled_reason(ui, resp, input.enabled, input.disabled_reason);
+        if !self.recording {
+            return;
+        }
         self.record_response_inner(ui, resp, resp.rect, input, Some(rank));
     }
 
@@ -253,14 +297,8 @@ impl FrameInspectMeta {
         input: FrameInspectEntryInput<'_>,
         action_rank: Option<ActionRank>,
     ) {
-        if !input.enabled
-            && let Some(reason) = input.disabled_reason.map(str::trim).filter(|s| !s.is_empty())
-        {
-            ui.ctx().accesskit_node_builder(resp.id, |node| {
-                if node.description().is_none() {
-                    node.set_description(reason.to_owned());
-                }
-            });
+        if !self.recording {
+            return;
         }
         let clipped_rect = resp.interact_rect.intersect(ui.clip_rect());
         self.entries.push(FrameInspectNodeMeta {
@@ -286,6 +324,9 @@ impl FrameInspectMeta {
     /// exceeds [`MODAL_INSPECT_MIN_CLIP_EXTENT_PT`] in both axes, enforcing [`ZLayer::ModalDialog`]
     /// and a default `"unavailable"` disabled reason when `input.enabled` is `false`.
     pub fn record_modal_response(&mut self, ui: &egui::Ui, resp: &egui::Response, mut input: FrameInspectEntryInput<'_>) {
+        if !self.recording {
+            return;
+        }
         let clipped = resp.interact_rect.intersect(ui.clip_rect());
         if clipped.width() <= MODAL_INSPECT_MIN_CLIP_EXTENT_PT || clipped.height() <= MODAL_INSPECT_MIN_CLIP_EXTENT_PT {
             return;
@@ -414,5 +455,60 @@ mod tests {
         let settled = GeometryStamp::from_context(2, &ctx, [1280, 840], true);
         assert!(settled.matches_target(1280, 840, 1.0));
         assert!(!settled.matches_target(640, 420, 1.0));
+    }
+
+    #[test]
+    fn frame_inspect_meta_skips_recording_when_disabled_and_records_when_enabled() {
+        let ctx = egui::Context::default();
+        let mut meta = FrameInspectMeta::new();
+        assert!(meta.is_recording(), "FrameInspectMeta must default to recording = true");
+
+        meta.set_recording(false);
+        assert!(!meta.is_recording());
+
+        let mut output = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 420.0))), ..Default::default() },
+            |ui| {
+                meta.begin_pass(ui.ctx());
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(120.0, 28.0), egui::Sense::click());
+                meta.record_response(ui, &resp, FrameInspectEntryInput::new("toolbar.analyze", "Button", "Analyze"));
+                meta.record_response_with_unclipped(ui, &resp, rect, FrameInspectEntryInput::new("grid.cell.0.0", "Cell", "1.0"));
+                meta.record_modal_response(ui, &resp, FrameInspectEntryInput::modal_button("modal.ok", "OK", true));
+                meta.record(super::FrameInspectNodeMeta {
+                    egui_id: resp.id,
+                    accesskit_id: resp.id.accesskit_id(),
+                    widget_id: String::from("manual.entry"),
+                    role: String::from("Button"),
+                    label: String::from("Manual"),
+                    command_id: None,
+                    value: None,
+                    enabled: true,
+                    disabled_reason: None,
+                    unclipped_rect: rect,
+                    clipped_rect: rect,
+                    z_layer: ZLayer::Workspace,
+                    ellipsized: false,
+                    full_label: None,
+                    action_rank: None,
+                });
+            },
+        );
+        output.textures_delta.clear();
+        assert!(meta.is_empty(), "recording = false must record zero entries");
+        assert_eq!(meta.entries.capacity(), 0, "recording = false must not allocate entries vec");
+
+        meta.set_recording(true);
+        assert!(meta.is_recording());
+        let mut output2 = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 420.0))), ..Default::default() },
+            |ui| {
+                meta.begin_pass(ui.ctx());
+                let (_rect, resp) = ui.allocate_exact_size(egui::vec2(120.0, 28.0), egui::Sense::click());
+                meta.record_response(ui, &resp, FrameInspectEntryInput::new("toolbar.analyze", "Button", "Analyze"));
+            },
+        );
+        output2.textures_delta.clear();
+        assert_eq!(meta.len(), 1, "recording = true must record normally");
+        assert!(meta.find_by_widget_id("toolbar.analyze").is_some());
     }
 }

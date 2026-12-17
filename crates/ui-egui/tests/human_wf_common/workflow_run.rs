@@ -386,6 +386,8 @@ pub struct WorkflowRun {
     stages: WorkflowStages,
     reference_verified: bool,
     bg_panics_at_start: usize,
+    completed: bool,
+    failure_dir_override: Option<PathBuf>,
 }
 
 impl WorkflowRun {
@@ -418,7 +420,21 @@ impl WorkflowRun {
             stages: WorkflowStages::default(),
             reference_verified: false,
             bg_panics_at_start,
+            completed: false,
+            failure_dir_override: None,
         }
+    }
+
+    /// Self-test seam: override the failure PNG output directory for [`Drop`] verification.
+    #[must_use]
+    pub fn with_failure_dir_for_self_test(mut self, dir: PathBuf) -> Self {
+        self.failure_dir_override = Some(dir);
+        self
+    }
+
+    /// Self-test seam: mark this run completed as if [`Self::finish`] succeeded.
+    pub fn mark_completed_for_self_test(&mut self) {
+        self.completed = true;
     }
 
     /// Workflow identifier passed to [`WorkflowRun::start`].
@@ -1111,6 +1127,7 @@ impl WorkflowRun {
 
         self.assert_no_intent_errors("finish post-locale sweep")?;
         self.assert_no_bg_panics("finish post-locale sweep")?;
+        self.completed = true;
         Ok(())
     }
 
@@ -1210,6 +1227,25 @@ impl WorkflowRun {
             now == self.bg_panics_at_start,
             format!("{}: `{caller}` detected {} background-thread panic(s)", self.wf_id, now.saturating_sub(self.bg_panics_at_start)),
         )
+    }
+}
+
+#[allow(unused_imports)]
+pub use super::failure_dump::{resolve_failure_dump_dir, sanitize_wf_id};
+
+impl Drop for WorkflowRun {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
+        let Some(dir) = super::failure_dump::resolve_effective_failure_dump_dir(self.failure_dir_override.as_ref()) else {
+            return;
+        };
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Ok(png) = self.screenshot_png(ScreenshotRegionTarget::FullWindow) {
+                super::failure_dump::write_failure_png(&dir, &self.wf_id, &png);
+            }
+        }));
     }
 }
 

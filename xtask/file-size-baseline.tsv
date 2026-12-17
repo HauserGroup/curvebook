@@ -12,9 +12,7 @@ crates/chart/src/column_grouped/brackets_cld.rs	1336
 crates/chart/src/column_grouped/items.rs	1406
 crates/chart/src/column_grouped/mod.rs	2033
 crates/chart/src/multivariate_layout/diagnostics/volcano_ba.rs	1370
-crates/chart/src/multivariate_layout/multivariate.rs	1297
 crates/chart/src/scales/ticks.rs	1477
-crates/chart/src/survival_cat/survival.rs	1236
 crates/chart/src/xy/mod.rs	2063
 crates/chart/src/xy/series.rs	2146
 crates/chart/tests/chart_suite/diagnostics_and_distributions.rs	2430
@@ -28,7 +26,6 @@ crates/doc/src/param_spellings.rs	1590
 crates/doc/src/project.rs	1486
 crates/doc/src/schema.rs	1433
 crates/engine/src/cmd/command.rs	2058
-crates/engine/src/cmd/table/structure.rs	1343
 crates/engine/src/examples.rs	1477
 crates/engine/src/lib.rs	1633
 crates/engine/tests/core_suite/dag_and_links.rs	2556
@@ -59,7 +56,6 @@ crates/format/src/prism/import.rs	2736
 crates/format/src/prism/schema.rs	1286
 crates/format/src/pzfx/export.rs	1974
 crates/format/src/pzfx/import.rs	3131
-crates/format/src/xlsx/mod.rs	1230
 crates/format/tests/format_suite/external_archive_interop.rs	3658
 crates/format/tests/format_suite/schema_and_migrations.rs	2072
 crates/format/tests/format_suite/xlsx_and_delimited.rs	1691
@@ -80,13 +76,11 @@ crates/stats/src/column/sheet.rs	1723
 crates/stats/src/competing_risks.rs	1216
 crates/stats/src/glm_ext.rs	1669
 crates/stats/src/multiplicity.rs	1915
-crates/stats/src/multivariate/clustering.rs	1234
 crates/stats/src/multivariate/kmeans_consensus.rs	1732
 crates/stats/src/regression/sheet.rs	1387
 crates/stats/src/simple_logistic.rs	1466
 crates/stats/src/survival/cox.rs	1332
 crates/stats/src/two_group/nonparametric.rs	1369
-crates/stats/src/two_group/sheet/populate.rs	1313
 crates/stats/tests/core_suite/anova.rs	2730
 crates/stats/tests/core_suite/anova_reml.rs	2512
 crates/stats/tests/core_suite/d1_reference_oracles.rs	3392
@@ -110,7 +104,6 @@ crates/transform/tests/transform_suite/formula_and_windows.rs	1751
 crates/transform/tests/transform_suite/ops_import_and_simulation.rs	1523
 crates/ui-egui/src/dialogs_canvas/tests.rs	1657
 crates/ui-egui/src/egui_shell/app_modals/shell_actions.rs	1343
-crates/ui-egui/src/egui_shell/canvas_view/async_raster.rs	1228
 crates/ui-egui/src/egui_shell/canvas_view/embedded_objects.rs	1395
 crates/ui-egui/src/egui_shell/canvas_view/layout_hud.rs	1369
 crates/ui-egui/src/egui_shell/dialog_actions.rs	1614
@@ -119,19 +112,13 @@ crates/ui-egui/src/egui_shell/import_preview.rs	1224
 crates/ui-egui/src/egui_shell/info_view.rs	1390
 crates/ui-egui/src/egui_shell/inspect_bridge/input.rs	1610
 crates/ui-egui/src/egui_shell/intents/mod.rs	1690
-crates/ui-egui/src/egui_shell/leading_dock/tree_rows.rs	1293
 crates/ui-egui/src/egui_shell/plate_editor.rs	1259
-crates/ui-egui/src/egui_shell/results_view.rs	1206
 crates/ui-egui/src/egui_shell/stats_modals/analyze_picker.rs	1212
-crates/ui-egui/src/egui_shell/stats_modals/stat_params.rs	1352
 crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/advanced_mv_heatmap.rs	1280
-crates/ui-egui/src/egui_shell/trailing_studio/helpers.rs	1869
 crates/ui-egui/src/egui_shell/trailing_studio/mod.rs	1750
-crates/ui-egui/src/egui_shell/ui_kit/modal_kit.rs	1206
 crates/ui-egui/src/egui_shell/ui_kit/tests.rs	1596
 crates/ui-egui/src/egui_shell/welcome_hub/mod.rs	1210
 crates/ui-egui/src/lib.rs	2220
-crates/ui-egui/src/menus/ui_commands.rs	1218
 crates/ui-egui/src/modal_predicates.rs	1737
 crates/ui-egui/tests/human_wf_suite/human_wf_01_06.rs	1861
 crates/ui-egui/tests/human_wf_suite/human_wf_59_65.rs	1636

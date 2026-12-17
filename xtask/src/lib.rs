@@ -31,6 +31,7 @@ pub mod scan_util;
 mod schemas;
 mod screenshots;
 mod secrets;
+mod slot_lock;
 mod stats;
 mod status;
 mod telemetry;
@@ -434,12 +435,25 @@ fn cargo_command() -> Command {
 }
 
 fn run_cargo_strs(root: &Path, args: &[&str]) -> Result<(), String> {
-    run_cargo(root, &args.iter().map(|&s| s.to_owned()).collect::<Vec<_>>())
+    run_cargo_strs_with_target_dir(root, args, None)
 }
 
 fn run_cargo(root: &Path, args: &[String]) -> Result<(), String> {
+    run_cargo_with_target_dir(root, args, None)
+}
+
+pub(crate) fn run_cargo_strs_with_target_dir(root: &Path, args: &[&str], target_dir: Option<&Path>) -> Result<(), String> {
+    run_cargo_with_target_dir(root, &args.iter().map(|&s| s.to_owned()).collect::<Vec<_>>(), target_dir)
+}
+
+pub(crate) fn run_cargo_with_target_dir(root: &Path, args: &[String], target_dir: Option<&Path>) -> Result<(), String> {
     println!("+ cargo {}", args.join(" "));
-    let status = cargo_command().current_dir(root).args(args).status().map_err(|e| format!("cargo {}: {e}", args.join(" ")))?;
+    let mut cmd = cargo_command();
+    cmd.current_dir(root).args(args);
+    if let Some(dir) = target_dir {
+        cmd.env("CARGO_TARGET_DIR", dir);
+    }
+    let status = cmd.status().map_err(|e| format!("cargo {}: {e}", args.join(" ")))?;
     if status.success() { Ok(()) } else { Err(format!("`cargo {}` failed with {status}", args.join(" "))) }
 }
 

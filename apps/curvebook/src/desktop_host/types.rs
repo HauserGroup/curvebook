@@ -11,7 +11,7 @@ use curvebook_ui_egui::dialogs_canvas::ExportFigureState;
 use curvebook_ui_egui::interaction::ViewportMetrics;
 use curvebook_ui_egui::menus::{CuratedMenuNode, curated_menu_bar};
 use curvebook_ui_egui::theme::UiThemeMode;
-use curvebook_ui_egui::{ControlAuth, UiApp, is_http_request_line};
+use curvebook_ui_egui::{BOOL_PREF_SPECS, ControlAuth, UiApp, is_http_request_line};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -21,7 +21,7 @@ use super::session::is_auth_handshake_line;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopPrefFingerprint {
     pub host: HostPrefFingerprint,
-    pub compact_toolbar: bool,
+    pub bool_prefs: Vec<(&'static str, bool)>,
     /// Sticky Export Figure default; control-plane exports update it without a GUI intent.
     pub export_figure_default: Option<ExportFigureState>,
 }
@@ -31,7 +31,7 @@ pub struct DesktopPrefFingerprint {
 pub fn capture_desktop_pref_fingerprint(app: &UiApp) -> DesktopPrefFingerprint {
     DesktopPrefFingerprint {
         host: capture_pref_fingerprint(app),
-        compact_toolbar: app.compact_toolbar,
+        bool_prefs: BOOL_PREF_SPECS.iter().map(|spec| (spec.key, (spec.get)(app))).collect(),
         export_figure_default: app.saved_export_figure_default().cloned(),
     }
 }

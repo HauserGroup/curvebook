@@ -35,8 +35,13 @@ pub struct HygieneViolation {
 
 impl std::fmt::Display for HygieneViolation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // `lint-policy` patterns other than `allow(...)` escapes name a required setting that is absent.
-        let verb = if self.rule == "lint-policy" && !self.pattern.starts_with("allow(") { "missing required" } else { "forbidden" };
+        let verb = if self.rule == "stale-baseline" {
+            "stale"
+        } else if self.rule == "lint-policy" && !self.pattern.starts_with("allow(") {
+            "missing required"
+        } else {
+            "forbidden"
+        };
         write!(f, "{}:{}: [{}] {verb} `{}`", self.path, self.line, self.rule, self.pattern)
     }
 }
@@ -181,7 +186,7 @@ mod tests {
 
     #[test]
     fn layering_metadata_patch_hygiene_lint_and_test_binary_rules() {
-        assert_eq!((TABLE.len(), classify("curvebook-platform")), (22, Some(Class::Layer(0))));
+        assert_eq!((TABLE.len(), classify("curvebook-platform")), (23, Some(Class::Layer(0))));
         assert!(ALLOWED_RAW_PROCESS_BASELINE.is_empty() && ALLOWED_UI_IO_BASELINE.is_empty());
         let clean = [
             c("curvebook-math", &[]),

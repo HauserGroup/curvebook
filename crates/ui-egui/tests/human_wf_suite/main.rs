@@ -18,3 +18,4 @@ mod human_wf_51_58;
 mod human_wf_59_65;
 mod human_wf_extract_roles;
 mod human_wf_import_export;
+mod workflow_run_failure_png;

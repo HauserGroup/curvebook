@@ -1148,8 +1148,11 @@ impl DesktopHostRuntime {
         if dst.recent_items() != src.recent_items() {
             dst.set_recent_items(src.recent_items().clone());
         }
-        if dst.compact_toolbar != src.compact_toolbar {
-            dst.compact_toolbar = src.compact_toolbar;
+        for spec in curvebook_ui_egui::BOOL_PREF_SPECS {
+            let val = (spec.get)(src);
+            if (spec.get)(dst) != val {
+                (spec.set)(dst, val);
+            }
         }
     }
 

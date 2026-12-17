@@ -36,6 +36,7 @@ pub fn default_viewport() -> ViewportMetrics {
     ViewportMetrics::new(1280.0, 800.0, 1.0)
 }
 
+pub mod failure_dump;
 pub mod workflow_run;
 
 /// Live `egui` shell test state tracked by [`EguiHumanPathDriver`] across multi-pass frames.

@@ -602,6 +602,7 @@ impl Tokens {
         if ctx.data(|d| d.get_temp::<Self>(applied_key_id)) == Some(*self) {
             return;
         }
+        super::memory_gc::EguiMemoryGc::ensure_registered(ctx);
         let egui_theme = if self.dark { egui::Theme::Dark } else { egui::Theme::Light };
         ctx.data_mut(|d| {
             d.insert_temp(egui::Id::NULL, *self);

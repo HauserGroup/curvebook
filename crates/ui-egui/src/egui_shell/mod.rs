@@ -26,9 +26,10 @@ pub mod import_wizard;
 pub mod info_view;
 pub mod inspect_bridge;
 pub mod intents;
-pub mod layout;
+pub use curvebook_ui_kit::layout;
 pub mod leading_dock;
 pub mod manage_vars_modal;
+pub mod memory_gc;
 pub mod plate_editor;
 pub mod portfolio_gallery;
 pub mod power_studio;
@@ -40,6 +41,7 @@ pub mod specimen;
 pub mod stat_anova_modal;
 pub mod stats_modals;
 pub mod status_footer;
+pub mod tex_cache;
 pub mod tokens;
 pub mod top_bar_fit;
 pub mod top_chrome;
@@ -57,6 +59,7 @@ pub use intents::{
     UiIntentOutcome,
 };
 pub use layout::{LayoutMetrics, ResponsiveShellLayout, ShellLayoutInput, SplitOrientation, ViewportTier};
+pub use memory_gc::{EguiMemoryGc, keep_alive_in_ctx};
 pub(in crate::egui_shell) use render_ctx::ShellRenderCtx;
 pub use tokens::{BLUE_WHITE_VERMILION_STOPS, OKABE_ITO_SERIES_PALETTE, ScientificPaletteTokens, Tokens, color32_to_rgba8, rgba8_to_color32};
 
