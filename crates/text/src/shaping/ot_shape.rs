@@ -4,7 +4,6 @@
 //! per [`LoadedFontFace`], splits text into contiguous `(face, direction)` runs, and returns
 //! glyph IDs with `GPOS` advances and offsets in `em` units.
 
-use std::cell::RefCell;
 use std::sync::Arc;
 
 use harfrust::{Buffer, ClusterLevel, Direction, Feature, Font as HarfFont, ShapeOptions, ShaperFont, Tag};
@@ -13,10 +12,10 @@ use crate::glyph_paths::{GlyphOutlineCmd, has_cleanroom_vector_outline, material
 use crate::markup::{SpanSlope, SpanWeight, TextDirection, shape_bidi_runs};
 use crate::metrics::{is_combining_mark, is_invisible_ignorable_char, is_wide_cjk};
 
-use super::layout_ctx::TextLayoutContext;
+use super::layout_ctx::{BoundedFifoCache, TextLayoutContext, with_thread_layout_ctx};
 use super::{
-    ExportFallbackEvent, ExportTypography, FontBytes, FontFallbackSource, FontFamilyKind, LoadedFontFace, ShapeCharCtx, ShapedGlyphRun,
-    SystemFontSet, is_curvebook_symbol_fallback_face, is_tabular_numeral_char, record_fallback_event,
+    ExportFallbackEvent, ExportTypography, FontBytes, FontFallbackSource, FontFamilyKind, LoadedFontFace, MAX_OUTLINE_CACHE_ENTRIES, OutlineCacheKey,
+    ShapeCharCtx, ShapedGlyphRun, SystemFontSet, is_curvebook_symbol_fallback_face, is_tabular_numeral_char, record_fallback_event,
 };
 
 /// A single OpenType-shaped glyph returned by [`shape_sfnt_run`].
@@ -36,21 +35,6 @@ pub(crate) struct OtRunOptions {
     pub direction: TextDirection,
     pub tabular_nums: bool,
     pub kerning: bool,
-}
-
-thread_local! {
-    static THREAD_HARF_BUF: RefCell<Buffer> = RefCell::new(Buffer::new());
-}
-
-pub(crate) fn with_thread_harf_buf<R>(f: impl FnOnce(&mut Buffer) -> R) -> R {
-    THREAD_HARF_BUF.with(|cell| {
-        if let Ok(mut guard) = cell.try_borrow_mut() {
-            f(&mut guard)
-        } else {
-            let mut fallback = Buffer::new();
-            f(&mut fallback)
-        }
-    })
 }
 
 /// Parameters for materializing a shaped glyph outline by `gid`.
@@ -82,20 +66,16 @@ impl LoadedFontFace {
             .as_ref()
     }
 
-    /// Materialize a glyph outline by `gid` using an explicit [`TextLayoutContext`] outline cache.
-    pub(crate) fn outline_gid_with_ctx(&self, req: GidOutlineRequest, ctx: &mut TextLayoutContext) -> Option<Vec<GlyphOutlineCmd>> {
-        let unit_cmds = ctx.cached_unit_em_outline(req.gid, self)?;
-        let visible = !req.ch.is_whitespace() && !req.ch.is_control() && !is_invisible_ignorable_char(req.ch);
-        if visible && unit_cmds.is_empty() {
-            return None;
-        }
-        let slant = req.slope == SpanSlope::Italic && !self.meta.is_italic;
-        materialize_unit_em_outline(&unit_cmds, req.origin_x_pt, req.origin_y_pt, req.font_size_pt, slant)
-    }
-
-    /// Materialize a glyph outline by `gid` at `(origin_x_pt, origin_y_pt)` with optional synthetic italic slant.
-    pub(crate) fn outline_gid(&self, req: GidOutlineRequest) -> Option<Vec<GlyphOutlineCmd>> {
-        let unit_cmds = SystemFontSet::cached_unit_em_outline(req.gid, self)?;
+    /// Materialize a glyph outline by `gid` using an explicit outline cache (or `UNIT_OUTLINE_CACHE` when `cache` is `None`).
+    pub(crate) fn outline_gid_in_cache(
+        &self,
+        req: GidOutlineRequest,
+        cache: Option<&mut BoundedFifoCache<OutlineCacheKey, Option<Arc<[GlyphOutlineCmd]>>, MAX_OUTLINE_CACHE_ENTRIES>>,
+    ) -> Option<Vec<GlyphOutlineCmd>> {
+        let unit_cmds = match cache {
+            Some(c) => TextLayoutContext::cached_unit_em_outline_in(c, req.gid, self)?,
+            None => SystemFontSet::cached_unit_em_outline(req.gid, self)?,
+        };
         let visible = !req.ch.is_whitespace() && !req.ch.is_control() && !is_invisible_ignorable_char(req.ch);
         if visible && unit_cmds.is_empty() {
             return None;
@@ -115,14 +95,19 @@ impl LoadedFontFace {
     }
 }
 
-/// Shape a contiguous UTF-8 `text` run against a single SFNT `face` using `harfrust`.
+/// Shape a contiguous UTF-8 `text` run against a single SFNT `face` using `harfrust`,
+/// reusing `buf` and writing glyphs into `out` without allocating on steady-state calls (`CB-1295`).
 ///
-/// Returns `None` if the face cannot be parsed by `harfrust` or shaping fails.
-pub(crate) fn shape_sfnt_run(face: &LoadedFontFace, text: &str, opts: OtRunOptions, buf: &mut Buffer) -> Option<Vec<OtShapedGlyph>> {
+/// Returns `false` if the face cannot be parsed by `harfrust`, shaping fails, or a glyph ID
+/// exceeds `u16::MAX`.
+pub(crate) fn shape_sfnt_run_into(face: &LoadedFontFace, text: &str, opts: OtRunOptions, buf: &mut Buffer, out: &mut Vec<OtShapedGlyph>) -> bool {
+    out.clear();
     if text.is_empty() {
-        return Some(Vec::new());
+        return true;
     }
-    let harf_font = face.harf_font()?;
+    let Some(harf_font) = face.harf_font() else {
+        return false;
+    };
     let upem = f64::from(harf_font.units_per_em().max(1));
 
     buf.clear();
@@ -142,13 +127,18 @@ pub(crate) fn shape_sfnt_run(face: &LoadedFontFace, text: &str, opts: OtRunOptio
     let features: &[Feature] = if opts.tabular_nums { &[kern_feat, tnum_feat] } else { &[kern_feat] };
 
     let shaper = ShaperFont::new(harf_font);
-    harfrust::shape(&shaper, buf, ShapeOptions::new().features(features)).ok()?;
+    if harfrust::shape(&shaper, buf, ShapeOptions::new().features(features)).is_err() {
+        return false;
+    }
 
     let infos = buf.glyph_infos();
     let positions = buf.glyph_positions();
-    let mut out = Vec::with_capacity(infos.len());
+    out.reserve(infos.len());
     for (info, pos) in infos.iter().zip(positions.iter()) {
-        let gid = u16::try_from(info.glyph_id).ok()?;
+        let Ok(gid) = u16::try_from(info.glyph_id) else {
+            out.clear();
+            return false;
+        };
         out.push(OtShapedGlyph {
             gid,
             cluster: info.cluster,
@@ -158,7 +148,7 @@ pub(crate) fn shape_sfnt_run(face: &LoadedFontFace, text: &str, opts: OtRunOptio
             y_offset_em: f64::from(pos.y_offset) / upem,
         });
     }
-    Some(out)
+    true
 }
 
 /// Look up the source `char` at byte offset `cluster` in `text`.
@@ -331,11 +321,14 @@ impl SystemFontSet {
         let is_mono = ctx.style.family == FontFamilyKind::UiMono;
         let use_tabular = ctx.style.tabular_nums || ctx.style.family == FontFamilyKind::GridTabular;
         let opts = OtRunOptions { direction, tabular_nums: use_tabular, kerning: !is_mono };
-        let Some(ot_glyphs) = shape_sfnt_run(face, slice, opts, &mut layout_ctx.harf_buf) else {
+        if !shape_sfnt_run_into(face, slice, opts, &mut layout_ctx.harf_buf, &mut layout_ctx.ot_glyph_scratch) {
             return false;
-        };
+        }
 
-        for ot in ot_glyphs {
+        for idx in 0..layout_ctx.ot_glyph_scratch.len() {
+            let Some(&ot) = layout_ctx.ot_glyph_scratch.get(idx) else {
+                break;
+            };
             let ch = cluster_char(slice, ot.cluster);
             let adv_em = if is_combining_mark(ch) {
                 0.0
@@ -436,6 +429,18 @@ impl ExportTypography {
         line_slice: &str,
         fallbacks: &mut Option<&mut Vec<ExportFallbackEvent>>,
     ) -> f64 {
+        with_thread_layout_ctx(|ctx| self.measure_span_line_em_with_ctx(family, weight, slope, line_slice, fallbacks, ctx))
+    }
+
+    pub(crate) fn measure_span_line_em_with_ctx(
+        &self,
+        family: FontFamilyKind,
+        weight: SpanWeight,
+        slope: SpanSlope,
+        line_slice: &str,
+        fallbacks: &mut Option<&mut Vec<ExportFallbackEvent>>,
+        layout_ctx: &mut TextLayoutContext,
+    ) -> f64 {
         let stripped;
         let clean_slice = if line_slice.chars().any(|ch| ch == '\r' || is_invisible_ignorable_char(ch)) {
             stripped = line_slice.chars().filter(|&ch| ch != '\r' && !is_invisible_ignorable_char(ch)).collect::<String>();
@@ -444,19 +449,27 @@ impl ExportTypography {
             line_slice
         };
         let mut total_em = 0.0_f64;
-        let runs = self.itemize_export_runs(family, weight, slope, clean_slice);
-        for (start, end, tier_opt) in runs {
+        self.itemize_export_runs_into(family, weight, slope, clean_slice, &mut layout_ctx.export_run_scratch);
+        let run_count = layout_ctx.export_run_scratch.len();
+        for run_idx in 0..run_count {
+            let Some(&(start, end, tier_opt)) = layout_ctx.export_run_scratch.get(run_idx) else {
+                break;
+            };
             let Some(slice) = clean_slice.get(start..end) else {
                 continue;
             };
             if let Some(tier) = tier_opt
                 && let Some(face) = self.export_face_for_tier(weight, slope, tier)
-                && let Some(ot_glyphs) = with_thread_harf_buf(|buf| {
-                    shape_sfnt_run(face, slice, OtRunOptions { direction: TextDirection::Ltr, tabular_nums: false, kerning: true }, buf)
-                })
+                && shape_sfnt_run_into(
+                    face,
+                    slice,
+                    OtRunOptions { direction: TextDirection::Ltr, tabular_nums: false, kerning: true },
+                    &mut layout_ctx.harf_buf,
+                    &mut layout_ctx.ot_glyph_scratch,
+                )
             {
                 self.record_tier_fallback_for_slice(tier, face, slice, fallbacks);
-                for ot in ot_glyphs {
+                for &ot in &layout_ctx.ot_glyph_scratch {
                     let ch = cluster_char(slice, ot.cluster);
                     if !is_combining_mark(ch) {
                         total_em += ot.x_advance_em;
@@ -471,14 +484,15 @@ impl ExportTypography {
         total_em
     }
 
-    pub(crate) fn itemize_export_runs(
+    pub(crate) fn itemize_export_runs_into(
         &self,
         family: FontFamilyKind,
         weight: SpanWeight,
         slope: SpanSlope,
         text: &str,
-    ) -> Vec<(usize, usize, Option<ExportFaceTier>)> {
-        let mut runs: Vec<(usize, usize, Option<ExportFaceTier>)> = Vec::new();
+        out: &mut Vec<(usize, usize, Option<ExportFaceTier>)>,
+    ) {
+        out.clear();
         let mut prev_tier: Option<ExportFaceTier> = None;
         for (byte_idx, ch) in text.char_indices() {
             let char_end = byte_idx + ch.len_utf8();
@@ -492,17 +506,53 @@ impl ExportTypography {
                 }
                 resolved
             };
-            if let Some(last) = runs.last_mut()
+            if let Some(last) = out.last_mut()
                 && last.2 == tier
                 && tier.is_some()
                 && last.1 == byte_idx
             {
                 last.1 = char_end;
             } else {
-                runs.push((byte_idx, char_end, tier));
+                out.push((byte_idx, char_end, tier));
             }
         }
-        runs
+    }
+
+    fn tier_fallback_source(&self, tier: ExportFaceTier, face: &LoadedFontFace) -> Option<FontFallbackSource> {
+        match tier {
+            ExportFaceTier::Primary => None,
+            ExportFaceTier::RuntimeDir(_) => Some(if self.has_primary_face() {
+                FontFallbackSource::RuntimeFontsDir { face_name: face.name.clone() }
+            } else {
+                FontFallbackSource::MissingExportFont
+            }),
+            ExportFaceTier::Host(_) => Some(if self.has_primary_face() {
+                FontFallbackSource::HostSystemFont { face_name: face.name.clone() }
+            } else {
+                FontFallbackSource::MissingExportFont
+            }),
+        }
+    }
+
+    /// Record a fallback event for a single character resolved to `tier` (`CB-1322`), skipping
+    /// whitespace, combining marks, and invisible ignorable codepoints and reporting
+    /// [`FontFallbackSource::MissingExportFont`] when no primary export face is present.
+    pub(crate) fn record_tier_fallback_char(
+        &self,
+        tier: ExportFaceTier,
+        face: &LoadedFontFace,
+        ch: char,
+        fallbacks: &mut Option<&mut Vec<ExportFallbackEvent>>,
+    ) {
+        if ch.is_whitespace() || is_combining_mark(ch) || is_invisible_ignorable_char(ch) {
+            return;
+        }
+        let Some(events) = fallbacks.as_deref_mut() else {
+            return;
+        };
+        if let Some(source) = self.tier_fallback_source(tier, face) {
+            record_fallback_event(events, source, ch);
+        }
     }
 
     fn record_tier_fallback_for_slice(
@@ -515,22 +565,8 @@ impl ExportTypography {
         let Some(events) = fallbacks.as_deref_mut() else {
             return;
         };
-        let source = match tier {
-            ExportFaceTier::Primary => return,
-            ExportFaceTier::RuntimeDir(_) => {
-                if self.has_primary_face() {
-                    FontFallbackSource::RuntimeFontsDir { face_name: face.name.clone() }
-                } else {
-                    FontFallbackSource::MissingExportFont
-                }
-            }
-            ExportFaceTier::Host(_) => {
-                if self.has_primary_face() {
-                    FontFallbackSource::HostSystemFont { face_name: face.name.clone() }
-                } else {
-                    FontFallbackSource::MissingExportFont
-                }
-            }
+        let Some(source) = self.tier_fallback_source(tier, face) else {
+            return;
         };
         for ch in slice.chars() {
             if !ch.is_whitespace() && !is_combining_mark(ch) && !is_invisible_ignorable_char(ch) {

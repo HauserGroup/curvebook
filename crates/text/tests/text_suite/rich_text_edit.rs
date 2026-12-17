@@ -247,3 +247,16 @@ fn inline_box_expands_line_metrics_and_places_multiline_boxes() {
     assert_eq!(layout.placements[1].id, 2);
     assert!(layout.placements[1].y_pt > 0.0, "box 2 on line 2 must sit below line 1 baseline");
 }
+
+#[test]
+fn floor_cluster_never_splits_crlf_or_zwj_clusters() {
+    use curvebook_text::{ClusterCursor, TextAffinity, floor_cluster};
+
+    assert_eq!(floor_cluster("\r\n", 1), 0, "CRLFs must not split at '\\n'");
+    assert_eq!(floor_cluster("a\r\nb", 2), 1, "inner CRLF must snap to '\\r'");
+    assert_eq!(floor_cluster("a\u{200D}b", 4), 0, "ZWJ-joined base 'b' must snap to 'a'");
+    assert_eq!(floor_cluster("a\u{200D}b\u{0301}", 5), 0, "combining mark after ZWJ-joined base must snap to 'a'");
+    assert_eq!(floor_cluster("a\u{200D}b", 5), 5, "end-of-string remains at end");
+    assert_eq!(ClusterCursor::new("\r\n", 1, TextAffinity::Downstream).byte_offset, 0);
+    assert_eq!(ClusterCursor::new("a\u{200D}b", 4, TextAffinity::Downstream).byte_offset, 0);
+}

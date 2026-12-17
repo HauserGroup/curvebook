@@ -591,6 +591,7 @@ fn issue_cb956_emf_non_finite_local_clip_draws_nothing() -> TestResult {
             crop: CropInsetsPt::default(),
             rotation_deg: 0.0,
             clip,
+            content_hash: Default::default(),
         }));
         scene
     };

@@ -126,6 +126,7 @@ mod export_interop_suite {
             crop: CropInsetsPt { left_pt: 8.0, right_pt: 6.0, top_pt: 5.0, bottom_pt: 5.0 },
             rotation_deg: 22.5,
             clip: Some(RectPt::new(270.0, 14.0, 120.0, 100.0)),
+            content_hash: Default::default(),
         }));
         stress.primitives.push(ScenePrimitive::Text(PositionedText {
             rich: parse_markup(

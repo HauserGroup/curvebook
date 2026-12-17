@@ -64,8 +64,8 @@ pub use raster_layer::{DEFAULT_DENSE_SCATTER_RASTER_THRESHOLD, DEFAULT_RASTER_LA
 pub use scales::merge_and_dedupe_legend_entries;
 pub use scene::{
     AnnotationPrimitiveSpan, ChartError, ChartScene, ChartWarning, ChartWarningSeverity, DirectLabelMeta, FillPaint, FillRule, LineCap, LineJoin,
-    Path2D, PathCmd, PlottedPointMeta, PointPt, PositionedText, PreflightIssue, RectPt, ScenePrimitive, SceneRasterImage, SourceCellId, StrokePaint,
-    TextAnchor, TextHitKind, TextHitTarget, preflight_check_scene, preflight_check_scene_for_raster,
+    Path2D, PathCmd, PlottedPointMeta, PointPt, PositionedText, PreflightIssue, RasterContentHash, RectPt, ScenePrimitive, SceneRasterImage,
+    SourceCellId, StrokePaint, TextAnchor, TextHitKind, TextHitTarget, preflight_check_scene, preflight_check_scene_for_raster,
 };
 pub use table_layout::{BorderOrientation, StrokePriority, TableBorderSegment, coalesce_table_borders, shrink_auto_columns};
 

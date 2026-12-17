@@ -116,13 +116,21 @@ pub fn substitute_tabular_numerals(font: &TrueTypeFont<'_>, text: &str) -> Vec<G
     out
 }
 
+/// Maximum `GSUB` feature/lookup/subtable traversal steps per substitution probe (`CB-1271`).
+const MAX_GSUB_PROBE_STEPS: usize = 4096;
+
 fn substitute_single_in_gsub(gsub: &Gsub<'_>, num_glyphs: u16, feature: Tag, gid: GlyphId) -> Option<GlyphId> {
     let feature_list = gsub.feature_list().ok()?;
     let lookup_list = gsub.lookup_list().ok()?;
     let lookups = lookup_list.lookups();
     let feat_data = feature_list.offset_data();
+    let mut steps = 0_usize;
 
     for rec in feature_list.feature_records() {
+        steps += 1;
+        if steps > MAX_GSUB_PROBE_STEPS {
+            return None;
+        }
         if rec.feature_tag() != feature {
             continue;
         }
@@ -130,21 +138,32 @@ fn substitute_single_in_gsub(gsub: &Gsub<'_>, num_glyphs: u16, feature: Tag, gid
             continue;
         };
         for lookup_idx in feat.lookup_list_indices() {
+            steps += 1;
+            if steps > MAX_GSUB_PROBE_STEPS {
+                return None;
+            }
             let Ok(lookup) = lookups.get(usize::from(lookup_idx.get())) else {
                 continue;
             };
-            if let Some(sub) = apply_lookup(&lookup, gid, num_glyphs) {
+            if let Some(sub) = apply_lookup(&lookup, gid, num_glyphs, &mut steps) {
                 return Some(sub);
+            }
+            if steps > MAX_GSUB_PROBE_STEPS {
+                return None;
             }
         }
     }
     None
 }
 
-fn apply_lookup(lookup: &SubstitutionLookup<'_>, gid: GlyphId, num_glyphs: u16) -> Option<GlyphId> {
+fn apply_lookup(lookup: &SubstitutionLookup<'_>, gid: GlyphId, num_glyphs: u16, steps: &mut usize) -> Option<GlyphId> {
     match lookup {
         SubstitutionLookup::Single(single_lookup) => {
             for subtable in single_lookup.subtables().iter().flatten() {
+                *steps += 1;
+                if *steps > MAX_GSUB_PROBE_STEPS {
+                    return None;
+                }
                 if let Some(sub) = apply_single_subst(&subtable, gid, num_glyphs) {
                     return Some(sub);
                 }
@@ -153,6 +172,10 @@ fn apply_lookup(lookup: &SubstitutionLookup<'_>, gid: GlyphId, num_glyphs: u16) 
         }
         SubstitutionLookup::Extension(ext_lookup) => {
             for ext in ext_lookup.subtables().iter().flatten() {
+                *steps += 1;
+                if *steps > MAX_GSUB_PROBE_STEPS {
+                    return None;
+                }
                 if let ExtensionSubtable::Single(single_ext) = ext
                     && let Ok(subtable) = single_ext.extension()
                     && let Some(sub) = apply_single_subst(&subtable, gid, num_glyphs)

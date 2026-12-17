@@ -6,8 +6,8 @@ use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
 use curvebook_text::metrics::{core14_advance_em, is_combining_mark};
 use curvebook_text::{
-    ExportFallbackEvent, ExportTypography, PositionedGlyphOutline, RichSpan, RichText, SpanSlope, SpanWeight, TrueTypeFont, TrueTypeFontInfo,
-    effective_span_scale, is_invisible_ignorable_char, outline_visual_rich_text_rotated_with_typography,
+    ExportFallbackEvent, ExportTypography, PositionedGlyphOutline, RichSpan, RichText, SpanSlope, SpanWeight, TextLayoutContext, TrueTypeFont,
+    TrueTypeFontInfo, effective_span_scale, is_invisible_ignorable_char, logical_rtl_slice, outline_visual_rich_text_rotated_with_typography_and_ctx,
 };
 use subsetter::GlyphRemapper;
 use unicode_normalization::UnicodeNormalization;
@@ -823,7 +823,7 @@ fn push_pdf_segment_gid(segments: &mut Vec<SpanPdfSegment>, font: PdfFontId, gid
 
 pub(super) enum PreparedPdfSegment {
     PdfText { font: PdfFontId, encoding: PdfTextEncoding, width_pt: f64 },
-    Outlined { glyphs: Vec<PositionedGlyphOutline>, width_pt: f64 },
+    Outlined { glyphs: Vec<PositionedGlyphOutline>, actual_text: String, width_pt: f64 },
 }
 
 pub(super) struct PreparedSpan<'a> {
@@ -833,14 +833,22 @@ pub(super) struct PreparedSpan<'a> {
     pub(super) segments: Vec<PreparedPdfSegment>,
 }
 
+pub(super) struct SelectableSpanSpec<'a> {
+    pub(super) span: &'a RichSpan,
+    pub(super) logical_text: &'a str,
+    pub(super) is_rtl: bool,
+    pub(super) base_color: Rgba8,
+    pub(super) base_font_size_pt: f64,
+}
+
 pub(super) fn prepare_selectable_span<'a>(
-    span: &'a RichSpan,
-    base_color: Rgba8,
-    base_font_size_pt: f64,
+    spec: SelectableSpanSpec<'a>,
     embedded_fonts: &EmbeddedPdfFonts<'_>,
     typography: &ExportTypography,
     mut fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
+    text_ctx: &mut TextLayoutContext,
 ) -> PreparedSpan<'a> {
+    let SelectableSpanSpec { span, logical_text, is_rtl, base_color, base_font_size_pt } = spec;
     let color = span.color.unwrap_or(base_color);
     if span.text.is_empty() {
         return PreparedSpan { span, color, width_pt: 0.0, segments: Vec::new() };
@@ -858,10 +866,17 @@ pub(super) fn prepare_selectable_span<'a>(
                 }
             }
             SpanPdfSegment::Outlined(slice) => {
-                let (glyphs, seg_w) = build_outlined_fallback_glyphs(&slice, span, base_font_size_pt, typography, fallbacks.as_deref_mut());
+                let (glyphs, seg_w) = build_outlined_fallback_glyphs(&slice, span, base_font_size_pt, typography, fallbacks.as_deref_mut(), text_ctx);
                 width_pt += seg_w;
                 if color.a > 0 {
-                    segments.push(PreparedPdfSegment::Outlined { glyphs, width_pt: seg_w });
+                    let actual_text = if !is_rtl {
+                        slice
+                    } else if slice.len() == span.text.len() {
+                        logical_text.to_owned()
+                    } else {
+                        logical_rtl_slice(&slice)
+                    };
+                    segments.push(PreparedPdfSegment::Outlined { glyphs, actual_text, width_pt: seg_w });
                 }
             }
         }
@@ -875,9 +890,11 @@ fn build_outlined_fallback_glyphs(
     base_font_size_pt: f64,
     typography: &ExportTypography,
     fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
+    text_ctx: &mut TextLayoutContext,
 ) -> (Vec<PositionedGlyphOutline>, f64) {
     let single_span = RichText::new(vec![RichSpan { text: slice.to_owned(), ..span.clone() }]);
-    let glyphs = outline_visual_rich_text_rotated_with_typography(&single_span, 0.0, 0.0, base_font_size_pt, 0.0, typography, fallbacks);
+    let glyphs =
+        outline_visual_rich_text_rotated_with_typography_and_ctx(&single_span, (0.0, 0.0), base_font_size_pt, 0.0, typography, fallbacks, text_ctx);
     let pen_x = glyphs.iter().map(|g| if g.advance_x_pt.is_finite() { g.advance_x_pt } else { 0.0 }).sum();
     (glyphs, pen_x)
 }

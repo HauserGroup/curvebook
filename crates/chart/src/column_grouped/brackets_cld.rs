@@ -332,6 +332,16 @@ pub(crate) fn cld_reserved_bottom_margin_pt(has_cld: bool) -> f64 {
     if has_cld { 14.0 } else { 0.0 }
 }
 
+pub(super) fn fit_bottom_caption_font_size_pt(rich: &RichText, base_pt: f64, canvas_width_pt: f64, typography: &ExportTypography) -> f64 {
+    let mut font_size_pt = base_pt;
+    let max_width_pt = (canvas_width_pt - 12.0).max(40.0);
+    let measured = measure_text_pt_with_typography(rich, font_size_pt, typography, None);
+    if measured.width_pt > max_width_pt && measured.width_pt.is_finite() && measured.width_pt > 0.0 {
+        font_size_pt = (font_size_pt * (max_width_pt / measured.width_pt)).clamp_or_lo(4.0, font_size_pt);
+    }
+    font_size_pt
+}
+
 fn collect_cld_means_override(res: &ResultSheet, slot_metas: &[CldSlotMeta<'_>]) -> Option<Vec<(usize, f64)>> {
     let needs_override = res.pairwise_comparisons.iter().any(|r| r.estimate_diff.is_none()) || matches!(res.analysis.kind, AnalysisKind::Survival(_));
     if !needs_override {
@@ -534,10 +544,11 @@ pub(super) fn render_cld_labels_oriented(
         }
     }
     if !cld.caption.trim().is_empty() {
-        let caption_pt = cld.font_size_pt.clamp_or_lo(6.5, 7.5);
+        let rich = RichText::plain(cld.caption.clone());
+        let caption_pt = fit_bottom_caption_font_size_pt(&rich, cld.font_size_pt.clamp_or_lo(6.5, 7.5), scene.width_pt, typography);
         let caption_y = (scene.height_pt - 4.0).max(scene.plot_rect_pt.bottom() + 12.0);
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: RichText::plain(cld.caption.clone()),
+            rich,
             anchor_pt: PointPt::new(scene.width_pt * 0.5, caption_y),
             anchor: TextAnchor::Middle,
             font_size_pt: caption_pt,

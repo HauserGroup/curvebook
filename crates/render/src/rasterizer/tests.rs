@@ -850,6 +850,7 @@ fn draw_raster_image_ignores_non_finite_origin_and_respects_fractional_clip() {
             crop: CropInsetsPt::default(),
             rotation_deg: 0.0,
             clip: None,
+            content_hash: Default::default(),
         }));
     }
     let img = render_scene(&scene, RenderTargetSpec { width_px: 40, height_px: 40, dpi: 72 }).expect("non-finite image render");
@@ -866,6 +867,7 @@ fn draw_raster_image_ignores_non_finite_origin_and_respects_fractional_clip() {
         crop: CropInsetsPt::default(),
         rotation_deg: 0.0,
         clip: None,
+        content_hash: Default::default(),
     };
     let frac_clip = super::ClipRectPx { min_x: 10.8, min_y: 10.8, max_x: 20.2, max_y: 20.2 };
     super::image::render_raster_image_with_bounds(&mut dst, &prim, prim.bounds_pt, 1.0, 1.0, frac_clip);
@@ -889,7 +891,37 @@ fn make_raster_prim(asset_id: &str, width: u32, height: u32, rgba: Vec<u8>, boun
         crop: CropInsetsPt::default(),
         rotation_deg: 0.0,
         clip: None,
+        content_hash: Default::default(),
     }
+}
+
+#[test]
+fn mip_cache_uses_precomputed_content_hash_without_rehashing_rgba_on_hits() {
+    use curvebook_chart::RasterContentHash;
+
+    let mut cache = MipCache::new();
+    // Pre-populate content_hash with a distinct value; if MipCache::resolve ever re-scanned
+    // `rgba` instead of reading the cached `u64`, `cache.contains_key` under `seeded_hash`
+    // would miss.
+    let seeded_hash = 0xDEAD_BEEF_CAFE_BABEu64;
+    let prim = SceneRasterImage {
+        content_hash: RasterContentHash::with_value(seeded_hash),
+        ..make_raster_prim("cached-mip", 4, 4, vec![42u8; 4 * 4 * 4], RectPt::new(0.0, 0.0, 4.0, 4.0))
+    };
+    let mip1 = cache.resolve(&prim, 1).expect("resolve mip 1");
+    assert_eq!((mip1.width(), mip1.height()), (2, 2));
+    assert!(
+        cache.contains_key(&MipKey { asset_hash: seeded_hash, width: 4, height: 4, level: 1 }),
+        "MipCache must key by SceneRasterImage::content_hash() without re-hashing RGBA"
+    );
+
+    // Also verify lazy initialization populates `content_hash` on first resolve and hits in O(1).
+    let lazy_prim = make_raster_prim("lazy-mip", 4, 4, vec![99u8; 4 * 4 * 4], RectPt::new(0.0, 0.0, 4.0, 4.0));
+    assert_eq!(lazy_prim.content_hash.get(), None);
+    let _ = cache.resolve(&lazy_prim, 1).expect("first resolve");
+    let computed = lazy_prim.content_hash.get().expect("first resolve populates content_hash");
+    assert_eq!(computed, hash_raster_image(&lazy_prim));
+    assert!(cache.contains_key(&MipKey { asset_hash: computed, width: 4, height: 4, level: 1 }));
 }
 
 #[test]

@@ -472,3 +472,37 @@ fn selective_raster_layer_embeds_image_xobject_while_keeping_axes_text_and_curve
     assert!(matches!(err, curvebook_pdf::PdfError::InvalidScene { .. }));
     Ok(())
 }
+
+#[test]
+fn multipage_pdf_validates_bounds_and_budgets_before_rasterizing_layers() {
+    use curvebook_chart::{FillPaint, Path2D, RasterLayer, RectPt};
+    use curvebook_pdf::{MAX_PDF_TOTAL_PRIMITIVES, PdfError, PdfExportOptions, render_pdf_page_refs};
+
+    // Page 0 has a valid huge raster layer; Page 1 exceeds MAX_PDF_TOTAL_PRIMITIVES.
+    // Page 0's raster layer must NOT be rasterized before Page 1's primitive budget fails.
+    let mut page0 = ChartScene::new("p0", "Page 0", 1000.0, 1000.0, Some(Rgba8::WHITE));
+    page0.primitives.push(ScenePrimitive::Path {
+        path: Path2D::rect(RectPt::new(10.0, 10.0, 20.0, 20.0)),
+        fill: Some(FillPaint::solid(Rgba8::BLACK)),
+        stroke: None,
+        clip: None,
+    });
+    page0.raster_layers.push(RasterLayer::new("big-0", 1, 2, RectPt::new(0.0, 0.0, 960.0, 960.0), None, 600));
+
+    let mut page1 = ChartScene::new("p1", "Page 1", 100.0, 100.0, Some(Rgba8::WHITE));
+    page1.primitives.resize(
+        MAX_PDF_TOTAL_PRIMITIVES + 1,
+        ScenePrimitive::Path {
+            path: Path2D::rect(RectPt::new(1.0, 1.0, 2.0, 2.0)),
+            fill: Some(FillPaint::solid(Rgba8::BLACK)),
+            stroke: None,
+            clip: None,
+        },
+    );
+
+    let t0 = std::time::Instant::now();
+    let err = render_pdf_page_refs(&[&page0, &page1], &PdfExportOptions::default()).expect_err("over-budget page 1 must fail");
+    let elapsed = t0.elapsed();
+    assert!(matches!(err, PdfError::ResourceLimit { .. }));
+    assert!(elapsed < std::time::Duration::from_millis(500), "validation must precede rasterization (took {elapsed:?})");
+}

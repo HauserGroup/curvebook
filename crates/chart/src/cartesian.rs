@@ -641,6 +641,7 @@ pub(crate) struct AxisEndMultiplierLayout {
     pub is_horizontal: bool,
     pub is_left: bool,
     pub last_tick_right_pt: f64,
+    pub tick_drop_pt: f64,
     pub font_size_pt: f64,
     pub canvas_size: (f64, f64),
 }
@@ -676,7 +677,8 @@ pub(crate) fn emit_axis_end_scientific_multiplier(
             0.0
         } else {
             let below_x = r.right().min(cw - 2.0).max(m.width_pt + 2.0);
-            let below_y = (layout.spine_coord_pt + 13.0 + layout.font_size_pt * 1.15).min((ch - m.descent_pt - 1.0).max(m.ascent_pt + 1.0));
+            let drop_pt = if layout.tick_drop_pt.is_finite() { layout.tick_drop_pt.max(13.0) } else { 13.0 };
+            let below_y = (layout.spine_coord_pt + drop_pt + layout.font_size_pt * 1.15).min((ch - m.descent_pt - 1.0).max(m.ascent_pt + 1.0));
             primitives.push(ScenePrimitive::Text(PositionedText {
                 rich: rich.clone(),
                 anchor_pt: PointPt::new(below_x, below_y),

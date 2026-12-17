@@ -1041,3 +1041,54 @@ fn selective_raster_layer_renders_transparent_layer_image_and_full_scene_still_r
     let err = resolve_selective_raster_layers(&scene, Some(0), ExportTypography::global_default()).expect_err("zero DPI must error");
     assert!(matches!(err, curvebook_render::RenderError::InvalidTarget { .. }));
 }
+
+#[test]
+fn selective_raster_layer_area_clamp_never_rounds_above_max_raster_pixels() {
+    use curvebook_chart::RasterLayer;
+    use curvebook_render::{MAX_RASTER_PIXELS, resolve_selective_raster_layers};
+    use curvebook_text::ExportTypography;
+
+    // 2000 x 3000 pt at 600 DPI would round upward to 6689 x 10033 = 67,110,737 > MAX_RASTER_PIXELS.
+    let mut scene = ChartScene::new("cb1261", "AreaClamp", 2000.0, 3000.0, Some(Rgba8::WHITE));
+    let start = scene.primitives.len();
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::rect(RectPt::new(10.0, 10.0, 20.0, 20.0)),
+        fill: Some(FillPaint::solid(Rgba8::BLACK)),
+        stroke: None,
+        clip: None,
+    });
+    let end = scene.primitives.len();
+    scene.raster_layers.push(RasterLayer::new("big-layer", start, end, RectPt::new(0.0, 0.0, 2000.0, 3000.0), None, 600));
+
+    let resolved = resolve_selective_raster_layers(&scene, None, ExportTypography::global_default())
+        .expect("area-clamped selective raster layer must not fail InvalidTarget");
+    assert_eq!(resolved.len(), 1);
+    let (w, h) = resolved[0].image.pixel_size;
+    assert!(u64::from(w) * u64::from(h) <= MAX_RASTER_PIXELS, "clamped pixels {w}x{h} must stay <= {MAX_RASTER_PIXELS}");
+}
+
+#[test]
+fn selective_raster_layers_enforce_layer_count_and_cumulative_pixel_budgets() {
+    use curvebook_chart::RasterLayer;
+    use curvebook_render::resolve_selective_raster_layers;
+    use curvebook_text::ExportTypography;
+
+    // 2 huge non-overlapping layers each within MAX_RASTER_PIXELS (e.g. 8000x8000 = 64M px each -> 128M total).
+    let mut scene = ChartScene::new("cb1325", "LayerBudget", 1000.0, 1000.0, Some(Rgba8::WHITE));
+    for i in 0..2_usize {
+        let start = scene.primitives.len();
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::rect(RectPt::new(10.0, 10.0, 10.0, 10.0)),
+            fill: Some(FillPaint::solid(Rgba8::BLACK)),
+            stroke: None,
+            clip: None,
+        });
+        let end = scene.primitives.len();
+        scene.raster_layers.push(RasterLayer::new(format!("l-{i}"), start, end, RectPt::new(0.0, 0.0, 960.0, 960.0), None, 600));
+    }
+    let res = resolve_selective_raster_layers(&scene, None, ExportTypography::global_default());
+    assert!(
+        matches!(res, Err(curvebook_render::RenderError::InvalidTarget { .. })),
+        "cumulative selective raster layer pixels exceeding budget must fail"
+    );
+}

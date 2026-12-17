@@ -545,7 +545,8 @@ pub(crate) fn compile_column_or_grouped_graph_with_typography(
     }
     let _ = render_legend_and_annotations_with_offset(scene, graph, doc, &legend_items, applied_extra_right, typography)?;
     if let Some(caption) = nested_caption.as_deref() {
-        render_nested_unit_caption(scene, caption, typography);
+        let cld_caption_offset = cld_reserved_bottom_margin_pt(resolved_cld.as_ref().is_some_and(|c| !c.caption.trim().is_empty()));
+        render_nested_unit_caption(scene, caption, cld_caption_offset, typography);
     }
     Ok(())
 }

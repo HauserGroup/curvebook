@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::Write as IoWrite;
 
@@ -11,10 +12,12 @@ use flate2::write::ZlibEncoder;
 use super::{PdfColorSpace, PdfError, PdfExportOptions, write_pdf_stream_obj};
 
 pub(super) struct PdfImageEntry<'a> {
-    pub(super) asset_id: &'a str,
+    pub(super) asset_id: Cow<'a, str>,
     pub(super) width: u32,
     pub(super) height: u32,
-    pub(super) rgba: &'a [u8],
+    pub(super) rgba: Option<&'a [u8]>,
+    pub(super) rgba_hash2: u64,
+    pub(super) rgba_len: usize,
     pub(super) color_space: PdfColorSpace,
     pub(super) color_stream: Vec<u8>,
     pub(super) smask_stream: Option<Vec<u8>>,
@@ -27,6 +30,10 @@ pub(super) struct PdfImageRegistry<'a> {
 }
 
 pub(super) use curvebook_chart::scene::fnv1a_64;
+
+fn fnv1a_64_salted(bytes: &[u8]) -> u64 {
+    curvebook_chart::scene::fnv1a_64_step(0x9e37_79b9_7f4a_7c15, bytes)
+}
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn convert_raster_chunk(pixels: &[[u8; 4]], color_space: PdfColorSpace, color_out: &mut Vec<u8>, mut alpha_out: Option<&mut Vec<u8>>) {
@@ -110,6 +117,35 @@ impl<'a> PdfImageRegistry<'a> {
         cumulative_stream_bytes: &mut usize,
         max_output_bytes: usize,
     ) -> Result<usize, PdfError> {
+        self.register_inner(
+            raster,
+            Some(raster.rgba.as_slice()),
+            Cow::Borrowed(raster.asset_id.as_str()),
+            options,
+            cumulative_stream_bytes,
+            max_output_bytes,
+        )
+    }
+
+    pub(super) fn register_ephemeral(
+        &mut self,
+        raster: &SceneRasterImage,
+        options: &PdfExportOptions,
+        cumulative_stream_bytes: &mut usize,
+        max_output_bytes: usize,
+    ) -> Result<usize, PdfError> {
+        self.register_inner(raster, None, Cow::Owned(raster.asset_id.clone()), options, cumulative_stream_bytes, max_output_bytes)
+    }
+
+    fn register_inner(
+        &mut self,
+        raster: &SceneRasterImage,
+        borrowed_rgba: Option<&'a [u8]>,
+        asset_id: Cow<'a, str>,
+        options: &PdfExportOptions,
+        cumulative_stream_bytes: &mut usize,
+        max_output_bytes: usize,
+    ) -> Result<usize, PdfError> {
         let (w, h) = raster.pixel_size;
         if w == 0 || h == 0 {
             return Err(PdfError::InvalidScene { message: String::from("invalid raster image buffer for PDF XObject") });
@@ -131,14 +167,24 @@ impl<'a> PdfImageRegistry<'a> {
         if raster.rgba.len() != expected_len {
             return Err(PdfError::InvalidScene { message: String::from("invalid raster image buffer for PDF XObject") });
         }
-        let bucket_key = (w, h, fnv1a_64(&raster.rgba));
+        let rgba_hash1 = fnv1a_64(&raster.rgba);
+        let rgba_hash2 = fnv1a_64_salted(&raster.rgba);
+        let bucket_key = (w, h, rgba_hash1);
         if let Some(candidates) = self.buckets.get(&bucket_key) {
             for &idx in candidates {
                 if let Some(existing) = self.entries.get(idx)
-                    && existing.asset_id == raster.asset_id.as_str()
+                    && existing.asset_id.as_ref() == asset_id.as_ref()
                     && existing.width == w
                     && existing.height == h
-                    && existing.rgba == raster.rgba.as_slice()
+                    && match (existing.rgba, borrowed_rgba) {
+                        (Some(a), Some(b)) => a == b,
+                        _ => {
+                            existing.rgba.is_none()
+                                && borrowed_rgba.is_none()
+                                && existing.rgba_hash2 == rgba_hash2
+                                && existing.rgba_len == raster.rgba.len()
+                        }
+                    }
                 {
                     return Ok(idx);
                 }
@@ -189,10 +235,12 @@ impl<'a> PdfImageRegistry<'a> {
 
         let idx = self.entries.len();
         self.entries.push(PdfImageEntry {
-            asset_id: raster.asset_id.as_str(),
+            asset_id,
             width: w,
             height: h,
-            rgba: raster.rgba.as_slice(),
+            rgba: borrowed_rgba,
+            rgba_hash2,
+            rgba_len: raster.rgba.len(),
             color_space: options.color_space,
             color_stream,
             smask_stream,

@@ -1090,3 +1090,104 @@ fn rotated_categorical_x_labels_never_clip_and_scale_with_font_and_canvas() {
     let large_clipped: Vec<_> = curvebook_chart::preflight_check_scene(&large_scene).into_iter().filter(|i| i.code == "text_clipped").collect();
     assert!(large_clipped.is_empty(), "enlarged tick/title fonts must not clip: {large_clipped:?}");
 }
+
+#[test]
+fn wrapped_x_axis_scientific_multiplier_clears_rotated_tick_labels() {
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 3).unwrap();
+    for (r, (x, y)) in [(0.0, 1.0), (0.00005, 2.0), (0.00015, 3.0)].into_iter().enumerate() {
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let ds = DataSheet::new(SheetId::new("xy-rot-mult"), "RotMult", TableArchetype::Xy(xy)).unwrap();
+    let mut doc = ProjectDocument::new("RotMult").unwrap();
+    doc.add_data_sheet(ds.clone()).unwrap();
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-rot-mult"), &ds).unwrap();
+    gs.spec.canvas_size_pt = curvebook_doc::SizePt::new(150.0, 220.0);
+    gs.spec.legend.visible = false;
+    gs.spec.x_axis.segments[0].min = Some(0.0);
+    gs.spec.x_axis.segments[0].max = Some(0.00015);
+    gs.spec.x_axis.tick_angle_deg = -45.0;
+    gs.spec.figure_style.type_roles.tick_pt = Some(14.0);
+
+    let sc = compile_graph(&gs, &doc).unwrap();
+    let mult = sc
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ScenePrimitive::Text(t) if t.rich.plain_text().starts_with('\u{00D7}') => Some(t),
+            _ => None,
+        })
+        .expect("expected wrapped X-axis scientific multiplier");
+    assert_eq!(mult.anchor, curvebook_chart::TextAnchor::End, "multiplier must wrap below when inline overflows right margin");
+    let min_wrapped_y = sc.plot_rect_pt.bottom() + 35.0;
+    assert!(
+        mult.anchor_pt.y >= min_wrapped_y,
+        "wrapped multiplier baseline y={} overlaps rotated tick labels (plot bottom {}, expected >= {})",
+        mult.anchor_pt.y,
+        sc.plot_rect_pt.bottom(),
+        min_wrapped_y
+    );
+}
+
+#[test]
+fn embedded_table_translucent_outer_border_emits_single_closed_rect() {
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 2).unwrap();
+    xy.set_x_cell(0, Cell::number(1.0)).unwrap();
+    xy.set_x_cell(1, Cell::number(2.0)).unwrap();
+    xy.data_sets[0].cells[0][0] = Cell::number(3.0);
+    xy.data_sets[0].cells[1][0] = Cell::number(4.0);
+    let ds = DataSheet::new(SheetId::new("xy-tbl-alpha"), "Data", TableArchetype::Xy(xy)).unwrap();
+    let mut doc = ProjectDocument::new("TblAlpha").unwrap();
+    doc.add_data_sheet(ds.clone()).unwrap();
+
+    let mut res =
+        ResultSheet::new(AnalysisSpec::new("res-tbl-alpha", ds.id.clone(), AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap())
+            .unwrap();
+    res.status = ResultStatus::UpToDate;
+    res.tabs.push(ResultTab {
+        id: String::from("sum"),
+        title: String::from("Summary"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec![String::from("Val")],
+        row_labels: vec![String::from("Mean")],
+        rows: vec![vec![ResultCell::Text(String::from("3.5"))]],
+        footnotes: Vec::new(),
+    });
+    doc.add_result_sheet(res).unwrap();
+
+    let border_color = Rgba8::rgba(20, 40, 60, 128);
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-tbl-alpha"), &ds).unwrap();
+    gs.spec.annotations.push(GraphAnnotation::EmbeddedResultTable {
+        result_sheet_id: SheetId::new("res-tbl-alpha"),
+        tab_id: None,
+        bounds_pt: DocRectPt::new(150.0, 20.0, 120.0, 50.0),
+        selected_rows: None,
+        selected_cols: None,
+        style: EmbeddedTableStyle { outer_border_width_pt: 2.0, gridline_width_pt: 0.0, border_color, ..EmbeddedTableStyle::default() },
+    });
+    let sc = compile_graph(&gs, &doc).unwrap();
+    let closed_outer_rects = sc
+        .primitives
+        .iter()
+        .filter(|p| {
+            matches!(
+                p,
+                ScenePrimitive::Path { path, fill: None, stroke: Some(st), clip: None }
+                if st.color == border_color && (st.width_pt - 2.0).abs() < 1e-6 && path.commands.len() == 5 && matches!(path.commands.last(), Some(PathCmd::Close))
+            )
+        })
+        .count();
+    let line_outer_segs = sc
+        .primitives
+        .iter()
+        .filter(|p| {
+            matches!(
+                p,
+                ScenePrimitive::Path { path, fill: None, stroke: Some(st), clip: None }
+                if st.color == border_color && (st.width_pt - 2.0).abs() < 1e-6 && path.commands.len() == 2
+            )
+        })
+        .count();
+    assert_eq!(closed_outer_rects, 1, "expected 1 closed outer border rect, got {closed_outer_rects} (line_outer_segs={line_outer_segs})");
+    assert_eq!(line_outer_segs, 0, "translucent outer border must not emit 4 separate LineCap::Square lines");
+}

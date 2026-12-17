@@ -743,3 +743,36 @@ fn freeform_shared_legend_warns_when_it_must_cover_a_panel() -> TestResult {
     assert_eq!(overlapping(&roomy), 0, "legend beside a half-width panel must not warn");
     Ok(())
 }
+
+#[test]
+fn protrusion_grid_rejects_invalid_coordinates_and_deduplicates_identical_panel_compiles() -> TestResult {
+    let mut doc = ProjectDocument::default();
+    let (d0, g0, _) = make_xy_panel_doc("pgv", &["S"], 1.0, false)?;
+    doc.add_data_sheet(d0)?;
+    doc.add_graph_sheet(g0.clone())?;
+
+    // 1. Mutating protrusion_grid after construction with excessive row/col coordinates must fail cleanly via InvalidSpec.
+    let mut invalid_spec = LayoutSpec::from_preset(JournalWidthPreset::SingleColumn85Mm);
+    invalid_spec.items = vec![live_graph("p0", &g0, DocRectPt::new(0.0, 0.0, 120.0, 90.0))];
+    let mut invalid_lay = LayoutSheet::new(SheetId::new("lay-invalid-grid"), "Invalid Grid", invalid_spec)?;
+    invalid_lay.spec.protrusion_grid = ProtrusionGridSpec {
+        enabled: true,
+        placements: vec![GridPanelPlacement::new("p0", curvebook_doc::MAX_LAYOUT_ITEMS + 5, 0)],
+        ..ProtrusionGridSpec::default()
+    };
+    let err = compile_layout(&invalid_lay, &doc).expect_err("oversized grid coordinate must return Err(InvalidSpec)");
+    assert!(matches!(err, curvebook_chart::ChartError::InvalidSpec { .. }), "expected InvalidSpec, got {err:?}");
+
+    // 2. Repeated identical panels (same graph_sheet_id, cell rect, suppression) compile bit-identically with matching frames.
+    let mut dup_spec = LayoutSpec::from_preset(JournalWidthPreset::DoubleColumn174Mm);
+    dup_spec.protrusion_grid =
+        grid_spec(vec![GridPanelPlacement::new("a", 0, 0).with_tell(false, false), GridPanelPlacement::new("b", 0, 1).with_tell(false, false)]);
+    let b = DocRectPt::new(0.0, 0.0, 180.0, 120.0);
+    dup_spec.items = vec![live_graph("a", &g0, b), live_graph("b", &g0, b)];
+    let dup_lay = LayoutSheet::new(SheetId::new("lay-dup-panels"), "Dup Panels", dup_spec)?;
+    let dup_sc = compile_layout(&dup_lay, &doc)?;
+    let frames = find_plot_frames_in_layout(&dup_sc);
+    assert_eq!(frames.len(), 2);
+    assert!((frames[0].2 - frames[1].2).abs() < 1e-6 && (frames[0].3 - frames[1].3).abs() < 1e-6);
+    Ok(())
+}

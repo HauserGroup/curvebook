@@ -14,7 +14,7 @@ pub(crate) use export_typography::is_curvebook_symbol_fallback_face;
 pub use export_typography::{ExportFallbackEvent, ExportTypography, FontFallbackSource, MAX_FALLBACK_SAMPLE_CHARS, record_fallback_event};
 use host_fonts::{cached_host_system_faces, load_faces_from_dir};
 pub use layout_ctx::TextLayoutContext;
-use layout_ctx::{BoundedFifoCache, with_thread_layout_ctx};
+pub(crate) use layout_ctx::{BoundedFifoCache, with_thread_layout_ctx};
 use ot_shape::SegmentShapeSink;
 
 use curvebook_math::SafeClamp;

@@ -3,7 +3,7 @@
 //! and panel badges in gutters without distorting `plot_rect` sizes, honoring `tell_width`,
 //! `tell_height`, separate row/column gutters, and `tight_fit` canvas sizing.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use curvebook_doc::{LayoutItem, LayoutSheet, ProjectDocument, Protrusions, SharedLegendPosition, SheetId, SizePt};
 use curvebook_palette::{MarkerShape, Rgba8};
@@ -13,8 +13,8 @@ use super::layout_sheet::{
     CompiledGraphEntry, EmitLayoutContentCtx, LayoutGraphFetchCtx, LayoutPaintOrder, PlacedPanel, check_out_of_bounds, compile_or_fetch_layout_graph,
     emit_layout_contents,
 };
-use super::layout_vocab::{LiveGraphMeta, compute_grid_label_suppressions};
-use super::shared_legend::{collect_panel_legend_entries, prepare_layout_shared_legend};
+use super::layout_vocab::{LiveGraphMeta, compute_grid_label_suppressions, suppression_key};
+use super::shared_legend::prepare_layout_shared_legend;
 use crate::scene::{ChartError, ChartScene, ChartWarning, LayoutCompileOverrides, PointPt, RectPt, with_layout_overrides};
 
 const MIN_CORE_TRACK_PT: f64 = 24.0;
@@ -90,7 +90,7 @@ fn collect_track_requirements(
             continue;
         }
         let s = it.start.min(n_tracks - 1);
-        let e_excl = (s + it.span).min(n_tracks);
+        let e_excl = s.saturating_add(it.span).min(n_tracks);
         if e_excl <= s + 1 {
             continue;
         }
@@ -183,7 +183,7 @@ fn solve_1d_tracks(
     let mut end_prots = vec![0.0_f64; n_tracks];
     for it in items {
         let s = it.start.min(n_tracks - 1);
-        let e = (it.start + it.span.max(1) - 1).min(n_tracks - 1);
+        let e = it.start.saturating_add(it.span.max(1)).saturating_sub(1).min(n_tracks - 1);
         if let Some(slot) = start_prots.get_mut(s) {
             *slot = slot.max(it.start_prot.max(0.0));
         }
@@ -246,8 +246,9 @@ pub(crate) fn solve_protrusion_grid(
     let safe_row_gap = if row_gap_pt.is_finite() { row_gap_pt.max(0.0) } else { 12.0 };
     let margins = Protrusions::new(page_margins.left, page_margins.right, page_margins.top, page_margins.bottom);
 
-    let n_cols = items.iter().map(|it| it.col + it.col_span.max(1)).max().unwrap_or(0);
-    let n_rows = items.iter().map(|it| it.row + it.row_span.max(1)).max().unwrap_or(0);
+    const MAX_GRID_TRACKS: usize = curvebook_doc::MAX_LAYOUT_ITEMS.saturating_mul(2).saturating_add(2);
+    let n_cols = items.iter().map(|it| it.col.saturating_add(it.col_span.max(1))).max().unwrap_or(0).min(MAX_GRID_TRACKS);
+    let n_rows = items.iter().map(|it| it.row.saturating_add(it.row_span.max(1))).max().unwrap_or(0).min(MAX_GRID_TRACKS);
 
     let x_items: Vec<TrackItem1D> = items
         .iter()
@@ -335,6 +336,9 @@ impl GridCellBlock {
 ///
 /// Rows below every occupied block are always free, so the scan ends within `max_row + item_count + 1` rows.
 fn first_free_cell(occupied: &[GridCellBlock], row: usize, col: usize, grid_cols: usize, item_count: usize) -> (usize, usize) {
+    if grid_cols == 0 {
+        return (row, 0);
+    }
     let is_free = |r: usize, c: usize| !occupied.iter().any(|b| b.contains(r, c));
     if is_free(row, col) {
         return (row, col);
@@ -557,7 +561,6 @@ pub(super) fn compile_protrusion_grid_layout(
     });
 
     // Prepare page-level shared legend (building on Pass-1 legend_entries in reading order).
-    let raw_legend_entries = collect_panel_legend_entries(&pass1_panels, &pass1_graphs, ctx.reading_order);
     let mut margins = pg.page_margins_pt;
     let layout_style = crate::resolve_layout_figure_style(doc);
     if !layout.spec.col_labels.is_empty() {
@@ -576,7 +579,6 @@ pub(super) fn compile_protrusion_grid_layout(
         Some((page_pt.width - margins.horizontal()).max(80.0)),
         ctx.typography,
     );
-    drop(raw_legend_entries);
 
     let grid_rows = grid_inputs.iter().map(|g| g.row + g.row_span).max().unwrap_or(1).max(1);
     let grid_cols = grid_inputs.iter().map(|g| g.col + g.col_span).max().unwrap_or(1).max(1);
@@ -625,6 +627,7 @@ pub(super) fn compile_protrusion_grid_layout(
 
     // Pass 2: re-compile each LiveGraph panel at its exact solved core plot_rect and placement!
     let mut pass2_graphs: Vec<CompiledGraphEntry> = Vec::with_capacity(pass1_panels.len());
+    let mut pass2_cache: BTreeMap<(&SheetId, u8, [u64; 6]), usize> = BTreeMap::new();
     let mut panels: Vec<PlacedPanel> = Vec::with_capacity(pass1_panels.len());
     let mut paint_order: Vec<LayoutPaintOrder<'_>> = Vec::with_capacity(layout.spec.items.len());
     let mut cur_panel = 0usize;
@@ -645,15 +648,40 @@ pub(super) fn compile_protrusion_grid_layout(
                 let target_canvas = SizePt::new(unscaled_core_w + raw_prot.horizontal(), unscaled_core_h + raw_prot.vertical());
                 let target_plot_rect = RectPt::new(raw_prot.left, raw_prot.top, unscaled_core_w, unscaled_core_h);
 
-                let pass2_ov = LayoutCompileOverrides {
-                    suppress_panel_legend: shared_spec.enabled,
-                    use_suppressed_protrusions: true,
-                    plot_rect_override: Some(target_plot_rect),
+                let pass2_key = (
+                    graph_sheet_id,
+                    suppression_key(suppression),
+                    [
+                        target_canvas.width.to_bits(),
+                        target_canvas.height.to_bits(),
+                        target_plot_rect.x.to_bits(),
+                        target_plot_rect.y.to_bits(),
+                        target_plot_rect.width.to_bits(),
+                        target_plot_rect.height.to_bits(),
+                    ],
+                );
+                let cache_idx = if let Some(&existing) = pass2_cache.get(&pass2_key) {
+                    existing
+                } else {
+                    let pass2_ov = LayoutCompileOverrides {
+                        suppress_panel_legend: shared_spec.enabled,
+                        use_suppressed_protrusions: true,
+                        plot_rect_override: Some(target_plot_rect),
+                    };
+                    let mut local_cache = BTreeMap::new();
+                    let idx = with_layout_overrides(pass2_ov, || {
+                        compile_or_fetch_layout_graph(
+                            graph_sheet_id,
+                            suppression,
+                            Some(target_canvas),
+                            &fetch_ctx,
+                            &mut pass2_graphs,
+                            &mut local_cache,
+                        )
+                    });
+                    pass2_cache.insert(pass2_key, idx);
+                    idx
                 };
-                let mut local_cache = std::collections::BTreeMap::new();
-                let cache_idx = with_layout_overrides(pass2_ov, || {
-                    compile_or_fetch_layout_graph(graph_sheet_id, suppression, Some(target_canvas), &fetch_ctx, &mut pass2_graphs, &mut local_cache)
-                });
                 let tx = solved_rect.x - raw_prot.left * pct;
                 let ty = solved_rect.y - raw_prot.top * pct;
                 let outer_bounds = pass2_graphs.get(cache_idx).and_then(|e| e.scene.as_ref()).map_or_else(

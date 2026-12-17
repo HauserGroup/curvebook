@@ -155,14 +155,19 @@ pub(crate) fn render_raincloud_obs(scene: &mut ChartScene, sorted_obs: &[RawObs]
             }
         }
         if outer_pts.len() >= 2 {
-            let mut contour = Vec::with_capacity(outer_pts.len() + base_pts.len());
-            contour.extend_from_slice(&outer_pts);
-            for &bp in base_pts.iter().rev() {
-                contour.push(bp);
-            }
+            let cloud_path = if cfg.legacy_v1 {
+                let mut contour = Vec::with_capacity(outer_pts.len() + base_pts.len());
+                contour.extend_from_slice(&outer_pts);
+                for &bp in base_pts.iter().rev() {
+                    contour.push(bp);
+                }
+                Path2D::polygon(&contour)
+            } else {
+                crate::curve_geom::build_fitted_violin_path(&outer_pts, &base_pts, crate::curve_geom::DEFAULT_CURVE_FIT_TOLERANCE_PT)
+            };
             emit_patterned_path(
                 &mut scene.primitives,
-                Path2D::polygon(&contour),
+                cloud_path,
                 cfg.fill_color,
                 cfg.fill_pattern,
                 Some(StrokePaint::solid(stroke_color, 1.0)),

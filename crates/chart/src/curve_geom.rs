@@ -539,22 +539,41 @@ fn dist_point_to_segment_sq(p: PointPt, a: PointPt, b: PointPt) -> f64 {
     ex * ex + ey * ey
 }
 
-fn sample_exceeds_poly_limit(sample: PointPt, poly: &[PointPt], limit_sq: f64) -> bool {
-    let min_sq = poly
-        .windows(2)
-        .filter_map(|w| match *w {
-            [a, b] => Some(dist_point_to_segment_sq(sample, a, b)),
-            _ => None,
-        })
-        .fold(f64::INFINITY, f64::min);
-    min_sq > limit_sq
+fn sample_exceeds_poly_limit(sample: PointPt, poly: &[PointPt], limit_sq: f64, seg_cursor: &mut usize) -> bool {
+    let n_segs = poly.len().saturating_sub(1);
+    if n_segs == 0 {
+        return false;
+    }
+    let center = (*seg_cursor).min(n_segs - 1);
+    let check_seg = |idx: usize| -> bool { matches!(poly.get(idx..=idx + 1), Some([a, b]) if dist_point_to_segment_sq(sample, *a, *b) <= limit_sq) };
+    if check_seg(center) {
+        *seg_cursor = center;
+        return false;
+    }
+    for offset in 1..n_segs {
+        if let Some(fwd) = center.checked_add(offset)
+            && fwd < n_segs
+            && check_seg(fwd)
+        {
+            *seg_cursor = fwd;
+            return false;
+        }
+        if let Some(back) = center.checked_sub(offset)
+            && check_seg(back)
+        {
+            *seg_cursor = back;
+            return false;
+        }
+    }
+    true
 }
 
 fn fitted_path_exceeds_tolerance(fitted: &Path2D, poly: &[PointPt], limit_pt: f64) -> bool {
-    if poly.len() < 2 || fitted.commands.len().saturating_mul(poly.len()) > 200_000 {
+    if poly.len() < 2 {
         return false;
     }
     let limit_sq = limit_pt * limit_pt;
+    let mut seg_cursor = 0usize;
     let mut cur: Option<PointPt> = None;
     for cmd in &fitted.commands {
         match *cmd {
@@ -569,7 +588,7 @@ fn fitted_path_exceeds_tolerance(fitted: &Path2D, poly: &[PointPt], limit_pt: f6
                             mt * mt * p0.x + 2.0 * mt * t * control.x + t * t * to.x,
                             mt * mt * p0.y + 2.0 * mt * t * control.y + t * t * to.y,
                         );
-                        if sample_exceeds_poly_limit(sample, poly, limit_sq) {
+                        if sample_exceeds_poly_limit(sample, poly, limit_sq, &mut seg_cursor) {
                             return true;
                         }
                     }
@@ -588,7 +607,7 @@ fn fitted_path_exceeds_tolerance(fitted: &Path2D, poly: &[PointPt], limit_pt: f6
                         let w2 = 3.0 * mt * t2;
                         let w3 = t2 * t;
                         let sample = PointPt::new(w0 * p0.x + w1 * c1.x + w2 * c2.x + w3 * to.x, w0 * p0.y + w1 * c1.y + w2 * c2.y + w3 * to.y);
-                        if sample_exceeds_poly_limit(sample, poly, limit_sq) {
+                        if sample_exceeds_poly_limit(sample, poly, limit_sq, &mut seg_cursor) {
                             return true;
                         }
                     }
@@ -666,15 +685,27 @@ pub fn fit_polyline_to_cubics(pts: &[PointPt], tolerance_pt: f64) -> Path2D {
         DEFAULT_CURVE_FIT_TOLERANCE_PT
     };
 
-    // Fast path for collinear / straight polylines (e.g. linear regression fits, half-violin spines):
-    // collapse directly to a single exact `MoveTo` + `LineTo`.
+    // Fast path for monotonic collinear / straight polylines (e.g. linear regression fits, half-violin spines):
+    // collapse directly to a single exact `MoveTo` + `LineTo`, rejecting backtracking excursions.
     if let (Some(&first), Some(&last)) = (clean.first(), clean.last()) {
         let dx = last.x - first.x;
         let dy = last.y - first.y;
         let span = dx.hypot(dy);
-        if span > 1e-9 {
-            let max_dev = clean.iter().map(|p| ((p.x - first.x) * dy - (p.y - first.y) * dx).abs() / span).fold(0.0_f64, f64::max);
-            if max_dev <= tol {
+        if span > 1e-9 && total_len <= span + 2.0 * tol {
+            let mut prev_proj = -tol;
+            let mut monotonic_collinear = true;
+            for &p in &clean {
+                let rx = p.x - first.x;
+                let ry = p.y - first.y;
+                let dev = (rx * dy - ry * dx).abs() / span;
+                let proj = (rx * dx + ry * dy) / span;
+                if !dev.is_finite() || !proj.is_finite() || dev > tol || proj < -tol || proj > span + tol || proj < prev_proj - tol {
+                    monotonic_collinear = false;
+                    break;
+                }
+                prev_proj = prev_proj.max(proj);
+            }
+            if monotonic_collinear {
                 return Path2D { commands: vec![PathCmd::MoveTo(first), PathCmd::LineTo(last)] };
             }
         }
@@ -741,4 +772,25 @@ pub fn build_fitted_violin_path(right_pts: &[PointPt], left_pts: &[PointPt], tol
         commands.push(PathCmd::Close);
     }
     Path2D { commands }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fitted_path_exceeds_tolerance_enforced_above_200k_work_product() {
+        let poly: Vec<PointPt> = (0..2_002).map(|i| PointPt::new(i as f64, 0.0)).collect();
+        let mut commands = Vec::with_capacity(121);
+        commands.push(PathCmd::MoveTo(PointPt::new(0.0, 0.0)));
+        for seg in 0..120 {
+            let x0 = (seg as f64) * 16.0;
+            let x1 = x0 + 16.0;
+            let bulge_y = if seg == 60 { 12.0 } else { 0.0 };
+            commands.push(PathCmd::CubicTo { c1: PointPt::new(x0 + 5.0, bulge_y), c2: PointPt::new(x1 - 5.0, bulge_y), to: PointPt::new(x1, 0.0) });
+        }
+        let fitted = Path2D { commands };
+        assert!(fitted.commands.len().saturating_mul(poly.len()) > 200_000);
+        assert!(fitted_path_exceeds_tolerance(&fitted, &poly, 0.25), "overshooting cubic must still be detected when cmd*poly exceeds 200k");
+    }
 }

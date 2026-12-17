@@ -13,6 +13,12 @@ use curvebook_text::ExportTypography;
 use crate::RenderTargetSpec;
 use crate::rasterizer::{MAX_RASTER_DIM_PX, MAX_RASTER_PIXELS, RenderError, RenderOptions, SceneRenderer};
 
+/// Maximum number of selective raster layers permitted on a single scene (`CB-1325`).
+pub const MAX_SELECTIVE_RASTER_LAYERS: usize = 256;
+
+/// Maximum cumulative pixel count across all selective raster layers on a single scene (`CB-1325`).
+pub const MAX_SELECTIVE_RASTER_TOTAL_PIXELS: u64 = MAX_RASTER_PIXELS;
+
 /// A [`RasterLayer`] paired with its rasterized straight-alpha RGBA [`SceneRasterImage`].
 #[derive(Debug, Clone)]
 pub struct ResolvedRasterLayer {
@@ -71,6 +77,7 @@ fn shift_primitive(prim: &ScenePrimitive, dx: f64, dy: f64) -> ScenePrimitive {
             crop: img.crop,
             rotation_deg: img.rotation_deg,
             clip: img.clip.map(|r| shift_rect(r, dx, dy)),
+            content_hash: img.content_hash.clone(),
         }),
         ScenePrimitive::PushClip { rect } => ScenePrimitive::PushClip { rect: shift_rect(*rect, dx, dy) },
         ScenePrimitive::PopClip => ScenePrimitive::PopClip,
@@ -103,9 +110,18 @@ fn layer_target_spec(bounds_pt: RectPt, dpi: u16) -> Result<RenderTargetSpec, Re
         return Err(RenderError::InvalidTarget { message: String::from("selective raster layer scale is invalid") });
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let width_px = (bounds_pt.width * eff_scale).round().clamp_or_lo(1.0, max_dim) as u32;
+    let mut width_px = (bounds_pt.width * eff_scale).round().clamp_or_lo(1.0, max_dim) as u32;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let height_px = (bounds_pt.height * eff_scale).round().clamp_or_lo(1.0, max_dim) as u32;
+    let mut height_px = (bounds_pt.height * eff_scale).round().clamp_or_lo(1.0, max_dim) as u32;
+    while u64::from(width_px).saturating_mul(u64::from(height_px)) > max_pixels {
+        if width_px >= height_px && width_px > 1 {
+            width_px -= 1;
+        } else if height_px > 1 {
+            height_px -= 1;
+        } else {
+            break;
+        }
+    }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let eff_dpi = if (eff_scale - raw_scale).abs() <= 1e-9 { dpi } else { (eff_scale * 72.0).round().clamp_or_lo(1.0, f64::from(u16::MAX)) as u16 };
     Ok(RenderTargetSpec { width_px, height_px, dpi: eff_dpi })
@@ -201,31 +217,37 @@ pub fn rasterize_layer_with_renderer(
         crop: CropInsetsPt::default(),
         rotation_deg: 0.0,
         clip: layer.clip,
+        content_hash: Default::default(),
     }))
 }
 
-/// Validate and rasterize every [`RasterLayer`] on `scene` into sorted non-overlapping
-/// [`ResolvedRasterLayer`] entries ready for SVG/PDF embedding.
+/// Validate `scene.raster_layers` indices, non-overlap, layer count, per-layer target bounds,
+/// and cumulative pixel budget without allocating or rasterizing any pixel buffers (`CB-1325`).
+///
+/// Returns the sorted layer references paired with the validated cumulative pixel count.
 ///
 /// # Errors
-/// Returns [`RenderError`] when `override_dpi == Some(0)`, layer ranges overlap or exceed
-/// `scene.primitives.len()`, or rasterization fails.
-pub fn resolve_selective_raster_layers(
-    scene: &ChartScene,
-    override_dpi: Option<u16>,
-    typography: &ExportTypography,
-) -> Result<Vec<ResolvedRasterLayer>, RenderError> {
+/// Returns [`RenderError::InvalidTarget`] if `override_dpi == Some(0)`, layer count exceeds
+/// [`MAX_SELECTIVE_RASTER_LAYERS`], layer ranges overlap or exceed `scene.primitives.len()`,
+/// bounds/DPI are invalid, or cumulative pixels exceed [`MAX_SELECTIVE_RASTER_TOTAL_PIXELS`].
+pub fn validate_selective_raster_layers(scene: &ChartScene, override_dpi: Option<u16>) -> Result<(Vec<&RasterLayer>, u64), RenderError> {
     if override_dpi == Some(0) {
         return Err(RenderError::InvalidTarget { message: String::from("selective raster layer DPI must be positive") });
     }
     if scene.raster_layers.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), 0));
+    }
+    if scene.raster_layers.len() > MAX_SELECTIVE_RASTER_LAYERS {
+        return Err(RenderError::InvalidTarget {
+            message: format!("selective raster layer count {} exceeds maximum {MAX_SELECTIVE_RASTER_LAYERS}", scene.raster_layers.len()),
+        });
     }
 
     let mut ordered: Vec<&RasterLayer> = scene.raster_layers.iter().collect();
     ordered.sort_by_key(|l| (l.primitive_start, l.primitive_end));
 
     let mut prev_end = 0_usize;
+    let mut total_pixels = 0_u64;
     for layer in &ordered {
         if layer.primitive_start < prev_end {
             return Err(RenderError::InvalidTarget {
@@ -237,9 +259,64 @@ pub fn resolve_selective_raster_layers(
                 message: format!("selective raster layer `{}` range {}..{} out of bounds", layer.id, layer.primitive_start, layer.primitive_end),
             });
         }
+        let dpi = override_dpi.unwrap_or(layer.dpi);
+        let target = layer_target_spec(layer.bounds_pt, dpi)?;
+        if layer.primitive_start < layer.primitive_end {
+            let layer_pixels = u64::from(target.width_px).saturating_mul(u64::from(target.height_px));
+            total_pixels = total_pixels.checked_add(layer_pixels).ok_or_else(|| RenderError::InvalidTarget {
+                message: format!("cumulative selective raster pixel count overflows budget {MAX_SELECTIVE_RASTER_TOTAL_PIXELS}"),
+            })?;
+            if total_pixels > MAX_SELECTIVE_RASTER_TOTAL_PIXELS {
+                return Err(RenderError::InvalidTarget {
+                    message: format!("cumulative selective raster pixel count {total_pixels} exceeds budget {MAX_SELECTIVE_RASTER_TOTAL_PIXELS}"),
+                });
+            }
+        }
         prev_end = layer.primitive_end;
     }
 
+    Ok((ordered, total_pixels))
+}
+
+/// Validate and rasterize every [`RasterLayer`] on `scene` into sorted non-overlapping
+/// [`ResolvedRasterLayer`] entries using a caller-owned reusable [`SceneRenderer`] (`CB-1325`).
+///
+/// # Errors
+/// Returns [`RenderError`] when layer budgets/bounds are invalid or rasterization fails.
+pub fn resolve_selective_raster_layers_with_renderer(
+    renderer: &mut SceneRenderer,
+    scene: &ChartScene,
+    override_dpi: Option<u16>,
+    typography: &ExportTypography,
+) -> Result<Vec<ResolvedRasterLayer>, RenderError> {
+    let (ordered, _) = validate_selective_raster_layers(scene, override_dpi)?;
+    if ordered.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::with_capacity(ordered.len());
+    for layer in ordered {
+        if let Some(image) = rasterize_layer_with_renderer(renderer, scene, layer, override_dpi, typography)? {
+            out.push(ResolvedRasterLayer { primitive_start: layer.primitive_start, primitive_end: layer.primitive_end, image });
+        }
+    }
+    Ok(out)
+}
+
+/// Validate and rasterize every [`RasterLayer`] on `scene` into sorted non-overlapping
+/// [`ResolvedRasterLayer`] entries ready for SVG/PDF embedding.
+///
+/// # Errors
+/// Returns [`RenderError`] when `override_dpi == Some(0)`, layer ranges overlap or exceed
+/// `scene.primitives.len()`, cumulative layer budgets are exceeded, or rasterization fails.
+pub fn resolve_selective_raster_layers(
+    scene: &ChartScene,
+    override_dpi: Option<u16>,
+    typography: &ExportTypography,
+) -> Result<Vec<ResolvedRasterLayer>, RenderError> {
+    let (ordered, _) = validate_selective_raster_layers(scene, override_dpi)?;
+    if ordered.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut renderer = SceneRenderer::new();
     let mut out = Vec::with_capacity(ordered.len());
     for layer in ordered {

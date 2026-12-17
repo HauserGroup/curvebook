@@ -482,3 +482,59 @@ fn symlog10_colorbar_and_axis_place_ticks_at_identical_normalized_positions() ->
     assert!(matched_ticks >= 3, "expected at least 3 matched numeric colorbar ticks (including 0), got {matched_ticks}");
     Ok(())
 }
+
+#[test]
+fn continuous_colorbar_gradient_rects_stay_within_grad_rect_bottom() -> TestResult {
+    let ramp = ColorRamp::Named { id: ColormapId::Viridis, reversed: false };
+    let color = ColorChannelMapping::Continuous {
+        column: 2,
+        ramp,
+        domain_clamp: Some((0.0, 10.0)),
+        scale: ColorScale::Linear,
+        color_bins: None,
+        lowclip: None,
+        highclip: None,
+        nan_color: None,
+    };
+    let pts = [(1.0, 1.0, Some(0.0)), (2.0, 2.0, Some(5.0)), (3.0, 3.0, Some(10.0))];
+    let (doc, gs) = build_bubble_doc(&pts, color)?;
+    let scene = compile_graph(&gs, &doc)?;
+
+    let plot_r = scene.plot_rect_pt;
+    let (bar_x, bar_y, _bar_w, bar_h) = scene
+        .primitives
+        .iter()
+        .find_map(|p| {
+            if let ScenePrimitive::Path { path, fill: None, stroke: Some(_), clip: None } = p
+                && path.commands.len() == 5
+                && let (Some(PathCmd::MoveTo(p0)), Some(PathCmd::LineTo(p1)), Some(PathCmd::LineTo(p2))) =
+                    (path.commands.first(), path.commands.get(1), path.commands.get(2))
+                && p0.x > plot_r.right()
+            {
+                let w = (p1.x - p0.x).abs();
+                let h = (p2.y - p1.y).abs();
+                if w >= 6.0 && h >= 20.0 {
+                    return Some((p0.x, p0.y, w, h));
+                }
+            }
+            None
+        })
+        .ok_or("expected colorbar border rect")?;
+    let bar_bottom = bar_y + bar_h;
+
+    let mut slice_bottoms = Vec::new();
+    for prim in &scene.primitives {
+        if let ScenePrimitive::Path { path, fill: Some(_), stroke: None, clip: None } = prim
+            && path.commands.len() == 5
+            && let (Some(PathCmd::MoveTo(p0)), Some(PathCmd::LineTo(p2))) = (path.commands.first(), path.commands.get(2))
+            && (p0.x - bar_x).abs() < 1e-6
+        {
+            slice_bottoms.push(p2.y);
+        }
+    }
+    assert!(slice_bottoms.len() >= 32, "expected continuous colorbar slices, got {}", slice_bottoms.len());
+    for (idx, &bottom) in slice_bottoms.iter().enumerate() {
+        assert!(bottom <= bar_bottom + 1e-9, "colorbar gradient slice {idx} bottom {bottom} overshoots grad_rect.bottom() {bar_bottom}");
+    }
+    Ok(())
+}

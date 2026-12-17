@@ -137,3 +137,53 @@ fn nested_graph_summary_adapts_to_varying_units_single_unit_and_default_labels()
     assert_eq!(pluralize_nested_noun("dish", 2), "dishes");
     Ok(())
 }
+
+#[test]
+fn nested_graph_unit_summary_omits_small_n_default_bar_and_95ci() -> TestResult {
+    // CB-1314: For n <= 3 units under UnifiedV1 with BarWithReplicates + replicate_overlay + default ErrorBarSpec,
+    // the plot omits bars and inferential 95% CI error bars (drawing crossbar + points only), so the caption must match.
+    let mut nested = NestedTable::new(2, 3, 2)?;
+    nested.groups[0].title = String::from("Ctrl");
+    nested.groups[1].title = String::from("Drug");
+    nested.groups[0].subcolumn_titles = vec![String::from("Mouse 1"), String::from("Mouse 2"), String::from("Mouse 3")];
+    nested.groups[1].subcolumn_titles = vec![String::from("Mouse 4"), String::from("Mouse 5"), String::from("Mouse 6")];
+    for g in 0..2 {
+        for b in 0..3 {
+            nested.groups[g].cells[0][b] = Cell::number(10.0 + (g as f64) * 5.0 + (b as f64));
+            nested.groups[g].cells[1][b] = Cell::number(11.0 + (g as f64) * 5.0 + (b as f64));
+        }
+    }
+    let ds = DataSheet::new(SheetId::new("ds-nested-small-n"), "SmallN", TableArchetype::Nested(nested.clone()))?;
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-nested-small-n"), &ds)?;
+    for s in &mut gs.spec.series {
+        s.gdo = GraphicalDataObject::BarWithReplicates {
+            summary: SummaryMeasure::Mean,
+            fill_color: Rgba8::rgba(0x44, 0x77, 0xAA, 0xFF),
+            border_color: Rgba8::BLACK,
+            border_width_pt: 1.0,
+            replicate_overlay: Some(ReplicateOverlayStyle::DeterministicBeeswarm),
+        };
+        s.y_error_bars = Some(ErrorBarSpec::default());
+    }
+    let summary = nested_graph_unit_summary(&gs, &nested).expect("non-empty nested summary");
+    assert!(
+        !summary.contains("bars show") && !summary.contains("95% CI"),
+        "UnifiedV1 small-n summary must not claim omitted bars or 95% CI error bars: `{summary}`"
+    );
+    assert!(summary.contains("points are unit means"), "expected point unit-mean note: `{summary}`");
+
+    // AlignedDotPlot with n <= 3 + default ErrorBarSpec::default() must also omit 95% CI error bar claims.
+    for s in &mut gs.spec.series {
+        s.gdo = GraphicalDataObject::AlignedDotPlot {
+            summary: SummaryMeasure::Mean,
+            marker: curvebook_palette::MarkerStyle::default(),
+            show_crossbar: true,
+        };
+    }
+    let dot_summary = nested_graph_unit_summary(&gs, &nested).expect("non-empty dot summary");
+    assert!(
+        !dot_summary.contains("95% CI") && !dot_summary.contains("error bars show"),
+        "UnifiedV1 small-n AlignedDotPlot must not claim omitted 95% CI error bars: `{dot_summary}`"
+    );
+    Ok(())
+}

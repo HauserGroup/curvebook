@@ -4,7 +4,7 @@ use curvebook_chart::{PointPt, PositionedText, TextAnchor};
 use curvebook_text::metrics::split_rich_text_lines;
 use curvebook_text::{
     FontFallbackSource, GlyphOutlineCmd, PositionedGlyphOutline, RICH_TEXT_LINE_HEIGHT_MULT, RichText, SpanSlope, SpanWeight, effective_span_scale,
-    outline_rich_text_with_typography, record_fallback_event, script_baseline_offset_pt, strip_invisible_chars,
+    outline_rich_text_with_typography_and_ctx, record_fallback_event, script_baseline_offset_pt, strip_invisible_chars,
 };
 
 use super::format::{escape_xml, format_opacity, format_pt, format_scalar, format_style_scalar, is_formatted_zero, write_opacity, write_scalar};
@@ -156,7 +156,14 @@ fn write_outlined_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
     let mut has_any_glyph = false;
     for (line_idx, line) in lines.iter().enumerate() {
         let y_line = (line_idx as f64) * line_step;
-        let glyphs = outline_rich_text_with_typography(line, 0.0, y_line, text.font_size_pt, ctx.typography, ctx.fallbacks.as_deref_mut());
+        let glyphs = outline_rich_text_with_typography_and_ctx(
+            line,
+            (0.0, y_line),
+            text.font_size_pt,
+            ctx.typography,
+            ctx.fallbacks.as_deref_mut(),
+            &mut ctx.text_ctx,
+        );
         let total_width: f64 = glyphs.iter().map(|g| if g.advance_x_pt.is_finite() { g.advance_x_pt } else { 0.0 }).sum();
         let dx_anchor = text.anchor.horizontal_offset_pt(total_width);
         if glyphs.iter().any(|g| !g.commands.is_empty() && g.color.unwrap_or(text.color).a > 0) {
@@ -239,7 +246,7 @@ fn register_outlined_glyph_def(ctx: &mut SvgRenderCtx<'_>, glyph: &PositionedGly
         return insert_glyph_def(ctx, key, glyph);
     }
 
-    let d = format_local_glyph_path_d(&glyph.commands, glyph.origin_x_pt, glyph.origin_y_pt, ctx.prec)?;
+    let d = format_local_glyph_path_d(&mut ctx.path_writer, &glyph.commands, glyph.origin_x_pt, glyph.origin_y_pt, ctx.prec)?;
     let key = OutlinedGlyphKey::PathData(d.clone());
     if let Some(id) = ctx.glyph_defs.lookup(&key) {
         return Ok(id.to_owned());
@@ -248,7 +255,7 @@ fn register_outlined_glyph_def(ctx: &mut SvgRenderCtx<'_>, glyph: &PositionedGly
 }
 
 fn insert_glyph_def(ctx: &mut SvgRenderCtx<'_>, key: OutlinedGlyphKey, glyph: &PositionedGlyphOutline) -> Result<String, SvgError> {
-    let d = format_local_glyph_path_d(&glyph.commands, glyph.origin_x_pt, glyph.origin_y_pt, ctx.prec)?;
+    let d = format_local_glyph_path_d(&mut ctx.path_writer, &glyph.commands, glyph.origin_x_pt, glyph.origin_y_pt, ctx.prec)?;
     insert_glyph_def_with_d(ctx, key, d, glyph.commands.len())
 }
 
@@ -268,9 +275,15 @@ fn insert_glyph_def_with_d(ctx: &mut SvgRenderCtx<'_>, key: OutlinedGlyphKey, d:
     Ok(ctx.glyph_defs.insert(key, d).to_owned())
 }
 
-fn format_local_glyph_path_d(commands: &[GlyphOutlineCmd], origin_x_pt: f64, origin_y_pt: f64, prec: usize) -> Result<String, SvgError> {
+fn format_local_glyph_path_d(
+    writer: &mut CompactPathWriter,
+    commands: &[GlyphOutlineCmd],
+    origin_x_pt: f64,
+    origin_y_pt: f64,
+    prec: usize,
+) -> Result<String, SvgError> {
     let mut dst = String::with_capacity(commands.len().saturating_mul(16));
-    let mut writer = CompactPathWriter::new();
+    writer.reset();
     for cmd in commands {
         match *cmd {
             GlyphOutlineCmd::MoveTo { x_pt, y_pt } => {

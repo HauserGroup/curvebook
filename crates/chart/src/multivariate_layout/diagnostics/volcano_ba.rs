@@ -494,6 +494,7 @@ fn rasterize_volcano_ns_cloud(coords: &[(f64, f64)], plot_rect: RectPt, color: R
         crop: CropInsetsPt::default(),
         rotation_deg: 0.0,
         clip: Some(plot_rect),
+        content_hash: Default::default(),
     }))
 }
 

@@ -19,6 +19,35 @@ const MAX_FLATTEN_SUBDIVISIONS_PER_CURVE: usize = 512;
 /// Maximum recursive halving depth (`2^9 == 512 == MAX_FLATTEN_SUBDIVISIONS_PER_CURVE`).
 const MAX_SUBDIV_DEPTH: u8 = 9;
 
+/// Bounded stack capacity (`MAX_SUBDIV_DEPTH + 1`) for zero-allocation de Casteljau subdivision.
+const SUBDIV_STACK_CAP: usize = (MAX_SUBDIV_DEPTH as usize) + 1;
+
+struct SubdivStack<T: Copy> {
+    slots: [Option<T>; SUBDIV_STACK_CAP],
+    len: usize,
+}
+
+impl<T: Copy> SubdivStack<T> {
+    const fn new() -> Self {
+        Self { slots: [None; SUBDIV_STACK_CAP], len: 0 }
+    }
+
+    #[inline]
+    fn push(&mut self, item: T) {
+        if let Some(slot) = self.slots.get_mut(self.len) {
+            *slot = Some(item);
+            self.len += 1;
+        }
+    }
+
+    #[inline]
+    fn pop(&mut self) -> Option<T> {
+        let next_len = self.len.checked_sub(1)?;
+        self.len = next_len;
+        self.slots.get_mut(next_len).and_then(Option::take)
+    }
+}
+
 #[inline]
 fn point_is_finite(p: Point) -> bool {
     p.x.is_finite() && p.y.is_finite()
@@ -52,12 +81,12 @@ fn cubic_is_flat(p0: Point, p1: Point, p2: Point, p3: Point, tol: f64) -> bool {
 }
 
 fn flatten_quad_into(p0: Point, p1: Point, p2: Point, tol: f64, out: &mut BezPath) {
-    let mut stack: Vec<(Point, Point, Point, u8)> = Vec::with_capacity(usize::from(MAX_SUBDIV_DEPTH) + 1);
+    let mut stack = SubdivStack::new();
     stack.push((p0, p1, p2, 0));
     let mut emitted = 0usize;
 
     while let Some((a, b, c, depth)) = stack.pop() {
-        let can_subdivide = depth < MAX_SUBDIV_DEPTH && emitted.saturating_add(stack.len()).saturating_add(2) <= MAX_FLATTEN_SUBDIVISIONS_PER_CURVE;
+        let can_subdivide = depth < MAX_SUBDIV_DEPTH && emitted.saturating_add(stack.len).saturating_add(2) <= MAX_FLATTEN_SUBDIVISIONS_PER_CURVE;
         if !can_subdivide || quad_is_flat(a, b, c, tol) {
             out.line_to(c);
             emitted = emitted.saturating_add(1);
@@ -78,12 +107,12 @@ fn flatten_quad_into(p0: Point, p1: Point, p2: Point, tol: f64, out: &mut BezPat
 }
 
 fn flatten_cubic_into(p0: Point, p1: Point, p2: Point, p3: Point, tol: f64, out: &mut BezPath) {
-    let mut stack: Vec<(Point, Point, Point, Point, u8)> = Vec::with_capacity(usize::from(MAX_SUBDIV_DEPTH) + 1);
+    let mut stack = SubdivStack::new();
     stack.push((p0, p1, p2, p3, 0));
     let mut emitted = 0usize;
 
     while let Some((a, b, c, d, depth)) = stack.pop() {
-        let can_subdivide = depth < MAX_SUBDIV_DEPTH && emitted.saturating_add(stack.len()).saturating_add(2) <= MAX_FLATTEN_SUBDIVISIONS_PER_CURVE;
+        let can_subdivide = depth < MAX_SUBDIV_DEPTH && emitted.saturating_add(stack.len).saturating_add(2) <= MAX_FLATTEN_SUBDIVISIONS_PER_CURVE;
         if !can_subdivide || cubic_is_flat(a, b, c, d, tol) {
             out.line_to(d);
             emitted = emitted.saturating_add(1);

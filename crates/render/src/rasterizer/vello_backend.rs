@@ -20,7 +20,7 @@ use vello_cpu::peniko::{Extend, Fill, ImageAlphaType, ImageQuality, ImageSampler
 use vello_cpu::{Image, ImageSource, PixelFormat, PixelMetadata, Pixmap, RasterizerSettings, RenderContext, RenderMode, TargetInit};
 
 use super::mipmap;
-use super::session::SceneRenderer;
+use super::session::{PreparedSession, SceneRenderer};
 use super::{ClipRectPx, RasterImage, RenderError, RenderOptions, initial_background_fill, validate_raster_target_dims};
 
 const MITER_LIMIT: f64 = 4.0;
@@ -111,7 +111,7 @@ pub(super) fn render_scene_pixmap_with_affine<'r>(
         (bg, skip)
     };
 
-    let (ctx, resources, pixmap, scratch_bez, text_ctx) = renderer.prepare(width_u16, height_u16);
+    let PreparedSession { ctx, resources, pixmap, scratch_bez, scratch_flat_bez, text_ctx } = renderer.prepare(width_u16, height_u16);
     ctx.set_aliasing_threshold(aliasing_threshold);
 
     if initial_bg.a > 0 {
@@ -147,7 +147,7 @@ pub(super) fn render_scene_pixmap_with_affine<'r>(
                     } else if let Some(bounds_px) = visible_path_bounds_px(path, *fill, *stroke, view, stroke_scale, effective_clip) {
                         circle_batch.flush(ctx, &mut active_vello_clip, canvas_clip);
                         sync_vello_clip(ctx, &mut active_vello_clip, effective_clip, canvas_clip);
-                        draw_path(ctx, path, *fill, *stroke, view, stroke_scale, effective_clip, bounds_px, scratch_bez);
+                        draw_path(ctx, path, *fill, *stroke, view, stroke_scale, effective_clip, bounds_px, scratch_bez, scratch_flat_bez);
                     }
                 }
             }
@@ -1163,6 +1163,7 @@ fn draw_path(
     clip: ClipRectPx,
     raw_bounds_px: Option<ClipRectPx>,
     scratch_bez: &mut BezPath,
+    scratch_flat_bez: &mut BezPath,
 ) {
     let needs_fill = fill.is_some_and(|f| f.color.a > 0);
     let needs_stroke = stroke.is_some_and(|s| s.color.a > 0 && s.width_pt.is_finite() && s.width_pt > 0.0);
@@ -1246,9 +1247,8 @@ fn draw_path(
             if has_bez {
                 ctx.set_stroke(base_stroke);
                 if width_px <= super::thin_stroke::THIN_CURVE_WIDTH_THRESHOLD_PX && path_has_curves(path) && !path_has_close(path) {
-                    let mut flat_bez = BezPath::new();
-                    super::thin_stroke::flatten_thin_curved_path(scratch_bez, width_px, &mut flat_bez);
-                    ctx.stroke_path(&flat_bez);
+                    super::thin_stroke::flatten_thin_curved_path(scratch_bez, width_px, scratch_flat_bez);
+                    ctx.stroke_path(scratch_flat_bez);
                 } else {
                     ctx.stroke_path(scratch_bez);
                 }

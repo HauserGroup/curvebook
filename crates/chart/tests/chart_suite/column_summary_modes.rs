@@ -428,3 +428,142 @@ fn default_group_graph_uses_95ci_and_omits_bar_at_small_n() {
     let sc_legacy = compile_graph(&gs_legacy, &doc).unwrap();
     assert_eq!(filled_bar_rects(&sc_legacy).len(), 2, "saved LegacyV1 figure at n=3 must keep its legacy bar");
 }
+
+#[test]
+fn cld_and_nested_unit_captions_scale_to_narrow_canvas_and_do_not_overlap() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, CompactLetterDisplaySpec, NestedTable, OneWayAnovaSpec, PairwiseComparisonRecord, PairwiseDisplayMode,
+        ResultSheet, ResultStatus,
+    };
+
+    let mut nested = NestedTable::new(2, 4, 2).unwrap();
+    nested.groups[0].title = String::from("Ctrl");
+    nested.groups[1].title = String::from("Drug");
+    nested.groups[0].subcolumn_titles = (1..=4).map(|i| format!("Mouse {i}")).collect();
+    nested.groups[1].subcolumn_titles = (5..=8).map(|i| format!("Mouse {i}")).collect();
+    for g in 0..2 {
+        for b in 0..4 {
+            nested.groups[g].cells[0][b] = Cell::number(10.0 + (g as f64) * 8.0 + (b as f64));
+            nested.groups[g].cells[1][b] = Cell::number(11.0 + (g as f64) * 8.0 + (b as f64));
+        }
+    }
+    let ds = DataSheet::new(SheetId::new("ds-cld-nest-cap"), "CLDNest", TableArchetype::Nested(nested)).unwrap();
+    let mut doc = ProjectDocument::new("CLDNestCap").unwrap();
+    doc.add_data_sheet(ds.clone()).unwrap();
+
+    let mut res =
+        ResultSheet::new(AnalysisSpec::new("res-cld-anova", ds.id.clone(), AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap()).unwrap();
+    res.status = ResultStatus::UpToDate;
+    res.pairwise_comparisons.push(PairwiseComparisonRecord {
+        group_a: 0,
+        group_b: 1,
+        label_a: String::from("Ctrl"),
+        label_b: String::from("Drug"),
+        estimate_diff: Some(-8.0),
+        raw_p_or_q: 0.002,
+        is_fdr_q: false,
+        significant: true,
+    });
+    doc.add_result_sheet(res.clone()).unwrap();
+
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-cld-nest"), &ds).unwrap();
+    gs.spec.canvas_size_pt = curvebook_doc::SizePt::new(160.0, 220.0);
+    gs.spec.pairwise_display_mode = PairwiseDisplayMode::CompactLetterDisplayOnly;
+    gs.spec.compact_letter_display = Some(CompactLetterDisplaySpec::new(res.id));
+
+    let sc = compile_graph(&gs, &doc).unwrap();
+    let cld_text = sc
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ScenePrimitive::Text(t)
+                if t.rich.plain_text().contains("sharing a letter") || t.rich.plain_text().contains("not significantly different") =>
+            {
+                Some(t)
+            }
+            _ => None,
+        })
+        .expect("CLD caption primitive missing");
+    let nested_text = sc
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ScenePrimitive::Text(t) if t.rich.plain_text().contains("mice/group") => Some(t),
+            _ => None,
+        })
+        .expect("nested unit caption primitive missing");
+
+    assert!(cld_text.font_size_pt < 6.5, "long CLD caption on narrow 160pt canvas must scale below 6.5pt, got {}", cld_text.font_size_pt);
+    assert!(
+        (cld_text.anchor_pt.y - nested_text.anchor_pt.y).abs() >= 8.0,
+        "CLD caption y={} and nested caption y={} overlap on bottom margin",
+        cld_text.anchor_pt.y,
+        nested_text.anchor_pt.y
+    );
+}
+
+#[test]
+fn unified_raincloud_emits_native_cubic_clouds_while_legacy_v1_preserves_polygon() {
+    let mut tbl = ColumnTable::new(ColumnDesignHint::default(), 2, 16).unwrap();
+    tbl.data_sets[0].title = String::from("Ctrl");
+    tbl.data_sets[1].title = String::from("Drug");
+    for r in 0..16 {
+        tbl.data_sets[0].cells[r][0] = Cell::number(10.0 + (r as f64) * 0.75);
+        tbl.data_sets[1].cells[r][0] = Cell::number(20.0 + ((r * r) as f64) * 0.08);
+    }
+    let mut doc = ProjectDocument::new("RaincloudCubic").unwrap();
+    let ds = DataSheet::new("col-rc-c", "Rain", TableArchetype::Column(tbl)).unwrap();
+    doc.add_data_sheet(ds.clone()).unwrap();
+
+    let mut spec = GraphSpec::default_for_data_sheet(&ds);
+    for s in &mut spec.series {
+        s.gdo = GraphicalDataObject::Raincloud {
+            fill_color: Rgba8::rgba(86, 180, 233, 180),
+            stroke_color: Rgba8::BLACK,
+            whiskers: WhiskerMethod::Tukey1_5Iqr,
+            clip_to_observed_range: true,
+            point_style: curvebook_doc::ReplicateOverlayStyle::DeterministicBeeswarm,
+            marker: None,
+        };
+    }
+    let gs = GraphSheet {
+        id: SheetId::new("g-rc-c"),
+        title: String::from("RC"),
+        initialized: true,
+        spec: spec.clone(),
+        floating_notes: Vec::new(),
+        color_tag: None,
+        origin: None,
+    };
+    let cloud_fill = Rgba8::rgba(86, 180, 233, 180);
+    let sc_unified = compile_graph(&gs, &doc).unwrap();
+    let cubic_clouds = sc_unified
+        .primitives
+        .iter()
+        .filter(|p| {
+            matches!(
+                p,
+                ScenePrimitive::Path { path, fill: Some(f), clip: Some(_), .. }
+                if f.color == cloud_fill && path.commands.iter().any(|c| matches!(c, PathCmd::CubicTo { .. }))
+            )
+        })
+        .count();
+    assert_eq!(cubic_clouds, 2, "UnifiedV1 raincloud must emit 2 native CubicTo clouds");
+
+    let mut spec_leg = spec;
+    spec_leg.figure_style = curvebook_doc::FigureStyle::legacy_v1();
+    let gs_leg = GraphSheet { id: SheetId::new("g-rc-leg"), spec: spec_leg, ..gs };
+    let sc_leg = compile_graph(&gs_leg, &doc).unwrap();
+    let leg_cubic_clouds = sc_leg
+        .primitives
+        .iter()
+        .filter(|p| {
+            matches!(
+                p,
+                ScenePrimitive::Path { path, fill: Some(f), clip: Some(_), .. }
+                if f.color == cloud_fill && path.commands.iter().any(|c| matches!(c, PathCmd::CubicTo { .. }))
+            )
+        })
+        .count();
+    assert_eq!(leg_cubic_clouds, 0, "LegacyV1 raincloud must preserve polygonal contour");
+}
