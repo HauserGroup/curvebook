@@ -552,8 +552,11 @@ fn adversarial_keyboard_focus_trap_and_shortcut_leak() -> TestRes {
 /// Sweep #2b: Export every bundled example to `.pzfx` and `.prism`, re-import, and verify
 /// no crashes, no lost data tables, and clean rendering of any re-imported sheets.
 #[test]
-fn adversarial_pzfx_and_prism_round_trip_torture() -> TestRes {
+fn adversarial_pzfx_and_archive_round_trip_torture() -> TestRes {
     let mut findings = Vec::new();
+    let registry = curvebook_format::FormatRegistry::default_registry();
+    let archive_exporter = registry.exporter_for_path(std::path::Path::new("roundtrip.prism")).ok_or("missing .prism exporter")?;
+    let archive_importer = registry.importer_for_path(std::path::Path::new("roundtrip.prism")).ok_or("missing .prism importer")?;
     for spec in EXAMPLE_PROJECTS {
         let session =
             build_example_session_with_mode(spec.id, ExampleOpenMode::CompleteProject).map_err(|e| format!("[{}] build failed: {e}", spec.slug))?;
@@ -580,28 +583,30 @@ fn adversarial_pzfx_and_prism_round_trip_torture() -> TestRes {
         }
 
         // .prism export -> import
-        match curvebook_format::export_prism_bytes(doc) {
-            Ok(report) => match curvebook_format::import_prism_bytes(&report.bytes) {
-                Ok(imp) => {
-                    let reimported = imp.document;
-                    if reimported.data_sheets.is_empty() && !doc.data_sheets.is_empty() {
-                        findings.push(format!("[{}/prism] re-import lost ALL data_sheets!", spec.slug));
-                    }
-                    let s2 = Session::from_document(reimported);
-                    for g in &s2.document().graph_sheets {
-                        if let Err(e) = s2.render_sheet_scene(&g.id) {
-                            findings.push(format!("[{}/prism] re-imported graph `{}` render failed: {e}", spec.slug, g.title));
+        match archive_exporter.export_bytes(curvebook_format::ExportSource::Document(doc), &curvebook_format::ExportOptions::default()) {
+            Ok(bytes) => match archive_importer.import_bytes(&bytes, &curvebook_format::ImportOptions::default()) {
+                Ok(payload) => match payload.into_document() {
+                    Some(reimported) => {
+                        if reimported.data_sheets.is_empty() && !doc.data_sheets.is_empty() {
+                            findings.push(format!("[{}/.prism] re-import lost ALL data_sheets!", spec.slug));
+                        }
+                        let s2 = Session::from_document(reimported);
+                        for g in &s2.document().graph_sheets {
+                            if let Err(e) = s2.render_sheet_scene(&g.id) {
+                                findings.push(format!("[{}/.prism] re-imported graph `{}` render failed: {e}", spec.slug, g.title));
+                            }
                         }
                     }
-                }
-                Err(e) => findings.push(format!("[{}/prism] import_prism_bytes failed on own export: {e}", spec.slug)),
+                    None => findings.push(format!("[{}/.prism] import returned non-project payload", spec.slug)),
+                },
+                Err(e) => findings.push(format!("[{}/.prism] archive import failed on own export: {e}", spec.slug)),
             },
-            Err(e) => findings.push(format!("[{}/prism] export_prism_bytes failed: {e}", spec.slug)),
+            Err(e) => findings.push(format!("[{}/.prism] archive export failed: {e}", spec.slug)),
         }
     }
 
     if !findings.is_empty() {
-        return Err(format!("PZFX/Prism round-trip findings ({}):\n{}", findings.len(), findings.join("\n")));
+        return Err(format!(".pzfx/.prism round-trip findings ({}):\n{}", findings.len(), findings.join("\n")));
     }
     Ok(())
 }
