@@ -72,10 +72,8 @@ fn diff_json(path: &str, a: &Value, b: &Value, diffs: &mut Vec<String>) {
             }
         }
         _ => {
-            let sa = a.to_string();
-            let sb = b.to_string();
-            let ta = &sa[..sa.len().min(80)];
-            let tb = &sb[..sb.len().min(80)];
+            let ta: String = a.to_string().chars().take(80).collect();
+            let tb: String = b.to_string().chars().take(80).collect();
             diffs.push(format!("{path}: {ta} != {tb}"));
         }
     }
@@ -89,8 +87,8 @@ fn adversarial_save_reopen_round_trip_loss_sweep() -> TestRes {
     let mut findings = Vec::new();
 
     for spec in EXAMPLE_PROJECTS {
-        let mut session = build_example_session_with_mode(spec.id, ExampleOpenMode::CompleteProject)
-            .map_err(|e| format!("[{}] build failed: {e}", spec.slug))?;
+        let mut session =
+            build_example_session_with_mode(spec.id, ExampleOpenMode::CompleteProject).map_err(|e| format!("[{}] build failed: {e}", spec.slug))?;
 
         // Apply diverse real user mutations before saving.
         if let Some((sid, row, col, subcol, _)) = first_numeric_cell(&session) {
@@ -105,14 +103,8 @@ fn adversarial_save_reopen_round_trip_loss_sweep() -> TestRes {
             );
         }
         if let Some(gs) = session.document().graph_sheets.first().cloned() {
-            let _ = session.execute(
-                "graph.setFrame",
-                json!({ "sheet_id": gs.id.as_str(), "preset": "dual_y" }),
-            );
-            let _ = session.execute(
-                "graph.setAxis",
-                json!({ "sheet_id": gs.id.as_str(), "axis": "y", "title": "Custom Round-Trip Y", "min": 0.0 }),
-            );
+            let _ = session.execute("graph.setFrame", json!({ "sheet_id": gs.id.as_str(), "preset": "dual_y" }));
+            let _ = session.execute("graph.setAxis", json!({ "sheet_id": gs.id.as_str(), "axis": "y", "title": "Custom Round-Trip Y", "min": 0.0 }));
         }
 
         let before_doc_json = serde_json::to_value(session.document()).map_err(|e| e.to_string())?;
@@ -182,8 +174,8 @@ fn adversarial_plot_vs_result_exclusion_propagation() -> TestRes {
     let mut findings = Vec::new();
 
     for spec in EXAMPLE_PROJECTS {
-        let mut session = build_example_session_with_mode(spec.id, ExampleOpenMode::CompleteProject)
-            .map_err(|e| format!("[{}] build failed: {e}", spec.slug))?;
+        let mut session =
+            build_example_session_with_mode(spec.id, ExampleOpenMode::CompleteProject).map_err(|e| format!("[{}] build failed: {e}", spec.slug))?;
 
         let Some((sid, row, col, subcol, _)) = first_numeric_cell(&session) else {
             continue;
@@ -287,8 +279,8 @@ fn adversarial_delete_rename_cascade_and_undo_integrity() -> TestRes {
     ];
 
     for ex_id in targets {
-        let mut session = build_example_session_with_mode(ex_id, ExampleOpenMode::CompleteProject)
-            .map_err(|e| format!("[{ex_id:?}] build failed: {e}"))?;
+        let mut session =
+            build_example_session_with_mode(ex_id, ExampleOpenMode::CompleteProject).map_err(|e| format!("[{ex_id:?}] build failed: {e}"))?;
 
         let snapshot_before = serde_json::to_value(session.document()).map_err(|e| e.to_string())?;
         let Some(primary_ds_id) = session.document().data_sheets.first().map(|d| d.id.clone()) else {
@@ -399,8 +391,8 @@ fn adversarial_hostile_scientist_paste_torture() -> TestRes {
     ];
 
     for (name, text, expected_first_num) in payloads {
-        let mut session = build_example_session_with_mode(ExampleProjectId::TwoGroupComparison, ExampleOpenMode::CompleteProject)
-            .map_err(|e| e.to_string())?;
+        let mut session =
+            build_example_session_with_mode(ExampleProjectId::TwoGroupComparison, ExampleOpenMode::CompleteProject).map_err(|e| e.to_string())?;
         let ds_id = session.document().data_sheets[0].id.clone();
         let before_doc = serde_json::to_value(session.document()).map_err(|e| e.to_string())?;
 
@@ -417,7 +409,9 @@ fn adversarial_hostile_scientist_paste_torture() -> TestRes {
                 // Check whether cell (0,0) parsed as expected number if specified.
                 if let Some(want) = expected_first_num {
                     let got = match &session.document().data_sheets[0].archetype {
-                        TableArchetype::Column(c) => c.data_sets.first().and_then(|d| d.cells.first()).and_then(|r| r.first()).map(|c| c.value.clone()),
+                        TableArchetype::Column(c) => {
+                            c.data_sets.first().and_then(|d| d.cells.first()).and_then(|r| r.first()).map(|c| c.value.clone())
+                        }
                         _ => None,
                     };
                     match got {
@@ -465,7 +459,8 @@ fn adversarial_keyboard_focus_trap_and_shortcut_leak() -> TestRes {
     let ds_id = SheetId::try_new("ds-xy").map_err(|e| e.to_string())?;
     let gs_id = SheetId::try_new("gs-xy").map_err(|e| e.to_string())?;
 
-    let modal_setups: Vec<(&str, Box<dyn FnOnce(&mut curvebook_ui_egui::UiApp)>)> = vec![
+    type ModalSetup = (&'static str, Box<dyn FnOnce(&mut curvebook_ui_egui::UiApp)>);
+    let modal_setups: Vec<ModalSetup> = vec![
         (
             "exclude_with_reason",
             Box::new(move |a| {
@@ -534,10 +529,7 @@ fn adversarial_keyboard_focus_trap_and_shortcut_leak() -> TestRes {
                 && let Some(focused) = drv.frame_meta().entries.iter().find(|n| n.egui_id == fid && n.clipped_rect.is_positive())
                 && !dlg_rect.expand(4.0).intersects(focused.clipped_rect)
             {
-                findings.push(format!(
-                    "[kbd:{name}] Tab #{step} escaped modal scrim to `{}` (`{}`)",
-                    focused.widget_id, focused.label
-                ));
+                findings.push(format!("[kbd:{name}] Tab #{step} escaped modal scrim to `{}` (`{}`)", focused.widget_id, focused.label));
                 break;
             }
         }
@@ -561,8 +553,8 @@ fn adversarial_keyboard_focus_trap_and_shortcut_leak() -> TestRes {
 fn adversarial_pzfx_and_prism_round_trip_torture() -> TestRes {
     let mut findings = Vec::new();
     for spec in EXAMPLE_PROJECTS {
-        let session = build_example_session_with_mode(spec.id, ExampleOpenMode::CompleteProject)
-            .map_err(|e| format!("[{}] build failed: {e}", spec.slug))?;
+        let session =
+            build_example_session_with_mode(spec.id, ExampleOpenMode::CompleteProject).map_err(|e| format!("[{}] build failed: {e}", spec.slug))?;
         let doc = session.document();
 
         // .pzfx export -> import
@@ -658,8 +650,8 @@ fn adversarial_downstream_graph_result_and_column_delete() -> TestRes {
 
     // 2. Delete a ResultSheet in TwoWayAnovaInteraction (feeds graph brackets/annotations).
     {
-        let mut session = build_example_session_with_mode(ExampleProjectId::TwoWayAnovaInteraction, ExampleOpenMode::CompleteProject)
-            .map_err(|e| e.to_string())?;
+        let mut session =
+            build_example_session_with_mode(ExampleProjectId::TwoWayAnovaInteraction, ExampleOpenMode::CompleteProject).map_err(|e| e.to_string())?;
         let before_doc = serde_json::to_value(session.document()).map_err(|e| e.to_string())?;
         if let Some(rid) = session.document().result_sheets.first().map(|r| r.id.clone()) {
             match session.execute("sheet.delete", json!({ "sheet_id": rid.as_str(), "cascade": true })) {
@@ -684,8 +676,8 @@ fn adversarial_downstream_graph_result_and_column_delete() -> TestRes {
 
     // 3. Delete all rows or clear all values in DoseResponse4pl -> check analyses & graphs don't panic or produce NaN render errors.
     {
-        let mut session = build_example_session_with_mode(ExampleProjectId::DoseResponse4pl, ExampleOpenMode::CompleteProject)
-            .map_err(|e| e.to_string())?;
+        let mut session =
+            build_example_session_with_mode(ExampleProjectId::DoseResponse4pl, ExampleOpenMode::CompleteProject).map_err(|e| e.to_string())?;
         if let Some(ds_id) = session.document().data_sheets.first().map(|d| d.id.clone()) {
             let _ = session.execute(
                 "table.clearCells",
@@ -717,7 +709,8 @@ fn adversarial_modal_tab_escape_and_enter_audit() -> TestRes {
     let ds_id = SheetId::try_new("ds-xy").map_err(|e| e.to_string())?;
     let gs_id = SheetId::try_new("gs-xy").map_err(|e| e.to_string())?;
 
-    let modals: Vec<(&str, Box<dyn FnOnce(&mut curvebook_ui_egui::UiApp)>)> = vec![
+    type ModalSpec = (&'static str, Box<dyn FnOnce(&mut curvebook_ui_egui::UiApp)>);
+    let modals: Vec<ModalSpec> = vec![
         ("about", Box::new(|a| a.canvas_dialogs.active_dialog = ActiveDialog::About)),
         ("print", Box::new(move |a| a.open_print_dialog_for(Some(&gs_id)))),
         (
@@ -771,10 +764,7 @@ fn adversarial_modal_tab_escape_and_enter_audit() -> TestRes {
                 && let Some(focused) = drv.frame_meta().entries.iter().find(|n| n.egui_id == fid && n.clipped_rect.is_positive())
                 && !dlg_rect.expand(4.0).intersects(focused.clipped_rect)
             {
-                findings.push(format!(
-                    "[modal:{name}] Tab #{step} ESCAPED modal scrim to `{}` (`{}`)",
-                    focused.widget_id, focused.label
-                ));
+                findings.push(format!("[modal:{name}] Tab #{step} ESCAPED modal scrim to `{}` (`{}`)", focused.widget_id, focused.label));
                 break;
             }
         }
