@@ -11,7 +11,6 @@
 //!
 //! Bypasses (`from_app`, `app_mut`, `state_mut`, `dispatch_gui_action`) are intentionally absent.
 
-use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Once;
@@ -1231,50 +1230,20 @@ impl WorkflowRun {
     }
 }
 
-/// Resolve the failure screenshot output directory from `CURVEBOOK_WF_FAILURE_DIR` / `CI` env values.
-#[must_use]
-pub fn resolve_failure_dump_dir(wf_dir: Option<&OsStr>, ci: Option<&OsStr>) -> Option<PathBuf> {
-    if let Some(dir) = wf_dir {
-        return (!dir.is_empty()).then(|| PathBuf::from(dir));
-    }
-    ci.is_some_and(|v| !v.is_empty() && v != "0" && v != "false").then(|| PathBuf::from("target/workflow-failures"))
-}
-
-/// Sanitize a workflow ID into a safe single-component filename stem.
-#[must_use]
-pub fn sanitize_wf_id(wf_id: &str) -> String {
-    let s: String = wf_id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
-    if s.is_empty() { String::from("workflow") } else { s }
-}
+#[allow(unused_imports)]
+pub use super::failure_dump::{resolve_failure_dump_dir, sanitize_wf_id};
 
 impl Drop for WorkflowRun {
     fn drop(&mut self) {
         if self.completed {
             return;
         }
-        let dir = self.failure_dir_override.clone().or_else(|| {
-            let wf = std::env::var_os("CURVEBOOK_WF_FAILURE_DIR");
-            let ci = std::env::var_os("CI");
-            let resolved = resolve_failure_dump_dir(wf.as_deref(), ci.as_deref())?;
-            if resolved.is_relative() && wf.is_none() {
-                if let Some(target_dir) = std::env::var_os("CARGO_TARGET_DIR").filter(|v| !v.is_empty()) {
-                    return Some(PathBuf::from(target_dir).join("workflow-failures"));
-                }
-                if let Some(ws_root) = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().and_then(std::path::Path::parent) {
-                    return Some(ws_root.join(resolved));
-                }
-            }
-            Some(resolved)
-        });
-        let Some(dir) = dir else { return };
+        let Some(dir) = super::failure_dump::resolve_effective_failure_dump_dir(self.failure_dir_override.as_ref()) else {
+            return;
+        };
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            if let Ok(png) = self.screenshot_png(ScreenshotRegionTarget::FullWindow)
-                && std::fs::create_dir_all(&dir).is_ok()
-            {
-                let path = dir.join(format!("{}.failure.png", sanitize_wf_id(&self.wf_id)));
-                if std::fs::write(&path, &png).is_ok() {
-                    eprintln!("WorkflowRun `{}` failure screenshot saved to {}", self.wf_id, path.display());
-                }
+            if let Ok(png) = self.screenshot_png(ScreenshotRegionTarget::FullWindow) {
+                super::failure_dump::write_failure_png(&dir, &self.wf_id, &png);
             }
         }));
     }
