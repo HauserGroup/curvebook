@@ -579,8 +579,13 @@ fn pdf17_selectable_outlined_fallback_preserves_logical_rtl_actual_text_and_liga
         rotation_deg: 0.0,
         color: Rgba8::BLACK,
     }));
-    let sel_opts =
-        PdfExportOptions { outline_text: false, compress_streams: false, version: curvebook_pdf::PdfVersion::Pdf17, ..PdfExportOptions::default() };
+    let sel_opts = PdfExportOptions {
+        outline_text: false,
+        compress_streams: false,
+        version: curvebook_pdf::PdfVersion::Pdf17,
+        embedded_truetype_font: Some(curvebook_text::build_minimal_truetype_font()),
+        ..PdfExportOptions::default()
+    };
     let rtl_pdf = render_pdf(&rtl_scene, &sel_opts).expect("selectable RTL PDF");
     let rtl_stream = String::from_utf8_lossy(&rtl_pdf);
     let mut expected_logical_hex = String::from("<FEFF");
