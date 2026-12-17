@@ -377,3 +377,41 @@ fn noncentral_hypergeom_extreme_tail_uses_relative_log_space_tolerance() {
     let p_nchg_40 = noncentral_hypergeom_p(40, 40, 40, 40, 1.0).unwrap();
     assert!((p_nchg_40 - p_fisher_40).abs() <= 1e-11 * p_fisher_40, "nchg={p_nchg_40} fisher={p_fisher_40}");
 }
+
+
+#[test]
+fn noncentral_hypergeom_lprime_matches_exact_harmonic_identities_and_monotonicity() {
+    let margins = HypergeomMargins { r1: 10, r2: 10, c1: 10 };
+
+    // At symmetric midpoint x = 5, all four digamma arguments equal 6 and cancel identically,
+    // leaving l'(5) = log_or exactly.
+    for log_or in [-2.25_f64, 0.0, 1.5] {
+        let lp = noncentral_hypergeom_lprime(5.0, margins, log_or).unwrap();
+        assert!((lp - log_or).abs() < 1e-14, "log_or={log_or}: got {lp}");
+    }
+
+    // At x = 3, log_or = 0: l'(3) = 2 * (psi(8) - psi(4)) = 2 * (1/4 + 1/5 + 1/6 + 1/7) = 319/210.
+    let expected = 319.0 / 210.0;
+    let lp3 = noncentral_hypergeom_lprime(3.0, margins, 0.0).unwrap();
+    assert!((lp3 - expected).abs() < 1e-13, "got {lp3}, expected {expected}");
+
+    // Shift linearity in log_or and strict concavity (decreasing in x).
+    let lp3_shifted = noncentral_hypergeom_lprime(3.0, margins, 0.75).unwrap();
+    assert!((lp3_shifted - (lp3 + 0.75)).abs() < 1e-14);
+    let lp2 = noncentral_hypergeom_lprime(2.0, margins, 0.0).unwrap();
+    let lp7 = noncentral_hypergeom_lprime(7.0, margins, 0.0).unwrap();
+    assert!(lp2 > lp3 && lp3 > 0.0 && lp7 < 0.0);
+
+    // Pole at x = -1 (digamma(0)) must return an error.
+    assert!(noncentral_hypergeom_lprime(-1.0, margins, 0.0).is_err());
+}
+
+#[test]
+fn rd_lo_abs_preserves_magnitude_and_enforces_positive_floor() {
+    assert!((rd_lo_abs(0.25) - 0.25).abs() < 1e-15);
+    assert!((rd_lo_abs(-0.25) - 0.25).abs() < 1e-15);
+    assert!((rd_lo_abs(1.0) - 1.0).abs() < 1e-15);
+    assert_eq!(rd_lo_abs(0.0), 1e-300);
+    assert_eq!(rd_lo_abs(-1e-320), 1e-300);
+    assert!(rd_lo_abs(0.0) > 0.0);
+}

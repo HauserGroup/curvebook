@@ -1209,3 +1209,7 @@ mod tests {
         assert!(matches!(err, StatsError::InvalidParameter { name: "gray_covariance_work", .. }));
     }
 }
+
+#[cfg(test)]
+#[path = "competing_risks_tests.rs"]
+mod competing_risks_tests;

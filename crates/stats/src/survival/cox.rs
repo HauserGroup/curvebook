@@ -1290,7 +1290,6 @@ pub(super) fn harrell_c_index(ordered: &[OrderedCoxSubject], beta: &[f64]) -> (O
             pos += 1;
         }
         let group = &time_order[group_start..pos];
-
         // 1. Insert censored subjects at time `t` (comparable to events at time `t`).
         for &idx in group {
             if !ordered[idx].event {
@@ -1300,7 +1299,6 @@ pub(super) fn harrell_c_index(ordered: &[OrderedCoxSubject], beta: &[f64]) -> (O
                 active_count += 1;
             }
         }
-
         // 2. Query events at time `t` against all subjects with time > t and censored at time == t.
         if active_count > 0 {
             for &idx in group {
@@ -1315,7 +1313,6 @@ pub(super) fn harrell_c_index(ordered: &[OrderedCoxSubject], beta: &[f64]) -> (O
                 }
             }
         }
-
         // 3. Insert events at time `t` for strictly smaller times.
         for &idx in group {
             if ordered[idx].event {
@@ -1326,7 +1323,10 @@ pub(super) fn harrell_c_index(ordered: &[OrderedCoxSubject], beta: &[f64]) -> (O
             }
         }
     }
-
     let c_index = if pairs > 0 { Some(conc / (pairs as f64)) } else { None };
     (c_index, pairs)
 }
+
+#[cfg(test)]
+#[path = "cox_tests.rs"]
+mod cox_tests;

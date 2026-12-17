@@ -622,3 +622,49 @@ pub(super) fn multiple_negbin_regression_with_options(
     };
     Ok(NegBinFitBundle { result, cov_canonical, cov_effective, beta_cis, used_profile_ci, crit_val: z_crit })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trigamma_pos_matches_exact_closed_forms_identities_and_rejects_non_positive() {
+        let pi_sq = std::f64::consts::PI * std::f64::consts::PI;
+
+        // Exact closed-form values (Abramowitz & Stegun §6.4):
+        // psi_1(1) = pi^2 / 6, psi_1(2) = pi^2 / 6 - 1, psi_1(1/2) = pi^2 / 2.
+        let p1 = trigamma_pos(1.0).unwrap();
+        let p2 = trigamma_pos(2.0).unwrap();
+        let p_half = trigamma_pos(0.5).unwrap();
+        assert!((p1 - pi_sq / 6.0).abs() < 1e-14, "psi_1(1)={p1}");
+        assert!((p2 - (pi_sq / 6.0 - 1.0)).abs() < 1e-14, "psi_1(2)={p2}");
+        assert!((p_half - pi_sq / 2.0).abs() < 1e-14, "psi_1(0.5)={p_half}");
+
+        // Recurrence psi_1(x) - psi_1(x + 1) = 1 / x^2 across both recurrence and asymptotic branches.
+        for x in [0.25_f64, 1.5, 9.5, 10.0, 15.0] {
+            let lhs = trigamma_pos(x).unwrap() - trigamma_pos(x + 1.0).unwrap();
+            let rhs = 1.0 / (x * x);
+            assert!((lhs - rhs).abs() <= 1e-14 * rhs.max(1.0), "recurrence failed at x={x}: lhs={lhs}, rhs={rhs}");
+        }
+
+        // Duplication formula (A&S §6.4.8): psi_1(2x) = (psi_1(x) + psi_1(x + 0.5)) / 4.
+        for x in [1.25_f64, 12.0] {
+            let lhs = trigamma_pos(2.0 * x).unwrap();
+            let rhs = 0.25 * (trigamma_pos(x).unwrap() + trigamma_pos(x + 0.5).unwrap());
+            assert!((lhs - rhs).abs() < 1e-14, "duplication failed at x={x}: lhs={lhs}, rhs={rhs}");
+        }
+
+        // Strict positivity and monotonicity on (0, inf).
+        assert!(p_half > p1 && p1 > p2 && p2 > 0.0);
+        assert!(trigamma_pos(100.0).unwrap() > 0.01 && trigamma_pos(100.0).unwrap() < 0.0101);
+
+        // Domain rejection for non-positive and non-finite inputs.
+        assert_eq!(trigamma_pos(0.0), None);
+        assert_eq!(trigamma_pos(-0.0), None);
+        assert_eq!(trigamma_pos(-1.0), None);
+        assert_eq!(trigamma_pos(-100.0), None);
+        assert_eq!(trigamma_pos(f64::NAN), None);
+        assert_eq!(trigamma_pos(f64::INFINITY), None);
+        assert_eq!(trigamma_pos(f64::NEG_INFINITY), None);
+    }
+}

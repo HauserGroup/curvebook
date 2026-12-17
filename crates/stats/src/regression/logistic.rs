@@ -593,3 +593,33 @@ pub(super) fn invert_glm_fisher_information(info_mat: &DenseMatrix, diag_null: &
     let eff_rank = svd(info_mat).map(|s| s.rank().min(p.saturating_sub(1))).unwrap_or(0);
     Err(StatsError::Math(curvebook_math::MathError::SingularMatrix { rank: eff_rank, expected_rank: p }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn has_logistic_separation_distinguishes_complete_quasi_complete_and_overlap() {
+        // Complete separation: y = 0 for x < 0, y = 1 for x > 0 (Albert & Anderson 1984).
+        let x_complete = DenseMatrix::from_row_major(6, 2, vec![1.0, -3.0, 1.0, -2.0, 1.0, -1.0, 1.0, 1.0, 1.0, 2.0, 1.0, 3.0]).unwrap();
+        let y_sep = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        assert!(has_logistic_separation(&x_complete, &y_sep, &[0.0, 1.0]));
+        assert!(has_logistic_separation(&x_complete, &y_sep, &[0.0, -1.0]));
+
+        // Quasi-complete separation: boundary tie at x = 0 shared by both classes, no strict overlap.
+        let x_quasi = DenseMatrix::from_row_major(6, 2, vec![1.0, -2.0, 1.0, -1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 2.0]).unwrap();
+        assert!(has_logistic_separation(&x_quasi, &y_sep, &[0.0, 1.0]));
+        assert!(has_logistic_separation(&x_quasi, &y_sep, &[0.0, -1.0]));
+
+        // Overlapping classes: strict interleaving of y = 0 and y = 1 along predictor.
+        let y_overlap = [0.0, 1.0, 0.0, 1.0, 0.0, 1.0];
+        assert!(!has_logistic_separation(&x_complete, &y_overlap, &[0.0, 1.0]));
+        assert!(!has_logistic_separation(&x_complete, &y_overlap, &[0.0, -1.0]));
+
+        // Degenerate directions: zero span, non-finite direction, or constant-only predictor.
+        assert!(!has_logistic_separation(&x_complete, &y_sep, &[0.0, 0.0]));
+        assert!(!has_logistic_separation(&x_complete, &y_sep, &[1.0, 0.0]));
+        assert!(!has_logistic_separation(&x_complete, &y_sep, &[0.0, f64::NAN]));
+        assert!(!has_logistic_separation(&x_complete, &y_sep, &[0.0, f64::INFINITY]));
+    }
+}
