@@ -22,6 +22,7 @@ const SPECIAL_INTEGRATION_BINARIES: &[(&str, &str)] = &[
 
 const LEGACY_INDEXING_ALLOWLIST: &[&str] = &[
     "crates/stats-core",
+    "crates/stats-anova",
     "crates/stats",
     "crates/fit",
     "crates/transform",
@@ -48,8 +49,8 @@ const ALLOWED_TOO_MANY_ARGS_BASELINE: &[&str] = &[
     "crates/pdf/src/writer/stream.rs",
     "crates/render/src/emf/text.rs",
     "crates/render/src/rasterizer/vello_backend.rs",
-    "crates/stats/src/anova/reml/ar1.rs",
-    "crates/stats/src/anova/reml_unstructured.rs",
+    "crates/stats-anova/src/reml/ar1.rs",
+    "crates/stats-anova/src/reml_unstructured.rs",
     "crates/stats/src/glm_ext.rs",
     "crates/stats/src/lognormal.rs",
     "crates/stats/src/regression/linear.rs",

@@ -1,0 +1,852 @@
+use curvebook_doc::{ChecklistItem, ChecklistStatus, MultiplicityMethod, MultiplicitySpec, PValueFormat, ResultSheet, ResultTabKind};
+use curvebook_math::dist::{
+    dunnett_two_sided_crit_loadings, dunnett_two_sided_p_loadings, f_sf, norm_two_sided_p, student_t_two_sided_isf, student_t_two_sided_p,
+};
+use curvebook_math::sum::SummaryMoments;
+use curvebook_math::{ConfidenceLevel, SafeClamp};
+
+use crate::posthoc::{
+    ContrastEstimate, ContrastFamilyEval, NamedSliceContrast, compare_contrast_family, compare_independent_contrast_family, mark_pair_significance,
+    push_pairwise_outputs_with_footnote, zero_se_pair,
+};
+use crate::results::OneWayAnovaResult;
+use curvebook_stats_core::common::{TabBuilder, checklist_item, num_cell, p_cell_at_alpha, push_scalar, rank_with_ties, welch_satterthwaite_terms};
+use curvebook_stats_core::error::StatsError;
+use curvebook_stats_core::multiplicity::{
+    GroupComparisonInput, MultiplicityProcedure, PairwiseComparisonDetail, compare_groups_pairwise_with_confidence, compare_groups_with_confidence,
+    try_adjust_p_values, welch_pair_se_df,
+};
+use curvebook_stats_core::primitives::normality::shapiro_wilk;
+
+pub(super) fn validate_rm_parametric_multiplicity(method: MultiplicityMethod) -> Result<(), StatsError> {
+    if matches!(
+        method,
+        MultiplicityMethod::GamesHowell | MultiplicityMethod::TamhaneT2 | MultiplicityMethod::DunnettT3 | MultiplicityMethod::DunnRankSum
+    ) {
+        return Err(StatsError::IncompatibleAnalysisSpec {
+            expected: "repeated-measures parametric post-hoc procedure (None, TukeyHsd, NewmanKeuls, Scheffe, Dunnett, Bonferroni, Sidak, HolmSidak, FisherLsd, LinearTrend, or FDR)",
+        });
+    }
+    Ok(())
+}
+
+/// Pairwise unequal-variance Welch–Satterthwaite comparisons against a designated control arm
+/// using Dunnett's (1955) multivariate-*t* with heteroscedastic variance-ratio correlation loadings.
+fn append_welch_dunnett_vs_control(
+    out: &mut ResultSheet,
+    inputs: &[GroupComparisonInput],
+    control_column: usize,
+    mult: &MultiplicitySpec,
+    p_fmt: PValueFormat,
+    confidence: ConfidenceLevel,
+) -> Result<(), StatsError> {
+    if !mult.threshold.is_finite() || mult.threshold <= 0.0 || mult.threshold >= 1.0 {
+        return Err(StatsError::InvalidParameter { name: "threshold", value: mult.threshold });
+    }
+    let ctrl_pos = inputs
+        .iter()
+        .position(|g| g.index == control_column)
+        .ok_or(StatsError::InvalidParameter { name: "control_column", value: control_column as f64 })?;
+    let ctrl = &inputs[ctrl_pos];
+    let treats: Vec<&GroupComparisonInput> = inputs.iter().enumerate().filter(|&(i, _)| i != ctrl_pos).map(|(_, g)| g).collect();
+    if treats.is_empty() {
+        return Ok(());
+    }
+    let loadings: Vec<f64> = treats
+        .iter()
+        .map(|tr| {
+            // Scale both SDs by their maximum so the variance ratio is exact at any finite scale.
+            let s_max = ctrl.sd.max(tr.sd);
+            let (v0, sum_v) = if s_max > 0.0 && s_max.is_finite() {
+                let (sc, st) = (ctrl.sd / s_max, tr.sd / s_max);
+                let (v0, vi) = ((sc * sc) / ctrl.n, (st * st) / tr.n);
+                (v0, v0 + vi)
+            } else {
+                (0.0, 0.0)
+            };
+            if sum_v > 0.0 && v0 > 0.0 { (v0 / sum_v).sqrt().clamp_or_lo(0.0, 0.999_999) } else { std::f64::consts::FRAC_1_SQRT_2 }
+        })
+        .collect();
+    let ci_alpha = confidence.alpha();
+    let mut details = Vec::with_capacity(treats.len());
+    for tr in treats {
+        let diff = tr.mean - ctrl.mean;
+        let (se, df) = welch_pair_se_df(tr, ctrl);
+        let (t_stat, raw_p, adj_p) = if se > 0.0 {
+            let t = diff / se;
+            let rp = student_t_two_sided_p(t, df)?;
+            let ap = if loadings.len() == 1 { rp } else { dunnett_two_sided_p_loadings(t.abs(), df, &loadings)? };
+            (t, rp, ap)
+        } else {
+            let (st, p) = zero_se_pair(diff, false);
+            (st, p, p)
+        };
+        let ci = if mult.report_confidence_intervals {
+            let crit = if loadings.len() == 1 {
+                student_t_two_sided_isf(ci_alpha.clamp_or_lo(1e-12, 0.9999), df)?
+            } else {
+                dunnett_two_sided_crit_loadings(ci_alpha, df, &loadings)?
+            };
+            Some((diff - crit * se, diff + crit * se))
+        } else {
+            None
+        };
+        let sig_alpha = mult.effective_significance_alpha(ci_alpha);
+        details.push(mark_pair_significance(
+            PairwiseComparisonDetail {
+                group_a: tr.index,
+                group_b: ctrl.index,
+                label_a: tr.label.clone(),
+                label_b: ctrl.label.clone(),
+                mean_diff: diff,
+                se_diff: se,
+                statistic: t_stat,
+                df,
+                raw_p,
+                adjusted_p_or_q: adj_p,
+                is_fdr_q: false,
+                ci,
+                significant: false,
+                significance_alpha: Some(sig_alpha),
+            },
+            sig_alpha,
+        ));
+    }
+    push_pairwise_outputs_with_footnote(
+        out,
+        &details,
+        "multiple-comparisons",
+        "Multiple comparisons (Welch Dunnett vs. control)",
+        p_fmt,
+        confidence,
+        Some(String::from("Unequal-variance Welch t comparisons versus control column with heteroscedastic Dunnett loadings and Satterthwaite df.")),
+    );
+    Ok(())
+}
+
+/// Heteroscedastic polynomial linear-trend contrast with Welch–Satterthwaite denominator df.
+fn append_welch_linear_trend(out: &mut ResultSheet, inputs: &[GroupComparisonInput], p_fmt: PValueFormat, alpha: f64) -> Result<(), StatsError> {
+    let k = inputs.len();
+    if k < 2 {
+        return Err(StatsError::InsufficientSampleSize { context: "linear trend groups", required: 2, actual: k });
+    }
+    let kf = k as f64;
+    let mut est = 0.0_f64;
+    // Scale by the largest finite SD; an overflowed (`+Inf`) or `NaN` SD stays non-finite so the
+    // Satterthwaite combination reports `se = +Inf` (F = 0, P = 1) or `NaN` instead of dropping it.
+    let finite_max = inputs.iter().map(|g| g.sd).filter(|s| s.is_finite()).fold(0.0_f64, f64::max);
+    let scale = if finite_max > 0.0 { finite_max } else { 1.0 };
+    let mut terms = Vec::with_capacity(k);
+    for (j, g) in inputs.iter().enumerate() {
+        let c = (j as f64) - 0.5 * (kf - 1.0);
+        let sd_s = g.sd / scale;
+        let v = if c == 0.0 { 0.0 } else { c * c * (sd_s * sd_s) / g.n };
+        terms.push((v, (g.n - 1.0).max(1.0)));
+        est += c * g.mean;
+    }
+    let (se_scaled, df) = welch_satterthwaite_terms(&terms);
+    let se = scale * se_scaled;
+    let f_stat = if se.is_nan() || est.is_nan() {
+        f64::NAN
+    } else if se > 0.0 {
+        (est / se).powi(2)
+    } else if est.abs() > 0.0 {
+        f64::INFINITY
+    } else {
+        0.0
+    };
+    let p_val = if f_stat.is_nan() {
+        f64::NAN
+    } else if f_stat.is_infinite() {
+        0.0
+    } else {
+        f_sf(f_stat, 1.0, df)?
+    };
+    push_scalar(out, "Linear trend F", None, f_stat);
+    push_scalar(out, "Linear trend P", None, p_val);
+    out.tabs.push(
+        TabBuilder::new("linear-trend", "Test for linear trend (Welch)", ResultTabKind::MultipleComparisons)
+            .headers(["Contrast", "SE", "DFd", "F", "P value"])
+            .row("Linear trend", [num_cell(est), num_cell(se), num_cell(df), num_cell(f_stat), p_cell_at_alpha(p_val, p_fmt, alpha)])
+            .footnote("Heteroscedastic linear-trend contrast using per-group variances and Welch-Satterthwaite denominator df.")
+            .build(),
+    );
+    Ok(())
+}
+
+pub(super) fn append_welch_multiplicity(
+    out: &mut ResultSheet,
+    inputs: &[GroupComparisonInput],
+    base: &OneWayAnovaResult,
+    mult: &MultiplicitySpec,
+    p_fmt: PValueFormat,
+    confidence: ConfidenceLevel,
+) -> Result<(), StatsError> {
+    let family = curvebook_stats_core::multiplicity::validate_multiplicity_family_spec(mult)?;
+    let proc_req = MultiplicityProcedure::from(mult.method);
+    match proc_req {
+        MultiplicityProcedure::None => Ok(()),
+        MultiplicityProcedure::DunnRankSum => Err(StatsError::IncompatibleAnalysisSpec {
+            expected: "parametric unequal-variance or familywise/FDR post-hoc procedure (None, GamesHowell, TamhaneT2, DunnettT3, Dunnett, Bonferroni, Sidak, HolmSidak, FisherLsd, LinearTrend, or FDR)",
+        }),
+        MultiplicityProcedure::GamesHowell | MultiplicityProcedure::TamhaneT2 | MultiplicityProcedure::DunnettT3 => {
+            let title = match proc_req {
+                MultiplicityProcedure::GamesHowell => "Multiple comparisons (Games-Howell)",
+                MultiplicityProcedure::TamhaneT2 => "Multiple comparisons (Tamhane's T2)",
+                _ => "Multiple comparisons (Dunnett's T3)",
+            };
+            let details = compare_groups_pairwise_with_confidence(inputs, base.ms_within, base.df_within, mult, confidence)?;
+            push_pairwise_outputs(out, &details, title, p_fmt, confidence);
+            Ok(())
+        }
+        MultiplicityProcedure::TukeyKramer | MultiplicityProcedure::NewmanKeuls | MultiplicityProcedure::Duncan => {
+            let sig_alpha = mult.effective_significance_alpha(confidence.alpha());
+            let details = compare_groups_with_confidence(
+                inputs,
+                base.ms_within,
+                base.df_within,
+                MultiplicityProcedure::GamesHowell,
+                sig_alpha,
+                mult.report_confidence_intervals,
+                confidence,
+            )?;
+            let note = String::from(
+                "Pooled equal-variance studentized-range post-hoc procedure is invalid for Welch/Brown-Forsythe ANOVA; mapped to Games-Howell unequal-variance comparisons.",
+            );
+            push_pairwise_outputs_with_footnote(
+                out,
+                &details,
+                "multiple-comparisons",
+                "Multiple comparisons (Games-Howell fallback)",
+                p_fmt,
+                confidence,
+                Some(note.clone()),
+            );
+            out.checklist.push(checklist_item(
+                "Post-hoc multiplicity procedure",
+                ChecklistStatus::Info,
+                Some(String::from("Games-Howell unequal-variance fallback")),
+                note,
+            ));
+            Ok(())
+        }
+        MultiplicityProcedure::Scheffe => {
+            let pair_indices = resolve_family_pair_positions(inputs, &family)?;
+            let mut pairs = Vec::with_capacity(pair_indices.len());
+            for (i, j) in pair_indices {
+                let (se, df) = welch_pair_se_df(&inputs[i], &inputs[j]);
+                pairs.push((i, j, ContrastEstimate { diff: inputs[i].mean - inputs[j].mean, se, df, ctrl_var_pair: None, cov_vectors: None }));
+            }
+            let numbered_levels: Vec<(usize, String)> = inputs.iter().map(|g| (g.index, g.label.clone())).collect();
+            let level_means: Vec<Option<f64>> = inputs.iter().map(|g| Some(g.mean)).collect();
+            let (details, _) = compare_contrast_family(ContrastFamilyEval {
+                levels: &numbered_levels,
+                level_means: &level_means,
+                mult_spec: mult,
+                confidence,
+                n_slices: 1,
+                pairs,
+            })?;
+            push_pairwise_outputs_with_footnote(
+                out,
+                &details,
+                "multiple-comparisons",
+                "Multiple comparisons (Welch Scheffe)",
+                p_fmt,
+                confidence,
+                Some(String::from(
+                    "Per-pair Welch unequal-variance t tests with Welch-Satterthwaite degrees of freedom and Scheffe simultaneous adjustment (df1 = k - 1).",
+                )),
+            );
+            Ok(())
+        }
+        MultiplicityProcedure::Dunnett { control_column } => append_welch_dunnett_vs_control(out, inputs, control_column, mult, p_fmt, confidence),
+        MultiplicityProcedure::LinearTrend => append_welch_linear_trend(out, inputs, p_fmt, confidence.alpha()),
+        MultiplicityProcedure::Bonferroni
+        | MultiplicityProcedure::Sidak
+        | MultiplicityProcedure::HolmBonferroni
+        | MultiplicityProcedure::Hochberg
+        | MultiplicityProcedure::Hommel
+        | MultiplicityProcedure::HolmSidak
+        | MultiplicityProcedure::FisherLsd
+        | MultiplicityProcedure::BenjaminiHochbergFdr
+        | MultiplicityProcedure::BenjaminiYekutieliFdr
+        | MultiplicityProcedure::TwoStageBkyFdr => {
+            let k = inputs.len();
+            let pair_indices: Vec<(usize, usize)> = match family {
+                curvebook_stats_core::multiplicity::MultiplicityFamilySelection::ControlVsAll(ctrl) => {
+                    let ctrl_pos = inputs
+                        .iter()
+                        .position(|g| g.index == ctrl)
+                        .ok_or(StatsError::InvalidParameter { name: "control_column", value: ctrl as f64 })?;
+                    (0..k).filter(|&i| i != ctrl_pos).map(|i| (i, ctrl_pos)).collect()
+                }
+                curvebook_stats_core::multiplicity::MultiplicityFamilySelection::SelectedPairs(pairs) => {
+                    curvebook_stats_core::multiplicity::resolve_selected_pair_positions(pairs, |idx| inputs.iter().position(|g| g.index == idx))?
+                }
+                curvebook_stats_core::multiplicity::MultiplicityFamilySelection::AllPairs => {
+                    let mut pairs = Vec::with_capacity(k * k.saturating_sub(1) / 2);
+                    for i in 0..k {
+                        for j in (i + 1)..k {
+                            pairs.push((i, j));
+                        }
+                    }
+                    pairs
+                }
+            };
+            let mut entries = Vec::with_capacity(pair_indices.len());
+            for (i, j) in pair_indices {
+                let ga = &inputs[i];
+                let gb = &inputs[j];
+                let (se, df) = welch_pair_se_df(ga, gb);
+                entries.push(NamedSliceContrast {
+                    id_a: ga.index,
+                    id_b: gb.index,
+                    label_a: ga.label.as_str(),
+                    label_b: gb.label.as_str(),
+                    diff: ga.mean - gb.mean,
+                    se,
+                    df,
+                });
+            }
+            let sig_alpha = mult.effective_significance_alpha(confidence.alpha());
+            let details = compare_independent_contrast_family(&entries, proc_req, sig_alpha, confidence.alpha(), mult.report_confidence_intervals)?;
+            push_pairwise_outputs_with_footnote(
+                out,
+                &details,
+                "multiple-comparisons",
+                "Multiple comparisons (Welch t tests)",
+                p_fmt,
+                confidence,
+                Some(String::from(
+                    "Per-pair Welch unequal-variance t tests with Welch-Satterthwaite degrees of freedom and requested multiplicity adjustment.",
+                )),
+            );
+            Ok(())
+        }
+    }
+}
+
+/// Subject-level linear-trend contrast for complete repeated-measures designs without assuming
+/// sphericity (`df = n - 1`; Maxwell & Delaney, 2004, ch. 11, pp. 546–549).
+pub(super) fn append_rm_subject_linear_trend(
+    out: &mut ResultSheet,
+    blocks: &[Vec<f64>],
+    ss_total: f64,
+    p_fmt: PValueFormat,
+    alpha: f64,
+) -> Result<(), StatsError> {
+    let n = blocks.len();
+    let k = blocks.first().map_or(0, Vec::len);
+    if n < 2 || k < 2 {
+        return Err(StatsError::InsufficientSampleSize { context: "repeated-measures linear trend", required: 2, actual: n.min(k) });
+    }
+    let nf = n as f64;
+    let kf = k as f64;
+    let center = 0.5 * (kf - 1.0);
+    let weights: Vec<f64> = (0..k).map(|j| (j as f64) - center).collect();
+    let sum_c2: f64 = weights.iter().map(|&c| c * c).sum();
+    let slopes: Vec<f64> = blocks.iter().map(|row| row.iter().zip(weights.iter()).map(|(&y, &c)| y * c).sum::<f64>() / sum_c2).collect();
+    let moments = SummaryMoments::from_slice(&slopes)?;
+    let df = (n - 1) as f64;
+    let se = moments.sample_sd().unwrap_or(0.0) / nf.sqrt();
+    let (f_stat, p_val) = if se > 0.0 {
+        let f = (moments.mean / se).powi(2);
+        (f, f_sf(f, 1.0, df)?)
+    } else if moments.mean != 0.0 {
+        (f64::INFINITY, 0.0)
+    } else {
+        (0.0, 1.0)
+    };
+    let ss_trend = nf * moments.mean * moments.mean * sum_c2;
+    let r_squared = if ss_total > 0.0 { (ss_trend / ss_total).clamp_or_lo(0.0, 1.0) } else { 0.0 };
+    push_scalar(out, "Linear trend F", None, f_stat);
+    push_scalar(out, "Linear trend P", None, p_val);
+    out.tabs.push(
+        TabBuilder::new("linear-trend", "Test for linear trend (paired contrast)", ResultTabKind::MultipleComparisons)
+            .headers(["Slope", "SE", "DFd", "R squared", "F", "P value"])
+            .row(
+                "Linear trend",
+                [num_cell(moments.mean), num_cell(se), num_cell(df), num_cell(r_squared), num_cell(f_stat), p_cell_at_alpha(p_val, p_fmt, alpha)],
+            )
+            .footnote("Subject-level linear-trend contrast without assuming sphericity (df = n - 1; Maxwell & Delaney, 2004, ch. 11).")
+            .build(),
+    );
+    Ok(())
+}
+
+fn resolve_family_pair_positions(
+    inputs: &[GroupComparisonInput],
+    family: &curvebook_stats_core::multiplicity::MultiplicityFamilySelection<'_>,
+) -> Result<Vec<(usize, usize)>, StatsError> {
+    let k = inputs.len();
+    match family {
+        curvebook_stats_core::multiplicity::MultiplicityFamilySelection::ControlVsAll(ctrl) => {
+            let ctrl_pos =
+                inputs.iter().position(|g| g.index == *ctrl).ok_or(StatsError::InvalidParameter { name: "control_column", value: *ctrl as f64 })?;
+            Ok((0..k).filter(|&i| i != ctrl_pos).map(|i| (i, ctrl_pos)).collect())
+        }
+        curvebook_stats_core::multiplicity::MultiplicityFamilySelection::SelectedPairs(pairs) => {
+            curvebook_stats_core::multiplicity::resolve_selected_pair_positions(pairs, |idx| inputs.iter().position(|g| g.index == idx))
+        }
+        curvebook_stats_core::multiplicity::MultiplicityFamilySelection::AllPairs => {
+            let mut pairs = Vec::with_capacity(k * k.saturating_sub(1) / 2);
+            for i in 0..k {
+                for j in (i + 1)..k {
+                    pairs.push((i, j));
+                }
+            }
+            Ok(pairs)
+        }
+    }
+}
+
+/// Non-sphericity subject-level paired-difference post-hoc family (`TukeyHsd`, `Dunnett`,
+/// `NewmanKeuls`, `Scheffe`) on `df = n - 1` using individual contrast standard errors (Maxwell &
+/// Delaney, 2004, ch. 11, pp. 542–554).
+pub(super) fn append_rm_non_sphericity_family_multiplicity(
+    out: &mut ResultSheet,
+    blocks: &[Vec<f64>],
+    inputs: &[GroupComparisonInput],
+    mult: &MultiplicitySpec,
+    p_fmt: PValueFormat,
+    confidence: ConfidenceLevel,
+) -> Result<(), StatsError> {
+    let family = curvebook_stats_core::multiplicity::validate_multiplicity_family_spec(mult)?;
+    let k = inputs.len();
+    let n = blocks.len();
+    let nf = n as f64;
+    let df = (n - 1) as f64;
+    let mut mapped_mult = mult.clone();
+    let pairs = if let MultiplicityMethod::Dunnett { control_column } = mult.method {
+        let ctrl_pos = inputs
+            .iter()
+            .position(|g| g.index == control_column)
+            .ok_or(StatsError::InvalidParameter { name: "control_column", value: control_column as f64 })?;
+        mapped_mult.method = MultiplicityMethod::Dunnett { control_column: ctrl_pos };
+        let treats: Vec<usize> = (0..k).filter(|&i| i != ctrl_pos).collect();
+        let m = treats.len();
+        let mut diffs_by_treat: Vec<Vec<f64>> = Vec::with_capacity(m);
+        let mut means_by_treat: Vec<f64> = Vec::with_capacity(m);
+        for &tr in &treats {
+            let diffs: Vec<f64> = blocks.iter().map(|row| row[tr] - row[ctrl_pos]).collect();
+            let mom = SummaryMoments::from_slice(&diffs)?;
+            means_by_treat.push(mom.mean);
+            diffs_by_treat.push(diffs);
+        }
+        let denom = nf * df;
+        let mut cov_mat = vec![vec![0.0_f64; m]; m];
+        for a in 0..m {
+            for b in a..m {
+                let mut acc = 0.0_f64;
+                for s in 0..n {
+                    acc += (diffs_by_treat[a][s] - means_by_treat[a]) * (diffs_by_treat[b][s] - means_by_treat[b]);
+                }
+                let c = acc / denom;
+                cov_mat[a][b] = c;
+                cov_mat[b][a] = c;
+            }
+        }
+        let mut out_pairs = Vec::with_capacity(m);
+        for (a, &tr) in treats.iter().enumerate() {
+            let mut unit = vec![0.0_f64; m];
+            unit[a] = 1.0;
+            let se = cov_mat[a][a].max(0.0).sqrt();
+            out_pairs.push((
+                tr,
+                ctrl_pos,
+                ContrastEstimate { diff: means_by_treat[a], se, df, ctrl_var_pair: None, cov_vectors: Some((unit, cov_mat[a].clone())) },
+            ));
+        }
+        out_pairs
+    } else {
+        let pair_indices = resolve_family_pair_positions(inputs, &family)?;
+        let mut out_pairs = Vec::with_capacity(pair_indices.len());
+        for (i, j) in pair_indices {
+            let diffs: Vec<f64> = blocks.iter().map(|row| row[i] - row[j]).collect();
+            let moments = SummaryMoments::from_slice(&diffs)?;
+            let se = moments.sample_sd().unwrap_or(0.0) / nf.sqrt();
+            out_pairs.push((i, j, ContrastEstimate { diff: moments.mean, se, df, ctrl_var_pair: None, cov_vectors: None }));
+        }
+        out_pairs
+    };
+    let numbered_levels: Vec<(usize, String)> = inputs.iter().map(|g| (g.index, g.label.clone())).collect();
+    let level_means: Vec<Option<f64>> = inputs.iter().map(|g| Some(g.mean)).collect();
+    let (details, fam_note) = compare_contrast_family(ContrastFamilyEval {
+        levels: &numbered_levels,
+        level_means: &level_means,
+        mult_spec: &mapped_mult,
+        confidence,
+        n_slices: 1,
+        pairs,
+    })?;
+    let base_note = String::from(
+        "Paired-difference contrasts across matched subjects using individual contrast standard errors without assuming sphericity (df = n - 1; Maxwell & Delaney, 2004, ch. 11).",
+    );
+    let note = match fam_note {
+        Some(extra) => format!("{base_note} {extra}"),
+        None => base_note,
+    };
+    push_pairwise_outputs_with_footnote(
+        out,
+        &details,
+        "multiple-comparisons",
+        "Multiple comparisons (paired contrasts)",
+        p_fmt,
+        confidence,
+        Some(note),
+    );
+    Ok(())
+}
+
+/// Matched-pair difference *t* contrasts across complete RM subject blocks (`df = n - 1`), used when
+/// sphericity is not assumed (`geisser_greenhouse = true`).
+pub(super) fn append_rm_paired_contrast_multiplicity(
+    out: &mut ResultSheet,
+    blocks: &[Vec<f64>],
+    inputs: &[GroupComparisonInput],
+    mult: &MultiplicitySpec,
+    p_fmt: PValueFormat,
+    confidence: ConfidenceLevel,
+) -> Result<(), StatsError> {
+    let family = curvebook_stats_core::multiplicity::validate_multiplicity_family_spec(mult)?;
+    let k = inputs.len();
+    let n = blocks.len() as f64;
+    let df = (blocks.len() - 1) as f64;
+    let pair_indices: Vec<(usize, usize)> = match family {
+        curvebook_stats_core::multiplicity::MultiplicityFamilySelection::ControlVsAll(ctrl) => {
+            let ctrl_pos =
+                inputs.iter().position(|g| g.index == ctrl).ok_or(StatsError::InvalidParameter { name: "control_column", value: ctrl as f64 })?;
+            (0..k).filter(|&i| i != ctrl_pos).map(|i| (i, ctrl_pos)).collect()
+        }
+        curvebook_stats_core::multiplicity::MultiplicityFamilySelection::SelectedPairs(pairs) => {
+            curvebook_stats_core::multiplicity::resolve_selected_pair_positions(pairs, |idx| inputs.iter().position(|g| g.index == idx))?
+        }
+        curvebook_stats_core::multiplicity::MultiplicityFamilySelection::AllPairs => {
+            let mut pairs = Vec::with_capacity(k * k.saturating_sub(1) / 2);
+            for i in 0..k {
+                for j in (i + 1)..k {
+                    pairs.push((i, j));
+                }
+            }
+            pairs
+        }
+    };
+    let mut entries = Vec::with_capacity(pair_indices.len());
+    for (i, j) in pair_indices {
+        let diffs: Vec<f64> = blocks.iter().map(|row| row[i] - row[j]).collect();
+        let moments = SummaryMoments::from_slice(&diffs)?;
+        let se = moments.sample_sd().unwrap_or(0.0) / n.sqrt();
+        entries.push(NamedSliceContrast {
+            id_a: inputs[i].index,
+            id_b: inputs[j].index,
+            label_a: inputs[i].label.as_str(),
+            label_b: inputs[j].label.as_str(),
+            diff: moments.mean,
+            se,
+            df,
+        });
+    }
+    let sig_alpha = mult.effective_significance_alpha(confidence.alpha());
+    let details = compare_independent_contrast_family(
+        &entries,
+        MultiplicityProcedure::from(mult.method),
+        sig_alpha,
+        confidence.alpha(),
+        mult.report_confidence_intervals,
+    )?;
+    push_pairwise_outputs_with_footnote(
+        out,
+        &details,
+        "multiple-comparisons",
+        "Multiple comparisons (paired contrasts)",
+        p_fmt,
+        confidence,
+        Some(String::from("Paired-difference t tests across matched subjects without assuming sphericity (df = n - 1).")),
+    );
+    Ok(())
+}
+
+/// Dunn's post-hoc comparisons for Friedman's test across within-block mean ranks (Zar 2010, ch. 12).
+pub(super) fn append_friedman_multiplicity(
+    out: &mut ResultSheet,
+    col_tab: &curvebook_doc::ColumnTable,
+    indices: &[usize],
+    blocks: &[Vec<f64>],
+    mult: &MultiplicitySpec,
+    p_fmt: PValueFormat,
+    confidence: ConfidenceLevel,
+) -> Result<(), StatsError> {
+    let family = curvebook_stats_core::multiplicity::validate_multiplicity_family_spec(mult)?;
+    let proc_req = MultiplicityProcedure::from(mult.method);
+    match proc_req {
+        MultiplicityProcedure::None => return Ok(()),
+        MultiplicityProcedure::TukeyKramer
+        | MultiplicityProcedure::NewmanKeuls
+        | MultiplicityProcedure::Duncan
+        | MultiplicityProcedure::Scheffe
+        | MultiplicityProcedure::GamesHowell
+        | MultiplicityProcedure::DunnettT3
+        | MultiplicityProcedure::TamhaneT2
+        | MultiplicityProcedure::LinearTrend => {
+            let note = String::from("Parametric or linear-trend post-hoc comparisons were not computed for the nonparametric Friedman rank test.");
+            if let Some(tab) = out.tabs.iter_mut().find(|t| t.id == "friedman") {
+                tab.footnotes.push(note.clone());
+            }
+            out.checklist.push(checklist_item(
+                "Post-hoc multiple comparisons",
+                ChecklistStatus::Info,
+                Some(String::from("Not computed for Friedman test")),
+                note,
+            ));
+            return Ok(());
+        }
+        MultiplicityProcedure::DunnRankSum
+        | MultiplicityProcedure::Bonferroni
+        | MultiplicityProcedure::Sidak
+        | MultiplicityProcedure::HolmBonferroni
+        | MultiplicityProcedure::Hochberg
+        | MultiplicityProcedure::Hommel
+        | MultiplicityProcedure::HolmSidak
+        | MultiplicityProcedure::FisherLsd
+        | MultiplicityProcedure::Dunnett { .. }
+        | MultiplicityProcedure::BenjaminiHochbergFdr
+        | MultiplicityProcedure::BenjaminiYekutieliFdr
+        | MultiplicityProcedure::TwoStageBkyFdr => {}
+    }
+
+    if !mult.threshold.is_finite() || mult.threshold <= 0.0 || mult.threshold >= 1.0 {
+        return Err(StatsError::InvalidParameter { name: "threshold", value: mult.threshold });
+    }
+    let n = blocks.len();
+    let k = indices.len();
+    if k < 2 || n == 0 {
+        return Ok(());
+    }
+    let mut rank_sums = vec![0.0_f64; k];
+    let mut tie_sum = 0.0_f64;
+    for row in blocks {
+        let ranked = rank_with_ties(row)?;
+        for (c, &rk) in ranked.ranks.iter().enumerate() {
+            rank_sums[c] += rk;
+        }
+        tie_sum += ranked.tie_sum_t3_minus_t;
+    }
+    let nf = n as f64;
+    let kf = k as f64;
+    let mean_ranks: Vec<f64> = rank_sums.iter().map(|&s| s / nf).collect();
+    let var_diff = ((nf * kf * (kf + 1.0) - tie_sum / (kf - 1.0).max(1.0)) / (6.0 * nf * nf)).max(0.0);
+    let se = var_diff.sqrt();
+
+    let pair_indices: Vec<(usize, usize)> = match family {
+        curvebook_stats_core::multiplicity::MultiplicityFamilySelection::ControlVsAll(control_column) => {
+            let ctrl_pos = indices
+                .iter()
+                .position(|&idx| idx == control_column)
+                .ok_or(StatsError::InvalidParameter { name: "control_column", value: control_column as f64 })?;
+            (0..k).filter(|&i| i != ctrl_pos).map(|i| (i, ctrl_pos)).collect()
+        }
+        curvebook_stats_core::multiplicity::MultiplicityFamilySelection::SelectedPairs(pairs) => {
+            curvebook_stats_core::multiplicity::resolve_selected_pair_positions(pairs, |c| indices.iter().position(|&idx| idx == c))?
+        }
+        curvebook_stats_core::multiplicity::MultiplicityFamilySelection::AllPairs => {
+            let mut pairs = Vec::with_capacity(k * (k - 1) / 2);
+            for i in 0..k {
+                for j in (i + 1)..k {
+                    pairs.push((i, j));
+                }
+            }
+            pairs
+        }
+    };
+
+    let mut raw_p = Vec::with_capacity(pair_indices.len());
+    let mut raw_entries = Vec::with_capacity(pair_indices.len());
+    for &(i, j) in &pair_indices {
+        let diff = mean_ranks[i] - mean_ranks[j];
+        let (z_stat, p_val) = if se > 0.0 {
+            let z = diff / se;
+            (z, norm_two_sided_p(z.abs()))
+        } else {
+            zero_se_pair(diff, false)
+        };
+        raw_p.push(p_val);
+        raw_entries.push((i, j, diff, z_stat, p_val));
+    }
+    let adj_proc = match proc_req {
+        MultiplicityProcedure::DunnRankSum | MultiplicityProcedure::Dunnett { .. } => MultiplicityProcedure::Bonferroni,
+        MultiplicityProcedure::FisherLsd => MultiplicityProcedure::None,
+        other => other,
+    };
+    let sig_alpha = mult.effective_significance_alpha(confidence.alpha());
+    let (adj, is_fdr) = try_adjust_p_values(&raw_p, adj_proc, sig_alpha)?;
+    let details: Vec<PairwiseComparisonDetail> = raw_entries
+        .into_iter()
+        .zip(adj)
+        .map(|((i, j, diff, z_stat, p_val), adj_p)| {
+            mark_pair_significance(
+                PairwiseComparisonDetail {
+                    group_a: indices[i],
+                    group_b: indices[j],
+                    label_a: col_tab.data_sets[indices[i]].title.clone(),
+                    label_b: col_tab.data_sets[indices[j]].title.clone(),
+                    mean_diff: diff,
+                    se_diff: se,
+                    statistic: z_stat,
+                    df: f64::INFINITY,
+                    raw_p: p_val,
+                    adjusted_p_or_q: adj_p,
+                    is_fdr_q: is_fdr,
+                    ci: None,
+                    significant: false,
+                    significance_alpha: Some(sig_alpha),
+                },
+                sig_alpha,
+            )
+        })
+        .collect();
+    push_pairwise_outputs_with_footnote(
+        out,
+        &details,
+        "multiple-comparisons",
+        "Multiple comparisons (Dunn's test for Friedman)",
+        p_fmt,
+        confidence,
+        Some(String::from("Dunn's nonparametric pairwise rank comparisons on within-block Friedman mean ranks with tie-corrected SE.")),
+    );
+    Ok(())
+}
+
+pub(crate) fn push_pairwise_outputs(
+    out: &mut ResultSheet,
+    details: &[PairwiseComparisonDetail],
+    title: &str,
+    p_fmt: PValueFormat,
+    confidence: ConfidenceLevel,
+) {
+    push_pairwise_outputs_with_id(out, details, "multiple-comparisons", title, p_fmt, confidence);
+}
+
+pub(crate) fn push_pairwise_outputs_with_id(
+    out: &mut ResultSheet,
+    details: &[PairwiseComparisonDetail],
+    tab_id: &str,
+    title: &str,
+    p_fmt: PValueFormat,
+    confidence: ConfidenceLevel,
+) {
+    push_pairwise_outputs_with_footnote(out, details, tab_id, title, p_fmt, confidence, None);
+}
+
+pub(crate) fn append_group_normality_checklist(checklist: &mut Vec<ChecklistItem>, raw_slices: &[Vec<f64>], alpha: f64, assumption: &str) {
+    let worst = raw_slices.iter().filter_map(|s| shapiro_wilk(s, alpha).ok()).min_by(|a, b| a.p_value.total_cmp(&b.p_value));
+    if let Some(sw) = worst {
+        let violated = !sw.passed;
+        checklist.push(checklist_item(
+            assumption,
+            if violated { ChecklistStatus::Warn } else { ChecklistStatus::Info },
+            Some(format!("min Shapiro-Wilk W = {:.4}, p = {:.4}", sw.statistic, sw.p_value)),
+            if violated {
+                "Shapiro-Wilk test suggests at least one group departs from Gaussian normality; inspect group distributions and Normal Q-Q plots."
+            } else {
+                "No violation detected by Shapiro-Wilk among the groups tested. Small samples can give this check low power."
+            },
+        ));
+    }
+}
+
+pub(crate) fn append_one_way_checklist(
+    out: &mut ResultSheet,
+    res: &OneWayAnovaResult,
+    inputs: &[GroupComparisonInput],
+    raw_slices: &[Vec<f64>],
+    is_welch: bool,
+    alpha: f64,
+) {
+    if res.variance_tests.available && res.variance_tests.brown_forsythe_p.is_finite() {
+        let equal_var_ok = res.variance_tests.brown_forsythe_p >= alpha;
+        let (var_status, var_explanation) = if equal_var_ok {
+            (
+                ChecklistStatus::Info,
+                String::from("No violation detected by the Brown-Forsythe variance test. Small samples can give this check low power."),
+            )
+        } else if is_welch {
+            (
+                ChecklistStatus::Info,
+                format!(
+                    "Brown-Forsythe test suggests unequal group variances (P < {alpha:.2}); Brown-Forsythe & Welch ANOVA does not assume equal variances."
+                ),
+            )
+        } else {
+            (
+                ChecklistStatus::Warn,
+                format!(
+                    "Brown-Forsythe test suggests unequal group variances (P < {alpha:.2}); inspect group spread plots because ordinary pooled-variance ANOVA assumes equal variances."
+                ),
+            )
+        };
+        out.checklist.push(checklist_item(
+            "Homogeneity of variances (Brown-Forsythe)",
+            var_status,
+            Some(format!("F = {:.3}, P = {:.4}", res.variance_tests.brown_forsythe_f, res.variance_tests.brown_forsythe_p)),
+            var_explanation,
+        ));
+    } else if raw_slices.is_empty() {
+        out.checklist.push(checklist_item(
+            "Homogeneity of variances (Brown-Forsythe / Bartlett)",
+            ChecklistStatus::Info,
+            Some(String::from("Not computable from summary statistics")),
+            "Brown-Forsythe and Bartlett variance homogeneity tests are not computable from pre-summarized Mean/SD/N data; raw replicate observations are required.",
+        ));
+    } else {
+        out.checklist.push(checklist_item(
+            "Homogeneity of variances (Brown-Forsythe / Bartlett)",
+            ChecklistStatus::Info,
+            Some(String::from("Not computable (group n < 2)")),
+            "Brown-Forsythe and Bartlett variance homogeneity tests are not computable when any group has fewer than 2 observations.",
+        ));
+    }
+    append_group_normality_checklist(&mut out.checklist, raw_slices, alpha, "Group normality (Shapiro-Wilk)");
+    let _ = res.total_n;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let group_ns: Vec<usize> = inputs.iter().map(|g| g.n.max(0.0).round() as usize).collect();
+    curvebook_stats_core::common::append_small_sample_note(&mut out.checklist, &group_ns, "per group");
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, OneWayAnovaSpec, PValueFormat, ResultSheet, SheetId};
+
+    use super::append_welch_linear_trend;
+    use curvebook_stats_core::multiplicity::GroupComparisonInput;
+
+    fn trend(sds: &[f64]) -> (Option<f64>, Option<f64>) {
+        let spec = AnalysisSpec::new(SheetId::new("res"), SheetId::new("data"), AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap();
+        let mut out = ResultSheet::new(spec).unwrap();
+        let inputs: Vec<GroupComparisonInput> = sds
+            .iter()
+            .enumerate()
+            .map(|(i, &sd)| GroupComparisonInput { index: i, label: format!("G{i}"), n: 5.0, mean: 10.0 * i as f64, sd })
+            .collect();
+        append_welch_linear_trend(&mut out, &inputs, PValueFormat::default(), 0.05).unwrap();
+        let get = |key: &str| out.scalars.iter().find(|s| s.key == key).map(|s| s.value);
+        (get("Linear trend F"), get("Linear trend P"))
+    }
+
+    /// `CB-1102`: an overflowed group SD makes the Welch trend contrast's SE infinite (F = 0, P = 1)
+    /// instead of being dropped (inflated F) or, when every SD overflows, read as zero (F = Inf, P = 0).
+    #[test]
+    fn welch_linear_trend_treats_overflowed_sd_as_infinite_variance() {
+        let (f, p) = trend(&[1.0, 2.0, f64::INFINITY]);
+        assert_eq!((f, p), (Some(0.0), Some(1.0)));
+        let (f, p) = trend(&[f64::INFINITY, f64::INFINITY, f64::INFINITY]);
+        assert_eq!((f, p), (Some(0.0), Some(1.0)));
+        // A NaN SD propagates: neither statistic is reported as a finite number.
+        assert_eq!(trend(&[f64::NAN, 1.0, 2.0]), (None, None));
+        // Finite SDs still give a finite, significant trend for means 0, 10, 20.
+        let (f, p) = trend(&[1.0, 2.0, 3.0]);
+        assert!(f.unwrap() > 100.0 && p.unwrap() < 1e-3, "f={f:?}, p={p:?}");
+    }
+}
