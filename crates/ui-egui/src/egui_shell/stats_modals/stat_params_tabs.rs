@@ -8,7 +8,7 @@ use crate::UiApp;
 use crate::dialogs_canvas::EditAnalysisParametersState;
 use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, StepperRowSpec, edit_analysis_draft};
 use crate::egui_shell::stat_anova_modal::{column_titles_for_draft, multiplicity_hover_help};
-use crate::egui_shell::{DiagToggleFlag, FrameInspectMeta, PendingUiIntents, StatParamsIntent, Tokens, UiIntent};
+use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, StatParamsIntent, Tokens, UiIntent};
 use crate::i18n::tr;
 use crate::modal_predicates::{ControlEnablement, r1b_post_hoc_option_enabled, r4_two_group_diagnostics};
 
@@ -152,7 +152,7 @@ fn render_optional_study_fields_section(
 
 pub(super) fn render_stat_diagnostics_tab(
     ui: &mut Ui,
-    app: &UiApp,
+    _app: &UiApp,
     spec: &curvebook_doc::AnalysisSpec,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
@@ -161,35 +161,21 @@ pub(super) fn render_stat_diagnostics_tab(
     let mut form = FormCtx::modal(ui, tokens, meta);
     form.section_title_with_tooltip(
         "Diagnostic Plots & Residual Checks",
-        "Enable residual, Q-Q, and assumption checks to inspect model fit and detect influential points.",
+        "Inspect residual, Q-Q, and assumption checks to verify model fit and detect influential points.",
     );
     match &spec.kind {
         AnalysisKind::TwoGroupComparison(t) => {
             let diag_en = r4_two_group_diagnostics(t.method);
-            form.ui.label(
-                egui::RichText::new("Client preview toggles: ResultSheet diagnostics tabs are generated automatically by the engine.")
-                    .small()
-                    .color(form.tokens.text_muted),
-            );
-            form.ui.add_space(4.0);
-            form.check_list(
-                [
-                    CheckItem::new(
-                        "edit.diag.qq",
-                        "Quantile-Quantile (QQ) residual plot",
-                        app.canvas_dialogs.edit_params.diag_qq_plot,
-                        DiagToggleFlag::QqPlot,
-                    )
-                    .with_enablement(diag_en.clone()),
-                    CheckItem::new(
-                        "edit.diag.shapiro",
-                        "Shapiro-Wilk normality check",
-                        app.canvas_dialogs.edit_params.diag_assumption_checklist,
-                        DiagToggleFlag::Checklist,
-                    )
-                    .with_enablement(diag_en),
-                ],
-                |flag| intents.push(UiIntent::StatParams(StatParamsIntent::ToggleDiag { flag })),
+            let note = diag_en
+                .disabled_reason
+                .as_deref()
+                .unwrap_or("Q-Q residual plots and Shapiro-Wilk normality diagnostics are generated automatically on ResultSheet tabs.");
+            let resp = form.ui.add(egui::Label::new(egui::RichText::new(note).small().color(form.tokens.text_muted)).wrap());
+            form.record_response(
+                &resp,
+                FrameInspectEntryInput::new("edit.diag.auto_note", "status", note)
+                    .enabled(diag_en.enabled)
+                    .disabled_reason(diag_en.disabled_reason.as_deref()),
             );
         }
         AnalysisKind::LinearRegression(lin) => {

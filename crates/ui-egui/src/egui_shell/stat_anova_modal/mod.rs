@@ -295,7 +295,6 @@ pub fn render_one_way_anova_modal(
             render_tab_contents(
                 &mut body_form,
                 TabRenderCtx {
-                    app,
                     ep,
                     anova,
                     doc,
@@ -492,7 +491,6 @@ fn render_modal_tab_strip(
 }
 
 struct TabRenderCtx<'a> {
-    app: &'a UiApp,
     ep: &'a EditAnalysisParametersState,
     anova: &'a OneWayAnovaSpec,
     doc: &'a ProjectDocument,
@@ -509,7 +507,7 @@ fn render_tab_contents(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, state: &mut
         AnovaModalTab::AssumptionsAndTest => render_tab_repeated_measures(form, rc, intents),
         AnovaModalTab::MultipleComparisons => render_tab_multiple_comparisons(form, rc, state, intents),
         AnovaModalTab::Options => render_tab_options(form, rc, state, intents),
-        AnovaModalTab::ResidualsAndPlots => render_tab_residuals(form, rc, intents),
+        AnovaModalTab::ResidualsAndPlots => render_tab_residuals(form, rc),
     }
 }
 

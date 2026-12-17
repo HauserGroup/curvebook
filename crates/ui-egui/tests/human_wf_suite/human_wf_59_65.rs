@@ -864,7 +864,7 @@ fn wf63_human_forest_plot_upper_lower_limits_and_null_reference_line() -> TestRe
 fn wf64_human_population_pyramid_horizontal_stacked_and_unsigned_ticks() -> TestRes {
     let mut run = WorkflowRun::start("WF-64");
     let fx = wf64_demographics_pyramid_grouped();
-    let sid = run.create_table_via_welcome("welcome.arch.grouped", fx.title, &["welcome.subcol.single", "welcome.stepper.cols.dec"])?;
+    let sid = run.create_table_via_welcome("welcome.arch.grouped", fx.title, &["welcome.stepper.cols.dec"])?;
 
     run.right_click("grid.col_title.0")?;
     run.click("grid.col_hdr.toggle_row_titles")?;

@@ -420,3 +420,31 @@ fn issue_cb911_standalone_remove_baseline_keeps_add_and_multiply() {
         assert_eq!(parsed, op, "operation {op:?} must round-trip, got {params}");
     }
 }
+
+#[test]
+fn math_preset_slug_round_trip_preserves_arcsin_sqrt_and_molar_factors() {
+    use super::transform_values::{math_preset_to_slug, parse_math_slug};
+
+    let cases = [
+        (MathTransformPreset::Log10, "log10"),
+        (MathTransformPreset::Ln, "ln"),
+        (MathTransformPreset::Log2, "log2"),
+        (MathTransformPreset::Exp10, "exp10"),
+        (MathTransformPreset::Exp, "exp"),
+        (MathTransformPreset::Reciprocal, "reciprocal"),
+        (MathTransformPreset::Sqrt, "sqrt"),
+        (MathTransformPreset::Square, "square"),
+        (MathTransformPreset::Logit, "logit"),
+        (MathTransformPreset::Probit, "probit"),
+        (MathTransformPreset::ArcsinSqrt, "arcsin_sqrt"),
+        (MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 1e-3 }, "neg_log_m_mm"),
+        (MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 1e-6 }, "neg_log_m_um"),
+        (MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 1e-9 }, "neg_log_m_nm"),
+        (MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 1e-12 }, "neg_log_m_pm"),
+    ];
+    for (preset, expected_slug) in cases {
+        let slug = math_preset_to_slug(preset);
+        assert_eq!(slug, expected_slug, "preset {preset:?} slug mismatch");
+        assert_eq!(parse_math_slug(&slug), Some(preset), "slug `{slug}` must round-trip to {preset:?}");
+    }
+}

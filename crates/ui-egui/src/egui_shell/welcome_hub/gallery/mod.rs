@@ -520,7 +520,7 @@ fn render_archetype_schema_controls(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx
                 z_layer,
                 cx.meta,
             );
-            render_subcolumn_selector(ui, cx);
+            render_subcolumn_selector(ui, cx, true);
             render_dimension_steppers(ui, cx, tr(locale, "welcome.field.datasets"), tr(locale, "welcome.field.rows"), 1..=64);
         }
         WelcomeArchetypeChoice::Column => {
@@ -566,7 +566,7 @@ fn render_archetype_schema_controls(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx
                 z_layer,
                 cx.meta,
             );
-            render_subcolumn_selector(ui, cx);
+            render_subcolumn_selector(ui, cx, false);
             ui.add_space(4.0);
             render_dimension_steppers(ui, cx, tr(locale, "welcome.field.datasets"), tr(locale, "welcome.field.rows"), 1..=64);
         }
@@ -702,9 +702,9 @@ fn render_archetype_schema_controls(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx
     }
 }
 
-fn render_subcolumn_selector(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>) {
+fn render_subcolumn_selector(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>, allow_single: bool) {
     let locale = cx.app.locale.as_str();
-    let sub_opts = [
+    let all_sub_opts = [
         ("welcome.subcol.single", tr(locale, "welcome.subcol.single")),
         ("welcome.subcol.raw", tr(locale, "welcome.subcol.raw")),
         ("welcome.subcol.mean_sd_n", tr(locale, "welcome.subcol.mean_sd_n")),
@@ -714,10 +714,13 @@ fn render_subcolumn_selector(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>) {
         ("welcome.subcol.upper_lower", tr(locale, "welcome.subcol.upper_lower")),
         ("welcome.subcol.median_iqr", tr(locale, "welcome.subcol.median_iqr")),
     ];
-    if let Some(idx) =
-        render_radio_grid_2col(ui, cx.content_w, cx.tokens, cx.meta, &sub_opts, cx.state.schema.y_subcolumn_kind, (cx.enabled, cx.z_layer))
-    {
-        cx.state.schema.y_subcolumn_kind = idx;
+    let (sub_opts, selected_idx, index_offset) = if allow_single {
+        (&all_sub_opts[..], cx.state.schema.y_subcolumn_kind, 0)
+    } else {
+        (&all_sub_opts[1..], cx.state.schema.y_subcolumn_kind.saturating_sub(1), 1)
+    };
+    if let Some(idx) = render_radio_grid_2col(ui, cx.content_w, cx.tokens, cx.meta, sub_opts, selected_idx, (cx.enabled, cx.z_layer)) {
+        cx.state.schema.y_subcolumn_kind = idx + index_offset;
     }
     if cx.state.schema.y_subcolumn_kind == 1 {
         cx.state.schema.subcols = render_usize_stepper(

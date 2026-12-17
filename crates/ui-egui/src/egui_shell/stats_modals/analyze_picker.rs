@@ -252,33 +252,21 @@ fn analyze_category_rank(id: &str) -> (usize, &'static str) {
     if id.starts_with("transform.") {
         (3, "Transform & Clean")
     } else if id.starts_with("fit.")
-        || matches!(
-            id,
-            "stats.linear_regression"
-                | "stats.multiple_linear_regression"
-                | "stats.logistic_regression"
-                | "stats.poisson_regression"
-                | "stats.deming"
-                | "stats.passing_bablok"
-                | "stats.correlation"
-                | "stats.correlation_matrix"
-                | "stats.interpolate"
-        )
+        || matches!(id, "stats.simple_logistic" | "stats.glm" | "stats.passing_bablok" | "stats.corr_matrix" | "stats.ancova")
     {
         (0, "Curve Fitting & Regression")
     } else if matches!(
         id,
         "stats.descriptive"
             | "stats.normality"
-            | "stats.frequency"
+            | "stats.frequency_distribution"
             | "stats.outliers"
             | "stats.levene"
             | "stats.pca"
             | "stats.pcr"
             | "stats.clustering"
             | "stats.multiple_imputation"
-            | "stats.p_value_stack"
-            | "stats.area_under_curve"
+            | "stats.pvalue_stack"
     ) {
         (2, "Descriptive & QC")
     } else {
@@ -286,22 +274,19 @@ fn analyze_category_rank(id: &str) -> (usize, &'static str) {
     }
 }
 
-fn search_alias_entry_ids(query_lc: &str) -> &'static [&'static str] {
-    if query_lc.contains("dose")
-        || query_lc.contains("ic50")
-        || query_lc.contains("ec50")
-        || query_lc.contains("4pl")
-        || query_lc.contains("sigmoid")
-        || query_lc.contains("hill")
-    {
-        &["fit.nonlinear"]
-    } else if query_lc.contains("kaplan") || query_lc.contains("log-rank") || query_lc.contains("logrank") {
-        &["stats.survival"]
-    } else if query_lc.contains("t-test") || query_lc.contains("ttest") || query_lc.contains("mann-whitney") {
-        &["stats.t_test"]
-    } else {
-        &[]
+pub(super) const SEARCH_ALIAS_RULES: &[(&[&str], &[&str])] = &[
+    (&["dose", "ic50", "ec50", "4pl", "sigmoid", "hill"], &["fit.nonlinear"]),
+    (&["kaplan", "log-rank", "logrank"], &["stats.survival_km", "stats.survival_cox"]),
+    (&["t-test", "ttest", "mann-whitney"], &["stats.two_group"]),
+];
+
+pub(super) fn search_alias_entry_ids(query_lc: &str) -> &'static [&'static str] {
+    for &(triggers, ids) in SEARCH_ALIAS_RULES {
+        if triggers.iter().any(|t| query_lc.contains(t)) {
+            return ids;
+        }
     }
+    &[]
 }
 
 fn render_analyze_entries_pane(

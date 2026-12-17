@@ -112,7 +112,6 @@ crates/ui-egui/src/egui_shell/info_view.rs	1390
 crates/ui-egui/src/egui_shell/inspect_bridge/input.rs	1610
 crates/ui-egui/src/egui_shell/intents/mod.rs	1690
 crates/ui-egui/src/egui_shell/plate_editor.rs	1259
-crates/ui-egui/src/egui_shell/stats_modals/analyze_picker.rs	1212
 crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/advanced_mv_heatmap.rs	1280
 crates/ui-egui/src/egui_shell/trailing_studio/mod.rs	1750
 crates/ui-egui/src/egui_shell/ui_kit/tests.rs	1596

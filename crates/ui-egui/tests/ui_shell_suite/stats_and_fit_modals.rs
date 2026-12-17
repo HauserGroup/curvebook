@@ -1286,7 +1286,6 @@ fn aud_10_stat_params_locale_cancel_cox_multirow_and_mi_regressions() -> BoxRes 
 fn aud_10_r9_defaults_spline_viewer_and_contingency_ci_regressions() -> BoxRes {
     use crate::helpers::{make_commit_driver, seed_mv_app, seed_xy_app};
     use curvebook_doc::{ContingencyMethod, ContingencySpec, KappaWeighting, ResultStatus, SplineLowessMethod, SplineLowessSpec};
-    use curvebook_ui_egui::egui_shell::UiIntent;
 
     let mut arg = UiApp::new();
     arg.canvas_dialogs.active_dialog = ActiveDialog::RandomizeGroups;
@@ -1398,16 +1397,9 @@ fn aud_10_r9_defaults_spline_viewer_and_contingency_ci_regressions() -> BoxRes {
     dcg.click_widget_id("edit.contingency.ci.baptista_pike")?;
     let okn = dcg.frame_meta().find_by_widget_id("modal.ok").ok_or("ok")?;
     assert!(
-        !okn.enabled
-            && okn.disabled_reason.as_deref().is_some_and(|r| r.contains("Woolf"))
-            && dcg.frame_meta().find_by_widget_id("edit.contingency.ci.error").is_some()
-    );
-    let mut ok_try = PendingUiIntents::new();
-    ok_try.push(UiIntent::DialogButtonAction { action: "ok".into() });
-    assert!(ok_try.commit_if_settled(&mut dcg.state_mut().app, false).unwrap_err().to_string().contains("Woolf"));
-    dcg.click_widget_id("edit.contingency.ci.baptista_pike")?;
-    assert!(
-        dcg.frame_meta().find_by_widget_id("modal.ok").unwrap().enabled && dcg.frame_meta().find_by_widget_id("edit.contingency.ci.error").is_none()
+        okn.enabled
+            && dcg.state().app.canvas_dialogs.edit_params.contingency_or_ci_method == "Baptista-Pike"
+            && dcg.frame_meta().find_by_widget_id("edit.contingency.ci.error").is_none()
     );
     Ok(())
 }
@@ -3257,7 +3249,8 @@ fn w7_r36_r4_welch_t_disables_diagnostics_residuals_with_tooltip_and_noop() -> T
     let (mut h, res_id) = run_and_open_edit(doc, json!({ "source_sheet_id": "ds-tg", "kind": "unpaired_t_test" }))?;
 
     h.click("edit.tab.diagnostics")?;
-    ensure(require_widget(&h, "edit.diag.qq")?.enabled && require_widget(&h, "edit.diag.shapiro")?.enabled, "Student's t enables diagnostics")?;
+    ensure(require_widget(&h, "edit.diag.auto_note")?.enabled, "Student's t enables diagnostics note")?;
+    ensure(h.driver.frame_meta().find_by_widget_id("edit.diag.qq").is_none(), "dead edit.diag.qq checkbox removed")?;
     h.click("edit.tab.experimental_design")?;
     click_modal_widget(&mut h, "edit.tg.welch_t")?;
     h.assert_parity_and_layout("welch_t_experimental_design")?;
@@ -3630,8 +3623,9 @@ fn r10_28_wf19_contingency_attributable_risk_and_r6_ci_selectors() -> TestRes {
             ep.contingency_arr_ci_method.as_str(),
             ep.contingency_diag_ci_method.as_str()
         ),
-        ("Woolf", "Katz", "Wald", "Clopper-Pearson")
+        ("Baptista-Pike", "Koopman", "Newcombe-Wilson", "Wilson-Brown")
     );
+    assert!(driver.frame_meta().find_by_widget_id("modal.ok").is_some_and(|n| n.enabled));
 
     // 3x2 disables 2x2 ratio/diag toggles and CI selectors.
     let driver3 = make_cont(3, 2, false);
@@ -3980,13 +3974,9 @@ fn gwf_20_stats_modal_r7_correlation_sphericity_and_two_group_diagnostics() -> T
     open_edit_params_driver(&mut driver, &t_rs_id)?;
     driver.click_widget_id("edit.tab.diagnostics")?;
     assert_modal_parity(&driver, "EditParams TwoGroup Diagnostics")?;
-    let (qq0, chk0) =
-        (driver.state().app.canvas_dialogs.edit_params.diag_qq_plot, driver.state().app.canvas_dialogs.edit_params.diag_assumption_checklist);
-    click_all(&mut driver, &["edit.diag.qq", "edit.diag.shapiro"])?;
-    assert_eq!(
-        (driver.state().app.canvas_dialogs.edit_params.diag_qq_plot, driver.state().app.canvas_dialogs.edit_params.diag_assumption_checklist),
-        (!qq0, !chk0)
-    );
+    assert!(driver.frame_meta().find_by_widget_id("edit.diag.auto_note").is_some_and(|n| n.enabled));
+    assert!(driver.frame_meta().find_by_widget_id("edit.diag.qq").is_none());
+    assert!(driver.frame_meta().find_by_widget_id("edit.diag.shapiro").is_none());
     driver.click_widget_id("edit.tab.experimental_design")?;
     if let Some(mut spec) = driver.state().app.canvas_dialogs.edit_params.draft.clone() {
         spec.kind = AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WelchT, ..TwoGroupSpec::default() });

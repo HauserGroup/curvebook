@@ -211,3 +211,23 @@ fn randomize_groups_high_weights_with_permuted_block_never_panics_or_collapses()
         assert!(stepped.block_sizes[0] >= 100 && stepped.block_sizes[0].is_multiple_of(100));
     }
 }
+
+#[test]
+fn analyze_picker_search_aliases_all_resolve_in_catalog() {
+    use super::analyze_picker::{SEARCH_ALIAS_RULES, search_alias_entry_ids};
+    use crate::dialogs_canvas::ANALYSIS_CATALOG;
+
+    for &(triggers, ids) in SEARCH_ALIAS_RULES {
+        assert!(!triggers.is_empty(), "alias rule must have at least one trigger");
+        assert!(!ids.is_empty(), "alias rule must map to at least one catalog ID");
+        for &id in ids {
+            assert!(ANALYSIS_CATALOG.iter().any(|item| item.id == id), "search alias ID `{id}` must exist in ANALYSIS_CATALOG");
+        }
+        for &trigger in triggers {
+            assert_eq!(search_alias_entry_ids(trigger), ids, "trigger `{trigger}` must resolve to {ids:?}");
+        }
+    }
+    assert_eq!(search_alias_entry_ids("kaplan-meier"), &["stats.survival_km", "stats.survival_cox"]);
+    assert_eq!(search_alias_entry_ids("t-test"), &["stats.two_group"]);
+    assert_eq!(search_alias_entry_ids("ec50"), &["fit.nonlinear"]);
+}
