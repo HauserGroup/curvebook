@@ -576,7 +576,7 @@ fn build_equations_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) 
                             .iter()
                             .enumerate()
                             .map(|(i, p)| match bounds.get(i).copied().unwrap_or((None, None)) {
-                                (None, None) => (*p).to_owned(),
+                                (None, None) => (*p).clone(),
                                 (Some(lo), None) => format!("{p} (>= {})", format_bound_f64(lo)),
                                 (None, Some(hi)) => format!("{p} (<= {})", format_bound_f64(hi)),
                                 (Some(lo), Some(hi)) => format!("{p} ([{}, {}])", format_bound_f64(lo), format_bound_f64(hi)),
