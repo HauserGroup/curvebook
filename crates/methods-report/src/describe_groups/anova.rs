@@ -52,7 +52,7 @@ fn resolve_one_way_rm_estimator(s: &OneWayAnovaSpec, res: &ResultSheet) -> RmEst
     }
 }
 
-pub(in crate::methods_report) fn describe_one_way_anova(s: &OneWayAnovaSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
+pub(crate) fn describe_one_way_anova(s: &OneWayAnovaSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
     let mut runs = match s.method {
         OneWayMethod::OrdinaryAnova => vec![plain(
             "Group means across three or more independent conditions were compared using ordinary one-way ANOVA assuming homogeneous variances (checked via Brown-Forsythe test).",
@@ -260,7 +260,7 @@ fn append_one_way_posthoc_runs(runs: &mut Vec<TextRun>, s: &OneWayAnovaSpec, res
     }
 }
 
-pub(in crate::methods_report) fn describe_ancova(s: &AncovaSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
+pub(crate) fn describe_ancova(s: &AncovaSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
     let ss_label = match s.ss_type {
         SumOfSquaresType::TypeIII => "Type III (marginal) sums of squares",
         SumOfSquaresType::TypeI => "Type I (sequential, covariates entered prior to group) sums of squares",
@@ -399,7 +399,7 @@ fn append_ancova_control_clause(runs: &mut Vec<TextRun>, s: &AncovaSpec, res: &R
     }
 }
 
-pub(in crate::methods_report) fn append_welch_posthoc_runs(
+pub(crate) fn append_welch_posthoc_runs(
     runs: &mut Vec<TextRun>,
     mult: &MultiplicitySpec,
     res: &ResultSheet,
@@ -532,11 +532,7 @@ fn resolve_factorial_rm_estimator(s: &FactorialAnovaSpec, res: &ResultSheet, sou
     RmEstimator::ClassicalBalancedOls
 }
 
-pub(in crate::methods_report) fn describe_factorial_anova(
-    s: &FactorialAnovaSpec,
-    res: &ResultSheet,
-    source_ds: Option<&DataSheet>,
-) -> Vec<ReportBlock> {
+pub(crate) fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
     let design_label = if !s.multifactor_columns.is_empty() {
         format!("multifactor {}-way general linear model (up to order-{} interactions)", s.multifactor_columns.len(), s.max_interaction_order)
     } else if s.three_way {
@@ -737,7 +733,7 @@ fn append_mv_factorial_control_clause(runs: &mut Vec<TextRun>, s: &FactorialAnov
     }
 }
 
-pub(in crate::methods_report) fn describe_nested(s: &NestedAnalysisSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
+pub(crate) fn describe_nested(s: &NestedAnalysisSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
     let test_name = if s.two_group_t_test { "nested hierarchical t-test" } else { "nested hierarchical one-way ANOVA" };
     let df_lbl = df_method_label(s.df_method);
     let mut runs = vec![plain(format!(

@@ -8,7 +8,7 @@ flowchart TD
     L6["L6 Front-Ends: ui-egui, mcp"]
     L5["L5 Session & Reactive DAG: engine"]
     L4["L4 Interactive Tools & Localization: tools, i18n"]
-    L3["L3 Rendering & File I/O: render, format, svg, pdf"]
+    L3["L3 Rendering, File I/O & Reporting: render, format, svg, pdf, methods-report"]
     L2["L2 Scientific Engines: transform, stats, fit, text, chart-core, chart"]
     L1["L1 Pure Project Model: doc"]
     L0["L0 Foundations: math, palette, platform"]
@@ -53,6 +53,7 @@ flowchart TD
 - **`curvebook-format`**: Reads and writes the native `.curvebook` and `.cbtemplate` ZIP-based project containers and the unpacked `.curvebook.d/` directory form (versioned manifest + structured JSON/columnar tables, `MIGRATION_STEPS` upgrades), the `ops.journal` crash-recovery journal (`recovery.rs`), and clean-room importers/exporters for CSV, TSV, `.xlsx`, and third-party `.pzfx` / `.prism` scientific files, all registered in `FormatRegistry` (`registry.rs`).
 - **`curvebook-svg`**: Lossless vector SVG serializer for single graphs and multi-panel layouts (preserving editable `<text>` or optional outlined glyphs).
 - **`curvebook-pdf`**: Direct PDF 1.7 vector writer for journal submission figures and print layouts.
+- **`curvebook-methods-report`**: Deterministic, OS-free ICMJE/ARRIVE statistical methods and results report generator (`PlainText`, `Markdown`, `Latex`, and structured `ReportBlock` AST) backed by `curvebook-doc`, `curvebook-stats`, `curvebook-fit`, and `curvebook-chart`.
 
 ### L4 — Interactive Tools & Localization
 - **`curvebook-tools`**: Stateful pointer/keyboard interaction controllers for spreadsheet range selection, data brushing/exclusion, graph object dragging, significance-bracket drawing, axis-break placement, and page-layout alignment guides, plus the `Cursor` catalog verified against `crates/tools/src/cursors.toml`.

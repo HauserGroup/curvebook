@@ -164,7 +164,7 @@ fn describe_yuen_paired(s: &TwoGroupSpec, res: &ResultSheet) -> String {
     )
 }
 
-pub(in crate::methods_report) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
+pub(crate) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
     let tail_text = two_group_tail_text(s);
     let levene_reported = source_ds.is_none_or(|ds| match &ds.archetype {
         TableArchetype::Column(t) => !t.subcolumn_mode.is_pre_summarized(),
@@ -364,7 +364,7 @@ pub(in crate::methods_report) fn describe_two_group(s: &TwoGroupSpec, res: &Resu
     vec![ReportBlock::Paragraph(runs)]
 }
 
-pub(in crate::methods_report) fn describe_multiple_row_tests(s: &MultipleRowTestsSpec, res: &ResultSheet) -> Vec<ReportBlock> {
+pub(crate) fn describe_multiple_row_tests(s: &MultipleRowTestsSpec, res: &ResultSheet) -> Vec<ReportBlock> {
     let effective_paired = s.paired || s.lognormal_mode == LognormalRowTestMode::RatioPaired;
     let family = match (s.lognormal_mode, effective_paired, s.nonparametric, s.assume_equal_sd) {
         (LognormalRowTestMode::RatioPaired, _, _, _) => {
@@ -398,7 +398,7 @@ pub(in crate::methods_report) fn describe_multiple_row_tests(s: &MultipleRowTest
 
 /// Shared multiplicity description for non-ANOVA analyses (row-wise t-tests, survival pairwise)
 /// that strip CI reporting and map ANOVA-only post-hoc methods onto Sidak/Bonferroni.
-pub(in crate::methods_report) fn describe_non_anova_multiplicity_runs(
+pub(crate) fn describe_non_anova_multiplicity_runs(
     mult: &MultiplicitySpec,
     none_msg: &str,
     fisher_lsd_msg: &str,
