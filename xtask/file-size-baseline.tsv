@@ -26,7 +26,6 @@ crates/doc/src/param_spellings.rs	1590
 crates/doc/src/project.rs	1486
 crates/doc/src/schema.rs	1433
 crates/engine/src/cmd/command.rs	2058
-crates/engine/src/cmd/table/structure.rs	1343
 crates/engine/src/examples.rs	1477
 crates/engine/src/lib.rs	1633
 crates/engine/tests/core_suite/dag_and_links.rs	2556
@@ -113,14 +112,10 @@ crates/ui-egui/src/egui_shell/import_preview.rs	1224
 crates/ui-egui/src/egui_shell/info_view.rs	1390
 crates/ui-egui/src/egui_shell/inspect_bridge/input.rs	1610
 crates/ui-egui/src/egui_shell/intents/mod.rs	1690
-crates/ui-egui/src/egui_shell/leading_dock/tree_rows.rs	1293
 crates/ui-egui/src/egui_shell/plate_editor.rs	1259
 crates/ui-egui/src/egui_shell/stats_modals/analyze_picker.rs	1212
-crates/ui-egui/src/egui_shell/stats_modals/stat_params.rs	1352
 crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/advanced_mv_heatmap.rs	1280
-crates/ui-egui/src/egui_shell/trailing_studio/helpers.rs	1869
 crates/ui-egui/src/egui_shell/trailing_studio/mod.rs	1750
-crates/ui-egui/src/egui_shell/ui_kit/modal_kit.rs	1206
 crates/ui-egui/src/egui_shell/ui_kit/tests.rs	1596
 crates/ui-egui/src/egui_shell/welcome_hub/mod.rs	1210
 crates/ui-egui/src/lib.rs	2220
