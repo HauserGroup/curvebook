@@ -95,6 +95,7 @@ fn r032_cargo_toml_defines_default_empty_and_decouples_heavy_crates() -> Result<
         "curvebook-render",
         "curvebook-tools",
         "curvebook-text",
+        "curvebook-transform-core",
         "curvebook-transform",
         "curvebook-ui-nav",
         "egui",
