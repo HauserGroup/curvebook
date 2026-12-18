@@ -15,41 +15,11 @@ use serde_json::{Map, Value, json};
 
 use super::edit_params::default_true_flag;
 
+pub use curvebook_ui_kit::ThumbnailGlyphKind;
+
 // ============================================================================
 // Change Graph Type Gallery Metadata & Dialog State
 // ============================================================================
-
-/// Thumbnail glyph kind rendered in the first-visit `Change Graph Type` chooser and inline gallery.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum ThumbnailGlyphKind {
-    Scatter,
-    ScatterLine,
-    BarReplicates,
-    BeforeAfter,
-    BoxWhisker,
-    Violin,
-    Raincloud,
-    AlignedDot,
-    GroupedInterleaved,
-    StackedBar,
-    GroupedSuperimposed,
-    KaplanMeier,
-    Donut,
-    BubbleScatter,
-    Heatmap,
-    Volcano,
-    BlandAltman,
-    RocCurve,
-    ForestPlot,
-    ResidualPlot,
-    NormalQqPlot,
-    LognormalQqPlot,
-    Histogram,
-    CumulativeFrequency,
-    Dendrogram,
-    PcaBiplot,
-    EstimationPlot,
-}
 
 /// UI metadata entry in the `Change Graph Type` schematic thumbnail chooser, backed by a single
 /// engine [`GraphPreset`].

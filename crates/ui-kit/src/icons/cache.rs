@@ -15,7 +15,7 @@ const MAX_CACHED_ICON_TEXTURES: usize = 512;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum IconCacheTarget {
     Icon(IconId, IconWeight),
-    Thumbnail(crate::dialogs_canvas::ThumbnailGlyphKind),
+    Thumbnail(crate::thumbnail_glyph::ThumbnailGlyphKind),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -112,7 +112,7 @@ fn get_or_insert_cached_texture(
 }
 
 /// Return (or upload and cache) the alpha-mask [`TextureHandle`] for `(id, effective_weight, phys_w, phys_h)`
-/// stored in `egui::Context` temporary storage (following [`crate::egui_shell::brand`]'s caching pattern).
+/// stored in `egui::Context` temporary storage.
 ///
 /// # Errors
 /// Returns [`SvgIconError`] if parsing or rasterization fails.
@@ -232,7 +232,7 @@ pub fn paint_icon_with_palette_at(painter: &Painter, center: egui::Pos2, size_pt
 /// Returns [`SvgIconError`] if parsing or rasterization fails.
 pub fn thumbnail_texture(
     ctx: &Context,
-    kind: crate::dialogs_canvas::ThumbnailGlyphKind,
+    kind: crate::thumbnail_glyph::ThumbnailGlyphKind,
     palette: IconPalette,
     phys_w: u16,
     phys_h: u16,
@@ -253,8 +253,8 @@ pub fn thumbnail_texture(
 pub fn try_paint_thumbnail(
     painter: &Painter,
     rect: Rect,
-    kind: crate::dialogs_canvas::ThumbnailGlyphKind,
-    tokens: &crate::egui_shell::Tokens,
+    kind: crate::thumbnail_glyph::ThumbnailGlyphKind,
+    tokens: &crate::tokens::Tokens,
 ) -> Result<(), SvgIconError> {
     let Some((paint_rect, phys_w, phys_h)) = snap_icon_rect(painter.ctx(), rect) else {
         return Ok(());
@@ -267,7 +267,7 @@ pub fn try_paint_thumbnail(
 }
 
 /// Paint schematic graph-type thumbnail `kind` inside `rect`, failing silently on invalid rect.
-pub fn paint_thumbnail(painter: &Painter, rect: Rect, kind: crate::dialogs_canvas::ThumbnailGlyphKind, tokens: &crate::egui_shell::Tokens) {
+pub fn paint_thumbnail(painter: &Painter, rect: Rect, kind: crate::thumbnail_glyph::ThumbnailGlyphKind, tokens: &crate::tokens::Tokens) {
     let _ = try_paint_thumbnail(painter, rect, kind, tokens);
 }
 

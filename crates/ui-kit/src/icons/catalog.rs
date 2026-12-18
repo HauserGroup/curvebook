@@ -60,7 +60,7 @@ impl ToolbarIconInk {
     /// Resolve this ink to its theme colour (`Neutral` uses the softer Flexoki `icon_ink_neutral`
     /// so neutral peers recede cleanly behind the 3-tone coloured landmarks).
     #[must_use]
-    pub const fn color(self, tokens: &crate::egui_shell::Tokens) -> Color32 {
+    pub const fn color(self, tokens: &crate::tokens::Tokens) -> Color32 {
         match self {
             Self::Neutral => tokens.icon_ink_neutral,
             Self::Blue => tokens.icon_ink_blue,
@@ -107,20 +107,7 @@ macro_rules! define_icon_registry {
         }
 
         /// Declarative icon registry table (`V8.2`).
-        pub const ICON_REGISTRY: &[IconSpec] = &[
-            $(
-                IconSpec {
-                    id: IconId::$variant,
-                    name: $name,
-                    regular_asset_path: concat!("assets/ui/icons/", $reg_path),
-                    regular_svg: include_str!(concat!("../../../../../assets/ui/icons/", $reg_path)),
-                    fill_asset_path: define_icon_registry!(@opt_path $fill_path),
-                    fill_svg: define_icon_registry!(@opt_svg $fill_path),
-                    toolbar_asset_path: define_icon_registry!(@opt_path $tb_path),
-                    toolbar_svg: define_icon_registry!(@opt_svg $tb_path),
-                },
-            )*
-        ];
+        pub const ICON_REGISTRY: &[IconSpec] = &[$(*IconId::$variant.spec()),*];
 
         impl IconId {
             /// Complete ordered list of all registered icon IDs.
@@ -129,25 +116,27 @@ macro_rules! define_icon_registry {
             /// Look up this icon's declarative [`IconSpec`].
             #[must_use]
             pub const fn spec(self) -> &'static IconSpec {
-                let mut idx = 0usize;
-                while idx < ICON_REGISTRY.len() {
-                    if matches_icon_id(ICON_REGISTRY[idx].id, self) {
-                        return &ICON_REGISTRY[idx];
-                    }
-                    idx += 1;
+                match self {
+                    $(
+                        Self::$variant => &IconSpec {
+                            id: IconId::$variant,
+                            name: $name,
+                            regular_asset_path: concat!("assets/ui/icons/", $reg_path),
+                            regular_svg: include_str!(concat!("../../../../assets/ui/icons/", $reg_path)),
+                            fill_asset_path: define_icon_registry!(@opt_path $fill_path),
+                            fill_svg: define_icon_registry!(@opt_svg $fill_path),
+                            toolbar_asset_path: define_icon_registry!(@opt_path $tb_path),
+                            toolbar_svg: define_icon_registry!(@opt_svg $tb_path),
+                        },
+                    )*
                 }
-                &ICON_REGISTRY[0]
             }
         }
     };
     (@opt_path None) => { None };
     (@opt_path ($p:literal)) => { Some(concat!("assets/ui/icons/", $p)) };
     (@opt_svg None) => { None };
-    (@opt_svg ($p:literal)) => { Some(include_str!(concat!("../../../../../assets/ui/icons/", $p))) };
-}
-
-const fn matches_icon_id(a: IconId, b: IconId) -> bool {
-    (a as usize) == (b as usize)
+    (@opt_svg ($p:literal)) => { Some(include_str!(concat!("../../../../assets/ui/icons/", $p))) };
 }
 
 define_icon_registry! {
@@ -331,11 +320,11 @@ pub fn graph_sheet_icon(gs: &curvebook_doc::GraphSheet) -> IconId {
     }
 }
 
-/// Declarative descriptor linking a [`ThumbnailGlyphKind`](crate::dialogs_canvas::ThumbnailGlyphKind)
+/// Declarative descriptor linking a [`ThumbnailGlyphKind`](crate::thumbnail_glyph::ThumbnailGlyphKind)
 /// to its tracked two-colour schematic SVG asset (`docs/design-language.md` §7, V8.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ThumbnailSpec {
-    pub kind: crate::dialogs_canvas::ThumbnailGlyphKind,
+    pub kind: crate::thumbnail_glyph::ThumbnailGlyphKind,
     pub name: &'static str,
     pub asset_path: &'static str,
     pub svg: &'static str,
@@ -348,16 +337,22 @@ macro_rules! define_thumbnail_registry {
         ),* $(,)?
     ) => {
         /// Complete declarative registry of two-colour graph-type thumbnail SVGs (`V8.2`).
-        pub const THUMBNAIL_REGISTRY: &[ThumbnailSpec] = &[
-            $(
-                ThumbnailSpec {
-                    kind: crate::dialogs_canvas::ThumbnailGlyphKind::$variant,
-                    name: $name,
-                    asset_path: concat!("assets/ui/thumbnails/", $path),
-                    svg: include_str!(concat!("../../../../../assets/ui/thumbnails/", $path)),
-                },
-            )*
-        ];
+        pub const THUMBNAIL_REGISTRY: &[ThumbnailSpec] = &[$(*thumbnail_spec(crate::thumbnail_glyph::ThumbnailGlyphKind::$variant)),*];
+
+        /// Look up the [`ThumbnailSpec`] for `kind`.
+        #[must_use]
+        pub const fn thumbnail_spec(kind: crate::thumbnail_glyph::ThumbnailGlyphKind) -> &'static ThumbnailSpec {
+            match kind {
+                $(
+                    crate::thumbnail_glyph::ThumbnailGlyphKind::$variant => &ThumbnailSpec {
+                        kind: crate::thumbnail_glyph::ThumbnailGlyphKind::$variant,
+                        name: $name,
+                        asset_path: concat!("assets/ui/thumbnails/", $path),
+                        svg: include_str!(concat!("../../../../assets/ui/thumbnails/", $path)),
+                    },
+                )*
+            }
+        }
     };
 }
 
@@ -389,19 +384,6 @@ define_thumbnail_registry! {
     Dendrogram => ("dendrogram", "dendrogram.svg"),
     PcaBiplot => ("pca_biplot", "pca_biplot.svg"),
     EstimationPlot => ("estimation_plot", "estimation_plot.svg"),
-}
-
-/// Look up the [`ThumbnailSpec`] for `kind`.
-#[must_use]
-pub const fn thumbnail_spec(kind: crate::dialogs_canvas::ThumbnailGlyphKind) -> &'static ThumbnailSpec {
-    let mut idx = 0usize;
-    while idx < THUMBNAIL_REGISTRY.len() {
-        if (THUMBNAIL_REGISTRY[idx].kind as usize) == (kind as usize) {
-            return &THUMBNAIL_REGISTRY[idx];
-        }
-        idx += 1;
-    }
-    &THUMBNAIL_REGISTRY[0]
 }
 
 impl IconId {
