@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use curvebook_math::SafeClamp;
 use curvebook_platform::process::DEFAULT_MAX_OUTPUT_BYTES;
+use serde::{Deserialize, Serialize};
 
 use super::{
     CandidateOutcome, OsAdapterStatus, OsCommandCandidate, ProcessBounds, StageDirGuard, run_candidate, run_candidate_with_stdio,
@@ -9,6 +10,15 @@ use super::{
 };
 #[cfg(all(unix, not(target_os = "macos")))]
 use super::{STAGE_DIR_COUNTER, stage_dir_nonce};
+
+/// Generated print spool artifact returned by `PrintJobSpec::spool_pdf`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PrintSpoolOutput {
+    pub pdf_bytes: Vec<u8>,
+    pub page_count: usize,
+    pub page_sizes_pt: Vec<(f64, f64)>,
+    pub scale_percent: f64,
+}
 
 /// Discover configured OS print queue names (`lpstat -a` on Unix/macOS, `Get-Printer` on Windows),
 /// returning an empty `Vec` gracefully when no spooler is available.

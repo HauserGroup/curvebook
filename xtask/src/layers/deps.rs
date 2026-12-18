@@ -49,6 +49,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("i18n", Class::Layer(4)),
     ("engine", Class::Layer(5)),
     ("ui-kit", Class::Layer(6)),
+    ("ui-os", Class::Layer(6)),
     ("ui-egui", Class::Layer(6)),
     ("mcp", Class::Layer(6)),
     ("testkit", Class::Testkit),
@@ -67,6 +68,7 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["render", "svg"],
     &["render", "pdf"],
     &["ui-kit", "ui-egui"],
+    &["ui-os", "ui-egui"],
 ];
 pub const UI_CRATES: &[&str] = &["egui*", "epaint*", "emath", "ecolor", "eframe", "winit", "rfd", "wgpu*", "bevy*"];
 pub const UI_MIN_LAYER: u8 = 6;
@@ -83,7 +85,7 @@ pub const ALLOWED_RAW_AMBIENT_FS_BASELINE: &[&str] = &[
     "crates/engine/src/services/formats.rs",
     "crates/format/src/recovery/backend_dir.rs",
     "crates/format/src/recovery/lease.rs",
-    "crates/ui-egui/src/font_discovery.rs",
+    "crates/ui-os/src/font_discovery.rs",
 ];
 
 #[must_use]

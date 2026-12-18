@@ -1211,6 +1211,7 @@ dependencies = [
  "curvebook-transform",
  "curvebook-ui-egui",
  "curvebook-ui-kit",
+ "curvebook-ui-os",
  "egui",
  "egui_kittest",
  "fontdb",
@@ -1221,7 +1222,6 @@ dependencies = [
  "serde",
  "serde_json",
  "unicode-normalization",
- "zbus",
 ]
 
 [[package]]
@@ -1233,6 +1233,26 @@ dependencies = [
  "curvebook-text",
  "egui",
  "serde",
+]
+
+[[package]]
+name = "curvebook-ui-os"
+version = "0.2.0"
+dependencies = [
+ "curvebook-chart",
+ "curvebook-doc",
+ "curvebook-engine",
+ "curvebook-format",
+ "curvebook-math",
+ "curvebook-palette",
+ "curvebook-pdf",
+ "curvebook-platform",
+ "curvebook-render",
+ "curvebook-svg",
+ "curvebook-ui-os",
+ "serde",
+ "serde_json",
+ "zbus",
 ]
 
 [[package]]

@@ -3235,12 +3235,12 @@ impl CustomBundleCaptureAdapter {
 }
 
 impl PlatformClipboardAdapter for CustomBundleCaptureAdapter {
-    fn write_text(&self, _text: &str) -> Result<OsAdapterStatus, curvebook_ui_egui::UiError> {
-        Self::ok("text captured").map_err(curvebook_ui_egui::UiError::Clipboard)
+    fn write_text(&self, _text: &str) -> Result<OsAdapterStatus, curvebook_ui_egui::UiOsError> {
+        Self::ok("text captured").map_err(curvebook_ui_egui::UiOsError::Clipboard)
     }
-    fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, curvebook_ui_egui::UiError> {
-        err_s(self.captured.write_or_recover()).map_err(curvebook_ui_egui::UiError::Clipboard)?.push(bundle.clone());
-        Self::ok("bundle captured").map_err(curvebook_ui_egui::UiError::Clipboard)
+    fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, curvebook_ui_egui::UiOsError> {
+        err_s(self.captured.write_or_recover()).map_err(curvebook_ui_egui::UiOsError::Clipboard)?.push(bundle.clone());
+        Self::ok("bundle captured").map_err(curvebook_ui_egui::UiOsError::Clipboard)
     }
 }
 

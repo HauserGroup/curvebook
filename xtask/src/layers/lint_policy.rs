@@ -15,7 +15,7 @@ const SPECIAL_INTEGRATION_BINARIES: &[(&str, &str)] = &[
     ("crates/fit", "nist_strd"),
     ("apps/curvebook", "control_loopback"),
     ("apps/curvebook", "desktop_host_loop"),
-    ("crates/ui-egui", "macos_clipboard_live"),
+    ("crates/ui-os", "macos_clipboard_live"),
     ("crates/ui-egui", "install_fonts"),
     ("xtask", "docs_site"),
 ];

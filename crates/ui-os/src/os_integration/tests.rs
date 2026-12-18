@@ -5,7 +5,7 @@ use super::{
     ClipboardBundle, OsAdapterAvailability, OsCommandCandidate, read_os_pasteboard_with, submit_os_print_bytes_with, submit_os_print_job,
     write_os_clipboard_bundle_with, write_os_pasteboard_with,
 };
-use crate::{PrintJobSpec, PrintSpoolOutput};
+use crate::PrintSpoolOutput;
 
 #[test]
 fn os_adapters_handle_missing_tools_and_invalid_inputs_safely() -> Result<(), Box<dyn std::error::Error>> {
@@ -26,12 +26,8 @@ fn os_adapters_handle_missing_tools_and_invalid_inputs_safely() -> Result<(), Bo
     let bad_spool = PrintSpoolOutput { pdf_bytes: b"not-a-pdf".to_vec(), page_count: 0, page_sizes_pt: Vec::new(), scale_percent: 100.0 };
     assert!(submit_os_print_job(&bad_spool, None).is_err());
 
-    let valid_spool = PrintSpoolOutput {
-        pdf_bytes: b"%PDF-1.7\n%%EOF\n".to_vec(),
-        page_count: 1,
-        page_sizes_pt: vec![(100.0, 100.0)],
-        scale_percent: PrintJobSpec::default().scale_percent,
-    };
+    let valid_spool =
+        PrintSpoolOutput { pdf_bytes: b"%PDF-1.7\n%%EOF\n".to_vec(), page_count: 1, page_sizes_pt: vec![(100.0, 100.0)], scale_percent: 100.0 };
     assert!(submit_os_print_job(&valid_spool, Some("-malicious-flag")).is_err());
     assert!(submit_os_print_job(&valid_spool, Some("   ")).is_err());
 

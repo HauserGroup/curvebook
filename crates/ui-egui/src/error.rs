@@ -79,6 +79,16 @@ impl From<serde_json::Error> for UiError {
     }
 }
 
+impl From<curvebook_ui_os::UiOsError> for UiError {
+    fn from(value: curvebook_ui_os::UiOsError) -> Self {
+        match value {
+            curvebook_ui_os::UiOsError::Io { context, source } => Self::Io { context, source },
+            curvebook_ui_os::UiOsError::Clipboard(msg) => Self::Clipboard(msg),
+            curvebook_ui_os::UiOsError::Print(msg) | curvebook_ui_os::UiOsError::Launcher(msg) => Self::InvalidParam(msg),
+        }
+    }
+}
+
 impl From<UiError> for String {
     fn from(value: UiError) -> Self {
         value.to_string()

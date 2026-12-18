@@ -10,26 +10,27 @@ use std::sync::{Arc, OnceLock};
 
 use curvebook_platform::fs::{read_regular_file_bytes_if_exists, read_regular_file_utf8};
 
-pub(crate) const MAX_FONT_FILE_BYTES: usize = 48 * 1024 * 1024;
-pub(crate) const MAX_MANIFEST_BYTES: usize = 256 * 1024;
-pub(crate) const MAX_ENV_FONT_FILES: usize = 48;
-pub(crate) const MAX_OS_FONT_FILES: usize = 36;
-pub(crate) const MAX_TOTAL_FONT_BYTES: usize = 256 * 1024 * 1024;
-pub(crate) const MAX_DIR_DEPTH: usize = 3;
+pub const MAX_FONT_FILE_BYTES: usize = 48 * 1024 * 1024;
+pub const MAX_MANIFEST_BYTES: usize = 256 * 1024;
+pub const MAX_ENV_FONT_FILES: usize = 48;
+pub const MAX_OS_FONT_FILES: usize = 36;
+pub const MAX_TOTAL_FONT_BYTES: usize = 256 * 1024 * 1024;
+pub const MAX_DIR_DEPTH: usize = 3;
 
 #[derive(Debug, Clone)]
-pub(crate) struct DiscoveredFont {
-    pub(crate) label: String,
-    pub(crate) bytes: Arc<Vec<u8>>,
+pub struct DiscoveredFont {
+    pub label: String,
+    pub bytes: Arc<Vec<u8>>,
 }
 
-pub(crate) fn is_sfnt_extension(path: &Path) -> bool {
+#[must_use]
+pub fn is_sfnt_extension(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
         ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf") || ext.eq_ignore_ascii_case("ttc") || ext.eq_ignore_ascii_case("otc")
     })
 }
 
-pub(crate) fn read_font_bytes_bounded(path: &Path, remaining_budget: &mut usize, reject_symlink: bool) -> Option<Arc<Vec<u8>>> {
+pub fn read_font_bytes_bounded(path: &Path, remaining_budget: &mut usize, reject_symlink: bool) -> Option<Arc<Vec<u8>>> {
     if reject_symlink && !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file()) {
         return None;
     }
@@ -48,7 +49,7 @@ pub(crate) fn read_font_bytes_bounded(path: &Path, remaining_budget: &mut usize,
 /// Discover bounded SFNT font blobs inside `dir` (supporting `fonts/manifest.txt`, `manifest.txt`,
 /// and bounded recursive subdirectory traversal with strict symlink and canonical containment checks).
 #[must_use]
-pub(crate) fn discover_env_fonts_in_dir(dir: &Path) -> Vec<DiscoveredFont> {
+pub fn discover_env_fonts_in_dir(dir: &Path) -> Vec<DiscoveredFont> {
     let mut loaded_paths = HashSet::new();
     let mut out = Vec::new();
     let mut remaining_budget = MAX_TOTAL_FONT_BYTES;
@@ -126,7 +127,8 @@ pub(crate) fn discover_env_fonts_in_dir(dir: &Path) -> Vec<DiscoveredFont> {
     out
 }
 
-pub(crate) fn cached_host_fonts() -> &'static [DiscoveredFont] {
+#[must_use]
+pub fn cached_host_fonts() -> &'static [DiscoveredFont] {
     static HOST_FONTS: OnceLock<Vec<DiscoveredFont>> = OnceLock::new();
     HOST_FONTS.get_or_init(discover_host_fonts)
 }

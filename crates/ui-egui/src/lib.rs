@@ -14,7 +14,7 @@ pub mod dialogs_canvas;
 pub mod egui_shell;
 pub mod error;
 pub mod font_book;
-pub(crate) mod font_discovery;
+pub(crate) use curvebook_ui_os::font_discovery;
 pub mod grid_view;
 mod headless_render;
 pub mod i18n;
@@ -23,7 +23,7 @@ pub mod inspect;
 pub mod interaction;
 pub mod menus;
 pub mod modal_predicates;
-pub mod os_integration;
+pub use curvebook_ui_os::{UiOsError, os_integration};
 pub mod power_wizard;
 pub mod search_engine;
 pub mod search_match;
@@ -1134,28 +1134,28 @@ impl UiApp {
         if !self.clipboard_adapter.is_custom && self.is_human_path_only() {
             return Ok(OsAdapterStatus::unavailable("os-pasteboard", "live OS pasteboard disabled under human_path_only without stub adapter"));
         }
-        self.clipboard_adapter.adapter.write_text(text)
+        Ok(self.clipboard_adapter.adapter.write_text(text)?)
     }
 
     pub(crate) fn write_clipboard_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, UiError> {
         if !self.clipboard_adapter.is_custom && self.is_human_path_only() {
             return Ok(OsAdapterStatus::unavailable("os-pasteboard", "live OS pasteboard disabled under human_path_only without stub adapter"));
         }
-        self.clipboard_adapter.adapter.write_bundle(bundle)
+        Ok(self.clipboard_adapter.adapter.write_bundle(bundle)?)
     }
 
     pub(crate) fn read_clipboard_text(&self) -> Result<OsAdapterStatus, UiError> {
         if !self.clipboard_adapter.is_custom && self.is_human_path_only() {
             return Ok(OsAdapterStatus::unavailable("os-pasteboard", "live OS pasteboard disabled under human_path_only without stub adapter"));
         }
-        self.clipboard_adapter.adapter.read_text()
+        Ok(self.clipboard_adapter.adapter.read_text()?)
     }
 
     pub(crate) fn read_clipboard_image(&self) -> Result<Option<Vec<u8>>, UiError> {
         if !self.clipboard_adapter.is_custom && self.is_human_path_only() {
             return Ok(None);
         }
-        self.clipboard_adapter.adapter.read_image_bytes()
+        Ok(self.clipboard_adapter.adapter.read_image_bytes()?)
     }
 
     /// Borrow the remembered recent files and folders list (`R10.32`).

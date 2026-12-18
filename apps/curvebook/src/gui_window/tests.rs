@@ -233,21 +233,21 @@ struct TestGuiClipboard {
 }
 
 impl crate::desktop_host::OsClipboardAdapter for TestGuiClipboard {
-    fn write_text(&self, _text: &str) -> Result<curvebook_ui_egui::OsAdapterStatus, curvebook_ui_egui::UiError> {
+    fn write_text(&self, _text: &str) -> Result<curvebook_ui_egui::OsAdapterStatus, curvebook_ui_egui::UiOsError> {
         if self.fail_writes {
-            return Err(curvebook_ui_egui::UiError::Clipboard(String::from("pasteboard write denied")));
+            return Err(curvebook_ui_egui::UiOsError::Clipboard(String::from("pasteboard write denied")));
         }
         Ok(self.status())
     }
 
-    fn write_bundle(&self, _bundle: &curvebook_ui_egui::ClipboardBundle) -> Result<curvebook_ui_egui::OsAdapterStatus, curvebook_ui_egui::UiError> {
+    fn write_bundle(&self, _bundle: &curvebook_ui_egui::ClipboardBundle) -> Result<curvebook_ui_egui::OsAdapterStatus, curvebook_ui_egui::UiOsError> {
         if self.fail_writes {
-            return Err(curvebook_ui_egui::UiError::Clipboard(String::from("bundle write denied")));
+            return Err(curvebook_ui_egui::UiOsError::Clipboard(String::from("bundle write denied")));
         }
         Ok(self.status())
     }
 
-    fn read_text(&self) -> Result<curvebook_ui_egui::OsAdapterStatus, curvebook_ui_egui::UiError> {
+    fn read_text(&self) -> Result<curvebook_ui_egui::OsAdapterStatus, curvebook_ui_egui::UiOsError> {
         Ok(curvebook_ui_egui::OsAdapterStatus::unavailable("mock", "empty"))
     }
 }

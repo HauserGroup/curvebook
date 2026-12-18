@@ -51,7 +51,7 @@ pub(crate) fn validate_external_url_with_doi(url: &str, concept_doi: Option<&str
     Err(format!("external URL `{url}` is not on CurveBook's exact-match allowlist"))
 }
 
-/// Injectable platform URL opener used by [`crate::UiApp`] for allowlisted external links.
+/// Injectable platform URL opener used by `UiApp` for allowlisted external links.
 ///
 /// Interactive desktop sessions install [`SystemPlatformUrlOpener::live`], while headless and
 /// test sessions keep the default [`SystemPlatformUrlOpener::guarded`] or install `StubPlatformUrlOpener`.

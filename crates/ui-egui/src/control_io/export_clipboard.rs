@@ -26,6 +26,8 @@ use super::params::{
 use super::transport::MAX_CONTROL_LINE_BYTES;
 use super::{ControlCallError, engine_error_detail};
 
+pub use curvebook_ui_os::PrintSpoolOutput;
+
 const CROP_MARGIN_PT: f64 = 18.0;
 
 /// Physical-size print spool specification (`docs/implementation/graphing-and-layouts.md`).
@@ -43,15 +45,6 @@ impl Default for PrintJobSpec {
     fn default() -> Self {
         Self { sheet_ids: Vec::new(), scale_percent: 100.0, crop_marks: false, bleed_pt: 0.0, color_space: PdfColorSpace::Srgb, title: None }
     }
-}
-
-/// Generated print spool artifact returned by [`PrintJobSpec::spool_pdf`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PrintSpoolOutput {
-    pub pdf_bytes: Vec<u8>,
-    pub page_count: usize,
-    pub page_sizes_pt: Vec<(f64, f64)>,
-    pub scale_percent: f64,
 }
 
 impl PrintJobSpec {

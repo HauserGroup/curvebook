@@ -26,8 +26,8 @@ fn macos_live_pasteboard_de_de_tsv_formula_and_bundle_roundtrip() {
 
     use curvebook_doc::{Cell, CellCoord, ColumnDesignHint, ColumnTable, DataSheet, GraphKind, GraphSheet, ProjectDocument, TableArchetype};
     use curvebook_engine::Session;
-    use curvebook_ui_egui::{
-        ClipboardBundle, FIGURE_CLIPBOARD_DPI, OsAdapterAvailability, UiApp, read_os_clipboard_pdf_bytes, read_os_clipboard_text, read_os_pasteboard,
+    use curvebook_ui_os::{
+        ClipboardBundle, FIGURE_CLIPBOARD_DPI, OsAdapterAvailability, read_os_clipboard_pdf_bytes, read_os_clipboard_text, read_os_pasteboard,
         write_os_clipboard_bundle, write_os_pasteboard,
     };
 
@@ -131,23 +131,26 @@ fn macos_live_pasteboard_de_de_tsv_formula_and_bundle_roundtrip() {
     let bundle_text = read_os_clipboard_text().ok().unwrap_or_default();
     assert!(!bundle_text.contains("<svg"), "figure clipboard bundle must not expose raw <svg> XML as plain text, got {bundle_text:?}");
 
-    // Also verify a multi-panel LayoutSheet bundle via UiApp roundtrips exact %PDF-1.7 without plain-text SVG.
-    let mut app = UiApp::new();
-    app.execute_command("sheet.createData", serde_json::json!({ "sheet_id": "d-ui", "kind": "xy", "title": "Assay", "auto_graph": true }))
+    // Also verify a multi-panel LayoutSheet bundle via Session roundtrips exact %PDF-1.7 without plain-text SVG.
+    let mut session = Session::new();
+    session
+        .execute_as_ui("sheet.createData", serde_json::json!({ "sheet_id": "d-ui", "kind": "xy", "title": "Assay", "auto_graph": true }))
         .expect("data");
-    app.execute_command("table.setCell", serde_json::json!({ "sheet_id": "d-ui", "row": 0, "col": 0, "value": 1.0 })).expect("x0");
-    app.execute_command("table.setCell", serde_json::json!({ "sheet_id": "d-ui", "row": 0, "col": 1, "value": 10.0 })).expect("y0");
-    app.execute_command("table.setCell", serde_json::json!({ "sheet_id": "d-ui", "row": 1, "col": 0, "value": 2.0 })).expect("x1");
-    app.execute_command("table.setCell", serde_json::json!({ "sheet_id": "d-ui", "row": 1, "col": 1, "value": 25.0 })).expect("y1");
-    let graph_id = app.session().document().graph_sheets.first().expect("graph sheet").id.clone();
-    app.execute_command("layout.create", serde_json::json!({ "sheet_id": "layout-ui", "title": "Figure Layout", "preset": "double_column" }))
+    session.execute_as_ui("table.setCell", serde_json::json!({ "sheet_id": "d-ui", "row": 0, "col": 0, "value": 1.0 })).expect("x0");
+    session.execute_as_ui("table.setCell", serde_json::json!({ "sheet_id": "d-ui", "row": 0, "col": 1, "value": 10.0 })).expect("y0");
+    session.execute_as_ui("table.setCell", serde_json::json!({ "sheet_id": "d-ui", "row": 1, "col": 0, "value": 2.0 })).expect("x1");
+    session.execute_as_ui("table.setCell", serde_json::json!({ "sheet_id": "d-ui", "row": 1, "col": 1, "value": 25.0 })).expect("y1");
+    let graph_id = session.document().graph_sheets.first().expect("graph sheet").id.clone();
+    session
+        .execute_as_ui("layout.create", serde_json::json!({ "sheet_id": "layout-ui", "title": "Figure Layout", "preset": "double_column" }))
         .expect("create layout");
-    app.execute_command(
-        "layout.addPanel",
-        serde_json::json!({ "sheet_id": "layout-ui", "kind": "graph", "graph_sheet_id": graph_id, "bounds_pt": { "x": 12.0, "y": 12.0, "width": 180.0, "height": 140.0 } }),
-    )
-    .expect("add layout panel");
-    let layout_bundle = ClipboardBundle::from_sheet(app.session(), &"layout-ui".into(), 300).expect("layout bundle");
+    session
+        .execute_as_ui(
+            "layout.addPanel",
+            serde_json::json!({ "sheet_id": "layout-ui", "kind": "graph", "graph_sheet_id": graph_id, "bounds_pt": { "x": 12.0, "y": 12.0, "width": 180.0, "height": 140.0 } }),
+        )
+        .expect("add layout panel");
+    let layout_bundle = ClipboardBundle::from_sheet(&session, &"layout-ui".into(), 300).expect("layout bundle");
     let layout_status = write_os_clipboard_bundle(&layout_bundle).expect("write layout bundle");
     assert!(layout_status.available);
     assert_eq!(layout_status.availability, OsAdapterAvailability::Submitted);
