@@ -5,9 +5,9 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use super::OoxmlFigureImage;
-use crate::error::FormatError;
-use crate::xml::{XmlWriter, is_valid_xml10_char};
-use crate::zip::{ZipLimits, ZipWriter};
+use curvebook_format_core::error::FormatError;
+use curvebook_format_core::xml::{XmlWriter, is_valid_xml10_char};
+use curvebook_format_core::zip::{ZipLimits, ZipWriter};
 
 /// Fixed ISO-8601 timestamp used in `docProps/core.xml` for deterministic output.
 pub(crate) const FIXED_OOXML_TIMESTAMP: &str = "2026-01-01T00:00:00Z";
@@ -338,7 +338,7 @@ fn build_app_props_xml(app_name: &str) -> Result<Vec<u8>, FormatError> {
 #[cfg(test)]
 mod tests {
     use super::OoxmlXmlWriter;
-    use crate::error::FormatError;
+    use curvebook_format_core::error::FormatError;
 
     #[test]
     fn ooxml_xml_writer_sanitizes_invalid_chars_and_enforces_tag_matching() {

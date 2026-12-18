@@ -19,6 +19,7 @@ curvebook-palette = { workspace = true }
 curvebook-platform = { workspace = true }
 curvebook-doc = { workspace = true }
 curvebook-format-core = { workspace = true }
+curvebook-format-xlsx = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

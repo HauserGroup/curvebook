@@ -6,8 +6,8 @@ use curvebook_doc::{CellValue, DocError, MAX_DATA_SETS, MAX_ROWS, MAX_SUBCOLUMNS
 use quick_xml::Reader;
 use quick_xml::events::Event;
 
-use crate::csv::MAX_IMPORT_CELLS;
-use crate::error::FormatError;
+use curvebook_format_core::csv::MAX_IMPORT_CELLS;
+use curvebook_format_core::error::FormatError;
 
 use super::worksheet::{enter_depth, parse_cell_ref, parse_merge_cell_element, reader_offset, reserve_text_bytes};
 use super::{MAX_MERGED_RANGES_PER_SHEET, MAX_XLSX_SPARSE_MAP_BYTES, MergeRange, ParsedWorksheet};
@@ -123,7 +123,7 @@ pub(super) fn find_fast_merge_cells_slice(xml: &str) -> Option<(usize, &str)> {
     }
 
     let (open_lt, full_name, after_name) = found?;
-    let open_end_rel = crate::xml::find_xml_tag_end(xml.get(after_name..)?)?;
+    let open_end_rel = curvebook_format_core::xml::find_xml_tag_end(xml.get(after_name..)?)?;
     let open_gt = after_name + open_end_rel;
     let is_self_closing = xml.get(after_name..open_gt)?.trim_end_matches([' ', '\t', '\r', '\n']).ends_with('/');
     let slice_end = if is_self_closing {

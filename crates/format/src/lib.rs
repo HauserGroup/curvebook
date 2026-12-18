@@ -10,9 +10,9 @@
 
 pub use curvebook_format_core::{archive, csv, error, export_preflight, image_asset, preamble, thumbnail, xml, zip};
 pub(crate) use curvebook_format_core::{import_common, richtext};
+pub use curvebook_format_xlsx::{ooxml, xlsx};
 
 pub mod export;
-pub mod ooxml;
 pub mod plate;
 pub mod prism;
 pub mod pzfx;
@@ -21,7 +21,6 @@ pub mod registry;
 pub mod schemas;
 pub mod versioned;
 pub mod virtual_workspace;
-pub mod xlsx;
 
 pub use archive::{
     ArchiveKind, ArchiveManifest, AssetManifestEntry, MAX_ARCHIVE_ENTRY_BYTES, MAX_ARCHIVE_FILE_BYTES, MAX_ARCHIVE_UNCOMPRESSED_BYTES,

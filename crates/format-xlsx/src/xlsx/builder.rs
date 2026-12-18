@@ -8,9 +8,9 @@ use curvebook_doc::{
     Cell, CellValue, DataSheet, DocError, MAX_TITLE_BYTES, SheetId, SubcolumnMode, TableKind, truncate_utf8_to_bytes, validate_rows, validate_title,
 };
 
-use crate::csv::{MAX_IMPORT_CELLS, collapse_merged_header_rows, make_deterministic_split_id};
-use crate::error::{FormatError, ImportWarning, ImportWarningKind};
-use crate::import_common::{
+use curvebook_format_core::csv::{MAX_IMPORT_CELLS, collapse_merged_header_rows, make_deterministic_split_id};
+use curvebook_format_core::error::{FormatError, ImportWarning, ImportWarningKind};
+use curvebook_format_core::import_common::{
     TabularGridSource, assemble_tabular_datasheet, build_preamble_info_if_present, filter_tabular_rows_by_match, split_tabular_rows_by_column,
 };
 
