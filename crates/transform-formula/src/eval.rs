@@ -17,8 +17,9 @@ pub use super::context::{
     MultipleVariablesContext, ScalarEnv, TableEvalContext,
 };
 use super::window::try_eval_window_call;
-use crate::error::TransformError;
-use crate::formula::parser::{BinaryOp, Expr, FrameBound, UnaryOp, VarRef, WindowSpec, parse_formula};
+use curvebook_transform_core::TransformError;
+
+use crate::parser::{BinaryOp, Expr, FrameBound, UnaryOp, VarRef, WindowSpec, parse_formula};
 
 pub(super) fn broadcast_formula_value(
     val: FormulaValue,
@@ -65,7 +66,7 @@ pub fn eval_scalar_expr(expr: &Expr, ctx: &dyn FormulaContext) -> Result<Formula
 /// Evaluate a parsed [`Expr`] in a scalar (`row_count = 1`) environment while threading a
 /// persistent `rng_counter` so repeated per-cell `gauss()` / `rnd()` calls draw independent values
 /// (`CB-1231`) without paying the full `estimate_formula_row_ops` AST walk per cell (`CB-1229`).
-pub(crate) fn eval_scalar_expr_with_rng(expr: &Expr, ctx: &dyn FormulaContext, rng_counter: &mut u64) -> Result<FormulaValue, TransformError> {
+pub fn eval_scalar_expr_with_rng(expr: &Expr, ctx: &dyn FormulaContext, rng_counter: &mut u64) -> Result<FormulaValue, TransformError> {
     ctx.validate_context()?;
     let mut budget = FormulaEvalBudget::default();
     let rc = {
@@ -215,7 +216,7 @@ pub fn eval_column_expr_with_budget(
 /// Evaluate a parsed [`Expr`] across every row `0..ctx.row_count()`, threading a persistent
 /// `rng_counter` across columns so multi-column `gauss()` / `rnd()` evaluations advance one
 /// deterministic stream (`CB-1229`, `CB-1231`).
-pub(crate) fn eval_column_expr_with_rng(
+pub fn eval_column_expr_with_rng(
     expr: &Expr,
     ctx: &dyn FormulaContext,
     cancelled: Option<&AtomicBool>,
@@ -274,7 +275,7 @@ impl<'a> EvalRuntime<'a> {
     }
 
     pub(super) fn check_cancelled(&self) -> Result<(), TransformError> {
-        crate::sheet_helpers::check_cancelled(self.cancelled)
+        curvebook_transform_core::check_cancelled(self.cancelled)
     }
 
     pub(super) fn check_cancelled_periodic(&self, idx: usize) -> Result<(), TransformError> {
@@ -675,9 +676,34 @@ mod tests {
         FormulaContext, FormulaValue, ScalarEnv, TableEvalContext, eval_column_expr, eval_column_expr_with_limit, eval_scalar_expr,
         evaluate_formula_for_sheet,
     };
-    use crate::error::TransformError;
-    use crate::formula::parser::parse_formula;
-    use crate::test_helpers as th;
+    use crate::parser::parse_formula;
+    use curvebook_transform_core::TransformError;
+
+    mod th {
+        use curvebook_doc::{Cell, DataSheet, MultipleVariablesTable, TableArchetype, VariableRole};
+
+        pub(super) fn nums(vs: &[f64]) -> Vec<Cell> {
+            vs.iter().copied().map(Cell::number).collect()
+        }
+        pub(super) fn texts(vs: &[&str]) -> Vec<Cell> {
+            vs.iter().copied().map(Cell::text).collect()
+        }
+        pub(super) fn mv_sheet(id: &str, cols: &[(&str, Option<VariableRole>, Vec<Cell>)]) -> DataSheet {
+            let rows = cols.first().map_or(0, |(_, _, c)| c.len());
+            let mut mv = MultipleVariablesTable::new(cols.len(), rows).unwrap();
+            for (i, (title, role, cells)) in cols.iter().enumerate() {
+                mv.variables[i].title = (*title).to_owned();
+                if let Some(r) = role {
+                    mv.variables[i].lock_role(*r);
+                }
+                mv.variables[i].cells = cells.clone().into();
+            }
+            DataSheet::new(id, id, TableArchetype::MultipleVariables(mv)).unwrap()
+        }
+        pub(super) fn assert_close(actual: f64, expected: f64, tol: f64) {
+            assert!((actual - expected).abs() < tol, "expected {expected} ± {tol}, got {actual}");
+        }
+    }
 
     fn eval_s(expr: &str, s: &DataSheet) -> Vec<FormulaValue> {
         evaluate_formula_for_sheet(expr, s, None).unwrap()

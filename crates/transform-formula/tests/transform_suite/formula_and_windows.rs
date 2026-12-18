@@ -2,22 +2,16 @@
 //! DAG dependency tracking, Unicode lexer diagnostics, iterative AST drop, Kleene 3-valued logic,
 //! and derived-column `SelectAndTransform` formulas.
 
-use curvebook_doc::{
-    Cell, CellCoord, DataSheet, DerivedColumnFormula, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, InfoSheet, InternalLinkKind, LinkSource,
-    MultipleVariablesTable, PlacementMode, ResultCell, ResultTab, ResultTabKind, SheetCellRange, SheetId, TableArchetype, TableKind,
-    TransformAnalysisSpec,
-};
-use curvebook_transform::{
-    BinaryOp, DependencyTarget, Expr, FormulaValue, ImportPipelineOptions, ImportSourcePayload, ScalarEnv, SelectRule, TransformContext,
-    TransformError, UnaryOp, apply_import_link_pipeline, eval_scalar_expr, evaluate_calculated_variables, evaluate_data_sheet_calculated_variables,
-    evaluate_formula_for_sheet, execute_select, execute_select_with_derived, execute_transform, extract_dependencies, parse_formula,
-    validate_no_formula_cycle,
+use curvebook_doc::{Cell, DataSheet, InfoSheet, MultipleVariablesTable, TableArchetype};
+use curvebook_transform_formula::{
+    DependencyTarget, FormulaValue, TransformError, evaluate_calculated_variables, evaluate_data_sheet_calculated_variables,
+    evaluate_formula_for_sheet, extract_dependencies, parse_formula, validate_no_formula_cycle,
 };
 
 use crate::common::{
     ExpectVal::{self, Missing, Num},
-    FormulaInfoCase, RowCheck, as_mv, as_mv_mut, as_xy, assert_approx, assert_formula_first, assert_formula_rows, clipboard_spec, col_empty,
-    col_nums, empty, excl, info_with_numbers, mv_empty, mv_sheet, mv_table, num, result_sheet_with_tab, sheet, str_vec, txt, xy_single,
+    FormulaInfoCase, RowCheck, as_mv, as_mv_mut, assert_approx, assert_formula_first, assert_formula_rows, col_empty, col_nums, empty, excl,
+    info_with_numbers, mv_sheet, mv_table, num, sheet, txt,
 };
 
 fn build_assay_mv_sheet() -> (DataSheet, InfoSheet) {
@@ -302,72 +296,6 @@ fn r63_contextual_keywords_diagnostics_and_zero_row_safety() {
 }
 
 #[test]
-fn r63_select_and_transform_derived_columns_windowed_conditional_and_chained() {
-    let (s, info) = build_assay_mv_sheet();
-    let ctx = TransformContext { info_sheet: Some(&info), selected_data_sets: vec![2], ..Default::default() };
-
-    // 1. Derived columns referencing non-selected source columns + projecting to XY.
-    let spec = TransformAnalysisSpec::SelectAndTransform {
-        filter_formula: Some(String::from("Flag == 1")),
-        target_archetype: TableKind::Xy,
-        derived_columns: vec![
-            DerivedColumnFormula::new("FoldVsCtrl", "Response / mean(Response) FILTER (WHERE Role == \"Ctrl\") OVER (PARTITION BY Batch)"),
-            DerivedColumnFormula::new("FoldZ", "zscore(FoldVsCtrl) OVER (PARTITION BY Batch)"),
-        ],
-        complete_rows_only: false,
-        subject_column: None,
-        row_title_column: None,
-        contingency_count_column: None,
-        include_variable_name_prefixes: false,
-        roles: None,
-    };
-    let out = execute_transform(&s, &spec, &ctx).unwrap();
-    let xy = as_xy(&out.data_sheet);
-    assert_eq!(
-        (xy.x_title.as_str(), xy.data_sets.len(), xy.data_sets[0].title.as_str(), xy.data_sets[1].title.as_str(), xy.row_count()),
-        ("Time", 2, "FoldVsCtrl", "FoldZ", 6)
-    );
-
-    // 2. filter_formula referencing a derived column.
-    let spec_filter = TransformAnalysisSpec::SelectAndTransform {
-        filter_formula: Some(String::from("abs(RespZ) <= 1.0")),
-        target_archetype: TableKind::MultipleVariables,
-        derived_columns: vec![DerivedColumnFormula::new("RespZ", "zscore(Response) OVER (PARTITION BY Batch)")],
-        complete_rows_only: false,
-        subject_column: None,
-        row_title_column: None,
-        contingency_count_column: None,
-        include_variable_name_prefixes: false,
-        roles: None,
-    };
-    let mv_out = execute_transform(&s, &spec_filter, &TransformContext::default()).unwrap();
-    let out_mv = as_mv(&mv_out.data_sheet);
-    assert_eq!(out_mv.variables.len(), 7);
-    assert!(out_mv.row_count() < 8);
-    assert!((0..out_mv.row_count()).all(|r| out_mv.variables[6].cells[r].active_number().unwrap().abs() <= 1.0));
-
-    // 3. In-place column transform on XY source table.
-    let mut xy_s = xy_single("xy-src", &[1.0, 2.0, 3.0, 4.0], &[&[10.0, 20.0, 30.0, 40.0]]);
-    if let TableArchetype::Xy(t) = &mut xy_s.archetype {
-        t.x_title = String::from("Time");
-        t.data_sets[0].title = String::from("Signal");
-    }
-    let xy_derived = execute_select_with_derived(
-        &xy_s,
-        &[],
-        &[DerivedColumnFormula::new("Signal", "Signal - minif(Signal, X > 1)")],
-        TableKind::Xy,
-        &TransformContext::default(),
-    )
-    .unwrap();
-    let xy_after = as_xy(&xy_derived.data_sheet);
-    assert_eq!(xy_after.data_sets.len(), 1);
-    for (r, exp) in [(0, -10.0), (1, 0.0), (3, 20.0)] {
-        assert_approx(xy_after.data_sets[0].cells[r][0].active_number().unwrap(), exp, 1e-12);
-    }
-}
-
-#[test]
 fn audit_14_conditional_aggregates_canonical_arg_order_with_boolean_values() {
     // Regression for Audit #14: canonical `(values, condition)` order even when `values` is 0/1 and `condition` has values > 1.
     let s = mv_sheet("audit14-mv", &[("Reading", &[num(1.0), num(1.0), num(0.0)]), ("Flag", &[num(2.0), num(0.0), num(2.0)])]);
@@ -550,129 +478,6 @@ fn rv_55_column_e_and_named_constants_resolve_and_recalculate_in_dag() {
 }
 
 #[test]
-fn rv_58_word_not_binds_looser_than_comparisons_and_tighter_than_and_or() {
-    let ast_gt = parse_formula("not Dose > 5").unwrap();
-    assert!(matches!(ast_gt, Expr::Unary { op: UnaryOp::Not, expr: ref inner } if matches!(inner.as_ref(), Expr::Binary { op: BinaryOp::Gt, .. })));
-
-    let ast_and = parse_formula("not A == 1 and B == 2").unwrap();
-    let Expr::Binary { op: BinaryOp::And, left, right } = &ast_and else {
-        panic!("expected `(not (A == 1)) and (B == 2)`, got {ast_and:?}");
-    };
-    assert!(matches!(left.as_ref(), Expr::Unary { op: UnaryOp::Not, expr } if matches!(expr.as_ref(), Expr::Binary { op: BinaryOp::Eq, .. })));
-    assert!(matches!(right.as_ref(), Expr::Binary { op: BinaryOp::Eq, .. }));
-
-    assert_eq!(eval_scalar_expr(&ast_and, &ScalarEnv::new(vec![("A", 2.0), ("B", 2.0)], None)).unwrap().as_finite_f64(), Some(1.0));
-    assert_eq!(eval_scalar_expr(&ast_and, &ScalarEnv::new(vec![("A", 1.0), ("B", 2.0)], None)).unwrap().as_finite_f64(), Some(0.0));
-
-    let s = mv_sheet("rv58-sel", &[("Dose", &[num(0.0), num(3.0), num(5.0), num(10.0)])]);
-    let filtered =
-        execute_select(&s, &[SelectRule::Predicate(String::from("not Dose > 5"))], TableKind::MultipleVariables, &TransformContext::default())
-            .unwrap();
-    let kept: Vec<f64> = as_mv(&filtered.data_sheet).variables[0].cells.iter().filter_map(Cell::active_number).collect();
-    assert_eq!(kept, vec![0.0, 3.0, 5.0]);
-
-    // Symbolic `!` keeps high unary precedence (`!0 == 1` -> `(!0) == 1` -> 1.0).
-    assert_eq!(eval_scalar_expr(&parse_formula("!0 == 1").unwrap(), &ScalarEnv::default()).unwrap().as_finite_f64(), Some(1.0));
-}
-
-#[test]
-fn rv_62_exclude_row_predicate_handles_blank_text_and_excluded_cells_while_rejecting_unknown_columns() {
-    let csv = "10,50\n20,\n30,150\n40,N/A\n50,*250\n60";
-    let mut target = mv_empty("rv62-dst", 2, 1);
-    let spec = clipboard_spec(
-        PlacementMode::Overwrite,
-        CellCoord::new(0, 0, 0),
-        ImportFilterSpec { parse_asterisk_exclusions: true, ..ImportFilterSpec::default() },
-    );
-    let opts = ImportPipelineOptions { exclude_row_predicate: Some(String::from("B>100")), ..ImportPipelineOptions::default() };
-
-    let report = apply_import_link_pipeline(
-        &mut target,
-        &spec,
-        ImportSourcePayload::DelimitedText { text: csv, delimiter: ',', decimal_separator: '.' },
-        &opts,
-        None,
-    )
-    .unwrap();
-    assert_eq!(report.rows_placed, 6);
-
-    let mv = as_mv(&target);
-    let excl_pairs: Vec<(bool, bool)> = (0..6).map(|r| (mv.variables[0].cells[r].excluded, mv.variables[1].cells[r].excluded)).collect();
-    assert_eq!(excl_pairs, vec![(false, false), (false, false), (true, true), (false, false), (false, true), (false, false)]);
-    assert!(mv.variables[1].cells[1].is_empty());
-
-    // Genuinely unknown column names still return UnknownVariable.
-    let bad_opts = ImportPipelineOptions { exclude_row_predicate: Some(String::from("NoSuchCol > 100")), ..ImportPipelineOptions::default() };
-    let mut target2 = mv_empty("rv62-bad", 2, 1);
-    let err = apply_import_link_pipeline(
-        &mut target2,
-        &spec,
-        ImportSourcePayload::DelimitedText { text: "10,50\n20,150", delimiter: ',', decimal_separator: '.' },
-        &bad_opts,
-        None,
-    )
-    .unwrap_err();
-    assert!(matches!(err, TransformError::UnknownVariable { ref name } if name == "NoSuchCol"), "unexpected error: {err:?}");
-}
-
-#[test]
-fn rv_64_kleene_three_valued_logic_minmax_missing_and_internal_result_short_row_padding() {
-    let s = mv_sheet(
-        "rv64-mv",
-        &[
-            ("A", &[num(10.0), num(2.0), num(2.0), empty()]),
-            ("B", &[empty(), empty(), num(20.0), empty()]),
-            ("C", &[num(4.0), excl(99.0), num(8.0), empty()]),
-        ],
-    );
-    let (m, n) = (FormulaValue::Missing, FormulaValue::Number);
-    for (expr, expected) in [
-        ("=A > 5 or B > 5", vec![n(1.0), m.clone(), n(1.0), m.clone()]),
-        ("=or(B > 5, A > 5)", vec![n(1.0), m.clone(), n(1.0), m.clone()]),
-        ("=A > 5 and B > 5", vec![m.clone(), n(0.0), n(0.0), m.clone()]),
-        ("=and(B > 5, A > 5)", vec![m.clone(), n(0.0), n(0.0), m.clone()]),
-        ("=min(A, B, C)", vec![n(4.0), n(2.0), n(2.0), m.clone()]),
-        ("=max(A, B, C)", vec![n(10.0), n(2.0), n(20.0), m]),
-    ] {
-        assert_eq!(evaluate_formula_for_sheet(expr, &s, None).unwrap(), expected, "{expr}");
-    }
-
-    // Internal-result import pads empty/short rows instead of skipping them and shifting later rows up.
-    let rc = |value: f64| ResultCell::Number { value, prefix: None, units: None };
-    let res_sheet = result_sheet_with_tab(
-        "res-rv64",
-        ResultTab {
-            id: String::from("summary"),
-            title: String::from("Summary"),
-            kind: ResultTabKind::MainSummary,
-            column_headers: str_vec(&["Stat", "Val"]),
-            row_labels: str_vec(&["R0", "Sep", "Short", "R3"]),
-            rows: vec![vec![rc(1.0), rc(2.0)], vec![], vec![rc(10.0)], vec![rc(30.0), rc(40.0)]],
-            footnotes: Vec::new(),
-        },
-    );
-    let mut dst = mv_empty("rv64-res-dst", 2, 1);
-    let link_spec = ImportLinkSpec {
-        source: LinkSource::InternalSheet {
-            sheet_id: SheetId::new("res-rv64"),
-            kind: InternalLinkKind::TerminalResultSheet,
-            tab_id: Some(String::from("summary")),
-            range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(3, 1, 0)),
-        },
-        filter: ImportFilterSpec::default(),
-        placement: ImportPlacementSpec::default(),
-    };
-    let rep =
-        apply_import_link_pipeline(&mut dst, &link_spec, ImportSourcePayload::InternalResult(&res_sheet), &ImportPipelineOptions::default(), None)
-            .unwrap();
-    assert_eq!((rep.rows_placed, rep.cols_placed), (4, 2));
-    let dst_mv = as_mv(&dst);
-    let grid: Vec<(Option<f64>, Option<f64>)> =
-        (0..4).map(|r| (dst_mv.variables[0].cells[r].active_number(), dst_mv.variables[1].cells[r].active_number())).collect();
-    assert_eq!(grid, vec![(Some(1.0), Some(2.0)), (None, None), (Some(10.0), None), (Some(30.0), Some(40.0))]);
-}
-
-#[test]
 fn cb076_cb077_cb134_formula_lazy_if_lag_default_case_insensitive_rank_and_type6_quantiles() {
     // CB-076: lazy `if` does not evaluate the untaken branch or advance its RNG stream, and `lag`/`lead` honor default.
     let s = mv_sheet(
@@ -708,7 +513,9 @@ fn cb076_cb077_cb134_formula_lazy_if_lag_default_case_insensitive_rank_and_type6
 fn formula_work_budget_rejects_repeated_ref_before_column_materialization() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use curvebook_transform::{FormulaContext, MAX_FORMULA_ROW_OPS, TransformError, estimate_formula_row_ops, eval_column_expr, parse_formula};
+    use curvebook_transform_formula::{
+        FormulaContext, MAX_FORMULA_ROW_OPS, TransformError, estimate_formula_row_ops, eval_column_expr, parse_formula,
+    };
 
     struct CountingLargeContext {
         rows: usize,
@@ -755,7 +562,7 @@ fn formula_work_budget_rejects_repeated_ref_before_column_materialization() {
 fn formula_repeated_references_materialize_source_columns_at_most_once() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use curvebook_transform::{FormulaContext, eval_column_expr, parse_formula};
+    use curvebook_transform_formula::{FormulaContext, eval_column_expr, parse_formula};
 
     struct CountingTableContext {
         cols: Vec<Vec<FormulaValue>>,
@@ -827,7 +634,7 @@ fn formula_repeated_references_materialize_source_columns_at_most_once() {
 fn formula_cancellable_eval_polls_cancellation_inside_row_loops() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    use curvebook_transform::{
+    use curvebook_transform_formula::{
         FORMULA_CANCEL_CHECK_INTERVAL, FormulaContext, TransformError, eval_column_expr_cancellable,
         evaluate_data_sheet_calculated_variables_cancellable, parse_formula,
     };
@@ -901,7 +708,7 @@ fn formula_cancellable_eval_polls_cancellation_inside_row_loops() {
 fn window_order_by_reuses_shared_text_column_without_deep_clones() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use curvebook_transform::{FormulaContext, eval_column_expr, parse_formula};
+    use curvebook_transform_formula::{FormulaContext, eval_column_expr, parse_formula};
 
     struct SharedTextWindowContext {
         texts: Vec<FormulaValue>,
@@ -978,7 +785,9 @@ fn window_order_by_reuses_shared_text_column_without_deep_clones() {
 
 #[test]
 fn window_order_by_distinct_computed_text_keys_enforce_key_memory_budget() {
-    use curvebook_transform::{FormulaContext, MAX_FORMULA_ROW_OPS, TransformError, estimate_formula_row_ops, eval_column_expr, parse_formula};
+    use curvebook_transform_formula::{
+        FormulaContext, MAX_FORMULA_ROW_OPS, TransformError, estimate_formula_row_ops, eval_column_expr, parse_formula,
+    };
 
     struct BaseTextContext {
         col: Vec<FormulaValue>,
@@ -1030,7 +839,9 @@ fn window_order_by_distinct_computed_text_keys_enforce_key_memory_budget() {
 fn window_order_by_work_estimate_rejects_high_key_count_before_column_reads() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use curvebook_transform::{FormulaContext, MAX_FORMULA_ROW_OPS, TransformError, estimate_formula_row_ops, eval_column_expr, parse_formula};
+    use curvebook_transform_formula::{
+        FormulaContext, MAX_FORMULA_ROW_OPS, TransformError, estimate_formula_row_ops, eval_column_expr, parse_formula,
+    };
 
     struct UntouchedLargeContext {
         rows: usize,
@@ -1080,7 +891,7 @@ fn window_order_by_work_estimate_rejects_high_key_count_before_column_reads() {
 fn window_order_by_merge_sort_polls_cooperative_cancellation_promptly() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    use curvebook_transform::{FormulaContext, TransformError, eval_column_expr_cancellable, parse_formula};
+    use curvebook_transform_formula::{FormulaContext, TransformError, eval_column_expr_cancellable, parse_formula};
 
     struct CancelOnFinalKeyContext<'a> {
         rows: usize,
@@ -1140,7 +951,7 @@ fn window_order_by_merge_sort_polls_cooperative_cancellation_promptly() {
 
 #[test]
 fn window_order_by_merge_sort_d1_oracles_degenerate_nulls_and_tie_stability() {
-    use curvebook_transform::{FormulaContext, estimate_formula_row_ops, eval_column_expr, parse_formula};
+    use curvebook_transform_formula::{FormulaContext, estimate_formula_row_ops, eval_column_expr, parse_formula};
 
     // Helper: invert 1-based `row_number()` output into the exact sorted sequence of 0-based row indices.
     let sorted_indices_from_row_numbers = |vals: &[FormulaValue]| -> Vec<usize> {
@@ -1278,7 +1089,7 @@ fn window_order_by_merge_sort_d1_oracles_degenerate_nulls_and_tie_stability() {
 
 #[test]
 fn calculated_dag_rejects_aggregate_text_exceeding_shared_budget() {
-    use curvebook_transform::MAX_MATERIALIZED_TEXT_BYTES;
+    use curvebook_transform_formula::MAX_MATERIALIZED_TEXT_BYTES;
 
     // 5,120 rows * 4,096-byte literal = 20 MiB per calculated column (each well below 64 MiB).
     let rows = 5_120_usize;
@@ -1324,7 +1135,7 @@ fn calculated_dag_rejects_aggregate_text_exceeding_shared_budget() {
 
 #[test]
 fn calculated_dag_enforces_shared_work_limit_across_columns() {
-    use curvebook_transform::{MAX_FORMULA_ROW_OPS, estimate_formula_row_ops};
+    use curvebook_transform_formula::{MAX_FORMULA_ROW_OPS, estimate_formula_row_ops};
 
     // 10,000 rows * (1,000 Var nodes + 999 Binary nodes = 1,999 ops/row) = 19,990,000 ops per column (< 50M).
     // Three calculated columns sum to 59,970,000 ops (> 50M) and must fail with FormulaWorkLimitExceeded.
@@ -1390,7 +1201,7 @@ fn calculated_dag_rolls_back_staged_outputs_on_mid_dag_budget_failure() {
 fn nested_concat_and_text_copy_outputs_enforce_budget_without_double_charging() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use curvebook_transform::{FormulaContext, FormulaEvalBudget, MAX_FORMULA_ROW_OPS, eval_column_expr_with_budget};
+    use curvebook_transform_formula::{FormulaContext, FormulaEvalBudget, MAX_FORMULA_ROW_OPS, eval_column_expr_with_budget};
 
     struct TextAndFlagContext {
         texts: Vec<FormulaValue>,
@@ -1481,8 +1292,8 @@ fn nested_concat_and_text_copy_outputs_enforce_budget_without_double_charging() 
 
 #[test]
 fn reduction_after_concat_charges_intermediate_text_bytes_to_shared_budget() {
-    use curvebook_transform::formula::eval::MultipleVariablesContext;
-    use curvebook_transform::{FormulaEvalBudget, eval_column_expr_with_budget};
+    use curvebook_transform_formula::eval::MultipleVariablesContext;
+    use curvebook_transform_formula::{FormulaEvalBudget, eval_column_expr_with_budget};
 
     // 4,096 rows * 4,096 bytes = 16 MiB base text column `S`.
     let rows = 4_096_usize;
@@ -1521,7 +1332,7 @@ fn reduction_after_concat_charges_intermediate_text_bytes_to_shared_budget() {
 fn one_arg_rank_and_dense_rank_meter_sort_ops_and_poll_cancellation() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    use curvebook_transform::{
+    use curvebook_transform_formula::{
         FormulaContext, FormulaEvalBudget, MAX_MATERIALIZED_TEXT_BYTES, estimate_formula_row_ops, eval_column_expr_cancellable,
         eval_column_expr_with_budget,
     };
@@ -1594,8 +1405,8 @@ fn one_arg_rank_and_dense_rank_meter_sort_ops_and_poll_cancellation() {
 
 #[test]
 fn rank_and_dense_rank_preserve_midrank_vs_competition_semantics_and_meter_ties() {
-    use curvebook_transform::formula::eval::MultipleVariablesContext;
-    use curvebook_transform::{FormulaEvalBudget, eval_column_expr_with_budget};
+    use curvebook_transform_formula::eval::MultipleVariablesContext;
+    use curvebook_transform_formula::{FormulaEvalBudget, eval_column_expr_with_budget};
 
     // 1. Distinct tie semantics: 1-arg statistical average midranks + Missing propagation vs
     //    0-arg SQL competition ranking + NULLS ordering.
@@ -1689,7 +1500,7 @@ fn wide_table_dag_resolution_matches_label_case_and_first_match_rules() {
 fn read_only_formula_consumers_reuse_cached_column_without_redundant_reads() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use curvebook_transform::{FormulaContext, eval_column_expr};
+    use curvebook_transform_formula::{FormulaContext, eval_column_expr};
 
     struct CountingContext {
         texts: Vec<FormulaValue>,

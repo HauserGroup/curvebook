@@ -9,8 +9,9 @@ use curvebook_math::{DeterministicRng, SafeClamp, dist, normalize_zero, special,
 use super::context::{DEFAULT_FORMULA_RNG_SEED, FormulaContext, FormulaValue};
 use super::eval::{EvalRuntime, EvalSlot, SharedValues, eval_column_expr_shared_with_runtime, eval_expr_slot_with_runtime};
 use super::window::eval_scalar_const_arg;
-use crate::error::TransformError;
-use crate::formula::parser::{BinaryOp, Expr, UnaryOp};
+use curvebook_transform_core::TransformError;
+
+use crate::parser::{BinaryOp, Expr, UnaryOp};
 
 pub(super) fn eq_text_case_insensitive(a: &str, b: &str) -> bool {
     if a.is_ascii() && b.is_ascii() { a.eq_ignore_ascii_case(b) } else { a.to_lowercase() == b.to_lowercase() }
@@ -1008,7 +1009,7 @@ fn eval_unary_math(lower: &str, x: f64) -> f64 {
 #[cfg(test)]
 mod arity_tests {
     use super::{Expr, check_arity, check_min_arity};
-    use crate::error::TransformError;
+    use curvebook_transform_core::TransformError;
 
     #[test]
     fn check_arity_and_check_min_arity_enforce_bounds() {

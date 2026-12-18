@@ -27,7 +27,7 @@
 pub mod archetype_convert;
 pub mod curve;
 pub use curvebook_transform_core::error;
-pub mod formula;
+pub use curvebook_transform_formula as formula;
 pub mod import;
 pub mod mv_pivot;
 pub mod ops;

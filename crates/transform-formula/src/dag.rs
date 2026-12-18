@@ -7,12 +7,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_doc::{Cell, DataSheet, InfoSheet, MultipleVariablesTable, TableArchetype, VariableRole, VariableSource, default_column_label};
 
-use crate::error::TransformError;
-use crate::formula::eval::{
+use curvebook_transform_core::TransformError;
+
+use crate::eval::{
     ColumnTitleIndex, FormulaContext, FormulaEvalBudget, FormulaValue, MultipleVariablesContext, estimate_formula_row_ops,
     eval_column_expr_with_budget, is_builtin_constant,
 };
-use crate::formula::parser::{Expr, FrameBound, VarRef, parse_formula};
+use crate::parser::{Expr, FrameBound, VarRef, parse_formula};
 
 /// Referenced dependency target extracted statically from a formula AST.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -453,7 +454,7 @@ fn topo_sort_columns(
 }
 
 fn find_cycle_names(table: &MultipleVariablesTable, dependents: &[Vec<usize>], remaining: &[usize]) -> Vec<String> {
-    if let Some(cycle_idxs) = crate::sheet_helpers::find_directed_cycle(table.variables.len(), dependents, remaining) {
+    if let Some(cycle_idxs) = curvebook_transform_core::find_directed_cycle(table.variables.len(), dependents, remaining) {
         return cycle_idxs.into_iter().map(|i| col_display_name(table, i)).collect();
     }
     remaining.iter().map(|&i| col_display_name(table, i)).collect()
@@ -464,7 +465,7 @@ mod tests {
     use curvebook_doc::{Cell, MultipleVariablesTable};
 
     use super::{evaluate_calculated_variables, validate_no_formula_cycle};
-    use crate::error::TransformError;
+    use curvebook_transform_core::TransformError;
 
     #[test]
     fn aud_04_02_dag_handles_deep_ast_and_long_cycle_iteratively() {

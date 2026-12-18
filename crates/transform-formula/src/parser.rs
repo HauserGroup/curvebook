@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::error::TransformError;
+use curvebook_transform_core::TransformError;
 
 const MAX_PARSE_DEPTH: usize = 128;
 const MAX_TOKENS: usize = 16_384;
