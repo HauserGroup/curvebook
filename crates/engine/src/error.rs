@@ -8,6 +8,7 @@ use curvebook_fit::FitError;
 use curvebook_format::FormatError;
 use curvebook_math::MathError;
 use curvebook_methods_report::MethodsReportError;
+use curvebook_monte_carlo::MonteCarloExecError;
 use curvebook_pdf::PdfError;
 use curvebook_platform::PlatformError;
 use curvebook_render::RenderError;
@@ -637,6 +638,15 @@ impl From<PlatformError> for EngineError {
             PlatformError::Io { context, message } => (ErrorCode::IoError, Some(json!({ "context": context, "reason": message })), None, true),
         };
         build_mapped_error(code, msg, details, remediation, retryable)
+    }
+}
+
+impl From<MonteCarloExecError> for EngineError {
+    fn from(err: MonteCarloExecError) -> Self {
+        match err {
+            MonteCarloExecError::Cancelled(msg) => Self::with_code(ErrorCode::Cancelled, msg),
+            MonteCarloExecError::Domain(msg) => Self::with_code(ErrorCode::SolverFailed, msg),
+        }
     }
 }
 

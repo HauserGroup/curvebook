@@ -51,6 +51,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("format-archive", Class::Layer(3)),
     ("format-xlsx", Class::Layer(3)),
     ("format", Class::Layer(3)),
+    ("monte-carlo", Class::Layer(3)),
     ("svg", Class::Layer(3)),
     ("pdf", Class::Layer(3)),
     ("methods-report", Class::Layer(3)),
