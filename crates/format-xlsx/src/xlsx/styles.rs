@@ -2,9 +2,9 @@
 
 use std::collections::HashMap;
 
-use crate::error::FormatError;
-use crate::xml::{XmlLimits, parse_xml_with_limits};
-use crate::zip::ZipIndex;
+use curvebook_format_core::error::FormatError;
+use curvebook_format_core::xml::{XmlLimits, parse_xml_with_limits};
+use curvebook_format_core::zip::ZipIndex;
 
 use super::{MAX_STYLE_XFS, decode_xml_entry, read_zip_entry};
 

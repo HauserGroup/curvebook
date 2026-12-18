@@ -1,4 +1,4 @@
-//! Pure-Rust OOXML workbook (`.xlsx`) importer backed by `crate::zip` and `quick_xml`.
+//! Pure-Rust OOXML workbook (`.xlsx`) importer backed by `curvebook_format_core::zip` and `quick_xml`.
 //!
 //! Enforces strict ZIP/XML size/depth bounds, path-traversal sanitization, cell-allocation caps,
 //! and XXE (`<!DOCTYPE>`) rejection without any third-party XLSX or calendar dependencies.
@@ -20,11 +20,11 @@ use curvebook_doc::{
 use quick_xml::Reader;
 use quick_xml::events::Event;
 
-use crate::archive::{MAX_ARCHIVE_FILE_BYTES, validate_archive_save_limits, validate_project_document_with_mode};
-use crate::csv::MAX_IMPORT_CELLS;
-use crate::error::{FormatError, ImportReport, ImportWarning, ImportWarningKind};
-use crate::xml::{MAX_XML_BYTES, XmlLimits, parse_xml_with_limits};
-use crate::zip::{ZipIndex, ZipLimits, sanitize_zip_path};
+use curvebook_format_core::archive::{MAX_ARCHIVE_FILE_BYTES, validate_archive_save_limits, validate_project_document_with_mode};
+use curvebook_format_core::csv::MAX_IMPORT_CELLS;
+use curvebook_format_core::error::{FormatError, ImportReport, ImportWarning, ImportWarningKind};
+use curvebook_format_core::xml::{MAX_XML_BYTES, XmlLimits, parse_xml_with_limits};
+use curvebook_format_core::zip::{ZipIndex, ZipLimits, sanitize_zip_path};
 
 #[cfg(test)]
 use self::builder::{AssembleDatasheetSpec, assemble_datasheet};

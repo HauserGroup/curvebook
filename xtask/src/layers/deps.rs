@@ -48,6 +48,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("format-core", Class::Layer(3)),
     ("format-pzfx", Class::Layer(3)),
     ("format-archive", Class::Layer(3)),
+    ("format-xlsx", Class::Layer(3)),
     ("format", Class::Layer(3)),
     ("svg", Class::Layer(3)),
     ("pdf", Class::Layer(3)),
@@ -76,6 +77,7 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["render", "svg"],
     &["render", "pdf"],
     &["format-core", "format-pzfx", "format-archive", "format"],
+    &["format-core", "format-xlsx", "format"],
     &["ui-kit", "ui-egui"],
     &["ui-os", "ui-egui"],
 ];

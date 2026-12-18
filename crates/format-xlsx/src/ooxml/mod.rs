@@ -7,7 +7,7 @@ pub mod docx;
 pub mod opc;
 pub mod pptx;
 
-use crate::error::FormatError;
+use curvebook_format_core::error::FormatError;
 
 pub use docx::{DocxDocumentInput, DocxExportOptions, DocxItem, DocxTable, DocxTextRun, export_docx_bytes};
 pub use opc::{MAX_OOXML_MEDIA_BYTES, MAX_OOXML_OUTPUT_BYTES, MAX_OOXML_PARTS};

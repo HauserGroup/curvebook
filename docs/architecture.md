@@ -8,7 +8,7 @@ flowchart TD
     L6["L6 Front-Ends: ui-os, ui-egui, mcp"]
     L5["L5 Session & Navigation: engine, ui-nav"]
     L4["L4 Interactive Tools & Localization: tools, i18n"]
-    L3["L3 Rendering & File I/O: render, format-core, format-pzfx, format-archive, format, svg, pdf"]
+    L3["L3 Rendering & File I/O: render, format-core, format-pzfx, format-archive, format-xlsx, format, svg, pdf"]
     L2["L2 Scientific Engines: transform-core, transform-curve, transform-formula, transform, stats, fit, text, chart-core, chart"]
     L1["L1 Pure Project Model: doc"]
     L0["L0 Foundations: math, palette, platform"]
@@ -56,7 +56,8 @@ flowchart TD
 - **`curvebook-format-core`**: Core `.curvebook` / `.cbtemplate` ZIP and `.curvebook.d/` unpacked archive I/O, schema migrations (`MIGRATION_STEPS`), ZIP/XML/CSV/TSV codecs, image-asset ingestion, embedded thumbnail extraction, bounded `ImportReport`/`FormatError` diagnostics, and shared import/preflight/rich-text foundations.
 - **`curvebook-format-pzfx`**: Clean-room `.pzfx` XML importer and deterministic data-only `.pzfx` exporter (`preflight_pzfx_export`, `export_pzfx_bytes`, `PZFX_FEATURE_CORPUS_COVERAGE`, `compare_pzfx_data_layer`).
 - **`curvebook-format-archive`**: Clean-room external `.prism` ZIP container importer, analysis translator, preview ingestor, and deterministic data-only `.prism` structural writer (`preflight_archive_export`, `ANALYSIS_MAPPINGS`).
-- **`curvebook-format`**: High-level format adapters (`FormatRegistry`), OOXML `.pptx`/`.docx` export, `.xlsx` import, facade re-exports for `.pzfx` and `.prism` crates, crash-recovery `ops.journal` WAL (`recovery/`), `.cbplate`, `preferences.json` / batch manifests, and persisted JSON schema generation.
+- **`curvebook-format-xlsx`**: Pure-Rust OOXML workbook (`.xlsx`) importer (lazy ZIP indexing, merged-cell and date-epoch normalization, bounded cell budgets) and clean-room ECMA-376 `.pptx`/`.docx` package writers.
+- **`curvebook-format`**: High-level format adapters (`FormatRegistry`), facade re-exports for `format-core`, `format-xlsx`, `.pzfx`, and `.prism` crates, crash-recovery `ops.journal` WAL (`recovery/`), `.cbplate`, `preferences.json` / batch manifests, and persisted JSON schema generation.
 - **`curvebook-svg`**: Lossless vector SVG serializer for single graphs and multi-panel layouts (preserving editable `<text>` or optional outlined glyphs).
 - **`curvebook-pdf`**: Direct PDF 1.7 vector writer for journal submission figures and print layouts.
 

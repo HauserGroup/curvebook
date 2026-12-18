@@ -21,6 +21,7 @@ curvebook-doc = { workspace = true }
 curvebook-format-core = { workspace = true }
 curvebook-format-pzfx = { workspace = true }
 curvebook-format-archive = { workspace = true }
+curvebook-format-xlsx = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

@@ -1,6 +1,6 @@
 //! Clean-room ECMA-376 PresentationML (`.pptx`) package writer.
 
-use crate::error::FormatError;
+use curvebook_format_core::error::FormatError;
 
 use super::opc::{MAX_OOXML_OUTPUT_BYTES, MAX_OOXML_PARTS, OoxmlXmlWriter, OpcPackage, OpcRelationship, REL_OFFICE_DOC, build_rels_xml};
 use super::{OoxmlFigure, OoxmlFigureImage, fit_fill_emu, write_blip_element};

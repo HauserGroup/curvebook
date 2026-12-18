@@ -4,7 +4,7 @@ use super::merge::{collect_overlapping_merge_anchors, expand_merged_cells_with_s
 use super::styles::XlsxStyles;
 use super::worksheet::{WorksheetParseConfig, WorksheetParser, excel_col_label, parse_worksheet_xml};
 use super::*;
-use crate::zip::ZipWriter;
+use curvebook_format_core::zip::ZipWriter;
 
 fn build_xlsx_zip(entries: &[(&str, &str)]) -> Vec<u8> {
     let mut zw = ZipWriter::new();

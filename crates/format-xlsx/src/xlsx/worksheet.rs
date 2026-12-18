@@ -7,8 +7,8 @@ use curvebook_doc::{Cell, CellValue, DocError, MAX_DATA_SETS, MAX_ROWS, MAX_SUBC
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
-use crate::error::{FormatError, ImportWarning, ImportWarningKind};
-use crate::xml::{MAX_XML_DEPTH, decode_xml_entities};
+use curvebook_format_core::error::{FormatError, ImportWarning, ImportWarningKind};
+use curvebook_format_core::xml::{MAX_XML_DEPTH, decode_xml_entities};
 
 use super::merge::collect_overlapping_merge_anchors;
 use super::styles::{XlsxDateFormatKind, XlsxStyles};
