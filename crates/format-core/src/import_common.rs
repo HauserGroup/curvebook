@@ -16,7 +16,7 @@ use crate::preamble::{build_preamble_info_sheet, extract_preamble_info};
 
 /// Format-agnostic normalized data-set column fed into [`build_table_archetype_from_normalized`].
 #[derive(Debug, Default)]
-pub(crate) struct NormalizedDatasetColumn {
+pub struct NormalizedDatasetColumn {
     /// Column title override; `None` retains the archetype's generated default column label.
     pub title: Option<String>,
     pub display_decimals: Option<u8>,
@@ -35,7 +35,7 @@ pub(crate) struct NormalizedDatasetColumn {
 
 /// Format-agnostic normalized table payload fed into [`build_table_archetype_from_normalized`].
 #[derive(Debug)]
-pub(crate) struct NormalizedTableInput {
+pub struct NormalizedTableInput {
     pub kind: TableKind,
     pub subcolumn_mode: SubcolumnMode,
     pub row_count: usize,
@@ -56,7 +56,7 @@ pub(crate) struct NormalizedTableInput {
 ///
 /// Format-specific front ends (`.pzfx` XML and `.prism` JSON/CSV) normalize their source columns
 /// into [`NormalizedTableInput`] and delegate archetype construction here.
-pub(crate) fn build_table_archetype_from_normalized(input: NormalizedTableInput) -> Result<TableArchetype, FormatError> {
+pub fn build_table_archetype_from_normalized(input: NormalizedTableInput) -> Result<TableArchetype, FormatError> {
     let ds_count = input.datasets.len();
     let row_count = input.row_count;
 
@@ -223,7 +223,7 @@ fn fill_normalized_datasets(target: &mut [DataSetColumn], datasets: Vec<Normaliz
 
 /// Format-agnostic normalized info-sheet payload fed into [`build_info_sheet`].
 #[derive(Debug)]
-pub(crate) struct NormalizedInfoSheetInput {
+pub struct NormalizedInfoSheetInput {
     pub id: SheetId,
     pub title: String,
     pub color_tag: Option<Rgba8>,
@@ -233,7 +233,7 @@ pub(crate) struct NormalizedInfoSheetInput {
 }
 
 /// Build an [`InfoSheet`] from normalized constants, notes, floating notes, and color tag.
-pub(crate) fn build_info_sheet(input: NormalizedInfoSheetInput) -> Result<InfoSheet, FormatError> {
+pub fn build_info_sheet(input: NormalizedInfoSheetInput) -> Result<InfoSheet, FormatError> {
     let mut sheet = InfoSheet::new_preseeded(input.id, input.title)?;
     sheet.constants.clear();
     sheet.color_tag = input.color_tag;
@@ -250,7 +250,7 @@ pub(crate) fn build_info_sheet(input: NormalizedInfoSheetInput) -> Result<InfoSh
 /// Link an [`InfoSheet`] and [`DataSheet`] bidirectionally without duplicating `linked_data_sheets`
 /// entries. When `overwrite_existing_data_link` is `false`, an existing `data_sheet.info_sheet_id`
 /// is preserved.
-pub(crate) fn link_info_to_data_sheet(info_sheet: &mut InfoSheet, data_sheet: &mut DataSheet, overwrite_existing_data_link: bool) {
+pub fn link_info_to_data_sheet(info_sheet: &mut InfoSheet, data_sheet: &mut DataSheet, overwrite_existing_data_link: bool) {
     if !info_sheet.linked_data_sheets.contains(&data_sheet.id) {
         info_sheet.linked_data_sheets.push(data_sheet.id.clone());
     }
@@ -265,7 +265,7 @@ pub(crate) fn link_info_to_data_sheet(info_sheet: &mut InfoSheet, data_sheet: &m
 // ---------------------------------------------------------------------------
 
 /// Extract key/value preamble metadata from skipped rows and build an [`InfoSheet`] when non-empty.
-pub(crate) fn build_preamble_info_if_present(
+pub fn build_preamble_info_if_present(
     skipped_rows: &[Vec<String>],
     decimal_separator: char,
     make_id: impl FnOnce() -> SheetId,
@@ -279,7 +279,7 @@ pub(crate) fn build_preamble_info_if_present(
 }
 
 /// One labeled block produced by [`split_tabular_rows_by_column`].
-pub(crate) struct TabularSplitBlock<R> {
+pub struct TabularSplitBlock<R> {
     pub label: String,
     pub rows: Vec<R>,
 }
@@ -288,7 +288,7 @@ pub(crate) struct TabularSplitBlock<R> {
 /// `headers` and each kept row, skipping all-empty rows, warning on unlabeled non-empty rows,
 /// and decimating each block by `step`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn split_tabular_rows_by_column<H, R>(
+pub fn split_tabular_rows_by_column<H, R>(
     mut headers: Vec<H>,
     rows: Vec<R>,
     disc_col: usize,
@@ -353,7 +353,7 @@ pub(crate) fn split_tabular_rows_by_column<H, R>(
 /// Filter `rows` to those whose `rel_col` label equals `rm.equals.trim()`, optionally dropping
 /// `rel_col` from both `headers` and each kept row, and decimating the result by `step`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn filter_tabular_rows_by_match<H, R>(
+pub fn filter_tabular_rows_by_match<H, R>(
     mut headers: Vec<H>,
     rows: Vec<R>,
     rm: &ColumnEqualsFilter,
@@ -394,7 +394,7 @@ pub(crate) fn filter_tabular_rows_by_match<H, R>(
 
 /// Format-neutral adapter over a rectangular tabular grid (CSV/TSV parsed fields or XLSX cells)
 /// consumed by [`assemble_tabular_datasheet`].
-pub(crate) trait TabularGridSource {
+pub trait TabularGridSource {
     fn row_count(&self) -> usize;
     fn raw_col_count(&self) -> usize;
     fn header_raw(&self, col: usize) -> Option<&str>;
@@ -420,7 +420,7 @@ pub(crate) trait TabularGridSource {
 /// Shared by both `csv.rs` and `xlsx/mod.rs` so header handling (`:suffix` stripping, `Group:Sub`
 /// nested grouping, XY X-subcolumn detection) and archetype population never drift (`CB-798`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn assemble_tabular_datasheet<S: TabularGridSource>(
+pub fn assemble_tabular_datasheet<S: TabularGridSource>(
     id: SheetId,
     title: String,
     target_kind: TableKind,

@@ -807,7 +807,8 @@ impl<'opts> XmlTreeBuilder<'opts> {
 }
 
 /// Normalize literal XML 1.0 end-of-line sequences (§2.11): `\r\n` and lone `\r` -> `\n`.
-pub(crate) fn normalize_xml10_line_endings(raw: &str) -> std::borrow::Cow<'_, str> {
+#[must_use]
+pub fn normalize_xml10_line_endings(raw: &str) -> std::borrow::Cow<'_, str> {
     if !raw.contains('\r') {
         return std::borrow::Cow::Borrowed(raw);
     }

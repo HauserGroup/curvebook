@@ -137,7 +137,7 @@ pub fn validate_image_asset(asset: &ProjectImageAsset) -> Result<(), FormatError
 
 /// Validate image asset metadata and payload bytes directly from a borrowed slice without
 /// allocating or cloning `bytes` upfront.
-pub(crate) fn validate_image_asset_parts(asset_id: &str, media_type: ImageMimeKind, pixel_size: (u32, u32), bytes: &[u8]) -> Result<(), FormatError> {
+pub fn validate_image_asset_parts(asset_id: &str, media_type: ImageMimeKind, pixel_size: (u32, u32), bytes: &[u8]) -> Result<(), FormatError> {
     if !is_valid_asset_id(asset_id) {
         return Err(FormatError::UnsupportedFormat { reason: format!("invalid image asset identifier `{asset_id}`") });
     }

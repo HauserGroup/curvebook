@@ -14,7 +14,7 @@ pub fn export_datasheet_to_csv(sheet: &DataSheet, opts: &CsvOptions) -> Result<S
 
 /// Measure the exact UTF-8 byte length that [`export_datasheet_to_csv`] would emit for `sheet`
 /// without allocating the serialized CSV output string (`CB-1198`).
-pub(crate) fn measure_datasheet_csv_bytes(sheet: &DataSheet, opts: &CsvOptions) -> Result<u64, FormatError> {
+pub fn measure_datasheet_csv_bytes(sheet: &DataSheet, opts: &CsvOptions) -> Result<u64, FormatError> {
     sheet.archetype.validate()?;
     let mut writer = CsvStreamWriter::with_sink(CountingCsvSink::default(), opts, true);
     write_datasheet_csv_into(&mut writer, sheet);

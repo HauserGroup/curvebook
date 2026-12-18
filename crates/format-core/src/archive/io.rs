@@ -52,7 +52,7 @@ impl ArchiveOpenOptions {
     }
 }
 
-pub(crate) enum ArchiveSource<'a> {
+pub enum ArchiveSource<'a> {
     ZipSlice(ZipIndex<'a>),
     ZipFile(ZipFileIndex),
     InMemory {
@@ -221,13 +221,13 @@ impl ArchiveSource<'_> {
     }
 }
 
-pub(crate) struct LoadedArchive {
-    pub(crate) manifest: ArchiveManifest,
-    pub(crate) entries: Vec<(String, Vec<u8>)>,
-    pub(crate) doc: ProjectDocument,
-    pub(crate) warnings: Vec<String>,
-    pub(crate) bytes_read: usize,
-    pub(crate) unpacked_fingerprint: Option<FileFingerprint>,
+pub struct LoadedArchive {
+    pub manifest: ArchiveManifest,
+    pub entries: Vec<(String, Vec<u8>)>,
+    pub doc: ProjectDocument,
+    pub warnings: Vec<String>,
+    pub bytes_read: usize,
+    pub unpacked_fingerprint: Option<FileFingerprint>,
 }
 
 pub(super) fn verify_entry_crc(entry: &str, bytes: &[u8], expected: u32) -> Result<(), FormatError> {
@@ -238,7 +238,7 @@ pub(super) fn verify_entry_crc(entry: &str, bytes: &[u8], expected: u32) -> Resu
     Ok(())
 }
 
-pub(crate) fn open_from_source(
+pub fn open_from_source(
     source: &mut ArchiveSource<'_>,
     expected_kind: Option<ArchiveKind>,
     unpacked_max_entries: Option<usize>,
@@ -419,22 +419,24 @@ pub(super) fn save_archive_file_with_preview(
     Ok(())
 }
 
-pub(crate) fn platform_read_regular_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, FormatError> {
+pub fn platform_read_regular_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, FormatError> {
     Ok(curvebook_platform::fs::read_regular_file_bytes(path, max_bytes)?)
 }
 
-pub(crate) fn clamp_peek_schema_version(raw: u64) -> u32 {
+#[must_use]
+pub fn clamp_peek_schema_version(raw: u64) -> u32 {
     u32::try_from(raw).unwrap_or(u32::MAX)
 }
 
-pub(crate) fn peek_json_schema_version(bytes: &[u8]) -> Option<u32> {
+#[must_use]
+pub fn peek_json_schema_version(bytes: &[u8]) -> Option<u32> {
     if let Some(version) = peek_schema_version_prefix(bytes) {
         return Some(version);
     }
     serde_json::from_slice::<DocumentSchemaPeek>(bytes).ok()?.schema_version.map(clamp_peek_schema_version)
 }
 
-pub(crate) fn ensure_schema_version_supported(version: u32) -> Result<(), FormatError> {
+pub fn ensure_schema_version_supported(version: u32) -> Result<(), FormatError> {
     if version > CURRENT_SCHEMA_VERSION {
         return Err(FormatError::UnsupportedSchemaVersion { version, max_supported: CURRENT_SCHEMA_VERSION });
     }
@@ -805,10 +807,10 @@ impl ArchiveByteBudget {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct ArchiveEntry<'a> {
-    pub(crate) path: String,
-    pub(crate) bytes: Cow<'a, [u8]>,
-    pub(crate) crc32: Option<u32>,
+pub struct ArchiveEntry<'a> {
+    pub path: String,
+    pub bytes: Cow<'a, [u8]>,
+    pub crc32: Option<u32>,
 }
 
 struct NonDocArchiveParts<'a> {
@@ -897,7 +899,7 @@ fn collect_non_doc_entries<'a>(
 /// External project importers (`.pzfx`, `.prism`, `.xlsx`) call this up front so every accepted
 /// import is guaranteed to save and reopen cleanly, and over-budget inputs are refused at import
 /// with the same actionable error as save/reopen.
-pub(crate) fn validate_archive_save_limits(doc: &ProjectDocument) -> Result<(), FormatError> {
+pub fn validate_archive_save_limits(doc: &ProjectDocument) -> Result<(), FormatError> {
     let limits = native_archive_zip_limits();
     let entry_count = doc.data_sheets.len().saturating_add(doc.image_assets.len()).saturating_add(2);
     if entry_count > limits.max_entries {
@@ -1046,11 +1048,11 @@ fn validate_archive_entry_limits(entries: &[ArchiveEntry<'_>], limits: ZipLimits
     Ok(())
 }
 
-pub(crate) fn build_archive_entries(doc: &ProjectDocument, kind: ArchiveKind) -> Result<Vec<ArchiveEntry<'_>>, FormatError> {
+pub fn build_archive_entries(doc: &ProjectDocument, kind: ArchiveKind) -> Result<Vec<ArchiveEntry<'_>>, FormatError> {
     build_archive_entries_with_options(doc, kind, ArchiveBuildOptions::zip_archive(), None)
 }
 
-pub(crate) fn build_unpacked_archive_entries(doc: &ProjectDocument, kind: ArchiveKind) -> Result<Vec<ArchiveEntry<'_>>, FormatError> {
+pub fn build_unpacked_archive_entries(doc: &ProjectDocument, kind: ArchiveKind) -> Result<Vec<ArchiveEntry<'_>>, FormatError> {
     build_archive_entries_with_options(doc, kind, ArchiveBuildOptions::unpacked(), None)
 }
 

@@ -17,7 +17,7 @@ use curvebook_doc::{
 
 use crate::error::FormatError;
 
-pub(crate) use self::dom_budget::{BoundedJsonOutcome, parse_bounded_json_outcome};
+pub use self::dom_budget::{BoundedJsonOutcome, parse_bounded_json_outcome};
 use self::dom_budget::{BoundedValueSeed, BoundedValueVisitor, JsonDomBudget};
 use super::io::clamp_peek_schema_version;
 use super::migration::{migrate_document_json, migrate_v8_streamed_data_sheets};
@@ -95,31 +95,31 @@ pub(super) fn peek_schema_version_prefix(bytes: &[u8]) -> Option<u32> {
 }
 
 #[derive(Default)]
-pub(crate) struct StreamedResultHeavyParts {
-    pub(crate) analyzable_data: Option<DataSheet>,
-    pub(crate) has_tabs: bool,
-    pub(crate) tabs: Vec<ResultTab>,
-    pub(crate) has_fitted_curves: bool,
-    pub(crate) fitted_curves: Vec<FittedCurveOverlay>,
-    pub(crate) has_eliminated_outliers: bool,
-    pub(crate) eliminated_outliers: Vec<SourceCellId>,
-    pub(crate) has_bootstrap_distributions: bool,
-    pub(crate) bootstrap_distributions: Vec<ResultBootstrapDistribution>,
+pub struct StreamedResultHeavyParts {
+    pub analyzable_data: Option<DataSheet>,
+    pub has_tabs: bool,
+    pub tabs: Vec<ResultTab>,
+    pub has_fitted_curves: bool,
+    pub fitted_curves: Vec<FittedCurveOverlay>,
+    pub has_eliminated_outliers: bool,
+    pub eliminated_outliers: Vec<SourceCellId>,
+    pub has_bootstrap_distributions: bool,
+    pub bootstrap_distributions: Vec<ResultBootstrapDistribution>,
 }
 
-pub(crate) struct StreamedHeavyParts {
-    pub(crate) data_sheets: Vec<DataSheet>,
-    pub(crate) result_heavy_parts: Vec<StreamedResultHeavyParts>,
+pub struct StreamedHeavyParts {
+    pub data_sheets: Vec<DataSheet>,
+    pub result_heavy_parts: Vec<StreamedResultHeavyParts>,
 }
 
-pub(crate) struct StreamedProjectDocument {
-    pub(crate) meta_doc: serde_json::Value,
-    pub(crate) has_data_sheets_key: bool,
-    pub(crate) heavy: StreamedHeavyParts,
-    pub(crate) warnings: Vec<String>,
+pub struct StreamedProjectDocument {
+    pub meta_doc: serde_json::Value,
+    pub has_data_sheets_key: bool,
+    pub heavy: StreamedHeavyParts,
+    pub warnings: Vec<String>,
 }
 
-pub(crate) enum StreamedDocumentOutcome {
+pub enum StreamedDocumentOutcome {
     Parsed(Box<StreamedProjectDocument>),
     NonObject,
     BudgetExceeded(FormatError),
@@ -1519,7 +1519,8 @@ fn parse_current_document(doc_bytes: &[u8], mode: ValidationMode, warnings: &mut
     Ok(doc)
 }
 
-pub(crate) fn parse_streamed_document_outcome(doc_bytes: &[u8]) -> StreamedDocumentOutcome {
+#[must_use]
+pub fn parse_streamed_document_outcome(doc_bytes: &[u8]) -> StreamedDocumentOutcome {
     parse_streamed_document_outcome_with_mode(doc_bytes, ValidationMode::Normalize)
 }
 
@@ -1549,7 +1550,7 @@ fn parse_streamed_document_outcome_with_mode(doc_bytes: &[u8], mode: ValidationM
     }
 }
 
-pub(crate) fn finalize_and_migrate_streamed_document(
+pub fn finalize_and_migrate_streamed_document(
     migrated_meta: serde_json::Value,
     heavy: StreamedHeavyParts,
     doc_version: u32,
@@ -1604,7 +1605,8 @@ fn finalize_migrated_document_with_mode(
     Ok(doc)
 }
 
-pub(crate) fn count_legacy_waffle_layouts_in_json(value: &serde_json::Value) -> usize {
+#[must_use]
+pub fn count_legacy_waffle_layouts_in_json(value: &serde_json::Value) -> usize {
     let mut count = 0_usize;
     let Some(graphs) = value.get("graph_sheets").and_then(serde_json::Value::as_array) else {
         return 0;

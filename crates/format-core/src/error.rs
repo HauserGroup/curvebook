@@ -1,8 +1,8 @@
-//! Structured errors and non-fatal import diagnostics for `curvebook-format`.
+//! Structured errors and non-fatal import diagnostics for `curvebook-format-core`.
 
 use std::fmt;
 
-use curvebook_doc::{DocError, ProjectDocument, SheetId, Warned};
+use curvebook_doc::{DocError, ProjectDocument, ResultScalarEntry, ResultTab, SheetId, Warned};
 
 /// Structured error type returned by all archive, CSV/TSV, XML, and interchange operations.
 #[derive(Debug, Clone, PartialEq)]
@@ -87,13 +87,13 @@ impl fmt::Display for FormatError {
 impl FormatError {
     /// Construct an I/O error that preserves both the failed operation and the target path.
     #[must_use]
-    pub(crate) fn io_context(action: &str, path: &std::path::Path, err: &std::io::Error) -> Self {
+    pub fn io_context(action: &str, path: &std::path::Path, err: &std::io::Error) -> Self {
         Self::Io(format!("{action} `{}`: {err}", path.display()))
     }
 
     /// Construct a JSON error that identifies which file or archive entry failed to parse/serialize.
     #[must_use]
-    pub(crate) fn json_context(target: &str, err: &serde_json::Error) -> Self {
+    pub fn json_context(target: &str, err: &serde_json::Error) -> Self {
         Self::Json(format!("{target}: {err}"))
     }
 }
@@ -318,6 +318,104 @@ pub fn cap_import_warnings(warnings: &mut Vec<ImportWarning>) {
     ));
 }
 
+/// Bound relation carried by a cached external `.prism` value (for example `pValue.state`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CachedBound {
+    /// Cached value is an exact numeric point (`P_VALUE_EQUAL` or absent `state`).
+    Equal,
+    /// Cached value is an upper bound (`P_VALUE_LESS`, e.g. `p < 1e-15`).
+    LessThan,
+    /// Cached value is a lower bound (`P_VALUE_GREATER`, e.g. `p > 0.1`).
+    GreaterThan,
+}
+
+impl CachedBound {
+    /// Check whether `recomputed` agrees with `cached` under this bound and tolerances.
+    #[must_use]
+    pub fn agrees(self, recomputed: f64, cached: f64, abs_tol: f64, rel_tol: f64) -> bool {
+        let abs_t = if abs_tol.is_finite() && abs_tol >= 0.0 { abs_tol } else { 0.0 };
+        let rel_t = if rel_tol.is_finite() && rel_tol >= 0.0 { rel_tol } else { 0.0 };
+        match self {
+            Self::Equal => {
+                let abs_diff = (recomputed - cached).abs();
+                let scale = recomputed.abs().max(cached.abs());
+                abs_diff <= abs_t.max(rel_t * scale)
+            }
+            Self::LessThan => recomputed <= cached + abs_t,
+            Self::GreaterThan => recomputed + abs_t >= cached,
+        }
+    }
+}
+
+/// How a crosswalked cached scalar is compared with CurveBook's recomputed value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CrosswalkComparison {
+    /// Signed values must agree.
+    Signed,
+    /// Only magnitudes are compared. Used for quantities whose sign depends on which group is
+    /// subtracted from which (a mean difference or a *t* statistic), where CurveBook keeps its own
+    /// documented subtraction order.
+    Magnitude,
+}
+
+/// Single pre-extracted cached scalar reference from a `.prism` `results.json`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CachedScalarRef {
+    pub key: String,
+    pub data_set_index: Option<usize>,
+    pub value: f64,
+    pub bound: CachedBound,
+    pub comparison: CrosswalkComparison,
+}
+
+/// Single pre-extracted cached pairwise post-test reference from a `.prism` `results.json`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CachedPairwiseRef {
+    pub col_a: usize,
+    pub col_b: usize,
+    /// `(value, bound, is_fdr_q)` extracted from `pValueAdjusted`, `qValue`, or `pValueIndividual`.
+    pub p_or_q: Option<(f64, CachedBound, bool)>,
+    pub means_diff: Option<f64>,
+    /// Optional absolute tolerance override applied solely to `p_or_q` comparisons.
+    pub p_abs_tol: Option<f64>,
+}
+
+/// Transient cached scalar and pairwise reference extracted from a `.prism` `results.json`
+/// for post-recompute agreement checks (never persisted to `.curvebook`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CachedAnalysisReference {
+    pub scalars: Vec<CachedScalarRef>,
+    pub pairwise: Vec<CachedPairwiseRef>,
+    /// `true` when `results.json` came from the external negative-slope inhibitor 4PL
+    /// (`Y = Bottom + (Top - Bottom) / (1 + 10^((LogIC50 - X) * HillSlope))`), whose
+    /// `HillSlope` is the exact algebraic negation of CurveBook's `log_inhibitor_vs_response_4pl`.
+    pub negate_inhibitor_4pl_hill_slope: bool,
+}
+
+/// Transient 3-hop cached snapshot payload preserved alongside a promoted live `.prism` analysis
+/// so `curvebook-engine` can fall back cleanly if first recalculation fails on degenerate input.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportedAnalysisFallback {
+    pub original_kind_label: String,
+    pub tabs: Vec<ResultTab>,
+    pub scalars: Vec<ResultScalarEntry>,
+}
+
+/// Transient metadata emitted in [`ImportReport::promoted_analyses`] for each promoted
+/// live `.prism` analysis; consumed by `curvebook-engine` after first recalculation and never
+/// serialized into `.curvebook` files.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PromotedAnalysisRef {
+    pub sheet_id: SheetId,
+    pub analysis_uid: String,
+    pub title: String,
+    pub foreign_class: String,
+    pub abs_tol: f64,
+    pub rel_tol: f64,
+    pub reference: CachedAnalysisReference,
+    pub fallback: ImportedAnalysisFallback,
+}
+
 /// Result of importing an external project container (`.pzfx`, `.prism`, or `.xlsx`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImportReport {
@@ -325,7 +423,7 @@ pub struct ImportReport {
     pub warnings: Vec<ImportWarning>,
     /// Transient cached-result references and snapshot fallbacks for promoted live `.prism`
     /// analyses, consumed by `curvebook-engine` after first recalculation and never persisted.
-    pub promoted_analyses: Vec<crate::prism::PromotedAnalysisRef>,
+    pub promoted_analyses: Vec<PromotedAnalysisRef>,
 }
 
 impl ImportReport {
@@ -338,11 +436,7 @@ impl ImportReport {
 
     /// Construct an [`ImportReport`] with promoted live `.prism` analyses and bounded warnings.
     #[must_use]
-    pub fn with_promoted_analyses(
-        document: ProjectDocument,
-        mut warnings: Vec<ImportWarning>,
-        promoted_analyses: Vec<crate::prism::PromotedAnalysisRef>,
-    ) -> Self {
+    pub fn with_promoted_analyses(document: ProjectDocument, mut warnings: Vec<ImportWarning>, promoted_analyses: Vec<PromotedAnalysisRef>) -> Self {
         cap_import_warnings(&mut warnings);
         Self { document, warnings, promoted_analyses }
     }
@@ -360,7 +454,7 @@ impl ImportReport {
     ///
     /// Note: transient `.prism` [`Self::promoted_analyses`] metadata is discarded; callers that
     /// consume promoted live analyses should read `promoted_analyses` before converting or match
-    /// [`crate::ImportPayload::Report`] directly.
+    /// `ImportPayload::Report` directly.
     pub fn into_warned(self) -> Warned<ProjectDocument, ImportWarning> {
         Warned::new(self.document, self.warnings)
     }

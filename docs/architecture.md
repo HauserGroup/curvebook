@@ -8,7 +8,7 @@ flowchart TD
     L6["L6 Front-Ends: ui-egui, mcp"]
     L5["L5 Session & Reactive DAG: engine"]
     L4["L4 Interactive Tools & Localization: tools, i18n"]
-    L3["L3 Rendering & File I/O: render, format, svg, pdf"]
+    L3["L3 Rendering & File I/O: render, format-core, format, svg, pdf"]
     L2["L2 Scientific Engines: transform, stats, fit, text, chart-core, chart"]
     L1["L1 Pure Project Model: doc"]
     L0["L0 Foundations: math, palette, platform"]
@@ -50,7 +50,8 @@ flowchart TD
 
 ### L3 — Rendering & Persistence
 - **`curvebook-render`**: Deterministic CPU rasterizer and compositor for compiled chart scenes and multi-panel page layouts (PNG/TIFF/EMF exports and golden snapshots). The desktop host (`apps/curvebook`) uploads this CPU RGBA chart/layout output as an `egui` texture (`canvas_view.rs`).
-- **`curvebook-format`**: Reads and writes the native `.curvebook` and `.cbtemplate` ZIP-based project containers and the unpacked `.curvebook.d/` directory form (versioned manifest + structured JSON/columnar tables, `MIGRATION_STEPS` upgrades), the `ops.journal` crash-recovery journal (`recovery.rs`), and clean-room importers/exporters for CSV, TSV, `.xlsx`, and third-party `.pzfx` / `.prism` scientific files, all registered in `FormatRegistry` (`registry.rs`).
+- **`curvebook-format-core`**: Core `.curvebook` / `.cbtemplate` ZIP and `.curvebook.d/` unpacked archive I/O, schema migrations (`MIGRATION_STEPS`), ZIP/XML/CSV/TSV codecs, image-asset ingestion, embedded thumbnail extraction, bounded `ImportReport`/`FormatError` diagnostics, and shared import/preflight/rich-text foundations.
+- **`curvebook-format`**: High-level format adapters (`FormatRegistry`), OOXML `.pptx`/`.docx` export, `.xlsx` import, clean-room `.pzfx`/`.prism` project import/export, crash-recovery `ops.journal` WAL (`recovery/`), `.cbplate`, `preferences.json` / batch manifests, and persisted JSON schema generation.
 - **`curvebook-svg`**: Lossless vector SVG serializer for single graphs and multi-panel layouts (preserving editable `<text>` or optional outlined glyphs).
 - **`curvebook-pdf`**: Direct PDF 1.7 vector writer for journal submission figures and print layouts.
 

@@ -935,6 +935,7 @@ dependencies = [
  "crc32fast",
  "curvebook-chart",
  "curvebook-doc",
+ "curvebook-format-core",
  "curvebook-math",
  "curvebook-palette",
  "curvebook-platform",
@@ -942,6 +943,22 @@ dependencies = [
  "flate2",
  "image",
  "proptest",
+ "quick-xml 0.42.0",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "curvebook-format-core"
+version = "0.2.0"
+dependencies = [
+ "crc32fast",
+ "curvebook-doc",
+ "curvebook-math",
+ "curvebook-palette",
+ "curvebook-platform",
+ "flate2",
+ "image",
  "quick-xml 0.42.0",
  "rawzip",
  "serde",

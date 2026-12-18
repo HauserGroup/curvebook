@@ -31,6 +31,7 @@ curvebook-text = { path = "crates/text", default-features = false }
 curvebook-chart-core = { path = "crates/chart-core" }
 curvebook-chart = { path = "crates/chart" }
 curvebook-render = { path = "crates/render" }
+curvebook-format-core = { path = "crates/format-core" }
 curvebook-format = { path = "crates/format" }
 curvebook-svg = { path = "crates/svg" }
 curvebook-pdf = { path = "crates/pdf" }

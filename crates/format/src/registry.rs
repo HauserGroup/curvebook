@@ -439,20 +439,7 @@ pub const DESC_PPTX: FormatDescriptor =
 pub const DESC_DOCX: FormatDescriptor =
     FormatDescriptor { id: "docx", label: "Word Document (.docx)", extensions: &["docx"], kind: FormatKind::FigureVector };
 
-pub(crate) fn ensure_parent_dir_exists(path: &Path) -> Result<(), FormatError> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent).map_err(|err| FormatError::io_context("failed to create directory", parent, &err))?;
-    }
-    Ok(())
-}
-
-pub(crate) fn write_atomic_creating_parents(path: &Path, bytes: &[u8]) -> Result<(), FormatError> {
-    ensure_parent_dir_exists(path)?;
-    curvebook_platform::fs::write_atomic(path, bytes)?;
-    Ok(())
-}
+pub(crate) use curvebook_format_core::archive::{ensure_parent_dir_exists, write_atomic_creating_parents};
 
 fn archive_load_warned(doc: ProjectDocument, warnings: Vec<String>) -> Warned<ProjectDocument, ImportWarning> {
     let import_warnings = warnings.into_iter().map(|msg| ImportWarning::new(ImportWarningKind::CoercedValue, "project", msg)).collect();

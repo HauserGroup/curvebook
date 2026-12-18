@@ -5,12 +5,11 @@ use std::borrow::Cow;
 mod export;
 mod import;
 
-pub(crate) use export::measure_datasheet_csv_bytes;
-pub use export::{export_datasheet_to_csv, export_datasheet_to_csv_with_neutralization};
+pub use export::{export_datasheet_to_csv, export_datasheet_to_csv_with_neutralization, measure_datasheet_csv_bytes};
 pub use import::{
-    CsvMultiImportResult, collapse_merged_header_rows, import_csv_sheets_with_filter, import_csv_to_datasheet, import_csv_to_datasheet_with_x_mode,
+    CsvMultiImportResult, collapse_merged_header_rows, detect_xy_x_subcolumn_header, import_csv_sheets_with_filter, import_csv_to_datasheet,
+    import_csv_to_datasheet_with_budget, import_csv_to_datasheet_with_x_mode, make_deterministic_split_id,
 };
-pub(crate) use import::{detect_xy_x_subcolumn_header, import_csv_to_datasheet_with_budget, make_deterministic_split_id};
 
 use std::fmt::Write as _;
 
@@ -434,7 +433,7 @@ fn can_export_excluded_text_unquoted(safe: &str, opts: &CsvOptions) -> bool {
 /// Neutralize spreadsheet formula-injection prefixes (`=`, `+`, `-`, `@`, `\t`, `\r`) on text
 /// exported into CSV/TSV cells and labels while leaving finite numbers untouched, borrowing the
 /// input without allocating when no prefix is needed.
-pub(crate) fn neutralize_csv_formula_cow(raw: &str, neutralize_formulas: bool) -> Cow<'_, str> {
+pub fn neutralize_csv_formula_cow(raw: &str, neutralize_formulas: bool) -> Cow<'_, str> {
     if neutralize_formulas && raw.starts_with(['=', '+', '-', '@', '\t', '\r']) {
         let mut out = String::with_capacity(raw.len() + 1);
         out.push('\'');
@@ -445,7 +444,7 @@ pub(crate) fn neutralize_csv_formula_cow(raw: &str, neutralize_formulas: bool) -
     }
 }
 
-pub(crate) fn push_localized_finite_float(out: &mut String, val: f64, decimal_separator: char) {
+pub fn push_localized_finite_float(out: &mut String, val: f64, decimal_separator: char) {
     if !val.is_finite() {
         return;
     }
@@ -474,7 +473,7 @@ fn needs_csv_quotes(field: &str, opts: &CsvOptions) -> bool {
     field.contains(opts.delimiter) || field.contains(opts.quote_char) || field.contains('\n') || field.contains('\r')
 }
 
-pub(crate) trait CsvSink {
+pub trait CsvSink {
     fn push_char(&mut self, ch: char);
     fn push_str(&mut self, s: &str);
 }
@@ -492,13 +491,14 @@ impl CsvSink for String {
 }
 
 #[derive(Default)]
-pub(crate) struct CountingCsvSink {
+pub struct CountingCsvSink {
     bytes: u64,
 }
 
 impl CountingCsvSink {
     #[inline]
-    pub(crate) const fn bytes(&self) -> u64 {
+    #[must_use]
+    pub const fn bytes(&self) -> u64 {
         self.bytes
     }
 }
@@ -565,7 +565,7 @@ pub fn format_csv_field(field: &str, opts: &CsvOptions) -> String {
 
 const MAX_PREALLOC_CSV_BYTES: usize = 16 * 1024 * 1024;
 
-pub(crate) struct CsvStreamWriter<'a, W = String> {
+pub struct CsvStreamWriter<'a, W = String> {
     out: W,
     scratch: String,
     opts: &'a CsvOptions,
@@ -575,18 +575,19 @@ pub(crate) struct CsvStreamWriter<'a, W = String> {
 }
 
 impl<'a> CsvStreamWriter<'a, String> {
-    pub(crate) fn with_estimated_cells(row_count: usize, col_count: usize, opts: &'a CsvOptions, neutralize_formulas: bool) -> Self {
+    #[must_use]
+    pub fn with_estimated_cells(row_count: usize, col_count: usize, opts: &'a CsvOptions, neutralize_formulas: bool) -> Self {
         let est_bytes = row_count.saturating_add(1).saturating_mul(col_count.max(1)).saturating_mul(12).min(MAX_PREALLOC_CSV_BYTES);
         Self { out: String::with_capacity(est_bytes), scratch: String::with_capacity(32), opts, neutralize_formulas, row_idx: 0, col_idx: 0 }
     }
 }
 
 impl<'a, W: CsvSink> CsvStreamWriter<'a, W> {
-    pub(crate) fn with_sink(out: W, opts: &'a CsvOptions, neutralize_formulas: bool) -> Self {
+    pub fn with_sink(out: W, opts: &'a CsvOptions, neutralize_formulas: bool) -> Self {
         Self { out, scratch: String::with_capacity(32), opts, neutralize_formulas, row_idx: 0, col_idx: 0 }
     }
 
-    pub(crate) fn start_row(&mut self) {
+    pub fn start_row(&mut self) {
         if self.row_idx > 0 {
             self.out.push_char('\n');
         }
@@ -601,7 +602,7 @@ impl<'a, W: CsvSink> CsvStreamWriter<'a, W> {
         self.col_idx += 1;
     }
 
-    pub(crate) fn write_field(&mut self, text: &str, force_quote: bool) {
+    pub fn write_field(&mut self, text: &str, force_quote: bool) {
         self.write_sep();
         if force_quote || needs_csv_quotes(text, self.opts) {
             push_quoted_csv_field(&mut self.out, text, self.opts.quote_char);
@@ -610,12 +611,12 @@ impl<'a, W: CsvSink> CsvStreamWriter<'a, W> {
         }
     }
 
-    pub(crate) fn write_neutralized_field(&mut self, raw: &str) {
+    pub fn write_neutralized_field(&mut self, raw: &str) {
         let safe = neutralize_csv_formula_cow(raw, self.neutralize_formulas);
         self.write_field(&safe, false);
     }
 
-    pub(crate) fn write_with_scratch(&mut self, neutralize: bool, f: impl FnOnce(&mut String, &CsvOptions)) {
+    pub fn write_with_scratch(&mut self, neutralize: bool, f: impl FnOnce(&mut String, &CsvOptions)) {
         self.scratch.clear();
         f(&mut self.scratch, self.opts);
         self.write_sep();
@@ -629,13 +630,13 @@ impl<'a, W: CsvSink> CsvStreamWriter<'a, W> {
         }
     }
 
-    pub(crate) fn write_fmt_field(&mut self, args: std::fmt::Arguments<'_>, neutralize: bool) {
+    pub fn write_fmt_field(&mut self, args: std::fmt::Arguments<'_>, neutralize: bool) {
         self.write_with_scratch(neutralize, |buf, _| {
             let _ = std::fmt::Write::write_fmt(buf, args);
         });
     }
 
-    pub(crate) fn write_float_opt_field(&mut self, val: Option<f64>) {
+    pub fn write_float_opt_field(&mut self, val: Option<f64>) {
         let Some(v) = val.filter(|x| x.is_finite()) else {
             self.write_empty_cell();
             return;
@@ -691,11 +692,11 @@ impl<'a, W: CsvSink> CsvStreamWriter<'a, W> {
         }
     }
 
-    pub(crate) fn write_empty_cell(&mut self) {
+    pub fn write_empty_cell(&mut self) {
         self.write_sep();
     }
 
-    pub(crate) fn write_empty_cells(&mut self, count: usize) {
+    pub fn write_empty_cells(&mut self, count: usize) {
         for _ in 0..count {
             self.write_sep();
         }
@@ -772,7 +773,7 @@ impl<'a, W: CsvSink> CsvStreamWriter<'a, W> {
         }
     }
 
-    pub(crate) fn finish(self) -> W {
+    pub fn finish(self) -> W {
         self.out
     }
 }

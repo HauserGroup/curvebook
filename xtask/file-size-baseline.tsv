@@ -50,7 +50,7 @@ crates/fit/src/types.rs	1396
 crates/fit/tests/core_suite/comparison_and_ci.rs	1566
 crates/fit/tests/core_suite/dsl_and_ode.rs	1660
 crates/fit/tests/core_suite/solver.rs	1506
-crates/format/src/archive/streaming.rs	1802
+crates/format-core/src/archive/streaming.rs	1802
 crates/format/src/prism/analyses/translate.rs	1680
 crates/format/src/prism/import.rs	2736
 crates/format/src/prism/schema.rs	1286
