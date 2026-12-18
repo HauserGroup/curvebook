@@ -2,7 +2,7 @@
 //!
 //! Capabilities:
 //! - Automatic encoding detection (`UTF-8` with/without BOM, `UTF-16LE`/`UTF-16BE` with/without
-//!   BOM, and declared `ISO-8859-1`, `Windows-1252`, `MacRoman`) via [`parse_xml_bytes_with_options`].
+//!   BOM, and declared `ISO-8859-1`, `Windows-1252`, `MacRoman`) via [`curvebook_format_core::xml::parse_xml_bytes_with_options`].
 //! - Stop-after-root parsing and streaming opaque `<Template>` skipping up to 128 MiB raw input
 //!   (reporting skipped opaque and/or trailing bytes in a single [`ImportWarningKind::IgnoredSection`]
 //!   warning).
