@@ -26,14 +26,14 @@
 
 pub mod archetype_convert;
 pub mod curve;
-pub mod error;
+pub use curvebook_transform_core::error;
 pub mod formula;
 pub mod import;
 pub mod mv_pivot;
 pub mod ops;
 pub mod plate;
 pub mod randomize;
-pub(crate) mod sheet_helpers;
+pub(crate) use curvebook_transform_core::sheet_helpers;
 pub mod simulate;
 pub mod spline;
 pub mod tidy;
