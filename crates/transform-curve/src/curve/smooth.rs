@@ -15,9 +15,9 @@ use curvebook_doc::SplineLowessSpec;
 use curvebook_math::{DenseMatrix, PivotedQr, PivotedQrWorkspace, SafeClamp, qr_col_pivoted, qr_col_pivoted_into, sum};
 
 use super::prepare_sorted_points;
-use crate::error::TransformError;
-use crate::sheet_helpers::check_cancelled;
 use crate::spline::fit_lowess_sorted_values;
+use curvebook_transform_core::TransformError;
+use curvebook_transform_core::check_cancelled;
 
 /// Smoothing algorithm selection.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]

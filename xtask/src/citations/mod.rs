@@ -23,6 +23,7 @@ pub const NUMERICAL_SRC_DIRS: &[&str] = &[
     "crates/stats/src",
     "crates/fit/src",
     "crates/transform-core/src",
+    "crates/transform-curve/src",
     "crates/transform/src",
 ];
 pub(super) const ORACLE_CRATE_DIRS: &[&str] = &[
@@ -34,6 +35,7 @@ pub(super) const ORACLE_CRATE_DIRS: &[&str] = &[
     "crates/stats",
     "crates/fit",
     "crates/transform-core",
+    "crates/transform-curve",
     "crates/transform",
     "crates/chart",
     "crates/engine",
@@ -75,6 +77,7 @@ pub const ALLOWLIST: &[AllowlistedModule] = &[
         "crates/transform-core/src/sheet_helpers.rs",
         "Shared DataSheet plumbing, TransformContext hook lookup, coordinate remapping, and summary builders",
     ),
+    allow("crates/transform-curve/src/lib.rs", "Crate-root module declarations and public re-exports only"),
     allow("crates/transform/src/lib.rs", "Crate-root module declarations and public re-exports only"),
     allow("crates/transform/src/archetype_convert.rs", "Structural table-archetype conversion and cell/exclusion coordinate remapping"),
     allow("crates/transform/src/import.rs", "Four-stage delimited/linked cell import, range placement, and sheet-link cycle detection"),
@@ -357,6 +360,10 @@ mod tests {
             ("crates/fit/src/lib.rs", "//! Marquardt (1963).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
             (
                 "crates/transform-core/src/lib.rs",
+                "//! Savitzky & Golay (1964).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n",
+            ),
+            (
+                "crates/transform-curve/src/lib.rs",
                 "//! Savitzky & Golay (1964).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n",
             ),
             ("crates/transform/src/lib.rs", "//! Savitzky & Golay (1964).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),

@@ -19,6 +19,7 @@ curvebook-palette = { path = "crates/palette" }
 curvebook-platform = { path = "crates/platform" }
 curvebook-doc = { path = "crates/doc" }
 curvebook-transform-core = { path = "crates/transform-core" }
+curvebook-transform-curve = { path = "crates/transform-curve" }
 curvebook-transform = { path = "crates/transform" }
 curvebook-stats-core = { path = "crates/stats-core" }
 curvebook-stats-anova = { path = "crates/stats-anova" }

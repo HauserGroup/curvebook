@@ -25,8 +25,8 @@
 #![deny(missing_docs)]
 
 pub mod archetype_convert;
-pub mod curve;
 pub use curvebook_transform_core::error;
+pub use curvebook_transform_curve::{curve, spline};
 pub mod formula;
 pub mod import;
 pub mod mv_pivot;
@@ -35,7 +35,6 @@ pub mod plate;
 pub mod randomize;
 pub(crate) use curvebook_transform_core::sheet_helpers;
 pub mod simulate;
-pub mod spline;
 pub mod tidy;
 
 pub use archetype_convert::{ConversionPreview, TargetArchetypeKind, convert_datasheet_archetype, preview_datasheet_conversion};

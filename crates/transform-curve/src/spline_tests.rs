@@ -7,8 +7,8 @@ use super::{
     FittedCurveModel, execute_spline_lowess, fit_akima_subspline, fit_lowess_curve, fit_natural_cubic_spline, fit_point_to_point,
     fit_smoothing_spline,
 };
-use crate::error::TransformError;
 use crate::test_helpers as th;
+use curvebook_transform_core::TransformError;
 
 fn run_spline(sheet: &DataSheet, spec: &Spec) -> Result<curvebook_doc::ResultSheet, TransformError> {
     let analysis = AnalysisSpec::new("res", sheet.id.as_str(), AnalysisKind::FitSplineLowess(spec.clone())).unwrap();
@@ -34,7 +34,7 @@ fn aud_04_04_lowess_constant_midpoint_and_bisquare_peak_never_collapse_to_zero()
 fn aud_04_05_solve_inverse_scale_invariance_and_extrapolated_tails() {
     let cf = curvebook_testkit::oracle::CaseFile::from_json_str(
         "crates/transform/tests/oracles/spline_lowess.json",
-        include_str!("../tests/oracles/spline_lowess.json"),
+        include_str!("../../transform/tests/oracles/spline_lowess.json"),
     )
     .unwrap();
     let arch = fit_natural_cubic_spline(&[(0.0, 0.0), (1e8, 1.0), (2e8, 1.0), (3e8, 0.0)]).unwrap();

@@ -81,8 +81,9 @@ crates/stats/tests/core_suite/d1_reference_oracles.rs	3392
 crates/stats/tests/core_suite/lognormal_anova_kmeans_oracles.rs	2281
 crates/stats/tests/core_suite/two_group_and_nonparametric.rs	2576
 crates/tools/src/grid/mod.rs	1446
+crates/transform-curve/src/curve/auc.rs	1270
+crates/transform-curve/src/spline.rs	2315
 crates/transform/src/archetype_convert.rs	2427
-crates/transform/src/curve/auc.rs	1270
 crates/transform/src/formula/parser.rs	2092
 crates/transform/src/import.rs	1743
 crates/transform/src/mv_pivot.rs	1954
@@ -90,7 +91,6 @@ crates/transform/src/ops/math.rs	1507
 crates/transform/src/ops/select.rs	1457
 crates/transform/src/plate.rs	1533
 crates/transform/src/randomize.rs	1527
-crates/transform/src/spline.rs	2315
 crates/transform/tests/transform_suite/d1_formula_and_reduction.rs	1803
 crates/transform/tests/transform_suite/formula_and_windows.rs	1751
 crates/transform/tests/transform_suite/ops_import_and_simulation.rs	1523

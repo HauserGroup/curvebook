@@ -19,9 +19,9 @@ use curvebook_math::{normalize_zero, sum};
 use super::auc::{auc_num_cell, collapse_tied_auc_points, format_compact_f64};
 use super::prepare_sorted_points;
 use super::smooth::{SmoothMethod, smooth_xy_cancellable};
-use crate::error::TransformError;
-use crate::ops::{TransformContext, bounded_suffixed_str};
-use crate::sheet_helpers::check_cancelled;
+use curvebook_transform_core::TransformError;
+use curvebook_transform_core::check_cancelled;
+use curvebook_transform_core::{TransformContext, bounded_suffixed_str};
 
 /// Numerical differentiation order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -170,7 +170,7 @@ pub fn execute_curve_calculus_cancellable(
         return Err(TransformError::IncompatibleTable { operation: "Curve Calculus", kind: source.kind() });
     };
     let chosen_slice = if !ctx.selected_data_sets.is_empty() { &ctx.selected_data_sets } else { &analysis.selected_data_sets };
-    let active_cols = crate::ops::resolve_selected_columns(xy.data_sets.len(), chosen_slice, &[])?;
+    let active_cols = curvebook_transform_core::resolve_selected_columns(xy.data_sets.len(), chosen_slice, &[])?;
     if active_cols.is_empty() {
         return Err(TransformError::InvalidInput { message: String::from("XY table has no datasets for Curve Calculus") });
     }

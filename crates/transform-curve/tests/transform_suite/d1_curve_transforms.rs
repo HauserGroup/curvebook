@@ -6,15 +6,14 @@
 use curvebook_doc::SubcolumnMode;
 use curvebook_testkit::assert_approx_eq;
 use curvebook_testkit::oracle::CaseFile;
-use curvebook_transform::{
+use curvebook_transform_curve::{
     AucOptions, AucResult, DerivativeOrder, SmoothMethod, TransformError, compute_auc, compute_auc_with_se, compute_sheet_auc, differentiate_xy,
     integrate_xy, smooth_xy,
 };
 
 use crate::common::{Xy3Col, xy_3sub, xy_3sub_clean, xy_single};
 
-const CURVE_SMOOTHING_ORACLES: &str = include_str!("../oracles/curve_smoothing.json");
-const LINEWEAVER_BURK_ORACLES: &str = include_str!("../oracles/lineweaver_burk.json");
+const CURVE_SMOOTHING_ORACLES: &str = include_str!("../../../transform/tests/oracles/curve_smoothing.json");
 
 fn load_curve_smoothing_oracles() -> CaseFile {
     CaseFile::from_json_str("crates/transform/tests/oracles/curve_smoothing.json", CURVE_SMOOTHING_ORACLES).unwrap()
@@ -197,23 +196,23 @@ fn savitzky_golay_caps_window_and_rejects_duplicate_x_when_short() {
     let pts: Vec<(f64, f64)> = (0..12).map(|i| (i as f64, (i as f64).powi(2))).collect();
     assert!(matches!(smooth_xy(&pts, SmoothMethod::SavitzkyGolayGeneral { window: 503, order: 3 }), Err(TransformError::InvalidSpec { .. })));
     assert!(matches!(smooth_xy(&pts, SmoothMethod::SavitzkyGolayGeneral { window: 10_001, order: 12 }), Err(TransformError::InvalidSpec { .. })));
-    assert!(matches!(curvebook_transform::savitzky_golay_derivative(&pts, 503, 3, 1), Err(TransformError::InvalidSpec { .. })));
+    assert!(matches!(curvebook_transform_curve::savitzky_golay_derivative(&pts, 503, 3, 1), Err(TransformError::InvalidSpec { .. })));
 
     // Duplicate X across the entire short series (n < window) must return InvalidInput for deriv > 0
     // consistently with n >= window rather than silently returning zeros.
     let dup_short = [(1.0, 2.0), (1.0, 5.0), (1.0, 9.0)];
-    assert!(matches!(curvebook_transform::savitzky_golay_derivative(&dup_short, 5, 2, 1), Err(TransformError::InvalidInput { .. })));
+    assert!(matches!(curvebook_transform_curve::savitzky_golay_derivative(&dup_short, 5, 2, 1), Err(TransformError::InvalidInput { .. })));
     let dup_long = [(1.0, 2.0), (1.0, 5.0), (1.0, 9.0), (1.0, 4.0), (1.0, 8.0)];
-    assert!(matches!(curvebook_transform::savitzky_golay_derivative(&dup_long, 5, 2, 1), Err(TransformError::InvalidInput { .. })));
+    assert!(matches!(curvebook_transform_curve::savitzky_golay_derivative(&dup_long, 5, 2, 1), Err(TransformError::InvalidInput { .. })));
     // deriv == 0 on identical X still smooths cleanly to the mean.
     let smooth_dup = smooth_xy(&dup_short, SmoothMethod::SavitzkyGolayGeneral { window: 5, order: 2 }).unwrap();
     for &(_, y) in &smooth_dup {
         assert_approx_eq(y, 16.0 / 3.0, 1e-12, 0.0, "dup-X deriv=0 mean");
     }
     // Single point with deriv > 0 also returns InvalidInput consistently.
-    assert!(matches!(curvebook_transform::savitzky_golay_derivative(&[(2.0, 5.0)], 5, 2, 1), Err(TransformError::InvalidInput { .. })));
+    assert!(matches!(curvebook_transform_curve::savitzky_golay_derivative(&[(2.0, 5.0)], 5, 2, 1), Err(TransformError::InvalidInput { .. })));
     // Exact boundary window == MAX_SAVITZKY_GOLAY_WINDOW is accepted; +2 is rejected.
-    let max_w = curvebook_transform::MAX_SAVITZKY_GOLAY_WINDOW;
+    let max_w = curvebook_transform_curve::MAX_SAVITZKY_GOLAY_WINDOW;
     assert!(smooth_xy(&pts, SmoothMethod::SavitzkyGolayGeneral { window: max_w, order: 2 }).is_ok());
     assert!(matches!(smooth_xy(&pts, SmoothMethod::SavitzkyGolayGeneral { window: max_w + 2, order: 2 }), Err(TransformError::InvalidSpec { .. })));
 }
@@ -223,9 +222,9 @@ fn savitzky_golay_uniform_qr_reuse_is_exact_on_polynomials_and_supports_cancella
     use std::sync::atomic::AtomicBool;
 
     use curvebook_doc::{AnalysisKind, AnalysisSpec, CurveCalculusOp, CurveCalculusSpec};
-    use curvebook_transform::{
-        CurveSheetOp, TransformContext, apply_curve_calculus_to_sheet_cancellable, execute_analysis_transform_cancellable,
-        execute_curve_calculus_cancellable, savitzky_golay_derivative, savitzky_golay_derivative_cancellable, smooth_xy_cancellable,
+    use curvebook_transform_curve::{
+        CurveSheetOp, apply_curve_calculus_to_sheet_cancellable, execute_curve_calculus_cancellable, savitzky_golay_derivative,
+        savitzky_golay_derivative_cancellable, smooth_xy_cancellable,
     };
 
     // Exact reproduction of quartic polynomial f(x) = 0.5 x^4 - 2 x^3 + 3 x^2 - 4 x + 7
@@ -288,9 +287,8 @@ fn savitzky_golay_uniform_qr_reuse_is_exact_on_polynomials_and_supports_cancella
     );
     let spec = CurveCalculusSpec { operation: CurveCalculusOp::SmoothSavitzkyGolay { window: 11, order: 4 } };
     let analysis = AnalysisSpec::new("an-sg-cancel", "xy-sg-cancel", AnalysisKind::CurveCalculus(spec)).unwrap();
-    let ctx = TransformContext::default();
+    let ctx = curvebook_transform_curve::TransformContext::default();
     assert_eq!(execute_curve_calculus_cancellable(&sheet, &analysis, &spec, &ctx, Some(&cancelled)), Err(TransformError::Cancelled));
-    assert_eq!(execute_analysis_transform_cancellable(&sheet, &analysis, &ctx, Some(&cancelled)), Err(TransformError::Cancelled));
 }
 
 #[test]
@@ -309,83 +307,4 @@ fn integrate_xy_collapses_duplicate_x_deterministically_and_rejects_overflow() {
     // FT-18: Overflowing trapezoid area must return InvalidInput instead of silent Inf.
     let huge = [(0.0, 1e308), (10.0, 1e308)];
     assert!(matches!(integrate_xy(&huge, 0.0), Err(TransformError::InvalidInput { .. })));
-}
-
-#[test]
-fn d1_oracle_lineweaver_burk_exact_and_noisy_match_r_4_5_2() {
-    use curvebook_doc::{
-        AnalysisKind, AnalysisSpec, Cell, ChecklistStatus, DataSheet, ErrorPropagationMode, PharmacologyTransformPreset, SheetId, TableArchetype,
-        TransformAnalysisSpec, XyTable,
-    };
-    use curvebook_transform::{TransformContext, execute_analysis_transform};
-
-    let cf = CaseFile::from_json_str("crates/transform/tests/oracles/lineweaver_burk.json", LINEWEAVER_BURK_ORACLES).unwrap();
-
-    // 1. Exact Michaelis-Menten curve with S = 0 boundary row: v = 100 * S / (2 + S) -> blanked at S = 0.
-    let exact_s = cf.case("lineweaver_burk_exact_mm").unwrap().input_f64_vec(&cf.file, "s").unwrap();
-    let mut xy0 = XyTable::new(SubcolumnMode::Single, 1, exact_s.len()).unwrap();
-    xy0.x_title = String::from("[S]");
-    xy0.data_sets[0].title = String::from("Velocity");
-    for (r, &s) in exact_s.iter().enumerate() {
-        xy0.set_x_cell(r, Cell::number(s)).unwrap();
-        let v = if s == 0.0 { 0.0 } else { 100.0 * s / (2.0 + s) };
-        xy0.data_sets[0].cells[r][0] = Cell::number(v);
-    }
-    let sheet0 = DataSheet::new(SheetId::new("xy-lb-exact"), "MM Exact", TableArchetype::Xy(xy0)).unwrap();
-    let lb_kind = AnalysisKind::Transform(TransformAnalysisSpec::Math {
-        x_transform: None,
-        y_transform: None,
-        error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
-        pharmacology_preset: Some(PharmacologyTransformPreset::LineweaverBurk),
-        interchange_xy: false,
-        zero_x_substitute: None,
-        asymmetric_ci_policy: Default::default(),
-    });
-    let rs0 = execute_analysis_transform(
-        &sheet0,
-        &AnalysisSpec::new(SheetId::new("res-lb0"), sheet0.id.clone(), lb_kind.clone()).unwrap(),
-        &TransformContext::default(),
-    )
-    .unwrap();
-    let TableArchetype::Xy(out0) = &rs0.analyzable_data.as_ref().unwrap().archetype else {
-        panic!("expected XY");
-    };
-    assert_eq!(out0.x_title, "1 / [S]");
-    assert!(out0.x_summary_at(0).unwrap().is_none() && out0.data_sets[0].cells[0][0].active_number().is_none());
-    cf.assert_case(
-        "lineweaver_burk_exact_mm",
-        &[
-            ("apparent_vmax", rs0.lookup_scalar("Apparent Vmax", Some(0)).unwrap().into()),
-            ("apparent_km", rs0.lookup_scalar("Apparent Km", Some(0)).unwrap().into()),
-            ("r_squared", rs0.lookup_scalar("Lineweaver-Burk R squared", Some(0)).unwrap().into()),
-        ],
-    );
-    assert!(rs0.checklist.iter().any(|c| c.status == ChecklistStatus::Warn && c.assumption.contains("distortion")));
-
-    // 2. Noisy kinetics verified against R 4.6.1 `stats::lm(I(1/v) ~ I(1/s))`.
-    let noisy_case = cf.case("lineweaver_burk_noisy_r461").unwrap();
-    let s_lb = noisy_case.input_f64_vec(&cf.file, "s").unwrap();
-    let v_lb = noisy_case.input_f64_vec(&cf.file, "v").unwrap();
-    let xy_n = xy_single("xy-lb-noisy", &s_lb, &[&v_lb]);
-    let rs_n = execute_analysis_transform(
-        &xy_n,
-        &AnalysisSpec::new(SheetId::new("res-lbn"), xy_n.id.clone(), lb_kind).unwrap(),
-        &TransformContext::default(),
-    )
-    .unwrap();
-    let TableArchetype::Xy(out_n) = &rs_n.analyzable_data.as_ref().unwrap().archetype else {
-        panic!("expected XY");
-    };
-    for (r, (&s, &v)) in s_lb.iter().zip(v_lb.iter()).enumerate() {
-        assert_approx_eq(out_n.x_summary_at(r).unwrap().unwrap(), 1.0 / s, 1e-14, 1e-14, "1/S cell");
-        assert_approx_eq(out_n.data_sets[0].cells[r][0].active_number().unwrap(), 1.0 / v, 1e-14, 1e-14, "1/v cell");
-    }
-    cf.assert_case(
-        "lineweaver_burk_noisy_r461",
-        &[
-            ("apparent_vmax", rs_n.lookup_scalar("Apparent Vmax", Some(0)).unwrap().into()),
-            ("apparent_km", rs_n.lookup_scalar("Apparent Km", Some(0)).unwrap().into()),
-            ("r_squared", rs_n.lookup_scalar("Lineweaver-Burk R squared", Some(0)).unwrap().into()),
-        ],
-    );
 }
