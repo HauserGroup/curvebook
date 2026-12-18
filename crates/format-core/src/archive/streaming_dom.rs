@@ -35,7 +35,7 @@ impl JsonDomBudget {
     }
 }
 
-pub(crate) enum BoundedJsonOutcome {
+pub enum BoundedJsonOutcome {
     Value(serde_json::Value),
     BudgetExceeded(FormatError),
     SyntaxOrType(FormatError),
@@ -128,7 +128,8 @@ impl<'de> serde::de::Visitor<'de> for BoundedValueVisitor<'_> {
     }
 }
 
-pub(crate) fn parse_bounded_json_outcome(doc_bytes: &[u8]) -> BoundedJsonOutcome {
+#[must_use]
+pub fn parse_bounded_json_outcome(doc_bytes: &[u8]) -> BoundedJsonOutcome {
     let mut budget = JsonDomBudget::for_doc_len(doc_bytes.len());
     let mut de = serde_json::Deserializer::from_slice(doc_bytes);
     match serde::de::DeserializeSeed::deserialize(BoundedValueSeed(&mut budget), &mut de) {

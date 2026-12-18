@@ -4,9 +4,42 @@
 use curvebook_doc::{CURRENT_SCHEMA_VERSION, DataSheet};
 
 use crate::error::FormatError;
-use crate::versioned::{VersionStep, upgrade};
 
 use super::streaming::normalize_legacy_waffle_in_graph;
+
+/// Single forward migration step transforming raw JSON from `from_version` to `from_version + 1`.
+#[derive(Debug, Clone, Copy)]
+pub struct VersionStep {
+    /// Source schema version matched by this step.
+    pub from_version: u32,
+    /// In-place transformation applied to the raw JSON payload.
+    pub apply: fn(&mut serde_json::Value) -> Result<(), FormatError>,
+}
+
+/// Upgrade a raw `serde_json::Value` payload step-by-step from `from_version` to `current_version`.
+///
+/// Rejects versions strictly below `first_supported` or strictly above `current_version` with
+/// [`FormatError::UnsupportedSchemaVersion`], as well as any gap in `steps`.
+pub fn upgrade(
+    mut value: serde_json::Value,
+    from_version: u32,
+    first_supported: u32,
+    current_version: u32,
+    steps: &[VersionStep],
+) -> Result<serde_json::Value, FormatError> {
+    if from_version < first_supported || from_version > current_version {
+        return Err(FormatError::UnsupportedSchemaVersion { version: from_version, max_supported: current_version });
+    }
+
+    for step_ver in from_version..current_version {
+        let Some(step) = steps.iter().find(|candidate| candidate.from_version == step_ver) else {
+            return Err(FormatError::UnsupportedSchemaVersion { version: step_ver, max_supported: current_version });
+        };
+        (step.apply)(&mut value)?;
+    }
+
+    Ok(value)
+}
 
 const MIGRATION_STEPS: &[VersionStep] = &[
     VersionStep { from_version: 0, apply: migrate_v0_to_v1 },

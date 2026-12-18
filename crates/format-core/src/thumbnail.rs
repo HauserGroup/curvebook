@@ -11,8 +11,7 @@ use image::{ColorType, DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, Im
 
 use crate::archive::MAX_ARCHIVE_FILE_BYTES;
 use crate::error::FormatError;
-use crate::prism::import::external_archive_zip_limits;
-use crate::zip::{ZipFileIndex, ZipIndex, ZipReadOptions};
+use crate::zip::{ZipFileIndex, ZipIndex, ZipReadOptions, external_archive_zip_limits};
 
 /// Canonical ZIP entry path for an embedded thumbnail preview inside native
 /// `.curvebook` / `.cbtemplate` archives.

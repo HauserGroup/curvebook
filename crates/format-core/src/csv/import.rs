@@ -19,7 +19,7 @@ use super::{
 /// Detect contiguous multi-subcolumn `X` headers (`X:Mean/X:SD/X:N`, `X:Mean/X:Lower/X:Upper`,
 /// `X/X:2/X:3`, `X:1/X:2/X:3`, or `X:X1/X:X2/...`) starting at `col_offset` so multi-subcolumn
 /// `XyTable` CSV/XLSX round-trips preserve `X` subcolumns instead of shifting them into `Y` datasets.
-pub(crate) fn detect_xy_x_subcolumn_header(headers: &[&str], col_offset: usize) -> Option<(String, SubcolumnMode)> {
+pub fn detect_xy_x_subcolumn_header(headers: &[&str], col_offset: usize) -> Option<(String, SubcolumnMode)> {
     let first = headers.get(col_offset)?.trim();
     if first.is_empty() {
         return None;
@@ -394,7 +394,7 @@ fn clamp_csv_title(raw: &str) -> String {
     format!("{clipped}...")
 }
 
-pub(crate) fn make_deterministic_split_id(base_id: &str, block_label: &str, used: &mut HashSet<String>) -> SheetId {
+pub fn make_deterministic_split_id(base_id: &str, block_label: &str, used: &mut HashSet<String>) -> SheetId {
     let mut block_slug = String::with_capacity(block_label.len());
     let mut prev_sep = false;
     for ch in block_label.trim().chars() {
@@ -430,7 +430,7 @@ pub(crate) fn make_deterministic_split_id(base_id: &str, block_label: &str, used
 }
 
 /// Import delimited CSV/TSV text into a typed [`DataSheet`] bounded by `max_cells`.
-pub(crate) fn import_csv_to_datasheet_with_budget(
+pub fn import_csv_to_datasheet_with_budget(
     id: impl Into<SheetId>,
     title: impl Into<String>,
     input: &str,

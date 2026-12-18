@@ -47,11 +47,7 @@ pub fn validate_project_document_with_flags(
     validate_project_document_inner(doc, validate_checkpoint_entries, validate_image_assets)
 }
 
-pub(crate) fn validate_project_document_with_mode(
-    doc: &mut ProjectDocument,
-    mode: ValidationMode,
-    warnings: &mut Vec<String>,
-) -> Result<(), FormatError> {
+pub fn validate_project_document_with_mode(doc: &mut ProjectDocument, mode: ValidationMode, warnings: &mut Vec<String>) -> Result<(), FormatError> {
     if mode == ValidationMode::Normalize {
         validate_post_parse_document(doc, true, false, mode, warnings)
     } else {
@@ -198,7 +194,7 @@ pub(super) fn validate_project_document_inner(
     detect_dependency_cycles(doc)
 }
 
-pub(crate) fn validate_data_sheet_floats(ds: &DataSheet) -> Result<(), FormatError> {
+pub fn validate_data_sheet_floats(ds: &DataSheet) -> Result<(), FormatError> {
     ds.validate()?;
     ds.validate_finite_metadata()?;
     if let Some(location) = ProjectDocument::first_non_finite_data_sheet_float(ds) {

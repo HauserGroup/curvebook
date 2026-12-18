@@ -81,15 +81,15 @@ impl ExportPreflight {
 }
 
 /// Format-specific summary clauses used by [`build_data_only_export_preflight`].
-pub(crate) struct ExportPreflightMessages {
-    pub(crate) analyses_detail: &'static str,
-    pub(crate) graphs_detail: &'static str,
-    pub(crate) layouts_detail: &'static str,
-    pub(crate) unrepresentable_detail: &'static str,
+pub struct ExportPreflightMessages {
+    pub analyses_detail: &'static str,
+    pub graphs_detail: &'static str,
+    pub layouts_detail: &'static str,
+    pub unrepresentable_detail: &'static str,
 }
 
 /// Assemble the canonical 8-group [`ExportPreflight`] for a data-only project export.
-pub(crate) fn build_data_only_export_preflight(
+pub fn build_data_only_export_preflight(
     doc: &ProjectDocument,
     messages: &ExportPreflightMessages,
     formula_count: usize,
@@ -213,7 +213,7 @@ fn record_numeric_looking_text_cols(cols: &[DataSetColumn], count: &mut usize, s
 ///
 /// When `include_multiple_variables` is `false` (used by `.prism`, which preserves column types in
 /// `MultipleVariables` tables), `TableArchetype::MultipleVariables` returns `(0, Vec::new())`.
-pub(crate) fn collect_numeric_looking_text_cells(
+pub fn collect_numeric_looking_text_cells(
     arch: &TableArchetype,
     include_multiple_variables: bool,
     is_numeric_text: impl Fn(&str) -> bool,

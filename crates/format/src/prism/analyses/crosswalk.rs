@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, HashSet};
 
-use curvebook_doc::{
-    AnalysisKind, ConfidenceLevel, PairwiseComparisonRecord, ResultScalarEntry, ResultSheet, ResultTab, SheetId, default_column_label,
+use curvebook_doc::{AnalysisKind, ConfidenceLevel, PairwiseComparisonRecord, ResultScalarEntry, ResultSheet, default_column_label};
+pub use curvebook_format_core::error::{
+    CachedAnalysisReference, CachedBound, CachedPairwiseRef, CachedScalarRef, CrosswalkComparison, ImportedAnalysisFallback, PromotedAnalysisRef,
 };
 
 use super::registry::AnalysisVerificationStatus;
@@ -17,35 +18,6 @@ pub struct TranslatedAnalysis {
     pub confidence_level: Option<ConfidenceLevel>,
     /// Human-readable descriptions of options or equation settings that blocked lossless live translation.
     pub blocking_options: Vec<String>,
-}
-
-/// Bound relation carried by a cached external `.prism` value (for example `pValue.state`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CachedBound {
-    /// Cached value is an exact numeric point (`P_VALUE_EQUAL` or absent `state`).
-    Equal,
-    /// Cached value is an upper bound (`P_VALUE_LESS`, e.g. `p < 1e-15`).
-    LessThan,
-    /// Cached value is a lower bound (`P_VALUE_GREATER`, e.g. `p > 0.1`).
-    GreaterThan,
-}
-
-impl CachedBound {
-    /// Check whether `recomputed` agrees with `cached` under this bound and tolerances.
-    #[must_use]
-    pub fn agrees(self, recomputed: f64, cached: f64, abs_tol: f64, rel_tol: f64) -> bool {
-        let abs_t = if abs_tol.is_finite() && abs_tol >= 0.0 { abs_tol } else { 0.0 };
-        let rel_t = if rel_tol.is_finite() && rel_tol >= 0.0 { rel_tol } else { 0.0 };
-        match self {
-            Self::Equal => {
-                let abs_diff = (recomputed - cached).abs();
-                let scale = recomputed.abs().max(cached.abs());
-                abs_diff <= abs_t.max(rel_t * scale)
-            }
-            Self::LessThan => recomputed <= cached + abs_t,
-            Self::GreaterThan => recomputed + abs_t >= cached,
-        }
-    }
 }
 
 /// Single numeric disagreement observed between a recomputed CurveBook scalar or pairwise quantity
@@ -81,17 +53,6 @@ pub struct CachedResultDiagnostic {
     pub compared_by_key: BTreeMap<String, usize>,
 }
 
-/// How a crosswalked cached scalar is compared with CurveBook's recomputed value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CrosswalkComparison {
-    /// Signed values must agree.
-    Signed,
-    /// Only magnitudes are compared. Used for quantities whose sign depends on which group is
-    /// subtracted from which (a mean difference or a *t* statistic), where CurveBook keeps its own
-    /// documented subtraction order.
-    Magnitude,
-}
-
 /// Declarative link from one field of a cached `.prism` `results.json` to one CurveBook result
 /// scalar, used only to verify a mapping row against the corpus (§5.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,64 +86,6 @@ pub struct CachedPairwiseLink {
     /// `4.8e-6` absolute error at small `df` (`5..8`) and large `q` (`10..33`), while CurveBook's
     /// exact quadrature remains unchanged (`1e-13..1e-15`).
     pub p_abs_tol: Option<f64>,
-}
-
-/// Single pre-extracted cached scalar reference from a `.prism` `results.json`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CachedScalarRef {
-    pub key: String,
-    pub data_set_index: Option<usize>,
-    pub value: f64,
-    pub bound: CachedBound,
-    pub comparison: CrosswalkComparison,
-}
-
-/// Single pre-extracted cached pairwise post-test reference from a `.prism` `results.json`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CachedPairwiseRef {
-    pub col_a: usize,
-    pub col_b: usize,
-    /// `(value, bound, is_fdr_q)` extracted from `pValueAdjusted`, `qValue`, or `pValueIndividual`.
-    pub p_or_q: Option<(f64, CachedBound, bool)>,
-    pub means_diff: Option<f64>,
-    /// Optional absolute tolerance override applied solely to `p_or_q` comparisons.
-    pub p_abs_tol: Option<f64>,
-}
-
-/// Transient cached scalar and pairwise reference extracted from a `.prism` `results.json`
-/// for post-recompute agreement checks (never persisted to `.curvebook`).
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct CachedAnalysisReference {
-    pub scalars: Vec<CachedScalarRef>,
-    pub pairwise: Vec<CachedPairwiseRef>,
-    /// `true` when `results.json` came from the external negative-slope inhibitor 4PL
-    /// (`Y = Bottom + (Top - Bottom) / (1 + 10^((LogIC50 - X) * HillSlope))`), whose
-    /// `HillSlope` is the exact algebraic negation of CurveBook's `log_inhibitor_vs_response_4pl`.
-    pub negate_inhibitor_4pl_hill_slope: bool,
-}
-
-/// Transient 3-hop cached snapshot payload preserved alongside a promoted live `.prism` analysis
-/// so `curvebook-engine` can fall back cleanly if first recalculation fails on degenerate input.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ImportedAnalysisFallback {
-    pub original_kind_label: String,
-    pub tabs: Vec<ResultTab>,
-    pub scalars: Vec<ResultScalarEntry>,
-}
-
-/// Transient metadata emitted in [`crate::ImportReport::promoted_analyses`] for each promoted
-/// live `.prism` analysis; consumed by `curvebook-engine` after first recalculation and never
-/// serialized into `.curvebook` files.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PromotedAnalysisRef {
-    pub sheet_id: SheetId,
-    pub analysis_uid: String,
-    pub title: String,
-    pub foreign_class: String,
-    pub abs_tol: f64,
-    pub rel_tol: f64,
-    pub reference: CachedAnalysisReference,
-    pub fallback: ImportedAnalysisFallback,
 }
 
 /// Maximum number of cached values one link may yield from a single `results.json`.

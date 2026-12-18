@@ -17,8 +17,7 @@ mod index;
 mod parse;
 mod writer;
 
-pub(crate) use index::ZipFileIndex;
-pub use index::{ZipArchive, ZipIndex};
+pub use index::{ZipArchive, ZipFileIndex, ZipIndex};
 pub(crate) use parse::has_zip64_eocd_sentinel;
 pub(crate) use writer::BorrowedZipWriter;
 pub use writer::ZipWriter;
@@ -37,6 +36,26 @@ pub const MAX_ZIP_UNCOMPRESSED_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Default maximum uncompressed bytes allowed for any single ZIP entry (64 MiB).
 pub const MAX_ZIP_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Maximum lazy ZIP central-directory entries allowed for external `.prism` archive imports.
+///
+/// External ID-indexed `.prism` archives store each table, replicate set, analysis, graph, and
+/// preview in its own ZIP entry, so valid multi-study archives can exceed 10,000 entries. Because
+/// [`ZipIndex`] reads entries lazily and enforces strict cumulative *decompressed* byte caps
+/// ([`MAX_ZIP_UNCOMPRESSED_BYTES`] / [`MAX_ZIP_ENTRY_BYTES`]) plus per-project cell/sheet/dataset
+/// limits, raising only the lazy entry-count cap for `.prism` preserves ZIP-bomb protection while
+/// keeping native `.curvebook`/`.cbtemplate` [`ZipLimits::default`] (`4_096` entries) unchanged.
+pub const MAX_ARCHIVE_ZIP_ENTRIES: usize = 32_768;
+
+/// Default [`ZipLimits`] used for lazy external `.prism` archive imports and preview extraction.
+#[must_use]
+pub const fn external_archive_zip_limits() -> ZipLimits {
+    ZipLimits {
+        max_entries: MAX_ARCHIVE_ZIP_ENTRIES,
+        max_total_uncompressed_bytes: MAX_ZIP_UNCOMPRESSED_BYTES,
+        max_entry_uncompressed_bytes: MAX_ZIP_ENTRY_BYTES,
+    }
+}
 
 const METHOD_STORED: u16 = 0;
 const METHOD_DEFLATE: u16 = 8;
@@ -239,22 +258,25 @@ fn sanitize_zip_path_strict(raw: &str) -> Result<String, FormatError> {
 
 /// Sink [`Write`] adapter that counts bytes written without allocating and fails closed once
 /// `max_bytes` (or `u64::MAX` overflow) would be exceeded.
-pub(crate) struct BoundedByteCounter {
+pub struct BoundedByteCounter {
     written: u64,
     max_bytes: u64,
     exceeded: bool,
 }
 
 impl BoundedByteCounter {
-    pub(crate) const fn new(max_bytes: u64) -> Self {
+    #[must_use]
+    pub const fn new(max_bytes: u64) -> Self {
         Self { written: 0, max_bytes, exceeded: false }
     }
 
-    pub(crate) const fn written(&self) -> u64 {
+    #[must_use]
+    pub const fn written(&self) -> u64 {
         self.written
     }
 
-    pub(crate) const fn exceeded(&self) -> bool {
+    #[must_use]
+    pub const fn exceeded(&self) -> bool {
         self.exceeded
     }
 }

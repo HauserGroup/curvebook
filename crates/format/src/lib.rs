@@ -8,28 +8,20 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 #![deny(clippy::indexing_slicing)]
 
-pub mod archive;
-pub mod csv;
-pub mod error;
+pub use curvebook_format_core::{archive, csv, error, export_preflight, image_asset, preamble, thumbnail, xml, zip};
+pub(crate) use curvebook_format_core::{import_common, richtext};
+
 pub mod export;
-pub mod export_preflight;
-pub mod image_asset;
-pub(crate) mod import_common;
 pub mod ooxml;
 pub mod plate;
-pub mod preamble;
 pub mod prism;
 pub mod pzfx;
 pub mod recovery;
 pub mod registry;
-pub(crate) mod richtext;
 pub mod schemas;
-pub mod thumbnail;
 pub mod versioned;
 pub mod virtual_workspace;
 pub mod xlsx;
-pub mod xml;
-pub mod zip;
 
 pub use archive::{
     ArchiveKind, ArchiveManifest, AssetManifestEntry, MAX_ARCHIVE_ENTRY_BYTES, MAX_ARCHIVE_FILE_BYTES, MAX_ARCHIVE_UNCOMPRESSED_BYTES,
@@ -125,11 +117,7 @@ pub use zip::{
     ZipWriter, classify_zip_entry_name, decode_cp437, sanitize_zip_path, sanitize_zip_path_with_options,
 };
 
-/// Canonical file extension for native CurveBook project archives.
-pub const EXTENSION: &str = "curvebook";
-
-/// Canonical file extension for CurveBook project templates.
-pub const TEMPLATE_EXTENSION: &str = "cbtemplate";
+pub use curvebook_format_core::{EXTENSION, TEMPLATE_EXTENSION};
 
 #[cfg(test)]
 mod tests {

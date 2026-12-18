@@ -5,7 +5,7 @@ use curvebook_palette::Rgba8;
 
 /// Parsed CurveBook inline markup tag recognized by `curvebook-text` (`CB-587`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CurveBookInlineTag {
+pub enum CurveBookInlineTag {
     BoldOpen,
     BoldClose,
     ItalicOpen,
@@ -31,7 +31,7 @@ pub(crate) enum CurveBookInlineTag {
 /// Parse a CurveBook inline markup tag at the start of `rest`, returning `(tag, consumed_bytes)`.
 ///
 /// Bounds the `>` scan to 65 bytes so runs of unclosed `<` stay `O(1)` (`CB-536`).
-pub(crate) fn parse_curvebook_inline_tag(rest: &str) -> Option<(CurveBookInlineTag, usize)> {
+pub fn parse_curvebook_inline_tag(rest: &str) -> Option<(CurveBookInlineTag, usize)> {
     let after = rest.strip_prefix('<')?;
     let close_pos = after.as_bytes().iter().take(65).position(|&b| b == b'>')?;
     let inner = after.get(..close_pos)?;
@@ -109,12 +109,14 @@ pub(crate) fn parse_curvebook_inline_tag(rest: &str) -> Option<(CurveBookInlineT
 /// `curvebook-text`'s markup parser (`<b>`, `<i>`, `<u>`, `<sup>`, `<sub>`, `<color=...>`,
 /// `<font=...>`, `<scale=...>`, `<align=...>`, `<size=...>` and their closing tags, ASCII
 /// case-insensitive, `CB-234`, `CB-536`).
-pub(crate) fn starts_with_curvebook_markup_tag(rest: &str) -> bool {
+#[must_use]
+pub fn starts_with_curvebook_markup_tag(rest: &str) -> bool {
     parse_curvebook_inline_tag(rest).is_some()
 }
 
 /// Return `true` if `text` contains any unescaped CurveBook inline markup tag (`CB-519`).
-pub(crate) fn contains_curvebook_markup_tag(text: &str) -> bool {
+#[must_use]
+pub fn contains_curvebook_markup_tag(text: &str) -> bool {
     if !text.contains('<') {
         return false;
     }
@@ -136,7 +138,8 @@ pub(crate) fn contains_curvebook_markup_tag(text: &str) -> bool {
 
 /// Escape literal CurveBook inline markup tags (and leading `\` before `\` or a tag) in
 /// unformatted plain text so `curvebook-text` never promotes literal tags into formatting (`CB-519`).
-pub(crate) fn escape_literal_curvebook_tags(plain: &str) -> String {
+#[must_use]
+pub fn escape_literal_curvebook_tags(plain: &str) -> String {
     let mut out = String::with_capacity(plain.len());
     let mut pos = 0_usize;
     while pos < plain.len() {
@@ -171,7 +174,7 @@ pub(crate) fn escape_literal_curvebook_tags(plain: &str) -> String {
 /// inline rich-text markup (`\`, `<b>`/`<i>`/`<u>`/`<sup>`/`<sub>`/extended tags, character
 /// entities, `^`/`_` scripts, `*` emphasis when `escape_stars`, and `$` math delimiters when
 /// `escape_dollars`).
-pub(crate) fn push_escaped_markup_text(out: &mut String, text: &str, escape_stars: bool, escape_dollars: bool, has_following: bool) {
+pub fn push_escaped_markup_text(out: &mut String, text: &str, escape_stars: bool, escape_dollars: bool, has_following: bool) {
     let bytes = text.as_bytes();
     let mut pos = 0_usize;
     while pos < bytes.len() {
@@ -219,7 +222,8 @@ pub(crate) fn push_escaped_markup_text(out: &mut String, text: &str, escape_star
 }
 
 /// Escape `text` for safe embedding inside CurveBook inline markup.
-pub(crate) fn escape_inline_markup_text(text: &str, escape_stars: bool, escape_dollars: bool, has_following: bool) -> String {
+#[must_use]
+pub fn escape_inline_markup_text(text: &str, escape_stars: bool, escape_dollars: bool, has_following: bool) -> String {
     let mut out = String::with_capacity(text.len());
     push_escaped_markup_text(&mut out, text, escape_stars, escape_dollars, has_following);
     out
@@ -227,7 +231,8 @@ pub(crate) fn escape_inline_markup_text(text: &str, escape_stars: bool, escape_d
 
 /// Return `true` when `rest` begins with a named or numeric HTML/XML character reference
 /// (`&name;`, `&#123;`, `&#x1F;`, up to 16 inner ASCII bytes).
-pub(crate) fn starts_with_curvebook_markup_entity(rest: &str) -> bool {
+#[must_use]
+pub fn starts_with_curvebook_markup_entity(rest: &str) -> bool {
     let Some(after) = rest.strip_prefix('&') else {
         return false;
     };
@@ -264,7 +269,8 @@ fn is_script_trigger_after(after: &str, has_following: bool) -> bool {
 
 /// Validate an exact 10-byte ISO-8601 extended calendar date (`YYYY-MM-DD`) using static per-month
 /// day bounds (`Feb <= 29`, zero calendar/leap-year math).
-pub(crate) fn parse_iso8601_calendar_date(date_part: &str) -> Option<String> {
+#[must_use]
+pub fn parse_iso8601_calendar_date(date_part: &str) -> Option<String> {
     let bytes = date_part.as_bytes();
     if bytes.len() != 10 || bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') {
         return None;
@@ -288,7 +294,8 @@ pub(crate) fn parse_iso8601_calendar_date(date_part: &str) -> Option<String> {
 }
 
 /// Parse a 3-, 6-, or 8-digit hexadecimal sRGB(A) color payload (without leading `#` or `0x`).
-pub(crate) fn parse_hex_color(hex: &str) -> Option<Rgba8> {
+#[must_use]
+pub fn parse_hex_color(hex: &str) -> Option<Rgba8> {
     if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
@@ -306,7 +313,7 @@ pub(crate) fn parse_hex_color(hex: &str) -> Option<Rgba8> {
 
 /// Shared `#hex`, `0xhex`, `rgb(r,g,b)`, `rgba(r,g,b,a)` (supporting both fractional `0.0..=1.0`
 /// and `0..=255` alpha), and palette-backed named color parser (`CB-590`).
-pub(crate) fn parse_color_with_palette(raw: &str, allow_fractional_alpha: bool, named_lookup: impl Fn(&str) -> Option<Rgba8>) -> Option<Rgba8> {
+pub fn parse_color_with_palette(raw: &str, allow_fractional_alpha: bool, named_lookup: impl Fn(&str) -> Option<Rgba8>) -> Option<Rgba8> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.eq_ignore_ascii_case("none")
@@ -358,7 +365,7 @@ pub(crate) fn parse_color_with_palette(raw: &str, allow_fractional_alpha: bool, 
 
 /// Squared Euclidean RGB distance used for nearest-swatch matching (`CB-588`).
 #[must_use]
-pub(crate) fn rgb_distance_sq(a: Rgba8, b: Rgba8) -> u32 {
+pub fn rgb_distance_sq(a: Rgba8, b: Rgba8) -> u32 {
     let dr = i32::from(a.r) - i32::from(b.r);
     let dg = i32::from(a.g) - i32::from(b.g);
     let db = i32::from(a.b) - i32::from(b.b);
@@ -367,7 +374,7 @@ pub(crate) fn rgb_distance_sq(a: Rgba8, b: Rgba8) -> u32 {
 
 /// Find the nearest named swatch in `palette` to `color` by Euclidean RGB distance (`CB-588`).
 #[must_use]
-pub(crate) fn nearest_named_color<'a>(color: Rgba8, palette: &[(&'a str, Rgba8)], default: &'a str) -> &'a str {
+pub fn nearest_named_color<'a>(color: Rgba8, palette: &[(&'a str, Rgba8)], default: &'a str) -> &'a str {
     let mut best = default;
     let mut best_dist = u32::MAX;
     for &(name, swatch) in palette {

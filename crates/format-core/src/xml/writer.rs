@@ -62,7 +62,8 @@ impl XmlWriter {
     }
 
     /// Write a UTF-8 XML 1.0 declaration, optionally including `standalone="yes"`.
-    pub(crate) fn write_xml_declaration_with_standalone(&mut self, standalone: bool) -> Result<(), FormatError> {
+    /// Write an XML 1.0 declaration with an explicit `standalone` attribute.
+    pub fn write_xml_declaration_with_standalone(&mut self, standalone: bool) -> Result<(), FormatError> {
         if !self.buf.is_empty() {
             return Err(FormatError::XmlParse {
                 offset: self.buf.len(),

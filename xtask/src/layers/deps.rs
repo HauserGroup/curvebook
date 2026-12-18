@@ -42,6 +42,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("chart-core", Class::Layer(2)),
     ("chart", Class::Layer(2)),
     ("render", Class::Layer(3)),
+    ("format-core", Class::Layer(3)),
     ("format", Class::Layer(3)),
     ("svg", Class::Layer(3)),
     ("pdf", Class::Layer(3)),
@@ -68,6 +69,7 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["text", "chart-core", "chart"],
     &["render", "svg"],
     &["render", "pdf"],
+    &["format-core", "format"],
     &["ui-kit", "ui-egui"],
     &["ui-os", "ui-egui"],
 ];

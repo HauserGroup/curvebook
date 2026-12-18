@@ -446,7 +446,7 @@ impl<'a> ZipIndex<'a> {
 
 /// File-backed lazy ZIP reader that indexes the central directory directly from a bounded regular
 /// file descriptor without buffering the compressed archive in memory.
-pub(crate) struct ZipFileIndex {
+pub struct ZipFileIndex {
     core: ZipIndexCore<FileBackend>,
 }
 
@@ -454,14 +454,14 @@ impl ZipFileIndex {
     /// Open `path` as a bounded regular file (enforcing `max_file_bytes`), index its central
     /// directory under strict native path rules with upfront cumulative budget enforcement, and
     /// defer entry decompression to [`Self::read_entry`].
-    pub(crate) fn open_path(path: &Path, limits: ZipLimits, max_file_bytes: usize) -> Result<Self, FormatError> {
+    pub fn open_path(path: &Path, limits: ZipLimits, max_file_bytes: usize) -> Result<Self, FormatError> {
         Self::open_path_with_options(path, limits, max_file_bytes, ZipReadOptions::strict(), true)
     }
 
     /// Open `path` as a bounded regular file (enforcing `max_file_bytes`), index its central
     /// directory under explicit [`ZipReadOptions`], and defer entry decompression to
     /// [`Self::read_entry`] / [`Self::read_entry_bounded`].
-    pub(crate) fn open_path_with_options(
+    pub fn open_path_with_options(
         path: &Path,
         limits: ZipLimits,
         max_file_bytes: usize,
@@ -475,7 +475,7 @@ impl ZipFileIndex {
     /// Open `path` as a bounded regular file without following symbolic links or reparse points
     /// (`CB-1269`), index its central directory under explicit [`ZipReadOptions`], and defer entry
     /// decompression to [`Self::read_entry`] / [`Self::read_entry_bounded`].
-    pub(crate) fn open_path_no_follow_with_options(
+    pub fn open_path_no_follow_with_options(
         path: &Path,
         limits: ZipLimits,
         max_file_bytes: usize,
@@ -503,31 +503,31 @@ impl ZipFileIndex {
     }
 
     /// Iterate over all indexed file entry paths in deterministic sorted order.
-    pub(crate) fn entry_names(&self) -> impl Iterator<Item = &str> {
+    pub fn entry_names(&self) -> impl Iterator<Item = &str> {
         self.core.entries.keys().map(String::as_str)
     }
 
     /// Inspect central-directory metadata for `path` without decompressing it.
     #[must_use]
-    pub(crate) fn entry_info(&self, path: &str) -> Option<ZipEntryInfo> {
+    pub fn entry_info(&self, path: &str) -> Option<ZipEntryInfo> {
         self.core.entries.get(path).map(|entry| entry.cd.to_info())
     }
 
     /// Decompress and CRC-verify `path` on demand directly from the backing file descriptor.
-    pub(crate) fn read_entry(&mut self, path: &str) -> Result<Option<Vec<u8>>, FormatError> {
+    pub fn read_entry(&mut self, path: &str) -> Result<Option<Vec<u8>>, FormatError> {
         self.core.read_entry_bounded(path, self.core.limits.max_entry_uncompressed_bytes)
     }
 
     /// Decompress and CRC-verify `path` on demand directly from the backing file descriptor,
     /// capping the per-entry read at `self.limits.max_entry_uncompressed_bytes.min(max_entry_bytes)`
     /// before decompressing or reserving output buffers.
-    pub(crate) fn read_entry_bounded(&mut self, path: &str, max_entry_bytes: u64) -> Result<Option<Vec<u8>>, FormatError> {
+    pub fn read_entry_bounded(&mut self, path: &str, max_entry_bytes: u64) -> Result<Option<Vec<u8>>, FormatError> {
         self.core.read_entry_bounded(path, max_entry_bytes)
     }
 
     /// Stream-verify CRC-32, compression support, uncompressed size, and cumulative byte budget
     /// for every unread indexed entry into a fixed 16 KiB scratch buffer.
-    pub(crate) fn verify_unread_entries_streaming(&mut self) -> Result<(), FormatError> {
+    pub fn verify_unread_entries_streaming(&mut self) -> Result<(), FormatError> {
         self.core.verify_unread_entries_streaming()
     }
 }

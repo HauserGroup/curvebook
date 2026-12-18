@@ -1,7 +1,7 @@
 //! Native `.curvebook` and `.cbtemplate` ZIP archive serialization, deserialization,
 //! schema migration, dimension/float validation, and circular dependency guards.
 
-pub(crate) mod io;
+pub mod io;
 mod migration;
 mod streaming;
 mod unpacked;
@@ -21,10 +21,12 @@ use curvebook_doc::{
 use crate::error::FormatError;
 use crate::zip::{ZipLimits, sanitize_zip_path};
 
-pub(crate) use io::{clamp_peek_schema_version, platform_read_regular_file, validate_archive_save_limits};
-pub use io::{ensure_existing_archive_not_newer, ensure_existing_archive_not_newer_bytes};
-pub use migration::migrate_document_json;
-pub(crate) use streaming::{
+pub use io::{
+    clamp_peek_schema_version, ensure_existing_archive_not_newer, ensure_existing_archive_not_newer_bytes, platform_read_regular_file,
+    validate_archive_save_limits,
+};
+pub use migration::{VersionStep, migrate_document_json, upgrade};
+pub use streaming::{
     BoundedJsonOutcome, StreamedDocumentOutcome, count_legacy_waffle_layouts_in_json, finalize_and_migrate_streamed_document,
     parse_bounded_json_outcome, parse_streamed_document_outcome,
 };
@@ -37,10 +39,10 @@ pub use unpacked::{
     save_project_unpacked_dir_in_with_hook,
 };
 pub use validation::{
-    detect_dependency_cycles, sanitize_circular_hooks, validate_project_document, validate_project_document_skip_checkpoints,
-    validate_project_document_skip_checkpoints_and_image_assets, validate_project_document_with_flags,
+    detect_dependency_cycles, sanitize_circular_hooks, validate_data_sheet_floats, validate_project_document,
+    validate_project_document_skip_checkpoints, validate_project_document_skip_checkpoints_and_image_assets, validate_project_document_with_flags,
+    validate_project_document_with_mode,
 };
-pub(crate) use validation::{validate_data_sheet_floats, validate_project_document_with_mode};
 
 use io::{
     ArchiveOpenOptions, ensure_schema_version_supported, open_archive_bytes_with_options, open_archive_file_with_options,
@@ -48,12 +50,12 @@ use io::{
     save_archive_file_with_preview, save_recovery_snapshot_bytes_inner,
 };
 
-pub(super) const MANIFEST_PATH: &str = "manifest.json";
-pub(super) const DOCUMENT_PATH: &str = "document.json";
+pub const MANIFEST_PATH: &str = "manifest.json";
+pub const DOCUMENT_PATH: &str = "document.json";
 pub(super) const SHEETS_DIR: &str = "sheets";
 pub(super) const ASSETS_DIR: &str = "assets";
-pub(crate) const FORMAT_MAGIC: &str = "curvebook-archive";
-pub(crate) const LEGACY_FORMAT_MAGIC: &str = "lumencraft-archive";
+pub const FORMAT_MAGIC: &str = "curvebook-archive";
+pub const LEGACY_FORMAT_MAGIC: &str = "lumencraft-archive";
 const MAX_SHEET_CSV_STEM_LEN: usize = 64;
 const MAX_MANIFEST_CSV_STEM_LEN: usize = 128;
 
@@ -140,6 +142,23 @@ pub struct ArchiveManifest {
     pub sheets: Vec<SheetManifestEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assets: Vec<AssetManifestEntry>,
+}
+
+/// Ensure every parent directory component of `path` exists on disk.
+pub fn ensure_parent_dir_exists(path: &Path) -> Result<(), FormatError> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|err| FormatError::io_context("failed to create directory", parent, &err))?;
+    }
+    Ok(())
+}
+
+/// Ensure parent directories exist and atomically write `bytes` to `path` via `curvebook-platform`.
+pub fn write_atomic_creating_parents(path: &Path, bytes: &[u8]) -> Result<(), FormatError> {
+    ensure_parent_dir_exists(path)?;
+    curvebook_platform::fs::write_atomic(path, bytes)?;
+    Ok(())
 }
 
 /// Serialize a [`ProjectDocument`] into deterministic `.curvebook` archive bytes.
