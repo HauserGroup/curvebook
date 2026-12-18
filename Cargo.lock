@@ -949,6 +949,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "curvebook-i18n"
+version = "0.2.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-format",
+ "curvebook-math",
+ "curvebook-text",
+ "serde",
+]
+
+[[package]]
 name = "curvebook-interop-corpus"
 version = "0.2.0"
 dependencies = [
@@ -1186,6 +1197,7 @@ dependencies = [
  "curvebook-engine",
  "curvebook-fit",
  "curvebook-format",
+ "curvebook-i18n",
  "curvebook-math",
  "curvebook-palette",
  "curvebook-pdf",

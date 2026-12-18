@@ -447,6 +447,7 @@ mod tests {
         dir.write("crates/ui-egui/src/bad_ui.rs", "pub fn f(locale: &str) -> &'static str { match locale { _ => \"\" } }\n");
         dir.write("apps/curvebook/src/bad_app.rs", "pub fn f(locale: &str) -> &'static str { match\n    locale { _ => \"\" } }\n");
         dir.write("crates/ui-egui/src/i18n.rs", "pub fn f(locale: &str) -> &'static str { match locale { _ => \"\" } }\n");
+        dir.write("crates/i18n/src/lib.rs", "pub fn f(locale: &str) -> &'static str { match locale { _ => \"\" } }\n");
         dir.write("crates/ui-egui/src/ok_ident.rs", "pub fn f(locale_kind: &str) -> &'static str { match locale_kind { _ => \"\" } }\n");
         dir.write("crates/ui-egui/src/ok_test.rs", "#[cfg(test)] mod t { fn f(locale: &str) { match locale { _ => {} } } }\n");
         dir.write("crates/engine/src/ok_engine.rs", "pub fn f(locale: &str) -> &'static str { match locale { _ => \"\" } }\n");
@@ -457,9 +458,13 @@ mod tests {
                 "expected inline-locale-match for {expected}, got {hyg:?}"
             );
         }
-        for allowed in
-            ["crates/ui-egui/src/i18n.rs", "crates/ui-egui/src/ok_ident.rs", "crates/ui-egui/src/ok_test.rs", "crates/engine/src/ok_engine.rs"]
-        {
+        for allowed in [
+            "crates/ui-egui/src/i18n.rs",
+            "crates/i18n/src/lib.rs",
+            "crates/ui-egui/src/ok_ident.rs",
+            "crates/ui-egui/src/ok_test.rs",
+            "crates/engine/src/ok_engine.rs",
+        ] {
             assert!(
                 !hyg.iter().any(|v| v.path == allowed && v.rule == "inline-locale-match"),
                 "unexpected inline-locale-match for {allowed}: {hyg:?}"

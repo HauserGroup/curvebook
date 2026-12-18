@@ -1,0 +1,23 @@
+[package]
+name = "curvebook-i18n"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "CurveBook localization catalog registry and regional number/delimiter presets"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+test-support = []
+
+[dependencies]
+curvebook-doc = { workspace = true }
+curvebook-format = { workspace = true }
+curvebook-math = { workspace = true }
+curvebook-text = { workspace = true }
+serde = { workspace = true }

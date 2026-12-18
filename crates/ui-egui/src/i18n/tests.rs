@@ -1,64 +1,13 @@
-//! Unit tests for the localization catalog, regional presets, and call-site key coverage.
+//! Unit tests for UI command catalog coverage and `crates/ui-egui/src` `tr()` literal-key checks.
 
 use std::collections::HashSet;
 
-use curvebook_math::{AxisScale, PValueFormat};
-
-use super::{
-    CATALOG, LOCALES, LocalePreset, all_keys, catalog_len, normalize_locale, synonym_for_locale, tr, try_tr, try_tr_command, try_tr_in_slices,
-    try_tr_synonym,
-};
+use super::all_keys;
 
 #[test]
 fn untranslated_report() {
     let summary = super::verify_untranslated_report().expect("i18n catalog verification failed");
     println!("{summary}");
-}
-
-#[test]
-fn placeholder_tokens_compare_as_multisets() {
-    assert_eq!(super::placeholder_tokens("Fits in {k} of {n} ({names})"), vec!["k", "n", "names"]);
-    assert_eq!(super::placeholder_tokens("{n} décimales"), vec!["n"]);
-    assert_ne!(super::placeholder_tokens("{n} of {n}"), super::placeholder_tokens("{n}"));
-    assert_ne!(super::placeholder_tokens("in {name}"), super::placeholder_tokens("in {nom}"));
-    assert!(super::placeholder_tokens("no tokens, { spaced }, {Upper}, unclosed {k").is_empty());
-}
-
-#[test]
-fn locale_normalization_and_presets_work_without_panics() {
-    assert_eq!(normalize_locale("pt_br"), "pt-BR");
-    assert_eq!(normalize_locale("zh-Hant-TW"), "zh-TW");
-    assert_eq!(normalize_locale("zh_CN"), "zh-CN");
-    assert_eq!(normalize_locale("it-IT"), "it");
-    assert_eq!(normalize_locale("nl_BE"), "nl");
-    assert_eq!(normalize_locale("pl-PL"), "pl");
-    assert_eq!(normalize_locale("ru_RU"), "ru");
-    assert_eq!(normalize_locale("tr-TR"), "tr");
-    assert_eq!(normalize_locale("da-DK"), "da");
-    assert_eq!(normalize_locale("ar-EG"), "ar");
-    assert_eq!(normalize_locale("he_IL"), "he");
-    assert_eq!(normalize_locale("iw"), "he");
-    assert_eq!(normalize_locale("unknown-XX"), "en");
-
-    let de = LocalePreset::for_locale("de");
-    assert_eq!(de.decimal_separator, ',');
-    assert_eq!(de.csv_delimiter, ';');
-    assert!(!de.is_rtl());
-    assert_eq!(de.format_axis_tick(12.34, AxisScale::Linear), "12,34");
-    assert_eq!(de.format_pvalue(0.0023, PValueFormat::FourDecimal, true, true), "P = 0,0023 **");
-    assert_eq!(de.format_pvalue_at_alpha(0.03, PValueFormat::FourDecimal, true, true, 0.01), "P = 0,0300 ns");
-    assert_eq!(de.format_pvalue_at_alpha(0.03, PValueFormat::FourDecimal, true, false, 0.01), "P = 0,0300");
-
-    let ar = LocalePreset::for_locale("ar-EG");
-    assert_eq!(ar.locale, "ar");
-    assert_eq!(ar.decimal_separator, '.');
-    assert_eq!(ar.csv_delimiter, ',');
-    assert!(ar.is_rtl());
-}
-
-#[test]
-fn rtl_helpers_and_non_latin_scripts_behave_cleanly() {
-    super::verify_rtl_and_non_latin_scripts().expect("RTL and non-Latin script check failed");
 }
 
 fn collect_rs_paths(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) -> std::io::Result<()> {
@@ -312,49 +261,6 @@ fn verify_tr_keys_exist(calls: &[(String, String)]) -> Result<(), String> {
 }
 
 #[test]
-fn shard_catalog_aggregation_searches_extra_slices_cleanly() {
-    let eu_slice = &[super::CatalogEntry {
-        key: "shard.test.key",
-        translations: ["Test Key", "Testschlüssel", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""],
-    }];
-    let cjk_slice = &[super::CatalogEntry {
-        key: "shard.test.key",
-        translations: ["", "", "", "", "テストキー", "", "", "", "", "", "", "", "", "", "", "مفتاح اختبار", ""],
-    }];
-    let slices: &[&[super::CatalogEntry]] = &[eu_slice, cjk_slice];
-    assert_eq!(try_tr_in_slices(slices, "de", "shard.test.key"), Some("Testschlüssel"));
-    assert_eq!(try_tr_in_slices(slices, "ja", "shard.test.key"), Some("テストキー"));
-    assert_eq!(try_tr_in_slices(slices, "ar", "shard.test.key"), Some("مفتاح اختبار"));
-    assert_eq!(try_tr_in_slices(slices, "fr", "shard.test.key"), None);
-}
-
-#[test]
-fn catalog_is_strictly_sorted_unique_and_matches_binary_search() {
-    assert_eq!(CATALOG.len(), catalog_len());
-    for pair in CATALOG.windows(2) {
-        assert!(pair[0].key < pair[1].key, "CATALOG must be strictly sorted with zero duplicates: `{}` vs `{}`", pair[0].key, pair[1].key);
-    }
-    for entry in CATALOG {
-        for (idx, &locale) in LOCALES.iter().enumerate() {
-            let expected = Some(entry.translations[idx]);
-            assert_eq!(try_tr(locale, entry.key), expected, "binary-search mismatch for ({locale}, {})", entry.key);
-            if let Some(cmd_id) = entry.key.strip_prefix("cmd.") {
-                assert_eq!(try_tr_command(locale, cmd_id), expected, "command binary-search mismatch for ({locale}, {cmd_id})");
-            }
-            if let Some(syn_id) = entry.key.strip_prefix("syn.") {
-                assert_eq!(try_tr_synonym(locale, syn_id), expected, "synonym binary-search mismatch for ({locale}, {syn_id})");
-                assert_eq!(synonym_for_locale(locale, syn_id), expected, "normalized synonym mismatch for ({locale}, {syn_id})");
-            }
-        }
-    }
-    assert_eq!(try_tr("en", ""), None);
-    assert_eq!(try_tr("en", "zzz.nonexistent.key"), None);
-    assert_eq!(try_tr_command("en", "nonexistent.command"), None);
-    assert_eq!(try_tr_synonym("en", "nonexistent.synonym"), None);
-    assert_eq!(synonym_for_locale("de-DE", "stats.one_way_anova"), try_tr_synonym("de", "stats.one_way_anova"));
-}
-
-#[test]
 fn tr_string_literal_calls_all_exist_in_catalog() -> Result<(), Box<dyn std::error::Error>> {
     let src_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
@@ -385,70 +291,4 @@ fn verify_tr_keys_exist_rejects_unregistered_key() {
     let err_parsed = verify_tr_keys_exist(&parsed).expect_err("extracted missing literal keys must fail validation");
     assert!(err_parsed.contains("bogus.missing.key"));
     assert!(err_parsed.contains("also.missing"));
-}
-
-#[test]
-fn beta_active_locales_excludes_rtl_and_falls_back_saved_rtl_prefs_to_english() {
-    use super::{BETA_ACTIVE_LOCALES, LOCALES, is_beta_active_locale, is_draft_translation_locale, is_rtl_locale, normalize_beta_gui_locale};
-
-    assert_eq!(BETA_ACTIVE_LOCALES.len(), 15);
-    assert_eq!(BETA_ACTIVE_LOCALES, &LOCALES[..15]);
-    assert!(BETA_ACTIVE_LOCALES.iter().all(|loc| !is_rtl_locale(loc)));
-    assert_eq!(BETA_ACTIVE_LOCALES.iter().filter(|loc| is_draft_translation_locale(loc)).count(), 12);
-
-    for rtl_tag in ["ar", "ar-EG", "he", "he-IL", "iw", "iw-IL", "fa", "fa-IR", "ur", "ur-PK"] {
-        assert!(!is_beta_active_locale(rtl_tag), "{rtl_tag} must not be Beta-active");
-        assert_eq!(normalize_beta_gui_locale(rtl_tag), "en", "{rtl_tag} prefs must fall back to English in Beta");
-    }
-    for (input, expected) in
-        [("en", "en"), ("de-DE", "de"), ("pt", "pt-BR"), ("zh-Hant-TW", "zh-TW"), ("ru-RU", "ru"), ("tr-TR", "tr"), ("xx-unknown", "en")]
-    {
-        assert!(is_beta_active_locale(expected));
-        assert_eq!(normalize_beta_gui_locale(input), expected);
-    }
-}
-
-#[test]
-fn tr_or_fallback_normalizes_locale_falls_back_to_english_then_caller_fallback() {
-    use super::{tr, tr_or_fallback};
-
-    assert_eq!(tr_or_fallback("de-DE", "btn.cancel", "Fallback Cancel"), tr("de", "btn.cancel"));
-    assert_eq!(tr_or_fallback("xx-unknown", "btn.cancel", "Fallback Cancel"), tr("en", "btn.cancel"));
-    assert_eq!(tr_or_fallback("de-DE", "unregistered.test.key", "Custom Fallback"), "Custom Fallback");
-    assert_eq!(tr_or_fallback("en", "unregistered.test.key", "Custom Fallback"), "Custom Fallback");
-}
-
-#[test]
-fn record_tr_or_misses_tracks_unregistered_keys_and_recovers_after_panic() {
-    use super::{record_tr_or_misses, tr_or};
-
-    let (ok_val, misses) = record_tr_or_misses(|| {
-        assert_eq!(tr_or("de", "menu.file").as_ref(), tr("de", "menu.file"));
-        assert_eq!(tr_or("de", "").as_ref(), "");
-        assert_eq!(tr_or("de", "Number at Risk").as_ref(), "Number at Risk");
-        let (nested_val, nested_misses) = record_tr_or_misses(|| {
-            let _ = tr_or("de", "Inner Fallback");
-            7usize
-        });
-        assert_eq!(nested_val, 7);
-        assert_eq!(nested_misses, vec![String::from("Inner Fallback")]);
-        let _ = tr_or("de", "Outer Fallback");
-        42usize
-    });
-    assert_eq!(ok_val, 42);
-    assert_eq!(misses, vec![String::from("Number at Risk"), String::from("Outer Fallback")]);
-
-    let panicked = std::panic::catch_unwind(|| {
-        let _ = record_tr_or_misses(|| {
-            let _ = tr_or("de", "Before Panic");
-            panic!("simulated panic inside recorder");
-        });
-    });
-    assert!(panicked.is_err());
-
-    // After panic unwind, TLS must be cleanly reset so subsequent recordings see only new misses.
-    let (_, after) = record_tr_or_misses(|| {
-        let _ = tr_or("de", "menu.file");
-    });
-    assert!(after.is_empty(), "unexpected leftover misses after panic: {after:?}");
 }

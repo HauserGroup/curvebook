@@ -201,7 +201,7 @@ fn issue_390_catalog_tsv_field_labels_have_no_trailing_colons() -> Result<(), St
         "gallery.layout_limit_placed",
         "welcome.sample.load_failed",
     ];
-    let catalog = include_str!("../../locales/catalog.tsv");
+    let catalog = include_str!("../../../i18n/locales/catalog.tsv");
     let mut violations = Vec::new();
     for (line_no, line) in catalog.lines().enumerate().skip(1) {
         let mut cols = line.split('\t');

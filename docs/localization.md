@@ -1,6 +1,6 @@
 # Localization Guide
 
-How CurveBook's interface strings, locales, text direction, and fonts work today, and how to extend them. Everything here describes code that exists in the repository; planned work is labelled **planned**. Mutable totals (locale count, key count) are deliberately not repeated here: read them from `LOCALES` / `catalog_len()` in [`crates/ui-egui/src/i18n.rs`](../crates/ui-egui/src/i18n.rs), from the `cargo xtask i18n-report` output, or from [STATUS.md](STATUS.md) (see [pitfalls.md](pitfalls.md), item 2).
+How CurveBook's interface strings, locales, text direction, and fonts work today, and how to extend them. Everything here describes code that exists in the repository; planned work is labelled **planned**. Mutable totals (locale count, key count) are deliberately not repeated here: read them from `LOCALES` / `catalog_len()` in [`crates/i18n/src/lib.rs`](../crates/i18n/src/lib.rs), from the `cargo xtask i18n-report` output, or from [STATUS.md](STATUS.md) (see [pitfalls.md](pitfalls.md), item 2).
 
 Related: [design-philosophy.md](design-philosophy.md) and [design-philosophy-sources.md](design-philosophy-sources.md#decision-log) (Decisions #1 and #7), [design-language.md](design-language.md) (`V4.11`, `V5.7`, `V7.7`), [interface-design.md](interface-design.md) (`I4.3`, `I5.7`), [extending.md](extending.md) (extension matrix), [evidence/overview.md](evidence/overview.md) and [STATUS.md](STATUS.md) (capability status and human-GUI caveats), [licences.md](licences.md) and [../ASSETS.md](../ASSETS.md) (font and asset rules).
 
@@ -8,7 +8,7 @@ Related: [design-philosophy.md](design-philosophy.md) and [design-philosophy-sou
 
 ## 1. Where the strings live
 
-Interface translations are stored in an externalized TSV table at [`crates/ui-egui/locales/catalog.tsv`](../crates/ui-egui/locales/catalog.tsv) and compiled at build time by [`crates/ui-egui/build.rs`](../crates/ui-egui/build.rs) into a static binary-searched `CATALOG` inside [`crates/ui-egui/src/i18n.rs`](../crates/ui-egui/src/i18n.rs):
+Interface translations are stored in an externalized TSV table at [`crates/i18n/locales/catalog.tsv`](../crates/i18n/locales/catalog.tsv) and compiled at build time by [`crates/i18n/build.rs`](../crates/i18n/build.rs) into a static binary-searched `CATALOG` inside [`crates/i18n/src/lib.rs`](../crates/i18n/src/lib.rs) (re-exported via [`crates/ui-egui/src/i18n.rs`](../crates/ui-egui/src/i18n.rs)):
 
 - `LOCALES` is the ordered list of registered BCP-47 tags. English (`en`) is first and is the reference locale.
 - `BETA_ACTIVE_LOCALES` is the active subset of LTR/CJK locales exposed in the desktop **View › Language** picker (non-English entries are annotated with `[Draft]` pending native-speaker review; RTL desktop GUI locales `ar`/`he` are hidden and unscheduled/unlikely per [`ROADMAP.md` (`R8.12`)](ROADMAP.md#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review)).
@@ -17,7 +17,7 @@ Interface translations are stored in an externalized TSV table at [`crates/ui-eg
 ## 2. Adding a key
 
 1. Choose a dotted, lowercase-ish key that groups by area. Follow the neighbouring entries in `catalog.tsv`: `menu.*` for menus, `table.*` for data-table archetypes, and `cmd.<command_id>` for command labels (the id after `cmd.` must match the engine `CommandSpec` or `UiCommandSpec` id; see [command-ids.md](command-ids.md)).
-2. Add a row to [`crates/ui-egui/locales/catalog.tsv`](../crates/ui-egui/locales/catalog.tsv) in sorted key order (no unescaped tabs or newlines inside cells) with a non-empty string for **every** registered column. Keys must be unique (`build.rs` and tests fail on duplicates or missing columns).
+2. Add a row to [`crates/i18n/locales/catalog.tsv`](../crates/i18n/locales/catalog.tsv) in sorted key order (no unescaped tabs or newlines inside cells) with a non-empty string for **every** registered column. Keys must be unique (`build.rs` and tests fail on duplicates or missing columns).
 3. Use it from UI code:
    - `app.tr("your.key")` on `UiApp` (uses the app's current locale), or
    - `i18n::tr(locale, "your.key")` when you only have a locale tag.
@@ -33,7 +33,7 @@ Adding or changing a command also means updating its label row in `catalog.tsv`;
 Under [Decision #7](design-philosophy-sources.md#decision-log) (`DP2.3`, [`interface-design.md` I4.3](interface-design.md#4-commands-and-action-hierarchy), **planned** in [`R36.6`](ROADMAP.md#r366-bilingual-command-palette-aliases-full-analysisequation-search-and-persistent-descriptions) and tracked by [`ID16`](interface-design.md#14-known-deviations)):
 
 - **Canonical English scientific aliases** live alongside their Rust registries: `UiCommandSpec` (`crates/ui-egui/src/menus/ui_commands.rs`) and the analysis and equation registries.
-- **Localized search aliases** live in [`crates/ui-egui/locales/catalog.tsv`](../crates/ui-egui/locales/catalog.tsv) as `syn.<id>` rows (one tab-separated translation column per registered locale, validated by `build.rs` and `cargo xtask i18n-report` alongside `cmd.<id>`).
+- **Localized search aliases** live in [`crates/i18n/locales/catalog.tsv`](../crates/i18n/locales/catalog.tsv) as `syn.<id>` rows (one tab-separated translation column per registered locale, validated by `build.rs` and `cargo xtask i18n-report` alongside `cmd.<id>`).
 - **Combined bilingual indexing:** Command-palette search indexes both the active locale's `syn.<id>` entries and the canonical English scientific aliases across commands, analyses, and equations, so scientists running CurveBook in a non-English locale can search in either local terminology or standard English statistical terms while always seeing both the canonical name and a brief description (`I4.3`).
 
 ## 3. Placeholders and interpolation
@@ -55,14 +55,14 @@ Under [Decision #1](design-philosophy-sources.md#decision-log) (`DP3`, [`design-
 
 ## 4. Adding a locale
 
-A locale is a new column in `catalog.tsv`. Update the expected header and column count in `build.rs` as part of the change. In `crates/ui-egui/locales/catalog.tsv`, `crates/ui-egui/build.rs`, and `crates/ui-egui/src/i18n.rs`:
+A locale is a new column in `catalog.tsv`. Update the expected header and column count in `build.rs` as part of the change. In `crates/i18n/locales/catalog.tsv`, `crates/i18n/build.rs`, and `crates/i18n/src/lib.rs`:
 
 1. Append the tag to `LOCALES` in `i18n.rs` (and to `BETA_ACTIVE_LOCALES` if active in the Beta desktop picker).
 2. Add the new tag column to the `catalog.tsv` header row and supply a non-empty translation for **every** row (including every `cmd.*` entry).
 3. Wire the tag into `exact_locale_index` / `normalize_locale` (so regional variants resolve cleanly) and `locale_display_name` (native autonym).
 4. If it is a right-to-left language, check `is_rtl_locale` and the Beta vs. `1.0` RTL boundary (section 6). If it needs a different number or CSV convention, extend `LocalePreset::for_locale`.
 5. If it uses a script that no installed font may cover, add per-script handling in `curvebook-text` font selection (section 7) and, for CJK-style fallbacks, `system_cjk_font_candidates` in `crates/text/src/metrics.rs`.
-6. Update the locale-normalization and Beta-active locale tests in `crates/ui-egui/src/i18n/tests.rs` (note that `untranslated_report` derives its key, locale, and command totals dynamically from `LOCALES`, `all_keys()`, `cmd::registry()`, and `UI_COMMANDS`). The test file is the authority on which assertions exist; read it before editing.
+6. Update the locale-normalization and Beta-active locale tests in `crates/i18n/src/tests.rs` (note that `untranslated_report` in `crates/ui-egui/src/i18n/tests.rs` derives its key, locale, and command totals dynamically from `LOCALES`, `all_keys()`, `cmd::registry()`, and `UI_COMMANDS`). The test file is the authority on which assertions exist; read it before editing.
 7. Update [STATUS.md](STATUS.md) and the locale entry in [extending.md](extending.md#locale--ui-string) if the process changes. Do not add a count to prose.
 
 Fallback behaviour for an incomplete locale is described in section 5, but note that the `untranslated_report` test currently requires **zero** missing or empty entries in every registered locale, so a new locale cannot land partially translated.
