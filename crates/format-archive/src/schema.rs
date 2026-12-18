@@ -8,9 +8,9 @@ use std::sync::Arc;
 use curvebook_doc::MAX_ROWS;
 use curvebook_palette::Rgba8;
 
-use crate::error::FormatError;
-use crate::richtext::{escape_inline_markup_text, escape_literal_curvebook_tags, parse_color_with_palette, parse_iso8601_calendar_date};
-use crate::zip::ZipIndex;
+use curvebook_format_core::error::FormatError;
+use curvebook_format_core::richtext as rt;
+use curvebook_format_core::zip::ZipIndex;
 
 /// Maximum cumulative `(start, end)` row-index intervals accepted from `cellAttributes` within a
 /// single `.prism` dataset JSON when parsed standalone via [`ExternalDataSetJson::from_json`].
@@ -409,7 +409,7 @@ impl ExternalDocumentIndex {
     /// rejecting indices whose aggregate sheet references exceed [`MAX_EXTERNAL_INDEX_SHEET_REFS`]
     /// or whose `sheetAttributesMap` exceeds [`MAX_EXTERNAL_INDEX_SHEET_ATTRS`] before cloning
     /// any IDs or populating maps.
-    pub fn from_json_bounded(val: &serde_json::Value) -> Result<Self, crate::error::FormatError> {
+    pub fn from_json_bounded(val: &serde_json::Value) -> Result<Self, curvebook_format_core::error::FormatError> {
         let Some(obj) = val.as_object() else {
             return Ok(Self::default());
         };
@@ -421,7 +421,7 @@ impl ExternalDocumentIndex {
                 }
             }
             if total_refs > MAX_EXTERNAL_INDEX_SHEET_REFS {
-                return Err(crate::error::FormatError::ZipBomb {
+                return Err(curvebook_format_core::error::FormatError::ZipBomb {
                     reason: format!(
                         "external `.prism` document index lists {total_refs} sheet references, exceeding limit {MAX_EXTERNAL_INDEX_SHEET_REFS}"
                     ),
@@ -431,7 +431,7 @@ impl ExternalDocumentIndex {
         if let Some(map) = obj.get("sheetAttributesMap").and_then(serde_json::Value::as_object)
             && map.len() > MAX_EXTERNAL_INDEX_SHEET_ATTRS
         {
-            return Err(crate::error::FormatError::ZipBomb {
+            return Err(curvebook_format_core::error::FormatError::ZipBomb {
                 reason: format!(
                     "external `.prism` document index lists {} `sheetAttributesMap` entries, exceeding limit {MAX_EXTERNAL_INDEX_SHEET_ATTRS}",
                     map.len()
@@ -1040,17 +1040,17 @@ struct RichStyle {
 #[must_use]
 pub fn parse_rich_text_value(val: &serde_json::Value) -> (String, String) {
     if let Some(s) = val.as_str() {
-        return (escape_literal_curvebook_tags(s), s.to_owned());
+        return (rt::escape_literal_curvebook_tags(s), s.to_owned());
     }
     let Some(obj) = val.as_object() else {
         return (String::new(), String::new());
     };
     let plain = obj.get("string").and_then(serde_json::Value::as_str).unwrap_or("");
     let Some(formatting) = obj.get("formatting").and_then(serde_json::Value::as_array) else {
-        return (escape_literal_curvebook_tags(plain), plain.to_owned());
+        return (rt::escape_literal_curvebook_tags(plain), plain.to_owned());
     };
     if plain.is_empty() || formatting.is_empty() || plain.len() > MAX_RICH_TEXT_STYLING_BYTES {
-        return (escape_literal_curvebook_tags(plain), plain.to_owned());
+        return (rt::escape_literal_curvebook_tags(plain), plain.to_owned());
     }
 
     let chars: Vec<char> = plain.chars().collect();
@@ -1114,7 +1114,7 @@ pub fn parse_rich_text_value(val: &serde_json::Value) -> (String, String) {
     }
 
     if !any_style {
-        return (escape_literal_curvebook_tags(plain), plain.to_owned());
+        return (rt::escape_literal_curvebook_tags(plain), plain.to_owned());
     }
 
     color_events.sort_unstable_by_key(|&(pos, is_start, run_idx, _)| (pos, is_start, run_idx));
@@ -1161,7 +1161,7 @@ pub fn parse_rich_text_value(val: &serde_json::Value) -> (String, String) {
         }
         let has_following = i < chars.len();
         let segment: String = chars.get(start..i).unwrap_or(&[]).iter().collect();
-        let escaped = escape_inline_markup_text(&segment, escape_stars, escape_dollars, has_following);
+        let escaped = rt::escape_inline_markup_text(&segment, escape_stars, escape_dollars, has_following);
         push_styled_rich_text_segment(&mut out, style, &escaped);
     }
     (out, plain.to_owned())
@@ -1249,7 +1249,7 @@ pub fn parse_strict_iso8601_date(raw: &str) -> Option<String> {
     } else {
         return None;
     };
-    parse_iso8601_calendar_date(date_part)
+    rt::parse_iso8601_calendar_date(date_part)
 }
 
 pub(crate) const FLOATING_NOTE_COLORS: [(&str, Rgba8); 4] = [
@@ -1269,7 +1269,7 @@ pub(crate) fn parse_note_position(val: Option<&serde_json::Value>) -> Option<(f6
 /// Parse neutral hex, `rgb(...)`, `rgba(...)`, or W3C named color tags into [`Rgba8`].
 #[must_use]
 pub fn parse_archive_color(raw: &str) -> Option<Rgba8> {
-    parse_color_with_palette(raw, true, |key| match key {
+    rt::parse_color_with_palette(raw, true, |key| match key {
         "red" => Some(Rgba8::rgb(220, 38, 38)),
         "orange" => Some(Rgba8::rgb(234, 88, 12)),
         "yellow" => Some(Rgba8::rgb(234, 179, 8)),

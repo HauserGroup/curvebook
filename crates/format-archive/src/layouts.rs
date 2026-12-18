@@ -3,7 +3,7 @@
 //! Corpus observations show that `.prism` layout geometry is stored as opaque binary
 //! `layouts/<uid>/data.bin` (`PCFFGRA4`) blobs. This module ingests `layouts/<uid>/preview.png`
 //! and supported raster `media/<uid>.{png,jpg,tiff}` assets via
-//! [`crate::image_asset::ingest_image_asset`], attaches a preview [`LayoutSheet`] when a valid
+//! [`curvebook_format_core::image_asset::ingest_image_asset`], attaches a preview [`LayoutSheet`] when a valid
 //! raster preview PNG is present, and emits one structured
 //! [`ImportWarningKind::UnsupportedGraphOrLayout`] warning per opaque layout.
 
@@ -11,11 +11,11 @@ use std::collections::{BTreeMap, HashSet};
 
 use curvebook_doc::{CropInsetsPt, LayoutItem, LayoutSheet, LayoutSpec, ProjectDocument, RectPt, SheetId};
 
-use crate::error::{BoundedImportWarnings, FormatError, ImportWarning, ImportWarningKind};
-use crate::prism::graphs::{VisualSheetKind, load_visual_sheet_assets};
-use crate::prism::schema::{ArchiveIdIndex, ExternalDocumentIndex};
-use crate::pzfx::{allocate_valid_unique_sheet_id, clamp_title};
-use crate::zip::ZipIndex;
+use crate::graphs::{VisualSheetKind, load_visual_sheet_assets};
+use crate::schema::{ArchiveIdIndex, ExternalDocumentIndex};
+use curvebook_format_core::error::{BoundedImportWarnings, FormatError, ImportWarning, ImportWarningKind};
+use curvebook_format_core::zip::ZipIndex;
+use curvebook_format_pzfx::{allocate_valid_unique_sheet_id, clamp_title};
 
 /// Inspect all listed `.prism` layouts, ingesting raster previews and supported raster media
 /// while reporting opaque binary layout definitions cleanly.

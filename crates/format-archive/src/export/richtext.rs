@@ -4,8 +4,8 @@
 use curvebook_palette::Rgba8;
 use serde_json::{Value, json};
 
-use crate::prism::schema::FLOATING_NOTE_COLORS;
-use crate::richtext::{CurveBookInlineTag, nearest_named_color, parse_curvebook_inline_tag};
+use crate::schema::FLOATING_NOTE_COLORS;
+use curvebook_format_core::richtext::{CurveBookInlineTag, nearest_named_color, parse_curvebook_inline_tag};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct InlineRichStyle {

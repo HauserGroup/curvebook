@@ -51,12 +51,12 @@ crates/fit/tests/core_suite/comparison_and_ci.rs	1566
 crates/fit/tests/core_suite/dsl_and_ode.rs	1660
 crates/fit/tests/core_suite/solver.rs	1506
 crates/format-core/src/archive/streaming.rs	1802
-crates/format/src/prism/analyses/translate.rs	1680
-crates/format/src/prism/import.rs	2736
-crates/format/src/prism/schema.rs	1286
+crates/format-archive/src/analyses/translate.rs	1680
+crates/format-archive/src/import.rs	2736
+crates/format-archive/src/schema.rs	1286
 crates/format-pzfx/src/export.rs	1974
 crates/format-pzfx/src/import.rs	3131
-crates/format/tests/format_suite/external_archive_interop.rs	3658
+crates/format-archive/tests/format_suite/external_archive_interop.rs	3658
 crates/format/tests/format_suite/schema_and_migrations.rs	2072
 crates/format/tests/format_suite/xlsx_and_delimited.rs	1691
 crates/math/src/dist/noncentral.rs	1393

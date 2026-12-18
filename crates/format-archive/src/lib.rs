@@ -4,7 +4,7 @@
 //! Architecture:
 //! - [`schema`]: external ID-indexed JSON models, whole-segment archive ID resolution,
 //!   polymorphic rich-text conversion, strict ISO-8601 date parsing, and color parsing.
-//! - [`import`]: lazy [`crate::zip::ZipIndex`] loader with dialect routing across CurveBook-native
+//! - [`import`]: lazy [`curvebook_format_core::zip::ZipIndex`] loader with dialect routing across CurveBook-native
 //!   embedded `document.json`, external ID-indexed `.prism` archives (headerless CSVs with
 //!   corpus-verified column ordering), and legacy generic `manifest.json`/CSV archives.
 //! - [`analyses`]: 3-hop `preferredResultSheet` imported-result ingestion, data-driven
@@ -17,6 +17,9 @@
 //!   [`preflight_archive_export`]): writes all eight data-table archetypes, linked info sheets,
 //!   and data-sheet floating notes without optional `.dt` digests or proprietary binary
 //!   graph/layout blobs, while reporting dropped analyses, graphs, and layouts explicitly.
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
+#![deny(clippy::indexing_slicing)]
 
 pub mod analyses;
 pub mod export;

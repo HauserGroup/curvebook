@@ -83,6 +83,7 @@ fn r032_cargo_toml_defines_default_empty_and_decouples_heavy_crates() -> Result<
         "curvebook-engine",
         "curvebook-format-core",
         "curvebook-format-pzfx",
+        "curvebook-format-archive",
         "curvebook-format",
         "curvebook-testkit",
         "curvebook-mcp",
@@ -122,7 +123,7 @@ fn r032_layers_package_count_unchanged_and_zero_violations() -> Result<(), Strin
     assert!(out.status.success(), "xtask layers failed:\n{}", String::from_utf8_lossy(&out.stderr));
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("layers: all 31 workspace packages satisfy L0..L7 dependency rules, source hygiene, and file-size caps"),
+        stdout.contains("layers: all 32 workspace packages satisfy L0..L7 dependency rules, source hygiene, and file-size caps"),
         "unexpected output: {stdout}"
     );
     Ok(())

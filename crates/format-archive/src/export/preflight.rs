@@ -2,8 +2,8 @@
 
 use curvebook_doc::{LevelOrderKind, ProjectDocument, TableArchetype, VariableSource, XColumnMode};
 
-use crate::error::{ImportWarning, ImportWarningKind};
-use crate::export_preflight::{
+use curvebook_format_core::error::{ImportWarning, ImportWarningKind};
+use curvebook_format_core::export_preflight::{
     ExportDroppedKind, ExportPreflight, ExportPreflightMessages, build_data_only_export_preflight, collect_numeric_looking_text_cells,
 };
 

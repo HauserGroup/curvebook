@@ -9,9 +9,9 @@ use curvebook_doc::{
 };
 use serde_json::{Value, json};
 
-use crate::csv::{CsvOptions, CsvStreamWriter, format_cell_token};
-use crate::error::{FormatError, ImportWarning, ImportWarningKind};
-use crate::prism::schema::elapsed_unit_seconds_factor;
+use crate::schema::elapsed_unit_seconds_factor;
+use curvebook_format_core::csv::{CsvOptions, CsvStreamWriter, format_cell_token};
+use curvebook_format_core::error::{FormatError, ImportWarning, ImportWarningKind};
 
 use super::richtext::encode_rich_text_value;
 use super::{ExportCtx, SCHEMA_DATA_SET};

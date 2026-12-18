@@ -13,31 +13,31 @@ use curvebook_doc::{
     default_column_label, is_valid_asset_id, remap_document_sheet_references,
 };
 
-use crate::archive::{
-    BoundedJsonOutcome, MAX_ARCHIVE_FILE_BYTES, StreamedDocumentOutcome, clamp_peek_schema_version, count_legacy_waffle_layouts_in_json,
-    finalize_and_migrate_streamed_document, migrate_document_json, parse_bounded_json_outcome, parse_streamed_document_outcome,
-    validate_archive_save_limits, validate_project_document_with_mode,
-};
-use crate::csv::{CsvOptions, import_csv_to_datasheet_with_budget, parse_cell_token, parse_delimited_records};
-use crate::error::{BoundedImportWarnings, FormatError, ImportReport, ImportWarning, ImportWarningKind};
-use crate::image_asset::validate_image_asset_parts;
-use crate::import_common::{
-    NormalizedDatasetColumn, NormalizedInfoSheetInput, NormalizedTableInput, build_info_sheet, build_table_archetype_from_normalized,
-    link_info_to_data_sheet,
-};
-use crate::prism::analyses::{AnalysisImportContext, ExternalDataSetPositions, import_external_analyses};
-use crate::prism::graphs::{GraphImportContext, import_external_graphs};
-use crate::prism::layouts::import_external_layouts;
-use crate::prism::schema::{
+use crate::analyses::{AnalysisImportContext, ExternalDataSetPositions, import_external_analyses};
+use crate::graphs::{GraphImportContext, import_external_graphs};
+use crate::layouts::import_external_layouts;
+use crate::schema::{
     ArchiveIdIndex, ExternalDataSetJson, ExternalDataSheetJson, ExternalDocumentIndex, ExternalInfoSheetJson, ExternalSubColumnTitlesJson,
     FLOATING_NOTE_COLORS, IdLookup, MAX_ARCHIVE_CELL_ATTR_RANGES, has_ext_ci, is_external_indexed_document,
     looks_like_external_indexed_document_bytes, parse_archive_color, parse_note_position, parse_rich_text_value, parse_strict_iso8601_date,
 };
-use crate::pzfx::{allocate_valid_unique_sheet_id, clamp_title, import_pzfx_bytes_with_used_cells};
-use crate::zip::{BoundedByteCounter, MAX_ZIP_UNCOMPRESSED_BYTES, ZipEntryClass, ZipIndex, ZipLimits, ZipReadOptions};
+use curvebook_format_core::archive::{
+    BoundedJsonOutcome, MAX_ARCHIVE_FILE_BYTES, StreamedDocumentOutcome, clamp_peek_schema_version, count_legacy_waffle_layouts_in_json,
+    finalize_and_migrate_streamed_document, migrate_document_json, parse_bounded_json_outcome, parse_streamed_document_outcome,
+    validate_archive_save_limits, validate_project_document_with_mode,
+};
+use curvebook_format_core::csv::{CsvOptions, import_csv_to_datasheet_with_budget, parse_cell_token, parse_delimited_records};
+use curvebook_format_core::error::{BoundedImportWarnings, FormatError, ImportReport, ImportWarning, ImportWarningKind};
+use curvebook_format_core::image_asset::validate_image_asset_parts;
+use curvebook_format_core::import_common::{
+    NormalizedDatasetColumn, NormalizedInfoSheetInput, NormalizedTableInput, build_info_sheet, build_table_archetype_from_normalized,
+    link_info_to_data_sheet,
+};
+use curvebook_format_core::zip::{BoundedByteCounter, MAX_ZIP_UNCOMPRESSED_BYTES, ZipEntryClass, ZipIndex, ZipLimits, ZipReadOptions};
+use curvebook_format_pzfx::{allocate_valid_unique_sheet_id, clamp_title, import_pzfx_bytes_with_used_cells};
 
 /// Maximum cumulative dense `Cell` entries allocated across all tables of a `.prism` import.
-pub const MAX_PROJECT_CELLS: usize = crate::csv::MAX_IMPORT_CELLS;
+pub const MAX_PROJECT_CELLS: usize = curvebook_format_core::csv::MAX_IMPORT_CELLS;
 
 pub use curvebook_format_core::zip::{MAX_ARCHIVE_ZIP_ENTRIES, external_archive_zip_limits};
 
@@ -55,8 +55,8 @@ pub fn import_prism_bytes_with_limits(bytes: &[u8], limits: ZipLimits) -> Result
             limit_bytes: MAX_ARCHIVE_FILE_BYTES,
         });
     }
-    if crate::pzfx::is_binary_pzf_bytes(bytes) {
-        return Err(crate::pzfx::binary_pzf_unsupported_error());
+    if curvebook_format_pzfx::is_binary_pzf_bytes(bytes) {
+        return Err(curvebook_format_pzfx::binary_pzf_unsupported_error());
     }
     let mut zip_index = ZipIndex::from_bytes_with_options(bytes, limits, ZipReadOptions::external_interop())?;
     let root_prefix = detect_archive_root_prefix(&zip_index);
@@ -80,7 +80,7 @@ fn validate_promoted_fallback_save_budget(report: &ImportReport) -> Result<(), F
     }
 
     let assets_bytes: u64 = report.document.image_assets.iter().map(|a| a.bytes.len() as u64).sum();
-    let doc_cap = crate::archive::MAX_ARCHIVE_ENTRY_BYTES.min(MAX_ZIP_UNCOMPRESSED_BYTES.saturating_sub(assets_bytes));
+    let doc_cap = curvebook_format_core::archive::MAX_ARCHIVE_ENTRY_BYTES.min(MAX_ZIP_UNCOMPRESSED_BYTES.saturating_sub(assets_bytes));
     let mut counter = BoundedByteCounter::new(doc_cap);
     if let Err(err) = serde_json::to_writer(&mut counter, &report.document) {
         if counter.exceeded() {
@@ -343,7 +343,7 @@ fn report_unread_opaque_entries(zip_index: &ZipIndex<'_>, warnings: &mut Vec<Imp
         if path.starts_with("__MACOSX/") {
             continue;
         }
-        let class = crate::zip::classify_zip_entry_name(path);
+        let class = curvebook_format_core::zip::classify_zip_entry_name(path);
         *counts.entry(class).or_insert(0) += 1;
     }
     for (class, count) in counts {
@@ -1076,7 +1076,7 @@ fn extract_xy_x_subcolumns(inp: &ExternalBuildInput<'_>, rt_cols: usize, x_csv_c
             let mut cell = parse_cell_token(raw, inp.csv_opts);
             if let Some(unit_label) = elapsed_unit
                 && let CellValue::Text(ref text) = cell.value
-                && let Some(parsed) = crate::prism::schema::parse_elapsed_hms_to_unit(text, unit_label)
+                && let Some(parsed) = crate::schema::parse_elapsed_hms_to_unit(text, unit_label)
             {
                 cell.value = CellValue::Number(parsed);
             }
@@ -1605,7 +1605,7 @@ fn inspect_manifest_bounded(entry: Option<(String, Vec<u8>)>) -> Result<Manifest
     match parse_bounded_json_outcome(&manifest_bytes) {
         BoundedJsonOutcome::Value(manifest_val) => {
             if let Some(format) = manifest_val.get("format").and_then(serde_json::Value::as_str)
-                && (format == crate::archive::LEGACY_FORMAT_MAGIC || format == "lumencraft")
+                && (format == curvebook_format_core::archive::LEGACY_FORMAT_MAGIC || format == "lumencraft")
             {
                 return Err(FormatError::UnsupportedFormat {
                     reason: format!("legacy LumenCraft archive (`{format}`) cannot be imported as a `.prism` project"),

@@ -5,19 +5,20 @@
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, AsymmetricCiTransformPolicy, Cell, CellValue, ColumnDesignHint, ColumnTable, ConstantValue, ContingencyTable,
     DataSetColumn, DataSheet, DescriptiveSpec, ErrorPropagationMode, GroupedTable, InfoConstant, InfoSheet, LayoutItem, MathTransformPreset,
-    MultipleVariablesTable, MultiplicitySpec, NestedTable, PairwiseComparisonRecord, PartsOfWholeTable, ProjectDocument, ResultCell,
-    ResultProvenance, ResultScalarEntry, ResultSheet, ResultStatus, SequenceProgression, SheetId, SubcolumnMode, SurvivalTable, TableArchetype,
-    TableKind, TransformAnalysisSpec, XColumnMode, XyTable,
+    MultipleVariablesTable, MultiplicitySpec, NestedTable, PairwiseComparisonRecord, PartsOfWholeTable, ProjectDocument, ResultProvenance,
+    ResultScalarEntry, ResultSheet, ResultStatus, SequenceProgression, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, TableKind,
+    TransformAnalysisSpec, XColumnMode, XyTable,
 };
-use curvebook_format::{
+use curvebook_format_archive::{
     ANALYSIS_MAPPINGS, AnalysisDesignKey, AnalysisVerificationStatus, CACHED_PAIRWISE_LINKS, CACHED_SCALAR_LINKS, CachedBound, CorpusDesignEvidence,
-    DesignTail, ExternalDataSetPositions, FormatError, ImportWarningKind, MAX_IMPORT_WARNINGS, MIN_VERIFIED_DESIGN_AGREEMENT_DEN,
-    MIN_VERIFIED_DESIGN_AGREEMENT_NUM, MIN_VERIFIED_DESIGN_ANALYSES, MIN_VERIFIED_DESIGN_SOURCES, VERIFIED_ANALYSIS_DESIGNS, ZipArchive,
-    cached_values_for_link, check_control_in_selection, check_source_sheet_option_compatibility, compare_recomputed_against_cached_results,
-    compare_recomputed_against_reference, compare_recomputed_transform_against_cached_table, count_analyzable_finite_cells, export_prism_bytes,
-    extract_analysis_design_key, extract_cached_analysis_reference, find_analysis_mapping, find_verified_analysis_design, import_prism_bytes,
-    load_cached_transform_table, resolve_selected_data_sets, translate_analysis_parameters, try_export_result_sheet_tidy_csv,
+    DesignTail, ExternalDataSetPositions, MIN_VERIFIED_DESIGN_AGREEMENT_DEN, MIN_VERIFIED_DESIGN_AGREEMENT_NUM, MIN_VERIFIED_DESIGN_ANALYSES,
+    MIN_VERIFIED_DESIGN_SOURCES, VERIFIED_ANALYSIS_DESIGNS, cached_values_for_link, check_control_in_selection,
+    check_source_sheet_option_compatibility, compare_recomputed_against_cached_results, compare_recomputed_against_reference,
+    compare_recomputed_transform_against_cached_table, count_analyzable_finite_cells, export_prism_bytes, extract_analysis_design_key,
+    extract_cached_analysis_reference, find_analysis_mapping, find_verified_analysis_design, import_prism_bytes, load_cached_transform_table,
+    resolve_selected_data_sets, translate_analysis_parameters,
 };
+use curvebook_format_core::{FormatError, ImportWarningKind, MAX_IMPORT_WARNINGS, ZipArchive};
 use curvebook_palette::Rgba8;
 use serde_json::json;
 
@@ -1351,49 +1352,6 @@ fn issue_75_normality_tests_crosswalk_links_and_comparison() {
 }
 
 #[test]
-fn external_archive_analyses_3hop_preferred_result_snapshot() {
-    // Unpromoted design (`MANN_WHITNEY`) stays an imported read-only 3-hop snapshot.
-    let zip = ExternalArchiveZipBuilder::new("Analysis Project")
-        .sheet_title("d-src", "Groups")
-        .sheet_attr("an-1", json!({ "title": "Mann-Whitney test of Groups", "highlightColor": "#228844" }))
-        .column_sheet("d-src", "t-src", "y_single", &["ds-a", "ds-b"], "10,20\n12,22\n11,21\n")
-        .real_datasets(&[("ds-a", "Ctrl"), ("ds-b", "Treated")])
-        .analysis(
-            "an-1",
-            json!({
-                "uid": "an-1", "title": "Mann-Whitney test of Groups", "analysisClass": "T_TESTS_AND_NONPARAMETRIC",
-                "preferredResultSheet": "rs-main", "inputSheets": [{ "uid": "d-src", "title": "Groups" }],
-                "resultSheets": [{ "uid": "rs-main", "title": "Tabular results" }]
-            }),
-            Some(json!({"content": {"experimentalDesign": "MANN_WHITNEY", "options": {"pValueTailType": "P_VALUE_ONE_TAILED"}}})),
-            Some(json!({"content": {"status": {"error": "", "warning": []}, "tStatistic": 12.2474, "pValue": 0.00025}})),
-        )
-        .analysis_result_sheet("an-1", "rs-main", json!({"uid": "rs-main", "name": "Tabular results", "dataSheet": "view-1"}))
-        .analysis_view("view-1", "t-view-1", Some(("ds-vrt", "Metric")), ("ds-vcol", "Value"), "P value,0.00025\nt statistic,12.2474\n")
-        .build();
-    let report = import_prism_bytes(&zip).unwrap();
-    assert_eq!(report.document.data_sheets.len(), 1);
-    assert_eq!(report.document.result_sheets.len(), 1);
-    assert!(report.promoted_analyses.is_empty());
-    let rs = &report.document.result_sheets[0];
-    assert_eq!(rs.status, ResultStatus::Imported);
-    let expected_fmt = ".prism".trim_start_matches('.');
-    assert!(matches!(rs.provenance, ResultProvenance::Imported { ref source_format, .. } if source_format == expected_fmt));
-    let tidy = try_export_result_sheet_tidy_csv(rs, &curvebook_format::CsvOptions::csv()).unwrap();
-    assert!(tidy.contains(&format!("imported:{expected_fmt}")), "tidy CSV should emit canonical imported:<format> without leading dot");
-    assert!(matches!(rs.analysis.kind, AnalysisKind::ImportedSnapshot(_)) && rs.analyzable_data.is_none());
-    assert_eq!(rs.analysis.source_sheet_id, Some(SheetId::new("d-src")));
-    assert_eq!(rs.color_tag, Some(Rgba8::rgb(0x22, 0x88, 0x44)));
-    assert_eq!(
-        (rs.tabs.len(), rs.tabs[0].title.as_str(), &rs.tabs[0].row_labels),
-        (1, "Tabular results", &vec!["P value".into(), "t statistic".into()])
-    );
-    assert_eq!(rs.tabs[0].rows[0][0], ResultCell::Number { value: 0.00025, prefix: None, units: None });
-    assert!(rs.scalars.iter().any(|s| s.key == "tStatistic" && (s.value - 12.2474).abs() < 1e-9));
-    assert!(report.warnings.iter().any(|w| w.kind == ImportWarningKind::UnsupportedAnalysis && w.source == "analyses/an-1"));
-}
-
-#[test]
 fn external_archive_promoted_analysis_imports_live_with_reference_and_3hop_fallback() {
     let zip = ExternalArchiveZipBuilder::new("Promoted Live Project")
         .sheet_titles(&[("d-src", "Groups"), ("d-xy-rep", "Replicated XY"), ("an-blocked-out", "Outliers on Replicated XY")])
@@ -1747,7 +1705,7 @@ fn external_archive_rich_text_escapes_stars_and_dollars_preserving_plain_text() 
             { "range": "0~3", "attributes": { "fontWeight": "bold" } }
         ]
     });
-    let (markup, plain) = curvebook_format::prism::parse_rich_text_value(&val);
+    let (markup, plain) = curvebook_format_archive::parse_rich_text_value(&val);
     assert_eq!(plain, "Rate *a* and $x=1$ plus <b>raw</b>");
     assert!(markup.starts_with("<b>Rate</b>"), "got: {markup}");
     assert!(markup.contains(r"\*a*"), "paired star trigger must be escaped: {markup}");
@@ -1760,7 +1718,7 @@ fn external_archive_rich_text_escapes_stars_and_dollars_preserving_plain_text() 
         "version": 1,
         "formatting": [{ "range": "0", "attributes": { "italic": true } }]
     });
-    let (star_markup, _) = curvebook_format::prism::parse_rich_text_value(&single_star);
+    let (star_markup, _) = curvebook_format_archive::parse_rich_text_value(&single_star);
     assert_eq!(star_markup, "<i>p</i> < 0.05 *");
 }
 
@@ -1791,9 +1749,9 @@ fn external_archive_navigator_fallback_and_chained_analysis_source() {
 
 #[test]
 fn external_archive_lazy_zip_index_exceeds_4096_entries_while_native_limits_and_byte_caps_hold() {
-    use curvebook_format::open_project_bytes;
-    use curvebook_format::prism::import::{MAX_ARCHIVE_ZIP_ENTRIES, external_archive_zip_limits, import_prism_bytes_with_limits};
-    use curvebook_format::zip::{MAX_ZIP_ENTRIES, ZipLimits};
+    use curvebook_format_archive::import::{MAX_ARCHIVE_ZIP_ENTRIES, external_archive_zip_limits, import_prism_bytes_with_limits};
+    use curvebook_format_core::open_project_bytes;
+    use curvebook_format_core::zip::{MAX_ZIP_ENTRIES, ZipLimits};
 
     // Native default entry cap MUST remain 4_096 while external `.prism` raises only the lazy
     // central-directory entry cap to 32_768 with identical cumulative decompressed byte bounds.
@@ -1939,7 +1897,8 @@ fn issue_73_two_way_rm_anova_translates_sphericity_method_vc_policy_and_interact
 #[test]
 fn issue_81_rebuilds_editable_graphs_across_all_eight_archetypes_and_round_trips() {
     use curvebook_doc::GraphKind;
-    use curvebook_format::{REBUILT_GRAPH_WARNING_LABEL, open_project_bytes, save_project_bytes};
+    use curvebook_format_archive::REBUILT_GRAPH_WARNING_LABEL;
+    use curvebook_format_core::{open_project_bytes, save_project_bytes};
 
     let mut b = ExternalArchiveZipBuilder::new("All Archetypes Rebuilt Graphs")
         .format_version("1-6-1")
@@ -2077,7 +2036,8 @@ fn issue_81_rebuilds_editable_graphs_across_all_eight_archetypes_and_round_trips
 #[test]
 fn issue_81_imports_floating_notes_preserves_previews_and_warns_on_unresolvable_inputs() {
     use curvebook_doc::GraphAnnotation;
-    use curvebook_format::{REBUILT_GRAPH_WARNING_LABEL, open_project_bytes, save_project_bytes};
+    use curvebook_format_archive::REBUILT_GRAPH_WARNING_LABEL;
+    use curvebook_format_core::{open_project_bytes, save_project_bytes};
 
     let zip = ExternalArchiveZipBuilder::new("Notes Previews and Fallbacks")
         .sheet_titles(&[
@@ -2172,7 +2132,7 @@ fn issue_81_imports_floating_notes_preserves_previews_and_warns_on_unresolvable_
 fn issue_81_respects_max_annotations_and_max_sheets_caps_non_fatally() {
     use curvebook_doc::MAX_SHEETS_PER_PROJECT;
     use curvebook_doc::graph::MAX_GRAPH_ANNOTATIONS;
-    use curvebook_format::REBUILT_GRAPH_WARNING_LABEL;
+    use curvebook_format_archive::REBUILT_GRAPH_WARNING_LABEL;
 
     // 1. More than MAX_GRAPH_ANNOTATIONS floating notes on one graph are bounded cleanly at MAX_GRAPH_ANNOTATIONS.
     let note_count = MAX_GRAPH_ANNOTATIONS + 4;
@@ -2202,7 +2162,7 @@ fn issue_81_respects_max_annotations_and_max_sheets_caps_non_fatally() {
     let cap_rep = import_prism_bytes(&b_cap.build()).unwrap();
     assert_eq!(cap_rep.document.total_sheet_count(), MAX_SHEETS_PER_PROJECT);
     assert_eq!(cap_rep.document.graph_sheets.len(), MAX_SHEETS_PER_PROJECT - 1);
-    let count_warns = |warnings: &[curvebook_format::ImportWarning], needle: &str| {
+    let count_warns = |warnings: &[curvebook_format_core::ImportWarning], needle: &str| {
         warnings.iter().filter(|w| w.kind == ImportWarningKind::UnsupportedGraphOrLayout && w.message.contains(needle)).count()
     };
     assert_eq!(count_warns(&cap_rep.warnings, REBUILT_GRAPH_WARNING_LABEL), MAX_IMPORT_WARNINGS);
@@ -2682,8 +2642,8 @@ fn issue_74_nonlinear_crosswalk_model1_only_and_inhibitor_hill_slope_sign() {
 
 #[test]
 fn issue_79_transform_cached_view_table_crosswalk_verification() {
-    use curvebook_format::prism::schema::ArchiveIdIndex;
-    use curvebook_format::zip::{ZipIndex, ZipLimits, ZipReadOptions};
+    use curvebook_format_archive::schema::ArchiveIdIndex;
+    use curvebook_format_core::zip::{ZipIndex, ZipLimits, ZipReadOptions};
 
     // Build a synthetic external archive with an XY source sheet (2 replicates per dataset) and
     // a `TRNSFORM` (`1/X` & `1/Y`) whose cached 3-hop `result_sheets` view table holds the exact
@@ -2778,7 +2738,7 @@ fn issue_79_transform_cached_view_table_crosswalk_verification() {
 
 #[test]
 fn prism_replicate_ranges_and_cell_attributes_avoid_oom_and_bound_budget() {
-    use curvebook_format::prism::schema::ExternalDataSetJson;
+    use curvebook_format_archive::schema::ExternalDataSetJson;
 
     // 1. Out-of-bounds replicate range indices (>= MAX_SUBCOLUMNS) must be ignored and
     //    huge row ranges across 512 replicates must NOT clone 512x BTreeSets or OOM.
@@ -2848,7 +2808,7 @@ fn prism_rich_text_overlapping_runs_stay_linear_and_preserve_markup() {
             { "range": "10~10", "attributes": { "baseline": "superscript" } }
         ]
     });
-    let (markup, plain) = curvebook_format::prism::parse_rich_text_value(&mixed);
+    let (markup, plain) = curvebook_format_archive::parse_rich_text_value(&mixed);
     assert_eq!(plain, "IC50 = 10x2");
     assert_eq!(markup, "<b>IC</b><b><sub>50</sub></b> = 10<i>x</i><sup>2</sup>");
 
@@ -2858,7 +2818,7 @@ fn prism_rich_text_overlapping_runs_stay_linear_and_preserve_markup() {
     let runs: Vec<serde_json::Value> = (0..10_000).map(|_| json!({ "range": "0~50000", "attributes": { "bold": true } })).collect();
     let hostile = json!({ "string": text, "formatting": runs });
     let start = Instant::now();
-    let (out_markup, out_plain) = curvebook_format::prism::parse_rich_text_value(&hostile);
+    let (out_markup, out_plain) = curvebook_format_archive::parse_rich_text_value(&hostile);
     let elapsed = start.elapsed();
     assert_eq!(out_plain.len(), 50_000);
     assert_eq!(out_markup, format!("<b>{out_plain}</b>"));
@@ -2867,8 +2827,8 @@ fn prism_rich_text_overlapping_runs_stay_linear_and_preserve_markup() {
 
 #[test]
 fn prism_cached_transform_table_rejects_excessive_3d_cell_product() {
-    use curvebook_format::prism::schema::ArchiveIdIndex;
-    use curvebook_format::zip::{ZipIndex, ZipLimits, ZipReadOptions};
+    use curvebook_format_archive::schema::ArchiveIdIndex;
+    use curvebook_format_core::zip::{ZipIndex, ZipLimits, ZipReadOptions};
 
     // 256 datasets x 256 replicates x 20 rows = 1,310,720 cells (> 1,000,000 cap).
     // Also test the full 256 x 256 x 10,000 = 655,360,000 cells (~10.5 GiB pre-fix) payload.
@@ -2986,7 +2946,7 @@ fn prism_crosswalk_matches_rm_f_treatment_two_way_custom_titles_and_inhibitor_4p
     use curvebook_doc::{
         AnalysisSpec, FactorialAnovaSpec, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, ResultProvenance, ResultScalarEntry, ResultSheet, SheetId,
     };
-    use curvebook_format::extract_cached_analysis_reference_with_params;
+    use curvebook_format_archive::extract_cached_analysis_reference_with_params;
 
     let sc = |k: &str, ds: Option<usize>, v: f64| ResultScalarEntry { key: k.into(), data_set_index: ds, value: v, units: None };
 
@@ -3057,7 +3017,7 @@ fn prism_auc_outliers_blocking_and_writer_fidelity_regression_checks() {
         Cell, ColumnDesignHint, ColumnTable, ConstantValue, DataSheet, GroupedTable, InfoConstant, InfoSheet, NestedTable, ProjectDocument,
         SubcolumnMode, TableArchetype, XColumnMode, XyTable,
     };
-    use curvebook_format::prism::parse_archive_color;
+    use curvebook_format_archive::parse_archive_color;
     use curvebook_palette::Rgba8;
 
     // FI-11 + N3-3 blocking checks:
@@ -3113,7 +3073,7 @@ fn prism_auc_outliers_blocking_and_writer_fidelity_regression_checks() {
     let exp = export_prism_bytes(&doc).unwrap();
     assert!(exp.warnings.iter().any(|w| w.message.contains("Custom Export Title")));
     assert!(exp.warnings.iter().any(|w| w.message.contains("dropped units `uM`")));
-    let unrep = exp.preflight.group(curvebook_format::ExportDroppedKind::UnrepresentableTableFeatures).expect("expected preflight unrep group");
+    let unrep = exp.preflight.group(curvebook_format_core::ExportDroppedKind::UnrepresentableTableFeatures).expect("expected preflight unrep group");
     assert!(unrep.items.iter().any(|item| item.contains("Meta") && item.contains("Grp")));
     assert!(exp.warnings.iter().any(|w| w.source == "table_features" && w.kind == ImportWarningKind::UnsupportedChunk));
 
@@ -3308,8 +3268,8 @@ fn archive_writer_preserves_elapsed_values_that_exceed_timespan_precision() {
     xy.x_cells[3][0] = Cell::number(2.0);
     doc.add_data_sheet(DataSheet::new("trace", "Fast trace", TableArchetype::Xy(xy)).unwrap()).unwrap();
 
-    let preflight = curvebook_format::preflight_archive_export(&doc);
-    let exported = curvebook_format::export_prism_bytes(&doc).unwrap();
+    let preflight = curvebook_format_archive::preflight_archive_export(&doc);
+    let exported = curvebook_format_archive::export_prism_bytes(&doc).unwrap();
     assert_eq!(exported.preflight, preflight);
     assert_eq!(preflight.total_dropped_count(), 1);
     assert!(preflight.dropped[0].items[0].contains("Fast trace"));
@@ -3335,8 +3295,8 @@ fn archive_writer_reports_each_omitted_info_sheet_link_in_preflight() {
     info.linked_data_sheets = ["a", "b", "c"].into_iter().map(SheetId::new).collect();
     doc.add_info_sheet(info).unwrap();
 
-    let preflight = curvebook_format::preflight_archive_export(&doc);
-    let exported = curvebook_format::export_prism_bytes(&doc).unwrap();
+    let preflight = curvebook_format_archive::preflight_archive_export(&doc);
+    let exported = curvebook_format_archive::export_prism_bytes(&doc).unwrap();
     assert_eq!(exported.preflight, preflight);
     assert_eq!(preflight.total_dropped_count(), 2);
     let items = &preflight.dropped[0].items;
@@ -3403,7 +3363,7 @@ fn archive_writer_shares_max_decimals_across_x_errorbar_replicates() {
     xy_all_int.data_sets[0].cells = vec![vec![Cell::number(5.0)], vec![Cell::number(8.0)]].into();
     doc.add_data_sheet(DataSheet::new("s-all-int", "All Int", TableArchetype::Xy(xy_all_int)).unwrap()).unwrap();
 
-    let exported = curvebook_format::export_prism_bytes(&doc).unwrap();
+    let exported = curvebook_format_archive::export_prism_bytes(&doc).unwrap();
     let archive = ZipArchive::from_bytes(&exported.bytes).unwrap();
     let j = |p: &str| serde_json::from_slice::<serde_json::Value>(archive.get(p).unwrap()).unwrap();
     let doc_json = j("document.json");
@@ -3435,7 +3395,7 @@ fn archive_writer_shares_max_decimals_across_x_errorbar_replicates() {
 #[test]
 fn import_prism_embedded_v8_mv_formula_migrates_and_roundtrips() {
     use curvebook_doc::{CURRENT_SCHEMA_VERSION, MultipleVariablesTable, VariableColumn, VariableRole, VariableSource};
-    use curvebook_format::{ZipWriter, open_project_bytes, save_project_bytes};
+    use curvebook_format_core::{ZipWriter, open_project_bytes, save_project_bytes};
 
     let mut mv = MultipleVariablesTable::new(0, 1).unwrap();
     mv.variables.push(VariableColumn {
@@ -3486,7 +3446,7 @@ fn import_prism_embedded_v8_mv_formula_migrates_and_roundtrips() {
 
 #[test]
 fn import_prism_embedded_v9_oversized_title_normalizes_and_forwards_warnings() {
-    use curvebook_format::ZipWriter;
+    use curvebook_format_core::ZipWriter;
 
     let mut doc = ProjectDocument::new("Embedded V9 Warnings").unwrap();
     let mut ds =
@@ -3568,7 +3528,7 @@ fn prism_roundtrip_preserves_excluded_x_cells_on_generated_sequences() {
 
 #[test]
 fn prism_rich_text_roundtrip_escapes_literal_tags_and_preserves_underline_and_color() {
-    use curvebook_format::prism::schema::parse_rich_text_value;
+    use curvebook_format_archive::schema::parse_rich_text_value;
 
     // Unstyled literal tags must be escaped on import so they are never promoted to formatting.
     let (markup_str, plain_str) = parse_rich_text_value(&json!("<b>lit</b>"));
@@ -3626,7 +3586,7 @@ fn prism_import_rejects_excessive_data_sets_before_decompressing_entries() {
 
 #[test]
 fn prism_rich_text_escapes_literal_tags_and_preserves_underline_and_color() {
-    use curvebook_format::prism::schema::parse_rich_text_value;
+    use curvebook_format_archive::schema::parse_rich_text_value;
 
     // CB-944: Plain return paths escape literal CurveBook tags.
     let (markup_str, plain_str) = parse_rich_text_value(&json!("Literal <b>tag</b>"));
