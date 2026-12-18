@@ -9,10 +9,8 @@ use curvebook_doc::{
     ResultSheet, ResultStatus, ResultTab, SubcolumnMode, TableArchetype, VariableRole, XyTable,
 };
 use curvebook_testkit::assert_approx_eq;
-use curvebook_transform::curve::{AucWindowOptions, compute_windowed_auc, execute_area_under_curve};
-use curvebook_transform::{
-    AucOptions, TransformContext, TransformError, compute_auc, compute_auc_with_se, compute_sheet_auc, execute_analysis_transform,
-};
+use curvebook_transform_curve::curve::{AucWindowOptions, compute_windowed_auc, execute_area_under_curve};
+use curvebook_transform_curve::{AucOptions, TransformError, compute_auc, compute_auc_with_se, compute_sheet_auc};
 
 const TOL: f64 = 1e-12;
 
@@ -144,19 +142,16 @@ fn partial_auc_and_bailer_se_match_exact_rational_oracle() {
     // End-to-end execution through execute_analysis_transform on a MeanSdN XyTable (N = 4 => SD = 2 * SE).
     let mean_sd_n_rows: Vec<(f64, f64, f64, f64)> = pts.iter().map(|&(x, y, se)| (x, y, se.unwrap() * 2.0, 4.0)).collect();
     let sheet = make_xy_mean_sd_n("kinetic-sd", &[("Well A01", &mean_sd_n_rows)]).unwrap();
-    let analysis = auc_spec(
-        "kinetic-sd",
-        AreaUnderCurveSpec {
-            baseline: AucBaseline::Fixed { value: 2.0 },
-            x_min: Some(1.0),
-            x_max: Some(10.5),
-            independent_time_points: true,
-            min_peak_height: 0.0,
-            min_area_fraction: 0.0,
-        },
-    )
-    .unwrap();
-    let result = execute_analysis_transform(&sheet, &analysis, &TransformContext::default()).unwrap();
+    let spec = AreaUnderCurveSpec {
+        baseline: AucBaseline::Fixed { value: 2.0 },
+        x_min: Some(1.0),
+        x_max: Some(10.5),
+        independent_time_points: true,
+        min_peak_height: 0.0,
+        min_area_fraction: 0.0,
+    };
+    let analysis = auc_spec("kinetic-sd", spec.clone()).unwrap();
+    let result = execute_area_under_curve(&sheet, &analysis, &spec).unwrap();
     result.validate().unwrap();
     assert_eq!(result.status, ResultStatus::UpToDate);
     for (name, exp) in
@@ -557,7 +552,7 @@ fn validation_non_numeric_x_selection_and_backwards_compat_apis() {
     // 3. selected_data_sets preserves upstream data_set_index on scalars.
     let mut sub_analysis = auc_spec("ok", AreaUnderCurveSpec::default()).unwrap();
     sub_analysis.selected_data_sets = vec![1];
-    let sub_res = execute_analysis_transform(&valid_sheet, &sub_analysis, &TransformContext::default()).unwrap();
+    let sub_res = execute_area_under_curve(&valid_sheet, &sub_analysis, &AreaUnderCurveSpec::default()).unwrap();
     assert_eq!(sub_res.lookup_scalar("NetArea", Some(0)), None);
     // Series B: (0,2)-(2,4)-(4,1) => 2*3 + 2*2.5 = 11.0.
     eq_tol(sub_res.lookup_scalar("NetArea", Some(1)).unwrap(), 11.0, "selected dataset index 1 NetArea");

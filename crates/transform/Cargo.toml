@@ -15,6 +15,7 @@ workspace = true
 curvebook-math = { workspace = true }
 curvebook-doc = { workspace = true }
 curvebook-transform-core = { workspace = true }
+curvebook-transform-curve = { workspace = true }
 curvebook-transform-formula = { workspace = true }
 serde = { workspace = true }
 

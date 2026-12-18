@@ -7,11 +7,11 @@
 
 use curvebook_doc::{AreaUnderCurveSpec, Cell, DataSheet, SubcolumnMode, TableArchetype, XyTable};
 use curvebook_testkit::oracle::CaseFile;
-use curvebook_transform::curve::execute_area_under_curve;
+use curvebook_transform_curve::curve::execute_area_under_curve;
 
 use crate::auc::auc_spec;
 
-const AUC_PUBLISHED_ORACLES: &str = include_str!("../oracles/auc_published.json");
+const AUC_PUBLISHED_ORACLES: &str = include_str!("../../../transform/tests/oracles/auc_published.json");
 
 #[test]
 fn bailer_1988_table1_benzene_metabolite_auc_and_se_oracle() {

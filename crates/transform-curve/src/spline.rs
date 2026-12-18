@@ -26,8 +26,8 @@ use curvebook_math::SafeClamp;
 use curvebook_math::roots::{RootOptions, brent_root};
 use curvebook_math::sum;
 
-use crate::error::TransformError;
-use crate::sheet_helpers::check_cancelled;
+use curvebook_transform_core::TransformError;
+use curvebook_transform_core::check_cancelled;
 
 const CANCEL_POLL_STRIDE: usize = 64;
 
@@ -613,7 +613,7 @@ pub fn execute_spline_lowess_cancellable(
     };
     validate_spline_spec(spec)?;
 
-    let active_cols = crate::ops::resolve_selected_columns(xy.data_sets.len(), &analysis.selected_data_sets, &[])?;
+    let active_cols = curvebook_transform_core::resolve_selected_columns(xy.data_sets.len(), &analysis.selected_data_sets, &[])?;
     if active_cols.is_empty() {
         return Err(TransformError::InvalidInput { message: String::from("XY table has no datasets to fit") });
     }

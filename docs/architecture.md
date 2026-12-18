@@ -38,6 +38,7 @@ flowchart TD
 
 ### L2 — Scientific Domain Engines
 - **`curvebook-transform-core`**: Shared transform error types (`TransformError`), hook/context resolution (`TransformContext`), summary-tab/warning builders (`TransformOutput`, `WarningAggregator`), coordinate remapping, and `DataSheet` plumbing.
+- **`curvebook-transform-curve`**: Curve calculus (trapezoidal & windowed Area Under the Curve with Bailer SE, Savitzky–Golay / moving-average / LOWESS smoothing, differentiation, cumulative integration) and model-free XY curve fitting (natural cubic spline, Akima subspline, Reinsch smoothing spline, Cleveland LOWESS, point-to-point interpolation).
 - **`curvebook-transform-formula`**: Calculated-variable formula parser, AST, vectorized/window evaluator (`OVER`, `WHERE`, `FILTER`, `ORDER BY`, `ROWS`), and topological DAG solver.
 - **`curvebook-transform`**: Data transformations ($Y = \log_{10}(Y)$, Hill/logit/probit transforms, baseline subtraction, `[0, 100%]` normalization, transpose, pruning, and binning) producing derived result tables.
 - **`curvebook-stats-core`**: Shared statistical core types (`StatsError`), assumption checklist helpers, tabular builders, multiplicity procedures (Dunnett, Tukey, Šídák, Bonferroni, Holm–Šídák, Benjamini–Hochberg/Krieger–Yekutieli FDR), exact discrete minimum-*P* bounds, linear-predictor formula compilation, and pure statistical primitives (Shapiro–Wilk normality, trimmed/pooled summaries, Levene variance core, Spearman rank correlation).

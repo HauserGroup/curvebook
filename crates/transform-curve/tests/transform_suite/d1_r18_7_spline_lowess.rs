@@ -1,4 +1,4 @@
-//! D1 reference oracle tests for R18.7 `FitSplineLowess` (`crates/transform/src/spline.rs`).
+//! D1 reference oracle tests for R18.7 `FitSplineLowess` (`crates/transform-curve/src/spline.rs`).
 //!
 //! Reference oracles:
 //! - R `4.5.2` (`crates/transform/tests/reference/spline_lowess.R`):
@@ -14,12 +14,12 @@ use curvebook_doc::{
     ResultTabKind, SplineLowessMethod, SplineLowessSpec, SubcolumnMode, TableArchetype, XyTable,
 };
 use curvebook_testkit::oracle::CaseFile;
-use curvebook_transform::{
+use curvebook_transform_curve::{
     TransformError, execute_spline_lowess, fit_akima_subspline, fit_lowess_curve, fit_natural_cubic_spline, fit_point_to_point, fit_smoothing_spline,
     sample_curve,
 };
 
-const SPLINE_LOWESS_ORACLES: &str = include_str!("../oracles/spline_lowess.json");
+const SPLINE_LOWESS_ORACLES: &str = include_str!("../../../transform/tests/oracles/spline_lowess.json");
 
 fn load_spline_lowess_oracles() -> CaseFile {
     CaseFile::from_json_str("crates/transform/tests/oracles/spline_lowess.json", SPLINE_LOWESS_ORACLES).unwrap()
@@ -65,7 +65,7 @@ fn d1_akima_subspline_analytical_slopes_and_step_overshoot_suppression() {
     let ys = case.input_f64_vec(&cf.file, "y").unwrap();
     let non_trivial: Vec<(f64, f64)> = xs.into_iter().zip(ys).collect();
     let m = fit_akima_subspline(&non_trivial).expect("Akima non-trivial");
-    let curvebook_transform::FittedCurveModel::PiecewiseCubic { pieces, .. } = &m else {
+    let curvebook_transform_curve::FittedCurveModel::PiecewiseCubic { pieces, .. } = &m else {
         panic!("Akima must produce PiecewiseCubic");
     };
     cf.assert_case(
@@ -210,13 +210,13 @@ fn execute_spline_lowess_coords_tab_unknown_interpolation_and_lowess_warnings() 
 fn solve_inverse_tiny_y_underflow_finds_root() {
     // CB-707: |y| < 2.22e-162 must not underflow fa * fb < 0.0 to false.
     let pts = [(0.0_f64, 0.0_f64), (1.0, 1e-200)];
-    let model = curvebook_transform::spline::fit_point_to_point(&pts).expect("point-to-point fit");
+    let model = curvebook_transform_curve::spline::fit_point_to_point(&pts).expect("point-to-point fit");
     let roots = model.solve_inverse(5e-201, 0.0, 1.0);
     assert_eq!(roots.len(), 1, "expected 1 root, got {roots:?}");
     assert!((roots[0] - 0.5).abs() < 1e-12, "root={}", roots[0]);
 
     let pts3 = [(0.0_f64, 0.0_f64), (0.5, 5e-201), (1.0, 1e-200)];
-    let spline = curvebook_transform::spline::fit_natural_cubic_spline(&pts3).expect("cubic spline fit");
+    let spline = curvebook_transform_curve::spline::fit_natural_cubic_spline(&pts3).expect("cubic spline fit");
     let spline_roots = spline.solve_inverse(2.5e-201, 0.0, 1.0);
     assert_eq!(spline_roots.len(), 1, "expected 1 spline root, got {spline_roots:?}");
     assert!((spline_roots[0] - 0.25).abs() < 1e-10, "spline_root={}", spline_roots[0]);

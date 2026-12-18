@@ -16,7 +16,7 @@ use curvebook_doc::{
 use curvebook_math::{SafeClamp, normalize_zero, sum};
 
 use super::{CurvePoint, prepare_sorted_points};
-use crate::error::TransformError;
+use curvebook_transform_core::TransformError;
 
 /// Options controlling Area Under the Curve and peak detection.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -202,7 +202,7 @@ pub fn execute_area_under_curve(source: &DataSheet, analysis: &AnalysisSpec, spe
     let window_opts = AucWindowOptions::from(spec);
     validate_window_options(&window_opts)?;
 
-    let active_cols = crate::ops::resolve_selected_columns(xy.data_sets.len(), &analysis.selected_data_sets, &[])?;
+    let active_cols = curvebook_transform_core::resolve_selected_columns(xy.data_sets.len(), &analysis.selected_data_sets, &[])?;
     if active_cols.is_empty() {
         return Err(TransformError::InvalidInput { message: String::from("XY table has no datasets for Area Under the Curve") });
     }

@@ -28,7 +28,7 @@ pub use smooth::{
     MAX_SAVITZKY_GOLAY_WINDOW, SmoothMethod, savitzky_golay_derivative, savitzky_golay_derivative_cancellable, smooth_xy, smooth_xy_cancellable,
 };
 
-use crate::error::TransformError;
+use curvebook_transform_core::TransformError;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct CurvePoint {
@@ -59,8 +59,8 @@ mod tests {
     use curvebook_doc::SplineLowessSpec;
 
     use super::{AucOptions, DerivativeOrder, SmoothMethod, compute_auc, differentiate_xy, smooth_xy};
-    use crate::error::TransformError;
     use crate::test_helpers as th;
+    use curvebook_transform_core::TransformError;
 
     #[test]
     fn aud_04_04_and_19_curve_lowess_no_collapse_and_caps_robustness_iters() {

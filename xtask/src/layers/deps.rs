@@ -32,6 +32,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("platform", Class::Layer(0)),
     ("doc", Class::Layer(1)),
     ("transform-core", Class::Layer(2)),
+    ("transform-curve", Class::Layer(2)),
     ("transform-formula", Class::Layer(2)),
     ("transform", Class::Layer(2)),
     ("stats-core", Class::Layer(2)),
@@ -64,6 +65,7 @@ pub const TABLE: &[(&str, Class)] = &[
 ];
 pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["math", "palette"],
+    &["transform-core", "transform-curve", "transform", "chart-core", "chart"],
     &["transform-core", "transform-formula", "transform", "chart-core", "chart"],
     &["stats-core", "stats-anova", "stats", "chart-core", "chart"],
     &["stats-core", "stats-categorical", "stats-regression", "stats", "chart-core", "chart"],
