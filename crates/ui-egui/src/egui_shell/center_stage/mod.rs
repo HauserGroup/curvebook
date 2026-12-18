@@ -50,7 +50,7 @@ mod floating_note_authoring_tests;
 mod floating_notes;
 mod split_stage;
 
-use bottom_banner::{BottomBannerSpec, detect_bottom_banner, render_bottom_banner};
+use bottom_banner::{BottomBannerSpec, detect_bottom_banner, measure_bottom_banner_height_pt, render_bottom_banner};
 #[cfg(test)]
 use floating_notes::next_floating_note_color;
 use floating_notes::{FloatingNotesSpec, active_sheet_floating_notes, collect_visible_floating_notes, render_floating_notes_overlay};
@@ -412,8 +412,10 @@ pub fn render_center_stage(
         None
     };
 
-    let (work_rect, banner_rect) = if banner_kind.is_some() && stage_rect.height() >= 120.0 {
-        let banner_h = BOTTOM_BANNER_HEIGHT_PT.clamp_or_lo(28.0, 36.0);
+    let (work_rect, banner_rect) = if let Some(ref banner) = banner_kind
+        && stage_rect.height() >= 120.0
+    {
+        let banner_h = measure_bottom_banner_height_pt(ui.ctx(), app, banner, stage_rect.width(), ctx_in.tokens);
         let top = Rect::from_min_max(stage_rect.min, pos2(stage_rect.right(), (stage_rect.bottom() - banner_h).max(stage_rect.top())));
         let bot = Rect::from_min_max(pos2(stage_rect.left(), top.bottom()), stage_rect.max);
         (top, Some(bot))

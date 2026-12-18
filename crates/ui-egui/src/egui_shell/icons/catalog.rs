@@ -21,7 +21,7 @@ pub const fn toolbar_disabled_alpha(mode: crate::theme::UiThemeMode) -> f32 {
     match mode {
         crate::theme::UiThemeMode::Light => TOOLBAR_DISABLED_ALPHA,
         crate::theme::UiThemeMode::Dark => 0.60,
-        crate::theme::UiThemeMode::HighContrast => 0.74,
+        crate::theme::UiThemeMode::HighContrast => 0.84,
     }
 }
 

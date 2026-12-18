@@ -18,7 +18,7 @@ use super::mv_roles::render_mv_tier2_role_chip;
 use super::shared::{
     AuxInlineTarget, CellTextStyle, ColHeaderSortTarget, GridDragOutcome, MultiGridCtx, MultiGridFrameState, SelectionFastLookup,
     compute_visible_range, is_multi_click_edit, open_col_header_context_menu, paint_find_highlight, pressed_key_event_modifiers,
-    record_meta_if_enabled, record_meta_with_unclipped_if_enabled, render_ellipsized_text, set_grid_focus_active,
+    record_meta_if_enabled, record_meta_with_unclipped_if_enabled, render_ellipsized_text, render_ellipsized_text_in_layout, set_grid_focus_active,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -721,8 +721,9 @@ fn render_data_col_tier1_title(
     } else if resp.hovered() && col_editable {
         hdr_ui.painter().rect_filled(t1_r, 0.0, tokens.hover_bg);
     }
-    let (ellip, _) = render_ellipsized_text(
+    let (ellip, _) = render_ellipsized_text_in_layout(
         hdr_ui,
+        header_title_text_rect(title_raw, show_cue),
         header_title_text_rect(title_r, show_cue),
         &col_title,
         CellTextStyle::plain(FontId::proportional(tokens.metrics.font_ui_body_pt), tokens.text_strong, Align::Center),

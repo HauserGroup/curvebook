@@ -530,12 +530,12 @@ fn render_family_node_row(
     // semibold `text_strong` title + icon weight, without mimicking primary selection.
     if node.is_active {
         let dot_col = if enabled { tokens.accent } else { tokens.text_disabled };
-        ui.painter().circle_filled(Pos2::new(rect.left() + 2.5, line1_y), 2.0, dot_col);
+        ui.painter().circle_filled(Pos2::new(rect.left() + 3.5, line1_y), 2.0, dot_col);
     }
 
     // Flat aligned sheet-type icon (`#2.3`, `#2.5`): no misleading L-connectors
     // and real `enabled` forwarded to `paint_nav_sheet_icon`.
-    let icon_x = rect.left() + tokens.metrics.space_sm;
+    let icon_x = rect.left() + tokens.metrics.space_sm + 1.0;
     let icon_rect = Rect::from_min_size(Pos2::new(icon_x, line1_y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
     let icon_tone = if node.is_active { NavIconTone::CurrentFocus } else { NavIconTone::Neutral };
     paint_nav_sheet_icon(ui.painter(), icon_rect, doc, node.section, &node.sheet_id, tokens, enabled, icon_tone);
@@ -551,7 +551,7 @@ fn render_family_node_row(
     let badge_galley = trailing_badge.as_deref().map(|lbl| ui.painter().layout_no_wrap(lbl.to_owned(), dep_font, badge_fg));
     let badge_reserve = badge_galley.as_ref().map_or(tokens.metrics.space_xs, |g| g.size().x + tokens.metrics.space_xs);
 
-    let text_x = icon_rect.right() + tokens.metrics.space_xxs + 1.0;
+    let text_x = icon_rect.right() + tokens.metrics.space_xxs;
     let max_text_w = (rect.right() - text_x - badge_reserve).max(tokens.metrics.space_xl);
     let fg = if !enabled {
         tokens.text_disabled

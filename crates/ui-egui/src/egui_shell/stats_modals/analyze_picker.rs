@@ -148,6 +148,11 @@ pub fn render_analyze_sheet_modal(
                         .value(Some(json!(state.analyze_query_draft))),
                 );
 
+                let clear_en = if state.analyze_query_draft.trim().is_empty() {
+                    ControlEnablement::disabled("Search box is empty")
+                } else {
+                    ControlEnablement::enabled()
+                };
                 if render_modal_action_button(
                     row.ui,
                     tokens,
@@ -157,7 +162,7 @@ pub fn render_analyze_sheet_modal(
                         label: "Clear",
                         primary: false,
                         selected: false,
-                        enablement: &ControlEnablement::enabled(),
+                        enablement: &clear_en,
                     },
                 ) {
                     state.analyze_query_draft.clear();
@@ -376,8 +381,11 @@ fn render_analyze_entries_pane(
 
         if !extra.is_empty() {
             form.ui.add_space(tokens.metrics.space_xs);
-            let toggle_label =
-                if expanded { tr(locale, "analyze.show_fewer").to_owned() } else { format!("{} ({})", tr(locale, "analyze.show_all"), extra.len()) };
+            let toggle_label = if expanded {
+                tr(locale, "analyze.show_fewer").to_owned()
+            } else {
+                format!("{} ({})", tr(locale, "analyze.show_all"), curated.len() + extra.len())
+            };
             let toggle_resp = crate::egui_shell::ui_kit::link_button(
                 form.ui,
                 tokens,
@@ -423,6 +431,9 @@ fn render_analyze_entries_pane(
 
     if let Some(sel_item) = az.selected_entry_id.as_deref().and_then(catalog_item_by_id) {
         form.ui.add_space(tokens.metrics.space_sm);
+        form.ui.separator();
+        form.ui.add_space(tokens.metrics.space_xxs);
+        form.ui.label(egui::RichText::new(sel_item.label).size(tokens.metrics.font_ui_small_pt).strong().color(tokens.text_primary));
         render_wrapped_note(&mut form, "analyze.selected_summary", sel_item.summary);
     }
 
@@ -463,40 +474,36 @@ fn summarize_source_column_roles(doc: &ProjectDocument, az: &AnalyzeDialogState)
     let count_selected = |total: usize| if az.selected_data_sets.is_empty() { total } else { az.selected_data_sets.len().min(total) };
     match &ds.archetype {
         TableArchetype::Xy(xy) => {
-            let x_title = if xy.x_title.trim().is_empty() { "X" } else { xy.x_title.trim() };
-            let total = xy.data_sets.len();
-            Some(format!("X: {x_title}  |  Y data sets: {}/{total}", count_selected(total)))
+            let x = if xy.x_title.trim().is_empty() { "X" } else { xy.x_title.trim() };
+            Some(format!("X: {x}  |  Y data sets: {}/{}", count_selected(xy.data_sets.len()), xy.data_sets.len()))
         }
         TableArchetype::Survival(s) => {
-            let t_title = if s.time_title.trim().is_empty() { "Time" } else { s.time_title.trim() };
-            let total = s.cohorts.len();
-            Some(format!("Time: {t_title}  |  Cohorts: {}/{total}", count_selected(total)))
+            let t = if s.time_title.trim().is_empty() { "Time" } else { s.time_title.trim() };
+            Some(format!("Time: {t}  |  Cohorts: {}/{}", count_selected(s.cohorts.len()), s.cohorts.len()))
         }
-        TableArchetype::Column(c) => {
-            let total = c.data_sets.len();
-            Some(format!("Groups: {}/{total} included", count_selected(total)))
-        }
-        TableArchetype::Grouped(g) => {
-            let total = g.data_sets.len();
-            Some(format!("Column groups: {}/{total} included", count_selected(total)))
-        }
-        TableArchetype::Contingency(c) => {
-            let total = c.data_sets.len();
-            Some(format!("Contingency columns: {}/{total} included", count_selected(total)))
-        }
-        TableArchetype::Nested(n) => {
-            let total = n.groups.len();
-            Some(format!("Nested groups: {}/{total} included", count_selected(total)))
-        }
-        TableArchetype::PartsOfWhole(p) => {
-            let total = p.data_sets.len();
-            Some(format!("Data sets: {}/{total} included", count_selected(total)))
-        }
-        TableArchetype::MultipleVariables(mv) => {
-            let total = mv.variables.len();
-            Some(format!("Variables: {}/{total} included", count_selected(total)))
-        }
+        TableArchetype::Column(c) => Some(format!("Groups: {}/{} included", count_selected(c.data_sets.len()), c.data_sets.len())),
+        TableArchetype::Grouped(g) => Some(format!("Column groups: {}/{} included", count_selected(g.data_sets.len()), g.data_sets.len())),
+        TableArchetype::Contingency(c) => Some(format!("Contingency columns: {}/{} included", count_selected(c.data_sets.len()), c.data_sets.len())),
+        TableArchetype::Nested(n) => Some(format!("Nested groups: {}/{} included", count_selected(n.groups.len()), n.groups.len())),
+        TableArchetype::PartsOfWhole(p) => Some(format!("Data sets: {}/{} included", count_selected(p.data_sets.len()), p.data_sets.len())),
+        TableArchetype::MultipleVariables(mv) => Some(format!("Variables: {}/{} included", count_selected(mv.variables.len()), mv.variables.len())),
     }
+}
+
+fn render_column_roles_summary(form: &mut FormCtx<'_>, summary: Option<&str>) {
+    let Some(text) = summary else { return };
+    let spec = ClippedTextSpec {
+        widget_id: "analyze.column_roles_summary",
+        role: "status",
+        text,
+        font_size: form.tokens.metrics.font_ui_small_pt,
+        color: form.tokens.text_muted,
+        z_layer: ZLayer::ModalDialog,
+        tooltip: Some(text),
+        record_meta: true,
+    };
+    render_clipped_text(form.ui, form.meta, spec);
+    form.ui.add_space(form.tokens.metrics.space_xs);
 }
 
 fn render_analyze_datasets_pane(
@@ -518,23 +525,7 @@ fn render_analyze_datasets_pane(
     }
     synced_pca_preds.sort_unstable();
 
-    if let Some(role_summary) = summarize_source_column_roles(app.document(), az) {
-        render_clipped_text(
-            form.ui,
-            form.meta,
-            ClippedTextSpec {
-                widget_id: "analyze.column_roles_summary",
-                role: "status",
-                text: &role_summary,
-                font_size: tokens.metrics.font_ui_small_pt,
-                color: tokens.text_muted,
-                z_layer: ZLayer::ModalDialog,
-                tooltip: Some(&role_summary),
-                record_meta: true,
-            },
-        );
-        form.ui.add_space(tokens.metrics.space_xs);
-    }
+    let role_summary = summarize_source_column_roles(app.document(), az);
 
     if is_pca_or_pcr && !az.variable_candidates.is_empty() {
         form.section_title_with_tooltip(
@@ -574,6 +565,7 @@ fn render_analyze_datasets_pane(
             "Columns to analyze",
             "Choose which variables to include in this analysis. Unchecked columns remain untouched in the source table.",
         );
+        render_column_roles_summary(form, role_summary.as_deref());
         if has_mixed_mv_roles {
             if let Some(target) = form.segmented_row([
                 SegmentItem::new("analyze.mv.filter.all", "All", VariableRoleFilter::All, az.role_filter == VariableRoleFilter::All)
@@ -645,6 +637,7 @@ fn render_analyze_datasets_pane(
             "Columns to analyze",
             "Choose which data columns (groups) to include in this analysis. Unchecked columns remain untouched in the source table.",
         );
+        render_column_roles_summary(form, role_summary.as_deref());
         let titles = column_titles_for_draft(app.document(), Some(src_id));
         let all_selected = az.selected_data_sets.is_empty();
         if form.modal_checkbox_with_tooltip(

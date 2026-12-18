@@ -767,8 +767,12 @@ impl egui::Widget for StyledEguiButton<'_> {
         let hover_fg = role_fg_color(&t, self.role, self.selected, true);
 
         let saved_widgets = ui.visuals().widgets.clone();
+        let saved_disabled_alpha = ui.visuals().disabled_alpha;
         {
-            let w = &mut ui.visuals_mut().widgets;
+            let v = ui.visuals_mut();
+            // `noninteractive.fg_stroke` already encodes `t.text_disabled`; avoid egui's extra 0.5× fade.
+            v.disabled_alpha = 1.0;
+            let w = &mut v.widgets;
             w.inactive.bg_fill = rest_bg;
             w.inactive.weak_bg_fill = rest_bg;
             w.inactive.bg_stroke = rest_stroke;
@@ -791,6 +795,7 @@ impl egui::Widget for StyledEguiButton<'_> {
         }
         let resp = ui.add(self.inner);
         ui.visuals_mut().widgets = saved_widgets;
+        ui.visuals_mut().disabled_alpha = saved_disabled_alpha;
         resp
     }
 }

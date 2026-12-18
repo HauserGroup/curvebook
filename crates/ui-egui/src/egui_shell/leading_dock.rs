@@ -429,7 +429,7 @@ fn render_collapsed_icon_rail(
                 icon: RailIconKind::FamilyTree,
                 tooltip: tr(&app.locale, "menu.view.family_pane"),
                 command_id: Some("ui.family.toggle"),
-                selected: app.family_open,
+                selected: false,
                 enabled,
             },
             tokens,
