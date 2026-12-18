@@ -22,6 +22,7 @@ pub const NUMERICAL_SRC_DIRS: &[&str] = &[
     "crates/stats-regression/src",
     "crates/stats/src",
     "crates/fit/src",
+    "crates/transform-core/src",
     "crates/transform/src",
 ];
 pub(super) const ORACLE_CRATE_DIRS: &[&str] = &[
@@ -32,6 +33,7 @@ pub(super) const ORACLE_CRATE_DIRS: &[&str] = &[
     "crates/stats-regression",
     "crates/stats",
     "crates/fit",
+    "crates/transform-core",
     "crates/transform",
     "crates/chart",
     "crates/engine",
@@ -67,8 +69,13 @@ pub const ALLOWLIST: &[AllowlistedModule] = &[
     allow("crates/fit/src/error.rs", "Structured FitError, FitStatus, and ParameterStatus types without numerical routines"),
     allow("crates/fit/src/types.rs", "Regression input/output data structures, HookSource lookup, and sheet-to-series plumbing"),
     allow("crates/fit/src/tex_format.rs", "Canonical TeX-subset string formatting for equations and numeric coefficients"),
+    allow("crates/transform-core/src/lib.rs", "Crate-root module declarations and public re-exports only"),
+    allow("crates/transform-core/src/error.rs", "Structured TransformError enum and Display/Error trait implementations only"),
+    allow(
+        "crates/transform-core/src/sheet_helpers.rs",
+        "Shared DataSheet plumbing, TransformContext hook lookup, coordinate remapping, and summary builders",
+    ),
     allow("crates/transform/src/lib.rs", "Crate-root module declarations and public re-exports only"),
-    allow("crates/transform/src/error.rs", "Structured TransformError enum and Display/Error trait implementations only"),
     allow("crates/transform/src/archetype_convert.rs", "Structural table-archetype conversion and cell/exclusion coordinate remapping"),
     allow("crates/transform/src/import.rs", "Four-stage delimited/linked cell import, range placement, and sheet-link cycle detection"),
     allow("crates/transform/src/plate.rs", "96/384-well microplate grid indexing and .cbtemplate JSON codec"),
@@ -78,7 +85,7 @@ pub const ALLOWLIST: &[AllowlistedModule] = &[
     allow("crates/transform/src/formula/dag.rs", "Formula column-dependency extraction and topological DAG scheduling"),
     allow("crates/transform/src/formula/context.rs", "Formula evaluation budget, value representation, and table context adapters"),
     allow("crates/transform/src/formula/eval.rs", "Spreadsheet expression/window interpreter delegating math to cited curvebook_math"),
-    allow("crates/transform/src/ops/mod.rs", "TransformContext hook lookup, ResultSheet wrapper, and TransformAnalysisSpec dispatcher"),
+    allow("crates/transform/src/ops/mod.rs", "TransformAnalysisSpec and AnalysisSpec dispatcher"),
     allow("crates/transform/src/ops/transpose.rs", "Table transposition plumbing"),
     allow("crates/transform/src/ops/prune.rs", "Row decimation, sliding-window aggregation, and min/max envelope downsampling"),
     allow("crates/transform/src/ops/select.rs", "Row/column selection, predicate filtering, and Extract & Rearrange plumbing"),
@@ -348,6 +355,10 @@ mod tests {
             ("crates/stats-regression/src/lib.rs", "//! Zar (2010).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
             ("crates/stats/src/lib.rs", "//! Zar (2010).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
             ("crates/fit/src/lib.rs", "//! Marquardt (1963).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
+            (
+                "crates/transform-core/src/lib.rs",
+                "//! Savitzky & Golay (1964).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n",
+            ),
             ("crates/transform/src/lib.rs", "//! Savitzky & Golay (1964).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
         ] {
             ws.write(p, b);

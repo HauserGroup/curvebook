@@ -1,4 +1,4 @@
-//! Structured error types for `curvebook-transform`.
+//! Structured error types for CurveBook data transformations (`curvebook-transform-core`).
 
 use std::fmt;
 

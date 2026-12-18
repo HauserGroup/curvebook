@@ -1183,9 +1183,21 @@ dependencies = [
  "curvebook-doc",
  "curvebook-math",
  "curvebook-testkit",
+ "curvebook-transform-core",
  "proptest",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "curvebook-transform-core"
+version = "0.2.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-math",
+ "curvebook-testkit",
+ "proptest",
+ "serde",
 ]
 
 [[package]]
