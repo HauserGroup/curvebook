@@ -6,7 +6,7 @@ CurveBook is organized as a strictly layered Rust workspace (`L0` through `L7`).
 flowchart TD
     L7["L7 Apps: curvebook, curvebook-cli"]
     L6["L6 Front-Ends: ui-egui, mcp"]
-    L5["L5 Session & Reactive DAG: engine"]
+    L5["L5 Session & Navigation: engine, ui-nav"]
     L4["L4 Interactive Tools & Localization: tools, i18n"]
     L3["L3 Rendering & File I/O: render, format, svg, pdf"]
     L2["L2 Scientific Engines: transform, stats, fit, text, chart-core, chart"]
@@ -60,6 +60,7 @@ flowchart TD
 
 ### L5 — Engine & Reactive Recalculation
 - **`curvebook-engine`**: Owns the live `Session`, undo/redo transaction log, topological dependency graph (`DataSheet -> LinkedDataRegion / Transform / Analysis -> ResultSheet -> Graph -> Layout`), incremental dirty-node invalidation and recalculation, in-place analysis parameter updates and cross-family dataset retargeting (`Change Data Analyzed`), typed workflow services (`curvebook-engine::services`), and the JSON-serializable command dispatcher shared identically by the GUI, CLI, `--control` TCP server, and MCP server.
+- **`curvebook-ui-nav`**: UI-toolkit-free (`L5`, zero `egui`, zero `engine`, OS-free) workspace navigation, family dependency tree, Welcome / New Table + Clone Pipeline wizard state, built-in tutorial sample fixtures, and `frizbee`/`unicode-normalization` scientific search matching (`workspace_nav`, `search_match`). Re-exported by `curvebook-ui-egui`.
 
 ### L6 — Thin Front-Ends
 - **`curvebook-ui-egui`**: Declarative `egui 0.38` desktop shell (`UiApp` session/state host, `egui_shell/*` top chrome, `Navigator`/`Family` dock, multi-mode `CenterStage`, `TrailingDock` inspector/studio, and modal hosts using `FormCtx` in `egui_shell/form_ctx.rs` for unified layout, `FrameInspectMeta`, and AccessKit parity), `UI_COMMANDS` registry (`menus/ui_commands.rs`) with curated 10-menu specification (`menus/menu_bar.rs`), OKLab/OKLCH token palettes and priority-overflow toolbar (`theme.rs`, `egui_shell/top_bar_fit.rs`, governed by [`docs/design-language.md`](design-language.md)), compiled externalized multi-locale `catalog.tsv` + Beta/RTL policy (`curvebook-i18n`, re-exported via `i18n.rs`), `egui::accesskit`-projected `ui.inspect` (`inspect.rs`) and semantic action dispatch (`egui_shell/inspect_bridge/`), shared `--control` wire/screenshot/tab contract helpers (`egui_shell/control_bridge.rs`) and TCP framing/host routing (`control_io/host_routing.rs`), pure-Rust CPU tessellation rasterizer and theme specimen renderer (`egui_shell/{rasterizer.rs,specimen.rs}`), and automated human-path/layout geometry verification (`EguiHumanPathDriver`, `WorkflowRun`, `tests/zz_overlap_probe.rs`). Contains zero statistical math; every user intent commits once per settled frame through `curvebook-engine::services` or typed `EngineCommand` dispatch (`Session::execute_typed`). The legacy manual `LayoutTree` software compositor (`compositor.rs`, `layout/paint.rs`) was retired in `R15.5`.

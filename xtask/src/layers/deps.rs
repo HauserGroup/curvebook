@@ -48,6 +48,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("tools", Class::Layer(4)),
     ("i18n", Class::Layer(4)),
     ("engine", Class::Layer(5)),
+    ("ui-nav", Class::Layer(5)),
     ("ui-kit", Class::Layer(6)),
     ("ui-egui", Class::Layer(6)),
     ("mcp", Class::Layer(6)),

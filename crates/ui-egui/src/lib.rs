@@ -26,10 +26,8 @@ pub mod modal_predicates;
 pub mod os_integration;
 pub mod power_wizard;
 pub mod search_engine;
-pub mod search_match;
 pub mod text_bridge;
 pub mod theme;
-pub mod workspace_nav;
 mod workspace_prefs;
 
 pub use curvebook_chart::{ChartScene, PointPt, PreflightIssue, SourceCellId};
@@ -38,7 +36,8 @@ use curvebook_engine::{CommandOutcome, EngineError, Session};
 pub use curvebook_format::VirtualWorkspaceFolder;
 pub use curvebook_palette::CanvasPreviewFilter;
 pub use curvebook_render::{RasterImage, RenderError, RenderTargetSpec};
-use curvebook_tools::{Cursor, GridCellCoord, GridVisibleWindow};
+pub use curvebook_tools::{Cursor, GridCellCoord, GridVisibleWindow};
+pub use curvebook_ui_nav::{search_match, workspace_nav};
 pub use serde_json;
 
 pub use control_io::{

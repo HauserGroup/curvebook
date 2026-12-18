@@ -163,19 +163,29 @@ pub fn instantiate_sample_fixture(fixture_id: &str, sheet_id: impl Into<SheetId>
 // Clean-room built-in tutorial dataset builders
 // ============================================================================
 
+fn set_cell(cells: &mut [Vec<Cell>], row: usize, col: usize, val: f64) -> Result<(), DocError> {
+    let cell = cells.get_mut(row).and_then(|r| r.get_mut(col)).ok_or_else(|| DocError::SheetNotFound { sheet_id: SheetId::new("fixture-cell") })?;
+    *cell = Cell::number(val);
+    Ok(())
+}
+
 fn build_dose_response_fixture(sheet_id: SheetId, title: &str) -> Result<DataSheet, DocError> {
     let mut xy = XyTable::new(SubcolumnMode::RawReplicates(3), 2, 6)?;
     xy.x_title = String::from("Log [Inhibitor] (M)");
-    xy.data_sets[0].title = String::from("Control");
-    xy.data_sets[1].title = String::from("Mutant");
     let xs = [-9.0, -8.0, -7.0, -6.0, -5.0, -4.0];
     let ys_ctrl = [[99.0, 97.5, 101.2], [93.0, 95.2, 91.8], [72.0, 74.5, 70.1], [31.0, 29.4, 33.2], [8.5, 9.2, 7.8], [2.1, 1.9, 2.5]];
     let ys_mut = [[100.0, 98.0, 101.0], [97.0, 96.5, 98.1], [86.0, 88.2, 84.5], [58.0, 55.3, 60.4], [24.0, 22.8, 25.1], [6.0, 5.8, 6.4]];
     for (r, &x) in xs.iter().enumerate() {
         xy.set_x_cell(r, Cell::number(x))?;
-        for s in 0..3 {
-            xy.data_sets[0].cells[r][s] = Cell::number(ys_ctrl[r][s]);
-            xy.data_sets[1].cells[r][s] = Cell::number(ys_mut[r][s]);
+    }
+    if let [ds0, ds1, ..] = xy.data_sets.as_mut_slice() {
+        ds0.title = String::from("Control");
+        ds1.title = String::from("Mutant");
+        for r in 0..xs.len() {
+            for (s, (&vc, &vm)) in ys_ctrl.get(r).into_iter().flatten().zip(ys_mut.get(r).into_iter().flatten()).enumerate() {
+                set_cell(&mut ds0.cells, r, s, vc)?;
+                set_cell(&mut ds1.cells, r, s, vm)?;
+            }
         }
     }
     DataSheet::new(sheet_id, title, TableArchetype::Xy(xy))
@@ -183,13 +193,14 @@ fn build_dose_response_fixture(sheet_id: SheetId, title: &str) -> Result<DataShe
 
 fn build_unpaired_column_fixture(sheet_id: SheetId, title: &str) -> Result<DataSheet, DocError> {
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 5)?;
-    col.data_sets[0].title = String::from("Vehicle");
-    col.data_sets[1].title = String::from("Compound A");
-    col.data_sets[2].title = String::from("Compound B");
+    let titles = ["Vehicle", "Compound A", "Compound B"];
     let vals = [[12.1, 13.4, 11.8, 12.9, 12.5], [18.2, 19.1, 17.5, 18.8, 19.4], [24.0, 25.3, 23.6, 24.8, 25.1]];
-    for (c, series) in vals.iter().enumerate() {
-        for (r, &v) in series.iter().enumerate() {
-            col.data_sets[c].cells[r][0] = Cell::number(v);
+    for (c, (&name, series)) in titles.iter().zip(vals.iter()).enumerate() {
+        if let Some(ds) = col.data_sets.get_mut(c) {
+            ds.title = String::from(name);
+            for (r, &v) in series.iter().enumerate() {
+                set_cell(&mut ds.cells, r, 0, v)?;
+            }
         }
     }
     DataSheet::new(sheet_id, title, TableArchetype::Column(col))
@@ -197,14 +208,18 @@ fn build_unpaired_column_fixture(sheet_id: SheetId, title: &str) -> Result<DataS
 
 fn build_paired_column_fixture(sheet_id: SheetId, title: &str) -> Result<DataSheet, DocError> {
     let mut col = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 2, 5)?;
-    col.data_sets[0].title = String::from("Baseline");
-    col.data_sets[1].title = String::from("Post-Dose");
     let before = [102.0, 98.5, 110.2, 95.0, 104.3];
     let after = [88.4, 84.0, 92.1, 82.5, 89.0];
-    for r in 0..5 {
-        col.row_titles[r] = format!("Subject {}", r + 1);
-        col.data_sets[0].cells[r][0] = Cell::number(before[r]);
-        col.data_sets[1].cells[r][0] = Cell::number(after[r]);
+    if let [ds0, ds1, ..] = col.data_sets.as_mut_slice() {
+        ds0.title = String::from("Baseline");
+        ds1.title = String::from("Post-Dose");
+        for (r, (&b, &a)) in before.iter().zip(after.iter()).enumerate() {
+            if let Some(rt) = col.row_titles.get_mut(r) {
+                *rt = format!("Subject {}", r + 1);
+            }
+            set_cell(&mut ds0.cells, r, 0, b)?;
+            set_cell(&mut ds1.cells, r, 0, a)?;
+        }
     }
     DataSheet::new(sheet_id, title, TableArchetype::Column(col))
 }
@@ -214,12 +229,14 @@ fn build_grouped_fixture(sheet_id: SheetId, title: &str) -> Result<DataSheet, Do
     grp.row_factor_title = String::from("Time (h)");
     grp.column_factor_title = String::from("Genotype");
     grp.row_titles = vec![String::from("0 h"), String::from("4 h"), String::from("24 h")];
-    grp.data_sets[0].title = String::from("Wildtype");
-    grp.data_sets[1].title = String::from("Knockout");
-    for r in 0..3 {
-        for s in 0..3 {
-            grp.data_sets[0].cells[r][s] = Cell::number(10.0 + (r as f64) * 5.0 + (s as f64) * 0.4);
-            grp.data_sets[1].cells[r][s] = Cell::number(10.0 + (r as f64) * 2.5 + (s as f64) * 0.5);
+    if let [ds0, ds1, ..] = grp.data_sets.as_mut_slice() {
+        ds0.title = String::from("Wildtype");
+        ds1.title = String::from("Knockout");
+        for r in 0..3 {
+            for s in 0..3 {
+                set_cell(&mut ds0.cells, r, s, 10.0 + (r as f64) * 5.0 + (s as f64) * 0.4)?;
+                set_cell(&mut ds1.cells, r, s, 10.0 + (r as f64) * 2.5 + (s as f64) * 0.5)?;
+            }
         }
     }
     DataSheet::new(sheet_id, title, TableArchetype::Grouped(grp))
@@ -228,26 +245,32 @@ fn build_grouped_fixture(sheet_id: SheetId, title: &str) -> Result<DataSheet, Do
 fn build_contingency_fixture(sheet_id: SheetId, title: &str) -> Result<DataSheet, DocError> {
     let mut cont = ContingencyTable::new(2, 2)?;
     cont.row_titles = vec![String::from("Responder"), String::from("Non-Responder")];
-    cont.data_sets[0].title = String::from("Placebo");
-    cont.data_sets[1].title = String::from("Active");
-    cont.data_sets[0].cells[0][0] = Cell::number(14.0);
-    cont.data_sets[0].cells[1][0] = Cell::number(36.0);
-    cont.data_sets[1].cells[0][0] = Cell::number(31.0);
-    cont.data_sets[1].cells[1][0] = Cell::number(19.0);
+    if let [ds0, ds1, ..] = cont.data_sets.as_mut_slice() {
+        ds0.title = String::from("Placebo");
+        ds1.title = String::from("Active");
+        set_cell(&mut ds0.cells, 0, 0, 14.0)?;
+        set_cell(&mut ds0.cells, 1, 0, 36.0)?;
+        set_cell(&mut ds1.cells, 0, 0, 31.0)?;
+        set_cell(&mut ds1.cells, 1, 0, 19.0)?;
+    }
     DataSheet::new(sheet_id, title, TableArchetype::Contingency(cont))
 }
 
 fn build_survival_fixture(sheet_id: SheetId, title: &str) -> Result<DataSheet, DocError> {
     let mut surv = SurvivalTable::new(2, 6)?;
-    surv.cohorts[0].title = String::from("Standard Care");
-    surv.cohorts[1].title = String::from("Experimental");
     let times = [12.0, 18.0, 24.0, 30.0, 36.0, 48.0];
     let c0 = [1.0, 1.0, 0.0, 1.0, 1.0, 0.0];
     let c1 = [0.0, 1.0, 0.0, 0.0, 1.0, 0.0];
-    for r in 0..6 {
-        surv.times[r] = Cell::number(times[r]);
-        surv.cohorts[0].cells[r][0] = Cell::number(c0[r]);
-        surv.cohorts[1].cells[r][0] = Cell::number(c1[r]);
+    if let [coh0, coh1, ..] = surv.cohorts.as_mut_slice() {
+        coh0.title = String::from("Standard Care");
+        coh1.title = String::from("Experimental");
+        for (r, ((&t, &v0), &v1)) in times.iter().zip(c0.iter()).zip(c1.iter()).enumerate() {
+            if let Some(cell) = surv.times.get_mut(r) {
+                *cell = Cell::number(t);
+            }
+            set_cell(&mut coh0.cells, r, 0, v0)?;
+            set_cell(&mut coh1.cells, r, 0, v1)?;
+        }
     }
     DataSheet::new(sheet_id, title, TableArchetype::Survival(surv))
 }
@@ -255,45 +278,55 @@ fn build_survival_fixture(sheet_id: SheetId, title: &str) -> Result<DataSheet, D
 fn build_parts_of_whole_fixture(sheet_id: SheetId, title: &str) -> Result<DataSheet, DocError> {
     let mut pow = PartsOfWholeTable::new(1, 4)?;
     pow.slice_labels = vec![String::from("G0/G1"), String::from("S"), String::from("G2/M"), String::from("Sub-G1")];
-    pow.data_sets[0].title = String::from("Population %");
-    for (r, &v) in [54.2, 24.8, 17.5, 3.5].iter().enumerate() {
-        pow.data_sets[0].cells[r][0] = Cell::number(v);
+    if let Some(ds0) = pow.data_sets.first_mut() {
+        ds0.title = String::from("Population %");
+        for (r, &v) in [54.2, 24.8, 17.5, 3.5].iter().enumerate() {
+            set_cell(&mut ds0.cells, r, 0, v)?;
+        }
     }
     DataSheet::new(sheet_id, title, TableArchetype::PartsOfWhole(pow))
 }
 
 fn build_multivar_fixture(sheet_id: SheetId, title: &str) -> Result<DataSheet, DocError> {
     let mut mv = MultipleVariablesTable::new(4, 6)?;
-    mv.variables[0].title = String::from("Cohort");
-    mv.variables[1].title = String::from("Body Mass");
-    mv.variables[2].title = String::from("Height_m");
-    mv.variables[3].title = String::from("BMI");
     let cohorts = ["Control", "Control", "Treated", "Treated", "Control", "Treated"];
     let masses = [68.0, 74.5, 81.2, 65.0, 72.0, 79.4];
     let heights = [1.72, 1.78, 1.80, 1.66, 1.75, 1.82];
-    for r in 0..6 {
-        mv.variables[0].cells[r] = Cell::text(cohorts[r]);
-        mv.variables[1].cells[r] = Cell::number(masses[r]);
-        mv.variables[2].cells[r] = Cell::number(heights[r]);
-        mv.variables[3].cells[r] = Cell::number(masses[r] / (heights[r] * heights[r]));
+    if let [v0, v1, v2, v3, ..] = mv.variables.as_mut_slice() {
+        v0.title = String::from("Cohort");
+        v1.title = String::from("Body Mass");
+        v2.title = String::from("Height_m");
+        v3.title = String::from("BMI");
+        for r in 0..6 {
+            if let (Some(c0), Some(c1), Some(c2), Some(c3)) = (v0.cells.get_mut(r), v1.cells.get_mut(r), v2.cells.get_mut(r), v3.cells.get_mut(r))
+                && let (Some(&cohort), Some(&mass), Some(&height)) = (cohorts.get(r), masses.get(r), heights.get(r))
+            {
+                *c0 = Cell::text(cohort);
+                *c1 = Cell::number(mass);
+                *c2 = Cell::number(height);
+                *c3 = Cell::number(mass / (height * height));
+            }
+        }
+        v0.refresh_inferred_role();
+        v1.refresh_inferred_role();
+        v2.refresh_inferred_role();
+        v3.set_calculated_formula("= [Body Mass] / ([Height_m]^2)");
     }
-    mv.variables[0].refresh_inferred_role();
-    mv.variables[1].refresh_inferred_role();
-    mv.variables[2].refresh_inferred_role();
-    mv.variables[3].set_calculated_formula("= [Body Mass] / ([Height_m]^2)");
     DataSheet::new(sheet_id, title, TableArchetype::MultipleVariables(mv))
 }
 
 fn build_nested_fixture(sheet_id: SheetId, title: &str) -> Result<DataSheet, DocError> {
     let mut nested = NestedTable::new(2, 3, 4)?;
-    nested.groups[0].title = String::from("Control");
-    nested.groups[0].subcolumn_titles = vec![String::from("Ctrl:1"), String::from("Ctrl:2"), String::from("Ctrl:3")];
-    nested.groups[1].title = String::from("Treated");
-    nested.groups[1].subcolumn_titles = vec![String::from("Trt:1"), String::from("Trt:2"), String::from("Trt:3")];
-    for r in 0..4 {
-        for u in 0..3 {
-            nested.groups[0].cells[r][u] = Cell::number(20.0 + (u as f64) * 1.5 + (r as f64) * 0.3);
-            nested.groups[1].cells[r][u] = Cell::number(31.0 + (u as f64) * 1.2 + (r as f64) * 0.4);
+    if let [g0, g1, ..] = nested.groups.as_mut_slice() {
+        g0.title = String::from("Control");
+        g0.subcolumn_titles = vec![String::from("Ctrl:1"), String::from("Ctrl:2"), String::from("Ctrl:3")];
+        g1.title = String::from("Treated");
+        g1.subcolumn_titles = vec![String::from("Trt:1"), String::from("Trt:2"), String::from("Trt:3")];
+        for r in 0..4 {
+            for u in 0..3 {
+                set_cell(&mut g0.cells, r, u, 20.0 + (u as f64) * 1.5 + (r as f64) * 0.3)?;
+                set_cell(&mut g1.cells, r, u, 31.0 + (u as f64) * 1.2 + (r as f64) * 0.4)?;
+            }
         }
     }
     DataSheet::new(sheet_id, title, TableArchetype::Nested(nested))

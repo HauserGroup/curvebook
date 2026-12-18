@@ -157,7 +157,7 @@ pub(super) fn collect_transitive(start: &SheetId, adj: &BTreeMap<SheetId, Vec<Sh
 
 /// Collect all downstream dependent sheet IDs transitively relying on `root_id`.
 #[must_use]
-pub(crate) fn collect_downstream_dependents(doc: &ProjectDocument, root_id: &SheetId) -> Vec<SheetId> {
+pub fn collect_downstream_dependents(doc: &ProjectDocument, root_id: &SheetId) -> Vec<SheetId> {
     let upstream = build_upstream_map(doc);
     let downstream = build_downstream_map(&upstream);
     collect_transitive(root_id, &downstream).into_iter().collect()
@@ -180,7 +180,7 @@ pub(super) fn bfs_distances(start: &SheetId, adj: &BTreeMap<SheetId, Vec<SheetId
     dist
 }
 
-pub(crate) fn graph_kind_label(spec: &GraphSpec) -> &'static str {
+pub fn graph_kind_label(spec: &GraphSpec) -> &'static str {
     match spec.kind {
         GraphKind::Xy => "XY",
         GraphKind::Column => match spec.series.first().map(|s| &s.gdo) {
@@ -386,7 +386,7 @@ pub fn compute_sheet_disambiguation(doc: &ProjectDocument) -> BTreeMap<SheetId, 
         let hints_all_distinct = hints.iter().all(Option::is_some) && unique_hints.len() == group.len();
         for (idx, id) in group.iter().enumerate() {
             if let Some(entry) = out.get_mut(id) {
-                let suffix = if hints_all_distinct { hints[idx].clone().unwrap_or_default() } else { format!("#{}", idx + 1) };
+                let suffix = if hints_all_distinct { hints.get(idx).and_then(Clone::clone).unwrap_or_default() } else { format!("#{}", idx + 1) };
                 entry.subtitle = Some(match &entry.subtitle {
                     Some(base) if !base.is_empty() => format!("{base} \u{00B7} {suffix}"),
                     _ => suffix,
