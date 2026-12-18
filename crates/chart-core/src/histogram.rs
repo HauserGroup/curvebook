@@ -1,0 +1,738 @@
+//! Publication-quality histogram scene compiler (`GraphKind::Histogram`).
+//!
+//! Renders contiguous histogram bars, XY frequency polygon curves, stepped outlines, cumulative
+//! frequency curves, optional fitted Gaussian density/CDF overlays, and single- or multi-dataset
+//! overlay / side-by-side layouts from either an up-to-date [`AnalysisKind::FrequencyDistribution`]
+//! [`ResultSheet`] or directly from a raw [`DataSheet`].
+
+use curvebook_doc::{
+    AnalysisKind, DataSheet, FrequencyDistributionSpec, FrequencyOutputMode, GraphSheet, GraphicalDataObject, HistogramBinAlignment,
+    HistogramDisplayStyle, HistogramMultiSeriesMode, ProjectDocument, ResultCell, ResultSheet, ResultStatus, SeriesSpec, SheetId,
+    SubcolumnAggregation,
+};
+use curvebook_math::SafeClamp;
+use curvebook_palette::{FillPattern, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
+use curvebook_stats::frequency::{GAUSSIAN_OVERLAY_POINTS, compute_sheet_frequency_distribution, evaluate_gaussian_overlay};
+
+use crate::markers::emit_marker;
+use crate::scene::{
+    ChartError, ChartScene, ChartWarning, Path2D, PathCmd, PlottedPointMeta, PointPt, RectPt, ScenePrimitive, SourceCellId, StrokePaint,
+};
+use crate::xy::{
+    ChromeAxes, SegmentedAxis, YTickMarginLayout, configure_plot_rect_for_y_ticks, estimate_y_preview_span, format_point_value,
+    preview_y_ticks_for_axis, primary_info_sheet_id, render_cartesian_chrome_full, render_legend_and_annotations, stroke_with_dash,
+};
+
+#[derive(Debug, Clone)]
+struct CompiledHistBin {
+    edge_low: f64,
+    edge_high: f64,
+    center: f64,
+    value: f64,
+}
+
+#[derive(Debug, Clone)]
+struct CompiledHistSeries {
+    data_set_index: usize,
+    label: String,
+    color: Rgba8,
+    border_color: Rgba8,
+    fill_pattern: FillPattern,
+    bins: Vec<CompiledHistBin>,
+    gaussian: Option<Vec<(f64, f64)>>,
+}
+
+#[derive(Debug, Clone)]
+struct CompiledHistogramData {
+    edges: Vec<f64>,
+    centers: Vec<f64>,
+    bin_width: f64,
+    series: Vec<CompiledHistSeries>,
+}
+
+fn cell_number(cell: Option<&ResultCell>) -> Option<f64> {
+    cell.and_then(ResultCell::as_f64).filter(|v| v.is_finite())
+}
+
+fn mode_detail_offset(mode: FrequencyOutputMode) -> usize {
+    match mode {
+        FrequencyOutputMode::Counts => 0,
+        FrequencyOutputMode::RelativeFrequency => 1,
+        FrequencyOutputMode::Percentages => 2,
+        FrequencyOutputMode::Density => 3,
+        FrequencyOutputMode::CumulativeCounts => 4,
+        FrequencyOutputMode::CumulativeFrequency => 5,
+        FrequencyOutputMode::CumulativePercentages => 6,
+    }
+}
+
+const fn gaussian_overlay_dash(style: HistogramDisplayStyle) -> LineDashStyle {
+    match style {
+        HistogramDisplayStyle::Bars => LineDashStyle::Solid,
+        HistogramDisplayStyle::XyCurve | HistogramDisplayStyle::StepOutline => LineDashStyle::Dashed,
+    }
+}
+
+fn series_spec_for_dataset(graph: &GraphSheet, data_set_index: usize) -> Option<&SeriesSpec> {
+    graph
+        .spec
+        .series
+        .iter()
+        .find(|s| s.source_sheet_id == graph.spec.primary_source_sheet_id && s.data_set_index == data_set_index)
+        .or_else(|| graph.spec.series.iter().find(|s| s.data_set_index == data_set_index))
+}
+
+fn gdo_colors(gdo: &GraphicalDataObject, fallback_color: Rgba8) -> (Rgba8, Rgba8) {
+    match gdo {
+        GraphicalDataObject::BarWithReplicates { fill_color, border_color, .. }
+        | GraphicalDataObject::FloatingBar { fill_color, border_color, .. } => (*fill_color, *border_color),
+        GraphicalDataObject::BoxAndWhisker { fill_color, stroke_color, .. }
+        | GraphicalDataObject::Violin { fill_color, stroke_color, .. }
+        | GraphicalDataObject::Raincloud { fill_color, stroke_color, .. } => (*fill_color, *stroke_color),
+        GraphicalDataObject::ScatterAndLine { marker, line, .. } => {
+            let c = line.as_ref().map(|l| l.color).or_else(|| marker.map(|m| m.fill_color)).unwrap_or(fallback_color);
+            (c, c)
+        }
+        GraphicalDataObject::AlignedDotPlot { marker, .. } => (marker.fill_color, marker.stroke_color),
+        GraphicalDataObject::BeforeAfterLines { line_color, .. } | GraphicalDataObject::KaplanMeierStep { line_color, .. } => {
+            (*line_color, *line_color)
+        }
+        GraphicalDataObject::PartsOfWhole { .. } => (fallback_color, fallback_color),
+    }
+}
+
+fn series_colors_for_dataset(graph: &GraphSheet, data_set_index: usize, fallback_color: Rgba8) -> (Rgba8, Rgba8) {
+    let Some(spec) = series_spec_for_dataset(graph, data_set_index) else {
+        return (fallback_color, Rgba8::BLACK);
+    };
+    gdo_colors(&spec.gdo, fallback_color)
+}
+
+fn extract_from_frequency_result(graph: &GraphSheet, res: &ResultSheet, fd: &FrequencyDistributionSpec) -> Option<CompiledHistogramData> {
+    let detail_tab = res.tabs.iter().find(|t| t.id == "freq-detail")?;
+    if detail_tab.rows.is_empty() || detail_tab.column_headers.len() < 10 {
+        return None;
+    }
+    let summary_tab = res.tabs.iter().find(|t| t.id == "freq-summary");
+    let series_count = (detail_tab.column_headers.len().saturating_sub(3)) / 7;
+    if series_count == 0 {
+        return None;
+    }
+
+    let effective_mode = fd.output_mode.with_cumulative(graph.spec.histogram.cumulative);
+    let val_offset = mode_detail_offset(effective_mode);
+
+    let k = detail_tab.rows.len();
+    let mut edges = Vec::with_capacity(k + 1);
+    let mut centers = Vec::with_capacity(k);
+    for (r_idx, row) in detail_tab.rows.iter().enumerate() {
+        let lo = cell_number(row.first())?;
+        let hi = cell_number(row.get(1))?;
+        let center = cell_number(row.get(2)).unwrap_or(0.5 * (lo + hi));
+        if r_idx == 0 {
+            edges.push(lo);
+        }
+        edges.push(hi);
+        centers.push(center);
+    }
+    let fallback_bw = match edges.as_slice() {
+        [e0, e1, ..] => (e1 - e0).abs().max(1e-12),
+        _ => 1.0,
+    };
+    let bin_width = res
+        .scalars
+        .iter()
+        .find(|s| s.key == "Bin width" && s.data_set_index.is_none())
+        .map(|s| s.value)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(fallback_bw);
+    let e_first = *edges.first()?;
+    let e_last = *edges.last()?;
+
+    let show_gauss = graph.spec.histogram.show_gaussian_overlay;
+    let result_dsi_order: Vec<usize> = res.scalars.iter().filter(|sc| sc.key == "N").filter_map(|sc| sc.data_set_index).collect();
+    let result_bound_series = graph.spec.series.iter().any(|s| s.source_sheet_id == res.id);
+    let mut out_series = Vec::with_capacity(series_count);
+
+    for s_idx in 0..series_count {
+        let base_col = 3 + 7 * s_idx;
+        let mut bins = Vec::with_capacity(k);
+        for ((row, edge_pair), &center) in detail_tab.rows.iter().zip(edges.windows(2)).zip(centers.iter()) {
+            let &[edge_low, edge_high] = edge_pair else { continue };
+            let value = cell_number(row.get(base_col + val_offset)).unwrap_or(0.0);
+            bins.push(CompiledHistBin { edge_low, edge_high, center, value });
+        }
+
+        let orig_dsi = result_dsi_order.get(s_idx).copied();
+        let series_spec = if result_bound_series {
+            graph.spec.series.iter().find(|s| s.source_sheet_id == res.id && s.data_set_index == s_idx).or_else(|| graph.spec.series.get(s_idx))
+        } else {
+            orig_dsi.and_then(|d| series_spec_for_dataset(graph, d)).or_else(|| graph.spec.series.get(s_idx))
+        };
+        let dsi = orig_dsi.or_else(|| series_spec.map(|s| s.data_set_index)).unwrap_or(s_idx);
+        let palette_idx = if result_bound_series { s_idx } else { dsi };
+        let summary_label = summary_tab.and_then(|st| st.row_labels.get(s_idx)).cloned();
+        let spec_label = series_spec.and_then(|s| s.legend_label.clone());
+        let label = spec_label.or(summary_label).unwrap_or_else(|| format!("Series {}", dsi + 1));
+        let fallback = graph.spec.palette.color_at(palette_idx);
+        let (color, border_color) = series_spec.map_or((fallback, Rgba8::BLACK), |sp| gdo_colors(&sp.gdo, fallback));
+        let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+        let explicit_pat = series_spec.map_or(FillPattern::Solid, |sp| sp.fill_pattern);
+        let slot_idx = series_spec.and_then(|sp| sp.palette_slot).unwrap_or(palette_idx);
+        let fill_pattern = crate::hatching::resolve_fill_pattern(explicit_pat, graph.spec.palette, slot_idx, series_count, legacy_v1);
+
+        let gaussian = if show_gauss {
+            let cached = if effective_mode == fd.output_mode {
+                res.fitted_curves
+                    .iter()
+                    .find(|fc| fc.data_set_index == dsi && fc.equation_id.starts_with("histogram_gaussian"))
+                    .or_else(|| res.fitted_curves.get(s_idx).filter(|fc| fc.equation_id.starts_with("histogram_gaussian")))
+                    .map(|fc| fc.points.iter().map(|p| (p.x, p.y)).collect::<Vec<(f64, f64)>>())
+            } else {
+                None
+            };
+            cached.or_else(|| {
+                let row = summary_tab.and_then(|st| st.rows.get(s_idx))?;
+                let n = cell_number(row.first())? as usize;
+                let mean = cell_number(row.get(6))?;
+                let sd = cell_number(row.get(7))?;
+                evaluate_gaussian_overlay(mean, sd, n, bin_width, effective_mode, (e_first, e_last), GAUSSIAN_OVERLAY_POINTS)
+            })
+        } else {
+            None
+        };
+
+        out_series.push(CompiledHistSeries { data_set_index: dsi, label, color, border_color, fill_pattern, bins, gaussian });
+    }
+
+    Some(CompiledHistogramData { edges, centers, bin_width, series: out_series })
+}
+
+fn extract_from_raw_data_sheet(graph: &GraphSheet, sheet: &DataSheet, warnings: &mut Vec<ChartWarning>) -> Option<CompiledHistogramData> {
+    let selected: Vec<usize> =
+        graph.spec.series.iter().filter(|s| s.source_sheet_id == graph.spec.primary_source_sheet_id).map(|s| s.data_set_index).collect();
+    let effective_mode = graph.spec.histogram.output_mode.with_cumulative(graph.spec.histogram.cumulative);
+    let fd_spec = FrequencyDistributionSpec {
+        binning_rule: graph.spec.histogram.binning_rule,
+        first_bin_center: None,
+        last_bin_center: None,
+        output_mode: effective_mode,
+        overlay_gaussian: graph.spec.histogram.show_gaussian_overlay,
+        aggregation: SubcolumnAggregation::PooledGrandSample,
+        create_histogram_graph: false,
+    };
+
+    let dist = match compute_sheet_frequency_distribution(sheet, &selected, &fd_spec) {
+        Ok(d) => d,
+        Err(curvebook_stats::StatsError::EmptyInput) => {
+            warnings.push(ChartWarning::new("empty_histogram_data", format!("no finite values available to bin on '{}'", sheet.id)));
+            return None;
+        }
+        Err(err) => {
+            warnings.push(ChartWarning::new("histogram_binning_error", format!("histogram binning failed on '{}': {err}", sheet.id)));
+            return None;
+        }
+    };
+
+    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let series_count = dist.series.len();
+    let mut out_series = Vec::with_capacity(series_count);
+    for (s_pos, s) in dist.series.into_iter().enumerate() {
+        let dsi = s.data_set_index;
+        let fallback = graph.spec.palette.color_at(dsi);
+        let (color, border_color) = series_colors_for_dataset(graph, dsi, fallback);
+        let sp_opt = series_spec_for_dataset(graph, dsi);
+        let explicit_pat = sp_opt.map_or(FillPattern::Solid, |sp| sp.fill_pattern);
+        let slot_idx = sp_opt.and_then(|sp| sp.palette_slot).unwrap_or(s_pos);
+        let fill_pattern = crate::hatching::resolve_fill_pattern(explicit_pat, graph.spec.palette, slot_idx, series_count, legacy_v1);
+        let label = sp_opt.and_then(|sp| sp.legend_label.clone()).unwrap_or(s.label);
+        let bins = s
+            .bins
+            .into_iter()
+            .map(|b| CompiledHistBin { edge_low: b.edge_low, edge_high: b.edge_high, center: b.center, value: b.value_for_mode(effective_mode) })
+            .collect();
+        out_series.push(CompiledHistSeries { data_set_index: dsi, label, color, border_color, fill_pattern, bins, gaussian: s.gaussian_overlay });
+    }
+
+    Some(CompiledHistogramData { edges: dist.edges, centers: dist.centers, bin_width: dist.bin_width, series: out_series })
+}
+
+fn resolve_histogram_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> Option<CompiledHistogramData> {
+    let primary_id = &graph.spec.primary_source_sheet_id;
+    if let Some(res) = doc.result_sheet(primary_id) {
+        match &res.status {
+            ResultStatus::Dirty => {
+                warnings.push(ChartWarning::new(
+                    "pending_source_result",
+                    format!("source result sheet '{primary_id}' is pending recalculation; derived data omitted"),
+                ));
+                return None;
+            }
+            ResultStatus::Failed { message, .. } => {
+                warnings.push(ChartWarning::new(
+                    "failed_source_result",
+                    format!("source result sheet '{primary_id}' failed: {message}; derived data omitted"),
+                ));
+                return None;
+            }
+            ResultStatus::UpToDate | ResultStatus::Imported | ResultStatus::ImportedStale => {}
+        }
+        if !res.is_computed_up_to_date() {
+            warnings
+                .push(ChartWarning::new("stale_source_result", format!("source result sheet '{primary_id}' is not up to date; histogram omitted")));
+            return None;
+        }
+        if let AnalysisKind::FrequencyDistribution(fd) = &res.analysis.kind
+            && let Some(compiled) = extract_from_frequency_result(graph, res, fd)
+        {
+            return Some(compiled);
+        }
+        if let Some(ds) = res.analyzable_data.as_ref() {
+            return extract_from_raw_data_sheet(graph, ds, warnings);
+        }
+        warnings.push(ChartWarning::new("missing_histogram_data", format!("result sheet '{primary_id}' has no frequency distribution data")));
+        return None;
+    }
+
+    if let Some(ds) = doc.data_sheet(primary_id) {
+        return extract_from_raw_data_sheet(graph, ds, warnings);
+    }
+
+    warnings.push(ChartWarning::new("missing_source_sheet", format!("primary data sheet '{primary_id}' not found")));
+    None
+}
+
+fn build_aligned_x_ticks(graph: &GraphSheet, data: &CompiledHistogramData) -> Option<Vec<(f64, String)>> {
+    if graph.spec.x_axis.segments.len() > 1 || graph.spec.x_axis.segments.first().and_then(|s| s.major_tick_interval).is_some() {
+        return None;
+    }
+    let coords: &[f64] = match graph.spec.histogram.bin_alignment {
+        HistogramBinAlignment::BinCenters => &data.centers,
+        HistogramBinAlignment::BinEdges => &data.edges,
+    };
+    if coords.is_empty() {
+        return None;
+    }
+    let max_labels = match graph.spec.histogram.bin_alignment {
+        HistogramBinAlignment::BinCenters => 10_usize,
+        HistogramBinAlignment::BinEdges => 11_usize,
+    };
+    let stride = coords.len().div_ceil(max_labels).max(1);
+    let mut ticks = Vec::new();
+    for (i, &val) in coords.iter().enumerate() {
+        if i % stride == 0 || i + 1 == coords.len() {
+            // Avoid crowding the penultimate tick when the final tick is forced.
+            if i + 1 == coords.len() && stride > 1 && i % stride != 0 && coords.len().saturating_sub(1) - (i - (i % stride)) < stride / 2 {
+                ticks.pop();
+            }
+            ticks.push((val, format_point_value(val)));
+        }
+    }
+    Some(ticks)
+}
+
+fn build_histogram_legend_items(graph: &GraphSheet, data: &CompiledHistogramData) -> Vec<crate::scales::LegendEntry> {
+    let style = graph.spec.histogram.display_style;
+    let alpha_u8 = effective_bar_alpha_u8(graph.spec.histogram.bar_alpha, data.series.len(), graph.spec.histogram.multi_series_mode);
+    let mut items = Vec::new();
+    for s in &data.series {
+        match style {
+            HistogramDisplayStyle::Bars => {
+                items.push(crate::scales::LegendEntry {
+                    label: s.label.clone(),
+                    swatch_color: s.color.with_alpha(alpha_u8),
+                    stroke_color: Some(s.border_color),
+                    marker_shape: None,
+                    marker_fill_mode: curvebook_palette::MarkerFillMode::Filled,
+                    dash_style: None,
+                    is_box_swatch: true,
+                    fill_pattern: s.fill_pattern,
+                    band_color: None,
+                    band_border_dash: None,
+                });
+            }
+            HistogramDisplayStyle::XyCurve | HistogramDisplayStyle::StepOutline => {
+                let col = s.color.with_alpha(255);
+                items.push(crate::scales::LegendEntry {
+                    label: s.label.clone(),
+                    swatch_color: col,
+                    stroke_color: Some(col),
+                    marker_shape: None,
+                    marker_fill_mode: curvebook_palette::MarkerFillMode::Filled,
+                    dash_style: Some(LineDashStyle::Solid),
+                    is_box_swatch: false,
+                    fill_pattern: FillPattern::Solid,
+                    band_color: None,
+                    band_border_dash: None,
+                });
+            }
+        }
+        if s.gaussian.is_some() {
+            let col = s.color.with_alpha(255);
+            items.push(crate::scales::LegendEntry {
+                label: format!("{} (Gaussian)", s.label),
+                swatch_color: col,
+                stroke_color: Some(col),
+                marker_shape: None,
+                marker_fill_mode: curvebook_palette::MarkerFillMode::Filled,
+                dash_style: Some(gaussian_overlay_dash(style)),
+                is_box_swatch: false,
+                fill_pattern: FillPattern::Solid,
+                band_color: None,
+                band_border_dash: None,
+            });
+        }
+    }
+    items
+}
+
+fn effective_bar_alpha_u8(bar_alpha: f32, series_count: usize, mode: HistogramMultiSeriesMode) -> u8 {
+    let clamped = bar_alpha.clamp_or_lo(0.05, 1.0);
+    let eff = if series_count >= 2 && matches!(mode, HistogramMultiSeriesMode::Overlay) { clamped.min(0.55) } else { clamped };
+    (eff * 255.0).round().clamp_or_lo(12.0, 255.0) as u8
+}
+
+fn emit_clipped_polyline(scene: &mut ChartScene, points: &[PointPt], stroke: StrokePaint, clip: RectPt) {
+    let Some(&first) = points.first() else {
+        return;
+    };
+    if points.len() < 2 {
+        return;
+    }
+    let mut cmds = Vec::with_capacity(points.len());
+    cmds.push(PathCmd::MoveTo(first));
+    for &pt in points.iter().skip(1) {
+        cmds.push(PathCmd::LineTo(pt));
+    }
+    scene.primitives.push(ScenePrimitive::Path { path: Path2D { commands: cmds }, fill: None, stroke: Some(stroke), clip: Some(clip) });
+}
+
+/// Compile a [`curvebook_doc::GraphKind::Histogram`] sheet into vector primitives inside `scene`.
+pub fn compile_histogram_graph(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene) -> Result<(), ChartError> {
+    compile_histogram_graph_with_typography(graph, doc, scene, curvebook_text::ExportTypography::bundled_only())
+}
+
+#[doc(hidden)]
+pub fn compile_histogram_graph_with_typography(
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    scene: &mut ChartScene,
+    typography: &curvebook_text::ExportTypography,
+) -> Result<(), ChartError> {
+    let hist_opt = resolve_histogram_data(graph, doc, &mut scene.warnings);
+    let legend_items = hist_opt.as_ref().map(|d| build_histogram_legend_items(graph, d)).unwrap_or_default();
+    let show_legend = graph.spec.legend.visible
+        && (legend_items.len() > 1 || (legend_items.len() == 1 && hist_opt.as_ref().is_some_and(|d| d.series.iter().any(|s| s.gaussian.is_some()))));
+    let info_id = primary_info_sheet_id(doc, &graph.spec.primary_source_sheet_id);
+    let legend_reserve = if show_legend {
+        crate::scales::auto_legend_reserve(
+            &graph.spec.legend,
+            legend_items.iter().map(|it| it.label.as_str()),
+            doc,
+            info_id,
+            crate::scales::LegendReserveCanvas { canvas_w_pt: scene.width_pt, canvas_h_pt: scene.height_pt, has_y2: false },
+            typography,
+        )
+    } else {
+        None
+    };
+
+    let Some(data) = hist_opt else {
+        configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &YTickMarginLayout { legend_reserve, ..Default::default() }, typography);
+        let r = scene.plot_rect_pt;
+        let x_axis = SegmentedAxis::build_exact(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, r.x, r.right(), (0.0, 1.0));
+        let y_axis = SegmentedAxis::build_exact(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, r.bottom(), r.y, (0.0, 1.0));
+        render_cartesian_chrome_full(scene, graph, doc, &ChromeAxes { x: &x_axis, y: &y_axis, y2: None, cat_x: None, cat_y: None }, typography);
+        render_legend_and_annotations(scene, graph, doc, &[], typography)?;
+        return Ok(());
+    };
+
+    let mut y_samples = vec![0.0_f64];
+    for s in &data.series {
+        for b in &s.bins {
+            if b.value.is_finite() {
+                y_samples.push(b.value);
+            }
+        }
+        if let Some(pts) = &s.gaussian {
+            for &(_, y) in pts {
+                if y.is_finite() {
+                    y_samples.push(y);
+                }
+            }
+        }
+    }
+    let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, 0.0);
+    let y_preview_axis =
+        SegmentedAxis::build(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, y_prev_bot, y_prev_top, &y_samples, true, 0.08);
+    let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis, typography);
+    configure_plot_rect_for_y_ticks(
+        graph,
+        Some(doc),
+        scene,
+        &YTickMarginLayout { legend_reserve, y_ticks: &y_preview_ticks, ..Default::default() },
+        typography,
+    );
+    let (e_first, e_last) = match (data.edges.first().copied(), data.edges.last().copied()) {
+        (Some(lo), Some(hi)) if hi > lo => (lo, hi),
+        _ => (0.0, 1.0),
+    };
+    let span = e_last - e_first;
+    let safe_bw = if data.bin_width.is_finite() && data.bin_width > 0.0 { data.bin_width } else { span * 0.02 };
+    let x_pad = 0.15 * safe_bw.clamp_or_lo(span * 0.02, span.max(1e-12) * 2.0);
+    if graph.spec.aspect_mode != curvebook_doc::AspectMode::Auto {
+        let r0 = scene.plot_rect_pt;
+        let x_pre = SegmentedAxis::build_exact(
+            &graph.spec.x_axis,
+            crate::scales::AxisOrientation::Horizontal,
+            r0.x,
+            r0.right(),
+            (e_first - x_pad, e_last + x_pad),
+        );
+        let x_span = crate::cartesian::axis_aspect_span(&x_pre);
+        let y_span = crate::cartesian::axis_aspect_span(&y_preview_axis);
+        scene.plot_rect_pt = crate::cartesian::apply_aspect_mode_to_plot_rect(r0, graph.spec.aspect_mode, x_span, y_span);
+    }
+    let r = scene.plot_rect_pt;
+    let x_axis =
+        SegmentedAxis::build_exact(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, r.x, r.right(), (e_first - x_pad, e_last + x_pad));
+    let y_axis = SegmentedAxis::build(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, r.bottom(), r.y, &y_samples, true, 0.08);
+    let (_, y_zero_pt, _) = y_axis.map_clamped_to_nearest(0.0);
+
+    let x_ticks = build_aligned_x_ticks(graph, &data);
+    render_cartesian_chrome_full(
+        scene,
+        graph,
+        doc,
+        &ChromeAxes { x: &x_axis, y: &y_axis, y2: None, cat_x: x_ticks.as_deref(), cat_y: None },
+        typography,
+    );
+
+    let style = crate::resolve_figure_style(doc, &graph.spec);
+    let series_count = data.series.len();
+    let alpha_u8 = effective_bar_alpha_u8(graph.spec.histogram.bar_alpha, series_count, graph.spec.histogram.multi_series_mode);
+    let source_id: SheetId = graph.spec.primary_source_sheet_id.clone();
+
+    let bin_overlaps_x = |edge_low: f64, edge_high: f64| -> bool {
+        let lo = edge_low.min(edge_high);
+        let hi = edge_low.max(edge_high);
+        x_axis.segments.iter().any(|seg| {
+            let seg_lo = seg.domain_min.min(seg.domain_max);
+            let seg_hi = seg.domain_min.max(seg.domain_max);
+            hi > seg_lo && lo < seg_hi
+        })
+    };
+
+    match graph.spec.histogram.display_style {
+        HistogramDisplayStyle::Bars => {
+            let dodged = series_count >= 2 && matches!(graph.spec.histogram.multi_series_mode, HistogramMultiSeriesMode::SideBySide);
+            for (s_pos, s) in data.series.iter().enumerate() {
+                let fill_color = s.color.with_alpha(alpha_u8);
+                let stroke = StrokePaint::solid(s.border_color, style.data_line_pt);
+                for (b_idx, bin) in s.bins.iter().enumerate() {
+                    if !bin_overlaps_x(bin.edge_low, bin.edge_high) {
+                        continue;
+                    }
+                    let (_, x0_raw, _) = x_axis.map_clamped_to_nearest(bin.edge_low);
+                    let (_, x1_raw, _) = x_axis.map_clamped_to_nearest(bin.edge_high);
+                    let (mut bx0, mut bx1) = if x0_raw <= x1_raw { (x0_raw, x1_raw) } else { (x1_raw, x0_raw) };
+                    if (bx1 - bx0) <= 1e-6 {
+                        continue;
+                    }
+                    if dodged {
+                        (bx0, bx1) = crate::scales::position::dodge_span_interval(bx0, bx1, s_pos, series_count, 0.04);
+                    }
+                    let (_, y_val_pt, _) = y_axis.map_clamped_to_nearest(bin.value);
+                    let top = y_val_pt.min(y_zero_pt);
+                    let height = (y_zero_pt - y_val_pt).abs();
+                    let width = bx1 - bx0;
+                    if width > 0.05 && height > 0.05 {
+                        let rect = RectPt::new(bx0, top, width, height);
+                        crate::hatching::emit_patterned_rect(
+                            &mut scene.primitives,
+                            rect,
+                            fill_color,
+                            s.fill_pattern,
+                            Some(stroke),
+                            Some(r),
+                            crate::hatching::HatchMetrics::PLOT,
+                        );
+                    }
+                    scene.plotted_points.push(PlottedPointMeta {
+                        source_cell: SourceCellId { sheet_id: source_id.clone(), row: b_idx, col: s.data_set_index, subcol: 0 },
+                        center_pt: PointPt::new(0.5 * (bx0 + bx1), y_val_pt),
+                        radius_pt: 4.0,
+                        series_label: s.label.clone(),
+                        value_summary: format!("bin {} = {}", format_point_value(bin.center), format_point_value(bin.value)),
+                    });
+                }
+            }
+        }
+        HistogramDisplayStyle::XyCurve => {
+            for s in &data.series {
+                let mut poly = Vec::with_capacity(s.bins.len());
+                let curve_color = s.color.with_alpha(255);
+                let marker = MarkerStyle {
+                    shape: MarkerShape::Circle,
+                    fill_mode: MarkerFillMode::Filled,
+                    size_pt: 2.6,
+                    fill_color: curve_color,
+                    stroke_color: curve_color,
+                    stroke_width_pt: 0.6,
+                };
+                for (b_idx, bin) in s.bins.iter().enumerate() {
+                    let Some((_, cx)) = x_axis.map_value(bin.center) else {
+                        continue;
+                    };
+                    let (_, cy, _) = y_axis.map_clamped_to_nearest(bin.value);
+                    let pt = PointPt::new(cx, cy);
+                    poly.push(pt);
+                    scene.plotted_points.push(PlottedPointMeta {
+                        source_cell: SourceCellId { sheet_id: source_id.clone(), row: b_idx, col: s.data_set_index, subcol: 0 },
+                        center_pt: pt,
+                        radius_pt: 4.0,
+                        series_label: s.label.clone(),
+                        value_summary: format!("bin {} = {}", format_point_value(bin.center), format_point_value(bin.value)),
+                    });
+                }
+                emit_clipped_polyline(scene, &poly, StrokePaint::solid(curve_color, style.fit_curve_pt), r);
+                for &pt in &poly {
+                    emit_marker(&mut scene.primitives, pt, &marker, Some(r));
+                }
+            }
+        }
+        HistogramDisplayStyle::StepOutline => {
+            for s in &data.series {
+                let visible_bins: Vec<_> = s.bins.iter().enumerate().filter(|(_, bin)| bin_overlaps_x(bin.edge_low, bin.edge_high)).collect();
+                let mut poly = Vec::with_capacity(visible_bins.len() * 2 + 2);
+                if let Some((_, first)) = visible_bins.first() {
+                    let (_, x0, _) = x_axis.map_clamped_to_nearest(first.edge_low);
+                    poly.push(PointPt::new(x0, y_zero_pt));
+                }
+                for &(b_idx, bin) in &visible_bins {
+                    let (_, x0, _) = x_axis.map_clamped_to_nearest(bin.edge_low);
+                    let (_, x1, _) = x_axis.map_clamped_to_nearest(bin.edge_high);
+                    let (_, cy, _) = y_axis.map_clamped_to_nearest(bin.value);
+                    poly.push(PointPt::new(x0, cy));
+                    poly.push(PointPt::new(x1, cy));
+                    scene.plotted_points.push(PlottedPointMeta {
+                        source_cell: SourceCellId { sheet_id: source_id.clone(), row: b_idx, col: s.data_set_index, subcol: 0 },
+                        center_pt: PointPt::new(0.5 * (x0 + x1), cy),
+                        radius_pt: 4.0,
+                        series_label: s.label.clone(),
+                        value_summary: format!("bin {} = {}", format_point_value(bin.center), format_point_value(bin.value)),
+                    });
+                }
+                if let Some((_, last)) = visible_bins.last() {
+                    let (_, x1, _) = x_axis.map_clamped_to_nearest(last.edge_high);
+                    poly.push(PointPt::new(x1, y_zero_pt));
+                }
+                emit_clipped_polyline(scene, &poly, StrokePaint::solid(s.color.with_alpha(255), style.step_outline_pt), r);
+            }
+        }
+    }
+
+    // Optional Gaussian density / CDF overlay curves drawn on top of bars/curves.
+    for s in &data.series {
+        if let Some(pts) = &s.gaussian {
+            let mapped: Vec<PointPt> = pts
+                .iter()
+                .filter_map(|&(x, y)| {
+                    if !x.is_finite() || !y.is_finite() {
+                        return None;
+                    }
+                    let (_, px) = x_axis.map_value(x)?;
+                    let (_, py, _) = y_axis.map_clamped_to_nearest(y);
+                    Some(PointPt::new(px, py))
+                })
+                .collect();
+            let dash = gaussian_overlay_dash(graph.spec.histogram.display_style);
+            let stroke = stroke_with_dash(s.color.with_alpha(255), 1.7, dash);
+            emit_clipped_polyline(scene, &mapped, stroke, r);
+        }
+    }
+
+    draw_histogram_excluded_marks(scene, graph, doc, &x_axis, y_zero_pt, style.marker_diameter_pt);
+
+    let final_legend = if show_legend { legend_items.as_slice() } else { &[] };
+    render_legend_and_annotations(scene, graph, doc, final_legend, typography)?;
+    Ok(())
+}
+
+fn draw_histogram_excluded_marks(
+    scene: &mut ChartScene,
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    x_axis: &SegmentedAxis,
+    y_zero_pt: f64,
+    marker_diameter_pt: f64,
+) {
+    if !crate::should_draw_excluded_points(&graph.spec) {
+        return;
+    }
+    let clip = scene.plot_rect_pt;
+    let excl_marker = crate::excluded_point_marker_style(marker_diameter_pt);
+    for v in collect_histogram_excluded_values(graph, doc) {
+        if let Some((_, px)) = x_axis.map_value(v) {
+            emit_marker(&mut scene.primitives, PointPt::new(px, y_zero_pt), &excl_marker, Some(clip));
+        }
+    }
+}
+
+fn collect_histogram_excluded_values(graph: &GraphSheet, doc: &ProjectDocument) -> Vec<f64> {
+    let source_ds = doc.data_sheet(&graph.spec.primary_source_sheet_id).or_else(|| {
+        doc.result_sheet(&graph.spec.primary_source_sheet_id)
+            .and_then(|res| res.analysis.source_sheet_id.as_ref())
+            .and_then(|sid| doc.data_sheet(sid))
+    });
+    let Some(ds) = source_ds else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    match &ds.archetype {
+        curvebook_doc::TableArchetype::Column(t) => {
+            for col in &t.data_sets {
+                for subcells in &col.cells {
+                    for cell in subcells {
+                        if let Some(v) = cell.excluded_number_value() {
+                            out.push(v);
+                        }
+                    }
+                }
+            }
+        }
+        curvebook_doc::TableArchetype::Grouped(t) => {
+            for col in &t.data_sets {
+                for subcells in &col.cells {
+                    for cell in subcells {
+                        if let Some(v) = cell.excluded_number_value() {
+                            out.push(v);
+                        }
+                    }
+                }
+            }
+        }
+        curvebook_doc::TableArchetype::Xy(t) => {
+            for col in &t.data_sets {
+                for subcells in &col.cells {
+                    for cell in subcells {
+                        if let Some(v) = cell.excluded_number_value() {
+                            out.push(v);
+                        }
+                    }
+                }
+            }
+        }
+        curvebook_doc::TableArchetype::MultipleVariables(t) => {
+            for var in &t.variables {
+                for cell in &var.cells {
+                    if let Some(v) = cell.excluded_number_value() {
+                        out.push(v);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}

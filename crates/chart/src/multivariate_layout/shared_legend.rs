@@ -3,12 +3,12 @@
 use curvebook_doc::{LayoutSheet, ProjectDocument, SharedLegendPosition};
 use curvebook_text::ExportTypography;
 
-use super::layout_sheet::{CompiledGraphEntry, PlacedPanel, check_layout_primitive_budget};
+use super::layout_sheet::{CompiledGraphEntry, PlacedPanel};
 use crate::ResolvedFigureStyle;
 use crate::markers::MarkerSizingMode;
 use crate::scales::LegendEntry;
 use crate::scales::legend_merge::{PreparedSharedLegend, prepare_shared_legend, render_shared_legend_in_rect};
-use crate::scene::{ChartError, ChartScene, ChartWarning, RectPt};
+use crate::scene::{ChartError, ChartScene, ChartWarning, RectPt, check_layout_primitive_budget};
 
 /// Collect raw [`LegendEntry`] rows from compiled panels in reading order (`F6.5`).
 pub(super) fn collect_panel_legend_entries(

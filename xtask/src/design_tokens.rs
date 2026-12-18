@@ -18,7 +18,8 @@ pub const MAX_RAW_HOVER_TOOLTIPS: usize = 46;
 
 const UI_SRC_PREFIX: &str = "crates/ui-egui/src/";
 const CHART_SRC_PREFIX: &str = "crates/chart/src/";
-const CHART_EXEMPT_FILES: &str = "crates/chart/src/figure_style.rs crates/chart/src/fit_summary.rs crates/chart/src/scene.rs";
+const CHART_CORE_SRC_PREFIX: &str = "crates/chart-core/src/";
+const CHART_EXEMPT_FILES: &str = "crates/chart-core/src/figure_style.rs crates/chart-core/src/fit_summary.rs crates/chart-core/src/scene.rs";
 const TOKENS_MOD_REL: &str = "crates/ui-egui/src/egui_shell/tokens.rs";
 const TOOLTIPS_MOD_REL: &str = "crates/ui-egui/src/egui_shell/ui_kit/tooltips.rs";
 const UI_KIT_DIR_PREFIX: &str = "crates/ui-egui/src/egui_shell/ui_kit/";
@@ -64,7 +65,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     let mut cfg_test_cache = CfgTestSubmoduleCache::default();
     let mut sources = Vec::new();
     for rel in crate::repo_files(root)? {
-        if (rel.starts_with(UI_SRC_PREFIX) || rel.starts_with(CHART_SRC_PREFIX))
+        if (rel.starts_with(UI_SRC_PREFIX) || rel.starts_with(CHART_SRC_PREFIX) || rel.starts_with(CHART_CORE_SRC_PREFIX))
             && rel.ends_with(".rs")
             && !cfg_test_cache.is_cfg_test_only_submodule(root, &rel)
         {
@@ -106,7 +107,7 @@ pub fn scan_sources(sources: &[(String, String)]) -> DesignTokenScanReport {
         let line_starts: Vec<usize> =
             std::iter::once(0).chain(prod_code.as_bytes().iter().enumerate().filter_map(|(i, &b)| (b == b'\n').then_some(i + 1))).collect();
         let toks = tokenize_blanked_code(&prod_code);
-        if rel.starts_with(CHART_SRC_PREFIX) {
+        if rel.starts_with(CHART_SRC_PREFIX) || rel.starts_with(CHART_CORE_SRC_PREFIX) {
             if !words_has(CHART_EXEMPT_FILES, rel) {
                 let n = count_chart_style_literals(&prod_code, &toks, &line_starts, &exempt_lines);
                 if n > 0 {
