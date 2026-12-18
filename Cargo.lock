@@ -1273,7 +1273,6 @@ dependencies = [
  "fontdb",
  "png",
  "proptest",
- "quick-xml 0.42.0",
  "serde",
  "serde_json",
 ]
@@ -1282,10 +1281,17 @@ dependencies = [
 name = "curvebook-ui-kit"
 version = "0.2.0"
 dependencies = [
+ "curvebook-chart",
+ "curvebook-doc",
+ "curvebook-i18n",
  "curvebook-math",
  "curvebook-palette",
+ "curvebook-platform",
+ "curvebook-render",
  "curvebook-text",
  "egui",
+ "proptest",
+ "quick-xml 0.42.0",
  "serde",
 ]
 

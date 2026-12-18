@@ -6,7 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 publish.workspace = true
-description = "Pure, cycle-free CurveBook egui UI foundation primitives (theme, layout metrics, ZLayer, pixel snapping)"
+description = "Pure, cycle-free CurveBook egui UI foundation primitives (theme, tokens, icons, layout metrics, ZLayer, pixel snapping)"
 
 [lints]
 workspace = true
@@ -16,8 +16,17 @@ default = []
 bundled-fonts = ["curvebook-text/bundled-fonts"]
 
 [dependencies]
+curvebook-chart = { workspace = true }
+curvebook-doc = { workspace = true }
+curvebook-i18n = { workspace = true }
 curvebook-math = { workspace = true }
 curvebook-palette = { workspace = true }
+curvebook-platform = { workspace = true }
+curvebook-render = { workspace = true }
 curvebook-text = { workspace = true }
 egui = { workspace = true }
+quick-xml = { workspace = true }
 serde = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }

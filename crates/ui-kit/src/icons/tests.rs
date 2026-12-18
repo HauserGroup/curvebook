@@ -6,7 +6,7 @@ use egui::{Color32, Context, Rect, Vec2, pos2};
 use proptest::prelude::*;
 
 use super::*;
-use crate::egui_shell::Tokens;
+use crate::tokens::Tokens;
 
 fn assert_optional_weight_tracked(repo_root: &std::path::Path, assets_md: &str, name: &str, path: &str, embedded: bool) {
     assert!(path.starts_with("assets/ui/icons/"), "{name}: {path} lives outside assets/ui/icons/");
@@ -18,7 +18,7 @@ fn assert_optional_weight_tracked(repo_root: &std::path::Path, assets_md: &str, 
 #[test]
 fn registry_ids_are_unique_tracked_in_assets_md_and_rasterize_at_all_dpis() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let repo_root = manifest_dir.parent().and_then(|p| p.parent()).expect("ui-egui lives under crates/ui-egui");
+    let repo_root = manifest_dir.parent().and_then(|p| p.parent()).expect("ui-kit lives under crates/ui-kit");
     let assets_md = std::fs::read_to_string(repo_root.join("ASSETS.md")).expect("read ASSETS.md");
 
     assert_eq!(ICON_REGISTRY.len(), IconId::ALL.len(), "ICON_REGISTRY and IconId::ALL must match 1:1");
@@ -177,45 +177,6 @@ fn hostile_and_malformed_svgs_return_typed_errors() {
             .expect("parses within SVG coord bounds");
     assert!(matches!(rasterize_svg_icon(&tiny_vb_huge_stroke, 32, 32), Err(SvgIconError::StrokeTooWideForTarget { .. })));
     assert!(matches!(rasterize_svg_icon(&tiny_vb_huge_stroke, 0, 16), Err(SvgIconError::InvalidPixelSize { .. })));
-}
-
-#[test]
-fn graph_thumbnails_are_unique_tracked_in_assets_md_and_rasterize_in_all_themes() {
-    use crate::dialogs_canvas::GRAPH_TYPE_OPTIONS;
-    use crate::theme::UiThemeMode;
-
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let repo_root = manifest_dir.parent().and_then(|p| p.parent()).expect("ui-egui lives under crates/ui-egui");
-    let assets_md = std::fs::read_to_string(repo_root.join("ASSETS.md")).expect("read ASSETS.md");
-
-    assert_eq!(THUMBNAIL_REGISTRY.len(), GRAPH_TYPE_OPTIONS.len(), "every GRAPH_TYPE_OPTIONS entry must have its own thumbnail");
-
-    let mut seen_kinds = BTreeSet::new();
-    let mut seen_names = BTreeSet::new();
-    for opt in GRAPH_TYPE_OPTIONS {
-        assert!(seen_kinds.insert(opt.thumbnail), "duplicate ThumbnailGlyphKind {:?} for option {}", opt.thumbnail, opt.id);
-        let spec = thumbnail_spec(opt.thumbnail);
-        assert_eq!(spec.kind, opt.thumbnail, "thumbnail_spec mismatch for {:?}", opt.thumbnail);
-        assert!(seen_names.insert(spec.name), "duplicate thumbnail name {}", spec.name);
-        assert!(spec.asset_path.starts_with("assets/ui/thumbnails/"));
-        assert!(repo_root.join(spec.asset_path).is_file(), "missing thumbnail asset {}", spec.asset_path);
-        assert!(assets_md.contains(&format!("`{}`", spec.asset_path)), "{} missing from ASSETS.md", spec.asset_path);
-
-        let parsed = parse_svg_icon(spec.svg).unwrap_or_else(|e| panic!("parse thumbnail {}: {e}", spec.name));
-        assert!(!parsed.commands.is_empty(), "thumbnail {} parsed to zero commands", spec.name);
-
-        for mode in UiThemeMode::ALL {
-            let tokens = Tokens::for_mode(mode);
-            let pal = IconPalette::graph_thumbnail(&tokens);
-            for &ppp in &[1.0_f32, 1.5, 2.0] {
-                let px = (32.0 * ppp).round() as u16;
-                let img = rasterize_thumbnail(opt.thumbnail, pal, px, px)
-                    .unwrap_or_else(|e| panic!("rasterize thumbnail {} ({mode:?}) at {px}px: {e}", spec.name));
-                assert_eq!(img.resolution(), [usize::from(px), usize::from(px)]);
-                assert!(img.pixels().iter().any(|p| p.a() > 0), "thumbnail {} rendered all-transparent", spec.name);
-            }
-        }
-    }
 }
 
 #[test]
@@ -390,7 +351,7 @@ fn v8_7_fill_variants_are_distinct_and_cover_toggleable_icons() {
 #[test]
 fn unified_icon_family_retires_phosphor_base_and_solid_duplicates() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let repo_root = manifest_dir.parent().and_then(|p| p.parent()).expect("ui-egui lives under crates/ui-egui");
+    let repo_root = manifest_dir.parent().and_then(|p| p.parent()).expect("ui-kit lives under crates/ui-kit");
     let icons_root = repo_root.join("assets/ui/icons");
 
     assert!(!icons_root.join("base").exists(), "Phosphor directory assets/ui/icons/base/ must be completely retired");

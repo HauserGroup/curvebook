@@ -93,7 +93,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::{EguiMemoryGc, keep_alive_in_ctx};
-    use crate::egui_shell::Tokens;
+    use crate::tokens::Tokens;
 
     fn run_frame(ctx: &egui::Context, f: impl FnMut(&mut egui::Ui)) {
         let mut out = ctx.run_ui(egui::RawInput::default(), f);

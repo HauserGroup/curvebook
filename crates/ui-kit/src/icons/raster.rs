@@ -30,7 +30,7 @@ impl IconPalette {
 
     /// Canonical two-colour data palette for schematic graph-type thumbnails (`V8.2`).
     #[must_use]
-    pub const fn graph_thumbnail(tokens: &crate::egui_shell::Tokens) -> Self {
+    pub const fn graph_thumbnail(tokens: &crate::tokens::Tokens) -> Self {
         Self::from_colors(tokens.graph_thumb_primary, tokens.graph_thumb_secondary, tokens.graph_thumb_muted)
     }
 
@@ -40,7 +40,7 @@ impl IconPalette {
     /// (the squint rule). Disabled glyphs keep their ink at `35%` opacity instead of switching to grey,
     /// and the primary CTA renders `on_accent` over its filled button.
     #[must_use]
-    pub fn toolbar_solid(tokens: &crate::egui_shell::Tokens, ink: ToolbarIconInk, enabled: bool, primary_cta: bool) -> Self {
+    pub fn toolbar_solid(tokens: &crate::tokens::Tokens, ink: ToolbarIconInk, enabled: bool, primary_cta: bool) -> Self {
         let disabled_alpha = toolbar_disabled_alpha(tokens.mode);
         let color = if primary_cta && enabled {
             tokens.on_accent
@@ -60,7 +60,7 @@ impl IconPalette {
     /// Red across the five panes (`--cb-brand-1` .. `--cb-brand-5`), echoing the cool-to-warm
     /// seven-pane emblem in the toolbar's Flexoki palette.
     #[must_use]
-    pub const fn brand_duotone(tokens: &crate::egui_shell::Tokens, outline: Color32, enabled: bool) -> Self {
+    pub const fn brand_duotone(tokens: &crate::tokens::Tokens, outline: Color32, enabled: bool) -> Self {
         if !enabled {
             let d = tokens.text_disabled.to_array();
             Self { primary: d, secondary: d, muted: d, brand: Some([d, d, d, d, d]) }
@@ -97,7 +97,7 @@ impl IconPalette {
     /// and muted axes; disabled, active, and lineage-highlighted rows collapse to their state
     /// colour with dimmed scaffolding so selection and provenance cues stay unambiguous (`V2.3`).
     #[must_use]
-    pub fn navigator_graph(tokens: &crate::egui_shell::Tokens, enabled: bool, active: bool, in_chain: bool) -> Self {
+    pub fn navigator_graph(tokens: &crate::tokens::Tokens, enabled: bool, active: bool, in_chain: bool) -> Self {
         if !enabled {
             Self::from_colors(tokens.text_disabled, tokens.text_disabled, tokens.text_disabled.gamma_multiply(0.55))
         } else if active {
@@ -286,7 +286,7 @@ pub fn rasterize_icon_colored(id: IconId, weight: IconWeight, palette: IconPalet
 /// # Errors
 /// Returns [`SvgIconError`] if parsing or rasterization fails.
 pub fn rasterize_thumbnail(
-    kind: crate::dialogs_canvas::ThumbnailGlyphKind,
+    kind: crate::thumbnail_glyph::ThumbnailGlyphKind,
     palette: IconPalette,
     phys_w: u16,
     phys_h: u16,

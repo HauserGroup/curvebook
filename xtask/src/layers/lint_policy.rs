@@ -66,7 +66,6 @@ const ALLOWED_TOO_MANY_ARGS_BASELINE: &[&str] = &[
     "crates/ui-egui/src/egui_shell/app_modals/import_dialogs.rs",
     "crates/ui-egui/src/egui_shell/app_modals/shell_actions.rs",
     "crates/ui-egui/src/egui_shell/control_bridge.rs",
-    "crates/ui-egui/src/egui_shell/icons/svg_parser.rs",
     "crates/ui-egui/src/egui_shell/info_view.rs",
     "crates/ui-egui/src/egui_shell/inspect_bridge/snapshot.rs",
     "crates/ui-egui/src/egui_shell/leading_dock.rs",
@@ -86,6 +85,7 @@ const ALLOWED_TOO_MANY_ARGS_BASELINE: &[&str] = &[
     "crates/ui-egui/src/egui_shell/unit_spinners.rs",
     "crates/ui-egui/src/egui_shell/widgets.rs",
     "crates/ui-egui/src/grid_view/navigation/input.rs",
+    "crates/ui-kit/src/icons/svg_parser.rs",
 ];
 
 fn is_banned_test_stem(stem: &str) -> bool {
