@@ -379,3 +379,24 @@ impl MultiplicitySpec {
         self
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effective_control_column_prefers_dunnett_payload_and_falls_back_to_field() {
+        let dunnett = MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 2 }, control_column: None, ..Default::default() };
+        assert_eq!(dunnett.effective_control_column(), Some(2));
+
+        let dunnett_override =
+            MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 0 }, control_column: Some(4), ..Default::default() };
+        assert_eq!(dunnett_override.effective_control_column(), Some(0));
+
+        let bonf = MultiplicitySpec { method: MultiplicityMethod::Bonferroni, control_column: Some(3), ..Default::default() };
+        assert_eq!(bonf.effective_control_column(), Some(3));
+
+        let tukey = MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, control_column: None, ..Default::default() };
+        assert_eq!(tukey.effective_control_column(), None);
+    }
+}

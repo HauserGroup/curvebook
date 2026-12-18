@@ -1,0 +1,199 @@
+use super::*;
+use crate::analysis::{BootstrapCiMethod, DescriptiveSpec};
+use crate::error::MAX_TITLE_BYTES;
+
+fn base_computed_sheet() -> ResultSheet {
+    let spec = AnalysisSpec::new("res-guard-1", "ds-1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).expect("spec");
+    let mut sheet = ResultSheet::new(spec).expect("sheet");
+    sheet.status = ResultStatus::UpToDate;
+    sheet
+}
+
+fn base_tab(cells: Vec<ResultCell>) -> ResultTab {
+    ResultTab {
+        id: String::from("tab-1"),
+        title: String::from("Summary"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec![String::from("Val")],
+        row_labels: vec![String::from("Row 1")],
+        rows: vec![cells],
+        footnotes: Vec::new(),
+    }
+}
+
+fn base_curve_point() -> CurveSamplePoint {
+    CurveSamplePoint { x: 1.0, y: 2.0, ci_lower: Some(1.5), ci_upper: Some(2.5), pred_lower: Some(1.0), pred_upper: Some(3.0) }
+}
+
+fn base_bootstrap() -> ResultBootstrapDistribution {
+    ResultBootstrapDistribution {
+        metric: String::from("mean_diff"),
+        estimate: 1.5,
+        lower: 0.5,
+        upper: 2.5,
+        bootstrap_se: 0.4,
+        confidence_percent: 95.0,
+        resamples: 1_000,
+        seed: 42,
+        method: BootstrapCiMethod::Bca,
+        density_points: vec![(0.5, 0.2), (1.5, 1.0), (2.5, 0.2)],
+        support_min: 0.0,
+        support_max: 3.0,
+    }
+}
+
+#[test]
+fn validate_imported_provenance_status_guard() {
+    let spec = AnalysisSpec::new("res-imp-1", "ds-1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).expect("spec");
+    let mut sheet = ResultSheet::new_imported(spec, "pzfx", "Unpaired t test", "snapshot").expect("imported sheet");
+    assert!(sheet.validate().is_ok());
+
+    sheet.status = ResultStatus::ImportedStale;
+    assert!(sheet.validate().is_ok());
+
+    sheet.status = ResultStatus::Dirty;
+    assert!(sheet.validate().is_err());
+
+    sheet.status = ResultStatus::UpToDate;
+    assert!(sheet.validate().is_err());
+}
+
+#[test]
+fn validate_scalars_tab_cells_and_cell_details_single_faults() {
+    let mut sheet = base_computed_sheet();
+    sheet.scalars.push(ResultScalarEntry { key: String::from("mean"), data_set_index: None, value: 3.5, units: None });
+    sheet.tabs.push(base_tab(vec![
+        ResultCell::Number { value: 1.25, prefix: None, units: None },
+        ResultCell::PValue { raw: 0.04, formatted: String::from("0.04"), stars: String::from("*") },
+        ResultCell::ConfidenceInterval { lower: CiBound::Finite(0.5), upper: CiBound::Finite(2.0) },
+    ]));
+    sheet.cell_details.push(ResultCellDetail { tab_id: String::from("tab-1"), row: 0, col: 0, raw_value: Some(1.25), detail: String::from("ok") });
+    assert!(sheet.validate().is_ok());
+
+    // Scalar non-finite
+    let mut s = sheet.clone();
+    s.scalars[0].value = f64::NAN;
+    assert!(s.validate().is_err());
+
+    // Number cell non-finite
+    let mut s = sheet.clone();
+    s.tabs.as_mut()[0].rows[0][0] = ResultCell::Number { value: f64::INFINITY, prefix: None, units: None };
+    assert!(s.validate().is_err());
+
+    // PValue out of [0, 1] and NaN
+    for bad_p in [-0.01, 1.01, f64::NAN] {
+        let mut s = sheet.clone();
+        s.tabs.as_mut()[0].rows[0][1] = ResultCell::PValue { raw: bad_p, formatted: String::new(), stars: String::new() };
+        assert!(s.validate().is_err(), "expected error for p={bad_p}");
+    }
+
+    // ConfidenceInterval lower non-finite (upper finite)
+    let mut s = sheet.clone();
+    s.tabs.as_mut()[0].rows[0][2] = ResultCell::ConfidenceInterval { lower: CiBound::Finite(f64::NAN), upper: CiBound::Finite(2.0) };
+    assert!(s.validate().is_err());
+
+    // ConfidenceInterval upper non-finite (lower finite)
+    let mut s = sheet.clone();
+    s.tabs.as_mut()[0].rows[0][2] = ResultCell::ConfidenceInterval { lower: CiBound::Finite(0.5), upper: CiBound::Finite(f64::NEG_INFINITY) };
+    assert!(s.validate().is_err());
+
+    // cell_details.raw_value non-finite
+    let mut s = sheet.clone();
+    s.cell_details[0].raw_value = Some(f64::NAN);
+    assert!(s.validate().is_err());
+}
+
+#[test]
+fn validate_pairwise_comparisons_single_faults() {
+    let mut sheet = base_computed_sheet();
+    sheet.pairwise_comparisons.push(PairwiseComparisonRecord {
+        group_a: 0,
+        group_b: 1,
+        label_a: String::from("A"),
+        label_b: String::from("B"),
+        estimate_diff: Some(1.2),
+        raw_p_or_q: 0.03,
+        is_fdr_q: false,
+        significant: true,
+    });
+    assert!(sheet.validate().is_ok());
+
+    // Clause 1 only: raw_p_or_q out of [0, 1]
+    let mut s = sheet.clone();
+    s.pairwise_comparisons[0].raw_p_or_q = 1.05;
+    assert!(s.validate().is_err());
+
+    // Clause 2 only: estimate_diff non-finite
+    let mut s = sheet.clone();
+    s.pairwise_comparisons[0].estimate_diff = Some(f64::NAN);
+    assert!(s.validate().is_err());
+}
+
+#[test]
+fn validate_fitted_curve_points_single_faults() {
+    let mut sheet = base_computed_sheet();
+    sheet.fitted_curves.push(FittedCurveOverlay {
+        data_set_index: 0,
+        equation_id: String::from("straight_line"),
+        converged: true,
+        ambiguous: false,
+        points: vec![base_curve_point()],
+    });
+    assert!(sheet.validate().is_ok());
+
+    type PointMut = fn(&mut CurveSamplePoint);
+    let mutations: [(&str, PointMut); 6] = [
+        ("x", |p| p.x = f64::NAN),
+        ("y", |p| p.y = f64::INFINITY),
+        ("ci_lower", |p| p.ci_lower = Some(f64::NAN)),
+        ("ci_upper", |p| p.ci_upper = Some(f64::NEG_INFINITY)),
+        ("pred_lower", |p| p.pred_lower = Some(f64::NAN)),
+        ("pred_upper", |p| p.pred_upper = Some(f64::INFINITY)),
+    ];
+    for (label, mutate) in mutations {
+        let mut s = sheet.clone();
+        mutate(&mut s.fitted_curves.as_mut()[0].points[0]);
+        assert!(s.validate().is_err(), "expected error for curve point fault: {label}");
+    }
+}
+
+#[test]
+fn validate_bootstrap_distributions_single_faults() {
+    let mut sheet = base_computed_sheet();
+    sheet.bootstrap_distributions.push(base_bootstrap());
+    assert!(sheet.validate().is_ok());
+
+    type BootMut = fn(&mut ResultBootstrapDistribution);
+    let mutations: [(&str, BootMut); 19] = [
+        ("metric_empty", |d| d.metric = String::from("   ")),
+        ("metric_too_long", |d| d.metric = "a".repeat(MAX_TITLE_BYTES + 1)),
+        ("estimate_nan", |d| d.estimate = f64::NAN),
+        ("lower_nan", |d| d.lower = f64::NAN),
+        ("upper_nan", |d| d.upper = f64::NAN),
+        ("lower_gt_upper", |d| {
+            d.lower = 3.0;
+            d.upper = 2.0;
+        }),
+        ("bootstrap_se_nan", |d| d.bootstrap_se = f64::NAN),
+        ("bootstrap_se_neg", |d| d.bootstrap_se = -0.01),
+        ("confidence_nan", |d| d.confidence_percent = f64::NAN),
+        ("confidence_zero", |d| d.confidence_percent = 0.0),
+        ("confidence_hundred", |d| d.confidence_percent = 100.0),
+        ("resamples_zero", |d| d.resamples = 0),
+        ("support_min_nan", |d| d.support_min = f64::NAN),
+        ("support_max_nan", |d| d.support_max = f64::NAN),
+        ("support_min_gt_max", |d| {
+            d.support_min = 4.0;
+            d.support_max = 3.0;
+        }),
+        ("density_x_nan", |d| d.density_points[0].0 = f64::NAN),
+        ("density_d_nan", |d| d.density_points[0].1 = f64::NAN),
+        ("density_d_neg", |d| d.density_points[0].1 = -0.01),
+        ("density_d_gt_one", |d| d.density_points[0].1 = 1.1),
+    ];
+    for (label, mutate) in mutations {
+        let mut s = sheet.clone();
+        mutate(&mut s.bootstrap_distributions.as_mut()[0]);
+        assert!(s.validate().is_err(), "expected error for bootstrap fault: {label}");
+    }
+}
