@@ -3,7 +3,8 @@
 use std::io::{BufReader, Cursor};
 
 use curvebook_ui_egui::{
-    CONTROL_HTTP_FORBIDDEN_RESPONSE, UiApp, handle_control_line, is_http_request_line, serve_control_stream_with_quit_and_token,
+    CONTROL_HTTP_FORBIDDEN_RESPONSE, UiApp, UiAppRollbackSnapshot, handle_control_line, is_http_request_line,
+    serve_control_stream_with_quit_and_token,
 };
 use serde_json::{Value, json};
 
@@ -72,4 +73,12 @@ fn in_process_control_dispatch_catches_small_viewport_panic_without_unwinding() 
     let ping_resp: Value = serde_json::from_str(&app.dispatch_control_line(r#"{"id":"d3","method":"ping"}"#))?;
     assert_eq!(ping_resp["ok"], json!(true));
     Ok(())
+}
+
+#[test]
+fn ui_app_and_rollback_snapshot_stay_small_on_the_stack() {
+    let app_size = std::mem::size_of::<UiApp>();
+    let snap_size = std::mem::size_of::<UiAppRollbackSnapshot>();
+    assert!(app_size <= 4096, "UiApp stack size regressed to {app_size} bytes (> 4096); keep UiShellState boxed");
+    assert!(snap_size <= 4096, "UiAppRollbackSnapshot stack size regressed to {snap_size} bytes (> 4096); keep UiShellState boxed");
 }
