@@ -54,8 +54,8 @@ crates/format-core/src/archive/streaming.rs	1802
 crates/format/src/prism/analyses/translate.rs	1680
 crates/format/src/prism/import.rs	2736
 crates/format/src/prism/schema.rs	1286
-crates/format/src/pzfx/export.rs	1974
-crates/format/src/pzfx/import.rs	3131
+crates/format-pzfx/src/export.rs	1974
+crates/format-pzfx/src/import.rs	3131
 crates/format/tests/format_suite/external_archive_interop.rs	3658
 crates/format/tests/format_suite/schema_and_migrations.rs	2072
 crates/format/tests/format_suite/xlsx_and_delimited.rs	1691

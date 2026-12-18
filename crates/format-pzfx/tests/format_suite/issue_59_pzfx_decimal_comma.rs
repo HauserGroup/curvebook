@@ -8,7 +8,8 @@ use super::common;
 
 use common::{PzfxTableBuilder as Tbl, PzfxXmlBuilder, pzfx_tables};
 use curvebook_doc::{Cell, CellValue, ConstantValue, SubcolumnMode, TableArchetype};
-use curvebook_format::{CsvOptions, ImportWarningKind, export_datasheet_to_csv, import_pzfx_str};
+use curvebook_format_core::{CsvOptions, ImportWarningKind, export_datasheet_to_csv};
+use curvebook_format_pzfx::import_pzfx_str;
 
 #[test]
 fn issue_59_pzfx_decimal_comma_xy_and_info_parse_as_numbers() {

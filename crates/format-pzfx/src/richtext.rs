@@ -14,12 +14,12 @@
 use curvebook_doc::{ConstantValue, FloatingNote};
 use curvebook_palette::Rgba8;
 
-use crate::error::FormatError;
-use crate::richtext::{
+use curvebook_format_core::error::FormatError;
+use curvebook_format_core::richtext::{
     CurveBookInlineTag, contains_curvebook_markup_tag, escape_literal_curvebook_tags, nearest_named_color, parse_color_with_palette,
     parse_curvebook_inline_tag, parse_iso8601_calendar_date, push_escaped_markup_text,
 };
-use crate::xml::{XmlElement, XmlNode, XmlWriter, normalize_xml10_line_endings};
+use curvebook_format_core::xml::{XmlElement, XmlNode, XmlWriter, normalize_xml10_line_endings};
 
 const MAX_RICHTEXT_DEPTH: usize = 128;
 
@@ -651,7 +651,7 @@ fn tokenize_balanced_inline_markup(input: &str) -> Option<Vec<MarkupToken>> {
             && let Some(next_ch) = after_slash.chars().next()
             && matches!(next_ch, '\\' | '<' | '&' | '^' | '_' | '*' | '$')
         {
-            if next_ch == '<' && crate::richtext::starts_with_curvebook_markup_tag(after_slash) {
+            if next_ch == '<' && curvebook_format_core::richtext::starts_with_curvebook_markup_tag(after_slash) {
                 saw_escaped_tag = true;
             }
             text_buf.push(next_ch);
@@ -830,7 +830,7 @@ mod tests {
         extract_pzfx_table_color_tag, is_symbol_font_face, map_symbol_byte, map_symbol_char, parse_pzfx_color, parse_pzfx_constant_date,
         parse_strict_iso8601_date, pzfx_element_to_markup, pzfx_element_to_plain_text, write_pzfx_markup_element,
     };
-    use crate::xml::{XmlWriter, parse_xml};
+    use curvebook_format_core::xml::{XmlWriter, parse_xml};
 
     #[test]
     fn symbol_table_maps_greek_math_arrows_and_delimiters_per_symbol_txt() {

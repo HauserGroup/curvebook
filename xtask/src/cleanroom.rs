@@ -417,10 +417,10 @@ mod tests {
     #[test]
     fn pzfx_export_bare_root_constant_allowed_while_open_tag_and_vendor_notices_stay_banned() {
         let dir = TestDir::new("cleanroom-pzfx-export-boundary");
-        // 1. Bare root-element constant (never `<`-prefixed) in crates/format/src/pzfx/export.rs is clean
+        // 1. Bare root-element constant (never `<`-prefixed) in crates/format-pzfx/src/export.rs is clean
         //    under cleanroom::scan and cleanroom::scan_dist_artefacts (including compiled binary .rodata).
-        dir.write("crates/format/src/pzfx/export.rs", "pub(crate) const PZFX_ROOT_ELEMENT: &str = \"GraphPadPrismFile\";\n");
-        let ok_hits = scan(dir.path(), &paths(&["crates/format/src/pzfx/export.rs"]));
+        dir.write("crates/format-pzfx/src/export.rs", "pub(crate) const PZFX_ROOT_ELEMENT: &str = \"GraphPadPrismFile\";\n");
+        let ok_hits = scan(dir.path(), &paths(&["crates/format-pzfx/src/export.rs"]));
         assert!(ok_hits.is_empty(), "bare root constant must not trip cleanroom: {ok_hits:?}");
 
         let dist_ok = TestDir::new("cleanroom-pzfx-export-dist-ok");
@@ -428,9 +428,9 @@ mod tests {
         assert!(super::scan_dist_artefacts(dist_ok.path()).unwrap().is_empty(), "compiled binary embedding bare root constant must pass cleanroom");
 
         // 2. `<`-prefixed vendor root tag, vendor copyright, and vendor creator notices MUST still be caught
-        //    even inside crates/format/src/pzfx/export.rs, as well as in fixtures, docs, and dist/ text & archives.
+        //    even inside crates/format-pzfx/src/export.rs, as well as in fixtures, docs, and dist/ text & archives.
         dir.write(
-            "crates/format/src/pzfx/export.rs",
+            "crates/format-pzfx/src/export.rs",
             "const BAD_TAG: &str = \"<GraphPadPrismFile PrismXMLVersion=\\\"5.00\\\">\";\n\
              // Copyright (c) 2026 GraphPad Software, LLC. All rights reserved.\n\
              // Created by GraphPad\n\
@@ -438,9 +438,9 @@ mod tests {
         );
         dir.write("fixtures/sample.pzfx", "<?xml version=\"1.0\"?><GraphPadPrismFile PrismXMLVersion=\"5.00\"/>\n");
         dir.write("docs/guide.md", "Example root: `<GraphPadPrismFile>`\n");
-        let bad_hits = scan(dir.path(), &paths(&["crates/format/src/pzfx/export.rs", "fixtures/sample.pzfx", "docs/guide.md"]));
-        let export_lines: Vec<usize> = bad_hits.iter().filter(|h| h.path == "crates/format/src/pzfx/export.rs").map(|h| h.line).collect();
-        assert_eq!(export_lines, vec![1, 2, 3, 4], "every violation in pzfx/export.rs must be caught: {bad_hits:?}");
+        let bad_hits = scan(dir.path(), &paths(&["crates/format-pzfx/src/export.rs", "fixtures/sample.pzfx", "docs/guide.md"]));
+        let export_lines: Vec<usize> = bad_hits.iter().filter(|h| h.path == "crates/format-pzfx/src/export.rs").map(|h| h.line).collect();
+        assert_eq!(export_lines, vec![1, 2, 3, 4], "every violation in format-pzfx/src/export.rs must be caught: {bad_hits:?}");
         assert!(bad_hits.iter().any(|h| h.path == "fixtures/sample.pzfx" && h.signature == "<GraphPadPrismFile"), "{bad_hits:?}");
         assert!(bad_hits.iter().any(|h| h.path == "docs/guide.md" && h.signature == "<GraphPadPrismFile"), "{bad_hits:?}");
 
