@@ -12,7 +12,7 @@
 //!    `sheet.json` / `sheetAttributesMap`, and populated with any resolvable `floatingNotes` as
 //!    [`GraphAnnotation::TextBox`] annotations.
 //! 2. It continues ingesting available raster `graphs/<uid>/preview.png` and supported raster
-//!    `media/<uid>.{png,jpg,tiff}` representations via [`crate::image_asset::ingest_image_asset`].
+//!    `media/<uid>.{png,jpg,tiff}` representations via [`curvebook_format_core::image_asset::ingest_image_asset`].
 //! 3. It emits one structured [`ImportWarningKind::UnsupportedGraphOrLayout`] warning per graph:
 //!    rebuilt graphs are explicitly labelled `"rebuilt from data, original styling not imported"`,
 //!    while graphs whose `inputDataSets` are empty or unresolvable emit a clear fallback warning.
@@ -27,15 +27,15 @@ use curvebook_doc::{
 };
 use curvebook_palette::{MarkerShape, Rgba8};
 
-use crate::archive::{BoundedJsonOutcome, parse_bounded_json_outcome};
-use crate::error::{BoundedImportWarnings, FormatError, ImportWarning, ImportWarningKind};
-use crate::image_asset::ingest_image_asset;
-use crate::prism::analyses::ExternalDataSetPositions;
-use crate::prism::schema::{
+use crate::analyses::ExternalDataSetPositions;
+use crate::schema::{
     ArchiveIdIndex, ExternalDocumentIndex, IdLookup, extract_media_representations, parse_archive_color, parse_note_position, parse_rich_text_value,
 };
-use crate::pzfx::{allocate_valid_unique_sheet_id, clamp_title};
-use crate::zip::ZipIndex;
+use curvebook_format_core::archive::{BoundedJsonOutcome, parse_bounded_json_outcome};
+use curvebook_format_core::error::{BoundedImportWarnings, FormatError, ImportWarning, ImportWarningKind};
+use curvebook_format_core::image_asset::ingest_image_asset;
+use curvebook_format_core::zip::ZipIndex;
+use curvebook_format_pzfx::{allocate_valid_unique_sheet_id, clamp_title};
 
 /// Explicit warning label recorded for every `.prism` graph rebuilt from open dataset bindings
 /// without decoding `graphs/<uid>/data.bin`.

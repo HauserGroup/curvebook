@@ -71,6 +71,7 @@ pub(super) fn check_source_hygiene_cached(
                 || rel.starts_with("crates/format/src/")
                 || rel.starts_with("crates/format-core/src/")
                 || rel.starts_with("crates/format-pzfx/src/")
+                || rel.starts_with("crates/format-archive/src/")
                 || matches!(rel.split('/').collect::<Vec<_>>().as_slice(), ["apps", _, "src", ..]));
         let in_inline_locale_scope = (in_ui_src && rel != "crates/ui-egui/src/i18n.rs")
             || (!exempt_process && matches!(rel.split('/').collect::<Vec<_>>().as_slice(), ["apps", _, "src", ..]));

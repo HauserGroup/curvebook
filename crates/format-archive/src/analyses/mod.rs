@@ -39,10 +39,10 @@ const MAX_CACHED_SCALARS_PER_ANALYSIS: usize = 256;
 mod tests {
     use super::import::{LivePromotionRequest, build_promoted_live_analysis};
     use super::*;
-    use crate::error::BoundedImportWarnings;
-    use crate::prism::schema::ArchiveIdIndex;
-    use crate::zip::{ZipIndex, ZipLimits, ZipReadOptions, ZipWriter};
+    use crate::schema::ArchiveIdIndex;
     use curvebook_doc::{AnalysisKind, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod, ResultProvenance, ResultStatus, SheetId};
+    use curvebook_format_core::error::BoundedImportWarnings;
+    use curvebook_format_core::zip::{ZipIndex, ZipLimits, ZipReadOptions, ZipWriter};
     use serde_json::json;
 
     #[test]

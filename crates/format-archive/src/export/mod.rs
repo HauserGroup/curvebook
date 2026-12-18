@@ -16,11 +16,11 @@ use curvebook_doc::{ConstantValue, DataSheet, FloatingNote, InfoSheet, ProjectDo
 use curvebook_palette::Rgba8;
 use serde_json::{Value, json};
 
-use crate::archive::validate_project_document;
-use crate::error::{FormatError, ImportWarning, ImportWarningKind};
-use crate::export_preflight::ExportPreflight;
-use crate::prism::schema::parse_strict_iso8601_date;
-use crate::zip::ZipWriter;
+use crate::schema::parse_strict_iso8601_date;
+use curvebook_format_core::archive::validate_project_document;
+use curvebook_format_core::error::{FormatError, ImportWarning, ImportWarningKind};
+use curvebook_format_core::export_preflight::ExportPreflight;
+use curvebook_format_core::zip::ZipWriter;
 
 use self::data::{build_replicate_json, extract_row_titles, normalize_datetime_unit, prepare_archetype_export, stream_data_sheet_csv};
 use self::preflight::push_preflight_warnings;

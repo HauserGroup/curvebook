@@ -1,9 +1,9 @@
 use curvebook_doc::{DataSheet, ResultScalarEntry, ResultSheet, TableArchetype};
 use curvebook_math::SafeClamp;
 
-use crate::error::FormatError;
-use crate::prism::schema::ArchiveIdIndex;
-use crate::zip::ZipIndex;
+use crate::schema::ArchiveIdIndex;
+use curvebook_format_core::error::FormatError;
+use curvebook_format_core::zip::ZipIndex;
 
 use super::crosswalk::{CachedBound, CachedResultDiagnostic, CachedScalarDiff, scalar_display_meta};
 use super::import::{ResolvedViewTable, load_three_hop_view_table, read_dataset_meta};

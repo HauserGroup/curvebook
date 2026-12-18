@@ -32,7 +32,9 @@ pub(super) fn scan_rust(path: &str, text: &str, out: &mut Vec<BrandHit>) {
     let (lines, mut lexer, mut scratch) = (text.lines().collect::<Vec<_>>(), RustLexer::new(text), TokenScratch::default());
     let (strict_ui, is_fmt) = (
         path.starts_with("crates/ui-egui/src/") || path.starts_with("apps/"),
-        ["crates/format/", "crates/format-pzfx/", "crates/engine/", "crates/mcp/", "apps/"].iter().any(|p| path.starts_with(p)),
+        ["crates/format/", "crates/format-pzfx/", "crates/format-archive/", "crates/engine/", "crates/mcp/", "apps/"]
+            .iter()
+            .any(|p| path.starts_with(p)),
     );
     while !lexer.is_eof() {
         if let Some((start_line, body)) = lexer.try_read_comment() {
@@ -95,7 +97,8 @@ pub(super) fn scan_rust(path: &str, text: &str, out: &mut Vec<BrandHit>) {
 fn is_format_test_container_literal(path: &str, text: &str) -> bool {
     const WORDS: &str = "zip|pzfx|bytes|open |open:|write |save |to prism|finish |import |export |expected |prism json|prism:|batch schema missing";
     let is_test = path.starts_with("tests/") || path.contains("/tests/");
-    ((text.contains("import_prism_bytes") || text.contains("export_prism_bytes")) && (path.starts_with("crates/format/") || is_test))
+    ((text.contains("import_prism_bytes") || text.contains("export_prism_bytes"))
+        && (path.starts_with("crates/format/") || path.starts_with("crates/format-archive/") || is_test))
         || ((is_test || is_prism_format_module_path(path))
             && !text.contains("Prism")
             && text.contains("prism")
@@ -109,7 +112,9 @@ fn is_canonical_format_rust_ident(path: &str, ident: &str) -> bool {
     const FORBIDDEN: &str = "style theme palette logo icon ui widget dialog like clone copy competitor vendor brand title_bar";
     const REQUIRED: &str = "zip pzfx bytes import export open report manifest file path sess host res sum opened inspect container archive cleanroom synthetic merge budget json csv bad nan legacy renamed tpl batch huge test c_prism";
     if path.starts_with("crates/ui-egui/src/")
-        || (!["crates/format/", "crates/format-pzfx/", "crates/engine/", "crates/mcp/", "apps/"].iter().any(|p| path.starts_with(p))
+        || (!["crates/format/", "crates/format-pzfx/", "crates/format-archive/", "crates/engine/", "crates/mcp/", "apps/"]
+            .iter()
+            .any(|p| path.starts_with(p))
             && !path.starts_with("tools/interop-corpus/"))
     {
         return false;
@@ -126,7 +131,7 @@ fn is_canonical_format_rust_ident(path: &str, ident: &str) -> bool {
     }
     PFX.split_ascii_whitespace().any(|p| ident.starts_with(p))
         || ident == "c_prism"
-        || (path.starts_with("crates/format/tests/") && ident.starts_with("prism_"))
+        || ((path.starts_with("crates/format/tests/") || path.starts_with("crates/format-archive/tests/")) && ident.starts_with("prism_"))
         || toks.iter().any(|t| words_has(REQUIRED, t))
 }
 

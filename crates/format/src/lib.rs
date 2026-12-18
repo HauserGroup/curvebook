@@ -8,13 +8,13 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 #![deny(clippy::indexing_slicing)]
 
+pub(crate) use curvebook_format_core::import_common;
 pub use curvebook_format_core::{archive, csv, error, export_preflight, image_asset, preamble, thumbnail, xml, zip};
-pub(crate) use curvebook_format_core::{import_common, richtext};
 
 pub mod export;
 pub mod ooxml;
 pub mod plate;
-pub mod prism;
+pub use curvebook_format_archive as prism;
 pub use curvebook_format_pzfx as pzfx;
 pub mod recovery;
 pub mod registry;

@@ -5,14 +5,14 @@ use curvebook_doc::{
 };
 use curvebook_math::SafeClamp;
 
-use crate::archive::{BoundedJsonOutcome, parse_bounded_json_outcome};
-use crate::csv::{CsvOptions, parse_delimited_records};
-use crate::error::{BoundedImportWarnings, FormatError, ImportWarning, ImportWarningKind};
-use crate::prism::schema::{
+use crate::schema::{
     ArchiveIdIndex, ExternalDataSetJson, ExternalDataSheetJson, ExternalDocumentIndex, IdLookup, parse_archive_color, parse_rich_text_value,
 };
-use crate::pzfx::{allocate_valid_unique_sheet_id, clamp_title};
-use crate::zip::ZipIndex;
+use curvebook_format_core::archive::{BoundedJsonOutcome, parse_bounded_json_outcome};
+use curvebook_format_core::csv::{CsvOptions, parse_delimited_records};
+use curvebook_format_core::error::{BoundedImportWarnings, FormatError, ImportWarning, ImportWarningKind};
+use curvebook_format_core::zip::ZipIndex;
+use curvebook_format_pzfx::{allocate_valid_unique_sheet_id, clamp_title};
 
 use super::crosswalk::{ImportedAnalysisFallback, PromotedAnalysisRef, TranslatedAnalysis, extract_cached_analysis_reference_with_params};
 use super::registry::{AnalysisVerificationStatus, find_analysis_mapping};
