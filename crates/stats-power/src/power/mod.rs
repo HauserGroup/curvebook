@@ -67,7 +67,7 @@ use curvebook_math::roots::RootOptions;
 use curvebook_math::sum::SummaryMoments;
 use serde::{Deserialize, Serialize};
 
-use crate::error::StatsError;
+use curvebook_stats_core::error::StatsError;
 
 pub(super) const MAX_CONTINUOUS_N: f64 = 1e12;
 pub(super) const MIN_WELCH_CONTINUOUS_N: f64 = 2.0;

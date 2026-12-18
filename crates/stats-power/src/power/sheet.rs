@@ -20,8 +20,10 @@ use super::{
     OneSidedDirection, PowerAnalysisRequest, PowerAnalysisResult, PowerCurvePoint, PowerEffectSpec, PowerSolveTarget, PowerTestFamily,
     SensitivityCell, SurvivalPowerMethod, TailMode, TwoProportionsMethod, design_analysis_supports_family, retrodesign, retrodesign_range,
 };
-use crate::common::{build_tab, checklist_item, count_cell, init_result_sheet, num_cell, opt_num_cell, push_scalar, sanitize_result_sheet_floats};
-use crate::error::StatsError;
+use curvebook_stats_core::common::{
+    build_tab, checklist_item, count_cell, init_result_sheet, num_cell, opt_num_cell, push_scalar, sanitize_result_sheet_floats,
+};
+use curvebook_stats_core::error::StatsError;
 
 // ============================================================================
 // Integer Ceiling, Metadata Extraction & Public API

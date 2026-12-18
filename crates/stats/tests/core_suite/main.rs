@@ -24,8 +24,6 @@ mod multivariate;
 mod null_calibration_and_symmetry;
 mod parity_g3_g7;
 mod parity_g8_barnard_pb_mi;
-mod power_and_roc;
-mod power_oracle;
 mod prop_stats;
 mod relations;
 mod robust_spread_and_shift;

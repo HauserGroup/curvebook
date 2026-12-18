@@ -25,7 +25,7 @@ use curvebook_math::SafeClamp;
 use curvebook_math::dist::{norm_pdf, norm_sf, student_t_ln_pdf, student_t_sf, student_t_two_sided_isf};
 use serde::{Deserialize, Serialize};
 
-use crate::error::StatsError;
+use curvebook_stats_core::error::StatsError;
 
 /// Default number of grid points when sweeping a plausible range `[D_min, D_max]`.
 pub const DEFAULT_RANGE_SWEEP_POINTS: usize = 11;

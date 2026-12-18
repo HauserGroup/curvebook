@@ -5,7 +5,7 @@ use super::{
     OneSidedDirection, PowerAnalysisRequest, PowerEffectSpec, PowerSolveTarget, PowerTestFamily, SurvivalPowerMethod, TailMode, TwoProportionsMethod,
     cohens_d_from_means, cohens_f_from_means, cohens_f2_from_r_squared, cohens_f2_from_slope, cohens_h,
 };
-use crate::error::StatsError;
+use curvebook_stats_core::error::StatsError;
 
 // ============================================================================
 // Internal Resolved Representation & Validation

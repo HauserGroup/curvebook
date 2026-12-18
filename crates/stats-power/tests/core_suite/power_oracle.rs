@@ -1,5 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-//! Decision D1 Numerical Verification Oracle Suite for `curvebook_stats::power`.
+//! Decision D1 Numerical Verification Oracle Suite for `curvebook_stats_power::power`.
 //!
 //! Reference provenance:
 //! - Independent base `R 4.5.2 (2025-10-31)` `stats::power.t.test`, `stats::power.anova.test`,
@@ -9,8 +9,8 @@
 //!   for the Behavioral Sciences* (2nd ed., Lawrence Erlbaum); Fleiss (1981) *Statistical Methods
 //!   for Rates and Proportions* (2nd ed., Wiley); Fisher (1921) *Metron* 1:3–32.
 
-use curvebook_stats::StatsError;
-use curvebook_stats::power::{
+use curvebook_stats_power::StatsError;
+use curvebook_stats_power::power::{
     CorrelationPowerMethod, DesignAnalysisOutcome, OneSidedDirection, PowerAnalysisRequest, PowerEffectSpec, PowerSolveTarget, PowerTestFamily,
     TailMode, TwoProportionsMethod, cohens_h, compute_power_curve, compute_sensitivity_table, retrodesign, retrodesign_range, solve_power,
 };
@@ -18,7 +18,7 @@ use curvebook_stats::power::{
 use curvebook_testkit::oracle::CaseFile;
 
 fn load_oracles() -> CaseFile {
-    CaseFile::from_json_str("power.json", include_str!("../oracles/power.json")).unwrap()
+    CaseFile::from_json_str("power.json", include_str!("../../../stats/tests/oracles/power.json")).unwrap()
 }
 
 #[test]
@@ -441,7 +441,7 @@ fn regression_logrank_target_events_mutual_exclusivity() {
 
 #[test]
 fn oracle_retrodesign_gelman_carlin_published_and_scipy_finite_df() {
-    let oracles = CaseFile::from_json_str("retrodesign.json", include_str!("../oracles/retrodesign.json")).unwrap();
+    let oracles = CaseFile::from_json_str("retrodesign.json", include_str!("../../../stats/tests/oracles/retrodesign.json")).unwrap();
 
     // Published Gelman & Carlin (2014) normal-case benchmarks (pp. 643, 646)
     let p643 = retrodesign(2.8, 1.0, 0.05, f64::INFINITY).unwrap();

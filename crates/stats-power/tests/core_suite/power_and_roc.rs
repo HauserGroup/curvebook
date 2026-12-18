@@ -2,8 +2,8 @@
 
 use crate::common::{assert_close, col_sheet, run_kind};
 use curvebook_doc::{AnalysisKind, PowerAnalysisSpec};
-use curvebook_stats::StatsError;
-use curvebook_stats::power::{
+use curvebook_stats_power::StatsError;
+use curvebook_stats_power::power::{
     CorrelationPowerMethod, MAX_POWER_CURVE_POINTS, OneSidedDirection, PowerAnalysisRequest, PowerEffectSpec, PowerSolveTarget, PowerTestFamily,
     TailMode, TwoProportionsMethod, compute_power_curve, compute_sensitivity_table, solve_power,
 };
@@ -62,7 +62,7 @@ fn audit_41_power_cohens_h_welch_allocation_bounds_and_mde() {
     .unwrap();
     let sm_oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
         "scipy_statsmodels_oracles.json",
-        include_str!("../oracles/scipy_statsmodels_oracles.json"),
+        include_str!("../../../stats/tests/oracles/scipy_statsmodels_oracles.json"),
     )
     .unwrap();
     sm_oracles.assert_case(
@@ -294,7 +294,7 @@ fn audit_fa_sec05_08_power_one_sided_mde_and_bounds() {
     assert_eq!((trap.n_per_group, trap.n_group2), (51, Some(3)));
     let oracles = curvebook_testkit::oracle::CaseFile::from_json_str(
         "scipy_statsmodels_oracles.json",
-        include_str!("../oracles/scipy_statsmodels_oracles.json"),
+        include_str!("../../../stats/tests/oracles/scipy_statsmodels_oracles.json"),
     )
     .unwrap();
     oracles.assert_single("two_proportions_pooled_null_unpooled_alt_51_3", trap.achieved_power);
@@ -772,7 +772,7 @@ fn planned_power_labels_and_planning_only_note_replace_achieved_power() {
         AnalysisKind, AnalysisSpec, ColumnDesignHint, ColumnTable, DataSheet, PowerAnalysisSpec, PowerEffectSpec as DocPowerEffectSpec, SheetId,
         TableArchetype,
     };
-    use curvebook_stats::power::{POWER_PLANNING_ONLY_NOTE, run_power_analysis};
+    use curvebook_stats_power::power::{POWER_PLANNING_ONLY_NOTE, run_power_analysis};
 
     // 1. Equal two-group design -> "Power at n = ..."
     let eq = solve_power(&PowerAnalysisRequest::unpaired_t(0.8, 0.05, 0.80)).unwrap();
