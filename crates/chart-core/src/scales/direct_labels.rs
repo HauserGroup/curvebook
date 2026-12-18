@@ -114,6 +114,51 @@ pub(crate) fn nudge_vertical_positions(anchors_y: &[f64], y_min: f64, y_max: f64
 /// Returns `true` when all candidates fit without colliding or clipping and have been emitted into
 /// `scene.primitives` and `scene.direct_labels` (so the caller should suppress the redundant
 /// legend). Returns `false` when the graph should fall back to the standard legend (`F5.8`).
+fn relative_luminance(c: Rgba8) -> f64 {
+    fn channel(u: u8) -> f64 {
+        let s = f64::from(u) / 255.0;
+        if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+    }
+    0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b)
+}
+
+fn contrast_ratio(a: Rgba8, b: Rgba8) -> f64 {
+    let la = relative_luminance(a);
+    let lb = relative_luminance(b);
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Darken light series colours (such as yellow-amber) when painted as direct text labels on light
+/// paper so they meet WCAG AA (`>= 4.5:1`) while preserving their hue.
+fn ensure_direct_label_contrast(color: Rgba8, bg: Rgba8) -> Rgba8 {
+    const MIN_CONTRAST: f64 = 4.5;
+    if contrast_ratio(color, bg) >= MIN_CONTRAST {
+        return color;
+    }
+    let bg_light = relative_luminance(bg) >= 0.5;
+    let target = if bg_light { 0.0_f64 } else { 255.0_f64 };
+    let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+    let mut best = color;
+    for _ in 0..16 {
+        let t = 0.5 * (lo + hi);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let cand = Rgba8::rgba(
+            (f64::from(color.r) + (target - f64::from(color.r)) * t).round().clamp_or_lo(0.0, 255.0) as u8,
+            (f64::from(color.g) + (target - f64::from(color.g)) * t).round().clamp_or_lo(0.0, 255.0) as u8,
+            (f64::from(color.b) + (target - f64::from(color.b)) * t).round().clamp_or_lo(0.0, 255.0) as u8,
+            color.a,
+        );
+        if contrast_ratio(cand, bg) >= MIN_CONTRAST {
+            best = cand;
+            hi = t;
+        } else {
+            lo = t;
+        }
+    }
+    best
+}
+
 pub(crate) fn try_place_and_render_direct_labels(
     scene: &mut ChartScene,
     spec: &GraphSpec,
@@ -212,13 +257,14 @@ pub(crate) fn try_place_and_render_direct_labels(
             PointPt::new((default_anchor_pt.x + dx).clamp_or_lo(2.0, max_x), (default_anchor_pt.y + dy).clamp_or_lo(min_base_y, max_base_y));
         let bounds_pt = RectPt::new(anchor_pt.x, anchor_pt.y - ascent, width_pt.max(12.0), ascent + below_base);
 
+        let label_color = ensure_direct_label_contrast(cand.color, scene.background.unwrap_or(Rgba8::WHITE));
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich: rich.clone(),
             anchor_pt,
             anchor: TextAnchor::Start,
             font_size_pt,
             rotation_deg: 0.0,
-            color: cand.color,
+            color: label_color,
         }));
         scene.direct_labels.push(DirectLabelMeta {
             series_index: cand.series_index,
@@ -226,7 +272,7 @@ pub(crate) fn try_place_and_render_direct_labels(
             default_anchor_pt,
             anchor_pt,
             bounds_pt,
-            color: cand.color,
+            color: label_color,
         });
     }
 

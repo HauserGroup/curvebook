@@ -46,8 +46,21 @@ pub(in crate::egui_shell::data_grid) fn multi_text_style(
 }
 
 pub(in crate::egui_shell::data_grid) fn render_ellipsized_text(ui: &Ui, clip_rect: Rect, text: &str, style: CellTextStyle) -> (bool, Rect) {
+    render_ellipsized_text_in_layout(ui, clip_rect, clip_rect, text, style)
+}
+
+/// Paint ellipsized cell/header text inside `clip_rect`, suppressing noisy `"…"` stubs when a
+/// horizontally scrolled column is clipped to a narrow sliver (`< 24 pt`) at the viewport edge.
+pub(in crate::egui_shell::data_grid) fn render_ellipsized_text_in_layout(
+    ui: &Ui,
+    layout_rect: Rect,
+    clip_rect: Rect,
+    text: &str,
+    style: CellTextStyle,
+) -> (bool, Rect) {
+    let is_narrow_scrolled_sliver = clip_rect.width() + 1.0 < layout_rect.width() && clip_rect.width() < 24.0;
     let max_w = clip_rect.width() - CELL_PAD_X_PT * 2.0;
-    if text.is_empty() || max_w <= 1.0 || clip_rect.height() <= 2.0 {
+    if text.is_empty() || is_narrow_scrolled_sliver || max_w <= 1.0 || clip_rect.height() <= 2.0 {
         return (false, Rect::NOTHING);
     }
     let mut job = LayoutJob::single_section(

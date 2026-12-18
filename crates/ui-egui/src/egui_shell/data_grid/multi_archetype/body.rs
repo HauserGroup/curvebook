@@ -22,7 +22,7 @@ use super::super::shared::{
     MultiGridFrameState, MultiGridGeom, SelectionFastLookup, alt_row_fill, compute_visible_range, effective_column_display_decimals,
     format_calc_cell_auto_into, format_cell_into_with_decimals, initial_edit_text_for_cell, is_linked_region_broken, is_multi_click_edit,
     link_border_color32, multi_text_style, paint_exclusion_corner_marker, paint_find_highlight, paint_linked_perimeter_edges,
-    paint_selection_perimeter_overlay, render_ellipsized_text, set_grid_focus_active, table_display_decimals,
+    paint_selection_perimeter_overlay, render_ellipsized_text, render_ellipsized_text_in_layout, set_grid_focus_active, table_display_decimals,
 };
 
 pub(super) struct MultiBodyOut {
@@ -584,8 +584,9 @@ fn paint_single_multi_data_cell(
         } else {
             tokens.text_primary
         };
-        let (was_elided, _) = render_ellipsized_text(
+        let (was_elided, _) = render_ellipsized_text_in_layout(
             body_ui,
+            raw_cell_r.shrink2(vec2(5.0, 1.0)),
             clipped.shrink2(vec2(5.0, 1.0)),
             dbuf.text_buf,
             multi_text_style(

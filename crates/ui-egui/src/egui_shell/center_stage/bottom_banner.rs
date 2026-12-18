@@ -402,13 +402,7 @@ fn bottom_banner_summary_text(app: &UiApp, kind: &BottomBannerKind) -> String {
     }
 }
 
-pub(super) fn measure_bottom_banner_height_pt(
-    ctx: &egui::Context,
-    app: &UiApp,
-    kind: &BottomBannerKind,
-    stage_w_pt: f32,
-    tokens: &Tokens,
-) -> f32 {
+pub(super) fn measure_bottom_banner_height_pt(ctx: &egui::Context, app: &UiApp, kind: &BottomBannerKind, stage_w_pt: f32, tokens: &Tokens) -> f32 {
     let (_, text_reserve) = bottom_banner_text_reserve(app, kind);
     let inner_w = (stage_w_pt - 18.0).max(120.0);
     let text_budget = (inner_w - 22.0 - text_reserve).max(90.0);
@@ -851,8 +845,6 @@ mod tests {
     #[test]
     fn cb_1330_reopen_rollup_cache_reuses_arc_and_invalidates_on_mutation_seq() {
         use std::sync::Arc;
-
-use curvebook_math::SafeClamp;
 
         let mut app = super::UiApp::new();
         let ctx = egui::Context::default();
