@@ -1141,6 +1141,10 @@ fn duration_to_ms(dur: Duration) -> u64 {
 }
 
 #[cfg(test)]
+#[path = "process_tests.rs"]
+mod env_tests;
+
+#[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
 
@@ -1310,60 +1314,6 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, PlatformError::OutputLimitExceeded { stream: "stdout", limit_bytes: 512, .. }));
         assert!(start.elapsed() < Duration::from_secs(2));
-    }
-
-    #[test]
-    fn sanitized_environment_strips_secrets_loader_vars_and_untrusted_path() {
-        use std::ffi::OsString;
-
-        use super::{build_sanitized_env_from, local_host_fingerprint};
-
-        let fake_parent = vec![
-            (OsString::from("LD_PRELOAD"), OsString::from("/tmp/evil.so")),
-            (OsString::from("LD_LIBRARY_PATH"), OsString::from("/tmp/evil-lib")),
-            (OsString::from("DYLD_INSERT_LIBRARIES"), OsString::from("/tmp/evil.dylib")),
-            (OsString::from("DYLD_LIBRARY_PATH"), OsString::from("/tmp/evil-dyld")),
-            (OsString::from("DYLD_FRAMEWORK_PATH"), OsString::from("/tmp/evil-fw")),
-            (OsString::from("CURVEBOOK_CONTROL_TOKEN"), OsString::from("secret-control-token")),
-            (OsString::from("AWS_SECRET_ACCESS_KEY"), OsString::from("aws-secret")),
-            (OsString::from("GITHUB_TOKEN"), OsString::from("dummy-git-credential-placeholder")),
-            (OsString::from("ARBITRARY_USER_VAR"), OsString::from("leaked")),
-            (OsString::from("PATH"), OsString::from("/tmp/attacker-bin:/usr/bin:/bin")),
-            (OsString::from("LANG"), OsString::from("en_US.UTF-8")),
-            (OsString::from("TMPDIR"), OsString::from("/tmp/safe-sub")),
-            (OsString::from("HOME"), OsString::from("/tmp/../escape")),
-        ];
-        let overrides = vec![(String::from("EXPLICIT_KEY"), String::from("explicit-val"))];
-        let removals = vec![String::from("TMPDIR")];
-        let env = build_sanitized_env_from(fake_parent, &overrides, &removals);
-
-        for forbidden in [
-            "LD_PRELOAD",
-            "LD_LIBRARY_PATH",
-            "DYLD_INSERT_LIBRARIES",
-            "DYLD_LIBRARY_PATH",
-            "DYLD_FRAMEWORK_PATH",
-            "CURVEBOOK_CONTROL_TOKEN",
-            "AWS_SECRET_ACCESS_KEY",
-            "GITHUB_TOKEN",
-            "ARBITRARY_USER_VAR",
-            "TMPDIR",
-            "HOME",
-        ] {
-            assert!(!env.iter().any(|(k, _)| k == forbidden), "forbidden variable `{forbidden}` leaked into child env: {env:?}");
-        }
-        let path_val = env.iter().find(|(k, _)| k.eq_ignore_ascii_case("PATH")).map(|(_, v)| v.as_str()).expect("pinned PATH present");
-        assert!(!path_val.contains("attacker-bin"), "untrusted parent PATH leaked: {path_val}");
-        assert!(env.iter().any(|(k, v)| k == "EXPLICIT_KEY" && v == "explicit-val"));
-        #[cfg(unix)]
-        {
-            assert_eq!(path_val, "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/run/current-system/sw/bin:/run/current-system/profile/bin");
-            assert!(env.iter().any(|(k, v)| k == "LANG" && v == "en_US.UTF-8"));
-        }
-
-        let fp = local_host_fingerprint().expect("native host fingerprint");
-        assert!(fp.starts_with(std::env::consts::OS));
-        assert!(fp.split(':').count() >= 3);
     }
 
     #[cfg(unix)]

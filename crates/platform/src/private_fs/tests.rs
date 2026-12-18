@@ -106,6 +106,19 @@ fn validate_sddl_inspects_conditional_and_object_allow_aces() {
     let cond_bad = format!("O:{USER_SID}D:P(A;;FA;;;{USER_SID})(XA;;FR;;;WD;(WIN://SYSAPPID Contains \"x\"))");
     assert!(validate_windows_private_sddl(&cond_bad, USER_SID, WindowsPrivateObjectKind::Directory).is_err());
 
+    let cond_ok = format!("O:{USER_SID}D:P(XA;;FA;;;{USER_SID};(WIN://SYSAPPID Contains \"x\"))");
+    assert_eq!(validate_windows_private_sddl(&cond_ok, USER_SID, WindowsPrivateObjectKind::Directory), Ok(()));
+
+    let cond_unclosed = format!("O:{USER_SID}D:P(XA;;FA;;;{USER_SID};(WIN://SYSAPPID Contains \"x\")");
+    let unclosed_err = validate_windows_private_sddl(&cond_unclosed, USER_SID, WindowsPrivateObjectKind::Directory).unwrap_err();
+    assert!(unclosed_err.to_string().contains("unclosed"), "expected unclosed parenthesis error, got `{unclosed_err}`");
+
+    let empty_type = format!("O:{USER_SID}D:P(;OICI;FA;;;{USER_SID})");
+    assert!(validate_windows_private_sddl(&empty_type, USER_SID, WindowsPrivateObjectKind::Directory).is_err());
+
+    let empty_trustee = format!("O:{USER_SID}D:P(A;;FA;;;{USER_SID})(A;OICI;FA;;;)");
+    assert!(validate_windows_private_sddl(&empty_trustee, USER_SID, WindowsPrivateObjectKind::Directory).is_err());
+
     let obj_bad = format!("O:{USER_SID}D:P(A;;FA;;;{USER_SID})(OA;;FR;;;BU)");
     assert!(validate_windows_private_sddl(&obj_bad, USER_SID, WindowsPrivateObjectKind::Directory).is_err());
 }
@@ -143,7 +156,9 @@ mod unix_tests {
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use super::super::unix::{ensure_private_secret_dir_unix_with_hook, is_unix_single_user_private_group};
+    use super::super::unix::{
+        ensure_private_secret_dir_unix_with_hook, is_unix_single_user_private_group, read_private_secret_file_unix, verify_unix_dir_checked,
+    };
     use super::*;
 
     fn unique_test_dir(tag: &str) -> PathBuf {
@@ -337,6 +352,119 @@ mod unix_tests {
         // Restore write permission if rollback couldn't remove read-only parent (Unix allows removing an empty 0o500 dir from writable `root`!).
         assert!(!rb_parent.exists(), "rollback must remove newly created empty parent directory");
         assert!(root.exists(), "existing ancestor root must be preserved");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn verify_unix_dir_checked_isolates_mode_masks_and_single_fault_guards() {
+        let root = unique_test_dir("unix-dir-checked");
+        let uid = current_unix_uid().unwrap();
+
+        // Missing directory: allowed only when must_exist == false.
+        let missing = root.join("does-not-exist");
+        assert_eq!(verify_unix_dir_checked(&missing, uid, "secret dir", false, 0o077), Ok(()));
+        let (perm_denied, missing_err) = verify_unix_dir_checked(&missing, uid, "secret dir", true, 0o077).unwrap_err();
+        assert!(!perm_denied);
+        assert!(matches!(missing_err, PlatformError::Io { .. }));
+
+        // Non-NotFound inspection error (PermissionDenied inside 0o000 parent) must fail even when must_exist == false.
+        let locked_parent = root.join("locked-parent");
+        std::fs::create_dir(&locked_parent).unwrap();
+        std::fs::set_permissions(&locked_parent, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let unsearchable_child = locked_parent.join("child");
+        let locked_res = verify_unix_dir_checked(&unsearchable_child, uid, "secret dir", false, 0o077);
+        std::fs::set_permissions(&locked_parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (is_perm_denied, locked_err) = locked_res.unwrap_err();
+        assert!(is_perm_denied, "PermissionDenied must set is_perm_denied=true");
+        assert!(matches!(locked_err, PlatformError::Io { .. }));
+
+        // Regular file (non-symlink, non-directory) is rejected.
+        let regular_file = root.join("not-a-dir");
+        std::fs::write(&regular_file, b"x").unwrap();
+        std::fs::set_permissions(&regular_file, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (file_perm, file_err) = verify_unix_dir_checked(&regular_file, uid, "secret dir", true, 0o077).unwrap_err();
+        assert!(!file_perm);
+        assert!(matches!(file_err, PlatformError::InvalidPath { .. }));
+
+        // Mode-mask checks: 0o077 vs 0o002 vs 0o022.
+        let dir = root.join("mode-dir");
+        std::fs::create_dir(&dir).unwrap();
+
+        // Wrong UID check.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (uid_perm, uid_err) = verify_unix_dir_checked(&dir, uid.wrapping_add(1), "secret dir", true, 0o077).unwrap_err();
+        assert!(!uid_perm);
+        assert!(matches!(uid_err, PlatformError::InvalidPath { .. }));
+
+        // 0o700 passes all masks.
+        assert_eq!(verify_unix_dir_checked(&dir, uid, "secret dir", true, 0o077), Ok(()));
+
+        // 0o750 (group-readable, not world-writable): rejected under 0o077 with "must be private 0700", allowed under 0o002 and 0o022.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o750)).unwrap();
+        assert_eq!(verify_unix_dir_checked(&dir, uid, "secret dir", true, 0o002), Ok(()));
+        assert_eq!(verify_unix_dir_checked(&dir, uid, "secret dir", true, 0o022), Ok(()));
+        let (perm_077, err_077) = verify_unix_dir_checked(&dir, uid, "secret dir", true, 0o077).unwrap_err();
+        assert!(!perm_077);
+        assert!(err_077.to_string().contains("must be private 0700"), "expected 0o077 message, got `{err_077}`");
+
+        // 0o775 (group-writable, not world-writable): allowed under 0o002, rejected under 0o022.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o775)).unwrap();
+        assert_eq!(verify_unix_dir_checked(&dir, uid, "secret dir", true, 0o002), Ok(()));
+        let (perm_022, err_022) = verify_unix_dir_checked(&dir, uid, "secret dir", true, 0o022).unwrap_err();
+        assert!(!perm_022);
+        assert!(err_022.to_string().contains("must not be group/world-writable"), "expected 0o022 message, got `{err_022}`");
+
+        // 0o777 (world-writable): rejected under 0o002 with "must not be world-writable".
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let (perm_002, err_002) = verify_unix_dir_checked(&dir, uid, "secret dir", true, 0o002).unwrap_err();
+        assert!(!perm_002);
+        assert!(err_002.to_string().contains("must not be world-writable"), "expected 0o002 message, got `{err_002}`");
+
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn read_private_secret_file_unix_isolates_single_fault_guards() {
+        let root = unique_test_dir("unix-read-secret");
+
+        // Non-NotFound metadata error (PermissionDenied inside 0o000 parent) must return Io error, not Ok(None).
+        let locked = root.join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let locked_res = read_private_secret_file_unix(&locked.join("control.token"), 128);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(locked_res, Err(PlatformError::Io { .. })));
+
+        // Non-regular, non-symlink entry (0o600 directory) is rejected at the pre-open file-type guard.
+        let fake_dir = root.join("dir-as-token");
+        std::fs::create_dir(&fake_dir).unwrap();
+        std::fs::set_permissions(&fake_dir, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let dir_err = read_private_secret_file_unix(&fake_dir, 128).unwrap_err();
+        std::fs::set_permissions(&fake_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            matches!(dir_err, PlatformError::InvalidPath { ref reason } if reason.contains("refusing unsafe symlink or non-regular")),
+            "expected pre-open non-regular rejection, got {dir_err:?}"
+        );
+
+        // Exact-size boundary: len == max_bytes succeeds; len == max_bytes + 1 fails with FileTooLarge.
+        let token = root.join("exact.token");
+        std::fs::write(&token, b"abcd").unwrap();
+        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(read_private_secret_file_unix(&token, 4).unwrap(), Some(b"abcd".to_vec()));
+        let too_large = read_private_secret_file_unix(&token, 3).unwrap_err();
+        assert!(matches!(too_large, PlatformError::FileTooLarge { actual_bytes: Some(4), limit_bytes: 3, .. }));
+
+        // Group-readable (0o640) and world-readable (0o604) files are rejected.
+        for bad_mode in [0o640, 0o604] {
+            std::fs::set_permissions(&token, std::fs::Permissions::from_mode(bad_mode)).unwrap();
+            let err = read_private_secret_file_unix(&token, 128).unwrap_err();
+            assert!(
+                matches!(err, PlatformError::InvalidPath { ref reason } if reason.contains("group/world permissions")),
+                "mode {bad_mode:04o} should fail with group/world permissions error, got {err:?}"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&root);
     }
