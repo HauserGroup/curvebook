@@ -10,8 +10,9 @@ use super::agg::{MomentsAgg, SwagWindow};
 use super::builtins::{check_arity, cmp_text_case_insensitive, take_or_clone_slot_value};
 use super::context::{FormulaContext, FormulaValue, MAX_WINDOW_KEY_BYTES, SORT_OP_CHARGE_BATCH, ScalarOnlyContext, ensure_scalar_only_expr};
 use super::eval::{EvalRuntime, eval_column_expr_shared_with_runtime, eval_expr_slot_with_runtime};
-use crate::error::TransformError;
-use crate::formula::parser::{Expr, FrameBound, NullsOrder, OrderByExpr, SortDirection, VarRef, WindowFrame, WindowSpec};
+use curvebook_transform_core::TransformError;
+
+use crate::parser::{Expr, FrameBound, NullsOrder, OrderByExpr, SortDirection, VarRef, WindowFrame, WindowSpec};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum PartitionKeyPart {
@@ -1054,9 +1055,9 @@ mod guard_tests {
     use std::rc::Rc;
 
     use super::{MAX_WINDOW_KEY_BYTES, ResolvedBound, WindowKeyBudget, validate_resolved_frame};
-    use crate::error::TransformError;
-    use crate::formula::context::{FormulaEvalBudget, FormulaValue};
-    use crate::formula::eval::EvalRuntime;
+    use crate::context::{FormulaEvalBudget, FormulaValue};
+    use crate::eval::EvalRuntime;
+    use curvebook_transform_core::TransformError;
 
     #[test]
     fn window_key_budget_record_rejects_over_limit() {

@@ -23,6 +23,7 @@ pub const NUMERICAL_SRC_DIRS: &[&str] = &[
     "crates/stats/src",
     "crates/fit/src",
     "crates/transform-core/src",
+    "crates/transform-formula/src",
     "crates/transform/src",
 ];
 pub(super) const ORACLE_CRATE_DIRS: &[&str] = &[
@@ -34,6 +35,7 @@ pub(super) const ORACLE_CRATE_DIRS: &[&str] = &[
     "crates/stats",
     "crates/fit",
     "crates/transform-core",
+    "crates/transform-formula",
     "crates/transform",
     "crates/chart",
     "crates/engine",
@@ -80,11 +82,11 @@ pub const ALLOWLIST: &[AllowlistedModule] = &[
     allow("crates/transform/src/import.rs", "Four-stage delimited/linked cell import, range placement, and sheet-link cycle detection"),
     allow("crates/transform/src/plate.rs", "96/384-well microplate grid indexing and .cbtemplate JSON codec"),
     allow("crates/transform/src/tidy.rs", "Tidy long-format table pivoting into wide CurveBook archetypes"),
-    allow("crates/transform/src/formula/mod.rs", "Formula-engine submodule declarations and re-exports only"),
-    allow("crates/transform/src/formula/parser.rs", "Formula lexer, AST types, and Pratt recursive-descent expression parser"),
-    allow("crates/transform/src/formula/dag.rs", "Formula column-dependency extraction and topological DAG scheduling"),
-    allow("crates/transform/src/formula/context.rs", "Formula evaluation budget, value representation, and table context adapters"),
-    allow("crates/transform/src/formula/eval.rs", "Spreadsheet expression/window interpreter delegating math to cited curvebook_math"),
+    allow("crates/transform-formula/src/lib.rs", "Formula-engine submodule declarations and re-exports only"),
+    allow("crates/transform-formula/src/parser.rs", "Formula lexer, AST types, and Pratt recursive-descent expression parser"),
+    allow("crates/transform-formula/src/dag.rs", "Formula column-dependency extraction and topological DAG scheduling"),
+    allow("crates/transform-formula/src/context.rs", "Formula evaluation budget, value representation, and table context adapters"),
+    allow("crates/transform-formula/src/eval.rs", "Spreadsheet expression/window interpreter delegating math to cited curvebook_math"),
     allow("crates/transform/src/ops/mod.rs", "TransformAnalysisSpec and AnalysisSpec dispatcher"),
     allow("crates/transform/src/ops/transpose.rs", "Table transposition plumbing"),
     allow("crates/transform/src/ops/prune.rs", "Row decimation, sliding-window aggregation, and min/max envelope downsampling"),
@@ -357,6 +359,10 @@ mod tests {
             ("crates/fit/src/lib.rs", "//! Marquardt (1963).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
             (
                 "crates/transform-core/src/lib.rs",
+                "//! Savitzky & Golay (1964).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n",
+            ),
+            (
+                "crates/transform-formula/src/lib.rs",
                 "//! Savitzky & Golay (1964).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n",
             ),
             ("crates/transform/src/lib.rs", "//! Savitzky & Golay (1964).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),

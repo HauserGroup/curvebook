@@ -8,8 +8,9 @@ use super::builtins::{eq_text_case_insensitive, is_non_empty_value};
 use super::context::{FormulaContext, FormulaValue};
 use super::eval::{EvalRuntime, SharedValues, broadcast_formula_value, eval_column_expr_shared_with_runtime};
 use super::window::{ResolvedFrame, eval_scalar_const_arg, eval_where_mask, prepare_partitions_and_order};
-use crate::error::TransformError;
-use crate::formula::parser::{BinaryOp, Expr, UnaryOp, VarRef, WindowSpec};
+use curvebook_transform_core::TransformError;
+
+use crate::parser::{BinaryOp, Expr, UnaryOp, VarRef, WindowSpec};
 
 fn is_condition_ast(expr: &Expr) -> bool {
     match expr {

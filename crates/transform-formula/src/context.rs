@@ -6,8 +6,9 @@ use curvebook_doc::{Cell, CellValue, DataSheet, InfoSheet, MultipleVariablesTabl
 use curvebook_math::sum;
 
 use super::builtins::{is_math_constant, reserved_literal};
-use crate::error::TransformError;
-use crate::formula::parser::{Expr, VarRef};
+use curvebook_transform_core::TransformError;
+
+use crate::parser::{Expr, VarRef};
 
 /// Upper memory budget (64 MiB) for materialized text values across calculated-column formula evaluations.
 pub const MAX_MATERIALIZED_TEXT_BYTES: usize = 64 * 1024 * 1024;
@@ -813,7 +814,7 @@ mod guard_tests {
     use curvebook_doc::{Cell, MultipleVariablesTable};
 
     use super::{FormulaContext, MultipleVariablesContext, is_scalar_disallowed_column_ident};
-    use crate::error::TransformError;
+    use curvebook_transform_core::TransformError;
 
     #[test]
     fn mv_context_validate_context_rejects_ragged_table() {
