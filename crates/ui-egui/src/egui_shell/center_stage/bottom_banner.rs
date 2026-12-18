@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use curvebook_math::SafeClamp;
+
 use crate::egui_shell::status_footer::links::{ProjectReopenRollup, collect_project_reopen_rollup};
 
 use super::{
@@ -354,6 +356,69 @@ pub(super) struct BottomBannerSpec<'a> {
     pub(super) enabled: bool,
 }
 
+fn bottom_banner_text_reserve(app: &UiApp, kind: &BottomBannerKind) -> (bool, f32) {
+    let is_nl_result = match kind {
+        BottomBannerKind::ResultDiagnostic { sheet_id, .. } => {
+            app.document().result_sheet(sheet_id).is_some_and(|rs| matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::NonlinearRegression(_)))
+        }
+        _ => false,
+    };
+    let text_reserve = if is_nl_result {
+        345.0
+    } else if matches!(kind, BottomBannerKind::ProjectReopenRollup { .. }) {
+        330.0
+    } else {
+        195.0
+    };
+    (is_nl_result, text_reserve)
+}
+
+fn bottom_banner_summary_text(app: &UiApp, kind: &BottomBannerKind) -> String {
+    let locale = app.locale.as_str();
+    match kind {
+        BottomBannerKind::ResultDiagnostic { banner, .. } => quiet_result_note_text(&banner.summary, "Assumption check"),
+        BottomBannerKind::GraphClipping { count, notices, .. } => {
+            let unconverged_count = notices.iter().filter(|n| n.code == "unconverged_fitted_curve").count();
+            if unconverged_count > 0 && unconverged_count == notices.len() {
+                if unconverged_count == 1 {
+                    tr(locale, "banner.fit_unconverged_one").to_owned()
+                } else {
+                    format!("{}: {unconverged_count}", tr(locale, "banner.fit_unconverged_many"))
+                }
+            } else if unconverged_count > 0 {
+                format!("{count} {}", tr(locale, "banner.chart_fit_notices"))
+            } else {
+                format!("{count} {}", tr(locale, "banner.chart_clipping_notices"))
+            }
+        }
+        BottomBannerKind::GraphAdvisory { advisories, .. } => match advisories.as_slice() {
+            [single] => format!("{}: {}", tr(locale, "banner.chart_advisory_one"), single.message),
+            many => format!("{} {}", many.len(), tr(locale, "banner.chart_advisory_notices")),
+        },
+        BottomBannerKind::DataLinkedRegion { region_count, .. } => {
+            format!("{region_count} {}", tr(locale, "banner.live_linked_readonly"))
+        }
+        BottomBannerKind::ProjectReopenRollup { rollup, .. } => rollup.format_summary(locale),
+    }
+}
+
+pub(super) fn measure_bottom_banner_height_pt(
+    ctx: &egui::Context,
+    app: &UiApp,
+    kind: &BottomBannerKind,
+    stage_w_pt: f32,
+    tokens: &Tokens,
+) -> f32 {
+    let (_, text_reserve) = bottom_banner_text_reserve(app, kind);
+    let inner_w = (stage_w_pt - 18.0).max(120.0);
+    let text_budget = (inner_w - 22.0 - text_reserve).max(90.0);
+    let summary = bottom_banner_summary_text(app, kind);
+    let font = egui::FontId::proportional(tokens.metrics.font_ui_body_pt);
+    let text_h = ctx.fonts_mut(|f| f.layout(summary, font, tokens.text_primary, text_budget).size().y);
+    let min_h = super::BOTTOM_BANNER_HEIGHT_PT.clamp_or_lo(28.0, 36.0);
+    (text_h + 12.0).ceil().clamp_or_lo(min_h, 68.0)
+}
+
 pub(super) fn render_bottom_banner(
     ui: &mut egui::Ui,
     app: &UiApp,
@@ -468,12 +533,7 @@ pub(super) fn render_bottom_banner(
         border,
     );
 
-    let is_nl_result = match kind {
-        BottomBannerKind::ResultDiagnostic { sheet_id, .. } => {
-            app.document().result_sheet(sheet_id).is_some_and(|rs| matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::NonlinearRegression(_)))
-        }
-        _ => false,
-    };
+    let (is_nl_result, text_reserve) = bottom_banner_text_reserve(app, kind);
     let has_interpret_entry = match kind {
         BottomBannerKind::ResultDiagnostic { sheet_id, banner } => {
             !is_nl_result && app.document().result_sheet(sheet_id).is_some_and(|rs| rs.checklist.iter().any(|c| c.status == banner.severity))
@@ -481,17 +541,10 @@ pub(super) fn render_bottom_banner(
         _ => false,
     };
 
-    let text_reserve = if is_nl_result {
-        345.0
-    } else if matches!(kind, BottomBannerKind::ProjectReopenRollup { .. }) {
-        330.0
-    } else {
-        195.0
-    };
     let text_budget = (inner.width() - 22.0 - text_reserve).max(90.0);
     let lbl_resp = bar_ui.add_sized(
         [text_budget, inner.height()],
-        egui::Label::new(RichText::new(&summary).size(tokens.metrics.font_ui_body_pt).color(text_color)).truncate().selectable(true),
+        egui::Label::new(RichText::new(&summary).size(tokens.metrics.font_ui_body_pt).color(text_color)).wrap().selectable(true),
     );
     let lbl_resp = crate::egui_shell::ui_kit::show_tooltip(&lbl_resp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(&summary));
     let banner_cmd = (wid_prefix == "result.diagnostic_banner").then_some("ui.result.inspectDiagnostics");
@@ -798,6 +851,8 @@ mod tests {
     #[test]
     fn cb_1330_reopen_rollup_cache_reuses_arc_and_invalidates_on_mutation_seq() {
         use std::sync::Arc;
+
+use curvebook_math::SafeClamp;
 
         let mut app = super::UiApp::new();
         let ctx = egui::Context::default();

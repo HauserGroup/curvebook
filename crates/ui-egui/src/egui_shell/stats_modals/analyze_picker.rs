@@ -148,6 +148,11 @@ pub fn render_analyze_sheet_modal(
                         .value(Some(json!(state.analyze_query_draft))),
                 );
 
+                let clear_en = if state.analyze_query_draft.trim().is_empty() {
+                    ControlEnablement::disabled("Search box is empty")
+                } else {
+                    ControlEnablement::enabled()
+                };
                 if render_modal_action_button(
                     row.ui,
                     tokens,
@@ -157,7 +162,7 @@ pub fn render_analyze_sheet_modal(
                         label: "Clear",
                         primary: false,
                         selected: false,
-                        enablement: &ControlEnablement::enabled(),
+                        enablement: &clear_en,
                     },
                 ) {
                     state.analyze_query_draft.clear();
@@ -376,8 +381,11 @@ fn render_analyze_entries_pane(
 
         if !extra.is_empty() {
             form.ui.add_space(tokens.metrics.space_xs);
-            let toggle_label =
-                if expanded { tr(locale, "analyze.show_fewer").to_owned() } else { format!("{} ({})", tr(locale, "analyze.show_all"), extra.len()) };
+            let toggle_label = if expanded {
+                tr(locale, "analyze.show_fewer").to_owned()
+            } else {
+                format!("{} ({})", tr(locale, "analyze.show_all"), curated.len() + extra.len())
+            };
             let toggle_resp = crate::egui_shell::ui_kit::link_button(
                 form.ui,
                 tokens,
@@ -423,6 +431,9 @@ fn render_analyze_entries_pane(
 
     if let Some(sel_item) = az.selected_entry_id.as_deref().and_then(catalog_item_by_id) {
         form.ui.add_space(tokens.metrics.space_sm);
+        form.ui.separator();
+        form.ui.add_space(tokens.metrics.space_xxs);
+        form.ui.label(egui::RichText::new(sel_item.label).size(tokens.metrics.font_ui_small_pt).strong().color(tokens.text_primary));
         render_wrapped_note(&mut form, "analyze.selected_summary", sel_item.summary);
     }
 
@@ -518,23 +529,7 @@ fn render_analyze_datasets_pane(
     }
     synced_pca_preds.sort_unstable();
 
-    if let Some(role_summary) = summarize_source_column_roles(app.document(), az) {
-        render_clipped_text(
-            form.ui,
-            form.meta,
-            ClippedTextSpec {
-                widget_id: "analyze.column_roles_summary",
-                role: "status",
-                text: &role_summary,
-                font_size: tokens.metrics.font_ui_small_pt,
-                color: tokens.text_muted,
-                z_layer: ZLayer::ModalDialog,
-                tooltip: Some(&role_summary),
-                record_meta: true,
-            },
-        );
-        form.ui.add_space(tokens.metrics.space_xs);
-    }
+    let role_summary = summarize_source_column_roles(app.document(), az);
 
     if is_pca_or_pcr && !az.variable_candidates.is_empty() {
         form.section_title_with_tooltip(
@@ -574,6 +569,23 @@ fn render_analyze_datasets_pane(
             "Columns to analyze",
             "Choose which variables to include in this analysis. Unchecked columns remain untouched in the source table.",
         );
+        if let Some(ref role_summary) = role_summary {
+            render_clipped_text(
+                form.ui,
+                form.meta,
+                ClippedTextSpec {
+                    widget_id: "analyze.column_roles_summary",
+                    role: "status",
+                    text: role_summary,
+                    font_size: tokens.metrics.font_ui_small_pt,
+                    color: tokens.text_muted,
+                    z_layer: ZLayer::ModalDialog,
+                    tooltip: Some(role_summary),
+                    record_meta: true,
+                },
+            );
+            form.ui.add_space(tokens.metrics.space_xs);
+        }
         if has_mixed_mv_roles {
             if let Some(target) = form.segmented_row([
                 SegmentItem::new("analyze.mv.filter.all", "All", VariableRoleFilter::All, az.role_filter == VariableRoleFilter::All)
@@ -645,6 +657,23 @@ fn render_analyze_datasets_pane(
             "Columns to analyze",
             "Choose which data columns (groups) to include in this analysis. Unchecked columns remain untouched in the source table.",
         );
+        if let Some(ref role_summary) = role_summary {
+            render_clipped_text(
+                form.ui,
+                form.meta,
+                ClippedTextSpec {
+                    widget_id: "analyze.column_roles_summary",
+                    role: "status",
+                    text: role_summary,
+                    font_size: tokens.metrics.font_ui_small_pt,
+                    color: tokens.text_muted,
+                    z_layer: ZLayer::ModalDialog,
+                    tooltip: Some(role_summary),
+                    record_meta: true,
+                },
+            );
+            form.ui.add_space(tokens.metrics.space_xs);
+        }
         let titles = column_titles_for_draft(app.document(), Some(src_id));
         let all_selected = az.selected_data_sets.is_empty();
         if form.modal_checkbox_with_tooltip(

@@ -677,6 +677,7 @@ fn render_submenu_variant_items(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let reserve_check_gutter = variants.iter().any(|&(_, variant)| is_submenu_variant_selected(mctx.app, &item.command_id, variant).is_some());
     for &(v_fallback, variant) in variants {
         let v_label = localized_submenu_variant_label(mctx.app.locale.as_str(), &item.command_id, variant, v_fallback);
         let is_selected = is_submenu_variant_selected(mctx.app, &item.command_id, variant);
@@ -698,7 +699,14 @@ fn render_submenu_variant_items(
             None
         };
         let selected = is_selected == Some(true);
-        let mut btn = egui_button(ui, v_label, if selected { ButtonRole::Toggle } else { ButtonRole::Ghost }, selected);
+        let display_label = if selected {
+            format!("✓ {v_label}")
+        } else if reserve_check_gutter {
+            format!("    {v_label}")
+        } else {
+            v_label.to_owned()
+        };
+        let mut btn = egui_button(ui, display_label, ButtonRole::Ghost, false);
         let opt_shortcut = (!item.shortcut.is_empty()
             && ((item.command_id == "ui.canvas.applyPreset" && variant == "SingleColumn88mm")
                 || (item.command_id == "ui.split.toggle" && variant == "toggle")))
@@ -748,8 +756,8 @@ fn render_locale_variant_items(
         let canonical = normalize_locale(loc);
         let caption = locale_picker_label(loc);
         let is_selected = canonical == active_canonical;
-        let role = if is_selected { ButtonRole::Toggle } else { ButtonRole::Ghost };
-        let btn = egui_button(ui, &caption, role, is_selected).min_size(Vec2::new(0.0, row_height_pt));
+        let display_caption = if is_selected { format!("✓ {caption}") } else { format!("    {caption}") };
+        let btn = egui_button(ui, display_caption, ButtonRole::Ghost, false).min_size(Vec2::new(0.0, row_height_pt));
         let mut opt_resp = ui.add_enabled(item.enabled, btn);
         opt_resp = show_menu_item_tooltip(
             &opt_resp,

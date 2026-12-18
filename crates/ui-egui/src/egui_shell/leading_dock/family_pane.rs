@@ -530,12 +530,12 @@ fn render_family_node_row(
     // semibold `text_strong` title + icon weight, without mimicking primary selection.
     if node.is_active {
         let dot_col = if enabled { tokens.accent } else { tokens.text_disabled };
-        ui.painter().circle_filled(Pos2::new(rect.left() + 2.5, line1_y), 2.0, dot_col);
+        ui.painter().circle_filled(Pos2::new(rect.left() + 3.5, line1_y), 2.0, dot_col);
     }
 
     // Flat aligned sheet-type icon (`#2.3`, `#2.5`): no misleading L-connectors
     // and real `enabled` forwarded to `paint_nav_sheet_icon`.
-    let icon_x = rect.left() + tokens.metrics.space_sm;
+    let icon_x = rect.left() + tokens.metrics.space_sm + 4.0;
     let icon_rect = Rect::from_min_size(Pos2::new(icon_x, line1_y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
     let icon_tone = if node.is_active { NavIconTone::CurrentFocus } else { NavIconTone::Neutral };
     paint_nav_sheet_icon(ui.painter(), icon_rect, doc, node.section, &node.sheet_id, tokens, enabled, icon_tone);

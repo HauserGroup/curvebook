@@ -413,9 +413,10 @@ fn pane_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
     let locale = ctx.locale;
     let app = ctx.app;
     let doc = app.document();
-    let nav_open = app.nav.navigator_open && !ctx.live.leading_collapsed_rail;
-    let insp_open = app.nav.inspector_open && !ctx.live.trailing_collapsed_rail;
-    let family_open = app.family_open;
+    let has_sheets = doc.total_sheet_count() > 0;
+    let nav_open = has_sheets && app.nav.navigator_open && !ctx.live.leading_collapsed_rail;
+    let insp_open = has_sheets && app.nav.inspector_open && !ctx.live.trailing_collapsed_rail;
+    let family_open = has_sheets && app.family_open && !ctx.live.leading_collapsed_rail;
     let nav_btn = b
         .ui_act("toolbar.pane_navigator", IconId::SidebarSimple, tr(locale, "cmd.ui.navigator.toggle"), "ui.navigator.toggle", true, false)
         .with_active_fill(nav_open);
