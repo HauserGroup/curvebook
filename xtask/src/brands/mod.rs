@@ -414,7 +414,7 @@ fn scan_file_checked(path: &str, text: &str, out: &mut Vec<BrandHit>) -> Result<
     } else if path == "Cargo.toml" || path.ends_with("/Cargo.toml") {
         scan_cargo_toml(path, text, out);
     } else if path == "Cargo.lock" || scan_common_surface_text_checked(path, &ext, text, false, out)? {
-    } else if path == "crates/ui-egui/locales/catalog.tsv" {
+    } else if path == "crates/i18n/locales/catalog.tsv" || path == "crates/ui-egui/locales/catalog.tsv" {
         scan_locale_catalog_tsv(path, text, out);
     } else {
         scan_text_lines(path, text, false, !is_prov && ext == "md", out);

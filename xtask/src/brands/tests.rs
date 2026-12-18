@@ -44,6 +44,7 @@ fn upstream_provenance_and_rust_packaging_rules() {
             &[(2, "prism")],
         ),
         ("crates/ui-egui/src/i18n.rs", "it: \"statistica\",\nde: \"Statistica\",\n", &[(2, "statistica")]),
+        ("crates/i18n/src/lib.rs", "it: \"statistica\",\nde: \"Statistica\",\n", &[(2, "statistica")]),
         ("crates/fit/src/dsl.rs", "struct C { jmp_end: usize }\nconst BAD: &str = \"jmp\";\n", &[(2, "jmp")]),
     ];
     for &(p, src, exp) in rust_cases {
@@ -268,8 +269,8 @@ fn prism_module_split_export_prism_allowlists_and_wxs_scanner() {
     assert!(!scan("docs/index.html", "<!doctype html><html><body><p>artcraft</p></body></html>\n").is_empty());
 
     let tsv = "key\ten\tde\ncmd.project.exportPrism\tExport .prism file\t.prism-Datei exportieren\ncmd.bad\tExport Prism file\tPrism Datei\n";
-    let tsv_hits = scan("crates/ui-egui/locales/catalog.tsv", tsv);
-    assert_eq!(tsv_hits, vec![hit("crates/ui-egui/locales/catalog.tsv", 3, "prism")]);
+    let tsv_hits = scan("crates/i18n/locales/catalog.tsv", tsv);
+    assert_eq!(tsv_hits, vec![hit("crates/i18n/locales/catalog.tsv", 3, "prism")]);
 
     assert!(
         scan("docs/commands.md", "### `project.exportPrism`\nImplemented in `crates/format/src/prism/export.rs` via `export_prism_bytes`.\n")

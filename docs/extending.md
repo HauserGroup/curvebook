@@ -12,7 +12,7 @@ Follow the existing seams below whenever adding a capability. Every user-facing 
 ### UI command (`UiCommandSpec`)
 
 - **Where:** `crates/ui-egui/src/menus/ui_commands.rs` (`UI_COMMANDS`) + `crates/ui-egui/` menu/panel wiring + generated `crates/mcp/src/ui_catalog.rs`
-- **How:** Choose a `ui.*` (or `app.*`) ID per [docs/command-ids.md](command-ids.md). Add a `UiCommandSpec` entry using its named fields (`id`, `label`, `shortcut`, `params_doc`, `summary`, `beginner`, `rank: ActionRank`, `headless: HeadlessReach`). Set `headless` honestly (`Engine(&[...])` / `Partial(&[...])` naming registered `cmd::registry()` IDs, or `NeedsWindow` / `NeedsOsService` / `EngineGap` when headless reach is absent; `crates/mcp` tests verify every referenced ID exists in `cmd::registry()`). Wire its UI handler in `crates/ui-egui`, and add localized entries for every locale in `crates/ui-egui/locales/catalog.tsv`. Run `cargo xtask ui-commands` so `crates/mcp/src/ui_catalog.rs` regenerates cleanly, then verify `cargo xtask ui-commands --check` and `cargo xtask i18n-report`.
+- **How:** Choose a `ui.*` (or `app.*`) ID per [docs/command-ids.md](command-ids.md). Add a `UiCommandSpec` entry using its named fields (`id`, `label`, `shortcut`, `params_doc`, `summary`, `beginner`, `rank: ActionRank`, `headless: HeadlessReach`). Set `headless` honestly (`Engine(&[...])` / `Partial(&[...])` naming registered `cmd::registry()` IDs, or `NeedsWindow` / `NeedsOsService` / `EngineGap` when headless reach is absent; `crates/mcp` tests verify every referenced ID exists in `cmd::registry()`). Wire its UI handler in `crates/ui-egui`, and add localized entries for every locale in `crates/i18n/locales/catalog.tsv`. Run `cargo xtask ui-commands` so `crates/mcp/src/ui_catalog.rs` regenerates cleanly, then verify `cargo xtask ui-commands --check` and `cargo xtask i18n-report`.
 
 ### Cursor
 
@@ -52,8 +52,8 @@ Follow the existing seams below whenever adding a capability. Every user-facing 
 
 ### Locale / UI string
 
-- **Where:** `crates/ui-egui/locales/catalog.tsv` (compiled via `crates/ui-egui/build.rs` and queried in `crates/ui-egui/src/i18n.rs`); [localization guide](localization.md)
-- **How:** Add a row in `crates/ui-egui/locales/catalog.tsv` with translations in every locale column without duplicating existing keys. Run `cargo xtask i18n-report` (runs `i18n::tests::untranslated_report` in `curvebook-ui-egui`) to verify `0` missing catalog or command keys, and `cargo test -p curvebook-ui-egui --lib i18n`.
+- **Where:** `crates/i18n/locales/catalog.tsv` (compiled via `crates/i18n/build.rs` and queried in `crates/i18n/src/lib.rs`, re-exported in `crates/ui-egui/src/i18n.rs`); [localization guide](localization.md)
+- **How:** Add a row in `crates/i18n/locales/catalog.tsv` with translations in every locale column without duplicating existing keys. Run `cargo xtask i18n-report` (runs `i18n::tests::untranslated_report` in `curvebook-ui-egui`) to verify `0` missing catalog or command keys, and `cargo test -p curvebook-i18n -p curvebook-ui-egui --lib i18n`.
 
 ### Checked shared-state lock (`curvebook_platform::sync`)
 

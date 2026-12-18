@@ -13,7 +13,7 @@ use crate::{cargo_metadata_resolved, ci, has_cargo_nextest, layers, run_cargo_st
 
 const WORKSPACE_WIDE_FILES: &str = "Cargo.toml Cargo.lock rust-toolchain.toml rust-toolchain clippy.toml .clippy.toml .config/nextest.toml deny.toml docs/control-protocol.md docs/evidence/overview.md docs/release/github-pages.md docs/implementation/scripting-and-automation.md";
 const WORKSPACE_WIDE_DIRS: &[&str] = &[".cargo/", ".github/", "assets/app-icon/", "packaging/", "docs/schemas/", "corpus/nist-strd/"];
-const I18N_PACKAGE: &str = "curvebook-ui-egui";
+const I18N_PACKAGES: &[&str] = &["curvebook-i18n", "curvebook-ui-egui"];
 const XTASK_PACKAGE: &str = "xtask";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,7 +157,7 @@ fn print_plan(base: &str, changed: usize, mode: ScopeMode, quick_plan: &QuickPla
         }
     }
     if !quick_plan.include_i18n {
-        println!("ci quick: skipping i18n-report ({I18N_PACKAGE} not directly modified)");
+        println!("ci quick: skipping i18n-report (neither curvebook-i18n nor curvebook-ui-egui directly modified)");
     }
 }
 
@@ -244,7 +244,7 @@ pub fn plan(changed: &[String], dirs: &[(String, String)], graph: &[Crate], mode
             include_i18n: true,
         };
     }
-    let include_i18n = direct_packages.contains(I18N_PACKAGE);
+    let include_i18n = I18N_PACKAGES.iter().any(|pkg| direct_packages.contains(*pkg));
     let mut lint_packages = direct_packages.clone();
     if mode != ScopeMode::Direct {
         loop {
@@ -354,6 +354,12 @@ mod tests {
             let p = plan(&files(paths), &d, &g, mode);
             assert_eq!((p.lint_selection, p.test_selection, p.include_i18n), (exp_l, exp_t, exp_i));
         }
+        d.push(("curvebook-i18n".into(), "crates/i18n/".into()));
+        let i18n_plan = plan(&files(&["crates/i18n/src/lib.rs"]), &d, &g, ScopeMode::Direct);
+        assert_eq!(
+            (i18n_plan.lint_selection, i18n_plan.test_selection, i18n_plan.include_i18n),
+            (set(&["curvebook-i18n"]), set(&["curvebook-i18n"]), true)
+        );
         d.push(("curvebook-mathx".into(), "crates/mathx/".into()));
         assert_eq!(plan(&files(&["crates/mathx/src/lib.rs"]), &d, &g, ScopeMode::Default).lint_selection, set(&["curvebook-mathx"]));
 

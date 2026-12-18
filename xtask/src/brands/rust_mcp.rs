@@ -70,8 +70,7 @@ pub(super) fn scan_rust(path: &str, text: &str, out: &mut Vec<BrandHit>) {
                     || lit.text == "cmd.project.exportPrism"
                     || lit.text == "exportPrism",
                 xml: ["<PrismFile", "</PrismFile>", "PrismXMLVersion"].iter().any(|t| lit.text.contains(t)) || lit.text.trim() == "PrismFile",
-                it_stat: strict_ui
-                    && path == "crates/ui-egui/src/i18n.rs"
+                it_stat: (path.starts_with("crates/i18n/src/") || (strict_ui && path == "crates/ui-egui/src/i18n.rs"))
                     && lines.get(lit.start_line.saturating_sub(1)).is_some_and(|l| l.trim_start().starts_with("it:")),
                 test_op: is_format_test_container_literal(path, &lit.text),
             };
