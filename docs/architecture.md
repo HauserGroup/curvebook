@@ -9,7 +9,7 @@ flowchart TD
     L5["L5 Session & Navigation: engine, ui-nav"]
     L4["L4 Interactive Tools & Localization: tools, i18n"]
     L3["L3 Rendering & File I/O: render, format-core, format, svg, pdf"]
-    L2["L2 Scientific Engines: transform, stats, fit, text, chart-core, chart"]
+    L2["L2 Scientific Engines: transform-core, transform-curve, transform-formula, transform, stats, fit, text, chart-core, chart"]
     L1["L1 Pure Project Model: doc"]
     L0["L0 Foundations: math, palette, platform"]
 

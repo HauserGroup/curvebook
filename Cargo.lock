@@ -1201,6 +1201,7 @@ dependencies = [
  "curvebook-math",
  "curvebook-testkit",
  "curvebook-transform-core",
+ "curvebook-transform-curve",
  "curvebook-transform-formula",
  "proptest",
  "serde",
@@ -1214,6 +1215,18 @@ dependencies = [
  "curvebook-doc",
  "curvebook-math",
  "curvebook-testkit",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "curvebook-transform-curve"
+version = "0.2.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-math",
+ "curvebook-testkit",
+ "curvebook-transform-core",
  "proptest",
  "serde",
 ]
@@ -1253,17 +1266,16 @@ dependencies = [
  "curvebook-transform",
  "curvebook-ui-egui",
  "curvebook-ui-kit",
+ "curvebook-ui-nav",
  "curvebook-ui-os",
  "egui",
  "egui_kittest",
  "fontdb",
- "frizbee",
  "png",
  "proptest",
  "quick-xml 0.42.0",
  "serde",
  "serde_json",
- "unicode-normalization",
 ]
 
 [[package]]
@@ -1275,6 +1287,20 @@ dependencies = [
  "curvebook-text",
  "egui",
  "serde",
+]
+
+[[package]]
+name = "curvebook-ui-nav"
+version = "0.2.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-palette",
+ "curvebook-tools",
+ "frizbee",
+ "proptest",
+ "serde",
+ "serde_json",
+ "unicode-normalization",
 ]
 
 [[package]]
