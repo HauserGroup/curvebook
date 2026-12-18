@@ -984,3 +984,57 @@ fn sanitize_sheet_id(stem: &str, fallback: &str) -> String {
     let trimmed = cleaned.trim_matches('-');
     if trimmed.is_empty() { fallback.to_owned() } else { trimmed.to_owned() }
 }
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable, DataSheet, GroupedTable, SubcolumnMode, TableArchetype, TableKind};
+
+    use super::{inspect_delimited_import_warnings, parse_table_kind};
+
+    #[test]
+    fn inspect_delimited_import_warnings_detects_text_in_column_and_grouped_tables() {
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).expect("column table");
+        if let Some(ds_col) = col.data_sets.first_mut()
+            && let Some(row) = ds_col.cells.first_mut()
+            && let Some(cell) = row.first_mut()
+        {
+            *cell = Cell::text("N/A");
+        }
+        let col_ds = DataSheet::new("col-1", "Column Import", TableArchetype::Column(col)).expect("column sheet");
+        let col_warnings = inspect_delimited_import_warnings(&col_ds);
+        assert_eq!(col_warnings.len(), 1, "expected warning for text in column table");
+        assert!(col_warnings.first().is_some_and(|w| w.contains("N/A")), "warning should include sample: {col_warnings:?}");
+
+        let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 1, 2).expect("grouped table");
+        if let Some(ds_col) = grp.data_sets.first_mut()
+            && let Some(row) = ds_col.cells.first_mut()
+            && let Some(cell) = row.first_mut()
+        {
+            *cell = Cell::text("ND");
+        }
+        let grp_ds = DataSheet::new("grp-1", "Grouped Import", TableArchetype::Grouped(grp)).expect("grouped sheet");
+        let grp_warnings = inspect_delimited_import_warnings(&grp_ds);
+        assert_eq!(grp_warnings.len(), 1, "expected warning for text in grouped table");
+        assert!(grp_warnings.first().is_some_and(|w| w.contains("ND")), "warning should include sample: {grp_warnings:?}");
+    }
+
+    #[test]
+    fn parse_table_kind_recognizes_all_canonical_table_kinds() {
+        let cases = [
+            ("xy", TableKind::Xy),
+            ("column", TableKind::Column),
+            ("grouped", TableKind::Grouped),
+            ("contingency", TableKind::Contingency),
+            ("survival", TableKind::Survival),
+            ("parts_of_whole", TableKind::PartsOfWhole),
+            ("partsofwhole", TableKind::PartsOfWhole),
+            ("multiple_variables", TableKind::MultipleVariables),
+            ("multiplevariables", TableKind::MultipleVariables),
+            ("nested", TableKind::Nested),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(parse_table_kind(raw).expect("valid table kind"), expected, "raw={raw}");
+        }
+        assert!(parse_table_kind("unknown_kind").is_err());
+    }
+}

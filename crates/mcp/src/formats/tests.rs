@@ -140,3 +140,94 @@ fn split_roots_confine_mcp_reads_and_writes_independently() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn sanitize_command_params_rejects_escaped_paths_in_nested_arrays() {
+    use curvebook_engine::{ExternalPathPolicy, Session};
+
+    use super::sanitize_command_params;
+    use crate::McpServerState;
+
+    let dir = std::env::temp_dir().join(format!("cb-mcp-nested-array-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+
+    let mut workdir_state = McpServerState::new();
+    workdir_state.set_workdir(Some(&dir)).expect("set workdir");
+    let reject_state = McpServerState::from_session(Session::new().with_path_policy(ExternalPathPolicy::RejectExternal));
+
+    let mut nested_escape = json!({
+        "steps": [
+            { "op": "noop" },
+            [ { "output_path": "../escaped.csv" } ]
+        ]
+    });
+    let err = sanitize_command_params(&workdir_state, &mut nested_escape).expect_err("escaped path inside nested array must fail under Workdir");
+    assert_eq!(err.code, ErrorCode::PathEscape);
+
+    let mut nested_reject = json!({
+        "steps": [ { "output_path": "inside.csv" } ]
+    });
+    let err = sanitize_command_params(&reject_state, &mut nested_reject).expect_err("path inside array must fail under RejectExternal");
+    assert_eq!(err.code, ErrorCode::PathEscape);
+
+    let mut nested_ok = json!({
+        "steps": [
+            { "op": "noop" },
+            [ { "output_path": "safe_out.csv" } ]
+        ]
+    });
+    assert!(sanitize_command_params(&workdir_state, &mut nested_ok).is_ok());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn format_inline_export_result_encodes_tiff_with_raster_metadata() {
+    use curvebook_engine::services::RasterMetadata;
+
+    let payload = b"II*\x00";
+    let res = format_inline_export_result("tiff", "graph-1", payload, Some(RasterMetadata { width_px: 320, height_px: 240, dpi: 300 }))
+        .expect("inline tiff export");
+    assert!(!res.is_error);
+    let sc = res.structured_content.as_ref().expect("structured_content");
+    assert_eq!(sc["format"], "tiff");
+    assert_eq!(sc["sheet_id"], "graph-1");
+    assert_eq!(sc["encoding"], "base64");
+    assert_eq!(sc["width_px"], 320);
+    assert_eq!(sc["height_px"], 240);
+    assert_eq!(sc["dpi"], 300);
+    assert_eq!(sc["bytes_len"], 4);
+    assert_eq!(sc["data"], "SUkqAA==");
+
+    let default_meta = format_inline_export_result("tiff", "graph-1", payload, None).expect("inline tiff without meta");
+    assert!(!default_meta.is_error);
+    let sc_default = default_meta.structured_content.as_ref().expect("structured_content");
+    assert_eq!(sc_default["width_px"], 0);
+    assert_eq!(sc_default["height_px"], 0);
+}
+
+#[test]
+fn handle_export_live_attach_inline_preserves_raster_dimensions_and_dpi() {
+    use crate::{McpServerState, call_tool};
+
+    let mut state = McpServerState::with_control_port(49388).expect("control port").with_control_handler(|method, _params| {
+        assert_eq!(method, "doc.export");
+        Ok(json!({
+            "sheet_id": "graph-1",
+            "data_base64": "iVBORw==",
+            "width_px": 640,
+            "height_px": 480,
+            "dpi": 300,
+        }))
+    });
+
+    let res = call_tool(&mut state, "export", json!({ "format": "png", "sheet_id": "graph-1" })).expect("live inline png export");
+    assert!(!res.is_error, "expected ok live inline export: {:?}", res.structured_content);
+    let sc = res.structured_content.as_ref().expect("structured_content");
+    assert_eq!(sc["format"], "png");
+    assert_eq!(sc["sheet_id"], "graph-1");
+    assert_eq!(sc["width_px"], 640);
+    assert_eq!(sc["height_px"], 480);
+    assert_eq!(sc["dpi"], 300);
+    assert_eq!(sc["bytes_len"], 4);
+}

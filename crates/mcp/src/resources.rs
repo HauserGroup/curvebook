@@ -1165,3 +1165,7 @@ mod tests {
         assert!(!text.contains("\n  "), "sheet:// JSON must be compact: {text}");
     }
 }
+
+#[cfg(test)]
+#[path = "resources_tests.rs"]
+mod float_validation_tests;
