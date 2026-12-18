@@ -5,14 +5,14 @@
 use curvebook_doc::{SheetId, SheetSection};
 use curvebook_ui_egui::control_io::host_routing::resolve_renderable_sheet_id;
 use curvebook_ui_egui::interaction::InlineEditorTarget;
-use curvebook_ui_egui::{ClipboardBundle, FIGURE_CLIPBOARD_DPI, OsAdapterStatus, UiError};
+use curvebook_ui_egui::{ClipboardBundle, FIGURE_CLIPBOARD_DPI, OsAdapterStatus, UiOsError};
 use serde_json::{Value, json};
 
 use super::DesktopHostError;
 use super::runtime::DesktopHostRuntime;
 use super::types::{DesktopEventOutcome, DesktopWindowId};
 
-fn isolated_clipboard_status() -> Result<OsAdapterStatus, UiError> {
+fn isolated_clipboard_status() -> Result<OsAdapterStatus, UiOsError> {
     Ok(OsAdapterStatus::unavailable("os-pasteboard", "OS clipboard access is isolated in human-path-only mode"))
 }
 
@@ -58,7 +58,7 @@ impl DesktopHostRuntime {
         Ok(DesktopEventOutcome { action: copy_out.action.replacen("copied", "cut", 1), ..copy_out })
     }
 
-    fn format_os_clipboard_write(base_action: &str, write_res: Result<OsAdapterStatus, UiError>) -> Result<(String, Value), DesktopHostError> {
+    fn format_os_clipboard_write(base_action: &str, write_res: Result<OsAdapterStatus, UiOsError>) -> Result<(String, Value), DesktopHostError> {
         match write_res {
             Ok(status) => {
                 let action = if status.available { base_action.to_owned() } else { format!("{base_action}_os_unavailable") };

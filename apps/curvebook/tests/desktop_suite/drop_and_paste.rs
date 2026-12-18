@@ -97,9 +97,9 @@ impl ScriptedOsClipboard {
 }
 
 impl OsClipboardAdapter for ScriptedOsClipboard {
-    fn write_text(&self, text: &str) -> Result<OsAdapterStatus, curvebook_ui_egui::UiError> {
+    fn write_text(&self, text: &str) -> Result<OsAdapterStatus, curvebook_ui_egui::UiOsError> {
         if let Some(err) = self.fail_write {
-            return Err(curvebook_ui_egui::UiError::Clipboard(err.to_owned()));
+            return Err(curvebook_ui_egui::UiOsError::Clipboard(err.to_owned()));
         }
         if !self.available {
             return Ok(OsAdapterStatus::unavailable("mock", "no clipboard daemon"));
@@ -110,7 +110,7 @@ impl OsClipboardAdapter for ScriptedOsClipboard {
         }
         Ok(Self::status(OsAdapterAvailability::Submitted, None))
     }
-    fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, curvebook_ui_egui::UiError> {
+    fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, curvebook_ui_egui::UiOsError> {
         if !self.available {
             return Ok(OsAdapterStatus::unavailable("mock", "no clipboard daemon"));
         }
@@ -122,9 +122,9 @@ impl OsClipboardAdapter for ScriptedOsClipboard {
         }
         Ok(Self::status(OsAdapterAvailability::Submitted, None))
     }
-    fn read_text(&self) -> Result<OsAdapterStatus, curvebook_ui_egui::UiError> {
+    fn read_text(&self) -> Result<OsAdapterStatus, curvebook_ui_egui::UiOsError> {
         if let Some(err) = self.fail_read {
-            return Err(curvebook_ui_egui::UiError::Clipboard(err.to_owned()));
+            return Err(curvebook_ui_egui::UiOsError::Clipboard(err.to_owned()));
         }
         if !self.available {
             return Ok(OsAdapterStatus::unavailable("mock", "no clipboard daemon"));
@@ -136,13 +136,13 @@ impl OsClipboardAdapter for ScriptedOsClipboard {
 #[derive(Debug)]
 struct SharedClip(Arc<ScriptedOsClipboard>);
 impl OsClipboardAdapter for SharedClip {
-    fn write_text(&self, text: &str) -> Result<OsAdapterStatus, curvebook_ui_egui::UiError> {
+    fn write_text(&self, text: &str) -> Result<OsAdapterStatus, curvebook_ui_egui::UiOsError> {
         self.0.write_text(text)
     }
-    fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, curvebook_ui_egui::UiError> {
+    fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, curvebook_ui_egui::UiOsError> {
         self.0.write_bundle(bundle)
     }
-    fn read_text(&self) -> Result<OsAdapterStatus, curvebook_ui_egui::UiError> {
+    fn read_text(&self) -> Result<OsAdapterStatus, curvebook_ui_egui::UiOsError> {
         self.0.read_text()
     }
 }

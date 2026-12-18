@@ -64,6 +64,7 @@ pub(super) fn check_source_hygiene_cached(
         };
         let in_ambient_fs_scope = !exempt_process
             && (rel.starts_with("crates/ui-egui/src/")
+                || rel.starts_with("crates/ui-os/src/")
                 || rel.starts_with("crates/ui-kit/src/")
                 || rel.starts_with("crates/engine/src/")
                 || rel.starts_with("crates/mcp/src/")
