@@ -936,6 +936,7 @@ dependencies = [
  "curvebook-chart",
  "curvebook-doc",
  "curvebook-format-core",
+ "curvebook-format-pzfx",
  "curvebook-math",
  "curvebook-palette",
  "curvebook-platform",
@@ -963,6 +964,19 @@ dependencies = [
  "rawzip",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "curvebook-format-pzfx"
+version = "0.2.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-format-core",
+ "curvebook-palette",
+ "curvebook-testkit",
+ "image",
+ "proptest",
+ "serde",
 ]
 
 [[package]]

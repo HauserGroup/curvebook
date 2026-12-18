@@ -15,7 +15,7 @@ pub mod export;
 pub mod ooxml;
 pub mod plate;
 pub mod prism;
-pub mod pzfx;
+pub use curvebook_format_pzfx as pzfx;
 pub mod recovery;
 pub mod registry;
 pub mod schemas;

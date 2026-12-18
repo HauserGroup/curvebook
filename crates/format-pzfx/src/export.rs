@@ -28,9 +28,7 @@ use super::richtext::{
     color_to_pzfx_floating_note_name, color_to_pzfx_highlighted, write_pzfx_floating_note_body, write_pzfx_markup_element,
     write_pzfx_markup_element_with_breaks,
 };
-use crate::archive::validate_project_document;
-use crate::error::FormatError;
-use crate::xml::XmlWriter;
+use curvebook_format_core::{archive::validate_project_document, error::FormatError, export_preflight as preflight_core, xml::XmlWriter};
 
 /// Bare `.pzfx` root XML element name observed in the corpus (`AGENTS.md` §1, decided 2026-11-26).
 ///
@@ -411,14 +409,14 @@ pub fn lookup_pzfx_feature_coverage(feature: &str) -> Option<&'static PzfxFeatur
 // §4.2 Shared Preflight & Export Report Types
 // ---------------------------------------------------------------------------
 
-/// Compatibility alias for [`crate::export_preflight::ExportDroppedKind`].
-pub type PzfxDroppedKind = crate::export_preflight::ExportDroppedKind;
+/// Compatibility alias for [`preflight_core::ExportDroppedKind`].
+pub type PzfxDroppedKind = preflight_core::ExportDroppedKind;
 
-/// Compatibility alias for [`crate::export_preflight::ExportDroppedGroup`].
-pub type PzfxDroppedGroup = crate::export_preflight::ExportDroppedGroup;
+/// Compatibility alias for [`preflight_core::ExportDroppedGroup`].
+pub type PzfxDroppedGroup = preflight_core::ExportDroppedGroup;
 
-/// Compatibility alias for [`crate::export_preflight::ExportPreflight`].
-pub type PzfxExportPreflight = crate::export_preflight::ExportPreflight;
+/// Compatibility alias for [`preflight_core::ExportPreflight`].
+pub type PzfxExportPreflight = preflight_core::ExportPreflight;
 
 /// Classification of a warning emitted by [`export_pzfx_bytes`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -455,7 +453,7 @@ pub struct PzfxExportReport {
     pub warnings: Vec<PzfxExportWarning>,
 }
 
-const PZFX_PREFLIGHT_MESSAGES: crate::export_preflight::ExportPreflightMessages = crate::export_preflight::ExportPreflightMessages {
+const PZFX_PREFLIGHT_MESSAGES: preflight_core::ExportPreflightMessages = preflight_core::ExportPreflightMessages {
     analyses_detail: "`.pzfx` stores data tables and info sheets only",
     graphs_detail: "`.pzfx` export is data-only",
     layouts_detail: "`.pzfx` export is data-only",
@@ -481,7 +479,7 @@ pub fn preflight_pzfx_export(doc: &ProjectDocument) -> PzfxExportPreflight {
         collect_info_sheet_preflight_notes(info, &mut unrep_items);
     }
 
-    crate::export_preflight::build_data_only_export_preflight(doc, &PZFX_PREFLIGHT_MESSAGES, formula_count, formula_items, unrep_items)
+    preflight_core::build_data_only_export_preflight(doc, &PZFX_PREFLIGHT_MESSAGES, formula_count, formula_items, unrep_items)
 }
 
 fn collect_data_sheet_preflight_notes(
@@ -629,7 +627,7 @@ fn is_pzfx_numeric_looking_text(s: &str) -> bool {
 }
 
 fn collect_numeric_looking_text_cells(arch: &TableArchetype) -> (usize, Vec<String>) {
-    crate::export_preflight::collect_numeric_looking_text_cells(arch, true, is_pzfx_numeric_looking_text)
+    preflight_core::collect_numeric_looking_text_cells(arch, true, is_pzfx_numeric_looking_text)
 }
 
 fn collect_info_sheet_preflight_notes(info: &InfoSheet, unrep_items: &mut Vec<String>) {
@@ -1874,7 +1872,7 @@ fn floats_close(a: f64, b: f64) -> bool {
 #[cfg(test)]
 pub(crate) fn collect_emitted_pzfx_features(xml: &str) -> BTreeMap<String, usize> {
     let mut counts = BTreeMap::new();
-    let Ok(root) = crate::xml::parse_xml(xml) else {
+    let Ok(root) = curvebook_format_core::xml::parse_xml(xml) else {
         return counts;
     };
     walk_feature_counts(&root, true, &mut counts);
@@ -1882,7 +1880,7 @@ pub(crate) fn collect_emitted_pzfx_features(xml: &str) -> BTreeMap<String, usize
 }
 
 #[cfg(test)]
-fn walk_feature_counts(el: &crate::xml::XmlElement, is_root: bool, counts: &mut BTreeMap<String, usize>) {
+fn walk_feature_counts(el: &curvebook_format_core::xml::XmlElement, is_root: bool, counts: &mut BTreeMap<String, usize>) {
     let elem_name = if is_root { "<Root>" } else { el.local_name() };
     for (k, _) in &el.attrs {
         let local_k = k.rsplit_once(':').map_or(k.as_str(), |(_, l)| l);
@@ -1897,7 +1895,7 @@ fn walk_feature_counts(el: &crate::xml::XmlElement, is_root: bool, counts: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pzfx::import::import_pzfx_bytes;
+    use crate::import::import_pzfx_bytes;
 
     #[test]
     fn coverage_table_never_overclaims_conformant_below_threshold() {

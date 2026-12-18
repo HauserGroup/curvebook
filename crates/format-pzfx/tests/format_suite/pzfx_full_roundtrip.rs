@@ -11,10 +11,10 @@ use curvebook_doc::{
     SequenceProgression, SheetCellRange, SheetId, SheetOrigin, SubcolumnMode, SurvivalTable, TableArchetype, ThreeWayColumnGrouping, VariableRole,
     XColumnMode, XyTable,
 };
-use curvebook_format::{
-    FormatError, ImportWarningKind, PZFX_FEATURE_CORPUS_COVERAGE, PZFX_ROOT_ELEMENT, PzfxDroppedKind, PzfxExportWarningKind,
-    PzfxFeatureCoverageStatus, XmlWriter, compare_pzfx_data_layer, export_pzfx_bytes, export_pzfx_file, import_pzfx_bytes, import_pzfx_str,
-    ingest_image_asset, lookup_pzfx_feature_coverage, parse_xml, preflight_pzfx_export, validate_project_document,
+use curvebook_format_core::{FormatError, ImportWarningKind, XmlWriter, ingest_image_asset, parse_xml, validate_project_document};
+use curvebook_format_pzfx::{
+    PZFX_FEATURE_CORPUS_COVERAGE, PZFX_ROOT_ELEMENT, PzfxDroppedKind, PzfxExportWarningKind, PzfxFeatureCoverageStatus, compare_pzfx_data_layer,
+    export_pzfx_bytes, export_pzfx_file, import_pzfx_bytes, import_pzfx_str, lookup_pzfx_feature_coverage, preflight_pzfx_export,
 };
 use curvebook_palette::Rgba8;
 

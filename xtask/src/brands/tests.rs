@@ -176,14 +176,14 @@ fn pzfx_export_bare_root_element_allowlist_stays_strict_everywhere_else() {
     let copy = ["Copy", "right (", "c)"].concat();
 
     let ok_src = format!("pub(crate) const PZFX_ROOT_ELEMENT: &str = \"{root}\";\n");
-    assert!(scan("crates/format/src/pzfx/export.rs", &ok_src).is_empty());
+    assert!(scan("crates/format-pzfx/src/export.rs", &ok_src).is_empty());
 
     let doc_md = format!("Root element: `{root}`\n");
     let fixture_xml = format!("<{root} PrismXMLVersion=\"5.00\"/>\n");
     for (other_path, body) in [
-        ("crates/format/src/pzfx/import.rs", ok_src.as_str()),
-        ("crates/format/src/pzfx/mod.rs", ok_src.as_str()),
-        ("crates/format/tests/format_suite/pzfx.rs", ok_src.as_str()),
+        ("crates/format-pzfx/src/import.rs", ok_src.as_str()),
+        ("crates/format-pzfx/src/lib.rs", ok_src.as_str()),
+        ("crates/format-pzfx/tests/format_suite/pzfx.rs", ok_src.as_str()),
         ("docs/file-formats.md", doc_md.as_str()),
         ("fixtures/sample.pzfx", fixture_xml.as_str()),
     ] {
@@ -199,9 +199,9 @@ fn pzfx_export_bare_root_element_allowlist_stays_strict_everywhere_else() {
          const GRAPHPAD_ROOT: &str = \"ok\";\n\
          // {root} comment\n"
     );
-    let export_hits = scan("crates/format/src/pzfx/export.rs", &bad_export_src);
+    let export_hits = scan("crates/format-pzfx/src/export.rs", &bad_export_src);
     for line in 1..=6 {
-        assert!(export_hits.iter().any(|h| h.line == line), "expected rejection on line {line} in pzfx/export.rs, got {export_hits:?}");
+        assert!(export_hits.iter().any(|h| h.line == line), "expected rejection on line {line} in format-pzfx/src/export.rs, got {export_hits:?}");
     }
 
     let dist = TestDir::new("brands-pzfx-root-dist");

@@ -34,16 +34,16 @@ use super::richtext::{
     attr_ci, extract_pzfx_color_tag, extract_pzfx_table_color_tag, parse_pzfx_constant_date, pzfx_element_to_markup,
     pzfx_element_to_plain_and_markup, pzfx_element_to_plain_text,
 };
-use crate::archive::{validate_archive_save_limits, validate_project_document_with_mode};
-use crate::error::{FormatError, ImportReport, ImportWarning, ImportWarningKind};
-use crate::import_common::{
+use curvebook_format_core::archive::{validate_archive_save_limits, validate_project_document_with_mode};
+use curvebook_format_core::error::{FormatError, ImportReport, ImportWarning, ImportWarningKind};
+use curvebook_format_core::import_common::{
     NormalizedDatasetColumn, NormalizedInfoSheetInput, NormalizedTableInput, build_info_sheet, build_table_archetype_from_normalized,
     link_info_to_data_sheet,
 };
-use crate::xml::{MAX_XML_OPAQUE_BYTES, ParsedXml, XmlElement, XmlLimits, XmlParseOptions, parse_xml_bytes_with_options, parse_xml_with_options};
+use curvebook_format_core::xml::{MAX_XML_OPAQUE_BYTES, ParsedXml, XmlElement, XmlLimits, XmlParseOptions};
 
 /// Maximum total dense `Cell` entries allocated across all tables of a single `.pzfx` import.
-pub const MAX_IMPORT_CELLS: usize = crate::csv::MAX_IMPORT_CELLS;
+pub const MAX_IMPORT_CELLS: usize = curvebook_format_core::csv::MAX_IMPORT_CELLS;
 
 /// Leading ASCII magic bytes identifying legacy binary `.pzf` files.
 pub const BINARY_PZF_MAGIC: &[u8; 4] = b"PCFF";
@@ -66,7 +66,7 @@ pub fn binary_pzf_unsupported_error() -> FormatError {
 
 /// Standard XML parse options for `.pzfx`: stop after root, skip opaque `<Template>` bodies, and
 /// allow raw input up to 128 MiB while bounding the parsed DOM by default node/depth caps and the
-/// [`crate::xml::MAX_XML_DOM_BYTES`] structural heap budget.
+/// [`curvebook_format_core::xml::MAX_XML_DOM_BYTES`] structural heap budget.
 #[must_use]
 fn pzfx_xml_parse_options() -> XmlParseOptions {
     XmlParseOptions::default()
@@ -88,11 +88,11 @@ pub fn import_pzfx_str(xml: &str) -> Result<ImportReport, FormatError> {
 }
 
 /// Import `.pzfx` bytes while charging allocated cells against an accumulated project total.
-pub(crate) fn import_pzfx_bytes_with_used_cells(bytes: &[u8], used_cells: &mut usize) -> Result<ImportReport, FormatError> {
+pub fn import_pzfx_bytes_with_used_cells(bytes: &[u8], used_cells: &mut usize) -> Result<ImportReport, FormatError> {
     if is_binary_pzf_bytes(bytes) {
         return Err(binary_pzf_unsupported_error());
     }
-    let parsed = parse_xml_bytes_with_options(bytes, &pzfx_xml_parse_options())?;
+    let parsed = curvebook_format_core::xml::parse_xml_bytes_with_options(bytes, &pzfx_xml_parse_options())?;
     import_parsed_pzfx(parsed, used_cells)
 }
 
@@ -100,7 +100,7 @@ pub(crate) fn import_pzfx_str_with_used_cells(xml: &str, used_cells: &mut usize)
     if is_binary_pzf_bytes(xml.as_bytes()) {
         return Err(binary_pzf_unsupported_error());
     }
-    let parsed = parse_xml_with_options(xml, &pzfx_xml_parse_options())?;
+    let parsed = curvebook_format_core::xml::parse_xml_with_options(xml, &pzfx_xml_parse_options())?;
     import_parsed_pzfx(parsed, used_cells)
 }
 
@@ -2824,7 +2824,7 @@ fn warn_ignored_sections(root: &XmlElement, warnings: &mut Vec<ImportWarning>) {
 
 const SHEET_ID_SANITIZE_HEADROOM_BYTES: usize = 24;
 
-pub(crate) fn allocate_valid_unique_sheet_id(
+pub fn allocate_valid_unique_sheet_id(
     raw: Option<&str>,
     prefix: &str,
     idx: usize,
@@ -2891,7 +2891,7 @@ fn reserve_unique_sheet_id(base: &str, used: &mut HashSet<String>) -> String {
     }
 }
 
-pub(crate) fn clamp_title(raw: &str, source: &str, warnings: &mut Vec<ImportWarning>) -> String {
+pub fn clamp_title(raw: &str, source: &str, warnings: &mut Vec<ImportWarning>) -> String {
     if raw.len() <= MAX_TITLE_BYTES {
         return raw.to_owned();
     }
@@ -2902,7 +2902,7 @@ pub(crate) fn clamp_title(raw: &str, source: &str, warnings: &mut Vec<ImportWarn
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::xml::parse_xml;
+    use curvebook_format_core::xml::parse_xml;
 
     #[test]
     fn estimate_table_cells_matches_allocated_cell_slots_across_all_archetypes() {
