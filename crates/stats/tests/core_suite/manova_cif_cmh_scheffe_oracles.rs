@@ -11,11 +11,12 @@
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, FactorialAnovaSpec, FactorialComparisonFamilyMode, GroupedTable,
-    MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod, SheetId, SubcolumnMode, TableArchetype,
+    MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod, SheetId, SubcolumnMode, TableArchetype,
+    VariableRole,
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_stats::multiplicity::{GroupComparisonInput, compare_groups_pairwise_with_confidence};
-use curvebook_stats::{StatsError, run_analysis};
+use curvebook_stats::run_analysis;
 use curvebook_testkit::assert_close;
 use curvebook_testkit::oracle::CaseFile;
 

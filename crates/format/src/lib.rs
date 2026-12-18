@@ -8,7 +8,6 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 #![deny(clippy::indexing_slicing)]
 
-pub(crate) use curvebook_format_core::import_common;
 pub use curvebook_format_core::{archive, csv, error, export_preflight, image_asset, preamble, thumbnail, xml, zip};
 pub use curvebook_format_xlsx::{ooxml, xlsx};
 
