@@ -1,6 +1,6 @@
 use super::*;
 use curvebook_doc::Cell;
-use curvebook_doc::{ColumnDesignHint, ColumnTable, DescriptiveSpec, MonteCarloTrackedScalar};
+use curvebook_doc::{ColumnDesignHint, ColumnTable, DescriptiveSpec, MonteCarloTrackedScalar, ResultScalarEntry};
 
 fn fixture_with_downstream() -> (ProjectDocument, DataSheet, SheetId) {
     let mut doc = ProjectDocument::new("mc-budget-test").unwrap();
@@ -43,6 +43,16 @@ fn mc_result_sheet(source_id: &SheetId, mc: MonteCarloSpec) -> ResultSheet {
     ResultSheet::new(spec).unwrap()
 }
 
+fn stub_descriptive_executor(scratch: &mut ProjectDocument, cid: &SheetId, _cancelled: Option<&AtomicBool>) -> Result<bool, MonteCarloSheetError> {
+    if let Some(rs) = scratch.result_sheet_mut(cid) {
+        rs.scalars = vec![ResultScalarEntry { key: String::from("Mean"), data_set_index: Some(0), value: 4.5, units: None }];
+        rs.status = ResultStatus::UpToDate;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
 #[test]
 fn sample_budget_constants_match_doc_limits() {
     assert_eq!(MAX_MC_TRACKED_SCALARS, 64);
@@ -67,7 +77,7 @@ fn hostile_tracked_scalars_exceeding_count_limit_rejected_before_iterations() {
         let existing = mc_result_sheet(&source_ds.id, mc);
         // Passing a pre-set cancellation flag proves validation fails before entering the iteration loop.
         let cancelled = AtomicBool::new(true);
-        let res = execute_monte_carlo_analysis(&doc, &existing, &source_ds, Some(&cancelled));
+        let res = run_monte_carlo_with_executor(&doc, &existing, &source_ds, Some(&cancelled), stub_descriptive_executor);
         assert!(
             matches!(res, Err(MonteCarloExecError::Domain(ref msg)) if msg.contains("tracked_scalars")),
             "expected Domain rejection for {scalar_count} tracked_scalars, got {res:?}"
@@ -88,7 +98,7 @@ fn hostile_total_samples_exceeding_budget_rejected_before_iterations() {
     };
     let existing = mc_result_sheet(&source_ds.id, mc);
     let cancelled = AtomicBool::new(true);
-    let res = execute_monte_carlo_analysis(&doc, &existing, &source_ds, Some(&cancelled));
+    let res = run_monte_carlo_with_executor(&doc, &existing, &source_ds, Some(&cancelled), stub_descriptive_executor);
     assert!(
         matches!(res, Err(MonteCarloExecError::Domain(ref msg)) if msg.contains("safety budget")),
         "expected Domain budget rejection for 100_000 x 21 samples, got {res:?}"
@@ -109,7 +119,7 @@ fn hit_rules_exceeding_limit_rejected_cleanly() {
         exclude_flagged_fits: false,
     };
     let existing = mc_result_sheet(&source_ds.id, mc);
-    let res = execute_monte_carlo_analysis(&doc, &existing, &source_ds, None);
+    let res = run_monte_carlo_with_executor(&doc, &existing, &source_ds, None, stub_descriptive_executor);
     assert!(
         matches!(res, Err(MonteCarloExecError::Domain(ref msg)) if msg.contains("hit_rules")),
         "expected Domain rejection for 65 hit_rules, got {res:?}"
@@ -158,7 +168,8 @@ fn boundary_64_tracked_scalars_with_compact_iterations_succeeds() {
         exclude_flagged_fits: false,
     };
     let existing = mc_result_sheet(&source_ds.id, mc);
-    let result = execute_monte_carlo_analysis(&doc, &existing, &source_ds, None).expect("64 tracked scalars x 10 iterations should succeed");
+    let result = run_monte_carlo_with_executor(&doc, &existing, &source_ds, None, stub_descriptive_executor)
+        .expect("64 tracked scalars x 10 iterations should succeed");
     assert_eq!(result.status, ResultStatus::UpToDate);
     assert_eq!(result.lookup_scalar("RetainedIterations", None), Some(10.0));
     let summary_all = result.tabs.iter().find(|t| t.id == "mc-summary-all").expect("mc-summary-all tab");
@@ -178,8 +189,8 @@ fn cooperative_cancellation_returns_cancelled_error() {
     };
     let existing = mc_result_sheet(&source_ds.id, mc);
     let cancelled = AtomicBool::new(true);
-    let res = execute_monte_carlo_analysis(&doc, &existing, &source_ds, Some(&cancelled));
-    assert!(matches!(res, Err(MonteCarloExecError::Cancelled(ref err)) if err.code == ErrorCode::Cancelled), "expected Cancelled error, got {res:?}");
+    let res = run_monte_carlo_with_executor(&doc, &existing, &source_ds, Some(&cancelled), stub_descriptive_executor);
+    assert!(matches!(res, Err(MonteCarloExecError::Cancelled(_))), "expected Cancelled error, got {res:?}");
 }
 
 #[test]

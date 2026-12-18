@@ -43,6 +43,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("chart", Class::Layer(2)),
     ("render", Class::Layer(3)),
     ("format", Class::Layer(3)),
+    ("monte-carlo", Class::Layer(3)),
     ("svg", Class::Layer(3)),
     ("pdf", Class::Layer(3)),
     ("tools", Class::Layer(4)),

@@ -899,6 +899,7 @@ dependencies = [
  "curvebook-fit",
  "curvebook-format",
  "curvebook-math",
+ "curvebook-monte-carlo",
  "curvebook-palette",
  "curvebook-pdf",
  "curvebook-platform",
@@ -998,6 +999,16 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "curvebook-monte-carlo"
+version = "0.2.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-math",
+ "curvebook-transform",
+ "serde",
 ]
 
 [[package]]

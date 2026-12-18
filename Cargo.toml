@@ -32,6 +32,7 @@ curvebook-chart-core = { path = "crates/chart-core" }
 curvebook-chart = { path = "crates/chart" }
 curvebook-render = { path = "crates/render" }
 curvebook-format = { path = "crates/format" }
+curvebook-monte-carlo = { path = "crates/monte-carlo" }
 curvebook-svg = { path = "crates/svg" }
 curvebook-pdf = { path = "crates/pdf" }
 curvebook-tools = { path = "crates/tools" }

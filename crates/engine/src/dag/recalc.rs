@@ -728,7 +728,7 @@ fn recompute_result_sheet(doc: &mut ProjectDocument, res_idx: usize, ctx: &mut R
         }
         AnalysisRecomputeStrategy::MonteCarloEngine => match crate::monte_carlo::execute_monte_carlo_analysis(doc, existing, source_ds, cancelled) {
             Ok(rs) => Ok(rs),
-            Err(crate::monte_carlo::MonteCarloExecError::Cancelled(err)) => return Err(err),
+            Err(crate::monte_carlo::MonteCarloExecError::Cancelled(msg)) => return Err(EngineError::with_code(ErrorCode::Cancelled, msg)),
             Err(crate::monte_carlo::MonteCarloExecError::Domain(msg)) => Err((ErrorCode::SolverFailed, msg)),
         },
     };

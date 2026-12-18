@@ -8,7 +8,7 @@ flowchart TD
     L6["L6 Front-Ends: ui-egui, mcp"]
     L5["L5 Session & Reactive DAG: engine"]
     L4["L4 Interactive Tools & Localization: tools, i18n"]
-    L3["L3 Rendering & File I/O: render, format, svg, pdf"]
+    L3["L3 Rendering, Simulation & File I/O: render, format, monte-carlo, svg, pdf"]
     L2["L2 Scientific Engines: transform, stats, fit, text, chart-core, chart"]
     L1["L1 Pure Project Model: doc"]
     L0["L0 Foundations: math, palette, platform"]
@@ -48,9 +48,10 @@ flowchart TD
 - **`curvebook-chart-core`** *(may depend on `transform`, `stats`, `fit`, `text`)*: Core device-independent 2D scene IR (`ChartScene`), figure typography/style tokens, axis scales/breaks/ticks, XY/column/grouped/nested/survival/contingency/parts-of-whole/histogram compilers, error bars, fitted regression overlays, legends, and significance brackets.
 - **`curvebook-chart`** *(may depend on `transform`, `stats`, `fit`, `text`, `chart-core`)*: Multivariate bubble/categorical plots, all diagnostic plot subtypes, multi-panel publication `LayoutSheet` scene compilation with protrusion/origin equalization, and the unified `compile_graph` / `compile_layout` entry points (re-exporting `curvebook-chart-core`).
 
-### L3 — Rendering & Persistence
+### L3 — Rendering, Simulation & Persistence
 - **`curvebook-render`**: Deterministic CPU rasterizer and compositor for compiled chart scenes and multi-panel page layouts (PNG/TIFF/EMF exports and golden snapshots). The desktop host (`apps/curvebook`) uploads this CPU RGBA chart/layout output as an `egui` texture (`canvas_view.rs`).
 - **`curvebook-format`**: Reads and writes the native `.curvebook` and `.cbtemplate` ZIP-based project containers and the unpacked `.curvebook.d/` directory form (versioned manifest + structured JSON/columnar tables, `MIGRATION_STEPS` upgrades), the `ops.journal` crash-recovery journal (`recovery.rs`), and clean-room importers/exporters for CSV, TSV, `.xlsx`, and third-party `.pzfx` / `.prism` scientific files, all registered in `FormatRegistry` (`registry.rs`).
+- **`curvebook-monte-carlo`**: OS-free chained Monte Carlo simulation and deterministic bootstrap/multinomial resampling engine (`run_monte_carlo_with_executor`), parameterized by a downstream sheet executor callback so `curvebook-engine` plugs in its reactive DAG recomputer.
 - **`curvebook-svg`**: Lossless vector SVG serializer for single graphs and multi-panel layouts (preserving editable `<text>` or optional outlined glyphs).
 - **`curvebook-pdf`**: Direct PDF 1.7 vector writer for journal submission figures and print layouts.
 
