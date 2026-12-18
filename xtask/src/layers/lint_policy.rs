@@ -24,6 +24,7 @@ const LEGACY_INDEXING_ALLOWLIST: &[&str] = &[
     "crates/stats-core",
     "crates/stats-anova",
     "crates/stats-categorical",
+    "crates/stats-power",
     "crates/stats-regression",
     "crates/stats-multivariate",
     "crates/stats-survival",

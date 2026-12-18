@@ -25,6 +25,7 @@ curvebook-transform = { path = "crates/transform" }
 curvebook-stats-core = { path = "crates/stats-core" }
 curvebook-stats-anova = { path = "crates/stats-anova" }
 curvebook-stats-categorical = { path = "crates/stats-categorical" }
+curvebook-stats-power = { path = "crates/stats-power" }
 curvebook-stats-regression = { path = "crates/stats-regression" }
 curvebook-stats-multivariate = { path = "crates/stats-multivariate" }
 curvebook-stats-survival = { path = "crates/stats-survival" }

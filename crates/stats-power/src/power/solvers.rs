@@ -13,7 +13,7 @@ use super::{
     CorrelationPowerMethod, MAX_CONTINUOUS_N, MIN_WELCH_CONTINUOUS_N, OneSidedDirection, PowerTestFamily, ROOT_TOL, SurvivalPowerMethod, TailMode,
     TwoProportionsMethod, cohens_h,
 };
-use crate::error::StatsError;
+use curvebook_stats_core::error::StatsError;
 
 // ============================================================================
 // Root-Finding Solvers (SampleSize & DetectableEffect)

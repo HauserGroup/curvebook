@@ -8,7 +8,7 @@ use curvebook_math::special::ln_gamma;
 
 use super::context::{PowerEval, ResolvedContext, ResolvedEffect, survival_arm_event_probs, welch_satterthwaite_df};
 use super::{CorrelationPowerMethod, MIN_WELCH_CONTINUOUS_N, OneSidedDirection, SurvivalPowerMethod, TailMode, TwoProportionsMethod, cohens_h};
-use crate::error::StatsError;
+use curvebook_stats_core::error::StatsError;
 
 // ============================================================================
 // Core Distribution & Power Evaluators
