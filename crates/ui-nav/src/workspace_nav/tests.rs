@@ -5,8 +5,8 @@ use curvebook_doc::{AnalysisKind, AnalysisSpec, GraphSpec, InfoSheet, LayoutShee
 fn duplicate_titles_get_disambiguation_subtitles_and_family_propagation() {
     let mut doc = ProjectDocument::new("dup-test").unwrap();
     let mut d1 = ColumnTable::new(ColumnDesignHint::default(), 2, 3).unwrap();
-    d1.data_sets[0].title = String::from("Ctrl");
-    d1.data_sets[1].title = String::from("Drug");
+    d1.data_sets.get_mut(0).expect("d1 col 0").title = String::from("Ctrl");
+    d1.data_sets.get_mut(1).expect("d1 col 1").title = String::from("Drug");
     let ds1 = DataSheet::new(SheetId::from("d1"), "Cohort A", TableArchetype::Column(d1)).unwrap();
 
     let d2 = ColumnTable::new(ColumnDesignHint::default(), 3, 5).unwrap();
@@ -23,7 +23,7 @@ fn duplicate_titles_get_disambiguation_subtitles_and_family_propagation() {
         origin: None,
     };
     let mut g2_spec = GraphSpec::default_for_data_sheet(&ds2);
-    g2_spec.series[0].gdo = GraphicalDataObject::Violin {
+    g2_spec.series.get_mut(0).expect("g2 series 0").gdo = GraphicalDataObject::Violin {
         fill_color: Rgba8::rgb(100, 120, 200),
         stroke_color: Rgba8::BLACK,
         clip_to_observed_range: true,
@@ -149,6 +149,6 @@ fn cuc_11_imported_stale_and_empty_histogram_status_badges() {
     doc.result_sheets.push(rs);
     doc.graph_sheets.push(hist);
 
-    assert!(result_is_warning_or_stale(&doc.result_sheets[0]));
-    assert!(!graph_is_warning_or_stale(&doc, &doc.graph_sheets[0]));
+    assert!(result_is_warning_or_stale(doc.result_sheets.first().expect("r1")));
+    assert!(!graph_is_warning_or_stale(&doc, doc.graph_sheets.first().expect("g-hist")));
 }

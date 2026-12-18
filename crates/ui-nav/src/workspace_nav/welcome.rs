@@ -242,7 +242,9 @@ impl WelcomeWizardState {
     #[cfg(any(test, feature = "test-support"))]
     pub fn focus_next_archetype(&mut self) {
         let idx = (self.focused_archetype_index + 1) % TableKind::ALL.len();
-        self.select_archetype(TableKind::ALL[idx]);
+        if let Some(&kind) = TableKind::ALL.get(idx) {
+            self.select_archetype(kind);
+        }
     }
 
     /// Select `kind` and update `focused_archetype_index` + `table_draft`.

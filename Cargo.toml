@@ -37,6 +37,7 @@ curvebook-pdf = { path = "crates/pdf" }
 curvebook-tools = { path = "crates/tools" }
 curvebook-i18n = { path = "crates/i18n" }
 curvebook-engine = { path = "crates/engine", default-features = false }
+curvebook-ui-nav = { path = "crates/ui-nav" }
 curvebook-ui-kit = { path = "crates/ui-kit", default-features = false }
 curvebook-ui-os = { path = "crates/ui-os" }
 curvebook-ui-egui = { path = "crates/ui-egui", default-features = false }

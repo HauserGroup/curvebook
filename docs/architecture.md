@@ -6,7 +6,7 @@ CurveBook is organized as a strictly layered Rust workspace (`L0` through `L7`).
 flowchart TD
     L7["L7 Apps: curvebook, curvebook-cli"]
     L6["L6 Front-Ends: ui-os, ui-egui, mcp"]
-    L5["L5 Session & Reactive DAG: engine"]
+    L5["L5 Session & Navigation: engine, ui-nav"]
     L4["L4 Interactive Tools & Localization: tools, i18n"]
     L3["L3 Rendering & File I/O: render, format, svg, pdf"]
     L2["L2 Scientific Engines: transform, stats, fit, text, chart-core, chart"]
@@ -60,6 +60,7 @@ flowchart TD
 
 ### L5 — Engine & Reactive Recalculation
 - **`curvebook-engine`**: Owns the live `Session`, undo/redo transaction log, topological dependency graph (`DataSheet -> LinkedDataRegion / Transform / Analysis -> ResultSheet -> Graph -> Layout`), incremental dirty-node invalidation and recalculation, in-place analysis parameter updates and cross-family dataset retargeting (`Change Data Analyzed`), typed workflow services (`curvebook-engine::services`), and the JSON-serializable command dispatcher shared identically by the GUI, CLI, `--control` TCP server, and MCP server.
+- **`curvebook-ui-nav`**: UI-toolkit-free (`L5`, zero `egui`, zero `engine`, OS-free) workspace navigation, family dependency tree, Welcome / New Table + Clone Pipeline wizard state, built-in tutorial sample fixtures, and `frizbee`/`unicode-normalization` scientific search matching (`workspace_nav`, `search_match`). Re-exported by `curvebook-ui-egui`.
 
 ### L6 — Thin Front-Ends
 - **`curvebook-ui-os`**: Host OS integration adapters (`os_integration` multi-flavor pasteboard bundles, `lp`/`lpr` & XDG print portal spoolers, exact-match allowlisted external URL launcher, injectable `PlatformClipboardAdapter`/`PlatformFileDialogAdapter`/`PlatformUrlOpener` traits + test stubs, and bounded host/`CURVEBOOK_FONTS_DIR` SFNT `font_discovery`), isolated from `egui` widget state.

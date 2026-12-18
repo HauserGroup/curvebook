@@ -24,7 +24,7 @@ pub use fixtures::{SAMPLE_FIXTURES, SampleFixtureDescriptor, instantiate_sample_
 pub use tree_builder::compute_sheet_disambiguation;
 #[cfg(test)]
 use tree_builder::graph_is_warning_or_stale;
-pub(crate) use tree_builder::{collect_downstream_dependents, graph_kind_label};
+pub use tree_builder::{collect_downstream_dependents, graph_kind_label};
 pub use welcome::{ClonePipelineDraft, TableCreationDraft, WelcomeMode, WelcomeWizardState};
 
 use tree_builder::{
@@ -197,7 +197,13 @@ impl ActiveWorkspacePane {
         };
         let len = Self::CYCLE_ORDER.len();
         let next = if reverse { (idx + len - 1) % len } else { (idx + 1) % len };
-        Self::CYCLE_ORDER[next]
+        match next {
+            0 => Self::Navigator,
+            1 => Self::FamilyStrip,
+            2 => Self::MainCanvasOrGrid,
+            3 => Self::Inspector,
+            _ => Self::FloatingNotes,
+        }
     }
 }
 
@@ -976,7 +982,7 @@ impl WorkspaceNavState {
 
 /// Return all [`FloatingNote`](curvebook_doc::FloatingNote) overlays attached to sheet `id`.
 #[must_use]
-pub(crate) fn sheet_floating_notes<'a>(doc: &'a ProjectDocument, id: &SheetId) -> &'a [curvebook_doc::FloatingNote] {
+pub fn sheet_floating_notes<'a>(doc: &'a ProjectDocument, id: &SheetId) -> &'a [curvebook_doc::FloatingNote] {
     if let Some(ds) = doc.data_sheet(id) {
         &ds.floating_notes
     } else if let Some(info) = doc.info_sheet(id) {
