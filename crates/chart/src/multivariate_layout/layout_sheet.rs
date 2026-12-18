@@ -19,7 +19,7 @@ use crate::scales::legend_merge::PreparedSharedLegend;
 use crate::scales::parse_multiline_markup;
 use crate::scene::{
     ChartError, ChartScene, ChartWarning, FillPaint, LayoutCompileOverrides, Path2D, PathCmd, PlottedPointMeta, PointPt, PositionedText, RectPt,
-    ScenePrimitive, TextAnchor, with_layout_overrides,
+    ScenePrimitive, TextAnchor, check_layout_primitive_budget, with_layout_overrides,
 };
 use crate::survival_cat::{resolve_graph_text, solid_stroke};
 use crate::xy::{EmbeddedTableDrawSpec, render_styled_embedded_table_with_typography};
@@ -28,8 +28,7 @@ use crate::xy::{EmbeddedTableDrawSpec, render_styled_embedded_table_with_typogra
 // 3. Multi-Panel LayoutSheet Compilation (Gap G11)
 // ============================================================================
 
-/// Hard ceiling on total emitted scene primitives within a compiled multi-panel layout.
-pub const MAX_LAYOUT_PRIMITIVES: usize = 500_000;
+pub use crate::scene::MAX_LAYOUT_PRIMITIVES;
 
 pub(super) struct CompiledGraphEntry {
     pub scene: Option<ChartScene>,
@@ -47,14 +46,6 @@ pub(super) struct PlacedPanel {
     pub scale: f64,
     pub tx: f64,
     pub ty: f64,
-}
-
-pub(crate) fn check_layout_primitive_budget(current: usize, added: usize, context: &str) -> Result<(), ChartError> {
-    let next = current.saturating_add(added);
-    if next > MAX_LAYOUT_PRIMITIVES {
-        return Err(ChartError::ResourceLimit { message: format!("{context} primitive count {next} exceeds layout budget {MAX_LAYOUT_PRIMITIVES}") });
-    }
-    Ok(())
 }
 
 pub(super) enum LayoutPaintOrder<'a> {

@@ -12,8 +12,8 @@ mod shared_legend;
 use curvebook_doc::{DiagnosticPlotKind, GraphKind, GraphSheet, ProjectDocument};
 use curvebook_text::ExportTypography;
 
+pub(crate) use layout_sheet::compile_layout_scene_with_typography;
 pub use layout_sheet::{MAX_LAYOUT_PRIMITIVES, compile_layout_scene};
-pub(crate) use layout_sheet::{check_layout_primitive_budget, compile_layout_scene_with_typography};
 
 use crate::scene::{ChartError, ChartScene, ChartWarning};
 use crate::survival_cat::{draw_empty_open_frame, draw_graph_annotations};

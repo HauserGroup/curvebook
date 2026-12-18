@@ -9,7 +9,7 @@ flowchart TD
     L5["L5 Session & Reactive DAG: engine"]
     L4["L4 Interactive Tools: tools"]
     L3["L3 Rendering & File I/O: render, format, svg, pdf"]
-    L2["L2 Scientific Engines: transform, stats, fit, text, chart"]
+    L2["L2 Scientific Engines: transform, stats, fit, text, chart-core, chart"]
     L1["L1 Pure Project Model: doc"]
     L0["L0 Foundations: math, palette, platform"]
 
@@ -45,7 +45,8 @@ flowchart TD
 - **`curvebook-stats`**: Parametric and nonparametric hypothesis tests, descriptive statistics, normality/lognormality tests, outlier detection (Grubbs, ROUT), Kaplan–Meier & Cox survival analysis, power & sample size, and multivariate methods (PCA, MANOVA, clustering, multiple imputation); re-exports `curvebook-stats-core`, `curvebook-stats-anova` (`anova`), `curvebook-stats-categorical` (`categorical`, `frequency`, `roc`), and `curvebook-stats-regression` (`glm_ext`, `regression`, `simple_logistic`).
 - **`curvebook-fit`**: Nonlinear and linear least-squares / robust regression engine: damped Levenberg–Marquardt with analytical or forward/central-difference Jacobians, differential weighting ($1/Y$, $1/Y^2$, $1/X$, Poisson), Cauchy/ROUT robust loss, box/equality/shared global parameter constraints, AICc and extra-sum-of-squares *F* model comparison, replicate test for lack of fit, confidence/prediction bands, and asymptotic vs. profile-likelihood confidence intervals.
 - **`curvebook-text`**: Scientific text shaping and measurement (axis tick notation $10^{-6}$, inline superscripts/subscripts, Greek symbols, optional embedded SIL OFL fonts via `CURVEBOOK_FONTS_DIR` gated behind the `bundled-fonts` Cargo feature).
-- **`curvebook-chart`** *(may depend on `transform`, `stats`, `fit`, `text`)*: Compiles a `GraphSpec` + resolved upstream `DataSheet`/`ResultSheet` data into a resolution-independent 2D vector scene graph (axes, ticks, discontinuous axis breaks, data series, error bars, box/violin density kernels, fitted curve polylines/Béziers, confidence ribbons, legends, and significance brackets).
+- **`curvebook-chart-core`** *(may depend on `transform`, `stats`, `fit`, `text`)*: Core device-independent 2D scene IR (`ChartScene`), figure typography/style tokens, axis scales/breaks/ticks, XY/column/grouped/nested/survival/contingency/parts-of-whole/histogram compilers, error bars, fitted regression overlays, legends, and significance brackets.
+- **`curvebook-chart`** *(may depend on `transform`, `stats`, `fit`, `text`, `chart-core`)*: Multivariate bubble/categorical plots, all diagnostic plot subtypes, multi-panel publication `LayoutSheet` scene compilation with protrusion/origin equalization, and the unified `compile_graph` / `compile_layout` entry points (re-exporting `curvebook-chart-core`).
 
 ### L3 — Rendering & Persistence
 - **`curvebook-render`**: Deterministic CPU rasterizer and compositor for compiled chart scenes and multi-panel page layouts (PNG/TIFF/EMF exports and golden snapshots). The desktop host (`apps/curvebook`) uploads this CPU RGBA chart/layout output as an `egui` texture (`canvas_view.rs`).

@@ -824,6 +824,25 @@ dependencies = [
 name = "curvebook-chart"
 version = "0.2.0"
 dependencies = [
+ "curvebook-chart-core",
+ "curvebook-doc",
+ "curvebook-fit",
+ "curvebook-math",
+ "curvebook-palette",
+ "curvebook-stats",
+ "curvebook-testkit",
+ "curvebook-text",
+ "image",
+ "kurbo",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "curvebook-chart-core"
+version = "0.2.0"
+dependencies = [
  "curvebook-doc",
  "curvebook-fit",
  "curvebook-math",

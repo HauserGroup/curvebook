@@ -1,0 +1,217 @@
+//! Active error-bar dispersion metric and box-plot whisker labelling (`F4.5`).
+//!
+//! Ensures every `UnifiedV1` figure with active error bars or box-plot whiskers
+//! states what those marks represent while keeping `LegacyV1` scenes untouched (`F2.11`).
+
+use curvebook_doc::{
+    ErrorBarMetric, FigureStyleProfile, GraphKind, GraphSpec, GraphicalDataObject, MultivariatePlotMode, ProjectDocument, SubcolumnMode,
+    TableArchetype, WhiskerMethod,
+};
+use curvebook_math::SafeClamp;
+use curvebook_palette::Rgba8;
+use curvebook_text::{ExportTypography, RichText, measure_text_pt_with_typography, metrics::split_rich_text_lines, parse_markup};
+
+use crate::figure_style::ResolvedFigureStyle;
+use crate::scene::{ChartScene, PointPt, PositionedText, ScenePrimitive, TextAnchor};
+
+const DISPERSION_SUBTITLE_COLOR: Rgba8 = Rgba8::rgb(82, 88, 98);
+const MIN_SUBTITLE_FONT_PT: f64 = 5.5;
+
+/// Canonical human-readable label for an [`ErrorBarMetric`] (`F4.5`).
+#[must_use]
+pub const fn error_bar_metric_label(metric: ErrorBarMetric, subcolumn_mode: Option<SubcolumnMode>) -> &'static str {
+    match metric {
+        ErrorBarMetric::Sd => "SD",
+        ErrorBarMetric::Sem => "SEM",
+        ErrorBarMetric::ConfidenceInterval95 => "95% CI",
+        ErrorBarMetric::InterquartileRange => "IQR",
+        ErrorBarMetric::Range => "Range",
+        ErrorBarMetric::ExplicitSubcolumns => match subcolumn_mode {
+            Some(SubcolumnMode::MeanSd | SubcolumnMode::MeanSdN) => "SD",
+            Some(SubcolumnMode::MeanSem | SubcolumnMode::MeanSemN) => "SEM",
+            Some(SubcolumnMode::MeanCvN) => "%CV",
+            Some(SubcolumnMode::MedianIqr) => "IQR",
+            Some(SubcolumnMode::MeanLowHigh | SubcolumnMode::UpperLowerLimits) | None => "explicit bounds",
+            Some(SubcolumnMode::Single | SubcolumnMode::RawReplicates(_)) => "explicit bounds",
+        },
+    }
+}
+
+/// Canonical human-readable label for a box-plot [`WhiskerMethod`] (`F4.5`).
+#[must_use]
+pub const fn whisker_method_label(method: WhiskerMethod) -> &'static str {
+    match method {
+        WhiskerMethod::Tukey1_5Iqr => "Tukey 1.5\u{00d7}IQR",
+        WhiskerMethod::MinToMax => "min\u{2013}max",
+        WhiskerMethod::Percentile10To90 => "10\u{2013}90th percentile",
+        WhiskerMethod::Percentile5To95 => "5\u{2013}95th percentile",
+        WhiskerMethod::Percentile2_5To97_5 => "2.5\u{2013}97.5th percentile",
+        WhiskerMethod::Percentile1To99 => "1\u{2013}99th percentile",
+    }
+}
+
+fn push_unique_str(out: &mut Vec<&'static str>, value: &'static str) {
+    if !out.contains(&value) {
+        out.push(value);
+    }
+}
+
+/// Collect deduplicated active error-bar and whisker labels for `graph` (`F4.5`).
+#[must_use]
+pub fn collect_graph_dispersion_labels(graph: &GraphSpec, doc: &ProjectDocument) -> (Vec<&'static str>, Vec<&'static str>) {
+    let mut error_bars = Vec::new();
+    let mut whiskers = Vec::new();
+
+    match graph.kind {
+        GraphKind::Xy | GraphKind::Column | GraphKind::Grouped | GraphKind::Survival => {
+            for series in &graph.series {
+                if !series.show_raw_data {
+                    continue;
+                }
+                let ds = crate::resolve_data_sheet_or_upstream(doc, &series.source_sheet_id);
+                let subcol_mode = ds.and_then(|d| match &d.archetype {
+                    TableArchetype::Xy(t) => Some(t.y_subcolumn_mode),
+                    TableArchetype::Column(t) => Some(t.subcolumn_mode),
+                    TableArchetype::Grouped(t) => Some(t.subcolumn_mode),
+                    _ => None,
+                });
+                match &series.gdo {
+                    GraphicalDataObject::BoxAndWhisker { whiskers: method, .. } | GraphicalDataObject::Raincloud { whiskers: method, .. } => {
+                        push_unique_str(&mut whiskers, whisker_method_label(*method));
+                    }
+                    GraphicalDataObject::KaplanMeierStep { show_greenwood_ci, error_display, .. } => {
+                        if let Some(metric) = error_display {
+                            push_unique_str(&mut error_bars, error_bar_metric_label(*metric, None));
+                        } else if *show_greenwood_ci {
+                            push_unique_str(&mut error_bars, "95% CI");
+                        }
+                    }
+                    GraphicalDataObject::BarWithReplicates { .. }
+                    | GraphicalDataObject::AlignedDotPlot { .. }
+                    | GraphicalDataObject::ScatterAndLine { .. }
+                    | GraphicalDataObject::FloatingBar { .. } => {
+                        let can_draw_y_err = match ds.map(|d| &d.archetype) {
+                            Some(TableArchetype::Xy(t)) => t.y_subcolumn_mode.subcolumn_count() > 1,
+                            Some(TableArchetype::Grouped(t)) => t.subcolumn_mode.subcolumn_count() > 1,
+                            Some(TableArchetype::Column(_) | TableArchetype::Nested(_)) | None => true,
+                            _ => false,
+                        };
+                        if can_draw_y_err && let Some(eb) = series.y_error_bars {
+                            push_unique_str(&mut error_bars, error_bar_metric_label(eb.metric, subcol_mode));
+                        }
+                        let can_draw_x_err = matches!(
+                            ds.map(|d| &d.archetype),
+                            Some(TableArchetype::Xy(t)) if t.x_mode.subcolumn_count() > 1
+                        );
+                        if can_draw_x_err && let Some(eb) = series.x_error_bars {
+                            push_unique_str(&mut error_bars, error_bar_metric_label(eb.metric, None));
+                        }
+                    }
+                    GraphicalDataObject::Violin { .. } | GraphicalDataObject::BeforeAfterLines { .. } | GraphicalDataObject::PartsOfWhole { .. } => {}
+                }
+            }
+        }
+        GraphKind::MultipleVariables => {
+            if let Some(mv) = &graph.multivariate
+                && let MultivariatePlotMode::CategoricalSummary { gdo, y_error_bars } = &mv.plot_mode
+            {
+                match gdo {
+                    GraphicalDataObject::BoxAndWhisker { whiskers: method, .. } | GraphicalDataObject::Raincloud { whiskers: method, .. } => {
+                        push_unique_str(&mut whiskers, whisker_method_label(*method));
+                    }
+                    GraphicalDataObject::BarWithReplicates { .. }
+                    | GraphicalDataObject::AlignedDotPlot { .. }
+                    | GraphicalDataObject::ScatterAndLine { .. }
+                    | GraphicalDataObject::FloatingBar { .. } => {
+                        if let Some(eb) = y_error_bars {
+                            push_unique_str(&mut error_bars, error_bar_metric_label(eb.metric, None));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        GraphKind::Histogram | GraphKind::Contingency | GraphKind::PartsOfWhole | GraphKind::Diagnostic(_) => {}
+    }
+
+    (error_bars, whiskers)
+}
+
+/// Build the concise dispersion/whisker subtitle string for `graph` (`F4.5`),
+/// or `None` if no active error bars or box-plot whiskers are drawn.
+#[must_use]
+pub fn dispersion_caption_for_graph(graph: &GraphSpec, doc: &ProjectDocument) -> Option<String> {
+    let (error_bars, whiskers) = collect_graph_dispersion_labels(graph, doc);
+    match (error_bars.is_empty(), whiskers.is_empty()) {
+        (true, true) => None,
+        (false, true) => Some(format!("Error bars: {}", error_bars.join(", "))),
+        (true, false) => Some(format!("Whiskers: {}", whiskers.join(", "))),
+        (false, false) => Some(format!("Error bars: {}; whiskers: {}", error_bars.join(", "), whiskers.join(", "))),
+    }
+}
+
+fn scene_has_emitted_error_bars(scene: &ChartScene) -> bool {
+    scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::PushGroup { id } if id == "error-bars"))
+}
+
+/// Emit a compact dispersion/whisker subtitle on `UnifiedV1` figures (`F4.5`),
+/// leaving `LegacyV1` figures bit-identical (`F2.11`).
+///
+/// Only labels error bars when error-bar geometry was actually emitted into `scene`
+/// (avoiding dishonest labels when missing `N`, invalid dispersion, or small-*n* rules
+/// omit error bars).
+#[doc(hidden)]
+pub fn emit_dispersion_subtitle(
+    graph: &GraphSpec,
+    doc: &ProjectDocument,
+    style: &ResolvedFigureStyle,
+    typography: &ExportTypography,
+    scene: &mut ChartScene,
+) {
+    if matches!(graph.figure_style.profile, FigureStyleProfile::LegacyV1) {
+        return;
+    }
+    let (mut error_bars, whiskers) = collect_graph_dispersion_labels(graph, doc);
+    if !error_bars.is_empty() && graph.kind != GraphKind::Survival && !scene_has_emitted_error_bars(scene) {
+        error_bars.clear();
+    }
+    let caption = match (error_bars.is_empty(), whiskers.is_empty()) {
+        (true, true) => return,
+        (false, true) => format!("Error bars: {}", error_bars.join(", ")),
+        (true, false) => format!("Whiskers: {}", whiskers.join(", ")),
+        (false, false) => format!("Error bars: {}; whiskers: {}", error_bars.join(", "), whiskers.join(", ")),
+    };
+
+    let rich = RichText::plain(&caption);
+    let base_font_pt = style.dense_pt.max(MIN_SUBTITLE_FONT_PT);
+    let max_w = (scene.width_pt - 8.0).max(20.0);
+    let mut font_size_pt = base_font_pt;
+    let mut measured_w = measure_text_pt_with_typography(&rich, font_size_pt, typography, None).width_pt;
+    if measured_w > max_w && measured_w.is_finite() && measured_w > 0.0 {
+        font_size_pt = (font_size_pt * (max_w / measured_w)).clamp_or_lo(MIN_SUBTITLE_FONT_PT, base_font_pt);
+        measured_w = measure_text_pt_with_typography(&rich, font_size_pt, typography, None).width_pt;
+    }
+
+    let baseline_y = if graph.title.trim().is_empty() {
+        (scene.plot_rect_pt.y - 5.0).clamp_or_lo(font_size_pt + 2.0, 14.0)
+    } else {
+        let title_lines = split_rich_text_lines(&parse_markup(&graph.title)).len().max(1);
+        let title_bottom = 18.0 + ((title_lines - 1) as f64) * (style.title_pt * 1.20) + style.title_pt * 0.25;
+        (title_bottom + font_size_pt + 1.5).clamp_or_lo(font_size_pt + 2.0, (scene.height_pt - 4.0).max(font_size_pt + 2.0))
+    };
+
+    let half_w = 0.5 * measured_w;
+    let min_x = (half_w + 2.0).min(scene.width_pt * 0.5);
+    let max_x = (scene.width_pt - half_w - 2.0).max(scene.width_pt * 0.5);
+    let anchor_x = (scene.width_pt * 0.5).clamp_or_lo(min_x, max_x);
+
+    let positioned = PositionedText {
+        rich,
+        anchor_pt: PointPt::new(anchor_x, baseline_y),
+        anchor: TextAnchor::Middle,
+        font_size_pt,
+        rotation_deg: 0.0,
+        color: DISPERSION_SUBTITLE_COLOR,
+    };
+    scene.primitives.push(ScenePrimitive::Text(positioned));
+}
