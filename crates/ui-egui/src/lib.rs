@@ -243,7 +243,7 @@ impl ImportWarningsState {
 #[derive(Debug, Clone)]
 pub struct UiAppRollbackSnapshot {
     session: Session,
-    shell: UiShellState,
+    shell: Box<UiShellState>,
     batch_undo_log: Option<BatchUndoTracker>,
     recent_items: RecentItemsPreferences,
 }
@@ -451,7 +451,7 @@ impl BatchUndoTracker {
 #[derive(Debug, Clone, PartialEq)]
 pub struct UiApp {
     pub(crate) session: Session,
-    pub(crate) shell: UiShellState,
+    pub(crate) shell: Box<UiShellState>,
     pub(crate) url_opener: UrlOpenerSlot,
     pub(crate) allow_live_os_print_dialog: bool,
     pub(crate) headless_egui: HeadlessEguiCtxSlot,
@@ -505,7 +505,7 @@ impl UiApp {
     pub fn from_session(session: Session) -> Self {
         let mut app = Self {
             session,
-            shell: UiShellState::default(),
+            shell: Box::default(),
             url_opener: UrlOpenerSlot::default(),
             allow_live_os_print_dialog: false,
             headless_egui: HeadlessEguiCtxSlot::default(),
@@ -579,7 +579,7 @@ impl UiApp {
     }
 
     /// Capture only the UI shell fields (excluding `Session` and its undo history) for lightweight rollback.
-    pub(crate) fn snapshot_ui_shell(&self) -> UiShellState {
+    pub(crate) fn snapshot_ui_shell(&self) -> Box<UiShellState> {
         self.shell.clone()
     }
 
@@ -606,7 +606,7 @@ impl UiApp {
     }
 
     /// Restore UI shell fields captured by [`Self::snapshot_ui_shell`] without disturbing `Session`.
-    pub(crate) fn restore_ui_shell(&mut self, snap: UiShellState) {
+    pub(crate) fn restore_ui_shell(&mut self, snap: Box<UiShellState>) {
         self.shell = snap;
         self.clear_offscreen_caches();
         self.sync_views();

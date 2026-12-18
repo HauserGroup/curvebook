@@ -64,8 +64,18 @@ cache behavior, per-test timeouts, and scoped `cargo xtask ci <stage>` commands.
 ## Fast local builds, tooling & worktree hygiene
 
 - **One-command tool bootstrap:** Run `scripts/setup-dev.sh` on Linux `x86_64` to install the exact CI-pinned prebuilt `cargo-nextest`, `actionlint`, `cargo-deny`, and `cargo-about` binaries (SHA-256 verified into `${CARGO_HOME:-$HOME/.cargo}/bin`) and configure `git config core.hooksPath .githooks`. Pass `--check` to audit without modifying anything.
-- **Fast Linux linker (`lld` / `mold`):** Set `RUSTFLAGS="-C linker=clang -C link-arg=-fuse-ld=lld"` (or `mold`) in your shell profile or `~/.cargo/config.toml` to cut link times across the 20-crate workspace and integration test binaries.
-- **Shared compilation cache (`sccache`):** Install `sccache` and set `RUSTC_WRAPPER=sccache` in your shell profile so multiple git worktrees share compiled dependency crates instead of rebuilding from scratch.
+- **Fast Linux linker (`mold` / `lld`) & shared cache (`sccache`):** Install `mold` (or `lld`) and `sccache` and wire them in your **user-global** `~/.cargo/config.toml` (never commit them to the repo's `.cargo/config.toml`, since missing binaries fail the build on CI and other machines):
+  ```toml
+  [build]
+  rustc-wrapper = "sccache"
+
+  [target.x86_64-unknown-linux-gnu]
+  rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+
+  [env]
+  SCCACHE_CACHE_SIZE = "40G"
+  ```
+  `sccache` shares compiled dependencies and `CARGO_INCREMENTAL=0` crate artifacts across git worktrees and `/tmp/cb-slot-*` build dirs (bypass for a one-off command with `RUSTC_WRAPPER="" RUSTFLAGS=""`).
 - **Worktree target hygiene:** For one-shot verification runs in temporary worktrees (`.cb-worktrees/<task>`), set `CARGO_INCREMENTAL=0` to keep `target/` smaller and delete `target/` before removing the worktree.
 - **Full `xtask` alias:** Use `cargo xtask-full <subcommand>` (defined in [`.cargo/config.toml`](../.cargo/config.toml)) instead of typing `cargo run -p xtask --features docs-site --`.
 - **Optional pre-push hook:** Copy [`.githooks/pre-push.sample`](../.githooks/pre-push.sample) to `.githooks/pre-push` (`chmod +x`) to run `cargo fmt --all -- --check` and `cargo xtask ci quick --direct` before every push (bypass once with `CURVEBOOK_SKIP_PRE_PUSH=1 git push`).

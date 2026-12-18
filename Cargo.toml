@@ -119,6 +119,27 @@ debug = false
 opt-level = 1
 debug = "line-tables-only"
 
+# Keep numerical, format, and rendering crates at opt-level = 1 (and external deps at 2) while
+# skipping LLVM optimization passes on UI, engine, MCP, CLI, and tooling crates for faster dev builds.
+[profile.dev.package.curvebook-ui-egui]
+opt-level = 0
+[profile.dev.package.curvebook-ui-kit]
+opt-level = 0
+[profile.dev.package.curvebook-ui-os]
+opt-level = 0
+[profile.dev.package.curvebook-engine]
+opt-level = 0
+[profile.dev.package.curvebook-mcp]
+opt-level = 0
+[profile.dev.package.curvebook-testkit]
+opt-level = 0
+[profile.dev.package.curvebook]
+opt-level = 0
+[profile.dev.package.curvebook-cli]
+opt-level = 0
+[profile.dev.package.xtask]
+opt-level = 0
+
 [profile.debugging]
 inherits = "dev"
 opt-level = 0

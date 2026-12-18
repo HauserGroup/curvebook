@@ -305,7 +305,7 @@ struct AtomicBatchRollbackState {
     active: bool,
     prev_tracker: Option<crate::BatchUndoTracker>,
     baseline_session: Option<Session>,
-    ui_shell: Option<crate::UiShellState>,
+    ui_shell: Option<Box<crate::UiShellState>>,
     any_non_read_only: bool,
     any_ui_shell_mutated: bool,
 }
