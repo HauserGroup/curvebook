@@ -16,6 +16,7 @@ use curvebook_transform::ops::{TransformContext, execute_fraction_of_total, exec
 use curvebook_transform::spline::fit_natural_cubic_spline;
 
 const CORE_GAP_ORACLES: &str = include_str!("../oracles/core_gap_oracles.json");
+const LINEWEAVER_BURK_ORACLES: &str = include_str!("../oracles/lineweaver_burk.json");
 
 fn load_core_gap_oracles() -> CaseFile {
     CaseFile::from_json_str("crates/transform/tests/oracles/core_gap_oracles.json", CORE_GAP_ORACLES).unwrap()
@@ -156,4 +157,110 @@ fn compute_windowed_auc_execute_curve_calculus_and_spline_solve_inverse_match_or
     cf.assert_case("natural_cubic_spline_solve_inverse", &[("spline_inv_2", roots_2[0].into()), ("spline_inv_4", roots_4[0].into())]);
     assert!(spline.solve_inverse(f64::NAN, 0.0, 4.0).is_empty());
     assert!(spline.solve_inverse(2.0, 4.0, 0.0).is_empty());
+}
+
+#[test]
+fn d1_oracle_lineweaver_burk_exact_and_noisy_match_r_4_5_2() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, ChecklistStatus, DataSheet, ErrorPropagationMode, PharmacologyTransformPreset, SheetId, TableArchetype,
+        TransformAnalysisSpec, XyTable,
+    };
+    use curvebook_testkit::assert_approx_eq;
+    use curvebook_transform::{TransformContext, execute_analysis_transform};
+
+    let cf = CaseFile::from_json_str("crates/transform/tests/oracles/lineweaver_burk.json", LINEWEAVER_BURK_ORACLES).unwrap();
+
+    // 1. Exact Michaelis-Menten curve with S = 0 boundary row: v = 100 * S / (2 + S) -> blanked at S = 0.
+    let exact_s = cf.case("lineweaver_burk_exact_mm").unwrap().input_f64_vec(&cf.file, "s").unwrap();
+    let mut xy0 = XyTable::new(SubcolumnMode::Single, 1, exact_s.len()).unwrap();
+    xy0.x_title = String::from("[S]");
+    xy0.data_sets[0].title = String::from("Velocity");
+    for (r, &s) in exact_s.iter().enumerate() {
+        xy0.set_x_cell(r, Cell::number(s)).unwrap();
+        let v = if s == 0.0 { 0.0 } else { 100.0 * s / (2.0 + s) };
+        xy0.data_sets[0].cells[r][0] = Cell::number(v);
+    }
+    let sheet0 = DataSheet::new(SheetId::new("xy-lb-exact"), "MM Exact", TableArchetype::Xy(xy0)).unwrap();
+    let lb_kind = AnalysisKind::Transform(TransformAnalysisSpec::Math {
+        x_transform: None,
+        y_transform: None,
+        error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
+        pharmacology_preset: Some(PharmacologyTransformPreset::LineweaverBurk),
+        interchange_xy: false,
+        zero_x_substitute: None,
+        asymmetric_ci_policy: Default::default(),
+    });
+    let rs0 = execute_analysis_transform(
+        &sheet0,
+        &AnalysisSpec::new(SheetId::new("res-lb0"), sheet0.id.clone(), lb_kind.clone()).unwrap(),
+        &TransformContext::default(),
+    )
+    .unwrap();
+    let TableArchetype::Xy(out0) = &rs0.analyzable_data.as_ref().unwrap().archetype else {
+        panic!("expected XY");
+    };
+    assert_eq!(out0.x_title, "1 / [S]");
+    assert!(out0.x_summary_at(0).unwrap().is_none() && out0.data_sets[0].cells[0][0].active_number().is_none());
+    cf.assert_case(
+        "lineweaver_burk_exact_mm",
+        &[
+            ("apparent_vmax", rs0.lookup_scalar("Apparent Vmax", Some(0)).unwrap().into()),
+            ("apparent_km", rs0.lookup_scalar("Apparent Km", Some(0)).unwrap().into()),
+            ("r_squared", rs0.lookup_scalar("Lineweaver-Burk R squared", Some(0)).unwrap().into()),
+        ],
+    );
+    assert!(rs0.checklist.iter().any(|c| c.status == ChecklistStatus::Warn && c.assumption.contains("distortion")));
+
+    // 2. Noisy kinetics verified against R 4.6.1 `stats::lm(I(1/v) ~ I(1/s))`.
+    let noisy_case = cf.case("lineweaver_burk_noisy_r461").unwrap();
+    let s_lb = noisy_case.input_f64_vec(&cf.file, "s").unwrap();
+    let v_lb = noisy_case.input_f64_vec(&cf.file, "v").unwrap();
+    let xy_n = xy_single("xy-lb-noisy", &s_lb, &[&v_lb]);
+    let rs_n = execute_analysis_transform(
+        &xy_n,
+        &AnalysisSpec::new(SheetId::new("res-lbn"), xy_n.id.clone(), lb_kind).unwrap(),
+        &TransformContext::default(),
+    )
+    .unwrap();
+    let TableArchetype::Xy(out_n) = &rs_n.analyzable_data.as_ref().unwrap().archetype else {
+        panic!("expected XY");
+    };
+    for (r, (&s, &v)) in s_lb.iter().zip(v_lb.iter()).enumerate() {
+        assert_approx_eq(out_n.x_summary_at(r).unwrap().unwrap(), 1.0 / s, 1e-14, 1e-14, "1/S cell");
+        assert_approx_eq(out_n.data_sets[0].cells[r][0].active_number().unwrap(), 1.0 / v, 1e-14, 1e-14, "1/v cell");
+    }
+    cf.assert_case(
+        "lineweaver_burk_noisy_r461",
+        &[
+            ("apparent_vmax", rs_n.lookup_scalar("Apparent Vmax", Some(0)).unwrap().into()),
+            ("apparent_km", rs_n.lookup_scalar("Apparent Km", Some(0)).unwrap().into()),
+            ("r_squared", rs_n.lookup_scalar("Lineweaver-Burk R squared", Some(0)).unwrap().into()),
+        ],
+    );
+}
+
+#[test]
+fn execute_analysis_transform_dispatches_curve_and_spline_analyses() {
+    use std::sync::atomic::AtomicBool;
+
+    use curvebook_doc::{AreaUnderCurveSpec, SplineLowessSpec};
+    use curvebook_transform::{TransformContext, TransformError, execute_analysis_transform, execute_analysis_transform_cancellable};
+
+    let sheet = xy_single("xy-dispatch", &[0.0, 1.0, 2.0, 3.0], &[&[0.0, 2.0, 4.0, 6.0]]);
+    let ctx = TransformContext::default();
+
+    let auc_an = AnalysisSpec::new("an-auc", "xy-dispatch", AnalysisKind::AreaUnderCurve(AreaUnderCurveSpec::default())).unwrap();
+    let auc_res = execute_analysis_transform(&sheet, &auc_an, &ctx).unwrap();
+    // oracle: analytical trapezoid integral of y = 2x over [0, 3] equals 9.0
+    assert!((auc_res.lookup_scalar("NetArea", Some(0)).unwrap() - 9.0).abs() < 1e-12);
+
+    let spline_an = AnalysisSpec::new("an-sp", "xy-dispatch", AnalysisKind::FitSplineLowess(SplineLowessSpec::default())).unwrap();
+    let spline_res = execute_analysis_transform(&sheet, &spline_an, &ctx).unwrap();
+    assert_eq!(spline_res.status, ResultStatus::UpToDate);
+
+    let calc_an =
+        AnalysisSpec::new("an-calc", "xy-dispatch", AnalysisKind::CurveCalculus(CurveCalculusSpec { operation: CurveCalculusOp::FirstDerivative }))
+            .unwrap();
+    let cancelled = AtomicBool::new(true);
+    assert_eq!(execute_analysis_transform_cancellable(&sheet, &calc_an, &ctx, Some(&cancelled)), Err(TransformError::Cancelled));
 }

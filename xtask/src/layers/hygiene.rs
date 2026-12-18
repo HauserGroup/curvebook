@@ -69,6 +69,7 @@ pub(super) fn check_source_hygiene_cached(
                 || rel.starts_with("crates/engine/src/")
                 || rel.starts_with("crates/mcp/src/")
                 || rel.starts_with("crates/format/src/")
+                || rel.starts_with("crates/format-core/src/")
                 || matches!(rel.split('/').collect::<Vec<_>>().as_slice(), ["apps", _, "src", ..]));
         let in_inline_locale_scope = (in_ui_src && rel != "crates/ui-egui/src/i18n.rs")
             || (!exempt_process && matches!(rel.split('/').collect::<Vec<_>>().as_slice(), ["apps", _, "src", ..]));
@@ -377,6 +378,7 @@ mod tests {
         dir.write("crates/engine/src/bad_open.rs", "pub fn f() { let _ = std::fs::OpenOptions::new(); }\n");
         dir.write("crates/mcp/src/bad_canon.rs", "pub fn f(p: &std::path::Path) { let _ = std::fs::canonicalize(p); }\n");
         dir.write("crates/format/src/bad_use.rs", "use std::fs::OpenOptions;\npub fn f() { let _ = OpenOptions::new(); }\n");
+        dir.write("crates/format-core/src/bad_core_use.rs", "use std::fs::OpenOptions;\npub fn f() { let _ = OpenOptions::new(); }\n");
         dir.write("apps/curvebook/src/bad_app.rs", "pub fn f(p: &std::path::Path) { let _ = std::fs::canonicalize(p); }\n");
         // CB-1143: method and associated-function forms carry no `std::fs::` token.
         dir.write("crates/mcp/src/bad_method.rs", "pub fn f(p: &std::path::Path) { let _ = p\n    .canonicalize ();\n}\n");
@@ -399,6 +401,7 @@ mod tests {
             "crates/engine/src/bad_open.rs",
             "crates/mcp/src/bad_canon.rs",
             "crates/format/src/bad_use.rs",
+            "crates/format-core/src/bad_core_use.rs",
             "apps/curvebook/src/bad_app.rs",
             "crates/mcp/src/bad_method.rs",
             "crates/engine/src/bad_file_options.rs",

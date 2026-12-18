@@ -1,0 +1,640 @@
+//! R17.7 / R19.2 Area Under the Curve (AUC) verification suite:
+//! partial-window integration, exact Bailer (1988) SE knot weights, `FirstPoint` covariance
+//! weight adjustment, sampling-design gating, `n = 1` knot reporting, `1e-12` boundary tolerance,
+//! one-sided & unwindowed comparability warnings, clipped peak detection, interior missing/excluded
+//! row bridging (Yeh & Kwan 1978), and unavailable row retention in `auc-summary` & `analyzable_data`.
+
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, AreaUnderCurveSpec, AucBaseline, Cell, ChecklistStatus, ColumnDesignHint, ColumnTable, DataSheet, ResultCell,
+    ResultSheet, ResultStatus, ResultTab, SubcolumnMode, TableArchetype, VariableRole, XyTable,
+};
+use curvebook_testkit::assert_approx_eq;
+use curvebook_transform_curve::curve::{AucWindowOptions, compute_windowed_auc, execute_area_under_curve};
+use curvebook_transform_curve::{AucOptions, TransformError, compute_auc, compute_auc_with_se, compute_sheet_auc};
+
+const TOL: f64 = 1e-12;
+
+fn make_xy_single(id: &str, xs: &[f64], series: &[(&str, &[Option<f64>])]) -> Result<DataSheet, curvebook_doc::DocError> {
+    let mut xy = XyTable::new(SubcolumnMode::Single, series.len(), xs.len())?;
+    for (r, &x) in xs.iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(x))?;
+    }
+    for (c, &(title, ys)) in series.iter().enumerate() {
+        xy.data_sets[c].title = title.to_owned();
+        for (r, &y_opt) in ys.iter().enumerate() {
+            if let Some(y) = y_opt {
+                xy.data_sets[c].cells[r][0] = Cell::number(y);
+            }
+        }
+    }
+    DataSheet::new(id, id, TableArchetype::Xy(xy))
+}
+
+type MeanSdNRow = (f64, f64, f64, f64);
+
+fn make_xy_mean_sd_n(id: &str, series: &[(&str, &[MeanSdNRow])]) -> Result<DataSheet, curvebook_doc::DocError> {
+    let rows = series.first().map_or(0, |(_, pts)| pts.len());
+    let mut xy = XyTable::new(SubcolumnMode::MeanSdN, series.len(), rows)?;
+    for (c, &(title, pts)) in series.iter().enumerate() {
+        xy.data_sets[c].title = title.to_owned();
+        for (r, &(x, mean, sd, n)) in pts.iter().enumerate() {
+            if c == 0 {
+                xy.set_x_cell(r, Cell::number(x))?;
+            }
+            xy.data_sets[c].cells[r] = vec![Cell::number(mean), Cell::number(sd), Cell::number(n)];
+        }
+    }
+    DataSheet::new(id, id, TableArchetype::Xy(xy))
+}
+
+pub(crate) fn auc_spec(source_id: &str, spec: AreaUnderCurveSpec) -> Result<AnalysisSpec, curvebook_doc::DocError> {
+    AnalysisSpec::new("auc-1", source_id, AnalysisKind::AreaUnderCurve(spec))
+}
+
+fn run_auc(sheet: &DataSheet, spec: AreaUnderCurveSpec) -> ResultSheet {
+    execute_area_under_curve(sheet, &auc_spec(sheet.id.as_str(), spec.clone()).unwrap(), &spec).unwrap()
+}
+
+fn win_opts(baseline: AucBaseline, x_min: Option<f64>, x_max: Option<f64>) -> AucWindowOptions {
+    AucWindowOptions { baseline, x_min, x_max, compute_bailer_se: true, min_peak_height: 0.0, min_area_fraction: 0.0 }
+}
+
+fn eq_tol(got: f64, exp: f64, label: &str) {
+    assert_approx_eq(got, exp, TOL, 0.0, label);
+}
+
+fn assert_weights(got: &[(f64, f64)], exp: &[f64], label: &str) {
+    assert_eq!(got.len(), exp.len());
+    for ((_, g), &e) in got.iter().zip(exp) {
+        eq_tol(*g, e, label);
+    }
+}
+
+fn tab<'a>(res: &'a ResultSheet, id: &str) -> &'a ResultTab {
+    res.tabs.iter().find(|t| t.id == id).unwrap()
+}
+
+fn cell_number(cell: &ResultCell) -> Option<f64> {
+    match cell {
+        ResultCell::Number { value, .. } => Some(*value),
+        _ => None,
+    }
+}
+
+fn cell_text(cell: &ResultCell) -> Option<&str> {
+    match cell {
+        ResultCell::Text(s) => Some(s.as_str()),
+        _ => None,
+    }
+}
+
+#[test]
+fn unit_width_constant_curve_knot_weights_sum_to_one() {
+    // Multi-segment non-uniform constant curve clipped to unit width [0.2, 1.2].
+    let pts = [(0.0, 7.0, Some(0.5)), (0.3, 7.0, Some(0.4)), (0.9, 7.0, Some(0.3)), (1.5, 7.0, Some(0.2))];
+    let res = compute_windowed_auc(&pts, &win_opts(AucBaseline::Fixed { value: 0.0 }, Some(0.2), Some(1.2))).unwrap();
+    eq_tol(res.span, 1.0, "unit span");
+    eq_tol(res.knot_weights.iter().map(|&(_, w)| w).sum(), 1.0, "multi-segment unit-width weight sum must equal 1.0");
+    eq_tol(res.auc.net_area, 7.0, "constant curve area on unit window");
+
+    // Exact analytic weights:
+    // seg [0.0, 0.3] clipped [0.2, 0.3]: L=0.1, t_a=2/3, t_b=1, m=5/6 => w0=1/60, w1+=5/60
+    // seg [0.3, 0.9] clipped [0.3, 0.9]: L=0.6, m=1/2 => w1+=0.3, w2+=0.3
+    // seg [0.9, 1.5] clipped [0.9, 1.2]: L=0.3, t_a=0, t_b=1/2, m=1/4 => w2+=0.225, w3=0.075
+    let expected_w = [1.0 / 60.0, 5.0 / 60.0 + 0.3, 0.3 + 0.225, 0.075];
+    assert_weights(&res.knot_weights, &expected_w, "exact clipped knot weight");
+    let exp_se = expected_w.iter().zip([0.5_f64, 0.4, 0.3, 0.2]).map(|(w, s)| (w * s).powi(2)).sum::<f64>().sqrt();
+    eq_tol(res.auc.standard_error.unwrap(), exp_se, "unit-width Bailer SE");
+
+    // Single-segment constant curve clipped strictly inside [0, 10] -> [3, 4].
+    let single_seg = [(0.0, 5.0, Some(0.4)), (10.0, 5.0, Some(0.6))];
+    let res_single = compute_windowed_auc(&single_seg, &win_opts(AucBaseline::Fixed { value: 0.0 }, Some(3.0), Some(4.0))).unwrap();
+    eq_tol(res_single.knot_weights.iter().map(|&(_, w)| w).sum(), 1.0, "single-segment unit-width weight sum must equal 1.0");
+    assert_weights(&res_single.knot_weights, &[0.65, 0.35], "single-segment knot weight");
+    eq_tol(res_single.auc.net_area, 5.0, "single-segment constant area");
+    let exp_single_se = (0.65_f64 * 0.4).hypot(0.35_f64 * 0.6);
+    eq_tol(res_single.auc.standard_error.unwrap(), exp_single_se, "single-segment Bailer SE");
+}
+
+#[test]
+fn partial_auc_and_bailer_se_match_exact_rational_oracle() {
+    // Non-uniform knots with interior interpolated bounds [1.0, 10.5] and Fixed baseline 2.0.
+    // Cross-checked via exact rational arithmetic (Python fractions.Fraction).
+    let pts = [(0.0, 1.0, Some(0.2)), (2.0, 7.0, Some(0.3)), (5.0, -2.0, Some(0.4)), (9.0, 6.0, Some(0.25)), (12.0, 2.0, Some(0.5))];
+    let res = compute_windowed_auc(&pts, &win_opts(AucBaseline::Fixed { value: 2.0 }, Some(1.0), Some(10.5))).unwrap();
+    assert_eq!(res.n_points, 5);
+    for (got, exp, lbl) in [
+        (res.start_x, 1.0, "start_x"),
+        (res.end_x, 10.5, "end_x"),
+        (res.span, 9.5, "span"),
+        (res.resolved_baseline, 2.0, "fixed baseline"),
+        (res.auc.positive_area, 97.0 / 6.0, "positive area"),
+        (res.auc.negative_area, 20.0 / 3.0, "negative area"),
+        (res.auc.net_area, 9.5, "net area"),
+        (res.auc.total_area, 137.0 / 6.0, "total area"),
+    ] {
+        eq_tol(got, exp, lbl);
+    }
+    assert_weights(&res.knot_weights, &[0.25, 2.25, 3.5, 25.0 / 8.0, 3.0 / 8.0], "partial-AUC knot weight");
+    let expected_se = (78_429.0_f64 / 25_600.0).sqrt();
+    eq_tol(res.auc.standard_error.unwrap(), expected_se, "partial-AUC Bailer SE");
+
+    // End-to-end execution through execute_analysis_transform on a MeanSdN XyTable (N = 4 => SD = 2 * SE).
+    let mean_sd_n_rows: Vec<(f64, f64, f64, f64)> = pts.iter().map(|&(x, y, se)| (x, y, se.unwrap() * 2.0, 4.0)).collect();
+    let sheet = make_xy_mean_sd_n("kinetic-sd", &[("Well A01", &mean_sd_n_rows)]).unwrap();
+    let spec = AreaUnderCurveSpec {
+        baseline: AucBaseline::Fixed { value: 2.0 },
+        x_min: Some(1.0),
+        x_max: Some(10.5),
+        independent_time_points: true,
+        min_peak_height: 0.0,
+        min_area_fraction: 0.0,
+    };
+    let analysis = auc_spec("kinetic-sd", spec.clone()).unwrap();
+    let result = execute_area_under_curve(&sheet, &analysis, &spec).unwrap();
+    result.validate().unwrap();
+    assert_eq!(result.status, ResultStatus::UpToDate);
+    for (name, exp) in
+        [("PositiveArea", 97.0 / 6.0), ("NegativeArea", 20.0 / 3.0), ("NetArea", 9.5), ("TotalArea", 137.0 / 6.0), ("NetAreaSe", expected_se)]
+    {
+        eq_tol(result.lookup_scalar(name, Some(0)).unwrap(), exp, name);
+    }
+
+    let summary = tab(&result, "auc-summary");
+    assert_eq!(
+        summary.column_headers,
+        vec![
+            "Start X",
+            "End X",
+            "Span",
+            "N Points",
+            "Baseline",
+            "Positive Area",
+            "Negative Area",
+            "Net Area",
+            "Total Area",
+            "Net Area SE (Bailer, indep.)",
+            "Peak Count",
+            "Peak X",
+            "Peak Y",
+            "Status",
+        ]
+    );
+    assert_eq!(summary.row_labels, vec!["Well A01"]);
+    eq_tol(cell_number(&summary.rows[0][7]).unwrap(), 9.5, "summary Net Area");
+    eq_tol(cell_number(&summary.rows[0][9]).unwrap(), expected_se, "summary Net Area SE");
+    assert_eq!(cell_text(&summary.rows[0][13]), Some("OK"));
+
+    let TableArchetype::MultipleVariables(mv) = &result.analyzable_data.as_ref().unwrap().archetype else {
+        panic!("expected MultipleVariables analyzable_data");
+    };
+    let col_titles: Vec<&str> = mv.variables.iter().map(|v| v.title.as_str()).collect();
+    assert_eq!(
+        col_titles,
+        vec!["Series", "Start X", "End X", "Span", "N Points", "Baseline", "Positive Area", "Negative Area", "Net Area", "Total Area", "Net Area SE"]
+    );
+    assert_eq!(mv.variables[0].role, VariableRole::Label);
+    assert_eq!(mv.variables[0].cells[0].active_text(), Some("Well A01"));
+    eq_tol(mv.variables[8].cells[0].active_number().unwrap(), 9.5, "analyzable Net Area");
+    eq_tol(mv.variables[10].cells[0].active_number().unwrap(), expected_se, "analyzable Net Area SE");
+}
+
+#[test]
+fn first_point_baseline_weights_sum_to_zero_and_match_exact_se_oracle() {
+    // Interpolated window start x_min = 1.0 shares knots (0, 2) with the integral!
+    let pts = [(0.0, 1.0, Some(0.2)), (2.0, 7.0, Some(0.3)), (5.0, -2.0, Some(0.4)), (9.0, 6.0, Some(0.25)), (12.0, 2.0, Some(0.5))];
+    let res = compute_windowed_auc(&pts, &win_opts(AucBaseline::FirstPoint, Some(1.0), Some(10.5))).unwrap();
+    eq_tol(res.resolved_baseline, 4.0, "interpolated FirstPoint baseline y(1.0)");
+    eq_tol(res.knot_weights.iter().map(|&(_, w)| w).sum(), 0.0, "FirstPoint adjusted weights must sum to 0");
+    assert_weights(&res.knot_weights, &[-4.5, -2.5, 3.5, 25.0 / 8.0, 3.0 / 8.0], "FirstPoint adjusted knot weight");
+
+    let linear_functional_net: f64 = res.knot_weights.iter().zip(pts.iter()).map(|(&(_, w), &(_, y, _))| w * y).sum();
+    for (got, exp, lbl) in [
+        (res.auc.net_area, -9.5, "FirstPoint net area"),
+        (linear_functional_net, res.auc.net_area, "FirstPoint linear functional identity"),
+        (res.auc.positive_area, 5.5, "FirstPoint positive area"),
+        (res.auc.negative_area, 15.0, "FirstPoint negative area"),
+        (res.auc.total_area, 20.5, "FirstPoint total area"),
+        (res.auc.standard_error.unwrap(), (101_837.0_f64 / 25_600.0).sqrt(), "FirstPoint Bailer SE"),
+    ] {
+        eq_tol(got, exp, lbl);
+    }
+
+    // Exact-knot start x_min = 2.0, x_max = 9.0: knot 0 (x=0) and knot 4 (x=12) must not contribute.
+    let res_exact = compute_windowed_auc(&pts, &win_opts(AucBaseline::FirstPoint, Some(2.0), Some(9.0))).unwrap();
+    assert_eq!(res_exact.n_points, 3);
+    eq_tol(res_exact.resolved_baseline, 7.0, "exact knot FirstPoint baseline");
+    eq_tol(res_exact.knot_weights.iter().map(|&(_, w)| w).sum(), 0.0, "exact-knot FirstPoint weight sum == 0");
+    // Unadjusted weights on [2, 5, 9]: [1.5, 3.5, 2.0]; subtract span=7 from knot at x=2 => [-5.5, 3.5, 2.0].
+    assert_weights(&res_exact.knot_weights, &[-5.5, 3.5, 2.0], "exact-knot FirstPoint weight");
+    let exp_exact_se = ((-5.5_f64 * 0.3).powi(2) + (3.5_f64 * 0.4).powi(2) + (2.0_f64 * 0.25).powi(2)).sqrt();
+    eq_tol(res_exact.auc.standard_error.unwrap(), exp_exact_se, "exact-knot FirstPoint SE");
+}
+
+#[test]
+fn sampling_design_gating_and_n_equals_one_knot_diagnostics() {
+    // 2 series with 3 replicates per row; Series B loses 2 replicates at X = 4.0 (n = 1).
+    let xs = [0.0, 2.0, 4.0, 6.0];
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(3), 2, xs.len()).unwrap();
+    xy.data_sets[0].title = String::from("Series A");
+    xy.data_sets[1].title = String::from("Series B");
+    for (r, &x) in xs.iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(x)).unwrap();
+        let base = (r as f64 + 1.0) * 2.0;
+        let trio = vec![Cell::number(base - 0.5), Cell::number(base), Cell::number(base + 0.5)];
+        xy.data_sets[0].cells[r] = trio.clone();
+        xy.data_sets[1].cells[r] = if r == 2 { vec![Cell::number(base), Cell::empty(), Cell::excluded_number(base + 10.0)] } else { trio };
+    }
+    let sheet = DataSheet::new("rep-sheet", "Replicates", TableArchetype::Xy(xy)).unwrap();
+
+    // 1. Default independent_time_points = false suppresses NetAreaSe for all series + emits Info note.
+    let spec_dep = AreaUnderCurveSpec::default();
+    assert!(!spec_dep.independent_time_points);
+    let res_dep = run_auc(&sheet, spec_dep);
+    res_dep.validate().unwrap();
+    assert_eq!(res_dep.lookup_scalar("NetAreaSe", Some(0)), None);
+    assert_eq!(res_dep.lookup_scalar("NetAreaSe", Some(1)), None);
+    let summary_dep = tab(&res_dep, "auc-summary");
+    assert_eq!(summary_dep.rows[0][9], ResultCell::Empty);
+    assert_eq!(summary_dep.rows[1][9], ResultCell::Empty);
+    let dep_info = res_dep
+        .checklist
+        .iter()
+        .find(|i| i.status == ChecklistStatus::Info && i.assumption.contains("Bailer SE"))
+        .expect("expected Bailer SE Info checklist item");
+    assert_eq!(dep_info.remediation, None);
+    assert!(
+        dep_info.explanation.contains("either direction") && dep_info.explanation.contains("FirstPoint"),
+        "explanation: {}",
+        dep_info.explanation
+    );
+
+    // 2. independent_time_points = true emits NetAreaSe for Series A, leaves Series B blank (n = 1 at X = 4).
+    let spec_indep = AreaUnderCurveSpec { independent_time_points: true, ..AreaUnderCurveSpec::default() };
+    let res_indep = run_auc(&sheet, spec_indep.clone());
+    res_indep.validate().unwrap();
+    assert!(res_indep.lookup_scalar("NetAreaSe", Some(0)).is_some());
+    assert_eq!(res_indep.lookup_scalar("NetAreaSe", Some(1)), None);
+    let n1_info = res_indep
+        .checklist
+        .iter()
+        .find(|i| i.status == ChecklistStatus::Info && i.explanation.contains("Series B") && i.explanation.contains('4'))
+        .expect("expected Info checklist item naming Series B and n = 1 knot X = 4");
+    assert_eq!(n1_info.remediation, None);
+
+    // 3. Windowing to [0.0, 2.0] excludes the n = 1 knot at X = 4.0, so Series B DOES get NetAreaSe!
+    let res_sub = run_auc(&sheet, AreaUnderCurveSpec { x_min: Some(0.0), x_max: Some(2.0), independent_time_points: true, ..Default::default() });
+    assert!(res_sub.lookup_scalar("NetAreaSe", Some(1)).is_some());
+    assert!(!res_sub.checklist.iter().any(|i| i.assumption.contains("n = 1")));
+
+    // 4. Single-replicate sheet with independent_time_points = true emits None + Info note naming knots.
+    let single_sheet = make_xy_single("sgl", &[0.0, 5.0, 10.0], &[("SingleWell", &[Some(1.0), Some(3.0), Some(2.0)])]).unwrap();
+    let res_sgl = run_auc(&single_sheet, spec_indep.clone());
+    assert_eq!(res_sgl.lookup_scalar("NetAreaSe", Some(0)), None);
+    let sgl_info = res_sgl
+        .checklist
+        .iter()
+        .find(|i| i.status == ChecklistStatus::Info && i.explanation.contains("SingleWell"))
+        .expect("expected Info checklist item for single-replicate series");
+    assert_eq!(sgl_info.remediation, None);
+    assert!(sgl_info.explanation.contains('0') && sgl_info.explanation.contains('5') && sgl_info.explanation.contains("10"));
+
+    // 5. MeanSdN with N = 1 at one knot treats that knot as missing point SE.
+    let msn_sheet = make_xy_mean_sd_n("msn-n1", &[("ParamN1", &[(0.0, 1.0, 0.2, 4.0), (5.0, 3.0, 0.0, 1.0), (10.0, 2.0, 0.2, 4.0)])]).unwrap();
+    let res_msn = run_auc(&msn_sheet, spec_indep);
+    assert_eq!(res_msn.lookup_scalar("NetAreaSe", Some(0)), None);
+    assert!(res_msn.checklist.iter().any(|i| i.status == ChecklistStatus::Info && i.explanation.contains("ParamN1") && i.explanation.contains('5')));
+}
+
+#[test]
+fn boundary_tolerance_snaps_jitter_and_retains_unavailable_truncated_rows() {
+    // Jitter within 1e-12 * max(1, |bound|) snaps cleanly; genuine truncation marks series unavailable.
+    let xs = [30.000_000_000_000_004, 60.0, 65.0, 89.999_999_999_999_99];
+    let sheet = make_xy_single(
+        "jitter-trunc",
+        &xs,
+        &[
+            ("JitterOK", &[Some(2.0), Some(4.0), Some(4.0), Some(2.0)]),
+            ("TruncatedStart", &[None, None, Some(3.0), Some(5.0)]),
+            ("TruncatedEnd", &[Some(2.0), Some(4.0), None, None]),
+            ("SinglePoint", &[Some(5.0), None, None, None]),
+        ],
+    )
+    .unwrap();
+
+    let spec = AreaUnderCurveSpec {
+        baseline: AucBaseline::Fixed { value: 0.0 },
+        x_min: Some(30.0),
+        x_max: Some(90.0),
+        independent_time_points: false,
+        min_peak_height: 0.0,
+        min_area_fraction: 0.0,
+    };
+    let res = run_auc(&sheet, spec.clone());
+    res.validate().unwrap();
+    assert_eq!(res.status, ResultStatus::UpToDate);
+
+    let summary = tab(&res, "auc-summary");
+    assert_eq!(summary.row_labels, vec!["JitterOK", "TruncatedStart", "TruncatedEnd", "SinglePoint"]);
+    // Trapezoid over (30,2)-(60,4)-(65,4)-(90,2): 30*3 + 5*4 + 25*3 = 90 + 20 + 75 = 185.
+    for (col, exp, lbl) in [(0, 30.0, "snapped Start X"), (1, 90.0, "snapped End X"), (2, 60.0, "snapped Span"), (7, 185.0, "snapped Net Area")] {
+        eq_tol(cell_number(&summary.rows[0][col]).unwrap(), exp, lbl);
+    }
+    assert_eq!(cell_text(&summary.rows[0][13]), Some("OK"));
+
+    for row_idx in 1..=3 {
+        assert!((0..13).all(|c| summary.rows[row_idx][c] == ResultCell::Empty), "row {row_idx} numeric cells must be empty");
+        assert!(cell_text(&summary.rows[row_idx][13]).unwrap().starts_with("Unavailable:"));
+    }
+
+    let TableArchetype::MultipleVariables(mv) = &res.analyzable_data.as_ref().unwrap().archetype else {
+        panic!("expected MultipleVariables");
+    };
+    assert_eq!(mv.row_count(), 4);
+    for (r, name) in ["JitterOK", "TruncatedStart", "TruncatedEnd", "SinglePoint"].into_iter().enumerate() {
+        assert_eq!(mv.variables[0].cells[r].active_text(), Some(name));
+    }
+    eq_tol(mv.variables[8].cells[0].active_number().unwrap(), 185.0, "analyzable JitterOK Net Area");
+    for row_idx in 1..=3 {
+        assert!((1..mv.variables.len()).all(|v| mv.variables[v].cells[row_idx].is_empty()));
+    }
+
+    assert!(res.lookup_scalar("NetArea", Some(0)).is_some());
+    for ds in 1..=3 {
+        assert_eq!(res.lookup_scalar("NetArea", Some(ds)), None);
+    }
+
+    // Zero selected series succeeding must fail the entire ResultSheet.
+    let mut only_trunc = auc_spec("jitter-trunc", spec.clone()).unwrap();
+    only_trunc.selected_data_sets = vec![1, 2, 3];
+    assert!(matches!(execute_area_under_curve(&sheet, &only_trunc, &spec).unwrap_err(), TransformError::InvalidInput { .. }));
+    assert!(res.checklist.iter().all(|item| item.remediation.is_none()));
+}
+
+#[test]
+fn one_sided_and_unwindowed_unequal_spans_emit_comparability_warning() {
+    // Well Short ends at 8, Well Long ends at 10.
+    let sheet = make_xy_single(
+        "spans",
+        &[0.0, 2.0, 8.0, 10.0],
+        &[("Well Short", &[Some(1.0), Some(2.0), Some(4.0), None]), ("Well Long", &[Some(1.0), Some(2.0), Some(4.0), Some(6.0)])],
+    )
+    .unwrap();
+
+    // 1. One-sided bound: x_min = Some(2.0), x_max = None -> effective spans 6 vs 8 -> Warn!
+    let res_one = run_auc(&sheet, AreaUnderCurveSpec { x_min: Some(2.0), x_max: None, ..Default::default() });
+    let summary_one = tab(&res_one, "auc-summary");
+    for (r, vals) in [(0, [2.0, 8.0, 6.0]), (1, [2.0, 10.0, 8.0])] {
+        for (c, exp) in vals.into_iter().enumerate() {
+            eq_tol(cell_number(&summary_one.rows[r][c]).unwrap(), exp, "effective window");
+        }
+    }
+    let warn_one = res_one
+        .checklist
+        .iter()
+        .find(|i| i.status == ChecklistStatus::Warn && i.assumption.contains("Comparable integration windows"))
+        .expect("expected unequal effective-window Warn for one-sided x_min=2, x_max=None");
+    assert_eq!(warn_one.remediation, None);
+    assert!(warn_one.explanation.contains("Well Short") && warn_one.explanation.contains("Well Long"));
+    assert!(warn_one.explanation.contains("span 6") && warn_one.explanation.contains("span 8"));
+
+    // 2. Unwindowed: x_min = None, x_max = None -> spans 8 vs 10 -> Warn!
+    let res_unwin = run_auc(&sheet, AreaUnderCurveSpec::default());
+    let warn_unwin = res_unwin
+        .checklist
+        .iter()
+        .find(|i| i.status == ChecklistStatus::Warn && i.assumption.contains("Comparable integration windows"))
+        .expect("expected unequal effective-window Warn for unwindowed uneven spans");
+    assert_eq!(warn_unwin.remediation, None);
+    assert!(warn_unwin.explanation.contains("span 8") && warn_unwin.explanation.contains("span 10"));
+
+    // 3. One-sided bound where effective windows ARE equal (x_min = None, x_max = Some(8.0) -> both [0, 8]) -> NO Warn!
+    let res_equal = run_auc(&sheet, AreaUnderCurveSpec { x_min: None, x_max: Some(8.0), ..Default::default() });
+    assert!(!res_equal.checklist.iter().any(|i| i.status == ChecklistStatus::Warn));
+}
+
+#[test]
+fn peaks_under_clipped_window_and_first_point_stay_within_effective_bounds() {
+    // Three peaks at X=1 (outside), X=4 (clipped on left at x_min=3), and X=9 (clipped on right at x_max=10).
+    let pts = [(0.0, 0.0), (1.0, 10.0), (2.0, 0.0), (4.0, 6.0), (6.0, 0.0), (7.0, -2.0), (9.0, 8.0), (11.0, 0.0)];
+    let xs: Vec<f64> = pts.iter().map(|&(x, _)| x).collect();
+    let ys: Vec<Option<f64>> = pts.iter().map(|&(_, y)| Some(y)).collect();
+    let sheet = make_xy_single("peaks-clip", &xs, &[("Trace", &ys)]).unwrap();
+
+    let spec = AreaUnderCurveSpec {
+        baseline: AucBaseline::Fixed { value: 1.0 },
+        x_min: Some(3.0),
+        x_max: Some(10.0),
+        independent_time_points: false,
+        min_peak_height: 0.0,
+        min_area_fraction: 0.0,
+    };
+    let res = run_auc(&sheet, spec.clone());
+    let peaks_tab = tab(&res, "auc-peaks");
+    assert_eq!(peaks_tab.rows.len(), 2, "outside peak at X=1 must not appear");
+
+    let win_range = (3.0 - TOL)..=(10.0 + TOL);
+    for row in &peaks_tab.rows {
+        let peak_x = cell_number(&row[2]).unwrap();
+        let start_x = cell_number(&row[5]).unwrap();
+        let end_x = cell_number(&row[6]).unwrap();
+        assert!(win_range.contains(&start_x) && win_range.contains(&peak_x) && win_range.contains(&end_x));
+        assert!(start_x <= peak_x && peak_x <= end_x);
+    }
+    // Peak 1 starts at x_min=3.0 (y(3)=3.0 > 1.0), apex at (4, 6), crosses y=1 at x = 4 + 5/6 * 2 = 17/3.
+    // Peak 2 ends at x_max=10.0 (y(10)=4.0 > 1.0), apex at (9, 8).
+    eq_tol(cell_number(&peaks_tab.rows[0][5]).unwrap(), 3.0, "clipped peak 1 start_x");
+    eq_tol(cell_number(&peaks_tab.rows[0][6]).unwrap(), 17.0 / 3.0, "clipped peak 1 end_x");
+    eq_tol(cell_number(&peaks_tab.rows[1][6]).unwrap(), 10.0, "clipped peak 2 end_x");
+
+    let summary = tab(&res, "auc-summary");
+    for (col, exp, lbl) in [(10, 2.0, "Peak Count"), (11, 9.0, "Dominant Peak X"), (12, 8.0, "Dominant Peak Y")] {
+        eq_tol(cell_number(&summary.rows[0][col]).unwrap(), exp, lbl);
+    }
+
+    // FirstPoint baseline on [3.0, 10.0]: y(3.0) = 3.0 => Peak 1 [3.0, 5.0], Peak 2 [8.0, 10.0].
+    let res_fp = run_auc(&sheet, AreaUnderCurveSpec { baseline: AucBaseline::FirstPoint, x_min: Some(3.0), x_max: Some(10.0), ..Default::default() });
+    let fp_peaks = tab(&res_fp, "auc-peaks");
+    assert_eq!(fp_peaks.rows.len(), 2);
+    for (r, s, e) in [(0, 3.0, 5.0), (1, 8.0, 10.0)] {
+        eq_tol(cell_number(&fp_peaks.rows[r][5]).unwrap(), s, "FP peak start_x");
+        eq_tol(cell_number(&fp_peaks.rows[r][6]).unwrap(), e, "FP peak end_x");
+    }
+
+    // When min_peak_height filters out all peaks, auc-peaks tab is omitted.
+    let res_high = run_auc(&sheet, AreaUnderCurveSpec { min_peak_height: 100.0, ..spec });
+    assert!(!res_high.tabs.iter().any(|t| t.id == "auc-peaks"));
+}
+
+#[test]
+fn interior_missing_and_excluded_rows_bridge_linearly_and_report_in_checklist() {
+    // X = [0, 1, 2, 3, 4, 5, 6]: row 2 empty, row 4 excluded (99*), row 6 trailing empty (not bridged).
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 7).unwrap();
+    xy.data_sets[0].title = String::from("BridgedWell");
+    for (r, (x, cell)) in [
+        (0.0, Cell::number(0.0)),
+        (1.0, Cell::number(2.0)),
+        (2.0, Cell::empty()),
+        (3.0, Cell::number(6.0)),
+        (4.0, Cell::excluded_number(99.0)),
+        (5.0, Cell::number(10.0)),
+        (6.0, Cell::empty()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        xy.set_x_cell(r, Cell::number(x)).unwrap();
+        xy.data_sets[0].cells[r][0] = cell;
+    }
+    let sheet = DataSheet::new("bridge-xy", "Bridge", TableArchetype::Xy(xy)).unwrap();
+
+    // Linear y = 2*x across [0, 5] => bridged integral = 0.5 * 5 * 10 = 25.0.
+    let res = run_auc(&sheet, AreaUnderCurveSpec::default());
+    eq_tol(res.lookup_scalar("NetArea", Some(0)).unwrap(), 25.0, "bridged linear area");
+    let bridge_item = res
+        .checklist
+        .iter()
+        .find(|i| i.status == ChecklistStatus::Info && i.assumption.contains("Interior missing or excluded"))
+        .expect("expected Info checklist item counting bridged rows");
+    assert_eq!(bridge_item.remediation, None);
+    assert!(bridge_item.explanation.contains("BridgedWell: 2 bridged rows"), "got: {}", bridge_item.explanation);
+
+    // Partial window [0, 3] only bridges row 2 (X=2), NOT row 4 (X=4).
+    let res_sub = run_auc(&sheet, AreaUnderCurveSpec { x_min: Some(0.0), x_max: Some(3.0), ..Default::default() });
+    eq_tol(res_sub.lookup_scalar("NetArea", Some(0)).unwrap(), 9.0, "partial bridged area [0, 3]");
+    let sub_item =
+        res_sub.checklist.iter().find(|i| i.assumption.contains("Interior missing or excluded")).expect("expected Info checklist item for [0, 3]");
+    assert!(sub_item.explanation.contains("BridgedWell: 1 bridged row"), "got: {}", sub_item.explanation);
+
+    // Excluded X cell at an interior coordinate (X = 2* with active Y) is also bridged and counted.
+    let mut xy_ex_x = XyTable::new(SubcolumnMode::Single, 1, 4).unwrap();
+    xy_ex_x.data_sets[0].title = String::from("ExcludedX");
+    for (r, (xc, y)) in
+        [(Cell::number(0.0), 0.0), (Cell::excluded_number(2.0), 999.0), (Cell::number(4.0), 4.0), (Cell::number(6.0), 6.0)].into_iter().enumerate()
+    {
+        xy_ex_x.set_x_cell(r, xc).unwrap();
+        xy_ex_x.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let sheet_ex_x = DataSheet::new("bridge-ex-x", "Bridge ExX", TableArchetype::Xy(xy_ex_x)).unwrap();
+    let res_ex_x = run_auc(&sheet_ex_x, AreaUnderCurveSpec::default());
+    eq_tol(res_ex_x.lookup_scalar("NetArea", Some(0)).unwrap(), 18.0, "excluded-X bridged area");
+    assert!(res_ex_x.checklist.iter().any(|i| i.explanation.contains("ExcludedX: 1 bridged row")));
+}
+
+#[test]
+fn validation_non_numeric_x_selection_and_backwards_compat_apis() {
+    // 1. Incompatible table archetype fails cleanly.
+    let col_sheet =
+        DataSheet::new("col-1", "Column", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 3).unwrap())).unwrap();
+    let err = execute_area_under_curve(&col_sheet, &auc_spec("col-1", Default::default()).unwrap(), &Default::default()).unwrap_err();
+    assert!(matches!(err, TransformError::IncompatibleTable { .. }));
+
+    // 2. Invalid spec parameters reject with InvalidSpec (and AnalysisSpec::new rejects non-finite floats).
+    let valid_sheet =
+        make_xy_single("ok", &[0.0, 2.0, 4.0], &[("A", &[Some(1.0), Some(3.0), Some(2.0)]), ("B", &[Some(2.0), Some(4.0), Some(1.0)])]).unwrap();
+    let base_analysis = auc_spec("ok", AreaUnderCurveSpec::default()).unwrap();
+    for bad_spec in [
+        AreaUnderCurveSpec { baseline: AucBaseline::Fixed { value: f64::NAN }, ..Default::default() },
+        AreaUnderCurveSpec { x_min: Some(f64::INFINITY), ..Default::default() },
+        AreaUnderCurveSpec { x_max: Some(f64::NAN), ..Default::default() },
+        AreaUnderCurveSpec { x_min: Some(4.0), x_max: Some(2.0), ..Default::default() },
+        AreaUnderCurveSpec { x_min: Some(2.0), x_max: Some(2.0), ..Default::default() },
+        AreaUnderCurveSpec { min_peak_height: -0.1, ..Default::default() },
+        AreaUnderCurveSpec { min_area_fraction: 1.1, ..Default::default() },
+    ] {
+        let err = execute_area_under_curve(&valid_sheet, &base_analysis, &bad_spec).unwrap_err();
+        assert!(matches!(err, TransformError::InvalidSpec { .. }), "expected InvalidSpec for {bad_spec:?}, got {err:?}");
+    }
+    assert!(
+        AnalysisSpec::new("bad-nan", "ok", AnalysisKind::AreaUnderCurve(AreaUnderCurveSpec { x_min: Some(f64::NAN), ..Default::default() })).is_err()
+    );
+
+    // 3. selected_data_sets preserves upstream data_set_index on scalars.
+    let mut sub_analysis = auc_spec("ok", AreaUnderCurveSpec::default()).unwrap();
+    sub_analysis.selected_data_sets = vec![1];
+    let sub_res = execute_area_under_curve(&valid_sheet, &sub_analysis, &AreaUnderCurveSpec::default()).unwrap();
+    assert_eq!(sub_res.lookup_scalar("NetArea", Some(0)), None);
+    // Series B: (0,2)-(2,4)-(4,1) => 2*3 + 2*2.5 = 11.0.
+    eq_tol(sub_res.lookup_scalar("NetArea", Some(1)).unwrap(), 11.0, "selected dataset index 1 NetArea");
+
+    // 4. Non-numeric hh:mm:ss text X cells are rejected cleanly rather than integrated as garbage.
+    let mut txt_xy = XyTable::new(SubcolumnMode::Single, 1, 3).unwrap();
+    txt_xy.data_sets[0].title = String::from("TimeText");
+    for (r, ts) in ["00:00:00", "00:01:00", "00:02:00"].into_iter().enumerate() {
+        txt_xy.set_x_cell(r, Cell::text(ts)).unwrap();
+        txt_xy.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64);
+    }
+    let txt_sheet = DataSheet::new("txt-x", "Text X", TableArchetype::Xy(txt_xy)).unwrap();
+    let msg = execute_area_under_curve(&txt_sheet, &auc_spec("txt-x", Default::default()).unwrap(), &Default::default()).unwrap_err().to_string();
+    assert!(msg.contains("numeric X"), "expected numeric-X guidance, got: {msg}");
+
+    // 4b. Mixed numeric and non-numeric text X rows ignore text rows and emit a QOL-7 Warn.
+    let mut mixed_xy = XyTable::new(SubcolumnMode::Single, 1, 4).unwrap();
+    mixed_xy.data_sets[0].title = String::from("MixedX");
+    for (r, (xc, y)) in
+        [(Cell::number(0.0), 0.0), (Cell::text("00:01:00"), 999.0), (Cell::number(2.0), 2.0), (Cell::number(4.0), 4.0)].into_iter().enumerate()
+    {
+        mixed_xy.set_x_cell(r, xc).unwrap();
+        mixed_xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let mixed_sheet = DataSheet::new("mixed-x", "Mixed X", TableArchetype::Xy(mixed_xy)).unwrap();
+    let mixed_res = run_auc(&mixed_sheet, AreaUnderCurveSpec::default());
+    eq_tol(mixed_res.lookup_scalar("NetArea", Some(0)).unwrap(), 8.0, "mixed-X numeric area");
+    let mixed_warn = mixed_res
+        .checklist
+        .iter()
+        .find(|i| i.status == ChecklistStatus::Warn && i.assumption.contains("Numeric X"))
+        .expect("expected Numeric X Warn checklist item");
+    assert_eq!(mixed_warn.remediation, None);
+
+    // 5. Legacy AucOptions / compute_auc / compute_auc_with_se / compute_sheet_auc remain intact.
+    let legacy_opts = AucOptions { baseline: 0.0, min_peak_height: 0.0, min_area_fraction: 0.0 };
+    eq_tol(compute_auc(&[(0.0, 1.0), (2.0, 3.0), (4.0, 2.0)], &legacy_opts).unwrap().net_area, 9.0, "legacy compute_auc");
+    assert!(compute_auc_with_se(&[(0.0, 1.0, 0.1), (2.0, 3.0, 0.2), (4.0, 2.0, 0.1)], &legacy_opts).unwrap().standard_error.is_some());
+    eq_tol(compute_sheet_auc(&valid_sheet, 0, &legacy_opts).unwrap().net_area, 9.0, "legacy compute_sheet_auc");
+    assert!(matches!(compute_sheet_auc(&valid_sheet, 0, &AucOptions { baseline: f64::NAN, ..legacy_opts }), Err(TransformError::InvalidSpec { .. })));
+}
+
+#[test]
+fn auc_rejects_malformed_summary_rows_per_series_without_aborting_siblings() {
+    // CB-379: Series A has an invalid MeanSdN row (N = 0), while Series B is valid.
+    // Malformed summary rows must reject Series A (not silently bridge across them) while leaving
+    // sibling Series B unaffected.
+    let sheet = make_xy_mean_sd_n(
+        "auc-bad-row",
+        &[
+            ("HasBadRow", &[(0.0, 1.0, 0.2, 4.0), (2.0, 99.0, 0.5, 0.0), (4.0, 3.0, 0.2, 4.0)]),
+            ("Clean", &[(0.0, 2.0, 0.2, 4.0), (2.0, 4.0, 0.2, 4.0), (4.0, 2.0, 0.2, 4.0)]),
+        ],
+    )
+    .unwrap();
+    assert!(matches!(compute_sheet_auc(&sheet, 0, &AucOptions::default()), Err(TransformError::SummaryPoint(_))));
+    let res = run_auc(&sheet, AreaUnderCurveSpec::default());
+    assert!(res.lookup_scalar("NetArea", Some(0)).is_none(), "malformed summary row must reject Series A");
+    assert!(
+        res.checklist.iter().any(|item| item.status == ChecklistStatus::Warn && item.explanation.contains("HasBadRow")),
+        "expected unavailable-series warning for HasBadRow"
+    );
+    eq_tol(res.lookup_scalar("NetArea", Some(1)).unwrap(), 12.0, "series B unaffected");
+}
+
+#[test]
+fn auc_window_boundary_tolerance_rejects_sub_unit_coverage_gap() {
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 4).unwrap();
+    xy.data_sets[0].title = String::from("Series");
+    for (r, (x, y)) in [(0.5, 1.0), (1.0, 2.0), (2.0, 2.0), (3.5, 1.0)].into_iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(x)).unwrap();
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let sheet = DataSheet::new("auc-tol", "AUC Tol", TableArchetype::Xy(xy)).unwrap();
+
+    // Lower coverage gap of 0.5 (> 1e-12, < 1.0) must fail coverage check.
+    let spec_lo = AreaUnderCurveSpec { x_min: Some(0.0), x_max: Some(3.0), ..AreaUnderCurveSpec::default() };
+    let err_lo = execute_area_under_curve(&sheet, &auc_spec(sheet.id.as_str(), spec_lo.clone()).unwrap(), &spec_lo).unwrap_err();
+    assert!(matches!(err_lo, TransformError::InvalidInput { ref message } if message.contains("lower X coverage failed")), "got {err_lo:?}");
+
+    // Upper coverage gap of 0.5 (> 1e-12, < 1.0) must also fail coverage check.
+    let spec_hi = AreaUnderCurveSpec { x_min: Some(1.0), x_max: Some(4.0), ..AreaUnderCurveSpec::default() };
+    let err_hi = execute_area_under_curve(&sheet, &auc_spec(sheet.id.as_str(), spec_hi.clone()).unwrap(), &spec_hi).unwrap_err();
+    assert!(matches!(err_hi, TransformError::InvalidInput { ref message } if message.contains("upper X coverage failed")), "got {err_hi:?}");
+}

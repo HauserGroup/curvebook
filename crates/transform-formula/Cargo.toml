@@ -1,0 +1,22 @@
+[package]
+name = "curvebook-transform-formula"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "CurveBook calculated-variable formula parser, AST, vectorized/window evaluator, and DAG solver"
+
+[lints]
+workspace = true
+
+[dependencies]
+curvebook-math = { workspace = true }
+curvebook-doc = { workspace = true }
+curvebook-transform-core = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+curvebook-testkit = { workspace = true }
+proptest = { workspace = true }

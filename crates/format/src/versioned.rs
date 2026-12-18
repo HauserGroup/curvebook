@@ -9,6 +9,7 @@ use curvebook_doc::param_spellings::{
 use serde::{Deserialize, Serialize};
 
 use crate::error::FormatError;
+pub use curvebook_format_core::archive::{VersionStep, upgrade};
 
 /// Current persisted version of user preferences files.
 pub const CURRENT_PREFERENCES_VERSION: u32 = 1;
@@ -20,40 +21,6 @@ pub const MAX_PREFERENCES_FILE_BYTES: usize = 4 * 1024 * 1024;
 pub const BATCH_SCHEMA_V1: &str = "curvebook.batch.v1";
 
 const LEGACY_BATCH_SCHEMA_PREFIX: &str = "lumencraft.batch.v";
-
-/// Single forward migration step transforming raw JSON from `from_version` to `from_version + 1`.
-#[derive(Debug, Clone, Copy)]
-pub struct VersionStep {
-    /// Source schema version matched by this step.
-    pub from_version: u32,
-    /// In-place transformation applied to the raw JSON payload.
-    pub apply: fn(&mut serde_json::Value) -> Result<(), FormatError>,
-}
-
-/// Upgrade a raw `serde_json::Value` payload step-by-step from `from_version` to `current_version`.
-///
-/// Rejects versions strictly below `first_supported` or strictly above `current_version` with
-/// [`FormatError::UnsupportedSchemaVersion`], as well as any gap in `steps`.
-pub fn upgrade(
-    mut value: serde_json::Value,
-    from_version: u32,
-    first_supported: u32,
-    current_version: u32,
-    steps: &[VersionStep],
-) -> Result<serde_json::Value, FormatError> {
-    if from_version < first_supported || from_version > current_version {
-        return Err(FormatError::UnsupportedSchemaVersion { version: from_version, max_supported: current_version });
-    }
-
-    for step_ver in from_version..current_version {
-        let Some(step) = steps.iter().find(|candidate| candidate.from_version == step_ver) else {
-            return Err(FormatError::UnsupportedSchemaVersion { version: step_ver, max_supported: current_version });
-        };
-        (step.apply)(&mut value)?;
-    }
-
-    Ok(value)
-}
 
 const PREFERENCES_MIGRATION_STEPS: &[VersionStep] = &[VersionStep { from_version: 0, apply: migrate_preferences_v0_to_v1 }];
 

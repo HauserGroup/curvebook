@@ -1,0 +1,27 @@
+[package]
+name = "curvebook-ui-nav"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "CurveBook UI-toolkit-free workspace navigation, family dependency tree, welcome wizard, and search matcher"
+
+[lints]
+workspace = true
+
+[features]
+test-support = []
+
+[dependencies]
+curvebook-doc = { workspace = true }
+curvebook-palette = { workspace = true }
+curvebook-tools = { workspace = true }
+frizbee = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+unicode-normalization = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }

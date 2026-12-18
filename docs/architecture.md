@@ -6,10 +6,10 @@ CurveBook is organized as a strictly layered Rust workspace (`L0` through `L7`).
 flowchart TD
     L7["L7 Apps: curvebook, curvebook-cli"]
     L6["L6 Front-Ends: ui-os, ui-egui, mcp"]
-    L5["L5 Session & Reactive DAG: engine"]
+    L5["L5 Session & Navigation: engine, ui-nav"]
     L4["L4 Interactive Tools & Localization: tools, i18n"]
-    L3["L3 Rendering & File I/O: render, format, svg, pdf"]
-    L2["L2 Scientific Engines: transform, stats, fit, text, chart-core, chart"]
+    L3["L3 Rendering & File I/O: render, format-core, format, svg, pdf"]
+    L2["L2 Scientific Engines: transform-core, transform-curve, transform-formula, transform, stats, fit, text, chart-core, chart"]
     L1["L1 Pure Project Model: doc"]
     L0["L0 Foundations: math, palette, platform"]
 
@@ -37,6 +37,9 @@ flowchart TD
   - **Graph specs & Layout specs** (first-visit initialization state, data-series bindings, axis models, error-bar styles, regression curve overlays, pairwise comparison brackets, annotations, and multi-graph + live-table publication page layouts).
 
 ### L2 — Scientific Domain Engines
+- **`curvebook-transform-core`**: Shared transform error types (`TransformError`), hook/context resolution (`TransformContext`), summary-tab/warning builders (`TransformOutput`, `WarningAggregator`), coordinate remapping, and `DataSheet` plumbing.
+- **`curvebook-transform-curve`**: Curve calculus (trapezoidal & windowed Area Under the Curve with Bailer SE, Savitzky–Golay / moving-average / LOWESS smoothing, differentiation, cumulative integration) and model-free XY curve fitting (natural cubic spline, Akima subspline, Reinsch smoothing spline, Cleveland LOWESS, point-to-point interpolation).
+- **`curvebook-transform-formula`**: Calculated-variable formula parser, AST, vectorized/window evaluator (`OVER`, `WHERE`, `FILTER`, `ORDER BY`, `ROWS`), and topological DAG solver.
 - **`curvebook-transform`**: Data transformations ($Y = \log_{10}(Y)$, Hill/logit/probit transforms, baseline subtraction, `[0, 100%]` normalization, transpose, pruning, and binning) producing derived result tables.
 - **`curvebook-stats-core`**: Shared statistical core types (`StatsError`), assumption checklist helpers, tabular builders, multiplicity procedures (Dunnett, Tukey, Šídák, Bonferroni, Holm–Šídák, Benjamini–Hochberg/Krieger–Yekutieli FDR), exact discrete minimum-*P* bounds, linear-predictor formula compilation, and pure statistical primitives (Shapiro–Wilk normality, trimmed/pooled summaries, Levene variance core, Spearman rank correlation).
 - **`curvebook-stats-anova`**: One-, two-, three-, and *N*-way factorial ANOVA, general *k*-group ANCOVA, repeated-measures sphericity corrections (Mauchly, Greenhouse–Geisser, Huynh–Feldt), mixed-effects REML (`CompoundSymmetry`, `AR(1)`, `Unstructured`, `MultiVc` with Satterthwaite & Kenward–Roger *df*), nested hierarchical ANOVA / nested *t*-test, nonparametric rank-based ANOVA (Kruskal–Wallis, Friedman), post-hoc multiple-comparison families, and effect sizes with noncentral-*F* confidence intervals.
@@ -50,7 +53,8 @@ flowchart TD
 
 ### L3 — Rendering & Persistence
 - **`curvebook-render`**: Deterministic CPU rasterizer and compositor for compiled chart scenes and multi-panel page layouts (PNG/TIFF/EMF exports and golden snapshots). The desktop host (`apps/curvebook`) uploads this CPU RGBA chart/layout output as an `egui` texture (`canvas_view.rs`).
-- **`curvebook-format`**: Reads and writes the native `.curvebook` and `.cbtemplate` ZIP-based project containers and the unpacked `.curvebook.d/` directory form (versioned manifest + structured JSON/columnar tables, `MIGRATION_STEPS` upgrades), the `ops.journal` crash-recovery journal (`recovery.rs`), and clean-room importers/exporters for CSV, TSV, `.xlsx`, and third-party `.pzfx` / `.prism` scientific files, all registered in `FormatRegistry` (`registry.rs`).
+- **`curvebook-format-core`**: Core `.curvebook` / `.cbtemplate` ZIP and `.curvebook.d/` unpacked archive I/O, schema migrations (`MIGRATION_STEPS`), ZIP/XML/CSV/TSV codecs, image-asset ingestion, embedded thumbnail extraction, bounded `ImportReport`/`FormatError` diagnostics, and shared import/preflight/rich-text foundations.
+- **`curvebook-format`**: High-level format adapters (`FormatRegistry`), OOXML `.pptx`/`.docx` export, `.xlsx` import, clean-room `.pzfx`/`.prism` project import/export, crash-recovery `ops.journal` WAL (`recovery/`), `.cbplate`, `preferences.json` / batch manifests, and persisted JSON schema generation.
 - **`curvebook-svg`**: Lossless vector SVG serializer for single graphs and multi-panel layouts (preserving editable `<text>` or optional outlined glyphs).
 - **`curvebook-pdf`**: Direct PDF 1.7 vector writer for journal submission figures and print layouts.
 
@@ -60,6 +64,7 @@ flowchart TD
 
 ### L5 — Engine & Reactive Recalculation
 - **`curvebook-engine`**: Owns the live `Session`, undo/redo transaction log, topological dependency graph (`DataSheet -> LinkedDataRegion / Transform / Analysis -> ResultSheet -> Graph -> Layout`), incremental dirty-node invalidation and recalculation, in-place analysis parameter updates and cross-family dataset retargeting (`Change Data Analyzed`), typed workflow services (`curvebook-engine::services`), and the JSON-serializable command dispatcher shared identically by the GUI, CLI, `--control` TCP server, and MCP server.
+- **`curvebook-ui-nav`**: UI-toolkit-free (`L5`, zero `egui`, zero `engine`, OS-free) workspace navigation, family dependency tree, Welcome / New Table + Clone Pipeline wizard state, built-in tutorial sample fixtures, and `frizbee`/`unicode-normalization` scientific search matching (`workspace_nav`, `search_match`). Re-exported by `curvebook-ui-egui`.
 
 ### L6 — Thin Front-Ends
 - **`curvebook-ui-os`**: Host OS integration adapters (`os_integration` multi-flavor pasteboard bundles, `lp`/`lpr` & XDG print portal spoolers, exact-match allowlisted external URL launcher, injectable `PlatformClipboardAdapter`/`PlatformFileDialogAdapter`/`PlatformUrlOpener` traits + test stubs, and bounded host/`CURVEBOOK_FONTS_DIR` SFNT `font_discovery`), isolated from `egui` widget state.

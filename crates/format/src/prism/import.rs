@@ -34,30 +34,12 @@ use crate::prism::schema::{
     looks_like_external_indexed_document_bytes, parse_archive_color, parse_note_position, parse_rich_text_value, parse_strict_iso8601_date,
 };
 use crate::pzfx::{allocate_valid_unique_sheet_id, clamp_title, import_pzfx_bytes_with_used_cells};
-use crate::zip::{BoundedByteCounter, MAX_ZIP_ENTRY_BYTES, MAX_ZIP_UNCOMPRESSED_BYTES, ZipEntryClass, ZipIndex, ZipLimits, ZipReadOptions};
+use crate::zip::{BoundedByteCounter, MAX_ZIP_UNCOMPRESSED_BYTES, ZipEntryClass, ZipIndex, ZipLimits, ZipReadOptions};
 
 /// Maximum cumulative dense `Cell` entries allocated across all tables of a `.prism` import.
 pub const MAX_PROJECT_CELLS: usize = crate::csv::MAX_IMPORT_CELLS;
 
-/// Maximum lazy ZIP central-directory entries allowed for external `.prism` archive imports.
-///
-/// External ID-indexed `.prism` archives store each table, replicate set, analysis, graph, and
-/// preview in its own ZIP entry, so valid multi-study archives can exceed 10,000 entries. Because
-/// [`ZipIndex`] reads entries lazily and enforces strict cumulative *decompressed* byte caps
-/// ([`MAX_ZIP_UNCOMPRESSED_BYTES`] / [`MAX_ZIP_ENTRY_BYTES`]) plus per-project cell/sheet/dataset
-/// limits, raising only the lazy entry-count cap for `.prism` preserves ZIP-bomb protection while
-/// keeping native `.curvebook`/`.cbtemplate` [`ZipLimits::default`] (`4_096` entries) unchanged.
-pub const MAX_ARCHIVE_ZIP_ENTRIES: usize = 32_768;
-
-/// Default [`ZipLimits`] used by [`import_prism_bytes`] for lazy external `.prism` archive imports.
-#[must_use]
-pub const fn external_archive_zip_limits() -> ZipLimits {
-    ZipLimits {
-        max_entries: MAX_ARCHIVE_ZIP_ENTRIES,
-        max_total_uncompressed_bytes: MAX_ZIP_UNCOMPRESSED_BYTES,
-        max_entry_uncompressed_bytes: MAX_ZIP_ENTRY_BYTES,
-    }
-}
+pub use curvebook_format_core::zip::{MAX_ARCHIVE_ZIP_ENTRIES, external_archive_zip_limits};
 
 /// Import a `.prism` ZIP container from raw bytes using [`external_archive_zip_limits`].
 pub fn import_prism_bytes(bytes: &[u8]) -> Result<ImportReport, FormatError> {
