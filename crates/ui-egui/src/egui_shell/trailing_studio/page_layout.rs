@@ -489,10 +489,10 @@ pub(super) fn render_page_layout_composer_studio(
             false,
             Some("layout.reorderPanel"),
             [
-                ("inspector.layout.zorder.front", "⤒", tr(locale, "inspector.layout.zorder_front"), "bring_to_front"),
+                ("inspector.layout.zorder.front", "⇑", tr(locale, "inspector.layout.zorder_front"), "bring_to_front"),
                 ("inspector.layout.zorder.forward", "↑", tr(locale, "inspector.layout.zorder_forward"), "bring_forward"),
                 ("inspector.layout.zorder.backward", "↓", tr(locale, "inspector.layout.zorder_backward"), "send_backward"),
-                ("inspector.layout.zorder.back", "⤓", tr(locale, "inspector.layout.zorder_back"), "send_to_back"),
+                ("inspector.layout.zorder.back", "⇓", tr(locale, "inspector.layout.zorder_back"), "send_to_back"),
             ]
             .into_iter()
             .map(|(wid, icon, tip_lbl, action_str)| {

@@ -501,9 +501,9 @@ fn render_export_scope_and_target_section(ui: &mut Ui, ctx: &ExportBodyCtx<'_>, 
     let target_kind_lbl = if state.export_selected_gallery_scope && !selected_renderables.is_empty() {
         format!("{}: {}", tr(locale, "export.scope.selected"), selected_renderables.len())
     } else if is_layout {
-        format!("Target Layout Sheet: {sheet_title}")
+        format!("{}: {sheet_title}", tr(locale, "export.target_layout_sheet"))
     } else if is_graph {
-        format!("Target Graph Sheet: {sheet_title}")
+        format!("{}: {sheet_title}", tr(locale, "export.target_graph_sheet"))
     } else {
         format!("Target Sheet ({sheet_title}) is not exportable as figure/layout")
     };
@@ -526,20 +526,22 @@ fn render_export_format_section(
         state.export_tiff_compression = compression;
     }
     // Format selector (`PDF`, `SVG`, `PNG`, `JPG`, `TIFF`; conditional TIFF compression row below).
-    settings_card(ui, tokens, Some("Format"), |ui| {
+    let vec_lbl = tr(locale, "export.fmt.vector");
+    let ras_lbl = tr(locale, "export.fmt.raster");
+    settings_card(ui, tokens, Some(tr(locale, "export.section.format")), |ui| {
         ui.horizontal_wrapped(|ui| {
             for (wid, lbl, fmt) in [
-                ("export.fmt.pdf", "PDF (Vector)", ExportFigureFormat::Pdf),
-                ("export.fmt.svg", "SVG (Vector)", ExportFigureFormat::Svg),
-                ("export.fmt.png", "PNG (Raster)", ExportFigureFormat::Png),
-                ("export.fmt.jpg", "JPG (Raster)", ExportFigureFormat::Jpg),
+                ("export.fmt.pdf", format!("PDF ({vec_lbl})"), ExportFigureFormat::Pdf),
+                ("export.fmt.svg", format!("SVG ({vec_lbl})"), ExportFigureFormat::Svg),
+                ("export.fmt.png", format!("PNG ({ras_lbl})"), ExportFigureFormat::Png),
+                ("export.fmt.jpg", format!("JPG ({ras_lbl})"), ExportFigureFormat::Jpg),
             ] {
                 let selected = ef.format == fmt;
                 if export_toggle_button(
                     ui,
                     tokens,
                     meta,
-                    AppBtn { widget_id: wid, label: lbl, command_id: None, selected, enabled: target_valid, disabled_reason: None },
+                    AppBtn { widget_id: wid, label: &lbl, command_id: None, selected, enabled: target_valid, disabled_reason: None },
                 ) && !selected
                 {
                     let mut next = ef.clone();
@@ -550,13 +552,14 @@ fn render_export_format_section(
                     intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
                 }
             }
+            let tiff_lbl = format!("TIFF ({ras_lbl})");
             if export_toggle_button(
                 ui,
                 tokens,
                 meta,
                 AppBtn {
                     widget_id: "export.fmt.tiff",
-                    label: "TIFF (Raster)",
+                    label: &tiff_lbl,
                     command_id: None,
                     selected: tiff_selected,
                     enabled: target_valid,
@@ -607,8 +610,9 @@ fn render_export_dimensions_section(
 ) {
     let ExportBodyCtx { app, sheet_id, tokens, .. } = *ctx;
     let ef = &app.canvas_dialogs.export_figure;
+    let locale = normalize_locale(&app.locale);
     ui.add_space(tokens.metrics.space_md);
-    settings_card(ui, tokens, Some("Dimensions & Resolution"), |ui| {
+    settings_card(ui, tokens, Some(tr(locale, "export.section.dimensions_resolution")), |ui| {
         // DPI (only active for Raster PNG/TIFF; conditionally disabled for pure Vector).
         let dpi_cfg = ScrubUnitFieldConfig {
             step_per_pt: 2.0,
@@ -616,7 +620,7 @@ fn render_export_dimensions_section(
             enabled: !is_vector,
             disabled_reason: is_vector.then_some("Vector formats (PDF/SVG/EMF) are resolution-independent"),
             allow_unit_switch: false,
-            ..ScrubUnitFieldConfig::new("export.dpi", "Resolution (DPI)", 72.0, 2400.0)
+            ..ScrubUnitFieldConfig::new("export.dpi", tr(locale, "export.dpi_label"), 72.0, 2400.0)
         };
         let dpi_out = render_scrub_unit_field(ui, f64::from(ef.dpi), &mut state.export_dpi_spinner, dpi_cfg, tokens, meta);
         if let Some(dpi) = dpi_out.committed_value {
@@ -714,7 +718,12 @@ fn render_export_dimensions_section(
             Some(reason) => ControlEnablement::disabled(reason),
             None => ControlEnablement::enabled(),
         };
-        if FormCtx::modal(ui, tokens, meta).modal_checkbox("export.lock_aspect_ratio", "Lock aspect ratio", ef.lock_aspect_ratio, &lock_enablement) {
+        if FormCtx::modal(ui, tokens, meta).modal_checkbox(
+            "export.lock_aspect_ratio",
+            tr(locale, "export.lock_aspect_ratio"),
+            ef.lock_aspect_ratio,
+            &lock_enablement,
+        ) {
             let mut next = ef.clone();
             next.lock_aspect_ratio = !next.lock_aspect_ratio;
             intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
@@ -733,7 +742,7 @@ fn render_export_dimensions_section(
             allow_unit_switch: false,
             enabled: !is_vector,
             disabled_reason: dim_disabled_reason,
-            ..ScrubUnitFieldConfig::new("export.width", "Width", 1.0, dim_max)
+            ..ScrubUnitFieldConfig::new("export.width", tr(locale, "export.width"), 1.0, dim_max)
         };
         let w_out = render_scrub_unit_field(ui, w_display, &mut state.export_width_spinner, w_cfg, tokens, meta);
         if !is_vector && let Some(val) = w_out.committed_value {
@@ -754,7 +763,7 @@ fn render_export_dimensions_section(
             allow_unit_switch: false,
             enabled: !is_vector,
             disabled_reason: dim_disabled_reason,
-            ..ScrubUnitFieldConfig::new("export.height", "Height", 1.0, dim_max)
+            ..ScrubUnitFieldConfig::new("export.height", tr(locale, "export.height"), 1.0, dim_max)
         };
         let h_out = render_scrub_unit_field(ui, h_display, &mut state.export_height_spinner, h_cfg, tokens, meta);
         if !is_vector && let Some(val) = h_out.committed_value {
@@ -812,7 +821,7 @@ fn render_export_appearance_and_defaults_section(
     let ef = &app.canvas_dialogs.export_figure;
     let locale = normalize_locale(&app.locale);
     ui.add_space(tokens.metrics.space_md);
-    settings_card(ui, tokens, Some("Appearance"), |ui| {
+    settings_card(ui, tokens, Some(tr(locale, "export.section.appearance")), |ui| {
         // Transparency (blocked for opaque PDF / EMF / JPG). Export settings are automatically sticky on commit.
         let transparent = ef.transparent_bg && !is_opaque_format;
         let trans_enablement = if is_opaque_format {
@@ -820,7 +829,12 @@ fn render_export_appearance_and_defaults_section(
         } else {
             ControlEnablement::enabled()
         };
-        if FormCtx::modal(ui, tokens, meta).modal_checkbox("export.transparent_bg", "Transparent Canvas Background", transparent, &trans_enablement) {
+        if FormCtx::modal(ui, tokens, meta).modal_checkbox(
+            "export.transparent_bg",
+            tr(locale, "export.transparent_bg"),
+            transparent,
+            &trans_enablement,
+        ) {
             let mut next = ef.clone();
             next.transparent_bg = !next.transparent_bg;
             intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
