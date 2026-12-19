@@ -434,6 +434,8 @@ fn preferences_5_categories_beta_locales_and_shortcut_conflict_guard() -> BoxRes
     let mut driver = ShellFixture::driver_at(app, 1440.0, 600.0);
 
     assert_eq!(BETA_ACTIVE_LOCALES.len(), 15);
+    assert!(driver.frame_meta().find_by_widget_id("prefs.locale.en").is_some(), "missing en");
+    driver.click_widget_id("prefs.language.draft_toggle")?;
     for &loc in BETA_ACTIVE_LOCALES {
         assert!(!is_rtl_locale(loc) && driver.frame_meta().find_by_widget_id(&format!("prefs.locale.{loc}")).is_some(), "missing {loc}");
     }
@@ -1409,7 +1411,9 @@ fn fa_sec18_05_preferences_cancel_and_escape_restore_all_5_categories() -> TestR
         driver.click_widget_id(wid)?;
     }
     let _ = crate::common::push_and_commit_intent(&mut driver, UiIntent::SetUiScale(1.5));
-    for wid in ["edit.tab.prefs.language", "prefs.locale.de", "edit.tab.prefs.keyboard_shortcuts", "prefs.shortcuts.search"] {
+    for wid in
+        ["edit.tab.prefs.language", "prefs.language.draft_toggle", "prefs.locale.de", "edit.tab.prefs.keyboard_shortcuts", "prefs.shortcuts.search"]
+    {
         driver.click_widget_id(wid)?;
     }
     driver.type_text("Save")?;

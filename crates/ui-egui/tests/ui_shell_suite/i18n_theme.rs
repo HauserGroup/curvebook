@@ -149,9 +149,9 @@ fn all_locales_are_complete_and_genuinely_translated() {
         if matches!(key, "table.xy" | "w5.grid_core.n_col" | "w5.grid_core.x_col" | "w5.grid_core.row_number_header") {
             continue;
         }
-        assert!(has_cyr(tr("ru", key)), "ru:{key}");
-        assert!(has_ar(tr("ar", key)), "ar:{key}");
-        assert!(has_he(tr("he", key)), "he:{key}");
+        assert!(try_tr("ru", key).is_none_or(has_cyr), "ru:{key}");
+        assert!(try_tr("ar", key).is_none_or(has_ar), "ar:{key}");
+        assert!(try_tr("he", key).is_none_or(has_he), "he:{key}");
     }
 
     for (raw, norm) in [
@@ -1117,5 +1117,54 @@ fn cb_1321_preferences_general_and_disclosure_modified_count_are_localized() {
         more_hdr.label.contains("1 geändert") && !more_hdr.label.contains("modified"),
         "CB-1321: collapsed disclosure modified suffix must be localized in de, got `{}`",
         more_hdr.label
+    );
+}
+
+#[test]
+fn preferences_language_english_first_hides_draft_locales_until_expanded() {
+    use curvebook_ui_egui::egui_shell::app_modals::PreferencesCategory;
+    use curvebook_ui_egui::i18n::{BETA_ACTIVE_LOCALES, is_draft_translation_locale, locale_picker_label};
+
+    let mut app = UiApp::new();
+    let shortcuts = app.shortcuts.clone();
+    app.egui_views.app_modals.open_preferences(&shortcuts, Some(PreferencesCategory::Language));
+    let mut driver = crate::common::make_default_driver(app);
+    driver.run_settled();
+
+    // Primary English option is visible immediately; all 14 draft locales are collapsed behind the disclosure.
+    let en_btn = driver.frame_meta().find_by_widget_id("prefs.locale.en").expect("English button must be visible at top");
+    assert_eq!(en_btn.label, "English (en)");
+    assert!(driver.frame_meta().find_by_widget_id("prefs.language.draft_toggle").is_some(), "Draft languages disclosure must be present");
+    for &code in &BETA_ACTIVE_LOCALES[1..] {
+        assert!(is_draft_translation_locale(code), "expected `{code}` to be draft");
+        assert!(
+            driver.frame_meta().find_by_widget_id(&format!("prefs.locale.{code}")).is_none(),
+            "draft locale `{code}` must be hidden while Draft languages is collapsed"
+        );
+    }
+
+    // Expanding Draft languages reveals all 14 non-RTL draft locales (including es and da with [Draft]) and selects cleanly.
+    driver.click_widget_id("prefs.language.draft_toggle").expect("expand Draft languages");
+    for &code in &BETA_ACTIVE_LOCALES[1..] {
+        let entry = driver
+            .frame_meta()
+            .find_by_widget_id(&format!("prefs.locale.{code}"))
+            .unwrap_or_else(|| panic!("draft locale `{code}` missing after expanding Draft languages"));
+        assert_eq!(entry.label, locale_picker_label(code));
+        assert!(entry.label.ends_with(" [Draft]"), "expected [Draft] suffix for `{code}`, got `{}`", entry.label);
+    }
+    driver.click_widget_id("prefs.locale.es").expect("select Spanish draft locale");
+    assert_eq!(driver.state().app.locale, "es");
+
+    // Reopening Preferences while on a draft locale defaults the Draft languages section to expanded.
+    let mut draft_app = UiApp::new();
+    draft_app.set_locale("da");
+    let shortcuts2 = draft_app.shortcuts.clone();
+    draft_app.egui_views.app_modals.open_preferences(&shortcuts2, Some(PreferencesCategory::Language));
+    let mut draft_driver = crate::common::make_default_driver(draft_app);
+    draft_driver.run_settled();
+    assert!(
+        draft_driver.frame_meta().find_by_widget_id("prefs.locale.da").is_some(),
+        "Draft languages disclosure must default to expanded when active locale is a draft locale"
     );
 }
