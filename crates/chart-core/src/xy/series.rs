@@ -14,7 +14,7 @@ use super::series_paths::{build_area_polygon_from_path, build_clipped_xy_area_ce
 use super::{
     AxisErrorTarget, ChromeAxes, SegmentedAxis, YTickMarginLayout, configure_plot_rect_for_y_ticks, emit_directional_error_bar,
     estimate_y_preview_span, format_point_value, is_log_like, preview_y_ticks_for_axis, primary_info_sheet_id, render_cartesian_chrome_full,
-    render_legend_and_annotations_with_offset, resolve_data_sheet, stroke_with_dash, summarize_subcells,
+    render_legend_and_annotations_with_offset, resolve_data_sheet, stroke_with_dash, summarize_xy_subcells,
 };
 use crate::markers::{MarkerSizingMode, emit_marker, emit_marker_with_mode};
 use crate::scales::scale_transform;
@@ -486,6 +486,7 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> V
 fn extract_all_xy_series(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> Vec<ExtractedXySeries> {
     let mut out = Vec::with_capacity(graph.spec.series.len());
     let palette = graph.spec.palette;
+    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     for (idx, series_spec) in graph.spec.series.iter().enumerate() {
         let color = palette.color_at(idx);
         let sheet_opt = resolve_data_sheet(doc, &series_spec.source_sheet_id);
@@ -508,7 +509,15 @@ fn extract_all_xy_series(graph: &GraphSheet, doc: &ProjectDocument, warnings: &m
             if let Some(ds) = xy.data_sets.get(series_spec.data_set_index) {
                 fallback_label = ds.title.clone();
                 if series_spec.show_raw_data || series_spec.regression_overlay.is_none() {
-                    extract_xy_table_series(xy, series_spec, &mut active_x_rows, &mut points, &mut replicates, &mut excluded_points, warnings);
+                    extract_xy_table_series(
+                        xy,
+                        (series_spec, legacy_v1),
+                        &mut active_x_rows,
+                        &mut points,
+                        &mut replicates,
+                        &mut excluded_points,
+                        warnings,
+                    );
                 }
             } else if series_spec.show_raw_data || series_spec.regression_overlay.is_none() {
                 warnings.push(ChartWarning::new(
@@ -584,7 +593,7 @@ fn extract_all_xy_series(graph: &GraphSheet, doc: &ProjectDocument, warnings: &m
 
 fn extract_xy_table_series(
     xy: &XyTable,
-    series_spec: &SeriesSpec,
+    (series_spec, legacy_v1): (&SeriesSpec, bool),
     active_x_rows: &mut Vec<(usize, f64)>,
     points: &mut Vec<XyDatum>,
     replicates: &mut Vec<(f64, f64, usize, usize)>,
@@ -615,7 +624,7 @@ fn extract_xy_table_series(
     let y_presummarized = xy.y_subcolumn_mode.is_pre_summarized();
 
     for row in 0..xy.row_count() {
-        let Some((xc, xlo, xhi)) = extract_xy_x_row(xy, row, x_submode, series_spec.x_error_bars.as_ref(), warnings) else {
+        let Some((xc, xlo, xhi)) = extract_xy_x_row(xy, row, x_submode, series_spec.x_error_bars.as_ref(), legacy_v1, warnings) else {
             if matches!(xy.x_mode, XColumnMode::Numbers { .. })
                 && let Some(x_excl) = xy.x_cells.get(row).and_then(|c| c.first()).and_then(curvebook_doc::Cell::excluded_number_value)
                 && let Some(subcells) = ds.cells.get(row)
@@ -651,7 +660,9 @@ fn extract_xy_table_series(
                 }
             }
         }
-        if let Some((yc, ylo, yhi)) = summarize_subcells(xy.y_subcolumn_mode, subcells, y_summary, series_spec.y_error_bars.as_ref(), warnings) {
+        if let Some((yc, ylo, yhi)) =
+            summarize_xy_subcells(xy.y_subcolumn_mode, subcells, y_summary, series_spec.y_error_bars.as_ref(), legacy_v1, warnings)
+        {
             points.push(XyDatum { row, x_center: xc, x_lo: xlo, x_hi: xhi, y_center: yc, y_lo: ylo, y_hi: yhi });
         }
     }
@@ -662,11 +673,12 @@ fn extract_xy_x_row(
     row: usize,
     x_submode: SubcolumnMode,
     x_err: Option<&ErrorBarSpec>,
+    legacy_v1: bool,
     warnings: &mut Vec<ChartWarning>,
 ) -> Option<(f64, f64, f64)> {
     if matches!(xy.x_mode, XColumnMode::Numbers { .. }) && (x_submode.is_pre_summarized() || matches!(x_submode, SubcolumnMode::RawReplicates(_))) {
         let cells = xy.x_cells.get(row)?;
-        summarize_subcells(x_submode, cells, SummaryMeasure::Mean, x_err, warnings)
+        summarize_xy_subcells(x_submode, cells, SummaryMeasure::Mean, x_err, legacy_v1, warnings)
     } else {
         let x = xy.x_value_at(row)?;
         Some((x, x, x))
@@ -836,6 +848,12 @@ fn emit_xy_area_fill(
     }
 }
 
+struct XyErrorBarStyle {
+    series_color: Rgba8,
+    legacy_v1: bool,
+    clip: RectPt,
+}
+
 fn emit_xy_error_bars(
     scene: &mut ChartScene,
     override_idx: &crate::PointOverrideIndex<'_>,
@@ -843,11 +861,12 @@ fn emit_xy_error_bars(
     data: &ExtractedXySeries,
     axes: (&SegmentedAxis, &SegmentedAxis),
     offsets: (f64, f64, f64),
-    clip: RectPt,
+    style: XyErrorBarStyle,
 ) {
     let (x_axis, y_axis) = axes;
     let (dx_data, dx_pt, dy_pt) = offsets;
-    let err_default = Rgba8::BLACK;
+    let err_default = if style.legacy_v1 { Rgba8::BLACK } else { style.series_color };
+    let clip = style.clip;
     scene.with_group("error-bars", |scene| {
         for pt in &data.points {
             if is_xy_summary_row_hidden(override_idx, spec, data, pt.row) {
@@ -909,17 +928,17 @@ fn render_xy_series(
     let dx_data = series_data_x_offset(spec);
     let (dx_pt, dy_pt) = series_pt_offset(spec);
     let legacy_v1 = matches!(graph_spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let series_color = crate::fit_summary::resolved_series_curve_color(spec, data.default_color);
 
     // 1. Fitted regression curve overlay & bands (always rendered even when `show_raw_data == false`)
     if let Some(ov) = &data.fitted_overlay {
-        let curve_color = crate::fit_summary::resolved_series_curve_color(spec, data.default_color);
         render_fitted_curve_overlay(
             &mut scene.primitives,
             &mut scene.warnings,
             ov,
             spec,
             graph_spec.palette,
-            OverlayDrawTarget { x_axis, y_axis, color: curve_color, clip, dx_data, dx_pt, dy_pt, legacy_v1 },
+            OverlayDrawTarget { x_axis, y_axis, color: series_color, clip, dx_data, dx_pt, dy_pt, legacy_v1 },
         );
         if ov.distribution.is_some() && ov.spec.result_sheet_id == spec.source_sheet_id {
             return;
@@ -928,7 +947,6 @@ fn render_xy_series(
 
     // 1b. Direct §6.2 theoretical distribution `ResultSheet` sourced via `analyzable_data`.
     if let Some((dist_meta, dist_pts)) = &data.direct_distribution {
-        let curve_color = crate::fit_summary::resolved_series_curve_color(spec, data.default_color);
         render_distribution_overlay(
             &mut scene.primitives,
             &mut scene.warnings,
@@ -936,7 +954,7 @@ fn render_xy_series(
             dist_meta,
             spec,
             graph_spec.palette,
-            OverlayDrawTarget { x_axis, y_axis, color: curve_color, clip, dx_data, dx_pt, dy_pt, legacy_v1 },
+            OverlayDrawTarget { x_axis, y_axis, color: series_color, clip, dx_data, dx_pt, dy_pt, legacy_v1 },
         );
         return;
     }
@@ -1004,8 +1022,8 @@ fn render_xy_series(
         }
     }
 
-    // 5. Error bars (Y vertical, X horizontal)
-    emit_xy_error_bars(scene, override_idx, spec, data, (x_axis, y_axis), (dx_data, dx_pt, dy_pt), clip);
+    // 5. Error bars (Y vertical, X horizontal) — drawn before markers so markers sit cleanly above error stems.
+    emit_xy_error_bars(scene, override_idx, spec, data, (x_axis, y_axis), (dx_data, dx_pt, dy_pt), XyErrorBarStyle { series_color, legacy_v1, clip });
 
     let first_series_point = scene.plotted_points.len();
     // 6. Markers (either raw individual replicates when y_error_bars is None, or summarized centers)

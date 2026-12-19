@@ -393,6 +393,7 @@ fn xy_broken_axes_split_curves_and_emit_log_warnings() {
         area_fill: None,
         replicate_lines: curvebook_doc::ReplicateLineMode::default(),
     };
+    graph.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() });
     graph.spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
         result_sheet_id: SheetId::new("fit-brk"),
         sample_segments: 280,

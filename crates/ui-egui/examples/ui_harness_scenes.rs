@@ -110,7 +110,7 @@ fn build_four_series_assay_sheet(id: &str, title: &str, seed_shift: f64) -> Resu
     //   the concentration range, producing realistic high Hougaard skewness and
     //   ambiguous / unbounded profile-likelihood CIs for evaluation.
     let log_concs = [-11.0_f64, -10.0, -9.0, -8.0, -7.0, -6.0, -5.0, -4.0];
-    let mut table = XyTable::new(SubcolumnMode::RawReplicates(3), 4, log_concs.len())?;
+    let mut table = XyTable::new(SubcolumnMode::RawReplicates(4), 4, log_concs.len())?;
     table.x_title = String::from("Log10 [Ligand] (M)");
 
     let series_titles = ["Vehicle", "Reference Agonist", "Partial Compound A", "Partial Compound B"];
@@ -119,7 +119,7 @@ fn build_four_series_assay_sheet(id: &str, title: &str, seed_shift: f64) -> Resu
         ds.title = String::from(*name);
     }
 
-    let rep_jitter = [-0.04_f64, 0.01, 0.03];
+    let rep_offsets = [-1.15_f64, -0.35, 0.45, 1.05];
     for (row, &x) in log_concs.iter().enumerate() {
         let x_cell = table.x_cells.get_mut(row).and_then(|r| r.first_mut()).ok_or("missing X cell")?;
         *x_cell = Cell::number(x);
@@ -134,10 +134,11 @@ fn build_four_series_assay_sheet(id: &str, title: &str, seed_shift: f64) -> Resu
 
         for (ds_idx, &base_y) in y_vals.iter().enumerate() {
             let ds = table.data_sets.get_mut(ds_idx).ok_or("missing dataset")?;
-            let phase = if row % 2 == 0 { 1.0 } else { -1.0 };
-            for (rep, &jit) in rep_jitter.iter().enumerate() {
+            let phase = if (row + ds_idx).is_multiple_of(2) { 1.0 } else { -1.0 };
+            let spread = 0.8 + 0.025 * base_y.abs();
+            for (rep, &jit) in rep_offsets.iter().enumerate() {
                 let cell = ds.cells.get_mut(row).and_then(|r| r.get_mut(rep)).ok_or("missing Y cell")?;
-                let val = ((base_y + jit * phase * 100.0) * 100.0).round() / 100.0;
+                let val = ((base_y + jit * phase * spread) * 100.0).round() / 100.0;
                 *cell = Cell::number(val);
             }
         }
