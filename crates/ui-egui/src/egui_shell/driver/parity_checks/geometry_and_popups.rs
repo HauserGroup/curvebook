@@ -203,9 +203,10 @@ fn check_single_popup_geometry(
         }
     }
 
-    // 3. Child-in-container containment & uniform row widths (+/- 2 pt).
-    let mut min_row_w = f32::INFINITY;
-    let mut max_row_w = 0.0_f32;
+    // 3. Child-in-container containment & uniform visual row widths (+/- 2 pt).
+    // Multi-column horizontal rows (such as an inline colour-swatch strip) are grouped by
+    // their shared vertical band so the combined row span is checked against sibling rows.
+    let mut row_bands: Vec<(f32, f32, f32)> = Vec::new();
     for child in children {
         if !rect_contains_with_tol(popup_rect, child.clipped_rect, POPUP_CHILD_CONTAINMENT_TOL_PT) {
             violations.push(ParityViolation {
@@ -217,13 +218,25 @@ fn check_single_popup_geometry(
                 ),
             });
         }
-        let rw = child.unclipped_rect.width();
-        if rw > 0.0 {
-            min_row_w = min_row_w.min(rw);
-            max_row_w = max_row_w.max(rw);
+        let r = child.unclipped_rect;
+        if r.width() > 0.0 {
+            let cy = r.center().y;
+            if let Some((_, min_x, max_x)) = row_bands.iter_mut().find(|(band_y, _, _)| (*band_y - cy).abs() <= 2.0) {
+                *min_x = min_x.min(r.left());
+                *max_x = max_x.max(r.right());
+            } else {
+                row_bands.push((cy, r.left(), r.right()));
+            }
         }
     }
-    if children.len() >= 2 && (max_row_w - min_row_w) > POPUP_ROW_WIDTH_TOL_PT {
+    let mut min_row_w = f32::INFINITY;
+    let mut max_row_w = 0.0_f32;
+    for (_, min_x, max_x) in &row_bands {
+        let rw = (*max_x - *min_x).max(0.0);
+        min_row_w = min_row_w.min(rw);
+        max_row_w = max_row_w.max(rw);
+    }
+    if row_bands.len() >= 2 && (max_row_w - min_row_w) > POPUP_ROW_WIDTH_TOL_PT {
         violations.push(ParityViolation {
             widget_id: menu.widget_id.clone(),
             check: String::from("popup_uniform_row_width"),

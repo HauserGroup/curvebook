@@ -240,6 +240,17 @@ pub struct ActionMenuOutput {
     pub popup_rect: Rect,
 }
 
+const SWATCH_MAX_COLS: usize = 4;
+
+const fn swatch_grid_dims(count: usize) -> (usize, usize) {
+    if count == 0 {
+        return (1, 1);
+    }
+    let cols = if count < SWATCH_MAX_COLS { count } else { SWATCH_MAX_COLS };
+    let rows = count.div_ceil(cols);
+    (cols, rows)
+}
+
 #[derive(Debug, Clone, Copy)]
 struct ActionMenuLayout {
     pos: Pos2,
@@ -288,8 +299,8 @@ fn measure_action_menu_content(ctx: &Context, tokens: &Tokens, entries: &[Action
                     row_pad_x + hw + m.space_xxs
                 }
                 ActionMenuEntry::SwatchRow(swatches) => {
-                    let n = swatches.len() as f32;
-                    row_pad_x + n * 20.0 + (n - 1.0).max(0.0) * m.space_xs
+                    let (cols, _) = swatch_grid_dims(swatches.len());
+                    row_pad_x + (cols as f32) * m.min_hit_target_pt.max(24.0)
                 }
                 ActionMenuEntry::Separator => 0.0,
             };
@@ -304,7 +315,8 @@ fn measure_action_menu_content(ctx: &Context, tokens: &Tokens, entries: &[Action
             inner_h += spacing_y;
         }
         inner_h += match entry {
-            ActionMenuEntry::Item(_) | ActionMenuEntry::SwatchRow(_) => row_h,
+            ActionMenuEntry::Item(_) => row_h,
+            ActionMenuEntry::SwatchRow(swatches) => (swatch_grid_dims(swatches.len()).1 as f32) * row_h,
             ActionMenuEntry::Header(_) => header_h,
             ActionMenuEntry::Separator => sep_h,
         };
@@ -538,25 +550,41 @@ fn render_action_menu_swatch_row(
     meta: &mut Option<&mut FrameInspectMeta>,
 ) -> Option<usize> {
     let m = tokens.metrics;
-    let row_size = Vec2::new(layout.row_w, layout.row_h);
+    let (cols, rows) = swatch_grid_dims(swatches.len());
+    let row_size = Vec2::new(layout.row_w, (rows as f32) * layout.row_h);
     if layout.needs_scroll && !slot_visible_in_clip(ui, None, row_size) {
         ui.allocate_space(row_size);
         return None;
     }
     let (row_rect, _) = ui.allocate_exact_size(row_size, Sense::hover());
     let mut clicked_idx = None;
-    let side = 18.0_f32;
-    let gap = m.space_xs;
-    let mut x = row_rect.left() + m.space_md;
-    let cy = row_rect.center().y;
+    let cell_w = layout.row_w / (cols as f32);
     for (sidx, sw) in swatches.iter().enumerate() {
-        let btn_rect = Rect::from_min_size(Pos2::new(x, cy - side * 0.5), Vec2::splat(side));
-        x += side + gap;
+        let col = sidx % cols;
+        let row = sidx / cols;
+        let btn_rect = Rect::from_min_size(
+            Pos2::new(row_rect.left() + (col as f32) * cell_w, row_rect.top() + (row as f32) * layout.row_h),
+            Vec2::new(cell_w, layout.row_h),
+        );
         let sense = if sw.enabled { Sense::click() } else { Sense::hover() };
         let mut resp = ui.interact(btn_rect, ui.scope_id().with(("swatch", sw.widget_id, sidx)), sense);
+        super::paint_interactive_chrome(
+            ui,
+            btn_rect.shrink(1.0),
+            tokens,
+            super::InteractiveChromeSpec {
+                radius: CornerRadius::same(m.radius_sm),
+                base_bg: Color32::TRANSPARENT,
+                base_border: None,
+                hovered: resp.hovered(),
+                selected: sw.selected,
+                pressed: resp.is_pointer_button_down_on(),
+                enabled: sw.enabled,
+            },
+        );
         let painter = ui.painter().with_clip_rect(row_rect.intersect(ui.clip_rect()));
         let center = btn_rect.center();
-        let radius = 6.5_f32;
+        let radius = 7.0_f32;
         if sw.selected || resp.hovered() {
             let ring_col = if sw.selected { tokens.accent } else { tokens.border };
             painter.circle_stroke(center, radius + 2.0, Stroke::new(1.5, ring_col));
