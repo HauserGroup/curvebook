@@ -11,7 +11,7 @@ use crate::grid_view::parse_localized_number_input;
 use crate::i18n::{LocalePreset, format_localized_draft_f64, tr};
 use crate::modal_predicates::ControlEnablement;
 
-use super::helpers::{ButtonEntry, GraphModalCtx, record_button};
+use super::helpers::{ButtonEntry, GraphModalCtx, modal_label_with_tooltip, record_button, record_button_with_tooltip};
 
 /// Format a numeric value for an `egui::DragValue` respecting `preset.decimal_separator` (`AUD-10-52`).
 pub(super) fn format_drag_value_localized(val: f64, preset: &LocalePreset) -> String {
@@ -273,7 +273,8 @@ pub(super) fn render_create_graph_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>
     let mut draft = gctx.app.canvas_dialogs.create_graph.clone();
     let mut dirty = false;
 
-    ui.label(egui::RichText::new(tr(gctx.locale, "r13.create_graph.source")).strong());
+    let locale = gctx.locale;
+    gctx.form(ui).section_title_with_tooltip(tr(locale, "r13.create_graph.source"), tr(locale, "tooltip.graph.create.source"));
     if draft.source_candidates.is_empty() {
         ui.label(egui::RichText::new(tr(gctx.locale, "r13.create_graph.no_source")).color(gctx.tokens.text_muted));
     } else {
@@ -305,7 +306,7 @@ pub(super) fn render_create_graph_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>
     }
 
     ui.add_space(6.0);
-    ui.label(egui::RichText::new(tr(gctx.locale, "r13.create_graph.kind")).strong());
+    gctx.form(ui).section_title_with_tooltip(tr(locale, "r13.create_graph.kind"), tr(locale, "tooltip.graph.create.kind"));
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
         for (slug, lbl) in [
@@ -342,7 +343,13 @@ pub(super) fn render_create_graph_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>
 
     ui.add_space(6.0);
     let per_lbl = tr(gctx.locale, "r13.create_graph.one_per_ds");
-    if gctx.form(ui).modal_checkbox("create_graph.one_per_data_set", per_lbl, draft.one_per_data_set, &ControlEnablement::enabled()) {
+    if gctx.form(ui).modal_checkbox_with_tooltip(
+        "create_graph.one_per_data_set",
+        per_lbl,
+        draft.one_per_data_set,
+        &ControlEnablement::enabled(),
+        tr(locale, "tooltip.graph.create.one_per_ds"),
+    ) {
         draft.one_per_data_set = !draft.one_per_data_set;
         dirty = true;
     }
@@ -381,16 +388,17 @@ pub(super) fn render_equalize_scaling_body(ui: &mut Ui, gctx: &mut GraphModalCtx
     let mut draft = gctx.app.canvas_dialogs.equalize_scaling.clone();
     let mut dirty = false;
 
-    ui.label(egui::RichText::new(tr(gctx.locale, "r13.equalize.mode")).strong());
+    let locale = gctx.locale;
+    gctx.form(ui).section_title_with_tooltip(tr(locale, "r13.equalize.mode"), tr(locale, "tooltip.graph.equalize.mode"));
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        for (mode_slug, btn_slug, lbl_key) in [
-            ("match_smallest", "smallest", "r13.equalize.match_smallest"),
-            ("match_largest", "largest", "r13.equalize.match_largest"),
-            ("explicit_percent", "explicit", "r13.equalize.explicit_pct"),
+        for (mode_slug, btn_slug, lbl_key, tip_key) in [
+            ("match_smallest", "smallest", "r13.equalize.match_smallest", "tooltip.graph.equalize.smallest"),
+            ("match_largest", "largest", "r13.equalize.match_largest", "tooltip.graph.equalize.largest"),
+            ("explicit_percent", "explicit", "r13.equalize.explicit_pct", "tooltip.graph.equalize.explicit"),
         ] {
             let lbl = tr(gctx.locale, lbl_key);
-            if record_button(
+            if record_button_with_tooltip(
                 ui,
                 gctx.meta,
                 ButtonEntry {
@@ -402,6 +410,7 @@ pub(super) fn render_equalize_scaling_body(ui: &mut Ui, gctx: &mut GraphModalCtx
                     disabled_reason: None,
                 },
                 gctx.tokens,
+                tr(gctx.locale, tip_key),
             )
             .clicked()
             {
@@ -451,7 +460,7 @@ pub(super) fn render_equalize_scaling_body(ui: &mut Ui, gctx: &mut GraphModalCtx
     }
 
     ui.add_space(6.0);
-    ui.label(egui::RichText::new(tr(gctx.locale, "r13.equalize.panels")).strong());
+    gctx.form(ui).section_title_with_tooltip(tr(locale, "r13.equalize.panels"), tr(locale, "tooltip.graph.equalize.panels"));
     if draft.available_panels.is_empty() {
         ui.label(egui::RichText::new(tr(gctx.locale, "r13.equalize.no_panels")).color(gctx.tokens.text_muted));
     } else {
@@ -500,14 +509,25 @@ pub(super) fn render_format_embedded_table_body(ui: &mut Ui, gctx: &mut GraphMod
         ui.add_space(4.0);
     }
 
-    for (wid, lbl_key, val_ref) in [
-        ("embedded_table.show_column_titles", "r13.table.show_col_titles", &mut draft.style.show_column_titles),
-        ("embedded_table.show_row_titles", "r13.table.show_row_titles", &mut draft.style.show_row_titles),
-        ("embedded_table.transpose", "r13.table.transpose", &mut draft.style.transpose),
-        ("embedded_table.bold_headers", "r13.table.bold_headers", &mut draft.style.bold_headers),
+    for (wid, lbl_key, tip_key, val_ref) in [
+        (
+            "embedded_table.show_column_titles",
+            "r13.table.show_col_titles",
+            "tooltip.graph.embedded_table.show_col_titles",
+            &mut draft.style.show_column_titles,
+        ),
+        (
+            "embedded_table.show_row_titles",
+            "r13.table.show_row_titles",
+            "tooltip.graph.embedded_table.show_row_titles",
+            &mut draft.style.show_row_titles,
+        ),
+        ("embedded_table.transpose", "r13.table.transpose", "tooltip.graph.embedded_table.transpose", &mut draft.style.transpose),
+        ("embedded_table.bold_headers", "r13.table.bold_headers", "tooltip.graph.embedded_table.bold_headers", &mut draft.style.bold_headers),
     ] {
         let lbl = tr(gctx.locale, lbl_key);
-        if gctx.form(ui).modal_checkbox(wid, lbl, *val_ref, &ControlEnablement::enabled()) {
+        let tip = tr(gctx.locale, tip_key);
+        if gctx.form(ui).modal_checkbox_with_tooltip(wid, lbl, *val_ref, &ControlEnablement::enabled(), tip) {
             *val_ref = !*val_ref;
             dirty = true;
         }
@@ -561,7 +581,12 @@ fn render_embedded_table_border_and_fill(ui: &mut Ui, gctx: &mut GraphModalCtx<'
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        ui.label(tr(gctx.locale, "r13.table.outer_border"));
+        modal_label_with_tooltip(
+            ui,
+            gctx.tokens,
+            tr(gctx.locale, "r13.table.outer_border"),
+            tr(gctx.locale, "tooltip.graph.embedded_table.outer_border"),
+        );
         for (slug, lbl, w) in [("0", "0 pt", 0.0_f64), ("05", "0.5 pt", 0.5), ("075", "0.75 pt", 0.75), ("15", "1.5 pt", 1.5)] {
             if record_button(
                 ui,
@@ -587,7 +612,7 @@ fn render_embedded_table_border_and_fill(ui: &mut Ui, gctx: &mut GraphModalCtx<'
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        ui.label(tr(gctx.locale, "r13.table.gridlines"));
+        modal_label_with_tooltip(ui, gctx.tokens, tr(gctx.locale, "r13.table.gridlines"), tr(gctx.locale, "tooltip.graph.embedded_table.gridlines"));
         for (slug, lbl, w) in [("0", "0 pt", 0.0_f64), ("05", "0.5 pt", 0.5), ("1", "1 pt", 1.0)] {
             if record_button(
                 ui,
@@ -613,7 +638,7 @@ fn render_embedded_table_border_and_fill(ui: &mut Ui, gctx: &mut GraphModalCtx<'
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        ui.label(tr(gctx.locale, "r13.table.fill"));
+        modal_label_with_tooltip(ui, gctx.tokens, tr(gctx.locale, "r13.table.fill"), tr(gctx.locale, "tooltip.graph.embedded_table.fill"));
         for (slug, lbl_key, fill) in [
             ("white", "r13.fg.paper_white", Some(Rgba8::WHITE)),
             ("cream", "r13.fg.paper_cream", Some(Rgba8::rgb(250, 248, 242))),
@@ -644,7 +669,12 @@ fn render_embedded_table_border_and_fill(ui: &mut Ui, gctx: &mut GraphModalCtx<'
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        ui.label(tr(gctx.locale, "r13.table.border_color"));
+        modal_label_with_tooltip(
+            ui,
+            gctx.tokens,
+            tr(gctx.locale, "r13.table.border_color"),
+            tr(gctx.locale, "tooltip.graph.embedded_table.border_color"),
+        );
         for (slug, lbl, col) in
             [("black", "Black", Rgba8::BLACK), ("slate", "Slate", Rgba8::rgb(71, 85, 105)), ("navy", "Navy", Rgba8::rgb(30, 58, 138))]
         {
@@ -713,7 +743,8 @@ fn render_format_image_geometry(
     let size_min = signed_points_to_unit(IMAGE_SIZE_MIN_PT, active_unit);
     let size_max = signed_points_to_unit(IMAGE_SIZE_MAX_PT, active_unit);
 
-    ui.label(egui::RichText::new(tr(gctx.locale, "r13.image.position_size")).strong());
+    let locale = gctx.locale;
+    gctx.form(ui).section_title_with_tooltip(tr(locale, "r13.image.position_size"), tr(locale, "tooltip.graph.format_image.position_size"));
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
         ui.label(tr(gctx.locale, "export.unit"));
@@ -795,8 +826,14 @@ fn render_format_image_geometry(
             *dirty = true;
         }
 
-        let lock_lbl = tr(gctx.locale, "r13.image.lock_aspect");
-        if gctx.form(ui).modal_checkbox("format_image.lock_aspect_ratio", lock_lbl, draft.lock_aspect_ratio, &ControlEnablement::enabled()) {
+        let lock_lbl = tr(locale, "r13.image.lock_aspect");
+        if gctx.form(ui).modal_checkbox_with_tooltip(
+            "format_image.lock_aspect_ratio",
+            lock_lbl,
+            draft.lock_aspect_ratio,
+            &ControlEnablement::enabled(),
+            tr(locale, "tooltip.graph.format_image.lock_aspect"),
+        ) {
             draft.lock_aspect_ratio = !draft.lock_aspect_ratio;
             *dirty = true;
         }
@@ -805,7 +842,7 @@ fn render_format_image_geometry(
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        ui.label(tr(gctx.locale, "r13.image.rotation"));
+        modal_label_with_tooltip(ui, gctx.tokens, tr(gctx.locale, "r13.image.rotation"), tr(gctx.locale, "tooltip.graph.format_image.rotation"));
         for deg in [0.0_f64, 90.0, 180.0, 270.0] {
             let lbl = format!("{}°", deg as i32);
             if record_button(
@@ -850,7 +887,9 @@ fn render_format_image_crop(
     let unit_short = format_image_unit_short(active_unit);
     let suffix = format_image_unit_suffix(active_unit);
     let speed = format_image_crop_speed(active_unit);
-    ui.label(egui::RichText::new(format!("{} ({unit_short})", tr(gctx.locale, "r13.image.crop_insets"))).strong());
+    let locale = gctx.locale;
+    let crop_heading = format!("{} ({unit_short})", tr(locale, "r13.image.crop_insets"));
+    gctx.form(ui).section_title_with_tooltip(&crop_heading, tr(locale, "tooltip.graph.format_image.crop"));
     let max_lr = (draft.bounds_pt.width - 2.0).max(0.0);
     let max_tb = (draft.bounds_pt.height - 2.0).max(0.0);
     let prev_crop = draft.crop;
@@ -948,8 +987,15 @@ fn render_format_image_crop(
 }
 
 fn render_format_image_border(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft: &mut FormatImageDialogState, dirty: &mut bool) {
-    let border_lbl = tr(gctx.locale, "r13.image.border");
-    if gctx.form(ui).modal_checkbox("format_image.border.enabled", border_lbl, draft.border_enabled, &ControlEnablement::enabled()) {
+    let locale = gctx.locale;
+    let border_lbl = tr(locale, "r13.image.border");
+    if gctx.form(ui).modal_checkbox_with_tooltip(
+        "format_image.border.enabled",
+        border_lbl,
+        draft.border_enabled,
+        &ControlEnablement::enabled(),
+        tr(locale, "tooltip.graph.format_image.border"),
+    ) {
         draft.border_enabled = !draft.border_enabled;
         *dirty = true;
     }

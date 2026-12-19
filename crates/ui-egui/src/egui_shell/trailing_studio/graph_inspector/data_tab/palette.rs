@@ -12,7 +12,7 @@ use crate::i18n::tr;
 
 use super::super::super::helpers::{
     StudioCtx, StudioDropdownOption, StudioDropdownPopupSpec, StudioMenuPatchSpec, StudioPaletteTriggerSpec, show_studio_dropdown_popup,
-    studio_menu_patch_row, studio_palette_menu_trigger, studio_section_header, studio_two_col_row,
+    studio_menu_patch_row, studio_palette_menu_trigger, studio_section_header_with_tooltip, studio_two_col_row,
 };
 use super::super::super::{TrailingStudioContext, TrailingStudioEguiState};
 use super::super::{GraphInspectorPopup, push_series_patch};
@@ -360,7 +360,7 @@ pub(super) fn render_cvd_preview_section(
     let cur_filter = app.preview_filter;
     state.graph_inspector.cvd_preview = preview_filter_to_cvd_kind(cur_filter);
 
-    studio_section_header(ui, tokens, tr(locale, "cmd.ui.previewFilter.set"), None, true);
+    studio_section_header_with_tooltip(ui, tokens, tr(locale, "cmd.ui.previewFilter.set"), None, true, tr(locale, "tooltip.studio.data.cvd_section"));
 
     let cvd_tip = tr(locale, "studio.tip.cvd_sim");
     let cur_cvd_lbl = match cur_filter {

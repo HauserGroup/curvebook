@@ -14,7 +14,7 @@ use crate::i18n::tr;
 
 use super::helpers::{
     SCROLL_BAR_RESERVE_PT, SECTION_BTN_H, StudioButtonSpec, StudioChipOption, StudioChipSpec, StudioCtx, StudioSegmentedOption, studio_action_grid,
-    studio_chip, studio_full_button, studio_segmented_patch_row,
+    studio_chip, studio_full_button, studio_segmented_patch_row_with_reason, studio_subheader_with_tooltip,
 };
 use super::{MvOperandHighlight, TrailingStudioContext, TrailingStudioEguiState};
 
@@ -195,7 +195,7 @@ fn render_mv_variable_selector(
     let frozen_reason = ds.frozen.then_some(tr(tokens.locale, "studio.disabled.sheet_frozen_ro"));
     let col_count = mv.variables.len();
     let creating_new_col = active_col == col_count;
-    widgets::subheader_name(ui, tr(tokens.locale, "mv.panel.var_name"));
+    studio_subheader_with_tooltip(ui, tokens, tr(tokens.locale, "mv.panel.var_name"), tr(tokens.locale, "tooltip.studio.mv.select_var"));
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(tokens.metrics.space_xs, tokens.metrics.space_xs);
         let max_w = (ui.available_width() * 0.48).max(60.0);
@@ -313,6 +313,19 @@ fn sync_mv_formula_drafts(ds: &DataSheet, mv: &MultipleVariablesTable, active_co
     }
 }
 
+fn attach_mv_disabled_tooltip(
+    resp: egui::Response,
+    tokens: &crate::egui_shell::Tokens,
+    label: &str,
+    disabled_reason: Option<&str>,
+) -> egui::Response {
+    if let Some(reason) = disabled_reason {
+        crate::egui_shell::ui_kit::show_tooltip(&resp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(label).with_disabled_reason(reason))
+    } else {
+        resp
+    }
+}
+
 fn render_mv_function_reference(
     ui: &mut egui::Ui,
     ds: &DataSheet,
@@ -325,7 +338,7 @@ fn render_mv_function_reference(
     let editable = ctx_in.enabled && !ds.frozen;
     let frozen_reason = ds.frozen.then_some(tr(locale, "studio.disabled.sheet_frozen_ro"));
     ui.add_space(tokens.metrics.space_xxs);
-    widgets::subheader_name(ui, tr(locale, "mv.panel.func_ref"));
+    studio_subheader_with_tooltip(ui, tokens, tr(locale, "mv.panel.func_ref"), tr(locale, "tooltip.studio.mv.func_ref"));
     let filter_hint = tr(locale, "mv.panel.search_funcs");
     let fn_filter_id = ui.make_persistent_id("inspector.mv.fn_filter");
     let fn_filter_w = ui.available_width().max(tokens.metrics.min_hit_target_pt);
@@ -344,6 +357,8 @@ fn render_mv_function_reference(
             fn_filter_edit = fn_filter_edit.interactive(false);
         }
         let fn_filter_resp = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| ui.add(fn_filter_edit));
+        let fn_filter_disabled_reason = (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active"));
+        let fn_filter_resp = attach_mv_disabled_tooltip(fn_filter_resp, tokens, filter_hint, fn_filter_disabled_reason);
         let fn_filter_ak_label = filter_hint.to_owned();
         let fn_filter_enabled = ctx_in.enabled;
         fn_filter_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, fn_filter_enabled, fn_filter_ak_label.clone()));
@@ -352,7 +367,7 @@ fn render_mv_function_reference(
             crate::egui_shell::FrameInspectEntryInput::new("inspector.mv.fn_filter", "textbox", filter_hint)
                 .value(Some(json!(state.mv.fn_filter)))
                 .enabled(ctx_in.enabled)
-                .disabled_reason((!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active"))),
+                .disabled_reason(fn_filter_disabled_reason),
         );
     }
     let filter_lower = state.mv.fn_filter.trim().to_ascii_lowercase();
@@ -553,18 +568,25 @@ pub(super) fn render_mv_formula_studio(
     }
 
     if state.mv.sub_tab == 0 {
-        let mut resp_title = crate::egui_shell::ui_kit::singleline_text_edit(&mut state.mv.title_draft)
-            .desired_width(ui.available_width())
-            .hint_text(tr(locale, "inspector.mv.variable_title_hint"));
+        let edit_disabled_reason = (!editable).then(|| frozen_reason.unwrap_or_else(|| tr(locale, "studio.disabled.modal_dialog_active")));
+        let title_hint = tr(locale, "inspector.mv.variable_title_hint");
+        let mut resp_title =
+            crate::egui_shell::ui_kit::singleline_text_edit(&mut state.mv.title_draft).desired_width(ui.available_width()).hint_text(title_hint);
         if !editable {
             resp_title = resp_title.interactive(false);
         }
-        if crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| ui.add(resp_title)).changed() {
+        let title_resp = attach_mv_disabled_tooltip(
+            crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| ui.add(resp_title)),
+            tokens,
+            title_hint,
+            edit_disabled_reason,
+        );
+        if title_resp.changed() {
             state.mv.draft_dirty = true;
         }
 
         ui.add_space(tokens.metrics.space_xxs);
-        widgets::subheader_name(ui, "f(x) =");
+        studio_subheader_with_tooltip(ui, tokens, "f(x) =", tr(locale, "tooltip.studio.mv.formula_expr"));
         let placeholder_col = mv
             .variables
             .iter()
@@ -577,7 +599,12 @@ pub(super) fn render_mv_formula_studio(
         if !editable {
             formula_edit = formula_edit.interactive(false);
         }
-        let f_resp = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| ui.add(formula_edit));
+        let f_resp = attach_mv_disabled_tooltip(
+            crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| ui.add(formula_edit)),
+            tokens,
+            tr(locale, "inspector.mv.formula_label"),
+            edit_disabled_reason,
+        );
         if f_resp.changed() {
             state.mv.draft_dirty = true;
         }
@@ -587,7 +614,7 @@ pub(super) fn render_mv_formula_studio(
                 .command_id(Some("table.setCalculatedVariable"))
                 .value(Some(json!(state.mv.formula_draft)))
                 .enabled(editable)
-                .disabled_reason(frozen_reason),
+                .disabled_reason(edit_disabled_reason),
         );
 
         // Recompute operand highlights after user edit inside same frame
@@ -746,7 +773,7 @@ pub(super) fn render_mv_formula_studio(
         }
 
         ui.add_space(tokens.metrics.space_xs);
-        widgets::subheader_name(ui, tr(locale, "mv.panel.column_vars"));
+        studio_subheader_with_tooltip(ui, tokens, tr(locale, "mv.panel.column_vars"), tr(locale, "tooltip.studio.mv.column_vars"));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(tokens.metrics.space_xs, tokens.metrics.space_xs);
             let max_w = (ui.available_width() * 0.48).max(56.0);
@@ -831,6 +858,8 @@ fn render_mv_role_and_levels_tab(
             .color(tokens.text_strong),
     );
     let role_enabled = editable && cur_role != VariableRole::Calculated;
+    let role_disabled_reason =
+        frozen_reason.or_else(|| (cur_role == VariableRole::Calculated).then_some(tr(locale, "studio.disabled.mv_calc_role_locked")));
     let role_items = [
         StudioSegmentedOption::new("inspector.mv.role.continuous", tr(locale, "inspector.mv.continuous"), (VariableRole::Continuous, "continuous")),
         StudioSegmentedOption::new(
@@ -841,12 +870,12 @@ fn render_mv_role_and_levels_tab(
         StudioSegmentedOption::new("inspector.mv.role.label", tr(locale, "inspector.label"), (VariableRole::Label, "label")),
     ];
     let cur_role_pair = role_items.iter().find(|opt| opt.value.0 == cur_role).map(|opt| opt.value);
-    studio_segmented_patch_row(
+    studio_segmented_patch_row_with_reason(
         ui,
         &mut StudioCtx::new(tokens, meta),
         &role_items,
         cur_role_pair,
-        Some(tr(locale, "studio.tip.mv_assign_role")),
+        (Some(tr(locale, "studio.tip.mv_assign_role")), role_disabled_reason),
         role_enabled,
         |(_, role_slug)| {
             intents.push_engine("table.setVariableRole", json!({ "sheet_id": ds.id.as_str(), "col": active_col, "role": role_slug }));
@@ -855,7 +884,7 @@ fn render_mv_role_and_levels_tab(
 
     if cur_role == VariableRole::Categorical {
         ui.add_space(6.0);
-        widgets::subheader_name(ui, tr(locale, "mv.vars.order_mode"));
+        studio_subheader_with_tooltip(ui, tokens, tr(locale, "mv.vars.order_mode"), tr(locale, "tooltip.studio.mv.level_order"));
         let order_tip = tr(locale, "studio.tip.mv_level_order");
         studio_action_grid(
             ui,
@@ -892,21 +921,24 @@ fn render_mv_role_and_levels_tab(
         );
 
         ui.add_space(4.0);
+        let edit_disabled_reason = (!editable).then(|| frozen_reason.unwrap_or_else(|| tr(locale, "studio.disabled.modal_dialog_active")));
+        let from_hint = tr(locale, "inspector.mv.recode_from_hint");
+        let to_hint = tr(locale, "inspector.mv.recode_to_hint");
         crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
-            let mut from_edit = crate::egui_shell::ui_kit::singleline_text_edit(&mut state.mv.recode_from)
-                .desired_width(ui.available_width())
-                .hint_text(tr(locale, "inspector.mv.recode_from_hint"));
+            let mut from_edit =
+                crate::egui_shell::ui_kit::singleline_text_edit(&mut state.mv.recode_from).desired_width(ui.available_width()).hint_text(from_hint);
             if !editable {
                 from_edit = from_edit.interactive(false);
             }
-            ui.add(from_edit);
-            let mut to_edit = crate::egui_shell::ui_kit::singleline_text_edit(&mut state.mv.recode_to)
-                .desired_width(ui.available_width())
-                .hint_text(tr(locale, "inspector.mv.recode_to_hint"));
+            let from_resp = ui.add(from_edit);
+            let _ = attach_mv_disabled_tooltip(from_resp, tokens, from_hint, edit_disabled_reason);
+            let mut to_edit =
+                crate::egui_shell::ui_kit::singleline_text_edit(&mut state.mv.recode_to).desired_width(ui.available_width()).hint_text(to_hint);
             if !editable {
                 to_edit = to_edit.interactive(false);
             }
-            ui.add(to_edit);
+            let to_resp = ui.add(to_edit);
+            let _ = attach_mv_disabled_tooltip(to_resp, tokens, to_hint, edit_disabled_reason);
         });
         let can_recode = editable && !state.mv.recode_from.trim().is_empty() && !state.mv.recode_to.trim().is_empty();
         let recode_reason = frozen_reason.or_else(|| (!can_recode).then_some(tr(locale, "studio.disabled.mv_enter_recode_levels")));

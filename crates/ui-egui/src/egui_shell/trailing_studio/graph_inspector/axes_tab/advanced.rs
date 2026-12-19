@@ -10,7 +10,7 @@ use egui::Id;
 use serde_json::{Value, json};
 
 use crate::egui_shell::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
-use crate::egui_shell::widgets;
+use crate::egui_shell::{ui_kit, widgets};
 use crate::grid_view::parse_localized_number_input;
 use crate::i18n::tr;
 use crate::inspect::ZLayer;
@@ -18,8 +18,8 @@ use crate::inspect::ZLayer;
 use super::super::super::helpers::{
     StudioAxisTarget, StudioButtonSpec, StudioChipSpec, StudioCtx, StudioDropdownOption, StudioEditCtx, StudioMenuPatchSpec, StudioSegmentedOption,
     StudioSpinnerKind, StudioSpinnerRowSpec, StudioSwitchPatchSpec, StudioTextInputSpec, record_studio_error_label, studio_axis_spinner_row,
-    studio_chip, studio_full_button, studio_menu_patch_row, studio_segmented_patch_row, studio_spec_spinner_row, studio_switch_patch_row,
-    studio_text_input,
+    studio_chip, studio_dim_label_with_tooltip, studio_full_button, studio_menu_patch_row, studio_segmented_patch_row, studio_spec_spinner_row,
+    studio_subheader_with_tooltip, studio_switch_patch_row, studio_text_input,
 };
 use super::super::super::{PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState};
 use super::super::{GraphInspectorPopup, overlay_pending_figure_style};
@@ -168,6 +168,7 @@ fn render_specialized_scales_and_categorical(
     match cur_scale {
         GraphAxisScale::Symlog10 { linthresh } => {
             ui.add_space(gap);
+            let symlog_lbl = tr(locale, "inspector.axes.symlog_linthresh");
             let cfg = ScrubUnitFieldConfig {
                 command_id: Some("graph.setAxes"),
                 step_per_pt: 0.5,
@@ -176,9 +177,18 @@ fn render_specialized_scales_and_categorical(
                 disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
                 allow_unit_switch: false,
                 z_layer: ZLayer::Workspace,
-                ..ScrubUnitFieldConfig::new("inspector.graph.scale.symlog_linthresh", tr(locale, "inspector.axes.symlog_linthresh"), 0.001, 1e6)
+                ..ScrubUnitFieldConfig::new("inspector.graph.scale.symlog_linthresh", symlog_lbl, 0.001, 1e6)
             };
             let out = render_scrub_unit_field(ui, linthresh, &mut state.graph_inspector.axis_symlog_linthresh_spinner, cfg, tokens, meta);
+            if ctx_in.enabled {
+                let _ = ui_kit::show_domain_tooltip(
+                    &out.response,
+                    tokens,
+                    symlog_lbl,
+                    false,
+                    ui_kit::TooltipSpec::new(symlog_lbl).with_summary(tr(locale, "tooltip.studio.axes.symlog_linthresh")),
+                );
+            }
             if let Some(next_val) = out.committed_value.filter(|v| v.is_finite() && *v > 0.0 && (*v - linthresh).abs() > 1e-12) {
                 axis_batch.update_validated(|next_axis| {
                     if let Some(seg) = next_axis.segments.get_mut(seg_idx) {
@@ -189,6 +199,7 @@ fn render_specialized_scales_and_categorical(
         }
         GraphAxisScale::Asinh { scale } => {
             ui.add_space(gap);
+            let asinh_lbl = tr(locale, "inspector.axes.asinh_scale");
             let cfg = ScrubUnitFieldConfig {
                 command_id: Some("graph.setAxes"),
                 step_per_pt: 0.5,
@@ -197,9 +208,18 @@ fn render_specialized_scales_and_categorical(
                 disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
                 allow_unit_switch: false,
                 z_layer: ZLayer::Workspace,
-                ..ScrubUnitFieldConfig::new("inspector.graph.scale.asinh_scale", tr(locale, "inspector.axes.asinh_scale"), 0.001, 1e6)
+                ..ScrubUnitFieldConfig::new("inspector.graph.scale.asinh_scale", asinh_lbl, 0.001, 1e6)
             };
             let out = render_scrub_unit_field(ui, scale, &mut state.graph_inspector.axis_asinh_scale_spinner, cfg, tokens, meta);
+            if ctx_in.enabled {
+                let _ = ui_kit::show_domain_tooltip(
+                    &out.response,
+                    tokens,
+                    asinh_lbl,
+                    false,
+                    ui_kit::TooltipSpec::new(asinh_lbl).with_summary(tr(locale, "tooltip.studio.axes.asinh_scale")),
+                );
+            }
             if let Some(next_val) = out.committed_value.filter(|v| v.is_finite() && *v > 0.0 && (*v - scale).abs() > 1e-12) {
                 axis_batch.update_validated(|next_axis| {
                     if let Some(seg) = next_axis.segments.get_mut(seg_idx) {
@@ -212,14 +232,16 @@ fn render_specialized_scales_and_categorical(
     }
 
     ui.add_space(gap);
-    let can_lock_aspect = ctx_in.enabled && gs.spec.x_axis.segments.len() == 1 && gs.spec.y_axis.segments.len() == 1;
+    let axes_unbroken = gs.spec.x_axis.segments.len() == 1 && gs.spec.y_axis.segments.len() == 1;
+    let can_lock_aspect = ctx_in.enabled && axes_unbroken;
     let aspect_locked = gs.spec.aspect_mode == AspectMode::DataAspect;
     studio_switch_patch_row(
         ui,
         tokens,
         meta,
         &StudioSwitchPatchSpec::new("inspector.graph.aspect_lock", tr(locale, "inspector.axes.aspect_lock"), aspect_locked, can_lock_aspect)
-            .with_tooltip(tr(locale, "studio.tip.axis_aspect_lock")),
+            .with_tooltip(tr(locale, "studio.tip.axis_aspect_lock"))
+            .with_disabled_reason((ctx_in.enabled && !axes_unbroken).then_some(tr(locale, "tooltip.studio.axes.disabled.aspect_broken"))),
         |next| {
             let mode = if next { "DataAspect" } else { "Auto" };
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "aspect_mode": mode } }));
@@ -326,7 +348,12 @@ fn render_broken_axis_segments(
 
     // Discontinuous / Broken Axis Segments (1..=3)
     ui.add_space(gap);
-    widgets::subheader_name(ui, &format!("{} ({})", tr(locale, "inspector.axes.broken_segments"), axis_batch.axis.segments.len()));
+    studio_subheader_with_tooltip(
+        ui,
+        tokens,
+        &format!("{} ({})", tr(locale, "inspector.axes.broken_segments"), axis_batch.axis.segments.len()),
+        tr(locale, "tooltip.studio.axes.broken_segments"),
+    );
     if axis_batch.axis.segments.len() >= 2 {
         let seg_labels: Vec<(String, String)> = (0..axis_batch.axis.segments.len())
             .map(|idx| (format!("inspector.graph.axes.segment.select.{idx}"), format!("{} {}", tr(locale, "inspector.axes.seg_short"), idx + 1)))
@@ -399,7 +426,7 @@ fn render_broken_axis_segments(
     if axis_batch.axis.segments.len() >= 2 {
         // Segment Length Share
         ui.add_space(gap);
-        widgets::dim_name(ui, tr(locale, "inspector.axes.segment_length_share"));
+        studio_dim_label_with_tooltip(ui, tokens, tr(locale, "inspector.axes.segment_length_share"), tr(locale, "tooltip.studio.axes.length_share"));
         let cur_share = axis_batch.axis.segments.get(seg_idx).map_or(1.0, |s| s.length_share);
         let share_resp = studio_text_input(
             ui,
@@ -624,13 +651,14 @@ fn render_ticks_and_spine_controls(
             tr(locale, "r13.axes.show_tick_labels"),
             axis_batch.axis.show_tick_labels,
             ctx_in.enabled,
-        ),
+        )
+        .with_tooltip(tr(locale, "tooltip.studio.axes.show_tick_labels")),
         |next| axis_batch.update(|next_axis| next_axis.show_tick_labels = next),
     );
 
     // Minor Ticks per Interval
     ui.add_space(gap);
-    widgets::dim_name(ui, tr(locale, "inspector.axes.minor_ticks_per_interval"));
+    studio_dim_label_with_tooltip(ui, tokens, tr(locale, "inspector.axes.minor_ticks_per_interval"), tr(locale, "tooltip.studio.axes.minor_ticks"));
     let raw_minor_ticks = raw_target_axis.segments.get(seg_idx).map_or(0, |s| {
         if s.scale == GraphAxisScale::Log10 && s.minor_ticks_per_interval == 0 && s.auto_log_minor_ticks {
             8

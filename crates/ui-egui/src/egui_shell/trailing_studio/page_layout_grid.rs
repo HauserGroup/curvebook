@@ -8,7 +8,7 @@ use serde_json::json;
 
 use crate::UiApp;
 use crate::egui_shell::unit_spinners::{ScrubUnitFieldConfig, ScrubUnitFieldState, ScrubUnitKind, render_scrub_unit_field};
-use crate::egui_shell::{FrameInspectMeta, PendingUiIntents};
+use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, ui_kit};
 use crate::i18n::tr;
 use crate::inspect::ZLayer;
 
@@ -143,6 +143,7 @@ pub(super) fn render_protrusion_grid_and_shared_legend_controls(
         ui.add_space(gap);
         let col_key = ("protrusion_col_gap", ls.id.as_str());
         let mut col_st = gap_spinner_state(ui, col_key);
+        let col_lbl = tr(locale, "inspector.layout.protrusion_col_gap");
         let col_cfg = ScrubUnitFieldConfig {
             command_id: Some("layout.setSpec"),
             step_per_pt: 2.0,
@@ -151,9 +152,18 @@ pub(super) fn render_protrusion_grid_and_shared_legend_controls(
             disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
             allow_unit_switch: false,
             z_layer: ZLayer::Workspace,
-            ..ScrubUnitFieldConfig::new("inspector.layout.protrusion_grid.col_gap", tr(locale, "inspector.layout.protrusion_col_gap"), 0.0, 144.0)
+            ..ScrubUnitFieldConfig::new("inspector.layout.protrusion_grid.col_gap", col_lbl, 0.0, 144.0)
         };
         let col_out = render_scrub_unit_field(ui, spec.protrusion_grid.col_gap_pt, &mut col_st, col_cfg, tokens, meta);
+        if ctx_in.enabled {
+            let _ = ui_kit::show_domain_tooltip(
+                &col_out.response,
+                tokens,
+                col_lbl,
+                false,
+                ui_kit::TooltipSpec::new(col_lbl).with_summary(tr(locale, "studio.tip.layout_protrusion_grid")),
+            );
+        }
         save_gap_spinner_state(ui, col_key, col_st);
         if let Some(next_col) = col_out.committed_value.map(|v| v.clamp_or_lo(0.0, 144.0))
             && (next_col - spec.protrusion_grid.col_gap_pt).abs() > 1e-6
@@ -169,6 +179,7 @@ pub(super) fn render_protrusion_grid_and_shared_legend_controls(
         ui.add_space(gap);
         let row_key = ("protrusion_row_gap", ls.id.as_str());
         let mut row_st = gap_spinner_state(ui, row_key);
+        let row_lbl = tr(locale, "inspector.layout.protrusion_row_gap");
         let row_cfg = ScrubUnitFieldConfig {
             command_id: Some("layout.setSpec"),
             step_per_pt: 2.0,
@@ -177,9 +188,18 @@ pub(super) fn render_protrusion_grid_and_shared_legend_controls(
             disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
             allow_unit_switch: false,
             z_layer: ZLayer::Workspace,
-            ..ScrubUnitFieldConfig::new("inspector.layout.protrusion_grid.row_gap", tr(locale, "inspector.layout.protrusion_row_gap"), 0.0, 144.0)
+            ..ScrubUnitFieldConfig::new("inspector.layout.protrusion_grid.row_gap", row_lbl, 0.0, 144.0)
         };
         let row_out = render_scrub_unit_field(ui, spec.protrusion_grid.row_gap_pt, &mut row_st, row_cfg, tokens, meta);
+        if ctx_in.enabled {
+            let _ = ui_kit::show_domain_tooltip(
+                &row_out.response,
+                tokens,
+                row_lbl,
+                false,
+                ui_kit::TooltipSpec::new(row_lbl).with_summary(tr(locale, "studio.tip.layout_protrusion_grid")),
+            );
+        }
         save_gap_spinner_state(ui, row_key, row_st);
         if let Some(next_row) = row_out.committed_value.map(|v| v.clamp_or_lo(0.0, 144.0))
             && (next_row - spec.protrusion_grid.row_gap_pt).abs() > 1e-6

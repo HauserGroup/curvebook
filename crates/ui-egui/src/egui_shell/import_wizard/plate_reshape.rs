@@ -8,9 +8,10 @@ use serde_json::{Value, json};
 use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::{PendingUiIntents, UiIntent};
 use crate::grid_view::{ImportReshapeMode, ImportReshapeState};
+use crate::i18n::tr;
 use crate::modal_predicates::ControlEnablement;
 
-use super::{ImportModalCtx, choice_pill, render_paste_clipboard_button};
+use super::{ImportModalCtx, attach_modal_tooltip, choice_pill, import_label_with_tooltip, render_paste_clipboard_button};
 
 fn update_import_reshape(ir: &ImportReshapeState, intents: &mut PendingUiIntents, mutate: impl FnOnce(&mut ImportReshapeState)) {
     let mut next = ir.clone();
@@ -36,6 +37,7 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                     (ImportReshapeMode::TidyLongPivot, "import_paste.source.tidy", "Tidy Long Pivot"),
                 ] {
                     let r = choice_pill(row, tokens, lbl, ir.mode == mode, true);
+                    attach_modal_tooltip(&r, tokens, lbl, "tooltip.import.reshape.mode");
                     FormCtx::modal(row, tokens, meta).record_modal(&r, wid, "radio", lbl, Some((ir.mode == mode).to_string()), true);
                     if r.clicked() {
                         update_import_reshape(ir, intents, |n| n.mode = mode);
@@ -45,7 +47,7 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
 
             body.add_space(4.0);
             body.horizontal_wrapped(|row| {
-                row.label("Target Kind:");
+                import_label_with_tooltip(row, tokens, "Target Kind:", "tooltip.import.reshape.target_kind");
                 for (kind, wid, lbl) in [
                     (TableKind::Xy, "import_paste.target.xy", "XY"),
                     (TableKind::Column, "import_paste.target.column", "Column"),
@@ -116,11 +118,12 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
 
             body.add_space(6.0);
             let sub_blank = ir.subtract_blank_mean;
-            if FormCtx::modal(body, tokens, meta).modal_checkbox(
+            if FormCtx::modal(body, tokens, meta).modal_checkbox_with_tooltip(
                 "import.subtract_blank_mean",
                 "Subtract blank well mean automatically",
                 sub_blank,
                 &ControlEnablement::enabled(),
+                tr(tokens.locale, "tooltip.import.reshape.subtract_blank"),
             ) {
                 let next_sub_blank = !sub_blank;
                 let is_384 = ir.mode == ImportReshapeMode::Plate384;
@@ -138,7 +141,7 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
             if ir.mode == ImportReshapeMode::TidyLongPivot {
                 body.add_space(4.0);
                 body.horizontal_wrapped(|row| {
-                    row.label("Delimiter:");
+                    import_label_with_tooltip(row, tokens, "Delimiter:", "tooltip.import.reshape.delimiter");
                     for (delim, wid, lbl) in [
                         (',', "import_paste.delim.comma", "Comma"),
                         ('\t', "import_paste.delim.tab", "Tab"),

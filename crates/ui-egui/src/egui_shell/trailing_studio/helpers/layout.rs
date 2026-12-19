@@ -14,16 +14,48 @@ use crate::inspect::ZLayer;
 
 use super::{StudioButtonSpec, StudioCtx, studio_sized_button};
 
-/// Token-styled collapsible section disclosure row with crisp `1.5 pt` vector chevron.
-pub(in crate::egui_shell::trailing_studio) fn studio_disclosure_button(
+/// Metadata for [`studio_resolved_tooltip`].
+pub(in crate::egui_shell::trailing_studio) struct StudioTooltipInput<'a> {
+    pub(in crate::egui_shell::trailing_studio) enabled: bool,
+    pub(in crate::egui_shell::trailing_studio) disabled_reason: Option<&'a str>,
+    pub(in crate::egui_shell::trailing_studio) ellipsized: bool,
+    pub(in crate::egui_shell::trailing_studio) label: &'a str,
+    pub(in crate::egui_shell::trailing_studio) tooltip: Option<&'a str>,
+}
+
+/// Attach either an actionable disabled reason or a domain/ellipsized tooltip to a workspace control.
+pub(in crate::egui_shell::trailing_studio) fn studio_resolved_tooltip(
+    resp: egui::Response,
+    tokens: &Tokens,
+    input: StudioTooltipInput<'_>,
+) -> egui::Response {
+    if !input.enabled {
+        if let Some(reason) = input.disabled_reason {
+            return ui_kit::show_tooltip(&resp, tokens, ui_kit::TooltipSpec::new(input.label).with_disabled_reason(reason));
+        }
+        return resp;
+    }
+    if input.tooltip.is_some() || input.ellipsized {
+        let mut spec = ui_kit::TooltipSpec::new(input.label);
+        if let Some(tip) = input.tooltip.filter(|s| !s.trim().is_empty()) {
+            spec = spec.with_summary(tip);
+        }
+        ui_kit::show_domain_tooltip(&resp, tokens, input.label, input.ellipsized, spec)
+    } else {
+        resp
+    }
+}
+
+/// Collapsible section disclosure row with an optional concise domain tooltip (`R31.10`).
+pub(in crate::egui_shell::trailing_studio) fn studio_disclosure_button_with_tooltip(
     ui: &mut egui::Ui,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
-    widget_id: &str,
-    label: &str,
+    header: (&str, &str, Option<&str>),
     open: bool,
     enabled: bool,
 ) -> bool {
+    let (widget_id, label, tooltip) = header;
     let m = tokens.metrics;
     let width = ui.available_width().max(48.0);
     let height = m.min_hit_target_pt;
@@ -34,6 +66,7 @@ pub(in crate::egui_shell::trailing_studio) fn studio_disclosure_button(
         return false;
     }
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), if enabled { Sense::click() } else { Sense::hover() });
+    let mut ellipsized = false;
     if ui.is_rect_visible(rect) {
         let high_contrast = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
         let fill = if !enabled {
@@ -68,7 +101,8 @@ pub(in crate::egui_shell::trailing_studio) fn studio_disclosure_button(
         let fg = if enabled { tokens.text_strong } else { tokens.text_disabled };
         let text_x = rect.left() + m.space_xl + m.space_xs;
         let max_w = (rect.right() - text_x - m.space_xs).max(16.0);
-        let (galley, _) = ui_kit::elided_galley(ui.painter(), label, egui::FontId::proportional(m.font_ui_body_pt), fg, max_w, false);
+        let (galley, elided) = ui_kit::elided_galley(ui.painter(), label, egui::FontId::proportional(m.font_ui_body_pt), fg, max_w, false);
+        ellipsized = elided;
         let text_y = ui_kit::centered_singleline_text_y(ui.painter(), rect, &galley);
         ui.painter().with_clip_rect(rect).galley(Pos2::new(text_x, text_y), galley, fg);
     }
@@ -76,12 +110,15 @@ pub(in crate::egui_shell::trailing_studio) fn studio_disclosure_button(
     let acc_lbl = label.to_owned();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, acc_lbl.clone()));
     ui.ctx().accesskit_node_builder(resp.id, |node| node.set_expanded(open));
+    let disabled_reason = (!enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active"));
+    let resp = studio_resolved_tooltip(resp, tokens, StudioTooltipInput { enabled, disabled_reason, ellipsized, label, tooltip });
     FormCtx::workspace(ui, tokens, meta).record_visible(
         &resp,
         crate::egui_shell::FrameInspectEntryInput::new(widget_id, "button", label)
             .value(Some(json!({ "expanded": open })))
             .enabled(enabled)
-            .disabled_reason((!enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active"))),
+            .disabled_reason(disabled_reason)
+            .ellipsized(ellipsized),
     );
     enabled && resp.clicked()
 }
@@ -194,19 +231,24 @@ pub(in crate::egui_shell::trailing_studio) fn studio_series_chip(
     let en = spec.enabled;
     let sel = spec.selected;
     resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, en, sel, acc_lbl.clone()));
-    if !spec.tooltip.is_empty() || ellipsized {
-        let mut tip = crate::egui_shell::ui_kit::TooltipSpec::new(spec.label);
-        if !spec.tooltip.is_empty() {
-            tip = tip.with_summary(spec.tooltip);
-        }
-        resp = crate::egui_shell::ui_kit::show_tooltip_for_control(&resp, tokens, spec.label, ellipsized, tip);
-    }
+    let disabled_reason = (!spec.enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active"));
+    resp = studio_resolved_tooltip(
+        resp,
+        tokens,
+        StudioTooltipInput {
+            enabled: spec.enabled,
+            disabled_reason,
+            ellipsized,
+            label: spec.label,
+            tooltip: (!spec.tooltip.is_empty()).then_some(spec.tooltip),
+        },
+    );
     FormCtx::workspace(ui, tokens, meta).record_visible(
         &resp,
         crate::egui_shell::FrameInspectEntryInput::new(spec.widget_id, "button", spec.label)
             .value(Some(json!({ "selected": spec.selected })))
             .enabled(spec.enabled)
-            .disabled_reason((!spec.enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active")))
+            .disabled_reason(disabled_reason)
             .ellipsized(ellipsized),
     );
     spec.enabled && !spec.selected && resp.clicked()
@@ -229,6 +271,18 @@ pub(in crate::egui_shell::trailing_studio) fn studio_text_input(
     text: &mut String,
     spec: &StudioTextInputSpec<'_>,
 ) -> egui::Response {
+    studio_text_input_with_reason(ui, tokens, meta, text, spec, None)
+}
+
+/// Single-line workspace text input with an optional domain-specific `disabled_reason` (`I4.7`).
+pub(in crate::egui_shell::trailing_studio) fn studio_text_input_with_reason(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    text: &mut String,
+    spec: &StudioTextInputSpec<'_>,
+    disabled_reason: Option<&str>,
+) -> egui::Response {
     let min_h = tokens.metrics.min_hit_target_pt;
     let w = spec.width.max(min_h);
     let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
@@ -239,13 +293,17 @@ pub(in crate::egui_shell::trailing_studio) fn studio_text_input(
         return resp;
     }
     let edit = crate::egui_shell::ui_kit::singleline_text_edit(text).id(spec.id).hint_text(spec.hint).desired_width(w).min_size(Vec2::new(w, min_h));
-    let resp = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| ui.add_enabled(spec.enabled, edit));
+    let mut resp = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| ui.add_enabled(spec.enabled, edit));
+    let eff_reason = (!spec.enabled).then(|| disabled_reason.unwrap_or_else(|| tr(tokens.locale, "studio.disabled.modal_dialog_active")));
+    if let Some(reason) = eff_reason {
+        resp = ui_kit::show_tooltip(&resp, tokens, ui_kit::TooltipSpec::new(spec.label).with_disabled_reason(reason));
+    }
     FormCtx::workspace(ui, tokens, meta).record_visible(
         &resp,
         crate::egui_shell::FrameInspectEntryInput::new(spec.widget_id, "textbox", spec.label)
             .value(Some(json!(text.as_str())))
             .enabled(spec.enabled)
-            .disabled_reason((!spec.enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active"))),
+            .disabled_reason(eff_reason),
     );
     resp
 }
@@ -282,6 +340,22 @@ pub(in crate::egui_shell::trailing_studio) fn studio_section_header(
     meta_right: Option<&str>,
     top_divider: bool,
 ) {
+    studio_section_header_inner(ui, tokens, title, meta_right, top_divider, None);
+}
+
+/// Calm section header with a concise domain tooltip attached to the section title (`R31.10`).
+pub(in crate::egui_shell::trailing_studio) fn studio_section_header_with_tooltip(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    title: &str,
+    meta_right: Option<&str>,
+    top_divider: bool,
+    tooltip: &str,
+) {
+    studio_section_header_inner(ui, tokens, title, meta_right, top_divider, Some(tooltip));
+}
+
+fn studio_section_header_inner(ui: &mut egui::Ui, tokens: &Tokens, title: &str, meta_right: Option<&str>, top_divider: bool, tooltip: Option<&str>) {
     let m = tokens.metrics;
     let avail_w = ui.available_width().max(48.0);
     if top_divider {
@@ -295,13 +369,33 @@ pub(in crate::egui_shell::trailing_studio) fn studio_section_header(
     let clean_title = title.trim_end_matches([':', '：', ' ']);
     let font = crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens);
     ui.allocate_ui_with_layout(Vec2::new(avail_w, m.line_height_ui_section_pt), egui::Layout::left_to_right(egui::Align::Center), |row| {
-        row.label(egui::RichText::new(clean_title).font(font).color(tokens.text_strong));
+        let lbl = row.add(egui::Label::new(egui::RichText::new(clean_title).font(font).color(tokens.text_strong)).sense(Sense::hover()));
+        if let Some(tip) = tooltip {
+            let _ = ui_kit::show_domain_tooltip(&lbl, tokens, clean_title, false, ui_kit::TooltipSpec::new(clean_title).with_summary(tip));
+        }
         if let Some(meta_text) = meta_right {
             row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
                 r.label(egui::RichText::new(meta_text).size(m.font_ui_small_pt).color(tokens.text_muted));
             });
         }
     });
+}
+
+/// Compact subheader label with a concise domain tooltip (`R31.10`).
+pub(in crate::egui_shell::trailing_studio) fn studio_subheader_with_tooltip(ui: &mut egui::Ui, tokens: &Tokens, label: &str, tooltip: &str) {
+    let clean = label.trim_end_matches([':', '：', ' ']);
+    let resp = ui.add(
+        egui::Label::new(egui::RichText::new(label).size(tokens.metrics.font_ui_small_pt).strong().color(tokens.text_strong)).sense(Sense::hover()),
+    );
+    let _ = ui_kit::show_domain_tooltip(&resp, tokens, clean, false, ui_kit::TooltipSpec::new(clean).with_summary(tooltip));
+}
+
+/// Muted small caption label with a concise domain tooltip (`R31.10`).
+pub(in crate::egui_shell::trailing_studio) fn studio_dim_label_with_tooltip(ui: &mut egui::Ui, tokens: &Tokens, label: &str, tooltip: &str) {
+    let clean = label.trim_end_matches([':', '：', ' ']);
+    let resp =
+        ui.add(egui::Label::new(egui::RichText::new(label).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted)).sense(Sense::hover()));
+    let _ = ui_kit::show_domain_tooltip(&resp, tokens, clean, false, ui_kit::TooltipSpec::new(clean).with_summary(tooltip));
 }
 
 /// Consistent muted `13 pt` field label for full-width stacked Inspector controls (`V4.11`, `#1.2`).
@@ -311,11 +405,36 @@ pub(in crate::egui_shell::trailing_studio) fn studio_field_label(ui: &mut egui::
     ui.label(egui::RichText::new(clean).size(tokens.metrics.font_ui_body_pt).color(fg));
 }
 
+/// Muted `13 pt` field label with a concise domain tooltip (`R31.10`).
+pub(in crate::egui_shell::trailing_studio) fn studio_field_label_with_tooltip(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    label: &str,
+    tooltip: &str,
+    enabled: bool,
+) {
+    let clean = label.trim_end_matches([':', '：', ' ']);
+    let fg = if enabled { tokens.text_muted } else { tokens.text_disabled };
+    let resp = ui.add(egui::Label::new(egui::RichText::new(clean).size(tokens.metrics.font_ui_body_pt).color(fg)).sense(Sense::hover()));
+    let _ = ui_kit::show_domain_tooltip(&resp, tokens, clean, false, ui_kit::TooltipSpec::new(clean).with_summary(tooltip));
+}
+
 /// Strict two-column property row: muted label on the left, aligned control region on the right.
 pub(in crate::egui_shell::trailing_studio) fn studio_two_col_row(
     ui: &mut egui::Ui,
     tokens: &Tokens,
     label: &str,
+    enabled: bool,
+    add_right: impl FnOnce(&mut egui::Ui, f32),
+) {
+    studio_two_col_row_inner(ui, tokens, label, None, enabled, add_right);
+}
+
+fn studio_two_col_row_inner(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    label: &str,
+    tooltip: Option<&str>,
     enabled: bool,
     add_right: impl FnOnce(&mut egui::Ui, f32),
 ) {
@@ -350,7 +469,10 @@ pub(in crate::egui_shell::trailing_studio) fn studio_two_col_row(
                 lbl_rect.center().y - galley.size().y * 0.5
             };
             row.painter().with_clip_rect(lbl_rect.intersect(row.clip_rect())).galley(Pos2::new(lbl_rect.left(), y), galley, fg);
-            if ellipsized {
+            if let Some(tip) = tooltip {
+                let _ =
+                    ui_kit::show_domain_tooltip(&lbl_resp, tokens, clean_label, ellipsized, ui_kit::TooltipSpec::new(clean_label).with_summary(tip));
+            } else if ellipsized {
                 let _ = ui_kit::show_tooltip(&lbl_resp, tokens, ui_kit::TooltipSpec::new(clean_label));
             }
         }
@@ -512,16 +634,22 @@ pub(in crate::egui_shell::trailing_studio) struct StudioSwitchPatchSpec<'a> {
     pub(in crate::egui_shell::trailing_studio) label: &'a str,
     pub(in crate::egui_shell::trailing_studio) checked: bool,
     pub(in crate::egui_shell::trailing_studio) tooltip: Option<&'a str>,
+    pub(in crate::egui_shell::trailing_studio) disabled_reason: Option<&'a str>,
     pub(in crate::egui_shell::trailing_studio) enabled: bool,
 }
 
 impl<'a> StudioSwitchPatchSpec<'a> {
     pub(in crate::egui_shell::trailing_studio) const fn new(widget_id: &'a str, label: &'a str, checked: bool, enabled: bool) -> Self {
-        Self { widget_id, label, checked, tooltip: None, enabled }
+        Self { widget_id, label, checked, tooltip: None, disabled_reason: None, enabled }
     }
 
     pub(in crate::egui_shell::trailing_studio) const fn with_tooltip(mut self, tooltip: &'a str) -> Self {
         self.tooltip = Some(tooltip);
+        self
+    }
+
+    pub(in crate::egui_shell::trailing_studio) const fn with_disabled_reason(mut self, reason: Option<&'a str>) -> Self {
+        self.disabled_reason = reason;
         self
     }
 }
@@ -534,7 +662,31 @@ pub(in crate::egui_shell::trailing_studio) fn studio_switch_patch_row(
     spec: &StudioSwitchPatchSpec<'_>,
     on_toggle: impl FnOnce(bool),
 ) -> bool {
-    if FormCtx::workspace(ui, tokens, meta).workspace_switch_row(spec.widget_id, spec.label, spec.checked, spec.tooltip, spec.enabled) {
+    let clicked = if spec.disabled_reason.is_none() {
+        FormCtx::workspace(ui, tokens, meta).workspace_switch_row(spec.widget_id, spec.label, spec.checked, spec.tooltip, spec.enabled)
+    } else {
+        let disabled_reason =
+            (!spec.enabled).then(|| spec.disabled_reason.unwrap_or_else(|| tr(tokens.locale, "studio.disabled.modal_dialog_active")));
+        ui_kit::switch_row(
+            ui,
+            tokens,
+            meta,
+            ui_kit::SwitchRowSpec {
+                widget_id: spec.widget_id,
+                label: spec.label,
+                checked: spec.checked,
+                enabled: spec.enabled,
+                disabled_reason,
+                tooltip: spec.tooltip,
+                font_size: tokens.metrics.font_ui_body_pt,
+                row_height: tokens.metrics.min_hit_target_pt,
+                z_layer: ZLayer::Workspace,
+                value: serde_json::Value::Bool(spec.checked),
+                tooltip_mode: ui_kit::TooltipMode::Standard,
+            },
+        )
+    };
+    if clicked {
         on_toggle(!spec.checked);
         true
     } else {
@@ -576,7 +728,21 @@ pub(in crate::egui_shell::trailing_studio) fn studio_segmented_patch_row<T: Copy
     enabled: bool,
     on_select: impl FnOnce(T),
 ) {
-    let dis = (!enabled).then_some(tr(sctx.tokens.locale, "studio.disabled.modal_dialog_active"));
+    studio_segmented_patch_row_with_reason(ui, sctx, options, current, (default_tooltip, None), enabled, on_select);
+}
+
+/// Self-recording workspace segmented control with an optional domain-specific `disabled_reason` (`I4.7`).
+pub(in crate::egui_shell::trailing_studio) fn studio_segmented_patch_row_with_reason<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    sctx: &mut StudioCtx<'_>,
+    options: &[StudioSegmentedOption<'_, T>],
+    current: Option<T>,
+    tooltips: (Option<&str>, Option<&str>),
+    enabled: bool,
+    on_select: impl FnOnce(T),
+) {
+    let (default_tooltip, disabled_reason) = tooltips;
+    let dis = (!enabled).then(|| disabled_reason.unwrap_or_else(|| tr(sctx.tokens.locale, "studio.disabled.modal_dialog_active")));
     let seg_opts: Vec<crate::egui_shell::ui_kit::SegmentedOption<'_>> = options
         .iter()
         .map(|opt| crate::egui_shell::ui_kit::SegmentedOption {
@@ -728,6 +894,19 @@ pub(in crate::egui_shell::trailing_studio) fn studio_range_pair_inputs(
     spec: &StudioRangePairSpec<'_>,
     on_change: impl FnOnce(&str, &str, bool) -> Result<(), String>,
 ) {
+    studio_range_pair_inputs_with_reason(ui, sctx, (min_draft, max_draft, error), spec, None, on_change);
+}
+
+/// Shared Min/Max range text-input pair with an optional domain-specific `disabled_reason` (`I4.7`).
+pub(in crate::egui_shell::trailing_studio) fn studio_range_pair_inputs_with_reason(
+    ui: &mut egui::Ui,
+    sctx: &mut StudioCtx<'_>,
+    drafts: (&mut String, &mut String, &mut Option<String>),
+    spec: &StudioRangePairSpec<'_>,
+    disabled_reason: Option<&str>,
+    on_change: impl FnOnce(&str, &str, bool) -> Result<(), String>,
+) {
+    let (min_draft, max_draft, error) = drafts;
     let gap = sctx.tokens.metrics.space_xs;
     let enter_pressed = ui.input(|i| i.key_pressed(egui::Key::Enter));
     let mut validate = false;
@@ -737,7 +916,7 @@ pub(in crate::egui_shell::trailing_studio) fn studio_range_pair_inputs(
         if let Some(prefix) = spec.min.inline_prefix {
             row.label(prefix);
         }
-        let min_r = studio_text_input(
+        let min_r = studio_text_input_with_reason(
             row,
             sctx.tokens,
             sctx.meta,
@@ -750,11 +929,12 @@ pub(in crate::egui_shell::trailing_studio) fn studio_range_pair_inputs(
                 width: spec.width,
                 enabled: spec.enabled,
             },
+            disabled_reason,
         );
         if let Some(prefix) = spec.max.inline_prefix {
             row.label(prefix);
         }
-        let max_r = studio_text_input(
+        let max_r = studio_text_input_with_reason(
             row,
             sctx.tokens,
             sctx.meta,
@@ -767,6 +947,7 @@ pub(in crate::egui_shell::trailing_studio) fn studio_range_pair_inputs(
                 width: spec.width,
                 enabled: spec.enabled,
             },
+            disabled_reason,
         );
         if spec.track_events {
             if min_r.changed() || max_r.changed() {

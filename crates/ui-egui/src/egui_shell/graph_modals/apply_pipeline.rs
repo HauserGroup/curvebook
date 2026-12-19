@@ -13,7 +13,8 @@ use super::helpers::{ButtonEntry, GraphModalCtx, record_button};
 pub(super) fn render_apply_pipeline_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>) {
     let ap = &gctx.app.canvas_dialogs.apply_pipeline;
 
-    ui.label(egui::RichText::new(tr(gctx.locale, "apply_pipeline.donor_heading")).strong());
+    let locale = gctx.locale;
+    gctx.form(ui).section_title_with_tooltip(tr(locale, "apply_pipeline.donor_heading"), tr(locale, "tooltip.graph.apply_pipeline.donor"));
     if ap.donor_candidates.is_empty() {
         ui.label(egui::RichText::new(tr(gctx.locale, "apply_pipeline.no_donors")).color(gctx.tokens.text_muted));
     } else {
@@ -46,7 +47,7 @@ pub(super) fn render_apply_pipeline_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'
     }
 
     ui.add_space(6.0);
-    ui.label(egui::RichText::new(tr(gctx.locale, "apply_pipeline.targets_heading")).strong());
+    gctx.form(ui).section_title_with_tooltip(tr(locale, "apply_pipeline.targets_heading"), tr(locale, "tooltip.graph.apply_pipeline.targets"));
     let targets = ap.compatible_target_candidates();
     if targets.is_empty() {
         ui.label(egui::RichText::new(tr(gctx.locale, "apply_pipeline.no_targets")).color(gctx.tokens.text_muted));
@@ -114,15 +115,40 @@ pub(super) fn render_apply_pipeline_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'
     }
 
     ui.add_space(6.0);
-    let options: [(&str, &str, bool); 5] = [
-        ("apply_pipeline.apply_analyses", tr(gctx.locale, "apply_pipeline.opt_analyses"), ap.apply_analyses),
-        ("apply_pipeline.apply_graphs", tr(gctx.locale, "apply_pipeline.opt_graphs"), ap.apply_graphs),
-        ("apply_pipeline.apply_layouts", tr(gctx.locale, "apply_pipeline.opt_layouts"), ap.apply_layouts),
-        ("apply_pipeline.replace_uninit", tr(gctx.locale, "apply_pipeline.opt_replace_uninit"), ap.replace_uninitialized_graphs),
-        ("apply_pipeline.reset_axes", tr(gctx.locale, "apply_pipeline.opt_reset_axes"), ap.reset_manual_axis_limits),
+    let options: [(&str, &str, &str, bool); 5] = [
+        (
+            "apply_pipeline.apply_analyses",
+            tr(gctx.locale, "apply_pipeline.opt_analyses"),
+            tr(gctx.locale, "tooltip.graph.apply_pipeline.opt_analyses"),
+            ap.apply_analyses,
+        ),
+        (
+            "apply_pipeline.apply_graphs",
+            tr(gctx.locale, "apply_pipeline.opt_graphs"),
+            tr(gctx.locale, "tooltip.graph.apply_pipeline.opt_graphs"),
+            ap.apply_graphs,
+        ),
+        (
+            "apply_pipeline.apply_layouts",
+            tr(gctx.locale, "apply_pipeline.opt_layouts"),
+            tr(gctx.locale, "tooltip.graph.apply_pipeline.opt_layouts"),
+            ap.apply_layouts,
+        ),
+        (
+            "apply_pipeline.replace_uninit",
+            tr(gctx.locale, "apply_pipeline.opt_replace_uninit"),
+            tr(gctx.locale, "tooltip.graph.apply_pipeline.opt_replace_uninit"),
+            ap.replace_uninitialized_graphs,
+        ),
+        (
+            "apply_pipeline.reset_axes",
+            tr(gctx.locale, "apply_pipeline.opt_reset_axes"),
+            tr(gctx.locale, "tooltip.graph.apply_pipeline.opt_reset_axes"),
+            ap.reset_manual_axis_limits,
+        ),
     ];
-    for (wid, lbl, val) in options {
-        if gctx.form(ui).modal_checkbox(wid, lbl, val, &ControlEnablement::enabled()) {
+    for (wid, lbl, tip, val) in options {
+        if gctx.form(ui).modal_checkbox_with_tooltip(wid, lbl, val, &ControlEnablement::enabled(), tip) {
             let mut next = ap.clone();
             match wid {
                 "apply_pipeline.apply_analyses" => next.apply_analyses = !val,

@@ -18,7 +18,7 @@ use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, SettingsRowSpec, settings_card, settings_row, settings_row_divider, show_scrolled_modal};
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer};
+use super::helpers::{AppBtn, app_button, app_button_with_tooltip, modal_bounds, render_trailing_modal_footer};
 use super::{AppModalsEguiState, PreferencesCategory};
 
 #[derive(Clone, Copy)]
@@ -214,16 +214,27 @@ fn render_prefs_general(
             },
             |ui, meta| {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
-                    for (wid, lbl, mode) in [
-                        ("prefs.general.nav_separate", "5-Folder Project Tree", NavigatorNestingMode::SeparateFolders),
-                        ("prefs.general.nav_nested", "Nested Data + Results", NavigatorNestingMode::NestedResultsUnderData),
+                    for (wid, lbl, mode, tip_key) in [
+                        (
+                            "prefs.general.nav_separate",
+                            "5-Folder Project Tree",
+                            NavigatorNestingMode::SeparateFolders,
+                            "tooltip.app.prefs.nav_separate",
+                        ),
+                        (
+                            "prefs.general.nav_nested",
+                            "Nested Data + Results",
+                            NavigatorNestingMode::NestedResultsUnderData,
+                            "tooltip.app.prefs.nav_nested",
+                        ),
                     ] {
                         let selected = app.nav.nesting_mode == mode;
-                        if app_button(
+                        if app_button_with_tooltip(
                             ui,
                             meta,
                             AppBtn { widget_id: wid, label: lbl, command_id: None, selected, enabled: true, disabled_reason: None },
                             tokens,
+                            tr(locale, tip_key),
                         )
                         .clicked()
                             && !selected
@@ -249,11 +260,12 @@ fn render_prefs_general(
             },
             |ui, meta| {
                 let alt_menu = app.alt_selects_menu_bar;
-                if FormCtx::modal(ui, tokens, meta).modal_checkbox(
+                if FormCtx::modal(ui, tokens, meta).modal_checkbox_with_tooltip(
                     "prefs.general.alt_selects_menu_bar",
                     tr(locale, "prefs.general.alt_selects_menu_bar"),
                     alt_menu,
                     &ControlEnablement::enabled(),
+                    tr(locale, "tooltip.app.prefs.alt_menu"),
                 ) {
                     intents.push(UiIntent::SetAltSelectsMenuBar { enabled: !alt_menu });
                 }
@@ -300,7 +312,7 @@ fn render_prefs_appearance(
             SettingsRowSpec {
                 title: tr(locale, "prefs.appearance.theme_heading"),
                 description: Some("Switch between Light, Dark, and High Contrast (AAA) desktop surfaces. Figures always keep white paper."),
-                tooltip: None,
+                tooltip: Some(tr(locale, "tooltip.app.prefs.theme")),
                 enabled: true,
                 compact: false,
             },
@@ -336,7 +348,7 @@ fn render_prefs_appearance(
             SettingsRowSpec {
                 title: tr(locale, "prefs.appearance.ui_scale"),
                 description: Some("Scale desktop chrome and control text between 75% and 300%."),
-                tooltip: None,
+                tooltip: Some(tr(locale, "tooltip.app.prefs.ui_scale")),
                 enabled: true,
                 compact: false,
             },
@@ -377,7 +389,7 @@ fn render_prefs_appearance(
             SettingsRowSpec {
                 title: "Color-Vision Deficiency & Grayscale Preview (CVD)",
                 description: Some("Simulate color-vision deficiency or grayscale print on the figure canvas without modifying exported data."),
-                tooltip: None,
+                tooltip: Some(tr(locale, "tooltip.app.prefs.cvd")),
                 enabled: true,
                 compact: false,
             },
@@ -428,11 +440,12 @@ fn render_prefs_appearance(
             },
             |ui, meta| {
                 let compact = app.compact_toolbar;
-                if FormCtx::modal(ui, tokens, meta).modal_checkbox(
+                if FormCtx::modal(ui, tokens, meta).modal_checkbox_with_tooltip(
                     "prefs.appearance.compact_toolbar",
                     "Compact one-row toolbar",
                     compact,
                     &ControlEnablement::enabled(),
+                    tr(locale, "tooltip.app.prefs.compact_toolbar"),
                 ) {
                     intents.push(UiIntent::SetCompactToolbar { compact: !compact });
                 }
@@ -558,16 +571,17 @@ fn render_prefs_shortcuts(
         );
 
         let ui_only_lbl = tr(locale, "prefs.shortcuts.ui_only");
-        if FormCtx::modal(ui, tokens, meta).modal_checkbox(
+        if FormCtx::modal(ui, tokens, meta).modal_checkbox_with_tooltip(
             "prefs.shortcuts.ui_only",
             ui_only_lbl,
             state.preferences.shortcuts_ui_only,
             &ControlEnablement::enabled(),
+            tr(locale, "tooltip.app.prefs.shortcut_ui_only"),
         ) {
             state.preferences.shortcuts_ui_only = !state.preferences.shortcuts_ui_only;
         }
 
-        if app_button(
+        if app_button_with_tooltip(
             ui,
             meta,
             AppBtn {
@@ -579,6 +593,7 @@ fn render_prefs_shortcuts(
                 disabled_reason: None,
             },
             tokens,
+            tr(locale, "tooltip.app.prefs.shortcut_reset_all"),
         )
         .clicked()
         {
@@ -695,7 +710,7 @@ fn render_shortcut_editor_bar(
         );
 
         let cap_lbl = if state.preferences.shortcut_capture_armed { "Listening…" } else { "Capture Keys" };
-        if app_button(
+        if app_button_with_tooltip(
             ui,
             meta,
             AppBtn {
@@ -707,6 +722,7 @@ fn render_shortcut_editor_bar(
                 disabled_reason: None,
             },
             tokens,
+            tr(tokens.locale, "tooltip.app.prefs.shortcut_capture"),
         )
         .clicked()
         {

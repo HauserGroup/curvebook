@@ -4,7 +4,7 @@ use curvebook_math::SafeClamp;
 use egui::{Context, Response, Stroke, Ui};
 
 use super::super::form_ctx::FormCtx;
-use super::super::ui_kit::{ButtonRole, TooltipSpec, egui_button, show_tooltip};
+use super::super::ui_kit::{ButtonRole, TooltipMode, TooltipSpec, egui_button, show_tooltip_with_mode};
 use super::super::{FrameInspectEntryInput, FrameInspectMeta, Tokens};
 use crate::inspect::ZLayer;
 
@@ -71,7 +71,7 @@ fn app_button_with_role(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: AppBtn<
         resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, enabled, true, lbl.clone()));
     }
     if let Some(reason) = entry.disabled_reason {
-        resp = show_tooltip(&resp, tokens, TooltipSpec::new(entry.label).with_disabled_reason(reason));
+        resp = show_tooltip_with_mode(&resp, tokens, TooltipSpec::new(entry.label).with_disabled_reason(reason), TooltipMode::ModalAlwaysOpen);
     }
     let clipped = resp.interact_rect.intersect(ui.clip_rect());
     if clipped.width() > 0.0 && clipped.height() > 0.0 {
@@ -105,6 +105,23 @@ pub(super) fn app_button(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: AppBtn
         ButtonRole::Secondary
     };
     app_button_with_role(ui, meta, entry, role, primary, tokens)
+}
+
+pub(super) fn app_button_with_tooltip(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: AppBtn<'_>, tokens: &Tokens, tooltip: &str) -> Response {
+    let enabled = entry.enabled;
+    let label = entry.label;
+    let resp = app_button(ui, meta, entry, tokens);
+    if enabled && !tooltip.trim().is_empty() {
+        show_tooltip_with_mode(&resp, tokens, TooltipSpec::new(label).with_summary(tooltip), TooltipMode::ModalAlwaysOpen)
+    } else {
+        resp
+    }
+}
+
+pub(super) fn modal_label_with_tooltip(ui: &mut Ui, tokens: &Tokens, label: &str, tooltip: &str) {
+    let resp = ui.add(egui::Label::new(label).sense(egui::Sense::hover()));
+    let title = label.trim_end_matches([':', '：', ' ']);
+    let _ = show_tooltip_with_mode(&resp, tokens, TooltipSpec::new(title).with_summary(tooltip), TooltipMode::ModalAlwaysOpen);
 }
 
 pub(super) fn app_destructive_button(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: AppBtn<'_>, tokens: &Tokens) -> Response {
