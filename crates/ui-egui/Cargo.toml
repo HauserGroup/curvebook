@@ -14,7 +14,7 @@ workspace = true
 [features]
 default = ["bundled-fonts"]
 bundled-fonts = ["curvebook-engine/bundled-fonts", "curvebook-text/bundled-fonts", "curvebook-ui-kit/bundled-fonts"]
-test-support = ["curvebook-i18n/test-support", "curvebook-ui-nav/test-support", "curvebook-ui-os/test-support"]
+test-support = ["curvebook-i18n/test-support", "curvebook-ui-kit/test-support", "curvebook-ui-nav/test-support", "curvebook-ui-os/test-support"]
 
 [dependencies]
 curvebook-chart = { workspace = true }

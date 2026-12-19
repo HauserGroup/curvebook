@@ -14,6 +14,7 @@ workspace = true
 [features]
 default = []
 bundled-fonts = ["curvebook-text/bundled-fonts"]
+test-support = []
 
 [dependencies]
 curvebook-chart = { workspace = true }
@@ -27,6 +28,7 @@ curvebook-text = { workspace = true }
 egui = { workspace = true }
 quick-xml = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

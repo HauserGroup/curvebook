@@ -80,7 +80,7 @@ pub struct InteractiveChromeSpec {
 
 /// Single source of truth for fill and border colors across all [`ButtonRole`] variants.
 #[must_use]
-pub(crate) fn role_colors(
+pub fn role_colors(
     tokens: &Tokens,
     role: ButtonRole,
     selected: bool,
@@ -488,7 +488,7 @@ fn button_impl(
 pub struct ToolbarActionSpec<'a> {
     pub widget_id: &'a str,
     pub command_id: Option<&'a str>,
-    pub icon: crate::egui_shell::icons::IconId,
+    pub icon: crate::icons::IconId,
     pub label: &'a str,
     pub tooltip: Option<&'a str>,
     pub tooltip_title: Option<&'a str>,
@@ -503,7 +503,7 @@ pub struct ToolbarActionSpec<'a> {
     pub action_rank: Option<ActionRank>,
 }
 
-pub(super) fn layout_toolbar_action_galley(painter: &egui::Painter, tokens: &Tokens, text: &str, max_width: f32, color: Color32) -> Arc<Galley> {
+pub fn layout_toolbar_action_galley(painter: &egui::Painter, tokens: &Tokens, text: &str, max_width: f32, color: Color32) -> Arc<Galley> {
     let font = FontId::proportional(tokens.metrics.font_ui_small_pt);
     let mut fmt = egui::TextFormat::simple(font, color);
     fmt.line_height = Some(tokens.metrics.action_strip_label_line_h);
@@ -606,11 +606,11 @@ pub fn toolbar_action_button(
         tokens.text_primary
     };
 
-    let icon_pt = crate::egui_shell::icons::ICON_TOOLBAR_PT;
+    let icon_pt = crate::icons::ICON_TOOLBAR_PT;
     let ellipsized = if spec.show_label {
         let icon_center = Pos2::new(rect.center().x, rect.top() + icon_pt * 0.5);
-        let weight = if spec.selected { crate::egui_shell::icons::IconWeight::Fill } else { crate::egui_shell::icons::IconWeight::Regular };
-        crate::egui_shell::icons::paint_icon_at(ui.painter(), icon_center, icon_pt, spec.icon, weight, icon_fg);
+        let weight = if spec.selected { crate::icons::IconWeight::Fill } else { crate::icons::IconWeight::Regular };
+        crate::icons::paint_icon_at(ui.painter(), icon_center, icon_pt, spec.icon, weight, icon_fg);
 
         let pad_x = m.space_md + m.space_xs;
         let text_max_w = (rect.width() - pad_x).max(m.min_toolbar_target_pt);
@@ -623,8 +623,8 @@ pub fn toolbar_action_button(
         ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley(Pos2::new(text_x, text_y), galley, text_fg);
         elided
     } else {
-        let weight = if spec.selected { crate::egui_shell::icons::IconWeight::Fill } else { crate::egui_shell::icons::IconWeight::Regular };
-        crate::egui_shell::icons::paint_icon_at(ui.painter(), rect.center(), icon_pt, spec.icon, weight, icon_fg);
+        let weight = if spec.selected { crate::icons::IconWeight::Fill } else { crate::icons::IconWeight::Regular };
+        crate::icons::paint_icon_at(ui.painter(), rect.center(), icon_pt, spec.icon, weight, icon_fg);
         false
     };
 
@@ -712,7 +712,7 @@ fn finalize_button_response(ui: &mut Ui, tokens: &Tokens, meta: Option<&mut Fram
 
 /// Hover/press-aware wrapper around `egui::Button` that applies [`role_colors`] via scoped
 /// `ui.visuals_mut().widgets` instead of static `.fill(...)` / `.stroke(...)` overrides.
-pub(crate) struct StyledEguiButton<'a> {
+pub struct StyledEguiButton<'a> {
     inner: egui::Button<'a>,
     role: ButtonRole,
     selected: bool,
@@ -721,26 +721,26 @@ pub(crate) struct StyledEguiButton<'a> {
 
 impl<'a> StyledEguiButton<'a> {
     #[must_use]
-    pub(crate) fn corner_radius(mut self, corner_radius: impl Into<CornerRadius>) -> Self {
+    pub fn corner_radius(mut self, corner_radius: impl Into<CornerRadius>) -> Self {
         self.inner = self.inner.corner_radius(corner_radius);
         self
     }
 
     #[must_use]
-    pub(crate) fn min_size(mut self, min_size: Vec2) -> Self {
+    pub fn min_size(mut self, min_size: Vec2) -> Self {
         self.inner = self.inner.min_size(min_size);
         self
     }
 
     #[must_use]
-    pub(crate) fn shortcut_text(mut self, shortcut_text: impl Into<egui::WidgetText>) -> Self {
+    pub fn shortcut_text(mut self, shortcut_text: impl Into<egui::WidgetText>) -> Self {
         self.inner = self.inner.shortcut_text(shortcut_text);
         self
     }
 
     /// Override only the resting fill while preserving hover and press feedback.
     #[must_use]
-    pub(crate) fn fill(mut self, fill: impl Into<Color32>) -> Self {
+    pub fn fill(mut self, fill: impl Into<Color32>) -> Self {
         self.rest_bg_override = Some(fill.into());
         self
     }
@@ -802,6 +802,6 @@ impl egui::Widget for StyledEguiButton<'_> {
 
 /// Canonical `egui::Button` styled from [`Tokens`] and [`ButtonRole`] for inline `ui.add_enabled`
 /// and `MenuBar` `.shortcut_text()` contexts (`docs/design-language.md` V6.3, §7).
-pub(crate) fn egui_button<'a>(_ui: &Ui, text: impl Into<egui::WidgetText>, role: ButtonRole, selected: bool) -> StyledEguiButton<'a> {
+pub fn egui_button<'a>(_ui: &Ui, text: impl Into<egui::WidgetText>, role: ButtonRole, selected: bool) -> StyledEguiButton<'a> {
     StyledEguiButton { inner: egui::Button::new(text), role, selected, rest_bg_override: None }
 }

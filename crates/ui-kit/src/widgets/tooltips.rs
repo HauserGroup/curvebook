@@ -3,7 +3,7 @@
 use curvebook_math::SafeClamp;
 use egui::{Color32, Context, CornerRadius, FontId, Response, Stroke, Ui};
 
-use crate::egui_shell::Tokens;
+use crate::Tokens;
 
 const MAX_TOOLTIP_WIDTH_PT: f32 = 280.0;
 const PANE_HEADER_RECTS_ID: &str = "cb_pane_header_rects_v1";
@@ -15,7 +15,7 @@ struct FramePaneHeaders {
 }
 
 /// Register a `32 pt` pane header rect for the current frame so hover tooltips never cover it.
-pub(crate) fn register_pane_header_rect(ctx: &Context, rect: egui::Rect) {
+pub fn register_pane_header_rect(ctx: &Context, rect: egui::Rect) {
     if !rect.is_positive() {
         return;
     }
@@ -153,7 +153,7 @@ fn is_self_explanatory_label(label: &str) -> bool {
 /// Returns `true` when `spec` merely echoes an unclipped self-explanatory `control_label`
 /// without adding a shortcut, non-echo summary, or disabled reason (`R20.21` no-echo invariant).
 #[must_use]
-pub(crate) fn is_echo_tooltip(control_label: &str, ellipsized: bool, spec: &TooltipSpec<'_>) -> bool {
+pub fn is_echo_tooltip(control_label: &str, ellipsized: bool, spec: &TooltipSpec<'_>) -> bool {
     if ellipsized {
         return false;
     }
@@ -172,7 +172,7 @@ pub(crate) fn is_echo_tooltip(control_label: &str, ellipsized: bool, spec: &Tool
 
 /// Dismiss hover tooltips immediately when pointer buttons are held/pressed, scrolling occurs, or dragging starts.
 #[must_use]
-pub(crate) fn should_dismiss_tooltip(ctx: &Context, resp: &Response) -> bool {
+pub fn should_dismiss_tooltip(ctx: &Context, resp: &Response) -> bool {
     resp.dragged()
         || ctx.input(|i| {
             i.pointer.any_down()
@@ -195,7 +195,7 @@ fn paint_tooltip_shortcut_pill(ui: &mut Ui, tokens: &Tokens, shortcut: &str) {
         .corner_radius(CornerRadius::same(m.radius_sm))
         .inner_margin(egui::Margin::symmetric(pad_x, pad_y))
         .show(ui, |ui| {
-            ui.label(egui::RichText::new(shortcut).size(super::super::fonts::SHORTCUT_PILL_FONT_PT).color(tokens.text_muted));
+            ui.label(egui::RichText::new(shortcut).size(crate::font_roles::SHORTCUT_PILL_FONT_PT).color(tokens.text_muted));
         });
 }
 
@@ -208,14 +208,14 @@ fn render_tooltip_card(ui: &mut Ui, tokens: &Tokens, cleaned: CleanedTooltip<'_>
         ui.spacing_mut().item_spacing.y = m.space_xs;
         if !cleaned.title.is_empty() || cleaned.shortcut.is_some() {
             if let Some(sc) = cleaned.shortcut {
-                let sc_font = FontId::proportional(super::super::fonts::SHORTCUT_PILL_FONT_PT);
+                let sc_font = FontId::proportional(crate::font_roles::SHORTCUT_PILL_FONT_PT);
                 let sc_galley = ui.painter().layout_no_wrap(sc.to_owned(), sc_font, tokens.text_primary);
                 let pill_w = sc_galley.size().x + m.space_sm * 2.0 + m.stroke_thin_pt * 2.0;
                 let title_cap = (max_w - pill_w - m.space_md).max(m.min_hit_target_pt * 3.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = m.space_md;
                     if !cleaned.title.is_empty() {
-                        let title_font = crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens);
+                        let title_font = crate::font_roles::section_heading_font_id(ui.ctx(), tokens);
                         ui.scope(|ui| {
                             ui.set_max_width(title_cap);
                             ui.add(egui::Label::new(egui::RichText::new(cleaned.title).font(title_font).color(tokens.text_strong)).wrap());
@@ -226,7 +226,7 @@ fn render_tooltip_card(ui: &mut Ui, tokens: &Tokens, cleaned: CleanedTooltip<'_>
                     });
                 });
             } else {
-                let title_font = crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens);
+                let title_font = crate::font_roles::section_heading_font_id(ui.ctx(), tokens);
                 ui.add(egui::Label::new(egui::RichText::new(cleaned.title).font(title_font).color(tokens.text_strong)).wrap());
             }
         }
@@ -242,16 +242,16 @@ fn render_tooltip_card(ui: &mut Ui, tokens: &Tokens, cleaned: CleanedTooltip<'_>
 ///
 /// Respects the global `450 ms` `tooltip_delay`, dismisses immediately on click/scroll/drag,
 /// strips Band 2 if it merely repeats `title`, and exposes each text band to AccessKit `Role::Tooltip`.
-pub(crate) fn show_tooltip(resp: &Response, tokens: &Tokens, spec: TooltipSpec<'_>) -> Response {
+pub fn show_tooltip(resp: &Response, tokens: &Tokens, spec: TooltipSpec<'_>) -> Response {
     show_tooltip_with_mode(resp, tokens, spec, TooltipMode::Standard)
 }
 
 /// Attach `spec` unless it violates the no-echo invariant for `(control_label, ellipsized)`.
-pub(crate) fn show_tooltip_for_control(resp: &Response, tokens: &Tokens, control_label: &str, ellipsized: bool, spec: TooltipSpec<'_>) -> Response {
+pub fn show_tooltip_for_control(resp: &Response, tokens: &Tokens, control_label: &str, ellipsized: bool, spec: TooltipSpec<'_>) -> Response {
     show_tooltip_for_control_with_mode(resp, tokens, control_label, ellipsized, spec, TooltipMode::Standard)
 }
 
-pub(super) fn show_tooltip_for_control_with_mode(
+pub fn show_tooltip_for_control_with_mode(
     resp: &Response,
     tokens: &Tokens,
     control_label: &str,
@@ -270,11 +270,11 @@ pub(super) fn show_tooltip_for_control_with_mode(
 
 /// Attach domain-help `spec` (statistical metric explanations, multi-source summaries)
 /// while still enforcing the no-echo invariant and `280 pt` compact card width.
-pub(crate) fn show_domain_tooltip(resp: &Response, tokens: &Tokens, control_label: &str, ellipsized: bool, spec: TooltipSpec<'_>) -> Response {
+pub fn show_domain_tooltip(resp: &Response, tokens: &Tokens, control_label: &str, ellipsized: bool, spec: TooltipSpec<'_>) -> Response {
     show_domain_help_tooltip_with_mode(resp, tokens, control_label, ellipsized, spec, TooltipMode::Standard)
 }
 
-pub(super) fn show_domain_help_tooltip_with_mode(
+pub fn show_domain_help_tooltip_with_mode(
     resp: &Response,
     tokens: &Tokens,
     control_label: &str,
@@ -291,7 +291,7 @@ pub(super) fn show_domain_help_tooltip_with_mode(
 /// Attach a menu-row tooltip (`R31.10`): because menu rows already print their label and keyboard
 /// shortcut inline, only show a tooltip when it adds a `disabled_reason`, a non-echo `summary`,
 /// or expands an `ellipsized` label (never a redundant shortcut-only echo).
-pub(crate) fn show_menu_item_tooltip(resp: &Response, tokens: &Tokens, control_label: &str, ellipsized: bool, spec: TooltipSpec<'_>) -> Response {
+pub fn show_menu_item_tooltip(resp: &Response, tokens: &Tokens, control_label: &str, ellipsized: bool, spec: TooltipSpec<'_>) -> Response {
     let Some(cleaned) = clean_tooltip_spec(spec) else {
         return resp.clone();
     };
@@ -304,7 +304,7 @@ pub(crate) fn show_menu_item_tooltip(resp: &Response, tokens: &Tokens, control_l
 }
 
 /// Render a token-styled structured floating tooltip card at `anchor` (for Graph Canvas point dwell readouts).
-pub(crate) fn show_floating_tooltip(
+pub fn show_floating_tooltip(
     ctx: &Context,
     layer_id: egui::LayerId,
     id: egui::Id,
@@ -320,7 +320,7 @@ pub(crate) fn show_floating_tooltip(
     });
 }
 
-pub(crate) fn show_tooltip_with_mode(resp: &Response, tokens: &Tokens, spec: TooltipSpec<'_>, mode: TooltipMode) -> Response {
+pub fn show_tooltip_with_mode(resp: &Response, tokens: &Tokens, spec: TooltipSpec<'_>, mode: TooltipMode) -> Response {
     let Some(cleaned) = clean_tooltip_spec(spec) else {
         return resp.clone();
     };
@@ -394,7 +394,7 @@ fn resolve_structured_tooltip<'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn show_resolved_tooltip(
+pub fn show_resolved_tooltip(
     _ui: &Ui,
     tokens: &Tokens,
     resp: Response,
@@ -416,7 +416,7 @@ pub(super) fn show_resolved_tooltip(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn show_domain_help_tooltip(
+pub fn show_domain_help_tooltip(
     _ui: &Ui,
     tokens: &Tokens,
     resp: Response,

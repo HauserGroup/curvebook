@@ -1,11 +1,27 @@
 //! Settled-frame AccessKit & `egui_shell` inspection side-table metadata and geometry stamp.
 
+use std::sync::OnceLock;
+
 use curvebook_math::SafeClamp;
 use egui::Rect;
 use serde::{Deserialize, Serialize};
 
-use crate::inspect::ZLayer;
-use crate::menus::{ActionRank, default_command_action_rank};
+use crate::action_rank::ActionRank;
+use crate::z_layer::ZLayer;
+
+static COMMAND_ACTION_RANK_RESOLVER: OnceLock<fn(&str) -> ActionRank> = OnceLock::new();
+
+/// Register the shell command-id -> [`ActionRank`] resolver consulted by [`FrameInspectMeta`].
+///
+/// Defaults to [`ActionRank::Overflow`] when unset (such as isolated `curvebook-ui-kit` tests).
+/// The first registered resolver wins.
+pub fn register_command_action_rank_resolver(resolver: fn(&str) -> ActionRank) {
+    let _ = COMMAND_ACTION_RANK_RESOLVER.set(resolver);
+}
+
+fn default_command_action_rank(command_id: &str) -> ActionRank {
+    COMMAND_ACTION_RANK_RESOLVER.get().map_or(ActionRank::Overflow, |resolver| resolver(command_id))
+}
 
 /// Metadata recorded for a single rendered `egui` widget during a settled frame pass.
 #[derive(Debug, Clone, PartialEq)]
@@ -175,7 +191,7 @@ pub enum ToolbarGridMark {
     Caption { group_id: &'static str, rect: Rect },
     Divider { rect: Rect },
     Split { rect: Rect },
-    Cell { widget_id: String, rect: Rect, icon: Rect, glyph: Option<(super::icons::IconId, super::icons::ToolbarIconInk)> },
+    Cell { widget_id: String, rect: Rect, icon: Rect, glyph: Option<(crate::icons::IconId, crate::icons::ToolbarIconInk)> },
 }
 
 impl Default for FrameInspectMeta {
@@ -263,7 +279,7 @@ impl FrameInspectMeta {
     /// Record inspection metadata from an `egui::Response`, clipping its interaction rect to `ui.clip_rect()`.
     pub fn record_response(&mut self, ui: &egui::Ui, resp: &egui::Response, input: FrameInspectEntryInput<'_>) {
         Self::attach_accesskit_disabled_reason(ui, resp, input.enabled, input.disabled_reason);
-        crate::egui_shell::ui_kit::record_modal_option_placement_hint(ui.ctx(), resp.rect, &input);
+        crate::widgets::record_modal_option_placement_hint(ui.ctx(), resp.rect, &input);
         if !self.recording {
             return;
         }
@@ -274,7 +290,7 @@ impl FrameInspectMeta {
     /// Record inspection metadata with an explicit unclipped logical rect (for virtualized scroll bands).
     pub fn record_response_with_unclipped(&mut self, ui: &egui::Ui, resp: &egui::Response, unclipped_rect: Rect, input: FrameInspectEntryInput<'_>) {
         Self::attach_accesskit_disabled_reason(ui, resp, input.enabled, input.disabled_reason);
-        crate::egui_shell::ui_kit::record_modal_option_placement_hint(ui.ctx(), unclipped_rect, &input);
+        crate::widgets::record_modal_option_placement_hint(ui.ctx(), unclipped_rect, &input);
         if !self.recording {
             return;
         }
@@ -285,7 +301,7 @@ impl FrameInspectMeta {
     /// Record inspection metadata with an explicit per-slot [`ActionRank`].
     pub fn record_ranked_response(&mut self, ui: &egui::Ui, resp: &egui::Response, input: FrameInspectEntryInput<'_>, rank: ActionRank) {
         Self::attach_accesskit_disabled_reason(ui, resp, input.enabled, input.disabled_reason);
-        crate::egui_shell::ui_kit::record_modal_option_placement_hint(ui.ctx(), resp.rect, &input);
+        crate::widgets::record_modal_option_placement_hint(ui.ctx(), resp.rect, &input);
         if !self.recording {
             return;
         }
@@ -382,11 +398,12 @@ impl GeometryStamp {
     /// Construct a [`GeometryStamp`] from a settled/unsettled `egui::Context` frame pass.
     #[must_use]
     pub fn from_context(frame_seq: u64, ctx: &egui::Context, physical_size_px: [u32; 2], settled: bool) -> Self {
+        let [physical_width_px, physical_height_px] = physical_size_px;
         Self {
             frame_seq,
             pass_nr: ctx.cumulative_pass_nr(),
-            physical_width_px: physical_size_px[0],
-            physical_height_px: physical_size_px[1],
+            physical_width_px,
+            physical_height_px,
             scale_bps: Self::quantize_scale(ctx.pixels_per_point()),
             settled,
         }
@@ -412,7 +429,7 @@ impl GeometryStamp {
 #[cfg(test)]
 mod tests {
     use super::{FrameInspectEntryInput, FrameInspectMeta, GeometryStamp};
-    use crate::inspect::ZLayer;
+    use crate::z_layer::ZLayer;
 
     #[test]
     fn frame_inspect_meta_clips_rects_and_geometry_stamp_validates_target() {

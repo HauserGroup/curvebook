@@ -7,13 +7,13 @@ use egui::{
 };
 use serde_json::json;
 
-use crate::egui_shell::ui_kit::{
+use crate::widgets::{
     LinkButtonSpec, TooltipMode, consume_key_if, consume_key_if_ctx, link_button, paint_focus_ring_snapped, record_visible_viewport,
     show_float_frame, snap_px, snap_stroke_px,
 };
-use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, Tokens};
-use crate::i18n::tr;
-use crate::inspect::ZLayer;
+use crate::z_layer::ZLayer;
+use crate::{FrameInspectEntryInput, FrameInspectMeta, Tokens};
+use curvebook_i18n::tr;
 
 const ACTIVE_POPOVER_ID: &str = "cb_active_term_def_popover_v1";
 const PENDING_DRILL_UP_ID: &str = "cb_pending_term_def_drill_up_v1";
@@ -31,7 +31,7 @@ struct ModalOptionPlacementHints {
 /// Record modal option / selected-radio placement hints per pass in `ctx.data` so term popovers
 /// avoid selected options and option cards even on desktop frames where `FrameInspectMeta::recording`
 /// is disabled (`CB-1311`).
-pub(in crate::egui_shell) fn record_modal_option_placement_hint(ctx: &Context, unclipped_rect: Rect, input: &FrameInspectEntryInput<'_>) {
+pub fn record_modal_option_placement_hint(ctx: &Context, unclipped_rect: Rect, input: &FrameInspectEntryInput<'_>) {
     if input.z_layer != ZLayer::ModalDialog || !matches!(input.role, "radio" | "checkbox" | "button") {
         return;
     }
@@ -125,7 +125,7 @@ struct ActiveTermPopover {
 }
 
 /// Clear any open in-situ term definition popover (for example when closing a modal dialog).
-pub(in crate::egui_shell) fn dismiss_active_term_definition_popover(ctx: &Context) {
+pub fn dismiss_active_term_definition_popover(ctx: &Context) {
     ctx.data_mut(|d| {
         d.remove::<ActiveTermPopover>(Id::unique(ACTIVE_POPOVER_ID));
         d.remove::<Id>(Id::unique(SUPPRESSED_HOVER_TRIGGER_ID));
@@ -141,7 +141,7 @@ pub fn active_term_popover_rect(ctx: &Context) -> Option<Rect> {
 
 /// Take any pending in-app Method Reference drill-up request emitted by the open definition popover.
 #[must_use]
-pub(in crate::egui_shell) fn take_method_reference_drill_up(ctx: &Context) -> Option<MethodReferenceDrillUp> {
+pub fn take_method_reference_drill_up(ctx: &Context) -> Option<MethodReferenceDrillUp> {
     ctx.data_mut(|d| {
         let key = Id::unique(PENDING_DRILL_UP_ID);
         let item = d.get_temp::<MethodReferenceDrillUp>(key);
@@ -165,7 +165,7 @@ fn request_method_reference_drill_up(ctx: &Context, term: String, detail: String
 /// so scientists can still read *what* a gated option is, while its resting ink dims to match the
 /// disabled option label rather than flaring at full brightness beside dimmed text.
 #[must_use]
-pub(crate) fn term_trigger_resting_colors(tokens: &Tokens, parent_enabled: bool) -> (Color32, Color32) {
+pub fn term_trigger_resting_colors(tokens: &Tokens, parent_enabled: bool) -> (Color32, Color32) {
     let is_hc = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
     if !parent_enabled {
         let stroke = if is_hc { tokens.text_disabled } else { tokens.divider.lerp_to_gamma(tokens.text_disabled, 0.72) };
@@ -185,7 +185,7 @@ fn localized_trigger_label(locale: &str, term: &str) -> String {
 
 /// Configuration for [`term_definition_trigger`] (`DP5`, `I5.10`).
 #[derive(Debug, Clone, Copy)]
-pub(in crate::egui_shell) struct TermTriggerSpec<'a> {
+pub struct TermTriggerSpec<'a> {
     pub widget_id: &'a str,
     pub control_rect: Rect,
     pub def: TermDefinitionSpec<'a>,
@@ -203,12 +203,7 @@ pub(in crate::egui_shell) struct TermTriggerSpec<'a> {
 ///   when focused so the enclosing modal never submits accidentally).
 /// - Exposes AccessKit `Role::Button`, localized label, scientific definition description, and
 ///   `expanded` state (`I9.2`, `I9.3`).
-pub(in crate::egui_shell) fn term_definition_trigger(
-    ui: &mut Ui,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    spec: TermTriggerSpec<'_>,
-) -> Response {
+pub fn term_definition_trigger(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: TermTriggerSpec<'_>) -> Response {
     let TermTriggerSpec { widget_id, control_rect, def, parent_enabled, z_layer } = spec;
     let m = tokens.metrics;
     let side = m.min_hit_target_pt;
@@ -379,7 +374,7 @@ pub(in crate::egui_shell) fn term_definition_trigger(
 /// covering any currently selected radio options (`selected_rects`), preferring placement beside/to
 /// the right of the trigger (or below the enclosing option card if right overflows).
 #[must_use]
-pub(crate) fn compute_non_occluding_popover_pos_avoiding(
+pub fn compute_non_occluding_popover_pos_avoiding(
     avoid_rect: Rect,
     selected_rects: &[Rect],
     card_bottom: Option<f32>,
@@ -434,7 +429,7 @@ pub(crate) fn compute_non_occluding_popover_pos_avoiding(
 /// overlaps `avoid_rect` (the union of the explained control and its `i` trigger).
 #[must_use]
 #[allow(dead_code)]
-pub(crate) fn compute_non_occluding_popover_pos(avoid_rect: Rect, outer_w: f32, est_h: f32, safe_viewport: Rect, gap: f32) -> Pos2 {
+pub fn compute_non_occluding_popover_pos(avoid_rect: Rect, outer_w: f32, est_h: f32, safe_viewport: Rect, gap: f32) -> Pos2 {
     compute_non_occluding_popover_pos_avoiding(avoid_rect, &[], None, outer_w, est_h, safe_viewport, gap)
 }
 
@@ -494,7 +489,7 @@ fn modal_option_group_bottom(meta: &FrameInspectMeta, avoid_rect: Rect) -> Optio
 /// (`Order::Foreground`, `.fade_in(false)`, `ZLayer::ModalDropdown`), handling `Esc` dismissal
 /// (with focus restoration to the opening trigger per `I3.2`), click-outside dismissal, hover bridge
 /// retention, and the keyboard-reachable **Method Reference** drill-up link (`I5.10`).
-pub(in crate::egui_shell) fn render_active_term_definition_popover(ctx: &Context, tokens: &Tokens, meta: &mut FrameInspectMeta) {
+pub fn render_active_term_definition_popover(ctx: &Context, tokens: &Tokens, meta: &mut FrameInspectMeta) {
     let state_key = Id::unique(ACTIVE_POPOVER_ID);
     let Some(mut active) = ctx.data(|d| d.get_temp::<ActiveTermPopover>(state_key)) else {
         return;
@@ -541,7 +536,7 @@ pub(in crate::egui_shell) fn render_active_term_definition_popover(ctx: &Context
     let max_outer_w = (safe.width() - m.space_md).clamp_or_lo(200.0, 280.0);
     let inner_w = (max_outer_w - frame_pad).max(160.0);
 
-    let title_font = crate::egui_shell::fonts::section_heading_font_id(ctx, tokens);
+    let title_font = crate::font_roles::section_heading_font_id(ctx, tokens);
     let body_font = FontId::proportional(m.font_ui_small_pt);
     let (title_h, body_h) = ctx.fonts_mut(|fonts| {
         let tg = fonts.layout(active.term.clone(), title_font.clone(), tokens.text_strong, inner_w);
@@ -668,7 +663,7 @@ pub(in crate::egui_shell) fn render_active_term_definition_popover(ctx: &Context
     });
     let clipped = if meta.viewport_rect.is_positive() { meta.viewport_rect.intersect(popover_rect) } else { popover_rect };
     if clipped.is_positive() {
-        meta.record(crate::egui_shell::FrameInspectNodeMeta {
+        meta.record(crate::FrameInspectNodeMeta {
             egui_id: area.response.id,
             accesskit_id: area.response.id.accesskit_id(),
             widget_id: String::from(TERM_DEF_POPOVER_WIDGET_ID),

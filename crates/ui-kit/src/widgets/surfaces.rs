@@ -2,21 +2,21 @@
 
 use super::{Color32, CornerRadius, ElevationSpec, Rect, Response, SafeClamp, Stroke, StrokeKind, Tokens, Ui};
 
-pub(in crate::egui_shell) use curvebook_ui_kit::snap::{centered_singleline_text_y, elided_galley};
-pub use curvebook_ui_kit::snap::{
+pub use crate::snap::{centered_singleline_text_y, elided_galley};
+pub use crate::snap::{
     paint_hline_snapped, paint_rect_snapped, paint_rect_stroke_snapped, paint_vline_snapped, snap_line_center_px, snap_px, snap_rect_px, snap_stroke,
     snap_stroke_px,
 };
 
 /// Resolve the Tier-1 card hairline color (`card_edge`, or `border` in `HighContrast`).
 #[must_use]
-pub(in crate::egui_shell) const fn card_edge_color(tokens: &Tokens) -> Color32 {
+pub const fn card_edge_color(tokens: &Tokens) -> Color32 {
     if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.border } else { tokens.card_edge }
 }
 
 /// Resolve the Tier-2 floating surface border (`border` crisp neutral rim across all themes, `V3.3`).
 #[must_use]
-pub(in crate::egui_shell) const fn float_edge_color(tokens: &Tokens) -> Color32 {
+pub const fn float_edge_color(tokens: &Tokens) -> Color32 {
     tokens.border
 }
 
@@ -73,7 +73,7 @@ pub fn paint_card_surface(painter: &egui::Painter, rect: Rect, radius: impl Into
 
 /// Show an [`egui::Frame`] backed by an elevated card or floating surface (`surface_card`,
 /// pixel-snapped edge, `elevation`, `V3.3`, `V6.7`) painted strictly behind its contents.
-pub(in crate::egui_shell) fn show_elevated_frame<R>(
+pub fn show_elevated_frame<R>(
     ui: &mut Ui,
     tokens: &Tokens,
     margin: egui::Margin,
@@ -91,7 +91,7 @@ pub(in crate::egui_shell) fn show_elevated_frame<R>(
 }
 
 /// Show a Tier-1 [`egui::Frame`] backed by `surface_card` + `card_edge` + two-layer elevation (`V3.3`).
-pub(in crate::egui_shell) fn show_card_frame<R>(
+pub fn show_card_frame<R>(
     ui: &mut Ui,
     tokens: &Tokens,
     margin: egui::Margin,
@@ -104,7 +104,7 @@ pub(in crate::egui_shell) fn show_card_frame<R>(
 
 /// Show a Tier-2 floating [`egui::Frame`] (`surface_card`, float border / Dark `card_edge`,
 /// `elevation_float`, `V3.3`).
-pub(in crate::egui_shell) fn show_float_frame<R>(
+pub fn show_float_frame<R>(
     ui: &mut Ui,
     tokens: &Tokens,
     margin: egui::Margin,
@@ -177,7 +177,7 @@ pub fn nested_corner_radius(outer_radius_pt: u8, inset_pt: f32, tokens: &Tokens)
 
 /// Saved `egui::Style` scrollbar/widget fill fields for [`apply_muted_scroll_visuals`].
 #[derive(Clone, Copy)]
-pub(in crate::egui_shell) struct SavedScrollVisuals {
+pub struct SavedScrollVisuals {
     inactive_bg: Color32,
     hovered_bg: Color32,
     active_bg: Color32,
@@ -186,7 +186,7 @@ pub(in crate::egui_shell) struct SavedScrollVisuals {
 
 impl SavedScrollVisuals {
     /// Restore `ui`'s resting widget fills and scroll style inside and after a `ScrollArea`.
-    pub(in crate::egui_shell) fn restore(self, ui: &mut Ui) {
+    pub fn restore(self, ui: &mut Ui) {
         let style = ui.style_mut();
         style.visuals.widgets.inactive.bg_fill = self.inactive_bg;
         style.visuals.widgets.hovered.bg_fill = self.hovered_bg;
@@ -197,7 +197,7 @@ impl SavedScrollVisuals {
 
 /// Apply platform-native thin scrollbar styling to `ui` (`V4.9`), preserving visible resting
 /// thumbs when `widgets.inactive.bg_fill` is transparent (`V3.6`).
-pub(in crate::egui_shell) fn apply_platform_scroll_style(ui: &mut Ui, tokens: &Tokens) {
+pub fn apply_platform_scroll_style(ui: &mut Ui, tokens: &Tokens) {
     let scroll = tokens.scroll_style_for_visuals(&ui.style().visuals, cfg!(target_os = "macos"));
     ui.style_mut().spacing.scroll = scroll;
 }
@@ -210,7 +210,7 @@ pub(in crate::egui_shell) fn apply_platform_scroll_style(ui: &mut Ui, tokens: &T
 /// after the `ScrollArea` returns so inner widgets retain transparent resting visuals (`V3.6`) and
 /// any nested unwrapped `ScrollArea` keeps visible fallback thumbs.
 #[must_use]
-pub(in crate::egui_shell) fn apply_muted_scroll_visuals(ui: &mut Ui, tokens: &Tokens) -> SavedScrollVisuals {
+pub fn apply_muted_scroll_visuals(ui: &mut Ui, tokens: &Tokens) -> SavedScrollVisuals {
     let saved = SavedScrollVisuals {
         inactive_bg: ui.style().visuals.widgets.inactive.bg_fill,
         hovered_bg: ui.style().visuals.widgets.hovered.bg_fill,
@@ -252,15 +252,15 @@ pub fn paint_scroll_overflow_cue_for_platform(
 }
 
 /// Paint macOS overlay overflow cues for the current host OS (`R10.65` #5.1, `V4.9`).
-pub(in crate::egui_shell) fn paint_scroll_overflow_cue(ui: &Ui, tokens: &Tokens, inner_rect: Rect, content_size: egui::Vec2, offset: egui::Vec2) {
+pub fn paint_scroll_overflow_cue(ui: &Ui, tokens: &Tokens, inner_rect: Rect, content_size: egui::Vec2, offset: egui::Vec2) {
     paint_scroll_overflow_cue_for_platform(ui, tokens, inner_rect, content_size, offset, cfg!(target_os = "macos"));
 }
 
 /// Maximum readable prose wrap width in logical points (`design-language.md` §5 `V5.9`).
-pub(in crate::egui_shell) const PROSE_MAX_WIDTH_PT: f32 = 540.0;
+pub const PROSE_MAX_WIDTH_PT: f32 = 540.0;
 
 /// Render wrapped prose capped at [`PROSE_MAX_WIDTH_PT`] (`540 pt`, `V5.9`) inside dialogs and notices.
-pub(in crate::egui_shell) fn wrapped_prose(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> Response {
+pub fn wrapped_prose(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> Response {
     let cap_w = ui.available_width().clamp_or_lo(80.0, PROSE_MAX_WIDTH_PT);
     let tokens = Tokens::get(ui.ctx());
     let widget_text = match text.into() {

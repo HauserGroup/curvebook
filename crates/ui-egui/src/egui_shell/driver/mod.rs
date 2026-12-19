@@ -79,6 +79,7 @@ impl<'a, State> EguiHumanPathDriver<'a, State> {
         ui_fn: impl FnMut(&mut Ui, &mut FrameInspectMeta, &mut State) + 'a,
     ) -> Self {
         let ctx = Context::default();
+        curvebook_ui_kit::frame_meta::register_command_action_rank_resolver(crate::menus::default_command_action_rank);
         ctx.enable_accesskit();
         super::fonts::install_font_definitions(&ctx, fonts);
         apply_driver_tokens(&ctx, &tokens);
