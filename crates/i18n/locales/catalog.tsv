@@ -2813,7 +2813,7 @@ tooltip.studio.axes.additional_ticks	Add custom labeled ticks, reference gridlin
 tooltip.studio.axes.advanced	Configure specialized transforms, broken axis segments, tick formatting, minor ticks, and typography.
 tooltip.studio.axes.asinh_scale	Characteristic scale factor s for inverse hyperbolic sine (asinh(x / s)); linear near zero and logarithmic for large |x|.
 tooltip.studio.axes.broken_segments	Split an axis into up to 3 discontinuous segments to compress empty gaps between data clusters.
-tooltip.studio.axes.disabled.aspect_broken	Data aspect lock requires unbroken single-segment X and Y axes.
+tooltip.studio.axes.disabled.aspect_broken	Data aspect lock requires unbroken single-segment X and Y axes.	Die Seitenverhältnissperre erfordert ununterbrochene, einteilige X- und Y-Achsen.
 tooltip.studio.axes.frame	Choose the axis spine arrangement around the plot area.
 tooltip.studio.axes.heading	Select X, Left Y, or secondary Right Y2 axis to configure scale, range, and ticks.
 tooltip.studio.axes.length_share	Relative visual proportion of the axis allocated to the selected broken segment.
@@ -2828,9 +2828,9 @@ tooltip.studio.data.advanced	Configure symbol visibility, replicate trajectories
 tooltip.studio.data.axis_position	Bind this series to Left Y or Right Y2 and nudge its horizontal position.
 tooltip.studio.data.bar_width	Set an explicit bar width in points or leave Automatic to size bars by available category space.
 tooltip.studio.data.cvd_section	Preview how the current color palette appears under color-vision deficiency or grayscale printing.
-tooltip.studio.data.disabled.bar_auto	Disable Automatic bar width first to set a custom bar width.
-tooltip.studio.data.disabled.no_line	Select a connecting line style first to adjust line width.
-tooltip.studio.data.disabled.no_symbols	Enable Show symbols in Advanced to edit symbol size and fill.
+tooltip.studio.data.disabled.bar_auto	Disable Automatic bar width first to set a custom bar width.	Deaktivieren Sie zuerst die automatische Balkenbreite, um eine benutzerdefinierte Breite festzulegen.
+tooltip.studio.data.disabled.no_line	Select a connecting line style first to adjust line width.	Wählen Sie zuerst einen Verbindungslinienstil, um die Linienbreite anzupassen.
+tooltip.studio.data.disabled.no_symbols	Enable Show symbols in Advanced to edit symbol size and fill.	Aktivieren Sie „Symbole anzeigen“ unter „Erweitert“, um Symbolgröße und -füllung zu bearbeiten.
 tooltip.studio.data.error_bars	Display replicate dispersion or confidence intervals (SD, SEM, 95% CI, IQR, or Range).
 tooltip.studio.data.estimation	Configure effect size metric, comparison pairing, bootstrap curve, and paired slope lines.
 tooltip.studio.data.estimation_bootstrap	Show the nonparametric bootstrap sampling distribution curve for the effect size.
@@ -2857,10 +2857,10 @@ tooltip.studio.heatmap.color_mapping	Choose the perceptually uniform colormap, d
 tooltip.studio.heatmap.labels_borders	Toggle in-cell numeric annotations, axis label sources, tick rotation, and cell border gaps.
 tooltip.studio.layout.add_graph	Add existing project graphs as live linked panels on this page layout.
 tooltip.studio.layout.align_badges	Align plot axes across panels and add manuscript figure letters (A, B, C).
-tooltip.studio.layout.disabled.margin_max	Maximum page margin (40 mm) reached.
-tooltip.studio.layout.disabled.margin_min	Minimum page margin (2 mm) reached.
-tooltip.studio.layout.disabled.panel_max	Maximum panel dimension (2000 pt) reached.
-tooltip.studio.layout.disabled.panel_min	Minimum panel dimension (24 pt) reached.
+tooltip.studio.layout.disabled.margin_max	Maximum page margin (40 mm) reached.	Maximaler Seitenrand (40 mm) erreicht.
+tooltip.studio.layout.disabled.margin_min	Minimum page margin (2 mm) reached.	Minimaler Seitenrand (2 mm) erreicht.
+tooltip.studio.layout.disabled.panel_max	Maximum panel dimension (2000 pt) reached.	Maximale Panelgröße (2000 pt) erreicht.
+tooltip.studio.layout.disabled.panel_min	Minimum panel dimension (24 pt) reached.	Minimale Panelgröße (24 pt) erreicht.
 tooltip.studio.layout.dpi_snap	Set target raster preview DPI and toggle magnetic edge snapping when dragging panels.
 tooltip.studio.layout.grid	Tile placed panels evenly into a uniform row-by-column grid.
 tooltip.studio.layout.journal_presets	Resize the layout page to standard scientific journal column widths or paper sizes.
