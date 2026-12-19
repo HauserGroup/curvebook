@@ -23,9 +23,9 @@ use crate::i18n::tr;
 use crate::inspect::ZLayer;
 
 use super::super::helpers::{
-    SeriesChipSwatch, StudioButtonSpec, StudioCtx, StudioSegmentedOption, StudioSeriesChipSpec, StudioSwitchPatchSpec, studio_disclosure_button,
-    studio_field_label, studio_full_button, studio_section_header, studio_segmented_patch_row, studio_series_chip, studio_sized_button,
-    studio_switch_patch_row, studio_two_col_row,
+    SeriesChipSwatch, StudioButtonSpec, StudioCtx, StudioSegmentedOption, StudioSeriesChipSpec, StudioSwitchPatchSpec,
+    studio_disclosure_button_with_tooltip, studio_field_label, studio_full_button, studio_section_header_with_tooltip, studio_segmented_patch_row,
+    studio_series_chip, studio_sized_button, studio_switch_patch_row, studio_two_col_row,
 };
 use super::super::{TrailingStudioContext, TrailingStudioEguiState};
 use super::{push_per_series_patches, push_series_patch, series_primary_color};
@@ -317,7 +317,8 @@ pub(super) fn render_data_tab(
             ui,
             tokens,
             meta,
-            &StudioSwitchPatchSpec::new("inspector.graph.show_raw_data", tr(locale, "inspector.graph.show_raw_data"), all_raw_shown, ctx_in.enabled),
+            &StudioSwitchPatchSpec::new("inspector.graph.show_raw_data", tr(locale, "inspector.graph.show_raw_data"), all_raw_shown, ctx_in.enabled)
+                .with_tooltip(tr(locale, "tooltip.studio.data.show_raw_data")),
             |next| push_series_field(gs, sel_idx, apply_all, "show_raw_data", json!(next), intents),
         );
 
@@ -358,7 +359,14 @@ pub(super) fn render_data_tab(
     render_graph_orientation_control(ui, gs, ctx_in, meta, intents);
 
     if gs.spec.kind == GraphKind::Grouped {
-        studio_section_header(ui, tokens, tr(locale, "inspector.graph.grouped_arrangement"), None, true);
+        studio_section_header_with_tooltip(
+            ui,
+            tokens,
+            tr(locale, "inspector.graph.grouped_arrangement"),
+            None,
+            true,
+            tr(locale, "tooltip.studio.data.grouped_arrangement"),
+        );
         render_grouped_arrangement_grid(ui, gs, ctx_in, meta, intents);
     }
 
@@ -373,7 +381,8 @@ pub(super) fn render_data_tab(
                 tr(locale, "inspector.graph.survival_number_at_risk"),
                 gs.spec.survival_number_at_risk,
                 ctx_in.enabled,
-            ),
+            )
+            .with_tooltip(tr(locale, "tooltip.studio.data.survival_at_risk")),
             |next| intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "survival_number_at_risk": next })),
         );
     }
@@ -388,12 +397,11 @@ pub(super) fn render_data_tab(
 
     // 3. Collapsible Advanced section (`space_md + item_spacing.y = 12 pt = space_lg`, `V4.3`).
     ui.add_space(inter_group_extra);
-    if studio_disclosure_button(
+    if studio_disclosure_button_with_tooltip(
         ui,
         tokens,
         meta,
-        "inspector.graph.data.advanced_toggle",
-        tr(locale, "inspector.advanced"),
+        ("inspector.graph.data.advanced_toggle", tr(locale, "inspector.advanced"), Some(tr(locale, "tooltip.studio.data.advanced"))),
         state.graph_inspector.data_advanced_open,
         ctx_in.enabled,
     ) {
@@ -447,7 +455,14 @@ fn render_series_section_header(ui: &mut egui::Ui, gs: &GraphSheet, sel_idx: usi
     } else {
         None
     };
-    studio_section_header(ui, tokens, tr(locale, "inspector.graph.series"), scope_text.as_deref(), false);
+    studio_section_header_with_tooltip(
+        ui,
+        tokens,
+        tr(locale, "inspector.graph.series"),
+        scope_text.as_deref(),
+        false,
+        tr(locale, "tooltip.studio.data.series"),
+    );
 }
 
 fn render_series_selector(

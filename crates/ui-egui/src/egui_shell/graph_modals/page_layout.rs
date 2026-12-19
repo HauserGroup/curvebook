@@ -8,7 +8,7 @@ use crate::egui_shell::UiIntent;
 use crate::i18n::tr;
 use crate::modal_predicates::ControlEnablement;
 
-use super::helpers::{ButtonEntry, GraphModalCtx, record_button};
+use super::helpers::{ButtonEntry, GraphModalCtx, modal_label_with_tooltip, record_button, record_button_with_tooltip};
 use super::state::GraphModalEguiState;
 
 fn layout_item_id(item: &LayoutItem) -> &str {
@@ -80,7 +80,7 @@ pub(super) fn render_page_layout_body(ui: &mut Ui, state: &mut GraphModalEguiSta
 
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        ui.label("Journal Width Preset:");
+        modal_label_with_tooltip(ui, gctx.tokens, "Journal Width Preset:", tr(gctx.locale, "tooltip.graph.layout.preset"));
         for (lbl, preset) in [
             ("85 mm", JournalWidthPreset::SingleColumn85Mm),
             ("120 mm", JournalWidthPreset::OneAndHalfColumn120Mm),
@@ -113,14 +113,21 @@ pub(super) fn render_page_layout_body(ui: &mut Ui, state: &mut GraphModalEguiSta
     render_grid_and_orientation_row(ui, gctx, &mut draft, &mut dirty);
 
     ui.add_space(4.0);
-    if gctx.form(ui).modal_checkbox("layout.align_plot_origins", "Align Plot Origins", draft.align_plot_origins, &ControlEnablement::enabled()) {
+    let align_tip = tr(gctx.locale, "tooltip.graph.layout.align_origins");
+    if gctx.form(ui).modal_checkbox_with_tooltip(
+        "layout.align_plot_origins",
+        "Align Plot Origins",
+        draft.align_plot_origins,
+        &ControlEnablement::enabled(),
+        align_tip,
+    ) {
         draft.align_plot_origins = !draft.align_plot_origins;
         dirty = true;
     }
 
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        ui.label("Panel Badges:");
+        modal_label_with_tooltip(ui, gctx.tokens, "Panel Badges:", tr(gctx.locale, "tooltip.graph.layout.badges"));
         for (lbl, st) in
             [("A, B, C", PanelBadgeStyle::UpperCaseLetters), ("a, b, c", PanelBadgeStyle::LowerCaseLetters), ("None", PanelBadgeStyle::None)]
         {
@@ -190,7 +197,7 @@ pub(super) fn render_page_layout_body(ui: &mut Ui, state: &mut GraphModalEguiSta
 fn render_grid_and_orientation_row(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft: &mut PageLayoutComposerState, dirty: &mut bool) {
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        ui.label(format!("Grid: {} x {}", draft.rows, draft.cols));
+        modal_label_with_tooltip(ui, gctx.tokens, &format!("Grid: {} x {}", draft.rows, draft.cols), tr(gctx.locale, "tooltip.graph.layout.grid"));
 
         ui.label("Rows:");
         if record_button(
@@ -272,7 +279,7 @@ fn render_grid_and_orientation_row(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, dr
             *dirty = true;
         }
 
-        if record_button(
+        if record_button_with_tooltip(
             ui,
             gctx.meta,
             ButtonEntry {
@@ -284,6 +291,7 @@ fn render_grid_and_orientation_row(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, dr
                 disabled_reason: None,
             },
             gctx.tokens,
+            tr(gctx.locale, "tooltip.graph.layout.auto_arrange"),
         )
         .clicked()
         {
@@ -295,7 +303,7 @@ fn render_grid_and_orientation_row(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, dr
             PageOrientation::Portrait => "Portrait",
             PageOrientation::Landscape => "Landscape",
         };
-        if record_button(
+        if record_button_with_tooltip(
             ui,
             gctx.meta,
             ButtonEntry {
@@ -307,6 +315,7 @@ fn render_grid_and_orientation_row(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, dr
                 disabled_reason: None,
             },
             gctx.tokens,
+            tr(gctx.locale, "tooltip.graph.layout.orientation"),
         )
         .clicked()
         {

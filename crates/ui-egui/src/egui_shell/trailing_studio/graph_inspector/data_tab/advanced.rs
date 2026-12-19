@@ -10,7 +10,8 @@ use crate::i18n::tr;
 
 use super::super::super::helpers::{
     StudioCtx, StudioEditCtx, StudioSegmentedOption, StudioSeriesTarget, StudioSpinnerKind, StudioSpinnerRowSpec, StudioSwitchPatchSpec,
-    studio_field_label, studio_section_header, studio_segmented_patch_row, studio_series_spinner_row, studio_switch_patch_row, studio_two_col_row,
+    studio_field_label, studio_section_header_with_tooltip, studio_segmented_patch_row, studio_series_spinner_row, studio_switch_patch_row,
+    studio_two_col_row,
 };
 use super::super::super::{TrailingStudioContext, TrailingStudioEguiState};
 use super::super::{advanced_mv_heatmap, push_per_series_patches};
@@ -62,7 +63,14 @@ pub(super) fn render_data_advanced_section(
     // Group 3: Plot Overrides (Half-violin raincloud, Forest pooled diamond).
     let is_forest = gs.spec.kind == GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot);
     if has_violin_raincloud || is_forest {
-        studio_section_header(ui, tokens, tr(locale, "inspector.graph.adv.plot_overrides"), None, true);
+        studio_section_header_with_tooltip(
+            ui,
+            tokens,
+            tr(locale, "inspector.graph.adv.plot_overrides"),
+            None,
+            true,
+            tr(locale, "tooltip.studio.data.plot_overrides"),
+        );
         if has_violin_raincloud && let Some(series) = gs.spec.series.get(sel_idx) {
             let targets: &[SeriesSpec] = if apply_all { &gs.spec.series } else { std::slice::from_ref(series) };
             let all_half = targets
@@ -81,7 +89,8 @@ pub(super) fn render_data_advanced_section(
                     tr(locale, "inspector.graph.half_violin_raincloud"),
                     all_half,
                     ctx_in.enabled,
-                ),
+                )
+                .with_tooltip(tr(locale, "tooltip.studio.data.half_violin")),
                 |next_half| {
                     if apply_all {
                         let patches: Vec<Value> = gs
@@ -120,7 +129,8 @@ pub(super) fn render_data_advanced_section(
                     tr(locale, "inspector.graph.forest_pooled_diamond"),
                     gs.spec.forest_show_pooled_diamond,
                     ctx_in.enabled,
-                ),
+                )
+                .with_tooltip(tr(locale, "tooltip.studio.data.forest_diamond")),
                 |next| {
                     intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "forest_show_pooled_diamond": next }));
                 },
@@ -160,7 +170,14 @@ fn render_lines_and_strokes_group(
         return;
     }
 
-    studio_section_header(ui, tokens, tr(locale, "inspector.graph.adv.lines_strokes"), None, true);
+    studio_section_header_with_tooltip(
+        ui,
+        tokens,
+        tr(locale, "inspector.graph.adv.lines_strokes"),
+        None,
+        true,
+        tr(locale, "tooltip.studio.data.lines_strokes"),
+    );
 
     if has_show_symbols {
         render_show_symbols_switch(ui, target, state, ctx_in, meta, intents);
@@ -257,7 +274,14 @@ fn render_axis_and_position_group(
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
 
-    studio_section_header(ui, tokens, tr(locale, "inspector.graph.adv.axis_position"), None, true);
+    studio_section_header_with_tooltip(
+        ui,
+        tokens,
+        tr(locale, "inspector.graph.adv.axis_position"),
+        None,
+        true,
+        tr(locale, "tooltip.studio.data.axis_position"),
+    );
 
     let uniform_y2 = uniform_by(targets, |s| s.bind_to_right_y2);
     let axis_opts = [
@@ -308,7 +332,8 @@ fn render_show_symbols_switch(
         ui,
         tokens,
         meta,
-        &StudioSwitchPatchSpec::new("inspector.graph.show_symbols", tr(locale, "inspector.graph.show_symbols"), show_symbols, ctx_in.enabled),
+        &StudioSwitchPatchSpec::new("inspector.graph.show_symbols", tr(locale, "inspector.graph.show_symbols"), show_symbols, ctx_in.enabled)
+            .with_tooltip(tr(locale, "tooltip.studio.data.show_symbols")),
         |next_show| {
             if !next_show {
                 if apply_all {

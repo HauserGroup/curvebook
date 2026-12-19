@@ -10,7 +10,9 @@ use crate::egui_shell::{FrameInspectMeta, widgets};
 use crate::grid_view::parse_localized_number_input;
 use crate::i18n::{format_localized_draft_f64, tr};
 
-use super::super::super::helpers::{StudioButtonSpec, StudioTextInputSpec, record_studio_error_label, studio_full_button, studio_text_input};
+use super::super::super::helpers::{
+    StudioButtonSpec, StudioTextInputSpec, record_studio_error_label, studio_full_button, studio_subheader_with_tooltip, studio_text_input,
+};
 use super::super::super::{TrailingStudioContext, TrailingStudioEguiState};
 use super::{AxisEditBatch, AxisTarget};
 
@@ -28,14 +30,16 @@ pub(super) fn render_additional_ticks_and_thresholds(
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
     let axis_snapshot = axis_batch.axis.clone();
-    widgets::subheader_name(
+    studio_subheader_with_tooltip(
         ui,
+        tokens,
         &format!(
             "{} ({} / {})",
             tr(locale, "inspector.axes.additional_ticks_gridlines"),
             axis_snapshot.additional_ticks.len(),
             axis_snapshot.thresholds.len()
         ),
+        tr(locale, "tooltip.studio.axes.additional_ticks"),
     );
 
     if axis_snapshot.additional_ticks.is_empty() && axis_snapshot.thresholds.is_empty() {

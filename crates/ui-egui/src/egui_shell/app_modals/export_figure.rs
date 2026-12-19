@@ -16,13 +16,19 @@ use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::FormCtx;
 use super::super::inspect_bridge::ModalCaptureReport;
-use super::super::ui_kit::{ButtonRole, ButtonSpec, ButtonWidth, ScrolledModalCfg, button, settings_card, show_scrolled_modal_with_close};
+use super::super::ui_kit::{
+    ButtonRole, ButtonSpec, ButtonWidth, ScrolledModalCfg, TooltipMode, button, settings_card, show_scrolled_modal_with_close,
+};
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::AppModalsEguiState;
-use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer};
+use super::helpers::{AppBtn, app_button, modal_bounds, modal_label_with_tooltip, render_trailing_modal_footer};
 
 fn export_toggle_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, entry: AppBtn<'_>) -> bool {
+    export_toggle_button_with_tooltip(ui, tokens, meta, entry, None)
+}
+
+fn export_toggle_button_with_tooltip(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, entry: AppBtn<'_>, tooltip: Option<&str>) -> bool {
     let role = if entry.selected { ButtonRole::Toggle } else { ButtonRole::Secondary };
     let (_, clicked) = button(
         ui,
@@ -33,6 +39,7 @@ fn export_toggle_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMet
             widget_id: entry.widget_id,
             role: "button",
             a11y_selectable: true,
+            tooltip,
             command_id: entry.command_id,
             width: ButtonWidth::FitText { min_w: 36.0, max_w: f32::INFINITY, pad_x: 16.0 },
             height: tokens.metrics.min_hit_target_pt,
@@ -44,6 +51,8 @@ fn export_toggle_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMet
             disabled_reason: entry.disabled_reason,
             value: Some(json!(entry.selected)),
             z_layer: ZLayer::ModalDialog,
+            tooltip_mode: TooltipMode::ModalAlwaysOpen,
+            domain_help: true,
             ..ButtonSpec::new(entry.label)
         },
     );
@@ -459,7 +468,7 @@ fn render_export_scope_and_target_section(ui: &mut Ui, ctx: &ExportBodyCtx<'_>, 
     let locale = normalize_locale(&app.locale);
     let selected_renderables = gallery_selected_renderable_ids(app);
     if !selected_renderables.is_empty() && (app.nav.gallery.open || state.export_selected_gallery_scope || selected_renderables.len() > 1) {
-        ui.label(egui::RichText::new(tr(locale, "export.scope.label")).strong());
+        FormCtx::modal(ui, tokens, meta).section_title_with_tooltip(tr(locale, "export.scope.label"), tr(locale, "tooltip.app.export.scope"));
         ui.horizontal_wrapped(|ui| {
             ui.set_max_width(body_w);
             if export_toggle_button(
@@ -528,20 +537,23 @@ fn render_export_format_section(
     // Format selector (`PDF`, `SVG`, `PNG`, `JPG`, `TIFF`; conditional TIFF compression row below).
     let vec_lbl = tr(locale, "export.fmt.vector");
     let ras_lbl = tr(locale, "export.fmt.raster");
-    settings_card(ui, tokens, Some(tr(locale, "export.section.format")), |ui| {
+    FormCtx::modal(ui, tokens, meta).section_title_with_tooltip(tr(locale, "export.section.format"), tr(locale, "tooltip.app.export.format"));
+    ui.add_space(tokens.metrics.space_xs);
+    settings_card(ui, tokens, None, |ui| {
         ui.horizontal_wrapped(|ui| {
-            for (wid, lbl, fmt) in [
-                ("export.fmt.pdf", format!("PDF ({vec_lbl})"), ExportFigureFormat::Pdf),
-                ("export.fmt.svg", format!("SVG ({vec_lbl})"), ExportFigureFormat::Svg),
-                ("export.fmt.png", format!("PNG ({ras_lbl})"), ExportFigureFormat::Png),
-                ("export.fmt.jpg", format!("JPG ({ras_lbl})"), ExportFigureFormat::Jpg),
+            for (wid, lbl, fmt, tip_key) in [
+                ("export.fmt.pdf", format!("PDF ({vec_lbl})"), ExportFigureFormat::Pdf, "tooltip.app.export.fmt_pdf"),
+                ("export.fmt.svg", format!("SVG ({vec_lbl})"), ExportFigureFormat::Svg, "tooltip.app.export.fmt_svg"),
+                ("export.fmt.png", format!("PNG ({ras_lbl})"), ExportFigureFormat::Png, "tooltip.app.export.fmt_png"),
+                ("export.fmt.jpg", format!("JPG ({ras_lbl})"), ExportFigureFormat::Jpg, "tooltip.app.export.fmt_jpg"),
             ] {
                 let selected = ef.format == fmt;
-                if export_toggle_button(
+                if export_toggle_button_with_tooltip(
                     ui,
                     tokens,
                     meta,
                     AppBtn { widget_id: wid, label: &lbl, command_id: None, selected, enabled: target_valid, disabled_reason: None },
+                    Some(tr(locale, tip_key)),
                 ) && !selected
                 {
                     let mut next = ef.clone();
@@ -553,7 +565,7 @@ fn render_export_format_section(
                 }
             }
             let tiff_lbl = format!("TIFF ({ras_lbl})");
-            if export_toggle_button(
+            if export_toggle_button_with_tooltip(
                 ui,
                 tokens,
                 meta,
@@ -565,6 +577,7 @@ fn render_export_format_section(
                     enabled: target_valid,
                     disabled_reason: None,
                 },
+                Some(tr(locale, "tooltip.app.export.fmt_tiff")),
             ) && !tiff_selected
             {
                 let mut next = ef.clone();
@@ -576,7 +589,7 @@ fn render_export_format_section(
         if tiff_selected {
             ui.add_space(tokens.metrics.space_xs);
             ui.horizontal_wrapped(|ui| {
-                ui.label(tr(locale, "export.tiff.compression"));
+                modal_label_with_tooltip(ui, tokens, tr(locale, "export.tiff.compression"), tr(locale, "tooltip.app.export.tiff_compression"));
                 for (wid, lbl, comp) in [
                     ("export.fmt.tiff_deflate", "Deflate", TiffCompression::Deflate),
                     ("export.fmt.tiff_lzw", "LZW", TiffCompression::Lzw),
@@ -612,7 +625,10 @@ fn render_export_dimensions_section(
     let ef = &app.canvas_dialogs.export_figure;
     let locale = normalize_locale(&app.locale);
     ui.add_space(tokens.metrics.space_md);
-    settings_card(ui, tokens, Some(tr(locale, "export.section.dimensions_resolution")), |ui| {
+    FormCtx::modal(ui, tokens, meta)
+        .section_title_with_tooltip(tr(locale, "export.section.dimensions_resolution"), tr(locale, "tooltip.app.export.dimensions"));
+    ui.add_space(tokens.metrics.space_xs);
+    settings_card(ui, tokens, None, |ui| {
         // DPI (only active for Raster PNG/TIFF; conditionally disabled for pure Vector).
         let dpi_cfg = ScrubUnitFieldConfig {
             step_per_pt: 2.0,
@@ -641,7 +657,7 @@ fn render_export_dimensions_section(
         ui.add_space(tokens.metrics.space_xs);
         // Physical Dimension units + spinners (`px`, `mm`, `in`) + Journal presets (`85/114/174 mm`).
         ui.horizontal_wrapped(|ui| {
-            ui.label(tr(normalize_locale(&app.locale), "export.unit"));
+            modal_label_with_tooltip(ui, tokens, tr(normalize_locale(&app.locale), "export.unit"), tr(locale, "tooltip.app.export.unit"));
             for (wid, unit_lbl) in [("export.unit.px", "px"), ("export.unit.mm", "mm"), ("export.unit.in", "in")] {
                 let selected = ef.unit == unit_lbl;
                 let role = if selected { ButtonRole::Toggle } else { ButtonRole::Secondary };
@@ -665,6 +681,7 @@ fn render_export_dimensions_section(
                         disabled_reason: dim_disabled_reason,
                         value: Some(json!(selected)),
                         z_layer: ZLayer::ModalDialog,
+                        tooltip_mode: TooltipMode::ModalAlwaysOpen,
                         ..ButtonSpec::new(unit_lbl)
                     },
                 );
@@ -674,7 +691,12 @@ fn render_export_dimensions_section(
                     intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
                 }
             }
-            ui.label(tr(normalize_locale(&app.locale), "export.journal_width"));
+            modal_label_with_tooltip(
+                ui,
+                tokens,
+                tr(normalize_locale(&app.locale), "export.journal_width"),
+                tr(locale, "tooltip.app.export.journal_width"),
+            );
             let preset_stroke = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
                 egui::Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border)
             } else {
@@ -718,11 +740,12 @@ fn render_export_dimensions_section(
             Some(reason) => ControlEnablement::disabled(reason),
             None => ControlEnablement::enabled(),
         };
-        if FormCtx::modal(ui, tokens, meta).modal_checkbox(
+        if FormCtx::modal(ui, tokens, meta).modal_checkbox_with_tooltip(
             "export.lock_aspect_ratio",
             tr(locale, "export.lock_aspect_ratio"),
             ef.lock_aspect_ratio,
             &lock_enablement,
+            tr(locale, "tooltip.app.export.lock_aspect"),
         ) {
             let mut next = ef.clone();
             next.lock_aspect_ratio = !next.lock_aspect_ratio;
@@ -829,11 +852,12 @@ fn render_export_appearance_and_defaults_section(
         } else {
             ControlEnablement::enabled()
         };
-        if FormCtx::modal(ui, tokens, meta).modal_checkbox(
+        if FormCtx::modal(ui, tokens, meta).modal_checkbox_with_tooltip(
             "export.transparent_bg",
             tr(locale, "export.transparent_bg"),
             transparent,
             &trans_enablement,
+            tr(locale, "tooltip.app.export.transparent_bg"),
         ) {
             let mut next = ef.clone();
             next.transparent_bg = !next.transparent_bg;
@@ -857,6 +881,7 @@ fn render_export_appearance_and_defaults_section(
                 widget_id: "export.more_options_toggle",
                 role: "button",
                 a11y_selectable: true,
+                tooltip: Some(tr(locale, "tooltip.app.export.more_options")),
                 width: ButtonWidth::FitText { min_w: 36.0, max_w: f32::INFINITY, pad_x: 16.0 },
                 height: tokens.metrics.min_hit_target_pt,
                 font_size: tokens.metrics.font_ui_body_pt,
@@ -866,6 +891,8 @@ fn render_export_appearance_and_defaults_section(
                 border_override: (!*more_open).then_some(tokens.border),
                 value: Some(json!({ "expanded": *more_open, "modified": more_modified })),
                 z_layer: ZLayer::ModalDialog,
+                tooltip_mode: TooltipMode::ModalAlwaysOpen,
+                domain_help: true,
                 ..ButtonSpec::new(&more_lbl)
             },
         );
@@ -882,7 +909,7 @@ fn render_export_appearance_and_defaults_section(
             let emf_lbl = if is_layout { "EMF (Layout Vector)" } else { "EMF (Graph Vector)" };
             let emf_disabled = if !target_valid { Some("EMF requires an active Graph or Layout sheet") } else { None };
             ui.horizontal_wrapped(|ui| {
-                if export_toggle_button(
+                if export_toggle_button_with_tooltip(
                     ui,
                     tokens,
                     meta,
@@ -894,6 +921,7 @@ fn render_export_appearance_and_defaults_section(
                         enabled: target_valid,
                         disabled_reason: emf_disabled,
                     },
+                    Some(tr(locale, "tooltip.app.export.fmt_emf")),
                 ) && !emf_selected
                 {
                     let mut next = ef.clone();
@@ -907,12 +935,12 @@ fn render_export_appearance_and_defaults_section(
             let supports_grayscale = export_supports_grayscale(ef.format);
             let effective_cs = effective_export_color_space(ef);
             ui.horizontal_wrapped(|ui| {
-                ui.label(tr(locale, "w5.export.colorspace"));
-                for (slug, lbl, val) in [
-                    ("srgb", "sRGB", "sRGB"),
-                    ("p3", "Display-P3", "Display-P3"),
-                    ("gray", "Grayscale", "Grayscale"),
-                    ("cmyk", "CMYK-Proof", "CMYK-Proof"),
+                modal_label_with_tooltip(ui, tokens, tr(locale, "w5.export.colorspace"), tr(locale, "tooltip.app.export.color_space"));
+                for (slug, lbl, val, tip_key) in [
+                    ("srgb", "sRGB", "sRGB", Some("tooltip.app.export.color_srgb")),
+                    ("p3", "Display-P3", "Display-P3", None),
+                    ("gray", "Grayscale", "Grayscale", Some("tooltip.app.export.color_gray")),
+                    ("cmyk", "CMYK-Proof", "CMYK-Proof", Some("tooltip.app.export.color_cmyk")),
                 ] {
                     let cs_enabled = match slug {
                         "srgb" => true,
@@ -927,7 +955,7 @@ fn render_export_appearance_and_defaults_section(
                         _ => None,
                     };
                     let cs_selected = slug == effective_cs;
-                    if export_toggle_button(
+                    if export_toggle_button_with_tooltip(
                         ui,
                         tokens,
                         meta,
@@ -939,6 +967,7 @@ fn render_export_appearance_and_defaults_section(
                             enabled: cs_enabled,
                             disabled_reason: cs_reason,
                         },
+                        tip_key.map(|k| tr(locale, k)),
                     ) {
                         let mut next = ef.clone();
                         next.color_space = String::from(val);
@@ -949,11 +978,12 @@ fn render_export_appearance_and_defaults_section(
 
             ui.add_space(tokens.metrics.space_xs);
             let open_folder_enablement = ControlEnablement::enabled();
-            if FormCtx::modal(ui, tokens, meta).modal_checkbox(
+            if FormCtx::modal(ui, tokens, meta).modal_checkbox_with_tooltip(
                 "export.open_folder_after_export",
                 "Open folder after export",
                 ef.open_folder_after_export,
                 &open_folder_enablement,
+                tr(locale, "tooltip.app.export.open_folder"),
             ) {
                 let mut next = ef.clone();
                 next.open_folder_after_export = !next.open_folder_after_export;

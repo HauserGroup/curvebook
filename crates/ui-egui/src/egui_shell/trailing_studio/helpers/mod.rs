@@ -160,6 +160,8 @@ fn studio_chip_inner(
         "text" => egui::Role::Label,
         _ => egui::Role::Button,
     };
+    let eff_disabled_reason =
+        (!spec.enabled).then(|| spec.disabled_reason.unwrap_or_else(|| tr(tokens.locale, "studio.disabled.modal_dialog_active")));
     let tip_override = shortcut.map(|sc| {
         let mut tip = crate::egui_shell::ui_kit::TooltipSpec::new(tooltip_title.unwrap_or(spec.label)).with_shortcut(sc);
         if !spec.tooltip.trim().is_empty() {
@@ -169,9 +171,7 @@ fn studio_chip_inner(
                 tip = tip.with_summary(spec.tooltip);
             }
         }
-        if !spec.enabled
-            && let Some(reason) = spec.disabled_reason
-        {
+        if let Some(reason) = eff_disabled_reason {
             tip = tip.with_disabled_reason(reason);
         }
         tip
@@ -188,6 +188,7 @@ fn studio_chip_inner(
             a11y_role: ak_role,
             tooltip_title,
             tooltip: (!spec.tooltip.is_empty()).then_some(spec.tooltip),
+            domain_help: !spec.tooltip.is_empty(),
             command_id: spec.command_id,
             width: crate::egui_shell::ui_kit::ButtonWidth::FitText { min_w: 24.0_f32.min(spec.max_w), max_w: spec.max_w.max(24.0), pad_x: 14.0 },
             height: SECTION_BTN_H,
@@ -197,7 +198,7 @@ fn studio_chip_inner(
             enabled: spec.enabled,
             border_override: spec.border_override,
             value: Some(json!({ "selected": spec.selected })),
-            disabled_reason: spec.disabled_reason,
+            disabled_reason: eff_disabled_reason,
             clip_interact_to_viewport: true,
             tooltip_override: tip_override,
             ..crate::egui_shell::ui_kit::ButtonSpec::new(spec.label)
@@ -276,14 +277,14 @@ pub(super) fn studio_sized_button_with_shortcut(
     spec: &StudioButtonSpec<'_>,
     shortcut: Option<&str>,
 ) -> bool {
+    let eff_disabled_reason =
+        (!spec.enabled).then(|| spec.disabled_reason.unwrap_or_else(|| tr(tokens.locale, "studio.disabled.modal_dialog_active")));
     let tip_override = shortcut.map(|sc| {
         let mut tip = crate::egui_shell::ui_kit::TooltipSpec::new(spec.label).with_shortcut(sc);
         if !spec.tooltip.trim().is_empty() && !spec.tooltip.trim().eq_ignore_ascii_case(spec.label.trim()) {
             tip = tip.with_summary(spec.tooltip);
         }
-        if !spec.enabled
-            && let Some(reason) = spec.disabled_reason
-        {
+        if let Some(reason) = eff_disabled_reason {
             tip = tip.with_disabled_reason(reason);
         }
         tip
@@ -304,6 +305,7 @@ pub(super) fn studio_sized_button_with_shortcut(
         crate::egui_shell::ui_kit::ButtonSpec {
             widget_id: spec.widget_id,
             tooltip: (!spec.tooltip.is_empty()).then_some(spec.tooltip),
+            domain_help: !spec.tooltip.is_empty(),
             command_id: spec.command_id,
             width: crate::egui_shell::ui_kit::ButtonWidth::Fixed(width.max(48.0)),
             height: SECTION_BTN_H,
@@ -312,7 +314,7 @@ pub(super) fn studio_sized_button_with_shortcut(
             enabled: spec.enabled,
             border_override,
             value: Some(json!({ "selected": spec.selected })),
-            disabled_reason: spec.disabled_reason,
+            disabled_reason: eff_disabled_reason,
             clip_interact_to_viewport: true,
             tooltip_override: tip_override,
             ..crate::egui_shell::ui_kit::ButtonSpec::new(spec.label)

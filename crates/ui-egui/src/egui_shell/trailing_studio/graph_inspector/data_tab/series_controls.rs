@@ -11,8 +11,9 @@ use crate::i18n::{tr, tr_or_fallback};
 
 use super::super::super::helpers::{
     StudioChipSpec, StudioCtx, StudioDropdownOption, StudioEditCtx, StudioMenuPatchSpec, StudioSegmentedOption, StudioSeriesTarget,
-    StudioSpinnerKind, StudioSpinnerRowSpec, StudioSwitchPatchSpec, studio_chip, studio_menu_patch_row, studio_section_header,
-    studio_segmented_patch_row, studio_series_spinner_row, studio_switch_patch_row, studio_two_col_row,
+    StudioSpinnerKind, StudioSpinnerRowSpec, StudioSwitchPatchSpec, studio_chip, studio_menu_patch_row, studio_menu_patch_row_with_reason,
+    studio_section_header_with_tooltip, studio_segmented_patch_row, studio_series_spinner_row_with_reason, studio_switch_patch_row,
+    studio_two_col_row,
 };
 use super::super::super::{TrailingStudioContext, TrailingStudioEguiState};
 use super::super::GraphInspectorPopup;
@@ -99,7 +100,14 @@ pub(super) fn render_regression_overlay_controls(
         .collect();
     let any_overlay = targets.iter().any(|s| s.regression_overlay.is_some());
     if !compatible_fits.is_empty() || any_overlay {
-        studio_section_header(ui, tokens, tr(locale, "fg.regression_overlay"), None, true);
+        studio_section_header_with_tooltip(
+            ui,
+            tokens,
+            tr(locale, "fg.regression_overlay"),
+            None,
+            true,
+            tr(locale, "tooltip.studio.data.regression_overlay"),
+        );
         ui.horizontal_wrapped(|row| {
             row.spacing_mut().item_spacing = Vec2::splat(gap);
             let chip_max_w = row.available_width().max(140.0);
@@ -203,7 +211,7 @@ pub(super) fn render_symbol_controls(
     let any_marker = sample_marker.is_some();
     let marker = sample_marker.unwrap_or_default();
 
-    studio_section_header(ui, tokens, tr(locale, "inspector.graph.symbol"), None, true);
+    studio_section_header_with_tooltip(ui, tokens, tr(locale, "inspector.graph.symbol"), None, true, tr(locale, "tooltip.studio.data.symbol"));
 
     let shapes = [
         StudioSegmentedOption::new("inspector.graph.shape.Circle", "●", MarkerShape::Circle),
@@ -219,7 +227,8 @@ pub(super) fn render_symbol_controls(
         });
     });
 
-    studio_series_spinner_row(
+    let no_sym_reason = (ctx_in.enabled && !any_marker).then_some(tr(locale, "tooltip.studio.data.disabled.no_symbols"));
+    studio_series_spinner_row_with_reason(
         ui,
         &mut StudioEditCtx::new(app, tokens, meta, state, intents),
         StudioSeriesTarget { sheet_id: &gs.id, series_index: sel_idx, apply_all },
@@ -235,6 +244,7 @@ pub(super) fn render_symbol_controls(
             enabled: ctx_in.enabled && any_marker,
             kind: StudioSpinnerKind::LengthPt { allow_unit_switch: true },
         },
+        no_sym_reason,
         |st| &mut st.graph_inspector.symbol_size_spinner,
         |_, size_pt, intents| push_series_field(gs, sel_idx, apply_all, "marker", json!({ "size_pt": size_pt }), intents),
     );
@@ -257,7 +267,7 @@ pub(super) fn render_symbol_controls(
         selected: uniform_fill == Some(Some(m)),
         value: m,
     });
-    studio_menu_patch_row(
+    studio_menu_patch_row_with_reason(
         ui,
         &mut StudioCtx::new(tokens, meta),
         &mut state.graph_inspector.active_popup,
@@ -276,6 +286,7 @@ pub(super) fn render_symbol_controls(
             command_id: Some("graph.setSeries"),
         },
         &fill_options,
+        no_sym_reason,
         |mode| push_series_field(gs, sel_idx, apply_all, "marker", json!({ "fill_mode": mode }), intents),
     );
 }
@@ -295,7 +306,7 @@ pub(super) fn render_line_controls(
     let sample_line = current_series_line(series).or_else(|| targets.iter().find_map(current_series_line));
     let any_scatter = targets.iter().any(|s| matches!(s.gdo, GraphicalDataObject::ScatterAndLine { .. }));
 
-    studio_section_header(ui, tokens, tr(locale, "inspector.graph.line"), None, true);
+    studio_section_header_with_tooltip(ui, tokens, tr(locale, "inspector.graph.line"), None, true, tr(locale, "tooltip.studio.data.line"));
 
     if any_scatter {
         let uniform_dash = uniform_by(targets, |s| current_series_line(s).map(|(d, _)| d));
@@ -344,7 +355,7 @@ pub(super) fn render_line_controls(
     }
 
     let cur_width = sample_line.map_or(1.5, |(_, w)| w);
-    studio_series_spinner_row(
+    studio_series_spinner_row_with_reason(
         ui,
         &mut StudioEditCtx::new(app, tokens, meta, state, intents),
         StudioSeriesTarget { sheet_id: &gs.id, series_index: sel_idx, apply_all },
@@ -360,6 +371,7 @@ pub(super) fn render_line_controls(
             enabled: ctx_in.enabled && sample_line.is_some(),
             kind: StudioSpinnerKind::LengthPt { allow_unit_switch: true },
         },
+        (ctx_in.enabled && sample_line.is_none()).then_some(tr(locale, "tooltip.studio.data.disabled.no_line")),
         |st| &mut st.graph_inspector.line_width_spinner,
         |_, width_pt, intents| push_series_field(gs, sel_idx, apply_all, "connecting_line", json!({ "stroke_width_pt": width_pt }), intents),
     );
@@ -380,8 +392,8 @@ pub(super) fn render_bar_width_controls(
     let disp_w = series.bar_width_override_pt.or_else(|| targets.iter().find_map(|s| s.bar_width_override_pt)).unwrap_or(24.0);
     let all_auto = targets.iter().all(|s| s.bar_width_override_pt.is_none());
 
-    studio_section_header(ui, tokens, tr(locale, "fg.bar_width"), None, true);
-    studio_series_spinner_row(
+    studio_section_header_with_tooltip(ui, tokens, tr(locale, "fg.bar_width"), None, true, tr(locale, "tooltip.studio.data.bar_width"));
+    studio_series_spinner_row_with_reason(
         ui,
         &mut StudioEditCtx::new(app, tokens, meta, state, intents),
         StudioSeriesTarget { sheet_id: &gs.id, series_index: sel_idx, apply_all },
@@ -397,6 +409,7 @@ pub(super) fn render_bar_width_controls(
             enabled: ctx_in.enabled && !all_auto,
             kind: StudioSpinnerKind::LengthPt { allow_unit_switch: true },
         },
+        (ctx_in.enabled && all_auto).then_some(tr(locale, "tooltip.studio.data.disabled.bar_auto")),
         |st| &mut st.graph_inspector.bar_width_spinner,
         |_, width_pt, intents| push_series_field(gs, sel_idx, apply_all, "bar_width_pt", json!(width_pt), intents),
     );
@@ -429,7 +442,7 @@ pub(super) fn render_error_bar_controls(
     let any_eb = targets.iter().any(|s| s.y_error_bars.is_some());
     let metric_text = uniform_metric.map_or_else(|| tr(locale, "inspector.mixed"), |m| error_bar_metric_label(locale, m));
 
-    studio_section_header(ui, tokens, tr(locale, "w5.graph_type.error_bars"), None, true);
+    studio_section_header_with_tooltip(ui, tokens, tr(locale, "w5.graph_type.error_bars"), None, true, tr(locale, "tooltip.studio.data.error_bars"));
 
     let eb_options = [
         ("inspector.graph.eb.off", None),

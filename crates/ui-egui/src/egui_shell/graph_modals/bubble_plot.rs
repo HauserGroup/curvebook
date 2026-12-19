@@ -10,10 +10,11 @@ use egui::Ui;
 
 use crate::dialogs_canvas::BubblePlotInspectorState;
 use crate::egui_shell::UiIntent;
+use crate::i18n::tr;
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
-use super::helpers::{ButtonEntry, GraphModalCtx, record_button};
+use super::helpers::{ButtonEntry, GraphModalCtx, modal_label_with_tooltip, record_button, record_button_with_tooltip};
 use super::state::GraphModalEguiState;
 
 fn archetype_label(arch: &TableArchetype) -> &'static str {
@@ -188,10 +189,10 @@ fn render_bubble_mode_and_axes(
 
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        ui.label("Plot Mode:");
+        modal_label_with_tooltip(ui, gctx.tokens, "Plot Mode:", tr(gctx.locale, "tooltip.graph.bubble.plot_mode"));
         let is_bubble = matches!(draft.plot_mode, MultivariatePlotMode::BubbleScatter);
         let is_cat_summary = matches!(draft.plot_mode, MultivariatePlotMode::CategoricalSummary { .. });
-        if record_button(
+        if record_button_with_tooltip(
             ui,
             gctx.meta,
             ButtonEntry {
@@ -203,13 +204,14 @@ fn render_bubble_mode_and_axes(
                 disabled_reason: None,
             },
             gctx.tokens,
+            tr(gctx.locale, "tooltip.graph.bubble.mode_scatter"),
         )
         .clicked()
         {
             draft.plot_mode = MultivariatePlotMode::BubbleScatter;
             *dirty = true;
         }
-        if record_button(
+        if record_button_with_tooltip(
             ui,
             gctx.meta,
             ButtonEntry {
@@ -221,6 +223,7 @@ fn render_bubble_mode_and_axes(
                 disabled_reason: None,
             },
             gctx.tokens,
+            tr(gctx.locale, "tooltip.graph.bubble.mode_categorical"),
         )
         .clicked()
         {
@@ -337,8 +340,8 @@ fn render_bubble_color_controls(
 
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        ui.label("Color Mode:");
-        if record_button(
+        modal_label_with_tooltip(ui, gctx.tokens, "Color Mode:", tr(gctx.locale, "tooltip.graph.bubble.color_mode"));
+        if record_button_with_tooltip(
             ui,
             gctx.meta,
             ButtonEntry {
@@ -350,13 +353,14 @@ fn render_bubble_color_controls(
                 disabled_reason: None,
             },
             gctx.tokens,
+            tr(gctx.locale, "tooltip.graph.bubble.color_uniform"),
         )
         .clicked()
         {
             draft.color_channel = ColorChannelMapping::Constant(PaletteId::OkabeIto.color_at(0));
             *dirty = true;
         }
-        if record_button(
+        if record_button_with_tooltip(
             ui,
             gctx.meta,
             ButtonEntry {
@@ -368,6 +372,7 @@ fn render_bubble_color_controls(
                 disabled_reason: (!has_cols).then_some("No columns available for categorical coloring"),
             },
             gctx.tokens,
+            tr(gctx.locale, "tooltip.graph.bubble.color_categorical"),
         )
         .clicked()
             && has_cols
@@ -381,7 +386,7 @@ fn render_bubble_color_controls(
             draft.set_color_categorical(col, PaletteId::OkabeIto);
             *dirty = true;
         }
-        if record_button(
+        if record_button_with_tooltip(
             ui,
             gctx.meta,
             ButtonEntry {
@@ -393,6 +398,7 @@ fn render_bubble_color_controls(
                 disabled_reason: (!has_cols).then_some("No columns available for continuous coloring"),
             },
             gctx.tokens,
+            tr(gctx.locale, "tooltip.graph.bubble.color_continuous"),
         )
         .clicked()
             && has_cols
@@ -472,7 +478,7 @@ fn render_bubble_size_controls(
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
         let can_toggle_size = col_count > 0 || is_size_var;
-        if record_button(
+        if record_button_with_tooltip(
             ui,
             gctx.meta,
             ButtonEntry {
@@ -484,6 +490,7 @@ fn render_bubble_size_controls(
                 disabled_reason: (!can_toggle_size).then_some("No columns available for variable bubble sizing"),
             },
             gctx.tokens,
+            tr(gctx.locale, "tooltip.graph.bubble.size_variable"),
         )
         .clicked()
             && can_toggle_size
@@ -602,7 +609,7 @@ fn render_bubble_label_and_overlays(
             None => String::from("Label Column: None"),
             Some(col) => format!("Label Column: {}", col_display_name(col_names, col)),
         };
-        ui.label(label_summary);
+        modal_label_with_tooltip(ui, gctx.tokens, &label_summary, tr(gctx.locale, "tooltip.graph.bubble.label_column"));
         if record_button(
             ui,
             gctx.meta,
@@ -671,16 +678,24 @@ fn render_bubble_label_and_overlays(
     });
 
     ui.add_space(4.0);
-    if gctx.form(ui).modal_checkbox("bubble.show_convex_hulls", "Show Convex Hulls", draft.show_convex_hulls, &ControlEnablement::enabled()) {
+    let locale = gctx.locale;
+    if gctx.form(ui).modal_checkbox_with_tooltip(
+        "bubble.show_convex_hulls",
+        "Show Convex Hulls",
+        draft.show_convex_hulls,
+        &ControlEnablement::enabled(),
+        tr(locale, "tooltip.graph.bubble.convex_hulls"),
+    ) {
         draft.show_convex_hulls = !draft.show_convex_hulls;
         *dirty = true;
     }
 
-    if gctx.form(ui).modal_checkbox(
+    if gctx.form(ui).modal_checkbox_with_tooltip(
         "bubble.show_confidence_ellipses",
         "Show Confidence Ellipses",
         draft.show_confidence_ellipses,
         &ControlEnablement::enabled(),
+        tr(locale, "tooltip.graph.bubble.confidence_ellipses"),
     ) {
         draft.show_confidence_ellipses = !draft.show_confidence_ellipses;
         *dirty = true;

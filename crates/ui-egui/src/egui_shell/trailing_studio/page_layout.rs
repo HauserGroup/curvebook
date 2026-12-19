@@ -16,7 +16,8 @@ use crate::i18n::tr;
 
 use super::helpers::{
     MediaControlsSpec, StudioButtonSpec, StudioChipOption, StudioChipSpec, StudioCtx, StudioSegmentedOption, StudioSwitchPatchSpec,
-    render_canvas_media_buttons, studio_action_grid, studio_chip, studio_full_button, studio_segmented_patch_row, studio_switch_patch_row,
+    render_canvas_media_buttons, studio_action_grid, studio_chip, studio_full_button, studio_segmented_patch_row, studio_subheader_with_tooltip,
+    studio_switch_patch_row,
 };
 use super::{
     LayoutPanelSizeDraft, PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState, layout_item_bounds_mut_ref,
@@ -157,14 +158,14 @@ fn render_layout_section_header(
     ui: &mut egui::Ui,
     tokens: &crate::egui_shell::Tokens,
     meta: &mut FrameInspectMeta,
-    widget_id: &str,
-    label: &str,
+    header: (&str, &str, &str),
     open: &mut bool,
     enabled: bool,
 ) {
+    let (widget_id, label, tooltip) = header;
     let prefix = if *open { "▾" } else { "▸" };
     let title = format!("{prefix} {label}");
-    if studio_full_button(ui, tokens, meta, &StudioButtonSpec::new(widget_id, &title, label, enabled)) {
+    if studio_full_button(ui, tokens, meta, &StudioButtonSpec::new(widget_id, &title, tooltip, enabled)) {
         *open = !*open;
     }
 }
@@ -204,13 +205,17 @@ pub(super) fn render_page_layout_composer_studio(
         ui,
         tokens,
         meta,
-        "inspector.layout.section.page",
-        tr(locale, "inspector.layout.section.page"),
+        ("inspector.layout.section.page", tr(locale, "inspector.layout.section.page"), tr(locale, "tooltip.studio.layout.section_page")),
         &mut state.layout.section_page_open,
         ctx_in.enabled,
     );
     if state.layout.section_page_open {
-        widgets::subheader_name(ui, tr(locale, "inspector.layout.journal_presets"));
+        studio_subheader_with_tooltip(
+            ui,
+            tokens,
+            tr(locale, "inspector.layout.journal_presets"),
+            tr(locale, "tooltip.studio.layout.journal_presets"),
+        );
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
             let is_85 = (spec.width - 85.0).abs() < 0.5;
@@ -278,7 +283,12 @@ pub(super) fn render_page_layout_composer_studio(
             }
         });
 
-        widgets::subheader_name(ui, tr(locale, "inspector.layout.orientation_margins"));
+        studio_subheader_with_tooltip(
+            ui,
+            tokens,
+            tr(locale, "inspector.layout.orientation_margins"),
+            tr(locale, "tooltip.studio.layout.orient_margins"),
+        );
         let orient_opts = [
             StudioSegmentedOption::new("inspector.layout.orient.portrait", tr(locale, "inspector.layout.portrait"), "portrait")
                 .with_tooltip(tr(locale, "studio.tip.layout_orient_portrait")),
@@ -306,7 +316,10 @@ pub(super) fn render_page_layout_composer_studio(
                     28.0,
                     ctx_in.enabled && state.layout.margin_mm > 2,
                 )
-                .with_command_id(margin_cmd),
+                .with_command_id(margin_cmd)
+                .with_disabled_reason(
+                    (ctx_in.enabled && state.layout.margin_mm <= 2).then_some(tr(locale, "tooltip.studio.layout.disabled.margin_min")),
+                ),
             ) {
                 let prev = state.layout.margin_mm;
                 state.layout.margin_mm = state.layout.margin_mm.saturating_sub(2).max(2);
@@ -331,7 +344,10 @@ pub(super) fn render_page_layout_composer_studio(
                     28.0,
                     ctx_in.enabled && state.layout.margin_mm < 40,
                 )
-                .with_command_id(margin_cmd),
+                .with_command_id(margin_cmd)
+                .with_disabled_reason(
+                    (ctx_in.enabled && state.layout.margin_mm >= 40).then_some(tr(locale, "tooltip.studio.layout.disabled.margin_max")),
+                ),
             ) {
                 let prev = state.layout.margin_mm;
                 state.layout.margin_mm = (state.layout.margin_mm + 2).min(40);
@@ -351,7 +367,7 @@ pub(super) fn render_page_layout_composer_studio(
             );
         }
 
-        widgets::subheader_name(ui, tr(locale, "inspector.layout.dpi_snap"));
+        studio_subheader_with_tooltip(ui, tokens, tr(locale, "inspector.layout.dpi_snap"), tr(locale, "tooltip.studio.layout.dpi_snap"));
         let dpi_opts = [
             StudioSegmentedOption::new("inspector.layout.dpi.300", "300 DPI", 300u16).with_tooltip(tr(locale, "studio.tip.layout_dpi_300")),
             StudioSegmentedOption::new("inspector.layout.dpi.600", "600 DPI", 600u16).with_tooltip(tr(locale, "studio.tip.layout_dpi_600")),
@@ -380,13 +396,12 @@ pub(super) fn render_page_layout_composer_studio(
         ui,
         tokens,
         meta,
-        "inspector.layout.section.arrange",
-        tr(locale, "inspector.layout.section.arrange"),
+        ("inspector.layout.section.arrange", tr(locale, "inspector.layout.section.arrange"), tr(locale, "tooltip.studio.layout.section_arrange")),
         &mut state.layout.section_arrange_open,
         ctx_in.enabled,
     );
     if state.layout.section_arrange_open {
-        widgets::subheader_name(ui, tr(locale, "inspector.layout.grid"));
+        studio_subheader_with_tooltip(ui, tokens, tr(locale, "inspector.layout.grid"), tr(locale, "tooltip.studio.layout.grid"));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
             for (rows, cols, lbl) in [(1u8, 1u8, "1×1"), (1, 2, "1×2"), (2, 1, "2×1"), (2, 2, "2×2"), (2, 3, "2×3")] {
@@ -442,7 +457,7 @@ pub(super) fn render_page_layout_composer_studio(
             }
         });
 
-        widgets::subheader_name(ui, tr(locale, "inspector.layout.alignment_badges"));
+        studio_subheader_with_tooltip(ui, tokens, tr(locale, "inspector.layout.alignment_badges"), tr(locale, "tooltip.studio.layout.align_badges"));
         studio_switch_patch_row(
             ui,
             tokens,
@@ -482,7 +497,7 @@ pub(super) fn render_page_layout_composer_studio(
         let mut rcx = crate::egui_shell::ShellRenderCtx::new(app, ctx_in.tokens, meta, intents, crate::inspect::ZLayer::Workspace);
         render_selected_panel_bounds_controls(ui, &mut rcx, ls, target_panel_idx, state, ctx_in);
 
-        widgets::subheader_name(ui, tr(locale, "inspector.layout.zorder_scaling"));
+        studio_subheader_with_tooltip(ui, tokens, tr(locale, "inspector.layout.zorder_scaling"), tr(locale, "tooltip.studio.layout.zorder_scaling"));
         let zorder_disabled = (!can_reorder).then_some(tr(locale, "studio.disabled.need_two_panels"));
         studio_action_grid(
             ui,
@@ -535,8 +550,7 @@ pub(super) fn render_page_layout_composer_studio(
         ui,
         tokens,
         meta,
-        "inspector.layout.section.insert",
-        tr(locale, "inspector.layout.section.insert"),
+        ("inspector.layout.section.insert", tr(locale, "inspector.layout.section.insert"), tr(locale, "tooltip.studio.layout.section_insert")),
         &mut insert_open,
         ctx_in.enabled,
     );
@@ -595,7 +609,7 @@ fn render_layout_add_panel_controls(
 ) -> bool {
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
-    widgets::subheader_name(ui, tr(locale, "inspector.layout.add_graph_panel"));
+    studio_subheader_with_tooltip(ui, tokens, tr(locale, "inspector.layout.add_graph_panel"), tr(locale, "tooltip.studio.layout.add_graph"));
     let graphs = &app.document().graph_sheets;
     if graphs.is_empty() {
         ui.label(
@@ -666,6 +680,7 @@ struct StepperCapSpec<'a> {
     a11y_label: &'static str,
     size: Vec2,
     enabled: bool,
+    disabled_reason: Option<&'a str>,
 }
 
 fn render_panel_dim_drag_row(
@@ -702,11 +717,21 @@ fn render_panel_dim_drag_row(
         let mut changed = false;
         let dec_enabled = enabled && *value > 24.0 + 1e-6;
         let inc_enabled = enabled && *value < 2000.0 - 1e-6;
+        let dec_reason = (enabled && !dec_enabled).then_some(tr(tokens.locale, "tooltip.studio.layout.disabled.panel_min"));
+        let inc_reason = (enabled && !inc_enabled).then_some(tr(tokens.locale, "tooltip.studio.layout.disabled.panel_max"));
 
         let dec_resp = render_stepper_cap_button(
             ui,
             sctx,
-            &StepperCapSpec { vis_clip, widget_id: &dec_wid, glyph: "−", a11y_label, size: step_btn_size, enabled: dec_enabled },
+            &StepperCapSpec {
+                vis_clip,
+                widget_id: &dec_wid,
+                glyph: "−",
+                a11y_label,
+                size: step_btn_size,
+                enabled: dec_enabled,
+                disabled_reason: dec_reason,
+            },
         );
         if dec_enabled && dec_resp.clicked() {
             *value = (*value - step_pt).clamp_or_lo(24.0, 2000.0);
@@ -746,13 +771,24 @@ fn render_panel_dim_drag_row(
                 ui.ctx().request_repaint();
             }
             resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, a11y_label));
+            let spin_disabled_reason = (!enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active"));
+            let resp = if let Some(reason) = spin_disabled_reason {
+                crate::egui_shell::ui_kit::show_tooltip(
+                    &resp,
+                    tokens,
+                    crate::egui_shell::ui_kit::TooltipSpec::new(a11y_label).with_disabled_reason(reason),
+                )
+            } else {
+                resp
+            };
             if box_rect.intersect(vis_clip).is_positive() {
                 crate::egui_shell::form_ctx::FormCtx::workspace(ui, tokens, sctx.meta).record_visible(
                     &resp,
                     crate::egui_shell::FrameInspectEntryInput::new(widget_id, "spinbutton", a11y_label)
                         .command_id(Some("layout.setSpec"))
                         .value(Some(json!({ payload_key: *value, "panel_index": target_panel_idx })))
-                        .enabled(enabled),
+                        .enabled(enabled)
+                        .disabled_reason(spin_disabled_reason),
                 );
             }
             let dec_locale = if locale_preset.decimal_separator == ',' {
@@ -818,13 +854,24 @@ fn render_panel_dim_drag_row(
                 fg,
             );
             resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, a11y_label));
+            let spin_disabled_reason = (!enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active"));
+            let resp = if let Some(reason) = spin_disabled_reason {
+                crate::egui_shell::ui_kit::show_tooltip(
+                    &resp,
+                    tokens,
+                    crate::egui_shell::ui_kit::TooltipSpec::new(a11y_label).with_disabled_reason(reason),
+                )
+            } else {
+                resp
+            };
             if box_rect.intersect(vis_clip).is_positive() {
                 crate::egui_shell::form_ctx::FormCtx::workspace(ui, tokens, sctx.meta).record_visible(
                     &resp,
                     crate::egui_shell::FrameInspectEntryInput::new(widget_id, "spinbutton", a11y_label)
                         .command_id(Some("layout.setSpec"))
                         .value(Some(json!({ payload_key: *value, "panel_index": target_panel_idx })))
-                        .enabled(enabled),
+                        .enabled(enabled)
+                        .disabled_reason(spin_disabled_reason),
                 );
             }
 
@@ -855,7 +902,15 @@ fn render_panel_dim_drag_row(
         let inc_resp = render_stepper_cap_button(
             ui,
             sctx,
-            &StepperCapSpec { vis_clip, widget_id: &inc_wid, glyph: "+", a11y_label, size: step_btn_size, enabled: inc_enabled },
+            &StepperCapSpec {
+                vis_clip,
+                widget_id: &inc_wid,
+                glyph: "+",
+                a11y_label,
+                size: step_btn_size,
+                enabled: inc_enabled,
+                disabled_reason: inc_reason,
+            },
         );
         if inc_enabled && inc_resp.clicked() {
             *value = (*value + step_pt).clamp_or_lo(24.0, 2000.0);
@@ -903,11 +958,20 @@ fn render_stepper_cap_button(ui: &mut egui::Ui, sctx: &mut StudioCtx<'_>, spec: 
     let ak_lbl = format!("{} ({})", spec.a11y_label, spec.glyph);
     let ak_clone = ak_lbl.clone();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, ak_clone.clone()));
+    let eff_disabled_reason = (!enabled).then(|| spec.disabled_reason.unwrap_or_else(|| tr(tokens.locale, "studio.disabled.modal_dialog_active")));
+    let resp = if let Some(reason) = eff_disabled_reason {
+        crate::egui_shell::ui_kit::show_tooltip(&resp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(&ak_lbl).with_disabled_reason(reason))
+    } else {
+        resp
+    };
     let clipped = rect.intersect(spec.vis_clip);
     if clipped.is_positive() && clipped.height() >= 20.0 && clipped.width() >= 20.0 {
         crate::egui_shell::form_ctx::FormCtx::workspace(ui, tokens, sctx.meta).record_visible(
             &resp,
-            crate::egui_shell::FrameInspectEntryInput::new(spec.widget_id, "button", &ak_lbl).command_id(Some("layout.setSpec")).enabled(enabled),
+            crate::egui_shell::FrameInspectEntryInput::new(spec.widget_id, "button", &ak_lbl)
+                .command_id(Some("layout.setSpec"))
+                .enabled(enabled)
+                .disabled_reason(eff_disabled_reason),
         );
     }
     resp
@@ -955,7 +1019,12 @@ fn render_selected_panel_bounds_controls(
     }
 
     let locale = ctx_in.tokens.locale;
-    widgets::subheader_name(ui, tr(locale, "inspector.layout.selected_panel_size"));
+    studio_subheader_with_tooltip(
+        ui,
+        ctx_in.tokens,
+        tr(locale, "inspector.layout.selected_panel_size"),
+        tr(locale, "tooltip.studio.layout.panel_size"),
+    );
     let mut w_pt = matching_draft.as_ref().map_or(bounds.width, |d| d.width_pt);
     let mut h_pt = matching_draft.as_ref().map_or(bounds.height, |d| d.height_pt);
     let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };

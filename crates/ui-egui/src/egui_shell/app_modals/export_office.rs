@@ -17,9 +17,12 @@ use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_foo
 
 fn vector_mode_segments<'a>(locale: &'a str, prefix: &str, current: OoxmlVectorMode) -> Vec<SegmentItem<'a, OoxmlVectorMode>> {
     vec![
-        SegmentItem::new(format!("{prefix}.svg"), tr(locale, "export.ooxml.vector_svg"), OoxmlVectorMode::Svg, current == OoxmlVectorMode::Svg),
-        SegmentItem::new(format!("{prefix}.emf"), tr(locale, "export.ooxml.vector_emf"), OoxmlVectorMode::Emf, current == OoxmlVectorMode::Emf),
-        SegmentItem::new(format!("{prefix}.png"), tr(locale, "export.ooxml.vector_png"), OoxmlVectorMode::Png, current == OoxmlVectorMode::Png),
+        SegmentItem::new(format!("{prefix}.svg"), tr(locale, "export.ooxml.vector_svg"), OoxmlVectorMode::Svg, current == OoxmlVectorMode::Svg)
+            .with_tooltip(tr(locale, "tooltip.app.office.vector_svg")),
+        SegmentItem::new(format!("{prefix}.emf"), tr(locale, "export.ooxml.vector_emf"), OoxmlVectorMode::Emf, current == OoxmlVectorMode::Emf)
+            .with_tooltip(tr(locale, "tooltip.app.office.vector_emf")),
+        SegmentItem::new(format!("{prefix}.png"), tr(locale, "export.ooxml.vector_png"), OoxmlVectorMode::Png, current == OoxmlVectorMode::Png)
+            .with_tooltip(tr(locale, "tooltip.app.office.vector_png")),
     ]
 }
 
@@ -197,7 +200,7 @@ pub(super) fn render_export_pptx_modal(
             let mut draft = app.canvas_dialogs.export_pptx.clone();
             let mut dirty = false;
 
-            form.section_title(tr(locale, "export.pptx.slides_section"));
+            form.section_title_with_tooltip(tr(locale, "export.pptx.slides_section"), tr(locale, "tooltip.app.office.pptx_slides"));
             let items = build_renderable_check_items(doc, &draft.selected_sheet_ids, "export_pptx.sheet");
             if items.is_empty() {
                 form.wrapped_prose(egui::RichText::new(tr(locale, "nav.disabled_need_graph_or_layout")).color(tokens.text_muted));
@@ -209,7 +212,7 @@ pub(super) fn render_export_pptx_modal(
             }
 
             form.ui.add_space(10.0);
-            form.section_title(tr(locale, "export.pptx.slide_size"));
+            form.section_title_with_tooltip(tr(locale, "export.pptx.slide_size"), tr(locale, "tooltip.app.office.pptx_size"));
             let size_items = [
                 SegmentItem::new(
                     "export_pptx.size.16x9",
@@ -232,18 +235,19 @@ pub(super) fn render_export_pptx_modal(
             }
 
             form.ui.add_space(8.0);
-            if form.modal_checkbox(
+            if form.modal_checkbox_with_tooltip(
                 "export_pptx.include_titles",
                 tr(locale, "export.pptx.include_titles"),
                 draft.include_titles,
                 &ControlEnablement::enabled(),
+                tr(locale, "tooltip.app.office.pptx_titles"),
             ) {
                 draft.include_titles = !draft.include_titles;
                 dirty = true;
             }
 
             form.ui.add_space(10.0);
-            form.section_title(tr(locale, "export.ooxml.vector_mode"));
+            form.section_title_with_tooltip(tr(locale, "export.ooxml.vector_mode"), tr(locale, "tooltip.app.office.vector_mode"));
             let vec_items = vector_mode_segments(locale, "export_pptx.vector", draft.vector_mode);
             if let Some(chosen) = form.segmented_row(vec_items)
                 && chosen != draft.vector_mode
@@ -314,7 +318,7 @@ pub(super) fn render_export_docx_modal(
             }
 
             form.ui.add_space(10.0);
-            form.section_title(tr(locale, "export.docx.figures_section"));
+            form.section_title_with_tooltip(tr(locale, "export.docx.figures_section"), tr(locale, "tooltip.app.office.docx_figures"));
             let fig_items = build_renderable_check_items(doc, &draft.selected_figure_ids, "export_docx.figure");
             if fig_items.is_empty() {
                 form.wrapped_prose(egui::RichText::new(tr(locale, "export.docx.no_figures")).color(tokens.text_muted));
@@ -326,7 +330,7 @@ pub(super) fn render_export_docx_modal(
             }
 
             form.ui.add_space(10.0);
-            form.section_title(tr(locale, "export.docx.results_section"));
+            form.section_title_with_tooltip(tr(locale, "export.docx.results_section"), tr(locale, "tooltip.app.office.docx_results"));
             if doc.result_sheets.is_empty() {
                 form.wrapped_prose(egui::RichText::new(tr(locale, "export.docx.no_results")).color(tokens.text_muted));
             } else {
@@ -352,11 +356,12 @@ pub(super) fn render_export_docx_modal(
             let has_exportable_results = ExportDocxState::has_exportable_results(doc);
             let methods_enablement =
                 if has_exportable_results { ControlEnablement::enabled() } else { ControlEnablement::disabled(tr(locale, "export.docx.no_results")) };
-            if form.modal_checkbox(
+            if form.modal_checkbox_with_tooltip(
                 "export_docx.include_methods",
                 tr(locale, "export.docx.include_methods"),
                 draft.include_methods && has_exportable_results,
                 &methods_enablement,
+                tr(locale, "tooltip.app.office.docx_methods"),
             ) {
                 draft.include_methods = !draft.include_methods;
                 dirty = true;
@@ -369,13 +374,15 @@ pub(super) fn render_export_docx_modal(
                         tr(locale, "export.docx.scope_methods"),
                         DocxMethodsScopeChoice::Methods,
                         draft.methods_scope == DocxMethodsScopeChoice::Methods,
-                    ),
+                    )
+                    .with_tooltip(tr(locale, "tooltip.app.office.docx_scope_methods")),
                     SegmentItem::new(
                         "export_docx.scope.full",
                         tr(locale, "export.docx.scope_full"),
                         DocxMethodsScopeChoice::Full,
                         draft.methods_scope == DocxMethodsScopeChoice::Full,
-                    ),
+                    )
+                    .with_tooltip(tr(locale, "tooltip.app.office.docx_scope_full")),
                 ];
                 if let Some(chosen) = form.segmented_row(scope_items)
                     && chosen != draft.methods_scope
@@ -387,7 +394,7 @@ pub(super) fn render_export_docx_modal(
 
             if !draft.resolved_figure_ids(doc).is_empty() {
                 form.ui.add_space(10.0);
-                form.section_title(tr(locale, "export.ooxml.vector_mode"));
+                form.section_title_with_tooltip(tr(locale, "export.ooxml.vector_mode"), tr(locale, "tooltip.app.office.vector_mode"));
                 let vec_items = vector_mode_segments(locale, "export_docx.vector", draft.vector_mode);
                 if let Some(chosen) = form.segmented_row(vec_items)
                     && chosen != draft.vector_mode

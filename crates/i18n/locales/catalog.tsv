@@ -2591,6 +2591,66 @@ toolbar.text_box	Text Box	Textfeld	Cuadro texto	Zone texte	テキスト	텍스�
 toolbar.transform	Transform	Transform.	Transformar	Transformer	変換	변환	Transformar	变换	轉換	Trasforma	Transform.	Przekształć	Преобразов.	Dönüştür	Transformer	تحويل	התמרה
 toolbar.undo	Undo	Rückgängig	Deshacer	Annuler	元に戻す	실행 취소	Desfazer	撤销	復原	Annulla	Ongedaan	Cofnij	Отменить	Geri Al	Fortryd	تراجع	בטל
 toolbar.unfreeze	Unfreeze	Auftauen	Descongelar	Défiger	固定解除	고정 해제	Descongelar	解冻	解除凍結	Sblocca	Vrijgeven	Odmróź	Разморозить	Çöz	Optø	إلغاء التجميد	ביטול הקפאה
+tooltip.app.checkpoints.create	Save a named immutable snapshot of the current project inside the file.
+tooltip.app.checkpoints.delete	Permanently remove this saved checkpoint snapshot from the project.
+tooltip.app.checkpoints.restore	Revert the project to this saved checkpoint (undoable via Edit > Undo).
+tooltip.app.checkpoints.saved	Browse, restore, or delete named project snapshots stored in this document.
+tooltip.app.csv_export.decimal	Decimal mark used when formatting floating-point numbers in the exported text file.
+tooltip.app.csv_export.delimiter	Field separator between columns; semicolon pairs cleanly with comma decimals.
+tooltip.app.csv_export.existing_keep	Write new files with numbered suffixes so existing files in the folder remain untouched.
+tooltip.app.csv_export.existing_replace	Overwrite matching CSV files already present in the destination folder.
+tooltip.app.csv_export.tabs	Export a single result tab or combine all tabs into one tidy CSV file.
+tooltip.app.export.color_cmyk	Convert PDF colors to CMYK for commercial journal print proofing.
+tooltip.app.export.color_gray	Export using luminance grayscale values to verify monochrome print legibility.
+tooltip.app.export.color_space	Select the output color profile for the exported figure.
+tooltip.app.export.color_srgb	Standard sRGB color space for screens, slides, and online publication.
+tooltip.app.export.dimensions	Set output resolution (DPI) and physical or pixel dimensions for raster exports.
+tooltip.app.export.fmt_emf	Enhanced Metafile vector format for native insertion into Windows office suites.
+tooltip.app.export.fmt_jpg	Lossy compressed raster image (opaque background; smaller files for photos).
+tooltip.app.export.fmt_pdf	Resolution-independent vector PDF with embedded fonts, ideal for journal submission.
+tooltip.app.export.fmt_png	Lossless raster image with optional transparent background, suited for slides and web.
+tooltip.app.export.fmt_svg	Editable vector SVG with crisp paths and text for illustration tools and web.
+tooltip.app.export.fmt_tiff	High-resolution lossless raster format preferred by print journals.
+tooltip.app.export.format	Vector formats stay sharp at any zoom; raster formats render fixed pixel grids at the chosen DPI.
+tooltip.app.export.journal_width	Set width to a standard journal single, 1.5, or double column while preserving aspect ratio.
+tooltip.app.export.lock_aspect	Keep width and height locked to the figure's aspect ratio when editing either dimension.
+tooltip.app.export.more_options	Show EMF vector export, color space selection, and post-export folder options.
+tooltip.app.export.open_folder	Reveal the exported file in your system file manager after export completes.
+tooltip.app.export.scope	Export only the active sheet or batch-export all sheets selected in the gallery.
+tooltip.app.export.tiff_compression	Lossless compression codec for TIFF files (Deflate or LZW shrinks files with identical pixels).
+tooltip.app.export.transparent_bg	Omit the white paper background so figures composite cleanly onto colored slides (PNG, TIFF, SVG).
+tooltip.app.export.unit	Choose whether width and height are edited in pixels, millimeters, or inches.
+tooltip.app.import.merge	Add imported tables into the current project alongside existing sheets.
+tooltip.app.import.new_window	Open the imported file in a separate window without modifying this project.
+tooltip.app.import.replace	Close the current project and open the imported file as a fresh project.
+tooltip.app.import.warnings_copy	Copy all import warning messages to the clipboard for troubleshooting.
+tooltip.app.office.docx_figures	Select which graphs and page layouts to embed into the Word document.
+tooltip.app.office.docx_methods	Append reproducible statistical methods prose generated from the selected results.
+tooltip.app.office.docx_results	Select completed analysis result sheets to export as native Word tables.
+tooltip.app.office.docx_scope_full	Include full ARRIVE/ICMJE audit details, software version, and assumption diagnostics.
+tooltip.app.office.docx_scope_methods	Include concise manuscript-ready statistical methods paragraphs.
+tooltip.app.office.pptx_size	Choose widescreen 16:9 or classic 4:3 slide dimensions.
+tooltip.app.office.pptx_slides	Select which graphs and page layouts become slides in the presentation.
+tooltip.app.office.pptx_titles	Place each sheet's title as a header text box at the top of its slide.
+tooltip.app.office.vector_emf	Embed vector EMF graphics for wide compatibility with older Office versions.
+tooltip.app.office.vector_mode	Choose how figures are embedded inside Office files: scalable vector or high-DPI raster.
+tooltip.app.office.vector_png	Embed high-resolution 300 DPI PNG bitmaps for identical rendering across all viewers.
+tooltip.app.office.vector_svg	Embed crisp SVG vectors with automatic PNG fallback for modern Office suites.
+tooltip.app.prefs.alt_menu	Allow tapping Alt alone to focus the menu bar (F10 always works).
+tooltip.app.prefs.compact_toolbar	Collapse the toolbar into a single row with compact dropdown groups.
+tooltip.app.prefs.cvd	Preview figures under simulated color-vision deficiency or grayscale print.
+tooltip.app.prefs.nav_nested	Group each analysis result directly beneath its source data table in the Navigator.
+tooltip.app.prefs.nav_separate	Organize Data, Info, Results, Graphs, and Layouts into five top-level Navigator folders.
+tooltip.app.prefs.shortcut_capture	Listen for the next key combination you press to fill the shortcut box.
+tooltip.app.prefs.shortcut_reset_all	Restore every command shortcut in the application to its factory default.
+tooltip.app.prefs.shortcut_ui_only	Filter the list to show only interface and navigation commands.
+tooltip.app.prefs.theme	Choose Light, Dark, or High Contrast (AAA) chrome; figure paper remains white.
+tooltip.app.prefs.ui_scale	Zoom desktop chrome and text between 75% and 300% without changing figure sizes.
+tooltip.app.print.color_space	Color profile sent to the print PDF spooler (sRGB, CMYK, or Grayscale).
+tooltip.app.print.crop_marks	Add corner trim marks around each printed page for press cutting.
+tooltip.app.print.direct_queue	Send the generated print job directly to the selected OS printer queue.
+tooltip.app.print.queue	Choose the system default print spooler or a specific discovered printer.
+tooltip.app.print.system_dialog	Open the operating system's native print dialog for printer-specific driver options.
 tooltip.disabled.close_dialog	Close the active modal dialog first	Schließen Sie zuerst den aktiven Dialog	Cierre primero el cuadro de diálogo activo	Fermez d'abord la boîte de dialogue active	先に表示中のダイアログを閉じてください	먼저 열려 있는 대화 상자를 닫으세요	Feche primeiro a caixa de diálogo ativa	请先关闭当前模态对话框	請先關閉目前的對話框	Chiudi prima la finestra di dialogo attiva	Sluit eerst het actieve dialoogvenster	Najpierw zamknij aktywne okno dialogowe	Сначала закройте активное диалоговое окно	Önce etkin iletişim kutusunu kapatın	Luk først den aktive dialogboks	أغلق مربع الحوار النشط أولاً	סגור תחילה את תיבת הדו-שיח הפעילה
 tooltip.disabled.need_clustering	Run a Clustering analysis first	Führen Sie zuerst eine Clusteranalyse aus	Ejecute primero un análisis de conglomerados	Exécutez d'abord une analyse de clustering	先にクラスター分析を実行してください	먼저 군집 분석을 실행하세요	Execute primeiro uma análise de agrupamento	请先运行聚类分析	請先執行分群分析	Esegui prima un'analisi di clustering	Voer eerst een clusteranalyse uit	Najpierw uruchom analizę skupień	Сначала выполните кластерный анализ	Önce bir kümeleme analizi çalıştırın	Kør først en klyngeanalyse	قم بتشغيل تحليل التجميع أولاً	הפעל תחילה ניתוח אשכולות
 tooltip.disabled.need_data_table	Select a Data table first	Wählen Sie zuerst eine Datentabelle aus	Seleccione primero una tabla de datos	Sélectionnez d'abord un tableau de données	先にデータテーブルを選択してください	먼저 데이터 테이블을 선택하세요	Selecione primeiro uma tabela de dados	请先选择一个数据表	請先選取資料表	Seleziona prima una tabella dati	Selecteer eerst een gegevenstabel	Najpierw wybierz tabelę danych	Сначала выберите таблицу данных	Önce bir veri tablosu seçin	Vælg først en datatabel	حدد جدول بيانات أولاً	בחר תחילה טבלת נתונים
@@ -2611,9 +2671,220 @@ tooltip.disabled.nothing_undo	Nothing to undo	Nichts zum Rückgängigmachen	Nada
 tooltip.disabled.select_command_sheet	Open or select a matching sheet to enable this command	Öffnen oder wählen Sie ein passendes Blatt für diesen Befehl	Abra o seleccione una hoja compatible para habilitar este comando	Ouvrez ou sélectionnez une feuille adaptée pour activer cette commande	このコマンドを有効にするには対応するシートを開いてください	이 명령을 사용하려면 해당 시트를 열거나 선택하세요	Abra ou selecione uma planilha compatível para habilitar este comando	打开或选择匹配的工作表以启用此命令	開啟或選取相符的工作表以啟用此命令	Apri o seleziona un foglio compatibile per abilitare questo comando	Open of selecteer een passend blad om deze opdracht in te schakelen	Otwórz lub wybierz odpowiedni arkusz, aby włączyć to polecenie	Откройте или выберите подходящий лист для выполнения команды	Bu komutu etkinleştirmek için uygun bir sayfa açın veya seçin	Åbn eller vælg et passende ark for at aktivere denne kommando	افتح أو حدد ورقة مطابقة لتفعيل هذا الأمر	פתח או בחר גיליון מתאים כדי להפעיל פקודה זו
 tooltip.disabled.sheet_frozen	Data sheet is frozen (read-only).	Datentabelle ist eingefroren (schreibgeschützt).	La hoja de datos está congelada (solo lectura).	La feuille de données est figée (lecture seule).	データシートは凍結されています（読み取り専用）。	데이터 시트가 잠겨 있습니다(읽기 전용).	A planilha de dados está congelada (somente leitura).	数据表已冻结（只读）。	資料表已凍結（唯讀）。	Il foglio dati è bloccato (sola lettura).	Gegevensblad is bevroren (alleen-lezen).	Arkusz danych jest zamrożony (tylko do odczytu).	Таблица данных заморожена (только чтение).	Veri sayfası dondurulmuş (salt okunur).	Dataarket er frosset (skrivebeskyttet).	ورقة البيانات مجمدة (للقراءة فقط).	גיליון הנתונים מוקפא (לקריאה בלבד).
 tooltip.disabled.sort_linked_region	Cannot sort rows overlapping a linked data region.	Zeilen mit verknüpftem Datenbereich können nicht sortiert werden.	No se pueden ordenar filas que se superponen con una región vinculada.	Impossible de trier des lignes chevauchant une zone liée.	リンクされたデータ領域と重なる行は並べ替えできません。	연결된 데이터 영역과 겹치는 행은 정렬할 수 없습니다.	Não é possível ordenar linhas sobrepostas a uma região vinculada.	无法对与链接数据区域重叠的行进行排序。	無法對與連結資料區域重疊的列進行排序。	Impossibile ordinare righe sovrapposte a una regione collegata.	Kan rijen die overlappen met een gekoppeld gebied niet sorteren.	Nie można sortować wierszy nakładających się na połączony obszar.	Невозможно отсортировать строки, пересекающиеся со связанной областью.	Bağlantılı veri bölgesiyle çakışan satırlar sıralanamaz.	Kan ikke sortere rækker, der overlapper et sammenkædet dataområde.	لا يمكن فرز الصفوف المتداخلة مع منطقة بيانات مرتبطة.	לא ניתן למיין שורות החופפות לאזור נתונים מקושר.
+tooltip.graph.apply_pipeline.donor	Choose the source data sheet whose linked analyses, graphs, or layouts will be copied.
+tooltip.graph.apply_pipeline.opt_analyses	Clone linked analysis sheets from the donor onto each selected target data table.
+tooltip.graph.apply_pipeline.opt_graphs	Clone linked graph sheets and formatting from the donor onto each target table.
+tooltip.graph.apply_pipeline.opt_layouts	Clone linked page layouts referencing the donor's graphs onto each target.
+tooltip.graph.apply_pipeline.opt_replace_uninit	Replace untouched default graphs on target tables instead of creating duplicates.
+tooltip.graph.apply_pipeline.opt_reset_axes	Reset manual axis min/max bounds so cloned graphs auto-scale to each target's data.
+tooltip.graph.apply_pipeline.targets	Select compatible data tables that will receive the cloned workflow.
+tooltip.graph.bubble.color_categorical	Assign discrete palette colors by category levels in the chosen column.
+tooltip.graph.bubble.color_continuous	Map numeric column values smoothly across a continuous color ramp.
+tooltip.graph.bubble.color_mode	Choose whether marker color is fixed, mapped to categories, or scaled continuously.
+tooltip.graph.bubble.color_uniform	Draw all points with a single uniform fill color.
+tooltip.graph.bubble.confidence_ellipses	Draw 95% bivariate confidence ellipses around each categorical group.
+tooltip.graph.bubble.convex_hulls	Draw minimal convex polygons enclosing the points of each categorical group.
+tooltip.graph.bubble.label_column	Display text labels from a table column next to each plotted point.
+tooltip.graph.bubble.mode_categorical	Summarize the Y variable by X categories using box-and-whisker summaries.
+tooltip.graph.bubble.mode_scatter	Plot each row as a point positioned by X and Y with optional color, size, and label channels.
+tooltip.graph.bubble.plot_mode	Choose between a multivariate bubble scatter plot and a categorical summary plot.
+tooltip.graph.bubble.size_variable	Scale bubble radii proportionally to a numeric variable column instead of using a constant radius.
+tooltip.graph.cgt.eb_ci95	95% confidence interval for the group mean.
+tooltip.graph.cgt.eb_iqr	Interquartile range (25th to 75th percentile).
+tooltip.graph.cgt.eb_range	Full data span from minimum to maximum.
+tooltip.graph.cgt.eb_sd	Standard deviation showing spread of individual observations.
+tooltip.graph.cgt.eb_sem	Standard error of the mean (SD divided by sqrt(n)).
+tooltip.graph.cgt.error_bars	Choose which dispersion or uncertainty interval to draw on summary points and bars.
+tooltip.graph.cgt.show_all	Display every graph family, including formats requiring a different table layout.
+tooltip.graph.cgt.sum_geomean	Geometric mean, suited for positive log-normal or ratio data.
+tooltip.graph.cgt.sum_mean	Arithmetic mean of replicates in each group.
+tooltip.graph.cgt.sum_median	Sample median (50th percentile), robust to skewed data and outliers.
+tooltip.graph.cgt.summary	Select the central tendency statistic plotted for replicate groups.
+tooltip.graph.cgt.survival_curve	Draw Kaplan-Meier curves as exact step functions or point-to-point polylines.
+tooltip.graph.cgt.survival_error	Show Greenwood standard error or 95% confidence bands around survival curves.
+tooltip.graph.cgt.survival_y	Choose whether the vertical axis shows percent survival, cumulative events, or survival fraction.
+tooltip.graph.create.kind	Select the graph layout family; Auto matches the source table's structure.
+tooltip.graph.create.one_per_ds	Create a separate graph sheet for each data set column in the source table.
+tooltip.graph.create.source	Choose which data or result sheet provides the plotted values.
+tooltip.graph.embedded_table.bold_headers	Render column and row header cells in bold typography.
+tooltip.graph.embedded_table.border_color	Color used for the outer border and interior table gridlines.
+tooltip.graph.embedded_table.fill	Background paper fill behind table cells, or transparent to show the canvas.
+tooltip.graph.embedded_table.gridlines	Stroke width of interior cell separator lines (0 pt hides gridlines).
+tooltip.graph.embedded_table.outer_border	Stroke width of the rectangle framing the embedded table.
+tooltip.graph.embedded_table.show_col_titles	Include the table's column headers in the embedded canvas table.
+tooltip.graph.embedded_table.show_row_titles	Include row labels in the first column of the embedded table.
+tooltip.graph.embedded_table.transpose	Swap table rows and columns inside the embedded view without changing source data.
+tooltip.graph.eq.bordered	Draw a framed callout box behind the equation annotation.
+tooltip.graph.eq.display_mode	Show either fitted parameter numbers or symbolic variable names.
+tooltip.graph.eq.result	Link the equation callout to a regression ResultSheet so it updates on recalculation.
+tooltip.graph.eq.substituted	Insert the equation with best-fit numerical parameter estimates substituted.
+tooltip.graph.eq.symbolic	Insert the algebraic model formula using parameter symbols.
+tooltip.graph.equalize.explicit	Scale all selected graph panels to the exact percentage specified below.
+tooltip.graph.equalize.largest	Match all selected panels to the largest scale among them.
+tooltip.graph.equalize.mode	Choose how graph panel magnification is unified across the page layout.
+tooltip.graph.equalize.panels	Toggle which graph panels on the layout participate in scale equalization.
+tooltip.graph.equalize.smallest	Match all selected panels to the smallest scale so text and symbols stay proportional.
+tooltip.graph.format_image.border	Draw a stroked frame around the cropped image bounds.
+tooltip.graph.format_image.crop	Trim edges non-destructively from the image; original pixels remain intact.
+tooltip.graph.format_image.lock_aspect	Keep width and height proportional when resizing the image.
+tooltip.graph.format_image.position_size	Set canvas position, physical dimensions, and rotation angle for the embedded image.
+tooltip.graph.format_image.rotation	Rotate the image clockwise in degrees around its center.
+tooltip.graph.layout.align_origins	Align X and Y axis origins across panels in the same row or column.
+tooltip.graph.layout.auto_arrange	Reflow all live graph panels into the selected row-by-column grid.
+tooltip.graph.layout.badges	Automatically label panels with sequential manuscript letters (A, B, C or a, b, c).
+tooltip.graph.layout.grid	Configure how many rows and columns Auto-Arrange uses to tile graph panels.
+tooltip.graph.layout.orientation	Toggle the page layout between portrait and landscape orientation.
+tooltip.graph.layout.preset	Set page dimensions to a standard journal column width or full-page paper size.
+tooltip.graph.pairwise.auto_add	Populate significance brackets automatically from the linked pairwise comparison result.
+tooltip.graph.pairwise.bracket_style	Choose the geometric line style used to draw pairwise comparison brackets.
+tooltip.graph.pairwise.cld_ordering	Order compact letter assignments starting from the highest or lowest group mean.
+tooltip.graph.pairwise.cld_uppercase	Display compact letter display labels in uppercase (A, AB) instead of lowercase (a, ab).
+tooltip.graph.pairwise.display_mode	Display pairwise test results as significance brackets, compact letters (CLD), or both.
+tooltip.graph.pairwise.hide_ns	Omit brackets for pairs that do not meet the significance threshold.
+tooltip.graph.pairwise.labels	Label brackets with significance stars or exact numeric p/q values.
+tooltip.graph.selected_points.clear	Remove per-point visual overrides so selected points inherit series defaults again.
+tooltip.graph.selected_points.color	Override the marker fill and outline color for the selected points only.
+tooltip.graph.selected_points.hidden	Hide selected points on the graph while keeping them in the data table and analyses.
+tooltip.graph.selected_points.symbol	Override the marker shape for the selected points only.
 tooltip.home.summary	Open or toggle Start Hub and recent projects	Startbereich und aktuelle Projekte öffnen oder umschalten	Abrir o alternar el centro de inicio y proyectos recientes	Ouvrir ou basculer l'accueil et les projets récents	スタートハブと最近のプロジェクトを開閉	시작 허브 및 최근 프로젝트 열기/전환	Abrir ou alternar a tela inicial e projetos recentes	打开或切换起始中心与最近项目	開啟或切換起始中心與最近專案	Apri o attiva la schermata iniziale e i progetti recenti	Startscherm en recente projecten openen of sluiten	Otwórz lub przełącz centrum startowe i ostatnie projekty	Открыть или скрыть стартовый экран и недавние проекты	Başlangıç Merkezini ve son projeleri aç veya kapat	Åbn eller luk startsiden og seneste projekter	فتح أو تبديل مركز البدء والمشاريع الأخيرة	פתח או החלף את מסך הפתיחה והפרויקטים האחרונים
+tooltip.import.convert.allow_lossy	Permit conversion even if incompatible subcolumns or X values must be dropped.
+tooltip.import.convert.preview_only	Inspect preserved and dropped cell counts without modifying the data table.
+tooltip.import.convert.subcolumns	Configure how replicate or pre-summarized subcolumns are structured within each data set.
+tooltip.import.convert.target_kind	Choose the CurveBook table archetype that best matches your experimental design.
+tooltip.import.disabled.anchor_col_min	Anchor column is already at column 1.
+tooltip.import.disabled.anchor_row_min	Anchor row is already at row 1.
+tooltip.import.disabled.col_window_unstack	Column window is disabled while Unstack / Pivot by group column is active.
+tooltip.import.disabled.convert_apply_first	Apply the table format conversion first before changing subcolumn layout.
+tooltip.import.disabled.convert_column_single	Column tables store a single column per group without subcolumns.
+tooltip.import.disabled.convert_frozen	Unfreeze this data sheet first to change its subcolumn layout.
+tooltip.import.disabled.convert_rep_max	Maximum replicate subcolumn count reached.
+tooltip.import.disabled.convert_rep_min	At least 1 replicate subcolumn is required.
+tooltip.import.disabled.empty_result_sheet	This result sheet has no tabular rows available to import.
+tooltip.import.disabled.empty_result_tab	This result tab contains no rows.
+tooltip.import.disabled.external_paths_blocked	External host file paths are blocked by the active security policy.
+tooltip.import.disabled.first_step	Already on the first step of the import wizard.
+tooltip.import.disabled.fix_parse_errors	Resolve the parse or unstack error above before importing.
+tooltip.import.disabled.group_col_min	Group column is already at column 1.
+tooltip.import.disabled.last_step	Already on the final step; click Import to commit.
+tooltip.import.disabled.load_xlsx_path	Enter an .xlsx file path first to load its worksheets.
+tooltip.import.disabled.no_xlsx_sheets	Load an .xlsx workbook with worksheets first.
+tooltip.import.disabled.val_col_min	Value column is already at the lowest available column index.
+tooltip.import.reshape.delimiter	Column delimiter separating fields in the pasted tidy-long text.
+tooltip.import.reshape.mode	Choose 96-well or 384-well microplate reshaping, or pivot tidy long-format rows into columns.
+tooltip.import.reshape.subtract_blank	Subtract the mean of wells marked Blank from treatment wells during import.
+tooltip.import.reshape.target_kind	Select the CurveBook table format created from the reshaped data.
+tooltip.import.wizard.add_note	Append a brief summary of source, encoding, dimensions, and reshape settings to the Info sheet.
+tooltip.import.wizard.asterisk_excl	Import values ending with * (such as 45.6*) as excluded data cells while keeping the underlying number.
+tooltip.import.wizard.block_reshape	Reflow flat or plate-reader blocks into structured rows and columns during import.
+tooltip.import.wizard.col_split	Optionally split rows into multiple sheets by a column's values or keep only rows matching one value.
+tooltip.import.wizard.col_window	Restrict imported columns to a 0-based inclusive start..end range.
+tooltip.import.wizard.decimal	Decimal separator used to parse numbers (period for 1.25 or comma for 1,25).
+tooltip.import.wizard.decimate	Keep every K-th row to downsample dense time-series or instrument logs.
+tooltip.import.wizard.delimiter	Character separating columns in the delimited text source.
+tooltip.import.wizard.encoding	Text character encoding used to decode imported bytes without corrupting non-ASCII labels.
+tooltip.import.wizard.extract_metadata	Parse leading key:value preamble lines into structured Info sheet constants.
+tooltip.import.wizard.fill_merged	Repeat the top-left value across every cell of a merged Excel range.
+tooltip.import.wizard.header_rows	Number of leading rows treated as column titles (multi-row headers collapse automatically).
+tooltip.import.wizard.live_link	Link imported cells to the source sheet so upstream edits can refresh downstream data.
+tooltip.import.wizard.metadata_heading	Attach optional lineage identifiers and audit notes recorded for reproducibility.
+tooltip.import.wizard.missing_sentinels	Comma-separated tokens (such as NA, NaN, .) imported as empty missing cells instead of literal text.
+tooltip.import.wizard.origin	Choose whether data comes from the clipboard or an existing sheet in this project.
+tooltip.import.wizard.placement	Choose how imported rows and columns are written relative to the anchor cell.
+tooltip.import.wizard.propagate_headers	Use the first row as table column headers instead of numeric data.
+tooltip.import.wizard.record_info	Write source origin and audit notes into the project Info sheet.
+tooltip.import.wizard.reset_defaults	Reset all import wizard parsing, filter, placement, and metadata options to defaults.
+tooltip.import.wizard.row_match_drop	Omit the matched filter column itself from the imported table.
+tooltip.import.wizard.row_titles	Treat the first worksheet column as row titles rather than data values.
+tooltip.import.wizard.row_window	Restrict imported rows to a 0-based inclusive start..end range.
+tooltip.import.wizard.save_preset	Remember these import wizard settings as your default for subsequent imports in this session.
+tooltip.import.wizard.skip_blanks	Collapse empty spacer rows so contiguous data rows stay compact.
+tooltip.import.wizard.text_filter	Keep only rows containing this case-insensitive substring (static import).
+tooltip.import.wizard.transpose	Swap rows and columns before placing data into the target table.
+tooltip.import.wizard.unstack	Pivot long-format (Group, Value) rows into separate side-by-side columns per group.
+tooltip.import.wizard.xlsx_cell_range	Optional Excel A1 range (e.g. B4:M11) to import instead of the entire worksheet.
+tooltip.import.wizard.xlsx_merge	Add selected worksheets to the current project instead of opening a new project.
+tooltip.import.wizard.xlsx_skip_rows	Skip this many leading rows before reading headers and data.
 tooltip.overflow.summary	Show remaining toolbar commands	Weitere Symbolleistenbefehle anzeigen	Mostrar comandos restantes de la barra	Afficher les autres commandes de la barre	残りのツールバーコマンドを表示	나머지 도구 모음 명령 표시	Mostrar comandos restantes da barra	显示其余工具栏命令	顯示其餘工具列命令	Mostra gli altri comandi della barra	Overige werkbalkopdrachten tonen	Pokaż pozostałe polecenia paska narzędzi	Показать остальные команды панели	Diğer araç çubuğu komutlarını göster	Vis resterende værktøjslinjekommandoer	إظهار بقية أوامر شريط الأدوات	הצג את שאר פקודות סרגל הכלים
 tooltip.split.summary	Compare two sheets side by side	Zwei Blätter nebeneinander vergleichen	Comparar dos hojas lado a lado	Comparer deux feuilles côte à côte	2つのシートを並べて比較	두 시트를 나란히 비교	Comparar duas planilhas lado a lado	并排比较两个工作表	並排比較兩個工作表	Confronta due fogli affiancati	Twee bladen naast elkaar vergelijken	Porównaj dwa arkusze obok siebie	Сравнить два листа рядом	İki sayfayı yan yana karşılaştır	Sammenlign to ark side om side	مقارنة ورقتين جنبًا إلى جنب	השווה שני גיליונות זה לצד זה
+tooltip.studio.annotations.advanced	Configure display modes for linked model equation annotations.
+tooltip.studio.annotations.custom	Manage text callouts, arrows, shapes, embedded tables, equations, and images on this graph.
+tooltip.studio.annotations.pairwise	Display post-hoc pairwise comparisons as significance brackets or compact letter display (CLD).
+tooltip.studio.axes.additional_ticks	Add custom labeled ticks, reference gridlines, threshold rules, or shaded background zones.
+tooltip.studio.axes.advanced	Configure specialized transforms, broken axis segments, tick formatting, minor ticks, and typography.
+tooltip.studio.axes.asinh_scale	Characteristic scale factor s for inverse hyperbolic sine (asinh(x / s)); linear near zero and logarithmic for large |x|.
+tooltip.studio.axes.broken_segments	Split an axis into up to 3 discontinuous segments to compress empty gaps between data clusters.
+tooltip.studio.axes.disabled.aspect_broken	Data aspect lock requires unbroken single-segment X and Y axes.
+tooltip.studio.axes.frame	Choose the axis spine arrangement around the plot area.
+tooltip.studio.axes.heading	Select X, Left Y, or secondary Right Y2 axis to configure scale, range, and ticks.
+tooltip.studio.axes.length_share	Relative visual proportion of the axis allocated to the selected broken segment.
+tooltip.studio.axes.major_interval	Spacing between major axis tick marks; leave empty for automatic nice intervals.
+tooltip.studio.axes.minor_ticks	Number of evenly spaced minor ticks drawn between consecutive major ticks (0 to 10).
+tooltip.studio.axes.range	Set manual minimum and maximum axis bounds, or click Auto to fit data automatically.
+tooltip.studio.axes.scale	Transform axis coordinates using Linear, Base-10 log, Base-2 log, or Natural log.
+tooltip.studio.axes.show_tick_labels	Show or hide numeric and categorical labels beside major tick marks.
+tooltip.studio.axes.symlog_linthresh	Linear threshold around zero for Symlog10: values in [-linthresh, +linthresh] scale linearly, larger magnitudes logarithmically.
+tooltip.studio.canvas.heading	Configure figure paper dimensions, background fill, grayscale print preview, and embedded media.
+tooltip.studio.data.advanced	Configure symbol visibility, replicate trajectories, border/error strokes, Right Y2 binding, and CVD simulation.
+tooltip.studio.data.axis_position	Bind this series to Left Y or Right Y2 and nudge its horizontal position.
+tooltip.studio.data.bar_width	Set an explicit bar width in points or leave Automatic to size bars by available category space.
+tooltip.studio.data.cvd_section	Preview how the current color palette appears under color-vision deficiency or grayscale printing.
+tooltip.studio.data.disabled.bar_auto	Disable Automatic bar width first to set a custom bar width.
+tooltip.studio.data.disabled.no_line	Select a connecting line style first to adjust line width.
+tooltip.studio.data.disabled.no_symbols	Enable Show symbols in Advanced to edit symbol size and fill.
+tooltip.studio.data.error_bars	Display replicate dispersion or confidence intervals (SD, SEM, 95% CI, IQR, or Range).
+tooltip.studio.data.estimation	Configure effect size metric, comparison pairing, bootstrap curve, and paired slope lines.
+tooltip.studio.data.estimation_bootstrap	Show the nonparametric bootstrap sampling distribution curve for the effect size.
+tooltip.studio.data.estimation_comparison	Choose how groups are paired against controls or adjacent columns in the estimation plot.
+tooltip.studio.data.estimation_effect	Effect size statistic plotted in the estimation panel (mean/median difference, Hedges' g, or Cliff's delta).
+tooltip.studio.data.estimation_paired	Connect matched observations across groups with individual slope lines.
+tooltip.studio.data.forest_diamond	Display the pooled meta-analysis summary diamond at the bottom of the forest plot.
+tooltip.studio.data.grouped_arrangement	Arrange sub-groups side-by-side (Interleaved), split into clusters (Separated), stacked, or overlaid.
+tooltip.studio.data.half_violin	Draw a half-violin density curve paired with jittered individual data points (raincloud).
+tooltip.studio.data.line	Configure connecting line dash pattern and stroke thickness for the selected series.
+tooltip.studio.data.lines_strokes	Toggle symbols, replicate connecting trajectories, bar outlines, and error-bar stroke weight.
+tooltip.studio.data.plot_overrides	Toggle plot-specific visual elements such as half-violin rainclouds or forest pooled diamonds.
+tooltip.studio.data.regression_overlay	Overlay a fitted regression curve and optional confidence/prediction bands onto this XY series.
+tooltip.studio.data.series	Choose an individual series or All series to edit color, opacity, markers, lines, and error bars.
+tooltip.studio.data.show_raw_data	Overlay individual replicate observations on top of summary bars, boxes, or error bars.
+tooltip.studio.data.show_symbols	Toggle data point markers on or off while keeping connecting lines and error bars intact.
+tooltip.studio.data.survival_at_risk	Display the number-at-risk table aligned beneath the Kaplan-Meier survival axis.
+tooltip.studio.data.symbol	Customize marker shape, point size, and fill style for the selected series.
+tooltip.studio.data.volcano	Set significance and fold-change cutoffs, hit-count badges, and automatic point labeling.
+tooltip.studio.data.volcano_hit_counts	Display counts of up-regulated, down-regulated, and non-significant features on the plot.
+tooltip.studio.data.volcano_label_mode	Choose whether to label top-ranked hits automatically, only pinned points, or no points.
+tooltip.studio.data.volcano_label_rank	Rank top hits by combined score, statistical significance (-log10 p), or fold-change magnitude.
+tooltip.studio.heatmap.color_mapping	Choose the perceptually uniform colormap, direction, and numeric range mapped to cell colors.
+tooltip.studio.heatmap.labels_borders	Toggle in-cell numeric annotations, axis label sources, tick rotation, and cell border gaps.
+tooltip.studio.layout.add_graph	Add existing project graphs as live linked panels on this page layout.
+tooltip.studio.layout.align_badges	Align plot axes across panels and add manuscript figure letters (A, B, C).
+tooltip.studio.layout.disabled.margin_max	Maximum page margin (40 mm) reached.
+tooltip.studio.layout.disabled.margin_min	Minimum page margin (2 mm) reached.
+tooltip.studio.layout.disabled.panel_max	Maximum panel dimension (2000 pt) reached.
+tooltip.studio.layout.disabled.panel_min	Minimum panel dimension (24 pt) reached.
+tooltip.studio.layout.dpi_snap	Set target raster preview DPI and toggle magnetic edge snapping when dragging panels.
+tooltip.studio.layout.grid	Tile placed panels evenly into a uniform row-by-column grid.
+tooltip.studio.layout.journal_presets	Resize the layout page to standard scientific journal column widths or paper sizes.
+tooltip.studio.layout.orient_margins	Switch page orientation and adjust outer page margins used when reflowing panels.
+tooltip.studio.layout.panel_size	Adjust width and height of the selected layout panel in points (drag value or click to type).
+tooltip.studio.layout.section_arrange	Grid tiling, axis alignment, panel sizing, z-order stacking, and shared page legends.
+tooltip.studio.layout.section_insert	Insert or format images, embedded result tables, and alignment grid overlays.
+tooltip.studio.layout.section_page	Configure journal width presets, page orientation, margins, DPI, and snap guides.
+tooltip.studio.layout.zorder_scaling	Change front-to-back panel stacking order or equalize graph scaling across panels.
+tooltip.studio.legend.border	Draw a crisp border rectangle framing the legend entries.
+tooltip.studio.legend.heading	Control legend visibility, border framing, anchor placement, and custom series names.
+tooltip.studio.legend.show	Show or hide the figure legend on this graph.
+tooltip.studio.mv.channels	Map Multiple Variables table columns onto X, Y, color, and bubble size channels.
+tooltip.studio.mv.color_clamp	Clamp continuous color mapping to explicit Min/Max bounds instead of full data range.
+tooltip.studio.mv.column_vars	Click any column chip to insert its [Variable] reference into the formula.
+tooltip.studio.mv.formula_expr	Enter an arithmetic or statistical column expression using [Column Name] references.
+tooltip.studio.mv.func_ref	Search and click built-in mathematical or statistical functions to insert them.
+tooltip.studio.mv.layer_overlays	Add 95% confidence ellipses or convex hulls around categorical clusters.
+tooltip.studio.mv.level_order	Control how categorical levels are ordered on axes, legends, and statistical tables.
+tooltip.studio.mv.select_var	Choose a variable column to edit its formula, semantic role, or categorical level order.
+tooltip.studio.results.copy_reviewer	Copy this ready-to-paste reviewer explanation sentence to the clipboard.
+tooltip.studio.results.tab_assumptions	Review statistical assumption checks, diagnostic metrics, and default method rationales.
+tooltip.studio.results.tab_methods	Generate, preview, and copy reproducible manuscript methods text for this analysis.
+tooltip.studio.results.why_default	Expand plain-English explanations for why CurveBook selects this default statistical method.
 transform.extract.arrangement_hint	Assign source variables to target table roles	Quellvariablen den Rollen der Zieltabelle zuweisen	Asignar variables de origen a los roles de la tabla destino	Attribuer les variables source aux rôles de la table cible	元変数を出力先の表の役割に割り当てます	원본 변수를 대상 표 역할에 할당	Atribuir variáveis de origem aos papéis da tabela de destino	将源变量分配到目标表角色	將來源變數指派至目標表角色	Assegna le variabili di origine ai ruoli della tabella di destinazione	Wijs bronvariabelen toe aan doeltabelrollen	Przypisz zmienne źródłowe do ról tabeli docelowej	Назначьте исходные переменные ролям целевой таблицы	Kaynak değişkenleri hedef tablo rollerine atayın	Tildel kildevariabler til måltabellens roller	عيّن المتغيرات المصدرية لأدوار الجدول المستهدف	שייך משתני מקור לתפקידי טבלת היעד
 transform.extract.checklist_hint	Select columns to include in the output table	Spalten für die Ausgabetabelle auswählen	Seleccionar columnas para incluir en la tabla de salida	Sélectionner les colonnes à inclure dans la table de sortie	出力表に含める列を選択	출력 표에 포함할 열 선택	Selecionar colunas a incluir na tabela de saída	选择要包含在输出表中的列	選取要包含於輸出表中的欄	Seleziona le colonne da includere nella tabella di output	Selecteer kolommen voor de uitvoertabel	Wybierz kolumny do uwzględnienia w tabeli wynikowej	Выберите столбцы для включения в выходную таблицу	Çıktı tablosuna dahil edilecek sütunları seçin	Vælg kolonner, der skal medtages i outputtabellen	اختر الأعمدة المراد تضمينها في جدول الإخراج	בחר עמודות לכלול בטבלת הפלט
 transform.extract.complete_rows_only	Complete rows only	Nur vollständige Zeilen	Solo filas completas	Lignes complètes uniquement	欠損のない行のみ	완전한 행만	Apenas linhas completas	仅保留完整行	僅保留完整列	Solo righe complete	Alleen volledige rijen	Tylko pełne wiersze	Только полные строки	Yalnızca tam satırlar	Kun komplette rækker	الصفوف المكتملة فقط	שורות מלאות בלבד

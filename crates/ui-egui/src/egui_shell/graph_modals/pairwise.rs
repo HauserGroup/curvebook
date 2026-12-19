@@ -9,7 +9,7 @@ use crate::i18n::tr;
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
-use super::helpers::{ButtonEntry, GraphModalCtx, record_button};
+use super::helpers::{ButtonEntry, GraphModalCtx, modal_label_with_tooltip, record_button, record_button_with_tooltip};
 use super::state::GraphModalEguiState;
 
 pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState, gctx: &mut GraphModalCtx<'_>) {
@@ -18,7 +18,7 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
 
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        if record_button(
+        if record_button_with_tooltip(
             ui,
             gctx.meta,
             ButtonEntry {
@@ -30,6 +30,7 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
                 disabled_reason: draft.available_result_ids.is_empty().then_some("Run pairwise statistical comparison first"),
             },
             gctx.tokens,
+            tr(gctx.locale, "tooltip.graph.pairwise.auto_add"),
         )
         .clicked()
             && !draft.available_result_ids.is_empty()
@@ -37,11 +38,13 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
             draft.auto_add_from_analysis(gctx.app.document());
             dirty = true;
         }
-        if gctx.form(ui).modal_checkbox(
+        let hide_ns_tip = tr(gctx.locale, "tooltip.graph.pairwise.hide_ns");
+        if gctx.form(ui).modal_checkbox_with_tooltip(
             "pairwise.hide_non_significant",
             "Hide Non-Significant",
             draft.hide_non_significant,
             &ControlEnablement::enabled(),
+            hide_ns_tip,
         ) {
             draft.hide_non_significant = !draft.hide_non_significant;
             draft.brackets_dirty = true;
@@ -52,7 +55,7 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        ui.label(tr(gctx.locale, "pairwise.display_mode"));
+        modal_label_with_tooltip(ui, gctx.tokens, tr(gctx.locale, "pairwise.display_mode"), tr(gctx.locale, "tooltip.graph.pairwise.display_mode"));
         for (lbl, mode) in [
             ("Brackets Only", PairwiseDisplayMode::BracketsOnly),
             ("CLD Only", PairwiseDisplayMode::CompactLetterDisplayOnly),
@@ -83,7 +86,7 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        ui.label(tr(gctx.locale, "pairwise.bracket_style"));
+        modal_label_with_tooltip(ui, gctx.tokens, tr(gctx.locale, "pairwise.bracket_style"), tr(gctx.locale, "tooltip.graph.pairwise.bracket_style"));
         for (lbl, st) in [
             ("Square", BracketStyle::Square),
             ("Half Tick", BracketStyle::HalfTick),
@@ -110,7 +113,7 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
                 dirty = true;
             }
         }
-        ui.label(tr(gctx.locale, "pairwise.labels"));
+        modal_label_with_tooltip(ui, gctx.tokens, tr(gctx.locale, "pairwise.labels"), tr(gctx.locale, "tooltip.graph.pairwise.labels"));
         for (lbl, lm) in [("Stars", BracketLabelMode::SummaryStars), ("Numeric p/q", BracketLabelMode::NumericPOrQ)] {
             if record_button(
                 ui,
@@ -178,12 +181,15 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
         }
 
         let cld_en = cld_reason.map_or_else(ControlEnablement::enabled, ControlEnablement::disabled);
-        if gctx.form(ui).modal_checkbox("pairwise.cld_uppercase", "Uppercase CLD Letters (A, AB)", draft.cld_uppercase, &cld_en) && cld_enabled {
+        let cld_tip = tr(gctx.locale, "tooltip.graph.pairwise.cld_uppercase");
+        if gctx.form(ui).modal_checkbox_with_tooltip("pairwise.cld_uppercase", "Uppercase CLD Letters (A, AB)", draft.cld_uppercase, &cld_en, cld_tip)
+            && cld_enabled
+        {
             draft.cld_uppercase = !draft.cld_uppercase;
             dirty = true;
         }
         let desc = draft.cld_ordering == CldOrdering::DescendingMean;
-        if record_button(
+        if record_button_with_tooltip(
             ui,
             gctx.meta,
             ButtonEntry {
@@ -195,6 +201,7 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
                 disabled_reason: cld_reason,
             },
             gctx.tokens,
+            tr(gctx.locale, "tooltip.graph.pairwise.cld_ordering"),
         )
         .clicked()
             && cld_enabled

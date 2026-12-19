@@ -4,11 +4,12 @@ use curvebook_doc::EquationDisplayMode;
 use curvebook_math::SafeClamp;
 use egui::Ui;
 
+use crate::i18n::tr;
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::UiIntent;
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
-use super::helpers::{ButtonEntry, GraphModalCtx, record_button};
+use super::helpers::{ButtonEntry, GraphModalCtx, modal_label_with_tooltip, record_button, record_button_with_tooltip};
 use super::state::GraphModalEguiState;
 
 pub(super) fn render_insert_equation_body(ui: &mut Ui, state: &mut GraphModalEguiState, gctx: &mut GraphModalCtx<'_>) {
@@ -18,7 +19,7 @@ pub(super) fn render_insert_equation_body(ui: &mut Ui, state: &mut GraphModalEgu
     } else {
         ui.horizontal_wrapped(|ui| {
             ui.set_max_width(gctx.body_w);
-            ui.label("Regression Result:");
+            modal_label_with_tooltip(ui, gctx.tokens, "Regression Result:", tr(gctx.locale, "tooltip.graph.eq.result"));
             for (idx, rid) in eq.available_result_ids.iter().enumerate() {
                 let selected = eq.result_sheet_id.as_ref() == Some(rid);
                 let title = gctx.app.document().result_sheet(rid).map_or_else(|| rid.as_str().to_owned(), |r| r.title().to_owned());
@@ -48,11 +49,12 @@ pub(super) fn render_insert_equation_body(ui: &mut Ui, state: &mut GraphModalEgu
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        ui.label("Display Mode:");
-        for (lbl, mode, slug) in
-            [("Substituted Values", EquationDisplayMode::Substituted, "substituted"), ("Symbolic Formula", EquationDisplayMode::Symbolic, "symbolic")]
-        {
-            if record_button(
+        modal_label_with_tooltip(ui, gctx.tokens, "Display Mode:", tr(gctx.locale, "tooltip.graph.eq.display_mode"));
+        for (lbl, mode, slug, tip_key) in [
+            ("Substituted Values", EquationDisplayMode::Substituted, "substituted", "tooltip.graph.eq.substituted"),
+            ("Symbolic Formula", EquationDisplayMode::Symbolic, "symbolic", "tooltip.graph.eq.symbolic"),
+        ] {
+            if record_button_with_tooltip(
                 ui,
                 gctx.meta,
                 ButtonEntry {
@@ -64,6 +66,7 @@ pub(super) fn render_insert_equation_body(ui: &mut Ui, state: &mut GraphModalEgu
                     disabled_reason: None,
                 },
                 gctx.tokens,
+                tr(gctx.locale, tip_key),
             )
             .clicked()
             {
@@ -88,7 +91,14 @@ pub(super) fn render_insert_equation_body(ui: &mut Ui, state: &mut GraphModalEgu
         gctx.intents.push(UiIntent::UpdateInsertModelEquationState(Box::new(next)));
     }
 
-    if gctx.form(ui).modal_checkbox("eq.bordered", "Draw Bordered Callout Box", eq.bordered, &ControlEnablement::enabled()) {
+    let eq_border_tip = tr(gctx.locale, "tooltip.graph.eq.bordered");
+    if gctx.form(ui).modal_checkbox_with_tooltip(
+        "eq.bordered",
+        "Draw Bordered Callout Box",
+        eq.bordered,
+        &ControlEnablement::enabled(),
+        eq_border_tip,
+    ) {
         let mut next = eq.clone();
         next.bordered = !eq.bordered;
         gctx.intents.push(UiIntent::UpdateInsertModelEquationState(Box::new(next)));
