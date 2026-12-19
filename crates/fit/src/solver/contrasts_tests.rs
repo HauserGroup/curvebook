@@ -168,3 +168,79 @@ fn separable_block_contrast_profile_matches_full_objective_on_four_curves() {
         assert!(entry.p_value_unadjusted.is_some_and(|p| p.is_finite() && (0.0..=1.0).contains(&p)));
     }
 }
+
+#[test]
+fn contrast_report_ci_method_counts_and_is_potency_parameter() {
+    let make_entry = |ci_method: ContrastCiMethod| ParameterContrastEntry {
+        parameter_name: "LogEC50".to_owned(),
+        dataset_a_index: 0,
+        dataset_a_label: "A".to_owned(),
+        dataset_b_index: 1,
+        dataset_b_label: "B".to_owned(),
+        estimate_a: -6.0,
+        estimate_b: -5.5,
+        difference: 0.5,
+        se_joint: Some(0.1),
+        ci_lower: CiBound::Finite(0.3),
+        ci_upper: CiBound::Finite(0.7),
+        ci_method,
+        ci_fallback_reason: None,
+        p_value_unadjusted: Some(0.01),
+        p_value_adjusted: Some(0.01),
+        fold_change_ratio: None,
+        fold_change_ci_lower: None,
+        fold_change_ci_upper: None,
+        non_parallel_warning: None,
+    };
+
+    let mut report = CurveParameterContrastReport {
+        family: CurveContrastFamily::AllPairs,
+        adjustment: CurveContrastAdjustment::Holm,
+        requested_profile_ci: true,
+        confidence_level: 0.95,
+        joint_df: 12,
+        curve_count: 3,
+        family_size_per_parameter: 3,
+        total_contrasts: 0,
+        has_shared_nuisance_parameters: false,
+        contrasted_parameters: vec!["LogEC50".to_owned()],
+        contrasts: Vec::new(),
+        warnings: Vec::new(),
+    };
+    assert_eq!(report.ci_method_counts(), (0, 0, 0));
+
+    report.contrasts = vec![
+        make_entry(ContrastCiMethod::ProfileLikelihood),
+        make_entry(ContrastCiMethod::JointCovarianceWald),
+        make_entry(ContrastCiMethod::JointCovarianceWald),
+        make_entry(ContrastCiMethod::Omitted),
+        make_entry(ContrastCiMethod::Omitted),
+        make_entry(ContrastCiMethod::Omitted),
+    ];
+    assert_eq!(report.ci_method_counts(), (1, 2, 3));
+
+    for name in [
+        "LogEC50",
+        "LogIC50",
+        "LogECF",
+        "LogAbsIC50",
+        "LogKd",
+        "LogKi",
+        "LogKa",
+        "LogTau",
+        "EC50",
+        "  ec50_high ",
+        "IC50",
+        "ECF",
+        "AbsIC50",
+        "pEC50",
+        "pIC50",
+        "Kd",
+        "Ki",
+    ] {
+        assert!(is_potency_parameter(name), "expected potency parameter: {name}");
+    }
+    for name in ["Top", "Bottom", "HillSlope", "Vmax", "Km", "Kd2", "Ki_app", "Span"] {
+        assert!(!is_potency_parameter(name), "unexpected potency parameter: {name}");
+    }
+}

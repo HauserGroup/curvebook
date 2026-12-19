@@ -4,6 +4,7 @@
 #[path = "../common/mod.rs"]
 pub(crate) mod common;
 
+mod builtin_grad_and_derived;
 mod comparison_and_ci;
 mod curve_contrasts;
 mod d1_core_gap_oracles;

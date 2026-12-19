@@ -151,16 +151,6 @@ impl ParameterLayout {
         self.model_ds_indices.get(ds_local_idx).copied().unwrap_or(ds_local_idx)
     }
 
-    #[cfg(test)]
-    pub(in crate::solver) fn build(
-        model: &dyn ParametricModel,
-        datasets: &[DatasetSeries],
-        hooks: &HookContext,
-        rules: &[ParameterRule],
-    ) -> Result<Self, FitError> {
-        Self::build_with_options(model, datasets, hooks, rules, &[], None)
-    }
-
     pub(in crate::solver) fn build_with_constraints(
         model: &dyn ParametricModel,
         datasets: &[DatasetSeries],
@@ -1463,3 +1453,7 @@ pub(in crate::solver) fn obs_is_sweep_ordered(obs: &[ObsRecord], slot_ds: Option
     }
     true
 }
+
+#[cfg(test)]
+#[path = "layout_tests.rs"]
+mod tests;

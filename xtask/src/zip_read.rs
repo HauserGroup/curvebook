@@ -461,4 +461,83 @@ mod tests {
         sbytes[cd + 38..cd + 42].copy_from_slice(&(0o12_0777u32 << 16).to_le_bytes());
         assert!(ZipArchive::from_bytes_with_limits(&sbytes, ZipLimits::default()).unwrap_err().contains("symlink"));
     }
+
+    #[test]
+    fn eocd_comments_read_u16_le_and_lazy_entry_roundtrip_and_errors() {
+        use std::io::Write;
+
+        let mut zw = TestZipWriter::new();
+        zw.add_file("dir/hello.txt", b"hello world".to_vec()).unwrap();
+        let bytes = zw.finish().unwrap();
+
+        assert!(has_zip_eocd(&bytes));
+        assert!(!has_zip_eocd(b"not a zip"));
+        assert!(!has_zip_eocd(b""));
+
+        assert_eq!(read_u16_le(&[0x34, 0x12, 0x99], 0).unwrap(), 0x1234);
+        assert_eq!(read_u16_le(&[0x34, 0x12, 0x99], 1).unwrap(), 0x9912);
+        assert!(read_u16_le(&[0x34], 0).is_err());
+        assert!(read_u16_le(&[0x34, 0x12], usize::MAX).is_err());
+
+        // Patch an entry comment into the CD header and an archive comment into the EOCD.
+        let mut with_comments = bytes.clone();
+        let entry_note = b"entry-note";
+        let archive_note = b"archive-note";
+        let cd = with_comments.windows(4).position(|w| w == CD_SIG).unwrap();
+        let name_len = usize::from(read_u16_le(&with_comments, cd + 28).unwrap());
+        let extra_len = usize::from(read_u16_le(&with_comments, cd + 30).unwrap());
+        with_comments[cd + 32..cd + 34].copy_from_slice(&(entry_note.len() as u16).to_le_bytes());
+        let insert_at = cd + 46 + name_len + extra_len;
+        with_comments.splice(insert_at..insert_at, entry_note.iter().copied());
+        let eocd = with_comments.windows(4).rposition(|w| w == EOCD_SIG).unwrap();
+        let old_cd_size = read_u32_le(&with_comments, eocd + 12).unwrap();
+        with_comments[eocd + 12..eocd + 16].copy_from_slice(&(old_cd_size + entry_note.len() as u32).to_le_bytes());
+        with_comments[eocd + 20..eocd + 22].copy_from_slice(&(archive_note.len() as u16).to_le_bytes());
+        with_comments.extend_from_slice(archive_note);
+
+        let arc = ZipArchive::from_bytes_with_limits(&with_comments, ZipLimits::default()).unwrap();
+        assert_eq!(arc.archive_comment(), archive_note);
+        assert_eq!(arc.entry_comments().collect::<Vec<_>>(), vec![("dir/hello.txt", entry_note.as_slice())]);
+        let plain_arc = ZipArchive::from_bytes_with_limits(&bytes, ZipLimits::default()).unwrap();
+        assert!(plain_arc.archive_comment().is_empty());
+        assert_eq!(plain_arc.entry_comments().count(), 0);
+
+        // Lazy entry read for STORE and error paths (budget, max_entry, CRC, unsupported method).
+        let meta = parse_lazy_zip_cd(&bytes, 16).unwrap();
+        let entry = &meta.entries[0];
+        let mut budget = 100usize;
+        assert_eq!(read_lazy_entry(&bytes, entry, 100, &mut budget).unwrap(), b"hello world");
+        assert_eq!(budget, 100 - 11);
+
+        let mut tiny_budget = 4usize;
+        assert_eq!(read_lazy_entry(&bytes, entry, 100, &mut tiny_budget).unwrap_err(), "entry_budget_exceeded");
+        let mut ok_budget = 100usize;
+        assert_eq!(read_lazy_entry(&bytes, entry, 4, &mut ok_budget).unwrap_err(), "entry_budget_exceeded");
+
+        let mut bad_crc = entry.clone();
+        bad_crc.expected_crc ^= 1;
+        assert_eq!(read_lazy_entry(&bytes, &bad_crc, 100, &mut ok_budget).unwrap_err(), "crc_mismatch");
+
+        let mut bad_method = entry.clone();
+        bad_method.method = 99;
+        assert_eq!(read_lazy_entry(&bytes, &bad_method, 100, &mut ok_budget).unwrap_err(), "unsupported_compression");
+
+        // Lazy entry read for DEFLATE.
+        let mut deflate_zip = Vec::new();
+        {
+            let mut archive = rawzip::ZipArchiveWriter::new(&mut deflate_zip);
+            let (mut zentry, config) = archive.new_file("deflated.txt").compression_method(CompressionMethod::DEFLATE).start().unwrap();
+            let encoder = flate2::write::DeflateEncoder::new(&mut zentry, flate2::Compression::default());
+            let mut writer = config.wrap(encoder);
+            writer.write_all(b"deflated payload content").unwrap();
+            let (encoder, desc) = writer.finish().unwrap();
+            encoder.finish().unwrap();
+            zentry.finish(desc).unwrap();
+            archive.finish().unwrap();
+        }
+        let dmeta = parse_lazy_zip_cd(&deflate_zip, 16).unwrap();
+        let mut dbudget = 100usize;
+        assert_eq!(read_lazy_entry(&deflate_zip, &dmeta.entries[0], 100, &mut dbudget).unwrap(), b"deflated payload content");
+        assert_eq!(dbudget, 100 - b"deflated payload content".len());
+    }
 }

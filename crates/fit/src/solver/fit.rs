@@ -855,3 +855,78 @@ pub(in crate::solver) fn finalize_fit_uncertainty(
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::ConfidenceLevel;
+
+    fn make_orthogonal_jacobian() -> DenseMatrix {
+        // Orthogonal 4x2 Jacobian: col 0 has ||j0||^2 = 4, col 1 has ||j1||^2 = 16.
+        let mut j = DenseMatrix::zeros(4, 2).expect("j");
+        for (r, &v) in [1.0, 1.0, 1.0, 1.0].iter().enumerate() {
+            if let Some(cell) = j.get_mut(r, 0) {
+                *cell = v;
+            }
+        }
+        for (r, &v) in [2.0, -2.0, 2.0, -2.0].iter().enumerate() {
+            if let Some(cell) = j.get_mut(r, 1) {
+                *cell = v;
+            }
+        }
+        j
+    }
+
+    fn make_finalized(j: &DenseMatrix, unstable: Vec<bool>) -> FinalizedUncertainty {
+        let cov_ss = 0.8_f64;
+        let cov_df = 2_usize;
+        let theta = [1.0, 2.0];
+        let cov = compute_covariance_diagnostics(j, cov_ss, cov_df, &theta, ConfidenceLevel::default()).expect("cov");
+        let cov_unscaled = unscaled_cov_from_diag_or_j(&cov, cov_df, cov_ss, j);
+        FinalizedUncertainty {
+            cov,
+            identifiability: Assessment { unstable, ..Assessment::default() },
+            cov_unscaled,
+            hougaard: vec![0.05, 0.12],
+            profile_cis: vec![(CiBound::Finite(0.5), CiBound::Finite(1.5)), (CiBound::Finite(1.5), CiBound::Finite(2.5))],
+            t_crit: 4.302_652_729_911_275,
+            sigma_w: (cov_ss / (cov_df as f64)).sqrt(),
+        }
+    }
+
+    #[test]
+    fn reconcile_unstable_uncertainty_masks_newly_unstable_slot_and_rebuilds_stable_subspace_cov() {
+        let j = make_orthogonal_jacobian();
+        let mut out = make_finalized(&j, vec![false, true]);
+        assert!(out.cov.standard_errors[1].is_finite());
+
+        reconcile_unstable_uncertainty(&mut out, &[], 2, 2, 0.8, &j);
+
+        assert!(out.cov.standard_errors[0].is_finite());
+        assert!(out.cov.standard_errors[1].is_nan());
+        assert!(out.cov.symmetric_ci_lower[1].is_nan());
+        assert!(out.cov.symmetric_ci_upper[1].is_nan());
+        assert_eq!(out.profile_cis[0], (CiBound::Finite(0.5), CiBound::Finite(1.5)));
+        assert_eq!(out.profile_cis[1], (CiBound::Open, CiBound::Open));
+        assert!((out.hougaard[0] - 0.05).abs() < 1e-12);
+        assert!(out.hougaard[1].is_nan());
+
+        let cov_u = out.cov_unscaled.as_ref().expect("stable subspace cov_unscaled");
+        // Col 0 has J0^T J0 = 4.0 => unscaled variance = 0.25; slot 1 is excluded (0.0).
+        assert!((cov_u.get(0, 0).unwrap_or(f64::NAN) - 0.25).abs() < 1e-12);
+        assert!(cov_u.get(1, 1).unwrap_or(f64::NAN).abs() < 1e-12);
+    }
+
+    #[test]
+    fn reconcile_unstable_uncertainty_clears_cov_unscaled_when_all_parameters_newly_unstable() {
+        let j = make_orthogonal_jacobian();
+        let mut out = make_finalized(&j, vec![true, true]);
+
+        reconcile_unstable_uncertainty(&mut out, &[], 2, 2, 0.8, &j);
+
+        assert!(out.cov_unscaled.is_none());
+        assert!(out.cov.standard_errors.iter().all(|v| v.is_nan()));
+        assert!(out.hougaard.iter().all(|v| v.is_nan()));
+        assert_eq!(out.profile_cis, vec![(CiBound::Open, CiBound::Open); 2]);
+    }
+}

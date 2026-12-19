@@ -278,3 +278,33 @@ fn check_workflow_run_lint(path: &str, f: &ScannedRustFn<'_>, compact_code: &str
         push_ev(violations, path, f.line, format!("`WorkflowRun` test `{}` guards a UI step on `if`/`if let` `find_by_widget_id(`", f.name));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{can_start_item_before, has_guarded_find_by_widget_id};
+
+    #[test]
+    fn can_start_item_before_accepts_item_boundaries_and_rejects_expr_prefixes() {
+        for ok in ["", "   ", "struct Foo;", "mod m {", "fn a() {}", "#[test]", "pub", "pub async", "const", "unsafe"] {
+            assert!(can_start_item_before(ok), "expected item boundary for `{ok}`");
+        }
+        for bad in ["let x = f", "foo::", "x + y", "my_pub"] {
+            assert!(!can_start_item_before(bad), "expected non-boundary for `{bad}`");
+        }
+    }
+
+    #[test]
+    fn has_guarded_find_by_widget_id_flags_conditions_and_allows_bodies() {
+        for guarded in [
+            "if r.frame_meta().find_by_widget_id(\"a\").is_some() {}",
+            "if let Some(w) = r.find_by_widget_id(\"a\") {}",
+            "while let Some(w) = r.find_by_widget_id(\"a\") {}",
+            "match r.find_by_widget_id(\"a\") { Some(_) => {}, None => {} }",
+        ] {
+            assert!(has_guarded_find_by_widget_id(guarded), "expected guarded: `{guarded}`");
+        }
+        for unguarded in ["let w = r.find_by_widget_id(\"a\").unwrap();", "if ok { let w = r.find_by_widget_id(\"a\"); }", "let x = 1;"] {
+            assert!(!has_guarded_find_by_widget_id(unguarded), "expected unguarded: `{unguarded}`");
+        }
+    }
+}

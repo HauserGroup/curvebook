@@ -839,4 +839,40 @@ mod tests {
             "expected cache/restore SHA drift violation: {violations:?}"
         );
     }
+
+    #[test]
+    fn flush_job_if_block_commits_multiline_if_expression_to_current_job() {
+        use super::{JobSecurity, WorkflowState, flush_job_if_block};
+
+        let mut st = WorkflowState {
+            current_job: Some(String::from("publish")),
+            job_if_block: Some((4, String::from("needs.git-sources.outputs.allow_publish == 'true'"))),
+            jobs: vec![(String::from("publish"), JobSecurity { line: 10, ..JobSecurity::default() })],
+            ..WorkflowState::default()
+        };
+        flush_job_if_block(&mut st);
+        assert!(st.job_if_block.is_none());
+        assert_eq!(st.jobs[0].1.if_expr.as_deref(), Some("needs.git-sources.outputs.allow_publish == 'true'"));
+
+        // Also verify end-to-end via check_workflow_security when `if: >-` ends at EOF.
+        let dir = TestDir::new("wf-multiline-if-eof");
+        dir.write(
+            ".github/workflows/release.yml",
+            concat!(
+                "name: Release\npermissions:\n  contents: read\njobs:\n",
+                "  publish:\n",
+                "    environment: release\n",
+                "    permissions:\n",
+                "      contents: write\n",
+                "    runs-on: ubuntu-latest\n",
+                "    steps:\n",
+                "      - run: echo publish\n",
+                "    if: >-\n",
+                "      needs.git-sources.outputs.allow_publish == 'true'\n",
+            ),
+        );
+        let mut violations = Vec::new();
+        check_workflow_security(dir.path(), &mut violations).unwrap();
+        assert!(violations.is_empty(), "EOF multiline `if:` block should satisfy approved-ref guard: {violations:?}");
+    }
 }

@@ -154,3 +154,38 @@ where
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn implicit_newton_fallback_converges_and_rejects_rootless_functions() {
+        // Pure Newton convergence without sign change: f(y) = y^2 - 4 starting at y = 5.
+        let f = |y: f64| y * y - 4.0;
+        let root = implicit_newton_fallback(&f, &|_, _| None, &[(5.0, f(5.0))], 1.0).expect("Newton fallback must converge");
+        assert!((root - 2.0).abs() < 1e-10, "expected root 2.0, got {root}");
+
+        // Exact root at starting guess.
+        let exact = implicit_newton_fallback(&f, &|_, _| None, &[(2.0, 0.0)], 1.0);
+        assert_eq!(exact, Some(2.0));
+
+        // Sign-change bracket handoff to brent_scaled.
+        let g = |y: f64| y.atan() - 0.5;
+        let expected_g_root = 0.5_f64.tan();
+        let handoff = implicit_newton_fallback(
+            &g,
+            &|lo, hi| {
+                assert!(lo < expected_g_root && hi > expected_g_root);
+                Some(expected_g_root)
+            },
+            &[(2.0, g(2.0))],
+            1.0,
+        );
+        assert!(handoff.is_some_and(|r| (r - expected_g_root).abs() < 1e-10));
+
+        // Strictly positive function has no root.
+        let no_root = |y: f64| y * y + 1.0;
+        assert_eq!(implicit_newton_fallback(&no_root, &|_, _| None, &[(1.0, no_root(1.0))], 1.0), None);
+    }
+}
