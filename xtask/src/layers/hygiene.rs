@@ -1,5 +1,6 @@
 //! Production source hygiene checks (raw `std::process`, UI raw I/O, and `use`-tree expansion).
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use super::deps::{ALLOWED_RAW_AMBIENT_FS_BASELINE, ALLOWED_RAW_PROCESS_BASELINE, ALLOWED_UI_IO_BASELINE};
@@ -24,13 +25,31 @@ const RAW_THREAD_SPAWN_PREFILTER: &[&str] = &["spawn"];
 const RAW_AMBIENT_FS_PREFILTER: &[&str] = &["OpenOptions", "canonicalize", "options"];
 const UI_IO_PREFILTER: &[&str] = &["fs", "os", "process", "OpenOptions", "Command", "File"];
 
+struct HygieneBaselines<'a> {
+    raw_process: &'a [&'a str],
+    raw_ambient_fs: &'a [&'a str],
+    ui_io: &'a [&'a str],
+}
+
 #[cfg(test)]
 #[must_use]
 pub fn check_source_hygiene(root: &Path) -> Vec<HygieneViolation> {
+    check_source_hygiene_with_baselines(root, &[], &[], &[])
+}
+
+#[cfg(test)]
+#[must_use]
+pub fn check_source_hygiene_with_baselines(root: &Path, raw_process: &[&str], raw_ambient_fs: &[&str], ui_io: &[&str]) -> Vec<HygieneViolation> {
     let mut cache = WorkspaceRsCache::collect(root);
     let mut cfg_test_cache = CfgTestSubmoduleCache::default();
     let mut violations = cache.walk_violations.clone();
-    check_source_hygiene_cached(root, &mut cache, &mut cfg_test_cache, &mut violations);
+    check_source_hygiene_cached_with_baselines(
+        root,
+        &mut cache,
+        &mut cfg_test_cache,
+        HygieneBaselines { raw_process, raw_ambient_fs, ui_io },
+        &mut violations,
+    );
     sort_dedup_hygiene(&mut violations);
     violations
 }
@@ -41,6 +60,29 @@ pub(super) fn check_source_hygiene_cached(
     cfg_test_cache: &mut CfgTestSubmoduleCache,
     violations: &mut Vec<HygieneViolation>,
 ) {
+    check_source_hygiene_cached_with_baselines(
+        root,
+        cache,
+        cfg_test_cache,
+        HygieneBaselines {
+            raw_process: ALLOWED_RAW_PROCESS_BASELINE,
+            raw_ambient_fs: ALLOWED_RAW_AMBIENT_FS_BASELINE,
+            ui_io: ALLOWED_UI_IO_BASELINE,
+        },
+        violations,
+    );
+}
+
+fn check_source_hygiene_cached_with_baselines(
+    root: &Path,
+    cache: &mut WorkspaceRsCache,
+    cfg_test_cache: &mut CfgTestSubmoduleCache,
+    baselines: HygieneBaselines<'_>,
+    violations: &mut Vec<HygieneViolation>,
+) {
+    let mut used_raw_process: BTreeSet<String> = BTreeSet::new();
+    let mut used_raw_ambient_fs: BTreeSet<String> = BTreeSet::new();
+    let mut used_ui_io: BTreeSet<String> = BTreeSet::new();
     let files = cache.files.clone();
     for rel in files {
         let in_ui_path = rel.starts_with("crates/ui-egui/src/") || rel.starts_with("crates/ui-kit/src/");
@@ -78,29 +120,47 @@ pub(super) fn check_source_hygiene_cached(
             || (!exempt_process && matches!(rel.split('/').collect::<Vec<_>>().as_slice(), ["apps", _, "src", ..]));
         {
             let prod = file.prod();
-            if !exempt_process && !ALLOWED_RAW_PROCESS_BASELINE.contains(&rel.as_str()) {
-                scan_patterns(&rel, prod, "raw-process", &[RAW_PROCESS_PATTERNS], RAW_PROCESS_PREFILTER, violations);
+            if !exempt_process {
+                let in_baseline = baselines.raw_process.contains(&rel.as_str());
+                let mut probe = Vec::new();
+                let target = if in_baseline { &mut probe } else { &mut *violations };
+                scan_patterns(&rel, prod, "raw-process", &[RAW_PROCESS_PATTERNS], RAW_PROCESS_PREFILTER, target);
                 scan_use_statements(
                     &rel,
                     prod,
                     "raw-process",
                     &["std::process::Command process::Command std::process::*"],
                     "std::process process",
-                    violations,
+                    target,
                 );
+                if in_baseline && !probe.is_empty() {
+                    used_raw_process.insert(rel.clone());
+                }
             }
             if !exempt_process {
                 scan_patterns(&rel, prod, "raw-thread-spawn", &[RAW_THREAD_SPAWN_PATTERNS], RAW_THREAD_SPAWN_PREFILTER, violations);
                 scan_use_statements(&rel, prod, "raw-thread-spawn", &[RAW_THREAD_SPAWN_PATTERNS], "", violations);
             }
-            if in_ambient_fs_scope && !ALLOWED_RAW_AMBIENT_FS_BASELINE.contains(&rel.as_str()) {
-                scan_patterns(&rel, prod, "raw-ambient-fs", &[RAW_AMBIENT_FS_PATTERNS], RAW_AMBIENT_FS_PREFILTER, violations);
-                scan_use_statements(&rel, prod, "raw-ambient-fs", &[RAW_AMBIENT_FS_PATTERNS], "", violations);
-                scan_canonicalize_method_calls(&rel, prod, violations);
+            if in_ambient_fs_scope {
+                let in_baseline = baselines.raw_ambient_fs.contains(&rel.as_str());
+                let mut probe = Vec::new();
+                let target = if in_baseline { &mut probe } else { &mut *violations };
+                scan_patterns(&rel, prod, "raw-ambient-fs", &[RAW_AMBIENT_FS_PATTERNS], RAW_AMBIENT_FS_PREFILTER, target);
+                scan_use_statements(&rel, prod, "raw-ambient-fs", &[RAW_AMBIENT_FS_PATTERNS], "", target);
+                scan_canonicalize_method_calls(&rel, prod, target);
+                if in_baseline && !probe.is_empty() {
+                    used_raw_ambient_fs.insert(rel.clone());
+                }
             }
-            if in_ui_src && !ALLOWED_UI_IO_BASELINE.contains(&rel.as_str()) {
-                scan_patterns(&rel, prod, "ui-raw-io", &[UI_IO_SHARED_PATHS, UI_IO_EXTRA_EXPR], UI_IO_PREFILTER, violations);
-                scan_use_statements(&rel, prod, "ui-raw-io", &[UI_IO_SHARED_PATHS, UI_IO_EXTRA_USE], UI_IO_MOD_ALIASES, violations);
+            if in_ui_src {
+                let in_baseline = baselines.ui_io.contains(&rel.as_str());
+                let mut probe = Vec::new();
+                let target = if in_baseline { &mut probe } else { &mut *violations };
+                scan_patterns(&rel, prod, "ui-raw-io", &[UI_IO_SHARED_PATHS, UI_IO_EXTRA_EXPR], UI_IO_PREFILTER, target);
+                scan_use_statements(&rel, prod, "ui-raw-io", &[UI_IO_SHARED_PATHS, UI_IO_EXTRA_USE], UI_IO_MOD_ALIASES, target);
+                if in_baseline && !probe.is_empty() {
+                    used_ui_io.insert(rel.clone());
+                }
             }
             if in_inline_locale_scope {
                 scan_inline_locale_match(&rel, prod, violations);
@@ -109,6 +169,47 @@ pub(super) fn check_source_hygiene_cached(
         if in_ui_src {
             let prod_lits = file.prod_with_literals();
             scan_ui_locale_corrupt(&rel, prod_lits, violations);
+        }
+    }
+    emit_stale_baselines(
+        cache,
+        baselines.raw_process,
+        &used_raw_process,
+        "ALLOWED_RAW_PROCESS_BASELINE entry no longer exists; remove it",
+        "ALLOWED_RAW_PROCESS_BASELINE entry no longer triggers raw-process; remove it",
+        violations,
+    );
+    emit_stale_baselines(
+        cache,
+        baselines.raw_ambient_fs,
+        &used_raw_ambient_fs,
+        "ALLOWED_RAW_AMBIENT_FS_BASELINE entry no longer exists; remove it",
+        "ALLOWED_RAW_AMBIENT_FS_BASELINE entry no longer triggers raw-ambient-fs; remove it",
+        violations,
+    );
+    emit_stale_baselines(
+        cache,
+        baselines.ui_io,
+        &used_ui_io,
+        "ALLOWED_UI_IO_BASELINE entry no longer exists; remove it",
+        "ALLOWED_UI_IO_BASELINE entry no longer triggers ui-raw-io; remove it",
+        violations,
+    );
+}
+
+fn emit_stale_baselines(
+    cache: &WorkspaceRsCache,
+    baseline: &[&str],
+    used: &BTreeSet<String>,
+    missing_msg: &'static str,
+    unused_msg: &'static str,
+    violations: &mut Vec<HygieneViolation>,
+) {
+    for &entry in baseline {
+        if cache.files.binary_search_by(|f| f.as_str().cmp(entry)).is_err() {
+            push_hyg(violations, entry, 1, "stale-baseline", missing_msg);
+        } else if !used.contains(entry) {
+            push_hyg(violations, entry, 1, "stale-baseline", unused_msg);
         }
     }
 }
@@ -479,6 +580,41 @@ mod tests {
             assert!(
                 !hyg.iter().any(|v| v.path == allowed && v.rule == "inline-locale-match"),
                 "unexpected inline-locale-match for {allowed}: {hyg:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn stale_hygiene_baselines_flag_missing_and_cleaned_files_for_all_three_tables() {
+        let dir = TestDir::new("hygiene-stale-baselines");
+        dir.write("crates/engine/src/active_proc.rs", "pub fn f() { let _ = std::process::Command::new(\"sh\"); }\n");
+        dir.write("crates/engine/src/clean_proc.rs", "pub fn f() {}\n");
+        dir.write("crates/engine/src/active_fs.rs", "pub fn f(p: &std::path::Path) { let _ = std::fs::canonicalize(p); }\n");
+        dir.write("crates/engine/src/clean_fs.rs", "pub fn f() {}\n");
+        dir.write("crates/ui-egui/src/active_ui_io.rs", "pub fn f() { let _ = std::fs::write(\"a\", b\"b\"); }\n");
+        dir.write("crates/ui-egui/src/clean_ui_io.rs", "pub fn f() {}\n");
+
+        let hyg = check_source_hygiene_with_baselines(
+            dir.path(),
+            &["crates/engine/src/active_proc.rs", "crates/engine/src/clean_proc.rs", "crates/engine/src/missing_proc.rs"],
+            &["crates/engine/src/active_fs.rs", "crates/engine/src/clean_fs.rs", "crates/engine/src/missing_fs.rs"],
+            &["crates/ui-egui/src/active_ui_io.rs", "crates/ui-egui/src/clean_ui_io.rs", "crates/ui-egui/src/missing_ui_io.rs"],
+        );
+
+        for active in ["crates/engine/src/active_proc.rs", "crates/engine/src/active_fs.rs", "crates/ui-egui/src/active_ui_io.rs"] {
+            assert!(!hyg.iter().any(|v| v.path == active), "active baseline file {active} must not be flagged: {hyg:?}");
+        }
+        for (path, needle) in [
+            ("crates/engine/src/clean_proc.rs", "ALLOWED_RAW_PROCESS_BASELINE entry no longer triggers"),
+            ("crates/engine/src/missing_proc.rs", "ALLOWED_RAW_PROCESS_BASELINE entry no longer exists"),
+            ("crates/engine/src/clean_fs.rs", "ALLOWED_RAW_AMBIENT_FS_BASELINE entry no longer triggers"),
+            ("crates/engine/src/missing_fs.rs", "ALLOWED_RAW_AMBIENT_FS_BASELINE entry no longer exists"),
+            ("crates/ui-egui/src/clean_ui_io.rs", "ALLOWED_UI_IO_BASELINE entry no longer triggers"),
+            ("crates/ui-egui/src/missing_ui_io.rs", "ALLOWED_UI_IO_BASELINE entry no longer exists"),
+        ] {
+            assert!(
+                hyg.iter().any(|v| v.path == path && v.rule == "stale-baseline" && v.pattern.contains(needle)),
+                "expected stale-baseline for {path} containing `{needle}`, got {hyg:?}"
             );
         }
     }
