@@ -6,6 +6,8 @@
 mod accounting;
 mod error_code;
 mod scope;
+#[cfg(test)]
+mod validate_tests;
 
 pub use accounting::{ObservationAccounting, ObservationAccountingKind, PairedObservationAccounting};
 pub use error_code::{ErrorCategory, ErrorCode};

@@ -622,4 +622,41 @@ mod tests {
         }
         assert!(run(repo.path()).is_ok() && run_history(repo.path()).unwrap_err().contains("cfg.txt"));
     }
+
+    #[test]
+    fn placeholder_value_guards_each_condition_independently() {
+        use super::is_placeholder_value;
+
+        // Length boundary: < 6 is placeholder; == 6 and > 6 are not.
+        assert!(is_placeholder_value("abc12", true));
+        assert!(!is_placeholder_value("abc123", true));
+        assert!(!is_placeholder_value("abc1234", true));
+
+        // Unquoted expression heuristics: whitespace, `(`, `)`, `::` only apply when unquoted.
+        for expr in ["foo bar", "get_key(x", "get_key)x", "env::var"] {
+            assert!(is_placeholder_value(expr, false), "unquoted `{expr}` should be placeholder");
+            assert!(!is_placeholder_value(expr, true), "quoted `{expr}` must not be treated as placeholder");
+        }
+        assert!(!is_placeholder_value("real_val_9876", false));
+
+        // Prefix & mask placeholders.
+        for ph in ["$MY_VAR_NAME", "<API_VAL>", "{SECRET_VAL}", "secrets.PROD_VAL", "O:123D:456(x)", "******", "xxxXXX..."] {
+            assert!(is_placeholder_value(ph, true), "`{ph}` should be placeholder");
+        }
+        // Partial `O:`/`D:`/`(` combinations and mixed mask chars must NOT be placeholders.
+        for real in ["O:123456789", "X:123D:456(x)", "O:123D:456789", "xxx123"] {
+            assert!(!is_placeholder_value(real, true), "`{real}` must not be treated as placeholder");
+        }
+
+        // Exact and multi-word placeholder rules.
+        assert!(is_placeholder_value("changeme", true));
+        assert!(is_placeholder_value("example_api_key", true));
+        assert!(is_placeholder_value("your_api_key", true));
+        assert!(is_placeholder_value("your-api-key", true));
+
+        // Non-alphanumeric only, missing trigger word, or containing a non-placeholder token must NOT be placeholders.
+        for real in ["!!!!!!", "my_api_key", "example_prod999", "your_prod999"] {
+            assert!(!is_placeholder_value(real, true), "`{real}` must not be treated as placeholder");
+        }
+    }
 }

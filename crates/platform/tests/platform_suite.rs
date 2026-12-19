@@ -740,3 +740,92 @@ fn confined_dir_verify_contained_rejects_escapes_and_dangling_symlinks() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[cfg(unix)]
+#[test]
+fn confined_dir_resolve_anchored_write_parent_isolates_symlink_dir_and_readonly_guards() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    use std::path::Path;
+
+    use curvebook_platform::{AtomicWriteGuard, ConfinedDir};
+
+    let root = fresh_test_dir("confined_write_parent").expect("fresh_test_dir");
+    let workdir = root.join("workdir");
+    let outside = root.join("outside");
+    let nested = workdir.join("nested");
+    let existing_dir = workdir.join("existing_dir");
+    fs::create_dir_all(&nested).expect("mkdir nested");
+    fs::create_dir_all(&existing_dir).expect("mkdir existing_dir");
+    fs::create_dir_all(&outside).expect("mkdir outside");
+
+    let top_file = workdir.join("top.txt");
+    let nested_file = nested.join("target.txt");
+    let nested_ro = nested.join("readonly.txt");
+    let outside_file = outside.join("secret.txt");
+    fs::write(&top_file, b"top-v1").expect("write top");
+    fs::write(&nested_file, b"nested-v1").expect("write nested");
+    fs::write(&nested_ro, b"ro-v1").expect("write ro");
+    fs::set_permissions(&nested_ro, fs::Permissions::from_mode(0o444)).expect("chmod ro");
+    fs::write(&outside_file, b"outside").expect("write outside");
+
+    let link_top = workdir.join("link_top.txt");
+    let link_nested = workdir.join("link_nested.txt");
+    let link_dir = workdir.join("link_dir");
+    let link_ro = workdir.join("link_ro.txt");
+    let link_escape = workdir.join("link_escape.txt");
+    let link_dangling = workdir.join("link_dangling.txt");
+    symlink("top.txt", &link_top).expect("symlink top");
+    symlink("nested/target.txt", &link_nested).expect("symlink nested");
+    symlink("existing_dir", &link_dir).expect("symlink dir");
+    symlink("nested/readonly.txt", &link_ro).expect("symlink ro");
+    symlink(&outside_file, &link_escape).expect("symlink escape");
+    symlink("nested/does-not-exist.txt", &link_dangling).expect("symlink dangling");
+
+    let confined = ConfinedDir::open_ambient(&workdir).expect("open confined dir");
+    let strict_guard = AtomicWriteGuard { refuse_readonly: true, ..AtomicWriteGuard::default() };
+    let force_guard = AtomicWriteGuard { refuse_readonly: false, ..AtomicWriteGuard::default() };
+
+    // 1. Direct non-symlink directory target is rejected before symlink canonicalization.
+    let dir_err = confined.write_atomic_guarded(Path::new("existing_dir"), b"nope", &strict_guard).expect_err("dir must fail");
+    assert!(
+        matches!(dir_err, PlatformError::InvalidPath { ref reason } if reason.contains("exists and is not a regular file")),
+        "expected direct non-regular error, got {dir_err:?}"
+    );
+
+    // 2. Symlink to top-level writable regular file writes through to `top.txt` and preserves symlink.
+    confined.write_atomic_guarded(Path::new("link_top.txt"), b"top-v2", &strict_guard).expect("write via top symlink");
+    assert!(fs::symlink_metadata(&link_top).expect("lstat link_top").file_type().is_symlink());
+    assert_eq!(fs::read(&top_file).expect("read top"), b"top-v2");
+
+    // 3. Symlink to nested writable regular file opens `nested` parent and writes `nested/target.txt` (not root `target.txt`).
+    confined.write_atomic_guarded(Path::new("link_nested.txt"), b"nested-v2", &strict_guard).expect("write via nested symlink");
+    assert!(fs::symlink_metadata(&link_nested).expect("lstat link_nested").file_type().is_symlink());
+    assert_eq!(fs::read(&nested_file).expect("read nested"), b"nested-v2");
+    assert!(!workdir.join("target.txt").exists(), "symlink write must target nested/target.txt, not root");
+
+    // 4. Symlink resolving to an in-tree directory is rejected with the symlink-resolved non-regular error.
+    let link_dir_err = confined.write_atomic_guarded(Path::new("link_dir"), b"nope", &strict_guard).expect_err("symlink to dir must fail");
+    assert!(
+        matches!(link_dir_err, PlatformError::InvalidPath { ref reason } if reason.contains("resolves to a non-regular file")),
+        "expected symlink non-regular error, got {link_dir_err:?}"
+    );
+
+    // 5. Symlink resolving to a read-only target: refused when refuse_readonly=true, allowed when refuse_readonly=false.
+    let ro_err = confined.write_atomic_guarded(Path::new("link_ro.txt"), b"ro-v2", &strict_guard).expect_err("readonly symlink must fail");
+    assert!(matches!(ro_err, PlatformError::ReadOnlyTarget { .. }), "expected ReadOnlyTarget, got {ro_err:?}");
+    assert_eq!(fs::read(&nested_ro).expect("read ro"), b"ro-v1");
+
+    confined.write_atomic_guarded(Path::new("link_ro.txt"), b"ro-v2", &force_guard).expect("force write through readonly symlink");
+    assert_eq!(fs::read(&nested_ro).expect("read ro after force"), b"ro-v2");
+
+    // 6. Symlink escaping confined root or dangling is rejected with PathEscape.
+    let esc_err = confined.write_atomic_guarded(Path::new("link_escape.txt"), b"nope", &strict_guard).expect_err("escape symlink must fail");
+    assert!(matches!(esc_err, PlatformError::PathEscape { .. }), "expected PathEscape, got {esc_err:?}");
+    assert_eq!(fs::read(&outside_file).expect("read outside"), b"outside");
+
+    let dang_err = confined.write_atomic_guarded(Path::new("link_dangling.txt"), b"nope", &strict_guard).expect_err("dangling symlink must fail");
+    assert!(matches!(dang_err, PlatformError::PathEscape { .. }), "expected PathEscape, got {dang_err:?}");
+
+    let _ = fs::set_permissions(&nested_ro, fs::Permissions::from_mode(0o644));
+    let _ = fs::remove_dir_all(&root);
+}
