@@ -742,15 +742,12 @@ fn render_constants_pane(
                         }
                     } else {
                         let kind_badge = InfoConstantKind::from_value(&constant.value).badge();
-                        ui.painter().text(
-                            pos2(badge_rect.center().x, badge_rect.center().y),
-                            egui::Align2::CENTER_CENTER,
-                            kind_badge,
-                            FontId::proportional(tokens.metrics.font_ui_small_pt),
-                            tokens.text_muted,
-                        );
+                        let font = FontId::proportional(tokens.metrics.font_ui_small_pt);
+                        ui.painter().text(badge_rect.center(), egui::Align2::CENTER_CENTER, kind_badge, font, tokens.text_muted);
                     }
 
+                    let acc_name = constant.name.clone();
+                    row_resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, enabled, is_selected, acc_name.clone()));
                     let row_wid = format!("info.const.{idx}");
                     meta.record_response(
                         ui,
