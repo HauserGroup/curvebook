@@ -65,6 +65,7 @@ where
     );
     if out.close_x_clicked {
         crate::egui_shell::ui_kit::dismiss_active_term_definition_popover(ctx);
+        let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
         shared.1.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     }
     crate::egui_shell::ui_kit::render_active_term_definition_popover(ctx, tokens, meta);
@@ -84,6 +85,7 @@ pub(in crate::egui_shell) fn dispatch_analysis_param_footer(
     match render_analysis_param_footer(ui, tokens, meta, spec) {
         AnalysisParamFooterAction::None => {}
         AnalysisParamFooterAction::Cancel => {
+            let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ui.ctx());
             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
         }
         AnalysisParamFooterAction::ToggleMethodReference => {

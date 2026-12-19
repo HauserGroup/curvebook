@@ -99,7 +99,7 @@ pub fn render_minimal_shell_and_about(
                     );
                 }
             });
-        let bar_w = ui.spacing().scroll.bar_width.max(10.0);
+        let bar_w = ui.spacing().scroll.bar_width.max(tokens.metrics.scroll_bar_hover_thickness);
         if scroll_out.inner_rect.is_positive() {
             report.scrollbar_rect_pt =
                 Some(egui::Rect::from_min_max(egui::pos2((panel_rect.right() - bar_w).max(panel_rect.left()), panel_rect.top()), panel_rect.max));
@@ -307,6 +307,18 @@ pub fn render_egui_shell_frame_with_host(
     if !matches!(decision.modal_surface, HybridModalSurface::EguiStatParams | HybridModalSurface::EguiFitModal) {
         views.stats_modals.open_session_sheet_id = None;
         views.fit_modal.open_session_sheet_id = None;
+    }
+
+    let active_sheet_id = app.document().active_sheet_id.as_ref().map(curvebook_doc::SheetId::as_str);
+    if matches!(decision.modal_surface, HybridModalSurface::None) {
+        let suppress_restore = views.column_grid.inline_edit.is_some();
+        if crate::egui_shell::ui_kit::restore_modal_opener_focus(&ctx, active_sheet_id, suppress_restore) {
+            ctx.request_repaint();
+        }
+        crate::egui_shell::ui_kit::record_non_modal_focus(&ctx);
+    } else {
+        let modal_id = egui::Id::unique(("shell_modal_surface", std::mem::discriminant(&decision.modal_surface)));
+        crate::egui_shell::ui_kit::capture_modal_opener_focus(&ctx, modal_id, active_sheet_id);
     }
 
     macro_rules! record_modal {

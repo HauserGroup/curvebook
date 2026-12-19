@@ -250,7 +250,7 @@ pub(in crate::egui_shell) fn scroll_cell_into_view(
     let est_w = (viewport_w_pt - 500.0).max(240.0);
     let est_h = (viewport_h_pt - 140.0).max(200.0);
     let avail = if state.last_available_rect.is_positive() { state.last_available_rect } else { Rect::from_min_size(Pos2::ZERO, vec2(est_w, est_h)) };
-    let geom = compute_multi_geom(app, ds, state, metrics, metrics.scroll_bar_hover_thickness + 4.0, avail);
+    let geom = compute_multi_geom(app, ds, state, metrics, metrics.scrollbar_gutter_pt(), avail);
     let flat_all = geom.coord_to_flat_all(is_x, col, subcol);
     #[allow(clippy::cast_precision_loss)]
     let target_x = (flat_all as f32) * geom.subcol_w - geom.body_inner_clip.width() * 0.4;

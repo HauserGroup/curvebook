@@ -19,50 +19,14 @@ pub fn localized_app_submenu_labels(locale: &str) -> (&'static str, &'static str
     let norm = normalize_locale(locale);
     let about = tr(norm, "menu.help.about");
     let prefs = tr(norm, "prefs.title");
-    let quit = match norm {
-        "de" => "CurveBook beenden",
-        "es" => "Salir de CurveBook",
-        "fr" => "Quitter CurveBook",
-        "it" => "Esci da CurveBook",
-        "ja" => "CurveBook を終了",
-        "ko" => "CurveBook 종료",
-        "nl" => "Stop CurveBook",
-        "pl" => "Zakończ CurveBook",
-        "pt-BR" => "Encerrar CurveBook",
-        "ru" => "Завершить CurveBook",
-        "tr" => "CurveBook'tan Çık",
-        "da" => "Afslut CurveBook",
-        "zh-CN" => "退出 CurveBook",
-        "zh-TW" => "結束 CurveBook",
-        "ar" => "إنهاء CurveBook",
-        "he" => "צא מ-CurveBook",
-        _ => "Quit CurveBook",
-    };
+    let quit = tr(norm, "menu.app.quit");
     (about, prefs, quit)
 }
 
 /// Return the localized macOS `Window` submenu title for `locale`.
 #[must_use]
 pub fn localized_window_submenu_title(locale: &str) -> &'static str {
-    match normalize_locale(locale) {
-        "de" => "Fenster",
-        "es" => "Ventana",
-        "fr" => "Fenêtre",
-        "it" => "Finestra",
-        "ja" => "ウィンドウ",
-        "ko" => "창",
-        "nl" => "Venster",
-        "pl" => "Okno",
-        "pt-BR" => "Janela",
-        "ru" => "Окно",
-        "tr" => "Pencere",
-        "da" => "Vindue",
-        "zh-CN" => "窗口",
-        "zh-TW" => "視窗",
-        "ar" => "النافذة",
-        "he" => "חלון",
-        _ => "Window",
-    }
+    tr(normalize_locale(locale), "menu.window")
 }
 
 /// Ordered macOS `Window` submenu predefined entry descriptors (`muda::PredefinedMenuItem`)

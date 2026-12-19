@@ -92,6 +92,7 @@ fn handle_post_modal_keys(
 ) {
     if !spinner_editing_before && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::Escape) {
         reset_graph_modal_on_close(state);
+        let _ = super::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
         gctx.intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
         return;
     }
@@ -174,6 +175,7 @@ pub fn render_graph_modal(
     let (state, intents) = shared;
     if state.page_callout_draft.is_empty() && super::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, out.backdrop_clicked, intents) {
         reset_graph_modal_on_close(state);
+        let _ = super::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
     }
     let mut gctx = GraphModalCtx { app, tokens, locale, meta, intents, body_w };
     handle_post_modal_keys(ctx, &mut gctx, state, spinner_editing_before, wants_kb_before);
@@ -264,6 +266,7 @@ fn render_dialog_footer(ui: &mut Ui, state: &mut GraphModalEguiState, gctx: &mut
             .clicked()
             {
                 reset_graph_modal_on_close(state);
+                let _ = super::ui_kit::restore_modal_opener_focus_on_dismiss(ui.ctx());
                 gctx.intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
             }
         },

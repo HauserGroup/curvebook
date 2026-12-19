@@ -209,7 +209,7 @@ fn draw_vector_table_schematic(painter: &egui::Painter, rect: Rect, arch: Welcom
                 (0, 1, true) => String::from(if matches!(arch, WelcomeArchetypeChoice::Survival) {
                     "Time"
                 } else if schema.x_mode_kind == 1 {
-                    "X±Err"
+                    "X (SD)"
                 } else {
                     "X"
                 }),

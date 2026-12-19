@@ -142,6 +142,7 @@ pub(super) fn render_inline_menu_bar(
 ) {
     let Tier1BarInput { app, ctx_in, enabled } = input;
     let tokens = ctx_in.tokens;
+    let prev_menu_opener = state.active_in_window_menu_opener.take();
     if sections.is_empty() {
         return;
     }
@@ -234,6 +235,7 @@ pub(super) fn render_inline_menu_bar(
                     show_instant_menu_popup(ui.ctx(), &ov_resp, |ui| {
                         apply_menu_popup_style(ui, mctx.tokens);
                         state.active_in_window_menu = Some(String::from("menu.bar.overflow"));
+                        state.active_in_window_menu_opener = Some(ov_resp.id);
                         for sec in &sections[visible_count..] {
                             let flattened = flatten_nodes_for_overflow(&sec.nodes);
                             let sub = ui.menu_button(&sec.title, |ui| {
@@ -295,6 +297,14 @@ pub(super) fn render_inline_menu_bar(
         });
     });
     state.first_menu_button_id = first_menu_id;
+    if let Some(prev_opener) = prev_menu_opener
+        && state.active_in_window_menu_opener.is_none()
+        && enabled
+        && intents.is_empty()
+        && !crate::egui_shell::ui_kit::is_text_edit_focused(ui.ctx())
+    {
+        ui.ctx().memory_mut(|m| m.request_focus(prev_opener));
+    }
     handle_menu_bar_keyboard_activation(ui, app, enabled, state);
 }
 
@@ -399,6 +409,7 @@ fn render_top_menu_button(
         show_instant_menu_popup(ui.ctx(), &resp, |ui| {
             apply_menu_popup_style(ui, mctx.tokens);
             state.active_in_window_menu = Some(sec.menu_key.clone());
+            state.active_in_window_menu_opener = Some(resp.id);
             render_section_menu_nodes(ui, mctx, &sec.menu_key, &sec.nodes, false, meta, intents);
             record_menu_popup_container(
                 ui,

@@ -126,6 +126,7 @@ pub(super) fn non_blue_text_color(color: Color32, tokens: &Tokens) -> Option<Col
 
 pub(super) fn summarize_sheet_links(app: &UiApp, focused_sheet_id: Option<&SheetId>, tokens: &Tokens) -> Option<LinkHealthSummary> {
     let doc = app.document();
+    let loc = tokens.locale;
     let active_id = focused_sheet_id?;
     if let Some(ds) = doc.data_sheet(active_id)
         && !ds.linked_regions.is_empty()
@@ -134,28 +135,30 @@ pub(super) fn summarize_sheet_links(app: &UiApp, focused_sheet_id: Option<&Sheet
     }
     if let Some(rs) = doc.result_sheet(active_id) {
         let (accent, status_tag) = match rs.status {
-            ResultStatus::UpToDate if rs.frozen => (tokens.link_blue, "Frozen"),
-            ResultStatus::UpToDate => (tokens.link_green, "Synced"),
-            ResultStatus::Dirty => (tokens.stale, "Dirty"),
-            ResultStatus::Imported => (tokens.link_blue, "Imported"),
-            ResultStatus::ImportedStale => (tokens.stale, "Imported (stale)"),
-            ResultStatus::FrozenStale => (tokens.stale, "Frozen (stale)"),
-            ResultStatus::Failed { .. } => (tokens.link_red, "Error"),
+            ResultStatus::UpToDate if rs.frozen => (tokens.link_blue, tr(loc, "nav.frozen_badge")),
+            ResultStatus::UpToDate => (tokens.link_green, tr(loc, "status.link.synced")),
+            ResultStatus::Dirty => (tokens.stale, tr(loc, "status.link.dirty")),
+            ResultStatus::Imported => (tokens.link_blue, tr(loc, "status.link.imported")),
+            ResultStatus::ImportedStale => (tokens.stale, tr(loc, "status.link.imported_stale")),
+            ResultStatus::FrozenStale => (tokens.stale, tr(loc, "status.link.frozen_stale")),
+            ResultStatus::Failed { .. } => (tokens.link_red, tr(loc, "status.link.error")),
         };
         if let Some(src_id) = rs.analysis.source_sheet_id.as_ref() {
             let src_title = doc_sheet_title(doc, src_id).unwrap_or_else(|| src_id.as_str()).to_owned();
-            let badge_text = if src_title == rs.title() { String::from("Source data") } else { src_title.clone() };
+            let badge_text = if src_title == rs.title() { tr(loc, "status.link.source_data").to_owned() } else { src_title.clone() };
+            let tooltip = tr(loc, "status.link.upstream_source").replace("{title}", &src_title).replace("{status}", status_tag);
             return Some(LinkHealthSummary {
                 badge_text,
-                tooltip: format!("Upstream source: {src_title} ({status_tag})"),
+                tooltip,
                 accent,
                 broken: matches!(rs.status, ResultStatus::Failed { .. }),
                 upstream_links: vec![(src_title, String::from(status_tag), Some(src_id.clone()), accent)],
             });
         }
+        let tooltip = tr(loc, "status.link.result_unlinked").replace("{status}", status_tag);
         return Some(LinkHealthSummary {
             badge_text: String::from(status_tag),
-            tooltip: format!("Result sheet ({status_tag}; unlinked)"),
+            tooltip,
             accent,
             broken: matches!(rs.status, ResultStatus::Failed { .. }),
             upstream_links: Vec::new(),
@@ -167,45 +170,52 @@ pub(super) fn summarize_sheet_links(app: &UiApp, focused_sheet_id: Option<&Sheet
         let missing = doc.sheet_section(src_id).is_none();
         let accent = if missing { tokens.link_red } else { tokens.link_blue };
         let badge_text = if missing {
-            format!("Broken: {src_title}")
+            tr(loc, "status.link.broken_single").replace("{title}", &src_title)
         } else if src_title == gs.title {
-            String::from("Source data")
+            tr(loc, "status.link.source_data").to_owned()
         } else {
             src_title.clone()
         };
+        let tooltip = if missing {
+            tr(loc, "status.link.primary_source_missing").replace("{title}", &src_title)
+        } else {
+            tr(loc, "status.link.primary_source").replace("{title}", &src_title)
+        };
+        let status_word = if missing { tr(loc, "status.link.missing") } else { tr(loc, "status.link.linked") };
         return Some(LinkHealthSummary {
             badge_text,
-            tooltip: format!("Primary source: {src_title}{}", if missing { " (missing)" } else { "" }),
+            tooltip,
             accent,
             broken: missing,
-            upstream_links: vec![(src_title, String::from(if missing { "Missing" } else { "Linked" }), (!missing).then_some(src_id.clone()), accent)],
+            upstream_links: vec![(src_title, String::from(status_word), (!missing).then_some(src_id.clone()), accent)],
         });
     }
     None
 }
 
 fn link_border_color(region: &LinkedDataRegion, doc: &ProjectDocument, tokens: &Tokens) -> (Color32, &'static str) {
+    let loc = tokens.locale;
     if region.provenance_summary.starts_with("[Conflict] ") {
-        return (tokens.link_red, "Refresh conflict");
+        return (tokens.link_red, tr(loc, "status.link.refresh_conflict"));
     }
     if region.provenance_summary.starts_with("[Unavailable] ") {
-        return (tokens.link_red, "Upstream unavailable");
+        return (tokens.link_red, tr(loc, "status.link.upstream_unavailable"));
     }
     if let Some(up_id) = region.spec.source.upstream_sheet_id() {
         if let Some(rs) = doc.result_sheet(up_id)
             && matches!(rs.status, ResultStatus::Failed { .. })
         {
-            return (tokens.link_red, "Upstream failed");
+            return (tokens.link_red, tr(loc, "status.link.upstream_failed"));
         }
         if doc.sheet_section(up_id).is_none() {
-            return (tokens.link_red, "Upstream missing");
+            return (tokens.link_red, tr(loc, "status.link.upstream_missing"));
         }
     }
     match region.border_color() {
-        Some(LinkBorderColor::Green) => (tokens.link_green, "Transform result"),
-        Some(LinkBorderColor::Red) => (tokens.link_red, "Terminal result"),
-        Some(LinkBorderColor::Blue) => (tokens.link_blue, "Linked sheet"),
-        Some(LinkBorderColor::Charcoal) | None => (tokens.text_muted, "External link"),
+        Some(LinkBorderColor::Green) => (tokens.link_green, tr(loc, "status.link.transform_result")),
+        Some(LinkBorderColor::Red) => (tokens.link_red, tr(loc, "status.link.terminal_result")),
+        Some(LinkBorderColor::Blue) => (tokens.link_blue, tr(loc, "status.link.linked_sheet")),
+        Some(LinkBorderColor::Charcoal) | None => (tokens.text_muted, tr(loc, "status.link.external")),
     }
 }
 
@@ -252,24 +262,25 @@ fn build_data_links_summary(doc: &ProjectDocument, ds: &DataSheet, tokens: &Toke
     } else {
         tokens.text_muted
     };
+    let loc = tokens.locale;
     let n = ds.linked_regions.len();
     let badge_text = if n == 1 {
         let first = upstream_links.first().map_or("Link", |(t, _, _, _)| t.as_str());
         if has_conflict {
-            format!("Conflict: {first}")
+            tr(loc, "status.link.conflict_single").replace("{title}", first)
         } else if has_broken {
-            format!("Broken: {first}")
+            tr(loc, "status.link.broken_single").replace("{title}", first)
         } else if first == ds.title {
-            String::from("Linked source")
+            tr(loc, "status.link.linked_source").to_owned()
         } else {
             first.to_owned()
         }
     } else if has_conflict {
-        format!("Conflict: {conflict_count}/{n} links")
+        tr(loc, "status.link.conflict_count").replace("{count}", &conflict_count.to_string()).replace("{total}", &n.to_string())
     } else if has_broken {
-        format!("Broken: {broken_count}/{n} links")
+        tr(loc, "status.link.broken_count").replace("{count}", &broken_count.to_string()).replace("{total}", &n.to_string())
     } else {
-        format!("{n} links")
+        tr(loc, "status.link.count").replace("{count}", &n.to_string())
     };
     let tooltip = upstream_links.iter().map(|(name, st, _, _)| format!("{name} ({st})")).collect::<Vec<_>>().join(" • ");
     LinkHealthSummary { badge_text, tooltip, accent, broken: has_broken || has_red, upstream_links }

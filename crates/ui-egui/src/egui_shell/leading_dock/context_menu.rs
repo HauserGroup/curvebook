@@ -114,13 +114,13 @@ fn push_nav_section_ctx_entries<'a>(
     }
 }
 
-fn sheet_kind_suffix(section: SheetSection) -> &'static str {
+fn sheet_kind_suffix(section: SheetSection, locale: &str) -> &'static str {
     match section {
-        SheetSection::Data => "Data Table",
-        SheetSection::Info => "Info",
-        SheetSection::Analyses => "Result",
-        SheetSection::Graphs => "Graph",
-        SheetSection::Layouts => "Layout",
+        SheetSection::Data => tr(locale, "menu.section.data_table"),
+        SheetSection::Info => tr(locale, "nav.info"),
+        SheetSection::Analyses => tr(locale, "nav.result"),
+        SheetSection::Graphs => tr(locale, "menu.section.graph"),
+        SheetSection::Layouts => tr(locale, "menu.graph.layout"),
     }
 }
 
@@ -137,7 +137,7 @@ pub(in crate::egui_shell) fn build_delete_confirm_state(
             .map(|id| {
                 let title = doc_sheet_title(doc, id).unwrap_or(id.as_str());
                 let label = match doc.sheet_section(id) {
-                    Some(section) => format!("{title} ({})", sheet_kind_suffix(section)),
+                    Some(section) => format!("{title} ({})", sheet_kind_suffix(section, locale)),
                     None => title.to_owned(),
                 };
                 (id.clone(), label)
@@ -433,7 +433,7 @@ pub(super) fn render_navigator_context_menu(
         ui.ctx(),
         tokens,
         Some(meta),
-        ActionMenuSpec::context(Id::unique(("nav_sheet_ctx_menu", sid)), "popup.nav.ctx", "Sheet Actions", menu.anchor),
+        ActionMenuSpec::context(Id::unique(("nav_sheet_ctx_menu", sid)), "popup.nav.ctx", tr(locale, "nav.ctx.sheet_actions"), menu.anchor),
         &entries,
     );
 
@@ -561,6 +561,7 @@ pub(crate) fn render_navigator_delete_confirm_modal(
 
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         state.delete_confirm = None;
+        let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
         return ModalCaptureReport::default();
     }
 
@@ -569,7 +570,8 @@ pub(crate) fn render_navigator_delete_confirm_modal(
     let delete_lbl = tr(locale, "cmd.sheet.delete");
     let cancel_lbl = tr(locale, "btn.cancel");
     let is_multi = confirm.titles.len() > 1;
-    let confirm_btn_lbl = if is_multi { format!("Delete {} Sheets", confirm.titles.len()) } else { delete_lbl.to_owned() };
+    let confirm_btn_lbl =
+        if is_multi { tr(locale, "nav.ctx.delete_multi_btn").replace("{count}", &confirm.titles.len().to_string()) } else { delete_lbl.to_owned() };
     let heading = if is_multi { format!("{delete_lbl}: {}", confirm.title) } else { format!("{delete_lbl}: \"{}\"", confirm.title) };
     let modal_w = (ctx.content_rect().width() - 48.0).clamp_or_lo(260.0, 440.0);
 
@@ -589,17 +591,19 @@ pub(crate) fn render_navigator_delete_confirm_modal(
         |_, _, _| {},
         |ui, _w, _h, _meta, _shared| {
             if is_multi {
-                ui.add(egui::Label::new(format!("Deleting these {} sheets affects linked sheets in your project:", confirm.titles.len())).wrap());
+                let intro = tr(locale, "nav.ctx.delete_multi_intro").replace("{count}", &confirm.titles.len().to_string());
+                ui.add(egui::Label::new(intro).wrap());
                 ui.add_space(tokens.metrics.space_xs);
                 for item_title in confirm.titles.iter().take(6) {
                     ui.add(egui::Label::new(format!("• {item_title}")).wrap());
                 }
             } else {
-                ui.add(egui::Label::new(format!("Deleting \"{}\" affects linked sheets in your project:", confirm.title)).wrap());
+                let intro = tr(locale, "nav.ctx.delete_single_intro").replace("{title}", &confirm.title);
+                ui.add(egui::Label::new(intro).wrap());
             }
             if !confirm.dependents.is_empty() {
                 ui.add_space(tokens.metrics.space_md);
-                ui.add(egui::Label::new("Downstream dependent sheets that will also be deleted:").wrap());
+                ui.add(egui::Label::new(tr(locale, "nav.ctx.delete_dependents_heading")).wrap());
                 ui.add_space(tokens.metrics.space_xs);
                 for (_, dep_title) in &confirm.dependents {
                     ui.add(egui::Label::new(format!("• {dep_title}")).wrap());
@@ -607,19 +611,14 @@ pub(crate) fn render_navigator_delete_confirm_modal(
             }
             if !confirm.affected_surviving.is_empty() {
                 ui.add_space(tokens.metrics.space_md);
-                ui.add(egui::Label::new("Surviving sheets that will have associations, panels, or references detached:").wrap());
+                ui.add(egui::Label::new(tr(locale, "nav.ctx.delete_affected_heading")).wrap());
                 ui.add_space(tokens.metrics.space_xs);
                 for (_, aff_title) in &confirm.affected_surviving {
                     ui.add(egui::Label::new(format!("• {aff_title}")).wrap());
                 }
             }
             ui.add_space(tokens.metrics.space_md);
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new("You can undo this deletion afterward with Edit \u{203a} Undo.").small().color(tokens.text_muted),
-                )
-                .wrap(),
-            );
+            ui.add(egui::Label::new(egui::RichText::new(tr(locale, "nav.ctx.delete_undo_hint")).small().color(tokens.text_muted)).wrap());
         },
         |ui, meta, (close_ref, exec_ref)| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

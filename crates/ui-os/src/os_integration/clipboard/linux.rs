@@ -1,3 +1,19 @@
+//! Linux Wayland (`wl-copy`) and X11 (`xclip`) clipboard bundle adapter (`R34.11`).
+//!
+//! ## Platform multi-flavor constraint (Wayland & X11)
+//! Unlike macOS (`NSPasteboard`) and Windows (`SetClipboardData`), neither `wl-copy` nor `xclip`
+//! can advertise multiple distinct MIME types (`image/png`, `application/pdf`, `image/svg+xml`)
+//! simultaneously in a single invocation: each invocation takes ownership of the selection and
+//! replaces any previously offered MIME types. Serving simultaneous multi-flavor vector + raster
+//! offers on Linux requires running a persistent clipboard-owner event loop (`wl_data_device` /
+//! `zwlr_data_control` on Wayland or an X11 `SelectionRequest` owner window) that stays resident
+//! to answer target-negotiation requests from paste clients.
+//!
+//! To keep CurveBook's OS adapters bounded, subprocess-isolated, and free of background display
+//! server daemons, Linux submits the highest-compatibility non-empty payload in priority order
+//! (`image/png` -> `application/pdf` -> `image/svg+xml`) via `wl-copy` (when `WAYLAND_DISPLAY` is
+//! set) or `xclip` (when `DISPLAY` is set).
+
 use super::super::{OsAdapterStatus, OsCommandCandidate, has_nonempty_env, spawn_candidate_discard_output};
 use super::worker::{BINARY_OP_TIMEOUT, run_on_clipboard_worker};
 use super::{ClipboardBundle, os_pasteboard_write_candidates};
