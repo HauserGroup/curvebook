@@ -19,9 +19,10 @@ pub use create_delete::{
 pub(crate) use create_delete::{exec_sheet_create_data, exec_sheet_delete, exec_sheet_rename};
 pub use floating_notes::{AddFloatingNoteParams, DeleteFloatingNoteParams, RectPtInput, UpdateFloatingNoteParams};
 pub(crate) use floating_notes::{exec_sheet_add_floating_note, exec_sheet_delete_floating_note, exec_sheet_update_floating_note};
-pub use order_extract::{ClearOriginParams, ExtractResultTabParams, ReorderSheetParams, SelectSheetParams, SheetIdParams};
+pub use order_extract::{ClearOriginParams, ExtractResultTabParams, ReorderSheetParams, SelectSheetParams, SetSheetColorTagParams, SheetIdParams};
 pub(crate) use order_extract::{
-    exec_sheet_clear_origin, exec_sheet_extract_result_tab, exec_sheet_freeze, exec_sheet_reorder, exec_sheet_select, exec_sheet_unfreeze,
+    exec_sheet_clear_origin, exec_sheet_extract_result_tab, exec_sheet_freeze, exec_sheet_reorder, exec_sheet_select, exec_sheet_set_color_tag,
+    exec_sheet_unfreeze,
 };
 
 use crate::cmd::CommandSpec;

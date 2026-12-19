@@ -936,10 +936,12 @@ fn render_hover_preview_contents(ui: &mut egui::Ui, doc: &ProjectDocument, sheet
     }
     if let Some(res) = doc.result_sheet(sheet_id) {
         let (status, status_color) = match &res.status {
+            ResultStatus::UpToDate if res.frozen => ("Frozen snapshot", tokens.text_muted),
             ResultStatus::UpToDate => ("Up-to-date", tokens.text_muted),
             ResultStatus::Dirty => ("Dirty (recalc pending)", tokens.warning),
             ResultStatus::Imported => ("Imported snapshot", tokens.text_muted),
             ResultStatus::ImportedStale => ("Imported (stale)", tokens.stale),
+            ResultStatus::FrozenStale => ("Frozen (upstream changed)", tokens.stale),
             ResultStatus::Failed { .. } => ("Failed", tokens.error),
         };
         let summary = format!("Result • {status}");

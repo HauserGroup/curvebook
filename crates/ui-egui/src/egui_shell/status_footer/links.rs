@@ -92,7 +92,7 @@ pub(crate) fn collect_project_reopen_rollup(doc: &ProjectDocument) -> ProjectReo
     let stale_results = doc
         .result_sheets
         .iter()
-        .filter(|rs| matches!(rs.status, ResultStatus::Dirty | ResultStatus::ImportedStale))
+        .filter(|rs| matches!(rs.status, ResultStatus::Dirty | ResultStatus::ImportedStale | ResultStatus::FrozenStale))
         .map(|rs| (rs.id.clone(), rs.title().to_owned()))
         .collect();
 
@@ -134,10 +134,12 @@ pub(super) fn summarize_sheet_links(app: &UiApp, focused_sheet_id: Option<&Sheet
     }
     if let Some(rs) = doc.result_sheet(active_id) {
         let (accent, status_tag) = match rs.status {
+            ResultStatus::UpToDate if rs.frozen => (tokens.link_blue, "Frozen"),
             ResultStatus::UpToDate => (tokens.link_green, "Synced"),
             ResultStatus::Dirty => (tokens.stale, "Dirty"),
             ResultStatus::Imported => (tokens.link_blue, "Imported"),
             ResultStatus::ImportedStale => (tokens.stale, "Imported (stale)"),
+            ResultStatus::FrozenStale => (tokens.stale, "Frozen (stale)"),
             ResultStatus::Failed { .. } => (tokens.link_red, "Error"),
         };
         if let Some(src_id) = rs.analysis.source_sheet_id.as_ref() {

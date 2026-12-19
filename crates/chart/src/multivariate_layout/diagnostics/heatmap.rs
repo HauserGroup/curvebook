@@ -111,12 +111,13 @@ pub(in crate::multivariate_layout) fn compile_heatmap(
     // A symmetric matrix is permuted on both axes so cell (i, j) keeps meaning (row label, column label).
     let col_order: Vec<usize> = if hm.symmetric && has_dendro && n_rows == n_cols { row_order.clone() } else { (0..n_cols).collect() };
 
-    let (min_v, max_v) = heatmap_min_max(&hm.values);
+    let (raw_min_v, raw_max_v) = heatmap_raw_min_max(&hm.values);
+    let (min_v, max_v) = sanitize_range(raw_min_v, raw_max_v, (0.0, 1.0));
     let has_neg_and_pos = min_v < 0.0 && max_v > 0.0;
     let color_spec = resolve_heatmap_color_spec(
         graph,
         |scale| {
-            if matches!(scale, ColorScale::Log10) { heatmap_min_max_positive(&hm.values) } else { (min_v, max_v) }
+            if matches!(scale, ColorScale::Log10) { heatmap_min_max_positive(&hm.values) } else { (raw_min_v, raw_max_v) }
         },
         || {
             if has_neg_and_pos {
@@ -508,15 +509,14 @@ pub(super) fn extract_dendro_merges_from_tab(tab: &ResultTab, n_leaves: usize) -
     merges
 }
 
-fn heatmap_min_max(values: &[Vec<Option<f64>>]) -> (f64, f64) {
-    let (lo, hi) = values
+fn heatmap_raw_min_max(values: &[Vec<Option<f64>>]) -> (f64, f64) {
+    values
         .iter()
         .flat_map(|r| r.iter())
         .flatten()
         .copied()
         .filter(|v| v.is_finite())
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
-    sanitize_range(lo, hi, (0.0, 1.0))
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)))
 }
 
 fn heatmap_min_max_positive(values: &[Vec<Option<f64>>]) -> (f64, f64) {

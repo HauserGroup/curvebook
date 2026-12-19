@@ -56,18 +56,21 @@ pub(super) fn recalculate_project_scoped_with_hints(
     let (order, dependents) = topological_order_with_dependents(doc)?;
     let dirty_closure = dirty_seeds.map(|seeds| compute_dirty_closure(doc, &order, &dependents, seeds, external_links));
     let in_scope = |sheet_id: &SheetId| dirty_closure.as_ref().is_none_or(|dirty| dirty.contains(sheet_id));
-    let imported_direct_sources: HashSet<SheetId> = doc
+    let snapshot_result_ids: HashSet<SheetId> = doc
         .result_sheets
         .iter()
         .filter(|rs| {
             in_scope(&rs.id)
-                && rs.status != ResultStatus::ImportedStale
-                && (rs.is_imported() || descriptor_for_kind(&rs.analysis.kind).recompute_strategy == AnalysisRecomputeStrategy::PreserveSnapshot)
+                && (rs.frozen
+                    || (rs.status != ResultStatus::ImportedStale
+                        && (rs.is_imported()
+                            || descriptor_for_kind(&rs.analysis.kind).recompute_strategy == AnalysisRecomputeStrategy::PreserveSnapshot)))
         })
-        .filter_map(|rs| rs.analysis.source_sheet_id.clone())
+        .map(|rs| rs.id.clone())
         .collect();
+    let imported_direct_sources: HashSet<SheetId> = snapshot_result_ids.iter().flat_map(|id| doc.upstream_dependencies(id)).collect();
     let upstream_edit_closure =
-        (!imported_direct_sources.is_empty()).then(|| dirty_seeds.map(|seeds| compute_seed_closure(doc, &dependents, seeds))).flatten();
+        (!snapshot_result_ids.is_empty()).then(|| dirty_seeds.map(|seeds| compute_seed_closure(doc, &dependents, seeds))).flatten();
 
     // Only dirty unfrozen data sheets with links or calculated variables can mutate data or fail.
     // Also stage a lightweight working clone when cancellation could abort mid-pass across multiple
@@ -144,6 +147,9 @@ pub(super) fn recalculate_project_scoped_with_hints(
                         report.updated_result_sheets.push(sheet_id.clone());
                     }
                     RecomputeOutcome::Unchanged => {}
+                    RecomputeOutcome::SkippedFrozen => {
+                        report.skipped_frozen_sheets.push(sheet_id.clone());
+                    }
                     RecomputeOutcome::Stale => {
                         stale_upstream.insert(sheet_id.clone());
                     }
@@ -195,6 +201,7 @@ pub(super) fn recalculate_project_scoped_with_hints(
 enum RecomputeOutcome {
     Updated,
     Unchanged,
+    SkippedFrozen,
     Stale,
     Failed,
 }
@@ -211,7 +218,7 @@ fn compute_seed_closure(doc: &ProjectDocument, dependents: &DependentsMap, seeds
         }
     }
     while let Some(curr) = queue.pop_front() {
-        if doc.data_sheet(&curr).is_some_and(|ds| ds.frozen) {
+        if doc.data_sheet(&curr).is_some_and(|ds| ds.frozen) || doc.result_sheet(&curr).is_some_and(|rs| rs.frozen) {
             continue;
         }
         if let Some(children) = dependents.get(&curr) {
@@ -252,8 +259,12 @@ pub(super) fn compute_dirty_closure(
         }
     }
     for rs in &doc.result_sheets {
-        if matches!(rs.status, ResultStatus::Dirty)
+        if (matches!(rs.status, ResultStatus::Dirty) && !rs.frozen)
             || (matches!(rs.status, ResultStatus::Imported) && rs.analysis.source_sheet_id.as_ref().is_some_and(|src| !known.contains(src)))
+            || (rs.frozen
+                && !rs.is_imported()
+                && rs.status != ResultStatus::FrozenStale
+                && doc.upstream_dependencies(&rs.id).iter().any(|src| !known.contains(src)))
         {
             enqueue(&rs.id);
         }
@@ -267,9 +278,10 @@ pub(super) fn compute_dirty_closure(
     }
 
     while let Some(curr) = queue.pop_front() {
-        // Frozen DataSheets are skipped by evaluation so their stored values remain unchanged;
-        // do not propagate stale invalidation past a frozen table (direct upstream edges still reach dependents).
-        if doc.data_sheet(&curr).is_some_and(|ds| ds.frozen) {
+        // Frozen DataSheets and ResultSheets are skipped by evaluation so their stored values remain
+        // unchanged; do not propagate stale invalidation past a frozen sheet (direct upstream edges
+        // still reach dependents).
+        if doc.data_sheet(&curr).is_some_and(|ds| ds.frozen) || doc.result_sheet(&curr).is_some_and(|rs| rs.frozen) {
             continue;
         }
         if let Some(children) = dependents.get(&curr) {
@@ -360,7 +372,7 @@ pub(crate) fn check_upstream_result_status(res: &ResultSheet, context_id: &Sheet
         ));
     }
     match &res.status {
-        ResultStatus::UpToDate => Ok(()),
+        ResultStatus::UpToDate | ResultStatus::FrozenStale => Ok(()),
         ResultStatus::Failed { message, .. } => Err((ErrorCode::BadInput, format!("upstream result sheet `{context_id}` failed: {message}"))),
         ResultStatus::Dirty => Err((ErrorCode::BadInput, format!("upstream result sheet `{context_id}` is not up to date"))),
         ResultStatus::Imported | ResultStatus::ImportedStale => Err((
@@ -586,7 +598,28 @@ fn recompute_result_sheet(doc: &mut ProjectDocument, res_idx: usize, ctx: &mut R
             }
             return Ok(RecomputeOutcome::Updated);
         }
-        return Ok(RecomputeOutcome::Unchanged);
+        return Ok(if existing.frozen { RecomputeOutcome::SkippedFrozen } else { RecomputeOutcome::Unchanged });
+    }
+
+    // Frozen computed ResultSheets preserve their cached snapshot outputs untouched and transition
+    // to `ResultStatus::FrozenStale` whenever an upstream dependency was edited, mutated, deleted,
+    // or marked stale (`R34.14`).
+    if existing.frozen {
+        let upstream_deps = doc.upstream_dependencies(&existing_id);
+        let should_mark_stale = upstream_deps.iter().any(|up_id| {
+            let exists = doc.sheet_section(up_id).is_some();
+            !exists
+                || ctx.stale_upstream.contains(up_id)
+                || ctx.mutated_upstream.contains(up_id)
+                || ctx.upstream_edit_closure.is_some_and(|closure| closure.contains(up_id))
+        });
+        if should_mark_stale && existing.status != ResultStatus::FrozenStale {
+            ctx.invalidate_fingerprint(&existing_id);
+            if let Some(target) = doc.result_sheets.get_mut(res_idx) {
+                target.status = ResultStatus::FrozenStale;
+            }
+        }
+        return Ok(RecomputeOutcome::SkippedFrozen);
     }
 
     if analysis_uses_stale_upstream(&existing.analysis, ctx.stale_upstream) {

@@ -146,15 +146,17 @@ pub(crate) fn can_add_floating_note(doc: &curvebook_doc::ProjectDocument) -> boo
 pub(crate) fn engine_command_ui_enabled(doc: &curvebook_doc::ProjectDocument, command_id: &str) -> bool {
     match command_id {
         "table.paste" | "table.pasteTranspose" => doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen),
-        "sheet.freeze" => doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen),
-        "sheet.unfreeze" => doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| ds.frozen),
+        "sheet.freeze" => doc
+            .active_sheet_id
+            .as_ref()
+            .is_some_and(|id| doc.data_sheet(id).is_some_and(|ds| !ds.frozen) || doc.result_sheet(id).is_some_and(|rs| !rs.frozen)),
+        "sheet.unfreeze" => doc.active_sheet_id.as_ref().is_some_and(|id| doc.is_sheet_frozen(id)),
+        "sheet.setColorTag" => doc.active_sheet_id.as_ref().is_some_and(|id| doc.sheet_section(id).is_some()),
         "table.sortRows" => {
             doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| sort_rows_disabled_reason_for_sheet(ds).is_none())
         }
         "sheet.addFloatingNote" => can_add_floating_note(doc),
-        "sheet.delete" => {
-            doc.active_sheet_id.as_ref().is_some_and(|id| doc.sheet_section(id).is_some() && !doc.data_sheet(id).is_some_and(|ds| ds.frozen))
-        }
+        "sheet.delete" => doc.active_sheet_id.as_ref().is_some_and(|id| doc.sheet_section(id).is_some() && !doc.is_sheet_frozen(id)),
         _ => true,
     }
 }
@@ -293,7 +295,7 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.clipboard.copyForSlides" => ("menu.edit", "Edit/Copy for Slides & Documents"),
         "ui.table.clear" => ("menu.edit", "Edit/Clear"),
         "ui.sheet.rename.open" => ("menu.edit", "Edit/Rename Sheet"),
-        "ui.sheet.reorder.open" => ("menu.edit", "Edit/Reorder Sheets"),
+        "ui.sheet.reorder.open" => ("menu.family", "Family/Reorder Sheets"),
         "ui.table.insertColumnOrRows.open" => ("menu.insert", "Insert/Insert Column or Rows"),
         "ui.graph.linkConstant.open" => ("menu.insert", "Insert/Insert Object/Link Constant"),
         "ui.graph.compactLetterDisplay" => ("menu.insert", "Insert/Compact Letter Display"),
@@ -557,12 +559,13 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
             }
         }
         "sheet.delete" => {
-            if doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| ds.frozen) {
+            if doc.active_sheet_id.as_ref().is_some_and(|id| doc.is_sheet_frozen(id)) {
                 i18n::tr(loc, "tooltip.disabled.sheet_frozen")
             } else {
                 i18n::tr(loc, "tooltip.disabled.need_sheet")
             }
         }
+        "sheet.setColorTag" => i18n::tr(loc, "tooltip.disabled.need_sheet"),
         "table.sortRows" | "ui.table.sortRowsAsc" | "ui.table.sortRowsDesc" | "ui.table.sortByRowTitles" => sort_rows_disabled_reason_tr(doc, loc),
         "ui.analyze.open" | "ui.analyze.quick" => i18n::tr(loc, "nav.disabled_need_data"),
         "ui.embeddedTable.format.open" => i18n::tr(loc, "tooltip.disabled.need_embedded_table"),

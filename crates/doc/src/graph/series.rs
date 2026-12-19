@@ -1,6 +1,6 @@
 //! Series specifications, graphical data objects (GDOs), error bars, point overrides, and multivariate encodings.
 
-use curvebook_palette::{ColorRamp, FillPattern, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8};
+use curvebook_palette::{ColorRamp, ColormapKind, FillPattern, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8};
 
 use super::spec::SurvivalDisplayMetric;
 use crate::archetypes::{ColumnDesignHint, LevelOrderSpec, TableArchetype};
@@ -536,14 +536,36 @@ pub enum ColorChannelMapping {
         /// Optional colour for missing, `NaN`, or out-of-scale-domain (e.g. `<= 0` on `Log10`) values.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         nan_color: Option<Rgba8>,
+        /// Optional reference value placed at the neutral midpoint (`0.5`) of diverging colour ramps
+        /// (`F4.13`, `FD19`). Defaults to `Some(0.0)` for newly constructed diverging ramps; `None`
+        /// preserves legacy `[min, max]` mapping (`F2.11`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center: Option<f64>,
     },
 }
 
 impl ColorChannelMapping {
     /// Construct a default linear, unbinned continuous mapping with no clip or NaN colour overrides.
+    ///
+    /// Diverging named ramps default `center` to `Some(0.0)` per `F4.13`; sequential and custom
+    /// ramps default `center` to `None`.
     #[must_use]
     pub const fn continuous(column: usize, ramp: ColorRamp, domain_clamp: Option<(f64, f64)>) -> Self {
-        Self::Continuous { column, ramp, domain_clamp, scale: ColorScale::Linear, color_bins: None, lowclip: None, highclip: None, nan_color: None }
+        let center = match &ramp {
+            ColorRamp::Named { id, .. } if matches!(id.kind(), ColormapKind::Diverging) => Some(0.0),
+            _ => None,
+        };
+        Self::Continuous {
+            column,
+            ramp,
+            domain_clamp,
+            scale: ColorScale::Linear,
+            color_bins: None,
+            lowclip: None,
+            highclip: None,
+            nan_color: None,
+            center,
+        }
     }
 }
 

@@ -660,3 +660,93 @@ fn apply_pipeline_rejects_incompatible_archetypes_self_and_empty_donors_atomical
     assert_eq!(compat_err.code, ErrorCode::BadInput);
     assert_eq!(session.document().total_sheet_count(), count_before);
 }
+
+#[test]
+fn sheet_set_color_tag_sets_clears_and_undoes_across_all_sections() {
+    use curvebook_palette::Rgba8;
+
+    let mut session = new_session("Color Tags");
+    exec_cmd(&mut session, "sheet.createData", Caller::Ui, json!({ "sheet_id": "d1", "kind": "column", "cols": 2, "rows": 3, "auto_family": true }))
+        .unwrap();
+    for r in 0..3 {
+        exec_cmd(&mut session, "table.setCell", Caller::Ui, json!({ "sheet_id": "d1", "row": r, "col": 0, "value": (r + 1) as f64 })).unwrap();
+        exec_cmd(&mut session, "table.setCell", Caller::Ui, json!({ "sheet_id": "d1", "row": r, "col": 1, "value": (r + 5) as f64 })).unwrap();
+    }
+    exec_cmd(&mut session, "stats.run", Caller::Ui, json!({ "sheet_id": "r1", "source_sheet_id": "d1", "kind": "descriptive" })).unwrap();
+    exec_cmd(&mut session, "layout.create", Caller::Ui, json!({ "sheet_id": "l1", "title": "Layout 1" })).unwrap();
+
+    let info_id = session.document().info_sheets[0].id.clone();
+    let graph_id = session.document().graph_sheets[0].id.clone();
+    let targets = [SheetId::new("d1"), info_id, SheetId::new("r1"), graph_id, SheetId::new("l1")];
+
+    for sid in &targets {
+        let out = exec_cmd(&mut session, "sheet.setColorTag", Caller::Ui, json!({ "sheet_id": sid.as_str(), "color": "#FFE680" })).unwrap();
+        assert_eq!(out.payload["color"], json!({ "r": 0xFF, "g": 0xE6, "b": 0x80, "a": 0xFF }));
+        assert_eq!(session.document().sheet_color_tag(sid), Some(Some(Rgba8::rgb(0xFF, 0xE6, 0x80))));
+    }
+
+    // Undo restores previous None on the last tagged sheet; redo re-applies.
+    exec_cmd(&mut session, "edit.undo", Caller::Ui, json!({})).unwrap();
+    assert_eq!(session.document().sheet_color_tag(&SheetId::new("l1")), Some(None));
+    exec_cmd(&mut session, "edit.redo", Caller::Ui, json!({})).unwrap();
+    assert_eq!(session.document().sheet_color_tag(&SheetId::new("l1")), Some(Some(Rgba8::rgb(0xFF, 0xE6, 0x80))));
+
+    // Clear tag via null and via Rgba8 object + invalid color rejection.
+    exec_cmd(&mut session, "sheet.setColorTag", Caller::Ui, json!({ "sheet_id": "d1", "color": null })).unwrap();
+    assert_eq!(session.document().sheet_color_tag(&SheetId::new("d1")), Some(None));
+    exec_cmd(&mut session, "sheet.setColorTag", Caller::Ui, json!({ "sheet_id": "d1", "color": { "r": 168, "g": 208, "b": 255, "a": 255 } }))
+        .unwrap();
+    assert_eq!(session.document().sheet_color_tag(&SheetId::new("d1")), Some(Some(Rgba8::rgb(168, 208, 255))));
+
+    let bad = exec_cmd(&mut session, "sheet.setColorTag", Caller::Ui, json!({ "sheet_id": "d1", "color": "not-a-color" })).unwrap_err();
+    assert_eq!(bad.code, ErrorCode::BadInput);
+    let missing = exec_cmd(&mut session, "sheet.setColorTag", Caller::Ui, json!({ "sheet_id": "missing", "color": "#FFE680" })).unwrap_err();
+    assert_eq!(missing.code, ErrorCode::NotFound);
+}
+
+#[test]
+fn result_sheet_freeze_pauses_recalc_tracks_stale_and_unfreezes_cleanly() {
+    let mut session = new_session("Result Freeze");
+    exec_cmd(&mut session, "sheet.createData", Caller::Ui, json!({ "sheet_id": "d1", "kind": "column", "cols": 1, "rows": 3, "auto_graph": true }))
+        .unwrap();
+    for (r, v) in [10.0, 20.0, 30.0].into_iter().enumerate() {
+        exec_cmd(&mut session, "table.setCell", Caller::Ui, json!({ "sheet_id": "d1", "row": r, "col": 0, "value": v })).unwrap();
+    }
+    exec_cmd(&mut session, "stats.run", Caller::Ui, json!({ "sheet_id": "r1", "source_sheet_id": "d1", "kind": "descriptive" })).unwrap();
+    let initial_mean = session.document().result_sheet(&SheetId::new("r1")).unwrap().lookup_scalar("mean", Some(0)).unwrap();
+    assert!((initial_mean - 20.0).abs() < 1e-9);
+
+    // Freeze ResultSheet.
+    let freeze_out = exec_cmd(&mut session, "sheet.freeze", Caller::Ui, json!({ "sheet_id": "r1" })).unwrap();
+    assert_eq!(freeze_out.payload["frozen"], json!(true));
+    assert!(session.document().result_sheet(&SheetId::new("r1")).unwrap().frozen);
+    assert_eq!(session.document().result_sheet(&SheetId::new("r1")).unwrap().status, ResultStatus::UpToDate);
+
+    // Mutations on frozen ResultSheet are rejected with FrozenSheet.
+    assert_eq!(
+        exec_cmd(&mut session, "sheet.rename", Caller::Ui, json!({ "sheet_id": "r1", "title": "Nope" })).unwrap_err().code,
+        ErrorCode::FrozenSheet
+    );
+    assert_eq!(exec_cmd(&mut session, "sheet.delete", Caller::Ui, json!({ "sheet_id": "r1" })).unwrap_err().code, ErrorCode::FrozenSheet);
+    assert_eq!(exec_cmd(&mut session, "analysis.run", Caller::Ui, json!({ "sheet_id": "r1" })).unwrap_err().code, ErrorCode::FrozenSheet);
+
+    // Editing upstream DataSheet preserves frozen snapshot values and marks status FrozenStale.
+    exec_cmd(&mut session, "table.setCell", Caller::Ui, json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 100.0 })).unwrap();
+    let rs_frozen = session.document().result_sheet(&SheetId::new("r1")).unwrap();
+    assert!(rs_frozen.frozen);
+    assert_eq!(rs_frozen.status, ResultStatus::FrozenStale);
+    assert!((rs_frozen.lookup_scalar("mean", Some(0)).unwrap() - 20.0).abs() < 1e-9, "frozen snapshot must preserve original mean");
+
+    // Unfreezing restores live recalculation and updates the mean to (100+20+30)/3 = 50.
+    let unfreeze_out = exec_cmd(&mut session, "sheet.unfreeze", Caller::Ui, json!({ "sheet_id": "r1" })).unwrap();
+    assert_eq!(unfreeze_out.payload["frozen"], json!(false));
+    let rs_live = session.document().result_sheet(&SheetId::new("r1")).unwrap();
+    assert!(!rs_live.frozen);
+    assert_eq!(rs_live.status, ResultStatus::UpToDate);
+    assert!((rs_live.lookup_scalar("mean", Some(0)).unwrap() - 50.0).abs() < 1e-9);
+
+    // GraphSheet freezing remains deferred (R24.2) and returns BadInput.
+    let g_id = session.document().graph_sheets[0].id.clone();
+    let g_err = exec_cmd(&mut session, "sheet.freeze", Caller::Ui, json!({ "sheet_id": g_id.as_str() })).unwrap_err();
+    assert_eq!(g_err.code, ErrorCode::BadInput);
+}

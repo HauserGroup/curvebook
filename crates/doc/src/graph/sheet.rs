@@ -109,4 +109,15 @@ impl GraphSheet {
             origin: None,
         })
     }
+
+    /// Return the optional navigator color tag assigned to this graph sheet.
+    #[must_use]
+    pub const fn color_tag(&self) -> Option<Rgba8> {
+        self.color_tag
+    }
+
+    /// Assign or clear the navigator color tag for this graph sheet.
+    pub fn set_color_tag(&mut self, color: Option<Rgba8>) {
+        self.color_tag = color;
+    }
 }

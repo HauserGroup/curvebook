@@ -161,6 +161,7 @@ pub(crate) fn build_shared_sheet_engine_params(doc: &ProjectDocument, command_id
         | "sheet.duplicateFamily"
         | "sheet.freeze"
         | "sheet.unfreeze"
+        | "sheet.setColorTag"
         | "sheet.select"
         | "sheet.clearOrigin"
         | "sheet.addFloatingNote" => (SheetTargetKind::Any, "sheet_id", "active"),
@@ -291,6 +292,7 @@ pub fn contextual_command_params(app: &UiApp, command_id: &str) -> Value {
         | "sheet.delete"
         | "sheet.freeze"
         | "sheet.unfreeze"
+        | "sheet.setColorTag"
         | "sheet.select"
         | "sheet.addFloatingNote" => {
             json!({ "sheet_id": active_sheet })

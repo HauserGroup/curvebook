@@ -89,7 +89,7 @@ impl<'a> TransformContext<'a> {
                     .find(|r| &r.id == result_sheet_id)
                     .ok_or_else(|| TransformError::MissingHook { description: format!("ResultSheet `{result_sheet_id}` not found") })?;
                 match &res.status {
-                    ResultStatus::UpToDate => {}
+                    ResultStatus::UpToDate | ResultStatus::FrozenStale => {}
                     ResultStatus::Dirty => {
                         return Err(TransformError::MissingHook {
                             description: format!("upstream ResultSheet `{result_sheet_id}` is dirty / not up to date"),

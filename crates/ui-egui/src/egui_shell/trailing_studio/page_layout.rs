@@ -46,7 +46,7 @@ pub fn arrange_layout_grid_items(spec: &LayoutSpec, rows_u8: u8, cols_u8: u8, ma
 /// Doc-aware variant of [`arrange_layout_grid_items`] that preserves each `LiveGraph` panel's
 /// source `GraphSheet` natural `canvas_size_pt` / aspect ratio inside its grid cell (`#15`).
 #[must_use]
-fn arrange_layout_grid_items_with_doc(
+pub(super) fn arrange_layout_grid_items_with_doc(
     doc: Option<&curvebook_doc::ProjectDocument>,
     spec: &LayoutSpec,
     rows_u8: u8,
@@ -55,12 +55,13 @@ fn arrange_layout_grid_items_with_doc(
 ) -> Vec<LayoutItem> {
     let page = spec.page_size_pt();
     let margin = f64::from(margin_mm) * (72.0 / 25.4);
-    let gutter = 12.0_f64;
+    let col_gutter = if spec.col_gutter_pt.is_finite() { spec.col_gutter_pt.max(0.0) } else { 12.0 };
+    let row_gutter = if spec.row_gutter_pt.is_finite() { spec.row_gutter_pt.max(0.0) } else { 12.0 };
     let cols = usize::from(cols_u8.max(1));
     let panel_count = spec.items.iter().filter(|item| matches!(item, LayoutItem::LiveGraph { .. } | LayoutItem::LiveTable { .. })).count();
     let rows = usize::from(rows_u8.max(1)).max(panel_count.div_ceil(cols));
-    let usable_w = (page.width - 2.0 * margin - gutter * ((cols - 1) as f64)).max(40.0);
-    let usable_h = (page.height - 2.0 * margin - gutter * ((rows - 1) as f64)).max(40.0);
+    let usable_w = (page.width - 2.0 * margin - col_gutter * ((cols - 1) as f64)).max(40.0);
+    let usable_h = (page.height - 2.0 * margin - row_gutter * ((rows - 1) as f64)).max(40.0);
     let cell_w = usable_w / (cols as f64);
     let cell_h = usable_h / (rows as f64);
     let mut updated = spec.items.clone();
@@ -70,7 +71,7 @@ fn arrange_layout_grid_items_with_doc(
             LayoutItem::LiveGraph { graph_sheet_id, bounds_pt, .. } => {
                 let col = grid_slot % cols;
                 let row = grid_slot / cols;
-                let cell = RectPt::new(margin + (col as f64) * (cell_w + gutter), margin + (row as f64) * (cell_h + gutter), cell_w, cell_h);
+                let cell = RectPt::new(margin + (col as f64) * (cell_w + col_gutter), margin + (row as f64) * (cell_h + row_gutter), cell_w, cell_h);
                 if let Some(gs) = doc.and_then(|d| d.graph_sheet(graph_sheet_id)) {
                     *bounds_pt = fit_size_in_cell(cell, gs.spec.canvas_size_pt.width, gs.spec.canvas_size_pt.height);
                 } else {
@@ -81,7 +82,8 @@ fn arrange_layout_grid_items_with_doc(
             LayoutItem::LiveTable { bounds_pt, .. } => {
                 let col = grid_slot % cols;
                 let row = grid_slot / cols;
-                *bounds_pt = RectPt::new(margin + (col as f64) * (cell_w + gutter), margin + (row as f64) * (cell_h + gutter), cell_w, cell_h);
+                *bounds_pt =
+                    RectPt::new(margin + (col as f64) * (cell_w + col_gutter), margin + (row as f64) * (cell_h + row_gutter), cell_w, cell_h);
                 grid_slot += 1;
             }
             LayoutItem::TextCallout { .. } | LayoutItem::EmbeddedImage { .. } => {}
@@ -522,7 +524,7 @@ pub(super) fn render_page_layout_composer_studio(
         }
 
         ui.add_space(tokens.metrics.space_xs);
-        grid::render_protrusion_grid_and_shared_legend_controls(ui, ls, ctx_in, meta, intents);
+        grid::render_protrusion_grid_and_shared_legend_controls(ui, app, ls, state.layout.margin_mm, ctx_in, meta, intents);
     }
 
     ui.add_space(tokens.metrics.space_xs);

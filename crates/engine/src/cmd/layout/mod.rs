@@ -317,6 +317,18 @@ fn apply_layout_spec_fields(spec: &mut LayoutSpec, fields: &LayoutSpecFieldsPara
         Some(None) => spec.grid_template = None,
         Some(Some(grid_val)) => spec.grid_template = Some(parse_grid_template(grid_val)?),
     }
+    if let Some(rg) = fields.row_gutter_pt {
+        if !rg.is_finite() || rg < 0.0 {
+            return Err(bad_input_ptr("/row_gutter_pt", "`row_gutter_pt` must be a finite non-negative number"));
+        }
+        spec.row_gutter_pt = rg;
+    }
+    if let Some(cg) = fields.col_gutter_pt {
+        if !cg.is_finite() || cg < 0.0 {
+            return Err(bad_input_ptr("/col_gutter_pt", "`col_gutter_pt` must be a finite non-negative number"));
+        }
+        spec.col_gutter_pt = cg;
+    }
     if let Some(align) = fields.align_plot_origins {
         spec.align_plot_origins = align;
     }

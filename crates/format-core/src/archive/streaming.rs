@@ -1195,6 +1195,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentResultSheetSeed<'_> {
                 let mut id: Option<SheetId> = None;
                 let mut analysis: Option<AnalysisSpec> = None;
                 let mut status: Option<ResultStatus> = None;
+                let mut frozen: Option<bool> = None;
                 let mut provenance: Option<ResultProvenance> = None;
                 let mut analyzable_data: Option<Option<DataSheet>> = None;
                 let mut tabs: Option<Vec<ResultTab>> = None;
@@ -1219,6 +1220,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentResultSheetSeed<'_> {
                             analysis = Some(map.next_value_seed(BoundedTypedSeed::<AnalysisSpec>::new(self.0, 100_000, 500_000))?);
                         }
                         "status" => status = Some(map.next_value()?),
+                        "frozen" => frozen = Some(map.next_value()?),
                         "provenance" => provenance = Some(map.next_value()?),
                         "analyzable_data" => analyzable_data = Some(map.next_value_seed(OptionLegacyDataSheetSeed(self.0))?),
                         "tabs" => {
@@ -1277,6 +1279,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentResultSheetSeed<'_> {
                     id: id.ok_or_else(|| serde::de::Error::missing_field("id"))?,
                     analysis: analysis.ok_or_else(|| serde::de::Error::missing_field("analysis"))?,
                     status: status.ok_or_else(|| serde::de::Error::missing_field("status"))?,
+                    frozen: frozen.unwrap_or(false),
                     provenance: provenance.unwrap_or_default(),
                     analyzable_data: analyzable_data.unwrap_or(None),
                     tabs: tabs.ok_or_else(|| serde::de::Error::missing_field("tabs"))?.into(),

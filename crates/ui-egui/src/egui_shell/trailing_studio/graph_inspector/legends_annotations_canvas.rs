@@ -57,6 +57,21 @@ pub(super) fn render_legends_tab(
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "legend": legend } }));
         },
     );
+    studio_switch_patch_row(
+        ui,
+        tokens,
+        meta,
+        &StudioSwitchPatchSpec::new(
+            "inspector.graph.legend_reverse_order",
+            tr(locale, "mv.vars.reverse_order"),
+            legend.reverse_order,
+            ctx_in.enabled && legend.visible,
+        ),
+        |next| {
+            legend.reverse_order = next;
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "legend": legend } }));
+        },
+    );
 
     ui.add_space(gap);
     let cw = gs.spec.canvas_size_pt.width;

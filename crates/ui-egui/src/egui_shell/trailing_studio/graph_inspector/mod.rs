@@ -108,6 +108,7 @@ pub struct GraphInspectorEguiState {
     pub axis_symlog_linthresh_spinner: ScrubUnitFieldState,
     pub axis_asinh_scale_spinner: ScrubUnitFieldState,
     pub colormap_linthresh_spinner: ScrubUnitFieldState,
+    pub colormap_center_spinner: ScrubUnitFieldState,
 
     // Categorical axis guard confirmation state
     pub guard_pending_axis: Option<u8>,
@@ -202,6 +203,7 @@ impl Default for GraphInspectorEguiState {
             axis_symlog_linthresh_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
             axis_asinh_scale_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
             colormap_linthresh_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
+            colormap_center_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
             guard_pending_axis: None,
             guard_pending_scale: None,
             guard_pending_tick_format: None,

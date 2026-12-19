@@ -1,6 +1,6 @@
 # CurveBook Command Reference
 
-Registered commands: 138
+Registered commands: 139
 
 ## Project & Files (`project`)
 
@@ -257,8 +257,8 @@ Registered commands: 138
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
 - **Menu:** `Edit/Freeze Sheet`
-- **Summary:** Lock a DataSheet against accidental cell, link, or structural edits.
-- **Beginner note:** Prevents mutations, link refreshes, renaming, and deletion on a DataSheet while allowing downstream reads and graphs.
+- **Summary:** Lock a DataSheet or ResultSheet snapshot against edits and automatic recalculation.
+- **Beginner note:** Freezes a DataSheet against edits or freezes a ResultSheet snapshot so upstream changes pause recalculation until unfrozen.
 - **Parameters:** `sheet_id*` (string)
 
 ### `sheet.rename` — Rename Sheet
@@ -285,12 +285,20 @@ Registered commands: 138
 - **Beginner note:** Focuses a sheet in the navigator (`mode: "navigator"`) or sub-sheet family view (`mode: "family"`).
 - **Parameters:** `mode` (string|null), `sheet_id*` (string)
 
+### `sheet.setColorTag` — Highlight Sheet
+
+- **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
+- **Menu:** `Edit/Highlight Sheet`
+- **Summary:** Assign or clear a navigator color tag swatch on any sheet.
+- **Beginner note:** Highlights a sheet with a preset or custom color swatch in the Navigator and Sheet Gallery, or clears the tag when `color` is null.
+- **Parameters:** `color` (any), `sheet_id*` (string)
+
 ### `sheet.unfreeze` — Unfreeze Sheet
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
 - **Menu:** `Edit/Unfreeze Sheet`
-- **Summary:** Unlock a frozen DataSheet and recalculate linked dependents.
-- **Beginner note:** Restores mutability to a frozen DataSheet and triggers immediate link/DAG recalculation.
+- **Summary:** Unlock a frozen DataSheet or ResultSheet and recalculate linked dependents.
+- **Beginner note:** Restores mutability or live recalculation to a frozen DataSheet or ResultSheet and triggers immediate DAG recalculation.
 - **Parameters:** `sheet_id*` (string)
 
 ### `sheet.updateFloatingNote` — Update Floating Note
@@ -960,7 +968,7 @@ Registered commands: 138
 - **Menu:** `Insert/Layout Panel`
 - **Summary:** Place a live graph panel, live table panel, or markdown text callout onto a layout sheet.
 - **Beginner note:** Adds a graph, data or result table, or label callout to an explicit rectangle or grid slot on a layout.
-- **Parameters:** `badge_override` (string|null), `bounds_pt` (any), `col` (integer|null), `font_size_pt` (number|null), `graph_sheet_id` (string|null), `gutter_pt` (number|null), `keep_own_axis_labels` (boolean|null), `kind` (string|null), `margin_pt` (number|null), `markdown` (string|null), `panel_id` (string|null), `row` (integer|null), `scale_percent` (number|null), `sheet_id*` (string), `source_sheet_id` (string|null), `tab_id` (string|null)
+- **Parameters:** `badge_override` (string|null), `bounds_pt` (any), `col` (integer|null), `col_gutter_pt` (number|null), `font_size_pt` (number|null), `graph_sheet_id` (string|null), `gutter_pt` (number|null), `keep_own_axis_labels` (boolean|null), `kind` (string|null), `margin_pt` (number|null), `markdown` (string|null), `panel_id` (string|null), `row` (integer|null), `row_gutter_pt` (number|null), `scale_percent` (number|null), `sheet_id*` (string), `source_sheet_id` (string|null), `tab_id` (string|null)
 
 ### `layout.alignOrigins` — Align Plot Origins
 
@@ -984,7 +992,7 @@ Registered commands: 138
 - **Menu:** `Insert/New Layout`
 - **Summary:** Create a new publication layout sheet with a journal width preset, page orientation, and grid template.
 - **Beginner note:** Creates a multi-panel figure page where you can arrange graphs, tables, and text callouts.
-- **Parameters:** `align_plot_origins` (boolean|null), `background_fill` (any), `col_labels` (array|null), `grid_template` (array|null), `height` (number|null), `keep_own_axis_label_panel_ids` (array|null), `orientation` (any), `panel_badges` (any), `preset` (any), `row_labels` (array|null), `share_linked_grid_labels` (boolean|null), `sheet_id` (string|null), `title` (string|null), `unit` (any), `width` (number|null)
+- **Parameters:** `align_plot_origins` (boolean|null), `background_fill` (any), `col_gutter_pt` (number|null), `col_labels` (array|null), `grid_template` (array|null), `height` (number|null), `keep_own_axis_label_panel_ids` (array|null), `orientation` (any), `panel_badges` (any), `preset` (any), `row_gutter_pt` (number|null), `row_labels` (array|null), `share_linked_grid_labels` (boolean|null), `sheet_id` (string|null), `title` (string|null), `unit` (any), `width` (number|null)
 
 ### `layout.equalizeScaling` — Equalize Scaling
 
@@ -1024,7 +1032,7 @@ Registered commands: 138
 - **Menu:** `Arrange/Page Layout Composer`
 - **Summary:** Update a layout sheet's page dimensions, journal preset, grid template, origin alignment, badge style, or background.
 - **Beginner note:** Changes the page setup, grid arrangement, or panel lettering of an existing figure layout.
-- **Parameters:** `align_plot_origins` (boolean|null), `background_fill` (any), `col_labels` (array|null), `grid_template` (array|null), `height` (number|null), `keep_own_axis_label_panel_ids` (array|null), `orientation` (any), `panel_badges` (any), `preset` (any), `row_labels` (array|null), `share_linked_grid_labels` (boolean|null), `sheet_id*` (string), `spec` (object|null), `title` (string|null), `unit` (any), `width` (number|null)
+- **Parameters:** `align_plot_origins` (boolean|null), `background_fill` (any), `col_gutter_pt` (number|null), `col_labels` (array|null), `grid_template` (array|null), `height` (number|null), `keep_own_axis_label_panel_ids` (array|null), `orientation` (any), `panel_badges` (any), `preset` (any), `row_gutter_pt` (number|null), `row_labels` (array|null), `share_linked_grid_labels` (boolean|null), `sheet_id*` (string), `spec` (object|null), `title` (string|null), `unit` (any), `width` (number|null)
 
 ### `layout.updateImage` — Format Embedded Layout Image
 

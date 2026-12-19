@@ -250,6 +250,7 @@ impl GraphSpec {
         if groups.error_bars_and_legend {
             self.legend.bordered = donor.legend.bordered;
             self.legend.visible = donor.legend.visible;
+            self.legend.reverse_order = donor.legend.reverse_order;
 
             self.figure_style.type_roles.legend_pt =
                 copy_role_field(donor.figure_style.type_roles.legend_pt, donor_defaults.legend_pt, target_defaults.legend_pt);

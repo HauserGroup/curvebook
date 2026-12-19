@@ -147,10 +147,23 @@ impl<'a> ActionMenuItem<'a> {
     }
 }
 
+/// Single interactive color-tag swatch button inside an [`ActionMenuEntry::SwatchRow`].
+pub struct ActionMenuSwatch<'a> {
+    pub widget_id: &'a str,
+    pub label: &'a str,
+    pub command_id: Option<&'a str>,
+    pub value: Option<Value>,
+    /// `Some(color)` paints a filled circular colour swatch; `None` paints a clear-tag swatch.
+    pub color: Option<Color32>,
+    pub selected: bool,
+    pub enabled: bool,
+}
+
 /// Entry rendered inside [`action_menu_popup`].
 pub enum ActionMenuEntry<'a> {
     Item(ActionMenuItem<'a>),
     Header(&'a str),
+    SwatchRow(&'a [ActionMenuSwatch<'a>]),
     Separator,
 }
 
@@ -218,6 +231,8 @@ impl<'a> ActionMenuSpec<'a> {
 pub struct ActionMenuOutput {
     /// Index into `entries` for the enabled [`ActionMenuEntry::Item`] clicked this frame, if any.
     pub clicked_entry: Option<usize>,
+    /// `(entry_index, swatch_index)` for an enabled [`ActionMenuEntry::SwatchRow`] swatch clicked this frame, if any.
+    pub clicked_swatch: Option<(usize, usize)>,
     /// `true` when `Escape` or an outside pointer click dismissed the popup this frame.
     pub dismissed: bool,
     /// Outer rectangle of the rendered popup `Area`.
@@ -272,6 +287,10 @@ fn measure_action_menu_content(ctx: &Context, tokens: &Tokens, entries: &[Action
                     let hw = fonts.layout_no_wrap((*hdr).to_owned(), small_font.clone(), tokens.text_muted).size().x.ceil();
                     row_pad_x + hw + m.space_xxs
                 }
+                ActionMenuEntry::SwatchRow(swatches) => {
+                    let n = swatches.len() as f32;
+                    row_pad_x + n * 20.0 + (n - 1.0).max(0.0) * m.space_xs
+                }
                 ActionMenuEntry::Separator => 0.0,
             };
             max_w = max_w.max(row_w);
@@ -285,7 +304,7 @@ fn measure_action_menu_content(ctx: &Context, tokens: &Tokens, entries: &[Action
             inner_h += spacing_y;
         }
         inner_h += match entry {
-            ActionMenuEntry::Item(_) => row_h,
+            ActionMenuEntry::Item(_) | ActionMenuEntry::SwatchRow(_) => row_h,
             ActionMenuEntry::Header(_) => header_h,
             ActionMenuEntry::Separator => sep_h,
         };
@@ -510,6 +529,84 @@ fn render_action_menu_item_row(
     item.enabled && resp.clicked()
 }
 
+fn render_action_menu_swatch_row(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    layout: &ActionMenuLayout,
+    z_layer: ZLayer,
+    swatches: &[ActionMenuSwatch<'_>],
+    meta: &mut Option<&mut FrameInspectMeta>,
+) -> Option<usize> {
+    let m = tokens.metrics;
+    let row_size = Vec2::new(layout.row_w, layout.row_h);
+    if layout.needs_scroll && !slot_visible_in_clip(ui, None, row_size) {
+        ui.allocate_space(row_size);
+        return None;
+    }
+    let (row_rect, _) = ui.allocate_exact_size(row_size, Sense::hover());
+    let mut clicked_idx = None;
+    let side = 18.0_f32;
+    let gap = m.space_xs;
+    let mut x = row_rect.left() + m.space_md;
+    let cy = row_rect.center().y;
+    for (sidx, sw) in swatches.iter().enumerate() {
+        let btn_rect = Rect::from_min_size(Pos2::new(x, cy - side * 0.5), Vec2::splat(side));
+        x += side + gap;
+        let sense = if sw.enabled { Sense::click() } else { Sense::hover() };
+        let mut resp = ui.interact(btn_rect, ui.scope_id().with(("swatch", sw.widget_id, sidx)), sense);
+        let painter = ui.painter().with_clip_rect(row_rect.intersect(ui.clip_rect()));
+        let center = btn_rect.center();
+        let radius = 6.5_f32;
+        if sw.selected || resp.hovered() {
+            let ring_col = if sw.selected { tokens.accent } else { tokens.border };
+            painter.circle_stroke(center, radius + 2.0, Stroke::new(1.5, ring_col));
+        }
+        if let Some(col) = sw.color {
+            painter.circle_filled(center, radius, col);
+            painter.circle_stroke(center, radius, Stroke::new(m.stroke_thin_pt, tokens.border));
+        } else {
+            painter.circle_filled(center, radius, tokens.surface_card);
+            painter.circle_stroke(center, radius, Stroke::new(m.stroke_thin_pt, tokens.border));
+            let d = 3.2_f32;
+            painter.line_segment([Pos2::new(center.x - d, center.y - d), Pos2::new(center.x + d, center.y + d)], Stroke::new(1.2, tokens.text_muted));
+            painter.line_segment([Pos2::new(center.x + d, center.y - d), Pos2::new(center.x - d, center.y + d)], Stroke::new(1.2, tokens.text_muted));
+        }
+        let ak_label = sw.label.to_owned();
+        let ak_enabled = sw.enabled;
+        resp.widget_info(move || WidgetInfo::labeled(Role::MenuItem, ak_enabled, ak_label.clone()));
+        resp = show_resolved_tooltip(ui, tokens, resp, sw.enabled, None, false, sw.label, Some(sw.label), TooltipMode::Standard);
+        if let Some(meta_ref) = meta.as_deref_mut() {
+            let vis = if meta_ref.viewport_rect.is_positive() {
+                resp.interact_rect.intersect(ui.clip_rect()).intersect(meta_ref.viewport_rect)
+            } else {
+                resp.interact_rect.intersect(ui.clip_rect())
+            };
+            if vis.width() >= 1.0 && vis.height() >= 1.0 {
+                meta_ref.record_response(
+                    ui,
+                    &resp,
+                    FrameInspectEntryInput {
+                        widget_id: sw.widget_id,
+                        role: "menuitem",
+                        label: sw.label,
+                        command_id: sw.command_id,
+                        value: sw.value.clone(),
+                        enabled: sw.enabled,
+                        disabled_reason: None,
+                        z_layer,
+                        ellipsized: false,
+                        full_label: None,
+                    },
+                );
+            }
+        }
+        if sw.enabled && resp.clicked() {
+            clicked_idx = Some(sidx);
+        }
+    }
+    clicked_idx
+}
+
 fn render_action_menu_entries(
     ui: &mut Ui,
     tokens: &Tokens,
@@ -517,14 +614,20 @@ fn render_action_menu_entries(
     z_layer: ZLayer,
     entries: &[ActionMenuEntry<'_>],
     meta: &mut Option<&mut FrameInspectMeta>,
-) -> Option<usize> {
+) -> (Option<usize>, Option<(usize, usize)>) {
     let m = tokens.metrics;
     let mut clicked = None;
+    let mut clicked_swatch = None;
     for (idx, entry) in entries.iter().enumerate() {
         match entry {
             ActionMenuEntry::Item(item) => {
                 if render_action_menu_item_row(ui, tokens, layout, z_layer, item, meta) {
                     clicked = Some(idx);
+                }
+            }
+            ActionMenuEntry::SwatchRow(swatches) => {
+                if let Some(sidx) = render_action_menu_swatch_row(ui, tokens, layout, z_layer, swatches, meta) {
+                    clicked_swatch = Some((idx, sidx));
                 }
             }
             ActionMenuEntry::Header(title) => {
@@ -562,7 +665,7 @@ fn render_action_menu_entries(
             }
         }
     }
-    clicked
+    (clicked, clicked_swatch)
 }
 
 /// Canonical content-measured action, overflow, and context menu popup (`R20.16`).
@@ -584,6 +687,7 @@ pub fn action_menu_popup(
     let m = tokens.metrics;
     let layout = solve_action_menu_layout(ctx, tokens, &spec, entries);
     let mut clicked_entry = None;
+    let mut clicked_swatch = None;
 
     let area = egui::Area::new(spec.area_id)
         .fixed_pos(layout.pos)
@@ -606,10 +710,14 @@ pub fn action_menu_popup(
                             scroll_ui.set_width(layout.row_w);
                             scroll_ui.set_max_width(layout.row_w);
                             scroll_ui.spacing_mut().item_spacing.y = layout.spacing_y;
-                            clicked_entry = render_action_menu_entries(scroll_ui, tokens, &layout, spec.z_layer, entries, &mut meta);
+                            let (hit_entry, hit_swatch) = render_action_menu_entries(scroll_ui, tokens, &layout, spec.z_layer, entries, &mut meta);
+                            clicked_entry = hit_entry;
+                            clicked_swatch = hit_swatch;
                         });
                 } else {
-                    clicked_entry = render_action_menu_entries(ui, tokens, &layout, spec.z_layer, entries, &mut meta);
+                    let (hit_entry, hit_swatch) = render_action_menu_entries(ui, tokens, &layout, spec.z_layer, entries, &mut meta);
+                    clicked_entry = hit_entry;
+                    clicked_swatch = hit_swatch;
                 }
             });
         });
@@ -662,6 +770,7 @@ pub fn action_menu_popup(
 
     ActionMenuOutput {
         clicked_entry,
+        clicked_swatch,
         dismissed: esc_pressed || outside_clicked,
         #[cfg(test)]
         popup_rect,

@@ -697,7 +697,7 @@ impl WorkspaceNavState {
                 color_tag: s.color_tag,
                 active: active == Some(&s.id),
                 selected: selected.contains(&s.id),
-                is_frozen: s.analyzable_data.as_ref().is_some_and(|ds| ds.frozen),
+                is_frozen: s.frozen || s.analyzable_data.as_ref().is_some_and(|ds| ds.frozen),
                 is_uninitialized: false,
                 is_warning_or_stale: result_is_warning_or_stale(s),
                 metric_count: tabs_len,

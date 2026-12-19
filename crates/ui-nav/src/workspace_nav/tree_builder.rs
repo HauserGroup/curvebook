@@ -31,7 +31,7 @@ pub(super) fn section_label(section: SheetSection) -> &'static str {
 }
 
 pub(super) fn result_is_warning_or_stale(rs: &ResultSheet) -> bool {
-    matches!(rs.status, ResultStatus::Dirty | ResultStatus::Failed { .. } | ResultStatus::ImportedStale)
+    matches!(rs.status, ResultStatus::Dirty | ResultStatus::Failed { .. } | ResultStatus::ImportedStale | ResultStatus::FrozenStale)
         || rs.checklist.iter().any(|c| matches!(c.status, ChecklistStatus::Warn | ChecklistStatus::Violated))
 }
 
@@ -552,6 +552,9 @@ fn build_result_entry(
         ResultStatus::ImportedStale => {
             badges.push(NavigatorBadge::new(NavigatorBadgeKind::Dirty, NavigatorBadgeColor::Red, "Imported (stale)"));
         }
+        ResultStatus::FrozenStale => {
+            badges.push(NavigatorBadge::new(NavigatorBadgeKind::Dirty, NavigatorBadgeColor::Red, "Frozen (stale)"));
+        }
         ResultStatus::UpToDate => {}
     }
 
@@ -565,7 +568,7 @@ fn build_result_entry(
         is_bold: active == Some(&s.id) || is_up || is_down,
         is_upstream_dependency: is_up,
         is_downstream_dependent: is_down,
-        is_frozen: false,
+        is_frozen: s.frozen,
         is_dirty,
         archetype_label: None,
         parent_sheet_id: None,

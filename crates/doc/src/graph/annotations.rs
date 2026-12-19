@@ -324,11 +324,14 @@ pub struct LegendSpec {
     /// Direct-labelling mode (`DirectIfFits` default on `UnifiedV1`; `LegacyV1` always uses legend-only per `F2.11`).
     #[serde(default, skip_serializing_if = "LegendMode::is_default")]
     pub mode: LegendMode,
+    /// When `true`, renders legend items in reverse order (bottom-to-top / last-to-first).
+    #[serde(default)]
+    pub reverse_order: bool,
 }
 
 impl Default for LegendSpec {
     fn default() -> Self {
-        Self { visible: true, position_pt: None, bordered: false, mode: LegendMode::DirectIfFits }
+        Self { visible: true, position_pt: None, bordered: false, mode: LegendMode::DirectIfFits, reverse_order: false }
     }
 }
 

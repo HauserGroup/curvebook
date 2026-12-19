@@ -143,6 +143,7 @@ fn sweep_valid_sheet_and_table_commands(s: &mut Session, covered: &mut BTreeSet<
             ("sheet.clonePipeline", json!({ "sheet_id": "col-1", "prefix": "pipe", "clear_data": false })),
             ("sheet.freeze", json!({ "sheet_id": "xy-dup" })),
             ("sheet.unfreeze", json!({ "sheet_id": "xy-dup" })),
+            ("sheet.setColorTag", json!({ "sheet_id": "xy-extra", "color": "#FF4D4F" })),
             ("sheet.reorder", json!({ "sheet_id": "xy-extra", "index": 0 })),
             ("sheet.select", json!({ "sheet_id": "xy-1" })),
             ("sheet.clearOrigin", json!({ "sheet_id": "xy-1" })),

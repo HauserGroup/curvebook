@@ -203,6 +203,7 @@ fn format_result_status(status: &ResultStatus) -> Value {
         ResultStatus::UpToDate => json!({ "state": "up_to_date" }),
         ResultStatus::Imported => json!({ "state": "imported" }),
         ResultStatus::ImportedStale => json!({ "state": "imported_stale" }),
+        ResultStatus::FrozenStale => json!({ "state": "frozen_stale" }),
         ResultStatus::Failed { code, message } => json!({ "state": "failed", "code": code, "message": message }),
     }
 }

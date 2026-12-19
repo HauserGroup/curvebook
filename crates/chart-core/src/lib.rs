@@ -318,7 +318,7 @@ pub fn resolve_data_sheet_or_upstream_with_warnings<'a>(
             return None;
         }
         match &res.status {
-            curvebook_doc::ResultStatus::UpToDate => {}
+            curvebook_doc::ResultStatus::UpToDate | curvebook_doc::ResultStatus::FrozenStale => {}
             curvebook_doc::ResultStatus::Failed { .. } => {
                 if let Some(warn_list) = warnings.as_deref_mut() {
                     let msg = format!("result sheet '{}' failed; omitted stale analysis results", res.id);
