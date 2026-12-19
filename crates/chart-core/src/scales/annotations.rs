@@ -1,9 +1,8 @@
 //! Figure legends, canvas `GraphAnnotation` primitive emission, and warning summaries.
 
 use curvebook_math::SafeClamp;
-use std::fmt::Write as FmtWrite;
 
-use curvebook_doc::{AnnotationShapeKind, GraphAnnotation, GraphSpec, LegendSpec, ProjectDocument, SheetId, TableArchetype};
+use curvebook_doc::{GraphAnnotation, GraphSpec, LegendSpec, ProjectDocument, SheetId, TableArchetype};
 use curvebook_palette::{FillPattern, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
 use curvebook_text::{
     ExportTypography, RichText, TextBoxAlign, measure_text_pt_with_typography, metrics::split_rich_text_lines, parse_markup,
@@ -11,10 +10,9 @@ use curvebook_text::{
 };
 
 use super::ticks::{resolve_paired_info_id, resolve_template_hooks_with_info};
-use crate::markers::ellipse_path;
 use crate::scene::{
-    ChartError, ChartScene, ChartWarning, FillPaint, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive,
-    StrokePaint, TextAnchor,
+    ChartError, ChartScene, ChartWarning, FillPaint, LineCap, LineJoin, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint,
+    TextAnchor,
 };
 
 // ============================================================================
@@ -211,13 +209,38 @@ pub(crate) fn entry_from_gdo(label: String, gdo: &curvebook_doc::GraphicalDataOb
 const LEGEND_FONT_SIZE_PT: f64 = 8.5;
 const LEGEND_ROW_H_PT: f64 = 13.0;
 const LEGEND_SWATCH_W_PT: f64 = 18.0;
-const LEGEND_PAD_PT: f64 = 6.0;
-const LEGEND_SWATCH_TEXT_GAP_PT: f64 = 6.0;
-const LEGEND_OUTSIDE_GAP_PT: f64 = 8.0;
-const LEGEND_OUTSIDE_RIGHT_BUFFER_PT: f64 = 2.0;
 
-fn legend_box_width_for_text(max_text_w: f64) -> f64 {
-    LEGEND_PAD_PT * 2.0 + LEGEND_SWATCH_W_PT + LEGEND_SWATCH_TEXT_GAP_PT + max_text_w
+#[derive(Debug, Clone, Copy)]
+struct LegendMetrics {
+    font_size_pt: f64,
+    row_h_pt: f64,
+    pad_pt: f64,
+    swatch_text_gap_pt: f64,
+    outside_gap_pt: f64,
+    outside_right_buffer_pt: f64,
+    border_pt: f64,
+}
+
+impl LegendMetrics {
+    fn from_style(style: Option<&crate::ResolvedFigureStyle>) -> Self {
+        let s = style.copied().unwrap_or(crate::UNIFIED_V1_STYLE);
+        let font_size_pt = if s.legend_pt.is_finite() && s.legend_pt > 0.0 { s.legend_pt } else { LEGEND_FONT_SIZE_PT };
+        let scale = font_size_pt / LEGEND_FONT_SIZE_PT;
+        let row_h_pt = (LEGEND_ROW_H_PT * scale).max(font_size_pt + 2.0);
+        Self {
+            font_size_pt,
+            row_h_pt,
+            pad_pt: s.spacing_md_pt,
+            swatch_text_gap_pt: s.spacing_md_pt,
+            outside_gap_pt: s.spacing_lg_pt,
+            outside_right_buffer_pt: s.spacing_xs_pt,
+            border_pt: s.border_pt,
+        }
+    }
+
+    fn box_width_for_text(self, max_text_w: f64) -> f64 {
+        self.pad_pt * 2.0 + LEGEND_SWATCH_W_PT + self.swatch_text_gap_pt + max_text_w
+    }
 }
 
 /// Reserved margin plan for an automatically placed figure legend (`CB-133`).
@@ -243,12 +266,18 @@ fn wrap_rich_plain_lines(text: &str, max_w: f64, font_size: f64, typography: &Ex
     super::wrap_plain_lines_bounded(text, max_w, 3, font_size, typography)
 }
 
-fn plan_bottom_legend_layout(labels: &[String], canvas_w_pt: f64, avail_h_pt: f64, typography: &ExportTypography) -> BottomLegendPlan {
+fn plan_bottom_legend_layout(
+    labels: &[String],
+    canvas_w_pt: f64,
+    avail_h_pt: f64,
+    metrics: LegendMetrics,
+    typography: &ExportTypography,
+) -> BottomLegendPlan {
     let n = labels.len();
     let max_box_w = (canvas_w_pt - 16.0).max(72.0);
-    let col_gap = 8.0_f64;
+    let col_gap = metrics.outside_gap_pt;
     let pad = 5.0_f64;
-    let chrome_w = LEGEND_SWATCH_W_PT + LEGEND_SWATCH_TEXT_GAP_PT;
+    let chrome_w = LEGEND_SWATCH_W_PT + metrics.swatch_text_gap_pt;
 
     for font_size in [7.5_f64, 6.8_f64, 6.2_f64] {
         let line_h = font_size * 1.22;
@@ -338,12 +367,13 @@ pub fn auto_legend_box_width_pt<'a>(
     if expanded.is_empty() {
         return None;
     }
+    let metrics = LegendMetrics::from_style(None);
     let mut max_text_w = 12.0_f64;
     for label in &expanded {
         let rich = parse_markup(label);
-        max_text_w = max_text_w.max(measure_text_pt_with_typography(&rich, LEGEND_FONT_SIZE_PT, typography, None).width_pt);
+        max_text_w = max_text_w.max(measure_text_pt_with_typography(&rich, metrics.font_size_pt, typography, None).width_pt);
     }
-    Some(legend_box_width_for_text(max_text_w))
+    Some(metrics.box_width_for_text(max_text_w))
 }
 
 struct RightGutterFit {
@@ -366,23 +396,24 @@ fn fit_right_gutter_legend(
     max_outside_box_w: f64,
     max_outside_h: f64,
     full_w_slack: f64,
+    metrics: LegendMetrics,
     typography: &ExportTypography,
 ) -> Option<RightGutterFit> {
-    let full_w = legend_box_width_for_text(max_text_w);
-    let full_h = LEGEND_PAD_PT * 2.0 + rich_labels.iter().map(|r| legend_entry_height_pt(r, LEGEND_ROW_H_PT, LEGEND_FONT_SIZE_PT)).sum::<f64>();
+    let full_w = metrics.box_width_for_text(max_text_w);
+    let full_h = metrics.pad_pt * 2.0 + rich_labels.iter().map(|r| legend_entry_height_pt(r, metrics.row_h_pt, metrics.font_size_pt)).sum::<f64>();
     if full_w <= max_outside_box_w + full_w_slack && full_h <= max_outside_h {
-        return Some(RightGutterFit { font_size: LEGEND_FONT_SIZE_PT, row_h: LEGEND_ROW_H_PT, box_w: full_w });
+        return Some(RightGutterFit { font_size: metrics.font_size_pt, row_h: metrics.row_h_pt, box_w: full_w });
     }
-    let chrome_w = LEGEND_PAD_PT * 2.0 + LEGEND_SWATCH_W_PT + LEGEND_SWATCH_TEXT_GAP_PT;
+    let chrome_w = metrics.pad_pt * 2.0 + LEGEND_SWATCH_W_PT + metrics.swatch_text_gap_pt;
     if max_outside_box_w > chrome_w + 12.0 {
         let target_text_w = (max_outside_box_w - chrome_w - 0.5).max(12.0);
         let scale = (target_text_w / max_text_w).clamp_or_lo(0.65, 1.0);
-        let font_size = (LEGEND_FONT_SIZE_PT * scale).max(5.5);
-        let row_h = (LEGEND_ROW_H_PT * scale).max(9.5);
+        let font_size = (metrics.font_size_pt * scale).max(5.5);
+        let row_h = (metrics.row_h_pt * scale).max(9.5);
         let scaled_text_w =
             rich_labels.iter().map(|rich| measure_text_pt_with_typography(rich, font_size, typography, None).width_pt).fold(12.0_f64, f64::max);
-        let scaled_w = legend_box_width_for_text(scaled_text_w);
-        let scaled_h = LEGEND_PAD_PT * 2.0 + rich_labels.iter().map(|r| legend_entry_height_pt(r, row_h, font_size)).sum::<f64>();
+        let scaled_w = metrics.box_width_for_text(scaled_text_w);
+        let scaled_h = metrics.pad_pt * 2.0 + rich_labels.iter().map(|r| legend_entry_height_pt(r, row_h, font_size)).sum::<f64>();
         if scaled_w <= max_outside_box_w + 0.5 && scaled_h <= max_outside_h {
             return Some(RightGutterFit { font_size, row_h, box_w: scaled_w });
         }
@@ -398,6 +429,7 @@ pub struct LegendReserveCanvas {
     pub canvas_w_pt: f64,
     pub canvas_h_pt: f64,
     pub has_y2: bool,
+    pub style: Option<crate::ResolvedFigureStyle>,
 }
 
 #[doc(hidden)]
@@ -409,7 +441,7 @@ pub fn auto_legend_reserve<'a>(
     canvas: LegendReserveCanvas,
     typography: &ExportTypography,
 ) -> Option<AutoLegendReserve> {
-    let LegendReserveCanvas { canvas_w_pt, canvas_h_pt, has_y2 } = canvas;
+    let LegendReserveCanvas { canvas_w_pt, canvas_h_pt, has_y2, style } = canvas;
     if !legend.visible || legend.position_pt.is_some() || crate::scene::active_layout_overrides().suppress_panel_legend {
         return None;
     }
@@ -417,23 +449,24 @@ pub fn auto_legend_reserve<'a>(
     if expanded.is_empty() {
         return None;
     }
+    let metrics = LegendMetrics::from_style(style.as_ref());
     let rich_labels: Vec<RichText> = expanded.iter().map(|label| parse_markup(label)).collect();
     let mut max_text_w = 12.0_f64;
     for rich in &rich_labels {
-        max_text_w = max_text_w.max(measure_text_pt_with_typography(rich, LEGEND_FONT_SIZE_PT, typography, None).width_pt);
+        max_text_w = max_text_w.max(measure_text_pt_with_typography(rich, metrics.font_size_pt, typography, None).width_pt);
     }
     let max_right = if has_y2 { canvas_w_pt * RIGHT_GUTTER_Y2_MAX_FRAC } else { canvas_w_pt * RIGHT_GUTTER_MAX_FRAC };
     let y2_w = if has_y2 { 48.0 } else { 0.0 };
-    let max_outside_box_w = max_right - y2_w - (LEGEND_OUTSIDE_GAP_PT + LEGEND_OUTSIDE_RIGHT_BUFFER_PT);
+    let max_outside_box_w = max_right - y2_w - (metrics.outside_gap_pt + metrics.outside_right_buffer_pt);
     let max_outside_h = (canvas_h_pt - 64.0).max(40.0);
 
-    if let Some(fit) = fit_right_gutter_legend(&rich_labels, max_text_w, max_outside_box_w, max_outside_h, 0.0, typography) {
+    if let Some(fit) = fit_right_gutter_legend(&rich_labels, max_text_w, max_outside_box_w, max_outside_h, 0.0, metrics, typography) {
         return Some(AutoLegendReserve::RightGutter(fit.box_w));
     }
 
     let max_bottom_band = (canvas_h_pt * 0.52).max(48.0);
-    let plan = plan_bottom_legend_layout(&expanded, canvas_w_pt, max_bottom_band, typography);
-    Some(AutoLegendReserve::BottomBand(plan.box_h + 8.0))
+    let plan = plan_bottom_legend_layout(&expanded, canvas_w_pt, max_bottom_band, metrics, typography);
+    Some(AutoLegendReserve::BottomBand(plan.box_h + metrics.outside_gap_pt))
 }
 
 /// Placement hints for automatic figure legend layout.
@@ -444,6 +477,7 @@ pub struct LegendPlacement {
     pub outside_right_offset_pt: f64,
     pub below_axis_offset_pt: f64,
     pub marker_sizing: crate::markers::MarkerSizingMode,
+    pub style: Option<crate::ResolvedFigureStyle>,
 }
 
 /// Compute the shared right-gutter margin (in points) for an outside-right legend or colour bar (`F2.8`).
@@ -456,6 +490,7 @@ pub fn right_gutter_for_guides(
     legend_box_width_pt: Option<f64>,
     has_colorbar: bool,
     extra_right_pt: f64,
+    spacing_xl_pt: f64,
 ) -> f64 {
     let suppress_legend = crate::scene::active_layout_overrides().suppress_panel_legend;
     let eff_has_legend = has_legend && !suppress_legend;
@@ -463,7 +498,7 @@ pub fn right_gutter_for_guides(
     let base: f64 = if has_colorbar {
         76.0
     } else if eff_has_legend && legend.visible && legend.position_pt.is_none() {
-        eff_legend_w.map_or(86.0, |box_w| (box_w + 12.0).max(86.0))
+        eff_legend_w.map_or(86.0, |box_w| (box_w + spacing_xl_pt).max(86.0))
     } else {
         18.0
     };
@@ -478,15 +513,15 @@ pub fn render_legend(legend: &LegendSpec, entries: &[LegendEntry], doc: &Project
     let _ = render_legend_with_placement(legend, entries, doc, info_id, LegendPlacement::default(), scene, ExportTypography::bundled_only());
 }
 
-fn auto_legend_origin(scene: &ChartScene, box_w: f64, placement: LegendPlacement) -> (f64, f64) {
+fn auto_legend_origin(scene: &ChartScene, box_w: f64, placement: LegendPlacement, metrics: LegendMetrics) -> (f64, f64) {
     let r = scene.plot_rect_pt;
-    let start_x = r.right() + placement.outside_right_offset_pt.max(0.0) + LEGEND_OUTSIDE_GAP_PT;
-    if placement.outside_right && scene.width_pt - start_x + 0.5 >= box_w + LEGEND_OUTSIDE_RIGHT_BUFFER_PT {
+    let start_x = r.right() + placement.outside_right_offset_pt.max(0.0) + metrics.outside_gap_pt;
+    if placement.outside_right && scene.width_pt - start_x + 0.5 >= box_w + metrics.outside_right_buffer_pt {
         (start_x, r.y)
     } else if placement.outside_right {
-        ((r.right() - box_w - 4.0).max(r.x + 2.0), r.y + 4.0)
+        ((r.right() - box_w - 4.0).max(r.x + metrics.outside_right_buffer_pt), r.y + 4.0)
     } else {
-        ((r.right() - box_w - 6.0).max(r.x + 4.0), r.y + 6.0)
+        ((r.right() - box_w - metrics.pad_pt).max(r.x + 4.0), r.y + metrics.pad_pt)
     }
 }
 
@@ -524,6 +559,7 @@ pub fn render_legend_with_placement(
     if !legend.visible || entries.is_empty() || crate::scene::active_layout_overrides().suppress_panel_legend {
         return None;
     }
+    let metrics = LegendMetrics::from_style(placement.style.as_ref());
     let mut active_entries: Vec<(&LegendEntry, String, curvebook_text::RichText)> = Vec::with_capacity(entries.len());
     let mut max_text_w = 12.0_f64;
     for entry in entries {
@@ -536,7 +572,7 @@ pub fn render_legend_with_placement(
         } else {
             curvebook_text::RichText::plain(&expanded)
         };
-        max_text_w = max_text_w.max(measure_text_pt_with_typography(&rich, LEGEND_FONT_SIZE_PT, typography, None).width_pt);
+        max_text_w = max_text_w.max(measure_text_pt_with_typography(&rich, metrics.font_size_pt, typography, None).width_pt);
         active_entries.push((entry, expanded, rich));
     }
     if active_entries.is_empty() {
@@ -546,19 +582,19 @@ pub fn render_legend_with_placement(
         active_entries.reverse();
     }
 
-    let mut font_size = LEGEND_FONT_SIZE_PT;
-    let mut row_h = LEGEND_ROW_H_PT;
+    let mut font_size = metrics.font_size_pt;
+    let mut row_h = metrics.row_h_pt;
     let swatch_w = LEGEND_SWATCH_W_PT;
-    let pad = LEGEND_PAD_PT;
-    let mut box_w = legend_box_width_for_text(max_text_w);
+    let pad = metrics.pad_pt;
+    let mut box_w = metrics.box_width_for_text(max_text_w);
     let mut use_bottom_multi = false;
 
     if placement.outside_right && legend.position_pt.is_none() {
         let avail_right = scene.width_pt - (scene.plot_rect_pt.right() + placement.outside_right_offset_pt.max(0.0));
-        let max_outside_box_w = avail_right - (LEGEND_OUTSIDE_GAP_PT + LEGEND_OUTSIDE_RIGHT_BUFFER_PT);
-        let avail_right_h = (scene.height_pt - scene.plot_rect_pt.y - 6.0).max(20.0);
+        let max_outside_box_w = avail_right - (metrics.outside_gap_pt + metrics.outside_right_buffer_pt);
+        let avail_right_h = (scene.height_pt - scene.plot_rect_pt.y - pad).max(20.0);
         let rich_labels: Vec<RichText> = active_entries.iter().map(|(_, _, rich)| rich.clone()).collect();
-        if let Some(fit) = fit_right_gutter_legend(&rich_labels, max_text_w, max_outside_box_w, avail_right_h, 0.5, typography) {
+        if let Some(fit) = fit_right_gutter_legend(&rich_labels, max_text_w, max_outside_box_w, avail_right_h, 0.5, metrics, typography) {
             font_size = fit.font_size;
             row_h = fit.row_h;
             box_w = fit.box_w;
@@ -572,7 +608,7 @@ pub fn render_legend_with_placement(
         let by0 = (scene.plot_rect_pt.bottom() + below_off).min((scene.height_pt - 24.0).max(scene.plot_rect_pt.bottom() + 4.0));
         let avail_h = (scene.height_pt - by0 - 4.0).max(20.0);
         let plain_labels: Vec<String> = active_entries.iter().map(|(_, _, rich)| rich.plain_text()).collect();
-        let plan = plan_bottom_legend_layout(&plain_labels, scene.width_pt, avail_h, typography);
+        let plan = plan_bottom_legend_layout(&plain_labels, scene.width_pt, avail_h, metrics, typography);
         let clamped_w = plan.box_w.min((scene.width_pt - 4.0).max(0.0));
         let clamped_h = plan.box_h.min((scene.height_pt - 4.0).max(0.0));
         let bx = ((scene.width_pt - clamped_w) * 0.5).clamp_or_lo(2.0, (scene.width_pt - clamped_w - 2.0).max(2.0));
@@ -584,13 +620,13 @@ pub fn render_legend_with_placement(
             scene.primitives.push(ScenePrimitive::Path {
                 path: Path2D::rect(box_rect),
                 fill: Some(FillPaint::solid(Rgba8::rgba(255, 255, 255, 235))),
-                stroke: Some(StrokePaint::solid(Rgba8::BLACK, 0.8)),
+                stroke: Some(StrokePaint::solid(Rgba8::BLACK, metrics.border_pt)),
                 clip: None,
             });
         }
         scene.primitives.push(ScenePrimitive::PushClip { rect: box_rect });
         let bpad = 5.0;
-        let col_gap = 8.0;
+        let col_gap = metrics.outside_gap_pt;
         let mut cur_y = by + bpad;
         for (row_idx, &row_ht) in plan.row_heights.iter().enumerate() {
             if cur_y >= box_rect.bottom() {
@@ -607,7 +643,7 @@ pub fn render_legend_with_placement(
                 for (li, line_text) in lines.iter().enumerate() {
                     scene.primitives.push(ScenePrimitive::Text(PositionedText {
                         rich: curvebook_text::RichText::plain(line_text),
-                        anchor_pt: PointPt::new(sx0 + swatch_w + LEGEND_SWATCH_TEXT_GAP_PT, line_block_top + (li as f64) * plan.row_line_h),
+                        anchor_pt: PointPt::new(sx0 + swatch_w + metrics.swatch_text_gap_pt, line_block_top + (li as f64) * plan.row_line_h),
                         anchor: TextAnchor::Start,
                         font_size_pt: plan.font_size,
                         rotation_deg: 0.0,
@@ -618,7 +654,7 @@ pub fn render_legend_with_placement(
             cur_y += row_ht;
         }
         scene.primitives.push(ScenePrimitive::PopClip);
-        if plan.font_size < LEGEND_FONT_SIZE_PT - 0.1 {
+        if plan.font_size < metrics.font_size_pt - 0.1 {
             scene
                 .warnings
                 .push(ChartWarning::new("legend_text_shrunk", format!("legend text scaled to {:.1} pt to fit canvas layout", plan.font_size)));
@@ -654,12 +690,13 @@ pub fn render_legend_with_placement(
                 "non_finite_legend_position",
                 format!("ignored non-finite legend position ({px}, {py}); placed automatically"),
             ));
-            auto_legend_origin(scene, clamped_w, placement)
+            auto_legend_origin(scene, clamped_w, placement, metrics)
         }
-        None => auto_legend_origin(scene, clamped_w, placement),
+        None => auto_legend_origin(scene, clamped_w, placement, metrics),
     };
-    let bx = raw_bx.clamp_or_lo(2.0, (scene.width_pt - clamped_w - 2.0).max(2.0));
-    let by = raw_by.clamp_or_lo(2.0, (scene.height_pt - clamped_h - 2.0).max(2.0));
+    let edge_buf = metrics.outside_right_buffer_pt;
+    let bx = raw_bx.clamp_or_lo(edge_buf, (scene.width_pt - clamped_w - edge_buf).max(edge_buf));
+    let by = raw_by.clamp_or_lo(edge_buf, (scene.height_pt - clamped_h - edge_buf).max(edge_buf));
     let box_rect = RectPt::new(bx, by, clamped_w, clamped_h);
     let needs_clip = clamped_w + 0.5 < box_w || clamped_h + 0.5 < natural_h;
 
@@ -667,7 +704,7 @@ pub fn render_legend_with_placement(
         scene.primitives.push(ScenePrimitive::Path {
             path: Path2D::rect(box_rect),
             fill: Some(FillPaint::solid(Rgba8::rgba(255, 255, 255, 235))),
-            stroke: Some(StrokePaint::solid(Rgba8::BLACK, 0.8)),
+            stroke: Some(StrokePaint::solid(Rgba8::BLACK, metrics.border_pt)),
             clip: None,
         });
     }
@@ -685,7 +722,7 @@ pub fn render_legend_with_placement(
         emit_legend_swatch(entry, sx0, row_cy, swatch_w, placement.marker_sizing, scene);
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich,
-            anchor_pt: PointPt::new(sx0 + swatch_w + 6.0, row_cy + font_size * 0.34),
+            anchor_pt: PointPt::new(sx0 + swatch_w + metrics.swatch_text_gap_pt, row_cy + font_size * 0.34),
             anchor: TextAnchor::Start,
             font_size_pt: font_size,
             rotation_deg: 0.0,
@@ -696,7 +733,7 @@ pub fn render_legend_with_placement(
     if needs_clip {
         scene.primitives.push(ScenePrimitive::PopClip);
     }
-    if font_size < LEGEND_FONT_SIZE_PT - 0.1 {
+    if font_size < metrics.font_size_pt - 0.1 {
         scene.warnings.push(ChartWarning::new("legend_text_shrunk", format!("legend text scaled to {font_size:.1} pt to fit right gutter")));
     }
     if legend.position_pt.is_none() && rects_intersect_strict(box_rect, scene.plot_rect_pt) {
@@ -976,16 +1013,17 @@ fn render_textbox_annotation(
     let (align, explicit_size, body) = parse_text_box_directives(&expanded);
     let font_size = explicit_size.unwrap_or(style.annotation_pt);
     let line_h = font_size * 1.3;
+    let inset = style.spacing_sm_pt;
     let (anchor_x, anchor) = match align {
-        TextBoxAlign::Left => (rect.x + 4.0, TextAnchor::Start),
+        TextBoxAlign::Left => (rect.x + inset, TextAnchor::Start),
         TextBoxAlign::Center => (rect.x + rect.width * 0.5, TextAnchor::Middle),
-        TextBoxAlign::Right => (rect.x + (rect.width - 4.0).max(0.0), TextAnchor::End),
+        TextBoxAlign::Right => (rect.x + (rect.width - inset).max(0.0), TextAnchor::End),
     };
     if has_box {
         scene.primitives.push(ScenePrimitive::PushClip { rect });
     }
     for (idx, rich) in parse_multiline_markup(body).into_iter().enumerate() {
-        let y_pt = rect.y + 4.0 + font_size + (idx as f64) * line_h;
+        let y_pt = rect.y + inset + font_size + (idx as f64) * line_h;
         if has_box && y_pt > rect.bottom() {
             break;
         }
@@ -1003,178 +1041,4 @@ fn render_textbox_annotation(
     }
 }
 
-/// Draw a single-headed arrow from `start` to `end` using the shared `F2.12` proportions:
-/// filled triangular head `5.5 × 4.5` stem widths (length at least `3.0 pt` and at most `60%` of
-/// total length), with the stem terminated cleanly at the head base (`LineCap::Butt`) so zero stem
-/// ink protrudes past the tip.
-pub fn draw_arrow(
-    primitives: &mut Vec<ScenePrimitive>,
-    start: PointPt,
-    end: PointPt,
-    color: Rgba8,
-    stem_width_pt: f64,
-    dash: LineDashStyle,
-    clip: Option<RectPt>,
-) {
-    if !start.x.is_finite() || !start.y.is_finite() || !end.x.is_finite() || !end.y.is_finite() {
-        return;
-    }
-    let dx = end.x - start.x;
-    let dy = end.y - start.y;
-    let total_len = dx.hypot(dy);
-    if !total_len.is_finite() || total_len <= 1e-6 {
-        return;
-    }
-    let w = if stem_width_pt.is_finite() && stem_width_pt > 0.0 { stem_width_pt } else { 1.0 };
-    let ux = dx / total_len;
-    let uy = dy / total_len;
-    let nx = -uy;
-    let ny = ux;
-
-    let head_len = (5.5 * w).max(3.0).min(0.60 * total_len);
-    let half_w = 0.5 * (4.5 * w);
-    let base = PointPt::new(end.x - ux * head_len, end.y - uy * head_len);
-
-    if total_len > head_len + 1e-9 {
-        let stroke = StrokePaint { color, width_pt: w, dash, cap: LineCap::Butt, join: LineJoin::Miter };
-        primitives.push(ScenePrimitive::Path { path: Path2D::line(start, base), fill: None, stroke: Some(stroke), clip });
-    }
-
-    let head = Path2D {
-        commands: vec![
-            PathCmd::MoveTo(end),
-            PathCmd::LineTo(PointPt::new(base.x + nx * half_w, base.y + ny * half_w)),
-            PathCmd::LineTo(PointPt::new(base.x - nx * half_w, base.y - ny * half_w)),
-            PathCmd::Close,
-        ],
-    };
-    primitives.push(ScenePrimitive::Path { path: head, fill: Some(FillPaint::solid(color)), stroke: None, clip });
-}
-
-struct LineOrArrowParams {
-    start_pt: (f64, f64),
-    end_pt: (f64, f64),
-    arrowhead: bool,
-    dash: LineDashStyle,
-    color: Rgba8,
-    width_pt: Option<f64>,
-}
-
-fn render_line_or_arrow_annotation(params: &LineOrArrowParams, style: &crate::ResolvedFigureStyle, scene: &mut ChartScene) {
-    let LineOrArrowParams { start_pt, end_pt, arrowhead, dash, color, width_pt } = *params;
-    if !start_pt.0.is_finite() || !start_pt.1.is_finite() || !end_pt.0.is_finite() || !end_pt.1.is_finite() {
-        scene.warnings.push(ChartWarning::new("non_finite_annotation", "skipped LineOrArrow annotation with non-finite coordinates"));
-        return;
-    }
-    if width_pt.is_some_and(|w| !w.is_finite() || w <= 0.0) {
-        scene.warnings.push(ChartWarning::new("non_finite_annotation", "skipped LineOrArrow annotation with invalid width_pt"));
-        return;
-    }
-    let p0 = PointPt::new(start_pt.0, start_pt.1);
-    let p1 = PointPt::new(end_pt.0, end_pt.1);
-    let resolved_w = width_pt.unwrap_or(style.arrow_pt);
-
-    if !arrowhead {
-        let stroke = StrokePaint { color, width_pt: resolved_w, dash, cap: LineCap::Round, join: LineJoin::Round };
-        scene.primitives.push(ScenePrimitive::Path { path: Path2D::line(p0, p1), fill: None, stroke: Some(stroke), clip: None });
-        return;
-    }
-
-    if style.profile == curvebook_doc::FigureStyleProfile::LegacyV1 && width_pt.is_none() {
-        // Preserve pre-R24.5 saved arrow geometry under F2.11.
-        let stroke = StrokePaint { color, width_pt: style.arrow_pt, dash, cap: LineCap::Round, join: LineJoin::Round };
-        scene.primitives.push(ScenePrimitive::Path { path: Path2D::line(p0, p1), fill: None, stroke: Some(stroke), clip: None });
-        let dx = p1.x - p0.x;
-        let dy = p1.y - p0.y;
-        let len = dx.hypot(dy);
-        if len > 1e-6 {
-            let ux = dx / len;
-            let uy = dy / len;
-            let nx = -uy;
-            let ny = ux;
-            let head_len = 7.0_f64.min(len * 0.6);
-            let half_w = 3.0_f64;
-            let base_x = p1.x - ux * head_len;
-            let base_y = p1.y - uy * head_len;
-            let head = Path2D {
-                commands: vec![
-                    PathCmd::MoveTo(p1),
-                    PathCmd::LineTo(PointPt::new(base_x + nx * half_w, base_y + ny * half_w)),
-                    PathCmd::LineTo(PointPt::new(base_x - nx * half_w, base_y - ny * half_w)),
-                    PathCmd::Close,
-                ],
-            };
-            scene.primitives.push(ScenePrimitive::Path { path: head, fill: Some(FillPaint::solid(color)), stroke: None, clip: None });
-        }
-        return;
-    }
-
-    draw_arrow(&mut scene.primitives, p0, p1, color, resolved_w, dash, None);
-}
-
-fn render_shape_annotation(
-    kind: AnnotationShapeKind,
-    rect: RectPt,
-    stroke_color: Rgba8,
-    stroke_width_pt: f64,
-    dash: LineDashStyle,
-    fill_color: Option<Rgba8>,
-    scene: &mut ChartScene,
-) {
-    if !rect_is_finite_nonneg(rect) || !stroke_width_pt.is_finite() || stroke_width_pt < 0.0 {
-        scene.warnings.push(ChartWarning::new("non_finite_annotation", "skipped Shape annotation with non-finite geometry"));
-        return;
-    }
-    if rect.width <= 0.0 || rect.height <= 0.0 {
-        return;
-    }
-    let path = match kind {
-        AnnotationShapeKind::Rectangle => Path2D::rect(rect),
-        AnnotationShapeKind::RoundedRectangle => rounded_rect_path(rect),
-        AnnotationShapeKind::Ellipse => ellipse_path(rect),
-    };
-    let fill = fill_color.map(FillPaint::solid);
-    let stroke = (stroke_width_pt.is_finite() && stroke_width_pt > 0.0).then_some(StrokePaint {
-        color: stroke_color,
-        width_pt: stroke_width_pt,
-        dash,
-        cap: LineCap::Butt,
-        join: LineJoin::Miter,
-    });
-    scene.primitives.push(ScenePrimitive::Path { path, fill, stroke, clip: None });
-}
-
-fn rounded_rect_path(r: RectPt) -> Path2D {
-    let rad = crate::clamp_f64_safe(r.width.min(r.height) * 0.15, 1.0, 8.0);
-    let x0 = r.x;
-    let x1 = r.right();
-    let y0 = r.y;
-    let y1 = r.bottom();
-    Path2D {
-        commands: vec![
-            PathCmd::MoveTo(PointPt::new(x0 + rad, y0)),
-            PathCmd::LineTo(PointPt::new(x1 - rad, y0)),
-            PathCmd::QuadTo { control: PointPt::new(x1, y0), to: PointPt::new(x1, y0 + rad) },
-            PathCmd::LineTo(PointPt::new(x1, y1 - rad)),
-            PathCmd::QuadTo { control: PointPt::new(x1, y1), to: PointPt::new(x1 - rad, y1) },
-            PathCmd::LineTo(PointPt::new(x0 + rad, y1)),
-            PathCmd::QuadTo { control: PointPt::new(x0, y1), to: PointPt::new(x0, y1 - rad) },
-            PathCmd::LineTo(PointPt::new(x0, y0 + rad)),
-            PathCmd::QuadTo { control: PointPt::new(x0, y0), to: PointPt::new(x0 + rad, y0) },
-            PathCmd::Close,
-        ],
-    }
-}
-
-/// Format an arbitrary slice of [`ChartWarning`] entries into a deterministic diagnostic report line.
-#[must_use]
-pub fn summarize_warnings(warnings: &[ChartWarning]) -> String {
-    let mut out = String::new();
-    for (idx, w) in warnings.iter().enumerate() {
-        if idx > 0 {
-            out.push_str("; ");
-        }
-        let _ = write!(out, "[{}] {}", w.code, w.message);
-    }
-    out
-}
+use super::shapes::{LineOrArrowParams, render_line_or_arrow_annotation, render_shape_annotation};

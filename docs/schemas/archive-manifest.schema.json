@@ -130,7 +130,7 @@
       "type": "string"
     },
     "schema_version": {
-      "maximum": 16,
+      "maximum": 17,
       "minimum": 0,
       "type": "integer"
     },

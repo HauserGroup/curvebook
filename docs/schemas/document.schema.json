@@ -560,6 +560,27 @@
             "outline_pt": {
               "minimum": 2.2250738585072014e-308,
               "type": "number"
+            },
+            "shape_cycle": {
+              "items": {
+                "enum": [
+                  "Circle",
+                  "Square",
+                  "TriangleUp",
+                  "TriangleDown",
+                  "Diamond",
+                  "Cross",
+                  "Plus",
+                  "Star",
+                  "Hexagon",
+                  "HorizontalBar",
+                  "VerticalBar"
+                ],
+                "type": "string"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": "array"
             }
           },
           "type": "object"
@@ -3112,7 +3133,7 @@
       "type": "array"
     },
     "schema_version": {
-      "maximum": 16,
+      "maximum": 17,
       "minimum": 1,
       "type": "integer"
     },

@@ -468,16 +468,20 @@ pub struct GraphApplyStyleFromParams {
     /// (preserving older selective calls and journal replays), or `true` when all four flags are omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clone_marks_and_annotations: Option<bool>,
+    /// When `true`, clears target series- and element-level visual overrides before applying copied
+    /// graph-level style roles (`F6.1`). Defaults to `false` (preserve target overrides).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_target_overrides: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GraphUpdateFigureStyleParams {
-    /// Target graph sheet ID (required unless `all_graphs` is `true`).
+    /// Target graph or layout sheet ID (required unless `all_graphs` is `true`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
     pub sheet_id: Option<String>,
-    /// When `true`, upgrades every `LegacyV1` graph sheet in the project to `UnifiedV1` in one undoable step.
+    /// When `true`, upgrades every `LegacyV1` graph sheet and layout sheet in the project to `UnifiedV1` in one undoable step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub all_graphs: Option<bool>,
 }

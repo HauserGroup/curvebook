@@ -647,3 +647,35 @@ fn capture_optional_menu_screenshots() -> TestRes {
     }
     Ok(())
 }
+
+#[test]
+fn change_menu_exposes_update_figure_style_for_graphs_and_layouts() -> TestRes {
+    use curvebook_doc::{FigureStyleProfile, JournalWidthPreset, LayoutSheet, LayoutSpec, ProjectDocument, SheetId};
+    use curvebook_ui_egui::control_io::dispatch_gui_action;
+
+    let mut doc = ProjectDocument::new("MenuUpdateStyle").map_err(|e| e.to_string())?;
+    let mut legacy_layout = LayoutSpec::from_preset(JournalWidthPreset::SingleColumn85Mm);
+    legacy_layout.style_profile = FigureStyleProfile::LegacyV1;
+    doc.add_layout_sheet(LayoutSheet::new("ls-legacy", "Legacy Layout", legacy_layout).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    doc.active_sheet_id = Some(SheetId::new("ls-legacy"));
+
+    let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    app.sync_views();
+
+    let change_sec = curated_menu_bar(&app).into_iter().find(|s| s.menu_key == "menu.change").ok_or("missing Change menu")?;
+    let update_item = change_sec
+        .nodes
+        .iter()
+        .find_map(|n| match n {
+            CuratedMenuNode::Action(tip) if tip.command_id == "ui.graph.updateFigureStyle" => Some(tip),
+            _ => None,
+        })
+        .ok_or("ui.graph.updateFigureStyle must appear at top level of Change menu")?;
+    assert!(update_item.enabled, "ui.graph.updateFigureStyle must be enabled on a LayoutSheet");
+
+    let res =
+        dispatch_gui_action(&mut app, "ui.invoke_menu", json!({ "path": "Change/Update to Current Figure Style" })).map_err(|e| e.to_string())?;
+    assert_eq!(res["command_id"], json!("ui.graph.updateFigureStyle"));
+    assert_eq!(app.document().layout_sheet(&SheetId::new("ls-legacy")).ok_or("missing layout")?.spec.style_profile, FigureStyleProfile::UnifiedV1);
+    Ok(())
+}

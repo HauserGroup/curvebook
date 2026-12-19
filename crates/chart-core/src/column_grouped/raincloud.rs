@@ -45,10 +45,11 @@ pub(super) fn render_raincloud_item_oriented(
     val_axis: &SegmentedAxis,
     flags: ItemRenderFlags,
 ) -> Option<f64> {
-    let ItemRenderFlags { is_horizontal, legacy_v1 } = flags;
+    let ItemRenderFlags { is_horizontal, legacy_v1, style } = flags;
     let GraphicalDataObject::Raincloud { fill_color, stroke_color, whiskers, clip_to_observed_range, point_style, marker } = item.gdo else {
         return None;
     };
+    let marker = marker.map(|m| style.resolve_marker_style(m, item.override_series_index));
     match &item.payload {
         ExtractedKind::Raw(obs) => {
             let sorted_obs = sorted_finite_obs(obs);

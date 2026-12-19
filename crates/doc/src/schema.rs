@@ -1252,6 +1252,28 @@ fn layout_sheet_schema() -> SchemaNode {
 
 fn figure_style_schema() -> SchemaNode {
     let pos_obj = |keys: &[&str]| object_schema(keys.iter().map(|&k| (k, number_schema().with_minimum_f64(f64::MIN_POSITIVE))).collect(), &[], false);
+    let marker_shape_schema = enum_schema(&[
+        "Circle",
+        "Square",
+        "TriangleUp",
+        "TriangleDown",
+        "Diamond",
+        "Cross",
+        "Plus",
+        "Star",
+        "Hexagon",
+        "HorizontalBar",
+        "VerticalBar",
+    ]);
+    let marker_role_schema = object_schema(
+        vec![
+            ("diameter_pt", number_schema().with_minimum_f64(f64::MIN_POSITIVE)),
+            ("outline_pt", number_schema().with_minimum_f64(f64::MIN_POSITIVE)),
+            ("shape_cycle", SchemaNode { min_items: Some(1), max_items: Some(16), ..array_schema(marker_shape_schema) }),
+        ],
+        &[],
+        false,
+    );
     object_schema(
         vec![
             ("profile", enum_schema(&["UnifiedV1", "LegacyV1"])),
@@ -1271,7 +1293,7 @@ fn figure_style_schema() -> SchemaNode {
                     "leader_pt",
                 ]),
             ),
-            ("marker_role", pos_obj(&["diameter_pt", "outline_pt"])),
+            ("marker_role", marker_role_schema),
             ("spacing", pos_obj(&["xs_pt", "sm_pt", "md_pt", "lg_pt", "xl_pt"])),
         ],
         &[],

@@ -516,3 +516,186 @@ fn raincloud_draws_points_with_series_marker_shape_and_fill() {
     assert_eq!(m.shape, MarkerShape::TriangleUp);
     assert_eq!(m.fill_color.with_alpha(255), expected_swatch.with_alpha(255));
 }
+
+#[test]
+fn figure_style_group3_and_group4_roles_produce_measurable_scene_changes() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, BracketLabelMode, BracketStyle, ErrorBarMetric, ErrorBarSpec, FigureStyle, OneWayAnovaSpec, PairwiseBracketSpec,
+        PairwiseComparisonRecord, ResultSheet, SubcolumnMode, XyTable,
+    };
+    use curvebook_palette::MarkerShape;
+
+    // 1. XY graph with 2 series, Y error bars, and visible legend -> verify error_bar_pt,
+    //    error_cap_width_pt, marker_diameter_pt, marker_outline_pt, shape_cycle, legend_pt, and spacing roles.
+    let mut doc = ProjectDocument::new("FigureStyleRoles").unwrap();
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(3), 2, 3).unwrap();
+    xy.data_sets[0].title = String::from("Control Vehicle");
+    xy.data_sets[1].title = String::from("Treated 10 uM");
+    for r in 0..3 {
+        xy.set_x_cell(r, Cell::number((r + 1) as f64)).unwrap();
+        for s in 0..2 {
+            for rep in 0..3 {
+                let y = (r + 1) as f64 * (s + 2) as f64 + (rep as f64 - 1.0) * 0.4;
+                xy.data_sets[s].cells[r][rep] = Cell::number(y);
+            }
+        }
+    }
+    let ds_xy = DataSheet::new("ds-xy", "XY", TableArchetype::Xy(xy)).unwrap();
+    let mut gs_xy = make_graph("g-xy-roles", &ds_xy);
+    gs_xy.spec.figure_style = FigureStyle::unified_v1();
+    gs_xy.spec.legend.visible = true;
+    gs_xy.spec.legend.mode = curvebook_doc::LegendMode::LegendOnly;
+    for s in &mut gs_xy.spec.series {
+        s.y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() });
+    }
+    doc.add_data_sheet(ds_xy).unwrap();
+
+    let base_scene = compile_guarded(doc.clone(), gs_xy.clone());
+
+    let mut styled_xy = gs_xy.clone();
+    styled_xy.spec.figure_style.stroke_roles.error_bar_pt = Some(2.6);
+    styled_xy.spec.figure_style.stroke_roles.error_cap_width_pt = Some(9.0);
+    styled_xy.spec.figure_style.marker_role.diameter_pt = Some(10.0);
+    styled_xy.spec.figure_style.marker_role.outline_pt = Some(2.4);
+    styled_xy.spec.figure_style.marker_role.shape_cycle = Some(vec![MarkerShape::Diamond, MarkerShape::Cross]);
+    styled_xy.spec.figure_style.type_roles.legend_pt = Some(11.5);
+    styled_xy.spec.figure_style.spacing.xl_pt = Some(22.0);
+    styled_xy.spec.figure_style.spacing.md_pt = Some(12.0);
+    let styled_scene = compile_guarded(doc.clone(), styled_xy);
+
+    let has_stroke_width = |scene: &curvebook_chart::ChartScene, target: f64| {
+        scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Path { stroke: Some(s), .. } if (s.width_pt - target).abs() < 1e-6))
+    };
+    assert!(!has_stroke_width(&base_scene, 2.6), "baseline should not emit 2.6 pt error bars");
+    assert!(has_stroke_width(&styled_scene, 2.6), "stroke_roles.error_bar_pt override must affect error bar strokes");
+    assert!(!has_stroke_width(&base_scene, 2.4), "baseline should not emit 2.4 pt marker outlines");
+    assert!(has_stroke_width(&styled_scene, 2.4), "marker_role.outline_pt override must affect marker outlines");
+
+    // Horizontal error-bar cap segments span error_cap_width_pt = 9.0 pt.
+    let has_cap_span = |scene: &curvebook_chart::ChartScene, width_pt: f64| {
+        scene.primitives.iter().any(|p| match p {
+            ScenePrimitive::Path { path, stroke: Some(s), .. } if (s.width_pt - 2.6).abs() < 1e-6 => {
+                path.commands.windows(2).any(|w| match (w[0], w[1]) {
+                    (PathCmd::MoveTo(a), PathCmd::LineTo(b)) => (a.y - b.y).abs() < 1e-6 && ((b.x - a.x).abs() - width_pt).abs() < 1e-4,
+                    _ => false,
+                })
+            }
+            _ => false,
+        })
+    };
+    assert!(has_cap_span(&styled_scene, 9.0), "stroke_roles.error_cap_width_pt override must widen error bar caps to 9.0 pt");
+
+    // Larger marker_diameter_pt + Diamond shape_cycle produces wider marker bounding boxes.
+    let max_marker_span = |scene: &curvebook_chart::ChartScene| {
+        scene
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                ScenePrimitive::Path { path, fill: Some(_), stroke: Some(_), clip: Some(_) } => {
+                    let mut min_x = f64::INFINITY;
+                    let mut max_x = f64::NEG_INFINITY;
+                    for cmd in &path.commands {
+                        if let PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) = cmd {
+                            min_x = min_x.min(pt.x);
+                            max_x = max_x.max(pt.x);
+                        }
+                    }
+                    (min_x.is_finite() && max_x.is_finite()).then_some(max_x - min_x)
+                }
+                _ => None,
+            })
+            .fold(0.0_f64, f64::max)
+    };
+    assert!(
+        max_marker_span(&styled_scene) > max_marker_span(&base_scene) + 3.0,
+        "marker_role.diameter_pt + shape_cycle override must enlarge/reshape markers ({} vs {})",
+        max_marker_span(&styled_scene),
+        max_marker_span(&base_scene)
+    );
+
+    // Legend font size and right gutter spacing respond to legend_pt and spacing_xl_pt.
+    assert!(
+        styled_scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if (t.font_size_pt - 11.5).abs() < 1e-6)),
+        "type_roles.legend_pt override must change legend text font size to 11.5 pt"
+    );
+    assert!(
+        (styled_scene.plot_rect_pt.width - base_scene.plot_rect_pt.width).abs() > 1.0,
+        "spacing_xl_pt + legend_pt overrides must adjust reserved right legend gutter"
+    );
+
+    // 2. Column graph pairwise bracket vertical step responds to spacing.xl_pt when brackets stack.
+    let (mut col_doc, col_id) = column_doc(&[("Ctrl", &[4.0, 4.5, 5.0]), ("Drug", &[4.1, 4.6, 5.1]), ("High", &[4.2, 4.7, 5.2])]);
+    let mut rs = ResultSheet::new(AnalysisSpec::new("res-pw", col_id, AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap()).unwrap();
+    rs.pairwise_comparisons = vec![
+        PairwiseComparisonRecord {
+            group_a: 0,
+            group_b: 1,
+            label_a: String::from("Ctrl"),
+            label_b: String::from("Drug"),
+            estimate_diff: Some(-3.0),
+            raw_p_or_q: 0.02,
+            is_fdr_q: false,
+            significant: true,
+        },
+        PairwiseComparisonRecord {
+            group_a: 0,
+            group_b: 2,
+            label_a: String::from("Ctrl"),
+            label_b: String::from("High"),
+            estimate_diff: Some(-6.0),
+            raw_p_or_q: 0.002,
+            is_fdr_q: false,
+            significant: true,
+        },
+    ];
+    col_doc.add_result_sheet(rs).unwrap();
+    let mut gs_col = make_graph("g-col-spacing", &col_doc.data_sheets[0]);
+    gs_col.spec.figure_style = FigureStyle::unified_v1();
+    gs_col.spec.y_axis.segments[0].min = Some(0.0);
+    gs_col.spec.y_axis.segments[0].max = Some(15.0);
+    gs_col.spec.comparisons = vec![
+        PairwiseBracketSpec {
+            result_sheet_id: SheetId::new("res-pw"),
+            group_a: 0,
+            group_b: 1,
+            style: BracketStyle::Square,
+            label_mode: BracketLabelMode::SummaryStars,
+            hide_if_non_significant: false,
+            stroke_width_pt: 1.0,
+            font_size_pt: 8.5,
+            bracket_step_pt: 12.0,
+        },
+        PairwiseBracketSpec {
+            result_sheet_id: SheetId::new("res-pw"),
+            group_a: 0,
+            group_b: 2,
+            style: BracketStyle::Square,
+            label_mode: BracketLabelMode::SummaryStars,
+            hide_if_non_significant: false,
+            stroke_width_pt: 1.0,
+            font_size_pt: 8.5,
+            bracket_step_pt: 12.0,
+        },
+    ];
+    let col_base = compile_guarded(col_doc.clone(), gs_col.clone());
+    let mut gs_col_wide = gs_col;
+    gs_col_wide.spec.figure_style.spacing.xl_pt = Some(28.0);
+    let col_wide = compile_guarded(col_doc, gs_col_wide);
+
+    let bracket_y = |scene: &curvebook_chart::ChartScene, label: &str| {
+        scene
+            .primitives
+            .iter()
+            .find_map(|p| match p {
+                ScenePrimitive::Text(t) if t.rich.plain_text() == label => Some(t.anchor_pt.y),
+                _ => None,
+            })
+            .expect("bracket label text")
+    };
+    let step_base = (bracket_y(&col_base, "*") - bracket_y(&col_base, "**")).abs();
+    let step_wide = (bracket_y(&col_wide, "*") - bracket_y(&col_wide, "**")).abs();
+    assert!(
+        step_wide > step_base + 5.0,
+        "spacing.xl_pt override must widen stacked comparison bracket vertical step ({step_wide:.2} vs {step_base:.2})"
+    );
+}

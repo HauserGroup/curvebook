@@ -616,6 +616,7 @@ pub struct AxisErrorTarget<'a> {
     pub spec: &'a ErrorBarSpec,
     pub default_color: Rgba8,
     pub clip: RectPt,
+    pub style: &'a crate::ResolvedFigureStyle,
 }
 
 /// Directional vertical or horizontal error-bar rendering with clean log-axis floor clipping.
@@ -635,8 +636,10 @@ pub fn emit_directional_error_bar(scene: &mut ChartScene, fixed_pt: f64, center_
         return;
     };
     let color = spec.color.unwrap_or(default_color);
-    let stroke = stroke_with_dash(color, spec.stroke_width_pt, spec.dash_style);
-    let half_cap = 0.5 * spec.cap_width_pt.max(0.0);
+    let stroke_w = target.style.resolve_error_bar_stroke_pt(spec.stroke_width_pt);
+    let cap_w = target.style.resolve_error_cap_width_pt(spec.cap_width_pt);
+    let stroke = stroke_with_dash(color, stroke_w, spec.dash_style);
+    let half_cap = 0.5 * cap_w.max(0.0);
 
     let draw_lo = !matches!(spec.direction, ErrorBarDirection::UpperOnly);
     let draw_hi = !matches!(spec.direction, ErrorBarDirection::LowerOnly);
@@ -676,7 +679,7 @@ pub fn emit_directional_error_bar(scene: &mut ChartScene, fixed_pt: f64, center_
     });
 
     if half_cap > 0.0 {
-        let cap_stroke = stroke_with_dash(color, spec.stroke_width_pt, LineDashStyle::Solid);
+        let cap_stroke = stroke_with_dash(color, stroke_w, LineDashStyle::Solid);
         if let Some(lp) = lo_pt
             && !lo_clipped
         {
@@ -1585,6 +1588,7 @@ pub(crate) fn render_legend_and_annotations_with_offset(
                     outside_right_offset_pt: outside_right_offset_pt.max(0.0) + y2_offset,
                     below_axis_offset_pt,
                     marker_sizing: crate::markers::MarkerSizingMode::from_profile(style.profile),
+                    style: Some(style),
                 },
                 scene,
                 typography,

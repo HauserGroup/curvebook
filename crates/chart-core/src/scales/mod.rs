@@ -13,6 +13,7 @@ pub mod legend_merge;
 mod mapping;
 pub mod position;
 mod segments;
+mod shapes;
 mod ticks;
 
 use curvebook_palette::Rgba8;
@@ -23,7 +24,7 @@ pub use annotations::{
     AnnotationBudget, AutoLegendReserve, LegendPlacement, LegendReserveCanvas, auto_legend_box_width_pt, auto_legend_reserve, parse_multiline_markup,
     render_annotations_with_budget, render_legend_with_placement, right_gutter_for_guides,
 };
-pub use annotations::{LegendEntry, draw_arrow, legend_entries_from_graph_spec, render_annotations, render_legend, summarize_warnings};
+pub use annotations::{LegendEntry, legend_entries_from_graph_spec, render_annotations, render_legend};
 pub use bubble::{
     BubbleMarkKind, BubbleSizeScale, NO_SIZE_RADIUS_PT, NO_SIZE_STROKE_COLOR, ZERO_DOT_RADIUS_PT, bubble_size_guide_width_pt,
     bubble_size_guide_width_pt_with_categories, categorical_bubble_radius, draw_bubble_size_guide, draw_bubble_size_guide_with_categories,
@@ -47,6 +48,7 @@ pub use segments::{
 pub(crate) use segments::{clip_edge_for_area_top, clip_edge_to_segment_cell, clip_point_segment_for_area_top, clip_point_segment_to_rect};
 #[cfg(test)]
 pub(crate) use segments::{resolve_exact_domain_with_warnings, resolve_sample_segment_domain};
+pub use shapes::{draw_arrow, summarize_warnings};
 pub(crate) use ticks::{
     AdditionalXTickLayout, AdditionalYTickLayout, SegmentTickLabelSpec, compute_additional_ticks_for_segments,
     compute_segment_major_ticks_with_multiplier, emit_additional_tick_gridline_segments, emit_additional_x_tick_primitives,

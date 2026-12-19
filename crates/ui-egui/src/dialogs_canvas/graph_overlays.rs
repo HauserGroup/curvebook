@@ -726,6 +726,8 @@ pub struct ApplyStyleFromState {
     pub clone_error_bars_and_legend: bool,
     #[serde(default)]
     pub clone_marks_and_annotations: bool,
+    #[serde(default)]
+    pub reset_target_overrides: bool,
 }
 
 impl ApplyStyleFromState {
@@ -754,6 +756,7 @@ impl ApplyStyleFromState {
         self.clone_frame_and_axes = true;
         self.clone_error_bars_and_legend = true;
         self.clone_marks_and_annotations = true;
+        self.reset_target_overrides = false;
 
         self.donor_candidates = if let [single] = self.target_graph_ids.as_slice() {
             self.target_candidates.iter().filter(|(id, _)| id != single).cloned().collect()
@@ -783,7 +786,7 @@ impl ApplyStyleFromState {
         let target = doc.graph_sheet(self.target_graph_id.as_ref()?)?;
         let donor = doc.graph_sheet(self.donor_graph_id.as_ref()?)?;
         let mut preview = target.spec.clone();
-        let _ = preview.apply_style_from_selective(&donor.spec, self.style_copy_groups());
+        let _ = preview.apply_style_from_with_reset(&donor.spec, self.style_copy_groups(), self.reset_target_overrides);
         Some(preview)
     }
 
@@ -830,6 +833,7 @@ impl ApplyStyleFromState {
             "clone_frame_and_axes": self.clone_frame_and_axes,
             "clone_error_bars_and_legend": self.clone_error_bars_and_legend,
             "clone_marks_and_annotations": self.clone_marks_and_annotations,
+            "reset_target_overrides": self.reset_target_overrides,
         });
         let obj = payload.as_object_mut()?;
         if self.target_graph_ids.len() > 1 {

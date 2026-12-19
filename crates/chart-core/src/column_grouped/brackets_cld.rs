@@ -476,8 +476,13 @@ pub fn resolve_cld_overlay(
     let prefer_row_colon_col = matches!(res.analysis.kind, AnalysisKind::FactorialAnova(_));
     let labels =
         match_cld_assignments_to_slots(&cld_res.sorted_assignments, slot_metas, graph.spec.grouped_arrangement, prefer_row_colon_col, warnings)?;
+    let resolved_style = crate::resolve_figure_style(doc, &graph.spec);
     let font_size_pt = if cld_spec.font_size_pt.is_finite() && cld_spec.font_size_pt > 0.0 { cld_spec.font_size_pt } else { 9.5 };
-    let offset_pt = if cld_spec.offset_pt.is_finite() && cld_spec.offset_pt >= 0.0 { cld_spec.offset_pt } else { 6.0 };
+    let offset_pt = if cld_spec.offset_pt.is_finite() && cld_spec.offset_pt >= 0.0 {
+        if (cld_spec.offset_pt - 6.0).abs() <= 1e-9 { resolved_style.spacing_md_pt } else { cld_spec.offset_pt }
+    } else {
+        resolved_style.spacing_md_pt
+    };
     let caption = format_cld_caption(res, cld_spec.alpha_override);
     Some(ResolvedCldLabels { font_size_pt, offset_pt, color: cld_spec.color, labels, caption })
 }
@@ -1093,7 +1098,11 @@ pub(super) fn resolve_brackets(
             is_custom_label: matches!(spec.label_mode, BracketLabelMode::Custom(_)),
             stroke_width_pt: if spec.stroke_width_pt > 0.0 { spec.stroke_width_pt } else { resolved_style.axis_pt },
             font_size_pt: if spec.font_size_pt > 0.0 { spec.font_size_pt } else { resolved_style.annotation_pt },
-            step_pt: if spec.bracket_step_pt > 0.0 { spec.bracket_step_pt } else { 14.0 },
+            step_pt: if spec.bracket_step_pt > 0.0 {
+                if (spec.bracket_step_pt - 12.0).abs() <= 1e-9 { resolved_style.spacing_xl_pt } else { spec.bracket_step_pt }
+            } else {
+                14.0
+            },
         });
     }
     out

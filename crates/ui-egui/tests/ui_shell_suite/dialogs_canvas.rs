@@ -865,3 +865,45 @@ fn legacy_pass_and_info_checklists_render_unflagged_in_ui_helpers() {
     view.checklist_filter = ChecklistSeverityFilter::All;
     assert_eq!(view.visible_checklist(&roundtripped).len(), 2);
 }
+
+#[test]
+fn apply_style_modal_live_preview_and_reset_target_overrides_toggle() {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, ErrorBarSpec, GraphSheet, ProjectDocument, SheetId, TableArchetype};
+    use curvebook_palette::PaletteId;
+
+    let mut doc = ProjectDocument::new("ApplyStyleModalTest").unwrap();
+    let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).unwrap();
+    let ds = DataSheet::new("d-1", "Data", TableArchetype::Column(col)).unwrap();
+    let mut donor = GraphSheet::new_uninitialized_for_data("g-donor", &ds).unwrap();
+    donor.spec.palette = PaletteId::PaulTolVibrant;
+    let mut target = GraphSheet::new_uninitialized_for_data("g-target", &ds).unwrap();
+    target.spec.series[0].y_error_bars = Some(ErrorBarSpec { stroke_width_pt: 0.65, cap_width_pt: 2.5, ..ErrorBarSpec::default() });
+    doc.add_data_sheet(ds).unwrap();
+    doc.add_graph_sheet(donor).unwrap();
+    doc.add_graph_sheet(target).unwrap();
+    doc.active_sheet_id = Some(SheetId::new("g-target"));
+
+    let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc.clone()));
+    app.sync_views();
+
+    assert!(app.canvas_dialogs.open_apply_style_from(&doc, &SheetId::new("g-target")));
+    assert!(!app.canvas_dialogs.apply_style.reset_target_overrides);
+    assert!(app.canvas_dialogs.apply_style.preview_preserved_override_count(&doc) >= 1);
+
+    // Live preview preserves explicit target y_error_bars override while reset is unchecked.
+    let preview_keep = app.canvas_dialogs.apply_style.preview_applied_spec(&doc).expect("live preview spec");
+    assert_eq!(preview_keep.palette, PaletteId::PaulTolVibrant);
+    assert!((preview_keep.series[0].y_error_bars.unwrap_or_default().stroke_width_pt - 0.65).abs() < 1e-9);
+
+    // Clicking `apply_style.reset_target_overrides` in the real rendered modal updates preview and commit_intent.
+    let mut driver = crate::common::ShellFixture::driver_for_locale(app, "en", 1.0, 1280.0, 800.0);
+    driver.click_widget_id("apply_style.reset_target_overrides").expect("click reset_target_overrides checkbox");
+    let st = &driver.state().app.canvas_dialogs.apply_style;
+    assert!(st.reset_target_overrides);
+    let preview_reset = st.preview_applied_spec(&doc).expect("live preview spec after reset");
+    assert!((preview_reset.series[0].y_error_bars.unwrap_or_default().stroke_width_pt - 1.0).abs() < 1e-9);
+
+    let intent = st.commit_intent().expect("commit intent");
+    assert_eq!(intent.command_id, "graph.applyStyleFrom");
+    assert_eq!(intent.params["reset_target_overrides"], json!(true));
+}

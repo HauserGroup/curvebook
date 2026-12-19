@@ -56,7 +56,10 @@ pub fn should_draw_excluded_points(spec: &GraphSpec) -> bool {
 }
 
 pub use column_grouped::{infer_nested_replicate_noun, infer_nested_unit_noun, nested_graph_unit_summary, pluralize_nested_noun};
-pub use figure_style::{ResolvedFigureStyle, UNIFIED_V1_STYLE, legacy_figure_style_for_family, resolve_figure_style, resolve_layout_figure_style};
+pub use figure_style::{
+    ResolvedFigureStyle, ResolvedMarkerShapeCycle, UNIFIED_V1_STYLE, legacy_figure_style_for_family, resolve_figure_style,
+    resolve_layout_figure_style,
+};
 pub use fit_summary::{
     DEFAULT_FIGURE_TYPOGRAPHY, FigureTypography, FitSummaryEntry, FitSummaryMetric, FitSummaryPlacement, FitSummarySpec, InsetCorner,
     PlacementCandidateScore, PlacementEvaluation, PlacementStrategy, evaluate_fit_summary_placement, extract_fit_summary_entries,

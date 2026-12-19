@@ -347,8 +347,8 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
         | "ui.graph.insertModelEquation"
         | "ui.graph.bubblePlot.open"
         | "ui.graph.pairwise.open"
-        | "ui.applyStyleFrom.open"
-        | "ui.graph.updateFigureStyle" => !doc.graph_sheets.is_empty(),
+        | "ui.applyStyleFrom.open" => !doc.graph_sheets.is_empty(),
+        "ui.graph.updateFigureStyle" => !doc.graph_sheets.is_empty() || !doc.layout_sheets.is_empty(),
         "ui.applyPipeline.open" => !doc.data_sheets.is_empty(),
         "ui.graph.goToSourceData" => !doc.graph_sheets.is_empty() && (!doc.data_sheets.is_empty() || !doc.result_sheets.is_empty()),
         "ui.graph.compactLetterDisplay" => doc.graph_sheets.iter().any(|g| {

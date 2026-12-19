@@ -206,6 +206,7 @@ pub(super) fn compile_contingency(
         .zip(mat.series_colors.iter().zip(mat.series_patterns.iter()))
         .map(|(lbl, (&col, &pat))| LegendEntry::patterned_box_swatch(lbl.clone(), col, Some(Rgba8::BLACK), pat))
         .collect();
+    let style = crate::resolve_figure_style(doc, &graph.spec);
     scene.with_group("legend", |scene| {
         let _ = render_legend_with_placement(
             &graph.spec.legend,
@@ -214,7 +215,8 @@ pub(super) fn compile_contingency(
             info_id,
             LegendPlacement {
                 outside_right: true,
-                marker_sizing: MarkerSizingMode::from_profile(graph.spec.figure_style.profile),
+                marker_sizing: MarkerSizingMode::from_profile(style.profile),
+                style: Some(style),
                 ..Default::default()
             },
             scene,

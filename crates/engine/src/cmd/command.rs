@@ -1580,10 +1580,10 @@ define_engine_commands!(
             path_access: none,
             label: "Update to Current Figure Style",
             menu_path: "Change/Update to Current Figure Style",
-            summary: "Upgrade one or all LegacyV1 graph sheets to UnifiedV1 figure style while preserving explicit per-element overrides.",
-            beginner: "Updates legacy figures to the current unified publication style without discarding your custom overrides.",
+            summary: "Upgrade one or all LegacyV1 graph and layout sheets to UnifiedV1 figure style while preserving explicit per-element overrides.",
+            beginner: "Updates legacy figures and layouts to the current unified publication style without discarding your custom overrides.",
             effects: MUTATE_IDEMPOTENT,
-            enabled: helpers::has_graph_sheet,
+            enabled: helpers::has_graph_or_layout,
         },
         GraphLinkAxes => {
             id: "graph.linkAxes",

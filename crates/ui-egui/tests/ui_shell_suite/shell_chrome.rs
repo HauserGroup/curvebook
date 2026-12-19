@@ -4176,7 +4176,7 @@ fn assert_toolbar_grid_cells_and_splits(cells: &[(&str, egui::Rect, egui::Rect)]
     let near = |a: f32, b: f32| (a - b).abs() <= 0.6;
     let lower = upper + 40.0;
     for &(id, rect, icon) in cells {
-        let is_split_trig = id.ends_with(".options") || id == "toolbar.paste_special";
+        let is_split_trig = id.ends_with(".options") || matches!(id, "toolbar.paste_special" | "toolbar.graph_options");
         let is_split_main = !is_split_trig && split_cells.iter().any(|sr| sr.contains_rect(rect.shrink(0.5)));
         let expected_w = if is_split_trig {
             16.0

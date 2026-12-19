@@ -119,6 +119,7 @@ pub fn compile_xy_graph_with_options_and_typography(
     let has_y2_series = graph.spec.series.iter().any(|s| s.bind_to_right_y2);
     let has_y2 = graph.spec.y2_axis.is_some() || has_y2_series || matches!(graph.spec.frame_preset, FramePreset::DualYSecondaryRight);
     let extracted = extract_all_xy_series(graph, doc, &mut scene.warnings);
+    let style = crate::resolve_figure_style(doc, &graph.spec);
     let info_id = primary_info_sheet_id(doc, &graph.spec.primary_source_sheet_id);
     let all_legend_labels = collect_xy_legend_labels(&graph.spec, &extracted);
     let legend_reserve = crate::scales::auto_legend_reserve(
@@ -126,7 +127,7 @@ pub fn compile_xy_graph_with_options_and_typography(
         all_legend_labels.iter().map(String::as_str),
         doc,
         info_id,
-        crate::scales::LegendReserveCanvas { canvas_w_pt: scene.width_pt, canvas_h_pt: scene.height_pt, has_y2 },
+        crate::scales::LegendReserveCanvas { canvas_w_pt: scene.width_pt, canvas_h_pt: scene.height_pt, has_y2, style: Some(style) },
         typography,
     );
     let fit_summary_w =
@@ -196,7 +197,7 @@ pub fn compile_xy_graph_with_options_and_typography(
         let target_y = if series_spec.bind_to_right_y2 { y2_axis.as_ref().unwrap_or(&y_axis) } else { &y_axis };
         let group_id = crate::cartesian::series_group_id(idx, &data.label);
         scene.with_group(group_id, |scene| {
-            render_xy_series(scene, &graph.spec, &override_idx, series_spec, data, &x_axis, target_y);
+            render_xy_series(scene, &graph.spec, &style, &override_idx, series_spec, data, (&x_axis, target_y));
         });
         if options.fit_summary.enabled
             && let Some(ov) = &data.fitted_overlay
@@ -211,9 +212,8 @@ pub fn compile_xy_graph_with_options_and_typography(
         }
     }
 
-    let legend_items = build_xy_legend_items(&graph.spec, &extracted);
+    let legend_items = build_xy_legend_items(&graph.spec, &extracted, &style);
     scene.legend_entries = legend_items.clone();
-    let style = crate::resolve_figure_style(doc, &graph.spec);
     let suppress_panel_legend = crate::scene::active_layout_overrides().suppress_panel_legend;
     let direct_placed = if !has_y2 && !suppress_panel_legend {
         collect_xy_direct_label_candidates(&graph.spec, &extracted, legend_items.len(), &x_axis, &y_axis, y2_axis.as_ref()).is_some_and(
@@ -349,7 +349,7 @@ fn collect_xy_legend_labels(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -
     labels
 }
 
-fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> Vec<crate::scales::LegendEntry> {
+fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries], style: &crate::ResolvedFigureStyle) -> Vec<crate::scales::LegendEntry> {
     let mut legend_items = Vec::new();
     let legacy_v1 = matches!(spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let series_count = spec.series.len();
@@ -373,14 +373,16 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> V
         } else {
             None
         };
+        let slot_idx = series_spec.palette_slot.unwrap_or(idx);
         let marker = if is_shade_series || (is_continuous_dist && (data.direct_distribution.is_some() || !series_spec.show_raw_data)) {
             None
         } else {
-            match &series_spec.gdo {
+            let raw = match &series_spec.gdo {
                 GraphicalDataObject::ScatterAndLine { marker, .. } => *marker,
                 GraphicalDataObject::AlignedDotPlot { marker, .. } => Some(*marker),
                 _ => None,
-            }
+            };
+            raw.map(|m| style.resolve_marker_style(m, Some(slot_idx)))
         };
         let line_color = if is_shade_series || is_discrete_pmf_bar {
             None
@@ -391,7 +393,6 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> V
                 _ => None,
             }
         };
-        let slot_idx = series_spec.palette_slot.unwrap_or(idx);
         let raw_line_dash = match &series_spec.gdo {
             GraphicalDataObject::ScatterAndLine { line: Some(l), .. } => l.dash_style,
             _ => LineDashStyle::Solid,
@@ -851,10 +852,11 @@ fn emit_xy_area_fill(
     }
 }
 
-struct XyErrorBarStyle {
+struct XyErrorBarStyle<'a> {
     series_color: Rgba8,
     legacy_v1: bool,
     clip: RectPt,
+    figure_style: &'a crate::ResolvedFigureStyle,
 }
 
 fn emit_xy_error_bars(
@@ -864,12 +866,13 @@ fn emit_xy_error_bars(
     data: &ExtractedXySeries,
     axes: (&SegmentedAxis, &SegmentedAxis),
     offsets: (f64, f64, f64),
-    style: XyErrorBarStyle,
+    style: XyErrorBarStyle<'_>,
 ) {
     let (x_axis, y_axis) = axes;
     let (dx_data, dx_pt, dy_pt) = offsets;
     let err_default = if style.legacy_v1 { Rgba8::BLACK } else { style.series_color };
     let clip = style.clip;
+    let fig_style = style.figure_style;
     scene.with_group("error-bars", |scene| {
         for pt in &data.points {
             if is_xy_summary_row_hidden(override_idx, spec, data, pt.row) {
@@ -884,7 +887,7 @@ fn emit_xy_error_bars(
                     pt.y_center,
                     pt.y_lo,
                     pt.y_hi,
-                    AxisErrorTarget { axis: y_axis, is_vertical: true, spec: eb, default_color: err_default, clip },
+                    AxisErrorTarget { axis: y_axis, is_vertical: true, spec: eb, default_color: err_default, clip, style: fig_style },
                 );
                 if let Some(added) = scene.primitives.get_mut(start_idx..) {
                     translate_primitives(added, 0.0, dy_pt);
@@ -898,7 +901,7 @@ fn emit_xy_error_bars(
                     shifted_x,
                     pt.x_lo + dx_data,
                     pt.x_hi + dx_data,
-                    AxisErrorTarget { axis: x_axis, is_vertical: false, spec: eb, default_color: err_default, clip },
+                    AxisErrorTarget { axis: x_axis, is_vertical: false, spec: eb, default_color: err_default, clip, style: fig_style },
                 );
                 if let Some(added) = scene.primitives.get_mut(start_idx..) {
                     translate_primitives(added, dx_pt, 0.0);
@@ -911,15 +914,18 @@ fn emit_xy_error_bars(
 fn render_xy_series(
     scene: &mut ChartScene,
     graph_spec: &GraphSpec,
+    style: &crate::ResolvedFigureStyle,
     override_idx: &crate::PointOverrideIndex<'_>,
     spec: &SeriesSpec,
     data: &ExtractedXySeries,
-    x_axis: &SegmentedAxis,
-    y_axis: &SegmentedAxis,
+    axes: (&SegmentedAxis, &SegmentedAxis),
 ) {
+    let (x_axis, y_axis) = axes;
     let clip = scene.plot_rect_pt;
     let is_bar = matches!(spec.gdo, GraphicalDataObject::BarWithReplicates { .. });
-    let (marker_opt, line_opt, area_opt, is_spaghetti) = match &spec.gdo {
+    let series_pos = graph_spec.series.iter().position(|s| std::ptr::eq(s, spec)).unwrap_or(spec.data_set_index);
+    let slot_idx = spec.palette_slot.unwrap_or(series_pos);
+    let (raw_marker_opt, line_opt, area_opt, is_spaghetti) = match &spec.gdo {
         GraphicalDataObject::ScatterAndLine { marker, line, area_fill, replicate_lines } => {
             (*marker, *line, *area_fill, *replicate_lines == ReplicateLineMode::IndividualReplicateTrajectories)
         }
@@ -927,11 +933,13 @@ fn render_xy_series(
         GraphicalDataObject::BarWithReplicates { .. } => (None, None, None, false),
         _ => (Some(MarkerStyle { fill_color: data.default_color, stroke_color: data.default_color, ..MarkerStyle::default() }), None, None, false),
     };
+    let marker_opt = raw_marker_opt.map(|m| style.resolve_marker_style(m, Some(slot_idx)));
 
     let dx_data = series_data_x_offset(spec);
     let (dx_pt, dy_pt) = series_pt_offset(spec);
     let legacy_v1 = matches!(graph_spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let series_color = crate::fit_summary::resolved_series_curve_color(spec, data.default_color);
+    let fit_curve_pt = style.resolve_xy_fit_curve_pt();
 
     // 1. Fitted regression curve overlay & bands (always rendered even when `show_raw_data == false`)
     if let Some(ov) = &data.fitted_overlay {
@@ -941,7 +949,7 @@ fn render_xy_series(
             ov,
             spec,
             graph_spec.palette,
-            OverlayDrawTarget { x_axis, y_axis, color: series_color, clip, dx_data, dx_pt, dy_pt, legacy_v1 },
+            OverlayDrawTarget { x_axis, y_axis, color: series_color, clip, dx_data, dx_pt, dy_pt, legacy_v1, fit_curve_pt },
         );
         if ov.distribution.is_some() && ov.spec.result_sheet_id == spec.source_sheet_id {
             return;
@@ -957,7 +965,7 @@ fn render_xy_series(
             dist_meta,
             spec,
             graph_spec.palette,
-            OverlayDrawTarget { x_axis, y_axis, color: series_color, clip, dx_data, dx_pt, dy_pt, legacy_v1 },
+            OverlayDrawTarget { x_axis, y_axis, color: series_color, clip, dx_data, dx_pt, dy_pt, legacy_v1, fit_curve_pt },
         );
         return;
     }
@@ -978,8 +986,6 @@ fn render_xy_series(
     );
 
     // 2b. Vertical bars when series GDO is `BarWithReplicates`
-    let series_pos = graph_spec.series.iter().position(|s| std::ptr::eq(s, spec)).unwrap_or(spec.data_set_index);
-    let slot_idx = spec.palette_slot.unwrap_or(series_pos);
     let series_count = graph_spec.series.len();
     let mut bars_emitted_points = false;
     if is_bar {
@@ -1001,6 +1007,9 @@ fn render_xy_series(
             stroke_width_pt: 1.25,
             color: data.default_color,
         });
+        if line_opt.is_none() && !legacy_v1 {
+            line_style.stroke_width_pt = style.data_line_pt;
+        }
         line_style.dash_style =
             crate::hatching::resolve_line_dash_style(line_style.dash_style, graph_spec.palette, slot_idx, series_count, legacy_v1);
         render_replicate_trajectories(
@@ -1018,7 +1027,8 @@ fn render_xy_series(
         );
     } else if let Some(line_style) = line_opt {
         let dash = crate::hatching::resolve_line_dash_style(line_style.dash_style, graph_spec.palette, slot_idx, series_count, legacy_v1);
-        let stroke = stroke_with_dash(line_style.color, line_style.stroke_width_pt, dash);
+        let eff_line_w = style.resolve_data_line_pt(line_style.stroke_width_pt, 1.5);
+        let stroke = stroke_with_dash(line_style.color, eff_line_w, dash);
         let cell_paths = build_clipped_xy_cell_paths(&data_runs, x_axis, y_axis, line_style.kind, (dx_pt, dy_pt), clip);
         for (_, cell_clip, path) in cell_paths {
             scene.primitives.push(ScenePrimitive::Path { path, fill: None, stroke: Some(stroke), clip: Some(cell_clip) });
@@ -1026,7 +1036,15 @@ fn render_xy_series(
     }
 
     // 5. Error bars (Y vertical, X horizontal) — drawn before markers so markers sit cleanly above error stems.
-    emit_xy_error_bars(scene, override_idx, spec, data, (x_axis, y_axis), (dx_data, dx_pt, dy_pt), XyErrorBarStyle { series_color, legacy_v1, clip });
+    emit_xy_error_bars(
+        scene,
+        override_idx,
+        spec,
+        data,
+        (x_axis, y_axis),
+        (dx_data, dx_pt, dy_pt),
+        XyErrorBarStyle { series_color, legacy_v1, clip, figure_style: style },
+    );
 
     let first_series_point = scene.plotted_points.len();
     // 6. Markers (either raw individual replicates when y_error_bars is None, or summarized centers)
@@ -1053,7 +1071,7 @@ fn render_xy_series(
     }
     emit_rout_outlier_markers(scene, data, &RoutOutlierCtx { x_axis, y_axis, first_series_point, dx_data, dx_pt, dy_pt });
     if crate::should_draw_excluded_points(graph_spec) && !data.excluded_points.is_empty() {
-        let excl_size = marker_opt.map_or(5.0, |m| m.size_pt);
+        let excl_size = marker_opt.map_or(style.marker_diameter_pt, |m| m.size_pt);
         let excl_marker = crate::excluded_point_marker_style(excl_size);
         for &(ex, ey) in &data.excluded_points {
             if let (Some((_, px)), Some((_, py))) = (x_axis.map_value(ex + dx_data), y_axis.map_value(ey)) {
