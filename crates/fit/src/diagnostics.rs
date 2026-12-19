@@ -1772,49 +1772,5 @@ pub(crate) fn rout_detect_outliers_core(
 }
 
 #[cfg(test)]
-mod tests {
-    use curvebook_fit_models::types::DataPoint;
-
-    use super::replicates_lack_of_fit;
-
-    #[test]
-    fn replicates_lack_of_fit_guards_non_finite_and_extreme_n() {
-        let inf_pts = vec![
-            DataPoint {
-                x: vec![1.0],
-                y: 2.0,
-                sd: Some(0.5),
-                n: Some(f64::INFINITY),
-                explicit_weight: None,
-                source_subcolumn: 0,
-                data_set_index: 0,
-                row: 0,
-            },
-            DataPoint {
-                x: vec![2.0],
-                y: 3.0,
-                sd: Some(0.5),
-                n: Some(f64::INFINITY),
-                explicit_weight: None,
-                source_subcolumn: 0,
-                data_set_index: 0,
-                row: 1,
-            },
-        ];
-        assert!(replicates_lack_of_fit(&inf_pts, 10.0, 4).is_none());
-
-        let huge_pts = vec![
-            DataPoint { x: vec![1.0], y: 2.0, sd: Some(0.5), n: Some(1e10), explicit_weight: None, source_subcolumn: 0, data_set_index: 0, row: 0 },
-            DataPoint { x: vec![2.0], y: 3.0, sd: Some(0.5), n: Some(3.0), explicit_weight: None, source_subcolumn: 0, data_set_index: 0, row: 1 },
-        ];
-        assert!(replicates_lack_of_fit(&huge_pts, 10.0, 4).is_none());
-
-        let valid_pts = vec![
-            DataPoint { x: vec![1.0], y: 2.0, sd: Some(0.5), n: Some(1.0), explicit_weight: None, source_subcolumn: 0, data_set_index: 0, row: 0 },
-            DataPoint { x: vec![2.0], y: 3.0, sd: Some(0.5), n: Some(3.0), explicit_weight: None, source_subcolumn: 0, data_set_index: 0, row: 1 },
-        ];
-        let res = replicates_lack_of_fit(&valid_pts, 5.0, 4).unwrap();
-        assert_eq!(res.df_pure_error, 2);
-        assert_eq!(res.df_lack_of_fit, 2);
-    }
-}
+#[path = "diagnostics_tests.rs"]
+mod tests;

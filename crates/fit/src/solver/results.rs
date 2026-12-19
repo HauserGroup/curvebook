@@ -938,3 +938,106 @@ impl NonlinearFitResult {
         if self.is_robust_cauchy() { Err(InferenceAvailability::NotApplicableInRobustMode) } else { Ok(&self.covariance) }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::de::value::{Error as DeError, SeqDeserializer};
+    use serde::de::{Deserializer, IntoDeserializer, Visitor};
+
+    #[derive(Clone)]
+    enum OptVal {
+        Null,
+        Num(f64),
+        Seq(Vec<OptVal>),
+    }
+
+    impl<'de> Deserializer<'de> for OptVal {
+        type Error = DeError;
+
+        fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+            match self {
+                Self::Null => visitor.visit_none(),
+                Self::Num(v) => visitor.visit_f64(v),
+                Self::Seq(items) => visitor.visit_seq(SeqDeserializer::new(items.into_iter())),
+            }
+        }
+
+        fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+            match self {
+                Self::Null => visitor.visit_none(),
+                other => visitor.visit_some(other),
+            }
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 char str string bytes byte_buf
+            unit unit_struct newtype_struct seq tuple tuple_struct map struct enum identifier ignored_any
+        }
+    }
+
+    impl<'de> IntoDeserializer<'de, DeError> for OptVal {
+        type Deserializer = Self;
+        fn into_deserializer(self) -> Self {
+            self
+        }
+    }
+
+    #[test]
+    fn deserialize_nan_helpers_preserve_finite_values_and_map_null_to_nan() {
+        let s_num = deserialize_f64_or_nan(OptVal::Num(3.25)).unwrap();
+        assert_eq!(s_num, 3.25);
+        let s_null = deserialize_f64_or_nan(OptVal::Null).unwrap();
+        assert!(s_null.is_nan());
+
+        let v = deserialize_opt_f64_vec(OptVal::Seq(vec![OptVal::Num(2.5), OptVal::Null, OptVal::Num(-4.5)])).unwrap();
+        assert_eq!(v.len(), 3);
+        assert_eq!(v[0], 2.5);
+        assert!(v[1].is_nan());
+        assert_eq!(v[2], -4.5);
+
+        let m = deserialize_opt_f64_matrix(OptVal::Seq(vec![
+            OptVal::Seq(vec![OptVal::Num(1.5), OptVal::Null]),
+            OptVal::Seq(vec![OptVal::Null, OptVal::Num(2.5)]),
+        ]))
+        .unwrap();
+        assert_eq!(m.len(), 2);
+        assert_eq!(m[0][0], 1.5);
+        assert!(m[0][1].is_nan());
+        assert!(m[1][0].is_nan());
+        assert_eq!(m[1][1], 2.5);
+    }
+
+    #[test]
+    fn likelihood_criteria_availability_and_symmetric_ci_option() {
+        assert!(!LikelihoodCriteriaAvailability::Available.is_withheld_in_predicted_y_irls());
+        assert!(!LikelihoodCriteriaAvailability::NotApplicableInRobustMode.is_withheld_in_predicted_y_irls());
+        assert!(LikelihoodCriteriaAvailability::WithheldInPredictedYIrls.is_withheld_in_predicted_y_irls());
+
+        let base = FittedParameterSummary {
+            slot_index: 0,
+            name: "Slope".to_owned(),
+            dataset_index: Some(0),
+            estimate: 3.5,
+            se: 0.25,
+            ci_lower: CiBound::Finite(2.5),
+            ci_upper: CiBound::Finite(4.5),
+            symmetric_ci_lower: 2.5,
+            symmetric_ci_upper: 4.5,
+            dependency: 0.1,
+            hougaard_g1: 0.02,
+            notes: Vec::new(),
+            inference_availability: InferenceAvailability::Available,
+        };
+        assert_eq!(base.symmetric_ci_option(), Some((2.5, 4.5)));
+
+        let robust = FittedParameterSummary { inference_availability: InferenceAvailability::NotApplicableInRobustMode, ..base.clone() };
+        assert_eq!(robust.symmetric_ci_option(), None);
+
+        let nan_lo = FittedParameterSummary { symmetric_ci_lower: f64::NAN, ..base.clone() };
+        assert_eq!(nan_lo.symmetric_ci_option(), None);
+
+        let inf_hi = FittedParameterSummary { symmetric_ci_upper: f64::INFINITY, ..base };
+        assert_eq!(inf_hi.symmetric_ci_option(), None);
+    }
+}

@@ -640,4 +640,112 @@ mod tests {
         let constant = make_obs(&[7.0, 7.0, 7.0]);
         assert!((obs_y_centered_ss(&constant) - obs_y_ss(&constant)).abs() < 1e-12);
     }
+
+    #[test]
+    fn unscaled_cov_for_stable_subspace_scales_cov_and_falls_back_to_jacobian() {
+        // 4x3 Jacobian: columns 0 and 2 are orthogonal (norm^2 = 4 and 5), column 1 is zero (unstable).
+        let j_mat = DenseMatrix::from_row_major(4, 3, vec![1.0, 0.0, -1.5, 1.0, 0.0, -0.5, 1.0, 0.0, 0.5, 1.0, 0.0, 1.5]).unwrap();
+        let cov_diag = CovarianceDiagnostics {
+            standard_errors: vec![0.5, f64::NAN, 0.4],
+            symmetric_ci_lower: vec![0.0; 3],
+            symmetric_ci_upper: vec![1.0; 3],
+            covariance_matrix: vec![vec![0.5, f64::NAN, 0.1], vec![f64::NAN, f64::NAN, f64::NAN], vec![0.1, f64::NAN, 0.4]],
+            correlation_matrix: vec![vec![1.0, f64::NAN, 0.0]; 3],
+            dependencies: vec![0.0; 3],
+            numerical_rank: 2,
+            ambiguous: true,
+        };
+
+        // Guard cases: empty cov, empty stable_indices, rank < stable_indices.len().
+        let empty_cov = CovarianceDiagnostics { covariance_matrix: Vec::new(), ..cov_diag.clone() };
+        assert!(unscaled_cov_for_stable_subspace(&empty_cov, 4, 8.0, &j_mat, &[0, 2]).is_none());
+        assert!(unscaled_cov_for_stable_subspace(&cov_diag, 4, 8.0, &j_mat, &[]).is_none());
+        let low_rank = CovarianceDiagnostics { numerical_rank: 1, ..cov_diag.clone() };
+        assert!(unscaled_cov_for_stable_subspace(&low_rank, 4, 8.0, &j_mat, &[0, 2]).is_none());
+
+        // Non-finite entry on a stable slot returns None.
+        let mut bad_cov = cov_diag.clone();
+        bad_cov.covariance_matrix[0][2] = f64::NAN;
+        assert!(unscaled_cov_for_stable_subspace(&bad_cov, 4, 8.0, &j_mat, &[0, 2]).is_none());
+
+        // Positive sigma2 = weighted_ss / df = 8.0 / 4 = 2.0 -> scales stable block by 1/2, zeros unstable row/col 1.
+        let scaled = unscaled_cov_for_stable_subspace(&cov_diag, 4, 8.0, &j_mat, &[0, 2]).unwrap();
+        assert!((mat_get(&scaled, 0, 0) - 0.25).abs() < 1e-12);
+        assert!((mat_get(&scaled, 0, 2) - 0.05).abs() < 1e-12);
+        assert!((mat_get(&scaled, 2, 0) - 0.05).abs() < 1e-12);
+        assert!((mat_get(&scaled, 2, 2) - 0.20).abs() < 1e-12);
+        for idx in 0..3 {
+            assert_eq!(mat_get(&scaled, 1, idx), 0.0);
+            assert_eq!(mat_get(&scaled, idx, 1), 0.0);
+        }
+
+        // Zero sigma2 (df == 0 or weighted_ss == 0.0) falls back to (J_stable^T J_stable)^{-1} = diag(1/4, 0, 1/5).
+        for (df, wss) in [(0, 8.0), (4, 0.0)] {
+            let from_j = unscaled_cov_for_stable_subspace(&cov_diag, df, wss, &j_mat, &[0, 2]).unwrap();
+            assert!((mat_get(&from_j, 0, 0) - 0.25).abs() < 1e-12);
+            assert!(mat_get(&from_j, 0, 2).abs() < 1e-12);
+            assert!(mat_get(&from_j, 2, 0).abs() < 1e-12);
+            assert!((mat_get(&from_j, 2, 2) - 0.20).abs() < 1e-12);
+            assert_eq!(mat_get(&from_j, 1, 1), 0.0);
+        }
+    }
+
+    #[test]
+    fn compute_studentized_residuals_matches_cook_weisberg_and_fallbacks() {
+        // Orthogonal design matrix J (4x2): x = [-1.5, -0.5, 0.5, 1.5], (J^T J)^{-1} = diag(1/4, 1/5).
+        let j_mat = DenseMatrix::from_row_major(4, 2, vec![1.0, -1.5, 1.0, -0.5, 1.0, 0.5, 1.0, 1.5]).unwrap();
+        let cov_u = DenseMatrix::from_row_major(2, 2, vec![0.25, 0.0, 0.0, 0.20]).unwrap();
+        let w_res = [1.0, -2.0, 3.0, -1.5];
+        let sigma_w = 2.0;
+
+        // Non-positive or non-finite sigma_w -> zeros.
+        assert_eq!(compute_studentized_residuals(&j_mat, &w_res, Some(&cov_u), 0.0, false), vec![0.0; 4]);
+        assert_eq!(compute_studentized_residuals(&j_mat, &w_res, Some(&cov_u), -1.0, false), vec![0.0; 4]);
+        assert_eq!(compute_studentized_residuals(&j_mat, &w_res, Some(&cov_u), f64::NAN, false), vec![0.0; 4]);
+
+        // Exact leverage h_ii = 0.25 + x_i^2 / 5 -> [0.7, 0.3, 0.3, 0.7].
+        let stud = compute_studentized_residuals(&j_mat, &w_res, Some(&cov_u), sigma_w, false);
+        let h_expected = [0.7_f64, 0.3, 0.3, 0.7];
+        for i in 0..4 {
+            let exp = w_res[i] / (sigma_w * (1.0 - h_expected[i]).sqrt());
+            assert!((stud[i] - exp).abs() < 1e-12, "i={i}: got {}, exp {exp}", stud[i]);
+        }
+
+        // Ambiguous fit, missing cov_unscaled, or mismatched rows fall back to h_ii = 0 (w_res / sigma_w).
+        let plain: Vec<f64> = w_res.iter().map(|&r| r / sigma_w).collect();
+        assert_eq!(compute_studentized_residuals(&j_mat, &w_res, Some(&cov_u), sigma_w, true), plain);
+        assert_eq!(compute_studentized_residuals(&j_mat, &w_res, None, sigma_w, false), plain);
+        let short_j = DenseMatrix::from_row_major(2, 2, vec![1.0, 0.0, 0.0, 1.0]).unwrap();
+        assert_eq!(compute_studentized_residuals(&short_j, &w_res, Some(&cov_u), sigma_w, false), plain);
+
+        // Leverage >= 1.0 is clamped to 1 - 1e-12 so division remains finite.
+        let j_hi = DenseMatrix::from_row_major(1, 1, vec![10.0]).unwrap();
+        let cov_hi = DenseMatrix::from_row_major(1, 1, vec![1.0]).unwrap();
+        let clamped = compute_studentized_residuals(&j_hi, &[1.0], Some(&cov_hi), 2.0, false);
+        let exp_clamped = 1.0 / (2.0 * (1.0_f64 - (1.0_f64 - 1e-12)).sqrt());
+        assert!((clamped[0] - exp_clamped).abs() < 1e-6, "got {}, exp {exp_clamped}", clamped[0]);
+    }
+
+    #[test]
+    fn group_pure_error_deviance_poisson_exact_and_edge_cases() {
+        let mut obs = make_obs(&[2.0, 8.0, 0.0, 0.0, -1.0, f64::NAN]);
+        obs[1].rep_n = 2;
+
+        // Single-point or empty groups have zero pure-error deviance.
+        assert_eq!(group_pure_error_deviance_poisson(&obs, &[]), Some(0.0));
+        assert_eq!(group_pure_error_deviance_poisson(&obs, &[0]), Some(0.0));
+
+        // All-zero group returns Some(0.0).
+        assert_eq!(group_pure_error_deviance_poisson(&obs, &[2, 3]), Some(0.0));
+
+        // Negative or non-finite counts return None.
+        assert_eq!(group_pure_error_deviance_poisson(&obs, &[0, 4]), None);
+        assert_eq!(group_pure_error_deviance_poisson(&obs, &[0, 5]), None);
+
+        // Weighted replicates: (y=2, rep_n=1) and (y=8, rep_n=2) -> y_bar = (2 + 16)/3 = 6.0.
+        // D_PE = 2 * [1*(2*ln(2/6) - (2-6)) + 2*(8*ln(8/6) - (8-6))].
+        let got = group_pure_error_deviance_poisson(&obs, &[0, 1]).unwrap();
+        let expected = 2.0 * ((2.0 * (2.0_f64 / 6.0).ln() + 4.0) + 2.0 * (8.0 * (8.0_f64 / 6.0).ln() - 2.0));
+        assert!((got - expected).abs() < 1e-12, "got {got}, expected {expected}");
+    }
 }
