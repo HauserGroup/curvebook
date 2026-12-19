@@ -334,7 +334,7 @@ pub(in crate::egui_shell) fn render_tex_equation_preview(
 
     let a11y = tex.to_owned();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, a11y.clone()));
-    let resp = resp.on_hover_text(tex);
+    let resp = crate::egui_shell::ui_kit::show_tooltip(&resp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(tex));
     record_widget(
         ui,
         meta,

@@ -145,7 +145,8 @@ fn check_row_translated(ui: &mut Ui, label: &str, value: Option<bool>, enabled: 
     if let Some(tip_key) = tip {
         let tip_text = tr_text(ui, tip_key).into_owned();
         if !tip_text.is_empty() {
-            resp.on_hover_text(tip_text);
+            let t = Tokens::get(ui.ctx());
+            let _ = super::ui_kit::show_tooltip(&resp, &t, super::ui_kit::TooltipSpec::new(&tip_text));
         }
     }
     clicked
@@ -728,7 +729,7 @@ fn show_dropdown_inner<R>(
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::ComboBox, row_enabled, accessible.clone()));
     ui.ctx().accesskit_node_builder(resp.id, |node| node.set_expanded(is_open));
     if ellipsized && !full_text.is_empty() {
-        resp = resp.on_hover_text(full_text);
+        resp = super::ui_kit::show_tooltip(&resp, &t, super::ui_kit::TooltipSpec::new(&full_text));
     }
 
     let (popup_response, inner) = if row_enabled {

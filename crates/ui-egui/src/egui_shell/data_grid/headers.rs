@@ -293,7 +293,11 @@ pub(super) fn render_multi_corner(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: 
         let rt_resp = ui.interact(rt_hdr_r, ui.make_persistent_id("grid.row_titles.band"), rt_sense);
         if row_factor_editable && rt_resp.hovered() {
             ui.painter().rect_filled(rt_hdr_r, CornerRadius::ZERO, tokens.hover_bg);
-            let _ = rt_resp.clone().on_hover_text("Double-click to edit row factor title");
+            let _ = crate::egui_shell::ui_kit::show_tooltip(
+                &rt_resp,
+                tokens,
+                crate::egui_shell::ui_kit::TooltipSpec::new(crate::i18n::tr(mctx.locale, "grid.tooltip.edit_row_factor_title")),
+            );
         }
         if !geom.row_titles_collapsed {
             render_ellipsized_text(
@@ -732,7 +736,7 @@ fn render_data_col_tier1_title(
         fstate.state.ellipsized_headers += 1;
     }
     if resp.hovered() && ellip {
-        let _ = resp.clone().on_hover_text(&col_title);
+        let _ = crate::egui_shell::ui_kit::show_tooltip(&resp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(&col_title));
     }
     let acc = col_title.clone();
     resp.widget_info(move || WidgetInfo::labeled(egui::Role::Button, col_editable, acc.clone()));
@@ -869,9 +873,13 @@ fn render_subcolumn_tier2_cells(
         if sresp.hovered() {
             if let TableArchetype::Column(col_t) = &ds.archetype {
                 let hint_tag = column_design_hint_tag(col_t);
-                let _ = sresp.clone().on_hover_text(format!("{sub_lbl} · {hint_tag}"));
+                let _ = crate::egui_shell::ui_kit::show_tooltip(
+                    &sresp,
+                    tokens,
+                    crate::egui_shell::ui_kit::TooltipSpec::new(&sub_lbl).with_summary(hint_tag),
+                );
             } else if sub_elided {
-                let _ = sresp.clone().on_hover_text(&sub_lbl);
+                let _ = crate::egui_shell::ui_kit::show_tooltip(&sresp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(&sub_lbl));
             }
         }
         let acc_s = sub_lbl.clone();

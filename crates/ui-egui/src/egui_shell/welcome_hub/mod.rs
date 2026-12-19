@@ -908,7 +908,7 @@ fn render_glyph_row_button(
     );
 
     if ellipsized {
-        resp = resp.on_hover_text(spec.label);
+        resp = super::ui_kit::show_tooltip(&resp, tokens, super::ui_kit::TooltipSpec::new(spec.label));
     }
     let a11y_label = spec.label.to_owned();
     let (enabled, selected, a11y_role) = (spec.enabled, spec.selected, spec.a11y_role);
@@ -983,7 +983,7 @@ fn render_disclosure_button(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut Frame
     );
 
     if ellipsized {
-        resp = resp.on_hover_text(label);
+        resp = super::ui_kit::show_tooltip(&resp, tokens, super::ui_kit::TooltipSpec::new(label));
     }
     let a11y_label = label.to_owned();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, enabled, a11y_label.clone()));

@@ -101,6 +101,7 @@ pub(super) fn render_multiplicity_dropdown(
         ("none", MultiplicityMethod::None),
     ];
 
+    let tokens = form.tokens;
     let cb = dropdown(salt, selected_text).width((form.ui.available_width() - 8.0).clamp_or_lo(120.0, 260.0)).emphasized_border(true).show_ui(
         form.ui,
         |ui| {
@@ -112,11 +113,12 @@ pub(super) fn render_multiplicity_dropdown(
                     ui.ctx().accesskit_node_builder(resp.id, |node| node.set_hidden());
                 }
                 let tip = multiplicity_hover_help(rc.locale, method);
-                let resp = if let Some(reason) = en.disabled_reason.as_deref() {
-                    resp.on_disabled_hover_text(format!("{tip}\n{reason}"))
+                let spec = if let Some(reason) = en.disabled_reason.as_deref() {
+                    crate::egui_shell::ui_kit::TooltipSpec::new(lbl).with_disabled_reason(reason)
                 } else {
-                    resp.on_hover_text(tip)
+                    crate::egui_shell::ui_kit::TooltipSpec::new(lbl).with_summary(tip)
                 };
+                let resp = crate::egui_shell::ui_kit::show_tooltip(&resp, tokens, spec);
                 if en.enabled && resp.clicked() {
                     intents.push(UiIntent::StatParams(StatParamsIntent::SetMultiplicityMethod { slug: slug.to_owned() }));
                 }
@@ -204,7 +206,8 @@ pub(in crate::egui_shell) use curvebook_ui_kit::widgets::{ClippedTextSpec, rende
 pub(in crate::egui_shell) fn render_selectable_status_text(ui: &mut Ui, meta: &mut FrameInspectMeta, spec: ClippedTextSpec<'_>) -> Response {
     let mut resp = ui.add(egui::Label::new(egui::RichText::new(spec.text).size(spec.font_size).color(spec.color)).wrap().selectable(true));
     if let Some(tip) = spec.tooltip {
-        resp = resp.on_hover_text(tip);
+        let tokens = crate::egui_shell::Tokens::get(ui.ctx());
+        resp = crate::egui_shell::ui_kit::show_tooltip(&resp, &tokens, crate::egui_shell::ui_kit::TooltipSpec::new(tip));
     }
     if spec.record_meta {
         record_widget(

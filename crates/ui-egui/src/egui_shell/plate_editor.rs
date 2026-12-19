@@ -854,7 +854,7 @@ fn render_plate_interactive_grid_section(
                     }
 
                     if visible && resp.hovered() {
-                        let _ = resp.clone().on_hover_text(role_tooltip(role, &well_label));
+                        let _ = ui_kit::show_tooltip(&resp, tokens, ui_kit::TooltipSpec::new(&role_tooltip(role, &well_label)));
                     }
                     if resp.is_pointer_button_down_on() && grid_ui.input(|i| i.pointer.primary_pressed()) {
                         if shift_down && state.sel_anchor.is_some() {

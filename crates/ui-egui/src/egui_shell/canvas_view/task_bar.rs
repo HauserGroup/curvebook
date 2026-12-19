@@ -364,7 +364,12 @@ fn render_floating_bar_shell(
 
             let grip_size = vec2(12.0, (BAR_HEIGHT_PX - 6.0).max(16.0));
             let (grip_rect, grip_resp) = ui.allocate_exact_size(grip_size, Sense::drag());
-            let grip_resp = grip_resp.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Drag to reposition task bar");
+            let grip_resp = grip_resp.on_hover_cursor(egui::CursorIcon::Grab);
+            let grip_resp = crate::egui_shell::ui_kit::show_tooltip(
+                &grip_resp,
+                tokens,
+                crate::egui_shell::ui_kit::TooltipSpec::new(crate::i18n::tr(tokens.locale, "canvas.task_bar.drag_tooltip")),
+            );
             grip_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Move Contextual Task Bar"));
             paint_grip_dots(ui.painter(), grip_rect, tokens.text_muted);
             if grip_resp.dragged() {
@@ -376,7 +381,8 @@ fn render_floating_bar_shell(
             for act in actions {
                 let role = if act.toggled { ButtonRole::Toggle } else { ButtonRole::Secondary };
                 let btn = egui_button(ui, act.label, role, act.toggled);
-                let resp = ui.add_enabled(act.enabled, btn).on_hover_text(act.tooltip);
+                let resp = ui.add_enabled(act.enabled, btn);
+                let resp = crate::egui_shell::ui_kit::show_tooltip(&resp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(act.tooltip));
                 let wid = format!("canvas.task_bar.{}", act.slug);
                 let ak_lbl = act.tooltip.to_owned();
                 let act_enabled = act.enabled;

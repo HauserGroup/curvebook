@@ -120,15 +120,24 @@ pub(super) fn draw_footer_chip(ui: &mut egui::Ui, tokens: &Tokens, spec: FooterC
         }
     });
 
-    let effective_disabled_reason = if !enabled { disabled_reason.or(Some("Close the open dialog first")) } else { None };
+    let effective_disabled_reason =
+        if !enabled { disabled_reason.or_else(|| Some(crate::i18n::tr(tokens.locale, "status.disabled_close_dialog_first"))) } else { None };
     let resp = if !enabled {
-        if let Some(reason) = effective_disabled_reason { resp.on_disabled_hover_text(reason) } else { resp }
+        if let Some(reason) = effective_disabled_reason {
+            crate::egui_shell::ui_kit::show_tooltip(
+                &resp,
+                tokens,
+                crate::egui_shell::ui_kit::TooltipSpec::new(resolved_label).with_disabled_reason(reason),
+            )
+        } else {
+            resp
+        }
     } else if ellipsized && !tooltip.is_empty() && tooltip.contains(resolved_label) {
-        resp.on_hover_text(tooltip)
+        crate::egui_shell::ui_kit::show_tooltip(&resp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(tooltip))
     } else if ellipsized {
-        resp.on_hover_text(resolved_label)
+        crate::egui_shell::ui_kit::show_tooltip(&resp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(resolved_label))
     } else if !tooltip.is_empty() && tooltip != resolved_label {
-        resp.on_hover_text(tooltip)
+        crate::egui_shell::ui_kit::show_tooltip(&resp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(tooltip))
     } else {
         resp
     };
@@ -301,9 +310,9 @@ pub(super) fn draw_footer_summary_label(ui: &mut egui::Ui, tokens: &Tokens, spec
     resp.widget_info(move || egui::WidgetInfo::labeled(sum_role, sum_en, acc_sum.clone()));
 
     let resp = if ellipsized {
-        resp.on_hover_text(spec.text)
+        crate::egui_shell::ui_kit::show_tooltip(&resp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(spec.text))
     } else if !spec.tooltip.is_empty() && spec.tooltip != spec.text {
-        resp.on_hover_text(spec.tooltip)
+        crate::egui_shell::ui_kit::show_tooltip(&resp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(spec.tooltip))
     } else {
         resp
     };
