@@ -41,17 +41,22 @@
 //! assert!(fit.datasets[0].r_squared > 0.999_999);
 //! ```
 
+pub use curvebook_fit_models::{dsl, error, library, tex_format, types};
 pub mod diagnostics;
 pub mod distribution_plot;
-pub mod dsl;
-pub mod error;
-pub mod library;
 pub mod linear;
 pub mod result;
 pub mod solver;
-pub mod tex_format;
-pub mod types;
 
+pub use curvebook_fit_models::{
+    BuiltinEquationFormula, CompiledDslModel, DataPoint, DatasetSeries, DerivedScalar, DslDiagnostic, DslEquationKind, DslSpan, EquationCatalogEntry,
+    EquationCategory, FitError, FitIdentifiability, FitStatus, HookContext, MAX_DSL_PARAMETERS, MultivarExtractionSpec, NESTED_EQUATION_EDGES,
+    NestedEquationEdge, NestingRelation, ParameterNote, ParametricModel, UnknownResponse, builtin_equation_formula, builtin_nesting_relation,
+    canonical_builtin_equation_id, check_duplicate_definitions, collapse_datasets_to_row_means, diagnose_expression, enforce_summary_mode_matrix,
+    extract_datasets_from_sheet, extract_datasets_from_sheet_multi, extract_datasets_from_sheet_with_options, filter_datasets_by_range,
+    format_linear_regression_equation_tex, format_model_equation_tex, format_model_equation_tex_for_dataset, format_number_sig_figs,
+    format_polynomial_equation_tex, get_builtin_model, integrate_rk45, list_builtin_equations, nested_builtin_partners,
+};
 pub use diagnostics::{
     AiccComparisonResult, CovarianceDiagnostics, ExtraSumOfSquaresResult, HomoscedasticityResult, InformationCriteria, LackOfFitResult,
     LikelihoodRatioResult, NormalityTestResult, RoutDetectionResult, RoutPointAudit, RunsTestResult, anderson_darling_test,
@@ -62,13 +67,6 @@ pub use diagnostics::{
     shapiro_wilk_test_at_alpha,
 };
 pub use distribution_plot::{ShadedDistributionSeries, TheoreticalDistributionPlot, evaluate_theoretical_distribution};
-pub use dsl::{CompiledDslModel, DslEquationKind, MAX_DSL_PARAMETERS, check_duplicate_definitions, diagnose_expression, integrate_rk45};
-pub use error::{DslDiagnostic, DslSpan, FitError, FitIdentifiability, FitStatus, ParameterNote};
-pub use library::{
-    BuiltinEquationFormula, EquationCatalogEntry, NESTED_EQUATION_EDGES, NestedEquationEdge, NestingRelation, ParametricModel,
-    builtin_equation_formula, builtin_nesting_relation, canonical_builtin_equation_id, get_builtin_model, list_builtin_equations,
-    nested_builtin_partners,
-};
 pub use linear::{
     DemingOptions, DemingResult, InverseCalibrationResult, InverseIntervalSet, LinearComparisonResult, LinearInterpolation, LinearResidual,
     SimpleLinearOptions, SimpleLinearResult, compare_linear_lines, compare_linear_lines_at_alpha, deming_regression, duplicate_pair_repeatability_sd,
@@ -90,15 +88,6 @@ pub use solver::{
     compare_vs_horizontal_line, compute_curve_parameter_contrasts, compute_curve_parameter_contrasts_cancellable, evaluate_fit_flags, fit_nonlinear,
     fit_nonlinear_cancellable, greedy_hessian_reduction, hessian_condition_number, hessian_kappa_threshold, is_fit_well_defined,
     is_log10_potency_parameter, ordered_nested_roles,
-};
-pub use tex_format::{
-    format_linear_regression_equation_tex, format_model_equation_tex, format_model_equation_tex_for_dataset, format_number_sig_figs,
-    format_polynomial_equation_tex,
-};
-pub use types::{
-    DataPoint, DatasetSeries, DerivedScalar, EquationCategory, HookContext, MultivarExtractionSpec, UnknownResponse, collapse_datasets_to_row_means,
-    enforce_summary_mode_matrix, extract_datasets_from_sheet, extract_datasets_from_sheet_multi, extract_datasets_from_sheet_with_options,
-    filter_datasets_by_range,
 };
 
 #[cfg(test)]

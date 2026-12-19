@@ -13,9 +13,9 @@ use curvebook_doc::{CiBound, FitFlagRules, IdentifiabilityMode};
 use curvebook_math::linalg::{DenseMatrix, qr_col_pivoted, svd};
 use curvebook_math::sum::NeumaierSum;
 
-use crate::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
 use crate::solver::layout::{ObsRecord, ParameterLayout};
 use crate::solver::results::NonlinearFitResult;
+use curvebook_fit_models::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
 
 const MIN_SCALED_RCOND: f64 = 1e-12;
 // Dependency = 1 - 1 / VIF (Motulsky & Christopoulos, 2004).
@@ -605,11 +605,11 @@ mod tests {
 
     use super::{DenseMatrix, ParameterLayout, assess, weak_jacobian_slots};
     use crate::diagnostics::compute_covariance_diagnostics;
-    use crate::error::{FitIdentifiability, ParameterNote};
-    use crate::library::get_builtin_model;
     use crate::solver::layout::build_observations;
     use crate::solver::{SolverConfig, fit_nonlinear};
-    use crate::types::{DataPoint, DatasetSeries, HookContext};
+    use curvebook_fit_models::error::{FitIdentifiability, ParameterNote};
+    use curvebook_fit_models::library::get_builtin_model;
+    use curvebook_fit_models::types::{DataPoint, DatasetSeries, HookContext};
 
     fn line_data(xs: &[f64]) -> DatasetSeries {
         DatasetSeries {

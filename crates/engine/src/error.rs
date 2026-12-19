@@ -7,6 +7,8 @@ use curvebook_doc::{DocError, ErrorCategory, ErrorCode, SummaryPointError};
 use curvebook_fit::FitError;
 use curvebook_format::FormatError;
 use curvebook_math::MathError;
+use curvebook_methods_report::MethodsReportError;
+use curvebook_monte_carlo::MonteCarloExecError;
 use curvebook_pdf::PdfError;
 use curvebook_platform::PlatformError;
 use curvebook_render::RenderError;
@@ -533,6 +535,21 @@ impl From<ChartError> for EngineError {
     }
 }
 
+impl From<MethodsReportError> for EngineError {
+    fn from(err: MethodsReportError) -> Self {
+        let msg = err.to_string();
+        let (code, details, remediation) = match err {
+            MethodsReportError::EmptyResultId => (ErrorCode::BadInput, None, Some("Provide a non-empty result sheet identifier.")),
+            MethodsReportError::ResultSheetNotFound(sheet_id) => (
+                ErrorCode::NotFound,
+                Some(json!({ "sheet_id": sheet_id.as_str() })),
+                Some("Inspect project sheets to locate a valid result sheet ID."),
+            ),
+        };
+        build_mapped_error(code, msg, details, remediation, false)
+    }
+}
+
 impl From<SvgError> for EngineError {
     fn from(err: SvgError) -> Self {
         let msg = err.to_string();
@@ -624,6 +641,15 @@ impl From<PlatformError> for EngineError {
     }
 }
 
+impl From<MonteCarloExecError> for EngineError {
+    fn from(err: MonteCarloExecError) -> Self {
+        match err {
+            MonteCarloExecError::Cancelled(msg) => Self::with_code(ErrorCode::Cancelled, msg),
+            MonteCarloExecError::Domain(msg) => Self::with_code(ErrorCode::SolverFailed, msg),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use curvebook_doc::SheetId;
@@ -703,6 +729,8 @@ mod tests {
         assert!(e_fit_ode.retryable);
 
         assert_eq!(EngineError::from(ChartError::SheetNotFound { sheet_id: String::from("g1") }).code, ErrorCode::NotFound);
+        assert_eq!(EngineError::from(MethodsReportError::EmptyResultId).code, ErrorCode::BadInput);
+        assert_eq!(EngineError::from(MethodsReportError::ResultSheetNotFound(SheetId::new("r1"))).code, ErrorCode::NotFound);
         assert_eq!(EngineError::from(SvgError::ValidationFailed { message: String::from("bad") }).code, ErrorCode::InternalError);
         assert_eq!(EngineError::from(PdfError::EmptyDocument).code, ErrorCode::BadInput);
         assert_eq!(EngineError::from(RenderError::BufferSizeMismatch { expected: 16, actual: 8 }).code, ErrorCode::BadInput);

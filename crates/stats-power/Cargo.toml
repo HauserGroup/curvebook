@@ -1,0 +1,22 @@
+[package]
+name = "curvebook-stats-power"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "CurveBook statistical power, sample size, minimum detectable effect, and Gelman–Carlin retrodesign analysis"
+
+[lints]
+workspace = true
+
+[dependencies]
+curvebook-math = { workspace = true }
+curvebook-doc = { workspace = true }
+curvebook-stats-core = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+curvebook-testkit = { workspace = true }
+proptest = { workspace = true }

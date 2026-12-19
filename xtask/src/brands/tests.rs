@@ -176,14 +176,14 @@ fn pzfx_export_bare_root_element_allowlist_stays_strict_everywhere_else() {
     let copy = ["Copy", "right (", "c)"].concat();
 
     let ok_src = format!("pub(crate) const PZFX_ROOT_ELEMENT: &str = \"{root}\";\n");
-    assert!(scan("crates/format/src/pzfx/export.rs", &ok_src).is_empty());
+    assert!(scan("crates/format-pzfx/src/export.rs", &ok_src).is_empty());
 
     let doc_md = format!("Root element: `{root}`\n");
     let fixture_xml = format!("<{root} PrismXMLVersion=\"5.00\"/>\n");
     for (other_path, body) in [
-        ("crates/format/src/pzfx/import.rs", ok_src.as_str()),
-        ("crates/format/src/pzfx/mod.rs", ok_src.as_str()),
-        ("crates/format/tests/format_suite/pzfx.rs", ok_src.as_str()),
+        ("crates/format-pzfx/src/import.rs", ok_src.as_str()),
+        ("crates/format-pzfx/src/lib.rs", ok_src.as_str()),
+        ("crates/format-pzfx/tests/format_suite/pzfx.rs", ok_src.as_str()),
         ("docs/file-formats.md", doc_md.as_str()),
         ("fixtures/sample.pzfx", fixture_xml.as_str()),
     ] {
@@ -199,9 +199,9 @@ fn pzfx_export_bare_root_element_allowlist_stays_strict_everywhere_else() {
          const GRAPHPAD_ROOT: &str = \"ok\";\n\
          // {root} comment\n"
     );
-    let export_hits = scan("crates/format/src/pzfx/export.rs", &bad_export_src);
+    let export_hits = scan("crates/format-pzfx/src/export.rs", &bad_export_src);
     for line in 1..=6 {
-        assert!(export_hits.iter().any(|h| h.line == line), "expected rejection on line {line} in pzfx/export.rs, got {export_hits:?}");
+        assert!(export_hits.iter().any(|h| h.line == line), "expected rejection on line {line} in format-pzfx/src/export.rs, got {export_hits:?}");
     }
 
     let dist = TestDir::new("brands-pzfx-root-dist");
@@ -223,18 +223,19 @@ fn pzfx_export_bare_root_element_allowlist_stays_strict_everywhere_else() {
 fn prism_module_split_export_prism_allowlists_and_wxs_scanner() {
     for ok_path in [
         "crates/format/src/prism.rs",
-        "crates/format/src/prism/mod.rs",
-        "crates/format/src/prism/import.rs",
-        "crates/format/src/prism/export.rs",
-        "crates/format/src/prism/schema.rs",
+        "crates/format-archive/src/lib.rs",
+        "crates/format-archive/src/import.rs",
+        "crates/format-archive/src/export.rs",
+        "crates/format-archive/src/schema.rs",
     ] {
         let mut hits = Vec::new();
         super::scan_tracked_path_name(ok_path, &mut hits);
         assert!(hits.is_empty(), "expected clean module path {ok_path}, got {hits:?}");
     }
     for bad_path in [
-        "crates/format/src/prism/prism_style.rs",
-        "crates/format/src/prism/graphpad.rs",
+        "crates/format-archive/src/prism_style.rs",
+        "crates/format-archive/src/graphpad.rs",
+        "crates/format-archive/src/sub/prism.rs",
         "crates/format/src/prism/sub/mod.rs",
         "crates/ui-egui/src/prism/mod.rs",
     ] {
@@ -251,10 +252,10 @@ fn prism_module_split_export_prism_allowlists_and_wxs_scanner() {
         pub fn export_prism_bytes() -> &'static str { exporter_by_format(\"prism\") }\n\
         pub const CMD_KEY: &str = \"cmd.project.exportPrism\";\n\
         pub const TEST_OP: &str = \"export_prism_bytes failed\";\n";
-    assert!(scan("crates/format/src/prism/export/mod.rs", export_rust).is_empty(), "canonical exportPrism Rust code must pass");
+    assert!(scan("crates/format-archive/src/export/mod.rs", export_rust).is_empty(), "canonical exportPrism Rust code must pass");
     assert!(
-        !scan("crates/format/src/prism/import.rs", "const K: &str = \"minPrismVersion\";\n").is_empty(),
-        "minPrismVersion wire key must be restricted to prism/export.rs"
+        !scan("crates/format-archive/src/import.rs", "const K: &str = \"minPrismVersion\";\n").is_empty(),
+        "minPrismVersion wire key must be restricted to export/mod.rs"
     );
 
     let bad_export_rust = "\
@@ -262,7 +263,7 @@ fn prism_module_split_export_prism_allowlists_and_wxs_scanner() {
         pub const BAD_CMD: &str = \"bad.exportPrism\";\n\
         pub const BAD_PROSE: &str = \"Export to Prism format\";\n\
         pub fn export_prism_style() {}\n";
-    let bad_rust_hits = scan("crates/format/src/prism/export.rs", bad_export_rust);
+    let bad_rust_hits = scan("crates/format-archive/src/export.rs", bad_export_rust);
     assert_eq!(bad_rust_hits.len(), 4, "non-canonical prism tokens in prism/export.rs must fail: {bad_rust_hits:?}");
     assert!(!scan("crates/render/src/lib.rs", "pub fn export_prism() {}\n").is_empty(), "export_prism outside allowed crates must fail");
     assert!(!scan("docs/index.html", "<!doctype html><html><body><p>Coming from GraphPad Prism? Coming from GraphPad Prism?</p><script>Coming from GraphPad Prism</script></body></html>\n").is_empty());
@@ -273,16 +274,16 @@ fn prism_module_split_export_prism_allowlists_and_wxs_scanner() {
     assert_eq!(tsv_hits, vec![hit("crates/i18n/locales/catalog.tsv", 3, "prism")]);
 
     assert!(
-        scan("docs/commands.md", "### `project.exportPrism`\nImplemented in `crates/format/src/prism/export.rs` via `export_prism_bytes`.\n")
+        scan("docs/commands.md", "### `project.exportPrism`\nImplemented in `crates/format-archive/src/export.rs` via `export_prism_bytes`.\n")
             .is_empty()
     );
     assert!(
-        !scan("docs/commands.md", "Implemented in `crates/format/src/prism/prism_style.rs`.\n").is_empty(),
-        "markdown must still reject contaminated leaf inside crates/format/src/prism/"
+        !scan("docs/commands.md", "Implemented in `crates/format-archive/src/prism_style.rs`.\n").is_empty(),
+        "markdown must still reject contaminated leaf inside crates/format-archive/src/"
     );
-    let ok_html = "<!doctype html><html><body><p><a href=\"#cmd-project-exportprism\">project.exportPrism</a> <a href=\"#mcp-tool-project_export_prism\">project_export_prism</a> in <a href=\"https://github.com/HauserGroup/curvebook/blob/main/crates/format/src/prism/export.rs\">export</a> via <code>export_prism_bytes</code>.</p></body></html>\n";
+    let ok_html = "<!doctype html><html><body><p><a href=\"#cmd-project-exportprism\">project.exportPrism</a> <a href=\"#mcp-tool-project_export_prism\">project_export_prism</a> in <a href=\"https://github.com/HauserGroup/curvebook/blob/main/crates/format-archive/src/export.rs\">export</a> via <code>export_prism_bytes</code>.</p></body></html>\n";
     assert!(scan("docs-site/commands.html", ok_html).is_empty());
-    assert!(!scan("docs-site/commands.html", "<p>Export Prism file from crates/format/src/prism/prism_style.rs</p>\n").is_empty());
+    assert!(!scan("docs-site/commands.html", "<p>Export Prism file from crates/format-archive/src/prism_style.rs</p>\n").is_empty());
 
     let mcp_ok_list: serde_json::Value = serde_json::json!({
         "result": {
@@ -641,11 +642,11 @@ fn md_allows_crates_format_src_prism_path_and_rejects_bare_prism() {
     let mut ok_hits = Vec::new();
     super::scan_file_checked(
         "docs/audit/2026-12-03-ledger.md",
-        "See [importer](https://github.com/HauserGroup/curvebook/blob/main/crates/format/src/prism/import.rs#L1).\n",
+        "See [importer](https://github.com/HauserGroup/curvebook/blob/main/crates/format-archive/src/import.rs#L1).\n",
         &mut ok_hits,
     )
     .unwrap();
-    assert!(ok_hits.is_empty(), "expected repo path crates/format/src/prism/ to be allowed, got {ok_hits:?}");
+    assert!(ok_hits.is_empty(), "expected repo path crates/format-archive/src/ to be allowed, got {ok_hits:?}");
 
     let mut bad_hits = Vec::new();
     super::scan_file_checked("docs/audit/2026-12-03-ledger.md", "Do not mention bare prism here.\n", &mut bad_hits).unwrap();

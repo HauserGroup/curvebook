@@ -9,14 +9,14 @@ use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::sum::NeumaierSum;
 
 use crate::diagnostics::{CovarianceDiagnostics, compute_rsdr, runs_test_at_alpha};
-use crate::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
-use crate::library::ParametricModel;
 use crate::solver::curves::{CurveOverlayContext, InterpolateCtx, build_curve_overlay, interpolate_x_from_y, interpolate_y_from_x, inverse_targets};
 use crate::solver::inference::compute_r_squared;
 use crate::solver::layout::{ObsRecord, ParamBinding, ParameterLayout, dsl_budget_error};
 use crate::solver::lm::{LmRunOutput, fd_step_size};
 use crate::solver::results::{FittedDatasetResult, FittedParameterSummary, InferenceAvailability, InterpolatedUnknown, SolverConfig};
-use crate::types::{DatasetSeries, DerivedScalar};
+use curvebook_fit_models::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
+use curvebook_fit_models::library::ParametricModel;
+use curvebook_fit_models::types::{DatasetSeries, DerivedScalar};
 
 /// Inputs for building [`FittedParameterSummary`] entries from a finalized covariance/CI pass.
 pub(in crate::solver) struct ParamSummaryInputs<'a> {
@@ -539,8 +539,8 @@ pub(in crate::solver) fn assemble_dataset_results(
             } else {
                 for target in inverse_targets(&ds.unknowns_y) {
                     let (row, replicate_subcolumn, input_value) = match target.response {
-                        crate::types::UnknownResponse::Single((row, val)) => (row, None, val),
-                        crate::types::UnknownResponse::Replicate { row, subcol, value } => (row, Some(subcol), value),
+                        curvebook_fit_models::types::UnknownResponse::Single((row, val)) => (row, None, val),
+                        curvebook_fit_models::types::UnknownResponse::Replicate { row, subcol, value } => (row, Some(subcol), value),
                     };
                     interpolated_x.push(InterpolatedUnknown {
                         data_set_index: ds.data_set_index,

@@ -3,7 +3,7 @@
 mod external_archive_builder;
 mod pzfx_builder;
 
-pub use external_archive_builder::{ExternalArchiveZipBuilder, prism_fdr_mc, prism_mc, prism_pairwise_result, prism_post_test_params, prism_stat_mc};
+pub use external_archive_builder::ExternalArchiveZipBuilder;
 pub use pzfx_builder::{PzfxTableBuilder, PzfxXmlBuilder};
 
 use std::fs::{self, File};

@@ -16,11 +16,11 @@ use curvebook_doc::{
 use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::sum::NeumaierSum;
 
-use crate::dsl::{MAX_DSL_PARAMETERS, explicit_fit_budget_exceeded, implicit_fit_budget_exceeded, ode_fit_budget_exceeded};
-use crate::error::{FitError, ParameterNote};
-use crate::library::ParametricModel;
 use crate::solver::results::SolverConfig;
-use crate::types::{DataPoint, DatasetSeries, HookContext, per_dataset_parameter_key, validated_replicate_moments};
+use curvebook_fit_models::dsl::{MAX_DSL_PARAMETERS, explicit_fit_budget_exceeded, implicit_fit_budget_exceeded, ode_fit_budget_exceeded};
+use curvebook_fit_models::error::{FitError, ParameterNote};
+use curvebook_fit_models::library::ParametricModel;
+use curvebook_fit_models::types::{DataPoint, DatasetSeries, HookContext, per_dataset_parameter_key, validated_replicate_moments};
 
 /// Maximum number of parameters permitted on a single [`ParametricModel`].
 pub const MAX_MODEL_PARAMETERS: usize = MAX_DSL_PARAMETERS;

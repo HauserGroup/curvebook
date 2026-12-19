@@ -899,6 +899,8 @@ dependencies = [
  "curvebook-fit",
  "curvebook-format",
  "curvebook-math",
+ "curvebook-methods-report",
+ "curvebook-monte-carlo",
  "curvebook-palette",
  "curvebook-pdf",
  "curvebook-platform",
@@ -922,6 +924,18 @@ name = "curvebook-fit"
 version = "0.2.0"
 dependencies = [
  "curvebook-doc",
+ "curvebook-fit-models",
+ "curvebook-math",
+ "curvebook-testkit",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "curvebook-fit-models"
+version = "0.2.0"
+dependencies = [
+ "curvebook-doc",
  "curvebook-math",
  "curvebook-testkit",
  "proptest",
@@ -935,7 +949,10 @@ dependencies = [
  "crc32fast",
  "curvebook-chart",
  "curvebook-doc",
+ "curvebook-format-archive",
  "curvebook-format-core",
+ "curvebook-format-pzfx",
+ "curvebook-format-xlsx",
  "curvebook-math",
  "curvebook-palette",
  "curvebook-platform",
@@ -944,6 +961,23 @@ dependencies = [
  "image",
  "proptest",
  "quick-xml 0.42.0",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "curvebook-format-archive"
+version = "0.2.0"
+dependencies = [
+ "crc32fast",
+ "curvebook-doc",
+ "curvebook-format-core",
+ "curvebook-format-pzfx",
+ "curvebook-math",
+ "curvebook-palette",
+ "curvebook-testkit",
+ "flate2",
+ "image",
  "serde",
  "serde_json",
 ]
@@ -963,6 +997,31 @@ dependencies = [
  "rawzip",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "curvebook-format-pzfx"
+version = "0.2.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-format-core",
+ "curvebook-palette",
+ "curvebook-testkit",
+ "image",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "curvebook-format-xlsx"
+version = "0.2.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-format-core",
+ "curvebook-testkit",
+ "proptest",
+ "quick-xml 0.42.0",
+ "serde",
 ]
 
 [[package]]
@@ -1015,6 +1074,29 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "curvebook-methods-report"
+version = "0.2.0"
+dependencies = [
+ "curvebook-chart",
+ "curvebook-doc",
+ "curvebook-fit",
+ "curvebook-math",
+ "curvebook-palette",
+ "curvebook-stats",
+ "curvebook-testkit",
+]
+
+[[package]]
+name = "curvebook-monte-carlo"
+version = "0.2.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-math",
+ "curvebook-transform",
+ "serde",
 ]
 
 [[package]]
@@ -1081,7 +1163,10 @@ dependencies = [
  "curvebook-stats-anova",
  "curvebook-stats-categorical",
  "curvebook-stats-core",
+ "curvebook-stats-multivariate",
+ "curvebook-stats-power",
  "curvebook-stats-regression",
+ "curvebook-stats-survival",
  "curvebook-testkit",
  "proptest",
  "serde",
@@ -1123,12 +1208,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "curvebook-stats-multivariate"
+version = "0.2.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-math",
+ "curvebook-stats-core",
+ "curvebook-stats-regression",
+ "curvebook-testkit",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "curvebook-stats-power"
+version = "0.2.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-math",
+ "curvebook-stats-core",
+ "curvebook-testkit",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "curvebook-stats-regression"
 version = "0.2.0"
 dependencies = [
  "curvebook-doc",
  "curvebook-math",
  "curvebook-stats-categorical",
+ "curvebook-stats-core",
+ "curvebook-testkit",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "curvebook-stats-survival"
+version = "0.2.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-math",
  "curvebook-stats-core",
  "curvebook-testkit",
  "proptest",
@@ -1273,7 +1395,6 @@ dependencies = [
  "fontdb",
  "png",
  "proptest",
- "quick-xml 0.42.0",
  "serde",
  "serde_json",
 ]
@@ -1282,10 +1403,17 @@ dependencies = [
 name = "curvebook-ui-kit"
 version = "0.2.0"
 dependencies = [
+ "curvebook-chart",
+ "curvebook-doc",
+ "curvebook-i18n",
  "curvebook-math",
  "curvebook-palette",
+ "curvebook-platform",
+ "curvebook-render",
  "curvebook-text",
  "egui",
+ "proptest",
+ "quick-xml 0.42.0",
  "serde",
 ]
 

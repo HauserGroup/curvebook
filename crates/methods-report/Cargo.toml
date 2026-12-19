@@ -1,0 +1,23 @@
+[package]
+name = "curvebook-methods-report"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Clean-room ICMJE/ARRIVE statistical methods and results report generator for CurveBook"
+
+[lints]
+workspace = true
+
+[dependencies]
+curvebook-chart = { workspace = true }
+curvebook-doc = { workspace = true }
+curvebook-fit = { workspace = true }
+curvebook-math = { workspace = true }
+curvebook-stats = { workspace = true }
+
+[dev-dependencies]
+curvebook-palette = { workspace = true }
+curvebook-testkit = { workspace = true }

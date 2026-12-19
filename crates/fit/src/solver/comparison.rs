@@ -14,14 +14,14 @@ use curvebook_doc::{
 };
 
 use crate::diagnostics::{compare_models_aicc, compare_models_f_test, compare_models_lrt, compare_models_lrt_deviance, compute_information_criteria};
-use crate::error::{FitError, FitStatus};
-use crate::library::{NestingRelation, ParametricModel, builtin_nesting_relation, get_builtin_model};
 use crate::solver::fit::{fit_nonlinear, fit_nonlinear_cancellable, preprocess_datasets};
 use crate::solver::identifiability::is_fit_well_defined;
 use crate::solver::inference::{compare_poisson_aicc, information_criteria_from_poisson_ll};
 use crate::solver::layout::check_fit_abort;
 use crate::solver::results::{InferenceAvailability, ModelComparisonOutcome, ModelComparisonResult, NonlinearFitResult, SolverConfig};
-use crate::types::{
+use curvebook_fit_models::error::{FitError, FitStatus};
+use curvebook_fit_models::library::{NestingRelation, ParametricModel, builtin_nesting_relation, get_builtin_model};
+use curvebook_fit_models::types::{
     DataPoint, DatasetSeries, EquationCategory, HookContext, collapse_datasets_to_row_means, collapse_datasets_to_row_means_preserving_n,
     filter_datasets_by_range,
 };
@@ -1364,7 +1364,7 @@ pub fn compare_vs_horizontal_line(
                 data_set_index: ds_idx,
                 label,
                 primary_ambiguous: primary_fit.covariance.ambiguous
-                    || matches!(primary_fit.identifiability, crate::error::FitIdentifiability::Ambiguous { .. }),
+                    || matches!(primary_fit.identifiability, curvebook_fit_models::error::FitIdentifiability::Ambiguous { .. }),
                 primary_ss: primary_fit.weighted_ss,
                 primary_k: primary_fit.k_free,
                 primary_df: primary_fit.df,

@@ -25,8 +25,12 @@ curvebook-transform = { path = "crates/transform" }
 curvebook-stats-core = { path = "crates/stats-core" }
 curvebook-stats-anova = { path = "crates/stats-anova" }
 curvebook-stats-categorical = { path = "crates/stats-categorical" }
+curvebook-stats-power = { path = "crates/stats-power" }
 curvebook-stats-regression = { path = "crates/stats-regression" }
+curvebook-stats-multivariate = { path = "crates/stats-multivariate" }
+curvebook-stats-survival = { path = "crates/stats-survival" }
 curvebook-stats = { path = "crates/stats" }
+curvebook-fit-models = { path = "crates/fit-models" }
 curvebook-fit = { path = "crates/fit" }
 # Without their default `bundled-fonts`: binaries opt in via `features = ["bundled-fonts"]`,
 # so library crates and tooling never force bundled fonts on embedders that supply fonts at run time.
@@ -35,9 +39,14 @@ curvebook-chart-core = { path = "crates/chart-core" }
 curvebook-chart = { path = "crates/chart" }
 curvebook-render = { path = "crates/render" }
 curvebook-format-core = { path = "crates/format-core" }
+curvebook-format-pzfx = { path = "crates/format-pzfx" }
+curvebook-format-archive = { path = "crates/format-archive" }
+curvebook-format-xlsx = { path = "crates/format-xlsx" }
 curvebook-format = { path = "crates/format" }
+curvebook-monte-carlo = { path = "crates/monte-carlo" }
 curvebook-svg = { path = "crates/svg" }
 curvebook-pdf = { path = "crates/pdf" }
+curvebook-methods-report = { path = "crates/methods-report" }
 curvebook-tools = { path = "crates/tools" }
 curvebook-i18n = { path = "crates/i18n" }
 curvebook-engine = { path = "crates/engine", default-features = false }

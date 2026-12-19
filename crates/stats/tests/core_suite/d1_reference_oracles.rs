@@ -44,9 +44,6 @@ use curvebook_stats::multiplicity::{
     GroupComparisonInput, MultiplicityProcedure, adjust_benjamini_hochberg, adjust_benjamini_yekutieli, adjust_bonferroni, adjust_holm_bonferroni,
     adjust_holm_sidak, adjust_sidak, adjust_two_stage_bky, compare_dunn_ranks, compare_groups_with_procedure, linear_trend_test,
 };
-use curvebook_stats::multivariate::{
-    LinkageMethod, correlation_matrix, hierarchical_clustering, kendall_tau_b, kmeans_pp, pca_analysis, pearson_correlation, spearman_correlation,
-};
 use curvebook_stats::regression::{
     multiple_linear_regression, multiple_logistic_regression, multiple_negbin_regression, multiple_poisson_regression,
 };
@@ -1817,84 +1814,7 @@ fn oracle_nist_strd_linear_and_logistic_poisson_glms() {
 }
 
 // ============================================================================
-// 12. Multivariate: Correlations, PCA (Cov & Cor), Clustering
-// ============================================================================
-
-#[test]
-fn oracle_multivariate_correlations_pca_and_clustering() {
-    let oracles = ref_cat_surv_glm_oracles();
-    let v1 = [2.5, 0.5, 2.2, 1.9, 3.1, 2.3, 2.0, 1.0, 1.5, 1.1];
-    let v2 = [2.4, 0.7, 2.9, 2.2, 3.0, 2.7, 1.6, 1.1, 1.6, 0.9];
-    let v3 = [1.1, 0.2, 1.5, 1.0, 1.8, 1.3, 0.9, 0.5, 0.8, 0.4];
-
-    let cp = pearson_correlation(&v1, &v2, conf_95()).unwrap();
-    let pci = cp.ci.unwrap();
-    let cs = spearman_correlation(&v1, &v2).unwrap();
-    let ck = kendall_tau_b(&v1, &v2).unwrap();
-
-    let o1: Vec<Option<f64>> = v1.iter().copied().map(Some).collect();
-    let o2: Vec<Option<f64>> = v2.iter().copied().map(Some).collect();
-    let o3: Vec<Option<f64>> = v3.iter().copied().map(Some).collect();
-    let cmat = correlation_matrix(&[("V1", &o1), ("V2", &o2), ("V3", &o3)], false).unwrap();
-    assert_approx_eq(cmat.r_matrix[0][1], cp.r, 1e-12, 0.0, "cmat[0][1]");
-    assert!(cmat.fdr_q_matrix[0][1] < 0.001);
-
-    let pca_flat: Vec<f64> = (0..10).flat_map(|i| [v1[i], v2[i], v3[i]]).collect();
-    let pca_mat = DenseMatrix::from_row_major(10, 3, pca_flat).unwrap();
-    let labels = vec![String::from("v1"), String::from("v2"), String::from("v3")];
-
-    let pca_cov = pca_analysis(&pca_mat, &labels, false, None).unwrap();
-    let pca_cor = pca_analysis(&pca_mat, &labels, true, Some(42)).unwrap();
-    assert_approx_eq(pca_cor.eigenvalues.iter().sum(), 3.0, 1e-11, 0.0, "PCA trace == p");
-    assert_eq!(pca_cor.kaiser_components, 1);
-    assert_eq!(pca_cor.parallel_analysis_components, Some(1));
-
-    let pts = vec![vec![0.0, 0.0], vec![0.0, 1.0], vec![3.0, 0.0], vec![5.0, 4.0], vec![5.0, 5.0]];
-    let hc_s: Vec<f64> = hierarchical_clustering(&pts, LinkageMethod::Single).unwrap().iter().map(|m| m.distance).collect();
-    let hc_c: Vec<f64> = hierarchical_clustering(&pts, LinkageMethod::Complete).unwrap().iter().map(|m| m.distance).collect();
-    let hc_a: Vec<f64> = hierarchical_clustering(&pts, LinkageMethod::Average).unwrap().iter().map(|m| m.distance).collect();
-    let hc_w: Vec<f64> = hierarchical_clustering(&pts, LinkageMethod::WardD2).unwrap().iter().map(|m| m.distance).collect();
-
-    oracles.assert_case(
-        "multivariate_correlations_pca_clustering",
-        &[
-            ("pearson_r", cp.r.into()),
-            ("pearson_t", cp.statistic.into()),
-            ("pearson_p", cp.p_value.into()),
-            ("pearson_ci_lo", pci.0.into()),
-            ("pearson_ci_hi", pci.1.into()),
-            ("spearman_r", cs.r.into()),
-            ("spearman_p", cs.p_value.into()),
-            ("kendall_r", ck.r.into()),
-            ("kendall_p", ck.p_value.into()),
-            ("pca_cov_eig", pca_cov.eigenvalues.clone().into()),
-            ("pca_cov_load", vec![pca_cov.loadings[0][0].abs(), pca_cov.loadings[1][0].abs(), pca_cov.loadings[2][0].abs()].into()),
-            ("pca_cor_eig", pca_cor.eigenvalues.clone().into()),
-            ("hc_single", hc_s.into()),
-            ("hc_complete", hc_c.into()),
-            ("hc_average", hc_a.into()),
-            ("hc_ward", hc_w.into()),
-        ],
-    );
-
-    // Well-separated k-means++
-    let km_pts = vec![
-        vec![0.0, 0.0],
-        vec![0.2, -0.1],
-        vec![-0.2, 0.1],
-        vec![10.0, 0.0],
-        vec![10.1, 0.2],
-        vec![9.9, -0.2],
-        vec![0.0, 10.0],
-        vec![0.1, 10.2],
-        vec![-0.1, 9.8],
-    ];
-    let km = kmeans_pp(&km_pts, 3, 7).unwrap();
-    assert!(km.mean_silhouette > 0.9);
-}
-
-// ============================================================================
-// 13. End-to-End `run_analysis` Verification (Tables, Pairwise, Number-at-Risk, GLM/ROC/3-Way/Nested)
+// 12. End-to-End `run_analysis` Verification (Tables, Pairwise, Number-at-Risk, GLM/ROC/3-Way/Nested)
 // ============================================================================
 
 #[test]

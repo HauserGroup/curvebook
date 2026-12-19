@@ -117,7 +117,7 @@ const ROADMAP_R24_ANCHOR: &str = "r24-clean-room-prism--pzfx-project-import-with
 const PLAN_PRISM_SCOPE: &str = "plan/prism";
 const INTEROP_CORPUS_ALLOWLIST_FILE: &str = "tools/interop-corpus/src/lib.rs";
 const INTEROP_CORPUS_DEFAULT_DIR: &str = "corpus/third-party-prism";
-const PZFX_EXPORT_ALLOWLIST_FILE: &str = "crates/format/src/pzfx/export.rs";
+const PZFX_EXPORT_ALLOWLIST_FILE: &str = "crates/format-pzfx/src/export.rs";
 const PZFX_VENDOR_ROOT_ELEMENT: &str = "GraphPadPrismFile";
 const HOMEPAGE_HTML_PATH: &str = "docs/index.html";
 const HOMEPAGE_ALLOWED_PHRASES: &[(&str, usize)] = &[
@@ -136,7 +136,7 @@ const COMPARISON_ALLOWED_TEXT_PHRASES: &[(&str, usize)] = &[
 ];
 const COMPARISON_ALLOWED_META_PHRASES: &[(&str, usize)] =
     &[("CurveBook vs. GraphPad Prism", 1), ("free, open-source, offline alternative to GraphPad Prism", 2)];
-const PRISM_EXPORT_ALLOWLIST_FILE: &str = "crates/format/src/prism/export/mod.rs";
+const PRISM_EXPORT_ALLOWLIST_FILE: &str = "crates/format-archive/src/export/mod.rs";
 const PRISM_MIN_VERSION_KEY: &str = "minPrismVersion";
 const BINARY_ASSET_EXT: &str =
     "png jpg jpeg gif webp bmp tif tiff ico icns avif svgz pdf eps icc icm cur ani ase aco ttf otf ttc woff woff2 eot pfb mp4 wav mp3";
@@ -280,7 +280,7 @@ pub(crate) fn mask_attributed_upstream_url<'a>(path: &str, text: &'a str, allow_
 }
 
 fn strip_prism_format_module_leaf(path: &str) -> Option<&str> {
-    let leaf = path.strip_prefix("crates/format/src/prism/")?;
+    let leaf = path.strip_prefix("crates/format-archive/src/")?;
     let leaf = leaf.strip_prefix("export/").or_else(|| leaf.strip_prefix("analyses/")).unwrap_or(leaf);
     (!leaf.is_empty() && !leaf.contains('/') && leaf.ends_with(".rs") && leaf != ".rs").then_some(leaf)
 }
@@ -521,7 +521,7 @@ fn mask_generated_docs_html_tokens(path: &str, line: &str) -> Option<String> {
     if norm.ends_with("/contribute/agents.html") && ((line.contains("Scope:") && line.contains(PLAN_PRISM_SCOPE)) || line.trim() == "plan/prism/") {
         rep(PLAN_PRISM_SCOPE, "plan/ref_frames");
     }
-    rep("crates/format/src/prism/", "crates/format/src/format_mod/");
+    rep("crates/format-archive/src/", "crates/format/src/format_mod/");
     TOKENS.split_ascii_whitespace().for_each(|tok| rep(tok, "format_token"));
     changed.then_some(work)
 }
@@ -553,8 +553,8 @@ fn scan_text_lines(path: &str, text: &str, allow_packaged: bool, is_md: bool, ou
             work = Cow::Owned(m);
         } else if path == "docs/schemas/batch-v1.schema.json" && work.trim() == "\"prism\"," {
             work = Cow::Owned(work.replace("\"prism\",", "\"fmt\","));
-        } else if path == "xtask/file-size-baseline.tsv" && work.starts_with("crates/format/src/prism/") {
-            work = Cow::Owned(work.replacen("crates/format/src/prism/", "crates/format/src/format_mod/", 1));
+        } else if path == "xtask/file-size-baseline.tsv" && work.starts_with("crates/format-archive/src/") {
+            work = Cow::Owned(work.replacen("crates/format-archive/src/", "crates/format/src/format_mod/", 1));
         } else if is_md {
             let mut rep = |from: &str, to: &str| {
                 if work.contains(from) {
@@ -565,7 +565,7 @@ fn scan_text_lines(path: &str, text: &str, allow_packaged: bool, is_md: bool, ou
             if matches!(path, "AGENTS.md" | "docs/clean-room.md") && line.contains("Scope:") {
                 rep(PLAN_PRISM_SCOPE, "plan/ref_frames");
             }
-            rep("crates/format/src/prism/", "crates/format/src/format_mod/");
+            rep("crates/format-archive/src/", "crates/format/src/format_mod/");
             for tok in
                 ["table.importPrism", "project.exportPrism", "import_prism_bytes", "export_prism_bytes", "prism.rs", "{pzfx,prism,", "{pzfx,prism}"]
             {

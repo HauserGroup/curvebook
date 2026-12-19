@@ -21,6 +21,8 @@ curvebook-doc = { workspace = true }
 curvebook-fit = { workspace = true }
 curvebook-format = { workspace = true }
 curvebook-math = { workspace = true }
+curvebook-methods-report = { workspace = true }
+curvebook-monte-carlo = { workspace = true }
 curvebook-palette = { workspace = true }
 curvebook-pdf = { workspace = true }
 curvebook-platform = { workspace = true }

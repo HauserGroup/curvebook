@@ -99,7 +99,7 @@ fn format_parsing_and_error_handling() {
     assert_eq!((ReportFormat::PlainText.as_str(), ReportFormat::Markdown.as_str(), ReportFormat::Latex.as_str()), ("plain", "markdown", "latex"));
     let doc = ProjectDocument::new("Empty Doc").unwrap();
     assert!(generate_methods_report(&doc, &SheetId::new(""), ReportFormat::PlainText).is_err());
-    assert_eq!(generate_methods_report(&doc, &SheetId::new("missing-result"), ReportFormat::Markdown).unwrap_err().code, ErrorCode::NotFound);
+    assert_eq!(generate_methods_report(&doc, &SheetId::new("missing-result"), ReportFormat::Markdown).unwrap_err().code(), ErrorCode::NotFound);
 }
 
 #[test]
@@ -1403,7 +1403,7 @@ fn mi_clamping_nonlinear_rules_pb_deming_and_power_dirty_fallback() {
     assert!(dsl_rep.contains("Fixed parameters (a priori):") && dsl_rep.contains("Kd: fixed constant 5") && !dsl_rep.contains("BogusParam"));
     assert!(dsl_rep.contains("Ignored 1 unrecognized and 0 superseded duplicate"));
 
-    assert_eq!(generate_methods_report(&synth_doc, &SheetId::new("missing-res"), ReportFormat::PlainText).unwrap_err().code, ErrorCode::NotFound);
+    assert_eq!(generate_methods_report(&synth_doc, &SheetId::new("missing-res"), ReportFormat::PlainText).unwrap_err().code(), ErrorCode::NotFound);
 
     let mut s_pwr = Session::new();
     ok_cmd(&mut s_pwr, "sheet.createData", json!({ "sheet_id": "col-1", "kind": "column", "cols": 2, "rows": 2, "auto_info": true }));

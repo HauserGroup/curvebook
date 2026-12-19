@@ -1,0 +1,23 @@
+[package]
+name = "curvebook-format-pzfx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Clean-room .pzfx XML importer and deterministic data-only exporter for CurveBook"
+
+[lints]
+workspace = true
+
+[dependencies]
+curvebook-doc = { workspace = true }
+curvebook-format-core = { workspace = true }
+curvebook-palette = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+curvebook-testkit = { workspace = true }
+image = { workspace = true }
+proptest = { workspace = true }

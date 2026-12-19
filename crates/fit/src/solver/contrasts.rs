@@ -40,8 +40,6 @@ use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::roots::{RootOptions, brent_root};
 
 use crate::diagnostics::ProfileStep;
-use crate::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
-use crate::library::ParametricModel;
 use crate::solver::datasets::fit_single_or_shared;
 use crate::solver::irls::poisson_deviance;
 use crate::solver::layout::{
@@ -50,13 +48,15 @@ use crate::solver::layout::{
 };
 use crate::solver::lm::{compute_jacobian_subset_ordered, eval_residuals, mat_get, mat_set};
 use crate::solver::profile::{ReducedLmSpec, ReducedLmState, run_reduced_poisson_irls, run_reduced_trust_region_lm};
+use curvebook_fit_models::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
+use curvebook_fit_models::library::ParametricModel;
 
 /// Maximum number of pairwise contrasts allowed for `AllPairs` before rejecting to avoid OOM/CPU exhaustion.
 const MAX_ALL_PAIRS_CONTRASTS: usize = 2_000;
 /// Maximum number of `(pair, parameter)` contrast profile-likelihood searches before falling back to Wald CIs.
 const MAX_ALL_PAIRS_PROFILE_CONTRASTS: usize = 100;
 use crate::solver::results::{NonlinearFitResult, SolverConfig};
-use crate::types::{
+use curvebook_fit_models::types::{
     DatasetSeries, HookContext, collapse_datasets_to_row_means, collapse_datasets_to_row_means_preserving_n, filter_datasets_by_range,
 };
 

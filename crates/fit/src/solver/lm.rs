@@ -17,15 +17,15 @@ use curvebook_math::SafeClamp;
 use curvebook_math::linalg::{DenseMatrix, qr, qr_col_pivoted};
 use curvebook_math::sum::NeumaierSum;
 
-use crate::dsl::explicit_fit_budget_exceeded;
-use crate::error::{FitError, FitStatus};
-use crate::library::ParametricModel;
 use crate::solver::inference::{obs_y_centered_ss, obs_y_ss};
 use crate::solver::layout::{
     ObsRecord, ParamBinding, ParameterLayout, SolverEvalCtx, check_fit_abort, dsl_budget_error, is_cancelled, is_hard_fit_abort,
     obs_is_sweep_ordered, project_theta,
 };
 use crate::solver::results::SolverConfig;
+use curvebook_fit_models::dsl::explicit_fit_budget_exceeded;
+use curvebook_fit_models::error::{FitError, FitStatus};
+use curvebook_fit_models::library::ParametricModel;
 
 /// Precompute the per-dataset ascending-X sweep order once per fit when `obs` is not already sorted.
 /// Returns `None` when `obs` is already globally sweep-ordered (zero allocation on the fast path).

@@ -29,7 +29,7 @@ pub mod intents;
 pub use curvebook_ui_kit::layout;
 pub mod leading_dock;
 pub mod manage_vars_modal;
-pub mod memory_gc;
+pub use curvebook_ui_kit::memory_gc;
 pub mod plate_editor;
 pub mod portfolio_gallery;
 pub mod power_studio;

@@ -17,8 +17,6 @@ use curvebook_math::special::deviance_bd0;
 use curvebook_math::sum::NeumaierSum;
 
 use crate::diagnostics::compute_rsdr;
-use crate::error::{FitError, FitStatus};
-use crate::library::ParametricModel;
 use crate::solver::layout::{
     ObsRecord, ParameterLayout, SolverEvalCtx, apply_predicted_y_weights, check_fit_abort, dsl_budget_error, is_cancelled, is_hard_fit_abort,
     obs_ss_within, project_theta, reset_observations_unweighted,
@@ -29,6 +27,8 @@ use crate::solver::lm::{
     solve_with_warm_start, solve_with_warm_start_with_domain,
 };
 use crate::solver::results::SolverConfig;
+use curvebook_fit_models::error::{FitError, FitStatus};
+use curvebook_fit_models::library::ParametricModel;
 
 /// Validate strictly positive Poisson fitted means `mu_i > 0` and assign IRLS weights `sqrt(rep_n_i / mu_i)`.
 pub(in crate::solver) fn assign_poisson_irls_weights(work_obs: &mut [ObsRecord], y_hat: &[f64]) -> Result<(), FitError> {

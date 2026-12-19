@@ -34,19 +34,20 @@
 pub use curvebook_stats_anova as anova;
 pub use curvebook_stats_categorical::{categorical, frequency, roc};
 pub use curvebook_stats_core::{assumptions, common, error, exact_min_p, formula_design, multiplicity};
+pub use curvebook_stats_multivariate::{manova, multivariate};
+pub use curvebook_stats_power::{
+    CorrelationPowerMethod, DEFAULT_RANGE_SWEEP_POINTS, DesignAnalysisOutcome, DesignAnalysisSummary, DesignCurvePoint, MAX_RANGE_SWEEP_POINTS,
+    OneSidedDirection, PowerAnalysisRequest, PowerAnalysisResult, PowerCurvePoint, PowerEffectSpec, PowerSolveTarget, PowerTestFamily,
+    RetrodesignPoint, SensitivityCell, SurvivalPowerMethod, TailMode, TwoProportionsMethod, compute_power_curve, compute_sensitivity_table,
+    design_analysis_supports_family, power, retrodesign, retrodesign_range, solve_power,
+};
 pub use curvebook_stats_regression::{glm_ext, regression, simple_logistic};
+pub use curvebook_stats_survival::{competing_risks, cox_ext, survival};
 pub mod bootstrap;
 pub mod cld;
 pub mod column;
-pub mod competing_risks;
-pub mod cox_ext;
 pub mod lognormal;
-pub mod manova;
-pub mod multivariate;
-pub mod power;
 pub mod pvalue_stack;
-pub mod retrodesign;
-pub mod survival;
 pub mod two_group;
 pub mod variance_homogeneity;
 
@@ -55,15 +56,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use curvebook_doc::{AnalysisKind, AnalysisSpec, DataSheet, ResultSheet};
 
 pub use curvebook_stats_core::error::{CancellableStatsError, StatsError};
-pub use power::{
-    CorrelationPowerMethod, OneSidedDirection, PowerAnalysisRequest, PowerAnalysisResult, PowerCurvePoint, PowerEffectSpec, PowerSolveTarget,
-    PowerTestFamily, SensitivityCell, SurvivalPowerMethod, TailMode, TwoProportionsMethod, compute_power_curve, compute_sensitivity_table,
-    solve_power,
-};
-pub use retrodesign::{
-    DEFAULT_RANGE_SWEEP_POINTS, DesignAnalysisOutcome, DesignAnalysisSummary, DesignCurvePoint, MAX_RANGE_SWEEP_POINTS, RetrodesignPoint,
-    design_analysis_supports_family, retrodesign, retrodesign_range,
-};
 
 /// High-level families of statistical analyses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

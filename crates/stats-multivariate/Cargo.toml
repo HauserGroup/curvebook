@@ -1,0 +1,23 @@
+[package]
+name = "curvebook-stats-multivariate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "CurveBook multivariate statistics (correlations, PCA/PCR, hierarchical and k-means consensus clustering, MICE multiple imputation, and one-way MANOVA)"
+
+[lints]
+workspace = true
+
+[dependencies]
+curvebook-math = { workspace = true }
+curvebook-doc = { workspace = true }
+curvebook-stats-core = { workspace = true }
+curvebook-stats-regression = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+curvebook-testkit = { workspace = true }
+proptest = { workspace = true }

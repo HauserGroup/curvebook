@@ -1,0 +1,347 @@
+//! Principal Component Analysis (SVD decomposition, Kaiser–Guttman retention, and Horn's
+//! parallel analysis with Glorfeld 95th-percentile thresholds).
+//!
+//! References:
+//! - Jolliffe, I. T. (2002). *Principal Component Analysis* (2nd ed.). New York: Springer.
+//! - Horn, J. L. (1965). A rationale and test for the number of factors in factor analysis.
+//!   *Psychometrika*, 30(2), 179-185.
+//! - Glorfeld, L. W. (1995). An improvement on Horn's parallel analysis methodology for selecting
+//!   the correct number of factors to retain. *Educational and Psychological Measurement*, 55(3),
+//!   377-393.
+
+use curvebook_doc::PcaRetentionRule;
+use curvebook_math::SafeClamp;
+use curvebook_math::linalg::{DenseMatrix, svd};
+use curvebook_math::rng::DeterministicRng;
+use curvebook_math::sum::SummaryMoments;
+
+use super::types::PcaResult;
+use curvebook_stats_core::common::quantile_sorted;
+use curvebook_stats_core::error::{CancellableStatsError, StatsError};
+
+/// Determine the number of retained principal components according to [`PcaRetentionRule`]
+/// (Jolliffe 2002; Horn 1965).
+pub fn select_pca_retained_components(pca: &PcaResult, rule: PcaRetentionRule) -> Result<usize, StatsError> {
+    let k_avail = pca.eigenvalues.len();
+    if k_avail == 0 {
+        return Ok(0);
+    }
+    match rule {
+        PcaRetentionRule::KaiserOrParallel => Ok(pca.parallel_analysis_components.unwrap_or(pca.kaiser_components)),
+        PcaRetentionRule::EigenvalueCutoff(cutoff) => {
+            if !cutoff.is_finite() || cutoff < 0.0 {
+                return Err(StatsError::InvalidParameter { name: "eigenvalue_cutoff", value: cutoff });
+            }
+            Ok(pca.eigenvalues.iter().filter(|&&ev| ev > cutoff).count())
+        }
+        PcaRetentionRule::FixedCount(count) => {
+            if count == 0 {
+                return Err(StatsError::InvalidParameter { name: "fixed_component_count", value: 0.0 });
+            }
+            Ok(count.min(k_avail))
+        }
+        PcaRetentionRule::CumulativeVariancePercent(pct) => {
+            if !pct.is_finite() || pct <= 0.0 || pct > 100.0 {
+                return Err(StatsError::InvalidParameter { name: "cumulative_variance_percent", value: pct });
+            }
+            let target = pct / 100.0;
+            for (idx, &cum) in pca.cumulative_proportion.iter().enumerate() {
+                if cum + 1e-12 >= target {
+                    return Ok(idx + 1);
+                }
+            }
+            Ok(k_avail)
+        }
+        PcaRetentionRule::SelectAll => Ok(k_avail),
+    }
+}
+
+/// Compute additional PCA diagnostic matrices (centered/standardized data, empirical covariance
+/// or correlation matrix, and variable squared cosines `cos^2` across components; Jolliffe 2002).
+pub struct PcaExtraMatrices {
+    /// Centered (or standardized when `pca.standardized == true`) `n x p` data matrix.
+    pub scaled_data: Vec<Vec<f64>>,
+    /// Empirical `p x p` correlation matrix (`standardized == true`) or covariance matrix (`false`).
+    pub cov_or_corr: Vec<Vec<f64>>,
+    /// Variable squared cosines `cos^2` (`p x k_comp`), summing to `1.0` across all retained PCs.
+    pub variable_cos2: Vec<Vec<f64>>,
+}
+
+/// Compute centered/standardized input data, `p x p` covariance/correlation matrix, and variable
+/// squared cosines (`cos^2`) for a fitted [`PcaResult`] (Jolliffe 2002).
+pub fn compute_pca_extra_matrices(data: &DenseMatrix, pca: &PcaResult) -> Result<PcaExtraMatrices, StatsError> {
+    let n = data.nrows();
+    let p = data.ncols();
+    if n != pca.n {
+        return Err(StatsError::DimensionMismatch { expected: pca.n, actual: n });
+    }
+    if p != pca.p {
+        return Err(StatsError::DimensionMismatch { expected: pca.p, actual: p });
+    }
+    let k_comp = pca.eigenvalues.len();
+    if pca.loadings.len() != p {
+        return Err(StatsError::DimensionMismatch { expected: p, actual: pca.loadings.len() });
+    }
+    for load_row in &pca.loadings {
+        if load_row.len() != k_comp {
+            return Err(StatsError::DimensionMismatch { expected: k_comp, actual: load_row.len() });
+        }
+    }
+    let mut scaled_cols = Vec::with_capacity(p);
+    let mut col_vars = Vec::with_capacity(p);
+    for c in 0..p {
+        let mut col = Vec::with_capacity(n);
+        for r in 0..n {
+            col.push(data.get(r, c).unwrap_or(0.0));
+        }
+        let m = SummaryMoments::from_slice(&col)?;
+        let sd = m.sample_sd().unwrap_or(0.0);
+        let denom = if pca.standardized { sd.max(1e-30) } else { 1.0 };
+        col_vars.push(if pca.standardized { 1.0 } else { sd * sd });
+        scaled_cols.push(col.into_iter().map(|v| (v - m.mean) / denom).collect::<Vec<_>>());
+    }
+    let mut scaled_data = vec![vec![0.0_f64; p]; n];
+    for r in 0..n {
+        for c in 0..p {
+            scaled_data[r][c] = scaled_cols[c][r];
+        }
+    }
+    let inv_nm1 = 1.0 / ((n - 1).max(1) as f64);
+    let mut cov_or_corr = vec![vec![0.0_f64; p]; p];
+    for i in 0..p {
+        for j in i..p {
+            let dot: f64 = scaled_cols[i].iter().zip(scaled_cols[j].iter()).map(|(&a, &b)| a * b).sum();
+            let val = dot * inv_nm1;
+            cov_or_corr[i][j] = val;
+            cov_or_corr[j][i] = val;
+        }
+    }
+    let mut variable_cos2 = vec![vec![0.0_f64; k_comp]; p];
+    for i in 0..p {
+        let var_i = col_vars[i];
+        for j in 0..k_comp {
+            let load = pca.loadings[i][j];
+            let ev = pca.eigenvalues[j];
+            variable_cos2[i][j] = if var_i > 0.0 { (load * load * ev / var_i).clamp_or_lo(0.0, 1.0) } else { 0.0 };
+        }
+    }
+    Ok(PcaExtraMatrices { scaled_data, cov_or_corr, variable_cos2 })
+}
+
+/// Principal Component Analysis via SVD of centered (and optionally standardized) `n x p` matrix
+/// (Jolliffe 2002).
+///
+/// Guarantees `sum_k eigenvalue_k == trace(Cov)` (or `trace(Corr) = p` when `standardize = true`).
+pub fn pca_analysis(
+    data: &DenseMatrix,
+    variable_labels: &[String],
+    standardize: bool,
+    parallel_analysis_seed: Option<u64>,
+) -> Result<PcaResult, StatsError> {
+    match pca_analysis_cancellable(data, variable_labels, standardize, parallel_analysis_seed, None) {
+        Ok(res) => Ok(res),
+        Err(CancellableStatsError::Stats(e)) => Err(e),
+        Err(CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "pca_cancelled" }),
+    }
+}
+
+/// Cooperative-cancellation variant of [`pca_analysis`].
+pub fn pca_analysis_cancellable(
+    data: &DenseMatrix,
+    variable_labels: &[String],
+    standardize: bool,
+    parallel_analysis_seed: Option<u64>,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<PcaResult, CancellableStatsError> {
+    if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+        return Err(CancellableStatsError::Cancelled);
+    }
+    let n = data.nrows();
+    let p = data.ncols();
+    if n < 3 || p < 2 {
+        return Err(StatsError::InsufficientSampleSize { context: "PCA", required: 3, actual: n }.into());
+    }
+    if variable_labels.len() != p {
+        return Err(StatsError::DimensionMismatch { expected: p, actual: variable_labels.len() }.into());
+    }
+
+    let mut col_sds = Vec::with_capacity(p);
+    let mut scaled_cols = Vec::with_capacity(p);
+    for c in 0..p {
+        let mut col = Vec::with_capacity(n);
+        for r in 0..n {
+            let v = data.get(r, c).unwrap_or(f64::NAN);
+            if !v.is_finite() {
+                return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "pca_x", value: v }).into());
+            }
+            col.push(v);
+        }
+        let m = SummaryMoments::from_slice(&col)?;
+        let sd = m.sample_sd().unwrap_or(0.0);
+        if standardize && (!sd.is_finite() || sd <= 0.0) {
+            return Err(StatsError::ZeroVariance { context: "standardized PCA constant column" }.into());
+        }
+        col_sds.push(sd);
+        let denom = if standardize { sd } else { 1.0 };
+        scaled_cols.push(col.into_iter().map(|v| (v - m.mean) / denom).collect::<Vec<_>>());
+    }
+    if !standardize && col_sds.iter().all(|&sd| sd <= 0.0) {
+        return Err(StatsError::ZeroVariance { context: "PCA covariance matrix" }.into());
+    }
+
+    // Build X_norm = X_centered / sqrt(n - 1) so singular_values^2 == eigenvalues of Cov/Corr.
+    let scale_n = ((n - 1) as f64).sqrt();
+    let mut x_scaled_data = vec![0.0_f64; n * p];
+    let mut x_norm_data = vec![0.0_f64; n * p];
+    for r in 0..n {
+        for c in 0..p {
+            let v = scaled_cols[c][r];
+            x_scaled_data[r * p + c] = v;
+            x_norm_data[r * p + c] = v / scale_n;
+        }
+    }
+    let x_scaled = DenseMatrix::from_row_major(n, p, x_scaled_data)?;
+    let x_norm = DenseMatrix::from_row_major(n, p, x_norm_data)?;
+    let dec = svd(&x_norm)?;
+
+    let k_comp = n.min(p);
+    let mut eigenvalues = vec![0.0_f64; k_comp];
+    for (i, &s) in dec.singular_values.iter().take(k_comp).enumerate() {
+        eigenvalues[i] = s * s;
+    }
+    let total_var: f64 = eigenvalues.iter().sum();
+    if !total_var.is_finite() || total_var <= 0.0 {
+        return Err(StatsError::ZeroVariance { context: "PCA covariance matrix" }.into());
+    }
+    let variance_proportion: Vec<f64> = eigenvalues.iter().map(|&ev| ev / total_var).collect();
+    let mut cumulative_proportion = Vec::with_capacity(k_comp);
+    let mut run = 0.0_f64;
+    for &vp in &variance_proportion {
+        run += vp;
+        cumulative_proportion.push(run.min(1.0));
+    }
+
+    let kaiser_thresh = if standardize { 1.0 } else { total_var / (p as f64) };
+    let kaiser_components = eigenvalues.iter().filter(|&&ev| ev > kaiser_thresh).count();
+
+    // Loadings V (p x k_comp) with deterministic sign convention (Jolliffe 2002): orient each
+    // component j so its largest-magnitude loading (breaking near-ties within relative 1e-12 by
+    // smallest variable index) is non-negative, then compute Scores = X_scaled * V.
+    let mut loadings = vec![vec![0.0_f64; k_comp]; p];
+    let mut contributions = vec![vec![0.0_f64; k_comp]; p];
+    for j in 0..k_comp {
+        let mut max_abs = 0.0_f64;
+        for i in 0..p {
+            max_abs = max_abs.max(dec.v.get(i, j).unwrap_or(0.0).abs());
+        }
+        let mut sign = 1.0_f64;
+        if max_abs > 0.0 {
+            let tie_thresh = max_abs * (1.0 - 1e-12);
+            for i in 0..p {
+                let vij = dec.v.get(i, j).unwrap_or(0.0);
+                if vij.abs() >= tie_thresh {
+                    if vij < 0.0 {
+                        sign = -1.0;
+                    }
+                    break;
+                }
+            }
+        }
+        for i in 0..p {
+            let v_ij = sign * dec.v.get(i, j).unwrap_or(0.0);
+            loadings[i][j] = v_ij;
+            contributions[i][j] = 100.0 * v_ij * v_ij;
+        }
+    }
+    let mut scores = vec![vec![0.0_f64; k_comp]; n];
+    for (r, row_scores) in scores.iter_mut().enumerate() {
+        for (j, slot) in row_scores.iter_mut().enumerate() {
+            let mut acc = 0.0_f64;
+            for (c, load_row) in loadings.iter().enumerate() {
+                acc += x_scaled.get(r, c).unwrap_or(0.0) * load_row[j];
+            }
+            *slot = acc;
+        }
+    }
+
+    let (pa_thresholds, pa_count) = if let Some(seed) = parallel_analysis_seed {
+        let thresh = horn_parallel_analysis(n, p, k_comp, standardize, &col_sds, seed, cancelled)?;
+        let cnt = eigenvalues.iter().zip(thresh.iter()).take_while(|(ev, th)| **ev > **th).count();
+        (Some(thresh), Some(cnt))
+    } else {
+        (None, None)
+    };
+
+    Ok(PcaResult {
+        n,
+        p,
+        standardized: standardize,
+        variable_labels: variable_labels.to_vec(),
+        eigenvalues,
+        variance_proportion,
+        cumulative_proportion,
+        kaiser_components,
+        parallel_analysis_thresholds: pa_thresholds,
+        parallel_analysis_components: pa_count,
+        loadings,
+        scores,
+        variable_contributions_pct: contributions,
+    })
+}
+
+/// Horn (1965, *Psychometrika* 30:179-185) parallel analysis with Glorfeld (1995) 95th-percentile
+/// threshold: simulate independent Gaussian columns matched to the empirical variance scale
+/// (standardized to unit variance when `standardize = true`; centered and scaled by each observed
+/// variable's sample SD `col_sds[c]` when `standardize = false`).
+fn horn_parallel_analysis(
+    n: usize,
+    p: usize,
+    k_comp: usize,
+    standardize: bool,
+    col_sds: &[f64],
+    seed: u64,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Vec<f64>, CancellableStatsError> {
+    let n_iter = 40_usize;
+    let mut rng = DeterministicRng::from_seed(seed);
+    let mut sim_eigs = vec![Vec::with_capacity(n_iter); k_comp];
+    let scale_n = ((n - 1) as f64).sqrt();
+
+    for _ in 0..n_iter {
+        if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Err(CancellableStatsError::Cancelled);
+        }
+        let mut mat_data = vec![0.0_f64; n * p];
+        for c in 0..p {
+            let mut col: Vec<f64> = (0..n).map(|_| rng.standard_normal()).collect();
+            if let Ok(m) = SummaryMoments::from_slice(&col) {
+                if standardize {
+                    let sd = m.sample_sd().unwrap_or(1.0).max(1e-12);
+                    for v in &mut col {
+                        *v = (*v - m.mean) / sd;
+                    }
+                } else {
+                    let target_sd = col_sds.get(c).copied().unwrap_or(0.0).max(0.0);
+                    for v in &mut col {
+                        *v = (*v - m.mean) * target_sd;
+                    }
+                }
+            }
+            for (r, &val) in col.iter().enumerate() {
+                mat_data[r * p + c] = val / scale_n;
+            }
+        }
+        let m = DenseMatrix::from_row_major(n, p, mat_data)?;
+        let dec = svd(&m)?;
+        for (j, &s) in dec.singular_values.iter().take(k_comp).enumerate() {
+            sim_eigs[j].push(s * s);
+        }
+    }
+    let fallback = if standardize { 1.0 } else { 0.0 };
+    let mut out = Vec::with_capacity(k_comp);
+    for mut v in sim_eigs {
+        v.sort_by(f64::total_cmp);
+        out.push(quantile_sorted(&v, 0.95).unwrap_or(fallback));
+    }
+    Ok(out)
+}

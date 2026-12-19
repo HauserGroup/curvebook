@@ -20,13 +20,13 @@ use curvebook_math::linalg::{DenseMatrix, sym_eigen};
 use curvebook_math::sum::NeumaierSum;
 
 use crate::diagnostics::CovarianceDiagnostics;
-use crate::library::ParametricModel;
 use crate::solver::fit::FinalizedUncertainty;
 use crate::solver::inference::wald_ci_bounds;
 use crate::solver::layout::{ObsRecord, ParameterLayout};
 use crate::solver::lm::LmRunOutput;
 use crate::solver::results::SolverConfig;
-use crate::types::{DataPoint, DatasetSeries, EquationCategory, HookContext};
+use curvebook_fit_models::library::ParametricModel;
+use curvebook_fit_models::types::{DataPoint, DatasetSeries, EquationCategory, HookContext};
 
 /// Return the polynomial degree `2..=6` if `model_id` is a raw built-in polynomial (`polynomial_2`..`polynomial_6`).
 pub(crate) fn raw_polynomial_degree(model_id: &str) -> Option<usize> {
