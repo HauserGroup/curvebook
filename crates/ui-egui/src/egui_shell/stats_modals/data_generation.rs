@@ -86,6 +86,7 @@ fn render_r9_footer(
 
 fn handle_r9_keyboard(ctx: &Context, ok_enabled: bool, intents: &mut PendingUiIntents) {
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
+        let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     } else if !ctx.egui_wants_keyboard_input() && ok_enabled && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
     {

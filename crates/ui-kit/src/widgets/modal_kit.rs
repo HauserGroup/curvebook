@@ -517,6 +517,7 @@ where
         modal = modal.frame(frame);
     }
     let area_id = if spec.constrain_to_screen { spec.id_salt.with("area") } else { spec.id_salt };
+    super::capture_modal_opener_focus(ctx, area_id, None);
     let mut area = egui::Modal::default_area(area_id).fade_in(false);
     if spec.constrain_to_screen {
         area = area.constrain_to(ctx.content_rect());

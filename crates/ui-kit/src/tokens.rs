@@ -500,11 +500,11 @@ impl Tokens {
         let mut scroll = egui::style::ScrollStyle::floating();
         scroll.floating = true;
         scroll.bar_width = self.metrics.scroll_bar_hover_thickness;
-        scroll.floating_width = if is_macos { (self.metrics.scroll_bar_thickness - 1.0).max(5.0) } else { self.metrics.scroll_bar_thickness };
-        scroll.bar_inner_margin = 2.0;
-        scroll.bar_outer_margin = 2.0;
+        scroll.floating_width = self.metrics.scrollbar_width_pt;
+        scroll.bar_inner_margin = self.metrics.space_xxs;
+        scroll.bar_outer_margin = self.metrics.space_xxs;
         // Allocate the full hover gutter width so scrollbars never overlap adjacent controls.
-        scroll.floating_allocated_width = scroll.bar_width + scroll.bar_inner_margin + scroll.bar_outer_margin;
+        scroll.floating_allocated_width = self.metrics.scrollbar_gutter_pt();
         scroll.foreground_color = false;
         if matches!(self.mode, UiThemeMode::HighContrast) {
             scroll.dormant_handle_opacity = if is_macos { 0.0 } else { 0.85 };
@@ -975,9 +975,18 @@ mod tests {
     }
 
     #[test]
+    fn v4_9_scrollbar_width_token_unifies_macos_and_desktop() {
+        let t = Tokens::for_mode(UiThemeMode::Light);
+        assert_eq!(t.metrics.scrollbar_width_pt, t.metrics.scroll_bar_thickness);
+        assert_eq!(t.platform_scroll_style_for(true).floating_width, t.metrics.scrollbar_width_pt);
+        assert_eq!(t.platform_scroll_style_for(false).floating_width, t.metrics.scrollbar_width_pt);
+        assert_eq!(t.platform_scroll_style_for(false).allocated_width(), t.metrics.scrollbar_gutter_pt());
+    }
+
+    #[test]
     fn v4_9_platform_scroll_style_matches_macos_and_desktop() {
         let t = Tokens::for_mode(UiThemeMode::Light);
-        assert!((5.0..=6.0).contains(&t.metrics.scroll_bar_thickness), "V4.9 resting bar must be 5–6 pt");
+        assert!((5.0..=6.0).contains(&t.metrics.scrollbar_width_pt), "V4.9 resting bar must be 5–6 pt");
         assert!((t.metrics.scroll_bar_hover_thickness - 9.0).abs() <= f32::EPSILON, "R10.65 #5.2 hover grab target must be 9 pt");
 
         let mac = t.platform_scroll_style_for(true);

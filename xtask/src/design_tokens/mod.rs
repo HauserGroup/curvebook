@@ -14,7 +14,7 @@ use crate::scan_util::{line_of, words_has};
 pub const MAX_RAW_COLORS: usize = 52;
 pub const MAX_RAW_SIZE_PAIRS: usize = 169;
 pub const MAX_CHART_STYLE_LITERALS: usize = 27;
-pub const MAX_RAW_HOVER_TOOLTIPS: usize = 46;
+pub const MAX_RAW_HOVER_TOOLTIPS: usize = 0;
 
 const UI_SRC_PREFIX: &str = "crates/ui-egui/src/";
 const UI_KIT_SRC_PREFIX: &str = "crates/ui-kit/src/";

@@ -146,6 +146,7 @@ pub struct LayoutMetrics {
     pub grid_header_tier_heights: [f32; 2],
     pub min_hit_target_pt: f32,
     pub min_toolbar_target_pt: f32,
+    pub scrollbar_width_pt: f32,
     pub scroll_bar_thickness: f32,
     pub scroll_bar_hover_thickness: f32,
     pub font_ui_body_pt: f32,
@@ -217,6 +218,7 @@ impl LayoutMetrics {
         grid_header_tier_heights: [24.0, 24.0],
         min_hit_target_pt: 24.0,
         min_toolbar_target_pt: 28.0,
+        scrollbar_width_pt: 6.0,
         scroll_bar_thickness: 6.0,
         scroll_bar_hover_thickness: 9.0,
         font_ui_body_pt: 13.0,
@@ -272,6 +274,12 @@ impl LayoutMetrics {
     #[must_use]
     pub const fn toolbar_caption_pt(self) -> f32 {
         self.action_strip_label_line_h + self.space_xxs
+    }
+
+    /// Reserved non-overlapping scrollbar gutter (`hover grab width + inner/outer margins`, `V4.9`).
+    #[must_use]
+    pub const fn scrollbar_gutter_pt(self) -> f32 {
+        self.scroll_bar_hover_thickness + self.space_xxs * 2.0
     }
 
     /// Snap a logical `pt` value to rounded device pixels under `scale_factor`.

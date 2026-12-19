@@ -57,6 +57,7 @@ pub struct TopChromeEguiState {
     pub titlebar_double_click_override: Option<curvebook_platform::MacosTitlebarDoubleClickAction>,
     pub(crate) alt_tap_armed: bool,
     pub(crate) first_menu_button_id: Option<Id>,
+    pub(crate) active_in_window_menu_opener: Option<Id>,
 }
 
 impl TopChromeEguiState {

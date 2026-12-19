@@ -96,7 +96,7 @@ pub(super) fn render_unified_right_group(
         let split_reason = if !enabled {
             Some("modal dialog is active")
         } else if app.document().total_sheet_count() == 0 {
-            Some("Open or create a sheet to split the workspace")
+            Some(tr(&app.locale, "toolbar.split.empty_disabled_reason"))
         } else {
             None
         };
@@ -498,13 +498,14 @@ pub(super) fn render_inline_search_dropdown(
         });
 
     let popup_rect = area_resp.response.rect;
-    area_resp.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Menu, true, "Search Suggestions"));
+    let search_sugg_lbl = tr(&input.app.locale, "palette.search_suggestions");
+    area_resp.response.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Menu, true, search_sugg_lbl));
     record_dropdown_menu_container(
         meta,
         DropdownMenuContainerSpec {
             egui_id: area_resp.response.id,
             widget_id: String::from("toolbar.search_dropdown"),
-            label: String::from("Search Suggestions"),
+            label: search_sugg_lbl.to_owned(),
             command_id: None,
             value: Some(json!({ "count": items.len(), "anchor_rect": [anchor.min.x, anchor.min.y, anchor.max.x, anchor.max.y] })),
             enabled: true,
@@ -681,8 +682,9 @@ pub(super) fn render_single_line_title_badge(
     let text_max = (max_w - 8.0).max(16.0);
     let slot_title = format!("{project_title} •");
     let display_title = if dirty { slot_title.clone() } else { project_title.to_owned() };
-    let (slot_galley, _) = layout_single_line_job(ui.painter(), &slot_title, text_max, tokens.text_strong, 12.0);
-    let (galley, ellipsized) = layout_single_line_job(ui.painter(), &display_title, text_max, tokens.text_strong, 12.0);
+    let font_pt = tokens.metrics.font_ui_small_pt;
+    let (slot_galley, _) = layout_single_line_job(ui.painter(), &slot_title, text_max, tokens.text_strong, font_pt);
+    let (galley, ellipsized) = layout_single_line_job(ui.painter(), &display_title, text_max, tokens.text_strong, font_pt);
     let w = (slot_galley.size().x + 8.0).min(max_w).max(24.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::hover());
     ui.painter().with_clip_rect(rect.shrink(2.0)).galley(

@@ -376,7 +376,7 @@ fn solve_action_menu_layout(ctx: &Context, tokens: &Tokens, spec: &ActionMenuSpe
 
     let max_inner_h = (effective_max_outer_h - frame_pad).floor().max(row_h);
     let needs_scroll = natural_inner_h > max_inner_h + 0.5;
-    let scroll_reserve = if needs_scroll { m.scroll_bar_thickness + m.space_sm } else { 0.0 };
+    let scroll_reserve = if needs_scroll { m.scrollbar_width_pt + m.space_sm } else { 0.0 };
 
     let viewport_max_outer_w = (viewport.width() - m.space_xl).max(64.0);
     let max_outer_w = viewport_max_outer_w.min(spec.max_w).max(64.0);
@@ -713,6 +713,7 @@ pub fn action_menu_popup(
     entries: &[ActionMenuEntry<'_>],
 ) -> ActionMenuOutput {
     let m = tokens.metrics;
+    super::capture_popover_opener(ctx, spec.area_id, None);
     let layout = solve_action_menu_layout(ctx, tokens, &spec, entries);
     let mut clicked_entry = None;
     let mut clicked_swatch = None;
@@ -796,10 +797,17 @@ pub fn action_menu_popup(
             }),
         };
 
+    let dismissed = esc_pressed || outside_clicked;
+    if clicked_entry.is_some() || clicked_swatch.is_some() {
+        super::clear_popover_opener(ctx, spec.area_id);
+    } else if dismissed {
+        let _ = super::restore_popover_opener(ctx, spec.area_id);
+    }
+
     ActionMenuOutput {
         clicked_entry,
         clicked_swatch,
-        dismissed: esc_pressed || outside_clicked,
+        dismissed,
         #[cfg(test)]
         popup_rect,
     }

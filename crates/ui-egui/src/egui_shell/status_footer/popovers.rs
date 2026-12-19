@@ -13,7 +13,7 @@ use super::quick_stats::{QuickStatsSummary, format_compact_stat};
 use crate::UiApp;
 use crate::egui_shell::ui_kit::{ActionMenuAnchor, ActionMenuEntry, ActionMenuIcon, ActionMenuItem, ActionMenuSpec, action_menu_popup};
 use crate::egui_shell::{EguiShellViewState, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use crate::i18n::tr_or_fallback;
+use crate::i18n::{tr, tr_or_fallback};
 
 #[derive(Default)]
 pub(super) struct FooterAnchors {
@@ -35,12 +35,12 @@ pub(super) struct FooterPopoverData<'a> {
     pub(super) focused_secondary: bool,
 }
 
-const PREVIEW_FILTER_DEFS: [(CanvasPreviewFilter, &str, &str, &str); 5] = [
-    (CanvasPreviewFilter::Normal, "normal", "status.preview_filter.item.normal", "Normal Vision"),
-    (CanvasPreviewFilter::Deuteranopia, "deuteranopia", "status.preview_filter.item.deuteranopia", "Deuteranopia"),
-    (CanvasPreviewFilter::Protanopia, "protanopia", "status.preview_filter.item.protanopia", "Protanopia"),
-    (CanvasPreviewFilter::Tritanopia, "tritanopia", "status.preview_filter.item.tritanopia", "Tritanopia"),
-    (CanvasPreviewFilter::GrayscalePrint, "grayscale", "status.preview_filter.item.grayscale", "Grayscale Print"),
+const PREVIEW_FILTER_DEFS: [(CanvasPreviewFilter, &str, &str); 5] = [
+    (CanvasPreviewFilter::Normal, "normal", "status.preview_filter.item.normal"),
+    (CanvasPreviewFilter::Deuteranopia, "deuteranopia", "status.preview_filter.item.deuteranopia"),
+    (CanvasPreviewFilter::Protanopia, "protanopia", "status.preview_filter.item.protanopia"),
+    (CanvasPreviewFilter::Tritanopia, "tritanopia", "status.preview_filter.item.tritanopia"),
+    (CanvasPreviewFilter::GrayscalePrint, "grayscale", "status.preview_filter.item.grayscale"),
 ];
 
 const ZOOM_PRESET_PERCENTS: [u32; 6] = [50, 75, 100, 125, 150, 200];
@@ -55,20 +55,23 @@ pub(super) fn close_all_footer_popovers(state: &mut StatusFooterEguiState) {
 
 fn show_stats_popover(ctx: &egui::Context, tokens: &Tokens, anchor: Rect, stats: &QuickStatsSummary) -> (Rect, bool) {
     let m = tokens.metrics;
+    let loc = tokens.locale;
     let viewport = ctx.content_rect();
     let safe = viewport.shrink(m.space_xs);
+    let popover_id = egui::Id::unique("egui_shell.footer.stats_popover");
+    crate::egui_shell::ui_kit::capture_popover_opener(ctx, popover_id, None);
     let rows = [
         ("N", stats.n.to_string()),
-        ("Selected", stats.selected_cells.to_string()),
-        ("Excluded", stats.excluded_count.to_string()),
-        ("Mean", stats.mean.map_or(String::from("—"), format_compact_stat)),
-        ("SD", stats.sd.map_or(String::from("—"), format_compact_stat)),
-        ("SEM", stats.sem.map_or(String::from("—"), format_compact_stat)),
-        ("Median", stats.median.map_or(String::from("—"), format_compact_stat)),
-        ("Range", stats.range.map_or(String::from("—"), format_compact_stat)),
-        ("Min", stats.min.map_or(String::from("—"), format_compact_stat)),
-        ("Max", stats.max.map_or(String::from("—"), format_compact_stat)),
-        ("Sum", stats.sum.map_or(String::from("—"), format_compact_stat)),
+        (tr(loc, "status.gallery.selected"), stats.selected_cells.to_string()),
+        (tr(loc, "inspector.table.profile.excluded"), stats.excluded_count.to_string()),
+        (tr(loc, "w5.grid_core.mean_col"), stats.mean.map_or(String::from("—"), format_compact_stat)),
+        (tr(loc, "w5.grid_core.sd_col"), stats.sd.map_or(String::from("—"), format_compact_stat)),
+        (tr(loc, "w5.grid_core.sem_col"), stats.sem.map_or(String::from("—"), format_compact_stat)),
+        (tr(loc, "w5.grid_core.median_col"), stats.median.map_or(String::from("—"), format_compact_stat)),
+        (tr(loc, "inspector.axes.range"), stats.range.map_or(String::from("—"), format_compact_stat)),
+        (tr(loc, "w5.grid_core.min_col"), stats.min.map_or(String::from("—"), format_compact_stat)),
+        (tr(loc, "w5.grid_core.max_col"), stats.max.map_or(String::from("—"), format_compact_stat)),
+        (tr(loc, "desc.metric.sum"), stats.sum.map_or(String::from("—"), format_compact_stat)),
     ];
 
     let font = egui::FontId::proportional(m.font_ui_small_pt);
@@ -93,7 +96,7 @@ fn show_stats_popover(ctx: &egui::Context, tokens: &Tokens, anchor: Rect, stats:
     let est_x = raw_x.clamp_or_lo(safe.left(), (safe.right() - outer_w).max(safe.left()));
     let est_y = (anchor.top() - m.space_xs).max(safe.top() + est_h);
 
-    let area_resp = egui::Area::new(egui::Id::unique("egui_shell.footer.stats_popover"))
+    let area_resp = egui::Area::new(popover_id)
         .order(egui::Order::Foreground)
         .fixed_pos(Pos2::new(est_x.round(), est_y.round()))
         .default_size(Vec2::new(outer_w, est_h))
@@ -125,7 +128,11 @@ fn show_stats_popover(ctx: &egui::Context, tokens: &Tokens, anchor: Rect, stats:
         i.pointer.primary_clicked()
             && i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()).is_some_and(|p| !popup_rect.contains(p) && !anchor.contains(p))
     });
-    (popup_rect, esc_dismiss || click_outside)
+    let dismissed = esc_dismiss || click_outside;
+    if dismissed {
+        let _ = crate::egui_shell::ui_kit::restore_popover_opener(ctx, popover_id);
+    }
+    (popup_rect, dismissed)
 }
 
 pub(super) fn render_footer_popovers(
@@ -196,7 +203,7 @@ pub(super) fn render_footer_popovers(
             ActionMenuSpec::dropdown(
                 egui::Id::unique("egui_shell.footer.sheet_switcher"),
                 "popup.status.sheet_switcher",
-                "Switch Sheet",
+                tr(&app.locale, "status.sheet_switcher.title"),
                 ActionMenuAnchor::TriggerAbove(anchor),
             )
             .max_height(360.0),
@@ -241,7 +248,7 @@ pub(super) fn render_footer_popovers(
             ActionMenuSpec::dropdown(
                 egui::Id::unique("egui_shell.footer.link_popover"),
                 "popup.status.link_indicator",
-                "Upstream Links",
+                tr(&app.locale, "status.link.popover_title"),
                 ActionMenuAnchor::TriggerAbove(anchor),
             ),
             &entries,
@@ -265,10 +272,10 @@ pub(super) fn render_footer_popovers(
     {
         let entries: Vec<ActionMenuEntry<'_>> = PREVIEW_FILTER_DEFS
             .iter()
-            .map(|&(filter, _, wid, lbl)| {
+            .map(|&(filter, _, key)| {
                 let selected = app.preview_filter == filter;
                 ActionMenuEntry::Item(
-                    ActionMenuItem::menu_item(wid, lbl)
+                    ActionMenuItem::menu_item(key, tr(&app.locale, key))
                         .command_id(Some("ui.previewFilter.set"))
                         .icon(Some(ActionMenuIcon::Check(selected)))
                         .selected(selected),
@@ -282,7 +289,7 @@ pub(super) fn render_footer_popovers(
             ActionMenuSpec::dropdown(
                 egui::Id::unique("egui_shell.footer.preview_filter"),
                 "popup.status.preview_filter",
-                "Color Vision Preview",
+                tr(&app.locale, "status.preview_filter.popover_title"),
                 ActionMenuAnchor::TriggerAbove(anchor),
             ),
             &entries,
@@ -338,7 +345,7 @@ pub(super) fn render_footer_popovers(
             ActionMenuSpec::dropdown(
                 egui::Id::unique("egui_shell.footer.zoom_menu"),
                 "popup.status.zoom_menu",
-                "Zoom",
+                tr(&app.locale, "menu.view.zoom"),
                 ActionMenuAnchor::TriggerAbove(anchor),
             ),
             &entries,

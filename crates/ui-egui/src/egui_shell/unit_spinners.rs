@@ -393,7 +393,11 @@ fn render_scrub_value_chip(
             });
         }
     } else if let Some(reason) = cfg.disabled_reason {
-        val_btn.on_hover_text(reason);
+        let _ = super::ui_kit::show_tooltip(
+            &val_btn,
+            tokens,
+            super::ui_kit::TooltipSpec::new(cfg.label.trim_end_matches([':', '：', ' '])).with_disabled_reason(reason),
+        );
     }
 }
 
@@ -542,7 +546,11 @@ fn render_scrub_unit_badge(
         } else if !cfg.enabled
             && let Some(reason) = cfg.disabled_reason
         {
-            unit_btn.on_hover_text(reason);
+            let _ = super::ui_kit::show_tooltip(
+                &unit_btn,
+                tokens,
+                super::ui_kit::TooltipSpec::new(cfg.label.trim_end_matches([':', '：', ' '])).with_disabled_reason(reason),
+            );
         }
     } else if !state.unit.suffix().is_empty() {
         let color = if cfg.enabled { tokens.text_muted } else { tokens.text_disabled };
@@ -774,7 +782,7 @@ pub fn render_scrub_unit_field(
             ui.ctx().set_cursor_icon(CursorIcon::NotAllowed);
         }
         if let Some(reason) = cfg.disabled_reason {
-            final_resp = final_resp.on_hover_text(reason).on_disabled_hover_text(reason);
+            final_resp = super::ui_kit::show_tooltip(&final_resp, tokens, super::ui_kit::TooltipSpec::new(clean_label).with_disabled_reason(reason));
         }
     }
     let a11y_label = clean_label.to_owned();
@@ -860,7 +868,12 @@ fn apply_drag_interaction(
             ui.ctx().set_cursor_icon(CursorIcon::NotAllowed);
         }
         if let Some(reason) = cfg.disabled_reason {
-            resp.clone().on_hover_text(reason);
+            let tokens = Tokens::get(ui.ctx());
+            let _ = super::ui_kit::show_tooltip(
+                resp,
+                &tokens,
+                super::ui_kit::TooltipSpec::new(cfg.label.trim_end_matches([':', '：', ' '])).with_disabled_reason(reason),
+            );
         }
         return;
     }

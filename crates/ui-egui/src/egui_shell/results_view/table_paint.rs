@@ -851,53 +851,85 @@ pub(super) fn render_result_tab_table(
         );
     }
 
-    render_result_table_header(ui, rcx, target, &visible_rows, ptr, layout, state);
-
-    let body_top = (viewport.min.y - row_stride).max(0.0);
-    let body_bot = (viewport.max.y - row_stride).max(0.0);
     let total_vis = visible_rows.len();
-    let start_d = ((body_top / row_stride).floor().max(0.0) as usize).saturating_sub(1).min(total_vis);
-    let end_d = (((body_bot / row_stride).ceil().max(0.0) as usize) + 1).min(total_vis).max(start_d);
-    if start_d > 0 {
-        #[allow(clippy::cast_precision_loss)]
-        let spacer_h = ((start_d as f32) * row_stride - spacing_y).max(0.0);
-        ui.allocate_space(vec2(layout.total_w, spacer_h));
-    }
-    let se_ctx = super::table_layout::cached_result_se_context(ui.ctx(), &rs.id, active_tab_idx, app.mutation_seq(), tab);
-    for (offset, vr) in visible_rows.rows()[start_d..end_d].iter().enumerate() {
-        let vis_row_idx = start_d + offset;
-        let r_idx = vr.raw_row;
-        let row_lbl = tab.row_labels.get(r_idx).map_or("", String::as_str);
-        if vr.is_section {
-            let _ = render_result_section_row(ui, rcx, target, (vis_row_idx, r_idx, row_lbl), state, layout);
-        } else {
-            let row = &tab.rows[r_idx];
-            render_result_data_row(
-                ui,
-                rcx,
-                target,
-                ResultDataRowInput {
-                    active_tab_idx,
-                    vis_row_idx,
-                    r_idx,
-                    row_lbl,
-                    row,
-                    visible_rows: &visible_rows,
-                    is_survival_summary,
-                    ptr,
-                    layout,
-                    se_ctx: &se_ctx,
+    let grid_label = format!("{} — {}", rs.title(), tab.title);
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .id_salt(("results_grid", rs.id.as_str(), active_tab_idx))
+            .accessibility_role(egui::accesskit::Role::Grid)
+            .accessibility_label(grid_label),
+        |grid_ui| {
+            let grid_id = grid_ui.unique_id();
+            grid_ui.ctx().accesskit_node_builder(grid_id, |node| {
+                node.set_row_count(total_vis + 1);
+                node.set_column_count(num_cols + 1);
+            });
+            grid_ui.scope_builder(
+                egui::UiBuilder::new()
+                    .id_salt(("results_row_hdr", active_tab_idx))
+                    .accessibility_role(egui::accesskit::Role::Row)
+                    .accessibility_parent(grid_id),
+                |row_ui| {
+                    row_ui.ctx().accesskit_node_builder(row_ui.unique_id(), |node| node.set_row_index(0));
+                    render_result_table_header(row_ui, rcx, target, &visible_rows, ptr, layout, state);
                 },
-                state,
             );
-        }
-    }
-    let tail = total_vis.saturating_sub(end_d);
-    if tail > 0 {
-        #[allow(clippy::cast_precision_loss)]
-        let spacer_h = ((tail as f32) * row_stride - spacing_y).max(0.0);
-        ui.allocate_space(vec2(layout.total_w, spacer_h));
-    }
+
+            let body_top = (viewport.min.y - row_stride).max(0.0);
+            let body_bot = (viewport.max.y - row_stride).max(0.0);
+            let start_d = ((body_top / row_stride).floor().max(0.0) as usize).saturating_sub(1).min(total_vis);
+            let end_d = (((body_bot / row_stride).ceil().max(0.0) as usize) + 1).min(total_vis).max(start_d);
+            if start_d > 0 {
+                #[allow(clippy::cast_precision_loss)]
+                let spacer_h = ((start_d as f32) * row_stride - spacing_y).max(0.0);
+                grid_ui.allocate_space(vec2(layout.total_w, spacer_h));
+            }
+            let se_ctx = super::table_layout::cached_result_se_context(grid_ui.ctx(), &rs.id, active_tab_idx, app.mutation_seq(), tab);
+            for (offset, vr) in visible_rows.rows()[start_d..end_d].iter().enumerate() {
+                let vis_row_idx = start_d + offset;
+                let r_idx = vr.raw_row;
+                let row_lbl = tab.row_labels.get(r_idx).map_or("", String::as_str);
+                grid_ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .id_salt(("results_row", active_tab_idx, vis_row_idx))
+                        .accessibility_role(egui::accesskit::Role::Row)
+                        .accessibility_parent(grid_id),
+                    |row_ui| {
+                        row_ui.ctx().accesskit_node_builder(row_ui.unique_id(), |node| node.set_row_index(vis_row_idx + 1));
+                        if vr.is_section {
+                            let _ = render_result_section_row(row_ui, rcx, target, (vis_row_idx, r_idx, row_lbl), state, layout);
+                        } else {
+                            let row = &tab.rows[r_idx];
+                            render_result_data_row(
+                                row_ui,
+                                rcx,
+                                target,
+                                ResultDataRowInput {
+                                    active_tab_idx,
+                                    vis_row_idx,
+                                    r_idx,
+                                    row_lbl,
+                                    row,
+                                    visible_rows: &visible_rows,
+                                    is_survival_summary,
+                                    ptr,
+                                    layout,
+                                    se_ctx: &se_ctx,
+                                },
+                                state,
+                            );
+                        }
+                    },
+                );
+            }
+            let tail = total_vis.saturating_sub(end_d);
+            if tail > 0 {
+                #[allow(clippy::cast_precision_loss)]
+                let spacer_h = ((tail as f32) * row_stride - spacing_y).max(0.0);
+                grid_ui.allocate_space(vec2(layout.total_w, spacer_h));
+            }
+        },
+    );
 
     if ptr_released || !ptr_down {
         state.dragging_selection = false;

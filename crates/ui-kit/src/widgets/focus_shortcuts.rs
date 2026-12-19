@@ -5,7 +5,129 @@
 //! keep bare keys, `Shift`-only keys, and `Alt`/`AltGr` (`ctrl && alt`) character entry for
 //! scientific symbols (`µ`, `±`, `°`) and accented European characters.
 
-use egui::{Context, Key, Modifiers};
+use egui::{Context, Id, Key, Modifiers};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SavedModalOpener {
+    modal_id: Id,
+    opener_id: Option<Id>,
+    sheet_id_at_open: Option<String>,
+}
+
+const LAST_NON_MODAL_FOCUS_KEY: &str = "curvebook.a11y.last_non_modal_focus";
+const ACTIVE_MODAL_OPENER_KEY: &str = "curvebook.a11y.active_modal_opener";
+const POPOVER_OPENER_PREFIX: &str = "curvebook.a11y.popover_opener";
+
+/// Remember the currently focused non-modal workspace widget so opening a modal or popover
+/// later can restore focus to the opener (`I3.2`, `I9.1`).
+pub fn record_non_modal_focus(ctx: &Context) {
+    if let Some(focused) = ctx.memory(|m| m.focused())
+        && focused != Id::NULL
+    {
+        ctx.data_mut(|d| d.insert_temp(Id::unique(LAST_NON_MODAL_FOCUS_KEY), focused));
+    }
+}
+
+/// Snapshot the opener widget `egui::Id` when a modal opens (`I3.2`, `I9.1`).
+///
+/// If a modal opener is already recorded for the current modal session, this keeps the original
+/// opener intact (updating `sheet_id_at_open` if it was omitted earlier in the frame) so moving
+/// focus inside the modal never clobbers the saved opener.
+pub fn capture_modal_opener_focus(ctx: &Context, modal_id: Id, active_sheet_id: Option<&str>) {
+    let key = Id::unique(ACTIVE_MODAL_OPENER_KEY);
+    let existing: Option<SavedModalOpener> = ctx.data(|d| d.get_temp(key));
+    if let Some(mut saved) = existing {
+        if saved.sheet_id_at_open.is_none() && active_sheet_id.is_some() {
+            saved.sheet_id_at_open = active_sheet_id.map(str::to_owned);
+            ctx.data_mut(|d| d.insert_temp(key, saved));
+        }
+        return;
+    }
+    let fallback: Option<Id> = ctx.data(|d| d.get_temp(Id::unique(LAST_NON_MODAL_FOCUS_KEY)));
+    let opener_id = ctx.memory(|m| m.focused()).filter(|&id| id != Id::NULL).or(fallback);
+    ctx.data_mut(|d| {
+        d.insert_temp(key, SavedModalOpener { modal_id, opener_id, sheet_id_at_open: active_sheet_id.map(str::to_owned) });
+    });
+}
+
+fn restore_modal_opener_focus_inner(ctx: &Context, current_sheet_check: Option<Option<&str>>, suppress_restore: bool) -> bool {
+    let key = Id::unique(ACTIVE_MODAL_OPENER_KEY);
+    let saved: Option<SavedModalOpener> = ctx.data_mut(|d| {
+        let cur = d.get_temp(key);
+        d.remove::<SavedModalOpener>(key);
+        cur
+    });
+    let Some(saved) = saved else {
+        return false;
+    };
+    let sheet_changed = match current_sheet_check {
+        Some(current_sheet_id) => match (saved.sheet_id_at_open.as_deref(), current_sheet_id) {
+            (Some(before), Some(after)) => before != after,
+            (Some(_), None) | (None, Some(_)) => true,
+            (None, None) => false,
+        },
+        None => false,
+    };
+    if suppress_restore || sheet_changed {
+        return false;
+    }
+    if let Some(opener_id) = saved.opener_id
+        && opener_id != Id::NULL
+    {
+        ctx.memory_mut(|m| m.request_focus(opener_id));
+        return true;
+    }
+    false
+}
+
+/// Restore focus to the saved modal opener when a modal closes, unless focus intentionally moved
+/// to a newly selected/created sheet or an explicit workspace editor (`I3.2`, `I9.1`).
+pub fn restore_modal_opener_focus(ctx: &Context, current_sheet_id: Option<&str>, suppress_restore: bool) -> bool {
+    restore_modal_opener_focus_inner(ctx, Some(current_sheet_id), suppress_restore)
+}
+
+/// Immediately restore focus to the saved modal opener on Escape/Cancel/Close-X (`I3.2`, `I9.1`).
+pub fn restore_modal_opener_focus_on_dismiss(ctx: &Context) -> bool {
+    restore_modal_opener_focus_inner(ctx, None, false)
+}
+
+/// Record the opener widget `egui::Id` when a popover or menu opens (`I3.2`, `I9.1`).
+pub fn capture_popover_opener(ctx: &Context, popup_id: Id, explicit_opener: Option<Id>) {
+    let key = Id::unique((POPOVER_OPENER_PREFIX, popup_id));
+    if ctx.data(|d| d.get_temp::<Id>(key)).is_some() {
+        return;
+    }
+    let opener = explicit_opener.filter(|&id| id != Id::NULL).or_else(|| ctx.memory(|m| m.focused()).filter(|&id| id != Id::NULL));
+    if let Some(opener_id) = opener {
+        ctx.data_mut(|d| d.insert_temp(key, opener_id));
+    }
+}
+
+/// Clear a popover opener record without moving focus (e.g. when a menu item triggered a new action).
+pub fn clear_popover_opener(ctx: &Context, popup_id: Id) {
+    let key = Id::unique((POPOVER_OPENER_PREFIX, popup_id));
+    ctx.data_mut(|d| d.remove::<Id>(key));
+}
+
+/// Restore focus to the recorded opener when a popover or menu closes without invoking an action (`I3.2`, `I9.1`).
+pub fn restore_popover_opener(ctx: &Context, popup_id: Id) -> bool {
+    let key = Id::unique((POPOVER_OPENER_PREFIX, popup_id));
+    let saved: Option<Id> = ctx.data_mut(|d| {
+        let cur = d.get_temp(key);
+        d.remove::<Id>(key);
+        cur
+    });
+    if is_text_edit_focused(ctx) {
+        return false;
+    }
+    if let Some(opener_id) = saved
+        && opener_id != Id::NULL
+    {
+        ctx.memory_mut(|m| m.request_focus(opener_id));
+        return true;
+    }
+    false
+}
 
 /// Return `true` when `key` is a character-producing key (letters, digits, space, punctuation)
 /// that `Alt` (macOS Option) or `AltGr` (`ctrl && alt` on Windows/Linux) can map to a composed
@@ -166,5 +288,41 @@ mod tests {
         out2.textures_delta.clear();
         assert!(ctx.memory(|m| m.has_focus(edit_id)));
         assert!(is_text_edit_focused(&ctx), "focused TextEdit must report text_edit_focused = true");
+    }
+
+    #[test]
+    fn modal_and_popover_opener_focus_restores_on_dismiss_unless_sheet_changes() {
+        let ctx = Context::default();
+        let opener_id = Id::unique("test_opener_btn");
+        let inside_id = Id::unique("test_modal_inner");
+        let modal_id = Id::unique("test_modal_area");
+
+        // Opener has focus before modal opens.
+        ctx.memory_mut(|m| m.request_focus(opener_id));
+        record_non_modal_focus(&ctx);
+        capture_modal_opener_focus(&ctx, modal_id, Some("ds-1"));
+
+        // Focus moves inside the modal; capturing again must NOT clobber the saved opener.
+        ctx.memory_mut(|m| m.request_focus(inside_id));
+        capture_modal_opener_focus(&ctx, modal_id, Some("ds-1"));
+        assert!(ctx.memory(|m| m.has_focus(inside_id)));
+
+        // Dismissing on the same sheet restores opener focus.
+        assert!(restore_modal_opener_focus(&ctx, Some("ds-1"), false));
+        assert!(ctx.memory(|m| m.has_focus(opener_id)), "closing modal on same sheet must restore opener focus");
+
+        // When active sheet changes (e.g. newly created ResultSheet), do NOT steal focus back.
+        capture_modal_opener_focus(&ctx, modal_id, Some("ds-1"));
+        ctx.memory_mut(|m| m.request_focus(inside_id));
+        assert!(!restore_modal_opener_focus(&ctx, Some("rs-new"), false));
+        assert!(ctx.memory(|m| m.has_focus(inside_id)), "sheet change must not force focus back to old opener");
+
+        // Popover capture & restore round-trip.
+        let popup_id = Id::unique("test_popover");
+        ctx.memory_mut(|m| m.request_focus(opener_id));
+        capture_popover_opener(&ctx, popup_id, None);
+        ctx.memory_mut(|m| m.request_focus(inside_id));
+        assert!(restore_popover_opener(&ctx, popup_id));
+        assert!(ctx.memory(|m| m.has_focus(opener_id)));
     }
 }

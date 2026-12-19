@@ -786,7 +786,7 @@ pub fn status_badge(ui: &mut Ui, tokens: &Tokens, spec: StatusBadgeSpec<'_>) -> 
 
     let acc_label = spec.label.to_owned();
     resp.widget_info(move || WidgetInfo::labeled(Role::Label, true, acc_label.clone()));
-    if let Some(tip) = spec.tooltip { resp.on_hover_text(tip) } else { resp }
+    if let Some(tip) = spec.tooltip { super::show_tooltip(&resp, tokens, super::TooltipSpec::new(tip)) } else { resp }
 }
 
 /// AccessKit metadata helper for icon buttons.
@@ -833,7 +833,7 @@ pub fn paint_icon_button_state(ui: &mut Ui, resp: Response, icon: IconId, name: 
     paint_icon_at(ui.painter(), rect.center(), icon_side, icon, weight, fg);
     let accessible_name = name.to_owned();
     resp.widget_info(move || icon_button_info(enabled, selected, &accessible_name));
-    if tip.is_empty() { resp } else { resp.on_hover_text(tip) }
+    if tip.is_empty() { resp } else { super::show_tooltip(&resp, &t, super::TooltipSpec::new(tip)) }
 }
 
 /// Draw a ghost SVG icon button onto an existing `resp` with explicit screen-reader `name` and hover `tip` (`V8.1`, `V8.2`, `V8.7`).
@@ -866,7 +866,7 @@ pub fn paint_rail_toggle_button(ui: &mut Ui, resp: Response, icon: IconId, name:
     paint_icon_at(ui.painter(), rect.center(), icon_side, icon, IconWeight::Regular, fg);
     let accessible_name = name.to_owned();
     resp.widget_info(move || icon_button_info(enabled, false, &accessible_name));
-    if tip.is_empty() { resp } else { resp.on_hover_text(tip) }
+    if tip.is_empty() { resp } else { super::show_tooltip(&resp, &t, super::TooltipSpec::new(tip)) }
 }
 
 /// Vector page-orientation picker button (`portrait` / `landscape`, §7 swatch/card picker); returns `true` when clicked.
@@ -906,7 +906,7 @@ pub fn orientation_button(ui: &mut Ui, landscape: bool, selected: bool, tip: &st
     ui.painter().add(egui::Shape::line(corner.to_vec(), Stroke::new(1.2, if selected { t.panel_bg } else { color })));
     let accessible = label.clone();
     resp.widget_info(move || WidgetInfo::selected(Role::Button, enabled, selected, accessible.clone()));
-    resp.on_hover_text(label).clicked()
+    super::show_tooltip(&resp, &t, super::TooltipSpec::new(&label)).clicked()
 }
 
 /// Grid arrangement preview picker button drawing mini panel tiles and flow order (§7 swatch/card picker).
@@ -954,5 +954,5 @@ pub fn layout_button(ui: &mut Ui, tiles: &[(u8, u8)], selected: bool, tip: &str)
     }
     let accessible = tip.to_owned();
     resp.widget_info(move || WidgetInfo::selected(Role::Button, enabled, selected, accessible.clone()));
-    resp.on_hover_text(tip).clicked()
+    super::show_tooltip(&resp, &t, super::TooltipSpec::new(tip)).clicked()
 }

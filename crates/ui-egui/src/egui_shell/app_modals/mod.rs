@@ -333,9 +333,53 @@ impl AppModalsEguiState {
     }
 }
 
+fn intents_contain_modal_dismiss(intents: &PendingUiIntents) -> bool {
+    intents.intents().iter().any(|intent| {
+        matches!(
+            intent,
+            super::UiIntent::DialogButtonAction { action } if action == "cancel"
+        ) || matches!(
+            intent,
+            super::UiIntent::ClosePreferences { .. }
+                | super::UiIntent::CloseFindReplace
+                | super::UiIntent::CloseShellActionModal
+                | super::UiIntent::CloseAllModals
+                | super::UiIntent::SetPaletteOpen { open: false }
+        )
+    })
+}
+
 /// Render whichever application-level modal (`UnsavedChanges`, `Preferences`,
 /// `FindAndReplace`, `ExportFigure`, `Print`, or `About`) is currently active.
 pub fn render_app_modal(
+    ctx: &Context,
+    app: &UiApp,
+    state: &mut AppModalsEguiState,
+    host_unsaved_close: bool,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) -> ModalCaptureReport {
+    let was_preferences_open = state.preferences_open;
+    let was_unsaved_open = state.unsaved_changes_open;
+    let was_find_open = state.find_replace_open;
+    let was_shell_action_open = state.shell_action.is_some();
+    let was_write_conflict_open = state.write_conflict_prompt.is_some();
+
+    let report = render_app_modal_inner(ctx, app, state, host_unsaved_close, tokens, meta, intents);
+
+    let closed_locally = (was_preferences_open && !state.preferences_open)
+        || (was_unsaved_open && !state.unsaved_changes_open)
+        || (was_find_open && !state.find_replace_open)
+        || (was_shell_action_open && state.shell_action.is_none())
+        || (was_write_conflict_open && state.write_conflict_prompt.is_none());
+    if closed_locally || intents_contain_modal_dismiss(intents) {
+        let _ = super::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
+    }
+    report
+}
+
+fn render_app_modal_inner(
     ctx: &Context,
     app: &UiApp,
     state: &mut AppModalsEguiState,

@@ -153,8 +153,8 @@ fn clipboard_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
             b.cmd_opt("toolbar.paste_special.paste", tr(locale, "menu.edit.paste_special"), "table.paste", false, json!({}), None),
             b.cmd_opt("toolbar.paste_special.transpose", tr(locale, "menu.edit.paste_transpose"), "table.pasteTranspose", false, json!({}), None),
             b.cmd_opt("toolbar.paste_special.link", tr(locale, "menu.edit.paste_link"), "table.pasteLink", true, json!({}), None),
-            b.cmd_opt("toolbar.paste_special.result", "Paste Result Table", "edit.pasteResultTable", true, json!({}), None),
-            b.cmd_opt("toolbar.paste_special.image", "Paste Image", "edit.pasteImage", true, json!({}), None),
+            b.cmd_opt("toolbar.paste_special.result", tr(locale, "cmd.edit.pasteResultTable"), "edit.pasteResultTable", true, json!({}), None),
+            b.cmd_opt("toolbar.paste_special.image", tr(locale, "cmd.edit.pasteImage"), "edit.pasteImage", true, json!({}), None),
         ]);
     let paste_split = b
         .ui_act_with(
@@ -180,13 +180,20 @@ fn clipboard_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
             b.cmd_opt("toolbar.table_clear.values", tr(locale, "toolbar.clear_cells"), "ui.table.clear", false, json!({}), None),
             b.cmd_opt(
                 "toolbar.table_clear.exclude",
-                "Exclude Selected Cells",
+                tr(locale, "cmd.table.excludeCells"),
                 "table.excludeCells",
                 true,
                 json!({ "sheet_id": ctx.active_id_str }),
                 None,
             ),
-            b.cmd_opt("toolbar.table_clear.exclude_reason", "Exclude with Reason…", "ui.grid.excludeWithReason", false, json!({}), None),
+            b.cmd_opt(
+                "toolbar.table_clear.exclude_reason",
+                tr(locale, "cmd.ui.grid.excludeWithReason"),
+                "ui.grid.excludeWithReason",
+                false,
+                json!({}),
+                None,
+            ),
         ]);
     let clear_split = b
         .ui_act_with(
@@ -234,8 +241,8 @@ fn export_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
                 ),
                 b.cmd_opt("toolbar.export.pptx", tr(locale, "cmd.ui.export.pptx.open"), "ui.export.pptx.open", false, json!({}), None),
                 b.cmd_opt("toolbar.export.docx", tr(locale, "cmd.ui.export.docx.open"), "ui.export.docx.open", false, json!({}), None),
-                b.cmd_opt("toolbar.export.pzfx", ".pzfx file…", "ui.export.pzfx.open", false, json!({}), None),
-                b.cmd_opt("toolbar.export.prism", ".prism file…", "ui.export.archive.open", false, json!({}), None),
+                b.cmd_opt("toolbar.export.pzfx", tr(locale, "toolbar.export.pzfx_file"), "ui.export.pzfx.open", false, json!({}), None),
+                b.cmd_opt("toolbar.export.prism", tr(locale, "toolbar.export.prism_file"), "ui.export.archive.open", false, json!({}), None),
             ]);
         BandItemSpec::flat(make_ui_action(
             ctx.app,
@@ -301,8 +308,8 @@ fn export_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
             json!({}),
             None,
         ));
-        opts.push(b.cmd_opt("toolbar.export.pzfx", ".pzfx file…", "ui.export.pzfx.open", false, json!({}), None));
-        opts.push(b.cmd_opt("toolbar.export.prism", ".prism file…", "ui.export.archive.open", false, json!({}), None));
+        opts.push(b.cmd_opt("toolbar.export.pzfx", tr(locale, "toolbar.export.pzfx_file"), "ui.export.pzfx.open", false, json!({}), None));
+        opts.push(b.cmd_opt("toolbar.export.prism", tr(locale, "toolbar.export.prism_file"), "ui.export.archive.open", false, json!({}), None));
 
         let (export_enabled, export_reason) = match ctx.context {
             Tier2SheetContext::EmptyWorkspace => (false, Some(tr(locale, "tooltip.disabled.need_sheet"))),
@@ -389,11 +396,46 @@ fn export_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
             UiActOpts::enabled(is_canvas).reason(need_canvas),
         )
         .with_dropdown(vec![
-            b.cmd_opt("toolbar.cvd.normal", "Normal Vision", "ui.previewFilter.set", false, json!({ "filter": "normal" }), None),
-            b.cmd_opt("toolbar.cvd.deut", "Deuteranopia", "ui.previewFilter.set", false, json!({ "filter": "deuteranopia" }), None),
-            b.cmd_opt("toolbar.cvd.prot", "Protanopia", "ui.previewFilter.set", false, json!({ "filter": "protanopia" }), None),
-            b.cmd_opt("toolbar.cvd.trit", "Tritanopia", "ui.previewFilter.set", false, json!({ "filter": "tritanopia" }), None),
-            b.cmd_opt("toolbar.cvd.gray", "Grayscale Print", "ui.previewFilter.set", false, json!({ "filter": "grayscale" }), None),
+            b.cmd_opt(
+                "toolbar.cvd.normal",
+                tr(locale, "status.preview_filter.item.normal"),
+                "ui.previewFilter.set",
+                false,
+                json!({ "filter": "normal" }),
+                None,
+            ),
+            b.cmd_opt(
+                "toolbar.cvd.deut",
+                tr(locale, "status.preview_filter.item.deuteranopia"),
+                "ui.previewFilter.set",
+                false,
+                json!({ "filter": "deuteranopia" }),
+                None,
+            ),
+            b.cmd_opt(
+                "toolbar.cvd.prot",
+                tr(locale, "status.preview_filter.item.protanopia"),
+                "ui.previewFilter.set",
+                false,
+                json!({ "filter": "protanopia" }),
+                None,
+            ),
+            b.cmd_opt(
+                "toolbar.cvd.trit",
+                tr(locale, "status.preview_filter.item.tritanopia"),
+                "ui.previewFilter.set",
+                false,
+                json!({ "filter": "tritanopia" }),
+                None,
+            ),
+            b.cmd_opt(
+                "toolbar.cvd.gray",
+                tr(locale, "status.preview_filter.item.grayscale"),
+                "ui.previewFilter.set",
+                false,
+                json!({ "filter": "grayscale" }),
+                None,
+            ),
         ]);
     let group_icon = if is_canvas { IconId::Export } else { IconId::ExportTable };
     CaptionedGroupDef::grid(
@@ -427,12 +469,12 @@ fn pane_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
         .ui_act("toolbar.pane_family", IconId::TreeStructure, tr(locale, "cmd.ui.family.toggle"), "ui.family.toggle", true, false)
         .with_active_fill(family_open);
     let split_enabled = doc.total_sheet_count() > 0;
-    let split_reason = (!split_enabled).then_some("Open or create a sheet to split the workspace");
+    let split_reason = (!split_enabled).then(|| tr(locale, "toolbar.split.empty_disabled_reason"));
     let mut split_btn = b
         .ui_act_with(
             "toolbar.split",
             IconId::SquareSplitHorizontal,
-            "Split",
+            tr(locale, "toolbar.split"),
             "ui.split.toggle",
             UiActOpts::enabled(split_enabled).reason(split_reason),
         )
@@ -486,8 +528,8 @@ pub(super) fn sort_dropdown_btn(ctx: &GroupBuildCtx<'_>) -> BandItemSpec {
     let b = &ctx.b;
     let locale = ctx.locale;
     b.ui_act("toolbar.sort", IconId::SortAz, tr(locale, "toolbar.sort"), "", true, false).with_dropdown(vec![
-        b.cmd_opt("toolbar.sort.asc", "Sort Rows Ascending", "ui.table.sortRowsAsc", false, json!({}), None),
-        b.cmd_opt("toolbar.sort.desc", "Sort Rows Descending", "ui.table.sortRowsDesc", false, json!({}), None),
-        b.cmd_opt("toolbar.sort.titles", "Sort by Row Titles", "ui.table.sortByRowTitles", false, json!({}), None),
+        b.cmd_opt("toolbar.sort.asc", tr(locale, "cmd.ui.table.sortRowsAsc"), "ui.table.sortRowsAsc", false, json!({}), None),
+        b.cmd_opt("toolbar.sort.desc", tr(locale, "cmd.ui.table.sortRowsDesc"), "ui.table.sortRowsDesc", false, json!({}), None),
+        b.cmd_opt("toolbar.sort.titles", tr(locale, "cmd.ui.table.sortByRowTitles"), "ui.table.sortByRowTitles", false, json!({}), None),
     ])
 }
