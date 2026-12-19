@@ -154,8 +154,8 @@ pub use image::{
 };
 pub use info::{ConstantValue, InfoConstant, InfoSheet, STANDARD_INFO_KEYS};
 pub use layout::{
-    CanvasResizeMode, FigureCanvasPreset, GridPanelPlacement, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, MAX_LAYOUT_ITEMS,
-    PageOrientation, PanelBadgeStyle, PhysicalUnit, ProtrusionGridSpec, Protrusions, SharedLegendPosition, SharedLegendSpec,
+    CanvasResizeMode, DEFAULT_LAYOUT_GUTTER_PT, FigureCanvasPreset, GridPanelPlacement, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec,
+    MAX_LAYOUT_ITEMS, PageOrientation, PanelBadgeStyle, PhysicalUnit, ProtrusionGridSpec, Protrusions, SharedLegendPosition, SharedLegendSpec,
 };
 pub use links::{
     CellExclusionNote, CloneDataSheetOptions, ColumnEqualsFilter, DataSheet, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec,
@@ -313,6 +313,78 @@ pub enum SheetSection {
     Graphs,
     /// Multi-panel publication [`LayoutSheet`] canvases arranging live graphs, tables, and callouts.
     Layouts,
+}
+
+/// Canonical preset navigator colour-tag swatches (aligned 1:1 with `.pzfx` highlight indices `"1"`..`"7"`).
+pub const SHEET_COLOR_TAG_PRESETS: [(&str, curvebook_palette::Rgba8); 7] = [
+    ("Yellow", curvebook_palette::Rgba8::rgb(0xFF, 0xE6, 0x80)),
+    ("Red", curvebook_palette::Rgba8::rgb(0xFF, 0xA8, 0xA8)),
+    ("Green", curvebook_palette::Rgba8::rgb(0xA8, 0xE6, 0xB8)),
+    ("Blue", curvebook_palette::Rgba8::rgb(0xA8, 0xD0, 0xFF)),
+    ("Purple", curvebook_palette::Rgba8::rgb(0xD8, 0xB8, 0xFF)),
+    ("Orange", curvebook_palette::Rgba8::rgb(0xFF, 0xC8, 0x90)),
+    ("Gray", curvebook_palette::Rgba8::rgb(0xD0, 0xD4, 0xDA)),
+];
+
+impl ProjectDocument {
+    /// Look up the optional navigator color tag for any sheet across all five project sections.
+    ///
+    /// Returns `None` when `id` does not exist in the document, or `Some(tag)` when found.
+    #[must_use]
+    pub fn sheet_color_tag(&self, id: &SheetId) -> Option<Option<curvebook_palette::Rgba8>> {
+        if let Some(s) = self.data_sheet(id) {
+            Some(s.color_tag())
+        } else if let Some(s) = self.info_sheet(id) {
+            Some(s.color_tag())
+        } else if let Some(s) = self.result_sheet(id) {
+            Some(s.color_tag())
+        } else if let Some(s) = self.graph_sheet(id) {
+            Some(s.color_tag())
+        } else {
+            self.layout_sheet(id).map(LayoutSheet::color_tag)
+        }
+    }
+
+    /// Assign or clear the navigator color tag for any sheet across all five project sections,
+    /// returning the previous tag on success or [`DocError::SheetNotFound`] if `id` does not exist.
+    pub fn set_sheet_color_tag(
+        &mut self,
+        id: &SheetId,
+        color: Option<curvebook_palette::Rgba8>,
+    ) -> Result<Option<curvebook_palette::Rgba8>, DocError> {
+        if let Some(s) = self.data_sheet_mut(id) {
+            let prev = s.color_tag();
+            s.set_color_tag(color);
+            return Ok(prev);
+        }
+        if let Some(s) = self.info_sheet_mut(id) {
+            let prev = s.color_tag();
+            s.set_color_tag(color);
+            return Ok(prev);
+        }
+        if let Some(s) = self.result_sheet_mut(id) {
+            let prev = s.color_tag();
+            s.set_color_tag(color);
+            return Ok(prev);
+        }
+        if let Some(s) = self.graph_sheet_mut(id) {
+            let prev = s.color_tag();
+            s.set_color_tag(color);
+            return Ok(prev);
+        }
+        if let Some(s) = self.layout_sheet_mut(id) {
+            let prev = s.color_tag();
+            s.set_color_tag(color);
+            return Ok(prev);
+        }
+        Err(DocError::SheetNotFound { sheet_id: id.clone() })
+    }
+
+    /// Return `true` when `id` refers to a frozen [`DataSheet`] or frozen [`ResultSheet`].
+    #[must_use]
+    pub fn is_sheet_frozen(&self, id: &SheetId) -> bool {
+        self.data_sheet(id).is_some_and(|ds| ds.frozen) || self.result_sheet(id).is_some_and(|rs| rs.frozen)
+    }
 }
 
 #[cfg(test)]

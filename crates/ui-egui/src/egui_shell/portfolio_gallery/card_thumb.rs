@@ -474,6 +474,7 @@ fn paint_gallery_thumbnail(
                     curvebook_doc::ResultStatus::Dirty => ("Pending", tokens.warning),
                     curvebook_doc::ResultStatus::Imported => ("Imported", tokens.accent),
                     curvebook_doc::ResultStatus::ImportedStale => ("Imported (stale)", tokens.warning),
+                    curvebook_doc::ResultStatus::FrozenStale => ("Frozen (stale)", tokens.warning),
                     curvebook_doc::ResultStatus::UpToDate => {
                         if rs.checklist.iter().any(|c| c.status == curvebook_doc::ChecklistStatus::Violated) {
                             ("Violated", tokens.link_red)

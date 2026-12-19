@@ -3,7 +3,7 @@
 
 use curvebook_doc::{ColorChannelMapping, ColorScale, TickLabelFormat};
 use curvebook_math::{AxisScale, SafeClamp};
-use curvebook_palette::{ColorRamp, Rgba8};
+use curvebook_palette::{ColorRamp, ColormapKind, Rgba8};
 use curvebook_text::{ExportTypography, LocaleNumberPolicy, RichText, measure_text_pt_with_typography, parse_markup};
 
 use super::segments::sanitize_linear_range;
@@ -27,20 +27,67 @@ pub struct ContinuousColorSpec {
     pub lowclip: Option<Rgba8>,
     pub highclip: Option<Rgba8>,
     pub nan_color: Option<Rgba8>,
+    pub center: Option<f64>,
+}
+
+/// Return `true` when `ramp` is a named diverging colour map (`F4.13`).
+#[must_use]
+#[doc(hidden)]
+pub fn is_diverging_ramp(ramp: &ColorRamp) -> bool {
+    matches!(ramp, ColorRamp::Named { id, .. } if id.kind() == ColormapKind::Diverging)
+}
+
+/// Apply symmetric diverging centring (`center ± half_width`) when `ramp` is diverging and
+/// `center` is `Some(c)` (`F4.13`, `FD19`).
+///
+/// When every observation equals `center` (`half_width == 0.0`), returns `center ± 1.0` (or
+/// `center * 0.1..center * 10.0` on `Log10` when `center > 0`) so all values map cleanly to `0.5`
+/// without dividing by zero. When `center` is `None` (legacy `F2.11`) or `ramp` is not diverging,
+/// returns `(lo, hi)` unchanged.
+#[must_use]
+#[doc(hidden)]
+pub fn apply_diverging_center_domain(ramp: &ColorRamp, scale: ColorScale, center: Option<f64>, lo: f64, hi: f64) -> (f64, f64) {
+    if !is_diverging_ramp(ramp) {
+        return (lo, hi);
+    }
+    let Some(c) = center.filter(|v| v.is_finite()) else {
+        return (lo, hi);
+    };
+    match scale {
+        ColorScale::Log10 => {
+            if c <= 0.0 || !lo.is_finite() || !hi.is_finite() || lo <= 0.0 || hi <= 0.0 {
+                return if c > 0.0 && (!lo.is_finite() || !hi.is_finite()) { (c * 0.1, c * 10.0) } else { (lo, hi) };
+            }
+            let log_c = c.log10();
+            let half_log = (lo.log10() - log_c).abs().max((hi.log10() - log_c).abs());
+            if !half_log.is_finite() || half_log == 0.0 {
+                (c * 0.1, c * 10.0)
+            } else {
+                (10.0_f64.powf(log_c - half_log), 10.0_f64.powf(log_c + half_log))
+            }
+        }
+        ColorScale::Linear | ColorScale::Symlog10 { .. } => {
+            if !lo.is_finite() || !hi.is_finite() {
+                return (c - 1.0, c + 1.0);
+            }
+            let half_width = (lo - c).abs().max((hi - c).abs());
+            if !half_width.is_finite() || half_width == 0.0 { (c - 1.0, c + 1.0) } else { (c - half_width, c + half_width) }
+        }
+    }
 }
 
 impl ContinuousColorSpec {
     /// Construct a default linear unbinned spec over `[dom_lo, dom_hi]` with no clip/NaN overrides.
     #[must_use]
     pub fn linear_default(ramp: ColorRamp, dom_lo: f64, dom_hi: f64) -> Self {
-        Self { ramp, dom_lo, dom_hi, scale: ColorScale::Linear, color_bins: None, lowclip: None, highclip: None, nan_color: None }
+        Self { ramp, dom_lo, dom_hi, scale: ColorScale::Linear, color_bins: None, lowclip: None, highclip: None, nan_color: None, center: None }
     }
 
     /// Extract a [`ContinuousColorSpec`] from a [`ColorChannelMapping::Continuous`] with placeholder
     /// bounds `(0.0, 1.0)` before domain resolution.
     #[must_use]
     pub fn from_channel(mapping: &ColorChannelMapping) -> Option<Self> {
-        let ColorChannelMapping::Continuous { ramp, scale, color_bins, lowclip, highclip, nan_color, .. } = mapping else {
+        let ColorChannelMapping::Continuous { ramp, scale, color_bins, lowclip, highclip, nan_color, center, .. } = mapping else {
             return None;
         };
         Some(Self {
@@ -52,6 +99,7 @@ impl ContinuousColorSpec {
             lowclip: *lowclip,
             highclip: *highclip,
             nan_color: *nan_color,
+            center: *center,
         })
     }
 
@@ -60,6 +108,13 @@ impl ContinuousColorSpec {
     pub fn with_domain(mut self, dom_lo: f64, dom_hi: f64) -> Self {
         self.dom_lo = dom_lo;
         self.dom_hi = dom_hi;
+        self
+    }
+
+    /// Return a copy of `self` with diverging reference `center`.
+    #[must_use]
+    pub fn with_center(mut self, center: Option<f64>) -> Self {
+        self.center = center;
         self
     }
 }
@@ -299,7 +354,8 @@ pub fn draw_colorbar(scene: &mut ChartScene, spec: &ContinuousColorSpec, title: 
     let fmt_scale = if matches!(scale, ColorScale::Log10) { AxisScale::Log10 } else { AxisScale::Linear };
     let fmt = |v: f64| if v.is_finite() { format_tick_markup(v, fmt_scale, TickLabelFormat::Decimal, &policy) } else { String::new() };
 
-    let candidates = colorbar_tick_candidates(scale, lo, hi);
+    let diverging_center = is_diverging_ramp(&spec.ramp).then_some(spec.center).flatten().filter(|c| c.is_finite() && *c > lo && *c < hi);
+    let candidates = colorbar_tick_candidates(scale, lo, hi, diverging_center);
     let max_tick_w = candidates
         .iter()
         .map(|(v, _)| measure_text_pt_with_typography(&RichText::plain(fmt(*v)), style.colorbar_tick_pt, typography, None).width_pt)
@@ -315,7 +371,7 @@ pub fn draw_colorbar(scene: &mut ChartScene, spec: &ContinuousColorSpec, title: 
         let offset = 4.0 * tc * (2.0 - tc);
         grad_rect.bottom() - tc * grad_rect.height + offset
     };
-    let filtered = thin_colorbar_ticks(candidates, &y_for_t, tick_fs);
+    let filtered = thin_colorbar_ticks(candidates, &y_for_t, tick_fs, diverging_center);
     let min_y = tick_fs + 1.0;
     let max_y = (scene.height_pt - 2.0).max(min_y);
     for (val, t) in filtered {
@@ -333,10 +389,15 @@ pub fn draw_colorbar(scene: &mut ChartScene, spec: &ContinuousColorSpec, title: 
     }
 }
 
-fn colorbar_tick_candidates(scale: ColorScale, lo: f64, hi: f64) -> Vec<(f64, f64)> {
+fn colorbar_tick_candidates(scale: ColorScale, lo: f64, hi: f64, diverging_center: Option<f64>) -> Vec<(f64, f64)> {
     match scale {
         ColorScale::Linear => {
-            vec![(hi, 1.0), (lo * 0.5 + hi * 0.5, 0.5), (lo, 0.0)]
+            if let Some(c) = diverging_center.filter(|v| v.is_finite() && *v > lo && *v < hi) {
+                let tc = normalize_domain_fraction(c, lo, hi);
+                vec![(hi, 1.0), (c, tc), (lo, 0.0)]
+            } else {
+                vec![(hi, 1.0), (lo * 0.5 + hi * 0.5, 0.5), (lo, 0.0)]
+            }
         }
         ColorScale::Log10 => {
             let (Some(g_lo), Some(g_hi)) = (scale.transform(lo), scale.transform(hi)) else {
@@ -350,11 +411,19 @@ fn colorbar_tick_candidates(scale: ColorScale, lo: f64, hi: f64) -> Vec<(f64, f6
             let k_max = g_hi.floor() as i32;
             let mut out = vec![(hi, 1.0)];
             let mut interior = Vec::new();
+            if let Some(c) = diverging_center.filter(|v| v.is_finite() && *v > lo && *v < hi)
+                && let Some(g_c) = scale.transform(c)
+            {
+                let tc = (g_c - g_lo) / span;
+                if tc > 0.03 && tc < 0.97 {
+                    interior.push((c, tc));
+                }
+            }
             if k_max >= k_min && k_min.abs_diff(k_max) <= MAX_COLORBAR_LOG_TICKS as u32 {
                 for k in (k_min..=k_max).rev() {
                     let v = 10.0_f64.powi(k);
                     let t = (f64::from(k) - g_lo) / span;
-                    if v.is_finite() && t > 0.03 && t < 0.97 {
+                    if v.is_finite() && t > 0.03 && t < 0.97 && interior.iter().all(|&(_, it)| (it - t).abs() > 1e-6) {
                         interior.push((v, t));
                     }
                 }
@@ -364,6 +433,7 @@ fn colorbar_tick_candidates(scale: ColorScale, lo: f64, hi: f64) -> Vec<(f64, f6
             {
                 interior.push((mid, 0.5));
             }
+            interior.sort_by(|a, b| b.1.total_cmp(&a.1));
             out.extend(interior);
             out.push((lo, 0.0));
             out
@@ -379,9 +449,17 @@ fn colorbar_tick_candidates(scale: ColorScale, lo: f64, hi: f64) -> Vec<(f64, f6
                 return vec![(hi, 1.0), (lo, 0.0)];
             }
             let mut interior = Vec::new();
+            if let Some(c) = diverging_center.filter(|v| v.is_finite() && *v > lo && *v < hi)
+                && let Some(g_c) = eff.transform(c)
+            {
+                let tc = (g_c - g_lo) / span;
+                if tc > 0.03 && tc < 0.97 {
+                    interior.push((c, tc));
+                }
+            }
             if lo < 0.0 && hi > 0.0 {
                 let t0 = (-g_lo) / span;
-                if t0 > 0.03 && t0 < 0.97 {
+                if t0 > 0.03 && t0 < 0.97 && interior.iter().all(|&(_, it)| (it - t0).abs() > 1e-6) {
                     interior.push((0.0, t0));
                 }
             }
@@ -397,7 +475,7 @@ fn colorbar_tick_candidates(scale: ColorScale, lo: f64, hi: f64) -> Vec<(f64, f6
                         && let Some(g_v) = eff.transform(signed)
                     {
                         let t = (g_v - g_lo) / span;
-                        if t > 0.03 && t < 0.97 {
+                        if t > 0.03 && t < 0.97 && interior.iter().all(|&(_, it)| (it - t).abs() > 1e-6) {
                             interior.push((signed, t));
                         }
                     }
@@ -418,7 +496,7 @@ fn colorbar_tick_candidates(scale: ColorScale, lo: f64, hi: f64) -> Vec<(f64, f6
     }
 }
 
-fn thin_colorbar_ticks(candidates: Vec<(f64, f64)>, y_for_t: &impl Fn(f64) -> f64, tick_fs: f64) -> Vec<(f64, f64)> {
+fn thin_colorbar_ticks(candidates: Vec<(f64, f64)>, y_for_t: &impl Fn(f64) -> f64, tick_fs: f64, priority_val: Option<f64>) -> Vec<(f64, f64)> {
     if candidates.len() <= 3 {
         return candidates;
     }
@@ -434,11 +512,14 @@ fn thin_colorbar_ticks(candidates: Vec<(f64, f64)>, y_for_t: &impl Fn(f64) -> f6
 
     let mut kept = vec![top];
     let interior = candidates.get(1..candidates.len().saturating_sub(1)).unwrap_or(&[]);
-    // Preserve exact 0.0 on Symlog10 if present and non-overlapping with ends.
-    let zero_opt =
-        interior.iter().copied().find(|&(v, t)| v == 0.0 && (y_for_t(t) - y_top).abs() >= min_gap && (y_bot - y_for_t(t)).abs() >= min_gap);
-    if let Some(z) = zero_opt {
-        kept.push(z);
+    // Preserve exact diverging center (or 0.0 on Symlog10) if present and non-overlapping with ends.
+    let target_val = priority_val.unwrap_or(0.0);
+    let priority_opt = interior
+        .iter()
+        .copied()
+        .find(|&(v, t)| (v - target_val).abs() <= 1e-12 && (y_for_t(t) - y_top).abs() >= min_gap && (y_bot - y_for_t(t)).abs() >= min_gap);
+    if let Some(p) = priority_opt {
+        kept.push(p);
     }
     for &(v, t) in interior {
         let y = y_for_t(t);
@@ -463,7 +544,7 @@ mod tests {
     #[test]
     fn symlog10_colorbar_ticks_match_axis_scale_normalized_positions() {
         for (lo, hi, linthresh) in [(-100.0, 100.0, 1.0), (-10.0, 1000.0, 0.5), (-5.0, 5.0, 0.01)] {
-            let color_ticks = colorbar_tick_candidates(ColorScale::Symlog10 { linthresh }, lo, hi);
+            let color_ticks = colorbar_tick_candidates(ColorScale::Symlog10 { linthresh }, lo, hi, None);
             assert!(color_ticks.len() >= 3, "expected interior ticks for [{lo}, {hi}] linthresh={linthresh}");
             let axis_scale = AxisScale::Symlog10 { linthresh };
             for (val, t_color) in color_ticks {

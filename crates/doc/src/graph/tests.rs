@@ -128,6 +128,7 @@ fn continuous_color_mapping_serde_v13_compat_and_validation() {
         lowclip: Some(Rgba8::rgb(0, 0, 255)),
         highclip: Some(Rgba8::rgb(255, 0, 0)),
         nan_color: Some(Rgba8::rgb(140, 140, 140)),
+        center: Some(0.0),
     };
     let round_trip: ColorChannelMapping = serde_json::from_value(serde_json::to_value(&full).expect("serialize")).expect("round-trip");
     assert_eq!(round_trip, full);
@@ -159,6 +160,7 @@ fn continuous_color_mapping_serde_v13_compat_and_validation() {
         lowclip: None,
         highclip: None,
         nan_color: None,
+        center: None,
     };
     let with_bins = |color_bins| ColorChannelMapping::Continuous {
         column: 2,
@@ -169,6 +171,7 @@ fn continuous_color_mapping_serde_v13_compat_and_validation() {
         lowclip: None,
         highclip: None,
         nan_color: None,
+        center: None,
     };
     for bad in [
         with_scale(ColorScale::Symlog10 { linthresh: 0.0 }),
@@ -867,4 +870,67 @@ fn graph_spec_validate_geometry_and_bounds_multi_clause_single_faults() {
         s.annotations.push(ann);
         assert!(s.validate_geometry_and_bounds().is_err(), "expected geom err for {label}");
     }
+}
+
+#[test]
+fn diverging_color_center_and_reverse_legend_order_roundtrip_and_validation() {
+    use super::{ColorChannelMapping, ColorScale, LegendSpec, MultivariateGraphEncoding, MultivariatePlotMode, SizeChannelMapping};
+    use curvebook_palette::{ColorRamp, ColormapId};
+
+    // New diverging continuous ramp defaults center to Some(0.0); sequential defaults to None.
+    let div = ColorChannelMapping::continuous(0, ColorRamp::Named { id: ColormapId::DivergingBlueRed, reversed: false }, None);
+    assert!(matches!(div, ColorChannelMapping::Continuous { center: Some(c), .. } if c == 0.0));
+    let seq = ColorChannelMapping::continuous(0, ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, None);
+    assert!(matches!(seq, ColorChannelMapping::Continuous { center: None, .. }));
+
+    // Pre-v16 diverging JSON without `center` deserializes to `center: None` (F2.11).
+    let legacy_json = serde_json::json!({
+        "Continuous": {
+            "column": 1,
+            "ramp": { "Named": { "id": "DivergingBlueRed", "reversed": false } },
+            "domain_clamp": null
+        }
+    });
+    let legacy_decoded: ColorChannelMapping = serde_json::from_value(legacy_json).expect("legacy diverging json");
+    assert!(matches!(legacy_decoded, ColorChannelMapping::Continuous { center: None, .. }));
+
+    // Non-finite center is rejected by validation.
+    let mv = crate::MultipleVariablesTable::new(3, 3).expect("mv");
+    let ds = DataSheet::new(SheetId::new("mv_center"), "MV", TableArchetype::MultipleVariables(mv)).expect("ds");
+    let mut spec = GraphSpec::default_for_data_sheet(&ds);
+    spec.multivariate = Some(MultivariateGraphEncoding {
+        plot_mode: MultivariatePlotMode::BubbleScatter,
+        x_column: 0,
+        y_column: 1,
+        color: ColorChannelMapping::Continuous {
+            column: 2,
+            ramp: ColorRamp::Named { id: ColormapId::DivergingBlueRed, reversed: false },
+            domain_clamp: None,
+            scale: ColorScale::Linear,
+            color_bins: None,
+            lowclip: None,
+            highclip: None,
+            nan_color: None,
+            center: Some(f64::NAN),
+        },
+        size: SizeChannelMapping::Constant { radius_pt: 4.0 },
+        label_column: None,
+        x_level_order_override: None,
+        show_convex_hulls: false,
+        show_confidence_ellipses: false,
+    });
+    assert_eq!(spec.first_non_finite_float(), Some("spec.multivariate.color.center"));
+
+    // LegendSpec::reverse_order defaults to false (both on Default and legacy JSON missing the field),
+    // serializes explicitly so graph.setSpec deep-merge can clear true -> false, and round-trips when true.
+    let default_leg = LegendSpec::default();
+    assert!(!default_leg.reverse_order);
+    let default_json = serde_json::to_value(default_leg).expect("serialize default legend");
+    assert_eq!(default_json.get("reverse_order"), Some(&serde_json::json!(false)));
+    let legacy_leg: LegendSpec =
+        serde_json::from_value(serde_json::json!({ "visible": true, "position_pt": null, "bordered": false })).expect("legacy legend de");
+    assert!(!legacy_leg.reverse_order);
+    let rev_leg = LegendSpec { reverse_order: true, ..LegendSpec::default() };
+    let rev_rt: LegendSpec = serde_json::from_value(serde_json::to_value(rev_leg).expect("ser")).expect("de");
+    assert!(rev_rt.reverse_order);
 }

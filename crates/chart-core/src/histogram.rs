@@ -275,9 +275,9 @@ fn resolve_histogram_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                 ));
                 return None;
             }
-            ResultStatus::UpToDate | ResultStatus::Imported | ResultStatus::ImportedStale => {}
+            ResultStatus::UpToDate | ResultStatus::FrozenStale | ResultStatus::Imported | ResultStatus::ImportedStale => {}
         }
-        if !res.is_computed_up_to_date() {
+        if !res.is_computed_readable() {
             warnings
                 .push(ChartWarning::new("stale_source_result", format!("source result sheet '{primary_id}' is not up to date; histogram omitted")));
             return None;

@@ -74,14 +74,18 @@ fn build_heatmap_encoding(gs: &GraphSheet, ramp: ColorRamp, clamp: Option<(f64, 
         show_convex_hulls: false,
         show_confidence_ellipses: false,
     });
-    let (col, scale, color_bins, lowclip, highclip, nan_color) = match enc.color {
-        ColorChannelMapping::Continuous { column, scale, color_bins, lowclip, highclip, nan_color, .. } => {
-            (column, scale, color_bins, lowclip, highclip, nan_color)
+    let (col, scale, color_bins, lowclip, highclip, nan_color, prev_center, was_div) = match enc.color {
+        ColorChannelMapping::Continuous { column, ramp: prev_ramp, scale, color_bins, lowclip, highclip, nan_color, center, .. } => {
+            let wd = matches!(&prev_ramp, ColorRamp::Named { id, .. } if id.kind() == curvebook_palette::ColormapKind::Diverging);
+            (column, scale, color_bins, lowclip, highclip, nan_color, center, wd)
         }
-        ColorChannelMapping::Categorical { column, .. } => (column, Default::default(), None, None, None, None),
-        ColorChannelMapping::Constant(_) => (enc.y_column, Default::default(), None, None, None, None),
+        ColorChannelMapping::Categorical { column, .. } => (column, Default::default(), None, None, None, None, None, false),
+        ColorChannelMapping::Constant(_) => (enc.y_column, Default::default(), None, None, None, None, None, false),
     };
-    enc.color = ColorChannelMapping::Continuous { column: col, ramp, domain_clamp: clamp, scale, color_bins, lowclip, highclip, nan_color };
+    let is_div = matches!(&ramp, ColorRamp::Named { id, .. } if id.kind() == curvebook_palette::ColormapKind::Diverging);
+    let legacy = matches!(gs.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let center = if is_div && !was_div && !legacy { prev_center.or(Some(0.0)) } else { prev_center };
+    enc.color = ColorChannelMapping::Continuous { column: col, ramp, domain_clamp: clamp, scale, color_bins, lowclip, highclip, nan_color, center };
     enc
 }
 

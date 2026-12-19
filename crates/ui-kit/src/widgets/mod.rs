@@ -29,7 +29,7 @@ mod tooltips;
 
 #[allow(unused_imports)]
 pub use action_menu::ActionMenuOutput;
-pub use action_menu::{ActionMenuAnchor, ActionMenuEntry, ActionMenuIcon, ActionMenuItem, ActionMenuSpec, action_menu_popup};
+pub use action_menu::{ActionMenuAnchor, ActionMenuEntry, ActionMenuIcon, ActionMenuItem, ActionMenuSpec, ActionMenuSwatch, action_menu_popup};
 #[allow(unused_imports)]
 pub use controls::paint_status_badge_in_rect;
 #[allow(unused_imports)]

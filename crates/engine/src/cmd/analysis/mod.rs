@@ -532,6 +532,9 @@ fn exec_analysis_with_domain(
                 .with_remediation("Choose a unique `sheet_id` instead of overwriting the imported snapshot.")
                 .with_details(json!({ "sheet_id": sheet_id.as_str() })));
             }
+            if existing.frozen {
+                return Err(EngineError::from(DocError::SheetFrozen { sheet_id }));
+            }
             existing.analysis = spec;
         } else {
             return Err(EngineError::with_code(
@@ -578,13 +581,16 @@ fn run_existing_or_project_analysis(
 ) -> Result<CommandOutcome, EngineError> {
     if let Some(id_str) = raw_id {
         let id = parse_sheet_id(id_str)?;
-        if doc.result_sheet(&id).is_none() {
+        let Some(existing_rs) = doc.result_sheet(&id) else {
             return Err(EngineError::with_code(
                 ErrorCode::NotFound,
                 format!("result sheet `{id}` not found; supply `source_sheet_id` and `kind` to create a new analysis"),
             )
             .with_remediation("Supply `source_sheet_id` and `kind` to create a new result sheet, or verify the existing `sheet_id`.")
             .with_details(json!({ "sheet_id": id.as_str() })));
+        };
+        if existing_rs.frozen {
+            return Err(EngineError::from(DocError::SheetFrozen { sheet_id: id }));
         }
         let summary = recalculate_and_summarize_result(doc, &id, allow_failed, cancelled, recalc_fingerprints)?;
         let mut outcome = CommandOutcome::mutated(command_id, "recalculated result sheet", summary.payload);
@@ -643,6 +649,9 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
             ErrorCode::Conflict,
             format!("imported result sheet `{id}` is a read-only snapshot and its parameters cannot be modified"),
         ));
+    }
+    if existing_rs.frozen {
+        return Err(EngineError::from(DocError::SheetFrozen { sheet_id: id }));
     }
     let mut updated = existing_rs.analysis.clone();
     let prev_create_summary_graph = matches!(&updated.kind, AnalysisKind::NonlinearRegression(nl) if nl.create_summary_graph);
@@ -798,6 +807,9 @@ pub(crate) fn exec_analysis_retarget_data(ctx: &mut Ctx<'_>, parsed: RetargetDat
             format!("imported result sheet `{id}` is a read-only snapshot and cannot be retargeted"),
         ));
     }
+    if existing_rs.frozen {
+        return Err(EngineError::from(DocError::SheetFrozen { sheet_id: id }));
+    }
     let mut updated = existing_rs.analysis.clone();
     let source_changed = updated.source_sheet_id.as_ref() != Some(&new_source);
 
@@ -860,7 +872,7 @@ fn handle_result_status_for_outcome(res: &ResultSheet, allow_failed: bool) -> Re
                 Err(EngineError::with_code(mapped, notice).with_details(json!({ "sheet_id": res.id.as_str(), "error_code": mapped })))
             }
         }
-        ResultStatus::Dirty | ResultStatus::UpToDate | ResultStatus::Imported | ResultStatus::ImportedStale => Ok(None),
+        ResultStatus::Dirty | ResultStatus::UpToDate | ResultStatus::FrozenStale | ResultStatus::Imported | ResultStatus::ImportedStale => Ok(None),
     }
 }
 

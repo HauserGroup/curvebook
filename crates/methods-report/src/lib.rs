@@ -776,6 +776,7 @@ fn status_run(status: &ResultStatus) -> TextRun {
         ResultStatus::Dirty => plain("Pending recalculation (Dirty)"),
         ResultStatus::Imported => plain("Imported snapshot (not computed by CurveBook)"),
         ResultStatus::ImportedStale => plain("Imported snapshot — stale (upstream data changed after import; not computed by CurveBook)"),
+        ResultStatus::FrozenStale => plain("Frozen snapshot — upstream data changed while frozen"),
         ResultStatus::Failed { code: err_code, message } => plain(format!("Failed ({err_code}): {message}")),
     }
 }

@@ -84,7 +84,10 @@ fn push_unresolved_source_warning(doc: &ProjectDocument, sheet_id: &SheetId, is_
                 ));
                 return;
             }
-            curvebook_doc::ResultStatus::UpToDate | curvebook_doc::ResultStatus::Imported | curvebook_doc::ResultStatus::ImportedStale => {}
+            curvebook_doc::ResultStatus::UpToDate
+            | curvebook_doc::ResultStatus::FrozenStale
+            | curvebook_doc::ResultStatus::Imported
+            | curvebook_doc::ResultStatus::ImportedStale => {}
         }
     }
     let prefix = if is_primary { "primary data sheet" } else { "series source sheet" };

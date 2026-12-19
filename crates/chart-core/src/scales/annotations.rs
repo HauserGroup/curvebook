@@ -505,7 +505,7 @@ pub fn render_legend_with_placement(
     typography: &ExportTypography,
 ) -> Option<RectPt> {
     if !entries.is_empty() && scene.legend_entries.is_empty() {
-        scene.legend_entries = entries
+        let mut collected: Vec<LegendEntry> = entries
             .iter()
             .map(|e| {
                 let mut cloned = e.clone();
@@ -516,6 +516,10 @@ pub fn render_legend_with_placement(
                 cloned
             })
             .collect();
+        if legend.reverse_order {
+            collected.reverse();
+        }
+        scene.legend_entries = collected;
     }
     if !legend.visible || entries.is_empty() || crate::scene::active_layout_overrides().suppress_panel_legend {
         return None;
@@ -537,6 +541,9 @@ pub fn render_legend_with_placement(
     }
     if active_entries.is_empty() {
         return None;
+    }
+    if legend.reverse_order {
+        active_entries.reverse();
     }
 
     let mut font_size = LEGEND_FONT_SIZE_PT;

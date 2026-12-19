@@ -259,7 +259,7 @@ pub(super) fn collect_ribbon_zones(input: RibbonZonesInput<'_>) -> Tier2RibbonZo
     let can_undo = app.session().undo_depth() > 0 || has_pending;
     let can_redo = !has_pending && app.session().redo_depth() > 0;
     let active_id_str = doc.active_sheet_id.as_ref().map_or("", SheetId::as_str);
-    let active_frozen = doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| ds.frozen);
+    let active_frozen = doc.active_sheet_id.as_ref().is_some_and(|id| doc.is_sheet_frozen(id));
 
     let ctx = GroupBuildCtx {
         app,

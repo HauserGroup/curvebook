@@ -473,9 +473,12 @@ fn gdo_non_finite(gdo: &GraphicalDataObject) -> Option<&'static str> {
 }
 
 fn multivariate_non_finite(mv: &MultivariateGraphEncoding) -> Option<&'static str> {
-    if let ColorChannelMapping::Continuous { ramp, domain_clamp, scale, .. } = &mv.color {
+    if let ColorChannelMapping::Continuous { ramp, domain_clamp, scale, center, .. } = &mv.color {
         if domain_clamp.is_some_and(|(lo, hi)| !lo.is_finite() || !hi.is_finite()) {
             return Some("spec.multivariate.color.domain_clamp");
+        }
+        if center.is_some_and(|c| !c.is_finite()) {
+            return Some("spec.multivariate.color.center");
         }
         if let ColorScale::Symlog10 { linthresh } = scale
             && !linthresh.is_finite()

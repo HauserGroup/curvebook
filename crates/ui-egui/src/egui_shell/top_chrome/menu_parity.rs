@@ -715,6 +715,16 @@ fn render_submenu_variant_items(
             btn = btn.shortcut_text(shortcut_rich_text(mctx.tokens, sc, v_enabled));
         }
         let mut resp = ui.add_enabled(v_enabled, btn);
+        if item.command_id == "sheet.setColorTag"
+            && variant != "clear"
+            && let Some((_, rgba)) =
+                curvebook_doc::SHEET_COLOR_TAG_PRESETS.iter().find(|(_, c)| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b) == variant)
+        {
+            let sw_center = egui::pos2(resp.rect.right() - 12.0, resp.rect.center().y);
+            let sw_col = egui::Color32::from_rgba_unmultiplied(rgba.r, rgba.g, rgba.b, rgba.a);
+            ui.painter().circle_filled(sw_center, 5.0, sw_col);
+            ui.painter().circle_stroke(sw_center, 5.0, egui::Stroke::new(1.0, mctx.tokens.border));
+        }
         resp = show_menu_item_tooltip(
             &resp,
             mctx.tokens,
@@ -1031,6 +1041,12 @@ pub(super) fn push_menu_command_intent(app: &UiApp, command_id: &str, variant: O
                     obj.insert(String::from("sheet_id"), json!(sid.as_str()));
                 }
                 intents.push_ui("ui.canvas.applyPreset", params);
+            }
+            "sheet.setColorTag" => {
+                if let Some(sid) = app.document().active_sheet_id.as_ref() {
+                    let color_val = if var == "clear" { serde_json::Value::Null } else { json!(var) };
+                    intents.push_engine("sheet.setColorTag", json!({ "sheet_id": sid.as_str(), "color": color_val }));
+                }
             }
             other => intents.push_ui(other, json!({ "value": var })),
         }

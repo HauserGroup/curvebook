@@ -553,9 +553,18 @@ fn resolve_panel_bounds(
     if !margin.is_finite() || margin < 0.0 {
         return Err(bad_input_ptr("/margin_pt", "`margin_pt` must be a finite non-negative number"));
     }
-    let gutter = params.gutter_pt.unwrap_or(12.0);
-    if !gutter.is_finite() || gutter < 0.0 {
+    if let Some(g) = params.gutter_pt
+        && (!g.is_finite() || g < 0.0)
+    {
         return Err(bad_input_ptr("/gutter_pt", "`gutter_pt` must be a finite non-negative number"));
+    }
+    let row_gutter = params.row_gutter_pt.or(params.gutter_pt).unwrap_or(spec.row_gutter_pt);
+    if !row_gutter.is_finite() || row_gutter < 0.0 {
+        return Err(bad_input_ptr("/row_gutter_pt", "`row_gutter_pt` must be a finite non-negative number"));
+    }
+    let col_gutter = params.col_gutter_pt.or(params.gutter_pt).unwrap_or(spec.col_gutter_pt);
+    if !col_gutter.is_finite() || col_gutter < 0.0 {
+        return Err(bad_input_ptr("/col_gutter_pt", "`col_gutter_pt` must be a finite non-negative number"));
     }
 
     // Freeform text callouts without explicit row/col go near page center with a sensible natural size & cascade.
@@ -567,12 +576,12 @@ fn resolve_panel_bounds(
     let (rows_u8, cols_u8) = spec.grid_template.unwrap_or((2, 2));
     let rows = usize::from(rows_u8.max(1));
     let cols = usize::from(cols_u8.max(1));
-    let usable_w = (page.width - 2.0 * margin - gutter * ((cols - 1) as f64)).max(40.0);
-    let usable_h = (page.height - 2.0 * margin - gutter * ((rows - 1) as f64)).max(40.0);
+    let usable_w = (page.width - 2.0 * margin - col_gutter * ((cols - 1) as f64)).max(40.0);
+    let usable_h = (page.height - 2.0 * margin - row_gutter * ((rows - 1) as f64)).max(40.0);
     let cell_w = usable_w / (cols as f64);
     let cell_h = usable_h / (rows as f64);
     let cell_rect =
-        |r: usize, c: usize| RectPt::new(margin + (c as f64) * (cell_w + gutter), margin + (r as f64) * (cell_h + gutter), cell_w, cell_h);
+        |r: usize, c: usize| RectPt::new(margin + (c as f64) * (cell_w + col_gutter), margin + (r as f64) * (cell_h + row_gutter), cell_w, cell_h);
 
     let fit_in_cell = |cell: RectPt| match natural_size_pt {
         Some((nw, nh)) => fit_natural_size_in_cell(cell, nw, nh),

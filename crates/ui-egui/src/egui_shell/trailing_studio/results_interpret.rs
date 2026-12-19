@@ -135,10 +135,12 @@ pub(super) fn render_results_interpret_studio(
     let body = tokens.metrics.font_ui_body_pt;
     let body_lh = tokens.metrics.line_height_ui_body_pt;
     let (status_lbl, status_clr) = match &rs.status {
+        ResultStatus::UpToDate if rs.frozen => (tr(locale, "nav.frozen_badge"), tokens.text_muted),
         ResultStatus::UpToDate => (tr(locale, "results.status.up_to_date"), tokens.link_green),
         ResultStatus::Dirty => (tr(locale, "results.status.recalculating"), tokens.stale),
         ResultStatus::Imported => (tr(locale, "results.status.imported"), tokens.text_muted),
         ResultStatus::ImportedStale => (tr(locale, "results.status.imported_stale"), tokens.stale),
+        ResultStatus::FrozenStale => ("Frozen (upstream changed)", tokens.stale),
         ResultStatus::Failed { message, .. } => {
             let failed_lbl = tr(locale, "results.status.failed");
             let fail_text = format!("{failed_lbl}: {message}");

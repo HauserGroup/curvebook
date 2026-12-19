@@ -124,7 +124,7 @@ fn step_bubble_color_column(draft: &mut BubblePlotInspectorState, forward: bool)
     };
     if is_numeric_column(draft, next_col) {
         match &draft.color_channel {
-            ColorChannelMapping::Continuous { ramp, domain_clamp, scale, color_bins, lowclip, highclip, nan_color, .. } => {
+            ColorChannelMapping::Continuous { ramp, domain_clamp, scale, color_bins, lowclip, highclip, nan_color, center, .. } => {
                 draft.color_channel = ColorChannelMapping::Continuous {
                     column: next_col,
                     ramp: ramp.clone(),
@@ -134,6 +134,7 @@ fn step_bubble_color_column(draft: &mut BubblePlotInspectorState, forward: bool)
                     lowclip: *lowclip,
                     highclip: *highclip,
                     nan_color: *nan_color,
+                    center: *center,
                 };
             }
             _ => draft.set_color_continuous(next_col, ColormapId::Viridis, None),

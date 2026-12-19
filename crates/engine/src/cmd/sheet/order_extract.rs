@@ -8,17 +8,18 @@ use curvebook_doc::{
     ResultProvenance, ResultStatus, ResultTab, SheetCellRange, SheetFolderKind, SheetId, SheetOrigin, SheetSection, SubcolumnMode, TableArchetype,
     TableKind, validate_project_cells, validate_title,
 };
+use curvebook_palette::Rgba8;
 use curvebook_transform::{ImportPipelineOptions, ImportSourcePayload, apply_import_link_pipeline};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::clone_family::allocate_new_sheet_id;
 use super::create_delete::{next_unique_id_with_reserved, validate_sheet_and_project_budget};
 use crate::cmd::Ctx;
 use crate::cmd::helpers::{
-    apply_result_tab_metadata_to_sheet, bad_input, bad_input_ptr, clip_safe_title, parse_sheet_id, require_data_sheet_mut, require_result_sheet,
-    sanitize_title_controls, select_result_tab, sheet_id_exists,
+    apply_result_tab_metadata_to_sheet, bad_input, bad_input_ptr, clip_safe_title, parse_color_string, parse_sheet_id, require_data_sheet_mut,
+    require_result_sheet, sanitize_title_controls, select_result_tab, sheet_id_exists,
 };
 use crate::cmd::params::NonEmptyStrSchema;
 use crate::cmd::project::RecalcSummary;
@@ -27,9 +28,57 @@ use crate::{CommandOutcome, EngineError};
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SheetIdParams {
-    /// Target DataSheet ID.
+    /// Target DataSheet or ResultSheet ID.
     #[schemars(length(min = 1))]
     pub sheet_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetSheetColorTagParams {
+    /// Target sheet ID in any project section (`Data`, `Info`, `Analyses`, `Graphs`, or `Layouts`).
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Optional highlight colour tag (`#RRGGBB`, `#RRGGBBAA`, `rgb(...)`, named colour, or `{ r, g, b, a }` `Rgba8` object); pass `null` or omit to clear.
+    #[serde(default)]
+    pub color: Option<Value>,
+}
+
+fn parse_optional_color_tag(raw: Option<&Value>) -> Result<Option<Rgba8>, EngineError> {
+    let Some(val) = raw else {
+        return Ok(None);
+    };
+    match val {
+        Value::Null => Ok(None),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") || trimmed.eq_ignore_ascii_case("clear") {
+                Ok(None)
+            } else {
+                parse_color_string(trimmed).map(Some).map_err(|err| bad_input_ptr("/color", err.message))
+            }
+        }
+        Value::Object(_) => serde_json::from_value::<Rgba8>(val.clone())
+            .map(Some)
+            .map_err(|err| bad_input_ptr("/color", format!("invalid `color` Rgba8 object: {err}"))),
+        _ => Err(bad_input_ptr("/color", "`color` must be null, a color string (`#RRGGBB`), or an `{ r, g, b, a }` object")),
+    }
+}
+
+pub(crate) fn exec_sheet_set_color_tag(ctx: &mut Ctx<'_>, parsed: SetSheetColorTagParams) -> Result<CommandOutcome, EngineError> {
+    let id = parse_sheet_id(&parsed.sheet_id)?;
+    let color = parse_optional_color_tag(parsed.color.as_ref())?;
+    let previous_color = ctx.session.doc.set_sheet_color_tag(&id, color)?;
+    let message = if color.is_some() { "set sheet color tag" } else { "cleared sheet color tag" };
+    Ok(CommandOutcome::mutated(
+        "sheet.setColorTag",
+        message,
+        json!({
+            "sheet_id": id.as_str(),
+            "color": color,
+            "previous_color": previous_color,
+        }),
+    ))
 }
 
 pub(crate) fn exec_sheet_freeze(ctx: &mut Ctx<'_>, parsed: SheetIdParams) -> Result<CommandOutcome, EngineError> {
@@ -42,16 +91,35 @@ pub(crate) fn exec_sheet_unfreeze(ctx: &mut Ctx<'_>, parsed: SheetIdParams) -> R
 
 fn set_sheet_frozen_typed(ctx: &mut Ctx<'_>, command_id: &str, parsed: SheetIdParams, frozen: bool) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&parsed.sheet_id)?;
-    if let Some(section) = ctx.session.doc.sheet_section(&id)
-        && section != SheetSection::Data
-    {
-        return Err(EngineError::with_code(ErrorCode::BadInput, format!("freezing is only supported for data sheets, got {section:?} sheet `{id}`"))
-            .with_remediation("Target a data sheet with `sheet.freeze` or `sheet.unfreeze`.")
-            .with_details(json!({ "sheet_id": id.as_str(), "section": format!("{section:?}") })));
+    let section = ctx.session.doc.sheet_section(&id).ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("sheet `{id}` not found")))?;
+    if !matches!(section, SheetSection::Data | SheetSection::Analyses) {
+        return Err(EngineError::with_code(
+            ErrorCode::BadInput,
+            format!("freezing is only supported for data and result sheets, got {section:?} sheet `{id}`"),
+        )
+        .with_remediation("Target a data sheet or result sheet with `sheet.freeze` or `sheet.unfreeze`.")
+        .with_details(json!({ "sheet_id": id.as_str(), "section": format!("{section:?}") })));
     }
-    {
-        let ds = require_data_sheet_mut(&mut ctx.session.doc, &id)?;
-        ds.frozen = frozen;
+    match section {
+        SheetSection::Data => {
+            let ds = require_data_sheet_mut(&mut ctx.session.doc, &id)?;
+            ds.frozen = frozen;
+        }
+        SheetSection::Analyses => {
+            let rs = ctx
+                .session
+                .doc
+                .result_sheet_mut(&id)
+                .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("result sheet `{id}` not found")))?;
+            rs.frozen = frozen;
+            if !frozen {
+                ctx.session.recalc_fingerprints.remove(&id);
+                if !rs.is_imported() && matches!(rs.status, ResultStatus::FrozenStale | ResultStatus::Dirty | ResultStatus::UpToDate) {
+                    rs.status = ResultStatus::Dirty;
+                }
+            }
+        }
+        _ => {}
     }
 
     let (recalc, link_warnings) = if frozen {
@@ -71,12 +139,18 @@ fn set_sheet_frozen_typed(ctx: &mut Ctx<'_>, command_id: &str, parsed: SheetIdPa
         let failed = crate::dag::collect_failed_result_sheets_for_ids(&ctx.session.doc, &report.failed_result_sheets);
         (RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets: failed }, warnings)
     };
-    let message = if frozen { "froze data sheet" } else { "unfroze data sheet" };
+    let message = match (section, frozen) {
+        (SheetSection::Analyses, true) => "froze result sheet",
+        (SheetSection::Analyses, false) => "unfroze result sheet",
+        (_, true) => "froze data sheet",
+        (_, false) => "unfroze data sheet",
+    };
     Ok(CommandOutcome::mutated(
         command_id,
         message,
         json!({
             "sheet_id": id.as_str(),
+            "section": format!("{section:?}"),
             "frozen": frozen,
             "recalculated_sheets": recalc.recalculated_sheets,
             "refreshed_links": recalc.refreshed_links,

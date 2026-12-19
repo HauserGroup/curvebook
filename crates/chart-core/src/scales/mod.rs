@@ -29,7 +29,10 @@ pub use bubble::{
     bubble_size_guide_width_pt_with_categories, categorical_bubble_radius, draw_bubble_size_guide, draw_bubble_size_guide_with_categories,
 };
 #[doc(hidden)]
-pub use colorbar::{ContinuousColorSpec, draw_colorbar, emit_non_positive_log_color_warning, evaluate_continuous_color, sanitize_color_domain};
+pub use colorbar::{
+    ContinuousColorSpec, apply_diverging_center_domain, draw_colorbar, emit_non_positive_log_color_warning, evaluate_continuous_color,
+    is_diverging_ramp, sanitize_color_domain,
+};
 pub use dispersion::{collect_graph_dispersion_labels, dispersion_caption_for_graph, error_bar_metric_label, whisker_method_label};
 pub use legend_merge::merge_and_dedupe_legend_entries;
 pub use mapping::{AxisMapping, ErrorBarMappedPt, ScaleDiagnostics, scale_inverse, scale_transform};

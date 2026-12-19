@@ -12,6 +12,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 /// Multi-panel publication figure composer (`LayoutSpec`, journal presets, panel badges, alignment).
+const fn default_composer_gutter_pt() -> f64 {
+    curvebook_doc::DEFAULT_LAYOUT_GUTTER_PT
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PageLayoutComposerState {
     pub layout_sheet_id: Option<SheetId>,
@@ -19,6 +23,10 @@ pub struct PageLayoutComposerState {
     pub orientation: PageOrientation,
     pub rows: u8,
     pub cols: u8,
+    #[serde(default = "default_composer_gutter_pt")]
+    pub row_gutter_pt: f64,
+    #[serde(default = "default_composer_gutter_pt")]
+    pub col_gutter_pt: f64,
     pub align_plot_origins: bool,
     pub panel_badges: PanelBadgeStyle,
     pub items: Vec<LayoutItem>,
@@ -45,6 +53,8 @@ impl Default for PageLayoutComposerState {
             orientation: PageOrientation::Landscape,
             rows: 1,
             cols: 2,
+            row_gutter_pt: curvebook_doc::DEFAULT_LAYOUT_GUTTER_PT,
+            col_gutter_pt: curvebook_doc::DEFAULT_LAYOUT_GUTTER_PT,
             align_plot_origins: true,
             panel_badges: PanelBadgeStyle::UpperCaseLetters,
             items: Vec::new(),
@@ -67,6 +77,8 @@ impl PageLayoutComposerState {
         let (rows, cols) = layout.spec.grid_template.unwrap_or((1, 2));
         self.rows = rows.max(1);
         self.cols = cols.max(1);
+        self.row_gutter_pt = layout.spec.row_gutter_pt;
+        self.col_gutter_pt = layout.spec.col_gutter_pt;
         self.align_plot_origins = layout.spec.align_plot_origins;
         self.panel_badges = layout.spec.panel_badges;
         self.items = layout.spec.items.clone();
@@ -204,6 +216,8 @@ impl PageLayoutComposerState {
         }
         spec.orientation = self.orientation;
         spec.grid_template = Some((self.rows.max(1), self.cols.max(1)));
+        spec.row_gutter_pt = self.row_gutter_pt;
+        spec.col_gutter_pt = self.col_gutter_pt;
         spec.align_plot_origins = self.align_plot_origins;
         spec.panel_badges = self.panel_badges;
         spec.items = self.items.clone();

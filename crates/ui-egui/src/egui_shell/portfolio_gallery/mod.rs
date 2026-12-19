@@ -331,7 +331,7 @@ fn render_gallery_context_menu(
     let locale = app.locale.as_str();
     let sid = menu.sheet_id.as_str();
     let title = doc_sheet_title(doc, &menu.sheet_id).unwrap_or(sid).to_owned();
-    let is_data = matches!(menu.folder, SheetFolderKind::Data);
+    let is_freezable = matches!(menu.folder, SheetFolderKind::Data | SheetFolderKind::Results);
     let is_renderable = matches!(menu.folder, SheetFolderKind::Graphs | SheetFolderKind::Layouts);
     let is_csv_eligible = matches!(menu.folder, SheetFolderKind::Data | SheetFolderKind::Results);
     let freeze_cmd = if menu.is_frozen { "sheet.unfreeze" } else { "sheet.freeze" };
@@ -367,8 +367,8 @@ fn render_gallery_context_menu(
         ActionMenuEntry::Item(
             ActionMenuItem::menu_item("gallery.ctx.freeze", freeze_lbl)
                 .command_id(Some(freeze_cmd))
-                .enabled(is_data)
-                .disabled_reason((!is_data).then(|| tr_or_fallback(locale, "gallery.batch.need_data", "Applies only to Data tables"))),
+                .enabled(is_freezable)
+                .disabled_reason((!is_freezable).then(|| tr_or_fallback(locale, "gallery.batch.need_data", "Applies only to Data or Result sheets"))),
         ),
         ActionMenuEntry::Separator,
     ];

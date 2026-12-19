@@ -160,6 +160,7 @@ fn heatmap_clip_nan_colors_and_colorbar_triangular_caps() -> TestResult {
         lowclip: Some(low),
         highclip: Some(high),
         nan_color: Some(nan_c),
+        center: None,
     };
     // Out-of-range low (-5), in-range (0, 5, 10), out-of-range high (25), and missing/NaN (None, f64::NAN).
     let (doc, gs) = build_heatmap_doc(&[Some(-5.0), Some(0.0), Some(5.0), Some(10.0), Some(25.0), None, Some(f64::NAN)], color)?;
@@ -219,6 +220,7 @@ fn bubble_scatter_clip_and_nan_colors_render_expected_marks_and_caps() -> TestRe
         lowclip: Some(low),
         highclip: Some(high),
         nan_color: Some(nan_c),
+        center: None,
     };
     let pts = [(1.0, 1.0, Some(-3.0)), (2.0, 2.0, Some(5.0)), (3.0, 3.0, Some(20.0)), (4.0, 4.0, None), (5.0, 5.0, Some(f64::NAN))];
     let (doc, gs) = build_bubble_doc(&pts, color)?;
@@ -257,6 +259,7 @@ fn stepped_color_bins_discretize_both_heatmap_scatter_and_colorbar() -> TestResu
         lowclip: Some(low),
         highclip: Some(high),
         nan_color: None,
+        center: None,
     };
     let (doc_hm, gs_hm) =
         build_heatmap_doc(&[Some(-1.0), Some(10.0), Some(24.9), Some(25.0), Some(60.0), Some(80.0), Some(100.0), Some(105.0)], hm_color)?;
@@ -283,6 +286,7 @@ fn stepped_color_bins_discretize_both_heatmap_scatter_and_colorbar() -> TestResu
         lowclip: None,
         highclip: None,
         nan_color: None,
+        center: Some(0.0),
     };
     let (doc_mv, gs_mv) = build_bubble_doc(&[(1.0, 1.0, Some(-10.0)), (2.0, 2.0, Some(0.0)), (3.0, 3.0, Some(10.0))], mv_color)?;
     let scene_mv = compile_graph(&gs_mv, &doc_mv)?;
@@ -302,6 +306,7 @@ fn stepped_color_bins_discretize_both_heatmap_scatter_and_colorbar() -> TestResu
         lowclip: None,
         highclip: None,
         nan_color: None,
+        center: None,
     };
     let (doc_1, gs_1) = build_heatmap_doc(&[Some(0.0), Some(10.0)], one_bin)?;
     let scene_1 = compile_graph(&gs_1, &doc_1)?;
@@ -326,6 +331,7 @@ fn nonlinear_color_scale_log10_and_symlog10_decoupled_from_ramp() -> TestResult 
         lowclip: Some(low),
         highclip: None,
         nan_color: Some(nan_c),
+        center: None,
     };
     let (doc_log, gs_log) = build_heatmap_doc(&[Some(0.1), Some(1.0), Some(10.0), Some(100.0), Some(1000.0), Some(-2.0), Some(0.0)], log_color)?;
     let scene_log = compile_graph(&gs_log, &doc_log)?;
@@ -355,6 +361,7 @@ fn nonlinear_color_scale_log10_and_symlog10_decoupled_from_ramp() -> TestResult 
         lowclip: None,
         highclip: None,
         nan_color: None,
+        center: Some(0.0),
     };
     let symlog_pts = [
         (1.0, 1.0, Some(-100.0)),
@@ -389,6 +396,7 @@ fn nonlinear_color_scale_log10_and_symlog10_decoupled_from_ramp() -> TestResult 
         lowclip: None,
         highclip: None,
         nan_color: Some(nan_c),
+        center: None,
     };
     let (doc_auto, gs_auto) = build_heatmap_doc(&[Some(-5.0), Some(1.0), Some(10.0), Some(100.0)], auto_log)?;
     let scene_auto = compile_graph(&gs_auto, &doc_auto)?;
@@ -404,6 +412,7 @@ fn nonlinear_color_scale_log10_and_symlog10_decoupled_from_ramp() -> TestResult 
         lowclip: None,
         highclip: None,
         nan_color: None,
+        center: None,
     };
     let (doc_bad, gs_bad) = build_heatmap_doc(&[Some(-10.0), Some(0.0), Some(10.0)], bad_symlog)?;
     let scene_bad = compile_graph(&gs_bad, &doc_bad)?;
@@ -428,6 +437,7 @@ fn symlog10_colorbar_and_axis_place_ticks_at_identical_normalized_positions() ->
         lowclip: None,
         highclip: None,
         nan_color: None,
+        center: Some(0.0),
     };
     let pts = [(1.0, -100.0, Some(-100.0)), (2.0, 0.0, Some(0.0)), (3.0, 100.0, Some(100.0))];
     let (doc, mut gs) = build_bubble_doc(&pts, color)?;
@@ -495,6 +505,7 @@ fn continuous_colorbar_gradient_rects_stay_within_grad_rect_bottom() -> TestResu
         lowclip: None,
         highclip: None,
         nan_color: None,
+        center: None,
     };
     let pts = [(1.0, 1.0, Some(0.0)), (2.0, 2.0, Some(5.0)), (3.0, 3.0, Some(10.0))];
     let (doc, gs) = build_bubble_doc(&pts, color)?;
@@ -536,5 +547,158 @@ fn continuous_colorbar_gradient_rects_stay_within_grad_rect_bottom() -> TestResu
     for (idx, &bottom) in slice_bottoms.iter().enumerate() {
         assert!(bottom <= bar_bottom + 1e-9, "colorbar gradient slice {idx} bottom {bottom} overshoots grad_rect.bottom() {bar_bottom}");
     }
+    Ok(())
+}
+
+#[test]
+fn diverging_color_map_centring_fd19_symmetric_colorbar_zero_width_advisory_and_legacy() -> TestResult {
+    use curvebook_chart::ChartWarningSeverity;
+    use curvebook_chart::advisory::ADVISORY_ONE_SIDED_DIVERGING;
+    use curvebook_doc::FigureStyleProfile;
+
+    let div = ColorRamp::Named { id: ColormapId::DivergingBlueRed, reversed: false };
+
+    // 1. [-2, 10] with center = 0 maps 0 -> 0.5 over symmetric [-10, 10] and labels -10, 0, 10.
+    let color_sym = ColorChannelMapping::Continuous {
+        column: 0,
+        ramp: div.clone(),
+        domain_clamp: None,
+        scale: ColorScale::Linear,
+        color_bins: None,
+        lowclip: None,
+        highclip: None,
+        nan_color: None,
+        center: Some(0.0),
+    };
+    let (doc_hm, gs_hm) = build_heatmap_doc(&[Some(-2.0), Some(0.0), Some(10.0)], color_sym.clone())?;
+    let sc_hm = compile_graph(&gs_hm, &doc_hm)?;
+    let tiles_hm = heatmap_tile_fills(&sc_hm);
+    assert_eq!(tiles_hm.len(), 3);
+    assert_eq!(tiles_hm[0], div.sample(0.4), "-2 on [-10, 10] must sample t=0.4");
+    assert_eq!(tiles_hm[1], div.sample(0.5), "0 on [-10, 10] must sample neutral t=0.5");
+    assert_eq!(tiles_hm[2], div.sample(1.0), "10 on [-10, 10] must sample t=1.0");
+    let texts_hm = scene_texts(&sc_hm);
+    let has_neg_ten = texts_hm.iter().any(|t| t == "-10" || t == "\u{2212}10");
+    assert!(has_neg_ten && texts_hm.iter().any(|t| t == "0") && texts_hm.iter().any(|t| t == "10"), "expected -10, 0, 10 ticks: {texts_hm:?}");
+    assert!(!sc_hm.warnings.iter().any(|w| w.code == ADVISORY_ONE_SIDED_DIVERGING), "two-sided [-2, 10] around 0 must not warn");
+
+    // 2. Non-zero center: [2, 10] with center = 4 -> symmetric [-2, 10], maps 4 -> 0.5, no one-sided advisory.
+    let color_c4 = ColorChannelMapping::Continuous {
+        column: 2,
+        ramp: div.clone(),
+        domain_clamp: None,
+        scale: ColorScale::Linear,
+        color_bins: None,
+        lowclip: None,
+        highclip: None,
+        nan_color: None,
+        center: Some(4.0),
+    };
+    let (doc_b, gs_b) = build_bubble_doc(&[(1.0, 1.0, Some(2.0)), (2.0, 2.0, Some(4.0)), (3.0, 3.0, Some(10.0))], color_c4)?;
+    let sc_b = compile_graph(&gs_b, &doc_b)?;
+    let fills_b = bubble_marker_fills(&sc_b);
+    let rgb = |c: Rgba8| (c.r, c.g, c.b);
+    assert_eq!(rgb(fills_b[1]), rgb(div.sample(0.5)), "center 4.0 must map to neutral 0.5");
+    assert_eq!(rgb(fills_b[2]), rgb(div.sample(1.0)));
+    let texts_b = scene_texts(&sc_b);
+    assert!(texts_b.iter().any(|t| t == "4") && texts_b.iter().any(|t| t == "10"), "expected center 4 and max 10: {texts_b:?}");
+    assert!(!sc_b.warnings.iter().any(|w| w.code == ADVISORY_ONE_SIDED_DIVERGING));
+
+    // 3. One-sided data touching center: [0, 10] with center = 0 raises advisory; [5, 10] with center = 5 raises advisory.
+    let (doc_os0, gs_os0) = build_heatmap_doc(&[Some(0.0), Some(5.0), Some(10.0)], color_sym)?;
+    let sc_os0 = compile_graph(&gs_os0, &doc_os0)?;
+    assert!(sc_os0.warnings.iter().any(|w| w.code == ADVISORY_ONE_SIDED_DIVERGING && w.severity == ChartWarningSeverity::Advisory));
+
+    let color_c5 = ColorChannelMapping::Continuous {
+        column: 0,
+        ramp: div.clone(),
+        domain_clamp: None,
+        scale: ColorScale::Linear,
+        color_bins: None,
+        lowclip: None,
+        highclip: None,
+        nan_color: None,
+        center: Some(5.0),
+    };
+    let (doc_os5, gs_os5) = build_heatmap_doc(&[Some(5.0), Some(8.0), Some(10.0)], color_c5.clone())?;
+    let sc_os5 = compile_graph(&gs_os5, &doc_os5)?;
+    assert!(sc_os5.warnings.iter().any(|w| w.code == ADVISORY_ONE_SIDED_DIVERGING));
+
+    // 4. Zero half-width: all values == center (5.0) maps to 0.5 over fallback [4, 6] without NaN.
+    let (doc_z, gs_z) = build_heatmap_doc(&[Some(5.0), Some(5.0)], color_c5)?;
+    let sc_z = compile_graph(&gs_z, &doc_z)?;
+    let tiles_z = heatmap_tile_fills(&sc_z);
+    assert_eq!(tiles_z, vec![div.sample(0.5), div.sample(0.5)]);
+    let texts_z = scene_texts(&sc_z);
+    assert!(
+        texts_z.iter().any(|t| t == "4") && texts_z.iter().any(|t| t == "5") && texts_z.iter().any(|t| t == "6"),
+        "expected 4, 5, 6 fallback ticks: {texts_z:?}"
+    );
+
+    // 5. Legacy F2.11: center = None preserves [min, max] mapping ([-2, 10] maps +4 -> 0.5).
+    let color_legacy = ColorChannelMapping::Continuous {
+        column: 0,
+        ramp: div.clone(),
+        domain_clamp: None,
+        scale: ColorScale::Linear,
+        color_bins: None,
+        lowclip: None,
+        highclip: None,
+        nan_color: None,
+        center: None,
+    };
+    let (doc_leg, mut gs_leg) = build_heatmap_doc(&[Some(-2.0), Some(4.0), Some(10.0)], color_legacy)?;
+    gs_leg.spec.figure_style.profile = FigureStyleProfile::LegacyV1;
+    let sc_leg = compile_graph(&gs_leg, &doc_leg)?;
+    let tiles_leg = heatmap_tile_fills(&sc_leg);
+    assert_eq!(tiles_leg, vec![div.sample(0.0), div.sample(0.5), div.sample(1.0)]);
+    Ok(())
+}
+
+#[test]
+fn legend_reverse_order_reverses_rendered_entries_and_y_positions() -> TestResult {
+    use curvebook_chart::scales::{LegendEntry, render_legend};
+    use curvebook_doc::{LegendSpec, ProjectDocument};
+
+    let doc = ProjectDocument::default();
+    let entries = vec![
+        LegendEntry::box_swatch(String::from("Alpha"), Rgba8::rgb(200, 30, 30), None),
+        LegendEntry::box_swatch(String::from("Beta"), Rgba8::rgb(30, 140, 60), None),
+        LegendEntry::box_swatch(String::from("Gamma"), Rgba8::rgb(30, 80, 200), None),
+    ];
+
+    let mut normal = curvebook_chart::ChartScene::new("g-norm", "Norm", 320.0, 200.0, Some(Rgba8::WHITE));
+    render_legend(
+        &LegendSpec { visible: true, position_pt: Some((20.0, 20.0)), bordered: false, reverse_order: false, ..LegendSpec::default() },
+        &entries,
+        &doc,
+        None,
+        &mut normal,
+    );
+    let norm_labels: Vec<String> = normal.legend_entries.iter().map(|e| e.label.clone()).collect();
+    assert_eq!(norm_labels, vec!["Alpha", "Beta", "Gamma"]);
+
+    let mut reversed = curvebook_chart::ChartScene::new("g-rev", "Rev", 320.0, 200.0, Some(Rgba8::WHITE));
+    render_legend(
+        &LegendSpec { visible: true, position_pt: Some((20.0, 20.0)), bordered: false, reverse_order: true, ..LegendSpec::default() },
+        &entries,
+        &doc,
+        None,
+        &mut reversed,
+    );
+    let rev_labels: Vec<String> = reversed.legend_entries.iter().map(|e| e.label.clone()).collect();
+    assert_eq!(rev_labels, vec!["Gamma", "Beta", "Alpha"]);
+
+    let mut rev_text_y: Vec<(String, f64)> = reversed
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Text(t) => Some((t.rich.plain_text(), t.anchor_pt.y)),
+            _ => None,
+        })
+        .collect();
+    rev_text_y.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let top_to_bottom: Vec<String> = rev_text_y.into_iter().map(|(s, _)| s).collect();
+    assert_eq!(top_to_bottom, vec!["Gamma", "Beta", "Alpha"]);
     Ok(())
 }

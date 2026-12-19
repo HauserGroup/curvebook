@@ -350,10 +350,10 @@ fn build_edit_menu(app: &UiApp) -> CuratedMenuSection {
     nodes.push(submenu_node("menu.edit.exclusions", "menu.edit.exclusions", app, exclusions_children));
 
     nodes.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.sheet")));
-    let active_frozen = app.document().active_sheet_id.as_ref().and_then(|id| app.document().data_sheet(id)).is_some_and(|ds| ds.frozen);
+    let active_frozen = app.document().active_sheet_id.as_ref().is_some_and(|id| app.document().is_sheet_frozen(id));
     push_action(&mut nodes, app, if active_frozen { "sheet.unfreeze" } else { "sheet.freeze" }, None);
+    push_action(&mut nodes, app, "sheet.setColorTag", None);
     push_action(&mut nodes, app, "ui.sheet.rename.open", None);
-    push_action(&mut nodes, app, "ui.sheet.reorder.open", None);
     push_action(&mut nodes, app, "sheet.delete", None);
     push_os_adaptive_app_item(&mut nodes, app, "app.preferences", Some("menu.edit.settings"), true);
     CuratedMenuSection { menu_key: "menu.edit", title: app.tr("menu.edit"), nodes }
@@ -483,6 +483,8 @@ fn build_family_menu(app: &UiApp) -> CuratedMenuSection {
     nodes.push(CuratedMenuNode::Separator);
     push_action(&mut nodes, app, "ui.family.goToSource", None);
     push_action(&mut nodes, app, "ui.family.goToDownstream", None);
+    nodes.push(CuratedMenuNode::Separator);
+    push_action(&mut nodes, app, "ui.sheet.reorder.open", None);
     CuratedMenuSection { menu_key: "menu.family", title: app.tr("menu.family"), nodes }
 }
 

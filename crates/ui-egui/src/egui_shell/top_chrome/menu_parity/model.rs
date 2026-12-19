@@ -49,6 +49,16 @@ pub fn submenu_variants_for_command(command_id: &str) -> Option<&'static [(&'sta
             ("Presentation Slide 16:9", "Slide16x9"),
             ("Poster Panel (12 × 9 in)", "PosterPanel"),
         ]),
+        "sheet.setColorTag" => Some(&[
+            ("Yellow", "#FFE680"),
+            ("Red", "#FFA8A8"),
+            ("Green", "#A8E6B8"),
+            ("Blue", "#A8D0FF"),
+            ("Purple", "#D8B8FF"),
+            ("Orange", "#FFC890"),
+            ("Gray", "#D0D4DA"),
+            ("Clear Tag", "clear"),
+        ]),
         _ => None,
     }
 }
@@ -143,6 +153,18 @@ pub(super) fn is_submenu_variant_selected(app: &UiApp, command_id: &str, variant
         "ui.previewFilter.set" => Some(app.preview_filter.as_str() == variant),
         "ui.workspace.preset" => Some(app.active_workspace_preset().map(|p| p.as_str()) == Some(variant)),
         "ui.split.toggle" => (variant == "toggle").then_some(app.split.enabled),
+        "sheet.setColorTag" => {
+            let active_tag = app.document().active_sheet_id.as_ref().and_then(|id| app.document().sheet_color_tag(id)).flatten();
+            if variant == "clear" {
+                Some(active_tag.is_none())
+            } else {
+                let target = curvebook_doc::SHEET_COLOR_TAG_PRESETS
+                    .iter()
+                    .find(|(_, rgba)| format!("#{:02X}{:02X}{:02X}", rgba.r, rgba.g, rgba.b) == variant)
+                    .map(|(_, rgba)| *rgba);
+                Some(target.is_some() && active_tag == target)
+            }
+        }
         _ => None,
     }
 }

@@ -236,7 +236,7 @@ pub(super) struct FamilyHoverPreviewInput<'a> {
 }
 
 pub(super) fn is_sheet_frozen(doc: &ProjectDocument, sheet_id: &SheetId) -> bool {
-    doc.data_sheet(sheet_id).is_some_and(|ds| ds.frozen)
+    doc.is_sheet_frozen(sheet_id)
 }
 
 pub(super) fn begin_inline_rename(app: &UiApp, state: &mut LeadingDockEguiState, sheet_id: SheetId) {

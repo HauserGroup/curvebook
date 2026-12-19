@@ -162,13 +162,14 @@ fn sheet_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
     );
     let freeze_cmd = if ctx.active_frozen { "sheet.unfreeze" } else { "sheet.freeze" };
     let freeze_lbl = if ctx.active_frozen { tr(locale, "toolbar.unfreeze") } else { tr(locale, "toolbar.freeze") };
+    let can_freeze = doc.active_sheet_id.as_ref().is_some_and(|id| doc.data_sheet(id).is_some() || doc.result_sheet(id).is_some());
     let freeze_btn = b
         .eng_act(
             "toolbar.sheet_freeze",
             IconId::Snowflake,
             freeze_lbl,
             freeze_cmd,
-            EngActOpts::new(doc.active_sheet_id.as_ref().is_some_and(|id| doc.data_sheet(id).is_some()), json!({ "sheet_id": ctx.active_id_str })),
+            EngActOpts::new(can_freeze, json!({ "sheet_id": ctx.active_id_str })),
         )
         .with_active_fill(ctx.active_frozen);
     let del_btn = b.eng_act(
@@ -224,13 +225,16 @@ fn analysis_group(ctx: &GroupBuildCtx<'_>, primary_analyze: bool) -> CaptionedGr
     let rs_id = resolve_result_sheet_for_shortcut(app, true);
     let on_result_sheet = rs_id.is_some();
     let rs_is_imported = rs_id.as_ref().and_then(|id| doc.result_sheet(id)).is_some_and(curvebook_doc::ResultSheet::is_imported);
-    let edit_en = ctx.modal_enabled && on_result_sheet && !rs_is_imported;
+    let rs_is_frozen = rs_id.as_ref().and_then(|id| doc.result_sheet(id)).is_some_and(|rs| rs.frozen);
+    let edit_en = ctx.modal_enabled && on_result_sheet && !rs_is_imported && !rs_is_frozen;
     let edit_reason = if !ctx.modal_enabled {
         Some("modal dialog is active")
     } else if !on_result_sheet {
         Some("Open a ResultSheet to edit analysis parameters")
     } else if rs_is_imported {
         Some("imported result snapshots are read-only")
+    } else if rs_is_frozen {
+        Some("Result sheet is frozen (unfreeze to edit or recalculate)")
     } else {
         None
     };
@@ -261,13 +265,13 @@ fn analysis_group(ctx: &GroupBuildCtx<'_>, primary_analyze: bool) -> CaptionedGr
                 IconId::GitFork,
                 tr(locale, "toolbar.data_analyzed"),
                 "analysis.retargetData",
-                ctx.modal_enabled && on_result_sheet,
+                ctx.modal_enabled && on_result_sheet && !rs_is_frozen,
             ),
         );
         retarget_spec.retarget_sheet_id = rs_id.clone();
         let retarget_btn = BandItemSpec::flat(retarget_spec);
 
-        let recalc_enabled = on_result_sheet && !rs_is_imported;
+        let recalc_enabled = on_result_sheet && !rs_is_imported && !rs_is_frozen;
         let recalc_opts = b
             .ui_act_with(
                 "toolbar.recalculate.options",

@@ -688,12 +688,8 @@ const fn cmd_aliases(commands: &'static [&'static str], pairs: &'static [AliasPa
     CommandAliasEntry { commands, pairs, extra_pairs: &[] }
 }
 
-const fn cmd_aliases_with_extra(
-    commands: &'static [&'static str],
-    pairs: &'static [AliasPair],
-    extra_pairs: &'static [AliasPair],
-) -> CommandAliasEntry {
-    CommandAliasEntry { commands, pairs, extra_pairs }
+const fn cmd_aliases_with_extra(cmds: &'static [&'static str], p: &'static [AliasPair], e: &'static [AliasPair]) -> CommandAliasEntry {
+    CommandAliasEntry { commands: cmds, pairs: p, extra_pairs: e }
 }
 
 const TOP_LEVEL_COMMAND_ALIASES: &[CommandAliasEntry] = &[
@@ -717,7 +713,8 @@ const TOP_LEVEL_COMMAND_ALIASES: &[CommandAliasEntry] = &[
         ],
         SHEET_ID_BASIC,
     ),
-    cmd_aliases(&["project.inspect", "sheet.delete", "sheet.freeze", "sheet.unfreeze", "table.exclusionAuditReport"], SHEET_ID_BOTH),
+    cmd_aliases(&["project.inspect", "sheet.delete", "sheet.freeze", "sheet.unfreeze"], SHEET_ID_BOTH),
+    cmd_aliases(&["sheet.setColorTag", "table.exclusionAuditReport"], SHEET_ID_BOTH),
     cmd_aliases(&["file.new", "project.new"], &[("name", "title")]),
     cmd_aliases(
         &["project.open"],

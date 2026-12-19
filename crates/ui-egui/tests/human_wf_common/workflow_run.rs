@@ -1256,6 +1256,9 @@ fn assert_all_results_up_to_date(doc: &ProjectDocument, wf_id: &str, phase: &str
             ResultStatus::ImportedStale => {
                 return Err(format!("{wf_id}: `{phase}` found ImportedStale ResultSheet `{}`", rs.id.as_str()));
             }
+            ResultStatus::FrozenStale => {
+                return Err(format!("{wf_id}: `{phase}` found FrozenStale ResultSheet `{}`", rs.id.as_str()));
+            }
             ResultStatus::Dirty => {
                 return Err(format!("{wf_id}: `{phase}` found Dirty ResultSheet `{}`", rs.id.as_str()));
             }
