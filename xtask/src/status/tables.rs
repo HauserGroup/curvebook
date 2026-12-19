@@ -189,3 +189,68 @@ fn check_doc_count_parity(root: &Path, live_engine: Option<usize>, live_ui: Opti
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{cell_contains_number, check_doc_count_parity, check_live_status_metrics};
+    use crate::scan_util::test_support::TestDir;
+
+    #[test]
+    fn cell_contains_number_enforces_column_two_and_digit_boundaries() {
+        assert!(cell_contains_number("| UI command catalog | `42` entries |", "42"));
+        assert!(cell_contains_number("| UI command catalog | 42 |", "42"));
+        assert!(!cell_contains_number("| UI command catalog | `142` entries |", "42"));
+        assert!(!cell_contains_number("| UI command catalog | `420` entries |", "42"));
+        assert!(!cell_contains_number("| 42 | no number here |", "42"));
+    }
+
+    #[test]
+    fn check_doc_count_parity_flags_mismatches_and_accepts_synced_docs() {
+        let dir = TestDir::new("status-doc-parity");
+        dir.write("docs/commands.md", "Registered commands: 10\n");
+        dir.write("AGENTS.md", "Engine has `128` commands and `50` entries.\n");
+        dir.write("docs/control-protocol.md", "Supports `32` synced `UI_COMMANDS`.\n");
+
+        let mut violations = Vec::new();
+        check_doc_count_parity(dir.path(), Some(20), Some(40), &mut violations);
+        assert!(violations.iter().any(|v| v.path == "docs/commands.md" && v.reason.contains("Registered commands: 20")), "{violations:?}");
+        assert!(violations.iter().any(|v| v.path == "AGENTS.md" && v.reason.contains("engine command count")), "{violations:?}");
+        assert!(violations.iter().any(|v| v.path == "AGENTS.md" && v.reason.contains("UI_COMMANDS")), "{violations:?}");
+        assert!(violations.iter().any(|v| v.path == "docs/control-protocol.md" && v.reason.contains("`40` synced `UI_COMMANDS`")), "{violations:?}");
+
+        dir.write("docs/commands.md", "Registered commands: 20\n");
+        dir.write("AGENTS.md", "Engine commands and UI entries stay synced.\n");
+        dir.write("docs/control-protocol.md", "Supports `40` synced `UI_COMMANDS`.\n");
+        let mut clean = Vec::new();
+        check_doc_count_parity(dir.path(), Some(20), Some(40), &mut clean);
+        assert!(clean.is_empty(), "{clean:?}");
+    }
+
+    #[test]
+    fn check_live_status_metrics_detects_missing_sections_and_count_drift() {
+        let dir = TestDir::new("status-live-metrics");
+        dir.write(
+            "crates/ui-egui/src/menus/ui_commands.rs",
+            "pub const UI_COMMANDS: &[UiCommandSpec] = &[UiCommandSpec { id: \"a\" }, UiCommandSpec { id: \"b\" }];\n",
+        );
+        dir.write("docs/commands.md", "Registered commands: 0\n");
+        dir.write("AGENTS.md", "No hardcoded counts here.\n");
+        dir.write("docs/control-protocol.md", "Supports all synced `UI_COMMANDS`.\n");
+
+        let bad_status = concat!(
+            "## Verified Capabilities & Headline Numbers\n",
+            "| Capability | Details |\n|---|---|\n",
+            "| Engine command registry | `0` commands |\n",
+            "| UI command catalog | `99` entries |\n",
+            "| Platform, `R0` alignment & Zero Telemetry | `1` packages |\n",
+        );
+        let violations = check_live_status_metrics(dir.path(), bad_status);
+        assert!(violations.iter().any(|v| v.reason.contains("## Known Limits")), "{violations:?}");
+        assert!(violations.iter().any(|v| v.reason.contains("UI command catalog row does not report live count `2`")), "{violations:?}");
+        assert!(violations.iter().any(|v| v.reason.contains("Platform/R0 row does not report live")), "{violations:?}");
+
+        let empty_violations = check_live_status_metrics(dir.path(), "");
+        assert!(empty_violations.iter().any(|v| v.reason.contains("missing `Engine command registry` row")), "{empty_violations:?}");
+        assert!(empty_violations.iter().any(|v| v.reason.contains("missing `UI command catalog` row")), "{empty_violations:?}");
+    }
+}
