@@ -64,7 +64,7 @@ pub(super) fn render_print_modal(
                 ui.label(egui::RichText::new(sheet_summary).color(tokens.text_muted));
                 ui.add_space(4.0);
             }
-            ui.label(egui::RichText::new("Printer Queue").strong());
+            ui.label(egui::RichText::new(tr(locale, "print.printer_queue")).strong());
             ui.horizontal_wrapped(|ui| {
                 ui.set_max_width(body_w);
                 if app_button(
@@ -115,7 +115,7 @@ pub(super) fn render_print_modal(
                 step_per_pt: 0.25,
                 decimals: 0,
                 allow_unit_switch: false,
-                ..ScrubUnitFieldConfig::new("print.copies", "Copies", 1.0, 999.0)
+                ..ScrubUnitFieldConfig::new("print.copies", tr(locale, "print.copies"), 1.0, 999.0)
             };
             let c_out = render_scrub_unit_field(ui, f64::from(pd.copies), &mut state.print_copies_spinner, copies_cfg, tokens, meta);
             if let Some(val) = c_out.committed_value {
@@ -128,7 +128,7 @@ pub(super) fn render_print_modal(
                 step_per_pt: 1.0,
                 decimals: 0,
                 allow_unit_switch: false,
-                ..ScrubUnitFieldConfig::new("print.scale_percent", "Physical Scale", 10.0, 400.0)
+                ..ScrubUnitFieldConfig::new("print.scale_percent", tr(locale, "print.physical_scale"), 10.0, 400.0)
             };
             let s_out = render_scrub_unit_field(ui, pd.job.scale_percent, &mut state.print_scale_spinner, scale_cfg, tokens, meta);
             if let Some(val) = s_out.committed_value {
@@ -157,7 +157,7 @@ pub(super) fn render_print_modal(
                     max_pt: 36.0,
                     step_pt: 0.5,
                     enabled: crops,
-                    disabled_reason: (!crops).then_some("Enable Crop Marks first to configure bleed"),
+                    disabled_reason: (!crops).then(|| tr(locale, "print.bleed_disabled_reason")),
                 },
                 &mut state.print_bleed_spinner,
                 tokens,
@@ -172,7 +172,9 @@ pub(super) fn render_print_modal(
             ui.horizontal_wrapped(|ui| {
                 ui.set_max_width(body_w);
                 ui.label(tr(normalize_locale(&app.locale), "w5.export.colorspace"));
-                for (lbl, cs) in [("sRGB", PdfColorSpace::Srgb), ("CMYK", PdfColorSpace::Cmyk), ("Grayscale", PdfColorSpace::Grayscale)] {
+                for (lbl, cs) in
+                    [("sRGB", PdfColorSpace::Srgb), ("CMYK", PdfColorSpace::Cmyk), (tr(locale, "inspector.cvd.grayscale"), PdfColorSpace::Grayscale)]
+                {
                     if app_button(
                         ui,
                         meta,

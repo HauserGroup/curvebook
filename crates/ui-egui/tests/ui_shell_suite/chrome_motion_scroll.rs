@@ -626,3 +626,182 @@ fn accesskit_ui_inspect_on_inspector_and_command_palette_meets_section_9_1() -> 
     assert!(pal_missing_reason.is_empty(), "§9.1: disabled palette rows missing disabled_reason: {pal_missing_reason:?}");
     Ok(())
 }
+
+#[test]
+fn accesskit_data_grid_and_results_view_expose_grid_row_and_cell_indices() -> Result<(), String> {
+    use egui::accesskit::Role as AkRole;
+    use std::collections::HashMap;
+
+    let mut app = ShellFixture::rich_workspace_app();
+    // Add an XY table with X error subcolumns (`MeanSdN`) so we also verify `SP1.2` non-`±` header labels.
+    app.execute_command(
+        "sheet.createData",
+        json!({
+            "kind": "xy",
+            "title": "Dose Response",
+            "x_mode": curvebook_doc::XColumnMode::Numbers { subcolumn_mode: curvebook_doc::SubcolumnMode::MeanSdN },
+            "subcolumn_mode": curvebook_doc::SubcolumnMode::Single,
+            "cols": 2,
+            "rows": 3
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    let xy_id = app.document().data_sheets.last().ok_or("missing created XY sheet")?.id.as_str().to_owned();
+    app.execute_command("sheet.select", json!({ "sheet_id": xy_id })).map_err(|e| e.to_string())?;
+    app.sync_views();
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_driver_font_definitions());
+    ctx.enable_accesskit();
+    let vp = vec2(1280.0, 800.0);
+    let mut last_update = None;
+    for step in 0..3 {
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vp)), time: Some(f64::from(step) * 0.05), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| {
+            let mut views = std::mem::take(&mut app.egui_views);
+            let mut meta = FrameInspectMeta::default();
+            let mut intents = PendingUiIntents::default();
+            let _ = render_egui_shell_frame(ui, &app, &mut views, &mut meta, &mut intents);
+            app.egui_views = views;
+        });
+        out.textures_delta.clear();
+        last_update = out.platform_output.accesskit_update.take();
+    }
+    let upd = last_update.ok_or("missing data_grid accesskit_update")?;
+    let by_id: HashMap<_, _> = upd.nodes.iter().map(|(id, node)| (*id, node)).collect();
+    let grid_nodes: Vec<_> = upd.nodes.iter().filter(|(_, n)| n.role() == AkRole::Grid).collect();
+    assert!(!grid_nodes.is_empty(), "I9.5: data_grid must emit a Role::Grid container");
+    assert!(
+        grid_nodes.iter().any(|(_, n)| n.row_count().is_some_and(|r| r >= 4) && n.column_count().is_some_and(|c| c >= 3)),
+        "I9.5: Role::Grid must report row_count and column_count"
+    );
+    let row_nodes: Vec<_> = upd.nodes.iter().filter(|(_, n)| n.role() == AkRole::Row && n.row_index().is_some()).collect();
+    assert!(row_nodes.len() >= 3, "I9.5: data_grid must emit Role::Row containers with row_index, got {}", row_nodes.len());
+    let grid_has_row_child = grid_nodes.iter().any(|(_, g)| g.children().iter().any(|cid| by_id.get(cid).is_some_and(|c| c.role() == AkRole::Row)));
+    assert!(grid_has_row_child, "I9.5: Role::Grid must contain Role::Row children");
+
+    let indexed_col_hdrs =
+        upd.nodes.iter().filter(|(_, n)| n.role() == AkRole::ColumnHeader && n.row_index().is_some() && n.column_index().is_some()).count();
+    let indexed_row_hdrs =
+        upd.nodes.iter().filter(|(_, n)| n.role() == AkRole::RowHeader && n.row_index().is_some() && n.column_index() == Some(0)).count();
+    let indexed_cells = upd.nodes.iter().filter(|(_, n)| n.role() == AkRole::Cell && n.row_index().is_some() && n.column_index().is_some()).count();
+    assert!(indexed_col_hdrs >= 3, "I9.5: expected indexed ColumnHeader nodes, got {indexed_col_hdrs}");
+    assert!(indexed_row_hdrs >= 2, "I9.5: expected indexed RowHeader nodes, got {indexed_row_hdrs}");
+    assert!(indexed_cells >= 4, "I9.5: expected indexed Cell nodes, got {indexed_cells}");
+    assert!(!upd.nodes.iter().any(|(_, n)| n.label().is_some_and(|l| l.contains("±X Error"))), "SP1.2: bare ±X Error header label must not appear");
+    assert!(
+        upd.nodes.iter().any(|(_, n)| n.label().is_some_and(|l| l.contains("X (SD)"))),
+        "SP1.2: MeanSdN X error header must name explicit error metric `X (SD)`"
+    );
+
+    // Switch to a ResultSheet and verify Role::Grid + Role::Row + indexed cells/headers (`I9.5`).
+    let rs_id = app.document().result_sheets.first().ok_or("missing fixture ResultSheet")?.id.as_str().to_owned();
+    app.execute_command("sheet.select", json!({ "sheet_id": rs_id })).map_err(|e| e.to_string())?;
+    app.sync_views();
+    let mut rs_update = None;
+    for step in 3..6 {
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vp)), time: Some(f64::from(step) * 0.05), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| {
+            let mut views = std::mem::take(&mut app.egui_views);
+            let mut meta = FrameInspectMeta::default();
+            let mut intents = PendingUiIntents::default();
+            let _ = render_egui_shell_frame(ui, &app, &mut views, &mut meta, &mut intents);
+            app.egui_views = views;
+        });
+        out.textures_delta.clear();
+        rs_update = out.platform_output.accesskit_update.take();
+    }
+    let rs_upd = rs_update.ok_or("missing results_view accesskit_update")?;
+    let rs_by_id: HashMap<_, _> = rs_upd.nodes.iter().map(|(id, node)| (*id, node)).collect();
+    let rs_grids: Vec<_> = rs_upd.nodes.iter().filter(|(_, n)| n.role() == AkRole::Grid).collect();
+    assert!(!rs_grids.is_empty(), "I9.5: results_view must emit Role::Grid");
+    assert!(
+        rs_grids.iter().any(|(_, g)| g.children().iter().any(|cid| rs_by_id.get(cid).is_some_and(|c| c.role() == AkRole::Row))),
+        "I9.5: results_view Role::Grid must contain Role::Row children"
+    );
+    assert!(
+        rs_upd.nodes.iter().any(|(_, n)| n.role() == AkRole::Cell && n.row_index().is_some() && n.column_index().is_some()),
+        "I9.5: results_view cells must carry row_index and column_index"
+    );
+    Ok(())
+}
+
+#[test]
+fn modal_escape_restores_opener_focus_and_hygiene_invariants_hold() -> Result<(), String> {
+    let mut app = ShellFixture::rich_workspace_app();
+    app.execute_command("sheet.select", json!({ "sheet_id": "gs-xy" })).map_err(|e| e.to_string())?;
+    app.sync_views();
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_driver_font_definitions());
+    let vp = vec2(1280.0, 800.0);
+
+    // 1. Settle workspace and capture a real workspace widget ID (`status.zoom.fit`), then focus it.
+    let mut last_meta = FrameInspectMeta::default();
+    for step in 0..2 {
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vp)), time: Some(f64::from(step) * 0.05), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| {
+            let mut views = std::mem::take(&mut app.egui_views);
+            let mut meta = FrameInspectMeta::default();
+            let mut intents = PendingUiIntents::default();
+            let _ = render_egui_shell_frame(ui, &app, &mut views, &mut meta, &mut intents);
+            app.egui_views = views;
+            last_meta = meta;
+        });
+        out.textures_delta.clear();
+    }
+    let opener_id = last_meta.find_by_widget_id("status.zoom.fit").ok_or("missing status.zoom.fit opener")?.egui_id;
+    ctx.memory_mut(|m| m.request_focus(opener_id));
+
+    // Render one non-modal frame with opener focused so opener is recorded.
+    let raw_focused = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vp)), time: Some(0.15), ..Default::default() };
+    let mut out = ctx.run_ui(raw_focused, |ui| {
+        let mut views = std::mem::take(&mut app.egui_views);
+        let mut meta = FrameInspectMeta::default();
+        let mut intents = PendingUiIntents::default();
+        let _ = render_egui_shell_frame(ui, &app, &mut views, &mut meta, &mut intents);
+        app.egui_views = views;
+    });
+    out.textures_delta.clear();
+    assert!(ctx.memory(|m| m.has_focus(opener_id)), "opener must hold focus before modal opens");
+
+    // 2. Open Preferences modal (`app_modals`), move focus away, then press Escape.
+    let shortcuts_snap = app.shortcuts.clone();
+    app.egui_views.app_modals.open_preferences(&shortcuts_snap, None);
+    let raw_open = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vp)), time: Some(0.20), ..Default::default() };
+    let mut out = ctx.run_ui(raw_open, |ui| {
+        let mut views = std::mem::take(&mut app.egui_views);
+        let mut meta = FrameInspectMeta::default();
+        let mut intents = PendingUiIntents::default();
+        let _ = render_egui_shell_frame(ui, &app, &mut views, &mut meta, &mut intents);
+        app.egui_views = views;
+    });
+    out.textures_delta.clear();
+    ctx.memory_mut(|m| m.request_focus(egui::Id::unique("temp_inside_prefs_modal")));
+
+    let raw_esc = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vp)),
+        time: Some(0.25),
+        events: vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+        ..Default::default()
+    };
+    let mut esc_intents = PendingUiIntents::default();
+    let mut out = ctx.run_ui(raw_esc, |ui| {
+        let mut views = std::mem::take(&mut app.egui_views);
+        let mut meta = FrameInspectMeta::default();
+        let _ = render_egui_shell_frame(ui, &app, &mut views, &mut meta, &mut esc_intents);
+        app.egui_views = views;
+    });
+    out.textures_delta.clear();
+    let _ = esc_intents.commit_all_if_settled(&mut app, false);
+    assert!(!app.egui_views.app_modals.preferences_open, "Escape must close Preferences modal");
+    assert!(ctx.memory(|m| m.has_focus(opener_id)), "I3.2: Escape must restore focus to opener widget");
+
+    // 3. Verify localized hygiene strings (`status.zoom.fit_tooltip` has no leaked command ID,
+    // and `inspector.cvd.normal` replaces ad-hoc zh-CN override).
+    let fit_tip = curvebook_ui_egui::tr("en", "status.zoom.fit_tooltip");
+    assert!(!fit_tip.contains("ui.zoom.fitSheet"), "I6.8: fit tooltip must not leak internal command ID: {fit_tip}");
+    assert_eq!(fit_tip, "Fit canvas to viewport");
+    assert_eq!(curvebook_ui_egui::tr("zh-CN", "inspector.cvd.normal"), "正常");
+    Ok(())
+}

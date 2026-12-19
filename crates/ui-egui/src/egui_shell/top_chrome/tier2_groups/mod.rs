@@ -191,7 +191,7 @@ impl<'a> CommandDropdownBuilder<'a> {
             } else if !cmd.is_empty() && !doc_en {
                 command_disabled_reason_for_app(self.app, cmd)
             } else {
-                "Command unavailable"
+                crate::tr(&self.app.locale, "toolbar.command_unavailable")
             }
         });
         BandItemSpec::flat(make_ui_action(
@@ -211,7 +211,7 @@ impl<'a> CommandDropdownBuilder<'a> {
             } else if !cmd.is_empty() && !doc_en {
                 command_disabled_reason_for_app(self.app, cmd)
             } else {
-                "Command unavailable"
+                crate::tr(&self.app.locale, "toolbar.command_unavailable")
             }
         });
         BandItemSpec::flat(make_engine_action(

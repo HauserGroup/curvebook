@@ -78,6 +78,11 @@ pub(super) fn render_mv_tier2_role_chip(
     }
     let acc = format!("Variable {} role: {label}", var.title);
     resp.widget_info(move || WidgetInfo::labeled(egui::Role::Button, !blocked, acc.clone()));
+    let (span_flat_start, _) = mctx.geom.col_span_flat(col);
+    ui.ctx().accesskit_node_builder(resp.id, |node| {
+        node.set_row_index(1);
+        node.set_column_index(mctx.a11y.data_col_offset + mctx.geom.x_subcols + span_flat_start);
+    });
     record_meta_with_unclipped_if_enabled(
         ui,
         fstate.meta,

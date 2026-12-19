@@ -40,7 +40,10 @@ pub use controls::{
     StatusBadgeCue, StatusBadgeSpec, StatusBadgeTone, icon_button, icon_button_info, layout_button, orientation_button, paint_icon_button_named,
     paint_icon_button_state, paint_rail_toggle_button, status_badge,
 };
-pub use focus_shortcuts::{is_text_edit_focused, should_suppress_window_shortcut_for_focus};
+pub use focus_shortcuts::{
+    capture_modal_opener_focus, capture_popover_opener, clear_popover_opener, is_text_edit_focused, record_non_modal_focus,
+    restore_modal_opener_focus, restore_modal_opener_focus_on_dismiss, restore_popover_opener, should_suppress_window_shortcut_for_focus,
+};
 #[allow(unused_imports)]
 pub use gallery::{
     GalleryItemSpec, GalleryMoreSpec, GalleryOutput, GalleryWellSpec, PopoverGallerySpec, measure_gallery_more_width, popover_gallery,

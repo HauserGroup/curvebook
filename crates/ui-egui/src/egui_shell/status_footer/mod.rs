@@ -453,8 +453,8 @@ fn render_footer_trailing_controls(
                     FooterChipSpec {
                         label: "",
                         icon: Some(IconId::Plus),
-                        a11y_label: Some("Increase gallery thumbnail size"),
-                        tooltip: "Increase gallery thumbnail size",
+                        a11y_label: Some(tr(&app.locale, "status.gallery.zoom_in")),
+                        tooltip: tr(&app.locale, "status.gallery.zoom_in"),
                         max_w: 24.0,
                         min_w: 24.0,
                         monospace: false,
@@ -464,7 +464,7 @@ fn render_footer_trailing_controls(
                         widget_id: "status.zoom.in",
                         role: "button",
                         command_id: None,
-                        disabled_reason: (cur_w >= GALLERY_MAX_ZOOM_PT - 0.5).then_some("at maximum gallery zoom"),
+                        disabled_reason: (cur_w >= GALLERY_MAX_ZOOM_PT - 0.5).then(|| tr(&app.locale, "status.gallery.zoom_max_reason")),
                     },
                     meta,
                 )
@@ -481,7 +481,7 @@ fn render_footer_trailing_controls(
                     label: &zpct,
                     icon: None,
                     a11y_label: None,
-                    tooltip: "Choose gallery zoom percentage",
+                    tooltip: tr(&app.locale, "status.gallery.zoom_menu_tip"),
                     max_w: 48.0,
                     min_w: 48.0,
                     monospace: true,
@@ -509,8 +509,8 @@ fn render_footer_trailing_controls(
                     FooterChipSpec {
                         label: "",
                         icon: Some(IconId::Minus),
-                        a11y_label: Some("Decrease gallery thumbnail size"),
-                        tooltip: "Decrease gallery thumbnail size",
+                        a11y_label: Some(tr(&app.locale, "status.gallery.zoom_out")),
+                        tooltip: tr(&app.locale, "status.gallery.zoom_out"),
                         max_w: 24.0,
                         min_w: 24.0,
                         monospace: false,
@@ -520,7 +520,7 @@ fn render_footer_trailing_controls(
                         widget_id: "status.zoom.out",
                         role: "button",
                         command_id: None,
-                        disabled_reason: (cur_w <= GALLERY_MIN_ZOOM_PT + 0.5).then_some("at minimum gallery zoom"),
+                        disabled_reason: (cur_w <= GALLERY_MIN_ZOOM_PT + 0.5).then(|| tr(&app.locale, "status.gallery.zoom_min_reason")),
                     },
                     meta,
                 )
@@ -539,10 +539,10 @@ fn render_footer_trailing_controls(
                     ui,
                     ctx_in.tokens,
                     FooterChipSpec {
-                        label: tr_or_fallback(&app.locale, "status.zoom.fit", "Fit"),
+                        label: tr(&app.locale, "status.zoom.fit"),
                         icon: None,
                         a11y_label: None,
-                        tooltip: "Fit canvas to viewport (ui.zoom.fitSheet)",
+                        tooltip: tr(&app.locale, "status.zoom.fit_tooltip"),
                         max_w: 84.0,
                         min_w: 36.0,
                         monospace: false,
@@ -568,8 +568,8 @@ fn render_footer_trailing_controls(
                     FooterChipSpec {
                         label: "",
                         icon: Some(IconId::Plus),
-                        a11y_label: Some("Zoom in"),
-                        tooltip: "Zoom in",
+                        a11y_label: Some(tr(&app.locale, "status.zoom.in")),
+                        tooltip: tr(&app.locale, "status.zoom.in"),
                         max_w: 24.0,
                         min_w: 24.0,
                         monospace: false,
@@ -579,7 +579,7 @@ fn render_footer_trailing_controls(
                         widget_id: "status.zoom.in",
                         role: "button",
                         command_id: None,
-                        disabled_reason: (zoom >= 7.99).then_some("at maximum zoom"),
+                        disabled_reason: (zoom >= 7.99).then(|| tr(&app.locale, "status.zoom.max_reason")),
                     },
                     meta,
                 )
@@ -596,7 +596,7 @@ fn render_footer_trailing_controls(
                     label: &zpct,
                     icon: None,
                     a11y_label: None,
-                    tooltip: "Choose zoom level or Fit",
+                    tooltip: tr(&app.locale, "status.zoom.menu_tip"),
                     max_w: 48.0,
                     min_w: 48.0,
                     monospace: true,
@@ -624,8 +624,8 @@ fn render_footer_trailing_controls(
                     FooterChipSpec {
                         label: "",
                         icon: Some(IconId::Minus),
-                        a11y_label: Some("Zoom out"),
-                        tooltip: "Zoom out",
+                        a11y_label: Some(tr(&app.locale, "status.zoom.out")),
+                        tooltip: tr(&app.locale, "status.zoom.out"),
                         max_w: 24.0,
                         min_w: 24.0,
                         monospace: false,
@@ -635,7 +635,7 @@ fn render_footer_trailing_controls(
                         widget_id: "status.zoom.out",
                         role: "button",
                         command_id: None,
-                        disabled_reason: (zoom <= 0.11).then_some("at minimum zoom"),
+                        disabled_reason: (zoom <= 0.11).then(|| tr(&app.locale, "status.zoom.min_reason")),
                     },
                     meta,
                 )
@@ -662,7 +662,7 @@ fn render_footer_trailing_controls(
                     label: rulers_lbl,
                     icon: Some(IconId::Ruler),
                     a11y_label: Some(rulers_lbl),
-                    tooltip: "Toggle page rulers & margin guides",
+                    tooltip: tr(&app.locale, "status.rulers.tip"),
                     max_w: 88.0,
                     min_w: 26.0,
                     monospace: false,
@@ -689,7 +689,7 @@ fn render_footer_trailing_controls(
             let short_lbl = preview_filter_short_label(filter);
             let is_icon_only = flags.collapse.preview_filter == PreviewFilterCollapse::IconOnly;
             let lbl = if is_icon_only { "" } else { short_lbl };
-            let tip = format!("Color Vision & Print Preview: {short_lbl}");
+            let tip = tr(&app.locale, "status.preview_filter.tip").replace("{label}", short_lbl);
             let pf_resp = draw_footer_chip(
                 ui,
                 ctx_in.tokens,
@@ -729,7 +729,7 @@ fn render_footer_trailing_controls(
                     label: &perf_label,
                     icon: None,
                     a11y_label: Some(&perf_label),
-                    tooltip: "Frame & raster performance telemetry (CURVEBOOK_PERF_HUD=1)",
+                    tooltip: tr(&app.locale, "status.perf_hud.tip"),
                     max_w: 248.0,
                     min_w: 160.0,
                     monospace: true,
@@ -1151,7 +1151,7 @@ fn render_status_chip_context_menu(
     entries.push(ActionMenuEntry::Item(ActionMenuItem::menu_item(&copy_wid, copy_lbl)));
     let recent_idx = if payloads.recent_notices.is_some() {
         let idx = entries.len();
-        entries.push(ActionMenuEntry::Item(ActionMenuItem::menu_item(&copy_recent_wid, "Copy recent notices")));
+        entries.push(ActionMenuEntry::Item(ActionMenuItem::menu_item(&copy_recent_wid, tr(tokens.locale, "status.notices.copy_recent"))));
         Some(idx)
     } else {
         None

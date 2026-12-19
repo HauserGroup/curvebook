@@ -33,6 +33,7 @@ mod file_dialog_adapter;
 mod gpu_startup;
 mod intent_dispatch;
 mod scale_and_app;
+mod window_switcher;
 #[cfg(any(target_os = "windows", test))]
 mod windows_display_gpu;
 
@@ -732,102 +733,6 @@ impl CurveBookNativeApp {
         {
             self.mac_menu.last_mac_menu_fingerprint = None;
         }
-    }
-
-    /// Returns `true` when the multi-window switcher strip is currently displayed (`window_count() > 1`).
-    #[must_use]
-    pub fn is_window_switcher_visible(&self) -> bool {
-        self.runtime.window_count() > 1
-    }
-
-    /// Returns `(switch_button_rect, close_button_rect)` in logical points for `window_id` from the last rendered frame.
-    #[must_use]
-    pub fn window_switcher_button_rects(&self, window_id: DesktopWindowId) -> Option<(egui::Rect, egui::Rect)> {
-        self.frame.window_switcher_rects.get(&window_id).copied()
-    }
-
-    fn window_switcher_labels(win: &crate::desktop_host::DesktopWindowSession, win_id: DesktopWindowId) -> (String, String) {
-        let base_name = win
-            .app()
-            .session()
-            .file_path()
-            .and_then(|p| p.file_name())
-            .and_then(|n| n.to_str())
-            .map_or_else(|| format!("Untitled {}", win_id.0), ToOwned::to_owned);
-        let dirty_mark = if win.has_unsaved_changes() { " *" } else { "" };
-        let recovered_mark = if win.recovered_from_crash() { " [Recovered]" } else { "" };
-        (format!("{base_name}{dirty_mark}{recovered_mark}"), base_name)
-    }
-
-    fn apply_window_switcher_action(&mut self, ctx: &egui::Context, switch_target: Option<DesktopWindowId>, close_target: Option<DesktopWindowId>) {
-        if let Some(target_id) = switch_target {
-            if let Some(prev_id) = self.runtime.focused_window_id()
-                && prev_id != target_id
-                && self.flush_pending_studio_edit(prev_id).is_err()
-            {
-                ctx.request_repaint();
-                return;
-            }
-            if let Ok(changed) = self.runtime.focus_window(target_id)
-                && changed
-            {
-                self.lifecycle.close_dialog_open = false;
-                self.lifecycle.quit_in_progress = false;
-                self.on_active_window_switched();
-            }
-            ctx.request_repaint();
-        }
-        if let Some(target_id) = close_target {
-            self.lifecycle.quit_in_progress = false;
-            if self.flush_pending_studio_edit(target_id).is_err() {
-                ctx.request_repaint();
-                return;
-            }
-            match self.runtime.dispatch(DesktopHostEvent::WindowCloseRequested { window_id: target_id, force: false }) {
-                Ok(outcome) => self.apply_close_outcome(Some(ctx), &outcome),
-                Err(err) => {
-                    self.set_window_notice(target_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("window.close"))))
-                }
-            }
-            ctx.request_repaint();
-        }
-    }
-
-    fn render_window_switcher_strip(&mut self, ui: &mut egui::Ui) {
-        self.frame.window_switcher_rects.clear();
-        if self.runtime.window_count() <= 1 {
-            return;
-        }
-        let ids = self.runtime.window_ids();
-        let focused_id = self.runtime.focused_window_id();
-        let mut switch_target: Option<DesktopWindowId> = None;
-        let mut close_target: Option<DesktopWindowId> = None;
-
-        egui::Panel::top("desktop.window_switcher").exact_size(26.0).show(ui, |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.label(egui::RichText::new(format!("Windows ({}):", ids.len())).small().strong());
-                for win_id in ids {
-                    let Ok(win) = self.runtime.window(win_id) else {
-                        continue;
-                    };
-                    let (label, base_name) = Self::window_switcher_labels(win, win_id);
-                    let is_focused = focused_id == Some(win_id);
-
-                    let switch_btn = egui::Button::new(egui::RichText::new(&label).small()).selected(is_focused);
-                    let switch_resp = ui.add(switch_btn);
-                    if switch_resp.clicked() {
-                        switch_target = Some(win_id);
-                    }
-                    let close_resp = ui.small_button("×").on_hover_text(format!("Close {base_name}"));
-                    if close_resp.clicked() {
-                        close_target = Some(win_id);
-                    }
-                    self.frame.window_switcher_rects.insert(win_id, (switch_resp.rect, close_resp.rect));
-                }
-            });
-        });
-
-        self.apply_window_switcher_action(ui.ctx(), switch_target, close_target);
     }
 
     fn focus_and_prompt_unsaved(&mut self, ctx: Option<&egui::Context>, window_id: DesktopWindowId) {

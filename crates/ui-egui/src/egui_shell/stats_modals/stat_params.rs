@@ -870,6 +870,7 @@ pub fn render_stat_params_modal(
             state.show_method_reference = false;
             state.method_reference_focus = None;
         } else {
+            let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
         }
     } else if !wants_kb_before

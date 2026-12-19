@@ -730,7 +730,7 @@ pub(super) fn render_results_view_for_sheet_with_options(
         state.scroll_offset_y = scroll_out.state.clamped_offset().y;
         state.scroll_offset_x = scroll_out.state.clamped_offset().x;
         if scroll_out.content_size.y > scroll_out.inner_rect.height() + 0.5 {
-            let bar_w = ui.spacing().scroll.bar_width.max(10.0);
+            let bar_w = ui.spacing().scroll.bar_width.max(tokens.metrics.scroll_bar_hover_thickness);
             report.scrollbar_rect_pt = Some(Rect::from_min_max(
                 pos2((scroll_out.inner_rect.right() + 2.0).min(body_rect.right()), scroll_out.inner_rect.top()),
                 pos2((scroll_out.inner_rect.right() + 2.0 + bar_w).min(body_rect.right()), scroll_out.inner_rect.bottom()),

@@ -175,7 +175,7 @@ fn try_apply_data_results_initial_ratio(
         }
         return None;
     };
-    let scroll_w = ui.spacing().scroll.allocated_width().max(14.0);
+    let scroll_w = ui.spacing().scroll.allocated_width().max(crate::egui_shell::LayoutMetrics::CANONICAL.scrollbar_gutter_pt());
     let init_ratio = compute_data_results_initial_split_ratio(nat_w, work_width_pt, scroll_w, DATA_RESULTS_PADDING_PT, *results_is_primary);
     views.center_stage.split_ratio_override = Some(init_ratio as f32);
     views.center_stage.last_seen_app_split_ratio = Some(init_ratio);

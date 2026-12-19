@@ -663,7 +663,7 @@ pub(super) fn render_portfolio_gallery(
     });
 
     let scrollbar_rect_pt = (scroll.content_size.y > scroll.inner_rect.height() + 0.5).then(|| {
-        let bar_w = gal_ui.spacing().scroll.bar_width.max(10.0);
+        let bar_w = gal_ui.spacing().scroll.bar_width.max(tokens.metrics.scroll_bar_hover_thickness);
         Rect::from_min_max(
             pos2((scroll.inner_rect.right() + 2.0).min(inner_rect.right()), scroll.inner_rect.top()),
             pos2((scroll.inner_rect.right() + 2.0 + bar_w).min(inner_rect.right()), scroll.inner_rect.bottom()),

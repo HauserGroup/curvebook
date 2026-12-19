@@ -264,6 +264,16 @@ impl MultiGridAuxState {
     }
 }
 
+/// AccessKit container IDs and coordinate offsets for the active data grid (`I9.5`).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct GridA11yAnchors {
+    pub(super) grid_id: egui::Id,
+    pub(super) header_row0_id: egui::Id,
+    pub(super) header_row1_id: Option<egui::Id>,
+    pub(super) header_row_count: usize,
+    pub(super) data_col_offset: usize,
+}
+
 /// Immutable per-frame context shared across unified grid helpers (`R15-GUI-08`).
 pub(super) struct MultiGridCtx<'a> {
     pub(super) app: &'a UiApp,
@@ -276,6 +286,7 @@ pub(super) struct MultiGridCtx<'a> {
     pub(super) pane_focused: bool,
     pub(super) pane_salt: &'static str,
     pub(super) locale: &'a str,
+    pub(super) a11y: GridA11yAnchors,
 }
 
 /// Mutable per-frame state & output handles threaded through unified grid helpers (`R15-GUI-08`).
