@@ -207,6 +207,11 @@ fn assert_clean_section_9_4(driver: &EguiHumanPathDriver<'_, ShellTestState>, la
 }
 
 fn scan_locale_picker_labels<S>(driver: &mut EguiHumanPathDriver<'_, S>) -> Result<BTreeMap<usize, String>, String> {
+    if let Some(toggle) = driver.frame_meta().find_by_widget_id("popup.menu.ui.locale.set.draft_toggle")
+        && toggle.value == Some(json!(false))
+    {
+        driver.click_widget_id("popup.menu.ui.locale.set.draft_toggle")?;
+    }
     let mut seen = BTreeMap::new();
     for step in 0..=4 {
         for idx in 0..LOCALES.len() {

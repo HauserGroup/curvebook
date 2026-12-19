@@ -11,7 +11,7 @@ use serde_json::json;
 use crate::UiApp;
 use crate::egui_shell::ui_kit::{ButtonRole, TooltipSpec, control_stroke, egui_button, show_menu_item_tooltip};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, UiIntent};
-use crate::i18n::{BETA_ACTIVE_LOCALES, locale_picker_label, normalize_locale};
+use crate::i18n::{BETA_ACTIVE_LOCALES, is_draft_translation_locale, locale_picker_label, normalize_locale};
 use crate::inspect::ZLayer;
 use crate::menus::command_disabled_reason_for_app;
 use crate::menus::shortcuts::format_shortcut_for_platform_locale;
@@ -742,6 +742,56 @@ fn render_submenu_variant_items(
     }
 }
 
+struct LocaleOptionCtx<'a> {
+    mctx: MenuRenderCtx<'a>,
+    item: &'a InWindowMenuItemParity,
+    active_canonical: &'a str,
+    disabled_reason: Option<&'static str>,
+    row_height_pt: f32,
+    draft_state_id: egui::Id,
+}
+
+fn render_locale_option_row(
+    ui: &mut egui::Ui,
+    ctx: &LocaleOptionCtx<'_>,
+    idx: usize,
+    loc: &str,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let canonical = normalize_locale(loc);
+    let caption = locale_picker_label(loc);
+    let is_selected = canonical == ctx.active_canonical;
+    let display_caption = if is_selected { format!("✓ {caption}") } else { format!("    {caption}") };
+    let btn = egui_button(ui, display_caption, ButtonRole::Ghost, false).min_size(Vec2::new(0.0, ctx.row_height_pt));
+    let mut opt_resp = ui.add_enabled(ctx.item.enabled, btn);
+    opt_resp = show_menu_item_tooltip(
+        &opt_resp,
+        ctx.mctx.tokens,
+        &caption,
+        false,
+        TooltipSpec { title: &caption, shortcut: None, summary: None, disabled_reason: ctx.disabled_reason },
+    );
+    record_menu_popup_response(
+        ui,
+        &opt_resp,
+        meta,
+        MenuPopupInspect {
+            widget_id: &format!("popup.menu.ui.locale.set.opt.{idx}"),
+            label: &caption,
+            command_id: Some("ui.locale.set"),
+            selected: Some(is_selected),
+            enabled: ctx.item.enabled,
+            disabled_reason: ctx.disabled_reason,
+        },
+    );
+    if opt_resp.clicked() && ctx.item.enabled {
+        ui.ctx().data_mut(|d| d.remove_temp::<bool>(ctx.draft_state_id));
+        push_menu_command_intent(ctx.mctx.app, &ctx.item.command_id, Some(canonical), intents);
+        ui.close();
+    }
+}
+
 fn render_locale_variant_items(
     ui: &mut egui::Ui,
     mctx: MenuRenderCtx<'_>,
@@ -752,36 +802,48 @@ fn render_locale_variant_items(
     intents: &mut PendingUiIntents,
 ) {
     let active_canonical = normalize_locale(mctx.locale);
-    for (idx, &loc) in BETA_ACTIVE_LOCALES.iter().enumerate() {
-        let canonical = normalize_locale(loc);
-        let caption = locale_picker_label(loc);
-        let is_selected = canonical == active_canonical;
-        let display_caption = if is_selected { format!("✓ {caption}") } else { format!("    {caption}") };
-        let btn = egui_button(ui, display_caption, ButtonRole::Ghost, false).min_size(Vec2::new(0.0, row_height_pt));
-        let mut opt_resp = ui.add_enabled(item.enabled, btn);
-        opt_resp = show_menu_item_tooltip(
-            &opt_resp,
-            mctx.tokens,
-            &caption,
-            false,
-            TooltipSpec { title: &caption, shortcut: None, summary: None, disabled_reason },
-        );
-        record_menu_popup_response(
-            ui,
-            &opt_resp,
-            meta,
-            MenuPopupInspect {
-                widget_id: &format!("popup.menu.ui.locale.set.opt.{idx}"),
-                label: &caption,
-                command_id: Some("ui.locale.set"),
-                selected: Some(is_selected),
-                enabled: item.enabled,
-                disabled_reason,
-            },
-        );
-        if opt_resp.clicked() && item.enabled {
-            push_menu_command_intent(mctx.app, &item.command_id, Some(canonical), intents);
-            ui.close();
+    let draft_state_id = egui::Id::unique("cb_menu_locale_draft_languages_expanded");
+    let active_is_draft = is_draft_translation_locale(active_canonical);
+    let mut draft_expanded = ui.ctx().data(|d| d.get_temp::<bool>(draft_state_id)).unwrap_or(active_is_draft);
+    let row_ctx = LocaleOptionCtx { mctx, item, active_canonical, disabled_reason, row_height_pt, draft_state_id };
+
+    if let Some(&en_loc) = BETA_ACTIVE_LOCALES.first() {
+        render_locale_option_row(ui, &row_ctx, 0, en_loc, meta, intents);
+    }
+
+    ui.separator();
+    let draft_lbl = tr(mctx.locale, "menu.locale.draft_languages");
+    let toggle_caption = format!("    {draft_lbl} {}", if draft_expanded { "▾" } else { "▸" });
+    let toggle_btn = egui_button(ui, toggle_caption, ButtonRole::Ghost, false).min_size(Vec2::new(0.0, row_height_pt));
+    let mut toggle_resp = ui.add_enabled(item.enabled, toggle_btn);
+    toggle_resp = show_menu_item_tooltip(
+        &toggle_resp,
+        mctx.tokens,
+        draft_lbl,
+        false,
+        TooltipSpec { title: draft_lbl, shortcut: None, summary: Some(tr(mctx.locale, "prefs.language.draft_languages_note")), disabled_reason },
+    );
+    record_menu_popup_response(
+        ui,
+        &toggle_resp,
+        meta,
+        MenuPopupInspect {
+            widget_id: "popup.menu.ui.locale.set.draft_toggle",
+            label: draft_lbl,
+            command_id: None,
+            selected: Some(draft_expanded),
+            enabled: item.enabled,
+            disabled_reason,
+        },
+    );
+    if toggle_resp.clicked() && item.enabled {
+        draft_expanded = !draft_expanded;
+        ui.ctx().data_mut(|d| d.insert_temp(draft_state_id, draft_expanded));
+    }
+
+    if draft_expanded {
+        for (idx, &loc) in BETA_ACTIVE_LOCALES.iter().enumerate().skip(1) {
+            render_locale_option_row(ui, &row_ctx, idx, loc, meta, intents);
         }
     }
 }
@@ -850,37 +912,43 @@ fn render_menu_leaf_item(
             render_locale_variant_items(ui, mctx, item, disabled_reason, LOCALE_ROW_HEIGHT_PT, meta, intents);
             return;
         }
+        let active_canonical = normalize_locale(mctx.locale);
+        let draft_state_id = egui::Id::unique("cb_menu_locale_draft_languages_expanded");
+        let draft_expanded = ui.ctx().data(|d| d.get_temp::<bool>(draft_state_id)).unwrap_or_else(|| is_draft_translation_locale(active_canonical));
         let sub = ui
             .add_enabled_ui(item.enabled, |ui| {
-                ui.menu_button(&sub_trigger_label, |ui| {
-                    apply_menu_popup_style(ui, mctx.tokens);
-                    let saved_scroll = crate::egui_shell::ui_kit::apply_muted_scroll_visuals(ui, mctx.tokens);
-                    let scroll_out = egui::ScrollArea::vertical()
-                        .id_salt("popup.menu.ui.locale.set")
-                        .animated(false)
-                        .max_height(LOCALE_SCROLL_MAX_H_PT)
-                        .show(ui, |ui| {
-                            saved_scroll.restore(ui);
-                            render_locale_variant_items(ui, mctx, item, disabled_reason, LOCALE_ROW_HEIGHT_PT, meta, intents);
-                        });
-                    saved_scroll.restore(ui);
-                    record_menu_popup_container(
-                        ui,
-                        meta,
-                        MenuPopupContainerInput {
-                            unclipped_rect: scroll_out.inner_rect,
-                            widget_id: "popup.menu.ui.locale.set",
-                            label: &item.label,
-                            command_id: Some("ui.locale.set"),
-                            value: None,
-                            enabled: item.enabled,
-                        },
-                    );
-                })
+                egui::containers::menu::SubMenuButton::new(&sub_trigger_label)
+                    .config(egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside))
+                    .ui(ui, |ui| {
+                        apply_menu_popup_style(ui, mctx.tokens);
+                        let saved_scroll = crate::egui_shell::ui_kit::apply_muted_scroll_visuals(ui, mctx.tokens);
+                        let scroll_out = egui::ScrollArea::vertical()
+                            .id_salt(("popup.menu.ui.locale.set", draft_expanded))
+                            .animated(false)
+                            .min_scrolled_height(if draft_expanded { LOCALE_SCROLL_MAX_H_PT } else { 0.0 })
+                            .max_height(LOCALE_SCROLL_MAX_H_PT)
+                            .show(ui, |ui| {
+                                saved_scroll.restore(ui);
+                                render_locale_variant_items(ui, mctx, item, disabled_reason, LOCALE_ROW_HEIGHT_PT, meta, intents);
+                            });
+                        saved_scroll.restore(ui);
+                        record_menu_popup_container(
+                            ui,
+                            meta,
+                            MenuPopupContainerInput {
+                                unclipped_rect: scroll_out.inner_rect,
+                                widget_id: "popup.menu.ui.locale.set",
+                                label: &item.label,
+                                command_id: Some("ui.locale.set"),
+                                value: None,
+                                enabled: item.enabled,
+                            },
+                        );
+                    })
             })
             .inner;
         let sub_resp = show_menu_item_tooltip(
-            &sub.response,
+            &sub.0,
             mctx.tokens,
             &item.label,
             false,

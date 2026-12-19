@@ -78,14 +78,15 @@ fn catalog_is_strictly_sorted_unique_and_matches_binary_search() {
     }
     for entry in CATALOG {
         for (idx, &locale) in LOCALES.iter().enumerate() {
-            let expected = Some(entry.translations[idx]);
+            let expected = (!entry.translations[idx].trim().is_empty()).then_some(entry.translations[idx]);
             assert_eq!(try_tr(locale, entry.key), expected, "binary-search mismatch for ({locale}, {})", entry.key);
             if let Some(cmd_id) = entry.key.strip_prefix("cmd.") {
                 assert_eq!(try_tr_command(locale, cmd_id), expected, "command binary-search mismatch for ({locale}, {cmd_id})");
             }
             if let Some(syn_id) = entry.key.strip_prefix("syn.") {
                 assert_eq!(try_tr_synonym(locale, syn_id), expected, "synonym binary-search mismatch for ({locale}, {syn_id})");
-                assert_eq!(synonym_for_locale(locale, syn_id), expected, "normalized synonym mismatch for ({locale}, {syn_id})");
+                let expected_syn = expected.or_else(|| try_tr_synonym("en", syn_id));
+                assert_eq!(synonym_for_locale(locale, syn_id), expected_syn, "normalized synonym mismatch for ({locale}, {syn_id})");
             }
         }
     }
@@ -103,7 +104,7 @@ fn beta_active_locales_excludes_rtl_and_falls_back_saved_rtl_prefs_to_english() 
     assert_eq!(BETA_ACTIVE_LOCALES.len(), 15);
     assert_eq!(BETA_ACTIVE_LOCALES, &LOCALES[..15]);
     assert!(BETA_ACTIVE_LOCALES.iter().all(|loc| !is_rtl_locale(loc)));
-    assert_eq!(BETA_ACTIVE_LOCALES.iter().filter(|loc| is_draft_translation_locale(loc)).count(), 12);
+    assert_eq!(BETA_ACTIVE_LOCALES.iter().filter(|loc| is_draft_translation_locale(loc)).count(), 14);
 
     for rtl_tag in ["ar", "ar-EG", "he", "he-IL", "iw", "iw-IL", "fa", "fa-IR", "ur", "ur-PK"] {
         assert!(!is_beta_active_locale(rtl_tag), "{rtl_tag} must not be Beta-active");
@@ -178,4 +179,31 @@ fn verify_command_catalog_coverage_checks_registered_and_rejects_empty_or_missin
     assert!(!catalog_cmds.is_empty());
     let summary = verify_untranslated_report_for_commands(&catalog_cmds).expect("catalog cmd.* entries should verify cleanly");
     assert!(summary.contains("0 missing catalog or command keys"));
+    assert!(summary.contains("draft coverage:"));
+}
+
+#[test]
+fn empty_draft_cells_fall_back_to_english_and_es_da_are_draft_locales() {
+    use super::{is_draft_translation_locale, locale_picker_label, tr_or_fallback};
+
+    assert!(!is_draft_translation_locale("en"));
+    assert!(!is_draft_translation_locale("en-US"));
+    assert_eq!(locale_picker_label("en"), "English (en)");
+
+    for (tag, expected_label) in
+        [("es", "Español (es) [Draft]"), ("es-ES", "Español (es) [Draft]"), ("da", "Dansk (da) [Draft]"), ("da-DK", "Dansk (da) [Draft]")]
+    {
+        assert!(is_draft_translation_locale(tag), "expected `{tag}` to be a draft locale");
+        assert_eq!(locale_picker_label(tag), expected_label);
+    }
+
+    for key in ["menu.locale.draft_languages", "prefs.language.draft_languages", "prefs.language.draft_languages_note"] {
+        let en = try_tr("en", key).expect("English entry must exist for English-only key");
+        assert!(!en.is_empty());
+        for &draft_loc in &LOCALES[1..] {
+            assert_eq!(try_tr(draft_loc, key), None, "expected empty draft cell for ({draft_loc}, {key})");
+            assert_eq!(tr(draft_loc, key), en, "tr({draft_loc}, {key}) must fall back to English");
+            assert_eq!(tr_or_fallback(draft_loc, key, "Caller Fallback"), en, "tr_or_fallback({draft_loc}, {key}) must fall back to English");
+        }
+    }
 }

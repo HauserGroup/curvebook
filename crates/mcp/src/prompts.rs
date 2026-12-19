@@ -248,6 +248,9 @@ pub fn list_prompts() -> Vec<PromptDescriptor> {
         .collect()
 }
 
+const MULTILINGUAL_RESPONSE_GUIDANCE: &str =
+    "\nRespond to the user in their language while keeping canonical CurveBook command IDs, parameter names, and statistical test identifiers clear.";
+
 /// Render a prompt by name and argument map, returning `Err(msg)` for unknown names or invalid
 /// argument types.
 pub fn get_prompt(name: &str, args: &Map<String, Value>) -> Result<PromptGetResult, String> {
@@ -255,7 +258,11 @@ pub fn get_prompt(name: &str, args: &Map<String, Value>) -> Result<PromptGetResu
         return Err(format!("unknown prompt: {name}"));
     };
     reject_unknown_prompt_args(spec.name, args, spec.arguments)?;
-    (spec.builder)(args)
+    let mut rendered = (spec.builder)(args)?;
+    if let Some(last) = rendered.messages.last_mut() {
+        last.content.text.push_str(MULTILINGUAL_RESPONSE_GUIDANCE);
+    }
+    Ok(rendered)
 }
 
 fn reject_unknown_prompt_args(prompt: &str, args: &Map<String, Value>, allowed: &[PromptArgSpec]) -> Result<(), String> {
@@ -489,7 +496,9 @@ fn build_import_audit_prompt(args: &Map<String, Value>) -> Result<PromptGetResul
 
 #[cfg(test)]
 mod tests {
-    use super::{find_prompt, list_prompts};
+    use serde_json::Map;
+
+    use super::{MULTILINGUAL_RESPONSE_GUIDANCE, find_prompt, get_prompt, list_prompts};
 
     #[test]
     fn find_prompt_matches_list_prompts_exact_inventory() {
@@ -498,7 +507,14 @@ mod tests {
             let expected: Vec<&str> = prompt.arguments.iter().map(|a| a.name.as_str()).collect();
             let declared: Vec<&str> = spec.arguments.iter().map(|a| a.name).collect();
             assert_eq!(declared, expected, "argument mismatch for prompt {}", prompt.name);
+            assert!(!expected.contains(&"language"), "prompt {} must not add a language argument to its schema", prompt.name);
+            let rendered = get_prompt(&prompt.name, &Map::new()).expect("default prompt args should render");
+            let text = rendered.messages.last().map(|m| m.content.text.as_str()).unwrap_or("");
+            assert!(text.contains(MULTILINGUAL_RESPONSE_GUIDANCE.trim()), "prompt {} must include multilingual response guidance", prompt.name);
         }
         assert!(find_prompt("nonexistent_prompt").is_none());
+        for token in ["`ui.locale.set`", "`csv_options`", "`delimiter`", "`decimal_separator`", "`[Draft]`"] {
+            assert!(crate::SERVER_INSTRUCTIONS.contains(token), "SERVER_INSTRUCTIONS missing {token}");
+        }
     }
 }

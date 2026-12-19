@@ -50,6 +50,7 @@ pub const SERVER_INSTRUCTIONS: &str = concat!(
     "Discover commands with `command_list` (`filter`, `group`, `command_id`, `include_schemas`) and `list_toolsets` / `enable_toolset` (emits `notifications/tools/list_changed`). ",
     "Use `fit.run` `method: 'rout'` + `identify_unstable_parameters: true` for dose-response outlier detection and identifiability diagnostics, inspect tool `annotations` before mutating/filesystem calls, and pass string arguments to `prompts/list` + `prompts/get`. ",
     "When using the `gui` toolset, prefer `ui_inspect` (AccessKit tree) and `doc_inspect` to verify state, controls, and loaded data; reserve `ui_screenshot` for visual/layout checks and scope `target` (e.g. `'canvas'` or `'dialog'`) when inspecting a single panel or modal. ",
+    "Multilingual guidance: canonical commands, schemas, error codes, and the primary UI are English; communicate explanations, statistical interpretations, and workflow guidance in the user's language (keeping canonical test and parameter identifiers clear). Keep the UI locale on `'en'` unless the user explicitly asks for a `[Draft]` UI locale via `ui.locale.set`; pass explicit `csv_options` (`delimiter`, `decimal_separator`) for regional spreadsheets rather than changing UI language. ",
     "Reference docs: https://curvebook.org/manual/v",
     env!("CARGO_PKG_VERSION_MAJOR"),
     ".",

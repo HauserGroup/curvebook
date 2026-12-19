@@ -573,6 +573,50 @@ fn german_window_submenu_localizes_all_variants_and_strg_shortcut() -> TestRes {
 }
 
 #[test]
+fn language_menu_popup_english_first_collapses_draft_locales_until_expanded() -> TestRes {
+    use curvebook_ui_egui::i18n::{BETA_ACTIVE_LOCALES, locale_picker_label};
+
+    let mut driver = ShellFixture::merge_driver_at(make_demo_app("en")?, 1280.0, 800.0);
+    driver.click_widget_id("menu.view")?;
+    driver.hover_widget_id("menu.ui.locale.set")?;
+
+    // Top-level English (en) is immediately visible; draft locales are collapsed behind Draft languages.
+    let en_opt = driver.frame_meta().find_by_widget_id("popup.menu.ui.locale.set.opt.0").ok_or("missing English option")?;
+    assert_eq!(en_opt.label, "English (en)");
+    assert_eq!(en_opt.value, Some(json!(true)));
+    let toggle = driver.frame_meta().find_by_widget_id("popup.menu.ui.locale.set.draft_toggle").ok_or("missing Draft languages toggle")?;
+    assert_eq!(toggle.label, "Draft languages");
+    assert_eq!(toggle.value, Some(json!(false)));
+    for idx in 1..BETA_ACTIVE_LOCALES.len() {
+        assert!(
+            driver.frame_meta().find_by_widget_id(&format!("popup.menu.ui.locale.set.opt.{idx}")).is_none(),
+            "draft locale index {idx} must stay hidden while Draft languages is collapsed"
+        );
+    }
+
+    // Expanding Draft languages keeps the popup open, reveals draft locales, and allows selecting one cleanly.
+    driver.click_widget_id("popup.menu.ui.locale.set.draft_toggle")?;
+    let toggle_open =
+        driver.frame_meta().find_by_widget_id("popup.menu.ui.locale.set.draft_toggle").ok_or("popup closed after expanding Draft languages")?;
+    assert_eq!(toggle_open.value, Some(json!(true)));
+    let de_opt = driver.frame_meta().find_by_widget_id("popup.menu.ui.locale.set.opt.1").ok_or("missing de option after expanding")?;
+    assert_eq!(de_opt.label, locale_picker_label("de"));
+    let es_opt = driver.frame_meta().find_by_widget_id("popup.menu.ui.locale.set.opt.2").ok_or("missing es option after expanding")?;
+    assert_eq!(es_opt.label, "Español (es) [Draft]");
+    driver.click_widget_id("popup.menu.ui.locale.set.opt.1")?;
+    assert_eq!(driver.state().app.locale, "de");
+
+    // Reopening View -> Language while active locale is a draft locale defaults Draft languages to expanded.
+    driver.click_widget_id("menu.view")?;
+    driver.hover_widget_id("menu.ui.locale.set")?;
+    let toggle_reopen = driver.frame_meta().find_by_widget_id("popup.menu.ui.locale.set.draft_toggle").ok_or("missing toggle on reopen")?;
+    assert_eq!(toggle_reopen.value, Some(json!(true)));
+    let de_selected = driver.frame_meta().find_by_widget_id("popup.menu.ui.locale.set.opt.1").ok_or("missing de option on reopen")?;
+    assert_eq!(de_selected.value, Some(json!(true)));
+    Ok(())
+}
+
+#[test]
 fn capture_optional_menu_screenshots() -> TestRes {
     let Ok(dir) = std::env::var("CB_CAPTURE_MENU_SHOTS_DIR") else {
         return Ok(());
