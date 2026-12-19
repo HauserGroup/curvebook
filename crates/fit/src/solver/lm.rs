@@ -1384,3 +1384,7 @@ pub(in crate::solver) fn solve_with_warm_start_with_domain(
     }
     Ok(best)
 }
+
+#[cfg(test)]
+#[path = "lm_tests.rs"]
+mod tests;

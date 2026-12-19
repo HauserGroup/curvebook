@@ -209,3 +209,97 @@ pub(in crate::solver) fn nelder_mead_poisson_feasibility_rescue(
     })?;
     eval_residuals_with_domain_ordered(model, layout, obs, &cand, true, sweep_ref, cancelled).map(|_| cand)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::solver::layout::build_observations;
+    use crate::types::{DataPoint, DatasetSeries, EquationCategory, HookContext};
+    use curvebook_doc::{ParameterRule, ParameterScope, WeightingScheme};
+
+    struct AffineModel;
+
+    impl ParametricModel for AffineModel {
+        fn id(&self) -> &'static str {
+            "test_affine_poisson"
+        }
+        fn name(&self) -> &'static str {
+            "Test Affine Poisson"
+        }
+        fn category(&self) -> EquationCategory {
+            EquationCategory::UserDefined
+        }
+        fn param_names(&self) -> &[String] {
+            static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+            NAMES.get_or_init(|| vec!["a".to_owned(), "b".to_owned()])
+        }
+        fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
+            let x0 = *x.first()?;
+            if params.len() < 2 || !x0.is_finite() || !params[0].is_finite() || !params[1].is_finite() {
+                return None;
+            }
+            Some(params[0] + params[1] * x0)
+        }
+        fn initial_guess(&self, _points: &[DataPoint]) -> Vec<f64> {
+            vec![1.0, 1.0]
+        }
+    }
+
+    fn sample_dataset() -> Vec<DatasetSeries> {
+        vec![DatasetSeries {
+            data_set_index: 0,
+            label: "counts".to_owned(),
+            points: vec![DataPoint::xy(0.0, 2.0), DataPoint::xy(1.0, 4.0), DataPoint::xy(2.0, 6.0), DataPoint::xy(3.0, 8.0)],
+            unknowns_y: Vec::new(),
+            unknowns_x: Vec::new(),
+            is_pre_summarized: false,
+            column_title_value: None,
+        }]
+    }
+
+    #[test]
+    fn poisson_feasibility_rescue_recovers_strictly_positive_predictions_from_infeasible_seed() {
+        let model = AffineModel;
+        let datasets = sample_dataset();
+        let layout = ParameterLayout::build(&model, &datasets, &HookContext::default(), &[]).expect("layout");
+        let obs = build_observations(&datasets, WeightingScheme::None, false).expect("obs");
+
+        let infeasible_seed = [0.0, 0.5];
+        assert!(eval_residuals_with_domain_ordered(&model, &layout, &obs, &infeasible_seed, true, None, None).is_none());
+
+        let rescued = nelder_mead_poisson_feasibility_rescue(&model, &layout, &obs, &infeasible_seed, None).expect("rescued theta");
+        assert_eq!(rescued.len(), 2);
+        let (_, y_hat, ss) =
+            eval_residuals_with_domain_ordered(&model, &layout, &obs, &rescued, true, None, None).expect("rescued point must be strictly positive");
+        assert!(y_hat.iter().all(|&mu| mu.is_finite() && mu > 0.0));
+        assert!(ss < 1e-4, "expected rescue to fit counts closely, got ss={ss}");
+
+        let cancelled = AtomicBool::new(true);
+        assert!(nelder_mead_poisson_feasibility_rescue(&model, &layout, &obs, &infeasible_seed, Some(&cancelled)).is_none());
+    }
+
+    #[test]
+    fn poisson_feasibility_rescue_returns_none_when_bounds_forbid_positive_mean() {
+        let model = AffineModel;
+        let datasets = sample_dataset();
+        let rules = vec![
+            ParameterRule {
+                name: "a".to_owned(),
+                scope: ParameterScope::Local,
+                initial_override: Some(-2.0),
+                lower_bound: Some(-10.0),
+                upper_bound: Some(-1.0),
+            },
+            ParameterRule {
+                name: "b".to_owned(),
+                scope: ParameterScope::Local,
+                initial_override: Some(-1.0),
+                lower_bound: Some(-10.0),
+                upper_bound: Some(0.0),
+            },
+        ];
+        let layout = ParameterLayout::build(&model, &datasets, &HookContext::default(), &rules).expect("layout");
+        let obs = build_observations(&datasets, WeightingScheme::None, false).expect("obs");
+        assert!(nelder_mead_poisson_feasibility_rescue(&model, &layout, &obs, &[-2.0, -1.0], None).is_none());
+    }
+}

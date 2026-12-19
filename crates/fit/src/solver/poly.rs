@@ -405,3 +405,65 @@ impl CenteredPolyContext {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_centered_model(degree: usize, mu_x: f64, s_x: f64) -> CenteredRawPolyModel {
+        CenteredRawPolyModel {
+            degree,
+            id: format!("polynomial_{degree}"),
+            name: format!("Polynomial {degree}"),
+            category: EquationCategory::Polynomial,
+            param_names: (0..=degree).map(|k| format!("B{k}")).collect(),
+            mu_x,
+            s_x,
+        }
+    }
+
+    #[test]
+    fn centered_raw_poly_grad_matches_central_finite_differences() {
+        let h = 1e-6_f64;
+        for degree in 2..=6 {
+            let model = make_centered_model(degree, 2020.0, 15.0);
+            let params: Vec<f64> = (0..=degree).map(|k| 1.25 - 0.35 * (k as f64)).collect();
+            for &x0 in &[1995.0, 2020.0, 2042.5] {
+                let mut g = vec![f64::NAN; degree + 1];
+                assert!(model.grad(&[x0], &params, 0, &mut g), "grad must succeed for degree {degree} at x={x0}");
+                let u = (x0 - 2020.0) / 15.0;
+                for k in 0..=degree {
+                    let mut p_plus = params.clone();
+                    let mut p_minus = params.clone();
+                    p_plus[k] += h;
+                    p_minus[k] -= h;
+                    let f_plus = model.eval(&[x0], &p_plus, 0).expect("eval +h");
+                    let f_minus = model.eval(&[x0], &p_minus, 0).expect("eval -h");
+                    let fd = (f_plus - f_minus) / (2.0 * h);
+                    let exact = u.powi(k as i32);
+                    assert!((g[k] - fd).abs() < 1e-9 * exact.abs().max(1.0), "degree={degree} k={k} x={x0}: grad={} fd={fd}", g[k]);
+                    assert!((g[k] - exact).abs() < 1e-12 * exact.abs().max(1.0), "degree={degree} k={k} x={x0}: grad={} exact={exact}", g[k]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn centered_raw_poly_grad_rejects_degenerate_inputs() {
+        let model = make_centered_model(3, 100.0, 10.0);
+        let params = [1.0, 2.0, 3.0, 4.0];
+        let mut out = vec![0.0; 4];
+
+        assert!(!model.grad(&[], &params, 0, &mut out));
+        assert!(!model.grad(&[f64::NAN], &params, 0, &mut out));
+        assert!(!model.grad(&[f64::INFINITY], &params, 0, &mut out));
+        let mut short_out = vec![0.0; 3];
+        assert!(!model.grad(&[105.0], &params, 0, &mut short_out));
+
+        let zero_scale = make_centered_model(2, 100.0, 0.0);
+        assert!(!zero_scale.grad(&[105.0], &params, 0, &mut out));
+
+        let huge_model = make_centered_model(4, 0.0, 1.0);
+        assert!(!huge_model.grad(&[1e100], &[1.0, 1.0, 1.0, 1.0, 1.0], 0, &mut [0.0; 5]));
+    }
+}
