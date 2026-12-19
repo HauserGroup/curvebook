@@ -1685,11 +1685,11 @@ mv.vars.stage_btn	Stage	Vormerken	Preparar	Préparer	追加	준비	Preparar	暂�
 mv.vars.title	Variables & Level Recoding	Variablen & Stufen-Umkodierung	Variables y recodificación	Variables et recodage	変数と水準の再コード化	변수 및 수준 재코딩	Variáveis e recodificação	变量与水平重编码	變數與層級重新編碼	Variabili e ricodifica	Variabelen en hercodering	Zmienne i przekodowanie	Переменные и перекодировка	Değişkenler ve Yeniden Kodlama	Variabler og omkodning af niveauer	المتغيرات وإعادة الترميز	משתנים וקידוד רמות
 nav.clear_origin_source	Clear Origin Badge for Source	Herkunftsabzeichen für Quelle entfernen	Borrar insignia de origen de la fuente	Effacer le badge d'origine pour la source	同じ元の由来バッジをすべて消去	같은 출처의 배지 모두 지우기	Limpar selo de origem da fonte	清除同源工作表的来源徽章	清除同源工作表的來源徽章	Cancella badge di origine per sorgente	Herkomstbadge voor bron wissen	Wyczyść znaczniki dla tego źródła	Скрыть метки этого источника	Bu Kaynak İçin Rozetleri Temizle	Ryd oprindelsesmærke for kilde	مسح شارات المصدر لنفس الملف	נקה תגי מקור עבור מקור זה
 nav.ctx.compare_split	Compare in Split View	In geteilter Ansicht vergleichen	Comparar en vista dividida	Comparer en vue scindée	分割ビューで比較	분할 보기에서 비교	Comparar em vista dividida	在分屏视图中比较	在分割檢視中比較	Confronta in vista divisa	Vergelijken in gesplitste weergave	Porównaj w widoku podzielonym	Сравнить в разделённом виде	Bölünmüş Görünümde Karşılaştır	Sammenlign i delt visning	مقارنة في العرض المقسم	השווה בתצוגה מפוצלת
-nav.ctx.delete_affected_heading	Surviving sheets that will have associations, panels, or references detached:
-nav.ctx.delete_dependents_heading	Downstream dependent sheets that will also be deleted:
+nav.ctx.delete_affected_heading	Surviving sheets that will have associations, panels, or references detached
+nav.ctx.delete_dependents_heading	Downstream dependent sheets that will also be deleted
 nav.ctx.delete_multi_btn	Delete {count} Sheets
-nav.ctx.delete_multi_intro	Deleting these {count} sheets affects linked sheets in your project:
-nav.ctx.delete_single_intro	Deleting "{title}" affects linked sheets in your project:
+nav.ctx.delete_multi_intro	Deleting these {count} sheets affects linked sheets in your project.
+nav.ctx.delete_single_intro	Deleting "{title}" affects linked sheets in your project.
 nav.ctx.delete_undo_hint	You can undo this deletion afterward with Edit › Undo.
 nav.ctx.sheet_actions	Sheet Actions
 nav.data_tables	Data Tables	Datentabellen	Tablas de datos	Tableaux de données	データ表	데이터 표	Tabelas de dados	数据表	資料表	Tabelle dati	Gegevenstabellen	Tabele danych	Таблицы данных	Veri Tabloları	Datatabeller	جداول البيانات	טבלאות נתונים
@@ -2964,6 +2964,6 @@ welcome.x_mode.elapsed	Elapsed	Verstrichene Zeit	Tiempo transcurrido	Temps écou
 welcome.x_mode.numbers	Numbers	Zahlen	Números	Nombres	数値	숫자	Números	数值	數值	Numeri	Getallen	Liczby	Числа	Sayılar	Tal	أرقام	מספרים
 welcome.x_mode.sequence	Sequence	Folge	Secuencia	Séquence	自動生成列	생성 수열	Sequência	生成序列	產生數列	Sequenza	Reeks	Sekwencja	Последовательность	Dizi	Sekvens	متتالية	סדרה
 window.switcher.close_tooltip	Close {name}
-window.switcher.heading	Windows ({count}):
+window.switcher.heading	Windows ({count})
 window.switcher.recovered_tag	[Recovered]
 window.switcher.untitled	Untitled {n}
