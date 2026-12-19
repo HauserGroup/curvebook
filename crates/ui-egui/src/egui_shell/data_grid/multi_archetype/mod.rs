@@ -399,7 +399,7 @@ fn render_multi_gutter_body(
                             CellTextStyle::plain(FontId::proportional(tokens.metrics.font_ui_body_pt), tokens.text_primary, Align::LEFT),
                         );
                         if rt_elided && resp.hovered() {
-                            let _ = resp.clone().on_hover_text(&row_title);
+                            let _ = crate::egui_shell::ui_kit::show_tooltip(&resp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(&row_title));
                         }
                         let acc_rt = if row_title.is_empty() { format!("Row {} Title", row + 1) } else { row_title.clone() };
                         resp.widget_info(move || WidgetInfo::labeled(egui::Role::Button, rt_editable, acc_rt.clone()));

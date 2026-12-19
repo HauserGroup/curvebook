@@ -189,7 +189,13 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
             col_range_enabled,
         );
         if !col_range_enabled {
-            c0.clone().on_disabled_hover_text("Disabled while Unstack by group column is active");
+            let reason = crate::i18n::tr(tokens.locale, "import.tooltip.col_range_disabled_unstack");
+            let _ = crate::egui_shell::ui_kit::show_tooltip_with_mode(
+                &c0,
+                tokens,
+                crate::egui_shell::ui_kit::TooltipSpec::new(reason),
+                crate::egui_shell::ui_kit::TooltipMode::ModalAlwaysOpen,
+            );
         } else if c0.changed() || c1.changed() {
             wiz.to_mut().filter.col_window = parse_opt_window(&state.col_start_draft, &state.col_end_draft);
             dirty = true;

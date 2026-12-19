@@ -354,7 +354,11 @@ fn render_graph_type_card(
 
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, selected, opt.label));
     if elided || resp.hovered() {
-        resp.clone().on_hover_text(format!("{}\n{}", opt.label, opt.subtitle));
+        let _ = crate::egui_shell::ui_kit::show_tooltip(
+            &resp,
+            gctx.tokens,
+            crate::egui_shell::ui_kit::TooltipSpec::new(opt.label).with_summary(opt.subtitle),
+        );
     }
     if rect.intersect(vis_clip).is_positive() {
         gctx.form(ui).record_modal_entry(
