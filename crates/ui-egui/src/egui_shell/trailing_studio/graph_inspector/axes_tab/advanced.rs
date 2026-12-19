@@ -829,7 +829,7 @@ fn render_ticks_and_spine_controls(
         |st| &mut st.graph_inspector.axis_tick_font_spinner,
         |v| v.clamp_or_lo(4.0, 36.0),
         |_, next_pt, intents_out| {
-            let mut next_style = gs.spec.figure_style;
+            let mut next_style = gs.spec.figure_style.clone();
             next_style.type_roles.tick_pt = Some(next_pt);
             intents_out.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "figure_style": next_style } }));
         },
@@ -855,7 +855,7 @@ fn render_ticks_and_spine_controls(
         |st| &mut st.graph_inspector.axis_title_font_spinner,
         |v| v.clamp_or_lo(5.0, 48.0),
         |_, next_pt, intents_out| {
-            let mut next_style = gs.spec.figure_style;
+            let mut next_style = gs.spec.figure_style.clone();
             next_style.type_roles.axis_title_pt = Some(next_pt);
             intents_out.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "figure_style": next_style } }));
         },

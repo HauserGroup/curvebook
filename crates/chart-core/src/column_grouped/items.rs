@@ -275,6 +275,7 @@ pub(super) fn render_before_after_connectors_oriented(
 pub(super) struct ItemRenderFlags {
     pub(super) is_horizontal: bool,
     pub(super) legacy_v1: bool,
+    pub(super) style: crate::ResolvedFigureStyle,
 }
 
 pub(super) fn render_single_item_oriented(
@@ -314,7 +315,7 @@ fn render_bar_item_oriented(
     stacks: &mut StackAccum,
     flags: ItemRenderFlags,
 ) -> Option<f64> {
-    let ItemRenderFlags { is_horizontal, legacy_v1 } = flags;
+    let ItemRenderFlags { is_horizontal, legacy_v1, style } = flags;
     let GraphicalDataObject::BarWithReplicates { summary, fill_color, border_color, border_width_pt, replicate_overlay } = item.gdo else {
         return None;
     };
@@ -407,7 +408,7 @@ fn render_bar_item_oriented(
                 tip_data,
                 shifted_lo,
                 shifted_hi,
-                AxisErrorTarget { axis: val_axis, is_vertical: !is_horizontal, spec: &eb_use, default_color: Rgba8::BLACK, clip },
+                AxisErrorTarget { axis: val_axis, is_vertical: !is_horizontal, spec: &eb_use, default_color: Rgba8::BLACK, clip, style: &style },
             );
         });
         if is_horizontal || !matches!(eb_use.direction, ErrorBarDirection::LowerOnly) {
@@ -420,11 +421,13 @@ fn render_bar_item_oriented(
         && !raw_obs.is_empty()
         && item.stack_group.is_none()
     {
-        let (stroke_color, stroke_width_pt) = if legacy_v1 { (Rgba8::WHITE, 0.4) } else { (Rgba8::BLACK, 0.5) };
+        let (stroke_color, base_stroke_w) = if legacy_v1 { (Rgba8::WHITE, 0.4) } else { (Rgba8::BLACK, 0.5) };
+        let dot_size_pt = 3.4 * (style.marker_diameter_pt / 5.0);
+        let stroke_width_pt = base_stroke_w * style.marker_outline_pt;
         let dot_style = MarkerStyle {
             shape: MarkerShape::Circle,
             fill_mode: curvebook_palette::MarkerFillMode::Filled,
-            size_pt: 3.4,
+            size_pt: dot_size_pt,
             fill_color: border_color,
             stroke_color,
             stroke_width_pt,
@@ -456,8 +459,8 @@ fn render_aligned_dot_item_oriented(
     val_axis: &SegmentedAxis,
     flags: ItemRenderFlags,
 ) -> Option<f64> {
-    let ItemRenderFlags { is_horizontal, legacy_v1 } = flags;
-    let (summary, marker, show_crossbar) = match &item.gdo {
+    let ItemRenderFlags { is_horizontal, legacy_v1, style } = flags;
+    let (summary, raw_marker, show_crossbar) = match &item.gdo {
         GraphicalDataObject::AlignedDotPlot { summary, marker, show_crossbar } => (*summary, *marker, *show_crossbar),
         GraphicalDataObject::ScatterAndLine { marker, .. } => {
             let m = marker.unwrap_or(MarkerStyle { fill_color: item.default_color, stroke_color: item.default_color, ..MarkerStyle::default() });
@@ -465,6 +468,7 @@ fn render_aligned_dot_item_oriented(
         }
         _ => return None,
     };
+    let marker = style.resolve_marker_style(raw_marker, item.override_series_index);
     let cx = slot.cx;
     let slot_w_pt = slot.width_pt;
     let clip = scene.plot_rect_pt;
@@ -502,7 +506,7 @@ fn render_aligned_dot_item_oriented(
                 center,
                 lo,
                 hi,
-                AxisErrorTarget { axis: val_axis, is_vertical: !is_horizontal, spec: eb, default_color: Rgba8::BLACK, clip },
+                AxisErrorTarget { axis: val_axis, is_vertical: !is_horizontal, spec: eb, default_color: Rgba8::BLACK, clip, style: &style },
             );
         });
         let (_, ehi_pv, _) = val_axis.map_clamped_to_nearest(hi);
@@ -907,7 +911,7 @@ fn render_violin_item_oriented(
     val_axis: &SegmentedAxis,
     flags: ItemRenderFlags,
 ) -> Option<f64> {
-    let ItemRenderFlags { is_horizontal, legacy_v1 } = flags;
+    let ItemRenderFlags { is_horizontal, legacy_v1, .. } = flags;
     let GraphicalDataObject::Violin { fill_color, stroke_color, clip_to_observed_range, show_median_and_quartiles, half_violin_with_points } =
         item.gdo
     else {

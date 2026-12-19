@@ -404,7 +404,7 @@ pub(in crate::egui_shell::trailing_studio) fn overlay_pending_figure_style(
     base: &FigureStyle,
     pending: Option<&super::PendingStudioEdit>,
 ) -> FigureStyle {
-    let mut next = *base;
+    let mut next = base.clone();
     if let Some(p) = pending
         && let super::PendingStudioEditOp::GraphSpec { sheet_id: sid, field, value, .. } = &p.op
         && sid == sheet_id
@@ -423,7 +423,7 @@ pub(in crate::egui_shell::trailing_studio) fn build_figure_style_spec_intent(
     field: &str,
     value: f64,
 ) -> Option<(&'static str, Value)> {
-    let mut next = gs.spec.figure_style;
+    let mut next = gs.spec.figure_style.clone();
     match field {
         "figure_tick_pt" => next.type_roles.tick_pt = Some(value.clamp_or_lo(4.0, 36.0)),
         "figure_axis_title_pt" => next.type_roles.axis_title_pt = Some(value.clamp_or_lo(5.0, 48.0)),

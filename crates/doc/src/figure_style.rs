@@ -4,8 +4,13 @@
 //! [`FigureStyleProfile`] (`UnifiedV1` or `LegacyV1`) and optional graph-level overrides
 //! (`F2.7` defaults cascade: built-in profile -> project -> graph -> series -> element).
 
+use curvebook_palette::MarkerShape;
+
 use crate::error::DocError;
 use crate::graph::{DiagnosticPlotKind, GraphKind};
+
+/// Maximum number of entries allowed in [`FigureMarkerRole::shape_cycle`] (`F2.5`, `F6.1`).
+pub const MAX_MARKER_SHAPE_CYCLE: usize = 16;
 
 /// Versioned figure-style profile governing built-in defaults and legacy drawing behaviour (`F2.11`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
@@ -174,7 +179,7 @@ impl FigureStrokeRoles {
 }
 
 /// Optional graph- or project-level overrides for default marker geometry (`docs/figure-design.md` §2.3, `F2.5`).
-#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct FigureMarkerRole {
     /// Default marker diameter in PostScript points (`UnifiedV1` target: `5.0 pt`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -182,24 +187,43 @@ pub struct FigureMarkerRole {
     /// Default marker outline width in PostScript points (`UnifiedV1` target: `1.0 pt`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outline_pt: Option<f64>,
+    /// Optional cyclic series marker-shape order overriding the built-in `F2.5` cycle
+    /// (`Circle`, `Square`, `TriangleUp`, `TriangleDown`, `Diamond`, `Hexagon`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape_cycle: Option<Vec<MarkerShape>>,
 }
 
 impl FigureMarkerRole {
     /// Returns `true` when no marker role override is set.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.diameter_pt.is_none() && self.outline_pt.is_none()
+        self.diameter_pt.is_none() && self.outline_pt.is_none() && self.shape_cycle.is_none()
     }
 
-    /// Every populated override paired with its field path.
+    /// Every populated numeric override paired with its field path.
     fn fields(&self) -> [(&'static str, Option<f64>); 2] {
         [("figure_style.marker_role.diameter_pt", self.diameter_pt), ("figure_style.marker_role.outline_pt", self.outline_pt)]
     }
 
-    /// Validate that every populated marker dimension is finite and strictly positive.
+    /// Validate that every populated marker dimension is finite and strictly positive, and that
+    /// any configured `shape_cycle` is non-empty and within [`MAX_MARKER_SHAPE_CYCLE`].
     pub fn validate(&self) -> Result<(), DocError> {
         for (field, val) in self.fields() {
             validate_positive_opt(field, val)?;
+        }
+        if let Some(cycle) = &self.shape_cycle {
+            if cycle.is_empty() {
+                return Err(DocError::InvalidGraphSpec {
+                    field: "figure_style.marker_role.shape_cycle",
+                    reason: "figure_style marker shape_cycle must contain at least one shape",
+                });
+            }
+            if cycle.len() > MAX_MARKER_SHAPE_CYCLE {
+                return Err(DocError::InvalidGraphSpec {
+                    field: "figure_style.marker_role.shape_cycle",
+                    reason: "figure_style marker shape_cycle exceeds maximum length of 16",
+                });
+            }
         }
         Ok(())
     }
@@ -265,7 +289,7 @@ impl FigureSpacingScale {
 }
 
 /// Complete figure-style configuration attached to a [`crate::GraphSpec`] or [`crate::ProjectDocument`] (`F2.1`, `F2.7`, `F2.11`).
-#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct FigureStyle {
     /// Active built-in style profile (`LegacyV1` or `UnifiedV1`).
     #[serde(default)]
@@ -311,7 +335,7 @@ impl FigureStyle {
                 arrow_pt: None,
                 leader_pt: None,
             },
-            marker_role: FigureMarkerRole { diameter_pt: None, outline_pt: None },
+            marker_role: FigureMarkerRole { diameter_pt: None, outline_pt: None, shape_cycle: None },
             spacing: FigureSpacingScale { xs_pt: None, sm_pt: None, md_pt: None, lg_pt: None, xl_pt: None },
         }
     }
@@ -319,7 +343,32 @@ impl FigureStyle {
     /// Construct an un-overridden [`FigureStyleProfile::UnifiedV1`] style.
     #[must_use]
     pub const fn unified_v1() -> Self {
-        Self { profile: FigureStyleProfile::UnifiedV1, ..Self::legacy_v1() }
+        Self {
+            profile: FigureStyleProfile::UnifiedV1,
+            type_roles: FigureTypeRoles {
+                title_pt: None,
+                axis_title_pt: None,
+                tick_pt: None,
+                legend_pt: None,
+                annotation_pt: None,
+                dense_pt: None,
+                badge_pt: None,
+            },
+            stroke_roles: FigureStrokeRoles {
+                axis_pt: None,
+                tick_length_pt: None,
+                error_bar_pt: None,
+                error_cap_width_pt: None,
+                data_line_pt: None,
+                fit_curve_pt: None,
+                reference_pt: None,
+                grid_pt: None,
+                arrow_pt: None,
+                leader_pt: None,
+            },
+            marker_role: FigureMarkerRole { diameter_pt: None, outline_pt: None, shape_cycle: None },
+            spacing: FigureSpacingScale { xs_pt: None, sm_pt: None, md_pt: None, lg_pt: None, xl_pt: None },
+        }
     }
 
     /// Returns `true` if any explicit role override is set on this style.
@@ -509,15 +558,25 @@ mod tests {
     #[test]
     fn figure_marker_role_validate_rejects_non_positive_and_non_finite() {
         assert!(FigureMarkerRole::default().validate().is_ok());
-        assert!(FigureMarkerRole { diameter_pt: Some(5.0), outline_pt: Some(1.0) }.validate().is_ok());
+        assert!(
+            FigureMarkerRole { diameter_pt: Some(5.0), outline_pt: Some(1.0), shape_cycle: Some(vec![MarkerShape::Diamond, MarkerShape::Square]) }
+                .validate()
+                .is_ok()
+        );
 
-        let zero_diameter = FigureMarkerRole { diameter_pt: Some(0.0), outline_pt: Some(1.0) };
+        let zero_diameter = FigureMarkerRole { diameter_pt: Some(0.0), outline_pt: Some(1.0), shape_cycle: None };
         assert!(matches!(zero_diameter.validate(), Err(DocError::InvalidGraphSpec { field: "figure_style.marker_role.diameter_pt", .. })));
 
-        let neg_outline = FigureMarkerRole { diameter_pt: Some(4.0), outline_pt: Some(-0.5) };
+        let neg_outline = FigureMarkerRole { diameter_pt: Some(4.0), outline_pt: Some(-0.5), shape_cycle: None };
         assert!(matches!(neg_outline.validate(), Err(DocError::InvalidGraphSpec { field: "figure_style.marker_role.outline_pt", .. })));
 
-        let nan_outline = FigureMarkerRole { diameter_pt: Some(4.0), outline_pt: Some(f64::NAN) };
+        let nan_outline = FigureMarkerRole { diameter_pt: Some(4.0), outline_pt: Some(f64::NAN), shape_cycle: None };
         assert!(matches!(nan_outline.validate(), Err(DocError::InvalidGraphSpec { field: "figure_style.marker_role.outline_pt", .. })));
+
+        let empty_cycle = FigureMarkerRole { diameter_pt: None, outline_pt: None, shape_cycle: Some(Vec::new()) };
+        assert!(matches!(empty_cycle.validate(), Err(DocError::InvalidGraphSpec { field: "figure_style.marker_role.shape_cycle", .. })));
+
+        let huge_cycle = FigureMarkerRole { diameter_pt: None, outline_pt: None, shape_cycle: Some(vec![MarkerShape::Circle; 17]) };
+        assert!(matches!(huge_cycle.validate(), Err(DocError::InvalidGraphSpec { field: "figure_style.marker_role.shape_cycle", .. })));
     }
 }

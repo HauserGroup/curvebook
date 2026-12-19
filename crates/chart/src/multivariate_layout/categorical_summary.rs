@@ -43,6 +43,7 @@ struct CatSlotDraw<'a> {
     y_zero: f64,
     y_axis: &'a SegmentedAxis,
     legacy_v1: bool,
+    style: &'a crate::ResolvedFigureStyle,
 }
 
 fn resolve_categorical_cld_overlay(
@@ -314,7 +315,7 @@ fn draw_categorical_summary_slot(scene: &mut ChartScene, slot: &CatSlotComputed,
                 center_y,
                 err_lo,
                 err_hi,
-                AxisErrorTarget { axis: draw.y_axis, is_vertical: true, spec: &eb, default_color: Rgba8::BLACK, clip: r },
+                AxisErrorTarget { axis: draw.y_axis, is_vertical: true, spec: &eb, default_color: Rgba8::BLACK, clip: r, style: draw.style },
             );
         });
         if !matches!(eb.direction, ErrorBarDirection::LowerOnly) {
@@ -540,6 +541,7 @@ pub(super) fn compile_categorical_summary(
             (slot_w * 0.56).min(38.0)
         };
         let Some(level_label) = levels.get(idx) else { continue };
+        let style = crate::resolve_figure_style(doc, &graph.spec);
         let top_data_val = draw_categorical_summary_slot(
             scene,
             slot,
@@ -556,6 +558,7 @@ pub(super) fn compile_categorical_summary(
                 y_zero,
                 y_axis: &y_axis,
                 legacy_v1: matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1),
+                style: &style,
             },
         );
         let top_y_pt = y_axis.map_value(top_data_val).map_or(r.y, |(_, py)| crate::clamp_f64_safe(py, r.y, r.bottom()));

@@ -86,7 +86,6 @@ pub fn command_needs_more_input(command_id: &str) -> bool {
             | "ui.graph.linkConstant.open"
             | "ui.graph.pairwise.open"
             | "ui.applyStyleFrom.open"
-            | "ui.graph.updateFigureStyle"
             | "ui.layout.equalizeScaling.open"
             | "ui.embeddedTable.format.open"
             | "ui.image.format.open"

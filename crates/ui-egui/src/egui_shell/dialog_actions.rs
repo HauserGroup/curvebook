@@ -1214,6 +1214,11 @@ const DIALOG_BOOL_TOGGLES: &[DialogBoolToggle] = &[
         field: |a| &mut a.canvas_dialogs.apply_style.clone_marks_and_annotations,
     },
     DialogBoolToggle {
+        group: DialogToggleGroup::ApplyStyle,
+        widget_id: "apply_style.reset_target_overrides",
+        field: |a| &mut a.canvas_dialogs.apply_style.reset_target_overrides,
+    },
+    DialogBoolToggle {
         group: DialogToggleGroup::EditParams,
         widget_id: "edit.two_group.graph_differences",
         field: |a| &mut a.canvas_dialogs.edit_params.graph_differences,

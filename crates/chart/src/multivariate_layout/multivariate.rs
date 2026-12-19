@@ -406,7 +406,12 @@ fn emit_bubble_guides(scene: &mut ChartScene, ctx: &BubbleGuidesCtx<'_>) {
             &entries,
             ctx.doc,
             ctx.info_id,
-            LegendPlacement { outside_right: true, marker_sizing: MarkerSizingMode::from_profile(ctx.style.profile), ..Default::default() },
+            LegendPlacement {
+                outside_right: true,
+                marker_sizing: MarkerSizingMode::from_profile(ctx.style.profile),
+                style: Some(*ctx.style),
+                ..Default::default()
+            },
             scene,
             ctx.typography,
         );
@@ -815,7 +820,7 @@ fn render_repelled_bubble_labels(
 ) {
     use crate::scales::label_layout::{MAX_REPELLED_LABELS, MAX_REPELLED_OBSTACLES};
     let leader_stroke = solid_stroke(Rgba8::rgba(80, 86, 96, 185), style.leader_pt, LineDashStyle::Solid);
-    let cfg = LabelRepelConfig::default();
+    let cfg = LabelRepelConfig { padding_pt: style.spacing_xs_pt, leader_min_dist_pt: style.spacing_md_pt, ..LabelRepelConfig::default() };
 
     // Fast path when all labels fit within the repulsion cap: preserve exact ordering and layout.
     if pending_labels.len() <= MAX_REPELLED_LABELS {

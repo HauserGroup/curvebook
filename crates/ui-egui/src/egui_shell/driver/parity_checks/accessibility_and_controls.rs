@@ -302,7 +302,8 @@ fn is_target_size_exempt_entry(entry: &FrameInspectNodeMeta) -> bool {
 /// split chevron narrower than `15.5 pt` or shorter than `27.5 pt` still fails the gate.
 fn is_compact_toolbar_split_chevron(entry: &FrameInspectNodeMeta) -> bool {
     let id = entry.widget_id.as_str();
-    let is_split_trigger = id.starts_with("toolbar.") && (id.ends_with(".options") || id == "toolbar.paste_special");
+    let is_split_trigger =
+        id.starts_with("toolbar.") && (id.ends_with(".options") || matches!(id, "toolbar.paste_special" | "toolbar.graph_options"));
     is_split_trigger && entry.unclipped_rect.width() >= 15.5 && entry.unclipped_rect.height() >= 27.5
 }
 

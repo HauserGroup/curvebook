@@ -806,7 +806,7 @@ Registered commands: 139
 - **Menu:** `Change/Apply Style From`
 - **Summary:** Copy visual styling (palette, frame, axis styling, legend, and series appearances) from a donor graph.
 - **Beginner note:** Copies the visual style of another graph sheet onto this graph without changing its data.
-- **Parameters:** `clone_error_bars_and_legend` (boolean|null), `clone_frame_and_axes` (boolean|null), `clone_marks_and_annotations` (boolean|null), `clone_palette` (boolean|null), `donor_sheet_id*` (string), `sheet_id` (string|null), `target_sheet_ids` (array|null)
+- **Parameters:** `clone_error_bars_and_legend` (boolean|null), `clone_frame_and_axes` (boolean|null), `clone_marks_and_annotations` (boolean|null), `clone_palette` (boolean|null), `donor_sheet_id*` (string), `reset_target_overrides` (boolean|null), `sheet_id` (string|null), `target_sheet_ids` (array|null)
 
 ### `graph.create` — New Graph
 
@@ -948,8 +948,8 @@ Registered commands: 139
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
 - **Menu:** `Change/Update to Current Figure Style`
-- **Summary:** Upgrade one or all LegacyV1 graph sheets to UnifiedV1 figure style while preserving explicit per-element overrides.
-- **Beginner note:** Updates legacy figures to the current unified publication style without discarding your custom overrides.
+- **Summary:** Upgrade one or all LegacyV1 graph and layout sheets to UnifiedV1 figure style while preserving explicit per-element overrides.
+- **Beginner note:** Updates legacy figures and layouts to the current unified publication style without discarding your custom overrides.
 - **Parameters:** `all_graphs` (boolean|null), `sheet_id` (string|null)
 
 ### `graph.updateImage` — Format Embedded Graph Image

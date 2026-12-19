@@ -492,7 +492,7 @@ fn apply_style_from_selective_respects_individual_toggles() {
         g.x_axis.break_ornament = BreakOrnament::DoubleSlash;
         g.legend.bordered = false;
         g.legend.visible = true;
-        g.series[0].y_error_bars = Some(ErrorBarSpec { stroke_width_pt: 0.75, cap_width_pt: 3.0, ..ErrorBarSpec::default() });
+        g.series[0].y_error_bars = Some(ErrorBarSpec::default());
         g
     };
 
@@ -518,7 +518,7 @@ fn apply_style_from_selective_respects_individual_toggles() {
     assert_eq!(only_palette.frame_preset, FramePreset::OpenL);
     assert!((only_palette.x_axis.stroke_width_pt - 1.0).abs() < 1e-12);
     assert!(!only_palette.legend.bordered);
-    assert!((only_palette.series[0].y_error_bars.unwrap().cap_width_pt - 3.0).abs() < 1e-12);
+    assert!((only_palette.series[0].y_error_bars.unwrap().cap_width_pt - 4.0).abs() < 1e-12);
 
     // 2. Only frame/axes enabled: palette & error/legend remain unchanged.
     let mut only_frame = base_target();
@@ -533,7 +533,7 @@ fn apply_style_from_selective_respects_individual_toggles() {
     assert_eq!(only_frame.x_axis.break_ornament, BreakOrnament::Zigzag);
     assert!(!only_frame.legend.bordered);
 
-    // 3. Only error bars / legend enabled: palette & frame/axes remain unchanged.
+    // 3. Only error bars / legend enabled on inheriting target: donor error-bar style is copied.
     let mut only_eb_legend = base_target();
     let _ = only_eb_legend.apply_style_from_selective(
         &donor,
@@ -546,6 +546,31 @@ fn apply_style_from_selective_respects_individual_toggles() {
     let eb = only_eb_legend.series[0].y_error_bars.unwrap();
     assert_eq!(eb.dash_style, LineDashStyle::Dashed);
     assert!((eb.cap_width_pt - 6.5).abs() < 1e-12);
+
+    // 4. Explicit per-series y_error_bars override is preserved under F6.1 unless reset is requested.
+    let mut with_override = base_target();
+    with_override.series[0].y_error_bars = Some(ErrorBarSpec { stroke_width_pt: 0.75, cap_width_pt: 3.0, ..ErrorBarSpec::default() });
+    let preserved_out = with_override.apply_style_from_selective(
+        &donor,
+        curvebook_doc::StyleCopyGroups { palette: false, frame_and_axes: false, error_bars_and_legend: true, marks_and_annotations: false },
+    );
+    assert!(preserved_out.preserved_override_count >= 1);
+    assert_eq!(preserved_out.reset_override_count, 0);
+    let preserved_eb = with_override.series[0].y_error_bars.unwrap();
+    assert_eq!(preserved_eb.dash_style, LineDashStyle::Solid);
+    assert!((preserved_eb.stroke_width_pt - 0.75).abs() < 1e-12);
+    assert!((preserved_eb.cap_width_pt - 3.0).abs() < 1e-12);
+
+    let reset_out = with_override.apply_style_from_with_reset(
+        &donor,
+        curvebook_doc::StyleCopyGroups { palette: false, frame_and_axes: false, error_bars_and_legend: true, marks_and_annotations: false },
+        true,
+    );
+    assert!(reset_out.reset_override_count >= 1);
+    assert_eq!(reset_out.preserved_override_count, 0);
+    let reset_eb = with_override.series[0].y_error_bars.unwrap();
+    assert_eq!(reset_eb.dash_style, LineDashStyle::Dashed);
+    assert!((reset_eb.cap_width_pt - 6.5).abs() < 1e-12);
 }
 
 #[test]

@@ -886,3 +886,203 @@ fn resampling_paths_record_explicit_rng_seed_and_rerun_deterministically() {
     session.execute("analysis.run", json!({ "sheet_id": "r-km" })).unwrap();
     assert_eq!(session.document().result_sheet(&SheetId::new("r-km")).unwrap().scalars, km_scalars_1);
 }
+
+#[test]
+fn graph_apply_style_from_preserves_vs_resets_overrides_and_copies_missed_fields() {
+    use curvebook_doc::{
+        AxisSpec, ColorChannelMapping, ColorScale, DataSheet, ErrorBarSpec, FigureStyle, GraphSheet, LegendMode, MultipleVariablesTable,
+        PointStyleOverride, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, TickLabelFormat, XyTable,
+    };
+    use curvebook_palette::{ColorRamp, ColormapId, LineDashStyle, MarkerShape, PaletteId, Rgba8};
+
+    let mut doc = ProjectDocument::new("ApplyStyleComplete").unwrap();
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(2), 2, 3).unwrap();
+    for r in 0..3 {
+        xy.set_x_cell(r, curvebook_doc::Cell::number((r + 1) as f64)).unwrap();
+        xy.data_sets[0].cells[r][0] = curvebook_doc::Cell::number((r + 2) as f64);
+        xy.data_sets[1].cells[r][0] = curvebook_doc::Cell::number((r + 4) as f64);
+    }
+    let ds_xy = DataSheet::new("d-xy", "XY", TableArchetype::Xy(xy)).unwrap();
+    doc.add_data_sheet(ds_xy.clone()).unwrap();
+
+    let mut donor = GraphSheet::new_uninitialized_for_data("g-donor", &ds_xy).unwrap();
+    donor.spec.palette = PaletteId::PaulTolVibrant;
+    donor.spec.x_axis.gap_width_pt = 9.5;
+    donor.spec.x_axis.tick_format = TickLabelFormat::ScientificE;
+    donor.spec.x_axis.tick_angle_deg = 45.0;
+    donor.spec.y_axis.stroke_width_pt = 1.6;
+    donor.spec.y_axis.tick_format = TickLabelFormat::EngineeringSi;
+    let mut donor_y2 = AxisSpec::linear("Y2");
+    donor_y2.stroke_width_pt = 2.1;
+    donor_y2.tick_angle_deg = 30.0;
+    donor.spec.y2_axis = Some(donor_y2);
+    donor.spec.legend.mode = LegendMode::LegendOnly;
+    donor.spec.legend.position_pt = Some((120.0, 48.0));
+    donor.spec.figure_style.marker_role.shape_cycle = Some(vec![MarkerShape::Diamond, MarkerShape::TriangleDown]);
+    donor.spec.series[0].y_error_bars =
+        Some(ErrorBarSpec { dash_style: LineDashStyle::Dashed, stroke_width_pt: 2.0, cap_width_pt: 7.0, ..ErrorBarSpec::default() });
+    donor.spec.series[0].x_error_bars =
+        Some(ErrorBarSpec { dash_style: LineDashStyle::Dotted, stroke_width_pt: 1.8, cap_width_pt: 6.0, ..ErrorBarSpec::default() });
+
+    let mut target = GraphSheet::new_uninitialized_for_data("g-target", &ds_xy).unwrap();
+    target.spec.y2_axis = Some(AxisSpec::linear("Right Y"));
+    // Explicit per-series y_error_bars override + default inheriting x_error_bars + point override.
+    target.spec.series[0].y_error_bars = Some(ErrorBarSpec { stroke_width_pt: 0.65, cap_width_pt: 2.5, ..ErrorBarSpec::default() });
+    target.spec.series[0].x_error_bars = Some(ErrorBarSpec::default());
+    target.spec.point_overrides.push(PointStyleOverride { series_index: 0, point_index: 0, size_pt: Some(8.5), ..PointStyleOverride::default() });
+
+    // Also test Continuous color ramp cloning on Multivariate graphs.
+    let mv_tbl = MultipleVariablesTable::new(3, 4).unwrap();
+    let ds_mv = DataSheet::new("d-mv", "MV", TableArchetype::MultipleVariables(mv_tbl)).unwrap();
+    doc.add_data_sheet(ds_mv.clone()).unwrap();
+    let mut mv_donor = GraphSheet::new_uninitialized_for_data("g-mv-donor", &ds_mv).unwrap();
+    mv_donor.spec.multivariate.as_mut().unwrap().color = ColorChannelMapping::Continuous {
+        column: 2,
+        ramp: ColorRamp::Named { id: ColormapId::Plasma, reversed: false },
+        domain_clamp: Some((0.0, 10.0)),
+        scale: ColorScale::Linear,
+        color_bins: Some(6),
+        lowclip: Some(Rgba8::rgb(10, 20, 30)),
+        highclip: Some(Rgba8::rgb(240, 220, 180)),
+        nan_color: Some(Rgba8::rgb(128, 128, 128)),
+        center: None,
+    };
+    let mut mv_target = GraphSheet::new_uninitialized_for_data("g-mv-target", &ds_mv).unwrap();
+    mv_target.spec.multivariate.as_mut().unwrap().color = ColorChannelMapping::Continuous {
+        column: 2,
+        ramp: ColorRamp::Named { id: ColormapId::Viridis, reversed: false },
+        domain_clamp: Some((-5.0, 5.0)),
+        scale: ColorScale::Linear,
+        color_bins: None,
+        lowclip: None,
+        highclip: None,
+        nan_color: None,
+        center: None,
+    };
+
+    doc.add_graph_sheet(donor).unwrap();
+    doc.add_graph_sheet(target).unwrap();
+    doc.add_graph_sheet(mv_donor).unwrap();
+    doc.add_graph_sheet(mv_target).unwrap();
+    let mut session = Session::from_document(doc);
+
+    // 1. Default call (`reset_target_overrides` omitted): missed fields copied, explicit overrides preserved.
+    let out_keep = session.execute("graph.applyStyleFrom", json!({ "sheet_id": "g-target", "donor_sheet_id": "g-donor" })).unwrap();
+    assert!(out_keep.payload["preserved_override_count"].as_u64().unwrap() >= 2);
+    assert_eq!(out_keep.payload["reset_override_count"], json!(0));
+    let tgt = &session.document().graph_sheet(&SheetId::new("g-target")).unwrap().spec;
+    assert!((tgt.x_axis.gap_width_pt - 9.5).abs() < 1e-9);
+    assert_eq!(tgt.x_axis.tick_format, TickLabelFormat::ScientificE);
+    assert!((tgt.x_axis.tick_angle_deg - 45.0).abs() < 1e-9);
+    assert!((tgt.y2_axis.as_ref().unwrap().stroke_width_pt - 2.1).abs() < 1e-9);
+    assert!((tgt.y2_axis.as_ref().unwrap().tick_angle_deg - 30.0).abs() < 1e-9);
+    assert_eq!(tgt.legend.mode, LegendMode::LegendOnly);
+    assert_eq!(tgt.legend.position_pt, Some((120.0, 48.0)));
+    assert_eq!(tgt.figure_style.marker_role.shape_cycle.as_deref(), Some([MarkerShape::Diamond, MarkerShape::TriangleDown].as_slice()));
+    // Inheriting x_error_bars adopted donor style, while explicit y_error_bars override + point_overrides were preserved.
+    assert_eq!(tgt.series[0].x_error_bars.unwrap().dash_style, LineDashStyle::Dotted);
+    assert!((tgt.series[0].y_error_bars.unwrap().stroke_width_pt - 0.65).abs() < 1e-9);
+    assert_eq!(tgt.point_overrides.len(), 1);
+
+    // 2. Explicit `reset_target_overrides: true`: resets overrides and adopts donor y_error_bars; undo restores them.
+    let out_reset = session
+        .execute("graph.applyStyleFrom", json!({ "sheet_id": "g-target", "donor_sheet_id": "g-donor", "reset_target_overrides": true }))
+        .unwrap();
+    assert!(out_reset.payload["reset_override_count"].as_u64().unwrap() >= 2);
+    assert_eq!(out_reset.payload["preserved_override_count"], json!(0));
+    let tgt_reset = &session.document().graph_sheet(&SheetId::new("g-target")).unwrap().spec;
+    assert_eq!(tgt_reset.series[0].y_error_bars.unwrap().dash_style, LineDashStyle::Dashed);
+    assert!((tgt_reset.series[0].y_error_bars.unwrap().cap_width_pt - 7.0).abs() < 1e-9);
+    assert!(tgt_reset.point_overrides.is_empty());
+
+    session.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(session.document().graph_sheet(&SheetId::new("g-target")).unwrap().spec.point_overrides.len(), 1);
+
+    // 3. Multivariate Continuous ramp visual settings copied while preserving target data clamp bounds.
+    session.execute("graph.applyStyleFrom", json!({ "sheet_id": "g-mv-target", "donor_sheet_id": "g-mv-donor" })).unwrap();
+    let mv_color = &session.document().graph_sheet(&SheetId::new("g-mv-target")).unwrap().spec.multivariate.as_ref().unwrap().color;
+    match mv_color {
+        ColorChannelMapping::Continuous { ramp, domain_clamp, color_bins, lowclip, highclip, nan_color, .. } => {
+            assert_eq!(*ramp, ColorRamp::Named { id: ColormapId::Plasma, reversed: false });
+            assert_eq!(*domain_clamp, Some((-5.0, 5.0)));
+            assert_eq!(*color_bins, Some(6));
+            assert_eq!(*lowclip, Some(Rgba8::rgb(10, 20, 30)));
+            assert_eq!(*highclip, Some(Rgba8::rgb(240, 220, 180)));
+            assert_eq!(*nan_color, Some(Rgba8::rgb(128, 128, 128)));
+        }
+        other => panic!("expected Continuous color mapping, got {other:?}"),
+    }
+    let _ = FigureStyle::unified_v1();
+}
+
+#[test]
+fn graph_update_figure_style_upgrades_layouts_multivariate_error_bars_and_annotations() {
+    use curvebook_doc::{
+        AnnotationShapeKind, DataSheet, ErrorBarSpec, FigureStyle, FigureStyleProfile, GraphAnnotation, GraphSheet, JournalWidthPreset, LayoutSheet,
+        LayoutSpec, MultipleVariablesTable, MultivariatePlotMode, ProjectDocument, RectPt, SheetId, TableArchetype,
+    };
+    use curvebook_palette::{LineDashStyle, Rgba8};
+
+    let mut doc = ProjectDocument::new("UpgradeLayoutsAndAnns").unwrap();
+    let mv_tbl = MultipleVariablesTable::new(2, 4).unwrap();
+    let ds = DataSheet::new("d-mv", "MV", TableArchetype::MultipleVariables(mv_tbl)).unwrap();
+    doc.add_data_sheet(ds.clone()).unwrap();
+
+    let mut gs = GraphSheet::new_uninitialized_for_data("g-leg-mv", &ds).unwrap();
+    gs.spec.figure_style = FigureStyle::legacy_v1();
+    let gdo = gs.spec.series[0].gdo.clone();
+    gs.spec.multivariate.as_mut().unwrap().plot_mode =
+        MultivariatePlotMode::CategoricalSummary { gdo, y_error_bars: Some(ErrorBarSpec { stroke_width_pt: 2.2, ..ErrorBarSpec::default() }) };
+    gs.spec.annotations = vec![
+        GraphAnnotation::Shape {
+            kind: AnnotationShapeKind::Rectangle,
+            bounds_pt: RectPt::new(20.0, 20.0, 40.0, 20.0),
+            stroke_color: Rgba8::BLACK,
+            stroke_width_pt: 2.5,
+            fill_color: None,
+            dash: LineDashStyle::Solid,
+        },
+        GraphAnnotation::LineOrArrow {
+            start_pt: (10.0, 10.0),
+            end_pt: (50.0, 50.0),
+            arrowhead: true,
+            color: Rgba8::BLACK,
+            width_pt: Some(2.25),
+            dash: LineDashStyle::Solid,
+        },
+    ];
+    doc.add_graph_sheet(gs).unwrap();
+
+    let mut l_leg = LayoutSpec::from_preset(JournalWidthPreset::SingleColumn85Mm);
+    l_leg.style_profile = FigureStyleProfile::LegacyV1;
+    let mut l_leg2 = LayoutSpec::from_preset(JournalWidthPreset::DoubleColumn174Mm);
+    l_leg2.style_profile = FigureStyleProfile::LegacyV1;
+    let l_uni = LayoutSpec::from_preset(JournalWidthPreset::SingleColumn85Mm);
+    doc.add_layout_sheet(LayoutSheet::new("ls-leg-1", "Legacy Layout 1", l_leg).unwrap()).unwrap();
+    doc.add_layout_sheet(LayoutSheet::new("ls-leg-2", "Legacy Layout 2", l_leg2).unwrap()).unwrap();
+    doc.add_layout_sheet(LayoutSheet::new("ls-uni", "Unified Layout", l_uni).unwrap()).unwrap();
+
+    let mut session = Session::from_document(doc);
+
+    // 1. Single LayoutSheet upgrade via sheet_id + undo/redo.
+    let out_ls = session.execute("graph.updateFigureStyle", json!({ "sheet_id": "ls-leg-1" })).unwrap();
+    assert!(out_ls.mutated);
+    assert_eq!(out_ls.payload["updated_layout_ids"], json!(["ls-leg-1"]));
+    assert_eq!(out_ls.payload["updated_sheet_ids"], json!(["ls-leg-1"]));
+    assert_eq!(session.document().layout_sheet(&SheetId::new("ls-leg-1")).unwrap().spec.style_profile, FigureStyleProfile::UnifiedV1);
+    assert_eq!(session.document().layout_sheet(&SheetId::new("ls-leg-2")).unwrap().spec.style_profile, FigureStyleProfile::LegacyV1);
+
+    session.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(session.document().layout_sheet(&SheetId::new("ls-leg-1")).unwrap().spec.style_profile, FigureStyleProfile::LegacyV1);
+
+    // 2. `all_graphs: true` upgrades legacy graphs AND legacy layouts while counting preserved overrides.
+    let out_all = session.execute("graph.updateFigureStyle", json!({ "all_graphs": true })).unwrap();
+    assert!(out_all.mutated);
+    assert_eq!(out_all.payload["updated_layout_ids"], json!(["ls-leg-1", "ls-leg-2"]));
+    assert_eq!(out_all.payload["skipped_layout_ids"], json!(["ls-uni"]));
+    assert_eq!(out_all.payload["updated_sheet_ids"], json!(["g-leg-mv", "ls-leg-1", "ls-leg-2"]));
+    // 3 preserved overrides: MV CategoricalSummary y_error_bars (2.2), Shape stroke_width_pt (2.5), LineOrArrow width_pt (2.25).
+    assert_eq!(out_all.payload["preserved_override_count"], json!(3));
+    assert_eq!(session.document().graph_sheet(&SheetId::new("g-leg-mv")).unwrap().spec.figure_style.profile, FigureStyleProfile::UnifiedV1);
+    assert_eq!(session.document().layout_sheet(&SheetId::new("ls-leg-2")).unwrap().spec.style_profile, FigureStyleProfile::UnifiedV1);
+}

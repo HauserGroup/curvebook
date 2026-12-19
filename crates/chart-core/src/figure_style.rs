@@ -6,8 +6,50 @@
 //! `ProjectDocument::figure_style` -> `GraphSpec::figure_style`.
 
 use curvebook_doc::{DiagnosticPlotKind, FigureStyle, FigureStyleProfile, GraphKind, GraphSpec, ProjectDocument};
+use curvebook_palette::{MarkerShape, MarkerStyle};
 
 use crate::fit_summary::FigureTypography;
+
+/// Fixed-capacity `Copy` marker-shape cycle resolved from `FigureMarkerRole::shape_cycle` (`F2.5`, `F6.1`).
+///
+/// When `len == 0`, inherits the canonical built-in `default_marker_shape` cycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolvedMarkerShapeCycle {
+    shapes: [MarkerShape; 16],
+    len: u8,
+}
+
+impl ResolvedMarkerShapeCycle {
+    /// Inherit the built-in `F2.5` default marker-shape cycle.
+    pub const DEFAULT: Self = Self { shapes: [MarkerShape::Circle; 16], len: 0 };
+
+    /// Build a custom cycle from a non-empty slice (clamped to at most 16 shapes).
+    #[must_use]
+    pub fn from_slice(slice: &[MarkerShape]) -> Self {
+        let mut shapes = [MarkerShape::Circle; 16];
+        let count = slice.len().min(16);
+        for (dst, &src) in shapes.iter_mut().take(count).zip(slice.iter()) {
+            *dst = src;
+        }
+        Self { shapes, len: count as u8 }
+    }
+
+    /// Returns `true` when an explicit custom shape cycle is configured.
+    #[must_use]
+    pub const fn is_custom(self) -> bool {
+        self.len > 0
+    }
+
+    /// Resolve the cyclic [`MarkerShape`] at zero-based series index `index`.
+    #[must_use]
+    pub fn shape_at(self, index: usize) -> MarkerShape {
+        let n = usize::from(self.len);
+        if n == 0 {
+            return curvebook_doc::default_marker_shape(index);
+        }
+        self.shapes.get(index % n).copied().unwrap_or(MarkerShape::Circle)
+    }
+}
 
 /// Concrete, fully resolved figure style in PostScript points consumed by `curvebook-chart`
 /// compilers (`F2.1`, `F2.7`).
@@ -93,6 +135,8 @@ pub struct ResolvedFigureStyle {
     pub marker_diameter_pt: f64,
     /// Default marker outline width (`1.0 pt`).
     pub marker_outline_pt: f64,
+    /// Resolved series marker-shape cycle (`DEFAULT` inherits built-in `F2.5` order).
+    pub marker_shape_cycle: ResolvedMarkerShapeCycle,
     /// Extra-small spacing step (`2.0 pt`).
     pub spacing_xs_pt: f64,
     /// Small spacing step (`4.0 pt`).
@@ -142,6 +186,7 @@ pub const UNIFIED_V1_STYLE: ResolvedFigureStyle = ResolvedFigureStyle {
     step_outline_pt: 1.0,
     marker_diameter_pt: 5.0,
     marker_outline_pt: 1.0,
+    marker_shape_cycle: ResolvedMarkerShapeCycle::DEFAULT,
     spacing_xs_pt: 2.0,
     spacing_sm_pt: 4.0,
     spacing_md_pt: 6.0,
@@ -186,6 +231,7 @@ const LEGACY_V1_BASE: ResolvedFigureStyle = ResolvedFigureStyle {
     step_outline_pt: 1.6,
     marker_diameter_pt: 5.0,
     marker_outline_pt: 1.0,
+    marker_shape_cycle: ResolvedMarkerShapeCycle::DEFAULT,
     spacing_xs_pt: 2.0,
     spacing_sm_pt: 4.0,
     spacing_md_pt: 6.0,
@@ -225,7 +271,7 @@ pub const fn legacy_figure_style_for_family(kind: GraphKind) -> ResolvedFigureSt
 /// Resolve the layout-level figure style for a [`ProjectDocument`].
 #[must_use]
 pub fn resolve_layout_figure_style(doc: &ProjectDocument) -> ResolvedFigureStyle {
-    let mut resolved = match doc.figure_style.map(|s| s.profile) {
+    let mut resolved = match doc.figure_style.as_ref().map(|s| s.profile) {
         Some(FigureStyleProfile::UnifiedV1) => UNIFIED_V1_STYLE,
         Some(FigureStyleProfile::LegacyV1) | None => LEGACY_V1_BASE,
     };
@@ -328,6 +374,11 @@ impl ResolvedFigureStyle {
         if let Some(v) = mr.outline_pt {
             self.marker_outline_pt = v;
         }
+        if let Some(cycle) = &mr.shape_cycle
+            && !cycle.is_empty()
+        {
+            self.marker_shape_cycle = ResolvedMarkerShapeCycle::from_slice(cycle);
+        }
 
         let sp = &layer.spacing;
         if let Some(v) = sp.xs_pt {
@@ -345,6 +396,60 @@ impl ResolvedFigureStyle {
         if let Some(v) = sp.xl_pt {
             self.spacing_xl_pt = v;
         }
+    }
+
+    /// Resolve an error-bar stroke width following the `F2.7` cascade:
+    /// an explicit series-level override (differing from the `1.0 pt` built-in default) wins;
+    /// otherwise inherit `self.error_bar_pt`.
+    #[must_use]
+    pub fn resolve_error_bar_stroke_pt(&self, stored_pt: f64) -> f64 {
+        const DEFAULT_EB_STROKE_PT: f64 = 1.0;
+        if (stored_pt - DEFAULT_EB_STROKE_PT).abs() <= 1e-9 { self.error_bar_pt } else { stored_pt }
+    }
+
+    /// Resolve an error-bar cap width following the `F2.7` cascade:
+    /// an explicit series-level override (differing from the `4.0 pt` built-in default) wins;
+    /// otherwise inherit `self.error_cap_width_pt`.
+    #[must_use]
+    pub fn resolve_error_cap_width_pt(&self, stored_pt: f64) -> f64 {
+        const DEFAULT_EB_CAP_PT: f64 = 4.0;
+        if (stored_pt - DEFAULT_EB_CAP_PT).abs() <= 1e-9 { self.error_cap_width_pt } else { stored_pt }
+    }
+
+    /// Resolve a series marker style following the `F2.7` cascade:
+    /// explicit per-series overrides (differing from built-in `5.0 pt` diameter, `1.0 pt` outline,
+    /// or default cyclic shape) win; otherwise inherit from `self`.
+    #[must_use]
+    pub fn resolve_marker_style(&self, mut marker: MarkerStyle, series_idx: Option<usize>) -> MarkerStyle {
+        const DEFAULT_DIAMETER_PT: f64 = 5.0;
+        const DEFAULT_OUTLINE_PT: f64 = 1.0;
+        if (marker.size_pt - DEFAULT_DIAMETER_PT).abs() <= 1e-9 {
+            marker.size_pt = self.marker_diameter_pt;
+        }
+        if (marker.stroke_width_pt - DEFAULT_OUTLINE_PT).abs() <= 1e-9 {
+            marker.stroke_width_pt = self.marker_outline_pt;
+        }
+        if let Some(idx) = series_idx
+            && self.marker_shape_cycle.is_custom()
+            && marker.shape == curvebook_doc::default_marker_shape(idx)
+        {
+            marker.shape = self.marker_shape_cycle.shape_at(idx);
+        }
+        marker
+    }
+
+    /// Resolve a connecting-line stroke width following the `F2.7` cascade against `default_pt`.
+    #[must_use]
+    pub fn resolve_data_line_pt(&self, stored_pt: f64, default_pt: f64) -> f64 {
+        if (stored_pt - default_pt).abs() <= 1e-9 { self.data_line_pt } else { stored_pt }
+    }
+
+    /// Resolve the XY fitted-curve stroke width: preserves the `1.75 pt` XY fitted-curve emphasis
+    /// when `fit_curve_pt` is at the un-overridden `1.5 pt` default, and honors any explicit
+    /// `stroke_roles.fit_curve_pt` override.
+    #[must_use]
+    pub fn resolve_xy_fit_curve_pt(&self) -> f64 {
+        if (self.fit_curve_pt - 1.5).abs() <= 1e-9 { 1.75 } else { self.fit_curve_pt }
     }
 
     /// Project this resolved style into [`FigureTypography`] (backwards-compatible adapter for `R20.5` fit summary).

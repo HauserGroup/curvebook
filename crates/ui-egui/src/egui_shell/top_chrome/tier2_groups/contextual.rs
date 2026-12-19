@@ -315,10 +315,26 @@ fn analysis_group(ctx: &GroupBuildCtx<'_>, primary_analyze: bool) -> CaptionedGr
     if matches!(ctx.context, Tier2SheetContext::GraphSheet) {
         // Graph Analysis (`1×2`, paired splits):
         // Row 0: `Analyze / Add Fit ▾` (Purple)
-        // Row 1: `Change Data ▾` (Neutral)
-        let change_data_opts =
-            b.ui_act("toolbar.graph_change_data.options", IconId::GitFork, tr(locale, "toolbar.source_data"), "", true, false).with_dropdown(vec![
-                b.cmd_opt("toolbar.graph_change_data.source", tr(locale, "toolbar.source_data"), "ui.graph.goToSourceData", false, json!({}), None),
+        // Row 1: `Source Data / Graph Options ▾` (Neutral)
+        let go_source_btn =
+            b.ui_act("toolbar.go_to_source_data", IconId::Table, tr(locale, "toolbar.source_data"), "ui.graph.goToSourceData", true, false);
+        let graph_options = b.ui_act("toolbar.graph_options", IconId::Ruler, tr(locale, "toolbar.overflow"), "", true, false).with_dropdown(
+            [
+                b.cmd_opt("toolbar.graph_options.grid", tr(locale, "cmd.ui.gridOverlay.toggle"), "ui.gridOverlay.toggle", false, json!({}), None),
+                b.cmd_opt("toolbar.graph_options.rulers", tr(locale, "cmd.ui.rulers.toggle"), "ui.rulers.toggle", false, json!({}), None),
+                b.cmd_opt(
+                    "toolbar.graph_options.update_figure_style",
+                    tr(locale, "cmd.ui.graph.updateFigureStyle"),
+                    "ui.graph.updateFigureStyle",
+                    false,
+                    json!({}),
+                    None,
+                ),
+            ]
+            .into_iter()
+            .chain(size_dropdown_btn(ctx).dropdown_items)
+            .chain([
+                band_item_to_dropdown_opt(&go_source_btn),
                 b.cmd_opt("toolbar.graph_change_data.family", tr(locale, "cmd.ui.family.goToSource"), "ui.family.goToSource", false, json!({}), None),
                 b.cmd_opt(
                     "toolbar.graph_change_data.bubble",
@@ -328,11 +344,12 @@ fn analysis_group(ctx: &GroupBuildCtx<'_>, primary_analyze: bool) -> CaptionedGr
                     json!({}),
                     None,
                 ),
-                b.cmd_opt("toolbar.graph_change_data.style", "Apply Style From…", "ui.applyStyleFrom.open", false, json!({}), None),
-            ]);
+            ])
+            .collect(),
+        );
         let change_data_split = b
             .ui_act("toolbar.graph_change_data", IconId::GitFork, tr(locale, "toolbar.source_data"), "ui.graph.goToSourceData", true, false)
-            .split_with(change_data_opts);
+            .split_with(graph_options);
         return CaptionedGroupDef::grid(
             CaptionedGroupId::Analysis,
             "toolbar.group.analysis",
@@ -726,28 +743,17 @@ fn build_graph_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
     palette_btn.action.tooltip = tr(locale, "studio.tip.palette_choose").to_owned();
     palette_btn.opens_palette_gallery = true;
 
+    let apply_style_btn =
+        b.ui_act("toolbar.apply_style_from", IconId::PaintRoller, tr(locale, "btn.apply_style_from"), "ui.applyStyleFrom.open", true, false);
     let format_points_btn = b.ui_act("toolbar.format_points", IconId::ScatterDots, tr(locale, "toolbar.points"), "ui.formatPoints.open", true, false);
     let format_graph_btn = b.ui_act("toolbar.format", IconId::Sliders, tr(locale, "toolbar.format"), "ui.inspector.open", true, false);
-    let apply_style_btn = b.ui_act("toolbar.apply_style_from", IconId::SlidersHorizontal, "Style", "ui.applyStyleFrom.open", true, false);
-    let go_source_btn =
-        b.ui_act("toolbar.go_to_source_data", IconId::Table, tr(locale, "toolbar.source_data"), "ui.graph.goToSourceData", true, false);
-    let graph_options = b.ui_act("toolbar.graph_options", IconId::Ruler, tr(locale, "toolbar.overflow"), "", true, false).with_dropdown(
-        [
-            b.cmd_opt("toolbar.graph_options.grid", tr(locale, "cmd.ui.gridOverlay.toggle"), "ui.gridOverlay.toggle", false, json!({}), None),
-            b.cmd_opt("toolbar.graph_options.rulers", tr(locale, "cmd.ui.rulers.toggle"), "ui.rulers.toggle", false, json!({}), None),
-        ]
-        .into_iter()
-        .chain(size_dropdown_btn(ctx).dropdown_items)
-        .chain([band_item_to_dropdown_opt(&apply_style_btn), band_item_to_dropdown_opt(&go_source_btn)])
-        .collect(),
-    );
 
     let change_group = CaptionedGroupDef::grid(
         CaptionedGroupId::Change,
         "toolbar.group.change",
         tr(locale, "menu.change").to_owned(),
         IconId::ChartLineUp,
-        [vec![graph_type_btn, format_axes_btn, palette_btn], vec![format_points_btn, format_graph_btn, graph_options]],
+        [vec![graph_type_btn, format_axes_btn, palette_btn], vec![format_points_btn, format_graph_btn, apply_style_btn]],
     );
 
     // Draw (`1×2`, paired splits):

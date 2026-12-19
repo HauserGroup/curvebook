@@ -453,11 +453,14 @@ fn build_change_menu(app: &UiApp) -> CuratedMenuSection {
     push_action(&mut nodes, app, "ui.graph.bubblePlot.open", None);
     push_action(&mut nodes, app, "ui.formatPoints.open", None);
     push_action(&mut nodes, app, "ui.applyStyleFrom.open", Some("menu.graph.apply_style_from"));
+    push_action(&mut nodes, app, "ui.graph.updateFigureStyle", None);
 
     nodes.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.layout_objects")));
     push_action(&mut nodes, app, "ui.canvas.applyPreset", None);
-    push_action(&mut nodes, app, "ui.embeddedTable.format.open", None);
-    push_action(&mut nodes, app, "ui.image.format.open", None);
+    let mut object_children = Vec::new();
+    push_action(&mut object_children, app, "ui.embeddedTable.format.open", None);
+    push_action(&mut object_children, app, "ui.image.format.open", None);
+    nodes.push(submenu_node("menu.change.object", "menu.insert.object", app, object_children));
     CuratedMenuSection { menu_key: "menu.change", title: app.tr("menu.change"), nodes }
 }
 

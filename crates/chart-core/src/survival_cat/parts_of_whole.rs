@@ -69,7 +69,12 @@ pub(super) fn compile_parts_of_whole(
             &legend_entries,
             doc,
             info_id,
-            LegendPlacement { outside_right: true, marker_sizing: MarkerSizingMode::from_profile(style.profile), ..Default::default() },
+            LegendPlacement {
+                outside_right: true,
+                marker_sizing: MarkerSizingMode::from_profile(style.profile),
+                style: Some(style),
+                ..Default::default()
+            },
             scene,
             typography,
         );

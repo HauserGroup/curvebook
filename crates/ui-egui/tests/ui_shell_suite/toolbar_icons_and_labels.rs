@@ -202,7 +202,7 @@ fn assert_swiss_grid_cells_and_inks(
         );
         assert!(near_pt(rect.height(), 36.0), "[{tag}] `{wid}` must be 36 pt tall, got {rect:?}");
         assert!(near_pt(rect.top(), upper) || near_pt(rect.top(), lower), "[{tag}] `{wid}` off 2-row grid: {rect:?}");
-        let is_split_trig = wid.ends_with(".options") || wid == "toolbar.paste_special";
+        let is_split_trig = wid.ends_with(".options") || matches!(wid, "toolbar.paste_special" | "toolbar.graph_options");
         let is_split_main = !is_split_trig && splits.iter().any(|sr| sr.contains_rect(rect.shrink(0.5)));
         let expected_w = if is_split_trig {
             16.0
@@ -252,7 +252,7 @@ fn assert_swiss_grid_group_columns(group_id: &str, cap_rect: Rect, cells: &[Swis
         {
             assert_eq!(ink, ToolbarIconInk::Neutral, "[{tag}] utility group `{group_id}` button `{wid}` must be Neutral");
         }
-        if wid.ends_with(".options") || wid == "toolbar.paste_special" {
+        if wid.ends_with(".options") || matches!(wid, "toolbar.paste_special" | "toolbar.graph_options") {
             continue;
         }
         let col_rect = splits.iter().copied().find(|sr| sr.contains_rect(rect.shrink(0.5))).unwrap_or(rect);
@@ -473,6 +473,20 @@ fn unified_material_symbols_catalog_has_zero_phosphor_and_distinct_v8_7_fills() 
         })
         .collect();
     assert_eq!(palette_users, vec!["toolbar.graph_palette"], "only toolbar.graph_palette should paint IconId::Palette on GraphSheet");
+    let paint_roller_users: Vec<&str> = driver
+        .frame_meta()
+        .toolbar_grid
+        .iter()
+        .filter_map(|m| match m {
+            ToolbarGridMark::Cell { widget_id, glyph: Some((IconId::PaintRoller, _)), .. } => Some(widget_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        paint_roller_users,
+        vec!["toolbar.apply_style_from"],
+        "toolbar.apply_style_from must be promoted onto GraphSheet toolbar with IconId::PaintRoller"
+    );
     Ok(())
 }
 

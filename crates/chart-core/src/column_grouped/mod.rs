@@ -411,7 +411,7 @@ pub fn compile_column_or_grouped_graph_with_typography(
         legend_items.iter().map(|it| it.label.as_str()),
         doc,
         info_id,
-        crate::scales::LegendReserveCanvas { canvas_w_pt: scene.width_pt, canvas_h_pt: scene.height_pt, has_y2 },
+        crate::scales::LegendReserveCanvas { canvas_w_pt: scene.width_pt, canvas_h_pt: scene.height_pt, has_y2, style: Some(style) },
         typography,
     );
 
@@ -530,7 +530,7 @@ pub fn compile_column_or_grouped_graph_with_typography(
         &override_idx,
         &mut items,
         ConnectorAxes { x: cat_axis, y: val_axis, y2: y2_axis.as_ref() },
-        ItemRenderFlags { is_horizontal, legacy_v1: item_legacy_v1 },
+        ItemRenderFlags { is_horizontal, legacy_v1: item_legacy_v1, style },
         &mut bounds,
     );
 
