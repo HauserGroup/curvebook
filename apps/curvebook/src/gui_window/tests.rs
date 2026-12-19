@@ -402,7 +402,7 @@ fn r10_w5_accesskit_tree_sync_preserves_single_parent_and_focus() -> Result<(), 
 fn language_picker_labels_mark_non_english_locales_as_draft() {
     use curvebook_ui_egui::{LOCALES, i18n::is_draft_translation_locale};
     assert_eq!((LOCALES.len(), locale_picker_label("en").as_str()), (17, "English (en)"));
-    assert_eq!(locale_picker_label("es").as_str(), "Español (es)");
+    assert_eq!((locale_picker_label("es").as_str(), locale_picker_label("da").as_str()), ("Español (es) [Draft]", "Dansk (da) [Draft]"));
     for &loc in LOCALES.iter().skip(1) {
         let label = locale_picker_label(loc);
         assert!(label.contains(&format!("({loc})")));
