@@ -8,7 +8,7 @@ use super::{
 };
 
 /// Configuration for [`choice_row`] (checkbox or radio button with elided label).
-pub(in crate::egui_shell) struct ChoiceRowSpec<'a> {
+pub struct ChoiceRowSpec<'a> {
     pub widget_id: &'a str,
     pub label: &'a str,
     pub checked: bool,
@@ -24,30 +24,24 @@ pub(in crate::egui_shell) struct ChoiceRowSpec<'a> {
 
 impl<'a> ChoiceRowSpec<'a> {
     /// Render this choice row as an indeterminate (mixed / partial) checkbox (`—`).
-    pub(in crate::egui_shell) fn show_indeterminate(self, ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta) -> bool {
+    pub fn show_indeterminate(self, ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta) -> bool {
         choice_row_inner(ui, tokens, meta, self, None, None, true)
     }
 }
 
 /// Render a token-styled checkbox or radio choice row with elided label, AccessKit metadata, and `FrameInspectMeta`.
-pub(in crate::egui_shell) fn choice_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ChoiceRowSpec<'_>) -> bool {
+pub fn choice_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ChoiceRowSpec<'_>) -> bool {
     choice_row_with_definition(ui, tokens, meta, spec, None, None)
 }
 
 /// Render a token-styled checkbox or radio choice row with an optional concise hover-help tooltip.
-pub(in crate::egui_shell) fn choice_row_with_tooltip(
-    ui: &mut Ui,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    spec: ChoiceRowSpec<'_>,
-    custom_tip: Option<&str>,
-) -> bool {
+pub fn choice_row_with_tooltip(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ChoiceRowSpec<'_>, custom_tip: Option<&str>) -> bool {
     choice_row_with_definition(ui, tokens, meta, spec, custom_tip, None)
 }
 
 /// Render a token-styled checkbox or radio choice row with an optional concise hover tooltip and an
 /// optional in-situ statistical term definition visual scent + popover trigger (`DP5`, `I5.10`).
-pub(in crate::egui_shell) fn choice_row_with_definition(
+pub fn choice_row_with_definition(
     ui: &mut Ui,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
@@ -347,7 +341,9 @@ pub fn segmented_control(
         let opt_reason = opt.disabled_reason.map(str::trim).filter(|s| !s.is_empty());
         let seg_enabled = enabled && opt_reason.is_none();
         let disabled_reason = (!seg_enabled).then_some(opt_reason).flatten();
-        let seg_w = seg_widths[idx];
+        let Some(&seg_w) = seg_widths.get(idx) else {
+            continue;
+        };
         let seg_right = if idx + 1 == count { inner.right().max(cursor_x + seg_w) } else { cursor_x + seg_w };
         let seg_rect = Rect::from_min_max(Pos2::new(cursor_x, inner.top()), Pos2::new(seg_right, inner.bottom()));
         cursor_x = seg_right;
@@ -557,9 +553,10 @@ fn underline_tab_bar_inner(
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = used_gap;
             for idx in row {
-                let tab = &tabs[idx];
+                let (Some(tab), Some(&w)) = (tabs.get(idx), tab_widths.get(idx)) else {
+                    continue;
+                };
                 let sel = idx == current;
-                let w = tab_widths[idx];
                 let sense = if tab.enabled { Sense::click() } else { Sense::hover() };
                 let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, tab_h), sense);
                 if !tab.enabled {

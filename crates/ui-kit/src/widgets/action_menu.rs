@@ -6,8 +6,8 @@ use egui::{Color32, Context, CornerRadius, FontId, Pos2, Rect, Role, Sense, Stro
 use serde_json::{Value, json};
 
 use super::{TooltipMode, elided_galley, show_resolved_tooltip, slot_visible_in_clip};
-use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, FrameInspectNodeMeta, Tokens};
-use crate::inspect::ZLayer;
+use crate::z_layer::ZLayer;
+use crate::{FrameInspectEntryInput, FrameInspectMeta, FrameInspectNodeMeta, Tokens};
 
 // ============================================================================
 // Canonical Content-Measured Action / Overflow / Context Menu Primitive (R20.16)
@@ -15,7 +15,7 @@ use crate::inspect::ZLayer;
 
 /// Placement strategy for [`action_menu_popup`].
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum ActionMenuAnchor {
+pub enum ActionMenuAnchor {
     /// Trigger-button anchored dropdown or overflow menu: opens below by default, flips above
     /// `anchor.top() - 4.0` when space below is insufficient, and right-aligns to `anchor.right()`
     /// when `anchor.center().x > viewport.center().x`.
@@ -29,13 +29,13 @@ pub(crate) enum ActionMenuAnchor {
 
 /// Optional leading check indicator rendered in an [`action_menu_popup`] row.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum ActionMenuIcon {
+pub enum ActionMenuIcon {
     /// Checkmark drawn when `true` (always reserves the leading icon column for alignment).
     Check(bool),
 }
 
 /// Single interactive (or disabled) item inside [`action_menu_popup`].
-pub(crate) struct ActionMenuItem<'a> {
+pub struct ActionMenuItem<'a> {
     pub widget_id: &'a str,
     pub label: &'a str,
     pub role: &'a str,
@@ -148,14 +148,14 @@ impl<'a> ActionMenuItem<'a> {
 }
 
 /// Entry rendered inside [`action_menu_popup`].
-pub(crate) enum ActionMenuEntry<'a> {
+pub enum ActionMenuEntry<'a> {
     Item(ActionMenuItem<'a>),
     Header(&'a str),
     Separator,
 }
 
 /// Configuration for [`action_menu_popup`].
-pub(crate) struct ActionMenuSpec<'a> {
+pub struct ActionMenuSpec<'a> {
     pub area_id: egui::Id,
     pub widget_id: &'a str,
     pub label: &'a str,
@@ -215,7 +215,7 @@ impl<'a> ActionMenuSpec<'a> {
 
 /// Rendered result of [`action_menu_popup`].
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct ActionMenuOutput {
+pub struct ActionMenuOutput {
     /// Index into `entries` for the enabled [`ActionMenuEntry::Item`] clicked this frame, if any.
     pub clicked_entry: Option<usize>,
     /// `true` when `Escape` or an outside pointer click dismissed the popup this frame.
@@ -387,12 +387,12 @@ fn solve_action_menu_layout(ctx: &Context, tokens: &Tokens, spec: &ActionMenuSpe
 fn paint_action_menu_icon(ui: &Ui, rect: Rect, icon: ActionMenuIcon, color: Color32) {
     match icon {
         ActionMenuIcon::Check(true) => {
-            crate::egui_shell::icons::paint_icon_at(
+            crate::icons::paint_icon_at(
                 ui.painter(),
                 rect.center(),
-                crate::egui_shell::icons::ICON_TEXT_PT,
-                crate::egui_shell::icons::IconId::Check,
-                crate::egui_shell::icons::IconWeight::Regular,
+                crate::icons::ICON_TEXT_PT,
+                crate::icons::IconId::Check,
+                crate::icons::IconWeight::Regular,
                 color,
             );
         }
@@ -574,7 +574,7 @@ fn render_action_menu_entries(
 /// `viewport_rect.shrink(4.0)`, scrolls vertically only when taller than `(viewport_h - 16.0)`,
 /// handles `Escape` and outside clicks uniformly, and always registers a `role: "menu"` container
 /// node in [`FrameInspectMeta`] on `ZLayer::DropdownMenu` or `ZLayer::ContextMenu`.
-pub(crate) fn action_menu_popup(
+pub fn action_menu_popup(
     ctx: &Context,
     tokens: &Tokens,
     mut meta: Option<&mut FrameInspectMeta>,
@@ -647,7 +647,7 @@ pub(crate) fn action_menu_popup(
         }
     }
 
-    let esc_pressed = crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::Escape);
+    let esc_pressed = crate::widgets::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::Escape);
     let outside_clicked = spec.allow_outside_dismiss
         && match spec.anchor {
             ActionMenuAnchor::Trigger(anchor) | ActionMenuAnchor::TriggerAbove(anchor) => ctx.input(|i| {

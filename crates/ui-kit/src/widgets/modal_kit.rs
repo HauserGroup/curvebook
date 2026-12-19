@@ -11,7 +11,7 @@ use super::{
 };
 
 /// Record a widget in `meta` only when its interaction rect is visible in `ui.clip_rect()` and `meta.viewport_rect`.
-pub(in crate::egui_shell) fn record_visible_viewport(ui: &Ui, meta: &mut FrameInspectMeta, resp: &Response, input: FrameInspectEntryInput<'_>) {
+pub fn record_visible_viewport(ui: &Ui, meta: &mut FrameInspectMeta, resp: &Response, input: FrameInspectEntryInput<'_>) {
     let clipped = if meta.viewport_rect.is_positive() {
         resp.interact_rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect)
     } else {
@@ -22,13 +22,7 @@ pub(in crate::egui_shell) fn record_visible_viewport(ui: &Ui, meta: &mut FrameIn
     }
 }
 
-pub(super) fn record_visible_viewport_ranked(
-    ui: &Ui,
-    meta: &mut FrameInspectMeta,
-    resp: &Response,
-    input: FrameInspectEntryInput<'_>,
-    rank: ActionRank,
-) {
+pub fn record_visible_viewport_ranked(ui: &Ui, meta: &mut FrameInspectMeta, resp: &Response, input: FrameInspectEntryInput<'_>, rank: ActionRank) {
     let clipped = if meta.viewport_rect.is_positive() {
         resp.interact_rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect)
     } else {
@@ -40,7 +34,7 @@ pub(super) fn record_visible_viewport_ranked(
 }
 
 /// Record a widget in `meta` only when its interaction rect intersects `ui.clip_rect()`.
-pub(in crate::egui_shell) fn record_if_visible(ui: &Ui, resp: &Response, meta: &mut FrameInspectMeta, input: FrameInspectEntryInput<'_>) {
+pub fn record_if_visible(ui: &Ui, resp: &Response, meta: &mut FrameInspectMeta, input: FrameInspectEntryInput<'_>) {
     let clipped = resp.interact_rect.intersect(ui.clip_rect());
     if clipped.width() > 0.0 && clipped.height() > 0.0 {
         meta.record_response(ui, resp, input);
@@ -48,10 +42,10 @@ pub(in crate::egui_shell) fn record_if_visible(ui: &Ui, resp: &Response, meta: &
 }
 
 /// Shared selectable pill button used across import/transform modals.
-pub(in crate::egui_shell) fn choice_pill(ui: &mut Ui, tokens: &Tokens, label: &str, selected: bool, enabled: bool) -> Response {
+pub fn choice_pill(ui: &mut Ui, tokens: &Tokens, label: &str, selected: bool, enabled: bool) -> Response {
     let mut text = egui::RichText::new(label);
     if selected {
-        text = text.font(crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens)).color(tokens.text_strong);
+        text = text.font(crate::font_roles::section_heading_font_id(ui.ctx(), tokens)).color(tokens.text_strong);
     }
     let min_h = tokens.metrics.min_hit_target_pt.max(24.0);
     let btn = egui_button(ui, text, ButtonRole::Toggle, selected)
@@ -61,7 +55,7 @@ pub(in crate::egui_shell) fn choice_pill(ui: &mut Ui, tokens: &Tokens, label: &s
 }
 
 /// Configuration for [`modal_button`] (shared by `app_modals` and `graph_modals`).
-pub(in crate::egui_shell) struct ModalButtonSpec<'a> {
+pub struct ModalButtonSpec<'a> {
     pub widget_id: &'a str,
     pub label: &'a str,
     pub command_id: Option<&'a str>,
@@ -73,7 +67,7 @@ pub(in crate::egui_shell) struct ModalButtonSpec<'a> {
 }
 
 /// Render an `egui::Button` for modal dialogs with `R15.10` token styling and `FrameInspectMeta` recording.
-pub(in crate::egui_shell) fn modal_button(ui: &mut Ui, meta: &mut FrameInspectMeta, spec: ModalButtonSpec<'_>, tokens: &Tokens) -> Response {
+pub fn modal_button(ui: &mut Ui, meta: &mut FrameInspectMeta, spec: ModalButtonSpec<'_>, tokens: &Tokens) -> Response {
     let btn = if spec.primary && spec.enabled {
         egui_button(ui, egui::RichText::new(spec.label).color(tokens.on_accent), ButtonRole::Primary, false)
     } else if spec.selected {
@@ -110,7 +104,7 @@ pub(in crate::egui_shell) fn modal_button(ui: &mut Ui, meta: &mut FrameInspectMe
 }
 
 /// Draw a dashed rectangular outline around `rect` with configurable `dash_len` and `gap_len`.
-pub(in crate::egui_shell) fn paint_dashed_rect(painter: &egui::Painter, rect: egui::Rect, stroke: Stroke, dash_len: f32, gap_len: f32) {
+pub fn paint_dashed_rect(painter: &egui::Painter, rect: egui::Rect, stroke: Stroke, dash_len: f32, gap_len: f32) {
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
         return;
     }
@@ -138,13 +132,13 @@ pub(in crate::egui_shell) fn paint_dashed_rect(painter: &egui::Painter, rect: eg
 }
 
 /// Draw a dashed 4 pt / 3 pt rectangular outline around `rect` (used for High Contrast unfocused emphasis).
-pub(in crate::egui_shell) fn paint_dashed_rect_stroke(painter: &egui::Painter, rect: egui::Rect, stroke: Stroke) {
+pub fn paint_dashed_rect_stroke(painter: &egui::Painter, rect: egui::Rect, stroke: Stroke) {
     paint_dashed_rect(painter, rect.shrink(stroke.width * 0.5), stroke, 4.0, 3.0);
 }
 
 /// Render a borderless underline tab button of width `width_pt` with active `2.0 pt` accent underline.
 /// Configuration for [`underline_tab_button`].
-pub(in crate::egui_shell) struct TabButtonSpec<'a> {
+pub struct TabButtonSpec<'a> {
     pub widget_id: &'a str,
     pub label: &'a str,
     pub full_label: &'a str,
@@ -156,12 +150,7 @@ pub(in crate::egui_shell) struct TabButtonSpec<'a> {
 }
 
 /// Paint a horizontal underline tab button (used by the Results tab strip).
-pub(in crate::egui_shell) fn underline_tab_button(
-    ui: &mut Ui,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    spec: TabButtonSpec<'_>,
-) -> (Response, bool) {
+pub fn underline_tab_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: TabButtonSpec<'_>) -> (Response, bool) {
     let TabButtonSpec { widget_id, label, full_label, width_pt, height_pt, selected, enabled, value } = spec;
     let desired = egui::vec2(width_pt.max(tokens.metrics.min_hit_target_pt), height_pt.max(tokens.metrics.min_hit_target_pt));
     let (rect, mut resp) = ui.allocate_exact_size(desired, if enabled { egui::Sense::click() } else { egui::Sense::hover() });
@@ -180,8 +169,8 @@ pub(in crate::egui_shell) fn underline_tab_button(
         } else {
             tokens.text_muted
         };
-        let font_id = if selected && crate::egui_shell::fonts::has_bold_font(ui.ctx()) {
-            FontId::new(tokens.metrics.font_ui_body_pt, egui::FontFamily::Name(crate::egui_shell::fonts::BOLD_FONT_FAMILY.into()))
+        let font_id = if selected && crate::font_roles::has_bold_font(ui.ctx()) {
+            FontId::new(tokens.metrics.font_ui_body_pt, egui::FontFamily::Name(crate::font_roles::BOLD_FONT_FAMILY.into()))
         } else {
             FontId::proportional(tokens.metrics.font_ui_body_pt)
         };
@@ -227,14 +216,7 @@ pub(in crate::egui_shell) fn underline_tab_button(
 }
 
 /// Render a modal tab button with `Role::Tab` AccessKit info and `FrameInspectMeta` recording.
-pub(in crate::egui_shell) fn modal_tab(
-    ui: &mut Ui,
-    meta: &mut FrameInspectMeta,
-    widget_id: &str,
-    label: &str,
-    selected: bool,
-    _tokens: &Tokens,
-) -> Response {
+pub fn modal_tab(ui: &mut Ui, meta: &mut FrameInspectMeta, widget_id: &str, label: &str, selected: bool, _tokens: &Tokens) -> Response {
     let btn = super::egui_button(ui, label, super::ButtonRole::Toggle, selected);
     let resp = ui.add(btn);
     resp.widget_info(|| WidgetInfo::selected(Role::Tab, true, selected, label));
@@ -259,15 +241,7 @@ pub(in crate::egui_shell) fn modal_tab(
 }
 
 /// Record a modal text input response with `Role::TextInput` AccessKit info when visible.
-pub(in crate::egui_shell) fn record_modal_input(
-    ui: &Ui,
-    resp: &Response,
-    meta: &mut FrameInspectMeta,
-    widget_id: &str,
-    label: &str,
-    text: &str,
-    enabled: bool,
-) {
+pub fn record_modal_input(ui: &Ui, resp: &Response, meta: &mut FrameInspectMeta, widget_id: &str, label: &str, text: &str, enabled: bool) {
     let ak_lbl = label.to_owned();
     resp.widget_info(move || WidgetInfo::labeled(Role::TextInput, enabled, ak_lbl.clone()));
     record_if_visible(
@@ -290,7 +264,7 @@ pub(in crate::egui_shell) fn record_modal_input(
 }
 
 /// Record a modal static text label into `meta`.
-pub(in crate::egui_shell) fn record_modal_text(ui: &Ui, resp: &Response, meta: &mut FrameInspectMeta, widget_id: &str, text: &str) {
+pub fn record_modal_text(ui: &Ui, resp: &Response, meta: &mut FrameInspectMeta, widget_id: &str, text: &str) {
     meta.record_modal_response(
         ui,
         resp,
@@ -311,7 +285,7 @@ pub(in crate::egui_shell) fn record_modal_text(ui: &Ui, resp: &Response, meta: &
 
 /// Record a rendered widget response into [`FrameInspectMeta`] when visible in the viewport clip.
 /// Structured inspection metadata for [`record_widget`].
-pub(in crate::egui_shell) struct WidgetMetaSpec<'a> {
+pub struct WidgetMetaSpec<'a> {
     pub widget_id: &'a str,
     pub role: &'a str,
     pub label: &'a str,
@@ -327,7 +301,7 @@ pub(in crate::egui_shell) struct WidgetMetaSpec<'a> {
 impl<'a> WidgetMetaSpec<'a> {
     /// Construct an enabled [`WidgetMetaSpec`] with default optional metadata fields.
     #[must_use]
-    pub(in crate::egui_shell) const fn new(widget_id: &'a str, role: &'a str, label: &'a str, z_layer: ZLayer) -> Self {
+    pub const fn new(widget_id: &'a str, role: &'a str, label: &'a str, z_layer: ZLayer) -> Self {
         Self {
             widget_id,
             role,
@@ -344,7 +318,7 @@ impl<'a> WidgetMetaSpec<'a> {
 }
 
 /// Record a widget in `meta` via [`record_visible_viewport`] using [`WidgetMetaSpec`].
-pub(in crate::egui_shell) fn record_widget(ui: &Ui, meta: &mut FrameInspectMeta, resp: &Response, spec: WidgetMetaSpec<'_>) {
+pub fn record_widget(ui: &Ui, meta: &mut FrameInspectMeta, resp: &Response, spec: WidgetMetaSpec<'_>) {
     record_visible_viewport(
         ui,
         meta,
@@ -366,7 +340,7 @@ pub(in crate::egui_shell) fn record_widget(ui: &Ui, meta: &mut FrameInspectMeta,
 
 /// Vertical body scroll policy for [`show_modal_shell`].
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(in crate::egui_shell) enum ModalScrollMode {
+pub enum ModalScrollMode {
     /// Body renders directly inside the modal without an outer vertical scroll container.
     None,
     /// Body renders inside a vertical [`egui::ScrollArea`] with configurable drag-scroll,
@@ -375,7 +349,7 @@ pub(in crate::egui_shell) enum ModalScrollMode {
 }
 
 /// Unified shell specification for [`show_modal_shell`].
-pub(in crate::egui_shell) struct ModalShellSpec<'a> {
+pub struct ModalShellSpec<'a> {
     pub id_salt: egui::Id,
     pub scroll_id_salt: Option<egui::Id>,
     pub widget_id: &'a str,
@@ -419,7 +393,7 @@ pub(in crate::egui_shell) struct ModalShellSpec<'a> {
 impl<'a> ModalShellSpec<'a> {
     /// Construct a default modal shell specification with canonical frame styling.
     #[must_use]
-    pub(in crate::egui_shell) fn new(id_salt: egui::Id, widget_id: &'a str, title: &'a str) -> Self {
+    pub fn new(id_salt: egui::Id, widget_id: &'a str, title: &'a str) -> Self {
         Self {
             id_salt,
             scroll_id_salt: None,
@@ -450,7 +424,7 @@ impl<'a> ModalShellSpec<'a> {
     /// Construct a centered, responsive dialog preset with pinned header/footer, close-X button,
     /// and vertical body scrolling (`CB-913`).
     #[must_use]
-    pub(in crate::egui_shell) fn analysis_dialog(ctx: &Context, widget_id: &'a str, title: &'a str, max_width_pt: f32, max_height_pt: f32) -> Self {
+    pub fn analysis_dialog(ctx: &Context, widget_id: &'a str, title: &'a str, max_width_pt: f32, max_height_pt: f32) -> Self {
         let screen = ctx.content_rect();
         let modal_w = (screen.width() - 24.0).clamp_or_lo(280.0, max_width_pt);
         let modal_h = (screen.height() - 24.0).clamp_or_lo(240.0, max_height_pt);
@@ -473,14 +447,14 @@ impl<'a> ModalShellSpec<'a> {
 
     /// Attach an optional status banner below the dialog header.
     #[must_use]
-    pub(in crate::egui_shell) fn with_banner(mut self, banner: Option<&'a str>, widget_id: &'a str) -> Self {
+    pub fn with_banner(mut self, banner: Option<&'a str>, widget_id: &'a str) -> Self {
         (self.banner, self.banner_widget_id) = (banner, widget_id);
         self
     }
 
     /// Toggle whether the modal shell wraps its body in a vertical scroll container.
     #[must_use]
-    pub(in crate::egui_shell) fn with_body_scroll(mut self, use_body_scroll: bool) -> Self {
+    pub fn with_body_scroll(mut self, use_body_scroll: bool) -> Self {
         self.scroll_mode = if use_body_scroll {
             ModalScrollMode::Vertical { drag_scroll: false, gutter_pt: 18.0, always_visible: false }
         } else {
@@ -491,21 +465,21 @@ impl<'a> ModalShellSpec<'a> {
 
     /// Override the footer height reserved below the dialog body.
     #[must_use]
-    pub(in crate::egui_shell) fn with_footer_reserve(mut self, footer_reserve_pt: f32) -> Self {
+    pub fn with_footer_reserve(mut self, footer_reserve_pt: f32) -> Self {
         self.footer_reserve_pt = footer_reserve_pt.max(36.0);
         self
     }
 
     /// Let the dialog shrink vertically to fit sparse tabs while still capping and scrolling at `max_size.y`.
     #[must_use]
-    pub(in crate::egui_shell) fn with_auto_height(mut self) -> Self {
+    pub fn with_auto_height(mut self) -> Self {
         (self.min_size.y, self.fill_scroll_height) = (0.0, false);
         self
     }
 }
 
 /// Capture and interaction outcome returned by [`show_modal_shell`].
-pub(in crate::egui_shell) struct ModalShellOutcome {
+pub struct ModalShellOutcome {
     pub capture: ModalCaptureReport,
     pub close_x_clicked: bool,
     pub backdrop_clicked: bool,
@@ -515,7 +489,7 @@ pub(in crate::egui_shell) struct ModalShellOutcome {
 /// optional `role: "status"` banner, optional vertical scroll container, `Role::Dialog` AccessKit
 /// metadata, and [`finalize_egui_modal_response`] backdrop/bounds capture.
 #[allow(clippy::too_many_arguments)]
-pub(in crate::egui_shell) fn show_modal_shell<S, H, B, F>(
+pub fn show_modal_shell<S, H, B, F>(
     ctx: &Context,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
@@ -595,7 +569,7 @@ where
                         max_w: title_w,
                         fixed_width: false,
                         min_h: close_side,
-                        font: crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens),
+                        font: crate::font_roles::title_font_id(ui.ctx(), tokens),
                         color: tokens.text_strong,
                         z_layer: ZLayer::ModalDialog,
                         tooltip: None,
@@ -608,8 +582,7 @@ where
                     let (_, close_alloc) = ui.allocate_exact_size(Vec2::splat(close_side), Sense::click());
                     let close_lbl = spec.close_label.unwrap_or_else(|| tr(tokens.locale, "btn.cancel"));
                     let close_wid = spec.close_widget_id.unwrap_or("modal.close");
-                    let close_resp =
-                        super::paint_icon_button_named(ui, close_alloc, crate::egui_shell::icons::IconId::X, close_lbl, close_lbl, false);
+                    let close_resp = super::paint_icon_button_named(ui, close_alloc, crate::icons::IconId::X, close_lbl, close_lbl, false);
                     record_widget(ui, meta, &close_resp, WidgetMetaSpec::new(close_wid, "button", close_lbl, ZLayer::ModalDialog));
                     if close_resp.clicked() {
                         close_x_clicked = true;
@@ -619,7 +592,7 @@ where
         } else if spec.render_default_title {
             ui.horizontal_wrapped(|ui| {
                 ui.set_max_width(inner_w);
-                ui.label(egui::RichText::new(spec.title).font(crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
+                ui.label(egui::RichText::new(spec.title).font(crate::font_roles::title_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
             });
             if spec.header_bottom_space > 0.0 {
                 ui.add_space(spec.header_bottom_space);
@@ -639,10 +612,10 @@ where
             banner_frame.show(ui, |ui| {
                 ui.set_width(bw);
                 ui.set_max_width(bw);
-                crate::egui_shell::stat_anova_modal::render_clipped_text(
+                super::render_clipped_text(
                     ui,
                     meta,
-                    crate::egui_shell::stat_anova_modal::ClippedTextSpec {
+                    super::ClippedTextSpec {
                         widget_id: spec.banner_widget_id,
                         role: "status",
                         text: banner_text,
@@ -739,7 +712,7 @@ where
 }
 
 /// Configuration for [`show_scrolled_modal`], used by `app_modals` dialogs.
-pub(in crate::egui_shell) struct ScrolledModalCfg<'a> {
+pub struct ScrolledModalCfg<'a> {
     pub tokens: &'a Tokens,
     pub modal_id: egui::Id,
     pub scroll_id: &'a str,
@@ -756,7 +729,7 @@ pub(in crate::egui_shell) struct ScrolledModalCfg<'a> {
 ///
 /// Threads `shared: &mut S` sequentially through `header_extra`, `body_fn`, and `footer_fn` so all three
 /// phases can mutate dialog state and `PendingUiIntents` without closure borrow conflicts.
-pub(in crate::egui_shell) fn show_scrolled_modal<S, H, B, F>(
+pub fn show_scrolled_modal<S, H, B, F>(
     ctx: &Context,
     meta: &mut FrameInspectMeta,
     cfg: ScrolledModalCfg<'_>,
@@ -776,7 +749,7 @@ where
 /// Variant of [`show_scrolled_modal`] that renders the standard top-right `×` dismiss icon button
 /// alongside the modal title and returns `(ModalCaptureReport, close_clicked)`.
 #[allow(clippy::too_many_arguments)]
-pub(in crate::egui_shell) fn show_scrolled_modal_with_close<S, H, B, F>(
+pub fn show_scrolled_modal_with_close<S, H, B, F>(
     ctx: &Context,
     meta: &mut FrameInspectMeta,
     cfg: ScrolledModalCfg<'_>,
@@ -853,7 +826,7 @@ where
 }
 
 /// Configuration for [`link_button`] (canonical borderless clickable text link, `R20.14`).
-pub(crate) struct LinkButtonSpec<'a> {
+pub struct LinkButtonSpec<'a> {
     pub widget_id: &'a str,
     pub label: &'a str,
     pub font_size: f32,
@@ -884,7 +857,7 @@ pub(crate) struct LinkButtonSpec<'a> {
 impl<'a> LinkButtonSpec<'a> {
     /// Create a canonical clickable link button specification (`widget_id`, `label`, `z_layer`).
     #[must_use]
-    pub(crate) const fn new(widget_id: &'a str, label: &'a str, z_layer: ZLayer) -> Self {
+    pub const fn new(widget_id: &'a str, label: &'a str, z_layer: ZLayer) -> Self {
         Self {
             widget_id,
             label,
@@ -910,7 +883,7 @@ impl<'a> LinkButtonSpec<'a> {
 /// Render a canonical borderless clickable text link (`R20.14`):
 /// blue [`Tokens::text_link`] foreground, `PointingHand` cursor, hover/focus underline,
 /// `>= 24 pt` target height, AccessKit `Role::Link`, structured tooltip, and [`FrameInspectMeta`] entry.
-pub(crate) fn link_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: LinkButtonSpec<'_>) -> Response {
+pub fn link_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: LinkButtonSpec<'_>) -> Response {
     let fg = if spec.enabled { tokens.text_link } else { tokens.text_disabled };
     let hit_h = spec.min_height.max(tokens.metrics.min_hit_target_pt.max(24.0));
     let avail_w = spec.max_width.map_or_else(|| ui.available_width().max(24.0), |mw| mw.max(24.0));
@@ -985,7 +958,7 @@ pub(crate) fn link_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectM
 }
 
 /// Configuration for [`render_analysis_param_footer`] (`R10.45`).
-pub(in crate::egui_shell) struct AnalysisParamFooterSpec<'a> {
+pub struct AnalysisParamFooterSpec<'a> {
     pub locale: &'a str,
     pub is_create_mode: bool,
     pub show_method_reference: bool,
@@ -996,7 +969,7 @@ pub(in crate::egui_shell) struct AnalysisParamFooterSpec<'a> {
 
 /// Action emitted by [`render_analysis_param_footer`] (`R10.45`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::egui_shell) enum AnalysisParamFooterAction {
+pub enum AnalysisParamFooterAction {
     None,
     Cancel,
     ToggleMethodReference,
@@ -1056,7 +1029,7 @@ fn render_analysis_footer_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameI
 /// - Edit mode (`is_create_mode == false`): Apply (**Apply**) + Primary (**OK**).
 /// - Wide (`>= 640 pt`): leading `[Method Reference]`, trailing `Cancel · [Apply] · Primary`.
 /// - Compact (`< 640 pt`): `horizontal_wrapped` in the exact same order.
-pub(in crate::egui_shell) fn render_analysis_param_footer(
+pub fn render_analysis_param_footer(
     ui: &mut Ui,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,

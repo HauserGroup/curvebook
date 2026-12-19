@@ -3,6 +3,7 @@ use curvebook_render::RenderTargetSpec;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::egui_shell::FrameInspectNodeMeta;
 use crate::inspect::UiWidgetNode;
 
 #[test]

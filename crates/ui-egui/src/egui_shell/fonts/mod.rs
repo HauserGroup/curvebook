@@ -39,16 +39,10 @@ pub const SYMBOL_FALLBACK_FONT_NAME: &str = "curvebook_symbol_fallback";
 /// [`egui::FontDefinitions::font_data`].
 pub const CLEANROOM_SANS_FALLBACK_FONT_NAME: &str = "curvebook_cleanroom_sans";
 
-/// Named [`egui::FontFamily::Name`] family holding the bold system UI face (`>= Semibold`)
-/// followed by the proportional fallback chain (§10.2).
-pub const BOLD_FONT_FAMILY: &str = "curvebook_bold";
-
-/// Named [`egui::FontFamily::Name`] family for `13 pt` aligned grid and result-table numerals
-/// selected via runtime ASCII `'0'..='9'` advance-width verification (`R20.2`).
-pub const ALIGNED_NUMERAL_FONT_FAMILY: &str = "curvebook_numeral";
-
-/// Minimum legible font size (in logical points) for keyboard shortcut keycap pills (`R20.13`).
-pub const SHORTCUT_PILL_FONT_PT: f32 = 11.5;
+pub use curvebook_ui_kit::font_roles::{
+    ALIGNED_NUMERAL_FONT_FAMILY, BOLD_FONT_FAMILY, SHORTCUT_PILL_FONT_PT, aligned_numeral_font_id, has_aligned_numeral_font, has_bold_font,
+    section_heading_font_id, set_loaded_font_flags, title_font_id,
+};
 
 /// Cap-height compensation scale applied to `Apple Symbols` fallback faces (`R20.13`).
 const APPLE_SYMBOLS_FONT_SCALE: f32 = 1.25;
@@ -79,8 +73,7 @@ impl TargetFontPlatform {
     }
 }
 
-const BOLD_AVAILABLE_DATA_KEY: &str = "curvebook_bold_face_loaded";
-const NUMERAL_FAMILY_LOADED_DATA_KEY: &str = "curvebook_numeral_family_loaded";
+// Font family loaded flags live in `curvebook_ui_kit::font_roles`.
 
 /// Strategy chosen at runtime for [`ALIGNED_NUMERAL_FONT_FAMILY`] (`docs/design-language.md` V5.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -172,55 +165,8 @@ pub fn install_font_definitions(ctx: &egui::Context, definitions: egui::FontDefi
     let has_bold = definitions.families.get(&egui::FontFamily::Name(Arc::from(BOLD_FONT_FAMILY))).is_some_and(|chain| !chain.is_empty());
     let has_numeral =
         definitions.families.get(&egui::FontFamily::Name(Arc::from(ALIGNED_NUMERAL_FONT_FAMILY))).is_some_and(|chain| !chain.is_empty());
-    ctx.data_mut(|d| {
-        d.insert_temp(egui::Id::unique(BOLD_AVAILABLE_DATA_KEY), has_bold);
-        d.insert_temp(egui::Id::unique(NUMERAL_FAMILY_LOADED_DATA_KEY), has_numeral);
-    });
+    set_loaded_font_flags(ctx, has_bold, has_numeral);
     ctx.set_fonts(definitions);
-}
-
-/// Returns `true` when the active font setup registered a distinct bold UI face (`>= Semibold`).
-#[must_use]
-pub fn has_bold_font(ctx: &egui::Context) -> bool {
-    ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(BOLD_AVAILABLE_DATA_KEY))).unwrap_or(false)
-}
-
-/// Returns `true` when [`ALIGNED_NUMERAL_FONT_FAMILY`] is installed on `ctx`.
-#[must_use]
-pub fn has_aligned_numeral_font(ctx: &egui::Context) -> bool {
-    ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(NUMERAL_FAMILY_LOADED_DATA_KEY))).unwrap_or(false)
-}
-
-/// Dialog and panel title font (`type.title`, `15 pt` Semibold `wght 590`, or `15 pt` proportional
-/// fallback when no bold face was loaded; `V5.1`, `V5.4`).
-#[must_use]
-pub fn title_font_id(ctx: &egui::Context, tokens: &super::Tokens) -> egui::FontId {
-    if has_bold_font(ctx) {
-        egui::FontId::new(tokens.metrics.font_ui_title_pt, egui::FontFamily::Name(Arc::from(BOLD_FONT_FAMILY)))
-    } else {
-        egui::FontId::proportional(tokens.metrics.font_ui_title_pt)
-    }
-}
-
-/// Section heading font per §10.2: `type.section` (`13 pt` bold) or `14 pt` regular fallback when no bold face was loaded.
-#[must_use]
-pub fn section_heading_font_id(ctx: &egui::Context, tokens: &super::Tokens) -> egui::FontId {
-    if has_bold_font(ctx) {
-        egui::FontId::new(tokens.metrics.font_ui_section_pt, egui::FontFamily::Name(Arc::from(BOLD_FONT_FAMILY)))
-    } else {
-        egui::FontId::proportional(14.0) // design-token-exempt: V5.1 14 pt regular section-heading fallback when no bold face is loaded
-    }
-}
-
-/// Aligned `13 pt` numeral font (`type.numeral`) backed by the runtime `'0'..='9'` advance-width
-/// check (`docs/design-language.md` V5.5).
-#[must_use]
-pub fn aligned_numeral_font_id(ctx: &egui::Context, tokens: &super::Tokens) -> egui::FontId {
-    if has_aligned_numeral_font(ctx) {
-        egui::FontId::new(tokens.metrics.font_grid_numeral_pt, egui::FontFamily::Name(Arc::from(ALIGNED_NUMERAL_FONT_FAMILY)))
-    } else {
-        egui::FontId::monospace(tokens.metrics.font_grid_numeral_pt)
-    }
 }
 
 /// Measure ASCII `'0'..='9'` advance widths on an SFNT or `.ttc` sub-face and return `true` when
@@ -275,10 +221,7 @@ pub fn install_default_egui_fonts_cached(ctx: &egui::Context) {
         return;
     }
     let (defs, has_bold, has_numeral) = cached_default_font_bundle();
-    ctx.data_mut(|d| {
-        d.insert_temp(egui::Id::unique(BOLD_AVAILABLE_DATA_KEY), *has_bold);
-        d.insert_temp(egui::Id::unique(NUMERAL_FAMILY_LOADED_DATA_KEY), *has_numeral);
-    });
+    set_loaded_font_flags(ctx, *has_bold, *has_numeral);
     ctx.set_fonts(defs.clone());
 }
 

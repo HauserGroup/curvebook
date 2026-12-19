@@ -22,15 +22,15 @@ const CHART_SRC_PREFIX: &str = "crates/chart/src/";
 const CHART_CORE_SRC_PREFIX: &str = "crates/chart-core/src/";
 const CHART_EXEMPT_FILES: &str = "crates/chart-core/src/figure_style.rs crates/chart-core/src/fit_summary.rs crates/chart-core/src/scene.rs";
 const TOKENS_MOD_REL: &str = "crates/ui-kit/src/tokens.rs";
-const TOOLTIPS_MOD_REL: &str = "crates/ui-egui/src/egui_shell/ui_kit/tooltips.rs";
-const UI_KIT_DIR_PREFIX: &str = "crates/ui-egui/src/egui_shell/ui_kit/";
+const TOOLTIPS_MOD_REL: &str = "crates/ui-kit/src/widgets/tooltips.rs";
+const UI_KIT_DIR_PREFIX: &str = "crates/ui-kit/src/widgets/";
 const EXEMPT_MARKER: &str = concat!("design-token-", "exempt:");
 const BARE_EXEMPT_MARKER: &str = concat!("design-token-", "exempt");
 const POPUP_EXEMPT_MARKER: &str = concat!("popup-size-", "exempt:");
 const BARE_POPUP_EXEMPT_MARKER: &str = concat!("popup-size-", "exempt");
 const BLUE_EXEMPT_MARKER: &str = concat!("blue-text-", "exempt:");
 const BARE_BLUE_EXEMPT_MARKER: &str = concat!("blue-text-", "exempt");
-const POPUP_PRIMITIVE_FILES: &str = "crates/ui-egui/src/egui_shell/widgets.rs crates/ui-egui/src/egui_shell/ui_kit/action_menu.rs";
+const POPUP_PRIMITIVE_FILES: &str = "crates/ui-egui/src/egui_shell/widgets.rs crates/ui-kit/src/widgets/action_menu.rs";
 const EXEMPT_FILES: &str = "crates/ui-kit/src/theme.rs crates/ui-egui/src/theme.rs crates/ui-egui/src/egui_shell/brand.rs crates/ui-egui/src/egui_shell/rasterizer.rs crates/ui-egui/src/egui_shell/driver.rs";
 const COLOR32_CTORS: &str = "from_rgb from_rgba_unmultiplied from_rgba_premultiplied from_gray from_black_alpha from_white_alpha from_rgb_additive from_rgba_unmultiplied_const from_hex";
 const COLOR32_CONSTS: &str = "WHITE BLACK RED GREEN BLUE YELLOW CYAN MAGENTA GRAY LIGHT_GRAY DARK_GRAY LIGHT_RED DARK_RED LIGHT_GREEN DARK_GREEN LIGHT_BLUE DARK_BLUE LIGHT_YELLOW GOLD BROWN KHAKI ORANGE PURPLE PLACEHOLDER";
@@ -1029,7 +1029,7 @@ mod tests {
             (String::from("crates/ui-egui/src/egui_shell/ok_shadowed.rs"), ok_shadowed.to_owned()),
             (String::from("crates/ui-egui/src/egui_shell/ok_exempt.rs"), ok_ex),
             (String::from("crates/ui-egui/src/egui_shell/bad_exempt.rs"), bad_ex),
-            (String::from("crates/ui-egui/src/egui_shell/ui_kit/action_menu.rs"), bad_min_width.to_owned()),
+            (String::from("crates/ui-kit/src/widgets/action_menu.rs"), bad_min_width.to_owned()),
             (String::from("crates/ui-egui/src/egui_shell/widgets.rs"), bad_min_width.to_owned()),
         ]);
         assert_eq!((report.unconstrained_area_popups.len(), report.invalid_popup_exemptions.len()), (5, 1));
@@ -1084,7 +1084,7 @@ mod tests {
             (String::from("crates/ui-egui/src/egui_shell/trailing_studio/results_interpret.rs"), bad_indirect.to_owned()),
             (String::from("crates/ui-egui/src/egui_shell/import_wizard.rs"), bad_indirect.to_owned()),
             (String::from("crates/ui-egui/src/egui_shell/ok_blue.rs"), ok.to_owned()),
-            (String::from("crates/ui-egui/src/egui_shell/ui_kit/mod.rs"), ok_link_kit.to_owned()),
+            (String::from("crates/ui-kit/src/widgets/mod.rs"), ok_link_kit.to_owned()),
             (String::from("crates/ui-egui/src/egui_shell/ok_ex.rs"), ok_ex),
             (String::from("crates/ui-egui/src/egui_shell/bad_ex.rs"), bad_ex),
         ]);
@@ -1133,7 +1133,7 @@ mod tests {
         let report = scan_sources(&[
             (String::from("crates/ui-egui/src/egui_shell/bad_te.rs"), bad.to_owned()),
             (String::from("crates/ui-egui/src/egui_shell/bad_te_short.rs"), bad_short.to_owned()),
-            (String::from("crates/ui-egui/src/egui_shell/ui_kit/mod.rs"), ok_kit.to_owned()),
+            (String::from("crates/ui-kit/src/widgets/mod.rs"), ok_kit.to_owned()),
         ]);
         assert_eq!(report.raw_singleline_text_edits.len(), 2, "{report:?}");
         let err = enforce_ceilings(&report, 100, 100).unwrap_err();
