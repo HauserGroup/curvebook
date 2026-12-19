@@ -154,6 +154,28 @@ fn scene_has_emitted_error_bars(scene: &ChartScene) -> bool {
     scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::PushGroup { id } if id == "error-bars"))
 }
 
+/// Lower Y coordinate (in scene points) occupied by the `UnifiedV1` F4.5 dispersion subtitle, or
+/// `None` when `LegacyV1` or no dispersion subtitle will be emitted.
+#[must_use]
+pub fn dispersion_subtitle_bottom_y(graph: &GraphSpec, doc: &ProjectDocument, style: &ResolvedFigureStyle) -> Option<f64> {
+    if matches!(graph.figure_style.profile, FigureStyleProfile::LegacyV1) {
+        return None;
+    }
+    let (error_bars, whiskers) = collect_graph_dispersion_labels(graph, doc);
+    if error_bars.is_empty() && whiskers.is_empty() {
+        return None;
+    }
+    let font_size_pt = style.dense_pt.max(MIN_SUBTITLE_FONT_PT);
+    let baseline_y = if graph.title.trim().is_empty() {
+        14.0_f64.max(font_size_pt + 2.0)
+    } else {
+        let title_lines = split_rich_text_lines(&parse_markup(&graph.title)).len().max(1);
+        let title_bottom = 18.0 + ((title_lines - 1) as f64) * (style.title_pt * 1.20) + style.title_pt * 0.25;
+        title_bottom + font_size_pt + 1.5
+    };
+    Some(baseline_y + font_size_pt * 0.25)
+}
+
 /// Emit a compact dispersion/whisker subtitle on `UnifiedV1` figures (`F4.5`),
 /// leaving `LegacyV1` figures bit-identical (`F2.11`).
 ///

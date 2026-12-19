@@ -406,11 +406,21 @@ pub(super) fn render_fit_model_tab(
                     ui.set_width(inner_w);
                     ui.set_max_width(inner_w);
                     ui.spacing_mut().item_spacing.y = row_gap;
+                    let scroll_key = Id::unique("fit.eq.last_scrolled_id");
+                    let last_scrolled: Option<String> = ctx.data(|d| d.get_temp(scroll_key));
+                    let should_scroll_selected = nl.custom_dsl.is_none() && last_scrolled.as_deref() != Some(nl.equation_id.as_str());
                     let mut list_form = FormCtx::modal(ui, tokens, meta);
                     for entry in matches {
                         let selected = nl.custom_dsl.is_none() && nl.equation_id == entry.id;
                         let lbl = format!("{} [{}]", entry.name, entry.param_names.join(", "));
-                        if list_form.modal_radio(&format!("fit.eq.item.{}", entry.id), &lbl, selected, &en) {
+                        let row_top = list_form.ui.cursor().top();
+                        let clicked = list_form.modal_radio(&format!("fit.eq.item.{}", entry.id), &lbl, selected, &en);
+                        if selected && should_scroll_selected {
+                            let row_rect = egui::Rect::from_min_size(egui::pos2(list_form.ui.min_rect().left(), row_top), Vec2::new(inner_w, row_h));
+                            list_form.ui.scroll_to_rect(row_rect, Some(egui::Align::Center));
+                            ctx.data_mut(|d| d.insert_temp(scroll_key, nl.equation_id.clone()));
+                        }
+                        if clicked {
                             edit_fit_draft(spec, intents, |fit| {
                                 fit.equation_id = entry.id.clone();
                                 fit.custom_dsl = None;

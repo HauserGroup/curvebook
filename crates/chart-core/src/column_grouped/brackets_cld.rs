@@ -509,7 +509,7 @@ pub(super) fn render_cld_labels_oriented(
     is_horizontal: bool,
     typography: &ExportTypography,
 ) {
-    let title_floor_y = if graph.spec.title.trim().is_empty() { 4.0 } else { 24.0 };
+    let title_floor_y: f64 = if graph.spec.title.trim().is_empty() { 4.0 } else { 24.0 };
     let max_x_floor = (scene.width_pt - 8.0).max(scene.plot_rect_pt.x + 12.0);
     for entry in &cld.labels {
         let Some(pos) = find_cld_bound_index(bounds, entry.group_key, entry.label.as_str()) else {
@@ -738,7 +738,7 @@ pub(super) fn render_pairwise_brackets_oriented(
         span_a.cmp(&span_b).then_with(|| a.x_lo.total_cmp(&b.x_lo))
     });
 
-    let title_floor_y = if graph.spec.title.trim().is_empty() { 4.0 } else { 24.0 };
+    let title_floor_y: f64 = if graph.spec.title.trim().is_empty() { 4.0 } else { 24.0 };
     let max_bar_x = (scene.width_pt - 14.0).max(scene.plot_rect_pt.x + 12.0);
 
     if is_horizontal {
@@ -749,7 +749,8 @@ pub(super) fn render_pairwise_brackets_oriented(
     let style = crate::resolve_figure_style(doc, &graph.spec);
     let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let planned = plan_vertical_brackets(resolved, bounds, scene.plot_rect_pt.bottom(), legacy_v1, typography);
-    let ceiling_y = title_floor_y + 3.0;
+    let subtitle_floor = crate::scales::dispersion::dispersion_subtitle_bottom_y(&graph.spec, doc, &style).unwrap_or(0.0);
+    let ceiling_y = (title_floor_y + 3.0).max(subtitle_floor + 3.0);
     let params = compute_vertical_bracket_compression(&planned, ceiling_y, legacy_v1);
 
     if legacy_v1 {
