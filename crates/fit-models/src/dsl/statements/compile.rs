@@ -663,3 +663,45 @@ pub(in crate::dsl) fn parse_constraints_section(raw_lines: &[(usize, String)], p
 
     Ok(ParsedConstraints { parameter_rules, relational_constraints: relations, mandatory_constants })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_param_minus_param_extracts_valid_pairs_and_rejects_invalid() {
+        let params = vec!["Top".to_owned(), "Bottom".to_owned(), "LogEC50".to_owned()];
+        assert_eq!(parse_param_minus_param("Top - Bottom", &params, 1), Some(("Top", "Bottom")));
+        assert_eq!(parse_param_minus_param("top - bottom", &params, 1), Some(("Top", "Bottom")));
+        assert_eq!(parse_param_minus_param("Top + Bottom", &params, 1), None);
+        assert_eq!(parse_param_minus_param("Top - Unknown", &params, 1), None);
+        assert_eq!(parse_param_minus_param("-Top", &params, 1), None);
+
+        let parsed = parse_constraints_section(&[(1, "Top - Bottom >= 5".to_owned())], &params).expect("valid difference constraint");
+        assert_eq!(parsed.relational_constraints.len(), 1);
+        assert_eq!(parsed.relational_constraints[0].lhs_param, "Top");
+        assert_eq!(parsed.relational_constraints[0].rhs_param, "Bottom");
+        assert!((parsed.relational_constraints[0].margin - 5.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn set_constraint_scope_sets_allows_identical_and_rejects_conflict() {
+        let mut acc = ParamConstraintAccum::default();
+        assert!(set_constraint_scope(&mut acc, ParameterScope::SharedGlobal, "K", 3).is_ok());
+        assert_eq!(acc.scope, Some(ParameterScope::SharedGlobal));
+
+        assert!(set_constraint_scope(&mut acc, ParameterScope::SharedGlobal, "K", 4).is_ok());
+        let err = set_constraint_scope(&mut acc, ParameterScope::Constant(1.5), "K", 5).unwrap_err();
+        assert!(matches!(err, FitError::DslCompileError { line: 5, .. }));
+    }
+
+    #[test]
+    fn nudge_strict_upper_moves_strictly_below_bound() {
+        for v in [10.0_f64, 0.0, -5.0, 1e-12, 1e100] {
+            let nudged = nudge_strict_upper(v);
+            assert!(nudged.is_finite(), "nudged({v}) must be finite");
+            assert!(nudged < v, "nudged({v})={nudged} must be strictly less than {v}");
+            assert!(v - nudged <= (1e-11 * v.abs()).max(1e-14), "nudge too large for {v}: {nudged}");
+        }
+    }
+}

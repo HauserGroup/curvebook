@@ -783,4 +783,65 @@ mod tests {
         assert!(t_out.cdf_le.iter().all(|v| v.is_finite()));
         assert!(t_out.sf_ge.iter().all(|v| v.is_finite()));
     }
+
+    #[test]
+    fn validate_tail_shade_rejects_non_finite_and_inverted_bounds() {
+        assert!(validate_tail_shade(DistributionTailShade::None).is_ok());
+        assert!(validate_tail_shade(DistributionTailShade::LowerTail { cutoff: 1.5 }).is_ok());
+        assert!(validate_tail_shade(DistributionTailShade::UpperTail { cutoff: -2.0 }).is_ok());
+        assert!(validate_tail_shade(DistributionTailShade::TwoTailed { lower: -1.96, upper: 1.96 }).is_ok());
+        assert!(validate_tail_shade(DistributionTailShade::Between { lower: 0.0, upper: 2.0 }).is_ok());
+
+        for bad in [
+            DistributionTailShade::LowerTail { cutoff: f64::NAN },
+            DistributionTailShade::LowerTail { cutoff: f64::INFINITY },
+            DistributionTailShade::UpperTail { cutoff: f64::NEG_INFINITY },
+            DistributionTailShade::TwoTailed { lower: 2.0, upper: 1.0 },
+            DistributionTailShade::TwoTailed { lower: f64::NAN, upper: 1.0 },
+            DistributionTailShade::Between { lower: 3.0, upper: 1.0 },
+            DistributionTailShade::Between { lower: 0.0, upper: f64::INFINITY },
+        ] {
+            let err = validate_tail_shade(bad).unwrap_err();
+            assert!(matches!(err, FitError::InvalidParameter { .. }), "expected InvalidParameter for {bad:?}, got {err:?}");
+        }
+    }
+
+    #[test]
+    fn eval_sf_at_computes_exact_discrete_binomial_and_poisson_upper_tails() {
+        // Binomial(n=10, p=0.5): P(X >= 5) = 638 / 1024 = 0.623046875
+        let binom_p = [10.0, 0.5];
+        let b5 = eval_sf_at(TheoreticalDistributionFamily::Binomial, &binom_p, 5.0);
+        assert!((b5 - 638.0 / 1024.0).abs() < 1e-12, "Binomial P(X>=5)={b5}");
+        assert_eq!(eval_sf_at(TheoreticalDistributionFamily::Binomial, &binom_p, 0.0), 1.0);
+        assert_eq!(eval_sf_at(TheoreticalDistributionFamily::Binomial, &binom_p, 11.0), 0.0);
+
+        // Verify via end-to-end upper-tail shading on Binomial.
+        let b_spec = TheoreticalDistributionSpec {
+            family: TheoreticalDistributionFamily::Binomial,
+            parameters: vec![10.0, 0.5],
+            parameter_hooks: Vec::new(),
+            cumulative: false,
+            tail_shade: DistributionTailShade::UpperTail { cutoff: 5.0 },
+        };
+        let b_plot = evaluate_theoretical_distribution(&b_spec, &HookContext::default(), None, None, 10).expect("binomial plot");
+        assert!((b_plot.shaded_regions[0].area - 638.0 / 1024.0).abs() < 1e-12);
+
+        // Poisson(lambda=4): P(X >= 4) = 1 - e^-4 * (1 + 4 + 8 + 32/3)
+        let pois_p = [4.0];
+        let expected_p4 = 1.0 - (-4.0_f64).exp() * (1.0 + 4.0 + 8.0 + 32.0 / 3.0);
+        let p4 = eval_sf_at(TheoreticalDistributionFamily::Poisson, &pois_p, 4.0);
+        assert!((p4 - expected_p4).abs() < 1e-12, "Poisson P(X>=4)={p4}, expected={expected_p4}");
+        assert_eq!(eval_sf_at(TheoreticalDistributionFamily::Poisson, &pois_p, 0.0), 1.0);
+        assert_eq!(eval_sf_at(TheoreticalDistributionFamily::Poisson, &pois_p, MAX_EXACT_DISCRETE_K_F64 + 10.0), 0.0);
+
+        let p_spec = TheoreticalDistributionSpec {
+            family: TheoreticalDistributionFamily::Poisson,
+            parameters: vec![4.0],
+            parameter_hooks: Vec::new(),
+            cumulative: false,
+            tail_shade: DistributionTailShade::UpperTail { cutoff: 4.0 },
+        };
+        let p_plot = evaluate_theoretical_distribution(&p_spec, &HookContext::default(), None, None, 10).expect("poisson plot");
+        assert!((p_plot.shaded_regions[0].area - expected_p4).abs() < 1e-12);
+    }
 }

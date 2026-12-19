@@ -1139,3 +1139,7 @@ mod tests {
         assert_eq!(ode_fit_budget_exceeded(), Some(2));
     }
 }
+
+#[cfg(test)]
+#[path = "model_tests.rs"]
+mod model_tests;
