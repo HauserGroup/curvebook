@@ -54,17 +54,12 @@ pub fn format_duplicate_result_labels(doc: &ProjectDocument, existing_result_ids
         .enumerate()
         .map(|(idx, label)| {
             let repeats = with_source.iter().filter(|other| *other == label).count() > 1;
-            if repeats {
-                let order = entries[idx].2;
-                format!("{label} (#{order})")
-            } else {
-                label.clone()
-            }
+            if repeats && let Some(&(_, _, order)) = entries.get(idx) { format!("{label} (#{order})") } else { label.clone() }
         })
         .collect()
 }
 
-pub(in crate::dialogs_canvas) fn collect_variable_candidates(sheet: &DataSheet) -> Vec<VariableCandidate> {
+pub fn collect_variable_candidates(sheet: &DataSheet) -> Vec<VariableCandidate> {
     let TableArchetype::MultipleVariables(mv) = &sheet.archetype else {
         return Vec::new();
     };

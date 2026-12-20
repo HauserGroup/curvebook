@@ -16,6 +16,7 @@ on:
       - "crates/ui-kit/**"
       - "crates/ui-nav/**"
       - "crates/ui-os/**"
+      - "crates/ui-state/**"
 
 permissions:
   contents: read

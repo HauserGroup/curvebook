@@ -1,3 +1,4 @@
+use super::buttons::{classify_post_hoc_widget_method, evaluate_edit_params_button, evaluate_edit_params_widget};
 use super::*;
 use curvebook_doc::{OneWayAnovaSpec, OneWayMethod, TwoGroupSpec};
 

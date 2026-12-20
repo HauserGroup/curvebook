@@ -64,6 +64,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("ui-nav", Class::Layer(5)),
     ("ui-kit", Class::Layer(6)),
     ("ui-os", Class::Layer(6)),
+    ("ui-state", Class::Layer(6)),
     ("ui-egui", Class::Layer(6)),
     ("mcp", Class::Layer(6)),
     ("testkit", Class::Testkit),
@@ -86,8 +87,8 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["render", "pdf"],
     &["format-core", "format-pzfx", "format-archive", "format"],
     &["format-core", "format-xlsx", "format"],
-    &["ui-kit", "ui-egui"],
-    &["ui-os", "ui-egui"],
+    &["ui-kit", "ui-state", "ui-egui"],
+    &["ui-os", "ui-state", "ui-egui"],
 ];
 pub const UI_CRATES: &[&str] = &["egui*", "epaint*", "emath", "ecolor", "eframe", "winit", "rfd", "wgpu*", "bevy*"];
 pub const UI_MIN_LAYER: u8 = 6;

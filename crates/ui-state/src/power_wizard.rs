@@ -973,15 +973,14 @@ fn build_power_curve_table_rows(res: &PowerAnalysisResult) -> Vec<[f64; 2]> {
 }
 
 fn interpolate_curve_power(curve: &[PowerCurvePoint], target_n: f64) -> Option<f64> {
-    if curve.is_empty() {
-        return None;
-    }
-    if target_n <= curve[0].n {
-        return Some(curve[0].power);
+    let first = curve.first()?;
+    if target_n <= first.n {
+        return Some(first.power);
     }
     for pair in curve.windows(2) {
-        let a = pair[0];
-        let b = pair[1];
+        let [a, b] = pair else {
+            continue;
+        };
         if target_n >= a.n && target_n <= b.n {
             let span = (b.n - a.n).abs();
             if span < 1e-12 {

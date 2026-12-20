@@ -8,14 +8,12 @@ mod split_workspace;
 
 pub use curvebook_doc::RemediationKind;
 
-pub use assumption_banner::AssumptionDiagnosticBanner;
-pub(crate) use assumption_banner::sanitize_diagnostics_only_text_for_shortcut;
+pub use assumption_banner::{AssumptionDiagnosticBanner, DEFAULT_EDIT_PARAMS_SHORTCUT, sanitize_diagnostics_only_text_for_shortcut};
 #[cfg(test)]
 use assumption_banner::{is_inconclusive_info_item, sanitize_diagnostics_only_text};
-#[cfg(test)]
-pub(crate) use convert_archetype::convert_target_wire_name;
 pub use convert_archetype::{
-    ConvertArchetypeDialogState, SUMMARY_SUBCOLUMN_MODES, sheet_subcolumn_mode, subcolumn_mode_label, subcolumn_mode_slug, subcolumn_mode_wire_params,
+    ConvertArchetypeDialogState, SUMMARY_SUBCOLUMN_MODES, convert_target_wire_name, sheet_subcolumn_mode, subcolumn_mode_label, subcolumn_mode_slug,
+    subcolumn_mode_wire_params,
 };
 pub use exclude_reason::ExcludeWithReasonDialogState;
 pub use format_points::FormatSelectedPointsState;
@@ -40,7 +38,7 @@ mod tests {
         assert!(!cleaned.to_ascii_lowercase().contains("switch to"));
         assert!(cleaned.contains("F(1, 14) = 8.42, p = 0.011"));
         assert!(!cleaned.contains("Cmd+T"), "must use platform-formatted shortcut, got `{cleaned}`");
-        let expected_sc = crate::menus::format_shortcut_for_platform("Cmd+Shift+P");
+        let expected_sc = crate::shortcut_format::format_shortcut_for_platform("Cmd+Shift+P");
         let custom_cleaned = sanitize_diagnostics_only_text_for_shortcut(&violated, "Cmd+Shift+P");
         assert!(custom_cleaned.contains(&expected_sc), "expected `{expected_sc}` in `{custom_cleaned}`");
         let info_small_n = ChecklistItem {

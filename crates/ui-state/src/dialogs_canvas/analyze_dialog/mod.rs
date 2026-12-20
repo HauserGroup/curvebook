@@ -17,8 +17,7 @@ use crate::theme::UiThemeSpec;
 use super::analysis_catalog::AnalysisCategory;
 use super::edit_params::{MvCorrelationOptions, default_true_flag};
 
-pub(super) use candidates::collect_variable_candidates;
-pub use candidates::format_duplicate_result_labels;
+pub use candidates::{collect_variable_candidates, format_duplicate_result_labels};
 
 /// Filter rule applied to `MultipleVariables` column pickers in analysis and bubble dialogs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]

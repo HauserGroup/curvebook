@@ -15,7 +15,7 @@ fn fd12_refresh_preflight_uses_raster_export_scale_for_raster_formats() {
         color: Rgba8::BLACK,
     }));
 
-    let mut dialogs = CanvasDialogState::default();
+    let mut dialogs: CanvasDialogState<()> = CanvasDialogState::default();
     dialogs.export_figure.format = ExportFigureFormat::Svg;
     dialogs.refresh_preflight(&scene);
     assert!(dialogs.preflight_issues.is_empty(), "vector SVG at 1.0x scale should have no min_font_size issue: {:?}", dialogs.preflight_issues);

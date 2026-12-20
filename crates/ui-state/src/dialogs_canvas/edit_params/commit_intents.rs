@@ -70,14 +70,16 @@ fn push_ranked_column_graph(
     entries.sort_by(|a, b| a.2.total_cmp(&b.2));
     let mut edits = Vec::with_capacity(entries.len());
     let mut i = 0usize;
-    while i < entries.len() {
+    while let Some(&(_, _, val_i)) = entries.get(i) {
         let mut j = i + 1;
-        while j < entries.len() && entries[j].2 == entries[i].2 {
+        while entries.get(j).is_some_and(|e| e.2 == val_i) {
             j += 1;
         }
         let midrank = ((i + 1) + j) as f64 / 2.0;
-        for &(out_col, row_idx, _) in &entries[i..j] {
-            edits.push(json!({ "row": row_idx, "col": out_col, "subcol": 0, "value": midrank }));
+        if let Some(group) = entries.get(i..j) {
+            for &(out_col, row_idx, _) in group {
+                edits.push(json!({ "row": row_idx, "col": out_col, "subcol": 0, "value": midrank }));
+            }
         }
         i = j;
     }

@@ -4,7 +4,7 @@ use curvebook_doc::{
     ResultSheet, ResultStatus, TableArchetype, TwoGroupSpec, XyTable,
 };
 
-use super::analyze_dialog::collect_variable_candidates;
+use super::collect_variable_candidates;
 use super::{
     ActiveDialog, AssumptionDiagnosticBanner, CanvasDialogState, CommandPaletteState, ConstantHookPickerState, HookTargetKind, ResultSheetViewState,
 };
@@ -187,7 +187,7 @@ fn assumption_banner_is_diagnostics_only_without_remediation_or_prescriptions() 
 #[test]
 fn command_palette_surfaces_summary_beginner_and_session_enabled() {
     let palette = CommandPaletteState { query: String::from("analyze.run"), ..CommandPaletteState::default() };
-    let session = super::Session::new();
+    let session = curvebook_engine::Session::new();
     let rows = palette.preview_rows(Some(&session), 5);
     assert!(rows.len() >= 3);
     let hits = palette.matches_for_session(&session);
@@ -285,7 +285,7 @@ mod aud09_remediation_tests {
     };
     use serde_json::json;
 
-    use crate::dialogs_canvas::analysis_catalog::default_analysis_kind_for_id;
+    use crate::dialogs_canvas::default_analysis_kind_for_id;
     use crate::dialogs_canvas::edit_params::sync_fit_parameter_inputs;
     use crate::dialogs_canvas::{
         ActiveDialog, AnalyzeDialogState, BubblePlotInspectorState, CanvasDialogState, ChangeDataAnalyzedState, ChangeGraphTypeState,
@@ -616,7 +616,7 @@ mod aud09_remediation_tests {
     fn r20_6_and_r20_10_xy_wire_name_ambiguity_only_banner_and_tsv_explicit_ci() {
         use crate::AssumptionDiagnosticBanner;
         use crate::dialogs_canvas::ResultSheetViewState;
-        use crate::dialogs_canvas::workspace_dialogs::convert_target_wire_name;
+        use crate::dialogs_canvas::convert_target_wire_name;
         use curvebook_doc::{ChecklistItem, ChecklistStatus, CiBound, PValueFormat, ResultStatus, ResultTab, ResultTabKind};
 
         assert_eq!(convert_target_wire_name(curvebook_doc::TableKind::Xy), "XY");
@@ -723,7 +723,7 @@ mod aud09_remediation_tests {
 
     #[test]
     fn lognormal_one_way_edit_params_round_trip() {
-        use crate::dialogs_canvas::edit_params::draft_forces_reml_mode;
+        use crate::dialogs_canvas::draft_forces_reml_mode;
         use curvebook_doc::{OneWayAnovaSpec, OneWayMethod};
 
         let mut ep_ow = EditAnalysisParametersState::default();

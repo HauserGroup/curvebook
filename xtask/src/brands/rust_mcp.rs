@@ -31,7 +31,7 @@ pub(super) fn scan_rust(path: &str, text: &str, out: &mut Vec<BrandHit>) {
     const FMT_TOKS: &str = "table.importPrism importPrism import_prism_bytes project.exportPrism exportPrism export_prism_bytes project_export_prism ExportPrismParams run_project_export_prism <PrismFile </PrismFile> PrismXMLVersion PrismTableMeta";
     let (lines, mut lexer, mut scratch) = (text.lines().collect::<Vec<_>>(), RustLexer::new(text), TokenScratch::default());
     let (strict_ui, is_fmt) = (
-        path.starts_with("crates/ui-egui/src/") || path.starts_with("apps/"),
+        path.starts_with("crates/ui-egui/src/") || path.starts_with("crates/ui-state/src/") || path.starts_with("apps/"),
         ["crates/format/", "crates/format-pzfx/", "crates/format-archive/", "crates/engine/", "crates/mcp/", "apps/"]
             .iter()
             .any(|p| path.starts_with(p)),
@@ -112,6 +112,7 @@ fn is_canonical_format_rust_ident(path: &str, ident: &str) -> bool {
     const FORBIDDEN: &str = "style theme palette logo icon ui widget dialog like clone copy competitor vendor brand title_bar";
     const REQUIRED: &str = "zip pzfx bytes import export open report manifest file path sess host res sum opened inspect container archive cleanroom synthetic merge budget json csv bad nan legacy renamed tpl batch huge test c_prism";
     if path.starts_with("crates/ui-egui/src/")
+        || path.starts_with("crates/ui-state/src/")
         || (!["crates/format/", "crates/format-pzfx/", "crates/format-archive/", "crates/engine/", "crates/mcp/", "apps/"]
             .iter()
             .any(|p| path.starts_with(p))

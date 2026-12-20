@@ -19,39 +19,7 @@ use crate::workspace_nav::WorkspaceNavState;
 use crate::workspace_prefs::RecentItemsPreferences;
 use crate::{egui_shell, i18n, os_integration};
 
-/// Prefix used when surfacing non-fatal figure export warnings in the UI status banner (`GAP-06-02`).
-pub const FIGURE_EXPORT_WARNING_PREFIX: &str = "Figure exported with ";
-
-/// Returns `true` for engine figure-export commands whose [`CommandOutcome::warnings`] should be
-/// surfaced to desktop and UI users (`GAP-06-02`).
-#[must_use]
-pub fn is_figure_export_command(command_id: &str) -> bool {
-    matches!(
-        command_id,
-        "export.svg"
-            | "export.pdf"
-            | "export.png"
-            | "export.tiff"
-            | "export.jpg"
-            | "export.pptx"
-            | "export.docx"
-            | "graph.exportSvg"
-            | "graph.exportPdf"
-            | "graph.exportPng"
-            | "graph.exportEmf"
-            | "layout.exportEmf"
-    )
-}
-
-/// Format non-fatal figure export warnings for display in UI/desktop toast banners (`GAP-06-02`).
-#[must_use]
-pub fn format_figure_export_warnings_banner(warnings: &[String]) -> Option<String> {
-    let cleaned: Vec<&str> = warnings.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
-    if cleaned.is_empty() {
-        return None;
-    }
-    Some(format!("{FIGURE_EXPORT_WARNING_PREFIX}{} warning(s): {}", cleaned.len(), cleaned.join("; ")))
-}
+pub use curvebook_ui_state::{FIGURE_EXPORT_WARNING_PREFIX, format_figure_export_warnings_banner, is_figure_export_command};
 
 /// Format a concise post-export status summary for data-only `.pzfx` and `.prism` exports
 /// repeating exported sheet, dropped item, and warning counts (§4.2, §6.3).

@@ -240,8 +240,8 @@ impl ApplyPipelineState {
             "reset_manual_axis_limits": self.reset_manual_axis_limits,
         });
         let obj = payload.as_object_mut()?;
-        if targets.len() == 1 {
-            obj.insert(String::from("sheet_id"), json!(targets[0]));
+        if let [single] = targets.as_slice() {
+            obj.insert(String::from("sheet_id"), json!(single));
         } else {
             obj.insert(String::from("target_sheet_ids"), json!(targets));
         }
