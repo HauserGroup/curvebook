@@ -11,7 +11,8 @@
 
 <p align="center">
   Enter your data, run the right test, fit a curve, and export a figure ready for your paper.<br />
-  Works offline on macOS, Windows, and Linux, and opens existing <code>.pzfx</code>, <code>.prism</code>, <code>.xlsx</code>, and <code>.csv</code> files.
+  Works offline on macOS, Windows, and Linux, and opens existing <code>.pzfx</code>, <code>.prism</code>, <code>.xlsx</code>, and <code>.csv</code> files.<br />
+  Built by the <a href="https://hausergroup.org"><b>Hauser Group</b></a> (<a href="https://hausergroup.org">hausergroup.org</a>) at the University of Copenhagen.
 </p>
 
 <p align="center"><a href="https://curvebook.org/releases.html"><img src="https://img.shields.io/github/v/release/HauserGroup/curvebook?style=flat-square&label=release&color=AF3029" alt="Latest release" /></a> <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-1C6C66?style=flat-square" alt="License: MIT or Apache-2.0" /></a> <a href="https://doi.org/10.5281/zenodo.24687273"><img src="https://img.shields.io/badge/DOI-10.5281%2Fzenodo.24687273-205EA6?style=flat-square" alt="DOI: 10.5281/zenodo.24687273" /></a></p>
