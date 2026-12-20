@@ -358,6 +358,67 @@ fn excluded_cell_count_all_archetypes_and_analysis_scoped_resolution() -> Result
         assert_eq!(count_excluded_cells_scoped(&xy_ds, &spec, &[0]), 2);
     }
 
+    // 6. FactorialAnova & Ancova factor-level control indices are not table column indices (CB-1360).
+    let mut grp_cb = curvebook_doc::GroupedTable::new(SubcolumnMode::RawReplicates(2), 3, 2)?;
+    grp_cb.data_sets[0].cells[0][0] = Cell::excluded_number(1.0);
+    grp_cb.data_sets[1].cells[0][0] = Cell::number(2.0);
+    grp_cb.data_sets[2].cells[0][0] = Cell::number(3.0);
+    let grp_ds = DataSheet::new("grp-cb1360", "Grouped", TableArchetype::Grouped(grp_cb))?;
+    let mut fac_spec = AnalysisSpec::new(
+        "res-fac",
+        "grp-cb1360",
+        AnalysisKind::FactorialAnova(curvebook_doc::FactorialAnovaSpec {
+            multiplicity: curvebook_doc::MultiplicitySpec {
+                method: curvebook_doc::MultiplicityMethod::Dunnett { control_column: 0 },
+                control_column: Some(0),
+                ..curvebook_doc::MultiplicitySpec::default()
+            },
+            ..curvebook_doc::FactorialAnovaSpec::default()
+        }),
+    )?;
+    fac_spec.selected_data_sets = vec![1, 2];
+    let fac_cols = analyzed_column_indices(&grp_ds, &fac_spec);
+    assert_eq!(fac_cols, vec![1, 2], "FactorialAnova factor-level control 0 must not pull data set 0 into analyzed columns");
+    assert_eq!(count_excluded_cells_scoped(&grp_ds, &fac_spec, &fac_cols), 0);
+
+    let mut mv_cb = MultipleVariablesTable::new(4, 3)?;
+    mv_cb.variables[0].cells[0] = Cell::excluded_number(99.0);
+    let mv_ds = DataSheet::new("mv-cb1360", "MV", TableArchetype::MultipleVariables(mv_cb))?;
+    let ancova_spec = AnalysisSpec::new(
+        "res-ancova",
+        "mv-cb1360",
+        AnalysisKind::Ancova(curvebook_doc::AncovaSpec {
+            response_column: 1,
+            group_column: 2,
+            covariate_columns: vec![3],
+            multiplicity: curvebook_doc::MultiplicitySpec {
+                method: curvebook_doc::MultiplicityMethod::Dunnett { control_column: 0 },
+                control_column: Some(0),
+                ..curvebook_doc::MultiplicitySpec::default()
+            },
+            ..curvebook_doc::AncovaSpec::default()
+        }),
+    )?;
+    let ancova_cols = analyzed_column_indices(&mv_ds, &ancova_spec);
+    assert_eq!(ancova_cols, vec![1, 2, 3], "Ancova group-level control 0 must not pull variable column 0 into analyzed columns");
+    assert_eq!(count_excluded_cells_scoped(&mv_ds, &ancova_spec, &ancova_cols), 0);
+
+    // One-way ANOVA Dunnett control IS a column index and remains included.
+    let mut ow_spec = AnalysisSpec::new(
+        "res-ow",
+        "col-ex",
+        AnalysisKind::OneWayAnova(curvebook_doc::OneWayAnovaSpec {
+            multiplicity: curvebook_doc::MultiplicitySpec {
+                method: curvebook_doc::MultiplicityMethod::Dunnett { control_column: 0 },
+                control_column: Some(0),
+                ..curvebook_doc::MultiplicitySpec::default()
+            },
+            ..curvebook_doc::OneWayAnovaSpec::default()
+        }),
+    )?;
+    ow_spec.selected_data_sets = vec![1, 2];
+    assert_eq!(analyzed_column_indices(&col_ds, &ow_spec), vec![0, 1, 2]);
+
     Ok(())
 }
 

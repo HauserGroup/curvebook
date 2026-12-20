@@ -126,17 +126,7 @@ fn explicit_spec_column_indices(ds: &DataSheet, kind: &AnalysisKind, total: usiz
                 cols.push(c);
             }
         }
-        AnalysisKind::FactorialAnova(s) => {
-            if let Some(c) = s.multiplicity.effective_control_column().filter(|&i| i < total) {
-                cols.push(c);
-            }
-        }
         AnalysisKind::NestedComparison(s) => {
-            if let Some(c) = s.multiplicity.effective_control_column().filter(|&i| i < total) {
-                cols.push(c);
-            }
-        }
-        AnalysisKind::Ancova(s) => {
             if let Some(c) = s.multiplicity.effective_control_column().filter(|&i| i < total) {
                 cols.push(c);
             }
@@ -146,7 +136,34 @@ fn explicit_spec_column_indices(ds: &DataSheet, kind: &AnalysisKind, total: usiz
                 cols.push(c);
             }
         }
-        _ => {}
+        // On FactorialAnova and Ancova, `multiplicity.effective_control_column()` indexes a factor/group
+        // level rather than a table column; their MV table columns are already collected above.
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { .. })
+        | AnalysisKind::Transform(_)
+        | AnalysisKind::DescriptiveStats(_)
+        | AnalysisKind::OutlierDetection(_)
+        | AnalysisKind::TwoGroupComparison(_)
+        | AnalysisKind::MultipleRowTTests(_)
+        | AnalysisKind::FactorialAnova(_)
+        | AnalysisKind::RocCurve(_)
+        | AnalysisKind::Multivariate(_)
+        | AnalysisKind::LinearRegression(_)
+        | AnalysisKind::NonlinearRegression(_)
+        | AnalysisKind::FitSplineLowess(_)
+        | AnalysisKind::PowerAnalysis(_)
+        | AnalysisKind::SimpleLogisticRegression(_)
+        | AnalysisKind::LeveneTest(_)
+        | AnalysisKind::AreaUnderCurve(_)
+        | AnalysisKind::ImportedSnapshot(_)
+        | AnalysisKind::RowStatistics(_)
+        | AnalysisKind::FractionOfTotal(_)
+        | AnalysisKind::CurveCalculus(_)
+        | AnalysisKind::MonteCarloSimulation(_)
+        | AnalysisKind::FrequencyDistribution(_)
+        | AnalysisKind::Ancova(_)
+        | AnalysisKind::Manova(_)
+        | AnalysisKind::CompetingRisks(_)
+        | AnalysisKind::CochranMantelHaenszel(_) => {}
     }
     cols
 }
