@@ -363,7 +363,6 @@ fn nct_sf_pos_t_neg_delta_quad(t: f64, df: f64, delta: f64) -> Result<f64, MathE
         }
         ln_norm + half_df * log_factor(s) + lsf
     };
-
     let rt_df = df.sqrt();
     let ad_t = ad * t;
     let u_star = if ad_t.is_finite() {
@@ -373,7 +372,8 @@ fn nct_sf_pos_t_neg_delta_quad(t: f64, df: f64, delta: f64) -> Result<f64, MathE
         (df.ln() - ad.ln() - ln_t).exp()
     };
     let s_star = u_star.max(1e-300).ln();
-    let neg_g2 = (2.0 * (df + t * t) * u_star * u_star + ad * t * u_star).max(1e-300);
+    let tu = t * u_star;
+    let neg_g2 = (2.0 * (df * (u_star * u_star) + tu * tu) + ad * tu).max(1e-300);
     let sigma = 1.0 / neg_g2.sqrt();
 
     // Refine mode s_peak within a narrow neighborhood around saddlepoint u_star using golden section.

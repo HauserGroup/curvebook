@@ -295,3 +295,24 @@ fn max_studentized_range_rejects_invalid_domains() {
     assert!(matches!(max_studentized_range_sf(f64::NAN, 2, 3, 10.0), Err(MathError::DomainError { name: "q", .. })));
     assert!(matches!(cache.max_sf(f64::NAN, 2, 3, 10.0), Err(MathError::DomainError { name: "q", .. })));
 }
+
+#[test]
+fn nct_sf_extreme_positive_t_negative_delta_avoids_inf_times_zero_nan() {
+    use curvebook_math::dist::{nct_sf, norm_pdf, norm_sf};
+
+    // oracle: analytical large-t asymptotic for df = 1, delta = -ad < 0:
+    // T = (Z - ad) / |W| => P(T > t) = sqrt(2/pi) * int_0^inf Phi_bar(ad + t*w) e^{-w^2/2} dw
+    //   ~ sqrt(2/pi) * (phi(ad) - ad * Phi_bar(ad)) / t  with O(t^{-3}) relative error.
+    let sqrt_2_over_pi = (2.0 / std::f64::consts::PI).sqrt();
+    for &t in &[1e160_f64, 1e200_f64] {
+        for &ad in &[0.5_f64, 1.0_f64, 3.0_f64] {
+            let expected = sqrt_2_over_pi * (norm_pdf(ad) - ad * norm_sf(ad)) / t;
+            let got = nct_sf(t, 1.0, -ad).unwrap();
+            assert!(got.is_finite() && (got - expected).abs() <= 1e-10 * expected, "nct_sf({t:e}, 1, -{ad}): got={got:e} vs expected={expected:e}");
+        }
+    }
+
+    // For df = 2, delta = -1, t = 1e160: P(T > t) ~ 0.5 * E[(Z - 1)_+^2] / t^2 = O(1e-322) (subnormal/0.0, never NaN/err).
+    let sf_df2 = nct_sf(1e160, 2.0, -1.0).unwrap();
+    assert!(sf_df2.is_finite() && (0.0..=1e-300).contains(&sf_df2), "sf_df2={sf_df2:e}");
+}

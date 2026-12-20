@@ -51,8 +51,8 @@ pub use clamp::SafeClamp;
 pub use dist::noncentral::{noncentral_chi2_ci, noncentral_f_ci, noncentral_t_ci};
 pub use error::MathError;
 pub use format::{
-    format_adaptive_p_value, format_estimate_with_se, format_exact_float, format_sig_figs_tex, format_sig_figs_trimmed, format_significant_digits,
-    format_with_decimal_places, se_decimal_places, trim_decimal_trailing_zeros,
+    format_adaptive_p_value, format_adaptive_scalar, format_checklist_p_value, format_estimate_with_se, format_exact_float, format_sig_figs_tex,
+    format_sig_figs_trimmed, format_significant_digits, format_with_decimal_places, se_decimal_places, trim_decimal_trailing_zeros,
 };
 pub use linalg::{
     Cholesky, DenseMatrix, LeastSquaresSolution, PivotedQr, PivotedQrWorkspace, Svd, SymEigen, cholesky, parameter_dependencies, qr, qr_col_pivoted,
@@ -66,6 +66,7 @@ pub use quantile::{
 pub use rng::DeterministicRng;
 pub use rout::{RoutCoreResult, compute_rsdr, rout_detect_outliers_core};
 pub use special::with_math_work_budget;
+pub use sum::{scaled_norm2, scaled_pooled_sd, scaled_sum_squares};
 
 /// Canonicalize IEEE 754 negative zero (`-0.0`) to positive zero (`+0.0`), preserving `+0.0`,
 /// all non-zero finite and infinite values, and `NaN` bit-for-bit without epsilon snapping.

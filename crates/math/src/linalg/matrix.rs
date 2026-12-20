@@ -3,7 +3,7 @@
 
 use crate::SafeClamp;
 use crate::error::MathError;
-use crate::sum::{NeumaierSum, dot};
+use crate::sum::{NeumaierSum, dot, scaled_norm2};
 
 /// Maximum total element count (`nrows * ncols`) permitted in a [`DenseMatrix`].
 pub const MAX_MATRIX_ELEMENTS: usize = 100_000_000;
@@ -296,6 +296,7 @@ impl DenseMatrix {
     }
 
     /// Overflow-safe and underflow-safe Euclidean 2-norm of column `col` over rows `row_start..nrows`.
+    /// Propagates `NaN` if any inspected entry is `NaN` (IEEE Std 754-2019).
     #[must_use]
     pub fn col_norm2_from(&self, col: usize, row_start: usize) -> f64 {
         if col >= self.ncols || row_start >= self.nrows {
@@ -303,22 +304,33 @@ impl DenseMatrix {
         }
         let mut scale = 0.0_f64;
         for r in row_start..self.nrows {
-            scale = scale.max(self.entry(r, col).abs());
+            let x = self.entry(r, col);
+            if x.is_nan() {
+                return f64::NAN;
+            }
+            scale = scale.max(x.abs());
         }
         if scale == 0.0 || !scale.is_finite() {
             return scale;
         }
-        let subnormal_scale = scale < f64::MIN_POSITIVE;
-        let inv = if subnormal_scale { 0.0 } else { 1.0 / scale };
+        let use_inv = (f64::MIN_POSITIVE..=1.0 / f64::MIN_POSITIVE).contains(&scale);
+        let inv = if use_inv { 1.0 / scale } else { 0.0 };
         let mut acc = NeumaierSum::new();
         for r in row_start..self.nrows {
             let v = self.entry(r, col);
-            let u = if subnormal_scale { v / scale } else { v * inv };
+            let u = if use_inv { v * inv } else { v / scale };
             let sq = u * u;
             acc.add(sq);
-            acc.add(u.mul_add(u, -sq));
+            let err = u.mul_add(u, -sq);
+            if err.is_finite() {
+                acc.add(err);
+            }
         }
-        scale * acc.total().max(0.0).sqrt()
+        let total = acc.total();
+        if total.is_nan() {
+            return f64::NAN;
+        }
+        scale * total.max(0.0).sqrt()
     }
 
     /// Euclidean 2-norm of full column `col`.
@@ -333,31 +345,25 @@ impl DenseMatrix {
         slice_norm2(&self.data)
     }
 
-    /// Maximum element magnitude `max_{r, c} |A[r, c]|` (`0.0` if empty).
+    /// Maximum element magnitude `max_{r, c} |A[r, c]|` (`0.0` if empty; `NaN` if any entry is `NaN`).
     #[must_use]
     pub(crate) fn max_abs(&self) -> f64 {
-        self.data.iter().fold(0.0_f64, |acc, &v| acc.max(v.abs()))
+        let mut m = 0.0_f64;
+        for &v in &self.data {
+            if v.is_nan() {
+                return f64::NAN;
+            }
+            m = m.max(v.abs());
+        }
+        m
     }
 }
 
-/// Overflow- and subnormal-safe Euclidean 2-norm `sqrt(sum_i v[i]^2)` of a slice.
+/// Overflow- and subnormal-safe Euclidean 2-norm `sqrt(sum_i v[i]^2)` of a slice,
+/// propagating `NaN` explicitly (Blue 1978; Anderson 2017; IEEE Std 754-2019).
 #[must_use]
 pub(crate) fn slice_norm2(v: &[f64]) -> f64 {
-    let mut scale = 0.0_f64;
-    for &x in v {
-        scale = scale.max(x.abs());
-    }
-    if scale == 0.0 || !scale.is_finite() {
-        return scale;
-    }
-    let subnormal_scale = scale < f64::MIN_POSITIVE;
-    let inv = if subnormal_scale { 0.0 } else { 1.0 / scale };
-    let mut acc = NeumaierSum::new();
-    for &x in v {
-        let u = if subnormal_scale { x / scale } else { x * inv };
-        acc.add(u * u);
-    }
-    scale * acc.total().max(0.0).sqrt()
+    scaled_norm2(v)
 }
 
 /// Power-of-two exponent `exp` for exact matrix scaling (`A * 2^{-exp}`) when entries sit outside
@@ -372,7 +378,7 @@ pub(crate) fn pow2_exp_for_max_abs(max_abs: f64) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{DenseMatrix, MAX_MATRIX_ELEMENTS};
+    use super::{DenseMatrix, MAX_MATRIX_ELEMENTS, slice_norm2};
     use crate::error::MathError;
 
     #[test]
@@ -394,5 +400,45 @@ mod tests {
         let empty = DenseMatrix::zeros(0, 3).unwrap();
         assert_eq!(empty.column_vec(0), Some(vec![]));
         assert_eq!(empty.column_vec(3), None);
+    }
+
+    #[test]
+    fn norms_and_max_abs_propagate_nan_and_handle_extremes() {
+        // Mixed finite + NaN and all-NaN matrices must propagate NaN rather than masking to 0.0.
+        let mixed = DenseMatrix::from_row_major(2, 2, vec![1.0, 3.0, f64::NAN, 4.0]).unwrap();
+        assert!(mixed.col_norm2(0).is_nan());
+        assert!(mixed.col_norm2_from(0, 1).is_nan());
+        assert_eq!(mixed.col_norm2(1), 5.0);
+        assert!(mixed.frobenius_norm().is_nan());
+        assert!(mixed.max_abs().is_nan());
+
+        let all_nan = DenseMatrix::from_row_major(2, 1, vec![f64::NAN, f64::NAN]).unwrap();
+        assert!(all_nan.col_norm2(0).is_nan());
+        assert!(all_nan.frobenius_norm().is_nan());
+        assert!(all_nan.max_abs().is_nan());
+
+        let inf_nan = DenseMatrix::from_row_major(2, 1, vec![f64::INFINITY, f64::NAN]).unwrap();
+        assert!(inf_nan.col_norm2(0).is_nan());
+        assert!(inf_nan.frobenius_norm().is_nan());
+        assert!(inf_nan.max_abs().is_nan());
+
+        assert!(slice_norm2(&[1.0, f64::NAN]).is_nan());
+        assert!(slice_norm2(&[f64::NAN]).is_nan());
+        assert!(slice_norm2(&[f64::INFINITY, f64::NAN]).is_nan());
+        assert_eq!(slice_norm2(&[1.0, f64::NEG_INFINITY]), f64::INFINITY);
+
+        // Extreme scales (1e+-200, subnormal, f64::MAX) remain finite and accurate.
+        let tiny = f64::from_bits(1);
+        let m_sub = DenseMatrix::from_row_major(1, 1, vec![tiny]).unwrap();
+        assert_eq!(m_sub.col_norm2(0), tiny);
+        assert_eq!(m_sub.frobenius_norm(), tiny);
+
+        let m_max = DenseMatrix::from_row_major(1, 1, vec![f64::MAX]).unwrap();
+        assert_eq!(m_max.col_norm2(0), f64::MAX);
+        assert_eq!(m_max.frobenius_norm(), f64::MAX);
+
+        let m_hi = DenseMatrix::from_row_major(2, 1, vec![3e200, 4e200]).unwrap();
+        assert!((m_hi.col_norm2(0) - 5e200).abs() <= 2e-15 * 5e200);
+        assert!((m_hi.frobenius_norm() - 5e200).abs() <= 2e-15 * 5e200);
     }
 }

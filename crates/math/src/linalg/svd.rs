@@ -368,8 +368,10 @@ impl Svd {
         for (j, &s) in self.singular_values.iter().enumerate() {
             if s > thresh {
                 let inv_s = 1.0 / s;
+                let use_inv = inv_s.is_finite();
                 for r in 0..self.ncols {
-                    v_scaled.set_in_bounds(r, j, self.v.entry(r, j) * inv_s);
+                    let v = self.v.entry(r, j);
+                    v_scaled.set_in_bounds(r, j, if use_inv { v * inv_s } else { v / s });
                 }
             }
         }
@@ -496,5 +498,40 @@ mod tests {
 
         // Dimension mismatch must return DimensionMismatch.
         assert!(matches!(s.solve_least_squares(&[1.0, 2.0], None), Err(crate::error::MathError::DimensionMismatch { expected: 4, actual: 2 })));
+    }
+
+    #[test]
+    fn svd_v_scaled_guards_subnormal_singular_values_against_zero_times_inf_nan() {
+        // Subnormal singular value s = 1e-315 overflows `1.0 / s` to `+Inf`; exact 0.0 entries
+        // of V must remain 0.0 (never 0.0 * +Inf = NaN) and subnormal entries divide cleanly.
+        let a = DenseMatrix::from_row_major(2, 2, vec![1.0, 0.0, 0.0, 1e-315]).unwrap();
+        let s = svd(&a).unwrap();
+        let vs = s.v_scaled(Some(0.0)).unwrap();
+        assert_eq!(vs.entry(0, 0), 1.0);
+        assert_eq!(vs.entry(1, 0), 0.0);
+        assert_eq!(vs.entry(0, 1), 0.0);
+        assert_eq!(vs.entry(1, 1), f64::INFINITY);
+
+        // Constructed SVD with subnormal singular value and subnormal V entry where `v / s = 1.0`.
+        let tiny = f64::from_bits(1); // 5e-324
+        let custom = super::Svd {
+            nrows: 2,
+            ncols: 2,
+            u: DenseMatrix::identity(2).unwrap(),
+            singular_values: vec![1.0, tiny],
+            v: DenseMatrix::from_row_major(2, 2, vec![1.0, 0.0, 0.0, tiny]).unwrap(),
+        };
+        let vs_tiny = custom.v_scaled(Some(0.0)).unwrap();
+        assert_eq!(vs_tiny.entry(0, 1), 0.0);
+        assert_eq!(vs_tiny.entry(1, 1), 1.0);
+        let pinv = custom.pseudoinverse(Some(0.0)).unwrap();
+        assert!(pinv.all_finite());
+        assert_eq!(pinv.entry(0, 0), 1.0);
+        assert_eq!(pinv.entry(0, 1), 0.0);
+        assert_eq!(pinv.entry(1, 0), 0.0);
+        assert_eq!(pinv.entry(1, 1), 1.0);
+        let ata_pinv = custom.ata_pseudoinverse(Some(0.0)).unwrap();
+        assert!(ata_pinv.all_finite());
+        assert_eq!(ata_pinv.entry(1, 1), 1.0);
     }
 }
