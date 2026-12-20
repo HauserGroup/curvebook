@@ -192,10 +192,12 @@ fn append_unpaired_checklist(checklist: &mut Vec<ChecklistItem>, out: &UnpairedT
             format!("No violation detected by the {diagnostic} at the chosen alpha. Small samples can give this check low power."),
         ),
     };
+    let p_str = curvebook_math::format_checklist_p_value(p_value);
+    let p_clause = if p_str.starts_with('<') { format!("p {p_str}") } else { format!("p = {p_str}") };
     checklist.push(checklist_item(
         "Variance homogeneity check",
         status,
-        Some(format!("{diagnostic}: F = {statistic:.3}, p = {p_value:.4}")),
+        Some(format!("{diagnostic}: F = {}, {p_clause}", curvebook_math::format_adaptive_scalar(statistic, 4))),
         explanation,
     ));
     if !has_raw_replicates {
@@ -227,10 +229,12 @@ pub(super) fn append_unpaired_normality_checklist(
     let min_sw = [sw_a.as_ref(), sw_b.as_ref()].into_iter().flatten().min_by(|x, y| x.p_value.total_cmp(&y.p_value));
     if let Some(worst) = min_sw {
         let violated = !worst.passed;
+        let p_str = curvebook_math::format_checklist_p_value(worst.p_value);
+        let p_clause = if p_str.starts_with('<') { format!("p {p_str}") } else { format!("p = {p_str}") };
         checklist.push(checklist_item(
             if is_lognormal { "Lognormality of group values" } else { "Normality of group values" },
             if violated { ChecklistStatus::Warn } else { ChecklistStatus::Info },
-            Some(format!("min Shapiro-Wilk W = {:.4}, p = {:.4}", worst.statistic, worst.p_value)),
+            Some(format!("min Shapiro-Wilk W = {:.4}, {p_clause}", worst.statistic)),
             if violated {
                 "Shapiro-Wilk test suggests at least one group departs from Gaussian normality; inspect group distributions and Normal Q-Q plots."
             } else {
@@ -251,10 +255,12 @@ pub(super) fn append_paired_normality_checklist(checklist: &mut Vec<ChecklistIte
         && let Ok(sw) = shapiro_wilk(&diffs, alpha)
     {
         let violated = !sw.passed;
+        let p_str = curvebook_math::format_checklist_p_value(sw.p_value);
+        let p_clause = if p_str.starts_with('<') { format!("p {p_str}") } else { format!("p = {p_str}") };
         checklist.push(checklist_item(
             "Normality of paired differences",
             if violated { ChecklistStatus::Warn } else { ChecklistStatus::Info },
-            Some(format!("Shapiro-Wilk W = {:.4}, p = {:.4}", sw.statistic, sw.p_value)),
+            Some(format!("Shapiro-Wilk W = {:.4}, {p_clause}", sw.statistic)),
             if violated {
                 "Shapiro-Wilk test suggests paired differences depart from Gaussian normality; inspect the distribution of differences and a Normal Q-Q plot."
             } else {
@@ -299,6 +305,13 @@ pub(super) fn populate_paired_t_sheet(res: &mut ResultSheet, pair: GroupPairMeta
     res.tabs.push(tab.build());
     push_scalar(res, "PValue", None, out.p_value);
     push_scalar(res, "t", None, out.t_statistic);
+    push_scalar(res, "CohensDz", None, out.cohens_dz);
+    if let Some(gz) = out.hedges_gz {
+        push_scalar(res, "HedgesGz", None, gz);
+    }
+    if let Some(gmr) = out.geometric_mean_ratio {
+        push_scalar(res, "GeometricMeanRatio", None, gmr);
+    }
     res.pairwise_comparisons.push(PairwiseComparisonRecord {
         group_a: idx_a,
         group_b: idx_b,
@@ -422,9 +435,11 @@ pub(super) fn populate_one_sample_t_sheet_impl(
         let (status, metric, explanation) = if let Ok(sw) = shapiro_wilk(raw_vals, conf.alpha())
             && !sw.passed
         {
+            let p_str = curvebook_math::format_checklist_p_value(sw.p_value);
+            let p_clause = if p_str.starts_with('<') { format!("p {p_str}") } else { format!("p = {p_str}") };
             (
                 ChecklistStatus::Warn,
-                Some(format!("n = {}, Shapiro-Wilk W = {:.4}, p = {:.4}", out.n, sw.statistic, sw.p_value)),
+                Some(format!("n = {}, Shapiro-Wilk W = {:.4}, {p_clause}", out.n, sw.statistic)),
                 String::from("Shapiro-Wilk test indicates significant departure from Gaussian normality."),
             )
         } else {
@@ -488,9 +503,11 @@ pub(super) fn populate_one_sample_ratio_t_sheet(
     let (status, metric, explanation) = if let Ok(sw) = shapiro_wilk(&logs, conf.alpha())
         && !sw.passed
     {
+        let p_str = curvebook_math::format_checklist_p_value(sw.p_value);
+        let p_clause = if p_str.starts_with('<') { format!("p {p_str}") } else { format!("p = {p_str}") };
         (
             ChecklistStatus::Warn,
-            Some(format!("n = {}, Shapiro-Wilk(ln) W = {:.4}, p = {:.4}", out.n, sw.statistic, sw.p_value)),
+            Some(format!("n = {}, Shapiro-Wilk(ln) W = {:.4}, {p_clause}", out.n, sw.statistic)),
             String::from("Shapiro-Wilk test on ln(Y) indicates significant departure from a lognormal distribution."),
         )
     } else {

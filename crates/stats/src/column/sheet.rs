@@ -1158,21 +1158,23 @@ fn append_normality_checklist(
 ) {
     for (s, b) in summaries.iter().zip(batteries.iter()) {
         if let Some(sw) = &b.shapiro_wilk {
+            let p_str = curvebook_math::format_checklist_p_value(sw.p_value);
+            let p_clause = if p_str.starts_with('<') { format!("p {p_str}") } else { format!("p = {p_str}") };
             if sw.p_value <= alpha {
                 checklist.push(checklist_item(
                     format!("Normality ({})", s.label),
                     ChecklistStatus::Warn,
-                    Some(format!("Shapiro-Wilk W = {:.4}, p = {:.4}", sw.statistic, sw.p_value)),
+                    Some(format!("Shapiro-Wilk W = {:.4}, {p_clause}", sw.statistic)),
                     format!(
-                        "Shapiro-Wilk W = {:.4}, p = {:.4} indicates significant departure from Gaussian normality; inspect the Normal Q-Q and Normality & Lognormality Tests tabs.",
-                        sw.statistic, sw.p_value
+                        "Shapiro-Wilk W = {:.4}, {p_clause} indicates significant departure from Gaussian normality; inspect the Normal Q-Q and Normality & Lognormality Tests tabs.",
+                        sw.statistic
                     ),
                 ));
             } else {
                 checklist.push(checklist_item(
                     format!("Normality ({})", s.label),
                     ChecklistStatus::Info,
-                    Some(format!("Shapiro-Wilk W = {:.4}, p = {:.4}", sw.statistic, sw.p_value)),
+                    Some(format!("Shapiro-Wilk W = {:.4}, {p_clause}", sw.statistic)),
                     "No violation detected by Shapiro-Wilk. Small samples can give this check low power.",
                 ));
             }

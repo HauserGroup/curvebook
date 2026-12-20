@@ -248,26 +248,65 @@ pub fn summarize_pre_summarized_points(
     }
     let mut total_n_acc = NeumaierSum::new();
     let mut weighted_sum_acc = NeumaierSum::new();
+    let mut max_abs_mean = 0.0_f64;
     for pt in points {
         total_n_acc.add(pt.n);
         weighted_sum_acc.add(pt.n * pt.mean);
+        max_abs_mean = max_abs_mean.max(pt.mean.abs());
     }
     let total_n = total_n_acc.total();
     if total_n <= 0.0 {
         return Err(StatsError::EmptyInput);
     }
-    let grand_mean = weighted_sum_acc.total() / total_n;
-    let mut ss_within_acc = NeumaierSum::new();
-    let mut ss_between_acc = NeumaierSum::new();
-    for pt in points {
-        ss_within_acc.add(pt.ss_within);
-        let d = pt.mean - grand_mean;
-        ss_between_acc.add(pt.n * d * d);
+    let weighted_total = weighted_sum_acc.total();
+    let grand_mean = if weighted_total.is_finite() {
+        weighted_total / total_n
+    } else if max_abs_mean > 0.0 && max_abs_mean.is_finite() {
+        let mut scaled_sum_acc = NeumaierSum::new();
+        for pt in points {
+            scaled_sum_acc.add(pt.n * (pt.mean / max_abs_mean));
+        }
+        max_abs_mean * (scaled_sum_acc.total() / total_n)
+    } else {
+        weighted_total / total_n
+    };
+    if !grand_mean.is_finite() {
+        return Err(StatsError::InvalidParameter { name: "mean", value: grand_mean });
     }
-    let ss_total = (ss_within_acc.total() + ss_between_acc.total()).max(0.0);
     let (sd, sd_ci, sem, mean_ci) = if total_n > 1.0 {
-        let s = (ss_total / (total_n - 1.0)).sqrt();
-        let se = s / total_n.sqrt();
+        let mut scale = 0.0_f64;
+        let mut dev_overflow = false;
+        for pt in points {
+            if pt.df_within > 0.0 {
+                scale = scale.max(pt.sd.abs());
+            }
+            let dev = (pt.mean - grand_mean).abs();
+            if dev.is_finite() {
+                scale = scale.max(dev);
+            } else {
+                dev_overflow = true;
+            }
+        }
+        if dev_overflow {
+            scale = scale.max(max_abs_mean);
+        }
+        let (s, se) = if scale == 0.0 {
+            (0.0, 0.0)
+        } else {
+            let mut ss_within_scaled = NeumaierSum::new();
+            let mut ss_between_scaled = NeumaierSum::new();
+            for pt in points {
+                if pt.df_within > 0.0 && pt.sd > 0.0 {
+                    let rs = pt.sd / scale;
+                    ss_within_scaled.add(pt.df_within * rs * rs);
+                }
+                let d = if dev_overflow { pt.mean / scale - grand_mean / scale } else { (pt.mean - grand_mean) / scale };
+                ss_between_scaled.add(pt.n * d * d);
+            }
+            let ss_total_scaled = (ss_within_scaled.total() + ss_between_scaled.total()).max(0.0);
+            let var_scaled = ss_total_scaled / (total_n - 1.0);
+            (scale * var_scaled.sqrt(), scale * (var_scaled / total_n).sqrt())
+        };
         let t_crit = t_crit_two_sided(confidence, total_n - 1.0)?;
         let s_ci = compute_sd_ci_df(Some(s), total_n - 1.0, confidence)?;
         (Some(s), s_ci, Some(se), Some((grand_mean - t_crit * se, grand_mean + t_crit * se)))
@@ -318,5 +357,36 @@ mod tests {
         let logs = validate_and_ln_transform(&[1.0, std::f64::consts::E], "x").expect("positive");
         assert!(logs[0].abs() < 1e-12 && (logs[1] - 1.0).abs() < 1e-12);
         assert!(matches!(validate_and_ln_transform(&[1.0, 0.0], "x"), Err(StatsError::InvalidParameter { name: "x", .. })));
+    }
+
+    #[test]
+    fn summarize_pre_summarized_points_is_scale_invariant_at_extreme_scales() {
+        // oracle: exact scale covariance of pooled mean, SD, SEM, and CI under x -> k * x
+        let base_pts = [
+            SummarizedPoint { mean: 2.0, sd: 1.0, n: 3.0, ss_within: 2.0, df_within: 2.0 },
+            SummarizedPoint { mean: 4.0, sd: 1.5, n: 5.0, ss_within: 9.0, df_within: 4.0 },
+        ];
+        let base = summarize_pre_summarized_points("Base", &base_pts, ConfidenceLevel::DEFAULT_95).expect("base");
+        let base_sd = base.sd.expect("base sd");
+        let base_sem = base.sem.expect("base sem");
+        let base_ci = base.mean_ci.expect("base mean_ci");
+
+        for scale in [1e-200_f64, 1e200_f64] {
+            let pts = [
+                SummarizedPoint { mean: 2.0 * scale, sd: 1.0 * scale, n: 3.0, ss_within: 0.0, df_within: 2.0 },
+                SummarizedPoint { mean: 4.0 * scale, sd: 1.5 * scale, n: 5.0, ss_within: 0.0, df_within: 4.0 },
+            ];
+            let got = summarize_pre_summarized_points("Scaled", &pts, ConfidenceLevel::DEFAULT_95).expect("scaled");
+            let got_sd = got.sd.expect("scaled sd");
+            let got_sem = got.sem.expect("scaled sem");
+            let got_ci = got.mean_ci.expect("scaled mean_ci");
+            assert!(got.mean.is_finite() && got_sd.is_finite() && got_sem.is_finite());
+            assert!((got.mean / scale - base.mean).abs() <= 1e-12);
+            assert!((got_sd / scale - base_sd).abs() <= 1e-12 * base_sd);
+            assert!((got_sem / scale - base_sem).abs() <= 1e-12 * base_sem);
+            assert!((got_ci.0 / scale - base_ci.0).abs() <= 1e-12 * base_ci.0.abs().max(1.0));
+            assert!((got_ci.1 / scale - base_ci.1).abs() <= 1e-12 * base_ci.1.abs().max(1.0));
+            assert!(got.sd_ci.is_some());
+        }
     }
 }

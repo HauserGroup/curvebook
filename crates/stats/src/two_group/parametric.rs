@@ -220,14 +220,7 @@ fn build_unpaired_t_from_moments(
     }
 
     let df_pool = na + nb - 2.0;
-    let s_max = sd_a.max(sd_b);
-    let sp = if s_max > 0.0 {
-        let sa = sd_a / s_max;
-        let sb = sd_b / s_max;
-        s_max * (((na - 1.0) * sa * sa + (nb - 1.0) * sb * sb) / df_pool).sqrt()
-    } else {
-        0.0
-    };
+    let sp = curvebook_math::scaled_pooled_sd(&[(na - 1.0, sd_a), (nb - 1.0, sd_b)])?;
 
     let (se, df) = if welch {
         welch_se_and_df_from_sds(sd_a, na, sd_b, nb).ok_or(StatsError::ZeroVariance { context: "Welch t-test" })?
@@ -437,12 +430,13 @@ pub(crate) fn unpaired_t_test_core(a: &[f64], b: &[f64], alternative: Alternativ
     let mb = SummaryMoments::from_slice(b)?;
     let sd_a = ma.sample_sd()?;
     let sd_b = mb.sample_sd()?;
-    let df = (a.len() + b.len() - 2) as f64;
-    let sp2 = (ma.css + mb.css) / df;
-    if sp2 == 0.0 {
+    let df_a = (a.len() - 1) as f64;
+    let df_b = (b.len() - 1) as f64;
+    let df = df_a + df_b;
+    let sp = curvebook_math::scaled_pooled_sd(&[(df_a, sd_a), (df_b, sd_b)])?;
+    if sp == 0.0 {
         return Err(StatsError::ZeroVariance { context: "unpaired t-test" });
     }
-    let sp = sp2.sqrt();
     let se = sp * (1.0 / (a.len() as f64) + 1.0 / (b.len() as f64)).sqrt();
     let diff = ma.mean - mb.mean;
     let t_stat = diff / se;
@@ -513,7 +507,7 @@ pub(crate) fn welch_t_test_core(a: &[f64], b: &[f64], alternative: AlternativeHy
     let diff = ma.mean - mb.mean;
     let t_stat = diff / se;
     let p_value = student_t_p_for_alternative(t_stat, df, alternative)?;
-    let sd_pooled = ((ma.css + mb.css) / (na + nb - 2.0)).sqrt();
+    let sd_pooled = curvebook_math::scaled_pooled_sd(&[(na - 1.0, sd_a), (nb - 1.0, sd_b)])?;
     Ok(TwoGroupTCore { mean_a: ma.mean, mean_b: mb.mean, sd_a, sd_b, sd_pooled, difference: diff, se, t_statistic: t_stat, df, p_value })
 }
 
@@ -1002,16 +996,9 @@ pub fn tost_from_unpaired_result(
     confidence: ConfidenceLevel,
 ) -> Result<TostResult, StatsError> {
     let df_pool = (out.n_a + out.n_b).saturating_sub(2) as f64;
-    let s_max = out.sd_a.max(out.sd_b);
-    let sp = if s_max > 0.0 && df_pool > 0.0 {
-        let sa = out.sd_a / s_max;
-        let sb = out.sd_b / s_max;
-        let na_m1 = out.n_a.saturating_sub(1) as f64;
-        let nb_m1 = out.n_b.saturating_sub(1) as f64;
-        s_max * ((na_m1 * sa * sa + nb_m1 * sb * sb) / df_pool).sqrt()
-    } else {
-        0.0
-    };
+    let na_m1 = out.n_a.saturating_sub(1) as f64;
+    let nb_m1 = out.n_b.saturating_sub(1) as f64;
+    let sp = if df_pool > 0.0 { curvebook_math::scaled_pooled_sd(&[(na_m1, out.sd_a), (nb_m1, out.sd_b)])? } else { 0.0 };
     let ncp_scale = if welch {
         if out.se_difference > 0.0 { sp / out.se_difference } else { 0.0 }
     } else {

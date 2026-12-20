@@ -98,6 +98,9 @@ pub struct PValueStackColumnResult {
     pub min_adjusted: f64,
     /// Count of excluded or blank cells in this column omitted from the test family.
     pub skipped_excluded_or_empty: usize,
+    /// Count of explicitly excluded cells in this column omitted from the test family.
+    #[serde(default)]
+    pub excluded_cells: usize,
     /// Count of non-numeric text cells in this column ignored during extraction.
     pub ignored_non_numeric: usize,
     /// Per-observation results strictly in original input row order.
@@ -144,6 +147,7 @@ pub fn analyze_pvalue_stack(raw_p: &[f64], method: PValueStackMethod, threshold:
             table_row_indices: table_rows,
             row_labels: labels,
             skipped_excluded_or_empty: 0,
+            excluded_cells: 0,
             ignored_non_numeric: 0,
         },
         method,
@@ -209,6 +213,7 @@ fn compute_column_result(col: &ExtractedPValueColumn, method: PValueStackMethod,
     let table_row_indices = col.table_row_indices.as_slice();
     let row_labels = col.row_labels.as_slice();
     let skipped_excluded_or_empty = col.skipped_excluded_or_empty;
+    let excluded_cells = col.excluded_cells;
     let ignored_non_numeric = col.ignored_non_numeric;
     if raw_p.is_empty() {
         return Err(StatsError::EmptyInput);
@@ -263,6 +268,7 @@ fn compute_column_result(col: &ExtractedPValueColumn, method: PValueStackMethod,
         min_raw_p,
         min_adjusted,
         skipped_excluded_or_empty,
+        excluded_cells,
         ignored_non_numeric,
         rows,
     })
@@ -292,6 +298,7 @@ struct ExtractedPValueColumn {
     table_row_indices: Vec<usize>,
     row_labels: Vec<String>,
     skipped_excluded_or_empty: usize,
+    excluded_cells: usize,
     ignored_non_numeric: usize,
 }
 
@@ -318,7 +325,8 @@ fn extract_one_column(col_idx: usize, src: &ColumnSource<'_>) -> Result<Extracte
     let mut raw_p = Vec::new();
     let mut table_row_indices = Vec::new();
     let mut row_labels = Vec::new();
-    let mut skipped_excluded_or_empty = 0_usize;
+    let mut skipped_empty = 0_usize;
+    let mut excluded_cells = 0_usize;
     let mut ignored_non_numeric = 0_usize;
 
     match src {
@@ -337,7 +345,8 @@ fn extract_one_column(col_idx: usize, src: &ColumnSource<'_>) -> Result<Extracte
                             raw_p: &mut raw_p,
                             table_row_indices: &mut table_row_indices,
                             row_labels: &mut row_labels,
-                            skipped_excluded_or_empty: &mut skipped_excluded_or_empty,
+                            skipped_empty: &mut skipped_empty,
+                            excluded_cells: &mut excluded_cells,
                             ignored_non_numeric: &mut ignored_non_numeric,
                         },
                     )?;
@@ -356,7 +365,8 @@ fn extract_one_column(col_idx: usize, src: &ColumnSource<'_>) -> Result<Extracte
                         raw_p: &mut raw_p,
                         table_row_indices: &mut table_row_indices,
                         row_labels: &mut row_labels,
-                        skipped_excluded_or_empty: &mut skipped_excluded_or_empty,
+                        skipped_empty: &mut skipped_empty,
+                        excluded_cells: &mut excluded_cells,
                         ignored_non_numeric: &mut ignored_non_numeric,
                     },
                 )?;
@@ -370,7 +380,8 @@ fn extract_one_column(col_idx: usize, src: &ColumnSource<'_>) -> Result<Extracte
         raw_p,
         table_row_indices,
         row_labels,
-        skipped_excluded_or_empty,
+        skipped_excluded_or_empty: excluded_cells + skipped_empty,
+        excluded_cells,
         ignored_non_numeric,
     })
 }
@@ -379,19 +390,20 @@ struct PValueColAcc<'a> {
     raw_p: &'a mut Vec<f64>,
     table_row_indices: &'a mut Vec<usize>,
     row_labels: &'a mut Vec<String>,
-    skipped_excluded_or_empty: &'a mut usize,
+    skipped_empty: &'a mut usize,
+    excluded_cells: &'a mut usize,
     ignored_non_numeric: &'a mut usize,
 }
 
 fn collect_cell(row_idx: usize, row_label: String, cell: &Cell, acc: PValueColAcc<'_>) -> Result<(), StatsError> {
-    let PValueColAcc { raw_p, table_row_indices, row_labels, skipped_excluded_or_empty, ignored_non_numeric } = acc;
+    let PValueColAcc { raw_p, table_row_indices, row_labels, skipped_empty, excluded_cells, ignored_non_numeric } = acc;
     if cell.excluded {
-        *skipped_excluded_or_empty += 1;
+        *excluded_cells += 1;
         return Ok(());
     }
     match &cell.value {
         CellValue::Empty => {
-            *skipped_excluded_or_empty += 1;
+            *skipped_empty += 1;
         }
         CellValue::Number(v) => {
             if !v.is_finite() || !(0.0..=1.0).contains(v) {
@@ -404,7 +416,7 @@ fn collect_cell(row_idx: usize, row_label: String, cell: &Cell, acc: PValueColAc
         CellValue::Text(s) => {
             let trimmed = s.trim();
             if trimmed.is_empty() {
-                *skipped_excluded_or_empty += 1;
+                *skipped_empty += 1;
             } else if let Some(non_finite) = parse_nonfinite_token(trimmed) {
                 return Err(StatsError::Math(MathError::DomainError { name: "p_value", value: non_finite }));
             } else {
@@ -550,11 +562,15 @@ pub fn run_pvalue_stack_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ps: &PV
     let mut sum_rows = vec![Vec::with_capacity(col_results.len()); sum_row_labels.len()];
     let mut total_m = 0_usize;
     let mut total_disc = 0_usize;
+    let mut excluded_total = 0_usize;
+    let mut ignored_total = 0_usize;
     let mut ignored_text_cols = Vec::new();
 
     for col in &col_results {
         total_m += col.count;
         total_disc += col.discovery_count;
+        excluded_total += col.excluded_cells;
+        ignored_total += col.ignored_non_numeric;
         let non_disc = col.count.saturating_sub(col.discovery_count);
         let frac = (col.discovery_count as f64) / (col.count as f64);
 
@@ -632,6 +648,15 @@ pub fn run_pvalue_stack_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ps: &PV
             None => format!("All active input P values lie in [0, 1] and were adjusted using {}.", ps.method.label()),
         },
     ));
+    if excluded_total > 0 {
+        res.checklist.push(checklist_item(
+            "Excluded values",
+            ChecklistStatus::Info,
+            Some(format!("{excluded_total} excluded cell(s)")),
+            "Excluded cells were omitted from the P-value family.",
+        ));
+    }
+    res.observation_accounting = Some(crate::common::unpaired_observation_accounting(total_m, ignored_total, excluded_total));
     append_ignored_text_checklist_and_footnote(&mut res, "P-value stack analysis", &ignored_text_cols);
     sanitize_result_sheet_floats(&mut res)?;
     Ok(res)

@@ -88,9 +88,7 @@ pub fn grubbs_outliers(values: &[f64], alpha: f64, iterative: bool) -> Result<Gr
                 max_pos = pos;
             }
         }
-        let nf = n as f64;
-        let t_crit = curvebook_math::dist::student_t_isf(alpha / (2.0 * nf), nf - 2.0)?;
-        let g_crit = ((nf - 1.0) / nf.sqrt()) * (t_crit * t_crit / (nf - 2.0 + t_crit * t_crit)).sqrt();
+        let g_crit = grubbs_critical_value(n, alpha)?;
         if max_g > g_crit {
             let (orig_idx, val) = active.remove(max_pos);
             outliers.push(OutlierFlag { index: orig_idx, value: val, score: max_g, threshold_or_p: g_crit });
@@ -104,6 +102,26 @@ pub fn grubbs_outliers(values: &[f64], alpha: f64, iterative: bool) -> Result<Gr
 
     let cleaned_values = active.into_iter().map(|(_, v)| v).collect();
     Ok(GrubbsResult { n: values.len(), alpha, iterative, outliers, cleaned_values })
+}
+
+fn grubbs_critical_value(n: usize, alpha: f64) -> Result<f64, StatsError> {
+    let nf = n as f64;
+    let t_crit = curvebook_math::dist::student_t_isf(alpha / (2.0 * nf), nf - 2.0)?;
+    Ok(((nf - 1.0) / nf.sqrt()) * (t_crit.abs() / t_crit.hypot((nf - 2.0).sqrt())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::grubbs_critical_value;
+
+    #[test]
+    fn grubbs_critical_value_stays_finite_for_stringent_alpha_with_huge_t_crit() {
+        // oracle: Grubbs (1950) asymptotic upper bound (n - 1) / sqrt(n) when t_crit > 1e154
+        let g_crit = grubbs_critical_value(3, 1e-160).expect("stringent alpha g_crit");
+        assert!(g_crit.is_finite(), "g_crit must not overflow to NaN when t_crit > 1e154");
+        let bound = 2.0 / 3.0_f64.sqrt();
+        assert!((g_crit - bound).abs() <= 1e-12, "got {g_crit}, want {bound}");
+    }
 }
 
 /// Output of the standalone column ROUT outlier test (`K = 1`; Motulsky & Brown 2006).

@@ -251,3 +251,120 @@ fn surfaced_dropped_cis_and_descriptive_rank_labels_on_sheets() {
     let tab_kw = tab_by_id(&rs_kw, "kruskal-wallis");
     assert!(tab_kw.column_headers.iter().any(|h| h == "Epsilon squared (descriptive)"));
 }
+
+#[test]
+fn unpaired_welch_and_bootstrap_hedges_g_are_scale_invariant_at_extreme_scales() {
+    use curvebook_doc::{BootstrapCiMethod, BootstrapCiSpec};
+    use curvebook_stats::bootstrap::{bootstrap_two_group_paired, bootstrap_two_group_unpaired, two_group_hedges_g_stat};
+    use curvebook_stats::two_group::{unpaired_t_test, welch_t_test};
+
+    // oracle: exact scale invariance of dimensionless t, p, Cohen's d, Hedges' g, and BCa bootstrap CIs under x -> k * x
+    let a_base = [10.0, 12.0, 11.5, 13.0, 10.5, 12.5];
+    let b_base = [8.0, 9.5, 8.5, 10.0, 9.0, 7.5];
+    let u_base = unpaired_t_test(&a_base, &b_base, true, ConfidenceLevel::DEFAULT_95).expect("base unpaired");
+    let w_base = welch_t_test(&a_base, &b_base, true, ConfidenceLevel::DEFAULT_95).expect("base welch");
+    let g_base = two_group_hedges_g_stat(&a_base, &b_base).expect("base hedges g");
+    let bca_spec = BootstrapCiSpec { method: BootstrapCiMethod::Bca, resamples: 200, seed: 42 };
+    let bca_u_base = bootstrap_two_group_unpaired(&a_base, &b_base, ConfidenceLevel::DEFAULT_95, bca_spec)
+        .expect("base BCa unpaired")
+        .hedges_g
+        .expect("base BCa g");
+    let bca_p_base =
+        bootstrap_two_group_paired(&a_base, &b_base, ConfidenceLevel::DEFAULT_95, bca_spec).expect("base BCa paired").hedges_g.expect("base BCa gz");
+
+    for scale in [1e-160_f64, 1e160_f64] {
+        let a: Vec<f64> = a_base.iter().map(|&x| x * scale).collect();
+        let b: Vec<f64> = b_base.iter().map(|&x| x * scale).collect();
+
+        // HV-394: unpaired and Welch t-tests preserve t, p, Cohen's d, Hedges' g at 1e±160.
+        let u = unpaired_t_test(&a, &b, true, ConfidenceLevel::DEFAULT_95).expect("scaled unpaired");
+        assert!((u.t_statistic - u_base.t_statistic).abs() <= 1e-11 * u_base.t_statistic.abs().max(1.0));
+        assert!((u.p_value - u_base.p_value).abs() <= 1e-11);
+        assert!((u.effect_sizes.cohens_d - u_base.effect_sizes.cohens_d).abs() <= 1e-11);
+        assert!((u.effect_sizes.hedges_g - u_base.effect_sizes.hedges_g).abs() <= 1e-11);
+
+        let w = welch_t_test(&a, &b, true, ConfidenceLevel::DEFAULT_95).expect("scaled welch");
+        assert!((w.t_statistic - w_base.t_statistic).abs() <= 1e-11 * w_base.t_statistic.abs().max(1.0));
+        assert!((w.effect_sizes.cohens_d - w_base.effect_sizes.cohens_d).abs() <= 1e-11);
+        assert!((w.effect_sizes.hedges_g - w_base.effect_sizes.hedges_g).abs() <= 1e-11);
+        assert!(w.effect_sizes.hedges_g_ci.is_some());
+
+        // HV-543: two_group_hedges_g_stat and BCa Hedges' g / g_z accelerators stay scale-invariant at 1e±160.
+        let g = two_group_hedges_g_stat(&a, &b).expect("scaled hedges g");
+        assert!((g - g_base).abs() <= 1e-11 * g_base.abs().max(1.0));
+
+        let bca_u =
+            bootstrap_two_group_unpaired(&a, &b, ConfidenceLevel::DEFAULT_95, bca_spec).expect("scaled BCa unpaired").hedges_g.expect("scaled BCa g");
+        assert!((bca_u.lower - bca_u_base.lower).abs() <= 1e-10 * bca_u_base.lower.abs().max(1.0));
+        assert!((bca_u.upper - bca_u_base.upper).abs() <= 1e-10 * bca_u_base.upper.abs().max(1.0));
+
+        let bca_p =
+            bootstrap_two_group_paired(&a, &b, ConfidenceLevel::DEFAULT_95, bca_spec).expect("scaled BCa paired").hedges_g.expect("scaled BCa gz");
+        assert!((bca_p.lower - bca_p_base.lower).abs() <= 1e-10 * bca_p_base.lower.abs().max(1.0));
+        assert!((bca_p.upper - bca_p_base.upper).abs() <= 1e-10 * bca_p_base.upper.abs().max(1.0));
+    }
+}
+
+#[test]
+fn paired_t_scalars_tost_adaptive_formatting_and_dispatcher_delegation() {
+    use std::sync::atomic::AtomicBool;
+
+    use curvebook_doc::{AnalysisSpec, ContingencySpec, ContingencyTable, EquivalenceBoundsUnit, EquivalenceSpec, PowerAnalysisSpec, SheetId};
+    use curvebook_stats::{CancellableStatsError, run_analysis_cancellable};
+
+    // HV-506: paired t and ratio paired t push CohensDz, HedgesGz, and GeometricMeanRatio scalars.
+    let sheet = col_sheet("paired-sc", &[("A", &[10.0, 12.0, 14.0, 16.0, 18.0]), ("B", &[8.0, 9.0, 11.0, 12.0, 13.0])]);
+    let rs_p = run_kind(&sheet, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::PairedT, ..Default::default() }))
+        .expect("paired t sheet");
+    assert!(rs_p.scalars.iter().any(|s| s.key == "CohensDz" && s.value.is_finite()));
+    assert!(rs_p.scalars.iter().any(|s| s.key == "HedgesGz" && s.value.is_finite()));
+    assert!(!rs_p.scalars.iter().any(|s| s.key == "GeometricMeanRatio"));
+
+    let rs_rp = run_kind(&sheet, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::RatioPairedT, ..Default::default() }))
+        .expect("ratio paired t sheet");
+    assert!(rs_rp.scalars.iter().any(|s| s.key == "CohensDz" && s.value.is_finite()));
+    assert!(rs_rp.scalars.iter().any(|s| s.key == "HedgesGz" && s.value.is_finite()));
+    assert!(rs_rp.scalars.iter().any(|s| s.key == "GeometricMeanRatio" && s.value > 1.0));
+
+    // HV-507: TOST small-scale bounds and tiny p_TOST never collapse to 0.0000 / 0.000000.
+    let small_tost_sheet =
+        col_sheet("tost-small", &[("A", &[1.0e-7, 1.01e-7, 0.99e-7, 1.005e-7, 0.995e-7]), ("B", &[1.0e-7, 1.008e-7, 0.992e-7, 1.003e-7, 0.997e-7])]);
+    let rs_tost = run_kind(
+        &small_tost_sheet,
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::UnpairedT,
+            equivalence: Some(EquivalenceSpec { lower: -5e-7, upper: 5e-7, unit: EquivalenceBoundsUnit::Raw, reason: None }),
+            ..Default::default()
+        }),
+    )
+    .expect("small-scale TOST");
+    let tost_chk = rs_tost.checklist.iter().find(|c| c.assumption == "TOST equivalence conclusion").expect("TOST checklist");
+    let tost_metric = tost_chk.diagnostic_metric.as_deref().expect("TOST metric");
+    assert!(!tost_metric.contains("0.0000"), "TOST metric must not collapse small p to 0.0000: {tost_metric}");
+    assert!(!tost_chk.explanation.contains("0.0000"), "TOST explanation must not collapse small bounds to 0.0000: {}", tost_chk.explanation);
+
+    // CB-1342: curvebook_stats::run_analysis_cancellable delegates categorical & power families and honors cancellation.
+    let mut ct = ContingencyTable::new(2, 2).expect("2x2");
+    ct.data_sets[0].cells[0][0] = Cell::number(12.0);
+    ct.data_sets[1].cells[0][0] = Cell::number(5.0);
+    ct.data_sets[0].cells[1][0] = Cell::number(4.0);
+    ct.data_sets[1].cells[1][0] = Cell::number(14.0);
+    let cont_sheet = DataSheet::new(SheetId::new("c22"), "2x2", TableArchetype::Contingency(ct)).expect("sheet");
+    let cont_spec = AnalysisSpec::new("a1", cont_sheet.id.clone(), AnalysisKind::Contingency(ContingencySpec::default())).expect("spec");
+    let cancel = AtomicBool::new(true);
+    assert!(matches!(run_analysis_cancellable(&cont_sheet, &cont_spec, Some(&cancel)), Err(CancellableStatsError::Cancelled)));
+    assert!(run_analysis_cancellable(&cont_sheet, &cont_spec, None).is_ok());
+
+    let pwr_spec = AnalysisSpec::new(
+        "a2",
+        sheet.id.clone(),
+        AnalysisKind::PowerAnalysis(PowerAnalysisSpec {
+            effect: curvebook_doc::PowerEffectSpec::Standardized(0.5),
+            target_power: Some(0.80),
+            ..Default::default()
+        }),
+    )
+    .expect("spec");
+    assert!(matches!(run_analysis_cancellable(&sheet, &pwr_spec, Some(&cancel)), Err(CancellableStatsError::Cancelled)));
+    assert!(run_analysis_cancellable(&sheet, &pwr_spec, None).is_ok());
+}

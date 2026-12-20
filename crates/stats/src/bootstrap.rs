@@ -992,18 +992,24 @@ fn jackknife_paired_hedges_gz_accel(diffs: &[f64]) -> Result<f64, StatsError> {
         return Ok(0.0);
     }
     let m = SummaryMoments::from_slice(diffs)?;
+    let (scale, css_s) = m.scaled_m2();
+    if !scale.is_finite() || scale <= 0.0 || !css_s.is_finite() || css_s <= 0.0 {
+        return Ok(0.0);
+    }
     let nf = n as f64;
     let nm1 = (n - 1) as f64;
     let nm2 = (n - 2) as f64;
     let j_loo = hedges_j_factor(nm2)?;
-    let css_tol = 64.0 * f64::EPSILON * m.css;
+    let css_tol = 64.0 * f64::EPSILON * css_s;
+    let mean_s = m.mean / scale;
     let mut jack = Vec::with_capacity(n);
     for &d in diffs {
-        let delta = d - m.mean;
-        let mean_i = m.mean - delta / nm1;
-        let css_i = m.css - (nf / nm1) * delta * delta;
-        if css_i > css_tol && css_i.is_finite() {
-            let gz_i = j_loo * (mean_i / (css_i / nm2).sqrt());
+        let raw_delta = d - m.mean;
+        let delta_s = if raw_delta.is_finite() { raw_delta / scale } else { d / scale - mean_s };
+        let mean_i_s = mean_s - delta_s / nm1;
+        let css_i_s = css_s - (nf / nm1) * delta_s * delta_s;
+        if css_i_s > css_tol && css_i_s.is_finite() {
+            let gz_i = j_loo * (mean_i_s / (css_i_s / nm2).sqrt());
             if gz_i.is_finite() {
                 jack.push(gz_i);
             }
@@ -1022,22 +1028,40 @@ fn jackknife_two_group_hedges_g_accel(a: &[f64], b: &[f64]) -> Result<f64, Stats
     if df_loo < 2.0 {
         return Ok(0.0);
     }
+    let (sa, css_a_raw) = ma.scaled_m2();
+    let (sb, css_b_raw) = mb.scaled_m2();
+    let scale = match (css_a_raw > 0.0, css_b_raw > 0.0) {
+        (true, true) => sa.max(sb),
+        (true, false) => sa,
+        (false, true) => sb,
+        (false, false) => return Ok(0.0),
+    };
+    if !scale.is_finite() || scale <= 0.0 {
+        return Ok(0.0);
+    }
+    let ra = if css_a_raw > 0.0 { sa / scale } else { 0.0 };
+    let rb = if css_b_raw > 0.0 { sb / scale } else { 0.0 };
+    let css_a_s = css_a_raw * (ra * ra);
+    let css_b_s = css_b_raw * (rb * rb);
     let j_loo = hedges_j_factor(df_loo)?;
-    let css_a_tol = 64.0 * f64::EPSILON * ma.css;
-    let css_b_tol = 64.0 * f64::EPSILON * mb.css;
-    let css_total_tol = 64.0 * f64::EPSILON * (ma.css + mb.css);
+    let css_a_tol = 64.0 * f64::EPSILON * css_a_s;
+    let css_b_tol = 64.0 * f64::EPSILON * css_b_s;
+    let css_total_tol = 64.0 * f64::EPSILON * (css_a_s + css_b_s);
+    let raw_mean_diff = ma.mean - mb.mean;
+    let mean_diff_s = if raw_mean_diff.is_finite() { raw_mean_diff / scale } else { ma.mean / scale - mb.mean / scale };
     let naf = na as f64;
     let nam1 = (na - 1) as f64;
     let mut jack_a = Vec::with_capacity(na);
     for &x in a {
-        let delta = x - ma.mean;
-        let mean_ai = ma.mean - delta / nam1;
-        let raw_css_ai = ma.css - (naf / nam1) * delta * delta;
+        let raw_delta = x - ma.mean;
+        let delta_s = if raw_delta.is_finite() { raw_delta / scale } else { x / scale - ma.mean / scale };
+        let diff_i_s = mean_diff_s - delta_s / nam1;
+        let raw_css_ai = css_a_s - (naf / nam1) * delta_s * delta_s;
         let css_ai = if raw_css_ai > css_a_tol { raw_css_ai } else { 0.0 };
-        let pooled_css = css_ai + mb.css;
+        let pooled_css = css_ai + css_b_s;
         let sp_sq = pooled_css / df_loo;
         if pooled_css > css_total_tol && sp_sq > 0.0 && sp_sq.is_finite() {
-            let g_i = j_loo * (mean_ai - mb.mean) / sp_sq.sqrt();
+            let g_i = j_loo * diff_i_s / sp_sq.sqrt();
             if g_i.is_finite() {
                 jack_a.push(g_i);
             }
@@ -1047,14 +1071,15 @@ fn jackknife_two_group_hedges_g_accel(a: &[f64], b: &[f64]) -> Result<f64, Stats
     let nbm1 = (nb - 1) as f64;
     let mut jack_b = Vec::with_capacity(nb);
     for &y in b {
-        let delta = y - mb.mean;
-        let mean_bi = mb.mean - delta / nbm1;
-        let raw_css_bi = mb.css - (nbf / nbm1) * delta * delta;
+        let raw_delta = y - mb.mean;
+        let delta_s = if raw_delta.is_finite() { raw_delta / scale } else { y / scale - mb.mean / scale };
+        let diff_i_s = mean_diff_s + delta_s / nbm1;
+        let raw_css_bi = css_b_s - (nbf / nbm1) * delta_s * delta_s;
         let css_bi = if raw_css_bi > css_b_tol { raw_css_bi } else { 0.0 };
-        let pooled_css = ma.css + css_bi;
+        let pooled_css = css_a_s + css_bi;
         let sp_sq = pooled_css / df_loo;
         if pooled_css > css_total_tol && sp_sq > 0.0 && sp_sq.is_finite() {
-            let g_i = j_loo * (ma.mean - mean_bi) / sp_sq.sqrt();
+            let g_i = j_loo * diff_i_s / sp_sq.sqrt();
             if g_i.is_finite() {
                 jack_b.push(g_i);
             }
@@ -1372,12 +1397,16 @@ pub fn two_group_hedges_g_stat(a: &[f64], b: &[f64]) -> Result<f64, StatsError> 
     if na < 2 || nb < 2 {
         return Err(StatsError::InsufficientSampleSize { context: "Hedges' g bootstrap", required: 2, actual: na.min(nb) });
     }
-    let df = (na + nb - 2) as f64;
-    let s_pooled_sq = (ma.css + mb.css) / df;
-    if !s_pooled_sq.is_finite() || s_pooled_sq <= 0.0 {
+    let df_a = (na - 1) as f64;
+    let df_b = (nb - 1) as f64;
+    let df = df_a + df_b;
+    let sd_a = ma.sample_sd()?;
+    let sd_b = mb.sample_sd()?;
+    let sp = curvebook_math::scaled_pooled_sd(&[(df_a, sd_a), (df_b, sd_b)])?;
+    if !sp.is_finite() || sp <= 0.0 {
         return Err(StatsError::ZeroVariance { context: "Hedges' g pooled SD" });
     }
-    let d = (ma.mean - mb.mean) / s_pooled_sq.sqrt();
+    let d = (ma.mean - mb.mean) / sp;
     let j = hedges_j_factor(df)?;
     Ok(j * d)
 }

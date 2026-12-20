@@ -755,3 +755,45 @@ fn wf43_xy_trapezoidal_auc_raw_and_presummarized() {
     let one_sheet = DataSheet::new(SheetId::new("xy-1"), "XY 1pt", TableArchetype::Xy(xy_one)).unwrap();
     assert!(!run_kind(&one_sheet, desc).unwrap().scalars.iter().any(|s| s.key == "Trapezoidal AUC"));
 }
+
+#[test]
+fn descriptive_moments_finite_guards_grubbs_stringent_alpha_and_levene_checklist_format() {
+    use curvebook_stats::column::grubbs_outliers;
+
+    // HV-545: cv_percent / skewness / excess_kurtosis must never emit Some(+Inf) or Some(NaN) on finite inputs.
+    let tiny_mean = [1.0, -1.0, 1e-308, -1e-308, 1e-307];
+    let desc_tiny = summarize_column("TinyMean", &tiny_mean, 0, ConfidenceLevel::DEFAULT_95, None).expect("finite summary");
+    if let Some(cv) = desc_tiny.cv_percent {
+        assert!(cv.is_finite(), "cv_percent must be finite, got {cv}");
+    }
+    let extreme_cv = [1e307, -1e307 + 1e-300, 1e-308, 0.0];
+    let desc_ext = summarize_column("ExtremeCv", &extreme_cv, 0, ConfidenceLevel::DEFAULT_95, None).expect("finite summary");
+    assert!(desc_ext.cv_percent.is_none_or(f64::is_finite));
+    assert!(desc_ext.skewness.is_none_or(f64::is_finite));
+    assert!(desc_ext.excess_kurtosis.is_none_or(f64::is_finite));
+
+    // HV-547: Grubbs outlier test with n = 3 and stringent alpha <= 1e-155 stays finite and succeeds.
+    let g_res = grubbs_outliers(&[0.0, 0.0, 1e6], 1e-160, false).expect("grubbs stringent alpha");
+    assert_eq!(g_res.n, 3);
+
+    // HV-546 & HV-507: Levene and descriptive normality checklists never collapse tiny P-values to 0.0000.
+    let lev_sh = col_sheet(
+        "lev-tiny-p",
+        &[
+            ("A", &[1.0, 1.001, 0.999, 1.002, 0.998, 1.001, 0.999, 1.0, 1.001, 0.999]),
+            ("B", &[0.0, 100.0, -100.0, 200.0, -200.0, 300.0, -300.0, 400.0, -400.0, 500.0]),
+        ],
+    );
+    let lev_res = run_kind(&lev_sh, AnalysisKind::LeveneTest(LeveneTestSpec { center: LeveneCenter::Mean })).expect("levene sheet");
+    let lev_chk = lev_res.checklist.iter().find(|c| c.assumption == "Homogeneity of variances").expect("levene checklist");
+    let lev_metric = lev_chk.diagnostic_metric.as_deref().expect("levene metric");
+    assert!(!lev_metric.contains("0.0000"), "Levene checklist must not collapse small P to 0.0000: {lev_metric}");
+    assert!(lev_metric.contains("< 0.0001"), "Levene checklist should show < 0.0001: {lev_metric}");
+
+    let non_norm_sh = col_sheet("non-norm", &[("Skew", &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 100.0, 10_000.0])]);
+    let desc_res = run_kind(&non_norm_sh, AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).expect("desc sheet");
+    let norm_chk = desc_res.checklist.iter().find(|c| c.assumption.starts_with("Normality")).expect("normality checklist");
+    let norm_metric = norm_chk.diagnostic_metric.as_deref().expect("normality metric");
+    assert!(!norm_metric.contains("0.0000"), "Normality checklist must not collapse small p to 0.0000: {norm_metric}");
+    assert!(norm_metric.contains("< 0.0001"), "Normality checklist should show < 0.0001: {norm_metric}");
+}

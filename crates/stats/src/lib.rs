@@ -105,6 +105,15 @@ pub fn run_analysis_cancellable(
     if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
         return Err(CancellableStatsError::Cancelled);
     }
+    if matches!(
+        spec.kind,
+        AnalysisKind::Contingency(_) | AnalysisKind::CochranMantelHaenszel(_) | AnalysisKind::RocCurve(_) | AnalysisKind::FrequencyDistribution(_)
+    ) {
+        return curvebook_stats_categorical::run_categorical_analysis_cancellable(sheet, spec, cancelled);
+    }
+    if matches!(spec.kind, AnalysisKind::PowerAnalysis(_)) {
+        return curvebook_stats_power::run_power_analysis_sheet(sheet, spec).map_err(CancellableStatsError::from);
+    }
     if !matches!(
         spec.kind,
         AnalysisKind::Transform(_)
@@ -130,9 +139,13 @@ pub fn run_analysis_cancellable(
         AnalysisKind::OneWayAnova(a) => anova::run_one_way_anova(sheet, spec, a).map_err(CancellableStatsError::from),
         AnalysisKind::FactorialAnova(f) => anova::run_factorial_anova(sheet, spec, f).map_err(CancellableStatsError::from),
         AnalysisKind::NestedComparison(n) => anova::run_nested_analysis(sheet, spec, n).map_err(CancellableStatsError::from),
-        AnalysisKind::Contingency(c) => categorical::run_contingency_analysis_cancellable(sheet, spec, c, cancelled),
+        AnalysisKind::Contingency(_)
+        | AnalysisKind::CochranMantelHaenszel(_)
+        | AnalysisKind::RocCurve(_)
+        | AnalysisKind::FrequencyDistribution(_) => {
+            return curvebook_stats_categorical::run_categorical_analysis_cancellable(sheet, spec, cancelled);
+        }
         AnalysisKind::Survival(s) => survival::run_survival_analysis(sheet, spec, s).map_err(CancellableStatsError::from),
-        AnalysisKind::RocCurve(r) => roc::run_roc_analysis(sheet, spec, r).map_err(CancellableStatsError::from),
         AnalysisKind::GeneralizedLinearModel(g) => regression::run_glm_analysis_cancellable(sheet, spec, g, cancelled),
         AnalysisKind::Multivariate(m) => multivariate::run_multivariate_analysis_cancellable(sheet, spec, m, cancelled),
         AnalysisKind::Transform(_)
@@ -155,18 +168,16 @@ pub fn run_analysis_cancellable(
             }))
         }
         AnalysisKind::PValueStack(ps) => pvalue_stack::run_pvalue_stack_analysis(sheet, spec, ps).map_err(CancellableStatsError::from),
-        AnalysisKind::PowerAnalysis(p) => power::run_power_analysis(sheet, spec, p).map_err(CancellableStatsError::from),
+        AnalysisKind::PowerAnalysis(_) => {
+            return curvebook_stats_power::run_power_analysis_sheet(sheet, spec).map_err(CancellableStatsError::from);
+        }
         AnalysisKind::SimpleLogisticRegression(sl) => {
             simple_logistic::run_simple_logistic_analysis(sheet, spec, sl).map_err(CancellableStatsError::from)
         }
         AnalysisKind::LeveneTest(lt) => variance_homogeneity::run_levene_analysis(sheet, spec, lt).map_err(CancellableStatsError::from),
-        AnalysisKind::FrequencyDistribution(fd) => {
-            frequency::run_frequency_distribution_analysis(sheet, spec, fd).map_err(CancellableStatsError::from)
-        }
         AnalysisKind::Ancova(anc) => anova::run_ancova_analysis(sheet, spec, anc).map_err(CancellableStatsError::from),
         AnalysisKind::Manova(m) => manova::run_manova_analysis(sheet, spec, m).map_err(CancellableStatsError::from),
         AnalysisKind::CompetingRisks(cr) => competing_risks::run_competing_risks_analysis(sheet, spec, cr).map_err(CancellableStatsError::from),
-        AnalysisKind::CochranMantelHaenszel(cmh) => categorical::run_cmh_analysis(sheet, spec, cmh).map_err(CancellableStatsError::from),
         AnalysisKind::ImportedSnapshot(_) => {
             Err(CancellableStatsError::Stats(StatsError::IncompatibleAnalysisSpec { expected: "computed statistical analysis (imported snapshot)" }))
         }

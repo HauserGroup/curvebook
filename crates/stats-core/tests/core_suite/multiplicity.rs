@@ -158,11 +158,14 @@ fn multiplicity_zero_variance_and_nan_preservation() {
         MultiplicityProcedure::Bonferroni,
         MultiplicityProcedure::HolmSidak,
         MultiplicityProcedure::HolmBonferroni,
+        MultiplicityProcedure::Hochberg,
+        MultiplicityProcedure::Hommel,
         MultiplicityProcedure::Dunnett { control_column: 0 },
         MultiplicityProcedure::DunnettT3,
         MultiplicityProcedure::GamesHowell,
         MultiplicityProcedure::TamhaneT2,
         MultiplicityProcedure::FisherLsd,
+        MultiplicityProcedure::Scheffe,
         MultiplicityProcedure::NewmanKeuls,
         MultiplicityProcedure::BenjaminiHochbergFdr,
         MultiplicityProcedure::BenjaminiYekutieliFdr,
@@ -235,6 +238,68 @@ fn bky_sub_1e6_welch_posthoc_scaling_and_scalar_studentized_range_sf() {
         assert!(rh[0].df == 38.0 && (rh[0].se_diff - exp_se).abs() / exp_se < 1e-12);
         assert_close(compare_groups_with_procedure(&tiny, 0.0, 1.0, proc, 0.05, true).unwrap()[0].df, exp_df, 1e-10, "tiny Welch df");
     }
+    assert!(matches!(
+        compare_groups_with_procedure(
+            &[group_input(0, "A", 1.5, 1.0, 0.5), group_input(1, "B", 5.0, 2.0, 0.5)],
+            1.0,
+            4.0,
+            MultiplicityProcedure::GamesHowell,
+            0.05,
+            false
+        ),
+        Err(StatsError::InsufficientSampleSize { required: 2, .. })
+    ));
+
+    let d_lbl = [(0, "G1".into()), (1, "G2".into()), (2, "G3".into())];
+    let d_tuk = compare_dunn_ranks(
+        &d_lbl,
+        &[5, 5, 5],
+        &[3.0, 8.0, 13.0],
+        15,
+        0.0,
+        &MultiplicitySpec {
+            method: MultiplicityMethod::TukeyHsd,
+            threshold: 0.05,
+            report_confidence_intervals: false,
+            control_column: None,
+            selected_pairs: None,
+        },
+    )
+    .unwrap();
+    assert!(d_tuk.iter().any(|d| d.raw_p < 0.99 && d.adjusted_p_or_q > d.raw_p));
+    let d_dun = compare_dunn_ranks(
+        &d_lbl,
+        &[5, 5, 5],
+        &[3.0, 8.0, 13.0],
+        15,
+        0.0,
+        &MultiplicitySpec {
+            method: MultiplicityMethod::Dunnett { control_column: 0 },
+            threshold: 0.05,
+            report_confidence_intervals: false,
+            control_column: None,
+            selected_pairs: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(d_dun.len(), 2);
+    assert!(matches!(
+        compare_dunn_ranks(
+            &d_lbl,
+            &[5, 5, 5],
+            &[3.0, 8.0, 13.0],
+            15,
+            0.0,
+            &MultiplicitySpec {
+                method: MultiplicityMethod::Dunnett { control_column: 3 },
+                threshold: 0.05,
+                report_confidence_intervals: false,
+                control_column: None,
+                selected_pairs: None,
+            }
+        ),
+        Err(StatsError::InvalidParameter { .. })
+    ));
 
     let g = vec![
         group_input(0, "G1", 10.0, 1.1, 6.0),
