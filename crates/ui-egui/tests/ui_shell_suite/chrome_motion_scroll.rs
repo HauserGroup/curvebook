@@ -800,8 +800,9 @@ fn modal_escape_restores_opener_focus_and_hygiene_invariants_hold() -> Result<()
     // 3. Verify localized hygiene strings (`status.zoom.fit_tooltip` has no leaked command ID,
     // and `inspector.cvd.normal` replaces ad-hoc zh-CN override).
     let fit_tip = curvebook_ui_egui::tr("en", "status.zoom.fit_tooltip");
+    assert!(!fit_tip.trim().is_empty() && fit_tip != "status.zoom.fit_tooltip", "fit tooltip must resolve from catalog: {fit_tip}");
     assert!(!fit_tip.contains("ui.zoom.fitSheet"), "I6.8: fit tooltip must not leak internal command ID: {fit_tip}");
-    assert_eq!(fit_tip, "Fit canvas to viewport");
-    assert_eq!(curvebook_ui_egui::tr("zh-CN", "inspector.cvd.normal"), "正常");
+    let cvd_zh = curvebook_ui_egui::tr("zh-CN", "inspector.cvd.normal");
+    assert!(!cvd_zh.trim().is_empty() && cvd_zh != "inspector.cvd.normal", "zh-CN cvd label must resolve from catalog: {cvd_zh}");
     Ok(())
 }

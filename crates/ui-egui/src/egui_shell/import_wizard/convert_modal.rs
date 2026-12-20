@@ -49,7 +49,7 @@ pub(super) fn render_convert_archetype_body(ui: &mut Ui, cx: &mut ImportModalCtx
                 .color(tokens.text_primary),
         );
         body.add_space(6.0);
-        import_label_with_tooltip(body, tokens, "Target Table Format:", "tooltip.import.convert.target_kind");
+        import_label_with_tooltip(body, tokens, tr(tokens.locale, "import.convert.target_format"), "tooltip.import.convert.target_kind");
         body.horizontal_wrapped(|row| {
             for (kind, slug, lbl) in [
                 (TableKind::Xy, "xy", "Coordinate (XY)"),

@@ -212,7 +212,45 @@ pub(super) fn render_apply_style_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>)
         }
     }
 
-    let preserved = asf.preview_preserved_override_count(gctx.app.document());
+    #[derive(Clone, PartialEq, Eq)]
+    struct ApplyStylePreviewCacheKey {
+        mutation_seq: u64,
+        donor_graph_id: Option<SheetId>,
+        target_graph_id: Option<SheetId>,
+        target_graph_ids: Vec<SheetId>,
+        clone_palette: bool,
+        clone_frame_and_axes: bool,
+        clone_error_bars_and_legend: bool,
+        clone_marks_and_annotations: bool,
+        reset_target_overrides: bool,
+    }
+    #[derive(Clone)]
+    struct ApplyStylePreviewCache {
+        key: ApplyStylePreviewCacheKey,
+        preserved_count: usize,
+        preview: Option<GraphSpec>,
+    }
+    let cache_key = ApplyStylePreviewCacheKey {
+        mutation_seq: gctx.app.mutation_seq(),
+        donor_graph_id: asf.donor_graph_id.clone(),
+        target_graph_id: asf.target_graph_id.clone(),
+        target_graph_ids: asf.target_graph_ids.clone(),
+        clone_palette: asf.clone_palette,
+        clone_frame_and_axes: asf.clone_frame_and_axes,
+        clone_error_bars_and_legend: asf.clone_error_bars_and_legend,
+        clone_marks_and_annotations: asf.clone_marks_and_annotations,
+        reset_target_overrides: asf.reset_target_overrides,
+    };
+    let cache_id = egui::Id::unique("apply_style.preview_cache");
+    let (preserved, preview_opt) = match ui.ctx().data(|d| d.get_temp::<ApplyStylePreviewCache>(cache_id)) {
+        Some(cached) if cached.key == cache_key => (cached.preserved_count, cached.preview),
+        _ => {
+            let preserved_count = asf.preview_preserved_override_count(gctx.app.document());
+            let preview = asf.preview_applied_spec(gctx.app.document());
+            ui.ctx().data_mut(|d| d.insert_temp(cache_id, ApplyStylePreviewCache { key: cache_key, preserved_count, preview: preview.clone() }));
+            (preserved_count, preview)
+        }
+    };
     ui.add_space(gctx.tokens.metrics.space_xs);
     let reset_lbl = if preserved > 0 {
         format!("{} ({preserved})", tr(gctx.locale, "r13.apply_style.reset_target_overrides"))
@@ -235,7 +273,7 @@ pub(super) fn render_apply_style_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>)
         );
     }
 
-    if let Some(preview) = asf.preview_applied_spec(gctx.app.document()) {
+    if let Some(preview) = preview_opt {
         ui.add_space(gctx.tokens.metrics.space_md);
         render_compact_style_preview(ui, gctx, &preview);
     }

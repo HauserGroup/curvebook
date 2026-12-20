@@ -238,36 +238,38 @@ pub(super) fn render_inline_menu_bar(
                         state.active_in_window_menu_opener = Some(ov_resp.id);
                         for sec in &sections[visible_count..] {
                             let flattened = flatten_nodes_for_overflow(&sec.nodes);
-                            let sub = ui.menu_button(&sec.title, |ui| {
-                                apply_menu_popup_style(ui, mctx.tokens);
-                                let saved_scroll = crate::egui_shell::ui_kit::apply_muted_scroll_visuals(ui, mctx.tokens);
-                                let max_h = (meta.viewport_rect.height() - 56.0).max(160.0);
-                                egui::ScrollArea::vertical()
-                                    .id_salt(("overflow_menu_scroll", &sec.menu_key))
-                                    .animated(false)
-                                    .auto_shrink([true, true])
-                                    .max_height(max_h)
-                                    .show(ui, |ui| {
-                                        saved_scroll.restore(ui);
-                                        render_section_menu_nodes(ui, mctx, &sec.menu_key, &flattened, true, meta, intents);
-                                    });
-                                saved_scroll.restore(ui);
-                                record_menu_popup_container(
-                                    ui,
-                                    meta,
-                                    MenuPopupContainerInput {
-                                        unclipped_rect: ui.min_rect(),
-                                        widget_id: &format!("popup.{}", sec.menu_key),
-                                        label: &sec.title,
-                                        command_id: None,
-                                        value: Some(json!(true)),
-                                        enabled: true,
-                                    },
-                                );
-                            });
+                            let sub = egui::containers::menu::SubMenuButton::new(&sec.title)
+                                .config(egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside))
+                                .ui(ui, |ui| {
+                                    apply_menu_popup_style(ui, mctx.tokens);
+                                    let saved_scroll = crate::egui_shell::ui_kit::apply_muted_scroll_visuals(ui, mctx.tokens);
+                                    let max_h = (meta.viewport_rect.height() - 56.0).max(160.0);
+                                    egui::ScrollArea::vertical()
+                                        .id_salt(("overflow_menu_scroll", &sec.menu_key))
+                                        .animated(false)
+                                        .auto_shrink([true, true])
+                                        .max_height(max_h)
+                                        .show(ui, |ui| {
+                                            saved_scroll.restore(ui);
+                                            render_section_menu_nodes(ui, mctx, &sec.menu_key, &flattened, true, meta, intents);
+                                        });
+                                    saved_scroll.restore(ui);
+                                    record_menu_popup_container(
+                                        ui,
+                                        meta,
+                                        MenuPopupContainerInput {
+                                            unclipped_rect: ui.min_rect(),
+                                            widget_id: &format!("popup.{}", sec.menu_key),
+                                            label: &sec.title,
+                                            command_id: None,
+                                            value: Some(json!(true)),
+                                            enabled: true,
+                                        },
+                                    );
+                                });
                             record_menu_popup_response(
                                 ui,
-                                &sub.response,
+                                &sub.0,
                                 meta,
                                 MenuPopupInspect {
                                     widget_id: &sec.menu_key,
@@ -297,10 +299,14 @@ pub(super) fn render_inline_menu_bar(
         });
     });
     state.first_menu_button_id = first_menu_id;
+    let (primary_pressed, interact_pos) = ui.ctx().input(|i| (i.pointer.primary_pressed(), i.pointer.interact_pos()));
+    let pointer_pressed_outside = primary_pressed
+        && prev_menu_opener.is_some_and(|op| ui.ctx().read_response(op).is_none_or(|r| interact_pos.is_none_or(|p| !r.rect.contains(p))));
     if let Some(prev_opener) = prev_menu_opener
         && state.active_in_window_menu_opener.is_none()
         && enabled
         && intents.is_empty()
+        && !pointer_pressed_outside
         && !crate::egui_shell::ui_kit::is_text_edit_focused(ui.ctx())
     {
         ui.ctx().memory_mut(|m| m.request_focus(prev_opener));
@@ -837,6 +843,13 @@ fn render_locale_variant_items(
     let toggle_caption = format!("    {draft_lbl} {}", if draft_expanded { "▾" } else { "▸" });
     let toggle_btn = egui_button(ui, toggle_caption, ButtonRole::Ghost, false).min_size(Vec2::new(0.0, row_height_pt));
     let mut toggle_resp = ui.add_enabled(item.enabled, toggle_btn);
+    toggle_resp.widget_info(|| {
+        let mut info = egui::WidgetInfo::new(egui::Role::Button);
+        info.label = Some(draft_lbl.to_owned());
+        info.enabled = item.enabled;
+        info
+    });
+    ui.ctx().accesskit_node_builder(toggle_resp.id, |b| b.set_expanded(draft_expanded));
     toggle_resp = show_menu_item_tooltip(
         &toggle_resp,
         mctx.tokens,

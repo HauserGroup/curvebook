@@ -14,7 +14,7 @@ use curvebook_math::SafeClamp;
 use egui::{CornerRadius, FontId, Id, Pos2, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::{Value, json};
 
-use crate::egui_shell::ui_kit::{self, ChoiceRowSpec, ClippedLabelSpec, ModalButtonSpec, SwitchRowSpec, TooltipMode};
+use crate::egui_shell::ui_kit::{self, ChoiceRowSpec, ClippedLabelSpec, ModalButtonSpec, SwitchRowSpec, TooltipMode, TooltipSpec};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::grid_view::{format_localized_draft_f64, parse_localized_number_input};
 use crate::i18n::LocalePreset;
@@ -362,7 +362,7 @@ impl<'a> FormCtx<'a> {
 
     /// Render a section title with a domain hover tooltip (`R31.10`).
     pub fn section_title_with_tooltip(&mut self, title: &str, tooltip: &str) {
-        let mode = if self.z_layer == ZLayer::ModalDialog { TooltipMode::ModalAlwaysOpen } else { TooltipMode::Standard };
+        let mode = self.tooltip_mode();
         ui_kit::plain_clipped_label_with_tooltip(
             self.ui,
             title,
@@ -374,6 +374,36 @@ impl<'a> FormCtx<'a> {
             Some(tooltip),
             mode,
         );
+    }
+
+    /// Tooltip popup mode matching this form context's Z-layer.
+    #[must_use]
+    pub(crate) const fn tooltip_mode(&self) -> TooltipMode {
+        if matches!(self.z_layer, ZLayer::ModalDialog) { TooltipMode::ModalAlwaysOpen } else { TooltipMode::Standard }
+    }
+
+    /// Render a label with a domain hover tooltip, trimming trailing colons from the tooltip title.
+    pub fn label_with_tooltip(&mut self, label: &str, tooltip: &str) {
+        let resp = self.ui.add(egui::Label::new(label).sense(egui::Sense::hover()));
+        let title = label.trim_end_matches([':', '：', ' ']);
+        let _ = ui_kit::show_tooltip_with_mode(&resp, self.tokens, TooltipSpec::new(title).with_summary(tooltip), self.tooltip_mode());
+    }
+
+    /// Render a strong label with a domain hover tooltip, trimming trailing colons from the tooltip title.
+    pub fn strong_label_with_tooltip(&mut self, label: &str, tooltip: &str) {
+        let resp = self.ui.add(egui::Label::new(egui::RichText::new(label).strong().color(self.tokens.text_primary)).sense(egui::Sense::hover()));
+        let title = label.trim_end_matches([':', '：', ' ']);
+        let _ = ui_kit::show_tooltip_with_mode(&resp, self.tokens, TooltipSpec::new(title).with_summary(tooltip), self.tooltip_mode());
+    }
+
+    /// Attach a summary tooltip to an enabled control response using this context's tooltip mode.
+    #[must_use]
+    pub fn attach_button_tooltip(&self, resp: egui::Response, label: &str, enabled: bool, tooltip: &str) -> egui::Response {
+        if enabled && !tooltip.trim().is_empty() {
+            ui_kit::show_tooltip_with_mode(&resp, self.tokens, TooltipSpec::new(label).with_summary(tooltip), self.tooltip_mode())
+        } else {
+            resp
+        }
     }
 
     /// Render a self-recording modal `- [value] +` stepper row, returning `-1`, `0`, or `+1`.

@@ -14,48 +14,56 @@ struct SavedModalOpener {
     sheet_id_at_open: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SavedPopoverOpener {
+    opener_id: Id,
+    last_pass: u64,
+}
+
 const LAST_NON_MODAL_FOCUS_KEY: &str = "curvebook.a11y.last_non_modal_focus";
-const ACTIVE_MODAL_OPENER_KEY: &str = "curvebook.a11y.active_modal_opener";
+const ACTIVE_MODAL_OPENERS_KEY: &str = "curvebook.a11y.active_modal_openers";
 const POPOVER_OPENER_PREFIX: &str = "curvebook.a11y.popover_opener";
 
-/// Remember the currently focused non-modal workspace widget so opening a modal or popover
-/// later can restore focus to the opener (`I3.2`, `I9.1`).
+/// Remember the currently focused non-modal workspace widget (clearing it when nothing is focused)
+/// so opening a modal or popover later can restore focus to the opener (`I3.2`, `I9.1`).
 pub fn record_non_modal_focus(ctx: &Context) {
-    if let Some(focused) = ctx.memory(|m| m.focused())
-        && focused != Id::NULL
-    {
-        ctx.data_mut(|d| d.insert_temp(Id::unique(LAST_NON_MODAL_FOCUS_KEY), focused));
+    let key = Id::unique(LAST_NON_MODAL_FOCUS_KEY);
+    if let Some(focused) = ctx.memory(|m| m.focused()).filter(|&id| id != Id::NULL) {
+        ctx.data_mut(|d| d.insert_temp(key, focused));
+    } else {
+        ctx.data_mut(|d| d.remove::<Id>(key));
     }
 }
 
-/// Snapshot the opener widget `egui::Id` when a modal opens (`I3.2`, `I9.1`).
-///
-/// If a modal opener is already recorded for the current modal session, this keeps the original
-/// opener intact (updating `sheet_id_at_open` if it was omitted earlier in the frame) so moving
-/// focus inside the modal never clobbers the saved opener.
+/// Snapshot the opener widget `egui::Id` when a modal opens (`I3.2`, `I9.1`), stacked by `modal_id`
+/// so dismissing a nested sub-modal restores its own opener without clobbering the parent modal.
 pub fn capture_modal_opener_focus(ctx: &Context, modal_id: Id, active_sheet_id: Option<&str>) {
-    let key = Id::unique(ACTIVE_MODAL_OPENER_KEY);
-    let existing: Option<SavedModalOpener> = ctx.data(|d| d.get_temp(key));
-    if let Some(mut saved) = existing {
+    let key = Id::unique(ACTIVE_MODAL_OPENERS_KEY);
+    let mut stack: Vec<SavedModalOpener> = ctx.data(|d| d.get_temp(key)).unwrap_or_default();
+    if let Some(saved) = stack.iter_mut().find(|s| s.modal_id == modal_id) {
         if saved.sheet_id_at_open.is_none() && active_sheet_id.is_some() {
             saved.sheet_id_at_open = active_sheet_id.map(str::to_owned);
-            ctx.data_mut(|d| d.insert_temp(key, saved));
+            ctx.data_mut(|d| d.insert_temp(key, stack));
         }
         return;
     }
     let fallback: Option<Id> = ctx.data(|d| d.get_temp(Id::unique(LAST_NON_MODAL_FOCUS_KEY)));
     let opener_id = ctx.memory(|m| m.focused()).filter(|&id| id != Id::NULL).or(fallback);
-    ctx.data_mut(|d| {
-        d.insert_temp(key, SavedModalOpener { modal_id, opener_id, sheet_id_at_open: active_sheet_id.map(str::to_owned) });
-    });
+    stack.push(SavedModalOpener { modal_id, opener_id, sheet_id_at_open: active_sheet_id.map(str::to_owned) });
+    ctx.data_mut(|d| d.insert_temp(key, stack));
 }
 
 fn restore_modal_opener_focus_inner(ctx: &Context, current_sheet_check: Option<Option<&str>>, suppress_restore: bool) -> bool {
-    let key = Id::unique(ACTIVE_MODAL_OPENER_KEY);
+    let key = Id::unique(ACTIVE_MODAL_OPENERS_KEY);
     let saved: Option<SavedModalOpener> = ctx.data_mut(|d| {
-        let cur = d.get_temp(key);
-        d.remove::<SavedModalOpener>(key);
-        cur
+        let mut stack: Vec<SavedModalOpener> = d.get_temp(key).unwrap_or_default();
+        let top = stack.pop();
+        if stack.is_empty() {
+            d.remove::<Vec<SavedModalOpener>>(key);
+        } else {
+            d.insert_temp(key, stack);
+        }
+        top
     });
     let Some(saved) = saved else {
         return false;
@@ -92,38 +100,48 @@ pub fn restore_modal_opener_focus_on_dismiss(ctx: &Context) -> bool {
 }
 
 /// Record the opener widget `egui::Id` when a popover or menu opens (`I3.2`, `I9.1`).
+///
+/// Entries are stamped with `ctx.cumulative_pass_nr()` so any popover that closed without
+/// calling `clear_popover_opener` or `restore_popover_opener` is overwritten cleanly on reopen.
 pub fn capture_popover_opener(ctx: &Context, popup_id: Id, explicit_opener: Option<Id>) {
     let key = Id::unique((POPOVER_OPENER_PREFIX, popup_id));
-    if ctx.data(|d| d.get_temp::<Id>(key)).is_some() {
+    let pass_nr = ctx.cumulative_pass_nr();
+    if let Some(mut existing) = ctx.data(|d| d.get_temp::<SavedPopoverOpener>(key))
+        && pass_nr.saturating_sub(existing.last_pass) <= 2
+    {
+        existing.last_pass = pass_nr;
+        ctx.data_mut(|d| d.insert_temp(key, existing));
         return;
     }
     let opener = explicit_opener.filter(|&id| id != Id::NULL).or_else(|| ctx.memory(|m| m.focused()).filter(|&id| id != Id::NULL));
     if let Some(opener_id) = opener {
-        ctx.data_mut(|d| d.insert_temp(key, opener_id));
+        ctx.data_mut(|d| d.insert_temp(key, SavedPopoverOpener { opener_id, last_pass: pass_nr }));
+    } else {
+        ctx.data_mut(|d| d.remove::<SavedPopoverOpener>(key));
     }
 }
 
 /// Clear a popover opener record without moving focus (e.g. when a menu item triggered a new action).
 pub fn clear_popover_opener(ctx: &Context, popup_id: Id) {
     let key = Id::unique((POPOVER_OPENER_PREFIX, popup_id));
-    ctx.data_mut(|d| d.remove::<Id>(key));
+    ctx.data_mut(|d| d.remove::<SavedPopoverOpener>(key));
 }
 
 /// Restore focus to the recorded opener when a popover or menu closes without invoking an action (`I3.2`, `I9.1`).
 pub fn restore_popover_opener(ctx: &Context, popup_id: Id) -> bool {
     let key = Id::unique((POPOVER_OPENER_PREFIX, popup_id));
-    let saved: Option<Id> = ctx.data_mut(|d| {
+    let saved: Option<SavedPopoverOpener> = ctx.data_mut(|d| {
         let cur = d.get_temp(key);
-        d.remove::<Id>(key);
+        d.remove::<SavedPopoverOpener>(key);
         cur
     });
     if is_text_edit_focused(ctx) {
         return false;
     }
-    if let Some(opener_id) = saved
-        && opener_id != Id::NULL
+    if let Some(saved) = saved
+        && saved.opener_id != Id::NULL
     {
-        ctx.memory_mut(|m| m.request_focus(opener_id));
+        ctx.memory_mut(|m| m.request_focus(saved.opener_id));
         return true;
     }
     false
@@ -324,5 +342,32 @@ mod tests {
         ctx.memory_mut(|m| m.request_focus(inside_id));
         assert!(restore_popover_opener(&ctx, popup_id));
         assert!(ctx.memory(|m| m.has_focus(opener_id)));
+    }
+
+    #[test]
+    fn non_modal_focus_clears_and_nested_modals_preserve_parent_opener() {
+        let ctx = Context::default();
+        let field_id = Id::unique("field_a");
+        let parent_id = Id::unique("parent_modal");
+        let child_id = Id::unique("child_modal");
+        let child_opener = Id::unique("child_opener");
+
+        // Typing in field_a, then clicking empty canvas clears fallback so modal Escape does not refocus field_a.
+        ctx.memory_mut(|m| m.request_focus(field_id));
+        record_non_modal_focus(&ctx);
+        ctx.memory_mut(|m| m.surrender_focus(field_id));
+        record_non_modal_focus(&ctx);
+        capture_modal_opener_focus(&ctx, parent_id, Some("ds-1"));
+        assert!(!restore_modal_opener_focus_on_dismiss(&ctx), "cleared fallback must not restore stale field");
+
+        // Nested modal stack restores child opener first and keeps parent opener intact.
+        ctx.memory_mut(|m| m.request_focus(field_id));
+        capture_modal_opener_focus(&ctx, parent_id, Some("ds-1"));
+        ctx.memory_mut(|m| m.request_focus(child_opener));
+        capture_modal_opener_focus(&ctx, child_id, Some("ds-1"));
+        assert!(restore_modal_opener_focus_on_dismiss(&ctx));
+        assert!(ctx.memory(|m| m.has_focus(child_opener)));
+        assert!(restore_modal_opener_focus_on_dismiss(&ctx));
+        assert!(ctx.memory(|m| m.has_focus(field_id)));
     }
 }

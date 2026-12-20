@@ -52,7 +52,8 @@ pub(super) fn render_checkpoints_modal(
         &mut (&mut *state, &mut *intents),
         |_, _, _| {},
         |ui, meta, (state, intents)| {
-            FormCtx::modal(ui, tokens, meta).section_title_with_tooltip("Create Checkpoint", tr(locale, "tooltip.app.checkpoints.create"));
+            FormCtx::modal(ui, tokens, meta)
+                .section_title_with_tooltip(tr(locale, "cmd.project.createCheckpoint"), tr(locale, "tooltip.app.checkpoints.create"));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label(tr(locale, "modal.label.name"));
@@ -99,7 +100,8 @@ pub(super) fn render_checkpoints_modal(
             ui.add_space(10.0);
             ui.separator();
             ui.add_space(6.0);
-            FormCtx::modal(ui, tokens, meta).section_title_with_tooltip("Saved Checkpoints", tr(locale, "tooltip.app.checkpoints.saved"));
+            FormCtx::modal(ui, tokens, meta)
+                .section_title_with_tooltip(tr(locale, "checkpoints.saved_section"), tr(locale, "tooltip.app.checkpoints.saved"));
             ui.add_space(4.0);
 
             if doc.checkpoints.is_empty() {

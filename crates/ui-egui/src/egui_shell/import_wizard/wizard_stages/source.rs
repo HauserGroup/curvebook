@@ -39,7 +39,7 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
     let intents = &mut *cx.intents;
     let mut dirty = false;
 
-    import_strong_label_with_tooltip(ui, tokens, "Data Origin & Link Policy", "tooltip.import.wizard.origin");
+    import_strong_label_with_tooltip(ui, tokens, tr(tokens.locale, "import.wizard.origin_heading"), "tooltip.import.wizard.origin");
     ui.horizontal_wrapped(|row| {
         for (kind, wid, label) in [
             (ImportOriginKind::Clipboard, "import_paste.source.clipboard", "Clipboard"),
@@ -116,7 +116,7 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
             });
             let path_reason = (!external_paths_allowed).then(|| tr(tokens.locale, "tooltip.import.disabled.external_paths_blocked"));
             if let Some(reason) = path_reason {
-                attach_modal_disabled_tooltip(&pr, tokens, "External File Path", reason);
+                attach_modal_disabled_tooltip(&pr, tokens, tr(tokens.locale, "import.wizard.external_file_path"), reason);
             }
             FormCtx::modal(row, tokens, meta).record_modal_entry(
                 &pr,
@@ -314,7 +314,7 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
 
         ui.add_space(6.0);
         ui.horizontal_wrapped(|row| {
-            import_label_with_tooltip(row, tokens, "Delimiter:", "tooltip.import.wizard.delimiter");
+            import_label_with_tooltip(row, tokens, tr(tokens.locale, "import_preview.delimiter"), "tooltip.import.wizard.delimiter");
             for (delim, slug, lbl) in [('\t', "tab", "Tab"), (',', "comma", "Comma"), (';', "semi", "Semicolon"), (' ', "space", "Space")] {
                 let dr = choice_pill(row, tokens, lbl, wiz.delimiter == delim, true);
                 FormCtx::modal(row, tokens, meta).record_modal(
@@ -416,7 +416,7 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
 
 fn render_header_rows_selector(row: &mut Ui, wiz: &mut Cow<'_, ImportState>, tokens: &Tokens, meta: &mut FrameInspectMeta) -> bool {
     let mut dirty = false;
-    import_label_with_tooltip(row, tokens, "Header rows:", "tooltip.import.wizard.header_rows");
+    import_label_with_tooltip(row, tokens, tr(tokens.locale, "import_preview.headers"), "tooltip.import.wizard.header_rows");
     for n in [0_usize, 1, 2, 3] {
         let active = wiz.header_rows == n;
         let lbl = n.to_string();
@@ -476,7 +476,7 @@ fn render_source_xlsx_controls(
         });
         let path_reason = (!external_paths_allowed).then(|| tr(locale, "tooltip.import.disabled.external_paths_blocked"));
         if let Some(reason) = path_reason {
-            attach_modal_disabled_tooltip(&pr, tokens, "XLSX Workbook Path", reason);
+            attach_modal_disabled_tooltip(&pr, tokens, tr(locale, "import.wizard.xlsx_workbook_path"), reason);
         }
         FormCtx::modal(row, tokens, meta).record_modal_entry(
             &pr,

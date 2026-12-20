@@ -154,7 +154,8 @@ pub(super) fn render_protrusion_grid_and_shared_legend_controls(
             z_layer: ZLayer::Workspace,
             ..ScrubUnitFieldConfig::new("inspector.layout.protrusion_grid.col_gap", col_lbl, 0.0, 144.0)
         };
-        let col_out = render_scrub_unit_field(ui, spec.protrusion_grid.col_gap_pt, &mut col_st, col_cfg, tokens, meta);
+        let cur_col_gap = spec.protrusion_grid.col_gap_pt.unwrap_or(spec.col_gutter_pt);
+        let col_out = render_scrub_unit_field(ui, cur_col_gap, &mut col_st, col_cfg, tokens, meta);
         if ctx_in.enabled {
             let _ = ui_kit::show_domain_tooltip(
                 &col_out.response,
@@ -166,10 +167,10 @@ pub(super) fn render_protrusion_grid_and_shared_legend_controls(
         }
         save_gap_spinner_state(ui, col_key, col_st);
         if let Some(next_col) = col_out.committed_value.map(|v| v.clamp_or_lo(0.0, 144.0))
-            && (next_col - spec.protrusion_grid.col_gap_pt).abs() > 1e-6
+            && (next_col - cur_col_gap).abs() > 1e-6
         {
             let mut next_pg = spec.protrusion_grid.clone();
-            next_pg.col_gap_pt = next_col;
+            next_pg.col_gap_pt = None;
             intents.push_engine(
                 "layout.setSpec",
                 json!({ "sheet_id": ls.id.as_str(), "spec": { "col_gutter_pt": next_col, "protrusion_grid": next_pg } }),
@@ -190,7 +191,8 @@ pub(super) fn render_protrusion_grid_and_shared_legend_controls(
             z_layer: ZLayer::Workspace,
             ..ScrubUnitFieldConfig::new("inspector.layout.protrusion_grid.row_gap", row_lbl, 0.0, 144.0)
         };
-        let row_out = render_scrub_unit_field(ui, spec.protrusion_grid.row_gap_pt, &mut row_st, row_cfg, tokens, meta);
+        let cur_row_gap = spec.protrusion_grid.row_gap_pt.unwrap_or(spec.row_gutter_pt);
+        let row_out = render_scrub_unit_field(ui, cur_row_gap, &mut row_st, row_cfg, tokens, meta);
         if ctx_in.enabled {
             let _ = ui_kit::show_domain_tooltip(
                 &row_out.response,
@@ -202,10 +204,10 @@ pub(super) fn render_protrusion_grid_and_shared_legend_controls(
         }
         save_gap_spinner_state(ui, row_key, row_st);
         if let Some(next_row) = row_out.committed_value.map(|v| v.clamp_or_lo(0.0, 144.0))
-            && (next_row - spec.protrusion_grid.row_gap_pt).abs() > 1e-6
+            && (next_row - cur_row_gap).abs() > 1e-6
         {
             let mut next_pg = spec.protrusion_grid.clone();
-            next_pg.row_gap_pt = next_row;
+            next_pg.row_gap_pt = None;
             intents.push_engine(
                 "layout.setSpec",
                 json!({ "sheet_id": ls.id.as_str(), "spec": { "row_gutter_pt": next_row, "protrusion_grid": next_pg } }),
