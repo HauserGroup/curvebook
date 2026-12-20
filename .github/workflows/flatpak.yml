@@ -6,16 +6,6 @@
 name: Flatpak package
 
 on:
-  pull_request:
-    branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - .github/workflows/flatpak.yml
-      - packaging/linux/flatpak/**
-      - packaging/linux/org.curvebook.CurveBook.*
-      - packaging/check-app-specific.sh
-      - Cargo.toml
-      - rust-toolchain.toml
   workflow_dispatch:
     inputs:
       release_tag:
@@ -34,7 +24,6 @@ concurrency:
 jobs:
   lint:
     name: Lint Flatpak manifest and AppStream metadata
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -74,7 +63,6 @@ jobs:
   build:
     name: Build Flatpak from source and run sandbox smoke test
     needs: lint
-    if: github.event_name != 'pull_request' || github.actor != 'dependabot[bot]'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

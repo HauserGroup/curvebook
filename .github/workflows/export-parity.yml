@@ -2,42 +2,18 @@ name: Cross-OS figure export parity
 
 on:
   workflow_dispatch:
+  schedule:
+    # Weekly Mondays at 04:37 UTC (alongside the weekly release dry run).
+    - cron: '37 4 * * 1'
   push:
-    branches: [main]
-    paths:
-      - ".github/workflows/export-parity.yml"
-      - "crates/text/**"
-      - "crates/chart/**"
-      - "crates/chart-core/**"
-      - "crates/render/**"
-      - "crates/svg/**"
-      - "crates/pdf/**"
-      - "crates/engine/src/services/**"
-      - "crates/engine/examples/export_parity*"
-      - "crates/format-xlsx/src/ooxml/**"
-      - "packaging/fonts/**"
-  pull_request:
-    branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - ".github/workflows/export-parity.yml"
-      - "crates/text/**"
-      - "crates/chart/**"
-      - "crates/chart-core/**"
-      - "crates/render/**"
-      - "crates/svg/**"
-      - "crates/pdf/**"
-      - "crates/engine/src/services/**"
-      - "crates/engine/examples/export_parity*"
-      - "crates/format-xlsx/src/ooxml/**"
-      - "packaging/fonts/**"
+    tags: ['v*']
 
 permissions:
   contents: read
 
 concurrency:
   group: export-parity-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+  cancel-in-progress: false
 
 env:
   CI: 'true'
@@ -45,9 +21,48 @@ env:
   CARGO_NET_RETRY: '5'
 
 jobs:
+  bundled-export-fonts:
+    name: Bundled export fonts (Ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-setup
+        timeout-minutes: 10
+        with:
+          reclaim-disk: 'true'
+          install-gui-libs: 'true'
+          install-nextest: 'true'
+          install-pdf-qa: 'true'
+      - name: Stage pinned Liberation Sans 2.1.5 export fonts
+        run: |
+          set -euo pipefail
+          ./packaging/fonts/stage-export-fonts.sh --stage-dir "$RUNNER_TEMP/curvebook-export-fonts"
+      - name: Build bundled-export-font test archive
+        env:
+          CURVEBOOK_FONTS_DIR: ${{ runner.temp }}/curvebook-export-fonts
+          CURVEBOOK_FONTS_REQUIRED: '1'
+        run: |
+          set -euo pipefail
+          cargo nextest archive --locked \
+            -p curvebook-text \
+            -p curvebook-render \
+            -p curvebook-svg \
+            -p curvebook-pdf \
+            -p curvebook-cli \
+            --lib --tests \
+            --archive-file "$RUNNER_TEMP/bundled-export-fonts-tests.tar.zst"
+      - name: Run bundled-export-font tests without runtime CURVEBOOK_FONTS_DIR
+        run: |
+          set -euo pipefail
+          env -u CURVEBOOK_FONTS_DIR -u CURVEBOOK_FONTS_REQUIRED \
+            cargo nextest run --profile ci --no-fail-fast \
+            --archive-file "$RUNNER_TEMP/bundled-export-fonts-tests.tar.zst"
+
   generate:
     name: Generate figure exports (${{ matrix.os }})
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -65,7 +80,7 @@ jobs:
         with:
           prefix-key: v0-rust-export-parity
           shared-key: ${{ runner.os }}-${{ runner.arch }}
-          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+          save-if: ${{ github.event_name == 'schedule' || github.event_name == 'push' }}
       - name: Stage pinned Liberation Sans 2.1.5 export fonts (Unix)
         if: runner.os != 'Windows'
         shell: bash
