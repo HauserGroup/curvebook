@@ -317,7 +317,7 @@ where
 /// handling) and counted in [`BootstrapCiResult::dropped_resamples`]; the call fails only if
 /// fewer than `max(20, B / 4)` valid replicates remain. For BCa with an arbitrary closure,
 /// `values.len()` is bounded to [`MAX_BCA_GENERIC_JACKKNIFE_SIZE`] to prevent quadratic blow-up;
-/// use [`bootstrap_one_sample_median`] or [`bootstrap_two_group_unpaired`]/[`bootstrap_two_group_paired`]
+/// use [`bootstrap_one_sample_median`](super::bootstrap_one_sample_median) or [`bootstrap_two_group_unpaired`](super::bootstrap_two_group_unpaired)/[`bootstrap_two_group_paired`](super::bootstrap_two_group_paired)
 /// for built-in `O(n)` / `O(n log n)` jackknife acceleration up to [`MAX_BOOTSTRAP_SAMPLE_SIZE`].
 pub fn bootstrap_ci_one_sample<F>(
     values: &[f64],

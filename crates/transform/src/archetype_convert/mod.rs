@@ -2,7 +2,7 @@
 //!
 //! Supports lossless and lossy-guarded projections among `Column`, `Grouped`, `Xy`,
 //! `MultipleVariables`, and `Contingency` (as a target) tables while preserving sheet metadata,
-//! cell `excluded` masks, and remapping [`CellExclusionNote`] coordinates to their new [`CellCoord`]
+//! cell `excluded` masks, and remapping [`CellExclusionNote`] coordinates to their new [`CellCoord`](curvebook_doc::CellCoord)
 //! positions.
 
 mod col_grouped_xy;
@@ -24,15 +24,15 @@ use to_mv::{convert_column_to_mv, convert_grouped_to_mv, convert_mv_to_column, c
 /// Target table archetype supported by non-destructive table conversion (`QOL-1`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum TargetArchetypeKind {
-    /// Convert into a one-factor [`ColumnTable`].
+    /// Convert into a one-factor [`ColumnTable`](curvebook_doc::ColumnTable).
     Column,
-    /// Convert into a two-factor [`GroupedTable`] with raw replicate subcolumns.
+    /// Convert into a two-factor [`GroupedTable`](curvebook_doc::GroupedTable) with raw replicate subcolumns.
     Grouped,
-    /// Convert into a continuous *X* vs *Y* [`XyTable`].
+    /// Convert into a continuous *X* vs *Y* [`XyTable`](curvebook_doc::XyTable).
     Xy,
-    /// Convert into a tidy observational [`MultipleVariablesTable`].
+    /// Convert into a tidy observational [`MultipleVariablesTable`](curvebook_doc::MultipleVariablesTable).
     MultipleVariables,
-    /// Convert into an `R × C` non-negative integer count [`ContingencyTable`].
+    /// Convert into an `R × C` non-negative integer count [`ContingencyTable`](curvebook_doc::ContingencyTable).
     Contingency,
 }
 

@@ -20,7 +20,7 @@ use crate::workspace_prefs::{DEFAULT_UI_SCALE, RecentItemsPreferences, UI_SCALE_
 use crate::{control_io, egui_shell, i18n, interaction, os_integration, workspace_nav};
 
 impl UiApp {
-    /// Update active UI locale and synchronize its regional numeric/CSV [`LocalePreset`].
+    /// Update active UI locale and synchronize its regional numeric/CSV [`LocalePreset`](i18n::LocalePreset).
     pub fn set_locale(&mut self, locale: &str) -> &str {
         let normalized = i18n::normalize_locale(locale);
         self.locale = normalized.to_owned();
@@ -122,7 +122,7 @@ impl UiApp {
         self.shell.clipboard_adapter.0.is_custom
     }
 
-    /// Install a custom [`PlatformUrlOpener`] (such as [`SystemPlatformUrlOpener::live`] for
+    /// Install a custom [`PlatformUrlOpener`] (such as [`SystemPlatformUrlOpener::live`](os_integration::SystemPlatformUrlOpener::live) for
     /// interactive desktop windows or `StubPlatformUrlOpener` for deterministic tests).
     pub fn set_url_opener(&mut self, opener: std::sync::Arc<dyn PlatformUrlOpener>) {
         self.url_opener = EqIgnore(UrlOpenerInner { opener, is_custom: true });

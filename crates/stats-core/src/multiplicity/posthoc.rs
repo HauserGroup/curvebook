@@ -221,7 +221,7 @@ pub fn compare_groups_pairwise_with_confidence(
 /// difference of Fisher (1935); this routine does not itself gate it on a significant omnibus *F*.
 /// Procedure-specific sources are cited on each comparison engine. Non-pairwise procedures
 /// (`DunnRankSum`, `LinearTrend`) return `StatsError::InvalidParameter`; use [`compare_dunn_ranks`]
-/// or [`linear_trend_test`] instead.
+/// or [`linear_trend_test`](super::linear_trend_test) instead.
 pub fn compare_groups_with_procedure(
     groups: &[GroupComparisonInput],
     mse: f64,

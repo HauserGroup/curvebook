@@ -84,7 +84,7 @@ pub enum FittedCurveModel {
     },
 }
 
-/// Complete output of [`fit_smoothing_spline`] including Reinsch smoothing diagnostics.
+/// Complete output of [`fit_smoothing_spline`](super::fit_smoothing_spline) including Reinsch smoothing diagnostics.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SmoothingSplineFit {
     /// Fitted natural cubic smoothing spline model.

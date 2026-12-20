@@ -562,7 +562,7 @@ pub fn evaluate_edit_params_tab(state: &EditAnalysisParametersState, tab_id: &st
 }
 
 /// Evaluate contingency dimensions `(rows, cols)` and max subcolumn count for the upstream table
-/// of a `ResultSheet` or active [`AnalyzeDialogState`].
+/// of a `ResultSheet` or active [`AnalyzeDialogState`](crate::dialogs_canvas::AnalyzeDialogState).
 #[must_use]
 pub fn source_table_shape(doc: &ProjectDocument, source_sheet_id: Option<&SheetId>) -> (usize, usize, usize) {
     let Some(id) = source_sheet_id else {
