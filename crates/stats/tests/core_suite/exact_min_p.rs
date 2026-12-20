@@ -32,7 +32,7 @@ fn has_unreachable_footnote(res: &curvebook_doc::ResultSheet, tab_id: &str) -> b
 
 #[test]
 fn exact_min_p_matches_pinned_r_4_6_1_oracles() {
-    let oracles = oracle_file!("exact_min_p.json");
+    let oracles = load_oracle("exact_min_p.json", include_str!("../oracles/exact_min_p.json"));
 
     // 1. Mann-Whitney U
     oracles.assert_case(

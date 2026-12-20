@@ -18,7 +18,8 @@ fn piepho_2004_table1_verbatim_twenty_variety_wheat_cld() {
     // 20 CIMMYT wheat varieties evaluated across 34 locations (Edwards-Berry alpha = 0.05).
     // 18 significant pairs out of 190 unordered pairs; insert-and-absorb produces 4 maximal
     // letter columns totaling 56 assignments (sizes 17, 17, 14, 8).
-    let oracles = load_published_posthoc_oracles();
+    let oracles =
+        load_oracle("crates/stats/tests/oracles/posthoc_multiplicity_published.json", include_str!("../oracles/posthoc_multiplicity_published.json"));
     let case_id = "piepho_2004_table1_wheat_20_varieties";
     let case = oracles.case(case_id).expect("case");
     let adjusted_means = case.input_f64_vec(&oracles.file, "adjusted_means").expect("adjusted_means");

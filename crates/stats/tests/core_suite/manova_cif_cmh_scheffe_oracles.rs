@@ -19,7 +19,7 @@ use curvebook_stats::multiplicity::{GroupComparisonInput, compare_groups_pairwis
 use curvebook_testkit::assert_close;
 
 fn load_manova_cmh_cif_oracles() -> CaseFile {
-    oracle_file!("crates/stats/tests/oracles/manova_cmh_cif_oracles.json", "manova_cmh_cif_oracles.json")
+    load_oracle("crates/stats/tests/oracles/manova_cmh_cif_oracles.json", include_str!("../oracles/manova_cmh_cif_oracles.json"))
 }
 
 // ============================================================================

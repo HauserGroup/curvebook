@@ -16,7 +16,7 @@ use curvebook_stats::two_group::{MannWhitneyPMethod, mann_whitney_u_with_method,
 const FILE: &str = "crates/stats/tests/oracles/seeded_stats.json";
 
 fn oracles() -> CaseFile {
-    oracle_file!(FILE, "seeded_stats.json")
+    load_oracle(FILE, include_str!("../oracles/seeded_stats.json"))
 }
 
 fn design_matrix_with_intercept(rows: &[Vec<f64>]) -> (DenseMatrix, Vec<String>) {

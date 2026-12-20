@@ -56,13 +56,13 @@ use curvebook_stats::multivariate::kmeans_feature_anova;
 use curvebook_stats::power::{OneSidedDirection, PowerAnalysisRequest, PowerSolveTarget, PowerTestFamily, TailMode, run_power_analysis, solve_power};
 use curvebook_stats::two_group::lognormal_unpaired_t_test;
 
-// ============================================================================
 // 1. Normality, 4 Lognormal Tests, Relative Likelihood & Dual Blom Q-Q
-// ============================================================================
-
+fn load_oracles() -> CaseFile {
+    load_oracle("crates/stats/tests/oracles/lognormal_anova_kmeans_oracles.json", include_str!("../oracles/lognormal_anova_kmeans_oracles.json"))
+}
 #[test]
 fn oracle_normality_lognormal_battery_relative_likelihood_and_dual_qq() {
-    let oracles = oracle_file!("crates/stats/tests/oracles/lognormal_anova_kmeans_oracles.json", "lognormal_anova_kmeans_oracles.json");
+    let oracles = load_oracles();
 
     for (case_name, expected_pref) in [
         ("normality_skewed_pos", Some(PreferredDistribution::Lognormal)),
@@ -320,7 +320,7 @@ fn load_cell_grid_sheet(case: &Case, file: &str, id: &str, r_lbls: &[&str], c_lb
 
 #[test]
 fn oracle_one_sample_ratio_t_and_unpaired_lognormal_t() {
-    let oracles = oracle_file!("crates/stats/tests/oracles/lognormal_anova_kmeans_oracles.json", "lognormal_anova_kmeans_oracles.json");
+    let oracles = load_oracles();
 
     let cid1 = "r23_2_lognormal_suite.one_sample_ratio_t";
     let c1 = oracles.case(cid1).unwrap();
@@ -422,7 +422,7 @@ fn oracle_one_sample_ratio_t_and_unpaired_lognormal_t() {
 
 #[test]
 fn oracle_lognormal_one_way_ordinary_welch_bf_rm_and_reml() {
-    let oracles = oracle_file!("crates/stats/tests/oracles/lognormal_anova_kmeans_oracles.json", "lognormal_anova_kmeans_oracles.json");
+    let oracles = load_oracles();
     let cid = "r23_2_lognormal_suite.lognormal_one_way_anova";
     let case = oracles.case(cid).unwrap();
     let g1 = case.input_f64_vec(&oracles.file, "G1").unwrap();
@@ -572,7 +572,7 @@ fn oracle_lognormal_one_way_ordinary_welch_bf_rm_and_reml() {
 
 #[test]
 fn oracle_multiple_row_lognormal_and_ratio_paired() {
-    let oracles = oracle_file!("crates/stats/tests/oracles/lognormal_anova_kmeans_oracles.json", "lognormal_anova_kmeans_oracles.json");
+    let oracles = load_oracles();
     let cid = "r23_2_lognormal_suite.multiple_row_lognormal_and_ratio";
     let case = oracles.case(cid).unwrap();
     let ga = case.input_f64_matrix(&oracles.file, "group_a_rows").unwrap();
@@ -636,7 +636,7 @@ fn oracle_multiple_row_lognormal_and_ratio_paired() {
 
 #[test]
 fn oracle_rm_2way_and_3way_sphericity_and_all_8_topologies() {
-    let oracles = oracle_file!("crates/stats/tests/oracles/lognormal_anova_kmeans_oracles.json", "lognormal_anova_kmeans_oracles.json");
+    let oracles = load_oracles();
 
     // (a) 2-way split-plot RM (ColumnFactorMatched: Group between x Time within)
     let cid_sp = "r23_4_anova_kmeans_power.rm_2way_splitplot";
@@ -934,7 +934,7 @@ fn check_three_way_rm_topologies_and_posthoc(subj_3w: &[Vec<Vec<Vec<f64>>>], a1:
 
 #[test]
 fn oracle_two_way_one_factor_families_spearman_formula_and_reml_policies() {
-    let oracles = oracle_file!("crates/stats/tests/oracles/lognormal_anova_kmeans_oracles.json", "lognormal_anova_kmeans_oracles.json");
+    let oracles = load_oracles();
     let cid_ofd = "r23_4_anova_kmeans_power.two_way_one_factor_diff";
     let c_ofd = oracles.case(cid_ofd).unwrap();
     let sheet_3x3 = load_cell_grid_sheet(c_ofd, &oracles.file, "ofd_3x3", &["R1", "R2", "R3"], &["C1", "C2", "C3"], 4);
@@ -1093,7 +1093,7 @@ fn oracle_two_way_one_factor_families_spearman_formula_and_reml_policies() {
 
 #[test]
 fn oracle_formula_design_and_reml_zero_variance_policies() {
-    let oracles = oracle_file!("crates/stats/tests/oracles/lognormal_anova_kmeans_oracles.json", "lognormal_anova_kmeans_oracles.json");
+    let oracles = load_oracles();
     let c_ofd = oracles.case("r23_4_anova_kmeans_power.two_way_one_factor_diff").unwrap();
     // Shared ModelFormulaSpec compiler (SumToZero & ReferenceFirst) + selective Multifactor ANOVA
     let x_cont = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
@@ -1238,7 +1238,7 @@ fn oracle_formula_design_and_reml_zero_variance_policies() {
 
 #[test]
 fn oracle_survival_power_schoenfeld_and_freedman() {
-    let oracles = oracle_file!("crates/stats/tests/oracles/lognormal_anova_kmeans_oracles.json", "lognormal_anova_kmeans_oracles.json");
+    let oracles = load_oracles();
 
     for case_key in ["hr065_a005_p80_r1_2s", "hr050_a005_p90_r1_2s", "hr075_a001_p80_r2_2s", "hr065_a005_p80_r05_1s", "hr150_a005_p80_r1_2s"] {
         let cid = format!("r23_4_anova_kmeans_power.survival_power.{case_key}");
@@ -1417,7 +1417,7 @@ fn regression_rm_diagonal_pooling_and_two_factor_tukey_multi_slice() {
     // 2. TwoFactorFamilies with TukeyHsd must adjust across all n_slices slices matching independent
     //    direct-survival `scipy.integrate.quad` (`stats_blackbox_python_oracles.py` §4e)
     //    and be strictly more conservative than PerSliceFamilies on the 3x3 table.
-    let oracles = oracle_file!("crates/stats/tests/oracles/lognormal_anova_kmeans_oracles.json", "lognormal_anova_kmeans_oracles.json");
+    let oracles = load_oracles();
     let c_ofd = oracles.case("r23_4_anova_kmeans_power.two_way_one_factor_diff").unwrap();
     let sheet_3x3 = load_cell_grid_sheet(c_ofd, &oracles.file, "f2_tukey", &["R1", "R2", "R3"], &["C1", "C2", "C3"], 4);
     let r_2fam_tukey = run_kind(

@@ -22,13 +22,14 @@ use curvebook_stats::two_group::multiple_row_t_tests;
 use std::collections::BTreeSet;
 
 fn load_ancova_posthoc_oracles() -> CaseFile {
-    oracle_file!("crates/stats/tests/oracles/ancova_posthoc_oracles.json", "ancova_posthoc_oracles.json")
+    load_oracle("crates/stats/tests/oracles/ancova_posthoc_oracles.json", include_str!("../oracles/ancova_posthoc_oracles.json"))
 }
 
 #[test]
 fn pvalue_stack_multiple_row_and_anova_multiplicity_integration() {
     // 1. P-value stack BKY oracle (core BKY/p.adjust/zero-variance/Welch scaling tests live in curvebook-stats-core).
-    let pub_oracles = load_published_posthoc_oracles();
+    let pub_oracles =
+        load_oracle("crates/stats/tests/oracles/posthoc_multiplicity_published.json", include_str!("../oracles/posthoc_multiplicity_published.json"));
     let bky_case = pub_oracles.case("bky_2006_def6_ten_discoveries").unwrap();
     let raw_bky = bky_case.input_f64_vec(&pub_oracles.file, "raw_p").unwrap();
     let ps = analyze_pvalue_stack(&raw_bky, PValueStackMethod::TwoStageBky, 0.05).unwrap();
@@ -373,7 +374,8 @@ fn hand_calculated_oracle_unsorted_with_ties_all_seven_methods() {
 fn neuhaus_1992_from_bh_1995_differential_oracle_matrix() {
     // Benjamini & Hochberg (1995), JRSS-B 57(1) p. 296 (Neuhaus et al., 1992, m = 15),
     // placed in deterministic scrambled input order to assert order invariance.
-    let pub_oracles = load_published_posthoc_oracles();
+    let pub_oracles =
+        load_oracle("crates/stats/tests/oracles/posthoc_multiplicity_published.json", include_str!("../oracles/posthoc_multiplicity_published.json"));
     let tool_oracles = load_ancova_posthoc_oracles();
     let pub_case = pub_oracles.case("bh_1995_neuhaus_1992_discoveries").unwrap();
     let sorted = pub_case.input_f64_vec(&pub_oracles.file, "sorted_p").unwrap();
@@ -765,7 +767,8 @@ fn run_piepho_ns_case_from_oracle(oracles: &CaseFile, case_id: &str, groups: &[C
 }
 #[test]
 fn piepho_2004_standard_overlapping_monotonic_groups() {
-    let oracles = load_published_posthoc_oracles();
+    let oracles =
+        load_oracle("crates/stats/tests/oracles/posthoc_multiplicity_published.json", include_str!("../oracles/posthoc_multiplicity_published.json"));
     let case_id = "piepho_2004_overlapping_monotonic_5group";
     let means = oracles.case(case_id).unwrap().input_f64_vec(&oracles.file, "means").unwrap();
     let groups: Vec<CldGroupInput> =
@@ -774,7 +777,8 @@ fn piepho_2004_standard_overlapping_monotonic_groups() {
 }
 #[test]
 fn piepho_2004_non_monotonic_unbalanced_ties_oracle() {
-    let oracles = load_published_posthoc_oracles();
+    let oracles =
+        load_oracle("crates/stats/tests/oracles/posthoc_multiplicity_published.json", include_str!("../oracles/posthoc_multiplicity_published.json"));
     let groups = vec![
         CldGroupInput { index: 2, label: "T3_uncertain".into(), mean: 10.0 },
         CldGroupInput { index: 0, label: "T1_high".into(), mean: 25.0 },
@@ -790,25 +794,29 @@ fn piepho_2004_non_monotonic_unbalanced_ties_oracle() {
 }
 #[test]
 fn piepho_2004_four_group_non_monotonic_diamond_oracle() {
-    let oracles = load_published_posthoc_oracles();
+    let oracles =
+        load_oracle("crates/stats/tests/oracles/posthoc_multiplicity_published.json", include_str!("../oracles/posthoc_multiplicity_published.json"));
     let groups: Vec<CldGroupInput> = (0..4).map(|i| CldGroupInput { index: i, label: format!("G{i}"), mean: (40 - 10 * i) as f64 }).collect();
     run_piepho_ns_case_from_oracle(&oracles, "piepho_2004_four_group_diamond", &groups, false);
 }
 #[test]
 fn piepho_2004_sweeping_eliminates_redundant_maximal_clique() {
-    let oracles = load_published_posthoc_oracles();
+    let oracles =
+        load_oracle("crates/stats/tests/oracles/posthoc_multiplicity_published.json", include_str!("../oracles/posthoc_multiplicity_published.json"));
     let groups: Vec<CldGroupInput> = (0..6).map(|i| CldGroupInput { index: i, label: format!("T{}", i + 1), mean: (100 - 10 * i) as f64 }).collect();
     run_piepho_ns_case_from_oracle(&oracles, "piepho_2004_sweeping_6group", &groups, true);
 }
 #[test]
 fn piepho_2004_unequal_sample_sizes_multi_gap_oracle() {
-    let oracles = load_published_posthoc_oracles();
+    let oracles =
+        load_oracle("crates/stats/tests/oracles/posthoc_multiplicity_published.json", include_str!("../oracles/posthoc_multiplicity_published.json"));
     let groups: Vec<CldGroupInput> = (0..6).map(|i| CldGroupInput { index: i, label: format!("Trt{i}"), mean: (60 - 8 * i) as f64 }).collect();
     run_piepho_ns_case_from_oracle(&oracles, "piepho_2004_unequal_n_multi_gap_6group", &groups, true);
 }
 #[test]
 fn piepho_2004_twenty_variety_structural_benchmark_56_maximal_assignments() {
-    let oracles = load_published_posthoc_oracles();
+    let oracles =
+        load_oracle("crates/stats/tests/oracles/posthoc_multiplicity_published.json", include_str!("../oracles/posthoc_multiplicity_published.json"));
     let case_id = "piepho_2004_twenty_variety_structural_56";
     let case = oracles.case(case_id).unwrap();
     let sig_pairs: Vec<(usize, usize)> = case

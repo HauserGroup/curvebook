@@ -64,7 +64,7 @@ use curvebook_stats::two_group::{
 };
 
 fn legacy_oracles() -> CaseFile {
-    oracle_file!("extended_stats.json")
+    load_oracle("extended_stats.json", include_str!("../oracles/extended_stats.json"))
 }
 
 // ============================================================================
@@ -155,7 +155,7 @@ fn oracle_heteroscedastic_posthocs_games_howell_and_dunnett_t3() {
 
 #[test]
 fn oracle_levene_grubbs_and_bland_altman_1986() {
-    let sp = load_scipy_statsmodels_oracles();
+    let sp = load_oracle("scipy_statsmodels_oracles.json", include_str!("../oracles/scipy_statsmodels_oracles.json"));
     let leg = legacy_oracles();
 
     // 3a. Levene (mean-centered) & Brown-Forsythe (median-centered)
@@ -215,7 +215,7 @@ fn oracle_levene_grubbs_and_bland_altman_1986() {
 
 #[test]
 fn oracle_scipy_statsmodels_normality_dagostino_ad_lilliefors() {
-    let sp = load_scipy_statsmodels_oracles();
+    let sp = load_oracle("scipy_statsmodels_oracles.json", include_str!("../oracles/scipy_statsmodels_oracles.json"));
 
     let dp_norm = [9.2, 9.5, 9.7, 9.8, 9.9, 10.0, 10.1, 10.1, 10.2, 10.2, 10.3, 10.4, 10.4, 10.5, 10.6, 10.7, 10.8, 10.9, 11.1, 11.4];
     let dp_mid = [1.0, 1.3, 1.5, 1.8, 2.0, 2.2, 2.5, 2.8, 3.1, 3.5, 4.0, 4.6, 5.3, 6.2, 7.5, 9.2];
@@ -264,7 +264,7 @@ fn oracle_scipy_statsmodels_normality_dagostino_ad_lilliefors() {
 
 #[test]
 fn oracle_statsmodels_two_stage_bky_fdr() {
-    let sp = load_scipy_statsmodels_oracles();
+    let sp = load_oracle("scipy_statsmodels_oracles.json", include_str!("../oracles/scipy_statsmodels_oracles.json"));
     let raw_p = [0.001, 0.004, 0.012, 0.031, 0.049, 0.120, 0.450, 0.890];
     let q05 = adjust_two_stage_bky(&raw_p, 0.05);
     let q10 = adjust_two_stage_bky(&raw_p, 0.10);
@@ -273,7 +273,7 @@ fn oracle_statsmodels_two_stage_bky_fdr() {
 
 #[test]
 fn oracle_statsmodels_cohens_kappa_unweighted_linear_quadratic() {
-    let sp = load_scipy_statsmodels_oracles();
+    let sp = load_oracle("scipy_statsmodels_oracles.json", include_str!("../oracles/scipy_statsmodels_oracles.json"));
     let table = vec![vec![22, 5, 1], vec![3, 18, 4], vec![0, 2, 15]];
 
     let u = cohens_kappa(&table, KappaWeighting::Unweighted, conf_95()).unwrap();
@@ -311,7 +311,7 @@ fn oracle_statsmodels_cohens_kappa_unweighted_linear_quadratic() {
 
 #[test]
 fn oracle_noncentral_t_and_f_effect_size_cis() {
-    let sp = load_scipy_statsmodels_oracles();
+    let sp = load_oracle("scipy_statsmodels_oracles.json", include_str!("../oracles/scipy_statsmodels_oracles.json"));
 
     let ea = [12.4, 13.1, 11.8, 12.9, 13.5, 12.2, 12.7];
     let eb = [10.1, 10.8, 9.7, 11.0, 10.4, 10.2, 9.9, 10.6];
@@ -503,7 +503,7 @@ fn oracle_harmonic_and_quadratic_mean_cis() {
 
 #[test]
 fn oracle_brown_forsythe_f_star_and_satterthwaite_df() {
-    let file = load_scipy_statsmodels_oracles();
+    let file = load_oracle("scipy_statsmodels_oracles.json", include_str!("../oracles/scipy_statsmodels_oracles.json"));
 
     let g1 = [10.2, 10.8, 9.9, 11.1, 10.5, 10.3];
     let g2 = [12.1, 14.8, 11.2, 15.6, 13.4, 16.2, 12.9, 14.1];

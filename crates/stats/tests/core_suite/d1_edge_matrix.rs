@@ -27,7 +27,7 @@ use curvebook_stats::regression::{multiple_linear_regression, multiple_logistic_
 use curvebook_stats::survival::{CoxPhResult, CoxSubject, cox_ph_regression};
 
 fn load_edge_oracles() -> CaseFile {
-    oracle_file!("edge_matrix.json")
+    load_oracle("edge_matrix.json", include_str!("../oracles/edge_matrix.json"))
 }
 
 fn unbalanced_3way_fixture() -> FactorialObservations {

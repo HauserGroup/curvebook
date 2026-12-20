@@ -23,7 +23,7 @@ use curvebook_stats::variance_homogeneity::levene_test_groups;
 
 #[test]
 fn glm_cov_to_corr_sandwich_and_hosmer_lemeshow_match_r_4_5_2() {
-    let oracles = oracle_file!("core_gaps.json");
+    let oracles = load_oracle("core_gaps.json", include_str!("../oracles/core_gaps.json"));
     let cov_rows = oracles.case("glm_cov2cor").unwrap().input_f64_matrix(&oracles.file, "cov").unwrap();
     let flat_cov: Vec<f64> = cov_rows.iter().flatten().copied().collect();
     let cov_mat = DenseMatrix::from_row_major(3, 3, flat_cov).unwrap();
@@ -33,7 +33,7 @@ fn glm_cov_to_corr_sandwich_and_hosmer_lemeshow_match_r_4_5_2() {
     oracles.assert_single("glm_cov2cor", corr_dense);
 
     // Huber-White sandwich covariance HC0 (scale=1.0) and HC1 (scale=6/4=1.5) vs statsmodels.api.OLS.
-    let sm_oracles = load_scipy_statsmodels_oracles();
+    let sm_oracles = load_oracle("scipy_statsmodels_oracles.json", include_str!("../oracles/scipy_statsmodels_oracles.json"));
     let sw_case = sm_oracles.case("glm_sandwich_hc0_hc1").unwrap();
     let sw_x = sw_case.input_f64_vec(&sm_oracles.file, "x").unwrap();
     let sw_y = sw_case.input_f64_vec(&sm_oracles.file, "y").unwrap();
@@ -69,7 +69,7 @@ fn glm_cov_to_corr_sandwich_and_hosmer_lemeshow_match_r_4_5_2() {
 
 #[test]
 fn cox_profile_survival_aic_aicc_and_hr_opt_match_r_4_5_2() {
-    let oracles = oracle_file!("core_gaps.json");
+    let oracles = load_oracle("core_gaps.json", include_str!("../oracles/core_gaps.json"));
     let c = oracles.case("cox_aic_aicc_and_profile_survival").unwrap();
     let (aic, aicc) = cox_aic_and_aicc_by_events(
         c.input_f64(&oracles.file, "loglik").unwrap(),
@@ -118,7 +118,7 @@ fn cox_profile_survival_aic_aicc_and_hr_opt_match_r_4_5_2() {
 
 #[test]
 fn power_effect_size_converters_and_multiplicity_confidence_match_oracles() {
-    let oracles = oracle_file!("core_gaps.json");
+    let oracles = load_oracle("core_gaps.json", include_str!("../oracles/core_gaps.json"));
     oracles.assert_case(
         "power_effect_size_converters_cohen_1988",
         &[
@@ -175,7 +175,7 @@ fn power_effect_size_converters_and_multiplicity_confidence_match_oracles() {
 
 #[test]
 fn tamhane_t2_and_dunn_posthoc_match_scipy_and_statsmodels() {
-    let oracles = oracle_file!("stats_scipy_posthoc_and_gaps.json");
+    let oracles = load_oracle("stats_scipy_posthoc_and_gaps.json", include_str!("../oracles/stats_scipy_posthoc_and_gaps.json"));
 
     // 1. Tamhane T2 against SciPy Welch t-test + Sidak adjustment.
     let raw_groups: [&[f64]; 4] =
@@ -244,7 +244,7 @@ fn tamhane_t2_and_dunn_posthoc_match_scipy_and_statsmodels() {
 
 #[test]
 fn bootstrap_jzs_ks_levene_and_common_gaps_match_scipy_and_mpmath() {
-    let oracles = oracle_file!("stats_scipy_posthoc_and_gaps.json");
+    let oracles = load_oracle("stats_scipy_posthoc_and_gaps.json", include_str!("../oracles/stats_scipy_posthoc_and_gaps.json"));
 
     // 1. bca_two_sample_jackknife_acceleration against mpmath 50-digit exact value.
     let accel = bca_two_sample_jackknife_acceleration(&[1.2, 1.5, 2.1, 3.4, 5.8], &[0.8, 1.0, 1.3, 2.7]).unwrap();

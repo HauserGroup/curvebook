@@ -33,7 +33,7 @@ use curvebook_math::sum::SummaryMoments;
 use curvebook_testkit::assert_close;
 
 fn load_summary_oracles() -> CaseFile {
-    oracle_file!("summary_mode_matrix.json")
+    load_oracle("summary_mode_matrix.json", include_str!("../oracles/summary_mode_matrix.json"))
 }
 
 fn summary_cells_for_mode(mode: SubcolumnMode, mean: f64, sd: f64, n: f64) -> Vec<Cell> {

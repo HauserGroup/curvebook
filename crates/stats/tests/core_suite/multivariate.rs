@@ -9,7 +9,7 @@ use curvebook_stats::power::{
 
 #[test]
 fn correlation_exact_hotelling_r_oracles_two_sided_and_one_sided() {
-    let oracles = oracle_file!("multivariate_hotelling_r.json");
+    let oracles = load_oracle("multivariate_hotelling_r.json", include_str!("../oracles/multivariate_hotelling_r.json"));
     // Exact unconditional bivariate-normal distribution of sample correlation r
     // (Fisher 1915, Biometrika 10:507-521; Hotelling 1953, JRSS-B 15:193-232; Anderson 2003, Ch. 4).
     // Verified independently by both Hotelling hypergeometric PDF quadrature and chi^2_{n-1} mixture of nct(df=n-2).

@@ -60,12 +60,12 @@ use curvebook_testkit::nist_strd::{
 };
 use curvebook_testkit::{assert_lre_at_least, oracle_univariate_f64};
 
-lazy_oracle!(ref_desc_oracles, "reference_descriptive_two_group.json");
-lazy_oracle!(ref_anova_oracles, "reference_anova_posthoc.json");
-lazy_oracle!(ref_cat_surv_glm_oracles, "reference_categorical_survival_glm.json");
-lazy_oracle!(ref_tost_boot_oracles, "reference_tost_bootstrap.json");
-lazy_oracle!(ref_nb2_dfbetas_oracles, "reference_nb2_dfbetas_r461.json");
-lazy_oracle!(ref_python_exact_oracles, "reference_python_and_exact_oracles.json");
+ref_lazy!(ref_desc_oracles, "reference_descriptive_two_group.json", include_str!("../oracles/reference_descriptive_two_group.json"));
+ref_lazy!(ref_anova_oracles, "reference_anova_posthoc.json", include_str!("../oracles/reference_anova_posthoc.json"));
+ref_lazy!(ref_cat_surv_glm_oracles, "reference_categorical_survival_glm.json", include_str!("../oracles/reference_categorical_survival_glm.json"));
+ref_lazy!(ref_tost_boot_oracles, "reference_tost_bootstrap.json", include_str!("../oracles/reference_tost_bootstrap.json"));
+ref_lazy!(ref_nb2_dfbetas_oracles, "reference_nb2_dfbetas_r461.json", include_str!("../oracles/reference_nb2_dfbetas_r461.json"));
+ref_lazy!(ref_python_exact_oracles, "reference_python_and_exact_oracles.json", include_str!("../oracles/reference_python_and_exact_oracles.json"));
 
 /// The cached NIST StRD corpus (`corpus/nist-strd`, gitignored, `cargo xtask corpus --fetch`), or
 /// `None` when it is absent so offline runs still exercise the embedded benchmarks.

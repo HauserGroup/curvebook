@@ -537,7 +537,7 @@ fn summary_mean_sd_n_sheet(cols: &[(&str, (f64, f64, f64))]) -> curvebook_doc::D
 }
 #[test]
 fn r35_tg_welch_noncentral_t_ci_pooled_df_oracle() {
-    let oracles = load_two_group_oracles();
+    let oracles = load_oracle("two_group.json", include_str!("../oracles/two_group.json"));
     let c = oracles.case("welch_noncentral_t_ci_pooled_df").unwrap();
     let a = c.input_f64_vec(&oracles.file, "a").unwrap();
     let b = c.input_f64_vec(&oracles.file, "b").unwrap();
@@ -569,7 +569,7 @@ fn r35_tg_welch_noncentral_t_ci_pooled_df_oracle() {
 }
 #[test]
 fn r35_tg_pratt_wilcoxon_oracle_no_zero_double_counting() {
-    let oracles = load_two_group_oracles();
+    let oracles = load_oracle("two_group.json", include_str!("../oracles/two_group.json"));
     let c = oracles.case("pratt_wilcoxon_no_zero_double_counting").unwrap();
     let a = c.input_f64_vec(&oracles.file, "a").unwrap();
     let b = c.input_f64_vec(&oracles.file, "b").unwrap();
@@ -588,7 +588,7 @@ fn r35_tg_pratt_wilcoxon_oracle_no_zero_double_counting() {
 }
 #[test]
 fn r35_tg_hodges_lehmann_large_n_oracle() {
-    let oracles = load_two_group_oracles();
+    let oracles = load_oracle("two_group.json", include_str!("../oracles/two_group.json"));
     // Exact O(mn) sorted pairwise difference distribution + R 4.5.2 stats::wilcox.test
     // on m = 210, n = 210 (m * n = 44_100 > 40_000 cutoff).
     let la: Vec<f64> = (0..210).map(|i| 10.0 + ((i * 37) % 101) as f64 * 0.13 + (i as f64) * 0.01).collect();
@@ -608,7 +608,7 @@ fn r35_tg_hodges_lehmann_large_n_oracle() {
 }
 #[test]
 fn r35_tg_pairing_correlation_two_sided_and_boundaries() {
-    let oracles = load_two_group_oracles();
+    let oracles = load_oracle("two_group.json", include_str!("../oracles/two_group.json"));
     let c = oracles.case("pairing_correlation_two_sided").unwrap();
     let x = c.input_f64_vec(&oracles.file, "x").unwrap();
     let y = c.input_f64_vec(&oracles.file, "y_neg").unwrap();
@@ -1369,7 +1369,7 @@ fn cb010_standardized_tost_uses_noncentral_t_and_controls_boundary_type1_error()
     let one_res = one_sample_t_test_from_summary(mean, 1.0, n, 0.0, true, conf(95.0)).unwrap();
     let eq_std = EquivalenceSpec::new(-1.0, 1.0, EquivalenceBoundsUnit::Standardized);
     let tost = tost_from_one_sample_result(&one_res, eq_std.clone(), conf(95.0)).unwrap();
-    let oracles = load_two_group_oracles();
+    let oracles = load_oracle("two_group.json", include_str!("../oracles/two_group.json"));
     let expected_p_upper = nct_cdf(5.3, 49.0, n.sqrt()).unwrap();
     oracles.assert_single("tost_standardized_nct_probe", expected_p_upper);
     assert_close(tost.p_upper, expected_p_upper, 1e-12, "standardized TOST p_upper");

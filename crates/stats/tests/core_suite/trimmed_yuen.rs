@@ -27,7 +27,7 @@ fn column_sheet(cols: &[(&str, &[f64])]) -> DataSheet {
 
 #[test]
 fn d1_oracles_match_scipy_and_wilcox_2017() {
-    let oracles = oracle_file!("trimmed_yuen_oracles.json");
+    let oracles = load_oracle("trimmed_yuen_oracles.json", include_str!("../oracles/trimmed_yuen_oracles.json"));
 
     // 1. Column trimmed mean + Winsorized variance + Tukey-McLaughlin (1963) SE
     let c1 = oracles.case("column_trimmed_mean_20pct").unwrap();
