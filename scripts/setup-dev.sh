@@ -180,7 +180,7 @@ else
   printf '  [skip] not inside a git worktree\n'
 fi
 
-printf '\nWorkflow shell linter (used alongside actionlint by `cargo xtask workflows`)\n'
+printf '\nWorkflow shell linter (used alongside actionlint by cargo xtask workflows)\n'
 if command -v shellcheck >/dev/null 2>&1; then
   printf '  [ok] shellcheck (%s)\n' "$(command -v shellcheck)"
 else
