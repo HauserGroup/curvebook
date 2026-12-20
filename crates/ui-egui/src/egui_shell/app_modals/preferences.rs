@@ -631,19 +631,26 @@ fn render_prefs_shortcuts(
     }
 
     ui.separator();
-    let needle = state.preferences.shortcut_search.trim().to_ascii_lowercase();
-    let matching: Vec<&ShortcutBinding> = active_shortcuts
+    let needle = state.preferences.shortcut_search.trim().to_lowercase();
+    let matching: Vec<(&ShortcutBinding, String, String)> = active_shortcuts
         .bindings()
-        .filter(|binding| {
+        .filter_map(|binding| {
             if state.preferences.shortcuts_ui_only && !binding.is_ui {
-                return false;
+                return None;
             }
-            if needle.is_empty() {
-                return true;
+            let localized_label = crate::i18n::command_label(locale, &binding.command_id, &binding.label).to_owned();
+            let display_combo =
+                if binding.active_combo.is_empty() { String::new() } else { crate::menus::format_shortcut_for_platform(&binding.active_combo) };
+            if !needle.is_empty()
+                && !binding.command_id.to_lowercase().contains(&needle)
+                && !binding.label.to_lowercase().contains(&needle)
+                && !localized_label.to_lowercase().contains(&needle)
+                && !binding.active_combo.to_lowercase().contains(&needle)
+                && !display_combo.to_lowercase().contains(&needle)
+            {
+                return None;
             }
-            binding.command_id.to_ascii_lowercase().contains(&needle)
-                || binding.label.to_ascii_lowercase().contains(&needle)
-                || binding.active_combo.to_ascii_lowercase().contains(&needle)
+            Some((binding, localized_label, display_combo))
         })
         .collect();
 
@@ -658,13 +665,13 @@ fn render_prefs_shortcuts(
             ui.set_width(list_w);
             ui.set_max_width(list_w);
             for idx in row_range {
-                let Some(&binding) = matching.get(idx) else {
+                let Some((binding, localized_label, display_combo)) = matching.get(idx) else {
                     continue;
                 };
                 let selected = state.preferences.selected_shortcut_command.as_deref() == Some(binding.command_id.as_str());
-                let combo_txt = if binding.active_combo.is_empty() { "(Unbound)" } else { binding.active_combo.as_str() };
+                let combo_txt = if display_combo.is_empty() { "(Unbound)" } else { display_combo.as_str() };
                 let custom_tag = if binding.is_customized() { " *" } else { "" };
-                let row_lbl = format!("{} [{}] — {combo_txt}{custom_tag}", binding.label, binding.command_id);
+                let row_lbl = format!("{localized_label} [{}] — {combo_txt}{custom_tag}", binding.command_id);
                 let btn = crate::egui_shell::ui_kit::egui_button(
                     ui,
                     egui::RichText::new(&row_lbl).small(),

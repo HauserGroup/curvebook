@@ -136,7 +136,7 @@ pub struct WorkspaceLayoutPreferences {
     pub inspector_open: bool,
     #[serde(default)]
     pub leading_collapsed_rail: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub trailing_collapsed_rail: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leading_width_pt: Option<f32>,
@@ -819,5 +819,11 @@ mod compact_toolbar_tests {
 
         extra.insert(String::from("alt_selects_menu_bar"), serde_json::json!(42));
         assert!(extract_alt_selects_menu_bar_from_preferences_extra(&extra).is_err());
+    }
+
+    #[test]
+    fn hv622_legacy_workspace_prefs_defaults_trailing_collapsed_rail_to_true() {
+        let prefs: super::WorkspaceLayoutPreferences = serde_json::from_str("{}").expect("empty JSON deserializes");
+        assert!(prefs.trailing_collapsed_rail, "legacy preferences omitting trailing_collapsed_rail must default to true");
     }
 }

@@ -3,6 +3,7 @@
 //! the Heatmap and Multivariate Continuous-Colour inspectors (`F4.3`, `F4.13`).
 
 use curvebook_doc::{ColorChannelMapping, ColorScale, GraphSheet, MultivariateGraphEncoding};
+use curvebook_math::SafeClamp;
 use curvebook_palette::{ColorRamp, ColormapKind, Rgba8};
 use egui::Id;
 
@@ -100,13 +101,13 @@ pub(super) fn render_continuous_colormap_controls(
         let symlog_lbl = tr(locale, "inspector.axes.symlog_linthresh");
         let cfg = ScrubUnitFieldConfig {
             command_id: Some("graph.setSpec"),
-            step_per_pt: 0.5,
+            step_per_pt: (linthresh.abs() * 0.05).clamp_or_lo(1e-12, 0.5),
             decimals: 3,
             enabled: ctx_in.enabled,
             disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
             allow_unit_switch: false,
             z_layer: ZLayer::Workspace,
-            ..ScrubUnitFieldConfig::new("inspector.graph.colormap.symlog_linthresh", symlog_lbl, 0.001, 1e6)
+            ..ScrubUnitFieldConfig::new("inspector.graph.colormap.symlog_linthresh", symlog_lbl, 1e-12, 1e6)
         };
         let out = render_scrub_unit_field(ui, linthresh, &mut state.graph_inspector.colormap_linthresh_spinner, cfg, tokens, meta);
         if ctx_in.enabled {
@@ -118,7 +119,10 @@ pub(super) fn render_continuous_colormap_controls(
                 ui_kit::TooltipSpec::new(symlog_lbl).with_summary(tr(locale, "tooltip.studio.axes.symlog_linthresh")),
             );
         }
-        if let Some(next_val) = out.committed_value.filter(|v| v.is_finite() && *v > 0.0 && (*v - linthresh).abs() > 1e-12) {
+        if let Some(next_val) = out
+            .committed_value
+            .filter(|v| v.is_finite() && *v > 0.0 && (*v - linthresh).abs() > (linthresh.abs().max(v.abs()) * 1e-12).max(f64::MIN_POSITIVE))
+        {
             *scale = ColorScale::Symlog10 { linthresh: next_val };
             changed = true;
         }

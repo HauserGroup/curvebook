@@ -288,10 +288,14 @@ pub(super) fn handle_doc_export(app: &UiApp, params: &Value) -> Result<Value, Co
         .transpose()?;
 
     let opt_ttf_font = opt_non_empty_str_param(params, &["ttf_font"])?;
-    if let Some(raw) = opt_ttf_font
-        && format != DocumentExportFormat::Pdf
-    {
-        let _ = app.session().validate_host_write_path(raw)?;
+    if opt_ttf_font.is_some() && format != DocumentExportFormat::Pdf {
+        return Err(EngineError::with_code(
+            ErrorCode::BadInput,
+            format!("`ttf_font` is not supported for `{}` exports; only `pdf` exports support embedded TrueType fonts", format.as_str()),
+        )
+        .with_details(json!({ "pointer": "/ttf_font", "format": format.as_str() }))
+        .with_remediation("Omit `ttf_font` or export as `pdf`.")
+        .into());
     }
 
     let tab_id = opt_non_empty_str_param(params, &["tab_id", "tabId"])?;
@@ -713,5 +717,16 @@ mod tests {
         assert!(super::guard_export_destination(&session, "figure.jpeg", "jpg").is_ok());
         assert!(super::guard_export_destination(&session, "figure.JPEG", "jpg").is_ok());
         assert!(super::guard_export_destination(&session, "figure.png", "jpg").is_err());
+    }
+
+    #[test]
+    fn hv623_doc_export_rejects_ttf_font_on_non_pdf_formats() {
+        let mut app = UiApp::new();
+        app.execute_command("sheet.createData", json!({ "sheet_id": "d1", "title": "D1", "kind": "xy", "rows": 2, "cols": 1 })).expect("create data");
+        app.execute_command("graph.create", json!({ "sheet_id": "g1", "data_sheet_id": "d1", "title": "G1" })).expect("create graph");
+        let err = handle_doc_export(&app, &json!({ "format": "svg", "sheet_id": "g1", "ttf_font": "/tmp/custom.ttf" }))
+            .expect_err("ttf_font on svg must fail with BadInput");
+        assert_eq!(err.detail.as_ref().and_then(|d| d.get("code")), Some(&json!(ErrorCode::BadInput)));
+        assert_eq!(err.detail.as_ref().and_then(|d| d.get("details")).and_then(|d| d.get("pointer")), Some(&json!("/ttf_font")));
     }
 }

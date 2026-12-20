@@ -102,7 +102,7 @@ pub(super) fn render_mv_tier2_role_chip(
             full_label: None,
         },
     );
-    ui.ctx().data_mut(|d| d.insert_temp(Id::unique(("mv_role_anchor", mctx.ds.id.as_str(), col)), rect));
+    crate::egui_shell::insert_temp_gc(ui.ctx(), Id::unique(("mv_role_anchor", mctx.ds.id.as_str(), col)), rect);
     if resp.clicked() && !blocked {
         if is_calc {
             fstate.aux.active_role_menu_col = None;
@@ -112,7 +112,7 @@ pub(super) fn render_mv_tier2_role_chip(
             fstate.aux.active_role_menu_col = opening.then_some(col);
             if opening {
                 let frame_id = ui.ctx().cumulative_frame_nr();
-                ui.ctx().data_mut(|d| d.insert_temp(Id::unique(("mv_role_open_frame", mctx.ds.id.as_str())), frame_id));
+                crate::egui_shell::insert_temp_gc(ui.ctx(), Id::unique(("mv_role_open_frame", mctx.ds.id.as_str())), frame_id);
             }
         }
     } else if resp.secondary_clicked() && !blocked && is_calc {
@@ -120,7 +120,7 @@ pub(super) fn render_mv_tier2_role_chip(
         fstate.aux.active_role_menu_col = opening.then_some(col);
         if opening {
             let frame_id = ui.ctx().cumulative_frame_nr();
-            ui.ctx().data_mut(|d| d.insert_temp(Id::unique(("mv_role_open_frame", mctx.ds.id.as_str())), frame_id));
+            crate::egui_shell::insert_temp_gc(ui.ctx(), Id::unique(("mv_role_open_frame", mctx.ds.id.as_str())), frame_id);
         }
     }
 }

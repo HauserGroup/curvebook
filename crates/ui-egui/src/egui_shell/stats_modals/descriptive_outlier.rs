@@ -219,11 +219,13 @@ pub(super) fn render_descriptive_design(
     render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_outlier_design(
     ui: &mut Ui,
     doc: &ProjectDocument,
     spec: &AnalysisSpec,
     out: &OutlierSpec,
+    locale_preset: &crate::i18n::LocalePreset,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
@@ -253,7 +255,7 @@ pub(super) fn render_outlier_design(
     }
     match out {
         OutlierSpec::Rout { fdr_q_percent } => {
-            let q_val = format!("{fdr_q_percent:.2}%");
+            let q_val = crate::grid_view::localize_decimal_str(format!("{fdr_q_percent:.2}%"), locale_preset);
             let step = form.stepper_row(StepperRowSpec::new("edit.outlier.q", "Max Desired FDR Q (%)", &q_val));
             if step != 0 {
                 edit_analysis_draft(spec, intents, |kind| {
@@ -264,7 +266,7 @@ pub(super) fn render_outlier_design(
             }
         }
         OutlierSpec::Grubbs { alpha, iterative } => {
-            let a_val = format!("{alpha:.3}");
+            let a_val = crate::grid_view::localize_decimal_str(format!("{alpha:.3}"), locale_preset);
             let step = form.stepper_row(StepperRowSpec::new("edit.outlier.alpha", "Significance Alpha", &a_val));
             if step != 0 {
                 edit_analysis_draft(spec, intents, |kind| {
@@ -495,11 +497,13 @@ pub(super) fn render_frequency_distribution_design(
     render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_row_statistics_design(
     ui: &mut Ui,
     doc: &ProjectDocument,
     spec: &AnalysisSpec,
     rs: &curvebook_doc::RowStatisticsSpec,
+    locale_preset: &crate::i18n::LocalePreset,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
@@ -554,7 +558,7 @@ pub(super) fn render_row_statistics_design(
                 format!("{:.0}", rounded.round())
             } else {
                 let s = format!("{rounded:.4}");
-                s.trim_end_matches('0').trim_end_matches('.').to_owned()
+                crate::grid_view::localize_decimal_str(s.trim_end_matches('0').trim_end_matches('.').to_owned(), locale_preset)
             }
         };
         let val_text = format!("{}% ({}%–{}%)", fmt_pct(cur), fmt_pct(lo), fmt_pct(cur));

@@ -792,27 +792,30 @@ fn render_inline_rename_row(
             crate::egui_shell::ui_kit::singleline_text_edit(&mut state.rename_draft).id(id).desired_width((rect.width() - 12.0).max(48.0)),
         )
     });
-    if state.rename_just_started {
+    if enabled && state.rename_just_started {
         edit_resp.request_focus();
         state.rename_just_started = false;
     }
 
-    let enter = edit_resp.lost_focus() && ui.ctx().input(|i| i.key_pressed(Key::Enter));
-    let esc = ui.ctx().input(|i| i.key_pressed(Key::Escape));
-    let focus_away = edit_resp.lost_focus() && !enter && !esc;
+    if enabled {
+        let active = edit_resp.has_focus() || edit_resp.lost_focus();
+        let esc = active && crate::egui_shell::ui_kit::consume_key_if_ctx(ui.ctx(), true, egui::Modifiers::NONE, Key::Escape);
+        let enter = active && crate::egui_shell::ui_kit::consume_key_if_ctx(ui.ctx(), true, egui::Modifiers::NONE, Key::Enter);
+        let focus_away = edit_resp.lost_focus() && !enter && !esc;
 
-    if esc {
-        state.renaming_sheet_id = None;
-        state.rename_draft.clear();
-        state.rename_initial_title.clear();
-    } else if enter || focus_away {
-        let trimmed = state.rename_draft.trim().to_owned();
-        if !trimmed.is_empty() && trimmed != state.rename_initial_title {
-            intents.push_engine("sheet.rename", json!({ "sheet_id": entry.sheet_id.as_str(), "title": trimmed }));
+        if esc {
+            state.renaming_sheet_id = None;
+            state.rename_draft.clear();
+            state.rename_initial_title.clear();
+        } else if enter || focus_away {
+            let trimmed = state.rename_draft.trim().to_owned();
+            if !trimmed.is_empty() && trimmed != state.rename_initial_title {
+                intents.push_engine("sheet.rename", json!({ "sheet_id": entry.sheet_id.as_str(), "title": trimmed }));
+            }
+            state.renaming_sheet_id = None;
+            state.rename_draft.clear();
+            state.rename_initial_title.clear();
         }
-        state.renaming_sheet_id = None;
-        state.rename_draft.clear();
-        state.rename_initial_title.clear();
     }
 
     meta.record_response(
@@ -825,7 +828,7 @@ fn render_inline_rename_row(
             command_id: Some("sheet.rename"),
             value: Some(json!({ "sheet_id": entry.sheet_id.as_str(), "draft": state.rename_draft })),
             enabled,
-            disabled_reason: None,
+            disabled_reason: (!enabled).then_some(tr(&app.locale, "studio.disabled.modal_dialog_active")),
             z_layer: ZLayer::Workspace,
             ellipsized: false,
             full_label: None,

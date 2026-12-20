@@ -415,23 +415,9 @@ mod aud09_remediation_tests {
             (&json!(true), &json!(false), &json!(true))
         );
 
-        // AUD-09-12: Unsupported contingency CI methods refuse silent commit across all 4 slots.
+        // Contingency commits directly because 2x2 CI estimators are read-only engine defaults.
         ep.open_for_result(&mk_rs("res-ct", "col-mw", AnalysisKind::Contingency(curvebook_doc::ContingencySpec::default())));
-        assert!(ep.unsupported_contingency_ci_error().is_none() && ep.commit_intent().is_some());
-        for (slot, bad, ok) in
-            [(0usize, "Woolf", "Baptista-Pike"), (1, "Katz", "Koopman"), (2, "Wald", "Newcombe-Wilson"), (3, "Clopper-Pearson", "Wilson-Brown")]
-        {
-            let set_slot = |s: &mut EditAnalysisParametersState, v: &str| match slot {
-                0 => s.contingency_or_ci_method = v.to_owned(),
-                1 => s.contingency_rr_ci_method = v.to_owned(),
-                2 => s.contingency_arr_ci_method = v.to_owned(),
-                _ => s.contingency_diag_ci_method = v.to_owned(),
-            };
-            set_slot(&mut ep, bad);
-            assert!(ep.unsupported_contingency_ci_error().is_some() && ep.commit_intent().is_none() && ep.commit_intents(None).is_empty());
-            set_slot(&mut ep, ok);
-            assert!(ep.unsupported_contingency_ci_error().is_none() && ep.commit_intent().is_some());
-        }
+        assert!(ep.commit_intent().is_some() && !ep.commit_intents(None).is_empty());
     }
 
     #[test]

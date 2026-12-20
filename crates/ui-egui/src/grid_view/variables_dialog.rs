@@ -5,9 +5,7 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use curvebook_doc::{
-    CategoricalLevelSummary, CellValue, DataSheet, LevelOrderKind, LevelOrderSpec, SheetId, TableArchetype, VariableRole, VariableSource,
-};
+use curvebook_doc::{CategoricalLevelSummary, DataSheet, LevelOrderKind, LevelOrderSpec, SheetId, TableArchetype, VariableRole, VariableSource};
 use curvebook_palette::Rgba8;
 use curvebook_tools::ToolCommandIntent;
 use serde::{Deserialize, Serialize};
@@ -128,7 +126,7 @@ impl VariablesDialogState {
         let mut entries: Vec<(usize, CategoricalLevelSummary)> = Vec::new();
         let mut index_by_level: HashMap<String, usize> = HashMap::new();
         for cell in &col.cells {
-            let Some(raw_tok) = preview_cell_categorical_token(&cell.value) else {
+            let Some(raw_tok) = cell.value.categorical_token() else {
                 continue;
             };
             let effective_tok: Cow<'_, str> = if let Some(&replacement) = map.get(raw_tok.as_ref()) {
@@ -281,18 +279,6 @@ pub(super) fn build_variable_role_header(col_index: usize, var: &curvebook_doc::
     }
 }
 
-fn preview_cell_categorical_token(val: &CellValue) -> Option<Cow<'_, str>> {
-    match val {
-        CellValue::Empty => None,
-        CellValue::Text(s) => {
-            let trimmed = s.trim();
-            (!trimmed.is_empty()).then_some(Cow::Borrowed(trimmed))
-        }
-        CellValue::Number(v) if v.is_finite() => Some(Cow::Owned(format!("{v}"))),
-        CellValue::Number(_) => None,
-    }
-}
-
 fn preview_take_digit_prefix<'a>(rest: &mut &'a str) -> &'a str {
     let end = rest.bytes().take_while(u8::is_ascii_digit).count();
     let digits = rest.get(..end).unwrap_or("");
@@ -321,7 +307,7 @@ fn preview_natural_case_insensitive_cmp(a: &str, b: &str) -> Ordering {
             (Some(ca), Some(cb)) => {
                 ra = ra.get(ca.len_utf8()..).unwrap_or("");
                 rb = rb.get(cb.len_utf8()..).unwrap_or("");
-                let ord = ca.to_ascii_lowercase().cmp(&cb.to_ascii_lowercase());
+                let ord = ca.to_lowercase().cmp(cb.to_lowercase());
                 if ord != Ordering::Equal {
                     return ord;
                 }

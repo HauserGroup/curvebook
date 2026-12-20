@@ -248,3 +248,44 @@ fn issue_cb886_close_wizard_releases_raw_buffers() {
     assert!(st.raw_text.is_empty());
     assert!(st.raw_bytes_cache.is_empty());
 }
+
+#[test]
+fn hv644_build_csv_import_params_forwards_skip_rows_row_match_archetype_and_row_titles() {
+    let mut st = ImportState {
+        file_path: String::from("/tmp/sample.csv"),
+        skip_rows: 3,
+        has_row_titles: true,
+        target_kind: Some(curvebook_doc::TableKind::Column),
+        ..ImportState::default()
+    };
+    st.filter.row_match = Some(curvebook_doc::ColumnEqualsFilter { column: 1, equals: String::from("Treated"), drop_column: false });
+    let params = st.build_csv_import_params("/tmp/sample.csv").expect("csv import params");
+    assert_eq!(params["has_row_titles"], serde_json::json!(true));
+    assert_eq!(params["archetype"], serde_json::json!("Column"));
+    assert_eq!(params["filter"]["row_window"], serde_json::json!([3, usize::MAX / 2]));
+    assert_eq!(params["filter"]["row_match"]["column"], serde_json::json!(1));
+    assert_eq!(params["filter"]["row_match"]["equals"], serde_json::json!("Treated"));
+}
+
+#[test]
+fn hv645_reshape_clears_colliding_thousands_sep_and_rejects_non_finite_plate_values() {
+    use super::{ImportReshapeMode, ImportReshapeState};
+    let mut rs = ImportReshapeState {
+        mode: ImportReshapeMode::Plate96,
+        decimal_separator: ',',
+        plate_roles: vec![serde_json::json!("blank"); 96],
+        plate_values: vec![Some(1.0); 96],
+        ..ImportReshapeState::default()
+    };
+    rs.plate_values[5] = Some(f64::NAN);
+    assert!(rs.build_import_intent().is_err(), "non-finite plate value must fail closed");
+
+    rs.plate_values[5] = Some(2.5);
+    let intent = rs.build_import_intent().expect("finite plate values should build intent");
+    assert_eq!(intent.command_id, "table.importPlateMap");
+
+    // Comma decimal separator with colliding thousands_separator parses "1,25" as 1.25.
+    let mut preset = LocalePreset::period_comma("en");
+    preset.decimal_separator = ',';
+    assert_eq!(rs.parse_plate_values_text("1,25;2,50", &preset).expect("comma parse"), vec![Some(1.25), Some(2.5)]);
+}

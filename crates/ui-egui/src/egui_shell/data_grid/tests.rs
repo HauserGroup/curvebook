@@ -715,7 +715,7 @@ fn r20_8_x_column_and_row_and_column_header_drag_preserving_title_clicks() {
                 true,
             );
         }
-        assert!(super::headers::is_factor_title_editing(&ctx, &SheetId::from("grp-1")));
+        assert!(super::headers::is_factor_title_editing(&grid_state, &SheetId::from("grp-1")));
     }
 }
 

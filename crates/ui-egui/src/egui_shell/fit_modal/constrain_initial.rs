@@ -142,7 +142,7 @@ pub(super) fn render_fit_constrain_tab(
                     .inner_margin(Vec2::new(8.0, 6.0))
                     .show(grp.ui, |ui| {
                         let mut picker = ConstantHookPickerState::default();
-                        picker.open_for_document(result_sheet_id.clone(), Some(p.clone()), doc);
+                        picker.open_for_document_with_locale(result_sheet_id.clone(), Some(p.clone()), doc, locale_preset);
                         let mut hook_form = FormCtx::modal(ui, tokens, grp.meta);
                         hook_form.section_title_with_tooltip(
                             &format!("Link Constant to `{p}`"),

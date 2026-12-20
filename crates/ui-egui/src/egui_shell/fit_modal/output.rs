@@ -158,7 +158,11 @@ pub(super) fn render_fit_output_tab(
 
     ui.add_space(m.space_md);
     let ci_pct = spec.confidence_level.percent();
-    let ci_pct_label = if (ci_pct - ci_pct.round()).abs() < 1e-6 { format!("{ci_pct:.0}") } else { format!("{ci_pct:.1}") };
+    let ci_pct_label = if (ci_pct - ci_pct.round()).abs() < 1e-6 {
+        format!("{ci_pct:.0}")
+    } else {
+        crate::grid_view::localize_decimal_str(format!("{ci_pct:.1}"), tab_ctx.locale_preset)
+    };
     let conf_bands_label = format!("Plot {ci_pct_label}% confidence bands");
     let pred_bands_label = format!("Plot {ci_pct_label}% prediction bands");
     super::super::ui_kit::settings_card(ui, tokens, Some("Diagnostics, Interpolation & Output Tabs"), |ui| {

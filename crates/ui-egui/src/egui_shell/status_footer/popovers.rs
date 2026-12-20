@@ -53,25 +53,32 @@ pub(super) fn close_all_footer_popovers(state: &mut StatusFooterEguiState) {
     state.stats_popover_open = false;
 }
 
-fn show_stats_popover(ctx: &egui::Context, tokens: &Tokens, anchor: Rect, stats: &QuickStatsSummary) -> (Rect, bool) {
+fn show_stats_popover(
+    ctx: &egui::Context,
+    tokens: &Tokens,
+    preset: &crate::i18n::LocalePreset,
+    anchor: Rect,
+    stats: &QuickStatsSummary,
+) -> (Rect, bool) {
     let m = tokens.metrics;
     let loc = tokens.locale;
     let viewport = ctx.content_rect();
     let safe = viewport.shrink(m.space_xs);
     let popover_id = egui::Id::unique("egui_shell.footer.stats_popover");
     crate::egui_shell::ui_kit::capture_popover_opener(ctx, popover_id, None);
+    let fmt = |v: f64| format_compact_stat(v, preset);
     let rows = [
         ("N", stats.n.to_string()),
         (tr(loc, "status.gallery.selected"), stats.selected_cells.to_string()),
         (tr(loc, "inspector.table.profile.excluded"), stats.excluded_count.to_string()),
-        (tr(loc, "w5.grid_core.mean_col"), stats.mean.map_or(String::from("—"), format_compact_stat)),
-        (tr(loc, "w5.grid_core.sd_col"), stats.sd.map_or(String::from("—"), format_compact_stat)),
-        (tr(loc, "w5.grid_core.sem_col"), stats.sem.map_or(String::from("—"), format_compact_stat)),
-        (tr(loc, "w5.grid_core.median_col"), stats.median.map_or(String::from("—"), format_compact_stat)),
-        (tr(loc, "inspector.axes.range"), stats.range.map_or(String::from("—"), format_compact_stat)),
-        (tr(loc, "w5.grid_core.min_col"), stats.min.map_or(String::from("—"), format_compact_stat)),
-        (tr(loc, "w5.grid_core.max_col"), stats.max.map_or(String::from("—"), format_compact_stat)),
-        (tr(loc, "desc.metric.sum"), stats.sum.map_or(String::from("—"), format_compact_stat)),
+        (tr(loc, "w5.grid_core.mean_col"), stats.mean.map_or(String::from("—"), fmt)),
+        (tr(loc, "w5.grid_core.sd_col"), stats.sd.map_or(String::from("—"), fmt)),
+        (tr(loc, "w5.grid_core.sem_col"), stats.sem.map_or(String::from("—"), fmt)),
+        (tr(loc, "w5.grid_core.median_col"), stats.median.map_or(String::from("—"), fmt)),
+        (tr(loc, "inspector.axes.range"), stats.range.map_or(String::from("—"), fmt)),
+        (tr(loc, "w5.grid_core.min_col"), stats.min.map_or(String::from("—"), fmt)),
+        (tr(loc, "w5.grid_core.max_col"), stats.max.map_or(String::from("—"), fmt)),
+        (tr(loc, "desc.metric.sum"), stats.sum.map_or(String::from("—"), fmt)),
     ];
 
     let font = egui::FontId::proportional(m.font_ui_small_pt);
@@ -373,7 +380,7 @@ pub(super) fn render_footer_popovers(
         && let Some(anchor) = anchors.stats
         && let Some(stats) = data.active_stats
     {
-        let (_, dismissed) = show_stats_popover(ui.ctx(), tokens, anchor, stats);
+        let (_, dismissed) = show_stats_popover(ui.ctx(), tokens, &app.locale_preset, anchor, stats);
         if dismissed {
             views.status_footer.stats_popover_open = false;
         }

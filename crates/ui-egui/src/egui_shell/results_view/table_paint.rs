@@ -401,6 +401,7 @@ fn render_result_data_row(
 ) {
     let ResultTabTarget { rs, tab, enabled, .. } = target;
     let tokens = rcx.tokens;
+    let locale_preset = &rcx.app.locale_preset;
     let meta = &mut *rcx.meta;
     let ResultDataRowInput { active_tab_idx, vis_row_idx, r_idx, row_lbl, row, visible_rows, is_survival_summary, ptr, layout, se_ctx } = input;
     let row_rect = ui.allocate_space(vec2(layout.total_w, layout.row_h)).1;
@@ -518,7 +519,8 @@ fn render_result_data_row(
             (selected, is_focused_cell, find_match, find_active),
         );
 
-        let cell_ctx = ResultCellPaintCtx { rs, tab, cell, tokens, fmt: &fmt, cell_rect, visible_clip: layout.visible_clip, r_idx, c_idx };
+        let cell_ctx =
+            ResultCellPaintCtx { rs, tab, cell, tokens, locale_preset, fmt: &fmt, cell_rect, visible_clip: layout.visible_clip, r_idx, c_idx };
         let (elided, measured_num_w) = paint_result_cell_text_and_tooltip(ui, &cell_ctx, &mut cell_resp);
         if let Some(needed_w) = measured_num_w
             && needed_w > col_w + 0.5
@@ -589,6 +591,7 @@ struct ResultCellPaintCtx<'a> {
     tab: &'a ResultTab,
     cell: &'a ResultCell,
     tokens: &'a Tokens,
+    locale_preset: &'a crate::i18n::LocalePreset,
     fmt: &'a FormattedCellDisplay,
     cell_rect: Rect,
     visible_clip: Rect,
@@ -597,7 +600,7 @@ struct ResultCellPaintCtx<'a> {
 }
 
 fn paint_result_cell_text_and_tooltip(ui: &mut egui::Ui, ctx: &ResultCellPaintCtx<'_>, cell_resp: &mut egui::Response) -> (bool, Option<f32>) {
-    let ResultCellPaintCtx { rs, tab, cell, tokens, fmt, cell_rect, visible_clip, r_idx, c_idx } = *ctx;
+    let ResultCellPaintCtx { rs, tab, cell, tokens, locale_preset, fmt, cell_rect, visible_clip, r_idx, c_idx } = *ctx;
     if fmt.text.is_empty() {
         return (false, None);
     }
@@ -625,7 +628,7 @@ fn paint_result_cell_text_and_tooltip(ui: &mut egui::Ui, ctx: &ResultCellPaintCt
     let col_hdr = tab.column_headers.get(c_idx).map_or("", String::as_str);
     let row_lbl = tab.row_labels.get(r_idx).map_or("", String::as_str);
     let cell_detail = rs.cell_detail(&tab.id, r_idx, c_idx);
-    let full_prec = full_precision_detail_for_cell(cell, &fmt.text, tokens.locale);
+    let full_prec = full_precision_detail_for_cell(cell, &fmt.text, tokens.locale, locale_preset);
     let is_hougaard_col = col_hdr.eq_ignore_ascii_case("Hougaard |g1|") || col_hdr.to_ascii_lowercase().contains("hougaard");
     let g1_band = if is_hougaard_col { hougaard_band_note(cell) } else { None };
     let is_fdr_or_bky_cell = is_fdr_or_bky_result_cell(rs, col_hdr, row_lbl, r_idx);
@@ -1166,6 +1169,7 @@ pub(super) fn cached_result_visible_rows(
     state: &ResultsViewEguiState,
 ) -> Arc<ResultVisibleRows> {
     let cache_id = scope_id.with(("cb_results_visible_rows", sheet_id.as_str(), tab_idx));
+    crate::egui_shell::keep_alive_temp::<Arc<CachedResultVisibleRows>>(ctx, cache_id);
     let collapsed_hash = collapsed_sections_fingerprint(&state.collapsed_sections);
     if let Some(entry) = ctx.data(|d| d.get_temp::<Arc<CachedResultVisibleRows>>(cache_id))
         && entry.matches(sheet_id, tab_idx, mutation_seq, tab, state, collapsed_hash)
@@ -1184,6 +1188,6 @@ pub(super) fn cached_result_visible_rows(
         collapsed_hash,
         visible_rows: Arc::clone(&visible_rows),
     });
-    ctx.data_mut(|d| d.insert_temp(cache_id, entry));
+    crate::egui_shell::insert_temp_gc(ctx, cache_id, entry);
     visible_rows
 }

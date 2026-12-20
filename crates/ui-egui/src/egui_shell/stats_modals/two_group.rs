@@ -964,6 +964,8 @@ fn render_bootstrap_ci_fields(
         on_change(Some(BootstrapCiSpec { method, ..boot }));
     }
 
+    crate::egui_shell::keep_alive_temp::<String>(form.ui.ctx(), resamples_key);
+    crate::egui_shell::keep_alive_temp::<String>(form.ui.ctx(), seed_key);
     let mut resamples_draft: String = form.ui.ctx().data(|d| d.get_temp(resamples_key)).unwrap_or_else(|| format!("{}", boot.resamples));
     let mut seed_draft: String = form.ui.ctx().data(|d| d.get_temp(seed_key)).unwrap_or_else(|| format!("{}", boot.seed));
     let resamples_label = tr(locale, "bootstrap.resamples");
@@ -974,11 +976,7 @@ fn render_bootstrap_ci_fields(
         let resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
             ui.add_sized(Vec2::new(76.0, 22.0), crate::egui_shell::ui_kit::singleline_text_edit(&mut resamples_draft).id(resamples_key))
         });
-        row.record_visible(
-            &resp,
-            crate::egui_shell::FrameInspectEntryInput::new(&resamples_err_key, "textbox", resamples_label)
-                .value(Some(serde_json::json!(resamples_draft))),
-        );
+        row.record_input(&resp, &resamples_err_key, resamples_label, &resamples_draft, true);
         if resp.changed() {
             row.ui.ctx().data_mut(|d| d.insert_temp(resamples_key, resamples_draft.clone()));
             let trimmed = resamples_draft.trim();
@@ -1002,10 +1000,7 @@ fn render_bootstrap_ci_fields(
         let s_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
             ui.add_sized(Vec2::new(88.0, 22.0), crate::egui_shell::ui_kit::singleline_text_edit(&mut seed_draft).id(seed_key))
         });
-        row.record_visible(
-            &s_resp,
-            crate::egui_shell::FrameInspectEntryInput::new(&seed_err_key, "textbox", seed_label).value(Some(serde_json::json!(seed_draft))),
-        );
+        row.record_input(&s_resp, &seed_err_key, seed_label, &seed_draft, true);
         if s_resp.changed() {
             row.ui.ctx().data_mut(|d| d.insert_temp(seed_key, seed_draft.clone()));
             let trimmed = seed_draft.trim();

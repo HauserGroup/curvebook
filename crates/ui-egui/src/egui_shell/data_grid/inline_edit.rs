@@ -145,7 +145,7 @@ fn run_inline_editor_shell(
         }
         let retry_discard = ui.ctx().will_discard();
         if retry_discard {
-            ui.data_mut(|d| d.insert_temp(spec.pending_key, true));
+            crate::egui_shell::insert_temp_gc(ui.ctx(), spec.pending_key, true);
         } else {
             ui.data_mut(|d| d.remove::<bool>(spec.pending_key));
             ui.memory_mut(|m| m.surrender_focus(spec.te_id));

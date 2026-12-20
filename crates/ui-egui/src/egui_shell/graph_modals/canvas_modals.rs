@@ -47,13 +47,7 @@ impl egui::Widget for LocalizedNumericStepper<'_> {
         let text_id = id.with("text");
         let formatted = format!("{}{}", format_drag_value_localized(*self.val, &self.preset), self.suffix);
         let has_focus = ui.ctx().memory(|m| m.has_focus(text_id));
-        let mut draft = ui.ctx().data_mut(|d| {
-            let stored = d.get_temp_mut_or_insert_with::<String>(id, || formatted.clone());
-            if !has_focus {
-                *stored = formatted.clone();
-            }
-            stored.clone()
-        });
+        let mut draft = if has_focus { ui.ctx().data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| formatted.clone()) } else { formatted.clone() };
 
         let mut changed = false;
         let inner = ui.horizontal(|row| {
@@ -102,9 +96,7 @@ impl egui::Widget for LocalizedNumericStepper<'_> {
 
             te_resp
         });
-        ui.ctx().data_mut(|d| {
-            d.insert_temp(id, draft);
-        });
+        crate::egui_shell::insert_temp_gc(ui.ctx(), id, draft);
         let mut resp = inner.inner;
         if changed {
             resp.mark_changed();
@@ -124,8 +116,7 @@ fn localized_drag_value<'a>(
 }
 
 fn localized_fixed1(val: f64, preset: &LocalePreset) -> String {
-    let s = format!("{val:.1}");
-    if preset.decimal_separator != '.' { s.replace('.', &preset.decimal_separator.to_string()) } else { s }
+    crate::grid_view::localize_decimal_str(format!("{val:.1}"), preset)
 }
 
 /// Proportionally clamp `crop` insets whenever image bounds shrink so `left_pt + right_pt < width_pt`

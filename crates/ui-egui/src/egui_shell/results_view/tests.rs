@@ -1109,7 +1109,8 @@ fn se_driven_rounding_in_results_view_preserves_full_precision_tooltip_and_clipb
     assert_eq!(ci_disp.text, "[1.167, 1.302]");
 
     // Full-precision tooltip surfaces the unrounded stored f64 value.
-    let tip = full_precision_detail_for_cell(&tab.rows[0][0], &est_disp.text, "en").expect("full-precision tooltip");
+    let tip = full_precision_detail_for_cell(&tab.rows[0][0], &est_disp.text, "en", &crate::i18n::LocalePreset::for_locale("en"))
+        .expect("full-precision tooltip");
     assert!(tip.contains("1.23456789"), "expected full stored value in tooltip, got {tip}");
 
     // Explicit user sig-fig override takes precedence over SE-driven rounding.
