@@ -1,9 +1,7 @@
 ## Roadmap item or issue
 
 <!-- Planned work: R<m>.<n> from docs/ROADMAP.md; the PR title is plain English ending in (R<m>.<n>).
-     Reported bug outside planned work: fill in the issue number below, put the same "Fixes #<N>" trailer in the commit message, and leave the issue number out of the title. -->
-
-Fixes #
+     Reported bug outside planned work: write "Fixes #<N>" here and as a commit-message trailer, and leave the issue number out of the title. -->
 
 ## What changed
 

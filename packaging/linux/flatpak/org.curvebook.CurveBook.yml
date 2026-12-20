@@ -53,13 +53,15 @@ modules:
       - install -Dm644 /run/build/curvebook/fonts-stage/fonts/LiberationSans/OFL.txt /app/share/doc/curvebook/OFL-LiberationSans.txt
       - install -Dm644 NOTICE /app/share/doc/curvebook/NOTICE
       - install -Dm644 ATTRIBUTION.md /app/share/doc/curvebook/ATTRIBUTION.md
+      - install -Dm644 ASSETS.md /app/share/doc/curvebook/ASSETS.md
       - install -Dm644 packaging/linux/org.curvebook.CurveBook.desktop /app/share/applications/org.curvebook.CurveBook.desktop
       - install -Dm644 packaging/linux/org.curvebook.CurveBook.mime.xml /app/share/mime/packages/org.curvebook.CurveBook.xml
       - mkdir -p /app/share/icons && cp -R assets/app-icon/hicolor /app/share/icons/
       - >-
         version=$(awk '/^\[/{p=($0=="[workspace.package]");next} p&&$1=="version"{gsub(/[" ]/,"",$3);print $3;exit}' Cargo.toml);
+        build_date="${CURVEBOOK_BUILD_DATE:-$(if [ -n "${SOURCE_DATE_EPOCH:-}" ]; then date -u -d "@$SOURCE_DATE_EPOCH" +%Y-%m-%d; else date -u +%Y-%m-%d; fi)}";
         install -d /app/share/metainfo;
-        sed -e "s/@VERSION@/$version/g" -e "s/@DATE@/$(date -u +%Y-%m-%d)/g"
+        sed -e "s/@VERSION@/$version/g" -e "s/@DATE@/$build_date/g"
         packaging/linux/org.curvebook.CurveBook.metainfo.xml.in > /app/share/metainfo/org.curvebook.CurveBook.metainfo.xml
     sources:
       - type: dir

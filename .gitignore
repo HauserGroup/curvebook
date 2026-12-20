@@ -1,7 +1,6 @@
 *~
-# Track the scheduled rename plan; keep other planning material local.
+# Keep local planning material out of git.
 /plan/*
-!/plan/curvebook-rename.md
 /target
 /fuzz/target
 /fuzz/artifacts

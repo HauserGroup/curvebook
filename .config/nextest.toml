@@ -29,10 +29,10 @@ threads-required = "num-test-threads"
 filter = 'package(=curvebook) & binary(=desktop_host_loop)'
 threads-required = "num-test-threads"
 
-# Backgrounded `sh` pasteboard drain (< 2s wall-clock) lives in the `curvebook-ui-egui`
+# Backgrounded `sh` pasteboard drain (< 2s wall-clock) lives in the `curvebook-ui-os`
 # unit-test binary; reserve slots so parallel fork/exec storms never trip it.
 [[profile.ci.overrides]]
-filter = 'package(=curvebook-ui-egui) & test(=os_integration::tests::r1_s11_08_write_os_pasteboard_with_does_not_wait_on_backgrounded_child_stdio)'
+filter = 'package(=curvebook-ui-os) & test(=os_integration::tests::r1_s11_08_write_os_pasteboard_with_does_not_wait_on_backgrounded_child_stdio)'
 threads-required = "num-test-threads"
 
 # Max-project-cell (26M–50M cell) and near-archive-limit budget guard tests each allocate hundreds

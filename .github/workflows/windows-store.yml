@@ -159,7 +159,7 @@ jobs:
             '',
             'This package is unsigned. Microsoft signs it after certification. It is not a direct-download installer.',
             '',
-            'Package construction, CLI smoke checks, and headless desktop smoke checks do not establish installed CLI/MCP or interactive GPU/Store GUI acceptance. Those checks remain open under R8.9 and R10.24.'
+            'Package construction, CLI smoke checks, and headless desktop smoke checks do not establish installed CLI/MCP or interactive GPU/Store GUI acceptance. Those checks remain open under R10.24.'
           ) >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

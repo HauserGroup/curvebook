@@ -59,6 +59,16 @@ fn upstream_provenance_and_rust_packaging_rules() {
         ),
         vec![hit("packaging/linux/cb.desktop", 3, "graphpad"), hit("packaging/linux/cb.desktop", 3, "prism")]
     );
+    assert_eq!(
+        scan(
+            "packaging/linux/org.curvebook.CurveBook.metainfo.xml.in",
+            "<provides>\n  <mediatype>application/x-prism-project</mediatype>\n  <mediatype>application/x-prism-xml</mediatype>\n  <keyword>prism</keyword>\n  <summary>GraphPad</summary>\n</provides>\n"
+        ),
+        vec![
+            hit("packaging/linux/org.curvebook.CurveBook.metainfo.xml.in", 4, "prism"),
+            hit("packaging/linux/org.curvebook.CurveBook.metainfo.xml.in", 5, "graphpad"),
+        ]
+    );
     let th = scan(
         "crates/demo/Cargo.toml",
         "[package]\ndescription = \"Unlike GraphPad\"\n[package.metadata.prism]\nenabled = true\n[dependencies]\n# GraphPad\nserde = \"1\"\n",
