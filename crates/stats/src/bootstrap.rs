@@ -1913,9 +1913,7 @@ pub fn bootstrap_yuen_paired_studentized_t_cancellable(
     }
     let n = xs.len();
     validate_bootstrap_budget(spec, n, n.saturating_mul(2))?;
-    let (estimate, observed_se) = yuen_paired_estimate_and_se(xs, ys, trim_proportion, estimand).ok_or(StatsError::ZeroVariance {
-        context: "paired Yuen studentized bootstrap-t (insufficient remaining pairs or zero Winsorized variance)",
-    })?;
+    let (estimate, observed_se) = yuen_paired_estimate_and_se(xs, ys, trim_proportion, estimand)?;
 
     let b = spec.resamples as usize;
     let estimand_salt = match estimand {
@@ -1939,7 +1937,7 @@ pub fn bootstrap_yuen_paired_studentized_t_cancellable(
             buf_x[slot] = xs[idx];
             buf_y[slot] = ys[idx];
         }
-        if let Some((theta_b, se_b)) = yuen_paired_estimate_and_se(&buf_x, &buf_y, trim_proportion, estimand) {
+        if let Ok((theta_b, se_b)) = yuen_paired_estimate_and_se(&buf_x, &buf_y, trim_proportion, estimand) {
             let t_b = (theta_b - estimate) / se_b;
             if t_b.is_finite() {
                 t_stars.push(t_b);
