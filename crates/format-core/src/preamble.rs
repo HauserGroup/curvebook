@@ -1,7 +1,8 @@
 //! Shared metadata-preamble extraction for skipped leading rows in `.xlsx` and delimited text
 //! imports (`R17.7`).
 
-use curvebook_doc::{ConstantValue, InfoSheet, SheetId, parse_import_number, validate_title};
+use curvebook_doc::info::MAX_INFO_NOTES_BYTES;
+use curvebook_doc::{ConstantValue, InfoSheet, SheetId, parse_import_number, truncate_utf8_to_bytes, validate_title};
 
 use crate::error::FormatError;
 
@@ -159,13 +160,17 @@ pub fn build_preamble_info_sheet(
     }
     let mut notes = String::new();
     if !preamble.notes_markdown.trim().is_empty() {
-        notes.push_str(&preamble.notes_markdown);
+        notes.push_str(truncate_utf8_to_bytes(&preamble.notes_markdown, MAX_INFO_NOTES_BYTES));
     }
     for line in overflow_notes {
+        if notes.len() >= MAX_INFO_NOTES_BYTES {
+            break;
+        }
         if !notes.is_empty() {
             notes.push('\n');
         }
-        notes.push_str(&line);
+        let remaining = MAX_INFO_NOTES_BYTES.saturating_sub(notes.len());
+        notes.push_str(truncate_utf8_to_bytes(&line, remaining));
     }
     if !notes.is_empty() {
         info.notes_markdown = notes;
@@ -194,5 +199,18 @@ mod tests {
         let bare = extract_preamble_info(&[vec![String::from("https://example.invalid/study")]], '.');
         assert!(bare.constants.is_empty());
         assert_eq!(bare.notes_markdown, "https://example.invalid/study");
+    }
+
+    #[test]
+    fn build_preamble_info_sheet_truncates_notes_to_max_info_notes_bytes() {
+        use curvebook_doc::info::MAX_INFO_NOTES_BYTES;
+        let big = "α".repeat(MAX_INFO_NOTES_BYTES / 2 + 128);
+        let preamble =
+            super::PreambleInfo { constants: vec![(String::from("bad\0key"), ConstantValue::Text(String::from("overflow")))], notes_markdown: big };
+        let info = super::build_preamble_info_sheet("info-big", "Big Preamble", &preamble, vec![])
+            .expect("must not fail on >1MiB preamble")
+            .expect("info sheet present");
+        assert!(info.notes_markdown.len() <= MAX_INFO_NOTES_BYTES);
+        info.validate().expect("truncated info sheet must pass InfoSheet::validate");
     }
 }

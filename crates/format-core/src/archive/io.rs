@@ -408,7 +408,12 @@ pub(super) fn save_archive_file_with_preview(
         ArchiveKind::Project => save_archive_bytes_with_preview(doc, ArchiveKind::Project, preview_png)?,
         ArchiveKind::Template => {
             let templated = super::strip_project_data_for_template(doc)?;
-            save_archive_bytes_with_preview(&templated, ArchiveKind::Template, preview_png)?
+            save_archive_bytes_with_options(
+                &templated,
+                ArchiveKind::Template,
+                ArchiveBuildOptions::zip_archive().with_skip_validation(),
+                preview_png,
+            )?
         }
     };
     ensure_existing_archive_not_newer(path)?;
@@ -978,23 +983,29 @@ pub(crate) struct ArchiveBuildOptions {
     pretty_doc_json: bool,
     include_csv_mirror: bool,
     compression: Compression,
+    skip_validation: bool,
 }
 
 impl ArchiveBuildOptions {
     pub(crate) fn zip_archive() -> Self {
         // Zipped `.curvebook`/`.cbtemplate` archives use compact `document.json` (`CB-1193`).
-        Self { pretty_doc_json: false, include_csv_mirror: true, compression: Compression::default() }
+        Self { pretty_doc_json: false, include_csv_mirror: true, compression: Compression::default(), skip_validation: false }
     }
 
     pub(crate) fn unpacked() -> Self {
         // Unpacked `.curvebook.d/` workspaces keep pretty `document.json` for clean Git diffs.
-        Self { pretty_doc_json: true, include_csv_mirror: true, compression: Compression::default() }
+        Self { pretty_doc_json: true, include_csv_mirror: true, compression: Compression::default(), skip_validation: false }
     }
 
     pub(crate) fn recovery_snapshot() -> Self {
         // Recovery journal snapshots omit the unread `sheets/*.csv` mirror and use fast deflate
         // with compact JSON (`CB-1193`, `CB-1199`).
-        Self { pretty_doc_json: false, include_csv_mirror: false, compression: Compression::fast() }
+        Self { pretty_doc_json: false, include_csv_mirror: false, compression: Compression::fast(), skip_validation: false }
+    }
+
+    pub(crate) const fn with_skip_validation(mut self) -> Self {
+        self.skip_validation = true;
+        self
     }
 }
 
@@ -1010,7 +1021,7 @@ pub(super) fn save_recovery_snapshot_bytes_inner(doc: &ProjectDocument) -> Resul
     save_archive_bytes_with_options(doc, ArchiveKind::Project, ArchiveBuildOptions::recovery_snapshot(), None)
 }
 
-fn save_archive_bytes_with_options(
+pub(super) fn save_archive_bytes_with_options(
     doc: &ProjectDocument,
     kind: ArchiveKind,
     opts: ArchiveBuildOptions,
@@ -1062,10 +1073,12 @@ fn build_archive_entries_with_options<'a>(
     opts: ArchiveBuildOptions,
     preview_png: Option<&'a [u8]>,
 ) -> Result<Vec<ArchiveEntry<'a>>, FormatError> {
-    ensure_schema_version_supported(doc.schema_version)?;
-    // Skip re-parsing immutable checkpoint `snapshot_json` payloads (`CB-1191`) and re-hashing
-    // content-addressed image assets (`CB-1196`); cheap structural checkpoint checks still run.
-    validate_project_document_with_flags(doc, false, false)?;
+    if !opts.skip_validation {
+        ensure_schema_version_supported(doc.schema_version)?;
+        // Skip re-parsing immutable checkpoint `snapshot_json` payloads (`CB-1191`) and re-hashing
+        // content-addressed image assets (`CB-1196`); cheap structural checkpoint checks still run.
+        validate_project_document_with_flags(doc, false, false)?;
+    }
 
     let preview_entry = match preview_png {
         Some(png) => {

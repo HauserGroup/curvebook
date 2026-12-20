@@ -45,7 +45,7 @@ fn external_archive_headerless_csv_row_titles_before_x_series_timespan_xerr_and_
             Some(("tbl-rt-x", b"Sample A,1.0,10.0,20.0\nSample B,2.0,15.0\n")),
         )
         // 2. `xDataSetFormat == "series"` occupies 0 columns in `data.csv`!
-        .typed_sheet("sh-series", "tbl-series", "xy", "y_single", json!({"xDataSet": "ds-x-series", "xDataSetFormat": "series"}), &["ds-ys"], "100.0\n150.0\n200.0\n")
+        .typed_sheet(("sh-series", "tbl-series"), "xy", "y_single", json!({"xDataSet": "ds-x-series", "xDataSetFormat": "series"}), &["ds-ys"], "100.0\n150.0\n200.0\n")
         // 3. `xDataSetFormat == "timeSpan"` (1 X col + units).
         .data_sheet_custom(
             "sh-time",
@@ -56,7 +56,7 @@ fn external_archive_headerless_csv_row_titles_before_x_series_timespan_xerr_and_
             Some(("tbl-time", b"0.5,0.12\n1.5,0.48\n")),
         )
         // 4. `xDataSetFormat == "y_errorBar"` (2 X cols: [X, X_err]).
-        .typed_sheet("sh-xerr", "tbl-xerr", "xy", "y_single", json!({"xDataSet": "ds-x-err", "xDataSetFormat": "y_errorBar"}), &["ds-ye"], "5.0,0.2,40.0\n10.0,0.4,80.0\n")
+        .typed_sheet(("sh-xerr", "tbl-xerr"), "xy", "y_single", json!({"xDataSet": "ds-x-err", "xDataSetFormat": "y_errorBar"}), &["ds-ye"], "5.0,0.2,40.0\n10.0,0.4,80.0\n")
         .str_dataset("ds-rt", "Sample")
         .dataset_json("ds-x1", json!({"title": "Dose", "replicates": [{"valueType": "real", "decimalsLength": 2}]}))
         .dataset_json("ds-y1", json!({"title": "Ctrl", "replicates": [{"valueType": "real", "decimalsLength": 3}]}))
@@ -142,23 +142,23 @@ fn external_archive_all_eight_archetypes_view_exclusion_exclusions_rich_text_and
         .column_sheet("s-col", "t-col", "y_single", &["dy-col"], "5.0\n999.0\n6.0\n")
         .dataset_json("dy-col", json!({"title": "Arm A", "replicates": [{"valueType": "real", "cellAttributes": [{"rows": "1", "attributes": ["EXCLUDED"]}]}]}))
         // 3. Grouped with `"replicate ranges"` + subcolumn titles
-        .typed_sheet("s-grp", "t-grp", "grouped", "y_replicates", json!({"replicatesCount": 2, "rowTitlesDataSet": "rt-grp", "subcolumnTitlesDataSet": "st-grp"}), &["dy-grp"], "Day 1,10,12\nDay 2,20,22\n")
+        .typed_sheet(("s-grp", "t-grp"), "grouped", "y_replicates", json!({"replicatesCount": 2, "rowTitlesDataSet": "rt-grp", "subcolumnTitlesDataSet": "st-grp"}), &["dy-grp"], "Day 1,10,12\nDay 2,20,22\n")
         .dataset_json("dy-grp", json!({"title": "Treated", "replicate ranges": [{"range": "0~1", "replicate": {"valueType": "real", "cellAttributes": [{"rows": "0", "attributes": ["EXCLUDED"]}]}}]}))
         .dataset_json("st-grp", json!({"@class": "SubColumnTitlesDataSet", "titles": [{"column": 0, "replicates": [{"replicate": 0, "name": "Rep A"}, {"replicate": 1, "name": "Rep B"}]}]}))
         // 4. Survival with CENSORED cellAttributes
-        .typed_sheet("s-surv", "t-surv", "survival", "y_single", json!({"xDataSet": "dx-surv"}), &["dy-surv"], "5,1\n12,\n")
+        .typed_sheet(("s-surv", "t-surv"), "survival", "y_single", json!({"xDataSet": "dx-surv"}), &["dy-surv"], "5,1\n12,\n")
         .dataset_json("dy-surv", json!({"title": "Cohort A", "replicates": [{"valueType": "int", "cellAttributes": [{"rows": "1", "attributes": ["CENSORED"]}]}]}))
         // 5. Contingency
-        .typed_sheet("s-cont", "t-cont", "contingency", "y_single", json!({"rowTitlesDataSet": "rt-cont"}), &["dy-c1", "dy-c2"], "Exposed,12,8\nControl,4,16\n")
+        .typed_sheet(("s-cont", "t-cont"), "contingency", "y_single", json!({"rowTitlesDataSet": "rt-cont"}), &["dy-c1", "dy-c2"], "Exposed,12,8\nControl,4,16\n")
         // 6. MultipleVariables
-        .typed_sheet("s-mv", "t-mv", "multivariable", "y_single", json!({}), &["dy-mv1", "dy-mv2"], "WT,22.4\nKO,19.8\n")
+        .typed_sheet(("s-mv", "t-mv"), "multivariable", "y_single", json!({}), &["dy-mv1", "dy-mv2"], "WT,22.4\nKO,19.8\n")
         .dataset_json("dy-mv2", json!({"title": "Mass", "replicates": [{"valueType": "real", "decimalsLength": 1}]}))
         // 7. Nested
-        .typed_sheet("s-nest", "t-nest", "nested", "y_replicates", json!({"replicatesCount": 2, "subcolumnTitlesDataSet": "st-nest"}), &["dy-nest"], "1.1,2.1\n1.3,2.3\n")
+        .typed_sheet(("s-nest", "t-nest"), "nested", "y_replicates", json!({"replicatesCount": 2, "subcolumnTitlesDataSet": "st-nest"}), &["dy-nest"], "1.1,2.1\n1.3,2.3\n")
         .dataset("dy-nest", "Group A", &["real", "real"])
         .dataset_json("st-nest", json!({"@class": "SubColumnTitlesDataSet", "titles": [{"column": 0, "replicates": [{"replicate": 0, "name": "Mouse 1"}, {"replicate": 1, "name": "Mouse 2"}]}]}))
         // 8. PartsOfWhole
-        .typed_sheet("s-pow", "t-pow", "parts_of_whole", "y_single", json!({"rowTitlesDataSet": "rt-pow"}), &["dy-pow"], "Alpha,30\nBeta,70\n")
+        .typed_sheet(("s-pow", "t-pow"), "parts_of_whole", "y_single", json!({"rowTitlesDataSet": "rt-pow"}), &["dy-pow"], "Alpha,30\nBeta,70\n")
         // 9. Analysis View — MUST NOT be imported as a DataSheet!
         .register_data_uid("s-view")
         .analysis_view("s-view", "t-view", None, ("dy-view", "Col"), "P value,0.001\n")
@@ -272,7 +272,7 @@ fn external_archive_data_formats_cv_to_sd_high_low_offset_swap_and_unknown_rejec
         if let Some(r) = rep_count {
             extra["replicatesCount"] = json!(r);
         }
-        b = b.typed_sheet(uid, t_uid, "xy", fmt, extra, &[ds], csv).dataset(ds, ds, reps);
+        b = b.typed_sheet((uid, t_uid), "xy", fmt, extra, &[ds], csv).dataset(ds, ds, reps);
     }
     let zip = b.build();
 
@@ -1357,7 +1357,7 @@ fn external_archive_promoted_analysis_imports_live_with_reference_and_3hop_fallb
         .sheet_titles(&[("d-src", "Groups"), ("d-xy-rep", "Replicated XY"), ("an-blocked-out", "Outliers on Replicated XY")])
         .sheet_attr("an-live", json!({ "title": "Unpaired t test of Groups", "highlightColor": "#228844" }))
         .column_sheet("d-src", "t-src", "y_single", &["ds-a", "ds-b", "ds-c"], "10,20,30\n12,22,32\n11,21,31\n")
-        .typed_sheet("d-xy-rep", "t-xy", "xy", "y_replicates", json!({"replicatesCount": 2, "xDataSet": "ds-x"}), &["ds-y"], "1,10,12\n2,20,22\n3,30,32\n")
+        .typed_sheet(("d-xy-rep", "t-xy"), "xy", "y_replicates", json!({"replicatesCount": 2, "xDataSet": "ds-x"}), &["ds-y"], "1,10,12\n2,20,22\n3,30,32\n")
         .real_datasets(&[("ds-a", "Ctrl"), ("ds-b", "Drug"), ("ds-c", "Extra"), ("ds-x", "X")])
         .dataset("ds-y", "Y", &["real", "real"])
         .analysis(
@@ -1628,7 +1628,7 @@ fn external_archive_rejects_pre_allocation_cell_budget_blowup_without_oom() {
     // 60,000 empty lines (~60 KiB) x 200 repeated datasets x 3 subcolumns = 36,000,000 cells,
     // which exceeds MAX_SHEET_CELLS / MAX_PROJECT_CELLS and must be rejected BEFORE dense allocation.
     let zip = ExternalArchiveZipBuilder::new("Budget Guard")
-        .typed_sheet("s-huge", "t-huge", "grouped", "y_replicates", json!({"replicatesCount": 3}), &vec!["ds-y"; 200], &"\n".repeat(60_000))
+        .typed_sheet(("s-huge", "t-huge"), "grouped", "y_replicates", json!({"replicatesCount": 3}), &vec!["ds-y"; 200], &"\n".repeat(60_000))
         .dataset("ds-y", "Col", &["real", "real", "real"])
         .build();
     let res = import_prism_bytes(&zip);
@@ -1673,7 +1673,7 @@ fn experimental_archive_writer_swaps_excluded_flags_for_upper_lower_limits() {
 fn external_archive_heterogeneous_per_dataset_replicate_widths_never_shift_columns() {
     let zip = ExternalArchiveZipBuilder::new("Heterogeneous Widths")
         // Dataset 0 has 2 replicates, dataset 1 has 3 replicates (table replicatesCount=2 < max 3).
-        .typed_sheet("s-rep", "t-rep", "grouped", "y_replicates", json!({"replicatesCount": 2}), &["ds-r2", "ds-r3"], "10,20,100,200,300\n")
+        .typed_sheet(("s-rep", "t-rep"), "grouped", "y_replicates", json!({"replicatesCount": 2}), &["ds-r2", "ds-r3"], "10,20,100,200,300\n")
         .dataset("ds-r2", "Two", &["real", "real"])
         .dataset("ds-r3", "Three", &["real", "real", "real"])
         // Mixed y_plus_minus: dataset 0 has 2 CSV cols (symmetric), dataset 1 has 3 CSV cols (asymmetric swap).
@@ -1908,18 +1908,16 @@ fn issue_81_rebuilds_editable_graphs_across_all_eight_archetypes_and_round_trips
         .xy_sheet("s-xy2", "t-xy2", "y_single", "dx-xy2", &["dy-xy3"], "1,11\n2,22\n")
         .column_sheet("s-col", "t-col", "y_single", &["dy-c1", "dy-c2"], "5,7\n6,8\n")
         .typed_sheet(
-            "s-grp",
-            "t-grp",
+            ("s-grp", "t-grp"),
             "grouped",
             "y_replicates",
             json!({"replicatesCount": 2, "rowTitlesDataSet": "rt-grp"}),
             &["dy-g1"],
             "Day 1,10,12\nDay 2,20,22\n",
         )
-        .typed_sheet("s-surv", "t-surv", "survival", "y_single", json!({"xDataSet": "dx-surv"}), &["dy-s1", "dy-s2"], "5,1,\n12,,1\n")
+        .typed_sheet(("s-surv", "t-surv"), "survival", "y_single", json!({"xDataSet": "dx-surv"}), &["dy-s1", "dy-s2"], "5,1,\n12,,1\n")
         .typed_sheet(
-            "s-cont",
-            "t-cont",
+            ("s-cont", "t-cont"),
             "contingency",
             "y_single",
             json!({"rowTitlesDataSet": "rt-cont"}),
@@ -1927,16 +1925,15 @@ fn issue_81_rebuilds_editable_graphs_across_all_eight_archetypes_and_round_trips
             "Drug,15,5\nPlacebo,4,16\n",
         )
         .typed_sheet(
-            "s-pow",
-            "t-pow",
+            ("s-pow", "t-pow"),
             "parts_of_whole",
             "y_single",
             json!({"rowTitlesDataSet": "rt-pow"}),
             &["dy-p1", "dy-p2"],
             "Alpha,30,40\nBeta,70,60\n",
         )
-        .typed_sheet("s-nest", "t-nest", "nested", "y_replicates", json!({"replicatesCount": 2}), &["dy-n1"], "1.1,1.3\n1.2,1.4\n")
-        .typed_sheet("s-mv", "t-mv", "multivariable", "y_single", json!({}), &["dy-mv1", "dy-mv2"], "25,1.5\n42,2.8\n")
+        .typed_sheet(("s-nest", "t-nest"), "nested", "y_replicates", json!({"replicatesCount": 2}), &["dy-n1"], "1.1,1.3\n1.2,1.4\n")
+        .typed_sheet(("s-mv", "t-mv"), "multivariable", "y_single", json!({}), &["dy-mv1", "dy-mv2"], "25,1.5\n42,2.8\n")
         .real_datasets(&[
             ("dx-xy", "Conc"),
             ("dy-xy1", "Ctrl"),

@@ -320,17 +320,58 @@ fn write_title_shape(w: &mut OoxmlXmlWriter, shape_id: u32, title_text: &str, sl
     w.empty("a:lstStyle", &[])?;
     w.start("a:p", &[])?;
     w.empty("a:pPr", &[("algn", "l")])?;
-    w.start("a:r", &[])?;
+    write_title_text_runs(w, title_text)?;
+    w.end("a:p")?;
+    w.end("p:txBody")?;
+    w.end("p:sp")
+}
+
+fn write_title_run_props(w: &mut OoxmlXmlWriter) -> Result<(), FormatError> {
     w.start("a:rPr", &[("lang", "en-US"), ("sz", "2000"), ("b", "1")])?;
     w.start("a:solidFill", &[])?;
     w.empty("a:schemeClr", &[("val", "tx1")])?;
     w.end("a:solidFill")?;
-    w.end("a:rPr")?;
-    w.text_elem("a:t", &[], title_text)?;
-    w.end("a:r")?;
-    w.end("a:p")?;
-    w.end("p:txBody")?;
-    w.end("p:sp")
+    w.end("a:rPr")
+}
+
+fn write_title_text_runs(w: &mut OoxmlXmlWriter, title_text: &str) -> Result<(), FormatError> {
+    if !title_text.contains(['\r', '\n']) {
+        w.start("a:r", &[])?;
+        write_title_run_props(w)?;
+        w.text_elem("a:t", &[], title_text)?;
+        return w.end("a:r");
+    }
+    let bytes = title_text.as_bytes();
+    let mut seg_start = 0_usize;
+    let mut i = 0_usize;
+    let mut line_idx = 0_usize;
+    loop {
+        while i < bytes.len() && !matches!(bytes.get(i), Some(b'\r' | b'\n')) {
+            i += 1;
+        }
+        if line_idx > 0 {
+            w.empty("a:br", &[])?;
+        }
+        if seg_start < i
+            && let Some(seg) = title_text.get(seg_start..i)
+        {
+            w.start("a:r", &[])?;
+            write_title_run_props(w)?;
+            w.text_elem("a:t", &[], seg)?;
+            w.end("a:r")?;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes.get(i) == Some(&b'\r') && bytes.get(i + 1) == Some(&b'\n') {
+            i += 2;
+        } else {
+            i += 1;
+        }
+        seg_start = i;
+        line_idx += 1;
+    }
+    Ok(())
 }
 
 fn write_picture_shape(
@@ -563,4 +604,47 @@ fn build_table_styles_xml() -> Result<Vec<u8>, FormatError> {
     let mut w = OoxmlXmlWriter::new()?;
     w.empty("a:tblStyleLst", &[("xmlns:a", NS_A), ("def", "{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}")])?;
     w.into_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_format_core::xml::{XmlNode, parse_xml};
+    use curvebook_format_core::zip::ZipArchive;
+
+    use crate::ooxml::{OoxmlFigure, OoxmlFigureImage, PptxExportOptions, PptxSlide, export_pptx_bytes};
+
+    #[test]
+    fn pptx_multiline_slide_title_emits_drawingml_line_breaks_instead_of_raw_newlines() {
+        let slide = PptxSlide {
+            title: Some(String::from("Line 1\r\nLine 2\nLine 3")),
+            figure: OoxmlFigure {
+                name: String::from("Fig"),
+                width_pt: 200.0,
+                height_pt: 150.0,
+                image: OoxmlFigureImage::PngOnly { png_bytes: curvebook_format_core::test_support::encode_rgba_png(4, 4) },
+            },
+        };
+        let bytes = export_pptx_bytes(&[slide], &PptxExportOptions::default()).expect("export pptx");
+        let zip = ZipArchive::from_bytes(&bytes).expect("open pptx zip");
+        let slide_xml = std::str::from_utf8(zip.get("ppt/slides/slide1.xml").expect("slide1")).expect("utf8");
+        let root = parse_xml(slide_xml).expect("parse slide xml");
+        assert_eq!(slide_xml.matches("<a:br/>").count(), 2, "expected two <a:br/> breaks in: {slide_xml}");
+        assert!(slide_xml.contains("<a:t>Line 1</a:t>"));
+        assert!(slide_xml.contains("<a:t>Line 2</a:t>"));
+        assert!(slide_xml.contains("<a:t>Line 3</a:t>"));
+        // Verify no <a:t> element contains raw newline or carriage return characters.
+        let mut stack = vec![&root];
+        while let Some(el) = stack.pop() {
+            if el.name == "a:t" {
+                for node in &el.children {
+                    if let XmlNode::Text(txt) = node {
+                        assert!(!txt.contains('\n') && !txt.contains('\r'), "raw newline inside <a:t>: {txt:?}");
+                    }
+                }
+            }
+            for child in el.child_elements() {
+                stack.push(child);
+            }
+        }
+    }
 }

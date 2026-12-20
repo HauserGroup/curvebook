@@ -1,6 +1,6 @@
 //! OOXML workbook (`.xlsx`) importer and clean-room ECMA-376 `.pptx`/`.docx` package writers.
 //!
-//! Layer L3 OS-free format crate. Governing spec: `docs/file-formats.md`.
+//! Layer L3 format crate. Governing spec: `docs/file-formats.md`.
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 #![deny(clippy::indexing_slicing)]

@@ -1,7 +1,7 @@
 //! Core archive, delimited tabular (CSV/TSV), XML, ZIP, image-asset, embedded thumbnail,
 //! and diagnostic primitives for `curvebook-format`.
 //!
-//! Layer L3 OS-free core format crate. Governing spec: `docs/file-formats.md`.
+//! Layer L3 core format crate. Governing spec: `docs/file-formats.md`.
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 #![deny(clippy::indexing_slicing)]
@@ -14,6 +14,8 @@ pub mod image_asset;
 pub mod import_common;
 pub mod preamble;
 pub mod richtext;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 pub mod thumbnail;
 pub mod xml;
 pub mod zip;

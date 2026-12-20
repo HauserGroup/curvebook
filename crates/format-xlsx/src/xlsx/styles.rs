@@ -15,6 +15,8 @@ pub(super) enum XlsxDateFormatKind {
     /// Locale-dependent built-in CJK format IDs (`34..=35`, `52..=53`, `55..=56`) that mean
     /// date in ja-JP/ko-KR and time-of-day in zh-CN/zh-TW; resolved from the numeric value magnitude.
     LocaleDateOrTime,
+    /// OOXML `t="d"` ISO-8601 date/time cell preserved verbatim as text without numeric serial conversion.
+    IsoText,
 }
 
 #[derive(Debug, Default)]

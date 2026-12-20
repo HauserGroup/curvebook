@@ -2,8 +2,8 @@ use std::collections::HashSet;
 
 use curvebook_doc::error::{MAX_SHEET_ID_BYTES, MAX_TITLE_BYTES};
 use curvebook_doc::{
-    Cell, CellParseMode, DataSheet, DocError, ImportFilterSpec, InfoSheet, MAX_DATA_SETS, MAX_ROWS, MAX_SUBCOLUMNS, SheetId, SubcolumnMode,
-    TableKind, validate_title,
+    Cell, CellParseMode, DataSheet, DelimitedScanOptions, DelimitedVisitorError, DocError, ImportFilterSpec, InfoSheet, MAX_DATA_SETS, MAX_ROWS,
+    MAX_SUBCOLUMNS, SheetId, SubcolumnMode, TableKind, scan_delimited, validate_title,
 };
 
 use crate::error::{FormatError, ImportWarning};
@@ -12,8 +12,8 @@ use crate::import_common::{
 };
 
 use super::{
-    CsvOptions, MAX_IMPORT_CELLS, ParsedCsvField, collect_xy_temporal_x_warnings, parse_csv_field_cell, parse_csv_field_cell_with_mode,
-    parse_delimited_records_with_quotes_and_limits, strip_csv_formula_guard_str,
+    CsvOptions, MAX_IMPORT_CELLS, ParsedCsvField, collect_xy_temporal_x_warnings, map_csv_scan_error, parse_csv_field_cell,
+    parse_csv_field_cell_with_mode, parse_delimited_records_with_quotes_and_limits, strip_csv_formula_guard_str,
 };
 
 /// Detect contiguous multi-subcolumn `X` headers (`X:Mean/X:SD/X:N`, `X:Mean/X:Lower/X:Upper`,
@@ -186,15 +186,33 @@ pub fn import_csv_sheets_with_filter(
         return Err(FormatError::Doc(DocError::IncompatibleSubcolumnMode { archetype: target_kind, mode: subcolumn_mode }));
     }
 
+    if let Some((s, e)) = filter.row_window
+        && e < s
+    {
+        return Err(FormatError::InvalidPipeline { reason: String::from("row_window end < start") });
+    }
+    if let Some((s, e)) = filter.col_window
+        && e < s
+    {
+        return Err(FormatError::InvalidPipeline { reason: String::from("col_window end < start") });
+    }
+    let step = match filter.decimate_every_k {
+        Some(0) => return Err(FormatError::InvalidPipeline { reason: String::from("decimate_every_k must be >= 1") }),
+        Some(k) => k,
+        None => 1,
+    };
+
     let base_id = base_id.into();
     let base_title = base_title.into();
     let mut parse_opts = opts.clone();
     parse_opts.parse_asterisk_exclusions = filter.parse_asterisk_exclusions;
     let prefix_cols = usize::from(parse_opts.has_row_titles)
-        + usize::from(
-            matches!(target_kind, TableKind::Xy | TableKind::Survival)
-                || (matches!(target_kind, TableKind::PartsOfWhole) && !parse_opts.has_row_titles),
-        );
+        + match target_kind {
+            TableKind::Xy => MAX_SUBCOLUMNS,
+            TableKind::Survival => 1,
+            TableKind::PartsOfWhole if !parse_opts.has_row_titles => 1,
+            _ => 0,
+        };
     let data_col_limit = if matches!(target_kind, TableKind::Nested) {
         MAX_DATA_SETS.saturating_mul(MAX_SUBCOLUMNS)
     } else {
@@ -204,21 +222,27 @@ pub fn import_csv_sheets_with_filter(
     let header_slack = parse_opts.header_rows.saturating_mul(max_cols).min(65_536);
     let max_fields =
         MAX_IMPORT_CELLS.saturating_add(MAX_IMPORT_CELLS.min(MAX_ROWS).saturating_mul(prefix_cols)).saturating_add(header_slack).max(4_096);
-    let mut records = parse_delimited_records_with_quotes_and_limits(input, &parse_opts, max_cols, max_fields)?;
 
-    let (r_start, r_end_opt) = match filter.row_window {
-        Some((s, e)) if e < s => return Err(FormatError::InvalidPipeline { reason: String::from("row_window end < start") }),
-        Some((s, e)) => (s.min(records.len()), Some(e)),
-        None => (0, None),
-    };
+    let r_start = filter.row_window.map_or(0, |(s, _)| s);
+    let c_start = filter.col_window.map_or(0, |(s, _)| s);
+    let capture_preamble = extract_preamble_info_flag && r_start > 0;
+    let scanned = parse_delimited_window_with_quotes_and_limits(
+        input,
+        &parse_opts,
+        filter.row_window,
+        filter.col_window,
+        capture_preamble,
+        max_cols,
+        max_fields,
+    )?;
+    let mut active_rows = scanned.active_rows;
+    let max_raw_cols = scanned.max_raw_cols_in_active;
 
     let mut warnings = Vec::new();
     let mut used_ids: HashSet<String> = HashSet::new();
-    let info_sheet = if extract_preamble_info_flag && r_start > 0 {
-        let skipped_rows: Vec<Vec<String>> =
-            records.get(..r_start).unwrap_or(&[]).iter().map(|row| row.iter().map(|f| f.text.clone()).collect()).collect();
+    let info_sheet = if capture_preamble && !scanned.skipped_rows.is_empty() {
         build_preamble_info_if_present(
-            &skipped_rows,
+            &scanned.skipped_rows,
             parse_opts.decimal_separator,
             || make_deterministic_split_id(base_id.as_str(), "info", &mut used_ids),
             || clamp_csv_title(&format!("{base_title} — Info")),
@@ -227,64 +251,29 @@ pub fn import_csv_sheets_with_filter(
         None
     };
 
-    let r_exclusive_end = match r_end_opt {
-        Some(e) => {
-            let inclusive_end = e.min(records.len().saturating_sub(1));
-            if r_start >= records.len() || inclusive_end < r_start { r_start } else { inclusive_end.saturating_add(1) }
+    if let Some((_, c_end_req)) = filter.col_window {
+        if max_raw_cols == 0 || c_start >= max_raw_cols {
+            active_rows.clear();
+        } else {
+            let c_end = c_end_req.min(max_raw_cols.saturating_sub(1));
+            let target_width = c_end.saturating_sub(c_start).saturating_add(1);
+            for row in &mut active_rows {
+                if row.len() < target_width {
+                    row.resize(target_width, ParsedCsvField { text: String::new(), quoted: false });
+                }
+            }
         }
-        None => records.len(),
-    };
-    let after_start = records.get(r_start..r_exclusive_end).unwrap_or(&[]);
+    }
 
-    let max_raw_cols = after_start.iter().map(Vec::len).max().unwrap_or(0);
-    let (c_start, c_end_opt) = match filter.col_window {
-        Some((s, e)) if e < s => return Err(FormatError::InvalidPipeline { reason: String::from("col_window end < start") }),
-        Some((s, e)) => (s, Some(e.min(max_raw_cols.saturating_sub(1)))),
-        None => (0, None),
-    };
-
-    let step = match filter.decimate_every_k {
-        Some(0) => return Err(FormatError::InvalidPipeline { reason: String::from("decimate_every_k must be >= 1") }),
-        Some(k) => k,
-        None => 1,
-    };
-
-    // Only materialize a windowed copy when `col_window` is set; otherwise borrow directly from
-    // `records` (or move rows out via `into_iter` for `split`/`row_match`), eliminating the two
-    // full-grid deep clones on default CSV/TSV imports (`CB-1192`).
-    let mut windowed_owned: Option<Vec<Vec<ParsedCsvField>>> = if c_start == 0 && c_end_opt.is_none() {
-        None
-    } else if max_raw_cols == 0 || c_start >= max_raw_cols {
-        Some(Vec::new())
-    } else {
-        let c_end = c_end_opt.unwrap_or_else(|| max_raw_cols.saturating_sub(1));
-        Some(
-            after_start
-                .iter()
-                .map(|row| (c_start..=c_end).map(|c| row.get(c).cloned().unwrap_or(ParsedCsvField { text: String::new(), quoted: false })).collect())
-                .collect(),
-        )
-    };
-
-    let active_slice: &[Vec<ParsedCsvField>] = match windowed_owned.as_deref() {
-        Some(w) => w,
-        None => records.get(r_start..r_exclusive_end).unwrap_or(&[]),
-    };
-    let header_count = parse_opts.header_rows.min(active_slice.len());
-    let headers = collapse_delimited_headers(active_slice.get(..header_count).unwrap_or(&[]));
-    let raw_data_rows = active_slice.get(header_count..).unwrap_or(&[]);
-    let total_cols = headers.len().max(raw_data_rows.iter().map(Vec::len).max().unwrap_or(0));
+    let header_count = parse_opts.header_rows.min(active_rows.len());
+    let headers = collapse_delimited_headers(active_rows.get(..header_count).unwrap_or(&[]));
+    let total_cols = headers.len().max(active_rows.get(header_count..).unwrap_or(&[]).iter().map(Vec::len).max().unwrap_or(0));
 
     if let Some(raw_disc_col) = split_by_column {
         let disc_col = raw_disc_col
             .checked_sub(c_start)
             .ok_or_else(|| FormatError::InvalidPipeline { reason: format!("`split_by_column` index {raw_disc_col} lies outside `col_window`") })?;
-        let owned_data_rows: Vec<Vec<ParsedCsvField>> = if let Some(mut w) = windowed_owned.take() {
-            w.drain(header_count..).collect()
-        } else {
-            records.truncate(r_exclusive_end);
-            records.into_iter().skip(r_start.saturating_add(header_count)).collect()
-        };
+        let owned_data_rows: Vec<Vec<ParsedCsvField>> = active_rows.into_iter().skip(header_count).collect();
         let (split_headers, blocks) = split_tabular_rows_by_column(
             headers,
             owned_data_rows,
@@ -334,12 +323,7 @@ pub fn import_csv_sheets_with_filter(
             .column
             .checked_sub(c_start)
             .ok_or_else(|| FormatError::InvalidPipeline { reason: format!("`row_match.column` index {} lies outside `col_window`", rm.column) })?;
-        let owned_data_rows: Vec<Vec<ParsedCsvField>> = if let Some(mut w) = windowed_owned.take() {
-            w.drain(header_count..).collect()
-        } else {
-            records.truncate(r_exclusive_end);
-            records.into_iter().skip(r_start.saturating_add(header_count)).collect()
-        };
+        let owned_data_rows: Vec<Vec<ParsedCsvField>> = active_rows.into_iter().skip(header_count).collect();
         let (eff_headers, eff_rows, _) = filter_tabular_rows_by_match(
             headers,
             owned_data_rows,
@@ -357,6 +341,7 @@ pub fn import_csv_sheets_with_filter(
         )?;
         build_datasheet_from_parsed_csv(base_id.clone(), base_title, &eff_headers, &eff_rows, header_count, &import_ctx)?
     } else {
+        let raw_data_rows = active_rows.get(header_count..).unwrap_or(&[]);
         build_datasheet_from_parsed_csv_with_step(base_id.clone(), base_title, &headers, raw_data_rows, step, header_count, &import_ctx)?
     };
     if target_kind == TableKind::Xy {
@@ -368,6 +353,102 @@ pub fn import_csv_sheets_with_filter(
         info
     });
     Ok(CsvMultiImportResult { sheets: vec![ds], info_sheet: final_info, warnings })
+}
+
+struct DelimitedWindowScan {
+    skipped_rows: Vec<Vec<String>>,
+    active_rows: Vec<Vec<ParsedCsvField>>,
+    max_raw_cols_in_active: usize,
+}
+
+fn parse_delimited_window_with_quotes_and_limits(
+    input: &str,
+    opts: &CsvOptions,
+    row_window: Option<(usize, usize)>,
+    col_window: Option<(usize, usize)>,
+    capture_preamble: bool,
+    max_cols: usize,
+    max_fields: usize,
+) -> Result<DelimitedWindowScan, FormatError> {
+    enum WindowStop {
+        Done,
+        Err(FormatError),
+    }
+
+    let r_start = row_window.map_or(0, |(s, _)| s);
+    let r_end = row_window.map(|(_, e)| e);
+    let c_start = col_window.map_or(0, |(s, _)| s);
+    let c_end = col_window.map(|(_, e)| e);
+
+    let mut skipped_rows: Vec<Vec<String>> = Vec::new();
+    let mut current_preamble_row: Vec<String> = Vec::new();
+    let mut preamble_fields = 0_usize;
+
+    let mut active_rows: Vec<Vec<ParsedCsvField>> = Vec::new();
+    let mut current_row: Vec<ParsedCsvField> = Vec::new();
+    let mut total_fields = 0_usize;
+    let mut max_raw_cols_in_active = 0_usize;
+    let scan_opts = DelimitedScanOptions { delimiter: opts.delimiter, quote_char: Some(opts.quote_char) };
+
+    match scan_delimited(input, scan_opts, |field| {
+        let r = field.record_index;
+        let c = field.field_index;
+        if r < r_start {
+            if capture_preamble {
+                if !field.text.trim().is_empty() {
+                    let next_pre = preamble_fields.saturating_add(1);
+                    if next_pre > max_fields {
+                        return Err(WindowStop::Err(FormatError::CsvParse {
+                            line: field.line,
+                            reason: format!("delimited field count exceeds limit {max_fields}"),
+                        }));
+                    }
+                    preamble_fields = next_pre;
+                    current_preamble_row.push(field.text);
+                }
+                if field.end_of_record && !current_preamble_row.is_empty() {
+                    skipped_rows.push(std::mem::take(&mut current_preamble_row));
+                }
+            }
+            return Ok(());
+        }
+        if r_end.is_some_and(|e| r > e) {
+            return Err(WindowStop::Done);
+        }
+
+        max_raw_cols_in_active = max_raw_cols_in_active.max(c.saturating_add(1));
+        if c >= c_start && c_end.is_none_or(|e| c <= e) {
+            if current_row.len() >= max_cols {
+                return Err(WindowStop::Err(FormatError::CsvParse { line: field.line, reason: format!("column count exceeds limit {max_cols}") }));
+            }
+            let next_total = total_fields.saturating_add(1);
+            if next_total > max_fields {
+                return Err(WindowStop::Err(FormatError::CsvParse {
+                    line: field.line,
+                    reason: format!("delimited field count exceeds limit {max_fields}"),
+                }));
+            }
+            total_fields = next_total;
+            current_row.push(ParsedCsvField { text: field.text, quoted: field.quoted });
+        }
+
+        if field.end_of_record {
+            if active_rows.len() >= MAX_ROWS + 16 {
+                return Err(WindowStop::Err(FormatError::CsvParse { line: field.line, reason: format!("row count exceeds maximum {MAX_ROWS}") }));
+            }
+            active_rows.push(std::mem::take(&mut current_row));
+            if r_end == Some(r) {
+                return Err(WindowStop::Done);
+            }
+        }
+        Ok(())
+    }) {
+        Ok(()) | Err(DelimitedVisitorError::Callback(WindowStop::Done)) => {}
+        Err(DelimitedVisitorError::Callback(WindowStop::Err(err))) => return Err(err),
+        Err(DelimitedVisitorError::Syntax(s)) => return Err(map_csv_scan_error(s)),
+    }
+
+    Ok(DelimitedWindowScan { skipped_rows, active_rows, max_raw_cols_in_active })
 }
 
 fn truncate_csv_utf8_to_bytes(s: &str, max_bytes: usize) -> &str {
@@ -684,5 +765,80 @@ pub fn collapse_merged_header_rows(rows: &[Vec<String>]) -> Vec<String> {
             }
             out
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{CellValue, ImportFilterSpec, MAX_DATA_SETS, SubcolumnMode, TableArchetype, TableKind};
+
+    use super::{CsvOptions, import_csv_sheets_with_filter};
+
+    #[test]
+    fn csv_filter_applies_col_window_before_max_cols_and_reserves_multi_subcolumn_x() {
+        // 1. Wide 320-column CSV exceeds `MAX_DATA_SETS` (256), but a 3-column `col_window` must succeed.
+        let mut wide = String::new();
+        for c in 0..320 {
+            if c > 0 {
+                wide.push(',');
+            }
+            wide.push_str(&format!("C{c}"));
+        }
+        wide.push('\n');
+        for r in 1..=3 {
+            for c in 0..320 {
+                if c > 0 {
+                    wide.push(',');
+                }
+                wide.push_str(&format!("{}", r * 1000 + c));
+            }
+            wide.push('\n');
+        }
+        let filter = ImportFilterSpec { col_window: Some((300, 302)), ..ImportFilterSpec::default() };
+        let res =
+            import_csv_sheets_with_filter("wide", "Wide", &wide, TableKind::Column, SubcolumnMode::Single, &CsvOptions::csv(), &filter, None, false)
+                .expect("col_window on 320-col CSV must succeed");
+        let ds = res.sheets.first().expect("one sheet");
+        let TableArchetype::Column(col) = &ds.archetype else { panic!("expected Column") };
+        assert_eq!(col.data_sets.len(), 3);
+        assert_eq!(col.data_sets.first().map(|c| c.title.as_str()), Some("C300"));
+        assert_eq!(col.data_sets.get(2).and_then(|c| c.cell(0, 0)).map(|c| c.value.clone()), Some(CellValue::Number(1302.0)));
+
+        // 2. `TableKind::Xy` with 3-subcolumn X (`X:Mean, X:SD, X:N`) and `MAX_DATA_SETS` Y columns must not fail `max_cols`.
+        let mut xy_csv = String::from("X:Mean,X:SD,X:N");
+        for i in 0..MAX_DATA_SETS {
+            xy_csv.push_str(&format!(",Y{i}"));
+        }
+        xy_csv.push_str("\n1,0.1,3");
+        for i in 0..MAX_DATA_SETS {
+            xy_csv.push_str(&format!(",{i}"));
+        }
+        xy_csv.push('\n');
+        let xy_res = import_csv_sheets_with_filter(
+            "xy-wide",
+            "XY Wide",
+            &xy_csv,
+            TableKind::Xy,
+            SubcolumnMode::Single,
+            &CsvOptions::csv(),
+            &ImportFilterSpec::default(),
+            None,
+            false,
+        )
+        .expect("XY with 3 X subcols + MAX_DATA_SETS Y cols must succeed");
+        let TableArchetype::Xy(xy) = &xy_res.sheets.first().expect("sheet").archetype else { panic!("expected Xy") };
+        assert_eq!(xy.data_sets.len(), MAX_DATA_SETS);
+    }
+
+    #[test]
+    fn csv_detect_handles_multiline_quoted_cells_and_cr_only_bounded_prefix() {
+        let multiline = "Name;Notes;Value\n\"A\";\"line1, with, commas\nline2, more, commas\";1,5\n\"B\";\"ok\";2,5\n";
+        let detected = CsvOptions::detect(multiline);
+        assert_eq!(detected.delimiter, ';', "multi-line quoted commas must not confuse delimiter detection");
+        assert_eq!(detected.decimal_separator, ',');
+
+        let cr_only = "X\tY\r1\t2\r3\t4\r";
+        let cr_detected = CsvOptions::detect(cr_only);
+        assert_eq!(cr_detected.delimiter, '\t');
     }
 }

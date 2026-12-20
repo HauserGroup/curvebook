@@ -1,6 +1,6 @@
 //! Clean-room `.pzfx` XML project importer and deterministic data-only exporter.
 //!
-//! Layer L3 OS-free `.pzfx` format crate. Governing spec: `docs/file-formats.md` and
+//! Layer L3 `.pzfx` format crate. Governing spec: `docs/file-formats.md` and
 //! `docs/evidence/interop-format-notes.md`.
 //!
 //! Submodules:
@@ -21,6 +21,8 @@
 pub mod export;
 pub mod import;
 pub(crate) mod richtext;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 
 pub use export::export_pzfx_file;
 pub use export::{

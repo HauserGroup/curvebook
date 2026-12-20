@@ -13,9 +13,6 @@ workspace = true
 
 [dependencies]
 crc32fast = { workspace = true }
-quick-xml = { workspace = true }
-curvebook-math = { workspace = true }
-curvebook-palette = { workspace = true }
 curvebook-platform = { workspace = true }
 curvebook-doc = { workspace = true }
 curvebook-format-core = { workspace = true }
@@ -27,6 +24,10 @@ serde_json = { workspace = true }
 
 [dev-dependencies]
 curvebook-chart = { workspace = true }
+curvebook-format-archive = { path = "../format-archive", features = ["test-support"] }
+curvebook-format-core = { path = "../format-core", features = ["test-support"] }
+curvebook-format-pzfx = { path = "../format-pzfx", features = ["test-support"] }
+curvebook-palette = { workspace = true }
 curvebook-testkit = { workspace = true }
 flate2 = { workspace = true }
 image = { workspace = true }

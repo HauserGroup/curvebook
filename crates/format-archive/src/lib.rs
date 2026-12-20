@@ -27,6 +27,8 @@ pub mod graphs;
 pub mod import;
 pub mod layouts;
 pub mod schema;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 
 pub use analyses::{
     ANALYSIS_MAPPINGS, AnalysisDesignKey, AnalysisMappingRow, AnalysisVerificationStatus, CACHED_PAIRWISE_LINKS, CACHED_SCALAR_LINKS,

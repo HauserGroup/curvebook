@@ -326,7 +326,7 @@ impl<'a> WorksheetParser<'a> {
                     if txt.is_empty() {
                         (Cell::empty(), false)
                     } else {
-                        date_time_kind = Some(XlsxDateFormatKind::DateOrDateTime);
+                        date_time_kind = Some(XlsxDateFormatKind::IsoText);
                         (Cell::text(txt.to_owned()), true)
                     }
                 }
@@ -406,10 +406,10 @@ impl<'a> WorksheetParser<'a> {
 
         let coord = (state.row, state.col);
         let is_new_coord = ws.insert_sparse_cell(coord, cell, max_sparse_bytes)?;
+        if is_new_coord && let Some(dk) = date_time_kind {
+            ws.date_time_cells.push((state.row, state.col, dk));
+        }
         if in_range {
-            if is_new_coord && let Some(dk) = date_time_kind {
-                ws.date_time_cells.push((state.row, state.col, dk));
-            }
             ws.max_row = Some(ws.max_row.map_or(state.row, |cur| cur.max(state.row)));
             ws.max_col = Some(ws.max_col.map_or(state.col, |cur| cur.max(state.col)));
         }
@@ -881,6 +881,7 @@ pub(super) fn format_a1_coord(row: usize, col: usize) -> String {
 pub(super) struct DateTimeWarningWindow {
     pub(super) date_1904: bool,
     pub(super) data_row_lo: usize,
+    pub(super) data_row_hi: usize,
     pub(super) col_lo: usize,
     pub(super) total_cols: usize,
 }
@@ -892,39 +893,55 @@ pub(super) fn emit_date_time_column_warning(
     headers: &[String],
     warnings: &mut Vec<ImportWarning>,
 ) {
-    let DateTimeWarningWindow { date_1904, data_row_lo, col_lo, total_cols } = window;
+    let DateTimeWarningWindow { date_1904, data_row_lo, data_row_hi, col_lo, total_cols } = window;
     if ws.date_time_cells.is_empty() {
         return;
     }
-    let mut cols: BTreeSet<usize> = BTreeSet::new();
-    for &(r, c, _) in &ws.date_time_cells {
-        if r >= data_row_lo && c >= col_lo && c < col_lo.saturating_add(total_cols) {
-            cols.insert(c - col_lo);
+    let mut serial_cols: BTreeSet<usize> = BTreeSet::new();
+    let mut iso_cols: BTreeSet<usize> = BTreeSet::new();
+    for &(r, c, kind) in &ws.date_time_cells {
+        if r >= data_row_lo && r < data_row_hi && c >= col_lo && c < col_lo.saturating_add(total_cols) {
+            match kind {
+                XlsxDateFormatKind::IsoText => {
+                    iso_cols.insert(c - col_lo);
+                }
+                XlsxDateFormatKind::DateOrDateTime | XlsxDateFormatKind::TimeOnly | XlsxDateFormatKind::LocaleDateOrTime => {
+                    serial_cols.insert(c - col_lo);
+                }
+            }
         }
     }
-    if cols.is_empty() {
-        return;
-    }
-    let col_names: Vec<String> = cols
-        .into_iter()
-        .map(|c_rel| {
-            headers
-                .get(c_rel)
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .map_or_else(|| format!("Column {}", excel_col_label(col_lo + c_rel)), str::to_owned)
-        })
-        .collect();
-    let epoch_note = if date_1904 {
-        "1904 date system (date serials normalized by +1462 days to the 1900 serial epoch)"
-    } else {
-        "1900 date system (numeric day/fraction serials)"
+    let format_cols = |cols: BTreeSet<usize>| -> String {
+        cols.into_iter()
+            .map(|c_rel| {
+                headers
+                    .get(c_rel)
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map_or_else(|| format!("Column {}", excel_col_label(col_lo + c_rel)), str::to_owned)
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
     };
-    warnings.push(ImportWarning::new(
-        ImportWarningKind::CoercedValue,
-        &sheet_info.name,
-        format!("worksheet `{}` imported Excel date/time column(s) ({}) using the {epoch_note}", sheet_info.name, col_names.join(", "),),
-    ));
+    if !serial_cols.is_empty() {
+        let epoch_note = if date_1904 {
+            "1904 date system (date serials normalized by +1462 days to the 1900 serial epoch)"
+        } else {
+            "1900 date system (numeric day/fraction serials)"
+        };
+        warnings.push(ImportWarning::new(
+            ImportWarningKind::CoercedValue,
+            &sheet_info.name,
+            format!("worksheet `{}` imported Excel date/time column(s) ({}) using the {epoch_note}", sheet_info.name, format_cols(serial_cols)),
+        ));
+    }
+    if !iso_cols.is_empty() {
+        warnings.push(ImportWarning::new(
+            ImportWarningKind::CoercedValue,
+            &sheet_info.name,
+            format!("worksheet `{}` imported ISO-8601 date/time column(s) ({}) as text", sheet_info.name, format_cols(iso_cols)),
+        ));
+    }
 }
 
 fn find_gap_cutoff(sorted_indices: &[usize], min_gap: usize) -> Option<usize> {

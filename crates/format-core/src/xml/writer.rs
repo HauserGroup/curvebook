@@ -83,13 +83,13 @@ impl XmlWriter {
 
     /// Open a new element with attributes emitted in the exact order given by `attrs`.
     pub fn start_element(&mut self, name: &str, attrs: &[(&str, &str)]) -> Result<(), FormatError> {
-        self.start_element_inner(name, attrs, false)
+        self.start_element_inner(name, attrs, false, false)
     }
 
     /// Open an inline element (suppressing indentation inside its subtree for mixed content such
     /// as rich-text `<b>` / `<sub>` / `<sup>` runs).
     pub fn start_inline_element(&mut self, name: &str, attrs: &[(&str, &str)]) -> Result<(), FormatError> {
-        self.start_element_inner(name, attrs, true)
+        self.start_element_inner(name, attrs, true, true)
     }
 
     /// Write a self-closing empty element (`<Name .../>`) with caller-ordered attributes.
@@ -222,7 +222,7 @@ impl XmlWriter {
                     }
                     let has_mixed_text = el.children.iter().any(|n| matches!(n, XmlNode::Text(_)));
                     if has_mixed_text {
-                        self.start_inline_element(&el.name, &attrs)?;
+                        self.start_element_inner(&el.name, &attrs, false, true)?;
                     } else {
                         self.start_element(&el.name, &attrs)?;
                     }
@@ -256,16 +256,27 @@ impl XmlWriter {
         self.finish().map(String::into_bytes)
     }
 
-    fn start_element_inner(&mut self, name: &str, attrs: &[(&str, &str)], inline: bool) -> Result<(), FormatError> {
+    fn start_element_inner(
+        &mut self,
+        name: &str,
+        attrs: &[(&str, &str)],
+        suppress_own_prefix: bool,
+        inline_children: bool,
+    ) -> Result<(), FormatError> {
         self.validate_element_open(name, attrs)?;
-        self.write_child_prefix(inline);
+        self.write_child_prefix(suppress_own_prefix);
         self.mark_root_or_child_element();
         self.write_open_tag_head(name, attrs);
         self.buf.push('>');
-        if inline {
+        if inline_children {
             self.inline_depth += 1;
         }
-        self.open_elements.push(OpenElementState { name: name.to_owned(), has_child_elements: false, has_text: false, started_inline: inline });
+        self.open_elements.push(OpenElementState {
+            name: name.to_owned(),
+            has_child_elements: false,
+            has_text: false,
+            started_inline: inline_children,
+        });
         Ok(())
     }
 
@@ -446,5 +457,33 @@ mod tests {
         let mut writer = XmlWriter::new();
         let err = writer.write_element(&cur).unwrap_err();
         assert!(matches!(err, FormatError::XmlParse { .. }));
+    }
+
+    #[test]
+    fn write_element_indents_text_bearing_and_mixed_children_on_own_lines() {
+        let tree = XmlElement {
+            name: String::from("Root"),
+            attrs: Vec::new(),
+            children: vec![
+                XmlNode::Element(XmlElement { name: String::from("Title"), attrs: Vec::new(), children: vec![XmlNode::Text(String::from("Hello"))] }),
+                XmlNode::Element(XmlElement {
+                    name: String::from("Mixed"),
+                    attrs: Vec::new(),
+                    children: vec![
+                        XmlNode::Text(String::from("Hi ")),
+                        XmlNode::Element(XmlElement {
+                            name: String::from("b"),
+                            attrs: Vec::new(),
+                            children: vec![XmlNode::Text(String::from("there"))],
+                        }),
+                    ],
+                }),
+                XmlNode::Element(XmlElement { name: String::from("Note"), attrs: Vec::new(), children: vec![XmlNode::Text(String::from("World"))] }),
+            ],
+        };
+        let mut writer = XmlWriter::with_indent("  ").expect("indent");
+        writer.write_element(&tree).expect("write");
+        let xml = writer.finish().expect("finish");
+        assert_eq!(xml, "<Root>\n  <Title>Hello</Title>\n  <Mixed>Hi <b>there</b></Mixed>\n  <Note>World</Note>\n</Root>");
     }
 }
