@@ -883,7 +883,7 @@ fn diverging_color_center_and_reverse_legend_order_roundtrip_and_validation() {
     let seq = ColorChannelMapping::continuous(0, ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, None);
     assert!(matches!(seq, ColorChannelMapping::Continuous { center: None, .. }));
 
-    // Pre-v16 diverging JSON without `center` deserializes to `center: None` (F2.11).
+    // Pre-v14 diverging JSON without `center` deserializes to `center: None` (F2.11).
     let legacy_json = serde_json::json!({
         "Continuous": {
             "column": 1,

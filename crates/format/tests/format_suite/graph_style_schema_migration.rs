@@ -41,7 +41,7 @@ fn styled_project() -> Result<ProjectDocument, Box<dyn std::error::Error>> {
 
 #[test]
 fn schema_v13_to_v14_backfills_figure_style_defaults_and_v14_round_trips() -> TestResult {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 18);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 14);
 
     // A v13 project carries none of the v14 fields; migration must open it with their defaults.
     let mut v13_doc = styled_project()?;
@@ -91,7 +91,7 @@ fn schema_v13_to_v14_backfills_figure_style_defaults_and_v14_round_trips() -> Te
 }
 
 #[test]
-fn schema_v14_to_v15_linear_replicate_fit_mode_round_trip_and_forward_refusal() -> TestResult {
+fn schema_v13_to_v14_linear_replicate_fit_mode_round_trip_and_forward_refusal() -> TestResult {
     use curvebook_doc::{AnalysisKind, AnalysisSpec, LinearRegressionSpec, ReplicateFitMode, ResultSheet, SubcolumnMode, XyTable};
 
     let mut doc = ProjectDocument::new("Linear Replicates")?;
@@ -102,21 +102,21 @@ fn schema_v14_to_v15_linear_replicate_fit_mode_round_trip_and_forward_refusal() 
     let spec = AnalysisSpec::new("res-lin", "xy-1", AnalysisKind::LinearRegression(lin))?;
     doc.add_result_sheet(ResultSheet::new(spec)?)?;
 
-    // 1. v14 archive omitting `replicate_fit_mode` migrates cleanly to v15 with default `IndividualReplicates`.
-    let mut v14_val = serde_json::to_value(&doc)?;
-    v14_val["schema_version"] = json!(14);
-    v14_val["result_sheets"][0]["analysis"]["kind"]["LinearRegression"]
+    // 1. v13 archive omitting `replicate_fit_mode` migrates cleanly to v14 with default `IndividualReplicates`.
+    let mut v13_val = serde_json::to_value(&doc)?;
+    v13_val["schema_version"] = json!(13);
+    v13_val["result_sheets"][0]["analysis"]["kind"]["LinearRegression"]
         .as_object_mut()
         .ok_or("LinearRegression object")?
         .remove("replicate_fit_mode");
-    let upgraded: ProjectDocument = serde_json::from_value(migrate_document_json(v14_val, 14)?)?;
+    let upgraded: ProjectDocument = serde_json::from_value(migrate_document_json(v13_val, 13)?)?;
     assert_eq!(upgraded.schema_version, CURRENT_SCHEMA_VERSION);
     let AnalysisKind::LinearRegression(migrated_lin) = &upgraded.result_sheets[0].analysis.kind else {
         return Err("expected LinearRegression".into());
     };
     assert_eq!(migrated_lin.replicate_fit_mode, ReplicateFitMode::IndividualReplicates);
 
-    // 2. v15 archive with `RowMeansOnly` round-trips losslessly through save + reopen.
+    // 2. v14 archive with `RowMeansOnly` round-trips losslessly through save + reopen.
     let reopened = open_project_bytes(&save_project_bytes(&doc)?)?;
     assert_eq!(reopened.schema_version, CURRENT_SCHEMA_VERSION);
     let AnalysisKind::LinearRegression(reopened_lin) = &reopened.result_sheets[0].analysis.kind else {
@@ -124,7 +124,7 @@ fn schema_v14_to_v15_linear_replicate_fit_mode_round_trip_and_forward_refusal() 
     };
     assert_eq!(reopened_lin.replicate_fit_mode, ReplicateFitMode::RowMeansOnly);
 
-    // 3. Forward refusal on CURRENT_SCHEMA_VERSION + 1.
+    // 3. Forward refusal on CURRENT_SCHEMA_VERSION + 1 (v15).
     let future = CURRENT_SCHEMA_VERSION + 1;
     let mut future_val = serde_json::to_value(&reopened)?;
     future_val["schema_version"] = json!(future);
@@ -134,29 +134,29 @@ fn schema_v14_to_v15_linear_replicate_fit_mode_round_trip_and_forward_refusal() 
 }
 
 #[test]
-fn schema_v16_to_v17_marker_shape_cycle_round_trip_and_forward_refusal() -> TestResult {
+fn schema_v13_to_v14_marker_shape_cycle_round_trip_and_forward_refusal() -> TestResult {
     use curvebook_palette::MarkerShape;
 
     let mut doc = styled_project()?;
     let custom_cycle = vec![MarkerShape::Diamond, MarkerShape::TriangleDown, MarkerShape::Cross];
     doc.graph_sheets[0].spec.figure_style.marker_role.shape_cycle = Some(custom_cycle.clone());
 
-    // 1. v16 archive omitting `shape_cycle` migrates cleanly to v17 with `shape_cycle == None`.
-    let mut v16_val = serde_json::to_value(&doc)?;
-    v16_val["schema_version"] = json!(16);
-    if let Some(mr) = v16_val["graph_sheets"][0]["spec"]["figure_style"]["marker_role"].as_object_mut() {
+    // 1. v13 archive omitting `shape_cycle` migrates cleanly to v14 with `shape_cycle == None`.
+    let mut v13_val = serde_json::to_value(&doc)?;
+    v13_val["schema_version"] = json!(13);
+    if let Some(mr) = v13_val["graph_sheets"][0]["spec"]["figure_style"]["marker_role"].as_object_mut() {
         mr.remove("shape_cycle");
     }
-    let upgraded: ProjectDocument = serde_json::from_value(migrate_document_json(v16_val, 16)?)?;
+    let upgraded: ProjectDocument = serde_json::from_value(migrate_document_json(v13_val, 13)?)?;
     assert_eq!(upgraded.schema_version, CURRENT_SCHEMA_VERSION);
     assert_eq!(upgraded.graph_sheets[0].spec.figure_style.marker_role.shape_cycle, None);
 
-    // 2. v17 archive with custom marker shape cycle round-trips losslessly through save + reopen.
+    // 2. v14 archive with custom marker shape cycle round-trips losslessly through save + reopen.
     let reopened = open_project_bytes(&save_project_bytes(&doc)?)?;
     assert_eq!(reopened.schema_version, CURRENT_SCHEMA_VERSION);
     assert_eq!(reopened.graph_sheets[0].spec.figure_style.marker_role.shape_cycle.as_deref(), Some(custom_cycle.as_slice()));
 
-    // 3. Forward refusal on v19 (CURRENT_SCHEMA_VERSION + 1).
+    // 3. Forward refusal on v15 (CURRENT_SCHEMA_VERSION + 1).
     let future = CURRENT_SCHEMA_VERSION + 1;
     let mut future_val = serde_json::to_value(&reopened)?;
     future_val["schema_version"] = json!(future);
@@ -166,7 +166,7 @@ fn schema_v16_to_v17_marker_shape_cycle_round_trip_and_forward_refusal() -> Test
 }
 
 #[test]
-fn schema_v17_to_v18_migrates_style_sentinels_and_preserves_explicit_overrides() -> TestResult {
+fn schema_v13_to_v14_migrates_style_sentinels_and_preserves_explicit_overrides() -> TestResult {
     let mut doc = styled_project()?;
     let spec = &mut doc.graph_sheets[0].spec;
     spec.series[0].y_error_bars = Some(curvebook_doc::ErrorBarSpec {
@@ -182,10 +182,10 @@ fn schema_v17_to_v18_migrates_style_sentinels_and_preserves_explicit_overrides()
         line_stroke_width_pt: false,
     };
 
-    // 1. Legacy v17 payload: default sentinels are stripped to None, non-default values become explicit.
-    let mut v17_val = serde_json::to_value(&doc)?;
-    v17_val["schema_version"] = json!(17);
-    let s0 = &mut v17_val["graph_sheets"][0]["spec"]["series"][0];
+    // 1. Legacy v13 payload: default sentinels are stripped to None, non-default values become explicit.
+    let mut v13_val = serde_json::to_value(&doc)?;
+    v13_val["schema_version"] = json!(13);
+    let s0 = &mut v13_val["graph_sheets"][0]["spec"]["series"][0];
     s0.as_object_mut().ok_or("series object")?.remove("style_overrides");
     s0["y_error_bars"] = json!({
         "metric": "ConfidenceInterval95",
@@ -203,11 +203,11 @@ fn schema_v17_to_v18_migrates_style_sentinels_and_preserves_explicit_overrides()
         "cap_width_pt": 4.0,
         "color": null
     });
-    v17_val["graph_sheets"][0]["spec"]["compact_letter_display"] = json!({
+    v13_val["graph_sheets"][0]["spec"]["compact_letter_display"] = json!({
         "result_sheet_id": "res-1",
         "offset_pt": 6.0
     });
-    v17_val["graph_sheets"][0]["spec"]["comparisons"] = json!([{
+    v13_val["graph_sheets"][0]["spec"]["comparisons"] = json!([{
         "result_sheet_id": "res-1",
         "group_a": 0,
         "group_b": 1,
@@ -218,7 +218,7 @@ fn schema_v17_to_v18_migrates_style_sentinels_and_preserves_explicit_overrides()
         "font_size_pt": 8.5,
         "bracket_step_pt": 12.0
     }]);
-    let upgraded: ProjectDocument = serde_json::from_value(migrate_document_json(v17_val, 17)?)?;
+    let upgraded: ProjectDocument = serde_json::from_value(migrate_document_json(v13_val, 13)?)?;
     assert_eq!(upgraded.schema_version, CURRENT_SCHEMA_VERSION);
     let up_s0 = &upgraded.graph_sheets[0].spec.series[0];
     let up_yeb = up_s0.y_error_bars.ok_or("y_error_bars")?;
@@ -232,14 +232,14 @@ fn schema_v17_to_v18_migrates_style_sentinels_and_preserves_explicit_overrides()
     assert_eq!(upgraded.graph_sheets[0].spec.compact_letter_display.as_ref().ok_or("cld")?.offset_pt, None);
     assert_eq!(upgraded.graph_sheets[0].spec.comparisons[0].bracket_step_pt, None);
 
-    // 2. Explicit v18 default-valued overrides survive save + reopen intact.
+    // 2. Explicit v14 default-valued overrides survive save + reopen intact.
     let reopened = open_project_bytes(&save_project_bytes(&doc)?)?;
     let r_s0 = &reopened.graph_sheets[0].spec.series[0];
     assert_eq!(r_s0.y_error_bars.ok_or("y_error_bars")?.stroke_width_pt, Some(1.0));
     assert!(r_s0.style_overrides.marker_size_pt);
     assert!(r_s0.style_overrides.marker_shape);
 
-    // 3. Forward refusal on v19.
+    // 3. Forward refusal on v15.
     let future = CURRENT_SCHEMA_VERSION + 1;
     let mut future_val = serde_json::to_value(&reopened)?;
     future_val["schema_version"] = json!(future);

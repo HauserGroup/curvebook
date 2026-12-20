@@ -1112,23 +1112,23 @@ fn save_project_bytes_borrows_assets_with_precomputed_crc_and_enforces_strict_ch
 }
 
 #[test]
-fn migrate_v15_to_v16_backfills_result_frozen_and_preserves_frozen_stale_roundtrip() {
+fn migrate_v13_to_v14_backfills_result_frozen_and_preserves_frozen_stale_roundtrip() {
     use super::{open_project_bytes, save_project_bytes};
     use curvebook_doc::{AnalysisKind, AnalysisSpec, DescriptiveSpec, ResultSheet, ResultStatus, SheetId};
 
-    let mut doc = ProjectDocument::new("Schema v16 Migration").unwrap();
+    let mut doc = ProjectDocument::new("Schema v14 Migration").unwrap();
     doc.add_data_sheet(test_col_sheet("d1", "Data 1", 10.0)).unwrap();
     let spec = AnalysisSpec::new(SheetId::new("r1"), SheetId::new("d1"), AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap();
     let mut rs = ResultSheet::new(spec).unwrap();
     rs.status = ResultStatus::UpToDate;
     doc.add_result_sheet(rs).unwrap();
 
-    // Simulate a v15 JSON payload lacking `frozen` on ResultSheet and `row_gutter_pt`/`col_gutter_pt` on LayoutSpec.
-    let mut v15_val = serde_json::to_value(&doc).unwrap();
-    v15_val["schema_version"] = serde_json::json!(15);
-    v15_val["result_sheets"][0].as_object_mut().unwrap().remove("frozen");
+    // Simulate a v13 JSON payload lacking `frozen` on ResultSheet and `row_gutter_pt`/`col_gutter_pt` on LayoutSpec.
+    let mut v13_val = serde_json::to_value(&doc).unwrap();
+    v13_val["schema_version"] = serde_json::json!(13);
+    v13_val["result_sheets"][0].as_object_mut().unwrap().remove("frozen");
 
-    let upgraded = super::migration::migrate_document_json(v15_val, 15).unwrap();
+    let upgraded = super::migration::migrate_document_json(v13_val, 13).unwrap();
     assert_eq!(upgraded["schema_version"], serde_json::json!(CURRENT_SCHEMA_VERSION));
     assert_eq!(upgraded["result_sheets"][0]["frozen"], serde_json::json!(false));
     let decoded: ProjectDocument = serde_json::from_value(upgraded).unwrap();

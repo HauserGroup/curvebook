@@ -280,7 +280,7 @@ fn doc_content_equal(a: &curvebook_doc::ProjectDocument, b: &curvebook_doc::Proj
 
 /// Round-trip equality for `A -> B -> A` sweeps: keeps all visual fields strict while ignoring
 /// `style_overrides` bits (explicitly clicking back to a default shape intentionally pins it
-/// under schema v18 so graph-level style roles will not clobber the user's explicit selection).
+/// under schema v14 so graph-level style roles will not clobber the user's explicit selection).
 fn doc_round_trip_equal(a: &curvebook_doc::ProjectDocument, b: &curvebook_doc::ProjectDocument) -> bool {
     let norm_graphs = |gs: &[curvebook_doc::GraphSheet]| -> Vec<curvebook_doc::GraphSheet> {
         gs.iter()

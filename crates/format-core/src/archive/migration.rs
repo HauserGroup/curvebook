@@ -56,10 +56,6 @@ const MIGRATION_STEPS: &[VersionStep] = &[
     VersionStep { from_version: 11, apply: migrate_v11_to_v12 },
     VersionStep { from_version: 12, apply: migrate_v12_to_v13 },
     VersionStep { from_version: 13, apply: migrate_v13_to_v14 },
-    VersionStep { from_version: 14, apply: migrate_v14_to_v15 },
-    VersionStep { from_version: 15, apply: migrate_v15_to_v16 },
-    VersionStep { from_version: 16, apply: migrate_v16_to_v17 },
-    VersionStep { from_version: 17, apply: migrate_v17_to_v18 },
 ];
 
 const _: () = assert!(MIGRATION_STEPS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -112,10 +108,6 @@ result_sheet_migration_step!(
     migrate_v5_to_v6 => 6,
     migrate_v6_to_v7 => 7,
     migrate_v12_to_v13 => 13,
-    migrate_v13_to_v14 => 14,
-    migrate_v14_to_v15 => 15,
-    migrate_v15_to_v16 => 16,
-    migrate_v16_to_v17 => 17,
 );
 
 fn strip_legacy_error_bar_sentinels(eb: &mut serde_json::Value) {
@@ -133,8 +125,8 @@ fn strip_legacy_error_bar_sentinels(eb: &mut serde_json::Value) {
     }
 }
 
-fn migrate_v17_to_v18(value: &mut serde_json::Value) -> Result<(), FormatError> {
-    migrate_result_sheet_step(value, 18);
+fn migrate_v13_to_v14(value: &mut serde_json::Value) -> Result<(), FormatError> {
+    migrate_result_sheet_step(value, 14);
     let Some(graph_sheets) = value.get_mut("graph_sheets").and_then(serde_json::Value::as_array_mut) else {
         return Ok(());
     };
