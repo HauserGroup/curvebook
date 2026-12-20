@@ -4,18 +4,11 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
+use crate::prelude::*;
 use std::fs;
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, ErrorCode, MultipleRowTestsSpec, MultiplicityMethod, MultiplicitySpec, ProjectDocument, ResultSheet, ResultStatus,
-    SheetId,
-};
-use curvebook_engine::{ExternalPathPolicy, Session};
 use curvebook_format::recovery::{CrashRecoveryJournal, MemoryJournalBackend};
 use curvebook_format::{ZipArchive, open_project_bytes, save_project_bytes};
-use serde_json::json;
-
-use super::common::TempDir;
 
 const ALPHA1_COMPAT_BYTES: &[u8] = include_bytes!("../../../format/tests/fixtures/compat/alpha.1/project.curvebook");
 const ALPHA2_COMPAT_BYTES: &[u8] = include_bytes!("../../../format/tests/fixtures/compat/alpha.2/project.curvebook");
@@ -202,11 +195,9 @@ fn alpha3_multiple_row_t_tests_dunnett_and_control_column_normalizes_on_load_for
 
 mod alpha1_project_upgrade {
     use crate::common;
+    use crate::prelude::*;
     use common::TempDir;
-    use curvebook_doc::{AnalysisKind, CURRENT_SCHEMA_VERSION, ResultStatus, SheetId};
-    use curvebook_engine::{ExternalPathPolicy, Session};
     use curvebook_format::ZipArchive;
-    use serde_json::{Value, json};
     use std::fs;
 
     const ALPHA1_PROJECT: &[u8] = include_bytes!("../fixtures/r14_6/alpha1-upgrade.curvebook");
@@ -253,11 +244,6 @@ mod alpha1_project_upgrade {
         let res = session.document().result_sheet(&SheetId::new(sheet)).unwrap_or_else(|| panic!("result sheet `{sheet}`"));
         assert_eq!(res.status, ResultStatus::UpToDate, "`{sheet}` must be up to date");
         res.scalars.iter().map(|s| (s.key.clone(), s.value)).collect()
-    }
-
-    fn scalar(session: &Session, sheet: &str, key: &str) -> f64 {
-        let res = session.document().result_sheet(&SheetId::new(sheet)).unwrap_or_else(|| panic!("result sheet `{sheet}`"));
-        res.lookup_scalar(key, None).unwrap_or_else(|| panic!("`{sheet}` scalar `{key}`"))
     }
 
     fn assert_rel(actual: f64, expected: f64, rel_tol: f64, label: &str) {
@@ -308,13 +294,13 @@ mod alpha1_project_upgrade {
         }
 
         // 3. Alpha.1's cached results load as written (F = 224, MS residual = 2/3; Zar §10.1 by hand).
-        assert_rel(scalar(&session, "res-anova", "F"), 224.0, 1e-9, "cached Alpha.1 F");
-        assert_rel(scalar(&session, "res-anova", "MS residual"), 2.0 / 3.0, 1e-9, "cached Alpha.1 MS residual");
+        assert_rel(lookup_scalar(&session, "res-anova", "F"), 224.0, 1e-9, "cached Alpha.1 F");
+        assert_rel(lookup_scalar(&session, "res-anova", "MS residual"), 2.0 / 3.0, 1e-9, "cached Alpha.1 MS residual");
 
         // 4. Edit source cells: linked analyses and graphs recompute.
         let col_svg_before = graph_svg(&mut session, "g-col");
         let xy_svg_before = graph_svg(&mut session, "g-xy");
-        let fit_logec50_before = scalar(&session, "res-fit", "LogEC50");
+        let fit_logec50_before = lookup_scalar(&session, "res-fit", "LogEC50");
         apply_edits(&mut session);
 
         // Group A becomes [12, 10, 11, 10]: means 10.75, 14, 22; grand mean 187/12.
@@ -322,10 +308,10 @@ mod alpha1_project_upgrade {
         let grand = 187.0 / 12.0;
         let ss_between = 4.0 * [10.75_f64, 14.0, 22.0].iter().map(|m| (m - grand).powi(2)).sum::<f64>();
         let expected_f = (ss_between / 2.0) / (6.75 / 9.0);
-        assert_rel(scalar(&session, "res-anova", "F"), expected_f, 1e-9, "edited F");
-        assert_rel(scalar(&session, "res-anova", "MS residual"), 0.75, 1e-9, "edited MS residual");
+        assert_rel(lookup_scalar(&session, "res-anova", "F"), expected_f, 1e-9, "edited F");
+        assert_rel(lookup_scalar(&session, "res-anova", "MS residual"), 0.75, 1e-9, "edited MS residual");
         assert!(
-            (scalar(&session, "res-fit", "LogEC50") - fit_logec50_before).abs() > 1e-3,
+            (lookup_scalar(&session, "res-fit", "LogEC50") - fit_logec50_before).abs() > 1e-3,
             "editing xy1 must refit res-fit (LogEC50 stayed {fit_logec50_before})"
         );
         let col_svg_after = graph_svg(&mut session, "g-col");
@@ -361,14 +347,13 @@ mod alpha1_project_upgrade {
 }
 
 mod deprecation_and_migration {
-    use crate::common::{assert_bad_inputs, err_cmd, ok_cmd};
+    use crate::prelude::*;
+    use curvebook_engine::ErrorCode;
     use curvebook_engine::cmd::registry;
-    use curvebook_engine::{Caller, ErrorCode, Session};
     use curvebook_format::{
         BATCH_SCHEMA_V1, CURRENT_JOURNAL_VERSION, JournalBackend, JournalOpRecord, MemoryJournalBackend, compute_record_crc32,
         normalize_batch_manifest_v1, normalize_batch_manifest_v1_with_warnings, normalize_command_params_in_place,
     };
-    use serde_json::{Value, json};
     use std::sync::atomic::AtomicBool;
 
     #[test]

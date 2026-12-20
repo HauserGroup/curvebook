@@ -1,17 +1,10 @@
 //! Human-path desktop GUI regressions for 2-way RM ANOVA Geisser–Greenhouse / Huynh–Feldt
 //! sphericity (`R23.4`) and standalone `RowStatistics` / `FractionOfTotal` (`R23.3`).
 
+use crate::prelude::*;
 use curvebook_doc::{
-    AnalysisKind, Cell, ColumnDesignHint, ColumnTable, DataSheet, FactorialAnovaSpec, FractionDenominator, FractionOfTotalSpec, GroupedTable,
-    ProjectDocument, ProportionCiMethod, RepeatedMeasuresDesign, ResultStatus, RmSphericityCorrection, RowStatisticsSpec, RowSummaryKind, SheetId,
-    SubcolumnMode, TableArchetype,
+    FractionDenominator, FractionOfTotalSpec, ProportionCiMethod, RepeatedMeasuresDesign, RmSphericityCorrection, RowStatisticsSpec, RowSummaryKind,
 };
-use curvebook_engine::Session;
-use curvebook_ui_egui::UiApp;
-use serde_json::json;
-
-use crate::common::{set_textbox, sync_app_to_driver};
-use crate::helpers::make_commit_driver;
 
 type BoxRes = Result<(), Box<dyn std::error::Error>>;
 

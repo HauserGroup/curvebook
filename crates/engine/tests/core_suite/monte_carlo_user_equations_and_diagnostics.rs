@@ -6,11 +6,8 @@
 //! - Atomic `UserEquationLibrary` (`list`/`get`/`save`/`delete`/`cloneBuiltinEquation`, `[Constraints]`/`[Transforms]`, `--workdir` confinement, `fit.run` resolution)
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::prelude::*;
 use std::sync::atomic::AtomicBool;
-
-use curvebook_doc::{Cell, CellCoord, ErrorCode, InfoSheet, ResultStatus, SheetId, TableArchetype, VariableRole, VariableSource};
-use curvebook_engine::{Caller, ExternalPathPolicy, Session};
-use serde_json::{Value, json};
 
 use super::common::{
     TempDir, approx_eq, assert_err_code, cell_num, col_sheet, decode_base64, grouped_rep_sheet, mv_sheet, ok_cmd, rs, scalar, session_with,

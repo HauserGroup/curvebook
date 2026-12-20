@@ -3,58 +3,36 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use crate::common::{
-    PNG_SIGNATURE, ShellTestState, TestRes, assert_clean_parity, ensure, make_shell_driver, png_dimensions, seed_column_doc, seed_xy_doc,
-    widget_center,
-};
-use crate::helpers::{add_init_graph, build_mv_sheet, new_shell_app, run_cmd, select_sheet_app_synced as select_sheet};
+use crate::helpers::select_sheet_app_synced as select_sheet;
 use crate::human_wf_common::workflow_run::{LiveEditExpectation, LiveEditTarget, ReferenceSpec, WorkflowRun};
 use crate::human_wf_common::{EguiWfHarness, assert_input_to_paint_budget, assert_zero_shortcut_compliance, default_viewport};
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, ColorChannelMapping, ColumnDesignHint, ColumnTable, ConstantValue, DataSheet, ErrorBarSpec, ErrorCode,
-    GraphKind, GraphSheet, GraphicalDataObject, InfoSheet, LayoutItem, LayoutSheet, LayoutSpec, MultiplicityMethod, MultivariateGraphEncoding,
-    MultivariatePlotMode, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, ProjectDocument, RectPt, ResultCell, ResultStatus, ResultTab,
-    ResultTabKind, SheetId, SizeChannelMapping, SummaryMeasure, TableArchetype, TableKind, VariableRole,
-};
-use curvebook_palette::{MarkerFillMode, MarkerShape, MarkerStyle, PaletteId};
+use crate::prelude::*;
+use curvebook_doc::{ErrorBarSpec, MultivariateGraphEncoding, MultivariatePlotMode};
+use curvebook_palette::{MarkerFillMode, MarkerShape, MarkerStyle};
 use curvebook_platform::sync::RwLock;
 use curvebook_testkit::wf_datasets;
 use curvebook_text::parse_markup;
-use curvebook_tools::GridCellCoord;
-use curvebook_ui_egui::dialogs_canvas::{ActiveDialog, ActiveInspector};
-use curvebook_ui_egui::egui_shell::canvas_view::{CanvasViewContext, CanvasViewEguiState, render_canvas_view};
+use curvebook_ui_egui::dialogs_canvas::ActiveInspector;
 use curvebook_ui_egui::egui_shell::driver::{
-    AccessKitRoleBounds, BETA_LOCALE_CODES, EguiHumanPathDriver, EllipsisLabelInput, TextBleedPolicy, accesskit_accessible_name,
-    build_driver_font_definitions, check_role_bounds_scrollbar_non_overlap, collect_tooltip_texts_from_accesskit, render_tracked_label,
+    AccessKitRoleBounds, EllipsisLabelInput, check_role_bounds_scrollbar_non_overlap, collect_tooltip_texts_from_accesskit, render_tracked_label,
     verify_egui_frame_parity,
 };
 use curvebook_ui_egui::egui_shell::fonts::{FontDiscoveryConfig, build_egui_font_definitions_with_config};
 use curvebook_ui_egui::egui_shell::inspect_bridge::{
-    build_ui_tree_snapshot_from_egui, check_accesskit_scrollbar_non_overlap, clipped_rect_to_bounds_px, logical_pt_to_physical_px,
-    physical_px_to_logical_pt, render_egui_shell_frame, render_minimal_shell_and_about,
+    build_ui_tree_snapshot_from_egui, clipped_rect_to_bounds_px, logical_pt_to_physical_px, physical_px_to_logical_pt, render_minimal_shell_and_about,
 };
-use curvebook_ui_egui::egui_shell::rasterizer::EguiSoftwareRasterizer;
+use curvebook_ui_egui::egui_shell::ui_kit;
 use curvebook_ui_egui::egui_shell::ui_kit::{
-    self, ButtonSpec, ButtonWidth, UnderlineTabSpec, icon_button, primary_button, secondary_button, underline_tab_bar,
+    ButtonSpec, ButtonWidth, UnderlineTabSpec, icon_button, primary_button, secondary_button, underline_tab_bar,
 };
 use curvebook_ui_egui::egui_shell::widgets::{check, section_toggle};
-use curvebook_ui_egui::egui_shell::{
-    EguiShellViewState, FrameInspectEntryInput, FrameInspectMeta, GeometryStamp, LayoutMetrics, PendingUiIntents, Tokens, UiIntent, UiIntentOutcome,
-};
-use curvebook_ui_egui::i18n::{LOCALES, all_keys, is_rtl_locale, missing_translations, normalize_locale, tr, try_tr};
-use curvebook_ui_egui::inspect::{ScreenshotRegionTarget, ZLayer};
-use curvebook_ui_egui::interaction::{KeyModifiers, ViewportMetrics};
+use curvebook_ui_egui::egui_shell::{FrameInspectEntryInput, GeometryStamp, UiIntentOutcome};
+use curvebook_ui_egui::i18n::{all_keys, normalize_locale, try_tr};
 use curvebook_ui_egui::text_bridge::{DesktopTextMeasurer, TextMeasurer, UiTextStyle};
-use curvebook_ui_egui::theme::{FontBook, UiThemeMode, UiThemeSpec};
-use curvebook_ui_egui::{
-    DEFAULT_UI_SCALE, MAX_UI_SCALE, MIN_UI_SCALE, RenderTargetSpec, UiApp, dispatch_gui_action, inspect_ui_tree_for_metrics,
-    migrate_preferences_value_with_ui_scale,
-};
-use egui::{Pos2, Vec2};
+use curvebook_ui_egui::theme::FontBook;
+use curvebook_ui_egui::{DEFAULT_UI_SCALE, MAX_UI_SCALE, MIN_UI_SCALE, inspect_ui_tree_for_metrics, migrate_preferences_value_with_ui_scale};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use serde_json::json;
-use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 // ===========================================================================

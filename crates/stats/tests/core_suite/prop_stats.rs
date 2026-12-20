@@ -2,12 +2,13 @@
 //! and algebraic identities across `curvebook-stats`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::common::{assert_all_sheet_numbers_finite, cell_ci_finite, cell_num, run_kind, tab_by_id};
+use crate::prelude::*;
 use curvebook_doc::{
     AnalysisKind, Cell, ClusterDistance, CoxTieMethod, DataSheet, GlmDispersionMode, GlmFamily, GlmSpec, KMeansAlgorithm, MultipleVariablesTable,
     RegressionCiMethod, SheetId, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, SurvivalPowerMethod, TableArchetype,
 };
 use curvebook_math::sum::SummaryMoments;
-use curvebook_math::{ConfidenceLevel, DenseMatrix};
 use curvebook_stats::anova::ordinary_one_way_anova;
 use curvebook_stats::categorical::fisher_exact_2x2;
 use curvebook_stats::column::{normality_battery, one_sample_t_test, one_sample_wilcoxon, summarize_column};
@@ -19,10 +20,7 @@ use curvebook_stats::regression::{multiple_linear_regression, multiple_logistic_
 use curvebook_stats::roc::{RocCiMethod, roc_curve_analysis};
 use curvebook_stats::survival::{CoxSubject, cox_ph_regression};
 use curvebook_stats::two_group::{mann_whitney_u, paired_t_test, unpaired_t_test};
-use curvebook_testkit::assert_approx_eq;
 use proptest::prelude::*;
-
-use crate::common::{assert_all_sheet_numbers_finite, cell_ci_finite, cell_num, run_kind, tab_by_id};
 
 fn non_constant_vec(min_len: usize, max_len: usize) -> impl Strategy<Value = Vec<f64>> {
     prop::collection::vec(-100.0_f64..100.0_f64, min_len..=max_len).prop_filter("non-constant finite sample", |v| {

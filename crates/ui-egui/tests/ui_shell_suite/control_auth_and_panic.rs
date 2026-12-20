@@ -1,12 +1,11 @@
 //! Regression tests for `R1-S10-02` (HTTP/auth enforcement) and `R1-S10-03` (control panic guard).
 
+use crate::prelude::*;
 use std::io::{BufReader, Cursor};
 
 use curvebook_ui_egui::{
-    CONTROL_HTTP_FORBIDDEN_RESPONSE, UiApp, UiAppRollbackSnapshot, handle_control_line, is_http_request_line,
-    serve_control_stream_with_quit_and_token,
+    CONTROL_HTTP_FORBIDDEN_RESPONSE, UiAppRollbackSnapshot, handle_control_line, is_http_request_line, serve_control_stream_with_quit_and_token,
 };
-use serde_json::{Value, json};
 
 #[test]
 fn http_methods_and_markers_return_403_and_execute_no_body_lines() -> Result<(), Box<dyn std::error::Error>> {

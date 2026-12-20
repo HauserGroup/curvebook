@@ -4,27 +4,13 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use curvebook_doc::{
-    Cell, CellCoord, ColumnDesignHint, ColumnTable, DataSheet, MultipleVariablesTable, ProjectDocument, SheetId, SubcolumnMode, TableArchetype,
-    TableKind, VariableRole,
-};
-use curvebook_engine::Session;
+use crate::prelude::*;
 use curvebook_format::{CsvOptions, import_csv_to_datasheet};
-use curvebook_render::RenderTargetSpec;
-use curvebook_tools::GridCellCoord;
 use curvebook_tools::grid::parse_tsv_clipboard_for_sheet;
-use curvebook_ui_egui::control_io::dispatch_gui_action;
+use curvebook_ui_egui::egui_shell::color32_to_rgba8;
 use curvebook_ui_egui::egui_shell::data_grid::{GridInlineEditTarget, commit_standard_inline_edit};
-use curvebook_ui_egui::egui_shell::driver::accesskit_accessible_name;
 use curvebook_ui_egui::egui_shell::ui_kit::placeholder_text_color;
-use curvebook_ui_egui::egui_shell::{PendingUiIntents, Tokens, color32_to_rgba8};
 use curvebook_ui_egui::inspect::UiTreeSnapshot;
-use curvebook_ui_egui::theme::{UiThemeMode, UiThemeSpec};
-use curvebook_ui_egui::{ScreenshotRegionTarget, UiApp, ViewportMetrics};
-use serde_json::json;
-
-use super::helpers::exec;
-use crate::common::{ShellTestState, TestRes, make_shell_driver_with_state};
 
 fn ensure(cond: bool, msg: impl Into<String>) -> TestRes {
     if cond { Ok(()) } else { Err(msg.into()) }

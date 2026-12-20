@@ -4,18 +4,10 @@
 //! Desktop UI tests for one-way MANOVA, competing-risks CIF, Cochran–Mantel–Haenszel,
 //! Scheffé post-hoc comparisons, and Gardner–Altman dual-axis estimation plot wiring.
 
-use super::common;
+use crate::prelude::*;
 
-use curvebook_doc::{
-    AnalysisKind, Cell, CmhSpec, ColumnDesignHint, CompetingRisksSpec, ContingencyTable, DataSheet, DiagnosticPlotKind, GraphKind, ManovaSpec,
-    MultiplicityMethod, ProjectDocument, SheetId, TableArchetype, TableKind,
-};
-use curvebook_engine::Session;
-use curvebook_ui_egui::UiApp;
-use curvebook_ui_egui::dialogs_canvas::{ANALYSIS_CATALOG, ActiveDialog, GRAPH_TYPE_OPTIONS, default_analysis_kind_for_id};
-use curvebook_ui_egui::interaction::ViewportMetrics;
-
-use common::{make_shell_driver, seed_column_doc};
+use curvebook_doc::{CmhSpec, CompetingRisksSpec, ManovaSpec};
+use curvebook_ui_egui::dialogs_canvas::GRAPH_TYPE_OPTIONS;
 
 #[test]
 fn advanced_stats_catalog_and_estimation_graph_type_registered() {

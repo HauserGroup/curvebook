@@ -14,19 +14,17 @@
 //! Passing & Bablok (*J Clin Chem Clin Biochem* 1983); Kaplan & Meier (1958); Breslow (1972) / Cox (1972) baseline hazard.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::prelude::*;
 use curvebook_doc::{
     AnalysisKind, BlandAltmanSpec, Cell, ColumnDesignHint, CoxTieMethod, DescriptiveSpec, LevelOrderKind, LevelOrderSpec, MultipleRowTestsSpec,
     MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod, PassingBablokSpec, ResultCell, ResultTabKind, SheetId, SubcolumnMode,
     SurvivalAnalysisSpec, TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableRole,
 };
-use curvebook_math::ConfidenceLevel;
 use curvebook_math::dist::{norm_two_sided_isf, student_t_two_sided_p, studentized_range_sf};
 use curvebook_stats::column::qq_expected_quantiles;
 use curvebook_stats::multiplicity::{MultiplicityProcedure, adjust_benjamini_hochberg};
 use curvebook_stats::survival::{compare_survival_curves, kaplan_meier_curve};
 use curvebook_stats::two_group::{bland_altman, mann_whitney_u, paired_t_test, unpaired_t_test, welch_t_test};
-use curvebook_stats::{StatsError, run_analysis};
-use curvebook_testkit::assert_approx_eq;
 
 use crate::common::{
     cell_num, cell_p, col_sheet, col_sheet_hint, grouped_sheet, mv_cells_sheet, mv_num_sheet, obs, run_kind, scalar as scalar_by_key, spec_for,

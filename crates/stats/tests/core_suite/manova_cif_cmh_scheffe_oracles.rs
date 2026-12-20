@@ -9,20 +9,17 @@
 //! Gray's test size is also checked against Gray (1988, Ann. Statist. 16(3), Section 4, Table 1)
 //! by rerunning the paper's null simulation design (`tests/oracles/gray_1988_simulation.json`).
 
+use crate::prelude::*;
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, FactorialAnovaSpec, FactorialComparisonFamilyMode, GroupedTable,
     MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod, SheetId, SubcolumnMode, TableArchetype,
     VariableRole,
 };
-use curvebook_math::ConfidenceLevel;
 use curvebook_stats::multiplicity::{GroupComparisonInput, compare_groups_pairwise_with_confidence};
-use curvebook_stats::run_analysis;
 use curvebook_testkit::assert_close;
-use curvebook_testkit::oracle::CaseFile;
 
 fn load_manova_cmh_cif_oracles() -> CaseFile {
-    CaseFile::from_json_str("crates/stats/tests/oracles/manova_cmh_cif_oracles.json", include_str!("../oracles/manova_cmh_cif_oracles.json"))
-        .expect("valid R 4.6.1 MANOVA/CMH/CIF oracle case file")
+    oracle_file!("crates/stats/tests/oracles/manova_cmh_cif_oracles.json", "manova_cmh_cif_oracles.json")
 }
 
 // ============================================================================

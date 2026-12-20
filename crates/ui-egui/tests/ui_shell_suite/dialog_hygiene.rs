@@ -3,28 +3,14 @@
 
 //! Dialog hygiene (`I5.6`–`I5.9`, `V7.4`), specialist staging, and slip-resistant destructive actions (`I4.5`, `I5.2`, `R36.5`).
 
-use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use crate::prelude::*;
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, ColumnDesignHint, ColumnTable, DataSheet, FactorialAnovaSpec, MultipleRowTestsSpec, MultiplicityMethod,
-    NonlinearFitSpec, OneWayAnovaSpec, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, TwoGroupSpec, XyTable,
-};
-use curvebook_engine::Session;
-use curvebook_ui_egui::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
+use curvebook_doc::MultipleRowTestsSpec;
+use curvebook_ui_egui::egui_shell::ActionRank;
 use curvebook_ui_egui::egui_shell::app_modals::{WriteConflictKind, WriteConflictPrompt};
-use curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver;
 use curvebook_ui_egui::egui_shell::inspect_bridge::inspect_live_egui_snapshot;
-use curvebook_ui_egui::egui_shell::ui_kit::{self, SegmentedOption};
-use curvebook_ui_egui::egui_shell::{ActionRank, FrameInspectMeta, Tokens};
-use curvebook_ui_egui::inspect::{ScreenshotRegionTarget, ZLayer};
-use curvebook_ui_egui::interaction::ViewportMetrics;
-use curvebook_ui_egui::theme::{UiThemeMode, UiThemeSpec};
-use curvebook_ui_egui::{RenderTargetSpec, UiApp};
-use egui::{Key, Modifiers, Pos2, Rect, Vec2};
-use serde_json::json;
-
-use crate::common::{ShellTestState, TestRes, fill_col_values, make_doc_driver};
+use curvebook_ui_egui::egui_shell::ui_kit;
+use curvebook_ui_egui::egui_shell::ui_kit::SegmentedOption;
 
 fn seed_dialog_hygiene_doc() -> ProjectDocument {
     let mut doc = ProjectDocument::new("Dialog Hygiene Fixtures").expect("project");
@@ -107,20 +93,6 @@ fn audit_dialog_inspect_sec91(app: &UiApp, label: &str) {
                 node.widget_id,
                 node.role
             );
-        }
-    }
-}
-
-fn scroll_modal_until_visible(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, widget_id: &str) {
-    if driver.frame_meta().find_by_widget_id(widget_id).is_some() {
-        return;
-    }
-    if let Some(dlg_rect) = driver.state().dialog_rect_pt {
-        for _ in 0..8 {
-            let _ = driver.wheel_at(dlg_rect.center(), Vec2::new(0.0, -180.0));
-            if driver.frame_meta().find_by_widget_id(widget_id).is_some() {
-                return;
-            }
         }
     }
 }

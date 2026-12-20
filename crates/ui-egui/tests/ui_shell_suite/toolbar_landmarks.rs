@@ -4,15 +4,10 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use crate::prelude::*;
 use std::collections::BTreeMap;
 
-use curvebook_ui_egui::UiApp;
-use curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver;
 use curvebook_ui_egui::egui_shell::frame_meta::ToolbarGridMark;
-use egui::{Key, Modifiers, Rect, Shape};
-use serde_json::{Value, json};
-
-use crate::common::{ShellFixture, ShellTestState, TestRes};
 
 const LEFT_LANDMARK_CAPTIONS: [&str; 4] = ["toolbar.group.home", "toolbar.group.file", "toolbar.group.undo", "toolbar.group.clipboard"];
 
@@ -52,19 +47,6 @@ const RIGHT_LANDMARK_STATIC_BUTTONS: [&str; 12] = [
     "toolbar.brand_mark",
 ];
 
-fn app_for_context(base: &UiApp, sheet_opt: Option<&str>, host_draws_menu_bar: bool) -> Result<UiApp, String> {
-    let mut app = if let Some(sid) = sheet_opt {
-        let mut cloned = base.clone();
-        cloned.execute_command("sheet.select", json!({ "sheet_id": sid })).map_err(|e| e.to_string())?;
-        cloned
-    } else {
-        UiApp::new()
-    };
-    app.host_draws_menu_bar = host_draws_menu_bar;
-    app.sync_views();
-    Ok(app)
-}
-
 fn caption_map(driver: &EguiHumanPathDriver<'_, ShellTestState>) -> BTreeMap<&'static str, Rect> {
     let mut out = BTreeMap::new();
     for mark in &driver.frame_meta().toolbar_grid {
@@ -73,10 +55,6 @@ fn caption_map(driver: &EguiHumanPathDriver<'_, ShellTestState>) -> BTreeMap<&'s
         }
     }
     out
-}
-
-fn widget_rect(driver: &EguiHumanPathDriver<'_, ShellTestState>, wid: &str) -> Result<Rect, String> {
-    driver.frame_meta().find_by_widget_id(wid).map(|e| e.clipped_rect).ok_or_else(|| format!("missing widget `{wid}`"))
 }
 
 fn export_primary_rect(driver: &EguiHumanPathDriver<'_, ShellTestState>) -> Result<Rect, String> {

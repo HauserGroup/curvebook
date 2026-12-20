@@ -4,17 +4,11 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use curvebook_doc::SheetId;
-use curvebook_ui_egui::UiApp;
-use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
+use crate::prelude::*;
 use curvebook_ui_egui::egui_shell::canvas_view::InlineTextBoxEditState;
-use curvebook_ui_egui::egui_shell::driver::build_driver_font_definitions;
 use curvebook_ui_egui::egui_shell::top_chrome::collect_in_window_menu_sections;
 use curvebook_ui_egui::menus::curated_menu_bar;
-use egui::{Key, Modifiers, PointerButton, Pos2, pos2, vec2};
-use serde_json::json;
-
-use crate::common::{ShellFixture, run_shell_raw_frame, settle_shell_raw_frames};
+use egui::PointerButton;
 
 fn key_event(key: Key, pressed: bool) -> egui::Event {
     egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }

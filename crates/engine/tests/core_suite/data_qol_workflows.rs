@@ -1,13 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, CellCoord, MAX_SHEETS_PER_PROJECT, MultipleRowTestsSpec, MultiplicityMethod, MultiplicitySpec, MultivariateSpec,
-    ProjectDocument, ResultSheet, ResultStatus, SheetId, TableArchetype, TableKind, TransformAnalysisSpec,
-};
-use curvebook_engine::Session;
+use crate::prelude::*;
 use curvebook_format::is_unpacked_project_dir;
 use curvebook_transform::{PlateGeometry, PlateMapTemplate, PlateWellRole};
-use serde_json::{Value, json};
 
 use super::common::{
     TempDir, assert_bad_inputs, cell_num, cell_val, col_sheet, ds, err_cmd, ok_cmd, rs, run_cmds, session_with, tab_metric, xy_sheet,

@@ -4,25 +4,11 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, CellCoord, CellValue, ChecklistItem, ChecklistStatus, ColumnDesignHint, ColumnTable, ConstantValue, DataSheet,
-    GraphAnnotation, GraphKind, GraphSheet, GroupedTable, InfoConstant, InfoSheet, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec,
-    ProjectDocument, RectPt, RemediationKind, ResultCell, ResultSheet, ResultStatus, ResultTabKind, SheetId, SubcolumnMode, TableArchetype,
-    TableKind, TwoGroupMethod, TwoGroupSpec, XyTable,
-};
-use curvebook_engine::Session;
+use crate::prelude::*;
+use curvebook_doc::{InfoConstant, RemediationKind};
 use curvebook_palette::CanvasPreviewFilter;
-use curvebook_tools::GridCellCoord;
-use curvebook_ui_egui::dialogs_canvas::{ActiveDialog, AssumptionDiagnosticBanner};
-use curvebook_ui_egui::{
-    ClipboardBundle, GridViewState, KeyModifiers, ScreenshotRegionTarget, UiApp, UiInputEvent, ViewportMetrics, VirtualWorkspaceFolder,
-    dispatch_ui_command, write_os_clipboard_bundle,
-};
-use egui::{Key, Modifiers};
-use serde_json::{Value, json};
-
-use crate::common::{fill_col_values, measure_egui_regions, widget_center};
-use crate::helpers::{call_egui_control, make_result_tab};
+use curvebook_ui_egui::dialogs_canvas::AssumptionDiagnosticBanner;
+use curvebook_ui_egui::{ClipboardBundle, GridViewState, UiInputEvent, VirtualWorkspaceFolder, write_os_clipboard_bundle};
 
 fn build_qol_test_project() -> ProjectDocument {
     let mut doc = ProjectDocument::new("QOL Interactive Suite").unwrap();

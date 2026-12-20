@@ -7,25 +7,15 @@
 //! - Design-faithful Monte Carlo bootstrap experimental-unit checks (`CB-078`) across paired
 //!   Column, unmatched Grouped, row-matched Grouped RM, and Nested tables.
 
+use crate::prelude::*;
 use curvebook_doc::analysis::AlternativeHypothesis;
-use curvebook_doc::{
-    AnalysisKind, Cell, DataSheet, EquivalenceBoundsUnit, EquivalenceSpec, FactorialAnovaSpec, GroupedTable, NestedTable, RepeatedMeasuresDesign,
-    ResultStatus, SubcolumnMode, TableArchetype, TwoGroupMethod, TwoGroupSpec,
-};
 use curvebook_math::ConfidenceLevel;
 use curvebook_stats::lognormal::{lognormal_welch_t_test_with_alternative, one_sample_ratio_t_test_with_alternative};
 use curvebook_stats::two_group::tost_unpaired_student;
 use curvebook_testkit::assert_approx_eq;
-use serde_json::json;
-
-use crate::common::{col_sheet, ok_cmd, rs, run_analysis, session_with};
 
 fn conf95() -> ConfidenceLevel {
     ConfidenceLevel::new(95.0).unwrap()
-}
-
-fn scalar(session: &curvebook_engine::Session, sheet_id: &str, key: &str) -> f64 {
-    rs(session, sheet_id).lookup_scalar(key, None).unwrap_or_else(|| panic!("missing scalar `{key}` on `{sheet_id}`"))
 }
 
 #[test]
@@ -76,12 +66,12 @@ fn session_execute_effective_alternative_lognormal_welch_and_one_sample_ratio_t(
         assert_eq!(rs(&session, sheet_id).status, ResultStatus::UpToDate);
     }
 
-    let p_ab_gt = scalar(&session, "lw-ab-gt", "PValue");
-    let p_ab_lt = scalar(&session, "lw-ab-lt", "PValue");
-    let p_ab_leg = scalar(&session, "lw-ab-leg", "PValue");
-    let p_ba_gt = scalar(&session, "lw-ba-gt", "PValue");
-    let p_ba_lt = scalar(&session, "lw-ba-lt", "PValue");
-    let p_ba_leg = scalar(&session, "lw-ba-leg", "PValue");
+    let p_ab_gt = lookup_scalar(&session, "lw-ab-gt", "PValue");
+    let p_ab_lt = lookup_scalar(&session, "lw-ab-lt", "PValue");
+    let p_ab_leg = lookup_scalar(&session, "lw-ab-leg", "PValue");
+    let p_ba_gt = lookup_scalar(&session, "lw-ba-gt", "PValue");
+    let p_ba_lt = lookup_scalar(&session, "lw-ba-lt", "PValue");
+    let p_ba_leg = lookup_scalar(&session, "lw-ba-leg", "PValue");
 
     // Cross-check against direct stats kernel + group-swap symmetry + non-post-hoc legacy behavior.
     let ref_ab_gt = lognormal_welch_t_test_with_alternative(&a_high, &b_low, AlternativeHypothesis::Greater, conf95()).unwrap();
@@ -111,13 +101,13 @@ fn session_execute_effective_alternative_lognormal_welch_and_one_sample_ratio_t(
         assert_eq!(rs(&session, sheet_id).status, ResultStatus::UpToDate);
     }
 
-    let r_hi_two = scalar(&session, "rt-hi-two", "PValue");
-    let r_lo_two = scalar(&session, "rt-lo-two", "PValue");
-    let r_hi_gt = scalar(&session, "rt-hi-gt", "PValue");
-    let r_hi_lt = scalar(&session, "rt-hi-lt", "PValue");
-    let r_lo_gt = scalar(&session, "rt-lo-gt", "PValue");
-    let r_lo_lt = scalar(&session, "rt-lo-lt", "PValue");
-    let r_lo_leg = scalar(&session, "rt-lo-leg", "PValue");
+    let r_hi_two = lookup_scalar(&session, "rt-hi-two", "PValue");
+    let r_lo_two = lookup_scalar(&session, "rt-lo-two", "PValue");
+    let r_hi_gt = lookup_scalar(&session, "rt-hi-gt", "PValue");
+    let r_hi_lt = lookup_scalar(&session, "rt-hi-lt", "PValue");
+    let r_lo_gt = lookup_scalar(&session, "rt-lo-gt", "PValue");
+    let r_lo_lt = lookup_scalar(&session, "rt-lo-lt", "PValue");
+    let r_lo_leg = lookup_scalar(&session, "rt-lo-leg", "PValue");
 
     let ref_ratio_gt = one_sample_ratio_t_test_with_alternative(&ratio_high, mu0, AlternativeHypothesis::Greater, conf95()).unwrap();
     assert_approx_eq(r_hi_gt, ref_ratio_gt.p_value, 1e-12, 1e-12, "OneSampleRatioT Session vs stats Greater");
@@ -162,15 +152,15 @@ fn session_execute_rank_directional_polarity_and_tost_smoke() {
         assert_eq!(rs(&session, id).status, ResultStatus::UpToDate);
     }
 
-    assert!(scalar(&session, "mw-ab-gt", "PValue") < 0.01);
-    assert!(scalar(&session, "mw-ab-lt", "PValue") > 0.99);
-    assert_approx_eq(scalar(&session, "mw-ab-gt", "PValue"), scalar(&session, "mw-ba-lt", "PValue"), 1e-12, 1e-12, "MW swap");
+    assert!(lookup_scalar(&session, "mw-ab-gt", "PValue") < 0.01);
+    assert!(lookup_scalar(&session, "mw-ab-lt", "PValue") > 0.99);
+    assert_approx_eq(lookup_scalar(&session, "mw-ab-gt", "PValue"), lookup_scalar(&session, "mw-ba-lt", "PValue"), 1e-12, 1e-12, "MW swap");
 
     // Brunner-Munzel polarity: when A > B, p = P(A < B) + 0.5*P(A = B) < 0.5, so Less rejects and Greater is > 0.5.
-    let bm_ab_gt = scalar(&session, "bm-ab-gt", "PValue");
-    let bm_ab_lt = scalar(&session, "bm-ab-lt", "PValue");
-    let bm_ba_gt = scalar(&session, "bm-ba-gt", "PValue");
-    let bm_ba_lt = scalar(&session, "bm-ba-lt", "PValue");
+    let bm_ab_gt = lookup_scalar(&session, "bm-ab-gt", "PValue");
+    let bm_ab_lt = lookup_scalar(&session, "bm-ab-lt", "PValue");
+    let bm_ba_gt = lookup_scalar(&session, "bm-ba-gt", "PValue");
+    let bm_ba_lt = lookup_scalar(&session, "bm-ba-lt", "PValue");
     assert!(bm_ab_lt < 0.05 && bm_ab_gt > 0.95, "BM polarity on A > B: lt={bm_ab_lt}, gt={bm_ab_gt}");
     assert_approx_eq(bm_ab_gt, bm_ba_lt, 1e-12, 1e-12, "BM Greater(A,B) == Less(B,A)");
     assert_approx_eq(bm_ab_lt, bm_ba_gt, 1e-12, 1e-12, "BM Less(A,B) == Greater(B,A)");
@@ -183,7 +173,7 @@ fn session_execute_rank_directional_polarity_and_tost_smoke() {
     let tg_tost = TwoGroupSpec { method: TwoGroupMethod::UnpairedT, equivalence: Some(eq_spec.clone()), ..TwoGroupSpec::default() };
     run_analysis(&mut tost_session, "res-tost", "eq", AnalysisKind::TwoGroupComparison(tg_tost));
     let expected_tost = tost_unpaired_student(&g1, &g2, eq_spec, conf95()).unwrap();
-    assert_approx_eq(scalar(&tost_session, "res-tost", "TostPValue"), expected_tost.p_tost, 1e-12, 1e-12, "TOST Session vs stats");
+    assert_approx_eq(lookup_scalar(&tost_session, "res-tost", "TostPValue"), expected_tost.p_tost, 1e-12, 1e-12, "TOST Session vs stats");
 }
 
 #[test]
@@ -259,7 +249,7 @@ fn session_execute_bootstrap_experimental_units_cb078() {
     );
     let mc_pair = rs(&session, "mc-pair");
     assert_eq!(mc_pair.status, ResultStatus::UpToDate);
-    assert_eq!(scalar(&session, "mc-pair", "HitRate"), 1.0, "paired bootstrap must preserve within-subject pairing");
+    assert_eq!(lookup_scalar(&session, "mc-pair", "HitRate"), 1.0, "paired bootstrap must preserve within-subject pairing");
     assert!(
         mc_pair.checklist.iter().any(|c| c.assumption == "Bootstrap resampling unit"
             && c.diagnostic_metric.as_deref().is_some_and(|m| m.contains("Paired subject rows")))
@@ -282,7 +272,7 @@ fn session_execute_bootstrap_experimental_units_cb078() {
         }),
     );
     assert_eq!(rs(&session, "mc-2w").status, ResultStatus::UpToDate);
-    assert_eq!(scalar(&session, "mc-2w", "HitRate"), 1.0, "within-cell bootstrap must preserve all row factor levels");
+    assert_eq!(lookup_scalar(&session, "mc-2w", "HitRate"), 1.0, "within-cell bootstrap must preserve all row factor levels");
 
     // Row-factor-matched Grouped RM ANOVA resamples whole subject subcolumns.
     run_analysis(

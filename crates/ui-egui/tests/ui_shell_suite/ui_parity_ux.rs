@@ -3,15 +3,9 @@
 //! locale decimal-comma parsing/formatting, and subcolumn header/bio-unit helpers.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, ConstantValue, DataSheet, DescriptiveSpec, GraphSheet, InfoSheet, LayoutSheet, LayoutSpec, NestedTable,
-    ProjectDocument, ResultSheet, SheetFolderKind, SheetId, SubcolumnMode, TableArchetype, XyTable,
-};
-use curvebook_engine::Session;
+use crate::prelude::*;
 use curvebook_ui_egui::grid_view::{biological_unit_label, format_cell_display, parse_localized_number_input, subcolumn_header_labels};
-use curvebook_ui_egui::i18n::LocalePreset;
-use curvebook_ui_egui::workspace_nav::{ActiveWorkspacePane, WorkspaceNavState, build_set_info_constant_command, build_set_info_notes_command};
-use serde_json::json;
+use curvebook_ui_egui::workspace_nav::{WorkspaceNavState, build_set_info_constant_command, build_set_info_notes_command};
 
 fn make_xy_sheet(id: &str, title: &str) -> DataSheet {
     DataSheet::new(id, title, TableArchetype::Xy(XyTable::new(SubcolumnMode::RawReplicates(2), 1, 4).unwrap())).unwrap()

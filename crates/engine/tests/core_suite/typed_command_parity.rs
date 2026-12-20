@@ -3,78 +3,12 @@
 //! error precedence).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::prelude::*;
 use std::fs;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use curvebook_doc::{ErrorCode, SheetId};
 use curvebook_engine::cmd::{analysis, edit, graph, project, sheet, table};
-use curvebook_engine::{Caller, EngineCommand, ExternalPathPolicy, Session};
-use curvebook_format::{FormatError, JournalBackend, JournalLockLease, MemoryJournalBackend};
-use serde_json::{Map, Value, json};
-
-use super::common::TempWorkspace;
-
-#[derive(Clone)]
-struct FailingAppendBackend {
-    inner: MemoryJournalBackend,
-    fail_append: Arc<AtomicBool>,
-}
-
-impl FailingAppendBackend {
-    fn new() -> (Self, Arc<AtomicBool>) {
-        let flag = Arc::new(AtomicBool::new(false));
-        (Self { inner: MemoryJournalBackend::new(), fail_append: Arc::clone(&flag) }, flag)
-    }
-}
-
-impl JournalBackend for FailingAppendBackend {
-    fn acquire_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<Option<JournalLockLease>, FormatError> {
-        self.inner.acquire_lease(lease, now_epoch_ms)
-    }
-
-    fn renew_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<(), FormatError> {
-        self.inner.renew_lease(lease, now_epoch_ms)
-    }
-
-    fn release_lease(&mut self, owner_id: &str) -> Result<(), FormatError> {
-        self.inner.release_lease(owner_id)
-    }
-
-    fn read_lease(&self) -> Result<Option<JournalLockLease>, FormatError> {
-        self.inner.read_lease()
-    }
-
-    fn write_snapshot_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
-        if self.fail_append.load(Ordering::Relaxed) {
-            return Err(FormatError::Io(String::from("injected journal snapshot failure")));
-        }
-        self.inner.write_snapshot_atomic(bytes)
-    }
-
-    fn read_snapshot(&self) -> Result<Option<Vec<u8>>, FormatError> {
-        self.inner.read_snapshot()
-    }
-
-    fn append_journal_line(&mut self, ndjson_line: &str) -> Result<(), FormatError> {
-        if self.fail_append.load(Ordering::Relaxed) {
-            return Err(FormatError::Io(String::from("injected journal append failure")));
-        }
-        self.inner.append_journal_line(ndjson_line)
-    }
-
-    fn read_journal_bytes(&self) -> Result<Vec<u8>, FormatError> {
-        self.inner.read_journal_bytes()
-    }
-
-    fn replace_journal_bytes_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
-        self.inner.replace_journal_bytes_atomic(bytes)
-    }
-
-    fn clear_journal(&mut self) -> Result<(), FormatError> {
-        self.inner.clear_journal()
-    }
-}
+use curvebook_format::MemoryJournalBackend;
 
 #[test]
 fn cancellation_and_disabled_precedence_match_between_wire_and_typed() {
@@ -284,7 +218,7 @@ fn typed_path_policy_enforces_reject_external_and_workdir_on_file_commands() {
 
 #[test]
 fn typed_undo_redo_and_journal_rollback_parity_including_set_cell_fast_path() {
-    let (backend, fail_flag) = FailingAppendBackend::new();
+    let (backend, fail_flag) = FaultyJournalBackend::with_append_flag();
     let (mut session, mut journal, _) = Session::open_with_recovery(backend, "typed-rollback", 5_000, 1_000).expect("open recovery");
 
     // Create sheet + seed initial cell via typed path.

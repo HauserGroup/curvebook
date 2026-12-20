@@ -2,21 +2,19 @@
 //! handling, and multi-locale scientific internationalization, RTL layout helpers, and number formatting.
 #![allow(clippy::unwrap_used)]
 
-use std::collections::HashSet;
+use crate::prelude::*;
 
-use curvebook_doc::{CellCoord, SheetSection, SubcolumnMode, TableKind};
+use curvebook_doc::SheetSection;
 use curvebook_format::{export_datasheet_to_csv, import_csv_to_datasheet};
 use curvebook_math::{AxisScale, PValueFormat};
-use curvebook_palette::Rgba8;
+use curvebook_ui_egui::bundled_fonts_enabled;
 use curvebook_ui_egui::i18n::{
-    LOCALES, LocalePreset, all_keys, catalog_len, command_label, is_rtl_locale, locale_display_name, mirror_x_for_rtl, missing_translations,
-    normalize_locale, sheet_section_label, table_kind_label, tr, tr_or, translate_command_label, try_tr,
+    all_keys, command_label, locale_display_name, mirror_x_for_rtl, normalize_locale, sheet_section_label, table_kind_label, tr_or,
+    translate_command_label, try_tr,
 };
 use curvebook_ui_egui::theme::{
-    UiThemeMode, UiThemeSpec, WCAG_AA_TEXT_MIN_RATIO, WCAG_AA_UI_MIN_RATIO, WCAG_AAA_TEXT_MIN_RATIO, bundled_font_entries, install_fonts,
-    wcag_contrast_ratio,
+    WCAG_AA_TEXT_MIN_RATIO, WCAG_AA_UI_MIN_RATIO, WCAG_AAA_TEXT_MIN_RATIO, bundled_font_entries, install_fonts, wcag_contrast_ratio,
 };
-use curvebook_ui_egui::{UiApp, bundled_fonts_enabled};
 
 #[test]
 fn wcag_contrast_meets_aa_for_light_dark_and_high_contrast() {

@@ -2,11 +2,8 @@
 //! `.xlsx`, delimited text, `.pzfx`/`.prism`, and plate-map import, warning propagation, and end-to-end ingestion tests.
 
 mod xlsx_and_paste_import {
-    use crate::common::{TempDir, assert_bad_input, ds, encode_base64, ok_cmd};
-    use curvebook_doc::{Cell, CellValue, TableArchetype};
-    use curvebook_engine::Session;
+    use crate::prelude::*;
     use curvebook_format::zip::ZipWriter;
-    use serde_json::json;
 
     fn multi_sheet_xlsx_bytes() -> Vec<u8> {
         let entries = [
@@ -132,10 +129,8 @@ mod xlsx_and_paste_import {
 }
 
 mod import_warning_propagation {
-    use crate::common::TempDir;
-    use curvebook_engine::Session;
+    use crate::prelude::*;
     use curvebook_format::ZipWriter;
-    use serde_json::json;
     use std::fs;
 
     #[test]
@@ -410,13 +405,9 @@ mod import_warning_propagation {
 }
 
 mod plate_map_and_stacked_import {
-    use crate::common::{assert_err_code, ds, encode_base64, info, ok_cmd, rs, scalar_ds};
-    use curvebook_doc::{CellCoord, CellValue, ErrorCode, PlateGeometry, PlateWellRole, ResultStatus, SheetId, TableArchetype};
-    use curvebook_engine::Session;
-    use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
+    use crate::prelude::*;
     use curvebook_format::zip::ZipWriter;
     use curvebook_format::{PlateMapFile, open_project_bytes, save_project_bytes, serialize_cbplate_json, validate_project_document};
-    use serde_json::{Value, json};
     use std::error::Error;
     use std::fmt::Write as _;
 
@@ -952,9 +943,7 @@ mod plate_map_and_stacked_import {
 
 mod plate_map_and_csv_import_guards {
     use crate::common::{assert_bad_input, assert_bad_inputs, ok_payload as ok_cmd, session_with, xy_sheet};
-    use curvebook_doc::SheetId;
-    use curvebook_engine::Session;
-    use serde_json::{Value, json};
+    use crate::prelude::*;
     use std::error::Error;
 
     type TestResult = Result<(), Box<dyn Error>>;
@@ -1024,27 +1013,12 @@ mod plate_map_and_csv_import_guards {
 
 mod decimal_separator_validation {
 
-    use curvebook_doc::{Cell, DataSheet, SubcolumnMode, TableArchetype, XColumnMode, XyTable};
+    use crate::prelude::*;
     use std::error::Error;
 
     use crate::common::{assert_bad_inputs, col_sheet, ok_payload as ok_cmd, session_with};
-    use serde_json::json;
 
     type TestResult = Result<(), Box<dyn Error>>;
-
-    fn seed_xy_sheet(id: &str, title: &str, data_sets: usize, y_sub: SubcolumnMode, rows: usize) -> Result<DataSheet, Box<dyn Error>> {
-        let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, y_sub, data_sets, rows)?;
-        let subs = y_sub.subcolumn_count();
-        for r in 0..rows {
-            xy.x_cells[r][0] = Cell::number((r + 1) as f64);
-            for c in 0..data_sets {
-                for s in 0..subs {
-                    xy.data_sets[c].cells[r][s] = Cell::number(((c + 1) * 10 + r) as f64 + s as f64 * 0.1);
-                }
-            }
-        }
-        Ok(DataSheet::new(id, title, TableArchetype::Xy(xy))?)
-    }
 
     #[test]
     fn fa_sec12_09_explicit_decimal_separator_rejects_auto_and_invalid_values() -> TestResult {

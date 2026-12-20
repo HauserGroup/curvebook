@@ -1,9 +1,7 @@
 //! Statistical null-calibration, directional symmetry, TOST boundary, and rank-test directional
 //! oracle suite for `curvebook-stats` (`R28.15`, guarding `CB-006`, `CB-010`, `CB-057`, `CB-064`).
 
-use curvebook_doc::analysis::AlternativeHypothesis;
-use curvebook_doc::{EquivalenceBoundsUnit, EquivalenceSpec};
-use curvebook_math::ConfidenceLevel;
+use crate::prelude::*;
 use curvebook_stats::column::{one_sample_t_test_with_alternative, one_sample_wilcoxon_with_alternative};
 use curvebook_stats::lognormal::{lognormal_welch_t_test_with_alternative, one_sample_ratio_t_test_with_alternative};
 use curvebook_stats::two_group::{
@@ -19,10 +17,6 @@ use curvebook_testkit::{
     assert_noncentral_t_equivalence_boundary_fpr, assert_one_sample_additive_reflection_symmetry,
     assert_one_sample_multiplicative_reflection_symmetry, assert_two_group_directional_polarity, assert_two_group_directional_swap_symmetry,
 };
-
-fn conf(percent: f64) -> ConfidenceLevel {
-    ConfidenceLevel::new(percent).unwrap()
-}
 
 const ALL_ALTS: [AlternativeHypothesis; 3] = [AlternativeHypothesis::TwoSided, AlternativeHypothesis::Greater, AlternativeHypothesis::Less];
 

@@ -2,22 +2,13 @@
 //! across `.curvebook`, `.curvebook.d/`, `.cbtemplate`, `.pzfx`, `.prism`, and `.xlsx` (§10.1, §10.3, §10.6).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
+use crate::prelude::*;
 use std::fs;
 
-use curvebook_doc::{
-    AnalysisSpec, CURRENT_SCHEMA_VERSION, Cell, ColumnDesignHint, ColumnTable, CropInsetsPt, DataSheet, EmbeddedTableStyle, ErrorCode, FloatingNote,
-    GraphSheet, GraphSpec, ImageMimeKind, InfoSheet, LayoutItem, LayoutSheet, LayoutSpec, MAX_PROJECT_IMAGE_ASSETS, MAX_SHEETS_PER_PROJECT, NoteId,
-    ProjectDocument, ProjectImageAsset, RectPt, ResultCell, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetId, SheetOrigin, SubcolumnMode,
-    TableArchetype, XyTable, content_addressed_asset_id,
-};
-use curvebook_engine::Session;
 use curvebook_format::{
     ZipWriter, save_project_bytes, save_project_file, save_project_unpacked_dir, save_template_file, strip_project_data_for_template,
 };
 use curvebook_palette::Rgba8;
-use serde_json::json;
-
-use super::common::{TempDir, encode_base64};
 
 const PNG_1X1_A: &[u8] = &[
     0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
@@ -573,27 +564,12 @@ fn w3a_checkpoint_restore_and_merge_isolation_and_truncation() {
 
 mod merge_id_collision_remapping {
     use crate::common::{cleanroom_pzfx_xml, ok_cmd as ok, rs, run_cmds, xy_sheet};
-    use curvebook_doc::{
-        AnalysisKind, AnalysisSpec, BracketLabelMode, BracketStyle, ConstantValue, DataSheet, GraphAnnotation, GraphSheet, HookSource, InfoSheet,
-        LayoutItem, LayoutSheet, LayoutSpec, LinearRegressionSpec, NonlinearFitSpec, PairwiseBracketSpec, ParameterRule, ParameterScope,
-        ProjectDocument, RectPt, RegressionOverlaySpec, ResultSheet, ResultStatus, SheetId,
-    };
-    use curvebook_engine::{Session, dag};
-    use serde_json::{Value, json};
+    use crate::prelude::*;
+    use curvebook_engine::dag;
 
     fn make_linear_xy(id: &str, title: &str, slope: f64, intercept: f64) -> DataSheet {
         let ys: Vec<f64> = (1..=5).map(|i| slope * (i as f64) + intercept).collect();
         xy_sheet(id, title, "X", &[1.0, 2.0, 3.0, 4.0, 5.0], &[("10.0", &ys)])
-    }
-
-    fn hook_rule(name: &str, h: HookSource) -> ParameterRule {
-        ParameterRule {
-            name: name.to_owned(),
-            scope: ParameterScope::HookedConstant(h),
-            initial_override: None,
-            lower_bound: None,
-            upper_bound: None,
-        }
     }
 
     fn build_colliding_source_archive_b64() -> String {

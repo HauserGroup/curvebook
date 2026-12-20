@@ -1,11 +1,7 @@
+use crate::prelude::*;
 use std::fs;
 
-use curvebook_doc::{CellCoord, ErrorCode, SheetId, TableArchetype};
-use curvebook_engine::{ExternalPathPolicy, Session};
 use curvebook_format::{DirectoryJournalBackend, JOURNAL_FILE_NAME, MemoryJournalBackend};
-use serde_json::json;
-
-use super::common::TempDir;
 
 fn col_values(session: &Session, sheet_id: &str, col_idx: usize, rows: usize) -> Result<Vec<Option<f64>>, Box<dyn std::error::Error>> {
     let ds = session.document().data_sheet(&SheetId::new(sheet_id)).ok_or_else(|| format!("missing data sheet `{sheet_id}`"))?;
@@ -442,96 +438,11 @@ fn fit_and_analysis_commands_declare_reads_filesystem_and_checkpoint_wal() -> Re
 }
 
 mod journal_rollback_and_recovery {
-    use crate::common::TempDir;
-    use curvebook_doc::{CellCoord, ErrorCode, SheetId};
-    use curvebook_engine::Session;
-    use curvebook_format::error::FormatError;
-    use curvebook_format::recovery::{JournalBackend, JournalLimits, JournalLockLease, JournalRecoveryWarning};
+    use crate::prelude::*;
+    use curvebook_format::recovery::{JournalBackend, JournalLimits};
     use curvebook_format::{CrashRecoveryJournal, DirectoryJournalBackend, LOCKFILE_NAME, MemoryJournalBackend, SNAPSHOT_FILE_NAME};
-    use serde_json::{Value, json};
     use std::fs;
     use std::path::PathBuf;
-
-    #[derive(Default)]
-    struct SnapshotFailBackend {
-        inner: MemoryJournalBackend,
-        fail_snapshot: bool,
-        snapshot_fail_triggered: bool,
-    }
-
-    impl JournalBackend for SnapshotFailBackend {
-        fn acquire_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<Option<JournalLockLease>, FormatError> {
-            self.inner.acquire_lease(lease, now_epoch_ms)
-        }
-
-        fn renew_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<(), FormatError> {
-            self.inner.renew_lease(lease, now_epoch_ms)
-        }
-
-        fn release_lease(&mut self, owner_id: &str) -> Result<(), FormatError> {
-            self.inner.release_lease(owner_id)
-        }
-
-        fn read_lease(&self) -> Result<Option<JournalLockLease>, FormatError> {
-            self.inner.read_lease()
-        }
-
-        fn write_snapshot_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
-            if self.fail_snapshot {
-                self.snapshot_fail_triggered = true;
-                return Err(FormatError::Io(String::from("injected snapshot write failure")));
-            }
-            self.inner.write_snapshot_atomic(bytes)
-        }
-
-        fn write_snapshot_with_seq(&mut self, bytes: &[u8], covered_seq: u64) -> Result<(), FormatError> {
-            if self.fail_snapshot {
-                self.snapshot_fail_triggered = true;
-                return Err(FormatError::Io(String::from("injected snapshot write failure")));
-            }
-            self.inner.write_snapshot_with_seq(bytes, covered_seq)
-        }
-
-        fn read_snapshot(&self) -> Result<Option<Vec<u8>>, FormatError> {
-            self.inner.read_snapshot()
-        }
-
-        fn read_snapshot_covered_seq(&self) -> Result<Option<u64>, FormatError> {
-            self.inner.read_snapshot_covered_seq()
-        }
-
-        fn read_snapshot_covered_seq_for(&self, snapshot_bytes: &[u8]) -> Result<Option<u64>, FormatError> {
-            self.inner.read_snapshot_covered_seq_for(snapshot_bytes)
-        }
-
-        fn clear_snapshot_covered_seq(&mut self) -> Result<(), FormatError> {
-            self.inner.clear_snapshot_covered_seq()
-        }
-
-        fn append_journal_line(&mut self, ndjson_line: &str) -> Result<(), FormatError> {
-            self.inner.append_journal_line(ndjson_line)
-        }
-
-        fn read_journal_bytes(&self) -> Result<Vec<u8>, FormatError> {
-            self.inner.read_journal_bytes()
-        }
-
-        fn open_journal_stream(&self, max_bytes: usize) -> Result<Option<Box<dyn std::io::BufRead + '_>>, FormatError> {
-            self.inner.open_journal_stream(max_bytes)
-        }
-
-        fn take_recovery_warnings(&mut self) -> Vec<JournalRecoveryWarning> {
-            self.inner.take_recovery_warnings()
-        }
-
-        fn replace_journal_bytes_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
-            self.inner.replace_journal_bytes_atomic(bytes)
-        }
-
-        fn clear_journal(&mut self) -> Result<(), FormatError> {
-            self.inner.clear_journal()
-        }
-    }
 
     #[test]
     fn rv04_execute_and_record_rolls_back_doc_and_undo_stack_on_journal_limits_and_lost_lease() -> Result<(), Box<dyn std::error::Error>> {
@@ -540,7 +451,7 @@ mod journal_rollback_and_recovery {
         // cannot persist (while the lease remains valid), doc, undo, redo, and dirty stay rolled back.
         let rec_limits = JournalLimits { max_records: 1, ..JournalLimits::default() };
         let (mut journal_rec, _) =
-            CrashRecoveryJournal::open_or_recover_with_limits(SnapshotFailBackend::default(), "rv04-max-rec", 30_000, 1_000, rec_limits)?;
+            CrashRecoveryJournal::open_or_recover_with_limits(FaultyJournalBackend::default(), "rv04-max-rec", 30_000, 1_000, rec_limits)?;
         let mut session_rec = Session::new();
         session_rec.execute_and_record(
             &mut journal_rec,
@@ -580,7 +491,7 @@ mod journal_rollback_and_recovery {
         // healthy `execute_and_record` auto-checkpoints, and checkpoint failure rolls back atomically.
         let byte_limits = JournalLimits { max_bytes: 240, ..JournalLimits::default() };
         let (mut journal_bytes, _) =
-            CrashRecoveryJournal::open_or_recover_with_limits(SnapshotFailBackend::default(), "rv04-max-bytes", 30_000, 1_000, byte_limits)?;
+            CrashRecoveryJournal::open_or_recover_with_limits(FaultyJournalBackend::default(), "rv04-max-bytes", 30_000, 1_000, byte_limits)?;
         let mut session_bytes = Session::new();
         session_bytes.execute_and_record(&mut journal_bytes, "project.new", json!({ "title": "A" }))?;
         let raw_bytes_err = journal_bytes
@@ -747,9 +658,7 @@ mod journal_rollback_and_recovery {
 
 mod session_file_path_lifecycle {
 
-    use crate::common::TempDir;
-    use curvebook_engine::Session;
-    use serde_json::{Value, json};
+    use crate::prelude::*;
 
     type TestResult = Result<(), String>;
 
@@ -853,9 +762,7 @@ mod session_file_path_lifecycle {
 
 mod undo_open_file_path {
     use crate::common::{TempDir, ok_payload as ok_cmd, try_err_cmd as err_cmd};
-    use curvebook_doc::{ErrorCode, ProjectDocument};
-    use curvebook_engine::Session;
-    use serde_json::json;
+    use crate::prelude::*;
     use std::error::Error;
 
     type TestResult = Result<(), Box<dyn Error>>;
@@ -903,16 +810,14 @@ mod undo_open_file_path {
 }
 
 mod dirty_state_and_checkpoint_parity {
-    use curvebook_doc::{CURRENT_SCHEMA_VERSION, ErrorCode};
+    use crate::prelude::*;
     use std::error::Error;
     use std::fs;
     use std::thread;
     use std::time::Duration;
 
     use crate::common::{TempDir, try_cmd as ok_cmd, try_err_cmd as err_cmd};
-    use curvebook_engine::Session;
     use curvebook_format::MemoryJournalBackend;
-    use serde_json::json;
 
     type TestResult = Result<(), Box<dyn Error>>;
 
@@ -1012,12 +917,9 @@ mod dirty_state_and_checkpoint_parity {
 
 mod checkpoint_caps_and_undo_budget {
 
-    use curvebook_doc::{AnalysisKind, AnalysisSpec, Cell, CellCoord, ProjectDocument, ResultSheet, SheetId};
+    use crate::prelude::*;
 
-    use curvebook_engine::{ErrorCode, Session};
-
-    use crate::common::{col_sheet, ok_cmd, session_with};
-    use serde_json::{Value, json};
+    use curvebook_engine::ErrorCode;
 
     #[test]
     fn r2_s07_05_checkpoint_validation_caps_cycles_and_undo_byte_budget() {

@@ -5,36 +5,24 @@
 //! async `ChartScene` / `LayoutScene` viewport, `grid_core` 1M-cell zero-clone navigation, and
 //! multi-locale parity.
 
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use crate::prelude::*;
 use std::time::{Duration, Instant};
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, CellCoord, CellValue, ChecklistItem, ChecklistStatus, CiBound, ColumnDesignHint, ColumnTable, ConstantValue,
-    CurveSamplePoint, DataSheet, DescriptiveSpec, DiagnosticPlotKind, EquationDisplayMode, FittedCurveOverlay, FloatingNote, GlmFamily, GlmSpec,
-    GraphAnnotation, GraphKind, GraphSheet, HookSource, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, InternalLinkKind, JournalWidthPreset,
-    LayoutItem, LayoutSpec, LinearRegressionSpec, LinkSource, LinkedDataRegion, NonlinearFitSpec, NormalizeAnchor, PairwiseBracketSpec,
-    PairwiseComparisonRecord, PhysicalUnit, RectPt, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind,
-    SheetCellRange, SheetFolderKind, SheetId, SimpleLogisticSpec, SplineLowessSpec, SubcolumnMode, SurvivalTable, TableArchetype,
-    TransformAnalysisSpec, XColumnMode, XyTable,
+    CiBound, FloatingNote, ImportFilterSpec, ImportPlacementSpec, LinearRegressionSpec, NormalizeAnchor, PairwiseBracketSpec,
+    PairwiseComparisonRecord, PhysicalUnit, SimpleLogisticSpec, SplineLowessSpec, SurvivalTable,
 };
-use curvebook_engine::Session;
 use curvebook_render::{RasterImage, encode_png};
-use curvebook_tools::GridCellCoord;
 use curvebook_ui_egui::dialogs_canvas::InsertModelEquationDialogState;
-use curvebook_ui_egui::dialogs_canvas::{ActiveDialog, copy_result_table_to_clipboard};
-use curvebook_ui_egui::egui_shell::canvas_view::{
-    CanvasPerSheetViewportState, CanvasViewContext, CanvasViewEguiState, compute_ruler_ticks, render_canvas_view, resolve_live_equation_tex,
-};
+use curvebook_ui_egui::dialogs_canvas::copy_result_table_to_clipboard;
+use curvebook_ui_egui::egui_shell::canvas_view::{CanvasPerSheetViewportState, compute_ruler_ticks, resolve_live_equation_tex};
 use curvebook_ui_egui::egui_shell::center_stage::{
     CenterStageContext, CenterStageFrameReport, CenterStageMode, ProgressModalState, SplitPaneSlot, render_center_stage, resolve_center_stage_mode,
 };
 use curvebook_ui_egui::egui_shell::driver::{
-    BETA_LOCALE_CODES, EguiHumanPathDriver, TextBleedPolicy, accesskit_accessible_name, build_driver_font_definitions, extract_rendered_text_runs,
-    panel_header_baseline_parity, split_targeting_parity, split_unified_datagrid_parity,
+    extract_rendered_text_runs, panel_header_baseline_parity, split_targeting_parity, split_unified_datagrid_parity,
 };
 use curvebook_ui_egui::egui_shell::info_view::{InfoViewEguiState, render_info_view};
-use curvebook_ui_egui::egui_shell::inspect_bridge::HybridCoexistenceArbiter;
 use curvebook_ui_egui::egui_shell::results_view::{
     ResultTabCategory, ResultVisibleRows, ResultsViewEguiState, format_result_cell_display_text, render_results_view, render_results_view_for_sheet,
     resolve_linked_graphs, resolve_linked_source_sheets,
@@ -44,19 +32,9 @@ use curvebook_ui_egui::egui_shell::sheet_find_bar::{
     find_matches_in_data_sheet_cached, find_matches_in_data_sheet_with_locale, find_matches_in_result_sheet, find_matches_in_result_sheet_cached,
     render_sheet_find_bar,
 };
-use curvebook_ui_egui::egui_shell::{EguiShellViewState, FrameInspectMeta, LayoutMetrics, PendingUiIntents, ShellLayoutInput, Tokens, UiIntent};
-use curvebook_ui_egui::i18n::LocalePreset;
-use curvebook_ui_egui::interaction::{KeyModifiers, ViewportMetrics};
-use curvebook_ui_egui::workspace_nav::ActiveWorkspacePane;
-use curvebook_ui_egui::{PointerButton, StubPlatformClipboardAdapter, UiApp, UiThemeMode, handle_control_line};
-use egui::{Key, Modifiers, Pos2, Rect, Shape, pos2};
-use serde_json::json;
+use curvebook_ui_egui::{PointerButton, StubPlatformClipboardAdapter, handle_control_line};
 
-use crate::common::{
-    ShellFixture, ShellTestState, assert_clean_parity, click_widget_in_pane as click_cell_in_pane, collect_shell_shapes, encode_base64,
-    find_widget_in_pane, make_shell_driver, make_shell_driver_with_state, run_shell_raw_frame, select_nav_kind_filter, select_sheet_and_settle,
-    set_textbox_and_commit, settle_shell_raw_frames, widget_center, widget_selected,
-};
+use crate::common::click_widget_in_pane as click_cell_in_pane;
 
 type BoxRes = Result<(), Box<dyn std::error::Error>>;
 

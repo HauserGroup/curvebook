@@ -3,16 +3,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, AxisScale, AxisSegment, AxisSpec, BreakOrnament, CellCoord, CellValue, ErrorPropagationMode, FactorialAnovaSpec,
-    FitMethod, GlmFamily, GlmSpec, GraphicalDataObject, HookSource, MathTransformPreset, ModelComparisonSpec, MultiplicityMethod, MultiplicitySpec,
-    NonlinearFitSpec, NormalizeAnchor, ParameterRule, ParameterScope, RepeatedMeasuresDesign, ResultCell, ResultSheet, ResultStatus, ResultTab,
-    ResultTabKind, SheetId, TableArchetype, TransformAnalysisSpec, VariableRole,
-};
-use curvebook_engine::{CommandOutcome, Session};
+use crate::prelude::*;
 use curvebook_format::ZipWriter;
 use curvebook_palette::Rgba8;
-use serde_json::{Value, json};
 
 use super::common::{cell_num, cell_val, decode_base64, ds, encode_base64, gs, info, ls, ok_cmd as exec_ok, rs, run_cmds, x_num};
 

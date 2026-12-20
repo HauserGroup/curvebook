@@ -4,79 +4,50 @@
 //! `r10_23_beta_desktop_gaps`, and `r10_w7_mv_ui`).
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeSet;
+use crate::prelude::*;
 use std::fs;
 use std::io::{BufReader, Cursor};
-use std::path::Path;
-use std::sync::Arc;
 use std::time::Instant;
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, AucBaseline, Cell, CellCoord, CellValue, CiBound, ColorChannelMapping, ColumnDesignHint, ColumnTable, ConstantValue,
-    ContingencySpec, ContingencyTable, DataSheet, DescriptiveSpec, ErrorBarMetric, ErrorCode, ErrorPropagationMode, GlmFamily, GlmSpec, GraphKind,
-    GraphSheet, GraphSpec, GraphicalDataObject, GroupedArrangement, GroupedTable, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, InfoSheet,
-    InternalLinkKind, LayoutSheet, LayoutSpec, LevelOrderKind, LinkSource, LinkedDataRegion, MathTransformPreset, MultipleVariablesTable,
-    MultivariatePlotMode, MultivariateSpec, NestedGroupColumn, NestedTable, NonlinearFitSpec, PlacementMode, PlateGeometry, PlateWellRole,
-    ProjectDocument, ResultCell, ResultSheet, ResultStatus, ResultTabKind, SheetCellRange, SheetFolderKind, SheetId, SimulationNoise,
-    SizeChannelMapping, SourceCellId, SubcolumnMode, SummaryMeasure, SurvivalTable, TableArchetype, TableKind, TransformAnalysisSpec, VariableRole,
-    VariableSource, XColumnMode, XyTable,
+    AucBaseline, CiBound, ErrorPropagationMode, GraphSpec, GroupedArrangement, ImportFilterSpec, ImportPlacementSpec, LevelOrderKind,
+    MathTransformPreset, MultivariatePlotMode, NestedGroupColumn, PlacementMode, PlateGeometry, PlateWellRole, SimulationNoise, SourceCellId,
+    SurvivalTable, VariableSource,
 };
-use curvebook_engine::{ExternalPathPolicy, Session};
 use curvebook_format::zip::ZipWriter;
 use curvebook_format::{PLATE_MAP_EXTENSION, load_cbplate_file};
 use curvebook_platform::WorkdirGuard;
-use curvebook_tools::GridCellCoord;
 use curvebook_ui_egui::control_io::host_routing::build_sort_rows_params;
 use curvebook_ui_egui::control_io::serve_control_stream_with_quit_and_token;
-use curvebook_ui_egui::dialogs_canvas::{ActiveDialog, DuplicateChoice, VariableRoleFilter};
+use curvebook_ui_egui::dialogs_canvas::{DuplicateChoice, VariableRoleFilter};
 use curvebook_ui_egui::egui_shell::data_grid::{
     ColumnGridEguiState, ColumnGridFrameReport, ColumnGridRenderContext, DataGridEguiState, DataGridRenderContext, GridInlineEditTarget,
     ResolvedGridSelection, build_duplicate_column_intent_for_col, column_design_hint_tag, commit_standard_inline_edit, push_clear_selection_intent,
     render_column_grid, render_data_grid, render_data_grid_for_sheet, resolve_grid_selection, selected_visual_subranges,
 };
-use curvebook_ui_egui::egui_shell::driver::{
-    AccessKitRoleBounds, BETA_LOCALE_CODES, EguiHumanPathDriver, TextBleedPolicy, accesskit_accessible_name, build_driver_font_definitions,
-    check_role_bounds_scrollbar_non_overlap, collect_tooltip_texts_from_accesskit,
-};
+use curvebook_ui_egui::egui_shell::driver::{AccessKitRoleBounds, check_role_bounds_scrollbar_non_overlap, collect_tooltip_texts_from_accesskit};
 use curvebook_ui_egui::egui_shell::import_wizard::{ImportWizardStep, wizard_preview_cache_builds};
 use curvebook_ui_egui::egui_shell::inspect_bridge::prepare_grid_type_text_target;
 use curvebook_ui_egui::egui_shell::status_footer::{QuickStatsCache, compute_cached_quick_stats};
-use curvebook_ui_egui::egui_shell::transform_modals::TransformModalKind;
-use curvebook_ui_egui::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use curvebook_ui_egui::grid_view::{
-    GridViewState, ImportOriginKind, ImportState, handle_grid_key_down, handle_grid_text_input, linked_region_for_cell_subcol,
-    parse_localized_number_input,
+    GridViewState, ImportState, handle_grid_key_down, handle_grid_text_input, linked_region_for_cell_subcol, parse_localized_number_input,
 };
-use curvebook_ui_egui::i18n::{CATALOG, LOCALES, all_keys, catalog_len, is_rtl_locale, missing_translations, tr};
+use curvebook_ui_egui::i18n::{CATALOG, all_keys};
 use curvebook_ui_egui::import_state::commit_import_paste_dialog;
 use curvebook_ui_egui::import_state::{
     MAX_PREVIEW_PARSE_BYTES, MAX_PREVIEW_PARSE_ROWS, SpreadsheetImportDestination, SpreadsheetImportRequest, SpreadsheetImportTrigger,
     UnstackGridOptions, UnstackGroupOrder, normalize_text_for_encoding, unstack_cell_grid,
 };
-use curvebook_ui_egui::interaction::{
-    KeyModifiers, TextFieldEditState, UiInputEvent, ViewportMetrics, VirtualWorkspaceFolder, clear_modal_text_buffers, dispatch_ui_event,
-};
+use curvebook_ui_egui::interaction::{TextFieldEditState, UiInputEvent, VirtualWorkspaceFolder, clear_modal_text_buffers, dispatch_ui_event};
 use curvebook_ui_egui::modal_predicates::{evaluate_dialog_button_for_app, evaluate_dialog_widget};
-use curvebook_ui_egui::os_integration::{ClipboardBundle, OsAdapterStatus, PlatformClipboardAdapter, StubPlatformClipboardAdapter};
-use curvebook_ui_egui::theme::{UiThemeMode, UiThemeSpec};
-use curvebook_ui_egui::workspace_nav::{ActiveWorkspacePane, WorkspaceNavState};
-use curvebook_ui_egui::{
-    ImportReshapeMode, ImportWarningItem, PointerButton, RenderTargetSpec, ScreenshotRegionTarget, UiApp, dispatch_gui_action, handle_control_line,
-    inspect_ui_tree,
-};
+use curvebook_ui_egui::os_integration::{ClipboardBundle, OsAdapterStatus, PlatformClipboardAdapter};
+use curvebook_ui_egui::workspace_nav::WorkspaceNavState;
+use curvebook_ui_egui::{ImportReshapeMode, ImportWarningItem, PointerButton, handle_control_line};
 use egui::epaint::{ClippedShape, Shape};
-use egui::{Event, Key, Modifiers, Pos2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use serde_json::{Value, json};
 
-use crate::common::{
-    ShellFixture, ShellTestState, TestRes, assert_clean_parity, assert_close_res, call_control, cell_number, commit_shell_intents, decode_base64,
-    double_click_and_commit, ensure, key_down, make_doc_driver, make_shell_driver, make_shell_driver_with_state, open_import_wizard,
-    open_transform_modal, push_and_commit_intent, replace_focused_text, seed_xy_data_and_graph_app, seed_xy_doc,
-    select_sheet_and_settle as select_sheet, set_textbox, temp_dir, text_input, widget_center, widget_selected,
-};
-use crate::helpers::{exec, gui, make_commit_driver, make_result_tab, run_egui_pass_with_ctx, seed_column_app, seed_xy_app};
+use crate::common::select_sheet_and_settle as select_sheet;
 use crate::human_wf_common::workflow_run::{LiveEditExpectation, LiveEditTarget, ReferenceSpec, WorkflowRun};
 use crate::human_wf_common::{EguiWfHarness, assert_input_to_paint_budget, assert_zero_shortcut_compliance, default_viewport};
 

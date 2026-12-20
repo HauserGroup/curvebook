@@ -2,8 +2,8 @@
 
 //! Menu and analysis catalog Title Case and eponym en-dash hygiene tests.
 
-use curvebook_ui_egui::dialogs_canvas::ANALYSIS_CATALOG;
-use curvebook_ui_egui::{CuratedMenuNode, UiApp, curated_menu_bar};
+use crate::prelude::*;
+use curvebook_ui_egui::{CuratedMenuNode, curated_menu_bar};
 
 const FORBIDDEN_ASCII_EPONYMS: &[(&str, &str)] = &[
     ("Kaplan-Meier", "Kaplan\u{2013}Meier"),

@@ -2,24 +2,16 @@
 //! (Trimmed means, Winsorized variance, unpaired/paired Yuen tests, and heteroscedastic
 //! one-way ANOVA on trimmed means).
 
-use curvebook_doc::analysis::AlternativeHypothesis;
+use crate::prelude::*;
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, BootstrapCiMethod, BootstrapCiSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveMetricVisibility,
-    DescriptiveSpec, OneWayAnovaSpec, OneWayMethod, PairedTrimmedEstimand, TableArchetype, TwoGroupMethod, TwoGroupSpec,
+    AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveMetricVisibility, DescriptiveSpec, OneWayAnovaSpec,
+    OneWayMethod, PairedTrimmedEstimand, TableArchetype, TwoGroupMethod, TwoGroupSpec,
 };
-use curvebook_math::ConfidenceLevel;
 use curvebook_stats::anova::{trimmed_means_one_way_anova, unequal_variance_one_way_anova};
 use curvebook_stats::bootstrap::{bootstrap_yuen_paired_studentized_t, bootstrap_yuen_unpaired_studentized_t};
 use curvebook_stats::column::summarize_trimmed_mean;
 use curvebook_stats::multiplicity::GroupComparisonInput;
 use curvebook_stats::two_group::{paired_t_test_with_alternative, welch_t_test_with_alternative, yuen_paired_test, yuen_unpaired_test};
-use curvebook_stats::{StatsError, run_analysis};
-use curvebook_testkit::assert_approx_eq;
-use curvebook_testkit::oracle::CaseFile;
-
-fn load_oracles() -> CaseFile {
-    CaseFile::from_json_str("trimmed_yuen_oracles.json", include_str!("../oracles/trimmed_yuen_oracles.json")).unwrap()
-}
 
 fn column_sheet(cols: &[(&str, &[f64])]) -> DataSheet {
     let max_rows = cols.iter().map(|(_, v)| v.len()).max().unwrap_or(1);
@@ -35,7 +27,7 @@ fn column_sheet(cols: &[(&str, &[f64])]) -> DataSheet {
 
 #[test]
 fn d1_oracles_match_scipy_and_wilcox_2017() {
-    let oracles = load_oracles();
+    let oracles = oracle_file!("trimmed_yuen_oracles.json");
 
     // 1. Column trimmed mean + Winsorized variance + Tukey-McLaughlin (1963) SE
     let c1 = oracles.case("column_trimmed_mean_20pct").unwrap();

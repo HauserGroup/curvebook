@@ -3,28 +3,17 @@
 //! screenshots (`ui.screenshot`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::prelude::*;
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, CellCoord, ChecklistItem, ChecklistStatus, CiBound, ColorChannelMapping, ColumnDesignHint, ColumnTable,
-    ConstantValue, ContingencyTable, DataSheet, FramePreset, GraphAnnotation, GraphKind, GraphSheet, HookSource, InfoConstant, InfoSheet,
-    JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, NonlinearFitSpec,
-    OneWayAnovaSpec, OneWayMethod, PValueFormat, PairwiseComparisonRecord, PanelBadgeStyle, ParameterScope, ProjectDocument, RectPt, RemediationKind,
-    ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTabKind, SizeChannelMapping, SubcolumnMode, TableArchetype, VariableRole,
-    XyTable, extract_template_hooks,
+    CiBound, FramePreset, InfoConstant, MultiplicitySpec, PValueFormat, PairwiseComparisonRecord, PanelBadgeStyle, ParameterScope, RemediationKind,
+    extract_template_hooks,
 };
-use curvebook_engine::Session;
-use curvebook_palette::{ColormapId, CvdKind, LineDashStyle, MarkerFillMode, PaletteId};
-use curvebook_render::RenderTargetSpec;
-use curvebook_tools::{GridCellCoord, SelectionQuickStats};
+use curvebook_palette::{ColormapId, CvdKind, MarkerFillMode};
+use curvebook_tools::SelectionQuickStats;
 use curvebook_ui_egui::dialogs_canvas::{
-    ActiveDialog, ActiveInspector, AnalyzeDuplicateChoice, CommandOrigin, CommandPaletteState, ResultSheetViewState, VariableRoleFilter,
-    variable_role_badge, variable_role_color,
+    ActiveInspector, AnalyzeDuplicateChoice, CommandOrigin, CommandPaletteState, ResultSheetViewState, VariableRoleFilter, variable_role_badge,
+    variable_role_color,
 };
-use curvebook_ui_egui::theme::UiThemeSpec;
-use curvebook_ui_egui::{ScreenshotRegionTarget, UiApp};
-use serde_json::json;
-
-use crate::common::{assert_valid_png_with_dimensions, fill_col_values, measure_egui_regions_for_target, region_distinct_colors};
-use crate::helpers::make_result_tab;
 
 fn build_project() -> ProjectDocument {
     let mut doc = ProjectDocument::new("Biochem Panel").unwrap();

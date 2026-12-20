@@ -2,12 +2,13 @@
 //! end-to-end `run_analysis` `ResultSheet` builders, multiplicity procedures, and `ChecklistItem` diagnostics.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::common::{col_sheet, contingency_sheet, group_input, grouped_sheet_fill, mv_num_sheet, nested_table, obs, run_kind, survival_sheet};
+use crate::prelude::*;
 use curvebook_doc::{
     AnalysisKind, ContingencyMethod, ContingencySpec, CoxTieMethod, DataSheet, DescriptiveSpec, FactorialAnovaSpec, GlmFamily, GlmSpec,
     MultiplicityMethod, MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec, OneWayAnovaSpec, OneWayMethod, OutlierSpec, RepeatedMeasuresDesign,
     RocCiMethod, RocSpec, SheetId, SurvivalAnalysisSpec, TableArchetype, TwoGroupMethod, TwoGroupSpec,
 };
-use curvebook_math::{ConfidenceLevel, DenseMatrix};
 use curvebook_stats::anova::{
     FactorialObservations, fit_factorial_anova, fit_random_intercept_reml, fit_rm_two_way_anova, friedman_test, kruskal_wallis_test,
     nested_one_way_anova, rm_one_way_anova, unequal_variance_one_way_anova,
@@ -24,9 +25,6 @@ use curvebook_stats::regression::{multiple_logistic_regression, multiple_poisson
 use curvebook_stats::roc::{compare_roc_delong_paired, compare_roc_unpaired, roc_curve_analysis};
 use curvebook_stats::survival::{CoxSubject, compare_survival_curves, cox_ph_regression, kaplan_meier_curve};
 use curvebook_stats::two_group::{bland_altman, lognormal_unpaired_t_test, ratio_paired_t_test, welch_t_test, wilcoxon_matched_pairs};
-use curvebook_testkit::assert_approx_eq;
-
-use crate::common::{col_sheet, contingency_sheet, group_input, grouped_sheet_fill, mv_num_sheet, nested_table, obs, run_kind, survival_sheet};
 
 #[test]
 fn column_descriptive_normality_outliers_and_median_ci() {

@@ -3,32 +3,21 @@
 //! `gap_desktop_ui_fixes`, `r10_27_layout_theme_paths`, and `r13_10_format_graph_controls`.
 #![forbid(unsafe_code)]
 
-use std::sync::Arc;
+use crate::prelude::*;
 
 use curvebook_chart::{ChartScene, PathCmd, ScenePrimitive};
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, AxisSpec, CartesianOrientation, Cell, CellCoord, CellValue, ChecklistItem, ChecklistStatus, ColorChannelMapping,
-    ColumnDesignHint, ColumnTable, ConstantValue, CropInsetsPt, CurveSamplePoint, DataSheet, DescriptiveSpec, DiagnosticPlotKind, EmbeddedTableStyle,
-    ErrorBarDirection, ErrorBarMetric, ErrorCode, FittedCurveOverlay, FramePreset, GraphAnnotation, GraphKind, GraphSheet, GraphicalDataObject,
-    HookSource, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, InfoConstant, InfoSheet, InternalLinkKind, LayoutItem, LayoutSpec, LinkSource,
-    LinkedDataRegion, MultipleVariablesTable, NonlinearFitSpec, ParameterRule, ParameterScope, PhysicalUnit, ProjectDocument, RectPt,
-    RegressionOverlaySpec, ReplicateLineMode, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetCellRange,
-    SheetId, SourceCellId, SubcolumnMode, SummaryMeasure, TableArchetype, VariableRole, VariableSource, XColumnMode, XyTable,
+    AxisSpec, CartesianOrientation, CropInsetsPt, EmbeddedTableStyle, ErrorBarDirection, FramePreset, ImportFilterSpec, ImportPlacementSpec,
+    InfoConstant, ParameterRule, ParameterScope, PhysicalUnit, RegressionOverlaySpec, ReplicateLineMode, SourceCellId, VariableSource,
 };
-use curvebook_engine::Session;
 use curvebook_math::AxisScale;
-use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8};
-use curvebook_tools::GridCellCoord;
-use curvebook_ui_egui::dialogs_canvas::{ActiveDialog, copy_result_table_to_clipboard};
-use curvebook_ui_egui::egui_shell::canvas_view::{CanvasHoverReadout, CanvasViewContext, CanvasViewEguiState, render_canvas_view_for_sheet};
+use curvebook_palette::{MarkerFillMode, MarkerShape, MarkerStyle};
+use curvebook_ui_egui::dialogs_canvas::copy_result_table_to_clipboard;
+use curvebook_ui_egui::egui_shell::canvas_view::{CanvasHoverReadout, render_canvas_view_for_sheet};
 use curvebook_ui_egui::egui_shell::center_stage::SplitPaneSlot;
 use curvebook_ui_egui::egui_shell::data_grid::{ColumnGridEguiState, ColumnGridRenderContext, render_data_grid, resolve_grid_selection};
-use curvebook_ui_egui::egui_shell::driver::{
-    BETA_LOCALE_CODES, EguiHumanPathDriver, RegionBudgets, TextBleedPolicy, accesskit_accessible_name, build_driver_font_definitions,
-    check_region_control_budgets, collect_tooltip_texts_from_accesskit,
-};
+use curvebook_ui_egui::egui_shell::driver::{RegionBudgets, check_region_control_budgets, collect_tooltip_texts_from_accesskit};
 use curvebook_ui_egui::egui_shell::info_view::{InfoViewEguiState, render_info_view_for_sheet};
-use curvebook_ui_egui::egui_shell::inspect_bridge::{check_accesskit_scrollbar_non_overlap, render_egui_shell_frame};
 use curvebook_ui_egui::egui_shell::results_view::{ResultsViewEguiState, render_results_view_for_sheet};
 use curvebook_ui_egui::egui_shell::status_footer::{QUICK_STATS_CELL_CAP, QuickStatsCache, compute_cached_quick_stats};
 use curvebook_ui_egui::egui_shell::trailing_studio::{
@@ -36,30 +25,12 @@ use curvebook_ui_egui::egui_shell::trailing_studio::{
     build_set_display_decimals_payloads, collect_info_downstream_references, render_trailing_studio, resolve_formula_operand_highlights,
     resolve_studio_surface, studio_formula_signature,
 };
-use curvebook_ui_egui::egui_shell::welcome_hub::{WelcomeHubEguiState, WelcomeLeftMode, render_welcome_hub};
-use curvebook_ui_egui::egui_shell::{
-    EguiShellViewState, FrameInspectMeta, LayoutMetrics, PendingUiIntents, ResponsiveShellLayout, ShellLayoutInput, Tokens, UiIntent,
-    has_label_text_selection,
-};
-use curvebook_ui_egui::inspect::ZLayer;
-use curvebook_ui_egui::interaction::{KeyModifiers, PointerButton, UiInputEvent, ViewportMetrics, dispatch_ui_event};
-use curvebook_ui_egui::os_integration::StubPlatformClipboardAdapter;
-use curvebook_ui_egui::theme::{UiThemeMode, UiThemeSpec};
-use curvebook_ui_egui::{
-    AssumptionDiagnosticBanner, RenderTargetSpec, ScreenshotRegionTarget, UiApp, dispatch_ui_command, is_desktop_host_routed_command,
-};
-use egui::{Event, Key, Modifiers, Pos2, pos2, vec2};
-use serde_json::{Value, json};
+use curvebook_ui_egui::egui_shell::welcome_hub::{WelcomeHubEguiState, render_welcome_hub};
+use curvebook_ui_egui::egui_shell::{ResponsiveShellLayout, has_label_text_selection};
+use curvebook_ui_egui::interaction::{PointerButton, UiInputEvent, dispatch_ui_event};
+use curvebook_ui_egui::{AssumptionDiagnosticBanner, is_desktop_host_routed_command};
 
-use crate::common::{
-    ShellFixture, ShellTestState, TestRes, assert_clean_parity, ensure, make_shell_driver, make_shell_driver_with_state, select_nav_kind_filter,
-    set_textbox, sync_app_to_driver, widget_center, widget_rect,
-};
-use crate::helpers::{
-    assert_widgets, click_input, dbl_click_widget, exec, gui, has_widget, inline_edit_widget, inspector_click, inspector_set_textbox,
-    make_result_sheet, make_result_tab, make_sync_commit_driver, make_sync_driver, run_egui_pass_with_ctx, run_panel_driver, scroll_inspector_to,
-    seed_column_app, select_sheet_driver as select_sheet, ui_cmd, widget_enabled, widget_label, widget_value,
-};
+use crate::helpers::select_sheet_driver as select_sheet;
 
 // ---------------------------------------------------------------------------
 // Shared suite helpers
@@ -128,11 +99,6 @@ fn ds<'a>(d: &'a EguiHumanPathDriver<'_, ShellTestState>, id: &str) -> Result<&'
 
 fn active_sheet_str(app: &UiApp) -> Option<&str> {
     app.document().active_sheet_id.as_ref().map(SheetId::as_str)
-}
-
-fn assert_clean_frame(driver: &EguiHumanPathDriver<'_, ShellTestState>, label: &str) -> TestRes {
-    ensure(driver.state().last_intent_error.is_none(), format!("{label}: intent error: {:?}", driver.state().last_intent_error))?;
-    assert_clean_parity(driver, label)
 }
 
 fn full_widget_label<S>(d: &EguiHumanPathDriver<'_, S>, wid: &str) -> Result<String, String> {
@@ -267,16 +233,6 @@ fn checklist_item(assumption: &str, status: ChecklistStatus, metric: &str, expla
         diagnostic_metric: Some(metric.to_owned()),
         explanation: explanation.to_owned(),
         remediation: None,
-    }
-}
-
-fn live_graph_panel(id: &str, graph_id: &str, x: f64, y: f64, w: f64, h: f64) -> LayoutItem {
-    LayoutItem::LiveGraph {
-        id: id.to_owned(),
-        graph_sheet_id: SheetId::new(graph_id),
-        bounds_pt: RectPt::new(x, y, w, h),
-        scale_percent: 100.0,
-        badge_override: None,
     }
 }
 
@@ -950,7 +906,7 @@ fn aud_09_08_18_19_20_41_43_46_info_layout_grid_and_trailing_studio() -> TestRes
 
     // 2. AUD-09-19: arrange_layout_grid_items expands rows to keep excess panels within page bounds.
     let lspec = LayoutSpec {
-        items: (0..5).map(|i| live_graph_panel(&format!("p-{i}"), &format!("g-{i}"), 0.0, 0.0, 100.0, 100.0)).collect(),
+        items: (0..5).map(|i| live_graph_panel(&format!("p-{i}"), &format!("g-{i}"), RectPt::new(0.0, 0.0, 100.0, 100.0))).collect(),
         ..Default::default()
     };
     let arranged = arrange_layout_grid_items(&lspec, 2, 2, 10);
@@ -2533,14 +2489,17 @@ fn gap_07_01_split_secondary_canvas_selection_targets_layout_and_graph_inspector
         border: None,
     };
     let lay1 = LayoutSpec {
-        items: vec![live_graph_panel("p1", "g-1", 10.0, 10.0, 100.0, 80.0), live_graph_panel("p2", "g-2", 120.0, 10.0, 110.0, 90.0)],
+        items: vec![
+            live_graph_panel("p1", "g-1", RectPt::new(10.0, 10.0, 100.0, 80.0)),
+            live_graph_panel("p2", "g-2", RectPt::new(120.0, 10.0, 110.0, 90.0)),
+        ],
         ..Default::default()
     };
     let lay2 = LayoutSpec {
         items: vec![
-            live_graph_panel("s1", "g-1", 10.0, 10.0, 120.0, 80.0),
-            live_graph_panel("s2", "g-2", 140.0, 10.0, 150.0, 90.0),
-            live_graph_panel("s3", "g-1", 10.0, 120.0, 240.0, 130.0),
+            live_graph_panel("s1", "g-1", RectPt::new(10.0, 10.0, 120.0, 80.0)),
+            live_graph_panel("s2", "g-2", RectPt::new(140.0, 10.0, 150.0, 90.0)),
+            live_graph_panel("s3", "g-1", RectPt::new(10.0, 120.0, 240.0, 130.0)),
         ],
         ..Default::default()
     };
@@ -2600,15 +2559,15 @@ fn split_layout_delete_only_removes_the_selected_panel_in_the_focused_pane() -> 
             .with_layout(
                 "primary",
                 "Primary",
-                LayoutSpec { items: vec![live_graph_panel("p", "graph", 20.0, 20.0, 220.0, 160.0)], ..Default::default() },
+                LayoutSpec { items: vec![live_graph_panel("p", "graph", RectPt::new(20.0, 20.0, 220.0, 160.0))], ..Default::default() },
             )
             .with_layout(
                 "secondary",
                 "Secondary",
                 LayoutSpec {
                     items: vec![
-                        live_graph_panel("s1", "graph", 20.0, 20.0, 220.0, 160.0),
-                        live_graph_panel("s2", "graph", 20.0, 210.0, 220.0, 120.0),
+                        live_graph_panel("s1", "graph", RectPt::new(20.0, 20.0, 220.0, 160.0)),
+                        live_graph_panel("s2", "graph", RectPt::new(20.0, 210.0, 220.0, 120.0)),
                     ],
                     ..Default::default()
                 },
@@ -2694,7 +2653,7 @@ fn gap_07_04_open_import_project_mode_dialog_refuses_to_clobber_active_modal() -
 
 #[test]
 fn gap_07_06_layout_panel_size_drag_value_multi_frame_drag_produces_one_undo_entry() -> TestRes {
-    let lay_spec = LayoutSpec { items: vec![live_graph_panel("p0", "g-1", 20.0, 20.0, 200.0, 150.0)], ..Default::default() };
+    let lay_spec = LayoutSpec { items: vec![live_graph_panel("p0", "g-1", RectPt::new(20.0, 20.0, 200.0, 150.0))], ..Default::default() };
     let app = open_app(
         ShellFixture::new("Drag Undo Coalesce")
             .with_column("ds-1", "Data", ColumnDesignHint::UnpairedReplicates, &[("A", &[1.0, 2.0]), ("B", &[3.0, 4.0])])

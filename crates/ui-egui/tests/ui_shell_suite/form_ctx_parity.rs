@@ -5,18 +5,9 @@
 //! screens (`import_wizard.rs`, `plate_editor.rs`, `manage_vars_modal.rs`, `transform_modals.rs`,
 //! `import_preview.rs`) (`R16.23`).
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, ColumnDesignHint, ColumnTable, DataSheet, MultipleVariablesTable, OneWayAnovaSpec, ProjectDocument, SheetId,
-    TableArchetype, TwoGroupSpec,
-};
-use curvebook_engine::ExternalPathPolicy;
-use curvebook_ui_egui::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
-use curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver;
-use curvebook_ui_egui::egui_shell::transform_modals::TransformModalKind;
+use crate::prelude::*;
 use curvebook_ui_egui::egui_shell::{ActionRank, FrameInspectNodeMeta};
 use curvebook_ui_egui::grid_view::ImportReshapeMode;
-
-use crate::common::{ShellTestState, TestRes, fill_col_values, make_doc_driver};
 
 fn make_parity_doc() -> ProjectDocument {
     let mut doc = ProjectDocument::new("R16.23 FormCtx Parity").expect("project");

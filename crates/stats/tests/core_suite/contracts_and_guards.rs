@@ -7,6 +7,7 @@ use crate::common::{
     mv_num_sheet, nested_sheet, parts_sheet, presum_col_sheet, row_cell, run_kind, run_kind_conf, run_kind_conf_stars, run_kind_sel, run_kind_stars,
     scalar, scalar_ds, survival_sheet, tab_by_id, xy_multi_sheet,
 };
+use crate::prelude::*;
 use curvebook_doc::{
     AnalysisKind, BlandAltmanSpec, Cell, ChecklistStatus, ClusterDistance, ClusterLinkage, ColumnDesignHint, ColumnTable, ContingencyMethod,
     ContingencySpec, CoxTieMethod, DataSheet, DescriptiveSpec, FactorialAnovaSpec, GlmFamily, GlmSpec, KappaWeighting, LeveneTestSpec,
@@ -14,8 +15,6 @@ use curvebook_doc::{
     PValueFormat, PValueStackMethod, PValueStackSpec, PassingBablokSpec, ResultCell, RocCiMethod, RocSpec, SubcolumnMode, SurvivalAnalysisSpec,
     TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableRole,
 };
-use curvebook_math::ConfidenceLevel;
-use curvebook_stats::StatsError;
 use curvebook_stats::common::{p_cell_at_alpha, try_resolve_selected_indices};
 use curvebook_stats::multiplicity::{
     MultiplicityProcedure, build_multiplicity_tab, build_multiplicity_tab_with_options, compare_groups_with_procedure,

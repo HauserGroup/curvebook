@@ -7,15 +7,9 @@
 //! 2. Cramped (`360 pt` tall) Navigator and Inspector docks scroll smoothly to reach their
 //!    bottom-most controls inside the visible viewport.
 
-use curvebook_doc::{AnalysisKind, AnalysisSpec, NonlinearFitSpec, SheetId};
-use curvebook_engine::Session;
-use curvebook_ui_egui::egui_shell::{
-    EguiShellViewState, FrameInspectMeta, PendingUiIntents, Tokens, driver::build_driver_font_definitions, inspect_bridge::render_egui_shell_frame,
-};
-use curvebook_ui_egui::{ActiveDialog, UiApp};
-use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Rect, Vec2};
+use crate::prelude::*;
+use egui::{MouseWheelSource, MouseWheelUnit};
 use egui_kittest::Harness;
-use serde_json::json;
 
 type TestRes = Result<(), String>;
 

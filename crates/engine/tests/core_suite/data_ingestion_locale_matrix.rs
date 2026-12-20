@@ -19,12 +19,8 @@
 //! `xfail` ledger checks keyed by `CB-*` IDs so the suite turns red the moment
 //! a tracked bug is fixed.
 
+use crate::prelude::*;
 use std::fs;
-
-use crate::common::{TempDir, ds, ok_cmd};
-use curvebook_doc::{Cell, CellCoord, CellValue, DataSheet, TableArchetype};
-use curvebook_engine::Session;
-use serde_json::{Value, json};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Locale {

@@ -3,19 +3,9 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use curvebook_doc::SheetId;
-use curvebook_ui_egui::UiApp;
-use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
-use curvebook_ui_egui::egui_shell::driver::build_driver_font_definitions;
-use curvebook_ui_egui::egui_shell::inspect_bridge::render_egui_shell_frame;
+use crate::prelude::*;
 use curvebook_ui_egui::egui_shell::ui_kit::paint_scroll_overflow_cue_for_platform;
-use curvebook_ui_egui::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
-use curvebook_ui_egui::theme::UiThemeMode;
-use curvebook_ui_egui::workspace_nav::ActiveWorkspacePane;
-use egui::{Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, Rect, Shape, TouchPhase, Vec2, pos2, vec2};
-use serde_json::json;
-
-use crate::common::{ShellFixture, run_shell_raw_frame, settle_shell_raw_frames};
+use egui::{MouseWheelSource, MouseWheelUnit, PointerButton, TouchPhase};
 
 fn collect_flat_shapes<'a>(shapes: &'a [Shape], out: &mut Vec<&'a Shape>) {
     for shape in shapes {

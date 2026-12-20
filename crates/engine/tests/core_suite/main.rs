@@ -2,6 +2,7 @@
 
 #[path = "../common/mod.rs"]
 mod common;
+mod prelude;
 
 mod advanced_stats_workflows;
 mod ancova_multivariate_workflows;

@@ -5,19 +5,18 @@
 //!   `crates/stats/tests/reference/seeded_stats.R`, seed `280902`, bundled R 4.6.1
 //!   `base`/`stats`/`survival`).
 
+use crate::prelude::*;
 use curvebook_doc::{CoxTieMethod, SurvivalObservation, SurvivalStatus};
-use curvebook_math::{ConfidenceLevel, DenseMatrix};
 use curvebook_stats::anova::{KruskalWallisPMethod, kruskal_wallis_test_with_method, ordinary_one_way_anova, unequal_variance_one_way_anova};
 use curvebook_stats::multiplicity::GroupComparisonInput;
 use curvebook_stats::regression::{multiple_logistic_regression, multiple_poisson_regression};
 use curvebook_stats::survival::{CoxSubject, compare_survival_curves, cox_ph_regression, kaplan_meier_curve};
 use curvebook_stats::two_group::{MannWhitneyPMethod, mann_whitney_u_with_method, unpaired_t_test, welch_t_test, wilcoxon_matched_pairs};
-use curvebook_testkit::oracle::{ActualValue, CaseFile};
 
 const FILE: &str = "crates/stats/tests/oracles/seeded_stats.json";
 
 fn oracles() -> CaseFile {
-    CaseFile::from_json_str(FILE, include_str!("../oracles/seeded_stats.json")).unwrap()
+    oracle_file!(FILE, "seeded_stats.json")
 }
 
 fn design_matrix_with_intercept(rows: &[Vec<f64>]) -> (DenseMatrix, Vec<String>) {

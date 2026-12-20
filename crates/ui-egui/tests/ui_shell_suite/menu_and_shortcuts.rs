@@ -2,24 +2,15 @@
 //! accurate `ui.inspect` menu disabled reasons, and shortcut registry / AltGr hygiene (`R36.4`).
 #![forbid(unsafe_code)]
 
-use std::path::PathBuf;
+use crate::prelude::*;
 
-use curvebook_render::RenderTargetSpec;
-use curvebook_ui_egui::egui_shell::driver::build_driver_font_definitions;
-use curvebook_ui_egui::egui_shell::inspect_bridge::{build_ui_tree_snapshot_from_egui, render_egui_shell_frame};
-use curvebook_ui_egui::egui_shell::rasterizer::{EguiScreenshotRegions, EguiSoftwareRasterizer};
+use curvebook_ui_egui::egui_shell::inspect_bridge::build_ui_tree_snapshot_from_egui;
+use curvebook_ui_egui::egui_shell::rasterizer::EguiScreenshotRegions;
 use curvebook_ui_egui::egui_shell::top_chrome::{
     InWindowMenuNode, collect_in_window_menu_sections, flatten_nodes_for_overflow, max_menu_nesting_depth,
 };
-use curvebook_ui_egui::egui_shell::{EguiShellViewState, FrameInspectMeta, PendingUiIntents, Tokens};
-use curvebook_ui_egui::inspect::ScreenshotRegionTarget;
-use curvebook_ui_egui::menus::{CuratedMenuNode, ShortcutRegistry, UI_COMMANDS, curated_menu_bar, format_shortcut_for_os};
-use curvebook_ui_egui::{UiApp, ViewportMetrics};
-use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2, ViewportId, ViewportInfo};
-use serde_json::json;
-
-use crate::common::{ShellFixture, TestRes, ensure};
-use crate::helpers::exec;
+use curvebook_ui_egui::menus::{CuratedMenuNode, ShortcutRegistry, curated_menu_bar, format_shortcut_for_os};
+use egui::{PointerButton, RawInput, ViewportId, ViewportInfo};
 
 fn make_demo_app(locale: &str) -> Result<UiApp, String> {
     let mut app = UiApp::new();

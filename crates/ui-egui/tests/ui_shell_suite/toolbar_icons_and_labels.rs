@@ -5,17 +5,11 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use crate::prelude::*;
+use std::collections::BTreeMap;
 
-use curvebook_ui_egui::UiApp;
-use curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver;
 use curvebook_ui_egui::egui_shell::frame_meta::ToolbarGridMark;
 use curvebook_ui_egui::egui_shell::icons::{ICON_REGISTRY, ICON_TOOLBAR_PT, IconId, IconWeight, ToolbarIconInk, rasterize_icon};
-use egui::{Rect, Shape};
-use serde_json::{Value, json};
-
-use crate::common::{ShellFixture, ShellTestState, TestRes};
 
 const UTILITY_GROUPS: [&str; 7] = [
     "toolbar.group.home",
@@ -70,19 +64,6 @@ fn select_sheet(app: &mut UiApp, sheet_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn app_for_context(base: &UiApp, sheet_opt: Option<&str>) -> Result<UiApp, String> {
-    let mut app = if let Some(sid) = sheet_opt {
-        let mut cloned = base.clone();
-        select_sheet(&mut cloned, sid)?;
-        cloned
-    } else {
-        UiApp::new()
-    };
-    app.host_draws_menu_bar = false;
-    app.sync_views();
-    Ok(app)
-}
-
 /// Collect every `Shape::Text` string whose bounding box center falls inside `rect`.
 fn painted_texts_in_rect(driver: &EguiHumanPathDriver<'_, ShellTestState>, rect: Rect) -> Vec<String> {
     fn walk(shape: &Shape, rect: Rect, out: &mut Vec<String>) {
@@ -109,10 +90,6 @@ fn painted_texts_in_rect(driver: &EguiHumanPathDriver<'_, ShellTestState>, rect:
         walk(&cs.shape, rect, &mut out);
     }
     out
-}
-
-fn widget_rect(driver: &EguiHumanPathDriver<'_, ShellTestState>, wid: &str) -> Result<Rect, String> {
-    driver.frame_meta().find_by_widget_id(wid).map(|e| e.clipped_rect).ok_or_else(|| format!("missing widget `{wid}`"))
 }
 
 fn walk_inspect_nodes<'a>(node: &'a Value, prefix: &str, out: &mut Vec<&'a serde_json::Map<String, Value>>) {
@@ -411,7 +388,7 @@ fn capture_swiss_screenshots_if_requested(base: &UiApp) -> TestRes {
         ("layout_de_1280_hc_1x", "ls-fig", "de", 1280, 800, 1.0, "high_contrast"),
     ];
     for &(name, sheet_id, locale, w_px, h_px, scale, theme) in matrix {
-        let mut app = app_for_context(base, Some(sheet_id))?;
+        let mut app = app_for_context(base, Some(sheet_id), false)?;
         let _ = app.dispatch_control_line(&json!({ "id": "loc", "method": "ui.locale.set", "params": { "locale": locale } }).to_string());
         let _ = app.dispatch_control_line(&json!({ "id": "thm", "method": "ui.theme.set", "params": { "mode": theme } }).to_string());
         audit_ui_inspect_toolbar_and_rail(&mut app, name, w_px, h_px, scale, false)?;
@@ -511,7 +488,7 @@ fn uniform_swiss_grid_toolbar_anti_drift_invariants() -> TestRes {
             let mut baseline_outer: Option<BTreeMap<&'static str, Rect>> = None;
             for &(ctx_name, sheet_opt) in contexts {
                 let tag = format!("{ctx_name} {locale} {vw}x{vh}");
-                let app = app_for_context(&base, sheet_opt)?;
+                let app = app_for_context(&base, sheet_opt, false)?;
                 let driver = ShellFixture::driver_for_locale(app, locale, 1.0, vw, vh);
                 verify_swiss_grid_context_frame(&driver, ctx_name, locale, &tag, &mut baseline_outer)?;
             }
@@ -524,7 +501,7 @@ fn uniform_swiss_grid_toolbar_anti_drift_invariants() -> TestRes {
 fn preferences_button_and_pairwise_canvas_hud_work_without_overlap_in_en_and_de() -> TestRes {
     let base = ShellFixture::rich_workspace_app();
 
-    let mut app = app_for_context(&base, Some("ds-xy"))?;
+    let mut app = app_for_context(&base, Some("ds-xy"), false)?;
     let mut driver = ShellFixture::driver_for_locale(app, "en", 1.0, 1440.0, 900.0);
     assert!(!driver.state().app.egui_views.app_modals.preferences_open);
     driver.click_widget_id("toolbar.preferences")?;
@@ -533,7 +510,7 @@ fn preferences_button_and_pairwise_canvas_hud_work_without_overlap_in_en_and_de(
     for locale in ["en", "de"] {
         for &(vw, vh) in &[(1440.0_f64, 900.0_f64), (1280.0_f64, 800.0_f64), (900.0_f64, 700.0_f64)] {
             let tag = format!("pairwise_hud {locale} {vw}x{vh}");
-            app = app_for_context(&base, Some("gs-xy"))?;
+            app = app_for_context(&base, Some("gs-xy"), false)?;
             let driver = ShellFixture::driver_for_locale(app, locale, 1.0, vw, vh);
             let parity = driver.verify_pixel_to_hit_box_parity();
             assert!(
@@ -547,7 +524,7 @@ fn preferences_button_and_pairwise_canvas_hud_work_without_overlap_in_en_and_de(
             );
             // When rendered on a categorical graph (or when comparisons exist), the HUD pill must
             // stay strictly outside white figure paper (`paper_rect`) and remain localized.
-            let mut cat_app = app_for_context(&base, Some("gs-xy"))?;
+            let mut cat_app = app_for_context(&base, Some("gs-xy"), false)?;
             cat_app.execute_command("graph.setSpec", json!({ "sheet_id": "gs-xy", "patch": { "kind": "Column" } })).ok();
             let cat_drv = ShellFixture::driver_for_locale(cat_app, locale, 1.0, vw, vh);
             if let Some(hud) = cat_drv.frame_meta().find_by_widget_id("canvas.pairwise_hud") {
@@ -586,7 +563,7 @@ fn v8_7_selected_toggles_and_narrow_collapse_pass_ui_inspect_audit() -> TestRes 
         ("results_900_narrow", "rs-anova", 900, 700, false),
         ("graph_640_compact", "gs-xy", 640, 420, false),
     ] {
-        let mut app = app_for_context(&base, Some(sheet_id))?;
+        let mut app = app_for_context(&base, Some(sheet_id), false)?;
         app.nav.navigator_open = !collapse_nav;
         audit_ui_inspect_toolbar_and_rail(&mut app, tag, w_px, h_px, 1.0, collapse_nav)?;
     }

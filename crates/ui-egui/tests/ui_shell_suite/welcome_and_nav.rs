@@ -4,45 +4,22 @@
 //! Scoped `Family` Lineage Tree), Navigator drag-reorder & bracket pointer drag, single-step
 //! atomic undo grouping, and Wave B shell/clipboard/preferences regressions.
 
-use std::sync::Arc;
+use crate::prelude::*;
 
 use curvebook_chart::{PointPt, compile_graph};
-use curvebook_doc::{
-    AnalysisKind, Cell, CellCoord, ColumnDesignHint, ColumnTable, ContingencySpec, ContingencyTable, DataSheet, DescriptiveSpec, GraphKind,
-    GroupedTable, NestedTable, ProjectDocument, ResultStatus, SheetFolderKind, SheetId, SubcolumnMode, TableArchetype, TableKind, VariableRole,
-    VariableSource, XColumnMode, XyTable,
-};
-use curvebook_engine::{ExternalPathPolicy, Session};
-use curvebook_render::RenderTargetSpec;
+use curvebook_doc::VariableSource;
+use curvebook_tools::CanvasToolMode;
 use curvebook_tools::canvas::resolve_category_slots;
 use curvebook_tools::grid::parse_tsv_clipboard;
-use curvebook_tools::{CanvasToolMode, GridCellCoord};
-use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
 use curvebook_ui_egui::egui_shell::app_modals::PreferencesCategory;
-use curvebook_ui_egui::egui_shell::canvas_view::{CanvasViewContext, CanvasViewEguiState, render_canvas_view};
-use curvebook_ui_egui::egui_shell::driver::{BETA_LOCALE_CODES, EguiHumanPathDriver, accesskit_accessible_name};
 use curvebook_ui_egui::egui_shell::leading_dock::{LeadingDockEguiState, NavigatorKindChip, NavigatorTreeNode, collect_visible_sheet_ids};
-use curvebook_ui_egui::egui_shell::welcome_hub::{
-    WelcomeArchetypeChoice, WelcomeHubEguiState, WelcomeLeftMode, build_sample_creation_intent, render_welcome_hub,
-};
-use curvebook_ui_egui::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use curvebook_ui_egui::grid_view::{ImportOriginKind, format_cell_display};
-use curvebook_ui_egui::inspect::ScreenshotRegionTarget;
-use curvebook_ui_egui::interaction::{KeyModifiers, PointerButton as UiPointerButton, ViewportMetrics};
-use curvebook_ui_egui::os_integration::StubPlatformClipboardAdapter;
-use curvebook_ui_egui::theme::UiThemeMode;
+use curvebook_ui_egui::egui_shell::welcome_hub::{WelcomeArchetypeChoice, WelcomeHubEguiState, build_sample_creation_intent, render_welcome_hub};
+use curvebook_ui_egui::grid_view::format_cell_display;
+use curvebook_ui_egui::interaction::PointerButton as UiPointerButton;
 use curvebook_ui_egui::workspace_nav::{
-    ActiveWorkspacePane, NavigatorNestingMode, SAMPLE_FIXTURES, WorkspaceNavState, instantiate_sample_fixture, sample_fixture_instructional_note,
+    NavigatorNestingMode, SAMPLE_FIXTURES, WorkspaceNavState, instantiate_sample_fixture, sample_fixture_instructional_note,
 };
-use curvebook_ui_egui::{UiApp, inspect_ui_tree};
-use egui::{Event, Key, Modifiers, PointerButton, Pos2};
-use serde_json::json;
-
-use crate::common::{
-    ShellFixture, ShellTestState, TestRes, assert_clean_parity, cell_number, commit_shell_intents, ensure, key_down, make_doc_driver,
-    make_shell_driver, seed_column_doc, seed_xy_doc, select_nav_kind_filter, widget_center,
-};
-use crate::helpers::{call_egui_control, click_input, exec, gui, run_egui_pass_with_ctx, run_panel_driver, seed_xy_app};
+use egui::PointerButton;
 
 type BoxRes = Result<(), Box<dyn std::error::Error>>;
 

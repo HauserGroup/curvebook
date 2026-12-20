@@ -4,17 +4,21 @@
 //! sheet builders, inspection accessors, `approx_eq`, and Base64 codecs) for `crates/engine`.
 
 use std::error::Error;
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, CellCoord, CellValue, ColumnDesignHint, ContingencyTable, DataSheet, ErrorCode, GraphSheet, GroupedTable,
-    InfoSheet, LayoutSheet, MAX_SHEETS_PER_PROJECT, MultipleVariablesTable, PartsOfWholeTable, ProjectDocument, ResultSheet, SheetId, SubcolumnMode,
-    SurvivalTable, TableArchetype, VariableRole,
+    HookSource, InfoSheet, LayoutSheet, MAX_SHEETS_PER_PROJECT, MultipleVariablesTable, ParameterRule, ParameterScope, PartsOfWholeTable,
+    ProjectDocument, ResultSheet, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, VariableRole, XColumnMode, XyTable,
 };
 use curvebook_engine::cmd::{analysis, edit};
 use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
 use curvebook_engine::{CommandOutcome, EngineCommand, EngineError, Session};
+use curvebook_format::FormatError;
+use curvebook_format::recovery::{JournalBackend, JournalLockLease, JournalRecoveryWarning, MemoryJournalBackend};
 use curvebook_testkit::{assert_approx_eq, harness};
 use serde_json::{Map, Value, json};
 
@@ -429,6 +433,134 @@ pub fn subcol_opt_nums(session: &Session, sheet_id: &str, col: usize, subcol: us
 
 pub fn scalar(session: &Session, res_id: &str, key: &str) -> f64 {
     rs(session, res_id).scalars.iter().find(|s| s.key == key).unwrap_or_else(|| panic!("missing scalar `{key}` in `{res_id}`")).value
+}
+
+pub fn lookup_scalar(session: &Session, res_id: &str, key: &str) -> f64 {
+    rs(session, res_id).lookup_scalar(key, None).unwrap_or_else(|| panic!("missing scalar `{key}` in `{res_id}`"))
+}
+
+pub fn seed_two_group_col(id: &str) -> DataSheet {
+    col_sheet(id, "TwoGroup", &[("Ctrl", &[10.0, 11.2, 9.8, 10.5, 11.0]), ("Drug", &[15.2, 16.0, 14.8, 17.1, 15.9])])
+}
+
+pub fn seed_xy_sheet(id: &str, title: &str, data_sets: usize, y_sub: SubcolumnMode, rows: usize) -> Result<DataSheet, Box<dyn Error>> {
+    let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, y_sub, data_sets, rows)?;
+    let subs = y_sub.subcolumn_count();
+    for r in 0..rows {
+        xy.x_cells[r][0] = Cell::number((r + 1) as f64);
+        for c in 0..data_sets {
+            for s in 0..subs {
+                xy.data_sets[c].cells[r][s] = Cell::number(((c + 1) * 10 + r) as f64 + s as f64 * 0.1);
+            }
+        }
+    }
+    Ok(DataSheet::new(id, title, TableArchetype::Xy(xy))?)
+}
+
+pub fn seed_xy_grid(id: &str, title: &str, data_sets: usize, y_sub: SubcolumnMode, rows: usize) -> DataSheet {
+    seed_xy_sheet(id, title, data_sets, y_sub, rows).expect("seed xy grid")
+}
+
+pub fn hook_rule(name: &str, src: HookSource) -> ParameterRule {
+    ParameterRule { name: name.to_owned(), scope: ParameterScope::HookedConstant(src), initial_override: None, lower_bound: None, upper_bound: None }
+}
+
+#[derive(Clone, Default)]
+pub struct FaultyJournalBackend {
+    pub inner: MemoryJournalBackend,
+    pub fail_snapshot: bool,
+    pub snapshot_fail_triggered: bool,
+    pub fail_append: Arc<AtomicBool>,
+}
+
+impl FaultyJournalBackend {
+    pub fn with_append_flag() -> (Self, Arc<AtomicBool>) {
+        let flag = Arc::new(AtomicBool::new(false));
+        (Self { inner: MemoryJournalBackend::new(), fail_snapshot: false, snapshot_fail_triggered: false, fail_append: Arc::clone(&flag) }, flag)
+    }
+}
+
+impl JournalBackend for FaultyJournalBackend {
+    fn acquire_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<Option<JournalLockLease>, FormatError> {
+        self.inner.acquire_lease(lease, now_epoch_ms)
+    }
+
+    fn renew_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<(), FormatError> {
+        self.inner.renew_lease(lease, now_epoch_ms)
+    }
+
+    fn release_lease(&mut self, owner_id: &str) -> Result<(), FormatError> {
+        self.inner.release_lease(owner_id)
+    }
+
+    fn read_lease(&self) -> Result<Option<JournalLockLease>, FormatError> {
+        self.inner.read_lease()
+    }
+
+    fn write_snapshot_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
+        if self.fail_snapshot {
+            self.snapshot_fail_triggered = true;
+            return Err(FormatError::Io(String::from("injected snapshot write failure")));
+        }
+        if self.fail_append.load(Ordering::Relaxed) {
+            return Err(FormatError::Io(String::from("injected journal snapshot failure")));
+        }
+        self.inner.write_snapshot_atomic(bytes)
+    }
+
+    fn write_snapshot_with_seq(&mut self, bytes: &[u8], covered_seq: u64) -> Result<(), FormatError> {
+        if self.fail_snapshot {
+            self.snapshot_fail_triggered = true;
+            return Err(FormatError::Io(String::from("injected snapshot write failure")));
+        }
+        if self.fail_append.load(Ordering::Relaxed) {
+            return Err(FormatError::Io(String::from("injected journal snapshot failure")));
+        }
+        self.inner.write_snapshot_with_seq(bytes, covered_seq)
+    }
+
+    fn read_snapshot(&self) -> Result<Option<Vec<u8>>, FormatError> {
+        self.inner.read_snapshot()
+    }
+
+    fn read_snapshot_covered_seq(&self) -> Result<Option<u64>, FormatError> {
+        self.inner.read_snapshot_covered_seq()
+    }
+
+    fn read_snapshot_covered_seq_for(&self, snapshot_bytes: &[u8]) -> Result<Option<u64>, FormatError> {
+        self.inner.read_snapshot_covered_seq_for(snapshot_bytes)
+    }
+
+    fn clear_snapshot_covered_seq(&mut self) -> Result<(), FormatError> {
+        self.inner.clear_snapshot_covered_seq()
+    }
+
+    fn append_journal_line(&mut self, ndjson_line: &str) -> Result<(), FormatError> {
+        if self.fail_append.load(Ordering::Relaxed) {
+            return Err(FormatError::Io(String::from("injected journal append failure")));
+        }
+        self.inner.append_journal_line(ndjson_line)
+    }
+
+    fn read_journal_bytes(&self) -> Result<Vec<u8>, FormatError> {
+        self.inner.read_journal_bytes()
+    }
+
+    fn open_journal_stream(&self, max_bytes: usize) -> Result<Option<Box<dyn BufRead + '_>>, FormatError> {
+        self.inner.open_journal_stream(max_bytes)
+    }
+
+    fn take_recovery_warnings(&mut self) -> Vec<JournalRecoveryWarning> {
+        self.inner.take_recovery_warnings()
+    }
+
+    fn replace_journal_bytes_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
+        self.inner.replace_journal_bytes_atomic(bytes)
+    }
+
+    fn clear_journal(&mut self) -> Result<(), FormatError> {
+        self.inner.clear_journal()
+    }
 }
 
 pub fn scalar_ds(session: &Session, res_id: &str, key: &str, ds_idx: Option<usize>) -> Option<f64> {

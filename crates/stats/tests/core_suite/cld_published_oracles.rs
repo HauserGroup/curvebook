@@ -5,21 +5,12 @@
 //!   All-Pairwise Comparisons." *Journal of Computational and Graphical Statistics*,
 //!   13(2), 456–466. <https://doi.org/10.1198/1061860043515>
 
+use crate::multiplicity::assert_cld_invariants;
+use crate::prelude::*;
 use curvebook_stats::cld::{
     CldGroupInput, CldOptions, CldOrdering, CldPairwiseInput, column_letter_token, compute_cld, compute_cld_from_details, compute_cld_from_matrix,
 };
 use curvebook_stats::multiplicity::{GroupComparisonInput, PairwiseComparisonDetail};
-use curvebook_testkit::oracle::CaseFile;
-
-use crate::multiplicity::assert_cld_invariants;
-
-fn load_published_posthoc_oracles() -> CaseFile {
-    CaseFile::from_json_str(
-        "crates/stats/tests/oracles/posthoc_multiplicity_published.json",
-        include_str!("../oracles/posthoc_multiplicity_published.json"),
-    )
-    .expect("valid published post-hoc/multiplicity oracle case file")
-}
 
 #[test]
 fn piepho_2004_table1_verbatim_twenty_variety_wheat_cld() {

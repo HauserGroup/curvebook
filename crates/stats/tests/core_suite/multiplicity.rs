@@ -2,6 +2,7 @@
 //! linear-trend tests, and Piepho (2004) compact letter display (CLD) tests.
 
 use crate::common::{cell_num, cell_p, col_sheet, group_input, grouped_sheet_fill, run_kind, run_kind_sel, scalar, scalar_ds, tab_by_id};
+use crate::prelude::*;
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, CellValue, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveSpec, FactorialAnovaSpec, GroupedTable,
     MultipleRowTestsSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod, PValueFormat,
@@ -18,22 +19,10 @@ use curvebook_stats::cld::{
 use curvebook_stats::multiplicity::{GroupComparisonInput, MultiplicityProcedure, compare_groups_pairwise, compare_groups_with_procedure};
 use curvebook_stats::pvalue_stack::{analyze_pvalue_stack, validate_pvalue_threshold, validate_raw_pvalues};
 use curvebook_stats::two_group::multiple_row_t_tests;
-use curvebook_stats::{StatsError, run_analysis};
-use curvebook_testkit::assert_approx_eq;
-use curvebook_testkit::oracle::CaseFile;
 use std::collections::BTreeSet;
 
-fn load_published_posthoc_oracles() -> CaseFile {
-    CaseFile::from_json_str(
-        "crates/stats/tests/oracles/posthoc_multiplicity_published.json",
-        include_str!("../oracles/posthoc_multiplicity_published.json"),
-    )
-    .expect("valid published post-hoc/multiplicity oracle case file")
-}
-
 fn load_ancova_posthoc_oracles() -> CaseFile {
-    CaseFile::from_json_str("crates/stats/tests/oracles/ancova_posthoc_oracles.json", include_str!("../oracles/ancova_posthoc_oracles.json"))
-        .expect("valid R 4.6.1 ANCOVA/post-hoc oracle case file")
+    oracle_file!("crates/stats/tests/oracles/ancova_posthoc_oracles.json", "ancova_posthoc_oracles.json")
 }
 
 #[test]

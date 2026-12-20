@@ -4,18 +4,10 @@
 //! Focused `EguiHumanPathDriver` tests for standalone Frequency Distribution and Histogram
 //! graphing (Analyze catalog, parameter modal, auto-created histogram, and Change Graph Type).
 
-use super::common;
+use crate::prelude::*;
 
-use curvebook_doc::{
-    AnalysisKind, ColumnDesignHint, FrequencyBinningRule, FrequencyDistributionSpec, FrequencyOutputMode, GraphKind, SheetId, TableKind,
-};
-use curvebook_engine::Session;
-use curvebook_ui_egui::dialogs_canvas::{ANALYSIS_CATALOG, ActiveDialog, GRAPH_TYPE_OPTIONS, default_analysis_kind_for_id};
-use curvebook_ui_egui::interaction::ViewportMetrics;
-use curvebook_ui_egui::{UiApp, dispatch_gui_action};
-use serde_json::json;
-
-use common::{make_shell_driver, seed_column_doc};
+use curvebook_doc::{FrequencyBinningRule, FrequencyDistributionSpec, FrequencyOutputMode};
+use curvebook_ui_egui::dialogs_canvas::GRAPH_TYPE_OPTIONS;
 
 const DIST_GROUPS: [(&str, &[f64]); 2] = [
     ("Control", &[1.2, 2.5, 2.8, 3.1, 3.9, 4.0, 4.4, 5.2, 6.1, 7.8, 8.3, 9.5]),

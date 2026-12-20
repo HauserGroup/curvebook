@@ -3,28 +3,11 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::collections::HashSet;
+use crate::prelude::*;
 
-use curvebook_doc::{
-    AnnotationShapeKind, EquationDisplayMode, GraphAnnotation, LayoutItem, LayoutSpec, PanelBadgeStyle, PhysicalUnit, RectPt, SheetId,
-};
-use curvebook_palette::{LineDashStyle, Rgba8};
+use curvebook_doc::{AnnotationShapeKind, PanelBadgeStyle, PhysicalUnit};
 use curvebook_ui_egui::dialogs_canvas::NoticeSeverity;
-use curvebook_ui_egui::egui_shell::FrameInspectMeta;
-use curvebook_ui_egui::egui_shell::inspect_bridge::render_egui_shell_frame;
-use curvebook_ui_egui::inspect::ScreenshotRegionTarget;
-use curvebook_ui_egui::interaction::ViewportMetrics;
-use curvebook_ui_egui::workspace_nav::ActiveWorkspacePane;
-use curvebook_ui_egui::{RenderTargetSpec, inspect_ui_tree_for_metrics};
-use egui::{Key, Modifiers};
-use serde_json::json;
-
-use crate::common::{TestRes, ensure};
-use crate::helpers::{exec, make_commit_driver, seed_xy_app};
-
-fn live_graph_panel(id: &str, graph_id: &str, bounds_pt: RectPt) -> LayoutItem {
-    LayoutItem::LiveGraph { id: id.to_owned(), graph_sheet_id: SheetId::new(graph_id), bounds_pt, scale_percent: 100.0, badge_override: None }
-}
+use curvebook_ui_egui::inspect_ui_tree_for_metrics;
 
 fn maybe_capture_artifact(app: &mut curvebook_ui_egui::UiApp, snap: &curvebook_ui_egui::UiTreeSnapshot, stem: &str) -> TestRes {
     let Ok(dir) = std::env::var("CB_R36_11_CAPTURE_DIR") else {

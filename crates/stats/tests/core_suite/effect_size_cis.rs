@@ -2,20 +2,14 @@
 //! intervals (paired Cohen's d_z, one-way omega^2 and Cohen's f, factorial partial eta^2,
 //! Glass's Delta, one-sample Hedges' g, and Mann-Whitney Cliff's delta).
 
+use crate::common::{col_sheet, row_cell, run_kind, tab_by_id};
+use crate::prelude::*;
 use curvebook_doc::{
     AnalysisKind, Cell, CiBound, DataSheet, FactorialAnovaSpec, GroupedTable, OneWayAnovaSpec, OneWayMethod, ResultCell, SubcolumnMode,
     TableArchetype, TwoGroupMethod, TwoGroupSpec,
 };
-use curvebook_math::ConfidenceLevel;
 use curvebook_stats::anova::ordinary_one_way_anova;
 use curvebook_stats::two_group::{mann_whitney_u, paired_t_test};
-use curvebook_testkit::oracle::CaseFile;
-
-use crate::common::{col_sheet, row_cell, run_kind, tab_by_id};
-
-fn load_two_group_oracles() -> CaseFile {
-    CaseFile::from_json_str("two_group.json", include_str!("../oracles/two_group.json")).expect("load two_group.json")
-}
 
 fn ci_cell(lower: f64, upper: f64) -> ResultCell {
     ResultCell::ConfidenceInterval { lower: CiBound::Finite(lower), upper: CiBound::Finite(upper) }

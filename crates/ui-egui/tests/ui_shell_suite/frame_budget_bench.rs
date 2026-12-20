@@ -7,20 +7,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::indexing_slicing)]
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, CurveSamplePoint, DataSheet, FittedCurveOverlay, GraphKind, GraphSheet,
-    JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, NonlinearFitSpec, ProjectDocument, RectPt, ResultSheet, ResultStatus, SheetId,
-    SubcolumnMode, TableArchetype, XColumnMode, XyTable,
-};
-use curvebook_engine::Session;
-use curvebook_ui_egui::UiApp;
-use curvebook_ui_egui::egui_shell::driver::build_driver_font_definitions;
-use curvebook_ui_egui::egui_shell::inspect_bridge::render_egui_shell_frame;
-use curvebook_ui_egui::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
-use curvebook_ui_egui::theme::{UiThemeMode, UiThemeSpec};
-use egui::{Pos2, Rect, Vec2};
-
-use crate::common::{TestRes, ensure};
+use crate::prelude::*;
 
 const WARMUP_FRAMES: usize = 5;
 const MEASURED_FRAMES: usize = 10;

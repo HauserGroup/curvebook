@@ -12,12 +12,11 @@
 
 use std::collections::HashMap;
 
+use crate::prelude::*;
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, ConfidenceLevel, CoxTieMethod, DataSheet, FactorialAnovaSpec, GlmFamily, GlmSpec, GroupedTable,
-    MultipleVariablesTable, MultiplicityMethod, RepeatedMeasuresDesign, ResultCell, ResultTabKind, SubcolumnMode, SumOfSquaresType, TableArchetype,
-    VariableRole,
+    AnalysisKind, AnalysisSpec, Cell, CoxTieMethod, DataSheet, FactorialAnovaSpec, GlmFamily, GlmSpec, GroupedTable, MultipleVariablesTable,
+    MultiplicityMethod, RepeatedMeasuresDesign, ResultCell, ResultTabKind, SubcolumnMode, SumOfSquaresType, TableArchetype, VariableRole,
 };
-use curvebook_math::DenseMatrix;
 use curvebook_stats::anova::{
     FactorialAnovaTerm, FactorialObservations, KruskalWallisPMethod, fit_factorial_anova, fit_random_intercept_reml, friedman_test,
     kruskal_wallis_test, kruskal_wallis_test_with_method, run_factorial_anova, unequal_variance_one_way_anova,
@@ -26,11 +25,9 @@ use curvebook_stats::multiplicity::{GroupComparisonInput, compare_groups_with_pr
 use curvebook_stats::multivariate::{LinkageMethod, hierarchical_clustering, kmeans_pp, pca_analysis};
 use curvebook_stats::regression::{multiple_linear_regression, multiple_logistic_regression, multiple_poisson_regression, run_glm_analysis};
 use curvebook_stats::survival::{CoxPhResult, CoxSubject, cox_ph_regression};
-use curvebook_testkit::metrics::assert_approx_eq;
-use curvebook_testkit::oracle::CaseFile;
 
 fn load_edge_oracles() -> CaseFile {
-    CaseFile::from_json_str("edge_matrix.json", include_str!("../oracles/edge_matrix.json")).unwrap()
+    oracle_file!("edge_matrix.json")
 }
 
 fn unbalanced_3way_fixture() -> FactorialObservations {

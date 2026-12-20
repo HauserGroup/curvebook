@@ -1,18 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //! Archetype conversion, calculated columns/variables, recoding, randomization, sampling, simulation, and table mutation tests.
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, BaselineKind, BaselineOperation, Cell, CellCoord, CellValue, CiBound, ColorChannelMapping, ConstantValue, DataSheet,
-    DerivedColumnFormula, ExtractColumnRef, ExtractRoleBindings, GraphSheet, GraphSpec, HookSource, ImportFilterSpec, ImportLinkSpec,
-    ImportPlacementSpec, InfoSheet, InternalLinkKind, LevelOrderKind, LevelOrderSpec, LinkSource, MultipleVariablesTable, MultivariateGraphEncoding,
-    MultivariatePlotMode, NestedTable, NonlinearFitSpec, NormalizeAnchor, ParameterRule, ParameterScope, ProjectDocument, ResultCell, ResultSheet,
-    ResultStatus, ResultTab, ResultTabKind, SheetCellRange, SheetId, SizeChannelMapping, SubcolumnMode, SurvivalAnalysisSpec, TableArchetype,
-    TableKind, TransformAnalysisSpec, VariableColumn, VariableRole, VariableSource, XColumnMode, XyTable,
-};
-use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
-use curvebook_engine::{BatchCommandStep, Caller, ErrorCode, Session};
+use crate::prelude::*;
+use curvebook_engine::{BatchCommandStep, ErrorCode};
 use curvebook_palette::PaletteId;
-use serde_json::{Value, json};
 use std::sync::atomic::AtomicBool;
 
 use crate::common::{
@@ -29,24 +20,6 @@ fn find_tab_metric(session: &Session, res_id: &str, metric_label: &str) -> Optio
     let tab = rs(session, res_id).tabs.first()?;
     let idx = tab.row_labels.iter().position(|lbl| lbl.eq_ignore_ascii_case(metric_label))?;
     tab.rows.get(idx)?.iter().find_map(ResultCell::as_f64)
-}
-
-fn seed_two_group_col(id: &str) -> DataSheet {
-    col_sheet(id, "TwoGroup", &[("Ctrl", &[10.0, 11.2, 9.8, 10.5, 11.0]), ("Drug", &[15.2, 16.0, 14.8, 17.1, 15.9])])
-}
-
-fn seed_xy_grid(id: &str, title: &str, data_sets: usize, y_sub: SubcolumnMode, rows: usize) -> DataSheet {
-    let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, y_sub, data_sets, rows).unwrap();
-    let subs = y_sub.subcolumn_count();
-    for r in 0..rows {
-        xy.x_cells[r][0] = Cell::number((r + 1) as f64);
-        for c in 0..data_sets {
-            for s in 0..subs {
-                xy.data_sets[c].cells[r][s] = Cell::number(((c + 1) * 10 + r) as f64 + s as f64 * 0.1);
-            }
-        }
-    }
-    DataSheet::new(id, title, TableArchetype::Xy(xy)).unwrap()
 }
 
 fn make_mv_calc_sheet(id: &str) -> DataSheet {

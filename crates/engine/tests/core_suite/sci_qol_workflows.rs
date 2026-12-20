@@ -1,14 +1,8 @@
 //! Integration tests for Wave 6 scientific/graph/export QoL commands (`G11`, `QOL-6`, `QOL-8`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use curvebook_doc::{
-    AnnotationShapeKind, FigureCanvasPreset, GraphAnnotation, GraphicalDataObject, LayoutItem, LayoutSheet, LayoutSpec, PhysicalUnit, RectPt, SheetId,
-};
-use curvebook_engine::Session;
+use crate::prelude::*;
 use curvebook_palette::{LineDashStyle, Rgba8};
-use serde_json::json;
-
-use super::common::{TempDir, assert_bad_input, col_sheet, decode_base64, err_cmd, gs, ls, ok_cmd, run_cmds, session_with, xy_4pl_sheet};
 
 fn anova_col(id: &str) -> curvebook_doc::DataSheet {
     col_sheet(

@@ -3,28 +3,20 @@
 //! aliases + strict `#[serde(deny_unknown_fields)]` patch structs in `cmd::{analysis,graph}`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::prelude::*;
 use std::sync::atomic::AtomicBool;
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, CldOrdering, ClusterDistance, ClusterLinkage, ConstantValue, CoxTieMethod, CurveSamplePoint, DataSheet,
-    ErrorBarMetric, ErrorCode, ErrorPropagationMode, FittedCurveOverlay, FramePreset, GlmFamily, HookSource, InfoSheet, LinearRegressionSpec,
-    MathTransformPreset, NormalizeAnchor, ProjectDocument, ResultCell, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetId, SourceCellId,
-    SubcolumnMode, TableArchetype, TickDirection, TransformAnalysisSpec, WeightingScheme, XyTable,
-};
 use curvebook_engine::services::{
     DocumentExportFormat, EmfSheetKind, ExportArtifactFormat, ExportArtifactRequest, ExportOptionsSpec, ExportTarget, RasterSizingPolicy,
     export_document_artifact, inspect_project_summary, inspect_sheet_detail,
 };
-use curvebook_engine::{BatchCommandStep, Caller, MAX_UNDO_ENTRIES, Session};
+use curvebook_engine::{BatchCommandStep, MAX_UNDO_ENTRIES};
 use curvebook_format::CsvOptions;
 use curvebook_pdf::PdfExportOptions;
 use curvebook_render::MAX_RASTER_DIM_PX;
 use curvebook_svg::SvgExportOptions;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
-
-use super::common::{assert_bad_input, col_sheet, ok_cmd, run_cmds, session_with};
 
 fn build_demo_session() -> Session {
     let mut session = Session::new();

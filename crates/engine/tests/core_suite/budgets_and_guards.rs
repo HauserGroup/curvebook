@@ -1,17 +1,10 @@
 //! Integration tests verifying R1 budget caps and panic guards across doc, chart, pdf, and engine.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::prelude::*;
 use curvebook_chart::{ChartError, ChartScene, compile_layout, multivariate_layout::MAX_LAYOUT_PRIMITIVES};
-use curvebook_doc::{
-    ColumnDesignHint, ColumnTable, DataSheet, DocError, EmbeddedTableStyle, GraphSheet, GroupedTable, LayoutItem, LayoutSheet, LayoutSpec,
-    MAX_LAYOUT_ITEMS, MAX_PROJECT_CELLS, MAX_SHEET_CELLS, MultipleVariablesTable, NestedTable, ProjectDocument, RectPt, SheetId, SubcolumnMode,
-    TableArchetype, XColumnMode, XyTable,
-};
-use curvebook_engine::{ErrorCode, Session, cmd, guard};
+use curvebook_engine::{ErrorCode, cmd, guard};
 use curvebook_pdf::{MAX_PDF_PAGES, MAX_PDF_TOTAL_PRIMITIVES, PdfError, PdfExportOptions, render_pdf_pages};
-use serde_json::json;
-
-use super::common::{assert_err_cases, assert_err_code, ok_cmd, xy_sheet};
 
 fn dense_graph_doc(id: &str, rows: usize, y_scale: f64) -> (ProjectDocument, DataSheet, GraphSheet) {
     let xs: Vec<f64> = (0..rows).map(|r| r as f64).collect();
@@ -192,18 +185,12 @@ fn s12_04_panic_guard_converts_unwind_to_internal_panic() {
 }
 
 mod base64_cell_limit_and_manifest {
+    use crate::prelude::*;
     use std::error::Error;
 
-    use curvebook_doc::{
-        AnalysisKind, AnalysisSpec, ColumnDesignHint, ColumnTable, DataSheet, ErrorCode, ProjectDocument, ResultCell, ResultSheet, ResultStatus,
-        ResultTab, ResultTabKind, SheetId, TableArchetype,
-    };
-
     use crate::common::{try_cmd as ok_cmd, try_err_cmd as err_cmd};
-    use curvebook_engine::Session;
     use curvebook_engine::cmd::helpers::{decode_base64, decode_base64_capped, encode_base64};
     use curvebook_format::MAX_ARCHIVE_FILE_BYTES;
-    use serde_json::json;
 
     type TestResult = Result<(), Box<dyn Error>>;
 
@@ -279,13 +266,8 @@ mod base64_cell_limit_and_manifest {
 
 mod cell_and_payload_budgets {
 
-    use crate::common::{assert_err_cases, col_sheet};
-    use curvebook_doc::{
-        ColumnDesignHint, ColumnTable, DataSheet, ErrorCode, MAX_PROJECT_CELLS, MultipleVariablesTable, ProjectDocument, TableArchetype,
-    };
-    use curvebook_engine::Session;
+    use crate::prelude::*;
     use curvebook_format::{MAX_CSV_FILE_BYTES, MAX_XML_OPAQUE_BYTES};
-    use serde_json::{Value, json};
     use std::error::Error;
 
     type TestResult = Result<(), Box<dyn Error>>;

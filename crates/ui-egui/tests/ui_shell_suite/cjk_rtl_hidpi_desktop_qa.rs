@@ -1,20 +1,11 @@
 //! Desktop CJK / RTL / HiDPI / Gesture / Live Layout Snap & Print Dialog QA suite (R5.4 & R8.5).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::path::Path;
+use crate::prelude::*;
 
 use curvebook_chart::PointPt;
-use curvebook_doc::{LayoutItem, SheetId};
-use curvebook_palette::Rgba8;
-use curvebook_render::RenderTargetSpec;
 use curvebook_tools::canvas::SnapSource;
-use curvebook_ui_egui::{
-    ActiveDialog, FontBook, OsAdapterAvailability, ScreenshotRegionTarget, UiApp, UiInputEvent, ViewportMetrics, dispatch_ui_command,
-    dispatch_ui_event,
-};
-use serde_json::json;
-
-use crate::common::{PixelRect, encode_base64, measure_egui_regions, region_distinct_colors};
+use curvebook_ui_egui::{FontBook, OsAdapterAvailability, UiInputEvent, dispatch_ui_event};
 
 fn build_qa_two_panel_app() -> (UiApp, SheetId, SheetId, SheetId) {
     let mut app = UiApp::new();

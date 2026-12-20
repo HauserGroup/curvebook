@@ -1,14 +1,10 @@
 //! End-to-end integration tests for `cmd_sci`, `cmd::registry()`, and `compile_sheet_scene`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::prelude::*;
 use std::collections::BTreeSet;
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, BracketLabelMode, BreakOrnament, Cell, DataSheet, DemingErrorSpec, FramePreset, GraphKind, NonlinearFitSpec,
-    PointStyleOverride, ProjectDocument, ResultStatus, ResultTabKind, SheetId, SubcolumnMode, TableArchetype, VariableRole, XColumnMode, XyTable,
-};
-use curvebook_engine::{Session, cmd, cmd::helpers::compile_sheet_scene};
-use serde_json::{Value, json};
+use curvebook_engine::{cmd, cmd::helpers::compile_sheet_scene};
 
 use super::common::{
     TempDir, assert_bad_input, assert_bad_inputs, col_sheet, err_cmd, gs, mv_sheet, ok_cmd, rs, run_cmds, scalar, session_with, survival_sheet,

@@ -18,15 +18,14 @@
 use crate::common::{
     cell_ci_finite, cell_num, col_sheet, col_sheet_cells, grouped_sheet, mv_num_sheet, run_kind, run_kind_sel, scalar, survival_sheet, tab_by_id,
 };
+use crate::prelude::*;
 use curvebook_doc::{
-    AnalysisKind, Cell, ColumnDesignHint, ConfidenceLevel, ContingencyMethod, ContingencySpec, CoxTieMethod, DataSheet, DescriptiveSpec,
-    FactorialAnovaSpec, FactorialComparisonFamilyMode, GlmFamily, GlmSpec, LinearRegressionSpec, MultipleVariablesTable, MultiplicityMethod,
-    MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec, NestedTable, OneWayAnovaSpec, OneWayMethod, RepeatedMeasuresDesign, ResultCell,
-    ResultTabKind, RocCiMethod, RocSpec, SubcolumnMode, SumOfSquaresType, SummarizedPoint, SurvivalAnalysisSpec, SurvivalObservation, SurvivalStatus,
-    TableArchetype, TwoGroupMethod, TwoGroupSpec,
+    AnalysisKind, Cell, ColumnDesignHint, ContingencyMethod, ContingencySpec, CoxTieMethod, DataSheet, DescriptiveSpec, FactorialAnovaSpec,
+    FactorialComparisonFamilyMode, GlmFamily, GlmSpec, LinearRegressionSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec,
+    MultivariateSpec, NestedAnalysisSpec, NestedTable, OneWayAnovaSpec, OneWayMethod, RepeatedMeasuresDesign, ResultCell, ResultTabKind, RocCiMethod,
+    RocSpec, SubcolumnMode, SumOfSquaresType, SummarizedPoint, SurvivalAnalysisSpec, SurvivalObservation, SurvivalStatus, TableArchetype,
+    TwoGroupMethod, TwoGroupSpec,
 };
-use curvebook_math::DenseMatrix;
-use curvebook_stats::StatsError;
 use curvebook_stats::anova::{
     FactorialObservations, KruskalWallisPMethod, compute_anova_effect_sizes, fit_factorial_anova, fit_random_intercept_reml, fit_rm_two_way_anova,
     friedman_test, kruskal_wallis_test, kruskal_wallis_test_with_method, nested_one_way_anova, ordinary_one_way_anova, ordinary_one_way_from_summary,
@@ -59,66 +58,20 @@ use curvebook_testkit::nist_strd::{
     all_offline_anova_benchmarks, all_offline_linear_regression_benchmarks, all_offline_univariate_benchmarks, load_corpus_anova_all,
     load_corpus_linear_all, load_corpus_univariate_all, require_or_resolve_nist_strd_dir,
 };
-use curvebook_testkit::oracle::CaseFile;
-use curvebook_testkit::{assert_approx_eq, assert_lre_at_least, oracle_univariate_f64};
+use curvebook_testkit::{assert_lre_at_least, oracle_univariate_f64};
 
-fn ref_desc_oracles() -> &'static CaseFile {
-    static ORACLES: std::sync::LazyLock<CaseFile> = std::sync::LazyLock::new(|| {
-        CaseFile::from_json_str("reference_descriptive_two_group.json", include_str!("../oracles/reference_descriptive_two_group.json"))
-            .expect("valid reference_descriptive_two_group.json")
-    });
-    &ORACLES
-}
-
-fn ref_anova_oracles() -> &'static CaseFile {
-    static ORACLES: std::sync::LazyLock<CaseFile> = std::sync::LazyLock::new(|| {
-        CaseFile::from_json_str("reference_anova_posthoc.json", include_str!("../oracles/reference_anova_posthoc.json"))
-            .expect("valid reference_anova_posthoc.json")
-    });
-    &ORACLES
-}
-
-fn ref_cat_surv_glm_oracles() -> &'static CaseFile {
-    static ORACLES: std::sync::LazyLock<CaseFile> = std::sync::LazyLock::new(|| {
-        CaseFile::from_json_str("reference_categorical_survival_glm.json", include_str!("../oracles/reference_categorical_survival_glm.json"))
-            .expect("valid reference_categorical_survival_glm.json")
-    });
-    &ORACLES
-}
-
-fn ref_tost_boot_oracles() -> &'static CaseFile {
-    static ORACLES: std::sync::LazyLock<CaseFile> = std::sync::LazyLock::new(|| {
-        CaseFile::from_json_str("reference_tost_bootstrap.json", include_str!("../oracles/reference_tost_bootstrap.json"))
-            .expect("valid reference_tost_bootstrap.json")
-    });
-    &ORACLES
-}
-
-fn ref_nb2_dfbetas_oracles() -> &'static CaseFile {
-    static ORACLES: std::sync::LazyLock<CaseFile> = std::sync::LazyLock::new(|| {
-        CaseFile::from_json_str("reference_nb2_dfbetas_r461.json", include_str!("../oracles/reference_nb2_dfbetas_r461.json"))
-            .expect("valid reference_nb2_dfbetas_r461.json")
-    });
-    &ORACLES
-}
-
-fn ref_python_exact_oracles() -> &'static CaseFile {
-    static ORACLES: std::sync::LazyLock<CaseFile> = std::sync::LazyLock::new(|| {
-        CaseFile::from_json_str("reference_python_and_exact_oracles.json", include_str!("../oracles/reference_python_and_exact_oracles.json"))
-            .expect("valid reference_python_and_exact_oracles.json")
-    });
-    &ORACLES
-}
+lazy_oracle!(ref_desc_oracles, "reference_descriptive_two_group.json");
+lazy_oracle!(ref_anova_oracles, "reference_anova_posthoc.json");
+lazy_oracle!(ref_cat_surv_glm_oracles, "reference_categorical_survival_glm.json");
+lazy_oracle!(ref_tost_boot_oracles, "reference_tost_bootstrap.json");
+lazy_oracle!(ref_nb2_dfbetas_oracles, "reference_nb2_dfbetas_r461.json");
+lazy_oracle!(ref_python_exact_oracles, "reference_python_and_exact_oracles.json");
 
 /// The cached NIST StRD corpus (`corpus/nist-strd`, gitignored, `cargo xtask corpus --fetch`), or
 /// `None` when it is absent so offline runs still exercise the embedded benchmarks.
 /// Fails closed on incomplete directories or when `CURVEBOOK_REQUIRE_CORPUS` is enabled.
 fn require_corpus_dir() -> Option<std::path::PathBuf> {
     require_or_resolve_nist_strd_dir("curvebook-stats::d1_reference_oracles")
-}
-
-fn conf_95() -> ConfidenceLevel {
-    ConfidenceLevel::DEFAULT_95
 }
 
 fn mult_spec(method: MultiplicityMethod, ci: bool, ctrl: Option<usize>, pairs: Option<Vec<(usize, usize)>>) -> MultiplicitySpec {
