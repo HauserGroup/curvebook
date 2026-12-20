@@ -5,7 +5,7 @@ use curvebook_math::SafeClamp;
 use egui::{RichText, Ui};
 
 use crate::egui_shell::form_ctx::FormCtx;
-use crate::egui_shell::{FrameInspectEntryInput, widgets};
+use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, widgets};
 use crate::grid_view::ImportOriginKind;
 use crate::i18n::tr;
 use crate::import_state::{ImportState, encoding_display_label, resolve_unstack_value_col};
@@ -13,7 +13,7 @@ use crate::modal_predicates::ControlEnablement;
 
 use super::super::{
     ImportModalCtx, ImportWizardPipelineDraft, ImportWizardSavedPreset, WizardBlockReshape, WizardColumnSplitMode, attach_modal_disabled_tooltip,
-    attach_modal_tooltip, choice_pill, import_label_with_tooltip, import_strong_label_with_tooltip,
+    attach_modal_tooltip, choice_pill,
 };
 use super::commit::parse_opt_window;
 use super::preview::{prepare_wizard_import_preview_cached, render_preview_grid_table};
@@ -150,7 +150,8 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
     let col_range_enabled = wiz.filter.unstack_group_column.is_none();
     let col_range_reason = (!col_range_enabled).then(|| tr(tokens.locale, "tooltip.import.disabled.col_window_unstack"));
     ui.horizontal_wrapped(|row| {
-        import_label_with_tooltip(row, tokens, tr(tokens.locale, "import.wizard.row_window"), "tooltip.import.wizard.row_window");
+        FormCtx::modal(row, tokens, &mut FrameInspectMeta::default())
+            .label_with_tooltip(tr(tokens.locale, "import.wizard.row_window"), tr(tokens.locale, "tooltip.import.wizard.row_window"));
         let r0 = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
             ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.row_start_draft).hint_text("start").desired_width(48.0))
         });
@@ -179,7 +180,8 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
         }
 
         row.separator();
-        import_label_with_tooltip(row, tokens, tr(tokens.locale, "import.wizard.col_window"), "tooltip.import.wizard.col_window");
+        FormCtx::modal(row, tokens, &mut FrameInspectMeta::default())
+            .label_with_tooltip(tr(tokens.locale, "import.wizard.col_window"), tr(tokens.locale, "tooltip.import.wizard.col_window"));
         let c0 = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
             ui.add_enabled(
                 col_range_enabled,
@@ -187,7 +189,7 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
             )
         });
         if let Some(reason) = col_range_reason {
-            attach_modal_disabled_tooltip(&c0, tokens, "Column Start", reason);
+            attach_modal_disabled_tooltip(&c0, tokens, tr(tokens.locale, "import.wizard.col_start"), reason);
         }
         FormCtx::modal(row, tokens, meta).record_modal_entry(
             &c0,
@@ -196,7 +198,7 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                 ..FrameInspectEntryInput::modal(
                     "import_paste.input.col_start",
                     "textbox",
-                    "Column Start",
+                    tr(tokens.locale, "import.wizard.col_start"),
                     Some(state.col_start_draft.clone()),
                     col_range_enabled,
                 )
@@ -209,7 +211,7 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
             )
         });
         if let Some(reason) = col_range_reason {
-            attach_modal_disabled_tooltip(&c1, tokens, "Column End", reason);
+            attach_modal_disabled_tooltip(&c1, tokens, tr(tokens.locale, "import.wizard.col_end"), reason);
         }
         FormCtx::modal(row, tokens, meta).record_modal_entry(
             &c1,
@@ -218,7 +220,7 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                 ..FrameInspectEntryInput::modal(
                     "import_paste.input.col_end",
                     "textbox",
-                    "Column End",
+                    tr(tokens.locale, "import.wizard.col_end"),
                     Some(state.col_end_draft.clone()),
                     col_range_enabled,
                 )
@@ -232,7 +234,8 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
 
     ui.add_space(4.0);
     ui.horizontal(|row| {
-        import_label_with_tooltip(row, tokens, tr(tokens.locale, "import.wizard.decimate"), "tooltip.import.wizard.decimate");
+        FormCtx::modal(row, tokens, &mut FrameInspectMeta::default())
+            .label_with_tooltip(tr(tokens.locale, "import.wizard.decimate"), tr(tokens.locale, "tooltip.import.wizard.decimate"));
         let dr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
             ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.decimate_draft).hint_text("1").desired_width(48.0))
         });
@@ -248,7 +251,8 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
             wiz.to_mut().filter.decimate_every_k = state.decimate_draft.trim().parse::<usize>().ok().filter(|&k| k >= 1);
             dirty = true;
         }
-        import_label_with_tooltip(row, tokens, tr(tokens.locale, "import.wizard.text_filter"), "tooltip.import.wizard.text_filter");
+        FormCtx::modal(row, tokens, &mut FrameInspectMeta::default())
+            .label_with_tooltip(tr(tokens.locale, "import.wizard.text_filter"), tr(tokens.locale, "tooltip.import.wizard.text_filter"));
         let fr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
             ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.filter_predicate_draft).hint_text("substring").desired_width(140.0))
         });
@@ -276,7 +280,8 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
     let locale = tokens.locale;
     ui.add_space(4.0);
     ui.horizontal_wrapped(|row| {
-        import_label_with_tooltip(row, tokens, tr(locale, "import.col_split.label"), "tooltip.import.wizard.col_split");
+        FormCtx::modal(row, tokens, &mut FrameInspectMeta::default())
+            .label_with_tooltip(tr(locale, "import.col_split.label"), tr(tokens.locale, "tooltip.import.wizard.col_split"));
         for (mode, wid, key) in [
             (WizardColumnSplitMode::None, "import_paste.col_split.none", "import.col_split.none"),
             (WizardColumnSplitMode::SplitByColumn, "import_paste.col_split.split", "import.col_split.split"),
@@ -379,7 +384,8 @@ pub(super) fn render_step_placement(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>
     let meta = &mut *cx.meta;
     let mut dirty = false;
 
-    import_strong_label_with_tooltip(ui, tokens, tr(tokens.locale, "import.wizard.placement_heading"), "tooltip.import.wizard.placement");
+    FormCtx::modal(ui, tokens, &mut FrameInspectMeta::default())
+        .strong_label_with_tooltip(tr(tokens.locale, "import.wizard.placement_heading"), tr(tokens.locale, "tooltip.import.wizard.placement"));
     ui.horizontal_wrapped(|row| {
         for (mode, slug, lbl) in [
             (PlacementMode::Overwrite, "overwrite", "Overwrite at Anchor"),
@@ -405,9 +411,10 @@ pub(super) fn render_step_placement(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>
             wiz.placement.anchor.col + 1,
             wiz.placement.anchor.subcol + 1
         ));
-        let row_dec = choice_pill(row, tokens, "Row-", false, wiz.placement.anchor.row > 0);
+        let row_dec_lbl = tr(tokens.locale, "import.wizard.anchor_row_dec");
+        let row_dec = choice_pill(row, tokens, row_dec_lbl, false, wiz.placement.anchor.row > 0);
         if wiz.placement.anchor.row == 0 {
-            attach_modal_disabled_tooltip(&row_dec, tokens, "Row-", tr(tokens.locale, "tooltip.import.disabled.anchor_row_min"));
+            attach_modal_disabled_tooltip(&row_dec, tokens, row_dec_lbl, tr(tokens.locale, "tooltip.import.disabled.anchor_row_min"));
         }
         if row_dec.clicked() {
             wiz.to_mut().placement.anchor.row -= 1;
@@ -417,9 +424,10 @@ pub(super) fn render_step_placement(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>
             wiz.to_mut().placement.anchor.row += 1;
             dirty = true;
         }
-        let col_dec = choice_pill(row, tokens, "Col-", false, wiz.placement.anchor.col > 0);
+        let col_dec_lbl = tr(tokens.locale, "import.wizard.anchor_col_dec");
+        let col_dec = choice_pill(row, tokens, col_dec_lbl, false, wiz.placement.anchor.col > 0);
         if wiz.placement.anchor.col == 0 {
-            attach_modal_disabled_tooltip(&col_dec, tokens, "Col-", tr(tokens.locale, "tooltip.import.disabled.anchor_col_min"));
+            attach_modal_disabled_tooltip(&col_dec, tokens, col_dec_lbl, tr(tokens.locale, "tooltip.import.disabled.anchor_col_min"));
         }
         if col_dec.clicked() {
             wiz.to_mut().placement.anchor.col -= 1;
@@ -456,7 +464,8 @@ pub(super) fn render_step_placement(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>
     ui.add_space(6.0);
     widgets::divider(ui);
     ui.add_space(4.0);
-    import_strong_label_with_tooltip(ui, tokens, tr(tokens.locale, "import.wizard.block_reshape"), "tooltip.import.wizard.block_reshape");
+    FormCtx::modal(ui, tokens, &mut FrameInspectMeta::default())
+        .strong_label_with_tooltip(tr(tokens.locale, "import.wizard.block_reshape"), tr(tokens.locale, "tooltip.import.wizard.block_reshape"));
     ui.horizontal_wrapped(|row| {
         for (mode, slug, lbl) in [
             (WizardBlockReshape::None, "none", "Standard Grid"),
@@ -553,7 +562,10 @@ pub(super) fn render_step_metadata(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>)
     let meta = &mut *cx.meta;
     let mut dirty = false;
 
-    import_strong_label_with_tooltip(ui, tokens, tr(tokens.locale, "import.wizard.provenance_heading"), "tooltip.import.wizard.metadata_heading");
+    FormCtx::modal(ui, tokens, &mut FrameInspectMeta::default()).strong_label_with_tooltip(
+        tr(tokens.locale, "import.wizard.provenance_heading"),
+        tr(tokens.locale, "tooltip.import.wizard.metadata_heading"),
+    );
     ui.horizontal_wrapped(|row| {
         row.label("Link ID:");
         let mut link_id_draft = wiz.link_id.clone();
@@ -624,18 +636,19 @@ pub(super) fn render_step_metadata(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>)
 
     ui.add_space(8.0);
     ui.horizontal(|row| {
+        let reset_lbl = tr(tokens.locale, "import.wizard.reset_defaults");
         let (reset_r, reset_clicked) =
-            crate::egui_shell::ui_kit::secondary_button(row, tokens, None, crate::egui_shell::ui_kit::ButtonSpec::new("Reset Defaults"));
+            crate::egui_shell::ui_kit::secondary_button(row, tokens, None, crate::egui_shell::ui_kit::ButtonSpec::new(reset_lbl));
         if let Some(r) = reset_r.as_ref() {
-            attach_modal_tooltip(r, tokens, tr(tokens.locale, "import.wizard.reset_defaults"), "tooltip.import.wizard.reset_defaults");
-            FormCtx::modal(row, tokens, meta).record_modal(r, "import_paste.btn.reset_defaults", "button", "Reset Defaults", None, true);
+            attach_modal_tooltip(r, tokens, reset_lbl, "tooltip.import.wizard.reset_defaults");
+            FormCtx::modal(row, tokens, meta).record_modal(r, "import_paste.btn.reset_defaults", "button", reset_lbl, None, true);
         }
         if reset_clicked {
             reset_wizard_defaults(state, cx.wiz.to_mut());
             cx.wiz_dirty = true;
             return;
         }
-        let save_lbl = if state.preset_saved_feedback { "Preset Saved" } else { "Save Preset" };
+        let save_lbl = tr(tokens.locale, if state.preset_saved_feedback { "import.wizard.preset_saved" } else { "import.wizard.save_preset" });
         let (save_r, save_clicked) =
             crate::egui_shell::ui_kit::secondary_button(row, tokens, None, crate::egui_shell::ui_kit::ButtonSpec::new(save_lbl));
         if let Some(r) = save_r.as_ref() {

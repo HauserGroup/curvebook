@@ -68,12 +68,12 @@ impl GraphSpec {
             return Some(field);
         }
         for cmp in &self.comparisons {
-            if !cmp.stroke_width_pt.is_finite() || !cmp.font_size_pt.is_finite() || !cmp.bracket_step_pt.is_finite() {
+            if !cmp.stroke_width_pt.is_finite() || !cmp.font_size_pt.is_finite() || cmp.bracket_step_pt.is_some_and(|v| !v.is_finite()) {
                 return Some("spec.comparisons");
             }
         }
         if let Some(cld) = &self.compact_letter_display {
-            if !cld.font_size_pt.is_finite() || !cld.offset_pt.is_finite() {
+            if !cld.font_size_pt.is_finite() || cld.offset_pt.is_some_and(|v| !v.is_finite()) {
                 return Some("spec.compact_letter_display");
             }
             if cld.alpha_override.is_some_and(|a| !a.is_finite()) {
@@ -215,7 +215,7 @@ impl GraphSpec {
                 return Err(geom_err("spec.series.bar_width_override_pt must be finite and > 0"));
             }
             for eb in series.y_error_bars.iter().chain(series.x_error_bars.iter()) {
-                if eb.stroke_width_pt < 0.0 || eb.cap_width_pt < 0.0 {
+                if eb.stroke_width_pt.is_some_and(|v| v < 0.0) || eb.cap_width_pt.is_some_and(|v| v < 0.0) {
                     return Err(geom_err("spec.series error_bars stroke_width_pt and cap_width_pt must be >= 0"));
                 }
             }
@@ -227,7 +227,7 @@ impl GraphSpec {
             }
         }
         for cmp in &self.comparisons {
-            if cmp.stroke_width_pt < 0.0 || cmp.font_size_pt <= 0.0 || cmp.bracket_step_pt < 0.0 {
+            if cmp.stroke_width_pt < 0.0 || cmp.font_size_pt <= 0.0 || cmp.bracket_step_pt.is_some_and(|v| v < 0.0) {
                 return Err(geom_err("spec.comparisons stroke_width_pt/bracket_step_pt must be >= 0 and font_size_pt > 0"));
             }
         }
@@ -272,7 +272,7 @@ impl GraphSpec {
             if let MultivariatePlotMode::CategoricalSummary { gdo, y_error_bars } = &mv.plot_mode {
                 validate_gdo_bounds(gdo)?;
                 if let Some(eb) = y_error_bars
-                    && (eb.stroke_width_pt < 0.0 || eb.cap_width_pt < 0.0)
+                    && (eb.stroke_width_pt.is_some_and(|v| v < 0.0) || eb.cap_width_pt.is_some_and(|v| v < 0.0))
                 {
                     return Err(geom_err("spec.multivariate.plot_mode.y_error_bars widths must be >= 0"));
                 }
@@ -379,7 +379,7 @@ impl GraphSpec {
                     reason: "spec.compact_letter_display.font_size_pt must be in (0, 144]",
                 });
             }
-            if cld.offset_pt < 0.0 || cld.offset_pt > 200.0 {
+            if cld.offset_pt.is_some_and(|v| !(0.0..=200.0).contains(&v)) {
                 return Err(DocError::InvalidGraphSpec {
                     field: "spec.compact_letter_display.offset_pt",
                     reason: "spec.compact_letter_display.offset_pt must be in [0, 200]",
@@ -459,7 +459,7 @@ fn marker_non_finite(marker: &MarkerStyle) -> Option<&'static str> {
 }
 
 fn error_bars_non_finite(bars: &ErrorBarSpec) -> Option<&'static str> {
-    if !bars.stroke_width_pt.is_finite() || !bars.cap_width_pt.is_finite() {
+    if bars.stroke_width_pt.is_some_and(|v| !v.is_finite()) || bars.cap_width_pt.is_some_and(|v| !v.is_finite()) {
         return Some("spec.series.error_bars");
     }
     None

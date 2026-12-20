@@ -231,9 +231,7 @@ pub(super) fn render_axes_bounds_controls(
     studio_range_pair_inputs(
         ui,
         &mut StudioCtx::new(tokens, meta),
-        &mut state.graph_inspector.axis_min_draft,
-        &mut state.graph_inspector.axis_max_draft,
-        &mut state.graph_inspector.axis_bounds_error,
+        (&mut state.graph_inspector.axis_min_draft, &mut state.graph_inspector.axis_max_draft, &mut state.graph_inspector.axis_bounds_error),
         &StudioRangePairSpec {
             min: StudioRangeFieldSpec {
                 id: min_id,
@@ -254,6 +252,7 @@ pub(super) fn render_axes_bounds_controls(
             track_events: !auto_toggled,
             error_widget_id: "inspector.graph.axes.bounds_error",
         },
+        None,
         |min_s, max_s, commit| {
             let lo_opt = parse_optional_bound(min_s, "axis minimum", &app.locale_preset)?;
             let hi_opt = parse_optional_bound(max_s, "axis maximum", &app.locale_preset)?;

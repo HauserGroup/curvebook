@@ -199,6 +199,7 @@ pub(super) fn render_series_color_picker(
             enabled: ctx_in.enabled,
             command_id: Some("graph.setSeries"),
         },
+        None,
     );
     if trig_clicked {
         state.graph_inspector.active_popup = if is_open { None } else { Some(GraphInspectorPopup::SeriesColor) };
@@ -421,6 +422,7 @@ pub(super) fn render_cvd_preview_section(
             popup_title: tr(locale, "cmd.ui.previewFilter.set"),
         },
         &cvd_opts,
+        None,
         |picked| {
             state.graph_inspector.cvd_preview = preview_filter_to_cvd_kind(picked);
             if picked != cur_filter {

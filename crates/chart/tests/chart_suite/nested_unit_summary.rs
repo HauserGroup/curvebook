@@ -44,8 +44,8 @@ fn nested_graph_emits_unit_count_and_summary_caption_in_scene() -> TestResult {
         s.y_error_bars = Some(ErrorBarSpec {
             metric: ErrorBarMetric::ConfidenceInterval95,
             direction: ErrorBarDirection::Both,
-            cap_width_pt: 6.0,
-            stroke_width_pt: 1.25,
+            cap_width_pt: Some(6.0),
+            stroke_width_pt: Some(1.25),
             ..ErrorBarSpec::default()
         });
     }

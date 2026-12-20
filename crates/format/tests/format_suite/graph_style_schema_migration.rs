@@ -41,7 +41,7 @@ fn styled_project() -> Result<ProjectDocument, Box<dyn std::error::Error>> {
 
 #[test]
 fn schema_v13_to_v14_backfills_figure_style_defaults_and_v14_round_trips() -> TestResult {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 17);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 18);
 
     // A v13 project carries none of the v14 fields; migration must open it with their defaults.
     let mut v13_doc = styled_project()?;
@@ -156,11 +156,96 @@ fn schema_v16_to_v17_marker_shape_cycle_round_trip_and_forward_refusal() -> Test
     assert_eq!(reopened.schema_version, CURRENT_SCHEMA_VERSION);
     assert_eq!(reopened.graph_sheets[0].spec.figure_style.marker_role.shape_cycle.as_deref(), Some(custom_cycle.as_slice()));
 
-    // 3. Forward refusal on v18 (CURRENT_SCHEMA_VERSION + 1).
+    // 3. Forward refusal on v19 (CURRENT_SCHEMA_VERSION + 1).
     let future = CURRENT_SCHEMA_VERSION + 1;
     let mut future_val = serde_json::to_value(&reopened)?;
     future_val["schema_version"] = json!(future);
     let err = migrate_document_json(future_val, future).unwrap_err();
     assert_eq!(err, FormatError::UnsupportedSchemaVersion { version: future, max_supported: CURRENT_SCHEMA_VERSION });
+    Ok(())
+}
+
+#[test]
+fn schema_v17_to_v18_migrates_style_sentinels_and_preserves_explicit_overrides() -> TestResult {
+    let mut doc = styled_project()?;
+    let spec = &mut doc.graph_sheets[0].spec;
+    spec.series[0].y_error_bars = Some(curvebook_doc::ErrorBarSpec {
+        stroke_width_pt: Some(1.0),
+        cap_width_pt: Some(4.0),
+        dash_style: Some(curvebook_palette::LineDashStyle::Solid),
+        ..curvebook_doc::ErrorBarSpec::default()
+    });
+    spec.series[0].style_overrides = curvebook_doc::SeriesStyleOverrideFlags {
+        marker_shape: true,
+        marker_size_pt: true,
+        marker_stroke_width_pt: false,
+        line_stroke_width_pt: false,
+    };
+
+    // 1. Legacy v17 payload: default sentinels are stripped to None, non-default values become explicit.
+    let mut v17_val = serde_json::to_value(&doc)?;
+    v17_val["schema_version"] = json!(17);
+    let s0 = &mut v17_val["graph_sheets"][0]["spec"]["series"][0];
+    s0.as_object_mut().ok_or("series object")?.remove("style_overrides");
+    s0["y_error_bars"] = json!({
+        "metric": "ConfidenceInterval95",
+        "direction": "Both",
+        "dash_style": "Solid",
+        "stroke_width_pt": 1.0,
+        "cap_width_pt": 4.0,
+        "color": null
+    });
+    s0["x_error_bars"] = json!({
+        "metric": "Sd",
+        "direction": "Both",
+        "dash_style": "Dashed",
+        "stroke_width_pt": 1.75,
+        "cap_width_pt": 4.0,
+        "color": null
+    });
+    v17_val["graph_sheets"][0]["spec"]["compact_letter_display"] = json!({
+        "result_sheet_id": "res-1",
+        "offset_pt": 6.0
+    });
+    v17_val["graph_sheets"][0]["spec"]["comparisons"] = json!([{
+        "result_sheet_id": "res-1",
+        "group_a": 0,
+        "group_b": 1,
+        "style": "Square",
+        "label_mode": "NumericPOrQ",
+        "hide_if_non_significant": false,
+        "stroke_width_pt": 1.0,
+        "font_size_pt": 8.5,
+        "bracket_step_pt": 12.0
+    }]);
+    let upgraded: ProjectDocument = serde_json::from_value(migrate_document_json(v17_val, 17)?)?;
+    assert_eq!(upgraded.schema_version, CURRENT_SCHEMA_VERSION);
+    let up_s0 = &upgraded.graph_sheets[0].spec.series[0];
+    let up_yeb = up_s0.y_error_bars.ok_or("y_error_bars")?;
+    assert_eq!(up_yeb.stroke_width_pt, None);
+    assert_eq!(up_yeb.cap_width_pt, None);
+    assert_eq!(up_yeb.dash_style, None);
+    let up_xeb = up_s0.x_error_bars.ok_or("x_error_bars")?;
+    assert_eq!(up_xeb.stroke_width_pt, Some(1.75));
+    assert_eq!(up_xeb.cap_width_pt, None);
+    assert_eq!(up_xeb.dash_style, Some(curvebook_palette::LineDashStyle::Dashed));
+    assert_eq!(upgraded.graph_sheets[0].spec.compact_letter_display.as_ref().ok_or("cld")?.offset_pt, None);
+    assert_eq!(upgraded.graph_sheets[0].spec.comparisons[0].bracket_step_pt, None);
+
+    // 2. Explicit v18 default-valued overrides survive save + reopen intact.
+    let reopened = open_project_bytes(&save_project_bytes(&doc)?)?;
+    let r_s0 = &reopened.graph_sheets[0].spec.series[0];
+    assert_eq!(r_s0.y_error_bars.ok_or("y_error_bars")?.stroke_width_pt, Some(1.0));
+    assert!(r_s0.style_overrides.marker_size_pt);
+    assert!(r_s0.style_overrides.marker_shape);
+
+    // 3. Forward refusal on v19.
+    let future = CURRENT_SCHEMA_VERSION + 1;
+    let mut future_val = serde_json::to_value(&reopened)?;
+    future_val["schema_version"] = json!(future);
+    assert_eq!(
+        migrate_document_json(future_val, future).unwrap_err(),
+        FormatError::UnsupportedSchemaVersion { version: future, max_supported: CURRENT_SCHEMA_VERSION }
+    );
     Ok(())
 }

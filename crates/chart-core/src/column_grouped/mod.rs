@@ -72,6 +72,7 @@ struct CategorySlotItem {
     bar_width_override_pt: Option<f64>,
     gdo: GraphicalDataObject,
     fill_pattern: FillPattern,
+    style_overrides: curvebook_doc::SeriesStyleOverrideFlags,
     y_error_bars: Option<ErrorBarSpec>,
     default_color: Rgba8,
     bind_to_right_y2: bool,
@@ -712,6 +713,7 @@ fn prepare_superimposed_items(items: &mut Vec<CategorySlotItem>) {
 struct ResolvedSeriesStyle {
     gdo: GraphicalDataObject,
     fill_pattern: FillPattern,
+    style_overrides: curvebook_doc::SeriesStyleOverrideFlags,
     y_error_bars: Option<ErrorBarSpec>,
     default_color: Rgba8,
     bind_to_right_y2: bool,
@@ -730,6 +732,7 @@ fn resolve_series_style(graph: &GraphSheet, col_idx: usize, group_count: usize) 
         return ResolvedSeriesStyle {
             gdo: s.gdo.clone(),
             fill_pattern: crate::hatching::resolve_fill_pattern(s.fill_pattern, graph.spec.palette, slot_idx, group_count, legacy_v1),
+            style_overrides: s.style_overrides,
             y_error_bars: s.y_error_bars,
             default_color: palette_color,
             bind_to_right_y2: s.bind_to_right_y2,
@@ -744,6 +747,7 @@ fn resolve_series_style(graph: &GraphSheet, col_idx: usize, group_count: usize) 
         return ResolvedSeriesStyle {
             gdo,
             fill_pattern: crate::hatching::resolve_fill_pattern(first.fill_pattern, graph.spec.palette, col_idx, group_count, legacy_v1),
+            style_overrides: first.style_overrides,
             y_error_bars: first.y_error_bars,
             default_color: palette_color,
             bind_to_right_y2: first.bind_to_right_y2,
@@ -760,6 +764,7 @@ fn resolve_series_style(graph: &GraphSheet, col_idx: usize, group_count: usize) 
     ResolvedSeriesStyle {
         gdo,
         fill_pattern: crate::hatching::resolve_fill_pattern(FillPattern::Solid, graph.spec.palette, col_idx, group_count, legacy_v1),
+        style_overrides: curvebook_doc::SeriesStyleOverrideFlags::default(),
         y_error_bars: Some(ErrorBarSpec::default()),
         default_color: palette_color,
         bind_to_right_y2: false,
@@ -888,6 +893,7 @@ fn extract_column_items(
             bar_width_override_pt: style.bar_width_override_pt,
             gdo: style.gdo,
             fill_pattern: style.fill_pattern,
+            style_overrides: style.style_overrides,
             y_error_bars: style.y_error_bars,
             default_color: style.default_color,
             bind_to_right_y2: style.bind_to_right_y2,
@@ -1235,6 +1241,7 @@ fn push_grouped_cell(
         bar_width_override_pt: style.bar_width_override_pt,
         gdo: style.gdo,
         fill_pattern: style.fill_pattern,
+        style_overrides: style.style_overrides,
         y_error_bars: style.y_error_bars,
         default_color: style.default_color,
         bind_to_right_y2: style.bind_to_right_y2,

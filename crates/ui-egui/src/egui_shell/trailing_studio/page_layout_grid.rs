@@ -13,7 +13,9 @@ use crate::i18n::tr;
 use crate::inspect::ZLayer;
 
 use super::super::TrailingStudioContext;
-use super::super::helpers::{StudioCtx, StudioSegmentedOption, StudioSwitchPatchSpec, studio_segmented_patch_row, studio_switch_patch_row};
+use super::super::helpers::{
+    StudioCtx, StudioSegmentedOption, StudioSwitchPatchSpec, effective_disabled_reason, studio_segmented_patch_row, studio_switch_patch_row,
+};
 
 fn gap_spinner_state(ui: &egui::Ui, key: (&str, &str)) -> ScrubUnitFieldState {
     let id = Id::unique(key);
@@ -47,7 +49,7 @@ pub(super) fn render_protrusion_grid_and_shared_legend_controls(
             step_per_pt: 2.0,
             decimals: 1,
             enabled: ctx_in.enabled,
-            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+            disabled_reason: effective_disabled_reason(ctx_in.enabled, None, locale),
             allow_unit_switch: false,
             z_layer: ZLayer::Workspace,
             ..ScrubUnitFieldConfig::new("inspector.layout.col_gutter", tr(locale, "inspector.layout.protrusion_col_gap"), 0.0, 144.0)
@@ -78,7 +80,7 @@ pub(super) fn render_protrusion_grid_and_shared_legend_controls(
             step_per_pt: 2.0,
             decimals: 1,
             enabled: ctx_in.enabled,
-            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+            disabled_reason: effective_disabled_reason(ctx_in.enabled, None, locale),
             allow_unit_switch: false,
             z_layer: ZLayer::Workspace,
             ..ScrubUnitFieldConfig::new("inspector.layout.row_gutter", tr(locale, "inspector.layout.protrusion_row_gap"), 0.0, 144.0)
@@ -149,7 +151,7 @@ pub(super) fn render_protrusion_grid_and_shared_legend_controls(
             step_per_pt: 2.0,
             decimals: 1,
             enabled: ctx_in.enabled,
-            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+            disabled_reason: effective_disabled_reason(ctx_in.enabled, None, locale),
             allow_unit_switch: false,
             z_layer: ZLayer::Workspace,
             ..ScrubUnitFieldConfig::new("inspector.layout.protrusion_grid.col_gap", col_lbl, 0.0, 144.0)
@@ -186,7 +188,7 @@ pub(super) fn render_protrusion_grid_and_shared_legend_controls(
             step_per_pt: 2.0,
             decimals: 1,
             enabled: ctx_in.enabled,
-            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+            disabled_reason: effective_disabled_reason(ctx_in.enabled, None, locale),
             allow_unit_switch: false,
             z_layer: ZLayer::Workspace,
             ..ScrubUnitFieldConfig::new("inspector.layout.protrusion_grid.row_gap", row_lbl, 0.0, 144.0)
@@ -266,7 +268,7 @@ pub(super) fn render_protrusion_grid_and_shared_legend_controls(
             &mut StudioCtx::new(tokens, meta),
             &pos_opts,
             cur_pos,
-            Some(tr(locale, "studio.tip.layout_shared_legend_pos")),
+            (Some(tr(locale, "studio.tip.layout_shared_legend_pos")), None),
             ctx_in.enabled,
             |next_pos| {
                 let mut next_sl = spec.shared_legend.clone();

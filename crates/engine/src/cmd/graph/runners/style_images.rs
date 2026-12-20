@@ -184,15 +184,19 @@ fn upgrade_legacy_graph_spec_to_unified(spec: &mut GraphSpec) -> usize {
     }
 
     let mut upgrade_error_bar = |eb: &mut curvebook_doc::ErrorBarSpec| {
-        if (eb.stroke_width_pt - legacy.error_bar_pt).abs() <= EPS {
-            eb.stroke_width_pt = unified.error_bar_pt;
-        } else {
-            preserved_overrides = preserved_overrides.saturating_add(1);
+        if let Some(w) = eb.stroke_width_pt {
+            if (w - legacy.error_bar_pt).abs() <= EPS {
+                eb.stroke_width_pt = None;
+            } else {
+                preserved_overrides = preserved_overrides.saturating_add(1);
+            }
         }
-        if (eb.cap_width_pt - legacy.error_cap_width_pt).abs() <= EPS {
-            eb.cap_width_pt = unified.error_cap_width_pt;
-        } else {
-            preserved_overrides = preserved_overrides.saturating_add(1);
+        if let Some(c) = eb.cap_width_pt {
+            if (c - legacy.error_cap_width_pt).abs() <= EPS {
+                eb.cap_width_pt = None;
+            } else {
+                preserved_overrides = preserved_overrides.saturating_add(1);
+            }
         }
     };
 

@@ -366,9 +366,13 @@ fn resize_marker_style(marker: &mut MarkerStyle, mode: CanvasResizeMode, scale_1
 }
 
 fn resize_error_bar_spec(eb: &mut ErrorBarSpec, mode: CanvasResizeMode, scale_1d: f64) -> Result<(), EngineError> {
-    scale_stroke_or_clamp(&mut eb.stroke_width_pt, mode, scale_1d, "error_bar.stroke_width_pt")?;
-    if mode == CanvasResizeMode::ProportionalScale {
-        eb.cap_width_pt = scale_finite(eb.cap_width_pt, scale_1d, "error_bar.cap_width_pt")?;
+    if let Some(sw) = &mut eb.stroke_width_pt {
+        scale_stroke_or_clamp(sw, mode, scale_1d, "error_bar.stroke_width_pt")?;
+    }
+    if mode == CanvasResizeMode::ProportionalScale
+        && let Some(cw) = &mut eb.cap_width_pt
+    {
+        *cw = scale_finite(*cw, scale_1d, "error_bar.cap_width_pt")?;
     }
     Ok(())
 }
@@ -502,14 +506,18 @@ pub(super) fn resize_graph_spec(spec: &mut GraphSpec, new_size: SizePt, mode: Ca
         scale_stroke_or_clamp(&mut bracket.stroke_width_pt, mode, scale_1d, "comparisons.stroke_width_pt")?;
         if mode == CanvasResizeMode::ProportionalScale {
             bracket.font_size_pt = scale_finite(bracket.font_size_pt, scale_1d, "comparisons.font_size_pt")?;
-            bracket.bracket_step_pt = scale_finite(bracket.bracket_step_pt, scale_1d, "comparisons.bracket_step_pt")?;
+            if let Some(step) = &mut bracket.bracket_step_pt {
+                *step = scale_finite(*step, scale_1d, "comparisons.bracket_step_pt")?;
+            }
         }
     }
     if let Some(cld) = &mut spec.compact_letter_display
         && mode == CanvasResizeMode::ProportionalScale
     {
         cld.font_size_pt = scale_finite(cld.font_size_pt, scale_1d, "compact_letter_display.font_size_pt")?;
-        cld.offset_pt = scale_finite(cld.offset_pt, scale_1d, "compact_letter_display.offset_pt")?;
+        if let Some(off) = &mut cld.offset_pt {
+            *off = scale_finite(*off, scale_1d, "compact_letter_display.offset_pt")?;
+        }
     }
 
     for ann in &mut spec.annotations {

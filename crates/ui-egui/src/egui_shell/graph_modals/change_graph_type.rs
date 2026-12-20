@@ -13,17 +13,15 @@ use serde_json::json;
 
 use crate::UiApp;
 use crate::dialogs_canvas::{ChangeGraphTypeState, GRAPH_TYPE_OPTIONS, GraphTypeOption, ThumbnailGlyphKind};
-use crate::egui_shell::UiIntent;
+use crate::egui_shell::form_ctx::{FormCtx, ModalButtonSpec};
+use crate::egui_shell::{FrameInspectMeta, UiIntent};
 use crate::i18n::tr;
 use crate::modal_predicates::ControlEnablement;
 use crate::theme::UiThemeMode;
 
 use super::super::Tokens;
 use super::super::tex_cache::TexCache;
-use super::helpers::{
-    ButtonEntry, GraphModalCtx, layout_elided, modal_label_with_tooltip, modal_strong_label_with_tooltip, record_button, record_button_with_tooltip,
-    rgba_to_color32,
-};
+use super::helpers::{ButtonEntry, GraphModalCtx, layout_elided, record_button, rgba_to_color32};
 use super::state::{CachedPreviewScenePolys, GraphModalEguiState, GraphTypeFamily, GraphTypePreviewCache};
 
 #[cfg(test)]
@@ -158,27 +156,28 @@ pub(super) fn render_change_graph_type_body(ui: &mut Ui, state: &mut GraphModalE
 fn render_cgt_summary_and_error_bars(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft: &mut ChangeGraphTypeState, dirty: &mut bool) {
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        modal_strong_label_with_tooltip(ui, gctx.tokens, tr(gctx.locale, "w5.graph_type.summary"), tr(gctx.locale, "tooltip.graph.cgt.summary"));
+        FormCtx::modal(ui, gctx.tokens, &mut FrameInspectMeta::default())
+            .strong_label_with_tooltip(tr(gctx.locale, "w5.graph_type.summary"), tr(gctx.locale, "tooltip.graph.cgt.summary"));
         for (slug, lbl, val, tip_key) in [
             ("mean", "Mean", SummaryMeasure::Mean, "tooltip.graph.cgt.sum_mean"),
             ("median", "Median", SummaryMeasure::Median, "tooltip.graph.cgt.sum_median"),
             ("geomean", "Geom. Mean", SummaryMeasure::GeometricMean, "tooltip.graph.cgt.sum_geomean"),
         ] {
-            if record_button_with_tooltip(
-                ui,
-                gctx.meta,
-                ButtonEntry {
-                    widget_id: &format!("graph_type.sum.{slug}"),
-                    label: lbl,
-                    command_id: None,
-                    selected: draft.summary_measure == val,
-                    enabled: true,
-                    disabled_reason: None,
-                },
-                gctx.tokens,
-                tr(gctx.locale, tip_key),
-            )
-            .clicked()
+            if FormCtx::modal(ui, gctx.tokens, gctx.meta)
+                .modal_button_with_tooltip(
+                    ModalButtonSpec {
+                        widget_id: &format!("graph_type.sum.{slug}"),
+                        label: lbl,
+                        command_id: None,
+                        selected: draft.summary_measure == val,
+                        enabled: true,
+                        disabled_reason: None,
+                        primary: false,
+                        ranked: true,
+                    },
+                    tr(gctx.locale, tip_key),
+                )
+                .clicked()
             {
                 draft.summary_measure = val;
                 *dirty = true;
@@ -188,12 +187,8 @@ fn render_cgt_summary_and_error_bars(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, 
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        modal_strong_label_with_tooltip(
-            ui,
-            gctx.tokens,
-            tr(gctx.locale, "w5.graph_type.error_bars"),
-            tr(gctx.locale, "tooltip.graph.cgt.error_bars"),
-        );
+        FormCtx::modal(ui, gctx.tokens, &mut FrameInspectMeta::default())
+            .strong_label_with_tooltip(tr(gctx.locale, "w5.graph_type.error_bars"), tr(gctx.locale, "tooltip.graph.cgt.error_bars"));
         for (slug, lbl, metric, tip_key) in [
             ("sd", "SD", ErrorBarMetric::Sd, "tooltip.graph.cgt.eb_sd"),
             ("sem", "SEM", ErrorBarMetric::Sem, "tooltip.graph.cgt.eb_sem"),
@@ -201,21 +196,21 @@ fn render_cgt_summary_and_error_bars(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, 
             ("iqr", "IQR", ErrorBarMetric::InterquartileRange, "tooltip.graph.cgt.eb_iqr"),
             ("range", "Range", ErrorBarMetric::Range, "tooltip.graph.cgt.eb_range"),
         ] {
-            if record_button_with_tooltip(
-                ui,
-                gctx.meta,
-                ButtonEntry {
-                    widget_id: &format!("graph_type.eb.{slug}"),
-                    label: lbl,
-                    command_id: None,
-                    selected: draft.error_bar_metric == metric,
-                    enabled: true,
-                    disabled_reason: None,
-                },
-                gctx.tokens,
-                tr(gctx.locale, tip_key),
-            )
-            .clicked()
+            if FormCtx::modal(ui, gctx.tokens, gctx.meta)
+                .modal_button_with_tooltip(
+                    ModalButtonSpec {
+                        widget_id: &format!("graph_type.eb.{slug}"),
+                        label: lbl,
+                        command_id: None,
+                        selected: draft.error_bar_metric == metric,
+                        enabled: true,
+                        disabled_reason: None,
+                        primary: false,
+                        ranked: true,
+                    },
+                    tr(gctx.locale, tip_key),
+                )
+                .clicked()
             {
                 draft.error_bar_metric = metric;
                 *dirty = true;
@@ -227,7 +222,8 @@ fn render_cgt_summary_and_error_bars(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, 
 fn render_cgt_survival_options(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft: &mut ChangeGraphTypeState, dirty: &mut bool) {
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        modal_strong_label_with_tooltip(ui, gctx.tokens, "Survival Y:", tr(gctx.locale, "tooltip.graph.cgt.survival_y"));
+        FormCtx::modal(ui, gctx.tokens, &mut FrameInspectMeta::default())
+            .strong_label_with_tooltip("Survival Y:", tr(gctx.locale, "tooltip.graph.cgt.survival_y"));
         for (slug, lbl, metric) in [
             ("pct_survival", "% Survival", SurvivalDisplayMetric::PercentSurvival),
             ("pct_event", "% Event", SurvivalDisplayMetric::PercentCumulativeEvent),
@@ -256,7 +252,8 @@ fn render_cgt_survival_options(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft:
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        modal_strong_label_with_tooltip(ui, gctx.tokens, "Curve:", tr(gctx.locale, "tooltip.graph.cgt.survival_curve"));
+        FormCtx::modal(ui, gctx.tokens, &mut FrameInspectMeta::default())
+            .strong_label_with_tooltip("Curve:", tr(gctx.locale, "tooltip.graph.cgt.survival_curve"));
         for (slug, lbl, stair) in [("staircase", "Staircase", true), ("point_to_point", "Point-to-point", false)] {
             if record_button(
                 ui,
@@ -277,7 +274,8 @@ fn render_cgt_survival_options(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft:
                 *dirty = true;
             }
         }
-        modal_label_with_tooltip(ui, gctx.tokens, "Error:", tr(gctx.locale, "tooltip.graph.cgt.survival_error"));
+        FormCtx::modal(ui, gctx.tokens, &mut FrameInspectMeta::default())
+            .label_with_tooltip("Error:", tr(gctx.locale, "tooltip.graph.cgt.survival_error"));
         for (slug, lbl, err_opt) in
             [("none", "None", None), ("sem", "SEM", Some(ErrorBarMetric::Sem)), ("ci95", "95% CI", Some(ErrorBarMetric::ConfidenceInterval95))]
         {

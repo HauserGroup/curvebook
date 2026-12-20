@@ -141,8 +141,9 @@ pub use graph::{
     HeatmapRowLabelMode, HistogramBinAlignment, HistogramDisplayStyle, HistogramMultiSeriesMode, HistogramSpec, LegendMode, LegendSpec,
     LineConnectionKind, LogitDomain, MAX_VOLCANO_AUTO_LABELS, MAX_VOLCANO_PINNED_LABEL_BYTES, MAX_VOLCANO_PINNED_LABELS, MultivariateGraphEncoding,
     MultivariatePlotMode, PairwiseBracketSpec, PairwiseDisplayMode, PartsOfWholeLayout, PointStyleOverride, RegressionOverlaySpec, ReplicateLineMode,
-    ReplicateOverlayStyle, SeriesOffsetSpec, SeriesSpec, SizeChannelMapping, StyleCopyGroups, SummaryMeasure, SurvivalDisplayMetric, TickDirection,
-    TickLabelFormat, VolcanoLabelMode, VolcanoLabelRank, VolcanoNsRenderMode, VolcanoSpec, WhiskerMethod, default_marker_shape,
+    ReplicateOverlayStyle, SeriesOffsetSpec, SeriesSpec, SeriesStyleOverrideFlags, SizeChannelMapping, StyleCopyGroups, SummaryMeasure,
+    SurvivalDisplayMetric, TickDirection, TickLabelFormat, VolcanoLabelMode, VolcanoLabelRank, VolcanoNsRenderMode, VolcanoSpec, WhiskerMethod,
+    default_marker_shape,
 };
 pub use ids::{
     FloatingNote, HookSource, MAX_FLOATING_NOTE_BODY_BYTES, MAX_FLOATING_NOTES_PER_SHEET, NoteId, RectPt, SheetId, SheetOrigin, SizePt, SourceCellId,
@@ -668,11 +669,11 @@ mod tests {
         let mut donor = gsheet.spec.clone();
         donor.palette = PaletteId::PaulTolBright;
         if let Some(eb) = &mut donor.series[0].y_error_bars {
-            eb.dash_style = LineDashStyle::Dashed;
+            eb.dash_style = Some(LineDashStyle::Dashed);
         }
         gsheet.spec.apply_style_from(&donor);
         assert_eq!(gsheet.spec.palette, PaletteId::PaulTolBright);
-        assert_eq!(gsheet.spec.series[0].y_error_bars.unwrap().dash_style, LineDashStyle::Dashed);
+        assert_eq!(gsheet.spec.series[0].y_error_bars.unwrap().dash_style, Some(LineDashStyle::Dashed));
         assert_eq!(gsheet.spec.primary_source_sheet_id.as_str(), "data-xy");
         proj.add_graph_sheet(gsheet).unwrap();
 
@@ -868,7 +869,7 @@ mod tests {
 
         let mut donor = spec.clone();
         donor.palette = PaletteId::PaulTolVibrant;
-        donor.series[0].y_error_bars = Some(super::ErrorBarSpec { dash_style: LineDashStyle::Dashed, ..super::ErrorBarSpec::default() });
+        donor.series[0].y_error_bars = Some(super::ErrorBarSpec { dash_style: Some(LineDashStyle::Dashed), ..super::ErrorBarSpec::default() });
         spec.apply_style_from(&donor);
 
         let expected_primary = PaletteId::PaulTolVibrant.color_at(0);
@@ -907,7 +908,7 @@ mod tests {
                 border_width_pt: 1.25,
             }
         );
-        assert_eq!(y_error_bars.unwrap().dash_style, LineDashStyle::Dashed);
+        assert_eq!(y_error_bars.unwrap().dash_style, Some(LineDashStyle::Dashed));
     }
 
     #[test]

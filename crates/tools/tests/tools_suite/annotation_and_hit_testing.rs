@@ -433,7 +433,7 @@ fn issue_cb959_comparison_bracket_intent_carries_exactly_one_bracket() {
         hide_if_non_significant: false,
         stroke_width_pt: 1.0,
         font_size_pt: 9.0,
-        bracket_step_pt: 12.0,
+        bracket_step_pt: Some(12.0),
     };
     let intent = curvebook_tools::canvas::build_add_comparison_brackets_intent(&SheetId::new("g"), &spec);
     assert_eq!(intent.command_id, "graph.addComparisonBrackets");

@@ -16,8 +16,8 @@ use crate::i18n::tr;
 
 use super::helpers::{
     MediaControlsSpec, StudioButtonSpec, StudioChipOption, StudioChipSpec, StudioCtx, StudioSegmentedOption, StudioSwitchPatchSpec,
-    render_canvas_media_buttons, studio_action_grid, studio_chip, studio_full_button, studio_segmented_patch_row, studio_subheader_with_tooltip,
-    studio_switch_patch_row,
+    effective_disabled_reason, render_canvas_media_buttons, studio_action_grid, studio_chip, studio_full_button, studio_segmented_patch_row,
+    studio_subheader_with_tooltip, studio_switch_patch_row,
 };
 use super::{
     LayoutPanelSizeDraft, PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState, layout_item_bounds_mut_ref,
@@ -293,7 +293,7 @@ pub(super) fn render_page_layout_composer_studio(
                 .with_tooltip(tr(locale, "studio.tip.layout_orient_landscape")),
         ];
         let cur_orient = if spec.orientation == PageOrientation::Portrait { "portrait" } else { "landscape" };
-        studio_segmented_patch_row(ui, &mut StudioCtx::new(tokens, meta), &orient_opts, Some(cur_orient), None, ctx_in.enabled, |orient| {
+        studio_segmented_patch_row(ui, &mut StudioCtx::new(tokens, meta), &orient_opts, Some(cur_orient), (None, None), ctx_in.enabled, |orient| {
             intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "orientation": orient }));
         });
 
@@ -370,7 +370,7 @@ pub(super) fn render_page_layout_composer_studio(
             StudioSegmentedOption::new("inspector.layout.dpi.600", "600 DPI", 600u16).with_tooltip(tr(locale, "studio.tip.layout_dpi_600")),
             StudioSegmentedOption::new("inspector.layout.dpi.1200", "1200 DPI", 1200u16).with_tooltip(tr(locale, "studio.tip.layout_dpi_1200")),
         ];
-        studio_segmented_patch_row(ui, &mut StudioCtx::new(tokens, meta), &dpi_opts, Some(state.layout.dpi), None, ctx_in.enabled, |dpi| {
+        studio_segmented_patch_row(ui, &mut StudioCtx::new(tokens, meta), &dpi_opts, Some(state.layout.dpi), (None, None), ctx_in.enabled, |dpi| {
             state.layout.dpi = dpi;
         });
 
@@ -480,7 +480,7 @@ pub(super) fn render_page_layout_composer_studio(
             &mut StudioCtx::new(tokens, meta),
             &badge_modes,
             cur_badge,
-            Some(tr(locale, "studio.tip.layout_badges")),
+            (Some(tr(locale, "studio.tip.layout_badges")), None),
             ctx_in.enabled,
             |(_, slug)| {
                 intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "panel_badges": slug }));
@@ -778,7 +778,7 @@ fn render_panel_dim_drag_row(
                 ui.ctx().request_repaint();
             }
             resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, a11y_label));
-            let spin_disabled_reason = (!enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active"));
+            let spin_disabled_reason = effective_disabled_reason(enabled, None, tokens.locale);
             let resp = if let Some(reason) = spin_disabled_reason {
                 crate::egui_shell::ui_kit::show_tooltip(
                     &resp,
@@ -861,7 +861,7 @@ fn render_panel_dim_drag_row(
                 fg,
             );
             resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, a11y_label));
-            let spin_disabled_reason = (!enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active"));
+            let spin_disabled_reason = effective_disabled_reason(enabled, None, tokens.locale);
             let resp = if let Some(reason) = spin_disabled_reason {
                 crate::egui_shell::ui_kit::show_tooltip(
                     &resp,
@@ -963,7 +963,7 @@ fn render_stepper_cap_button(ui: &mut egui::Ui, sctx: &mut StudioCtx<'_>, spec: 
     let ak_lbl = format!("{} ({})", spec.a11y_label, spec.glyph);
     let ak_clone = ak_lbl.clone();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, ak_clone.clone()));
-    let eff_disabled_reason = (!enabled).then(|| spec.disabled_reason.unwrap_or_else(|| tr(tokens.locale, "studio.disabled.modal_dialog_active")));
+    let eff_disabled_reason = effective_disabled_reason(enabled, spec.disabled_reason, tokens.locale);
     let resp = if let Some(reason) = eff_disabled_reason {
         crate::egui_shell::ui_kit::show_tooltip(&resp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(&ak_lbl).with_disabled_reason(reason))
     } else {

@@ -270,7 +270,7 @@ impl PairwiseComparisonsState {
             self.cld_uppercase = cld.uppercase;
             self.cld_alpha_override = cld.alpha_override;
             self.cld_font_size_pt = cld.font_size_pt;
-            self.cld_offset_pt = cld.offset_pt;
+            self.cld_offset_pt = cld.offset_pt.unwrap_or(defaults.cld_offset_pt);
             self.cld_color = cld.color;
             if self.available_result_ids.contains(&cld.result_sheet_id) {
                 self.selected_result_sheet_id = Some(cld.result_sheet_id.clone());
@@ -324,7 +324,7 @@ impl PairwiseComparisonsState {
                 hide_if_non_significant: self.hide_non_significant,
                 stroke_width_pt: 1.0,
                 font_size_pt: 9.0,
-                bracket_step_pt: 12.0,
+                bracket_step_pt: None,
             });
             added += 1;
         }
@@ -371,7 +371,7 @@ impl PairwiseComparisonsState {
                 ordering: self.cld_ordering,
                 uppercase: self.cld_uppercase,
                 font_size_pt: self.cld_font_size_pt,
-                offset_pt: self.cld_offset_pt,
+                offset_pt: Some(self.cld_offset_pt),
                 color: self.cld_color,
             })
         } else {

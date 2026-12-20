@@ -22,7 +22,7 @@ use super::super::ui_kit::{
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::AppModalsEguiState;
-use super::helpers::{AppBtn, app_button, modal_bounds, modal_label_with_tooltip, render_trailing_modal_footer};
+use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer};
 
 fn export_toggle_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, entry: AppBtn<'_>) -> bool {
     export_toggle_button_with_tooltip(ui, tokens, meta, entry, None)
@@ -589,7 +589,8 @@ fn render_export_format_section(
         if tiff_selected {
             ui.add_space(tokens.metrics.space_xs);
             ui.horizontal_wrapped(|ui| {
-                modal_label_with_tooltip(ui, tokens, tr(locale, "export.tiff.compression"), tr(locale, "tooltip.app.export.tiff_compression"));
+                FormCtx::modal(ui, tokens, &mut FrameInspectMeta::default())
+                    .label_with_tooltip(tr(locale, "export.tiff.compression"), tr(locale, "tooltip.app.export.tiff_compression"));
                 for (wid, lbl, comp) in [
                     ("export.fmt.tiff_deflate", "Deflate", TiffCompression::Deflate),
                     ("export.fmt.tiff_lzw", "LZW", TiffCompression::Lzw),
@@ -657,7 +658,8 @@ fn render_export_dimensions_section(
         ui.add_space(tokens.metrics.space_xs);
         // Physical Dimension units + spinners (`px`, `mm`, `in`) + Journal presets (`85/114/174 mm`).
         ui.horizontal_wrapped(|ui| {
-            modal_label_with_tooltip(ui, tokens, tr(normalize_locale(&app.locale), "export.unit"), tr(locale, "tooltip.app.export.unit"));
+            FormCtx::modal(ui, tokens, &mut FrameInspectMeta::default())
+                .label_with_tooltip(tr(normalize_locale(&app.locale), "export.unit"), tr(locale, "tooltip.app.export.unit"));
             for (wid, unit_lbl) in [("export.unit.px", "px"), ("export.unit.mm", "mm"), ("export.unit.in", "in")] {
                 let selected = ef.unit == unit_lbl;
                 let role = if selected { ButtonRole::Toggle } else { ButtonRole::Secondary };
@@ -691,12 +693,8 @@ fn render_export_dimensions_section(
                     intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
                 }
             }
-            modal_label_with_tooltip(
-                ui,
-                tokens,
-                tr(normalize_locale(&app.locale), "export.journal_width"),
-                tr(locale, "tooltip.app.export.journal_width"),
-            );
+            FormCtx::modal(ui, tokens, &mut FrameInspectMeta::default())
+                .label_with_tooltip(tr(normalize_locale(&app.locale), "export.journal_width"), tr(locale, "tooltip.app.export.journal_width"));
             let preset_stroke = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
                 egui::Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border)
             } else {
@@ -935,7 +933,8 @@ fn render_export_appearance_and_defaults_section(
             let supports_grayscale = export_supports_grayscale(ef.format);
             let effective_cs = effective_export_color_space(ef);
             ui.horizontal_wrapped(|ui| {
-                modal_label_with_tooltip(ui, tokens, tr(locale, "w5.export.colorspace"), tr(locale, "tooltip.app.export.color_space"));
+                FormCtx::modal(ui, tokens, &mut FrameInspectMeta::default())
+                    .label_with_tooltip(tr(locale, "w5.export.colorspace"), tr(locale, "tooltip.app.export.color_space"));
                 for (slug, lbl, val, tip_key) in [
                     ("srgb", "sRGB", "sRGB", Some("tooltip.app.export.color_srgb")),
                     ("p3", "Display-P3", "Display-P3", None),

@@ -922,7 +922,7 @@ fn r1_s06_06_nonfinite_floats_rejected_across_graphs_layouts_notes_and_analyses(
             if let Some(s) = d.graph_sheets[0].spec.series.last_mut()
                 && let Some(ref mut eb) = s.y_error_bars
             {
-                eb.cap_width_pt = f64::INFINITY;
+                eb.cap_width_pt = Some(f64::INFINITY);
             }
         }),
         ("graph.multivariate.domain_clamp_or_ramp", |d| {
@@ -942,7 +942,7 @@ fn r1_s06_06_nonfinite_floats_rejected_across_graphs_layouts_notes_and_analyses(
                 show_confidence_ellipses: false,
             });
         }),
-        ("graph.comparisons.bracket_step_pt", |d| d.graph_sheets[0].spec.comparisons[0].bracket_step_pt = f64::NAN),
+        ("graph.comparisons.bracket_step_pt", |d| d.graph_sheets[0].spec.comparisons[0].bracket_step_pt = Some(f64::NAN)),
         ("graph.annotations.end_pt", |d| {
             if let GraphAnnotation::LineOrArrow { ref mut end_pt, .. } = d.graph_sheets[0].spec.annotations[0] {
                 end_pt.0 = f64::INFINITY;
@@ -1641,7 +1641,7 @@ fn schema_v11_to_v12_migration_stamps_legacy_v1_preserves_elements_and_refuses_v
     use curvebook_chart::compile_graph;
     use curvebook_doc::{FigureStyle, FigureStyleProfile, FigureTypeRoles};
 
-    assert_eq!(CURRENT_SCHEMA_VERSION, 17);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 18);
 
     // 1. Build a representative v11 project with per-element values and compile before migration.
     let mut doc = base_image_project();
@@ -1651,8 +1651,8 @@ fn schema_v11_to_v12_migration_stamps_legacy_v1_preserves_elements_and_refuses_v
     if let Some(series) = gs.spec.series.first_mut()
         && let Some(eb) = series.y_error_bars.as_mut()
     {
-        eb.stroke_width_pt = 1.75;
-        eb.cap_width_pt = 5.5;
+        eb.stroke_width_pt = Some(1.75);
+        eb.cap_width_pt = Some(5.5);
     }
     let pre_scene = compile_graph(&doc.graph_sheets[0], &doc)?;
 
@@ -1672,8 +1672,8 @@ fn schema_v11_to_v12_migration_stamps_legacy_v1_preserves_elements_and_refuses_v
     assert_eq!(migrated.graph_sheets[0].spec.figure_style.profile, FigureStyleProfile::LegacyV1);
     assert!(!migrated.graph_sheets[0].spec.figure_style.has_overrides());
     let eb_after = migrated.graph_sheets[0].spec.series[0].y_error_bars.as_ref().unwrap();
-    assert_eq!(eb_after.stroke_width_pt, 1.75);
-    assert_eq!(eb_after.cap_width_pt, 5.5);
+    assert_eq!(eb_after.stroke_width_pt, Some(1.75));
+    assert_eq!(eb_after.cap_width_pt, Some(5.5));
 
     let after_mig_scene = compile_graph(&migrated.graph_sheets[0], &migrated)?;
     assert_eq!(pre_scene, after_mig_scene, "v11 -> v12 migration must produce identical ChartScene");

@@ -141,9 +141,9 @@ fn build_large_mv_categorical_app(rows: usize, levels: usize) -> Result<UiApp, S
             y_error_bars: Some(ErrorBarSpec {
                 metric: ErrorBarMetric::Sd,
                 direction: ErrorBarDirection::Both,
-                dash_style: LineDashStyle::Solid,
-                stroke_width_pt: 1.0,
-                cap_width_pt: 4.0,
+                dash_style: Some(LineDashStyle::Solid),
+                stroke_width_pt: Some(1.0),
+                cap_width_pt: Some(4.0),
                 color: None,
             }),
         },

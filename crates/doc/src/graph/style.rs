@@ -63,19 +63,16 @@ fn copy_axis_style(target: &mut AxisSpec, donor: &AxisSpec) {
 
 fn error_bar_has_style_override(
     eb: &ErrorBarSpec,
-    target_defaults: &crate::figure_style::FigureStyleDefaults,
+    _target_defaults: &crate::figure_style::FigureStyleDefaults,
     role_defaults: (f64, f64, LineDashStyle),
 ) -> bool {
     const EPS: f64 = 1e-6;
     if eb.color.is_some() {
         return true;
     }
-    let matches_profile = eb.dash_style == LineDashStyle::Solid
-        && (eb.stroke_width_pt - target_defaults.error_bar_pt).abs() <= EPS
-        && (eb.cap_width_pt - target_defaults.error_cap_width_pt).abs() <= EPS;
-    let matches_role =
-        eb.dash_style == role_defaults.2 && (eb.stroke_width_pt - role_defaults.0).abs() <= EPS && (eb.cap_width_pt - role_defaults.1).abs() <= EPS;
-    !matches_profile && !matches_role
+    eb.dash_style.is_some_and(|d| d != role_defaults.2)
+        || eb.stroke_width_pt.is_some_and(|w| (w - role_defaults.0).abs() > EPS)
+        || eb.cap_width_pt.is_some_and(|c| (c - role_defaults.1).abs() > EPS)
 }
 
 fn donor_y_error_bars(donor: &GraphSpec) -> Option<ErrorBarSpec> {
@@ -98,13 +95,19 @@ fn copy_error_bar_stroke_roles(
     // Carry donor error-bar geometry/dash through graph-level stroke roles so subsequent
     // Apply Style From operations replace them cleanly instead of flagging them as overrides.
     if let Some(d_eb) = donor_y_error_bars(donor) {
-        if t_sr.error_bar_pt.is_none() && (d_eb.stroke_width_pt - donor_defaults.error_bar_pt).abs() > 1e-6 {
-            t_sr.error_bar_pt = Some(d_eb.stroke_width_pt);
+        if t_sr.error_bar_pt.is_none()
+            && let Some(w) = d_eb.stroke_width_pt
+            && (w - donor_defaults.error_bar_pt).abs() > 1e-6
+        {
+            t_sr.error_bar_pt = Some(w);
         }
-        if t_sr.error_cap_width_pt.is_none() && (d_eb.cap_width_pt - donor_defaults.error_cap_width_pt).abs() > 1e-6 {
-            t_sr.error_cap_width_pt = Some(d_eb.cap_width_pt);
+        if t_sr.error_cap_width_pt.is_none()
+            && let Some(c) = d_eb.cap_width_pt
+            && (c - donor_defaults.error_cap_width_pt).abs() > 1e-6
+        {
+            t_sr.error_cap_width_pt = Some(c);
         }
-        t_sr.error_bar_dash = if d_eb.dash_style != LineDashStyle::Solid { Some(d_eb.dash_style) } else { d_sr.error_bar_dash };
+        t_sr.error_bar_dash = d_eb.dash_style.filter(|&d| d != LineDashStyle::Solid).or(d_sr.error_bar_dash);
     } else {
         t_sr.error_bar_dash = d_sr.error_bar_dash;
     }
@@ -123,9 +126,9 @@ fn apply_donor_or_reset_y_error_bars(
     if let Some(d_eb) = donor_eb {
         apply_donor_error_bar_style(target_eb, &d_eb, reset_target_overrides);
     } else if !reset_target_overrides {
-        target_eb.dash_style = LineDashStyle::Solid;
-        target_eb.stroke_width_pt = target_defaults.error_bar_pt;
-        target_eb.cap_width_pt = target_defaults.error_cap_width_pt;
+        target_eb.dash_style = None;
+        target_eb.stroke_width_pt = None;
+        target_eb.cap_width_pt = None;
     }
 }
 
@@ -138,10 +141,10 @@ fn apply_donor_error_bar_style(target_eb: &mut ErrorBarSpec, donor_eb: &ErrorBar
     }
 }
 
-fn reset_error_bar_style(eb: &mut ErrorBarSpec, target_defaults: &crate::figure_style::FigureStyleDefaults) {
-    eb.dash_style = LineDashStyle::Solid;
-    eb.stroke_width_pt = target_defaults.error_bar_pt;
-    eb.cap_width_pt = target_defaults.error_cap_width_pt;
+fn reset_error_bar_style(eb: &mut ErrorBarSpec, _target_defaults: &crate::figure_style::FigureStyleDefaults) {
+    eb.dash_style = None;
+    eb.stroke_width_pt = None;
+    eb.cap_width_pt = None;
     eb.color = None;
 }
 
@@ -502,6 +505,7 @@ impl GraphSpec {
             series.bind_palette_slot(self.palette, slot);
             series.fill_pattern = FillPattern::Solid;
             series.bar_width_override_pt = None;
+            series.style_overrides = super::series::SeriesStyleOverrideFlags::default();
             if let Some(m) = gdo_marker_mut(&mut series.gdo) {
                 m.shape = default_marker_shape(slot);
                 m.size_pt = target_defaults.marker_diameter_pt;
@@ -578,10 +582,16 @@ impl GraphSpec {
                 .and_then(|c| (!c.is_empty()).then(|| c.get(slot % c.len()).copied()).flatten())
                 .unwrap_or_else(|| default_marker_shape(slot));
             if let Some(m) = gdo_marker(&series.gdo)
-                && ((m.shape != default_marker_shape(slot) && m.shape != expected_shape)
+                && (series.style_overrides.marker_shape
+                    || series.style_overrides.marker_size_pt
+                    || series.style_overrides.marker_stroke_width_pt
+                    || (m.shape != default_marker_shape(slot) && m.shape != expected_shape)
                     || (m.size_pt - target_defaults.marker_diameter_pt).abs() > EPS
                     || (m.stroke_width_pt - target_defaults.marker_outline_pt).abs() > EPS)
             {
+                count = count.saturating_add(1);
+            }
+            if series.style_overrides.line_stroke_width_pt {
                 count = count.saturating_add(1);
             }
             if let Some(eb) = &series.y_error_bars
@@ -665,12 +675,12 @@ mod tests {
 
         let mut donor_a = GraphSpec::default_for_data_sheet(&ds);
         donor_a.x_axis.tick_format = TickLabelFormat::Antilog;
-        let eb_a = ErrorBarSpec { stroke_width_pt: 1.5, dash_style: LineDashStyle::Dashed, ..ErrorBarSpec::default() };
+        let eb_a = ErrorBarSpec { stroke_width_pt: Some(1.5), dash_style: Some(LineDashStyle::Dashed), ..ErrorBarSpec::default() };
         donor_a.series[0].y_error_bars = Some(eb_a);
 
         let mut donor_b = GraphSpec::default_for_data_sheet(&ds);
         donor_b.x_axis.tick_format = TickLabelFormat::ScientificE;
-        let eb_b = ErrorBarSpec { stroke_width_pt: 2.0, dash_style: LineDashStyle::Solid, ..ErrorBarSpec::default() };
+        let eb_b = ErrorBarSpec { stroke_width_pt: Some(2.0), dash_style: Some(LineDashStyle::Solid), ..ErrorBarSpec::default() };
         donor_b.series[0].y_error_bars = Some(eb_b);
 
         let mut target = GraphSpec::default_for_data_sheet(&ds);
@@ -681,16 +691,16 @@ mod tests {
         assert_eq!(o1.preserved_override_count, 0);
         assert_eq!(target.x_axis.tick_format, TickLabelFormat::Decimal, "Antilog must not overwrite Decimal");
         assert_eq!(target.figure_style.stroke_roles.error_bar_dash, Some(LineDashStyle::Dashed));
-        assert_eq!(target.series[0].y_error_bars.unwrap().dash_style, LineDashStyle::Dashed);
-        assert!((target.series[0].y_error_bars.unwrap().stroke_width_pt - 1.5).abs() < 1e-9);
+        assert_eq!(target.series[0].y_error_bars.unwrap().dash_style, Some(LineDashStyle::Dashed));
+        assert_eq!(target.series[0].y_error_bars.unwrap().stroke_width_pt, Some(1.5));
 
         // Second apply replaces donor A's copied bar style cleanly without flagging an override.
         let o2 = target.apply_style_from(&donor_b);
         assert_eq!(o2.preserved_override_count, 0);
         assert_eq!(target.x_axis.tick_format, TickLabelFormat::ScientificE);
         assert_eq!(target.figure_style.stroke_roles.error_bar_dash, None);
-        assert_eq!(target.series[0].y_error_bars.unwrap().dash_style, LineDashStyle::Solid);
-        assert!((target.series[0].y_error_bars.unwrap().stroke_width_pt - 2.0).abs() < 1e-9);
+        assert_eq!(target.series[0].y_error_bars.unwrap().dash_style, Some(LineDashStyle::Solid));
+        assert_eq!(target.series[0].y_error_bars.unwrap().stroke_width_pt, Some(2.0));
 
         // Diverging center copied when applying diverging ramp, cleared for non-diverging ramp.
         let mut mv_donor = GraphSpec::default_for_data_sheet(&ds);

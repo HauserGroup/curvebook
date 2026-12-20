@@ -12,10 +12,7 @@ use crate::i18n::tr;
 use crate::import_state::{ImportState, SpreadsheetImportDestination, canonical_encoding_id};
 use crate::modal_predicates::ControlEnablement;
 
-use super::super::{
-    ImportModalCtx, ImportWizardPipelineDraft, attach_modal_disabled_tooltip, choice_pill, import_label_with_tooltip,
-    import_strong_label_with_tooltip, render_paste_clipboard_button,
-};
+use super::super::{ImportModalCtx, ImportWizardPipelineDraft, attach_modal_disabled_tooltip, choice_pill, render_paste_clipboard_button};
 
 /// Bound the inspect metadata value for the delimited source box so large files never copy megabytes per frame (`CB-1177`).
 fn bounded_inspect_source_value(text: &str) -> String {
@@ -39,7 +36,8 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
     let intents = &mut *cx.intents;
     let mut dirty = false;
 
-    import_strong_label_with_tooltip(ui, tokens, tr(tokens.locale, "import.wizard.origin_heading"), "tooltip.import.wizard.origin");
+    FormCtx::modal(ui, tokens, &mut FrameInspectMeta::default())
+        .strong_label_with_tooltip(tr(tokens.locale, "import.wizard.origin_heading"), tr(tokens.locale, "tooltip.import.wizard.origin"));
     ui.horizontal_wrapped(|row| {
         for (kind, wid, label) in [
             (ImportOriginKind::Clipboard, "import_paste.source.clipboard", "Clipboard"),
@@ -314,7 +312,8 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
 
         ui.add_space(6.0);
         ui.horizontal_wrapped(|row| {
-            import_label_with_tooltip(row, tokens, tr(tokens.locale, "import_preview.delimiter"), "tooltip.import.wizard.delimiter");
+            FormCtx::modal(row, tokens, &mut FrameInspectMeta::default())
+                .label_with_tooltip(tr(tokens.locale, "import_preview.delimiter"), tr(tokens.locale, "tooltip.import.wizard.delimiter"));
             for (delim, slug, lbl) in [('\t', "tab", "Tab"), (',', "comma", "Comma"), (';', "semi", "Semicolon"), (' ', "space", "Space")] {
                 let dr = choice_pill(row, tokens, lbl, wiz.delimiter == delim, true);
                 FormCtx::modal(row, tokens, meta).record_modal(
@@ -332,7 +331,8 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
             }
 
             row.separator();
-            import_label_with_tooltip(row, tokens, "Decimal:", "tooltip.import.wizard.decimal");
+            FormCtx::modal(row, tokens, &mut FrameInspectMeta::default())
+                .label_with_tooltip(tr(tokens.locale, "import.wizard.decimal"), tr(tokens.locale, "tooltip.import.wizard.decimal"));
             for (dec, slug, lbl) in [('.', "dot", "Period (.)"), (',', "comma", "Comma (,)")] {
                 let r = choice_pill(row, tokens, lbl, wiz.decimal_separator == dec, true);
                 FormCtx::modal(row, tokens, meta).record_modal(
@@ -366,7 +366,8 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
             if render_header_rows_selector(row, wiz, tokens, meta) {
                 dirty = true;
             }
-            import_label_with_tooltip(row, tokens, "Encoding:", "tooltip.import.wizard.encoding");
+            FormCtx::modal(row, tokens, &mut FrameInspectMeta::default())
+                .label_with_tooltip(tr(tokens.locale, "import.wizard.encoding"), tr(tokens.locale, "tooltip.import.wizard.encoding"));
             for (enc_id, enc_lbl, slug) in [("utf-8", "UTF-8", "utf8"), ("utf-16", "UTF-16", "utf16"), ("latin-1", "Latin-1", "latin1")] {
                 let active = canonical_encoding_id(&wiz.encoding) == enc_id;
                 let er = choice_pill(row, tokens, enc_lbl, active, true);
@@ -384,7 +385,10 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
                     dirty = true;
                 }
             }
-            import_label_with_tooltip(row, tokens, "Missing sentinels:", "tooltip.import.wizard.missing_sentinels");
+            FormCtx::modal(row, tokens, &mut FrameInspectMeta::default()).label_with_tooltip(
+                tr(tokens.locale, "import.wizard.missing_sentinels"),
+                tr(tokens.locale, "tooltip.import.wizard.missing_sentinels"),
+            );
             let mr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
                 ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.missing_tokens_draft).hint_text("NA, NaN, .").desired_width(110.0))
             });
@@ -416,7 +420,8 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
 
 fn render_header_rows_selector(row: &mut Ui, wiz: &mut Cow<'_, ImportState>, tokens: &Tokens, meta: &mut FrameInspectMeta) -> bool {
     let mut dirty = false;
-    import_label_with_tooltip(row, tokens, tr(tokens.locale, "import_preview.headers"), "tooltip.import.wizard.header_rows");
+    FormCtx::modal(row, tokens, &mut FrameInspectMeta::default())
+        .label_with_tooltip(tr(tokens.locale, "import_preview.headers"), tr(tokens.locale, "tooltip.import.wizard.header_rows"));
     for n in [0_usize, 1, 2, 3] {
         let active = wiz.header_rows == n;
         let lbl = n.to_string();
@@ -564,7 +569,8 @@ fn render_source_xlsx_controls(
     });
 
     ui.horizontal_wrapped(|row| {
-        import_label_with_tooltip(row, tokens, tr(locale, "import.xlsx.cell_range"), "tooltip.import.wizard.xlsx_cell_range");
+        FormCtx::modal(row, tokens, &mut FrameInspectMeta::default())
+            .label_with_tooltip(tr(locale, "import.xlsx.cell_range"), tr(tokens.locale, "tooltip.import.wizard.xlsx_cell_range"));
         let mut cell_range_draft = wiz.cell_range.clone();
         let cr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
             ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut cell_range_draft).hint_text("B4:M11").desired_width(104.0))
@@ -584,7 +590,8 @@ fn render_source_xlsx_controls(
             dirty = true;
         }
 
-        import_label_with_tooltip(row, tokens, tr(locale, "import.xlsx.skip_rows"), "tooltip.import.wizard.xlsx_skip_rows");
+        FormCtx::modal(row, tokens, &mut FrameInspectMeta::default())
+            .label_with_tooltip(tr(locale, "import.xlsx.skip_rows"), tr(tokens.locale, "tooltip.import.wizard.xlsx_skip_rows"));
         let sr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
             ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.xlsx_skip_rows_draft).hint_text("0").desired_width(56.0))
         });

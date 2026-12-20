@@ -6,12 +6,12 @@ use egui::Ui;
 use serde_json::{Value, json};
 
 use crate::egui_shell::form_ctx::FormCtx;
-use crate::egui_shell::{PendingUiIntents, UiIntent};
+use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, UiIntent};
 use crate::grid_view::{ImportReshapeMode, ImportReshapeState};
 use crate::i18n::tr;
 use crate::modal_predicates::ControlEnablement;
 
-use super::{ImportModalCtx, attach_modal_tooltip, choice_pill, import_label_with_tooltip, render_paste_clipboard_button};
+use super::{ImportModalCtx, attach_modal_tooltip, choice_pill, render_paste_clipboard_button};
 
 fn update_import_reshape(ir: &ImportReshapeState, intents: &mut PendingUiIntents, mutate: impl FnOnce(&mut ImportReshapeState)) {
     let mut next = ir.clone();
@@ -31,11 +31,12 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
         |body| {
             body.set_max_width((avail_w - 18.0).max(200.0));
             body.horizontal_wrapped(|row| {
-                for (mode, wid, lbl) in [
-                    (ImportReshapeMode::Plate96, "import_paste.source.plate96", "96-Well Plate"),
-                    (ImportReshapeMode::Plate384, "import_paste.source.plate384", "384-Well Plate"),
-                    (ImportReshapeMode::TidyLongPivot, "import_paste.source.tidy", "Tidy Long Pivot"),
+                for (mode, wid, lbl_key) in [
+                    (ImportReshapeMode::Plate96, "import_paste.source.plate96", "import.reshape.mode.plate96"),
+                    (ImportReshapeMode::Plate384, "import_paste.source.plate384", "import.reshape.mode.plate384"),
+                    (ImportReshapeMode::TidyLongPivot, "import_paste.source.tidy", "import.reshape.mode.tidy"),
                 ] {
+                    let lbl = tr(tokens.locale, lbl_key);
                     let r = choice_pill(row, tokens, lbl, ir.mode == mode, true);
                     attach_modal_tooltip(&r, tokens, lbl, "tooltip.import.reshape.mode");
                     FormCtx::modal(row, tokens, meta).record_modal(&r, wid, "radio", lbl, Some((ir.mode == mode).to_string()), true);
@@ -47,7 +48,8 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
 
             body.add_space(4.0);
             body.horizontal_wrapped(|row| {
-                import_label_with_tooltip(row, tokens, "Target Kind:", "tooltip.import.reshape.target_kind");
+                FormCtx::modal(row, tokens, &mut FrameInspectMeta::default())
+                    .label_with_tooltip(tr(tokens.locale, "import.reshape.target_kind"), tr(tokens.locale, "tooltip.import.reshape.target_kind"));
                 for (kind, wid, lbl) in [
                     (TableKind::Xy, "import_paste.target.xy", "XY"),
                     (TableKind::Column, "import_paste.target.column", "Column"),
@@ -141,7 +143,8 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
             if ir.mode == ImportReshapeMode::TidyLongPivot {
                 body.add_space(4.0);
                 body.horizontal_wrapped(|row| {
-                    import_label_with_tooltip(row, tokens, "Delimiter:", "tooltip.import.reshape.delimiter");
+                    FormCtx::modal(row, tokens, &mut FrameInspectMeta::default())
+                        .label_with_tooltip(tr(tokens.locale, "import.reshape.delimiter"), tr(tokens.locale, "tooltip.import.reshape.delimiter"));
                     for (delim, wid, lbl) in [
                         (',', "import_paste.delim.comma", "Comma"),
                         ('\t', "import_paste.delim.tab", "Tab"),

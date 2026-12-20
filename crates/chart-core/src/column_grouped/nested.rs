@@ -157,6 +157,7 @@ pub(super) fn extract_nested_items(
             bar_width_override_pt: style.bar_width_override_pt,
             gdo,
             fill_pattern: style.fill_pattern,
+            style_overrides: style.style_overrides,
             y_error_bars,
             default_color: style.default_color,
             bind_to_right_y2: style.bind_to_right_y2,

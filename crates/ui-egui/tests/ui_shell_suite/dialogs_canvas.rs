@@ -696,7 +696,7 @@ fn pairwise_one_click_cld_undo_repeat_style_and_zero_sig_prompt() {
         assert_eq!(b.label_mode, BracketLabelMode::NumericPOrQ);
         assert!((b.stroke_width_pt - 2.2).abs() < 1e-6);
         assert!((b.font_size_pt - 11.0).abs() < 1e-6);
-        assert!((b.bracket_step_pt - 16.0).abs() < 1e-6);
+        assert_eq!(b.bracket_step_pt, Some(16.0));
     }
 
     // (c) Zero-significant-pairs adds all pairs immediately with NumericPOrQ labels (no dead-end prompt).
@@ -866,7 +866,7 @@ fn apply_style_modal_live_preview_and_reset_target_overrides_toggle() {
     let mut donor = GraphSheet::new_uninitialized_for_data("g-donor", &ds).unwrap();
     donor.spec.palette = PaletteId::PaulTolVibrant;
     let mut target = GraphSheet::new_uninitialized_for_data("g-target", &ds).unwrap();
-    target.spec.series[0].y_error_bars = Some(ErrorBarSpec { stroke_width_pt: 0.65, cap_width_pt: 2.5, ..ErrorBarSpec::default() });
+    target.spec.series[0].y_error_bars = Some(ErrorBarSpec { stroke_width_pt: Some(0.65), cap_width_pt: Some(2.5), ..ErrorBarSpec::default() });
     doc.add_data_sheet(ds).unwrap();
     doc.add_graph_sheet(donor).unwrap();
     doc.add_graph_sheet(target).unwrap();
@@ -882,7 +882,7 @@ fn apply_style_modal_live_preview_and_reset_target_overrides_toggle() {
     // Live preview preserves explicit target y_error_bars override while reset is unchecked.
     let preview_keep = app.canvas_dialogs.apply_style.preview_applied_spec(&doc).expect("live preview spec");
     assert_eq!(preview_keep.palette, PaletteId::PaulTolVibrant);
-    assert!((preview_keep.series[0].y_error_bars.unwrap_or_default().stroke_width_pt - 0.65).abs() < 1e-9);
+    assert_eq!(preview_keep.series[0].y_error_bars.unwrap_or_default().stroke_width_pt, Some(0.65));
 
     // Clicking `apply_style.reset_target_overrides` in the real rendered modal updates preview and commit_intent.
     let mut driver = crate::common::ShellFixture::driver_for_locale(app, "en", 1.0, 1280.0, 800.0);
@@ -890,7 +890,7 @@ fn apply_style_modal_live_preview_and_reset_target_overrides_toggle() {
     let st = &driver.state().app.canvas_dialogs.apply_style;
     assert!(st.reset_target_overrides);
     let preview_reset = st.preview_applied_spec(&doc).expect("live preview spec after reset");
-    assert!((preview_reset.series[0].y_error_bars.unwrap_or_default().stroke_width_pt - 1.0).abs() < 1e-9);
+    assert_eq!(preview_reset.series[0].y_error_bars.unwrap_or_default().stroke_width_pt, None);
 
     let intent = st.commit_intent().expect("commit intent");
     assert_eq!(intent.command_id, "graph.applyStyleFrom");

@@ -27,7 +27,7 @@ fn make_note(id: &str, body: &str) -> FloatingNote {
 
 #[test]
 fn v9_display_metadata_roundtrip_and_validation() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 17);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 18);
 
     let mut xy = XyTable::new(SubcolumnMode::MeanSd, 1, 2).unwrap();
     xy.x_mode = XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSem };
@@ -433,7 +433,7 @@ fn section_10_2_consolidated_remap_updates_every_sheet_id_field_and_inline_hook(
         hide_if_non_significant: false,
         stroke_width_pt: 0.75,
         font_size_pt: 8.5,
-        bracket_step_pt: 12.0,
+        bracket_step_pt: Some(12.0),
     });
     gspec.compact_letter_display = Some(CompactLetterDisplaySpec::new(old_res_pow.clone()));
     gspec.annotations.push(GraphAnnotation::EmbeddedResultTable {
@@ -582,7 +582,7 @@ fn w3a_doc_remapping_validation_and_legacy_waffle_compat() {
         hide_if_non_significant: false,
         stroke_width_pt: 1.0,
         font_size_pt: 10.0,
-        bracket_step_pt: 12.0,
+        bracket_step_pt: Some(12.0),
     });
     assert_eq!(gspec.inline_hooks().len(), 3, "inline_hooks must detect ticks, thresholds, and custom brackets");
     doc.add_graph_sheet(GraphSheet {

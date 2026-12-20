@@ -2425,7 +2425,7 @@ fn custom_bracket_labels_reported_verbatim_as_typed_text_in_methods_report() {
         hide_if_non_significant: false,
         stroke_width_pt: 1.0,
         font_size_pt: 8.5,
-        bracket_step_pt: 14.0,
+        bracket_step_pt: Some(14.0),
     });
     let mut doc = session.document().clone();
     doc.add_graph_sheet(gs).unwrap();

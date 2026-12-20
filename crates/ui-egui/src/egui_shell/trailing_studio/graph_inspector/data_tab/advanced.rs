@@ -210,7 +210,7 @@ fn render_lines_and_strokes_group(
                 &mut StudioCtx::new(tokens, meta),
                 &rl_modes,
                 uniform_rl,
-                Some(tr(locale, "studio.tip.connect_replicates")),
+                (Some(tr(locale, "studio.tip.connect_replicates")), None),
                 ctx_in.enabled,
                 |rl| push_series_field(gs, sel_idx, apply_all, "replicate_lines", json!(rl), intents),
             );
@@ -234,6 +234,7 @@ fn render_lines_and_strokes_group(
                 enabled: ctx_in.enabled,
                 kind: StudioSpinnerKind::LengthPt { allow_unit_switch: true },
             },
+            None,
             |st| &mut st.graph_inspector.bar_border_spinner,
             |_, w, intents| push_series_field(gs, sel_idx, apply_all, "border_width_pt", json!(w), intents),
         );
@@ -249,13 +250,14 @@ fn render_lines_and_strokes_group(
                 label: tr(locale, "fg.error_stroke"),
                 command_id: Some("graph.setSeries"),
                 field: "error_bar_stroke_pt",
-                value: eb.stroke_width_pt,
+                value: super::resolved_error_bar_stroke_pt(app.document(), gs, &eb),
                 min: 0.25,
                 max: 6.0,
                 step: 0.25,
                 enabled: ctx_in.enabled,
                 kind: StudioSpinnerKind::LengthPt { allow_unit_switch: false },
             },
+            None,
             |st| &mut st.graph_inspector.error_bar_stroke_spinner,
             |_, w, intents| push_existing_error_bar_patch(gs, sel_idx, apply_all, json!({ "stroke_width_pt": w }), intents),
         );
@@ -291,9 +293,17 @@ fn render_axis_and_position_group(
     ];
     let axis_tip = tr(locale, "studio.tip.series_axis_bind");
     studio_two_col_row(ui, tokens, tr(locale, "inspector.graph.adv.y_axis"), ctx_in.enabled, |right_ui, _| {
-        studio_segmented_patch_row(right_ui, &mut StudioCtx::new(tokens, meta), &axis_opts, uniform_y2, Some(axis_tip), ctx_in.enabled, |bind_y2| {
-            push_series_field(gs, sel_idx, apply_all, "bind_to_right_y2", json!(bind_y2), intents);
-        });
+        studio_segmented_patch_row(
+            right_ui,
+            &mut StudioCtx::new(tokens, meta),
+            &axis_opts,
+            uniform_y2,
+            (Some(axis_tip), None),
+            ctx_in.enabled,
+            |bind_y2| {
+                push_series_field(gs, sel_idx, apply_all, "bind_to_right_y2", json!(bind_y2), intents);
+            },
+        );
     });
 
     studio_series_spinner_row(
@@ -312,6 +322,7 @@ fn render_axis_and_position_group(
             enabled: ctx_in.enabled,
             kind: StudioSpinnerKind::Numeric { decimals: 2 },
         },
+        None,
         |st| &mut st.graph_inspector.series_offset_x_spinner,
         |_, x_val, intents| push_series_field(gs, sel_idx, apply_all, "offset", json!({ "x_data": x_val }), intents),
     );

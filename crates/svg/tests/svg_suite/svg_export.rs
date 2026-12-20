@@ -484,7 +484,7 @@ fn cld_sample_document() -> (ProjectDocument, GraphSheet) {
         hide_if_non_significant: false,
         stroke_width_pt: 1.0,
         font_size_pt: 8.5,
-        bracket_step_pt: 14.0,
+        bracket_step_pt: Some(14.0),
     }];
 
     let mut doc = ProjectDocument::default();

@@ -307,12 +307,17 @@ pub struct ErrorBarSpec {
     pub metric: ErrorBarMetric,
     /// Upper, lower, or two-sided whisker visibility.
     pub direction: ErrorBarDirection,
-    /// Solid, dashed, or dotted whisker stem pattern.
-    pub dash_style: LineDashStyle,
-    /// Whisker stem and cap stroke width in typographic points (`>= 0.0`, finite).
-    pub stroke_width_pt: f64,
-    /// End-cap crossbar length in typographic points (`0.0` draws capless T-free whiskers).
-    pub cap_width_pt: f64,
+    /// Optional whisker stem dash pattern override; `None` inherits the graph figure style role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dash_style: Option<LineDashStyle>,
+    /// Optional whisker stem and cap stroke width override in typographic points (`>= 0.0`, finite);
+    /// `None` inherits the graph figure style role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_width_pt: Option<f64>,
+    /// Optional end-cap crossbar length override in typographic points (`0.0` draws capless T-free whiskers);
+    /// `None` inherits the graph figure style role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap_width_pt: Option<f64>,
     /// Explicit error-bar color override; `None` defaults to black.
     pub color: Option<Rgba8>,
 }
@@ -322,9 +327,9 @@ impl Default for ErrorBarSpec {
         Self {
             metric: ErrorBarMetric::ConfidenceInterval95,
             direction: ErrorBarDirection::Both,
-            dash_style: LineDashStyle::Solid,
-            stroke_width_pt: 1.0,
-            cap_width_pt: 4.0,
+            dash_style: None,
+            stroke_width_pt: None,
+            cap_width_pt: None,
             color: None,
         }
     }
@@ -343,6 +348,32 @@ pub struct RegressionOverlaySpec {
     pub show_prediction_band: bool,
     /// When `true`, fills confidence/prediction bands as translucent ribbons; when `false`, draws dashed boundary curves.
     pub shaded_ribbon: bool,
+}
+
+/// Flags recording which series-level marker or connecting-line fields were explicitly overridden
+/// by the user (distinguishing an explicit value equal to a built-in default from "inherit role").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct SeriesStyleOverrideFlags {
+    /// Marker shape was explicitly set and must not be replaced by a custom graph-level shape cycle.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub marker_shape: bool,
+    /// Marker diameter (`size_pt`) was explicitly set and must beat graph-level `marker_role.diameter_pt`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub marker_size_pt: bool,
+    /// Marker outline width (`stroke_width_pt`) was explicitly set and must beat graph-level `marker_role.outline_pt`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub marker_stroke_width_pt: bool,
+    /// Connecting-line width (`stroke_width_pt`) was explicitly set and must beat graph-level `stroke_roles.data_line_pt`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub line_stroke_width_pt: bool,
+}
+
+impl SeriesStyleOverrideFlags {
+    /// Returns `true` when no explicit series-level style override flags are set.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        !self.marker_shape && !self.marker_size_pt && !self.marker_stroke_width_pt && !self.line_stroke_width_pt
+    }
 }
 
 /// Single plotted data series inside a [`super::GraphSpec`].
@@ -384,6 +415,10 @@ pub struct SeriesSpec {
     /// distinguishability (`F4.7`).
     #[serde(default, skip_serializing_if = "crate::is_default")]
     pub fill_pattern: FillPattern,
+    /// Explicit series-level override flags preventing graph-level figure-style roles from
+    /// overwriting values that happen to equal built-in defaults.
+    #[serde(default, skip_serializing_if = "SeriesStyleOverrideFlags::is_empty")]
+    pub style_overrides: SeriesStyleOverrideFlags,
 }
 
 /// Horizontal cluster arrangement for `Grouped` and `Contingency` graphs (`docs/implementation/graphing-and-layouts.md` §2.2).

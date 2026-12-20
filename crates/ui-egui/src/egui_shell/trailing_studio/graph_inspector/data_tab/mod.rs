@@ -23,7 +23,7 @@ use crate::i18n::tr;
 use crate::inspect::ZLayer;
 
 use super::super::helpers::{
-    SeriesChipSwatch, StudioButtonSpec, StudioCtx, StudioSegmentedOption, StudioSeriesChipSpec, StudioSwitchPatchSpec,
+    SeriesChipSwatch, StudioButtonSpec, StudioCtx, StudioSegmentedOption, StudioSeriesChipSpec, StudioSwitchPatchSpec, effective_disabled_reason,
     studio_disclosure_button_with_tooltip, studio_field_label, studio_full_button, studio_section_header_with_tooltip, studio_segmented_patch_row,
     studio_series_chip, studio_sized_button, studio_switch_patch_row, studio_two_col_row,
 };
@@ -45,6 +45,65 @@ pub(super) fn current_series_marker(series: &SeriesSpec) -> Option<MarkerStyle> 
         GraphicalDataObject::AlignedDotPlot { marker, .. } => Some(*marker),
         _ => None,
     }
+}
+
+pub(super) fn resolved_series_marker(
+    doc: &curvebook_doc::ProjectDocument,
+    gs: &GraphSheet,
+    series: &SeriesSpec,
+    series_idx: usize,
+) -> Option<MarkerStyle> {
+    let mut marker = current_series_marker(series)?;
+    let defaults = curvebook_doc::figure_style_defaults(gs.spec.figure_style.profile, gs.spec.kind);
+    let diameter = gs
+        .spec
+        .figure_style
+        .marker_role
+        .diameter_pt
+        .or_else(|| doc.figure_style.as_ref().and_then(|fs| fs.marker_role.diameter_pt))
+        .unwrap_or(defaults.marker_diameter_pt);
+    let outline = gs
+        .spec
+        .figure_style
+        .marker_role
+        .outline_pt
+        .or_else(|| doc.figure_style.as_ref().and_then(|fs| fs.marker_role.outline_pt))
+        .unwrap_or(defaults.marker_outline_pt);
+    if !series.style_overrides.marker_size_pt && (marker.size_pt - 5.0).abs() <= 1e-9 {
+        marker.size_pt = diameter;
+    }
+    if !series.style_overrides.marker_stroke_width_pt && (marker.stroke_width_pt - 1.0).abs() <= 1e-9 {
+        marker.stroke_width_pt = outline;
+    }
+    let cycle = gs
+        .spec
+        .figure_style
+        .marker_role
+        .shape_cycle
+        .as_deref()
+        .or_else(|| doc.figure_style.as_ref().and_then(|fs| fs.marker_role.shape_cycle.as_deref()));
+    let slot = series.palette_slot.unwrap_or(series_idx);
+    if !series.style_overrides.marker_shape
+        && let Some(c) = cycle
+        && !c.is_empty()
+        && marker.shape == curvebook_doc::default_marker_shape(slot)
+        && let Some(&shaped) = c.get(slot % c.len())
+    {
+        marker.shape = shaped;
+    }
+    Some(marker)
+}
+
+pub(super) fn resolved_error_bar_stroke_pt(doc: &curvebook_doc::ProjectDocument, gs: &GraphSheet, eb: &curvebook_doc::ErrorBarSpec) -> f64 {
+    eb.stroke_width_pt.unwrap_or_else(|| {
+        let base = curvebook_doc::figure_style_defaults(gs.spec.figure_style.profile, gs.spec.kind).error_bar_pt;
+        gs.spec
+            .figure_style
+            .stroke_roles
+            .error_bar_pt
+            .or_else(|| doc.figure_style.as_ref().and_then(|fs| fs.stroke_roles.error_bar_pt))
+            .unwrap_or(base)
+    })
 }
 
 pub(super) fn series_supports_markers(series: &SeriesSpec) -> bool {
@@ -615,7 +674,7 @@ fn render_series_display_control(
         &mut StudioCtx::new(tokens, meta),
         &display_opts,
         cur_display,
-        Some(tr(locale, "studio.tip.switch_gdo")),
+        (Some(tr(locale, "studio.tip.switch_gdo")), None),
         ctx_in.enabled,
         |target_bar| {
             if apply_all {
@@ -697,7 +756,7 @@ fn render_series_opacity_slider(
                 width: None,
                 compact: false,
                 enabled: ctx_in.enabled,
-                disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+                disabled_reason: effective_disabled_reason(ctx_in.enabled, None, locale),
                 tooltip: Some(tr(locale, "studio.tip.series_opacity")),
                 z_layer: ZLayer::Workspace,
             },
@@ -730,7 +789,7 @@ fn render_graph_orientation_control(
     ];
     let cur_orient = if gs.spec.orientation == CartesianOrientation::Horizontal { "horizontal" } else { "vertical" };
     studio_two_col_row(ui, tokens, tr(locale, "inspector.graph.orientation"), ctx_in.enabled, |right_ui, _| {
-        studio_segmented_patch_row(right_ui, &mut StudioCtx::new(tokens, meta), &opts, Some(cur_orient), None, ctx_in.enabled, |slug| {
+        studio_segmented_patch_row(right_ui, &mut StudioCtx::new(tokens, meta), &opts, Some(cur_orient), (None, None), ctx_in.enabled, |slug| {
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "orientation": slug }));
         });
     });

@@ -73,28 +73,6 @@ pub(super) fn record_button(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: But
     })
 }
 
-pub(super) fn record_button_with_tooltip(
-    ui: &mut Ui,
-    meta: &mut FrameInspectMeta,
-    entry: ButtonEntry<'_>,
-    tokens: &Tokens,
-    tooltip: &str,
-) -> Response {
-    let (enabled, label) = (entry.enabled, entry.label);
-    let resp = record_button(ui, meta, entry, tokens);
-    FormCtx::modal(ui, tokens, meta).attach_button_tooltip(resp, label, enabled, tooltip)
-}
-
-pub(super) fn modal_label_with_tooltip(ui: &mut Ui, tokens: &Tokens, label: &str, tooltip: &str) {
-    let mut meta = FrameInspectMeta::default();
-    FormCtx::modal(ui, tokens, &mut meta).label_with_tooltip(label, tooltip);
-}
-
-pub(super) fn modal_strong_label_with_tooltip(ui: &mut Ui, tokens: &Tokens, label: &str, tooltip: &str) {
-    let mut meta = FrameInspectMeta::default();
-    FormCtx::modal(ui, tokens, &mut meta).strong_label_with_tooltip(label, tooltip);
-}
-
 pub(in crate::egui_shell) struct LengthSpinnerSpec<'a> {
     pub widget_id: &'a str,
     pub label: &'a str,

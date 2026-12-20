@@ -13,7 +13,8 @@ use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, wi
 use crate::i18n::{tr, tr_or_fallback};
 
 use super::helpers::{
-    StudioButtonSpec, StudioChipSpec, StudioSegmentItem, studio_chip, studio_full_button_with_shortcut, studio_segmented_bar, studio_sized_button,
+    StudioButtonSpec, StudioChipSpec, StudioSegmentItem, effective_disabled_reason, studio_chip, studio_full_button_with_shortcut,
+    studio_segmented_bar, studio_sized_button,
 };
 use super::{ResultsStudioTab, TrailingStudioContext, TrailingStudioEguiState};
 
@@ -279,7 +280,7 @@ pub(super) fn render_results_interpret_studio(
                         let acc_lbl = insp_lbl.to_owned();
                         let en = ctx_in.enabled;
                         resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, en, acc_lbl.clone()));
-                        let insp_disabled_reason = (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active"));
+                        let insp_disabled_reason = effective_disabled_reason(ctx_in.enabled, None, locale);
                         let mut insp_tip = crate::egui_shell::ui_kit::TooltipSpec::new(insp_lbl).with_summary(tr(locale, "results.diagnostics_only"));
                         if let Some(reason) = insp_disabled_reason {
                             insp_tip = insp_tip.with_disabled_reason(reason);
@@ -387,7 +388,7 @@ pub(super) fn render_results_interpret_studio(
                                     let acc_lbl = format!("{copy_lbl}: {}", item.assumption);
                                     let en = ctx_in.enabled;
                                     c_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, en, acc_lbl.clone()));
-                                    let copy_disabled_reason = (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active"));
+                                    let copy_disabled_reason = effective_disabled_reason(ctx_in.enabled, None, locale);
                                     let mut copy_tip = crate::egui_shell::ui_kit::TooltipSpec::new(copy_lbl);
                                     if let Some(reason) = copy_disabled_reason {
                                         copy_tip = copy_tip.with_disabled_reason(reason);
@@ -776,7 +777,7 @@ fn render_methods_tab(
                 crate::egui_shell::FrameInspectEntryInput::new("inspector.methods.preview", "textbox", tr(locale, "results.methods_preview"))
                     .value(Some(json!(report)))
                     .enabled(ctx_in.enabled)
-                    .disabled_reason((!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active"))),
+                    .disabled_reason(effective_disabled_reason(ctx_in.enabled, None, locale)),
             );
         },
     );

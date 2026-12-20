@@ -18,7 +18,7 @@ use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, SettingsRowSpec, settings_card, settings_row, settings_row_divider, show_scrolled_modal};
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{AppBtn, app_button, app_button_with_tooltip, modal_bounds, render_trailing_modal_footer};
+use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer};
 use super::{AppModalsEguiState, PreferencesCategory};
 
 #[derive(Clone, Copy)]
@@ -235,13 +235,12 @@ fn render_prefs_general(
                         ),
                     ] {
                         let selected = app.nav.nesting_mode == mode;
-                        if app_button_with_tooltip(
-                            ui,
-                            meta,
-                            AppBtn { widget_id: wid, label: lbl, command_id: None, selected, enabled: true, disabled_reason: None },
-                            tokens,
-                            tr(locale, tip_key),
-                        )
+                        if {
+                            let _btn = AppBtn { widget_id: wid, label: lbl, command_id: None, selected, enabled: true, disabled_reason: None };
+                            let (_lbl, _en) = (_btn.label, _btn.enabled);
+                            let _resp = app_button(ui, meta, _btn, tokens);
+                            FormCtx::modal(ui, tokens, meta).attach_button_tooltip(_resp, _lbl, _en, tr(locale, tip_key))
+                        }
                         .clicked()
                             && !selected
                         {
@@ -588,20 +587,19 @@ fn render_prefs_shortcuts(
             state.preferences.shortcuts_ui_only = !state.preferences.shortcuts_ui_only;
         }
 
-        if app_button_with_tooltip(
-            ui,
-            meta,
-            AppBtn {
+        if {
+            let _btn = AppBtn {
                 widget_id: "prefs.shortcuts.reset_all",
                 label: tr(locale, "prefs.shortcuts.reset_all"),
                 command_id: None,
                 selected: false,
                 enabled: true,
                 disabled_reason: None,
-            },
-            tokens,
-            tr(locale, "tooltip.app.prefs.shortcut_reset_all"),
-        )
+            };
+            let (_lbl, _en) = (_btn.label, _btn.enabled);
+            let _resp = app_button(ui, meta, _btn, tokens);
+            FormCtx::modal(ui, tokens, meta).attach_button_tooltip(_resp, _lbl, _en, tr(locale, "tooltip.app.prefs.shortcut_reset_all"))
+        }
         .clicked()
         {
             state.preferences.shortcut_conflict_error = None;
@@ -729,20 +727,19 @@ fn render_shortcut_editor_bar(
         } else {
             tr(tokens.locale, "prefs.shortcuts.capture_keys")
         };
-        if app_button_with_tooltip(
-            ui,
-            meta,
-            AppBtn {
+        if {
+            let _btn = AppBtn {
                 widget_id: "prefs.shortcuts.capture",
                 label: cap_lbl,
                 command_id: None,
                 selected: state.preferences.shortcut_capture_armed,
                 enabled: true,
                 disabled_reason: None,
-            },
-            tokens,
-            tr(tokens.locale, "tooltip.app.prefs.shortcut_capture"),
-        )
+            };
+            let (_lbl, _en) = (_btn.label, _btn.enabled);
+            let _resp = app_button(ui, meta, _btn, tokens);
+            FormCtx::modal(ui, tokens, meta).attach_button_tooltip(_resp, _lbl, _en, tr(tokens.locale, "tooltip.app.prefs.shortcut_capture"))
+        }
         .clicked()
         {
             state.preferences.shortcut_capture_armed = !state.preferences.shortcut_capture_armed;

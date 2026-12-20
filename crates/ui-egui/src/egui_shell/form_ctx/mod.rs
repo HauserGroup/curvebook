@@ -14,7 +14,8 @@ use curvebook_math::SafeClamp;
 use egui::{CornerRadius, FontId, Id, Pos2, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::{Value, json};
 
-use crate::egui_shell::ui_kit::{self, ChoiceRowSpec, ClippedLabelSpec, ModalButtonSpec, SwitchRowSpec, TooltipMode, TooltipSpec};
+pub use crate::egui_shell::ui_kit::ModalButtonSpec;
+use crate::egui_shell::ui_kit::{self, ChoiceRowSpec, ClippedLabelSpec, SwitchRowSpec, TooltipMode, TooltipSpec};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::grid_view::{format_localized_draft_f64, parse_localized_number_input};
 use crate::i18n::LocalePreset;
@@ -404,6 +405,13 @@ impl<'a> FormCtx<'a> {
         } else {
             resp
         }
+    }
+
+    /// Render a self-recording modal button with a summary tooltip attached when enabled.
+    pub fn modal_button_with_tooltip(&mut self, spec: ModalButtonSpec<'_>, tooltip: &str) -> Response {
+        let (label, enabled) = (spec.label, spec.enabled);
+        let resp = self.modal_button(spec);
+        self.attach_button_tooltip(resp, label, enabled, tooltip)
     }
 
     /// Render a self-recording modal `- [value] +` stepper row, returning `-1`, `0`, or `+1`.

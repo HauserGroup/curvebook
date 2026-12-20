@@ -502,7 +502,7 @@ fn render_aligned_dot_item_oriented(
         }
         _ => return None,
     };
-    let marker = style.resolve_marker_style(raw_marker, item.override_series_index);
+    let marker = style.resolve_marker_style(raw_marker, item.override_series_index, item.style_overrides);
     let cx = slot.cx;
     let slot_w_pt = slot.width_pt;
     let clip = scene.plot_rect_pt;

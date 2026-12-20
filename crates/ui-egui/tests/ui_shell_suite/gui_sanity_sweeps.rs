@@ -278,6 +278,29 @@ fn doc_content_equal(a: &curvebook_doc::ProjectDocument, b: &curvebook_doc::Proj
         && a.layout_sheets == b.layout_sheets
 }
 
+/// Round-trip equality for `A -> B -> A` sweeps: keeps all visual fields strict while ignoring
+/// `style_overrides` bits (explicitly clicking back to a default shape intentionally pins it
+/// under schema v18 so graph-level style roles will not clobber the user's explicit selection).
+fn doc_round_trip_equal(a: &curvebook_doc::ProjectDocument, b: &curvebook_doc::ProjectDocument) -> bool {
+    let norm_graphs = |gs: &[curvebook_doc::GraphSheet]| -> Vec<curvebook_doc::GraphSheet> {
+        gs.iter()
+            .cloned()
+            .map(|mut g| {
+                g.initialized = true;
+                for s in &mut g.spec.series {
+                    s.style_overrides = curvebook_doc::SeriesStyleOverrideFlags::default();
+                }
+                g
+            })
+            .collect()
+    };
+    a.data_sheets == b.data_sheets
+        && a.info_sheets == b.info_sheets
+        && a.result_sheets == b.result_sheets
+        && norm_graphs(&a.graph_sheets) == norm_graphs(&b.graph_sheets)
+        && a.layout_sheets == b.layout_sheets
+}
+
 #[test]
 fn mutating_buttons_are_reverted_by_undo() -> TestRes {
     let mut un_undoable = Vec::new();
@@ -461,7 +484,7 @@ fn preset_and_toggle_round_trips_leave_no_ghost_state() -> TestRes {
                     continue;
                 }
                 let doc_back = drv.state().app.document();
-                if !doc_content_equal(&doc_a, doc_back) {
+                if !doc_round_trip_equal(&doc_a, doc_back) {
                     ghost_leaks
                         .push(format!("[{surface}] group `{prefix}`: `{a_wid}` -> `{b_wid}` -> `{a_wid}` ghost: {}", diff_summary(&doc_a, doc_back)));
                 }
@@ -485,7 +508,7 @@ fn preset_and_toggle_round_trips_leave_no_ghost_state() -> TestRes {
                 continue;
             }
             let doc_back = drv.state().app.document();
-            if !doc_content_equal(&doc_a, doc_back) {
+            if !doc_round_trip_equal(&doc_a, doc_back) {
                 ghost_leaks.push(format!("[{surface}] toggle `{wid}` A -> B -> A ghost: {}", diff_summary(&doc_a, doc_back)));
             }
         }

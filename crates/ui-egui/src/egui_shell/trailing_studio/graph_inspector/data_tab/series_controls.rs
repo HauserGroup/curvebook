@@ -11,9 +11,8 @@ use crate::i18n::{tr, tr_or_fallback};
 
 use super::super::super::helpers::{
     StudioChipSpec, StudioCtx, StudioDropdownOption, StudioEditCtx, StudioMenuPatchSpec, StudioSegmentedOption, StudioSeriesTarget,
-    StudioSpinnerKind, StudioSpinnerRowSpec, StudioSwitchPatchSpec, studio_chip, studio_menu_patch_row, studio_menu_patch_row_with_reason,
-    studio_section_header_with_tooltip, studio_segmented_patch_row, studio_series_spinner_row_with_reason, studio_switch_patch_row,
-    studio_two_col_row,
+    StudioSpinnerKind, StudioSpinnerRowSpec, StudioSwitchPatchSpec, studio_chip, studio_menu_patch_row, studio_section_header_with_tooltip,
+    studio_segmented_patch_row, studio_series_spinner_row, studio_switch_patch_row, studio_two_col_row,
 };
 use super::super::super::{TrailingStudioContext, TrailingStudioEguiState};
 use super::super::GraphInspectorPopup;
@@ -207,7 +206,8 @@ pub(super) fn render_symbol_controls(
     let SeriesTarget { gs, series, targets, sel_idx, apply_all } = target;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
-    let sample_marker = current_series_marker(series).or_else(|| targets.iter().find_map(current_series_marker));
+    let sample_marker = super::resolved_series_marker(app.document(), gs, series, sel_idx)
+        .or_else(|| targets.iter().enumerate().find_map(|(i, s)| super::resolved_series_marker(app.document(), gs, s, i)));
     let any_marker = sample_marker.is_some();
     let marker = sample_marker.unwrap_or_default();
 
@@ -219,16 +219,27 @@ pub(super) fn render_symbol_controls(
         StudioSegmentedOption::new("inspector.graph.shape.TriangleUp", "▲", MarkerShape::TriangleUp),
         StudioSegmentedOption::new("inspector.graph.shape.Diamond", "◆", MarkerShape::Diamond),
     ];
-    let uniform_shape = uniform_by(targets, |s| current_series_marker(s).map(|m| m.shape)).flatten();
+    let uniform_shape = {
+        let mut iter = targets.iter().enumerate().map(|(i, s)| super::resolved_series_marker(app.document(), gs, s, i).map(|m| m.shape));
+        iter.next().filter(|first| iter.all(|v| v == *first)).flatten()
+    };
     let shape_tip = tr(locale, "studio.tip.marker_shape");
     studio_two_col_row(ui, tokens, tr_or_fallback(locale, "fg.symbol_shape", "Shape"), ctx_in.enabled && any_marker, |right_ui, _| {
-        studio_segmented_patch_row(right_ui, &mut StudioCtx::new(tokens, meta), &shapes, uniform_shape, Some(shape_tip), ctx_in.enabled, |shape| {
-            push_series_field(gs, sel_idx, apply_all, "marker", json!({ "shape": shape }), intents);
-        });
+        studio_segmented_patch_row(
+            right_ui,
+            &mut StudioCtx::new(tokens, meta),
+            &shapes,
+            uniform_shape,
+            (Some(shape_tip), None),
+            ctx_in.enabled,
+            |shape| {
+                push_series_field(gs, sel_idx, apply_all, "marker", json!({ "shape": shape }), intents);
+            },
+        );
     });
 
     let no_sym_reason = (ctx_in.enabled && !any_marker).then_some(tr(locale, "tooltip.studio.data.disabled.no_symbols"));
-    studio_series_spinner_row_with_reason(
+    studio_series_spinner_row(
         ui,
         &mut StudioEditCtx::new(app, tokens, meta, state, intents),
         StudioSeriesTarget { sheet_id: &gs.id, series_index: sel_idx, apply_all },
@@ -267,7 +278,7 @@ pub(super) fn render_symbol_controls(
         selected: uniform_fill == Some(Some(m)),
         value: m,
     });
-    studio_menu_patch_row_with_reason(
+    studio_menu_patch_row(
         ui,
         &mut StudioCtx::new(tokens, meta),
         &mut state.graph_inspector.active_popup,
@@ -347,6 +358,7 @@ pub(super) fn render_line_controls(
                 command_id: Some("graph.setSeries"),
             },
             &options,
+            None,
             |opt| {
                 let val = opt.map_or(Value::Null, |dash| json!({ "dash_style": dash }));
                 push_series_field(gs, sel_idx, apply_all, "connecting_line", val, intents);
@@ -355,7 +367,7 @@ pub(super) fn render_line_controls(
     }
 
     let cur_width = sample_line.map_or(1.5, |(_, w)| w);
-    studio_series_spinner_row_with_reason(
+    studio_series_spinner_row(
         ui,
         &mut StudioEditCtx::new(app, tokens, meta, state, intents),
         StudioSeriesTarget { sheet_id: &gs.id, series_index: sel_idx, apply_all },
@@ -393,7 +405,7 @@ pub(super) fn render_bar_width_controls(
     let all_auto = targets.iter().all(|s| s.bar_width_override_pt.is_none());
 
     studio_section_header_with_tooltip(ui, tokens, tr(locale, "fg.bar_width"), None, true, tr(locale, "tooltip.studio.data.bar_width"));
-    studio_series_spinner_row_with_reason(
+    studio_series_spinner_row(
         ui,
         &mut StudioEditCtx::new(app, tokens, meta, state, intents),
         StudioSeriesTarget { sheet_id: &gs.id, series_index: sel_idx, apply_all },
@@ -477,6 +489,7 @@ pub(super) fn render_error_bar_controls(
             command_id: Some("graph.setSeries"),
         },
         &eb_options,
+        None,
         |opt| {
             let val = opt.map_or(Value::Null, |m| json!({ "metric": m }));
             push_series_field(gs, sel_idx, apply_all, "y_error_bars", val, intents);
@@ -492,9 +505,17 @@ pub(super) fn render_error_bar_controls(
         let uniform_dir = uniform_eb_direction(targets);
         let dir_tip = tr(locale, "studio.tip.error_bar_direction");
         studio_two_col_row(ui, tokens, tr_or_fallback(locale, "inspector.graph.eb.direction", "Direction"), ctx_in.enabled, |right_ui, _| {
-            studio_segmented_patch_row(right_ui, &mut StudioCtx::new(tokens, meta), &dirs, uniform_dir, Some(dir_tip), ctx_in.enabled, |dir| {
-                push_existing_error_bar_patch(gs, sel_idx, apply_all, json!({ "direction": dir }), intents);
-            });
+            studio_segmented_patch_row(
+                right_ui,
+                &mut StudioCtx::new(tokens, meta),
+                &dirs,
+                uniform_dir,
+                (Some(dir_tip), None),
+                ctx_in.enabled,
+                |dir| {
+                    push_existing_error_bar_patch(gs, sel_idx, apply_all, json!({ "direction": dir }), intents);
+                },
+            );
         });
     }
 }

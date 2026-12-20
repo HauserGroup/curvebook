@@ -904,15 +904,23 @@ fn graph_apply_style_from_preserves_vs_resets_overrides_and_copies_missed_fields
     donor.spec.legend.mode = LegendMode::LegendOnly;
     donor.spec.legend.position_pt = Some((120.0, 48.0));
     donor.spec.figure_style.marker_role.shape_cycle = Some(vec![MarkerShape::Diamond, MarkerShape::TriangleDown]);
-    donor.spec.series[0].y_error_bars =
-        Some(ErrorBarSpec { dash_style: LineDashStyle::Dashed, stroke_width_pt: 2.0, cap_width_pt: 7.0, ..ErrorBarSpec::default() });
-    donor.spec.series[0].x_error_bars =
-        Some(ErrorBarSpec { dash_style: LineDashStyle::Dotted, stroke_width_pt: 1.8, cap_width_pt: 6.0, ..ErrorBarSpec::default() });
+    donor.spec.series[0].y_error_bars = Some(ErrorBarSpec {
+        dash_style: Some(LineDashStyle::Dashed),
+        stroke_width_pt: Some(2.0),
+        cap_width_pt: Some(7.0),
+        ..ErrorBarSpec::default()
+    });
+    donor.spec.series[0].x_error_bars = Some(ErrorBarSpec {
+        dash_style: Some(LineDashStyle::Dotted),
+        stroke_width_pt: Some(1.8),
+        cap_width_pt: Some(6.0),
+        ..ErrorBarSpec::default()
+    });
 
     let mut target = GraphSheet::new_uninitialized_for_data("g-target", &ds_xy).unwrap();
     target.spec.y2_axis = Some(AxisSpec::linear("Right Y"));
     // Explicit per-series y_error_bars override + default inheriting x_error_bars + point override.
-    target.spec.series[0].y_error_bars = Some(ErrorBarSpec { stroke_width_pt: 0.65, cap_width_pt: 2.5, ..ErrorBarSpec::default() });
+    target.spec.series[0].y_error_bars = Some(ErrorBarSpec { stroke_width_pt: Some(0.65), cap_width_pt: Some(2.5), ..ErrorBarSpec::default() });
     target.spec.series[0].x_error_bars = Some(ErrorBarSpec::default());
     target.spec.point_overrides.push(PointStyleOverride { series_index: 0, point_index: 0, size_pt: Some(8.5), ..PointStyleOverride::default() });
 
@@ -965,8 +973,8 @@ fn graph_apply_style_from_preserves_vs_resets_overrides_and_copies_missed_fields
     assert_eq!(tgt.legend.position_pt, Some((120.0, 48.0)));
     assert_eq!(tgt.figure_style.marker_role.shape_cycle.as_deref(), Some([MarkerShape::Diamond, MarkerShape::TriangleDown].as_slice()));
     // Inheriting x_error_bars adopted donor style, while explicit y_error_bars override + point_overrides were preserved.
-    assert_eq!(tgt.series[0].x_error_bars.unwrap().dash_style, LineDashStyle::Dotted);
-    assert!((tgt.series[0].y_error_bars.unwrap().stroke_width_pt - 0.65).abs() < 1e-9);
+    assert_eq!(tgt.series[0].x_error_bars.unwrap().dash_style, Some(LineDashStyle::Dotted));
+    assert_eq!(tgt.series[0].y_error_bars.unwrap().stroke_width_pt, Some(0.65));
     assert_eq!(tgt.point_overrides.len(), 1);
 
     // 2. Explicit `reset_target_overrides: true`: resets overrides and adopts donor y_error_bars; undo restores them.
@@ -976,8 +984,8 @@ fn graph_apply_style_from_preserves_vs_resets_overrides_and_copies_missed_fields
     assert!(out_reset.payload["reset_override_count"].as_u64().unwrap() >= 2);
     assert_eq!(out_reset.payload["preserved_override_count"], json!(0));
     let tgt_reset = &session.document().graph_sheet(&SheetId::new("g-target")).unwrap().spec;
-    assert_eq!(tgt_reset.series[0].y_error_bars.unwrap().dash_style, LineDashStyle::Dashed);
-    assert!((tgt_reset.series[0].y_error_bars.unwrap().cap_width_pt - 7.0).abs() < 1e-9);
+    assert_eq!(tgt_reset.series[0].y_error_bars.unwrap().dash_style, Some(LineDashStyle::Dashed));
+    assert_eq!(tgt_reset.series[0].y_error_bars.unwrap().cap_width_pt, Some(7.0));
     assert!(tgt_reset.point_overrides.is_empty());
 
     session.execute("edit.undo", json!({})).unwrap();
@@ -1017,7 +1025,7 @@ fn graph_update_figure_style_upgrades_layouts_multivariate_error_bars_and_annota
     gs.spec.figure_style = FigureStyle::legacy_v1();
     let gdo = gs.spec.series[0].gdo.clone();
     gs.spec.multivariate.as_mut().unwrap().plot_mode =
-        MultivariatePlotMode::CategoricalSummary { gdo, y_error_bars: Some(ErrorBarSpec { stroke_width_pt: 2.2, ..ErrorBarSpec::default() }) };
+        MultivariatePlotMode::CategoricalSummary { gdo, y_error_bars: Some(ErrorBarSpec { stroke_width_pt: Some(2.2), ..ErrorBarSpec::default() }) };
     gs.spec.annotations = vec![
         GraphAnnotation::Shape {
             kind: AnnotationShapeKind::Rectangle,

@@ -15,8 +15,7 @@ use crate::i18n::tr;
 use super::super::helpers::{
     MediaControlsSpec, StudioButtonSpec, StudioChipOption, StudioCtx, StudioDropdownOption, StudioMenuPatchSpec, StudioSegmentedOption,
     StudioSwitchPatchSpec, StudioTextInputSpec, render_canvas_media_buttons, studio_action_grid, studio_disclosure_button_with_tooltip,
-    studio_full_button, studio_menu_patch_row_with_reason, studio_segmented_patch_row, studio_subheader_with_tooltip, studio_switch_patch_row,
-    studio_text_input,
+    studio_full_button, studio_menu_patch_row, studio_segmented_patch_row, studio_subheader_with_tooltip, studio_switch_patch_row, studio_text_input,
 };
 use super::super::{TrailingStudioContext, TrailingStudioEguiState};
 use super::GraphInspectorPopup;
@@ -113,7 +112,7 @@ pub(super) fn render_legends_tab(
             StudioDropdownOption::new(wid, lbl, selected, pos_opt)
         })
         .collect();
-    studio_menu_patch_row_with_reason(
+    studio_menu_patch_row(
         ui,
         &mut StudioCtx::new(tokens, meta),
         &mut state.graph_inspector.active_popup,
@@ -165,6 +164,7 @@ pub(super) fn render_legends_tab(
                 width: w,
                 enabled: ctx_in.enabled,
             },
+            None,
         );
         let enter_pressed = ui.input(|i| i.key_pressed(Key::Enter));
         if ctx_in.enabled && (resp.lost_focus() || (enter_pressed && resp.has_focus())) {
@@ -307,7 +307,7 @@ pub(super) fn render_annotations_tab(
         &mut StudioCtx::new(tokens, meta),
         &pw_opts,
         Some(gs.spec.pairwise_display_mode),
-        Some(tr(locale, "studio.tip.pairwise_mode")),
+        (Some(tr(locale, "studio.tip.pairwise_mode")), None),
         ctx_in.enabled,
         |mode| intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "pairwise_display_mode": mode } })),
     );
@@ -453,7 +453,7 @@ fn render_annotations_advanced_section(
             &mut StudioCtx::new(tokens, meta),
             &eq_opts,
             Some(active_mode),
-            Some(tr(locale, "studio.tip.eq_display_mode")),
+            (Some(tr(locale, "studio.tip.eq_display_mode")), None),
             ctx_in.enabled,
             |next_mode| {
                 let mut next_annots = gs.spec.annotations.clone();
@@ -501,7 +501,7 @@ pub(super) fn render_canvas_tab(
         &mut StudioCtx::new(tokens, meta),
         &fill_opts,
         Some(gs.spec.paper_fill),
-        Some(tr(locale, "studio.tip.paper_bg")),
+        (Some(tr(locale, "studio.tip.paper_bg")), None),
         ctx_in.enabled,
         |fill| {
             let next_fill = fill.map_or(Value::Null, |c| json!(c));

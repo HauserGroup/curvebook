@@ -151,8 +151,10 @@ pub(in crate::multivariate_layout) fn compile_gap_statistic_plot(
     // 3. ± s_k error bars + point markers (highlighting optimal k).
     let sheet_id = graph.spec.primary_source_sheet_id.clone();
     let style = crate::resolve_figure_style(doc, &graph.spec);
-    let base_eb = ErrorBarSpec { stroke_width_pt: style.error_bar_pt, cap_width_pt: 6.4, color: Some(primary), ..ErrorBarSpec::default() };
-    let opt_eb = ErrorBarSpec { stroke_width_pt: style.error_bar_pt * 1.15, cap_width_pt: 6.4, color: Some(accent), ..ErrorBarSpec::default() };
+    let base_eb =
+        ErrorBarSpec { stroke_width_pt: Some(style.error_bar_pt), cap_width_pt: Some(6.4), color: Some(primary), ..ErrorBarSpec::default() };
+    let opt_eb =
+        ErrorBarSpec { stroke_width_pt: Some(style.error_bar_pt * 1.15), cap_width_pt: Some(6.4), color: Some(accent), ..ErrorBarSpec::default() };
     for (idx, pt) in pts.iter().enumerate() {
         let (Some((_, px)), Some((y_seg_idx, py))) = (x_axis.map_value(pt.k), y_axis.map_value(pt.gap)) else {
             continue;

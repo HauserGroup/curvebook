@@ -95,9 +95,9 @@ fn slice_0_xy_dose_response_replicates_and_4pl_overlay() {
     spec.series[0].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::ConfidenceInterval95,
         direction: ErrorBarDirection::Both,
-        dash_style: LineDashStyle::Solid,
-        stroke_width_pt: 1.0,
-        cap_width_pt: 5.0,
+        dash_style: Some(LineDashStyle::Solid),
+        stroke_width_pt: Some(1.0),
+        cap_width_pt: Some(5.0),
         color: None,
     });
     spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
@@ -177,33 +177,33 @@ fn xy_summary_error_bars_student_t_explicit_horizontal_and_directions() {
     graph.spec.series[0].x_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::Sem,
         direction: ErrorBarDirection::Both,
-        dash_style: LineDashStyle::Solid,
-        stroke_width_pt: 1.0,
-        cap_width_pt: 4.0,
+        dash_style: Some(LineDashStyle::Solid),
+        stroke_width_pt: Some(1.0),
+        cap_width_pt: Some(4.0),
         color: None,
     });
     graph.spec.series[0].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::ConfidenceInterval95,
         direction: ErrorBarDirection::Both,
-        dash_style: LineDashStyle::Solid,
-        stroke_width_pt: 1.1,
-        cap_width_pt: 6.0,
+        dash_style: Some(LineDashStyle::Solid),
+        stroke_width_pt: Some(1.1),
+        cap_width_pt: Some(6.0),
         color: None,
     });
     graph.spec.series[1].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::Sd,
         direction: ErrorBarDirection::UpperOnly,
-        dash_style: LineDashStyle::Dashed,
-        stroke_width_pt: 1.1,
-        cap_width_pt: 5.0,
+        dash_style: Some(LineDashStyle::Dashed),
+        stroke_width_pt: Some(1.1),
+        cap_width_pt: Some(5.0),
         color: None,
     });
     graph.spec.series[2].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::InterquartileRange,
         direction: ErrorBarDirection::LowerOnly,
-        dash_style: LineDashStyle::Dotted,
-        stroke_width_pt: 1.1,
-        cap_width_pt: 4.0,
+        dash_style: Some(LineDashStyle::Dotted),
+        stroke_width_pt: Some(1.1),
+        cap_width_pt: Some(4.0),
         color: None,
     });
 
@@ -592,7 +592,7 @@ fn live_pairwise_brackets_auto_stacked_and_formatted_from_anova_results() {
             hide_if_non_significant: true,
             stroke_width_pt: 1.0,
             font_size_pt: 8.5,
-            bracket_step_pt: 14.0,
+            bracket_step_pt: Some(14.0),
         },
         // Significant overlapping comparisons spanning [0..2], [2..3], and outer [0..3]
         PairwiseBracketSpec {
@@ -604,7 +604,7 @@ fn live_pairwise_brackets_auto_stacked_and_formatted_from_anova_results() {
             hide_if_non_significant: true,
             stroke_width_pt: 1.0,
             font_size_pt: 8.5,
-            bracket_step_pt: 14.0,
+            bracket_step_pt: Some(14.0),
         },
         PairwiseBracketSpec {
             result_sheet_id: SheetId::new("res-anova"),
@@ -615,7 +615,7 @@ fn live_pairwise_brackets_auto_stacked_and_formatted_from_anova_results() {
             hide_if_non_significant: true,
             stroke_width_pt: 1.0,
             font_size_pt: 8.5,
-            bracket_step_pt: 14.0,
+            bracket_step_pt: Some(14.0),
         },
         PairwiseBracketSpec {
             result_sheet_id: SheetId::new("res-anova"),
@@ -626,7 +626,7 @@ fn live_pairwise_brackets_auto_stacked_and_formatted_from_anova_results() {
             hide_if_non_significant: false,
             stroke_width_pt: 1.1,
             font_size_pt: 8.5,
-            bracket_step_pt: 14.0,
+            bracket_step_pt: Some(14.0),
         },
     ];
     graph.spec.annotations.push(GraphAnnotation::TextBox {
@@ -1077,7 +1077,7 @@ fn fa_sec09_07_horizontal_column_and_grouped_before_after() -> TestResult {
             hide_if_non_significant: false,
             stroke_width_pt: 1.0,
             font_size_pt: 9.0,
-            bracket_step_pt: 14.0,
+            bracket_step_pt: Some(14.0),
         }];
         for (idx, s) in gs.spec.series.iter_mut().enumerate() {
             s.gdo = gdo.clone();
@@ -1405,7 +1405,7 @@ fn build_three_group_bracket_doc(status: ResultStatus) -> TestRes<(ProjectDocume
         hide_if_non_significant: true,
         stroke_width_pt: 1.0,
         font_size_pt: 8.0,
-        bracket_step_pt: 14.0,
+        bracket_step_pt: Some(14.0),
     });
 
     let mut doc = make_doc("Brackets")?;
@@ -2128,9 +2128,9 @@ fn sec09_02_categorical_summary_student_t_ci_and_insufficient_n_warning() -> Tes
             y_error_bars: Some(ErrorBarSpec {
                 metric: ErrorBarMetric::ConfidenceInterval95,
                 direction: ErrorBarDirection::Both,
-                dash_style: LineDashStyle::Solid,
-                stroke_width_pt: 1.4,
-                cap_width_pt: 8.0,
+                dash_style: Some(LineDashStyle::Solid),
+                stroke_width_pt: Some(1.4),
+                cap_width_pt: Some(8.0),
                 color: Some(eb_color),
             }),
         },
@@ -2240,9 +2240,9 @@ fn sec09_02_categorical_summary_geom_mean_capless_log_clamp_before_after_and_ove
         Some(ErrorBarSpec {
             metric: ErrorBarMetric::Sd,
             direction: ErrorBarDirection::Both,
-            dash_style: LineDashStyle::Solid,
-            stroke_width_pt: 1.5,
-            cap_width_pt: 0.0,
+            dash_style: Some(LineDashStyle::Solid),
+            stroke_width_pt: Some(1.5),
+            cap_width_pt: Some(0.0),
             color: Some(log_eb_color),
         }),
     )?;
@@ -2388,9 +2388,9 @@ fn xy_hidden_point_override_omits_marker_error_bars_and_line_vertex() -> TestRes
     gs.spec.series[0].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::Sd,
         direction: ErrorBarDirection::Both,
-        dash_style: LineDashStyle::Solid,
-        stroke_width_pt: 1.2,
-        cap_width_pt: 8.0,
+        dash_style: Some(LineDashStyle::Solid),
+        stroke_width_pt: Some(1.2),
+        cap_width_pt: Some(8.0),
         color: Some(eb_color),
     });
 
@@ -2588,9 +2588,9 @@ fn cb_108_geometric_mean_sd_and_median_ci_error_bars() -> TestResult {
     gs_geo.spec.series[0].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::Sd,
         direction: ErrorBarDirection::Both,
-        dash_style: LineDashStyle::Solid,
-        stroke_width_pt: 1.5,
-        cap_width_pt: 6.0,
+        dash_style: Some(LineDashStyle::Solid),
+        stroke_width_pt: Some(1.5),
+        cap_width_pt: Some(6.0),
         color: Some(Rgba8::rgb(20, 20, 20)),
     });
     let mut doc_geo = ProjectDocument::default();
@@ -2661,9 +2661,9 @@ fn cb_108_geometric_mean_sd_and_median_ci_error_bars() -> TestResult {
     gs_ci.spec.series[0].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::ConfidenceInterval95,
         direction: ErrorBarDirection::Both,
-        dash_style: LineDashStyle::Solid,
-        stroke_width_pt: 1.5,
-        cap_width_pt: 6.0,
+        dash_style: Some(LineDashStyle::Solid),
+        stroke_width_pt: Some(1.5),
+        cap_width_pt: Some(6.0),
         color: Some(Rgba8::rgb(25, 25, 25)),
     });
     let mut doc_med = ProjectDocument::default();
@@ -2680,9 +2680,9 @@ fn cb_108_geometric_mean_sd_and_median_ci_error_bars() -> TestResult {
     gs_ci.spec.series[0].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::Sd,
         direction: ErrorBarDirection::Both,
-        dash_style: LineDashStyle::Solid,
-        stroke_width_pt: 1.5,
-        cap_width_pt: 6.0,
+        dash_style: Some(LineDashStyle::Solid),
+        stroke_width_pt: Some(1.5),
+        cap_width_pt: Some(6.0),
         color: Some(Rgba8::rgb(25, 25, 25)),
     });
     let sc_incompat = compile_graph(&gs_ci, &doc_med)?;
@@ -2727,7 +2727,7 @@ fn cb_160_significance_stars_respect_analysis_confidence_level() -> TestResult {
         hide_if_non_significant: false,
         stroke_width_pt: 1.0,
         font_size_pt: 8.5,
-        bracket_step_pt: 14.0,
+        bracket_step_pt: Some(14.0),
     }];
 
     // At 95% confidence (alpha = 0.05), p = 0.03 -> "*".
@@ -2768,9 +2768,9 @@ fn cb_109_presummarized_parametric_iqr_range_and_summary_warnings() -> TestResul
     gs.spec.series[0].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::InterquartileRange,
         direction: ErrorBarDirection::Both,
-        dash_style: LineDashStyle::Solid,
-        stroke_width_pt: 1.5,
-        cap_width_pt: 6.0,
+        dash_style: Some(LineDashStyle::Solid),
+        stroke_width_pt: Some(1.5),
+        cap_width_pt: Some(6.0),
         color: Some(Rgba8::rgb(22, 22, 22)),
     });
     let mut doc = ProjectDocument::default();
@@ -3428,8 +3428,8 @@ fn nested_bar_suppresses_inferential_error_bars_for_single_unit() -> TestResult 
             s.y_error_bars = Some(ErrorBarSpec {
                 metric,
                 direction: ErrorBarDirection::Both,
-                cap_width_pt: 6.0,
-                stroke_width_pt: 1.25,
+                cap_width_pt: Some(6.0),
+                stroke_width_pt: Some(1.25),
                 color: Some(err_color),
                 ..ErrorBarSpec::default()
             });
